@@ -99,3 +99,5 @@ This measures a flat array of chains, with no managed scene nodes, browser frame
 ### Review regressions
 
 A nested attach lost its ancestor offset (3 instead of 11). A stored parent world matrix now preserves that transform following a root update. The expanded 127-value scene trace passed. An ancestor changed since the last traversal is still a limitation. The SDK also pairs standalone quaternion setFromEuler and setFromRotationMatrix calls with an immediate Euler update. The setFromEuler regression returned 3 before the fix and 17 afterward. Computed indices that might evaluate twice are rejected.
+
+The SDK accepts named listener functions directly and generates namespace-qualified registration keys. `node test/rotation.mjs` now verifies independent callbacks named changed in two namespaces, duplicate suppression and removal. Function-valued aliases, captured closures and complete event payloads remain open.

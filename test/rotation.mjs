@@ -15,6 +15,7 @@ try {
   node.quaternion.x = 0.25
   writeFileSync(cwd+'/main.blood', `namespace probe
 pub fn root() {}
+pub fn changed(mut obj: three.Object3D) { obj.position.x += 1.0 }
 pub fn marker(x: f64) -> f64 {
     let cube = three.Object3D.new()
     // cube.rotation.y = 2.0
@@ -24,14 +25,24 @@ pub fn marker(x: f64) -> f64 {
     if std.f64.abs(cube.rotation.x - ${node.rotation.x}) > 1e-10 { return 2.0 }
     cube.quaternion.setFromEuler(three.Euler { y: 0.7 })
     if std.f64.abs(cube.rotation.y - 0.7) > 1e-10 { return 3.0 }
+    cube.addEventListener("event", changed)
+    cube.addEventListener("event", changed)
+    cube.addEventListener("event", other.changed)
+    cube.dispatchEvent("event")
+    cube.removeEventListener("event", changed)
+    cube.dispatchEvent("event")
+    if cube.position.x != 21.0 { return 4.0 }
     x
-}`)
+}
+namespace other
+pub fn changed(mut obj: three.Object3D) { obj.position.x += 10.0 }
+`)
   execFileSync(resolve('tools/web/build'),['.'], {cwd,stdio:'inherit'})
   const engine = await bridge(new WebAssembly.Module(readFileSync(cwd+'/dist/app.wasm')))
   let value
   engine.frame(17,1,x=>{value=x})
   assert.equal(value,17)
-  console.log('Immediate bidirectional rotation reads match r188')
+  console.log('Immediate rotation reads and distinct named listeners passed')
 } finally {
   rmSync(cwd,{recursive:true})
 }
