@@ -1,0 +1,31 @@
+import { chromium } from 'playwright'
+import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { resolve, sep } from 'node:path'
+import { once } from 'node:events'
+
+export async function browser(root, run) {
+  const server = createServer(async (req, res) => {
+    const file = resolve(root, '.' + req.url)
+    try {
+      if (!file.startsWith(resolve(root) + sep)) throw Error()
+      const data = await readFile(file)
+      res.setHeader('Content-Type', file.endsWith('.wasm') ? 'application/wasm' :
+        file.endsWith('.html') ? 'text/html' : 'text/javascript')
+      res.end(data)
+    } catch {
+      res.writeHead(404).end()
+    }
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  let chrome
+  try {
+    chrome = await chromium.launch()
+    const page = await chrome.newPage()
+    await page.goto('http://127.0.0.1:' + server.address().port + '/index.html')
+    await run(page)
+  } finally {
+    await chrome?.close()
+    server.close()
+  }
+}

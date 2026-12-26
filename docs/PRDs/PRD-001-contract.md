@@ -1,6 +1,6 @@
 # PRD-001 — Blood-only authoring and the Wasm frame contract
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS  
 **Priority:** P1 — Every scene depends on a usable Blood API and bounded browser calls.  
 **Complexity:** 9 (HIGH)  
 **Owner:** ThreeBlood engineering  
@@ -22,7 +22,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] The README counts reproduce in Node and Chromium as applicable. — proof: `node test/contract.mjs` — Evidence: pending.
+- [x] AC-1 [local] The README counts reproduce in Node and Chromium as applicable. — proof: `node test/contract.mjs` — Evidence: Node 20.19.6 and Chromium 161 matched 443, 637 and 702 ESM names, 1337 distinct. CommonJS and add-on counts passed.
 - [ ] AC-2 [local] A clean consumer with only Blood sources and package metadata builds without Node. — proof: `node test/consumer.mjs` — Evidence: pending.
 - [ ] AC-3 [local] Across 600 warmed frames at 1 and 10,000 simulated draws, meet the README budget. — proof: `node test/boundary.mjs` — Evidence: pending.
 - [ ] AC-4 [local] Chromium shows a changed marker after post-add mutation, with one engine instance. — proof: `node test/consumer.mjs` — Evidence: pending.
@@ -40,7 +40,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 1: API inventory
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS  
 **Files:** test/reference/, api/r188/, test/contract.mjs  
 **Implementation:** A removed method fails with its exact path. Lock the npm reference to 0.188.0. Walk exports, prototypes, inherited members, representative instance fields, docs and overloads. Classify each as exact, syntax translation, host constraint or missing with owning PRD and fixture. Include deprecations and alias paths. Tag each entry as arena, later or WebGL-only. Require complete behavior fixtures for the arena subset in v1.
 
