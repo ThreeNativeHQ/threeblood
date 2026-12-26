@@ -1,6 +1,6 @@
 # PRD-002 — Mutable math and scene traversal in Blood
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS  
 **Priority:** P1 — Scene updates are the first proposed CPU speed gain.  
 **Complexity:** 9 (HIGH)  
 **Owner:** ThreeBlood engineering  
@@ -40,7 +40,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 1: Math compatibility
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS  
 **Files:** src/math/, test/math.mjs  
 **Implementation:** Exercise quaternion and Euler coupling, matrices, vectors, bounds, color, chaining, aliased destinations, zero scales and clones.
 
@@ -61,3 +61,9 @@ Apply the [r188 compatibility and measurement rules](README.md).
 **Implementation:** Run shallow and deep trees with 1%, 100% and zero mutations. Consume all outputs. Measure inside the frame harness with no object calls through the host.
 
 - [ ] Transform speed passes through Blood scene update loop — proof: `node test/scene-speed.mjs` — covers AC-3, AC-5.
+
+## Compiler constraints and progress
+
+Blood 0.0.23 rejects `v.multiplyScalar(2.0).multiplyScalar(3.0)` with `invalid_inout_argument`. A mutating receiver must be a local, field or indexed element. Use `v.multiplyScalar(2.0)` and `v.multiplyScalar(3.0)` as consecutive statements on the same local. Mutators lend a read view of the receiver. Full JS chaining and alias compatibility remain open.
+
+`node test/math.mjs` passed 256 seeded Vector3 cases on Wasm against r188. This covers a subset of AC-1.
