@@ -33,3 +33,9 @@ pub fn marker(x: f64) -> f64 {
 } finally {
   rmSync(cwd,{recursive:true})
 }
+
+// A generated companion write must not evaluate the index a second time.
+assert.throws(() => execFileSync('.tools/rotation', {
+  input: 'namespace probe\npub fn edit() { nodes[next()].rotation.x = 1.0 }',
+  stdio:['pipe','pipe','pipe']
+}))
