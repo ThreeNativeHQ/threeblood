@@ -13,6 +13,8 @@ Continue with [002](PRD-002-scene.md). The first milestone is a browser scene wr
 | [007](PRD-007-native.md) | Post-v1 native hosts | 006 |
 | [008](done/PRD-008-arena-gpu.md) | V1 experiment complete · retained vertex skinning | 001, working 004 fixture |
 
+**Independent research** · [009 — Rust and Vulkan prototype](PRD-009-rust-vulkan.md) tests the cost of a Three.js-compatible JavaScript interface outside the Blood release sequence.
+
 ## V1 release decision
 
 João selected a playable third-person arena. One hero, animated enemies, lights and dynamic shadows must work end to end. Ship once this game meets the required API, visual and performance checks. Keep all remaining applicable r188 features on the roadmap. WebGL-specific features are out of scope. Render exclusively through WebGPU and show a clear error on unsupported devices.
