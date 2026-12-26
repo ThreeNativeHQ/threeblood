@@ -13,6 +13,14 @@ try {
   node.rotation.y += 1
   const expected = node.quaternion.y
   node.quaternion.x = 0.25
+  const xAfter=node.rotation.x
+  const alternate=new Object3D()
+  alternate.rotation.x=.37
+  alternate.rotation.y=.42
+  alternate.rotation.order='ZYX'
+  const z=alternate.quaternion.z
+  node.rotation.set(0,.7,0)
+  alternate.rotation.setFromQuaternion(node.quaternion)
   writeFileSync(cwd+'/main.blood', `namespace probe
 pub fn root() {}
 pub fn changed(mut obj: three.Object3D) { obj.position.x += 1.0 }
@@ -23,9 +31,16 @@ pub fn marker(mut scene: three.Object3D, x: f64) -> f64 {
     cube.rotation.y += 1.0
     if std.f64.abs(cube.quaternion.y - ${expected}) > 1e-10 { return 1.0 }
     cube.quaternion.x = 0.25
-    if std.f64.abs(cube.rotation.x - ${node.rotation.x}) > 1e-10 { return 2.0 }
+    if std.f64.abs(cube.rotation.x - ${xAfter}) > 1e-10 { return 2.0 }
     cube.quaternion.setFromEuler(three.Euler { y: 0.7 })
     if std.f64.abs(cube.rotation.y - 0.7) > 1e-10 { return 3.0 }
+    let alternate = three.Object3D.new()
+    alternate.rotation.x = 0.37
+    alternate.rotation.y = 0.42
+    alternate.rotation.order = "ZYX"
+    if std.f64.abs(alternate.quaternion.z - ${z}) > 1e-10 { return 5.0 }
+    alternate.rotation.setFromQuaternion(cube.quaternion)
+    if std.f64.abs(alternate.quaternion.y - ${alternate.quaternion.y}) > 1e-10 { return 6.0 }
     cube.addEventListener("event", changed)
     cube.addEventListener("event", changed)
     cube.addEventListener("event", other.changed)

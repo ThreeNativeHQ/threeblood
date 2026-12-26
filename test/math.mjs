@@ -23,6 +23,7 @@ for (let i = 0; i < 256; i++) {
   if (i === 2) input[0] = Infinity
   if (i === 3) input[2] = NaN
   if (i === 4) input[1] = -Infinity
+  if (i===5 || i===6) input.fill((i===5?1:-1)*Math.PI/2,3,6)
   const v = new Vector3().fromArray(input)
   const w = new Vector3().fromArray(input,3)
   const original = v.clone()
@@ -33,6 +34,15 @@ for (let i = 0; i < 256; i++) {
   const bounds = new Box3().expandByPoint(original).expandByPoint(w)
   const color = new Color().setRGB(...original)
   expected.push(...q,...m.elements,...m.multiply(m).elements,...bounds.min,...bounds.max,...color.toArray())
+  for(const order of ['XYZ','YXZ','ZXY','ZYX','YZX','XZY']){
+    const rotation=new Quaternion().setFromEuler(new Euler(...w,order))
+    const recovered=new Euler().setFromQuaternion(rotation,order)
+    expected.push(...rotation,recovered.x,recovered.y,recovered.z)
+  }
+  const chain=new Vector3(1,2,3)
+  const same=chain.set(...w)
+  assert.equal(same,chain)
+  expected.push(same.x,chain.x,chain.add(w).y,chain.y)
   output.fill(NaN)
   e.sample(a,input.length,b,output.length)
   expected.forEach((ref,j) => {

@@ -92,6 +92,14 @@ outer.add(inner.add(moving),target)
 outer.updateMatrixWorld(true)
 target.attach(moving)
 expected.push(moving.position.x, moving.matrixWorld.elements[12])
+camera.zoom=1.75
+camera.aspect=9/16
+camera.fov=43
+camera.updateProjectionMatrix()
+rig.position.y=3
+rig.rotation.y=.4
+rig.updateMatrixWorld(true)
+expected.push(...camera.projectionMatrix.elements, ...camera.projectionMatrixInverse.elements, ...camera.matrixWorldInverse.elements)
 expected.forEach((x,i) => {
   const equal = x === 0 || !Number.isFinite(x) ? Object.is(x,actual[i]) : Math.abs(x - actual[i]) <= 1e-10 * (1 + Math.abs(x))
   assert(equal, "Mismatch at " + i + " expected " + x + " got " + actual[i])

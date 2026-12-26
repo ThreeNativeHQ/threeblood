@@ -22,8 +22,8 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: pending.
-- [ ] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: pending.
+- [x] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: 256 seeded cases × 102 values, including all six Euler orders, receiver views and clone isolation. Direct SDK pair updates passed node test/rotation.mjs. Blood syntax limits are below.
+- [x] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: 175 values matched r188 for direct edits, forced updates, callback removal, reparenting, layers and nested camera projection and view inverses.
 - [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: pending.
 - [x] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: node test/scene.mjs matched r188 when a removed child was mutated after a new insertion at index zero.
 - [ ] AC-5 [local] A 16-node control meets the p95 limit. — proof: `node test/scene-speed.mjs` — Evidence: pending.
@@ -40,19 +40,19 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 1: Math compatibility
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** src/math/, test/math.mjs  
 **Implementation:** Exercise quaternion and Euler coupling, matrices, vectors, bounds, color, chaining, aliased destinations, zero scales and clones.
 
-- [ ] Math compatibility passes through Blood Vector3 and Matrix4 calls — proof: `node test/math.mjs` — covers AC-1.
+- [x] Math compatibility passes through Blood Vector3 and Matrix4 calls — proof: `node test/math.mjs` — covers AC-1.
 
 #### Phase 2: Scene traversal
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** src/core/, src/cameras/, test/scene.mjs  
 **Implementation:** Implement scenes, groups, layers, cameras and events. Cover attach, removal during callbacks, forced updates, slot reuse, nested cameras and projection inverses.
 
-- [ ] Scene traversal passes through Scene.updateMatrixWorld → camera projection — proof: `node test/scene.mjs` — covers AC-2, AC-4.
+- [x] Scene traversal passes through Scene.updateMatrixWorld → camera projection — proof: `node test/scene.mjs` — covers AC-2, AC-4.
 
 #### Phase 3: Transform speed
 
@@ -86,7 +86,7 @@ pub fn check() -> f64 {
 
 The seeded test now compares 56 values per case including XYZ Euler to quaternion conversion, matrix composition and multiplication, Box3 expansion and RGB writes. Case 3 initially lost NaN in the minimum Z bound. Using IEEE minimum and maximum fixed the discrepancy. Signed zero, infinities and NaN are compared explicitly.
 
-João chose immediate rotation consistency on 2026-12-26. With ordinary fields, assigning rotation.y = 1 left quaternion.y at zero in a Blood test. r188 returned 0.479425538604203 immediately. The SDK now uses the parser from 037eb2aa20363c98c916fedfe5dfd4d4d20b1e56 to insert a paired write after direct XYZ rotation or quaternion component assignments in the probe. `node test/rotation.mjs` failed before this change and passed afterward. This is syntactic and currently limited to direct component assignments. Arbitrary alias writes and other Euler orders are unverified.
+João chose immediate rotation consistency on 2026-12-26. With ordinary fields, assigning rotation.y = 1 left quaternion.y at zero in a Blood test. r188 returned 0.479425538604203 immediately. The SDK now uses the parser from 037eb2aa20363c98c916fedfe5dfd4d4d20b1e56 to insert a paired write after direct XYZ rotation or quaternion component assignments in the probe. `node test/rotation.mjs` failed before this change and passed afterward. This is syntactic and currently limited to direct component assignments. Direct order changes and setFromQuaternion are now covered. Arbitrary alias writes are unverified.
 
 `node test/scene.mjs` passed hierarchy, forced world update, direct matrix edits, child removal and replacement, event snapshots, layers, nested camera projection and attach cases. Listener identity uses a name because Blood function pointers lack equality. The graph transfers ownership on removal. This leaves general JS alias behavior unverified.
 
@@ -107,3 +107,8 @@ The SDK accepts named listener functions directly and generates namespace-qualif
 The prototype command above is now `node test/packed-speed.mjs`. The required `node test/scene-speed.mjs` now runs the managed hierarchy with real Object3D nodes on separate Chromium 161.0.8219.4 pages on the Ryzen 9 5900X, Blood 0.0.23, Clang/LLD 23.1.7. The private single-owner Wasm state uses an SDK extension built against a scratch copy of the pinned standard library. The host must discard the instance after a trap. Snapshots of every local and world matrix matched before timing, and translation sums matched across seven paired runs.
 
 **Failed AC-3.** At 10,000 nodes with all positions changing, median paired p50 JS/Wasm was 1.11× at depth 2 and 1.02× at depth 64. The 16-node control batches 64 steps per timer sample. Do not infer presented-frame speed. Removing the checksum traversal in a diagnostic Node run reduced shallow median Blood time from about 608 to 460 microseconds. Update alone was about 410 microseconds. A translation-only composition fast path did not improve the full-node result and was discarded. Next investigate traversal locality and retained camera-only fields.
+
+
+### Seeded compatibility scope
+
+`node test/math.mjs` now compares 102 values across each of 256 inputs, including both signs of the gimbal lock, all six Euler orders, rotations reconstructed from quaternions and results read from the returned receiver and its binding. The seed uses consecutive mutations and a cloned right operand as described above. Identity is limited to the lifetime of a Blood view. `node test/rotation.mjs` caught stale quaternion values after assigning rotation.order. Rebuild the SDK transform with `tools/web/setup` after pulling this change. `node test/scene.mjs` also exercises zoom, FOV and portrait aspect after changing an ancestor.
