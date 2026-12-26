@@ -1,6 +1,7 @@
 import { readFileSync, mkdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
+import { Matrix4, Vector3 } from 'three'
 import { browser } from './reference/browser.mjs'
 import { createAssetQueue } from '../host/web/assets/queue.js'
 
@@ -24,6 +25,53 @@ function sample(bytes, clip=0, time=0, trace=false) {
   return e.sample(input,bytes.length,out,trace ? 4096 : 0,clip,time)
 }
 assert.equal(sample(data),1)
+
+const packedLength = 178673
+const packed = e.blood_alloc(packedLength,16)
+assert(packed)
+assert.equal(e.pack(input,data.length,packed,packedLength-1),0)
+new Uint8Array(e.memory.buffer,packed,packedLength).fill(0xff)
+assert.equal(e.pack(input,data.length,packed,packedLength),packedLength)
+const gpu = Buffer.from(new Uint8Array(e.memory.buffer,packed,packedLength))
+assert.deepEqual([0,4,8].map(i=>gpu.readUInt32LE(i)),[3056,4908,117])
+const range = view=>{
+  const begin = jsonEnd+8+view.byteOffset
+  return data.subarray(begin,begin+view.byteLength)
+}
+const accessor = i=>range(json.bufferViews[json.accessors[i].bufferView])
+const indexStart = 12+3056*52
+assert.deepEqual(gpu.subarray(indexStart+4908*4),range(json.bufferViews[0]))
+let vertexBase=0, indexOffset=indexStart
+const rigid=[]
+for (const node of json.nodes.filter(n=>n.mesh !== undefined)) {
+  const {attributes:a,indices} = json.meshes[node.mesh].primitives[0]
+  const count = json.accessors[a.POSITION].count
+  const slot = {RightSigil:3,LeftSigil:6}[node.name]
+  for(let i=0;i<count;i++){
+    const offset = 12+(vertexBase+i)*52
+    const src=(attr,width)=>accessor(a[attr]).subarray(i*width,(i+1)*width)
+    assert.deepEqual(gpu.subarray(offset+12,offset+24),src('NORMAL',12))
+    assert.deepEqual(gpu.subarray(offset+24,offset+32),src('TEXCOORD_0',8))
+    if (slot === undefined) {
+      assert.deepEqual(gpu.subarray(offset,offset+12),src('POSITION',12))
+      assert.deepEqual(gpu.subarray(offset+32,offset+36),src('JOINTS_0',4))
+      assert.deepEqual(gpu.subarray(offset+36,offset+52),src('WEIGHTS_0',16))
+    } else {
+      assert.equal(gpu.readUInt32LE(offset+32),slot)
+      assert.deepEqual([36,40,44,48].map(k=>gpu.readFloatLE(offset+k)),[1,0,0,0])
+      rigid.push({slot,position:new Vector3(...[0,4,8].map(k=>gpu.readFloatLE(offset+k)))})
+    }
+  }
+  const source = accessor(indices)
+  for (let i=0;i<source.length;i+=2) {
+    assert.equal(gpu.readUInt32LE(indexOffset),vertexBase+source.readUInt16LE(i))
+    indexOffset+=4
+  }
+  vertexBase+=count
+}
+assert.equal(indexOffset,indexStart+4908*4)
+assert.equal(vertexBase,3056)
+assert.equal(rigid.length,160)
 for (const size of [0,11,19,27,jsonEnd,data.length-1]) assert.equal(sample(data.subarray(0,size)),0)
 function change(mutator) {
   const doc = structuredClone(json)
@@ -64,7 +112,7 @@ await browser('node_modules/three',async page=>{
   await page.addScriptTag({type:'importmap',content:JSON.stringify({imports:{three:'/build/three.webgpu.js'}})})
   const results = await page.evaluate(async ({cases,png,binStart})=>{
     const {createAssetQueue} = await import('/queue.js')
-    const {AnimationMixer} = await import('three')
+    const {AnimationMixer, Vector3} = await import('three')
     const {GLTFLoader} = await import('/examples/jsm/loaders/GLTFLoader.js')
     const queue = createAssetQueue()
     await queue.request(1,'warden.glb')
@@ -99,15 +147,27 @@ await browser('node_modules/three',async page=>{
         name(node.name)
         result.push(node.children.length,...node.matrixWorld.elements)
       })
-      results.push(result)
+      const sigils=[]
+      for (const mesh of [right,left]) {
+        const position = mesh.geometry.attributes.position
+        for(let i=0;i<position.count;i++) {
+          sigils.push(new Vector3().fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld).toArray())
+        }
+      }
+      results.push({result,sigils})
       armor.material.map.source.data.close()
     }
     return results
   },{cases,png,binStart:jsonEnd+8})
-  results.forEach((expected,i)=>{
+  results.forEach(({result:expected,sigils},i)=>{
     const n=sample(data,...cases[i],true)
     assert.equal(n,expected.length)
     const actual=new Float64Array(e.memory.buffer,out,n)
+    rigid.forEach(({position,slot},vertex)=>{
+      const bone = new Matrix4().fromArray(actual,16+slot*16)
+      const moved = position.clone().applyMatrix4(bone)
+      assert(moved.distanceTo(new Vector3(...sigils[vertex])) < 1e-5, 'Rigid sigil placement mismatch')
+    })
     expected.forEach((x,j)=>{
       const tolerance = j>=16 && j<160 ? 1e-5 : 1e-10
       const ok = x===0 || !Number.isFinite(x) ? Object.is(x,actual[j]) : Math.abs(x-actual[j])<=tolerance*(1+Math.abs(x))
@@ -115,6 +175,7 @@ await browser('node_modules/three',async page=>{
     })
   })
 })
+console.log('Packed all 3056 vertices, 4908 indices, 117 texture bytes and verified animated sigils')
 console.log('Warden hierarchy, shared geometry, skin matrices and seven clip and crossfade samples matched r188')
 
 // Resolve fetch and decode out of order to exercise both sides of the generation guard.

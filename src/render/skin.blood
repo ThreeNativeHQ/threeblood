@@ -1,0 +1,104 @@
+namespace three
+
+priv struct RigidJoint { slot: u32, offset: [f32; 3] }
+
+// Warden has rigid sigils under translated arm joints. Bake them in bind space, not at the current pose.
+priv fn rigidJoint(asset: GLTF, id: u64) -> RigidJoint fails { AssetError } {
+    let node = asset.parser.nodes[id]
+    if node.rotation.len() != 0 || node.scale.len() != 0 { fail .Unsupported }
+    let skin = asset.parser.skins[0]
+    let inverse = asset.accessor(skin.inverseBindMatrices)?
+    for slot: u64 in 0..skin.joints.len() {
+        for child in asset.parser.nodes[skin.joints[slot]].children {
+            if child != id { continue }
+            let base = slot*64
+            for j: u64 in 0..12 {
+                let value = std.f32.from_bits(std.bytes.load_u32_le(inverse,base+j*4))
+                if value != (if j%5 == 0 { 1.0f32 } else { 0.0f32 }) { fail .Unsupported }
+            }
+            let offset: [f32;3] = [0.0,0.0,0.0]
+            for axis: u64 in 0..3 {
+                let local = if node.translation.len()==0 { 0.0f32 } else { node.translation[axis].to_f32() }
+                offset[axis] = local-std.f32.from_bits(std.bytes.load_u32_le(inverse,base+48+axis*4))
+            }
+            return RigidJoint {slot:slot.to_u32(),offset}
+        }
+    }
+    fail .Unsupported
+}
+
+priv fn packPrimitive(asset: GLTF, p: GLBPrimitive, id: u64, mut out: [u8]) fails { AssetError } {
+    let attr = p.attributes
+    let pos = asset.accessor(attr.POSITION)?
+    let normal = asset.accessor(attr.NORMAL)?
+    let uv = asset.accessor(attr.TEXCOORD_0)?
+    let count = pos.len/12
+    for i: u64 in 0..count {
+        let at = i*52
+        let _ = std.slice.copy_bytes(mut out[at..at+12],pos[i*12..i*12+12])
+        let _ = std.slice.copy_bytes(mut out[at+12..at+24],normal[i*12..i*12+12])
+        let _ = std.slice.copy_bytes(mut out[at+24..at+32],uv[i*8..i*8+8])
+    }
+    if attr.JOINTS_0 is .Some(j) {
+        let w = attr.WEIGHTS_0 ?? fail .InvalidGLB
+        let joints = asset.accessor(j)?
+        let weights = asset.accessor(w)?
+        for i: u64 in 0..count {
+            let at = i*52
+            let _ = std.slice.copy_bytes(mut out[at+32..at+36],joints[i*4..i*4+4])
+            let _ = std.slice.copy_bytes(mut out[at+36..at+52],weights[i*16..i*16+16])
+        }
+    } else {
+        let joint = rigidJoint(asset,id)?
+        for i: u64 in 0..count {
+            let at = i*52
+            for axis: u64 in 0..3 {
+                let x = std.f32.from_bits(std.bytes.load_u32_le(pos,i*12+axis*4))
+                std.bytes.store_u32_le_slice(mut out,at+axis*4,(x+joint.offset[axis]).to_bits())
+            }
+            std.bytes.store_u32_le_slice(mut out,at+32,joint.slot)
+            std.bytes.store_u32_le_slice(mut out,at+36,1.0f32.to_bits())
+            for j: u64 in 0..3 { std.bytes.store_u32_le_slice(mut out,at+40+j*4,0) }
+        }
+    }
+}
+
+// Three u32 counts followed by interleaved vertices, uint32 indices, and the embedded PNG.
+pub fn GLTF.packSkin(asset: GLTF, mut output: [u8]) -> u32 fails { AssetError } {
+    let doc = asset.parser
+    if doc.skins.len() != 1 || doc.materials.len() != 1 || doc.images.len() != 1 { fail .Unsupported }
+    let png = asset.image(0)?
+    let vertices: u64 = 0
+    let indices: u64 = 0
+    for node in doc.nodes {
+        if node.mesh is .Some(index) {
+            let p = doc.meshes[index].primitives[0]
+            vertices += doc.accessors[p.attributes.POSITION].count
+            indices += doc.accessors[p.indices].count
+        }
+    }
+    let firstIndex = 12 + vertices*52
+    let imageOffset = firstIndex + indices*4
+    let bytes = imageOffset + png.len
+    if bytes > output.len || bytes > 4294967295 { fail .Bounds }
+    let base: u64 = 0
+    let cursor = firstIndex
+    for id: u64 in 0..doc.nodes.len() {
+        let .Some(index) = doc.nodes[id].mesh else { continue }
+        let p = doc.meshes[index].primitives[0]
+        let count = doc.accessors[p.attributes.POSITION].count
+        packPrimitive(asset,p,id,mut output[12+base*52..12+(base+count)*52])?
+        let src = asset.accessor(p.indices)?
+        for i: u64 in 0..src.len/2 {
+            let idx = std.bytes.load_u16_le(src,i*2)
+            std.bytes.store_u32_le_slice(mut output,cursor,base.to_u32()+idx.to_u32())
+            cursor += 4
+        }
+        base += count
+    }
+    let _ = std.slice.copy_bytes(mut output[imageOffset..bytes],png)
+    std.bytes.store_u32_le_slice(mut output,0,vertices.to_u32())
+    std.bytes.store_u32_le_slice(mut output,4,indices.to_u32())
+    std.bytes.store_u32_le_slice(mut output,8,png.len.to_u32())
+    bytes.to_u32()
+}
