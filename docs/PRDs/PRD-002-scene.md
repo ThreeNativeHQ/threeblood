@@ -56,7 +56,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 3: Transform speed
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS
 **Files:** bench/scene.blood, test/scene-speed.mjs  
 **Implementation:** Run shallow and deep trees with 1%, 100% and zero mutations. Consume all outputs. Measure inside the frame harness with no object calls through the host.
 
@@ -89,3 +89,9 @@ The seeded test now compares 56 values per case including XYZ Euler to quaternio
 João chose immediate rotation consistency on 2026-12-26. With ordinary fields, assigning rotation.y = 1 left quaternion.y at zero in a Blood test. r188 returned 0.479425538604203 immediately. The SDK now uses the parser from 037eb2aa20363c98c916fedfe5dfd4d4d20b1e56 to insert a paired write after direct XYZ rotation or quaternion component assignments in the probe. `node test/rotation.mjs` failed before this change and passed afterward. This is syntactic and currently limited to direct component assignments. Arbitrary alias writes and other Euler orders are unverified.
 
 `node test/scene.mjs` passed hierarchy, forced world update, direct matrix edits, child removal and replacement, event snapshots, layers, nested camera projection and attach cases. Listener identity uses a name because Blood function pointers lack equality. The graph transfers ownership on removal. This leaves general JS alias behavior unverified.
+
+### Transform prototype
+
+`node test/scene-speed.mjs` compared a dense Wasm transform array to r188 Object3D chains on the i5-7300U, Node 20.19.6, Blood 0.0.23, Clang/LLD 23.1.3. Seven alternating pairs of 120 warmup and 600 timed steps checked initial local and world matrices and per-run translation sums. Fully changing 10,000-node median paired p50 ratios (JS time divided by prototype time) were 9.61 at depth 2 and 7.90 at depth 64. Raw samples are on PR #2.
+
+This measures a flat array of chains, with no managed scene nodes, browser frame harness or renderer. The compiler rejected exposing managed Object3D slices through the C ABI. AC-3 and AC-5 remain open pending integration and measurement on the target. The roadmap does not specify a numeric p95 limit for the 16-node control.
