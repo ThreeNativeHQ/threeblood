@@ -1,6 +1,6 @@
 # PRD-001 — Blood-only authoring and the Wasm frame contract
 
-**Status:** IN PROGRESS  
+**Status:** DONE  
 **Priority:** P1 — Every scene depends on a usable Blood API and bounded browser calls.  
 **Complexity:** 9 (HIGH)  
 **Owner:** ThreeBlood engineering  
@@ -14,7 +14,7 @@ João selected Anomaly Blood and browser Wasm for v1. Start with revision 037eb2
 
 Compile a small real consumer before generating bindings. Compare stable engine-owned objects accessed through typed Blood values against scoped access if required by the compiler. A copied transform that silently stops updating its mesh fails. Require direct cube.position.x edits after scene.add(cube). Apply the charter if the compiler prevents this. Keep browser-specific imports private.
 
-Apply the [r188 compatibility and measurement rules](README.md).
+Apply the [r188 compatibility and measurement rules](../README.md).
 
 ## Non-Goals
 
@@ -40,11 +40,11 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 1: API inventory
 
-**Status:** IN PROGRESS  
+**Status:** DONE  
 **Files:** test/reference/, api/r188/, test/contract.mjs  
 **Implementation:** A removed method fails with its exact path. Lock the npm reference to 0.188.0. Walk exports, prototypes, inherited members, representative instance fields, docs and overloads. Classify each as exact, syntax translation, host constraint or missing with owning PRD and fixture. Include deprecations and alias paths. Tag each entry as arena, later or WebGL-only. Require complete behavior fixtures for the arena subset in v1.
 
-- [ ] API inventory passes through r188 reference → Blood inventory — proof: `node test/contract.mjs` — covers AC-1.
+- [x] API inventory passes through r188 reference → Blood inventory — proof: `node test/contract.mjs` — covers AC-1.
 
 #### Phase 2: Blood authoring
 

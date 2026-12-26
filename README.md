@@ -28,3 +28,5 @@ node test/contract.mjs
 node test/consumer.mjs
 node test/boundary.mjs
 ```
+
+The contract test generates `dist/r188.jsonl` from the pinned reference. Each record has a specifier, symbol, member, behavior, fixture key, scope and owning PRD. A fixture key identifies a case to verify. It does not grant parity. Runtime paths are compared between Node and Chromium. Source JSDoc and type-only signatures supplement those paths. The initial classification conservatively leaves public APIs missing until behavior tests prove them. Check arena coverage again when the game ships.

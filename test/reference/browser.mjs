@@ -6,6 +6,7 @@ import { once } from 'node:events'
 
 export async function browser(root, run, before) {
   const server = createServer(async (req, res) => {
+    if (req.url === '/') return res.writeHead(200, {'Content-Type':'text/html'}).end('<!doctype html>')
     const file = resolve(root, '.' + req.url)
     try {
       if (!file.startsWith(resolve(root) + sep)) throw Error()
@@ -25,7 +26,7 @@ export async function browser(root, run, before) {
     page.on("pageerror", e => console.error(e))
     page.on("console", m => { if (m.type() === "error") console.error(m.text()) })
     await before?.(page)
-    await page.goto('http://127.0.0.1:' + server.address().port + '/index.html')
+    await page.goto('http://127.0.0.1:' + server.address().port + (before ? '/index.html' : '/'))
     await run(page)
   } finally {
     await chrome?.close()
