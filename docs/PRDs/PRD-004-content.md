@@ -1,0 +1,63 @@
+# PRD-004 — Ship a playable third-person arena in Blood
+
+**Status:** NOT STARTED  
+**Priority:** P1 — Real assets exercise more of the public interface than procedural geometry.  
+**Complexity:** 9 (HIGH)  
+**Owner:** ThreeBlood engineering  
+**Depends on:** PRD-003
+
+## Context
+
+Loading, animation and picking share identities. A loader can produce a correct first frame yet break subsequent updates or retain GPU memory.
+
+## Solution
+
+Use a small licensed local GLB with textured skin, multiple clips and shared geometry. Queue browser fetch and decode work in the command stream. Deliver bounded completions with request generations. Keep parsing, interpolation, hit testing and application callbacks in Blood.
+
+Apply the [r188 compatibility and measurement rules](README.md).
+
+## Non-Goals
+
+- Remaining add-ons are tracked by PRD-006.
+
+## Acceptance Criteria
+
+- [ ] AC-1 [local] A Blood app loads the fixture with matching hierarchy and resource sharing. — proof: `node test/assets.mjs` — Evidence: pending.
+- [ ] AC-2 [local] Animated poses and sorted hit results match the r188 WebGPU replay. — proof: `node test/playback.mjs` — Evidence: pending.
+- [ ] AC-3 [local] A Blood-only build passes a scripted arena run from spawn through combat to restart. — proof: `node test/arena.mjs` — Evidence: pending.
+- [ ] AC-4 [local] Stale completions cannot resurrect disposed assets. — proof: `node test/assets.mjs` — Evidence: pending.
+- [ ] AC-5 [local] The arena sustains 120 FPS at 1080p under the README bridge and p95 limits. — proof: `node test/arena.mjs` — Evidence: pending.
+
+## Integration Ledger
+
+| Capability | Consumer path | Disposition | Evidence |
+|---|---|---|---|
+| Asset lifecycle | Blood GLTFLoader → scene.add | src/loaders/ | AC-1, AC-4 |
+| Interaction | Blood AnimationMixer → Raycaster → render | src/animation/ | AC-2 |
+| Arena release | Blood arena → WebGPU presentation | examples/arena/ | AC-3, AC-5 |
+
+## Execution Phases
+
+#### Phase 1: Asset lifecycle
+
+**Status:** NOT STARTED  
+**Files:** src/loaders/, host/web/assets/, test/assets.mjs  
+**Implementation:** Truncated data reports an error. Port LoadingManager and GLTFLoader dependencies first. Validate offsets, buffer lengths, URI policy and decoded size before allocation. Handle failures and late responses.
+
+- [ ] Asset lifecycle passes through Blood GLTFLoader → scene.add — proof: `node test/assets.mjs` — covers AC-1, AC-4.
+
+#### Phase 2: Interaction
+
+**Status:** NOT STARTED  
+**Files:** src/animation/, src/objects/, src/core/raycaster.blood, test/playback.mjs  
+**Implementation:** Advance fixed times, crossfade animation clips and cast rays from the camera.
+
+- [ ] Interaction passes through Blood AnimationMixer → Raycaster → render — proof: `node test/playback.mjs` — covers AC-2.
+
+#### Phase 3: Arena release
+
+**Status:** NOT STARTED  
+**Files:** examples/arena/, api/r188/, test/arena.mjs  
+**Implementation:** Build a third-person follow camera, movement, attack, enemy pursuit and restart. Require visible dynamic shadows and working input. Replay the same seeded fight at full resolution in both engines. Proposed fixture uses eight enemies and a 60-second measured run per pair after warmup. Require median presented throughput of at least 120 FPS across seven runs. Count distinct presented frames, excluding duplicates. Review captures and trace callbacks. Verify every arena API against the inventory. Record any missing device capability as unverified.
+
+- [ ] Arena release passes through Blood arena → WebGPU presentation — proof: `node test/arena.mjs` — covers AC-3, AC-5.

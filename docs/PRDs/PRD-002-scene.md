@@ -1,0 +1,63 @@
+# PRD-002 — Mutable math and scene traversal in Blood
+
+**Status:** NOT STARTED  
+**Priority:** P1 — Scene updates are the first proposed CPU speed gain.  
+**Complexity:** 9 (HIGH)  
+**Owner:** ThreeBlood engineering  
+**Depends on:** PRD-001
+
+## Context
+
+The r188 Object3D implementation exposes mutable objects, matrix flags and recursive calls. A cached transform can be wrong after a direct field write or overridden update.
+
+## Solution
+
+Keep one authoritative graph in Blood. Prototype dense storage for traversal with stable identities across growth and reparenting. Reuse traversal buffers. Detect direct mutations without requiring a setter. Compare full traversal against dirty propagation before committing to caching. Preserve double precision until GPU packing.
+
+Apply the [r188 compatibility and measurement rules](README.md).
+
+## Non-Goals
+
+- Browser objects inside scene code and GPU submission.
+
+## Acceptance Criteria
+
+- [ ] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: pending.
+- [ ] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: pending.
+- [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: pending.
+- [ ] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: pending.
+- [ ] AC-5 [local] A 16-node control meets the p95 limit. — proof: `node test/scene-speed.mjs` — Evidence: pending.
+
+## Integration Ledger
+
+| Capability | Consumer path | Disposition | Evidence |
+|---|---|---|---|
+| Math compatibility | Blood Vector3 and Matrix4 calls | src/math/ | AC-1 |
+| Scene traversal | Scene.updateMatrixWorld → camera projection | src/core/ | AC-2, AC-4 |
+| Transform speed | Blood scene update loop | bench/scene.blood | AC-3, AC-5 |
+
+## Execution Phases
+
+#### Phase 1: Math compatibility
+
+**Status:** NOT STARTED  
+**Files:** src/math/, test/math.mjs  
+**Implementation:** Exercise quaternion and Euler coupling, matrices, vectors, bounds, color, chaining, aliased destinations, zero scales and clones.
+
+- [ ] Math compatibility passes through Blood Vector3 and Matrix4 calls — proof: `node test/math.mjs` — covers AC-1.
+
+#### Phase 2: Scene traversal
+
+**Status:** NOT STARTED  
+**Files:** src/core/, src/cameras/, test/scene.mjs  
+**Implementation:** Implement scenes, groups, layers, cameras and events. Cover attach, removal during callbacks, forced updates, slot reuse, nested cameras and projection inverses.
+
+- [ ] Scene traversal passes through Scene.updateMatrixWorld → camera projection — proof: `node test/scene.mjs` — covers AC-2, AC-4.
+
+#### Phase 3: Transform speed
+
+**Status:** NOT STARTED  
+**Files:** bench/scene.blood, test/scene-speed.mjs  
+**Implementation:** Run shallow and deep trees with 1%, 100% and zero mutations. Consume all outputs. Measure inside the frame harness with no object calls through the host.
+
+- [ ] Transform speed passes through Blood scene update loop — proof: `node test/scene-speed.mjs` — covers AC-3, AC-5.
