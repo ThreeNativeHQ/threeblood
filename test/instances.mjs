@@ -71,7 +71,7 @@ async function vanilla(side){
   camera.position.z=side/16
   const size=.05
   // r188 otherwise runs an extra full-screen conversion pass. Supply display values
-  // for the two constant colors so a direct canvas write matches Blood's inline sRGB.
+  // for the two constant colors so a direct canvas write matches Blood's sRGB view.
   const display=hex=>new T.Color().setHex(hex,T.LinearSRGBColorSpace)
   const batch=new T.InstancedMesh(new T.BoxGeometry(size,size,size),new T.MeshBasicMaterial({color:display(0x44aa88)}),count)
   const mesh=new T.Object3D()

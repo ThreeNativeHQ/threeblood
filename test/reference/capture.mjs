@@ -13,11 +13,12 @@ export async function compare(cwd, name, overlap) {
       await size(page, width, height)
       await page.evaluate(time => window.tick(time), time)
       assert.equal(await page.locator('p').textContent(), '')
+      if(name==='transparent') assert.equal(await page.evaluate(()=>window.stats.draws),3*(blood.length+1))
       blood.push(await capture(page, width, height, name + '-blood-' + blood.length))
     }
   }, hook)
   await browser('node_modules/three/build', async page => {
-    await page.evaluate(setup, {overlap,callbacks:name==='callbacks'})
+    await page.evaluate(setup, {overlap,callbacks:name==='callbacks',transparent:name==='transparent'})
     for (const [time, width, height] of shots) {
       await size(page, width, height)
       await page.evaluate(time => window.show(time), time)
@@ -34,7 +35,7 @@ export async function compare(cwd, name, overlap) {
   })
 }
 
-async function setup({overlap,callbacks}) {
+async function setup({overlap,callbacks,transparent}) {
   const THREE = await import('/three.webgpu.js')
   document.body.style.margin = 0
   const scene = new THREE.Scene()
@@ -47,6 +48,15 @@ async function setup({overlap,callbacks}) {
     other.position.set(0.4, 0.3, 0.2)
     other.rotation.y = 0.5
     scene.add(other)
+  }
+  if(transparent){
+    const front=new THREE.Mesh(new THREE.BoxGeometry(.6,.65,.1),new THREE.MeshBasicMaterial({color:0xee4433,transparent:true,opacity:.5}))
+    front.position.set(-.12,0,.95)
+    const back=new THREE.Mesh(new THREE.BoxGeometry(.8,.5,.1),new THREE.MeshBasicMaterial({color:0x3366ee,transparent:true,opacity:.4}))
+    back.position.set(.15,0,.8)
+    const outside=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial())
+    outside.position.x=100
+    scene.add(front,back,outside)
   }
   const renderer = new THREE.WebGPURenderer()
   renderer.setClearColor(0x101820, 1)

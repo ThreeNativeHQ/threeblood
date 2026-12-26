@@ -20,6 +20,7 @@ try {
   build()
   await compare(cwd, 'cube', false)
   await budget(cwd)
+  for(const failure of ['shader','lost']) await gpuFailure(failure)
   for (const failure of ['gpu', 'adapter', 'device']) await unsupported(failure)
 
   // One flat color cannot show occlusion or culling errors. Intersect a second box.
@@ -55,5 +56,33 @@ async function unsupported(failure) {
       if (failure === 'adapter') GPU.prototype.requestAdapter = async () => null
       if (failure === 'device') GPUAdapter.prototype.requestDevice = async () => { throw Error('denied') }
     }, failure)
+  })
+}
+
+async function gpuFailure(failure) {
+  await browser(cwd+'/dist', async page=>{
+    if(failure==='lost'){
+      await page.waitForFunction(()=>!!window.tick,null,{polling:50})
+      await page.evaluate(()=>{window.tick(0); window.device.destroy()})
+    }
+    await page.waitForFunction(()=>document.querySelector('p').textContent,null,{polling:50})
+    const error=await page.locator('p').textContent()
+    assert.match(error,failure==='lost'?/device lost/i:/shader|wgsl/i)
+    const draws=await page.evaluate(()=>{window.tick?.(16); return window.stats.draws})
+    assert.equal(draws,failure==='lost'?1:0)
+    console.log(failure,'stopped drawing and showed an error')
+  },async page=>{
+    await hook(page)
+    await page.addInitScript(failure=>{
+      const request=GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice=async function(...args){
+        window.device=await request.apply(this,args)
+        if(failure==='shader'){
+          const create=device.createShaderModule.bind(device)
+          device.createShaderModule=()=>create({code:'invalid WGSL'})
+        }
+        return device
+      }
+    },failure)
   })
 }

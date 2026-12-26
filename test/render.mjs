@@ -92,3 +92,24 @@ fn after(mut r: three.WebGPURenderer, mut scene: three.Object3D, mut camera: thr
     await compare(cwd,'callbacks',true)
   } finally {rmSync(cwd,{recursive:true,force:true})}
 }
+
+if(import.meta.filename===process.argv[1]) {
+  const cwd=mkdtempSync(tmpdir()+'/transparent-')
+  try {
+    cpSync('examples/cube',cwd+'/cube',{recursive:true})
+    const file=cwd+'/cube/main.blood'
+    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let front = three.Mesh.new(three.BoxGeometry.new(0.6,0.65,0.1), three.MeshBasicMaterial.new(color: 0xee4433, transparent: true, opacity: 0.5))
+    front.position.set(-0.12,0.0,0.95)
+    scene.add(move front)
+    let back = three.Mesh.new(three.BoxGeometry.new(0.8,0.5,0.1), three.MeshBasicMaterial.new(color: 0x3366ee, transparent: true, opacity: 0.4))
+    back.position.set(0.15,0.0,0.8)
+    scene.add(move back)
+    let outside = three.Mesh.new(three.BoxGeometry.new(1.0,1.0,1.0), three.MeshBasicMaterial.new(color: 0xffffff))
+    outside.position.x = 100.0
+    scene.add(move outside)
+    App { scene,`)
+    writeFileSync(file,source)
+    execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})
+    await compare(cwd,'transparent',false)
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+}

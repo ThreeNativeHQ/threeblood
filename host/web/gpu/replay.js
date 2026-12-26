@@ -4,7 +4,9 @@ const stride = 80
 export async function replay(device, canvas) {
   const context = canvas.getContext('webgpu')
   const format = navigator.gpu.getPreferredCanvasFormat()
-  context.configure({ device, format, alphaMode: 'premultiplied' })
+  // Use the hardware sRGB view so overlapping fragments blend in linear space.
+  const srgb = format + '-srgb'
+  context.configure({ device, format, viewFormats: [srgb], alphaMode: 'premultiplied' })
   const module = device.createShaderModule({ code: `
     struct Draw { clip: mat4x4f, color: vec4f }
     @group(0) @binding(0) var<storage, read> draws: array<Draw>;
@@ -18,14 +20,16 @@ export async function replay(device, canvas) {
       return Out(batch.draw.clip * (batch.matrices[i] * vec4f(position, 1)), batch.draw.color);
     }
     @fragment fn fragment(in: Out) -> @location(0) vec4f {
-      let c = in.color.rgb;
-      return vec4f(select(1.055 * pow(c, vec3f(0.41666)) - 0.055, c * 12.92, c < vec3f(0.0031308)), in.color.a);
+      return in.color;
     }
   ` })
   const createPipeline = entryPoint => device.createRenderPipelineAsync({
     layout: 'auto',
     vertex: { module, entryPoint, buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
-    fragment: { module, targets: [{ format }] },
+    fragment: { module, targets: [{ format: srgb, blend: {
+      color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+      alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
+    } }] },
     primitive: { cullMode: 'back' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' }
   })
@@ -46,8 +50,6 @@ export async function replay(device, canvas) {
     device.queue.writeBuffer(buffer, 0, words, at, count)
     return buffer
   }
-
-  function srgb(c) { return c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 0.41666) - 0.055 }
 
   function draw(words, floats, count) {
     if (!count) throw Error('Frame exceeds the command buffer')
@@ -78,7 +80,7 @@ export async function replay(device, canvas) {
     reserve(total * stride)
 
     let encoder = device.createCommandEncoder()
-    const view = visible && context.getCurrentTexture().createView()
+    const view = visible && context.getCurrentTexture().createView({format: srgb})
     let first = 0
     for (let at = 6; at < count;) {
       if (words[at] === 1) {
@@ -122,7 +124,7 @@ export async function replay(device, canvas) {
       if (regular) device.queue.writeBuffer(draws, first * stride, words, data, size * 20)
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store',
-          clearValue: [...clear.map(c => srgb(c) * a), a] }],
+          clearValue: [...clear.map(c => c * a), a] }],
         depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 }
       })
       let active

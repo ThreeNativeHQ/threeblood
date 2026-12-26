@@ -1,0 +1,40 @@
+namespace three
+
+priv struct DrawItem {
+    geometry: u32
+    batch: u32
+    instances: u32
+    clip: Matrix4
+    material: MeshBasicMaterial
+    groupOrder: f64
+    renderOrder: f64
+    z: f64
+    ordinal: u64
+}
+
+// Pull the six WebGPU clip planes back to the local box. Reject only when
+// the furthest corner is outside a plane. Instance bounds need a separate union.
+priv fn outside(box: BoxGeometry, clip: Matrix4) -> bool {
+    let m = clip.elements
+    for plane: u64 in 0..6 {
+        let axis = plane/2
+        let sign: f64 = if plane%2 == 0 { 1.0 } else { -1.0 }
+        let w: f64 = if plane == 4 { 0.0 } else { 1.0 }
+        let d = w*m[15]+sign*m[12+axis]
+        let reach = std.f64.abs((w*m[3]+sign*m[axis])*box.width)
+            + std.f64.abs((w*m[7]+sign*m[4+axis])*box.height)
+            + std.f64.abs((w*m[11]+sign*m[8+axis])*box.depth)
+        if d + 0.5*reach < 0.0 { return true }
+    }
+    false
+}
+
+priv fn compareDraws(a: DrawItem, b: DrawItem) -> Ordering {
+    if a.material.transparent != b.material.transparent {
+        return if a.material.transparent { Ordering.Greater } else { Ordering.Less }
+    }
+    if a.groupOrder != b.groupOrder { return if a.groupOrder < b.groupOrder { Ordering.Less } else { Ordering.Greater } }
+    if a.renderOrder != b.renderOrder { return if a.renderOrder < b.renderOrder { Ordering.Less } else { Ordering.Greater } }
+    if a.material.transparent && a.z != b.z { return if a.z > b.z { Ordering.Less } else { Ordering.Greater } }
+    if a.ordinal < b.ordinal { Ordering.Less } else if a.ordinal > b.ordinal { Ordering.Greater } else { Ordering.Equal }
+}
