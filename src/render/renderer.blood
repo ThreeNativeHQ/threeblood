@@ -1,0 +1,109 @@
+namespace three
+
+// Words in a frame: version, total words, width, height, CSS width, CSS height, then commands.
+// 1 upload: geometry id, position floats, indices, positions, indices.
+// 2 pass:   draws, linear RGBA clear, geometry id per draw, 20 floats per draw (MVP, color).
+priv const HEADER: u64 = 6
+
+pub struct WebGPURenderer {
+    priv words: Vec<u32>
+    priv uploaded: u32 = 0
+    priv width: f64 = 300.0
+    priv height: f64 = 150.0
+    priv pixelRatio: f64 = 1.0
+    priv clear: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
+    priv alpha: f64 = 0.0
+}
+
+pub fn WebGPURenderer.new() -> WebGPURenderer {
+    let r = WebGPURenderer { words: Vec.new() }
+    r.begin()
+    r
+}
+
+pub fn WebGPURenderer.setPixelRatio(mut r: WebGPURenderer, value: f64) { r.pixelRatio = value }
+pub fn WebGPURenderer.setSize(mut r: WebGPURenderer, width: f64, height: f64) {
+    r.width = width
+    r.height = height
+}
+pub fn WebGPURenderer.setClearColor(mut r: WebGPURenderer, hex: u32, alpha: f64) {
+    r.clear.setHex(hex)
+    r.alpha = alpha
+}
+
+priv fn WebGPURenderer.begin(mut r: WebGPURenderer) {
+    r.words.clear()
+    for i: u64 in 0..HEADER { r.words.push(0) }
+}
+
+priv fn collect(mut r: WebGPURenderer, mut node: Object3D, layers: Layers) -> u32 {
+    if !node.visible { return 0 }
+    let count = 0u32
+    if node.isMesh && layers.test(node.layers) {
+        count = 1
+        if node.geometry.id == 0 {
+            r.uploaded += 1
+            node.geometry.id = r.uploaded
+            r.words.push(1)
+            r.words.push(r.uploaded)
+            r.words.push(72)
+            r.words.push(36)
+            node.geometry.record(mut r.words)
+        }
+    }
+    for child in mut node.children { count += collect(mut r, mut child, layers) }
+    count
+}
+
+priv fn recordDraws(mut r: WebGPURenderer, node: Object3D, layers: Layers, view: Matrix4, mut slot: u64) {
+    if !node.visible { return }
+    if node.isMesh && layers.test(node.layers) {
+        r.words[slot] = node.geometry.id
+        slot += 1
+        let clip = Matrix4.new()
+        clip.multiplyMatrices(view, node.matrixWorld)
+        for i: u64 in 0..16 { push(mut r.words, clip.elements[i]) }
+        push(mut r.words, node.material.color.r)
+        push(mut r.words, node.material.color.g)
+        push(mut r.words, node.material.color.b)
+        push(mut r.words, 1.0)
+    }
+    for child in node.children { recordDraws(mut r, child, layers, view, mut slot) }
+}
+
+pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut camera: Object3D) {
+    scene.updateMatrixWorld(false)
+    camera.updateMatrixWorld(false)
+    let view = Matrix4.new()
+    view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    // Map clip z from the -1..1 range of updateProjectionMatrix to WebGPU's 0..1 range.
+    for col: u64 in 0..4 {
+        view.elements[col*4+2] = (view.elements[col*4+2] + view.elements[col*4+3]) * 0.5
+    }
+
+    let draws = collect(mut r, mut scene, camera.layers)
+    r.words.push(2)
+    r.words.push(draws)
+    push(mut r.words, r.clear.r)
+    push(mut r.words, r.clear.g)
+    push(mut r.words, r.clear.b)
+    push(mut r.words, r.alpha)
+    let slot = r.words.len()
+    for i: u32 in 0..draws { r.words.push(0) }
+    recordDraws(mut r, scene, camera.layers, view, mut slot)
+}
+
+// SDK entry only. Copies the frame out, or returns zero when it does not fit.
+pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
+    let n = r.words.len()
+    if n > out.len { return 0 }
+    r.words[0] = 1
+    r.words[1] = n.to_u32()
+    r.words[2] = std.f64.floor(r.width * r.pixelRatio).to_u32()
+    r.words[3] = std.f64.floor(r.height * r.pixelRatio).to_u32()
+    r.words[4] = r.width.to_u32()
+    r.words[5] = r.height.to_u32()
+    for i: u64 in 0..n { out[i] = r.words[i] }
+    r.begin()
+    n.to_u32()
+}

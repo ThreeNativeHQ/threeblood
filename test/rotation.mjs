@@ -16,7 +16,8 @@ try {
   writeFileSync(cwd+'/main.blood', `namespace probe
 pub fn root() {}
 pub fn changed(mut obj: three.Object3D) { obj.position.x += 1.0 }
-pub fn marker(x: f64) -> f64 {
+pub fn start() -> three.Object3D { three.Scene.new() }
+pub fn marker(mut scene: three.Object3D, x: f64) -> f64 {
     let cube = three.Object3D.new()
     // cube.rotation.y = 2.0
     cube.rotation.y += 1.0

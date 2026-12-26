@@ -7,16 +7,30 @@ clang --version | grep -F 'clang version 23.1.7' >/dev/null
 wasm-ld --version | grep -F 'LLD 23.1.7' >/dev/null
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/examples" "$work/tools" dist
+mkdir -p "$work/tools" dist
 cp -R "$root/src" "$work/"
-echo 'Workspace { members: ["src", "examples/probe", "tools/web"] }' > "$work/workspace.blood"
-cp -R "$root/tools/web" "$work/tools/"
-cp -R "$1" "$work/examples/probe"
-for file in "$work"/examples/probe/*.blood; do
-    [ "$file" = "$work/examples/probe/package.blood" ] && continue
+cp -R "$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std" "$work/"
+cp "$root/tools/runtime/state.blood" "$work/std/threeblood.blood"
+cp -R "$1" "$work/game"
+# The boundary probe exports marker and keeps its own entry and host. Games use the WebGPU renderer.
+if grep -qs 'pub fn marker(' "$1"/*.blood; then
+    entry=tools/web host=$root/host/web
+    cp -R "$root/tools/web" "$work/tools/"
+else
+    entry=tools/gpu host=$root/host/web/gpu
+    name=$(grep -m1 -o 'name: "[A-Za-z0-9_]*"' "$1/package.blood")
+    name=${name#*\"} name=${name%\"}
+    mkdir "$work/tools/gpu"
+    for file in entry package; do
+        sed "s/GAME/$name/g" "$root/tools/gpu/$file.blood" > "$work/tools/gpu/$file.blood"
+    done
+fi
+echo "Workspace { members: [\"std\", \"src\", \"game\", \"$entry\"] }" > "$work/workspace.blood"
+for file in "$work"/game/*.blood; do
+    [ "$file" = "$work/game/package.blood" ] && continue
     "$root/.tools/rotation" < "$file" > "$work/expanded"
     cp "$work/expanded" "$file"
 done
 (cd "$work" && "$blood" build web.root --release --emit cdylib --target wasm32-unknown-unknown -o app.wasm)
-cp "$work/app.wasm" "$root"/host/web/* dist/
+cp "$work/app.wasm" "$host"/*.* dist/
 cp "$root/src/core/LICENSE-three" dist/

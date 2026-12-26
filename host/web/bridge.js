@@ -14,6 +14,7 @@ export async function bridge(module) {
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
   const { exports: wasm } = await WebAssembly.instantiate(module)
   wasm.__wasm_call_ctors()
+  const app = wasm.start()
   const input = wasm.blood_alloc(12, 16)
   const output = wasm.blood_alloc(capacity * 4, 16)
   if (!input || !output) throw Error('Frame allocation failed')
@@ -37,7 +38,7 @@ export async function bridge(module) {
       events[2] = x
       stats.inputBytes += 12
       stats.calls++
-      const bytes = wasm.frame(input, 3, output, capacity)
+      const bytes = wasm.frame(app, input, 3, output, capacity)
       refresh()
       submit(words, bytes, generation, count, draw)
     }

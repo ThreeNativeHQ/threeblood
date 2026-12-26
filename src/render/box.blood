@@ -1,0 +1,36 @@
+// Port of three r188 BoxGeometry with one segment per side. See LICENSE-three.
+namespace three
+
+// id is zero until a renderer uploads the geometry. Clones made after that share the upload.
+pub struct BoxGeometry { priv id: u32 = 0, priv width: f64, priv height: f64, priv depth: f64 }
+
+pub fn BoxGeometry.new(width: f64, height: f64, depth: f64) -> BoxGeometry {
+    BoxGeometry { width, height, depth }
+}
+
+priv fn push(mut out: Vec<u32>, value: f64) { out.push(value.to_f32().to_bits()) }
+
+// Writes 24 xyz positions, then 36 indices.
+fn BoxGeometry.record(box: BoxGeometry, mut out: Vec<u32>) {
+    let size: [f64; 3] = [box.width * 0.5, box.height * 0.5, box.depth * 0.5]
+    // Each side lists its u, v and w axes, then the u, v and w directions.
+    let axes: [[u64; 3]; 6] = [[2,1,0], [2,1,0], [0,2,1], [0,2,1], [0,1,2], [0,1,2]]
+    let signs: [[f64; 3]; 6] = [
+        [-1.0,-1.0,1.0], [1.0,-1.0,-1.0], [1.0,1.0,1.0], [1.0,-1.0,-1.0], [1.0,-1.0,1.0], [-1.0,-1.0,-1.0]
+    ]
+    for side: u64 in 0..6 {
+        for corner: u64 in 0..4 {
+            let x = if corner % 2 == 0 { -1.0 } else { 1.0 }
+            let y = if corner < 2 { -1.0 } else { 1.0 }
+            let p: [f64; 3] = [0.0, 0.0, 0.0]
+            p[axes[side][0]] = x * signs[side][0]
+            p[axes[side][1]] = y * signs[side][1]
+            p[axes[side][2]] = signs[side][2]
+            for i: u64 in 0..3 { push(mut out, p[i] * size[i]) }
+        }
+    }
+    let quad: [u32; 6] = [0, 2, 1, 2, 3, 1]
+    for side: u32 in 0..6 {
+        for i: u64 in 0..6 { out.push(side * 4 + quad[i]) }
+    }
+}
