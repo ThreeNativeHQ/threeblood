@@ -12,19 +12,25 @@ export async function replay(device, canvas) {
     @vertex fn vertex(@location(0) position: vec3f, @builtin(instance_index) i: u32) -> Out {
       return Out(draws[i].clip * vec4f(position, 1), draws[i].color);
     }
+    struct Batch { draw: Draw, matrices: array<mat4x4f> }
+    @group(0) @binding(1) var<storage, read> batch: Batch;
+    @vertex fn instanced(@location(0) position: vec3f, @builtin(instance_index) i: u32) -> Out {
+      return Out(batch.draw.clip * (batch.matrices[i] * vec4f(position, 1)), batch.draw.color);
+    }
     @fragment fn fragment(in: Out) -> @location(0) vec4f {
       let c = in.color.rgb;
       return vec4f(select(1.055 * pow(c, vec3f(0.41666)) - 0.055, c * 12.92, c < vec3f(0.0031308)), in.color.a);
     }
   ` })
-  const pipeline = await device.createRenderPipelineAsync({
+  const createPipeline = entryPoint => device.createRenderPipelineAsync({
     layout: 'auto',
-    vertex: { module, buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
+    vertex: { module, entryPoint, buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
     fragment: { module, targets: [{ format }] },
     primitive: { cullMode: 'back' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' }
   })
-  const geometries = new Map()
+  const [pipeline, instanced] = await Promise.all([createPipeline('vertex'), createPipeline('instanced')])
+  const geometries = new Map(), batches = new Map()
   let depth, draws, group
 
   // One storage buffer holds every pass of a frame. Each pass draws from its own first instance.
@@ -45,7 +51,7 @@ export async function replay(device, canvas) {
 
   function draw(words, floats, count) {
     if (!count) throw Error('Frame exceeds the command buffer')
-    if (words[0] !== 1 || words[1] !== count) throw Error('Invalid frame')
+    if (words[0] !== 2 || words[1] !== count) throw Error('Invalid frame')
     const [, , width, height, cssWidth, cssHeight] = words
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width
@@ -64,13 +70,14 @@ export async function replay(device, canvas) {
     let total = 0
     for (let at = 6; at < count;) {
       if (words[at] === 1) at += 4 + words[at + 2] + words[at + 3]
-      else if (words[at] === 2) { total += words[at + 1]; at += 6 + words[at + 1] * 21 }
+      else if (words[at] === 2) { total += words[at + 1]; at += 6 + words[at + 1] * 23 }
+      else if (words[at] === 3) { at += 3 + words[at + 2] }
       else throw Error('Invalid command')
-      if (at > count) throw Error('Invalid command')
+      if (!Number.isInteger(at) || at > count) throw Error('Invalid command')
     }
     reserve(total * stride)
 
-    const encoder = device.createCommandEncoder()
+    let encoder = device.createCommandEncoder()
     const view = visible && context.getCurrentTexture().createView()
     let first = 0
     for (let at = 6; at < count;) {
@@ -83,25 +90,63 @@ export async function replay(device, canvas) {
         at += 4 + vertices + indices
         continue
       }
-      const size = words[at + 1], ids = at + 6, data = ids + size, a = floats[at + 5], clear = [...floats.subarray(at + 2, at + 5)]
+      if (words[at] === 3) {
+        const id = words[at + 1], length = words[at + 2]
+        let batch = batches.get(id)
+        if (length % 16) throw Error('Incomplete instance matrix')
+        if (!batch || batch.capacity !== length / 16) {
+          batch?.buffer.destroy()
+          const buffer = device.createBuffer({ size: stride + Math.max(16, length) * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+          const group = device.createBindGroup({ layout: instanced.getBindGroupLayout(0),
+            entries: [{ binding: 1, resource: { buffer } }] })
+          batch = { buffer, group, capacity: length / 16 }
+          batches.set(id, batch)
+        }
+        if (length) device.queue.writeBuffer(batch.buffer, stride, words, at + 3, length)
+        at += 3 + length
+        continue
+      }
+      const size = words[at + 1], ids = at + 6, data = ids + size * 3, a = floats[at + 5], clear = [...floats.subarray(at + 2, at + 5)]
       at = data + size * 20
       if (!visible) continue
-      if (size) device.queue.writeBuffer(draws, first * stride, words, data, size * 20)
+      let regular = false, usesBatch = false
+      for (let i = 0; i < size; i++) {
+        const id = words[ids + i * 3 + 1]
+        if (!id) { regular = true; continue }
+        usesBatch = true
+        const batch = batches.get(id)
+        if (!batch || words[ids + i * 3 + 2] > batch.capacity) throw Error('Invalid instance range')
+        device.queue.writeBuffer(batch.buffer, 0, words, data + i * 20, 20)
+      }
+      if (regular) device.queue.writeBuffer(draws, first * stride, words, data, size * 20)
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store',
           clearValue: [...clear.map(c => srgb(c) * a), a] }],
         depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 }
       })
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, group)
+      let active
       for (let i = 0; i < size; i++) {
-        const geometry = geometries.get(words[ids + i])
+        const atDraw = ids + i * 3
+        const geometry = geometries.get(words[atDraw])
+        const batch = batches.get(words[atDraw + 1])
+        const binding = batch ? batch.group : group
+        if (active !== binding) {
+          pass.setPipeline(batch ? instanced : pipeline)
+          pass.setBindGroup(0, binding)
+          active = binding
+        }
         pass.setVertexBuffer(0, geometry.vertices)
         pass.setIndexBuffer(geometry.indices, 'uint32')
-        pass.drawIndexed(geometry.count, 1, 0, 0, first + i)
+        pass.drawIndexed(geometry.count, words[atDraw + 2], 0, 0, batch ? 0 : first + i)
       }
       pass.end()
       first += size
+      // Submit before a later pass can overwrite the same batch matrices or camera.
+      if (usesBatch && at < count) {
+        device.queue.submit([encoder.finish()])
+        encoder = device.createCommandEncoder()
+      }
     }
     device.queue.submit([encoder.finish()])
   }
@@ -112,6 +157,8 @@ export async function replay(device, canvas) {
       indices.destroy()
     }
     geometries.clear()
+    for (const {buffer} of batches.values()) buffer.destroy()
+    batches.clear()
     depth?.destroy()
     draws?.destroy()
     context.unconfigure()

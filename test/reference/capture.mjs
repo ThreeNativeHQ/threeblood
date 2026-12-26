@@ -78,7 +78,7 @@ async function setup({overlap,callbacks}) {
   }
 }
 
-async function difference(images) {
+export async function difference(images) {
   const [a, b] = await Promise.all(images.map(async base64 => {
     const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + base64)).blob())
     const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')

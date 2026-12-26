@@ -65,3 +65,9 @@ Apply the [r188 compatibility and measurement rules](README.md).
 `node test/cube.mjs` passed on Chromium 161 with hardware WebGPU. Missing GPU, null adapter and rejected device requests each produced a visible error and zero draws. Cube GPU uploads were 80 bytes per measured frame. The probe now retains an Object3D with a child across frames. It needs four startup allocations including the two original protocol buffers, with zero additional allocations during the 600-frame tests. Verified with `node test/boundary.mjs` and `node test/consumer.mjs`. The PRD-002 speed gate is still open.
 
 Scene hooks currently receive renderer, scene and camera. The canvas-only path omits the null render target. Per-mesh callbacks, transparent sorting, general lights, clipping, render targets, and the comparative CPU and GPU controls remain open. Keep the phase checks open until these cases and the PRD-002 dependency are verified.
+
+### Instanced boxes
+
+`node test/instances.mjs` checks a 32×32 grid and a 100×100 grid using `InstancedMesh.new`, `setMatrixAt` and `instanceMatrix.needsUpdate`. Both engines issued one indexed draw, one render pass and one submission per inspected frame. Two 1080p samples per size matched exactly. The largest instance matrix discrepancy was 5.56e-17 or less. Both uploaded 64 bytes per instance. Blood also uploaded 80 bytes per batch.
+
+Default r188 performs a separate color conversion pass. The matched test writes fixed display colors directly through the linear canvas path on r188 and uses Blood's inline conversion. Discard earlier timings from unequal passes. This fixture covers opaque boxes with one SDK renderer per scene. Multiple renderers sharing a mesh, matrix buffer replacement, instance colors and disposal of individual meshes remain unverified. `node test/render.mjs`, `node test/cube.mjs` and `node test/arena.mjs` passed after the command format change.

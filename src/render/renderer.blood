@@ -2,7 +2,8 @@ namespace three
 
 // Words in a frame: version, total words, width, height, CSS width, CSS height, then commands.
 // 1 upload: geometry id, position floats, indices, positions, indices.
-// 2 pass:   draws, linear RGBA clear, geometry id per draw, 20 floats per draw (MVP, color).
+// 2 pass:   draws, linear RGBA clear, (geometry id, batch id, count) per draw, 20 floats per draw (MVP, color).
+// 3 upload: batch id, float count, column-major instance matrices.
 priv const HEADER: u64 = 6
 
 pub struct WebGPURenderer {
@@ -50,6 +51,17 @@ priv fn collect(mut r: WebGPURenderer, mut node: Object3D, layers: Layers) -> u3
             r.words.push(36)
             node.geometry.record(mut r.words)
         }
+        if node.isInstancedMesh && (node.instanceMatrix.id == 0 || node.instanceMatrix.needsUpdate) {
+            if node.instanceMatrix.id == 0 {
+                r.uploaded += 1
+                node.instanceMatrix.id = r.uploaded
+            }
+            r.words.push(3)
+            r.words.push(node.instanceMatrix.id)
+            r.words.push(node.instanceMatrix.array.len().to_u32())
+            for value in node.instanceMatrix.array { r.words.push(value.to_bits()) }
+            node.instanceMatrix.needsUpdate = false
+        }
     }
     for child in mut node.children { count += collect(mut r, mut child, layers) }
     count
@@ -59,7 +71,9 @@ priv fn recordDraws(mut r: WebGPURenderer, node: Object3D, layers: Layers, view:
     if !node.visible { return }
     if node.isMesh && layers.test(node.layers) {
         r.words[slot] = node.geometry.id
-        slot += 1
+        r.words[slot+1] = node.instanceMatrix.id
+        r.words[slot+2] = if node.isInstancedMesh { node.count } else { 1 }
+        slot += 3
         let clip = Matrix4.new()
         clip.multiplyMatrices(view, node.matrixWorld)
         for i: u64 in 0..16 { push(mut r.words, clip.elements[i]) }
@@ -91,7 +105,7 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut cam
     push(mut r.words, r.clear.b)
     push(mut r.words, r.alpha)
     let slot = r.words.len()
-    for i: u32 in 0..draws { r.words.push(0) }
+    for i: u32 in 0..draws*3 { r.words.push(0) }
     recordDraws(mut r, scene, camera.layers, view, mut slot)
     let after = scene.onAfterRender
     after(mut r, mut scene, mut camera)
@@ -101,7 +115,7 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut cam
 pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
     let n = r.words.len()
     if n > out.len { return 0 }
-    r.words[0] = 1
+    r.words[0] = 2
     r.words[1] = n.to_u32()
     r.words[2] = std.f64.floor(r.width * r.pixelRatio).to_u32()
     r.words[3] = std.f64.floor(r.height * r.pixelRatio).to_u32()
