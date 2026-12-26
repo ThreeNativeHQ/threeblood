@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, copyFileSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
+import { Object3D } from 'three'
+import { bridge } from '../host/web/bridge.js'
+
+const cwd = mkdtempSync(tmpdir()+'/threeblood-rotation-')
+try {
+  copyFileSync('examples/probe/package.blood',cwd+'/package.blood')
+  const node = new Object3D()
+  node.rotation.y += 1
+  const expected = node.quaternion.y
+  node.quaternion.x = 0.25
+  writeFileSync(cwd+'/main.blood', `namespace probe
+pub fn root() {}
+pub fn marker(x: f64) -> f64 {
+    let cube = three.Object3D.new()
+    // cube.rotation.y = 2.0
+    cube.rotation.y += 1.0
+    if std.f64.abs(cube.quaternion.y - ${expected}) > 1e-10 { return 1.0 }
+    cube.quaternion.x = 0.25
+    if std.f64.abs(cube.rotation.x - ${node.rotation.x}) > 1e-10 { return 2.0 }
+    x
+}`)
+  execFileSync(resolve('tools/web/build'),['.'], {cwd,stdio:'inherit'})
+  const engine = await bridge(new WebAssembly.Module(readFileSync(cwd+'/dist/app.wasm')))
+  let value
+  engine.frame(17,1,x=>{value=x})
+  assert.equal(value,17)
+  console.log('Immediate bidirectional rotation reads match r188')
+} finally {
+  rmSync(cwd,{recursive:true})
+}

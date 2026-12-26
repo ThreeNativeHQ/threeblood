@@ -70,3 +70,27 @@ priv fn update(mut node: Object3D, parent: Matrix4, root: bool, force: bool) {
 pub fn Object3D.updateMatrixWorld(mut node: Object3D, force: bool) {
     update(mut node, Matrix4.new(), true, force)
 }
+
+// detachAt transfers ownership while retaining the former world transform for attach.
+pub fn Object3D.detachAt(mut node: Object3D, index: u64) -> Object3D fails { std.NotFound } {
+    node.updateMatrixWorld(true)
+    let child = node.removeAt(index)?
+    child.matrix = child.matrixWorld.clone()
+    child.matrix.decompose(mut child.position, mut child.quaternion, mut child.scale)
+    fromQuaternion(child.quaternion, mut child.rotation)
+    child
+}
+
+pub fn Object3D.attach(mut node: Object3D, move child: Object3D) -> view Object3D from { node } {
+    node.updateMatrixWorld(true)
+    let local = node.matrixWorld.clone()
+    local.invert()
+    let object = move child
+    if object.matrixAutoUpdate { object.updateMatrix() }
+    local.multiply(object.matrix)
+    object.matrix = move local
+    object.matrix.decompose(mut object.position, mut object.quaternion, mut object.scale)
+    fromQuaternion(object.quaternion, mut object.rotation)
+    update(mut object, node.matrixWorld, false, true)
+    node.add(move object)
+}

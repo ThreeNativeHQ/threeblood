@@ -85,3 +85,7 @@ pub fn check() -> f64 {
 ```
 
 The seeded test now compares 56 values per case including XYZ Euler to quaternion conversion, matrix composition and multiplication, Box3 expansion and RGB writes. Case 3 initially lost NaN in the minimum Z bound. Using IEEE minimum and maximum fixed the discrepancy. Signed zero, infinities and NaN are compared explicitly.
+
+João chose immediate rotation consistency on 2026-12-26. With ordinary fields, assigning rotation.y = 1 left quaternion.y at zero in a Blood test. r188 returned 0.479425538604203 immediately. The SDK now uses the parser from 037eb2aa20363c98c916fedfe5dfd4d4d20b1e56 to insert a paired write after direct XYZ rotation or quaternion component assignments in the probe. `node test/rotation.mjs` failed before this change and passed afterward. This is syntactic and currently limited to direct component assignments. Arbitrary alias writes and other Euler orders are unverified.
+
+`node test/scene.mjs` passed hierarchy, forced world update, direct matrix edits, child removal and replacement, event snapshots, layers, nested camera projection and attach cases. Listener identity uses a name because Blood function pointers lack equality. The graph transfers ownership on removal. This leaves general JS alias behavior unverified.

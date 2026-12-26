@@ -1,0 +1,27 @@
+namespace rotation
+
+// Emit the paired write after an assignment, using the compiler's UTF-8 source spans.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, blood.Rejected } {
+    let raw = std.sys.Stdio.read_all_bytes(16777216)?
+    let src = raw.to_str()?
+    let tree = blood.parse(src)?
+    let cursor: u64 = 0
+    for expr in tree.exprs {
+        let .Assign { place, .. } = expr.kind else { continue }
+        let .Field { base, name } = tree.exprs[place.index()].kind else { continue }
+        let .Field { base: receiver, name: field } = tree.exprs[base.index()].kind else { continue }
+        if field != "rotation" && field != "quaternion" { continue }
+        if name != "x" && name != "y" && name != "z" && name != "w" { continue }
+        let span = tree.exprs[receiver.index()].span
+        let obj = raw.to_str_range(span.lo.to_u64(), span.hi.to_u64())?
+        let end = expr.span.hi.to_u64()
+        std.sys.Stdio.write_out(raw.to_str_range(cursor, end)?)?
+        if field == "rotation" {
+            std.sys.Stdio.write_out("; three.fromRotation($obj.rotation.clone(), mut $obj.quaternion)")?
+        } else {
+            std.sys.Stdio.write_out("; three.fromQuaternion($obj.quaternion.clone(), mut $obj.rotation)")?
+        }
+        cursor = end
+    }
+    std.sys.Stdio.write_out(raw.to_str_range(cursor, src.len)?)?
+}

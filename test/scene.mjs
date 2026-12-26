@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, mkdirSync } from 'node:fs'
-import { Object3D, Scene, Group, PerspectiveCamera } from 'three'
+import { Object3D, Scene, Group, PerspectiveCamera, Matrix4 } from 'three'
 
 mkdirSync('dist',{recursive:true})
 execFileSync(process.env.BLOOD || '.tools/blood', ['build','scene_test.root','--release','--emit','cdylib','--target','wasm32-unknown-unknown','-o','dist/scene.wasm'], {stdio:'inherit'})
@@ -60,6 +60,21 @@ camera.position.z = 4
 rig.add(camera)
 rig.updateMatrixWorld(false)
 expected.push(...camera.matrixWorldInverse.elements, ...camera.projectionMatrix.elements, ...camera.projectionMatrixInverse.elements)
+const source = new Group()
+source.position.set(4,3,2)
+source.scale.set(2,2,2)
+const box = new Object3D()
+box.position.set(1,2,3)
+box.rotation.set(0.25,0.375,0.5)
+source.add(box)
+const dest = new Group()
+dest.position.set(-1,0,-4)
+dest.attach(box)
+expected.push(...box.matrix.elements,...box.matrixWorld.elements)
+const mat = new Matrix4()
+mat.elements[0] = 0
+mat.decompose(dest.position,dest.quaternion,dest.scale)
+expected.push(dest.scale.x,dest.quaternion.w)
 expected.forEach((x,i) => {
   const equal = x === 0 || !Number.isFinite(x) ? Object.is(x,actual[i]) : Math.abs(x - actual[i]) <= 1e-10 * (1 + Math.abs(x))
   assert(equal, "Mismatch at " + i + " expected " + x + " got " + actual[i])

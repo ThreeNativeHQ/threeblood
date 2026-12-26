@@ -11,6 +11,7 @@ Install Clang and wasm-ld 23.1.7. From the repository root, install the pinned B
 mkdir -p .tools
 curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o .tools/blood.tar.gz
 echo '22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  .tools/blood.tar.gz' | sha256sum -c - && tar xf .tools/blood.tar.gz -C .tools
+tools/web/setup
 tools/web/build examples/probe
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ```
@@ -27,6 +28,9 @@ npx playwright install chromium --only-shell
 node test/contract.mjs
 node test/consumer.mjs
 node test/boundary.mjs
+node test/math.mjs
+node test/rotation.mjs
+node test/scene.mjs
 ```
 
 The contract test generates `dist/r188.jsonl` from the pinned reference. Each record has a specifier, symbol, member, behavior, fixture key, scope and owning PRD. A fixture key identifies a case to verify. It does not grant parity. Runtime paths are compared between Node and Chromium. Source JSDoc and type-only signatures supplement those paths. The initial classification conservatively leaves public APIs missing until behavior tests prove them. Check arena coverage again when the game ships.
