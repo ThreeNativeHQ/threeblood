@@ -70,8 +70,61 @@ Scene hooks currently receive renderer, scene and camera. The canvas-only path o
 
 `node test/instances.mjs` checks a 32×32 grid and a 100×100 grid using `InstancedMesh.new`, `setMatrixAt` and `instanceMatrix.needsUpdate`. Both engines issued one indexed draw, one render pass and one submission per inspected frame. Two 1080p samples per size matched exactly. The largest instance matrix discrepancy was 5.56e-17 or less. Both uploaded 64 bytes per instance. Blood also uploaded 80 bytes per batch.
 
-Default r188 performs a separate color conversion pass. The matched test writes fixed display colors directly through the linear canvas path on r188 and uses Blood's sRGB texture view. Discard earlier timings from unequal passes. This fixture covers opaque boxes with one SDK renderer per scene. Multiple renderers sharing a mesh, matrix buffer replacement, instance colors and disposal of individual meshes remain unverified. `node test/render.mjs`, `node test/cube.mjs` and `node test/arena.mjs` passed after the command format change.
+Default r188 performs a separate color conversion pass. Both engines use LinearSRGBColorSpace, the same two hex colors and opaque draws with blending disabled. Discard earlier timings from unequal passes. This fixture covers opaque boxes with one SDK renderer per scene. Multiple renderers sharing a mesh, matrix buffer replacement, instance colors and disposal of individual meshes remain unverified. `node test/render.mjs`, `node test/cube.mjs` and `node test/arena.mjs` passed after the command format change.
+
+#### Matched timings on 2026-12-26
+
+Run `BENCH=1 node test/instances.mjs` on hardware WebGPU. These runs used the SDK web build, Blood 0.0.23, Clang/LLD 23.1.7, Node 20.19.6, Chromium 161.0.8219.4, Ryzen 9 5900X and GeForce RTX 2080 driver 620.85.02. Each page rendered 1920×1080 at DPR 1 with the same perspective camera and deterministic grid. Both updated every matrix every frame with frustum culling disabled.
+
+Each series alternated which engine went first across seven pairs. Each measurement used 120 warmup frames and 600 samples. CPU includes transforms through queue submission. Completion includes waiting for the queue after each frame. A second loop drained every 12 frames to measure throughput with overlap. Ratios below are medians of paired r188 time divided by Blood time. Values above 1 favor Blood.
+
+| Series | Boxes | CPU p50 | CPU p95 | Completion p50 | Completion p95 | Pipelined mean |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 1024 | 1.182 | 1.094 | 0.487 | 0.915 | 1.007 |
+| 1 | 10000 | 1.491 | 1.442 | 1.047 | 1.022 | 1.105 |
+| 2 | 1024 | 1.105 | 1.067 | 0.958 | 0.997 | 1.010 |
+| 2 | 10000 | 1.113 | 1.120 | 0.987 | 0.979 | 1.032 |
+
+Another browser used the GPU during both series. Queue results changed across pairs, prompting the repeat. Treat these numbers as diagnostics. They do not measure GPU timestamps, presented FPS, startup or peak memory. A separate run lost its device and is excluded. The 1.5× CPU stretch target was not established consistently. Bulk copying matrices into the frame reduced the isolated 10,000-instance Wasm preparation median from 0.385 to 0.165 ms across eight trials. That microbenchmark excludes host replay.
+
+<details>
+<summary>Paired measurements in milliseconds</summary>
+
+Each group lists CPU p50 and p95, completion p50, p95 and mean, then pipelined mean. Even pairs ran r188 first.
+
+```text
+run boxes pair  r188                                Blood
+1  1024 0  0.165 0.390 1.355 4.295 1.760 0.508   0.100 0.240 1.235 4.125 1.764 0.598
+1  1024 1  0.115 0.225 1.175 3.725 1.617 0.507   0.100 0.220 2.415 5.515 2.818 0.538
+1  1024 2  0.130 0.285 1.595 4.595 2.342 0.575   0.110 0.280 3.320 5.020 3.144 0.571
+1  1024 3  0.110 0.180 1.240 4.870 2.063 0.618   0.095 0.185 3.220 4.905 3.251 0.552
+1  1024 4  0.125 0.245 1.515 4.810 2.266 0.688   0.085 0.135 3.150 7.010 3.167 0.623
+1  1024 5  0.110 0.195 1.970 5.330 2.506 0.689   0.085 0.120 1.225 4.475 1.969 0.621
+1  1024 6  0.105 0.175 1.865 4.490 2.491 0.723   0.090 0.160 1.425 5.115 2.288 0.871
+1 10000 0  0.760 1.300 4.110 5.790 4.017 0.895   0.455 0.790 3.635 5.650 3.413 0.846
+1 10000 1  0.695 0.945 3.960 5.295 3.957 0.871   0.445 0.650 3.605 5.815 3.418 0.916
+1 10000 2  0.820 1.375 4.350 6.295 4.327 1.029   0.660 1.225 4.155 6.275 4.109 0.914
+1 10000 3  0.855 1.500 3.930 6.460 3.918 1.008   0.555 1.040 3.875 5.740 3.688 0.793
+1 10000 4  0.820 1.385 3.915 6.200 3.756 0.938   0.550 0.995 3.950 6.005 3.817 0.902
+1 10000 5  0.765 1.395 3.980 6.260 3.769 0.984   0.520 0.920 4.110 6.125 4.203 0.891
+1 10000 6  0.825 1.350 4.060 5.660 3.801 0.991   0.615 1.285 3.660 6.005 3.609 0.821
+2  1024 0  0.155 0.290 1.885 5.010 2.552 0.613   0.100 0.180 1.555 4.445 2.240 0.697
+2  1024 1  0.110 0.190 1.720 4.525 2.398 0.643   0.110 0.210 1.890 5.130 2.542 0.676
+2  1024 2  0.125 0.270 2.005 4.810 2.534 0.711   0.120 0.235 2.500 5.210 2.726 0.656
+2  1024 3  0.105 0.175 1.775 4.590 2.392 0.620   0.095 0.165 3.025 4.735 2.597 0.614
+2  1024 4  0.105 0.180 1.720 4.700 2.421 0.625   0.095 0.165 1.495 4.715 2.245 0.584
+2  1024 5  0.105 0.160 3.410 5.205 3.123 0.729   0.095 0.150 3.290 5.005 2.904 0.751
+2  1024 6  0.110 0.195 3.400 5.385 3.111 0.752   0.105 0.195 3.550 5.355 3.523 0.602
+2 10000 0  0.510 0.720 3.715 5.465 3.535 0.738   0.450 0.710 3.765 5.345 3.664 0.716
+2 10000 1  0.615 1.055 4.025 5.935 3.910 0.945   0.440 0.610 3.675 5.320 3.543 0.749
+2 10000 2  0.540 0.920 3.945 5.405 3.769 0.815   0.485 0.765 3.885 5.545 3.659 0.790
+2 10000 3  0.490 0.765 3.605 5.225 3.255 0.848   0.440 0.675 3.630 5.180 3.292 0.689
+2 10000 4  0.515 0.840 3.860 5.195 3.639 0.857   0.570 0.920 4.060 5.780 3.898 0.842
+2 10000 5  0.490 0.885 3.555 5.410 3.159 0.734   0.455 0.790 3.875 5.525 3.716 0.748
+2 10000 6  0.500 0.835 3.580 5.335 3.155 0.813   0.540 0.985 3.805 5.525 3.581 0.742
+```
+</details>
 
 ### Transparent surfaces and frustum checks
 
-The renderer reuses a Blood draw list, checks non-instanced boxes against six clip planes, sorts transparent surfaces back to front and blends in linear space. The fixture submits a near box before a farther one and a fourth box outside the frustum. `node test/render.mjs` verified three draws per frame and no channel difference greater than one across three captures. This covers default depth writes and front faces. Culling aggregate instance bounds and intersecting transparent triangles are outside this test. `node test/cube.mjs` also verified a visible error and no further drawing after a shader error and device destruction.
+`node test/render.mjs` verified that half-alpha linear gray reads back within two levels of sRGB 137 and alpha 128. The renderer reuses a Blood draw list, checks non-instanced boxes against six clip planes, sorts transparent surfaces back to front and blends in linear space. The fixture submits a near box before a farther one and a fourth box outside the frustum. `node test/render.mjs` verified three draws per frame and no channel difference greater than one across three captures. This covers default depth writes and front faces. The fixture also places two instances outside opposite sides of the frustum. Blood tests individual instances until one is visible and skips the whole batch if none are visible. This differs from an aggregate bounding sphere. Intersecting transparent triangles remain outside this test. `node test/cube.mjs` also verified a visible error and no further drawing after a shader error and device destruction.

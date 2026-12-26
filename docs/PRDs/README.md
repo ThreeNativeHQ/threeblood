@@ -1,6 +1,6 @@
 # ThreeBlood · r188 plan
 
-Continue with [002](PRD-002-scene.md). The first milestone is a browser scene written entirely in Blood using the Three.js API. The [charter](../../CHARTER.md) governs all seven PRDs. PRDs 001–004 define v1. The boundary probe passes. Renderer timings remain unverified.
+Continue with [002](PRD-002-scene.md). The first milestone is a browser scene written entirely in Blood using the Three.js API. The [charter](../../CHARTER.md) governs all seven PRDs. PRDs 001–004 define v1. The boundary probe passes. See [003](PRD-003-renderer.md#instanced-boxes) for matched instancing timings. Arena presentation remains unverified.
 
 | Order | Deliverable | Depends on |
 |---|---|---|

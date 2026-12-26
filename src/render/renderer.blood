@@ -1,13 +1,18 @@
 namespace three
 
-// Words in a frame: version, total words, width, height, CSS width, CSS height, then commands.
+// Words in a frame: version, total words, width, height, CSS width, CSS height, command end, commands, then a packed matrix tail.
 // 1 upload: geometry id, position floats, indices, positions, indices.
-// 2 pass:   draws, linear RGBA clear, (geometry id, batch id, count) per draw, 20 floats per draw (MVP, color).
-// 3 upload: batch id, float count, column-major instance matrices.
-priv const HEADER: u64 = 6
+// 2 sRGB pass or 4 linear pass:   draws, linear RGBA clear, (geometry id, batch id, count) per draw, 20 floats per draw (MVP, color).
+// 3 upload: batch id, float count. Instance matrices follow the commands in upload order.
+priv const HEADER: u64 = 7
+
+pub const LinearSRGBColorSpace: str = "srgb-linear"
+pub const SRGBColorSpace: str = "srgb"
 
 pub struct WebGPURenderer {
+    outputColorSpace: str = "srgb"
     priv words: Vec<u32>
+    priv matrices: Vec<f32>
     priv items: Vec<DrawItem>
     priv uploaded: u32 = 0
     priv width: f64 = 300.0
@@ -18,7 +23,7 @@ pub struct WebGPURenderer {
 }
 
 pub fn WebGPURenderer.new() -> WebGPURenderer {
-    let r = WebGPURenderer { words: Vec.new(), items: Vec.new() }
+    let r = WebGPURenderer { words: Vec.new(), matrices: Vec.new(), items: Vec.new() }
     r.begin()
     r
 }
@@ -35,13 +40,14 @@ pub fn WebGPURenderer.setClearColor(mut r: WebGPURenderer, hex: u32, alpha: f64)
 
 priv fn WebGPURenderer.begin(mut r: WebGPURenderer) {
     r.words.clear()
+    r.matrices.clear()
     for i: u64 in 0..HEADER { r.words.push(0) }
 }
 
 priv fn recordMesh(mut r: WebGPURenderer, mut node: Object3D, view: Matrix4, groupOrder: f64) {
     let clip = Matrix4.new()
     clip.multiplyMatrices(view,node.matrixWorld)
-    if node.frustumCulled && !node.isInstancedMesh && outside(node.geometry,clip) { return }
+    if culled(node,clip) { return }
     if node.geometry.id == 0 {
         r.uploaded += 1
         node.geometry.id = r.uploaded
@@ -59,7 +65,7 @@ priv fn recordMesh(mut r: WebGPURenderer, mut node: Object3D, view: Matrix4, gro
         r.words.push(3)
         r.words.push(node.instanceMatrix.id)
         r.words.push(node.instanceMatrix.array.len().to_u32())
-        for value in node.instanceMatrix.array { r.words.push(value.to_bits()) }
+        r.matrices.append_copy(node.instanceMatrix.array)
         node.instanceMatrix.needsUpdate = false
     }
     let ordinal = r.items.len()
@@ -92,7 +98,7 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut cam
     collect(mut r,mut scene,camera.layers,view,0.0)
     let draws = r.items.len().to_u32()
     if draws > 1 { std.slice.sort_by(mut r.items,compareDraws) }
-    r.words.push(2)
+    r.words.push(if r.outputColorSpace == LinearSRGBColorSpace { 4 } else { 2 })
     r.words.push(draws)
     push(mut r.words, r.clear.r)
     push(mut r.words, r.clear.g)
@@ -116,15 +122,18 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut cam
 
 // SDK entry only. Copies the frame out, or returns zero when it does not fit.
 pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
-    let n = r.words.len()
+    let end = r.words.len()
+    let n = end+r.matrices.len()
     if n > out.len { return 0 }
-    r.words[0] = 2
+    r.words[0] = 3
     r.words[1] = n.to_u32()
     r.words[2] = std.f64.floor(r.width * r.pixelRatio).to_u32()
     r.words[3] = std.f64.floor(r.height * r.pixelRatio).to_u32()
     r.words[4] = r.width.to_u32()
     r.words[5] = r.height.to_u32()
-    for i: u64 in 0..n { out[i] = r.words[i] }
+    r.words[6] = end.to_u32()
+    for i: u64 in 0..end { out[i] = r.words[i] }
+    for i: u64 in 0..r.matrices.len() { out[end+i] = r.matrices[i].to_bits() }
     r.begin()
     n.to_u32()
 }

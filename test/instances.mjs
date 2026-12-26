@@ -70,17 +70,15 @@ async function vanilla(side){
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(75,1920/1080,.1,1000)
   camera.position.z=side/16
   const size=.05
-  // r188 otherwise runs an extra full-screen conversion pass. Supply display values
-  // for the two constant colors so a direct canvas write matches Blood's sRGB view.
-  const display=hex=>new T.Color().setHex(hex,T.LinearSRGBColorSpace)
-  const batch=new T.InstancedMesh(new T.BoxGeometry(size,size,size),new T.MeshBasicMaterial({color:display(0x44aa88)}),count)
+  // The same constant colors and linear canvas output avoid an extra conversion pass.
+  const batch=new T.InstancedMesh(new T.BoxGeometry(size,size,size),new T.MeshBasicMaterial({color:0x8ad5c1}),count)
   const mesh=new T.Object3D()
   batch.frustumCulled=false // All instances stay visible. Neither arm needs a bounds check.
   scene.add(batch)
   const renderer=new T.WebGPURenderer()
   renderer.setSize(1920,1080)
   renderer.outputColorSpace=T.LinearSRGBColorSpace
-  renderer.setClearColor(display(0x101820),1)
+  renderer.setClearColor(0x475666,1)
   await renderer.init()
   if(!renderer.backend.isWebGPUBackend)throw Error('fallback')
   renderer.domElement.style.display='block'
@@ -114,7 +112,16 @@ async function measure(){
   const elapsed=performance.now()-start
   cpu.sort();done.sort()
   if(window.failure||document.querySelector('p')?.textContent)throw Error(window.failure||document.querySelector('p').textContent)
-  return [cpu[299],cpu[569],done[299],done[569],elapsed/600]
+  // Also allow CPU and GPU overlap. Drain every twelve frames to bound the backlog.
+  // A headless queue drain is not a display presentation timestamp.
+  for(let i=-120;i<600;i++){
+    if(!i) start=performance.now()
+    draw((i+120)*1000/120)
+    if((i+1)%12===0) await queue.onSubmittedWorkDone()
+  }
+  const pipelined=(performance.now()-start)/600
+  if(window.failure||document.querySelector('p')?.textContent)throw Error(window.failure||document.querySelector('p').textContent)
+  return [cpu[299],cpu[569],done[299],done[569],elapsed/600,pipelined]
 }
 for(const side of [32,100]) await compare(side)
 
@@ -178,7 +185,7 @@ async function compare(side){
         console.log(JSON.stringify(result))
         ratios.push(result.three.map((v,i)=>v/result.blood[i]))
       }
-      console.log('Median paired ratios (r188 / Blood) CPU p50,p95 then queue completion p50,p95,mean',
+      console.log('Median paired ratios (r188 / Blood) CPU p50,p95 then queue completion p50,p95,mean and pipelined mean',
         ratios[0].map((_,i)=>ratios.map(row=>row[i]).sort((a,b)=>a-b)[3]))
     })
   } finally {rmSync(cwd,{recursive:true,force:true})}

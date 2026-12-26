@@ -44,6 +44,17 @@ if(import.meta.filename===process.argv[1]) await withTwoPassCube(cwd=>browser(cw
       const n=e.frame(app,i,ptr,1024)
       draw(new Uint32Array(e.memory.buffer,ptr,n),new Float32Array(e.memory.buffer,ptr,n),n)
       if(live.size!==4) throw Error('Expected depth, draws, vertices and indices')
+      if(i===0){
+        // Half-alpha linear gray should read back as unpremultiplied sRGB.
+        const words=new Uint32Array([3,13,64,64,64,64,13,2,0,0,0,0,0])
+        const floats=new Float32Array(words.buffer)
+        floats.set([.25,.25,.25,.5],9)
+        draw(words,floats,words.length)
+        const ctx=new OffscreenCanvas(1,1).getContext('2d')
+        ctx.drawImage(canvas,0,0)
+        const pixel=ctx.getImageData(0,0,1,1).data
+        if(pixel.some((v,j)=>Math.abs(v-(j===3?128:137))>2)) throw Error('Bad clear '+pixel)
+      }
       draw.dispose()
       e.dispose(app)
       if(live.size) throw Error('Resource leak on cycle '+i)
@@ -107,6 +118,13 @@ if(import.meta.filename===process.argv[1]) {
     let outside = three.Mesh.new(three.BoxGeometry.new(1.0,1.0,1.0), three.MeshBasicMaterial.new(color: 0xffffff))
     outside.position.x = 100.0
     scene.add(move outside)
+    let hidden = three.InstancedMesh.new(three.BoxGeometry.new(1.0,1.0,1.0), three.MeshBasicMaterial.new(color: 0xffffff), 2)
+    let m = three.Matrix4.new()
+    m.elements[12] = -100.0
+    hidden.setMatrixAt(0,m)
+    m.elements[12] = 100.0
+    hidden.setMatrixAt(1,m)
+    scene.add(move hidden)
     App { scene,`)
     writeFileSync(file,source)
     execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})

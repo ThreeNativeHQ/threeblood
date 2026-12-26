@@ -24,9 +24,9 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 - [x] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: 256 seeded cases × 102 values, including all six Euler orders, receiver views and clone isolation. Direct SDK pair updates passed node test/rotation.mjs. Blood syntax limits are below.
 - [x] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: 175 values matched r188 for direct edits, forced updates, callback removal, reparenting, layers and nested camera projection and view inverses.
-- [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: pending.
+- [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: see [scene retest](#scene-update-retest-on-2026-12-26).
 - [x] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: node test/scene.mjs matched r188 when a removed child was mutated after a new insertion at index zero.
-- [ ] AC-5 [local] A 16-node control meets the p95 limit. — proof: `node test/scene-speed.mjs` — Evidence: pending.
+- [ ] AC-5 [local] A 16-node control meets the p95 limit. — proof: `node test/scene-speed.mjs` — Evidence: see [scene retest](#scene-update-retest-on-2026-12-26).
 
 ## Integration Ledger
 
@@ -112,3 +112,58 @@ The prototype command above is now `node test/packed-speed.mjs`. The required `n
 ### Seeded compatibility scope
 
 `node test/math.mjs` now compares 102 values across each of 256 inputs, including both signs of the gimbal lock, all six Euler orders, rotations reconstructed from quaternions and results read from the returned receiver and its binding. The seed uses consecutive mutations and a cloned right operand as described above. Identity is limited to the lifetime of a Blood view. `node test/rotation.mjs` caught stale quaternion values after assigning rotation.order. Rebuild the SDK transform with `tools/web/setup` after pulling this change. `node test/scene.mjs` also exercises zoom, FOV and portrait aspect after changing an ancestor.
+
+### Scene update retest on 2026-12-26
+
+`node test/scene-speed.mjs` passed snapshot and checksum comparisons but failed the 2× throughput assertion. Each row below uses seven alternating pairs in Chromium 161 on the Ryzen 9 5900X. Ratios are median paired r188 time divided by Blood time. These are world transforms without rendering. The roadmap gives no numeric p95 limit for the 16-node control, so AC-5 remains open.
+
+| Nodes | Depth | Changing | p50 ratio | p95 ratio |
+|---:|---:|---:|---:|---:|
+| 16 | 2 | all | 1.000 | 0.889 |
+| 16 | 2 | every 100th | 0.857 | 1.222 |
+| 16 | 2 | none | 1.000 | 1.000 |
+| 16 | 64 | all | 0.875 | 0.800 |
+| 16 | 64 | every 100th | 0.875 | 1.000 |
+| 16 | 64 | none | 1.000 | 1.111 |
+| 10000 | 2 | all | 1.147 | 1.067 |
+| 10000 | 2 | every 100th | 1.027 | 1.010 |
+| 10000 | 2 | none | 1.101 | 1.083 |
+| 10000 | 64 | all | 1.091 | 1.107 |
+| 10000 | 64 | every 100th | 0.935 | 0.822 |
+| 10000 | 64 | none | 1.101 | 1.133 |
+
+<details>
+<summary>Fully changing pairs in microseconds per step</summary>
+
+```text
+nodes depth pair  r188 p50/p95  Blood p50/p95
+   16  2 0    0.469    0.625    0.547    0.703
+   16  2 1    0.469    0.547    0.547    0.781
+   16  2 2    0.469    0.625    0.469    0.625
+   16  2 3    0.469    0.703    0.469    0.625
+   16  2 4    0.469    0.625    0.469    0.625
+   16  2 5    0.469    0.547    0.547    0.781
+   16  2 6    0.469    0.547    0.469    0.625
+   16 64 0    0.547    0.703    0.625    0.781
+   16 64 1    0.547    0.625    0.625    0.859
+   16 64 2    0.547    0.625    0.625    0.859
+   16 64 3    0.547    0.703    0.625    0.859
+   16 64 4    0.547    0.625    0.625    0.781
+   16 64 5    0.547    0.703    0.625    0.781
+   16 64 6    0.547    0.625    0.625    0.859
+10000  2 0  435.000  555.000  375.000  520.000
+10000  2 1  440.000  650.000  375.000  490.000
+10000  2 2  430.000  550.000  375.000  460.000
+10000  2 3  435.000  605.000  400.000  600.000
+10000  2 4  430.000  530.000  380.000  530.000
+10000  2 5  435.000  595.000  375.000  470.000
+10000  2 6  420.000  515.000  385.000  505.000
+10000 64 0  495.000  595.000  470.000  615.000
+10000 64 1  560.000 1225.000  500.000  700.000
+10000 64 2  600.000 1405.000  520.000 1075.000
+10000 64 3  505.000  815.000  515.000  945.000
+10000 64 4  540.000  955.000  495.000  660.000
+10000 64 5  555.000  985.000  500.000  890.000
+10000 64 6  525.000  740.000  520.000 1030.000
+```
+</details>

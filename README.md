@@ -37,6 +37,7 @@ node test/cube.mjs
 node test/render.mjs
 node test/render-speed.mjs
 node test/instances.mjs
+BENCH=1 node test/instances.mjs  # optional paired WebGPU timings against r188
 node test/assets.mjs
 node test/playback.mjs
 node test/game.mjs
