@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { once } from 'node:events'
 
-export async function browser(root, run) {
+export async function browser(root, run, before) {
   const server = createServer(async (req, res) => {
     const file = resolve(root, '.' + req.url)
     try {
@@ -20,8 +20,11 @@ export async function browser(root, run) {
   await once(server, 'listening')
   let chrome
   try {
-    chrome = await chromium.launch()
+    chrome = await chromium.launch({args:['--enable-unsafe-webgpu','--use-angle=vulkan','--enable-features=Vulkan']})
     const page = await chrome.newPage()
+    page.on("pageerror", e => console.error(e))
+    page.on("console", m => { if (m.type() === "error") console.error(m.text()) })
+    await before?.(page)
     await page.goto('http://127.0.0.1:' + server.address().port + '/index.html')
     await run(page)
   } finally {
