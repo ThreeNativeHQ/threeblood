@@ -1,0 +1,24 @@
+// Single-threaded Wasm only. The host owns one private pointer until release.
+// A trap invalidates the entire instance. Do not resume or drop a trapped instance.
+namespace std.web
+
+pub fn pin<T>(move state: T) -> u32 needs { std.Unsafe } {
+    let ptr = std.rt.cell_alloc_aligned(std.mem.size_of<T>(), std.mem.align_of<T>())
+    assert ptr > 0 && ptr <= 0xffffffff
+    std.rt.cell_store_at<T>(ptr, move state)
+    ptr.to_u32()
+}
+
+pub fn step<T, R>(ptr: u32, apply: (mut T) -> R from { apply }) -> R needs { std.Unsafe } {
+    assert ptr != 0
+    let state = std.rt.cell_load_at<T>(ptr.to_u64())
+    let result = apply(mut state)
+    std.rt.cell_store_at<T>(ptr.to_u64(), move state)
+    result
+}
+
+pub fn release<T>(ptr: u32) needs { std.Unsafe } {
+    assert ptr != 0
+    let state = std.rt.cell_load_at<T>(ptr.to_u64())
+    std.rt.cell_free(ptr.to_u64())
+}

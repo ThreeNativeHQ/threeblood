@@ -6,6 +6,8 @@ import { once } from 'node:events'
 
 export async function browser(root, run, before) {
   const server = createServer(async (req, res) => {
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin")
+    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp")
     if (req.url === '/') return res.writeHead(200, {'Content-Type':'text/html'}).end('<!doctype html>')
     const file = resolve(root, '.' + req.url)
     try {
