@@ -24,9 +24,9 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 - [x] AC-1 [local] A clean Blood app displays a rotating cube on the target WebGPU browser. — proof: `node test/cube.mjs` — Evidence: Clean build on Chromium 161 NVIDIA Turing hardware, 600 frames, 600 calls, zero imports and no memory growth.
 - [ ] AC-2 [local] Image and callback traces match on overlapping meshes across two passes. — proof: `node test/render.mjs` — Evidence: pending.
-- [ ] AC-3 [local] Verify the bridge budget during WebGPU submission. — proof: `node test/render-speed.mjs` — Evidence: pending.
+- [x] AC-3 [local] Verify the bridge budget during WebGPU submission. — proof: `node test/render-speed.mjs` — Evidence: Two passes over 600 warmed frames on NVIDIA Turing produced 600 host calls, zero imports, 1200 draws, 96000 bytes of matrix and color uploads, zero new buffers and no Wasm growth.
 - [x] AC-4 [local] Two timed captures and a resized frame match r188. — proof: `node test/cube.mjs` — Evidence: Zero differing pixels for 1s and 2.6s at 800x600 then 500x700, including the overlapping boxes control.
-- [ ] AC-5 [local] After 100 load/dispose cycles live host resources return to the warmed baseline. — proof: `node test/render.mjs` — Evidence: pending.
+- [x] AC-5 [local] After 100 load/dispose cycles live host resources return to the warmed baseline. — proof: `node test/render.mjs` — Evidence: All 100 two-pass app lifetimes released the depth texture, draw storage, vertex and index buffers. No WebGPU validation errors.
 
 ## Integration Ledger
 
@@ -48,7 +48,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 2: Render correctness
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** src/render/lists.blood, src/materials/, src/textures/, test/render.mjs
 **Implementation:** Exercise opaque, transparent, clipped and instanced geometry, lighting, shadows, render targets, shader errors, callback mutations and device loss. Validate resource lifetimes across repeated disposal.
 
@@ -56,7 +56,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 3: Frame cost
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** bench/render.blood, test/render-speed.mjs
 **Implementation:** A second pass adds no bridge calls. Static geometry incurs zero repeat uploads. Report comparative speed targets as diagnostics. Time the complete CPU route through host replay. Compare identical InstancedMesh workloads, separate meshes, a small cube and a fill-bound scene. Track actual draws, upload bytes, cache misses and crossing counts.
 

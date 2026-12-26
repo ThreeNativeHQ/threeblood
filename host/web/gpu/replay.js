@@ -43,7 +43,7 @@ export async function replay(device, canvas) {
 
   function srgb(c) { return c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 0.41666) - 0.055 }
 
-  return function draw(words, floats, count) {
+  function draw(words, floats, count) {
     if (!count) throw Error('Frame exceeds the command buffer')
     if (words[0] !== 1 || words[1] !== count) throw Error('Invalid frame')
     const [, , width, height, cssWidth, cssHeight] = words
@@ -105,4 +105,16 @@ export async function replay(device, canvas) {
     }
     device.queue.submit([encoder.finish()])
   }
+
+  draw.dispose = () => {
+    for (const {vertices, indices} of geometries.values()) {
+      vertices.destroy()
+      indices.destroy()
+    }
+    geometries.clear()
+    depth?.destroy()
+    draws?.destroy()
+    context.unconfigure()
+  }
+  return draw
 }

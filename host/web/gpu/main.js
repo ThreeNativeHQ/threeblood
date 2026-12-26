@@ -13,7 +13,7 @@ async function start() {
     stopped = true
     document.querySelector('p').textContent = error.message
   }
-  device.lost.then(info => fail(Error('WebGPU device lost. ' + info.message)))
+  device.lost.then(info => { if (!stopped) fail(Error('WebGPU device lost. ' + info.message)) })
   device.onuncapturederror = event => fail(event.error)
   const draw = await replay(device, canvas)
 
@@ -26,6 +26,15 @@ async function start() {
   const app = wasm.start(innerWidth, innerHeight)
   let words, floats, resized = false
   addEventListener('resize', () => { resized = true })
+
+  addEventListener('pagehide', event => {
+    if (event.persisted) return
+    stopped = true
+    wasm.dispose(app)
+    wasm.blood_free(output, capacity * 4)
+    draw.dispose()
+    device.destroy()
+  })
 
   function tick(time) {
     if (stopped) return

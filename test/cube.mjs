@@ -1,3 +1,4 @@
+import {budget,ready,hook} from './render-speed.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, cpSync, readdirSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -19,7 +20,7 @@ try {
   }
   build()
   await compare('cube', false)
-  await budget()
+  await budget(cwd)
   for (const failure of ['gpu', 'adapter', 'device']) await unsupported(failure)
 
   // One flat color cannot show occlusion or culling errors. Intersect a second box.
@@ -123,28 +124,6 @@ async function difference(images) {
   return {within: same / pixels, differing: pixels - same, worst, covered: covered / pixels}
 }
 
-// Ordinary frames must reuse GPU buffers, Wasm memory and the single frame call.
-async function budget() {
-  await browser(cwd + '/dist', async page => {
-    await ready(page)
-    const result = await page.evaluate(() => {
-      window.tick(0)
-      const before = {...window.stats}, memory = window.wasm.memory.buffer
-      for (let i = 1; i <= 600; i++) window.tick(i * 16)
-      const spent = Object.fromEntries(Object.keys(before).map(key => [key, window.stats[key] - before[key]]))
-      return {...spent, imports: window.stats.imports, grew: window.wasm.memory.buffer !== memory}
-    })
-    assert.equal(await page.locator('p').textContent(), '')
-    assert.deepEqual(result, {calls:600, buffers:0, uploadBytes:600 * 80, draws:600, imports:0, grew:false})
-    const adapter = await page.evaluate(async () => {
-      const {info} = await navigator.gpu.requestAdapter()
-      return {vendor:info.vendor, architecture:info.architecture, fallback:!!info.isFallbackAdapter}
-    })
-    assert.equal(adapter.fallback, false)
-    console.log('600 frames', JSON.stringify(result), JSON.stringify(adapter))
-  }, hook)
-}
-
 async function unsupported(failure) {
   await browser(cwd + '/dist', async page => {
     await page.waitForFunction(() => document.querySelector('p').textContent, null, {polling:50, timeout:6000})
@@ -162,11 +141,6 @@ async function unsupported(failure) {
   })
 }
 
-async function ready(page) {
-  await page.waitForFunction(() => !!window.tick || document.querySelector('p').textContent, null, {polling:50, timeout:6000})
-  assert.equal(await page.locator('p').textContent(), '')
-}
-
 async function size(page, width, height) {
   await page.setViewportSize({width, height})
   await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height], {polling:50, timeout:6000})
@@ -180,34 +154,3 @@ async function capture(page, width, height, name) {
   const path = process.env.CAPTURE && resolve(process.env.CAPTURE, name + '.png')
   return (await canvas.screenshot(path ? {path} : {})).toString('base64')
 }
-
-function hook(page) { return page.addInitScript(() => {
-  window.stats = {calls:0, buffers:0, uploadBytes:0, draws:0, imports:0}
-  window.contexts = []
-  const raf = window.requestAnimationFrame
-  window.requestAnimationFrame = callback => {
-    if (callback.name === 'tick') { window.tick = callback; return 1 }
-    return raf.call(window, callback)
-  }
-  const getContext = HTMLCanvasElement.prototype.getContext
-  HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
-    window.contexts.push(type)
-    return getContext.call(this, type, ...rest)
-  }
-  const instantiate = WebAssembly.instantiate
-  WebAssembly.instantiate = async (module, ...rest) => {
-    window.stats.imports += WebAssembly.Module.imports(module).length
-    const instance = await instantiate(module, ...rest)
-    window.wasm = instance.exports
-    const counted = {...instance.exports}
-    for (const key of ['start', 'frame', 'resize']) {
-      counted[key] = (...args) => { window.stats.calls++; return instance.exports[key](...args) }
-    }
-    return {exports: counted}
-  }
-  if (!window.GPUDevice) return
-  const {createBuffer} = GPUDevice.prototype, {writeBuffer} = GPUQueue.prototype, {drawIndexed} = GPURenderPassEncoder.prototype
-  GPUDevice.prototype.createBuffer = function (...args) { window.stats.buffers++; return createBuffer.apply(this, args) }
-  GPUQueue.prototype.writeBuffer = function (...args) { window.stats.uploadBytes += args[4] * 4; return writeBuffer.apply(this, args) }
-  GPURenderPassEncoder.prototype.drawIndexed = function (...args) { window.stats.draws++; return drawIndexed.apply(this, args) }
-}) }
