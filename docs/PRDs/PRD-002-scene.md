@@ -67,3 +67,21 @@ Apply the [r188 compatibility and measurement rules](README.md).
 Blood 0.0.23 rejects `v.multiplyScalar(2.0).multiplyScalar(3.0)` with `invalid_inout_argument`. A mutating receiver must be a local, field or indexed element. Use `v.multiplyScalar(2.0)` and `v.multiplyScalar(3.0)` as consecutive statements on the same local. Mutators lend a read view of the receiver. Full JS chaining and alias compatibility remain open.
 
 `node test/math.mjs` passed 256 seeded Vector3 cases on Wasm against r188. This covers a subset of AC-1.
+
+`m.multiply(m)` is rejected as `aliased_call_arguments`. The fixture uses `let right = m.clone()` before `m.multiply(right)`, matching the numerical result of r188 self-multiplication. Keeping the result of a mutator live across another mutation is a separate ownership constraint. A minimal reproduction with the same return convention fails with `live_view`.
+
+```blood
+pub struct V { x: f64 }
+pub fn V.scale(mut v: V, n: f64) -> view V from { v } {
+    v.x *= n
+    v
+}
+pub fn check() -> f64 {
+    let v = V { x: 2.0 }
+    let ref = v.scale(2.0)
+    v.scale(3.0)
+    ref.x
+}
+```
+
+The seeded test now compares 56 values per case including XYZ Euler to quaternion conversion, matrix composition and multiplication, Box3 expansion and RGB writes. Case 3 initially lost NaN in the minimum Z bound. Using IEEE minimum and maximum fixed the discrepancy. Signed zero, infinities and NaN are compared explicitly.
