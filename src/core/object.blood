@@ -1,0 +1,124 @@
+namespace three
+
+priv fn noRenderHook(mut renderer: WebGPURenderer, mut scene: Object3D, mut camera: Object3D) {}
+
+pub struct Object3D {
+    // Canvas scene hooks. Render targets and per-mesh callbacks require separate signatures.
+    onBeforeRender: fn(mut WebGPURenderer, mut Object3D, mut Object3D) -> ()
+    onAfterRender: fn(mut WebGPURenderer, mut Object3D, mut Object3D) -> ()
+    name: str = ""
+    position: Vector3 = Vector3 {}
+    rotation: Euler = Euler {}
+    quaternion: Quaternion = Quaternion {}
+    scale: Vector3 = Vector3 { x: 1.0, y: 1.0, z: 1.0 }
+    matrix: Matrix4
+    matrixWorld: Matrix4
+    priv parentWorld: Option<Matrix4> = .None
+    matrixAutoUpdate: bool = true
+    matrixWorldAutoUpdate: bool = true
+    matrixWorldNeedsUpdate: bool = false
+    layers: Layers = Layers {}
+    children: Vec<Object3D>
+    priv listeners: Vec<Registration>
+    priv gltfNode: Option<u64> = .None
+    priv gltfMesh: Option<u64> = .None
+    priv gltfSkin: Option<u64> = .None
+    visible: bool = true
+    isScene: bool = false
+    isMesh: bool = false
+    geometry: BoxGeometry = BoxGeometry { width: 1.0, height: 1.0, depth: 1.0 }
+    material: MeshBasicMaterial = MeshBasicMaterial {}
+    isGroup: bool = false
+    isCamera: bool = false
+    matrixWorldInverse: Matrix4
+    projectionMatrix: Matrix4
+    projectionMatrixInverse: Matrix4
+    fov: f64 = 50.0
+    zoom: f64 = 1.0
+    aspect: f64 = 1.0
+    near: f64 = 0.1
+    far: f64 = 2000.0
+}
+
+pub fn Object3D.new() -> Object3D {
+    Object3D { onBeforeRender: noRenderHook, onAfterRender: noRenderHook, matrix: Matrix4.new(), matrixWorld: Matrix4.new(), matrixWorldInverse: Matrix4.new(),
+        projectionMatrix: Matrix4.new(), projectionMatrixInverse: Matrix4.new(),
+        children: Vec.new(), listeners: Vec.new() }
+}
+
+pub fn Group.new() -> Object3D {
+    let group = Object3D.new()
+    group.isGroup = true
+    group
+}
+
+pub fn Object3D.add(mut node: Object3D, move child: Object3D) -> view Object3D from { node } {
+    child.parentWorld = .Some(node.matrixWorld.clone())
+    node.children.push(move child)
+    let index = node.children.len() - 1
+    node.children[index].dispatchEvent("added")
+    node.dispatchEvent("childadded")
+    node
+}
+
+pub fn Object3D.updateMatrix(mut node: Object3D) {
+    node.matrix.compose(node.position, node.quaternion, node.scale)
+    node.matrixWorldNeedsUpdate = true
+}
+
+priv fn update(mut node: Object3D, parent: Matrix4, root: bool, force: bool) {
+    if node.matrixAutoUpdate { node.updateMatrix() }
+    let changed = force || node.matrixWorldNeedsUpdate
+    if changed {
+        if node.matrixWorldAutoUpdate {
+            if root { node.matrixWorld = node.matrix.clone() }
+            else { node.matrixWorld.multiplyMatrices(parent, node.matrix) }
+        }
+        node.matrixWorldNeedsUpdate = false
+    }
+    for child in mut node.children {
+        child.parentWorld = .Some(node.matrixWorld.clone())
+        update(mut child, node.matrixWorld, false, changed)
+    }
+    if node.isCamera { node.updateView() }
+}
+
+pub fn Object3D.updateMatrixWorld(mut node: Object3D, force: bool) {
+    if node.parentWorld is .Some(parent) {
+        let world = parent.clone()
+        update(mut node, world, false, force)
+    } else {
+        update(mut node, Matrix4.new(), true, force)
+    }
+}
+
+// detachAt transfers ownership while retaining the former world transform for attach.
+pub fn Object3D.detachAt(mut node: Object3D, index: u64) -> Object3D fails { std.NotFound } {
+    node.updateMatrixWorld(true)
+    let child = node.removeAt(index)?
+    child.matrix = child.matrixWorld.clone()
+    child.matrix.decompose(mut child.position, mut child.quaternion, mut child.scale)
+    fromQuaternion(child.quaternion, mut child.rotation)
+    child
+}
+
+pub fn Object3D.attach(mut node: Object3D, move child: Object3D) -> view Object3D from { node } {
+    node.updateMatrixWorld(true)
+    let local = node.matrixWorld.clone()
+    local.invert()
+    let object = move child
+    if object.matrixAutoUpdate { object.updateMatrix() }
+    local.multiply(object.matrix)
+    object.matrix = move local
+    object.matrix.decompose(mut object.position, mut object.quaternion, mut object.scale)
+    fromQuaternion(object.quaternion, mut object.rotation)
+    update(mut object, node.matrixWorld, false, true)
+    node.add(move object)
+}
+
+pub fn Object3D.traverse(mut node: Object3D, callback: (mut Object3D) -> ()) {
+    callback(mut node)
+    for child in mut node.children {
+        child.traverse(callback)
+    }
+}

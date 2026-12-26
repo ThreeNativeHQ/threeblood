@@ -1,6 +1,6 @@
 # PRD-002 — Mutable math and scene traversal in Blood
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS
 **Priority:** P1 — Scene updates are the first proposed CPU speed gain.  
 **Complexity:** 9 (HIGH)  
 **Owner:** ThreeBlood engineering  
@@ -25,7 +25,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 - [ ] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: pending.
 - [ ] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: pending.
 - [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: pending.
-- [ ] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: pending.
+- [x] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: node test/scene.mjs matched r188 when a removed child was mutated after a new insertion at index zero.
 - [ ] AC-5 [local] A 16-node control meets the p95 limit. — proof: `node test/scene-speed.mjs` — Evidence: pending.
 
 ## Integration Ledger
@@ -40,7 +40,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 1: Math compatibility
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS
 **Files:** src/math/, test/math.mjs  
 **Implementation:** Exercise quaternion and Euler coupling, matrices, vectors, bounds, color, chaining, aliased destinations, zero scales and clones.
 
@@ -48,7 +48,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 2: Scene traversal
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS
 **Files:** src/core/, src/cameras/, test/scene.mjs  
 **Implementation:** Implement scenes, groups, layers, cameras and events. Cover attach, removal during callbacks, forced updates, slot reuse, nested cameras and projection inverses.
 
@@ -56,8 +56,54 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 3: Transform speed
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS
 **Files:** bench/scene.blood, test/scene-speed.mjs  
 **Implementation:** Run shallow and deep trees with 1%, 100% and zero mutations. Consume all outputs. Measure inside the frame harness with no object calls through the host.
 
 - [ ] Transform speed passes through Blood scene update loop — proof: `node test/scene-speed.mjs` — covers AC-3, AC-5.
+
+## Compiler constraints and progress
+
+Blood 0.0.23 rejects `v.multiplyScalar(2.0).multiplyScalar(3.0)` with `invalid_inout_argument`. A mutating receiver must be a local, field or indexed element. Use `v.multiplyScalar(2.0)` and `v.multiplyScalar(3.0)` as consecutive statements on the same local. Mutators lend a read view of the receiver. Full JS chaining and alias compatibility remain open.
+
+`node test/math.mjs` passed 256 seeded Vector3 cases on Wasm against r188. This covers a subset of AC-1.
+
+`m.multiply(m)` is rejected as `aliased_call_arguments`. The fixture uses `let right = m.clone()` before `m.multiply(right)`, matching the numerical result of r188 self-multiplication. Keeping the result of a mutator live across another mutation is a separate ownership constraint. A minimal reproduction with the same return convention fails with `live_view`.
+
+```blood
+pub struct V { x: f64 }
+pub fn V.scale(mut v: V, n: f64) -> view V from { v } {
+    v.x *= n
+    v
+}
+pub fn check() -> f64 {
+    let v = V { x: 2.0 }
+    let ref = v.scale(2.0)
+    v.scale(3.0)
+    ref.x
+}
+```
+
+The seeded test now compares 56 values per case including XYZ Euler to quaternion conversion, matrix composition and multiplication, Box3 expansion and RGB writes. Case 3 initially lost NaN in the minimum Z bound. Using IEEE minimum and maximum fixed the discrepancy. Signed zero, infinities and NaN are compared explicitly.
+
+João chose immediate rotation consistency on 2026-12-26. With ordinary fields, assigning rotation.y = 1 left quaternion.y at zero in a Blood test. r188 returned 0.479425538604203 immediately. The SDK now uses the parser from 037eb2aa20363c98c916fedfe5dfd4d4d20b1e56 to insert a paired write after direct XYZ rotation or quaternion component assignments in the probe. `node test/rotation.mjs` failed before this change and passed afterward. This is syntactic and currently limited to direct component assignments. Arbitrary alias writes and other Euler orders are unverified.
+
+`node test/scene.mjs` passed hierarchy, forced world update, direct matrix edits, child removal and replacement, event snapshots, layers, nested camera projection and attach cases. Listener identity uses a name because Blood function pointers lack equality. The graph transfers ownership on removal. This leaves general JS alias behavior unverified.
+
+### Transform prototype
+
+`node test/scene-speed.mjs` compared a dense Wasm transform array to r188 Object3D chains on the i5-7300U, Node 20.19.6, Blood 0.0.23, Clang/LLD 23.1.3. Seven alternating pairs of 120 warmup and 600 timed steps checked initial local and world matrices and per-run translation sums. Fully changing 10,000-node median paired p50 ratios (JS time divided by prototype time) were 9.61 at depth 2 and 7.90 at depth 64. Raw samples are on PR #2.
+
+This measures a flat array of chains, with no managed scene nodes, browser frame harness or renderer. The compiler rejected exposing managed Object3D slices through the C ABI. AC-3 and AC-5 remain open pending integration and measurement on the target. The roadmap does not specify a numeric p95 limit for the 16-node control.
+
+### Review regressions
+
+A nested attach lost its ancestor offset (3 instead of 11). A stored parent world matrix now preserves that transform following a root update. The expanded 127-value scene trace passed. An ancestor changed since the last traversal is still a limitation. The SDK also pairs standalone quaternion setFromEuler and setFromRotationMatrix calls with an immediate Euler update. The setFromEuler regression returned 3 before the fix and 17 afterward. Computed indices that might evaluate twice are rejected.
+
+The SDK accepts named listener functions directly and generates namespace-qualified registration keys. `node test/rotation.mjs` now verifies independent callbacks named changed in two namespaces, duplicate suppression and removal. Function-valued aliases, captured closures and complete event payloads remain open.
+
+### Managed graph in Chromium
+
+The prototype command above is now `node test/packed-speed.mjs`. The required `node test/scene-speed.mjs` now runs the managed hierarchy with real Object3D nodes on separate Chromium 161.0.8219.4 pages on the Ryzen 9 5900X, Blood 0.0.23, Clang/LLD 23.1.7. The private single-owner Wasm state uses an SDK extension built against a scratch copy of the pinned standard library. The host must discard the instance after a trap. Snapshots of every local and world matrix matched before timing, and translation sums matched across seven paired runs.
+
+**Failed AC-3.** At 10,000 nodes with all positions changing, median paired p50 JS/Wasm was 1.11× at depth 2 and 1.02× at depth 64. The 16-node control batches 64 steps per timer sample. Do not infer presented-frame speed. Removing the checksum traversal in a diagnostic Node run reduced shallow median Blood time from about 608 to 460 microseconds. Update alone was about 410 microseconds. A translation-only composition fast path did not improve the full-node result and was discarded. Next investigate traversal locality and retained camera-only fields.

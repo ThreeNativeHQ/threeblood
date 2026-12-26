@@ -1,0 +1,71 @@
+namespace asset_test
+pub fn root() {}
+
+priv fn name(s: str, mut out: [f64], mut cursor: u64) {
+    out[cursor] = s.len.to_f64()
+    cursor += 1
+    for j: u64 in 0..s.len {
+        out[cursor] = std.text.byte(s,j).to_f64()
+        cursor += 1
+    }
+}
+
+priv fn tree(node: three.Object3D, mut out: [f64], mut cursor: u64) {
+    name(node.name,mut out,mut cursor)
+    out[cursor] = node.children.len().to_f64()
+    cursor += 1
+    for j: u64 in 0..16 {
+        out[cursor] = node.matrixWorld.elements[j]
+        cursor += 1
+    }
+    for child in node.children { tree(child,mut out,mut cursor) }
+}
+
+@export("sample")
+pub fn sample(data: [u8], mut out: [f64], clip: u32, seconds: f64) -> u32 {
+    let slot = three.AssetSlot.new()
+    let first = slot.begin("warden.glb") ?? return 0
+    slot.dispose()
+    if (try slot.finish(first,data)) is .Ok(_) { return 0 }
+    let active = slot.begin("warden.glb") ?? return 0
+    if (try slot.finish(first,data)) is .Ok(_) { return 0 }
+    let asset = slot.finish(active,data) ?? return 0
+    if (try slot.finish(active,data)) is .Ok(_) { return 0 }
+    if out.len == 0 { return 1 }
+    if clip == 3 { asset.blend(1,2,seconds,seconds/0.5) ?? return 0 }
+    else { asset.sample(clip.to_u64(),seconds) ?? return 0 }
+    let cursor: u64 = 0
+    for animation in asset.animations { name(animation.name,mut out,mut cursor) }
+    let bones = Vec.filled(144,0.0f32)
+    asset.boneMatrices(mut bones) ?? return 0
+    for value in bones {
+        out[cursor] = value.to_f64()
+        cursor += 1
+    }
+    let pos = asset.accessor(asset.parser.meshes[0].primitives[0].attributes.POSITION) ?? return 0
+    out[cursor] = pos.len.to_f64()
+    cursor += 1
+    let image = asset.image(0) ?? return 0
+    out[cursor] = image.len.to_f64()
+    cursor += 1
+    asset.parser.meshes[1].name = "Shared"
+    asset.parser.materials[0].name = "Both"
+    for i: u64 in 1..3 {
+        let sigil = asset.scene.children[1].children[0].children[i].children[0]
+        let geometry = asset.geometry(sigil) ?? return 0
+        let material = asset.material(sigil) ?? return 0
+        name(geometry.name,mut out,mut cursor)
+        name(material.name,mut out,mut cursor)
+    }
+    let scene = three.Object3D.new()
+    scene.add(move asset.scene)
+    tree(scene.children[0],mut out,mut cursor)
+    cursor.to_u32()
+}
+
+@export("pack")
+pub fn pack(data: [u8], mut out: [u8]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(data,"") ?? return 0
+    asset.packSkin(mut out) ?? 0
+}

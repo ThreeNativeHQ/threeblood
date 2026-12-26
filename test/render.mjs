@@ -1,0 +1,94 @@
+import {compare} from './reference/capture.mjs'
+import {browser} from './reference/browser.mjs'
+import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {mkdtempSync,rmSync,cpSync,readFileSync,writeFileSync} from 'node:fs'
+import {resolve} from 'node:path'
+import {tmpdir} from 'node:os'
+
+export async function withTwoPassCube(run) {
+  const cwd=mkdtempSync(tmpdir()+'/render-')
+  try {
+    cpSync('examples/cube',cwd+'/cube',{recursive:true})
+    const file=cwd+'/cube/main.blood'
+    const render='app.renderer.render(mut app.scene, mut app.camera)'
+    writeFileSync(file,readFileSync(file,'utf8').replace(render,render+'\n    '+render))
+    execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})
+    await run(cwd)
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+}
+
+if(import.meta.filename===process.argv[1]) await withTwoPassCube(cwd=>browser(cwd+'/dist',async page=>{
+  const cycles=await page.evaluate(async()=>{
+    const {replay}=await import('./replay.js')
+    const device=await (await navigator.gpu.requestAdapter()).requestDevice()
+    const canvas=document.createElement('canvas')
+    const {instance:{exports:e}}=await WebAssembly.instantiateStreaming(fetch('./app.wasm'))
+    e.__wasm_call_ctors()
+    const ptr=e.blood_alloc(4096,16)
+    const live=new Set()
+    for(const key of ['createTexture','createBuffer']){
+      const create=device[key].bind(device)
+      device[key]=desc=>{
+        const resource=create(desc)
+        live.add(resource)
+        const destroy=resource.destroy.bind(resource)
+        resource.destroy=()=>{live.delete(resource); destroy()}
+        return resource
+      }
+    }
+    device.pushErrorScope('validation')
+    for(let i=0;i<100;i++){
+      const app=e.start(64,64)
+      const draw=await replay(device,canvas)
+      const n=e.frame(app,i,ptr,1024)
+      draw(new Uint32Array(e.memory.buffer,ptr,n),new Float32Array(e.memory.buffer,ptr,n),n)
+      if(live.size!==4) throw Error('Expected depth, draws, vertices and indices')
+      draw.dispose()
+      e.dispose(app)
+      if(live.size) throw Error('Resource leak on cycle '+i)
+    }
+    await device.queue.onSubmittedWorkDone()
+    const error=await device.popErrorScope()
+    if(error) throw Error(error.message)
+    e.blood_free(ptr,4096)
+    device.destroy()
+    return 100
+  })
+  assert.equal(cycles,100)
+  console.log('100 two-pass renderer lifetimes returned to zero live buffers and textures')
+}))
+
+if(import.meta.filename===process.argv[1]) {
+
+  const cwd=mkdtempSync(tmpdir()+'/callbacks-')
+  try {
+    cpSync('examples/cube',cwd+'/cube',{recursive:true})
+    const file=cwd+'/cube/main.blood'
+    const render='app.renderer.render(mut app.scene, mut app.camera)'
+    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(color: 0xcc3311))
+    other.position.set(0.4, 0.3, 0.2)
+    other.rotation.y = 0.5
+    scene.add(move other)
+    scene.onBeforeRender = before
+    scene.onAfterRender = after
+    App { scene,`).replace(render,`app.scene.name = ""
+    ${render}
+    ${render}
+    assert app.scene.name == "BABA"`)
+    writeFileSync(file,source+`
+fn before(mut r: three.WebGPURenderer, mut scene: three.Object3D, mut camera: three.Object3D) {
+    assert camera.position.z == 2.0
+    scene.name = if scene.name == "" { "B" } else if scene.name == "BA" { "BAB" } else { "error" }
+    scene.children[1].visible = scene.name == "BAB"
+    camera.fov = if scene.name == "BAB" { 60.0 } else { 75.0 }
+    camera.updateProjectionMatrix()
+}
+fn after(mut r: three.WebGPURenderer, mut scene: three.Object3D, mut camera: three.Object3D) {
+    scene.name = if scene.name == "B" { "BA" } else if scene.name == "BAB" { "BABA" } else { "error" }
+}
+`)
+    execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})
+    await compare(cwd,'callbacks',true)
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+}

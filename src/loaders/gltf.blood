@@ -1,0 +1,102 @@
+namespace three
+
+pub enum AssetError { InvalidGLB, Bounds, Unsupported, Stale }
+pub struct GLTFLoader {}
+pub fn GLTFLoader.new() -> GLTFLoader { GLTFLoader {} }
+pub struct GLTF {
+    scene: Object3D
+    animations: Vec<GLBClip>
+    parser: GLB
+    binary: std.bytes.Bytes
+}
+
+pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails { AssetError } {
+    if data.len < 28 || data.len > 8388608 { fail .Bounds }
+    if std.bytes.load_u32_le(data,0) != 0x46546c67 || std.bytes.load_u32_le(data,4) != 2 ||
+        std.bytes.load_u32_le(data,8).to_u64() != data.len ||
+        std.bytes.load_u32_le(data,16) != 0x4e4f534a { fail .InvalidGLB }
+    let n = std.bytes.load_u32_le(data,12).to_u64()
+    if n > 262144 || n % 4 != 0 || n + 28 > data.len { fail .Bounds }
+    let size = std.bytes.load_u32_le(data,20+n).to_u64()
+    if size % 4 != 0 || n + 28 + size != data.len ||
+        std.bytes.load_u32_le(data,24+n) != 0x004e4942 { fail .Bounds }
+    let doc = std.json.decode_bytes<GLB>(data[20..20+n]) ?? fail .InvalidGLB
+    let bin = data[28+n..]
+    validateBuffers(doc,bin)?
+    validateMeshes(doc,bin)?
+    validateClips(doc,bin)?
+    let scene = Group.new()
+    scene.name = doc.scenes[0].name.clone()
+    let seen = Vec.filled(doc.nodes.len(), false)
+    for id in doc.scenes[0].nodes {
+        let node = readNode(doc,id,mut seen,0)?
+        scene.add(move node)
+    }
+    for present in seen { if !present { fail .Unsupported } }
+    scene.updateMatrixWorld(true)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(bin)
+    let animations = std.mem.take(mut doc.animations)
+    GLTF { scene, animations, parser: move doc, binary: move bytes }
+}
+
+priv fn readNode(doc: GLB, id: u64, mut seen: Vec<bool>, depth: u64) -> Object3D fails { AssetError } {
+    if id >= doc.nodes.len() || depth > 32 || seen[id] { fail .InvalidGLB }
+    seen[id] = true
+    let entry = doc.nodes[id]
+    let obj = Object3D.new()
+    obj.name = entry.name.clone()
+    obj.gltfNode = .Some(id)
+    obj.gltfMesh = entry.mesh
+    obj.gltfSkin = entry.skin
+    if entry.mesh is .Some(index) {
+        if index >= doc.meshes.len() { fail .Bounds }
+        let skinned = doc.meshes[index].primitives[0].attributes.JOINTS_0 is .Some(_)
+        if entry.skin is .Some(s) {
+            if !skinned || s >= doc.skins.len() { fail .Bounds }
+        } else if skinned { fail .InvalidGLB }
+    } else if entry.skin is .Some(_) { fail .InvalidGLB }
+    if entry.translation.len() != 0 {
+        if entry.translation.len() != 3 { fail .InvalidGLB }
+        obj.position.set(entry.translation[0],entry.translation[1],entry.translation[2])
+    }
+    if entry.scale.len() != 0 {
+        if entry.scale.len() != 3 { fail .InvalidGLB }
+        obj.scale.set(entry.scale[0],entry.scale[1],entry.scale[2])
+    }
+    if entry.rotation.len() != 0 {
+        if entry.rotation.len() != 4 { fail .InvalidGLB }
+        obj.quaternion = Quaternion {x:entry.rotation[0],y:entry.rotation[1],z:entry.rotation[2],w:entry.rotation[3]}
+        fromQuaternion(obj.quaternion,mut obj.rotation)
+    }
+    for child in entry.children {
+        let next = readNode(doc,child,mut seen,depth+1)?
+        obj.add(move next)
+    }
+    obj
+}
+
+pub fn GLTF.geometry(asset: GLTF, node: Object3D) -> view GLBMesh from { asset } fails { AssetError } {
+    let i = node.gltfMesh ?? fail .Bounds
+    if i >= asset.parser.meshes.len() { fail .Bounds }
+    asset.parser.meshes[i]
+}
+
+pub fn GLTF.material(asset: GLTF, node: Object3D) -> view GLBMaterial from { asset } fails { AssetError } {
+    let mesh = asset.geometry(node)?
+    asset.parser.materials[mesh.primitives[0].material]
+}
+
+pub fn GLTF.image(asset: GLTF, index: u64) -> [u8] from { asset } fails { AssetError } {
+    if index >= asset.parser.images.len() { fail .Bounds }
+    let v = asset.parser.bufferViews[asset.parser.images[index].bufferView]
+    asset.binary.view_range(v.byteOffset,v.byteOffset+v.byteLength)
+}
+
+pub fn GLTF.accessor(asset: GLTF, index: u64) -> [u8] from { asset } fails { AssetError } {
+    if index >= asset.parser.accessors.len() { fail .Bounds }
+    let a = asset.parser.accessors[index]
+    let offset = start(asset.parser,a)
+    let size = components(a.shape)? * sizeOfComponent(a.componentType)? * a.count
+    asset.binary.view_range(offset,offset+size)
+}

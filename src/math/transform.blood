@@ -1,0 +1,73 @@
+namespace three
+
+pub struct Euler { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+@repr(C)
+pub struct Quaternion { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, w: f64 = 1.0 }
+
+// Default XYZ order.
+pub fn Quaternion.setFromEuler(mut q: Quaternion, e: Euler) -> view Quaternion from { q } {
+    let cx = std.f64.cos(e.x * 0.5)
+    let cy = std.f64.cos(e.y * 0.5)
+    let cz = std.f64.cos(e.z * 0.5)
+    let sx = std.f64.sin(e.x * 0.5)
+    let sy = std.f64.sin(e.y * 0.5)
+    let sz = std.f64.sin(e.z * 0.5)
+    q.x = sx*cy*cz + cx*sy*sz
+    q.y = cx*sy*cz - sx*cy*sz
+    q.z = cx*cy*sz + sx*sy*cz
+    q.w = cx*cy*cz - sx*sy*sz
+    q
+}
+
+@repr(C)
+pub struct Matrix4 { elements: [f64; 16] }
+
+pub fn Matrix4.new() -> Matrix4 {
+    Matrix4 { elements: [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] }
+}
+
+pub fn Matrix4.compose(mut m: Matrix4, p: Vector3, q: Quaternion, s: Vector3) -> view Matrix4 from { m } {
+    let x = q.x + q.x
+    let y = q.y + q.y
+    let z = q.z + q.z
+    m.elements = [
+        (1.0 - (q.y*y + q.z*z))*s.x, (q.x*y + q.w*z)*s.x, (q.x*z - q.w*y)*s.x, 0.0,
+        (q.x*y - q.w*z)*s.y, (1.0 - (q.x*x + q.z*z))*s.y, (q.y*z + q.w*x)*s.y, 0.0,
+        (q.x*z + q.w*y)*s.z, (q.y*z - q.w*x)*s.z, (1.0 - (q.x*x + q.y*y))*s.z, 0.0,
+        p.x, p.y, p.z, 1.0
+    ]
+    m
+}
+
+pub fn Matrix4.multiplyMatrices(mut m: Matrix4, a: Matrix4, b: Matrix4) -> view Matrix4 from { m } {
+    for col: u64 in 0..4 {
+        let j = col * 4
+        for i: u64 in 0..4 {
+            m.elements[j+i] = a.elements[i]*b.elements[j] + a.elements[i+4]*b.elements[j+1] + a.elements[i+8]*b.elements[j+2] + a.elements[i+12]*b.elements[j+3]
+        }
+    }
+    m
+}
+
+pub fn Matrix4.multiply(mut m: Matrix4, b: Matrix4) -> view Matrix4 from { m } {
+    let left = m.clone()
+    m.multiplyMatrices(left, b)
+}
+
+pub fn fromRotation(e: Euler, mut q: Quaternion) {
+    let _ = q.setFromEuler(e)
+}
+
+pub fn fromQuaternion(q: Quaternion, mut e: Euler) {
+    let m = Matrix4.new()
+    m.compose(Vector3 {}, q, Vector3.new(1.0, 1.0, 1.0))
+    let sine = m.elements[8]
+    e.y = std.f64.asin(std.f64.maximum(-1.0, std.f64.minimum(1.0, sine)))
+    if std.f64.abs(sine) < 0.9999999 {
+        e.x = std.f64.atan2(-m.elements[9], m.elements[10])
+        e.z = std.f64.atan2(-m.elements[4], m.elements[0])
+    } else {
+        e.x = std.f64.atan2(m.elements[6], m.elements[5])
+        e.z = 0.0
+    }
+}

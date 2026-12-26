@@ -1,0 +1,156 @@
+namespace three
+
+priv fn readQuaternion(bin: [u8], at: u64) -> Quaternion {
+    Quaternion { x:scalar(bin,at),y:scalar(bin,at+4),z:scalar(bin,at+8),w:scalar(bin,at+12) }
+}
+
+priv fn interpolate(q: Quaternion, target: Quaternion, t: f64) -> Quaternion {
+    if q.x==target.x && q.y==target.y && q.z==target.z && q.w==target.w { return q.clone() }
+    let dot = q.x*target.x + q.y*target.y + q.z*target.z + q.w*target.w
+    let cos = std.f64.abs(dot)
+    let left = 1.0-t
+    let right = t
+    // Match r188's small-angle normalized interpolation threshold.
+    if cos < 0.9995 {
+        let angle = std.f64.acos(cos)
+        let sin = std.f64.sin(angle)
+        left = std.f64.sin(left*angle)/sin
+        right = std.f64.sin(t*angle)/sin
+    }
+    if dot < 0.0 { right = -right }
+    let out = Quaternion {
+        x:q.x*left+target.x*right,y:q.y*left+target.y*right,
+        z:q.z*left+target.z*right,w:q.w*left+target.w*right
+    }
+    if cos >= 0.9995 {
+        let length = std.f64.sqrt(out.x*out.x + out.y*out.y + out.z*out.z + out.w*out.w)
+        if length != 0.0 {
+            out.x /= length
+            out.y /= length
+            out.z /= length
+            out.w /= length
+        }
+    }
+    out
+}
+
+priv struct Pose {
+    position: Vector3 = Vector3 {}
+    quaternion: Quaternion = Quaternion {}
+    scale: Vector3 = Vector3 { x:1.0,y:1.0,z:1.0 }
+    moved: bool = false
+    rotated: bool = false
+    resized: bool = false
+}
+
+priv fn samplePose(id: u64, doc: GLB, bin: [u8], clip: GLBClip, seconds: f64) -> Pose {
+    let obj = Pose {}
+    for ch in clip.channels {
+        if ch.target.node != id { continue }
+        let s = clip.samplers[ch.sampler]
+        let times = doc.accessors[s.input]
+        let offset = start(doc,times)
+        let values = start(doc,doc.accessors[s.output])
+        let lo: u64 = 0
+        let hi = times.count-1
+        while hi > lo+1 {
+            let mid = (lo+hi)/2
+            if scalar(bin,offset+mid*4) > seconds { hi = mid }
+            else { lo = mid }
+        }
+        let a = scalar(bin,offset+lo*4)
+        let b = scalar(bin,offset+hi*4)
+        let t = if seconds <= a { 0.0 } else if seconds >= b { 1.0 } else { (seconds-a)/(b-a) }
+        if ch.target.path == "rotation" {
+            let from = readQuaternion(bin,values+lo*16)
+            let to = readQuaternion(bin,values+hi*16)
+            obj.quaternion = interpolate(from,to,t)
+            obj.rotated = true
+        } else {
+            let v: [f64;3] = [0.0,0.0,0.0]
+            for i: u64 in 0..3 {
+                v[i] = (1.0-t)*scalar(bin,values+lo*12+i*4)+t*scalar(bin,values+hi*12+i*4)
+            }
+            if ch.target.path == "translation" { obj.moved = true; obj.position.set(v[0],v[1],v[2]) }
+            else { obj.resized = true; obj.scale.set(v[0],v[1],v[2]) }
+        }
+    }
+    obj
+}
+
+priv fn mixVector(a: Vector3, b: Vector3, weight: f64) -> Vector3 {
+    Vector3.new(a.x*(1.0-weight)+b.x*weight, a.y*(1.0-weight)+b.y*weight, a.z*(1.0-weight)+b.z*weight)
+}
+
+priv fn mixRotation(a: Pose, b: Pose, rest: Quaternion, wa: f64, wb: f64) -> Quaternion {
+    if a.rotated && wa == 1.0 { return a.quaternion.clone() }
+    if b.rotated && wb == 1.0 { return b.quaternion.clone() }
+    if a.rotated && b.rotated {
+        let q = interpolate(a.quaternion,b.quaternion,wb/(wa+wb))
+        if wa+wb < 1.0 { return interpolate(q,rest,1.0-wa-wb) }
+        return q
+    }
+    if a.rotated { return interpolate(a.quaternion,rest,1.0-wa) }
+    if b.rotated { return interpolate(b.quaternion,rest,1.0-wb) }
+    rest.clone()
+}
+
+priv fn sampleNode(mut obj: Object3D, doc: GLB, bin: [u8], first: GLBClip, second: GLBClip, seconds: f64, weight: f64) {
+    if obj.gltfNode is .Some(id) {
+        let a = samplePose(id,doc,bin,first,seconds)
+        let b = if weight > 0.0 { samplePose(id,doc,bin,second,seconds) } else { Pose {} }
+        let n = doc.nodes[id]
+        let q = if n.rotation.len()==4 { Quaternion {x:n.rotation[0],y:n.rotation[1],z:n.rotation[2],w:n.rotation[3]} } else { Quaternion {} }
+        // r188 stores action weights in Float32Array, even for double precision transforms.
+        let wa = (1.0-weight).to_f32().to_f64()
+        let wb = weight.to_f32().to_f64()
+        obj.quaternion = mixRotation(a,b,q,wa,wb)
+        fromQuaternion(obj.quaternion,mut obj.rotation)
+        if a.moved || b.moved {
+            let rest = if n.translation.len()==3 { Vector3.new(n.translation[0],n.translation[1],n.translation[2]) } else { Vector3 {} }
+            if !a.moved { a.position = rest.clone() }
+            if !b.moved { b.position = rest.clone() }
+            obj.position = mixVector(a.position,b.position,weight)
+        }
+        if a.resized || b.resized {
+            let rest = if n.scale.len()==3 { Vector3.new(n.scale[0],n.scale[1],n.scale[2]) } else { Vector3.new(1.0,1.0,1.0) }
+            if !a.resized { a.scale = rest.clone() }
+            if !b.resized { b.scale = rest.clone() }
+            obj.scale = mixVector(a.scale,b.scale,weight)
+        }
+    }
+    for child in mut obj.children { sampleNode(mut child,doc,bin,first,second,seconds,weight) }
+}
+
+pub fn GLTF.blend(mut asset: GLTF, first: u64, second: u64, seconds: f64, weight: f64) fails { AssetError } {
+    if first >= asset.animations.len() || second >= asset.animations.len() || !std.f64.is_finite(seconds) ||
+        !std.f64.is_finite(weight) || weight < 0.0 || weight > 1.0 { fail .Bounds }
+    sampleNode(mut asset.scene,asset.parser,asset.binary.view_of(),asset.animations[first],asset.animations[second],seconds,weight)
+    asset.scene.updateMatrixWorld(true)
+}
+
+pub fn GLTF.sample(mut asset: GLTF, clipIndex: u64, seconds: f64) fails { AssetError } {
+    asset.blend(clipIndex,clipIndex,seconds,0.0)?
+}
+
+priv fn writeBones(obj: Object3D, skin: GLBSkin, inverses: [u8], mut output: [f32]) {
+    if obj.gltfNode is .Some(id) {
+        for i: u64 in 0..skin.joints.len() {
+            if skin.joints[i] != id { continue }
+            let inverse = Matrix4.new()
+            for j: u64 in 0..16 { inverse.elements[j] = scalar(inverses,64*i+4*j) }
+            let world = Matrix4.new()
+            world.multiplyMatrices(obj.matrixWorld,inverse)
+            for j: u64 in 0..16 { output[16*i+j] = world.elements[j].to_f32() }
+        }
+    }
+    for child in obj.children { writeBones(child,skin,inverses,mut output) }
+}
+
+pub fn GLTF.boneMatrices(asset: GLTF, mut output: [f32]) fails { AssetError } {
+    if asset.parser.skins.len() != 1 { fail .Unsupported }
+    let skin = asset.parser.skins[0]
+    if output.len < skin.joints.len()*16 { fail .Bounds }
+    let inverses = asset.accessor(skin.inverseBindMatrices)?
+    writeBones(asset.scene,skin,inverses,mut output)
+}

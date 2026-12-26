@@ -1,10 +1,10 @@
 # ThreeBlood · r188 plan
 
-Start with [001](PRD-001-contract.md). The first milestone is a browser scene written entirely in Blood using the Three.js API. The [charter](../../CHARTER.md) governs all seven PRDs. PRDs 001–004 define v1. No implementation or timing result exists yet.
+Continue with [002](PRD-002-scene.md). The first milestone is a browser scene written entirely in Blood using the Three.js API. The [charter](../../CHARTER.md) governs all seven PRDs. PRDs 001–004 define v1. The boundary probe passes. Renderer timings remain unverified.
 
 | Order | Deliverable | Depends on |
 |---|---|---|
-| [001](PRD-001-contract.md) | Freeze the API and prove the Blood boundary | — |
+| [001](done/PRD-001-contract.md) | Freeze the API and prove the Blood boundary | — |
 | [002](PRD-002-scene.md) | Mutable math, cameras and scene graph | 001 |
 | [003](PRD-003-renderer.md) | WebGPU arena and frame performance | 002 |
 | [004](PRD-004-content.md) | V1 release · playable third-person arena | 003 |

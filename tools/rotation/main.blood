@@ -1,0 +1,71 @@
+namespace rotation
+
+// Lower direct rotation writes and static listener references using compiler source spans.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, blood.Rejected } {
+    let raw = std.sys.Stdio.read_all_bytes(16777216)?
+    let src = raw.to_str()?
+    let tree = blood.parse(src)?
+    let cursor: u64 = 0
+    for expr in tree.exprs {
+        if expr.kind is .DotCall { member, args, .. } {
+            if (member == "addEventListener" || member == "removeEventListener" || member == "hasEventListener") && args.len() == 2 {
+                let callback = tree.exprs[args[1].value.index()]
+                let path = callbackPath(tree, args[1].value)
+                if path != "" {
+                    let ns = tree.ns.clone()
+                    for scope in tree.scopes {
+                        if scope.span.lo < expr.span.lo { ns = scope.ns.clone() }
+                    }
+                    let key = if path.contains(".") { path.clone() } else { "$ns.$path" }
+                    std.sys.Stdio.write_out(raw.to_str_range(cursor, callback.span.lo.to_u64())?)?
+                    std.sys.Stdio.write_out("three.Listener { name: \"$key\", callback: $path }")?
+                    cursor = callback.span.hi.to_u64()
+                    continue
+                }
+            }
+        }
+        let base = match expr.kind {
+            .Assign { place, .. } => {
+                let .Field { base, name } = tree.exprs[place.index()].kind else { continue }
+                if name != "x" && name != "y" && name != "z" && name != "w" { continue }
+                base
+            }
+            .DotCall { recv, member, .. } if member == "setFromEuler" || member == "setFromRotationMatrix" => recv
+            _ => continue
+        }
+        let .Field { base: receiver, name: field } = tree.exprs[base.index()].kind else { continue }
+        if field != "rotation" && field != "quaternion" { continue }
+        assert stable(tree, receiver)
+        let span = tree.exprs[receiver.index()].span
+        let obj = raw.to_str_range(span.lo.to_u64(), span.hi.to_u64())?
+        let end = expr.span.hi.to_u64()
+        std.sys.Stdio.write_out(raw.to_str_range(cursor, end)?)?
+        if field == "rotation" {
+            std.sys.Stdio.write_out("; three.fromRotation($obj.rotation.clone(), mut $obj.quaternion)")?
+        } else {
+            std.sys.Stdio.write_out("; three.fromQuaternion($obj.quaternion.clone(), mut $obj.rotation)")?
+        }
+        cursor = end
+    }
+    std.sys.Stdio.write_out(raw.to_str_range(cursor, src.len)?)?
+}
+
+priv fn stable(tree: blood.Surface, id: blood.SurfaceExprId) -> bool {
+    match tree.exprs[id.index()].kind {
+        .Path { .. } | .Lit { .. } => true
+        .Field { base, .. } => stable(tree, base)
+        .Index { base, index } => stable(tree, base) && stable(tree, index)
+        _ => false
+    }
+}
+
+priv fn callbackPath(tree: blood.Surface, id: blood.SurfaceExprId) -> str {
+    match tree.exprs[id.index()].kind {
+        .Path { name } => name.clone()
+        .Field { base, name } => {
+            let prefix = callbackPath(tree, base)
+            if prefix == "" { "" } else { "$prefix.$name" }
+        }
+        _ => ""
+    }
+}
