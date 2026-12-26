@@ -25,7 +25,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 - [ ] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: pending.
 - [ ] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: pending.
 - [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: pending.
-- [ ] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: pending.
+- [x] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: node test/scene.mjs matched r188 when a removed child was mutated after a new insertion at index zero.
 - [ ] AC-5 [local] A 16-node control meets the p95 limit. — proof: `node test/scene-speed.mjs` — Evidence: pending.
 
 ## Integration Ledger
@@ -48,7 +48,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 2: Scene traversal
 
-**Status:** NOT STARTED  
+**Status:** IN PROGRESS  
 **Files:** src/core/, src/cameras/, test/scene.mjs  
 **Implementation:** Implement scenes, groups, layers, cameras and events. Cover attach, removal during callbacks, forced updates, slot reuse, nested cameras and projection inverses.
 
