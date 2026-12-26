@@ -84,6 +84,14 @@ for (let i = 0; i < 32; i++) dest.add(new Object3D())
 let visits = 0
 dest.traverse(target => { target.position.y += ++visits })
 expected.push(visits, dest.children[0].position.y, dest.children[32].position.y)
+const outer = new Group(), inner = new Group(), target = new Group(), moving = new Object3D()
+outer.position.x = 8
+inner.position.x = 3
+target.position.x = -6
+outer.add(inner.add(moving),target)
+outer.updateMatrixWorld(true)
+target.attach(moving)
+expected.push(moving.position.x, moving.matrixWorld.elements[12])
 expected.forEach((x,i) => {
   const equal = x === 0 || !Number.isFinite(x) ? Object.is(x,actual[i]) : Math.abs(x - actual[i]) <= 1e-10 * (1 + Math.abs(x))
   assert(equal, "Mismatch at " + i + " expected " + x + " got " + actual[i])

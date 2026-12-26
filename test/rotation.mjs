@@ -22,6 +22,8 @@ pub fn marker(x: f64) -> f64 {
     if std.f64.abs(cube.quaternion.y - ${expected}) > 1e-10 { return 1.0 }
     cube.quaternion.x = 0.25
     if std.f64.abs(cube.rotation.x - ${node.rotation.x}) > 1e-10 { return 2.0 }
+    cube.quaternion.setFromEuler(three.Euler { y: 0.7 })
+    if std.f64.abs(cube.rotation.y - 0.7) > 1e-10 { return 3.0 }
     x
 }`)
   execFileSync(resolve('tools/web/build'),['.'], {cwd,stdio:'inherit'})
