@@ -1,0 +1,148 @@
+namespace three
+
+priv fn components(shape: str) -> u64 fails { AssetError } {
+    if shape == "SCALAR" { return 1 }
+    if shape == "VEC2" { return 2 }
+    if shape == "VEC3" { return 3 }
+    if shape == "VEC4" { return 4 }
+    if shape == "MAT4" { return 16 }
+    fail .Unsupported
+}
+
+priv fn sizeOfComponent(kind: u64) -> u64 fails { AssetError } {
+    if kind == 5121 { return 1 }
+    if kind == 5123 { return 2 }
+    if kind == 5126 { return 4 }
+    fail .Unsupported
+}
+
+// Validate all byte spans before reading accessor values or allocating scene resources.
+priv fn validateBuffers(doc: GLB, bin: [u8]) fails { AssetError } {
+    if doc.asset.version != "2.0" || doc.buffers.len() != 1 || doc.scenes.len() != 1 ||
+       doc.scene != 0 || doc.nodes.len() > 512 || doc.meshes.len() > 128 ||
+       doc.accessors.len() > 512 || doc.animations.len() > 64 { fail .Unsupported }
+    let bytes = doc.buffers[0].byteLength
+    if bytes > bin.len || bin.len - bytes > 3 { fail .Bounds }
+    for v in doc.bufferViews {
+        if v.buffer != 0 || v.byteOffset > bytes || v.byteLength > bytes-v.byteOffset { fail .Bounds }
+    }
+    let total: u64 = 0
+    for a in doc.accessors {
+        if a.bufferView >= doc.bufferViews.len() || a.count == 0 || a.count > 1048576 { fail .Bounds }
+        let size = sizeOfComponent(a.componentType)?
+        let v = doc.bufferViews[a.bufferView]
+        let length = size * components(a.shape)? * a.count
+        if a.byteOffset > v.byteLength || length > v.byteLength-a.byteOffset ||
+           (v.byteOffset+a.byteOffset) % size != 0 { fail .Bounds }
+        total += length
+        if total > 16777216 { fail .Bounds }
+        if a.componentType == 5126 {
+            for i: u64 in 0..length/4 {
+                if !std.f32.is_finite(std.f32.from_bits(std.bytes.load_u32_le(bin, v.byteOffset+a.byteOffset+4*i))) {
+                    fail .InvalidGLB
+                }
+            }
+        }
+    }
+    for image in doc.images {
+        if image.bufferView >= doc.bufferViews.len() || image.mimeType != "image/png" { fail .Unsupported }
+        let v = doc.bufferViews[image.bufferView]
+        let off = v.byteOffset
+        if v.byteLength < 33 || std.bytes.load_u32_be(bin,off) != 0x89504e47 ||
+            std.bytes.load_u32_be(bin,off+4) != 0x0d0a1a0a || std.bytes.load_u32_be(bin,off+8) != 13 ||
+            std.bytes.load_u32_be(bin,off+12) != 0x49484452 { fail .InvalidGLB }
+        let w = std.bytes.load_u32_be(bin,off+16).to_u64()
+        let h = std.bytes.load_u32_be(bin,off+20).to_u64()
+        if w == 0 || h == 0 || w > 2048 || h > 2048 { fail .Bounds }
+        total += 4*w*h
+        if total > 33554432 { fail .Bounds }
+    }
+    for texture in doc.textures {
+        if texture.source >= doc.images.len() || texture.sampler >= doc.samplers.len() { fail .Bounds }
+    }
+    for material in doc.materials {
+        if material.pbrMetallicRoughness.baseColorTexture.index >= doc.textures.len() { fail .Bounds }
+    }
+}
+
+priv fn checkedAccessor(doc: GLB, index: u64, shape: str, kind: u64) -> view GLBAccessor from { doc } fails { AssetError } {
+    if index >= doc.accessors.len() { fail .Bounds }
+    if doc.accessors[index].shape != shape || doc.accessors[index].componentType != kind { fail .Unsupported }
+    doc.accessors[index]
+}
+
+priv fn start(doc: GLB, a: GLBAccessor) -> u64 {
+    doc.bufferViews[a.bufferView].byteOffset+a.byteOffset
+}
+
+priv fn scalar(bin: [u8], offset: u64) -> f64 {
+    std.f32.from_bits(std.bytes.load_u32_le(bin,offset)).to_f64()
+}
+
+priv fn validateMeshes(doc: GLB, bin: [u8]) fails { AssetError } {
+    for skin in doc.skins {
+        if skin.joints.len() == 0 || skin.joints.len() > 256 { fail .Bounds }
+        for joint in skin.joints { if joint >= doc.nodes.len() { fail .Bounds } }
+        if checkedAccessor(doc,skin.inverseBindMatrices,"MAT4",5126)?.count != skin.joints.len() { fail .Bounds }
+    }
+    let total: u64 = 0
+    for mesh in doc.meshes {
+        if mesh.primitives.len() != 1 { fail .Unsupported }
+        let p = mesh.primitives[0]
+        if p.mode != 4 || p.material >= doc.materials.len() { fail .Unsupported }
+        let attr = p.attributes
+        let count = checkedAccessor(doc,attr.POSITION,"VEC3",5126)?.count
+        if checkedAccessor(doc,attr.NORMAL,"VEC3",5126)?.count != count ||
+            checkedAccessor(doc,attr.TEXCOORD_0,"VEC2",5126)?.count != count { fail .Bounds }
+        let indices = checkedAccessor(doc,p.indices,"SCALAR",5123)?
+        total += indices.count + count
+        if indices.count % 3 != 0 || total > 1048576 { fail .Bounds }
+        let offset = start(doc,indices)
+        for i: u64 in 0..indices.count {
+            if std.bytes.load_u16_le(bin,offset+2*i).to_u64() >= count { fail .Bounds }
+        }
+        if attr.JOINTS_0 is .Some(j) {
+            let w = attr.WEIGHTS_0 ?? fail .Bounds
+            let joints = checkedAccessor(doc,j,"VEC4",5121)?
+            let weights = checkedAccessor(doc,w,"VEC4",5126)?
+            if joints.count != count || weights.count != count || doc.skins.len() != 1 { fail .Bounds }
+            let jo = start(doc,joints)
+            let wo = start(doc,weights)
+            for i: u64 in 0..count {
+                let sum = 0.0f64
+                for k: u64 in 0..4 {
+                    if bin[jo+4*i+k].to_u64() >= doc.skins[0].joints.len() { fail .Bounds }
+                    let weight = scalar(bin,wo+16*i+4*k)
+                    if weight < 0.0 || weight > 1.0 { fail .Bounds }
+                    sum += weight
+                }
+                if std.f64.abs(sum-1.0) > 0.00001 { fail .InvalidGLB }
+            }
+        } else if attr.WEIGHTS_0 is .Some(_) { fail .InvalidGLB }
+    }
+}
+
+priv fn validateClips(doc: GLB, bin: [u8]) fails { AssetError } {
+    let total: u64 = 0
+    for clip in doc.animations {
+        if clip.channels.len() == 0 { fail .InvalidGLB }
+        for ch in clip.channels {
+            if ch.target.node >= doc.nodes.len() || ch.sampler >= clip.samplers.len() { fail .Bounds }
+            let sampler = clip.samplers[ch.sampler]
+            let path = ch.target.path
+            if sampler.interpolation != "LINEAR" || (path != "rotation" && path != "translation" && path != "scale") {
+                fail .Unsupported
+            }
+            let times = checkedAccessor(doc,sampler.input,"SCALAR",5126)?
+            let values = checkedAccessor(doc,sampler.output,if path=="rotation" { "VEC4" } else { "VEC3" },5126)?
+            total += times.count
+            if total > 262144 || times.count != values.count { fail .Bounds }
+            let prev = -1.0f64
+            for i: u64 in 0..times.count {
+                let time = scalar(bin,start(doc,times)+i*4)
+                if time < 0.0 || time <= prev { fail .InvalidGLB }
+                prev = time
+            }
+        }
+    }
+}

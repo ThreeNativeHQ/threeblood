@@ -1,0 +1,77 @@
+namespace three
+
+pub struct LoadingManager {
+    onStart: Option<fn(str,u64,u64) -> ()> = .None
+    onProgress: Option<fn(str,u64,u64) -> ()> = .None
+    onLoad: Option<fn() -> ()> = .None
+    onError: Option<fn(str) -> ()> = .None
+    priv started: u64 = 0
+    priv loaded: u64 = 0
+}
+
+pub fn LoadingManager.new() -> LoadingManager { LoadingManager {} }
+
+pub fn LoadingManager.itemStart(mut manager: LoadingManager, url: str) {
+    let idle = manager.started == manager.loaded
+    manager.started += 1
+    if idle {
+        if manager.onStart is .Some(started) { started(url,manager.loaded,manager.started) }
+    }
+}
+
+pub fn LoadingManager.itemError(manager: LoadingManager, url: str) {
+    if manager.onError is .Some(error) { error(url) }
+}
+
+pub fn LoadingManager.itemEnd(mut manager: LoadingManager, url: str) {
+    manager.loaded += 1
+    if manager.onProgress is .Some(progress) { progress(url,manager.loaded,manager.started) }
+    if manager.loaded == manager.started {
+        if manager.onLoad is .Some(loaded) { loaded() }
+    }
+}
+
+// A slot owns one pending load. A terminal response consumes its ticket before parsing.
+pub struct AssetSlot {
+    manager: LoadingManager = LoadingManager {}
+    priv generation: u32 = 0
+    priv pending: Option<str> = .None
+}
+
+pub fn AssetSlot.new() -> AssetSlot { AssetSlot {} }
+
+pub fn AssetSlot.dispose(mut slot: AssetSlot) {
+    if slot.pending is .Some(url) {
+        slot.manager.itemEnd(url)
+        slot.pending = .None
+    }
+}
+
+pub fn AssetSlot.begin(mut slot: AssetSlot, url: str) -> u32 fails { AssetError } {
+    if url.len == 0 || url.len > 512 || url.starts_with("/") || url.contains("..") ||
+       !url.ends_with(".glb") || slot.generation == 4294967295 { fail .Unsupported }
+    for i: u64 in 0..url.len {
+        let c = std.text.byte(url,i)
+        if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 ||
+             c == 45 || c == 46 || c == 47 || c == 95) { fail .Unsupported }
+    }
+    slot.dispose()
+    slot.generation += 1
+    slot.pending = .Some(url.clone())
+    slot.manager.itemStart(url)
+    slot.generation
+}
+
+pub fn AssetSlot.finish(mut slot: AssetSlot, generation: u32, data: [u8]) -> GLTF fails { AssetError } {
+    if generation != slot.generation { fail .Stale }
+    let url = slot.pending.clone() ?? fail .Stale
+    slot.pending = .None
+    let loader = GLTFLoader.new()
+    let result = try loader.parseAsync(data,"")
+    if result is .Err(_) { slot.manager.itemError(url) }
+    slot.manager.itemEnd(url)
+    match move result {
+        .Ok(asset) => move asset
+        .Err(error) => fail error
+    }
+}
