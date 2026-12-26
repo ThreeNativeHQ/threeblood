@@ -1,6 +1,6 @@
 # ThreeBlood · r188 plan
 
-Continue with [002](PRD-002-scene.md). The first milestone is a browser scene written entirely in Blood using the Three.js API. The [charter](../../CHARTER.md) governs all PRDs. PRDs 001–004 define v1. The boundary probe passes. See [003](PRD-003-renderer.md#instanced-boxes) for matched instancing timings. Arena presentation remains unverified.
+Continue with [002](PRD-002-scene.md). The first milestone is a browser scene written entirely in Blood using the Three.js API. The [charter](../../CHARTER.md) governs all PRDs. PRDs 001–004 define v1. The v1 batch includes 002, 003, 004 and the completed [GPU experiment](done/PRD-008-arena-gpu.md). The boundary probe passes. See [003](PRD-003-renderer.md#instanced-boxes) for matched instancing timings. Arena presentation remains unverified.
 
 | Order | Deliverable | Depends on |
 |---|---|---|
@@ -11,7 +11,7 @@ Continue with [002](PRD-002-scene.md). The first milestone is a browser scene wr
 | [005](PRD-005-webgpu.md) | Post-v1 nodes and TSL | 004 |
 | [006](PRD-006-parity.md) | Post-v1 WebGPU API and add-ons | 004, 005 |
 | [007](PRD-007-native.md) | Post-v1 native hosts | 006 |
-| [008](PRD-008-arena-gpu.md) | Optional v1 experiment · reuse animated vertices for shadows and color | 001, working 004 fixture |
+| [008](done/PRD-008-arena-gpu.md) | V1 experiment complete · retained vertex skinning | 001, working 004 fixture |
 
 ## V1 release decision
 

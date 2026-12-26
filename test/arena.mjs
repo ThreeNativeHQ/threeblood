@@ -1,3 +1,4 @@
+import {timestamps,measureArena} from './reference/arena-profile.mjs'
 import {browser} from './reference/browser.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
@@ -12,6 +13,10 @@ try {
   execFileSync(resolve('tools/web/build'),[resolve('examples/arena')],{cwd,stdio:'inherit'})
   await browser(cwd+'/dist',async page=>{
     await page.waitForFunction(()=>window.tick || document.querySelector('#notice').textContent,null,{timeout:30000})
+    if(process.env.PROFILE==='1'){
+      console.log(JSON.stringify(await page.evaluate(measureArena)))
+      return
+    }
     const shot=async name=>{
       if(CAPTURE) await page.screenshot({path:CAPTURE+'/'+name+'.png'})
     }
@@ -66,6 +71,7 @@ try {
     assert.equal(await page.evaluate(()=>window.disposals),1)
     console.log('Victory, defeat and both restarts passed at 1920x1080',await page.evaluate(()=>window.framesRun))
   },async page=>{
+    if(process.env.PROFILE==='1') await page.addInitScript(timestamps)
     await page.setViewportSize({width:1920,height:1080})
     await page.addInitScript(()=>{
       const raf=requestAnimationFrame
