@@ -1,0 +1,72 @@
+namespace three
+
+pub struct Object3D {
+    name: str = ""
+    position: Vector3 = Vector3 {}
+    rotation: Euler = Euler {}
+    quaternion: Quaternion = Quaternion {}
+    scale: Vector3 = Vector3 { x: 1.0, y: 1.0, z: 1.0 }
+    matrix: Matrix4
+    matrixWorld: Matrix4
+    matrixAutoUpdate: bool = true
+    matrixWorldAutoUpdate: bool = true
+    matrixWorldNeedsUpdate: bool = false
+    layers: Layers = Layers {}
+    children: Vec<Object3D>
+    priv listeners: Vec<Registration>
+    isGroup: bool = false
+    isCamera: bool = false
+    matrixWorldInverse: Matrix4
+    projectionMatrix: Matrix4
+    projectionMatrixInverse: Matrix4
+    fov: f64 = 50.0
+    zoom: f64 = 1.0
+    aspect: f64 = 1.0
+    near: f64 = 0.1
+    far: f64 = 2000.0
+}
+
+pub fn Object3D.new() -> Object3D {
+    Object3D { matrix: Matrix4.new(), matrixWorld: Matrix4.new(), matrixWorldInverse: Matrix4.new(),
+        projectionMatrix: Matrix4.new(), projectionMatrixInverse: Matrix4.new(),
+        children: Vec.new(), listeners: Vec.new() }
+}
+
+pub fn Group.new() -> Object3D {
+    let group = Object3D.new()
+    group.isGroup = true
+    group
+}
+
+pub fn Object3D.add(mut node: Object3D, move child: Object3D) -> view Object3D from { node } {
+    node.children.push(move child)
+    let index = node.children.len() - 1
+    node.children[index].dispatchEvent("added")
+    node.dispatchEvent("childadded")
+    node
+}
+
+pub fn Object3D.updateMatrix(mut node: Object3D) {
+    node.matrix.compose(node.position, node.quaternion, node.scale)
+    node.matrixWorldNeedsUpdate = true
+}
+
+priv fn update(mut node: Object3D, parent: Matrix4, root: bool, force: bool) {
+    if node.matrixAutoUpdate { node.updateMatrix() }
+    let changed = force || node.matrixWorldNeedsUpdate
+    if changed {
+        if node.matrixWorldAutoUpdate {
+            if root { node.matrixWorld = node.matrix.clone() }
+            else { node.matrixWorld.multiplyMatrices(parent, node.matrix) }
+        }
+        node.matrixWorldNeedsUpdate = false
+    }
+    for child in mut node.children {
+        update(mut child, node.matrixWorld, false, changed)
+    }
+    if node.isCamera { node.updateView() }
+}
+
+pub fn Object3D.updateMatrixWorld(mut node: Object3D, force: bool) {
+    update(mut node, Matrix4.new(), true, force)
+}
