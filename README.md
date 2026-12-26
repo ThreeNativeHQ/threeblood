@@ -36,7 +36,9 @@ node test/scene.mjs
 node test/cube.mjs
 node test/render.mjs
 node test/render-speed.mjs
+node test/instances.mjs
 node test/assets.mjs
+node test/playback.mjs
 node test/game.mjs
 node test/arena.mjs
 ```

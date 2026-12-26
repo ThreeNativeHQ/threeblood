@@ -4,7 +4,7 @@ pub fn root() {}
 pub struct App {
     game: Game
     camera: three.Object3D
-    asset: three.GLTF
+    mixer: three.AnimationMixer
     elapsed: f64 = 0.0
     playing: bool = false
 }
@@ -14,14 +14,14 @@ pub fn start(data: [u8]) -> App fails { three.AssetError } {
     if asset.animations.len() != 3 || asset.parser.skins.len() != 1 || asset.parser.skins[0].joints.len() != 9 {
         fail .Unsupported
     }
-    App { game: Game.new(), camera: three.PerspectiveCamera.new(52.0, 1.0, 0.1, 250.0), asset: move asset }
+    App { game: Game.new(), camera: three.PerspectiveCamera.new(52.0, 1.0, 0.1, 250.0), mixer: three.AnimationMixer.new(move asset) }
 }
 
 priv fn writeMatrix(m: three.Matrix4, mut out: [f32]) {
     for i: u64 in 0..16 { out[i] = m.elements[i].to_f32() }
 }
 
-priv fn pose(mut asset: three.GLTF, f: Fighter, mut out: [f32]) fails { three.AssetError } {
+priv fn pose(mut mixer: three.AnimationMixer, f: Fighter, mut out: [f32]) fails { three.AssetError } {
     let rotation = three.Quaternion {}
     rotation.setFromEuler(three.Euler { y: f.yaw })
     let model = three.Matrix4.new()
@@ -32,13 +32,13 @@ priv fn pose(mut asset: three.GLTF, f: Fighter, mut out: [f32]) fails { three.As
     out[18] = f.clip.to_f32()
     out[19] = f.time.to_f32()
     if f.hp <= 0.0 && f.hurt <= 0.0 { return }
-    let time = f.time
-    if f.clip != 2 {
-        let length: f64 = if f.clip == 0 { 2.0 } else { 0.8 }
-        time -= std.f64.floor(time / length) * length
-    }
-    asset.sample(f.clip.to_u64(), time)?
-    asset.boneMatrices(mut out[20..164])?
+    // Reuse the same skeleton. Each fighter owns its clock and receives a private pose.
+    let name = if f.clip == 0 { "Idle" } else if f.clip == 1 { "Run" } else { "Attack" }
+    let found = mixer.clipAction(name) { action => let _ = action.play() }
+    if !found { fail .Unsupported }
+    mixer.setTime(f.time)?
+    mixer.asset.boneMatrices(mut out[20..164])?
+    let _ = mixer.clipAction(name) { action => let _ = action.stop() }
 }
 
 pub fn animate(mut app: App, dt: f64, keys: u32, aspect: f64, mut out: [f32]) fails { three.AssetError } {
@@ -80,9 +80,9 @@ pub fn animate(mut app: App, dt: f64, keys: u32, aspect: f64, mut out: [f32]) fa
     out[25] = app.game.kills.to_f32()
     out[26] = app.game.hero.hp.to_f32()
     out[27] = if app.playing { 1.0 } else { 0.0 }
-    pose(mut app.asset, app.game.hero, mut out[28..192])?
+    pose(mut app.mixer, app.game.hero, mut out[28..192])?
     for i: u64 in 0..8 {
         let offset = 192 + i*164
-        pose(mut app.asset, app.game.enemies[i], mut out[offset..offset+164])?
+        pose(mut app.mixer, app.game.enemies[i], mut out[offset..offset+164])?
     }
 }

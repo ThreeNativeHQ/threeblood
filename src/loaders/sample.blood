@@ -95,10 +95,10 @@ priv fn mixRotation(a: Pose, b: Pose, rest: Quaternion, wa: f64, wb: f64) -> Qua
     rest.clone()
 }
 
-priv fn sampleNode(mut obj: Object3D, doc: GLB, bin: [u8], first: GLBClip, second: GLBClip, seconds: f64, weight: f64) {
+priv fn sampleNode(mut obj: Object3D, doc: GLB, bin: [u8], first: GLBClip, second: GLBClip, seconds: f64, secondTime: f64, weight: f64, sourceEnabled: bool) {
     if obj.gltfNode is .Some(id) {
-        let a = samplePose(id,doc,bin,first,seconds)
-        let b = if weight > 0.0 { samplePose(id,doc,bin,second,seconds) } else { Pose {} }
+        let a = if sourceEnabled { samplePose(id,doc,bin,first,seconds) } else { Pose {} }
+        let b = if weight > 0.0 { samplePose(id,doc,bin,second,secondTime) } else { Pose {} }
         let n = doc.nodes[id]
         let q = if n.rotation.len()==4 { Quaternion {x:n.rotation[0],y:n.rotation[1],z:n.rotation[2],w:n.rotation[3]} } else { Quaternion {} }
         // r188 stores action weights in Float32Array, even for double precision transforms.
@@ -119,13 +119,13 @@ priv fn sampleNode(mut obj: Object3D, doc: GLB, bin: [u8], first: GLBClip, secon
             obj.scale = mixVector(a.scale,b.scale,weight)
         }
     }
-    for child in mut obj.children { sampleNode(mut child,doc,bin,first,second,seconds,weight) }
+    for child in mut obj.children { sampleNode(mut child,doc,bin,first,second,seconds,secondTime,weight,sourceEnabled) }
 }
 
 pub fn GLTF.blend(mut asset: GLTF, first: u64, second: u64, seconds: f64, weight: f64) fails { AssetError } {
     if first >= asset.animations.len() || second >= asset.animations.len() || !std.f64.is_finite(seconds) ||
         !std.f64.is_finite(weight) || weight < 0.0 || weight > 1.0 { fail .Bounds }
-    sampleNode(mut asset.scene,asset.parser,asset.binary.view_of(),asset.animations[first],asset.animations[second],seconds,weight)
+    sampleNode(mut asset.scene,asset.parser,asset.binary.view_of(),asset.animations[first],asset.animations[second],seconds,seconds,weight,true)
     asset.scene.updateMatrixWorld(true)
 }
 

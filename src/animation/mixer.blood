@@ -1,0 +1,124 @@
+namespace three
+
+// The mixer owns the GLTF so tracks, scene nodes and binary accessors stay together.
+pub struct AnimationMixer {
+    asset: GLTF
+    time: f64 = 0.0
+    timeScale: f64 = 1.0
+    priv actions: Vec<AnimationAction>
+}
+
+@derive(Copy)
+pub struct AnimationAction {
+    time: f64 = 0.0
+    timeScale: f64 = 1.0
+    enabled: bool = true
+    paused: bool = false
+    priv index: u64 = 0
+    priv duration: f64 = 0.0
+    priv playing: bool = false
+    priv fadeFrom: Option<u64> = .None
+    priv fadeStart: f64 = 0.0
+    priv fadeLength: f64 = 0.0
+    priv clock: f64 = 0.0
+    priv warp: bool = false
+}
+
+pub fn AnimationMixer.new(move asset: GLTF) -> AnimationMixer {
+    let actions: Vec<AnimationAction> = Vec.new()
+    for i: u64 in 0..asset.animations.len() {
+        let duration = 0.0f64
+        for sampler in asset.animations[i].samplers {
+            let times = asset.parser.accessors[sampler.input]
+            let last = start(asset.parser,times)+(times.count-1)*4
+            duration = std.f64.max(duration,scalar(asset.binary.view_of(),last))
+        }
+        actions.push(AnimationAction { index: i, duration })
+    }
+    AnimationMixer { asset: move asset, actions: move actions }
+}
+
+pub fn AnimationMixer.getRoot(m: AnimationMixer) -> view Object3D from { m } { m.asset.scene }
+
+// A scoped mutable action keeps repeated lookups on the same mixer-owned value.
+pub fn AnimationMixer.clipAction(mut m: AnimationMixer, name: str, apply: (mut AnimationAction) -> ()) -> bool {
+    for i: u64 in 0..m.actions.len() {
+        if m.asset.animations[i].name == name {
+            m.actions[i].clock = m.time
+            apply(mut m.actions[i])
+            return true
+        }
+    }
+    false
+}
+
+pub fn AnimationAction.play(mut action: AnimationAction) -> view AnimationAction from { action } {
+    action.playing = true
+    action
+}
+
+pub fn AnimationAction.stop(mut action: AnimationAction) -> view AnimationAction from { action } {
+    action.playing = false
+    action.paused = false
+    action.enabled = true
+    action.time = 0.0
+    action.fadeFrom = .None
+    action
+}
+
+pub fn AnimationAction.crossFadeFrom(mut action: AnimationAction, previous: AnimationAction, duration: f64, warp: bool) -> view AnimationAction from { action } {
+    action.fadeFrom = .Some(previous.index)
+    // r188 stores both fade endpoints in a Float32Array before interpolation.
+    action.fadeStart = action.clock.to_f32().to_f64()
+    action.fadeLength = (action.clock+duration).to_f32().to_f64()-action.fadeStart
+    action.warp = warp
+    action
+}
+
+pub fn AnimationMixer.setTime(mut m: AnimationMixer, seconds: f64) fails { AssetError } {
+    m.time = 0.0
+    for action in mut m.actions { action.time = 0.0 }
+    let _ = m.update(seconds)?
+}
+
+// LoopRepeat with one active action or a two-action, unwarped crossfade.
+pub fn AnimationMixer.update(mut m: AnimationMixer, dt: f64) -> view AnimationMixer from { m } fails { AssetError } {
+    let delta = dt*m.timeScale
+    if !std.f64.is_finite(delta) { fail .Bounds }
+    m.time += delta
+    let first = 0u64
+    let second = 0u64
+    let active = 0u64
+    let blending = false
+    let count = m.actions.len()
+    for action in mut m.actions {
+        if !action.playing || !action.enabled { continue }
+        if !action.paused && action.duration > 0.0 {
+            action.time += delta*action.timeScale
+            action.time -= std.f64.floor(action.time/action.duration)*action.duration
+        }
+        active += 1
+        if action.fadeFrom is .Some(index) {
+            if action.warp || index >= count || blending { fail .Unsupported }
+            first = index
+            second = action.index
+            blending = true
+        } else if !blending {
+            first = action.index
+            second = first
+        }
+    }
+    if active == 0 { return m }
+    if active > 2 || (active == 2 && !blending) { fail .Unsupported }
+    let a = m.actions[first]
+    let b = m.actions[second]
+    let weight = if !blending { 0.0 } else if b.fadeLength <= 0.0 { 1.0 }
+        else { std.f64.max(0.0,std.f64.min(1.0,(m.time-b.fadeStart)/b.fadeLength)) }
+    sampleNode(mut m.asset.scene,m.asset.parser,m.asset.binary.view_of(),m.asset.animations[first],m.asset.animations[second],a.time,b.time,weight,a.enabled && a.playing)
+    if blending && weight >= 1.0 {
+        m.actions[first].enabled = false
+        m.actions[second].fadeFrom = .None
+    }
+    m.asset.scene.updateMatrixWorld(true)
+    m
+}
