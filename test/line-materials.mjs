@@ -603,6 +603,8 @@ const programs = {
     const oldColor = f.color
     f.color = new Color(0.3, 0.2, 0.1)
     colorOut(oldColor); colorOut(f.color)
+    oldColor.r = 0.9
+    colorOut(oldColor); colorOut(f.color)
     const e = new THREE.FogExp2(0xffffff, 0.001)
     e.name = 'exp'
     e.density *= 2
@@ -611,6 +613,8 @@ const programs = {
     textOut(e.name); number(e.density); colorOut(e.color)
     const oldExpColor = e.color
     e.color = new Color(0.2, 0.3, 0.4)
+    colorOut(oldExpColor); colorOut(e.color)
+    oldExpColor.g = 0.1
     colorOut(oldExpColor); colorOut(e.color)
   },
   fogClone() {
@@ -677,6 +681,20 @@ for (const [name, program] of Object.entries(programs)) {
   expected.forEach((x, i) => assert(Object.is(x, actual[i]) || Math.abs(x - actual[i]) <= 1e-10 * (1 + Math.abs(x)),
     `${name} ${i}: r188 ${x}, Blood ${actual[i]}`))
   assert.equal(length, expected.length, name)
+  total += length
+}
+// Repeated fog color assignments allocate nothing and a retained old view keeps its color.
+{
+  const length = Number(e.fogMemory(output, 2048))
+  const actual = Array.from(out().slice(0, length))
+  assert.equal(actual[0], 0, 'repeated fog color assignments heap allocs')
+  assert.equal(actual[1], 0, 'repeated fog color assignments heap bytes')
+  const ref = new THREE.Fog(0x102030, 5, 50)
+  const oldRef = ref.color
+  for (let i = 0; i < 2000; i++) ref.color = new Color(i / 2000, 0.25, 0.5)
+  const expected = [oldRef.r, oldRef.g, oldRef.b, ref.color.r, ref.color.g, ref.color.b]
+  expected.forEach((x, i) => assert(Math.abs(actual[2 + i] - x) <= 1e-12 * (1 + Math.abs(x)),
+    `fogMemory color ${i}: r188 ${x}, Blood ${actual[2 + i]}`))
   total += length
 }
 console.log(`${total} line material and fog values matched r188: every part a member of ${KINDS.length} classes, new(parameters), setValues, copy, clone, dispose and property syntax`)
