@@ -702,7 +702,7 @@ for (const [name, program] of Object.entries(programs)) {
 {
   e.fogLife(100)
   const bytes = e.memory.buffer.byteLength
-  assert(Math.abs(e.fogLife(200000) - 100000 * (0.5 + 0.00025)) < 1e-6, 'the second scene lost the shared fog')
+  assert(Math.abs(e.fogLife(200000) - 100000 * (0.5 + 0.00025)) < 1e-6, 'a saved fog changed when its scene went away')
   assert.equal(e.memory.buffer.byteLength, bytes, 'fog changes grow the memory')
   for (const use of [0, 1, 2, 3, 4]) assert.throws(() => e.fogStale(use), WebAssembly.RuntimeError, 'use of a disposed fog ' + use)
   assert.equal(e.fogStale(5), 1)
