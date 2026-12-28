@@ -62,6 +62,7 @@ pub struct LitState {
     meshes: Vec<LitMesh> = Vec.new()
     instanced: Vec<InstancedState> = Vec.new()
     slots: Map<u64, u32> = Map.new()
+    rigBones: Vec<u64> = Vec.new()
     ambient: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
     sun: Option<Object3D> = .None
     uploaded: u32 = 0
@@ -203,15 +204,25 @@ priv fn writeInstanced(mut r: WebGPURenderer, node: Object3D, slotStart: u32, ma
     put64(partOf(node, INSTANCED) + 24, 0)
 }
 
-priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camera: Object3D, inheritedBone: u32) {
+// One bone palette per rig per frame; meshes bound to the same rig share its rows.
+priv fn rigPalette(mut r: WebGPURenderer, rig: std.web.Ref<Rig>) -> u32 {
+    let id = rig.id()
+    let count = r.lit.rigBones.len() / 2
+    for i: u64 in 0..count {
+        if r.lit.rigBones[i*2] == id { return r.lit.rigBones[i*2+1].to_u32() }
+    }
+    let base = (r.lit.bones.len() / 12).to_u32()
+    three.writeRigBoneRows(rig, mut r.lit.bones)
+    r.lit.rigBones.push(id)
+    r.lit.rigBones.push(base.to_u64())
+    base
+}
+
+priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camera: Object3D) {
     if !node.visible() { return }
     let shown = camera.layers().get().test(node.layers().get())
     if node.isLOD() && shown && node.autoUpdate() { node.update(camera) }
-    let firstBone = if hasState(node, SKELETON) {
-        let base = (r.lit.bones.len() / 12).to_u32()
-        three.writeBoneRows(node, mut r.lit.bones)
-        base
-    } else { inheritedBone }
+    let firstBone = if hasState(node, SKELETON) { rigPalette(mut r, rigOf(node)) } else { 0u32 }
     if shown && node.isAmbientLight() {
         let color = node.color()
         r.lit.ambient = Color { r: color.r() * node.intensity(), g: color.g() * node.intensity(), b: color.b() * node.intensity() }
@@ -277,7 +288,9 @@ priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camer
             r.lit.runInstances += count
             r.lit.runInstanced += 1
         } else {
-            let meshBone: u32 = if node.isSkinnedMesh() { firstBone } else { 0u32 }
+            let meshBone: u32 = if node.isSkinnedMesh() {
+                if nodeRig(node) is .Some(rig) { rigPalette(mut r, rig) } else { firstBone }
+            } else { 0u32 }
             r.lit.meshes.push(LitMesh {
                 batch,
                 matrix: node.matrixWorld().get(),
@@ -293,7 +306,7 @@ priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camer
         }
         if hasExtra(node) { node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None) }
     }
-    for child in node.children() { collectLit(mut r, child, scene, camera, firstBone) }
+    for child in node.children() { collectLit(mut r, child, scene, camera) }
 }
 
 priv fn frustumFor(clip: Matrix4) -> [[f64; 4]; 6] {
@@ -372,6 +385,7 @@ pub fn renderLit(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     r.words.reserve(4096)
     r.lit.meshes.clear()
     r.lit.bones.clear()
+    r.lit.rigBones.clear()
     r.lit.runSlots = 0
     r.lit.runInstances = 0
     r.lit.runInstanced = 0
@@ -392,7 +406,7 @@ pub fn renderLit(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
         bgA = 1.0
     }
 
-    collectLit(mut r, scene, scene, camera, 0u32)
+    collectLit(mut r, scene, scene, camera)
 
     let previousInstanced = r.lit.instanced.len()
     if r.lit.runInstanced != r.lit.prevInstancedLen { r.lit.layoutChanged = true }
@@ -453,8 +467,10 @@ pub fn renderLit(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     }
     let mainClip = Matrix4.new()
     mainClip.multiplyMatrices(camera.projectionMatrix().get(), camera.matrixWorldInverse().get())
-    for col: u64 in 0..4 {
-        mainClip.elements[col * 4 + 2] = (mainClip.elements[col * 4 + 2] + mainClip.elements[col * 4 + 3]) * 0.5
+    if !depthMapped(camera) {
+        for col: u64 in 0..4 {
+            mainClip.elements[col * 4 + 2] = (mainClip.elements[col * 4 + 2] + mainClip.elements[col * 4 + 3]) * 0.5
+        }
     }
     for pass: u64 in 0..passes {
         let shadowPass = pass < cascadeCount
@@ -535,6 +551,8 @@ pub fn renderLit(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     r.words.push(bits(bgG))
     r.words.push(bits(bgB))
     r.words.push(bits(bgA))
+    // 1 when the main pass uses reversed depth: clear 0 and compare greater-equal.
+    r.words.push(if camera.reversedDepth() { 1u32 } else { 0u32 })
 
     for pass: u64 in 0..passes {
         let shadowPass = pass < cascadeCount
