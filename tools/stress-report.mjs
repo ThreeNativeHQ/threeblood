@@ -13,9 +13,9 @@ const rowDirs = [join(root, 'docs/performance/rows'),
 const [out, flag] = process.argv.slice(2)
 if (!out) throw Error('usage: stress-report.mjs <out.html> [--watch]')
 
-const needed = 3
+const needed = 3 // valid runs per engine
 const gate = [
-  { title: 'Native Linux', note: 'Vulkan, no browser', arms: [['threeblood-native', 'ThreeBlood', 'Blood, 1 thread', 'Vulkan'], ['threerust', 'threerust', 'Rust, multithread', 'Vulkan'], ['godot', 'Godot 4.7', 'C++', 'Vulkan'], ['threenative-native', 'ThreeNative desktop', 'V8 and C++, multithread', 'Vulkan']] },
+  { title: 'Native Linux', note: 'Vulkan, no browser', arms: [['threeblood-native', 'ThreeBlood', 'Blood, 1 thread', 'Vulkan'], ['threerust', 'threerust', 'Rust, 1 thread', 'Vulkan'], ['godot', 'Godot 4.7', 'C++', 'Vulkan'], ['threenative-native', 'ThreeNative desktop', 'V8 and C++, multithread', 'Vulkan']] },
   { title: 'Browser', note: 'The same Chromium for every engine', arms: [['threeblood', 'ThreeBlood', 'Wasm, 1 thread', 'WebGPU'], ['r188', 'Three.js r188', 'JavaScript, 1 thread', 'WebGPU'], ['threenative-web', 'ThreeNative web', 'Wasm, multithread', 'WebGPU']] },
 ]
 // Full stress lab, plain "stress" preset with 8 layers. Copied from threenative-engine docs/stress-loop/ledger.json
