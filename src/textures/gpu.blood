@@ -419,6 +419,32 @@ pub fn Texture.upload(t: Texture) -> three.gpu.Texture { three.gpu.Texture { id:
 // The view for texture_2d, texture_cube, texture_2d_array or texture_3d bindings.
 pub fn Texture.view(t: Texture) -> three.gpu.TextureView { three.gpu.TextureView { id: resolve(t).view } }
 
+// r188 gives each texture its size through the upload, so the copy reads the GPU sizes. A texture that has no pixels yet has the
+// shared default texture on the GPU, and a copy leaves that one out.
+priv fn copyTexture(src: Texture, dst: Texture, srcRegion: Option<Box3>, dstPosition: Option<Vector3>, srcLevel: u32, dstLevel: u32) {
+    let source = resolve(src)
+    let target = resolve(dst)
+    let a = getSlot(src)
+    let b = getSlot(dst)
+    if source.texture != a.gpuTexture && source.texture != a.externalTexture { return }
+    if target.texture != b.gpuTexture && target.texture != b.externalTexture { return }
+    let from = three.gpu.TexelCopyTextureInfo { texture: three.gpu.Texture { id: source.texture }, mipLevel: srcLevel }
+    let size = three.gpu.Extent3D { width: src.image().width() >> srcLevel, height: src.image().height() >> srcLevel }
+    if srcRegion is .Some(r) {
+        from.x = r.min.x.to_u32(); from.y = r.min.y.to_u32(); from.z = r.min.z.to_u32()
+        size.width = (r.max.x - r.min.x).to_u32()
+        size.height = (r.max.y - r.min.y).to_u32()
+        size.depthOrArrayLayers = (r.max.z - r.min.z).to_u32()
+    }
+    let place = dstPosition ?? Vector3 {}
+    three.gpu.copyTextureToTexture(from, three.gpu.TexelCopyTextureInfo { texture: three.gpu.Texture { id: target.texture },
+        mipLevel: dstLevel, x: place.x.to_u32(), y: place.y.to_u32(), z: place.z.to_u32() }, size)
+    if dstLevel == 0 && b.gpuLevels > 1 && b.flags & F_GENERATE_MIPMAPS != 0 && b.flags & F_MIPMAPS_AUTO != 0 && dst.mipmaps().len() == 0 {
+        generateMipmaps(three.gpu.Texture { id: target.texture }, b.gpuWidth, b.gpuHeight, b.gpuDepth, b.gpuLevels,
+            three.gpu.textureFormat(b.format, b.texType, dst.colorSpace()), b.flags & F_CUBE != 0, Vec.new())
+    }
+}
+
 // The sampler of a texture, shared between textures of the same state as r188 shares it.
 pub fn Texture.sampler(t: Texture) -> three.gpu.Sampler {
     let s = getSlot(t)

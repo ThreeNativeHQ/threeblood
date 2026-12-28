@@ -97,8 +97,12 @@ const MOVED = {
   'Renderer.getCanvasTarget': '020', 'Renderer.toneMapping': '020', 'Renderer.toneMappingExposure': '020', 'Renderer.currentToneMapping': '020',
   'Renderer.dithering': '020', 'Renderer.currentDithering': '020', 'Renderer.needsFrameBufferTarget': '020', 'Renderer.isOutputTarget': '020',
   'Renderer.currentColorSpace': '020', 'Renderer.currentSamples': '020', 'Renderer.getOutputBufferType': '020',
-  'Renderer.initTexture': '015', 'Renderer.initTextureAsync': '015', 'Renderer.copyFramebufferToTexture': '015',
-  'Renderer.copyTextureToTexture': '015', 'Renderer.hasFeature': '015',
+  'Renderer.initTexture': '015', 'Renderer.initTextureAsync': '015', 'Renderer.copyTextureToTexture': '015',
+  // A copy of the frame needs the targets of PRD-020. KTX2Loader is the user of the device features.
+  'Renderer.copyFramebufferToTexture': '020', 'Renderer.hasFeature': '004',
+  // A storage texture has no use before the nodes that write it.
+  'StorageTexture.new': '021', 'StorageTexture.setSize': '021', 'Storage3DTexture.new': '021', 'Storage3DTexture.setSize': '021', 'Storage3DTexture.wrapR': '021',
+  'Storage3DTexture.is3DTexture': '021', 'Storage3DTexture.isStorageTexture': '021', 'StorageArrayTexture.new': '021', 'StorageArrayTexture.setSize': '021', 'StorageArrayTexture.isStorageTexture': '021',
   'Renderer.lighting': '019', 'Renderer.logarithmicDepthBuffer': '018', 'Renderer.highPrecision': '018', 'Renderer.contextNode': '018',
   'Renderer.getPMREMGenerator': '022', 'Renderer.getBackgroundBlurGenerator': '022'
 }

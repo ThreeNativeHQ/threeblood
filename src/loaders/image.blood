@@ -280,6 +280,15 @@ priv fn fileArrived(record: three.gpu.Record) {
     req.manager.itemEnd(req.url)
 }
 
+priv fn cachedArrived(ticket: u32) {
+    let found = takePending(ticket)
+    if found is .None { return }
+    let req = found ?? return
+    let bytes = req.cached ?? return
+    if req.fileLoad is .Some(done) { done(bytes) }
+    req.manager.itemEnd(req.url)
+}
+
 priv fn fileFailed(record: three.gpu.Record) {
     let ticket = record.word(0)
     dropChunk(ticket)
@@ -291,6 +300,10 @@ priv fn fileFailed(record: three.gpu.Record) {
 // Handles the asset records of the frame input. WebGPURenderer.render calls it, and so must an app
 // that reads the frame input itself.
 pub fn processAssets() {
+    // The files of the cache that wait now. A load that starts in a callback waits for the next call.
+    let ready: Vec<u32> = Vec.new()
+    if std.web.root(9) != 0 { pendingTable().edit { t => { for i: u64 in 0..t.len() { if t[i].cached is .Some(_) { ready.push(t[i].ticket) } } } } }
+    for ticket in ready { cachedArrived(ticket) }
     let record = three.gpu.records()
     while record.kind != 0 {
         if record.kind == RECORD_IMAGE { imageArrived(record) }

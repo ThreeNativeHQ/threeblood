@@ -828,7 +828,13 @@ try {
     expected[18] = 0
     compare('FileLoader.load', after, expected, [16, 17, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36])
     wasm.cacheLoad(ptr)
+    // r188 gives a cached file to onLoad in a later task, then ends the item, and calls no onProgress.
+    const early = flowReport()
+    assert.deepEqual([early[1], early[7], early[9]], [2, 1, 1], 'a cached file starts its manager item and waits')
+    feed([])
     const cached = flowReport()
+    assert.equal(cached[19], 1, 'the manager ends after onLoad of a cached file')
+    assert.equal(cached[10], after[10], 'no onProgress for a cached file')
     assert.equal(cached[9], 2, 'cached load called onLoad')
     assert.equal(cached[11], 5)
     assert.equal(cached[7], 2, 'cached load ends its manager item')

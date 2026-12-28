@@ -54,6 +54,7 @@ export const cases = [
   { source: 'layers', colorSpace: 'srgb', kind: 'array', info: 1, state: { mag: 'linear', min: 'linear-mipmap-linear' } },
   { source: 'waiting', colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
   { source: 'waiting', later: true, colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'copied', colorSpace: 'srgb', state: { mag: 'linear', min: 'linear-mipmap-linear' } },
 ]
 
 const size = { width: 128, height: 128 }
@@ -269,6 +270,12 @@ function reference(page) {
         texture.needsUpdate = true
         renderer.initTexture(texture)
         if (spec.later) { texture.source.dataReady = true; texture.needsUpdate = true }
+      } else if (spec.source === 'copied') {
+        texture = apply(new THREE.DataTexture(window.pattern(256, 256, 1), 256, 256))
+        texture.generateMipmaps = true
+        const small = apply(new THREE.DataTexture(window.pattern(64, 64, 4), 64, 64))
+        renderer.copyTextureToTexture(small, texture)
+        renderer.copyTextureToTexture(small, texture, new THREE.Box3(new THREE.Vector3(8, 16, 0), new THREE.Vector3(56, 40, 1)), new THREE.Vector3(100, 150, 0))
       } else if (spec.source === 'integer') {
         const data = Uint32Array.from({ length: 15 * spec.channels }, (_, i) => (i * 47 + 30) & 255)
         texture = apply(new THREE.DataTexture(data, 3, 5, spec.channels === 1 ? THREE.RedIntegerFormat : THREE.RGIntegerFormat, THREE.UnsignedIntType))
