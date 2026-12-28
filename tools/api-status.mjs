@@ -156,7 +156,7 @@ function blood() {
   for (const f of readdirSync('src', { recursive: true }).filter(f => f.endsWith('.blood'))) {
     const text = readFileSync('src/' + f, 'utf8')
     // The value is the list of parameter names, or null for a field or constant.
-    for (const m of text.matchAll(/^pub fn ([\w.]+)(?:<[^>]*>)?\(([^\n]*)/gm)) {
+    for (const m of text.matchAll(/^pub fn (?:r#)?([\w.]+)(?:<[^>]*>)?\(([^\n]*)/gm)) {
       let depth = 0, end = 0
       for (; end < m[2].length && !(depth === 0 && m[2][end] === ')'); end++) depth += '([{'.includes(m[2][end]) ? 1 : ')]}'.includes(m[2][end]) ? -1 : 0
       has.set(m[1], [...m[2].slice(0, end).matchAll(/(?:^|, *)(?:mut |move )*(\w+) *:/g)].map(p => p[1]))
