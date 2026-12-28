@@ -95,8 +95,9 @@ struct Part { @builtin(position) at: vec4f, @location(0) @interpolate(flat) star
 "
 priv fn GpuCache.openStill(mut c: GpuCache, size: u32) {
     if c.shadows.still.id != 0 && c.shadows.stillSize >= size { return }
+    // The first one opens after the frame chose its passes, so only a replaced one resets the layers.
+    if c.shadows.still.id != 0 { for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i].still = 0; c.shadows.layers[i].place = Anchor {} } }
     c.shadows.dropStill()
-    for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i].still = 0; c.shadows.layers[i].place = Anchor {} }
     if c.shadows.paste.module.id == 0 {
         let layout = gpu.createBindGroupLayout([gpu.textureEntry(0, gpu.ShaderStage.FRAGMENT, "depth", "2d-array")])
         let module = gpu.createShaderModule(PASTE)
@@ -255,9 +256,13 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
 @overflow(wrap) fn Frame.castShadows(mut f: Frame, mut c: GpuCache) {
     f.lights.passes.clear()
     if f.lights.views.len() == 0 { return }
+    // A render call in a callback can also close the blur textures.
+    if f.lights.vsm { c.openBlur() }
+    f.lights.fit(c)
     let moving = false
     let scene = f.signCasters(mut c, mut moving)
-    let still: u64 = 1
+    // A variance map draws the other side of the casters.
+    let still: u64 = if f.lights.vsm { 2 } else { 1 }
     let wide = 0.0
     for v in f.lights.views { if v.place.key != 0 { wide = std.f64.maximum(wide, v.width.to_f64()+2.0*v.place.border) } }
     if wide != 0.0 {

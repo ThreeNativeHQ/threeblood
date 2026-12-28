@@ -7,7 +7,9 @@ import { join, resolve } from 'node:path'
 export const LIGHTS = ['ambient', 'hemisphere', 'directional', 'point', 'point decay 1', 'spot', 'spot sharp', 'rectangle', 'projector', 'sun', 'projector wide', 'many', 'in a group', 'layers', 'no lighting', 'empty grid']
 export const SHADOWS = ['directional', 'spot', 'point', 'cascades', 'sun', 'projector', 'settings', 'several', 'autoUpdate', 'point settings']
 export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
-const FRAMES = 8
+// Case 21 with a render call in a callback. r188 has the same picture without it.
+const NESTED = 61
+const FRAMES = 9
 
 // The same scenes as an app of the native host. The time of the frame selects the scene.
 export function nativeApp(root) {
@@ -47,10 +49,10 @@ export async function pictures(page, root) {
   await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
   await page.evaluate(setup)
   const only = process.env.KIND?.split(',').map(Number)
-  const kinds = [...LIGHTS.keys(), ...TYPES.flatMap((_, t) => SHADOWS.map((_, i) => 20 + t * 10 + i))].filter(kind => !only || only.includes(kind))
+  const kinds = [...LIGHTS.keys(), ...TYPES.flatMap((_, t) => SHADOWS.map((_, i) => 20 + t * 10 + i)), NESTED].filter(kind => !only || only.includes(kind))
   const failures = []
   for (const kind of kinds) {
-    const name = kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`
+    const name = kind === NESTED ? 'nested call' : kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`
     const { shares, draws, live, errors, images } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
     // Within 2 levels for the lights, and within 8 levels for the shadows.
     const limit = kind < 20 ? 0.999 : 0.99
@@ -69,7 +71,10 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (kind !== NESTED && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    // The second frame with the same moving caster copies the casters that stay.
+    if (kind >= 20 && kind !== NESTED && kind % 10 !== 8 && draws[3] > draws[2] / 2) failures.push(`${name}: one moving caster draws ${draws[3]} casters`)
+    if (kind === 23 && draws[8] <= 6) failures.push(`${name}: a new type of shadow map keeps the casters of the old one`)
     // Three cascades and one caster that moved: at most one copy and one draw each.
     if (kind >= 20 && kind % 10 === 3 && draws[7] > 6) failures.push(`${name}: a small move of the camera draws ${draws[7]} casters`)
   }
@@ -253,6 +258,7 @@ async function setup() {
         if (frames === 4) { wall.visible = false; if (kind % 10 === 8 && kind >= 20) light.shadow.needsUpdate = true }
         if (frames === 5) { light.position.x += 0.7; camera.position.x = 3 }
         if (frames === 7) camera.position.x = 3.01
+        if (frames === 8) { camera.position.x = 3.02; if (kind === 23) renderer.shadowMap.type = THREE.VSMShadowMap }
         frames++
         renderer.render(scene, camera)
       }

@@ -288,12 +288,8 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
         size = std.num.max(size, if point { v.width*3 } else { std.num.max(v.width, v.height) })
     }
     c.openShadows(size, layers)
-    if l.vsm { c.openBlur() }
     c.shadows.used = layers
     l.mode = if l.vsm { S_VSM } else { l.filter }
-    let full = c.shadows.size.to_f64()
-    l.data[6] = (0.5/full).to_f32()
-    l.data[8] = std.num.max(c.shadows.blur.grid, 1).to_f32()
     let k = 0u64
     let last = 0xffffffffu32
     for i: u64 in 0..l.views.len() {
@@ -317,11 +313,20 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
             l.shadows[at+14] = l.views[i].clip.elements[14].to_f32()
             l.views[i].place.z = kept.z
         }
-        l.shadows[at+16] = (l.views[i].x.to_f64()/full).to_f32()
-        l.shadows[at+17] = (l.views[i].y.to_f64()/full).to_f32()
-        l.shadows[at+18] = (v.width.to_f64()/full).to_f32()
-        l.shadows[at+19] = (v.height.to_f64()/full).to_f32()
         l.shadows[at+20] = v.layer.to_f32()
+    }
+}
+// Writes what depends on the size of the maps. A render call in a callback can grow them after pack().
+fn LightList.fit(mut l: LightList, c: GpuCache) {
+    let full = c.shadows.size.to_f64()
+    l.data[6] = (0.5/full).to_f32()
+    l.data[8] = std.num.max(c.shadows.blur.grid, 1).to_f32()
+    for v in l.views {
+        let at = (l.data[5].to_u64()+v.record.to_u64()*SHADOW_ROWS.to_u64()+4)*4
+        l.data[at] = (v.x.to_f64()/full).to_f32()
+        l.data[at+1] = (v.y.to_f64()/full).to_f32()
+        l.data[at+2] = (v.width.to_f64()/full).to_f32()
+        l.data[at+3] = (v.height.to_f64()/full).to_f32()
     }
 }
 // What a frozen shadow needs later: the matrix and row 6 of its records, and its clip matrices.

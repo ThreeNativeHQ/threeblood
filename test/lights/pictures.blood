@@ -63,7 +63,7 @@ fn rect() -> three.Object3D {
 fn join(scene: three.Object3D, light: three.Object3D) -> three.Object3D { scene.add(light); light }
 fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
     // Shadows have the kinds from 20 on: ten lights for each of the four types.
-    if kind >= 20 && kind < 60 {
+    if kind >= 20 && kind != 60 {
         let fill = join(scene, three.AmbientLight.new(0xffffff, 0.3))
         return match kind%10 {
             0 => join(scene, box(cast(directional(), 512.0), 8.0))
@@ -145,6 +145,19 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
     }
 }
 
+// A render call inside another one, with a larger shadow map. The outer call then clears the canvas.
+fn peek(mut r: three.WebGPURenderer, _scene: three.Object3D, camera: three.Object3D, _geometry: three.BufferGeometry, _material: three.Material, _group: Option<three.GeometryGroup>) {
+    let scene = three.Scene.new()
+    let node = put(scene, three.BoxGeometry.new(1.0, 1.0, 1.0), 0xffffff, 1.0, 0.0, 0.0, 0.0, 0.0)
+    let light = join(scene, cast(spot(0.3), 1024.0))
+    r.render(scene, camera)
+    light.target.dispose()
+    light.dispose()
+    node.geometry.dispose()
+    node.material.dispose()
+    node.dispose()
+    scene.dispose()
+}
 fn openPicture(kind: u32) -> App {
     let renderer = three.WebGPURenderer.new(.{ antialias: false })
     renderer.setSize(256.0, 256.0)
@@ -164,6 +177,7 @@ fn openPicture(kind: u32) -> App {
     let _ = put(scene, ball(0.6), 0x3366cc, 0.4, 0.0, -0.2, 0.6, 1.6)
     let mover = put(scene, three.BoxGeometry.new(0.8, 0.8, 0.8), 0x44aa66, 1.0, 0.0, 0.4, 1.4, 0.0)
     let light = lightsOf(kind, scene)
+    if kind == 61 { floor.onBeforeRender = peek }
     App { renderer, scene, camera, light, mover, wall, kind }
 }
 // Case 60: each frame ends the light of the frame before it and draws a new one, of all shadow types in turn.
@@ -184,6 +198,7 @@ fn churn(mut app: App) {
 }
 // Frame 0: all new. 1: nothing changes. 2 and 3: one caster moves. 4: a caster that never moved goes away.
 // 5: the light and the camera move. 6: nothing changes. 7: the camera moves a little.
+// 8: it moves a little more, and case 23 changes the type of its shadow map.
 fn step(mut app: App) {
     let mover: three.Object3D = app.mover
     let wall: three.Object3D = app.wall
@@ -193,6 +208,7 @@ fn step(mut app: App) {
     if app.frames == 4 { wall.visible = false; if app.kind%10 == 8 && app.kind >= 20 { light.shadow.needsUpdate = true } }
     if app.frames == 5 { light.position.x = light.position.x+0.7; camera.position.x = 3.0 }
     if app.frames == 7 { camera.position.x = 3.01 }
+    if app.frames == 8 { camera.position.x = 3.02; if app.kind == 23 { app.renderer.shadowMap.type = three.VSMShadowMap } }
     app.frames += 1
     app.renderer.render(app.scene, app.camera)
 }
