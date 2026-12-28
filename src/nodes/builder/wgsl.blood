@@ -1139,9 +1139,16 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let s = b.scope(COMPUTE, 0)
         g.prelude(mut b, mut s, [shader.compute.id], 0)
         let value = g.expression(mut b, mut s, shader.compute.id, VEC4)
-        s.line("result[invocation.x] = $value;")
+        // An early return must not go in front of a barrier or a subgroup call, so then only the write has the guard.
+        let early = g.uniform_flow()
+        if early { s.line("result[invocation.x] = $value;") }
+        else {
+            s.line("let value = $value;")
+            s.line("if (${b.index_text()} < arrayLength(&result)) { result[invocation.x] = value; }")
+        }
         dispatch = [1, 1, 1]
-        main.push_str("@compute @workgroup_size(${b.workgroup[0]}, ${b.workgroup[1]}, ${b.workgroup[2]})\nfn computeMain(@builtin(global_invocation_id) invocation : vec3<u32>, @builtin(num_workgroups) numWorkgroups : vec3<u32>) {\n\tif (${b.index_text()} >= arrayLength(&result)) { return; }\n")
+        main.push_str(g.compute_head(mut b))
+        if early { main.push_str("\tif (${b.index_text()} >= arrayLength(&result)) { return; }\n") }
         s.finish(mut main)
     } else {
         // The fragment stage first: it decides which values the vertex stage has to send.

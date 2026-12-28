@@ -167,6 +167,13 @@ export function cases(T, data) {
       const b = rotate(vec2(x.mul(-0.7), y), t.mul(0.07).add(0.8), 'ZYX')
       return vec4(a, b)
     },
+    // The compute builtins in a value and not in a kernel.
+    valueBuiltins: () => vec4(float(localId.x), float(workgroupId.x), float(invocationLocalIndex), float(globalId.x)),
+    // A subgroup call in a value: no early return may go in front of it.
+    valueSubgroup: () => {
+      const f = float(instanceIndex)
+      return vec4(subgroupAdd(f), subgroupMin(f), subgroupMax(f), f)
+    },
     // r188 LightUtils.getDistanceAttenuation with the three float nodes.
     attenuation: () => {
       const d = seed().mul(3)
