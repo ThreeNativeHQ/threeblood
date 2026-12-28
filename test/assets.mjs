@@ -12,9 +12,7 @@ const json = JSON.parse(data.toString('utf8',20,jsonEnd))
 const cases = [[0,.35],[1,.11],[1,.47],[2,.23],[2,.45],[3,.12],[3,.31]]
 
 mkdirSync('dist',{recursive:true})
-execFileSync(process.env.BLOOD || '.tools/blood', [
-  'build','asset_test.root','--release','--emit','cdylib','--target','wasm32-unknown-unknown','-o','dist/assets.wasm'
-],{stdio:'inherit'})
+execFileSync('tools/runtime/build', ['test/assets','asset_test.root','dist/assets.wasm'],{stdio:'inherit'})
 const {instance:{exports:e}} = await WebAssembly.instantiate(readFileSync('dist/assets.wasm'))
 e.__wasm_call_ctors()
 const input = e.blood_alloc(data.length+4096,16)

@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync } from 'node:fs'
 import { Object3D, Scene, Group, PerspectiveCamera, Matrix4 } from 'three'
 
 mkdirSync('dist',{recursive:true})
-execFileSync(process.env.BLOOD || '.tools/blood', ['build','scene_test.root','--release','--emit','cdylib','--target','wasm32-unknown-unknown','-o','dist/scene.wasm'], {stdio:'inherit'})
+execFileSync('tools/runtime/build', ['test/scene','scene_test.root','dist/scene.wasm'], {stdio:'inherit'})
 const {instance:{exports:e}} = await WebAssembly.instantiate(readFileSync('dist/scene.wasm'))
 e.__wasm_call_ctors()
 const output = e.blood_alloc(4096,16)

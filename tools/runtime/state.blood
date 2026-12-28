@@ -22,3 +22,15 @@ pub fn release<T>(ptr: u32) needs { std.Unsafe } {
     let state = std.rt.cell_load_at<T>(ptr.to_u64())
     std.rt.cell_free(ptr.to_u64())
 }
+
+// The Wasm address of a slice. The host reads it before the next engine call.
+pub fn address<T>(s: [T]) -> u32 { slice_ptr<T>(s).to_u32() }
+priv fn slice_ptr<T>(s: [T]) -> u64 = @intrinsic("rt_slice_ptr")
+
+// Shared mutable value behind a copyable handle, like a JavaScript object reference.
+// It lives until free, so three.js dispose() rules apply. Do not nest edits of one cell.
+pub struct Ref<T> { priv ptr: u32 = 0 }
+pub fn Ref.new<T>(move value: T) -> Ref<T> { provide { std.Unsafe } { Ref<T> { ptr: pin<T>(move value) } } }
+pub fn Ref.id<T>(r: Ref<T>) -> u32 { r.ptr }
+pub fn Ref.edit<T, R>(r: Ref<T>, apply: (mut T) -> R from { apply }) -> R { provide { std.Unsafe } { step<T, R>(r.ptr, apply) } }
+pub fn Ref.free<T>(r: Ref<T>) { provide { std.Unsafe } { release<T>(r.ptr) } }

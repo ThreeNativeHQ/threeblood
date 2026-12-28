@@ -24,9 +24,7 @@ const cases = [
 ].map(([clip,seconds,options])=>({clip,seconds,...base,...options}))
 
 mkdirSync('dist',{recursive:true})
-execFileSync(process.env.BLOOD || '.tools/blood', [
-  'build','playback_test.root','--release','--emit','cdylib','--target','wasm32-unknown-unknown','-o','dist/playback.wasm'
-],{stdio:'inherit'})
+execFileSync('tools/runtime/build', ['test/playback','playback_test.root','dist/playback.wasm'],{stdio:'inherit'})
 const {instance:{exports:e}} = await WebAssembly.instantiate(readFileSync('dist/playback.wasm'))
 e.__wasm_call_ctors()
 const capacity = 1<<17
