@@ -214,10 +214,11 @@ pub fn window_event(event: &WindowEvent, inbox: &Inbox) {
             );
         }
         WindowEvent::MouseWheel { delta, .. } => {
+            // Winit reports wheel motion in the opposite direction of DOM WheelEvent.deltaY.
             let (mode, dx, dy) = match delta {
-                MouseScrollDelta::LineDelta(x, y) => (1, *x as f64, *y as f64),
+                MouseScrollDelta::LineDelta(x, y) => (1, 0.0 - *x as f64, 0.0 - *y as f64),
                 MouseScrollDelta::PixelDelta(position) => {
-                    (0, position.x / state.scale, position.y / state.scale)
+                    (0, 0.0 - position.x / state.scale, 0.0 - position.y / state.scale)
                 }
             };
             let mut payload = Vec::with_capacity(12);
@@ -340,7 +341,15 @@ mod tests {
         window_event(
             &WindowEvent::MouseWheel {
                 device_id: DeviceId::dummy(),
-                delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, -1920.0)),
+                delta: MouseScrollDelta::LineDelta(0.0, 3.0),
+                phase: TouchPhase::Moved,
+            },
+            &inbox,
+        );
+        window_event(
+            &WindowEvent::MouseWheel {
+                device_id: DeviceId::dummy(),
+                delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 1920.0)),
                 phase: TouchPhase::Moved,
             },
             &inbox,

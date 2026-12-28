@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { FirstPersonControls } from 'three/examples/jsm/controls/FirstPersonControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { input as hostInput } from '../host/web/input.js'
 import { browser } from './reference/browser.mjs'
+import { decode } from './reference/frame.mjs'
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-controls-'))
 let module
 let wasmBytes
+let webRecordFrames = null
+let nativeRecordFrames = null
 try {
   const wasm = join(temp, 'controls.wasm')
   execFileSync('tools/runtime/build', ['test/controls', 'controls_test.root', wasm], { stdio: 'inherit' })
@@ -241,6 +244,7 @@ const frames = [
     { kind: 19, id: 1, pointerType: 'mouse', button: 0, clientX: 470, clientY: 350, pageX: 470, pageY: 350, modifiers: 0 },
   ],
   [
+    { kind: 21, modifiers: 0, deltaMode: 1, deltaX: 0, deltaY: -3, deltaZ: 0, clientX: 500, clientY: 250 },
     { kind: 21, modifiers: 0, deltaMode: 0, deltaX: 0, deltaY: -1920, deltaZ: 0, clientX: 500, clientY: 250 },
   ],
   [
@@ -311,51 +315,54 @@ console.log('orbit path matches r188:', frames.length, 'frames, worst diff', wor
       return records
     })
   assert.equal(nativeFrames.length, frames.length, 'native host frame count')
+  nativeRecordFrames = nativeFrames
   const nativeTrace = orbitFromFrameRecords(nativeFrames, 3)
   compareTrace('native host orbit path', expected, nativeTrace)
   console.log('host/native/src/input.rs records replay the canonical orbit path identically')
+}
 
-// --- browser: real DOM events through host/web/input.js into the same script ---
+// --- browser: real DOM events through the shipped page and host/web/input.js ---
 {
   const webRoot = mkdtempSync(join(tmpdir(), 'threeblood-controls-web-'))
   try {
+    writeFileSync(join(webRoot, 'index.html'), readFileSync('host/web/gpu/index.html'))
     writeFileSync(join(webRoot, 'controls.wasm'), wasmBytes)
     writeFileSync(join(webRoot, 'input.js'), readFileSync('host/web/input.js'))
+    writeFileSync(join(webRoot, 'main.js'), `
+import { input } from './input.js'
+const canvas = document.querySelector('canvas')
+canvas.width = 800
+canvas.height = 600
+window.ctrlRecords = []
+window.ctrlInput = input(canvas, (kind, payload) => {
+  window.ctrlRecords.push([kind, payload.length + 2, ...payload])
+})
+window.takeCtrlRecords = () => { const r = window.ctrlRecords; window.ctrlRecords = []; return r }
+const bytes = new Uint8Array(await (await fetch('./controls.wasm')).arrayBuffer())
+const { instance } = await WebAssembly.instantiate(bytes)
+window.ctrlWasm = instance.exports
+window.ctrlWasm.__wasm_call_ctors()
+window.runCtrlOrbit = (recordFrames, flags) => {
+  const wasm = window.ctrlWasm
+  const values = [flags, recordFrames.length]
+  for (const records of recordFrames) {
+    const flat = records.flat()
+    values.push(flat.length, ...flat.map(x => x >>> 0))
+  }
+  const inPtr = wasm.blood_alloc(values.length * 8, 8)
+  new Float64Array(wasm.memory.buffer, inPtr, values.length).set(values)
+  const outPtr = wasm.blood_alloc(recordFrames.length * 15 * 8 + 64, 8)
+  const count = Number(wasm.orbit_script(inPtr, values.length, outPtr, recordFrames.length * 15 + 8))
+  const out = [...new Float64Array(wasm.memory.buffer, outPtr, count)]
+  wasm.blood_free(inPtr, values.length * 8)
+  wasm.blood_free(outPtr, recordFrames.length * 15 * 8 + 64)
+  return out
+}
+window.ctrlReady = true
+`)
     await browser(webRoot, async page => {
-      await page.evaluate(async () => {
-        document.body.style.margin = '0'
-        document.body.style.overflow = 'hidden'
-        const canvas = document.createElement('canvas')
-        canvas.width = 800; canvas.height = 600
-        canvas.style.cssText = 'position:fixed;left:0;top:0;width:800px;height:600px;touch-action:none'
-        document.body.appendChild(canvas)
-        const mod = await import('/input.js')
-        window.ctrlRecords = []
-        window.ctrlInput = mod.input(canvas, (kind, payload) => {
-          window.ctrlRecords.push([kind, payload.length + 2, ...payload])
-        })
-        window.takeCtrlRecords = () => { const r = window.ctrlRecords; window.ctrlRecords = []; return r }
-        const bytes = new Uint8Array(await (await fetch('/controls.wasm')).arrayBuffer())
-        const { instance } = await WebAssembly.instantiate(bytes)
-        window.ctrlWasm = instance.exports
-        window.ctrlWasm.__wasm_call_ctors()
-        window.runCtrlOrbit = (recordFrames, flags) => {
-          const wasm = window.ctrlWasm
-          const values = [flags, recordFrames.length]
-          for (const records of recordFrames) {
-            const flat = records.flat()
-            values.push(flat.length, ...flat.map(x => x >>> 0))
-          }
-          const inPtr = wasm.blood_alloc(values.length * 8, 8)
-          new Float64Array(wasm.memory.buffer, inPtr, values.length).set(values)
-          const outPtr = wasm.blood_alloc(recordFrames.length * 15 * 8 + 64, 8)
-          const count = Number(wasm.orbit_script(inPtr, values.length, outPtr, recordFrames.length * 15 + 8))
-          const out = [...new Float64Array(wasm.memory.buffer, outPtr, count)]
-          wasm.blood_free(inPtr, values.length * 8)
-          wasm.blood_free(outPtr, recordFrames.length * 15 * 8 + 64)
-          return out
-        }
-      })
+      await page.waitForFunction(() => window.ctrlReady === true)
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('canvas')).touchAction), 'none', 'shipped canvas touch-action')
       const browserFrames = [await page.evaluate(() => window.takeCtrlRecords())]
       // Frame 1: mouse drag.
       await page.mouse.move(400, 300)
@@ -363,8 +370,13 @@ console.log('orbit path matches r188:', frames.length, 'frames, worst diff', wor
       await page.mouse.move(460, 340, { steps: 1 })
       await page.mouse.up()
       browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
-      // Frame 2: wheel at 500,250.
+      // Frame 2: line-mode wheel then pixel-mode wheel at 500,250.
       await page.mouse.move(500, 250)
+      await page.evaluate(() => {
+        document.querySelector('canvas').dispatchEvent(new WheelEvent('wheel', {
+          deltaMode: 1, deltaX: 0, deltaY: -3, deltaZ: 0, clientX: 500, clientY: 250, bubbles: true, cancelable: true,
+        }))
+      })
       await page.mouse.wheel(0, -1920)
       browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
       // Frame 3: arrow key down and up.
@@ -388,17 +400,18 @@ console.log('orbit path matches r188:', frames.length, 'frames, worst diff', wor
       // Frames 11..18: no input.
       for (let i = 0; i < 8; i++) browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
       assert.equal(browserFrames.length, frames.length, 'browser frame count')
+      const touchFrame = browserFrames[10]
+      assert.equal(touchFrame.filter(r => r[0] === 20).length, 0, 'browser touch drag must not be cancelled')
       const browserTrace = await page.evaluate(({ list, flags }) => window.runCtrlOrbit(list, flags), { list: browserFrames, flags: 3 })
       if (browserTrace.some((v, i) => !Object.is(v, expected[i]) && Math.abs(v - expected[i]) > 1e-9 * (1 + Math.abs(expected[i])))) {
         console.log('browser frames:', JSON.stringify(browserFrames))
       }
       compareTrace('browser orbit path', expected, browserTrace)
-      console.log('browser events through host/web/input.js replay the canonical orbit path')
-    })
+      console.log('browser events through the shipped page and host/web/input.js replay the canonical orbit path')
+    }, async () => {})
   } finally {
     rmSync(webRoot, { recursive: true, force: true })
   }
-}
 }
 
 // --- host/web/input.js records against the canonical script ---
@@ -489,6 +502,7 @@ function orbitFromFrameRecords(recordFrames, flags) {
   for (let f = 0; f < expectedFrames.length; f++) {
     assert.deepEqual(actualFrames[f], expectedFrames[f], `input.js frame ${f} records`)
   }
+  webRecordFrames = actualFrames
   const expectedTrace = orbitTrace(frames, 3)
   const actualTrace = orbitFromFrameRecords(actualFrames, 3)
   compareTrace('input.js orbit path', expectedTrace, actualTrace)
@@ -527,6 +541,209 @@ function orbitFromFrameRecords(recordFrames, flags) {
   assert.equal(boxPayload[0], 1)
   assert.equal(boxPayload[1], ...real(10).slice(0, 1))
   console.log('host/web/input.js records match the canonical frame list, touch fallback and element size')
+}
+
+// --- the shipped tools/gpu entry dispatches input for a normal app on both host record paths ---
+{
+  const normalDir = mkdtempSync(join(tmpdir(), 'threeblood-controls-app-'))
+  try {
+    const appDir = join(normalDir, 'app')
+    mkdirSync(appDir)
+    writeFileSync(join(appDir, 'package.blood'), `Package {
+    name: "controlsapp"
+    src: "."
+    entry: "controlsapp.root"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+    writeFileSync(join(appDir, 'main.blood'), `namespace controlsapp
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, controls: three.OrbitControls }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.PerspectiveCamera.new(50.0, width / height, 0.1, 200.0)
+    camera.position.set(0.0, 1.0, 6.0)
+    let _ = camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 2.0
+    controls.maxDistance = 12.0
+    controls.listenToKeyEvents(renderer.domElement)
+    App { renderer, scene, camera, controls }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let _ = time
+    let _ = app.controls.update()
+    let x = app.camera.position.x
+    let r = std.f64.clamp(x * 40.0 + 128.0, 0.0, 255.0).to_u32()
+    app.renderer.setClearColor((r << 16u32) | (r << 8u32) | r, 1.0)
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd: normalDir, stdio: 'inherit' })
+    const normalWasm = readFileSync(join(normalDir, 'dist', 'app.wasm'))
+    async function launchNormal() {
+      const { exports: game } = await WebAssembly.instantiate(await WebAssembly.compile(normalWasm))
+      game.__wasm_call_ctors()
+      const capacity = 1 << 16
+      const output = game.blood_alloc(capacity * 4, 16)
+      const app = game.start(800, 600, 1000)
+      assert(app !== 0, 'normal app did not start')
+      let time = 1000
+      return (records) => {
+        time += 16
+        const view = new Uint32Array(game.memory.buffer, output, capacity)
+        if (records && records.length) {
+          let at = 2
+          for (const record of records) { view.set(record, at); at += record.length }
+          view[0] = 0x4e494254
+          view[1] = at
+        }
+        const count = game.frame(app, time, output, capacity)
+        assert.equal(count, 16, 'normal app frame header')
+        const { commands } = decode(game, output)
+        const clear = commands.find(([code]) => code === 18)
+        assert(clear, 'normal app clear pass missing')
+        return new Float32Array(new Uint32Array([clear[11]]).buffer)[0]
+      }
+    }
+    const webApp = await launchNormal()
+    const webBase = webApp(webRecordFrames[0])
+    const webMoved = webApp(webRecordFrames[1])
+    assert(Math.abs(webMoved - webBase) > 1e-3, `web input did not move the normal app camera: ${webBase} -> ${webMoved}`)
+    const nativeApp = await launchNormal()
+    const nativeBase = nativeApp(nativeRecordFrames[0])
+    const nativeMoved = nativeApp(nativeRecordFrames[1])
+    assert(Math.abs(nativeMoved - nativeBase) > 1e-3, `native input did not move the normal app camera: ${nativeBase} -> ${nativeMoved}`)
+    assert(Math.abs(webMoved - nativeMoved) < 1e-4, `web and native camera paths differ: ${webMoved} ${nativeMoved}`)
+    console.log('shipped entry moves a normal app camera for web and native input records')
+    await browser(join(normalDir, 'dist'), async page => {
+      await page.waitForFunction(() => {
+        const canvas = document.querySelector('canvas')
+        return canvas && canvas.width === innerWidth && document.querySelector('p').textContent === ''
+      }, { timeout: 15000 })
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('canvas')).touchAction), 'none', 'shipped page canvas touch-action')
+      await page.evaluate(() => {
+        window.ctrlTouchEvents = []
+        for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+          window.addEventListener(type, event => { if (event.pointerType === 'touch') window.ctrlTouchEvents.push(type) }, true)
+        }
+      })
+      const shot = () => page.screenshot({ clip: { x: 10, y: 10, width: 4, height: 4 } })
+      const waitChange = async before => {
+        const deadline = Date.now() + 10000
+        while (Date.now() < deadline) {
+          await page.waitForTimeout(50)
+          const now = await shot()
+          if (!now.equals(before)) return
+        }
+        assert.fail('shipped page canvas did not change')
+      }
+      const beforeMouse = await shot()
+      await page.mouse.move(400, 300)
+      await page.mouse.down()
+      await page.mouse.move(460, 340, { steps: 1 })
+      await page.mouse.up()
+      await waitChange(beforeMouse)
+      const beforeTouch = await shot()
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: 300, y: 300, id: 11 }, { x: 420, y: 300, id: 12 }],
+      })
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: 500, y: 320, id: 12 }, { x: 280, y: 280, id: 11 }],
+      })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await waitChange(beforeTouch)
+      const touchEvents = await page.evaluate(() => window.ctrlTouchEvents)
+      assert(touchEvents.includes('pointerdown') && touchEvents.includes('pointermove') && touchEvents.includes('pointerup'), 'touch did not reach the shipped page')
+      assert(!touchEvents.includes('pointercancel'), 'shipped page cancelled the touch gesture')
+      console.log('shipped browser page moves a normal app camera with mouse drag and touch')
+    }, async () => {})
+    // Real native host window: drag with X11 events and watch the camera-driven clear color change.
+    const nativeOut = join(normalDir, 'native')
+    execFileSync(resolve('tools/native/build'), [appDir, nativeOut], {
+      stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8' },
+    })
+    let displayNumber = 150 + (process.pid % 100)
+    while (existsSync('/tmp/.X11-unix/X' + displayNumber)) displayNumber++
+    const display = ':' + displayNumber
+    const env = { ...process.env, DISPLAY: display, WAYLAND_DISPLAY: '' }
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const xvfb = spawn('Xvfb', [display, '-screen', '0', '1280x800x24', '-nolisten', 'tcp'], { stdio: 'ignore' })
+    let host = null
+    try {
+      const socketReady = async () => {
+        const limit = Date.now() + 5000
+        while (Date.now() < limit) {
+          if (existsSync('/tmp/.X11-unix/X' + displayNumber)) return true
+          if (xvfb.exitCode !== null) return false
+          await delay(50)
+        }
+        return false
+      }
+      assert(await socketReady(), 'Xvfb did not start')
+      host = spawn(join(nativeOut, 'threeblood-host'), [join(nativeOut, 'app.so')], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+      let hostError = ''
+      host.stderr.on('data', chunk => { hostError += chunk })
+      const windowReady = async () => {
+        const limit = Date.now() + 15000
+        while (Date.now() < limit) {
+          if (host.exitCode !== null) assert.fail('native host exited: ' + hostError)
+          try {
+            execFileSync('xdotool', ['search', '--name', 'threeblood-host'], { env, stdio: 'ignore', timeout: 2000 })
+            return true
+          } catch { await delay(50) }
+        }
+        return false
+      }
+      assert(await windowReady(), 'native host window did not open: ' + hostError)
+      const magick = existsSync('/usr/bin/magick') ? 'magick' : 'convert'
+      const pixel = () => {
+        const shot = join(normalDir, 'native-shot.png')
+        execFileSync('import', ['-window', 'root', shot], { env, stdio: 'ignore', timeout: 5000 })
+        const text = execFileSync(magick, [shot, '-crop', '1x1+20+20', 'txt:-'], { encoding: 'utf8', timeout: 5000 })
+        return text.split('\n').find(line => line.includes('0,0:')) || text
+      }
+      const waitPixel = async (pick, label) => {
+        const limit = Date.now() + 10000
+        let value = null
+        while (Date.now() < limit) {
+          if (host.exitCode !== null) assert.fail('native host exited: ' + hostError)
+          value = pixel()
+          if (pick(value)) return value
+          await delay(50)
+        }
+        assert.fail('native host ' + label + ' timed out: ' + value)
+      }
+      const before = await waitPixel(value => !value.includes('#000000') && !value.includes('black'), 'first frame')
+      execFileSync('xdotool', ['mousemove', '640', '360', 'mousedown', '1', 'mousemove', '760', '430', 'mouseup', '1'], { env, stdio: 'ignore', timeout: 5000 })
+      const after = await waitPixel(value => value !== before, 'camera move')
+      assert.notEqual(after, before, 'native host camera did not move')
+      console.log('shipped native host window moves a normal app camera with X11 mouse drag')
+    } finally {
+      if (host) host.kill('SIGTERM')
+      xvfb.kill('SIGTERM')
+    }
+  } finally {
+    rmSync(normalDir, { recursive: true, force: true })
+  }
 }
 
 const customFrames = [
