@@ -77,10 +77,16 @@ if(import.meta.filename===process.argv[1]) {
     cpSync('examples/cube',cwd+'/cube',{recursive:true})
     const file=cwd+'/cube/main.blood'
     const render='app.renderer.render(app.scene, app.camera)'
-    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
+    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(.{ color: 0x000000 }))
     other.position.set(0.4, 0.3, 0.2)
     other.rotation.y = 0.5
-    scene.add(other)
+    other.onBeforeRender = tint
+    other.onAfterRender = blacken
+    // Without the LOD update of the renderer, the far level covers the picture.
+    let far = three.Mesh.new(three.BoxGeometry.new(9, 9, 0.1), three.MeshBasicMaterial.new())
+    let lod = three.LOD.new()
+    lod.addLevel(other, 0).addLevel(far, 1000)
+    scene.add(lod)
     scene.onBeforeRender = before
     scene.onAfterRender = after
     App { scene,`).replace(render,`app.scene.name = ""
@@ -95,6 +101,8 @@ fn before(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Obje
     camera.fov = if scene.name == "BAB" { 60.0 } else { 75.0 }
     camera.updateProjectionMatrix()
 }
+fn tint(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { material.color.setHex(0xcc3311) }
+fn blacken(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { material.color.setHex(0x000000) }
 fn after(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
     scene.name = if scene.name == "B" { "BA" } else if scene.name == "BAB" { "BABA" } else { "error" }
 }
