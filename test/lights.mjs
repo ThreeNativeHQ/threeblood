@@ -5,9 +5,10 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
-import { pictures } from './lights/pictures.mjs'
+import { nativeApp, pictures } from './lights/pictures.mjs'
 import * as THREE from 'three/webgpu'
 import { SunLight } from 'three/examples/jsm/lights/SunLight.js'
+import { LightProbeGrid } from 'three/examples/jsm/lighting/LightProbeGrid.js'
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-lights-'))
 process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
@@ -150,6 +151,38 @@ const programs = {
       if (l.target) flag(same.target === l.target)
     }
   },
+  grids() {
+    const read = g => {
+      text(g.type); flag(g.isLight); flag(g.isLightProbeGrid); flag(g.isRectAreaLight); color(g.color); number(g.intensity)
+      number(g.width); number(g.height); number(g.depth); number(g.priority); vector(g.resolution); vector(g.boundingBox.min); vector(g.boundingBox.max)
+      const target = new THREE.Vector3()
+      flag(g.getProbePosition(0, 1, 2, target) === target)
+      vector(target)
+    }
+    const scene = new THREE.Scene()
+    for (const g of [new LightProbeGrid(), new LightProbeGrid(10, 4.5, 0.2), new LightProbeGrid(3, 5, 7, 6, 2, 4)]) {
+      scene.add(g)
+      read(g)
+      g.position.set(1, -2, 3)
+      g.intensity = 0.5
+      g.priority = 2
+      g.width = 8
+      g.height = 9
+      g.depth = 10
+      g.resolution.x = 3
+      read(g)
+      g.updateBoundingBox()
+      read(g)
+      const same = g.clone()
+      read(same)
+      g.color.setHex(0x336699)
+      same.priority = 5
+      same.copy(g)
+      read(same)
+    }
+    flag(scene.getObjectByProperty('isLightProbeGrid', true) === scene.children[0])
+    flag(new THREE.WebGPURenderer({ canvas: { addEventListener() {}, style: {} } }).lighting.enabled)
+  },
   shadows() {
     const a = new THREE.LightShadow(new THREE.OrthographicCamera(-5, 5, 5, -5, 0.5, 500))
     const b = new THREE.LightShadow(new THREE.OrthographicCamera(-3, 3, 3, -3, 0.3, 300))
@@ -244,4 +277,5 @@ console.log(`${total} light and shadow values matched r188, and 3000 cycles of $
 
 symlinkSync(resolve('host'), join(temp, 'host'))
 symlinkSync(resolve('node_modules'), join(temp, 'node_modules'))
-await browser(temp, async page => console.log(`${await pictures(page)} light and shadow cases match r188 in each of 8 frames`))
+nativeApp(temp)
+await browser(temp, async page => console.log(`${await pictures(page, temp)} light and shadow cases match r188 in each of 8 frames, and in 2 frames of the native host`))

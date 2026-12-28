@@ -2,7 +2,8 @@
 namespace three
 
 // PART words: 0 color, 3 intensity, 4 target, 6 kind, 7 ground color, 10 distance, 11 decay, 12 angle, 13 penumbra,
-// 14 width, 15 height, 16 aspect (NaN is null), 17 shadow (address and generation), 19 coefficients of a light probe.
+// 14 width, 15 height, 16 aspect (NaN is null), 17 shadow (address and generation), 19 coefficients of a light probe,
+// or the record of a grid: 0 resolution, 3 depth, 4 priority, 5 bounding box.
 priv const LIGHT_WORDS: u64 = 20
 
 // The kinds of light. The state bit of an ambient light is AMBIENT, and all other kinds share DIRECTIONAL.
@@ -17,6 +18,7 @@ priv const L_SUN: u32 = 7
 priv const L_PROBE: u32 = 8
 priv const L_IES: u32 = 9
 priv const L_PROJECTOR: u32 = 10
+priv const L_GRID: u32 = 11
 
 pub fn Light.new(color: ColorInput = .Hex { value: 0xffffff }, intensity: f64 = 1.0) -> Object3D { newLight(L_LIGHT, color, intensity) }
 pub fn AmbientLight.new(color: ColorInput = .Hex { value: 0xffffff }, intensity: f64 = 1.0) -> Object3D { newLight(L_AMBIENT, color, intensity) }
@@ -52,6 +54,18 @@ pub fn LightProbe.new(sh: SphericalHarmonics3 = SphericalHarmonics3 {}, intensit
     light.setSh(sh)
     light
 }
+// A grid without a bake gives no light, as in r188. Its bake waits for render targets.
+pub fn LightProbeGrid.new(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0, widthProbes: Option<f64> = .None, heightProbes: Option<f64> = .None, depthProbes: Option<f64> = .None) -> Object3D {
+    let light = newLight(L_GRID, .Hex { value: 0xffffff }, 1.0)
+    light.setWidth(width)
+    light.setHeight(height)
+    light.setDepth(depth)
+    let _ = light.resolution().set(widthProbes ?? probesOf(width), heightProbes ?? probesOf(height), depthProbes ?? probesOf(depth))
+    light.updateBoundingBox()
+    light
+}
+// Math.round of JavaScript.
+priv fn probesOf(size: f64) -> f64 { std.f64.maximum(1.0, std.f64.floor(size+0.5)) }
 
 priv fn newSpot(kind: u32, color: ColorInput, intensity: f64, distance: f64, angle: f64, penumbra: f64, decay: f64) -> Object3D {
     let light = newLight(kind, color, intensity)
@@ -74,6 +88,7 @@ priv fn newLight(kind: u32, color: ColorInput, intensity: f64) -> Object3D {
     }
     if kind == L_DIRECTIONAL || spotKind(kind) { light.setTarget(Object3D.new()) }
     if kind == L_PROBE { put64(lightAt(light)+152, std.web.cells<SphericalHarmonics3>(1)) }
+    if kind == L_GRID { put64(lightAt(light)+152, std.web.cells<f64>(11)); put(probesAt(light)+32, 0.0) }
     if shadowKind(kind) is .Some(shadow) { holdShadow(lightAt(light), LightShadow.open(shadow)) }
     light
 }
@@ -103,6 +118,20 @@ priv fn dropLight(part: u64) {
     std.web.drop(part)
 }
 priv fn copyLight(to: u64, from: u64) {
+    if get64(from+48) == L_GRID.to_u64() {
+        // r188 copies no property of the grid itself, so a clone has the size of a new one.
+        if get64(to+48) != L_GRID.to_u64() {
+            put64(to+48, L_GRID.to_u64())
+            put64(to+152, std.web.cells<f64>(11))
+            put(to+112, 1.0)
+            put(to+120, 1.0)
+            for i: u64 in 0..4 { put(get64(to+152)+i*8, 1.0) }
+            put(get64(to+152)+32, 0.0)
+            for i: u64 in 0..6 { put(get64(to+152)+40+i*8, if i < 3 { -0.5 } else { 0.5 }) }
+        }
+        for i: u64 in 0..4 { put64(to+i*8, get64(from+i*8)) }
+        return
+    }
     endShadow(to)
     std.web.drop(get64(to+152))
     for i: u64 in 0..LIGHT_WORDS { put64(to+i*8, get64(from+i*8)) }
@@ -123,7 +152,7 @@ priv fn lightOf(o: Object3D, member: bool) -> u64 {
 }
 priv fn lightType(o: Object3D) -> str {
     // r188 IESSpotLight and ProjectorLight keep the type of their base class.
-    let names = ["Light", "AmbientLight", "HemisphereLight", "DirectionalLight", "PointLight", "SpotLight", "RectAreaLight", "SunLight", "LightProbe", "SpotLight", "SpotLight"]
+    let names = ["Light", "AmbientLight", "HemisphereLight", "DirectionalLight", "PointLight", "SpotLight", "RectAreaLight", "SunLight", "LightProbe", "SpotLight", "SpotLight", "LightProbeGrid"]
     names[lightKind(o).to_u64()].clone()
 }
 
@@ -136,6 +165,7 @@ pub fn Object3D.isSpotLight(object: Object3D) -> bool { spotKind(lightKind(objec
 pub fn Object3D.isRectAreaLight(object: Object3D) -> bool { lightKind(object) == L_RECT }
 pub fn Object3D.isSunLight(object: Object3D) -> bool { lightKind(object) == L_SUN }
 pub fn Object3D.isLightProbe(object: Object3D) -> bool { lightKind(object) == L_PROBE }
+pub fn Object3D.isLightProbeGrid(object: Object3D) -> bool { lightKind(object) == L_GRID }
 
 pub fn Object3D.color(light: Object3D) -> ColorRef { ColorRef { at: lightAt(light), node: .Some(light) } }
 pub fn Object3D.setColor(light: Object3D, color: Color) { light.color().put(color) }
@@ -155,10 +185,34 @@ pub fn Object3D.angle(light: Object3D) -> f64 { std.web.load<f64>(lightOf(light,
 pub fn Object3D.setAngle(light: Object3D, angle: f64) { put(lightOf(light, light.isSpotLight())+96, angle) }
 pub fn Object3D.penumbra(light: Object3D) -> f64 { std.web.load<f64>(lightOf(light, light.isSpotLight())+104) }
 pub fn Object3D.setPenumbra(light: Object3D, penumbra: f64) { put(lightOf(light, light.isSpotLight())+104, penumbra) }
-pub fn Object3D.width(light: Object3D) -> f64 { std.web.load<f64>(lightOf(light, light.isRectAreaLight())+112) }
-pub fn Object3D.setWidth(light: Object3D, width: f64) { put(lightOf(light, light.isRectAreaLight())+112, width) }
-pub fn Object3D.height(light: Object3D) -> f64 { std.web.load<f64>(lightOf(light, light.isRectAreaLight())+120) }
-pub fn Object3D.setHeight(light: Object3D, height: f64) { put(lightOf(light, light.isRectAreaLight())+120, height) }
+priv fn sized(o: Object3D) -> u64 { lightOf(o, o.isRectAreaLight() || o.isLightProbeGrid()) }
+pub fn Object3D.width(light: Object3D) -> f64 { std.web.load<f64>(sized(light)+112) }
+pub fn Object3D.setWidth(light: Object3D, width: f64) { put(sized(light)+112, width) }
+pub fn Object3D.height(light: Object3D) -> f64 { std.web.load<f64>(sized(light)+120) }
+pub fn Object3D.setHeight(light: Object3D, height: f64) { put(sized(light)+120, height) }
+priv fn probesAt(o: Object3D) -> u64 { get64(lightOf(o, o.isLightProbeGrid())+152) }
+pub fn Object3D.depth(grid: Object3D) -> f64 { std.web.load<f64>(probesAt(grid)+24) }
+pub fn Object3D.setDepth(grid: Object3D, depth: f64) { put(probesAt(grid)+24, depth) }
+pub fn Object3D.priority(grid: Object3D) -> f64 { std.web.load<f64>(probesAt(grid)+32) }
+pub fn Object3D.setPriority(grid: Object3D, priority: f64) { put(probesAt(grid)+32, priority) }
+pub fn Object3D.resolution(grid: Object3D) -> Vector3Ref { Vector3Ref { at: probesAt(grid), node: grid, bits: 0 } }
+pub fn Object3D.setResolution(grid: Object3D, resolution: Vector3) { grid.resolution().put(resolution) }
+priv fn gridBox(grid: Object3D) -> Box3 { Box3 { min: std.web.load<Vector3>(probesAt(grid)+40), max: std.web.load<Vector3>(probesAt(grid)+64) } }
+pub fn Object3D.updateBoundingBox(grid: Object3D) {
+    let box = Box3.new()
+    box.setFromCenterAndSize(grid.position().get(), Vector3 { x: grid.width(), y: grid.height(), z: grid.depth() })
+    std.web.store<Vector3>(probesAt(grid)+40, box.min)
+    std.web.store<Vector3>(probesAt(grid)+64, box.max)
+}
+pub fn Object3D.getProbePosition(grid: Object3D, ix: f64, iy: f64, iz: f64, mut target: Vector3) -> view Vector3 from { target } {
+    let p = grid.position().get()
+    let r = grid.resolution().get()
+    let w = grid.width()
+    let h = grid.height()
+    let d = grid.depth()
+    target.set(p.x-w/2.0+(ix+0.5)*w/r.x, p.y-h/2.0+(iy+0.5)*h/r.y, p.z-d/2.0+(iz+0.5)*d/r.z)
+    target
+}
 // Object3D.aspect belongs to the cameras and has no null, so the aspect of a projector has its own functions.
 pub fn ProjectorLight.aspect(light: Object3D) -> Option<f64> {
     let value = std.web.load<f64>(lightOf(light, lightKind(light) == L_PROJECTOR)+128)
@@ -183,4 +237,5 @@ priv fn lightNamed(o: Object3D, name: str) -> bool {
     name == "isAmbientLight" && o.isAmbientLight() || name == "isHemisphereLight" && o.isHemisphereLight() || name == "isDirectionalLight" && o.isDirectionalLight()
         || name == "isPointLight" && o.isPointLight() || name == "isSpotLight" && o.isSpotLight() || name == "isRectAreaLight" && o.isRectAreaLight()
         || name == "isSunLight" && o.isSunLight() || name == "isLightProbe" && o.isLightProbe()
+        || name == "isLightProbeGrid" && o.isLightProbeGrid()
 }

@@ -1,14 +1,48 @@
 // The light and shadow pictures against r188, in one page. The Blood side of the scenes is ./pictures.blood.
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 
-export const LIGHTS = ['ambient', 'hemisphere', 'directional', 'point', 'point decay 1', 'spot', 'spot sharp', 'rectangle', 'projector', 'sun', 'projector wide', 'many', 'in a group', 'layers']
+export const LIGHTS = ['ambient', 'hemisphere', 'directional', 'point', 'point decay 1', 'spot', 'spot sharp', 'rectangle', 'projector', 'sun', 'projector wide', 'many', 'in a group', 'layers', 'no lighting', 'empty grid']
 export const SHADOWS = ['directional', 'spot', 'point', 'cascades', 'sun', 'projector', 'settings', 'several', 'autoUpdate', 'point settings']
 export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
 const FRAMES = 8
 
-export async function pictures(page) {
+// The same scenes as an app of the native host. The time of the frame selects the scene.
+export function nativeApp(root) {
+  const app = join(root, 'pictures')
+  mkdirSync(app)
+  const source = readFileSync('test/lights/pictures.blood', 'utf8')
+  writeFileSync(join(app, 'package.blood'), `Package {
+    name: "pictures"
+    src: "."
+    entry: "pictures.start"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+  writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export(')).replace('namespace lights_test', 'namespace pictures') + `
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openPicture(0) }
+pub fn resize(mut app: App, width: f64, height: f64) { app.renderer.setSize(width, height) }
+pub fn animate(mut app: App, time: f64) {
+    let kind = (time/1000.0).to_u32()
+    if app.frames == 0 && kind != app.kind { app = openPicture(kind) }
+    step(mut app)
+}
+`)
+  execFileSync('tools/native/build', [app, join(root, 'native')], { stdio: 'inherit', timeout: 600000 })
+}
+function nativePicture(root, kind, frames) {
+  const out = join(root, 'native', 'out.png')
+  const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+    env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(frames), STRESS_OUT: out } })
+  assert.equal(run.status, 0, run.stderr || String(run.signal))
+  assert.doesNotMatch(run.stderr, /error/i)
+  return readFileSync(out).toString('base64')
+}
+
+export async function pictures(page, root) {
   const build = '/node_modules/three/build/three.webgpu.js'
   await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
   await page.evaluate(setup)
@@ -26,6 +60,11 @@ export async function pictures(page) {
       mkdirSync(process.env.CAPTURE, { recursive: true })
       images.forEach((url, i) => writeFileSync(resolve(process.env.CAPTURE, `${kind}-${Math.floor(i / 2)}-${i % 2 ? 'r188' : 'blood'}.png`), Buffer.from(url.split(',')[1], 'base64')))
     }
+    // Moving casters over the casters that stay, then the last frame.
+    const native = []
+    for (const frames of [4, FRAMES]) native.push(await page.evaluate(([png, frame, levels]) => window.compare(png, frame, levels), [nativePicture(root, kind, frames), frames - 1, kind < 20 ? 2 : 8]))
+    console.log(`   native ${native.map(s => (s * 100).toFixed(3) + '%').join(' ')}`)
+    if (Math.min(...native) < limit) failures.push(`${name}: native ${native.join(' ')}`)
     if (errors.length) failures.push(`${name}: ${errors.slice(0, 3).join('\n')}`)
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
@@ -48,6 +87,7 @@ async function setup() {
   const THREE = await import('/node_modules/three/build/three.webgpu.js')
   const addon = path => import('/node_modules/three/examples/jsm/' + path)
   const { CSMShadowNode } = await addon('csm/CSMShadowNode.js')
+  const { LightProbeGrid } = await addon('lighting/LightProbeGrid.js')
   const { SunLight } = await addon('lights/SunLight.js')
   const { SunLightNode } = await addon('lights/SunLightNode.js')
   const { RectAreaLightTexturesLib } = await addon('lights/RectAreaLightTexturesLib.js')
@@ -168,6 +208,8 @@ async function setup() {
         scene.add(l.target)
         return l
       }
+      case 14: add(directional()); return add(new THREE.AmbientLight(0xffffff, 0.4))
+      case 15: add(new LightProbeGrid(6, 4, 6, 2, 2, 2)); return add(directional())
       default:
         add(directional()).layers.set(1)
         add(point()).visible = false
@@ -183,6 +225,8 @@ async function setup() {
     renderer.setSize(256, 256)
     renderer.setClearColor(0x204060, 1)
     renderer.shadowMap.enabled = kind >= 20
+    renderer.lighting = new THREE.Lighting()
+    renderer.lighting.enabled = kind !== 14
     renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 60)
     camera.position.set(4, 4, 7)
@@ -215,6 +259,18 @@ async function setup() {
     }
   }
 
+  // The share of pixels of a PNG that are within `levels` of the r188 picture of a frame of the last run.
+  let kept = []
+  window.compare = async (png, frame, levels) => {
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + png
+    await image.decode()
+    const a = read(image), b = kept[frame]
+    if (a.length !== b.length) return 0
+    let same = 0
+    for (let p = 0; p < a.length; p += 4) if (Math.max(Math.abs(a[p] - b[p]), Math.abs(a[p + 1] - b[p + 1]), Math.abs(a[p + 2] - b[p + 2])) <= levels) same++
+    return same / (a.length / 4)
+  }
   window.churn = async frames => {
     errors = []
     const exec = executor(device, document.createElement('canvas'), e.memory, () => {}, text => errors.push(text)), app = e.make(60), counts = []
@@ -240,6 +296,7 @@ async function setup() {
       await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     }
     const app = e.make(kind), theirs = await open(kind)
+    kept = []
     const shares = [], draws = [], images = keep ? [] : null
     for (let i = 0; i < frames; i++) {
       drawn = 0
@@ -250,13 +307,14 @@ async function setup() {
       theirs.renderer._animation.updateFrame()
       theirs.step()
       const b = read(theirs.canvas, images)
+      kept.push(b)
       let same = 0, colors = new Set()
       for (let p = 0; p < a.length; p += 4) {
         const delta = Math.max(Math.abs(a[p] - b[p]), Math.abs(a[p + 1] - b[p + 1]), Math.abs(a[p + 2] - b[p + 2]), Math.abs(a[p + 3] - b[p + 3]))
         if (delta <= (kind < 20 ? 2 : 8)) same++
         colors.add(b[p] << 16 | b[p + 1] << 8 | b[p + 2])
       }
-      if (colors.size < 50) errors.push(`r188 picture ${i} has only ${colors.size} colors`)
+      if (colors.size < 50 && kind !== 14) errors.push(`r188 picture ${i} has only ${colors.size} colors`)
       shares.push(a.length === b.length ? same / (a.length / 4) : 0)
     }
     await send('finish', app)
