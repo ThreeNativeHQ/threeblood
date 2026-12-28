@@ -44,7 +44,7 @@ priv fn Retained.free(mut r: Retained) {
 @derive(std.Default) priv struct GeometryGpu {
     // The number of the geometry in this slot.
     id: u32 = 0
-    // A render callback replaced an attribute, so the next draw needs a new copy.
+    // An attribute has another size, or a render callback replaced it, so the next draw needs a new copy.
     stale: bool = false
     // The last render call that drew it. r188 uploads an attribute once for each call.
     drawn: u32 = 0
@@ -57,6 +57,7 @@ priv fn Retained.free(mut r: Retained) {
     geometry: BufferGeometry = BufferGeometry {}
     watched: [BufferAttribute; 3] = [BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
     versions: [u32; 3] = [0, 0, 0]
+    counts: [u32; 3] = [0, 0, 0]
     skinned: bool = false
     // For each joint of a skinned geometry: a sphere around its vertices. The radius is -1 for a joint without vertices.
     spheres: Vec<f64> = []
@@ -245,6 +246,7 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             for k: u64 in 0..3 {
                 let now = attributeWatch(g.watched[k])
                 g.versions[k] = now[0]
+                g.counts[k] = now[3]
                 if now[1] == 1 { c.dynamic = true }
             }
             let indices = geometry.indexWords(0, std.u64.MAX)
@@ -280,6 +282,7 @@ fn GpuCache.refresh(mut c: GpuCache) {
 }
 fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) {
     if !c.geometries[at].known || c.geometries[at].stale || !geometryLive(c.geometries[at].geometry) { return }
+    for k: u64 in 0..3 { if attributeWatch(c.geometries[at].watched[k])[3] != c.geometries[at].counts[k] { c.geometries[at].stale = true; return } }
     for k: u64 in 0..3 {
         let attribute = c.geometries[at].watched[k]
         let now = attributeWatch(attribute)
@@ -296,12 +299,15 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
     }
 }
 // The first draw of a geometry in a frame with render callbacks: a callback before it can have changed the attributes.
-fn GpuCache.refreshLate(mut c: GpuCache, at: u64, call: u32) {
-    if c.geometries[at].drawn == call { return }
-    c.geometries[at].drawn = call
+fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -> u64 {
+    let at = c.geometry(geometry)
+    if c.geometries[at].drawn == call { return at }
     let done: Vec<BufferAttribute> = []
     c.refreshAt(at, mut done)
     for attribute in done { attribute.clearUpdateRanges() }
+    if c.geometries[at].stale { c.geometry(geometry) }
+    c.geometries[at].drawn = call
+    at
 }
 // Sets the old copy aside until the render ends, and makes the next draw start a new batch.
 fn GpuCache.renew(mut c: GpuCache, at: u64) {
@@ -422,7 +428,11 @@ priv fn release(kind: u32, id: u64) {
     if gpu.cache() == 0 { return }
     cacheRef().edit { c =>
         if c.depth == 0 { c.release(Release { kind, id }) }
-        else if kind != GEOMETRY_GONE { c.waiting.push(Release { kind, id }) }
+        else if kind != GEOMETRY_GONE {
+            // The draws before this one keep the copy. The next draw stops, because no geometry has the number 0.
+            if kind == GEOMETRY_FREED && id < c.geometries.len() { c.geometries[id].id = 0 }
+            c.waiting.push(Release { kind, id })
+        }
         else if id < c.geometries.len() && c.geometries[id].known && !c.geometries[id].stale {
             c.geometries[id].stale = true
             c.waiting.push(Release { kind, id })

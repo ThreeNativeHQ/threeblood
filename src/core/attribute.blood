@@ -647,17 +647,18 @@ priv fn allocFreeGeometrySlot(slot: u32) { allocationStore().edit { s => s.freeG
 
 @overflow(wrap) priv fn attributesChanged() { allocationStore().edit { s => s.changes += 1 } }
 priv fn attributeChanges() -> u32 { allocationStore().edit { s => s.changes } }
-// What the renderer compares before a draw: the version, 1 for a dynamic usage, and the numbers of each vertex.
-priv fn attributeWatch(a: BufferAttribute) -> [u32; 3] {
-    if a.ptr == 0 { return [0u32, 0u32, 1u32] }
-    let none = [0u32, 0u32, 1u32]
+// What the renderer compares before a draw: the version, 1 for a dynamic usage, the numbers of each vertex, and the count.
+priv fn attributeWatch(a: BufferAttribute) -> [u32; 4] {
+    if a.ptr == 0 { return [0u32, 0u32, 1u32, 0u32] }
+    let none = [0u32, 0u32, 1u32, 0u32]
     let state = refFrom<AttributeState>(a.ptr)
     // A frame in progress can hold an attribute that a callback freed.
     let live = state.edit { s => s.generation == a.generation }
     if !live { return none }
     let buffer = state.edit { s => s.interleaved }
-    if buffer.ptr == 0 { return state.edit { s => [s.version, if s.usage == USAGE_DYNAMIC { 1u32 } else { 0u32 }, s.itemSize.to_u32()] } }
-    editIb(buffer) { b => [b.version, if b.usage == USAGE_DYNAMIC { 1u32 } else { 0u32 }, b.stride.to_u32()] }
+    if buffer.ptr == 0 { return state.edit { s => [s.version, if s.usage == USAGE_DYNAMIC { 1u32 } else { 0u32 }, s.itemSize.to_u32(), s.count.to_u32()] } }
+    let count = ibCount(buffer).to_u32()
+    editIb(buffer) { b => [b.version, if b.usage == USAGE_DYNAMIC { 1u32 } else { 0u32 }, b.stride.to_u32(), count] }
 }
 
 priv fn releaseSerialization(data: SerializationData) {

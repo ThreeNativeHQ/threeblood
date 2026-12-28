@@ -729,6 +729,8 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   for (const size of [1, 3]) {
     const engine = await freshEngine(), words = 1 << 16, out = engine.blood_alloc(words * 4, 16)
     assert.throws(() => engine.stale_geometry_draw(size, out, words), /ThreeBlood: the app used a disposed object/, 'a disposed geometry of a mesh traps')
+    const shared = await freshEngine(), room = shared.blood_alloc(words * 4, 16)
+    assert.throws(() => shared.dispose_shared_in_callback(size, room, words), /ThreeBlood: the app used a disposed object/, 'a geometry that a callback disposed traps at the next draw')
   }
 }
 
@@ -1132,6 +1134,16 @@ pub fn animate(mut app: App, time: f64) {
         if step == 7 { app.scene.children[1].onBeforeRender = keep; hooked(app.scene, app.b, 0xaa33cc, 0.0, 2.5, replace) }
         if step == 8 { app.scene.children[4].onBeforeRender = keep; hooked(app.scene, app.a, 0x33ccaa, -3.0, 2.5, replace) }
         if step == 9 { app.scene.children[5].onBeforeRender = keep; hooked(app.scene, three.BufferGeometry.new(), 0xffffff, 3.0, 2.5, fill) }
+        // An index that grows in place: a small geometry next to others in the pool, and a large one.
+        if step == 10 {
+            for g in [app.a, app.b] {
+                let index: three.BufferAttribute = three.present(g.getIndex())
+                let more: Vec<u32> = Vec.new()
+                for i: u32 in 0..index.count.to_u32()+30 { more.push(index.getX((i % 24).to_f64()).to_u32()) }
+                let _ = index.copyFrom(three.Uint32BufferAttribute.new(move more, 1.0))
+                index.needsUpdate = true
+            }
+        }
     }
     app.renderer.render(app.scene, app.camera)
 }
@@ -1147,7 +1159,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
     await browser(cwd + '/dist', async page => {
       await ready(page)
       const shots = []
-      for (let i = 0; i < 10; i++) { await step(page, i); shots.push(await picture(page)) }
+      for (let i = 0; i < 11; i++) { await step(page, i); shots.push(await picture(page)) }
       await browser('node_modules/three/build', async three => {
         await three.setViewportSize(page.viewportSize())
         await three.evaluate(queue)
@@ -1203,10 +1215,15 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
               scene.children[5].onBeforeRender = keep
               hooked(new T.BufferGeometry(), 0xffffff, 3, 2.5, (r, s, c, geometry) => geometry.setAttribute('position', new T.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 0, 1, 0], 3)))
             }
+            // r188 cannot grow a GPU buffer, so its reference gets new attributes with the same values.
+            if (step === 10) for (const g of [a, b]) {
+              const index = g.index
+              g.setIndex(Array.from({ length: index.count + 30 }, (_, i) => index.getX(i % 24)))
+            }
             renderer.render(scene, camera)
           }
         })
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 11; i++) {
           await step(three, i)
           const result = await three.evaluate(difference, [shots[i], await picture(three)])
           console.log('geometry edit step', i, JSON.stringify(result))
