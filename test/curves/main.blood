@@ -625,6 +625,89 @@ priv fn interpolantsOp(input: [f64], mut out: [f64]) -> u64 {
     next
 }
 
+// A curve in two paths. One path goes away, the other path and the app keep the curve.
+priv fn sharedOp(mut out: [f64]) -> u64 {
+    let line = three.LineCurve.new(three.Vector2.new(0.0, 0.0), three.Vector2.new(2.0, 0.0))
+    let first = three.Path.new()
+    let second = three.CurvePath.new()
+    first.add(line)
+    second.add(line)
+    second.add(three.LineCurve.new(three.Vector2.new(2.0, 0.0), three.Vector2.new(2.0, 5.0)))
+    let next = put(mut out, 1, first.getLength() + second.getLength())
+    line.setV2(three.Vector3.new(6.0, 8.0, 0.0))
+    line.updateArcLengths()
+    first.updateArcLengths()
+    second.updateArcLengths()
+    next = put(mut out, next, first.getLength())
+    next = put(mut out, next, second.getLength())
+    let kept = first.curves()
+    first.dispose()
+    // New curves take the free cells.
+    for _i: u32 in 0..8 { let _ = three.LineCurve.new() }
+    next = put(mut out, next, line.getLength())
+    next = put(mut out, next, kept[0].getPoint(0.5).x)
+    next = put(mut out, next, second.getLength())
+    second.dispose()
+    put(mut out, next, line.getLength())
+}
+
+// Copies do not follow a later change of the source.
+priv fn copyOp(mut out: [f64]) -> u64 {
+    let points: [three.Vector2; 3] = [three.Vector2.new(7.0, 2.0), three.Vector2.new(8.0, -1.0), three.Vector2.new(9.0, 1.5)]
+    let source = three.Path.new()
+    let line = three.LineCurve.new(three.Vector2.new(0.0, 0.0), three.Vector2.new(2.0, 0.0))
+    source.add(line)
+    let _ = source.moveTo(2.0, 0.0)
+    let _ = source.splineThru(points)
+    let _ = source.absellipse(1.0, 2.0, 3.0, 4.0, 0.0, 2.0, true, 0.5)
+    let copy = source.duplicate()
+    let other = three.Path.new()
+    let _ = other.lineTo(50.0, 60.0)
+    let _ = other.copyFrom(source)
+    line.setV2(three.Vector3.new(6.0, 8.0, 0.0))
+    let _ = source.lineTo(9.0, 9.0)
+    source.updateArcLengths()
+    let next = 1
+    for path in [source, copy, other] {
+        next = put(mut out, next, typeCode(path.type()))
+        next = put(mut out, next, path.curves().len().to_f64())
+        for child in path.curves() { next = put(mut out, next, typeCode(child.type())) }
+        next = put(mut out, next, path.currentPoint().x)
+        next = put(mut out, next, path.getLength())
+        next = emitPathPoints2(path, mut out, next)
+    }
+    next
+}
+
+// Paths that the app disposes, with a nested path and a curve that both paths hold.
+priv fn temporaryOp(mut out: [f64]) -> u64 {
+    let line = three.LineCurve.new(three.Vector2.new(0.0, 0.0), three.Vector2.new(2.0, 0.0))
+    let inner = three.Path.new()
+    inner.add(line)
+    let _ = inner.lineTo(2.0, 3.0)
+    let _ = inner.absarc(0.0, 0.0, 2.0, 0.0, 3.0)
+    let outer = three.CurvePath.new()
+    outer.add(inner)
+    outer.add(line)
+    let _ = outer.closePath()
+    let next = put(mut out, 1, outer.getPoints().len().to_f64())
+    outer.dispose()
+    line.dispose()
+    inner.dispose()
+    next
+}
+
+// Each use of a disposed curve stops with a trap, also when a new curve has its cell.
+@export("stale")
+pub fn stale(use: u32) -> f64 {
+    let path = three.Path.new()
+    let _ = path.lineTo(2.0, 3.0)
+    let segment = path.curves()[0]
+    path.dispose()
+    for _i: u32 in 0..4 { let _ = three.LineCurve.new() }
+    if use == 0 { path.getLength() } else if use == 1 { segment.getLength() } else if use == 2 { path.dispose(); 0.0 } else { three.Curve.new().getLength() }
+}
+
 @export("sample")
 pub fn sample(input: [f64], mut out: [f64]) {
     let op = input[0].to_u64()
@@ -648,6 +731,9 @@ pub fn sample(input: [f64], mut out: [f64]) {
         else if op == 28 { interpolantsOp(input, mut out) }
         else if op == 29 { pathSamplesOp(mut out) }
         else if op == 30 { pathChildOp(mut out) }
+        else if op == 31 { sharedOp(mut out) }
+        else if op == 33 { copyOp(mut out) }
+        else if op == 32 { temporaryOp(mut out) }
         else { 1 }
     out[0] = (at - 1).to_f64()
 }

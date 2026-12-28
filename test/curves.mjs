@@ -309,6 +309,37 @@ function pathChildCase() {
   run('pathChild', [30], out)
 }
 
+function sharedCase() {
+  const line = new LineCurve(new Vector2(0, 0), new Vector2(2, 0)), first = new Path(), second = new CurvePath(), out = []
+  first.add(line)
+  second.add(line)
+  second.add(new LineCurve(new Vector2(2, 0), new Vector2(2, 5)))
+  out.push(first.getLength() + second.getLength())
+  line.v2.set(6, 8)
+  for (const c of [line, first, second]) c.updateArcLengths()
+  out.push(first.getLength(), second.getLength(), line.getLength(), first.curves[0].getPoint(0.5).x, second.getLength(), line.getLength())
+  run('shared', [31], out)
+}
+
+function copyCase() {
+  const source = new Path(), line = new LineCurve(new Vector2(0, 0), new Vector2(2, 0)), other = new Path(), out = []
+  source.add(line)
+  source.moveTo(2, 0)
+  source.splineThru([new Vector2(7, 2), new Vector2(8, -1), new Vector2(9, 1.5)])
+  source.absellipse(1, 2, 3, 4, 0, 2, true, 0.5)
+  const copy = source.clone()
+  other.lineTo(50, 60)
+  other.copy(source)
+  line.v2.set(6, 8)
+  source.lineTo(9, 9)
+  source.updateArcLengths()
+  for (const path of [source, copy, other]) {
+    out.push(typeCode(path), path.curves.length, ...path.curves.map(typeCode), path.currentPoint.x, path.getLength())
+    for (let i = 0; i < 200; i++) add2(out, path.getPoint(sampleT(i)))
+  }
+  run('copy', [33], out)
+}
+
 function baseCase() {
   const c = new Curve()
   const out = [typeCode(c), c.arcLengthDivisions, flag(c.needsUpdate)]
@@ -385,6 +416,8 @@ pathNewCase()
 nestedPathCase()
 pathSamplesCase()
 pathChildCase()
+sharedCase()
+copyCase()
 baseCase()
 framesCase()
 interpolantsCase()
@@ -392,19 +425,18 @@ interpolantsCase()
 console.log('curves, paths and interpolants match r188 at 200 sample points each')
 
 function memoryPlateauCase() {
-  const input = new Float64Array(e.memory.buffer, inPtr, IN)
-  const ops = [27, 30, 22]
   const batch = () => {
-    for (const op of ops) {
-      input[0] = op
-      e.sample(inPtr, 1, outPtr, OUT)
-    }
+    new Float64Array(e.memory.buffer, inPtr, IN)[0] = 32
+    e.sample(inPtr, 1, outPtr, OUT)
   }
-  for (let i = 0; i < 1000; i++) batch()
+  for (let i = 0; i < 100; i++) batch()
   const warmed = e.memory.buffer.byteLength
-  for (let i = 0; i < 2000; i++) batch()
+  for (let i = 0; i < 20000; i++) batch()
   const after = e.memory.buffer.byteLength
-  assert.equal(after, warmed, 'repeated temporary paths reach a memory plateau')
+  assert.equal(after, warmed, 'disposed paths give their memory back')
 }
 memoryPlateauCase()
-console.log('repeated temporary paths reach a memory plateau')
+console.log('20,000 disposed paths need no new memory')
+for (let use = 0; use < 3; use++) assert.throws(() => e.stale(use), WebAssembly.RuntimeError, 'use of a disposed curve ' + use)
+e.stale(3)
+console.log('a use of a disposed curve stops the app')
