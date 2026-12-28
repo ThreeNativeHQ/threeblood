@@ -43,12 +43,13 @@ priv fn wideVertexValue(n: ShaderNodes, key: u64) -> WideVertex {
     let dEnd0 = tsl.float(tsl.attribute("instanceDistanceEnd", "float"))
     let a = tsl.cameraProjectionMatrix.element(2u64).element(2u64)
     let b = tsl.cameraProjectionMatrix.element(3u64).element(2u64)
+    let perspective = tsl.cameraProjectionMatrix.element(2u64).element(3u64).equal(-1.0f64)
     let nearEstimate = tsl.select(a.greaterThan(0.0f64), b.mul(-1.0f64).div(a.add(1.0f64)), b.mul(-0.5f64).div(a))
     let alpha1 = nearEstimate.sub(start0.z()).div(end0.z().sub(start0.z()))
-    let cond1 = start0.z().lessThan(0.0f64).and(end0.z().greaterThan(0.0f64))
+    let cond1 = perspective.and(start0.z().lessThan(0.0f64)).and(end0.z().greaterThan(0.0f64))
     let end1 = tsl.vec4(tsl.mix(start0.xyz(), end0.xyz(), alpha1), end0.w())
     let alpha2 = nearEstimate.sub(end0.z()).div(start0.z().sub(end0.z()))
-    let cond2 = end0.z().lessThan(0.0f64).and(start0.z().greaterThanEqual(0.0f64))
+    let cond2 = perspective.and(end0.z().lessThan(0.0f64)).and(start0.z().greaterThanEqual(0.0f64))
     let start2 = tsl.vec4(tsl.mix(end0.xyz(), start0.xyz(), alpha2), start0.w())
     let start = tsl.select(cond2, start2, start0)
     let finish = tsl.select(cond1, end1, end0)
@@ -60,7 +61,6 @@ priv fn wideVertexValue(n: ShaderNodes, key: u64) -> WideVertex {
         tsl.varying(tsl.select(pos.y().lessThan(0.5f64), dStart, dEnd).mul(n.lineScale).add(n.dashOffset))
     } else { tsl.NONE }
     let aspect = tsl.viewport().z().div(tsl.viewport().w())
-    let perspective = tsl.cameraProjectionMatrix.element(2u64).element(3u64).equal(-1.0f64)
     let clipStart = tsl.cameraProjectionMatrix.mul(start)
     let clipEnd = tsl.cameraProjectionMatrix.mul(finish)
     let ndcStart = clipStart.xyz().div(clipStart.w())
@@ -82,16 +82,19 @@ priv fn wideVertexValue(n: ShaderNodes, key: u64) -> WideVertex {
         if !useDash {
             let capSide = tsl.select(pos.y().lessThan(0.5f64), hw.mul(-1.0f64), hw)
             worldPos = worldPos.add(tsl.vec4(worldDir.mul(capSide), tsl.float(0.0f64)))
+            // In two steps as in r188: the depth of neighbors must round in the same way.
+            worldPos = worldPos.add(tsl.vec4(worldFwd.mul(hw), tsl.float(0.0f64)))
             let endcap = pos.y().greaterThan(1.0f64).or(pos.y().lessThan(0.0f64))
-            let fwdSide = tsl.select(endcap, hw.mul(-1.0f64), hw)
-            worldPos = worldPos.add(tsl.vec4(worldFwd.mul(fwdSide), tsl.float(0.0f64)))
+            worldPos = tsl.select(endcap, worldPos.sub(tsl.vec4(worldFwd.mul(2.0f64).mul(hw), tsl.float(0.0f64))), worldPos)
         }
         clip = tsl.cameraProjectionMatrix.mul(worldPos)
         let clipPose = tsl.select(pos.y().lessThan(0.5f64), ndcStart, ndcEnd)
-        let shiftedZ = tsl.select(clip.w().greaterThan(0.0f64), clipPose.z().mul(clip.w()), clip.z())
-        // r188 restores the endpoint depth with a divide and multiply; a tiny nudge keeps an equal-depth
-        // sprite transparent over the line when the two rounding orders differ.
-        clip = tsl.vec4(clip.x(), clip.y(), shiftedZ.add(clip.w().mul(0.000001f64)), clip.w())
+        clip = tsl.vec4(clip.x(), clip.y(), tsl.select(clip.w().greaterThan(0.0f64), clipPose.z().mul(clip.w()), clip.z()), clip.w())
+        // r188 takes each vertex back to camera space and projects it again. The rounding decides which of two neighbors is in front.
+        let back = tsl.cameraProjectionMatrixInverse().mul(clip)
+        let local = tsl.cameraWorldMatrix().mul(tsl.vec4(back.xyz().div(back.w()), tsl.float(1.0f64))).xyz()
+        let again = tsl.modelViewMatrix.mul(tsl.vec4(local, tsl.float(1.0f64))).xyz()
+        clip = tsl.cameraProjectionMatrix.mul(tsl.vec4(again, tsl.float(1.0f64)))
     } else {
         let offset0 = tsl.vec2(dirNorm.y(), dirNorm.x().mul(-1.0f64))
         let dirUndo = tsl.vec2(dirNorm.x().div(aspect), dirNorm.y())
@@ -102,8 +105,8 @@ priv fn wideVertexValue(n: ShaderNodes, key: u64) -> WideVertex {
         clip = tsl.select(pos.y().lessThan(0.5f64), clipStart, clipEnd)
         clip = clip.add(tsl.vec4(offset.mul(clip.w()), tsl.float(0.0f64), tsl.float(0.0f64)))
     }
-    let startV = if useWorld { tsl.varying(start.xyz()) } else { tsl.NONE }
-    let finishV = if useWorld { tsl.varying(finish.xyz()) } else { tsl.NONE }
+    let startV = if useWorld { tsl.varying(start0.xyz()) } else { tsl.NONE }
+    let finishV = if useWorld { tsl.varying(end0.xyz()) } else { tsl.NONE }
     let worldPosV = if useWorld { tsl.varying(worldPos) } else { tsl.NONE }
     WideVertex { clip, start: startV, finish: finishV, worldPos: worldPosV, lineDistance, uv: tsl.varying(tsl.uv()) }
 }

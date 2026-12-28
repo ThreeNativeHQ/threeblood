@@ -37,6 +37,8 @@ priv const I_MOVES: u32 = 32
     flat: bool = false
     drawCalls: u32 = 0
     triangles: f64 = 0.0
+    lines: f64 = 0.0
+    points: f64 = 0.0
 }
 @derive(std.Default) struct Frame {
     items: Vec<Item> = []
@@ -98,6 +100,8 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.tested = 0
     f.rules.drawCalls = 0
     f.rules.triangles = 0.0
+    f.rules.lines = 0.0
+    f.rules.points = 0.0
     let s = nodeStore()
     let root = rootOf(scene)
     if get32(root.page+VERSION+root.slot.to_u64()*4) != get64(s+ORDER_VERSION).to_u32() { orderTree(s, root) }
@@ -206,6 +210,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         if get64(page+PART+i*8) == 1 { variant |= V_LINE_LIST } else { variant |= V_LINE_STRIP }
     }
     if state & POINTS != 0 { variant |= V_POINTS }
+    if state & MESH != 0 && !geom.wide && material.wireframe() { variant |= V_WIRE | V_LINE_LIST }
     if state & SPRITE != 0 { variant |= V_SPRITE }
     if geom.wide { variant |= V_WIDE }
     if kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || ((kind == K_LINE2_NODE_MATERIAL || state & (LINE | MESH) != 0) && material.dashed()) {
@@ -226,7 +231,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
-    } else if geom.pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
+    } else if geom.pooled && variant & (V_SKINNED | V_WIRE) == 0 { variant |= V_POOLED }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
@@ -531,7 +536,13 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
         // r188 counts one draw for each object.
         let count = if call.instances != 0 { nodeAt(b.key.node-1).count() } else { f.runs[i].count }
         f.rules.drawCalls += if call.instances != 0 { 1 } else { count }
-        f.rules.triangles += (f.runs[i].range[1]/3*count).to_f64()
+        let vertices = f.runs[i].range[1].to_f64()
+        let times = count.to_f64()
+        if key & V_WIRE != 0 { f.rules.triangles += vertices*2.0/3.0*times }
+        else if key & V_LINE_LIST != 0 { f.rules.lines += vertices/2.0*times }
+        else if key & V_LINE_STRIP != 0 { f.rules.lines += (vertices-1.0)*times }
+        else if key & V_POINTS != 0 { f.rules.points += vertices*times }
+        else { f.rules.triangles += std.f64.floor(vertices/3.0)*times }
     }
 }
 // All attachments keep their content, because a later render() without autoClear continues it.
@@ -570,6 +581,7 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
     let pipeline: u32 = 0xffffffff
     let view: u32 = 0
     let geometry: u32 = 0
+    let list: u32 = 0
     let ordered = false
     for i: u64 in from..end {
         let run = f.runs[i]
@@ -596,13 +608,17 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         if b.vertices.id != geometry {
             geometry = b.vertices.id
             gpu.setVertexBuffer(1, b.vertices)
-            gpu.setIndexBuffer(b.indices)
         }
+        // A triangle has three edges, so six indices.
+        let wire = colors && b.key.variant & V_WIRE != 0
+        let indices = if wire { b.wires } else { b.indices }
+        let times = if wire { 2u32 } else { 1u32 }
+        if indices.id != list { list = indices.id; gpu.setIndexBuffer(indices) }
         if instanced {
             gpu.setVertexBuffer(2, gpu.Buffer { id: (call.instances & 0xffffffff).to_u32() })
             if b.key.variant & V_COLOR != 0 && colors { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
-            gpu.drawIndexed(run.range[1], nodeAt(b.key.node-1).count(), run.range[0])
-        } else { gpu.drawIndexed(run.range[1], run.count, run.range[0], 0, run.start) }
+            gpu.drawIndexed(run.range[1]*times, nodeAt(b.key.node-1).count(), run.range[0]*times)
+        } else { gpu.drawIndexed(run.range[1]*times, run.count, run.range[0]*times, 0, run.start) }
         if asks is .Some(_) { gpu.endOcclusionQuery() }
     }
     end

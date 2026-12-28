@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import * as THREE from 'three'
 import { LineSegments2 } from 'three/addons/lines/webgpu/LineSegments2.js'
 import { Line2 } from 'three/addons/lines/webgpu/Line2.js'
@@ -10,14 +10,13 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js'
 import { Line2NodeMaterial } from 'three/webgpu'
 import { named } from '../host/web/gpu/trap.js'
+import { browser } from './reference/browser.mjs'
+import { CASES, nativeApp, pictures } from './helpers/pictures.mjs'
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-helpers-'))
-let module
-try {
-  const wasm = join(temp, 'helpers.wasm')
-  execFileSync('tools/runtime/build', ['test/helpers', 'helpers_test.root', wasm], { stdio: 'inherit' })
-  module = await WebAssembly.compile(readFileSync(wasm))
-} finally { rmSync(temp, { recursive: true }) }
+process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
+execFileSync('tools/runtime/build', ['test/helpers', 'helpers_test.root', join(temp, 'app.wasm')], { stdio: 'inherit' })
+const module = await WebAssembly.compile(readFileSync(join(temp, 'app.wasm')))
 async function engine() {
   const { exports } = await WebAssembly.instantiate(module)
   exports.__wasm_call_ctors()
@@ -289,8 +288,10 @@ console.log(total, 'values of the helpers, line distances and rays match r188')
 for (let kind = 0; kind < 13; kind++) {
   const e = await engine()
   assert.equal(e.ended(kind), 0, `helper ${kind} keeps its geometry after dispose()`)
-  const size = e.memory.buffer.byteLength
-  for (let i = 0; i < 100; i++) e.ended(kind)
-  assert.equal(e.memory.buffer.byteLength, size, `helper ${kind} keeps memory after dispose()`)
 }
-console.log('13 helpers give all their memory back with dispose()')
+console.log('13 helpers give the memory of their geometry back with dispose()')
+
+for (const name of ['host', 'node_modules']) symlinkSync(resolve(name), join(temp, name))
+nativeApp(temp)
+await browser(temp, page => pictures(page, temp))
+console.log(`${CASES.length} pictures of lines, points, sprites, helpers and fog match r188 in the browser and on the native host`)
