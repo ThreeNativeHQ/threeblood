@@ -10,13 +10,181 @@ pub struct GLTF {
     binary: std.bytes.Bytes
 }
 
+priv struct NameCache { names: Vec<str>, counts: Vec<u64> }
+
+priv fn sanitizeName(name: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i: u64 in 0..name.len {
+        let b = std.text.byte(name,i)
+        let remove = b == 91 || b == 93 || b == 46 || b == 58 || b == 47
+        let space = b == 32 || b == 9 || b == 10 || b == 11 || b == 12 || b == 13
+        if remove || space {
+            if i > start { out.push(name[start..i]) }
+            if space { out.push("_") }
+            start = i+1
+        }
+    }
+    if start < name.len { out.push(name[start..name.len]) }
+    out
+}
+
+// r188 createUniqueName appends _1, _2, ... to repeated sanitized names.
+priv fn uniqueName(mut cache: NameCache, original: str) -> str {
+    let clean = sanitizeName(original)
+    for i: u64 in 0..cache.names.len() {
+        if cache.names[i] == clean {
+            let count = cache.counts[i] + 1
+            cache.counts[i] = count
+            let out = clean.clone()
+            out.push("_")
+            std.text.push_u64(mut out,count)
+            return out
+        }
+    }
+    cache.names.push(clean.clone())
+    cache.counts.push(0)
+    clean
+}
+
+priv fn meshName(mesh: GLBMesh, index: u64) -> str {
+    if mesh.name.len != 0 { return mesh.name.clone() }
+    let out = ""
+    out.push("mesh_")
+    std.text.push_u64(mut out,index)
+    out
+}
+
+priv fn jointSlot(doc: GLB, id: u64) -> Option<u32> {
+    for skin in doc.skins {
+        for i: u64 in 0..skin.joints.len() {
+            if skin.joints[i] == id { return .Some(i.to_u32()) }
+        }
+    }
+    .None
+}
+
+priv fn readInverses(doc: GLB, bin: [u8], skin: GLBSkin) -> Vec<f64> fails { AssetError } {
+    let accessor = checkedAccessor(doc,skin.inverseBindMatrices,"MAT4",5126)?
+    let base = start(doc,accessor)
+    let stride = accessorStride(doc,accessor,64)
+    let inverses = Vec.with_capacity<f64>(skin.joints.len()*16)
+    for i: u64 in 0..skin.joints.len() {
+        for j: u64 in 0..16 { inverses.push(scalar(bin,base+i*stride+j*4)) }
+    }
+    inverses
+}
+
+priv fn buildGeometry(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> GeometryData fails { AssetError } {
+    let attr = p.attributes
+    let pos = doc.accessors[attr.POSITION]
+    let normal = doc.accessors[attr.NORMAL]
+    let count = pos.count
+    let pbase = start(doc,pos)
+    let pstride = accessorStride(doc,pos,12)
+    let nbase = start(doc,normal)
+    let nstride = accessorStride(doc,normal,12)
+    let jbase: u64 = if skinned {
+        let acc = doc.accessors[attr.JOINTS_0 ?? fail .InvalidGLB]
+        start(doc,acc)
+    } else { 0 }
+    let jstride: u64 = if skinned {
+        accessorStride(doc,doc.accessors[attr.JOINTS_0 ?? fail .InvalidGLB],4)
+    } else { 0 }
+    let wbase: u64 = if skinned {
+        let acc = doc.accessors[attr.WEIGHTS_0 ?? fail .InvalidGLB]
+        start(doc,acc)
+    } else { 0 }
+    let wstride: u64 = if skinned {
+        accessorStride(doc,doc.accessors[attr.WEIGHTS_0 ?? fail .InvalidGLB],16)
+    } else { 0 }
+    let stride: u64 = if skinned { 11 } else { 6 }
+    let vertices = Vec.with_capacity<u32>(count*stride)
+    let minX = std.f64.INFINITY
+    let minY = std.f64.INFINITY
+    let minZ = std.f64.INFINITY
+    let maxX = -std.f64.INFINITY
+    let maxY = -std.f64.INFINITY
+    let maxZ = -std.f64.INFINITY
+    for i: u64 in 0..count {
+        let po = pbase+i*pstride
+        let x = scalar(bin,po)
+        let y = scalar(bin,po+4)
+        let z = scalar(bin,po+8)
+        if x < minX { minX = x }
+        if x > maxX { maxX = x }
+        if y < minY { minY = y }
+        if y > maxY { maxY = y }
+        if z < minZ { minZ = z }
+        if z > maxZ { maxZ = z }
+        for k: u64 in 0..3 { vertices.push(std.bytes.load_u32_le(bin,po+k*4)) }
+        let no = nbase+i*nstride
+        for k: u64 in 0..3 { vertices.push(std.bytes.load_u32_le(bin,no+k*4)) }
+        if skinned {
+            vertices.push(std.bytes.load_u32_le(bin,jbase+i*jstride))
+            let wo = wbase+i*wstride
+            for k: u64 in 0..4 { vertices.push(std.bytes.load_u32_le(bin,wo+k*4)) }
+        }
+    }
+    let cx = (minX+maxX)*0.5
+    let cy = (minY+maxY)*0.5
+    let cz = (minZ+maxZ)*0.5
+    let radiusSq = 0.0f64
+    for i: u64 in 0..count {
+        let po = pbase+i*pstride
+        let dx = scalar(bin,po)-cx
+        let dy = scalar(bin,po+4)-cy
+        let dz = scalar(bin,po+8)-cz
+        let d = dx*dx+dy*dy+dz*dz
+        if d > radiusSq { radiusSq = d }
+    }
+    let radius = if skinned { std.f64.sqrt(radiusSq)*1.5 } else { std.f64.sqrt(radiusSq) }
+    let indexAccessor = doc.accessors[p.indices]
+    let kind = indexAccessor.componentType
+    let ibase = start(doc,indexAccessor)
+    let istride = accessorStride(doc,indexAccessor,sizeOfComponent(kind)?)
+    let indices = Vec.with_capacity<u32>(indexAccessor.count)
+    for i: u64 in 0..indexAccessor.count {
+        indices.push(loadIndex(bin,ibase+i*istride,kind).to_u32())
+    }
+    GeometryData {
+        id: 0,
+        vertices,
+        indices,
+        skinned,
+        center: Vector3.new(cx,cy,cz),
+        radius,
+    }
+}
+
+priv fn buildPrimitive(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> Object3D fails { AssetError } {
+    let mesh = Object3D.new()
+    let materialDef = doc.materials[p.material]
+    if materialDef.pbrMetallicRoughness.baseColorTexture is .Some(_) { return mesh }
+    let geometry = BufferGeometry { data: .Some(std.web.Ref.new(buildGeometry(doc,bin,p,skinned)?)) }
+    let pbr = materialDef.pbrMetallicRoughness
+    let factor = pbr.baseColorFactor
+    let material = Material {
+        isMeshStandardMaterial: true,
+        color: Color { r: factor[0], g: factor[1], b: factor[2] },
+        opacity: factor[3],
+        roughness: pbr.roughnessFactor,
+        metalness: pbr.metallicFactor,
+    }
+    mesh.isMesh = true
+    mesh.isSkinnedMesh = skinned
+    mesh.geometry = move geometry
+    mesh.material = move material
+    mesh
+}
+
 pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails { AssetError } {
     if data.len < 28 || data.len > 8388608 { fail .Bounds }
     if std.bytes.load_u32_le(data,0) != 0x46546c67 || std.bytes.load_u32_le(data,4) != 2 ||
         std.bytes.load_u32_le(data,8).to_u64() != data.len ||
         std.bytes.load_u32_le(data,16) != 0x4e4f534a { fail .InvalidGLB }
     let n = std.bytes.load_u32_le(data,12).to_u64()
-    if n > 262144 || n % 4 != 0 || n + 28 > data.len { fail .Bounds }
+    if n > 524288 || n % 4 != 0 || n + 28 > data.len { fail .Bounds }
     let size = std.bytes.load_u32_le(data,20+n).to_u64()
     if size % 4 != 0 || n + 28 + size != data.len ||
         std.bytes.load_u32_le(data,24+n) != 0x004e4942 { fail .Bounds }
@@ -25,14 +193,20 @@ pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF 
     validateBuffers(doc,bin)?
     validateMeshes(doc,bin)?
     validateClips(doc,bin)?
+    let cache = NameCache { names: Vec.new(), counts: Vec.new() }
     let scene = Group.new()
-    scene.name = doc.scenes[0].name.clone()
+    if doc.scenes[0].name.len != 0 { scene.name = uniqueName(mut cache,doc.scenes[0].name) }
     let seen = Vec.filled(doc.nodes.len(), false)
     for id in doc.scenes[0].nodes {
-        let node = readNode(doc,id,mut seen,0)?
+        let node = readNode(doc,bin,id,mut seen,mut cache,0)?
         scene.add(move node)
     }
     for present in seen { if !present { fail .Unsupported } }
+    if doc.skins.len() > 0 {
+        let inverses = readInverses(doc,bin,doc.skins[0])?
+        scene.skeleton = .Some(std.web.Ref.new(Skeleton { inverses }))
+        scene.pose = .Some(makeBodyPose(scene))
+    }
     scene.updateMatrixWorld(true)
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(bin)
@@ -40,22 +214,52 @@ pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF 
     GLTF { scene, animations, parser: move doc, binary: move bytes }
 }
 
-priv fn readNode(doc: GLB, id: u64, mut seen: Vec<bool>, depth: u64) -> Object3D fails { AssetError } {
+priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: NameCache, depth: u64) -> Object3D fails { AssetError } {
     if id >= doc.nodes.len() || depth > 32 || seen[id] { fail .InvalidGLB }
     seen[id] = true
     let entry = doc.nodes[id]
+    let nodeName = if entry.name.len != 0 { uniqueName(mut cache,entry.name) } else { "" }
     let obj = Object3D.new()
-    obj.name = entry.name.clone()
-    obj.gltfNode = .Some(id)
-    obj.gltfMesh = entry.mesh
-    obj.gltfSkin = entry.skin
     if entry.mesh is .Some(index) {
         if index >= doc.meshes.len() { fail .Bounds }
-        let skinned = doc.meshes[index].primitives[0].attributes.JOINTS_0 is .Some(_)
+        let mesh = doc.meshes[index]
+        let skinned = entry.skin is .Some(_)
         if entry.skin is .Some(s) {
-            if !skinned || s >= doc.skins.len() { fail .Bounds }
-        } else if skinned { fail .InvalidGLB }
-    } else if entry.skin is .Some(_) { fail .InvalidGLB }
+            if s >= doc.skins.len() { fail .Bounds }
+        }
+        for primitive in mesh.primitives {
+            let jp = primitive.attributes.JOINTS_0 is .Some(_)
+            if skinned && !jp { fail .InvalidGLB }
+            if !skinned && jp { fail .InvalidGLB }
+        }
+        if mesh.primitives.len() == 1 {
+            let primitiveName = uniqueName(mut cache,meshName(mesh,index))
+            let meshObject = buildPrimitive(doc,bin,mesh.primitives[0],skinned)?
+            obj = move meshObject
+            obj.name = if entry.name.len != 0 { nodeName } else { primitiveName }
+            obj.gltfMesh = .Some(index)
+            obj.gltfSkin = entry.skin
+        } else {
+            let group = Group.new()
+            group.name = nodeName
+            for p in mesh.primitives {
+                let primitiveName = uniqueName(mut cache,meshName(mesh,index))
+                let child = buildPrimitive(doc,bin,p,skinned)?
+                child.name = primitiveName
+                child.gltfMesh = .Some(index)
+                child.gltfSkin = entry.skin
+                group.add(move child)
+            }
+            obj = move group
+        }
+    } else if entry.skin is .Some(_) { fail .InvalidGLB } else {
+        obj.name = nodeName
+    }
+    obj.gltfNode = .Some(id)
+    if jointSlot(doc,id) is .Some(slot) {
+        obj.isBone = true
+        obj.joint = slot
+    }
     if entry.translation.len() != 0 {
         if entry.translation.len() != 3 { fail .InvalidGLB }
         obj.position.set(entry.translation[0],entry.translation[1],entry.translation[2])
@@ -70,7 +274,7 @@ priv fn readNode(doc: GLB, id: u64, mut seen: Vec<bool>, depth: u64) -> Object3D
         fromQuaternion(obj.quaternion,mut obj.rotation)
     }
     for child in entry.children {
-        let next = readNode(doc,child,mut seen,depth+1)?
+        let next = readNode(doc,bin,child,mut seen,mut cache,depth+1)?
         obj.add(move next)
     }
     obj
@@ -87,6 +291,19 @@ pub fn GLTF.material(asset: GLTF, node: Object3D) -> view GLBMaterial from { ass
     asset.parser.materials[mesh.primitives[0].material]
 }
 
+priv fn geometryNamed(node: Object3D, name: str) -> Option<BufferGeometry> {
+    if node.name == name && node.isMesh { return .Some(node.geometry.clone()) }
+    for child in node.children {
+        if geometryNamed(child,name) is .Some(geometry) { return .Some(geometry) }
+    }
+    .None
+}
+
+// Blood cannot return a view into a searched child, so named geometry clones the shared handle.
+pub fn GLTF.geometryOf(asset: GLTF, name: str) -> BufferGeometry {
+    geometryNamed(asset.scene,name) ?? BufferGeometry {}
+}
+
 pub fn GLTF.image(asset: GLTF, index: u64) -> [u8] from { asset } fails { AssetError } {
     if index >= asset.parser.images.len() { fail .Bounds }
     let v = asset.parser.bufferViews[asset.parser.images[index].bufferView]
@@ -96,6 +313,7 @@ pub fn GLTF.image(asset: GLTF, index: u64) -> [u8] from { asset } fails { AssetE
 pub fn GLTF.accessor(asset: GLTF, index: u64) -> [u8] from { asset } fails { AssetError } {
     if index >= asset.parser.accessors.len() { fail .Bounds }
     let a = asset.parser.accessors[index]
+    if asset.parser.bufferViews[a.bufferView].byteStride is .Some(_) { fail .Unsupported }
     let offset = start(asset.parser,a)
     let size = components(a.shape)? * sizeOfComponent(a.componentType)? * a.count
     asset.binary.view_range(offset,offset+size)
