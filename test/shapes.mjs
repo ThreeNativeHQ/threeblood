@@ -163,7 +163,9 @@ const rawEdgeCases = [
   rawEdgeCase('Edges two flat inverted', [0, 1, 2, 0, 3, 2]),
   rawEdgeCase('Edges two non-coplanar', [0, 1, 2, 0, 4, 2]),
   rawEdgeCase('Edges coplanar first', [0, 2, 3, 0, 1, 2, 0, 4, 2]),
+  rawEdgeCase('Edges coplanar last', [0, 1, 2, 0, 4, 2, 0, 2, 3]),
   rawEdgeCase('Edges tetrahedron', [0, 1, 2, 0, 1, 4, 0, 4, 2, 1, 2, 4]),
+  rawEdgeCase('Edges tetrahedron 30', [0, 1, 2, 0, 1, 4, 0, 4, 2, 1, 2, 4], 30),
 ]
 const groupedPositions = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
 const groupedIndices = [0, 1, 2, 0, 2, 3]
