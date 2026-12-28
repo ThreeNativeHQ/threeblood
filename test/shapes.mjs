@@ -62,10 +62,22 @@ function fromJson(id) {
   return readShape(n)
 }
 
-function paramsOf(id) {
-  const n = e.params(id, outPtr, OUT)
+function paramsOf(id, args) {
+  new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
+  const n = e.params(id, argPtr, args.length, outPtr, OUT)
   const out = new Float64Array(e.memory.buffer, outPtr, Math.max(n, 0))
   return { n, out }
+}
+
+function tubeFrames(args) {
+  new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
+  const n = e.tubeFrames(argPtr, args.length, outPtr, OUT)
+  assert(n >= 0, 'tubeFrames overflow')
+  const out = new Float64Array(e.memory.buffer, outPtr, n)
+  const at = 3
+  const tCount = out[0], nCount = out[1], bCount = out[2]
+  const vecs = (offset, count) => { const list = []; for (let i = 0; i < count; i++) list.push([out[at + offset + i * 3], out[at + offset + i * 3 + 1], out[at + offset + i * 3 + 2]]); return list }
+  return { tangents: vecs(0, tCount), normals: vecs(tCount * 3, nCount), binormals: vecs((tCount + nCount) * 3, bCount) }
 }
 
 function close(actual, ref, label) {
@@ -159,6 +171,12 @@ const cases = [
   ['Wireframe sphere', 17, [2, 1, 6, 4, 0, PI * 2, 0, PI], () => new THREE.WireframeGeometry(new THREE.SphereGeometry(1, 6, 4))],
   ['Wireframe torusknot', 17, [9, 1, 0.4, 20, 6, 2, 3], () => new THREE.WireframeGeometry(new THREE.TorusKnotGeometry(1, 0.4, 20, 6, 2, 3))],
   ['Wireframe polyhedron', 17, [13, 1.2, 0], () => new THREE.WireframeGeometry(new THREE.OctahedronGeometry(1.2, 0))],
+  ['Tube quadratic', 20, [0, 64, 1, 8, 0], () => new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(new THREE.Vector3(-1, -1, 0), new THREE.Vector3(-1, 1, 0), new THREE.Vector3(1, 1, 0)))],
+  ['Tube quadratic closed', 20, [0, 20, 2, 5, 1], () => new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(new THREE.Vector3(-1, -1, 0), new THREE.Vector3(-1, 1, 0), new THREE.Vector3(1, 1, 0)), 20, 2, 5, true)],
+  ['Tube line', 20, [1, 16, 0.5, 6, 0], () => new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)), 16, 0.5, 6, false)],
+  ['Tube line closed', 20, [1, 16, 0.5, 6, 1], () => new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)), 16, 0.5, 6, true)],
+  ['Tube catmull', 20, [2, 40, 0.4, 8, 0], () => new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(-10, 0, 10), new THREE.Vector3(-5, 5, 5), new THREE.Vector3(0, 0, 0), new THREE.Vector3(5, -5, 5), new THREE.Vector3(10, 0, 10)]), 40, 0.4, 8, false)],
+  ['Tube catmull closed', 20, [2, 30, 0.7, 6, 1], () => new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(-10, 0, 10), new THREE.Vector3(-5, 5, 5), new THREE.Vector3(0, 0, 0), new THREE.Vector3(5, -5, 5), new THREE.Vector3(10, 0, 10)]), 30, 0.7, 6, true)],
 ]
 
 function rawGeometry(positions, indices) {
@@ -239,6 +257,7 @@ const defaultCases = [
   ['Dodecahedron', 15, () => new THREE.DodecahedronGeometry()],
   ['Edges', 16, () => new THREE.EdgesGeometry()],
   ['Wireframe', 17, () => new THREE.WireframeGeometry()],
+  ['Tube', 18, () => new THREE.TubeGeometry()],
 ]
 
 const fromJsonCases = [
@@ -273,27 +292,58 @@ for (const [name, id, make] of fromJsonCases) run(name + ' fromJSON', () => comp
 const flatParams = p => {
   if (Array.isArray(p.vertices)) return [p.vertices.length, p.indices.length, ...p.vertices, ...p.indices, p.radius, p.detail]
   if (Array.isArray(p.points)) return [p.points.length, ...p.points.flatMap(v => [v.x, v.y]), p.segments, p.phiStart, p.phiLength]
-  return Object.entries(p).map(([, v]) => typeof v === 'boolean' ? (v ? 1 : 0) : v)
+  if (p.path) return [{ QuadraticBezierCurve3: 1, LineCurve3: 2, CatmullRomCurve3: 3 }[p.path.type], p.tubularSegments, p.radius, p.radialSegments, p.closed ? 1 : 0]
+  return Object.entries(p).map(([, v]) => typeof v === 'boolean' ? (v ? 1 : 0) : typeof v === 'object' && v !== null ? v.id : v)
 }
 const paramCases = [
-  ['Plane', 1, new THREE.PlaneGeometry(2.5, 3.5, 4, 5).parameters],
-  ['Sphere', 2, new THREE.SphereGeometry(2.25, 7, 5, 0.3, 4.2, 0.4, 2.1).parameters],
-  ['Circle', 3, new THREE.CircleGeometry(2.5, 9, 0.7, 3.6).parameters],
-  ['Ring', 4, new THREE.RingGeometry(1.2, 3.4, 11, 3, 0.4, 4.4).parameters],
-  ['Cylinder', 5, new THREE.CylinderGeometry(1.4, 0.7, 2.6, 9, 4, false, 0.3, 4.1).parameters],
-  ['Capsule', 7, new THREE.CapsuleGeometry(0.7, 2.4, 5, 12, 3).parameters],
-  ['Torus', 8, new THREE.TorusGeometry(2.2, 0.55, 9, 21, 4.5, 0.4, 5.1).parameters],
-  ['TorusKnot', 9, new THREE.TorusKnotGeometry(1.6, 0.3, 30, 10, 3, 5).parameters],
-  ['Lathe', 10, new THREE.LatheGeometry([new THREE.Vector2(1, -1), new THREE.Vector2(2, -0.5), new THREE.Vector2(1.5, 0.5), new THREE.Vector2(0.5, 1.5)], 9, 0.4, 4.5).parameters],
-  ['Polyhedron', 11, new THREE.PolyhedronGeometry(octaV, octaI, 1.3, 2).parameters],
-  ['Edges', 16, { thresholdAngle: 30 }],
+  ['Plane', 1, [2.5, 3.5, 4, 5], new THREE.PlaneGeometry(2.5, 3.5, 4, 5).parameters],
+  ['Sphere', 2, [2.25, 7, 5, 0.3, 4.2, 0.4, 2.1], new THREE.SphereGeometry(2.25, 7, 5, 0.3, 4.2, 0.4, 2.1).parameters],
+  ['Circle', 3, [2.5, 9, 0.7, 3.6], new THREE.CircleGeometry(2.5, 9, 0.7, 3.6).parameters],
+  ['Ring', 4, [1.2, 3.4, 11, 3, 0.4, 4.4], new THREE.RingGeometry(1.2, 3.4, 11, 3, 0.4, 4.4).parameters],
+  ['Cylinder', 5, [1.4, 0.7, 2.6, 9, 4, 0, 0.3, 4.1], new THREE.CylinderGeometry(1.4, 0.7, 2.6, 9, 4, false, 0.3, 4.1).parameters],
+  ['Capsule', 7, [0.7, 2.4, 5, 12, 3], new THREE.CapsuleGeometry(0.7, 2.4, 5, 12, 3).parameters],
+  ['Torus', 8, [2.2, 0.55, 9, 21, 4.5, 0.4, 5.1], new THREE.TorusGeometry(2.2, 0.55, 9, 21, 4.5, 0.4, 5.1).parameters],
+  ['TorusKnot', 9, [1.6, 0.3, 30, 10, 3, 5], new THREE.TorusKnotGeometry(1.6, 0.3, 30, 10, 3, 5).parameters],
+  ['Lathe', 10, [4, 1, -1, 2, -0.5, 1.5, 0.5, 0.5, 1.5, 9, 0.4, 4.5], new THREE.LatheGeometry([new THREE.Vector2(1, -1), new THREE.Vector2(2, -0.5), new THREE.Vector2(1.5, 0.5), new THREE.Vector2(0.5, 1.5)], 9, 0.4, 4.5).parameters],
+  ['Polyhedron', 11, polyArgs(octaV, octaI, 1.3, 2), new THREE.PolyhedronGeometry(octaV, octaI, 1.3, 2).parameters],
+  ['Edges', 16, [30, 5, 1, 1, 1, 8, 2, 0, 0, PI * 2], (() => { const base = new THREE.CylinderGeometry(1, 1, 1, 8, 2); const e = new THREE.EdgesGeometry(base, 30); return { thresholdAngle: e.parameters.thresholdAngle, geometry: e.parameters.geometry === base ? { id: 1 } : { id: 0 } } })()],
+  ['Wireframe', 17, [2, 1, 6, 4, 0, PI * 2, 0, PI], (() => { const base = new THREE.SphereGeometry(1, 6, 4); const w = new THREE.WireframeGeometry(base); return { geometry: w.parameters.geometry === base ? { id: 1 } : { id: 0 } } })()],
+  ['Tube', 20, [1, 16, 0.5, 6, 0], new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)), 16, 0.5, 6, false).parameters],
 ]
-for (const [name, id, ref] of paramCases) {
+for (const [name, id, args, ref] of paramCases) {
   run(name + ' parameters', () => {
-    const { n, out } = paramsOf(id)
+    const { n, out } = paramsOf(id, args)
     const expected = flatParams(ref)
     assert.ok(n >= expected.length, name + ' parameters too short: ' + n + ' < ' + expected.length)
-    for (let i = 0; i < expected.length; i++) close(out[i], expected[i], `${name} parameter[${i}]`)
+    for (let i = 0; i < expected.length; i++) {
+      if (name === 'Edges' && i === 1) assert.equal(out[i], expected[i], 'Edges parameters geometry identity')
+      else if (name === 'Wireframe' && i === 0) assert.equal(out[i], expected[i], 'Wireframe parameters geometry identity')
+      else close(out[i], expected[i], `${name} parameter[${i}]`)
+    }
+  })
+}
+
+// Tube tangents, normals and binormals
+for (const [name, args] of [
+  ['Tube frames quadratic', [0, 20, 2, 5, 1]],
+  ['Tube frames line', [1, 16, 0.5, 6, 0]],
+  ['Tube frames catmull', [2, 30, 0.7, 6, 1]],
+]) {
+  run(name, () => {
+    const got = tubeFrames(args)
+    const kind = args[0]
+    const path = kind === 0 ? new THREE.QuadraticBezierCurve3(new THREE.Vector3(-1, -1, 0), new THREE.Vector3(-1, 1, 0), new THREE.Vector3(1, 1, 0))
+      : kind === 1 ? new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0))
+      : new THREE.CatmullRomCurve3([new THREE.Vector3(-10, 0, 10), new THREE.Vector3(-5, 5, 5), new THREE.Vector3(0, 0, 0), new THREE.Vector3(5, -5, 5), new THREE.Vector3(10, 0, 10)])
+    const g = new THREE.TubeGeometry(path, args[1], args[2], args[3], args[4] !== 0)
+    for (const key of ['tangents', 'normals', 'binormals']) {
+      assert.equal(got[key].length, g[key].length, `${name} ${key} length`)
+      for (let i = 0; i < got[key].length; i++) {
+        close(got[key][i][0], g[key][i].x, `${name} ${key}[${i}].x`)
+        close(got[key][i][1], g[key][i].y, `${name} ${key}[${i}].y`)
+        close(got[key][i][2], g[key][i].z, `${name} ${key}[${i}].z`)
+      }
+    }
   })
 }
 
