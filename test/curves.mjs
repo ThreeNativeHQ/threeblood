@@ -167,8 +167,10 @@ function extended(label, points, closed, curveType, tension) {
 
 function pathCase() {
   const p = new Path()
+  const first = new LineCurve(new Vector2(0.5, -1.5), new Vector2(2.0, 0.5))
   p.moveTo(0.5, -1.5)
-  p.lineTo(2.0, 0.5)
+  p.add(first)
+  p.moveTo(2.0, 0.5)
   p.quadraticCurveTo(3.0, 2.5, 4.0, 0.5)
   p.bezierCurveTo(4.5, -2.0, 5.5, 3.0, 6.5, 0.5)
   p.splineThru([new Vector2(7.0, 2.0), new Vector2(8.0, -1.0), new Vector2(9.0, 1.5)])
@@ -192,8 +194,11 @@ function pathCase() {
   for (const t of [0.25, 0.5, 0.75]) add2(out, p.getPoint(t))
   p.closePath()
   out.push(p.curves.length)
-  p.curves[0] = new LineCurve(new Vector2(0.5, -1.5), new Vector2(3.0, 0.25))
+  const beforeEdit = p.getLength()
+  first.v2.set(3.0, 0.25)
+  first.updateArcLengths()
   p.updateArcLengths()
+  assert.notEqual(p.getLength(), beforeEdit, 'editing a retained child changes the parent path length')
   out.push(p.curves.length, p.getLength())
   for (const t of [0.25, 0.5]) add2(out, p.getPoint(t))
   run('path', [22], out)
@@ -244,6 +249,41 @@ function pathNewCase() {
   const input = [24, points.length]
   for (const p of points) input.push(p.x, p.y)
   run('pathNew', input, out)
+}
+
+function nestedPathCase() {
+  const inner = new CurvePath()
+  inner.add(new LineCurve3(new Vector3(0, 0, 1), new Vector3(1, 0, 2)))
+  const outer = new CurvePath()
+  outer.add(inner)
+  outer.closePath()
+  const out = []
+  const cs = outer.curves
+  out.push(cs.length)
+  const last = cs[cs.length - 1]
+  out.push(flag(last.isLineCurve3), flag(last.isLineCurve))
+  out.push(last.v1.x, last.v1.y, last.v1.z, last.v2.x, last.v2.y, last.v2.z)
+  out.push(outer.getLength())
+  for (let i = 0; i < 200; i++) add3(out, outer.getPoint(sampleT(i)))
+  run('nestedPath', [27], out)
+}
+
+function pathSamplesCase() {
+  const p1 = new Path()
+  p1.moveTo(0, 0)
+  p1.lineTo(3, 0)
+  p1.quadraticCurveTo(4, 2, 3, 4)
+  p1.bezierCurveTo(2, 5, 1, 5, 0, 4)
+  const samples = p1.getPoints(6)
+  const p2 = new Path()
+  p2.setFromPoints(samples)
+  const out = []
+  out.push(typeCode(p2), p2.curves.length, p2.currentPoint.x, p2.currentPoint.y, p2.getLength())
+  for (let i = 0; i < 200; i++) add2(out, p2.getPoint(sampleT(i)))
+  addPoints2(out, p2.getPoints(4))
+  const p3 = new Path(samples)
+  out.push(p3.curves.length, p3.getLength())
+  run('pathSamples', [29], out)
 }
 
 function baseCase() {
@@ -299,6 +339,7 @@ line3('line3 diagonal', new Vector3(0, 0, 0), new Vector3(3, 4, 5))
 line3('line3 negative', new Vector3(4, -2, 1), new Vector3(-3, 5, -2))
 spline('spline wave', [new Vector2(-10, 0), new Vector2(-5, 5), new Vector2(0, 0), new Vector2(5, -5), new Vector2(10, 0)])
 spline('spline two points', [new Vector2(-1, 2), new Vector2(3, -4)])
+spline('spline one point', [new Vector2(4, -3)])
 spline('spline three points', [new Vector2(0, 0), new Vector2(2, 3), new Vector2(4, 1)])
 for (const closed of [false, true]) {
   for (const curveType of ['centripetal', 'chordal', 'catmullrom']) {
@@ -318,6 +359,8 @@ extended('extended centripetal closed', catmullPositions, true, 'centripetal', 0
 pathCase()
 curvePathCase()
 pathNewCase()
+nestedPathCase()
+pathSamplesCase()
 baseCase()
 framesCase()
 interpolantsCase()
