@@ -26,6 +26,7 @@ const uncapped = process.env.STRESS_UNCAPPED === '1'
 const crowd = process.env.STRESS_CROWD !== '0'
 const shadows = process.env.STRESS_SHADOWS !== '0'
 const antialias = process.env.STRESS_AA !== '0'
+const threads = process.env.STRESS_THREADS === '2' ? 2 : 1
 const dist = process.env.STRESS_DIST ? resolve(process.env.STRESS_DIST) : resolve(ROOT, 'dist-stress')
 
 const R188_HTML = `<!doctype html>
@@ -393,7 +394,9 @@ async function run() {
       })
       await page.goto(`${base}/?${q}`)
     } else {
-      await page.goto(`${base}/index.html?view=${encodeURIComponent(view)}`)
+      const query = new URLSearchParams({ view })
+      if (threads === 2) query.set('threads', '2')
+      await page.goto(`${base}/index.html?${query}`)
     }
 
     const timeoutMs = 120000 + (mode === 'measure' ? (settle + profile) * 1000 : 0)
@@ -467,6 +470,7 @@ async function run() {
       csv += `${row.FrameTime.toFixed(4)},${row.CpuTime.toFixed(4)},${row.GPUTime.toFixed(4)}\n`
     }
     const meta = { built, randomState, adapter, viewport: screen.viewport }
+    if (threads === 2) meta.threads = 2
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, csv)
     await writeFile(metaPath, JSON.stringify(meta) + '\n')
