@@ -181,6 +181,45 @@ export async function failures(dist) {
     assert.deepEqual(target, [1, 1, 1, 1], 'The app can free the target of a destroyed buffer')
     console.log('destroy cancels a read, and one row needs no row length')
   })
+  await open(dist, async page => {
+    await frame(page, 500)
+    await frame(page, 500)
+    // Three reads that the GPU refuses: past the end of buffer 900, from buffer 901 without COPY_SRC, and a good
+    // read of 900 in a submit that a wrong copy of buffer 902 breaks. The data of the app must stay.
+    const result = await page.evaluate(async () => {
+      const at = window.wasm.blood_alloc(256, 16), words = new Uint32Array(window.wasm.memory.buffer, at, 64)
+      const run = async (creates, commands, destroys) => {
+        words.fill(1)
+        words.set([...creates, ...commands, ...destroys])
+        const end = at + creates.length * 4
+        await window.exec.execute([4, 16, 1280, 720, 1280, 720, 0, at, 0, creates.length, end, 0, commands.length, end + commands.length * 4, 0, destroys.length])
+        await window.device.queue.onSubmittedWorkDone()
+        await new Promise(done => setTimeout(done, 100))
+        await window.tick(500) // The errors and reads arrive with the next frame.
+        return [...words.subarray(48, 52)]
+      }
+      // The app has reads of its own.
+      const own = () => window.inputs.map(([kind, , id]) => [kind, id]).filter(([kind, id]) => kind === 2 || id >= 900)
+      const read = (id, offset) => [6 << 8 | 39, id, offset, 16, at + 192, 0]
+      window.inputs = []
+      const targets = [
+        await run([4 << 8 | 1, 900, 16, 12, 4 << 8 | 1, 901, 16, 8, 4 << 8 | 1, 902, 16, 12], read(900, 16), []),
+        await run([], read(901, 0), []),
+        await run([], [...read(900, 0), 6 << 8 | 35, 902, 16, 900, 0, 16], [])
+      ]
+      const refused = own()
+      window.inputs = []
+      const good = await run([], read(900, 0), [])
+      const inputs = own()
+      await run([], [], [900, 901, 902])
+      return { targets, refused, good, inputs }
+    })
+    assert.deepEqual(result.targets, Array(3).fill([1, 1, 1, 1]), 'A refused read changed the data of the app')
+    assert.deepEqual(result.refused.map(([kind]) => kind), [2, 2, 2], 'Each refused read gives one error and no data')
+    assert.deepEqual(result.refused.slice(0, 2), [[2, 900], [2, 901]])
+    assert.deepEqual([result.good, result.inputs], [[0, 0, 0, 0], [[4, 900]]], 'A good read still arrives')
+    console.log('refused reads keep the data of the app and report an error')
+  })
   for (const [kind, name, time] of broken) {
     await open(dist, async page => {
       await frame(page, time)

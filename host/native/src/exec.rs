@@ -574,8 +574,15 @@ impl Exec {
     // ---------- commands ----------
 
     fn submit(&mut self) {
+        // A refused submit copies nothing, so its reads must not reach the app.
+        let scope =
+            (!self.new_reads.is_empty()).then(|| self.device.push_error_scope(wgpu::ErrorFilter::Validation));
         if let Some(encoder) = self.encoder.take() {
             self.queue.submit([encoder.finish()]);
+        }
+        if let Some(error) = scope.and_then(|scope| pollster::block_on(scope.pop())) {
+            self.inbox.fault(&error.to_string());
+            self.new_reads.clear();
         }
         for read in self.new_reads.drain(..) {
             let ready = read.ready.clone();
@@ -850,6 +857,13 @@ impl Exec {
             _ => {
                 let (id, offset, size, target) = (w.u()?, w.u()? as u64, w.u()? as u64, w.address()?);
                 let source = self.buffer(id)?;
+                if !source.usage().contains(wgpu::BufferUsages::COPY_SRC) {
+                    return Err(Fail { id, text: "A buffer needs COPY_SRC for a read".into() });
+                }
+                if offset % 4 != 0 || size % 4 != 0 || offset + size > source.size() {
+                    let text = format!("Cannot read {size} bytes at {offset} of a buffer of {} bytes", source.size());
+                    return Err(Fail { id, text });
+                }
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(&format!("#{id}")),
                     size,
@@ -951,5 +965,32 @@ mod tests {
         inbox.feed(&mut out);
         assert_eq!(out[2..5], [READ, 3, 4]);
         assert_eq!((out[5], out[7]), (VALIDATION, 0));
+    }
+
+    #[test]
+    fn a_refused_read_keeps_the_data_of_the_app() {
+        let inbox = Arc::<Inbox>::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
+        let mut exec = Exec::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
+        inbox.streams.store(true, Ordering::Relaxed);
+        let mut target = [1u32; 4];
+        let to = target.as_mut_ptr() as u64;
+        let read = |id: u32, offset: u32| [6 << 8 | 39, id, offset, 16, to as u32, (to >> 32) as u32];
+        // Buffer 5 has no COPY_SRC.
+        exec.execute(&[4 << 8 | 1, 4, 16, 12, 4 << 8 | 1, 5, 16, 8, 4 << 8 | 1, 6, 16, 12], &[], &[], None).unwrap();
+        let mut broken_submit = read(4, 0).to_vec();
+        broken_submit.extend([6 << 8 | 35, 6, 16, 4, 0, 16]); // past the end of buffer 6
+        for commands in [read(4, 16).to_vec(), read(5, 0).to_vec(), broken_submit] {
+            exec.execute(&[], &commands, &[], None).unwrap();
+            exec.collect(true);
+            assert_eq!(unsafe { std::ptr::read_volatile(&target) }, [1; 4], "A refused read changed the data of the app");
+            let kinds: Vec<u32> = inbox.records.lock().unwrap().drain(..).map(|record| record[0]).collect();
+            assert_eq!(kinds, [VALIDATION], "A refused read gives one error and no data");
+            inbox.reported.lock().unwrap().clear();
+        }
+        exec.execute(&[], &read(4, 0), &[], None).unwrap();
+        exec.collect(true);
+        assert_eq!(unsafe { std::ptr::read_volatile(&target) }, [0; 4]);
     }
 }

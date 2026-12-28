@@ -183,14 +183,19 @@ export function executor(device, canvas, memory, push, show) {
   // ---------- commands ----------
   const commands = () => encoder ??= device.createCommandEncoder()
   function submit() {
+    // A refused submit copies nothing, so its reads must not reach the app.
+    if (reads.length) device.pushErrorScope('validation')
     if (encoder) device.queue.submit([encoder.finish()])
     encoder = undefined
-    for (const read of reads) finishRead(read)
+    if (!reads.length) return
+    const refused = device.popErrorScope()
+    refused.then(error => { if (error) fault(error) }, () => {})
+    for (const read of reads) finishRead(read, refused)
     reads = []
   }
-  function finishRead({ id, source, buffer, size, target }) {
-    buffer.mapAsync(GPUMapMode.READ).then(() => {
-      if (objects[id] !== source) return // The app destroyed the buffer and can free the target.
+  function finishRead({ id, source, buffer, size, target }, refused) {
+    Promise.all([refused, buffer.mapAsync(GPUMapMode.READ)]).then(([error]) => {
+      if (error || objects[id] !== source) return // The app destroyed the buffer and can free the target.
       // The memory can have a new buffer after it grew. The address stays.
       new Uint8Array(memory.buffer, target, size).set(new Uint8Array(buffer.getMappedRange()))
       push(READ, [id])
@@ -251,6 +256,8 @@ export function executor(device, canvas, memory, push, show) {
     38() { const from = place(), to = place(); if (from.texture && to.texture) commands().copyTextureToTexture(from, to, size()) },
     39() {
       const id = u(), source = get(id), offset = u(), size = u(), target = address()
+      if (!(source.usage & GPUBufferUsage.COPY_SRC)) throw Error('A buffer needs COPY_SRC for a read')
+      if (offset % 4 || size % 4 || offset + size > source.size) throw Error(`Cannot read ${size} bytes at ${offset} of a buffer of ${source.size} bytes`)
       const buffer = device.createBuffer({ label: '#' + id, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       commands().copyBufferToBuffer(source, offset, buffer, 0, size)
       reads.push({ id, source, buffer, size, target })
