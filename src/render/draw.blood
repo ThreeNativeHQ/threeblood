@@ -51,7 +51,6 @@ priv const I_USED: u32 = 16
     // The bone rows of all rigs, and the first row of each rig.
     bones: Vec<f32> = []
     rigs: Map<u64, u32> = Map.new()
-    posed: Vec<[f64; 4]> = []
     values: Vec<f32> = []
     calls: Vec<Call> = []
     cascades: Vec<Cascade> = []
@@ -155,8 +154,9 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let y = c.geometries[g].y
     let z = c.geometries[g].z
     let radius = c.geometries[g].radius
-    if state & INSTANCED != 0 && state & CULLED != 0 {
-        let sphere = instanceSphere(nodeAt(index), x, y, z, radius)
+    if state & CULLED != 0 && (state & INSTANCED != 0 || variant & V_SKINNED != 0) {
+        // The public sphere, as r188 Frustum.intersectsObject.
+        let sphere = if state & INSTANCED != 0 { instanceSphere(nodeAt(index)) } else { let s = meshSphere(nodeAt(index)); [s.center.x, s.center.y, s.center.z, s.radius] }
         x = sphere[0]
         y = sphere[1]
         z = sphere[2]
@@ -172,7 +172,6 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if state & HOOKED != 0 { f.hooked = true }
     if state & OCCLUSION != 0 { f.tested += 1 }
     let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
-    if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
         index, batch: memo.batch, clip: scope.clip, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & CAST_SHADOW != 0 { I_CASTS } else { 0 })
@@ -228,45 +227,6 @@ fn Frame.palette(mut f: Frame, mesh: Object3D) -> u32 {
     f.rigs.insert(skeleton.id, first)
     first
 }
-// A sphere around the posed mesh, for all passes. A vertex is a mean of its places at its bones, so it stays between
-// the moved spheres of the bones.
-@overflow(wrap) fn Frame.posedSphere(mut f: Frame, bone: u32, spheres: [f64]) -> [f64; 4] {
-    f.posed.clear()
-    let low = [std.f64.INFINITY; 3]
-    let high = [-std.f64.INFINITY; 3]
-    for j: u64 in 0..spheres.len/4 {
-        let r = spheres[j*4+3]
-        if r < 0.0 { continue }
-        let at = (bone.to_u64()+j)*12
-        // A geometry can name more joints than the rig has.
-        if at+12 > f.bones.len() { break }
-        let place = [0.0f64; 4]
-        // The products of the axes: xx, yy, zz, xy, xz, yz.
-        let p = [0.0f64; 6]
-        for i: u64 in 0..3 {
-            let a = f.bones[at+i*4].to_f64()
-            let b = f.bones[at+i*4+1].to_f64()
-            let e = f.bones[at+i*4+2].to_f64()
-            place[i] = a*spheres[j*4]+b*spheres[j*4+1]+e*spheres[j*4+2]+f.bones[at+i*4+3].to_f64()
-            p = [p[0]+a*a, p[1]+b*b, p[2]+e*e, p[3]+a*b, p[4]+a*e, p[5]+b*e]
-        }
-        // The largest row sum bounds the stretch, also for a sheared bone.
-        let xy = std.f64.abs(p[3])
-        let xz = std.f64.abs(p[4])
-        let yz = std.f64.abs(p[5])
-        place[3] = r*std.f64.sqrt(std.f64.max(p[0]+xy+xz, std.f64.max(p[1]+xy+yz, p[2]+xz+yz)))
-        for i: u64 in 0..3 { low[i] = std.f64.min(low[i], place[i]-place[3]); high[i] = std.f64.max(high[i], place[i]+place[3]) }
-        f.posed.push(place)
-    }
-    let all = [(low[0]+high[0])*0.5, (low[1]+high[1])*0.5, (low[2]+high[2])*0.5, 0.0]
-    for p in f.posed {
-        let x = p[0]-all[0]
-        let y = p[1]-all[1]
-        let z = p[2]-all[2]
-        all[3] = std.f64.max(all[3], std.f64.sqrt(x*x+y*y+z*z)+p[3])
-    }
-    all
-}
 // A callback changes the material for its own draw only, so its mesh draws with a copy.
 fn GpuCache.ownMaterial(mut c: GpuCache, node: Object3D, material: Material) -> u32 {
     let own = extra(node).edit { e => e.own }
@@ -283,29 +243,11 @@ fn GpuCache.ownMaterial(mut c: GpuCache, node: Object3D, material: Material) -> 
     extra(node).edit { e => e.own = own+1 }
     own
 }
-// A sphere around all instances. r188 keeps the first one until the app asks for a new one. This one follows needsUpdate,
-// so a moved instance stays in the picture.
-priv fn instanceSphere(node: Object3D, x: f64, y: f64, z: f64, radius: f64) -> [f64; 4] {
+// mesh.boundingSphere. As in r188 the first draw makes it, and it stays until the app sets it or calls computeBoundingSphere().
+priv fn instanceSphere(node: Object3D) -> [f64; 4] {
     let part = partOf(node, INSTANCED)
-    let count = node.count()
-    if get64(part+24) == 1 || get64(part+152) != count.to_u64()+1 {
-        let box = Box3.new()
-        let m = Matrix4.new()
-        let reach = 0.0f64
-        for i: u32 in 0..count {
-            node.getMatrixAt(i, mut m)
-            let center = Vector3.new(x, y, z)
-            center.applyMatrix4(m)
-            box.expandByPoint(center)
-            let e = m.elements
-            reach = std.f64.max(reach, std.f64.max(e[0]*e[0]+e[1]*e[1]+e[2]*e[2], std.f64.max(e[4]*e[4]+e[5]*e[5]+e[6]*e[6], e[8]*e[8]+e[9]*e[9]+e[10]*e[10])))
-        }
-        let half = Vector3.new((box.max.x-box.min.x)*0.5, (box.max.y-box.min.y)*0.5, (box.max.z-box.min.z)*0.5)
-        std.web.store<[f64; 4]>(part+120, [(box.max.x+box.min.x)*0.5, (box.max.y+box.min.y)*0.5, (box.max.z+box.min.z)*0.5, half.length()+radius*std.f64.sqrt(reach)])
-        put64(part+152, count.to_u64()+1)
-        if get64(part+24) == 1 { put64(part+24, 2) }
-    }
-    std.web.load<[f64; 4]>(part+120)
+    if get64(part+160) == 0 { node.computeBoundingSphere() }
+    std.web.load<[f64; 4]>(part+168)
 }
 
 // ---------- order ----------
