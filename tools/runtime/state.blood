@@ -23,14 +23,29 @@ pub fn release<T>(ptr: u32) needs { std.Unsafe } {
     std.rt.cell_free(ptr.to_u64())
 }
 
-// The Wasm address of a slice. The host reads it before the next engine call.
-pub fn address<T>(s: [T]) -> u32 { slice_ptr<T>(s).to_u32() }
-priv fn slice_ptr<T>(s: [T]) -> u64 = @intrinsic("rt_slice_ptr")
+// The address of a slice. The host reads it before the next engine call. 64 bits, for native hosts.
+pub fn address<T>(s: [T]) -> u64 = @intrinsic("rt_slice_ptr")
 
-// Shared mutable value behind a copyable handle, like a JavaScript object reference.
-// It lives until free, so three.js dispose() rules apply. Do not nest edits of one cell.
-pub struct Ref<T> { priv ptr: u32 = 0 }
-pub fn Ref.new<T>(move value: T) -> Ref<T> { provide { std.Unsafe } { Ref<T> { ptr: pin<T>(move value) } } }
-pub fn Ref.id<T>(r: Ref<T>) -> u32 { r.ptr }
-pub fn Ref.edit<T, R>(r: Ref<T>, apply: (mut T) -> R from { apply }) -> R { provide { std.Unsafe } { step<T, R>(r.ptr, apply) } }
-pub fn Ref.free<T>(r: Ref<T>) { provide { std.Unsafe } { release<T>(r.ptr) } }
+// Shared mutable value behind a clonable handle, like a JavaScript object reference.
+// It lives until free, so three.js dispose() rules apply. Do not nest edits of one value.
+pub struct Ref<T> { priv ptr: u64 = 0 }
+pub fn Ref.new<T>(move value: T) -> Ref<T> {
+    let ptr = std.rt.cell_alloc_aligned(std.mem.size_of<T>(), std.mem.align_of<T>())
+    assert ptr != 0
+    std.rt.cell_store_at<T>(ptr, move value)
+    Ref<T> { ptr }
+}
+pub fn Ref.id<T>(r: Ref<T>) -> u64 { r.ptr }
+pub fn Ref.edit<T, R>(r: Ref<T>, apply: (mut T) -> R from { apply }) -> R {
+    let value = std.rt.cell_load_at<T>(r.ptr)
+    let result = apply(mut value)
+    std.rt.cell_store_at<T>(r.ptr, move value)
+    result
+}
+pub fn Ref.free<T>(r: Ref<T>) {
+    let value = std.rt.cell_load_at<T>(r.ptr)
+    std.rt.cell_free(r.ptr)
+}
+
+// Native hosts keep the app as a 64-bit handle.
+pub fn Ref.from_id<T>(ptr: u64) -> Ref<T> needs { std.Unsafe } { Ref<T> { ptr } }

@@ -18,16 +18,23 @@ Write the scene in Blood with the public API. Add only the API that the scene ne
 
 Run the arm through `tools/gate.py` of threerust, so each engine has the same window, quiet-machine rule, metrics and scene checks. Add r188 in the same browser as the matched control.
 
-**Platform difference to report:** ThreeBlood and r188 run in Chromium with WebGPU. threerust and Godot run natively. Browser CPU time counts only the page thread, not the Chromium GPU process.
+**Two matched pairs.** João, 2026-12-27: "ThreeBlood should run natively. and on the browser. we should compare apples to apples".
+
+| Platform | ThreeBlood | Compare with |
+|---|---|---|
+| Native Linux, Vulkan, X11 | The app as a Linux library, drawn by a small `wgpu` host | threerust (also `wgpu`) and Godot |
+| Chromium, WebGPU | The app as Wasm | Three.js r188 |
+
+Both ThreeBlood arms use the same app source, the same frame commands and the same `lit.wgsl`. Browser CPU time counts only the page thread, not the Chromium GPU process, so compare CPU times only inside a pair. This is the first piece of PRD-007. The rest of that PRD stays open.
 
 ### Frame contract
 
-Blood writes vectors in its own memory and sends their addresses. The host uploads them directly from the Wasm view. All words are u32. Floats are bits. The 7-word header of `renderer.blood` stays. New commands:
+Blood writes vectors in its own memory and sends their addresses. The host uploads them directly, from the Wasm view or from native memory. All words are u32. An address has two words, because native memory needs 64 bits. Floats are bits. The 7-word header of `renderer.blood` stays. New commands:
 
 | Command | Words |
 |---|---|
-| Geometry | `10, id, vertexAddress, vertexBytes, indexAddress, indexCount, skinned` |
-| Write | `11, buffer, address, bytes, offset, capacity`. Buffers: 0 frame, 1 objects, 2 materials, 3 bones, 4 instances. A new capacity replaces the buffer, and then the engine writes all of it again |
+| Geometry | `10, id, vertexAddress (low, high), vertexBytes, indexAddress (low, high), indexCount, skinned` |
+| Write | `11, buffer, address (low, high), bytes, offset, capacity`. Buffers: 0 frame, 1 objects, 2 materials, 3 bones, 4 instances. A new capacity replaces the buffer, and then the engine writes all of it again |
 | Lit frame | `12, samples, shadowSize, cascades, r, g, b, a`, then for each cascade pass and then the main pass: `drawCount` and `geometryId, instanceCount, firstInstance` per draw |
 
 - **Vertices:** static 24 bytes (position, normal). Skinned 44 bytes (position, normal, 4 joint bytes, 4 float weights). Indices are u32.
@@ -49,8 +56,9 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 - [ ] AC-2 [local] Bone matrices of walkers 0, 1 and 119 at t = 10 s match r188 within `1e-4`. — proof: `node test/crowd.mjs` — Evidence: pending.
 - [ ] AC-3 [local] Cascade cameras and matrices at t = 10 s match r188. — proof: `node test/shadow.mjs` — Evidence: pending.
 - [ ] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: pending.
-- [ ] AC-5 [local] Three valid rows exist for ThreeBlood and for r188, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: pending.
-- [ ] AC-6 [local] This PRD has one table with ThreeBlood, r188, threerust and Godot, and names the largest ThreeBlood cost. — proof: the table — Evidence: pending.
+- [ ] AC-8 [local] The unchanged app draws the same five images natively, at least 99% of pixels. — proof: `node test/stress.mjs native` — Evidence: pending.
+- [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: pending.
+- [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: pending.
 - [ ] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: pending.
 
 ## Integration Ledger
@@ -78,7 +86,15 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 
 - [ ] The Blood scene matches the r188 images — covers AC-4, AC-7.
 
-#### Phase 3: Measure
+#### Phase 3: Native host
+
+**Status:** NOT STARTED
+**Files:** `host/native/`, `tools/native/build`
+**Implementation:** A Rust binary loads the app library, replays the frame commands through `wgpu` and follows the arm contract of `gate.py`. No scene logic in the host.
+
+- [ ] The native images match r188 — covers AC-8.
+
+#### Phase 4: Measure
 
 **Status:** NOT STARTED
 **Files:** `docs/performance/rows/`, this PRD
