@@ -2,7 +2,7 @@
 namespace post_test
 pub fn root() {}
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, kind: u32, frames: u32 = 0
-    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], quad: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, extra: Vec<three.RTTNode> = [], blurs: Vec<three.GaussianBlurNode> = [], blooms: Vec<three.BloomNode> = [], copy: Option<three.Texture> = .None, volumes: Vec<three.Texture> = [] }
+    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], quad: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, extra: Vec<three.RTTNode> = [], blurs: Vec<three.GaussianBlurNode> = [], blooms: Vec<three.BloomNode> = [], copy: Option<three.Texture> = .None, volumes: Vec<three.Texture> = [], reflections: Vec<tsl.Node> = [] }
 
 fn openPicture(kind: u32) -> App {
     let renderer = three.WebGPURenderer.new(.{ antialias: kind == 9 || kind == 20 || kind == 30 || kind == 45 || kind == 46, reversedDepthBuffer: kind == 26 })
@@ -36,6 +36,50 @@ fn openPicture(kind: u32) -> App {
     if kind >= 10 && kind != 28 { compose(mut a) }
     a
 }
+// Two mirrors that show each other, or a wet floor with depth, half the pixels and moved coordinates.
+fn mirrors(mut a: App) {
+    let other = three.Scene.new()
+    let back = three.Color.new()
+    back.setHex(0x203040)
+    other.background = back
+    let colors = [0xff8040u32, 0x40a0ff, 0x60ff60]
+    for i: u64 in 0..3 {
+        let box = three.Mesh.new(three.BoxGeometry.new(0.8, 0.8, 0.8), three.MeshBasicMaterial.new(.{ color: colors[i] }))
+        box.position.set(i.to_f64()*1.3-1.3, 0.1+i.to_f64()*0.3, i.to_f64()*-0.5)
+        box.rotation.y = 0.5
+        other.add(box)
+    }
+    let flat = a.kind == 57
+    let ground = if flat { tsl.reflector(.{ resolutionScale: 0.5, bounces: false, depth: true, generateMipmaps: true }) } else { tsl.reflector() }
+    ground.target.rotation.x = -three.MathUtils.degToRad(90.0)
+    ground.target.position.y = -0.6
+    other.add(ground.target)
+    let floor = three.MeshBasicNodeMaterial.new()
+    if flat {
+        let deep = ground.getDepthNode()
+        ground.uvNode = ground.uvNode.add(tsl.uv().mul(20f64).sin().mul(0.01f64))
+        floor.colorNode = ground.rgb.mul(0.8f64).add(deep.sample(tsl.screenUV().flipX()).r.oneMinus().mul(4f64).mul(0.2f64)).add(ground.sample(tsl.screenUV().flipX()).level(2f64).rgb.mul(0.3f64))
+    } else { floor.colorNode = ground.rgb.mul(tsl.vec3(0.9f64, tsl.float(0.7f64), tsl.float(0.7f64))) }
+    let plane = three.Mesh.new(three.PlaneGeometry.new(6.0, 6.0), floor)
+    plane.rotation.x = -three.MathUtils.degToRad(90.0)
+    plane.position.y = -0.6
+    other.add(plane)
+    a.reflections = [ground]
+    if !flat {
+        let wall = tsl.reflector(.{ samples: 4 })
+        wall.target.position.z = -2.0
+        wall.target.rotation.y = 0.2
+        other.add(wall.target)
+        let material = three.MeshBasicNodeMaterial.new()
+        material.colorNode = wall.rgb.mul(tsl.vec3(0.7f64, tsl.float(0.7f64), tsl.float(0.9f64)))
+        let mesh = three.Mesh.new(three.PlaneGeometry.new(5.0, 3.0), material)
+        mesh.position.copy(wall.target.position)
+        mesh.rotation.copy(wall.target.rotation)
+        other.add(mesh)
+        a.reflections.push(wall)
+    }
+    a.quad = other
+}
 // Shaders write a texture, blur it into another one and write a volume. The picture has all three and a small level of the first one.
 fn stored(mut a: App) -> tsl.Node {
     let ping = three.StorageTexture.new(32, 24)
@@ -50,14 +94,22 @@ fn stored(mut a: App) -> tsl.Node {
     assert layers.isStorageTexture() && layers.isArrayTexture() && layers.image.depth == 3 && layers.image.width == 8
     assert volume.isStorageTexture() && three.Storage3DTexture.is3DTexture(volume) && !three.Data3DTexture.isData3DTexture(volume) && volume.wrapR == three.ClampToEdgeWrapping
     assert ping.isStorageTexture() && !three.Storage3DTexture.is3DTexture(ping) && ping.minFilter == three.LinearFilter && ping.generateMipmaps
-    a.volumes = [ping, pong, volume, layers]
+    let level = three.StorageTexture.new(16, 1)
+    level.type = three.FloatType
+    level.format = three.RedFormat
+    level.minFilter = three.NearestFilter
+    level.magFilter = three.NearestFilter
+    level.generateMipmaps = false
+    a.volumes = [ping, pong, volume, layers, level]
+    let both = tsl.storageTexture(level).toReadWrite()
+    let fourth = tsl.Fn({ _ => tsl.textureStore(both, tsl.uvec2(tsl.instanceIndex, tsl.uint(0f64)), tsl.vec4(both.load(tsl.ivec2(tsl.instanceIndex, tsl.int(0f64))).r.add(tsl.float(tsl.instanceIndex).div(20f64)))) }).call().compute(16)
     let i = tsl.instanceIndex
     let first = tsl.Fn({ _ =>
         let x = i.mod(32u32)
         let y = i.div(32u32)
         tsl.textureStore(ping, tsl.uvec2(x, y), tsl.vec4(x.toFloat().div(32f64), y.toFloat().div(24f64), x.add(y).mod(4u32).toFloat().div(4f64), tsl.float(1f64))).toWriteOnly()
     }).call().compute(768)
-    let from = tsl.storageTexture(ping).setAccess(three.NodeAccess.READ_ONLY)
+    let from = tsl.storageTexture(ping).toReadOnly()
     let to = tsl.storageTexture(pong).setAccess(three.NodeAccess.WRITE_ONLY)
     let second = tsl.Fn({ _ =>
         let at = tsl.ivec2(i.mod(32u32), i.div(32u32))
@@ -70,10 +122,12 @@ fn stored(mut a: App) -> tsl.Node {
     }).call().compute(512)
     a.renderer.compute(first)
     a.renderer.compute([second, third])
+    a.renderer.compute(fourth)
+    a.renderer.compute(fourth)
     let at = tsl.uv()
     let top = tsl.select(at.x.greaterThan(0.5f64), tsl.texture(ping, at), tsl.texture(pong, at))
     let low = tsl.select(at.x.greaterThan(0.5f64), tsl.texture3D(volume, tsl.vec3(at, tsl.float(0.7f64))), tsl.texture(ping, at).level(3f64))
-    tsl.select(at.y.greaterThan(0.5f64), top, low)
+    tsl.select(at.y.greaterThan(0.9f64), tsl.vec4(tsl.textureLoad(level, tsl.ivec2(at.x.mul(16f64), tsl.int(0f64))).rgb, tsl.float(1f64)), tsl.select(at.y.greaterThan(0.5f64), top, low))
 }
 // Four texels on each side.
 fn volumeOf(more: u32) -> three.Texture {
@@ -150,6 +204,7 @@ fn compose(mut a: App) {
         a.quad = other
         return
     }
+    if kind == 56 || kind == 57 { mirrors(mut a); return }
     if kind == 11 || kind == 15 || kind == 29 { a.renderer.toneMapping = three.ACESFilmicToneMapping }
     if kind == 15 { a.renderer.dithering = true }
     let pass = if kind == 16 { tsl.depthPass(a.scene, a.camera) } else { tsl.pass(a.scene, a.camera) }
@@ -294,6 +349,7 @@ pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
         for t in a.extra { t.dispose() }
         if a.copy is .Some(texture) { texture.dispose() }
         for t in a.volumes { t.dispose() }
+        for t in a.reflections { t.dispose() }
         for t in a.blurs { t.dispose() }
         for t in a.blooms { t.dispose() }
         if a.target is .Some(target) { target.dispose() }

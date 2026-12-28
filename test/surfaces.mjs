@@ -13,7 +13,7 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
   'vertexNode', 'object space normalMap', 'tangents', 'another map', 'map goes away', 'mirrored', 'mirrored back side with shadow',
   'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
   'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode',
-  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen']
+  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels']
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -78,13 +78,13 @@ async function compare(kind) {
     return { pixels, live }
   }
   function texture(kind) {
-    const bytes = []
+    const bytes = [], width = kind === 20 ? 1 : kind === 21 ? 2 : 4
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
       const odd = (x + y) % 2
       bytes.push(...kind === 0 ? [x * 32, y * 32, odd * 200, odd ? 255 : 90] : kind === 9 ? [x * 29 % 120 + 68, y * 41 % 120 + 68, 220, 255]
-        : [(x * 37 + y * 91 + kind * 53) % 256, (x * 71 + y * 13 + kind * 29) % 256, (x * 17 + y * 57 + kind * 83) % 256, 255])
+        : [(x * 37 + y * 91 + kind * 53) % 256, (x * 71 + y * 13 + kind * 29) % 256, (x * 17 + y * 57 + kind * 83) % 256, 255].slice(0, width))
     }
-    const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8)
+    const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8, width === 1 ? THREE.RedFormat : width === 2 ? THREE.RGFormat : THREE.RGBAFormat)
     t.magFilter = t.minFilter = THREE.LinearFilter
     t.wrapS = t.wrapT = THREE.RepeatWrapping
     if (kind === 0) t.colorSpace = THREE.SRGBColorSpace
@@ -147,6 +147,7 @@ async function compare(kind) {
     72: () => nodes('MeshStandardNodeMaterial', () => ({ geometryNode: T.Fn(() => { T.positionLocal.addAssign(T.vec3(0.3, 0.2, 0)) })() })),
     78: () => physical({ transmission: 1, roughness: 0.25, thickness: 0.6 }), 79: () => physical({ transmission: 0.9, roughness: 0.1, ior: 1.3, thickness: 1.5, attenuationColor: 0xff8040, attenuationDistance: 0.8, transmissionMap: t(1), thicknessMap: t(3) }),
     80: () => physical({ transmission: 1, roughness: 0, thickness: 1, dispersion: 6, ior: 1.7 }), 81: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: DoubleSide }),
+    85: () => standard({ map: t(20), roughnessMap: t(20), metalnessMap: t(21), aoMap: t(20), emissive: 0x203040, emissiveMap: t(20), metalness: 0.8, roughness: 0.9 }),
     82: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: THREE.BackSide }), 84: () => physical({ color: 0xc0d0ff, transmission: 0.7, roughness: 0.3, thickness: 0.5, metalness: 0.3, transparent: true, opacity: 0.6, sheen: 0.5, sheenColor: 0xff8080 }),
     83: () => nodes('MeshPhysicalNodeMaterial', () => ({ transmissionNode: T.uv().x, thicknessNode: T.uv().y, attenuationDistanceNode: T.float(0.5), attenuationColorNode: T.vec3(0.4, 0.9, 0.6), dispersionNode: T.float(4), roughnessNode: T.float(0.15) })),
     76: () => nodes('MeshPhongNodeMaterial', () => ({ specularNode: T.vec3(T.uv(), 0.8), shininessNode: T.uv().x.mul(60).add(5), emissiveNode: T.vec3(0, 0.1, 0) })),
