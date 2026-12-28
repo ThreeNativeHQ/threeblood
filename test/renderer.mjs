@@ -113,12 +113,18 @@ async function compare() {
         camera.lookAt(0, -0.5, 0)
         return { canvas, renderer, scene, other, camera, group: shadows(scene, renderer, camera) }
       }
-      if (kind >= 18 && kind < 26) return { canvas, renderer, scene, other, camera, group: groups(scene, mesh) }
+      const tint = (_renderer, _scene, _camera, _geometry, material) => { material.color.b = 0.75 }
+      if (kind >= 18 && kind < 26 || kind === 27) {
+        const group = groups(scene, mesh)
+        if (kind === 27) for (const child of group.children) child.onBeforeRender = tint
+        return { canvas, renderer, scene, other, camera, group }
+      }
       mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
       mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
       mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
       mesh(scene, 1.0, 0x2222ff, 0.4, -0.2, 0.8, 0.5)
       mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
+      if (kind === 28) for (const child of scene.children) child.onBeforeRender = tint
       return { canvas, renderer, scene, other, camera }
     }
     const plane = (x, y, z, constant) => new THREE.Plane(new THREE.Vector3(x, y, z), constant)
@@ -214,7 +220,7 @@ async function compare() {
       if (kind === 11) renderer.transparent = false
       if (kind === 12) renderer.sortObjects = false
       if (kind === 13) renderer.setTransparentSort((a, b) => a.z - b.z)
-      if (kind === 14) {
+      if (kind === 14 || kind === 28) {
         renderer.setOpaqueSort(byId)
         renderer.setTransparentSort(byId)
       }
@@ -259,7 +265,7 @@ async function compare() {
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 27; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 29; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases
