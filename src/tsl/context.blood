@@ -124,6 +124,28 @@ fn overrideRows(pairs: Vec<Node>) -> Vec<(Node, Row)> {
     before
 }
 fn restoreRows(before: Vec<(Node, Row)>) { edit { g => for b in before { g.rows[b.0.index().to_u64()] = b.1 } } }
+// The nodes of the shadows are values in one context around all draws, so the shaders get them as the nodes of a look.
+fn setShadowNode(key: Node, node: Node) {
+    let list: Vec<(Node, Node)> = edit { g => [p for p in g.shadowNodes if p.0 != key] }
+    if node != NONE { list.push((key, node)) }
+    let next = if list.len() == 0 { NONE } else { context(NONE, ContextValue { overrideNodes: list.clone() }) }
+    edit { g => g.shadowNodes = list.clone(); g.shadowContext = next }
+}
+fn shadowContext() -> Node { edit { g => g.shadowContext } }
+
+// The comparison of a depth texture: r188 TextureNode.compare. `node` is texture(depthTexture, uv) in a filterNode.
+pub fn Node.compare<C: IntoNode>(node: Node, compareNode: C) -> Node {
+    let d = compareNode.node().id
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op != Op.Compare { return g.fail("TSL: compare(): the node is not a texture() of a shadow map") }
+        row.d = d
+        row.next = 0
+        row.block = 0
+        g.push(row)
+    }
+}
+
 // Tells the shaders where the light of each builtinShadowContext() is, and which lights each lights() has.
 fn placeContexts(lights: Vec<three.Object3D>) {
     three.refreshLists(lights)

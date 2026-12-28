@@ -13,7 +13,7 @@ const NESTED = 61
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
   79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
-  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow' }
+  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -204,6 +204,26 @@ async function setup(freezes) {
       if (kind === 80) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
       if (kind === 81) add(cast(point(), 1024))
       if (kind === 87) add(cast(point(), 256))
+      if (kind === 92) {
+        add(cast(spot(0.3), 256))
+        l = add(box(cast(directional(), 512), 8))
+        const { Fn, texture, vogelDiskSample, float } = THREE.TSL
+        l.shadow.filterNode = Fn(({ depthTexture, shadowCoord, shadow }) => {
+          const tap = i => texture(depthTexture, shadowCoord.xy.add(vogelDiskSample(i, 5, 0.7).mul(12 * shadow.radius / shadow.mapSize.x))).compare(shadowCoord.z)
+          return tap(0).add(tap(1), tap(2), tap(3), tap(4)).div(5)
+        })
+        l.shadow.biasNode = float(-0.01)
+        return l
+      }
+      if (kind === 93) {
+        l = add(cast(spot(0.3), 512))
+        const { Fn, PCFShadowFilter, BasicShadowFilter } = THREE.TSL
+        l.shadow.filterNode = Fn(({ depthTexture, shadowCoord, shadow, depthLayer }) => {
+          const p = { depthTexture, shadowCoord, shadow, depthLayer }
+          return PCFShadowFilter(p).mul(0.5).add(BasicShadowFilter(p).mul(0.25)).add(0.25)
+        })
+        return l
+      }
       if (kind === 91) { l = add(cast(spot(0.3), 512)); l.map = picture(); return l }
       if (kind === 89) { l = add(cast(at(new SunLight(0xffeedd, 2), 4, 7, 3), 512)); l.shadow.camera.far = 40; return add(cast(spot(0.3), 256)) }
       if (kind === 86) { l = add(cast(point(), 256)); l.distance = 5; return l }
