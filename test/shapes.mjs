@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
 import * as THREE from 'three'
+import { browser } from './reference/browser.mjs'
+import { difference } from './reference/capture.mjs'
+import { hook, ready } from './reference/gpu.mjs'
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/shapes', 'shapes_test.root', 'dist/shapes.wasm'], { stdio: 'inherit' })
@@ -595,4 +600,120 @@ run('cross-type copy into a shape exports BufferGeometry', () => {
   const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
   compareLoaded('cross copy reloaded', loaded, ref)
 })
-console.log(count + ' shape checks passed (attributes against r188, JSON + loader round trips, dispose cycles, shared attributes)')
+
+// ---- every shape draws the same picture as r188 ----
+{
+  const cwd = mkdtempSync(tmpdir() + '/shapes-draw-')
+  try {
+    mkdirSync(cwd + '/app')
+    writeFileSync(cwd + '/app/package.blood', readFileSync('examples/cube/package.blood', 'utf8').replaceAll('cube', 'shapesdraw'))
+    writeFileSync(cwd + '/app/main.blood', `namespace shapesdraw
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D }
+fn add(scene: three.Object3D, geometry: three.BufferGeometry, color: u32, x: f64, y: f64) {
+    let mesh = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color }))
+    mesh.position.x = x
+    mesh.position.y = y
+    scene.add(mesh)
+}
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(45.0, width / height, 0.1, 1000.0)
+    camera.position.z = 14.0
+    let scene = three.Scene.new()
+    add(scene, three.BoxGeometry.new(1.3, 1.3, 1.3), 0xcc3311, -3.9, 4.6)
+    add(scene, three.PlaneGeometry.new(1.5, 1.3, 3.0, 2.0), 0x33aa55, -1.3, 4.6)
+    add(scene, three.SphereGeometry.new(0.8, 16.0, 12.0), 0x3355cc, 1.3, 4.6)
+    add(scene, three.CircleGeometry.new(0.8, 20.0), 0xddbb22, 3.9, 4.6)
+    add(scene, three.RingGeometry.new(0.35, 0.8, 20.0, 2.0), 0xaa33cc, -3.9, 2.3)
+    add(scene, three.CylinderGeometry.new(0.55, 0.55, 1.4, 12.0, 1.0), 0x33ccaa, -1.3, 2.3)
+    add(scene, three.ConeGeometry.new(0.65, 1.4, 12.0, 1.0), 0xee6633, 1.3, 2.3)
+    add(scene, three.CapsuleGeometry.new(0.45, 0.9, 4.0, 10.0), 0x88dd44, 3.9, 2.3)
+    add(scene, three.TorusGeometry.new(0.6, 0.22, 10.0, 20.0), 0x4488ee, -3.9, 0.0)
+    add(scene, three.TorusKnotGeometry.new(0.5, 0.17, 48.0, 8.0, 2.0, 3.0), 0xee4488, -1.3, 0.0)
+    let lathePoints = Vec.new<three.Vector2>()
+    lathePoints.push(three.Vector2 { x: 0.0, y: -0.65 })
+    lathePoints.push(three.Vector2 { x: 0.45, y: -0.25 })
+    lathePoints.push(three.Vector2 { x: 0.3, y: 0.25 })
+    lathePoints.push(three.Vector2 { x: 0.0, y: 0.65 })
+    add(scene, three.LatheGeometry.new(lathePoints, 12.0, 0.0, 6.283185307179586), 0xdddddd, 1.3, 0.0)
+    let verts = Vec.new<f64>()
+    for x in [1.0f64, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0] { verts.push(x) }
+    let ids = Vec.new<u32>()
+    for x in [0u32, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2] { ids.push(x) }
+    add(scene, three.PolyhedronGeometry.new(verts, ids, 0.8, 0.0), 0x55ccdd, 3.9, 0.0)
+    add(scene, three.TetrahedronGeometry.new(0.8, 0.0), 0xffaa33, -3.9, -2.3)
+    add(scene, three.OctahedronGeometry.new(0.8, 0.0), 0x66ee99, -1.3, -2.3)
+    add(scene, three.IcosahedronGeometry.new(0.8, 0.0), 0xcc66ff, 1.3, -2.3)
+    add(scene, three.DodecahedronGeometry.new(0.8, 0.0), 0xffee66, 3.9, -2.3)
+    add(scene, three.EdgesGeometry.new(three.CylinderGeometry.new(0.6, 0.6, 1.3, 8.0, 1.0), 30.0), 0xff5555, -3.9, -4.6)
+    add(scene, three.WireframeGeometry.new(three.SphereGeometry.new(0.75, 6.0, 4.0)), 0x55ff55, -1.3, -4.6)
+    add(scene, three.TubeGeometry.new(three.QuadraticBezierCurve3.new(three.Vector3.new(-0.6, -0.5, 0.0), three.Vector3.new(-0.6, 0.6, 0.5), three.Vector3.new(0.6, 0.6, 0.0)), 16.0, 0.28, 6.0, false), 0x5555ff, 1.3, -4.6)
+    add(scene, three.EdgesGeometry.new(three.BoxGeometry.new(0.9, 0.9, 0.9), 1.0), 0xffffff, 3.9, -4.6)
+    App { renderer, scene, camera }
+}
+pub fn animate(mut app: App, time: f64) { app.renderer.render(app.scene, app.camera) }
+pub fn resize(mut app: App, width: f64, height: f64) {}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd, stdio: 'inherit' })
+    const picture = async page => (await page.screenshot()).toString('base64')
+    const queue = () => {
+      const request = GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice = async function (...args) { const device = await request.apply(this, args); window.queue = device.queue; return device }
+    }
+    await browser(cwd + '/dist', async page => {
+      await ready(page)
+      await page.evaluate(async () => { await window.tick(0); await window.queue.onSubmittedWorkDone() })
+      const shot = await picture(page)
+      await browser('node_modules/three/build', async three => {
+        await three.setViewportSize(page.viewportSize())
+        await three.evaluate(queue)
+        await three.evaluate(async () => {
+          const T = await import('/three.webgpu.js')
+          document.body.style.margin = 0
+          const renderer = new T.WebGPURenderer()
+          renderer.setSize(innerWidth, innerHeight)
+          renderer.setClearColor(0x101820, 1)
+          await renderer.init()
+          renderer.domElement.style.display = 'block'
+          document.body.append(renderer.domElement)
+          const scene = new T.Scene(), camera = new T.PerspectiveCamera(45, innerWidth / innerHeight, .1, 1000)
+          camera.position.z = 14
+          const add = (geometry, color, x, y) => { const m = new T.Mesh(geometry, new T.MeshBasicMaterial({ color })); m.position.set(x, y, 0); scene.add(m) }
+          add(new T.BoxGeometry(1.3, 1.3, 1.3), 0xcc3311, -3.9, 4.6)
+          add(new T.PlaneGeometry(1.5, 1.3, 3, 2), 0x33aa55, -1.3, 4.6)
+          add(new T.SphereGeometry(0.8, 16, 12), 0x3355cc, 1.3, 4.6)
+          add(new T.CircleGeometry(0.8, 20), 0xddbb22, 3.9, 4.6)
+          add(new T.RingGeometry(0.35, 0.8, 20, 2), 0xaa33cc, -3.9, 2.3)
+          add(new T.CylinderGeometry(0.55, 0.55, 1.4, 12, 1), 0x33ccaa, -1.3, 2.3)
+          add(new T.ConeGeometry(0.65, 1.4, 12, 1), 0xee6633, 1.3, 2.3)
+          add(new T.CapsuleGeometry(0.45, 0.9, 4, 10), 0x88dd44, 3.9, 2.3)
+          add(new T.TorusGeometry(0.6, 0.22, 10, 20), 0x4488ee, -3.9, 0)
+          add(new T.TorusKnotGeometry(0.5, 0.17, 48, 8, 2, 3), 0xee4488, -1.3, 0)
+          add(new T.LatheGeometry([new T.Vector2(0, -0.65), new T.Vector2(0.45, -0.25), new T.Vector2(0.3, 0.25), new T.Vector2(0, 0.65)], 12), 0xdddddd, 1.3, 0)
+          const verts = [1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1]
+          const ids = [0, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2]
+          add(new T.PolyhedronGeometry(verts, ids, 0.8, 0), 0x55ccdd, 3.9, 0)
+          add(new T.TetrahedronGeometry(0.8, 0), 0xffaa33, -3.9, -2.3)
+          add(new T.OctahedronGeometry(0.8, 0), 0x66ee99, -1.3, -2.3)
+          add(new T.IcosahedronGeometry(0.8, 0), 0xcc66ff, 1.3, -2.3)
+          add(new T.DodecahedronGeometry(0.8, 0), 0xffee66, 3.9, -2.3)
+          add(new T.EdgesGeometry(new T.CylinderGeometry(0.6, 0.6, 1.3, 8, 1), 30), 0xff5555, -3.9, -4.6)
+          add(new T.WireframeGeometry(new T.SphereGeometry(0.75, 6, 4)), 0x55ff55, -1.3, -4.6)
+          add(new T.TubeGeometry(new T.QuadraticBezierCurve3(new T.Vector3(-0.6, -0.5, 0), new T.Vector3(-0.6, 0.6, 0.5), new T.Vector3(0.6, 0.6, 0)), 16, 0.28, 6, false), 0x5555ff, 1.3, -4.6)
+          add(new T.EdgesGeometry(new T.BoxGeometry(0.9, 0.9, 0.9), 1), 0xffffff, 3.9, -4.6)
+          renderer.render(scene, camera)
+          await window.queue.onSubmittedWorkDone()
+        })
+        const result = await three.evaluate(difference, [shot, await picture(three)])
+        console.log('shapes picture', JSON.stringify(result))
+        assert(result.within >= .99999 && result.covered > .005, 'shapes picture differs from r188')
+      })
+    }, async page => { await hook(page); await page.addInitScript(queue) })
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}
+console.log(count + ' shape checks passed (attributes against r188, JSON + loader round trips, dispose cycles, shared attributes, picture)')

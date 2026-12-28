@@ -19,6 +19,8 @@ pub struct TubeGeometryData {
     tangents: Vec<Vector3>
     normals: Vec<Vector3>
     binormals: Vec<Vector3>
+    // True when the constructor made the default path, so the geometry frees it.
+    ownsPath: bool = false
 }
 
 priv fn tubeSegment(mut out: ShapeData, path: Curve, frames: FrenetFrames, index: u64, tubularSegments: f64, radius: f64, radialSegments: f64) {
@@ -74,12 +76,16 @@ priv fn tubeShape(path: Curve, frames: FrenetFrames, tubularSegments: f64, radiu
     out
 }
 
-pub fn TubeGeometry.new(path: Curve = QuadraticBezierCurve3.new(Vector3.new(-1.0, -1.0, 0.0), Vector3.new(-1.0, 1.0, 0.0), Vector3.new(1.0, 1.0, 0.0)), tubularSegments: f64 = 64.0, radius: f64 = 1.0, radialSegments: f64 = 8.0, closed: bool = false) -> BufferGeometry {
-    let frames = Curve.computeFrenetFrames(path, tubularSegments, closed)
-    let out = tubeShape(path, frames, tubularSegments, radius, radialSegments, closed)
+pub fn TubeGeometry.new(path: Curve = Curve {}, tubularSegments: f64 = 64.0, radius: f64 = 1.0, radialSegments: f64 = 8.0, closed: bool = false) -> BufferGeometry {
+    let ownsPath = path.cell == 0u64
+    let curve = if ownsPath {
+        QuadraticBezierCurve3.new(Vector3.new(-1.0, -1.0, 0.0), Vector3.new(-1.0, 1.0, 0.0), Vector3.new(1.0, 1.0, 0.0))
+    } else { path }
+    let frames = Curve.computeFrenetFrames(curve, tubularSegments, closed)
+    let out = tubeShape(curve, frames, tubularSegments, radius, radialSegments, closed)
     let g = shapeToGeometry(move out, "TubeGeometry")
     geomEdit(g) { s => s.shapeParameters = .Some(ShapeParameters.Tube(TubeGeometryData {
-        path: path.clone(), tubularSegments, radius, radialSegments, closed,
+        path: curve.clone(), tubularSegments, radius, radialSegments, closed, ownsPath,
         tangents: frames.tangents.clone(), normals: frames.normals.clone(), binormals: frames.binormals.clone()
     })) }
     g
