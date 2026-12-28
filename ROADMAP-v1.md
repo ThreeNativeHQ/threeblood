@@ -40,7 +40,7 @@ graph LR
 |---|---|---|---|---|
 | 1 | [002 Scene handles and property syntax](docs/PRDs/PRD-002-scene.md) | done | opus | `src/core/`, `src/scene.blood`, `tools/lower/` |
 | 1 | [012 GPU executor](docs/PRDs/done/PRD-012-executor.md) | done | opus | `src/gpu/`, `host/` |
-| 1 | [005 Node graph and WGSL builder](docs/PRDs/PRD-005-webgpu.md) | done | opus | `src/nodes/core/`, `src/nodes/builder/` |
+| 1 | [005 Node graph and WGSL builder](docs/PRDs/done/PRD-005-webgpu.md) | done | opus | `src/nodes/core/`, `src/nodes/builder/` |
 | 1 | [013 Math and curves](docs/PRDs/PRD-013-math.md) | done | leanpi | `src/math/`, `src/extras/curves/` |
 | 1 | [014 Geometry](docs/PRDs/PRD-014-geometry.md) | done | leanpi | `src/geometries/`, `src/extras/shapes/` |
 | 2 | [003 Renderer](docs/PRDs/PRD-003-renderer.md) | 002, 005, 012 | opus | `src/render/`, `host/web/gpu/` |

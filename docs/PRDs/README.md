@@ -8,7 +8,7 @@
 | [002](PRD-002-scene.md) | Scene handles and property syntax | 001, 011 |
 | [003](PRD-003-renderer.md) | WebGPURenderer on handles, nodes and the executor | 002, 005, 012 |
 | [004](PRD-004-content.md) | GLTFLoader and the arena on the public API | 003, 014–019 |
-| [005](PRD-005-webgpu.md) | Node graph and WGSL builder | 011 |
+| [005](done/PRD-005-webgpu.md) | Done · Node graph and WGSL builder | — |
 | [006](PRD-006-parity.md) | Add-ons, audio and the v1 release check | all of v1 |
 | [007](PRD-007-native.md) | After v1 · Windows, macOS, Android, iOS | 006 |
 | [008](done/PRD-008-arena-gpu.md) | Done · vertex skinning experiment | — |
