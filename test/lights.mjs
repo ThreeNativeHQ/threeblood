@@ -1,19 +1,18 @@
 // Compares the lights and shadows of PRD-019 with three r188: the data classes first, then pictures.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { browser } from './reference/browser.mjs'
+import { pictures } from './lights/pictures.mjs'
 import * as THREE from 'three/webgpu'
 import { SunLight } from 'three/examples/jsm/lights/SunLight.js'
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-lights-'))
-let module
-try {
-  const wasm = join(temp, 'lights.wasm')
-  execFileSync('tools/runtime/build', ['test/lights', 'lights_test.root', wasm], { stdio: 'inherit' })
-  module = await WebAssembly.compile(readFileSync(wasm))
-} finally { rmSync(temp, { recursive: true }) }
+process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
+execFileSync('tools/runtime/build', ['test/lights', 'lights_test.root', join(temp, 'app.wasm')], { stdio: 'inherit' })
+const module = await WebAssembly.compile(readFileSync(join(temp, 'app.wasm')))
 const engine = async () => {
   const { exports } = await WebAssembly.instantiate(module)
   exports.__wasm_call_ctors()
@@ -242,3 +241,7 @@ assert.equal(e.memory.buffer.byteLength, bytes, 'lights grow the memory')
 for (const what of [0, 1, 2, 3, 4, 5]) assert.throws(() => e.stale(what), WebAssembly.RuntimeError, 'use of a light value that is gone ' + what)
 assert.equal(e.stale(6), 1)
 console.log(`${total} light and shadow values matched r188, and 3000 cycles of ${lights().length * 2} lights keep the memory flat`)
+
+symlinkSync(resolve('host'), join(temp, 'host'))
+symlinkSync(resolve('node_modules'), join(temp, 'node_modules'))
+await browser(temp, async page => console.log(`${await pictures(page)} light and shadow cases match r188 in each of 7 frames`))

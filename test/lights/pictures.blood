@@ -1,0 +1,197 @@
+// The picture cases of test/lights/pictures.mjs. Each case is one app, and `step` moves something before a frame.
+namespace lights_test
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, light: three.Object3D, mover: three.Object3D, wall: three.Object3D, kind: u32, frames: u32 = 0 }
+
+// A ball of 24 x 16 quads.
+fn ball(radius: f64) -> three.BufferGeometry {
+    let positions: Vec<f32> = []
+    let normals: Vec<f32> = []
+    let index: Vec<u32> = []
+    for j: u32 in 0..17 { for i: u32 in 0..25 {
+        let a = i.to_f64()/24.0*2.0*std.f64.PI
+        let b = j.to_f64()/16.0*std.f64.PI
+        let n = [-std.f64.cos(a)*std.f64.sin(b), std.f64.cos(b), std.f64.sin(a)*std.f64.sin(b)]
+        for v in n { positions.push((v*radius).to_f32()); normals.push(v.to_f32()) }
+        if i < 24 && j < 16 {
+            let k = j*25+i
+            if j != 0 { index.push(k+1); index.push(k); index.push(k+26) }
+            if j != 15 { index.push(k); index.push(k+25); index.push(k+26) }
+        }
+    } }
+    let g = three.BufferGeometry.new()
+    g.setAttribute("position", three.Float32BufferAttribute.new(positions, 3))
+    g.setAttribute("normal", three.Float32BufferAttribute.new(normals, 3))
+    g.setIndex(index)
+    g
+}
+fn put(scene: three.Object3D, geometry: three.BufferGeometry, color: u32, roughness: f64, metalness: f64, x: f64, y: f64, z: f64) -> three.Object3D {
+    let node = three.Mesh.new(geometry, three.MeshStandardMaterial.new(.{ color, roughness, metalness }))
+    node.position.set(x, y, z)
+    node.castShadow = true
+    node.receiveShadow = true
+    scene.add(node)
+    node
+}
+fn at(light: three.Object3D, x: f64, y: f64, z: f64) -> three.Object3D { light.position.set(x, y, z); light }
+fn cast(light: three.Object3D, size: f64) -> three.Object3D {
+    light.castShadow = true
+    light.shadow.mapSize.set(size, size)
+    light.shadow.bias = -0.002
+    light
+}
+fn box(light: three.Object3D, size: f64) -> three.Object3D {
+    let c = light.shadow.camera
+    c.left = -size
+    c.right = size
+    c.top = size
+    c.bottom = -size
+    c.near = 1.0
+    c.far = 30.0
+    light
+}
+fn directional() -> three.Object3D { at(three.DirectionalLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0) }
+fn point() -> three.Object3D { at(three.PointLight.new(0xffddaa, 40.0, 12.0), 1.0, 3.5, 1.5) }
+fn spot(penumbra: f64) -> three.Object3D { at(three.SpotLight.new(0xddeeff, 120.0, 20.0, 0.5, penumbra), -3.0, 6.0, 3.0) }
+fn projector() -> three.Object3D { at(three.ProjectorLight.new(0xddffee, 120.0, 20.0, 0.5, 0.4), -3.0, 6.0, 3.0) }
+fn rect() -> three.Object3D {
+    let light = at(three.RectAreaLight.new(0xffffff, 8.0, 3.0, 2.0), -1.0, 2.5, 4.0)
+    light.lookAt(0.0, 0.5, 0.0)
+    light
+}
+
+fn join(scene: three.Object3D, light: three.Object3D) -> three.Object3D { scene.add(light); light }
+fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
+    // Shadows have the kinds from 20 on: ten lights for each of the four types.
+    if kind >= 20 {
+        let fill = join(scene, three.AmbientLight.new(0xffffff, 0.3))
+        return match kind%10 {
+            0 => join(scene, box(cast(directional(), 512.0), 8.0))
+            1 => { let l = join(scene, cast(spot(0.3), 512.0)); l.shadow.normalBias = 0.02; l }
+            2 => join(scene, cast(point(), 256.0))
+            3 => { let l = join(scene, cast(directional(), 512.0)); l.shadow.shadowNode = three.CSMShadowNode { breaks: [0.15, 0.4, 1.0], maxFar: 30.0, lightMargin: 20.0 }; l }
+            4 => { let l = join(scene, cast(at(three.SunLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0), 512.0)); l.shadow.camera.far = 40.0; l }
+            5 => join(scene, cast(projector(), 512.0))
+            // All settings, on a map that is not square.
+            6 => {
+                let l = join(scene, box(cast(directional(), 512.0), 8.0))
+                l.shadow.mapSize.set(512.0, 256.0)
+                l.shadow.radius = 3.0
+                l.shadow.intensity = 0.6
+                l.shadow.normalBias = 0.05
+                l.shadow.blurSamples = 5
+                l
+            }
+            // Maps of several sizes, and lights without a shadow between them.
+            7 => {
+                let _ = join(scene, three.HemisphereLight.new(0x88aaff, 0x443322, 0.5))
+                let _ = join(scene, cast(spot(0.3), 256.0))
+                let _ = join(scene, three.PointLight.new(0xff4422, 10.0))
+                let _ = join(scene, cast(point(), 128.0))
+                join(scene, box(cast(directional(), 512.0), 8.0))
+            }
+            // The map stays when the casters move, until needsUpdate.
+            8 => { let l = join(scene, box(cast(directional(), 512.0), 8.0)); l.shadow.autoUpdate = false; l.shadow.needsUpdate = true; l }
+            _ => { let l = join(scene, cast(point(), 256.0)); l.shadow.radius = 4.0; l.shadow.intensity = 0.5; l }
+        }
+    }
+    match kind {
+        0 => join(scene, three.AmbientLight.new(0x8899aa, 2.0))
+        1 => join(scene, at(three.HemisphereLight.new(0x88aaff, 0x664422, 2.5), 0.3, 1.0, 0.2))
+        2 => join(scene, directional())
+        3 => join(scene, point())
+        4 => join(scene, at(three.PointLight.new(0xffddaa, 12.0, 0.0, 1.0), 1.0, 3.5, 1.5))
+        5 => join(scene, spot(0.3))
+        6 => join(scene, spot(0.0))
+        7 => join(scene, rect())
+        8 => join(scene, projector())
+        9 => join(scene, at(three.SunLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0))
+        10 => { let l = join(scene, projector()); three.ProjectorLight.setAspect(l, .Some(1.7)); l.penumbra = 1.0; l }
+        // Many lights of all types. The probe has no effect in r188.
+        11 => {
+            for i: u32 in 0..20 { let _ = join(scene, at(three.PointLight.new(0x446688+i*0x0a0400, 3.0, 6.0), (i%5).to_f64()*2.0-4.0, 1.2, (i/5).to_f64()*2.0-3.0)) }
+            let _ = join(scene, three.LightProbe.new())
+            let _ = join(scene, three.AmbientLight.new(0x112233, 1.0))
+            let _ = join(scene, three.HemisphereLight.new(0x88aaff, 0x664422, 0.5))
+            let _ = join(scene, at(three.HemisphereLight.new(0x331100, 0x001133, 1.0), 1.0, 0.0, 0.0))
+            let _ = join(scene, rect())
+            let _ = join(scene, spot(0.5))
+            let _ = join(scene, three.AmbientLight.new(0x221100, 1.0))
+            join(scene, directional())
+        }
+        // A light in a group that moves, with a target in the scene.
+        12 => {
+            let group = three.Group.new()
+            group.position.set(1.0, 0.5, 0.0)
+            group.rotation.y = 0.6
+            scene.add(group)
+            let l = spot(0.3)
+            l.target.position.set(1.0, 0.0, 1.0)
+            group.add(l)
+            scene.add(l.target)
+            l
+        }
+        // The light layers and visible = false.
+        _ => {
+            let l = join(scene, directional())
+            l.layers.set(1)
+            let other = join(scene, point())
+            other.visible = false
+            join(scene, three.AmbientLight.new(0xffffff, 0.4))
+        }
+    }
+}
+
+fn openPicture(kind: u32) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(256.0, 256.0)
+    renderer.setClearColor(0x204060, 1.0)
+    renderer.shadowMap.enabled = kind >= 20
+    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 60.0)
+    camera.position.set(4.0, 4.0, 7.0)
+    camera.lookAt(0.0, 0.5, 0.0)
+    let floor = put(scene, three.BoxGeometry.new(14.0, 0.2, 14.0), 0xcccccc, 0.8, 0.0, 0.0, -0.1, 0.0)
+    let wall = put(scene, three.BoxGeometry.new(0.6, 2.4, 1.6), 0xcc4422, 0.6, 0.0, -1.8, 1.2, -0.6)
+    wall.rotation.y = 0.5
+    let _ = put(scene, ball(0.8), 0xddbb66, 0.25, 1.0, 1.6, 0.8, -0.8)
+    let _ = put(scene, ball(0.6), 0x3366cc, 0.4, 0.0, -0.2, 0.6, 1.6)
+    let mover = put(scene, three.BoxGeometry.new(0.8, 0.8, 0.8), 0x44aa66, 1.0, 0.0, 0.4, 1.4, 0.0)
+    let light = lightsOf(kind, scene)
+    App { renderer, scene, camera, light, mover, wall, kind }
+}
+// Frame 0: all new. 1: nothing changes. 2 and 3: one caster moves. 4: a caster that never moved goes away.
+// 5: the light and the camera move. 6: nothing changes.
+fn step(mut app: App) {
+    let mover: three.Object3D = app.mover
+    let wall: three.Object3D = app.wall
+    let light: three.Object3D = app.light
+    let camera: three.Object3D = app.camera
+    if app.frames == 2 || app.frames == 3 { mover.position.x = 0.4+app.frames.to_f64()*0.3; mover.rotation.y = app.frames.to_f64()*0.2 }
+    if app.frames == 4 { wall.visible = false; if app.kind%10 == 8 && app.kind >= 20 { light.shadow.needsUpdate = true } }
+    if app.frames == 5 { light.position.x = light.position.x+0.7; camera.position.x = 3.0 }
+    app.frames += 1
+    app.renderer.render(app.scene, app.camera)
+}
+
+@export("make")
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
+@export("step")
+pub fn stepApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } }
+}
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        let app = std.web.Ref.from_id<App>(app)
+        let count = app.edit { a =>
+            let scene: three.Object3D = a.scene
+            for node in scene.children { if node.isMesh { node.geometry.dispose(); node.material.dispose() } }
+            a.renderer.dispose()
+            a.renderer.flush(mut out)
+        }
+        app.free()
+        count
+    }
+}
