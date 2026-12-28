@@ -350,45 +350,20 @@ pub fn Object3D.intersectsFrustum(object: Object3D, frustum: Frustum) -> bool {
 
 // r188 geometry.boundingSphere, or SkinnedMesh.computeBoundingSphere for a skinned mesh, in local space.
 priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Object3D) -> Sphere {
-    if loaded(geometry) is .Some(data) {
+    if skinned { if loaded(geometry) is .Some(data) {
         return data.edit { g =>
             let words = g.vertices.view_of()
             let stride: u64 = if g.skinned { 11 } else { 6 }
-            let count = words.len / stride
-            if skinned {
-                let bones = rayRigBones(object)
-                let inverse = object.matrixWorld().get()
-                let _ = inverse.invert()
-                let sphere = Sphere.new()
-                for i: u64 in 0..count {
-                    let _ = sphere.expandByPoint(raySkinVertex(rayPosition(words,i,stride), 1.0, words, i, bones, inverse))
-                }
-                sphere
-            } else if !g.skinned { Sphere { center: g.center, radius: g.radius } }
-            else {
-                // A skinned geometry on a plain mesh: BufferGeometry.computeBoundingSphere over its positions.
-                let min = Vector3.new(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
-                let max = Vector3.new(-std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
-                for i: u64 in 0..count {
-                    let p = rayPosition(words,i,stride)
-                    min.x = std.f64.min(min.x, p.x); min.y = std.f64.min(min.y, p.y); min.z = std.f64.min(min.z, p.z)
-                    max.x = std.f64.max(max.x, p.x); max.y = std.f64.max(max.y, p.y); max.z = std.f64.max(max.z, p.z)
-                }
-                rayCenterRadius(min, max, words, stride, count)
+            let bones = rayRigBones(object)
+            let inverse = object.matrixWorld().get()
+            let _ = inverse.invert()
+            let sphere = Sphere.new()
+            for i: u64 in 0..words.len / stride {
+                let _ = sphere.expandByPoint(raySkinVertex(rayPosition(words,i,stride), 1.0, words, i, bones, inverse))
             }
+            sphere
         }
-    }
+    } }
     let sphere = drawnSphere(geometry)
     Sphere { center: sphere.center, radius: sphere.radius }
-}
-
-priv fn rayCenterRadius(min: Vector3, max: Vector3, words: [u32], stride: u64, count: u64) -> Sphere {
-    let center = Vector3.new((min.x+max.x)*0.5, (min.y+max.y)*0.5, (min.z+max.z)*0.5)
-    let radiusSq = 0.0
-    for i: u64 in 0..count {
-        let p = rayPosition(words,i,stride)
-        let d = (p.x-center.x)*(p.x-center.x) + (p.y-center.y)*(p.y-center.y) + (p.z-center.z)*(p.z-center.z)
-        if d > radiusSq { radiusSq = d }
-    }
-    Sphere { center, radius: std.f64.sqrt(radiusSq) }
 }

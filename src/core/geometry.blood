@@ -118,6 +118,9 @@ pub fn BufferGeometry.new() -> BufferGeometry {
 pub fn BufferGeometry.fromData(dataPtr: u64) -> BufferGeometry {
     let g = BufferGeometry.new()
     geomEdit(g) { s => s.data = dataPtr }
+    // As r188 computeBounds of GLTFLoader: the sphere around the corners of the box.
+    let box = loadedBox(g)
+    geomEdit(g) { s => s.boundingSphere = .Some(BoundingSphere { center: boxCenter(box), radius: box.min.distanceTo(box.max)/2.0 }); s.boundingBox = .Some(box) }
     g
 }
 
@@ -589,7 +592,7 @@ pub fn BufferGeometry.computeBoundingBox(g: BufferGeometry) {
     if position is .Some(pos) {
         boxExpandAttribute(mut box, pos)
         expandByMorphs(mut box, morphList, relative)
-    }
+    } else if geometryData(g) != 0 { box = loadedBox(g) }
     geomEdit(g) { s => s.boundingBox = .Some(box.clone()) }
 }
 
@@ -649,6 +652,14 @@ priv fn measureSphere(g: BufferGeometry) {
         }
         sphere.center = center
         sphere.radius = std.f64.sqrt(maxRadiusSq)
+    } else if loaded(g) is .Some(data) {
+        sphere.center = boxCenter(loadedBox(g))
+        let far = 0.0
+        data.edit { d =>
+            let stride: u64 = if d.skinned { 11 } else { 6 }
+            for i: u64 in 0..d.vertices.len()/stride { far = std.f64.max(far, sphere.center.distanceToSquared(rayPosition(d.vertices.view_of(), i, stride))) }
+        }
+        sphere.radius = std.f64.sqrt(far)
     }
     geomEdit(g) { s => s.boundingSphere = .Some(sphere.clone()) }
 }

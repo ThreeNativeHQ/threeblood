@@ -4,6 +4,7 @@ namespace three
 // The r188 target types of Mesh.getVertexAttribute: Vector2, Vector3 and Vector4.
 pub trait VertexTarget {
     fn vertexFromAttribute(target: Self, attribute: BufferAttribute, index: f64) -> Self;
+    fn vertexFromNumbers(target: Self, x: f64, y: f64, z: f64) -> Self;
     fn vertexZero(target: Self) -> Self;
     fn vertexAdd(target: Self, value: Self) -> Self;
     fn vertexSub(target: Self, value: Self) -> Self;
@@ -15,6 +16,7 @@ impl VertexTarget for Vector2 {
         let _ = target
         Vector2 { x: attribute.getX(index), y: attribute.getY(index) }
     }
+    fn vertexFromNumbers(target: Vector2, x: f64, y: f64, z: f64) -> Vector2 { let _ = target; let _ = z; Vector2 { x, y } }
     fn vertexZero(target: Vector2) -> Vector2 { let _ = target; Vector2 { x: 0.0, y: 0.0 } }
     fn vertexAdd(target: Vector2, value: Vector2) -> Vector2 { Vector2 { x: target.x + value.x, y: target.y + value.y } }
     fn vertexSub(target: Vector2, value: Vector2) -> Vector2 { Vector2 { x: target.x - value.x, y: target.y - value.y } }
@@ -28,6 +30,7 @@ impl VertexTarget for Vector3 {
         let _ = target
         Vector3 { x: attribute.getX(index), y: attribute.getY(index), z: attribute.getZ(index) }
     }
+    fn vertexFromNumbers(target: Vector3, x: f64, y: f64, z: f64) -> Vector3 { let _ = target; Vector3 { x, y, z } }
     fn vertexZero(target: Vector3) -> Vector3 { let _ = target; Vector3 { x: 0.0, y: 0.0, z: 0.0 } }
     fn vertexAdd(target: Vector3, value: Vector3) -> Vector3 {
         Vector3 { x: target.x + value.x, y: target.y + value.y, z: target.z + value.z }
@@ -45,6 +48,7 @@ impl VertexTarget for Vector4 {
         let _ = target
         Vector4 { x: attribute.getX(index), y: attribute.getY(index), z: attribute.getZ(index), w: attribute.getW(index) }
     }
+    fn vertexFromNumbers(target: Vector4, x: f64, y: f64, z: f64) -> Vector4 { let _ = target; Vector4 { x, y, z, w: std.f64.NAN } }
     fn vertexZero(target: Vector4) -> Vector4 { let _ = target; Vector4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 } }
     fn vertexAdd(target: Vector4, value: Vector4) -> Vector4 {
         Vector4 { x: target.x + value.x, y: target.y + value.y, z: target.z + value.z, w: target.w + value.w }
@@ -77,10 +81,27 @@ pub fn Object3D.updateMorphTargets(mesh: Object3D) {
     mesh.setMorphTargetDictionary(.Some(dictionary))
 }
 
+// A vertex of a glTF geometry, which keeps its numbers in one block, see loaded.blood.
+priv fn loadedVertex(geometry: BufferGeometry, name: str, index: f64) -> Option<[f64; 3]> {
+    let data = loaded(geometry) ?? return .None
+    data.edit { g =>
+        let stride: u64 = if g.skinned { 11 } else { 6 }
+        // A place that is not in the array is undefined in r188.
+        if index < 0.0 || index != std.f64.floor(index) || index >= (g.vertices.len() / stride).to_f64() { return .Some([std.f64.NAN; 3]) }
+        let i = index.to_u64()
+        let words = g.vertices.view_of()
+        if name == "uv" && (i*2+1) < g.uvs.len() { return .Some([rayFloat(g.uvs.view_of(), i*2), rayFloat(g.uvs.view_of(), i*2+1), std.f64.NAN]) }
+        let at = if name == "position" { 0u64 } else if name == "normal" { 3 } else { return .None }
+        .Some([rayFloat(words, i*stride+at), rayFloat(words, i*stride+at+1), rayFloat(words, i*stride+at+2)])
+    }
+}
+
 // r188 Mesh.getVertexAttribute: the attribute at index, plus the morph target influences.
 pub fn Object3D.getVertexAttribute<T: VertexTarget>(mesh: Object3D, name: str, index: f64, target: T) -> T {
     let geometry = mesh.geometry()
-    let attribute: BufferAttribute = present(geometry.getAttribute(name))
+    let found = geometry.getAttribute(name)
+    if found is .None { if loadedVertex(geometry, name, index) is .Some(v) { return T.vertexFromNumbers(target, v[0], v[1], v[2]) } }
+    let attribute: BufferAttribute = present(found)
     let morphAttribute: Option<Vec<BufferAttribute>> = geometry.morphAttributes().get_cloned_str(name)
     let morphTargetsRelative = geometry.morphTargetsRelative()
     let out = T.vertexFromAttribute(target, attribute, index)

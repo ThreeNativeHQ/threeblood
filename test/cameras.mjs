@@ -836,6 +836,33 @@ const programs = {
     const twinInside = twin.getObjectByName('Skin').intersectsFrustum(frustum)
     assert(twinInside, 'duplicated skinned mesh should be inside the frustum')
     flag(twinInside)
+    const panel = scene.getObjectByName('Panel')
+    const geometry = panel.geometry
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass === 1) { geometry.computeBoundingBox(); geometry.computeBoundingSphere() }
+      const { boundingBox: box, boundingSphere: sphere } = geometry
+      vector3(box.min); vector3(box.max); vector3(sphere.center); number(sphere.radius)
+    }
+    const copies = new InstancedMesh(geometry, material, 2)
+    const m = new Matrix4()
+    const inside = []
+    for (const far of [0, 60]) {
+      copies.setMatrixAt(0, m.makeTranslation(far, 0.5, -1))
+      copies.setMatrixAt(1, m.makeTranslation(far + 1.5, 0.25, -2))
+      copies.updateMatrixWorld(true)
+      copies.computeBoundingSphere()
+      vector3(copies.boundingSphere.center); number(copies.boundingSphere.radius)
+      inside.push(copies.intersectsFrustum(frustum))
+      flag(inside.at(-1))
+    }
+    assert.deepEqual(inside, [true, false], 'the instances of the glTF geometry')
+    for (const i of [0, 3, 4]) {
+      // Blood has no undefined number, so a vertex that is not there gives NaN.
+      const known = v => { for (const k of Object.keys(v)) v[k] ??= NaN; return v }
+      vector3(known(panel.getVertexPosition(i, new Vector3())))
+      vector3(known(copies.getVertexAttribute('normal', i, new Vector3())))
+      vector2(known(panel.getVertexAttribute('uv', i, new Vector2())))
+    }
     return t
   },
 
