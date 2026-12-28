@@ -45,6 +45,12 @@ priv const I_USED: u32 = 16
     cascades: Vec<Cascade> = []
     ambient: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
     sun: Option<Object3D> = .None
+    // Scene fog: 0 none, 1 Fog, 2 FogExp2. The color and [near, far, density] apply to this frame.
+    fogKind: u32 = 0
+    fogColor: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
+    fogParams: [f64; 3] = [1.0, 1000.0, 0.00025]
+    // The logical viewport of this render call, for Line2 resolution.
+    viewport: [f64; 2] = [300.0, 150.0]
     // True when an item has a group order or a render order.
     ordered: bool = false
 }
@@ -62,6 +68,14 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.rigs.clear()
     f.ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
     f.sun = .None
+    f.fogKind = 0
+    if hasState(scene, SCENE) {
+        if scene.fog() is .Some(fog) {
+            f.fogKind = if fog.isFogExp2() { 2 } else { 1 }
+            f.fogColor = fog.color().get()
+            f.fogParams = [fog.near(), fog.far(), fog.density()]
+        }
+    }
     f.ordered = false
     let s = nodeStore()
     let root = rootOf(scene)
@@ -95,7 +109,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             f.scopes.push(scope)
             scope = inner
         }
-        if shown && state & MESH != 0 { f.mesh(mut c, page, i, index, state, scope, override) }
+        if shown && state & (MESH | LINE | POINTS | SPRITE) != 0 { f.mesh(mut c, page, i, index, state, scope, override) }
         at += 1
     }
 }
@@ -105,9 +119,13 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if geometry.id == 0 { return }
     let material = std.web.load<Material>(page+MATERIAL+i*8)
     if !material.visible() { return }
+    // r188 WebGPU rejects LineLoop; it stays pickable but draws nothing.
+    if state & LINE != 0 && get64(page+PART+i*8) == 2 { return }
+    if state & SPRITE != 0 { syncSpriteGeometry(nodeAt(index)) }
     // r188 sorts with the material of the mesh and draws with the override.
     let transparent = material.transparent()
     let g = c.geometry(geometry)
+    if c.geometries[g].wide { extra(nodeAt(index)).edit { e => e.resX = f.viewport[0]; e.resY = f.viewport[1] } }
     // A render callback can fill it.
     if c.geometries[g].count == 0 && state & HOOKED == 0 { return }
     let memo = c.choose(page, i, index, g, material, override)
@@ -146,7 +164,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     })
 }
 // The batch and the material number of a mesh. `g` is the place of its geometry in the cache.
-@inline fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>) -> Memo {
+@inline fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, fog: bool = false) -> Memo {
     let material = source
     let state = get32(page+STATE+i*4)
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
@@ -157,23 +175,46 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
         | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
     let hooked = state & HOOKED
+    let geom = c.geometries[g]
+    let kind = matKindOf(material)
+    if state & LINE != 0 {
+        if get64(page+PART+i*8) == 1 { variant |= V_LINE_LIST } else { variant |= V_LINE_STRIP }
+    }
+    if state & POINTS != 0 { variant |= V_POINTS }
+    if state & SPRITE != 0 { variant |= V_SPRITE }
+    if geom.wide { variant |= V_WIDE }
+    if kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || ((kind == K_LINE2_NODE_MATERIAL || state & (LINE | MESH) != 0) && material.dashed()) {
+        if kind == K_LINE2_NODE_MATERIAL || state & LINE != 0 { variant |= V_DASH }
+    }
+    if (state & (POINTS | SPRITE) != 0) && !material.sizeAttenuation() { variant |= V_NO_ATTEN }
+    if geom.colored && material.vertexColors() { variant |= V_VERTEX_COLOR }
+    if geom.wide {
+        if geom.colored { variant |= V_WIDE_COLOR }
+        if material.alphaToCoverage() { variant |= V_A2C }
+        if material.worldUnits() { variant |= V_WIDE_WORLD }
+    } else {
+        if geom.colored { variant |= V_GEOM_COLOR }
+        if geom.hasDist { variant |= V_GEOM_DIST }
+    }
+    if fog && material.fog() { variant |= V_FOG }
+    if material.alphaTest() > 0.0 { variant |= V_ALPHA_TEST }
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
-    } else if c.geometries[g].pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
+    } else if geom.pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
-    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == c.geometries[g].length && memo.variant == variant && memo.hooked == hooked { return memo }
+    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == geom.length && memo.variant == variant && memo.hooked == hooked { return memo }
     let number = if hooked != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || hooked != 0 { index+1 } else { 0 } }
+    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | geom.length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || hooked != 0 { index+1 } else { 0 } }
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
     else {
         c.batches.push(Batch { key, geometry })
         c.numbers.insert(key, batch)
     }
-    c.memos[k] = Memo { material, geometry: geometry.id, length: c.geometries[g].length, variant, hooked, epoch: c.epoch, batch, number }
+    c.memos[k] = Memo { material, geometry: geometry.id, length: geom.length, variant, hooked, epoch: c.epoch, batch, number }
     c.memos[k]
 }
 // One palette for each rig: the meshes of a rig share its rows.
@@ -390,7 +431,7 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
         let key = state | b.key.variant
         // A shadow map needs no color, and only a mesh that receives shadows reads the cascades.
         if state & V_DEPTH != 0 { key = state | (b.key.variant & (V_INSTANCED | V_SKINNED | V_POOLED)) }
-        else if key & V_RECEIVE == 0 { key &= (1u32 << V_CASCADES)-1 }
+        else if key & V_RECEIVE == 0 { key &= ~(3u32 << V_CASCADES) }
         let pipe = c.pipe(key)
         if pipe != last {
             last = pipe

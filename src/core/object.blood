@@ -25,6 +25,9 @@ priv struct Extra {
     own: u32 = 0
     // The skeleton rig that a skinned mesh keeps after it leaves its GLTF group.
     rig: u64 = 0
+    // The last viewport of a Line2 or LineSegments2, for its raycast.
+    resX: f64 = 0.0
+    resY: f64 = 0.0
 }
 
 @inline priv fn hasExtra(o: Object3D) -> bool { get64(cell(o, EXTRA, 8)) != 0 }
@@ -105,7 +108,13 @@ pub fn Object3D.type(object: Object3D) -> str {
         else if state & PERSPECTIVE != 0 { "PerspectiveCamera" } else { "Camera" }
     }
     else if state & AMBIENT != 0 { "AmbientLight" } else if state & DIRECTIONAL != 0 { "DirectionalLight" }
-    else if state & LEVELS != 0 { "LOD" } else { "Object3D" }
+    else if state & LEVELS != 0 { "LOD" }
+    else if state & LINE != 0 {
+        let chain = get64(cell(object, PART, 8))
+        if chain == 1 { "LineSegments" } else if chain == 2 { "LineLoop" } else { "Line" }
+    }
+    else if state & POINTS != 0 { "Points" } else if state & SPRITE != 0 { "Sprite" }
+    else { "Object3D" }
 }
 pub fn Object3D.setType(object: Object3D, type: str) { extra(object).edit { e => e.type = type.clone() } }
 
@@ -374,7 +383,7 @@ priv fn property(o: Object3D, name: str) -> Property {
     if name == "uuid" { return .Text { value: o.uuid() } }
     if name == "id" { return .Number { value: o.id().to_f64() } }
     if name == "renderOrder" { return .Number { value: o.renderOrder() } }
-    if name == "count" && hasState(o, MESH) { return .Number { value: o.count().to_f64() } }
+    if name == "count" && hasState(o, MESH | SPRITE) { return .Number { value: o.count().to_f64() } }
     if name == "matrixAutoUpdate" { return .Switch { value: o.matrixAutoUpdate() } }
     if name == "matrixWorldAutoUpdate" { return .Switch { value: o.matrixWorldAutoUpdate() } }
     if name == "matrixWorldNeedsUpdate" { return .Switch { value: o.matrixWorldNeedsUpdate() } }
@@ -388,6 +397,13 @@ priv fn property(o: Object3D, name: str) -> Property {
         else if name == "isArrayCamera" { ARRAY } else if name == "isPerspectiveCamera" { PERSPECTIVE }
         else if name == "isOrthographicCamera" { ORTHO }
         else if name == "isLight" { AMBIENT | DIRECTIONAL } else if name == "isLOD" { LEVELS } else { 0u32 }
+    if name == "isLine" { return if hasState(o, LINE) { .Switch { value: true } } else { .Absent } }
+    if name == "isLineSegments" { return if hasState(o, LINE) && get64(cell(o, PART, 8)) == 1 { .Switch { value: true } } else { .Absent } }
+    if name == "isLineLoop" { return if hasState(o, LINE) && get64(cell(o, PART, 8)) == 2 { .Switch { value: true } } else { .Absent } }
+    if name == "isPoints" { return if hasState(o, POINTS) { .Switch { value: true } } else { .Absent } }
+    if name == "isSprite" { return if hasState(o, SPRITE) { .Switch { value: true } } else { .Absent } }
+    if name == "isLine2" { return if hasState(o, MESH) && o.type() == "Line2" { .Switch { value: true } } else { .Absent } }
+    if name == "isLineSegments2" { return if hasState(o, MESH) && (o.type() == "LineSegments2" || o.type() == "Line2") { .Switch { value: true } } else { .Absent } }
     if kind != 0 && hasState(o, kind) { .Switch { value: true } } else { .Absent }
 }
 pub fn Object3D.getObjectById(object: Object3D, id: u32) -> Option<Object3D> { object.getObjectByProperty("id", id) }
@@ -585,6 +601,13 @@ priv fn openPart(o: Object3D, kind: u32) {
     else if kind & CAMERA != 0 { openCamera(o) }
     else if kind & (AMBIENT | DIRECTIONAL) != 0 { openLight(o) }
     else if kind & LEVELS != 0 { openLevels(o) }
+    else if kind & LINE != 0 { put64(cell(o, PART, 8), 0) }
+    else if kind & SPRITE != 0 {
+        let center = std.web.cells<f64>(2)
+        std.web.store<f64>(center, 0.5)
+        std.web.store<f64>(center+8, 0.5)
+        put64(cell(o, PART, 8), center)
+    }
 }
 pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = true) -> Object3D {
     let oldRig = if hasExtra(object) { extra(object).edit { e => e.rig } } else { 0 }
@@ -593,6 +616,7 @@ pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = t
         let from = extra(source).edit { e => e.clone() }
         extra(object).edit { e =>
             e.name = from.name.clone()
+            if from.type.len != 0 { e.type = from.type.clone() }
             e.animations = from.animations.clone()
             e.userData = from.userData.clone()
             e.gltfNode = from.gltfNode
@@ -643,7 +667,15 @@ pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = t
     object
 }
 priv fn copyKind(o: Object3D, source: Object3D) {
-    if hasState(o, MESH) && hasState(source, MESH) { copyMesh(o, source) }
+    let drawable = MESH | LINE | POINTS | SPRITE
+    if hasState(o, drawable) && hasState(source, drawable) { copyMesh(o, source) }
+    if hasState(o, LINE) && hasState(source, LINE) { put64(cell(o, PART, 8), get64(cell(source, PART, 8))) }
+    if hasState(o, SPRITE) && hasState(source, SPRITE) {
+        let center = get64(cell(o, PART, 8))
+        let from = get64(cell(source, PART, 8))
+        std.web.store<f64>(center, std.web.load<f64>(from))
+        std.web.store<f64>(center+8, std.web.load<f64>(from+8))
+    }
     let to = get64(cell(o, PART, 8))
     let from = get64(cell(source, PART, 8))
     // A copy of an object to itself must not free what it reads.

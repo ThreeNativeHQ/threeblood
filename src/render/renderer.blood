@@ -129,6 +129,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
         c.calls += 1
         call = c.calls
         c.refresh()
+        f.viewport = [r.width, r.height]
         f.collect(mut c, scene, camera)
         let casts = false
         if f.sun is .Some(sun) {
@@ -154,7 +155,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
             let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
             cacheRef().edit { c =>
                 let g = c.lateGeometry(node.geometry(), call)
-                let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override)
+                let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override, f.fogKind != 0)
                 c.ready(memo.batch)
                 f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
                 f.items[at].batch = memo.batch
@@ -188,6 +189,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     if clear[3] != 1.0 { for i: u64 in 0..3 { clear[i] = if linear { clear[i]*clear[3] } else { premultiplied(clear[i], clear[3]) } } }
     let screen = if linear { gpu.canvasView() } else { gpu.canvasSRGBView() }
     let state = (if linear { V_LINEAR } else { 0 }) | (if r.antialias { V_MULTISAMPLE } else { 0 }) | (if reversed { V_REVERSED } else { 0 }) | (layers << V_CASCADES)
+        | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 })
     let target = if r.antialias { Target { color: r.colorView, resolve: screen, depth: r.depthView, clear, far: if reversed { 0.0 } else { 1.0 } } } else { Target { color: screen, depth: r.depthView, clear, far: if reversed { 0.0 } else { 1.0 } } }
 
     cacheRef().edit { c =>
@@ -212,6 +214,11 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
                 n.sun.setValue(Color { r: v[36].to_f64(), g: v[37].to_f64(), b: v[38].to_f64() })
                 n.direction.setValue(Vector3.new(v[40].to_f64(), v[41].to_f64(), v[42].to_f64()))
                 n.shadow.setValue(vector4(v[44].to_f64(), v[45].to_f64(), v[120].to_f64(), v[128].to_f64()))
+                n.fogColor.setValue(f.fogColor)
+                n.fogParams.setValue(vector4(f.fogParams[0], f.fogParams[1], f.fogParams[2], if f.fogKind == 2 { 1.0 } else { 0.0 }))
+                tsl.screenDPR().setValue(r.pixelRatio)
+                tsl.screenSize().setValue(Vector2.new(size[0].to_f64(), size[1].to_f64()))
+                tsl.viewport().setValue(Vector4.new(0.0, 0.0, r.width*r.pixelRatio, r.height*r.pixelRatio))
                 for i: u64 in 0..layers.to_u64() {
                     n.cascades[i].matrix.setValue(f.cascades[i].matrix)
                     n.cascades[i].range.setValue(vector4(f.cascades[i].start, f.cascades[i].end, f.cascades[i].bias, 0.0))

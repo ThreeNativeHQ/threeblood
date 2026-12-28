@@ -58,6 +58,13 @@ priv fn Retained.free(mut r: Retained) {
     watched: [BufferAttribute; 3] = [BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
     versions: [u32; 3] = [0, 0, 0]
     counts: [u32; 3] = [0, 0, 0]
+    extraWatched: [BufferAttribute; 4] = [BufferAttribute {}, BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
+    extraVersions: [u32; 4] = [0, 0, 0, 0]
+    extraCounts: [u32; 4] = [0, 0, 0, 0]
+    stride: u32 = 6
+    wide: bool = false
+    colored: bool = false
+    hasDist: bool = false
     skinned: bool = false
     // For each joint of a skinned geometry: a sphere around its vertices. The radius is -1 for a joint without vertices.
     spheres: Vec<f64> = []
@@ -79,7 +86,7 @@ priv fn Retained.free(mut r: Retained) {
 priv const POOLED: u32 = 128
 
 // `own` is true for the private copy of a mesh with render callbacks. `held` has the values of `version`.
-priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, held: [f64; 6] = [0.0; 6], version: u32 = 0 }
+priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, held: [f64; 14] = [0.0; 14], version: u32 = 0 }
 
 // A pipeline with the layouts of its groups. Group 2 is the same for all pipelines, see rowsLayout.
 priv struct Pipe {
@@ -240,12 +247,19 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
                 g.z = d.center.z
                 g.radius = d.radius
                 g.skinned = d.skinned
+                g.stride = if d.skinned { 11 } else { 6 }
+                g.colored = true
                 g.count = d.indices.len().to_u32()
                 if g.skinned { g.spheres = jointSpheres(d.vertices.view_of()) }
                 if g.count <= POOLED && !g.skinned { c.pour(mut g, d.vertices.view_of(), d.indices.view_of()) }
             }
         } else {
             g.geometry = geometry
+            let kind = geometry.type()
+            g.wide = kind == "LineSegmentsGeometry" || kind == "LineGeometry"
+            g.stride = geometry.vertexStride().to_u32()
+            g.colored = geometry.hasAttribute("color") || geometry.hasAttribute("instanceColorStart")
+            g.hasDist = geometry.hasAttribute("lineDistance")
             g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}]
             for k: u64 in 0..3 {
                 let now = attributeWatch(g.watched[k])
@@ -253,9 +267,22 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
                 g.counts[k] = now[3]
                 if now[1] == 1 { c.dynamic = true }
             }
+            let extraNames = if g.wide {
+                ["instanceStart", "instanceEnd", "instanceDistanceStart", "instanceColorStart"]
+            } else { ["color", "lineDistance", "", ""] }
+            for k: u64 in 0..4 {
+                if extraNames[k].len == 0 { continue }
+                g.extraWatched[k] = geometry.getAttribute(extraNames[k]) ?? BufferAttribute {}
+                let now = attributeWatch(g.extraWatched[k])
+                g.extraVersions[k] = now[0]
+                g.extraCounts[k] = now[3]
+            }
             let indices = geometry.indexWords(0, std.u64.MAX)
             g.count = indices.len().to_u32()
-            if g.count <= POOLED && g.count != 0 { let vertices = geometry.vertexWords(0, std.u64.MAX); c.pour(mut g, vertices.view_of(), indices.view_of()) }
+            if g.stride == 6 && !g.wide && g.count <= POOLED && g.count != 0 {
+                let vertices = geometry.vertexWords(0, std.u64.MAX)
+                c.pour(mut g, vertices.view_of(), indices.view_of())
+            }
         }
         c.geometries[at] = move g
     }
@@ -305,6 +332,14 @@ fn GpuCache.refresh(mut c: GpuCache) {
 }
 fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) {
     if !c.geometries[at].known || c.geometries[at].stale || !geometryLive(c.geometries[at].geometry) { return }
+    for k: u64 in 0..4 {
+        let extra = c.geometries[at].extraWatched[k]
+        if extra.ptr == 0 { continue }
+        let now = attributeWatch(extra)
+        if now[3] != c.geometries[at].extraCounts[k] { c.geometries[at].stale = true; return }
+        if now[1] == 1 { c.dynamic = true }
+        if now[0] != c.geometries[at].extraVersions[k] { c.geometries[at].stale = true; return }
+    }
     for k: u64 in 0..3 { if attributeWatch(c.geometries[at].watched[k])[3] != c.geometries[at].counts[k] { c.geometries[at].stale = true; return } }
     for k: u64 in 0..3 {
         let attribute = c.geometries[at].watched[k]
@@ -353,7 +388,7 @@ fn GpuCache.scrap(mut c: GpuCache, vertices: gpu.Buffer, indices: gpu.Buffer, po
 fn GpuCache.rewrite(mut c: GpuCache, at: u64, index: bool, from: u64, end: u64) {
     let geometry = c.geometries[at].geometry
     let words = if index { geometry.indexWords(from, end) } else { geometry.vertexWords(from, end) }
-    let start = if index { from } else { from*6 }
+    let start = if index { from } else { from*c.geometries[at].stride.to_u64() }
     if c.geometries[at].pooled {
         let to = start+(if index { c.geometries[at].indexAt } else { c.geometries[at].vertexAt }).to_u64()
         for i: u64 in 0..words.len() { c.pool[to+i] = words[i] }

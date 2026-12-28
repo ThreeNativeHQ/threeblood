@@ -18,13 +18,34 @@ priv const V_POOLED: u32 = 512
 priv const V_REVERSED: u32 = 1024
 // The count of cascades starts here.
 priv const V_CASCADES: u32 = 12
+// PRD-023 variants, above the cascade bits.
+priv const V_LINE_STRIP: u32 = 1 << 14
+priv const V_LINE_LIST: u32 = 1 << 15
+priv const V_POINTS: u32 = 1 << 16
+priv const V_SPRITE: u32 = 1 << 17
+priv const V_WIDE: u32 = 1 << 18
+priv const V_DASH: u32 = 1 << 19
+priv const V_NO_ATTEN: u32 = 1 << 20
+priv const V_VERTEX_COLOR: u32 = 1 << 21
+priv const V_FOG: u32 = 1 << 22
+priv const V_GEOM_COLOR: u32 = 1 << 23
+priv const V_GEOM_DIST: u32 = 1 << 24
+priv const V_ORTHO: u32 = 1 << 25
+priv const V_A2C: u32 = 1 << 26
+priv const V_WIDE_COLOR: u32 = 1 << 27
+priv const V_ALPHA_TEST: u32 = 1 << 28
+priv const V_WIDE_WORLD: u32 = 1 << 29
 
 priv struct CascadeNodes { matrix: tsl.Node, range: tsl.Node }
 priv struct ShaderNodes {
     // Material values.
     color: tsl.Node, opacity: tsl.Node, roughness: tsl.Node, metalness: tsl.Node
+    lineWidth: tsl.Node, lineScale: tsl.Node, dashSize: tsl.Node, gapSize: tsl.Node, dashOffset: tsl.Node
+    rotation: tsl.Node, pointSize: tsl.Node, alphaTest: tsl.Node
     // Light values. `direction` is in view space. `shadow`: near, far, normal bias, texel size.
     ambient: tsl.Node, sun: tsl.Node, direction: tsl.Node, shadow: tsl.Node
+    // Scene fog: color, then near, far, density and 1 for FogExp2.
+    fogColor: tsl.Node, fogParams: tsl.Node
     // range: start, end, bias.
     cascades: Vec<CascadeNodes>
 }
@@ -47,8 +68,11 @@ priv fn openShaderNodes() -> ShaderNodes {
     for _i: u64 in 0..4 { cascades.push(CascadeNodes { matrix: renderUniform(Matrix4.new()), range: tsl.edit { g => g.uniform(nothing, tsl.RENDER) } }) }
     ShaderNodes {
         color: tsl.uniform(Color {}), opacity: tsl.uniform(1f64), roughness: tsl.uniform(1f64), metalness: tsl.uniform(0f64)
+        lineWidth: tsl.uniform(1f64), lineScale: tsl.uniform(1f64), dashSize: tsl.uniform(3f64), gapSize: tsl.uniform(1f64), dashOffset: tsl.uniform(0f64)
+        rotation: tsl.uniform(0f64), pointSize: tsl.uniform(1f64), alphaTest: tsl.uniform(0f64)
         ambient: renderUniform(Color {}), sun: renderUniform(Color {}), direction: renderUniform(Vector3 {})
         shadow: tsl.edit { g => g.uniform(nothing, tsl.RENDER) }
+        fogColor: renderUniform(Color {}), fogParams: tsl.edit { g => g.uniform(nothing, tsl.RENDER) }
         cascades
     }
 }
@@ -156,6 +180,167 @@ priv fn standardColor(n: ShaderNodes, color: tsl.Node, cascades: u32) -> tsl.Nod
     directDiffuse.add(indirectDiffuse).add(directSpecular.add(indirectSpecular)).max(0f64)
 }
 
+priv fn applyFog(n: ShaderNodes, color: tsl.Node, key: u32) -> tsl.Node {
+    if key & V_FOG == 0 { return color }
+    let dist = tsl.positionView.z().mul(-1.0f64)
+    let rangeFactor = tsl.smoothstep(n.fogParams.x(), n.fogParams.y(), dist)
+    let density = n.fogParams.z()
+    let expFactor = tsl.oneMinus(tsl.exp(density.mul(density).mul(dist).mul(dist).mul(-1.0f64)))
+    let factor = tsl.select(n.fogParams.w().greaterThan(0.5f64), expFactor, rangeFactor)
+    tsl.mix(color, n.fogColor, factor)
+}
+// r188 SpriteNodeMaterial.setupPositionView with the center baked into the geometry positions.
+priv fn spriteClip(n: ShaderNodes, key: u32) -> tsl.Node {
+    let p = tsl.positionGeometry
+    let scale = tsl.vec2(
+        tsl.length(tsl.modelWorldMatrix.element(0u64).xyz()),
+        tsl.length(tsl.modelWorldMatrix.element(1u64).xyz()))
+    let mv = tsl.modelViewMatrix.mul(tsl.vec4(tsl.vec3(0.0f64, tsl.float(0.0f64), tsl.float(0.0f64)), tsl.float(1.0f64)))
+    let sized = if key & V_NO_ATTEN != 0 && key & V_ORTHO == 0 { scale.mul(mv.z().mul(-1.0f64)) } else { scale }
+    let aligned = p.xy().mul(sized)
+    let rotated = tsl.rotate(aligned, n.rotation)
+    let viewPos = tsl.vec4(mv.xy().add(rotated), mv.z(), mv.w())
+    tsl.cameraProjectionMatrix.mul(viewPos)
+}
+
+priv struct WideVertex {
+    clip: tsl.Node
+    start: tsl.Node
+    finish: tsl.Node
+    worldPos: tsl.Node
+    lineDistance: tsl.Node
+    uv: tsl.Node
+}
+priv fn wideZero3() -> tsl.Node { tsl.vec3(0.0f64, tsl.float(0.0f64), tsl.float(0.0f64)) }
+priv fn wideZero2() -> tsl.Node { tsl.vec2(0.0f64, tsl.float(0.0f64)) }
+priv fn wideVertexValue(n: ShaderNodes, key: u32) -> WideVertex {
+    let pos = tsl.positionGeometry
+    let start0 = tsl.modelViewMatrix.mul(tsl.vec4(tsl.attribute("instanceStart", "vec3"), tsl.float(1.0f64)))
+    let end0 = tsl.modelViewMatrix.mul(tsl.vec4(tsl.attribute("instanceEnd", "vec3"), tsl.float(1.0f64)))
+    let dStart0 = tsl.float(tsl.attribute("instanceDistanceStart", "float"))
+    let dEnd0 = tsl.float(tsl.attribute("instanceDistanceEnd", "float"))
+    let a = tsl.cameraProjectionMatrix.element(2u64).element(2u64)
+    let b = tsl.cameraProjectionMatrix.element(3u64).element(2u64)
+    let nearEstimate = tsl.select(a.greaterThan(0.0f64), b.mul(-1.0f64).div(a.add(1.0f64)), b.mul(-0.5f64).div(a))
+    let alpha1 = nearEstimate.sub(start0.z()).div(end0.z().sub(start0.z()))
+    let cond1 = start0.z().lessThan(0.0f64).and(end0.z().greaterThan(0.0f64))
+    let end1 = tsl.vec4(tsl.mix(start0.xyz(), end0.xyz(), alpha1), end0.w())
+    let alpha2 = nearEstimate.sub(end0.z()).div(start0.z().sub(end0.z()))
+    let cond2 = end0.z().lessThan(0.0f64).and(start0.z().greaterThanEqual(0.0f64))
+    let start2 = tsl.vec4(tsl.mix(end0.xyz(), start0.xyz(), alpha2), start0.w())
+    let start = tsl.select(cond2, start2, start0)
+    let finish = tsl.select(cond1, end1, end0)
+    let dStart = tsl.select(cond2, tsl.mix(dEnd0, dStart0, alpha2), dStart0)
+    let dEnd = tsl.select(cond1, tsl.mix(dStart0, dEnd0, alpha1), dEnd0)
+    let useDash = key & V_DASH != 0
+    let useWorld = key & V_WIDE_WORLD != 0
+    let lineDistance = if useDash {
+        tsl.varying(tsl.select(pos.y().lessThan(0.5f64), dStart, dEnd).mul(n.lineScale).add(n.dashOffset))
+    } else { tsl.NONE }
+    let aspect = tsl.viewport().z().div(tsl.viewport().w())
+    let perspective = tsl.cameraProjectionMatrix.element(2u64).element(3u64).equal(-1.0f64)
+    let clipStart = tsl.cameraProjectionMatrix.mul(start)
+    let clipEnd = tsl.cameraProjectionMatrix.mul(finish)
+    let ndcStart = clipStart.xyz().div(clipStart.w())
+    let ndcEnd = clipEnd.xyz().div(clipEnd.w())
+    let dir = ndcEnd.xy().sub(ndcStart.xy())
+    let dirScaled = tsl.vec2(dir.x().mul(aspect), dir.y())
+    let dirNorm = dirScaled.normalize()
+    let clip = tsl.vec4(tsl.float(0.0f64), tsl.float(0.0f64), tsl.float(0.0f64), tsl.float(0.0f64))
+    let worldPos = start
+    if useWorld {
+        let worldDir = finish.xyz().sub(start.xyz()).normalize()
+        let tmpFwd = tsl.select(perspective, tsl.mix(start.xyz(), finish.xyz(), tsl.float(0.5f64)).normalize(), tsl.vec3(0.0f64, tsl.float(0.0f64), tsl.float(-1.0f64)))
+        let worldUp = worldDir.cross(tmpFwd).normalize()
+        let worldFwd = worldDir.cross(worldUp)
+        let hw = n.lineWidth.mul(0.5f64)
+        let side = tsl.select(pos.x().lessThan(0.0f64), hw, hw.mul(-1.0f64))
+        worldPos = tsl.select(pos.y().lessThan(0.5f64), start, finish)
+        worldPos = worldPos.add(tsl.vec4(worldUp.mul(side), tsl.float(0.0f64)))
+        if !useDash {
+            let capSide = tsl.select(pos.y().lessThan(0.5f64), hw.mul(-1.0f64), hw)
+            worldPos = worldPos.add(tsl.vec4(worldDir.mul(capSide), tsl.float(0.0f64)))
+            let endcap = pos.y().greaterThan(1.0f64).or(pos.y().lessThan(0.0f64))
+            let fwdSide = tsl.select(endcap, hw.mul(-1.0f64), hw)
+            worldPos = worldPos.add(tsl.vec4(worldFwd.mul(fwdSide), tsl.float(0.0f64)))
+        }
+        clip = tsl.cameraProjectionMatrix.mul(worldPos)
+        let clipPose = tsl.select(pos.y().lessThan(0.5f64), ndcStart, ndcEnd)
+        let shiftedZ = tsl.select(clip.w().greaterThan(0.0f64), clipPose.z().mul(clip.w()), clip.z())
+        clip = tsl.vec4(clip.x(), clip.y(), shiftedZ, clip.w())
+    } else {
+        let offset0 = tsl.vec2(dirNorm.y(), dirNorm.x().mul(-1.0f64))
+        let dirUndo = tsl.vec2(dirNorm.x().div(aspect), dirNorm.y())
+        let offsetAspect = tsl.vec2(offset0.x().div(aspect), offset0.y())
+        let flipped = tsl.select(pos.x().lessThan(0.0f64), offsetAspect.mul(-1.0f64), offsetAspect)
+        let cap = tsl.select(pos.y().lessThan(0.0f64), dirUndo.mul(-1.0f64), tsl.select(pos.y().greaterThan(1.0f64), dirUndo, wideZero2()))
+        let offset = flipped.add(cap).mul(n.lineWidth).div(tsl.viewport().w().div(tsl.screenDPR()))
+        clip = tsl.select(pos.y().lessThan(0.5f64), clipStart, clipEnd)
+        clip = clip.add(tsl.vec4(offset.mul(clip.w()), tsl.float(0.0f64), tsl.float(0.0f64)))
+    }
+    let startV = if useWorld { tsl.varying(start.xyz()) } else { tsl.NONE }
+    let finishV = if useWorld { tsl.varying(finish.xyz()) } else { tsl.NONE }
+    let worldPosV = if useWorld { tsl.varying(worldPos) } else { tsl.NONE }
+    WideVertex { clip, start: startV, finish: finishV, worldPos: worldPosV, lineDistance, uv: tsl.varying(tsl.uv()) }
+}
+priv fn wideFragmentBody(n: ShaderNodes, key: u32, wv: WideVertex, color: tsl.Node, alpha: tsl.Node) -> tsl.Node {
+    let useDash = key & V_DASH != 0
+    let useWorld = key & V_WIDE_WORLD != 0
+    let a2c = key & V_A2C != 0 && key & V_MULTISAMPLE != 0
+    let orthographic = key & V_ORTHO != 0
+    let uv = wv.uv
+    if useDash {
+        tsl.Discard(wv.lineDistance.mod(n.dashSize.add(n.gapSize)).greaterThan(n.dashSize))
+        tsl.Discard(uv.y().lessThan(-1.0f64).or(uv.y().greaterThan(1.0f64)))
+    }
+    let alphaLine = tsl.float(1.0f64)
+    if useWorld {
+        let len = if orthographic {
+            let lineDir = wv.finish.xy().sub(wv.start.xy())
+            let t = wv.worldPos.xy().sub(wv.start.xy()).dot(lineDir).div(lineDir.dot(lineDir)).clamp()
+            tsl.length(wv.start.xy().add(lineDir.mul(t)).sub(wv.worldPos.xy()))
+        } else {
+            let rayEnd = wv.worldPos.xyz().normalize().mul(100000.0f64)
+            let lineDir = wv.finish.sub(wv.start)
+            let zero = wideZero3()
+            let p13 = wv.start.sub(zero)
+            let p43 = rayEnd.sub(zero)
+            let d1343 = p13.dot(p43)
+            let d4321 = p43.dot(lineDir)
+            let d1321 = p13.dot(lineDir)
+            let d4343 = p43.dot(p43)
+            let d2121 = lineDir.dot(lineDir)
+            let denom = d2121.mul(d4343).sub(d4321.mul(d4321))
+            let numer = d1343.mul(d4321).sub(d1321.mul(d4343))
+            let mua = numer.div(denom).clamp()
+            let mub = d1343.add(d4321.mul(mua)).div(d4343).clamp()
+            let p1 = wv.start.add(lineDir.mul(mua))
+            let p2 = rayEnd.mul(mub)
+            tsl.length(p1.sub(p2))
+        }
+        let norm = len.div(n.lineWidth)
+        if !useDash {
+            if a2c {
+                let dnorm = tsl.fwidth(norm)
+                alphaLine = tsl.oneMinus(tsl.smoothstep(dnorm.mul(-1.0f64).add(0.5f64), dnorm.add(0.5f64), norm))
+            } else {
+                tsl.Discard(norm.greaterThan(0.5f64))
+            }
+        }
+    } else {
+        let a = uv.x()
+        let b = tsl.select(uv.y().greaterThan(0.0f64), uv.y().sub(1.0f64), uv.y().add(1.0f64))
+        let len2 = a.mul(a).add(b.mul(b))
+        if a2c {
+            let dlen = tsl.fwidth(len2)
+            let rounded = tsl.oneMinus(tsl.smoothstep(tsl.oneMinus(dlen), dlen.add(1.0f64), len2))
+            alphaLine = tsl.select(uv.y().abs().greaterThan(1.0f64), rounded, tsl.float(1.0f64))
+        } else {
+            tsl.Discard(uv.y().abs().greaterThan(1.0f64).and(len2.greaterThan(1.0f64)))
+        }
+    }
+    tsl.vec4(color, alpha.mul(alphaLine))
+}
 priv fn shaderFor(n: ShaderNodes, key: u32) -> tsl.Shader {
     let rows = tsl.ROWS
     let attributes: Vec<tsl.AttributeType> = []
@@ -172,10 +357,36 @@ priv fn shaderFor(n: ShaderNodes, key: u32) -> tsl.Shader {
     rows |= tsl.MATERIALS
     let color = n.color
     if key & V_COLOR != 0 { color = color.mul(tsl.varying(tsl.attribute("instanceColor", "vec3"))) }
-    if key & V_STANDARD != 0 { color = standardColor(n, color, key >> V_CASCADES) }
-    // r188 NodeMaterial.setupDiffuseColor: an opaque material has alpha 1.
     let alpha = if key & V_TRANSPARENT != 0 { n.opacity } else { tsl.float(1f64) }
-    tsl.Shader { fragment: tsl.vec4(color, alpha), state: key.to_u64(), rows, attributes, stride }
+    if key & V_VERTEX_COLOR != 0 {
+        if key & V_WIDE != 0 {
+            let startColor = tsl.attribute("instanceColorStart", "vec3")
+            let endColor = tsl.attribute("instanceColorEnd", "vec3")
+            let picked = tsl.select(tsl.varying(tsl.positionGeometry.y()).lessThan(0.5f64), tsl.varying(startColor), tsl.varying(endColor))
+            color = color.mul(picked)
+        } else {
+            color = color.mul(tsl.varying(tsl.attribute("color", "vec3")))
+        }
+    }
+    if key & V_STANDARD != 0 { color = standardColor(n, color, (key >> V_CASCADES) & 3) }
+    color = applyFog(n, color, key)
+    let wv = if key & V_WIDE != 0 { wideVertexValue(n, key) } else { WideVertex { clip: tsl.NONE, start: tsl.NONE, finish: tsl.NONE, worldPos: tsl.NONE, lineDistance: tsl.NONE, uv: tsl.NONE } }
+    let fragment = if key & V_WIDE != 0 {
+        tsl.Fn({ _ => wideFragmentBody(n, key, wv, color, alpha) }).call()
+    } else if key & V_DASH != 0 {
+        tsl.Fn({ _ =>
+            let d = tsl.varying(tsl.attribute("lineDistance", "float").mul(n.lineScale)).add(n.dashOffset)
+            tsl.Discard(d.mod(n.dashSize.add(n.gapSize)).greaterThan(n.dashSize))
+            tsl.vec4(color, alpha)
+        }).call()
+    } else if key & V_ALPHA_TEST != 0 {
+        tsl.Fn({ _ =>
+            tsl.Discard(alpha.lessThan(n.alphaTest))
+            tsl.vec4(color, alpha)
+        }).call()
+    } else { tsl.vec4(color, alpha) }
+    let vertex = if key & V_WIDE != 0 { wv.clip } else if key & V_SPRITE != 0 { spriteClip(n, key) } else { tsl.NONE }
+    tsl.Shader { fragment, vertex, state: key.to_u64(), rows, attributes, stride }
 }
 
 // The pipeline of a key. A graph or a pipeline is made once.
@@ -220,11 +431,34 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
     let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
     let location: u32 = 1
     if key & V_POOLED == 0 {
-        buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24 } })
-        for a in program.attributes {
-            let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
-            attributes.push(gpu.VertexAttribute { buffer: if name == "instanceColor" { 3 } else { 1 }, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
-            location += 1
+        if key & V_WIDE != 0 {
+            buffers.push(gpu.VertexBufferLayout { arrayStride: if key & V_WIDE_COLOR != 0 { 76 } else { 52 } })
+            for a in program.attributes {
+                let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
+                let offset = if name == "position" { 0 } else if name == "uv" { 12 } else if name == "instanceStart" { 20 }
+                    else if name == "instanceEnd" { 32 } else if name == "instanceDistanceStart" { 44 }
+                    else if name == "instanceDistanceEnd" { 48 } else if name == "instanceColorStart" { 52 }
+                    else if name == "instanceColorEnd" { 64 } else { 0 }
+                let format = if name == "uv" { "float32x2" } else if name == "instanceDistanceStart" || name == "instanceDistanceEnd" { "float32" } else { "float32x3" }
+                attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset, format })
+                location += 1
+            }
+        } else {
+            let colorBits = (if key & V_GEOM_COLOR != 0 { 12 } else { 0 }) + (if key & V_GEOM_DIST != 0 { 4 } else { 0 })
+            buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24+colorBits } })
+            for a in program.attributes {
+                let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
+                if name == "instanceColor" {
+                    attributes.push(gpu.VertexAttribute { buffer: 3, shaderLocation: location, offset: 0, format: "float32x3" })
+                } else if name == "color" {
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: 24, format: "float32x3" })
+                } else if name == "lineDistance" {
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: if key & V_GEOM_COLOR != 0 { 36 } else { 24 }, format: "float32" })
+                } else {
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
+                }
+                location += 1
+            }
         }
     }
     if key & V_INSTANCED != 0 {
@@ -244,8 +478,14 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
     } else {
         let format = if key & V_LINEAR != 0 { "canvas" } else { "canvas-srgb" }
         let blend: Option<gpu.BlendState> = if key & V_TRANSPARENT != 0 { gpu.blending(NormalBlending, false) } else { Option.None }
+        let topology = if key & V_POINTS != 0 { "point-list" } else if key & V_LINE_STRIP != 0 { "line-strip" }
+            else if key & V_LINE_LIST != 0 { "line-list" } else { "triangle-list" }
+        let strip = if key & V_LINE_STRIP != 0 && key & V_POOLED == 0 { "uint32" } else { "" }
+        let cull = if key & (V_LINE_STRIP | V_LINE_LIST | V_POINTS | V_SPRITE | V_WIDE) != 0 { "none" } else { "back" }
         gpu.createRenderPipeline(all, buffers.view_of(), attributes.view_of(), [gpu.ColorTargetState { format, blend }],
-            vertex: module, fragment: module, cullMode: "back", depthFormat: "depth24plus", depthCompare: if key & V_REVERSED != 0 { "greater-equal" } else { "less-equal" }, sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
+            vertex: module, fragment: module, cullMode: cull, topology: topology, stripIndexFormat: strip,
+            alphaToCoverageEnabled: key & V_A2C != 0 && key & V_MULTISAMPLE != 0,
+            depthFormat: "depth24plus", depthCompare: if key & V_REVERSED != 0 { "greater-equal" } else { "less-equal" }, sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
     }
     Pipe { key: number, pipeline, module, layouts, words, slots, textures }
 }
@@ -271,14 +511,19 @@ fn GpuCache.view(mut c: GpuCache, pipe: u32, pass: u32) -> gpu.BindGroup {
 }
 
 // Finds the materials that changed since the last render call. All pipelines read the result.
+priv fn materialSnapshot(material: Material) -> [f64; 14] {
+    let color = material.color().get()
+    [color.r, color.g, color.b, material.opacity(), material.roughness(), material.metalness(),
+     material.linewidth(), material.scale(), material.dashSize(), material.gapSize(), material.dashOffset(),
+     material.rotation(), material.size(), material.alphaTest()]
+}
 fn GpuCache.checkMaterials(mut c: GpuCache) {
     for i: u64 in 0..c.materials.len() {
         let material = c.materials[i].material
         if material == Material.none() { continue }
-        let color = material.color().get()
-        let now = [color.r, color.g, color.b, material.opacity(), material.roughness(), material.metalness()]
+        let now = materialSnapshot(material)
         let same = c.materials[i].version != 0
-        for k: u64 in 0..6 { if c.materials[i].held[k] != now[k] { same = false } }
+        for k: u64 in 0..14 { if c.materials[i].held[k] != now[k] { same = false } }
         if same { continue }
         c.changes += 1
         c.materials[i].held = now
@@ -300,6 +545,14 @@ fn GpuCache.binding(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
                 n.opacity.setValue(now[3])
                 n.roughness.setValue(now[4])
                 n.metalness.setValue(now[5])
+                n.lineWidth.setValue(now[6])
+                n.lineScale.setValue(now[7])
+                n.dashSize.setValue(now[8])
+                n.gapSize.setValue(now[9])
+                n.dashOffset.setValue(now[10])
+                n.rotation.setValue(now[11])
+                n.pointSize.setValue(now[12])
+                n.alphaTest.setValue(now[13])
             }
             c.scratch.clear()
             for _i: u64 in 0..words { c.scratch.push(0) }
