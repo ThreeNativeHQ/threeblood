@@ -25,7 +25,7 @@ priv const LIGHT_ROWS: u32 = 4
 priv const SHADOW_ROWS: u32 = 8
 
 // One shadow camera and its tile in the shadow maps. The faces of a point light share a layer. A frozen one keeps its picture.
-@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, frozen: bool = false }
+@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, frozen: bool = false, outline: Outline = Outline {}, place: Anchor = Anchor {} }
 
 @derive(std.Default) struct LightList {
     nodes: Vec<Object3D> = []
@@ -227,7 +227,16 @@ fn LightList.cascadeShadow(mut l: LightList, light: Object3D, shadow: LightShado
         far = std.f64.minimum(far, node.maxFar)
         csmCascades(camera, forward, worldPosition(light), worldPosition(light.target()), size[0], shadow, node, mut list)
     }
-    for c in list { l.record(light, shadow, c.matrix, c.clip, c.bias, [c.start, c.end, 0.0], size, true) }
+    for c in list {
+        l.record(light, shadow, c.matrix, c.clip, c.bias, [c.start, c.end, 0.0], size, true)
+        // A map that does not update must also serve the next views.
+        let last = l.views.len()
+        if shadow.autoUpdate() && last > 0 {
+            l.views[last-1].outline = c.outline
+            // r188 snaps by the width alone. A texture has at most 8192 texels.
+            if size[0] == size[1] && size[0].to_f64()+2.0*c.place.border <= 8192.0 { l.views[last-1].place = c.place }
+        }
+    }
     l.cascades = move list
     [camera.near(), far]
 }
@@ -299,6 +308,15 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
             for w: u64 in 0..16 { l.shadows[at+w] = c.shadows.layers[layer].records[k*20+w] }
             for w: u64 in 0..4 { l.shadows[at+24+w] = c.shadows.layers[layer].records[k*20+16+w] }
         }
+        let kept = c.shadows.layers[layer].place
+        if v.place.key != 0 && kept.serves(v.place) {
+            // The casters that stay have depths from another place of the cascade, so all others count from there too.
+            let camera = v.light.shadow().camera()
+            let shift = (kept.z-v.place.z)/(camera.far()-camera.near())
+            l.views[i].clip.elements[14] += shift
+            l.shadows[at+14] = l.views[i].clip.elements[14].to_f32()
+            l.views[i].place.z = kept.z
+        }
         l.shadows[at+16] = (l.views[i].x.to_f64()/full).to_f32()
         l.shadows[at+17] = (l.views[i].y.to_f64()/full).to_f32()
         l.shadows[at+18] = (v.width.to_f64()/full).to_f32()
@@ -321,9 +339,9 @@ fn LightList.keep(l: LightList, mut layer: ShadowLayer, from: u64, end: u64) {
 }
 // The pipeline state of the depth passes.
 fn LightList.depthState(l: LightList) -> u32 { if l.vsm { V_DEPTH | V_FRONT } else { V_DEPTH } }
-// How many shadow cameras this render call draws.
+// How many shadow cameras this render call draws. r188 has one pass for each, so the casters that stay do not count.
 fn LightList.drawn(l: LightList) -> u32 {
     let count = 0u32
-    for p in l.passes { if p.target != P_SKIP { count += 1 } }
+    for p in l.passes { if p.target == P_MAP { count += 1 } }
     count
 }

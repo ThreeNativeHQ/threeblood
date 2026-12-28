@@ -2,7 +2,35 @@ namespace three
 
 // One cascade of the sun: its depth range as fractions of shadowFar, the bias r188 scales by
 // cascade index, and its world-to-shadow-texture and world-to-light-clip matrices.
-pub struct Cascade { start: f64 = 0.0, end: f64 = 0.0, bias: f64 = 0.0, matrix: Matrix4, clip: Matrix4 }
+// The outline holds all that the camera sees in this range.
+pub struct Cascade { start: f64 = 0.0, end: f64 = 0.0, bias: f64 = 0.0, matrix: Matrix4, clip: Matrix4, outline: Outline, place: Anchor }
+// Where a cascade is, in the space of the light: x and y in whole texels. A map of the casters that stay is `border` texels
+// larger on each side, so it serves all cascades near its own place. cut is the part of the map that the picture reads.
+@derive(Copy) struct Anchor { key: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, texel: f64 = 0.0, border: f64 = 0.0, cut: [f64; 4] = [0.0; 4] }
+fn Anchor.serves(a: Anchor, b: Anchor) -> bool {
+    a.key == b.key && std.f64.abs(a.x-b.x) <= a.border && std.f64.abs(a.y-b.y) <= a.border && std.f64.abs(a.z-b.z) <= a.border*a.texel
+}
+// Planes along the light. A caster outside one of them has no shadow in the picture.
+@derive(Copy) struct Outline { count: u64 = 0, planes: [[f64; 4]; 8] = [[0.0; 4]; 8] }
+// The edges around the points, seen along z of `space`, moved out by `margin`.
+priv fn outlineOf(points: [Vector3; 8], space: Matrix4, margin: f64) -> Outline {
+    let m = space.elements
+    let out = Outline {}
+    for a in points { for b in points {
+        let x = a.y-b.y
+        let y = b.x-a.x
+        let length = std.f64.sqrt(x*x+y*y)
+        if length < 1e-9 || out.count == 8 { continue }
+        x /= length
+        y /= length
+        let edge = true
+        for p in points { if (p.x-a.x)*x+(p.y-a.y)*y < -1e-6*length { edge = false; break } }
+        if !edge { continue }
+        out.planes[out.count] = [m[0]*x+m[4]*y, m[1]*x+m[5]*y, m[2]*x+m[6]*y, margin-a.x*x-a.y*y]
+        out.count += 1
+    } }
+    out
+}
 
 // WebGPU clip z is 0..1, so the bias keeps z instead of scaling it.
 priv fn shadowBias() -> Matrix4 {
@@ -65,17 +93,21 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
         let texelWidth = (right - left) / mapSize
         let texelHeight = (top - bottom) / mapSize
         let bbox = Box3.new()
+        let points: [Vector3; 8] = [Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}]
         for j: u64 in 0..4 {
             let v = sliceNear[j].clone()
             v.applyMatrix4(cameraToLight)
             bbox.expandByPoint(v)
+            points[j] = v
             let w = sliceFar[j].clone()
             w.applyMatrix4(cameraToLight)
             bbox.expandByPoint(w)
+            points[j+4] = w
         }
         let center = Vector3.new((bbox.min.x + bbox.max.x) * 0.5, (bbox.min.y + bbox.max.y) * 0.5, bbox.max.z + node.lightMargin)
         center.x = std.f64.floor(center.x / texelWidth) * texelWidth
         center.y = std.f64.floor(center.y / texelHeight) * texelHeight
+        let place = Anchor { x: std.f64.round(center.x/texelWidth), y: std.f64.round(center.y/texelHeight), z: center.z, texel: texelWidth, border: std.f64.floor(mapSize/8.0) }
         center.applyMatrix4(lightOrientation)
         let ahead = Vector3.new(center.x + lightDirection.x, center.y + lightDirection.y, center.z + lightDirection.z)
         let cameraWorld = Matrix4.new()
@@ -89,7 +121,18 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
         clip.multiplyMatrices(shadowProjection, cameraView)
         let matrix = Matrix4.new()
         matrix.multiplyMatrices(biasMatrix, clip)
+        // The filter reads some texels away. The shader also divides the depth from the near plane, so a range ends up to
+        // `near` later than its slice.
+        let margin = texelWidth*(2.0*shadow.radius()+3.0)+std.f64.abs(shadow.normalBias())+2.0*std.f64.abs(nearZ)
+        let half = mapSize*0.5
+        place.cut = [
+            std.f64.maximum(std.f64.floor((bbox.min.x-margin)/texelWidth-place.x+half), 0.0), std.f64.maximum(std.f64.floor(half+place.y-(bbox.max.y+margin)/texelHeight), 0.0),
+            std.f64.minimum(std.f64.ceil((bbox.max.x+margin)/texelWidth-place.x+half), mapSize), std.f64.minimum(std.f64.ceil(half+place.y-(bbox.min.y-margin)/texelHeight), mapSize),
+        ]
+        // What the depth of a caster needs, except the place.
+        place.key = blend(blend(blend(i, width.to_bits()), shadow.camera().near().to_bits()), shadow.camera().far().to_bits())
+        for e in lightOrientation.elements { place.key = blend(place.key, e.to_bits()) }
         let start = if i == 0 { 0.0 } else { node.breaks[i-1] }
-        out.push(move Cascade { start, end: node.breaks[i], bias: shadow.bias() * (i + 1).to_f64(), matrix: move matrix, clip: move clip })
+        out.push(move Cascade { start, end: node.breaks[i], bias: shadow.bias() * (i + 1).to_f64(), matrix: move matrix, clip: move clip, outline: outlineOf(points, lightOrientation, margin), place })
     }
 }

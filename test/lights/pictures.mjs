@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 export const LIGHTS = ['ambient', 'hemisphere', 'directional', 'point', 'point decay 1', 'spot', 'spot sharp', 'rectangle', 'projector', 'sun', 'projector wide', 'many', 'in a group', 'layers']
 export const SHADOWS = ['directional', 'spot', 'point', 'cascades', 'sun', 'projector', 'settings', 'several', 'autoUpdate', 'point settings']
 export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
-const FRAMES = 7
+const FRAMES = 8
 
 export async function pictures(page) {
   const build = '/node_modules/three/build/three.webgpu.js'
@@ -31,6 +31,8 @@ export async function pictures(page) {
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
     else if (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    // Three cascades and one caster that moved: at most one copy and one draw each.
+    if (kind >= 20 && kind % 10 === 3 && draws[7] > 6) failures.push(`${name}: a small move of the camera draws ${draws[7]} casters`)
   }
   assert.deepEqual(failures, [])
   const { counts, grew, errors } = await page.evaluate(() => window.churn(600))
@@ -206,6 +208,7 @@ async function setup() {
         if (frames === 2 || frames === 3) { mover.position.x = 0.4 + frames * 0.3; mover.rotation.y = frames * 0.2 }
         if (frames === 4) { wall.visible = false; if (kind % 10 === 8 && kind >= 20) light.shadow.needsUpdate = true }
         if (frames === 5) { light.position.x += 0.7; camera.position.x = 3 }
+        if (frames === 7) camera.position.x = 3.01
         frames++
         renderer.render(scene, camera)
       }
