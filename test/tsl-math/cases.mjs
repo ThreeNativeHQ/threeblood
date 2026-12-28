@@ -227,6 +227,8 @@ export const table = [
   { name: 'convert', kind: 'compute', input: 'vec3 to vec2|vec3', out: 'float' },
   { name: 'convert_last', kind: 'compute', input: 'vec3 to vec3|vec4', out: 'float' },
   { name: 'convert_fallback', kind: 'compute', input: 'vec4 to vec2|vec3', out: 'float' },
+  { name: 'convert_matrix', kind: 'compute', input: 'mat3 to mat3|mat4', out: 'float' },
+  { name: 'convert_matrix_fallback', kind: 'compute', input: 'mat3 to mat2|mat4', out: 'float' },
   { name: 'element', kind: 'compute', input: 'array element 1', out: 'float' },
   { name: 'mx_worley_noise_float', kind: 'compute', input: 'vec2 dispatch', out: 'float' },
   { name: 'dfglut_user', kind: 'compute', input: 'dfg and user texture', out: 'float' },
@@ -546,6 +548,8 @@ export function cases(T, data) {
     convert: () => vec4(T.convert(vec3(p, q, g), 'vec2|vec3'), 0),
     convert_last: () => vec4(T.convert(vec3(p, q, g), 'vec3|vec4'), 0),
     convert_fallback: () => vec4(T.convert(vec4(p, q, g, xs), 'vec2|vec3'), 0, 0),
+    convert_matrix: () => vec4(T.convert(T.mat3(vec3(p, q, g), vec3(q, g, p), vec3(g, p, q)), 'mat3|mat4').mul(vec3(p, q, g)), 0),
+    convert_matrix_fallback: () => vec4(T.convert(T.mat3(vec3(p, q, g), vec3(q, g, p), vec3(g, p, q)), 'mat2|mat4').mul(vec2(p, q)), 0, 0),
     element: () => num(T.element(T.array([p, q, g]), 1)),
     mx_worley_noise_float: () => num(T.mx_worley_noise_float(vec2(p.mul(4), q.mul(3)), 0.7, 0)),
     dfglut_user: () => {

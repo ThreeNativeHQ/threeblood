@@ -330,11 +330,8 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
             if type == 0 { b.fail("overload(): the chosen candidate has no value") }
             type
         }
-        .Convert => {
-            let fine = is_plain(a) && is_plain(row.type) || is_matrix(a) && is_matrix(row.type) && a >= row.type
-            if !fine { b.fail("$name(): cannot convert ${type_name(a)}") }
-            row.type
-        }
+        // Checked where it is written: an Overload also holds the conversions that it does not pick.
+        .Convert => row.type
         .Join => {
             let total: u32 = 0
             for i: u32 in 0..row.c {
@@ -903,7 +900,12 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let m2 = axis_text(order, 2, x, y, z)
             "($m0 * $m1 * $m2 * vec4<f32>($p, 1.0)).xyz"
         }
-        .Convert => g.expression(mut b, mut s, row.a, type)
+        .Convert => {
+            let a = g.type_of(b, row.a)
+            let fine = is_plain(a) && is_plain(row.type) || is_matrix(a) && is_matrix(row.type) && a >= row.type
+            if !fine { b.fail("${type_name(row.type)}(): cannot convert ${type_name(a)}") }
+            g.expression(mut b, mut s, row.a, type)
+        }
         .Join | .Array | .Struct => {
             let text = "${wgsl(type)}("
             for i: u32 in 0..row.c {
