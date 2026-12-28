@@ -17,17 +17,45 @@ priv fn refFrom<T>(ptr: u64) -> std.web.Ref<T> {
     std.web.load<std.web.Ref<T>>(std.web.address(slot))
 }
 
-// Root table slot 8 words: 0 attribute id, 1 geometry id, 2 interleaved uuid, 3 geometry uuid.
-priv fn counterNext(slot: u64) -> u32 {
-    if std.web.root(8) == 0 {
-        std.web.setRoot(8, std.web.cells<u64>(16))
-        let root = std.web.root(8)
-        for i: u64 in 0..16 { std.web.store<u64>(root + i * 8, 0) }
+// Root table slot 8 owns every geometry/attribute CPU allocation so a store teardown can
+// reclaim them after r188-style dispose() (which only invalidates GPU resources).
+priv struct AllocationStore {
+    attributeId: u64 = 0
+    geometryId: u64 = 0
+    interleavedUuid: u64 = 0
+    geometryUuid: u64 = 0
+    arrayBufferKey: u64 = 0
+    attributes: Vec<u64>
+    buffers: Vec<u64>
+    arrays: Vec<u64>
+    geometries: Vec<u64>
+    serializations: Vec<u64>
+    liveBytes: u64 = 0
+}
+
+priv fn allocationStore() -> std.web.Ref<AllocationStore> {
+    let ptr = std.web.root(8)
+    if ptr == 0 {
+        let r = std.web.Ref.new<AllocationStore>(AllocationStore {
+            attributes: Vec.new(), buffers: Vec.new(), arrays: Vec.new(),
+            geometries: Vec.new(), serializations: Vec.new(),
+        })
+        std.web.setRoot(8, std.web.Ref.id(r))
+        return r
     }
-    let root = std.web.root(8)
-    let value = std.web.load<u64>(root + slot * 8) + 1
-    std.web.store<u64>(root + slot * 8, value)
-    value.to_u32()
+    refFrom<AllocationStore>(ptr)
+}
+
+priv fn counterNext(slot: u64) -> u32 {
+    allocationStore().edit { s =>
+        match slot {
+            0 => { s.attributeId += 1; s.attributeId.to_u32() }
+            1 => { s.geometryId += 1; s.geometryId.to_u32() }
+            2 => { s.interleavedUuid += 1; s.interleavedUuid.to_u32() }
+            3 => { s.geometryUuid += 1; s.geometryUuid.to_u32() }
+            _ => { s.arrayBufferKey += 1; s.arrayBufferKey.to_u32() }
+        }
+    }
 }
 
 priv fn makeUuid(counter: u64) -> str {
@@ -226,7 +254,9 @@ priv fn elementsZeroed(e: Elements, n: u64) -> Elements {
 }
 
 priv fn makeTypedArray(move e: Elements) -> TypedArray {
+    let bytes = std.mem.size_of<Elements>() + elementsBytes(e)
     let r = std.web.Ref.new<Elements>(move e)
+    registerArray(std.web.Ref.id(r), bytes)
     TypedArray { ptr: std.web.Ref.id(r) }
 }
 
@@ -391,6 +421,7 @@ priv struct AttributeState {
     meshPerAttribute: f64 = 1.0
     interleavedPtr: u64 = 0
     offset: f64 = 0.0
+    disposed: bool = false
 }
 
 priv struct InterleavedBufferState {
@@ -400,10 +431,74 @@ priv struct InterleavedBufferState {
     usage: u32 = USAGE_STATIC
     version: u32 = 0
     uuid: str
+    arrayKey: str
     updateRanges: Vec<UpdateRange>
     onUploadCallback: fn() -> ()
     isInstanced: bool = false
     meshPerAttribute: f64 = 1.0
+}
+
+priv struct SerializationState {
+    interleavedKeys: Vec<str>
+    interleavedJson: Vec<str>
+    arrayKeys: Vec<str>
+    arrayJson: Vec<str>
+}
+
+priv fn registerArray(ptr: u64, bytes: u64) {
+    allocationStore().edit { s =>
+        s.arrays.push(ptr)
+        s.liveBytes += bytes
+    }
+}
+
+priv fn registerAttribute(ptr: u64) {
+    allocationStore().edit { s =>
+        s.attributes.push(ptr)
+        s.liveBytes += std.mem.size_of<AttributeState>()
+    }
+}
+
+priv fn registerInterleavedBuffer(ptr: u64) {
+    allocationStore().edit { s =>
+        s.buffers.push(ptr)
+        s.liveBytes += std.mem.size_of<InterleavedBufferState>()
+    }
+}
+
+priv fn registerSerialization(ptr: u64) {
+    allocationStore().edit { s =>
+        s.serializations.push(ptr)
+        s.liveBytes += std.mem.size_of<SerializationState>()
+    }
+}
+
+priv fn allocRegisterGeometry(ptr: u64, bytes: u64) {
+    allocationStore().edit { s =>
+        s.geometries.push(ptr)
+        s.liveBytes += bytes
+    }
+}
+
+priv fn allocTakeGeometries() -> Vec<u64> {
+    allocationStore().edit { s => std.mem.take(mut s.geometries) }
+}
+
+priv fn allocLiveBytes() -> u64 {
+    allocationStore().edit { s => s.liveBytes }
+}
+
+priv fn allocFreeAttributeStore() {
+    let store = allocationStore()
+    let attrs = store.edit { s => std.mem.take(mut s.attributes) }
+    let buffers = store.edit { s => std.mem.take(mut s.buffers) }
+    let arrays = store.edit { s => std.mem.take(mut s.arrays) }
+    let serializations = store.edit { s => std.mem.take(mut s.serializations) }
+    for i: u64 in 0..attrs.len() { std.web.Ref.free(refFrom<AttributeState>(attrs[i])) }
+    for i: u64 in 0..buffers.len() { std.web.Ref.free(refFrom<InterleavedBufferState>(buffers[i])) }
+    for i: u64 in 0..arrays.len() { std.web.Ref.free(refFrom<Elements>(arrays[i])) }
+    for i: u64 in 0..serializations.len() { std.web.Ref.free(refFrom<SerializationState>(serializations[i])) }
+    store.edit { s => s.liveBytes = 0 }
 }
 
 @derive(Copy)
@@ -448,6 +543,7 @@ priv fn makeAttribute(move array: TypedArray, itemSize: f64, normalized: bool, f
         offset: 0.0,
     }
     let r = std.web.Ref.new<AttributeState>(state)
+    registerAttribute(std.web.Ref.id(r))
     BufferAttribute { ptr: std.web.Ref.id(r) }
 }
 
@@ -532,6 +628,7 @@ pub fn InterleavedBufferAttribute.new(interleavedBuffer: InterleavedBuffer = Int
         offset,
     }
     let r = std.web.Ref.new<AttributeState>(state)
+    registerAttribute(std.web.Ref.id(r))
     BufferAttribute { ptr: std.web.Ref.id(r) }
 }
 
@@ -954,7 +1051,6 @@ pub fn BufferAttribute.copyFrom(a: BufferAttribute, source: BufferAttribute) -> 
     let sourceArray = source.array()
     let copied = cloneTyped(sourceArray)
     editAttr(a) { s =>
-        if s.ownsArray && s.array.ptr != 0 { std.web.Ref.free(refFrom<Elements>(s.array.ptr)) }
         s.array = copied
         s.ownsArray = true
         s.name = source.name().clone()
@@ -987,11 +1083,11 @@ pub fn BufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {
     attribute
 }
 
+// r188 dispose invalidates GPU resources; CPU data stays usable through every handle.
+// CPU cells are reclaimed only by geometryStoreTeardown().
 pub fn BufferAttribute.dispose(a: BufferAttribute) {
     if a.ptr == 0 { return }
-    let arrayPtr = editAttr(a) { s => if s.ownsArray { s.array.ptr } else { 0 } }
-    if arrayPtr != 0 { std.web.Ref.free(refFrom<Elements>(arrayPtr)) }
-    std.web.Ref.free(refFrom<AttributeState>(a.ptr))
+    editAttr(a) { s => s.disposed = true }
 }
 
 pub fn InterleavedBufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {
@@ -1020,6 +1116,37 @@ pub fn InterleavedBufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribu
     out
 }
 
+// Geometry copy shares one cloned InterleavedBuffer across every view and morph view.
+priv struct AttributeCopyContext {
+    sourceBuffers: Vec<u64>
+    clonedBuffers: Vec<InterleavedBuffer>
+}
+
+priv fn newAttributeCopyContext() -> AttributeCopyContext {
+    AttributeCopyContext { sourceBuffers: Vec.new(), clonedBuffers: Vec.new() }
+}
+
+priv fn cloneInterleavedForCopy(ptr: u64, mut ctx: AttributeCopyContext) -> InterleavedBuffer {
+    for i: u64 in 0..ctx.sourceBuffers.len() {
+        if ctx.sourceBuffers[i] == ptr { return ctx.clonedBuffers[i] }
+    }
+    let clone = InterleavedBuffer.duplicate(InterleavedBuffer { ptr })
+    ctx.sourceBuffers.push(ptr)
+    ctx.clonedBuffers.push(clone)
+    clone
+}
+
+priv fn duplicateAttributeForGeometry(a: BufferAttribute, mut ctx: AttributeCopyContext) -> BufferAttribute {
+    if a.ptr == 0 { return BufferAttribute {} }
+    if !a.isInterleavedBufferAttribute() { return BufferAttribute.duplicate(a) }
+    let itemSize = a.itemSize()
+    let normalized = a.normalized()
+    let offset = editAttr(a) { s => s.offset }
+    let bufferPtr = editAttr(a) { s => s.interleavedPtr }
+    let cloned = cloneInterleavedForCopy(bufferPtr, mut ctx)
+    InterleavedBufferAttribute.new(cloned, itemSize, offset, normalized)
+}
+
 // ---- BufferAttribute JSON ----
 
 priv fn pushNumber(mut out: str, value: f64) {
@@ -1030,7 +1157,109 @@ priv fn pushNumber(mut out: str, value: f64) {
     }
 }
 
-pub fn BufferAttribute.toJSON(a: BufferAttribute, data: Option<Map<str, str>> = .None) -> str {
+// Shared serialization tables for r188 geometry JSON: interleavedBuffers and arrayBuffers.
+@derive(Copy)
+pub struct SerializationData { priv ptr: u64 = 0 }
+
+pub fn SerializationData.new() -> SerializationData {
+    let r = std.web.Ref.new<SerializationState>(SerializationState {
+        interleavedKeys: Vec.new(), interleavedJson: Vec.new(),
+        arrayKeys: Vec.new(), arrayJson: Vec.new(),
+    })
+    registerSerialization(std.web.Ref.id(r))
+    SerializationData { ptr: std.web.Ref.id(r) }
+}
+
+priv fn pushTableEntry(mut keys: Vec<str>, mut values: Vec<str>, key: str, value: str) {
+    for i: u64 in 0..keys.len() {
+        if keys[i] == key { return }
+    }
+    keys.push(key.clone())
+    values.push(value.clone())
+}
+
+priv fn arrayBufferWordsJson(array: TypedArray) -> str {
+    let out = ""
+    out.push("[")
+    let bytes = TypedArray.byteLength(array)
+    let words = bytes / 4
+    let address = TypedArray.address(array)
+    for i: u64 in 0..words {
+        if i > 0 { out.push(",") }
+        pushNumber(mut out, std.web.load<u32>(address + i * 4).to_f64())
+    }
+    if bytes % 4 != 0 {
+        let tail = bytes - words * 4
+        let word: u32 = 0
+        for k: u64 in 0..tail {
+            let b = std.web.load<u8>(address + words * 4 + k).to_u32()
+            word |= b << (k * 8).to_u32()
+        }
+        if words > 0 { out.push(",") }
+        pushNumber(mut out, word.to_f64())
+    }
+    out.push("]")
+    out
+}
+
+priv fn ibArrayKey(ptr: u64) -> str {
+    if ptr == 0 { return "" }
+    ibRef(ptr).edit { b => b.arrayKey.clone() }
+}
+
+priv fn interleavedBufferJson(b: InterleavedBuffer) -> str {
+    let out = ""
+    out.push("{\"uuid\":")
+    out.push(std.json.encode(b.uuid()))
+    out.push(",\"buffer\":")
+    out.push(std.json.encode(ibArrayKey(b.ptr)))
+    out.push(",\"type\":")
+    out.push(std.json.encode(TypedArray.typeName(b.array())))
+    out.push(",\"stride\":")
+    pushNumber(mut out, b.stride())
+    out.push(",\"usage\":")
+    pushNumber(mut out, b.usage())
+    if b.isInstancedInterleavedBuffer() {
+        out.push(",\"isInstancedInterleavedBuffer\":true,\"meshPerAttribute\":")
+        pushNumber(mut out, b.meshPerAttribute())
+    }
+    out.push("}")
+    out
+}
+
+priv fn recordInterleavedTables(data: SerializationData, b: InterleavedBuffer) {
+    if data.ptr == 0 || b.ptr == 0 { return }
+    let arrayKey = ibArrayKey(b.ptr)
+    let words = arrayBufferWordsJson(b.array())
+    let bufferJson = interleavedBufferJson(b)
+    refFrom<SerializationState>(data.ptr).edit { s =>
+        pushTableEntry(mut s.arrayKeys, mut s.arrayJson, arrayKey, words)
+        pushTableEntry(mut s.interleavedKeys, mut s.interleavedJson, b.uuid(), bufferJson)
+    }
+}
+
+priv fn serializationEntries(keys: Vec<str>, values: Vec<str>) -> str {
+    let out = ""
+    for i: u64 in 0..keys.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(keys[i]))
+        out.push(":")
+        out.push(values[i])
+    }
+    out
+}
+
+priv fn serializationInterleavedJson(data: SerializationData) -> str {
+    if data.ptr == 0 { return "" }
+    refFrom<SerializationState>(data.ptr).edit { s => serializationEntries(s.interleavedKeys.clone(), s.interleavedJson.clone()) }
+}
+
+priv fn serializationArrayBuffersJson(data: SerializationData) -> str {
+    if data.ptr == 0 { return "" }
+    refFrom<SerializationState>(data.ptr).edit { s => serializationEntries(s.arrayKeys.clone(), s.arrayJson.clone()) }
+}
+
+pub fn BufferAttribute.toJSON(a: BufferAttribute, data: Option<SerializationData> = .None) -> str {
     if a.isInterleavedBufferAttribute() { return InterleavedBufferAttribute.toJSON(a, data) }
     let out = ""
     out.push("{\"itemSize\":")
@@ -1073,12 +1302,14 @@ pub fn InterleavedBuffer.new<T: BufferAttributeArray>(move array: T, stride: f64
         usage: USAGE_STATIC,
         version: 0,
         uuid: makeUuid(2),
+        arrayKey: makeUuid(4),
         updateRanges: Vec.new(),
         onUploadCallback: noUploadCallback,
         isInstanced: false,
         meshPerAttribute: 1.0,
     }
     let r = std.web.Ref.new<InterleavedBufferState>(state)
+    registerInterleavedBuffer(std.web.Ref.id(r))
     InterleavedBuffer { ptr: std.web.Ref.id(r) }
 }
 
@@ -1202,8 +1433,8 @@ pub fn InterleavedBuffer.copyFrom(b: InterleavedBuffer, source: InterleavedBuffe
     let srcArray = source.array()
     let copied = cloneTyped(srcArray)
     ibRef(b.ptr).edit { s =>
-        if s.array.ptr != 0 { std.web.Ref.free(refFrom<Elements>(s.array.ptr)) }
         s.array = copied
+        s.arrayKey = makeUuid(4)
         s.stride = source.stride()
         s.count = source.count()
         s.usage = source.usage().to_u32()
@@ -1223,34 +1454,26 @@ pub fn InterleavedBuffer.duplicate(b: InterleavedBuffer) -> InterleavedBuffer {
         usage: b.usage().to_u32(),
         version: 0,
         uuid: makeUuid(2),
+        arrayKey: makeUuid(4),
         updateRanges: Vec.new(),
         onUploadCallback: noUploadCallback,
         isInstanced: b.isInstancedInterleavedBuffer(),
         meshPerAttribute: b.meshPerAttribute(),
     }
     let r = std.web.Ref.new<InterleavedBufferState>(state)
+    registerInterleavedBuffer(std.web.Ref.id(r))
     InterleavedBuffer { ptr: std.web.Ref.id(r) }
 }
 
-pub fn InterleavedBuffer.toJSON(b: InterleavedBuffer, data: Option<Map<str, str>> = .None) -> str {
-    let _ = data
-    let out = ""
-    out.push("{\"uuid\":")
-    out.push(std.json.encode(b.uuid()))
-    out.push(",\"buffer\":")
-    out.push(std.json.encode(b.uuid()))
-    out.push(",\"type\":")
-    out.push(std.json.encode(TypedArray.typeName(b.array())))
-    out.push(",\"stride\":")
-    pushNumber(mut out, b.stride())
-    out.push(",\"usage\":")
-    pushNumber(mut out, b.usage())
-    if b.isInstancedInterleavedBuffer() {
-        out.push(",\"isInstancedInterleavedBuffer\":true,\"meshPerAttribute\":")
-        pushNumber(mut out, b.meshPerAttribute())
+pub fn InterleavedBuffer.toJSON(b: InterleavedBuffer, data: Option<SerializationData> = .None) -> str {
+    if data is .Some(tables) && b.ptr != 0 {
+        let key = ibArrayKey(b.ptr)
+        let words = arrayBufferWordsJson(b.array())
+        refFrom<SerializationState>(tables.ptr).edit { s =>
+            pushTableEntry(mut s.arrayKeys, mut s.arrayJson, key, words)
+        }
     }
-    out.push("}")
-    out
+    interleavedBufferJson(b)
 }
 
 // ---- InterleavedBufferAttribute properties ----
@@ -1288,7 +1511,7 @@ pub fn InterleavedBufferAttribute.setOffset(a: BufferAttribute, value: f64) -> B
     a
 }
 
-pub fn InterleavedBufferAttribute.toJSON(a: BufferAttribute, data: Option<Map<str, str>> = .None) -> str {
+pub fn InterleavedBufferAttribute.toJSON(a: BufferAttribute, data: Option<SerializationData> = .None) -> str {
     if a.ptr == 0 { return "{}" }
     let interleaved = a.isInterleavedBufferAttribute()
     if data is .None || !interleaved {
@@ -1316,6 +1539,9 @@ pub fn InterleavedBufferAttribute.toJSON(a: BufferAttribute, data: Option<Map<st
         out
     } else {
         let buffer = a.data()
+        if data is .Some(tables) {
+            recordInterleavedTables(tables, buffer)
+        }
         let out = ""
         out.push("{\"isInterleavedBufferAttribute\":true,\"itemSize\":")
         pushNumber(mut out, a.itemSize())

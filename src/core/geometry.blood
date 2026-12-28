@@ -37,19 +37,20 @@ priv struct GeometryState {
     instanceCount: f64 = std.f64.INFINITY
     parameters: Option<BoxGeometryParameters> = .None
     uuid: str
+    uploadId: u32 = 0
+    width: f64 = 1.0
+    height: f64 = 1.0
+    depth: f64 = 1.0
+    data: u64 = 0
+    disposed: bool = false
 }
 
-// id is the r188 readonly id. uploadId, width, height and depth stay for the current
-// renderer until PRD-003: the box upload path and GLTF data pointer.
+// id is the r188 readonly id. Legacy uploadId, width/height/depth and data live in the
+// shared state until PRD-003 replaces the renderer and loader bridges.
 @derive(Copy)
 pub struct BufferGeometry {
     priv ptr: u64 = 0
     pub id: u32 = 0
-    priv uploadId: u32 = 0
-    priv width: f64 = 1.0
-    priv height: f64 = 1.0
-    priv depth: f64 = 1.0
-    priv data: u64 = 0
 }
 
 priv fn newGeometryState() -> GeometryState {
@@ -77,13 +78,14 @@ priv fn newGeometryState() -> GeometryState {
 
 pub fn BufferGeometry.new() -> BufferGeometry {
     let r = std.web.Ref.new<GeometryState>(newGeometryState())
-    BufferGeometry { ptr: std.web.Ref.id(r), id: counterNext(1), uploadId: 0, width: 1.0, height: 1.0, depth: 1.0, data: 0 }
+    allocRegisterGeometry(std.web.Ref.id(r), std.mem.size_of<GeometryState>())
+    BufferGeometry { ptr: std.web.Ref.id(r), id: counterNext(1) }
 }
 
 // Loaded GLTF geometry carries the old GeometryData cell until PRD-004 replaces it.
 pub fn BufferGeometry.fromData(dataPtr: u64) -> BufferGeometry {
     let g = BufferGeometry.new()
-    g.data = dataPtr
+    geomEdit(g) { s => s.data = dataPtr }
     g
 }
 
@@ -91,6 +93,37 @@ priv fn geomRef(ptr: u64) -> std.web.Ref<GeometryState> { refFrom<GeometryState>
 
 priv fn geomEdit<R>(g: BufferGeometry, apply: (mut GeometryState) -> R from { apply }) -> R {
     geomRef(g.ptr).edit(apply)
+}
+
+priv fn geometryUploadId(g: BufferGeometry) -> u32 {
+    if g.ptr == 0 { return 0 }
+    geomEdit(g) { s => s.uploadId }
+}
+priv fn geometrySetUploadId(g: BufferGeometry, value: u32) {
+    if g.ptr != 0 { geomEdit(g) { s => s.uploadId = value } }
+}
+priv fn geometryWidth(g: BufferGeometry) -> f64 {
+    if g.ptr == 0 { return 1.0 }
+    geomEdit(g) { s => s.width }
+}
+priv fn geometryHeight(g: BufferGeometry) -> f64 {
+    if g.ptr == 0 { return 1.0 }
+    geomEdit(g) { s => s.height }
+}
+priv fn geometryDepth(g: BufferGeometry) -> f64 {
+    if g.ptr == 0 { return 1.0 }
+    geomEdit(g) { s => s.depth }
+}
+priv fn geometrySetSize(g: BufferGeometry, width: f64, height: f64, depth: f64) {
+    if g.ptr != 0 { geomEdit(g) { s =>
+        s.width = width
+        s.height = height
+        s.depth = depth
+    } }
+}
+priv fn geometryData(g: BufferGeometry) -> u64 {
+    if g.ptr == 0 { return 0 }
+    geomEdit(g) { s => s.data }
 }
 
 priv fn copyBox3(b: Box3) -> Box3 {
@@ -984,13 +1017,14 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         .None => .None,
         .Some(a) => .Some(a.duplicate()),
     }
+    let copyCtx = newAttributeCopyContext()
     let sourceAttrs = source.attributes()
     let newAttrs: Map<str, BufferAttribute> = Map.new()
     let attrNames = sourceAttrs.keys()
     for i: u64 in 0..attrNames.len() {
         let key = attrNames[i]
         let value = sourceAttrs.get_cloned_str(key) ?? continue
-        newAttrs.insert(key.clone(), value.duplicate())
+        newAttrs.insert(key.clone(), duplicateAttributeForGeometry(value, mut copyCtx))
     }
     let sourceMorphs = source.morphAttributes()
     let newMorphs: Map<str, Vec<BufferAttribute>> = Map.new()
@@ -999,7 +1033,9 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         let key = morphNames[i]
         let list = sourceMorphs.get_cloned_str(key) ?? Vec.new()
         let copiedList: Vec<BufferAttribute> = Vec.with_capacity(list.len())
-        for j: u64 in 0..list.len() { copiedList.push(list[j].duplicate()) }
+        for j: u64 in 0..list.len() {
+            copiedList.push(duplicateAttributeForGeometry(list[j], mut copyCtx))
+        }
         newMorphs.insert(key.clone(), copiedList)
     }
     let morphRelative = source.morphTargetsRelative()
@@ -1017,10 +1053,11 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let data = source.userData()
     let transformed = geomEdit(source) { s => s.transformed }
     let sourceParams = geomEdit(source) { s => paramsCopy(s.parameters) }
-    g.width = source.width
-    g.height = source.height
-    g.depth = source.depth
+    let sourceSize: [f64; 3] = geomEdit(source) { src => [src.width, src.height, src.depth] }
     geomEdit(g) { s =>
+        s.width = sourceSize[0]
+        s.height = sourceSize[1]
+        s.depth = sourceSize[2]
         s.name = name.clone()
         s.index = newIndex.clone()
         s.attributes = newAttrs.clone()
@@ -1044,10 +1081,10 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
 
 pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     if g.ptr == 0 { return BufferGeometry {} }
-    let copy = BufferGeometry.new()
+    let initialized = BufferGeometry.new()
+    let copy = initialized.copyFrom(g)
     let sourceType = g.type()
     let sourceParams = geomEdit(g) { s => paramsCopy(s.parameters) }
-    let _ = copy.copyFrom(g)
     let sourceInstanced = geomEdit(g) { s => s.isInstanced }
     let sourceCount = geomEdit(g) { s => s.instanceCount }
     geomEdit(copy) { s =>
@@ -1059,9 +1096,30 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     copy
 }
 
+// r188 dispose invalidates GPU resources; CPU state stays usable through every handle.
+// Geometry store teardown reclaims all CPU cells at app shutdown.
 pub fn BufferGeometry.dispose(g: BufferGeometry) {
+    // The renderer treats a zero uploadId as unuploaded, so a render after dispose uploads fresh.
     if g.ptr == 0 { return }
-    std.web.Ref.free(geomRef(g.ptr))
+    geomEdit(g) { s =>
+        s.disposed = true
+        s.uploadId = 0
+    }
+}
+
+// Frees every geometry, attribute, interleaved buffer and typed array allocation held by this
+// store. Call at app teardown; handles are invalid afterward (r188 relies on GC here).
+pub fn geometryStoreTeardown() {
+    let geoms = allocTakeGeometries()
+    for i: u64 in 0..geoms.len() {
+        if geoms[i] != 0 { std.web.Ref.free(geomRef(geoms[i])) }
+    }
+    allocFreeAttributeStore()
+}
+
+// Live CPU bytes registered by this store; used by the dispose-cycle test.
+pub fn geometryLiveBytes() -> f64 {
+    allocLiveBytes().to_f64()
 }
 
 // ---- JSON ----
@@ -1082,6 +1140,8 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
     let params: Option<BoxGeometryParameters> = if g.ptr != 0 {
         geomEdit(g) { s => paramsCopy(s.parameters) }
     } else { .None }
+    let instanced = g.ptr != 0 && geomEdit(g) { s => s.isInstanced }
+    let instanceCount = if g.ptr != 0 { geomEdit(g) { s => s.instanceCount } } else { std.f64.INFINITY }
     let reportedType = if params is .Some(_) && transformed { "BufferGeometry" } else { gType }
     out.push(",\"type\":")
     out.push(std.json.encode(reportedType))
@@ -1111,29 +1171,22 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
         pushNumber(mut out, p.heightSegments)
         out.push(",\"depthSegments\":")
         pushNumber(mut out, p.depthSegments)
+        if instanced {
+            out.push(",\"instanceCount\":")
+            pushNumber(mut out, instanceCount)
+            out.push(",\"isInstancedBufferGeometry\":true")
+        }
         out.push("}")
         return out
     }
-    out.push(",\"data\":{\"attributes\":{")
+    let tables = SerializationData.new()
     let attrs = g.attributes()
+    let attrText = ""
     let names = attrs.keys()
     for i: u64 in 0..names.len() {
-        pushJsonKey(mut out, names[i], i == 0)
+        pushJsonKey(mut attrText, names[i], i == 0)
         let attr = attrs.get_cloned_str(names[i]) ?? BufferAttribute {}
-        out.push(attr.toJSON())
-    }
-    out.push("}")
-    if g.getIndex() is .Some(index) {
-        out.push(",\"index\":{\"type\":")
-        out.push(std.json.encode(TypedArray.typeName(index.array())))
-        out.push(",\"array\":[")
-        let array = index.array()
-        let n = TypedArray.len(array)
-        for i: u64 in 0..n {
-            if i > 0 { out.push(",") }
-            pushNumber(mut out, TypedArray.get(array, i.to_f64()))
-        }
-        out.push("]}")
+        attrText.push(attr.toJSON(.Some(tables)))
     }
     let morphs = g.morphAttributes()
     let morphNames = morphs.keys()
@@ -1147,10 +1200,37 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
             morphText.push("[")
             for j: u64 in 0..list.len() {
                 if j > 0 { morphText.push(",") }
-                morphText.push(list[j].toJSON())
+                morphText.push(list[j].toJSON(.Some(tables)))
             }
             morphText.push("]")
         }
+    }
+    let interleavedTables = serializationInterleavedJson(tables)
+    let arrayTables = serializationArrayBuffersJson(tables)
+    out.push(",\"data\":{\"attributes\":{")
+    out.push(attrText)
+    out.push("}")
+    if g.getIndex() is .Some(index) {
+        out.push(",\"index\":{\"type\":")
+        out.push(std.json.encode(TypedArray.typeName(index.array())))
+        out.push(",\"array\":[")
+        let array = index.array()
+        let n = TypedArray.len(array)
+        for i: u64 in 0..n {
+            if i > 0 { out.push(",") }
+            pushNumber(mut out, TypedArray.get(array, i.to_f64()))
+        }
+        out.push("]}")
+    }
+    if interleavedTables.len > 0 {
+        out.push(",\"interleavedBuffers\":{")
+        out.push(interleavedTables)
+        out.push("}")
+    }
+    if arrayTables.len > 0 {
+        out.push(",\"arrayBuffers\":{")
+        out.push(arrayTables)
+        out.push("}")
     }
     if hasMorphs {
         out.push(",\"morphAttributes\":{")
@@ -1185,6 +1265,12 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
         pushNumber(mut out, sp.radius)
         out.push("}")
     }
-    out.push("}}")
+    out.push("}")
+    if instanced {
+        out.push(",\"instanceCount\":")
+        pushNumber(mut out, instanceCount)
+        out.push(",\"isInstancedBufferGeometry\":true")
+    }
+    out.push("}")
     out
 }

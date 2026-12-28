@@ -324,7 +324,7 @@ pub fn interleaved(mut out: [f64]) -> u32 {
     let cb = ib.onUploadCallback()
     cb()
     put(mut out, mut cursor, bumps())
-    putStr(ib.toJSON(.Some(Map.new())), mut out, mut cursor)
+    putStr(ib.toJSON(.Some(three.SerializationData.new())), mut out, mut cursor)
 
     let a = ibF([1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32, 9.0f32], 3.0)
     let b = ibF([0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32], 3.0)
@@ -371,7 +371,7 @@ pub fn interleaved(mut out: [f64]) -> u32 {
     let _ = iibcopy.copyFrom(iib)
     putBool(iibcopy.isInstancedInterleavedBuffer(), mut out, mut cursor)
     put(mut out, mut cursor, iibcopy.meshPerAttribute())
-    putStr(iib.toJSON(.Some(Map.new())), mut out, mut cursor)
+    putStr(iib.toJSON(.Some(three.SerializationData.new())), mut out, mut cursor)
     let iibdup = iib.duplicate()
     putBool(iibdup.isInstancedInterleavedBuffer(), mut out, mut cursor)
     put(mut out, mut cursor, iibdup.meshPerAttribute())
@@ -463,7 +463,7 @@ pub fn interleaved(mut out: [f64]) -> u32 {
 
     // Interleaved JSON and clone without data.
     putStr(ia.toJSON(.None), mut out, mut cursor)
-    putStr(ia.toJSON(.Some(Map.new())), mut out, mut cursor)
+    putStr(ia.toJSON(.Some(three.SerializationData.new())), mut out, mut cursor)
     let iaclone = ia.duplicate()
     putBool(iaclone.isInterleavedBufferAttribute(), mut out, mut cursor)
     putBool(iaclone.isBufferAttribute(), mut out, mut cursor)
@@ -1098,13 +1098,36 @@ pub fn shared(mut out: [f64]) -> u32 {
     b.dispose()
     a.dispose()
     a4.dispose()
+
+    // r188 dispose invalidates GPU resources; aliases keep using the geometry and attribute data.
+    let gd = three.BufferGeometry.new()
+    let gd2 = gd
+    let ad = three.Float32BufferAttribute.new([1.0f32, 2.0f32, 3.0f32], 1.0)
+    let ad2 = ad
+    let _ = gd.setAttribute("position", ad)
+    gd.dispose()
+    ad.dispose()
+    putBool(gd2.hasAttribute("position"), mut out, mut cursor)
+    if gd2.getAttribute("position") is .Some(aa) {
+        put(mut out, mut cursor, aa.getX(0.0))
+        put(mut out, mut cursor, aa.getY(0.0))
+        put(mut out, mut cursor, aa.getZ(0.0))
+    }
+    let _ = ad2.setX(0.0, 42.0)
+    put(mut out, mut cursor, ad.getX(0.0))
+    put(mut out, mut cursor, ad2.getY(0.0))
     cursor.to_u32()
 }
 
 @export("cycles")
 pub fn cycles(count: f64, mut out: [f64]) -> u32 {
     let cursor = 0u64
+    three.geometryStoreTeardown()
+    let baseline = three.geometryLiveBytes()
     let n = count.to_u64()
+    let probeGeo = three.BufferGeometry.new()
+    let probeAttr = three.Float32BufferAttribute.new([0.0f32], 1.0)
+    let probeBox = three.BufferGeometry.new()
     for iter: u64 in 0..n {
         let g = three.BufferGeometry.new()
         let p = three.Float32BufferAttribute.new([0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32], 3.0)
@@ -1121,18 +1144,163 @@ pub fn cycles(count: f64, mut out: [f64]) -> u32 {
         let _ = g.setMorphAttributes(mmap)
         g.addGroup(0.0, 3.0, 0.0)
         let _ = g.setName("cycle")
-        if g.getIndex() is .Some(ix) { ix.dispose() }
+        g.dispose()
         p.dispose()
         nn.dispose()
         ma.dispose()
-        g.dispose()
         let box = three.BoxGeometry.new()
-        if box.getAttribute("position") is .Some(a) { a.dispose() }
-        if box.getAttribute("normal") is .Some(a) { a.dispose() }
-        if box.getAttribute("uv") is .Some(a) { a.dispose() }
-        if box.getIndex() is .Some(a) { a.dispose() }
         box.dispose()
+        if iter == 0 {
+            probeGeo = g
+            probeAttr = p
+            probeBox = box
+        }
     }
+    putBool(probeGeo.hasAttribute("position"), mut out, mut cursor)
+    if probeGeo.getAttribute("position") is .Some(pa) {
+        put(mut out, mut cursor, pa.getX(0.0))
+        put(mut out, mut cursor, pa.getY(0.0))
+        put(mut out, mut cursor, pa.getZ(0.0))
+    }
+    put(mut out, mut cursor, probeAttr.getX(1.0))
+    putBool(probeBox.hasAttribute("position"), mut out, mut cursor)
+    put(mut out, mut cursor, baseline)
+    let liveAfterCycles = three.geometryLiveBytes()
+    putBool(liveAfterCycles > baseline, mut out, mut cursor)
+    three.geometryStoreTeardown()
+    putBool(three.geometryLiveBytes() == baseline, mut out, mut cursor)
     put(mut out, mut cursor, n.to_f64())
+    cursor.to_u32()
+}
+
+@export("render_box")
+pub fn render_box(useDuplicate: f64, mut out: [u32]) -> u32 {
+    let original = three.BoxGeometry.new(10.0, 20.0, 30.0)
+    let geometry = if useDuplicate != 0.0 { original.duplicate() } else { original }
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(400.0, 300.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera.position.set(0.0, 0.0, 50.0)
+    let scene = three.Scene.new()
+    let material = three.MeshBasicMaterial.new(three.MeshBasicMaterialParameters { color: 0x44aa88 })
+    let mesh = three.Mesh.new(geometry, material)
+    let _ = scene.add(mesh)
+    renderer.render(mut scene, mut camera)
+    renderer.flush(mut out)
+}
+
+@export("interleaved_copy")
+pub fn interleaved_copy(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let ib = ibF([1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32, 9.0f32, 10.0f32, 11.0f32, 12.0f32], 4.0)
+    let _ = ib.setUsage(35048.0)
+    let pos = three.InterleavedBufferAttribute.new(ib, 3.0, 0.0)
+    let _ = pos.setName("pos")
+    let uv = three.InterleavedBufferAttribute.new(ib, 1.0, 3.0)
+    let mp = three.InterleavedBufferAttribute.new(ib, 3.0, 1.0)
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", pos)
+    let _ = g.setAttribute("uv", uv)
+    let mmap: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let mlist: Vec<three.BufferAttribute> = Vec.with_capacity(1)
+    mlist.push(mp)
+    mmap.insert("position".clone(), mlist)
+    let _ = g.setMorphAttributes(mmap)
+    let _ = g.setMorphTargetsRelative(true)
+    let copy = g.duplicate()
+    if copy.getAttribute("position") is .Some(cp) {
+        putBool(cp.isInterleavedBufferAttribute(), mut out, mut cursor)
+        putBool(cp.isBufferAttribute(), mut out, mut cursor)
+        put(mut out, mut cursor, cp.itemSize())
+        put(mut out, mut cursor, cp.offset())
+        putBool(cp.normalized(), mut out, mut cursor)
+        put(mut out, mut cursor, cp.count())
+        putStr(cp.name(), mut out, mut cursor)
+        let cb = cp.data()
+        putBool(cb.isInstancedInterleavedBuffer(), mut out, mut cursor)
+        put(mut out, mut cursor, cb.stride())
+        put(mut out, mut cursor, cb.usage())
+        putBool(cb.uuid() != ib.uuid(), mut out, mut cursor)
+        if copy.getAttribute("uv") is .Some(cu) {
+            put(mut out, mut cursor, cu.offset())
+            putBool(cu.data().uuid() == cb.uuid(), mut out, mut cursor)
+        }
+        let cmorphs = copy.morphAttributes()
+        if cmorphs.get_cloned_str("position") is .Some(list) {
+            if list.len() > 0 {
+                putBool(list[0].data().uuid() == cb.uuid(), mut out, mut cursor)
+                put(mut out, mut cursor, list[0].offset())
+            }
+        }
+        let _ = cp.setX(0.0, 99.0)
+        put(mut out, mut cursor, three.TypedArray.get(cb.array(), 0.0))
+        let src = ib.array()
+        put(mut out, mut cursor, three.TypedArray.get(src, 0.0))
+        if copy.getAttribute("uv") is .Some(cu) {
+            put(mut out, mut cursor, cu.getX(0.0))
+        }
+        putStr(three.TypedArray.typeName(cb.array()), mut out, mut cursor)
+    }
+    let iib = iibF([0.0f32, 1.0f32, 2.0f32, 0.0f32, 3.0f32, 4.0f32, 5.0f32, 0.0f32], 4.0, 7.0)
+    let _ = iib.setUsage(35048.0)
+    let iv = three.InterleavedBufferAttribute.new(iib, 3.0, 0.0)
+    let g2 = three.BufferGeometry.new()
+    let _ = g2.setAttribute("position", iv)
+    let c2 = g2.duplicate()
+    if c2.getAttribute("position") is .Some(v2) {
+        let b2 = v2.data()
+        putBool(b2.isInstancedInterleavedBuffer(), mut out, mut cursor)
+        put(mut out, mut cursor, b2.meshPerAttribute())
+        put(mut out, mut cursor, b2.usage())
+        put(mut out, mut cursor, b2.stride())
+        putBool(b2.uuid() != iib.uuid(), mut out, mut cursor)
+    }
+    cursor.to_u32()
+}
+
+priv fn buildInterleavedJsonGeometry() -> three.BufferGeometry {
+    let ib = ibF([1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32, 9.0f32, 10.0f32, 11.0f32, 12.0f32], 4.0)
+    let _ = ib.setUsage(35048.0)
+    let iib = iibF([0.0f32, 1.0f32, 2.0f32, 0.0f32, 3.0f32, 4.0f32, 5.0f32, 0.0f32], 4.0, 7.0)
+    let _ = iib.setUsage(35048.0)
+    let pos = three.InterleavedBufferAttribute.new(ib, 3.0, 0.0)
+    let uv = three.InterleavedBufferAttribute.new(ib, 1.0, 3.0)
+    let color = three.InterleavedBufferAttribute.new(iib, 3.0, 0.0)
+    let _ = color.setNormalized(true)
+    let mp = three.InterleavedBufferAttribute.new(ib, 3.0, 2.0)
+    let g = three.BufferGeometry.new()
+    let _ = g.setName("interleaved")
+    let _ = g.setAttribute("position", pos)
+    let _ = g.setAttribute("uv", uv)
+    let _ = g.setAttribute("color", color)
+    let idxv: Vec<u32> = [0u32, 1u32, 2u32]
+    let _ = g.setIndex(idxv)
+    let mmap: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let mlist: Vec<three.BufferAttribute> = Vec.with_capacity(1)
+    mlist.push(mp)
+    mmap.insert("position".clone(), mlist)
+    let _ = g.setMorphAttributes(mmap)
+    let _ = g.setMorphTargetsRelative(true)
+    g.addGroup(0.0, 3.0, 1.0)
+    g
+}
+
+@export("interleaved_json")
+pub fn interleaved_json(mut out: [f64]) -> u32 {
+    let g = buildInterleavedJsonGeometry()
+    let cursor = 0u64
+    putStr(g.toJSON(), mut out, mut cursor)
+    cursor.to_u32()
+}
+
+@export("instanced_json")
+pub fn instanced_json(mut out: [f64]) -> u32 {
+    let g = three.InstancedBufferGeometry.new()
+    let _ = g.setName("instanced")
+    let _ = g.setInstanceCount(10.0)
+    let _ = g.setAttribute("position", three.Float32BufferAttribute.new([1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32], 3.0))
+    let cursor = 0u64
+    putStr(g.toJSON(), mut out, mut cursor)
     cursor.to_u32()
 }

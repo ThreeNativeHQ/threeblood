@@ -18,6 +18,14 @@ function run(name) {
   return new Trace(view)
 }
 
+function runString(name) {
+  const count = e[name](outPtr, OUT_CAPACITY)
+  const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
+  const value = t.str()
+  assert.equal(t.i, t.view.length, `${name}: unconsumed trace`)
+  return value
+}
+
 class Trace {
   constructor(view) { this.view = view; this.i = 0 }
   num() { return this.view[this.i++] }
@@ -93,6 +101,42 @@ function compareJson(actual, expected, label) {
   } else assert.equal(actual, expected, label)
 }
 
+// Canonicalize random UUID table keys/values in r188 geometry JSON so both sides compare.
+function normalizeGeometryJson(input) {
+  const obj = JSON.parse(JSON.stringify(input))
+  if (typeof obj.uuid === 'string') obj.uuid = 'UUID'
+  const data = obj.data
+  if (!data) return obj
+  const ibLabels = new Map(), abLabels = new Map()
+  const ibLabel = id => { if (!ibLabels.has(id)) ibLabels.set(id, `IB${ibLabels.size}`); return ibLabels.get(id) }
+  const abLabel = id => { if (!abLabels.has(id)) abLabels.set(id, `AB${abLabels.size}`); return abLabels.get(id) }
+  const normAttr = a => {
+    if (a && a.isInterleavedBufferAttribute) {
+      assert.equal(typeof a.data, 'string', 'interleaved attribute data uuid')
+      a.data = ibLabel(a.data)
+    }
+  }
+  for (const v of Object.values(data.attributes || {})) normAttr(v)
+  if (data.morphAttributes) for (const arr of Object.values(data.morphAttributes)) for (const v of arr) normAttr(v)
+  if (data.interleavedBuffers) {
+    const out = {}
+    for (const [id, entry] of Object.entries(data.interleavedBuffers)) {
+      assert.equal(entry.uuid, id, 'interleavedBuffers entry uuid matches its key')
+      const e = { ...entry, uuid: ibLabel(id) }
+      assert.equal(typeof e.buffer, 'string', 'interleaved buffer key')
+      e.buffer = abLabel(e.buffer)
+      out[e.uuid] = e
+    }
+    data.interleavedBuffers = out
+  }
+  if (data.arrayBuffers) {
+    const out = {}
+    for (const [id, arr] of Object.entries(data.arrayBuffers)) out[abLabel(id)] = arr
+    data.arrayBuffers = out
+  }
+  return obj
+}
+
 const m4arr = [2.0, 0.5, -0.25, 0.0, 0.0, 1.5, 0.25, 0.0, 0.5, -0.5, 3.0, 0.0, 0.3, -0.2, 0.1, 1.0]
 const m4 = new THREE.Matrix4().fromArray(m4arr)
 const m3arr = [2.0, 0.5, -0.25, 0.0, 1.5, 0.25, 0.5, -0.5, 3.0]
@@ -101,8 +145,10 @@ const m3 = new THREE.Matrix3().fromArray(m3arr)
 // ---------- BufferAttribute ----------
 {
   const E = new Expected()
-  emitCommon(E, new THREE.Float32BufferAttribute([1.5, -2.25, 3.0, 4.5], 4))
-  emitCommon(E, new THREE.Float16BufferAttribute([1.5, -2.25, 3.0, 4.5], 4))
+  const f32Attr = new THREE.Float32BufferAttribute([1.5, -2.25, 3.0, 4.5], 4)
+  emitCommon(E, f32Attr)
+  const f16Attr = new THREE.Float16BufferAttribute([1.5, -2.25, 3.0, 4.5], 4)
+  emitCommon(E, f16Attr)
   emitCommon(E, new THREE.Int8BufferAttribute([-128, -5, 7, 100], 4))
   emitCommon(E, new THREE.Uint8BufferAttribute([0, 5, 200, 255], 4))
   emitCommon(E, new THREE.Uint8ClampedBufferAttribute([0, 5, 200, 255], 4))
@@ -112,7 +158,7 @@ const m3 = new THREE.Matrix3().fromArray(m3arr)
   emitCommon(E, new THREE.Uint32BufferAttribute([0, 1000, 4000000000, 4294967295], 4))
   emitCommon(E, new THREE.BufferAttribute(new Float32Array([1.5, -2.25, 3.0, 4.5]), 4))
   emitCommon(E, new THREE.BufferAttribute(new Uint8Array([0, 255, 128, 64]), 1, true))
-  E.bool(true); E.bool(true) // id > 0, increasing
+  E.bool(f32Attr.id >= 0); E.bool(f16Attr.id > f32Attr.id)
 
   const a = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]), 4, false)
   a.setX(1, a.getX(1) * -1); a.setY(1, a.getY(1) * -1); a.setZ(0, a.getZ(0) * -1); a.setW(0, a.getW(0) * -1)
@@ -496,6 +542,31 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   const btd = bt.clone()
   const jbtd = btd.toJSON(); jbtd.uuid = 'UUID'; E.json(jbtd)
   check('box', E)
+
+  // A duplicated non-unit box must upload its source dimensions through the renderer bridge.
+  const frameCap = 1024
+  const framePtr = e.blood_alloc(frameCap * 4, 16)
+  const originalWords = e.render_box(0, framePtr, frameCap)
+  const originalFrame = Array.from(new Uint32Array(e.memory.buffer, framePtr, originalWords))
+  const duplicateWords = e.render_box(1, framePtr, frameCap)
+  const duplicateFrame = Array.from(new Uint32Array(e.memory.buffer, framePtr, duplicateWords))
+  assert.equal(duplicateWords > 0, true)
+  assert.deepEqual(duplicateFrame, originalFrame, 'duplicated box uploads the same frame as the source')
+  assert.equal(originalFrame[7], 1, 'geometry upload command')
+  const vertexCount = originalFrame[9], indexCount = originalFrame[10]
+  assert.equal(vertexCount, 72); assert.equal(indexCount, 36)
+  const view = new DataView(new Uint32Array(originalFrame).buffer)
+  let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < vertexCount; i += 3) {
+    for (let axis = 0; axis < 3; axis++) {
+      const value = view.getFloat32((11 + i + axis) * 4, true)
+      min[axis] = Math.min(min[axis], value); max[axis] = Math.max(max[axis], value)
+    }
+  }
+  const refBox = new THREE.BoxGeometry(10, 20, 30); refBox.computeBoundingBox()
+  const rb = refBox.boundingBox
+  assert.deepEqual(min, [rb.min.x, rb.min.y, rb.min.z])
+  assert.deepEqual(max, [rb.max.x, rb.max.y, rb.max.z])
 }
 
 // ---------- sharing and dispose cycles ----------
@@ -521,14 +592,34 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   const a3 = a; a3.setX(1, 8); E.num(a.getX(1))
   const a4 = a.clone(); a4.setX(1, 7)
   E.num(a.getX(1)); E.num(a4.getX(1))
+  const gd = new THREE.BufferGeometry(), gd2 = gd
+  const ad = new THREE.Float32BufferAttribute([1, 2, 3], 1), ad2 = ad
+  gd.setAttribute('position', ad)
+  gd.dispose(); ad.dispose()
+  E.bool(gd2.hasAttribute('position'))
+  const gda = gd2.getAttribute('position')
+  E.num(gda.getX(0)); E.num(gda.getY(0)); E.num(gda.getZ(0))
+  ad2.setX(0, 42)
+  E.num(ad.getX(0)); E.num(ad2.getY(0))
   check('shared', E)
 
-  const baseline = e.memory.buffer.byteLength
-  const count = e.cycles(100, outPtr, OUT_CAPACITY)
-  assert.equal(count, 1)
-  const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
-  assert.equal(t.num(), 100)
-  assert.equal(e.memory.buffer.byteLength, baseline, 'geometry dispose cycles leaked memory')
+  function runCycles() {
+    const count = e.cycles(100, outPtr, OUT_CAPACITY)
+    const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
+    assert.equal(t.bool(), true) // disposed geometry alias still has its attribute
+    assert.equal(t.num(), 0); assert.equal(t.num(), 0); assert.equal(t.num(), 0)
+    assert.equal(t.num(), 1) // disposed attribute alias still keeps data
+    assert.equal(t.bool(), true) // disposed BoxGeometry keeps its attributes
+    assert.equal(t.num(), 0) // teardown baseline
+    assert.equal(t.bool(), true) // cycles hold live allocations before teardown
+    assert.equal(t.bool(), true) // teardown returns live allocations to baseline
+    assert.equal(t.num(), 100)
+    assert.equal(t.i, t.view.length)
+  }
+  runCycles()
+  const afterFirst = e.memory.buffer.byteLength
+  runCycles()
+  assert.equal(e.memory.buffer.byteLength, afterFirst, '100 create and dispose cycles return memory to the baseline')
 }
 
 // ---------- InterleavedBuffer, InterleavedBufferAttribute, InstancedInterleavedBuffer ----------
@@ -632,4 +723,90 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
 
   check('interleaved', E)
 }
-console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing and 100 dispose cycles matched r188')
+
+// ---------- interleaved geometry copy keeps shared cloned buffers ----------
+{
+  const E = new Expected()
+  const ib = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), 4)
+  ib.setUsage(THREE.DynamicDrawUsage)
+  const pos = new THREE.InterleavedBufferAttribute(ib, 3, 0)
+  pos.name = 'pos'
+  const uv = new THREE.InterleavedBufferAttribute(ib, 1, 3)
+  const mp = new THREE.InterleavedBufferAttribute(ib, 3, 1)
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', pos); g.setAttribute('uv', uv)
+  g.morphAttributes = { position: [mp] }
+  g.morphTargetsRelative = true
+  const copy = g.clone()
+  const cp = copy.getAttribute('position'), cu = copy.getAttribute('uv'), cm = copy.morphAttributes.position[0]
+  E.bool(cp.isInterleavedBufferAttribute === true); E.bool(cp.isBufferAttribute === true)
+  E.num(cp.itemSize); E.num(cp.offset); E.bool(cp.normalized); E.num(cp.count); E.str(cp.name)
+  E.bool(cp.data.isInstancedInterleavedBuffer === true)
+  E.num(cp.data.stride); E.num(cp.data.usage); E.bool(cp.data.uuid !== ib.uuid)
+  E.num(cu.offset); E.bool(cu.data.uuid === cp.data.uuid)
+  E.bool(cm.data.uuid === cp.data.uuid); E.num(cm.offset)
+  cp.setX(0, 99)
+  E.num(cp.data.array[0]); E.num(ib.array[0]); E.num(cu.getX(0)); E.str(cp.data.array.constructor.name)
+  const iib = new THREE.InstancedInterleavedBuffer(new Float32Array([0, 1, 2, 0, 3, 4, 5, 0]), 4, 7)
+  iib.setUsage(THREE.DynamicDrawUsage)
+  const iv = new THREE.InterleavedBufferAttribute(iib, 3, 0)
+  const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', iv)
+  const c2 = g2.clone(); const b2 = c2.getAttribute('position').data
+  E.bool(b2.isInstancedInterleavedBuffer === true); E.num(b2.meshPerAttribute); E.num(b2.usage); E.num(b2.stride); E.bool(b2.uuid !== iib.uuid)
+  check('interleaved_copy', E)
+}
+
+// ---------- interleaved geometry JSON tables and r188 loader round-trip ----------
+{
+  const actualJson = JSON.parse(runString('interleaved_json'))
+  const ib = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), 4)
+  ib.setUsage(THREE.DynamicDrawUsage)
+  const iib = new THREE.InstancedInterleavedBuffer(new Float32Array([0, 1, 2, 0, 3, 4, 5, 0]), 4, 7)
+  iib.setUsage(THREE.DynamicDrawUsage)
+  const g = new THREE.BufferGeometry()
+  g.name = 'interleaved'
+  g.setAttribute('position', new THREE.InterleavedBufferAttribute(ib, 3, 0))
+  g.setAttribute('uv', new THREE.InterleavedBufferAttribute(ib, 1, 3))
+  g.setAttribute('color', new THREE.InterleavedBufferAttribute(iib, 3, 0, true))
+  g.setIndex([0, 1, 2])
+  g.morphAttributes = { position: [new THREE.InterleavedBufferAttribute(ib, 3, 2)] }
+  g.morphTargetsRelative = true
+  g.addGroup(0, 3, 1)
+  const expectedJson = JSON.parse(JSON.stringify(g.toJSON()))
+  compareJson(normalizeGeometryJson(actualJson), normalizeGeometryJson(expectedJson), 'interleaved geometry json')
+
+  const restored = new THREE.BufferGeometryLoader().parse(actualJson)
+  assert.equal(restored.name, 'interleaved')
+  assert.equal(restored.morphTargetsRelative, true)
+  assert.equal(restored.groups.length, 1)
+  assert.equal(restored.groups[0].count, 3)
+  const rp = restored.getAttribute('position'), ru = restored.getAttribute('uv'), rc = restored.getAttribute('color')
+  const rm = restored.morphAttributes.position[0]
+  assert.equal(rp.isInterleavedBufferAttribute, true)
+  assert.equal(ru.isInterleavedBufferAttribute, true)
+  assert.equal(rc.isInterleavedBufferAttribute, true)
+  assert.equal(rm.isInterleavedBufferAttribute, true)
+  assert.equal(rp.data, ru.data); assert.equal(rp.data, rm.data)
+  assert.equal(rp.data.stride, 4); assert.equal(rp.data.usage, THREE.DynamicDrawUsage)
+  assert.deepEqual(Array.from(rp.data.array), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+  assert.equal(ru.offset, 3); assert.equal(rm.offset, 2)
+  assert.equal(rc.normalized, true); assert.equal(rc.offset, 0)
+  assert.equal(rc.data.isInstancedInterleavedBuffer, true)
+  assert.equal(rc.data.meshPerAttribute, 7); assert.equal(rc.data.usage, THREE.DynamicDrawUsage)
+  assert.deepEqual(Array.from(restored.getIndex().array), [0, 1, 2])
+}
+
+// ---------- instanced geometry JSON keeps type and finite instance count ----------
+{
+  const actual = JSON.parse(runString('instanced_json'))
+  const ig = new THREE.InstancedBufferGeometry()
+  ig.name = 'instanced'; ig.instanceCount = 10
+  ig.setAttribute('position', new THREE.Float32BufferAttribute([1, 2, 3, 4, 5, 6], 3))
+  compareJson(normalizeGeometryJson(actual), normalizeGeometryJson(ig.toJSON()), 'instanced geometry json')
+  const restored = new THREE.BufferGeometryLoader().parse(actual)
+  assert.equal(restored.isInstancedBufferGeometry, true)
+  assert.equal(restored.instanceCount, 10)
+  assert.equal(restored.name, 'instanced')
+  assert.deepEqual(Array.from(restored.getAttribute('position').array), [1, 2, 3, 4, 5, 6])
+}
+console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing, copy/JSON and dispose cycles matched r188')
