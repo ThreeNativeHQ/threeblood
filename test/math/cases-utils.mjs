@@ -14,6 +14,7 @@ export default function (THREE, add) {
   const near = (a, b, label) => {
     if (Object.is(a, b)) return
     if (Number.isNaN(a) && Number.isNaN(b)) return
+    if (b === 0) throw new Error(`${label}: ${a} != ${b}`)
     if (Math.abs(a - b) <= 1e-10 + 1e-10 * Math.abs(b)) return
     throw new Error(`${label}: ${a} != ${b}`)
   }
@@ -84,6 +85,10 @@ export default function (THREE, add) {
     const setRgbE = new THREE.Color().setRGB(r, g, b, THREE.LinearSRGBColorSpace)
     const exp6 = [...triple(setRgbC), ...triple(setRgbD), ...triple(setRgbE)]
     add(`Color.setRGB/${row.name}`, 'color', mk(4, i.slice(1)), out => nearArr(out, exp6, 'Color.setRGB'), outLen)
+    const crgb = new THREE.Color(r, g, b)
+    add(`Color.newRGB/${row.name}`, 'color', [18, ...row.v], out => nearArr(out, triple(crgb), 'Color.newRGB'), 3)
+    const csetrgb = new THREE.Color(0.25, 0.5, 0.75).set(r, g, b)
+    add(`Color.setRGBArgs/${row.name}`, 'color', [19, ...row.v], out => nearArr(out, triple(csetrgb), 'Color.setRGBArgs'), 3)
   }
   hexes.forEach(h => {
     const hh = h
@@ -135,6 +140,23 @@ export default function (THREE, add) {
       THREE.ColorManagement.workingColorSpace === THREE.LinearSRGBColorSpace ? 1 : 0
     ]
     add(`Color.arrMatrix/${row.name}`, 'color', mi, out => nearArr(out, exp, 'Color.arrMatrix'), outLen)
+  }
+
+  {
+    const prev = THREE.ColorManagement.enabled
+    THREE.ColorManagement.enabled = false
+    const off = THREE.ColorManagement.enabled
+    const c = new THREE.Color(0.25, 0.5, 0.75)
+    c.setRGB(0.5, 0.5, 0.5, THREE.SRGBColorSpace)
+    const d = new THREE.Color(0.25, 0.5, 0.75)
+    THREE.ColorManagement.convert(d, THREE.SRGBColorSpace, THREE.LinearSRGBColorSpace)
+    THREE.ColorManagement.enabled = true
+    const on = THREE.ColorManagement.enabled
+    const e = new THREE.Color(0.25, 0.5, 0.75)
+    e.setRGB(0.5, 0.5, 0.5, THREE.SRGBColorSpace)
+    THREE.ColorManagement.enabled = prev
+    const exp = [...triple(c), ...triple(d), off ? 1 : 0, ...triple(e), on ? 1 : 0]
+    add('ColorManagement.enabled', 'color', [17, 0, 0, 0], out => nearArr(out, exp, 'ColorManagement.enabled'), 11)
   }
 
   // ---------- MathUtils ----------
@@ -346,5 +368,34 @@ export default function (THREE, add) {
     for (const t of seq) exp.push(...Array.from(it.evaluate(t)))
     const inp = [5, ...seq, 0, 0, 0, 0, 0, 0]
     add(`Interpolant.evaluateSequence(${seq.join(',')})`, 'interp_methods', inp, out => nearArr(out, exp, 'evaluateSequence'), 10)
+  }
+  {
+    const first = new Float64Array(2)
+    const li = new THREE.LinearInterpolant(new Float64Array([0, 1]), new Float64Array([1, 3, 2, 4]), 2, first)
+    const res = li.evaluate(0.5)
+    const exp = [first[0], first[1], li.resultBuffer === first ? 1 : 0, res[0], res[1]]
+    const second = new Float64Array(2)
+    li.resultBuffer = second
+    const res2 = li.evaluate(0.25)
+    exp.push(second[0], second[1], first[0], first[1], li.resultBuffer === second ? 1 : 0, res2[0], res2[1])
+    add('Interpolant.sharedResultBuffer', 'interp_methods', baseInput(6), out => nearArr(out, exp, 'sharedResultBuffer'), 12)
+  }
+  {
+    const ppq = new Float64Array([0, 1, 2, 3])
+    const svq = new Float64Array([
+      0, 0, 0, 1,
+      0.7071067811865476, 0, 0, 0.7071067811865476,
+      0, 0.7071067811865476, 0, 0.7071067811865476,
+      0, 0, 0.7071067811865476, 0.7071067811865476
+    ])
+    const rb = new Float64Array(4)
+    const qit = new THREE.QuaternionLinearInterpolant(ppq, svq, 4, rb)
+    const res = qit.evaluate(1.25)
+    add('QuaternionLinearInterpolant.noAlloc', 'interp_methods', baseInput(7), out => {
+      if (out[0] !== 0) throw new Error('quaternion interpolation heap allocations: ' + out[0])
+      if (out[1] !== 0) throw new Error('quaternion interpolation buffer copies: ' + out[1])
+      nearArr(out.slice(2, 6), Array.from(res), 'quaternion interpolation')
+      nearArr(out.slice(2, 6), Array.from(rb), 'quaternion result buffer')
+    }, 6)
   }
 }

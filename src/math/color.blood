@@ -9,7 +9,23 @@ pub struct HSL { h: f64 = 0.0, s: f64 = 0.0, l: f64 = 0.0 }
 // zero-size struct. The built-in spaces are linear-srgb (working) and srgb.
 pub struct ColorManagement {}
 
-pub fn ColorManagement.enabled() -> bool { true }
+priv const COLOR_MGMT_SLOT: u64 = 14
+
+pub fn ColorManagement.enabled() -> bool {
+    let ptr = std.web.root(COLOR_MGMT_SLOT)
+    if ptr == 0 { return true }
+    std.web.load<u64>(ptr) != 0
+}
+
+pub fn ColorManagement.setEnabled(enabled: bool) {
+    let ptr = std.web.root(COLOR_MGMT_SLOT)
+    if ptr == 0 {
+        ptr = std.web.cells<u64>(1)
+        std.web.setRoot(COLOR_MGMT_SLOT, ptr)
+    }
+    std.web.store<u64>(ptr, if enabled { 1 } else { 0 })
+}
+
 pub fn ColorManagement.workingColorSpace() -> str { LinearSRGBColorSpace }
 
 priv fn srgbToLinear(c: f64) -> f64 {
@@ -62,6 +78,7 @@ pub fn ColorManagement.getLuminanceCoefficients(mut target: Vector3, colorSpace:
 
 pub trait ColorSource {
     fn applyColor(v: Self, color: Color) -> Color from {}
+    fn rgbChannel(v: Self) -> Option<f64> from {}
 }
 
 impl ColorSource for u32 {
@@ -70,6 +87,7 @@ impl ColorSource for u32 {
         let _ = c.setHex(v)
         c
     }
+    fn rgbChannel(v: u32) -> Option<f64> { let _ = v; .None }
 }
 
 impl ColorSource for str {
@@ -78,6 +96,7 @@ impl ColorSource for str {
         let _ = c.setStyle(v)
         c
     }
+    fn rgbChannel(v: str) -> Option<f64> { let _ = v; .None }
 }
 
 impl ColorSource for Color {
@@ -88,19 +107,53 @@ impl ColorSource for Color {
         c.b = v.b
         c
     }
+    fn rgbChannel(v: Color) -> Option<f64> { let _ = v; .None }
+}
+
+impl ColorSource for f64 {
+    fn applyColor(v: f64, color: Color) -> Color {
+        let c = color
+        let _ = c.setHex(v.to_u32())
+        c
+    }
+    fn rgbChannel(v: f64) -> Option<f64> { .Some(v) }
 }
 
 @derive(Copy)
 pub struct Color { r: f64 = 1.0, g: f64 = 1.0, b: f64 = 1.0 }
 
-pub fn Color.new<T: ColorSource>(color: T) -> Color {
-    color.applyColor(Color {})
+priv const RGB_OMITTED_BITS: u64 = 0x7ff8_0000_0000_0002
+priv const RGB_OMITTED: f64 = std.f64.from_bits(RGB_OMITTED_BITS)
+
+fn hasRGBArgs(g: f64, b: f64) -> bool {
+    g.to_bits() != RGB_OMITTED_BITS || b.to_bits() != RGB_OMITTED_BITS
+}
+
+pub fn Color.new<T: ColorSource>(r: T, g: f64 = RGB_OMITTED, b: f64 = RGB_OMITTED) -> Color {
+    if hasRGBArgs(g, b) {
+        let rr = match r.rgbChannel() { .Some(v) => v, .None => 0.0 }
+        let bb = if b.to_bits() == RGB_OMITTED_BITS { std.f64.NAN } else { b }
+        let c = Color {}
+        let _ = c.setRGB(rr, g, bb)
+        return c
+    }
+    r.applyColor(Color {})
 }
 
 pub fn Color.isColor(color: Color) -> bool { let _ = color; true }
 
-pub fn Color.set<T: ColorSource>(mut color: Color, value: T) -> view Color from { color } {
-    let result = value.applyColor(color.clone())
+pub fn Color.set<T: ColorSource>(mut color: Color, r: T, g: f64 = RGB_OMITTED, b: f64 = RGB_OMITTED) -> view Color from { color } {
+    if hasRGBArgs(g, b) {
+        let rr = match r.rgbChannel() { .Some(v) => v, .None => 0.0 }
+        let bb = if b.to_bits() == RGB_OMITTED_BITS { std.f64.NAN } else { b }
+        let base = color.clone()
+        let _ = base.setRGB(rr, g, bb)
+        color.r = base.r
+        color.g = base.g
+        color.b = base.b
+        return color
+    }
+    let result = r.applyColor(color.clone())
     color.r = result.r
     color.g = result.g
     color.b = result.b

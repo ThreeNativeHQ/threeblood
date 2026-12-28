@@ -86,6 +86,7 @@ function call(exp, input, outLen = 512) {
 const same = (actual, expected) => {
   if (Object.is(actual, expected)) return true
   if (Number.isNaN(actual) && Number.isNaN(expected)) return true
+  if (expected === 0) return Object.is(actual, expected)
   if (!Number.isFinite(expected) || !Number.isFinite(actual)) return false
   return Math.abs(actual - expected) <= 1e-10 + 1e-10 * Math.abs(expected)
 }
@@ -149,14 +150,17 @@ function runBenchExport(input, outLen) {
 for (const op of [0, 1, 2]) {
   const { input, ref } = benchPayload(op)
   const expected = ref()
+  const allocSlot = op === 0 ? 1 : op === 1 ? 4 : 5
   const first = runBenchExport(input, 8)
   for (let j = 0; j < expected.length; j++) {
     assert(same(first.out[j], expected[j]), `bench op ${op} slot ${j}: ${first.out[j]} vs ${expected[j]}`)
   }
+  assert(first.out[allocSlot] === 0, `bench op ${op} heap allocs: ${first.out[allocSlot]}`)
   let bloodBest = Infinity
   for (let r = 0; r < 5; r++) {
     const res = runBenchExport(input, 8)
     assert(!res.alloc, `bench op ${op} allocated wasm memory`)
+    assert(res.out[allocSlot] === 0, `bench op ${op} heap allocs: ${res.out[allocSlot]}`)
     bloodBest = Math.min(bloodBest, res.ms)
   }
   let refBest = Infinity
@@ -165,7 +169,7 @@ for (const op of [0, 1, 2]) {
     ref()
     refBest = Math.min(refBest, performance.now() - t0)
   }
-  console.log(`bench op ${op}: blood ${bloodBest.toFixed(3)}ms, r188 ${refBest.toFixed(3)}ms, alloc none`)
+  console.log(`bench op ${op}: blood ${bloodBest.toFixed(3)}ms, r188 ${refBest.toFixed(3)}ms, alloc 0`)
   assert(bloodBest <= refBest * 1.05 + 0.15, `bench op ${op}: blood ${bloodBest}ms slower than r188 ${refBest}ms`)
 }
 console.log('10,000-call allocation and speed benchmark passed')

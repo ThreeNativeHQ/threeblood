@@ -82,7 +82,15 @@ export default function (THREE, add) {
   )
 
   run('Vector3.new', 'vec3', 0, i => [i[1], i[2], i[3], 1], 4)
-  run('Vector3.set', 'vec3', 1, i => [i[1], i[2], i[3]], 3)
+  run('Vector3.set', 'vec3', 1, i => {
+    const v = new THREE.Vector3()
+    v.set(i[1], i[2], i[3])
+    const w = new THREE.Vector3(0, 0, i[3])
+    w.set(i[1], i[2])
+    const u = new THREE.Vector3(0, 0, i[3])
+    u.set(i[1], i[2], NaN)
+    return [...v.toArray(), ...w.toArray(), ...u.toArray()]
+  }, 9)
   run('Vector3.setScalar', 'vec3', 2, i => [i[4], i[4], i[4]], 3)
   run('Vector3.setXYZ', 'vec3', 3, i => [i[4], i[5], i[6]], 3)
   run('Vector3.setComponent', 'vec3', 4, i => { const v = v3(i); v.setComponent(1, i[4]); return [...v.toArray(), v3(i).getComponent(2)] }, 4)

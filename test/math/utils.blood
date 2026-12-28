@@ -208,6 +208,29 @@ pub fn color(input: [f64], mut out: [f64]) {
         put3(mut out, 18, three.Vector3 { x: fc.r, y: fc.g, z: fc.b })
         out[21] = if three.ColorManagement.enabled() { 1.0 } else { 0.0 }
         out[22] = if three.ColorManagement.workingColorSpace() == three.LinearSRGBColorSpace { 1.0 } else { 0.0 }
+    } else if op == 17 {
+        three.ColorManagement.setEnabled(false)
+        let off = three.ColorManagement.enabled()
+        let c = three.Color { r: 0.25, g: 0.5, b: 0.75 }
+        let _ = c.setRGB(0.5, 0.5, 0.5, three.SRGBColorSpace)
+        put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
+        let d = three.Color { r: 0.25, g: 0.5, b: 0.75 }
+        let _ = three.ColorManagement.convert(mut d, three.SRGBColorSpace, three.LinearSRGBColorSpace)
+        put3(mut out, 3, three.Vector3 { x: d.r, y: d.g, z: d.b })
+        out[6] = if off { 1.0 } else { 0.0 }
+        three.ColorManagement.setEnabled(true)
+        let on = three.ColorManagement.enabled()
+        let e = three.Color { r: 0.25, g: 0.5, b: 0.75 }
+        let _ = e.setRGB(0.5, 0.5, 0.5, three.SRGBColorSpace)
+        put3(mut out, 7, three.Vector3 { x: e.r, y: e.g, z: e.b })
+        out[10] = if on { 1.0 } else { 0.0 }
+    } else if op == 18 {
+        let c = three.Color.new(r, g, b)
+        put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
+    } else if op == 19 {
+        let c = three.Color { r: 0.25, g: 0.5, b: 0.75 }
+        let _ = c.set(r, g, b)
+        put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
     }
 }
 
@@ -317,7 +340,8 @@ pub fn interp(input: [f64], mut out: [f64]) {
         rb.push(input[111 + k])
         k += 1
     }
-    let rbOpt: Option<[f64]> = if hasRB { Option.Some(rb.view_of()) } else { Option.None }
+    let rbRef = std.web.Ref.new(rb)
+    let rbOpt: Option<std.web.Ref<Vec<f64>>> = if hasRB { Option.Some(rbRef) } else { Option.None }
     let it = if kind == 1 {
         three.DiscreteInterpolant.new(pp.view_of(), sv.view_of(), stride, rbOpt)
     } else if kind == 2 {
@@ -345,11 +369,24 @@ pub fn interp(input: [f64], mut out: [f64]) {
         bz
     }
     let res = it.evaluate(t)
-    let m: u64 = 0
-    while m < stride && m < res.len() {
-        out[m] = res[m]
-        m += 1
-    }
+    res.edit { buf => {
+        let m: u64 = 0
+        while m < stride && m < buf.len() {
+            out[m] = buf[m]
+            m += 1
+        }
+    }}
+}
+
+priv fn makeRB(len: u64) -> std.web.Ref<Vec<f64>> {
+    let values = Vec.with_capacity<f64>(len)
+    let i: u64 = 0
+    while i < len { values.push(0.0); i += 1 }
+    std.web.Ref.new(values)
+}
+
+priv fn rbAt(handle: std.web.Ref<Vec<f64>>, i: u64) -> f64 {
+    handle.edit { b => b[i] }
 }
 
 @export("interp_methods")
@@ -357,32 +394,31 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
     let op = input[0].to_u64()
     let pp: [f64; 4] = [0.0, 1.0, 2.0, 3.0]
     let sv: [f64; 8] = [1.0, 11.0, 2.0, 22.0, 3.0, 33.0, 4.0, 44.0]
-    let rb: [f64; 2] = [0.0, 0.0]
-    let it = three.Interpolant.new(pp[0..4], sv[0..8], 2, Option.Some(rb[0..2]))
+    let it = three.Interpolant.new(pp[0..4], sv[0..8], 2, Option.Some(makeRB(2)))
     if op == 0 {
         out[0] = it.parameterPositions[2]
         out[1] = it.sampleValues[5]
         out[2] = it.valueSize.to_f64()
-        out[3] = it.resultBuffer[0]
+        out[3] = rbAt(it.resultBuffer, 0)
         out[4] = if it.settings is .Some(_) { 1.0 } else { 0.0 }
-        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.Some(rb[0..2]))
+        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.Some(makeRB(2)))
         out[5] = c.DefaultSettings_.endingStart.to_f64()
         out[6] = c.getSettings_().endingStart.to_f64()
         out[7] = c.getSettings_().endingEnd.to_f64()
     } else if op == 1 {
         let r0 = it.copySampleValue_(0)
-        out[0] = r0[0]
-        out[1] = r0[1]
+        out[0] = rbAt(r0, 0)
+        out[1] = rbAt(r0, 1)
         let r1 = it.copySampleValue_(1)
-        out[2] = r1[0]
-        out[3] = r1[1]
+        out[2] = rbAt(r1, 0)
+        out[3] = rbAt(r1, 1)
         let r2 = it.copySampleValue_(2)
-        out[4] = r2[0]
-        out[5] = r2[1]
-        out[6] = it.resultBuffer[0]
-        out[7] = it.resultBuffer[1]
+        out[4] = rbAt(r2, 0)
+        out[5] = rbAt(r2, 1)
+        out[6] = rbAt(it.resultBuffer, 0)
+        out[7] = rbAt(it.resultBuffer, 1)
     } else if op == 2 {
-        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.Some(rb[0..2]))
+        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.Some(makeRB(2)))
         c.settings = Option.Some(three.InterpolantSettings { endingStart: three.ZeroSlopeEnding, endingEnd: three.WrapAroundEnding })
         out[0] = if c.settings is .Some(_) { 1.0 } else { 0.0 }
         let s = c.getSettings_()
@@ -391,32 +427,79 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         out[3] = c.DefaultSettings_.endingStart.to_f64()
     } else if op == 3 {
         it.intervalChanged_(1, 0.0, 1.0)
-        out[0] = it.resultBuffer[0]
+        out[0] = rbAt(it.resultBuffer, 0)
         let r = it.interpolate_(1, 0.0, 0.5, 1.0)
-        out[1] = r[0]
-        out[2] = r[1]
-        out[3] = it.resultBuffer[0]
-        out[4] = it.resultBuffer[1]
+        out[1] = rbAt(r, 0)
+        out[2] = rbAt(r, 1)
+        out[3] = rbAt(it.resultBuffer, 0)
+        out[4] = rbAt(it.resultBuffer, 1)
     } else if op == 4 {
         let r = it.evaluate(input[1])
-        out[0] = r[0]
-        out[1] = r[1]
+        out[0] = rbAt(r, 0)
+        out[1] = rbAt(r, 1)
     } else if op == 5 {
         let t0 = it.evaluate(input[1])
-        out[0] = t0[0]
-        out[1] = t0[1]
+        out[0] = rbAt(t0, 0)
+        out[1] = rbAt(t0, 1)
         let t1 = it.evaluate(input[2])
-        out[2] = t1[0]
-        out[3] = t1[1]
+        out[2] = rbAt(t1, 0)
+        out[3] = rbAt(t1, 1)
         let t2 = it.evaluate(input[3])
-        out[4] = t2[0]
-        out[5] = t2[1]
+        out[4] = rbAt(t2, 0)
+        out[5] = rbAt(t2, 1)
         let t3 = it.evaluate(input[4])
-        out[6] = t3[0]
-        out[7] = t3[1]
+        out[6] = rbAt(t3, 0)
+        out[7] = rbAt(t3, 1)
         let t4 = it.evaluate(input[5])
-        out[8] = t4[0]
-        out[9] = t4[1]
+        out[8] = rbAt(t4, 0)
+        out[9] = rbAt(t4, 1)
+    } else if op == 6 {
+        let first = makeRB(2)
+        let pp2: [f64; 2] = [0.0, 1.0]
+        let sv2: [f64; 4] = [1.0, 3.0, 2.0, 4.0]
+        let li = three.LinearInterpolant.new(pp2[0..2], sv2[0..4], 2, Option.Some(first))
+        let res = li.evaluate(0.5)
+        out[0] = rbAt(first, 0)
+        out[1] = rbAt(first, 1)
+        out[2] = if std.web.Ref.id(li.resultBuffer) == std.web.Ref.id(first) { 1.0 } else { 0.0 }
+        out[3] = rbAt(res, 0)
+        out[4] = rbAt(res, 1)
+        let second = makeRB(2)
+        li.resultBuffer = second
+        let res2 = li.evaluate(0.25)
+        out[5] = rbAt(second, 0)
+        out[6] = rbAt(second, 1)
+        out[7] = rbAt(first, 0)
+        out[8] = rbAt(first, 1)
+        out[9] = if std.web.Ref.id(li.resultBuffer) == std.web.Ref.id(second) { 1.0 } else { 0.0 }
+        out[10] = rbAt(res2, 0)
+        out[11] = rbAt(res2, 1)
+    } else if op == 7 {
+        let ppq: [f64; 4] = [0.0, 1.0, 2.0, 3.0]
+        let svq: [f64; 16] = [
+            0.0, 0.0, 0.0, 1.0,
+            0.7071067811865476, 0.0, 0.0, 0.7071067811865476,
+            0.0, 0.7071067811865476, 0.0, 0.7071067811865476,
+            0.0, 0.0, 0.7071067811865476, 0.7071067811865476
+        ]
+        let qbuf = makeRB(4)
+        let qit = three.QuaternionLinearInterpolant.new(ppq[0..4], svq[0..16], 4, Option.Some(qbuf))
+        let _ = qit.evaluate(1.25)
+        let before = std.perf.heap_allocs()
+        let copiesBefore = std.perf.buffer_copies()
+        let k: u64 = 0
+        while k < 1000 {
+            let _ = qit.evaluate(1.25)
+            k += 1
+        }
+        let after = std.perf.heap_allocs()
+        let copiesAfter = std.perf.buffer_copies()
+        out[0] = (after - before).to_f64()
+        out[1] = (copiesAfter - copiesBefore).to_f64()
+        out[2] = rbAt(qbuf, 0)
+        out[3] = rbAt(qbuf, 1)
+        out[4] = rbAt(qbuf, 2)
+        out[5] = rbAt(qbuf, 3)
     }
 }
 
@@ -428,11 +511,13 @@ pub fn bench(input: [f64], mut out: [f64]) {
         let a = three.Matrix4.new(input[2], input[3], input[4], input[5], input[6], input[7], input[8], input[9], input[10], input[11], input[12], input[13], input[14], input[15], input[16], input[17])
         let b = three.Matrix4.new(input[18], input[19], input[20], input[21], input[22], input[23], input[24], input[25], input[26], input[27], input[28], input[29], input[30], input[31], input[32], input[33])
         let m = three.Matrix4.new()
+        let before = std.perf.heap_allocs()
         let i: u64 = 0
         while i < iterations {
             let _ = m.multiplyMatrices(a, b)
             i += 1
         }
+        let after = std.perf.heap_allocs()
         let sum: f64 = 0.0
         let k: u64 = 0
         while k < 16 {
@@ -440,34 +525,41 @@ pub fn bench(input: [f64], mut out: [f64]) {
             k += 1
         }
         out[0] = sum
+        out[1] = (after - before).to_f64()
     } else if op == 1 {
         let v = three.Vector3 { x: input[2], y: input[3], z: input[4] }
         let m = three.Matrix4.new(input[5], input[6], input[7], input[8], input[9], input[10], input[11], input[12], input[13], input[14], input[15], input[16], input[17], input[18], input[19], input[20])
         let sum: f64 = 0.0
+        let before = std.perf.heap_allocs()
         let i: u64 = 0
         while i < iterations {
             let _ = v.applyMatrix4(m)
             sum += v.x
             i += 1
         }
+        let after = std.perf.heap_allocs()
         out[0] = v.x
         out[1] = v.y
         out[2] = v.z
         out[3] = sum
+        out[4] = (after - before).to_f64()
     } else if op == 2 {
         let a = three.Quaternion.new(input[2], input[3], input[4], input[5])
         let b = three.Quaternion.new(input[6], input[7], input[8], input[9])
         let sum: f64 = 0.0
+        let before = std.perf.heap_allocs()
         let i: u64 = 0
         while i < iterations {
             let _ = a.slerp(b, input[10])
             sum += a.x
             i += 1
         }
+        let after = std.perf.heap_allocs()
         out[0] = a.x
         out[1] = a.y
         out[2] = a.z
         out[3] = a.w
         out[4] = sum
+        out[5] = (after - before).to_f64()
     }
 }
