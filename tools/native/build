@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+[ $# -ge 2 ] || { echo "usage: tools/native/build <app dir> <out dir>" >&2; exit 2; }
+blood=${BLOOD:-"$root/.tools/blood"}
+"$blood" --version | grep -F 'blood 0.0.23 (#304e45c1' >/dev/null
+clang --version | grep -F 'clang version 23.1.7' >/dev/null
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/tools" "$2"
+cp -R "$root/src" "$work/"
+cp -R "$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std" "$work/"
+cp "$root/tools/runtime/state.blood" "$work/std/threeblood.blood"
+cp -R "$1" "$work/game"
+# Same entry file the web build picks for this app.
+if grep -qs '^    name: "arena"$' "$work/game/package.blood" && [ -f "$work/game/assets/warden.glb" ]; then
+    entry=tools/arena
+    cp -R "$root/tools/arena" "$work/tools/"
+elif grep -qs '^    name: "stress"$' "$work/game/package.blood"; then
+    entry=tools/stress
+    cp -R "$root/tools/stress" "$work/tools/"
+elif grep -qs 'pub fn marker(' "$1"/*.blood; then
+    entry=tools/web
+    cp -R "$root/tools/web" "$work/tools/"
+else
+    entry=tools/gpu
+    name=$(grep -m1 -o 'name: "[A-Za-z0-9_]*"' "$1/package.blood")
+    name=${name#*\"} name=${name%\"}
+    mkdir "$work/tools/gpu"
+    for file in entry package; do
+        sed "s/GAME/$name/g" "$root/tools/gpu/$file.blood" > "$work/tools/gpu/$file.blood"
+    done
+fi
+echo "Workspace { members: [\"std\", \"src\", \"game\", \"$entry\"] }" > "$work/workspace.blood"
+for file in "$work"/game/*.blood; do
+    [ "$file" = "$work/game/package.blood" ] && continue
+    "$root/.tools/rotation" < "$file" > "$work/expanded"
+    cp "$work/expanded" "$file"
+done
+(cd "$work" && "$blood" build web.root --release --emit cdylib -o app.so)
+CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8} cargo build --release --manifest-path "$root/host/native/Cargo.toml"
+cp "$work/app.so" "$2/app.so"
+cp "$root/host/native/target/release/threeblood-host" "$2/threeblood-host"
+if [ -d "$1/assets" ]; then
+    cp -R "$1/assets" "$2/"
+fi
