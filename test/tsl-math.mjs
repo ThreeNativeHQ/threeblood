@@ -235,5 +235,21 @@ async function compare({ bytes }) {
     } catch (error) { failures.push(`${name}: ${error.message}`) }
     for (const problem of problems.splice(0)) failures.push(`${name}: ${problem}`)
   }
+  // Same shader structure in the same cache, with DFG and app textures in both build orders.
+  const DFG_SOURCE = 0x80000000
+  const probe = (source, variant) => JSON.parse(text(e.cache_probe, source, variant))
+  function checkProbe(p, source, label) {
+    const builtin = source === DFG_SOURCE ? DFG_SOURCE : 0
+    if (p.slots.length !== 1 || (p.slots[0] >>> 0) !== source) failures.push(`${label}: slots ${JSON.stringify(p.slots)}`)
+    const kinds = p.bindings.filter(([kind]) => kind === 1 || kind === 2)
+    if (kinds.length !== 2 || kinds.some(([, , b]) => (b >>> 0) !== builtin)) failures.push(`${label}: bindings ${JSON.stringify(p.bindings)}`)
+  }
+  for (const [variant, first, second] of [[0, DFG_SOURCE, 1], [1, 1, DFG_SOURCE]]) {
+    const a = probe(first, variant), b = probe(second, variant)
+    checkProbe(a, first, `texture cache order ${variant}a`)
+    checkProbe(b, second, `texture cache order ${variant}b`)
+    if (a.key === b.key) failures.push(`texture cache order ${variant}: DFG and app texture share key ${a.key}`)
+  }
+  lines.push('texture cache: DFG and app textures have distinct keys in both build orders')
   return { failures, lines, code, rows }
 }

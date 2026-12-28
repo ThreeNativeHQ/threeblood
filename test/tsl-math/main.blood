@@ -44,6 +44,29 @@ priv fn row_options(name: str) -> u32 {
 pub fn options(index: u32) -> u32 {
     if index.to_u64() < COMPUTE.len() { 0 } else { row_options(RENDER[index.to_u64() - COMPUTE.len()]) }
 }
+// A compute shader with one texture, used to check the shader cache keeps the built-in id.
+priv fn probe_shader(source: u32, factor: f64) -> tsl.Shader {
+    let x = tsl.float(tsl.instanceIndex)
+    let tex = tsl.texture(tsl.textureSource(source), tsl.vec2(x.mul(n(0.01)), n(0.5)), n(0.0))
+    tsl.Shader { compute: tsl.vec4(tex.x().mul(n(factor)), tex.y(), n(0.0), n(1.0)) }
+}
+@export("cache_probe")
+pub fn cache_probe(source: u32, variant: u32, mut out: [u8]) -> u64 {
+    let factor = if variant == 0 { 1.0f64 } else { 2.0f64 }
+    let slots: Vec<u32> = []
+    let key = tsl.build(probe_shader(source, factor), mut slots)
+    let p = tsl.program(key)
+    let text = "{\"key\":$key,\"slots\":["
+    for i: u64 in 0..slots.len() { if i > 0 { text.push(",") }; text.push("${slots[i]}") }
+    text.push("],\"bindings\":[")
+    for i: u64 in 0..p.bindings.len() {
+        let b = p.bindings[i]
+        if i > 0 { text.push(",") }
+        text.push("[${b.kind},${b.slot},${b.builtin}]")
+    }
+    text.push("]}")
+    write(text, mut out)
+}
 @export("graph")
 pub fn graph(index: u32, mut out: [u8]) -> u64 {
     let at = index.to_u64()
