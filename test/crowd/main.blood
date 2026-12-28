@@ -1,0 +1,146 @@
+namespace crowd_test
+pub fn root() {}
+
+priv struct Crowd {
+    scene: three.Object3D
+    mixers: Vec<three.BodyMixer>
+    mannequin: three.GLTF
+    meshes: three.GLTF
+    duration: f64
+    bones: Vec<f32>
+}
+
+priv fn firstGeometryId(node: three.Object3D) -> u64 {
+    if node.isMesh { return node.geometry.refId() }
+    for child in node.children {
+        let id = firstGeometryId(child)
+        if id != 0 { return id }
+    }
+    0
+}
+
+priv fn generateBones(mut crowd: Crowd) -> u64 {
+    crowd.bones.clear()
+    for i: u64 in 0..120 {
+        three.writeBoneRows(crowd.scene.children[i].children[0], mut crowd.bones)
+    }
+    crowd.bones.len()
+}
+
+priv fn copyBones(crowd: Crowd, mut out: [f32], n: u64) -> u32 {
+    if out.len < n { return 0 }
+    for i: u64 in 0..n { out[i] = crowd.bones[i] }
+    n.to_u32()
+}
+
+@export("start")
+pub fn start(mannequinData: [u8], meshesData: [u8], walkers: [f64]) -> u32 {
+    if walkers.len != 120*3 { return 0 }
+    let loader = three.GLTFLoader.new()
+    let mannequin = loader.parseAsync(mannequinData,"") ?? return 0
+    let meshes = loader.parseAsync(meshesData,"") ?? return 0
+    let clip = three.AnimationClip.findByName(mannequin,"Walk_Loop") ?? return 0
+    let scene = three.Scene.new()
+    let mixers: Vec<three.BodyMixer> = Vec.with_capacity<three.BodyMixer>(120)
+    for i: u64 in 0..120 {
+        let body = three.SkeletonUtils.duplicate(mannequin.scene)
+        let mixer = three.BodyMixer.new(body)
+        mixer.play(clip)
+        let holder = three.Group.new()
+        holder.position.set(walkers[i*3], 0.0, walkers[i*3+1])
+        holder.quaternion.setFromEuler(three.Euler { y: walkers[i*3+2] })
+        holder.add(move body)
+        scene.add(move holder)
+        mixers.push(move mixer)
+    }
+    let bones: Vec<f32> = Vec.with_capacity<f32>(120*65*12)
+    let crowd = Crowd { scene, mixers, mannequin, meshes, duration: clip.duration, bones }
+    provide { std.Unsafe } { std.web.pin(move crowd) }
+}
+
+@export("setTime")
+pub fn setTime(ptr: u32, times: [f64], mut out: [f32]) -> u32 {
+    if times.len != 120 { return 0 }
+    provide { std.Unsafe } {
+        std.web.step<Crowd,u32>(ptr) { crowd =>
+            for i: u64 in 0..120 { crowd.mixers[i].setTime(times[i]) }
+            crowd.scene.updateMatrixWorld(false)
+            let n = generateBones(mut crowd)
+            copyBones(crowd,mut out,n)
+        }
+    }
+}
+
+@export("update")
+pub fn update(ptr: u32, dt: f64, mut out: [f32]) -> u32 {
+    if !std.f64.is_finite(dt) { return 0 }
+    provide { std.Unsafe } {
+        std.web.step<Crowd,u32>(ptr) { crowd =>
+            for i: u64 in 0..120 { crowd.mixers[i].update(dt) }
+            crowd.scene.updateMatrixWorld(false)
+            let n = generateBones(mut crowd)
+            copyBones(crowd,mut out,n)
+        }
+    }
+}
+
+@export("poseOne")
+pub fn poseOne(ptr: u32, index: u32, time: f64, mut out: [f32]) -> u32 {
+    if index >= 120 || !std.f64.is_finite(time) { return 0 }
+    provide { std.Unsafe } {
+        std.web.step<Crowd,u32>(ptr) { crowd =>
+            crowd.mixers[index.to_u64()].setTime(time)
+            crowd.scene.updateMatrixWorld(false)
+            let n = generateBones(mut crowd)
+            copyBones(crowd,mut out,n)
+        }
+    }
+}
+
+@export("frame")
+pub fn frame(ptr: u32, dt: f64) -> u32 {
+    if !std.f64.is_finite(dt) { return 0 }
+    provide { std.Unsafe } {
+        std.web.step<Crowd,u32>(ptr) { crowd =>
+            for i: u64 in 0..120 { crowd.mixers[i].update(dt) }
+            crowd.scene.updateMatrixWorld(false)
+            generateBones(mut crowd).to_u32()
+        }
+    }
+}
+
+priv fn putName(s: str, mut out: [f64], mut cursor: u64) {
+    out[cursor] = s.len.to_f64()
+    cursor += 1
+    for j: u64 in 0..s.len {
+        out[cursor] = std.text.byte(s,j).to_f64()
+        cursor += 1
+    }
+}
+
+@export("inspect")
+pub fn inspect(ptr: u32, mut out: [f64]) -> u32 {
+    provide { std.Unsafe } {
+        std.web.step<Crowd,u32>(ptr) { crowd =>
+            let cursor: u64 = 0
+            out[cursor] = crowd.duration
+            cursor += 1
+            out[cursor] = firstGeometryId(crowd.scene.children[0].children[0]).to_f64()
+            cursor += 1
+            out[cursor] = firstGeometryId(crowd.scene.children[1].children[0]).to_f64()
+            cursor += 1
+            out[cursor] = crowd.meshes.scene.children.len().to_f64()
+            cursor += 1
+            for child in crowd.meshes.scene.children {
+                putName(child.name,mut out,mut cursor)
+                out[cursor] = child.geometry.vertexCount().to_f64()
+                cursor += 1
+                out[cursor] = child.geometry.indexCount().to_f64()
+                cursor += 1
+                out[cursor] = crowd.meshes.geometryOf(child.name).refId().to_f64()
+                cursor += 1
+            }
+            cursor.to_u32()
+        }
+    }
+}
