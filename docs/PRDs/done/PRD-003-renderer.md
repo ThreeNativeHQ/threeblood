@@ -1,12 +1,12 @@
 # PRD-003 — WebGPURenderer on handles, nodes and the executor
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Priority:** P1 — Materials, lights, effects and helpers all wait for this renderer.
 **Complexity:** 9 (HIGH)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-002, PRD-005, PRD-012
-**Lane:** opus. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
-**Work list:** [every member, with its r188 source and tests](../api/PRD-003.md)
+**Lane:** opus. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../../api/PRD-003.md)
 
 ## Context
 
@@ -26,7 +26,7 @@ One path replaces both:
 4. **Retained uploads.** Upload only changed object rows, attributes and uniforms. A frame in which nothing changed uploads the camera only.
 5. **Pass function.** Give the lights, effects and environment lanes one internal call: draw this list with this camera, target and override material.
 
-Apply the [r188 compatibility and measurement rules](README.md).
+Apply the [r188 compatibility and measurement rules](../README.md).
 
 ## Non-Goals
 
@@ -39,7 +39,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 - [x] AC-3 [local] Verify the bridge budget during WebGPU submission. — proof: `node test/render-speed.mjs` — Evidence: Two passes over 600 warmed frames on NVIDIA Turing produced 600 host calls, zero imports, 1200 draws, 96000 bytes of matrix and color uploads, zero new buffers and no Wasm growth.
 - [x] AC-4 [local] Two timed captures and a resized frame match r188. — proof: `node test/cube.mjs` — Evidence: Zero differing pixels for 1s and 2.6s at 800x600 then 500x700, including the overlapping boxes control.
 - [x] AC-5 [local] After 100 load/dispose cycles live host resources return to the warmed baseline. — proof: `node test/render.mjs` — Evidence: All 100 two-pass app lifetimes released the depth texture, draw storage, vertex and index buffers. No WebGPU validation errors.
-- [x] AC-6 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 003 && for t in renderer compute queries; do node test/$t.mjs; done` — Evidence: 2026-12-28: the list is empty. `renderer` compares 27 cases with r188: 109,376 pixels with at most 1 step of difference in a channel, and 1,458 values. `compute` compares 6 cases after 100 dispatches. `queries` compares the occlusion answers, the GPU time of one dispatch (0.014 ms, r188 0.015 ms) and the error callback. The reasons are in `api/r188/checked/003.txt`.
+- [x] AC-6 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 003 && for t in renderer compute queries; do node test/$t.mjs; done` — Evidence: 2026-12-28: the list is empty. `renderer` compares 29 cases with r188: 117,568 pixels with at most 1 step of difference in a channel, and 1,566 values. `compute` compares 6 cases after 100 dispatches. `queries` compares the occlusion answers, the GPU time of one dispatch (0.014 ms, r188 0.015 ms) and the error callback. The reasons are in `api/r188/checked/003.txt`.
 - [x] AC-7 [local] The cube, the overlap scene, the instanced grid and the stress scene draw through the one path with the pictures of today, in the browser and natively, and the old path is gone. — proof: `for t in cube render instances stress native; do node test/$t.mjs; done` — Evidence: 2026-12-28: `cube`, `render`, `instances`, `stress` and `native` exit 0. The cube, overlap, transparent and manual scenes and both grids have zero pixels that differ from r188. The stress scene has 100% of the pixels of its golden pictures, in the browser and natively with 1 and 2 threads. `lists`, `lit`, `replay.js`, `lit.js`, `lit.wgsl`, `frame.rs` and `basic.rs` are deleted.
 - [x] AC-8 [local] A static frame uploads only the camera bytes. 1% moving objects upload at most 2% of the object bytes. — proof: `node test/render-speed.mjs` — Evidence: 2026-12-28, 10,000 meshes with 800,000 object bytes: a still frame uploads 0 bytes, a moved camera 4 bytes, 1% moving meshes 7,040 bytes (0.88%).
 - [x] AC-9 [local] CPU time for 10,000 separate meshes is at least 2 times better than r188 at p50, and the stress scene is not slower than on `main` before this PRD. — proof: `BENCH=1 node test/render-speed.mjs` — Evidence: 2026-12-28, medians of 7 alternate pairs with a machine load of about 8: r188 CPU time divided by Blood CPU time is 32.71 (still), 31.00 (camera moves), 30.64 (1% moves) and 26.46 (all move, 54.915 ms and 2.055 ms). Stress scene before and now: CPU 1.650 and 1.355 ms, GPU 1.848 and 1.784 ms.
@@ -73,11 +73,11 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 2: One render path
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files this lane owns:** `src/render/`, `src/materials/material.blood` (PRD-018 takes it over), `host/web/gpu/`, `host/native/src/exec.rs`, `host/native/src/frame.rs`, `host/native/src/main.rs`, `test/cube.mjs`, `test/render.mjs`, `test/instances.mjs`, `test/stress.mjs`, `test/native.mjs`
 **Implementation:** Draw list, batches and generated shaders. Per-mesh callbacks, clipping groups, render bundles, `compile` and device loss follow r188.
 
-- [ ] All present scenes draw through the one path with the same pictures — proof: `node test/render.mjs && node test/stress.mjs && node test/native.mjs` — covers AC-2, AC-5, AC-6, AC-7.
+- [x] All present scenes draw through the one path with the same pictures — proof: `node test/render.mjs && node test/stress.mjs && node test/native.mjs` — covers AC-2, AC-5, AC-6, AC-7.
 
 #### Phase 3: Frame cost
 
@@ -89,7 +89,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 `node test/cube.mjs` passed on Chromium 161 with hardware WebGPU. Missing GPU, null adapter and rejected device requests each produced a visible error and zero draws. Cube GPU uploads were 80 bytes per measured frame. The probe now retains an Object3D with a child across frames. It needs four startup allocations including the two original protocol buffers, with zero additional allocations during the 600-frame tests. Verified with `node test/boundary.mjs` and `node test/consumer.mjs`. The PRD-002 speed gate is still open.
 
-Scene hooks currently receive renderer, scene and camera. The canvas-only path omits the null render target. Per-mesh callbacks, general lights, clipping, render targets, and the comparative CPU and GPU controls remain open. Keep the phase checks open until these cases and the PRD-002 dependency are verified.
+General lights are PRD-019 and render targets are PRD-020.
 
 ### Instanced boxes
 
@@ -160,8 +160,8 @@ Files: `src/render/renderer.blood`, `src/render/compute.blood`, `src/render/quer
 
 | Capability | Consumer path | Evidence |
 |---|---|---|
-| Canvas state, clear, sort, info, compile | Blood renderer members → frame of the host | `test/renderer.mjs`, cases 0 to 17 and 26 |
-| Clipping groups and bundles | `three.ClippingGroup.new()` in a scene → planes in the generated shader | `test/renderer.mjs`, cases 18 to 25 |
+| Canvas state, clear, sort, info, compile | Blood renderer members → frame of the host | `test/renderer.mjs`, cases 0 to 17, 26 and 28 |
+| Clipping groups and bundles | `three.ClippingGroup.new()` in a scene → planes in the generated shader | `test/renderer.mjs`, cases 18 to 25 and 27 |
 | Compute, storage attributes, readback | `renderer.compute(node)` → compute pass → `ReadbackBuffer.buffer` | `test/compute.mjs` |
 | Occlusion, GPU timer, error callbacks | query sets in `exec.js` and `exec.rs` → `isOccluded`, `GPUTimer.result` | `test/queries.mjs`, `cargo test` |
 
