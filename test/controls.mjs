@@ -630,6 +630,93 @@ pub fn resize(mut app: App, width: f64, height: f64) {
     assert(Math.abs(nativeMoved - nativeBase) > 1e-3, `native input did not move the normal app camera: ${nativeBase} -> ${nativeMoved}`)
     assert(Math.abs(webMoved - nativeMoved) < 1e-4, `web and native camera paths differ: ${webMoved} ${nativeMoved}`)
     console.log('shipped entry moves a normal app camera for web and native input records')
+    // OrbitControls.pan during GAME.start must already see the host canvas dimensions.
+    const panRoot = join(normalDir, 'pan')
+    const panAppDir = join(panRoot, 'app')
+    mkdirSync(panAppDir, { recursive: true })
+    writeFileSync(join(panAppDir, 'package.blood'), `Package {
+    name: "panapp"
+    src: "."
+    entry: "panapp.root"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+    writeFileSync(join(panAppDir, 'main.blood'), `namespace panapp
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, controls: three.OrbitControls, step: u32 }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.PerspectiveCamera.new(50.0, width / height, 0.1, 200.0)
+    camera.position.set(0.0, 1.0, 6.0)
+    let _ = camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = false
+    controls.pan(120.0, 80.0)
+    App { renderer, scene, camera, controls, step: 0 }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let _ = time
+    let color = three.Color.new(0.0, 0.0, 0.0)
+    if app.step == 0 {
+        let p = three.Object3D.position(app.camera)
+        let _ = color.setRGB(p.x(), p.y(), p.z())
+        app.step = 1
+    } else {
+        let t = three.OrbitControls.target(app.controls)
+        let _ = color.setRGB(t.x(), t.y(), t.z())
+        app.step = 2
+    }
+    three.Object3D.setBackground(app.scene, .Some(color))
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd: panRoot, stdio: 'inherit' })
+    const panWasm = readFileSync(join(panRoot, 'dist', 'app.wasm'))
+    const panGame = (await WebAssembly.instantiate(await WebAssembly.compile(panWasm))).exports
+    panGame.__wasm_call_ctors()
+    const panCap = 1 << 16
+    const panOut = panGame.blood_alloc(panCap * 4, 16)
+    const panApp = panGame.start(800, 600, 1000)
+    assert(panApp !== 0, 'pan app did not start')
+    const panFrame = time => {
+      assert.equal(panGame.frame(panApp, time, panOut, panCap), 16, 'pan app frame header')
+      const { commands } = decode(panGame, panOut)
+      const clear = commands.find(([code]) => code === 18)
+      assert(clear, 'pan app clear pass missing')
+      return [11, 12, 13].map(i => new Float32Array(new Uint32Array([clear[i]]).buffer)[0])
+    }
+    const panActual = [...panFrame(1016), ...panFrame(1032)]
+    const panDom = makeDom()
+    const panCamera = new THREE.PerspectiveCamera(50, 800 / 600, 0.1, 200)
+    panCamera.position.set(0, 1, 6)
+    panCamera.lookAt(0, 0, 0)
+    const panScene = new THREE.Scene()
+    panScene.add(panCamera)
+    panScene.updateMatrixWorld(true)
+    const panControls = new OrbitControls(panCamera, panDom.element)
+    panControls.enableDamping = false
+    panControls.pan(120, 80)
+    const panExpected = [...panCamera.position.toArray(), ...panControls.target.toArray()]
+    // The clear color carries f32 channels, so compare at f32 precision.
+    for (let i = 0; i < panExpected.length; i++) {
+      assert(Number.isFinite(panActual[i]), `startup pan value ${i} is not finite: ${panActual[i]}`)
+      assert(Math.abs(panActual[i] - panExpected[i]) <= 1e-6 * (1 + Math.abs(panExpected[i])),
+        `startup pan value ${i}: r188 ${panExpected[i]} blood ${panActual[i]}`)
+    }
+    console.log('shipped entry startup OrbitControls.pan matches r188 camera position and target:', panActual.length, 'values')
     await browser(join(normalDir, 'dist'), async page => {
       await page.waitForFunction(() => {
         const canvas = document.querySelector('canvas')
