@@ -10,10 +10,12 @@ import * as T from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { smaa } from 'three/addons/tsl/display/SMAANode.js'
 import { traa } from 'three/addons/tsl/display/TRAANode.js'
+import { ssr } from 'three/addons/tsl/display/SSRNode.js'
+import { reprojectedBeauty } from 'three/addons/tsl/display/ReprojectedBeautyNode.js'
 import { browser } from './reference/browser.mjs'
 
-const NAMES = ['bloom highPassFn', 'reprojectedBeauty', 'smaa', 'traa']
-const FRAMES = [4, 8, 3, 8]
+const NAMES = ['bloom highPassFn', 'reprojectedBeauty', 'smaa', 'traa', 'ssr mirror', 'ssr stochastic', 'ssr hit distance']
+const FRAMES = [4, 8, 3, 8, 4, 4, 3]
 const fnv = text => { let h = 2166136261; for (const b of Buffer.from(text, 'utf8')) h = Math.imul(h ^ b, 16777619) >>> 0; return h }
 
 const root = mkdtempSync(join(tmpdir(), 'effects-'))
@@ -71,6 +73,76 @@ try {
     add('traa maxVelocityLength set', tr.maxVelocityLength)
     add('traa useSubpixelCorrection set', tr.useSubpixelCorrection)
     tr.dispose()
+    const rbScene = new THREE.Scene(), rbCam = new THREE.PerspectiveCamera(50, 1, 0.5, 20)
+    const rbPass = T.pass(rbScene, rbCam)
+    const rb = reprojectedBeauty(rbPass, rbPass)
+    add('reprojected isReprojectedBeautyNode', rb.isReprojectedBeautyNode === true)
+    add('reprojected beautyPass', rb.beautyPass === rbPass)
+    add('reprojected prePass', rb.prePass === rbPass)
+    rb.dispose()
+    rbPass.dispose()
+    const ssrCam = new THREE.PerspectiveCamera(50, 1, 0.5, 20)
+    const map2 = T.texture(new THREE.Texture())
+    const rough = T.float(0.35)
+    const plain = ssr(map2, map2, map2, { camera: ssrCam })
+    add('ssr stochastic', plain.stochastic)
+    add('ssr colorNode', plain.colorNode === map2)
+    add('ssr depthNode', plain.depthNode === map2)
+    add('ssr normalNode', plain.normalNode === map2)
+    add('ssr metalnessNode', plain.metalnessNode === null)
+    add('ssr roughnessNode', plain.roughnessNode === null)
+    add('ssr reflectNonMetals', plain.reflectNonMetals)
+    add('ssr resolutionScale', plain.resolutionScale)
+    add('ssr maxDistance', plain.maxDistance.value)
+    add('ssr thickness', plain.thickness.value)
+    add('ssr intensity', plain.intensity.value)
+    add('ssr screenEdgeFade', plain.screenEdgeFade.value)
+    add('ssr maxLuminance', plain.maxLuminance.value)
+    add('ssr quality', plain.quality.value)
+    add('ssr mirrorBias', plain.mirrorBias.value)
+    add('ssr blurQuality', plain.blurQuality)
+    add('ssr stepExponent', plain.stepExponent)
+    add('ssr binaryRefine', plain.binaryRefine)
+    add('ssr camera', plain.camera === ssrCam)
+    add('ssr target textures', plain.getRenderTarget().textures.length)
+    add('ssr textureNode is target', plain.getTextureNode().value === plain.getRenderTarget().texture)
+    add('ssr hitDistance null', plain.getHitDistanceNode() === null)
+    plain.reflectNonMetals = true
+    plain.binaryRefine = true
+    plain.stepExponent = 3
+    plain.blurQuality = 1
+    plain.resolutionScale = 0.5
+    add('ssr reflectNonMetals set', plain.reflectNonMetals)
+    add('ssr binaryRefine set', plain.binaryRefine)
+    add('ssr stepExponent set', plain.stepExponent)
+    add('ssr blurQuality set', plain.blurQuality)
+    add('ssr resolutionScale set', plain.resolutionScale)
+    plain.maxDistance.value = 2
+    add('ssr maxDistance set', plain.maxDistance.value)
+    plain.setSize(64, 48)
+    add('ssr setSize width', plain.getRenderTarget().width)
+    add('ssr setSize height', plain.getRenderTarget().height)
+    plain.dispose()
+    const infScene = new THREE.Scene(), passCam = new THREE.PerspectiveCamera(50, 1, 0.5, 20)
+    const infPass = T.pass(infScene, passCam)
+    const inferred = ssr(infPass.getTextureNode(), map2, map2, {})
+    add('ssr inferred camera', inferred.camera === passCam)
+    inferred.dispose()
+    infPass.dispose()
+    const wide = ssr(map2, map2, map2, { stochastic: true, camera: ssrCam, roughnessNode: rough })
+    add('ssr wide stochastic', wide.stochastic)
+    add('ssr wide textures', wide.getRenderTarget().textures.length)
+    add('ssr wide hitDistance', wide.getHitDistanceNode() !== null)
+    add('ssr wide hitDistance texture', wide.getHitDistanceNode().value === wide.getRenderTarget().textures[1])
+    add('ssr wide textureNode is target', wide.getTextureNode().value === wide.getRenderTarget().texture)
+    wide.dispose()
+    const soft = ssr(map2, map2, map2, { camera: ssrCam, roughnessNode: rough })
+    add('ssr soft textureNode is blurred', soft.getTextureNode().value !== soft.getRenderTarget().texture)
+    soft.setSize(64, 48)
+    add('ssr soft blurred width', soft.getTextureNode().value.image.width)
+    add('ssr soft blurred height', soft.getTextureNode().value.image.height)
+    add('ssr blurred texture', soft.getBlurredTextureNode(rough).value === soft.getTextureNode().value)
+    soft.dispose()
     assert.equal(got.length, want.length, 'value count')
     for (let i = 0; i < want.length; i++) assert.equal(got[i], want[i], names[i])
     console.log(`values ${want.length} match r188: ${names.filter((_, i) => got[i] === want[i]).length} of ${names.length}`)
@@ -104,6 +176,7 @@ try {
 async function compare([kind, FRAMES]) {
   const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
   const effects = Object.assign({}, ...await Promise.all(['display/BloomNode', 'display/ReprojectedBeautyNode', 'display/TRAANode', 'display/SMAANode', 'display/SSRNode'].map(name => import(`/node_modules/three/examples/jsm/tsl/${name}.js`))))
+  let ssrEffect = null
   const { executor } = await import('/host/web/gpu/exec.js')
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
   e.__wasm_call_ctors()
@@ -199,6 +272,22 @@ async function compare([kind, FRAMES]) {
     const effect = effects.traa(beautyPass.getTextureNode(), prePass.getTextureNode('depth'), prePass.getTextureNode('velocity'), camera)
     const pipeline = new THREE.RenderPipeline(renderer, effect)
     draw = () => pipeline.render()
+  } else if (kind >= 4) {
+    const pass = T.pass(scene, camera)
+    pass.setMRT(T.mrt({ output: T.output, normal: T.normalView }))
+    const beauty = pass.getTextureNode('output')
+    const effect = kind === 4
+      ? effects.ssr(beauty, pass.getTextureNode('depth'), pass.getTextureNode('normal'), { roughnessNode: T.float(0.35), metalnessNode: T.float(0.0) })
+      : kind === 5
+        ? effects.ssr(beauty, pass.getTextureNode('depth'), pass.getTextureNode('normal'), { stochastic: true, roughnessNode: T.float(0.35), camera })
+        : effects.ssr(beauty, pass.getTextureNode('depth'), pass.getTextureNode('normal'), { stochastic: true, camera })
+    ssrEffect = effect
+    const reflection = effect.getTextureNode()
+    const out = kind === 6
+      ? T.vec4(effect.getHitDistanceNode().r, 0, 0, 1)
+      : T.vec4(beauty.rgb.mul(reflection.a.oneMinus()).add(reflection.rgb), 1)
+    const pipeline = new THREE.RenderPipeline(renderer, out)
+    draw = () => pipeline.render()
   }
   const shares = []
   let colors = 0
@@ -209,6 +298,13 @@ async function compare([kind, FRAMES]) {
     if (kind === 1 || kind === 3) {
       camera.position.set(0.15 * (t - 1), 0.6, 5 - 0.05 * (t - 1))
       camera.lookAt(0, 0, 0)
+    }
+    if (kind === 4) {
+      if (t === 2) ssrEffect.reflectNonMetals = true
+      if (t === 3) { ssrEffect.binaryRefine = true; ssrEffect.blurQuality = 1 }
+    } else if (kind === 5) {
+      if (t === 2) ssrEffect.stepExponent = 3
+      if (t === 3) { ssrEffect.mirrorBias.value = 0.5; ssrEffect.intensity.value = 1.5 }
     }
     draw()
     const theirs = read(renderer.domElement), ours = pictures[i]
