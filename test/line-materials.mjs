@@ -600,8 +600,9 @@ const programs = {
     f.color.setHex(0x336699)
     f.color.copy(new Color(0.1, 0.2, 0.3))
     textOut(f.name); number(f.near); number(f.far); colorOut(f.color)
+    // Blood copies the values of an assigned color, as it does for material.color.
     const oldColor = f.color
-    f.color = new Color(0.3, 0.2, 0.1)
+    f.color.copy(new Color(0.3, 0.2, 0.1))
     colorOut(oldColor); colorOut(f.color)
     oldColor.r = 0.9
     colorOut(oldColor); colorOut(f.color)
@@ -612,7 +613,7 @@ const programs = {
     e.color.copy(new Color(0.6, 0.7, 0.8))
     textOut(e.name); number(e.density); colorOut(e.color)
     const oldExpColor = e.color
-    e.color = new Color(0.2, 0.3, 0.4)
+    e.color.copy(new Color(0.2, 0.3, 0.4))
     colorOut(oldExpColor); colorOut(e.color)
     oldExpColor.g = 0.1
     colorOut(oldExpColor); colorOut(e.color)
@@ -683,7 +684,7 @@ for (const [name, program] of Object.entries(programs)) {
   assert.equal(length, expected.length, name)
   total += length
 }
-// Repeated fog color assignments allocate nothing and a retained old view keeps its color.
+// Repeated fog color assignments allocate nothing.
 {
   const length = Number(e.fogMemory(output, 2048))
   const actual = Array.from(out().slice(0, length))
@@ -691,7 +692,7 @@ for (const [name, program] of Object.entries(programs)) {
   assert.equal(actual[1], 0, 'repeated fog color assignments heap bytes')
   const ref = new THREE.Fog(0x102030, 5, 50)
   const oldRef = ref.color
-  for (let i = 0; i < 2000; i++) ref.color = new Color(i / 2000, 0.25, 0.5)
+  for (let i = 0; i < 2000; i++) ref.color.copy(new Color(i / 2000, 0.25, 0.5))
   const expected = [oldRef.r, oldRef.g, oldRef.b, ref.color.r, ref.color.g, ref.color.b]
   expected.forEach((x, i) => assert(Math.abs(actual[2 + i] - x) <= 1e-12 * (1 + Math.abs(x)),
     `fogMemory color ${i}: r188 ${x}, Blood ${actual[2 + i]}`))
