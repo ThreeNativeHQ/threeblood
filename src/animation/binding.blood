@@ -447,6 +447,7 @@ priv struct BindingData {
 }
 
 priv fn bindingRef(b: PropertyBinding) -> std.web.Ref<BindingData> { std.web.Ref.from_id<BindingData>(b.id) }
+priv fn releaseBindingRef(id: u64) { if id != 0 { std.web.Ref.from_id<BindingData>(id).free() } }
 
 // Raw block byte offsets.
 priv const BK_KIND: u64 = 0
@@ -456,6 +457,7 @@ priv const BK_BITS: u64 = 24
 priv const BK_CLEAR: u64 = 28
 priv const BK_COUNT: u64 = 32
 priv const BK_NODE: u64 = 40
+priv const BK_FIT: u64 = 48
 priv const BK_COMP: u64 = 56
 priv const BK_BOUND: u64 = 64
 
@@ -472,14 +474,94 @@ priv const BIND_COMPOSITE: u64 = 11
 priv const BIND_MATERIAL_NUM: u64 = 12
 priv const BIND_MATERIAL_BOOL: u64 = 13
 priv const BIND_MATERIAL_COLOR: u64 = 14
+priv const BIND_STRING: u64 = 15
 
 priv fn rawReset(raw: u64) {
     for i: u64 in 0..9 { std.web.store<u64>(raw + i * 8, 0) }
 }
 priv fn checkRawNode(raw: u64, kind: u64) {
-    if kind >= BIND_NUMERIC && kind <= BIND_WORD_BOOL {
+    if (kind >= BIND_NUMERIC && kind <= BIND_WORD_BOOL) || kind == BIND_STRING {
         let node = std.web.load<Object3D>(raw + BK_NODE)
         check(node)
+    }
+}
+priv fn rawKindFits(kind: u64, pmKind: u64) -> bool {
+    if kind == BIND_STRING { return pmKind == 3 }
+    if pmKind == 3 { return false }
+    if kind == BIND_QUATERNION { return pmKind == 1 }
+    if pmKind == 1 { return false }
+    true
+}
+priv fn bindingRawShapeOk(raw: u64, stride: u64, pmKind: u64) -> bool {
+    let kind = std.web.load<u64>(raw + BK_KIND)
+    if kind == BIND_UNAVAILABLE { return true }
+    if kind == 0 || kind == BIND_COMPOSITE { return false }
+    if std.web.load<u64>(raw + BK_COUNT) != stride { return false }
+    rawKindFits(kind, pmKind)
+}
+priv fn bindingFitsStrideKind(binding: PropertyBinding, stride: u64, pmKind: u64) -> bool {
+    let raw = binding.raw
+    let kind = std.web.load<u64>(raw + BK_KIND)
+    if kind == BIND_COMPOSITE {
+        let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
+        let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
+        let start = groupRef(group).edit { g => g.nCached }
+        let count = listRef(list).edit { l => l.bindings.len() }
+        let i = start
+        while i < count {
+            let child = listRef(list).edit { l => l.bindings[i] }
+            if child.id != 0 {
+                let ck = std.web.load<u64>(child.raw + BK_KIND)
+                if ck == 0 { return false }
+                if ck != BIND_UNAVAILABLE && !bindingRawShapeOk(child.raw, stride, pmKind) { return false }
+            }
+            i += 1
+        }
+        return true
+    }
+    if kind == BIND_UNAVAILABLE { return true }
+    bindingRawShapeOk(raw, stride, pmKind)
+}
+priv fn validateBindingForPM(raw: u64, stride: u64, pmKind: u64) {
+    let kind = std.web.load<u64>(raw + BK_KIND)
+    if kind == BIND_COMPOSITE {
+        std.web.store<u64>(raw + BK_FIT, stride | (pmKind << 32))
+        let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
+        let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
+        let start = groupRef(group).edit { g => g.nCached }
+        let count = listRef(list).edit { l => l.bindings.len() }
+        let i = start
+        while i < count {
+            let child = listRef(list).edit { l => l.bindings[i] }
+            if child.id != 0 {
+                if std.web.load<u64>(child.raw + BK_BOUND) == 0 { bindOne(child) }
+                let ck = std.web.load<u64>(child.raw + BK_KIND)
+                if ck != 0 && ck != BIND_UNAVAILABLE && ck != BIND_COMPOSITE && !bindingRawShapeOk(child.raw, stride, pmKind) {
+                    std.web.store<u64>(child.raw + BK_KIND, BIND_UNAVAILABLE)
+                }
+            }
+            i += 1
+        }
+    } else if kind != 0 && kind != BIND_UNAVAILABLE {
+        if !bindingRawShapeOk(raw, stride, pmKind) {
+            std.web.store<u64>(raw + BK_KIND, BIND_UNAVAILABLE)
+        }
+    }
+}
+priv fn mixerKindForName(typeName: str) -> u64 {
+    if typeName == "quaternion" { 1 } else if typeName == "string" { 3 } else if typeName == "bool" { 2 } else { 0 }
+}
+priv fn pmMatchesTrack(pm: PropertyMixer, typeName: str, valueSize: u64) -> bool {
+    let kind = mixerKindForName(typeName)
+    if pmStride(pm) != valueSize || pmKind(pm) != kind { return false }
+    let binding = pmBinding(pm)
+    if binding.id == 0 || binding.raw == 0 { return false }
+    bindingFitsStrideKind(binding, valueSize, kind)
+}
+priv fn validatePM(pm: PropertyMixer) {
+    let binding = pmBinding(pm)
+    if binding.id != 0 && binding.raw != 0 {
+        validateBindingForPM(binding.raw, pmStride(pm), pmKind(pm))
     }
 }
 priv fn rawSetNumeric(raw: u64, node: Object3D, data: u64, count: u64) {
@@ -567,6 +649,14 @@ priv fn resolveMaterial(raw: u64, material: Material, name: str) -> bool {
 priv fn resolveObjectProperty(raw: u64, node: Object3D, parsed: ParsedPath) -> bool {
     let name = parsed.propertyName
     let index = parsed.propertyIndex
+    if name == "name" {
+        rawReset(raw)
+        std.web.store<u64>(raw + BK_KIND, BIND_STRING)
+        std.web.store<Object3D>(raw + BK_NODE, node)
+        std.web.store<u64>(raw + BK_COUNT, 1)
+        std.web.store<u64>(raw + BK_BOUND, 1)
+        return true
+    }
     if name == "material" {
         if index is .Some(prop) && node.isMesh() { return resolveMaterial(raw, node.material(), prop) }
         return false
@@ -844,6 +934,10 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     } else if kind == BIND_WORD_BOOL {
         let data = std.web.load<u64>(raw + BK_DATA)
         std.web.store<f64>(base, if std.web.load<u64>(data) != 0 { 1.0 } else { 0.0 })
+    } else if kind == BIND_STRING {
+        let node = std.web.load<Object3D>(raw + BK_NODE)
+        let id = stringBox(Object3D.name(node))
+        std.web.store<f64>(base, id.to_f64())
     } else if kind == BIND_MATERIAL_NUM {
         let material = std.web.load<Material>(raw + BK_NODE)
         let which = std.web.load<u64>(raw + BK_COMP)
@@ -862,14 +956,23 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
         let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
         let start = groupRef(group).edit { g => g.nCached }
-        let chosen = listRef(list).edit { l =>
-            let idx: i64 = -1
-            let i = start
-            while i < l.bindings.len() {
-                if l.bindings[i].id != 0 { idx = i.to_i64(); break }
-                i += 1
+        let count = listRef(list).edit { l => l.bindings.len() }
+        let fit = std.web.load<u64>(raw + BK_FIT)
+        let fitStride = fit & 0xffffffff
+        let fitKind = fit >> 32
+        let chosen = PropertyBinding { id: 0, raw: 0 }
+        let i = start
+        while i < count && chosen.id == 0 {
+            let child = listRef(list).edit { l => l.bindings[i] }
+            if child.id != 0 {
+                if std.web.load<u64>(child.raw + BK_BOUND) == 0 { bindOne(child) }
+                let ck = std.web.load<u64>(child.raw + BK_KIND)
+                if ck != 0 && ck != BIND_UNAVAILABLE && ck != BIND_COMPOSITE {
+                    let ok = fit == 0 || bindingRawShapeOk(child.raw, fitStride, fitKind)
+                    if ok { chosen = child } else { std.web.store<u64>(child.raw + BK_KIND, BIND_UNAVAILABLE) }
+                }
             }
-            if idx >= 0 { l.bindings[idx.to_u64()] } else { PropertyBinding { id: 0, raw: 0 } }
+            i += 1
         }
         if chosen.id != 0 {
             bindOne(chosen)
@@ -956,6 +1059,10 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     } else if kind == BIND_WORD_BOOL {
         let data = std.web.load<u64>(raw + BK_DATA)
         std.web.store<u64>(data, if std.web.load<f64>(base) != 0.0 { 1 } else { 0 })
+    } else if kind == BIND_STRING {
+        let node = std.web.load<Object3D>(raw + BK_NODE)
+        let handle = std.web.load<f64>(base).to_u64()
+        if handle != 0 { Object3D.setName(node, stringBoxValue(handle)) }
     } else if kind == BIND_MATERIAL_NUM {
         let material = std.web.load<Material>(raw + BK_NODE)
         let which = std.web.load<u64>(raw + BK_COMP)
@@ -977,10 +1084,20 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
         let start = groupRef(group).edit { g => g.nCached }
         let count = listRef(list).edit { l => l.bindings.len() }
+        let fit = std.web.load<u64>(raw + BK_FIT)
+        let fitStride = fit & 0xffffffff
+        let fitKind = fit >> 32
         let i = start
         while i < count {
             let child = listRef(list).edit { l => l.bindings[i] }
-            if child.id != 0 { bindingSetRaw(child, buffer, offset) }
+            if child.id != 0 {
+                if std.web.load<u64>(child.raw + BK_BOUND) == 0 { bindOne(child) }
+                let ck = std.web.load<u64>(child.raw + BK_KIND)
+                if ck != 0 && ck != BIND_UNAVAILABLE && ck != BIND_COMPOSITE {
+                    let ok = fit == 0 || bindingRawShapeOk(child.raw, fitStride, fitKind)
+                    if ok { bindingSetRaw(child, buffer, offset) } else { std.web.store<u64>(child.raw + BK_KIND, BIND_UNAVAILABLE) }
+                }
+            }
             i += 1
         }
     }
@@ -1037,24 +1154,31 @@ priv fn pmInitAt(at: u64, buffer: u64, binding: PropertyBinding, kind: u64, valu
     pm
 }
 pub fn PropertyMixer.new(binding: PropertyBinding, typeName: str, valueSize: u64) -> PropertyMixer {
-    let kind: u64 = if typeName == "quaternion" { 1 } else if typeName == "string" || typeName == "bool" { 2 } else { 0 }
+    let kind = mixerKindForName(typeName)
     let bufferLen = valueSize * (if kind == 1 { 6 } else { 5 })
     let at = std.web.cells<u64>(8 + if bufferLen == 0 { 1 } else { bufferLen })
     let buffer = at + 64
     let i: u64 = 0
     while i < bufferLen { std.web.store<f64>(buffer + i * 8, 0.0); i += 1 }
-    pmInitAt(at, buffer, binding, kind, valueSize)
+    let pm = pmInitAt(at, buffer, binding, kind, valueSize)
+    validatePM(pm)
+    pm
 }
 pub fn PropertyMixer.newAt(binding: PropertyBinding, typeName: str, valueSize: u64, at: u64, buffer: u64) -> PropertyMixer {
-    let kind: u64 = if typeName == "quaternion" { 1 } else if typeName == "string" || typeName == "bool" { 2 } else { 0 }
+    let kind = mixerKindForName(typeName)
     let bufferLen = valueSize * (if kind == 1 { 6 } else { 5 })
     let i: u64 = 0
     while i < bufferLen { std.web.store<f64>(buffer + i * 8, 0.0); i += 1 }
-    pmInitAt(at, buffer, binding, kind, valueSize)
+    let pm = pmInitAt(at, buffer, binding, kind, valueSize)
+    validatePM(pm)
+    pm
 }
 
 pub fn PropertyMixer.binding(pm: PropertyMixer) -> PropertyBinding { pmBinding(pm) }
-pub fn PropertyMixer.setBinding(pm: PropertyMixer, binding: PropertyBinding) { std.web.store<PropertyBinding>(pm.at + PM_BINDING, binding) }
+pub fn PropertyMixer.setBinding(pm: PropertyMixer, binding: PropertyBinding) {
+    std.web.store<PropertyBinding>(pm.at + PM_BINDING, binding)
+    validatePM(pm)
+}
 pub fn PropertyMixer.valueSize(pm: PropertyMixer) -> u64 { pmStride(pm) }
 pub fn PropertyMixer.buffer(pm: PropertyMixer) -> NumberArray {
     let stride = pmStride(pm)
@@ -1164,7 +1288,7 @@ priv fn pmMixRegion(pm: PropertyMixer, dstOff: u64, srcOff: u64, t: f64) {
     let buffer = pmBufferAt(pm)
     if kind == 1 {
         bufferSlerpFlat(buffer, dstOff, dstOff, srcOff, t)
-    } else if kind == 2 {
+    } else if kind == 2 || kind == 3 {
         if t >= 0.5 {
             for i: u64 in 0..stride { rawQPut(buffer, dstOff + i, rawQAt(buffer, srcOff + i)) }
         }
@@ -1184,7 +1308,7 @@ priv fn pmMixRegionAdditive(pm: PropertyMixer, dstOff: u64, srcOff: u64, t: f64)
         let workOff = 5 * stride
         bufferMultiplyQuaternionsFlat(buffer, workOff, dstOff, srcOff)
         bufferSlerpFlat(buffer, dstOff, dstOff, workOff, t)
-    } else if kind == 2 {
+    } else if kind == 2 || kind == 3 {
         if t >= 0.5 {
             for i: u64 in 0..stride { rawQPut(buffer, dstOff + i, rawQAt(buffer, srcOff + i)) }
         }
@@ -1203,7 +1327,7 @@ priv fn pmSetIdentity(pm: PropertyMixer) {
         let start = 4 * stride
         for i: u64 in 0..stride { rawQPut(buffer, start + i, 0.0) }
         rawQPut(buffer, start + 3, 1.0)
-    } else if kind == 2 {
+    } else if kind == 2 || kind == 3 {
         let orig = 3 * stride
         let add = 4 * stride
         for i: u64 in 0..stride { rawQPut(buffer, add + i, rawQAt(buffer, orig + i)) }
@@ -1288,6 +1412,6 @@ priv fn pmRestoreOriginalRaw(pm: PropertyMixer) {
 
 pub fn PropertyMixer.accumulate(pm: PropertyMixer, accuIndex: u64, weight: f64) { pmAccumulateRaw(pm, accuIndex, weight) }
 pub fn PropertyMixer.accumulateAdditive(pm: PropertyMixer, weight: f64) { pmAccumulateAdditiveRaw(pm, weight) }
-pub fn PropertyMixer.apply(pm: PropertyMixer, accuIndex: u64) { pmApplyRaw(pm, accuIndex) }
-pub fn PropertyMixer.saveOriginalState(pm: PropertyMixer) { pmSaveOriginalRaw(pm) }
-pub fn PropertyMixer.restoreOriginalState(pm: PropertyMixer) { pmRestoreOriginalRaw(pm) }
+pub fn PropertyMixer.apply(pm: PropertyMixer, accuIndex: u64) { validatePM(pm); pmApplyRaw(pm, accuIndex) }
+pub fn PropertyMixer.saveOriginalState(pm: PropertyMixer) { validatePM(pm); pmSaveOriginalRaw(pm) }
+pub fn PropertyMixer.restoreOriginalState(pm: PropertyMixer) { validatePM(pm); pmRestoreOriginalRaw(pm) }

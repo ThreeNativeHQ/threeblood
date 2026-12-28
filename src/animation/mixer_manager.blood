@@ -75,11 +75,13 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
         let track = clipRef(clip).edit { c => c.tracks[i] }
         let trackName = track.name()
         let existing = actionRef(action).edit { d => d.bindings[i] }
+        let typeName = track.ValueTypeName()
+        let valueSize = track.getValueSize()
         let found = PropertyMixer {}
         let rs = rootBindingsSlot(m, rootUuid)
         if rs >= 0 {
             let rb = m.bindingsByRoot[rs.to_u64()]
-            let es = bindingEntrySlot(rb, trackName)
+            let es = bindingEntrySlot(rb, trackName, typeName, valueSize)
             if es >= 0 { found = rb.entries[es.to_u64()].mixer }
         }
         if found.at != 0 {
@@ -88,7 +90,7 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
                 d.bindings[i] = found
                 actionTrackSetMixer(d.tracksAt, i, found.at, found.bufferAt())
             }
-        } else if existing.at != 0 {
+        } else if existing.at != 0 && pmMatchesTrack(existing, typeName, valueSize) {
             pmStoreI64(existing, PM_REF, pmLoadI64(existing, PM_REF) + 1)
             addInactiveBinding(mut m, existing, rootUuid, trackName)
             actionRef(action).edit { d =>
@@ -101,7 +103,7 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
             let pmBuffer = actionTrackBufferAt(tracksAt, i)
             let pb = PropertyBinding.createAt(root, trackName, raw)
             PropertyBinding.bind(pb)
-            let pm = PropertyMixer.newAt(pb, track.ValueTypeName(), track.getValueSize(), pmAt, pmBuffer)
+            let pm = PropertyMixer.newAt(pb, typeName, valueSize, pmAt, pmBuffer)
             pmStoreI64(pm, PM_REF, 1)
             addInactiveBinding(mut m, pm, rootUuid, trackName)
             actionRef(action).edit { d =>
@@ -133,6 +135,7 @@ priv fn mixerActivateAction(mixer: AnimationMixer, action: AnimationAction) {
                     let uc = pmLoadI64(pm, PM_USE)
                     pmStoreI64(pm, PM_USE, uc + 1)
                     if uc == 0 {
+                        validatePM(pm)
                         lendBindingRaw(m.poolAt, pm)
                         pmSaveOriginalRaw(pm)
                     }

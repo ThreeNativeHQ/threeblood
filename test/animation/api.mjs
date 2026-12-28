@@ -5,7 +5,7 @@ import {
   AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
   ColorKeyframeTrack, QuaternionKeyframeTrack, BooleanKeyframeTrack, StringKeyframeTrack,
   Object3D, PropertyBinding, PropertyMixer, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
-  NormalAnimationBlendMode, AdditiveAnimationBlendMode
+  NormalAnimationBlendMode, AdditiveAnimationBlendMode, LoopOnce
 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
@@ -582,6 +582,109 @@ function expectedGroupNums() {
   return out
 }
 
+function expectedWidthNums() {
+  const out = []
+  const put = v => out.push(v)
+  put(5)
+  for (let i = 0; i < 5; i++) put(0)
+  put(1); put(2); put(3)
+  put(1); put(2)
+  put(25); put(35); put(45)
+  put(25); put(35); put(45)
+  return out
+}
+
+function expectedStringNums() {
+  const out = []
+  const put = v => out.push(v)
+  const putText = s => { put(s.length); for (let i = 0; i < s.length; i++) put(s.charCodeAt(i)) }
+  const clipA = new AnimationClip('sa', -1, [new StringKeyframeTrack('.name', [0, 1, 2], ['a', 'b', 'c'])], NormalAnimationBlendMode)
+  const clipB = new AnimationClip('sb', -1, [new StringKeyframeTrack('.name', [0, 1, 2], ['x', 'y', 'z'])], NormalAnimationBlendMode)
+  const root = new Object3D()
+  root.name = 'old'
+  const mixer = new AnimationMixer(root)
+  const a = mixer.clipAction(clipA)
+  a.play()
+  mixer.update(0.5); putText(root.name)
+  mixer.update(0.5); putText(root.name)
+  mixer.update(0.5); putText(root.name)
+  a.stop(); putText(root.name)
+  const root2 = new Object3D()
+  root2.name = 'orig'
+  const m2 = new AnimationMixer(root2)
+  const b1 = m2.clipAction(clipA)
+  const b2 = m2.clipAction(clipB)
+  b1.setEffectiveWeight(0.4)
+  b2.setEffectiveWeight(0.6)
+  b1.play(); b2.play()
+  m2.update(0.75); putText(root2.name)
+  b1.stop(); b2.stop(); putText(root2.name)
+  const trimTrack = new StringKeyframeTrack('.name', [0, 1, 2, 3], ['a', 'b', 'c', 'd'])
+  trimTrack.trim(0.5, 2.5)
+  const trimClip = new AnimationClip('st', -1, [trimTrack], NormalAnimationBlendMode)
+  const root3 = new Object3D()
+  root3.name = 'old'
+  const m3 = new AnimationMixer(root3)
+  const a3 = m3.clipAction(trimClip)
+  a3.setLoop(LoopOnce, 1.0)
+  a3.clampWhenFinished = true
+  a3.play()
+  m3.setTime(0.5); putText(root3.name)
+  m3.setTime(2.5); putText(root3.name)
+  const optTrack = new StringKeyframeTrack('.name', [0, 1, 2, 3], ['a', 'a', 'a', 'c'])
+  optTrack.optimize()
+  const optClip = new AnimationClip('ot', -1, [optTrack], NormalAnimationBlendMode)
+  const root4 = new Object3D()
+  root4.name = 'old'
+  const m4 = new AnimationMixer(root4)
+  const a4 = m4.clipAction(optClip)
+  a4.setLoop(LoopOnce, 1.0)
+  a4.clampWhenFinished = true
+  a4.play()
+  m4.setTime(1.0); putText(root4.name)
+  m4.setTime(3.5); putText(root4.name)
+  return out
+}
+
+function expectedGltfNums() {
+  const out = []
+  const put = v => out.push(v)
+  const clipX = new AnimationClip('x', -1, [new NumberKeyframeTrack('Probe.position[x]', [0, 2], [0, 20], 0)], NormalAnimationBlendMode)
+  const clipY = new AnimationClip('y', -1, [new NumberKeyframeTrack('Probe.position[y]', [0, 4], [0, 40], 0)], NormalAnimationBlendMode)
+  const run = (kind, seconds, weight = 0) => {
+    const scene = new Object3D()
+    const probe = new Object3D()
+    probe.name = 'Probe'
+    probe.position.set(1, 2, 0)
+    scene.add(probe)
+    const mixer = new AnimationMixer(scene)
+    const play = clip => {
+      const action = mixer.clipAction(clip)
+      action.setLoop(LoopOnce, 1.0)
+      action.clampWhenFinished = true
+      action.play()
+      return action
+    }
+    if (kind === 'sample') {
+      const a = play(clipX)
+      a.setEffectiveWeight(1.0)
+    } else {
+      const a = play(clipX)
+      const b = play(clipY)
+      a.setEffectiveWeight(1.0 - weight)
+      b.setEffectiveWeight(weight)
+    }
+    mixer.setTime(seconds)
+    put(probe.position.x)
+    put(probe.position.y)
+  }
+  run('sample', 1.0)
+  run('blend', 1.0, 0.5)
+  run('sample', 2.0)
+  run('blend', 3.0, 0.5)
+  return out
+}
+
 const checks = [
   ['tracks_nums', expectedTracksNums],
   ['clip_nums', expectedClipNums],
@@ -589,11 +692,21 @@ const checks = [
   ['binding_nums', expectedBindingNums],
   ['shared_nums', expectedSharedNums],
   ['trim_nums', expectedTrimNums],
-  ['group_nums', expectedGroupNums]
+  ['group_nums', expectedGroupNums],
+  ['width_nums', expectedWidthNums],
+  ['string_nums', expectedStringNums]
 ]
 for (const [name, expected] of checks) {
   compare(wasmNums(name), expected(), name)
 }
+const gltfVals = wasmNums('gltf_nums')
+compare(gltfVals.slice(0, 8), expectedGltfNums(), 'gltf_nums')
+assert.ok(gltfVals[8] > 0, 'sampler allocation visible')
+assert.equal(gltfVals[9], 0, `repeated sampling grew heap by ${gltfVals[9]}`)
+assert.equal(e.gltf_churn(), 1, 'sampler churn completed')
+const churnMemory = e.memory.buffer.byteLength
+assert.equal(e.gltf_churn(), 1, 'sampler churn repeat completed')
+assert.equal(e.memory.buffer.byteLength, churnMemory, 'GLTF sampler churn grew memory')
 assert.equal(wasmText('binding_text'), expectedBindingText())
 
 async function freshModule() {

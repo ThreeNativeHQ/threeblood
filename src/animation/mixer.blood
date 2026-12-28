@@ -115,6 +115,55 @@ priv fn poolSwapRemoveBinding(pool: u64, index: u64) -> PropertyMixer {
     moved
 }
 
+
+priv fn releaseMixer(mixer: AnimationMixer) {
+    let eventsId = mixerRef(mixer).edit { m => m.eventsId }
+    let actions: Vec<AnimationAction> = Vec.new()
+    mixerRef(mixer).edit { m =>
+        for ca in m.actionsByClip {
+            for a in ca.knownActions { actions.push(a) }
+        }
+    }
+    let seenBindings: Vec<u64> = Vec.new()
+    let ai = 0
+    while ai < actions.len() {
+        let action = actions[ai]
+        let tracksAt = actionRef(action).edit { d => d.tracksAt }
+        let arenaAt = actionRef(action).edit { d => d.arenaAt }
+        let bcount = actionRef(action).edit { d => d.bindings.len() }
+        let bi = 0
+        while bi < bcount {
+            let pm = actionRef(action).edit { d => d.bindings[bi] }
+            if pm.at != 0 {
+                let pb = pmBinding(pm)
+                if pb.id != 0 {
+                    let seen = false
+                    for k: u64 in 0..seenBindings.len() { if seenBindings[k] == pb.id { seen = true } }
+                    if !seen {
+                        seenBindings.push(pb.id)
+                        releaseBindingRef(pb.id)
+                    }
+                }
+            }
+            bi += 1
+        }
+        if tracksAt != 0 { std.web.drop(tracksAt) }
+        if arenaAt != 0 { std.web.drop(arenaAt) }
+        actionRef(action).free()
+        ai += 1
+    }
+    let pool = mixerRef(mixer).edit { m => m.poolAt }
+    if pool != 0 {
+        let actionBase = poolRead(pool, POOL_ACTIONS)
+        let bindingBase = poolRead(pool, POOL_BINDINGS)
+        if actionBase != 0 { std.web.drop(actionBase) }
+        if bindingBase != 0 { std.web.drop(bindingBase) }
+        std.web.drop(pool)
+    }
+    if eventsId != 0 { std.web.Ref.from_id<MixerEvents>(eventsId).free() }
+    mixerRef(mixer).free()
+}
+
 pub fn AnimationMixer.new<Root: MixerRootArg>(root: Root) -> AnimationMixer {
     let rootRef = root.mixerRoot()
     let pool = std.web.cells<u64>(16)
@@ -176,8 +225,10 @@ priv fn rootBindingsSlot(m: MixerData, rootUuid: str) -> i64 {
     for i: u64 in 0..m.bindingsByRoot.len() { if m.bindingsByRoot[i].rootUuid == rootUuid { return i.to_i64() } }
     -1
 }
-priv fn bindingEntrySlot(rb: RootBindings, name: str) -> i64 {
-    for i: u64 in 0..rb.entries.len() { if rb.entries[i].name == name { return i.to_i64() } }
+priv fn bindingEntrySlot(rb: RootBindings, name: str, typeName: str, valueSize: u64) -> i64 {
+    for i: u64 in 0..rb.entries.len() {
+        if rb.entries[i].name == name && pmMatchesTrack(rb.entries[i].mixer, typeName, valueSize) { return i.to_i64() }
+    }
     -1
 }
 

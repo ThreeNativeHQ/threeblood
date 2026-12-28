@@ -57,7 +57,7 @@ pub fn actionTrackSetBuffer(tracksAt: u64, i: u64, bufferAt: u64) {
 pub fn actionTrackPmKind(tracksAt: u64, i: u64) -> u64 {
     let packed = hotAt(tracksAt + i * TRACK_BYTES, W_KIND_INTERP)
     let kind = (packed & 0xffffffff).to_u32()
-    if kind == 4 { 1 } else if kind == 5 || kind == 6 { 2 } else { 0 }
+    if kind == 4 { 1 } else if kind == 5 { 2 } else if kind == 6 { 3 } else { 0 }
 }
 pub fn actionTrackBufferBytes(tracksAt: u64, i: u64) -> u64 {
     let size = actionTrackSizeAt(tracksAt, i)
@@ -83,10 +83,15 @@ pub fn actionTrackFill(tracksAt: u64, coldAt: u64, i: u64, track: KeyframeTrack)
     let cold = coldAt + i * COLD_BYTES
     trackRef(track).edit { t =>
         let timesLen = t.times.len()
-        let valuesLen = t.values.len()
+        let strings = t.kind == 6
+        let valuesLen = if strings { t.stringIds.len() } else { t.values.len() }
         let timesAt = if timesLen == 0 { 0 } else { std.web.address(t.times.view_of()) }
-        let valuesAt = if valuesLen == 0 { 0 } else { std.web.address(t.values.view_of()) }
-        let valueSize = if timesLen == 0 { 1 } else { valuesLen / timesLen }
+        let valuesAt = if strings {
+            if valuesLen == 0 { 0 } else { std.web.address(t.stringIds.view_of()) }
+        } else {
+            if valuesLen == 0 { 0 } else { std.web.address(t.values.view_of()) }
+        }
+        let valueSize = if strings { 1 } else if timesLen == 0 { 1 } else { valuesLen / timesLen }
         let inAt: u64 = 0
         let inLen: u64 = 0
         let outAt: u64 = 0
@@ -117,7 +122,12 @@ pub fn actionTrackFill(tracksAt: u64, coldAt: u64, i: u64, track: KeyframeTrack)
     }
 }
 
-@inline(always) priv fn copyValueRaw(dst: u64, valuesAt: u64, index: u64, size: u64) {
+@inline(always) priv fn copyValueRaw(dst: u64, valuesAt: u64, index: u64, size: u64, kind: u32) {
+    if kind == 6 {
+        let handle = std.web.load<u64>(valuesAt + index * 8)
+        std.web.store<f64>(dst, handle.to_f64())
+        return
+    }
     let base = index * size
     if size == 3 {
         std.web.store<f64>(dst, trackValueAddr(valuesAt, base))
@@ -273,26 +283,26 @@ priv fn sampleCubicChangedRaw(cold: u64, timesAt: u64, n: u64, size: u64, i1: u6
     let size = hotAt(tr, W_VALUE_SIZE)
     let timesAt = hotAt(tr, W_TIMES)
     let valuesAt = hotAt(tr, W_VALUES)
+    let packed = hotAt(tr, W_KIND_INTERP)
+    let kind = (packed & 0xffffffff).to_u32()
+    let interp = ((packed >> 32) & 0xffffffff).to_u32()
     let first = trackTimeAddr(timesAt, 0)
     if t < first {
         std.web.store<u64>(tr + W_CACHED * 8, 0)
-        copyValueRaw(dst, valuesAt, 0, size)
+        copyValueRaw(dst, valuesAt, 0, size, kind)
         return
     }
     let last = trackTimeAddr(timesAt, n - 1)
     if !(t < last) {
         std.web.store<u64>(tr + W_CACHED * 8, n)
-        copyValueRaw(dst, valuesAt, n - 1, size)
+        copyValueRaw(dst, valuesAt, n - 1, size, kind)
         return
     }
     if n < 2 {
         std.web.store<u64>(tr + W_CACHED * 8, 0)
-        copyValueRaw(dst, valuesAt, 0, size)
+        copyValueRaw(dst, valuesAt, 0, size, kind)
         return
     }
-    let packed = hotAt(tr, W_KIND_INTERP)
-    let kind = (packed & 0xffffffff).to_u32()
-    let interp = ((packed >> 32) & 0xffffffff).to_u32()
     let cached = hotAt(tr, W_CACHED)
     let i1 = cached
     let valid = false
@@ -322,8 +332,10 @@ priv fn sampleCubicChangedRaw(cold: u64, timesAt: u64, n: u64, size: u64, i1: u6
     let t1 = trackTimeAddr(timesAt, i1)
     let o0 = (i1 - 1) * size
     let o1 = i1 * size
-    if interp == 2300 {
-        copyValueRaw(dst, valuesAt, i1 - 1, size)
+    if kind == 6 {
+        copyValueRaw(dst, valuesAt, i1 - 1, size, kind)
+    } else if interp == 2300 {
+        copyValueRaw(dst, valuesAt, i1 - 1, size, kind)
     } else if interp == 2301 && kind == 4 {
         let alpha = (t - t0) / (t1 - t0)
         let off = o1

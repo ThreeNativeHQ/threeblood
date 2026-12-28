@@ -3,6 +3,11 @@ namespace three
 // GLTF convenience sampling over the new AnimationMixer and Skeleton. Kept for
 // the asset queue tests and callers of the old loader-owned mixer.
 
+priv struct SamplerData {
+    mixer: AnimationMixer = AnimationMixer {}
+    actions: Vec<AnimationAction> = Vec.new()
+}
+
 priv fn updateSkinnedSkeletons(node: Object3D) {
     if node.isSkinnedMesh() && node.hasSkeleton() {
         Skeleton.update(node.skeleton())
@@ -10,25 +15,58 @@ priv fn updateSkinnedSkeletons(node: Object3D) {
     for child in node.children() { updateSkinnedSkeletons(child) }
 }
 
+priv fn assetSampler(mut asset: GLTF) -> AnimationMixer {
+    if asset.samplerAt == 0 {
+        let mixer = AnimationMixer.new(asset.scene)
+        let id = std.web.Ref.new(SamplerData { mixer }).id()
+        asset.samplerAt = id
+        mixer
+    } else {
+        std.web.Ref.from_id<SamplerData>(asset.samplerAt).edit { s => s.mixer }
+    }
+}
+
+priv fn samplerAction(asset: GLTF, clipIndex: u64, clip: AnimationClip) -> Option<AnimationAction> {
+    let slot = asset.samplerAt
+    let cached = std.web.Ref.from_id<SamplerData>(slot).edit { s =>
+        while s.actions.len() <= clipIndex { s.actions.push(AnimationAction {}) }
+        s.actions[clipIndex]
+    }
+    if cached.id != 0 { return .Some(cached) }
+    let mixer = std.web.Ref.from_id<SamplerData>(slot).edit { s => s.mixer }
+    let created = mixer.clipAction(clip,.None,.None)
+    if created is .Some(action) {
+        std.web.Ref.from_id<SamplerData>(slot).edit { s => s.actions[clipIndex] = action }
+        return .Some(action)
+    }
+    .None
+}
+
+priv fn configureSamplerAction(a: AnimationAction, weight: f64) -> AnimationAction {
+    let _ = a.setLoop(LoopOnce, 1.0)
+    let _ = a.setClampWhenFinished(true)
+    let _ = a.setEffectiveWeight(weight.to_f32().to_f64())
+    let _ = a.play()
+    a
+}
+
 pub fn GLTF.blend(mut asset: GLTF, first: u64, second: u64, seconds: f64, weight: f64) fails { AssetError } {
     if first >= asset.animations.len() || second >= asset.animations.len() ||
         !std.f64.is_finite(seconds) || !std.f64.is_finite(weight) || weight < 0.0 || weight > 1.0 { fail .Bounds }
     let root = asset.scene
-    let mixer = AnimationMixer.new(root)
+    let mixer = assetSampler(mut asset)
+    let _ = mixer.stopAllAction()
     let clipA = asset.animations[first]
     let clipB = asset.animations[second]
-    if clipA.uuid() == clipB.uuid() {
-        let a = mixer.clipAction(clipA,.None,.None) ?? fail .Bounds
-        let _ = a.setEffectiveWeight(1.0)
-        let _ = a.play()
+    if clipA == clipB {
+        let a = samplerAction(asset, first, clipA) ?? fail .Bounds
+        let _ = configureSamplerAction(a, 1.0)
         let _ = mixer.setTime(seconds)
     } else {
-        let a = mixer.clipAction(clipA,.None,.None) ?? fail .Bounds
-        let b = mixer.clipAction(clipB,.None,.None) ?? fail .Bounds
-        let _ = a.setEffectiveWeight((1.0 - weight).to_f32().to_f64())
-        let _ = b.setEffectiveWeight(weight.to_f32().to_f64())
-        let _ = a.play()
-        let _ = b.play()
+        let a = samplerAction(asset, first, clipA) ?? fail .Bounds
+        let b = samplerAction(asset, second, clipB) ?? fail .Bounds
+        let _ = configureSamplerAction(a, 1.0 - weight)
+        let _ = configureSamplerAction(b, weight)
         let _ = mixer.setTime(seconds)
     }
     root.updateMatrixWorld(true)
@@ -37,6 +75,16 @@ pub fn GLTF.blend(mut asset: GLTF, first: u64, second: u64, seconds: f64, weight
 
 pub fn GLTF.sample(mut asset: GLTF, clipIndex: u64, seconds: f64) fails { AssetError } {
     asset.blend(clipIndex,clipIndex,seconds,0.0)?
+}
+
+pub fn GLTF.dispose(mut asset: GLTF) {
+    if asset.samplerAt != 0 {
+        let ref = std.web.Ref.from_id<SamplerData>(asset.samplerAt)
+        let mixer = ref.edit { s => s.mixer }
+        ref.free()
+        asset.samplerAt = 0
+        releaseMixer(mixer)
+    }
 }
 
 pub fn GLTF.boneMatrices(asset: GLTF, mut output: [f32]) fails { AssetError } {

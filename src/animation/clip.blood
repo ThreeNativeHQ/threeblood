@@ -73,6 +73,10 @@ priv fn animUuid() -> str {
     out
 }
 
+priv struct StrBox { value: str = "" }
+priv fn stringBox(value: str) -> u64 { std.web.Ref.new(StrBox { value: value.clone() }).id() }
+priv fn stringBoxValue(id: u64) -> str { std.web.Ref.from_id<StrBox>(id).edit { b => b.value.clone() } }
+
 // A Float64Array view over raw cells. typed is false for a plain Array result.
 @derive(Copy, Eq) pub struct NumberArray { priv at: u64 = 0, priv length: u64 = 0, priv typed: bool = true }
 
@@ -125,12 +129,14 @@ priv struct TrackData {
     times: Vec<f32>
     values: Vec<f32>
     strings: Vec<str>
+    stringIds: Vec<u64>
     tangentIn: Vec<f32>
     tangentOut: Vec<f32>
     hasTangents: bool
     // ponytail: old arrays stay alive for actions holding raw sample pointers; release them if actions gain a dispose path.
     retiredTimes: Vec<Vec<f32>>
     retiredValues: Vec<Vec<f32>>
+    retiredStringIds: Vec<Vec<u64>>
     retiredTangentIn: Vec<Vec<f32>>
     retiredTangentOut: Vec<Vec<f32>>
 }
@@ -168,11 +174,13 @@ priv fn newTrackData(name: str, kind: u32, times: Vec<f64>, values: Vec<f32>, in
         times: plainVec(times)
         values: values.clone()
         strings: Vec.new()
+        stringIds: Vec.new()
         tangentIn: Vec.new()
         tangentOut: Vec.new()
         hasTangents: false
         retiredTimes: Vec.new()
         retiredValues: Vec.new()
+        retiredStringIds: Vec.new()
         retiredTangentIn: Vec.new()
         retiredTangentOut: Vec.new()
     }
@@ -199,7 +207,12 @@ pub fn BooleanKeyframeTrack.new(name: str, times: Vec<f64>, values: Vec<f64>) ->
 pub fn StringKeyframeTrack.new(name: str, times: Vec<f64>, values: Vec<str>) -> KeyframeTrack {
     assert times.len() > 0
     let strings: Vec<str> = Vec.with_capacity<str>(values.len())
-    for s in values { strings.push(s.clone()) }
+    let stringIds: Vec<u64> = Vec.with_capacity<u64>(values.len())
+    for i: u64 in 0..values.len() {
+        let s = values[i].clone()
+        strings.push(s.clone())
+        stringIds.push(stringBox(s))
+    }
     KeyframeTrack { id: std.web.Ref.new(TrackData {
         name: name.clone()
         kind: TRACK_STRING
@@ -207,11 +220,13 @@ pub fn StringKeyframeTrack.new(name: str, times: Vec<f64>, values: Vec<str>) -> 
         times: plainVec(times)
         values: Vec.new()
         strings
+        stringIds
         tangentIn: Vec.new()
         tangentOut: Vec.new()
         hasTangents: false
         retiredTimes: Vec.new()
         retiredValues: Vec.new()
+        retiredStringIds: Vec.new()
         retiredTangentIn: Vec.new()
         retiredTangentOut: Vec.new()
     }).id() }
@@ -412,16 +427,28 @@ pub fn KeyframeTrack.trim(track: KeyframeTrack, startTime: f64, endTime: f64) ->
                 if to < 1 { to = 1 }
                 from = (to - 1).to_u64()
             }
-            let stride = if t.times.len() == 0 { 1 } else { t.values.len() / t.times.len() }
             let toU = to.to_u64()
             let newTimes: Vec<f32> = Vec.with_capacity<f32>(toU - from)
             for i: u64 in from..toU { newTimes.push(t.times[i]) }
-            let newValues: Vec<f32> = Vec.with_capacity<f32>((toU - from) * stride)
-            for i: u64 in from * stride..toU * stride { newValues.push(t.values[i]) }
-            let oldTimes = std.mem.replace(mut t.times, move newTimes)
-            t.retiredTimes.push(oldTimes)
-            let oldValues = std.mem.replace(mut t.values, move newValues)
-            t.retiredValues.push(oldValues)
+            if t.kind == TRACK_STRING {
+                let newStrings: Vec<str> = Vec.with_capacity<str>(toU - from)
+                for i: u64 in from..toU { newStrings.push(t.strings[i].clone()) }
+                let newIds: Vec<u64> = Vec.with_capacity<u64>(toU - from)
+                for i: u64 in from..toU { newIds.push(t.stringIds[i]) }
+                let oldIds = std.mem.replace(mut t.stringIds, move newIds)
+                t.retiredStringIds.push(oldIds)
+                let _ = std.mem.replace(mut t.strings, move newStrings)
+                let oldTimes = std.mem.replace(mut t.times, move newTimes)
+                t.retiredTimes.push(oldTimes)
+            } else {
+                let stride = if t.times.len() == 0 { 1 } else { t.values.len() / t.times.len() }
+                let newValues: Vec<f32> = Vec.with_capacity<f32>((toU - from) * stride)
+                for i: u64 in from * stride..toU * stride { newValues.push(t.values[i]) }
+                let oldTimes = std.mem.replace(mut t.times, move newTimes)
+                t.retiredTimes.push(oldTimes)
+                let oldValues = std.mem.replace(mut t.values, move newValues)
+                t.retiredValues.push(oldValues)
+            }
         }
     }
     track
@@ -451,65 +478,117 @@ pub fn KeyframeTrack.validate(track: KeyframeTrack) -> bool {
 }
 pub fn KeyframeTrack.optimize(track: KeyframeTrack) -> KeyframeTrack {
     trackRef(track).edit { t =>
-        let stride = if t.times.len() == 0 { 1 } else { t.values.len() / t.times.len() }
-        let smooth = t.interpolation == InterpolateSmooth
-        let times: Vec<f32> = copyF32(t.times)
-        let values: Vec<f32> = copyF32(t.values)
-        let n = times.len()
-        if n > 1 {
-            let lastIndex = n - 1
-            let writeIndex: u64 = 1
-            let i: u64 = 1
-            while i < lastIndex {
-                let keep = false
-                let time = times[i]
-                let timeNext = times[i + 1]
-                if time != timeNext && (i != 1 || time != times[0]) {
-                    if !smooth {
-                        let offset = i * stride
-                        let offsetP = offset - stride
-                        let offsetN = offset + stride
-                        let j: u64 = 0
-                        while j < stride {
-                            let value = values[offset + j]
-                            if value != values[offsetP + j] || value != values[offsetN + j] {
-                                keep = true
-                                break
-                            }
-                            j += 1
-                        }
-                    } else { keep = true }
-                }
-                if keep {
-                    if i != writeIndex {
-                        times[writeIndex] = times[i]
-                        let readOffset = i * stride
-                        let writeOffset = writeIndex * stride
-                        for j: u64 in 0..stride { values[writeOffset + j] = values[readOffset + j] }
+        if t.kind == TRACK_STRING {
+            let times: Vec<f32> = copyF32(t.times)
+            let strings: Vec<str> = copyStrings(t.strings)
+            let ids: Vec<u64> = t.stringIds.clone()
+            let n = times.len()
+            if n > 1 {
+                let lastIndex = n - 1
+                let writeIndex: u64 = 1
+                let i: u64 = 1
+                while i < lastIndex {
+                    let keep = false
+                    let time = times[i]
+                    let timeNext = times[i + 1]
+                    if time != timeNext && (i != 1 || time != times[0]) {
+                        if strings[i] != strings[i - 1] || strings[i] != strings[i + 1] { keep = true }
                     }
-                    writeIndex += 1
+                    if keep {
+                        if i != writeIndex {
+                            times[writeIndex] = times[i]
+                            strings[writeIndex] = strings[i].clone()
+                            ids[writeIndex] = ids[i]
+                        }
+                        writeIndex += 1
+                    }
+                    i += 1
                 }
-                i += 1
+                times[writeIndex] = times[lastIndex]
+                strings[writeIndex] = strings[lastIndex].clone()
+                ids[writeIndex] = ids[lastIndex]
+                writeIndex += 1
+                if writeIndex != n {
+                    let newTimes: Vec<f32> = Vec.with_capacity<f32>(writeIndex)
+                    for k: u64 in 0..writeIndex { newTimes.push(times[k]) }
+                    let newStrings: Vec<str> = Vec.with_capacity<str>(writeIndex)
+                    for k: u64 in 0..writeIndex { newStrings.push(strings[k].clone()) }
+                    let newIds: Vec<u64> = Vec.with_capacity<u64>(writeIndex)
+                    for k: u64 in 0..writeIndex { newIds.push(ids[k]) }
+                    let oldTimes = std.mem.replace(mut t.times, move newTimes)
+                    t.retiredTimes.push(oldTimes)
+                    let _ = std.mem.replace(mut t.strings, move newStrings)
+                    let oldIds = std.mem.replace(mut t.stringIds, move newIds)
+                    t.retiredStringIds.push(oldIds)
+                } else {
+                    let oldTimes = std.mem.replace(mut t.times, move times)
+                    t.retiredTimes.push(oldTimes)
+                    let _ = std.mem.replace(mut t.strings, move strings)
+                    let oldIds = std.mem.replace(mut t.stringIds, move ids)
+                    t.retiredStringIds.push(oldIds)
+                }
             }
-            times[writeIndex] = times[lastIndex]
-            let readOffset = lastIndex * stride
-            let writeOffset = writeIndex * stride
-            for j: u64 in 0..stride { values[writeOffset + j] = values[readOffset + j] }
-            writeIndex += 1
-            if writeIndex != n {
-                let newTimes: Vec<f32> = Vec.with_capacity<f32>(writeIndex)
-                for k: u64 in 0..writeIndex { newTimes.push(times[k]) }
-                let newValues: Vec<f32> = Vec.with_capacity<f32>(writeIndex * stride)
-                for k: u64 in 0..writeIndex * stride { newValues.push(values[k]) }
-                let oldTimes = std.mem.replace(mut t.times, move newTimes)
-                t.retiredTimes.push(oldTimes)
-                let oldValues = std.mem.replace(mut t.values, move newValues)
-                t.retiredValues.push(oldValues)
-            } else {
-                let oldTimes = std.mem.replace(mut t.times, move times)
-                t.retiredTimes.push(oldTimes)
-                let oldValues = std.mem.replace(mut t.values, move values)
-                t.retiredValues.push(oldValues)
+        } else {
+            let stride = if t.times.len() == 0 { 1 } else { t.values.len() / t.times.len() }
+            let smooth = t.interpolation == InterpolateSmooth
+            let times: Vec<f32> = copyF32(t.times)
+            let values: Vec<f32> = copyF32(t.values)
+            let n = times.len()
+            if n > 1 {
+                let lastIndex = n - 1
+                let writeIndex: u64 = 1
+                let i: u64 = 1
+                while i < lastIndex {
+                    let keep = false
+                    let time = times[i]
+                    let timeNext = times[i + 1]
+                    if time != timeNext && (i != 1 || time != times[0]) {
+                        if !smooth {
+                            let offset = i * stride
+                            let offsetP = offset - stride
+                            let offsetN = offset + stride
+                            let j: u64 = 0
+                            while j < stride {
+                                let value = values[offset + j]
+                                if value != values[offsetP + j] || value != values[offsetN + j] {
+                                    keep = true
+                                    break
+                                }
+                                j += 1
+                            }
+                        } else { keep = true }
+                    }
+                    if keep {
+                        if i != writeIndex {
+                            times[writeIndex] = times[i]
+                            let readOffset = i * stride
+                            let writeOffset = writeIndex * stride
+                            for j: u64 in 0..stride { values[writeOffset + j] = values[readOffset + j] }
+                        }
+                        writeIndex += 1
+                    }
+                    i += 1
+                }
+                times[writeIndex] = times[lastIndex]
+                let readOffset = lastIndex * stride
+                let writeOffset = writeIndex * stride
+                for j: u64 in 0..stride { values[writeOffset + j] = values[readOffset + j] }
+                writeIndex += 1
+                if writeIndex != n {
+                    let newTimes: Vec<f32> = Vec.with_capacity<f32>(writeIndex)
+                    for k: u64 in 0..writeIndex { newTimes.push(times[k]) }
+                    let newValues: Vec<f32> = Vec.with_capacity<f32>(writeIndex * stride)
+                    for k: u64 in 0..writeIndex * stride { newValues.push(values[k]) }
+                    let oldTimes = std.mem.replace(mut t.times, move newTimes)
+                    t.retiredTimes.push(oldTimes)
+                    let oldValues = std.mem.replace(mut t.values, move newValues)
+                    t.retiredValues.push(oldValues)
+                } else {
+                    let oldTimes = std.mem.replace(mut t.times, move times)
+                    t.retiredTimes.push(oldTimes)
+                    let oldValues = std.mem.replace(mut t.values, move values)
+                    t.retiredValues.push(oldValues)
+                }
             }
         }
     }
@@ -524,11 +603,13 @@ pub fn KeyframeTrack.duplicate(track: KeyframeTrack) -> KeyframeTrack {
             times: copyF32(t.times)
             values: copyF32(t.values)
             strings: copyStrings(t.strings)
+            stringIds: t.stringIds.clone()
             tangentIn: copyF32(t.tangentIn)
             tangentOut: copyF32(t.tangentOut)
             hasTangents: t.hasTangents
             retiredTimes: Vec.new()
             retiredValues: Vec.new()
+            retiredStringIds: Vec.new()
             retiredTangentIn: Vec.new()
             retiredTangentOut: Vec.new()
         })
