@@ -298,3 +298,21 @@ for (const [name, id, ref] of paramCases) {
 }
 
 console.log(count + ' shape cases match r188')
+
+// AC-5: building a 256 x 256 sphere is not slower than r188.
+const WS = 256
+e.buildSphere(32, 32)
+new THREE.SphereGeometry(1, 32, 32)
+const bloodTimes = [], refTimes = []
+for (let pair = 0; pair < 7; pair++) {
+  let t = process.hrtime.bigint()
+  for (let i = 0; i < 3; i++) e.buildSphere(WS, WS)
+  bloodTimes.push(Number(process.hrtime.bigint() - t) / 1e6 / 3)
+  t = process.hrtime.bigint()
+  for (let i = 0; i < 3; i++) new THREE.SphereGeometry(1, WS, WS)
+  refTimes.push(Number(process.hrtime.bigint() - t) / 1e6 / 3)
+}
+const median = xs => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+const bloodMs = median(bloodTimes), refMs = median(refTimes)
+assert.ok(bloodMs <= refMs, `256x256 sphere: blood ${bloodMs.toFixed(2)} ms slower than r188 ${refMs.toFixed(2)} ms`)
+console.log(`256x256 sphere: blood ${bloodMs.toFixed(2)} ms, r188 ${refMs.toFixed(2)} ms, ${(refMs / bloodMs).toFixed(1)}x faster`)
