@@ -1,0 +1,37 @@
+// The rows of the compute table, in the same order and with the same names as cases.mjs.
+namespace tsl_compute_test
+
+// kind, name, output type. `value` writes the vec4 result of a compute shader. `storage` writes storage buffers.
+pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\n"
+
+pub fn shader(index: u32) -> tsl.Shader {
+    match index {
+        0 => tsl.Shader { compute: particleStep() }
+        _ => tsl.Shader { compute: atomicCounter() }
+    }
+}
+
+priv fn n(x: f64) -> tsl.Node { x.node() }
+
+// 64 particles: the position of each moves by its velocity, and gravity changes the velocity.
+priv fn particleStep() -> tsl.Node {
+    let positions = tsl.instancedArray(64u32, "vec4")
+    let velocities = tsl.instancedArray(64u32, "vec4")
+    let body = tsl.Fn({ _ =>
+        let i = tsl.instanceIndex
+        let p = positions.element(i)
+        let v = velocities.element(i)
+        p.assign(p.add(v))
+        v.assign(v.add(tsl.vec4(n(0f64), n(-0.01), n(0f64), n(0f64))))
+    }).call()
+    tsl.compute(body, 64u32, [64u32])
+}
+
+// Every invocation counts one: 64 invocations and 100 dispatches make 6400.
+priv fn atomicCounter() -> tsl.Node {
+    let counter = tsl.instancedArray(1u32, "uint").toAtomic()
+    let body = tsl.Fn({ _ =>
+        let _ = tsl.atomicAdd(counter.element(tsl.uint(0f64)), 1u32)
+    }).call()
+    tsl.compute(body, 64u32, [64u32])
+}

@@ -24,6 +24,11 @@ pub struct Program {
     members: Vec<Member> = []
     // Vertex inputs by location.
     attributes: Vec<AttributeType> = []
+    // Compute: the workgroup size and the number of workgroups to dispatch.
+    workgroup: [u32; 3] = [0; 3]
+    dispatch: [u32; 3] = [0; 3]
+    // The element type of each storage buffer, in the order of the bindings.
+    storage_types: Vec<u32> = []
 }
 
 // ---------- types ----------
@@ -112,6 +117,9 @@ priv struct Builder {
     builtins: Vec<u32> = []
     used: [u32; 3] = [0; 3]
     texture_stages: Vec<u32> = []
+    // A compute shader: the workgroup size, and whether it enables the subgroup functions.
+    workgroup: [u32; 3] = [64, 1, 1]
+    subgroups: bool = false
 }
 priv fn Builder.fail(mut b: Builder, text: str) { if b.error.is_empty() { b.error = "TSL: $text" } }
 // The number of a node in this walk. 0 when the walk did not see it, as for a row field that is no node.
@@ -144,6 +152,11 @@ priv fn Graph.operation(g: Graph, row: Row) -> str {
         .Loop | .Range => "Loop"
         .Discard => "Discard"
         .Call => "call"
+        .Storage => "storage"
+        .Workgroup => "workgroupArray"
+        .Atomic | .Subgroup => g.names[row.d.to_u64()].clone()
+        .Barrier => g.names[row.a.to_u64()].clone()
+        .Compute => "compute"
         _ => "node"
     }
 }
@@ -202,7 +215,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
         .Operator => if row.d == NOT || row.d == BIT_NOT { 1 } else { 2 }
         .Element | .Assign | .Select => 2
         .Convert | .Split | .Member | .Varying | .Var | .If => 1
-        .Math => 1
+        .Math | .Atomic | .Subgroup => 1
         _ => 0
     }
     if (needs > 0 && a == 0) || (needs > 1 && g.type_of(b, row.b) == 0) {
@@ -264,9 +277,14 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
             vector(component(a), row.b >> 8)
         }
         .Element => {
-            if is_array(a) { a & 0xffff } else if is_matrix(a) { vector(0, shape(a) - 3) } else if is_plain(a) && shape(a) > 1 { vector(component(a), 1) }
+            if g.rows[row.a.to_u64()].op is .Storage | .Workgroup { a }
+            else if is_array(a) { a & 0xffff } else if is_matrix(a) { vector(0, shape(a) - 3) } else if is_plain(a) && shape(a) > 1 { vector(component(a), 1) }
             else { b.fail("element(): ${type_name(a)} has no elements"); FLOAT }
         }
+        .Storage | .Workgroup => row.type
+        .Atomic => a
+        .Subgroup => if row.type != 0 { row.type } else { a }
+        .Barrier | .Compute => 0
         .Member => {
             if !is_struct(a) { b.fail("get(): ${type_name(a)} has no members"); return FLOAT }
             let s = g.structs[(a - STRUCT).to_u64()]
@@ -550,11 +568,25 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             format("in$index", have, type)
         }
         .Builtin => {
-            if s.function != 0 { b.fail("${g.names[row.a.to_u64()]}: a function with a layout cannot read it. Pass it as an input") }
+            let name = g.names[row.a.to_u64()].clone()
+            if s.function != 0 { b.fail("$name: a function with a layout cannot read it. Pass it as an input") }
             if s.stage == FRAGMENT { return b.carry(n) }
-            if s.stage == COMPUTE { return if g.names[row.a.to_u64()] == "instance_index" { "invocation.x" } else { b.fail("vertexIndex: a compute shader has none"); "0u" } }
+            if s.stage == COMPUTE {
+                if name == "instance_index" { return b.index_text() }
+                if name == "global_id" { return "invocation" }
+                if name is "local_id" | "workgroup_id" | "num_workgroups" | "subgroup_size" {
+                    if !b.builtins.contains(row.a) { b.builtins.push(row.a) }
+                    if name == "subgroup_size" { b.subgroups = true }
+                    let text = "subgroupSize"
+                    if name == "local_id" { text = "localInvocation" } else if name == "workgroup_id" { text = "workgroupId" }
+                    else if name == "num_workgroups" { text = "numWorkgroups" }
+                    return text
+                }
+                b.fail("$name: a compute shader has none")
+                return "0u"
+            }
             if !b.builtins.contains(row.a) { b.builtins.push(row.a) }
-            g.names[row.a.to_u64()].clone()
+            name
         }
         .Varying => {
             if s.stage == FRAGMENT {
@@ -601,6 +633,9 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             let text = "$source[$i]"
             if g.rows[row.a.to_u64()].op == Op.UniformArray { format(text, stored(padded(type)), type) } else { text }
         }
+        // The buffer, for an index or a call with a pointer.
+        .Storage => "s${g.storage_slot(row)}"
+        .Workgroup => "w${g.workgroup_slot(row)}"
         .Member => {
             let s_type = g.structs[(a - STRUCT).to_u64()]
             let index: u64 = 0
@@ -730,12 +765,39 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             text.push(")")
             text
         }
+        // A pointer argument takes the place of the value: atomicAdd(&s0[i], 1u).
+        .Atomic => {
+            let name = g.names[row.d.to_u64()].clone()
+            let pointer = g.expression(mut b, mut s, row.a, 0)
+            if row.b == 0 { return "$name(&$pointer)" }
+            "$name(&$pointer, ${g.expression(mut b, mut s, row.b, type)})"
+        }
+        .Subgroup => {
+            let name = g.names[row.d.to_u64()].clone()
+            if row.a == 0 { return "$name()" }
+            let text = "$name(${g.expression(mut b, mut s, row.a, a)}"
+            if row.b != 0 { text.push(", ${g.expression(mut b, mut s, row.b, g.type_of(b, row.b))}") }
+            text.push(")")
+            text
+        }
         _ => { b.fail("${g.operation(row)} is not a value"); "0.0" }
     }
 }
 priv fn Builder.carry(mut b: Builder, n: u64) -> str {
     if !b.varyings.contains(n.to_u32()) { b.varyings.push(n.to_u32()) }
     "w$n"
+}
+// r188 WGSLNodeBuilder: instanceIndex in a compute shader is the flattened global invocation id.
+priv fn Builder.index_text(b: Builder) -> str {
+    "invocation.x + invocation.y * (${b.workgroup[0]}u * numWorkgroups.x) + invocation.z * (${b.workgroup[0]}u * numWorkgroups.x) * (${b.workgroup[1]}u * numWorkgroups.y)"
+}
+priv fn Graph.storage_slot(g: Graph, row: Row) -> u32 {
+    for i: u64 in 0..g.cache.storages.len() { if g.rows[g.cache.storages[i].to_u64()].a == row.a { return i.to_u32() } }
+    0
+}
+priv fn Graph.workgroup_slot(g: Graph, row: Row) -> u32 {
+    for i: u64 in 0..g.cache.workgroups.len() { if g.rows[g.cache.workgroups[i].to_u64()].a == row.a { return i.to_u32() } }
+    0
 }
 priv fn Graph.uniform_slot(g: Graph, id: u32) -> u64 {
     for i: u64 in 0..g.cache.uniforms.len() { if g.cache.uniforms[i] == id { return i } }
@@ -762,11 +824,15 @@ priv fn Graph.statement_text(g: Graph, mut b: Builder, mut s: Scope, id: u32) {
     let row = g.rows[id.to_u64()]
     match row.op {
         .Declare => g.declare(mut b, mut s, row.a)
-        .Run => if g.rows[row.a.to_u64()].op == Op.Flow { g.run(mut b, mut s, row.a) } else {
+        .Run => if g.rows[row.a.to_u64()].op == Op.Flow { g.run(mut b, mut s, row.a) } else if g.rows[row.a.to_u64()].op == Op.Atomic {
+            // The old value stays in a name, so a later read does not run the atomic twice.
+            let _ = g.expression(mut b, mut s, row.a, 0)
+        } else {
             let call = g.rows[row.a.to_u64()]
             let text = g.value_text(mut b, mut s, call, 0)
             s.line("$text;")
         }
+        .Barrier => s.line("${g.names[row.a.to_u64()]}()")
         .Assign => {
             let type = g.type_of(b, row.a)
             let target = g.rows[row.a.to_u64()]
@@ -900,6 +966,28 @@ priv fn Scope.finish(mut s: Scope, mut out: std.bytes.Bytes) {
 }
 // Each stage has its own copy of a function, because it reads textures in another way.
 priv fn suffix(stage: u32) -> str { if stage == VERTEX { "v" } else { "" } }
+// The workgroup size that the dispatch node carries: x, then y, then z in 10 bits each.
+priv fn Graph.workgroup_of(g: Graph, node: Node) -> [u32; 3] {
+    let d = g.rows[node.id.to_u64()].d
+    [d & 0x3ff, d >> 10 & 0x3ff, d >> 20 & 0x3ff]
+}
+// r188 WebGPUBackend: a barrier or a subgroup call needs uniform control flow, so no early return goes in front of it.
+priv fn Graph.uniform_flow(g: Graph) -> bool {
+    for id in g.cache.order { if g.rows[id.to_u64()].op is .Barrier | .Subgroup { return false } }
+    true
+}
+// The entry point of a compute kernel and the builtins that it reads.
+priv fn Graph.compute_head(g: Graph, mut b: Builder) -> str {
+    let text = "@compute @workgroup_size(${b.workgroup[0]}, ${b.workgroup[1]}, ${b.workgroup[2]})\nfn computeMain(@builtin(global_invocation_id) invocation : vec3<u32>, @builtin(num_workgroups) numWorkgroups : vec3<u32>"
+    for name in b.builtins {
+        let word = g.names[name.to_u64()]
+        if word == "local_id" { text.push(", @builtin(local_invocation_id) localInvocation : vec3<u32>") }
+        else if word == "workgroup_id" { text.push(", @builtin(workgroup_id) workgroupId : vec3<u32>") }
+        else if word == "subgroup_size" { text.push(", @builtin(subgroup_size) subgroupSize : u32") }
+    }
+    text.push(") {\n")
+    text
+}
 // One WGSL function for a Fn with a layout, at its first call.
 priv fn Graph.function(g: Graph, mut b: Builder, id: u32, stage: u32) {
     let n = g.number(id)
@@ -947,13 +1035,31 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
     if !b.error.is_empty() { return Program { error: b.error.clone() } }
     g.merge(mut b)
 
+    // A kernel of compute(): a body that writes storage buffers. Anything else in compute is a value for `result`.
+    let kernel = shader.compute != NONE && g.rows[shader.compute.id.to_u64()].op == Op.Compute
+    if kernel { b.workgroup = g.workgroup_of(shader.compute) }
+    let dispatch: [u32; 3] = [0; 3]
     let main = std.bytes.Bytes.new()
-    if shader.compute != NONE {
+    if kernel {
+        let row = g.rows[shader.compute.id.to_u64()]
+        // r188 WebGPUBackend: a number of invocations makes a one-dimensional grid of workgroups.
+        let size = b.workgroup[0] * b.workgroup[1] * b.workgroup[2]
+        let groups = if row.b == 0 { 0 } else { (row.b + size - 1) / size }
+        dispatch = [std.num.max(groups, 1), 1, 1]
+        let s = b.scope(COMPUTE, 0)
+        g.prelude(mut b, mut s, [row.a], 0)
+        // r188: a barrier or a subgroup call needs uniform control flow, so no early return goes in front of it.
+        if row.b != 0 && g.uniform_flow() { s.line("if (${b.index_text()} >= ${row.b}u) { return; }") }
+        let _ = g.expression(mut b, mut s, row.a, 0)
+        main.push_str(g.compute_head(mut b))
+        s.finish(mut main)
+    } else if shader.compute != NONE {
         let s = b.scope(COMPUTE, 0)
         g.prelude(mut b, mut s, [shader.compute.id], 0)
         let value = g.expression(mut b, mut s, shader.compute.id, VEC4)
         s.line("result[invocation.x] = $value;")
-        main.push_str("@compute @workgroup_size(64)\nfn computeMain(@builtin(global_invocation_id) invocation : vec3<u32>) {\n\tif (invocation.x >= arrayLength(&result)) { return; }\n")
+        dispatch = [1, 1, 1]
+        main.push_str("@compute @workgroup_size(${b.workgroup[0]}, ${b.workgroup[1]}, ${b.workgroup[2]})\nfn computeMain(@builtin(global_invocation_id) invocation : vec3<u32>, @builtin(num_workgroups) numWorkgroups : vec3<u32>) {\n\tif (${b.index_text()} >= arrayLength(&result)) { return; }\n")
         s.finish(mut main)
     } else {
         // The fragment stage first: it decides which values the vertex stage has to send.
@@ -1011,10 +1117,11 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if shader.fragment != NONE { main.push_bytes(fragment_code.view_of()) }
     }
 
-    let program = Program { error: b.error.clone(), attributes: b.inputs.clone() }
+    let program = Program { error: b.error.clone(), attributes: b.inputs.clone(), workgroup: b.workgroup, dispatch }
     let code = std.bytes.Bytes.new()
     code.push_str("diagnostic(off, derivative_uniformity);\n")
-    g.layout(b, mut program, mut code, shader.compute != NONE)
+    if b.subgroups { code.push_str("enable subgroups;\n") }
+    g.layout(b, mut program, mut code, shader.compute != NONE, kernel)
     code.push_bytes(b.globals.view_of())
     code.push_bytes(b.functions.view_of())
     code.push_bytes(main.view_of())
@@ -1030,7 +1137,7 @@ priv fn Builder.interstage(mut b: Builder, i: u64) -> str {
 }
 
 // One buffer for each uniform group, then the textures of the material.
-priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.bytes.Bytes, compute: bool) {
+priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.bytes.Bytes, compute: bool, kernel: bool) {
     for i: u64 in 0..g.structs.len() {
         if !b.types.contains(STRUCT + i.to_u32()) { continue }
         code.push_str("struct S$i {\n")
@@ -1064,8 +1171,24 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: SAMPLER, visibility, slot: first + i })
     }
     if compute {
-        code.push_str("@group(3) @binding(0) var<storage, read_write> result : array<vec4<f32>>;\n")
-        program.bindings.push(Binding { group: 3, binding: 0, kind: STORAGE_BUFFER, visibility: COMPUTE })
+        // Storage buffers of a compute kernel: group 3, one binding for each buffer.
+        for i: u64 in 0..g.cache.storages.len() {
+            let row = g.rows[g.cache.storages[i].to_u64()]
+            let element = if row.c & 1 != 0 { "atomic<${wgsl(row.type)}>" } else { wgsl(row.type) }
+            code.push_str("@group(3) @binding($i) var<storage, read_write> s$i : array<$element>;\n")
+            let stride = (size_of(row.type) + align_of(row.type) - 1) / align_of(row.type) * align_of(row.type)
+            program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility: COMPUTE, slot: i.to_u32(), size: row.b * stride })
+            program.storage_types.push(row.type)
+        }
+        for i: u64 in 0..g.cache.workgroups.len() {
+            let row = g.rows[g.cache.workgroups[i].to_u64()]
+            let element = if row.c & 1 != 0 { "atomic<${wgsl(row.type)}>" } else { wgsl(row.type) }
+            code.push_str("var<workgroup> w$i : array<$element, ${row.b}>;\n")
+        }
+        if !kernel {
+            code.push_str("@group(3) @binding(${g.cache.storages.len()}) var<storage, read_write> result : array<vec4<f32>>;\n")
+            program.bindings.push(Binding { group: 3, binding: g.cache.storages.len().to_u32(), kind: STORAGE_BUFFER, visibility: COMPUTE })
+        }
     }
 }
 

@@ -41,6 +41,9 @@ pub struct Cache {
     // Ids of uniforms and textures in the order of the layout.
     uniforms: Vec<u32> = []
     textures: Vec<u32> = []
+    // The first node of each storage buffer and of each workgroup array, in the order of the layout.
+    storages: Vec<u32> = []
+    workgroups: Vec<u32> = []
     attributes: Vec<AttributeType> = []
     // The first varying of each name. The others are the same varying, as in r188.
     named: Vec<u32> = []
@@ -146,6 +149,23 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
             let s = slot(mut g.cache.textures, row.a)
             g.cache.shape.push(s)
         }
+        // A storage buffer is one binding for each buffer key, not for each node.
+        .Storage => {
+            let s: u32 = 0
+            while s.to_u64() < g.cache.storages.len() && g.rows[g.cache.storages[s.to_u64()].to_u64()].a != row.a { s += 1 }
+            if s.to_u64() == g.cache.storages.len() { g.cache.storages.push(id) }
+            append(mut g.cache.shape, [s, row.b, row.c])
+        }
+        .Workgroup => {
+            let s: u32 = 0
+            while s.to_u64() < g.cache.workgroups.len() && g.rows[g.cache.workgroups[s.to_u64()].to_u64()].a != row.a { s += 1 }
+            if s.to_u64() == g.cache.workgroups.len() { g.cache.workgroups.push(id) }
+            append(mut g.cache.shape, [s, row.b, row.c])
+        }
+        .Atomic | .Subgroup => g.cache.shape.push(row.d)
+        // A dispatch: the count and the workgroup size.
+        .Compute => append(mut g.cache.shape, [row.b, row.d])
+        .Barrier => g.cache.shape.push(row.a)
         .Builtin | .Property | .Error | .Struct => g.cache.shape.push(row.a)
         .Split | .Member => g.cache.shape.push(row.b)
         .Operator | .Math | .Range => g.cache.shape.push(row.d)
@@ -200,6 +220,8 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     g.cache.roots.clear()
     g.cache.uniforms.clear()
     g.cache.textures.clear()
+    g.cache.storages.clear()
+    g.cache.workgroups.clear()
     g.cache.shape.clear()
     g.cache.attributes.clear()
     g.cache.named.clear()
