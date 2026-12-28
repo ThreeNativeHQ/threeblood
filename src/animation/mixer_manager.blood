@@ -67,6 +67,8 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
     let rootUuid = root.uuid()
     let clip = actionRef(action).edit { d => d.clip }
     let count = actionRef(action).edit { d => d.bindings.len() }
+    let tracksAt = actionRef(action).edit { d => d.tracksAt }
+    let arenaAt = actionRef(action).edit { d => d.arenaAt }
     let i = 0
     while i < count {
         let track = clipRef(clip).edit { c => c.tracks[i] }
@@ -77,7 +79,7 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
                 pmStoreI64(existing, PM_REF, pmLoadI64(existing, PM_REF) + 1)
                 addInactiveBinding(mut m, existing, rootUuid, trackName)
             }
-            actionRef(action).edit { d => d.tracks[i].mixerAt = existing.at }
+            actionRef(action).edit { d => actionTrackSetMixer(d.tracksAt, i, existing.at, existing.bufferAt()) }
         } else {
             let found = PropertyMixer {}
             let rs = rootBindingsSlot(m, rootUuid)
@@ -90,17 +92,20 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
                 pmStoreI64(found, PM_REF, pmLoadI64(found, PM_REF) + 1)
                 actionRef(action).edit { d =>
                     d.bindings[i] = found
-                    d.tracks[i].mixerAt = found.at
+                    actionTrackSetMixer(d.tracksAt, i, found.at, found.bufferAt())
                 }
             } else {
-                let pb = PropertyBinding.create(root, trackName, .None)
+                let raw = actionArenaBindingRaw(arenaAt, count, i)
+                let pmAt = actionArenaPmAt(arenaAt, count, i)
+                let pmBuffer = actionTrackBufferAt(tracksAt, i)
+                let pb = PropertyBinding.createAt(root, trackName, raw)
                 PropertyBinding.bind(pb)
-                let pm = PropertyMixer.new(pb, track.ValueTypeName(), track.getValueSize())
+                let pm = PropertyMixer.newAt(pb, track.ValueTypeName(), track.getValueSize(), pmAt, pmBuffer)
                 pmStoreI64(pm, PM_REF, 1)
                 addInactiveBinding(mut m, pm, rootUuid, trackName)
                 actionRef(action).edit { d =>
                     d.bindings[i] = pm
-                    d.tracks[i].mixerAt = pm.at
+                    actionTrackSetMixer(d.tracksAt, i, pm.at, pm.bufferAt())
                 }
             }
         }
@@ -346,15 +351,25 @@ pub fn AnimationMixer.update(mixer: AnimationMixer, deltaTime: f64) -> Animation
     }
     let timeDirection = if run.delta > 0.0 { 1.0 } else if run.delta < 0.0 { -1.0 } else { 0.0 }
     let nActions = poolRead(run.pool, POOL_ACTIVE_ACTIONS)
-    let i = 0
-    while i < nActions {
-        if i < poolRead(run.pool, POOL_ACTIONS_LEN) {
-            let action = poolActionAt(run.pool, i)
+    let nBindings = poolRead(run.pool, POOL_ACTIVE_BINDINGS)
+    let i: u64 = 0
+    let skipApply = false
+    if nActions == 1 && poolRead(run.pool, POOL_ACTIONS_LEN) > 0 {
+        let first = poolActionAt(run.pool, 0)
+        if first.id != 0 {
+            skipApply = actionUpdateSingle(mixer, first, run.time, run.delta, timeDirection, run.accu, nBindings)
+            i = 1
+        }
+    }
+    let cursor = i
+    while cursor < nActions {
+        if cursor < poolRead(run.pool, POOL_ACTIONS_LEN) {
+            let action = poolActionAt(run.pool, cursor)
             if action.id != 0 { actionUpdate(mixer, action, run.time, run.delta, timeDirection, run.accu) }
         }
-        i += 1
+        cursor += 1
     }
-    let nBindings = poolRead(run.pool, POOL_ACTIVE_BINDINGS)
+    if skipApply { return mixer }
     let j = 0
     while j < nBindings {
         if j < poolRead(run.pool, POOL_BINDINGS_LEN) {

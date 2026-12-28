@@ -425,7 +425,7 @@ priv const BIND_WORD_BOOL: u64 = 8
 priv const BIND_COMPOSITE: u64 = 11
 
 priv fn rawReset(raw: u64) {
-    for i: u64 in 0..16 { std.web.store<u64>(raw + i * 8, 0) }
+    for i: u64 in 0..9 { std.web.store<u64>(raw + i * 8, 0) }
 }
 priv fn rawSetNumeric(raw: u64, data: u64, count: u64) {
     rawReset(raw)
@@ -622,10 +622,9 @@ priv fn parseU64(s: str) -> i64 {
 }
 
 // Constructors kept in two steps so the tuple return does not clone BindingData.
-priv fn makeBinding(root: BindingRootInfo, path: str, parsedPath: Option<ParsedPath>, composite: bool, group: AnimationObjectGroup, list: GroupBindingList) -> PropertyBinding {
+priv fn makeBindingAt(root: BindingRootInfo, path: str, parsedPath: Option<ParsedPath>, composite: bool, group: AnimationObjectGroup, list: GroupBindingList, raw: u64) -> PropertyBinding {
     let parsed = if parsedPath is .Some(p) { parsedPathCopy(p) } else { PropertyBinding.parseTrackName(path) }
     let node: Option<Object3D> = if composite || root.kind != 1 { .None } else { PropertyBinding.findNode(root.object, optText(parsed.nodeName)) }
-    let raw = std.web.cells<u64>(16)
     rawReset(raw)
     let data = BindingData { path: path.clone(), parsed, root, node, composite, group, list }
     let id = std.web.Ref.new(data).id()
@@ -637,6 +636,9 @@ priv fn makeBinding(root: BindingRootInfo, path: str, parsedPath: Option<ParsedP
         std.web.store<u64>(raw + BK_FLAGS, list.id)
     }
     binding
+}
+priv fn makeBinding(root: BindingRootInfo, path: str, parsedPath: Option<ParsedPath>, composite: bool, group: AnimationObjectGroup, list: GroupBindingList) -> PropertyBinding {
+    makeBindingAt(root, path, parsedPath, composite, group, list, std.web.cells<u64>(9))
 }
 priv fn newPropertyBinding(rootNode: Object3D, path: str, parsedPath: Option<ParsedPath>) -> PropertyBinding {
     let info = rootNode.bindingRoot()
@@ -658,6 +660,15 @@ pub fn PropertyBinding.create<Root: BindingRootArg>(root: Root, path: str, parse
         return PropertyBinding.Composite(info.group, path.clone(), parsedPath)
     }
     makeBinding(info, path.clone(), parsedPath, false, AnimationObjectGroup {}, GroupBindingList {})
+}
+pub fn PropertyBinding.createAt<Root: BindingRootArg>(root: Root, path: str, raw: u64) -> PropertyBinding {
+    let info = root.bindingRoot()
+    if info.kind == 2 {
+        let parsed = PropertyBinding.parseTrackName(path)
+        let list = info.group.subscribe_(path, parsed)
+        return makeBindingAt(info, path.clone(), .None, true, info.group, list, raw)
+    }
+    makeBindingAt(info, path.clone(), .None, false, AnimationObjectGroup {}, GroupBindingList {}, raw)
 }
 
 pub fn PropertyBinding.path(b: PropertyBinding) -> str { bindingRef(b).edit { d => d.path.clone() } }
@@ -715,7 +726,7 @@ pub fn PropertyBinding.unbind(binding: PropertyBinding) {
     rawReset(binding.raw)
 }
 
-priv fn bufferReadF64(ptr: u64) -> f64 { std.web.load<f64>(ptr) }
+@inline(always) priv fn bufferReadF64(ptr: u64) -> f64 { std.web.load<f64>(ptr) }
 priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     let raw = binding.raw
     if std.web.load<u64>(raw + BK_BOUND) == 0 { bindOne(binding) }
@@ -781,10 +792,7 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
         }
     }
 }
-priv fn bindingSetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
-    let raw = binding.raw
-    if std.web.load<u64>(raw + BK_BOUND) == 0 { bindOne(binding) }
-    let kind = std.web.load<u64>(raw + BK_KIND)
+@inline(always) priv fn bindingSetKindRaw(raw: u64, kind: u64, buffer: u64, offset: u64) {
     let base = buffer + offset * 8
     if kind == BIND_NUMERIC {
         let data = std.web.load<u64>(raw + BK_DATA)
@@ -797,10 +805,21 @@ priv fn bindingSetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     } else if kind == BIND_VECTOR {
         let data = std.web.load<u64>(raw + BK_DATA)
         let count = std.web.load<u64>(raw + BK_COUNT)
-        let i: u64 = 0
-        while i < count {
-            std.web.store<f64>(data + i * 8, std.web.load<f64>(base + i * 8))
-            i += 1
+        if count == 3 {
+            std.web.store<f64>(data, std.web.load<f64>(base))
+            std.web.store<f64>(data + 8, std.web.load<f64>(base + 8))
+            std.web.store<f64>(data + 16, std.web.load<f64>(base + 16))
+        } else if count == 4 {
+            std.web.store<f64>(data, std.web.load<f64>(base))
+            std.web.store<f64>(data + 8, std.web.load<f64>(base + 8))
+            std.web.store<f64>(data + 16, std.web.load<f64>(base + 16))
+            std.web.store<f64>(data + 24, std.web.load<f64>(base + 24))
+        } else {
+            let i: u64 = 0
+            while i < count {
+                std.web.store<f64>(data + i * 8, std.web.load<f64>(base + i * 8))
+                i += 1
+            }
         }
         let flagsPtr = std.web.load<u64>(raw + BK_FLAGS)
         if flagsPtr != 0 {
@@ -811,7 +830,10 @@ priv fn bindingSetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
         }
     } else if kind == BIND_QUATERNION {
         let data = std.web.load<u64>(raw + BK_DATA)
-        for i: u64 in 0..4 { std.web.store<f64>(data + i * 8, std.web.load<f64>(base + i * 8)) }
+        std.web.store<f64>(data, std.web.load<f64>(base))
+        std.web.store<f64>(data + 8, std.web.load<f64>(base + 8))
+        std.web.store<f64>(data + 16, std.web.load<f64>(base + 16))
+        std.web.store<f64>(data + 24, std.web.load<f64>(base + 24))
         let flagsPtr = std.web.load<u64>(raw + BK_FLAGS)
         let old = std.web.load<u32>(flagsPtr)
         let clear = std.web.load<u32>(raw + BK_CLEAR)
@@ -861,6 +883,15 @@ priv fn bindingSetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
         }
     }
 }
+@inline(always) priv fn bindingSetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
+    let raw = binding.raw
+    if std.web.load<u64>(raw + BK_BOUND) == 0 { bindOne(binding) }
+    bindingSetKindRaw(raw, std.web.load<u64>(raw + BK_KIND), buffer, offset)
+}
+@inline(always) pub fn bindingSetBoundRaw(raw: u64, buffer: u64, offset: u64) {
+    bindingSetKindRaw(raw, std.web.load<u64>(raw + BK_KIND), buffer, offset)
+}
+@inline(always) pub fn pmBindingRawAt(pmAt: u64) -> u64 { std.web.load<u64>(pmAt + PM_BINDING + 8) }
 pub fn PropertyBinding.getValue(binding: PropertyBinding, mut buffer: [f64], offset: u64) {
     bindingGetRaw(binding, std.web.address(buffer), offset)
 }
@@ -873,40 +904,51 @@ pub fn PropertyBinding.setValue(binding: PropertyBinding, mut buffer: [f64], off
 priv const PM_BUFFER: u64 = 0
 priv const PM_STRIDE: u64 = 8
 priv const PM_BINDING: u64 = 16
-priv const PM_KIND: u64 = 32
-priv const PM_CUM: u64 = 40
-priv const PM_CUM_ADD: u64 = 48
-priv const PM_USE: u64 = 56
-priv const PM_REF: u64 = 64
-priv const PM_CACHE: u64 = 72
+priv const PM_KIND: u64 = 12
+priv const PM_CUM: u64 = 32
+priv const PM_CUM_ADD: u64 = 40
+priv const PM_USE: u64 = 48
+priv const PM_REF: u64 = 52
+priv const PM_CACHE: u64 = 56
 
-priv fn pmBufferAt(pm: PropertyMixer) -> u64 { std.web.load<u64>(pm.at + PM_BUFFER) }
-priv fn pmStride(pm: PropertyMixer) -> u64 { std.web.load<u64>(pm.at + PM_STRIDE) }
-priv fn pmKind(pm: PropertyMixer) -> u64 { std.web.load<u64>(pm.at + PM_KIND) }
-priv fn pmBinding(pm: PropertyMixer) -> PropertyBinding { std.web.load<PropertyBinding>(pm.at + PM_BINDING) }
-priv fn pmLoadF64(pm: PropertyMixer, off: u64) -> f64 { std.web.load<f64>(pm.at + off) }
-priv fn pmStoreF64(pm: PropertyMixer, off: u64, v: f64) { std.web.store<f64>(pm.at + off, v) }
-priv fn pmLoadI64(pm: PropertyMixer, off: u64) -> i64 { std.web.load<i64>(pm.at + off) }
-priv fn pmStoreI64(pm: PropertyMixer, off: u64, v: i64) { std.web.store<i64>(pm.at + off, v) }
+@inline(always) priv fn pmBufferAt(pm: PropertyMixer) -> u64 { std.web.load<u64>(pm.at + PM_BUFFER) }
+@inline(always) priv fn pmStride(pm: PropertyMixer) -> u64 { std.web.load<u32>(pm.at + PM_STRIDE).to_u64() }
+@inline(always) priv fn pmKind(pm: PropertyMixer) -> u64 { std.web.load<u32>(pm.at + PM_KIND).to_u64() }
+@inline(always) priv fn pmBinding(pm: PropertyMixer) -> PropertyBinding { std.web.load<PropertyBinding>(pm.at + PM_BINDING) }
+@inline(always) priv fn pmLoadF64(pm: PropertyMixer, off: u64) -> f64 { std.web.load<f64>(pm.at + off) }
+@inline(always) priv fn pmStoreF64(pm: PropertyMixer, off: u64, v: f64) { std.web.store<f64>(pm.at + off, v) }
+@inline(always) priv fn pmLoadI64(pm: PropertyMixer, off: u64) -> i64 { std.web.load<i32>(pm.at + off).to_i64() }
+@inline(always) priv fn pmStoreI64(pm: PropertyMixer, off: u64, v: i64) { std.web.store<i32>(pm.at + off, v.to_i32()) }
+@inline(always) pub fn PropertyMixer.bufferAt(pm: PropertyMixer) -> u64 { std.web.load<u64>(pm.at + PM_BUFFER) }
 
-pub fn PropertyMixer.new(binding: PropertyBinding, typeName: str, valueSize: u64) -> PropertyMixer {
-    let at = std.web.cells<u64>(16)
-    for i: u64 in 0..16 { std.web.store<u64>(at + i * 8, 0) }
-    let kind: u64 = if typeName == "quaternion" { 1 } else if typeName == "string" || typeName == "bool" { 2 } else { 0 }
-    let bufferLen = valueSize * (if kind == 1 { 6 } else { 5 })
-    let buffer = std.web.cells<f64>(if bufferLen == 0 { 1 } else { bufferLen })
-    for i: u64 in 0..bufferLen { std.web.store<f64>(buffer + i * 8, 0.0) }
+priv fn pmInitAt(at: u64, buffer: u64, binding: PropertyBinding, kind: u64, valueSize: u64) -> PropertyMixer {
     let pm = PropertyMixer { at }
     std.web.store<u64>(at + PM_BUFFER, buffer)
-    std.web.store<u64>(at + PM_STRIDE, valueSize)
+    std.web.store<u32>(at + PM_STRIDE, valueSize.to_u32())
     std.web.store<PropertyBinding>(at + PM_BINDING, binding)
-    std.web.store<u64>(at + PM_KIND, kind)
+    std.web.store<u32>(at + PM_KIND, kind.to_u32())
     pmStoreF64(pm, PM_CUM, 0.0)
     pmStoreF64(pm, PM_CUM_ADD, 0.0)
     pmStoreI64(pm, PM_USE, 0)
     pmStoreI64(pm, PM_REF, 0)
     pmStoreI64(pm, PM_CACHE, -1)
     pm
+}
+pub fn PropertyMixer.new(binding: PropertyBinding, typeName: str, valueSize: u64) -> PropertyMixer {
+    let kind: u64 = if typeName == "quaternion" { 1 } else if typeName == "string" || typeName == "bool" { 2 } else { 0 }
+    let bufferLen = valueSize * (if kind == 1 { 6 } else { 5 })
+    let at = std.web.cells<u64>(8 + if bufferLen == 0 { 2 } else { bufferLen * 2 })
+    let buffer = at + 64
+    let i: u64 = 0
+    while i < bufferLen { std.web.store<f64>(buffer + i * 8, 0.0); i += 1 }
+    pmInitAt(at, buffer, binding, kind, valueSize)
+}
+pub fn PropertyMixer.newAt(binding: PropertyBinding, typeName: str, valueSize: u64, at: u64, buffer: u64) -> PropertyMixer {
+    let kind: u64 = if typeName == "quaternion" { 1 } else if typeName == "string" || typeName == "bool" { 2 } else { 0 }
+    let bufferLen = valueSize * (if kind == 1 { 6 } else { 5 })
+    let i: u64 = 0
+    while i < bufferLen { std.web.store<f64>(buffer + i * 8, 0.0); i += 1 }
+    pmInitAt(at, buffer, binding, kind, valueSize)
 }
 
 pub fn PropertyMixer.binding(pm: PropertyMixer) -> PropertyBinding { pmBinding(pm) }
@@ -917,8 +959,8 @@ pub fn PropertyMixer.buffer(pm: PropertyMixer) -> NumberArray {
     let count = stride * (if pmKind(pm) == 1 { 6 } else { 5 })
     NumberArray { at: pmBufferAt(pm), length: count, typed: true }
 }
-pub fn PropertyMixer.cumulativeWeight(pm: PropertyMixer) -> f64 { pmLoadF64(pm, PM_CUM) }
-pub fn PropertyMixer.setCumulativeWeight(pm: PropertyMixer, v: f64) { pmStoreF64(pm, PM_CUM, v) }
+@inline(always) pub fn PropertyMixer.cumulativeWeight(pm: PropertyMixer) -> f64 { pmLoadF64(pm, PM_CUM) }
+@inline(always) pub fn PropertyMixer.setCumulativeWeight(pm: PropertyMixer, v: f64) { pmStoreF64(pm, PM_CUM, v) }
 pub fn PropertyMixer.cumulativeWeightAdditive(pm: PropertyMixer) -> f64 { pmLoadF64(pm, PM_CUM_ADD) }
 pub fn PropertyMixer.setCumulativeWeightAdditive(pm: PropertyMixer, v: f64) { pmStoreF64(pm, PM_CUM_ADD, v) }
 pub fn PropertyMixer.useCount(pm: PropertyMixer) -> f64 { pmLoadI64(pm, PM_USE).to_f64() }
@@ -926,8 +968,8 @@ pub fn PropertyMixer.setUseCount(pm: PropertyMixer, v: f64) { pmStoreI64(pm, PM_
 pub fn PropertyMixer.referenceCount(pm: PropertyMixer) -> f64 { pmLoadI64(pm, PM_REF).to_f64() }
 pub fn PropertyMixer.setReferenceCount(pm: PropertyMixer, v: f64) { pmStoreI64(pm, PM_REF, v.to_i64()) }
 
-priv fn rawQAt(at: u64, off: u64) -> f64 { std.web.load<f64>(at + off * 8) }
-priv fn rawQPut(at: u64, off: u64, value: f64) { std.web.store<f64>(at + off * 8, value) }
+@inline(always) priv fn rawQAt(at: u64, off: u64) -> f64 { std.web.load<f64>(at + off * 8) }
+@inline(always) priv fn rawQPut(at: u64, off: u64, value: f64) { std.web.store<f64>(at + off * 8, value) }
 
 priv fn bufferSlerpFlat(buffer: u64, dstOff: u64, src0Off: u64, src1Off: u64, t: f64) {
     let x0 = rawQAt(buffer, src0Off)
@@ -1069,7 +1111,7 @@ priv fn pmSetIdentity(pm: PropertyMixer) {
     }
 }
 
-priv fn pmAccumulateRaw(pm: PropertyMixer, accuIndex: u64, weight: f64) {
+@inline(always) priv fn pmAccumulateRaw(pm: PropertyMixer, accuIndex: u64, weight: f64) {
     let stride = pmStride(pm)
     let buffer = pmBufferAt(pm)
     let offset = accuIndex * stride + stride
@@ -1092,7 +1134,7 @@ priv fn pmAccumulateAdditiveRaw(pm: PropertyMixer, weight: f64) {
     pmMixRegionAdditive(pm, offset, 0, weight)
     pmStoreF64(pm, PM_CUM_ADD, pmLoadF64(pm, PM_CUM_ADD) + weight)
 }
-priv fn pmApplyRaw(pm: PropertyMixer, accuIndex: u64) {
+@inline(always) priv fn pmApplyRaw(pm: PropertyMixer, accuIndex: u64) {
     let stride = pmStride(pm)
     let buffer = pmBufferAt(pm)
     let offset = accuIndex * stride + stride
@@ -1107,13 +1149,20 @@ priv fn pmApplyRaw(pm: PropertyMixer, accuIndex: u64) {
         pmMixRegionAdditive(pm, offset, stride * 4, 1.0)
     }
     let changed = false
-    let i = stride
-    while i < stride + stride {
-        if rawQAt(buffer, i) != rawQAt(buffer, i + stride) { changed = true; break }
-        i += 1
+    if stride == 3 {
+        if rawQAt(buffer, 3) != rawQAt(buffer, 6) || rawQAt(buffer, 4) != rawQAt(buffer, 7) || rawQAt(buffer, 5) != rawQAt(buffer, 8) { changed = true }
+    } else if stride == 4 {
+        if rawQAt(buffer, 4) != rawQAt(buffer, 8) || rawQAt(buffer, 5) != rawQAt(buffer, 9) || rawQAt(buffer, 6) != rawQAt(buffer, 10) || rawQAt(buffer, 7) != rawQAt(buffer, 11) { changed = true }
+    } else {
+        let i = stride
+        while i < stride + stride {
+            if rawQAt(buffer, i) != rawQAt(buffer, i + stride) { changed = true; break }
+            i += 1
+        }
     }
     if changed {
-        bindingSetRaw(pmBinding(pm), buffer, offset)
+        let raw = std.web.load<u64>(pm.at + PM_BINDING + 8)
+        bindingSetKindRaw(raw, std.web.load<u64>(raw + BK_KIND), buffer, offset)
     }
 }
 priv fn pmSaveOriginalRaw(pm: PropertyMixer) {

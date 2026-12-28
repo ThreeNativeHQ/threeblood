@@ -23,7 +23,9 @@ priv struct ActionData {
     clampWhenFinished: bool = false
     zeroSlopeAtStart: bool = true
     zeroSlopeAtEnd: bool = true
-    tracks: Vec<ActionTrack> = Vec.new()
+    tracksAt: u64 = 0
+    trackCount: u64 = 0
+    arenaAt: u64 = 0
     bindings: Vec<PropertyMixer> = Vec.new()
     cacheIndex: i64 = -1
     byClipCacheIndex: i64 = -1
@@ -53,13 +55,27 @@ pub fn AnimationAction.new(mixer: AnimationMixer, clip: AnimationClip, localRoot
     let eventsId = mixerRef(mixer).edit { m => m.eventsId }
     let clipMode = clipRef(clip).edit { c => c.blendMode }
     let mode = if blendMode is .Some(b) { b } else { clipMode }
-    let tracks: Vec<ActionTrack> = Vec.new()
-    let bindings: Vec<PropertyMixer> = Vec.new()
-    clipRef(clip).edit { c =>
-        for i: u64 in 0..c.tracks.len() {
-            tracks.push(snapshotActionTrack(c.tracks[i]))
-            bindings.push(PropertyMixer {})
-        }
+    let clipTracks = clipRef(clip).edit { c => c.tracks.len() }
+    let tracksAt = actionTracksAlloc(clipTracks)
+    let coldAt = actionTracksCold(tracksAt, clipTracks)
+    let bindings: Vec<PropertyMixer> = Vec.with_capacity<PropertyMixer>(clipTracks)
+    let ti: u64 = 0
+    while ti < clipTracks {
+        let track = clipRef(clip).edit { c => c.tracks[ti] }
+        actionTrackFill(tracksAt, coldAt, ti, track)
+        bindings.push(PropertyMixer {})
+        ti += 1
+    }
+    let arenaBytes = actionArenaBindingSection(clipTracks) + clipTracks * 64
+    ti = 0
+    while ti < clipTracks { arenaBytes += actionTrackBufferBytes(tracksAt, ti); ti += 1 }
+    let arenaAt = if clipTracks == 0 { 0 } else { std.web.cells<u64>(arenaBytes / 8) }
+    let bufferAt = actionArenaBuffersAt(arenaAt, clipTracks)
+    ti = 0
+    while ti < clipTracks {
+        actionTrackSetBuffer(tracksAt, ti, bufferAt)
+        bufferAt += actionTrackBufferBytes(tracksAt, ti)
+        ti += 1
     }
     let data = ActionData {
         mixer,
@@ -80,7 +96,9 @@ pub fn AnimationAction.new(mixer: AnimationMixer, clip: AnimationClip, localRoot
         clampWhenFinished: false,
         zeroSlopeAtStart: true,
         zeroSlopeAtEnd: true,
-        tracks,
+        tracksAt,
+        trackCount: clipTracks,
+        arenaAt,
         bindings,
         controlAt,
         eventsId,
