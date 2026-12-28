@@ -7,15 +7,17 @@ pub struct CatmullRomCurve3 {
 
 pub fn CatmullRomCurve3.new(points: Option<[Vector3]> = .None, closed: bool = false, curveType: str = "centripetal", tension: f64 = 0.5) -> Curve {
     let c = newCurve()
-    c.type = "CatmullRomCurve3"
-    c.kind = CURVE_KIND_CATMULL
-    c.isCatmullRomCurve3 = true
-    c.closed = closed
-    c.curveType = curveType.clone()
-    c.tension = tension
-    if points is .Some(list) {
-        for p in list { c.points.push(p) }
-    }
+    editCurve(c) { mut d => {
+        d.type = "CatmullRomCurve3"
+        d.kind = CURVE_KIND_CATMULL
+        d.isCatmullRomCurve3 = true
+        d.closed = closed
+        d.curveType = curveType.clone()
+        d.tension = tension
+        if points is .Some(list) {
+            for p in list { d.points.push(p) }
+        }
+    }}
     c
 }
 
@@ -49,18 +51,21 @@ priv fn cubicPolyCalc(p: CubicPoly, t: f64) -> f64 {
     p.c0 + p.c1 * t + p.c2 * t2 + p.c3 * t3
 }
 
-priv fn catmullRomPoint(c: Curve, t: f64, mut target: Vector3) -> Vector3 {
-    let points = c.points
+priv fn catmullRomPoint(d: view CurveData, t: f64, mut target: Vector3) -> Vector3 {
+    let points = d.points.clone()
     let l = points.len()
     if l < 2 {
         target.set(0.0, 0.0, 0.0)
         return target
     }
     let li = l.to_i64()
-    let p = (l.to_f64() - (if c.closed { 0.0 } else { 1.0 })) * t
+    let closed = d.closed
+    let curveType = d.curveType.clone()
+    let tension = d.tension
+    let p = (l.to_f64() - (if closed { 0.0 } else { 1.0 })) * t
     let intPoint = std.f64.floor(p).to_i64()
     let weight = p - intPoint.to_f64()
-    if c.closed {
+    if closed {
         if intPoint <= 0 {
             let absIp = if intPoint < 0 { -intPoint } else { intPoint }
             let cycles = absIp / li
@@ -72,7 +77,7 @@ priv fn catmullRomPoint(c: Curve, t: f64, mut target: Vector3) -> Vector3 {
     }
     let p0 = Vector3 {}
     let p3 = Vector3 {}
-    if c.closed || intPoint > 0 {
+    if closed || intPoint > 0 {
         let idx = (intPoint - 1) % li
         if idx < 0 { idx += li }
         p0 = points[idx.to_u64()]
@@ -83,7 +88,7 @@ priv fn catmullRomPoint(c: Curve, t: f64, mut target: Vector3) -> Vector3 {
     }
     let p1 = points[(intPoint % li).to_u64()]
     let p2 = points[((intPoint + 1) % li).to_u64()]
-    if c.closed || intPoint + 2 < li {
+    if closed || intPoint + 2 < li {
         p3 = points[((intPoint + 2) % li).to_u64()]
     } else {
         let a = points[l - 1]
@@ -93,8 +98,8 @@ priv fn catmullRomPoint(c: Curve, t: f64, mut target: Vector3) -> Vector3 {
     let px = CubicPoly {}
     let py = CubicPoly {}
     let pz = CubicPoly {}
-    if c.curveType == "centripetal" || c.curveType == "chordal" {
-        let pow = if c.curveType == "chordal" { 0.5 } else { 0.25 }
+    if curveType == "centripetal" || curveType == "chordal" {
+        let pow = if curveType == "chordal" { 0.5 } else { 0.25 }
         let dt0 = std.f64.pow(p0.distanceToSquared(p1), pow)
         let dt1 = std.f64.pow(p1.distanceToSquared(p2), pow)
         let dt2 = std.f64.pow(p2.distanceToSquared(p3), pow)
@@ -104,10 +109,10 @@ priv fn catmullRomPoint(c: Curve, t: f64, mut target: Vector3) -> Vector3 {
         px = cubicPolyNonuniform(p0.x, p1.x, p2.x, p3.x, dt0, dt1, dt2)
         py = cubicPolyNonuniform(p0.y, p1.y, p2.y, p3.y, dt0, dt1, dt2)
         pz = cubicPolyNonuniform(p0.z, p1.z, p2.z, p3.z, dt0, dt1, dt2)
-    } else if c.curveType == "catmullrom" {
-        px = cubicPolyCatmullRom(p0.x, p1.x, p2.x, p3.x, c.tension)
-        py = cubicPolyCatmullRom(p0.y, p1.y, p2.y, p3.y, c.tension)
-        pz = cubicPolyCatmullRom(p0.z, p1.z, p2.z, p3.z, c.tension)
+    } else if curveType == "catmullrom" {
+        px = cubicPolyCatmullRom(p0.x, p1.x, p2.x, p3.x, tension)
+        py = cubicPolyCatmullRom(p0.y, p1.y, p2.y, p3.y, tension)
+        pz = cubicPolyCatmullRom(p0.z, p1.z, p2.z, p3.z, tension)
     }
     target.set(cubicPolyCalc(px, weight), cubicPolyCalc(py, weight), cubicPolyCalc(pz, weight))
     target
