@@ -1,0 +1,81 @@
+namespace probe
+pub fn root() {}
+// columns in one page: position 24, quaternion 32, scale 24, local 128, world 128, parent 4, dirty 4
+const CAP: u64 = 10240
+const POS: u64 = 0
+const QUAT: u64 = 245760
+const SCALE: u64 = 573440
+const LOCAL: u64 = 819200
+const WORLD: u64 = 2129920
+const PARENT: u64 = 3440640
+const DIRTY: u64 = 3481600
+const BYTES: u64 = 3522560
+struct Page { b: [u8; 3522560] }
+
+@derive(Copy) pub struct V3 { x: f64, y: f64, z: f64 }
+@derive(Copy) pub struct Q { x: f64, y: f64, z: f64, w: f64 }
+@derive(Copy) pub struct M { e: [f64; 16] }
+@derive(Copy) pub struct Position { priv page: u64, priv i: u64 }
+@derive(Copy) pub struct Object3D { position: Position }
+
+@inline pub fn Position.x(p: Position) -> f64 { std.web.load<f64>(p.page + POS + p.i*24) }
+@inline pub fn Position.setX(p: Position, v: f64) {
+    std.web.store<f64>(p.page + POS + p.i*24, v)
+    std.web.store<u32>(p.page + DIRTY + p.i*4, 1u32)
+}
+
+@inline(always) priv fn compose(p: V3, q: Q, s: V3) -> M {
+    let x = q.x+q.x
+    let y = q.y+q.y
+    let z = q.z+q.z
+    let xx = q.x*x
+    let xy = q.x*y
+    let xz = q.x*z
+    let yy = q.y*y
+    let yz = q.y*z
+    let zz = q.z*z
+    let wx = q.w*x
+    let wy = q.w*y
+    let wz = q.w*z
+    M { e: [(1.0-(yy+zz))*s.x,(xy+wz)*s.x,(xz-wy)*s.x,0.0,(xy-wz)*s.y,(1.0-(xx+zz))*s.y,(yz+wx)*s.y,0.0,
+        (xz+wy)*s.z,(yz-wx)*s.z,(1.0-(xx+yy))*s.z,0.0,p.x,p.y,p.z,1.0] }
+}
+@inline(always) priv fn mul(a: M, b: M) -> M {
+    let m = M { e: [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0] }
+    for c: u64 in 0..4 { let j = c*4
+        for i: u64 in 0..4 { m.e[j+i] = a.e[i]*b.e[j]+a.e[i+4]*b.e[j+1]+a.e[i+8]*b.e[j+2]+a.e[i+12]*b.e[j+3] } }
+    m
+}
+@export("init") pub fn init(count: u64, depth: u64) -> u64 {
+    let g = std.web.cells<u8>(BYTES)
+    for i: u64 in 0..count {
+        std.web.store<V3>(g+POS+i*24, V3 { x: 0.0, y: i.to_f64(), z: 1.0 })
+        std.web.store<Q>(g+QUAT+i*32, Q { x: 0.0, y: 0.0, z: 0.0, w: 1.0 })
+        std.web.store<V3>(g+SCALE+i*24, V3 { x: 1.0, y: 1.0, z: 1.0 })
+        std.web.store<u32>(g+PARENT+i*4, if i % depth == 0 { 0xffffffffu32 } else { (i-1).to_u32() })
+        std.web.store<u32>(g+DIRTY+i*4, 1u32)
+    }
+    g
+}
+@overflow(wrap) @export("step") pub fn step(g: u64, count: u64, stride: u64, frame: f64) {
+    if stride != 0 {
+        let i: u64 = 0
+        while i < count { let cube = Object3D { position: Position { page: g, i } }
+            cube.position.setX(frame)
+            i += stride }
+    }
+    for i: u64 in 0..count {
+        let own = std.web.load<u32>(g+DIRTY+i*4)
+        let parent = std.web.load<u32>(g+PARENT+i*4)
+        let above = if parent != 0xffffffffu32 { std.web.load<u32>(g+DIRTY+parent.to_u64()*4) } else { 0u32 }
+        if (own | above) == 0u32 { continue }
+        if own == 1u32 {
+            std.web.store<M>(g+LOCAL+i*128, compose(std.web.load<V3>(g+POS+i*24), std.web.load<Q>(g+QUAT+i*32), std.web.load<V3>(g+SCALE+i*24)))
+        }
+        let local = std.web.load<M>(g+LOCAL+i*128)
+        if parent == 0xffffffffu32 { std.web.store<M>(g+WORLD+i*128, local) }
+        else { std.web.store<M>(g+WORLD+i*128, mul(std.web.load<M>(g+WORLD+parent.to_u64()*128), local)) }
+        std.web.store<u32>(g+DIRTY+i*4, 2u32 | own)
+    }
+    for i: u64 in 0..count { std.web.store<u32>(g+DIRTY+i*4, 0u32) }
+}
