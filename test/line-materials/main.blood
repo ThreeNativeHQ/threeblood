@@ -1,0 +1,672 @@
+// The line, points and sprite material classes and Fog of PRD-023 part a, compared with r188 by
+// test/line-materials.mjs. The member table lives in the test: it reads the names below and calls
+// read and write by group number.
+namespace line_materials_test
+pub fn root() {}
+
+// The material, fog and scene under test sit in one cell each.
+priv fn held() -> u64 {
+    let at = std.web.root(15)
+    if at == 0 { let fresh = std.web.cells<u64>(8); std.web.setRoot(15, fresh); fresh } else { at }
+}
+priv fn current() -> three.Material { std.web.load<three.Material>(held()) }
+priv fn hold(m: three.Material) { std.web.store<three.Material>(held(), m) }
+priv fn holdScene(s: three.Object3D) { std.web.store<three.Object3D>(held()+16, s) }
+
+struct Trace { list: Vec<f64> }
+priv fn number(mut t: Trace, value: f64) { t.list.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.list.push(if value { 1.0 } else { 0.0 }) }
+priv fn text(mut t: Trace, value: str) {
+    t.list.push(value.len.to_f64())
+    for i: u64 in 0..value.len { t.list.push(value.byte(i).to_f64()) }
+}
+priv fn rgb(mut t: Trace, c: three.ColorRef) { number(mut t, c.r()); number(mut t, c.g()); number(mut t, c.b()) }
+priv fn present(mut t: Trace, m: Option<three.TextureRef>) { flag(mut t, if m is .Some(_) { true } else { false }) }
+priv fn written(mut t: Trace, mut out: [f64]) -> u64 {
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+struct NumRow { name: str, get: fn(three.Material) -> f64, set: fn(three.Material, f64) -> () }
+struct BoolRow { name: str, get: fn(three.Material) -> bool, set: fn(three.Material, bool) -> () }
+struct ColorRow { name: str, get: fn(three.Material) -> three.ColorRef, set: fn(three.Material, three.Color) -> () }
+struct MapRow { name: str, get: fn(three.Material) -> Option<three.TextureRef>, set: fn(three.Material, Option<three.TextureRef>) -> () }
+struct StrRow { name: str, get: fn(three.Material) -> str, set: fn(three.Material, str) -> () }
+struct FlagRow { name: str, get: fn(three.Material) -> bool }
+
+priv fn numRows() -> Vec<NumRow> {
+    let rows: Vec<NumRow> = Vec.new()
+    rows.push(NumRow { name: "dashOffset", get: three.Material.dashOffset, set: three.Material.setDashOffset })
+    rows.push(NumRow { name: "dashSize", get: three.Material.dashSize, set: three.Material.setDashSize })
+    rows.push(NumRow { name: "gapSize", get: three.Material.gapSize, set: three.Material.setGapSize })
+    rows.push(NumRow { name: "linewidth", get: three.Material.linewidth, set: three.Material.setLinewidth })
+    rows.push(NumRow { name: "rotation", get: three.Material.rotation, set: three.Material.setRotation })
+    rows.push(NumRow { name: "scale", get: three.Material.scale, set: three.Material.setScale })
+    rows.push(NumRow { name: "size", get: three.Material.size, set: three.Material.setSize })
+    rows
+}
+priv fn boolRows() -> Vec<BoolRow> {
+    let rows: Vec<BoolRow> = Vec.new()
+    rows.push(BoolRow { name: "dashed", get: three.Material.dashed, set: three.Material.setDashed })
+    rows.push(BoolRow { name: "fog", get: three.Material.fog, set: three.Material.setFog })
+    rows.push(BoolRow { name: "sizeAttenuation", get: three.Material.sizeAttenuation, set: three.Material.setSizeAttenuation })
+    rows.push(BoolRow { name: "transparent", get: three.Material.transparent, set: three.Material.setTransparent })
+    rows.push(BoolRow { name: "worldUnits", get: three.Material.worldUnits, set: three.Material.setWorldUnits })
+    rows
+}
+priv fn colorRows() -> Vec<ColorRow> {
+    let rows: Vec<ColorRow> = Vec.new()
+    rows.push(ColorRow { name: "color", get: three.Material.color, set: three.Material.setColor })
+    rows
+}
+priv fn mapRows() -> Vec<MapRow> {
+    let rows: Vec<MapRow> = Vec.new()
+    rows.push(MapRow { name: "alphaMap", get: three.Material.alphaMap, set: three.Material.setAlphaMap })
+    rows.push(MapRow { name: "map", get: three.Material.map, set: three.Material.setMap })
+    rows
+}
+priv fn strRows() -> Vec<StrRow> {
+    let rows: Vec<StrRow> = Vec.new()
+    rows.push(StrRow { name: "linecap", get: three.Material.linecap, set: three.Material.setLinecap })
+    rows.push(StrRow { name: "linejoin", get: three.Material.linejoin, set: three.Material.setLinejoin })
+    rows
+}
+priv fn flagRows() -> Vec<FlagRow> {
+    let rows: Vec<FlagRow> = Vec.new()
+    rows.push(FlagRow { name: "isLine2NodeMaterial", get: three.Material.isLine2NodeMaterial })
+    rows.push(FlagRow { name: "isLineBasicMaterial", get: three.Material.isLineBasicMaterial })
+    rows.push(FlagRow { name: "isLineBasicNodeMaterial", get: three.Material.isLineBasicNodeMaterial })
+    rows.push(FlagRow { name: "isLineDashedMaterial", get: three.Material.isLineDashedMaterial })
+    rows.push(FlagRow { name: "isLineDashedNodeMaterial", get: three.Material.isLineDashedNodeMaterial })
+    rows.push(FlagRow { name: "isNodeMaterial", get: three.Material.isNodeMaterial })
+    rows.push(FlagRow { name: "isPointsMaterial", get: three.Material.isPointsMaterial })
+    rows.push(FlagRow { name: "isPointsNodeMaterial", get: three.Material.isPointsNodeMaterial })
+    rows.push(FlagRow { name: "isSpriteMaterial", get: three.Material.isSpriteMaterial })
+    rows.push(FlagRow { name: "isSpriteNodeMaterial", get: three.Material.isSpriteNodeMaterial })
+    rows
+}
+
+priv fn rowNames<T>(rows: Vec<T>, name: fn(T) -> str, mut out: [f64]) -> u64 {
+    let at: u64 = 1
+    out[0] = rows.len().to_f64()
+    for row in rows {
+        let n = name(row)
+        out[at] = n.len.to_f64()
+        for i: u64 in 0..n.len { out[at+1+i] = n.byte(i).to_f64() }
+        at += 1 + n.len
+    }
+    at
+}
+priv fn numName(r: NumRow) -> str { r.name.clone() }
+priv fn boolName(r: BoolRow) -> str { r.name.clone() }
+priv fn colorName(r: ColorRow) -> str { r.name.clone() }
+priv fn mapName(r: MapRow) -> str { r.name.clone() }
+priv fn strName(r: StrRow) -> str { r.name.clone() }
+priv fn flagName(r: FlagRow) -> str { r.name.clone() }
+
+@export("memberNames")
+pub fn memberNames(group: u32, mut out: [f64]) -> u64 {
+    if group == 0 { return rowNames(numRows(), numName, mut out) }
+    if group == 1 { return rowNames(boolRows(), boolName, mut out) }
+    if group == 2 { return rowNames(colorRows(), colorName, mut out) }
+    if group == 3 { return rowNames(mapRows(), mapName, mut out) }
+    if group == 4 { return rowNames(strRows(), strName, mut out) }
+    if group == 5 { return rowNames(flagRows(), flagName, mut out) }
+    0
+}
+
+@export("readMember")
+pub fn readMember(group: u32, member: u32, mut out: [f64]) -> u64 {
+    let m = current()
+    if group == 0 { let rows = numRows(); let f = rows[member].get; out[0] = f(m); return 1 }
+    if group == 1 { let rows = boolRows(); let f = rows[member].get; out[0] = if f(m) { 1.0 } else { 0.0 }; return 1 }
+    if group == 2 { let rows = colorRows(); let f = rows[member].get; let c = f(m); out[0] = c.r(); out[1] = c.g(); out[2] = c.b(); return 3 }
+    if group == 3 { let rows = mapRows(); let f = rows[member].get; out[0] = if f(m) is .Some(_) { 1.0 } else { 0.0 }; return 1 }
+    if group == 5 { let rows = flagRows(); let f = rows[member].get; out[0] = if f(m) { 1.0 } else { 0.0 }; return 1 }
+    0
+}
+
+@export("writeMember")
+pub fn writeMember(group: u32, member: u32, values: [f64]) {
+    let m = current()
+    if group == 0 { let rows = numRows(); let f = rows[member].set; f(m, values[0]) }
+    else if group == 1 { let rows = boolRows(); let f = rows[member].set; f(m, values[0] != 0.0) }
+    else if group == 2 { let rows = colorRows(); let f = rows[member].set; f(m, three.Color { r: values[0], g: values[1], b: values[2] }) }
+    else if group == 3 { let rows = mapRows(); let f = rows[member].set;
+        if values[0] == 0.0 { f(m, .None) } else { f(m, .Some(three.TextureRef.new(7))) }
+    }
+}
+
+priv fn putText(mut out: [f64], s: str) -> u64 {
+    out[0] = 1.0
+    out[1] = s.len.to_f64()
+    for i: u64 in 0..s.len { out[2+i] = s.byte(i).to_f64() }
+    2 + s.len
+}
+@export("readText")
+pub fn readText(group: u32, member: u32, mut out: [f64]) -> u64 {
+    let m = current()
+    if group == 4 { let rows = strRows(); let f = rows[member].get; return putText(mut out, f(m)) }
+    0
+}
+@export("writeText")
+pub fn writeText(group: u32, member: u32, bytes: [u8]) {
+    let m = current()
+    let s = std.text.from_utf8_lossy(bytes)
+    if group == 4 { let rows = strRows(); let f = rows[member].set; f(m, s) }
+}
+
+@export("version")
+pub fn version() -> f64 { current().version().to_f64() }
+
+@export("openKind")
+pub fn openKind(kind: u32) {
+    if kind == 0 { hold(three.LineBasicMaterial.new()) } else
+    if kind == 1 { hold(three.LineDashedMaterial.new()) } else
+    if kind == 2 { hold(three.PointsMaterial.new()) } else
+    if kind == 3 { hold(three.SpriteMaterial.new()) } else
+    if kind == 4 { hold(three.LineBasicNodeMaterial.new()) } else
+    if kind == 5 { hold(three.LineDashedNodeMaterial.new()) } else
+    if kind == 6 { hold(three.PointsNodeMaterial.new()) } else
+    if kind == 7 { hold(three.SpriteNodeMaterial.new()) } else
+    if kind == 8 { hold(three.Line2NodeMaterial.new()) }
+}
+
+priv fn tex(n: u64) -> three.TextureRef { three.TextureRef.new(n) }
+
+// ---------- programs, mirrored step by step in test/line-materials.mjs ----------
+
+@export("newParams")
+pub fn newParams(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let lb = three.LineBasicMaterial.new(.{
+        color: 0x336699, map: tex(9), linewidth: 2.5, linecap: "butt", linejoin: "miter",
+        fog: false, opacity: 0.5, transparent: true, alphaTest: 0.25, name: "line"
+    })
+    text(mut t, lb.type()); flag(mut t, lb.isLineBasicMaterial()); rgb(mut t, lb.color())
+    present(mut t, lb.map()); number(mut t, lb.linewidth()); text(mut t, lb.linecap()); text(mut t, lb.linejoin())
+    flag(mut t, lb.fog()); number(mut t, lb.opacity()); flag(mut t, lb.transparent())
+    number(mut t, lb.alphaTest()); text(mut t, lb.name()); number(mut t, lb.version().to_f64())
+
+    let ld = three.LineDashedMaterial.new(.{
+        color: "red", map: tex(3), linewidth: 3.5, linecap: "square", linejoin: "bevel",
+        fog: true, scale: 2.0, dashSize: 6.0, gapSize: 2.0, opacity: 0.75
+    })
+    text(mut t, ld.type()); flag(mut t, ld.isLineBasicMaterial()); flag(mut t, ld.isLineDashedMaterial())
+    rgb(mut t, ld.color()); present(mut t, ld.map()); number(mut t, ld.linewidth())
+    text(mut t, ld.linecap()); text(mut t, ld.linejoin()); flag(mut t, ld.fog())
+    number(mut t, ld.scale()); number(mut t, ld.dashSize()); number(mut t, ld.gapSize())
+    number(mut t, ld.opacity()); number(mut t, ld.version().to_f64())
+
+    let pm = three.PointsMaterial.new(.{
+        color: 0x112233, map: tex(4), alphaMap: tex(5), size: 4.0, sizeAttenuation: false,
+        fog: false, transparent: true, opacity: 0.25
+    })
+    text(mut t, pm.type()); flag(mut t, pm.isPointsMaterial()); rgb(mut t, pm.color())
+    present(mut t, pm.map()); present(mut t, pm.alphaMap()); number(mut t, pm.size())
+    flag(mut t, pm.sizeAttenuation()); flag(mut t, pm.fog()); flag(mut t, pm.transparent())
+    number(mut t, pm.opacity()); number(mut t, pm.version().to_f64())
+
+    let sm = three.SpriteMaterial.new(.{
+        color: "blue", map: tex(6), alphaMap: tex(7), rotation: 1.5, sizeAttenuation: false,
+        fog: false, opacity: 0.4
+    })
+    text(mut t, sm.type()); flag(mut t, sm.isSpriteMaterial()); rgb(mut t, sm.color())
+    present(mut t, sm.map()); present(mut t, sm.alphaMap()); number(mut t, sm.rotation())
+    flag(mut t, sm.sizeAttenuation()); flag(mut t, sm.transparent()); flag(mut t, sm.fog())
+    number(mut t, sm.opacity()); number(mut t, sm.version().to_f64())
+
+    let lbn = three.LineBasicNodeMaterial.new(.{
+        color: three.Color { r: 0.25, g: 0.5, b: 0.75 }, map: tex(8), linewidth: 5.0,
+        linecap: "butt", linejoin: "bevel", fog: false, opacity: 0.8
+    })
+    text(mut t, lbn.type()); flag(mut t, lbn.isNodeMaterial()); flag(mut t, lbn.isLineBasicMaterial())
+    flag(mut t, lbn.isLineBasicNodeMaterial()); rgb(mut t, lbn.color()); present(mut t, lbn.map())
+    number(mut t, lbn.linewidth()); text(mut t, lbn.linecap()); text(mut t, lbn.linejoin())
+    flag(mut t, lbn.fog()); number(mut t, lbn.opacity()); number(mut t, lbn.version().to_f64())
+
+    let ldn = three.LineDashedNodeMaterial.new(.{
+        color: 0x445566, dashOffset: 2.5, scale: 2.0, dashSize: 4.0, gapSize: 3.0,
+        linewidth: 2.0, linecap: "square", linejoin: "miter", fog: false
+    })
+    text(mut t, ldn.type()); flag(mut t, ldn.isNodeMaterial()); flag(mut t, ldn.isLineBasicMaterial())
+    flag(mut t, ldn.isLineDashedMaterial()); flag(mut t, ldn.isLineDashedNodeMaterial())
+    rgb(mut t, ldn.color()); number(mut t, ldn.dashOffset()); number(mut t, ldn.scale())
+    number(mut t, ldn.dashSize()); number(mut t, ldn.gapSize()); number(mut t, ldn.linewidth())
+    text(mut t, ldn.linecap()); text(mut t, ldn.linejoin()); flag(mut t, ldn.fog())
+    number(mut t, ldn.version().to_f64())
+
+    let pn = three.PointsNodeMaterial.new(.{
+        color: 0x778899, map: tex(1), alphaMap: tex(2), size: 3.0, sizeAttenuation: false,
+        rotation: 1.25, fog: false
+    })
+    text(mut t, pn.type()); flag(mut t, pn.isNodeMaterial()); flag(mut t, pn.isSpriteMaterial())
+    flag(mut t, pn.isSpriteNodeMaterial()); flag(mut t, pn.isPointsMaterial()); flag(mut t, pn.isPointsNodeMaterial())
+    rgb(mut t, pn.color()); present(mut t, pn.map()); present(mut t, pn.alphaMap())
+    number(mut t, pn.size()); flag(mut t, pn.sizeAttenuation()); flag(mut t, pn.transparent())
+    number(mut t, pn.rotation()); flag(mut t, pn.fog()); number(mut t, pn.version().to_f64())
+
+    let sn = three.SpriteNodeMaterial.new(.{
+        color: 0xaa33cc, map: tex(3), alphaMap: tex(4), rotation: 2.5, sizeAttenuation: false,
+        fog: false, opacity: 0.6
+    })
+    text(mut t, sn.type()); flag(mut t, sn.isNodeMaterial()); flag(mut t, sn.isSpriteMaterial())
+    flag(mut t, sn.isSpriteNodeMaterial()); rgb(mut t, sn.color()); present(mut t, sn.map())
+    present(mut t, sn.alphaMap()); number(mut t, sn.rotation()); flag(mut t, sn.sizeAttenuation())
+    flag(mut t, sn.transparent()); flag(mut t, sn.fog()); number(mut t, sn.opacity())
+    number(mut t, sn.version().to_f64())
+
+    let l2 = three.Line2NodeMaterial.new(.{
+        dashed: true, worldUnits: true, dashOffset: 1.5, scale: 2.0, dashSize: 4.0, gapSize: 3.0,
+        linewidth: 4.0, linecap: "square", linejoin: "bevel", color: "blue", map: tex(7), fog: false
+    })
+    text(mut t, l2.type()); flag(mut t, l2.isNodeMaterial()); flag(mut t, l2.isLine2NodeMaterial())
+    flag(mut t, l2.isLineBasicMaterial()); flag(mut t, l2.isLineDashedMaterial())
+    flag(mut t, l2.dashed()); flag(mut t, l2.worldUnits()); number(mut t, l2.dashOffset())
+    number(mut t, l2.scale()); number(mut t, l2.dashSize()); number(mut t, l2.gapSize())
+    number(mut t, l2.linewidth()); text(mut t, l2.linecap()); text(mut t, l2.linejoin())
+    rgb(mut t, l2.color()); present(mut t, l2.map()); flag(mut t, l2.fog())
+    number(mut t, l2.blending().to_f64()); flag(mut t, l2.alphaToCoverage()); number(mut t, l2.version().to_f64())
+    written(mut t, mut out)
+}
+
+@export("setValues")
+pub fn setValues(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let m = three.LineDashedMaterial.new()
+    m.setValues(.{
+        color: 0x224466, linewidth: 3.0, linecap: "square", linejoin: "bevel", scale: 2.0,
+        dashSize: 6.0, gapSize: 2.0, fog: false, opacity: 0.75, transparent: true, name: "dash"
+    })
+    rgb(mut t, m.color()); number(mut t, m.linewidth()); text(mut t, m.linecap()); text(mut t, m.linejoin())
+    number(mut t, m.scale()); number(mut t, m.dashSize()); number(mut t, m.gapSize())
+    flag(mut t, m.fog()); number(mut t, m.opacity()); flag(mut t, m.transparent()); text(mut t, m.name())
+    number(mut t, m.version().to_f64())
+    // r188 colour representations on a line class.
+    let named = three.LineBasicMaterial.new(.{ color: "red" })
+    rgb(mut t, named.color())
+    let short = three.LineBasicMaterial.new(.{ color: "#0f0" })
+    rgb(mut t, short.color())
+    let rgbInts = three.LineBasicMaterial.new(.{ color: "rgb(10, 20, 30)" })
+    rgb(mut t, rgbInts.color())
+    let byValue = three.LineBasicMaterial.new(.{ color: three.Color { r: 0.1, g: 0.2, b: 0.3 } })
+    rgb(mut t, byValue.color())
+    let byRef = three.LineBasicMaterial.new(.{ color: named.color() })
+    rgb(mut t, byRef.color())
+    let unknown = three.LineBasicMaterial.new(.{ color: "notacolor" })
+    rgb(mut t, unknown.color())
+    m.setValues(.{ color: "hsl(240, 100%, 50%)" })
+    rgb(mut t, m.color())
+    m.setValues(.{ color: byValue.color() })
+    rgb(mut t, m.color())
+    number(mut t, m.version().to_f64())
+    // map: null clears; .None (not given) leaves it; a value sets it.
+    let p = three.PointsMaterial.new(.{ map: tex(3), alphaMap: tex(4) })
+    p.setValues(.{ map: null })
+    present(mut t, p.map()); present(mut t, p.alphaMap())
+    p.setValues(.{ map: tex(4) })
+    present(mut t, p.map())
+    p.setValues(.{ map: .None })
+    present(mut t, p.map())
+    p.setValues(.{ alphaMap: null })
+    present(mut t, p.alphaMap())
+    // Node point size attenuation bumps the version through the r188 setter.
+    let pn = three.PointsNodeMaterial.new()
+    pn.setValues(.{ size: 2.5, sizeAttenuation: false, rotation: 0.5, color: "green" })
+    number(mut t, pn.size()); flag(mut t, pn.sizeAttenuation()); number(mut t, pn.rotation())
+    rgb(mut t, pn.color()); number(mut t, pn.version().to_f64())
+    // Line2NodeMaterial stores dashed before setValues, so a constructor value does not bump;
+    // setValues on a fresh material does bump.
+    let l2 = three.Line2NodeMaterial.new()
+    l2.setValues(.{ dashed: true })
+    flag(mut t, l2.dashed()); number(mut t, l2.version().to_f64())
+    l2.setValues(.{ dashed: true })
+    number(mut t, l2.version().to_f64())
+    l2.setValues(.{ worldUnits: true })
+    flag(mut t, l2.worldUnits()); number(mut t, l2.version().to_f64())
+    // r188 classic LineDashedMaterial has no dashOffset current value, so setValues skips it.
+    let classicDash = three.LineDashedMaterial.new()
+    classicDash.setValues(.{ dashOffset: 2.0 })
+    number(mut t, classicDash.dashOffset())
+    written(mut t, mut out)
+}
+
+@export("copyClone")
+pub fn copyClone(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    // Classic dashed copy chain: Material.copy + LineBasicMaterial.copy + LineDashedMaterial.copy.
+    let source = three.LineDashedMaterial.new(.{
+        color: 0x336699, map: tex(4), linewidth: 2.5, linecap: "butt", linejoin: "miter",
+        fog: false, scale: 2.0, dashSize: 6.0, gapSize: 2.0, opacity: 0.5, transparent: true,
+        name: "dash", side: 2, alphaTest: 0.3
+    })
+    let target = three.LineDashedMaterial.new()
+    let result = target.copyFrom(source)
+    flag(mut t, result == target)
+    text(mut t, target.type()); rgb(mut t, target.color()); present(mut t, target.map())
+    number(mut t, target.linewidth()); text(mut t, target.linecap()); text(mut t, target.linejoin())
+    flag(mut t, target.fog()); number(mut t, target.scale()); number(mut t, target.dashSize())
+    number(mut t, target.gapSize()); number(mut t, target.opacity()); flag(mut t, target.transparent())
+    text(mut t, target.name()); number(mut t, target.side().to_f64()); number(mut t, target.alphaTest())
+    number(mut t, target.version().to_f64())
+    flag(mut t, target.uuid() != source.uuid()); flag(mut t, target.id() != source.id())
+    source.color().setHex(0x00ff00); source.setLinewidth(9.0)
+    rgb(mut t, target.color()); number(mut t, target.linewidth())
+    // clone() of a classic dashed material.
+    let clone = source.duplicate()
+    text(mut t, clone.type()); flag(mut t, clone != source); flag(mut t, clone.uuid() != source.uuid())
+    rgb(mut t, clone.color()); number(mut t, clone.scale()); number(mut t, clone.linewidth())
+    flag(mut t, clone.isLineBasicMaterial()); flag(mut t, clone.isLineDashedMaterial())
+    number(mut t, clone.version().to_f64())
+    // SpriteMaterial copy copies rotation, sizeAttenuation, maps and colour.
+    let sprite = three.SpriteMaterial.new(.{
+        color: 0xff0000, map: tex(1), alphaMap: tex(2), rotation: 1.5, sizeAttenuation: false,
+        fog: false, opacity: 0.4
+    })
+    let spriteCopy = three.SpriteMaterial.new()
+    spriteCopy.copyFrom(sprite)
+    rgb(mut t, spriteCopy.color()); present(mut t, spriteCopy.map()); present(mut t, spriteCopy.alphaMap())
+    number(mut t, spriteCopy.rotation()); flag(mut t, spriteCopy.sizeAttenuation()); flag(mut t, spriteCopy.fog())
+    flag(mut t, spriteCopy.transparent()); number(mut t, spriteCopy.opacity())
+    number(mut t, spriteCopy.version().to_f64())
+    // PointsMaterial copy carries size and alphaMap; its sizeAttenuation writes do not bump.
+    let points = three.PointsMaterial.new(.{ color: 0x00ff00, map: tex(3), alphaMap: tex(4), size: 3.0, sizeAttenuation: false })
+    let pointsCopy = three.PointsMaterial.new()
+    pointsCopy.copyFrom(points)
+    rgb(mut t, pointsCopy.color()); present(mut t, pointsCopy.map()); present(mut t, pointsCopy.alphaMap())
+    number(mut t, pointsCopy.size()); flag(mut t, pointsCopy.sizeAttenuation()); number(mut t, pointsCopy.version().to_f64())
+    // Node copy of PointsNodeMaterial copies every field both have; sizeAttenuation bumps.
+    let pn = three.PointsNodeMaterial.new(.{
+        color: 0x112233, map: tex(5), alphaMap: tex(6), size: 4.0, sizeAttenuation: false,
+        rotation: 0.75, fog: false, name: "pnode"
+    })
+    let pnCopy = three.PointsNodeMaterial.new()
+    pnCopy.copyFrom(pn)
+    rgb(mut t, pnCopy.color()); present(mut t, pnCopy.map()); present(mut t, pnCopy.alphaMap())
+    number(mut t, pnCopy.size()); flag(mut t, pnCopy.sizeAttenuation()); number(mut t, pnCopy.rotation())
+    flag(mut t, pnCopy.fog()); text(mut t, pnCopy.name()); number(mut t, pnCopy.version().to_f64())
+    // Line2NodeMaterial copy runs the dashed/worldUnits setters; both bump from the defaults.
+    let l2 = three.Line2NodeMaterial.new(.{
+        dashed: true, worldUnits: true, dashOffset: 2.5, scale: 2.0, dashSize: 4.0, gapSize: 3.0,
+        linewidth: 3.0, linecap: "square", linejoin: "bevel", color: 0x445566, fog: false
+    })
+    let l2Copy = three.Line2NodeMaterial.new()
+    l2Copy.copyFrom(l2)
+    flag(mut t, l2Copy.dashed()); flag(mut t, l2Copy.worldUnits()); number(mut t, l2Copy.dashOffset())
+    number(mut t, l2Copy.scale()); number(mut t, l2Copy.dashSize()); number(mut t, l2Copy.gapSize())
+    number(mut t, l2Copy.linewidth()); text(mut t, l2Copy.linecap()); text(mut t, l2Copy.linejoin())
+    rgb(mut t, l2Copy.color()); flag(mut t, l2Copy.fog()); number(mut t, l2Copy.version().to_f64())
+    // A node line material copying a classic line material copies the line fields.
+    let classicLine = three.LineBasicMaterial.new(.{
+        color: 0xabcdef, linewidth: 6.0, linecap: "butt", linejoin: "miter", fog: false, opacity: 0.5
+    })
+    let nodeLine = three.LineBasicNodeMaterial.new()
+    nodeLine.copyFrom(classicLine)
+    rgb(mut t, nodeLine.color()); number(mut t, nodeLine.linewidth()); text(mut t, nodeLine.linecap())
+    text(mut t, nodeLine.linejoin()); flag(mut t, nodeLine.fog()); number(mut t, nodeLine.opacity())
+    number(mut t, nodeLine.version().to_f64())
+    // A line node material copying a mesh node material keeps its line fields (the mesh has none)
+    // and copies the common fields.
+    let meshNode = three.MeshBasicNodeMaterial.new(.{ color: 0xff00ff, fog: false, opacity: 0.25 })
+    let lineFromMesh = three.LineBasicNodeMaterial.new()
+    lineFromMesh.copyFrom(meshNode)
+    rgb(mut t, lineFromMesh.color()); flag(mut t, lineFromMesh.fog()); number(mut t, lineFromMesh.opacity())
+    number(mut t, lineFromMesh.linewidth()); text(mut t, lineFromMesh.linecap())
+    number(mut t, lineFromMesh.version().to_f64())
+    // A mesh node material copying a line node material keeps its mesh fields and copies the rest.
+    let meshTarget = three.MeshBasicNodeMaterial.new()
+    meshTarget.copyFrom(nodeLine)
+    rgb(mut t, meshTarget.color()); number(mut t, meshTarget.opacity())
+    flag(mut t, meshTarget.wireframe()); text(mut t, meshTarget.wireframeLinecap())
+    written(mut t, mut out)
+}
+
+@export("live")
+pub fn live(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let m = three.LineBasicMaterial.new()
+    m.linewidth = 2.5
+    m.linecap = "butt"
+    m.linejoin = "miter"
+    m.fog = false
+    m.opacity = 0.5
+    m.transparent = true
+    m.alphaHash = true
+    m.name = "live"
+    m.color.r = 0.25
+    m.color.g = 0.5
+    m.color.b = 0.75
+    m.color.setHex(0x336699)
+    m.map = tex(5)
+    let v0 = m.version()
+    m.needsUpdate = true
+    let v1 = m.version()
+    m.needsUpdate = false
+    let v2 = m.version()
+    number(mut t, m.linewidth()); text(mut t, m.linecap()); text(mut t, m.linejoin())
+    flag(mut t, m.fog()); number(mut t, m.opacity()); flag(mut t, m.transparent())
+    flag(mut t, m.alphaHash()); text(mut t, m.name()); rgb(mut t, m.color()); present(mut t, m.map())
+    number(mut t, v0.to_f64()); number(mut t, v1.to_f64()); number(mut t, v2.to_f64())
+    m.map = null
+    present(mut t, m.map())
+    // dispose leaves the material usable, as r188 does.
+    m.dispose()
+    number(mut t, m.linewidth())
+
+    // Node point size attenuation bumps the version on each change; the classic one does not.
+    let pn = three.PointsNodeMaterial.new()
+    pn.size = 3.5
+    pn.rotation = 1.25
+    pn.fog = false
+    let pv0 = pn.version()
+    pn.sizeAttenuation = false
+    let pv1 = pn.version()
+    pn.sizeAttenuation = false
+    let pv2 = pn.version()
+    pn.sizeAttenuation = true
+    let pv3 = pn.version()
+    number(mut t, pn.size()); flag(mut t, pn.sizeAttenuation()); number(mut t, pn.rotation())
+    flag(mut t, pn.fog()); number(mut t, pv0.to_f64()); number(mut t, pv1.to_f64())
+    number(mut t, pv2.to_f64()); number(mut t, pv3.to_f64())
+
+    let sm = three.SpriteMaterial.new()
+    let sv0 = sm.version()
+    sm.sizeAttenuation = false
+    sm.rotation = 1.5
+    sm.transparent = false
+    sm.fog = false
+    number(mut t, sm.rotation()); flag(mut t, sm.sizeAttenuation()); flag(mut t, sm.transparent())
+    flag(mut t, sm.fog()); number(mut t, sv0.to_f64()); number(mut t, sm.version().to_f64())
+
+    let pna = three.PointsNodeMaterial.new()
+    let pav0 = pna.version()
+    pna.alphaToCoverage = true
+    let pav1 = pna.version()
+    pna.alphaToCoverage = true
+    let pav2 = pna.version()
+    flag(mut t, pna.alphaToCoverage()); number(mut t, pav0.to_f64())
+    number(mut t, pav1.to_f64()); number(mut t, pav2.to_f64())
+
+    // Line2NodeMaterial setters: dashed, worldUnits and alphaToCoverage bump on change.
+    let l2 = three.Line2NodeMaterial.new()
+    let lv0 = l2.version()
+    l2.dashed = true
+    let lv1 = l2.version()
+    l2.dashed = true
+    let lv2 = l2.version()
+    l2.dashed = false
+    let lv3 = l2.version()
+    l2.worldUnits = true
+    let lv4 = l2.version()
+    l2.worldUnits = true
+    let lv5 = l2.version()
+    l2.alphaToCoverage = false
+    let lv6 = l2.version()
+    l2.dashOffset = 2.5
+    l2.linewidth = 4.0
+    l2.linecap = "square"
+    number(mut t, l2.blending().to_f64()); flag(mut t, l2.alphaToCoverage())
+    flag(mut t, l2.dashed()); flag(mut t, l2.worldUnits()); number(mut t, l2.dashOffset())
+    number(mut t, l2.linewidth()); text(mut t, l2.linecap())
+    number(mut t, lv0.to_f64()); number(mut t, lv1.to_f64()); number(mut t, lv2.to_f64())
+    number(mut t, lv3.to_f64()); number(mut t, lv4.to_f64()); number(mut t, lv5.to_f64()); number(mut t, lv6.to_f64())
+    written(mut t, mut out)
+}
+
+@export("identity")
+pub fn identity(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let a = three.LineBasicMaterial.new()
+    let b = three.LineDashedMaterial.new()
+    let c = three.PointsMaterial.new()
+    let d = three.SpriteMaterial.new()
+    let e = three.LineBasicNodeMaterial.new()
+    let f = three.LineDashedNodeMaterial.new()
+    let g = three.PointsNodeMaterial.new()
+    let h = three.SpriteNodeMaterial.new()
+    let i = three.Line2NodeMaterial.new()
+    number(mut t, (b.id() - a.id()).to_f64()); number(mut t, (c.id() - b.id()).to_f64())
+    number(mut t, (d.id() - c.id()).to_f64()); number(mut t, (e.id() - d.id()).to_f64())
+    number(mut t, (f.id() - e.id()).to_f64()); number(mut t, (g.id() - f.id()).to_f64())
+    number(mut t, (h.id() - g.id()).to_f64()); number(mut t, (i.id() - h.id()).to_f64())
+    flag(mut t, a.uuid().len == 36); flag(mut t, a.uuid().byte(8) == 45); flag(mut t, a.uuid() != b.uuid())
+    text(mut t, a.type()); text(mut t, b.type()); text(mut t, c.type()); text(mut t, d.type())
+    text(mut t, e.type()); text(mut t, f.type()); text(mut t, g.type()); text(mut t, h.type()); text(mut t, i.type())
+    flag(mut t, a.isLineBasicMaterial()); flag(mut t, b.isLineBasicMaterial()); flag(mut t, b.isLineDashedMaterial())
+    flag(mut t, c.isPointsMaterial()); flag(mut t, d.isSpriteMaterial())
+    flag(mut t, e.isNodeMaterial()); flag(mut t, e.isLineBasicMaterial()); flag(mut t, e.isLineBasicNodeMaterial())
+    flag(mut t, f.isNodeMaterial()); flag(mut t, f.isLineBasicMaterial()); flag(mut t, f.isLineDashedMaterial())
+    flag(mut t, f.isLineDashedNodeMaterial())
+    flag(mut t, g.isNodeMaterial()); flag(mut t, g.isPointsMaterial()); flag(mut t, g.isPointsNodeMaterial())
+    flag(mut t, g.isSpriteMaterial()); flag(mut t, g.isSpriteNodeMaterial())
+    flag(mut t, h.isNodeMaterial()); flag(mut t, h.isSpriteMaterial()); flag(mut t, h.isSpriteNodeMaterial())
+    flag(mut t, i.isNodeMaterial()); flag(mut t, i.isLineBasicMaterial()); flag(mut t, i.isLineDashedMaterial())
+    flag(mut t, i.isLine2NodeMaterial())
+    flag(mut t, !a.isNodeMaterial()); flag(mut t, !c.isLineBasicMaterial())
+    // A node material type is read-only; a classic type is an own field.
+    e.setType("Changed")
+    text(mut t, e.type())
+    a.setType("Special")
+    text(mut t, a.type())
+    written(mut t, mut out)
+}
+
+priv fn jsonGet(v: std.json.Value, key: str) -> std.json.Value {
+    try { v.get(key)? } catch { _ => std.json.Value.Null }
+}
+priv fn jsonText(v: std.json.Value, key: str) -> str {
+    if jsonGet(v, key).as_str() is .Some(s) { s } else { "" }
+}
+priv fn jsonNumber(v: std.json.Value, key: str) -> f64 {
+    let at = jsonGet(v, key)
+    if at.as_f64() is .Some(x) { x }
+    else if at.as_u64() is .Some(x) { x.to_f64() }
+    else { -1.0 }
+}
+
+@export("fogDefaults")
+pub fn fogDefaults(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let f = three.Fog.new(0xcccccc)
+    flag(mut t, f.isFog()); flag(mut t, !f.isFogExp2()); text(mut t, f.name())
+    rgb(mut t, f.color()); number(mut t, f.near()); number(mut t, f.far())
+    let f2 = three.Fog.new(0x336699, 10.0, 15.5)
+    rgb(mut t, f2.color()); number(mut t, f2.near()); number(mut t, f2.far())
+    let f3 = three.Fog.new("red", 2.0, 8.0)
+    rgb(mut t, f3.color()); number(mut t, f3.near()); number(mut t, f3.far())
+    let f4 = three.Fog.new(three.Color { r: 0.25, g: 0.5, b: 0.75 }, 3.0, 4.0)
+    rgb(mut t, f4.color()); number(mut t, f4.near()); number(mut t, f4.far())
+    let f5 = three.Fog.new(0xffffff)
+    rgb(mut t, f5.color()); number(mut t, f5.near()); number(mut t, f5.far())
+    let e = three.FogExp2.new(0xcccccc)
+    flag(mut t, e.isFogExp2()); flag(mut t, !e.isFog()); text(mut t, e.name())
+    rgb(mut t, e.color()); number(mut t, e.density())
+    let e2 = three.FogExp2.new("rgba(255, 128, 0, 0.5)", 0.002)
+    rgb(mut t, e2.color()); number(mut t, e2.density())
+    let e3 = three.FogExp2.new(three.Color { r: 0.1, g: 0.2, b: 0.3 })
+    rgb(mut t, e3.color()); number(mut t, e3.density())
+    written(mut t, mut out)
+}
+
+@export("fogLive")
+pub fn fogLive(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let f = three.Fog.new(0xcccccc, 1.0, 1000.0)
+    f.name = "range"
+    f.near = 5.0
+    f.far += 100.0
+    f.color.r = 0.25
+    f.color.setHex(0x336699)
+    f.color.copy(three.Color { r: 0.1, g: 0.2, b: 0.3 })
+    text(mut t, f.name()); number(mut t, f.near()); number(mut t, f.far()); rgb(mut t, f.color())
+    let e = three.FogExp2.new(0xffffff, 0.001)
+    e.name = "exp"
+    e.density *= 2.0
+    e.color.g = 0.5
+    e.color.copy(three.Color { r: 0.6, g: 0.7, b: 0.8 })
+    text(mut t, e.name()); number(mut t, e.density()); rgb(mut t, e.color())
+    written(mut t, mut out)
+}
+
+@export("fogClone")
+pub fn fogClone(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let f = three.Fog.new(0x336699, 5.0, 50.0)
+    f.name = "range"
+    let c = f.duplicate()
+    flag(mut t, c.isFog()); flag(mut t, c != f); text(mut t, c.name())
+    rgb(mut t, c.color()); number(mut t, c.near()); number(mut t, c.far())
+    c.color.r = 0.5
+    c.near = 9.0
+    rgb(mut t, f.color()); number(mut t, f.near())
+    let e = three.FogExp2.new(0x112233, 0.01)
+    e.name = "exp"
+    let ce = e.duplicate()
+    flag(mut t, ce.isFogExp2()); flag(mut t, !ce.isFog()); flag(mut t, ce != e)
+    text(mut t, ce.name()); number(mut t, ce.density()); rgb(mut t, ce.color())
+    ce.color.setHex(0x000000)
+    rgb(mut t, e.color())
+    // toJSON of both classes.
+    let j = f.toJSON()
+    text(mut t, jsonText(j, "type")); text(mut t, jsonText(j, "name"))
+    number(mut t, jsonNumber(j, "color")); number(mut t, jsonNumber(j, "near")); number(mut t, jsonNumber(j, "far"))
+    let je = e.toJSON()
+    text(mut t, jsonText(je, "type")); text(mut t, jsonText(je, "name"))
+    number(mut t, jsonNumber(je, "color")); number(mut t, jsonNumber(je, "density"))
+    written(mut t, mut out)
+}
+
+@export("sceneFog")
+pub fn sceneFog(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let scene = three.Scene.new()
+    holdScene(scene)
+    flag(mut t, scene.fog == null)
+    let f = three.Fog.new(0x336699, 5.0, 50.0)
+    f.name = "range"
+    scene.fog = f
+    if scene.fog is .Some(read) {
+        flag(mut t, read == f); rgb(mut t, read.color()); number(mut t, read.near()); number(mut t, read.far())
+    } else { flag(mut t, false) }
+    scene.fog.near = 12.0
+    scene.fog.color.setHex(0x112233)
+    number(mut t, f.near()); rgb(mut t, f.color())
+    let e = three.FogExp2.new(0x445566, 0.004)
+    e.name = "exp"
+    scene.fog = e
+    if scene.fog is .Some(read) {
+        flag(mut t, read == e); flag(mut t, read.isFogExp2()); flag(mut t, !read.isFog())
+        rgb(mut t, read.color()); number(mut t, read.density())
+    } else { flag(mut t, false) }
+    let copy = scene.duplicate()
+    if copy.fog is .Some(copied) {
+        flag(mut t, copied != e); flag(mut t, copied.isFogExp2()); flag(mut t, !copied.isFog())
+        text(mut t, copied.name()); rgb(mut t, copied.color()); number(mut t, copied.density())
+        copied.color.setHex(0x999999)
+    } else { flag(mut t, false) }
+    rgb(mut t, e.color())
+    scene.fog = null
+    flag(mut t, scene.fog == null)
+    if copy.fog is .Some(copied) { rgb(mut t, copied.color()) } else { flag(mut t, false) }
+    written(mut t, mut out)
+}

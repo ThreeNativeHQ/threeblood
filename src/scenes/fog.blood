@@ -1,0 +1,90 @@
+// Ports of three r188 Fog and FogExp2, and Scene.fog. Both classes share one handle and kind, as
+// the material classes share Material.
+namespace three
+
+// A fog record is 8 words:
+//   0 kind (0 Fog, 1 FogExp2), 1 color r, 2 color g, 3 color b,
+//   4 near, 5 far, 6 density, 7 name record (0 when empty).
+priv struct FogName { value: str }
+
+@derive(Copy, Eq) pub struct Fog { priv at: u64 }
+
+priv fn fogKind(fog: Fog) -> u32 { std.web.load<u32>(fog.at) }
+priv fn fogNewRecord(kind: u32, color: Color, near: f64, far: f64, density: f64) -> Fog {
+    let at = std.web.cells<u64>(8)
+    for i: u64 in 0..8 { put64(at+i*8, 0) }
+    std.web.store<u32>(at, kind)
+    std.web.store<f64>(at+8, color.r)
+    std.web.store<f64>(at+16, color.g)
+    std.web.store<f64>(at+24, color.b)
+    std.web.store<f64>(at+32, near)
+    std.web.store<f64>(at+40, far)
+    std.web.store<f64>(at+48, density)
+    Fog { at }
+}
+
+pub fn Fog.new(color: ColorInput, near: f64 = 1.0, far: f64 = 1000.0) -> Fog {
+    let fog = fogNewRecord(0u32, Color { r: 1.0, g: 1.0, b: 1.0 }, near, far, 0.00025)
+    fog.color().setInput(color)
+    fog
+}
+
+pub fn FogExp2.new(color: ColorInput, density: f64 = 0.00025) -> Fog {
+    let fog = fogNewRecord(1u32, Color { r: 1.0, g: 1.0, b: 1.0 }, 1.0, 1000.0, density)
+    fog.color().setInput(color)
+    fog
+}
+
+pub fn Fog.isFog(fog: Fog) -> bool { fogKind(fog) == 0 }
+pub fn Fog.isFogExp2(fog: Fog) -> bool { fogKind(fog) == 1 }
+pub fn Fog.name(fog: Fog) -> str {
+    if get64(fog.at+56) == 0 { "" } else { std.web.load<std.web.Ref<FogName>>(fog.at+56).edit { n => n.value.clone() } }
+}
+pub fn Fog.setName(fog: Fog, name: str) {
+    std.web.store<std.web.Ref<FogName>>(fog.at+56, std.web.Ref.new(FogName { value: name.clone() }))
+}
+pub fn Fog.color(fog: Fog) -> ColorRef { ColorRef { at: fog.at+8, node: .None } }
+pub fn Fog.near(fog: Fog) -> f64 { std.web.load<f64>(fog.at+32) }
+pub fn Fog.setNear(fog: Fog, near: f64) { std.web.store<f64>(fog.at+32, near) }
+pub fn Fog.far(fog: Fog) -> f64 { std.web.load<f64>(fog.at+40) }
+pub fn Fog.setFar(fog: Fog, far: f64) { std.web.store<f64>(fog.at+40, far) }
+pub fn Fog.density(fog: Fog) -> f64 { std.web.load<f64>(fog.at+48) }
+pub fn Fog.setDensity(fog: Fog, density: f64) { std.web.store<f64>(fog.at+48, density) }
+
+// r188 clone copies the geometry colour and range/density but leaves name empty.
+pub fn Fog.duplicate(fog: Fog) -> Fog {
+    let color = fog.color().get()
+    if fogKind(fog) == 1 { return fogNewRecord(1u32, color, 1.0, 1000.0, fog.density()) }
+    fogNewRecord(0u32, color, fog.near(), fog.far(), 0.00025)
+}
+
+pub fn Fog.toJSON(fog: Fog) -> std.json.Value {
+    let object = std.json.object()
+    let hex = fog.color().get().getHex()
+    if fogKind(fog) == 1 {
+        object.push("type", std.json.Value.Str { value: "FogExp2" })
+        object.push("name", std.json.Value.Str { value: fog.name() })
+        object.push("color", std.json.Value.from_f64(hex))
+        object.push("density", std.json.Value.from_f64(fog.density()))
+    } else {
+        object.push("type", std.json.Value.Str { value: "Fog" })
+        object.push("name", std.json.Value.Str { value: fog.name() })
+        object.push("color", std.json.Value.from_f64(hex))
+        object.push("near", std.json.Value.from_f64(fog.near()))
+        object.push("far", std.json.Value.from_f64(fog.far()))
+    }
+    object.finish()
+}
+
+// Scene.fog: a Fog or FogExp2 handle in word 16, 0 for null.
+pub fn Object3D.fog(scene: Object3D) -> Option<Fog> {
+    let stored = get64(partOf(scene, SCENE)+128)
+    if stored == 0 { .None } else { .Some(Fog { at: stored }) }
+}
+pub fn Object3D.setFog(scene: Object3D, fog: Option<Fog>) {
+    let at = partOf(scene, SCENE)+128
+    if fog is .Some(value) { put64(at, value.at) } else { put64(at, 0) }
+}
+priv fn cloneStoredFog(stored: u64) -> u64 {
+    if stored == 0 { 0 } else { Fog { at: stored }.duplicate().at }
+}
