@@ -691,11 +691,27 @@ pub fn reordered_sample(mut out: [f64], bytes: [u8]) -> u32 {
     cursor.to_u32()
 }
 
-// A "finished" listener ends the mixer in the middle of its update. The kinds are: 0 one action, 1 two actions.
+@derive(Copy) priv struct NextMixer { root: three.Object3D, actions: u32 }
+priv fn endAndStart(e: three.AnimationEvent) {
+    let next = std.web.load<NextMixer>(std.web.spareWord(50))
+    let clip = three.AnimationAction.getClip(e.action)
+    if e.target is .Some(m) { three.AnimationMixer.dispose(m) }
+    let after = three.AnimationMixer.new(next.root)
+    if three.AnimationMixer.clipAction(after, clip, .None, .None) is .Some(started) {
+        let _ = three.AnimationAction.play(started)
+        let _ = three.AnimationMixer.update(after, 0.3)
+    }
+    if next.actions > 2 { three.AnimationMixer.dispose(after) }
+}
+
+// A "finished" listener ends the mixer in the middle of its update. More than 2 actions also end the next mixer.
 @export("dispose_in_event")
 pub fn dispose_in_event(count: u32, actions: u32) -> f64 {
     let clip = clipWithTrack("once", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
     let other = clipWithTrack("more", three.NumberKeyframeTrack.new(".position[y]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
+    let cell = std.web.cells<NextMixer>(1)
+    std.web.setSpareWord(50, cell)
+    let listener: fn(three.AnimationEvent) -> () = endAndStart
     let last = 0.0
     for _i: u32 in 0..count {
         let root = three.Object3D.new()
@@ -707,12 +723,18 @@ pub fn dispose_in_event(count: u32, actions: u32) -> f64 {
             let second = three.AnimationMixer.clipAction(mixer, other, .None, .None) ?? return -1.0
             let _ = three.AnimationAction.play(second)
         }
-        three.AnimationMixer.addEventListener(mixer, "finished", { e => if e.target is .Some(m) { three.AnimationMixer.dispose(m) } })
+        // The next mixer gets the memory of the old one while the old update still runs.
+        let next = three.Object3D.new()
+        std.web.store<NextMixer>(cell, NextMixer { root: next, actions })
+        three.AnimationMixer.addEventListener(mixer, "finished", listener)
         let _ = three.AnimationMixer.update(mixer, 0.5)
         let _ = three.AnimationMixer.update(mixer, 1.0)
-        last = three.Vector3Ref.x(three.Object3D.position(root))
+        last = three.Vector3Ref.x(three.Object3D.position(root)) * 100.0 + three.Vector3Ref.x(three.Object3D.position(next))
         three.Object3D.dispose(root)
+        three.Object3D.dispose(next)
     }
+    std.web.setSpareWord(50, 0)
+    std.web.drop(cell)
     last
 }
 

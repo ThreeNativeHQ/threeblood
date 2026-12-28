@@ -829,11 +829,12 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     assert.equal(f.mixer_churn(5000), 1, 'mixer churn repeat')
     assert.equal(f.memory.buffer.byteLength, start, 'disposed mixers keep memory')
   }
-  for (const actions of [1, 2]) {
+  for (const actions of [1, 2, 3]) {
     const f = await freshModule()
-    assert.equal(f.dispose_in_event(200, actions), 5, 'a listener ends its mixer, and the pose stays')
+    assert.equal(f.dispose_in_event(200, actions), 503, 'a listener ends its mixer: the old pose stays, and the next mixer plays')
+    if (actions < 3) continue
     const start = f.memory.buffer.byteLength
-    assert.equal(f.dispose_in_event(5000, actions), 5)
+    assert.equal(f.dispose_in_event(5000, actions), 503)
     assert.equal(f.memory.buffer.byteLength, start, 'mixers that end in a listener keep memory')
   }
   {
