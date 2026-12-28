@@ -44,36 +44,54 @@ priv fn mathSign(x: f64) -> f64 {
 
 // --- Random state -----------------------------------------------------------------------
 // three.js keeps Math.random and seededRandom's seed in module globals. Blood has no mutable
-// module state, so both live in the runtime's free root slots (see tools/runtime/state.blood).
-priv fn randomCell() -> u64 {
-    let slot: u64 = 14
-    let ptr = std.web.root(slot)
-    if ptr != 0 { return ptr }
-    let p = std.web.cells<u64>(1)
-    std.web.store(p, 0x2545F4914F6CDD1Du64)
-    std.web.setRoot(slot, p)
-    p
+// module state, so the unseeded host stream lives in two free RtTls words (words 61 and 62;
+// std.rt.mem reserves words 44..63 as free, and tools/runtime/state.blood uses word 60 for
+// the root table). Keeping the host seed in TLS means startup seeding allocates no memory.
+// seededRandom keeps its deterministic Mulberry32 state in root slot 13.
+priv const RANDOM_WORD_HI: u64 = 61u64
+priv const RANDOM_WORD_LO: u64 = 62u64
+priv const SEED_SLOT: u64 = 13
+priv const RANDOM_INIT_HI: u64 = 0x2545F4914F6CDD1Du64
+priv const RANDOM_INIT_LO: u64 = 0x9E3779B97F4A7C15u64
+
+/// Seeds the unseeded MathUtils stream (random, generateUUID, Vector.random) from 128 bits of
+/// host entropy as four u32 words (for example crypto.getRandomValues(new Uint32Array(4))).
+/// Every shipped Wasm entry point exports this as seed_math and its host calls it once after
+/// instantiation and before app startup; seededRandom keeps its separate deterministic state.
+pub fn MathUtils.seedHostRandom(a: u32, b: u32, c: u32, d: u32) {
+    let hi = a.to_u64() | (b.to_u64() << 32u64)
+    let lo = c.to_u64() | (d.to_u64() << 32u64)
+    std.web.setSpareWord(RANDOM_WORD_HI, hi)
+    std.web.setSpareWord(RANDOM_WORD_LO, lo)
 }
 
 priv fn seedCell() -> u64 {
-    let slot: u64 = 15
-    let ptr = std.web.root(slot)
+    let ptr = std.web.root(SEED_SLOT)
     if ptr != 0 { return ptr }
-    let p = std.web.cells<u64>(1)
-    std.web.store(p, 1234567u64)
-    std.web.setRoot(slot, p)
+    let p = std.web.cells<f64>(1)
+    let initial: f64 = 1234567.0
+    std.web.store(p, initial)
+    std.web.setRoot(SEED_SLOT, p)
     p
 }
 
-// Uniform [0, 1), splitmix64.
+priv fn randomSplitmix(z: u64) -> u64 {
+    let a = (z ^ (z >> 30u64)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let b = (a ^ (a >> 27u64)).wrapping_mul(0x94D049BB133111EBu64)
+    b ^ (b >> 31u64)
+}
+
+// Uniform [0, 1), from two host-seeded splitmix64 streams XORed together.
 priv fn random01() -> f64 {
-    let cell = randomCell()
-    let s = std.web.load<u64>(cell).wrapping_add(0x9E3779B97F4A7C15u64)
-    std.web.store(cell, s)
-    let z = s
-    z = (z ^ (z >> 30u64)).wrapping_mul(0xBF58476D1CE4E5B9u64)
-    z = (z ^ (z >> 27u64)).wrapping_mul(0x94D049BB133111EBu64)
-    z = z ^ (z >> 31u64)
+    let rawHi = std.web.spareWord(RANDOM_WORD_HI)
+    let rawLo = std.web.spareWord(RANDOM_WORD_LO)
+    let hi = if rawHi == 0u64 && rawLo == 0u64 { RANDOM_INIT_HI } else { rawHi }
+    let lo = if rawHi == 0u64 && rawLo == 0u64 { RANDOM_INIT_LO } else { rawLo }
+    let s0 = hi.wrapping_add(0x9E3779B97F4A7C15u64)
+    std.web.setSpareWord(RANDOM_WORD_HI, s0)
+    let s1 = lo.wrapping_add(0xBF58476D1CE4E5B9u64)
+    std.web.setSpareWord(RANDOM_WORD_LO, s1)
+    let z = randomSplitmix(s0) ^ randomSplitmix(s1)
     (z >> 11u64).to_f64() / 9_007_199_254_740_992.0
 }
 
@@ -134,16 +152,16 @@ pub fn MathUtils.randFloatSpread(range: f64) -> f64 {
 // Mulberry32, the generator three.js uses. NaN means the seed argument was omitted.
 pub fn MathUtils.seededRandom(s: f64 = std.f64.NAN) -> f64 {
     let cell = seedCell()
-    let seed = std.web.load<u64>(cell)
-    if s == s { seed = s.to_i64().to_u32().to_u64() }
-    let t0 = seed.wrapping_add(0x6D2B79F5u64).to_u32()
-    let t = t0
-    let a = t ^ (t >> 15u32)
-    t = a.wrapping_mul(t | 1u32)
-    let b = t ^ (t >> 7u32)
-    let m = b.wrapping_mul(t | 61u32)
-    t = t ^ t.wrapping_add(m)
-    std.web.store(cell, t0.to_u64())
+    let state = std.web.load<f64>(cell)
+    if s == s { state = s }
+    let t0 = state + 1831565813.0
+    std.web.store(cell, t0)
+    let t = t0.to_i64().to_u32()
+    let a = (t ^ (t >> 15u32)).to_u64()
+    t = a.wrapping_mul((t | 1u32).to_u64()).to_u32()
+    let b = (t ^ (t >> 7u32)).to_u64()
+    let m = b.wrapping_mul((t | 61u32).to_u64()).to_u32()
+    t = t ^ (t.to_u64().wrapping_add(m.to_u64())).to_u32()
     (t ^ (t >> 14u32)).to_f64() / 4_294_967_296.0
 }
 
@@ -178,12 +196,12 @@ pub fn MathUtils.setQuaternionFromProperEuler(mut q: Quaternion, a: f64, b: f64,
     let c3_1 = std.f64.cos((c - a) / 2.0)
     let s3_1 = std.f64.sin((c - a) / 2.0)
     match order {
-        "XYX" => q.set(c2 * s13, s2 * c1_3, s2 * s1_3, c2 * c13),
-        "YZY" => q.set(s2 * s1_3, c2 * s13, s2 * c1_3, c2 * c13),
-        "ZXZ" => q.set(s2 * c1_3, s2 * s1_3, c2 * s13, c2 * c13),
-        "XZX" => q.set(c2 * s13, s2 * s3_1, s2 * c3_1, c2 * c13),
-        "YXY" => q.set(s2 * c3_1, c2 * s13, s2 * s3_1, c2 * c13),
-        "ZYZ" => q.set(s2 * s3_1, s2 * c3_1, c2 * s13, c2 * c13),
+        "XYX" => { let _ = q.set(c2 * s13, s2 * c1_3, s2 * s1_3, c2 * c13) }
+        "YZY" => { let _ = q.set(s2 * s1_3, c2 * s13, s2 * c1_3, c2 * c13) }
+        "ZXZ" => { let _ = q.set(s2 * c1_3, s2 * s1_3, c2 * s13, c2 * c13) }
+        "XZX" => { let _ = q.set(c2 * s13, s2 * s3_1, s2 * c3_1, c2 * c13) }
+        "YXY" => { let _ = q.set(s2 * c3_1, c2 * s13, s2 * s3_1, c2 * c13) }
+        "ZYZ" => { let _ = q.set(s2 * s3_1, s2 * c3_1, c2 * s13, c2 * c13) }
         _ => {}
     }
 }
