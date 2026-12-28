@@ -17,23 +17,26 @@ priv fn cubeTable() -> std.web.Ref<Vec<std.web.Ref<CubeLoad>>> {
     std.web.load<std.web.Ref<Vec<std.web.Ref<CubeLoad>>>>(loadStore() + LS_CUBES)
 }
 
-// Releases the faces and empties the slot so a later cube load can use it again. Late replies
-// carry the old texture and generation and are refused by cubeFace.
-priv fn cubeRelease(group: u32) {
+// Releases the faces and empties the slot so a later cube load can use it again. Only the texture and
+// generation that own the slot may release it, so a late reply of an older cube cannot clear a reused slot.
+priv fn cubeRelease(group: u32, texture: Texture, generation: u32) {
     if group == 0u32 { return }
     cubeTable().edit { t => {
         let idx = group.to_u64() - 1u64
         if idx < t.len() {
-            t[idx].edit { g => {
-                g.texture = Texture {}
-                g.generation = 0u32
-                g.onLoad = .None
-                g.faces = 0u32
-                g.width = 0u32
-                g.height = 0u32
-                g.mismatch = false
-                g.data.clear()
-            } }
+            let owner = t[idx].edit { g => g.texture.page != 0u64 && g.texture == texture && g.generation == generation }
+            if owner {
+                t[idx].edit { g => {
+                    g.texture = Texture {}
+                    g.generation = 0u32
+                    g.onLoad = .None
+                    g.faces = 0u32
+                    g.width = 0u32
+                    g.height = 0u32
+                    g.mismatch = false
+                    g.data.clear()
+                } }
+            }
         }
     } }
 }
@@ -90,18 +93,18 @@ priv fn cubeFace(req: LoadRequest, width: u32, height: u32, bytes: Vec<u8>) {
     let bad = group.edit { g => g.mismatch }
     if bad {
         if req.onError is .Some(report) { report("Cube texture faces differ in size") }
-        cubeRelease(req.group)
+        cubeRelease(req.group, req.texture, req.generation)
         return
     }
     let image = group.edit { g => {
         let all = Vec.with_capacity<u8>(g.width.to_u64() * g.height.to_u64() * 4u64 * 6u64)
         for face in g.data { all.push_bytes(face.view_of()) }
-        Image.new(all.view_of(), g.width, g.height, 6)
+        loaderImage(all.view_of(), g.width, g.height, 6)
     } }
     let texture = group.edit { g => g.texture }
     let generation = group.edit { g => g.generation }
     let onLoad = group.edit { g => g.onLoad }
-    cubeRelease(req.group)
+    cubeRelease(req.group, req.texture, req.generation)
     if !textureDisposed(texture) && generationOf(texture) == generation {
         texture.setImage(image)
         texture.setNeedsUpdate(true)
@@ -109,7 +112,7 @@ priv fn cubeFace(req: LoadRequest, width: u32, height: u32, bytes: Vec<u8>) {
     }
 }
 priv fn cubeFailed(req: LoadRequest, text: str) {
-    cubeRelease(req.group)
+    cubeRelease(req.group, req.texture, req.generation)
     if req.onError is .Some(report) { report(text) }
 }
 

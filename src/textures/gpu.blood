@@ -19,6 +19,9 @@ struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
 priv const ST_DEFAULT: u64 = 56
 priv const ST_SAMPLERS: u64 = 64
 priv const ST_MIP: u64 = 72
+// Frame-owned upload storage, cleared when the next frame starts: staged byte blocks and retained image ids.
+priv const ST_STAGED: u64 = 104
+priv const ST_RETAINED: u64 = 128
 
 priv struct GpuSlot { format: u32 = 0, texture: u32 = 0, view: u32 = 0 }
 // The GPU texture and its cached view, either the texture's own or a default 1x1 one.
@@ -45,8 +48,42 @@ priv fn hashText(text: str) -> u32 {
         std.web.store<std.web.Ref<Vec<GpuSlot>>>(s + ST_DEFAULT, std.web.Ref.new(Vec.new<GpuSlot>()))
         std.web.store<std.web.Ref<Vec<SamplerSlot>>>(s + ST_SAMPLERS, std.web.Ref.new(Vec.new<SamplerSlot>()))
         std.web.store<std.web.Ref<Vec<MipPass>>>(s + ST_MIP, std.web.Ref.new(Vec.new<MipPass>()))
+        std.web.store<Vec<Vec<u8>>>(s + ST_STAGED, Vec.new<Vec<u8>>())
+        std.web.store<Vec<u32>>(s + ST_RETAINED, Vec.new<u32>())
     }
     s
+}
+
+// Stores upload bytes in the frame-owned list and returns their address. The host reads them before the next frame.
+priv fn stageBlock(move bytes: Vec<u8>) -> u64 {
+    let s = openGpuStore()
+    let address = std.web.address(bytes.view_of())
+    let list = std.web.load<Vec<Vec<u8>>>(s + ST_STAGED)
+    list.push(move bytes)
+    std.web.store<Vec<Vec<u8>>>(s + ST_STAGED, move list)
+    address
+}
+
+// Keeps an image's bytes alive while a queued direct upload of them is still unread by the host.
+priv fn holdUploadImage(img: Image) {
+    if img.id == 0u32 { return }
+    imageAcquire(img)
+    let s = openGpuStore()
+    let held = std.web.load<Vec<u32>>(s + ST_RETAINED)
+    held.push(img.id)
+    std.web.store<Vec<u32>>(s + ST_RETAINED, move held)
+}
+
+// Releases the upload storage of the previous frame. Called at the start of each frame, after the host ran that frame.
+pub fn clearFrameUploads() {
+    if std.web.root(3) == 0 { return }
+    let s = openGpuStore()
+    let blocks = std.web.load<Vec<Vec<u8>>>(s + ST_STAGED)
+    blocks.clear()
+    std.web.store<Vec<Vec<u8>>>(s + ST_STAGED, Vec.new<Vec<u8>>())
+    let held = std.web.load<Vec<u32>>(s + ST_RETAINED)
+    std.web.store<Vec<u32>>(s + ST_RETAINED, Vec.new<u32>())
+    for id in held { imageRelease(Image { id }) }
 }
 
 // A 1x1 texture of the given format with no data, as r188 makes for a texture with version 0.
@@ -165,30 +202,26 @@ priv fn generateMipmaps(texture: three.gpu.Texture, w: u32, h: u32, depth: u32, 
 }
 
 // Copies the image into a fresh staged block with flipped rows and padded rows, ready for writeTexture.
-// The blocks of one upload stay alive in the texture until its next upload, so queued writes keep their bytes.
+// The block lives in the frame-owned storage until the next frame starts, so queued writes keep their bytes.
 @overflow(wrap)
-priv fn stagedBytes(t: Texture, img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u32, flip: bool) -> u64 {
+priv fn stagedBytes(img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u32, flip: bool) -> u64 {
     let rows = h.to_u64()
     let slices = depth.to_u64()
     let row = rowBytes.to_u64()
     let padded = paddedRow.to_u64()
     let source = imageBytes(img)
-    extraOf(t).edit { x => {
-        let out = Vec.with_capacity<u8>(slices * rows * padded)
-        for slice in 0..slices {
-            for y in 0..rows {
-                let from = if flip { rows - 1u64 - y } else { y }
-                let start = (slice * rows + from) * row
-                source.edit { b => {
-                    for i in 0..row { out.push(b[start + i]) }
-                    for _i in row..padded { out.push(0u8) }
-                } }
-            }
+    let out = Vec.with_capacity<u8>(slices * rows * padded)
+    for slice in 0..slices {
+        for y in 0..rows {
+            let from = if flip { rows - 1u64 - y } else { y }
+            let start = (slice * rows + from) * row
+            source.edit { b => {
+                for i in 0..row { out.push(b[start + i]) }
+                for _i in row..padded { out.push(0u8) }
+            } }
         }
-        let address = std.web.address(out.view_of())
-        x.staged.push(out)
-        address
-    } }
+    }
+    stageBlock(out)
 }
 
 // The bytes of the image when no row needs padding or flipping, at the address kept by the image.
@@ -212,9 +245,10 @@ priv fn writeLevels(t: Texture, texture: three.gpu.Texture, w: u32, h: u32, dept
         if !needsPad {
             let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: if multi { rowBytes } else { 0u32 },
                 rowsPerImage: if depth > 1 { mh } else { 0u32 } }
+            holdUploadImage(mip.data)
             three.gpu.writeTextureAt(place, directBytes(mip.data), mip.data.byteLength().to_u32(), layout, size)
         } else {
-            let address = stagedBytes(t, mip.data, mh, depth, rowBytes, padded, false)
+            let address = stagedBytes(mip.data, mh, depth, rowBytes, padded, false)
             let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: padded, rowsPerImage: if depth > 1 { mh } else { 0u32 } }
             three.gpu.writeTextureAt(place, address, padded * mh * depth, layout, size)
         }
@@ -226,7 +260,6 @@ priv fn writeLevels(t: Texture, texture: three.gpu.Texture, w: u32, h: u32, dept
 
 @overflow(wrap)
 priv fn upload(t: Texture) -> Resolved {
-    extraOf(t).edit { x => x.staged.clear() }
     let s = getSlot(t)
     let img = t.image()
     let w = img.width()
@@ -294,10 +327,11 @@ priv fn upload(t: Texture) -> Resolved {
         if !needsPad && !flip {
             let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: if multi { rowBytes } else { 0u32 },
                 rowsPerImage: if layers > 1 { h } else { 0u32 } }
+            holdUploadImage(img)
             three.gpu.writeTextureAt(place, directBytes(img), img.byteLength().to_u32(), layout, size)
         } else {
             let row = if needsPad { padded } else { rowBytes }
-            let address = stagedBytes(t, img, h, layers, rowBytes, row, flip)
+            let address = stagedBytes(img, h, layers, rowBytes, row, flip)
             let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: if multi { row } else { 0u32 },
                 rowsPerImage: if layers > 1 { h } else { 0u32 } }
             three.gpu.writeTextureAt(place, address, row * h * layers, layout, size)

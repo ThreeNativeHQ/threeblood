@@ -39,6 +39,7 @@ export const cases = [
   { source: 'cube', colorSpace: 'srgb', kind: 'cube', info: 0, state: {} },
   { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', min: 'nearest-mipmap-nearest', repeat: [3, 3] } },
   { source: 'dataMips', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [3, 3] } },
+  { source: 'translucent', colorSpace: 'srgb', hostOnly: true },
 ]
 
 const size = { width: 128, height: 128 }
@@ -313,14 +314,17 @@ try {
     await page.setViewportSize(size)
     await reference(page)
     await page.evaluate(() => window.setupReference())
+    let compared = 0
     for (let i = 0; i < cases.length; i++) {
+      if (cases[i].hostOnly) continue
       await page.evaluate(async ({ spec, base }) => window.showReference(spec, base), { spec: cases[i], base: 'test/textures/app/assets/textures' })
       const shot = (await page.locator('canvas').screenshot()).toString('base64')
       const result = await page.evaluate(difference, [shots[i], shot])
       console.log('case', i, cases[i].source, cases[i].kind ?? '2d', JSON.stringify(result), result.worst)
       assert(result.covered > 0.5, 'case ' + i + ': reference frame is blank')
       assert(result.within >= 0.999, 'case ' + i + ' differs from r188: ' + JSON.stringify(result))
+      compared++
     }
+    console.log('textured quads matched r188 for', compared, 'cases')
   })
-  console.log('textured quads matched r188 for', cases.length, 'cases')
 } finally { rmSync(dist, { recursive: true, force: true }) }

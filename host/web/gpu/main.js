@@ -107,7 +107,7 @@ async function start() {
     console.warn(text)
   }
   input(canvas, push)
-  const loader = assets(push, wasm.memory)
+  const loader = assets(push, wasm.memory, device)
   addEventListener('resize', () => { resized = true })
 
   addEventListener('pagehide', event => {

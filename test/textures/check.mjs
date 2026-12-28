@@ -956,11 +956,28 @@ try {
     console.log('ok cube cleanup')
   }
 
+  // 7b. A late reply from the first cube cannot touch the cube that reuses its slot.
+  {
+    wasm.setup(ptr, 4)
+    feed([imageErrorRecord(40, 'first cube failed')])
+    wasm.setup(ptr, 4)
+    feed([imageRecord(46, 2, 2, pixel), imageRecord(47, 2, 2, pixel)])
+    const big = new Uint8Array(64).fill(192)
+    feed([imageErrorRecord(41, 'late first error')])
+    feed([imageRecord(42, 4, 4, big)])
+    feed([imageRecord(48, 2, 2, pixel), imageRecord(49, 2, 2, pixel), imageRecord(50, 2, 2, pixel), imageRecord(51, 2, 2, pixel)])
+    const r = flowReport()
+    assert.equal(r[18], 1, 'second cube onLoad fired')
+    assert.equal(r[22], 1, 'second cube version')
+    assert.equal(r[26], 96, 'second cube image bytes')
+    console.log('ok cube slot ownership')
+  }
+
   // 8. Failed cube loads release their face buffers and reuse the group slot.
   {
     const before = wasm.memory.buffer.byteLength
     const big = new Uint8Array(128 * 128 * 4).fill(9)
-    let ticket = 40
+    let ticket = 52
     for (let round = 0; round < 20; round++) {
       wasm.setup(ptr, 4)
       const base = ticket
@@ -971,6 +988,23 @@ try {
     const grew = wasm.memory.buffer.byteLength - before
     assert(grew < 2 * 1024 * 1024, `failed cube loads kept ${grew} bytes of face memory`)
     console.log('ok cube memory released')
+  }
+
+  // 9. Many load/dispose rounds keep a plateau: loader-made pixels are freed with the last source.
+  {
+    const big = new Uint8Array(64 * 64 * 4).fill(17)
+    let ticket = 172
+    const round = () => {
+      wasm.setup(ptr, 1)
+      feed([imageRecord(ticket++, 64, 64, big)])
+      assert.equal(wasm.release(ptr), 0, 'disposed loader texture freed its image')
+    }
+    round(); round()
+    const base = wasm.memory.buffer.byteLength
+    for (let i = 0; i < 60; i++) round()
+    const grew = wasm.memory.buffer.byteLength - base
+    assert(grew < 256 * 1024, `load/dispose rounds grew ${grew} bytes`)
+    console.log('ok texture memory plateau')
   }
 
   // ---------- host assets module ----------

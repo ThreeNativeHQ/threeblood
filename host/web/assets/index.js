@@ -5,7 +5,7 @@
 //   33 [ticket, text length, ...text]                           35 [ticket, text length, ...text]
 const CHUNK = 4096
 
-export function assets(push, memory) {
+export function assets(push, memory, device) {
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   const premultiplyNames = ['none', 'premultiply', 'default']
@@ -47,6 +47,36 @@ export function assets(push, memory) {
       bytes[i + 2] = Math.round(bytes[i + 2] * a / 255)
     }
   }
+  async function decodeStraight(bitmap) {
+    const width = bitmap.width, height = bitmap.height
+    if (!device) throw Error('Missing WebGPU device for image decode')
+    const texture = device.createTexture({
+      size: [width, height], format: 'rgba8unorm',
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT
+    })
+    device.queue.copyExternalImageToTexture(
+      { source: bitmap },
+      { texture, premultipliedAlpha: false },
+      [width, height]
+    )
+    bitmap.close()
+    const bytesPerRow = Math.ceil(width * 4 / 256) * 256
+    const buffer = device.createBuffer({
+      size: bytesPerRow * height,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+    })
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow, rowsPerImage: height }, [width, height])
+    device.queue.submit([encoder.finish()])
+    await buffer.mapAsync(GPUMapMode.READ)
+    const mapped = new Uint8Array(buffer.getMappedRange())
+    const pixels = new Uint8Array(width * height * 4)
+    for (let y = 0; y < height; y++) pixels.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4)
+    buffer.unmap()
+    buffer.destroy()
+    texture.destroy()
+    return { width, height, bytes: pixels }
+  }
   async function image(ticket, premultiplyCode, orientation, url) {
     try {
       const response = await fetch(url)
@@ -56,13 +86,7 @@ export function assets(push, memory) {
         premultiplyAlpha: 'none', colorSpaceConversion: 'none',
         imageOrientation: orientation === 1 ? 'flipY' : 'from-image'
       })
-      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-      const context = canvas.getContext('2d')
-      context.drawImage(bitmap, 0, 0)
-      const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data
-      const width = bitmap.width, height = bitmap.height
-      bitmap.close()
-      const bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.length)
+      const { width, height, bytes } = await decodeStraight(bitmap)
       if (premultiplyNames[premultiplyCode] === 'premultiply') premultiply(bytes)
       send(32, ticket, bytes, (offset, count) => [ticket, width, height, bytes.length, offset])
     } catch (error) {
