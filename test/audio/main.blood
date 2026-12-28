@@ -47,7 +47,10 @@ struct CycleState {
     analyser: Option<three.AudioAnalyser>,
 }
 
+struct Swap { listener: Option<three.Object3D>, audio: Option<three.Object3D> }
+
 struct State {
+    swap: std.web.Ref<Swap>,
     listener: three.Object3D,
     audio: three.Object3D,
     positional: three.Object3D,
@@ -82,7 +85,8 @@ pub fn setup() -> u32 {
     audio.setBuffer(buffer)
     positional.setBuffer(buffer)
     let cycle = std.web.Ref.new(CycleState { audio: .None, buffer: .None, analyser: .None })
-    let state = State { listener, audio, positional, nodeAudio, autoAudio, buffer, filter1, filter2, analyser, smallAnalyser, extra, cycle }
+    let swap = std.web.Ref.new(Swap { listener: .None, audio: .None })
+    let state = State { swap, listener, audio, positional, nodeAudio, autoAudio, buffer, filter1, filter2, analyser, smallAnalyser, extra, cycle }
     provide { std.Unsafe } { std.web.pin(move state) }
 }
 
@@ -147,6 +151,9 @@ priv fn run(state: State, input: [f64], mut t: Trace) {
     else if op == 34 { cycleStart(state, mut t) }
     else if op == 35 { cycleReleaseBuffer(state, mut t) }
     else if op == 36 { cycleDisposeAudio(state, mut t) }
+    else if op == 37 { listenerGone(state, mut t) }
+    else if op == 38 { swapEnd(state, mut t) }
+    else if op == 39 { swapStart(state, mut t) }
 }
 
 priv fn defaults(state: State, mut t: Trace) {
@@ -601,6 +608,60 @@ priv fn typeChecks(state: State, mut t: Trace) {
     flag(mut t, kept.isOrthographicCamera())
     kept.dispose()
     audioTypes(listener, audio, mut t)
+}
+
+// A looping positional sound stays in the scene for one more frame after its listener is gone.
+priv fn listenerGone(state: State, mut t: Trace) {
+    let listener = three.AudioListener.new()
+    let audio = three.PositionalAudio.new(listener)
+    let scene = three.Scene.new()
+    let _ = scene.add(audio)
+    audio.setBuffer(state.buffer)
+    audio.setLoop(true)
+    audio.play()
+    scene.updateMatrixWorld(true)
+    flag(mut t, audio.isPlaying)
+    listener.dispose()
+    audio.position.x = 1.0
+    scene.updateMatrixWorld(true)
+    flag(mut t, audio.isPlaying)
+    state.swap.edit { s => s.audio = .Some(audio) }
+}
+
+// A scene with its own context and filters. The app releases both while the scene still uses them.
+priv fn swapStart(state: State, mut t: Trace) {
+    let before = three.AudioContext.getContext()
+    let context = three.AudioContext.new()
+    three.AudioContext.setContext(context)
+    let listener = three.AudioListener.new()
+    let audio = three.Audio.new(listener)
+    let low = three.AudioFilter.new("lowpass", 300.0, 1.0)
+    let high = three.AudioFilter.new("highpass", 800.0, 1.0)
+    let _ = audio.setFilter(.Some(low))
+    let _ = listener.setFilter(.Some(high))
+    audio.setBuffer(state.buffer)
+    audio.setLoop(true)
+    audio.play()
+    three.AudioContext.setContext(before)
+    flag(mut t, audio.isPlaying)
+    low.dispose()
+    high.dispose()
+    context.close()
+    flag(mut t, three.AudioContext.getContext() == before)
+    state.swap.edit { s =>
+        s.audio = .Some(audio)
+        s.listener = .Some(listener)
+    }
+}
+
+priv fn swapEnd(state: State, mut t: Trace) {
+    state.swap.edit { s =>
+        if s.audio is .Some(audio) { let _ = audio.removeFromParent(); audio.dispose() }
+        if s.listener is .Some(listener) { listener.dispose() }
+        s.audio = .None
+        s.listener = .None
+    }
+    flag(mut t, true)
 }
 
 priv fn cycleSamples() -> Vec<f32> {

@@ -62,10 +62,12 @@ priv struct SpatialState {
     control: bool,
     playing: bool,
     listener: Object3D,
+    attached: bool,
 }
 priv fn spatialState(audio: Object3D) -> SpatialState {
     playerRef(audio).edit { s =>
-        SpatialState { hostId: s.hostId, control: s.hasPlaybackControl, playing: s.isPlaying, listener: s.listener }
+        SpatialState { hostId: s.hostId, control: s.hasPlaybackControl, playing: s.isPlaying, listener: s.listener,
+            attached: s.listenerHostId != 0 }
     }
 }
 
@@ -87,6 +89,13 @@ pub fn AudioContext.getContext() -> AudioContext {
 
 pub fn AudioContext.setContext(value: AudioContext) {
     setGlobalContextId(contextIdOf(value))
+}
+
+// Web Audio's close(). The hosts close the context after its last listener, sound and filter are
+// gone. A closed default context is replaced by the next getContext().
+pub fn AudioContext.close(context: AudioContext) {
+    if globalContextId() == contextIdOf(context) { setGlobalContextId(0) }
+    three.gpu.audioDestroy(6, contextIdOf(context))
 }
 
 // ---------- AudioBuffer and AudioFilter extensions ----------
@@ -113,6 +122,9 @@ pub fn AudioFilter.new(kind: str = "lowpass", frequency: f64 = 350.0, q: f64 = 1
     three.gpu.audioFilterCreate(id, contextIdOf(context), filterKindCode(kind), frequency, q)
     nodeOfId(id)
 }
+
+// Releases a filter of AudioFilter.new. The hosts keep it while a sound or a listener uses it.
+pub fn AudioNode.dispose(node: AudioNode) { three.gpu.audioDestroy(5, nodeIdOf(node)) }
 
 // ---------- AudioListener ----------
 
@@ -654,7 +666,7 @@ pub fn AudioAnalyser.getAverageFrequency(analyser: AudioAnalyser) -> f64 {
     }
     if hasState(o, AUDIO_SPATIAL) {
         let info = spatialState(o)
-        if info.control && !info.playing { return }
+        if !info.attached || info.control && !info.playing { return }
         let listenerDelta = listenerRef(info.listener).edit { s => s.timeDelta }
         let m = o.matrixWorld().get()
         let position = Vector3 {}
@@ -673,6 +685,7 @@ priv fn dropAudio(o: Object3D) {
     if part == 0 { return }
     if hasState(o, AUDIO_LISTENER) {
         let hostId = std.web.Ref.from_id<ListenerState>(part).edit { s => s.hostId }
+        detachAudiosOf(hostId)
         three.gpu.audioDestroy(1, hostId)
         std.web.Ref.from_id<ListenerState>(part).free()
     } else {

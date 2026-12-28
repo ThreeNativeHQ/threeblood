@@ -3,7 +3,7 @@
 //! builds the audio graph, schedules playback and reports ended events and analyser bytes in the
 //! next frame input of src/gpu/stream.blood.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -95,6 +95,11 @@ struct BufferRec {
     released: bool,
 }
 
+struct FilterRec {
+    context_id: u32,
+    released: bool,
+}
+
 struct AnalyserRec {
     seq: u32,
     audio_id: u32,
@@ -112,6 +117,8 @@ pub struct Audio {
     listeners: HashMap<u32, ListenerRec>,
     audios: HashMap<u32, AudioRec>,
     analysers: HashMap<u32, AnalyserRec>,
+    filters: HashMap<u32, FilterRec>,
+    closed_contexts: HashSet<u32>,
     event_seq: AtomicU32,
 }
 
@@ -155,6 +162,8 @@ impl Audio {
             listeners: HashMap::new(),
             audios: HashMap::new(),
             analysers: HashMap::new(),
+            filters: HashMap::new(),
+            closed_contexts: HashSet::new(),
             event_seq: AtomicU32::new(0),
         }
     }
@@ -297,6 +306,42 @@ impl Audio {
         self.release_buffer(buffer_id);
     }
 
+    /// Frees released filters, then closed contexts, that nothing uses any more.
+    fn sweep(&mut self) {
+        let free: Vec<u32> = self
+            .filters
+            .iter()
+            .filter(|(id, rec)| {
+                rec.released
+                    && !self.audios.values().any(|audio| audio.source_id == **id || audio.filters.contains(id))
+                    && !self.listeners.values().any(|listener| listener.filter_id == **id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in free {
+            self.filters.remove(&id);
+            if let Some(filter) = self.nodes.remove(&id) {
+                filter.audio().disconnect();
+            }
+        }
+        let done: Vec<u32> = self
+            .closed_contexts
+            .iter()
+            .filter(|id| {
+                !self.audios.values().any(|audio| audio.context_id == **id)
+                    && !self.listeners.values().any(|listener| listener.context_id == **id)
+                    && !self.filters.values().any(|filter| filter.context_id == **id)
+            })
+            .copied()
+            .collect();
+        for id in done {
+            self.closed_contexts.remove(&id);
+            if let Some(context) = self.contexts.remove(&id) {
+                context.close_sync();
+            }
+        }
+    }
+
     fn destroy_listener(&mut self, id: u32) {
         let Some(rec) = self.listeners.remove(&id) else { return };
         if let Some(context) = self.contexts.get(&rec.context_id) {
@@ -308,12 +353,15 @@ impl Audio {
             }
         }
         let listener_gain_id = rec.gain_id;
-        let audio_gains: Vec<u32> = self
+        let (audio_ids, audio_gains): (Vec<u32>, Vec<u32>) = self
             .audios
-            .values()
-            .filter(|audio| audio.listener_gain_id == listener_gain_id)
-            .map(|audio| audio.gain_id)
-            .collect();
+            .iter()
+            .filter(|(_, audio)| audio.listener_gain_id == listener_gain_id)
+            .map(|(id, audio)| (*id, audio.gain_id))
+            .unzip();
+        for audio_id in audio_ids {
+            self.retire_source(audio_id);
+        }
         if let Some(listener_gain) = self.node(listener_gain_id) {
             for gain_id in audio_gains {
                 if let Some(gain) = self.node(gain_id) {
@@ -352,6 +400,14 @@ impl Audio {
     }
 
     pub fn run(&mut self, code: u32, words: &[u32]) -> Result<(), String> {
+        self.apply(code, words)?;
+        if !self.closed_contexts.is_empty() || self.filters.values().any(|rec| rec.released) {
+            self.sweep();
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, code: u32, words: &[u32]) -> Result<(), String> {
         let mut args = Args { words, at: 0 };
         match code {
             CONTEXT => {
@@ -475,6 +531,7 @@ impl Audio {
                 filter.frequency().set_value(frequency);
                 filter.q().set_value(q);
                 self.nodes.insert(id, Node::Filter(filter));
+                self.filters.insert(id, FilterRec { context_id, released: false });
             }
             SET_BUFFER => {
                 let (id, buffer_id) = (args.u()?, args.u()?);
@@ -746,6 +803,16 @@ impl Audio {
                     2 => self.destroy_audio(id),
                     3 => self.destroy_analyser(id),
                     4 => self.destroy_buffer(id),
+                    5 => {
+                        if let Some(rec) = self.filters.get_mut(&id) {
+                            rec.released = true;
+                        }
+                    }
+                    6 => {
+                        if self.contexts.contains_key(&id) {
+                            self.closed_contexts.insert(id);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1143,6 +1210,41 @@ mod tests {
             assert!(!audio.nodes.contains_key(&analyser_id));
             assert!(!audio.nodes.contains_key(&source_id));
             assert!(!audio.nodes.contains_key(&gain_id));
+        }
+    }
+
+    #[test]
+    fn filters_and_contexts_return_to_baseline() {
+        let (push, _records) = sink();
+        let mut audio = Audio::silent(push);
+        setup(&mut audio);
+        let base = (audio.contexts.len(), audio.nodes.len());
+        for round in 0..3u32 {
+            let id = 100 + round * 10;
+            let (context, listener, sound, low, high) = (id, id + 1, id + 3, id + 5, id + 6);
+            audio.run(CONTEXT, &words(&[context])).unwrap();
+            audio.run(LISTENER, &words(&[listener, context, id + 2])).unwrap();
+            audio.run(AUDIO, &words(&[sound, listener, id + 4, 0])).unwrap();
+            for filter in [low, high] {
+                let mut made = words(&[filter, context, 0]);
+                made.extend_from_slice(&floats(&[300.0, 1.0]));
+                audio.run(FILTER, &made).unwrap();
+            }
+            audio.run(SET_FILTERS, &words(&[sound, 1, low])).unwrap();
+            audio.run(LISTENER_FILTER, &words(&[listener, high])).unwrap();
+            audio.run(PLAY, &looping_play(sound, id + 7, 0)).unwrap();
+            audio.run(CONNECT, &words(&[sound])).unwrap();
+            for (kind, target) in [(5, low), (5, high), (6, context)] {
+                audio.run(DESTROY, &words(&[kind, target])).unwrap();
+            }
+            assert!(audio.nodes.contains_key(&low) && audio.nodes.contains_key(&high), "a used filter went");
+            assert!(audio.contexts.contains_key(&context), "a used context closed");
+            audio.run(DESTROY, &words(&[1, listener])).unwrap();
+            assert!(!audio.nodes.contains_key(&high) && !audio.nodes.contains_key(&(id + 7)));
+            assert!(audio.nodes.contains_key(&low) && audio.contexts.contains_key(&context));
+            audio.run(DESTROY, &words(&[2, sound])).unwrap();
+            assert_eq!((audio.contexts.len(), audio.nodes.len()), base);
+            assert!(audio.filters.is_empty() && audio.closed_contexts.is_empty());
         }
     }
 

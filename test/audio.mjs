@@ -983,5 +983,26 @@ async function testPage() {
   }
   log.push('repeated load and unload cycles release buffers and analyser records to baseline')
   await sleep(30)
+
+  // ---------- a listener goes before its sounds ----------
+  const gone = bloodStep(37)
+  check(gone[0] === 1 && gone[1] === 0, `sound of a disposed listener ${gone}`)
+  const orphan = sound.live()
+  check(tracked.sources.blood.at(-1).stops.length >= 1, 'the sound of a disposed listener still plays')
+  check(orphan.listeners === cycleBase.listeners && orphan.audios === cycleBase.audios + 1 && orphan.nodes === cycleBase.nodes + 2, `disposed listener ${JSON.stringify(orphan)}`)
+  bloodStep(38)
+  check(JSON.stringify(sound.live()) === JSON.stringify(cycleBase), `the sound of a disposed listener kept host records ${JSON.stringify(sound.live())} base ${JSON.stringify(cycleBase)}`)
+  log.push('a looping positional sound outlives its listener')
+
+  // ---------- filters and replaced contexts go with their last user ----------
+  for (let round = 0; round < 3; round++) {
+    const loaded = bloodStep(39)
+    check(loaded[0] === 1 && loaded[1] === 1, `context swap ${loaded}`)
+    const held = sound.live()
+    check(held.contexts === cycleBase.contexts + 1 && held.nodes === cycleBase.nodes + 5, `a used filter or context went ${JSON.stringify(held)} base ${JSON.stringify(cycleBase)}`)
+    bloodStep(38)
+    check(JSON.stringify(sound.live()) === JSON.stringify(cycleBase), `filters and contexts ${JSON.stringify(sound.live())} base ${JSON.stringify(cycleBase)}`)
+  }
+  log.push('filters and replaced contexts return to baseline')
   return log
 }

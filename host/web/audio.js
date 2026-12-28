@@ -19,6 +19,8 @@ export function audio(push) {
   const listeners = new Map()
   const audios = new Map()
   const analysers = new Map()
+  const releasedFilters = new Set()
+  const closedContexts = new Set()
   let eventSeq = 0
 
   // Browsers start contexts created during frame execution suspended until a trusted user gesture.
@@ -130,6 +132,25 @@ export function audio(push) {
     releaseBuffer(bufferId)
   }
 
+  // Frees released filters, then closed contexts, that nothing uses any more.
+  function sweep() {
+    for (const id of releasedFilters) {
+      const filter = nodes.get(id)
+      if ([...audios.values()].some(rec => rec.source === filter || rec.filters.includes(filter))) continue
+      if ([...listeners.values()].some(rec => rec.filterId === id)) continue
+      filter.disconnect()
+      nodes.delete(id)
+      releasedFilters.delete(id)
+    }
+    for (const id of closedContexts) {
+      const context = contexts.get(id)
+      if ([...nodes.values()].some(node => node.context === context)) continue
+      context.close().catch(() => {})
+      contexts.delete(id)
+      closedContexts.delete(id)
+    }
+  }
+
   function destroyListener(id) {
     const rec = listeners.get(id)
     if (!rec) return
@@ -139,6 +160,7 @@ export function audio(push) {
     }
     for (const audio of audios.values()) {
       if (audio.listenerGainId === rec.gainId) {
+        retireSource(audio)
         try { audio.gain.disconnect(rec.gain) } catch {}
       }
     }
@@ -441,6 +463,8 @@ export function audio(push) {
         else if (kind === 2) destroyAudio(id)
         else if (kind === 3) destroyAnalyser(id)
         else if (kind === 4) destroyBuffer(id)
+        else if (kind === 5 && nodes.has(id)) releasedFilters.add(id)
+        else if (kind === 6 && contexts.has(id)) closedContexts.add(id)
         break
       }
       case LISTENER_TRANSFORM: {
@@ -512,6 +536,7 @@ export function audio(push) {
         break
       }
     }
+    if (releasedFilters.size || closedContexts.size) sweep()
   }
   return {
     run, sample,
