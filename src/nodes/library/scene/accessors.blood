@@ -48,7 +48,8 @@ pub fn positionWorldDirection() -> tsl.Node {
     transformDirection(tsl.positionLocal, tsl.modelWorldMatrix).toVarying("v_positionWorldDirection").normalize()
 }
 pub fn positionViewDirection() -> tsl.Node {
-    negate(tsl.positionView).toVarying("v_positionViewDirection").normalize()
+    // r188 Position.js: an orthographic camera looks along +z in view space.
+    tsl.when(tsl.ORTHOGRAPHIC, vec3n(0.0, 0.0, 1.0), negate(tsl.positionView).toVarying("v_positionViewDirection").normalize())
 }
 
 // ---------- model view projection (r188 ModelViewProjectionNode.js) ----------
@@ -58,10 +59,12 @@ pub fn modelViewProjection() -> tsl.Node { tsl.varying(tsl.CLIP, "v_modelViewPro
 // ---------- front facing (r188 FrontFacingNode.js) ----------
 pub fn frontFacing() -> tsl.Node { frontFacingBuiltin() }
 pub fn faceDirection() -> tsl.Node { tsl.float(frontFacingBuiltin()).mul(2.0f64).sub(1.0f64) }
-pub fn directionToFaceDirection(vector: tsl.Node) -> tsl.Node {
-    tsl.select(frontFacingBuiltin(), vector.toVec3(), negate(vector.toVec3()))
+// r188 FrontFacingNode.js: FrontSide leaves the vector, BackSide negates it, DoubleSide scales it by faceDirection.
+pub fn negateOnBackSide(vector: tsl.Node) -> tsl.Node {
+    let v = vector.toVec3()
+    tsl.when(tsl.BACK_SIDE, negate(v), tsl.when(tsl.DOUBLE_SIDE, v.mul(faceDirection()), v))
 }
-pub fn negateOnBackSide(vector: tsl.Node) -> tsl.Node { directionToFaceDirection(vector) }
+pub fn directionToFaceDirection(vector: tsl.Node) -> tsl.Node { negateOnBackSide(vector) }
 
 // ---------- normal (r188 Normal.js) ----------
 pub fn normalFlat() -> tsl.Node {
@@ -93,9 +96,11 @@ pub fn clearcoatNormalView() -> tsl.Node { tsl.normalView }
 // ---------- tangent and bitangent (r188 Tangent.js, Bitangent.js, TangentUtils.js) ----------
 pub fn tangentGeometry() -> tsl.Node { tsl.attribute("tangent", "vec4") }
 pub fn tangentLocal() -> tsl.Node { tangentGeometry().xyz() }
-// r188: modelViewMatrix.mul( vec4( tangentLocal, 0 ) ).xyz.
+// r188 Tangent.js: a vertex build or a geometry with a tangent attribute reads the attribute, any other
+// geometry builds the frame from derivatives.
 pub fn tangentView() -> tsl.Node {
-    tsl.modelViewMatrix.mul(tsl.vec4(tangentLocal(), n(0.0))).xyz().toVarying("v_tangentView").normalize()
+    let attribute = tsl.modelViewMatrix.mul(tsl.vec4(tangentLocal(), n(0.0))).xyz().toVarying("v_tangentView").normalize()
+    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, tangentViewFrame(), "tangent")))
 }
 pub fn tangentWorld() -> tsl.Node {
     transformDirection(tangentView(), cameraWorldMatrix()).toVarying("v_tangentWorld").normalize()
@@ -107,7 +112,10 @@ pub fn bitangentGeometry() -> tsl.Node {
     bitangent(tsl.normalGeometry.cross(tangentGeometry().xyz())).normalize()
 }
 pub fn bitangentLocal() -> tsl.Node { bitangent(tsl.normalLocal.cross(tangentLocal())).normalize() }
-pub fn bitangentView() -> tsl.Node { bitangent(tsl.normalView.cross(tangentView())).normalize() }
+pub fn bitangentView() -> tsl.Node {
+    let attribute = bitangent(tsl.normalView.cross(tangentView())).normalize()
+    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, bitangentViewFrame(), "tangent")))
+}
 pub fn bitangentWorld() -> tsl.Node { bitangent(tsl.normalWorld.cross(tangentWorld())).normalize() }
 // Normal mapping without precomputed tangents, as r188 TangentUtils.js.
 pub fn tangentFrame() -> tsl.Node {

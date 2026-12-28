@@ -29,6 +29,9 @@ async function compare(bytes) {
   e.__wasm_call_ctors()
   const failures = [], lines = []
   const LIMIT = 1e-5, COUNT = 64, SIZE = 32
+  // Before any row: an app uniform between two scene inputs stays separate from them.
+  if (Number(e.uniformIsolation()) !== 1) failures.push('uniformIsolation: the app uniform shares storage with a scene input')
+  else lines.push('uniformIsolation: the app uniform and the scene inputs keep their own values')
   const text = (call, ...args) => {
     const at = e.blood_alloc(1 << 16, 16)
     const n = Number(call(...args, at, 1 << 16))
@@ -85,27 +88,56 @@ async function compare(bytes) {
   }))
   const indexBuffer = device.createBuffer({ size: geometry.index.array.byteLength + 3 & ~3, usage: 0x10 | 8 })
   device.queue.writeBuffer(indexBuffer, 0, new Uint8Array(new Uint8Array(geometry.index.array.buffer)), 0, geometry.index.array.byteLength)
+  // The same mesh with no tangent attribute, and one turned to show its back faces.
+  const geometryNoTangent = geometry.clone()
+  geometryNoTangent.deleteAttribute('tangent')
+  const placed = (object, source) => { object.position.copy(source.position); object.rotation.copy(source.rotation); object.scale.copy(source.scale); return object }
+  const meshNoTangent = placed(new THREE.Mesh(geometryNoTangent), mesh)
+  const meshBack = placed(new THREE.Mesh(geometry), mesh)
+  meshBack.rotation.y += Math.PI
+  const sceneNoTangent = new THREE.Scene().add(meshNoTangent)
+  const sceneBack = new THREE.Scene().add(meshBack)
+  sceneNoTangent.environmentIntensity = scene.environmentIntensity
+  sceneBack.environmentIntensity = scene.environmentIntensity
+  const ortho = new THREE.OrthographicCamera(-1.5, 1.5, 1.5, -1.5, 0.1, 20)
+  ortho.position.copy(camera.position)
+  ortho.lookAt(0, 0, 0)
+  // An 8x8 texture with 3 mip levels of rgba8, the same bytes in r188 and in the Blood program.
+  const levels = [new Uint8Array(4 * 8 * 8).map((_, i) => i * 73 % 256), new Uint8Array(4 * 4 * 4).map((_, i) => (i * 97 + 13) % 256), new Uint8Array(4 * 2 * 2).map((_, i) => (i * 41 + 200) % 256)]
+  const map = new THREE.DataTexture(levels[0], 8, 8)
+  map.mipmaps = [{ data: levels[0], width: 8, height: 8 }, { data: levels[1], width: 4, height: 4 }, { data: levels[2], width: 2, height: 2 }]
+  map.minFilter = THREE.NearestMipmapNearestFilter
+  map.magFilter = THREE.NearestFilter
+  map.generateMipmaps = false
+  map.needsUpdate = true
+  const bloodTexture = device.createTexture({ size: [8, 8], format: 'rgba8unorm', mipLevelCount: 3, usage: 6 })
+  for (let level = 0; level < 3; level++) {
+    const size = 8 >> level
+    device.queue.writeTexture({ texture: bloodTexture, mipLevel: level }, levels[level], { bytesPerRow: size * 4 }, [size, size])
+  }
+  const textureView = bloodTexture.createView()
+  const sampler = device.createSampler({ minFilter: 'nearest', magFilter: 'nearest', mipmapFilter: 'nearest' })
   const euler = new THREE.Matrix4().makeRotationFromEuler(material.envMapRotation).transpose()
 
-  function setInputs() {
-    camera.updateMatrixWorld()
-    mesh.updateMatrixWorld()
-    const modelNormalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld)
-    const modelView = new THREE.Matrix4().multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld)
+  function setInputs(useMesh = mesh, useCamera = camera) {
+    useCamera.updateMatrixWorld()
+    useMesh.updateMatrixWorld()
+    const modelNormalMatrix = new THREE.Matrix3().getNormalMatrix(useMesh.matrixWorld)
+    const modelView = new THREE.Matrix4().multiplyMatrices(useCamera.matrixWorldInverse, useMesh.matrixWorld)
     const modelNormalView = new THREE.Matrix3().getNormalMatrix(modelView)
-    const modelInverse = new THREE.Matrix4().copy(mesh.matrixWorld).invert()
-    const sphere = new THREE.Sphere().copy(geometry.boundingSphere ?? new THREE.Sphere()).applyMatrix4(mesh.matrixWorld)
+    const modelInverse = new THREE.Matrix4().copy(useMesh.matrixWorld).invert()
+    const sphere = new THREE.Sphere().copy(geometry.boundingSphere ?? new THREE.Sphere()).applyMatrix4(useMesh.matrixWorld)
     const numbers = [
-      T.time.value, ...camera.projectionMatrix.elements, ...camera.matrixWorldInverse.elements,
-      ...new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld), ...mesh.matrixWorld.elements, ...modelNormalMatrix.elements,
+      T.time.value, ...useCamera.projectionMatrix.elements, ...useCamera.matrixWorldInverse.elements,
+      ...new THREE.Vector3().setFromMatrixPosition(useCamera.matrixWorld), ...useMesh.matrixWorld.elements, ...modelNormalMatrix.elements,
       renderer.getPixelRatio(), SIZE, SIZE, ...target.viewport.toArray(), 0,
-      camera.near, camera.far, ...camera.matrixWorld.elements, ...camera.normalMatrix.elements,
-      ...camera.projectionMatrixInverse.elements,
-      ...new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld),
-      ...new THREE.Vector3().setFromMatrixScale(mesh.matrixWorld),
-      ...mesh.getWorldDirection(new THREE.Vector3()),
+      useCamera.near, useCamera.far, ...useCamera.matrixWorld.elements, ...useCamera.normalMatrix.elements,
+      ...useCamera.projectionMatrixInverse.elements,
+      ...new THREE.Vector3().setFromMatrixPosition(useMesh.matrixWorld),
+      ...new THREE.Vector3().setFromMatrixScale(useMesh.matrixWorld),
+      ...useMesh.getWorldDirection(new THREE.Vector3()),
       sphere.radius,
-      ...new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld).applyMatrix4(camera.matrixWorldInverse),
+      ...new THREE.Vector3().setFromMatrixPosition(useMesh.matrixWorld).applyMatrix4(useCamera.matrixWorldInverse),
       ...modelInverse.elements, ...modelNormalView.elements,
       material.refractionRatio, scene.environmentIntensity, ...euler.elements,
       material.alphaTest, material.color.r, material.color.g, material.color.b, material.shininess,
@@ -152,7 +184,7 @@ async function compare(bytes) {
         const buffer = device.createBuffer({ size, usage: 0x40 | 8 })
         device.queue.writeBuffer(buffer, 0, new Uint8Array(e.memory.buffer, out, size).slice())
         resource = { buffer }
-      } else resource = [, undefined, undefined, { buffer: result }][kind]
+      } else resource = [, textureView, sampler, { buffer: result }][kind]
       groups[group].push({ binding, resource })
       layouts[group].push({ binding, visibility, ...types[kind] })
     }
@@ -181,7 +213,20 @@ async function compare(bytes) {
     lines.push(`${name}: worst relative error ${worst.toExponential(1)}`)
   }
 
-  const reference = cases(T, { three: THREE })
+  const reference = cases(T, { three: THREE, texture: map })
+  // The build-time choices of the vertex stage and of a double-sided material: valid WGSL with the r188 branch.
+  for (const [index, name, want, deny] of [[0, 'vertexFrontFacing', 'true', 'front_facing'], [1, 'vertexTangentView', 'in0', 'dpdx'],
+    [2, 'vertexNegateOnBackSide', 'in0', 'dpdx']]) {
+    const all = text(e.contexts, index)
+    const [head, error] = all.split('\n', 2)
+    const program = { ...JSON.parse(head), error, code: all.slice(head.length + error.length + 2) }
+    try {
+      if (program.error) throw Error(program.error)
+      await module(program)
+      if (!program.code.includes(want) || program.code.includes(deny)) throw Error(`wants ${want} and no ${deny}`)
+      lines.push(`${name}: built with ${want}`)
+    } catch (error) { failures.push(`${name}: ${error.message}`) }
+  }
   for (const [index, [kind, name]] of names.entries()) {
     try {
       if (kind === 'compute') {
@@ -206,13 +251,21 @@ async function compare(bytes) {
         }, COUNT * 16)
         check(name, actual, expected)
       } else {
+        const orthoRow = name.endsWith('Ortho')
+        const side = name.endsWith('Back') ? THREE.BackSide : name.endsWith('Double') ? THREE.DoubleSide : THREE.FrontSide
+        const noTangent = name.endsWith('NoTangent')
+        const backFace = name.endsWith('Back') || name.endsWith('Double')
+        const activeMesh = noTangent ? meshNoTangent : backFace ? meshBack : mesh
+        const activeScene = noTangent ? sceneNoTangent : backFace ? sceneBack : scene
+        const activeCamera = orthoRow ? ortho : camera
         const material = Object.assign(new THREE.MeshPhysicalNodeMaterial(), fields)
+        material.side = side
         material.fragmentNode = reference.render[name]()
-        mesh.material = material
+        activeMesh.material = material
         renderer.setRenderTarget(target)
-        await renderer.renderAsync(scene, camera)
+        await renderer.renderAsync(activeScene, activeCamera)
         const expected = await renderer.readRenderTargetPixelsAsync(target, 0, 0, SIZE, SIZE)
-        setInputs()
+        setInputs(activeMesh, activeCamera)
         const program = graph(index)
         if (program.error) throw Error(program.error)
         const shader = await module(program)
@@ -224,7 +277,7 @@ async function compare(bytes) {
             return { arrayStride: itemSize * 4, attributes: [{ shaderLocation: i, offset: 0, format: formats[itemSize] }] }
           }) },
           fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format: 'rgba32float' }] },
-          primitive: { cullMode: 'back' } })
+          primitive: { cullMode: side === THREE.DoubleSide ? 'none' : 'back', frontFace: side === THREE.BackSide ? 'cw' : 'ccw' } })
         const color = device.createTexture({ size: [SIZE, SIZE], format: 'rgba32float', usage: 0x10 | 1 })
         const actual = await read((encoder, buffer) => {
           const pass = encoder.beginRenderPass({ colorAttachments: [{ view: color.createView(), loadOp: 'clear', storeOp: 'store' }] })

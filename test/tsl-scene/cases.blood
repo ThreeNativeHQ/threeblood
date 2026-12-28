@@ -5,15 +5,16 @@ namespace tsl_scene_test
 priv fn n(x: f64) -> tsl.Node { x.node() }
 priv fn frag(x: tsl.Node) -> tsl.Shader { tsl.Shader { fragment: x } }
 
-pub const COMPUTE: [str; 35] = ["workingLuminanceCoefficients", "luminance", "grayscale", "saturation", "saturationCoefficients",
+pub const COMPUTE: [str; 37] = ["workingLuminanceCoefficients", "luminance", "grayscale", "saturation", "saturationCoefficients",
     "vibrance", "vibranceDefault", "hue", "hueDefault", "posterize", "posterizeScalar",
     "cdl", "cdlDefaults", "blendBurn", "blendDodge", "blendScreen", "blendOverlay", "blendColor",
     "sRGBTransferEOTF", "sRGBTransferOETF", "premultiplyAlpha", "unpremultiplyAlpha", "unpremultiplyAlphaZero",
     "linearToneMapping", "reinhardToneMapping", "cineonToneMapping", "acesFilmicToneMapping", "agxToneMapping", "neutralToneMapping",
     "viewZToOrthographicDepth", "viewZToReversedOrthographicDepth", "viewZToPerspectiveDepth", "viewZToReversedPerspectiveDepth",
-    "viewZToLogarithmicDepth", "logarithmicDepthToViewZ"]
+    "viewZToLogarithmicDepth", "logarithmicDepthToViewZ",
+    "uniformBetweenSceneInputs", "textureLevel"]
 
-pub const RENDER: [str; 105] = ["screenDPR", "screenSize", "screenCoordinate", "screenUV", "viewport", "viewportSize", "viewportCoordinate",
+pub const RENDER: [str; 115] = ["screenDPR", "screenSize", "screenCoordinate", "screenUV", "viewport", "viewportSize", "viewportCoordinate",
     "viewportUV", "cameraIndex", "cameraNear", "cameraFar", "cameraViewport", "cameraWorldMatrix", "cameraNormalMatrix",
     "cameraProjectionMatrixInverse",
     "modelPosition", "modelScale", "modelDirection", "modelRadius", "modelViewPosition", "modelWorldMatrixInverse", "modelNormalMatrix",
@@ -34,7 +35,10 @@ pub const RENDER: [str; 105] = ["screenDPR", "screenSize", "screenCoordinate", "
     "materialAnisotropyVector", "materialIridescence", "materialIridescenceIOR", "materialIridescenceThickness", "materialTransmission",
     "materialThickness", "materialIOR", "materialAttenuationDistance", "materialAttenuationColor", "materialLineScale",
     "materialLineDashSize", "materialLineGapSize", "materialLineWidth", "materialLineDashOffset", "materialPointSize",
-    "materialDispersion", "materialRetroreflectivity", "materialLightMap", "materialAO"]
+    "materialDispersion", "materialRetroreflectivity", "materialLightMap", "materialAO",
+    "positionViewDirectionOrtho", "reflectViewOrtho", "parallaxUVOrtho",
+    "tangentViewNoTangent", "bitangentViewNoTangent", "TBNViewMatrixNoTangent", "parallaxUVNoTangent",
+    "frontFacingBack", "negateOnBackSideBack", "negateOnBackSideDouble"]
 
 pub fn compute(name: str) -> tsl.Node {
     let f = tsl.float(tsl.instanceIndex).mul(0.37f64).sub(9.1f64)
@@ -86,6 +90,11 @@ pub fn compute(name: str) -> tsl.Node {
         "viewZToReversedPerspectiveDepth" => tsl.vec4(tsl.viewZToReversedPerspectiveDepth(zv, n(0.1), n(20.0)))
         "viewZToLogarithmicDepth" => tsl.vec4(tsl.viewZToLogarithmicDepth(zv, n(0.1), n(20.0)))
         "logarithmicDepthToViewZ" => tsl.vec4(tsl.logarithmicDepthToViewZ(depthIn, n(0.1), n(20.0)))
+        // An app uniform made between two scene inputs stays its own uniform.
+        "uniformBetweenSceneInputs" => tsl.vec4(tsl.screenDPR().add(tsl.uniform(0.75f64)).add(tsl.screenSize().x()))
+        // A nonzero mip level of the 8x8 texture with 3 levels.
+        "textureLevel" => tsl.textureLevel(tsl.textureSource(1), tsl.vec2(tsl.abs(tsl.sin(f)), tsl.abs(tsl.cos(f.mul(1.3f64)))).clamp(n(0.0), n(1.0)),
+            scene.floor(tsl.abs(f).mod(2.0f64)).add(1.0f64))
         _ => tsl.NONE
     }
 }
@@ -160,6 +169,17 @@ pub fn render(name: str) -> tsl.Shader {
         "TBNViewMatrix" => frag(tsl.vec4(tsl.TBNViewMatrix().mul(q), n(1.0)))
         "parallaxDirection" => frag(tsl.vec4(tsl.parallaxDirection(), n(1.0)))
         "parallaxUV" => frag(tsl.vec4(tsl.parallaxUV(tsl.uv(), n(0.05)), n(0.0)))
+        // the same rows with an orthographic camera, a geometry without tangents, or the back side
+        "positionViewDirectionOrtho" => frag(tsl.vec4(tsl.positionViewDirection(), n(1.0)))
+        "reflectViewOrtho" => frag(tsl.vec4(tsl.reflectView(), n(1.0)))
+        "parallaxUVOrtho" => frag(tsl.vec4(tsl.parallaxUV(tsl.uv(), n(0.05)), n(0.0)))
+        "tangentViewNoTangent" => frag(tsl.vec4(tsl.tangentView(), n(1.0)))
+        "bitangentViewNoTangent" => frag(tsl.vec4(tsl.bitangentView(), n(1.0)))
+        "TBNViewMatrixNoTangent" => frag(tsl.vec4(tsl.TBNViewMatrix().mul(q), n(1.0)))
+        "parallaxUVNoTangent" => frag(tsl.vec4(tsl.parallaxUV(tsl.uv(), n(0.05)), n(0.0)))
+        "frontFacingBack" => frag(tsl.vec4(tsl.float(tsl.frontFacing()).add(1.0f64)))
+        "negateOnBackSideBack" => frag(tsl.vec4(tsl.negateOnBackSide(q), n(1.0)))
+        "negateOnBackSideDouble" => frag(tsl.vec4(tsl.negateOnBackSide(q), n(1.0)))
         // material properties
         "materialRefractionRatio" => frag(tsl.vec4(tsl.materialRefractionRatio()))
         "materialEnvIntensity" => frag(tsl.vec4(tsl.materialEnvIntensity()))

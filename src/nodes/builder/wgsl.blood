@@ -303,6 +303,12 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
             if !is_plain(a) { b.fail("If(): the condition is ${type_name(a)}") }
             0
         }
+        .When => {
+            let yes = g.type_of(b, row.b)
+            let no = g.type_of(b, row.c)
+            if yes == 0 || yes != no { b.fail("when(): cannot choose between ${type_name(yes)} and ${type_name(no)}") }
+            yes
+        }
         .Range => {
             let end = g.type_of(b, row.b)
             if !is_plain(end) || row.type == 0 { b.fail("Loop(): needs a count, a condition or a LoopRange") }
@@ -511,6 +517,19 @@ priv fn Graph.expression(g: Graph, mut b: Builder, mut s: Scope, node: u32, want
     format(text, type, want)
 }
 
+// The answer to Op.When: what r188 reads from its builder while it generates code.
+priv fn Graph.holds(g: Graph, stage: u32, row: Row) -> bool {
+    if row.a == VERTEX_STAGE { return stage == VERTEX }
+    if row.a == HAS_ATTRIBUTE {
+        for a in g.cache.attributes { if a.name == row.d { return true } }
+        return false
+    }
+    if row.a == BACK_SIDE { return g.cache.side == 1 }
+    if row.a == DOUBLE_SIDE { return g.cache.side == 2 }
+    if row.a == ORTHOGRAPHIC { return g.cache.orthographic }
+    false
+}
+
 // Gives a variable its first value.
 priv fn Graph.declare(g: Graph, mut b: Builder, mut s: Scope, id: u32) {
     let n = g.number(id)
@@ -554,10 +573,18 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
         }
         .Builtin => {
             let word = g.names[row.a.to_u64()]
-            if word == "frag_coord" || word == "front_facing" {
+            if word == "frag_coord" {
                 if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
                 if s.stage != FRAGMENT { b.fail("$word: only a fragment shader has it"); return "0" }
-                if word == "frag_coord" { b.frag_coord = true; return "fragCoord" }
+                b.frag_coord = true
+                return "fragCoord"
+            }
+            if word == "front_facing" {
+                if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
+                // r188 FrontFacingNode.generate: a vertex or compute stage has front faces, a BackSide material
+                // draws only back faces, and the other sides read the fragment builtin.
+                if s.stage != FRAGMENT { return "true" }
+                if g.cache.side == 1 { return "false" }
                 b.front_facing = true
                 return "frontFacing"
             }
@@ -694,6 +721,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             text.push(")")
             text
         }
+        .When => g.expression(mut b, mut s, if g.holds(s.stage, row) { row.b } else { row.c }, type)
         .Select => {
             if shape(a) > 1 {
                 // Each component has its own condition, so both values are necessary.
@@ -860,6 +888,8 @@ priv fn Graph.roots(g: Graph, root: u32, stage: u32, mut seen: Vec<bool>, mut ou
         let row = g.rows[id.to_u64()]
         // The vertex stage computes what is behind a varying.
         if stage == FRAGMENT && row.op == Op.Varying { continue }
+        // Only the chosen side of a build-time choice is part of the program.
+        if row.op == Op.When { stack.push(if g.holds(stage, row) { row.b } else { row.c }); continue }
         let reads = row.reads()
         if reads & 1 != 0 && row.op != Op.Call { stack.push(row.a) }
         if reads & 2 != 0 { stack.push(row.b) }

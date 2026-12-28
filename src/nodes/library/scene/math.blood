@@ -59,20 +59,20 @@ pub fn m4identity() -> tsl.Value { let v = tsl.Value { type: tsl.MAT4 }; for i: 
 pub fn m3identity() -> tsl.Value { let v = tsl.Value { type: tsl.MAT3 }; for i: u64 in 0..3 { v.data[i * 4] = 1.0 }; v }
 
 // ---------- renderer inputs ----------
-// One uniform for each value that a renderer fills, shared by every graph: r188 keeps one uniform
-// node for each name too. PRD-003 writes them; a test writes them the same way.
-// Each gets 16 numbers of the arena at a fixed offset, so a lookup by offset finds it again.
-pub const SCENE_BASE: u32 = 4096
+// One uniform for each value that a renderer fills: r188 keeps one uniform node for each name too. Each comes
+// from Graph.uniform, so it never shares arena numbers with the uniforms of an app. Row.flags bit 4 marks a
+// scene input and bits 16 and up hold its index; Row.d stays the version that a write counts up. PRD-003
+// writes them; a test writes them the same way.
+priv fn scene_mark(index: u32) -> u32 { 16 | index << 16 }
 pub fn shared(index: u32, v: tsl.Value, group: u32) -> tsl.Node {
     tsl.edit { g =>
-        let at = SCENE_BASE + index * 16
         for i: u64 in 0..g.rows.len() {
             let row = g.rows[i]
-            if row.op == tsl.Op.Uniform && row.a == at && row.c == group { return tsl.Node.at(i.to_u32()) }
+            if row.op == tsl.Op.Uniform && row.flags == scene_mark(index) { return tsl.Node.at(i.to_u32()) }
         }
-        while g.values.len() < at.to_u64() + 16 { g.values.push(0.0) }
-        for k: u64 in 0..tsl.type_length(v.type).to_u64() { g.values[at.to_u64() + k] = v.data[k] }
-        g.push(tsl.Row { op: .Uniform, type: v.type, a: at, c: group })
+        let node = g.uniform(v, group)
+        g.rows[node.index().to_u64()].flags = scene_mark(index)
+        node
     }
 }
 

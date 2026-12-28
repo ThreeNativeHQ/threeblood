@@ -11,6 +11,8 @@ pub const NONE: Node = Node { id: 0 }
 @derive(Copy, Eq, std.arena.Ordinal) pub enum Op {
     None, Const, Uniform, UniformArray, Attribute, Builtin, Varying, Property, Var, Operator, Math, Join, Convert, Split, Element, Member
     Select, Array, Struct, Texture, Param, LoopIndex, Function, Call, Flow, Block, Error
+    // One of two nodes, chosen while the program is built. See `when`.
+    When
     // Statements. `next` links them in one block.
     Declare, Assign, If, Loop, Range, Break, Continue, Return, Discard, Run
 }
@@ -42,6 +44,7 @@ pub fn Row.reads(row: Row) -> u32 {
         .Property => 2
         .Operator | .Element | .Assign | .Flow => 3
         .Math | .Select | .If | .Range | .Loop => 7
+        .When => 6
         .Texture => 14
         .Join | .Array | .Struct => 16
         .Call => 17
@@ -107,6 +110,19 @@ pub fn Graph.link(mut g: Graph, nodes: [Node]) -> u32 {
     start
 }
 pub fn push(row: Row) -> Node { edit { g => g.push(row) } }
+
+// The question that a `when` row asks while the program is built, in Row.a. Row.d is its attribute name.
+// r188 decides these in its builders: shader stage, the attributes of the geometry, material.side and the
+// kind of camera.
+pub const VERTEX_STAGE: u32 = 0
+pub const HAS_ATTRIBUTE: u32 = 1
+pub const BACK_SIDE: u32 = 2
+pub const DOUBLE_SIDE: u32 = 3
+pub const ORTHOGRAPHIC: u32 = 4
+// One of two nodes, chosen at build time. Only the chosen branch is generated in each stage, as r188 does.
+pub fn when(condition: u32, thenNode: Node, elseNode: Node, name: str = "") -> Node {
+    edit { g => g.push(Row { op: .When, a: condition, b: thenNode.id, c: elseNode.id, d: g.name(name) }) }
+}
 
 // ---------- values ----------
 // Numbers of one constant or uniform. Matrices are in column order.

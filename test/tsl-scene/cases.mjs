@@ -27,7 +27,7 @@ export function cases(T, data) {
     materialDispersion, materialRetroreflectivity, materialLightMap, materialAO,
     viewZToOrthographicDepth, viewZToReversedOrthographicDepth, viewZToPerspectiveDepth, viewZToReversedPerspectiveDepth,
     viewZToLogarithmicDepth, logarithmicDepthToViewZ,
-    uv, instanceIndex, positionLocal, normalLocal, abs, sin, cos } = T
+    uv, instanceIndex, positionLocal, normalLocal, abs, sin, cos, floor, textureLevel, uniform } = T
   const f = float(instanceIndex).mul(0.37).sub(9.1)
   const v = vec3(f, f.mul(1.7).sin(), f.cos().add(0.25))
   const w = vec3(f.mul(0.5).cos(), 0.75, f)
@@ -75,7 +75,9 @@ export function cases(T, data) {
     viewZToPerspectiveDepth: () => vec4(viewZToPerspectiveDepth(zv, float(0.1), float(20))),
     viewZToReversedPerspectiveDepth: () => vec4(viewZToReversedPerspectiveDepth(zv, float(0.1), float(20))),
     viewZToLogarithmicDepth: () => vec4(viewZToLogarithmicDepth(zv, float(0.1), float(20))),
-    logarithmicDepthToViewZ: () => vec4(logarithmicDepthToViewZ(depthIn, float(0.1), float(20)))
+    logarithmicDepthToViewZ: () => vec4(logarithmicDepthToViewZ(depthIn, float(0.1), float(20))),
+    uniformBetweenSceneInputs: () => vec4(screenDPR.add(uniform(0.75)).add(screenSize.x)),
+    textureLevel: () => textureLevel(data.texture, vec2(abs(sin(f)), abs(cos(f.mul(1.3)))).clamp(0, 1), floor(abs(f).mod(2)).add(1))
   }
 
   // Fragment colors of one mesh, as r188 makes them for its own uniforms and material.
@@ -137,6 +139,16 @@ export function cases(T, data) {
     TBNViewMatrix: () => vec4(TBNViewMatrix.mul(q()), 1),
     parallaxDirection: () => vec4(parallaxDirection, 1),
     parallaxUV: () => vec4(parallaxUV(uv(), 0.05), 0),
+    positionViewDirectionOrtho: () => vec4(positionViewDirection, 1),
+    reflectViewOrtho: () => vec4(reflectView, 1),
+    parallaxUVOrtho: () => vec4(parallaxUV(uv(), 0.05), 0),
+    tangentViewNoTangent: () => vec4(tangentView, 1),
+    bitangentViewNoTangent: () => vec4(bitangentView, 1),
+    TBNViewMatrixNoTangent: () => vec4(TBNViewMatrix.mul(q()), 1),
+    parallaxUVNoTangent: () => vec4(parallaxUV(uv(), 0.05), 0),
+    frontFacingBack: () => vec4(float(frontFacing).add(1)),
+    negateOnBackSideBack: () => vec4(negateOnBackSide(q()), 1),
+    negateOnBackSideDouble: () => vec4(negateOnBackSide(q()), 1),
     materialRefractionRatio: () => vec4(materialRefractionRatio),
     materialEnvIntensity: () => vec4(materialEnvIntensity),
     materialEnvRotation: () => materialEnvRotation.mul(p()),

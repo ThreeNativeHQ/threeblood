@@ -31,6 +31,25 @@ priv fn mesh() -> Vec<tsl.AttributeType> {
     [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3"), tsl.AttributeType.new("uv", "vec2"),
         tsl.AttributeType.new("tangent", "vec4")]
 }
+priv fn mesh_no_tangent() -> Vec<tsl.AttributeType> {
+    [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3"), tsl.AttributeType.new("uv", "vec2")]
+}
+// What a render row reads besides its nodes: 1 the geometry has no tangent attribute, 2 an orthographic
+// camera, 4 the material draws the back side, 8 it draws both sides.
+priv fn options(name: str) -> u32 {
+    if name == "tangentViewNoTangent" || name == "bitangentViewNoTangent" || name == "TBNViewMatrixNoTangent"
+        || name == "parallaxUVNoTangent" { return 1 }
+    if name == "positionViewDirectionOrtho" || name == "reflectViewOrtho" || name == "parallaxUVOrtho" { return 2 }
+    if name == "frontFacingBack" || name == "negateOnBackSideBack" { return 4 }
+    if name == "negateOnBackSideDouble" { return 8 }
+    0
+}
+priv fn render_shader(name: str) -> tsl.Shader {
+    let o = options(name)
+    let attributes = if o & 1 != 0 { mesh_no_tangent() } else { mesh() }
+    let side: u32 = if o == 4 { 1 } else if o == 8 { 2 } else { 0 }
+    tsl.Shader { attributes: attributes, orthographic: o & 2 != 0, side: side, ..render(name) }
+}
 
 @export("names")
 pub fn names(mut out: [u8]) -> u64 {
@@ -42,10 +61,41 @@ pub fn names(mut out: [u8]) -> u64 {
 @export("graph")
 pub fn graph(index: u32, mut out: [u8]) -> u64 {
     let at = index.to_u64()
-    let shader = if at < COMPUTE.len() { tsl.Shader { compute: compute(COMPUTE[at]) } } else { tsl.Shader { attributes: mesh(), ..render(RENDER[at - COMPUTE.len()]) } }
+    let shader = if at < COMPUTE.len() { tsl.Shader { compute: compute(COMPUTE[at]) } } else { render_shader(RENDER[at - COMPUTE.len()]) }
     let slots: Vec<u32> = []
     let key = tsl.build(shader, mut slots)
     write(describe(key, slots), mut out)
+}
+// Build-time choices that no single fragment row shows: the vertex stage has front faces and reads the
+// tangent attribute, and a double-sided material negates on the side that faces it.
+@export("contexts")
+pub fn contexts(index: u32, mut out: [u8]) -> u64 {
+    let shader = if index == 0 {
+        tsl.Shader { attributes: mesh(), vertex: tsl.vec4(tsl.positionLocal.add(tsl.vec3(tsl.float(tsl.frontFacing()), n(0.0), n(0.0))), n(1.0)) }
+    } else if index == 1 {
+        tsl.Shader { attributes: mesh(), vertex: tsl.vec4(tsl.tangentView(), n(1.0)) }
+    } else if index == 2 {
+        tsl.Shader { attributes: mesh(), side: 2, vertex: tsl.vec4(tsl.negateOnBackSide(tsl.tangentView()), n(1.0)) }
+    } else { tsl.Shader {} }
+    let slots: Vec<u32> = []
+    let key = tsl.build(shader, mut slots)
+    write(describe(key, slots), mut out)
+}
+// An app uniform made between two scene inputs is its own uniform, and a write to a scene input leaves it
+// alone. A fixed offset of the first scene input once made the two share one value.
+@export("uniformIsolation")
+pub fn uniformIsolation() -> u64 {
+    let dpr = tsl.screenDPR()
+    let app = tsl.uniform(0.75f64)
+    let size = tsl.screenSize()
+    dpr.setValue(2.0f64)
+    size.setValue(scene.v2(3.0, 5.0))
+    assert app.value().data[0] == 0.75
+    app.setValue(0.9f64)
+    assert dpr.value().data[0] == 2.0
+    assert size.value().data[0] == 3.0
+    assert size.value().data[1] == 5.0
+    1
 }
 // Sets every input of the cases from one list of numbers: the scene of the r188 render.
 @export("inputs")
