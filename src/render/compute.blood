@@ -225,6 +225,39 @@ fn GpuCache.runKernels<N: ComputeNodes>(mut c: GpuCache, computeNodes: N, dispat
     }
 }
 // dispatchSize: 1 to 3 numbers of workgroups, only for a node of computeKernel().
+// ---------- tsl.computeSkinning ----------
+// The vertices and the bones of a skinned mesh in storage buffers, and its bind matrices.
+@derive(Copy) priv struct SkinBuffers { mesh: Object3D, positions: StorageBufferAttribute, joints: StorageBufferAttribute, weights: StorageBufferAttribute, bones: StorageBufferAttribute, bind: tsl.Node, inverse: tsl.Node }
+fn skinBuffers(mesh: Object3D) -> SkinBuffers {
+    let known: Option<SkinBuffers> = cacheRef().edit { c => { for s in c.skins { if s.mesh == mesh { return .Some(s) } }; .None } }
+    if known is .Some(s) { return s }
+    let positions: Vec<f32> = []
+    let joints: Vec<u32> = []
+    let weights: Vec<f32> = []
+    if mesh.geometry().getAttribute("position") is .Some(p) {
+        for i: u64 in 0..p.count().to_u64() {
+            let at = i.to_f64()
+            for v in [p.getX(at), p.getY(at), p.getZ(at)] { positions.push(v.to_f32()) }
+            let skin = readSkinSample(mesh, i) ?? SkinSample {}
+            for k: u64 in 0..4 { joints.push(skin.joints[k].to_u32()); weights.push(skin.weights[k].to_f32()) }
+        }
+    }
+    let skin = SkinBuffers { mesh, positions: StorageBufferAttribute.new(positions, 3), joints: StorageBufferAttribute.new(joints, 4), weights: StorageBufferAttribute.new(weights, 4),
+        bones: StorageBufferAttribute.new(mesh.skeleton().boneMatrices(), 16), bind: tsl.uniform(mesh.bindMatrix().get()), inverse: tsl.uniform(mesh.bindMatrixInverse().get()) }
+    cacheRef().edit { c => c.skins.push(skin) }
+    skin
+}
+priv fn sendSkins() {
+    let skins = cacheRef().edit { c => c.skins.clone() }
+    for s in skins {
+        if !isLive(s.mesh) { continue }
+        let skeleton = s.mesh.skeleton()
+        skeleton.update()
+        s.bones.set(skeleton.boneMatrices())
+        s.bind.setValue(s.mesh.bindMatrix().get())
+        s.inverse.setValue(s.mesh.bindMatrixInverse().get())
+    }
+}
 pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNodes: N, dispatchSize: Vec<u32> = []) {
     let count = computeNodes.nodeCount()
     assert count > 0 && dispatchSize.len() < 4
@@ -233,6 +266,7 @@ pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNod
     r.info.compute.frameCalls += 1
     r.tick()
     tsl.refreshWatched(if r.viewing is .Some(camera) && isLive(camera) { camera.matrixWorldInverse().get() } else { Matrix4.new() }, r.shadowMap.enabled)
+    sendSkins()
     let owner = r.own()
     cacheRef().edit { c =>
         c.owner = owner

@@ -234,6 +234,7 @@ pub fn transform_script(input: [f64], mut out: [f64]) -> u64 {
     let controls = three.TransformControls.new(camera, renderer.domElement)
     initEvents()
     controls.addEventListener("mouseUp", noteEvent)
+    scene.add(controls.getHelper())
     let _ = controls.attach(child)
     if modeCode == 1u32 { controls.mode = "rotate" } else if modeCode == 2u32 { controls.mode = "scale" } else { controls.mode = "translate" }
     if localSpace { controls.space = "local" } else { controls.space = "world" }
@@ -958,6 +959,274 @@ pub fn transform_direct(input: [f64], mut out: [f64]) -> u64 {
 
 
 priv fn allocNoop(event: three.Event) { let _ = event }
+
+// ---------- TransformControlsGizmo and TransformControlsPlane dumps ----------
+// The handles and plane of the controls after each state, compared with r188 in test/controls.mjs.
+@derive(Copy) priv struct DumpMats { materials: [three.Material; 16], count: u32 = 0u32 }
+priv const DUMP_MATS_SLOT: u64 = 52
+priv fn initDump() {
+    let at = std.web.cells<DumpMats>(1)
+    let blank = three.Material.none()
+    std.web.store<DumpMats>(at, DumpMats { materials: [blank; 16], count: 0u32 })
+    std.web.setSpareWord(DUMP_MATS_SLOT, at)
+}
+priv fn dumpMaterialId(m: three.Material) -> f64 {
+    let at = std.web.spareWord(DUMP_MATS_SLOT)
+    let d = std.web.load<DumpMats>(at)
+    let n = d.count.to_u64()
+    let i: u64 = 0
+    while i < n {
+        if d.materials[i] == m { return i.to_f64() }
+        i += 1u64
+    }
+    d.materials[n] = m
+    d.count = (n+1u64).to_u32()
+    std.web.store<DumpMats>(at, d)
+    n.to_f64()
+}
+priv fn putAttribute(mut out: [f64], mut at: u64, g: three.BufferGeometry, name: str) -> u64 {
+    if g.getAttribute(name) is .Some(a) {
+        at = putNumber(mut out, at, 1.0)
+        let count = a.count().to_u64()
+        let item = a.itemSize().to_u64()
+        at = putNumber(mut out, at, count.to_f64())
+        at = putNumber(mut out, at, item.to_f64())
+        let sums: [f64; 4] = [0.0; 4]
+        let i: u64 = 0
+        while i < count {
+            let k: u64 = 0
+            while k < item && k < 4u64 {
+                sums[k] = sums[k] + a.getComponent(i.to_f64(), k.to_f64())
+                k += 1u64
+            }
+            i += 1u64
+        }
+        for k: u64 in 0..4u64 { at = putNumber(mut out, at, sums[k]) }
+        let sample: [u64; 3] = [0u64, count/2u64, if count > 0u64 { count-1u64 } else { 0u64 }]
+        for si: u64 in 0..3u64 {
+            let idx = sample[si]
+            let k: u64 = 0
+            while k < 4u64 {
+                at = putNumber(mut out, at, if k < item && idx < count { a.getComponent(idx.to_f64(), k.to_f64()) } else { 0.0 })
+                k += 1u64
+            }
+        }
+    } else {
+        at = putNumber(mut out, at, 0.0)
+    }
+    at
+}
+priv fn putObjectDump(mut out: [f64], mut at: u64, o: three.Object3D) -> u64 {
+    at = putText(mut out, at, o.type())
+    at = putText(mut out, at, o.name())
+    at = putFlag(mut out, at, o.visible())
+    at = putFlag(mut out, at, o.isMesh())
+    at = putFlag(mut out, at, o.isLine())
+    at = putFlag(mut out, at, o.isTransformControlsGizmo())
+    at = putFlag(mut out, at, o.isTransformControlsPlane())
+    at = putNumber(mut out, at, o.renderOrder())
+    let p = o.position().get()
+    at = putNumber(mut out, at, p.x); at = putNumber(mut out, at, p.y); at = putNumber(mut out, at, p.z)
+    let q = o.quaternion().get()
+    at = putNumber(mut out, at, q.x); at = putNumber(mut out, at, q.y); at = putNumber(mut out, at, q.z); at = putNumber(mut out, at, q.w)
+    let s = o.scale().get()
+    at = putNumber(mut out, at, s.x); at = putNumber(mut out, at, s.y); at = putNumber(mut out, at, s.z)
+    let m = o.matrixWorld().get()
+    for i: u64 in 0..16u64 { at = putNumber(mut out, at, m.elements[i]) }
+    if o.isMesh() || o.isLine() {
+        let mat = o.material()
+        at = putNumber(mut out, at, dumpMaterialId(mat))
+        at = putNumber(mut out, at, mat.color.getHex())
+        at = putNumber(mut out, at, mat.opacity())
+        at = putFlag(mut out, at, mat.transparent())
+        at = putFlag(mut out, at, mat.depthTest())
+        at = putFlag(mut out, at, mat.depthWrite())
+        at = putFlag(mut out, at, mat.fog())
+        at = putFlag(mut out, at, mat.toneMapped())
+        at = putFlag(mut out, at, mat.wireframe())
+        at = putFlag(mut out, at, mat.vertexColors())
+        at = putFlag(mut out, at, mat.visible())
+        at = putNumber(mut out, at, mat.side().to_f64())
+        at = putNumber(mut out, at, mat.blending().to_f64())
+        let g = o.geometry()
+        at = putAttribute(mut out, at, g, "position")
+        at = putAttribute(mut out, at, g, "normal")
+        at = putAttribute(mut out, at, g, "uv")
+        if g.getIndex() is .Some(index) {
+            at = putNumber(mut out, at, 1.0)
+            let count = index.count().to_u64()
+            at = putNumber(mut out, at, count.to_f64())
+            let sample: [u64; 3] = [0u64, count/2u64, if count > 0u64 { count-1u64 } else { 0u64 }]
+            for si: u64 in 0..3u64 {
+                let idx = sample[si]
+                at = putNumber(mut out, at, if idx < count { index.getX(idx.to_f64()) } else { 0.0 })
+            }
+        } else {
+            at = putNumber(mut out, at, 0.0)
+        }
+    }
+    let children = o.children()
+    at = putNumber(mut out, at, children.length().to_f64())
+    for child in children { at = putObjectDump(mut out, at, child) }
+    at
+}
+
+@export("gizmo_dump")
+pub fn gizmo_dump(input: [f64], mut out: [f64]) -> u64 {
+    let _ = input
+    let camera = three.PerspectiveCamera.new(45.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(3.0, 2.5, 5.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let parent = three.Group.new()
+    parent.position.set(0.4, -0.2, 0.1)
+    parent.rotation.set(0.1, 0.2, -0.15)
+    parent.scale.set(1.1, 0.9, 1.25)
+    scene.add(parent)
+    let child = three.Object3D.new()
+    child.position.set(0.3, 0.1, -0.2)
+    child.rotation.set(0.2, -0.3, 0.25)
+    child.scale.set(1.0, 1.2, 0.8)
+    parent.add(child)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    initDump()
+    let controls = three.TransformControls.new(camera, renderer.domElement)
+    let helper = controls.getHelper()
+    scene.add(helper)
+    let _ = controls.attach(child)
+    scene.updateMatrixWorld(true)
+    let at: u64 = 0u64
+    at = putObjectDump(mut out, at, helper)
+    controls.mode = "rotate"
+    controls.space = "local"
+    controls.axis = "E"
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    controls.mode = "scale"
+    controls.space = "world"
+    controls.axis = "XY"
+    controls.size = 2.5
+    controls.showX = false
+    controls.showE = false
+    controls.showXYZE = false
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    controls.mode = "translate"
+    controls.space = "world"
+    controls.axis = "X"
+    controls.size = 1.0
+    controls.showX = true
+    controls.showE = true
+    controls.showXYZE = true
+    scene.updateMatrixWorld(true)
+    controls.pointerDown(three.Pointer.new(0.1, 0.1, 0))
+    controls.pointerMove(three.Pointer.new(0.25, 0.2, -1))
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    controls.pointerUp(three.Pointer.new(0.25, 0.2, 0))
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    controls.setColors(0x112233, "red", 0x445566, 0x778899)
+    controls.axis = "Y"
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    controls.setColors("blue", 0x00ff00, "teal", "#ff00ff")
+    controls.mode = "scale"
+    controls.space = "local"
+    controls.axis = "XYZ"
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    let ortho = three.OrthographicCamera.new(-4.0, 4.0, 3.0, -3.0, 0.1, 200.0)
+    ortho.position.set(3.0, 2.5, 5.0)
+    ortho.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    scene.add(ortho)
+    controls.camera = ortho
+    controls.mode = "translate"
+    controls.space = "world"
+    controls.axis = "Y"
+    controls.size = 1.0
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    let holder = three.Group.new()
+    holder.position.set(0.5, 0.2, -0.3)
+    holder.rotation.set(0.2, 0.3, -0.1)
+    holder.scale.set(1.2, 0.8, 0.9)
+    scene.add(holder)
+    scene.remove(helper)
+    holder.add(helper)
+    scene.updateMatrixWorld(true)
+    at = putObjectDump(mut out, at, helper)
+    controls.disconnect()
+    at
+}
+
+@export("gizmo_classes")
+pub fn gizmo_classes(input: [f64], mut out: [f64]) -> u64 {
+    let _ = input
+    initDump()
+    let at: u64 = 0u64
+    let gizmo = three.TransformControlsGizmo.new()
+    at = putFlag(mut out, at, gizmo.isTransformControlsGizmo())
+    at = putText(mut out, at, gizmo.type())
+    let maps = gizmo.gizmo
+    let children = gizmo.children()
+    at = putFlag(mut out, at, maps.translate == children.at(0u64))
+    at = putFlag(mut out, at, maps.rotate == children.at(1u64))
+    at = putFlag(mut out, at, maps.scale == children.at(2u64))
+    let pickers = gizmo.picker
+    at = putFlag(mut out, at, pickers.translate == children.at(3u64))
+    at = putFlag(mut out, at, pickers.rotate == children.at(4u64))
+    at = putFlag(mut out, at, pickers.scale == children.at(5u64))
+    let helpers = gizmo.helper
+    at = putFlag(mut out, at, helpers.translate == children.at(6u64))
+    at = putFlag(mut out, at, helpers.rotate == children.at(7u64))
+    at = putFlag(mut out, at, helpers.scale == children.at(8u64))
+    at = putObjectDump(mut out, at, gizmo)
+    let plane = three.TransformControlsPlane.new()
+    at = putFlag(mut out, at, plane.isTransformControlsPlane())
+    at = putText(mut out, at, plane.type())
+    at = putObjectDump(mut out, at, plane)
+    let cases = 9u64
+    let ci: u64 = 0
+    while ci < cases {
+        let mode = "translate"
+        let space = "world"
+        let axis = "X"
+        if ci == 1u64 { mode = "translate"; space = "local"; axis = "Y" }
+        else if ci == 2u64 { mode = "scale"; space = "world"; axis = "XY" }
+        else if ci == 3u64 { mode = "translate"; space = "world"; axis = "Z" }
+        else if ci == 4u64 { mode = "translate"; space = "world"; axis = "YZ" }
+        else if ci == 5u64 { mode = "translate"; space = "world"; axis = "XZ" }
+        else if ci == 6u64 { mode = "translate"; space = "world"; axis = "XYZ" }
+        else if ci == 7u64 { mode = "translate"; space = "world"; axis = "E" }
+        else if ci == 8u64 { mode = "rotate"; space = "local"; axis = "E" }
+        plane.setMode(mode)
+        plane.setSpace(space)
+        plane.setAxis(.Some(axis))
+        plane.setEye(three.Vector3.new(0.3, 0.4, 0.5))
+        plane.setWorldPosition(three.Vector3.new(1.0, 2.0, 3.0))
+        plane.setWorldQuaternion(three.Quaternion.new(0.1, 0.2, 0.3, 0.9))
+        plane.setCameraQuaternion(three.Quaternion.new(-0.2, 0.1, 0.4, 0.8))
+        plane.updateMatrixWorld(true)
+        at = putText(mut out, at, plane.mode())
+        at = putText(mut out, at, plane.space())
+        if plane.axis() is .Some(text) { at = putFlag(mut out, at, true); at = putText(mut out, at, text) } else { at = putFlag(mut out, at, false) }
+        let e = plane.eye()
+        at = putNumber(mut out, at, e.x); at = putNumber(mut out, at, e.y); at = putNumber(mut out, at, e.z)
+        let w = plane.worldPosition()
+        at = putNumber(mut out, at, w.x); at = putNumber(mut out, at, w.y); at = putNumber(mut out, at, w.z)
+        let q = plane.worldQuaternion()
+        at = putNumber(mut out, at, q.x); at = putNumber(mut out, at, q.y); at = putNumber(mut out, at, q.z); at = putNumber(mut out, at, q.w)
+        let pp = plane.position().get()
+        at = putNumber(mut out, at, pp.x); at = putNumber(mut out, at, pp.y); at = putNumber(mut out, at, pp.z)
+        let pq = plane.quaternion().get()
+        at = putNumber(mut out, at, pq.x); at = putNumber(mut out, at, pq.y); at = putNumber(mut out, at, pq.z); at = putNumber(mut out, at, pq.w)
+        ci += 1u64
+    }
+    at
+}
 
 // Runs the given record words repeatedly through receive, dispatch and update and returns the
 // heap allocation and buffer copy counts of the hot loop. The warmup frame primes the input
