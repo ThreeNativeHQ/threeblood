@@ -761,6 +761,10 @@ impl Feed {
             }
             Feed::Threaded { app, packet } => {
                 let frame = app.recv()?;
+                // Command streams stay in the memory of the app, which the other thread changes now.
+                if frame.words.first() == Some(&4) {
+                    return Err("STRESS_THREADS=2 cannot run command streams yet, see PRD-003".into());
+                }
                 let count = frame.words.len();
                 *packet = Some(frame);
                 Ok(count)
