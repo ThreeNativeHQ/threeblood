@@ -1,12 +1,12 @@
 # PRD-023 — Lines, points, sprites, fog and helpers
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Priority:** P2 — Helpers make scenes easy to debug, and fog is in many examples.
 **Complexity:** 4 (MEDIUM)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-003, PRD-014
-**Lane:** leanpi. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
-**Work list:** [every member, with its r188 source and tests](../api/PRD-023.md)
+**Lane:** leanpi. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../../api/PRD-023.md)
 
 ## Context
 

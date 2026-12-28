@@ -51,7 +51,7 @@ graph LR
 | 3 | [019 Lights and shadows](docs/PRDs/PRD-019-lights.md) | 003 | opus | `src/lights/` |
 | 3 | [018 Materials](docs/PRDs/PRD-018-materials.md) | 003, 015 | leanpi | `src/materials/`, `src/nodes/lighting/` |
 | 3 | [020 Targets and post effects](docs/PRDs/PRD-020-post.md) | 003, 021 | leanpi | `src/post/` |
-| 3 | [023 Lines, points, helpers](docs/PRDs/PRD-023-helpers.md) | 003, 014 | leanpi | `src/helpers/`, `src/objects/` |
+| 3 | [023 Lines, points, helpers](docs/PRDs/done/PRD-023-helpers.md) | done | leanpi | `src/helpers/`, `src/objects/` |
 | 4 | [010 Speed gate](docs/PRDs/PRD-010-stress-gate.md) | 019 | opus | `examples/stress/` |
 | 4 | [022 Environment](docs/PRDs/PRD-022-environment.md) | 015, 018 | leanpi | `src/environment/` |
 | 4 | [004 glTF and arena](docs/PRDs/PRD-004-content.md) | 003, 014 to 019 | leanpi | `src/loaders/gltf.blood`, `examples/arena/` |
