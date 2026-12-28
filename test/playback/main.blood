@@ -12,39 +12,6 @@ priv fn vector(mut out: [f64], mut cursor: u64, v: three.Vector3) {
     put(mut out,mut cursor,v.z)
 }
 
-priv fn play(mut mixer: three.AnimationMixer, clip: u32) -> bool {
-    let names = ["Idle","Run","Attack","Run","Run","Run"]
-    let previous: Option<three.AnimationAction> = .None
-    let found = mixer.clipAction(names[clip.to_u64()]) { action =>
-        let _ = action.play()
-        previous = .Some(action.clone())
-    }
-    if !found { return false }
-    if clip >= 3 {
-        let run = previous ?? return false
-        let attack = mixer.clipAction("Attack") { action =>
-            let _ = action.play()
-            let _ = action.crossFadeFrom(run,0.5,false)
-        }
-        if !attack { return false }
-        if clip == 4 {
-            let _ = mixer.clipAction("Run") { action => let _ = action.stop() }
-        }
-    }
-    true
-}
-
-priv fn reverseFade(mut mixer: three.AnimationMixer) -> bool {
-    let previous: Option<three.AnimationAction> = .None
-    let _ = mixer.clipAction("Attack") { action => previous = .Some(action.clone()) }
-    let attack = previous ?? return false
-    mixer.clipAction("Run") { action =>
-        let _ = action.stop()
-        let _ = action.play()
-        let _ = action.crossFadeFrom(attack,0.5,false)
-    }
-}
-
 // setup: camera position and rotation, root position, rotation and scale, near, far, armor layer mask, armor only.
 // rays: x,y pairs. Returns the number of doubles written, or zero on failure.
 @export("pick")
@@ -52,20 +19,34 @@ pub fn pick(data: [u8], setup: [f64], rays: [f64], mut out: [f64], clip: u32, se
     let loader = three.GLTFLoader.new()
     let asset = loader.parseAsync(data,"") ?? return 0
     let s = setup
-    asset.scene.position.set(s[6],s[7],s[8])
-    asset.scene.quaternion.setFromEuler(three.Euler { x: s[9], y: s[10], z: s[11] })
-    asset.scene.scale.set(s[12],s[13],s[14])
-    asset.scene.children[0].layers.mask = s[17].to_u32()
-    let mixer = three.AnimationMixer.new(move asset)
+    let root = asset.scene
+    root.position.set(s[6],s[7],s[8])
+    root.quaternion.setFromEuler(three.Euler { x: s[9], y: s[10], z: s[11] })
+    root.scale.set(s[12],s[13],s[14])
+    let armor = three.Object3D.new()
+    root.traverse { node => if node.name == "Armor" { armor = node } }
+    armor.layers.mask = s[17].to_u32()
+    let mixer = three.AnimationMixer.new(root)
     if clip > 5 { return 0 }
-    if !play(mut mixer,clip) { return 0 }
-    if clip == 5 {
-        let _ = mixer.update(0.51) ?? return 0
-        if !reverseFade(mut mixer) { return 0 }
-        let _ = mixer.update(seconds*0.5) ?? return 0
-    } else { mixer.setTime(seconds*0.5) ?? return 0 }
-    let _ = mixer.update(seconds*0.5) ?? return 0
-    let model = move mixer.asset
+    if clip >= 3 {
+        let run = mixer.clipAction(asset.animations[1],.None,.None) ?? return 0
+        let attack = mixer.clipAction(asset.animations[2],.None,.None) ?? return 0
+        let _ = run.play()
+        let _ = attack.play()
+        let _ = attack.crossFadeFrom(run,0.5,false)
+        if clip == 4 { let _ = run.stop() }
+        if clip == 5 {
+            let _ = mixer.update(0.51)
+            let _ = run.reset()
+            let _ = run.play()
+            let _ = run.crossFadeFrom(attack,0.5,false)
+        }
+    } else {
+        let action = mixer.clipAction(asset.animations[clip],.None,.None) ?? return 0
+        let _ = action.play()
+    }
+    if clip == 5 { let _ = mixer.update(seconds) } else { let _ = mixer.setTime(seconds) }
+    root.updateMatrixWorld(true)
     let camera = three.PerspectiveCamera.new(50.0,16.0/9.0,0.1,100.0)
     camera.position.set(s[0],s[1],s[2])
     camera.quaternion.setFromEuler(three.Euler { x: s[3], y: s[4], z: s[5] })
@@ -78,8 +59,8 @@ pub fn pick(data: [u8], setup: [f64], rays: [f64], mut out: [f64], clip: u32, se
         caster.setFromCamera(three.Vector2.new(rays[i*2],rays[i*2+1]),camera)
         vector(mut out,mut cursor,caster.ray.origin)
         vector(mut out,mut cursor,caster.ray.direction)
-        let hits = if s[18] == 1.0 { caster.intersectObject(model.scene.children[0],false) }
-            else { caster.intersectObject(model.scene,true) }
+        let hits = if s[18] == 1.0 { caster.intersectObject(armor,false) }
+            else { caster.intersectObject(root,true) }
         put(mut out,mut cursor,hits.len().to_f64())
         for hit in hits {
             let id = if hit.object.name == "Armor" { 0.0 } else if hit.object.name == "RightSigil" { 1.0 } else { 2.0 }
@@ -98,7 +79,7 @@ pub fn pick(data: [u8], setup: [f64], rays: [f64], mut out: [f64], clip: u32, se
         }
     }
     let bones: [f32;144] = [0.0;144]
-    model.boneMatrices(mut bones) ?? return 0
+    asset.boneMatrices(mut bones) ?? return 0
     for value in bones { put(mut out,mut cursor,value.to_f64()) }
     cursor.to_u32()
 }
