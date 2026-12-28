@@ -21,9 +21,7 @@ priv fn traceHits(mut t: Trace, list: Vec<three.Intersection>) {
 }
 
 // Box under a parent, an InstancedMesh, a LOD with two boxes, and the loaded GLB with its posed bones.
-priv fn world(glb: [u8]) -> Option<three.Object3D> {
-    let loader = three.GLTFLoader.new()
-    let asset = loader.parseAsync(glb, "") ?? return .None
+priv fn world(asset: three.GLTF) -> three.Object3D {
     let scene = three.Scene.new()
     scene.name = "Stage"
     let material = three.MeshBasicMaterial.new()
@@ -87,14 +85,16 @@ priv fn world(glb: [u8]) -> Option<three.Object3D> {
     }
     scene.add(asset.scene)
     scene.updateMatrixWorld(true)
-    .Some(scene)
+    scene
 }
 
 // rays holds six doubles per ray: origin xyz and a target xyz.
 @export("pick")
 pub fn pick(glb: [u8], rays: [f64], mut out: [f64]) -> u64 {
     let t = Trace { list: Vec.new() }
-    let scene = world(glb) ?? return 0
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(glb, "") ?? return 0
+    let scene = world(asset)
     let caster = three.Raycaster.new()
     for i: u64 in 0..rays.len/6 {
         let o = i * 6
@@ -138,6 +138,42 @@ pub fn pick(glb: [u8], rays: [f64], mut out: [f64]) -> u64 {
     traceHits(mut t, lodCaster.intersectObject(lod, false))
     lodCaster.set(three.Vector3.new(1.6, 1.1, 9.0), down)
     traceHits(mut t, lodCaster.intersectObject(lod, false))
+
+    // The skinned mesh keeps its skeleton after the model is duplicated and after it leaves its GLTF group.
+    let twin = three.SkeletonUtils.duplicate(asset.scene)
+    twin.position.set(1.6, 0.3, -0.2)
+    if twin.getObjectByName("BoneB") is .Some(bone) {
+        bone.position.set(-0.3, 0.5, 0.2)
+        bone.rotation.set(0.3, -0.4, 0.2)
+    }
+    scene.add(twin)
+    scene.updateMatrixWorld(true)
+    let twinSkin = twin.getObjectByName("Skin") ?? return 0
+    let twinOrigins: [f64; 12] = [1.9, 0.6, 3.2, 1.7, 0.9, 3.0, 2.1, 0.8, 3.0, 1.9, 1.1, 2.8]
+    let twinTargets: [f64; 12] = [1.9, 0.55, 0.0, 1.75, 0.85, 0.0, 2.05, 0.75, 0.0, 1.9, 1.05, 0.0]
+    for i: u64 in 0..4 {
+        let o = three.Vector3.new(twinOrigins[i*3], twinOrigins[i*3+1], twinOrigins[i*3+2])
+        let d = three.Vector3.new(twinTargets[i*3]-twinOrigins[i*3], twinTargets[i*3+1]-twinOrigins[i*3+1], twinTargets[i*3+2]-twinOrigins[i*3+2])
+        d.normalize()
+        caster.set(o, d)
+        traceHits(mut t, caster.intersectObject(twinSkin, false))
+    }
+    let skin = scene.getObjectByName("Skin") ?? return 0
+    let holder = three.Group.new()
+    holder.position.set(1.5, -0.5, 0.25)
+    holder.rotation.set(0.2, 0.3, -0.1)
+    scene.add(holder)
+    holder.attach(skin)
+    scene.updateMatrixWorld(true)
+    let skinOrigins: [f64; 12] = [-0.1, 0.6, 3.2, -0.3, 0.8, 3.0, 0.1, 0.95, 3.0, 0.3, 0.6, 3.2]
+    let skinTargets: [f64; 12] = [-0.1, 0.55, 0.0, -0.25, 0.75, 0.0, 0.05, 0.9, 0.0, 0.25, 0.55, 0.0]
+    for i: u64 in 0..4 {
+        let o = three.Vector3.new(skinOrigins[i*3], skinOrigins[i*3+1], skinOrigins[i*3+2])
+        let d = three.Vector3.new(skinTargets[i*3]-skinOrigins[i*3], skinTargets[i*3+1]-skinOrigins[i*3+1], skinTargets[i*3+2]-skinOrigins[i*3+2])
+        d.normalize()
+        caster.set(o, d)
+        traceHits(mut t, caster.intersectObject(skin, false))
+    }
     write(mut t, mut out)
 }
 
@@ -154,7 +190,9 @@ priv fn checkAll(mut t: Trace, scene: three.Object3D, frustum: three.Frustum) {
 @export("cull")
 pub fn cull(glb: [u8], mut out: [f64]) -> u64 {
     let t = Trace { list: Vec.new() }
-    let scene = world(glb) ?? return 0
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(glb, "") ?? return 0
+    let scene = world(asset)
     let material = three.MeshBasicMaterial.new()
     let cube = three.BoxGeometry.new(1.0, 1.0, 1.0)
     let inside = three.Mesh.new(cube, material)
@@ -208,5 +246,20 @@ pub fn cull(glb: [u8], mut out: [f64]) -> u64 {
     let _ = pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     let _ = frustum.setFromProjectionMatrix(pv, three.WebGPUCoordinateSystem)
     checkAll(mut t, scene, frustum)
+    // Reparented and duplicated skinned meshes keep their skeleton for culling too.
+    let twin = three.SkeletonUtils.duplicate(asset.scene)
+    twin.position.set(2.2, 0.4, 0.3)
+    twin.rotation.set(0.1, -0.4, 0.2)
+    scene.add(twin)
+    let skin = scene.getObjectByName("Skin") ?? return 0
+    let holder = three.Group.new()
+    holder.position.set(1.5, -0.5, 0.25)
+    holder.rotation.set(0.2, 0.3, -0.1)
+    scene.add(holder)
+    holder.attach(skin)
+    scene.updateMatrixWorld(true)
+    flag(mut t, skin.intersectsFrustum(frustum))
+    if twin.getObjectByName("Skin") is .Some(twinSkin) { flag(mut t, twinSkin.intersectsFrustum(frustum)) }
+    else { number(mut t, -2.0) }
     write(mut t, mut out)
 }

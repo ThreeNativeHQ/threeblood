@@ -193,28 +193,33 @@ priv fn raySkinVertex(local: Vector3, w: f64, words: [u32], i: u64, bones: Vec<M
     rayTransform(inverse, sum, w)
 }
 
-// One matrix of bone.matrixWorld * inverseBind per joint, in joint slot order, from the rig of the nearest
-// ancestor that has one. The GLTFLoader puts the rig on the loaded scene.
-priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
-    let bones: Vec<Matrix4> = Vec.new()
+// The rig bound to the skinned mesh, or the nearest ancestor with one for a node made without the loader.
+priv fn rayRigOf(object: Object3D) -> Option<std.web.Ref<Rig>> {
+    if meshRig(object) is .Some(rig) { return .Some(rig) }
     let found = object
     let done = false
     while !done {
-        if hasState(found, SKELETON) {
-            rigOf(found).edit { rig => rig.skeleton.edit { skeleton =>
-                let inverse = Matrix4.new()
-                for slot: u64 in 0..rig.bones.len() {
-                    let matrix = Matrix4.new()
-                    if rig.bones[slot] is .Some(bone) {
-                        for j: u64 in 0..16 { inverse.elements[j] = skeleton.inverses[slot*16+j] }
-                        let _ = matrix.multiplyMatrices(bone.matrixWorld().get(), inverse)
-                    }
-                    bones.push(matrix)
-                }
-            } }
-            return bones
-        }
+        if hasState(found, SKELETON) { return .Some(rigOf(found)) }
         if found.parent() is .Some(above) { found = above } else { done = true }
+    }
+    .None
+}
+
+// One matrix of bone.matrixWorld * inverseBind per joint, in joint slot order.
+priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
+    let bones: Vec<Matrix4> = Vec.new()
+    if rayRigOf(object) is .Some(handle) {
+        handle.edit { rig => rig.skeleton.edit { skeleton =>
+            let inverse = Matrix4.new()
+            for slot: u64 in 0..rig.bones.len() {
+                let matrix = Matrix4.new()
+                if rig.bones[slot] is .Some(bone) {
+                    for j: u64 in 0..16 { inverse.elements[j] = skeleton.inverses[slot*16+j] }
+                    let _ = matrix.multiplyMatrices(bone.matrixWorld().get(), inverse)
+                }
+                bones.push(matrix)
+            }
+        } }
     }
     bones
 }

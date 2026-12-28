@@ -24,6 +24,8 @@ priv struct Extra {
     gltfMesh: Option<u64> = .None
     gltfSkin: Option<u64> = .None
     joint: u32 = 0
+    // The skeleton rig that a skinned mesh keeps after it leaves its GLTF group.
+    rig: u64 = 0
 }
 
 @inline priv fn hasExtra(o: Object3D) -> bool { get64(cell(o, EXTRA, 8)) != 0 }
@@ -35,10 +37,14 @@ priv fn extra(o: Object3D) -> std.web.Ref<Extra> {
     std.web.load<std.web.Ref<Extra>>(at)
 }
 priv fn dropRecords(o: Object3D) {
-    if hasExtra(o) { extra(o).free() }
+    if hasExtra(o) {
+        let rig = extra(o).edit { e => e.rig }
+        if rig != 0 { releaseRig(std.web.Ref.from_id<Rig>(rig)) }
+        extra(o).free()
+    }
     let part = get64(cell(o, PART, 8))
     if part == 0 { return }
-    if hasState(o, SKELETON) { rigOf(o).free() }
+    if hasState(o, SKELETON) { releaseRig(rigOf(o)) }
     else if hasState(o, INSTANCED) { dropInstances(part) }
     else if hasState(o, DIRECTIONAL) { dropLight(part) }
     else if hasState(o, LEVELS) { dropLevels(part) }
@@ -571,6 +577,8 @@ priv fn openPart(o: Object3D, kind: u32) {
     else if kind & LEVELS != 0 { openLevels(o) }
 }
 pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = true) -> Object3D {
+    let oldRig = if hasExtra(object) { extra(object).edit { e => e.rig } } else { 0 }
+    let newRig = if hasExtra(source) { extra(source).edit { e => e.rig } } else { 0 }
     if hasExtra(source) {
         let from = extra(source).edit { e => e.clone() }
         extra(object).edit { e =>
@@ -581,13 +589,19 @@ pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = t
             e.gltfMesh = from.gltfMesh
             e.gltfSkin = from.gltfSkin
             e.joint = from.joint
+            e.rig = from.rig
         }
     } else if hasExtra(object) {
         extra(object).edit { e =>
             e.name = ""
             e.animations.clear()
             e.userData = std.json.Value.Null
+            e.rig = 0
         }
+    }
+    if oldRig != newRig {
+        if oldRig != 0 { releaseRig(std.web.Ref.from_id<Rig>(oldRig)) }
+        if newRig != 0 { retainRig(std.web.Ref.from_id<Rig>(newRig)) }
     }
     object.up().put(source.up().get())
     object.position().put(source.position().get())

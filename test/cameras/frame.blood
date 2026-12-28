@@ -1,0 +1,35 @@
+namespace cameras_test
+
+struct FrameKeep { renderer: three.WebGPURenderer }
+
+// Frames through WebGPURenderer for a WebGL or a WebGPU camera.
+// input: 0 coordinate system, 1 mode: 0 basic box in front of the near plane,
+// 1 basic box in view, 2 lit loaded mesh in front of the near plane, 3 lit loaded mesh in view.
+@export("frame")
+pub fn frame(glb: [u8], input: [f64], mut out: [f64]) -> u64 {
+    let mode = input[1].to_u32()
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(320.0, 240.0)
+    let camera = three.PerspectiveCamera.new(50.0, 1.3333333333333333, 2.0, 50.0)
+    camera.position.set(0.0, 0.0, 5.0)
+    camera.coordinateSystem = input[0].to_u32()
+    camera.updateProjectionMatrix()
+    let scene = three.Scene.new()
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(glb, "") ?? return 0
+    let node = if mode < 2 {
+        three.Mesh.new(three.BoxGeometry.new(0.4, 0.4, 0.4), three.MeshBasicMaterial.new())
+    } else {
+        asset.scene.getObjectByName("Panel") ?? return 0
+    }
+    node.position.set(0.0, 0.0, if mode % 2 == 0 { if mode < 2 { 3.5 } else { 4.2 } } else { 0.0 })
+    scene.add(node)
+    scene.updateMatrixWorld(true)
+    renderer.render(scene, camera)
+    let words: [u32; 4096] = [0u32; 4096]
+    let n = renderer.flush(mut words)
+    for i: u64 in 0..n.to_u64() { out[i] = words[i].to_f64() }
+    // Keep the renderer's frame buffer alive while the host reads its address.
+    let _ = std.web.Ref.new(FrameKeep { renderer })
+    n.to_u64()
+}

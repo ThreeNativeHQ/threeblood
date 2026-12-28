@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { named } from '../host/web/gpu/trap.js'
 
 const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, InstancedMesh, LOD, PerspectiveCamera, OrthographicCamera, ArrayCamera, CubeCamera, StereoCamera, Camera, Raycaster, Vector2, Vector3, Vector4, Quaternion, Euler, Matrix4, Frustum, Clock, Timer, WebGLCoordinateSystem, WebGPUCoordinateSystem } = THREE
@@ -31,7 +32,6 @@ const vector3 = v => t.push(v.x, v.y, v.z)
 const turn = q => t.push(q.x, q.y, q.z, q.w)
 const matrix = m => t.push(...m.elements)
 const coordinate = value => t.push(value === null ? -1 : value)
-const tick = () => {}
 
 // One extra pure mesh plus the loaded GLB, with the same transforms on both sides.
 function buildWorld(asset) {
@@ -592,6 +592,49 @@ const programs = {
     traceList(lodCaster.intersectObject(lod, false))
     lodCaster.set(new Vector3(1.6, 1.1, 9.0), down)
     traceList(lodCaster.intersectObject(lod, false))
+
+    // The skinned mesh keeps its skeleton after the model is duplicated and after it leaves its GLTF group.
+    const twin = SkeletonUtils.clone(asset.scene)
+    twin.position.set(1.6, 0.3, -0.2)
+    const twinBoneB = twin.getObjectByName('BoneB')
+    twinBoneB.position.set(-0.3, 0.5, 0.2)
+    twinBoneB.rotation.set(0.3, -0.4, 0.2)
+    scene.add(twin)
+    scene.updateMatrixWorld(true)
+    const twinSkin = twin.getObjectByName('Skin')
+    const twinOrigins = [1.9, 0.6, 3.2, 1.7, 0.9, 3.0, 2.1, 0.8, 3.0, 1.9, 1.1, 2.8]
+    const twinTargets = [1.9, 0.55, 0.0, 1.75, 0.85, 0.0, 2.05, 0.75, 0.0, 1.9, 1.05, 0.0]
+    let twinHits = 0
+    for (let i = 0; i < 4; i++) {
+      const o = new Vector3(twinOrigins[i * 3], twinOrigins[i * 3 + 1], twinOrigins[i * 3 + 2])
+      const d = new Vector3(twinTargets[i * 3] - twinOrigins[i * 3], twinTargets[i * 3 + 1] - twinOrigins[i * 3 + 1], twinTargets[i * 3 + 2] - twinOrigins[i * 3 + 2])
+      d.normalize()
+      caster.set(o, d)
+      const hits = caster.intersectObject(twinSkin, false)
+      twinHits += hits.length
+      traceList(hits)
+    }
+    assert(twinHits > 0, 'no hit on the duplicated skinned mesh')
+    const skin = scene.getObjectByName('Skin')
+    const holder = new Group()
+    holder.position.set(1.5, -0.5, 0.25)
+    holder.rotation.set(0.2, 0.3, -0.1)
+    scene.add(holder)
+    holder.attach(skin)
+    scene.updateMatrixWorld(true)
+    const skinOrigins = [-0.1, 0.6, 3.2, -0.3, 0.8, 3.0, 0.1, 0.95, 3.0, 0.3, 0.6, 3.2]
+    const skinTargets = [-0.1, 0.55, 0.0, -0.25, 0.75, 0.0, 0.05, 0.9, 0.0, 0.25, 0.55, 0.0]
+    let movedHits = 0
+    for (let i = 0; i < 4; i++) {
+      const o = new Vector3(skinOrigins[i * 3], skinOrigins[i * 3 + 1], skinOrigins[i * 3 + 2])
+      const d = new Vector3(skinTargets[i * 3] - skinOrigins[i * 3], skinTargets[i * 3 + 1] - skinOrigins[i * 3 + 1], skinTargets[i * 3 + 2] - skinOrigins[i * 3 + 2])
+      d.normalize()
+      caster.set(o, d)
+      const hits = caster.intersectObject(skin, false)
+      movedHits += hits.length
+      traceList(hits)
+    }
+    assert(movedHits > 0, 'no hit on the reparented skinned mesh')
     return t
   },
 
@@ -653,6 +696,24 @@ const programs = {
     pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     frustum.setFromProjectionMatrix(pv, WebGPUCoordinateSystem)
     checkAll()
+    // Reparented and duplicated skinned meshes keep their skeleton for culling too.
+    const twin = SkeletonUtils.clone(asset.scene)
+    twin.position.set(2.2, 0.4, 0.3)
+    twin.rotation.set(0.1, -0.4, 0.2)
+    scene.add(twin)
+    const skin = scene.getObjectByName('Skin')
+    const holder = new Group()
+    holder.position.set(1.5, -0.5, 0.25)
+    holder.rotation.set(0.2, 0.3, -0.1)
+    scene.add(holder)
+    holder.attach(skin)
+    scene.updateMatrixWorld(true)
+    const movedInside = skin.intersectsFrustum(frustum)
+    assert(movedInside, 'reparented skinned mesh should be inside the frustum')
+    flag(movedInside)
+    const twinInside = twin.getObjectByName('Skin').intersectsFrustum(frustum)
+    assert(twinInside, 'duplicated skinned mesh should be inside the frustum')
+    flag(twinInside)
     return t
   },
 
@@ -758,4 +819,159 @@ for (const [name, program] of Object.entries(programs)) {
   assert.equal(got.length, expected.length, `${name} length`)
   total += got.length
 }
-console.log(total, 'camera, raycast, frustum and time values matched r188')
+
+// Frames through WebGPURenderer: a WebGL and a WebGPU camera both use 0..1 depth once.
+const f32Scratch = new Float32Array(1), u32Scratch = new Uint32Array(f32Scratch.buffer)
+const floatOf = bits => { u32Scratch[0] = bits; return f32Scratch[0] }
+const refCamera = new PerspectiveCamera(50, 1.3333333333333333, 2, 50)
+refCamera.position.set(0, 0, 5)
+refCamera.updateMatrixWorld(true)
+refCamera.coordinateSystem = WebGPUCoordinateSystem
+refCamera.updateProjectionMatrix()
+const expectedProjection = refCamera.projectionMatrix.clone()
+const expectedClip = new Matrix4().multiplyMatrices(expectedProjection, refCamera.matrixWorldInverse)
+
+function parseBasicFrame(words) {
+  const end = words[6]
+  let at = 7
+  while (at < end) {
+    const cmd = words[at]
+    if (cmd === 1) at += 4 + words[at + 2] + words[at + 3]
+    else if (cmd === 3) at += 3
+    else if (cmd === 2 || cmd === 4) {
+      const draws = words[at + 1]
+      const clips = []
+      for (let i = 0; i < draws; i++) {
+        const base = at + 6 + draws * 3 + i * 23
+        clips.push(Array.from(words.slice(base, base + 16), floatOf))
+      }
+      return { draws, clips }
+    } else throw Error('basic frame command ' + cmd)
+  }
+  throw Error('basic frame has no draw command')
+}
+function parseLitFrame(words) {
+  const end = words[6]
+  let at = 7
+  let frameAddr = 0
+  while (at < end) {
+    const cmd = words[at]
+    if (cmd === 10) at += 9
+    else if (cmd === 11) {
+      if (words[at + 1] === 0) frameAddr = words[at + 2] + words[at + 3] * 2 ** 32
+      at += 7
+    } else if (cmd === 12) {
+      const cascades = words[at + 3]
+      at += 8
+      for (let pass = 0; pass < cascades; pass++) {
+        const draws = words[at++]
+        at += draws * 3
+      }
+      const mainDraws = words[at++]
+      return { frameAddr, mainDraws }
+    } else throw Error('lit frame command ' + cmd)
+  }
+  throw Error('lit frame has no command 12')
+}
+
+const frameInputPtr = e.blood_alloc(2 * 8, 8)
+for (const cs of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
+  for (const mode of [0, 1]) {
+    new Float64Array(e.memory.buffer, frameInputPtr, 2).set([cs, mode])
+    const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 2, outPtr, 200000))
+    const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
+    const { draws, clips } = parseBasicFrame(words)
+    if (mode === 0) assert.equal(draws, 0, `basic frame, coordinate system ${cs}: box in front of the near plane drew`)
+    else {
+      assert.equal(draws, 1, `basic frame, coordinate system ${cs}: box in view did not draw`)
+      clips[0].forEach((v, i) => assert(Math.abs(v - expectedClip.elements[i]) <= 2e-5 * (1 + Math.abs(expectedClip.elements[i])), `basic clip cs ${cs} ${i}: r188 ${expectedClip.elements[i]} Blood ${v}`))
+    }
+  }
+  for (const mode of [2, 3]) {
+    new Float64Array(e.memory.buffer, frameInputPtr, 2).set([cs, mode])
+    const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 2, outPtr, 200000))
+    const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
+    const { frameAddr, mainDraws } = parseLitFrame(words)
+    if (mode === 2) assert.equal(mainDraws, 0, `lit frame, coordinate system ${cs}: mesh in front of the near plane drew`)
+    else {
+      assert.equal(mainDraws, 1, `lit frame, coordinate system ${cs}: mesh in view did not draw`)
+      const frame = new Float32Array(e.memory.buffer, frameAddr, 196)
+      for (let i = 0; i < 16; i++) assert(Math.abs(frame[i] - expectedProjection.elements[i]) <= 2e-5 * (1 + Math.abs(expectedProjection.elements[i])), `lit projection cs ${cs} ${i}: r188 ${expectedProjection.elements[i]} Blood ${frame[i]}`)
+    }
+  }
+}
+
+// A Clock or Timer made in GAME.start sees the host startup time, not zero.
+{
+  const gameDir = mkdtempSync(join(tmpdir(), 'threeblood-tickgame-'))
+  try {
+    writeFileSync(join(gameDir, 'package.blood'), `Package {
+    name: "tickgame"
+    src: "."
+    entry: "tickgame.root"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+    writeFileSync(join(gameDir, 'main.blood'), `namespace tickgame
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, timer: three.Timer, clock: three.Clock, first: bool = true }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.PerspectiveCamera.new(50.0, width / height, 0.1, 100.0)
+    let scene = three.Scene.new()
+    let timer = three.Timer.new()
+    let clock = three.Clock.new()
+    clock.start()
+    App { renderer, scene, camera, timer, clock, first: true }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let _ = time
+    let _ = app.timer.update()
+    let seconds = if app.first { app.timer.getDelta() } else { app.clock.getDelta() }
+    app.first = false
+    app.renderer.setClearColor(0, seconds)
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+`)
+    execFileSync(resolve('tools/web/build'), [gameDir], { cwd: gameDir, stdio: 'inherit' })
+    const game = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(gameDir, 'dist/app.wasm'))))).exports
+    game.__wasm_call_ctors()
+    const capacity = 1024
+    const out = game.blood_alloc(capacity * 4, 16)
+    const app = game.start(64, 64, 1200)
+    assert(app !== 0, 'tickgame start failed')
+    const alpha = time => {
+      const n = game.frame(app, time, out, capacity)
+      assert(n > 0, 'tickgame frame failed')
+      const words = new Uint32Array(game.memory.buffer, out, n)
+      const end = words[6]
+      let at = 7
+      while (at < end) {
+        const cmd = words[at]
+        if (cmd === 1) at += 4 + words[at + 2] + words[at + 3]
+        else if (cmd === 2) {
+          assert.equal(words[at + 1], 0)
+          return floatOf(words[at + 5])
+        } else at += 3
+      }
+      throw Error('tickgame frame has no draw command')
+    }
+    const timerDelta = alpha(1216)
+    assert(Math.abs(timerDelta - 0.016) < 1e-6, `Timer made at startup advanced by ${timerDelta}`)
+    const clockDelta = alpha(1280)
+    assert(Math.abs(clockDelta - 0.08) < 1e-6, `Clock started at startup advanced by ${clockDelta}`)
+  } finally { rmSync(gameDir, { recursive: true, force: true }) }
+}
+
+console.log(total, 'camera, raycast, frustum, frame and time values matched r188')

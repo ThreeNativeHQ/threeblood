@@ -4,9 +4,33 @@ namespace three
 priv struct Skeleton { inverses: Vec<f64> }
 
 // The nodes of one skinned hierarchy by glTF node and its bones by joint. The PART word of its root holds the rig.
-priv struct Rig { skeleton: std.web.Ref<Skeleton>, nodes: Vec<Option<Object3D>>, bones: Vec<Option<Object3D>> }
+// users counts the root and every skinned mesh bound to it, so a mesh moved out of the tree keeps the rig alive.
+priv struct Rig { skeleton: std.web.Ref<Skeleton>, nodes: Vec<Option<Object3D>>, bones: Vec<Option<Object3D>>, users: u64 = 1 }
 
 priv fn rigOf(root: Object3D) -> std.web.Ref<Rig> { std.web.Ref.from_id<Rig>(partOf(root, SKELETON)) }
+
+priv fn retainRig(rig: std.web.Ref<Rig>) { rig.edit { r => r.users += 1 } }
+priv fn releaseRig(rig: std.web.Ref<Rig>) {
+    let left = rig.edit { r => r.users -= 1; r.users }
+    if left == 0 { rig.free() }
+}
+
+// r188 binds the skeleton to the skinned mesh itself, so it still skins after the mesh leaves its GLTF group.
+priv fn bindMeshRig(mesh: Object3D, rig: std.web.Ref<Rig>) {
+    let previous = if hasExtra(mesh) { extra(mesh).edit { e => e.rig } } else { 0 }
+    if previous == rig.id() { return }
+    if previous != 0 { releaseRig(std.web.Ref.from_id<Rig>(previous)) }
+    retainRig(rig)
+    extra(mesh).edit { e => e.rig = rig.id() }
+}
+
+priv fn meshRig(mesh: Object3D) -> Option<std.web.Ref<Rig>> {
+    if hasExtra(mesh) {
+        let id = extra(mesh).edit { e => e.rig }
+        if id != 0 { return .Some(std.web.Ref.from_id<Rig>(id)) }
+    }
+    .None
+}
 
 priv fn openRig(root: Object3D, skeleton: std.web.Ref<Skeleton>) {
     let joints = skeleton.edit { s => s.inverses.len()/16 }
@@ -22,8 +46,10 @@ priv fn openRig(root: Object3D, skeleton: std.web.Ref<Skeleton>) {
             if joint < joints { rig.bones[joint] = .Some(node) }
         }
     }
+    let holder = std.web.Ref.new(move rig)
     setState(root, SKELETON, true)
-    put64(cell(root, PART, 8), std.web.Ref.new(move rig).id())
+    put64(cell(root, PART, 8), holder.id())
+    root.traverse { node => if node.isSkinnedMesh() { bindMeshRig(node, holder) } }
 }
 priv fn gltfId(node: Object3D) -> Option<u64> { if hasExtra(node) { extra(node).edit { e => e.gltfNode } } else { .None } }
 

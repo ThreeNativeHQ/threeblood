@@ -39,7 +39,7 @@ if(import.meta.filename===process.argv[1]) await withTwoPassCube(cwd=>browser(cw
     }
     device.pushErrorScope('validation')
     for(let i=0;i<100;i++){
-      const app=e.start(64,64)
+      const app=e.start(64,64,0)
       const draw=await replay(device,canvas)
       const n=e.frame(app,i,ptr,1024)
       draw(new Uint32Array(e.memory.buffer,ptr,n),new Float32Array(e.memory.buffer,ptr,n),n)

@@ -69,7 +69,7 @@ async function start() {
     }
     wasm.blood_free(reportPointer, 24)
   } else {
-    app = wasm.start(innerWidth, innerHeight)
+    app = wasm.start(innerWidth, innerHeight, performance.now())
   }
   let words, floats, resized = false
   function views() {
@@ -182,7 +182,7 @@ async function startThreads() {
     else if (!stopped) fail(error)
   }
   worker.postMessage({
-    type: 'init', width: innerWidth, height: innerHeight,
+    type: 'init', width: innerWidth, height: innerHeight, time: performance.now(),
     close: new URLSearchParams(location.search).get('view') === 'close' ? 1 : 0
   })
   await waiting

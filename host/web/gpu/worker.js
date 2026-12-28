@@ -139,7 +139,7 @@ async function init(message) {
     }
     wasm.blood_free(reportPointer, 24)
   } else {
-    app = wasm.start(message.width, message.height)
+    app = wasm.start(message.width, message.height, message.time)
   }
   postMessage({ type: 'ready', packets, stress })
 }

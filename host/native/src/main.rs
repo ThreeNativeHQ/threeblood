@@ -258,7 +258,7 @@ fn load_replay(path: &Path, view_name: &str) -> Result<ReplayView, String> {
 
 // --- app library ---
 
-type StartFn = unsafe extern "C" fn(f64, f64) -> u64;
+type StartFn = unsafe extern "C" fn(f64, f64, f64) -> u64;
 type StressStartFn = unsafe extern "C" fn(f64, f64, *const u8, u64, u32) -> u64;
 type ResizeFn = unsafe extern "C" fn(u64, f64, f64);
 type FrameFn = unsafe extern "C" fn(u64, f64, *mut u32, u64) -> u32;
@@ -292,7 +292,7 @@ fn files_blob(assets: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl AppSource {
-    fn load(app_path: &Path, assets: Option<&Path>, view: u32) -> Result<Self, String> {
+    fn load(app_path: &Path, assets: Option<&Path>, view: u32, clock_start: Instant) -> Result<Self, String> {
         let library = unsafe { libloading::Library::new(app_path) }
             .map_err(|error| format!("{}: {error}", app_path.display()))?;
         let frame_fn: FrameFn = unsafe {
@@ -318,7 +318,8 @@ impl AppSource {
             unsafe { start(1280.0, 720.0, files.as_ptr(), files.len() as u64, view) }
         } else {
             let start = unsafe { library.get::<StartFn>(b"start\0").map_err(missing)? };
-            unsafe { start(1280.0, 720.0) }
+            let startup_ms = clock_start.elapsed().as_secs_f64() * 1000.0;
+            unsafe { start(1280.0, 720.0, startup_ms) }
         };
         if app == 0 {
             return Err("start failed".into());
@@ -555,7 +556,8 @@ struct AppJob {
 }
 
 fn app_loop(job: AppJob) {
-    let mut source = Source::App(match AppSource::load(&job.app_path, Some(&job.assets), job.view) {
+    let clock_start = Instant::now();
+    let mut source = Source::App(match AppSource::load(&job.app_path, Some(&job.assets), job.view, clock_start) {
         Ok(source) => source,
         Err(error) => {
             let _ = job.ready.send(Err(error));
@@ -576,7 +578,6 @@ fn app_loop(job: AppJob) {
         let _ = job.retired.send(source);
         return;
     }
-    let clock_start = Instant::now();
     let mut out = vec![0u32; FRAME_CAPACITY];
     let mut free = vec![
         Packet {
@@ -1348,6 +1349,7 @@ impl ApplicationHandler for MeasureApp {
 fn window(env: &Env, args: &[String]) -> Result<(), String> {
     let first = args.first().ok_or("usage: threeblood-host <app.so> [assets dir]")?;
     let first = Path::new(first);
+    let clock_start = Instant::now();
     let (feed, report) = if !is_dump(first) && env.threads == 2 {
         let assets = args
             .get(1)
@@ -1364,7 +1366,7 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
             Source::Replay(load_replay(first, &env.view)?)
         } else {
             let assets = args.get(1).map(Path::new);
-            Source::App(AppSource::load(first, assets, view_code(&env.view)?)?)
+            Source::App(AppSource::load(first, assets, view_code(&env.view)?, clock_start)?)
         };
         let report = match source.report() {
             Ok(report) => report,
@@ -1394,7 +1396,7 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
             gpu: None,
             rows: Vec::new(),
             step: 0,
-            clock_start: Instant::now(),
+            clock_start,
             settle_start: None,
             profile_start: None,
             prev_present: None,
@@ -1448,6 +1450,7 @@ fn main() {
                         Path::new(app_path),
                         rest.get(1).map(Path::new),
                         view,
+                        Instant::now(),
                     )?))
                 };
                 offscreen(&env, feed)
