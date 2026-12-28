@@ -28,6 +28,15 @@ export async function native(folder, blood) {
   const [some, more] = [capture(folder + '/gpu', '2', '3'), capture(folder + '/gpu', '2', '103')]
   assert.deepEqual([some.live, more.live], [picture.live, picture.live])
   console.log('native 100 create and destroy cycles keep', more.live, 'live objects')
+  // Without a mode the host opens a window. It runs until the user closes it, here until the timeout.
+  for (const name of ['gpu', 'cube']) {
+    const app = folder + '/' + name
+    const run = spawnSync(app + '/threeblood-host', [app + '/app.so'], {
+      env: { ...process.env, STRESS_MODE: '', WAYLAND_DISPLAY: '' }, encoding: 'utf8', timeout: 3000,
+    })
+    assert.deepEqual([run.signal, run.stderr], ['SIGTERM', ''], 'The window of ' + name + ' stopped')
+  }
+  console.log('native windows of both apps run without an error')
   const shader = capture(folder + '/gpu', '3', '4'), write = capture(folder + '/gpu', '4', '4')
 
   mkdirSync(folder + '/web')

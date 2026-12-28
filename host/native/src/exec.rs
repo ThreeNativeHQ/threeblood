@@ -25,7 +25,7 @@ const FIRST: usize = 4;
 pub struct Inbox {
     records: Mutex<Vec<Vec<u32>>>,
     reported: Mutex<HashSet<(u32, u32)>>,
-    /// The object of the command that runs now. wgpu does not name the buffer in each message.
+    /// The object of the write that runs now, or 0. wgpu does not name it in each message.
     current: AtomicU32,
     lost: AtomicBool,
     /// True once the app draws with command streams. Older apps cannot read errors, so the host stops.
@@ -667,6 +667,7 @@ impl Exec {
                     self.inbox.current.store(id, Ordering::Relaxed);
                     let data = unsafe { memory(source, count as usize) };
                     self.queue.write_buffer(self.buffer(id)?, offset as u64, data);
+                    self.inbox.current.store(0, Ordering::Relaxed);
                 }
                 17 => {
                     self.submit();
@@ -677,6 +678,7 @@ impl Exec {
                         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: w.some()?, rows_per_image: w.some()? };
                     let data = unsafe { memory(source, count as usize) };
                     self.queue.write_texture(place, data, layout, size);
+                    self.inbox.current.store(0, Ordering::Relaxed);
                 }
                 18 => {
                     pass = self.begin_render(w, canvas)?;
@@ -823,7 +825,11 @@ impl Exec {
         self.commands(commands, canvas)?;
         for id in destroys {
             match self.objects.get_mut(*id as usize).map(|object| std::mem::replace(object, Object::None)) {
-                Some(Object::Buffer(buffer)) => buffer.destroy(),
+                Some(Object::Buffer(buffer)) => {
+                    // The app can free the target of a read that is still on the way.
+                    self.reads.retain(|read| read.id != *id);
+                    buffer.destroy()
+                }
                 Some(Object::Texture(texture)) => texture.destroy(),
                 None | Some(Object::None) => return Err(format!("Unknown GPU object {id}")),
                 Some(_) => {}
@@ -857,5 +863,32 @@ mod tests {
         // Later frames do nothing.
         exec.execute(&[4 << 8 | 1, 5, 16, 64], &[], &[], None).unwrap();
         assert_eq!(exec.live(), 1);
+    }
+
+    #[test]
+    fn destroy_cancels_a_read_and_errors_name_the_right_object() {
+        let inbox = Arc::<Inbox>::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
+        let mut exec = Exec::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
+        inbox.streams.store(true, Ordering::Relaxed);
+        let (data, mut target) = ([7u32; 4], [1u32; 4]);
+        let (from, to) = (data.as_ptr() as u64, target.as_mut_ptr() as u64);
+        let commands = [
+            6 << 8 | 16, 4, 0, from as u32, (from >> 32) as u32, 16, // write
+            6 << 8 | 39, 4, 0, 16, to as u32, (to >> 32) as u32, // read
+        ];
+        exec.execute(&[4 << 8 | 1, 4, 16, 12], &commands, &[], None).unwrap();
+        exec.collect(true);
+        assert_eq!(unsafe { std::ptr::read_volatile(&target) }, data);
+        target = [1; 4];
+        exec.execute(&[], &commands, &[4], None).unwrap();
+        exec.collect(true);
+        assert_eq!(unsafe { std::ptr::read_volatile(&target) }, [1; 4], "The app can free the target of a destroyed buffer");
+        inbox.fault("an error without a label");
+        let mut out = [0u32; 64];
+        inbox.feed(&mut out);
+        assert_eq!(out[2..5], [READ, 3, 4]);
+        assert_eq!((out[5], out[7]), (VALIDATION, 0));
     }
 }

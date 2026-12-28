@@ -149,6 +149,28 @@ export async function failures(dist) {
     assert.deepEqual(await shown(page, await shot(page)), cells, 'Readback bytes after 100 cycles')
     console.log('100 create and destroy cycles keep', before[0], 'live objects,', before[1], 'buffers and textures')
   })
+  await open(dist, async page => {
+    await frame(page, 500)
+    await frame(page, 500)
+    // Object 900 is a buffer that dies with a read on the way. Object 901 gets one row without a row length.
+    const target = await page.evaluate(async () => {
+      const at = window.wasm.blood_alloc(256, 16), words = new Uint32Array(window.wasm.memory.buffer, at, 64)
+      const text = value => [value.length, ...new Uint32Array(new TextEncoder().encode(value.padEnd(Math.ceil(value.length / 4) * 4)).buffer)]
+      const texture = [901, 1, 1, 1, 1, 1, 2, ...text('2d'), ...text('rgba8unorm')]
+      const creates = [4 << 8 | 1, 900, 16, 12, texture.length + 1 << 8 | 2, ...texture]
+      const commands = [6 << 8 | 39, 900, 0, 16, at + 192, 0, 14 << 8 | 17, 901, 0, 0, 0, 0, 1, 1, 1, at + 192, 0, 4, 0, 0]
+      words.fill(1)
+      words.set([...creates, ...commands, 900, 901])
+      const end = at + creates.length * 4
+      window.exec.execute([4, 16, 1280, 720, 1280, 720, 0, at, 0, creates.length, end, 0, commands.length, end + commands.length * 4, 0, 2])
+      await window.device.queue.onSubmittedWorkDone()
+      await new Promise(done => setTimeout(done, 100))
+      return [...words.subarray(48, 52)]
+    })
+    assert.equal(await alert(page), '')
+    assert.deepEqual(target, [1, 1, 1, 1], 'The app can free the target of a destroyed buffer')
+    console.log('destroy cancels a read, and one row needs no row length')
+  })
   for (const [kind, name, time] of [[1, 'shader', 3000], [2, 'validation', 4000]]) {
     await open(dist, async page => {
       for (let i = 0; i < 4; i++) await frame(page, time)

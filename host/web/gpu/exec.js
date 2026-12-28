@@ -169,8 +169,9 @@ export function executor(device, canvas, memory, push, show) {
     for (const read of reads) finishRead(read)
     reads = []
   }
-  function finishRead({ id, buffer, size, target }) {
+  function finishRead({ id, source, buffer, size, target }) {
     buffer.mapAsync(GPUMapMode.READ).then(() => {
+      if (objects[id] !== source) return // The app destroyed the buffer and can free the target.
       // The memory can have a new buffer after it grew. The address stays.
       new Uint8Array(memory.buffer, target, size).set(new Uint8Array(buffer.getMappedRange()))
       push(READ, [id])
@@ -187,7 +188,7 @@ export function executor(device, canvas, memory, push, show) {
     17() {
       const target = place(), extent = size(), source = address(), count = u()
       if (encoder) submit()
-      device.queue.writeTexture(target, bytes, { offset: source, bytesPerRow: u(), rowsPerImage: u() }, extent)
+      device.queue.writeTexture(target, bytes, { offset: source, bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) }, extent)
     },
     18() {
       const depth = u(), depthOps = u(), depthClearValue = f(), stencil = flag(), stencilOps = u(), stencilClearValue = u()
@@ -230,13 +231,13 @@ export function executor(device, canvas, memory, push, show) {
     37() { const to = texels(), from = place(); if (from.texture) commands().copyTextureToBuffer(from, to, size()) },
     38() { const from = place(), to = place(); if (from.texture && to.texture) commands().copyTextureToTexture(from, to, size()) },
     39() {
-      const id = u(), offset = u(), size = u(), target = address()
+      const id = u(), source = get(id), offset = u(), size = u(), target = address()
       const buffer = device.createBuffer({ label: '#' + id, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-      commands().copyBufferToBuffer(get(id), offset, buffer, 0, size)
-      reads.push({ id, buffer, size, target })
+      commands().copyBufferToBuffer(source, offset, buffer, 0, size)
+      reads.push({ id, source, buffer, size, target })
     }
   }
-  const texels = () => ({ buffer: get(u()), offset: u(), bytesPerRow: u(), rowsPerImage: u() })
+  const texels = () => ({ buffer: get(u()), offset: u(), bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) })
 
   function runCommands(start, count) {
     for (at = start; at < start + count;) {
