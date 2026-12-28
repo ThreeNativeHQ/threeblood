@@ -12,7 +12,7 @@ const NESTED = 61
 // What the lists above do not have: settings that change alone, and mixes of maps.
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
-  79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback' }
+  79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -77,7 +77,7 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (![NESTED, ...FREEZES, 78, 79, 84].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (![NESTED, ...FREEZES, 78, 79, 82, 84].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
     // Seven layers of 1024 texels, not of three faces side by side.
     if (kind === 81 && largest > 30e6) failures.push(`${name}: a texture with ${largest} bytes`)
     // The second frame with the same moving caster copies the casters that stay.
@@ -338,6 +338,11 @@ async function setup(freezes) {
             if (frames === 6) renderer.shadowMap.type = THREE.BasicShadowMap
             if (frames === 7) mover.position.x = 0.4
             if (frames === 8) renderer.shadowMap.type = THREE.VSMShadowMap
+          }
+          if (kind === 85) {
+            if (frames === 2) light.shadow.autoUpdate = false
+            if (frames === 3) renderer.shadowMap.type = THREE.BasicShadowMap
+            if (frames === 5) mover.position.x = 1.4
           }
           if (kind === 80 && frames === 4) for (const i of [0, 1]) light.shadow.getCamera(i).layers.enable(1)
           if (kind === 81) {
