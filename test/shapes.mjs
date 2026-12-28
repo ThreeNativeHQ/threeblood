@@ -7,11 +7,20 @@ import * as THREE from 'three'
 import { browser } from './reference/browser.mjs'
 import { difference } from './reference/capture.mjs'
 import { hook, ready } from './reference/gpu.mjs'
+import { named } from '../host/web/gpu/trap.js'
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/shapes', 'shapes_test.root', 'dist/shapes.wasm'], { stdio: 'inherit' })
-const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/shapes.wasm'))
+const wasmBytes = readFileSync('dist/shapes.wasm')
+const { instance: { exports: e } } = await WebAssembly.instantiate(wasmBytes)
 e.__wasm_call_ctors()
+
+async function freshEngine() {
+  const { instance: { exports: fresh } } = await WebAssembly.instantiate(wasmBytes)
+  const engine = named(fresh)
+  engine.__wasm_call_ctors()
+  return engine
+}
 
 const ARGS = 8192
 const OUT = 1 << 20
@@ -599,6 +608,33 @@ run('cross-type copy into a shape exports BufferGeometry', () => {
   const ref = new THREE.SphereGeometry(2, 7, 5)
   const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
   compareLoaded('cross copy reloaded', loaded, ref)
+})
+for (const [name, kind] of [['plane', 0], ['box', 1]]) {
+  run(name + ' two-copy exports the copied buffers', () => {
+    const n = e.twoCopyJSON(kind, outPtr, OUT)
+    assert(n >= 0, 'twoCopyJSON overflow')
+    const parsed = JSON.parse(readText(n))
+    const ref = new THREE.BufferGeometry().copy(new THREE.SphereGeometry(2, 7, 5))
+    assert.equal(parsed.type, 'BufferGeometry', name + ' two-copy type')
+    assert.equal(parsed.width, undefined, name + ' two-copy has no stale width')
+    assert.equal(parsed.widthSegments, undefined, name + ' two-copy has no stale segments')
+    assert.ok(parsed.data, name + ' two-copy data')
+    compareJSON(normalizeJSON(parsed), normalizeJSON(JSON.parse(JSON.stringify(ref.toJSON()))), name + ' two-copy JSON')
+    const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
+    compareLoaded(name + ' two-copy reloaded', loaded, ref)
+  })
+}
+{
+  const engine = await freshEngine()
+  assert.throws(() => engine.sourceDisposeHandle(), /ThreeBlood: the app used a disposed object/, 'a disposed source handle traps while its outline stays serializable')
+}
+run('derived source dispose releases GPU buffers', () => {
+  const frameCap = 4096
+  const framePtr = e.blood_alloc(frameCap * 4, 16)
+  assert(framePtr, 'frame allocation')
+  try {
+    assert.equal(e.sourceDisposeGPU(framePtr, frameCap), 7, 'source dispose frees GPU buffers, outline JSON stays readable, draw allocated')
+  } finally { e.blood_free(framePtr, frameCap * 4) }
 })
 
 // ---- every shape draws the same picture as r188 ----

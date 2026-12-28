@@ -551,6 +551,75 @@ pub fn derivedSourceDisposeJSON(kind: u32, shape: u32, args: [f64], mut out: [f6
     cursor.to_f64()
 }
 
+@export("twoCopyJSON")
+pub fn twoCopyJSON(kind: u32, mut out: [f64]) -> f64 {
+    let sphere = three.SphereGeometry.new(2.0, 7.0, 5.0)
+    let text = ""
+    if kind == 0 {
+        let a = three.PlaneGeometry.new(8.0, 4.0, 2.0, 3.0)
+        let _ = a.copyFrom(sphere)
+        let b = three.PlaneGeometry.new(3.0, 2.0, 1.0, 1.0)
+        let _ = b.copyFrom(a)
+        text = three.BufferGeometry.toJSON(b)
+        a.dispose()
+        b.dispose()
+    } else {
+        let a = three.BoxGeometry.new(2.0, 3.0, 4.0, 2.0, 2.0, 2.0)
+        let _ = a.copyFrom(sphere)
+        let b = three.BoxGeometry.new(1.0, 1.0, 1.0)
+        let _ = b.copyFrom(a)
+        text = three.BufferGeometry.toJSON(b)
+        a.dispose()
+        b.dispose()
+    }
+    sphere.dispose()
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+// The outline keeps its serializer data after the app's handle is disposed, and that handle traps.
+@export("sourceDisposeHandle")
+pub fn sourceDisposeHandle() -> f64 {
+    let base = three.SphereGeometry.new(1.0, 4.0, 2.0)
+    let edges = three.EdgesGeometry.new(base, 30.0)
+    base.dispose()
+    let text = three.BufferGeometry.toJSON(edges)
+    edges.dispose()
+    if base.getAttribute("position") is .Some(p) { return text.len.to_f64() + p.count() }
+    text.len.to_f64()
+}
+
+@export("sourceDisposeGPU")
+pub fn sourceDisposeGPU(mut frame: [u32]) -> u32 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(400.0, 300.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera.position.set(0.0, 0.0, 5.0)
+    let scene = three.Scene.new()
+    let material = three.MeshBasicMaterial.new(.{ color: 0x44aa88 })
+    let base = three.SphereGeometry.new(0.8, 8.0, 6.0)
+    let mesh = three.Mesh.new(base, material)
+    let _ = scene.add(mesh)
+    let flags: u32 = 0
+    let before = three.gpu.live()
+    renderer.render(scene, camera)
+    let _ = renderer.flush(mut frame)
+    let drawn = three.gpu.live()
+    if drawn > before { flags |= 1u32 }
+    let edges = three.EdgesGeometry.new(base, 30.0)
+    base.dispose()
+    let after = three.gpu.live()
+    if after + 2 == drawn { flags |= 2u32 }
+    if three.BufferGeometry.toJSON(edges).len > 0 { flags |= 4u32 }
+    let _ = scene.remove(mesh)
+    edges.dispose()
+    material.dispose()
+    renderer.dispose()
+    flags
+}
+
 @export("sharedDispose")
 pub fn sharedDispose(mut out: [f64]) -> f64 {
     let g1 = three.SphereGeometry.new(1.0, 5.0, 4.0)

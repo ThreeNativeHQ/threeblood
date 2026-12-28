@@ -20,6 +20,8 @@ pub struct BoxGeometryParameters {
 
 priv struct GeometryState {
     generation: u32 = 0
+    // Generation of the private handles that derived geometries keep for their source.
+    retainGeneration: u32 = 0
     slot: u32 = 0
     name: str = ""
     typeName: str = "BufferGeometry"
@@ -52,6 +54,8 @@ pub struct BufferGeometry {
     priv ptr: u64 = 0
     priv generation: u32 = 0
     priv slot: u32 = 0
+    // A private handle that only serializes the source of EdgesGeometry or WireframeGeometry.
+    priv retained: bool = false
     pub id: u32 = 0
 }
 
@@ -93,18 +97,20 @@ pub fn BufferGeometry.new() -> BufferGeometry {
         let next = old.generation + 1u32
         let out = state
         out.generation = next
+        out.retainGeneration = next
         out.slot = slot
         std.web.store<GeometryState>(freePtr, out)
         allocationStore().edit { s => s.liveBytes += std.mem.size_of<GeometryState>() }
-        BufferGeometry { ptr: freePtr, generation: next, slot, id }
+        BufferGeometry { ptr: freePtr, generation: next, slot, id, retained: false }
     } else {
         let out = state
         out.generation = 1u32
+        out.retainGeneration = 1u32
         out.slot = slot
         let r = std.web.Ref.new<GeometryState>(out)
         let ptr = std.web.Ref.id(r)
         allocRegisterGeometry(ptr, std.mem.size_of<GeometryState>())
-        BufferGeometry { ptr, generation: 1u32, slot, id }
+        BufferGeometry { ptr, generation: 1u32, slot, id, retained: false }
     }
 }
 
@@ -118,7 +124,7 @@ pub fn BufferGeometry.fromData(dataPtr: u64) -> BufferGeometry {
 priv fn geomRef(ptr: u64) -> std.web.Ref<GeometryState> { refFrom<GeometryState>(ptr) }
 
 priv fn geomEdit<R>(g: BufferGeometry, apply: (mut GeometryState) -> R from { apply }) -> R {
-    let gen = geomRef(g.ptr).edit { s => s.generation }
+    let gen = geomRef(g.ptr).edit { s => if g.retained { s.retainGeneration } else { s.generation } }
     if gen != g.generation { std.web.stale() }
     geomRef(g.ptr).edit(apply)
 }
@@ -129,7 +135,10 @@ priv fn geometryChanged(g: BufferGeometry) {
     if g.ptr == 0 || g.id == 0 { return }
     release(GEOMETRY_GONE, g.slot.to_u64())
 }
-priv fn geometryLive(g: BufferGeometry) -> bool { g.ptr != 0 && geomRef(g.ptr).edit { s => s.generation } == g.generation }
+priv fn geometryLive(g: BufferGeometry) -> bool {
+    if g.ptr == 0 { return false }
+    geomRef(g.ptr).edit { s => (if g.retained { s.retainGeneration } else { s.generation }) == g.generation }
+}
 // The next draw reads the bounding sphere again.
 priv fn boundsChanged(g: BufferGeometry) {
     if gpu.cache() != 0 { cacheRef().edit { c => if g.slot.to_u64() < c.geometries.len() { c.geometries[g.slot.to_u64()].bounded = false } } }
@@ -1192,25 +1201,19 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         if sameType {
             match sourceShape {
                 .Some(sh) => { s.shapeParameters = .Some(shapeParametersCopy(sh)) }
-                .None => {}
+                .None => { s.shapeParameters = .None }
             }
+            s.parameters = paramsCopy(sourceParams)
         } else {
             s.shapeParameters = .None
             s.parameters = .None
-        }
-        if s.parameters is .Some(_) && sourceParams is .Some(_) {
-            s.parameters = paramsCopy(sourceParams)
         }
     }
     if oldIndex is .Some(a) { attrReleaseRef(a, true) }
     releaseAttrMap(oldAttrs)
     releaseMorphMap(oldMorphs)
-    if sameType && sourceShape is .Some(sh) {
-        shapeParametersRetain(sh)
-        if oldShape is .Some(os) { shapeParametersRelease(os) }
-    } else if !sameType {
-        if oldShape is .Some(os) { shapeParametersRelease(os) }
-    }
+    if sameType && sourceShape is .Some(sh) { shapeParametersRetain(sh) }
+    if oldShape is .Some(os) { shapeParametersRelease(os) }
     g
 }
 
@@ -1248,8 +1251,8 @@ priv fn shapeParametersCopy(source: ShapeParameters) -> ShapeParameters {
 
 priv fn shapeParametersRetain(sp: ShapeParameters) {
     match sp {
-        .Edges(p) => geometryRetain(p.geometry)
-        .Wireframe(p) => geometryRetain(p.geometry)
+        .Edges(p) => geometryAddRef(p.geometry)
+        .Wireframe(p) => geometryAddRef(p.geometry)
         _ => {}
     }
 }
@@ -1263,18 +1266,24 @@ priv fn shapeParametersRelease(sp: ShapeParameters) {
     }
 }
 
-priv fn geometryRetain(g: BufferGeometry) {
+// Keeps the source data of an outline alive and returns the private handle that serializes it.
+priv fn geometryRetain(g: BufferGeometry) -> BufferGeometry {
+    if g.ptr == 0 { return BufferGeometry {} }
+    let gen = geomEdit(g) { s =>
+        s.geometryOwners += 1
+        s.retainGeneration
+    }
+    let slot = geomEdit(g) { s => s.slot }
+    BufferGeometry { ptr: g.ptr, generation: gen, slot, id: g.id, retained: true }
+}
+
+priv fn geometryAddRef(g: BufferGeometry) {
     if g.ptr != 0 { geomEdit(g) { s => s.geometryOwners += 1 } }
 }
 
-priv fn geometryRelease(g: BufferGeometry) {
-    if g.ptr == 0 { return }
-    let remaining = geomEdit(g) { s =>
-        if s.geometryOwners > 0 { s.geometryOwners -= 1 }
-        s.geometryOwners
-    }
-    if remaining > 0 { return }
-    let slot = geomEdit(g) { s => s.slot }
+// Frees the data of a geometry whose last owner is gone: its attributes, retired list and
+// shape parameters. Its GPU entry and slot were released by dispose.
+priv fn freeGeometryData(g: BufferGeometry) {
     let index = borrowIndex(g)
     let indirect = borrowIndirect(g)
     let attrs = borrowAttributes(g)
@@ -1285,10 +1294,9 @@ priv fn geometryRelease(g: BufferGeometry) {
         let next = s.generation + 1u32
         s = newGeometryState()
         s.generation = next
+        s.retainGeneration = next
     }
     allocUnregisterGeometry(g.ptr, std.mem.size_of<GeometryState>())
-    // A frame in progress can still draw the row of this slot, so the slot becomes free with the row.
-    if gpu.cache() == 0 { allocFreeGeometrySlot(slot) } else { release(GEOMETRY_FREED, slot.to_u64()) }
     if index is .Some(a) { attrReleaseRef(a, true) }
     if indirect is .Some(a) { attrReleaseRef(a, true) }
     releaseAttrMap(attrs)
@@ -1297,15 +1305,34 @@ priv fn geometryRelease(g: BufferGeometry) {
     if shape is .Some(sp) { shapeParametersRelease(sp) }
 }
 
+priv fn geometryRelease(g: BufferGeometry) {
+    if g.ptr == 0 { return }
+    let remaining = geomEdit(g) { s =>
+        if s.geometryOwners > 0 { s.geometryOwners -= 1 }
+        s.geometryOwners
+    }
+    if remaining == 0 { freeGeometryData(g) }
+}
+
 // Frees the CPU geometry, its attributes and its retired attribute list. Its GPU buffers are
 // released too; handles and attributes shared elsewhere stay valid. A source geometry that
-// EdgesGeometry or WireframeGeometry still holds stays alive until the derived one is disposed.
+// EdgesGeometry or WireframeGeometry still holds keeps its data for the outline's serializer,
+// while the app's own handle stops with use_after_free at its next use.
 pub fn BufferGeometry.dispose(g: BufferGeometry) {
     if g.ptr == 0 { return }
     let already = geomEdit(g) { s => s.disposed }
     if already { return }
-    geomEdit(g) { s => s.disposed = true }
-    geometryRelease(g)
+    let (slot, owners, retainGen) = geomEdit(g) { s =>
+        s.disposed = true
+        s.generation = s.generation + 1u32
+        if s.geometryOwners > 0 { s.geometryOwners -= 1 }
+        (s.slot, s.geometryOwners, s.retainGeneration)
+    }
+    // A frame in progress can still draw the row of this slot, so the slot becomes free with the row.
+    if gpu.cache() == 0 { allocFreeGeometrySlot(slot) } else { release(GEOMETRY_FREED, slot.to_u64()) }
+    if owners == 0 {
+        freeGeometryData(BufferGeometry { ptr: g.ptr, generation: retainGen, slot, id: g.id, retained: true })
+    }
 }
 
 // Frees every geometry, attribute, interleaved buffer and typed array allocation held by this
