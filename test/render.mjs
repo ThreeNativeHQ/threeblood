@@ -1,4 +1,5 @@
-import {compare} from './reference/capture.mjs'
+import {compare,difference} from './reference/capture.mjs'
+import {ready,hook} from './reference/gpu.mjs'
 import {browser} from './reference/browser.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync,spawnSync} from 'node:child_process'
@@ -76,8 +77,12 @@ fn make(scene: three.Object3D) -> Set {
     }
     set
 }
-fn drop(scene: three.Object3D, set: Set) {
-    for node in set.nodes { scene.remove(node); node.dispose() }
+// An instanced mesh that stays in the scene also gives its buffers back.
+fn drop(scene: three.Object3D, set: Set, stay: bool) {
+    for node in set.nodes {
+        if stay && node.isInstancedMesh() { node.visible = false } else { scene.remove(node) }
+        node.dispose()
+    }
     for geometry in set.geometries { geometry.dispose() }
     for material in set.materials { material.dispose() }
 }
@@ -90,11 +95,11 @@ if(import.meta.filename===process.argv[1]) {
     const render='app.renderer.render(app.scene, app.camera)'
     const source=readFileSync(file,'utf8').replace('renderer: three.WebGPURenderer }','renderer: three.WebGPURenderer, kept: Set }')
       .replace('App { scene, camera, cube, renderer }','App { scene, camera, cube, renderer, kept: Set {} }')
-      .replace(render,`drop(app.scene, app.kept)
+      .replace(render,`drop(app.scene, app.kept, false)
     app.kept = make(app.scene)
     let now = make(app.scene)
     ${render}
-    drop(app.scene, now)`)
+    drop(app.scene, now, true)`)
     writeFileSync(file,source+CYCLE)
     execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})
     await browser(cwd+'/dist',async page=>{
@@ -209,5 +214,114 @@ if(import.meta.filename===process.argv[1]) {
     writeFileSync(file,source)
     execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})
     await compare(cwd,'manual',false)
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+}
+
+// One scene in steps: 0 as made, 1 a mesh of a drawn batch gets a callback, 2 an override, 3 no override. The three
+// transparent panels have the same depth, and two of them share a batch.
+if(import.meta.filename===process.argv[1]) {
+  const cwd=mkdtempSync(tmpdir()+'/steps-')
+  try {
+    cpSync('examples/cube',cwd+'/steps',{recursive:true})
+    writeFileSync(cwd+'/steps/package.blood',readFileSync('examples/cube/package.blood','utf8').replaceAll('cube','steps'))
+    writeFileSync(cwd+'/steps/main.blood',`namespace steps
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, second: three.Object3D, step: u32 }
+fn tint(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { material.color.setHex(0xcc3311) }
+fn restore(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { if material.color.r > 0.5 { material.color.setHex(0x33aa55) } }
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x101820, 1)
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.z = 4
+    let scene = three.Scene.new()
+    let box = three.BoxGeometry.new(1, 1, 1)
+    let green = three.MeshBasicMaterial.new(.{ color: 0x33aa55 })
+    let first = three.Mesh.new(box, green)
+    first.position.set(-1, 1, 0)
+    let second = three.Mesh.new(box, three.MeshBasicMaterial.new(.{ color: 0x33aa55 }))
+    second.position.set(1, 1, 0)
+    scene.add(first)
+    scene.add(second)
+    let wide = three.BoxGeometry.new(1.5, 0.8, 0.1)
+    let tall = three.BoxGeometry.new(0.8, 1.5, 0.1)
+    let red = three.MeshBasicMaterial.new(.{ color: 0xee4433, transparent: true, opacity: 0.5 })
+    let blue = three.MeshBasicMaterial.new(.{ color: 0x3366ee, transparent: true, opacity: 0.6 })
+    let a = three.Mesh.new(wide, red)
+    a.position.set(-0.5, -1, 0)
+    let b = three.Mesh.new(tall, blue)
+    b.position.set(0, -1, 0)
+    let c = three.Mesh.new(wide, red)
+    c.position.set(0.5, -1, 0)
+    scene.add(a)
+    scene.add(b)
+    scene.add(c)
+    App { renderer, scene, camera, second, step: 0 }
+}
+pub fn animate(mut app: App, time: f64) {
+    let step = time.to_u32()
+    if step != app.step {
+        app.step = step
+        if step == 1 { app.second.onBeforeRender = tint; app.second.onAfterRender = restore }
+        if step == 2 { app.scene.overrideMaterial = three.MeshBasicMaterial.new(.{ color: 0x3355cc, opacity: 0.5 }) }
+        if step == 3 { app.scene.overrideMaterial = null }
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {}
+`)
+    execFileSync(resolve('tools/web/build'),['steps'],{cwd,stdio:'inherit'})
+    const picture=async page=>(await page.screenshot()).toString('base64')
+    const step=(page,i)=>page.evaluate(async i=>{await window.tick(i); await window.queue?.onSubmittedWorkDone()},i)
+    const queue=()=>{
+      const request=GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice=async function(...args){const device=await request.apply(this,args); window.queue=device.queue; return device}
+    }
+    await browser(cwd+'/dist',async page=>{
+      await ready(page)
+      const shots=[]
+      for(let i=0;i<4;i++){await step(page,i); shots.push(await picture(page))}
+      await browser('node_modules/three/build',async three=>{
+        await three.setViewportSize(page.viewportSize())
+        await three.evaluate(queue)
+        await three.evaluate(async()=>{
+          const T=await import('/three.webgpu.js')
+          document.body.style.margin=0
+          const renderer=new T.WebGPURenderer()
+          renderer.setSize(innerWidth,innerHeight)
+          renderer.setClearColor(0x101820,1)
+          await renderer.init()
+          renderer.domElement.style.display='block'
+          document.body.append(renderer.domElement)
+          const scene=new T.Scene(),camera=new T.PerspectiveCamera(60,innerWidth/innerHeight,.1,100)
+          camera.position.z=4
+          const mesh=(geometry,material,x,y)=>{const m=new T.Mesh(geometry,material); m.position.set(x,y,0); scene.add(m); return m}
+          const box=new T.BoxGeometry(),green=new T.MeshBasicMaterial({color:0x33aa55})
+          mesh(box,green,-1,1)
+          const second=mesh(box,new T.MeshBasicMaterial({color:0x33aa55}),1,1)
+          const wide=new T.BoxGeometry(1.5,.8,.1),tall=new T.BoxGeometry(.8,1.5,.1)
+          const red=new T.MeshBasicMaterial({color:0xee4433,transparent:true,opacity:.5}),blue=new T.MeshBasicMaterial({color:0x3366ee,transparent:true,opacity:.6})
+          mesh(wide,red,-.5,-1); mesh(tall,blue,0,-1); mesh(wide,red,.5,-1)
+          window.tick=step=>{
+            if(step===1){
+              second.onBeforeRender=(r,s,c,g,material)=>{material.color.setHex(0xcc3311)}
+              second.onAfterRender=(r,s,c,g,material)=>{if(material.color.getHex()===0xcc3311) material.color.setHex(0x33aa55)}
+            }
+            if(step===2) scene.overrideMaterial=new T.MeshBasicMaterial({color:0x3355cc,opacity:.5})
+            if(step===3) scene.overrideMaterial=null
+            renderer.render(scene,camera)
+          }
+        })
+        const failed=[]
+        for(let i=0;i<4;i++){
+          await step(three,i)
+          const result=await three.evaluate(difference,[shots[i],await picture(three)])
+          console.log('render step',i,JSON.stringify(result))
+          if(result.within<.999||result.covered<.02) failed.push(i)
+        }
+        assert.deepEqual(failed,[],'steps that differ from r188')
+      })
+    },async page=>{await hook(page); await page.addInitScript(queue)})
   } finally {rmSync(cwd,{recursive:true,force:true})}
 }
