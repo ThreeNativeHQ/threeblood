@@ -57,6 +57,27 @@ const bomb = Buffer.from(data)
 bomb.writeUInt32BE(100000,jsonEnd+8+png.byteOffset+16)
 assert.equal(sample(bomb),0)
 
+// A load gives back the slots of its nodes: after a dispose of the scene, and by itself after an error late in the tree.
+const reload = bytes => {
+  new Uint8Array(e.memory.buffer,input,bytes.length).set(bytes)
+  return e.reload(input,bytes.length)
+}
+const visited = []
+const visit = id => { visited.push(id); json.nodes[id].children?.forEach(visit) }
+json.scenes[0].nodes.forEach(visit)
+assert.equal(visited.length,json.nodes.length)
+const late = change(d=>{
+  // The loader makes geometry only for materials without a texture.
+  for (const m of d.materials) delete m.pbrMetallicRoughness.baseColorTexture
+  d.nodes[visited.at(-1)].scale=[1,2]})
+for (const [name,bytes] of [['good file',data],['late error',late]]) {
+  const first = reload(bytes)
+  const memory = name === 'late error' && e.memory.buffer.byteLength
+  for (let i=0;i<(memory ? 3000 : 300);i++) reload(bytes)
+  assert.equal(reload(bytes),first,`Slots after many loads of a ${name}`)
+  if (memory) assert.equal(e.memory.buffer.byteLength,memory,'Memory after 3,000 failed loads')
+}
+
 await browser('node_modules/three',async page=>{
   await page.route('**/queue.js',route=>route.fulfill({path:'host/web/assets/queue.js',contentType:'text/javascript'}))
   await page.route('**/warden.glb',route=>route.fulfill({path:file,contentType:'model/gltf-binary'}))
