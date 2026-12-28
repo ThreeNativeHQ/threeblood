@@ -1059,6 +1059,34 @@ for (const [kind, name] of NODE_KINDS.entries()) {
   assert.equal(e.lightList(), empty + held.length + (list.hasLights && held[0] === light ? 10 : 0), 'lights()')
   total++
 }
+{
+  // NodeMaterialInstance: values of its own, and the nodes and the version of its node material.
+  const source = new THREE.MeshStandardNodeMaterial({ color: 0x336699, roughness: 0.3, name: 'source' }), node = THREE.TSL.vec3(1)
+  source.colorNode = node
+  const m = new THREE.NodeMaterialInstance(source), facts = []
+  const note = (...values) => facts.push(...values.map(Number))
+  note(m.isNodeMaterialInstance, m.isNodeMaterial, m.isMeshStandardNodeMaterial, m.nodeMaterial === source, m.type === 'NodeMaterialInstance', m.name === 'source', m.uuid === source.uuid, m.color.getHex(), m.roughness * 100, m.colorNode === node)
+  // The instance shares the Color object in r188, so an app sets a new one.
+  m.color = new THREE.Color(0xff0000)
+  m.roughness = 0.75
+  note(source.color.getHex(), source.roughness * 100)
+  source.needsUpdate = true
+  note(m.version, source.version)
+  m.needsUpdate = true
+  m.version = 9
+  note(m.version, source.version)
+  source.colorNode = null
+  source.emissiveNode = node
+  note(m.colorNode === null, m.emissiveNode === node, m.customProgramCacheKey() === source.uuid + ',' + source.version)
+  const copy = m.clone()
+  note(copy.isNodeMaterialInstance, copy.nodeMaterial === source, copy.color.getHex(), copy.roughness * 100, copy === m)
+  const other = new THREE.NodeMaterialInstance(new THREE.MeshStandardNodeMaterial())
+  other.copy(m)
+  note(other.nodeMaterial === source, other.color.getHex(), other.emissiveNode === node, source.isNodeMaterialInstance === true)
+  const at = e.blood_alloc(facts.length * 8, 8), count = e.instanceFacts(at, facts.length)
+  assert.deepEqual([...new Float64Array(e.memory.buffer, at, count)].map(v => Math.round(v * 1e6) / 1e6), facts.map(v => Math.round(v * 1e6) / 1e6), 'NodeMaterialInstance')
+  total += count
+}
 // The first material of a fresh runtime has row 0: the scene override slot must not read it as empty.
 const fresh = (await WebAssembly.instantiate(wasmModule)).exports
 fresh.__wasm_call_ctors()
