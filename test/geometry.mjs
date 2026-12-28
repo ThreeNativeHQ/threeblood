@@ -1093,6 +1093,14 @@ fn replace(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Obj
 fn fill(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
     let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new([-1.0f32, -1.0f32, 0.0f32, 1.0f32, -1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32], 3.0))
 }
+fn shorten(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    scene.children[0].geometry.setDrawRange(0.0, 6.0)
+    geometry.setDrawRange(6.0, 6.0)
+}
+fn lengthen(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    scene.children[0].geometry.setDrawRange(0.0, std.f64.INFINITY)
+    scene.children[1].geometry.setDrawRange(0.0, 6.0)
+}
 fn keep(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {}
 fn hooked(scene: three.Object3D, geometry: three.BufferGeometry, color: u32, x: f64, y: f64, call: fn(mut three.WebGPURenderer, three.Object3D, three.Object3D, three.BufferGeometry, three.Material, Option<three.GeometryGroup>)) {
     let mesh = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color }))
@@ -1144,6 +1152,17 @@ pub fn animate(mut app: App, time: f64) {
                 index.needsUpdate = true
             }
         }
+        // Draw ranges of warm geometries: in the pool, with buffers, and with instances. Then an empty range and a start below 0.
+        if step == 11 {
+            app.a.setDrawRange(6.0, 12.0)
+            app.b.setDrawRange(3.0, 15.0)
+            let twice = three.InstancedMesh.new(app.b, three.MeshBasicMaterial.new(.{ color: 0x77ddee }), 2)
+            for i: u32 in 0..2 { twice.setMatrixAt(i, three.Matrix4.new().makeTranslation(i.to_f64() * 3.0 - 1.5, -2.5, 0.0)) }
+            app.scene.add(twice)
+        }
+        if step == 12 { app.c.setDrawRange(0.0, 0.0); app.b.setDrawRange(-3.0, 9.0) }
+        // A callback changes the range for the draws after it, and the last callback sets it back.
+        if step == 13 { app.scene.children[4].onBeforeRender = shorten; app.scene.children[6].onBeforeRender = lengthen }
     }
     app.renderer.render(app.scene, app.camera)
 }
@@ -1159,7 +1178,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
     await browser(cwd + '/dist', async page => {
       await ready(page)
       const shots = []
-      for (let i = 0; i < 11; i++) { await step(page, i); shots.push(await picture(page)) }
+      for (let i = 0; i < 14; i++) { await step(page, i); shots.push(await picture(page)) }
       await browser('node_modules/three/build', async three => {
         await three.setViewportSize(page.viewportSize())
         await three.evaluate(queue)
@@ -1220,14 +1239,26 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
               const index = g.index
               g.setIndex(Array.from({ length: index.count + 30 }, (_, i) => index.getX(i % 24)))
             }
+            if (step === 11) {
+              a.setDrawRange(6, 12)
+              b.setDrawRange(3, 15)
+              const twice = new T.InstancedMesh(b, new T.MeshBasicMaterial({ color: 0x77ddee }), 2)
+              for (let i = 0; i < 2; i++) twice.setMatrixAt(i, new T.Matrix4().makeTranslation(i * 3 - 1.5, -2.5, 0))
+              scene.add(twice)
+            }
+            if (step === 12) { c.setDrawRange(0, 0); b.setDrawRange(-3, 9) }
+            if (step === 13) {
+              scene.children[4].onBeforeRender = () => { a.setDrawRange(0, 6); b.setDrawRange(6, 6) }
+              scene.children[6].onBeforeRender = () => { a.setDrawRange(0, Infinity); b.setDrawRange(0, 6) }
+            }
             renderer.render(scene, camera)
           }
         })
-        for (let i = 0; i < 11; i++) {
+        for (let i = 0; i < 14; i++) {
           await step(three, i)
           const result = await three.evaluate(difference, [shots[i], await picture(three)])
           console.log('geometry edit step', i, JSON.stringify(result))
-          assert(result.within >= .99999 && result.covered > .02, 'geometry edit step ' + i + ' differs from r188')
+          assert(result.within >= .99999 && result.covered > .005, 'geometry edit step ' + i + ' differs from r188')
           if (i) assert(shots[i] !== shots[i - 1], 'geometry edit step ' + i + ' changed nothing')
         }
         // Node 20 has no Float16Array, so the browser gives the reference.

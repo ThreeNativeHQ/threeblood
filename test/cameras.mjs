@@ -655,6 +655,17 @@ const programs = {
       traceList(hits)
     }
     assert(movedHits > 0, 'no hit on the reparented skinned mesh')
+    let partHits = 0
+    skin.geometry.setDrawRange(3, 3)
+    for (let i = 0; i < 4; i++) {
+      const o = new Vector3(skinOrigins[i * 3], skinOrigins[i * 3 + 1], skinOrigins[i * 3 + 2])
+      caster.set(o, new Vector3(skinTargets[i * 3], skinTargets[i * 3 + 1], skinTargets[i * 3 + 2]).sub(o).normalize())
+      const hits = caster.intersectObject(skin, false)
+      partHits += hits.length
+      traceList(hits)
+    }
+    skin.geometry.setDrawRange(0, Infinity)
+    assert(partHits < movedHits, 'the draw range of a loaded geometry limits the picks')
 
     // Material side on a box, a loaded quad, an instanced mesh and a mirrored mesh, from both sides.
     {

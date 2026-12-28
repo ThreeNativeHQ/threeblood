@@ -19,9 +19,9 @@ priv const I_USED: u32 = 16
 // One draw of a pass: an item, and what the sort needs.
 @derive(Copy) priv struct Draw { batch: u32, row: u32, tie: u32, groupOrder: f64, renderOrder: f64, z: f64 }
 // A draw of a frame with render callbacks: its place in items, and the material of the mesh before the callbacks.
-@derive(Copy) priv struct Late { item: u32, material: Material, batch: u32 = 0 }
-// One GPU draw: rows start to start+count of the order buffer.
-@derive(Copy) priv struct Run { batch: u32, start: u32, count: u32 }
+@derive(Copy) priv struct Late { item: u32, material: Material, batch: u32 = 0, range: [u32; 2] = [0, 0] }
+// One GPU draw: rows start to start+count of the order buffer, and the first index and the count of indices.
+@derive(Copy) priv struct Run { batch: u32, start: u32, count: u32, range: [u32; 2] }
 // The part of the tree below a group: until `end` in the order array, this group order applies.
 @derive(Copy) priv struct Scope { end: u32, order: f64 }
 
@@ -141,7 +141,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
     if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
-        index, batch: memo.batch, info: [memo.number, c.geometries[g].vertexAt, c.geometries[g].indexAt, bone]
+        index, batch: memo.batch, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & CAST_SHADOW != 0 { I_CASTS } else { 0 })
             | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
@@ -166,16 +166,16 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
-    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.variant == variant && memo.hooked == hooked { return memo }
+    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == c.geometries[g].length && memo.variant == variant && memo.hooked == hooked { return memo }
     let number = if hooked != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].count } else { geometry.id }, variant, node: if state & INSTANCED != 0 || hooked != 0 { index+1 } else { 0 } }
+    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || hooked != 0 { index+1 } else { 0 } }
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
     else {
         c.batches.push(Batch { key, geometry })
         c.numbers.insert(key, batch)
     }
-    c.memos[k] = Memo { material, geometry: geometry.id, variant, hooked, epoch: c.epoch, batch, number }
+    c.memos[k] = Memo { material, geometry: geometry.id, length: c.geometries[g].length, variant, hooked, epoch: c.epoch, batch, number }
     c.memos[k]
 }
 // One palette for each skeleton: the meshes of a skeleton share its rows, but not a mesh with its own bind matrices.
@@ -287,10 +287,11 @@ priv fn byOrder(a: Draw, b: Draw) -> Ordering {
     if a.z != b.z { return if a.z > b.z { Ordering.Less } else { Ordering.Greater } }
     if a.tie < b.tie { Ordering.Less } else if a.tie > b.tie { Ordering.Greater } else { Ordering.Equal }
 }
-fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
+fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool) {
+    if range[1] == 0 { return }
     let last = f.runs.len()
-    if !first && f.runs[last-1].batch == d.batch && c.batches[d.batch.to_u64()].key.node == 0 { f.runs[last-1].count += 1 }
-    else { f.runs.push(Run { batch: d.batch, start: f.order.len().to_u32(), count: 1 }) }
+    if !first && f.runs[last-1].batch == d.batch && f.runs[last-1].range == range && c.batches[d.batch.to_u64()].key.node == 0 { f.runs[last-1].count += 1 }
+    else { f.runs.push(Run { batch: d.batch, start: f.order.len().to_u32(), count: 1, range }) }
     f.order.push(d.row)
 }
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
@@ -329,14 +330,17 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
         } else if part == 1 || f.ordered {
             // The sort is stable, so equal meshes keep the scene order.
             if list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
-            for d in list { let fresh = f.runs.len() == first; f.addRun(c, d, fresh) }
+            for d in list { let fresh = f.runs.len() == first; f.addRun(c, d, c.range(d.batch), fresh) }
         } else if list.len() > 0 {
             f.counts.clear()
             for _i: u64 in 0..c.batches.len()+1 { f.counts.push(0) }
             for d in list { f.counts[d.batch.to_u64()+1] += 1 }
             let base = f.order.len().to_u32()
             for b: u64 in 0..c.batches.len() {
-                if f.counts[b+1] > 0 { f.runs.push(Run { batch: b.to_u32(), start: base+f.counts[b], count: f.counts[b+1] }) }
+                if f.counts[b+1] > 0 {
+                    let range = c.range(b.to_u32())
+                    if range[1] != 0 { f.runs.push(Run { batch: b.to_u32(), start: base+f.counts[b], count: f.counts[b+1], range }) }
+                }
                 f.counts[b+1] += f.counts[b]
             }
             for _i: u64 in 0..list.len() { f.order.push(0) }
@@ -424,7 +428,7 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         let instanced = call.instances != 0
         if instanced || !ordered { gpu.setVertexBuffer(0, order, if instanced { run.start*4 } else { 0 }) }
         ordered = !instanced
-        if b.key.variant & V_POOLED != 0 { gpu.draw(b.key.geometry & ~POOL_BIT, run.count, 0, run.start); continue }
+        if b.key.variant & V_POOLED != 0 { gpu.draw(run.range[1], run.count, 0, run.start); continue }
         if b.vertices.id != geometry {
             geometry = b.vertices.id
             gpu.setVertexBuffer(1, b.vertices)
@@ -433,8 +437,8 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         if instanced {
             gpu.setVertexBuffer(2, gpu.Buffer { id: (call.instances & 0xffffffff).to_u32() })
             if b.key.variant & V_COLOR != 0 && target.color.id != 0 { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
-            gpu.drawIndexed(b.count, nodeAt(b.key.node-1).count())
-        } else { gpu.drawIndexed(b.count, run.count, 0, 0, run.start) }
+            gpu.drawIndexed(run.range[1], nodeAt(b.key.node-1).count(), run.range[0])
+        } else { gpu.drawIndexed(run.range[1], run.count, run.range[0], 0, run.start) }
     }
     gpu.endPass()
 }
