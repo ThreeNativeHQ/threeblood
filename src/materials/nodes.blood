@@ -67,7 +67,10 @@ const N_CONTEXT: u32 = 60
 const N_RECEIVED_SHADOW: u32 = 61
 const N_MRT: u32 = 62
 const N_LIGHTS: u32 = 63
-const NODE_COUNT: u32 = 64
+// The lighting model of lightsNode, and the one of setupLightingModel.
+const N_LIGHTS_MODEL: u32 = 64
+const N_LIGHTING_MODEL: u32 = 65
+const NODE_COUNT: u32 = 66
 
 fn matNode(material: Material, index: u32) -> tsl.Node {
     if !matHasExtra(material) { return tsl.NONE }
@@ -239,9 +242,24 @@ pub fn Material.mrtNode(material: Material) -> Option<MRTNode> {
 pub fn Material.setMrtNode(material: Material, mrtNode: Option<MRTNode>) { setNode(material, N_MRT, if mrtNode is .Some(m) { .Some(tsl.standIn(m.at)) } else { .None }) }
 pub fn Material.lightsNode(material: Material) -> Option<LightsNode> {
     let id = tsl.standsFor(matNode(material, N_LIGHTS))
-    if id == 0 { .None } else { .Some(LightsNode { id }) }
+    if id == 0 { .None } else { .Some(LightsNode { id, model: tsl.standsFor(matNode(material, N_LIGHTS_MODEL)) }) }
 }
-pub fn Material.setLightsNode(material: Material, lightsNode: Option<LightsNode>) { setNode(material, N_LIGHTS, if lightsNode is .Some(l) { .Some(tsl.standIn(l.id)) } else { .None }) }
+pub fn Material.setLightsNode(material: Material, lightsNode: Option<LightsNode>) {
+    setNode(material, N_LIGHTS, if lightsNode is .Some(l) { .Some(tsl.standIn(l.id)) } else { .None })
+    setNode(material, N_LIGHTS_MODEL, if lightsNode is .Some(l) && l.model != 0 { .Some(tsl.standIn(l.model)) } else { .None })
+}
+// r188: `material.setupLightingModel = () => model`. The function runs once, when it is set.
+pub fn Material.setSetupLightingModel(material: Material, setupLightingModel: () -> LightingModel) { setNode(material, N_LIGHTING_MODEL, .Some(tsl.standIn(setupLightingModel().id))) }
+pub fn Material.setupLightingModel(material: Material) -> Option<LightingModel> {
+    let id = tsl.standsFor(matNode(material, N_LIGHTING_MODEL))
+    if id == 0 { .None } else { .Some(LightingModel { id }) }
+}
+// The model that lights a material in place of its own, or 0.
+fn modelIn(nodes: Vec<tsl.Node>) -> LightingModel {
+    let at = nodes.len()
+    let first = if at > N_LIGHTS_MODEL.to_u64() { tsl.standsFor(nodes[N_LIGHTS_MODEL.to_u64()]) } else { 0 }
+    LightingModel { id: if first != 0 || at <= N_LIGHTING_MODEL.to_u64() { first } else { tsl.standsFor(nodes[N_LIGHTING_MODEL.to_u64()]) } }
+}
 pub fn Material.contextNode(material: Material) -> Option<tsl.Node> { nodeOf(material, N_CONTEXT) }
 pub fn Material.setContextNode(material: Material, contextNode: Option<tsl.Node>) { setNode(material, N_CONTEXT, contextNode) }
 pub fn Material.gapSizeNode(material: Material) -> Option<tsl.Node> { nodeOf(material, N_GAP_SIZE) }

@@ -199,7 +199,7 @@ struct Lit {
     // MeshSSSNodeMaterial: color, distortion, ambient, attenuation, power and scale of the light through the object.
     thickness: Vec<tsl.Node> = []
     // receivedShadowNode and lightsNode of the material.
-    received: tsl.Node = tsl.NONE, lights: tsl.Node = tsl.NONE
+    received: tsl.Node = tsl.NONE, lights: tsl.Node = tsl.NONE, hooks: LightingModel = LightingModel { id: 0 }
     // The values of a context: a shadow of one light, and indirect light with its cover in w.
     shadow: tsl.Node = tsl.NONE, shadowPlace: tsl.Node = tsl.NONE, indirectDiffuse: tsl.Node = tsl.NONE, indirectSpecular: tsl.Node = tsl.NONE
 }
@@ -387,14 +387,25 @@ priv fn rectInVolume(away: tsl.Node, halfWidth: tsl.Node, halfHeight: tsl.Node) 
 }
 // `maps` is how many maps and profiles the lights have.
 priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
-    let physical = l.model == L_PHYSICAL
+    let hooked = l.hooks.id != 0
+    // A model that does not extend PhysicalLightingModel has only the light of its hooks.
+    let bare = hooked && !l.hooks.isPhysical()
+    let physical = l.model == L_PHYSICAL && !bare
+    let given = lightData()
+    let values = lightValues()
+    if hooked {
+        for v in [values.radiance, values.irradiance, values.reflectedLight.directDiffuse, values.reflectedLight.directSpecular, values.reflectedLight.indirectDiffuse, values.reflectedLight.indirectSpecular] { v.assign(tsl.vec3(0f64)) }
+        values.ambientOcclusion.assign(if l.occlusion == tsl.NONE { tsl.float(1f64) } else { l.occlusion })
+        l.hooks.run(HOOK_START)
+    }
     let color = l.color.toVar()
     let normal = l.normal.toVar()
     let roughness = if physical { l.roughness.toVar() } else { tsl.float(1f64) }
-    let features = l.features
+    let features = if bare { 0u32 } else { l.features }
     let f90 = if l.f90 == tsl.NONE { tsl.float(1f64) } else { l.f90 }
     let dielectric = if l.f0 == tsl.NONE { tsl.vec3(0.04f64) } else { l.f0 }
     let specular = if physical { tsl.mix(dielectric, color, l.metalness).toVar() } else { l.specular }
+    let phong = l.model == L_PHONG && !bare
     let diffuse = if physical { color.mul(oneMinus(l.metalness)).toVar() } else { color }
     let place = tsl.positionView.toVar()
     let view = scene.positionViewDirection().toVar()
@@ -484,6 +495,13 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
                 // Only the physical model has a rectangle light in r188.
                 if physical { rectLight(surface, light, away, fourth.xyz(), toward, tsl.uint(grid.y()), result, matteSum) }
                 if coated { rectLight(coatSurface, light, away, fourth.xyz(), toward, tsl.uint(grid.y()), coatLight, coatLight) }
+                if hooked && l.hooks.has(HOOK_RECT) {
+                    given.lightColor.assign(light)
+                    given.lightPosition.assign(third.xyz())
+                    given.halfWidth.assign(fourth.xyz())
+                    given.halfHeight.assign(toward)
+                    l.hooks.run(HOOK_RECT)
+                }
                 light.assign(tsl.vec3(0f64))
             }.Else { =>
                 lampLight(scope, position, away, kind, light, second, toward, third, fourth, pictures)
@@ -493,7 +511,7 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
         // A clearcoat has a normal of its own, so it can have light where the surface below has none.
         let reached = dotNL.greaterThan(0f64)
         if coated { reached = reached.or(coat.dot(toward).greaterThan(0f64)) }
-        if l.thickness.len() != 0 { reached = tsl.bool(true) }
+        if l.thickness.len() != 0 || hooked { reached = tsl.bool(true) }
         tsl.If(reached.and(tsl.dot(light.abs(), tsl.vec3(1f64)).greaterThan(0f64))) { =>
             if mode != S_NONE { tsl.If(second.w().greaterThanEqual(0f64)) { => 
                 let kept = shadowOf(scope, kind, row, second.w())
@@ -501,15 +519,20 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
                 light.assign(light.mul(kept))
                 if extra != tsl.NONE { let _ = tsl.If(tsl.float(i).equal(l.shadowPlace)) { => light.assign(light.mul(extra)) } }
             } }
+            if hooked {
+                given.lightDirection.assign(toward)
+                given.lightColor.assign(light)
+                l.hooks.run(HOOK_DIRECT)
+            }
             // r188 SSSLightingModel.direct. A rectangle light has no such light.
-            if l.thickness.len() != 0 {
+            if l.thickness.len() != 0 && !bare {
                 let bent = tsl.normalize(toward.add(normal.mul(l.thickness[1])))
                 let through = view.dot(bent.mul(-1f64)).clamp().pow(l.thickness[4]).mul(l.thickness[5]).add(l.thickness[2])
                 matteSum.addAssign(l.thickness[0].mul(through).mul(light.mul(l.thickness[3])))
             }
-            if !physical {
+            if bare { result } else if !physical {
                 matteSum.addAssign(light.mul(dotNL).mul(diffuse.mul(PER_PI)))
-                if l.model == L_PHONG {
+                if phong {
                     let half = tsl.normalize(toward.add(view)).toVar()
                     let power = l.shininess.mul(0.5f64).add(1f64).mul(PER_PI).mul(normal.dot(half).clamp().pow(l.shininess))
                     result.addAssign(light.mul(dotNL).mul(schlick(specular, f90, view.dot(half).clamp())).mul(power.mul(0.25f64)).mul(l.strength))
@@ -560,9 +583,19 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
     if l.baked != tsl.NONE { irradiance.addAssign(l.baked.toVec3()) }
     let occlusion = if l.occlusion == tsl.NONE { tsl.float(1f64) } else { l.occlusion }
     let around = if l.indirectDiffuse != tsl.NONE { l.indirectDiffuse.toVar() } else { tsl.NONE }
+    let reflectedLight = values.reflectedLight
+    if hooked {
+        values.irradiance.assign(irradiance)
+        values.radiance.assign(radiance)
+        l.hooks.run(HOOK_INDIRECT)
+        // A model that extends PhysicalLightingModel adds its light to the light of the material.
+        matteSum.addAssign(reflectedLight.directDiffuse.add(reflectedLight.indirectDiffuse))
+        result.addAssign(reflectedLight.directSpecular.add(reflectedLight.indirectSpecular))
+    }
+    if bare { return finishedLight(l, if l.backdrop == tsl.NONE { result } else { result.add(backed(l, matteSum)) }) }
     if !physical {
         let ambientPart = covered(irradiance.mul(occlusion), around).mul(diffuse.mul(PER_PI))
-        return if l.backdrop == tsl.NONE { result.add(ambientPart) } else { result.add(backed(l, matteSum.add(ambientPart))) }
+        return finishedLight(l, if l.backdrop == tsl.NONE { result.add(ambientPart) } else { result.add(backed(l, matteSum.add(ambientPart))) })
     }
     let total = scattering(dielectricF0, f90, dfg).toVar()
     let matte = if features & LOOK_ROUGH_DIFFUSE != 0 { roughDiffuseAlbedo(color, dotNV).mul(oneMinus(l.metalness)) } else { diffuse }
@@ -588,7 +621,14 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
         all = all.mul(oneMinus(hidden)).add(coatLight.mul(tsl.clearcoat()))
     }
     if sheenLight != tsl.NONE { all = all.add(sheenLight) }
-    all.max(0f64)
+    finishedLight(l, all.max(0f64))
+}
+priv fn finishedLight(l: Lit, light: tsl.Node) -> tsl.Node {
+    if l.hooks.id == 0 || !l.hooks.has(HOOK_FINISH) { return light }
+    let outgoingLight = lightValues().outgoingLight
+    outgoingLight.assign(light)
+    l.hooks.run(HOOK_FINISH)
+    outgoingLight
 }
 // r188 PhysicalLightingModel.directRectArea. `away` goes from the place to the center.
 priv fn rectLight(s: Surface, light: tsl.Node, away: tsl.Node, halfWidth: tsl.Node, halfHeight: tsl.Node, table: tsl.Node, result: tsl.Node, matteSum: tsl.Node) {

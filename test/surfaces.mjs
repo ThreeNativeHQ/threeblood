@@ -13,7 +13,8 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
   'vertexNode', 'object space normalMap', 'tangents', 'another map', 'map goes away', 'mirrored', 'mirrored back side with shadow',
   'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
   'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode',
-  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels', 'MeshSSSNodeMaterial', 'MeshSSSNodeMaterial with a texture', 'volume', 'volume nodes, spot map, rectangle light', 'volume with shadows', 'volume with depthNode', 'fogNode', 'fogNode, transparent, fog off on a wall', 'instanceColor', 'NodeMaterialInstance']
+  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels', 'MeshSSSNodeMaterial', 'MeshSSSNodeMaterial with a texture', 'volume', 'volume nodes, spot map, rectangle light', 'volume with shadows', 'volume with depthNode', 'fogNode', 'fogNode, transparent, fog off on a wall', 'instanceColor', 'NodeMaterialInstance',
+  'LightingModel on a MeshBasicNodeMaterial', 'PhysicalLightingModel with more light', 'LightingModel of an app', 'lights() without lights']
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -159,6 +160,42 @@ async function compare(kind) {
     91: () => nodes('VolumeNodeMaterial', () => ({ opacity: 0.6, scatteringNode: () => T.float(150), depthNode: T.float(0.982) })),
     92: () => standard({ map: t(0) }), 93: () => standard({ color: 0xffcc88, transparent: true, opacity: 0.7 }),
     95: () => new THREE.NodeMaterialInstance(nodes('MeshStandardNodeMaterial', () => ({ emissiveNode: T.uv().x.mul(0.5).mul(T.vec3(0, 1, 0)), roughness: 0.4 }))),
+    96: (sun, lamp) => {
+      class Custom extends THREE.LightingModel { direct({ lightColor, reflectedLight }) { reflectedLight.directDiffuse.addAssign(lightColor.mul(0.2)) } }
+      return nodes('MeshBasicNodeMaterial', () => ({ color: new THREE.Color(0xff0000), lightsNode: T.lights([sun, lamp]).context({ lightingModel: new Custom() }) }))
+    },
+    97: () => {
+      class Leaf extends THREE.PhysicalLightingModel {
+        direct(light, builder) {
+          const behind = T.normalView.dot(light.lightDirection).negate().max(0)
+          light.reflectedLight.directDiffuse.addAssign(behind.mul(light.lightColor).mul(T.vec3(0.2, 0.8, 0.1)).div(Math.PI))
+          super.direct(light, builder)
+        }
+        finish(builder) { super.finish(builder); builder.context.outgoingLight.mulAssign(T.vec3(1, 0.8, 0.6)) }
+      }
+      const m = nodes('MeshPhysicalNodeMaterial', () => ({ color: new THREE.Color(0x60a0ff), roughness: 0.4, clearcoat: 1 }))
+      m.setupLightingModel = () => new Leaf()
+      return m
+    },
+    98: (sun, lamp, scene) => {
+      const area = new THREE.RectAreaLight(0x40ff80, 3, 2, 1)
+      area.position.set(0.5, 1, 2)
+      scene.add(area)
+      class Own extends THREE.LightingModel {
+        direct({ lightDirection, lightColor, reflectedLight }) {
+          reflectedLight.directDiffuse.addAssign(T.normalView.dot(lightDirection).mul(0.5).add(0.5).mul(lightColor).mul(T.diffuseColor.rgb).div(Math.PI))
+          reflectedLight.directSpecular.addAssign(lightColor.mul(T.normalView.dot(lightDirection).max(0).pow(T.roughness.mul(40))).mul(0.2))
+        }
+        directRectArea({ lightColor, reflectedLight, lightPosition, halfWidth, halfHeight }) {
+          reflectedLight.directSpecular.addAssign(lightColor.mul(lightPosition.sub(T.positionView).length()).mul(halfWidth.length().add(halfHeight.length())).mul(0.01))
+        }
+        indirect({ context }) { context.reflectedLight.indirectDiffuse.addAssign(context.irradiance.mul(T.diffuseColor.rgb).mul(context.ambientOcclusion).div(Math.PI)) }
+      }
+      const m = nodes('MeshStandardNodeMaterial', () => ({ color: new THREE.Color(0xff8040), roughness: 0.5, emissiveNode: T.vec3(0, 0.05, 0.1), lights: true }))
+      m.setupLightingModel = () => new Own()
+      return m
+    },
+    99: () => nodes('MeshStandardNodeMaterial', () => ({ color: new THREE.Color(0xff8040), lightsNode: T.lights([]) })),
     94: () => nodes('MeshStandardNodeMaterial', () => ({ colorNode: T.instanceColor.mul(0.5).add(0.4) })),
     82: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: THREE.BackSide }), 84: () => physical({ color: 0xc0d0ff, transmission: 0.7, roughness: 0.3, thickness: 0.5, metalness: 0.3, transparent: true, opacity: 0.6, sheen: 0.5, sheenColor: 0xff8080 }),
     83: () => nodes('MeshPhysicalNodeMaterial', () => ({ transmissionNode: T.uv().x, thicknessNode: T.uv().y, attenuationDistanceNode: T.float(0.5), attenuationColorNode: T.vec3(0.4, 0.9, 0.6), dispersionNode: T.float(4), roughnessNode: T.float(0.15) })),
@@ -184,7 +221,11 @@ async function compare(kind) {
     lamp.position.set(-2, 1, 2)
     scene.add(sun, lamp, new THREE.AmbientLight(0x8090a0, 0.6))
     if (kind >= 54) { const sky = new THREE.HemisphereLight(0x80a0ff, 0x604020, 1.5); sky.position.set(0.3, 1, 0.2); scene.add(sky) }
-    const material = materials[kind]()
+    if (kind === 89 || kind === 98) {
+      const { RectAreaLightTexturesLib } = await import('/node_modules/three/examples/jsm/lights/RectAreaLightTexturesLib.js')
+      THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init())
+    }
+    const material = materials[kind](sun, lamp, scene)
     const list = [new THREE.SphereGeometry(0.8, 24, 16), new THREE.BoxGeometry(1, 1, 1), new THREE.PlaneGeometry(1.6, 1.6)].map((geometry, i) => {
       const { position: p, uv } = geometry.attributes, each = f => Array.from({ length: p.count }, (_, k) => f(k)).flat()
       if (kind === 42) geometry.setAttribute('uv1', new THREE.Float32BufferAttribute(each(k => [uv.getY(k), uv.getX(k)]), 2))
@@ -243,8 +284,6 @@ async function compare(kind) {
       rect.position.set(1.5, 1, 2)
       rect.lookAt(0.6, 0, 0)
       if (kind === 89) {
-        const { RectAreaLightTexturesLib } = await import('/node_modules/three/examples/jsm/lights/RectAreaLightTexturesLib.js')
-        THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init())
         spot.map = t(2)
         scene.add(rect)
       }
