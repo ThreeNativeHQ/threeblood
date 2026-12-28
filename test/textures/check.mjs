@@ -1004,6 +1004,11 @@ try {
     for (let i = 0; i < 60; i++) round()
     const grew = wasm.memory.buffer.byteLength - base
     assert(grew < 256 * 1024, `load/dispose rounds grew ${grew} bytes`)
+    wasm.dataChurn(20)
+    const flat = wasm.memory.buffer.byteLength
+    wasm.dataChurn(400)
+    // The 1,200 textures have 19 MB of pixels. A disposed texture keeps its settings, about 650 bytes.
+    assert(wasm.memory.buffer.byteLength - flat < 1024 * 1024, 'disposed data textures keep their pixels')
     console.log('ok texture memory plateau')
   }
 

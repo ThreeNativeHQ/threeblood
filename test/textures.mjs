@@ -40,6 +40,9 @@ export const cases = [
   { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', min: 'nearest-mipmap-nearest', repeat: [3, 3] } },
   { source: 'dataMips', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [3, 3] } },
   { source: 'translucent', colorSpace: 'srgb', hostOnly: true },
+  { source: 'cubeMips', colorSpace: 'srgb', kind: 'cube', info: 0.05, state: { mag: 'linear' } },
+  // Two texels for each pixel: with two nearest filters r188 still reads level 0.
+  { source: 'cubeMips', colorSpace: 'srgb', kind: 'cube', info: 0.5, state: { mag: 'nearest', min: 'nearest' } },
 ]
 
 const size = { width: 128, height: 128 }
@@ -204,6 +207,19 @@ function reference(page) {
           image.src = url('cube/' + face + '.png')
         })))
         texture = apply(new THREE.CubeTexture(images))
+        texture.needsUpdate = true
+      } else if (spec.source === 'cubeMips') {
+        // Six faces of 128 pixels, and two smaller levels in other colors.
+        const level = (side, seed) => Array.from({ length: 6 }, (_, face) => {
+          const face0 = window.pattern(side, side * 6, seed).slice(face * side * side * 4, (face + 1) * side * side * 4)
+          const image = new THREE.DataTexture(face0, side, side)
+          image.colorSpace = THREE.SRGBColorSpace
+          return image
+        })
+        texture = apply(new THREE.CubeTexture(level(128, 6)))
+        texture.mipmaps = [7, 8].map((seed, i) => ({ images: level(64 >> i, seed) }))
+        texture.generateMipmaps = false
+        if (!state.min) texture.minFilter = THREE.LinearMipmapLinearFilter
         texture.needsUpdate = true
       } else if (spec.source === 'd3d') {
         const data = new Uint8Array(4 * 4 * 4 * 4)

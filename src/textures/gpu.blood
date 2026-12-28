@@ -227,11 +227,11 @@ priv fn stagedBytes(img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u3
 // The bytes of the image when no row needs padding or flipping, at the address kept by the image.
 priv fn directBytes(img: Image) -> u64 { imageBytes(img).edit { b => std.web.address(b.view_of()) } }
 
-// Copies one level of a mipmaps array into the texture.
+// Copies a mipmaps array into the texture. The first one goes to the given level, which has the size w by h.
 @overflow(wrap)
-priv fn writeLevels(t: Texture, texture: three.gpu.Texture, w: u32, h: u32, depth: u32, bpp: u32) {
+priv fn writeLevels(t: Texture, texture: three.gpu.Texture, first: u32, w: u32, h: u32, depth: u32, bpp: u32) {
     let mips = t.mipmaps()
-    let level: u32 = 0
+    let level = first
     let mw = w
     let mh = h
     for mip in mips {
@@ -309,8 +309,8 @@ priv fn upload(t: Texture) -> Resolved {
     let bpp = texelBytes(s)
     if compress {
         // Compressed mip arrays are loaded by the format's loader (KTX2 is PRD-004).
-    } else if mips.len() > 0 && mips[0u64].data.id != 0 {
-        writeLevels(t, texture, w, h, layers, bpp)
+    } else if !isCube && mips.len() > 0 && mips[0u64].data.id != 0 {
+        writeLevels(t, texture, 0, w, h, layers, bpp)
     } else if hasPixels {
         let rowBytes = w * bpp
         let multi = h > 1 || layers > 1
@@ -331,6 +331,8 @@ priv fn upload(t: Texture) -> Resolved {
                 rowsPerImage: if layers > 1 { h } else { 0u32 } }
             three.gpu.writeTextureAt(place, address, row * h * layers, layout, size)
         }
+        // The mipmaps of a cube hold no base level.
+        if isCube { writeLevels(t, texture, 1, std.num.max(w / 2u32, 1u32), std.num.max(h / 2u32, 1u32), layers, bpp) }
     }
     if canMip && mips.len() == 0 && s.flags & F_MIPMAPS_AUTO != 0 && levels > 1 {
         generateMipmaps(texture, w, h, layers, levels, format, isCube)
@@ -386,7 +388,10 @@ pub fn Texture.sampler(t: Texture) -> three.gpu.Sampler {
     if found != 0 { return three.gpu.Sampler { id: found } }
     let sampler = three.gpu.createSampler(three.gpu.SamplerDescriptor {
         addressModeU: three.gpu.addressMode(s.wrapS), addressModeV: three.gpu.addressMode(s.wrapT), addressModeW: three.gpu.addressMode(s.wrapR),
-        magFilter: magMode.clone(), minFilter: minMode.clone(), mipmapFilter: mipMode.clone(), maxAnisotropy: anisotropy
+        magFilter: magMode.clone(), minFilter: minMode.clone(), mipmapFilter: mipMode.clone(), maxAnisotropy: anisotropy,
+        // r188 reads only level 0 when both filters are NearestFilter (WGSLNodeBuilder.isUnfilterable). An explicit
+        // level of such a texture needs textureLoad.
+        lodMaxClamp: if minFilter == 1003 && magFilter == 1003 { 0.0 } else { 32.0 }
     })
     table.edit { list => list.push(SamplerSlot { minFilter, magFilter, wrapS: s.wrapS, wrapT: s.wrapT, wrapR: s.wrapR,
         anisotropy, depth: isDepth, sampler: sampler.id }) }

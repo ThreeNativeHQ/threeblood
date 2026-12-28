@@ -372,12 +372,7 @@ priv fn newSource(data: Image, held: bool) -> TextureSource {
 }
 pub fn TextureSource.new(data: Image = Image {}) -> TextureSource { newSource(data, true) }
 
-// Blood extras: a source that the app made, or keeps with retain(), lives until dispose() and its last texture.
-pub fn TextureSource.retain(s: TextureSource) -> TextureSource {
-    let first = sourceSlot(s).edit { v => { let first = !v.held; v.held = true; first } }
-    if first { retainSource(s.index) }
-    s
-}
+// Blood extra: a source that the app made or read from a texture lives until dispose() and its last texture.
 pub fn TextureSource.dispose(s: TextureSource) {
     if s.index == 0u32 { return }
     let held = sourceSlot(s).edit { v => { let held = v.held; v.held = false; held } }
@@ -559,7 +554,14 @@ pub fn Texture.setUuid(t: Texture, uuid: str) { extraOf(t).edit { e => e.uuid = 
 pub fn Texture.name(t: Texture) -> str { extraOf(t).edit { e => e.name.clone() } }
 pub fn Texture.setName(t: Texture, name: str) { extraOf(t).edit { e => e.name = name.clone() } }
 
-pub fn Texture.source(t: Texture) -> TextureSource { sourceOf(t) }
+// The app can keep the source longer than the texture, so the app holds it from the first read. The engine uses sourceOf.
+pub fn Texture.source(t: Texture) -> TextureSource {
+    let s = sourceOf(t)
+    if s.index == 0u32 { return s }
+    let first = sourceSlot(s).edit { v => { let first = !v.held; v.held = true; first } }
+    if first { retainSource(s.index) }
+    s
+}
 pub fn Texture.setSource(t: Texture, source: TextureSource) {
     let s = getSlot(t)
     let old = s.source
@@ -571,7 +573,7 @@ pub fn Texture.setSource(t: Texture, source: TextureSource) {
     releaseSource(old)
 }
 // Marks the source data as a list of images, like the array of an r188 cube texture.
-priv fn markSourceList(t: Texture) { sourceSlot(t.source()).edit { mut v => v.list = true } }
+priv fn markSourceList(t: Texture) { sourceSlot(sourceOf(t)).edit { mut v => v.list = true } }
 
 pub fn Texture.mipmaps(t: Texture) -> Vec<Mipmap> { extraOf(t).edit { e => e.mipmaps.clone() } }
 pub fn Texture.setMipmaps(t: Texture, mipmaps: Vec<Mipmap>) {
@@ -685,7 +687,13 @@ pub fn Texture.setSourceTexture(t: Texture, value: three.gpu.Texture) { let s = 
 priv fn textureEmpty(t: Texture) -> bool { t.page == 0 }
 priv fn subclass(flags: u32, image: Image) -> Texture {
     let t = openTexture(flags)
-    t.source().setData(image)
+    sourceOf(t).setData(image)
+    t
+}
+// The same for an image that the constructor made: the pixels go with the last source.
+priv fn subclassOwning(flags: u32, image: Image) -> Texture {
+    let t = subclass(flags, image)
+    image.dispose()
     t
 }
 priv fn setTextureFlag(t: Texture, flag: u32, value: bool) {
@@ -706,13 +714,13 @@ pub fn Texture.clearLayerUpdates(t: Texture) { extraOf(t).edit { e => e.layerUpd
 pub fn Texture.layerUpdates(t: Texture) -> Vec<u32> { extraOf(t).edit { e => e.layerUpdates.clone() } }
 pub fn Texture.setLayerUpdates(t: Texture, layers: Vec<u32>) { extraOf(t).edit { e => { e.layerUpdates.clear(); for l in layers { e.layerUpdates.push(l) } } } }
 
-pub fn Texture.width(t: Texture) -> u32 { sourceSize(t.source())[0] }
-pub fn Texture.height(t: Texture) -> u32 { sourceSize(t.source())[1] }
-pub fn Texture.depth(t: Texture) -> u32 { sourceSize(t.source())[2] }
-pub fn Texture.image(t: Texture) -> Image { t.source().data() }
+pub fn Texture.width(t: Texture) -> u32 { sourceSize(sourceOf(t))[0] }
+pub fn Texture.height(t: Texture) -> u32 { sourceSize(sourceOf(t))[1] }
+pub fn Texture.depth(t: Texture) -> u32 { sourceSize(sourceOf(t))[2] }
+pub fn Texture.image(t: Texture) -> Image { sourceOf(t).data() }
 pub fn Texture.setImage(t: Texture, image: Image) {
-    if t.source().index == 0u32 { t.setSource(newSource(Image {}, false)) }
-    t.source().setData(image)
+    if sourceOf(t).index == 0u32 { t.setSource(newSource(Image {}, false)) }
+    sourceOf(t).setData(image)
 }
 
 // ---------- offset, repeat and center ----------
@@ -751,7 +759,7 @@ pub fn Texture.new(image: Image = Image {}, mapping: u32 = 300, wrapS: u32 = 100
     s.anisotropy = anisotropy
     if image.depth() > 1u32 { s.flags = s.flags | F_VIEW_ARRAY | F_ARRAY_TEXTURE }
     putSlot(t, s)
-    t.source().setData(image)
+    sourceOf(t).setData(image)
     extraOf(t).edit { e => e.colorSpace = colorSpace.clone() }
     t
 }
@@ -792,7 +800,7 @@ pub fn Texture.setNeedsUpdate(t: Texture, value: bool) {
         s.version += 1u32
         s.flags = s.flags & ~F_DISPOSED
         putSlot(t, s)
-        t.source().setNeedsUpdate(true)
+        sourceOf(t).setNeedsUpdate(true)
     }
 }
 pub fn Texture.needsUpdate(t: Texture) -> bool {
@@ -883,7 +891,7 @@ pub fn Texture.copyFrom(t: Texture, source: Texture) -> Texture {
     for m in oldMips { imageRelease(m.data) }
     // r188 DepthTexture.copy starts a source of its own, see #30540.
     if a.flags & F_DEPTH != 0 {
-        let old = t.source().data()
+        let old = sourceOf(t).data()
         let own = Image.empty(old.width(), old.height(), old.depth())
         t.setSource(newSource(own, false))
         own.dispose()
@@ -964,7 +972,7 @@ pub fn Texture.toJSON(t: Texture, meta: Option<std.json.Value> = .None) -> std.j
     out.push("metadata", metadata.finish())
     out.push("uuid", std.json.Value.Str { value: t.uuid() })
     out.push("name", std.json.Value.Str { value: t.name() })
-    out.push("image", std.json.Value.Str { value: t.source().uuid() })
+    out.push("image", std.json.Value.Str { value: sourceOf(t).uuid() })
     out.push("mapping", std.json.Value.from_u64(s.mapping.to_u64()))
     out.push("channel", std.json.Value.from_u64(s.channel.to_u64()))
     let repeat = vec2Of(s, 1u32)
