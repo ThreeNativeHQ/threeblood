@@ -195,7 +195,12 @@ struct Lit {
     // receivedShadowPositionNode, and backdropNode with backdropAlphaNode, which take the place of the diffuse light.
     place: tsl.Node = tsl.NONE, backdrop: tsl.Node = tsl.NONE, backdropAlpha: tsl.Node = tsl.NONE
     sky: SkyInput = SkyInput {}
+    // receivedShadowNode and lightsNode of the material.
+    received: tsl.Node = tsl.NONE, lights: tsl.Node = tsl.NONE
+    // The values of a context: a shadow of one light, and indirect light with its cover in w.
+    shadow: tsl.Node = tsl.NONE, shadowPlace: tsl.Node = tsl.NONE, indirectDiffuse: tsl.Node = tsl.NONE, indirectSpecular: tsl.Node = tsl.NONE
 }
+priv fn skipOthers(mask: tsl.Node, i: tsl.Node) { let _ = tsl.If(mask.shiftRight(i).bitAnd(number(1)).equal(number(0))) { => let _ = tsl.Continue() } }
 priv fn backed(l: Lit, light: tsl.Node) -> tsl.Node {
     if l.backdrop == tsl.NONE { light } else if l.backdropAlpha == tsl.NONE { l.backdrop.toVec3() } else { tsl.mix(light, l.backdrop.toVec3(), l.backdropAlpha.toFloat()) }
 }
@@ -305,7 +310,9 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
     let counts = lightRow(number(1)).toVar()
     let grid = lightRow(number(2)).toVar()
     let hemispheres = tsl.uint(ambient.w()).toVar()
-    let irradiance = ambient.xyz().toVar()
+    let list = tsl.standsFor(l.lights)
+    let chosen = if list == 0 { [tsl.NONE, tsl.NONE] } else { lightsData(LightsNode { id: list }).edit { d => [d.mask, d.ambient] } }
+    let irradiance = (if list == 0 { ambient.xyz() } else { chosen[1] }).toVar()
     let radiance = irradiance.mul(PER_PI).toVar()
     let coatRadiance = if coated { radiance.toVar() } else { radiance }
     let position = tsl.positionWorld.toVar()
@@ -318,6 +325,7 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
         let returned = if retro != tsl.NONE { mirrorAt(view, bent, alpha) } else { mirror }
         let coatMirror = if coated { mirrorAt(reflected(view, coat), coat, coatAlpha) } else { mirror }
         tsl.Loop(upTo(number(0), hemispheres)) { i =>
+            if list != 0 { skipOthers(chosen[0], i) }
             let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
             let sky = lightRow(row).xyz().toVar()
             let up = lightRow(row, 1).xyz().toVar()
@@ -332,8 +340,10 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
 
     let scope = shadowScope(mode, if l.place == tsl.NONE { position } else { l.place.toVec3().toVar() }, normalWorld)
     // A backdrop takes the place of the diffuse light, so that light has its own sum.
+    let extra = if l.shadow != tsl.NONE && mode != S_NONE { l.shadow.toVar() } else { tsl.NONE }
     let matteSum = if l.backdrop == tsl.NONE { result } else { tsl.vec3(0f64).toVar() }
     tsl.Loop(upTo(hemispheres, tsl.uint(counts.x()))) { i =>
+        if list != 0 { skipOthers(chosen[0], i) }
         let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
         let first = lightRow(row).toVar()
         let kind = tsl.uint(first.w()).toVar()
@@ -378,7 +388,12 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
         let reached = dotNL.greaterThan(0f64)
         if coated { reached = reached.or(coat.dot(toward).greaterThan(0f64)) }
         tsl.If(reached.and(tsl.dot(light.abs(), tsl.vec3(1f64)).greaterThan(0f64))) { =>
-            if mode != S_NONE { tsl.If(second.w().greaterThanEqual(0f64)) { => light.assign(light.mul(shadowOf(scope, kind, row, second.w()))) } }
+            if mode != S_NONE { tsl.If(second.w().greaterThanEqual(0f64)) { => 
+                let kept = shadowOf(scope, kind, row, second.w())
+                if tsl.heldBy(l.received) is .Some(f) { kept = f.call(kept) }
+                light.assign(light.mul(kept))
+                if extra != tsl.NONE { let _ = tsl.If(tsl.float(i).equal(l.shadowPlace)) { => light.assign(light.mul(extra)) } }
+            } }
             if !physical {
                 matteSum.addAssign(light.mul(dotNL).mul(diffuse.mul(PER_PI)))
                 if l.model == L_PHONG {
@@ -431,13 +446,14 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
     }
     if l.baked != tsl.NONE { irradiance.addAssign(l.baked.toVec3()) }
     let occlusion = if l.occlusion == tsl.NONE { tsl.float(1f64) } else { l.occlusion }
+    let around = if l.indirectDiffuse != tsl.NONE { l.indirectDiffuse.toVar() } else { tsl.NONE }
     if !physical {
-        let ambientPart = irradiance.mul(occlusion).mul(diffuse.mul(PER_PI))
+        let ambientPart = covered(irradiance.mul(occlusion), around).mul(diffuse.mul(PER_PI))
         return if l.backdrop == tsl.NONE { result.add(ambientPart) } else { result.add(backed(l, matteSum.add(ambientPart))) }
     }
     let total = scattering(dielectricF0, f90, dfg).toVar()
     let matte = if features & LOOK_ROUGH_DIFFUSE != 0 { roughDiffuseAlbedo(color, dotNV).mul(oneMinus(l.metalness)) } else { diffuse }
-    let indirect = irradiance.mul(bounce(occlusion, diffuse)).mul(matte.mul(PER_PI)).mul(oneMinus(total))
+    let indirect = covered(irradiance.mul(bounce(occlusion, diffuse)), around).mul(matte.mul(PER_PI)).mul(oneMinus(total))
     let mixed = tsl.mix(total, scattering(metallicF0, f90, dfg), l.metalness)
     // The sheen takes its part of both sums before the backdrop.
     if l.backdrop != tsl.NONE {
@@ -445,9 +461,10 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
         matteSum.addAssign(indirect)
         indirect = tsl.vec3(0f64)
     }
+    if l.indirectSpecular != tsl.NONE { radiance = covered(radiance, l.indirectSpecular.toVar()).toVar() }
     indirect = indirect.add(radiance.mul(mixed).mul(bounce(occludedMirror(occlusion, dotNV, roughness), specular)))
     if sheenLight != tsl.NONE {
-        sheenLight.addAssign(irradiance.mul(occlusion).mul(tsl.sheen()).mul(viewAlbedo).mul(PER_PI))
+        sheenLight.addAssign(covered(irradiance.mul(occlusion), around).mul(tsl.sheen()).mul(viewAlbedo).mul(PER_PI))
         indirect = indirect.mul(belowSheen(viewAlbedo))
     }
     let all = if l.backdrop == tsl.NONE { result.add(indirect) } else { result.add(indirect).add(backed(l, matteSum)) }

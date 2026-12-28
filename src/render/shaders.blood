@@ -55,16 +55,16 @@ priv fn depthFormat(key: u64) -> str { if key & V_FLAT != 0 { "" } else if key &
 // The formats of the attachments of a render target.
 // `nodes` has the node of each color: tsl.output for the color of the material, or NONE for black. `blends` has the r188 blend mode of
 // each color.
-priv struct Output { colors: Vec<str>, depth: str, nodes: Vec<tsl.Node>, blends: Vec<BlendMode> }
-fn GpuCache.output(mut c: GpuCache, colors: Vec<str>, depth: str, nodes: Vec<tsl.Node>, blends: Vec<BlendMode>) -> u64 {
+priv struct Output { names: Vec<str>, colors: Vec<str>, depth: str, nodes: Vec<tsl.Node>, blends: Vec<BlendMode> }
+fn GpuCache.output(mut c: GpuCache, names: Vec<str>, colors: Vec<str>, depth: str, nodes: Vec<tsl.Node>, blends: Vec<BlendMode>) -> u64 {
     for i: u64 in 0..c.outputs.len() {
         let known = c.outputs[i].clone()
-        if known.depth != depth || known.colors != colors || known.nodes != nodes { continue }
+        if known.depth != depth || known.colors != colors || known.names != names || known.nodes != nodes { continue }
         let same = true
         for k: u64 in 0..blends.len() { if !sameBlend(known.blends[k], blends[k]) { same = false } }
         if same { return (i+1) << V_OUTPUT }
     }
-    c.outputs.push(Output { colors: colors.clone(), depth: depth.clone(), nodes: nodes.clone(), blends: blends.clone() })
+    c.outputs.push(Output { names: names.clone(), colors: colors.clone(), depth: depth.clone(), nodes: nodes.clone(), blends: blends.clone() })
     c.outputs.len() << V_OUTPUT
 }
 priv fn canvasFormat(key: u64) -> str { if key & V_LINEAR != 0 { "canvas" } else { "canvas-srgb" } }
@@ -201,11 +201,12 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
 }
 
 // The colors of a render target, as r188 NodeMaterial.setup with an MRTNode.
-fn GpuCache.outputs(c: GpuCache, n: ShaderNodes, key: u64, move shader: tsl.Shader, surface: bool) -> tsl.Shader {
+fn GpuCache.outputs(c: GpuCache, n: ShaderNodes, key: u64, move shader: tsl.Shader, surface: bool, mrt: Option<MRTNode>) -> tsl.Shader {
     let s = move shader
     let place = key >> V_OUTPUT
     if place == 0 || key & V_DEPTH != 0 { return s }
     let nodes = c.outputs[place-1].nodes.clone()
+    if mrt is .Some(m) { for i: u64 in 0..nodes.len() { if m.get(c.outputs[place-1].names[i]) is .Some(node) { nodes[i] = node } } }
     let own = s.fragment
     let reads = false
     for node in nodes { if node != tsl.NONE && node != tsl.output { reads = true } }
@@ -243,10 +244,14 @@ fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0) -> u
     let wide = key & V_WIDE != 0
     let surface = look != 0 && (!wide || own.single())
     if c.nodes is .Some(nodes) {
+        let held = tsl.standsFor(own.node(N_MRT))
+        let mrt: Option<MRTNode> = if held == 0 { .None } else { .Some(MRTNode { at: held }) }
+        let swapped = tsl.overrideRows(if key & V_DEPTH != 0 { [] } else { own.overrides() })
         let mine = own.replaces(nodes)
         let sky = c.skyInput(own, key)
         let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes, sky) } else { shaderFor(mine, key, c.planes, surface, sky) }
-        let pipe = c.openPipe(key, c.outputs(nodes, key, shader, surface), own, surface)
+        let pipe = c.openPipe(key, c.outputs(nodes, key, shader, surface, mrt), own, surface)
+        tsl.restoreRows(swapped)
         pipe.look = look
         c.pipes.push(move pipe)
     }

@@ -3,7 +3,7 @@ namespace inputs_test
 pub fn root() {}
 
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, balls: Vec<three.Object3D>, helper: three.Object3D, light: three.Object3D, kind: u32, frames: u32 = 0
-    maps: Vec<three.Texture> = [], changing: Vec<three.BufferAttribute> = [], target: Option<three.RenderTarget> = .None, pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], bones: Vec<three.Object3D> = [], cube: three.Texture, plain: Option<three.Material> = .None }
+    maps: Vec<three.Texture> = [], changing: Vec<three.BufferAttribute> = [], target: Option<three.RenderTarget> = .None, pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], bones: Vec<three.Object3D> = [], cube: three.Texture, sky: three.Object3D, sun: three.Object3D, ambient: three.Object3D, plain: Option<three.Material> = .None }
 
 fn picture(seed: u32) -> three.Texture {
     let bytes: Vec<u8> = []
@@ -46,11 +46,22 @@ fn openPicture(kind: u32) -> App {
     light.target.position.set(0.5, -0.5, 0.2)
     scene.add(light)
     scene.add(light.target)
+    let sky = three.HemisphereLight.new(0x8899ff, 0x443322, 1.5)
+    let sun = three.DirectionalLight.new(0xffeedd, 1.0)
+    let ambient = three.AmbientLight.new(0x604020, 1.0)
+    if kind > 9 {
+        renderer.shadowMap.enabled = true
+        light.castShadow = true
+        sun.position.set(-2.0, 1.0, 2.0)
+        scene.add(sky)
+        scene.add(sun)
+    }
+    if kind == 12 { scene.add(ambient) }
     let helper = three.Mesh.new(three.SphereGeometry.new(0.62, 32.0, 24.0), three.MeshBasicMaterial.new(.{ color: 0x808080 }))
     helper.scale.set(0.3, 0.6, 0.9)
     helper.visible = false
     scene.add(helper)
-    let a = App { renderer, scene, camera, balls: [], helper, light, kind, cube: cubeOf() }
+    let a = App { renderer, scene, camera, balls: [], helper, light, kind, cube: cubeOf(), sky, sun, ambient }
     for i: u32 in 0..3 { a.maps.push(picture(3+i*2)) }
     scene.backgroundBlurriness = 0.3
     scene.backgroundIntensity = 0.8
@@ -65,6 +76,8 @@ fn openPicture(kind: u32) -> App {
         if many { for k: u32 in 0..3 { ball.setMatrixAt(k, three.Matrix4.new().makeTranslation(k.to_f64()*0.4-0.4, 0.0, k.to_f64()*0.1)) } }
         ball.position.set((i % 3).to_f64()*1.4-1.4, (i/3).to_f64()*-1.4+0.7, 0.0)
         ball.rotation.set(0.3, 0.2*i.to_f64(), 0.0)
+        ball.castShadow = true
+        ball.receiveShadow = true
         scene.add(ball)
         a.balls.push(ball)
     }
@@ -98,7 +111,42 @@ fn skinned(mut a: App, geometry: three.BufferGeometry, material: three.Material)
     a.bones.push(high)
     mesh
 }
+// Six materials with a context. Each value of a context moves over the ball.
+fn contextual(a: App, i: u32) -> three.Material {
+    if a.kind == 12 {
+        // The lights of the scene are 0 the spot light, 2 the sky, 3 the sun and 4 the ambient light.
+        let made: three.Material = if i == 4 { three.MeshLambertNodeMaterial.new(.{ color: 0xddccbb }) } else { three.MeshStandardNodeMaterial.new(.{ color: 0xddccbb, roughness: 0.4, metalness: 0.3 }) }
+        if i == 0 { made.lightsNode = tsl.lights([a.light]) }
+        if i == 1 { made.lightsNode = tsl.lights([a.sky, a.ambient]) }
+        if i == 2 { made.lightsNode = tsl.lights() }
+        if i == 3 { made.receivedShadowNode = tsl.Fn({ p => p[0].mix(tsl.vec3(1f64, tsl.float(0.2f64), tsl.float(0.1f64)), tsl.vec3(1f64)) }) }
+        if i == 4 { made.lightsNode = tsl.lights([a.sun]) }
+        return made
+    }
+    let made: three.Material = if a.kind == 11 && i == 0 { three.MeshPhongNodeMaterial.new(.{ color: 0xcc8844 }) }
+        else if a.kind == 11 && i == 1 { three.MeshPhysicalNodeMaterial.new(.{ color: 0x8899cc, sheen: 1.0, sheenColor: 0xffaa66, roughness: 0.6 }) }
+        else if a.kind == 11 && i == 2 { three.MeshToonNodeMaterial.new(.{ color: 0x66cc88 }) }
+        else if a.kind == 11 && i == 3 { three.MeshStandardNodeMaterial.new(.{ color: 0xffffff, roughness: 0.4, transparent: true, opacity: 0.8 }) }
+        else { three.MeshStandardNodeMaterial.new(.{ color: 0xddccbb, roughness: 0.4, metalness: 0.3 }) }
+    let wave = tsl.uv().x
+    let glow = tsl.vec4(tsl.uv().x, tsl.uv().y, tsl.float(0.4f64), tsl.uv().y)
+    let both = tsl.builtinAOContext(wave, tsl.builtinIndirectDiffuseContext(glow))
+    made.contextNode = match a.kind*6+i {
+        60 => tsl.builtinAOContext(wave)
+        61 => tsl.builtinIndirectDiffuseContext(glow)
+        62 => tsl.builtinIndirectSpecularContext(glow)
+        63 => tsl.builtinShadowContext(wave, a.light)
+        64 => tsl.overrideNodes([(tsl.normalView, tsl.normalView.add(tsl.vec3(wave.sub(0.5f64), tsl.float(0f64), tsl.float(0f64))).normalize())])
+        65 => tsl.context(tsl.NONE, tsl.ContextValue { ao: wave, indirectSpecular: glow })
+        68 => tsl.overrideNode(tsl.positionWorld, tsl.positionWorld.mul(2f64), both)
+        69 => tsl.overrideNodes([(tsl.modelViewProjection(), tsl.cameraProjectionMatrix.mul(tsl.vec4(tsl.positionView.add(tsl.vec3(0.2f64, tsl.float(0.1f64), tsl.float(0f64))), tsl.float(1f64)))), (tsl.positionViewDirection(), tsl.vec3(wave, tsl.float(0.5f64), tsl.float(1f64)).normalize())], both)
+        _ => both
+    }
+    if a.kind*6+i == 68 { made.emissiveNode = tsl.positionWorld.abs().mul(0.2f64) }
+    made
+}
 fn surface(mut a: App, i: u32, geometry: three.BufferGeometry) -> three.Material {
+    if a.kind > 9 { return contextual(a, i) }
     let made = three.MeshBasicNodeMaterial.new()
     let map = tsl.texture(a.maps[0])
     let o = a.helper

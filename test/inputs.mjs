@@ -9,7 +9,8 @@ import { browser } from './reference/browser.mjs'
 // Each case has six balls with a material each. See surface() in test/inputs/main.blood.
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
-  'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube']
+  'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -159,6 +160,14 @@ async function compare([kind, FRAMES]) {
   o.scale.set(0.3, 0.6, 0.9)
   o.visible = false
   scene.add(l, l.target, o)
+  const sky = new THREE.HemisphereLight(0x8899ff, 0x443322, 1.5), sun = new THREE.DirectionalLight(0xffeedd, 1), ambient = new THREE.AmbientLight(0x604020, 1)
+  if (kind > 9) {
+    renderer.shadowMap.enabled = true
+    l.castShadow = true
+    sun.position.set(-2, 1, 2)
+    scene.add(sky, sun)
+    if (kind === 12) scene.add(ambient)
+  }
   const picture = seed => {
     const data = new Uint8Array(1024)
     for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) data.set([x * 16, y * 16, (x * seed + y * 3) % 8 * 30, 255], (y * 16 + x) * 4)
@@ -247,11 +256,44 @@ async function compare([kind, FRAMES]) {
     () => T.vec3(T.depthToViewZ(T.screenCoordinate.z, T.cameraNear, T.cameraFar, camera).mul(-0.15)),
     () => T.cubeTextureBase(cube, T.normalWorld).xyz.mul(0.5).add(T.uniformCubeTexture(cube).xyz.mul(0.5))
   ]
+  const contextual = (at, i) => {
+    if (kind === 12) {
+      const made = i === 4 ? new THREE.MeshLambertNodeMaterial({ color: 0xddccbb }) : new THREE.MeshStandardNodeMaterial({ color: 0xddccbb, roughness: 0.4, metalness: 0.3 })
+      if (i === 0) made.lightsNode = T.lights([l])
+      if (i === 1) made.lightsNode = T.lights([sky, ambient])
+      if (i === 2) made.lightsNode = T.lights()
+      if (i === 3) made.receivedShadowNode = shadow => shadow.mix(T.vec3(1, 0.2, 0.1), T.vec3(1))
+      if (i === 4) made.lightsNode = T.lights([sun])
+      return made
+    }
+    const made = at === 66 ? new THREE.MeshPhongNodeMaterial({ color: 0xcc8844 })
+      : at === 67 ? new THREE.MeshPhysicalNodeMaterial({ color: 0x8899cc, sheen: 1, sheenColor: 0xffaa66, roughness: 0.6 })
+      : at === 68 ? new THREE.MeshToonNodeMaterial({ color: 0x66cc88 })
+      : at === 69 ? new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.4, transparent: true, opacity: 0.8 })
+      : new THREE.MeshStandardNodeMaterial({ color: 0xddccbb, roughness: 0.4, metalness: 0.3 })
+    const wave = T.uv().x, glow = T.vec4(T.uv().x, T.uv().y, 0.4, T.uv().y)
+    const both = T.builtinAOContext(wave, T.builtinIndirectDiffuseContext(glow))
+    made.contextNode = {
+      60: () => T.builtinAOContext(wave),
+      61: () => T.builtinIndirectDiffuseContext(glow),
+      62: () => T.builtinIndirectSpecularContext(glow),
+      63: () => T.builtinShadowContext(wave, l),
+      64: () => T.overrideNodes([[T.normalView, T.normalView.add(T.vec3(wave.sub(0.5), 0, 0)).normalize()]]),
+      65: () => T.context({ ao: wave, indirectSpecular: glow }),
+      69: () => T.overrideNodes([[T.modelViewProjection, () => T.cameraProjectionMatrix.mul(T.vec4(T.positionView.add(T.vec3(0.2, 0.1, 0)), 1))], [T.positionViewDirection, () => T.vec3(wave, 0.5, 1).normalize()]], both),
+      68: () => T.overrideNode(T.positionWorld, () => T.positionWorld.mul(2), both)
+    }[at]?.() ?? both
+    if (at === 68) made.emissiveNode = T.positionWorld.abs().mul(0.2)
+    return made
+  }
   balls.forEach((ball, i) => {
+    ball.castShadow = ball.receiveShadow = true
     const at = kind * 6 + i
     if (at === 37) {
       ball.material = new THREE.MeshPhysicalNodeMaterial({ anisotropy: 0.8, roughness: 0.4 })
       ball.material.outputNode = T.vec4(fit(T.bentNormalView, 0.5), 1)
+    } else if (kind > 9) {
+      ball.material = contextual(at, i)
     } else {
       ball.material = new THREE.MeshBasicNodeMaterial()
       ball.material.colorNode = color[at](ball.material)

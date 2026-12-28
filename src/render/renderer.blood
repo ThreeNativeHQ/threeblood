@@ -76,6 +76,10 @@ pub struct WebGPURenderer {
     autoClearDepth: bool = true
     autoClearStencil: bool = true
     sortObjects: bool = true
+    // tsl.context() and its relatives, for all materials.
+    contextNode: tsl.Node = tsl.NONE
+    // PassNode.contextNode while the pass draws.
+    priv passContext: tsl.Node = tsl.NONE
     opaque: bool = true
     transparent: bool = true
     outputColorSpace: str = "srgb"
@@ -483,7 +487,10 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let back = backdropOf(scene)
     let call = 0u32
+    let context = tsl.mergedContext(r.contextNode, r.passContext)
+    let around = tsl.NONE
     cacheRef().edit { c =>
+        around = c.useContext(context)
         c.calls += 1
         call = c.calls
         f.call = call
@@ -568,6 +575,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         }
         r.frame = move f
     }
+    cacheRef().edit { c => let _ = c.useContext(around) }
 }
 priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, camera: Object3D, projection: Matrix4, view: Matrix4, position: Vector3) {
     let f = move frame
@@ -591,6 +599,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.info.render.calls += 1+layers
     r.info.render.frameCalls += 1+layers
     r.refreshInputs(scene, view)
+    tsl.placeContexts(f.lights.order())
 
     cacheRef().edit { c =>
         // A nested render has another environment.

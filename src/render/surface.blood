@@ -61,6 +61,8 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
         let diffuse = tsl.diffuseColor()
         let model = look.model
         let normal = (if model == L_BASIC { look.own(N_NORMAL, scene.negateOnBackSide(scene.normalViewGeometry())) } else { look.own(N_NORMAL, scene.materialNormal()) }).toVec3().toVar()
+        // The light reads normalView in r188.
+        if look.override(tsl.normalView) != tsl.NONE { normal = look.override(tsl.normalView).toVec3().toVar() }
         let opacity = look.own(N_OPACITY, scene.materialOpacity()).toFloat()
         if model == L_NORMAL {
             // A normal in a color is in sRGB.
@@ -77,12 +79,16 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
             diffuse.assign(alphaOf(diffuse, if opaque { tsl.float(1f64) } else { alpha }))
         }
         let occlusion = look.own(N_AO, if look.has(M_AO_MAP) { scene.materialAO() } else { tsl.NONE })
+        let around = look.node(N_CONTEXT_AO)
+        if around != tsl.NONE { occlusion = if occlusion == tsl.NONE { around } else { occlusion.mul(around) } }
         if occlusion != tsl.NONE { occlusion = occlusion.toFloat().toVar() }
         let baked = look.own(N_LIGHT_MAP, if look.has(M_LIGHT_MAP) { scene.materialLightMap() } else { tsl.NONE })
         if model == L_SHADOW && look.flags & LOOK_UNLIT == 0 {
             diffuse.assign(alphaOf(diffuse, diffuse.w().mul(oneMinus(shadowMask(normal, look.own(N_RECEIVED_SHADOW_POSITION, tsl.positionWorld).toVec3(), ((key >> V_CASCADES) & 7).to_u32())))))
         }
-        let lit = Lit { model, color: diffuse.xyz(), normal, smooth: scene.normalViewGeometry(), occlusion, baked, place: look.own(N_RECEIVED_SHADOW_POSITION, tsl.NONE), backdrop: look.node(N_BACKDROP), backdropAlpha: look.node(N_BACKDROP_ALPHA), sky }
+        let lit = Lit { model, color: diffuse.xyz(), normal, smooth: scene.normalViewGeometry(), occlusion, baked, place: look.own(N_RECEIVED_SHADOW_POSITION, tsl.NONE), backdrop: look.node(N_BACKDROP), backdropAlpha: look.node(N_BACKDROP_ALPHA), sky
+            received: look.node(N_RECEIVED_SHADOW), lights: look.node(N_LIGHTS)
+            shadow: look.node(N_CONTEXT_SHADOW), shadowPlace: look.node(N_CONTEXT_PLACE), indirectDiffuse: look.node(N_CONTEXT_DIFFUSE), indirectSpecular: look.node(N_CONTEXT_SPECULAR) }
         let light = diffuse.xyz()
         if model == L_PHYSICAL {
             tsl.metalness().assign(look.own(N_METALNESS, scene.materialMetalness()).toFloat())

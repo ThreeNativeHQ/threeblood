@@ -11,7 +11,7 @@ const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with expo
   'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
   'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
   'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
-  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region']
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material']
 const FRAMES = 4
 const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
@@ -219,6 +219,22 @@ async function compare([kind, FRAMES]) {
     if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
     if (kind === 16) output = gray(pass.mul(3))
     if (kind === 17) pass.setResolutionScale(0.5)
+    if (kind === 52) {
+      pass.setMRT(T.mrt({ output: T.output, mask: T.float(0) }))
+      boxes[0].material = new THREE.MeshStandardNodeMaterial({ color: 0xffcc40, roughness: 0.5 })
+      boxes[0].material.mrtNode = T.mrt({ mask: T.output.add(0.2) })
+      boxes[1].material = new THREE.MeshBasicNodeMaterial({ color: 0x4060ff })
+      boxes[1].material.mrtNode = T.mrt({ mask: T.normalView.mul(0.5).add(0.5), output: T.vec4(T.uv(), 0, 1) })
+      output = T.select(T.screenUV.y.greaterThan(0.5), pass.getTextureNode('mask'), color)
+    }
+    if (kind === 50 || kind === 51) {
+      const first = T.pass(scene, camera)
+      first.setMRT(T.mrt({ output: T.output, normal: T.normalView }))
+      const glow = T.builtinIndirectDiffuseContext(T.vec4(T.screenUV.mul(3), 1, 0.5))
+      output = first.getTextureNode().mul(0.2).add(color)
+      pass.contextNode = T.builtinAOContext(first.getTextureNode('normal').sample(T.screenUV).x.mul(0.5).add(0.5))
+      if (kind === 51) renderer.contextNode = glow
+    }
     if (kind === 18) { const half = T.rtt(color.mul(0.5)); output = half.add(T.convertToTexture(half).sample(T.uv().add(0.05))) }
     if (kind === 19) output = color.mul(0.5).add(pass.getPreviousTextureNode().mul(0.5))
     if (kind === 21) pass.overrideMaterial = new THREE.MeshNormalMaterial()
