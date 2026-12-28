@@ -110,6 +110,9 @@ priv struct Builder {
     properties: Vec<u32> = []
     globals: std.bytes.Bytes = std.bytes.Bytes.new()
     builtins: Vec<u32> = []
+    // The fragment's position in pixels and its facing, from the fragment entry point.
+    frag_coord: bool = false
+    front_facing: bool = false
     used: [u32; 3] = [0; 3]
     texture_stages: Vec<u32> = []
 }
@@ -550,6 +553,14 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             format("in$index", have, type)
         }
         .Builtin => {
+            let word = g.names[row.a.to_u64()]
+            if word == "frag_coord" || word == "front_facing" {
+                if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
+                if s.stage != FRAGMENT { b.fail("$word: only a fragment shader has it"); return "0" }
+                if word == "frag_coord" { b.frag_coord = true; return "fragCoord" }
+                b.front_facing = true
+                return "frontFacing"
+            }
             if s.function != 0 { b.fail("${g.names[row.a.to_u64()]}: a function with a layout cannot read it. Pass it as an input") }
             if s.stage == FRAGMENT { return b.carry(n) }
             if s.stage == COMPUTE { return if g.names[row.a.to_u64()] == "instance_index" { "invocation.x" } else { b.fail("vertexIndex: a compute shader has none"); "0u" } }
@@ -656,7 +667,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let text = "${g.names[row.d.to_u64()]}(${g.expression(mut b, mut s, row.a, input)}"
             if row.b != 0 { text.push(", "); text.push(g.expression(mut b, mut s, row.b, input)) }
             if row.c != 0 {
-                let third = if g.names[row.d.to_u64()] == "mix" && shape(g.type_of(b, row.c)) == 1 { FLOAT } else { input }
+                let third = if (g.names[row.d.to_u64()] == "mix" || g.names[row.d.to_u64()] == "refract") && shape(g.type_of(b, row.c)) == 1 { FLOAT } else { input }
                 text.push(", ")
                 text.push(g.expression(mut b, mut s, row.c, third))
             }
@@ -968,6 +979,14 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         for i: u64 in 0..b.varyings.len() {
             if i > 0 { fragment_code.push_str(", ") }
             fragment_code.push_str(b.interstage(i))
+        }
+        if b.frag_coord {
+            if b.varyings.len() > 0 { fragment_code.push_str(", ") }
+            fragment_code.push_str("@builtin(position) fragCoord : vec4<f32>")
+        }
+        if b.front_facing {
+            if b.varyings.len() > 0 || b.frag_coord { fragment_code.push_str(", ") }
+            fragment_code.push_str("@builtin(front_facing) frontFacing : bool")
         }
         fragment_code.push_str(") -> @location(0) vec4<f32> {\n")
         s.finish(mut fragment_code)
