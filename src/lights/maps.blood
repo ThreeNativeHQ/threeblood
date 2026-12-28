@@ -16,18 +16,25 @@ priv const QUIET: u32 = 60
     place: Anchor = Anchor {}
     // The radius and the samples of its blur.
     soft: [f64; 2] = [0.0, 0.0]
-    // The records of its shadow cameras, for a shadow that does not update.
-    light: u64 = 0
+    // The shadow that drew it, and the records of its cameras. They stay when that shadow stops to update.
+    shadow: LightShadow = LightShadow { at: 0, generation: 0 }
+    part: u32 = 0
+    vsm: bool = false
+    // True when it has only the casters that the camera could see.
+    cut: bool = false
+    size: [u32; 2] = [0, 0]
+    // True when a render call of this frame uses it.
+    busy: bool = false
     records: Vec<f32> = []
     clips: Vec<Matrix4> = []
 }
+// True for the map of a shadow that does not update by itself. It stays, also when a frame does not use it.
+fn ShadowLayer.held(l: ShadowLayer) -> bool { l.clips.len() != 0 && get64(l.shadow.at) == l.shadow.generation && !l.shadow.autoUpdate() }
 // The lights of one render call on the GPU.
 @derive(std.Default) priv struct LitGpu { rows: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
 
 @derive(std.Default) struct ShadowMaps {
     size: u32 = 0
-    // The layers that the render calls of this frame use so far.
-    used: u32 = 0
     layers: Vec<ShadowLayer> = []
     map: gpu.Texture = gpu.Texture {}
     views: Vec<gpu.TextureView> = []
@@ -99,16 +106,18 @@ struct Part { @builtin(position) at: vec4f, @location(0) @interpolate(flat) star
 }
 @fragment fn paste(p: Part) -> @builtin(frag_depth) f32 { return textureLoad(still, vec2i(p.at.xy) + p.start.xy, p.start.z, 0); }
 "
+priv fn GpuCache.openPaste(mut c: GpuCache) {
+    if c.shadows.paste.module.id != 0 { return }
+    let layout = gpu.createBindGroupLayout([gpu.textureEntry(0, gpu.ShaderStage.FRAGMENT, "depth", "2d-array")])
+    let module = gpu.createShaderModule(PASTE)
+    c.shadows.paste = Paste { layout, module, pipeline: gpu.createRenderPipeline([layout], [], [], [], vertex: module, fragment: module, depthFormat: "depth32float", depthCompare: "always") }
+}
 priv fn GpuCache.openStill(mut c: GpuCache, size: u32) {
     if c.shadows.still.id != 0 && c.shadows.stillSize >= size { return }
     // The first one opens after the frame chose its passes, so only a replaced one resets the layers.
     if c.shadows.still.id != 0 { for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i].still = 0; c.shadows.layers[i].place = Anchor {} } }
     c.shadows.dropStill()
-    if c.shadows.paste.module.id == 0 {
-        let layout = gpu.createBindGroupLayout([gpu.textureEntry(0, gpu.ShaderStage.FRAGMENT, "depth", "2d-array")])
-        let module = gpu.createShaderModule(PASTE)
-        c.shadows.paste = Paste { layout, module, pipeline: gpu.createRenderPipeline([layout], [], [], [], vertex: module, fragment: module, depthFormat: "depth32float", depthCompare: "always") }
-    }
+    c.openPaste()
     c.shadows.stillSize = size
     c.shadows.still = depthArray(size, c.shadows.layers.len().to_u32(), gpu.TextureUsage.TEXTURE_BINDING, mut c.shadows.stillViews)
     c.shadows.stillArray = c.shadows.still.createView(dimension: "2d-array")
@@ -157,11 +166,43 @@ priv fn GpuCache.dropSource(mut c: GpuCache, at: u32) {
     c.sources[i] = Source {}
     c.sourced += 1
 }
+// The layer that a shadow holds, or the number of layers.
+priv fn ShadowMaps.layerOf(m: ShadowMaps, shadow: LightShadow, part: u32) -> u64 {
+    if shadow.autoUpdate() { return m.layers.len() }
+    let at: u64 = 0
+    while at < m.layers.len() && !(m.layers[at].held() && m.layers[at].shadow == shadow && m.layers[at].part == part) { at += 1 }
+    at
+}
+// True when the shadow draws nothing: it does not update, and its map has a picture.
+fn ShadowMaps.keeps(m: ShadowMaps, shadow: LightShadow, part: u32, vsm: bool) -> bool {
+    if shadow.autoUpdate() || shadow.needsUpdate() { return false }
+    let at = m.layerOf(shadow, part)
+    at < m.layers.len() && m.layers[at].vsm == vsm && !m.layers[at].cut
+}
+// The layer of a shadow camera: the one that it holds, or the first free one.
+fn ShadowMaps.takeLayer(mut m: ShadowMaps, shadow: LightShadow, part: u32) -> u32 {
+    let at = m.layerOf(shadow, part)
+    if at == m.layers.len() {
+        at = 0
+        while at < m.layers.len() && (m.layers[at].busy || m.layers[at].held()) { at += 1 }
+    }
+    if at == m.layers.len() { m.layers.push(ShadowLayer {}) }
+    m.layers[at].busy = true
+    at.to_u32()
+}
 // ponytail: the maps grow and keep the largest size and layer count of the app. Shrink them when an app needs the memory.
-fn GpuCache.openShadows(mut c: GpuCache, size: u32, layers: u32) {
+fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
     while c.sources.len() < 3 { c.sources.push(Source {}) }
-    if c.shadows.map.id != 0 && size <= c.shadows.size && layers.to_u64() <= c.shadows.layers.len() { return }
-    let count = std.num.max(layers, c.shadows.layers.len().to_u32())
+    if c.shadows.map.id != 0 && size <= c.shadows.size && c.shadows.layers.len() == c.shadows.views.len() { return }
+    let count = c.shadows.layers.len().to_u32()
+    // The held maps move to the new texture.
+    let group = gpu.BindGroup {}
+    let last = c.shadows.size
+    for i: u64 in 0..c.shadows.views.len() {
+        if group.id != 0 || !c.shadows.layers[i].held() { continue }
+        c.openPaste()
+        group = gpu.createBindGroup(c.shadows.paste.layout, [gpu.BindGroupEntry { binding: 0, resource: c.sources[SOURCE_SHADOW.to_u64()].view.id }])
+    }
     c.shadows.size = std.num.max(size, c.shadows.size)
     c.shadows.dropStill()
     if c.shadows.map.id != 0 {
@@ -170,11 +211,21 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32, layers: u32) {
         c.shadows.map.destroy()
     }
     c.dropSource(SOURCE_SHADOW)
-    c.shadows.layers.clear()
-    for _i: u32 in 0..count { c.shadows.layers.push(ShadowLayer {}) }
     let map = depthArray(c.shadows.size, count, gpu.TextureUsage.TEXTURE_BINDING, mut c.shadows.views)
     c.sources[SOURCE_SHADOW.to_u64()] = Source { view: map.createView(dimension: "2d-array"), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear", compare: "less-equal") }
     c.shadows.map = map
+    for i: u64 in 0..c.shadows.layers.len() {
+        if group.id == 0 || !c.shadows.layers[i].held() { c.shadows.layers[i] = ShadowLayer { busy: c.shadows.layers[i].busy }; continue }
+        c.shadows.layers[i].still = 0
+        c.shadows.layers[i].place = Anchor {}
+        c.beginTarget(Target { depth: c.shadows.views[i] })
+        if last != c.shadows.size { gpu.setViewport(0.0, 0.0, last.to_f64(), last.to_f64()) }
+        gpu.setPipeline(c.shadows.paste.pipeline)
+        gpu.setBindGroup(0, group)
+        gpu.draw(3, 1, 0, i.to_u32() << 24)
+        gpu.endPass()
+    }
+    dropGroup(mut group)
 }
 
 // ---------- casters ----------
@@ -192,8 +243,9 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32, layers: u32) {
         for i: u64 in 0..16 { hash = blend(hash, get64(world+i*8)) }
     }
     let key = c.batches[item.batch.to_u64()].key
-    let g = c.batches[item.batch.to_u64()].geometry.slot.to_u64()
-    if key.variant & V_POOLED == 0 { hash = blend(hash, c.geometries[g].versions[0].to_u64() | c.geometries[g].versions[2].to_u64() << 32) }
+    // Geometries in the pool share a batch, so this one comes from the mesh.
+    let geometry = std.web.load<BufferGeometry>(pageOf(table, item.index)+GEOMETRY+(item.index & 1023).to_u64()*64)
+    hash = blend(hash, c.geometries[geometry.slot.to_u64()].edit.to_u64() | item.layers.to_u64() << 32)
     if key.clip != 0 {
         let clip = f.clips[(key.clip-1).to_u64()]
         for i: u32 in 0..clip.union[1]+clip.inter[1] { for v in f.planes[(clip.at[1]+i).to_u64()] { hash = blend(hash, v.to_bits()) } }
@@ -252,7 +304,7 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32, layers: u32) {
     for i: u64 in from..end {
         let start = f.order.len()
         let clip = f.lights.views[i].clip.clone()
-        f.pass(c, clip, casters, false, 0, f.lights.views[i].outline)
+        f.pass(c, clip, casters, false, 0, f.lights.views[i].outline, f.lights.views[i].mask)
         for k: u64 in start..f.order.len() { hash = blend(blend(hash, f.order[k].to_u64()), c.shadows.casters[f.order[k].to_u64()].sign) }
         f.lights.passes.push(ShadowPass { view: i, target, first: i == from, last: i+1 == end, copies })
         hash = blend(hash, i-from)
@@ -285,7 +337,9 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
         let end = from+1
         while end < count && f.lights.views[end].layer == v.layer { end += 1 }
         let at = v.layer.to_u64()
-        let clip: u64 = v.light.id().to_u64() ^ (if f.lights.vsm { 1 << 40 } else { 0 })
+        if v.kept { from = end; continue }
+        let clip = blend(blend(v.light.shadow().at, v.light.shadow().generation), v.mask.to_u64() | (if f.lights.vsm { 1 << 40 } else { 0 }))
+        let still = blend(still, v.mask.to_u64())
         for i: u64 in from..end {
             for e in f.lights.views[i].clip.elements { clip = blend(clip, e.to_bits()) }
             let outline = f.lights.views[i].outline
@@ -293,13 +347,13 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
             clip = blend(clip, f.lights.views[i].width.to_u64() | f.lights.views[i].height.to_u64() << 32)
         }
         let same = c.shadows.layers[at].clip == clip
-        if v.blurs && !(v.frozen && same) {
+        if v.blurs {
             // The blur can change while the depths stay.
             let shadow = v.light.shadow()
             c.shadows.layers[at].soft = [shadow.radius(), shadow.blurSamples().to_f64()]
         }
         if v.light.shadow().needsUpdate() { v.light.shadow().setNeedsUpdate(false) }
-        if same && (v.frozen || c.shadows.layers[at].scene == scene) { from = end; continue }
+        if same && c.shadows.layers[at].scene == scene { from = end; continue }
         let runs = f.runs.len()
         let rows = f.order.len()
         let passes = f.lights.passes.len()
@@ -313,7 +367,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
                 let shrink = v.width.to_f64()/size
                 let clip = v.clip.clone()
                 for k: u64 in 0..4 { clip.elements[k*4] *= shrink; clip.elements[k*4+1] *= shrink }
-                f.lights.views.push(ShadowView { clip, light: v.light, width: size.to_u32(), height: size.to_u32(), layer: v.layer })
+                f.lights.views.push(ShadowView { clip, light: v.light, width: size.to_u32(), height: size.to_u32(), layer: v.layer, mask: v.mask })
                 let _ = f.layerPasses(c, f.lights.views.len()-1, f.lights.views.len(), I_CASTS, P_STILL, false)
             }
             // A frame that draws the casters that stay also draws the map.
@@ -358,8 +412,14 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
         from = end
     }
 }
-// The next draw of all layers is a full one. A list that did not reach the GPU needs it.
-fn GpuCache.forgetShadows(mut c: GpuCache) { for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i] = ShadowLayer {} } }
+// The passes of this render call do not reach the GPU, so the next call draws their layers in full.
+fn GpuCache.forgetShadows(mut c: GpuCache, f: Frame) {
+    for p in f.lights.passes {
+        let v = f.lights.views[p.view]
+        if !v.light.shadow().autoUpdate() { v.light.shadow().setNeedsUpdate(true) }
+        c.shadows.layers[v.layer.to_u64()] = ShadowLayer {}
+    }
+}
 
 // ---------- draws ----------
 // Draws the shadow maps. The runs of the passes are ready.

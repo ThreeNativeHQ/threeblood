@@ -316,6 +316,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     let e = camera.matrixWorld().get().elements
     let position = Vector3.new(e[12], e[13], e[14])
     let shadows = r.shadowMap.enabled
+    f.lights.casts = shadows
     f.lights.vsm = shadows && r.shadowMap.type == VSMShadowMap
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let call = 0u32
@@ -377,7 +378,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         cacheRef().edit { c =>
             let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
             for i: u64 in 0..f.runs.len() { let _ = c.pipe(c.keyOf(f, i, if i < picture { f.lights.depthState() } else { state })) }
-            c.forgetShadows()
+            c.forgetShadows(f)
         }
         r.frame = move f
     }
@@ -428,7 +429,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
             }
             c.drawShadows(f, rows)
             c.drawPass(f, if last == 0 { 0 } else { f.ends[last-1] }, f.ends[last], rows, target, f.tested != 0, lights)
-        } else { c.forgetShadows() }
+        } else { c.forgetShadows(f) }
     }
     r.info.memory = cacheRef().edit { c => InfoMemory { geometries: c.held, programs: (c.pipes.len()*2).to_u32() } }
     r.info.render.drawCalls += f.rules.drawCalls
@@ -470,7 +471,7 @@ pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
         c.stage.used = 0
         c.passes = 0
         c.renders = 0
-        c.shadows.used = 0
+        for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i].busy = false }
         c.shadows.blur.used = 0
     }
     count

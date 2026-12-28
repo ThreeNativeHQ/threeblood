@@ -66,7 +66,22 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
     if kind >= 20 && kind != 60 {
         let fill = join(scene, three.AmbientLight.new(0xffffff, 0.3))
         if kind == 63 { let _ = join(scene, cast(point(), 2048.0)) }
-        if kind >= 62 { return join(scene, box(cast(directional(), 512.0), 8.0)) }
+        if kind == 67 || kind == 68 || kind == 71 {
+            let _ = join(scene, cast(spot(0.3), 256.0))
+            let _ = join(scene, cast(point(), 128.0))
+        }
+        if kind == 71 { let l = join(scene, cast(at(three.SunLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0), 512.0)); l.shadow.camera.far = 40.0; return l }
+        if kind == 70 || kind == 72 {
+            let l = join(scene, cast(directional(), 512.0))
+            l.shadow.shadowNode = three.CSMShadowNode { breaks: [0.15, 0.4, 1.0], maxFar: 30.0, lightMargin: 20.0 }
+            if kind == 70 { l.shadow.camera.layers.enable(1) }
+            return l
+        }
+        if kind >= 62 {
+            let l = join(scene, box(cast(directional(), 512.0), 8.0))
+            if kind == 69 { l.shadow.camera.layers.enable(1) }
+            return l
+        }
         return match kind%10 {
             0 => join(scene, box(cast(directional(), 512.0), 8.0))
             1 => { let l = join(scene, cast(spot(0.3), 512.0)); l.shadow.normalBias = 0.02; l }
@@ -167,7 +182,7 @@ fn openPicture(kind: u32) -> App {
     renderer.shadowMap.enabled = kind >= 20
     renderer.lighting = three.Lighting.new()
     renderer.lighting.enabled = kind != 14
-    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 || kind == 62 || kind == 63 || kind == 65 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
+    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 || kind == 62 || kind == 63 || kind == 65 || kind == 68 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
     let scene = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 60.0)
     camera.position.set(4.0, 4.0, 7.0)
@@ -183,7 +198,9 @@ fn openPicture(kind: u32) -> App {
         mover.geometry = three.PlaneGeometry.new(1.6, 1.6)
         mover.material.side = three.DoubleSide
     }
+    if kind == 69 || kind == 70 { mover.layers.set(1) }
     let light = lightsOf(kind, scene)
+    if kind == 72 { camera.lookAt(8.0, 0.5, 0.0) }
     if kind == 61 { floor.onBeforeRender = peek }
     App { renderer, scene, camera, light, mover, wall, kind }
 }
@@ -213,12 +230,48 @@ fn soften(mut app: App) {
     app.frames += 1
     app.renderer.render(app.scene, app.camera)
 }
+// Case 72: cascades stop, and the camera then turns to casters that it did not see before.
+fn turnTo(mut app: App) {
+    let light: three.Object3D = app.light
+    let camera: three.Object3D = app.camera
+    if app.frames == 2 { light.shadow.autoUpdate = false }
+    if app.frames == 3 { camera.lookAt(0.0, 0.5, 0.0) }
+    app.frames += 1
+    app.renderer.render(app.scene, app.camera)
+}
+// Cases 67, 68 and 71: shadows that stop after a normal frame keep their maps while the lights and the casters move, a larger
+// map opens and another light goes away.
+fn freeze(mut app: App) {
+    let scene: three.Object3D = app.scene
+    let mover: three.Object3D = app.mover
+    let light: three.Object3D = app.light
+    let first: three.Object3D = scene.children[6]
+    let point: three.Object3D = scene.children[7]
+    let n = app.frames
+    if n == 2 {
+        light.shadow.autoUpdate = false
+        point.shadow.autoUpdate = false
+        light.position.x = 6.5
+        point.position.x = -0.5
+        mover.position.x = 1.4
+    }
+    if n == 3 { let camera: three.Object3D = app.camera; camera.position.x = 3.0 }
+    if n == 4 { scene.add(cast(at(three.SpotLight.new(0xffffff, 40.0, 20.0, 0.4, 0.2), 5.0, 6.0, 0.0), 1024.0)) }
+    if n == 5 { first.visible = false }
+    if n == 6 { light.shadow.needsUpdate = true }
+    if n == 7 { light.position.x = 2.0; point.shadow.needsUpdate = true }
+    if n == 8 { first.visible = true; light.shadow.autoUpdate = true }
+    app.frames += 1
+    app.renderer.render(app.scene, app.camera)
+}
 // Frame 0: all new. 1: nothing changes. 2 and 3: one caster moves. 4: a caster that never moved goes away.
 // 5: the light and the camera move. 6: nothing changes. 7: the camera moves a little.
 // 8: it moves a little more, and case 23 changes the type of its shadow map.
 // Cases 64 and 65 also change the shadow side of the plane, in frames 7 and 8 without another change.
 fn step(mut app: App) {
+    if app.kind == 72 { return turnTo(mut app) }
     if app.kind == 62 { return soften(mut app) }
+    if app.kind == 67 || app.kind == 68 || app.kind == 71 { return freeze(mut app) }
     let mover: three.Object3D = app.mover
     let wall: three.Object3D = app.wall
     let light: three.Object3D = app.light
@@ -228,7 +281,19 @@ fn step(mut app: App) {
     if app.frames == 5 { light.position.x = light.position.x+0.7; camera.position.x = 3.0 }
     if app.frames == 7 { camera.position.x = 3.01 }
     if app.frames == 8 { camera.position.x = 3.02; if app.kind == 23 { app.renderer.shadowMap.type = three.VSMShadowMap } }
-    if app.kind >= 64 {
+    // Case 66: an edit of the vertices, then of the index, of a mesh that stays.
+    if app.kind == 66 && app.frames == 7 && mover.geometry.getAttribute("position") is .Some(position) {
+        for i: u32 in 0..24 { position.setY(i.to_f64(), position.getY(i.to_f64())*2.0) }
+        position.needsUpdate = true
+    }
+    if app.kind == 66 && app.frames == 8 && mover.geometry.getIndex() is .Some(index) {
+        for i: u32 in 0..18 { index.setX(i.to_f64(), 0.0) }
+        index.needsUpdate = true
+    }
+    // Case 69: only the shadow camera sees the caster, then it sees nothing else, then only the camera sees the caster.
+    if app.kind == 69 && app.frames == 7 { light.shadow.camera.layers.set(1) }
+    if (app.kind == 69 || app.kind == 70) && app.frames == 8 { mover.layers.set(0) }
+    if app.kind == 64 || app.kind == 65 {
         if app.frames == 2 { mover.material.shadowSide = .Some(three.BackSide) }
         if app.frames == 7 { mover.material.shadowSide = .Some(three.FrontSide) }
         if app.frames == 8 { mover.material.shadowSide = .Some(three.BackSide) }

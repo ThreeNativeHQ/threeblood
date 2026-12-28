@@ -58,6 +58,8 @@ fn Retained.free(mut r: Retained) {
     watched: [BufferAttribute; 3] = [BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
     versions: [u32; 3] = [0, 0, 0]
     counts: [u32; 3] = [0, 0, 0]
+    // The number of its last upload of positions or indices, out of GpuCache.edits.
+    edit: u32 = 0
     skinned: bool = false
     // For each joint of a skinned geometry: a sphere around its vertices. The radius is -1 for a joint without vertices.
     spheres: Vec<f64> = []
@@ -171,6 +173,7 @@ struct GpuCache {
     planes: Vec<tsl.Node> = []
     // Grows when a batch or a material number becomes free.
     epoch: u32 = 1
+    edits: u32 = 0
     // World matrices as f32 and four numbers, by the index of the node in the store, and their GPU copy.
     rows: u64 = 0
     rowRoom: u64 = 0
@@ -274,7 +277,8 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
     if c.geometries[at].known && c.geometries[at].id != geometry.id { std.web.stale() }
     if c.geometries[at].stale { c.renew(at) }
     if !c.geometries[at].known {
-        let g = GeometryGpu { known: true, id: geometry.id }
+        c.edits += 1
+        let g = GeometryGpu { known: true, id: geometry.id, edit: c.edits }
         c.held += 1
         if loaded(geometry) is .Some(data) {
             data.edit { d =>
@@ -355,6 +359,8 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
         if now[1] == 1 { c.dynamic = true }
         else if now[0] == c.geometries[at].versions[k] { continue }
         c.geometries[at].versions[k] = now[0]
+        // A shadow map has no normals.
+        if k != 1 { c.edits += 1; c.geometries[at].edit = c.edits }
         done.push(attribute)
         let step = if k == 2 { 1.0 } else { now[2].to_f64() }
         let ranges = attribute.updateRanges()
