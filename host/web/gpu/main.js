@@ -28,7 +28,7 @@ async function openDevice() {
 
 async function start() {
   await openDevice()
-  const app = await open(innerWidth, innerHeight, close)
+  const app = await open(innerWidth, innerHeight, close, performance.now())
   if (app.stress) window.stress = app.stress
   const loader = assets(app.push, app.memory, device)
   const exec = executor(device, canvas, app.memory, app.push, show, undefined, loader.request)
@@ -89,7 +89,7 @@ async function startThreads() {
     if (!started) settle.reject(error)
     else if (!stopped) fail(error)
   }
-  worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close })
+  worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close, time: performance.now() })
   await waiting
   input(canvas, push)
   addEventListener('pagehide', event => {

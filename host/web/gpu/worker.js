@@ -51,7 +51,7 @@ function pack(slot, header) {
 self.onmessage = async ({ data: message }) => {
   try {
     if (message.type === 'init') {
-      app = await open(message.width, message.height, message.close)
+      app = await open(message.width, message.height, message.close, message.time)
       postMessage({ type: 'ready', stress: app.stress })
     } else if (message.type === 'return') free.push(message.slot)
     else if (message.type === 'record') app.push(message.kind, message.payload)

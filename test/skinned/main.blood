@@ -1,0 +1,46 @@
+namespace skinned_test
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, mesh: three.Object3D, hips: three.Object3D }
+
+// The Warden without its rigid parts, in front of the camera, with a sun that casts shadows.
+@export("make")
+pub fn make(data: [u8]) -> u64 {
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(data, "") ?? return 0
+    let mesh = asset.scene.getObjectByName("Armor") ?? return 0
+    let hips = asset.scene.getObjectByName("Hips") ?? return 0
+    for name in ["RightSigil", "LeftSigil"] { if asset.scene.getObjectByName(name) is .Some(part) { part.visible = false } }
+    mesh.castShadow = true
+    let scene = three.Scene.new()
+    scene.add(asset.scene)
+    scene.add(three.AmbientLight.new(0xffffff, 1.0))
+    let sun = three.DirectionalLight.new(0xffffff, 3.0)
+    sun.position.set(1.0, 2.0, 3.0)
+    sun.castShadow = true
+    let breaks: Vec<f64> = [1.0]
+    sun.shadow.shadowNode = three.CSMShadowNode { breaks: move breaks, maxFar: 20.0, lightMargin: 20.0 }
+    scene.add(sun)
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 50.0)
+    camera.position.set(0.0, 1.0, 6.0)
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(128.0, 128.0)
+    renderer.setClearColor(0x102030, 1.0)
+    renderer.shadowMap.enabled = true
+    std.web.Ref.id(std.web.Ref.new(App { renderer, scene, camera, mesh, hips }))
+}
+
+// Draws with the node of the mesh and its first bone at these places on x.
+@export("draw")
+pub fn draw(app: u64, node: f64, bone: f64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(app).edit { a =>
+            let mesh: three.Object3D = a.mesh
+            let hips: three.Object3D = a.hips
+            mesh.position.x = node
+            hips.position.x = bone
+            a.renderer.render(a.scene, a.camera)
+            a.renderer.flush(mut out)
+        }
+    }
+}

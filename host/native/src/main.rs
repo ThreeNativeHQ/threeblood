@@ -112,7 +112,7 @@ fn request_device(
 
 // --- app library ---
 
-type StartFn = unsafe extern "C" fn(f64, f64) -> u64;
+type StartFn = unsafe extern "C" fn(f64, f64, f64) -> u64;
 type StressStartFn = unsafe extern "C" fn(f64, f64, *const u8, u64, u32) -> u64;
 type ResizeFn = unsafe extern "C" fn(u64, f64, f64);
 type FrameFn = unsafe extern "C" fn(u64, f64, *mut u32, u64) -> u32;
@@ -160,7 +160,7 @@ fn files_blob(assets: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl AppSource {
-    fn load(app_path: &Path, assets: Option<&Path>, view: u32) -> Result<Self, String> {
+    fn load(app_path: &Path, assets: Option<&Path>, view: u32, clock_start: Instant) -> Result<Self, String> {
         if let Some(folder) = assets {
             assets::set_root(folder);
         }
@@ -196,7 +196,8 @@ impl AppSource {
             unsafe { start(1280.0, 720.0, files.as_ptr(), files.len() as u64, view) }
         } else {
             let start = unsafe { library.get::<StartFn>(b"start\0").map_err(missing)? };
-            unsafe { start(1280.0, 720.0) }
+            let time = clock_start.elapsed().as_secs_f64() * 1000.0;
+            unsafe { start(1280.0, 720.0, time) }
         };
         if app == 0 {
             return Err("start failed".into());
@@ -271,7 +272,10 @@ impl Packet {
         let from = word_address(&self.words, at) as *const u8;
         let start = self.words.len();
         self.words.resize(start + bytes.div_ceil(4), 0);
-        unsafe { std::ptr::copy_nonoverlapping(from, self.words[start..].as_mut_ptr().cast(), bytes) };
+        // A stream without a command can have no address.
+        if bytes != 0 {
+            unsafe { std::ptr::copy_nonoverlapping(from, self.words[start..].as_mut_ptr().cast(), bytes) };
+        }
         // An index in the packet until its size is final.
         set_address(&mut self.words, at, start as u64);
     }
@@ -340,7 +344,8 @@ struct AppJob {
 
 /// Returns the app, because its library must outlive this thread.
 fn app_loop(job: AppJob) -> Option<AppSource> {
-    let mut source = match AppSource::load(&job.app_path, job.assets.as_deref(), job.view) {
+    let clock_start = Instant::now();
+    let mut source = match AppSource::load(&job.app_path, job.assets.as_deref(), job.view, clock_start) {
         Ok(source) => source,
         Err(error) => {
             let _ = job.ready.send(Err(error));
@@ -359,7 +364,6 @@ fn app_loop(job: AppJob) -> Option<AppSource> {
         source.dispose();
         return Some(source);
     }
-    let clock_start = Instant::now();
     let mut out = vec![0u32; FRAME_CAPACITY];
     let (mut reads, mut ticket) = (Reads::new(), 0);
     let mut free: Vec<Packet> = (0..2).map(|_| Packet { words: Vec::new(), app_ms: 0.0 }).collect();
@@ -1111,14 +1115,14 @@ impl ApplicationHandler for MeasureApp {
 }
 
 /// The app and its report, on this thread or on its own.
-fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>) -> Result<(Feed, [u32; 6]), String> {
+fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>, clock_start: Instant) -> Result<(Feed, [u32; 6]), String> {
     let path = args.first().ok_or("usage: threeblood-host <app.so> [assets dir]")?;
     let (assets, view) = (args.get(1).map(PathBuf::from), view_code(&env.view)?);
     if env.threads == 2 {
         let (app, report) = AppThread::spawn(PathBuf::from(path), assets, view, frozen_ms, inbox.clone())?;
         return Ok((Feed::threaded(app), report));
     }
-    let mut source = AppSource::load(Path::new(path), assets.as_deref(), view)?;
+    let mut source = AppSource::load(Path::new(path), assets.as_deref(), view, clock_start)?;
     match source.report() {
         Ok(report) => Ok((Feed::direct(source), report)),
         Err(error) => {
@@ -1131,7 +1135,8 @@ fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>) 
 /// A window: the measure mode, or any app without a mode.
 fn window(env: &Env, args: &[String]) -> Result<(), String> {
     let inbox = Arc::<Inbox>::default();
-    let (feed, report) = open(env, args, None, &inbox)?;
+    let clock_start = Instant::now();
+    let (feed, report) = open(env, args, None, &inbox, clock_start)?;
     (|| {
         let mut app = MeasureApp {
             feed,
@@ -1152,7 +1157,7 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
             gpu: None,
             rows: Vec::new(),
             step: 0,
-            clock_start: Instant::now(),
+            clock_start,
             settle_start: None,
             profile_start: None,
             prev_present: None,
@@ -1184,7 +1189,7 @@ fn main() {
         match env.mode.as_str() {
             "capture" => {
                 let inbox = Arc::<Inbox>::default();
-                let (feed, _report) = open(&env, rest, Some(env.freeze * 1000.0), &inbox)?;
+                let (feed, _report) = open(&env, rest, Some(env.freeze * 1000.0), &inbox, Instant::now())?;
                 offscreen(&env, feed, inbox)
             }
             "measure" | "" => window(&env, rest),
@@ -1200,6 +1205,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_stream_has_no_address() {
+        let mut packet = Packet { words: vec![0, 0, 0], app_ms: 0.0 };
+        packet.move_in(0, 0);
+        assert_eq!(packet.words, [3, 0, 0]);
+    }
 
     #[test]
     fn a_skipped_canvas_texture_does_not_lose_a_frame() {

@@ -31,7 +31,8 @@ async function pack(wasm) {
   return [pointer, bytes]
 }
 
-export async function open(width, height, close) {
+// `time` is now on the clock of the frame times.
+export async function open(width, height, close, time) {
   const module = await WebAssembly.compileStreaming(fetch('./app.wasm'))
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
   const wasm = named((await WebAssembly.instantiate(module)).exports)
@@ -52,7 +53,7 @@ export async function open(width, height, close) {
     const [trees, rocks, houses, props, crowd, randomState] = new Uint32Array(wasm.memory.buffer, at, 6)
     stress = { built: { trees, rocks, houses, props, crowd }, randomState }
     wasm.blood_free(at, 24)
-  } else app = wasm.start(width, height)
+  } else app = wasm.start(width, height, time)
 
   let words, records = []
   const views = () => {
