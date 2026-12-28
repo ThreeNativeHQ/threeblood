@@ -25,7 +25,7 @@ tools/web/build examples/cube
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ```
 
-Open http://127.0.0.1:8000/ in a WebGPU browser. The native Linux host (`tools/native/build examples/stress <folder>`) runs only the stress scene today. [PRD-012](docs/PRDs/PRD-012-executor.md) makes it run each app.
+Open http://127.0.0.1:8000/ in a WebGPU browser. On Linux, `tools/native/build examples/cube <folder>` builds the same app, and `<folder>/threeblood-host <folder>/app.so` opens it in a window.
 
 ## Engineering checks
 
@@ -42,6 +42,8 @@ node test/handles.mjs
 node test/rotation.mjs
 node test/scene.mjs
 node test/cube.mjs
+node test/gpu.mjs
+node test/graphs.mjs
 node test/render.mjs
 node test/render-speed.mjs
 node test/instances.mjs
