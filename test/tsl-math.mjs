@@ -62,10 +62,11 @@ async function compare({ bytes }) {
   const blood = device.createTexture({ size: [8, 8], format: 'rgba8unorm', usage: 6 })
   device.queue.writeTexture({ texture: blood }, pixels, { bytesPerRow: 32 }, [8, 8])
   const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
-  // The table that r188 uses for the specular light of the standard material.
-  const dfg = device.createTexture({ size: [16, 16], format: 'rg16float', usage: 6 })
-  device.queue.writeTexture({ texture: dfg }, await (await fetch('/host/web/gpu/dfg.bin')).arrayBuffer(), { bytesPerRow: 64 }, [16, 16])
-  const smooth = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
+  // The table that r188 uses for the specular light of the standard material, through the host helper.
+  const { dfg } = await import('/host/web/gpu/dfg.js')
+  const lut = await dfg(device)
+  const dfgView = lut.view, dfgSampler = lut.sampler
+  const dfgResource = e.dfg_resource() >>> 0
   const reference = cases(THREE.TSL, data)
 
   const geometry = new THREE.PlaneGeometry(2, 2, 3, 3)
@@ -128,7 +129,10 @@ async function compare({ bytes }) {
         const buffer = device.createBuffer({ size, usage: 0x40 | 8 })
         device.queue.writeBuffer(buffer, 0, new Uint8Array(e.memory.buffer, out, size).slice())
         resource = { buffer }
-      } else resource = [, (program.slots[slot] === 2 ? dfg : blood).createView(), program.slots[slot] === 2 ? smooth : sampler, { buffer: result }][kind]
+      } else {
+        const resourceId = program.slots[slot]
+        resource = [, resourceId === dfgResource ? dfgView : blood.createView(), resourceId === dfgResource ? dfgSampler : sampler, { buffer: result }][kind]
+      }
       groups[group].push({ binding, resource })
       layouts[group].push({ binding, visibility, ...types[kind] })
     }

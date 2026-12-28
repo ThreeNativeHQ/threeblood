@@ -4,6 +4,8 @@
 use std::num::NonZeroU64;
 use std::sync::mpsc;
 
+use crate::dfg;
+
 const SHADOW_LAYERS: usize = 4;
 const MINIMUM: [u64; 5] = [196 * 4, 64, 32, 48, 4];
 const FRAME_USAGE: wgpu::BufferUsages = wgpu::BufferUsages::UNIFORM;
@@ -95,8 +97,7 @@ pub struct LitRenderer {
     queue: wgpu::Queue,
     srgb: wgpu::TextureFormat,
     module: wgpu::ShaderModule,
-    dfg_view: wgpu::TextureView,
-    dfg_sampler: wgpu::Sampler,
+    dfg: dfg::Dfg,
     shadow_sampler: wgpu::Sampler,
     layout0: wgpu::BindGroupLayout,
     shadow_layout0: wgpu::BindGroupLayout,
@@ -149,50 +150,7 @@ impl LitRenderer {
             return Err(problems.join("\n"));
         }
 
-        let dfg_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("dfg lut"),
-            size: wgpu::Extent3d {
-                width: 16,
-                height: 16,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rg16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &dfg_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            include_bytes!("../../web/gpu/dfg.bin"),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(16 * 4),
-                rows_per_image: Some(16),
-            },
-            wgpu::Extent3d {
-                width: 16,
-                height: 16,
-                depth_or_array_layers: 1,
-            },
-        );
-        let dfg_view = dfg_texture.create_view(&Default::default());
-        let dfg_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("dfg"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let dfg = dfg::new(&device, &queue);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -397,8 +355,7 @@ impl LitRenderer {
             queue,
             srgb,
             module: module.clone(),
-            dfg_view,
-            dfg_sampler,
+            dfg,
             shadow_sampler,
             layout0: layout0.clone(),
             shadow_layout0,
@@ -486,11 +443,11 @@ impl LitRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.dfg_view),
+                    resource: wgpu::BindingResource::TextureView(&self.dfg.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.dfg_sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.dfg.sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,

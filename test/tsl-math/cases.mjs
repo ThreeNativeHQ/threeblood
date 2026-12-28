@@ -66,6 +66,7 @@ export const table = [
   { name: 'step', kind: 'compute', input: 'edge, x', out: 'float' },
   { name: 'stepElement', kind: 'compute', input: 'x, edge', out: 'float' },
   { name: 'transformDirection', kind: 'compute', input: 'mat3, vec3', out: 'float' },
+  { name: 'transformDirection2', kind: 'compute', input: 'mat2, vec3', out: 'float' },
   { name: 'transformNormalByViewMatrix', kind: 'compute', input: 'vec3, mat4', out: 'float' },
   { name: 'transformNormalByInverseViewMatrix', kind: 'compute', input: 'vec3, mat4', out: 'float' },
   // ---------- constants of MathNode.js ----------
@@ -224,8 +225,11 @@ export const table = [
   { name: 'ltc_evaluate_volume', kind: 'compute', input: 'P, quad', out: 'float' },
   { name: 'get_sh_irradiance', kind: 'compute', input: 'normal, 9 coefficients', out: 'float' },
   { name: 'convert', kind: 'compute', input: 'vec3 to vec2|vec3', out: 'float' },
+  { name: 'convert_last', kind: 'compute', input: 'vec3 to vec3|vec4', out: 'float' },
+  { name: 'convert_fallback', kind: 'compute', input: 'vec4 to vec2|vec3', out: 'float' },
   { name: 'element', kind: 'compute', input: 'array element 1', out: 'float' },
   { name: 'mx_worley_noise_float', kind: 'compute', input: 'vec2 dispatch', out: 'float' },
+  { name: 'dfglut_user', kind: 'compute', input: 'dfg and user texture', out: 'float' },
   // ---------- MaterialX derivatives, Shapes and Timer in the fragment stage ----------
   { name: 'mx_aastep', kind: 'render', input: 'uv', out: 'float' },
   { name: 'mx_splitlr', kind: 'render', input: 'uv', out: 'float' },
@@ -354,6 +358,7 @@ export function cases(T, data) {
     step: () => num(T.step(0.5, f)),
     stepElement: () => num(T.stepElement(f, 0.5)),
     transformDirection: () => vec4(T.transformDirection(m3(), v), 0),
+    transformDirection2: () => vec4(T.transformDirection(m2(), v), 0),
     transformNormalByViewMatrix: () => vec4(T.transformNormalByViewMatrix(v, m4()), 0),
     transformNormalByInverseViewMatrix: () => vec4(T.transformNormalByInverseViewMatrix(v, m4()), 0),
     PI: () => vec4(T.PI, 0, 0, 0),
@@ -536,8 +541,15 @@ export function cases(T, data) {
     ltc_evaluate_volume: () => vec4(T.LTC_Evaluate_Volume({ P: pp, p0, p1, p2, p3 }), 0),
     get_sh_irradiance: () => vec4(T.getShIrradianceAt(dirN, T.array([sh(0), sh(1), sh(2), sh(3), sh(4), sh(5), sh(6), sh(7), sh(8)])), 0),
     convert: () => vec4(T.convert(vec3(p, q, g), 'vec2|vec3'), 0),
+    convert_last: () => vec4(T.convert(vec3(p, q, g), 'vec3|vec4'), 0),
+    convert_fallback: () => vec4(T.convert(vec4(p, q, g, xs), 'vec2|vec3'), 0, 0),
     element: () => num(T.element(T.array([p, q, g]), 1)),
     mx_worley_noise_float: () => num(T.mx_worley_noise_float(vec2(p.mul(4), q.mul(3)), 0.7, 0)),
+    dfglut_user: () => {
+      const fab = T.DFGLUT({ roughness: q, dotNV: xy })
+      const tex = T.texture(data.texture, vec2(x.mul(0.05), q))
+      return vec4(fab.x, fab.y, tex.x, 1)
+    },
   }
   const render = {
     mx_aastep: () => {

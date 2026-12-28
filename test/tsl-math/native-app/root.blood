@@ -32,11 +32,16 @@ pub fn Frame.flush(mut frame: Frame, mut output: [u32]) -> u32 {
 pub struct App {
     renderer: Frame = Frame { width: WIDTH, height: height() }
     started: bool = false
+    pixels: Vec<u8> = []
 }
 
-pub fn start(width: f64, height: f64) -> App { App {} }
+pub fn start(width: f64, height: f64) -> App {
+    let pixels: Vec<u8> = Vec.new()
+    for i: u32 in 0..256 { pixels.push(((i * 73) % 256).to_u8()) }
+    App { pixels: pixels }
+}
 
-fn run() {
+fn run(pixels: [u8]) {
     let rows = tsl_math_test.COMPUTE.len()
     let bigSize = (WIDTH.to_u64() * height().to_u64() * 4).to_u32()
     let storage = three.gpu.BufferUsage.STORAGE
@@ -46,22 +51,48 @@ fn run() {
     let emptyLayout = three.gpu.createBindGroupLayout([])
     let emptyGroup = three.gpu.createBindGroup(emptyLayout, [])
 
+    let userTexture = three.gpu.createTexture(width: 8, height: 8, format: "rgba8unorm",
+        usage: three.gpu.TextureUsage.COPY_DST | three.gpu.TextureUsage.TEXTURE_BINDING)
+    let userView = userTexture.createView()
+    let userSampler = three.gpu.createSampler(addressModeU: "repeat", addressModeV: "repeat", addressModeW: "repeat",
+        magFilter: "linear", minFilter: "linear", mipmapFilter: "nearest")
+    three.gpu.writeTexture(three.gpu.TexelCopyTextureInfo { texture: userTexture }, pixels,
+        three.gpu.TexelCopyBufferLayout { bytesPerRow: 32, rowsPerImage: 8 }, three.gpu.Extent3D { width: 8, height: 8 })
+    let dfgView = three.gpu.dfgView()
+    let dfgSampler = three.gpu.dfgSampler()
+
     let pipelines: Vec<three.gpu.Pipeline> = []
     let groups: Vec<three.gpu.BindGroup> = []
+    let textureGroups: Vec<three.gpu.BindGroup> = []
     let results: Vec<three.gpu.Buffer> = []
     for name in tsl_math_test.COMPUTE {
         let slots: Vec<u32> = []
         let key = tsl.build(tsl.Shader { compute: tsl_math_test.compute(name) }, mut slots)
         let p = tsl.program(key)
         assert p.error == ""
-        assert p.bindings.len() == 1
+        let textures: u64 = if p.bindings.len() > 1 { (p.bindings.len() - 1) / 2 } else { 0 }
+        assert textures == 0 || textures == 2
+        let textureLayout = if textures == 2 {
+            three.gpu.createBindGroupLayout([three.gpu.textureEntry(1, compute), three.gpu.samplerEntry(2, compute),
+                three.gpu.textureEntry(3, compute), three.gpu.samplerEntry(4, compute)])
+        } else { emptyLayout }
+        let textureGroup = if textures == 2 {
+            let first = slots[0] == mathlib.DFG_RESOURCE
+            let second = slots[1] == mathlib.DFG_RESOURCE
+            three.gpu.createBindGroup(textureLayout, [
+                three.gpu.BindGroupEntry { binding: 1, resource: if first { dfgView.id } else { userView.id } },
+                three.gpu.BindGroupEntry { binding: 2, resource: if first { dfgSampler.id } else { userSampler.id } },
+                three.gpu.BindGroupEntry { binding: 3, resource: if second { dfgView.id } else { userView.id } },
+                three.gpu.BindGroupEntry { binding: 4, resource: if second { dfgSampler.id } else { userSampler.id } }])
+        } else { emptyGroup }
         let module = three.gpu.createShaderModule(p.code)
         let result = three.gpu.createBuffer(size: 64 * 16, usage: storage | copySrc)
         let layout = three.gpu.createBindGroupLayout([three.gpu.bufferEntry(0, compute, "storage")])
         let group = three.gpu.createBindGroup(layout, [three.gpu.BindGroupEntry { binding: 0, resource: result.id }])
-        let pipeline = three.gpu.createComputePipeline([emptyLayout, emptyLayout, emptyLayout, layout], module)
+        let pipeline = three.gpu.createComputePipeline([emptyLayout, textureLayout, emptyLayout, layout], module)
         pipelines.push(pipeline)
         groups.push(group)
+        textureGroups.push(textureGroup)
         results.push(result)
     }
     let big = three.gpu.createBuffer(size: bigSize, usage: storage | copyDst)
@@ -70,7 +101,7 @@ fn run() {
     for i: u64 in 0..rows {
         three.gpu.setPipeline(pipelines[i])
         three.gpu.setBindGroup(0, emptyGroup)
-        three.gpu.setBindGroup(1, emptyGroup)
+        three.gpu.setBindGroup(1, textureGroups[i])
         three.gpu.setBindGroup(2, emptyGroup)
         three.gpu.setBindGroup(3, groups[i])
         three.gpu.dispatchWorkgroups(1)
@@ -96,7 +127,7 @@ fn run() {
 pub fn animate(mut app: App, time: f64) {
     if !app.started {
         app.started = true
-        run()
+        run(app.pixels.view_of())
     }
 }
 pub fn resize(mut app: App, width: f64, height: f64) {}
