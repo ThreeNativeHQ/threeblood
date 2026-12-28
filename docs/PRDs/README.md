@@ -6,7 +6,7 @@
 |---|---|---|
 | [001](done/PRD-001-contract.md) | Done · Blood and Wasm frame boundary | — |
 | [002](done/PRD-002-scene.md) | Done · Scene handles and property syntax | — |
-| [003](PRD-003-renderer.md) | WebGPURenderer on handles, nodes and the executor | 002, 005, 012 |
+| [003](done/PRD-003-renderer.md) | Done · WebGPURenderer on handles, nodes and the executor | 002, 005, 012 |
 | [004](PRD-004-content.md) | GLTFLoader and the arena on the public API | 003, 014–019 |
 | [005](done/PRD-005-webgpu.md) | Done · Node graph and WGSL builder | — |
 | [006](PRD-006-parity.md) | Add-ons, audio and the v1 release check | all of v1 |
