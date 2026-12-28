@@ -207,6 +207,22 @@ export const table = [
   { name: 'mx_unifiednoise2d_bool', kind: 'compute', input: 'types 0..3, clamp true', out: 'float' },
   { name: 'mx_unifiednoise3d', kind: 'compute', input: 'types 0..3, clamp 0', out: 'float' },
   { name: 'mx_unifiednoise3d_clamp', kind: 'compute', input: 'types 0..3, clamp 1', out: 'float' },
+  // ---------- functions: BSDF and material ----------
+  { name: 'f_schlick', kind: 'compute', input: 'f0, f90, dotVH', out: 'float' },
+  { name: 'd_ggx', kind: 'compute', input: 'alpha, dotNH', out: 'float' },
+  { name: 'd_ggx_anisotropic', kind: 'compute', input: 'alphaT, alphaB, dotNH, dotTH, dotBH', out: 'float' },
+  { name: 'v_ggx', kind: 'compute', input: 'alpha, dotNL, dotNV', out: 'float' },
+  { name: 'v_ggx_aniso', kind: 'compute', input: 'alphaT, alphaB, dotTV, dotBV, dotTL, dotBL, dotNV, dotNL', out: 'float' },
+  { name: 'schlick_to_f0', kind: 'compute', input: 'f, f90, dotVH', out: 'float' },
+  { name: 'brdf_lambert', kind: 'compute', input: 'diffuseColor', out: 'float' },
+  { name: 'brdf_eon', kind: 'compute', input: 'light, colour, roughness, normal, view', out: 'float' },
+  { name: 'eon_albedo', kind: 'compute', input: 'colour, roughness, dotNV', out: 'float' },
+  { name: 'brdf_ggx', kind: 'compute', input: 'light, f0, f90, roughness, normal, view', out: 'float' },
+  { name: 'environment_brdf_multi', kind: 'compute', input: 'specularColor, specularF90, dfg', out: 'float' },
+  { name: 'ltc_uv', kind: 'compute', input: 'N, V, roughness', out: 'float' },
+  { name: 'ltc_evaluate', kind: 'compute', input: 'N, V, P, mInv, quad', out: 'float' },
+  { name: 'ltc_evaluate_volume', kind: 'compute', input: 'P, quad', out: 'float' },
+  { name: 'get_sh_irradiance', kind: 'compute', input: 'normal, 9 coefficients', out: 'float' },
   // ---------- MaterialX derivatives, Shapes and Timer in the fragment stage ----------
   { name: 'mx_aastep', kind: 'render', input: 'uv', out: 'float' },
   { name: 'mx_splitlr', kind: 'render', input: 'uv', out: 'float' },
@@ -214,6 +230,12 @@ export const table = [
   { name: 'mx_heighttonormal', kind: 'render', input: 'uv height', out: 'float' },
   { name: 'mx_timer', kind: 'render', input: 'render time', out: 'float' },
   { name: 'shapeCircle_uv', kind: 'render', input: 'default uv', out: 'float' },
+  { name: 'dfglut', kind: 'render', input: 'uv', out: 'float' },
+  { name: 'environment_brdf', kind: 'render', input: 'uv', out: 'float' },
+  { name: 'geometry_roughness', kind: 'render', input: 'geometry normals', out: 'float' },
+  { name: 'roughness', kind: 'render', input: 'uv roughness', out: 'float' },
+  { name: 'parallax', kind: 'render', input: 'uv normal, box', out: 'float' },
+  { name: 'brdf_sheen', kind: 'render', input: 'uv light, properties', out: 'float' },
 ]
 
 export function cases(T, data) {
@@ -239,6 +261,18 @@ export function cases(T, data) {
   const xw = x.mul(0.00390625) // 0 .. 0.24609375
   const xy = x.mul(0.0078125).add(0.5) // 0.5 .. 0.9921875
   const unit = (a) => a.div(a.length())
+  const rough = q.max(0.05)
+  const spec = vec3(p, q, xs.abs().add(0.5))
+  const dirL = unit(vec3(p, q.add(0.2), xs.abs().add(0.5)))
+  const dirN = unit(vec3(xs.add(0.2), q, p))
+  const dirV = unit(vec3(q.add(0.3), xs, p.add(0.1)))
+  const ident3 = mat3(1, 0, 0, 0, 1, 0, 0, 0, 1)
+  const p0 = vec3(-1, -1, 0)
+  const p1 = vec3(1, -1, 0)
+  const p2 = vec3(1, 1, 0)
+  const p3 = vec3(-1, 1, 0)
+  const pp = vec3(p.sub(0.5), q.sub(0.5), xs)
+  const sh = (i) => vec3(p.add(i), q.sub(i), g.add(i * 0.5))
   const num = (x) => vec4(x, 0, 0, 0)
   const bits = (u) => vec4(float(u.shiftRight(16)), float(u.bitAnd(65535)), 0, 0)
   const bits2 = (u) => vec4(float(u.x.shiftRight(16)), float(u.x.bitAnd(65535)), float(u.y.shiftRight(16)), float(u.y.bitAnd(65535)))
@@ -480,6 +514,21 @@ export function cases(T, data) {
     mx_unifiednoise2d_bool: () => num(T.mx_unifiednoise2d(int(idx.bitAnd(3)), vec2(p.mul(2), q.mul(2)), vec2(2, 2), vec2(0.1, 0.2), 0.8, 0.1, 0.9, true, 3, 2, 0.5, 1)),
     mx_unifiednoise3d: () => num(T.mx_unifiednoise3d(int(idx.bitAnd(3)), vec3(p.mul(2), q.mul(2), g.mul(0.5)), vec3(2, 2, 2), vec3(0.1, 0.2, 0.3), 0.8, 0.1, 0.9, 0, 2, 2, 0.5, 1)),
     mx_unifiednoise3d_clamp: () => num(T.mx_unifiednoise3d(int(idx.bitAnd(3)), vec3(p.mul(2), q.mul(2), g.mul(0.5)), vec3(2, 2, 2), vec3(0.1, 0.2, 0.3), 0.8, 0.1, 0.9, 1, 2, 2, 0.5, 1)),
+    f_schlick: () => num(T.F_Schlick({ f0: p, f90: q, dotVH: xs })),
+    d_ggx: () => num(T.D_GGX({ alpha: rough, dotNH: xs.abs() })),
+    d_ggx_anisotropic: () => num(T.D_GGX_Anisotropic({ alphaT: rough, alphaB: p.mul(0.5).max(0.05), dotNH: xs.abs(), dotTH: p.mul(0.1), dotBH: q.mul(0.1) })),
+    v_ggx: () => num(T.V_GGX_SmithCorrelated({ alpha: rough, dotNL: xs.abs(), dotNV: xs.mul(0.8).abs() })),
+    v_ggx_aniso: () => num(T.V_GGX_SmithCorrelated_Anisotropic({ alphaT: rough, alphaB: p.mul(0.5).max(0.05), dotTV: xs.abs(), dotBV: xs.mul(0.7).abs(), dotTL: q.mul(0.2).abs(), dotBL: p.mul(0.3).abs(), dotNV: xs.mul(0.8).abs(), dotNL: xs.abs() })),
+    schlick_to_f0: () => vec4(T.Schlick_to_F0(spec, q, xs), 0),
+    brdf_lambert: () => vec4(T.BRDF_Lambert({ diffuseColor: spec }), 0),
+    brdf_eon: () => vec4(T.BRDF_EON({ lightDirection: dirL, diffuseColor: spec, roughness: rough, normalView: dirN, viewDirection: dirV }), 0),
+    eon_albedo: () => vec4(T.EON_DirectionalAlbedo({ diffuseColor: spec, roughness: rough, dotNV: xs.abs() }), 0),
+    brdf_ggx: () => vec4(T.BRDF_GGX({ lightDirection: dirL, f0: spec, f90: q, roughness: rough, normalView: dirN, viewDirection: dirV }), 0),
+    environment_brdf_multi: () => vec4(T.EnvironmentBRDF_MultiScattering({ specularColor: spec, specularF90: q, dfg: vec2(p, q) }), 0),
+    ltc_uv: () => vec4(T.LTC_Uv({ N: dirN, V: dirV, roughness: rough }), 0, 0),
+    ltc_evaluate: () => vec4(T.LTC_Evaluate({ N: dirN, V: dirV, P: pp, mInv: ident3, p0, p1, p2, p3 }), 0),
+    ltc_evaluate_volume: () => vec4(T.LTC_Evaluate_Volume({ P: pp, p0, p1, p2, p3 }), 0),
+    get_sh_irradiance: () => vec4(T.getShIrradianceAt(dirN, T.array([sh(0), sh(1), sh(2), sh(3), sh(4), sh(5), sh(6), sh(7), sh(8)])), 0),
   }
   const render = {
     mx_aastep: () => {
@@ -502,6 +551,36 @@ export function cases(T, data) {
     },
     mx_timer: () => ({ fragment: vec4(T.vec3(T.mx_timer()), 1) }),
     shapeCircle_uv: () => ({ fragment: vec4(T.shapeCircle(), 0, 0, 1) }),
+    dfglut: () => {
+      const u = T.uv()
+      const fab = T.DFGLUT({ roughness: u.x, dotNV: u.y })
+      return { fragment: vec4(fab, 0, 1) }
+    },
+    environment_brdf: () => {
+      const u = T.uv()
+      const f = T.EnvironmentBRDF({ dotNV: u.y, specularColor: vec3(u.x, 0.3, u.y), specularF90: u.y, roughness: u.x })
+      return { fragment: vec4(f, 1) }
+    },
+    geometry_roughness: () => ({ fragment: vec4(T.getGeometryRoughness(), 0, 0, 1) }),
+    roughness: () => {
+      const u = T.uv()
+      return { fragment: vec4(T.getRoughness({ roughness: u.x.mul(1.5) }), 0, 0, 1) }
+    },
+    brdf_sheen: () => {
+      const u = T.uv()
+      const node = T.Fn(() => {
+        T.sheen.assign(vec3(u.x, u.y, 0.5))
+        T.sheenRoughness.assign(u.x.max(0.05))
+        return T.BRDF_Sheen({ lightDirection: T.normalize(vec3(u.x.mul(2).sub(1), u.y.mul(2).sub(1), 0.8)) })
+      }, 'vec3')()
+      return { fragment: vec4(node, 1) }
+    },
+    parallax: () => {
+      const u = T.uv()
+      const n = T.normalize(vec3(u.x.mul(2).sub(1), u.y.mul(2).sub(1), 0.7))
+      const r = T.getParallaxCorrectNormal(n, vec3(200, 100, 100), vec3(0, -50, 0))
+      return { fragment: vec4(r, 1) }
+    },
   }
   return { compute: calc, render }
 }

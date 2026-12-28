@@ -16,6 +16,7 @@ priv fn bits2U(u: tsl.Node) -> tsl.Node {
         tsl.float(u.y().shiftRight(n(16.0))), tsl.float(u.y().bitAnd(n(65535.0))))
 }
 priv fn num4(x: tsl.Node) -> tsl.Node { tsl.vec4(x, n(0.0), n(0.0), n(0.0)) }
+priv fn sh(i: f64, p: tsl.Node, q: tsl.Node, g: tsl.Node) -> tsl.Node { tsl.vec3(p.add(i), q.sub(i), g.add(i * 0.5)) }
 
 priv fn m2(g: tsl.Node) -> tsl.Node { tsl.mat2(g, g.mul(n(0.1)), g.mul(n(0.3)), g.mul(n(1.2))) }
 priv fn m3(x: tsl.Node, g: tsl.Node) -> tsl.Node {
@@ -27,7 +28,7 @@ priv fn m4(x: tsl.Node, g: tsl.Node) -> tsl.Node {
         g.mul(n(0.05)), x.mul(n(0.004)), g.mul(n(0.6)), x.mul(n(0.005)), g.mul(n(0.07)), g.mul(n(0.08)), x.mul(n(0.006)), g.mul(n(0.7)))
 }
 
-pub const COMPUTE: [str; 198] = ["acos", "acosh", "all", "any", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "cosh", "degrees", "determinant3", "determinant4",
+pub const COMPUTE: [str; 213] = ["acos", "acosh", "all", "any", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "cosh", "degrees", "determinant3", "determinant4",
     "difference", "distance", "exp", "exp2", "faceForward", "faceforward", "floor", "fract", "inverse2_0", "inverse3_0", "inverse3_1", "inverse3_2",
     "inverse4_0", "inverse4_1", "inverse4_2", "inverse4_3", "inverseSqrt", "inversesqrt", "length", "lengthSq", "log", "log2", "negate", "oneMinus",
     "pow2", "pow3", "pow4", "radians", "reciprocal", "round", "saturate", "sign", "sinh", "tan", "tanh", "transpose3_0", "transpose3_1", "transpose3_2",
@@ -49,8 +50,11 @@ pub const COMPUTE: [str; 198] = ["acos", "acosh", "all", "any", "asin", "asinh",
     "mx_fractal_noise_float", "mx_fractal_noise_vec2", "mx_fractal_noise_vec3", "mx_fractal_noise_vec4", "mx_worley_noise_float_2d_0",
     "mx_worley_noise_float_2d_1", "mx_worley_noise_float_3d_0", "mx_worley_noise_float_3d_1", "mx_worley_noise_vec2_2d", "mx_worley_noise_vec2_3d",
     "mx_worley_noise_vec3_2d", "mx_worley_noise_vec3_2d_m2", "mx_worley_noise_vec3_3d", "mx_worley_noise_vec3_style_2d", "mx_worley_noise_vec3_style_3d",
-    "mx_unifiednoise2d", "mx_unifiednoise2d_clamp", "mx_unifiednoise2d_bool", "mx_unifiednoise3d", "mx_unifiednoise3d_clamp"]
-pub const RENDER: [str; 6] = ["mx_aastep", "mx_splitlr", "mx_splittb", "mx_heighttonormal", "mx_timer", "shapeCircle_uv"]
+    "mx_unifiednoise2d", "mx_unifiednoise2d_clamp", "mx_unifiednoise2d_bool", "mx_unifiednoise3d", "mx_unifiednoise3d_clamp",
+    "f_schlick", "d_ggx", "d_ggx_anisotropic", "v_ggx", "v_ggx_aniso", "schlick_to_f0", "brdf_lambert", "brdf_eon", "eon_albedo",
+    "brdf_ggx", "environment_brdf_multi", "ltc_uv", "ltc_evaluate", "ltc_evaluate_volume", "get_sh_irradiance"]
+pub const RENDER: [str; 12] = ["mx_aastep", "mx_splitlr", "mx_splittb", "mx_heighttonormal", "mx_timer", "shapeCircle_uv",
+    "dfglut", "environment_brdf", "geometry_roughness", "roughness", "parallax", "brdf_sheen"]
 
 pub fn compute(name: str) -> tsl.Node {
     let idx = tsl.uint(tsl.instanceIndex)
@@ -71,6 +75,17 @@ pub fn compute(name: str) -> tsl.Node {
     let xv = x.mul(n(0.0078125))
     let xw = x.mul(n(0.00390625))
     let xy = x.mul(n(0.0078125)).add(n(0.5))
+    let rough = q.max(n(0.05))
+    let spec = tsl.vec3(p, q, tsl.abs(xs).add(n(0.5)))
+    let dirL = unit(tsl.vec3(p, q.add(n(0.2)), tsl.abs(xs).add(n(0.5))))
+    let dirN = unit(tsl.vec3(xs.add(n(0.2)), q, p))
+    let dirV = unit(tsl.vec3(q.add(n(0.3)), xs, p.add(n(0.1))))
+    let ident3 = tsl.mat3(n(1.0), n(0.0), n(0.0), n(0.0), n(1.0), n(0.0), n(0.0), n(0.0), n(1.0))
+    let p0 = tsl.vec3(n(-1.0), n(-1.0), n(0.0))
+    let p1 = tsl.vec3(n(1.0), n(-1.0), n(0.0))
+    let p2 = tsl.vec3(n(1.0), n(1.0), n(0.0))
+    let p3 = tsl.vec3(n(-1.0), n(1.0), n(0.0))
+    let pp = tsl.vec3(p.sub(n(0.5)), q.sub(n(0.5)), xs)
     let seed = idx.mul(n(747796405.0))
     match name {
         "acos" => num4(tsl.acos(s))
@@ -302,6 +317,21 @@ pub fn compute(name: str) -> tsl.Node {
         "mx_unifiednoise2d_bool" => num4(tsl.mx_unifiednoise2d(tsl.int(idx.bitAnd(n(3.0))), tsl.vec2(p.mul(n(2.0)), q.mul(n(2.0))), tsl.vec2(n(2.0), n(2.0)), tsl.vec2(n(0.1), n(0.2)), n(0.8), n(0.1), n(0.9), tsl.bool(n(1.0)), n(3.0), n(2.0), n(0.5), n(1.0)))
         "mx_unifiednoise3d" => num4(tsl.mx_unifiednoise3d(tsl.int(idx.bitAnd(n(3.0))), tsl.vec3(p.mul(n(2.0)), q.mul(n(2.0)), g.mul(n(0.5))), tsl.vec3(n(2.0), n(2.0), n(2.0)), tsl.vec3(n(0.1), n(0.2), n(0.3)), n(0.8), n(0.1), n(0.9), n(0.0), n(2.0), n(2.0), n(0.5), n(1.0)))
         "mx_unifiednoise3d_clamp" => num4(tsl.mx_unifiednoise3d(tsl.int(idx.bitAnd(n(3.0))), tsl.vec3(p.mul(n(2.0)), q.mul(n(2.0)), g.mul(n(0.5))), tsl.vec3(n(2.0), n(2.0), n(2.0)), tsl.vec3(n(0.1), n(0.2), n(0.3)), n(0.8), n(0.1), n(0.9), n(1.0), n(2.0), n(2.0), n(0.5), n(1.0)))
+        "f_schlick" => num4(tsl.F_Schlick(tsl.F_SchlickArgs { f0: p, f90: q, dotVH: xs }))
+        "d_ggx" => num4(tsl.D_GGX(tsl.D_GGXArgs { alpha: rough, dotNH: tsl.abs(xs) }))
+        "d_ggx_anisotropic" => num4(tsl.D_GGX_Anisotropic(tsl.D_GGX_AnisotropicArgs { alphaT: rough, alphaB: p.mul(n(0.5)).max(n(0.05)), dotNH: tsl.abs(xs), dotTH: p.mul(n(0.1)), dotBH: q.mul(n(0.1)) }))
+        "v_ggx" => num4(tsl.V_GGX_SmithCorrelated(tsl.V_GGX_SmithCorrelatedInputs { alpha: rough, dotNL: tsl.abs(xs), dotNV: tsl.abs(xs.mul(n(0.8))) }))
+        "v_ggx_aniso" => num4(tsl.V_GGX_SmithCorrelated_Anisotropic(tsl.V_GGX_SmithCorrelated_AnisotropicInputs { alphaT: rough, alphaB: p.mul(n(0.5)).max(n(0.05)), dotTV: tsl.abs(xs), dotBV: tsl.abs(xs.mul(n(0.7))), dotTL: tsl.abs(q.mul(n(0.2))), dotBL: tsl.abs(p.mul(n(0.3))), dotNV: tsl.abs(xs.mul(n(0.8))), dotNL: tsl.abs(xs) }))
+        "schlick_to_f0" => tsl.vec4(tsl.Schlick_to_F0(spec, q, xs), n(0.0))
+        "brdf_lambert" => tsl.vec4(tsl.BRDF_Lambert(tsl.BRDF_LambertArgs { diffuseColor: spec }), n(0.0))
+        "brdf_eon" => tsl.vec4(tsl.BRDF_EON(tsl.BRDF_EONArgs { lightDirection: dirL, diffuseColor: spec, roughness: rough, normalView: dirN, viewDirection: dirV }), n(0.0))
+        "eon_albedo" => tsl.vec4(tsl.EON_DirectionalAlbedo(tsl.EON_DirectionalAlbedoArgs { diffuseColor: spec, roughness: rough, dotNV: tsl.abs(xs) }), n(0.0))
+        "brdf_ggx" => tsl.vec4(tsl.BRDF_GGX(tsl.BRDF_GGXArgs { lightDirection: dirL, f0: spec, f90: q, roughness: rough, normalView: dirN, viewDirection: dirV }), n(0.0))
+        "environment_brdf_multi" => tsl.vec4(tsl.EnvironmentBRDF_MultiScattering(tsl.EnvironmentBRDF_MultiScatteringArgs { specularColor: spec, specularF90: q, dfg: tsl.vec2(p, q) }), n(0.0))
+        "ltc_uv" => tsl.vec4(tsl.LTC_Uv(tsl.LTC_UvArgs { N: dirN, V: dirV, roughness: rough }), n(0.0), n(0.0))
+        "ltc_evaluate" => tsl.vec4(tsl.LTC_Evaluate(tsl.LTC_EvaluateArgs { N: dirN, V: dirV, P: pp, mInv: ident3, p0: p0, p1: p1, p2: p2, p3: p3 }), n(0.0))
+        "ltc_evaluate_volume" => tsl.vec4(tsl.LTC_Evaluate_Volume(tsl.LTC_Evaluate_VolumeArgs { P: pp, p0: p0, p1: p1, p2: p2, p3: p3 }), n(0.0))
+        "get_sh_irradiance" => tsl.vec4(tsl.getShIrradianceAt(dirN, tsl.array([sh(0.0, p, q, g), sh(1.0, p, q, g), sh(2.0, p, q, g), sh(3.0, p, q, g), sh(4.0, p, q, g), sh(5.0, p, q, g), sh(6.0, p, q, g), sh(7.0, p, q, g), sh(8.0, p, q, g)])), n(0.0))
         _ => tsl.NONE
     }
 }
@@ -328,6 +358,36 @@ pub fn render(name: str) -> tsl.Shader {
         }
         "mx_timer" => tsl.Shader { fragment: tsl.vec4(tsl.vec3(tsl.mx_timer()), n(1.0)) }
         "shapeCircle_uv" => tsl.Shader { fragment: tsl.vec4(tsl.shapeCircle(), n(0.0), n(0.0), n(1.0)) }
+        "dfglut" => {
+            let u = tsl.uv()
+            let fab = tsl.DFGLUT(tsl.DFGLUTArgs { roughness: u.x(), dotNV: u.y() })
+            tsl.Shader { fragment: tsl.vec4(fab, n(0.0), n(1.0)) }
+        }
+        "environment_brdf" => {
+            let u = tsl.uv()
+            let f = tsl.EnvironmentBRDF(tsl.EnvironmentBRDFArgs { dotNV: u.y(), specularColor: tsl.vec3(u.x(), n(0.3), u.y()), specularF90: u.y(), roughness: u.x() })
+            tsl.Shader { fragment: tsl.vec4(f, n(1.0)) }
+        }
+        "geometry_roughness" => tsl.Shader { fragment: tsl.vec4(tsl.getGeometryRoughness(), n(0.0), n(0.0), n(1.0)) }
+        "roughness" => {
+            let u = tsl.uv()
+            tsl.Shader { fragment: tsl.vec4(tsl.getRoughness(tsl.getRoughnessArgs { roughness: u.x().mul(n(1.5)) }), n(0.0), n(0.0), n(1.0)) }
+        }
+        "brdf_sheen" => {
+            let u = tsl.uv()
+            let lightDir = tsl.normalize(tsl.vec3(u.x().mul(n(2.0)).sub(n(1.0)), u.y().mul(n(2.0)).sub(n(1.0)), n(0.8)))
+            let view = tsl.normalize(tsl.negate(tsl.positionView))
+            let node = tsl.BRDF_Sheen(tsl.BRDF_SheenArgs { lightDirection: lightDir,
+                sheen: tsl.vec3(u.x(), u.y(), n(0.5)), sheenRoughness: tsl.max(u.x(), n(0.05)),
+                normalView: tsl.normalView, viewDirection: view })
+            tsl.Shader { fragment: tsl.vec4(node, n(1.0)) }
+        }
+        "parallax" => {
+            let u = tsl.uv()
+            let nrm = tsl.normalize(tsl.vec3(u.x().mul(n(2.0)).sub(n(1.0)), u.y().mul(n(2.0)).sub(n(1.0)), n(0.7)))
+            let r = tsl.getParallaxCorrectNormal(nrm, tsl.vec3(n(200.0), n(100.0), n(100.0)), tsl.vec3(n(0.0), n(-50.0), n(0.0)))
+            tsl.Shader { fragment: tsl.vec4(r, n(1.0)) }
+        }
         _ => tsl.Shader {}
     }
 }
