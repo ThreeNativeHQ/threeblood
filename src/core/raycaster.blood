@@ -163,7 +163,8 @@ priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, 
     let skinned = hasState(object, SKINNED)
     let bones: Vec<Matrix4> = if skinned { rayRigBones(object) } else { Vec.new() }
     if loaded(geometry) is .Some(data) {
-        data.edit { g => rayLoaded(g, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
+        let range = geometry.drawRange()
+        data.edit { g => rayLoaded(g, range, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
     } else {
         rayAttributes(geometry, local, raycaster, world, object, materialSide, mut intersects)
     }
@@ -213,7 +214,7 @@ priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
     bones
 }
 
-priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: Matrix4, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
+priv fn rayLoaded(g: GeometryData, range: DrawRange, skinned: bool, bones: Vec<Matrix4>, inverse: Matrix4, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
     let words = g.vertices.view_of()
     let stride: u64 = if g.skinned { 11 } else { 6 }
     let skin = g.skinned && skinned
@@ -228,17 +229,21 @@ priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: 
     }
     let uvWords = g.uvs.view_of()
     // ponytail: every triangle of the mesh, add bounds or a BVH if picking shows up in a profile.
-    for f: u64 in 0..g.indices.len()/3 {
-        let ia = g.indices[f*3].to_u64()
-        let ib = g.indices[f*3+1].to_u64()
-        let ic = g.indices[f*3+2].to_u64()
+    let i = std.f64.max(0.0, range.start)
+    let end = std.f64.min(g.indices.len().to_f64(), range.start+range.count)
+    while i+2.0 < end {
+        let at = i.to_u64()
+        i += 3.0
+        let ia = g.indices[at].to_u64()
+        let ib = g.indices[at+1].to_u64()
+        let ic = g.indices[at+2].to_u64()
         let vA = if skin { points[ia] } else { rayPosition(words,ia,stride) }
         let vB = if skin { points[ib] } else { rayPosition(words,ib,stride) }
         let vC = if skin { points[ic] } else { rayPosition(words,ic,stride) }
         let nA = if skin { normals[ia] } else { rayNormal(words,ia,stride) }
         let nB = if skin { normals[ib] } else { rayNormal(words,ib,stride) }
         let nC = if skin { normals[ic] } else { rayNormal(words,ic,stride) }
-        rayTriangleHit(object, world, raycaster, local, g.indices[f*3], g.indices[f*3+1], g.indices[f*3+2], f,
+        rayTriangleHit(object, world, raycaster, local, g.indices[at], g.indices[at+1], g.indices[at+2], at/3,
             vA, vB, vC, nA, nB, nC, rayUv(uvWords,ia), rayUv(uvWords,ib), rayUv(uvWords,ic), materialSide, mut intersects)
     }
 }
