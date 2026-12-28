@@ -1,0 +1,682 @@
+namespace shapes_test
+
+pub fn root() {}
+
+priv fn typeCode(name: str) -> f64 {
+    if name == "Float32Array" { return 0.0 }
+    if name == "Uint16Array" { return 1.0 }
+    if name == "Uint32Array" { return 2.0 }
+    -1.0
+}
+
+priv fn typeId(name: str) -> f64 {
+    if name == "BufferGeometry" { return 0.0 }
+    if name == "PlaneGeometry" { return 1.0 }
+    if name == "SphereGeometry" { return 2.0 }
+    if name == "CircleGeometry" { return 3.0 }
+    if name == "RingGeometry" { return 4.0 }
+    if name == "CylinderGeometry" { return 5.0 }
+    if name == "ConeGeometry" { return 6.0 }
+    if name == "CapsuleGeometry" { return 7.0 }
+    if name == "TorusGeometry" { return 8.0 }
+    if name == "TorusKnotGeometry" { return 9.0 }
+    if name == "LatheGeometry" { return 10.0 }
+    if name == "PolyhedronGeometry" { return 11.0 }
+    if name == "TetrahedronGeometry" { return 12.0 }
+    if name == "OctahedronGeometry" { return 13.0 }
+    if name == "IcosahedronGeometry" { return 14.0 }
+    if name == "DodecahedronGeometry" { return 15.0 }
+    if name == "EdgesGeometry" { return 16.0 }
+    if name == "WireframeGeometry" { return 17.0 }
+    if name == "TubeGeometry" { return 18.0 }
+    -1.0
+}
+
+priv fn writeAttr(g: three.BufferGeometry, name: str, mut meta: [f64], at: u64) -> u64 {
+    if g.getAttribute(name) is .Some(attr) {
+        let arr = attr.array()
+        meta[at] = three.TypedArray.address(arr).to_f64()
+        meta[at + 1] = three.TypedArray.len(arr).to_f64()
+        meta[at + 2] = attr.itemSize()
+        meta[at + 3] = typeCode(three.TypedArray.typeName(arr))
+    } else {
+        meta[at] = 0.0
+        meta[at + 1] = 0.0
+        meta[at + 2] = 0.0
+        meta[at + 3] = -1.0
+    }
+    at + 4
+}
+
+priv fn writeGeometry(g: three.BufferGeometry, mut meta: [f64]) -> f64 {
+    let at: u64 = 0
+    at = writeAttr(g, "position", mut meta, at)
+    at = writeAttr(g, "normal", mut meta, at)
+    at = writeAttr(g, "uv", mut meta, at)
+    if g.getIndex() is .Some(idx) {
+        meta[at] = 1.0
+        let arr = idx.array()
+        meta[at + 1] = three.TypedArray.address(arr).to_f64()
+        meta[at + 2] = three.TypedArray.len(arr).to_f64()
+        meta[at + 3] = typeCode(three.TypedArray.typeName(arr))
+    } else {
+        meta[at] = 0.0
+        meta[at + 1] = 0.0
+        meta[at + 2] = 0.0
+        meta[at + 3] = -1.0
+    }
+    at += 4
+    let groups = g.groups()
+    meta[at] = groups.len().to_f64()
+    at += 1
+    for grp in groups {
+        meta[at] = grp.start
+        meta[at + 1] = grp.count
+        meta[at + 2] = grp.materialIndex
+        at += 3
+    }
+    meta[at] = typeId(g.type())
+    at += 1
+    at.to_f64()
+}
+
+priv fn build(shape: u32, args: [f64]) -> three.BufferGeometry {
+    if shape == 1 { return three.PlaneGeometry.new(args[0], args[1], args[2], args[3]) }
+    if shape == 2 { return three.SphereGeometry.new(args[0], args[1], args[2], args[3], args[4], args[5], args[6]) }
+    if shape == 3 { return three.CircleGeometry.new(args[0], args[1], args[2], args[3]) }
+    if shape == 4 { return three.RingGeometry.new(args[0], args[1], args[2], args[3], args[4], args[5]) }
+    if shape == 5 { return three.CylinderGeometry.new(args[0], args[1], args[2], args[3], args[4], args[5] != 0.0, args[6], args[7]) }
+    if shape == 6 { return three.ConeGeometry.new(args[0], args[1], args[2], args[3], args[4] != 0.0, args[5], args[6]) }
+    if shape == 7 { return three.CapsuleGeometry.new(args[0], args[1], args[2], args[3], args[4]) }
+    if shape == 8 { return three.TorusGeometry.new(args[0], args[1], args[2], args[3], args[4], args[5], args[6]) }
+    if shape == 9 { return three.TorusKnotGeometry.new(args[0], args[1], args[2], args[3], args[4], args[5]) }
+    if shape == 10 {
+        let n = args[0].to_u64()
+        let points = Vec.new<three.Vector2>()
+        for i in 0..n { points.push(three.Vector2 { x: args[1 + i * 2], y: args[1 + i * 2 + 1] }) }
+        let at = 1 + n * 2
+        return three.LatheGeometry.new(points, args[at], args[at + 1], args[at + 2])
+    }
+    if shape == 11 {
+        let vc = args[0].to_u64()
+        let ic = args[1].to_u64()
+        let ids = Vec.new<u32>()
+        for i in 0..ic { ids.push(args[2 + i].to_u32()) }
+        let verts = Vec.new<f64>()
+        for i in 0..vc { verts.push(args[2 + ic + i]) }
+        let at = 2 + ic + vc
+        return three.PolyhedronGeometry.new(verts, ids, args[at], args[at + 1])
+    }
+    if shape == 12 { return three.TetrahedronGeometry.new(args[0], args[1]) }
+    if shape == 13 { return three.OctahedronGeometry.new(args[0], args[1]) }
+    if shape == 14 { return three.IcosahedronGeometry.new(args[0], args[1]) }
+    if shape == 15 { return three.DodecahedronGeometry.new(args[0], args[1]) }
+    if shape == 16 {
+        let base = build(args[1].to_u32(), args[2..])
+        return three.EdgesGeometry.new(base, args[0])
+    }
+    if shape == 17 {
+        let base = build(args[0].to_u32(), args[1..])
+        return three.WireframeGeometry.new(base)
+    }
+    if shape == 18 {
+        let vc = args[1].to_u64()
+        let ic = args[2].to_u64()
+        let positions = Vec.new<f32>()
+        for i in 0..vc * 3 { positions.push(args[3 + i].to_f32()) }
+        let indices = Vec.new<u32>()
+        for i in 0..ic { indices.push(args[3 + vc * 3 + i].to_u32()) }
+        let raw = three.BufferGeometry.new()
+        let _ = raw.setAttribute("position", three.Float32BufferAttribute.new(positions, 3.0, false))
+        let _ = raw.setIndex(indices)
+        return three.EdgesGeometry.new(raw, args[0])
+    }
+    if shape == 19 {
+        let vc = args[0].to_u64()
+        let ic = args[1].to_u64()
+        let gc = args[2].to_u64()
+        let at = 3
+        let positions = Vec.new<f32>()
+        for i in 0..vc * 3 { positions.push(args[at + i].to_f32()) }
+        at += vc * 3
+        let indices = Vec.new<u32>()
+        for i in 0..ic { indices.push(args[at + i].to_u32()) }
+        at += ic
+        let raw = three.BufferGeometry.new()
+        let _ = raw.setAttribute("position", three.Float32BufferAttribute.new(positions, 3.0, false))
+        let _ = raw.setIndex(indices)
+        for i in 0..gc {
+            raw.addGroup(args[at + i * 3], args[at + i * 3 + 1], args[at + i * 3 + 2])
+        }
+        return three.WireframeGeometry.new(raw)
+    }
+    if shape == 20 {
+        let kind = args[0].to_u32()
+        let path = if kind == 0 {
+            three.QuadraticBezierCurve3.new(three.Vector3.new(-1.0, -1.0, 0.0), three.Vector3.new(-1.0, 1.0, 0.0), three.Vector3.new(1.0, 1.0, 0.0))
+        } else if kind == 1 {
+            three.LineCurve3.new(three.Vector3.new(0.0, 0.0, 0.0), three.Vector3.new(0.0, 1.0, 0.0))
+        } else {
+            let pts = Vec.new<three.Vector3>()
+            pts.push(three.Vector3.new(-10.0, 0.0, 10.0))
+            pts.push(three.Vector3.new(-5.0, 5.0, 5.0))
+            pts.push(three.Vector3.new(0.0, 0.0, 0.0))
+            pts.push(three.Vector3.new(5.0, -5.0, 5.0))
+            pts.push(three.Vector3.new(10.0, 0.0, 10.0))
+            three.CatmullRomCurve3.new(Option.Some(pts), false, "centripetal", 0.5)
+        }
+        return three.TubeGeometry.new(path, args[1], args[2], args[3], args[4] != 0.0)
+    }
+    three.BufferGeometry.new()
+}
+
+@export("dump")
+pub fn dump(shape: u32, args: [f64], mut out: [f64]) -> f64 {
+    let g = build(shape, args)
+    writeGeometry(g, mut out)
+}
+
+@export("defaults")
+pub fn defaults(shape: u32, mut out: [f64]) -> f64 {
+    let data = if shape == 1 { three.PlaneGeometry.new() }
+        else if shape == 2 { three.SphereGeometry.new() }
+        else if shape == 3 { three.CircleGeometry.new() }
+        else if shape == 4 { three.RingGeometry.new() }
+        else if shape == 5 { three.CylinderGeometry.new() }
+        else if shape == 6 { three.ConeGeometry.new() }
+        else if shape == 7 { three.CapsuleGeometry.new() }
+        else if shape == 8 { three.TorusGeometry.new() }
+        else if shape == 9 { three.TorusKnotGeometry.new() }
+        else if shape == 10 { three.LatheGeometry.new() }
+        else if shape == 11 { three.PolyhedronGeometry.new() }
+        else if shape == 12 { three.TetrahedronGeometry.new() }
+        else if shape == 13 { three.OctahedronGeometry.new() }
+        else if shape == 14 { three.IcosahedronGeometry.new() }
+        else if shape == 15 { three.DodecahedronGeometry.new() }
+        else if shape == 16 { three.EdgesGeometry.new() }
+        else if shape == 17 { three.WireframeGeometry.new() }
+        else if shape == 18 { three.TubeGeometry.new() }
+        else { three.BufferGeometry.new() }
+    writeGeometry(data, mut out)
+}
+
+// Fixed non-default inputs shared by the fromJSON and parameters checks.
+@export("fromJson")
+pub fn fromJson(shape: u32, mut out: [f64]) -> f64 {
+    let data = if shape == 1 {
+        three.PlaneGeometry.fromJSON(three.PlaneGeometryParameters { width: 2.5, height: 3.5, widthSegments: 4.0, heightSegments: 5.0 })
+    } else if shape == 2 {
+        three.SphereGeometry.fromJSON(three.SphereGeometryParameters { radius: 2.25, widthSegments: 7.0, heightSegments: 5.0, phiStart: 0.3, phiLength: 4.2, thetaStart: 0.4, thetaLength: 2.1 })
+    } else if shape == 3 {
+        three.CircleGeometry.fromJSON(three.CircleGeometryParameters { radius: 2.5, segments: 9.0, thetaStart: 0.7, thetaLength: 3.6 })
+    } else if shape == 4 {
+        three.RingGeometry.fromJSON(three.RingGeometryParameters { innerRadius: 1.2, outerRadius: 3.4, thetaSegments: 11.0, phiSegments: 3.0, thetaStart: 0.4, thetaLength: 4.4 })
+    } else if shape == 5 {
+        three.CylinderGeometry.fromJSON(three.CylinderGeometryParameters { radiusTop: 1.4, radiusBottom: 0.7, height: 2.6, radialSegments: 9.0, heightSegments: 4.0, openEnded: false, thetaStart: 0.3, thetaLength: 4.1 })
+    } else if shape == 6 {
+        three.ConeGeometry.fromJSON(three.ConeGeometryParameters { radius: 1.7, height: 2.4, radialSegments: 11.0, heightSegments: 3.0, openEnded: false, thetaStart: 0.5, thetaLength: 4.0 })
+    } else if shape == 7 {
+        three.CapsuleGeometry.fromJSON(three.CapsuleGeometryParameters { radius: 0.7, height: 2.4, capSegments: 5.0, radialSegments: 12.0, heightSegments: 3.0 })
+    } else if shape == 8 {
+        three.TorusGeometry.fromJSON(three.TorusGeometryParameters { radius: 2.2, tube: 0.55, radialSegments: 9.0, tubularSegments: 21.0, arc: 4.5, thetaStart: 0.4, thetaLength: 5.1 })
+    } else if shape == 9 {
+        three.TorusKnotGeometry.fromJSON(three.TorusKnotGeometryParameters { radius: 1.6, tube: 0.3, tubularSegments: 30.0, radialSegments: 10.0, p: 3.0, q: 5.0 })
+    } else if shape == 10 {
+        let pts = Vec.new<three.Vector2>()
+        pts.push(three.Vector2 { x: 1.0, y: -1.0 })
+        pts.push(three.Vector2 { x: 2.0, y: -0.5 })
+        pts.push(three.Vector2 { x: 1.5, y: 0.5 })
+        pts.push(three.Vector2 { x: 0.5, y: 1.5 })
+        three.LatheGeometry.fromJSON(three.LatheGeometryParameters { points: pts, segments: 9.0, phiStart: 0.4, phiLength: 4.5 })
+    } else if shape == 11 {
+        let verts = Vec.new<f64>()
+        let ids = Vec.new<u32>()
+        let src: [f64; 18] = [1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0]
+        for x in src { verts.push(x) }
+        let idx: [u32; 24] = [0u32, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2]
+        for x in idx { ids.push(x) }
+        three.PolyhedronGeometry.fromJSON(three.PolyhedronGeometryParameters { vertices: verts, indices: ids, radius: 1.3, detail: 2.0 })
+    } else if shape == 12 {
+        three.TetrahedronGeometry.fromJSON(three.TetrahedronGeometryParameters { radius: 1.7, detail: 2.0 })
+    } else if shape == 13 {
+        three.OctahedronGeometry.fromJSON(three.OctahedronGeometryParameters { radius: 2.1, detail: 1.0 })
+    } else if shape == 14 {
+        three.IcosahedronGeometry.fromJSON(three.IcosahedronGeometryParameters { radius: 1.4, detail: 2.0 })
+    } else if shape == 15 {
+        three.DodecahedronGeometry.fromJSON(three.DodecahedronGeometryParameters { radius: 1.4, detail: 1.0 })
+    } else {
+        three.BufferGeometry.new()
+    }
+    writeGeometry(data, mut out)
+}
+
+priv fn curveTypeId(name: str) -> f64 {
+    if name == "QuadraticBezierCurve3" { return 1.0 }
+    if name == "LineCurve3" { return 2.0 }
+    if name == "CatmullRomCurve3" { return 3.0 }
+    -1.0
+}
+
+@export("params")
+pub fn params(shape: u32, args: [f64], mut out: [f64]) -> f64 {
+    if shape == 16 {
+        let base = build(args[1].to_u32(), args[2..])
+        let g = three.EdgesGeometry.new(base, args[0])
+        if three.EdgesGeometry.parameters(g) is .Some(p) {
+            out[0] = p.thresholdAngle
+            out[1] = if p.geometry.id == base.id { 1.0 } else { 0.0 }
+            return 2.0
+        }
+        return -1.0
+    }
+    if shape == 17 {
+        let base = build(args[0].to_u32(), args[1..])
+        let g = three.WireframeGeometry.new(base)
+        if three.WireframeGeometry.parameters(g) is .Some(p) {
+            out[0] = if p.geometry.id == base.id { 1.0 } else { 0.0 }
+            return 1.0
+        }
+        return -1.0
+    }
+    let g = build(shape, args)
+    if shape == 1 {
+        if three.PlaneGeometry.parameters(g) is .Some(p) {
+            out[0] = p.width; out[1] = p.height; out[2] = p.widthSegments; out[3] = p.heightSegments
+            return 4.0
+        }
+    }
+    if shape == 2 {
+        if three.SphereGeometry.parameters(g) is .Some(p) {
+            out[0] = p.radius; out[1] = p.widthSegments; out[2] = p.heightSegments; out[3] = p.phiStart
+            out[4] = p.phiLength; out[5] = p.thetaStart; out[6] = p.thetaLength
+            return 7.0
+        }
+    }
+    if shape == 3 {
+        if three.CircleGeometry.parameters(g) is .Some(p) {
+            out[0] = p.radius; out[1] = p.segments; out[2] = p.thetaStart; out[3] = p.thetaLength
+            return 4.0
+        }
+    }
+    if shape == 4 {
+        if three.RingGeometry.parameters(g) is .Some(p) {
+            out[0] = p.innerRadius; out[1] = p.outerRadius; out[2] = p.thetaSegments
+            out[3] = p.phiSegments; out[4] = p.thetaStart; out[5] = p.thetaLength
+            return 6.0
+        }
+    }
+    if shape == 5 {
+        if three.CylinderGeometry.parameters(g) is .Some(p) {
+            out[0] = p.radiusTop; out[1] = p.radiusBottom; out[2] = p.height; out[3] = p.radialSegments
+            out[4] = p.heightSegments; out[5] = if p.openEnded { 1.0 } else { 0.0 }; out[6] = p.thetaStart; out[7] = p.thetaLength
+            return 8.0
+        }
+    }
+    if shape == 7 {
+        if three.CapsuleGeometry.parameters(g) is .Some(p) {
+            out[0] = p.radius; out[1] = p.height; out[2] = p.capSegments; out[3] = p.radialSegments; out[4] = p.heightSegments
+            return 5.0
+        }
+    }
+    if shape == 8 {
+        if three.TorusGeometry.parameters(g) is .Some(p) {
+            out[0] = p.radius; out[1] = p.tube; out[2] = p.radialSegments; out[3] = p.tubularSegments
+            out[4] = p.arc; out[5] = p.thetaStart; out[6] = p.thetaLength
+            return 7.0
+        }
+    }
+    if shape == 9 {
+        if three.TorusKnotGeometry.parameters(g) is .Some(p) {
+            out[0] = p.radius; out[1] = p.tube; out[2] = p.tubularSegments; out[3] = p.radialSegments; out[4] = p.p; out[5] = p.q
+            return 6.0
+        }
+    }
+    if shape == 10 {
+        if three.LatheGeometry.parameters(g) is .Some(p) {
+            out[0] = p.points.len().to_f64()
+            for i in 0..p.points.len() { out[1 + i * 2] = p.points[i].x; out[2 + i * 2] = p.points[i].y }
+            let at = 1 + p.points.len() * 2
+            out[at] = p.segments; out[at + 1] = p.phiStart; out[at + 2] = p.phiLength
+            return (at + 3).to_f64()
+        }
+    }
+    if shape == 11 {
+        if three.PolyhedronGeometry.parameters(g) is .Some(p) {
+            out[0] = p.vertices.len().to_f64()
+            out[1] = p.indices.len().to_f64()
+            for i in 0..p.vertices.len() { out[2 + i] = p.vertices[i] }
+            let at = 2 + p.vertices.len()
+            for i in 0..p.indices.len() { out[at + i] = p.indices[i].to_f64() }
+            let at2 = at + p.indices.len()
+            out[at2] = p.radius; out[at2 + 1] = p.detail
+            return (at2 + 2).to_f64()
+        }
+    }
+    if shape == 20 {
+        if three.TubeGeometry.parameters(g) is .Some(p) {
+            out[0] = curveTypeId(three.Curve.type(p.path))
+            out[1] = p.tubularSegments; out[2] = p.radius; out[3] = p.radialSegments
+            out[4] = if p.closed { 1.0 } else { 0.0 }
+            return 5.0
+        }
+    }
+    -1.0
+}
+
+@export("tubeFrames")
+pub fn tubeFrames(args: [f64], mut out: [f64]) -> f64 {
+    let g = build(20, args)
+    let tangents = three.TubeGeometry.tangents(g)
+    let normals = three.TubeGeometry.normals(g)
+    let binormals = three.TubeGeometry.binormals(g)
+    out[0] = tangents.len().to_f64()
+    out[1] = normals.len().to_f64()
+    out[2] = binormals.len().to_f64()
+    let at: u64 = 3
+    for v in tangents { out[at] = v.x; out[at + 1] = v.y; out[at + 2] = v.z; at += 3 }
+    for v in normals { out[at] = v.x; out[at + 1] = v.y; out[at + 2] = v.z; at += 3 }
+    for v in binormals { out[at] = v.x; out[at + 1] = v.y; out[at + 2] = v.z; at += 3 }
+    at.to_f64()
+}
+
+@export("buildSphere")
+pub fn buildSphere(widthSegments: f64, heightSegments: f64) -> f64 {
+    let g = three.SphereGeometry.new(1.0, widthSegments, heightSegments)
+    if g.getAttribute("position") is .Some(attr) { return attr.count() }
+    0.0
+}
+
+priv fn putStr(s: str, mut out: [f64], mut cursor: u64) {
+    out[cursor] = s.len.to_f64()
+    cursor += 1
+    for j: u64 in 0..s.len {
+        out[cursor] = std.text.byte(s, j).to_f64()
+        cursor += 1
+    }
+}
+
+@export("toJSON")
+pub fn toJSON(shape: u32, args: [f64], mut out: [f64]) -> f64 {
+    let g = build(shape, args)
+    let text = three.BufferGeometry.toJSON(g)
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("toJSONDefaults")
+pub fn toJSONDefaults(shape: u32, mut out: [f64]) -> f64 {
+    let g = if shape == 16 { three.EdgesGeometry.new() }
+        else if shape == 17 { three.WireframeGeometry.new() }
+        else { three.BufferGeometry.new() }
+    let text = three.BufferGeometry.toJSON(g)
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("toJSONTransformed")
+pub fn toJSONTransformed(shape: u32, args: [f64], mut out: [f64]) -> f64 {
+    let g = build(shape, args)
+    let _ = three.BufferGeometry.translate(g, 1.0, 2.0, 3.0)
+    let text = three.BufferGeometry.toJSON(g)
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("cycles")
+pub fn cycles(n: f64) -> f64 {
+    let count = n.to_u64()
+    let base = three.SphereGeometry.new(1.0, 4.0, 2.0)
+    for i: u64 in 0..count {
+        let a = three.SphereGeometry.new(1.0, 6.0, 4.0)
+        a.dispose()
+        let b = three.OctahedronGeometry.new(1.0, 1.0)
+        b.dispose()
+        let c = three.LatheGeometry.new()
+        c.dispose()
+        let d = three.TubeGeometry.new()
+        d.dispose()
+        let e = three.EdgesGeometry.new(base, 30.0)
+        e.dispose()
+        let src = three.SphereGeometry.new(1.0, 4.0, 3.0)
+        let plain = three.BufferGeometry.new()
+        let _ = plain.copyFrom(src)
+        plain.dispose()
+        src.dispose()
+        let box = three.BoxGeometry.new(2.0, 3.0, 4.0)
+        let dup = box.duplicate()
+        dup.dispose()
+        box.dispose()
+        let sph = three.SphereGeometry.new(1.0, 5.0, 4.0)
+        let ni = three.BufferGeometry.toNonIndexed(sph)
+        ni.dispose()
+        sph.dispose()
+        let plane = three.PlaneGeometry.new(8.0, 4.0, 2.0, 3.0)
+        let plain2 = three.BufferGeometry.new()
+        let _ = plain2.copyFrom(plane)
+        plain2.dispose()
+        plane.dispose()
+        let ebase = three.SphereGeometry.new(1.0, 4.0, 2.0)
+        let outline = three.EdgesGeometry.new(ebase, 30.0)
+        ebase.dispose()
+        let outline2 = outline.duplicate()
+        outline2.dispose()
+        outline.dispose()
+        let wbase = three.SphereGeometry.new(1.0, 4.0, 2.0)
+        let wire = three.WireframeGeometry.new(wbase)
+        wbase.dispose()
+        wire.dispose()
+        let cbase = three.SphereGeometry.new(1.0, 4.0, 2.0)
+        let stale = three.EdgesGeometry.new(cbase, 30.0)
+        cbase.dispose()
+        let csph = three.SphereGeometry.new(1.0, 5.0, 4.0)
+        let _ = stale.copyFrom(csph)
+        stale.dispose()
+        csph.dispose()
+    }
+    base.dispose()
+    count.to_f64()
+}
+
+@export("disposeGeneratedAttribute")
+pub fn disposeGeneratedAttribute(mut out: [f64]) -> f64 {
+    let g = three.SphereGeometry.new(1.0, 4.0, 2.0)
+    if g.getIndex() is .Some(ix) { ix.dispose() }
+    if g.getAttribute("position") is .Some(p) { p.dispose() }
+    if g.getAttribute("position") is .Some(p) {
+        out[0] = p.count()
+        out[1] = p.getX(0.0)
+        out[2] = p.getY(0.0)
+        out[3] = p.getZ(0.0)
+    }
+    if g.getIndex() is .Some(ix) {
+        out[4] = ix.count()
+        out[5] = ix.getX(0.0)
+        out[6] = ix.getX(1.0)
+        out[7] = ix.getX(2.0)
+    }
+    g.dispose()
+    8.0
+}
+
+@export("plainCopyJSON")
+pub fn plainCopyJSON(mut out: [f64]) -> f64 {
+    let plane = three.PlaneGeometry.new(8.0, 4.0, 2.0, 3.0)
+    let plain = three.BufferGeometry.new()
+    let _ = plain.copyFrom(plane)
+    let text = three.BufferGeometry.toJSON(plain)
+    plane.dispose()
+    plain.dispose()
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("crossCopyJSON")
+pub fn crossCopyJSON(mut out: [f64]) -> f64 {
+    let sphere = three.SphereGeometry.new(2.0, 7.0, 5.0)
+    let plane = three.PlaneGeometry.new(8.0, 4.0, 2.0, 3.0)
+    let _ = plane.copyFrom(sphere)
+    let text = three.BufferGeometry.toJSON(plane)
+    sphere.dispose()
+    plane.dispose()
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("duplicateJSON")
+pub fn duplicateJSON(shape: u32, args: [f64], mut out: [f64]) -> f64 {
+    let g = build(shape, args)
+    let d = three.BufferGeometry.duplicate(g)
+    let text = three.BufferGeometry.toJSON(d)
+    g.dispose()
+    d.dispose()
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("derivedSourceDisposeJSON")
+pub fn derivedSourceDisposeJSON(kind: u32, shape: u32, args: [f64], mut out: [f64]) -> f64 {
+    let base = build(shape, args)
+    let derived = if kind == 0 { three.EdgesGeometry.new(base, 30.0) } else { three.WireframeGeometry.new(base) }
+    base.dispose()
+    let text = three.BufferGeometry.toJSON(derived)
+    derived.dispose()
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("twoCopyJSON")
+pub fn twoCopyJSON(kind: u32, mut out: [f64]) -> f64 {
+    let sphere = three.SphereGeometry.new(2.0, 7.0, 5.0)
+    let text = ""
+    if kind == 0 {
+        let a = three.PlaneGeometry.new(8.0, 4.0, 2.0, 3.0)
+        let _ = a.copyFrom(sphere)
+        let b = three.PlaneGeometry.new(3.0, 2.0, 1.0, 1.0)
+        let _ = b.copyFrom(a)
+        text = three.BufferGeometry.toJSON(b)
+        a.dispose()
+        b.dispose()
+    } else {
+        let a = three.BoxGeometry.new(2.0, 3.0, 4.0, 2.0, 2.0, 2.0)
+        let _ = a.copyFrom(sphere)
+        let b = three.BoxGeometry.new(1.0, 1.0, 1.0)
+        let _ = b.copyFrom(a)
+        text = three.BufferGeometry.toJSON(b)
+        a.dispose()
+        b.dispose()
+    }
+    sphere.dispose()
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+// The outline keeps its serializer data after the app's handle is disposed, and that handle traps.
+@export("sourceDisposeHandle")
+pub fn sourceDisposeHandle() -> f64 {
+    let base = three.SphereGeometry.new(1.0, 4.0, 2.0)
+    let edges = three.EdgesGeometry.new(base, 30.0)
+    base.dispose()
+    let text = three.BufferGeometry.toJSON(edges)
+    edges.dispose()
+    if base.getAttribute("position") is .Some(p) { return text.len.to_f64() + p.count() }
+    text.len.to_f64()
+}
+
+// The parameters() getter returns the app's public handle, which traps after the source is disposed.
+// Copying an outline from the outline that was derived from it must not cycle its source.
+@export("outlineCycle")
+pub fn outlineCycle(kind: u32, mut out: [f64]) -> f64 {
+    let baseline = three.geometryLiveBytes()
+    // The wireframe source vertex count is a multiple of three, like r188's non-indexed triangle walk.
+    let base = if kind == 0 { three.SphereGeometry.new(1.0, 4.0, 2.0) } else { three.SphereGeometry.new(1.0, 4.0, 3.0) }
+    let a = if kind == 0 { three.EdgesGeometry.new(base, 30.0) } else { three.WireframeGeometry.new(base) }
+    let b = if kind == 0 { three.EdgesGeometry.new(a, 30.0) } else { three.WireframeGeometry.new(a) }
+    let _ = a.copyFrom(b)
+    let text = three.BufferGeometry.toJSON(a)
+    base.dispose()
+    a.dispose()
+    b.dispose()
+    if three.geometryLiveBytes() != baseline { return -1.0 }
+    let cursor = 0u64
+    putStr(text, mut out, mut cursor)
+    cursor.to_f64()
+}
+
+@export("savedParamsTrap")
+pub fn savedParamsTrap(kind: u32) -> f64 {
+    let base = three.SphereGeometry.new(1.0, 4.0, 2.0)
+    let saved: Option<three.BufferGeometry> = .None
+    let outline = if kind == 0 {
+        let e = three.EdgesGeometry.new(base, 30.0)
+        if three.EdgesGeometry.parameters(e) is .Some(p) { saved = .Some(p.geometry) }
+        e
+    } else {
+        let w = three.WireframeGeometry.new(base)
+        if three.WireframeGeometry.parameters(w) is .Some(p) { saved = .Some(p.geometry) }
+        w
+    }
+    base.dispose()
+    let text = three.BufferGeometry.toJSON(outline)
+    outline.dispose()
+    if text.len == 0 { return 0.0 }
+    if saved is .Some(s) {
+        if s.getAttribute("position") is .Some(attr) { return text.len.to_f64() + attr.count() }
+    }
+    0.0
+}
+
+@export("sourceDisposeGPU")
+pub fn sourceDisposeGPU(mut frame: [u32]) -> u32 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(400.0, 300.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera.position.set(0.0, 0.0, 5.0)
+    let scene = three.Scene.new()
+    let material = three.MeshBasicMaterial.new(.{ color: 0x44aa88 })
+    let base = three.SphereGeometry.new(0.8, 8.0, 6.0)
+    let mesh = three.Mesh.new(base, material)
+    let _ = scene.add(mesh)
+    let flags: u32 = 0
+    let before = three.gpu.live()
+    renderer.render(scene, camera)
+    let _ = renderer.flush(mut frame)
+    let drawn = three.gpu.live()
+    if drawn > before { flags |= 1u32 }
+    let edges = three.EdgesGeometry.new(base, 30.0)
+    base.dispose()
+    let after = three.gpu.live()
+    if after + 2 == drawn { flags |= 2u32 }
+    if three.BufferGeometry.toJSON(edges).len > 0 { flags |= 4u32 }
+    let _ = scene.remove(mesh)
+    edges.dispose()
+    material.dispose()
+    renderer.dispose()
+    flags
+}
+
+@export("sharedDispose")
+pub fn sharedDispose(mut out: [f64]) -> f64 {
+    let g1 = three.SphereGeometry.new(1.0, 5.0, 4.0)
+    let g2 = three.BufferGeometry.new()
+    if g1.getAttribute("position") is .Some(p) { let _ = g2.setAttribute("position", p) }
+    if g1.getIndex() is .Some(ix) { let _ = g2.setIndex(ix) }
+    g1.dispose()
+    if g2.getAttribute("position") is .Some(p) {
+        out[0] = p.count()
+        out[1] = p.getX(0.0)
+        out[2] = p.getY(0.0)
+        out[3] = p.getZ(0.0)
+    }
+    if g2.getIndex() is .Some(ix) { out[4] = ix.count(); out[5] = ix.getX(2.0) }
+    g2.dispose()
+    6.0
+}
