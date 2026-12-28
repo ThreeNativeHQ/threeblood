@@ -116,7 +116,7 @@ pub struct App {
     canvasA: three.Texture
     d3d: three.Texture
     arrayA: three.Texture
-    // Cases 30 to 36: flipped and premultiplied levels, integer formats.
+    // Cases 30 to 40: flipped and premultiplied levels, integer formats, updates of a part.
     more: Vec<three.Texture> = Vec.new()
     lost: three.Texture
     missing: three.Texture
@@ -213,6 +213,31 @@ priv fn buildMore(mut app: App) {
         let whole = three.DataTexture.new(.Some(bytes.view_of()), 3, 5, if channels == 1 { three.RedIntegerFormat } else { three.RGIntegerFormat }, three.UnsignedIntType)
         whole.setNeedsUpdate(true)
         app.more.push(whole)
+    }
+    // 37 and 38: both layers are on the GPU, and then only the second one gets its new pixels.
+    let layered = three.DataArrayTexture.new(.Some(pattern(256, 512, 1).view_of()), 256, 256, 2)
+    layered.setGenerateMipmaps(true)
+    let _ = finishTexture(layered).view()
+    layered.setImage(three.Image.new(pattern(256, 512, 8).view_of(), 256, 256, 2))
+    layered.addLayerUpdate(1)
+    layered.setNeedsUpdate(true)
+    let _ = layered.view()
+    assert layered.layerUpdates().len() == 0
+    app.more.push(layered)
+    app.more.push(layered)
+    // 39: new pixels that are not ready. 40: the same, ready later.
+    for later in [false, true] {
+        let waiting = three.DataTexture.new(.Some(pattern(4, 4, 3).view_of()), 4, 4)
+        let _ = finishTexture(waiting).view()
+        waiting.setImage(three.Image.new(pattern(4, 4, 9).view_of(), 4, 4))
+        waiting.source().setDataReady(false)
+        waiting.setNeedsUpdate(true)
+        let _ = waiting.view()
+        if later {
+            waiting.source().setDataReady(true)
+            waiting.setNeedsUpdate(true)
+        }
+        app.more.push(waiting)
     }
 }
 
@@ -547,15 +572,16 @@ priv fn drawCase(mut app: App, case: u32) {
         app.cubeMips.setMagFilter(three.NearestFilter)
         app.cubeMips.setMinFilter(three.NearestFilter)
         drawQuad(mut app, app.cubeMips, 3, 0.5)
-    } else if case >= 30 && case <= 36 {
+    } else if case >= 30 && case <= 40 {
         let t = app.more[(case - 30).to_u64()]
         reset(t)
-        let near = case != 30 && case != 33
+        let near = case != 30 && case != 33 && case != 37 && case != 38
         if near {
             t.setMagFilter(three.NearestFilter)
             t.setMinFilter(three.NearestFilter)
         }
-        drawQuad(mut app, t, if case == 34 { 3u64 } else if case >= 35 { 5u64 } else { 4u64 }, 0.2)
+        let kind = if case == 34 { 3u64 } else if case == 35 || case == 36 { 5u64 } else if case == 37 || case == 38 { 2u64 } else { 4u64 }
+        drawQuad(mut app, t, kind, if case == 38 { 1.0 } else if case == 34 { 0.2 } else { 0.0 })
     }
 }
 

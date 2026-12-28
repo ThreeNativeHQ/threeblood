@@ -50,6 +50,10 @@ export const cases = [
   { source: 'glassCube', colorSpace: 'srgb', kind: 'cube', info: 0.2, state: { mag: 'nearest', min: 'nearest' } },
   { source: 'integer', channels: 1, kind: 'uint', state: { mag: 'nearest', min: 'nearest' } },
   { source: 'integer', channels: 2, kind: 'uint', state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'layers', colorSpace: 'srgb', kind: 'array', info: 0, state: { mag: 'linear', min: 'linear-mipmap-linear' } },
+  { source: 'layers', colorSpace: 'srgb', kind: 'array', info: 1, state: { mag: 'linear', min: 'linear-mipmap-linear' } },
+  { source: 'waiting', colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'waiting', later: true, colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
 ]
 
 const size = { width: 128, height: 128 }
@@ -57,7 +61,6 @@ const size = { width: 128, height: 128 }
 function build(folder) {
   mkdirSync(folder, { recursive: true })
   execFileSync(resolve('tools/web/build'), [resolve('test/textures/app')], { cwd: folder, stdio: 'inherit' })
-  cpSync('test/textures/app/assets/textures', folder + '/dist/textures', { recursive: true })
 }
 
 // hooks the app page: captures the frame callback and counts the bytes written to textures.
@@ -164,7 +167,7 @@ function reference(page) {
     }
     const filters = {
       linear: 'LinearFilter', nearest: 'NearestFilter', 'nearest-mipmap-linear': 'NearestMipmapLinearFilter',
-      'linear-mipmap-nearest': 'LinearMipmapNearestFilter', 'nearest-mipmap-nearest': 'NearestMipmapNearestFilter'
+      'linear-mipmap-linear': 'LinearMipmapLinearFilter', 'linear-mipmap-nearest': 'LinearMipmapNearestFilter', 'nearest-mipmap-nearest': 'NearestMipmapNearestFilter'
     }
     const wraps = { repeat: 'RepeatWrapping', mirror: 'MirroredRepeatWrapping', clamp: 'ClampToEdgeWrapping' }
     window.showReference = async (spec, base) => {
@@ -251,6 +254,21 @@ function reference(page) {
         texture.generateMipmaps = false
         texture.premultiplyAlpha = texture.flipY = true
         texture.needsUpdate = true
+      } else if (spec.source === 'layers') {
+        texture = apply(new THREE.DataArrayTexture(window.pattern(256, 512, 1), 256, 256, 2))
+        texture.generateMipmaps = true
+        renderer.initTexture(texture)
+        texture.image = { data: window.pattern(256, 512, 8), width: 256, height: 256, depth: 2 }
+        texture.addLayerUpdate(1)
+        texture.needsUpdate = true
+      } else if (spec.source === 'waiting') {
+        texture = apply(new THREE.DataTexture(window.pattern(4, 4, 3), 4, 4))
+        renderer.initTexture(texture)
+        texture.image = { data: window.pattern(4, 4, 9), width: 4, height: 4 }
+        texture.source.dataReady = false
+        texture.needsUpdate = true
+        renderer.initTexture(texture)
+        if (spec.later) { texture.source.dataReady = true; texture.needsUpdate = true }
       } else if (spec.source === 'integer') {
         const data = Uint32Array.from({ length: 15 * spec.channels }, (_, i) => (i * 47 + 30) & 255)
         texture = apply(new THREE.DataTexture(data, 3, 5, spec.channels === 1 ? THREE.RedIntegerFormat : THREE.RGIntegerFormat, THREE.UnsignedIntType))
@@ -388,11 +406,12 @@ try {
 {
   const folder = mkdtempSync(join(tmpdir(), 'textures-standard-'))
   try {
-    execFileSync(resolve('tools/web/build'), [resolve('test/textures/standard')], { cwd: folder, stdio: 'inherit' })
-    cpSync('test/textures/app/assets/textures/translucent.png', folder + '/dist/translucent.png')
-    execFileSync('tools/native/build', [resolve('test/textures/standard'), folder + '/native'], { stdio: 'inherit', timeout: 600000 })
-    mkdirSync(folder + '/native/assets', { recursive: true })
-    cpSync('test/textures/app/assets/textures/translucent.png', folder + '/native/assets/translucent.png')
+    // Both builds take the assets folder of the app with them.
+    cpSync('test/textures/standard', folder + '/app', { recursive: true })
+    mkdirSync(folder + '/app/assets')
+    cpSync('test/textures/app/assets/textures/translucent.png', folder + '/app/assets/translucent.png')
+    execFileSync(resolve('tools/web/build'), [folder + '/app'], { cwd: folder, stdio: 'inherit' })
+    execFileSync('tools/native/build', [folder + '/app', folder + '/native'], { stdio: 'inherit', timeout: 600000 })
     const out = folder + '/native.png'
     const run = spawnSync(folder + '/native/threeblood-host', [folder + '/native/app.so', folder + '/native/assets'], {
       env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: '4', STRESS_OUT: out },

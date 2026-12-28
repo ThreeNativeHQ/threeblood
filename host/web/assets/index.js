@@ -79,7 +79,7 @@ export function assets(push, memory, device) {
   }
   async function image(ticket, premultiplyCode, orientation, url) {
     try {
-      const response = await fetch(url)
+      const response = await fetch('./assets/' + url)
       if (!response.ok) throw Error(`${response.status} ${response.statusText}`)
       const blob = await response.blob()
       const bitmap = await createImageBitmap(blob, {
@@ -95,7 +95,7 @@ export function assets(push, memory, device) {
   }
   async function file(ticket, url) {
     try {
-      const response = await fetch(url)
+      const response = await fetch('./assets/' + url)
       if (!response.ok) throw Error(`${response.status} ${response.statusText}`)
       const bytes = new Uint8Array(await response.arrayBuffer())
       send(34, ticket, bytes, (offset, count) => [ticket, bytes.length, offset])
