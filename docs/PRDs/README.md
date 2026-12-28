@@ -12,7 +12,7 @@ Continue with [002](PRD-002-scene.md). The first milestone is a browser scene wr
 | [006](PRD-006-parity.md) | Post-v1 WebGPU API and add-ons | 004, 005 |
 | [007](PRD-007-native.md) | Post-v1 native hosts | 006 |
 | [008](done/PRD-008-arena-gpu.md) | V1 experiment complete · retained vertex skinning | 001, working 004 fixture |
-| [010](PRD-010-stress-gate.md) | The threerust stress scene, measured against r188, threerust and Godot | 001 |
+| [010](PRD-010-stress-gate.md) | The threerust stress scene on every engine · paused, see [findings](../performance/README.md) | 001 |
 
 **Independent research** · [009 — Rust and Vulkan prototype](PRD-009-rust-vulkan.md) tests the cost of a Three.js-compatible JavaScript interface outside the Blood release sequence.
 

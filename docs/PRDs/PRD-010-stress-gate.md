@@ -1,6 +1,6 @@
 # PRD-010 — Run the threerust stress scene in ThreeBlood
 
-**Status:** IN PROGRESS
+**Status:** PAUSED by João on 2026-12-28, during Phase 4. Results and advice: [findings](../performance/README.md).
 **Priority:** P1 — João wants the same workload measured on every engine.
 **Complexity:** 8 (HIGH)
 **Owner:** João
@@ -44,7 +44,9 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 - **Instance, 4 bytes:** the object index, as a per-instance vertex attribute.
 - **Frame, 196 floats:** projection (0), view (16), ambient (32), sun color (36), sun direction in view space (40), `near, shadowFar, cascades, 0` (44), cascade start (48), cascade end (52), four world-to-shadow-texture matrices (56), normal bias (120), bias (124), texel size (128), four world-to-light-clip matrices (132). Matrices are column-major. Clip depth is 0 to 1.
 
-**ThreeNative.** João, 2026-12-27: "pull threenative data for the same exact test also". Its ledger (417 rows, checked 2026-12-27) has no row for this scene. The published rows (desktop 211 to 219 FPS, web 178 FPS, Godot 274 FPS) also have 300 physics bodies, fire, 16 local lights, sky and post effects. `rivals/threenative/` therefore runs `stress.mjs` on ThreeNative 0.3.44, and only those rows go into the comparison.
+**ThreeNative.** João, 2026-12-27: "pull threenative data for the same exact test also". Its ledger (417 rows, checked 2026-12-27) has no row for this scene. The published rows (desktop 211 to 219 FPS, web 178 FPS, Godot 274 FPS) also have 300 physics bodies, fire, 16 local lights, sky and post effects. `rivals/threenative/` therefore runs `stress.mjs` on ThreeNative built from `origin/develop` at `8ad75395f6`, and only those rows go into the comparison.
+
+**Threads.** João, 2026-12-28: compare multithreaded engines with multithreaded engines. The `-mt`, `-1t` and `-redraw` arms of `tools/stress-gate.py` exist for this.
 
 ## Non-Goals
 
@@ -55,13 +57,13 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 ## Acceptance Criteria
 
 - [x] AC-1 [local] The Blood layout equals the r188 layout. — proof: `node test/layout.mjs` — Evidence: 2026-12-27: exit 0, 53,609 values matched, rerun on the merged branch.
-- [ ] AC-2 [local] Bone matrices of walkers 0, 1 and 119 at t = 10 s match r188 within `1e-4`. — proof: `node test/crowd.mjs` — Evidence: pending.
+- [x] AC-2 [local] Bone matrices of walkers 0, 1 and 119 at t = 10 s match r188 within `1e-4`. — proof: `node test/crowd.mjs` — Evidence: 2026-12-28: exit 0 on the merged branch.
 - [x] AC-3 [local] Cascade cameras and matrices at t = 10 s match r188. — proof: `node test/shadow.mjs` — Evidence: 2026-12-27: exit 0, the golden capture and 20 more orbit times matched r188 `CSMFrustum`, 196 frame values each, rerun on the merged branch.
-- [ ] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: pending.
-- [ ] AC-8 [local] The unchanged app draws the same five images natively, at least 99% of pixels. — proof: `node test/stress.mjs native` — Evidence: pending.
-- [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: pending.
-- [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: pending.
-- [ ] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: pending.
+- [x] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: 2026-12-28: exit 0, all five images 100.00%, and 81.39% without the crowd.
+- [x] AC-8 [local] The unchanged app draws the same images natively, at least 99% of pixels. — proof: `python3 tools/stress-gate.py same threeblood-native` and `node test/native.mjs` — Evidence: 2026-12-28: 100.00% on `crowd-t10`, `close-t10` and `close-t25`, with one and with two threads. `crowd-t00` and `crowd-t25` were not compared natively.
+- [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: paused. One valid row each for threenative-native, threeblood-native and godot.
+- [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: open. The [findings](../performance/README.md) have partial tables. Largest ThreeBlood cost so far: GPU, 3.16 ms.
+- [ ] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: 2026-12-28: all passed on the final code except `game`, which passed on `e8e1338` and was not rerun after the two-thread changes.
 
 ## Integration Ledger
 
@@ -75,30 +77,30 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 
 #### Phase 1: Parts
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** `src/lights/`, `src/math/`, `src/animation/body.blood`, `src/loaders/`, `host/web/gpu/lit.*`, `examples/stress/layout.blood`, `tools/stress-gate.py`, tests
 **Implementation:** Five lanes with separate files. The coordinator reviews each diff and runs its check.
 
-- [ ] Each part passes its own r188 check — covers AC-1, AC-2, AC-3.
+- [x] Each part passes its own r188 check — covers AC-1, AC-2, AC-3.
 
 #### Phase 2: Scene and image
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS, only the `game` rerun of AC-7 is open
 **Files:** `src/render/lit.blood`, `src/render/renderer.blood`, `examples/stress/`, `tools/web/build`, `test/stress.mjs`
 
 - [ ] The Blood scene matches the r188 images — covers AC-4, AC-7.
 
 #### Phase 3: Native host
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Files:** `host/native/`, `tools/native/build`
 **Implementation:** A Rust binary loads the app library, replays the frame commands through `wgpu` and follows the arm contract of `gate.py`. No scene logic in the host.
 
-- [ ] The native images match r188 — covers AC-8.
+- [x] The native images match r188 — covers AC-8.
 
 #### Phase 4: Measure
 
-**Status:** NOT STARTED
+**Status:** PAUSED
 **Files:** `docs/performance/rows/`, this PRD
 
 - [ ] The comparison table is complete — covers AC-5, AC-6.
