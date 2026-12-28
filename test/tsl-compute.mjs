@@ -12,10 +12,18 @@ try {
   execFileSync('tools/runtime/build', ['test/tsl-compute', 'tsl_compute_test.root', join(work, 'tsl-compute.wasm')], { stdio: 'inherit' })
   const wasm = readFileSync(join(work, 'tsl-compute.wasm'))
   await browser('.', async page => {
-    const { failures, lines } = await page.evaluate(compare, [...wasm])
+    const { failures, lines, rows, selfcheck } = await page.evaluate(compare, [...wasm])
+    const selfcheckExpected = {
+      keys: 'keyA 0 bindingsA 2 keyB 1 bindingsB 1',
+      zero: 'zero 0 1 1 guard 1',
+      big: 'big 65535 1025 1',
+      kernel: 'kernel 1 1 1',
+      error: 'error TSL: assign(): a read-only storage buffer cannot be written',
+    }
     for (const line of lines) console.log(line)
     assert(!failures.length, '\n' + failures.join('\n'))
-    console.log(`${lines.length} rows match r188 on the same adapter`)
+    console.log(`${rows} rows, ${lines.length} comparisons match r188 on the same adapter`)
+    for (const [name, value] of Object.entries(selfcheck)) assert(value === selfcheckExpected[name], `${name}: ${value}`)
   })
 } finally {
   rmSync(work, { recursive: true })
@@ -86,13 +94,13 @@ async function compare(bytes) {
   }
   function bindGroup(layout, buffers) {
     const groups = new Map()
-    for (const [group, binding, kind, visibility, slot] of layout.bindings) {
+    for (const [group, binding, kind, visibility, slot, , readOnly] of layout.bindings) {
       if (kind !== 3) throw Error(`binding kind ${kind} is not a storage buffer`)
       const resource = buffers.find(b => b.slot === slot)
       if (!groups.has(group)) groups.set(group, { entries: [], layout: [] })
       const entry = groups.get(group)
       entry.entries.push({ binding, resource: { buffer: resource.buffer } })
-      entry.layout.push({ binding, visibility, buffer: { type: 'storage' } })
+      entry.layout.push({ binding, visibility, buffer: { type: readOnly ? 'read-only-storage' : 'storage' } })
     }
     // The layout needs a group for every index up to the last one that the shader reads.
     return [0, 1, 2, 3].map(group => {
@@ -142,6 +150,14 @@ async function compare(bytes) {
     lines.push(`${name}: ${what} worst relative error ${worst.toExponential(1)}${worst > 0 ? ` (${a[where]} vs ${b[where]} at ${where})` : ''}`)
   }
 
+  const checks = text(e.selfcheck).trim().split('\n')
+  const selfcheck = {
+    keys: checks[0],
+    zero: checks[1],
+    big: checks[2],
+    kernel: checks[3],
+    error: checks[4],
+  }
   for (const [index, row] of rows.entries()) {
     try {
       const layout = program(index)
@@ -176,5 +192,5 @@ async function compare(bytes) {
     } catch (error) { failures.push(`${row.name}: ${error.message}`) }
     for (const problem of problems.splice(0)) failures.push(`${row.name}: ${problem}`)
   }
-  return { failures, lines }
+  return { failures, lines, rows: rows.length, selfcheck }
 }

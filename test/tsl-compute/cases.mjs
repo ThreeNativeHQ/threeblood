@@ -103,6 +103,36 @@ export function cases(T, data) {
       })()
       return vec4(a, b, f.mod(7), 1)
     },
+    // Two storage buffers whose first use is the one created second.
+    storageOrder: () => {
+      const out = instancedArray(64, 'vec4'), input = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const t = input.element(uint(63).sub(i)).add(1).toVar()
+        out.element(i).assign(t.mul(2))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }, { node: input, type: 'vec4' }], compute }
+    },
+    // A storage buffer that the shader only reads, and a writable one.
+    storageReadOnly: () => {
+      const out = instancedArray(64, 'vec4'), input = instancedArray(64, 'vec4').toReadOnly()
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(input.element(i).mul(0.5))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }, { node: input, type: 'vec4' }], compute }
+    },
+    // Two atomic wrappers of one buffer.
+    storageWrappers: () => {
+      const out = instancedArray(64, 'uint'), counter = instancedArray(64, 'uint')
+      const c1 = counter.toAtomic(), c2 = counter.toAtomic()
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(atomicAdd(c1.element(i), 1))
+        atomicAdd(c2.element(i), 2)
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'uint' }, { node: counter, type: 'uint' }], compute }
+    },
     // r188 LightUtils.getDistanceAttenuation with the three float nodes.
     attenuation: () => {
       const d = seed().mul(3)

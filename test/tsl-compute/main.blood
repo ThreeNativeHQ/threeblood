@@ -19,7 +19,8 @@ priv fn describe(key: u32) -> str {
     for i: u64 in 0..p.bindings.len() {
         let b = p.bindings[i]
         if i > 0 { text.push(",") }
-        text.push("[${b.group},${b.binding},${b.kind},${b.visibility},${b.slot},${b.size}]")
+        let read_only = if b.read_only { "1" } else { "0" }
+        text.push("[${b.group},${b.binding},${b.kind},${b.visibility},${b.slot},${b.size},$read_only]")
     }
     text.push("]}\n${p.error}\n${p.code}")
     text
@@ -32,4 +33,44 @@ pub fn graph(index: u32, mut out: [u8]) -> u64 {
     let slots: Vec<u32> = []
     let key = tsl.build(shader(index), mut slots)
     write(describe(key), mut out)
+}
+
+// The build checks of the review: a cache key that tells two storage graphs apart, the dispatch of a counted
+// dispatch, and a write to a read-only storage buffer.
+@export("selfcheck")
+pub fn selfcheck(mut out: [u8]) -> u64 {
+    let slots: Vec<u32> = []
+    // Graph A: two atomic buffers, the one created second is used first.
+    let a1 = tsl.instancedArray(4u32, "vec4")
+    let b1 = tsl.instancedArray(4u32, "vec4")
+    let bodyA = tsl.Fn({ _ =>
+        b1.toAtomic().element(tsl.uint(0f64)).assign(1u32)
+        a1.toAtomic().element(tsl.uint(0f64)).assign(2u32)
+    }).call()
+    let keyA = tsl.build(tsl.Shader { compute: tsl.compute(bodyA, 4u32, [4u32]) }, mut slots)
+    // Graph B: two wrapper rows of one buffer.
+    let a2 = tsl.instancedArray(4u32, "vec4")
+    let bodyB = tsl.Fn({ _ =>
+        a2.toAtomic().element(tsl.uint(0f64)).assign(1u32)
+        a2.toAtomic().element(tsl.uint(1f64)).assign(2u32)
+    }).call()
+    let keyB = tsl.build(tsl.Shader { compute: tsl.compute(bodyB, 4u32, [4u32]) }, mut slots)
+    // A counted dispatch of 0 invocations dispatches no workgroup; a large count spills over 65535 into Y.
+    let body = tsl.Fn({ _ => tsl.vec4(1f64, n(1.0), n(1.0), n(1.0)) }).call()
+    let zero = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(body, 0u32, [64u32]) }, mut slots))
+    let big = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(body, 4294967295u32, [64u32]) }, mut slots))
+    let kernel = tsl.program(tsl.build(tsl.Shader { compute: tsl.computeKernel(body, [64u32]) }, mut slots))
+    // A write to a read-only storage buffer is refused at build time.
+    let ro = tsl.instancedArray(4u32, "vec4").toReadOnly()
+    let bad = tsl.Fn({ _ => ro.element(tsl.uint(0f64)).assign(tsl.vec4(1f64, n(1.0), n(1.0), n(1.0))) }).call()
+    let error = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(bad, 4u32, [4u32]) }, mut slots)).error
+    let a_count = tsl.program(keyA).bindings.len()
+    let b_count = tsl.program(keyB).bindings.len()
+    let guard = if zero.code.contains(">= 0u") { "1" } else { "0" }
+    let text = "keyA $keyA bindingsA $a_count keyB $keyB bindingsB $b_count\n"
+    text.push("zero ${zero.dispatch[0]} ${zero.dispatch[1]} ${zero.dispatch[2]} guard $guard\n")
+    text.push("big ${big.dispatch[0]} ${big.dispatch[1]} ${big.dispatch[2]}\n")
+    text.push("kernel ${kernel.dispatch[0]} ${kernel.dispatch[1]} ${kernel.dispatch[2]}\n")
+    text.push("error $error\n")
+    write(text, mut out)
 }

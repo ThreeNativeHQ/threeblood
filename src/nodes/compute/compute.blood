@@ -34,6 +34,7 @@ pub fn workgroupRow(type: u32, count: u32) -> Node {
 pub fn Node.toAtomic(node: Node) -> Node {
     edit { g =>
         let row = g.rows[node.id.to_u64()]
+        if row.c & 2 != 0 { return g.fail("TSL: toAtomic(): a read-only storage buffer cannot be atomic") }
         if row.op is .Storage | .Workgroup {
             g.push(Row { op: row.op, type: row.type, a: row.a, b: row.b, c: row.c | 1 })
         } else { g.fail("TSL: toAtomic(): the node is not a storage buffer or a workgroup array") }
@@ -44,6 +45,7 @@ pub fn Node.toReadOnly(node: Node) -> Node {
     edit { g =>
         let row = g.rows[node.id.to_u64()]
         if row.op != Op.Storage { g.fail("TSL: toReadOnly(): the node is not a storage buffer") }
+        else if row.c & 1 != 0 { g.fail("TSL: toReadOnly(): an atomic storage buffer cannot be read-only") }
         else { g.push(Row { op: row.op, type: row.type, a: row.a, b: row.b, c: row.c | 2 }) }
     }
 }
@@ -75,12 +77,13 @@ pub fn subgroupRow(method: str, a: Node, b: Node, type: u32) -> Node {
 }
 
 // r188 compute(node, count, workgroupSize): the body, the number of invocations and the workgroup size.
-// `size` is x | y << 10 | z << 20.
-pub fn computeRow(body: Node, count: u32, size: u32) -> Node {
+// `size` is x | y << 10 | z << 20. `counted` is false for computeKernel, which has no count of its own;
+// a counted dispatch with a count of 0 dispatches no workgroup.
+pub fn computeRow(body: Node, count: u32, size: u32, counted: bool) -> Node {
     edit { g =>
         if size & 0x3ff == 0 || size >> 10 & 0x3ff == 0 || size >> 20 & 0x3ff == 0 {
             g.fail("TSL: compute(): workgroupSize must have a positive size in 1, 2 or 3 dimensions")
         }
-        g.push(Row { op: .Compute, a: body.id, b: count, d: size })
+        g.push(Row { op: .Compute, a: body.id, b: count, c: if counted { 1 } else { 0 }, d: size })
     }
 }
