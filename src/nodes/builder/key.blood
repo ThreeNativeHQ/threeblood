@@ -41,6 +41,8 @@ pub struct Cache {
     uniforms: Vec<u32> = []
     textures: Vec<u32> = []
     attributes: Vec<AttributeType> = []
+    // The first varying of each name. The others are the same varying, as in r188.
+    named: Vec<u32> = []
     // The shape of this graph, and the shapes of all programs.
     shape: Vec<u32> = []
     shapes: Vec<u32> = []
@@ -71,9 +73,16 @@ priv fn Graph.visit(mut g: Graph, id: u32) {
     let at = id.to_u64()
     if g.cache.seen[at] == g.cache.walk { return }
     g.cache.seen[at] = g.cache.walk
+    let row = g.rows[at]
+    if row.op == Op.Varying && !g.names[row.b.to_u64()].is_empty() {
+        for i: u64 in 0..g.cache.named.len() {
+            let first = g.cache.named[i].to_u64()
+            if g.rows[first].b == row.b { g.cache.local[at] = g.cache.local[first]; return }
+        }
+        g.cache.named.push(id)
+    }
     g.cache.count += 1
     g.cache.local[at] = g.cache.count
-    let row = g.rows[at]
     let reads = row.reads()
     // Children first. A block reads its statements, a function its code.
     if reads & 1 != 0 || row.op == Op.Function { g.sees(row.a) }
@@ -166,6 +175,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     g.cache.textures.clear()
     g.cache.shape.clear()
     g.cache.attributes.clear()
+    g.cache.named.clear()
     for a in shader.attributes { g.cache.attributes.push(a) }
 
     let compute = shader.compute != NONE

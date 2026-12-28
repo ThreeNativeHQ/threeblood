@@ -640,14 +640,29 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             text
         }
         .Select => {
-            let yes = g.expression(mut b, mut s, row.b, type)
-            let no = if row.c == 0 { "${wgsl(type)}()" } else { g.expression(mut b, mut s, row.c, type) }
-            let chosen = g.expression(mut b, mut s, row.a, if shape(a) == 1 { BOOL } else { with_component(type, 3) })
-            if is_plain(type) { return "select($no, $yes, $chosen)" }
+            if shape(a) > 1 {
+                // Each component has its own condition, so both values are necessary.
+                let no = if row.c == 0 { "${wgsl(type)}()" } else { g.expression(mut b, mut s, row.c, type) }
+                let chosen = g.expression(mut b, mut s, row.a, with_component(type, 3))
+                let yes = g.expression(mut b, mut s, row.b, type)
+                return "select($no, $yes, $chosen)"
+            }
+            // Only the code of the selected value runs. It can discard the pixel or write a variable.
+            let chosen = g.expression(mut b, mut s, row.a, BOOL)
             s.braces += 1
             let name = "c${s.braces}"
-            s.line("var $name = $no;")
-            s.line("if ($chosen) { $name = $yes; }")
+            s.line("var $name : ${wgsl(type)};")
+            s.enter("if ($chosen) {")
+            let yes = g.expression(mut b, mut s, row.b, type)
+            s.line("$name = $yes;")
+            if row.c != 0 {
+                s.leave("} else {")
+                s.braces += 1
+                s.open.push(s.braces)
+                let no = g.expression(mut b, mut s, row.c, type)
+                s.line("$name = $no;")
+            }
+            s.leave("}")
             name
         }
         .Texture => {
@@ -781,9 +796,8 @@ priv fn Graph.statement_text(g: Graph, mut b: Builder, mut s: Scope, id: u32) {
 // ---------- functions and stages ----------
 // The variables outside of every Fn that `id` reads, in the order of their creation.
 priv fn Graph.roots(g: Graph, id: u32, stage: u32, mut seen: Vec<bool>, mut out: Vec<u32>) {
-    if id == 0 { return }
     let n = g.number(id)
-    if seen[n] { return }
+    if n == 0 || seen[n] { return }
     seen[n] = true
     let row = g.rows[id.to_u64()]
     // The vertex stage computes what is behind a varying.

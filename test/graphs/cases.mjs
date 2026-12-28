@@ -14,6 +14,9 @@ export function cases(T, data) {
 
   const compute = {
     operators: () => vec4(add(f, 1.5), sub(2, f), mul(f, v).y, div(f, 3)).add(vec4(f.add(v).z, f.sub(1), v.mul(w).x, w.div(v).y)),
+    // More than two operands work from left to right.
+    operands: () => vec4(sub(f, 1, 2.5, v.y), div(f, 2, 3, w.y), add(f, v.x, 3), mul(f, 2, 0.5, w.x)).add(vec4(max(f, 0, i, v.z), min(f, 3, i), f.sub(1, 2, 3), f.div(2, w.y, 5)))
+      .add(vec4(f.add(1, 2, 3, 4, 5, 6, 7), f.mul(v.y, 2, 3), f.max(1, 2).min(v.x, 7), f.greaterThan(-6).and(i.lessThan(20), i.notEqual(3)).or(i.equal(3), i.equal(30)))),
     remainder: () => vec4(mod(f, 2.5), f.mod(3), float(mod(i, 7)), float(uint(instanceIndex).mod(5))),
     integers: () => vec4(i.add(3).mul(2), i.div(3), uint(instanceIndex).mul(2).add(1), i.mul(0.5)),
     // r188 gives an implicit number the type of its partner when the number fits.
@@ -118,6 +121,14 @@ export function cases(T, data) {
       Loop(3, () => { r.assign(e); r.addAssign(k.y) })
       return vec4(r, e, k.x, 0)
     })(),
+    // Only the selected branch runs.
+    lazySelect: () => Fn(() => {
+      const count = float(0).toVar()
+      const bump = Fn(() => { count.addAssign(1); return count.mul(2) })
+      const r = select(f.lessThan(0), bump(), f).toVar()
+      const half = select(i.greaterThan(9), bump()).toVar()
+      return vec4(r, count, half, count)
+    })(),
     // test/unit/src/nodes/tsl/TSLCore.tests.js: equal constants stay independent.
     independent: () => Fn(() => {
       const a = int(1), b = int(1), c = nodeObject(1).toVar()
@@ -185,6 +196,11 @@ export function cases(T, data) {
       const n = float(0).toVar()
       Loop(r.greaterThan(1), () => { r.divAssign(2); n.addAssign(1) })
       return vec4(r, n, 0, 0)
+    })(),
+    endless: () => Fn(() => {
+      const r = float(instanceIndex).toVar()
+      Loop(() => { r.addAssign(3); If(r.greaterThan(40), () => { Break() }) })
+      return vec4(r)
     })(),
     breaks: () => Fn(() => {
       const r = float(0).toVar()
@@ -255,6 +271,19 @@ export function cases(T, data) {
     writtenVarying: () => {
       const t = varying(vec2(0))
       return { position: Fn(() => { t.assign(uv().mul(2)); return positionLocal })(), fragment: vec4(t, 0, 1) }
+    },
+    // Two nodes with one name are one varying.
+    namedVarying: () => ({
+      position: Fn(() => { varying(vec2(0), 'vShared').assign(uv().mul(2)); return positionLocal })(),
+      fragment: vec4(varying(vec2(0), 'vShared'), varying(uv().x, 'vOther'), 1)
+    }),
+    namedInitials: () => ({
+      position: positionLocal.add(vec3(varying(uv().x, 'vFirst').mul(0.1), 0, 0)),
+      fragment: vec4(varying(uv().y.mul(2), 'vFirst'), varying(uv().y, 'vSecond'), varying(uv().x, 'vSecond'), 1)
+    }),
+    discardedBranch: () => {
+      const hide = Fn(() => { Discard(); return vec4(0) })
+      return { fragment: select(uv().x.greaterThan(0.5), hide(), vec4(uv(), 1, 1)) }
     },
     attributeWidths: () => ({ fragment: vec4(attribute('uv', 'vec4').xyz, 1).add(vec4(attribute('position', 'vec2'), attribute('weight', 'vec3').yz)) }),
     // As skinning does it.

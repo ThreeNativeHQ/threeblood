@@ -35,12 +35,12 @@ A node is a `Copy` handle: an index in one graph arena on `std.web.root(4)`. One
 
 ## Acceptance Criteria
 
-- [x] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 005` — Evidence: 74 of 74: 73 compared with r188, 1 skipped with a reason (`nodeProxy`). Four members have a written difference.
-- [x] AC-2 [local] Graphs with constants, uniforms, attributes, varyings, swizzles, `If`, `Loop`, `Fn` calls and texture samples compile without a warning in Chromium and in `naga`. — proof: `node test/graphs.mjs` — Evidence: 83 generated shaders (60 compute, 23 render) give no compiler message in Chromium and pass `naga` 31.0.1, the version of the native host.
-- [x] AC-3 [local] Compute versions of those graphs give the numbers of the same r188 TSL code on the same adapter, within 1e-5 relative error. — proof: `node test/graphs.mjs` — Evidence: 60 compute graphs, 64 invocations each, on the r188 device. The worst relative error is 1.8e-7. 23 render graphs also agree within 2.4e-7 of the larger of 1 and the value.
-- [x] AC-4 [local] A changed uniform value keeps the pipeline key, and a changed graph changes it. — proof: `node test/graphs.mjs` — Evidence: 4 equal graphs with other uniform values share one key. 20 different graphs and render states have 20 keys.
+- [x] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 005` — Evidence: 74 of 74: 73 compared with r188, 1 skipped with a reason (`nodeProxy`). Ten members have a written difference.
+- [x] AC-2 [local] Graphs with constants, uniforms, attributes, varyings, swizzles, `If`, `Loop`, `Fn` calls and texture samples compile without a warning in Chromium and in `naga`. — proof: `node test/graphs.mjs` — Evidence: 89 generated shaders (63 compute, 26 render) give no compiler message in Chromium and pass `naga` 31.0.1, the version of the native host.
+- [x] AC-3 [local] Compute versions of those graphs give the numbers of the same r188 TSL code on the same adapter, within 1e-5 relative error. — proof: `node test/graphs.mjs` — Evidence: 63 compute graphs, 64 invocations each, on the r188 device. The worst relative error is 1.8e-7. 26 render graphs also agree within 2.4e-7 of the larger of 1 and the value.
+- [x] AC-4 [local] A changed uniform value keeps the pipeline key, and a changed graph changes it. — proof: `node test/graphs.mjs` — Evidence: 4 equal graphs with other uniform values share one key. 22 different graphs and render states have 22 keys.
 - [x] AC-5 [local] A type error names the wrong operation. — proof: `node test/graphs.mjs` — Evidence: 28 wrong graphs. Each error names its operation, such as `TSL: mul(): cannot combine mat4 and mat3`.
-- [x] AC-6 [local] Building the standard material graph takes at most 1 ms at p50, and a cached lookup allocates no memory. — proof: `node test/graphs.mjs` — Evidence: 0.115 ms p50 and 0.177 ms p95 for 201 builds, with recording, in Node 20 on the desktop at load 14.3. 1000 cached lookups with a changed uniform make 0 allocations.
+- [x] AC-6 [local] Building the standard material graph takes at most 1 ms at p50, and a cached lookup allocates no memory. — proof: `node test/graphs.mjs` — Evidence: 0.115 ms p50 and 0.183 ms p95 for 201 builds, with recording, in Node 20 on the desktop at load 10.2. 1000 cached lookups with a changed uniform make 0 allocations.
 
 ## Decisions
 
@@ -49,6 +49,9 @@ A node is a `Copy` handle: an index in one graph arena on `std.web.root(4)`. One
 - **Optional arguments.** A generic parameter cannot have a default. Optional arguments have the type `Node` and the default `tsl.NONE`, so an app writes `tsl.vec3(x, tsl.float(1f64))`.
 - **`struct` is a Blood keyword.** The spelling is `tsl.r#struct`. `tools/api-status.mjs` now reads the `r#` form.
 - **`Fn`.** Its closure runs once. A call copies the recorded rows with the arguments in place of the parameters. With a layout it becomes one WGSL function. As in r188, a call with a result runs where code first reads the result.
+- **`select`.** A condition with one component runs only the code of the selected value. A vector condition selects each component and runs both.
+- **Varying names.** Varyings with one name are one varying, and the first one gives its initial value, as in r188.
+- **Operands.** `add`, `sub`, `mul`, `div`, `min`, `max`, `and` and `or` take at most 8 operands, because Blood has no rest arguments.
 - **Loops.** Every loop has its own variable. In r188 each one is `i`, so an argument that reads an outer `i` gets the inner one.
 - **`mat2` uniforms** work here. r188 has no `mat2` uniform.
 - **Textures.** `tsl.textureSource(id)` names a texture until PRD-015 gives its handle an `IntoNode`.
