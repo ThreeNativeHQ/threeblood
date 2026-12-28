@@ -215,7 +215,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
         .Operator => if row.d == NOT || row.d == BIT_NOT { 1 } else { 2 }
         .Element | .Assign | .Select => 2
         .Convert | .Split | .Member | .Varying | .Var | .If => 1
-        .Math | .Atomic | .Subgroup => 1
+        .Math | .Atomic => 1
         _ => 0
     }
     if (needs > 0 && a == 0) || (needs > 1 && g.type_of(b, row.b) == 0) {
@@ -574,15 +574,17 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             if s.stage == COMPUTE {
                 if name == "instance_index" { return b.index_text() }
                 if name == "global_id" { return "invocation" }
-                if name is "local_id" | "workgroup_id" | "num_workgroups" | "subgroup_size" {
+                if name is "local_id" | "workgroup_id" | "num_workgroups" | "subgroup_size" | "invocation_local_index"
+                    | "subgroup_invocation_id" | "subgroup_id" {
                     if !b.builtins.contains(row.a) { b.builtins.push(row.a) }
-                    if name == "subgroup_size" { b.subgroups = true }
+                    if name is "subgroup_size" | "subgroup_invocation_id" | "subgroup_id" { b.subgroups = true }
                     let text = "subgroupSize"
                     if name == "local_id" { text = "localInvocation" } else if name == "workgroup_id" { text = "workgroupId" }
-                    else if name == "num_workgroups" { text = "numWorkgroups" }
+                    else if name == "num_workgroups" { text = "numWorkgroups" } else if name == "invocation_local_index" { text = "invocationLocalIndex" }
+                    else if name == "subgroup_invocation_id" { text = "invocationSubgroupIndex" } else if name == "subgroup_id" { text = "subgroupIndex" }
                     return text
                 }
-                b.fail("$name: a compute shader has none")
+                b.fail("${if name == "vertex_index" { "vertexIndex" } else { name }}: a compute shader has none")
                 return "0u"
             }
             if !b.builtins.contains(row.a) { b.builtins.push(row.a) }
@@ -770,13 +772,24 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let name = g.names[row.d.to_u64()].clone()
             let pointer = g.expression(mut b, mut s, row.a, 0)
             if row.b == 0 { return "$name(&$pointer)" }
-            "$name(&$pointer, ${g.expression(mut b, mut s, row.b, type)})"
+            // The value of an atomic has the type of its pointer.
+            let t = if type != 0 { type } else { a }
+            "$name(&$pointer, ${g.expression(mut b, mut s, row.b, t)})"
         }
         .Subgroup => {
+            b.subgroups = true
             let name = g.names[row.d.to_u64()].clone()
             if row.a == 0 { return "$name()" }
             let text = "$name(${g.expression(mut b, mut s, row.a, a)}"
-            if row.b != 0 { text.push(", ${g.expression(mut b, mut s, row.b, g.type_of(b, row.b))}") }
+            if row.b != 0 {
+                // r188 SubgroupFunctionNode: the shuffle mask is uint, the shuffle id is int.
+                let bwant = if name == "subgroupShuffleXor" || name == "subgroupShuffleUp" || name == "subgroupShuffleDown" { UINT }
+                    else if name == "subgroupBroadcast" || name == "subgroupShuffle" || name == "quadBroadcast" {
+                        let bt = g.type_of(b, row.b)
+                        if bt == FLOAT { INT } else { bt }
+                    } else { a }
+                text.push(", ${g.expression(mut b, mut s, row.b, bwant)}")
+            }
             text.push(")")
             text
         }
@@ -789,7 +802,8 @@ priv fn Builder.carry(mut b: Builder, n: u64) -> str {
 }
 // r188 WGSLNodeBuilder: instanceIndex in a compute shader is the flattened global invocation id.
 priv fn Builder.index_text(b: Builder) -> str {
-    "invocation.x + invocation.y * (${b.workgroup[0]}u * numWorkgroups.x) + invocation.z * (${b.workgroup[0]}u * numWorkgroups.x) * (${b.workgroup[1]}u * numWorkgroups.y)"
+    // The parentheses keep an operator on the whole index, as in instanceIndex.mod(2).
+    "(invocation.x + invocation.y * (${b.workgroup[0]}u * numWorkgroups.x) + invocation.z * (${b.workgroup[0]}u * numWorkgroups.x) * (${b.workgroup[1]}u * numWorkgroups.y))"
 }
 priv fn Graph.storage_slot(g: Graph, row: Row) -> u32 {
     for i: u64 in 0..g.cache.storages.len() { if g.rows[g.cache.storages[i].to_u64()].a == row.a { return i.to_u32() } }
@@ -825,14 +839,21 @@ priv fn Graph.statement_text(g: Graph, mut b: Builder, mut s: Scope, id: u32) {
     match row.op {
         .Declare => g.declare(mut b, mut s, row.a)
         .Run => if g.rows[row.a.to_u64()].op == Op.Flow { g.run(mut b, mut s, row.a) } else if g.rows[row.a.to_u64()].op == Op.Atomic {
-            // The old value stays in a name, so a later read does not run the atomic twice.
-            let _ = g.expression(mut b, mut s, row.a, 0)
+            let atomic = g.rows[row.a.to_u64()]
+            if g.names[atomic.d.to_u64()] == "atomicStore" {
+                // r188 AtomicFunctionNode: a call that has no value is a statement.
+                let call = g.value_text(mut b, mut s, atomic, 0)
+                s.line("$call;")
+            } else {
+                // The old value stays in a name, so a later read does not run the atomic twice.
+                let _ = g.expression(mut b, mut s, row.a, 0)
+            }
         } else {
             let call = g.rows[row.a.to_u64()]
             let text = g.value_text(mut b, mut s, call, 0)
             s.line("$text;")
         }
-        .Barrier => s.line("${g.names[row.a.to_u64()]}()")
+        .Barrier => s.line("${g.names[row.a.to_u64()]}();")
         .Assign => {
             let type = g.type_of(b, row.a)
             let target = g.rows[row.a.to_u64()]
@@ -983,7 +1004,10 @@ priv fn Graph.compute_head(g: Graph, mut b: Builder) -> str {
         let word = g.names[name.to_u64()]
         if word == "local_id" { text.push(", @builtin(local_invocation_id) localInvocation : vec3<u32>") }
         else if word == "workgroup_id" { text.push(", @builtin(workgroup_id) workgroupId : vec3<u32>") }
+        else if word == "invocation_local_index" { text.push(", @builtin(local_invocation_index) invocationLocalIndex : u32") }
         else if word == "subgroup_size" { text.push(", @builtin(subgroup_size) subgroupSize : u32") }
+        else if word == "subgroup_invocation_id" { text.push(", @builtin(subgroup_invocation_id) invocationSubgroupIndex : u32") }
+        else if word == "subgroup_id" { text.push(", @builtin(subgroup_id) subgroupIndex : u32") }
     }
     text.push(") {\n")
     text

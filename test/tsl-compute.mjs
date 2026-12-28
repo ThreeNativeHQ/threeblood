@@ -75,12 +75,13 @@ async function compare(bytes) {
     return shader
   }
   // One buffer for each storage binding, filled with the seed of its slot.
-  function buffersOf(layout) {
+  function buffersOf(layout, resultSize = 0) {
     const storage = layout.bindings.filter(([, , kind]) => kind === 3).sort((a, b) => a[4] - b[4])
     return storage.map(([, , , visibility, slot, size]) => {
-      const buffer = device.createBuffer({ size, usage: 0x80 | 0x4 | 0x8 })
-      device.queue.writeBuffer(buffer, 0, new Uint8Array(seedWords(size / 4, slot).buffer))
-      return { buffer, visibility, slot, size }
+      const bytes = size || resultSize
+      const buffer = device.createBuffer({ size: bytes, usage: 0x80 | 0x4 | 0x8 })
+      if (bytes) device.queue.writeBuffer(buffer, 0, new Uint8Array(seedWords(bytes / 4, slot).buffer))
+      return { buffer, visibility, slot, size: bytes }
     })
   }
   function bindGroup(layout, buffers) {
@@ -138,7 +139,7 @@ async function compare(bytes) {
       if (!(error <= worst)) { worst = error; where = i }
     }
     if (!(worst <= LIMIT)) failures.push(`${name}: ${what} is ${a[where]} instead of ${b[where]} at ${where}`)
-    lines.push(`${name}: ${what} worst relative error ${worst.toExponential(1)}`)
+    lines.push(`${name}: ${what} worst relative error ${worst.toExponential(1)}${worst > 0 ? ` (${a[where]} vs ${b[where]} at ${where})` : ''}`)
   }
 
   for (const [index, row] of rows.entries()) {
@@ -149,7 +150,7 @@ async function compare(bytes) {
       const r188 = reference[row.name]()
       if (row.kind === 'value') {
         // The result of a compute shader: Blood writes `result`, r188 writes its own vec4 buffer.
-        const buffs = buffersOf(layout)
+        const buffs = buffersOf(layout, 64 * 16)
         if (buffs.length !== 1) throw Error('a value row needs one result buffer')
         const actual = await run(layout, shader, buffs, 1)
         const out = T.instancedArray(64, 'vec4')

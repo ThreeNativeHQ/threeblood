@@ -1,27 +1,275 @@
 // The rows of cases.blood in r188 TSL. Both files have the same names, order and code.
 export function cases(T, data) {
-  const { Fn, vec4, uint, instanceIndex, instancedArray, atomicAdd } = T
+  const {
+    Fn, vec2, vec3, vec4, uvec4, mat4, float, int, uint, assign, Var, Const, floor,
+    instanceIndex, localId, globalId, workgroupId, numWorkgroups, subgroupSize,
+    invocationLocalIndex, invocationSubgroupIndex, subgroupIndex,
+    instancedArray, workgroupArray, computeKernel,
+    oscSine, oscTriangle, oscSawtooth, oscSquare,
+    packNormalToRGB, unpackRGBToNormal, packNormalToOctahedral, unpackOctahedralToNormal, unpackNormal, colorToDirection, directionToColor,
+    remap, remapClamp, rotate, rotateUV, spherizeUV, equirectUV, equirectDirection, spritesheetUV,
+    getScreenPosition, getScreenPositionFromClip, getScreenPositionAndDepth, getViewPosition,
+    interleavedGradientNoise, isBackgroundDepth, isDepthInFront, safeHalfFloat, vogelDiskSample,
+    atomicAdd, atomicSub, atomicMax, atomicMin, atomicAnd, atomicOr, atomicXor, atomicExchange, atomicStore, atomicLoad,
+    workgroupBarrier, storageBarrier, textureBarrier,
+    subgroupAdd, subgroupInclusiveAdd, subgroupExclusiveAdd, subgroupMul, subgroupInclusiveMul, subgroupExclusiveMul,
+    subgroupMin, subgroupMax, subgroupAnd, subgroupOr, subgroupXor, subgroupBallot, subgroupAll, subgroupAny, subgroupElect,
+    subgroupBroadcastFirst, subgroupBroadcast, subgroupShuffle, subgroupShuffleXor, subgroupShuffleUp, subgroupShuffleDown,
+    quadBroadcast, quadSwapX, quadSwapY, quadSwapDiagonal,
+  } = T
 
-  // A storage buffer step: every particle moves by its velocity, then gravity changes the velocity.
-  const particleStep = () => {
-    const positions = instancedArray(64, 'vec4')
-    const velocities = instancedArray(64, 'vec4')
-    const compute = Fn(() => {
-      const i = instanceIndex
-      const p = positions.element(i)
-      const v = velocities.element(i)
-      p.assign(p.add(v))
-      v.assign(v.add(vec4(0, -0.01, 0, 0)))
-    })().compute(64, [64])
-    return { buffers: [{ node: positions, type: 'vec4' }, { node: velocities, type: 'vec4' }], compute }
+  // The inputs of a value row: a number and a direction from the invocation index.
+  const seed = () => float(instanceIndex).mul(0.137).add(0.31)
+  const direction = () => vec3(seed().sin(), seed().mul(1.3).cos(), seed().mul(0.7))
+  const point = () => vec2(seed().mul(0.21).sub(0.3), seed().mul(0.13).sub(0.1))
+  const projection = () => mat4(1.3, 0, 0, 0, 0, 1.7, 0, 0, 0, 0, -1.002, -1, 0, 0, -0.2, 0)
+  const inverse = () => mat4(0.7, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, -5, 0, 0, -1, 5)
+
+  const rows = {
+    oscillators: () => {
+      const f = seed()
+      return vec4(oscSine(f), oscTriangle(f), oscSawtooth(f), oscSquare(f))
+    },
+    packRGB: () => {
+      const v = direction().normalize()
+      return vec4(packNormalToRGB(v).add(unpackRGBToNormal(v)), directionToColor(v).x).add(vec4(colorToDirection(packNormalToRGB(v)), 0))
+    },
+    packNormals: () => {
+      const v = direction().normalize()
+      const e = packNormalToOctahedral(v)
+      const u = unpackNormal(v.xy)
+      return vec4(e, u.z, u.x)
+    },
+    unpackOctahedral: () => Fn(() => {
+      const v = direction().normalize()
+      return vec4(unpackOctahedralToNormal(packNormalToOctahedral(v)), 1)
+    })(),
+    remap: () => {
+      const f = seed()
+      return vec4(remap(f, 0, 10), remap(f, 0, 10, 5, 7), remap(f, 0, 10, 0, 1, true), remapClamp(f, 0, 10))
+    },
+    rotation: () => vec3(seed(), seed().mul(0.5), seed().mul(-0.3)),
+    rotate: () => vec4(rotate(direction(), rows.rotation()), 1),
+    rotateOrders: () => {
+      const v = direction()
+      const r = rows.rotation()
+      return vec4(rotate(v, r, 'XZY').x, rotate(v, r, 'YXZ').x, rotate(v, r, 'ZXY').x, rotate(v, r, 'ZYX').x)
+    },
+    uvUtils: () => vec4(rotateUV(point(), seed()), spherizeUV(point(), 0.5)),
+    equirect: () => vec4(equirectUV(direction()), equirectDirection(point()).xy),
+    spriteSheet: () => {
+      const at = point()
+      const count = vec2(4, 3)
+      return vec4(spritesheetUV(count, at, floor(seed())), spritesheetUV(count, at))
+    },
+    screen: () => {
+      const p = direction()
+      return vec4(getScreenPosition(p, projection()), getScreenPositionFromClip(vec4(p, 1)))
+    },
+    screenDepth: () => {
+      const p = direction()
+      return vec4(getScreenPositionAndDepth(p, projection()), getViewPosition(point(), seed(), inverse()).x)
+    },
+    depthUtils: () => {
+      const f = seed()
+      return vec4(interleavedGradientNoise(point()), isBackgroundDepth(f), isDepthInFront(f, 0.5), 0)
+    },
+    halfFloat: () => {
+      const f = seed()
+      return safeHalfFloat(vec4(f.mul(30000).sub(70000), f, f.mul(-3), 0.5))
+    },
+    vogel: () => {
+      const f = seed()
+      return vec4(vogelDiskSample(int(f), int(17), f), 0, 0.5)
+    },
+    coreVars: () => Fn(() => {
+      const a = Var(seed())
+      a.assign(a.mul(2).add(1))
+      const b = Const(seed())
+      return vec4(a, b, a.add(b), 1)
+    })(),
+
+    // A storage buffer step: every particle moves by its velocity, then gravity changes the velocity.
+    particleStep: () => {
+      const positions = instancedArray(64, 'vec4')
+      const velocities = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const p = positions.element(i)
+        const v = velocities.element(i)
+        p.assign(p.add(v))
+        v.assign(v.add(vec4(0, -0.01, 0, 0)))
+      })().compute(64, [64])
+      return { buffers: [{ node: positions, type: 'vec4' }, { node: velocities, type: 'vec4' }], compute }
+    },
+    // Every invocation counts one.
+    atomicCounter: () => {
+      const counter = instancedArray(1, 'uint').toAtomic()
+      const compute = Fn(() => { atomicAdd(counter.element(0), 1) })().compute(64, [64])
+      return { buffers: [{ node: counter, type: 'uint' }], compute }
+    },
+    storageWrite: () => {
+      const out = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = float(i).mul(0.25)
+        out.element(i).assign(vec4(float(i), f, f.mul(2), 1))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    storageRead: () => {
+      const out = instancedArray(64, 'vec4')
+      const input = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(input.element(uint(63).sub(i)).mul(2).add(1))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }, { node: input, type: 'vec4' }], compute }
+    },
+    // Every invocation works on its own elements.
+    atomicOps: () => {
+      const out = instancedArray(64, 'uint')
+      const a = instancedArray(64, 'uint').toAtomic()
+      const b = instancedArray(64, 'uint').toAtomic()
+      const c = instancedArray(64, 'uint').toAtomic()
+      const d = instancedArray(64, 'uint').toAtomic()
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(atomicAdd(a.element(i), 3))
+        atomicSub(a.element(i), 1)
+        atomicMax(b.element(i), 50)
+        atomicMin(b.element(i), 20)
+        out.element(i).addAssign(atomicAnd(c.element(i), 15))
+        atomicOr(c.element(i), 48)
+        atomicXor(c.element(i), 17)
+        atomicExchange(d.element(i), 7)
+        atomicStore(d.element(i), 9)
+        out.element(i).addAssign(atomicLoad(d.element(i)))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'uint' }, { node: a, type: 'uint' }, { node: b, type: 'uint' }, { node: c, type: 'uint' }, { node: d, type: 'uint' }], compute }
+    },
+    workgroupBarrier: () => {
+      const out = instancedArray(64, 'uint')
+      const shared = workgroupArray('uint', 64)
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const local = localId.x
+        shared.element(local).assign(i)
+        workgroupBarrier()
+        out.element(i).assign(shared.element(uint(63).sub(local)))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'uint' }], compute }
+    },
+    barriers: () => {
+      const out = instancedArray(64, 'uint')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(i)
+        storageBarrier()
+        textureBarrier()
+        workgroupBarrier()
+        out.element(i).addAssign(1)
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'uint' }], compute }
+    },
+    builtins: () => {
+      const out = instancedArray(32, 'uvec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(uvec4(globalId.x, localId.x, workgroupId.x, numWorkgroups.x))
+      })().compute(32, [8])
+      return { buffers: [{ node: out, type: 'uvec4' }], compute }
+    },
+    indexBuiltins: () => {
+      const out = instancedArray(64, 'uvec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(uvec4(invocationLocalIndex, subgroupSize, invocationSubgroupIndex, subgroupIndex))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'uvec4' }], compute }
+    },
+    subgroupInput: () => float(instanceIndex).mul(0.137).add(0.31),
+    subgroupUint: () => uint(instanceIndex).add(7),
+    subgroupArith: () => {
+      const out = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = rows.subgroupInput()
+        out.element(i).assign(vec4(subgroupAdd(f), subgroupInclusiveAdd(f), subgroupExclusiveAdd(f), subgroupMul(f)))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    subgroupMore: () => {
+      const out = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = rows.subgroupInput()
+        out.element(i).assign(vec4(subgroupInclusiveMul(f), subgroupExclusiveMul(f), subgroupMin(f), subgroupMax(f)))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    subgroupBit: () => {
+      const out = instancedArray(64, 'uvec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const u = rows.subgroupUint()
+        out.element(i).assign(uvec4(subgroupAnd(u), subgroupOr(u), subgroupXor(u), u))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'uvec4' }], compute }
+    },
+    subgroupBallot: () => {
+      const out = instancedArray(64, 'uvec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(subgroupBallot(rows.subgroupUint().greaterThan(20)))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'uvec4' }], compute }
+    },
+    subgroupBool: () => {
+      const out = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = rows.subgroupInput()
+        out.element(i).assign(vec4(subgroupAll(f.greaterThan(0.2)), subgroupAny(f.greaterThan(6)), subgroupElect(), 0))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    subgroupShuffle: () => {
+      const out = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = rows.subgroupInput()
+        out.element(i).assign(vec4(subgroupBroadcastFirst(f), subgroupBroadcast(f, 1), subgroupShuffle(f, 3), subgroupShuffleXor(f, uint(1))))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    subgroupShuffle2: () => {
+      const out = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = rows.subgroupInput()
+        out.element(i).assign(vec4(subgroupShuffleUp(f, uint(1)), subgroupShuffleDown(f, uint(1)), quadBroadcast(f, 1), quadSwapX(f)))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    subgroupQuad: () => {
+      const out = instancedArray(64, 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = rows.subgroupInput()
+        out.element(i).assign(vec4(quadSwapY(f), quadSwapDiagonal(f), f, 0))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    computeKernel: () => {
+      const out = instancedArray(32, 'vec4')
+      const kernel = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(vec4(float(i), 1, 2, 3))
+      })().computeKernel([32])
+      kernel.count = 32
+      return { buffers: [{ node: out, type: 'vec4' }], compute: kernel }
+    },
   }
-
-  // Every invocation counts one.
-  const atomicCounter = () => {
-    const counter = instancedArray(1, 'uint').toAtomic()
-    const compute = Fn(() => { atomicAdd(counter.element(0), 1) })().compute(64, [64])
-    return { buffers: [{ node: counter, type: 'uint' }], compute }
-  }
-
-  return { particleStep, atomicCounter }
+  return rows
 }
