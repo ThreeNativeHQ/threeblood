@@ -146,7 +146,9 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let variant = memo.variant
     let bone = 0u32
     if variant & V_SKINNED != 0 {
-        if nodeRig(nodeAt(index)) is .Some(rig) { bone = f.palette(rig) } else { return }
+        let node = nodeAt(index)
+        if !node.hasSkeleton() { return }
+        bone = f.palette(node)
     }
     let m = std.web.load<M16>(page+WORLD+i*128).e
     let x = c.geometries[g].x
@@ -209,12 +211,21 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     c.memos[k] = Memo { material, geometry: geometry.id, length: c.geometries[g].length, variant, clip, hooked: alone, epoch: c.epoch, batch, number }
     c.memos[k]
 }
-// One palette for each rig: the meshes of a rig share its rows.
-fn Frame.palette(mut f: Frame, rig: std.web.Ref<Rig>) -> u32 {
-    if f.rigs.get_cloned(rig.id()) is .Some(first) { return first }
+// One palette for each skeleton: the meshes of a skeleton share its rows, but not a mesh with its own bind matrices.
+fn Frame.palette(mut f: Frame, mesh: Object3D) -> u32 {
     let first = (f.bones.len()/12).to_u32()
-    writeRigBoneRows(rig, mut f.bones)
-    f.rigs.insert(rig.id(), first)
+    let skeleton = mesh.skeleton()
+    let plain = plainBind(mesh)
+    if plain && f.rigs.get_cloned(skeleton.id) is .Some(known) { return known }
+    // The app reads the matrices of this pose from the skeleton. A second key marks a skeleton that is up to date.
+    let ready = skeleton.id | 0x8000000000000000u64
+    if f.rigs.get_cloned(ready) is .None {
+        poseSkeleton(skeleton)
+        f.rigs.insert(ready, first)
+    }
+    if !plain { writeBoundRows(mesh, mut f.bones); return first }
+    writePosedRows(skeleton, mut f.bones)
+    f.rigs.insert(skeleton.id, first)
     first
 }
 // A sphere around the posed mesh, for all passes. A vertex is a mean of its places at its bones, so it stays between

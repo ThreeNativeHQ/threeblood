@@ -3,7 +3,7 @@ pub fn root() {}
 
 priv struct Crowd {
     scene: three.Object3D
-    mixers: Vec<three.BodyMixer>
+    mixers: Vec<three.AnimationMixer>
     mannequin: three.GLTF
     meshes: three.GLTF
     duration: f64
@@ -41,11 +41,12 @@ pub fn start(mannequinData: [u8], meshesData: [u8], walkers: [f64]) -> u32 {
     let meshes = loader.parseAsync(meshesData,"") ?? return 0
     let clip = three.AnimationClip.findByName(mannequin,"Walk_Loop") ?? return 0
     let scene = three.Scene.new()
-    let mixers: Vec<three.BodyMixer> = Vec.with_capacity<three.BodyMixer>(120)
+    let mixers: Vec<three.AnimationMixer> = Vec.with_capacity<three.AnimationMixer>(120)
     for i: u64 in 0..120 {
         let body = three.SkeletonUtils.duplicate(mannequin.scene)
-        let mixer = three.BodyMixer.new(body)
-        mixer.play(clip)
+        let mixer = three.AnimationMixer.new(body)
+        let action = mixer.clipAction(clip,.None,.None) ?? return 0
+        let _ = action.play()
         let holder = three.Group.new()
         holder.position.set(walkers[i*3], 0.0, walkers[i*3+1])
         holder.quaternion.setFromEuler(three.Euler { y: walkers[i*3+2] })
@@ -63,7 +64,7 @@ pub fn setTime(ptr: u32, times: [f64], mut out: [f32]) -> u32 {
     if times.len != 120 { return 0 }
     provide { std.Unsafe } {
         std.web.step<Crowd,u32>(ptr) { crowd =>
-            for i: u64 in 0..120 { crowd.mixers[i].setTime(times[i]) }
+            for i: u64 in 0..120 { let _ = crowd.mixers[i].setTime(times[i]) }
             crowd.scene.updateMatrixWorld(false)
             let n = generateBones(mut crowd)
             copyBones(crowd,mut out,n)
@@ -76,7 +77,7 @@ pub fn update(ptr: u32, dt: f64, mut out: [f32]) -> u32 {
     if !std.f64.is_finite(dt) { return 0 }
     provide { std.Unsafe } {
         std.web.step<Crowd,u32>(ptr) { crowd =>
-            for i: u64 in 0..120 { crowd.mixers[i].update(dt) }
+            for i: u64 in 0..120 { let _ = crowd.mixers[i].update(dt) }
             crowd.scene.updateMatrixWorld(false)
             let n = generateBones(mut crowd)
             copyBones(crowd,mut out,n)
@@ -89,7 +90,7 @@ pub fn poseOne(ptr: u32, index: u32, time: f64, mut out: [f32]) -> u32 {
     if index >= 120 || !std.f64.is_finite(time) { return 0 }
     provide { std.Unsafe } {
         std.web.step<Crowd,u32>(ptr) { crowd =>
-            crowd.mixers[index.to_u64()].setTime(time)
+            let _ = crowd.mixers[index.to_u64()].setTime(time)
             crowd.scene.updateMatrixWorld(false)
             let n = generateBones(mut crowd)
             copyBones(crowd,mut out,n)
@@ -102,7 +103,7 @@ pub fn frame(ptr: u32, dt: f64) -> u32 {
     if !std.f64.is_finite(dt) { return 0 }
     provide { std.Unsafe } {
         std.web.step<Crowd,u32>(ptr) { crowd =>
-            for i: u64 in 0..120 { crowd.mixers[i].update(dt) }
+            for i: u64 in 0..120 { let _ = crowd.mixers[i].update(dt) }
             crowd.scene.updateMatrixWorld(false)
             generateBones(mut crowd).to_u32()
         }
@@ -152,9 +153,10 @@ pub fn loose_bone(data: [u8], use: u32) -> u32 {
     let model = loader.parseAsync(data,"") ?? return 0
     let clip = three.AnimationClip.findByName(model,"Walk_Loop") ?? return 0
     let body = three.SkeletonUtils.duplicate(model.scene)
-    let mixer = three.BodyMixer.new(body)
-    mixer.play(clip)
-    mixer.setTime(0.2)
+    let mixer = three.AnimationMixer.new(body)
+    let action = mixer.clipAction(clip,.None,.None) ?? return 0
+    let _ = action.play()
+    let _ = mixer.setTime(0.2)
     body.updateMatrixWorld(false)
     let before: Vec<f32> = Vec.new()
     three.writeBoneRows(body, mut before)
@@ -163,7 +165,7 @@ pub fn loose_bone(data: [u8], use: u32) -> u32 {
     let bone = bones[bones.len()-1]
     bone.removeFromParent()
     if use != 0 { bone.dispose() }
-    if use == 2 { mixer.setTime(0.4) }
+    if use == 2 { let _ = mixer.setTime(0.4) }
     body.updateMatrixWorld(false)
     let after: Vec<f32> = Vec.new()
     three.writeBoneRows(body, mut after)

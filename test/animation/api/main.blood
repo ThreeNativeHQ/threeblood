@@ -1,0 +1,488 @@
+namespace animation_api
+pub fn root() {}
+
+priv fn nums(values: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity<f64>(values.len)
+    for v in values { out.push(v) }
+    out
+}
+priv fn strs(values: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(values.len)
+    for v in values { out.push(v.clone()) }
+    out
+}
+priv fn put(mut out: [f64], mut cursor: u64, value: f64) {
+    out[cursor] = value
+    cursor += 1
+}
+priv fn putBool(mut out: [f64], mut cursor: u64, value: bool) {
+    out[cursor] = if value { 1.0 } else { 0.0 }
+    cursor += 1
+}
+priv fn putLine(mut text: str, value: str) {
+    text.push(value)
+    text.push("\n")
+}
+priv fn writeText(text: str, mut out: [u8]) -> u32 {
+    for i: u64 in 0..text.len { out[i] = std.text.byte(text, i) }
+    text.len.to_u32()
+}
+
+priv fn dumpTrack(track: three.KeyframeTrack, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, three.KeyframeTrack.getValueSize(track).to_f64())
+    put(mut out, mut cursor, three.KeyframeTrack.getInterpolation(track).to_f64())
+    put(mut out, mut cursor, three.KeyframeTrack.DefaultInterpolation(track).to_f64())
+    putBool(mut out, mut cursor, three.KeyframeTrack.validate(track))
+    let times = three.KeyframeTrack.times(track)
+    put(mut out, mut cursor, three.TrackArray.length(times).to_f64())
+    for i: u64 in 0..three.TrackArray.length(times) { put(mut out, mut cursor, three.TrackArray.at(times, i)) }
+    let values = three.KeyframeTrack.values(track)
+    put(mut out, mut cursor, three.TrackArray.length(values).to_f64())
+    for i: u64 in 0..three.TrackArray.length(values) { put(mut out, mut cursor, three.TrackArray.at(values, i)) }
+}
+
+priv fn dumpSettings(track: three.KeyframeTrack, mut out: [f64], mut cursor: u64) {
+    let s = three.KeyframeTrack.settings(track)
+    if s is .Some(settings) {
+        put(mut out, mut cursor, settings.inTangents.len().to_f64())
+        for i: u64 in 0..settings.inTangents.len() { put(mut out, mut cursor, settings.inTangents[i]) }
+        put(mut out, mut cursor, settings.outTangents.len().to_f64())
+        for i: u64 in 0..settings.outTangents.len() { put(mut out, mut cursor, settings.outTangents[i]) }
+    } else {
+        put(mut out, mut cursor, -1.0)
+    }
+}
+
+priv fn evalInterp(mut it: three.Interpolant, t: f64, mut out: [f64], mut cursor: u64) {
+    let view = three.Interpolant.evaluate(mut it, t)
+    put(mut out, mut cursor, three.ResultBufferView.len(view).to_f64())
+    for i: u64 in 0..three.ResultBufferView.len(view) { put(mut out, mut cursor, three.ResultBufferView.get(view, i)) }
+    three.ResultBufferView.release(move view)
+}
+
+@export("tracks_nums")
+pub fn tracks_nums(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let number = three.NumberKeyframeTrack.new("num", nums([0.0,1.0,2.0]), nums([0.0,2.0,4.0]), 0)
+    dumpTrack(number, mut out, mut cursor)
+    let vector = three.VectorKeyframeTrack.new("vec", nums([0.0,1.0]), nums([0.0,1.0,2.0,3.0,4.0,5.0]), three.InterpolateSmooth)
+    dumpTrack(vector, mut out, mut cursor)
+    let color = three.ColorKeyframeTrack.new("col", nums([0.0,1.0]), nums([0.0,0.0,0.0,1.0,0.5,0.25]), 0)
+    dumpTrack(color, mut out, mut cursor)
+    let quat = three.QuaternionKeyframeTrack.new("quat", nums([0.0,1.0]), nums([0.0,0.0,0.0,1.0, 0.0,0.70710678,0.0,0.70710678]), 0)
+    dumpTrack(quat, mut out, mut cursor)
+    let boolean = three.BooleanKeyframeTrack.new("bool", nums([0.0,1.0]), nums([1.0,0.0]))
+    dumpTrack(boolean, mut out, mut cursor)
+    let text = three.StringKeyframeTrack.new("str", nums([0.0,1.0]), strs(["a","b"]))
+    put(mut out, mut cursor, three.KeyframeTrack.getValueSize(text).to_f64())
+    put(mut out, mut cursor, three.KeyframeTrack.getInterpolation(text).to_f64())
+    put(mut out, mut cursor, three.KeyframeTrack.DefaultInterpolation(text).to_f64())
+    putBool(mut out, mut cursor, three.KeyframeTrack.validate(text))
+    let textTimes = three.KeyframeTrack.times(text)
+    put(mut out, mut cursor, three.TrackArray.length(textTimes).to_f64())
+    for i: u64 in 0..three.TrackArray.length(textTimes) { put(mut out, mut cursor, three.TrackArray.at(textTimes, i)) }
+    let base = three.KeyframeTrack.new("base", nums([0.0,1.0]), nums([0.0,3.0]), 0)
+    dumpTrack(base, mut out, mut cursor)
+
+    let qi = three.QuaternionKeyframeTrack.new("qi", nums([0.0,1.0]), nums([0.0,0.0,0.0,1.0, 0.0,0.0,0.0,1.0]), three.InterpolateLinear)
+    let _ = three.KeyframeTrack.setInterpolation(qi, three.InterpolateSmooth)
+    put(mut out, mut cursor, three.KeyframeTrack.getInterpolation(qi).to_f64())
+    let bi = three.BooleanKeyframeTrack.new("bi", nums([0.0,1.0]), nums([1.0,0.0]))
+    let _ = three.KeyframeTrack.setInterpolation(bi, three.InterpolateLinear)
+    put(mut out, mut cursor, three.KeyframeTrack.getInterpolation(bi).to_f64())
+    let _ = three.KeyframeTrack.setInterpolation(bi, three.InterpolateBezier)
+    put(mut out, mut cursor, three.KeyframeTrack.getInterpolation(bi).to_f64())
+    let ni = three.NumberKeyframeTrack.new("ni", nums([0.0,1.0]), nums([0.0,2.0]), three.InterpolateLinear)
+    let _ = three.KeyframeTrack.setInterpolation(ni, three.InterpolateSmooth)
+    put(mut out, mut cursor, three.KeyframeTrack.getInterpolation(ni).to_f64())
+
+    let bez = three.NumberKeyframeTrack.new("bez", nums([0.0,1.0]), nums([0.0,1.0]), three.InterpolateBezier)
+    three.KeyframeTrack.setSettings(bez, .Some(three.KeyframeTrackSettings.new(nums([-0.5,0.0,0.5,1.0]), nums([0.5,0.0,1.5,1.0]))))
+    dumpSettings(bez, mut out, mut cursor)
+    let bi1 = three.KeyframeTrack.InterpolantFactoryMethodBezier(bez, .None)
+    evalInterp(bi1, 0.5, mut out, mut cursor)
+    three.Interpolant.release(move bi1)
+    let _ = three.KeyframeTrack.shift(bez, 2.0)
+    dumpSettings(bez, mut out, mut cursor)
+    let timesAfterShift = three.KeyframeTrack.times(bez)
+    for i: u64 in 0..three.TrackArray.length(timesAfterShift) { put(mut out, mut cursor, three.TrackArray.at(timesAfterShift, i)) }
+    let bi2 = three.KeyframeTrack.InterpolantFactoryMethodBezier(bez, .None)
+    evalInterp(bi2, 2.5, mut out, mut cursor)
+    three.Interpolant.release(move bi2)
+    let _ = three.KeyframeTrack.scale(bez, 0.5)
+    dumpSettings(bez, mut out, mut cursor)
+    let timesAfterScale = three.KeyframeTrack.times(bez)
+    for i: u64 in 0..three.TrackArray.length(timesAfterScale) { put(mut out, mut cursor, three.TrackArray.at(timesAfterScale, i)) }
+    let bi3 = three.KeyframeTrack.InterpolantFactoryMethodBezier(bez, .None)
+    evalInterp(bi3, 1.25, mut out, mut cursor)
+    three.Interpolant.release(move bi3)
+
+    let cut = three.NumberKeyframeTrack.new("cut", nums([0.0,1.0,2.0,3.0,4.0]), nums([0.0,1.0,2.0,3.0,4.0]), 0)
+    let _ = three.KeyframeTrack.trim(cut, 1.0, 3.0)
+    dumpTrack(cut, mut out, mut cursor)
+    let cut2 = three.NumberKeyframeTrack.new("cut2", nums([0.0,1.0]), nums([0.0,1.0]), 0)
+    let _ = three.KeyframeTrack.trim(cut2, 5.0, 6.0)
+    dumpTrack(cut2, mut out, mut cursor)
+
+    let valid = three.NumberKeyframeTrack.new("valid", nums([0.0,1.0]), nums([0.0,0.5]), 0)
+    putBool(mut out, mut cursor, three.KeyframeTrack.validate(valid))
+    let badValues = three.NumberKeyframeTrack.new("bad", nums([0.0,1.0]), nums([0.0, std.f64.NAN]), 0)
+    putBool(mut out, mut cursor, three.KeyframeTrack.validate(badValues))
+    let badOrder = three.NumberKeyframeTrack.new("order", nums([1.0,0.0]), nums([0.0,1.0]), 0)
+    putBool(mut out, mut cursor, three.KeyframeTrack.validate(badOrder))
+
+    let opt = three.NumberKeyframeTrack.new("opt", nums([0.0,1.0,2.0,3.0,4.0]), nums([0.0,0.0,0.0,0.0,1.0]), 0)
+    let _ = three.KeyframeTrack.optimize(opt)
+    dumpTrack(opt, mut out, mut cursor)
+    let smoothOpt = three.NumberKeyframeTrack.new("sopt", nums([0.0,1.0,2.0,3.0,4.0]), nums([0.0,0.0,0.0,0.0,1.0]), three.InterpolateSmooth)
+    let _ = three.KeyframeTrack.optimize(smoothOpt)
+    dumpTrack(smoothOpt, mut out, mut cursor)
+
+    let factory = three.NumberKeyframeTrack.new("fac", nums([0.0,1.0,2.0]), nums([0.0,10.0,0.0]), three.InterpolateLinear)
+    let fd = three.KeyframeTrack.InterpolantFactoryMethodDiscrete(factory, .None)
+    evalInterp(fd, 0.5, mut out, mut cursor)
+    evalInterp(fd, 1.0, mut out, mut cursor)
+    three.Interpolant.release(move fd)
+    let fl = three.KeyframeTrack.InterpolantFactoryMethodLinear(factory, .None)
+    evalInterp(fl, 0.5, mut out, mut cursor)
+    evalInterp(fl, 1.5, mut out, mut cursor)
+    three.Interpolant.release(move fl)
+    let fs = three.KeyframeTrack.InterpolantFactoryMethodSmooth(factory, .None)
+    evalInterp(fs, 0.5, mut out, mut cursor)
+    evalInterp(fs, 1.5, mut out, mut cursor)
+    three.Interpolant.release(move fs)
+    let fb = three.KeyframeTrack.InterpolantFactoryMethodBezier(factory, .None)
+    evalInterp(fb, 0.5, mut out, mut cursor)
+    evalInterp(fb, 1.5, mut out, mut cursor)
+    three.Interpolant.release(move fb)
+
+    cursor.to_u32()
+}
+
+@export("tracks_text")
+pub fn tracks_text(mut out: [u8]) -> u32 {
+    let text = ""
+    let number = three.NumberKeyframeTrack.new("num", nums([0.0]), nums([0.0]), 0)
+    let vector = three.VectorKeyframeTrack.new("vec", nums([0.0]), nums([0.0,0.0,0.0]), 0)
+    let color = three.ColorKeyframeTrack.new("col", nums([0.0]), nums([0.0,0.0,0.0]), 0)
+    let quat = three.QuaternionKeyframeTrack.new("quat", nums([0.0]), nums([0.0,0.0,0.0,1.0]), 0)
+    let boolean = three.BooleanKeyframeTrack.new("bool", nums([0.0]), nums([1.0]))
+    let textTrack = three.StringKeyframeTrack.new("str", nums([0.0]), strs(["a"]))
+    let base = three.KeyframeTrack.new("base", nums([0.0]), nums([0.0]), 0)
+    let tracks: Vec<three.KeyframeTrack> = Vec.new()
+    tracks.push(number)
+    tracks.push(vector)
+    tracks.push(color)
+    tracks.push(quat)
+    tracks.push(boolean)
+    tracks.push(textTrack)
+    tracks.push(base)
+    for i: u64 in 0..tracks.len() {
+        let t = tracks[i]
+        putLine(mut text, three.KeyframeTrack.name(t))
+        putLine(mut text, three.KeyframeTrack.ValueTypeName(t))
+        putLine(mut text, three.KeyframeTrack.TimeBufferType(t))
+        putLine(mut text, three.KeyframeTrack.ValueBufferType(t))
+    }
+    writeText(text, mut out)
+}
+
+priv fn dumpClip(trackCount: u64, clip: three.AnimationClip, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, three.AnimationClip.duration(clip))
+    put(mut out, mut cursor, three.AnimationClip.blendMode(clip).to_f64())
+    let tracks = three.AnimationClip.tracks(clip)
+    put(mut out, mut cursor, three.TrackList.length(tracks).to_f64())
+    let i: u64 = 0
+    while i < trackCount && i < three.TrackList.length(tracks) {
+        dumpTrack(three.TrackList.at(tracks, i), mut out, mut cursor)
+        i += 1
+    }
+}
+
+@export("clip_nums")
+pub fn clip_nums(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let nt = three.NumberKeyframeTrack.new("n", nums([0.0,1.0]), nums([0.0,2.0]), 0)
+    let vt = three.VectorKeyframeTrack.new("v", nums([0.0,1.0]), nums([0.0,1.0,2.0,3.0,4.0,5.0]), 0)
+    let clipTracks: Vec<three.KeyframeTrack> = Vec.new()
+    clipTracks.push(nt)
+    clipTracks.push(vt)
+    let clip = three.AnimationClip.new("walk", -1.0, clipTracks, three.AdditiveAnimationBlendMode)
+    dumpClip(2, clip, mut out, mut cursor)
+    putBool(mut out, mut cursor, three.AnimationClip.validate(clip))
+    let _ = three.AnimationClip.resetDuration(clip)
+    put(mut out, mut cursor, three.AnimationClip.duration(clip))
+
+    let tt1 = three.NumberKeyframeTrack.new("trim", nums([0.0,1.0,2.0,3.0]), nums([0.0,1.0,2.0,3.0]), 0)
+    let trimList: Vec<three.KeyframeTrack> = Vec.new()
+    trimList.push(tt1)
+    let trimClip = three.AnimationClip.new("trim", 1.5, trimList, three.NormalAnimationBlendMode)
+    let _ = three.AnimationClip.trim(trimClip)
+    dumpClip(1, trimClip, mut out, mut cursor)
+
+    let ot1 = three.NumberKeyframeTrack.new("opt", nums([0.0,1.0,2.0,3.0,4.0]), nums([0.0,0.0,0.0,0.0,1.0]), 0)
+    let optList: Vec<three.KeyframeTrack> = Vec.new()
+    optList.push(ot1)
+    let optClip = three.AnimationClip.new("opt", -1.0, optList, three.NormalAnimationBlendMode)
+    let _ = three.AnimationClip.optimize(optClip)
+    dumpClip(1, optClip, mut out, mut cursor)
+
+    let badTrack = three.NumberKeyframeTrack.new("bad", nums([0.0,1.0]), nums([0.0, std.f64.NAN]), 0)
+    let badList: Vec<three.KeyframeTrack> = Vec.new()
+    badList.push(badTrack)
+    let badClip = three.AnimationClip.new("bad", -1.0, badList, three.NormalAnimationBlendMode)
+    putBool(mut out, mut cursor, three.AnimationClip.validate(badClip))
+
+    let cloneTrack = three.NumberKeyframeTrack.new("n", nums([0.0,1.0]), nums([0.0,2.0]), 0)
+    let cloneList: Vec<three.KeyframeTrack> = Vec.new()
+    cloneList.push(cloneTrack)
+    let source = three.AnimationClip.new("clone", -1.0, cloneList, three.NormalAnimationBlendMode)
+    let copy = three.AnimationClip.duplicate(source)
+    putBool(mut out, mut cursor, three.AnimationClip.uuid(source) != three.AnimationClip.uuid(copy))
+    dumpClip(1, copy, mut out, mut cursor)
+    let copyTrack = three.TrackList.at(three.AnimationClip.tracks(copy), 0)
+    let _ = three.KeyframeTrack.shift(copyTrack, 5.0)
+    let sourceTimes = three.KeyframeTrack.times(three.TrackList.at(three.AnimationClip.tracks(source), 0))
+    for i: u64 in 0..three.TrackArray.length(sourceTimes) { put(mut out, mut cursor, three.TrackArray.at(sourceTimes, i)) }
+    let copyTimes = three.KeyframeTrack.times(copyTrack)
+    for i: u64 in 0..three.TrackArray.length(copyTimes) { put(mut out, mut cursor, three.TrackArray.at(copyTimes, i)) }
+
+    let parsedTrack = three.KeyframeTrackJSON {
+        name: "p"
+        times: nums([0.0,1.0])
+        values: nums([0.0,4.0])
+        type: "number"
+    }
+    let parsedTracks: Vec<three.KeyframeTrackJSON> = Vec.new()
+    parsedTracks.push(parsedTrack)
+    let parsedJson = three.ClipJSON {
+        name: "parsed"
+        duration: 2.0
+        tracks: parsedTracks
+        uuid: "parsed-uuid"
+        blendMode: three.AdditiveAnimationBlendMode
+        userData: "{\"x\":1}"
+        fps: .Some(2.0)
+    }
+    let parsedClip = three.AnimationClip.parse(parsedJson)
+    dumpClip(1, parsedClip, mut out, mut cursor)
+    let _ = three.AnimationClip.setName(parsedClip, "parsed2")
+    let _ = three.AnimationClip.setDuration(parsedClip, 3.0)
+    let _ = three.AnimationClip.setBlendMode(parsedClip, three.NormalAnimationBlendMode)
+    let _ = three.AnimationClip.setUuid(parsedClip, "parsed-uuid-2")
+    put(mut out, mut cursor, three.AnimationClip.duration(parsedClip))
+    put(mut out, mut cursor, three.AnimationClip.blendMode(parsedClip).to_f64())
+
+    let findA = three.NumberKeyframeTrack.new("a", nums([0.0]), nums([0.0]), 0)
+    let findListA: Vec<three.KeyframeTrack> = Vec.new()
+    findListA.push(findA)
+    let findClipA = three.AnimationClip.new("findA", -1.0, findListA, three.NormalAnimationBlendMode)
+    let findListB: Vec<three.KeyframeTrack> = Vec.new()
+    let findClipB = three.AnimationClip.new("findB", -1.0, findListB, three.NormalAnimationBlendMode)
+    let clipArray: Vec<three.AnimationClip> = Vec.new()
+    clipArray.push(findClipA)
+    clipArray.push(findClipB)
+    let foundArray = three.AnimationClip.findByName(clipArray, "findB")
+    putBool(mut out, mut cursor, foundArray is .Some(_))
+    let foundMissing = three.AnimationClip.findByName(clipArray, "nope")
+    putBool(mut out, mut cursor, foundMissing is .Some(_))
+    let node = three.Object3D.new()
+    three.Object3D.setName(node, "holder")
+    let nodeClips: Vec<three.AnimationClip> = Vec.new()
+    nodeClips.push(findClipA)
+    nodeClips.push(findClipB)
+    three.Object3D.setAnimations(node, nodeClips)
+    let foundNode = three.AnimationClip.findByName(node, "findA")
+    putBool(mut out, mut cursor, foundNode is .Some(_))
+    let foundNodeNone = three.AnimationClip.findByName(node, "x")
+    putBool(mut out, mut cursor, foundNodeNone is .Some(_))
+
+    let morph = three.AnimationClip.CreateFromMorphTargetSequence("morph", strs(["a","b"]), 2.0, false)
+    dumpClip(2, morph, mut out, mut cursor)
+    let morphNoLoop = three.AnimationClip.CreateFromMorphTargetSequence("morphNL", strs(["a","b"]), 2.0, true)
+    dumpClip(2, morphNoLoop, mut out, mut cursor)
+    let seqClips = three.AnimationClip.CreateClipsFromMorphTargetSequences(strs(["Walk_001","Walk_002","Run_001","Ignore"]), 2.0, false)
+    put(mut out, mut cursor, seqClips.len().to_f64())
+    for i: u64 in 0..seqClips.len() {
+        put(mut out, mut cursor, three.AnimationClip.duration(seqClips[i]))
+        let st = three.AnimationClip.tracks(seqClips[i])
+        put(mut out, mut cursor, three.TrackList.length(st).to_f64())
+        let j: u64 = 0
+        while j < three.TrackList.length(st) {
+            let track = three.TrackList.at(st, j)
+            let times = three.KeyframeTrack.times(track)
+            put(mut out, mut cursor, three.TrackArray.length(times).to_f64())
+            for k: u64 in 0..three.TrackArray.length(times) { put(mut out, mut cursor, three.TrackArray.at(times, k)) }
+            let vals = three.KeyframeTrack.values(track)
+            for k: u64 in 0..three.TrackArray.length(vals) { put(mut out, mut cursor, three.TrackArray.at(vals, k)) }
+            j += 1
+        }
+    }
+    cursor.to_u32()
+}
+
+@export("clip_text")
+pub fn clip_text(mut out: [u8]) -> u32 {
+    let text = ""
+    let nt = three.NumberKeyframeTrack.new("n", nums([0.0,1.0]), nums([0.0,2.0]), 0)
+    let vt = three.VectorKeyframeTrack.new("v", nums([0.0,1.0]), nums([0.0,0.0,0.0,1.0,1.0,1.0]), 0)
+    let vt2 = three.VectorKeyframeTrack.new("v", nums([0.0,1.0]), nums([0.0,0.0,0.0,1.0,1.0,1.0]), three.InterpolateLinear)
+    let clipTracks: Vec<three.KeyframeTrack> = Vec.new()
+    clipTracks.push(nt)
+    clipTracks.push(vt)
+    let clip = three.AnimationClip.new("walk", -1.0, clipTracks, three.AdditiveAnimationBlendMode)
+    putLine(mut text, three.AnimationClip.name(clip))
+    let jtrack = three.KeyframeTrack.toJSON(nt)
+    putLine(mut text, jtrack.name)
+    putLine(mut text, jtrack.type)
+    let jclip = three.AnimationClip.toJSON(clip)
+    putLine(mut text, jclip.name)
+    putLine(mut text, jclip.userData)
+    putLine(mut text, jclip.tracks[0].name)
+    putLine(mut text, jclip.tracks[0].type)
+    putLine(mut text, jclip.tracks[1].type)
+    let jsonList: Vec<three.KeyframeTrackJSON> = Vec.new()
+    let jt = three.KeyframeTrackJSON {
+        name: "p"
+        times: nums([0.0,1.0])
+        values: nums([0.0,4.0])
+        type: "number"
+    }
+    jsonList.push(jt)
+    let cj = three.ClipJSON {
+        name: "parsed"
+        duration: 2.0
+        tracks: jsonList
+        uuid: "parsed-uuid"
+        blendMode: three.AdditiveAnimationBlendMode
+        userData: "{\"x\":1}"
+        fps: .Some(2.0)
+    }
+    let parsed = three.AnimationClip.parse(cj)
+    putLine(mut text, three.AnimationClip.name(parsed))
+    putLine(mut text, three.AnimationClip.uuid(parsed))
+    let parsedJson = three.AnimationClip.toJSON(parsed)
+    putLine(mut text, parsedJson.userData)
+    putLine(mut text, parsedJson.tracks[0].type)
+    let _ = three.AnimationClip.setName(parsed, "renamed")
+    let _ = three.AnimationClip.setUuid(parsed, "uuid2")
+    putLine(mut text, three.AnimationClip.name(parsed))
+    putLine(mut text, three.AnimationClip.uuid(parsed))
+    let morph = three.AnimationClip.CreateFromMorphTargetSequence("morph", strs(["a","b"]), 2.0, false)
+    putLine(mut text, three.AnimationClip.name(morph))
+    let mt = three.AnimationClip.tracks(morph)
+    let mi: u64 = 0
+    while mi < three.TrackList.length(mt) {
+        putLine(mut text, three.KeyframeTrack.name(three.TrackList.at(mt, mi)))
+        mi += 1
+    }
+    let seq = three.AnimationClip.CreateClipsFromMorphTargetSequences(strs(["Walk_001","Walk_002","Run_001","Ignore"]), 2.0, false)
+    let si: u64 = 0
+    while si < seq.len() {
+        putLine(mut text, three.AnimationClip.name(seq[si]))
+        let st = three.AnimationClip.tracks(seq[si])
+        let sj: u64 = 0
+        while sj < three.TrackList.length(st) {
+            putLine(mut text, three.KeyframeTrack.name(three.TrackList.at(st, sj)))
+            sj += 1
+        }
+        si += 1
+    }
+    let _ = vt2
+    writeText(text, mut out)
+}
+
+priv fn dumpIndexVec(values: Vec<u64>, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, values.len().to_f64())
+    for i: u64 in 0..values.len() { put(mut out, mut cursor, values[i].to_f64()) }
+}
+
+priv fn dumpVec(values: Vec<f64>, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, values.len().to_f64())
+    for i: u64 in 0..values.len() { put(mut out, mut cursor, values[i]) }
+}
+
+priv fn dumpNumberArray(array: three.NumberArray, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, three.NumberArray.length(array).to_f64())
+    for i: u64 in 0..three.NumberArray.length(array) { put(mut out, mut cursor, three.NumberArray.at(array, i)) }
+}
+
+@export("utils_nums")
+pub fn utils_nums(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let f32 = three.AnimationUtils.convertArray(nums([123456.789,0.1,-3.7]), "Float32Array")
+    dumpNumberArray(f32, mut out, mut cursor)
+    let f64 = three.AnimationUtils.convertArray(nums([123456.789,0.1,-3.7]), "Float64Array")
+    dumpNumberArray(f64, mut out, mut cursor)
+    putBool(mut out, mut cursor, three.AnimationUtils.isTypedArray(f32))
+    let plain: Vec<f64> = nums([1.0,2.0])
+    putBool(mut out, mut cursor, three.AnimationUtils.isTypedArray(plain))
+    let track = three.NumberKeyframeTrack.new("t", nums([0.0,1.0]), nums([0.0,1.0]), 0)
+    putBool(mut out, mut cursor, three.AnimationUtils.isTypedArray(three.KeyframeTrack.times(track)))
+    putBool(mut out, mut cursor, three.AnimationUtils.hasTangents(.None))
+    putBool(mut out, mut cursor, three.AnimationUtils.hasTangents(.Some(three.KeyframeTrackSettings.new(nums([0.0]), nums([0.0])))))
+
+    let order = three.AnimationUtils.getKeyframeOrder(nums([2.0,0.0,1.0]))
+    dumpIndexVec(order, mut out, mut cursor)
+    let sorted = three.AnimationUtils.sortedArray(nums([10.0,11.0,20.0,21.0,30.0,31.0]), 2, order)
+    dumpVec(sorted, mut out, mut cursor)
+
+    let keys: Vec<three.JSONKey> = Vec.new()
+    keys.push(three.JSONKey.new(0.0, 0.0))
+    keys.push(three.JSONKey.new(1.0, 5.0))
+    keys.push(three.JSONKey { time: 2.0, hasValue: false })
+    keys.push(three.JSONKey.new(3.0, 7.0))
+    let times: Vec<f64> = Vec.new()
+    let values: Vec<f64> = Vec.new()
+    three.AnimationUtils.flattenJSON(keys, mut times, mut values, "value")
+    dumpVec(times, mut out, mut cursor)
+    dumpVec(values, mut out, mut cursor)
+    let arrayKeys: Vec<three.JSONKey> = Vec.new()
+    arrayKeys.push(three.JSONKey.array(0.0, nums([0.0,1.0])))
+    arrayKeys.push(three.JSONKey.array(1.0, nums([2.0,3.0])))
+    let arrayTimes: Vec<f64> = Vec.new()
+    let arrayValues: Vec<f64> = Vec.new()
+    three.AnimationUtils.flattenJSON(arrayKeys, mut arrayTimes, mut arrayValues, "value")
+    dumpVec(arrayTimes, mut out, mut cursor)
+    dumpVec(arrayValues, mut out, mut cursor)
+
+    let subTimes = three.NumberKeyframeTrack.new("sub", nums([0.0,1.0,2.0,3.0]), nums([0.0,1.0,2.0,3.0]), 0)
+    let subTracks: Vec<three.KeyframeTrack> = Vec.new()
+    subTracks.push(subTimes)
+    let source = three.AnimationClip.new("src", -1.0, subTracks, three.NormalAnimationBlendMode)
+    let sub = three.AnimationUtils.subclip(source, "sub", 30.0, 90.0, 30.0)
+    dumpClip(1, sub, mut out, mut cursor)
+    let _ = three.AnimationClip.setName(sub, "sub")
+    let subNums = three.KeyframeTrack.times(three.TrackList.at(three.AnimationClip.tracks(sub), 0))
+    for i: u64 in 0..three.TrackArray.length(subNums) { put(mut out, mut cursor, three.TrackArray.at(subNums, i)) }
+
+    let refN = three.VectorKeyframeTrack.new("p", nums([0.0,1.0,2.0]), nums([0.0,0.0,0.0, 2.0,0.0,0.0, 4.0,0.0,0.0]), 0)
+    let tgtN = three.VectorKeyframeTrack.new("p", nums([0.0,1.0,2.0]), nums([1.0,1.0,0.0, 3.0,1.0,0.0, 5.0,1.0,0.0]), 0)
+    let refQValues = nums([0.0,0.0,0.0,1.0, 0.0,0.70710678,0.0,0.70710678])
+    let refQ = three.QuaternionKeyframeTrack.new("q", nums([0.0,1.0]), refQValues, 0)
+    let tgtQ = three.QuaternionKeyframeTrack.new("q", nums([0.0,1.0]), nums([0.0,0.0,0.0,1.0, 0.0,0.5,0.0,0.8660254]), 0)
+    let skipBool = three.BooleanKeyframeTrack.new("b", nums([0.0,1.0]), nums([1.0,0.0]))
+    let refTracks: Vec<three.KeyframeTrack> = Vec.new()
+    refTracks.push(refN)
+    refTracks.push(refQ)
+    refTracks.push(skipBool)
+    let refClip = three.AnimationClip.new("ref", -1.0, refTracks, three.NormalAnimationBlendMode)
+    let tgtTracks: Vec<three.KeyframeTrack> = Vec.new()
+    tgtTracks.push(tgtN)
+    tgtTracks.push(tgtQ)
+    tgtTracks.push(skipBool)
+    let tgtClip = three.AnimationClip.new("tgt", -1.0, tgtTracks, three.NormalAnimationBlendMode)
+    let additive = three.AnimationUtils.makeClipAdditive(tgtClip, 30.0, .Some(refClip), 30.0)
+    dumpClip(3, additive, mut out, mut cursor)
+    let _ = three.AnimationUtils.new()
+    put(mut out, mut cursor, 1.0)
+    cursor.to_u32()
+}
+
+@export("utils_text")
+pub fn utils_text(mut out: [u8]) -> u32 {
+    let text = ""
+    let _ = three.AnimationUtils.new()
+    putLine(mut text, "ok")
+    writeText(text, mut out)
+}

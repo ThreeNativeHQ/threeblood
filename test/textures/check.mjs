@@ -843,7 +843,7 @@ try {
     assert.deepEqual(cache, [5, 1, 1, 1])
     // a failed file reports the error text
     wasm.setup(ptr, 3)
-    feed([fileErrorRecord(16, 'no file')])
+    feed([fileErrorRecord(17, 'no file')])
     const failed = flowReport()
     assert.equal(failed[0], 1); assert.equal(failed[8], 1); assert.equal(failed[9], 0)
     assert.equal(textOf(37), 'no file')
@@ -862,11 +862,11 @@ try {
       assert.equal(r[26], 0, `case ${which} must not set image bytes`)
       return r
     }
-    const late = expectBlank(5, 17, imageRecord(17, 2, 2, pixel))
+    const late = expectBlank(5, 18, imageRecord(18, 2, 2, pixel))
     assert.equal(late[7], 1, 'manager still ends the late item')
-    const lateFail = expectBlank(6, 18, imageErrorRecord(18, 'gone'))
+    const lateFail = expectBlank(6, 19, imageErrorRecord(19, 'gone'))
     assert.equal(lateFail[7], 1)
-    const aborted = expectBlank(7, 19, imageRecord(19, 2, 2, pixel))
+    const aborted = expectBlank(7, 20, imageRecord(20, 2, 2, pixel))
     assert.equal(aborted[7], 1)
     const invalid = expectBlank(8, 0, null)
     assert.equal(invalid[0], 1)
@@ -879,12 +879,12 @@ try {
   // 6. ImageBitmapLoader and path resolution.
   {
     wasm.setup(ptr, 10)
-    feed([imageRecord(20, 2, 2, pixel)])
+    feed([imageRecord(21, 2, 2, pixel)])
     const bitmap = flowReport()
     assert.equal(bitmap[18], 1); assert.equal(bitmap[22], 1); assert.equal(bitmap[23], 2); assert.equal(bitmap[26], 16)
     assert.equal(bitmap[7], 1); assert.equal(bitmap[19], 2); assert.equal(bitmap[20], 16)
     wasm.setup(ptr, 11)
-    feed([imageRecord(21, 2, 2, pixel)])
+    feed([imageRecord(22, 2, 2, pixel)])
     const patted = flowReport()
     assert.equal(patted[18], 1); assert.equal(patted[22], 1); assert.equal(patted[23], 2); assert.equal(patted[26], 16)
     console.log('ok ImageBitmapLoader and path')
@@ -930,9 +930,9 @@ try {
   {
     wasm.setup(ptr, 4)
     const big = new Uint8Array(64).fill(200)
-    feed([imageErrorRecord(22, 'bad face')])
-    feed([imageRecord(23, 4, 4, big), imageRecord(24, 4, 4, big), imageRecord(25, 4, 4, big),
-      imageRecord(26, 4, 4, big), imageRecord(27, 4, 4, big)])
+    feed([imageErrorRecord(23, 'bad face')])
+    feed([imageRecord(24, 4, 4, big), imageRecord(25, 4, 4, big), imageRecord(26, 4, 4, big),
+      imageRecord(27, 4, 4, big), imageRecord(28, 4, 4, big)])
     const failed = flowReport()
     assert.equal(failed[0], 1, 'one cube error reported')
     assert.equal(failed[7], 1, 'all six items end after the failed face')
@@ -940,8 +940,8 @@ try {
     assert.equal(failed[22], 0, 'failed cube stays unversioned')
     assert.equal(failed[26], 0, 'late face pixels were not stored')
     wasm.setup(ptr, 4)
-    feed([imageRecord(28, 2, 2, pixel), imageRecord(29, 2, 2, pixel), imageRecord(30, 2, 2, pixel),
-      imageRecord(31, 2, 2, pixel), imageRecord(32, 2, 2, pixel), imageRecord(33, 2, 2, pixel)])
+    feed([imageRecord(29, 2, 2, pixel), imageRecord(30, 2, 2, pixel), imageRecord(31, 2, 2, pixel),
+      imageRecord(32, 2, 2, pixel), imageRecord(33, 2, 2, pixel), imageRecord(34, 2, 2, pixel)])
     const next = flowReport()
     assert.equal(next[0], 0)
     assert.equal(next[7], 1)
@@ -951,8 +951,8 @@ try {
     assert.equal(next[19], 0)
     // faces of different sizes fail and release the group; the manager still finishes all items
     wasm.setup(ptr, 4)
-    feed([imageRecord(34, 2, 2, pixel), imageRecord(35, 2, 2, pixel), imageRecord(36, 2, 2, pixel),
-      imageRecord(37, 2, 2, pixel), imageRecord(38, 2, 2, pixel), imageRecord(39, 4, 4, big)])
+    feed([imageRecord(35, 2, 2, pixel), imageRecord(36, 2, 2, pixel), imageRecord(37, 2, 2, pixel),
+      imageRecord(38, 2, 2, pixel), imageRecord(39, 2, 2, pixel), imageRecord(40, 4, 4, big)])
     const mismatch = flowReport()
     assert.equal(mismatch[0], 1)
     assert.equal(textOf(37), 'Cube texture faces differ in size')
@@ -965,13 +965,13 @@ try {
   // 7b. A late reply from the first cube cannot touch the cube that reuses its slot.
   {
     wasm.setup(ptr, 4)
-    feed([imageErrorRecord(40, 'first cube failed')])
+    feed([imageErrorRecord(41, 'first cube failed')])
     wasm.setup(ptr, 4)
-    feed([imageRecord(46, 2, 2, pixel), imageRecord(47, 2, 2, pixel)])
+    feed([imageRecord(47, 2, 2, pixel), imageRecord(48, 2, 2, pixel)])
     const big = new Uint8Array(64).fill(192)
-    feed([imageErrorRecord(41, 'late first error')])
-    feed([imageRecord(42, 4, 4, big)])
-    feed([imageRecord(48, 2, 2, pixel), imageRecord(49, 2, 2, pixel), imageRecord(50, 2, 2, pixel), imageRecord(51, 2, 2, pixel)])
+    feed([imageErrorRecord(42, 'late first error')])
+    feed([imageRecord(43, 4, 4, big)])
+    feed([imageRecord(49, 2, 2, pixel), imageRecord(50, 2, 2, pixel), imageRecord(51, 2, 2, pixel), imageRecord(52, 2, 2, pixel)])
     const r = flowReport()
     assert.equal(r[18], 1, 'second cube onLoad fired')
     assert.equal(r[22], 1, 'second cube version')
@@ -983,7 +983,7 @@ try {
   {
     const before = wasm.memory.buffer.byteLength
     const big = new Uint8Array(128 * 128 * 4).fill(9)
-    let ticket = 52
+    let ticket = 53
     for (let round = 0; round < 20; round++) {
       wasm.setup(ptr, 4)
       const base = ticket
@@ -999,7 +999,7 @@ try {
   // 9. Many load/dispose rounds keep a plateau: loader-made pixels are freed with the last source.
   {
     const big = new Uint8Array(64 * 64 * 4).fill(17)
-    let ticket = 172
+    let ticket = 173
     const round = () => {
       wasm.setup(ptr, 1)
       feed([imageRecord(ticket++, 64, 64, big)])
@@ -1031,7 +1031,7 @@ try {
   // 9b. An image got from ImageLoader lives until Image.dispose, while a TextureLoader image frees with its texture.
   {
     wasm.setup(ptr, 12)
-    feed([imageRecord(234, 4, 4, new Uint8Array(64).fill(21))])
+    feed([imageRecord(235, 4, 4, new Uint8Array(64).fill(21))])
     assert.deepEqual(call('own', [ptr], 1), [64], 'ImageLoader image lived until Image.dispose')
     console.log('ok ImageLoader image ownership')
   }
