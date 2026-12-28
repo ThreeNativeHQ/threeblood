@@ -1,9 +1,6 @@
 // Port of three r188 Object3D. See LICENSE-three. An Object3D variable is a Copy handle: all copies are the same node.
 namespace three
 
-// A range of the geometry that one material draws.
-@derive(Copy, Eq) pub struct GeometryGroup { start: u32 = 0, count: u32 = 0, materialIndex: u32 = 0 }
-
 // Values that most nodes do not have.
 priv struct Extra {
     name: str = ""
@@ -24,6 +21,8 @@ priv struct Extra {
     gltfMesh: Option<u64> = .None
     gltfSkin: Option<u64> = .None
     joint: u32 = 0
+    // The number plus one of the material copy that a mesh with render callbacks draws with.
+    own: u32 = 0
 }
 
 @inline priv fn hasExtra(o: Object3D) -> bool { get64(cell(o, EXTRA, 8)) != 0 }
@@ -35,12 +34,17 @@ priv fn extra(o: Object3D) -> std.web.Ref<Extra> {
     std.web.load<std.web.Ref<Extra>>(at)
 }
 priv fn dropRecords(o: Object3D) {
-    if hasExtra(o) { extra(o).free() }
+    if hasExtra(o) {
+        let own = extra(o).edit { e => e.own }
+        if own != 0 { release(OWN_GONE, (own-1).to_u64()) }
+        extra(o).free()
+    }
     let part = get64(cell(o, PART, 8))
     if part == 0 { return }
     if hasState(o, INSTANCED) { dropInstances(part) }
     else if hasState(o, DIRECTIONAL) { dropLight(part) }
     else if hasState(o, LEVELS) { dropLevels(part) }
+    else if hasState(o, SCENE) { dropScene(part) }
     else if hasState(o, CAMERA) { dropCamera(part) }
     else { std.web.drop(part) }
 }
@@ -177,8 +181,14 @@ pub fn Object3D.customDistanceMaterial(object: Object3D) -> Option<Material> { i
 pub fn Object3D.setCustomDistanceMaterial(object: Object3D, customDistanceMaterial: Option<Material>) { extra(object).edit { e => e.customDistanceMaterial = customDistanceMaterial } }
 
 // object.onBeforeRender = callback stores the callback. A call of object.onBeforeRender(...) runs it, as in r188.
-pub fn Object3D.setOnBeforeRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeRender = .Some(callback) } }
-pub fn Object3D.setOnAfterRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterRender = .Some(callback) } }
+pub fn Object3D.setOnBeforeRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.beforeRender = .Some(callback) }
+}
+pub fn Object3D.setOnAfterRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.afterRender = .Some(callback) }
+}
 pub fn Object3D.setOnBeforeShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeShadow = .Some(callback) } }
 pub fn Object3D.setOnAfterShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterShadow = .Some(callback) } }
 pub fn Object3D.onBeforeRender(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, material: Material, group: Option<GeometryGroup>) {
@@ -305,6 +315,7 @@ pub fn Object3D.attach(parent: Object3D, object: Object3D) -> Object3D {
 pub fn Object3D.dispose(object: Object3D) {
     openWalk()
     object.dispatchEvent(Event { type: "dispose" })
+    if hasState(object, INSTANCED) { release(INSTANCES_ENDED, get64(cell(object, PART, 8))) }
     setState(object, DISPOSED, true)
     closeWalk()
     endNode(object)

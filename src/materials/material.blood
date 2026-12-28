@@ -15,7 +15,7 @@ priv const MAT_NEXT_ID: u64 = 16
 priv const MAT_FREE: u64 = 24
 priv const MAT_TABLE_PAGES: u64 = 32
 priv const MAT_NONE: u32 = 0xffffffff
-priv const MAT_PAGE_BYTES: u64 = 27328
+priv const MAT_PAGE_BYTES: u64 = 29120
 priv const MAT_KIND: u64 = 0
 priv const MAT_ID: u64 = 128
 priv const MAT_VERSION: u64 = 256
@@ -62,6 +62,14 @@ priv const C_STEPS: u64 = 25728
 priv const C_THICKNESS: u64 = 25984
 priv const C_TRANSMISSION: u64 = 26496
 priv const C_WIREFRAME_LINEWIDTH: u64 = 27008
+// line, points, sprite and fog-adjacent material columns (PRD-023)
+priv const C_LINEWIDTH: u64 = 27328
+priv const C_SCALE: u64 = 27584
+priv const C_DASH_SIZE: u64 = 27840
+priv const C_GAP_SIZE: u64 = 28096
+priv const C_DASH_OFFSET: u64 = 28352
+priv const C_ROTATION: u64 = 28608
+priv const C_SIZE: u64 = 28864
 // int
 priv const C_BLEND_DST: u64 = 4736
 priv const C_BLEND_EQUATION: u64 = 4992
@@ -151,6 +159,10 @@ priv const OPT_BLEND_DST_ALPHA: u64 = 1048576
 priv const OPT_BLEND_EQUATION_ALPHA: u64 = 2097152
 priv const OPT_BLEND_SRC_ALPHA: u64 = 4194304
 priv const OPT_SHADOW_SIDE: u64 = 8388608
+priv const FLAG_DASHED: u64 = 16777216
+priv const FLAG_WORLD_UNITS: u64 = 33554432
+priv const FLAG_SIZE_ATTENUATION: u64 = 67108864
+priv const FLAG_DASHED_DEFINED: u64 = 134217728
 
 // The class of a material, in work-list order.
 priv const K_MATERIAL: u32 = 0
@@ -176,6 +188,15 @@ priv const K_SHADOW_MATERIAL: u32 = 19
 priv const K_SHADOW_NODE_MATERIAL: u32 = 20
 priv const K_MESH_SSS_NODE_MATERIAL: u32 = 21
 priv const K_VOLUME_NODE_MATERIAL: u32 = 22
+priv const K_LINE_BASIC_MATERIAL: u32 = 23
+priv const K_LINE_DASHED_MATERIAL: u32 = 24
+priv const K_POINTS_MATERIAL: u32 = 25
+priv const K_SPRITE_MATERIAL: u32 = 26
+priv const K_LINE_BASIC_NODE_MATERIAL: u32 = 27
+priv const K_LINE_DASHED_NODE_MATERIAL: u32 = 28
+priv const K_POINTS_NODE_MATERIAL: u32 = 29
+priv const K_SPRITE_NODE_MATERIAL: u32 = 30
+priv const K_LINE2_NODE_MATERIAL: u32 = 31
 
 @cold priv fn matOpenStore() -> u64 {
     let s = std.web.cells<u64>(8)
@@ -257,6 +278,15 @@ priv fn matOrderName(index: u32) -> str {
 priv fn matKindName(kind: u32) -> str {
 
     if kind == K_VOLUME_NODE_MATERIAL { return "VolumeNodeMaterial" }
+    if kind == K_LINE2_NODE_MATERIAL { return "Line2NodeMaterial" }
+    if kind == K_SPRITE_NODE_MATERIAL { return "SpriteNodeMaterial" }
+    if kind == K_POINTS_NODE_MATERIAL { return "PointsNodeMaterial" }
+    if kind == K_LINE_DASHED_NODE_MATERIAL { return "LineDashedNodeMaterial" }
+    if kind == K_LINE_BASIC_NODE_MATERIAL { return "LineBasicNodeMaterial" }
+    if kind == K_SPRITE_MATERIAL { return "SpriteMaterial" }
+    if kind == K_POINTS_MATERIAL { return "PointsMaterial" }
+    if kind == K_LINE_DASHED_MATERIAL { return "LineDashedMaterial" }
+    if kind == K_LINE_BASIC_MATERIAL { return "LineBasicMaterial" }
     if kind == K_MESH_SSS_NODE_MATERIAL { return "MeshSSSNodeMaterial" }
     if kind == K_SHADOW_NODE_MATERIAL { return "ShadowNodeMaterial" }
     if kind == K_SHADOW_MATERIAL { return "ShadowMaterial" }
@@ -281,7 +311,7 @@ priv fn matKindName(kind: u32) -> str {
     if kind == K_MATERIAL { return "Material" }
     "Material"
 }
-priv fn matIsNode(kind: u32) -> bool { kind == K_NODE_MATERIAL || kind == K_MESH_BASIC_NODE_MATERIAL || kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHONG_NODE_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_LAMBERT_NODE_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL || kind == K_SHADOW_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL || kind == K_VOLUME_NODE_MATERIAL }
+priv fn matIsNode(kind: u32) -> bool { kind == K_NODE_MATERIAL || kind == K_MESH_BASIC_NODE_MATERIAL || kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHONG_NODE_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_LAMBERT_NODE_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL || kind == K_SHADOW_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL || kind == K_VOLUME_NODE_MATERIAL || kind == K_LINE_BASIC_NODE_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || kind == K_POINTS_NODE_MATERIAL || kind == K_SPRITE_NODE_MATERIAL || kind == K_LINE2_NODE_MATERIAL }
 priv fn matIsPhysical(kind: u32) -> bool { kind == K_MESH_PHYSICAL_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL }
 
 // r188 Material's boolean defaults, with the classes that differ.
@@ -291,6 +321,11 @@ priv fn matDefaultFlags(kind: u32) -> u64 {
     if kind == K_NODE_MATERIAL || kind == K_MESH_BASIC_MATERIAL || kind == K_MESH_BASIC_NODE_MATERIAL || kind == K_MESH_STANDARD_MATERIAL || kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHONG_MATERIAL || kind == K_MESH_PHONG_NODE_MATERIAL || kind == K_MESH_PHYSICAL_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_LAMBERT_MATERIAL || kind == K_MESH_LAMBERT_NODE_MATERIAL || kind == K_MESH_TOON_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL || kind == K_MESH_MATCAP_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_DEPTH_TEST | FLAG_DEPTH_WRITE | FLAG_FOG | FLAG_TONE_MAPPED | FLAG_VISIBLE }
     if kind == K_SHADOW_MATERIAL || kind == K_SHADOW_NODE_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_DEPTH_TEST | FLAG_DEPTH_WRITE | FLAG_FOG | FLAG_TONE_MAPPED | FLAG_TRANSPARENT | FLAG_VISIBLE }
     if kind == K_VOLUME_NODE_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_FOG | FLAG_PREMULTIPLIED_ALPHA | FLAG_TONE_MAPPED | FLAG_TRANSPARENT | FLAG_VISIBLE }
+    let lineDefault = FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_DEPTH_TEST | FLAG_DEPTH_WRITE | FLAG_FOG | FLAG_TONE_MAPPED | FLAG_VISIBLE
+    if kind == K_LINE_BASIC_MATERIAL || kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_BASIC_NODE_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL { return lineDefault }
+    if kind == K_POINTS_MATERIAL { return lineDefault | FLAG_SIZE_ATTENUATION }
+    if kind == K_SPRITE_MATERIAL || kind == K_POINTS_NODE_MATERIAL || kind == K_SPRITE_NODE_MATERIAL { return lineDefault | FLAG_SIZE_ATTENUATION | FLAG_TRANSPARENT }
+    if kind == K_LINE2_NODE_MATERIAL { return lineDefault | FLAG_ALPHA_TO_COVERAGE }
     0
 }
 
@@ -370,6 +405,17 @@ priv fn matWriteDefaults(m: Material, kind: u32) {
     if kind == K_VOLUME_NODE_MATERIAL {
     put32(matCell(m, C_SIDE, 4), 1u32)
     }
+    let lineKind = kind == K_LINE_BASIC_MATERIAL || kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_BASIC_NODE_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || kind == K_LINE2_NODE_MATERIAL
+    let dashedKind = kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || kind == K_LINE2_NODE_MATERIAL
+    let pointsKind = kind == K_POINTS_MATERIAL || kind == K_POINTS_NODE_MATERIAL
+    std.web.store<f64>(matCell(m, C_LINEWIDTH, 8), if lineKind { 1.0 } else { 0.0 })
+    std.web.store<f64>(matCell(m, C_SCALE, 8), if dashedKind { 1.0 } else { 0.0 })
+    std.web.store<f64>(matCell(m, C_DASH_SIZE, 8), if dashedKind { 3.0 } else { 0.0 })
+    std.web.store<f64>(matCell(m, C_GAP_SIZE, 8), if dashedKind { 1.0 } else { 0.0 })
+    std.web.store<f64>(matCell(m, C_DASH_OFFSET, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_ROTATION, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_SIZE, 8), if pointsKind { 1.0 } else { 0.0 })
+    if kind == K_LINE2_NODE_MATERIAL { put32(matCell(m, C_BLENDING, 4), 0u32) }
 }
 
 priv fn openMaterial(kind: u32) -> Material {
@@ -570,6 +616,18 @@ pub struct MaterialParameters {
     wireframeLinecap: Option<str> = .None,
     wireframeLinejoin: Option<str> = .None,
     wireframeLinewidth: Option<f64> = .None,
+    dashed: Option<bool> = .None,
+    dashOffset: Option<f64> = .None,
+    dashSize: Option<f64> = .None,
+    gapSize: Option<f64> = .None,
+    linecap: Option<str> = .None,
+    linejoin: Option<str> = .None,
+    linewidth: Option<f64> = .None,
+    rotation: Option<f64> = .None,
+    scale: Option<f64> = .None,
+    size: Option<f64> = .None,
+    sizeAttenuation: Option<bool> = .None,
+    worldUnits: Option<bool> = .None,
 }
 
 // ---------- properties ----------
@@ -595,7 +653,12 @@ pub fn Material.setAlphaTest(material: Material, alphaTest: f64) {
     std.web.store<f64>(at, alphaTest)
 }
 pub fn Material.alphaToCoverage(material: Material) -> bool { matHasFlag(material, FLAG_ALPHA_TO_COVERAGE) }
-pub fn Material.setAlphaToCoverage(material: Material, alphaToCoverage: bool) { matSetFlag(material, FLAG_ALPHA_TO_COVERAGE, alphaToCoverage) }
+pub fn Material.setAlphaToCoverage(material: Material, alphaToCoverage: bool) {
+    let kind = matKindOf(material)
+    let old = matHasFlag(material, FLAG_ALPHA_TO_COVERAGE)
+    if (kind == K_POINTS_NODE_MATERIAL || kind == K_LINE2_NODE_MATERIAL) && old != alphaToCoverage { matBumpVersion(material) }
+    matSetFlag(material, FLAG_ALPHA_TO_COVERAGE, alphaToCoverage)
+}
 pub fn Material.anisotropy(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_ANISOTROPY, 8)) }
 pub fn Material.setAnisotropy(material: Material, anisotropy: f64) {
     let at = matCell(material, C_ANISOTROPY, 8)
@@ -1180,7 +1243,7 @@ pub fn Material.isMeshStandardMaterial(material: Material) -> bool { let kind = 
 pub fn Material.isMeshStandardNodeMaterial(material: Material) -> bool { let kind = matKindOf(material); kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL }
 pub fn Material.isMeshToonMaterial(material: Material) -> bool { let kind = matKindOf(material); kind == K_MESH_TOON_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL }
 pub fn Material.isMeshToonNodeMaterial(material: Material) -> bool { let kind = matKindOf(material); kind == K_MESH_TOON_NODE_MATERIAL }
-pub fn Material.isNodeMaterial(material: Material) -> bool { let kind = matKindOf(material); kind == K_NODE_MATERIAL || kind == K_MESH_BASIC_NODE_MATERIAL || kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHONG_NODE_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_LAMBERT_NODE_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL || kind == K_SHADOW_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL || kind == K_VOLUME_NODE_MATERIAL }
+pub fn Material.isNodeMaterial(material: Material) -> bool { matIsNode(matKindOf(material)) }
 pub fn Material.isShadowMaterial(material: Material) -> bool { let kind = matKindOf(material); kind == K_SHADOW_MATERIAL || kind == K_SHADOW_NODE_MATERIAL }
 pub fn Material.isShadowNodeMaterial(material: Material) -> bool { let kind = matKindOf(material); kind == K_SHADOW_NODE_MATERIAL }
 pub fn Material.isVolumeNodeMaterial(material: Material) -> bool { let kind = matKindOf(material); kind == K_VOLUME_NODE_MATERIAL }
@@ -1336,6 +1399,26 @@ pub fn Material.setValues(material: Material, values: MaterialParameters = Mater
     if values.wireframeLinecap is .Some(value) { material.setWireframeLinecap(value) }
     if values.wireframeLinejoin is .Some(value) { material.setWireframeLinejoin(value) }
     if values.wireframeLinewidth is .Some(value) { material.setWireframeLinewidth(value) }
+    // r188 Line2NodeMaterial keeps _useDash undefined until parameters.dashed seeds it, and
+    // setValues skips a property whose current value is undefined.
+    if values.dashed is .Some(value) {
+        if matKindOf(material) == K_LINE2_NODE_MATERIAL && matHasFlag(material, FLAG_DASHED_DEFINED) { material.setDashed(value) }
+    }
+    // r188 classic LineDashedMaterial has no dashOffset property, so setValues skips it.
+    if values.dashOffset is .Some(value) {
+        let kind = matKindOf(material)
+        if kind == K_LINE_DASHED_NODE_MATERIAL || kind == K_LINE2_NODE_MATERIAL { material.setDashOffset(value) }
+    }
+    if values.dashSize is .Some(value) { material.setDashSize(value) }
+    if values.gapSize is .Some(value) { material.setGapSize(value) }
+    if values.linecap is .Some(value) { material.setLinecap(value) }
+    if values.linejoin is .Some(value) { material.setLinejoin(value) }
+    if values.linewidth is .Some(value) { material.setLinewidth(value) }
+    if values.rotation is .Some(value) { material.setRotation(value) }
+    if values.scale is .Some(value) { material.setScale(value) }
+    if values.size is .Some(value) { material.setSize(value) }
+    if values.sizeAttenuation is .Some(value) { material.setSizeAttenuation(value) }
+    if values.worldUnits is .Some(value) { material.setWorldUnits(value) }
 }
 
 // r188 Material.clone. Blood reserves that name, so it is duplicate here; the build step accepts
@@ -1369,6 +1452,8 @@ priv fn kindFields(kind: u32) -> (u64, u64) {
     if kind == K_SHADOW_NODE_MATERIAL { return (0xc040d3e01ff01bu64, 0x1e47f81020fc40u64) }
     if kind == K_MESH_SSS_NODE_MATERIAL { return (0xfeffffdbffffffffu64, 0x1fff7fbd7fdfff7u64) }
     if kind == K_VOLUME_NODE_MATERIAL { return (0xc040d2e01ff01bu64, 0x1e4ff81020fc40u64) }
+    if kind == K_LINE_BASIC_MATERIAL || kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_BASIC_NODE_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || kind == K_LINE2_NODE_MATERIAL { return (0xc040d3e01ff01bu64, 0x1e47f81020fc44u64) }
+    if kind == K_POINTS_MATERIAL || kind == K_SPRITE_MATERIAL || kind == K_POINTS_NODE_MATERIAL || kind == K_SPRITE_NODE_MATERIAL { return (0xc040d3e01ff01fu64, 0x1e47f81020fc44u64) }
     (0x0u64, 0x0u64)
 }
 priv fn classicFields(kind: u32) -> (u64, u64) {
@@ -1383,6 +1468,8 @@ priv fn classicFields(kind: u32) -> (u64, u64) {
     if kind == K_MESH_MATCAP_MATERIAL { return (0xe078d3e07ff01fu64, 0x13e47f81020ffccu64) }
     if kind == K_MESH_DEPTH_MATERIAL { return (0x8078f2e01ff01fu64, 0x13e47f81020fc44u64) }
     if kind == K_SHADOW_MATERIAL { return (0xc040d3e01ff01bu64, 0x1e47f81020fc40u64) }
+    if kind == K_LINE_BASIC_MATERIAL || kind == K_LINE_DASHED_MATERIAL { return (0xc040d3e01ff01bu64, 0x1e47f81020fc44u64) }
+    if kind == K_POINTS_MATERIAL || kind == K_SPRITE_MATERIAL { return (0xc040d3e01ff01fu64, 0x1e47f81020fc44u64) }
     (0x0u64, 0x0u64)
 }
 priv fn fieldBit(bits: (u64, u64), word: u32, mask: u64) -> bool {
@@ -1526,6 +1613,10 @@ pub fn Material.copyFrom(material: Material, source: Material) -> Material {
     if (if matIsNode(targetKind) { fieldBit(targetFields, 1u32, 0x40000000000000u64) && fieldBit(sourceFields, 1u32, 0x40000000000000u64) } else { fieldBit(targetClassic, 1u32, 0x40000000000000u64) }) { material.setWireframeLinecap(source.wireframeLinecap()) }
     if (if matIsNode(targetKind) { fieldBit(targetFields, 1u32, 0x80000000000000u64) && fieldBit(sourceFields, 1u32, 0x80000000000000u64) } else { fieldBit(targetClassic, 1u32, 0x80000000000000u64) }) { material.setWireframeLinejoin(source.wireframeLinejoin()) }
     if (if matIsNode(targetKind) { fieldBit(targetFields, 1u32, 0x100000000000000u64) && fieldBit(sourceFields, 1u32, 0x100000000000000u64) } else { fieldBit(targetClassic, 1u32, 0x100000000000000u64) }) { material.setWireframeLinewidth(source.wireframeLinewidth()) }
+    let sourceKind = matKindOf(source)
+    copyLineExtras(material, source, targetKind, sourceKind)
+    copyPointsExtras(material, source, targetKind, sourceKind)
+    copySpriteExtras(material, source, targetKind, sourceKind)
     // MeshStandardMaterial, MeshMatcapMaterial and MeshPhysicalMaterial reset defines in copy;
     // the other classic classes have no defines property for copy to touch.
     if targetKind == K_MESH_STANDARD_MATERIAL || targetKind == K_MESH_MATCAP_MATERIAL || targetKind == K_MESH_PHYSICAL_MATERIAL { matResetDefines(material) }
@@ -1534,7 +1625,7 @@ pub fn Material.copyFrom(material: Material, source: Material) -> Material {
 
 // r188 dispose fires a dispose event and leaves the material usable, so its row stays. A material
 // has no listener list: Material.addEventListener is not in the work list of this part.
-pub fn Material.dispose(material: Material) { let _ = material }
+pub fn Material.dispose(material: Material) { release(MATERIAL_GONE, material.row) }
 
 // A material made for work that failed, such as a model load that returns an error, goes back to
 // the store and its row is given to the next new material. The model loader is its only caller,
