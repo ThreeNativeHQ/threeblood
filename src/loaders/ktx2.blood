@@ -1,6 +1,7 @@
 // KTX2Loader of r188 (examples/jsm/loaders/KTX2Loader.js) and the KTX 2.0 container of KTX-Parse.
 // The container and the texels are decoded in Blood, so the browser and the native host run the same code.
-// Basis Universal payloads (vkFormat 0, KHR_texture_basisu) and Zstd supercompression still wait for their decoders.
+// Basis Universal payloads (vkFormat 0, ETC1S/BasisLZ and UASTC LDR) and Zstd supercompression decode in
+// src/loaders/basis.blood; the first target is the RGBA32 texture of r188 for a renderer without compressed formats.
 namespace three
 
 // A free word of the runtime thread block, as CTL_ROOT_WORD in src/controls/common.blood. The table of KTX2Loader states.
@@ -204,6 +205,7 @@ priv const VK_FORMAT_PVRTC1_4BPP_SRGB_BLOCK_IMG: u32 = 1000054005
 // What the decoder reads of a KTX 2.0 file, with every span already checked against the bytes.
 priv struct KTX2Container {
     vkFormat: u32 = 0
+    typeSize: u32 = 0
     pixelWidth: u32 = 0
     pixelHeight: u32 = 0
     pixelDepth: u32 = 0
@@ -211,11 +213,17 @@ priv struct KTX2Container {
     faceCount: u32 = 0
     levelCount: u32 = 0
     supercompression: u32 = 0
+    dfdLength: u64 = 0
+    dfdFlags: u32 = 0
+    dfdChan0: u32 = 0
+    sgdOffset: u64 = 0
+    sgdLength: u64 = 0
     colorModel: u32 = 0
     colorPrimaries: u32 = 0
     transferFunction: u32 = 0
     levelOffset: Vec<u64> = Vec.new()
     levelLength: Vec<u64> = Vec.new()
+    levelUncompressed: Vec<u64> = Vec.new()
 }
 
 priv fn inRange(offset: u64, length: u64, total: u64) -> bool {
@@ -228,6 +236,7 @@ priv fn readKTX2(data: [u8]) -> KTX2Container fails { LoadError } {
     if data.len < 80 { fail ktx2Error("The header is too short.") }
     let c = KTX2Container {}
     c.vkFormat = std.bytes.load_u32_le(data, 12)
+    c.typeSize = std.bytes.load_u32_le(data, 16)
     c.pixelWidth = std.bytes.load_u32_le(data, 20)
     c.pixelHeight = std.bytes.load_u32_le(data, 24)
     c.pixelDepth = std.bytes.load_u32_le(data, 28)
@@ -250,9 +259,11 @@ priv fn readKTX2(data: [u8]) -> KTX2Container fails { LoadError } {
         let at = 80u64 + i * 24u64
         let offset = std.bytes.load_u64_le(data, at)
         let length = std.bytes.load_u64_le(data, at + 8u64)
+        let uncompressed = std.bytes.load_u64_le(data, at + 16u64)
         if !inRange(offset, length, data.len) { fail ktx2Error("A mip level is past the end of the file.") }
         c.levelOffset.push(offset)
         c.levelLength.push(length)
+        c.levelUncompressed.push(uncompressed)
     }
 
     // Data format descriptor: the basic block of 24 bytes and its samples.
@@ -261,12 +272,17 @@ priv fn readKTX2(data: [u8]) -> KTX2Container fails { LoadError } {
     if blockSize < 24u64 || (blockSize - 24u64) % 16u64 != 0u64 || blockSize > dfdLength - 4u64 {
         fail ktx2Error("The data format descriptor is malformed.")
     }
+    c.dfdLength = dfdLength
     c.colorModel = data[dfdOffset + 12u64].to_u32()
     c.colorPrimaries = data[dfdOffset + 13u64].to_u32()
     c.transferFunction = data[dfdOffset + 14u64].to_u32()
+    c.dfdFlags = data[dfdOffset + 15u64].to_u32()
+    if dfdLength >= 32u64 { c.dfdChan0 = (data[dfdOffset + 31u64] & 15u8).to_u32() }
 
     if kvdLength != 0 && !inRange(kvdOffset, kvdLength, data.len) { fail ktx2Error("The key and value data is past the end of the file.") }
     if sgdLength != 0 && !inRange(sgdOffset, sgdLength, data.len) { fail ktx2Error("The supercompression global data is past the end of the file.") }
+    c.sgdOffset = sgdOffset
+    c.sgdLength = sgdLength
     if c.faceCount > 6u32 { fail ktx2Error("Too many faces.") }
     c
 }
@@ -338,18 +354,39 @@ priv fn isUncompressedFormat(format: u32) -> bool {
     format == RGBAFormat || format == RGBFormat || format == RGFormat || format == RedFormat
 }
 
+priv fn rawLevelBytes(c: KTX2Container, data: [u8], i: u64) -> Vec<u8> fails { LoadError } {
+    let off = c.levelOffset[i]
+    let len = c.levelLength[i]
+    if c.supercompression == 2u32 {
+        let expected = c.levelUncompressed[i]
+        if expected == 0u64 || expected > 536870912u64 { fail ktx2Error("Invalid uncompressed level length.") }
+        if len == 0u64 { fail ktx2Error("Empty Zstandard level.") }
+        let res: Result<Vec<u8>, std.compress.zstd.Error> = try { .Ok(std.compress.zstd.decompress(data[off..off + len], expected)?) } catch { e => .Err(e) }
+        match res {
+            .Ok(out) => {
+                if out.len() != expected { fail ktx2Error("Zstandard level length mismatch.") }
+                return out
+            }
+            .Err(e) => { let _ = e; fail ktx2Error("Zstandard decompression failed.") }
+        }
+    }
+    let out = Vec.with_capacity<u8>(len)
+    if len > 0u64 { out.push_bytes(data[off..off + len]) }
+    out
+}
+
 // The whole decode of r188 KTX2Loader._createTexture for the files that need no Basis transcoder.
 pub fn KTX2Loader.decode(l: Loader, data: [u8]) -> Texture fails { LoadError } {
     let config = ktx2State(l).edit { s => s.workerConfig }
     let c = readKTX2(data)?
-    if c.supercompression != KHR_SUPERCOMPRESSION_NONE && c.vkFormat != VK_FORMAT_UNDEFINED {
-        fail ktx2Error("Unsupported supercompressionScheme.")
-    }
     // r188 Basis UASTC HDR is a subset of ASTC; it needs the transcoder unless the device supports ASTC HDR.
     let basisHDR = c.vkFormat == VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK_EXT && c.colorModel == 0xA7u32
     let hdrSupported = if config is .Some(v) { v.astcHDRSupported } else { false }
     if c.vkFormat == VK_FORMAT_UNDEFINED || (basisHDR && !hdrSupported) {
-        fail ktx2Error("The file needs the Basis Universal transcoder (KTX2 basisu).")
+        return basisDecodeKTX2(c, data)?
+    }
+    if c.supercompression != KHR_SUPERCOMPRESSION_NONE && c.supercompression != 2u32 {
+        fail ktx2Error("Unsupported supercompressionScheme.")
     }
     let format = ktx2Format(c.vkFormat) ?? fail ktx2Error("Unsupported vkFormat: ".concat(std.text.show(c.vkFormat)))
     let texelType = ktx2Type(c.vkFormat) ?? fail ktx2Error("Unsupported vkFormat: ".concat(std.text.show(c.vkFormat)))
@@ -361,16 +398,14 @@ pub fn KTX2Loader.decode(l: Loader, data: [u8]) -> Texture fails { LoadError } {
         for i: u64 in 0..levels {
             let w = levelSize(c.pixelWidth, i)
             let h = levelSize(c.pixelHeight, i)
-            let off = c.levelOffset[i]
-            let end = off + c.levelLength[i]
-            mips.push(Mipmap { data: loaderImage(data[off..end], w, h), width: w, height: h })
+            let lvl = rawLevelBytes(c, data, i)?
+            mips.push(Mipmap { data: loaderImage(lvl.view_of(), w, h), width: w, height: h })
         }
-        let off = c.levelOffset[0]
-        let first = data[off..off + c.levelLength[0]]
+        let first = rawLevelBytes(c, data, 0u64)?
         let t = if c.pixelDepth == 0u32 {
-            DataTexture.new(.Some(first), c.pixelWidth, c.pixelHeight, format, texelType)
+            DataTexture.new(.Some(first.view_of()), c.pixelWidth, c.pixelHeight, format, texelType)
         } else {
-            Data3DTexture.new(.Some(first), c.pixelWidth, c.pixelHeight, c.pixelDepth)
+            Data3DTexture.new(.Some(first.view_of()), c.pixelWidth, c.pixelHeight, c.pixelDepth)
         }
         t.setMipmaps(mips)
         t.setMinFilter(if useMipmaps { NearestMipmapNearestFilter } else { NearestFilter })
@@ -382,18 +417,17 @@ pub fn KTX2Loader.decode(l: Loader, data: [u8]) -> Texture fails { LoadError } {
         if c.pixelDepth > 0u32 { fail ktx2Error("Unsupported pixelDepth.") }
         let t = if c.faceCount == 6u32 {
             // The six faces of one level sit next to each other in its bytes.
-            let off = c.levelOffset[0]
-            let faceLength = c.levelLength[0] / 6u64
-            let faces = loaderImage(data[off..off + faceLength * 6u64], c.pixelWidth, c.pixelHeight, 6u32)
+            let first = rawLevelBytes(c, data, 0u64)?
+            let faceLength = first.len() / 6u64
+            let faces = loaderImage(first.view_of()[0u64..faceLength * 6u64], c.pixelWidth, c.pixelHeight, 6u32)
             let cube = CompressedCubeTexture.new(faces, format, texelType)
             if levels > 1u64 {
                 let mips: Vec<Mipmap> = Vec.with_capacity<Mipmap>(levels - 1u64)
                 for i: u64 in 1u64..levels {
                     let w = levelSize(c.pixelWidth, i)
                     let h = levelSize(c.pixelHeight, i)
-                    let at = c.levelOffset[i]
-                    let length = c.levelLength[i]
-                    mips.push(Mipmap { data: loaderImage(data[at..at + length], w, h, 6u32), width: w, height: h })
+                    let lvl = rawLevelBytes(c, data, i)?
+                    mips.push(Mipmap { data: loaderImage(lvl.view_of(), w, h, 6u32), width: w, height: h })
                 }
                 cube.setMipmaps(mips)
             }
@@ -403,9 +437,8 @@ pub fn KTX2Loader.decode(l: Loader, data: [u8]) -> Texture fails { LoadError } {
             for i: u64 in 0..levels {
                 let w = levelSize(c.pixelWidth, i)
                 let h = levelSize(c.pixelHeight, i)
-                let at = c.levelOffset[i]
-                let length = c.levelLength[i]
-                mips.push(Mipmap { data: loaderImage(data[at..at + length], w, h), width: w, height: h })
+                let lvl = rawLevelBytes(c, data, i)?
+                mips.push(Mipmap { data: loaderImage(lvl.view_of(), w, h), width: w, height: h })
             }
             CompressedTexture.new(mips, c.pixelWidth, c.pixelHeight, format, texelType)
         }

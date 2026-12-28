@@ -441,6 +441,10 @@ priv struct DAttr {
     uniqueId: u64 = 0
     decoderType: u8 = 0
     values: Vec<f64> = Vec.new()
+    portable: Vec<i64> = Vec.new()
+    pointMap: Vec<u32> = Vec.new()
+    hasPortable: bool = false
+    hasEdgeValues: bool = false
 }
 
 priv struct DMesh {
@@ -776,6 +780,2244 @@ priv fn decodeAttrTransform(mut b: DBuf, mut a: DAttr, numPoints: u64) fails { L
     }
 }
 
+
+// ---------- Edgebreaker mesh decoding (standard and valence traversal) ----------
+
+priv const EBAD: u32 = 4294967295u32
+priv const EB_RIGHT_EDGE: u32 = 1u32
+
+@overflow(wrap) priv fn wadd64(a: i64, b: i64) -> i64 { a + b }
+@overflow(wrap) priv fn wsub64(a: i64, b: i64) -> i64 { a - b }
+@overflow(wrap) priv fn wmul64(a: i64, b: i64) -> i64 { a * b }
+@overflow(wrap) priv fn wneg64(a: i64) -> i64 { -a }
+@overflow(wrap) priv fn waddU(a: u64, b: u64) -> u64 { a + b }
+@overflow(wrap) priv fn wsubU(a: u64, b: u64) -> u64 { a - b }
+@overflow(wrap) priv fn wmulU(a: u64, b: u64) -> u64 { a * b }
+@overflow(wrap) priv fn wshlU(a: u64, s: u32) -> u64 { a << s }
+@overflow(wrap) priv fn wshrU(a: u64, s: u32) -> u64 { a >> s }
+@overflow(wrap) priv fn wshlI(a: i64, s: u32) -> i64 { a << s }
+@overflow(wrap) priv fn wshrI(a: i64, s: u32) -> i64 { a >> s }
+@overflow(wrap) priv fn wrapU64(v: i64) -> u64 { v.to_u64() }
+@overflow(wrap) priv fn wrapI64b(v: u64) -> i64 { v.to_i64() }
+
+// Division that never traps, even for malformed inputs.
+@overflow(wrap) priv fn wdivI64(a: i64, b: i64) -> i64 {
+    if b == 0i64 { return 0i64 }
+    if b == -1i64 { return 0i64 - a }
+    a / b
+}
+
+// AddAsUnsigned<int32_t>.
+@overflow(wrap) priv fn addAsUnsigned32(a: i64, b: i64) -> i64 {
+    wrapI32v(((a & 4294967295i64) + (b & 4294967295i64)) & 4294967295i64)
+}
+
+priv struct ECT {
+    vert: Vec<u32> = Vec.new()
+    opp: Vec<u32> = Vec.new()
+    left: Vec<u32> = Vec.new()
+}
+
+@overflow(wrap) priv fn eNext(c: u32) -> u32 {
+    if c == EBAD { return EBAD }
+    if (c % 3u32) == 2u32 { c - 2u32 } else { c + 1u32 }
+}
+
+@overflow(wrap) priv fn ePrev(c: u32) -> u32 {
+    if c == EBAD { return EBAD }
+    if (c % 3u32) == 0u32 { c + 2u32 } else { c - 1u32 }
+}
+
+priv fn eOpp(ct: ECT, c: u32) -> u32 {
+    if c == EBAD || c.to_u64() >= ct.opp.len() { return EBAD }
+    ct.opp[c.to_u64()]
+}
+
+priv fn eVert(ct: ECT, c: u32) -> u32 {
+    if c == EBAD || c.to_u64() >= ct.vert.len() { return EBAD }
+    ct.vert[c.to_u64()]
+}
+
+priv fn eValidCorner(ct: ECT, c: u32) -> bool {
+    c != EBAD && c.to_u64() < ct.vert.len()
+}
+
+priv fn eValidVert(ct: ECT, v: u32) -> bool {
+    v != EBAD && v.to_u64() < ct.left.len()
+}
+
+priv fn eLeftMost(ct: ECT, v: u32) -> u32 {
+    if v == EBAD || v.to_u64() >= ct.left.len() { return EBAD }
+    ct.left[v.to_u64()]
+}
+
+priv fn eOppValid(ct: ECT, c: u32) -> u32 { eOpp(ct, c) }
+
+priv fn eSwingRight(ct: ECT, c: u32) -> u32 {
+    ePrev(eOpp(ct, ePrev(c)))
+}
+
+priv fn eSwingLeft(ct: ECT, c: u32) -> u32 {
+    eNext(eOpp(ct, eNext(c)))
+}
+
+priv fn eGetLeftCorner(ct: ECT, c: u32) -> u32 { eOpp(ct, ePrev(c)) }
+priv fn eGetRightCorner(ct: ECT, c: u32) -> u32 { eOpp(ct, eNext(c)) }
+
+priv fn eAddVertex(mut ct: ECT) -> u32 {
+    ct.left.push(EBAD)
+    ct.left.len().to_u32() - 1u32
+}
+
+priv fn eSetOpp(mut ct: ECT, c0: u32, c1: u32) {
+    if c0 != EBAD && c0.to_u64() < ct.opp.len() { ct.opp[c0.to_u64()] = c1 }
+    if c1 != EBAD && c1.to_u64() < ct.opp.len() { ct.opp[c1.to_u64()] = c0 }
+}
+
+priv fn eMap(mut ct: ECT, c: u32, v: u32) {
+    if c != EBAD && c.to_u64() < ct.vert.len() { ct.vert[c.to_u64()] = v }
+}
+
+priv fn eSetLeft(mut ct: ECT, v: u32, c: u32) {
+    if v != EBAD && v.to_u64() < ct.left.len() { ct.left[v.to_u64()] = c }
+}
+
+// Binary RANS decoder of Draco's RAnsBitDecoder.
+priv struct EBits {
+    data: Vec<u8> = Vec.new()
+    factor: u8 = 0
+    offset: u64 = 0
+    state: u32 = 0
+}
+
+priv fn ransBitStart(mut d: EBits, mut b: DBuf) -> bool fails { LoadError } {
+    d.factor = readU8(mut b)?
+    let size = readVarint(mut b, 5u64)?
+    if size > dRemaining(b) { fail dracoError("Decoding failed: the bit data is past the end of the buffer.") }
+    let at = dNeed(mut b, size)?
+    d.data = Vec.with_capacity<u8>(size)
+    if size > 0u64 { d.data.push_bytes(b.data.view_of()[at..at + size]) }
+    if size < 1u64 { fail dracoError("Decoding failed: empty RANS bit data.") }
+    let last = d.data[size - 1u64]
+    let x = last >> 6u8
+    let st: u64 = 0
+    if x == 0u8 {
+        d.offset = size - 1u64
+        st = (last & 0x3fu8).to_u64()
+    } else if x == 1u8 {
+        if size < 2u64 { fail dracoError("Decoding failed: short RANS bit state.") }
+        d.offset = size - 2u64
+        st = std.bytes.load_u16_le(d.data.view_of(), d.offset).to_u64() & 0x3fffu64
+    } else if x == 2u8 {
+        if size < 3u64 { fail dracoError("Decoding failed: short RANS bit state.") }
+        d.offset = size - 3u64
+        let lo = std.bytes.load_u16_le(d.data.view_of(), d.offset).to_u64()
+        let hi = d.data[d.offset + 2u64].to_u64()
+        st = (lo | (hi << 16u64)) & 0x3fffffu64
+    } else {
+        fail dracoError("Decoding failed: bad RANS bit state.")
+    }
+    let full = st + 4096u64
+    if full >= 4096u64 * 256u64 { fail dracoError("Decoding failed: bad RANS bit state.") }
+    d.state = full.to_u32()
+    true
+}
+
+@overflow(wrap) priv fn ransBitDecode(mut d: EBits) -> bool {
+    let p0 = d.factor.to_u64()
+    let p = 256u64 - p0
+    let st = d.state.to_u64()
+    if st < 4096u64 && d.offset > 0u64 {
+        d.offset -= 1u64
+        let byte = d.data[d.offset].to_u64()
+        d.state = (st * 256u64 + byte).to_u32()
+    }
+    let x = d.state.to_u64()
+    let quot = x / 256u64
+    let rem = x % 256u64
+    let xn = quot * p
+    let val = rem < p
+    if val {
+        d.state = (xn + rem).to_u32()
+    } else {
+        d.state = (x - xn - p).to_u32()
+    }
+    val
+}
+
+// Reads one bit at an absolute bit offset in the file (DirectBitDecoder is LSB first).
+priv fn bitAt(b: DBuf, startByte: u64, bitOff: u64) -> u32 {
+    let byteAt = startByte + (bitOff >> 3u64)
+    if byteAt >= b.data.len() { return 0u32 }
+    let bit = (b.data[byteAt] >> (bitOff & 7u64).to_u8()) & 1u8
+    bit.to_u32()
+}
+
+// Skips one Draco metadata block (without its leading name), including nested sub-metadata.
+priv fn skipMetaBlock(mut b: DBuf) fails { LoadError } {
+    let levels = Vec.with_capacity<u64>(16u64)
+    levels.push(0u64)
+    let first = true
+    while levels.len() > 0u64 {
+        let n = levels.len()
+        let level = levels[n - 1u64]
+        levels.truncate(n - 1u64)
+        if level > 1000u64 { fail dracoError("Decoding failed: metadata is too deep.") }
+        if !first {
+            let nameLen = readU8(mut b)?.to_u64()
+            let _ = dNeed(mut b, nameLen)?
+        }
+        first = false
+        let numEntries = readVarint(mut b, 5u64)?
+        if numEntries > dRemaining(b) { fail dracoError("Decoding failed: bad metadata entry count.") }
+        let e: u64 = 0
+        while e < numEntries {
+            let entryNameLen = readU8(mut b)?.to_u64()
+            let _ = dNeed(mut b, entryNameLen)?
+            let dataSize = readVarint(mut b, 5u64)?
+            if dataSize == 0u64 || dataSize > dRemaining(b) { fail dracoError("Decoding failed: bad metadata entry.") }
+            let _ = dNeed(mut b, dataSize)?
+            e += 1u64
+        }
+        let numSub = readVarint(mut b, 5u64)?
+        if numSub > dRemaining(b) { fail dracoError("Decoding failed: bad metadata sub count.") }
+        let k: u64 = 0
+        while k < numSub {
+            levels.push(level + 1u64)
+            k += 1u64
+        }
+    }
+}
+
+// Decodes and discards Draco geometry and attribute metadata.
+priv fn skipDracoMetadata(mut b: DBuf) fails { LoadError } {
+    let numAtt = readVarint(mut b, 5u64)?
+    if numAtt > dRemaining(b) { fail dracoError("Decoding failed: bad metadata attribute count.") }
+    let i: u64 = 0
+    while i < numAtt {
+        let _uid = readVarint(mut b, 5u64)?
+        skipMetaBlock(mut b)?
+        i += 1u64
+    }
+    skipMetaBlock(mut b)?
+}
+
+priv struct EEncoding {
+    vertexToValue: Vec<i64> = Vec.new()
+    dataToCorner: Vec<u32> = Vec.new()
+    numValues: u64 = 0
+}
+
+priv struct EAttrData {
+    isEdgeSeam: Vec<u8> = Vec.new()
+    isVertSeam: Vec<u8> = Vec.new()
+    cornerVert: Vec<u32> = Vec.new()
+    vertLeft: Vec<u32> = Vec.new()
+    numVerts: u64 = 0
+    isConnectivityUsed: bool = true
+    hasDecoder: bool = false
+    enc: EEncoding = EEncoding {}
+}
+
+priv struct EDecoder {
+    attData: i64 = -1
+    kind: u8 = 0
+    traversal: u8 = 0
+    attrs: Vec<u64> = Vec.new()
+}
+
+priv struct EState {
+    minor: u8 = 0
+    ct: ECT = ECT {}
+    attrData: Vec<EAttrData> = Vec.new()
+    attrs: Vec<DAttr> = Vec.new()
+    decoders: Vec<EDecoder> = Vec.new()
+    posEnc: EEncoding = EEncoding {}
+    cornerToPoint: Vec<u32> = Vec.new()
+    numPoints: u64 = 0
+    isVertHole: Vec<u8> = Vec.new()
+    pointIds: Vec<u32> = Vec.new()
+}
+
+priv struct ESplit {
+    splitId: u64 = 0
+    sourceId: u64 = 0
+    sourceEdge: u32 = 0
+}
+
+// MeshAttributeCornerTable accessors on top of the base corner table.
+priv fn eaSeamEdge(ad: EAttrData, c: u32) -> bool {
+    if c == EBAD || c.to_u64() >= ad.isEdgeSeam.len() { return true }
+    ad.isEdgeSeam[c.to_u64()] != 0u8
+}
+
+priv fn eaOpp(ad: EAttrData, ct: ECT, c: u32) -> u32 {
+    if c == EBAD { return EBAD }
+    if eaSeamEdge(ad, c) { return EBAD }
+    eOpp(ct, c)
+}
+
+priv fn eaVert(ad: EAttrData, c: u32) -> u32 {
+    if c == EBAD || c.to_u64() >= ad.cornerVert.len() { return EBAD }
+    ad.cornerVert[c.to_u64()]
+}
+
+priv fn eaLeftMost(ad: EAttrData, v: u32) -> u32 {
+    if v == EBAD || v.to_u64() >= ad.vertLeft.len() { return EBAD }
+    ad.vertLeft[v.to_u64()]
+}
+
+priv fn eaSwingRight(ad: EAttrData, ct: ECT, c: u32) -> u32 {
+    ePrev(eaOpp(ad, ct, ePrev(c)))
+}
+
+priv fn eaSwingLeft(ad: EAttrData, ct: ECT, c: u32) -> u32 {
+    eNext(eaOpp(ad, ct, eNext(c)))
+}
+
+priv fn eaGetLeftCorner(ad: EAttrData, ct: ECT, c: u32) -> u32 {
+    eaOpp(ad, ct, ePrev(c))
+}
+
+priv fn eaGetRightCorner(ad: EAttrData, ct: ECT, c: u32) -> u32 {
+    eaOpp(ad, ct, eNext(c))
+}
+
+// Adds an attribute seam along corner c (both corners of the edge and the two vertices).
+priv fn addSeamEdge(mut ad: EAttrData, ct: ECT, c: u32) fails { LoadError } {
+    if !eValidCorner(ct, c) { fail dracoError("Decoding failed: bad seam corner.") }
+    ad.isEdgeSeam[c.to_u64()] = 1u8
+    let vNext = eVert(ct, eNext(c))
+    let vPrev = eVert(ct, ePrev(c))
+    if !eValidVert(ct, vNext) || !eValidVert(ct, vPrev) { fail dracoError("Decoding failed: bad seam vertex.") }
+    ad.isVertSeam[vNext.to_u64()] = 1u8
+    ad.isVertSeam[vPrev.to_u64()] = 1u8
+    let opp = eOpp(ct, c)
+    if opp != EBAD {
+        ad.isEdgeSeam[opp.to_u64()] = 1u8
+        let oNext = eVert(ct, eNext(opp))
+        let oPrev = eVert(ct, ePrev(opp))
+        if !eValidVert(ct, oNext) || !eValidVert(ct, oPrev) { fail dracoError("Decoding failed: bad seam vertex.") }
+        ad.isVertSeam[oNext.to_u64()] = 1u8
+        ad.isVertSeam[oPrev.to_u64()] = 1u8
+    }
+}
+
+// Recomputes the attribute corner table vertices from the seam flags.
+priv fn recomputeAttrVerts(mut ad: EAttrData, ct: ECT) fails { LoadError } {
+    ad.vertLeft = Vec.with_capacity<u32>(ct.left.len())
+    let numCorners = ct.vert.len()
+    let baseVerts = ct.left.len()
+    let numNew: u64 = 0
+    let v: u64 = 0
+    while v < baseVerts {
+        let c = ct.left[v]
+        if c == EBAD {
+            v += 1u64
+            continue
+        }
+        let firstVertId = numNew
+        numNew += 1u64
+        let firstC: u32 = if ad.isVertSeam[v] != 0u8 { c } else { c }
+        if ad.isVertSeam[v] != 0u8 {
+            let act0 = eaSwingLeft(ad, ct, firstC)
+            let actIter = act0
+            let guard: u64 = 0
+            while actIter != EBAD {
+                firstC = actIter
+                actIter = eaSwingLeft(ad, ct, actIter)
+                if actIter == c { fail dracoError("Decoding failed: bad attribute seam.") }
+                guard += 1u64
+                if guard > numCorners { fail dracoError("Decoding failed: bad attribute seam.") }
+            }
+        }
+        ad.cornerVert[firstC.to_u64()] = firstVertId.to_u32()
+        ad.vertLeft.push(firstC)
+        let act = eSwingRight(ct, firstC)
+        let guard2: u64 = 0
+        let curId = firstVertId
+        while act != EBAD && act != firstC {
+            if ad.isEdgeSeam[eNext(act).to_u64()] != 0u8 {
+                curId = numNew
+                numNew += 1u64
+                ad.vertLeft.push(act)
+            }
+            ad.cornerVert[act.to_u64()] = curId.to_u32()
+            act = eSwingRight(ct, act)
+            guard2 += 1u64
+            if guard2 > numCorners { fail dracoError("Decoding failed: bad attribute seam.") }
+        }
+        v += 1u64
+    }
+    ad.numVerts = numNew
+    ad.isConnectivityUsed = true
+}
+
+
+// ---------- Edgebreaker traversal, connectivity and attribute points ----------
+
+priv fn chNumVertices(st: EState, kind: u8, ad: i64) -> u64 {
+    if kind == 1u8 { st.attrData[ad.to_u64()].numVerts } else { st.ct.left.len() }
+}
+
+priv fn chOpp(st: EState, kind: u8, ad: i64, c: u32) -> u32 {
+    if kind == 1u8 { eaOpp(st.attrData[ad.to_u64()], st.ct, c) } else { eOpp(st.ct, c) }
+}
+
+priv fn chVert(st: EState, kind: u8, ad: i64, c: u32) -> u32 {
+    if kind == 1u8 { eaVert(st.attrData[ad.to_u64()], c) } else { eVert(st.ct, c) }
+}
+
+priv fn chLeftMost(st: EState, kind: u8, ad: i64, v: u32) -> u32 {
+    if kind == 1u8 { eaLeftMost(st.attrData[ad.to_u64()], v) } else { eLeftMost(st.ct, v) }
+}
+
+priv fn chSwingRight(st: EState, kind: u8, ad: i64, c: u32) -> u32 {
+    if kind == 1u8 { eaSwingRight(st.attrData[ad.to_u64()], st.ct, c) } else { eSwingRight(st.ct, c) }
+}
+
+priv fn chSwingLeft(st: EState, kind: u8, ad: i64, c: u32) -> u32 {
+    if kind == 1u8 { eaSwingLeft(st.attrData[ad.to_u64()], st.ct, c) } else { eSwingLeft(st.ct, c) }
+}
+
+priv fn chGetLeftCorner(st: EState, kind: u8, ad: i64, c: u32) -> u32 {
+    if kind == 1u8 { eaOpp(st.attrData[ad.to_u64()], st.ct, ePrev(c)) } else { eOpp(st.ct, ePrev(c)) }
+}
+
+priv fn chGetRightCorner(st: EState, kind: u8, ad: i64, c: u32) -> u32 {
+    if kind == 1u8 { eaOpp(st.attrData[ad.to_u64()], st.ct, eNext(c)) } else { eOpp(st.ct, eNext(c)) }
+}
+
+priv fn chIsOnBoundary(st: EState, kind: u8, ad: i64, v: u32) -> bool {
+    let c = chLeftMost(st, kind, ad, v)
+    if c == EBAD { return true }
+    chSwingLeft(st, kind, ad, c) == EBAD
+}
+
+priv fn encReset(mut st: EState, ad: i64, size: u64) {
+    if ad < 0i64 {
+        st.posEnc.vertexToValue = Vec.filled(size, 0i64)
+        st.posEnc.dataToCorner = Vec.with_capacity<u32>(size)
+        st.posEnc.numValues = 0u64
+    } else {
+        let i = ad.to_u64()
+        st.attrData[i].enc.vertexToValue = Vec.filled(size, 0i64)
+        st.attrData[i].enc.dataToCorner = Vec.with_capacity<u32>(size)
+        st.attrData[i].enc.numValues = 0u64
+    }
+}
+
+priv fn encNumValues(st: EState, ad: i64) -> u64 {
+    if ad < 0i64 { st.posEnc.numValues } else { st.attrData[ad.to_u64()].enc.numValues }
+}
+
+priv fn encVertexToData(st: EState, ad: i64, v: u64) -> i64 {
+    if ad < 0i64 { st.posEnc.vertexToValue[v] } else { st.attrData[ad.to_u64()].enc.vertexToValue[v] }
+}
+
+priv fn encDataToCorner(st: EState, ad: i64, p: u64) -> u32 {
+    if ad < 0i64 { st.posEnc.dataToCorner[p] } else { st.attrData[ad.to_u64()].enc.dataToCorner[p] }
+}
+
+priv fn encVertCount(st: EState, ad: i64) -> u64 {
+    if ad < 0i64 { st.posEnc.vertexToValue.len() } else { st.attrData[ad.to_u64()].enc.vertexToValue.len() }
+}
+
+priv fn observeVertex(mut st: EState, ad: i64, vertId: u32, corner: u32) fails { LoadError } {
+    if corner == EBAD || corner.to_u64() >= st.cornerToPoint.len() { fail dracoError("Decoding failed: bad traversal corner.") }
+    let point = st.cornerToPoint[corner.to_u64()]
+    if point == EBAD { fail dracoError("Decoding failed: bad traversal point.") }
+    if vertId == EBAD { fail dracoError("Decoding failed: bad traversal vertex.") }
+    st.pointIds.push(point)
+    if ad < 0i64 {
+        let dataId = st.posEnc.numValues
+        if vertId.to_u64() >= st.posEnc.vertexToValue.len() { fail dracoError("Decoding failed: bad traversal vertex.") }
+        st.posEnc.dataToCorner.push(corner)
+        st.posEnc.vertexToValue[vertId.to_u64()] = dataId.to_i64()
+        st.posEnc.numValues += 1u64
+        if st.posEnc.numValues > DRACO_MAX_VALUES { fail dracoError("Decoding failed: too many attribute values.") }
+    } else {
+        let ai = ad.to_u64()
+        let dataId = st.attrData[ai].enc.numValues
+        if vertId.to_u64() >= st.attrData[ai].enc.vertexToValue.len() { fail dracoError("Decoding failed: bad traversal vertex.") }
+        st.attrData[ai].enc.dataToCorner.push(corner)
+        st.attrData[ai].enc.vertexToValue[vertId.to_u64()] = dataId.to_i64()
+        st.attrData[ai].enc.numValues += 1u64
+        if st.attrData[ai].enc.numValues > DRACO_MAX_VALUES { fail dracoError("Decoding failed: too many attribute values.") }
+    }
+}
+
+priv fn traverseDepthFirst(mut st: EState, kind: u8, ad: i64) fails { LoadError } {
+    let numFaces = st.ct.vert.len() / 3u64
+    let numVerts = chNumVertices(st, kind, ad)
+    let faceVisited = Vec.filled(numFaces, 0u8)
+    let vertVisited = Vec.filled(numVerts, 0u8)
+    let stack = Vec.with_capacity<u32>(64u64)
+    let start: u64 = 0
+    while start < numFaces {
+        let startCorner = (3u64 * start).to_u32()
+        if faceVisited[start] == 0u8 {
+            stack.truncate(0u64)
+            stack.push(startCorner)
+            let nextCorner = eNext(startCorner)
+            let prevCorner = ePrev(startCorner)
+            let nextVert = chVert(st, kind, ad, nextCorner)
+            let prevVert = chVert(st, kind, ad, prevCorner)
+            if nextVert == EBAD || prevVert == EBAD { fail dracoError("Decoding failed: bad traversal vertex.") }
+            if vertVisited[nextVert.to_u64()] == 0u8 {
+                vertVisited[nextVert.to_u64()] = 1u8
+                observeVertex(mut st, ad, nextVert, nextCorner)?
+            }
+            if vertVisited[prevVert.to_u64()] == 0u8 {
+                vertVisited[prevVert.to_u64()] = 1u8
+                observeVertex(mut st, ad, prevVert, prevCorner)?
+            }
+            let steps: u64 = 0
+            while stack.len() > 0u64 {
+                steps += 1u64
+                if steps > numFaces * 8u64 + 16u64 { fail dracoError("Decoding failed: traversal does not end.") }
+                let sn = stack.len()
+                let corner = stack[sn - 1u64]
+                let faceId = corner.to_u64() / 3u64
+                if corner == EBAD || faceVisited[faceId] != 0u8 {
+                    stack.truncate(sn - 1u64)
+                    continue
+                }
+                let curCorner = corner
+                let curFace = faceId
+                let inner: u64 = 0
+                while true {
+                    faceVisited[curFace] = 1u8
+                    let vertId = chVert(st, kind, ad, curCorner)
+                    if vertId == EBAD { fail dracoError("Decoding failed: bad traversal vertex.") }
+                    if vertVisited[vertId.to_u64()] == 0u8 {
+                        let onBoundary = chIsOnBoundary(st, kind, ad, vertId)
+                        vertVisited[vertId.to_u64()] = 1u8
+                        observeVertex(mut st, ad, vertId, curCorner)?
+                        if !onBoundary {
+                            let rightC = chGetRightCorner(st, kind, ad, curCorner)
+                            if rightC == EBAD { fail dracoError("Decoding failed: bad traversal corner.") }
+                            curCorner = rightC
+                            curFace = curCorner.to_u64() / 3u64
+                            continue
+                        }
+                    }
+                    let rightC = chGetRightCorner(st, kind, ad, curCorner)
+                    let leftC = chGetLeftCorner(st, kind, ad, curCorner)
+                    let rightVisited = rightC == EBAD || faceVisited[rightC.to_u64() / 3u64] != 0u8
+                    let leftVisited = leftC == EBAD || faceVisited[leftC.to_u64() / 3u64] != 0u8
+                    if rightVisited {
+                        if leftVisited {
+                            stack.truncate(stack.len() - 1u64)
+                            break
+                        }
+                        curCorner = leftC
+                        curFace = curCorner.to_u64() / 3u64
+                    } else {
+                        if leftVisited {
+                            curCorner = rightC
+                            curFace = curCorner.to_u64() / 3u64
+                        } else {
+                            let sn2 = stack.len()
+                            stack[sn2 - 1u64] = leftC
+                            stack.push(rightC)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        start += 1u64
+    }
+}
+
+priv fn ppPriority(st: EState, kind: u8, ad: i64, corner: u32, vertVisited: Vec<u8>, mut predDegree: Vec<u64>) -> u64 fails { LoadError } {
+    let vTip = chVert(st, kind, ad, corner)
+    if vTip == EBAD { fail dracoError("Decoding failed: bad traversal vertex.") }
+    if vertVisited[vTip.to_u64()] != 0u8 { return 0u64 }
+    let degree = predDegree[vTip.to_u64()] + 1u64
+    predDegree[vTip.to_u64()] = degree
+    if degree > 1u64 { 1u64 } else { 2u64 }
+}
+
+priv fn traversePredictionDegree(mut st: EState, kind: u8, ad: i64) fails { LoadError } {
+    let numFaces = st.ct.vert.len() / 3u64
+    let numVerts = chNumVertices(st, kind, ad)
+    let faceVisited = Vec.filled(numFaces, 0u8)
+    let vertVisited = Vec.filled(numVerts, 0u8)
+    let predDegree = Vec.filled(numVerts, 0u64)
+    let st0 = Vec.with_capacity<u32>(64u64)
+    let st1 = Vec.with_capacity<u32>(64u64)
+    let st2 = Vec.with_capacity<u32>(64u64)
+    let start: u64 = 0
+    while start < numFaces {
+        let corner0 = (3u64 * start).to_u32()
+        st0.push(corner0)
+        let nextCorner = eNext(corner0)
+        let prevCorner = ePrev(corner0)
+        let nextVert = chVert(st, kind, ad, nextCorner)
+        let prevVert = chVert(st, kind, ad, prevCorner)
+        let tipVert = chVert(st, kind, ad, corner0)
+        if nextVert == EBAD || prevVert == EBAD || tipVert == EBAD { fail dracoError("Decoding failed: bad traversal vertex.") }
+        if vertVisited[nextVert.to_u64()] == 0u8 {
+            vertVisited[nextVert.to_u64()] = 1u8
+            observeVertex(mut st, ad, nextVert, nextCorner)?
+        }
+        if vertVisited[prevVert.to_u64()] == 0u8 {
+            vertVisited[prevVert.to_u64()] = 1u8
+            observeVertex(mut st, ad, prevVert, prevCorner)?
+        }
+        if vertVisited[tipVert.to_u64()] == 0u8 {
+            vertVisited[tipVert.to_u64()] = 1u8
+            observeVertex(mut st, ad, tipVert, corner0)?
+        }
+        let bestP: u64 = 0
+        let steps: u64 = 0
+        while true {
+            steps += 1u64
+            if steps > numFaces * 8u64 + 16u64 { fail dracoError("Decoding failed: traversal does not end.") }
+            let found = false
+            let corner = EBAD
+            let p: u64 = bestP
+            while p < 3u64 {
+                if p == 0u64 {
+                    if st0.len() > 0u64 {
+                        let n = st0.len(); corner = st0[n - 1u64]; st0.truncate(n - 1u64); found = true
+                    }
+                } else if p == 1u64 {
+                    if st1.len() > 0u64 {
+                        let n = st1.len(); corner = st1[n - 1u64]; st1.truncate(n - 1u64); found = true
+                    }
+                } else {
+                    if st2.len() > 0u64 {
+                        let n = st2.len(); corner = st2[n - 1u64]; st2.truncate(n - 1u64); found = true
+                    }
+                }
+                if found { break }
+                p += 1u64
+            }
+            if !found { break }
+            bestP = p
+            let faceId = corner.to_u64() / 3u64
+            if faceVisited[faceId] != 0u8 { continue }
+            let curCorner = corner
+            let curFace = faceId
+            let inner: u64 = 0
+            while true {
+                faceVisited[curFace] = 1u8
+                let vertId = chVert(st, kind, ad, curCorner)
+                if vertId == EBAD { fail dracoError("Decoding failed: bad traversal vertex.") }
+                if vertVisited[vertId.to_u64()] == 0u8 {
+                    vertVisited[vertId.to_u64()] = 1u8
+                    observeVertex(mut st, ad, vertId, curCorner)?
+                }
+                let rightC = chGetRightCorner(st, kind, ad, curCorner)
+                let leftC = chGetLeftCorner(st, kind, ad, curCorner)
+                let rightVisited = rightC == EBAD || faceVisited[rightC.to_u64() / 3u64] != 0u8
+                let leftVisited = leftC == EBAD || faceVisited[leftC.to_u64() / 3u64] != 0u8
+                if !leftVisited {
+                    let pr = ppPriority(st, kind, ad, leftC, vertVisited, mut predDegree)?
+                    if rightVisited && pr <= bestP {
+                        curCorner = leftC
+                        curFace = curCorner.to_u64() / 3u64
+                        continue
+                    } else {
+                        if pr == 0u64 { st0.push(leftC) } else if pr == 1u64 { st1.push(leftC) } else { st2.push(leftC) }
+                        if pr < bestP { bestP = pr }
+                    }
+                }
+                if !rightVisited {
+                    let pr = ppPriority(st, kind, ad, rightC, vertVisited, mut predDegree)?
+                    if pr <= bestP {
+                        curCorner = rightC
+                        curFace = curCorner.to_u64() / 3u64
+                        continue
+                    } else {
+                        if pr == 0u64 { st0.push(rightC) } else if pr == 1u64 { st1.push(rightC) } else { st2.push(rightC) }
+                        if pr < bestP { bestP = pr }
+                    }
+                }
+                break
+            }
+        }
+        start += 1u64
+    }
+}
+
+
+priv const EB_DT_FLOAT32: u8 = 9
+
+priv fn ebTopologySymbol(symId: u32) -> u32 {
+    if symId == 0u32 { return 0u32 }
+    if symId == 1u32 { return 1u32 }
+    if symId == 2u32 { return 3u32 }
+    if symId == 3u32 { return 5u32 }
+    if symId == 4u32 { return 7u32 }
+    15u32
+}
+
+// Decodes the attributes of an edgebreaker mesh after the connectivity is built.
+
+// ---------- Edgebreaker attribute predictors and transforms ----------
+
+priv struct EBWrap {
+    minV: i64 = 0
+    maxV: i64 = 0
+    maxDif: i64 = 0
+    maxCorr: i64 = 0
+    minCorr: i64 = 0
+}
+
+priv struct EBSc {
+    kind: u8 = 0
+    method: i64 = -2
+    transform: i64 = -1
+    wrap: EBWrap = EBWrap {}
+    box: OctBox = OctBox {}
+    canonical: bool = false
+    crease: Vec<Vec<u8>> = Vec.new()
+    orientations: Vec<u8> = Vec.new()
+    flip: EBits = EBits {}
+}
+
+priv fn ebWrapOne(w: EBWrap, pred: i64, corr: i64) -> i64 {
+    let clamped = if pred > w.maxV { w.maxV } else if pred < w.minV { w.minV } else { pred }
+    let sum = wrapI32v(wrapU32(clamped) + wrapU32(corr))
+    if sum > w.maxV { return sum - w.maxDif }
+    if sum < w.minV { return sum + w.maxDif }
+    sum
+}
+
+priv fn ebApplyTransform(sc: EBSc, ncomp: u64, pred: Vec<i64>, corr: Vec<i64>, ci: u64, mut out: Vec<i64>, oi: u64) {
+    if sc.transform == 1i64 {
+        let c: u64 = 0
+        while c < ncomp {
+            out[oi + c] = ebWrapOne(sc.wrap, pred[c], corr[ci + c])
+            c += 1u64
+        }
+        return
+    }
+    let r = octOriginal(sc.canonical, sc.box, pred[0], pred[1], corr[ci], corr[ci + 1u64])
+    out[oi] = r.0
+    out[oi + 1u64] = r.1
+}
+
+priv fn ebReadI8(mut b: DBuf) -> i64 fails { LoadError } {
+    let raw = readU8(mut b)?
+    if raw >= 128u8 { return raw.to_i64() - 256i64 }
+    raw.to_i64()
+}
+
+priv fn ebFindPosAttr(st: EState) -> i64 {
+    let i: u64 = 0
+    while i < st.attrs.len() {
+        if st.attrs[i].attType == 0u8 { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+priv fn ebCreateScheme(mut b: DBuf, seq: u8) -> EBSc fails { LoadError } {
+    let sc = EBSc {}
+    let method = ebReadI8(mut b)?
+    if method < -2i64 || method > 6i64 { fail dracoError("Decoding failed: bad prediction method.") }
+    sc.method = method
+    if method == -2i64 { return sc }
+    let transform = ebReadI8(mut b)?
+    if transform < -1i64 || transform > 3i64 { fail dracoError("Decoding failed: bad prediction transform.") }
+    sc.transform = transform
+    if seq == 3u8 {
+        if transform == 2i64 || transform == 3i64 {
+            if method == 6i64 { sc.kind = 6u8 } else { sc.kind = 1u8 }
+        }
+        return sc
+    }
+    if transform != 1i64 { return sc }
+    if method == 6i64 { fail dracoError("Decoding failed: geometric normal prediction needs the octahedron transform.") }
+    if method == 3i64 { fail dracoError("Decoding failed: deprecated texture coordinate prediction is not supported.") }
+    if method == 1i64 { sc.kind = 2u8 }
+    else if method == 2i64 { sc.kind = 3u8 }
+    else if method == 4i64 { sc.kind = 4u8 }
+    else if method == 5i64 { sc.kind = 5u8 }
+    else { sc.kind = 1u8 }
+    sc
+}
+
+priv fn ebSchemeNeedsPos(sc: EBSc) -> bool {
+    sc.kind == 5u8 || sc.kind == 6u8
+}
+
+priv fn ebDecodeOctParams(mut b: DBuf, mut sc: EBSc, minor: u8) fails { LoadError } {
+    let maxq = readI32(mut b)?
+    if sc.transform == 3i64 {
+        let _center = readI32(mut b)?
+    } else if minor < 2u8 {
+        let _center = readI32(mut b)?
+    }
+    sc.box = octBox(maxq)?
+    sc.canonical = sc.transform == 3i64
+}
+
+priv fn ebDecodeTransformParams(mut b: DBuf, mut sc: EBSc, minor: u8) fails { LoadError } {
+    if sc.transform == 1i64 {
+        let minV = readI32(mut b)?
+        let maxV = readI32(mut b)?
+        if minV > maxV { fail dracoError("Decoding failed: bad prediction bounds.") }
+        let dif = maxV - minV
+        if dif < 0i64 || dif >= 2147483647i64 { fail dracoError("Decoding failed: bad prediction bounds.") }
+        let maxDif = 1i64 + dif
+        let maxCorr = maxDif / 2i64
+        let minCorr = -maxCorr
+        let mc = if (maxDif & 1i64) == 0i64 { maxCorr - 1i64 } else { maxCorr }
+        sc.wrap = EBWrap { minV, maxV, maxDif, maxCorr: mc, minCorr }
+    } else if sc.transform == 2i64 || sc.transform == 3i64 {
+        ebDecodeOctParams(mut b, mut sc, minor)?
+    } else {
+        fail dracoError("Decoding failed: prediction scheme without a transform.")
+    }
+}
+
+priv fn ebDecodeSchemeData(mut b: DBuf, mut sc: EBSc, numEntries: u64, numCorners: u64, minor: u8) fails { LoadError } {
+    if sc.kind == 0u8 { return }
+    if sc.kind == 4u8 {
+        // constrained multi-parallelogram: four crease bit streams before transform params
+        sc.crease = Vec.with_capacity<Vec<u8>>(4u64)
+        let ci: u64 = 0
+        while ci < 4u64 {
+            let nf = readVarint(mut b, 5u64)?
+            if nf > numCorners { fail dracoError("Decoding failed: too many crease flags.") }
+            let flags = Vec.with_capacity<u8>(nf)
+            if nf > 0u64 {
+                let bits = EBits {}
+                let ok = ransBitStart(mut bits, mut b)?
+                if !ok { fail dracoError("Decoding failed: bad crease bit stream.") }
+                let j: u64 = 0
+                while j < nf {
+                    flags.push(if ransBitDecode(mut bits) { 1u8 } else { 0u8 })
+                    j += 1u64
+                }
+            }
+            sc.crease.push(flags)
+            ci += 1u64
+        }
+        ebDecodeTransformParams(mut b, mut sc, minor)?
+        return
+    }
+    if sc.kind == 5u8 {
+        let nOrient = readI32(mut b)?
+        if nOrient < 0i64 { fail dracoError("Decoding failed: bad orientation count.") }
+        if nOrient.to_u64() > numEntries { fail dracoError("Decoding failed: too many orientation bits.") }
+        let bits = EBits {}
+        let ok = ransBitStart(mut bits, mut b)?
+        if !ok { fail dracoError("Decoding failed: bad orientation bit stream.") }
+        let last = true
+        let i: u64 = 0
+        while i < nOrient.to_u64() {
+            if !ransBitDecode(mut bits) { last = !last }
+            sc.orientations.push(if last { 1u8 } else { 0u8 })
+            i += 1u64
+        }
+        ebDecodeTransformParams(mut b, mut sc, minor)?
+        return
+    }
+    if sc.kind == 6u8 {
+        // geometric normal: transform params then normal flip bits
+        ebDecodeOctParams(mut b, mut sc, minor)?
+        let ok = ransBitStart(mut sc.flip, mut b)?
+        if !ok { fail dracoError("Decoding failed: bad normal flip bit stream.") }
+        return
+    }
+    ebDecodeTransformParams(mut b, mut sc, minor)?
+}
+
+priv fn ebParallelogramPred(st: EState, kind: u8, ad: i64, dataEntry: u64, ci: u32, ncomp: u64, data: Vec<i64>, mut pred: Vec<i64>) -> bool fails { LoadError } {
+    let oci = chOpp(st, kind, ad, ci)
+    if oci == EBAD { return false }
+    let vOpp = chVert(st, kind, ad, oci)
+    let vNext = chVert(st, kind, ad, eNext(oci))
+    let vPrev = chVert(st, kind, ad, ePrev(oci))
+    if vOpp == EBAD || vNext == EBAD || vPrev == EBAD { fail dracoError("Decoding failed: bad prediction corner.") }
+    let eOpp = encVertexToData(st, ad, vOpp.to_u64())
+    let eNextD = encVertexToData(st, ad, vNext.to_u64())
+    let ePrevD = encVertexToData(st, ad, vPrev.to_u64())
+    if eOpp < 0i64 || eNextD < 0i64 || ePrevD < 0i64 { return false }
+    if eOpp.to_u64() < dataEntry && eNextD.to_u64() < dataEntry && ePrevD.to_u64() < dataEntry {
+        let oo = eOpp.to_u64() * ncomp
+        let on = eNextD.to_u64() * ncomp
+        let op = ePrevD.to_u64() * ncomp
+        let c: u64 = 0
+        while c < ncomp {
+            let r = wsub64(wadd64(data[on + c], data[op + c]), data[oo + c])
+            pred[c] = wrapI32v(r)
+            c += 1u64
+        }
+        return true
+    }
+    false
+}
+
+priv fn ebDeltaCompute(mut out: Vec<i64>, corr: Vec<i64>, ncomp: u64, entries: u64, sc: EBSc) {
+    let zeros = Vec.filled(ncomp, 0i64)
+    let pred = Vec.filled(ncomp, 0i64)
+    let p: u64 = 0
+    while p < entries {
+        let c: u64 = 0
+        if p == 0u64 {
+            while c < ncomp { pred[c] = 0i64; c += 1u64 }
+        } else {
+            while c < ncomp { pred[c] = out[(p - 1u64) * ncomp + c]; c += 1u64 }
+        }
+        ebApplyTransform(sc, ncomp, pred, corr, p * ncomp, mut out, p * ncomp)
+        p += 1u64
+    }
+}
+
+priv fn ebParallelogramCompute(mut out: Vec<i64>, corr: Vec<i64>, ncomp: u64, entries: u64, sc: EBSc, st: EState, kind: u8, ad: i64) fails { LoadError } {
+    let pred = Vec.filled(ncomp, 0i64)
+    ebApplyTransform(sc, ncomp, pred, corr, 0u64, mut out, 0u64)
+    let p: u64 = 1u64
+    while p < entries {
+        let corner = encDataToCorner(st, ad, p)
+        if corner == EBAD { fail dracoError("Decoding failed: bad prediction corner.") }
+        let tmp = Vec.filled(ncomp, 0i64)
+        let ok = ebParallelogramPred(st, kind, ad, p, corner, ncomp, out, mut tmp)?
+        if ok {
+            if sc.transform == 1i64 {
+                let c: u64 = 0
+                while c < ncomp {
+                    out[p * ncomp + c] = ebWrapOne(sc.wrap, tmp[c], corr[p * ncomp + c])
+                    c += 1u64
+                }
+            } else {
+                let r = octOriginal(sc.canonical, sc.box, tmp[0], tmp[1], corr[p * ncomp], corr[p * ncomp + 1u64])
+                out[p * ncomp] = r.0
+                out[p * ncomp + 1u64] = r.1
+            }
+        } else {
+            let c: u64 = 0
+            let prev = Vec.filled(ncomp, 0i64)
+            while c < ncomp { prev[c] = out[(p - 1u64) * ncomp + c]; c += 1u64 }
+            ebApplyTransform(sc, ncomp, prev, corr, p * ncomp, mut out, p * ncomp)
+        }
+        p += 1u64
+    }
+}
+
+priv fn ebMultiCompute(mut out: Vec<i64>, corr: Vec<i64>, ncomp: u64, entries: u64, sc: EBSc, st: EState, kind: u8, ad: i64) fails { LoadError } {
+    let zeros = Vec.filled(ncomp, 0i64)
+    let pred = Vec.filled(ncomp, 0i64)
+    ebApplyTransform(sc, ncomp, zeros, corr, 0u64, mut out, 0u64)
+    let numCorners = st.ct.vert.len()
+    let p: u64 = 1u64
+    while p < entries {
+        let startCorner = encDataToCorner(st, ad, p)
+        if startCorner == EBAD { fail dracoError("Decoding failed: bad prediction corner.") }
+        let c: u64 = 0
+        while c < ncomp { pred[c] = 0i64; c += 1u64 }
+        let count: u64 = 0
+        let corner = startCorner
+        let guard: u64 = 0
+        while corner != EBAD {
+            let tmp = Vec.filled(ncomp, 0i64)
+            if ebParallelogramPred(st, kind, ad, p, corner, ncomp, out, mut tmp)? {
+                let k: u64 = 0
+                while k < ncomp { pred[k] = addAsUnsigned32(pred[k], tmp[k]); k += 1u64 }
+                count += 1u64
+            }
+            let nc = chSwingRight(st, kind, ad, corner)
+            if nc == startCorner { break }
+            corner = nc
+            guard += 1u64
+            if guard > numCorners + 4u64 { fail dracoError("Decoding failed: prediction ring does not end.") }
+        }
+        let pv = Vec.filled(ncomp, 0i64)
+        if count == 0u64 {
+            let k: u64 = 0
+            while k < ncomp { pv[k] = out[(p - 1u64) * ncomp + k]; k += 1u64 }
+        } else {
+            let k: u64 = 0
+            while k < ncomp { pv[k] = wrapI32v(wdivI64(pred[k], count.to_i64())); k += 1u64 }
+        }
+        ebApplyTransform(sc, ncomp, pv, corr, p * ncomp, mut out, p * ncomp)
+        p += 1u64
+    }
+}
+
+priv fn ebConstrainedCompute(mut out: Vec<i64>, corr: Vec<i64>, ncomp: u64, entries: u64, sc: EBSc, st: EState, kind: u8, ad: i64) fails { LoadError } {
+    let zeros = Vec.filled(ncomp, 0i64)
+    let predVals = Vec.with_capacity<Vec<i64>>(4u64)
+    let i0: u64 = 0
+    while i0 < 4u64 {
+        predVals.push(Vec.filled(ncomp, 0i64))
+        i0 += 1u64
+    }
+    ebApplyTransform(sc, ncomp, zeros, corr, 0u64, mut out, 0u64)
+    let creasePos = Vec.filled(4u64, 0u64)
+    let multi = Vec.filled(ncomp, 0i64)
+    let numCorners = st.ct.vert.len()
+    let p: u64 = 1u64
+    while p < entries {
+        let startCorner = encDataToCorner(st, ad, p)
+        if startCorner == EBAD { fail dracoError("Decoding failed: bad prediction corner.") }
+        let corner0 = startCorner
+        let numPara: u64 = 0
+        let firstPass = true
+        let guard: u64 = 0
+        while corner0 != EBAD {
+            guard += 1u64
+            if guard > numCorners * 2u64 + 8u64 { fail dracoError("Decoding failed: prediction ring does not end.") }
+            if numPara < 4u64 {
+                let tmp = Vec.filled(ncomp, 0i64)
+                if ebParallelogramPred(st, kind, ad, p, corner0, ncomp, out, mut tmp)? {
+                    predVals[numPara] = tmp
+                    numPara += 1u64
+                    if numPara == 4u64 { break }
+                }
+            }
+            if firstPass {
+                corner0 = chSwingLeft(st, kind, ad, corner0)
+            } else {
+                corner0 = chSwingRight(st, kind, ad, corner0)
+            }
+            if corner0 == startCorner { break }
+            if corner0 == EBAD && firstPass {
+                firstPass = false
+                corner0 = chSwingRight(st, kind, ad, startCorner)
+            }
+        }
+        let numUsed: u64 = 0
+        if numPara > 0u64 {
+            let c: u64 = 0
+            while c < ncomp { multi[c] = 0i64; c += 1u64 }
+            let j: u64 = 0
+            while j < numPara {
+                let context = numPara - 1u64
+                let pos = creasePos[context]
+                creasePos[context] = pos + 1u64
+                if pos >= sc.crease[context].len() { fail dracoError("Decoding failed: not enough crease flags.") }
+                if sc.crease[context][pos] == 0u8 {
+                    numUsed += 1u64
+                    let c2: u64 = 0
+                    while c2 < ncomp {
+                        multi[c2] = addAsUnsigned32(multi[c2], predVals[j][c2])
+                        c2 += 1u64
+                    }
+                }
+                j += 1u64
+            }
+        }
+        let pv = Vec.filled(ncomp, 0i64)
+        if numUsed == 0u64 {
+            let c3: u64 = 0
+            while c3 < ncomp { pv[c3] = out[(p - 1u64) * ncomp + c3]; c3 += 1u64 }
+        } else {
+            let c4: u64 = 0
+            while c4 < ncomp { pv[c4] = wrapI32v(wdivI64(multi[c4], numUsed.to_i64())); c4 += 1u64 }
+        }
+        ebApplyTransform(sc, ncomp, pv, corr, p * ncomp, mut out, p * ncomp)
+        p += 1u64
+    }
+}
+
+priv fn ebAbs64(v: i64) -> i64 {
+    if v < 0i64 {
+        if v == -9223372036854775808i64 { return 9223372036854775807i64 }
+        return -v
+    }
+    v
+}
+
+priv fn ebIntSqrt(number: u64) -> u64 {
+    if number == 0u64 { return 0u64 }
+    let act = number
+    let root: u64 = 1u64
+    while act >= 2u64 {
+        root = wmulU(root, 2u64)
+        act = act / 4u64
+    }
+    let loops: u64 = 0
+    while loops < 128u64 {
+        root = (waddU(root, number / root)) / 2u64
+        if wmulU(root, root) <= number { return root }
+        loops += 1u64
+    }
+    root
+}
+
+priv fn ebEntryAtVertex(st: EState, ad: i64, vert: u32) -> i64 fails { LoadError } {
+    if vert == EBAD { fail dracoError("Decoding failed: bad prediction vertex.") }
+    let n = encVertCount(st, ad)
+    if vert.to_u64() >= n { fail dracoError("Decoding failed: bad prediction vertex.") }
+    encVertexToData(st, ad, vert.to_u64())
+}
+
+priv fn ebPosVec(st: EState, posIdx: u64, entryId: u64) -> (i64, i64, i64) fails { LoadError } {
+    if posIdx >= st.attrs.len() { fail dracoError("Decoding failed: the position attribute is missing.") }
+    if entryId >= st.pointIds.len() { fail dracoError("Decoding failed: bad prediction entry.") }
+    let point = st.pointIds[entryId].to_u64()
+    if point >= st.numPoints { fail dracoError("Decoding failed: bad prediction point.") }
+    if point >= st.attrs[posIdx].pointMap.len() { fail dracoError("Decoding failed: bad position mapping.") }
+    let pe = st.attrs[posIdx].pointMap[point].to_u64()
+    let pdat = st.attrs[posIdx].portable
+    if pe * 3u64 + 2u64 >= pdat.len() { fail dracoError("Decoding failed: bad position mapping.") }
+    (pdat[pe * 3u64], pdat[pe * 3u64 + 1u64], pdat[pe * 3u64 + 2u64])
+}
+
+priv fn ebPosForCorner(st: EState, kind: u8, ad: i64, posIdx: u64, corner: u32) -> (i64, i64, i64) fails { LoadError } {
+    let vert = chVert(st, kind, ad, corner)
+    if vert == EBAD { fail dracoError("Decoding failed: bad prediction corner.") }
+    let dataId = ebEntryAtVertex(st, ad, vert)?
+    if dataId < 0i64 { fail dracoError("Decoding failed: bad prediction entry.") }
+    let maxEntries = encNumValues(st, ad)
+    if dataId.to_u64() >= maxEntries { fail dracoError("Decoding failed: bad prediction entry.") }
+    ebPosVec(st, posIdx, dataId.to_u64())?
+}
+
+priv fn ebTexPortableCompute(mut out: Vec<i64>, corr: Vec<i64>, entries: u64, mut sc: EBSc, st: EState, kind: u8, ad: i64, posIdx: u64) fails { LoadError } {
+    let predicted = Vec.filled(2u64, 0i64)
+    let p: u64 = 0
+    while p < entries {
+        let corner = encDataToCorner(st, ad, p)
+        if corner == EBAD { fail dracoError("Decoding failed: bad prediction corner.") }
+        let nextCorner = eNext(corner)
+        let prevCorner = ePrev(corner)
+        let nextVert = chVert(st, kind, ad, nextCorner)
+        let prevVert = chVert(st, kind, ad, prevCorner)
+        let nextData = ebEntryAtVertex(st, ad, nextVert)?
+        let prevData = ebEntryAtVertex(st, ad, prevVert)?
+        let p64 = p.to_i64()
+        let usedPos = false
+        if prevData < p64 && nextData < p64 {
+            let nd = nextData.to_u64()
+            let pd = prevData.to_u64()
+            let nuv0 = out[nd * 2u64]
+            let nuv1 = out[nd * 2u64 + 1u64]
+            let puv0 = out[pd * 2u64]
+            let puv1 = out[pd * 2u64 + 1u64]
+            if puv0 == nuv0 && puv1 == nuv1 {
+                predicted[0] = puv0
+                predicted[1] = puv1
+                usedPos = true
+            } else {
+                let tip = ebPosVec(st, posIdx, p)?
+                let nxt = ebPosVec(st, posIdx, nd)?
+                let prv = ebPosVec(st, posIdx, pd)?
+                let pn0 = wsub64(prv.0, nxt.0)
+                let pn1 = wsub64(prv.1, nxt.1)
+                let pn2 = wsub64(prv.2, nxt.2)
+                let pnNorm2Sq = waddU(waddU(wmulU(pn0.to_u64(), pn0.to_u64()), wmulU(pn1.to_u64(), pn1.to_u64())), wmulU(pn2.to_u64(), pn2.to_u64()))
+                if pnNorm2Sq != 0u64 {
+                    let cn0 = wsub64(tip.0, nxt.0)
+                    let cn1 = wsub64(tip.1, nxt.1)
+                    let cn2 = wsub64(tip.2, nxt.2)
+                    let cnDotPn = wadd64(wadd64(wmul64(pn0, cn0), wmul64(pn1, cn1)), wmul64(pn2, cn2))
+                    let pnUv0 = wsub64(puv0, nuv0)
+                    let pnUv1 = wsub64(puv1, nuv1)
+                    let nAbsMax = if ebAbs64(nuv0) > ebAbs64(nuv1) { ebAbs64(nuv0) } else { ebAbs64(nuv1) }
+                    if nAbsMax.to_u64() > 9223372036854775807u64 / pnNorm2Sq {
+                        fail dracoError("Decoding failed: texture coordinate prediction overflows.")
+                    }
+                    let pnUvAbsMax = if ebAbs64(pnUv0) > ebAbs64(pnUv1) { ebAbs64(pnUv0) } else { ebAbs64(pnUv1) }
+                    if pnUvAbsMax == 0i64 { fail dracoError("Decoding failed: bad texture coordinate prediction.") }
+                    if ebAbs64(cnDotPn).to_u64() > 9223372036854775807u64 / pnUvAbsMax.to_u64() {
+                        fail dracoError("Decoding failed: texture coordinate prediction overflows.")
+                    }
+                    let pnNormI = wrapI64b(pnNorm2Sq)
+                    let xUv0 = wadd64(wmul64(nuv0, pnNormI), wmul64(cnDotPn, pnUv0))
+                    let xUv1 = wadd64(wmul64(nuv1, pnNormI), wmul64(cnDotPn, pnUv1))
+                    let pnAbsMax = ebAbs64(pn0)
+                    let pnAbs1 = if ebAbs64(pn1) > pnAbsMax { ebAbs64(pn1) } else { pnAbsMax }
+                    let pnAbs2 = if ebAbs64(pn2) > pnAbs1 { ebAbs64(pn2) } else { pnAbs1 }
+                    if pnAbs2 == 0i64 { fail dracoError("Decoding failed: bad texture coordinate prediction.") }
+                    if ebAbs64(cnDotPn).to_u64() > 9223372036854775807u64 / pnAbs2.to_u64() {
+                        fail dracoError("Decoding failed: texture coordinate prediction overflows.")
+                    }
+                    let xp0 = wadd64(nxt.0, wdivI64(wmul64(cnDotPn, pn0), pnNormI))
+                    let xp1 = wadd64(nxt.1, wdivI64(wmul64(cnDotPn, pn1), pnNormI))
+                    let xp2 = wadd64(nxt.2, wdivI64(wmul64(cnDotPn, pn2), pnNormI))
+                    let cx0 = wsub64(tip.0, xp0)
+                    let cx1 = wsub64(tip.1, xp1)
+                    let cx2 = wsub64(tip.2, xp2)
+                    let cxNorm2Sq = waddU(waddU(wmulU(cx0.to_u64(), cx0.to_u64()), wmulU(cx1.to_u64(), cx1.to_u64())), wmulU(cx2.to_u64(), cx2.to_u64()))
+                    let normSq = ebIntSqrt(wmulU(cxNorm2Sq, pnNorm2Sq))
+                    let normI = wrapI64b(normSq)
+                    let cxUv0 = wmul64(pnUv1, normI)
+                    let cxUv1 = wmul64(wneg64(pnUv0), normI)
+                    if sc.orientations.len() == 0u64 { fail dracoError("Decoding failed: not enough orientation bits.") }
+                    let olen = sc.orientations.len()
+                    let orient = sc.orientations[olen - 1u64]
+                    sc.orientations.truncate(olen - 1u64)
+                    if orient != 0u8 {
+                        predicted[0] = wrapI32v(wdivI64(wrapI64b(waddU(wrapU64(xUv0), wrapU64(cxUv0))), pnNormI))
+                        predicted[1] = wrapI32v(wdivI64(wrapI64b(waddU(wrapU64(xUv1), wrapU64(cxUv1))), pnNormI))
+                    } else {
+                        predicted[0] = wrapI32v(wdivI64(wrapI64b(wsubU(wrapU64(xUv0), wrapU64(cxUv0))), pnNormI))
+                        predicted[1] = wrapI32v(wdivI64(wrapI64b(wsubU(wrapU64(xUv1), wrapU64(cxUv1))), pnNormI))
+                    }
+                    usedPos = true
+                }
+            }
+        }
+        if !usedPos {
+            let off: i64 = 0i64
+            if prevData < p64 { off = prevData * 2i64 }
+            if nextData < p64 {
+                off = nextData * 2i64
+            } else {
+                if p > 0u64 {
+                    off = (p.to_i64() - 1i64) * 2i64
+                } else {
+                    predicted[0] = 0i64
+                    predicted[1] = 0i64
+                    off = -1i64
+                }
+            }
+            if off >= 0i64 {
+                predicted[0] = out[off.to_u64()]
+                predicted[1] = out[off.to_u64() + 1u64]
+            }
+        }
+        ebApplyTransform(sc, 2u64, predicted, corr, p * 2u64, mut out, p * 2u64)
+        p += 1u64
+    }
+}
+
+priv fn ebGeoNormalCompute(mut out: Vec<i64>, corr: Vec<i64>, entries: u64, mut sc: EBSc, st: EState, kind: u8, ad: i64, posIdx: u64) fails { LoadError } {
+    let box = sc.box
+    let maxValue = box.maxq - 1i64
+    let __center = box.center
+    let __ = __center
+    let numCorners = st.ct.vert.len()
+    let p: u64 = 0
+    while p < entries {
+        let corner = encDataToCorner(st, ad, p)
+        if corner == EBAD { fail dracoError("Decoding failed: bad prediction corner.") }
+        let posCent = ebPosForCorner(st, kind, ad, posIdx, corner)?
+        let n0: i64 = 0i64
+        let n1: i64 = 0i64
+        let n2: i64 = 0i64
+        let start = corner
+        let cur0 = corner
+        let leftTrav = true
+        let guard: u64 = 0
+        while cur0 != EBAD {
+            guard += 1u64
+            if guard > numCorners * 2u64 + 8u64 { fail dracoError("Decoding failed: prediction ring does not end.") }
+            let cNext = eNext(cur0)
+            let cPrev = ePrev(cur0)
+            let posNext = ebPosForCorner(st, kind, ad, posIdx, cNext)?
+            let posPrev = ebPosForCorner(st, kind, ad, posIdx, cPrev)?
+            let dn0 = wsub64(posNext.0, posCent.0)
+            let dn1 = wsub64(posNext.1, posCent.1)
+            let dn2 = wsub64(posNext.2, posCent.2)
+            let dp0 = wsub64(posPrev.0, posCent.0)
+            let dp1 = wsub64(posPrev.1, posCent.1)
+            let dp2 = wsub64(posPrev.2, posCent.2)
+            let cr0 = wsub64(wmul64(dn1, dp2), wmul64(dn2, dp1))
+            let cr1 = wsub64(wmul64(dn2, dp0), wmul64(dn0, dp2))
+            let cr2 = wsub64(wmul64(dn0, dp1), wmul64(dn1, dp0))
+            n0 = wadd64(n0, cr0)
+            n1 = wadd64(n1, cr1)
+            n2 = wadd64(n2, cr2)
+            if leftTrav {
+                let nx = chSwingLeft(st, kind, ad, cur0)
+                if nx == EBAD {
+                    cur0 = chSwingRight(st, kind, ad, start)
+                    leftTrav = false
+                } else if nx == start {
+                    cur0 = EBAD
+                } else {
+                    cur0 = nx
+                }
+            } else {
+                cur0 = chSwingRight(st, kind, ad, cur0)
+            }
+        }
+        // Convert to int32 with the abs sum clamped to 2^29.
+        let upper: i64 = 536870912i64
+        let absSum = ebAbsSum3(n0, n1, n2)
+        let f0 = n0
+        let f1 = n1
+        let f2 = n2
+        if absSum > upper {
+            let quot = absSum / upper
+            f0 = wdivI64(n0, quot)
+            f1 = wdivI64(n1, quot)
+            f2 = wdivI64(n2, quot)
+        }
+        let v0 = wrapI32v(f0)
+        let v1 = wrapI32v(f1)
+        let v2 = wrapI32v(f2)
+        // CanonicalizeIntegerVector
+        let av0 = ebAbs64(v0)
+        let av1 = ebAbs64(v1)
+        let av2 = ebAbs64(v2)
+        let vecAbsSum = av0 + av1 + av2
+        let c0: i64 = 0i64
+        let c1: i64 = 0i64
+        let c2: i64 = 0i64
+        if vecAbsSum == 0i64 {
+            c0 = box.center
+            c1 = 0i64
+            c2 = 0i64
+        } else {
+            c0 = wrapI32v(wdivI64(wmul64(v0, box.center), vecAbsSum))
+            c1 = wrapI32v(wdivI64(wmul64(v1, box.center), vecAbsSum))
+            let rest = box.center - ebAbs64(c0) - ebAbs64(c1)
+            if v2 >= 0i64 { c2 = wrapI32v(rest) } else { c2 = wrapI32v(-rest) }
+        }
+        // Normal flip bit
+        let flipped = ransBitDecode(mut sc.flip)
+        let q0 = if flipped { wrapI32v(-c0) } else { c0 }
+        let q1 = if flipped { wrapI32v(-c1) } else { c1 }
+        let q2 = if flipped { wrapI32v(-c2) } else { c2 }
+        // IntegerVectorToQuantizedOctahedralCoords
+        let s = 0i64
+        let tt = 0i64
+        if q0 >= 0i64 {
+            s = q1 + box.center
+            tt = q2 + box.center
+        } else {
+            if q1 < 0i64 { s = ebAbs64(q2) } else { s = maxValue - ebAbs64(q2) }
+            if q2 < 0i64 { tt = ebAbs64(q1) } else { tt = maxValue - ebAbs64(q1) }
+        }
+        // CanonicalizeOctahedralCoords
+        let cs = s
+        let ctv = tt
+        if ((s == 0i64 && tt == 0i64) || (s == 0i64 && tt == maxValue) || (s == maxValue && tt == 0i64)) {
+            cs = maxValue
+            ctv = maxValue
+        } else if s == 0i64 && tt > box.center {
+            ctv = box.center - (tt - box.center)
+        } else if s == maxValue && tt < box.center {
+            ctv = box.center + (box.center - tt)
+        } else if tt == maxValue && s < box.center {
+            cs = box.center + (box.center - s)
+        } else if tt == 0i64 && s > box.center {
+            cs = box.center - (s - box.center)
+        }
+        let pred = Vec.with_capacity<i64>(2u64)
+        pred.push(cs)
+        pred.push(ctv)
+        let r = octOriginal(sc.canonical, box, cs, ctv, corr[p * 2u64], corr[p * 2u64 + 1u64])
+        out[p * 2u64] = r.0
+        out[p * 2u64 + 1u64] = r.1
+        p += 1u64
+    }
+}
+
+priv fn ebAbsSum3(a: i64, b: i64, c: i64) -> i64 {
+    let res: i64 = 0i64
+    let vals = Vec.with_capacity<i64>(3u64)
+    vals.push(a)
+    vals.push(b)
+    vals.push(c)
+    let i: u64 = 0
+    while i < 3u64 {
+        let nxt = ebAbs64(vals[i])
+        if res > 9223372036854775807i64 - nxt { return 9223372036854775807i64 }
+        res += nxt
+        i += 1u64
+    }
+    res
+}
+
+priv fn ebDecodeAttrPortable(mut b: DBuf, mut st: EState, attrIdx: u64, kind: u8, ad: i64) fails { LoadError } {
+    let seq = st.attrs[attrIdx].decoderType
+    let entries = encNumValues(st, ad)
+    let ncompAttr = st.attrs[attrIdx].numComponents.to_u64()
+    if seq == 0u8 {
+        let count = entries * ncompAttr
+        if entries > DRACO_MAX_POINTS || count > DRACO_MAX_VALUES { fail dracoError("Decoding failed: the attribute is too large.") }
+        let vals = Vec.with_capacity<f64>(count)
+        let i: u64 = 0
+        let dt = st.attrs[attrIdx].dataType
+        while i < count {
+            vals.push(readGenericValue(mut b, dt)?)
+            i += 1u64
+        }
+        st.attrs[attrIdx].values = vals
+        st.attrs[attrIdx].hasEdgeValues = true
+        return
+    }
+    let vc = if seq == 3u8 { 2u64 } else { ncompAttr }
+    let numValues = entries * vc
+    if entries > DRACO_MAX_POINTS || numValues > DRACO_MAX_VALUES { fail dracoError("Decoding failed: the attribute is too large.") }
+    let sc = ebCreateScheme(mut b, seq)?
+    let posIdx: i64 = -1i64
+    if ebSchemeNeedsPos(sc) {
+        let pi = ebFindPosAttr(st)
+        if pi < 0i64 { fail dracoError("Decoding failed: the position attribute is missing.") }
+        if st.attrs[pi.to_u64()].numComponents != 3u8 { fail dracoError("Decoding failed: bad position attribute.") }
+        if !st.attrs[pi.to_u64()].hasPortable { fail dracoError("Decoding failed: the position attribute is not decoded yet.") }
+        posIdx = pi
+    }
+    if seq == 3u8 && sc.kind == 5u8 { fail dracoError("Decoding failed: bad normal prediction scheme.") }
+    let compressed = readU8(mut b)?
+    let syms = Vec.with_capacity<u32>(numValues)
+    if compressed > 0u8 {
+        let decoded = decodeSymbols(mut b, numValues, vc)?
+        if decoded.len() != numValues { fail dracoError("Decoding failed: wrong number of attribute symbols.") }
+        let i: u64 = 0
+        while i < numValues {
+            syms.push(decoded[i])
+            i += 1u64
+        }
+    } else {
+        let numBytes = readU8(mut b)?
+        if numBytes == 0u8 || numBytes > 4u8 { fail dracoError("Decoding failed: bad integer byte width.") }
+        let need = numBytes.to_u64() * numValues
+        if need > dRemaining(b) { fail dracoError("Decoding failed: the attribute values are past the end of the buffer.") }
+        let i: u64 = 0
+        while i < numValues {
+            let v: u32 = 0u32
+            let k: u8 = 0u8
+            while k < numBytes {
+                let byte = readU8(mut b)?
+                v = v | (byte.to_u32() << (8u32 * k.to_u32()))
+                k += 1u8
+            }
+            syms.push(v)
+            i += 1u64
+        }
+    }
+    let positive = sc.kind != 0u8 && (sc.transform == 2i64 || sc.transform == 3i64)
+    let corr = Vec.with_capacity<i64>(numValues)
+    let i2: u64 = 0
+    if positive {
+        while i2 < numValues {
+            corr.push(wrapI32v(syms[i2].to_i64()))
+            i2 += 1u64
+        }
+    } else {
+        while i2 < numValues {
+            let s = syms[i2]
+            let mag = (s >> 1u32).to_i64()
+            if (s & 1u32) == 0u32 {
+                corr.push(mag)
+            } else {
+                corr.push(-mag - 1i64)
+            }
+            i2 += 1u64
+        }
+    }
+    if sc.kind != 0u8 {
+        ebDecodeSchemeData(mut b, mut sc, entries, st.ct.vert.len(), st.minor)?
+    }
+    let out = Vec.filled(numValues, 0i64)
+    if sc.kind == 0u8 {
+        let j: u64 = 0
+        while j < numValues {
+            out[j] = corr[j]
+            j += 1u64
+        }
+    } else if sc.kind == 1u8 {
+        ebDeltaCompute(mut out, corr, vc, entries, sc)
+    } else if sc.kind == 2u8 {
+        ebParallelogramCompute(mut out, corr, vc, entries, sc, st, kind, ad)?
+    } else if sc.kind == 3u8 {
+        ebMultiCompute(mut out, corr, vc, entries, sc, st, kind, ad)?
+    } else if sc.kind == 4u8 {
+        ebConstrainedCompute(mut out, corr, vc, entries, sc, st, kind, ad)?
+    } else if sc.kind == 5u8 {
+        ebTexPortableCompute(mut out, corr, entries, mut sc, st, kind, ad, posIdx.to_u64())?
+    } else if sc.kind == 6u8 {
+        ebGeoNormalCompute(mut out, corr, entries, mut sc, st, kind, ad, posIdx.to_u64())?
+    } else {
+        fail dracoError("Decoding failed: unknown prediction scheme.")
+    }
+    st.attrs[attrIdx].portable = out
+    st.attrs[attrIdx].hasPortable = true
+}
+
+priv fn ebDecodeAttrTransform(mut b: DBuf, mut st: EState, attrIdx: u64) fails { LoadError } {
+    let seq = st.attrs[attrIdx].decoderType
+    if seq == 0u8 { return }
+    let pdat = st.attrs[attrIdx].portable
+    if seq == 1u8 {
+        let dt = st.attrs[attrIdx].dataType
+        if dt < DRACO_DT_INT8 || dt > DRACO_DT_UINT32 { fail dracoError("Decoding failed: the integer decoder needs an integer attribute.") }
+        let vals = Vec.with_capacity<f64>(pdat.len())
+        let i: u64 = 0
+        while i < pdat.len() {
+            vals.push(wrapToType(pdat[i], dt))
+            i += 1u64
+        }
+        st.attrs[attrIdx].values = vals
+        return
+    }
+    let ncomp = st.attrs[attrIdx].numComponents.to_u64()
+    if seq == 2u8 {
+        let mins = Vec.with_capacity<f32>(ncomp)
+        let c: u64 = 0
+        while c < ncomp {
+            mins.push(readF32(mut b)?)
+            c += 1u64
+        }
+        let range = readF32(mut b)?
+        let bits = readU8(mut b)?
+        if bits < 1u8 || bits > 30u8 { fail dracoError("Decoding failed: bad quantization bits.") }
+        let maxq = (1u64 << bits.to_u64()) - 1u64
+        let delta: f32 = range / maxq.to_f32()
+        let vals = Vec.with_capacity<f64>(pdat.len())
+        let i: u64 = 0
+        while i < pdat.len() {
+            let ch = i % ncomp
+            let qf: f32 = pdat[i].to_f32()
+            let v: f32 = qf * delta + mins[ch]
+            vals.push(v.to_f64())
+            i += 1u64
+        }
+        st.attrs[attrIdx].values = vals
+        return
+    }
+    // seq == 3, normal octahedral coordinates back to unit vectors
+    let bits = readU8(mut b)?
+    if bits < 2u8 || bits > 30u8 { fail dracoError("Decoding failed: bad normal quantization bits.") }
+    let maxq = (1u64 << bits.to_u64()) - 1u64
+    let maxValue = maxq - 1u64
+    if maxValue == 0u64 { fail dracoError("Decoding failed: bad normal quantization bits.") }
+    let dequant: f32 = 2.0f32 / maxValue.to_f32()
+    let entries = pdat.len() / 2u64
+    let vals = Vec.with_capacity<f64>(entries * 3u64)
+    let i: u64 = 0
+    while i < entries {
+        let sv = pdat[i * 2u64]
+        let tv = pdat[i * 2u64 + 1u64]
+        let inS: f32 = sv.to_f32() * dequant - 1.0f32
+        let inT: f32 = tv.to_f32() * dequant - 1.0f32
+        let y0: f32 = inS
+        let z0: f32 = inT
+        let x: f32 = 1.0f32 - std.f32.abs(y0) - std.f32.abs(z0)
+        let xo0: f32 = -x
+        let xo: f32 = if xo0 < 0.0f32 { 0.0f32 } else { xo0 }
+        let y: f32 = if y0 < 0.0f32 { y0 + xo } else { y0 - xo }
+        let z: f32 = if z0 < 0.0f32 { z0 + xo } else { z0 - xo }
+        let norm: f32 = x * x + y * y + z * z
+        if norm < 1e-6f32 {
+            vals.push(0.0)
+            vals.push(0.0)
+            vals.push(0.0)
+        } else {
+            let d: f32 = 1.0f32 / std.f32.sqrt(norm)
+            vals.push((x * d).to_f64())
+            vals.push((y * d).to_f64())
+            vals.push((z * d).to_f64())
+        }
+        i += 1u64
+    }
+    st.attrs[attrIdx].values = vals
+}
+
+priv fn decodeEdgeAttributes(mut b: DBuf, mut st: EState) fails { LoadError } {
+    let numCorners = st.ct.vert.len()
+    let baseVerts = st.ct.left.len()
+    let numDecoders = readU8(mut b)?.to_u64()
+    if numDecoders > 64u64 { fail dracoError("Decoding failed: too many attribute decoders.") }
+    if numDecoders > dRemaining(b) + 1u64 { fail dracoError("Decoding failed: bad attribute decoder count.") }
+    let posUsed = false
+    let d: u64 = 0
+    while d < numDecoders {
+        let raw = readU8(mut b)?
+        let attData: i64 = if raw >= 128u8 { raw.to_i64() - 256i64 } else { raw.to_i64() }
+        let kind = readU8(mut b)?
+        let traversal = readU8(mut b)?
+        if attData < -1i64 { fail dracoError("Decoding failed: bad attribute data id.") }
+        if attData >= 0i64 && attData.to_u64() >= st.attrData.len() { fail dracoError("Decoding failed: bad attribute data id.") }
+        if kind > 1u8 { fail dracoError("Decoding failed: bad attribute decoder type.") }
+        if traversal > 1u8 { fail dracoError("Decoding failed: bad attribute traversal method.") }
+        if kind == 1u8 && (attData < 0i64 || traversal != 0u8) { fail dracoError("Decoding failed: bad attribute corner decoder.") }
+        if attData < 0i64 {
+            if posUsed { fail dracoError("Decoding failed: duplicate position attribute decoder.") }
+            // A local copy is avoided: there is at most one decoder for position data.
+        } else {
+            let ai = attData.to_u64()
+            if st.attrData[ai].hasDecoder { fail dracoError("Decoding failed: duplicate attribute data decoder.") }
+            st.attrData[ai].hasDecoder = true
+            if kind == 0u8 { st.attrData[ai].isConnectivityUsed = false }
+        }
+        st.decoders.push(EDecoder { attData, kind, traversal })
+        d += 1u64
+    }
+    // Decode the attribute descriptors and sequential decoder types of each decoder.
+    d = 0
+    while d < numDecoders {
+        let numAttrs = readVarint(mut b, 5u64)?
+        if numAttrs == 0u64 { fail dracoError("Decoding failed: the decoder has no attributes.") }
+        if numAttrs > 5u64 * dRemaining(b) { fail dracoError("Decoding failed: too many attributes.") }
+        let totalAttrs = st.attrs.len() + numAttrs
+        if totalAttrs > 64u64 { fail dracoError("Decoding failed: too many attributes.") }
+        let j: u64 = 0
+        while j < numAttrs {
+            let attType = readU8(mut b)?
+            let dataType = readU8(mut b)?
+            let numComponents = readU8(mut b)?
+            let normalized = readU8(mut b)?
+            if attType >= 5u8 { fail dracoError("Decoding failed: bad attribute type.") }
+            if dataType == 0u8 || dataType > 11u8 { fail dracoError("Decoding failed: bad attribute data type.") }
+            if numComponents == 0u8 { fail dracoError("Decoding failed: bad attribute component count.") }
+            let uniqueId = readVarint(mut b, 5u64)?
+            st.attrs.push(DAttr { attType, dataType, numComponents, normalized: normalized > 0u8, uniqueId })
+            let idx = st.attrs.len() - 1u64
+            st.decoders[d].attrs.push(idx)
+            j += 1u64
+        }
+        j = 0
+        while j < numAttrs {
+            let decoderType = readU8(mut b)?
+            if decoderType > 3u8 { fail dracoError("Decoding failed: unknown attribute decoder.") }
+            let attrIdx = st.decoders[d].attrs[j]
+            if decoderType == 2u8 && st.attrs[attrIdx].dataType != EB_DT_FLOAT32 {
+                fail dracoError("Decoding failed: quantization needs a float attribute.")
+            }
+            if decoderType == 3u8 && (st.attrs[attrIdx].numComponents != 3u8 || st.attrs[attrIdx].dataType != EB_DT_FLOAT32) {
+                fail dracoError("Decoding failed: the normal decoder needs a float32 three component attribute.")
+            }
+            st.attrs[attrIdx].decoderType = decoderType
+            j += 1u64
+        }
+        d += 1u64
+    }
+    // Decode attributes decoder by decoder: sequence, portable values, transforms.
+    d = 0
+    while d < numDecoders {
+        let kind = st.decoders[d].kind
+        let ad = st.decoders[d].attData
+        let traversalMethod = st.decoders[d].traversal
+        let encSize = if ad < 0i64 { baseVerts } else {
+            let n = st.attrData[ad.to_u64()].numVerts
+            if n < baseVerts { baseVerts } else { n }
+        }
+        encReset(mut st, ad, encSize)
+        st.pointIds.truncate(0u64)
+        if traversalMethod == 1u8 {
+            traversePredictionDegree(mut st, kind, ad)?
+        } else {
+            traverseDepthFirst(mut st, kind, ad)?
+        }
+        // Point to attribute value index mapping.
+        let attrEntries = encNumValues(st, ad)
+        let pointMap = Vec.filled(st.numPoints, 0u32)
+        let f: u64 = 0
+        while f < st.ct.vert.len() / 3u64 {
+            let p: u64 = 0
+            while p < 3u64 {
+                let corner = (3u64 * f + p).to_u32()
+                let pointId = st.cornerToPoint[corner.to_u64()]
+                if pointId == EBAD || pointId.to_u64() >= st.numPoints { fail dracoError("Decoding failed: bad point id.") }
+                let vertId = chVert(st, kind, ad, corner)
+                if vertId == EBAD { fail dracoError("Decoding failed: bad attribute vertex.") }
+                if vertId.to_u64() >= encVertCount(st, ad) { fail dracoError("Decoding failed: bad attribute vertex.") }
+                let attEntry = encVertexToData(st, ad, vertId.to_u64())
+                if attEntry < 0i64 || attEntry.to_u64() >= st.numPoints || attEntry.to_u64() >= attrEntries { fail dracoError("Decoding failed: bad attribute value index.") }
+                pointMap[pointId.to_u64()] = attEntry.to_u32()
+                p += 1u64
+            }
+            f += 1u64
+        }
+        let na = st.decoders[d].attrs.len()
+        let a: u64 = 0
+        while a < na {
+            let attrIdx = st.decoders[d].attrs[a]
+            st.attrs[attrIdx].pointMap = pointMap.clone()
+            a += 1u64
+        }
+        // Portable attribute values, transform data and original format values.
+        a = 0
+        while a < na {
+            let attrIdx = st.decoders[d].attrs[a]
+            ebDecodeAttrPortable(mut b, mut st, attrIdx, kind, ad)?
+            a += 1u64
+        }
+        a = 0
+        while a < na {
+            let attrIdx = st.decoders[d].attrs[a]
+            ebDecodeAttrTransform(mut b, mut st, attrIdx)?
+            a += 1u64
+        }
+        d += 1u64
+    }
+    // Reorder every attribute from encoded value order into mesh point order.
+    let ai: u64 = 0
+    while ai < st.attrs.len() {
+        let ncomp = st.attrs[ai].numComponents.to_u64()
+        let src = st.attrs[ai].values
+        let ordered = Vec.with_capacity<f64>(st.numPoints * ncomp)
+        let p: u64 = 0
+        while p < st.numPoints {
+            let entry = st.attrs[ai].pointMap[p].to_u64()
+            let base = entry * ncomp
+            if base + ncomp > src.len() { fail dracoError("Decoding failed: bad attribute mapping.") }
+            let c: u64 = 0
+            while c < ncomp {
+                ordered.push(src[base + c])
+                c += 1u64
+            }
+            p += 1u64
+        }
+        st.attrs[ai].values = ordered
+        ai += 1u64
+    }
+}
+
+priv fn decodeEdgebreaker(mut b: DBuf, minor: u8) -> DMesh fails { LoadError } {
+    if minor != 2u8 { fail dracoError("Decoding failed: unsupported Draco edgebreaker bitstream version.") }
+    let st = EState { minor }
+    let travType = readU8(mut b)?
+    if travType > 2u8 { fail dracoError("Decoding failed: unknown edgebreaker traversal.") }
+    if travType == 1u8 { fail dracoError("Decoding failed: predictive edgebreaker traversal is not supported.") }
+    let numEncodedVertices = readVarint(mut b, 5u64)?
+    let numFaces = readVarint(mut b, 5u64)?
+    if numFaces > 1431655765u64 { fail dracoError("Decoding failed: too many faces.") }
+    if numFaces > dRemaining(b) * 64u64 + 64u64 { fail dracoError("Decoding failed: too many faces for the input.") }
+    if numEncodedVertices > 3u64 * numFaces { fail dracoError("Decoding failed: too many vertices.") }
+    if numEncodedVertices > DRACO_MAX_POINTS { fail dracoError("Decoding failed: too many vertices.") }
+    let minEdges = (3u64 * numFaces) / 2u64
+    let maxEdges: u64 = if numEncodedVertices >= 2u64 { (numEncodedVertices * (numEncodedVertices - 1u64)) / 2u64 } else { 0u64 }
+    if maxEdges < minEdges { fail dracoError("Decoding failed: impossible mesh connectivity.") }
+    let numAttrData = readU8(mut b)?.to_u64()
+    let numSymbols = readVarint(mut b, 5u64)?
+    if numFaces < numSymbols { fail dracoError("Decoding failed: bad symbol count.") }
+    if numFaces > numSymbols + numSymbols / 3u64 { fail dracoError("Decoding failed: bad symbol count.") }
+    let numSplitSymbols = readVarint(mut b, 5u64)?
+    if numSplitSymbols > numSymbols { fail dracoError("Decoding failed: bad split symbol count.") }
+    let numCorners = numFaces * 3u64
+    let maxNumVertices = numEncodedVertices + numSplitSymbols
+    if maxNumVertices > DRACO_MAX_POINTS { fail dracoError("Decoding failed: too many vertices.") }
+    st.ct = ECT {
+        vert: Vec.filled(numFaces * 3u64, EBAD),
+        opp: Vec.filled(numFaces * 3u64, EBAD),
+        left: Vec.with_capacity<u32>(maxNumVertices),
+    }
+    st.isVertHole = Vec.filled(maxNumVertices, 1u8)
+    // Topology split events.
+    let numTopSplits = readVarint(mut b, 5u64)?
+    if numTopSplits > numFaces { fail dracoError("Decoding failed: too many topology split events.") }
+    let splits = Vec.with_capacity<ESplit>(numTopSplits)
+    if numTopSplits > 0u64 {
+        let lastSource: u64 = 0
+        let i: u64 = 0
+        while i < numTopSplits {
+            let delta = readVarint(mut b, 5u64)?
+            let source = delta + lastSource
+            if source >= numSymbols { fail dracoError("Decoding failed: bad topology split source.") }
+            let delta2 = readVarint(mut b, 5u64)?
+            if delta2 > source { fail dracoError("Decoding failed: bad topology split id.") }
+            let splitId = source - delta2
+            if splitId >= numSymbols { fail dracoError("Decoding failed: bad topology split id.") }
+            lastSource = source
+            splits.push(ESplit { splitId, sourceId: source, sourceEdge: 0u32 })
+            i += 1u64
+        }
+        let startByte = b.pos
+        let bitOff: u64 = 0
+        i = 0
+        while i < numTopSplits {
+            splits[i].sourceEdge = bitAt(b, startByte, bitOff)
+            bitOff += 1u64
+            i += 1u64
+        }
+        let used = (bitOff + 7u64) / 8u64
+        let _ = dNeed(mut b, used)?
+    }
+    // Traversal preamble.
+    let symStartByte: u64 = 0
+    let symBitOff: u64 = 0
+    if travType == 0u8 {
+        let traversalSize = readVarint(mut b, 10u64)?
+        symStartByte = b.pos
+        if traversalSize > dRemaining(b) { fail dracoError("Decoding failed: the traversal is past the end of the buffer.") }
+        let _ = dNeed(mut b, traversalSize)?
+    }
+    let startFaceBits = EBits {}
+    let _ = ransBitStart(mut startFaceBits, mut b)?
+    let seamBits = Vec.with_capacity<EBits>(numAttrData)
+    let si: u64 = 0
+    while si < numAttrData {
+        let sb = EBits {}
+        let _ = ransBitStart(mut sb, mut b)?
+        seamBits.push(sb)
+        si += 1u64
+    }
+    let valSymbols = Vec.with_capacity<Vec<u32>>(6u64)
+    let valCounters = Vec.with_capacity<i64>(6u64)
+    let siCtx: u64 = 0
+    while siCtx < 6u64 {
+        let syms = Vec.new<u32>()
+        if travType == 2u8 {
+            let ns = readVarint(mut b, 5u64)?
+            if ns > numFaces { fail dracoError("Decoding failed: bad traversal symbol count.") }
+            if ns > 0u64 {
+                let decoded = decodeSymbols(mut b, ns, 1u64)?
+                let k: u64 = 0
+                while k < decoded.len() {
+                    syms.push(decoded[k])
+                    k += 1u64
+                }
+                valCounters.push(ns.to_i64())
+            } else {
+                valCounters.push(0i64)
+            }
+        }
+        valSymbols.push(syms)
+        siCtx += 1u64
+    }
+    let activeContext: i64 = -1i64
+    let lastSymbol: u32 = 0u32
+    let vertexValences = Vec.filled(maxNumVertices, 0i64)
+    let activeStack = Vec.with_capacity<u32>(64u64)
+    let splitActive = Vec.filled(numSymbols, EBAD)
+    let invalidVertices = Vec.with_capacity<u32>(16u64)
+    let removeInvalid = numAttrData == 0u64
+    let numFacesAdded: u64 = 0
+    let splitCount = splits.len()
+    let symbolId: u64 = 0
+    while symbolId < numSymbols {
+        let faceId = numFacesAdded
+        numFacesAdded += 1u64
+        let checkSplit = false
+        // Decode the symbol.
+        let symbol: u32 = 0u32
+        if travType == 0u8 {
+            let b0 = bitAt(b, symStartByte, symBitOff)
+            symBitOff += 1u64
+            if b0 == 0u32 {
+                symbol = 0u32
+            } else {
+                let s0 = bitAt(b, symStartByte, symBitOff)
+                symBitOff += 1u64
+                let s1 = bitAt(b, symStartByte, symBitOff)
+                symBitOff += 1u64
+                symbol = 1u32 | (s0 << 1u32) | (s1 << 2u32)
+            }
+        } else {
+            if activeContext >= 0i64 {
+                let ctx = activeContext.to_u64()
+                valCounters[ctx] -= 1i64
+                if valCounters[ctx] < 0i64 { fail dracoError("Decoding failed: the valence symbol stream is empty.") }
+                let symId = valSymbols[ctx][valCounters[ctx].to_u64()]
+                if symId > 4u32 { fail dracoError("Decoding failed: bad valence symbol.") }
+                symbol = ebTopologySymbol(symId)
+            } else {
+                symbol = 7u32
+            }
+        }
+        lastSymbol = symbol
+        if symbol == 0u32 {
+            // TOPOLOGY_C
+            if activeStack.len() == 0u64 { fail dracoError("Decoding failed: bad edgebreaker active stack.") }
+            let sn = activeStack.len()
+            let cornerA = activeStack[sn - 1u64]
+            let vertexX = eVert(st.ct, eNext(cornerA))
+            if !eValidVert(st.ct, vertexX) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            let leftMostX = eLeftMost(st.ct, vertexX)
+            let cornerB = eNext(leftMostX)
+            if cornerA == cornerB { fail dracoError("Decoding failed: degenerate edgebreaker face.") }
+            if eOpp(st.ct, cornerA) != EBAD || eOpp(st.ct, cornerB) != EBAD { fail dracoError("Decoding failed: edgebreaker corner already matched.") }
+            let corner = (3u64 * faceId).to_u32()
+            if corner.to_u64() + 2u64 >= st.ct.vert.len() { fail dracoError("Decoding failed: too many edgebreaker faces.") }
+            eSetOpp(mut st.ct, cornerA, corner + 1u32)
+            eSetOpp(mut st.ct, cornerB, corner + 2u32)
+            let vertAPrev = eVert(st.ct, ePrev(cornerA))
+            let vertBNext = eVert(st.ct, eNext(cornerB))
+            if !eValidVert(st.ct, vertAPrev) || !eValidVert(st.ct, vertBNext) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            if vertexX == vertAPrev || vertexX == vertBNext { fail dracoError("Decoding failed: degenerate edgebreaker face.") }
+            eMap(mut st.ct, corner, vertexX)
+            eMap(mut st.ct, corner + 1u32, vertBNext)
+            eMap(mut st.ct, corner + 2u32, vertAPrev)
+            eSetLeft(mut st.ct, vertAPrev, corner + 2u32)
+            st.isVertHole[vertexX.to_u64()] = 0u8
+            activeStack[sn - 1u64] = corner
+        } else if symbol == 3u32 || symbol == 5u32 {
+            // TOPOLOGY_L or TOPOLOGY_R
+            if activeStack.len() == 0u64 { fail dracoError("Decoding failed: bad edgebreaker active stack.") }
+            let sn = activeStack.len()
+            let cornerA = activeStack[sn - 1u64]
+            if eOpp(st.ct, cornerA) != EBAD { fail dracoError("Decoding failed: edgebreaker corner already matched.") }
+            let corner = (3u64 * faceId).to_u32()
+            if corner.to_u64() + 2u64 >= st.ct.vert.len() { fail dracoError("Decoding failed: too many edgebreaker faces.") }
+            let oppCorner = if symbol == 5u32 { corner + 2u32 } else { corner + 1u32 }
+            let cornerL = if symbol == 5u32 { corner + 1u32 } else { corner }
+            let cornerR = if symbol == 5u32 { corner } else { corner + 2u32 }
+            eSetOpp(mut st.ct, oppCorner, cornerA)
+            let newVert = eAddVertex(mut st.ct)
+            if st.ct.left.len() > maxNumVertices { fail dracoError("Decoding failed: too many edgebreaker vertices.") }
+            eMap(mut st.ct, oppCorner, newVert)
+            eSetLeft(mut st.ct, newVert, oppCorner)
+            let vertexR = eVert(st.ct, ePrev(cornerA))
+            if !eValidVert(st.ct, vertexR) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            eMap(mut st.ct, cornerR, vertexR)
+            eSetLeft(mut st.ct, vertexR, cornerR)
+            let vertexNext = eVert(st.ct, eNext(cornerA))
+            if !eValidVert(st.ct, vertexNext) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            eMap(mut st.ct, cornerL, vertexNext)
+            activeStack[sn - 1u64] = corner
+            checkSplit = true
+        } else if symbol == 1u32 {
+            // TOPOLOGY_S
+            if activeStack.len() == 0u64 { fail dracoError("Decoding failed: bad edgebreaker active stack.") }
+            let snB = activeStack.len()
+            let cornerB = activeStack[snB - 1u64]
+            activeStack.truncate(snB - 1u64)
+            if splitActive[symbolId] != EBAD {
+                activeStack.push(splitActive[symbolId])
+            }
+            if activeStack.len() == 0u64 { fail dracoError("Decoding failed: bad edgebreaker active stack.") }
+            let snA = activeStack.len()
+            let cornerA = activeStack[snA - 1u64]
+            if cornerA == cornerB { fail dracoError("Decoding failed: degenerate edgebreaker split.") }
+            if eOpp(st.ct, cornerA) != EBAD || eOpp(st.ct, cornerB) != EBAD { fail dracoError("Decoding failed: edgebreaker corner already matched.") }
+            let corner = (3u64 * faceId).to_u32()
+            if corner.to_u64() + 2u64 >= st.ct.vert.len() { fail dracoError("Decoding failed: too many edgebreaker faces.") }
+            eSetOpp(mut st.ct, cornerA, corner + 2u32)
+            eSetOpp(mut st.ct, cornerB, corner + 1u32)
+            let vertexP = eVert(st.ct, ePrev(cornerA))
+            if !eValidVert(st.ct, vertexP) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            eMap(mut st.ct, corner, vertexP)
+            let vertANext = eVert(st.ct, eNext(cornerA))
+            if !eValidVert(st.ct, vertANext) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            eMap(mut st.ct, corner + 1u32, vertANext)
+            let vertBPrev = eVert(st.ct, ePrev(cornerB))
+            if !eValidVert(st.ct, vertBPrev) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            eMap(mut st.ct, corner + 2u32, vertBPrev)
+            eSetLeft(mut st.ct, vertBPrev, corner + 2u32)
+            let cornerN = eNext(cornerB)
+            let vertexN = eVert(st.ct, cornerN)
+            if !eValidVert(st.ct, vertexN) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            if travType == 2u8 {
+                vertexValences[vertexP.to_u64()] += vertexValences[vertexN.to_u64()]
+            }
+            let leftN = eLeftMost(st.ct, vertexN)
+            eSetLeft(mut st.ct, vertexP, leftN)
+            let firstCornerN = cornerN
+            let cn = cornerN
+            let guardN: u64 = 0
+            while cn != EBAD {
+                eMap(mut st.ct, cn, vertexP)
+                cn = eSwingLeft(st.ct, cn)
+                if cn == firstCornerN { fail dracoError("Decoding failed: bad edgebreaker split vertex.") }
+                guardN += 1u64
+                if guardN > st.ct.vert.len() { fail dracoError("Decoding failed: bad edgebreaker split vertex.") }
+            }
+            eSetLeft(mut st.ct, vertexN, EBAD)
+            if removeInvalid { invalidVertices.push(vertexN) }
+            activeStack[snA - 1u64] = corner
+        } else if symbol == 7u32 {
+            // TOPOLOGY_E
+            let corner = (3u64 * faceId).to_u32()
+            if corner.to_u64() + 2u64 >= st.ct.vert.len() { fail dracoError("Decoding failed: too many edgebreaker faces.") }
+            let firstVert = eAddVertex(mut st.ct)
+            eMap(mut st.ct, corner, firstVert)
+            let v1 = eAddVertex(mut st.ct)
+            eMap(mut st.ct, corner + 1u32, v1)
+            let v2 = eAddVertex(mut st.ct)
+            eMap(mut st.ct, corner + 2u32, v2)
+            if st.ct.left.len() > maxNumVertices { fail dracoError("Decoding failed: too many edgebreaker vertices.") }
+            eSetLeft(mut st.ct, firstVert, corner)
+            eSetLeft(mut st.ct, v1, corner + 1u32)
+            eSetLeft(mut st.ct, v2, corner + 2u32)
+            activeStack.push(corner)
+            checkSplit = true
+        } else {
+            fail dracoError("Decoding failed: unknown edgebreaker symbol.")
+        }
+        // Valence traversal update for the new active corner.
+        if travType == 2u8 {
+            if activeStack.len() == 0u64 { fail dracoError("Decoding failed: bad edgebreaker active stack.") }
+            let an = activeStack.len()
+            let corner = activeStack[an - 1u64]
+            let nextC = eNext(corner)
+            let prevC = ePrev(corner)
+            let vc = eVert(st.ct, corner)
+            let vn = eVert(st.ct, nextC)
+            let vp = eVert(st.ct, prevC)
+            if !eValidVert(st.ct, vc) || !eValidVert(st.ct, vn) || !eValidVert(st.ct, vp) { fail dracoError("Decoding failed: bad edgebreaker vertex.") }
+            if lastSymbol == 0u32 || lastSymbol == 1u32 {
+                vertexValences[vn.to_u64()] += 1i64
+                vertexValences[vp.to_u64()] += 1i64
+            } else if lastSymbol == 5u32 {
+                vertexValences[vc.to_u64()] += 1i64
+                vertexValences[vn.to_u64()] += 1i64
+                vertexValences[vp.to_u64()] += 2i64
+            } else if lastSymbol == 3u32 {
+                vertexValences[vc.to_u64()] += 1i64
+                vertexValences[vn.to_u64()] += 2i64
+                vertexValences[vp.to_u64()] += 1i64
+            } else if lastSymbol == 7u32 {
+                vertexValences[vc.to_u64()] += 2i64
+                vertexValences[vn.to_u64()] += 2i64
+                vertexValences[vp.to_u64()] += 2i64
+            }
+            let av = vertexValences[vn.to_u64()]
+            let clamped: i64 = if av < 2i64 { 2i64 } else if av > 7i64 { 7i64 } else { av }
+            activeContext = clamped - 2i64
+        }
+        // Topology splits that belong to this symbol.
+        if checkSplit {
+            let encSymId: i64 = (numSymbols - symbolId - 1u64).to_i64()
+            let doneSplit = false
+            while !doneSplit && splitCount > 0u64 {
+                let sp = splits[splitCount - 1u64]
+                if sp.sourceId.to_i64() > encSymId { fail dracoError("Decoding failed: bad topology split source.") }
+                if sp.sourceId.to_i64() != encSymId { break }
+                splits.truncate(splitCount - 1u64)
+                splitCount -= 1u64
+                if activeStack.len() == 0u64 { fail dracoError("Decoding failed: bad edgebreaker active stack.") }
+                let an = activeStack.len()
+                let actTop = activeStack[an - 1u64]
+                let newActive = if sp.sourceEdge == EB_RIGHT_EDGE { eNext(actTop) } else { ePrev(actTop) }
+                if sp.splitId >= numSymbols { fail dracoError("Decoding failed: bad topology split id.") }
+                let decoderSplitId = numSymbols - sp.splitId - 1u64
+                if decoderSplitId >= numSymbols { fail dracoError("Decoding failed: bad topology split id.") }
+                splitActive[decoderSplitId] = newActive
+            }
+        }
+        symbolId += 1u64
+    }
+    if st.ct.left.len() > maxNumVertices { fail dracoError("Decoding failed: too many edgebreaker vertices.") }
+    // Start faces of the mesh components.
+    while activeStack.len() > 0u64 {
+        let sn = activeStack.len()
+        let cornerTop = activeStack[sn - 1u64]
+        activeStack.truncate(sn - 1u64)
+        let interior = ransBitDecode(mut startFaceBits)
+        if interior {
+            if numFacesAdded >= numFaces { fail dracoError("Decoding failed: too many edgebreaker start faces.") }
+            let cornerA = cornerTop
+            let vertN = eVert(st.ct, eNext(cornerA))
+            if !eValidVert(st.ct, vertN) { fail dracoError("Decoding failed: bad edgebreaker start face.") }
+            let cornerB = eNext(eLeftMost(st.ct, vertN))
+            let vertX = eVert(st.ct, eNext(cornerB))
+            if !eValidVert(st.ct, vertX) { fail dracoError("Decoding failed: bad edgebreaker start face.") }
+            let cornerC = eNext(eLeftMost(st.ct, vertX))
+            if cornerA == cornerB || cornerA == cornerC || cornerB == cornerC { fail dracoError("Decoding failed: bad edgebreaker start face.") }
+            if eOpp(st.ct, cornerA) != EBAD || eOpp(st.ct, cornerB) != EBAD || eOpp(st.ct, cornerC) != EBAD { fail dracoError("Decoding failed: bad edgebreaker start face.") }
+            let vertP = eVert(st.ct, eNext(cornerC))
+            if !eValidVert(st.ct, vertP) { fail dracoError("Decoding failed: bad edgebreaker start face.") }
+            let face = numFacesAdded
+            numFacesAdded += 1u64
+            let newCorner = (3u64 * face).to_u32()
+            if newCorner.to_u64() + 2u64 >= st.ct.vert.len() { fail dracoError("Decoding failed: too many edgebreaker start faces.") }
+            eSetOpp(mut st.ct, newCorner, cornerA)
+            eSetOpp(mut st.ct, newCorner + 1u32, cornerB)
+            eSetOpp(mut st.ct, newCorner + 2u32, cornerC)
+            eMap(mut st.ct, newCorner, vertX)
+            eMap(mut st.ct, newCorner + 1u32, vertP)
+            eMap(mut st.ct, newCorner + 2u32, vertN)
+            st.isVertHole[vertX.to_u64()] = 0u8
+            st.isVertHole[vertP.to_u64()] = 0u8
+            st.isVertHole[vertN.to_u64()] = 0u8
+        }
+    }
+    if numFacesAdded != numFaces { fail dracoError("Decoding failed: wrong number of edgebreaker faces.") }
+    // Remove isolated vertices created by split symbols.
+    let numV = st.ct.left.len()
+    let ivi: u64 = 0
+    while ivi < invalidVertices.len() {
+        let invalidV = invalidVertices[ivi].to_u64()
+        if numV == 0u64 { fail dracoError("Decoding failed: invalid isolated vertex.") }
+        let srcV = numV - 1u64
+        let searching = true
+        while searching {
+            if st.ct.left[srcV] != EBAD { searching = false } else {
+                if numV == 0u64 { fail dracoError("Decoding failed: invalid isolated vertex.") }
+                numV -= 1u64
+                if numV == 0u64 { fail dracoError("Decoding failed: invalid isolated vertex.") }
+                srcV = numV - 1u64
+            }
+        }
+        if srcV >= invalidV {
+            let startC = st.ct.left[srcV]
+            if startC == EBAD { fail dracoError("Decoding failed: invalid isolated vertex.") }
+            let c = startC
+            let leftTrav = true
+            let g: u64 = 0
+            while true {
+                if eVert(st.ct, c) != srcV.to_u32() { fail dracoError("Decoding failed: bad isolated vertex.") }
+                eMap(mut st.ct, c, invalidV.to_u32())
+                if leftTrav {
+                    let nx = eSwingLeft(st.ct, c)
+                    if nx == EBAD {
+                        c = eSwingRight(st.ct, startC)
+                        if c == EBAD { break }
+                        leftTrav = false
+                    } else if nx == startC {
+                        break
+                    } else {
+                        c = nx
+                    }
+                } else {
+                    let nx = eSwingRight(st.ct, c)
+                    if nx == EBAD { break }
+                    c = nx
+                }
+                g += 1u64
+                if g > st.ct.vert.len() { fail dracoError("Decoding failed: bad isolated vertex.") }
+            }
+            st.ct.left[invalidV] = st.ct.left[srcV]
+            st.ct.left[srcV] = EBAD
+            st.isVertHole[invalidV] = st.isVertHole[srcV]
+            st.isVertHole[srcV] = 0u8
+            numV -= 1u64
+        }
+        ivi += 1u64
+    }
+    let numConnectivityVerts = numV
+    let baseVerts = st.ct.left.len()
+    // Attribute data and seam bits.
+    let ai: u64 = 0
+    while ai < numAttrData {
+        st.attrData.push(EAttrData {
+            isEdgeSeam: Vec.filled(numCorners, 0u8),
+            isVertSeam: Vec.filled(baseVerts, 0u8),
+            cornerVert: Vec.filled(numCorners, EBAD),
+            vertLeft: Vec.with_capacity<u32>(baseVerts),
+            numVerts: 0u64,
+            isConnectivityUsed: true,
+            hasDecoder: false,
+            enc: EEncoding {},
+        })
+        ai += 1u64
+    }
+    if numAttrData > 0u64 {
+        let f: u64 = 0
+        while f < numFaces {
+            let c0 = (3u64 * f).to_u32()
+            let k: u64 = 0
+            while k < 3u64 {
+                let c = c0 + k.to_u32()
+                let opp = eOpp(st.ct, c)
+                if opp == EBAD {
+                    ai = 0
+                    while ai < numAttrData {
+                        addSeamEdge(mut st.attrData[ai], st.ct, c)?
+                        ai += 1u64
+                    }
+                } else {
+                    if (opp / 3u32) >= f.to_u32() {
+                        ai = 0
+                        while ai < numAttrData {
+                            if ransBitDecode(mut seamBits[ai]) {
+                                addSeamEdge(mut st.attrData[ai], st.ct, c)?
+                            }
+                            ai += 1u64
+                        }
+                    }
+                }
+                k += 1u64
+            }
+            f += 1u64
+        }
+        ai = 0
+        while ai < numAttrData {
+            recomputeAttrVerts(mut st.attrData[ai], st.ct)?
+            ai += 1u64
+        }
+    }
+    st.posEnc.vertexToValue = Vec.filled(baseVerts, 0i64)
+    ai = 0
+    while ai < numAttrData {
+        let av = st.attrData[ai].numVerts
+        let sz = if av < baseVerts { baseVerts } else { av }
+        st.attrData[ai].enc.vertexToValue = Vec.filled(sz, 0i64)
+        ai += 1u64
+    }
+    // Assign mesh point ids to corners.
+    let cornerToPoint = Vec.filled(numCorners, EBAD)
+    let pointCount: u64 = 0
+    if numAttrData == 0u64 {
+        let f: u64 = 0
+        while f < numFaces {
+            let k: u64 = 0
+            while k < 3u64 {
+                let c = (3u64 * f + k).to_u32()
+                let v = eVert(st.ct, c)
+                if v == EBAD || v.to_u64() >= numConnectivityVerts { fail dracoError("Decoding failed: bad mesh vertex.") }
+                cornerToPoint[c.to_u64()] = v
+                k += 1u64
+            }
+            f += 1u64
+        }
+        pointCount = numConnectivityVerts
+    } else {
+        let v: u64 = 0
+        while v < baseVerts {
+            let c0 = st.ct.left[v]
+            if c0 == EBAD {
+                v += 1u64
+                continue
+            }
+            let dedupFirst = c0
+            if st.isVertHole[v] == 0u8 {
+                let foundSeam = false
+                ai = 0
+                while ai < numAttrData && !foundSeam {
+                    if st.attrData[ai].isVertSeam[v] != 0u8 {
+                        let vertId = eaVert(st.attrData[ai], c0)
+                        if vertId == EBAD { fail dracoError("Decoding failed: bad attribute vertex.") }
+                        let act = eSwingRight(st.ct, c0)
+                        let g: u64 = 0
+                        while act != c0 {
+                            if act == EBAD { fail dracoError("Decoding failed: bad seam ring.") }
+                            if eaVert(st.attrData[ai], act) != vertId {
+                                dedupFirst = act
+                                foundSeam = true
+                                break
+                            }
+                            act = eSwingRight(st.ct, act)
+                            g += 1u64
+                            if g > numCorners { fail dracoError("Decoding failed: bad seam ring.") }
+                        }
+                    }
+                    ai += 1u64
+                }
+            }
+            cornerToPoint[dedupFirst.to_u64()] = pointCount.to_u32()
+            pointCount += 1u64
+            if pointCount > DRACO_MAX_POINTS { fail dracoError("Decoding failed: too many points.") }
+            let prevC = dedupFirst
+            let c = eSwingRight(st.ct, dedupFirst)
+            let g2: u64 = 0
+            while c != EBAD && c != dedupFirst {
+                let seam = false
+                ai = 0
+                while ai < numAttrData {
+                    if eaVert(st.attrData[ai], c) != eaVert(st.attrData[ai], prevC) {
+                        seam = true
+                        break
+                    }
+                    ai += 1u64
+                }
+                let cpoint = cornerToPoint[prevC.to_u64()]
+                if seam {
+                    cornerToPoint[c.to_u64()] = pointCount.to_u32()
+                    pointCount += 1u64
+                    if pointCount > DRACO_MAX_POINTS { fail dracoError("Decoding failed: too many points.") }
+                } else {
+                    cornerToPoint[c.to_u64()] = cpoint
+                }
+                prevC = c
+                c = eSwingRight(st.ct, c)
+                g2 += 1u64
+                if g2 > numCorners { fail dracoError("Decoding failed: bad point ring.") }
+            }
+            v += 1u64
+        }
+    }
+    st.cornerToPoint = cornerToPoint
+    st.numPoints = pointCount
+    decodeEdgeAttributes(mut b, mut st)?
+    let indices = Vec.with_capacity<u32>(numFaces * 3u64)
+    let i: u64 = 0
+    while i < numCorners {
+        let p = st.cornerToPoint[i]
+        if p == EBAD { fail dracoError("Decoding failed: unassigned mesh point.") }
+        indices.push(p)
+        i += 1u64
+    }
+    DMesh { isMesh: true, numPoints: st.numPoints, indices, attrs: st.attrs }
+}
+
 priv fn decodeDraco(buffer: [u8]) -> DMesh fails { LoadError } {
     let bytes = Vec.with_capacity<u8>(buffer.len)
     bytes.push_bytes(buffer)
@@ -798,8 +3040,12 @@ priv fn decodeDraco(buffer: [u8]) -> DMesh fails { LoadError } {
     } else {
         fail dracoError("Decoding failed: unknown geometry type.")
     }
-    if encoderMethod != 0u8 { fail dracoError("Decoding failed: edgebreaker geometry is not supported, only sequential encoding.") }
-    if (flags & 0x8000u16) != 0u16 { fail dracoError("Decoding failed: Draco metadata is not supported.") }
+    if (flags & 0x8000u16) != 0u16 { skipDracoMetadata(mut b)? }
+    if encoderMethod == 1u8 {
+        if encoderType != 1u8 { fail dracoError("Decoding failed: edgebreaker needs a mesh.") }
+        return decodeEdgebreaker(mut b, minor)?
+    }
+    if encoderMethod != 0u8 { fail dracoError("Decoding failed: unknown encoding method.") }
 
     let mesh = DMesh { isMesh: encoderType == 1u8 }
     let numPoints: u64 = 0

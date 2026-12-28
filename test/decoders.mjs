@@ -3,7 +3,7 @@
 // with the r188 loaders of node_modules/three.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import * as ktxParse from 'three/examples/jsm/libs/ktx-parse.module.js'
 import { KTX2Loader as ReferenceKTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { DRACOLoader as ReferenceDRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
@@ -205,6 +205,81 @@ async function compareKtx2(name, file) {
   return blood
 }
 
+// The r188 Basis Universal transcoder (examples/jsm/libs/basis) in a vm sandbox without Node globals,
+// so the wrapper takes its browser/memory path like it does in the r188 KTX2Loader worker.
+const basisSandbox = { console, WebAssembly, setTimeout, clearTimeout }
+basisSandbox.globalThis = basisSandbox
+basisSandbox.self = basisSandbox
+vm.createContext(basisSandbox)
+vm.runInContext(readFileSync('node_modules/three/examples/jsm/libs/basis/basis_transcoder.js', 'utf8'), basisSandbox, { filename: 'basis_transcoder.js' })
+const basisRef = await basisSandbox.BASIS({ wasmBinary: readFileSync('node_modules/three/examples/jsm/libs/basis/basis_transcoder.wasm') })
+basisRef.initializeBasis()
+
+// The RGBA32 (TranscoderFormat.RGBA32 = 13) levels r188 KTX2Loader's worker gets from BasisModule.KTX2File.
+function referenceBasis(file) {
+  const f = new basisRef.KTX2File(new Uint8Array(file))
+  if (!f.isValid()) throw new Error('invalid Basis KTX2 file')
+  const width = f.getWidth()
+  const height = f.getHeight()
+  const levels = f.getLevels()
+  const faces = f.getFaces()
+  const layers = f.getLayers() || 1
+  if (faces !== 1 || layers !== 1) throw new Error('fixture is not a 2D texture')
+  if (!f.startTranscoding()) throw new Error('Basis startTranscoding failed')
+  const mipmaps = []
+  for (let mip = 0; mip < levels; mip++) {
+    const info = f.getImageLevelInfo(mip, 0, 0)
+    const size = f.getImageTranscodedSizeInBytes(mip, 0, 0, 13)
+    const dst = new Uint8Array(size)
+    const ok = f.transcodeImage(dst, mip, 0, 0, 13, 0, -1, -1)
+    if (!ok) throw new Error(`Basis transcodeImage failed at mip ${mip}`)
+    mipmaps.push({ width: levels > 1 ? info.origWidth : info.width, height: levels > 1 ? info.origHeight : info.height, data: dst })
+  }
+  f.close()
+  f.delete()
+  return { width, height, levels, mipmaps }
+}
+
+// Compares a Blood Basis decode (RGBA32 for a renderer without compressed formats) with the r188 transcoder.
+function compareKtx2Basis(name, file) {
+  const container = ktxParse.read(new Uint8Array(file))
+  const dfd = container.dataFormatDescriptor[0]
+  const reference = referenceBasis(file)
+  const got = callKtx2(file)
+  assert.equal(got.out[0], 1, `${name}: decoded (${textOf(got)})`)
+  const colorSpace = dfd.colorPrimaries === 1 ? (dfd.transferFunction === 2 ? 1 : 2)
+    : dfd.colorPrimaries === 10 ? (dfd.transferFunction === 2 ? 3 : 4) : 0
+  const expected = {
+    isTexture: 1, isCompressedTexture: 1, isCompressedCubeTexture: 0, isCompressedArrayTexture: 0,
+    isDataTexture: 0, isData3DTexture: 0, isCubeTexture: 0,
+    format: 1023, type: 1009, minFilter: reference.levels === 1 ? 1006 : 1008, magFilter: 1006,
+    mapping: 300, wrapS: 1001, wrapT: 1001, generateMipmaps: 0, flipY: 0, normalized: 0,
+    premultiplyAlpha: (dfd.flags & 1) ? 1 : 0, colorSpace,
+    width: reference.width, height: reference.height, depth: 0,
+  }
+  const fields = {
+    isTexture: 1, isCompressedTexture: 2, isCompressedCubeTexture: 3, isCompressedArrayTexture: 4,
+    isDataTexture: 5, isData3DTexture: 6, isCubeTexture: 7,
+    format: 8, type: 9, minFilter: 10, magFilter: 11, mapping: 12, wrapS: 13, wrapT: 14,
+    generateMipmaps: 15, flipY: 16, normalized: 17, premultiplyAlpha: 18, colorSpace: 19,
+    width: 20, height: 21, depth: 22,
+  }
+  for (const key of Object.keys(expected)) assert.equal(got.out[fields[key]], expected[key], `${name}: ${key}`)
+  assert.equal(got.out[23], 0, `${name}: no image data of a compressed texture`)
+  assert.equal(got.out[24], reference.mipmaps.length, `${name}: mip count`)
+  let cursor = 0
+  for (let i = 0; i < reference.mipmaps.length; i++) {
+    const m = reference.mipmaps[i]
+    assert.equal(got.out[26 + i * 3], m.width, `${name}: mip ${i} width`)
+    assert.equal(got.out[27 + i * 3], m.height, `${name}: mip ${i} height`)
+    const len = got.out[28 + i * 3]
+    assert.equal(len, m.data.length, `${name}: mip ${i} bytes`)
+    assert.deepEqual(got.bytes.subarray(cursor, cursor + len), m.data, `${name}: mip ${i} data`)
+    cursor += len
+  }
+  assert.equal(got.out[25], 1, `${name}: version`)
+}
+
 function makeMips(width, height, seed = 1) {
   const levels = []
   let x = seed
@@ -285,6 +360,20 @@ function makeMips(width, height, seed = 1) {
   console.log('ok KTX2 block compressed formats against r188')
 }
 
+// ---------- KTX2 Basis Universal (ETC1S/BasisLZ, UASTC) and Zstandard supercompression ----------
+{
+  const dir = 'test/decoders/fixtures/ktx2/'
+  const names = readdirSync(dir).sort()
+  assert(names.includes('compressed_upload.ktx2') && names.includes('red_etc1s.ktx2'), 'existing r188-era KTX2 fixtures')
+  for (const name of names) {
+    const file = new Uint8Array(readFileSync(dir + name))
+    if (name.startsWith('raw_')) await compareKtx2('ktx2 ' + name, file)
+    else compareKtx2Basis(name, file)
+  }
+  // The r188 transcoder rejects HDR and ETC1S without BasisLZ; Blood does too, with a message.
+  console.log('ok KTX2 Basis Universal ETC1S and UASTC and Zstandard against r188')
+}
+
 // ---------- KTX2 failures and untrusted input ----------
 {
   const good = ktx2Container({ vkFormat: VK, width: 2, height: 2, levels: [Uint8Array.from({ length: 16 }, (_, i) => i)], bytesPlane: [4, 0, 0, 0, 0, 0, 0, 0] })
@@ -359,7 +448,7 @@ function makeMips(width, height, seed = 1) {
     const r2 = callKtx2(bad2)
     assert.equal(r2.out[0], -1)
   }
-  // Basis Universal (vkFormat 0) needs the transcoder, which waits for a Basis decoder.
+  // Basis Universal (vkFormat 0) with an unknown color model fails with a Basis message.
   const basis = ktx2Container({ vkFormat: 0, width: 4, height: 4, levels: [Uint8Array.from([1, 2, 3, 4])], colorModel: 0 })
   const basisResult = callKtx2(basis)
   assert.equal(basisResult.out[0], -1)
@@ -384,6 +473,62 @@ function makeMips(width, height, seed = 1) {
     for (let k = 0; k < 6; k++) { x = (x * 1103515245 + 12345) & 0x7fffffff; bad[(x >> 8) % bad.length] = x & 255 }
     const r = callKtx2(bad)
     assert([-1, 0, 1].includes(r.out[0]))
+  }
+  // Every truncation and byte flip of the Basis and Zstd fixtures is a clean answer or a message.
+  const ktx2Dir = 'test/decoders/fixtures/ktx2/'
+  for (const name of readdirSync(ktx2Dir).sort()) {
+    const file = new Uint8Array(readFileSync(ktx2Dir + name))
+    for (let size = 0; size < file.length; size++) {
+      const r = callKtx2(file.subarray(0, size))
+      assert.notEqual(r.out[0], 1, `${name} prefix ${size} should fail`)
+      assert(textOf(r).length > 0, `${name} prefix ${size} has a message`)
+    }
+    for (let i = 0; i < file.length; i++) {
+      const bad = Uint8Array.from(file); bad[i] ^= 0xff
+      const r = callKtx2(bad)
+      assert([-1, 0, 1].includes(r.out[0]), `${name} byte ${i}: ${r.out[0]}`)
+      if (r.out[0] !== 1) assert(textOf(r).length > 0, `${name} byte ${i} message`)
+    }
+  }
+  // A Zstd level's uncompressed length is untrusted: zero, huge and mismatched values fail cleanly.
+  {
+    const raw = new Uint8Array(readFileSync(ktx2Dir + 'raw_rgba8_zstd4.ktx2'))
+    for (const value of [0n, 0xffffffffffffffffn, 12345n]) {
+      const bad = Uint8Array.from(raw)
+      new DataView(bad.buffer).setBigUint64(80 + 16, value, true)
+      const r = callKtx2(bad)
+      assert.equal(r.out[0], -1, `zstd uncompressed length ${value}`)
+      assert(textOf(r).length > 0)
+    }
+    // A truncated Zstd payload fails with a message.
+    const bad = Uint8Array.from(raw)
+    new DataView(bad.buffer).setBigUint64(80 + 8, 3n, true)
+    const r = callKtx2(bad)
+    assert.equal(r.out[0], -1)
+    assert(textOf(r).length > 0)
+  }
+  // Huge Basis dimensions and layer counts fail with a message, not a trap, endless loop or big allocation.
+  {
+    const baseFile = new Uint8Array(readFileSync(ktx2Dir + 'etc1s_alpha8.ktx2'))
+    const memoryBefore = e.memory.buffer.byteLength
+    for (const [offset, value] of [[20, 0xffffffff], [24, 0xffffffff], [32, 0xffffffff], [36, 0xffffffff], [40, 0xffffffff], [44, 3], [16, 0xffffffff]]) {
+      const bad = Uint8Array.from(baseFile)
+      new DataView(bad.buffer).setUint32(offset, value, true)
+      const r = callKtx2(bad)
+      assert.equal(r.out[0], -1, `Basis header ${offset}=${value}`)
+      assert(textOf(r).length > 0, `Basis header ${offset} message`)
+    }
+    // 4096x4096 and 65535x255 dimensions with the 3-byte slice must not allocate their full pixel buffers.
+    for (const [width, height] of [[4096, 4096], [65535, 255], [1024, 1024]]) {
+      const bad = Uint8Array.from(baseFile)
+      const dv = new DataView(bad.buffer)
+      dv.setUint32(20, width, true)
+      dv.setUint32(24, height, true)
+      const r = callKtx2(bad)
+      assert.equal(r.out[0], -1, `Basis dimensions ${width}x${height}`)
+      assert(textOf(r).length > 0, `Basis dimensions ${width}x${height} message`)
+    }
+    assert(e.memory.buffer.byteLength - memoryBefore < 8 * 1024 * 1024, 'hostile Basis headers do not allocate large pixel buffers')
   }
   console.log('ok KTX2 failures and untrusted input')
 }
@@ -619,14 +764,21 @@ for (const [name, file] of Object.entries(dracoFixtures)) {
 }
 console.log('ok DRACOLoader decodes sequential files like the r188 decoder library')
 
-// Edgebreaker files fail cleanly; the r188 decoder library decodes them.
+// Edgebreaker files: standard and valence traversal, attribute seams, open meshes, holes, handles,
+// quantized prediction schemes (parallelogram, constrained multi-parallelogram, portable texture
+// coordinates, geometric normal) and metadata, compared with the r188 decoder library.
 {
-  const edge = readFileSync('test/decoders/fixtures/cube_edgebreaker.drc')
-  assert.equal(referenceDraco(edge).isMesh, true)
-  const r = callDraco(edge)
-  assert.equal(r.out[0], -1)
-  assert.match(textOf(r), /edgebreaker/)
-  console.log('ok DRACOLoader reports edgebreaker as not supported')
+  const files = { cube_edgebreaker: readFileSync('test/decoders/fixtures/cube_edgebreaker.drc') }
+  for (const name of readdirSync('test/decoders/fixtures/edge').sort()) {
+    files['edge/' + name] = readFileSync('test/decoders/fixtures/edge/' + name)
+  }
+  for (const [name, file] of Object.entries(files)) {
+    const reference = referenceDraco(file)
+    const blood = parseBloodGeometry(callDraco(file))
+    assert.equal(blood.status, 1, `${name}: decoded (${blood.error})`)
+    compareGeometry(name, blood, reference)
+  }
+  console.log('ok DRACOLoader decodes Edgebreaker files like the r188 decoder library')
 }
 
 // The glTF hook: unique ids, chosen output component types and the vertex color space.
