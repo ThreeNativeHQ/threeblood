@@ -58,6 +58,8 @@ export const table = [
   { name: 'trunc', kind: 'compute', input: 'signed', out: 'float' },
   // ---------- two and three values ----------
   { name: 'mixElement', kind: 'compute', input: 'float pair, t', out: 'float' },
+  { name: 'methods1', kind: 'compute', input: 'the functions as methods', out: 'float' },
+  { name: 'methods2', kind: 'compute', input: 'the functions as methods', out: 'float' },
   { name: 'rand', kind: 'compute', input: 'vec2', out: 'float' },
   { name: 'reflect', kind: 'compute', input: 'vec3 pair', out: 'float' },
   { name: 'refract', kind: 'compute', input: 'vec3 pair, ratio', out: 'float' },
@@ -339,6 +341,8 @@ export function cases(T, data) {
     log2: () => num(p.log2()),
     negate: () => num(f.negate()),
     oneMinus: () => num(f.oneMinus()),
+    methods1: () => num(float(0).add(q.exp().mul(0.1)).add(q.exp2().mul(0.2)).add(q.log().negate().mul(0.3)).add(p.log2().abs().mul(0.4)).add(p.inverseSqrt().mul(0.5)).add(f.floor().abs().mul(0.6)).add(f.ceil().abs().mul(0.7)).add(f.fract().mul(0.8)).add(q.tan().mul(0.9)).add(q.asin().mul(1.0)).add(q.acos().mul(1.1)).add(q.sinh().mul(1.2)).add(q.cosh().mul(1.3)).add(q.tanh().mul(1.4)).add(f.asinh().abs().mul(1.5)).add(p.add(1.5).acosh().mul(1.6)).add(q.mul(0.9).atanh().mul(1.7)).add(q.atan().mul(1.8)).add(q.atan(p).mul(1.9)).add(f.sign().add(2).mul(2.0)).add(f.round().abs().mul(2.1)).add(f.trunc().abs().mul(2.2)).add(f.negate().add(9).mul(2.3)).add(f.oneMinus().add(9).mul(2.4)).add(p.reciprocal().mul(2.5)).add(p.cbrt().mul(2.6))),
+    methods2: () => num(float(0).add(q.radians().mul(0.1)).add(q.degrees().mul(0.2)).add(q.pow2().mul(0.3)).add(q.pow3().mul(0.4)).add(q.pow4().mul(0.5)).add(f.saturate().mul(0.6)).add(v.length().mul(0.7)).add(v.lengthSq().mul(0.8)).add(v.distance(w).mul(0.9)).add(p.difference(q).mul(1.0)).add(f.step(0.5).mul(1.1)).add(f.smoothstep(-1, 2).mul(1.2)).add(q.remap(0, 1, float(3), float(5)).mul(1.3)).add(f.remapClamp(-1, 2, float(1), float(4)).mul(1.4)).add(v.normalize().reflect(w.normalize()).x.abs().mul(1.5)).add(v.normalize().refract(w.normalize(), 0.9).x.abs().mul(1.6)).add(v.faceForward(w, v.add(w)).x.abs().mul(1.7)).add(v.xy.rand().mul(1.8)).add(v.greaterThan(0.4).all().select(float(1), float(2)).mul(1.9)).add(v.greaterThan(0.4).any().select(float(1), float(2)).mul(2.0)).add(p.label("a").setName("b").mul(2.1)).add(p.convert("vec2").y.mul(2.2))),
     pow2: () => num(f.pow2()),
     pow3: () => num(f.pow3()),
     pow4: () => num(f.pow4()),

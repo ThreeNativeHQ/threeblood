@@ -85,13 +85,14 @@ export function assets(push, memory, device) {
     running.set(ticket, controller)
     return fetch('./assets/' + url, { ...options && JSON.parse(options), signal: controller.signal })
   }
-  async function image(ticket, premultiplyCode, orientation, url, options) {
+  // file: the bytes of the picture, or nothing when the url has it. r188 applies the color profile of a picture inside a file.
+  async function image(ticket, premultiplyCode, orientation, url, options, file) {
     try {
-      const response = await get(ticket, url, options)
+      const response = file ? new Response(file) : await get(ticket, url, options)
       if (!response.ok) throw Error(`${response.status} ${response.statusText}`)
       const blob = await response.blob()
       const bitmap = await createImageBitmap(blob, {
-        premultiplyAlpha: 'none', colorSpaceConversion: 'none',
+        premultiplyAlpha: 'none', colorSpaceConversion: file ? 'default' : 'none',
         imageOrientation: orientation === 1 ? 'flipY' : 'from-image'
       })
       const { width, height, bytes } = await decodeStraight(bitmap)
@@ -122,11 +123,12 @@ export function assets(push, memory, device) {
         const length = view[at + 4], rest = view[at + 5]
         at += 6
         if (at + length + rest > words) break
-        const url = decoder.decode(Uint8Array.from(view.subarray(at, at + length)))
+        const bytes = Uint8Array.from(view.subarray(at, at + length)), url = kind === 4 ? '' : decoder.decode(bytes)
         const options = decoder.decode(Uint8Array.from(view.subarray(at + length, at + length + rest)))
         at += length + rest
         if (kind === 1) image(ticket, premultiplyCode, orientation, url, options)
         else if (kind === 2) file(ticket, url, options)
+        else if (kind === 4) image(ticket, premultiplyCode, orientation, url, options, bytes)
         else if (kind === 3) running.get(ticket)?.abort()
       }
     }

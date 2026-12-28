@@ -45,8 +45,11 @@ priv const V_ALPHA_TEST: u64 = 1 << 38
 priv const V_WIDE_WORLD: u64 = 1 << 39
 // The edges of the triangles. A shadow map draws the triangles, as in r188.
 priv const V_WIRE: u64 = 1 << 40
+// The environment of the scene for a physical material without its own: 0 none, 1 scene.environment, then the nodes.
+priv const V_SKY: u64 = 41
+priv const SKY_MODES: u64 = 63
 // The formats of a render target: the place plus one in GpuCache.outputs, or 0 for the canvas.
-priv const V_OUTPUT: u64 = 41
+priv const V_OUTPUT: u64 = 47
 
 priv fn depthFormat(key: u64) -> str { if key & V_FLAT != 0 { "" } else if key & V_STENCIL != 0 { "depth24plus-stencil8" } else { "depth24plus" } }
 // The formats of the attachments of a render target.
@@ -142,7 +145,7 @@ priv fn sampleLayer(source: u32, at: tsl.Node, layer: tsl.Node) -> tsl.Node { ts
 priv fn clippedColor(key: u64, planes: Vec<tsl.Node>, color: tsl.Node) -> tsl.Node {
     tsl.Fn({ _ => { discardClipped(planes, (key >> V_UNION) & 15, (key >> V_INTERSECTION) & 15); color } }).call()
 }
-priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool) -> tsl.Shader {
+priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool, sky: SkyInput) -> tsl.Shader {
     let rows = tsl.ROWS
     let attributes: Vec<tsl.AttributeType> = []
     let stride = 0u32
@@ -175,7 +178,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool)
             color = color.mul(tsl.varying(tsl.attribute("color", "vec3")))
         }
     }
-    if key & V_STANDARD != 0 { color = litColor(n, color, ((key >> V_CASCADES) & 7).to_u32()) }
+    if key & V_STANDARD != 0 { color = litColor(n, color, ((key >> V_CASCADES) & 7).to_u32(), sky) }
     color = applyFog(n, color, key)
     let wv = if key & V_WIDE != 0 { wideVertexValue(n, key) } else { WideVertex { clip: tsl.NONE, start: tsl.NONE, finish: tsl.NONE, worldPos: tsl.NONE, lineDistance: tsl.NONE, uv: tsl.NONE } }
     let result = if key & V_WIDE != 0 {
@@ -194,7 +197,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool)
     } else { tsl.vec4(color, alpha) }
     let vertex = if key & V_WIDE != 0 { wv.clip } else if key & V_SPRITE != 0 { spriteClip(n, key, Look {}) } else { tsl.NONE }
     if clipped { result = clippedColor(key, planes, result) }
-    tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride }
+    tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride, orthographic: key & V_ORTHO != 0 }
 }
 
 // The colors of a render target, as r188 NodeMaterial.setup with an MRTNode.
@@ -241,7 +244,8 @@ fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0) -> u
     let surface = look != 0 && (!wide || own.single())
     if c.nodes is .Some(nodes) {
         let mine = own.replaces(nodes)
-        let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes) } else { shaderFor(mine, key, c.planes, surface) }
+        let sky = c.skyInput(own, key)
+        let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes, sky) } else { shaderFor(mine, key, c.planes, surface, sky) }
         let pipe = c.openPipe(key, c.outputs(nodes, key, shader, surface), own, surface)
         pipe.look = look
         c.pipes.push(move pipe)
@@ -254,6 +258,7 @@ priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry 
         tsl.STORAGE_BUFFER => gpu.bufferEntry(b.binding, b.visibility, if readOnly { "read-only-storage" } else { "storage" })
         tsl.UNIFORM_BUFFER => gpu.bufferEntry(b.binding, b.visibility)
         tsl.TEXTURE_2D => gpu.textureEntry(b.binding, b.visibility)
+        tsl.TEXTURE_CUBE => gpu.textureEntry(b.binding, b.visibility, "float", "cube")
         tsl.DEPTH_2D => gpu.textureEntry(b.binding, b.visibility, "depth")
         tsl.DEPTH_SAMPLES => gpu.textureEntry(b.binding, b.visibility, "depth", "2d", true)
         tsl.DEPTH_ARRAY => gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array")
@@ -396,6 +401,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         for m in program.members {
             let index = if m.group == tsl.MATERIAL { scene.inputOf(slots[m.slot.to_u64()]) } else { 0 }
             if index >= scene.U_MATERIAL { reads.push(index-scene.U_MATERIAL) }
+            else if index >= scene.U_REFRACTION_RATIO && index <= scene.U_ENV_ROTATION { reads.push(SKY_READ+index) }
         }
     }
     Pipe { key: number, pipeline, module, layouts, words, slots, textures, single, reads, extras, storages, third }
@@ -472,6 +478,8 @@ priv fn scaled(color: Color, by: f64) -> [f64; 3] { [color.r*by, color.g*by, col
 priv fn tripleOf(color: Color, by: f64 = 1.0) -> tsl.Value { scene.v3(color.r*by, color.g*by, color.b*by) }
 priv fn pairOf(v: Vector2) -> tsl.Value { scene.v2(v.x, v.y) }
 // The value of a uniform of the material accessors in ../nodes/library/scene/accessors.blood.
+// Pipe.reads has the r188 MaterialProperties uniforms from this number on.
+priv const SKY_READ: u32 = 0x8000
 priv fn materialValue(m: Material, slot: u32) -> tsl.Value {
     if slot >= scene.SLOT_MATRIX { return textureMatrix(matMapAt(m, slot-scene.SLOT_MATRIX)) }
     match slot {
@@ -538,13 +546,13 @@ fn GpuCache.ownBinding(mut c: GpuCache, pipe: u32, number: u32) -> gpu.BindGroup
         c.bounds.push(Bound { pipe, material: number })
         c.boundOf.insert(place, at.to_u32())
     }
-    for slot in c.pipes[p].reads { scene.material(slot, scene.f(0.0)).setValue(materialValue(material, slot)) }
+    for slot in c.pipes[p].reads { if slot >= SKY_READ { c.setSkyValue(material, slot-SKY_READ) } else { scene.material(slot, scene.f(0.0)).setValue(materialValue(material, slot)) } }
     let ids: Vec<u32> = []
     for t in c.pipes[p].textures {
         let sampler = t[2] == 1
         if t[1] == tsl.BUILTIN_TEXTURE_SOURCE { ids.push(if sampler { gpu.dfgSampler().id } else { gpu.dfgView().id }); continue }
         if t[1] < tsl.MAP_TEXTURE { let source = c.sources[t[1].to_u64()]; ids.push(if sampler { source.sampler.id } else { source.view.id }); continue }
-        let texture = if t[1] < tsl.APP_TEXTURE { matMapAt(material, t[1]-tsl.MAP_TEXTURE) } else { tsl.edit { g => g.textures[(t[1]-tsl.APP_TEXTURE).to_u64()] } }
+        let texture = if t[1] == tsl.MAP_TEXTURE+M_ENV_MAP { materialSky(material) } else if t[1] < tsl.APP_TEXTURE { matMapAt(material, t[1]-tsl.MAP_TEXTURE) } else { tsl.edit { g => g.textures[(t[1]-tsl.APP_TEXTURE).to_u64()] } }
         if t[1] >= tsl.APP_TEXTURE && !sampler { tsl.edit { g => g.matrices[(t[1]-tsl.APP_TEXTURE).to_u64()] }.setValue(textureMatrix(texture)) }
         ids.push(if sampler { texture.sampler(false).id } else { texture.view().id })
     }

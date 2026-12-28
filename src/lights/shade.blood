@@ -194,6 +194,7 @@ struct Lit {
     features: u32 = 0, f0: tsl.Node = tsl.NONE, f90: tsl.Node = tsl.NONE, coat: tsl.Node = tsl.NONE
     // receivedShadowPositionNode, and backdropNode with backdropAlphaNode, which take the place of the diffuse light.
     place: tsl.Node = tsl.NONE, backdrop: tsl.Node = tsl.NONE, backdropAlpha: tsl.Node = tsl.NONE
+    sky: SkyInput = SkyInput {}
 }
 priv fn backed(l: Lit, light: tsl.Node) -> tsl.Node {
     if l.backdrop == tsl.NONE { light } else if l.backdropAlpha == tsl.NONE { l.backdrop.toVec3() } else { tsl.mix(light, l.backdrop.toVec3(), l.backdropAlpha.toFloat()) }
@@ -224,8 +225,9 @@ priv fn shadowMask(normal: tsl.Node, place: tsl.Node, mode: u32) -> tsl.Node {
 priv fn realRoughness(roughness: tsl.Node, slope: tsl.Node) -> tsl.Node { roughness.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64) }
 // How a surface reflects the sky: the direction in the world, its change over a pixel, and the width of the lobe.
 priv struct Mirror { along: tsl.Node, dx: tsl.Node, dy: tsl.Node, lobe: tsl.Node }
+priv fn mirrorAlong(from: tsl.Node, normal: tsl.Node, alpha: tsl.Node) -> tsl.Node { toWorld(tsl.normalize(tsl.mix(from, normal, alpha.mul(alpha)))).toVar() }
 priv fn mirrorAt(from: tsl.Node, normal: tsl.Node, alpha: tsl.Node) -> Mirror {
-    let along = toWorld(tsl.normalize(tsl.mix(from, normal, alpha.mul(alpha)))).toVar()
+    let along = mirrorAlong(from, normal, alpha)
     Mirror { along, dx: dpdx(along).toVar(), dy: dpdy(along).toVar(), lobe: alpha.mul(2f64).div(alpha.add(1f64)).toVar() }
 }
 priv fn reflected(view: tsl.Node, normal: tsl.Node) -> tsl.Node { tsl.math("reflect", tsl.FLOATS, 0, view.mul(-1f64), normal) }
@@ -244,8 +246,8 @@ priv fn occludedMirror(occlusion: tsl.Node, dotNV: tsl.Node, roughness: tsl.Node
     let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
     occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
 }
-priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32) -> tsl.Node {
-    tsl.Fn({ _ => lightLoop(Lit { color, normal: tsl.normalView, roughness: n.roughness, metalness: n.metalness }, mode).add(n.emissive) }).call()
+priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32, sky: SkyInput) -> tsl.Node {
+    tsl.Fn({ _ => lightLoop(Lit { sky, color, normal: tsl.normalView, roughness: n.roughness, metalness: n.metalness }, mode).add(n.emissive) }).call()
 }
 // r188 getGradientIrradiance.
 priv fn gradient(normal: tsl.Node, toward: tsl.Node) -> tsl.Node {
@@ -267,7 +269,7 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
     let specular = if physical { tsl.mix(dielectric, color, l.metalness).toVar() } else { l.specular }
     let diffuse = if physical { color.mul(oneMinus(l.metalness)).toVar() } else { color }
     let place = tsl.positionView.toVar()
-    let view = tsl.normalize(tsl.varying(tsl.positionView.mul(-1f64))).toVar()
+    let view = scene.positionViewDirection().toVar()
     let dotNV = normal.dot(view).clamp().toVar()
     let dfg = if physical { tsl.DFGLUT(tsl.DFGLUTArgs { roughness, dotNV }).toVar() } else { tsl.NONE }
     let compensation = if physical { specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64).toVar() } else { tsl.NONE }
@@ -419,6 +421,15 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
         }
     }
 
+    // r188 EnvironmentNode.
+    if physical && l.sky.kind != 0 {
+        let bent = if features & LOOK_ANISOTROPY != 0 { bentNormal(normal, view, roughness).toVar() } else { normal }
+        let seen = skyLight(l.sky, mirrorAlong(reflected(view, bent), bent, alpha), roughness)
+        if retro != tsl.NONE { seen = tsl.mix(seen, skyLight(l.sky, mirrorAlong(view, bent, alpha), roughness), retro) }
+        radiance.addAssign(seen)
+        irradiance.addAssign(skyLight(l.sky, normalWorld, tsl.float(1f64)).mul(std.f64.PI))
+        if coated { coatRadiance.addAssign(skyLight(l.sky, mirrorAlong(reflected(view, coat), coat, coatAlpha), coatRoughness)) }
+    }
     if l.baked != tsl.NONE { irradiance.addAssign(l.baked.toVec3()) }
     let occlusion = if l.occlusion == tsl.NONE { tsl.float(1f64) } else { l.occlusion }
     if !physical {

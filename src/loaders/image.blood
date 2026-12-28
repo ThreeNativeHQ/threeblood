@@ -1,6 +1,6 @@
 // The asset requests to the host and their responses, plus ImageLoader and ImageBitmapLoader.
 // Request block (command 65, src/gpu/commands.blood): a list of requests, each
-//   kind (1 image, 2 file, 3 stop the request of the ticket), ticket, premultiply (0 none, 1 premultiply, 2 default),
+//   kind (1 image, 2 file, 3 stop the request of the ticket, 4 image whose file is in the block in place of the url), ticket, premultiply (0 none, 1 premultiply, 2 default),
 //   imageOrientation (0 from-image, 1 flipY), url length, options length, then one word for each byte of both texts.
 // The options are the JSON of the fetch options: headers, credentials, priority and cache. The native host reads files
 // and has no use for them. A stopped request that has no answer yet answers with a failure.
@@ -14,6 +14,7 @@ namespace three
 priv const REQ_IMAGE: u32 = 1
 priv const REQ_FILE: u32 = 2
 priv const REQ_STOP: u32 = 3
+priv const REQ_DECODE: u32 = 4
 priv const RECORD_IMAGE: u32 = 32
 priv const RECORD_IMAGE_ERROR: u32 = 33
 priv const RECORD_FILE: u32 = 34
@@ -62,15 +63,20 @@ pub fn clearSentRequests() {
 
 // Sends one request block to the host. The block is kept alive: the host reads it after the frame call.
 priv fn emitRequest(kind: u32, ticket: u32, premultiply: u32, orientation: u32, url: str, options: str) {
+    let bytes = Vec.with_capacity<u8>(url.len)
+    for i: u64 in 0..url.len { bytes.push(std.text.byte(url, i)) }
+    emitBytes(kind, ticket, premultiply, orientation, bytes.view_of(), options)
+}
+priv fn emitBytes(kind: u32, ticket: u32, premultiply: u32, orientation: u32, bytes: [u8], options: str) {
     let block = std.web.Ref.new(Vec.new<u32>())
     block.edit { b => {
         b.push(kind)
         b.push(ticket)
         b.push(premultiply)
         b.push(orientation)
-        b.push(url.len.to_u32())
+        b.push(bytes.len().to_u32())
         b.push(options.len.to_u32())
-        for i: u64 in 0..url.len { b.push(std.text.byte(url, i).to_u32()) }
+        for i: u64 in 0..bytes.len() { b.push(bytes[i].to_u32()) }
         for i: u64 in 0..options.len { b.push(std.text.byte(options, i).to_u32()) }
     } }
     let address = block.edit { b => std.web.address(b.view_of()) }
@@ -83,7 +89,7 @@ priv fn emitRequest(kind: u32, ticket: u32, premultiply: u32, orientation: u32, 
 priv fn fetchOptions(l: Loader) -> str {
     let kind = loaderKind(l)
     let o = std.json.object()
-    if kind != LOADER_FILE && kind != LOADER_IMAGE_BITMAP {
+    if kind != LOADER_FILE && kind != LOADER_IMAGE_BITMAP && kind < LOADER_DATA {
         // An image element has no headers. Its crossOrigin decides about the credentials.
         o.push("credentials", std.json.Value.Str { value: if l.crossOrigin() == "use-credentials" { "include" } else { "same-origin" } })
         return std.json.encode(o.finish())
@@ -101,7 +107,7 @@ priv fn abortRequests(loader: u32, manager: u32) {
     let tickets: Vec<u32> = Vec.new()
     pendingTable().edit { t => {
         for i: u64 in 0..t.len() {
-            let mine = t[i].loader.index == loader || managerOf(t[i].manager).index == manager
+            let mine = t[i].loader.index == loader && loader != 0u32 && loaderKind(t[i].loader) < LOADER_DATA || managerOf(t[i].manager).index == manager
             if mine && t[i].stops && !t[i].aborted { t[i].aborted = true; tickets.push(t[i].ticket) }
         }
     } }
@@ -138,18 +144,38 @@ priv fn beginImage(l: Loader, manager: LoadingManager, texture: Texture, generat
     ticket
 }
 
-priv fn requestFile(l: Loader, manager: LoadingManager, url: str, onLoad: Option<fn(Vec<u8>) -> ()>,
-    onProgress: Option<fn(str, u64, u64) -> ()>, onError: Option<fn(str) -> ()>) {
-    if !validAssetPath(url) || !plainPath(url) {
-        failRequest(manager, url, onError)
+priv fn addPending(req: LoadRequest) { pendingTable().edit { t => t.push(req.clone()) } }
+
+// Starts the request of a file, or takes the file from the cache. what has the callbacks and the texture of the request.
+priv fn requestFile(l: Loader, path: str, what: LoadRequest) {
+    let manager = l.manager()
+    let base = l.path()
+    let url = manager.resolveURL(combinedPath(base, path))
+    let cached = Cache.get(fileCacheKey(url))
+    if cached is .None && (!validAssetPath(url) || !plainPath(url)) {
+        failRequest(manager, url, what.onError)
+        if what.group != 0u32 { cubeRelease(what.group, what.texture, what.generation) }
         return
     }
-    let ticket = nextTicket()
-    pendingTable().edit { t => t.push(LoadRequest { ticket, kind: REQ_FILE, manager,
-        epoch: LoadingManager.abortController(manager), url: url.clone(), fileLoad: onLoad, onError, onProgress,
-        loader: l, stops: true }) }
-    emitRequest(REQ_FILE, ticket, 0u32, 0u32, url, fetchOptions(l))
+    let req = what.clone()
+    req.ticket = nextTicket()
+    req.kind = REQ_FILE
+    req.manager = manager
+    req.epoch = LoadingManager.abortController(manager)
+    req.url = url.clone()
+    req.loader = l
+    if cached is .Some(bytes) { req.cached = .Some(bytes.clone()) } else { req.stops = true }
+    addPending(req)
+    if req.stops { emitRequest(REQ_FILE, req.ticket, 0u32, 0u32, url, fetchOptions(l)) }
     manager.itemStart(url)
+}
+
+// Gives the bytes of a file to the app or to the texture that waits for them.
+priv fn deliverFile(req: LoadRequest, bytes: Vec<u8>) {
+    if req.fileLoad is .Some(done) { done(bytes) }
+    let good = req.texture.page == 0u64 || dataArrived(req, bytes.view_of())
+    if !good { req.manager.itemError(req.url) }
+    req.manager.itemEnd(req.url)
 }
 
 priv fn pendingExists(ticket: u32) -> bool {
@@ -220,6 +246,7 @@ priv fn imageArrived(record: three.gpu.Record) {
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return
+    if req.ultra is .Some(load) { ultraArrived(req, load, full.width, full.height, full.bytes); return }
     if req.aborted { loadFailed(req, ""); return }
     if !current(req) {
         if req.group != 0u32 { cubeRelease(req.group, req.texture, req.generation) }
@@ -247,6 +274,7 @@ priv fn imageFailed(record: three.gpu.Record) {
     if found is .None { return }
     let req = found ?? return
     let text = record.text(1)
+    if req.ultra is .Some(load) { ultraStopped(req, load, text); return }
     if req.group != 0 {
         cubeFailed(req, text)
         req.manager.itemError(req.url)
@@ -276,8 +304,7 @@ priv fn fileArrived(record: three.gpu.Record) {
     let bytes = full.bytes
     Cache.add(fileCacheKey(req.url), bytes.clone())
     if req.onProgress is .Some(progress) { progress(req.url, 1u64, 1u64) }
-    if req.fileLoad is .Some(done) { done(bytes) }
-    req.manager.itemEnd(req.url)
+    deliverFile(req, bytes)
 }
 
 priv fn cachedArrived(ticket: u32) {
@@ -285,8 +312,7 @@ priv fn cachedArrived(ticket: u32) {
     if found is .None { return }
     let req = found ?? return
     let bytes = req.cached ?? return
-    if req.fileLoad is .Some(done) { done(bytes) }
-    req.manager.itemEnd(req.url)
+    deliverFile(req, bytes)
 }
 
 priv fn fileFailed(record: three.gpu.Record) {
@@ -294,7 +320,9 @@ priv fn fileFailed(record: three.gpu.Record) {
     dropChunk(ticket)
     let found = takePending(ticket)
     if found is .None { return }
-    loadFailed(found ?? return, record.text(1))
+    let req = found ?? return
+    if req.group != 0u32 { cubeRelease(req.group, req.texture, req.generation) }
+    loadFailed(req, record.text(1))
 }
 
 // Handles the asset records of the frame input. WebGPURenderer.render calls it, and so must an app

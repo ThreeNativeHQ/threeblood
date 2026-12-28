@@ -3,8 +3,9 @@ namespace three
 
 // ---------- scene ----------
 // PART words: 0 background, 3 has a background, 4 blurriness, 5 intensity, 6 rotation, 9 its order,
-// 10 environment intensity, 11 rotation, 14 its order, 15 overrideMaterial, 16 fog, 17 its generation.
-priv const SCENE_WORDS: u64 = 18
+// 10 environment intensity, 11 rotation, 14 its order, 15 overrideMaterial, 16 fog, 17 its generation, 18 environment,
+// 20 background texture, 22 environmentNode, 23 backgroundNode. Word 3 is 1 for a color and 2 for a texture.
+priv const SCENE_WORDS: u64 = 24
 
 pub fn Scene.new() -> Object3D {
     let scene = openNode(SCENE)
@@ -27,6 +28,7 @@ priv fn copyScene(to: u64, from: u64) {
     for i: u64 in 0..16 { put64(to+i*8, get64(from+i*8)) }
     // r188 clones this material.
     put64(to+120, cloneStoredMaterial(get64(from+120)))
+    for i: u64 in 18..SCENE_WORDS { put64(to+i*8, get64(from+i*8)) }
 }
 // The record of one node kind. A property of another kind is an error, as it is undefined in r188.
 @inline priv fn partOf(o: Object3D, kind: u32) -> u64 {
@@ -37,14 +39,44 @@ priv fn copyScene(to: u64, from: u64) {
 pub fn Object3D.isScene(object: Object3D) -> bool { hasState(object, SCENE) }
 pub fn Object3D.background(scene: Object3D) -> Option<ColorRef> {
     let at = partOf(scene, SCENE)
-    if get64(at+24) == 0 { .None } else { .Some(ColorRef { at, node: .Some(scene) }) }
+    if get64(at+24) != 1 { .None } else { .Some(ColorRef { at, node: .Some(scene) }) }
 }
-pub fn Object3D.setBackground(scene: Object3D, background: Option<Color>) {
+// r188 scene.background is a color or a texture. The build step picks the variant.
+pub enum Background { Color { color: Color }, Texture { texture: Texture } }
+pub fn Object3D.setBackground(scene: Object3D, background: Option<Background>) {
     let at = partOf(scene, SCENE)
-    if background is .Some(color) {
-        ColorRef { at, node: .Some(scene) }.put(color)
-        put64(at+24, 1)
-    } else { put64(at+24, 0) }
+    put64(at+24, 0)
+    if background is .Some(value) {
+        match value {
+            .Color { color } => { ColorRef { at, node: .Some(scene) }.put(color); put64(at+24, 1) }
+            .Texture { texture } => { let _ = openSkies(); std.web.store<Texture>(at+160, texture); put64(at+24, 2) }
+        }
+    }
+}
+// Blood extra: scene.background gives the color only.
+pub fn Object3D.backgroundTexture(scene: Object3D) -> Option<Texture> {
+    let at = partOf(scene, SCENE)
+    if get64(at+24) == 2 { .Some(std.web.load<Texture>(at+160)) } else { .None }
+}
+priv fn hasBackground(scene: Object3D) -> bool { get64(partOf(scene, SCENE)+24) != 0 }
+pub fn Object3D.environment(scene: Object3D) -> Option<Texture> {
+    let texture = std.web.load<Texture>(partOf(scene, SCENE)+144)
+    if texture == (Texture {}) { .None } else { .Some(texture) }
+}
+pub fn Object3D.setEnvironment(scene: Object3D, environment: Option<Texture>) {
+    std.web.store<Texture>(partOf(scene, SCENE)+144, environment ?? Texture {})
+    if environment is .Some(texture) { let _ = openSkies(); wantSky(texture, SKY_PMREM) }
+}
+priv fn storedNode(at: u64) -> Option<tsl.Node> { let node = std.web.load<tsl.Node>(at); if node == tsl.NONE { .None } else { .Some(node) } }
+pub fn Object3D.environmentNode(scene: Object3D) -> Option<tsl.Node> { storedNode(partOf(scene, SCENE)+176) }
+pub fn Object3D.setEnvironmentNode(scene: Object3D, environmentNode: Option<tsl.Node>) {
+    std.web.store<tsl.Node>(partOf(scene, SCENE)+176, environmentNode ?? tsl.NONE)
+    if environmentNode is .Some(_) { useSkyNodes() }
+}
+pub fn Object3D.backgroundNode(scene: Object3D) -> Option<tsl.Node> { storedNode(partOf(scene, SCENE)+184) }
+pub fn Object3D.setBackgroundNode(scene: Object3D, backgroundNode: Option<tsl.Node>) {
+    std.web.store<tsl.Node>(partOf(scene, SCENE)+184, backgroundNode ?? tsl.NONE)
+    if backgroundNode is .Some(_) { let _ = openSkies() }
 }
 pub fn Object3D.backgroundBlurriness(scene: Object3D) -> f64 { std.web.load<f64>(partOf(scene, SCENE)+32) }
 pub fn Object3D.setBackgroundBlurriness(scene: Object3D, backgroundBlurriness: f64) { std.web.store<f64>(partOf(scene, SCENE)+32, backgroundBlurriness) }

@@ -24,7 +24,7 @@
 | [019](PRD-019-lights.md) | Lights, shadows, static shadow cache | 003 |
 | [020](PRD-020-post.md) | Render targets and post effects | 003, 021 |
 | [021](PRD-021-tsl.md) | TSL library and compute | 005 |
-| [022](PRD-022-environment.md) | Environment maps and sky | 015, 018 |
+| [022](done/PRD-022-environment.md) | Done · Environment maps and sky | 015, 018 |
 | [023](done/PRD-023-helpers.md) | Done · Lines, points, sprites, fog, helpers | 003, 014 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.

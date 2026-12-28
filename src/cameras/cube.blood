@@ -91,15 +91,28 @@ pub fn CubeCamera.updateCoordinateSystem(camera: Object3D) { camera.updateCoordi
 
 // Object3D.update belongs to LOD, so the r188 call cubeCamera.update(renderer, scene) is
 // three.CubeCamera.update(cubeCamera, renderer, scene) in Blood.
-// ponytail: the WebGPU executor has no cube render targets yet, so the six face renders wait for
-// them; the coordinate system and the face cameras change as in r188.
-pub fn CubeCamera.update(camera: Object3D, renderer: WebGPURenderer, scene: Object3D) {
+pub fn CubeCamera.update(camera: Object3D, mut renderer: WebGPURenderer, scene: Object3D) {
     if camera.parent() is .None { camera.updateMatrixWorld() }
-    let coordinateSystem = WebGPUCoordinateSystem
-    if camera.coordinateSystem() != .Some(coordinateSystem) {
-        camera.setCoordinateSystem(.Some(coordinateSystem))
+    if camera.coordinateSystem() != .Some(WebGPUCoordinateSystem) {
+        camera.setCoordinateSystem(.Some(WebGPUCoordinateSystem))
         camera.updateCoordinateSystem()
     } else { syncLayers(camera) }
-    let _ = renderer
-    let _ = scene
+    let target = camera.renderTarget()
+    let level = camera.activeMipmapLevel().to_u32()
+    let into = renderer.getRenderTarget()
+    let face = renderer.getActiveCubeFace()
+    let mip = renderer.getActiveMipmapLevel()
+    // The last face makes the mipmaps.
+    let automatic = target.texture().mipmapsAutoUpdate()
+    target.texture().setMipmapsAutoUpdate(false)
+    let cameras: Vec<Object3D> = []
+    for child in camera.children() { cameras.push(child) }
+    for i: u32 in 0..6 {
+        if i == 5 { target.texture().setMipmapsAutoUpdate(automatic) }
+        renderer.setRenderTarget(.Some(target), i, level)
+        if renderer.reversedDepthBuffer && !renderer.autoClear { renderer.clearDepth() }
+        renderer.render(scene, cameras[i.to_u64()])
+    }
+    renderer.setRenderTarget(into, face, mip)
+    target.texture().setNeedsPMREMUpdate(true)
 }

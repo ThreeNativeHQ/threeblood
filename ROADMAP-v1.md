@@ -53,7 +53,7 @@ graph LR
 | 3 | [020 Targets and post effects](docs/PRDs/PRD-020-post.md) | 003, 021 | leanpi | `src/post/` |
 | 3 | [023 Lines, points, helpers](docs/PRDs/done/PRD-023-helpers.md) | done | leanpi | `src/helpers/`, `src/objects/` |
 | 4 | [010 Speed gate](docs/PRDs/PRD-010-stress-gate.md) | 019 | opus | `examples/stress/` |
-| 4 | [022 Environment](docs/PRDs/PRD-022-environment.md) | 015, 018 | leanpi | `src/environment/` |
+| 4 | [022 Environment](docs/PRDs/done/PRD-022-environment.md) | done | leanpi | `src/environment/` |
 | 4 | [004 glTF and arena](docs/PRDs/PRD-004-content.md) | 003, 014 to 019 | leanpi | `src/loaders/gltf.blood`, `examples/arena/` |
 | 5 | [006 Add-ons, audio, release](docs/PRDs/PRD-006-parity.md) | all above | leanpi | `src/addons/`, `src/audio/` |
 

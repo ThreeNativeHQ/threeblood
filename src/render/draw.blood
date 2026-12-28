@@ -18,6 +18,8 @@ priv const I_SKINNED: u32 = 4
 priv const I_TRANSPARENT: u32 = 8
 priv const I_USED: u32 = 16
 priv const I_SPRITE: u32 = 128
+// The background of the scene, which draws first.
+priv const I_BACKDROP: u32 = 256
 // A caster that moves, in place of I_CASTS.
 priv const I_MOVES: u32 = 32
 // A caster with a callback, in place of I_CASTS. Each shadow map has its own state of it.
@@ -86,6 +88,7 @@ priv const I_HOOKS: u32 = 64
     // True when the depth does not decide the picture, because a material has another depth, stencil or blend state.
     layered: bool = false
     rules: Rules = Rules {}
+    backdrop: Option<Object3D> = .None
 }
 
 // ---------- list ----------
@@ -155,6 +158,13 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         }
         if state & (MESH | LINE | POINTS | SPRITE) != 0 && (shown || state & casters != 0) { f.mesh(mut c, page, i, index, state, scope, override) }
         at += 1
+    }
+    if f.backdrop is .Some(mesh) {
+        let count = f.items.len()
+        let index = indexOf(mesh)
+        let i = (index & 1023).to_u64()
+        f.mesh(mut c, mesh.page, i, index, get32(mesh.page+STATE+i*4), Scope { end, order: 0.0 }, .None)
+        if f.items.len() > count { f.items[count].flags = I_BACKDROP | I_USED }
     }
 }
 // renderer.compile(scene, camera, targetScene) uses the lights of the target scene too.
@@ -416,6 +426,15 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
     let table = get64(nodeStore()+TABLE)
     let first = f.runs.len()
     let exact = if shadow { casters == I_HOOKS } else { f.hooked }
+    if !shadow && f.items.len() != 0 && f.rules.parts & 1 != 0 {
+        // r188 puts the background before all sorted meshes.
+        let k = f.items.len()-1
+        let item = f.items[k]
+        if item.flags & I_BACKDROP != 0 {
+            if exact { f.late.push(Late { item: k.to_u32(), material: nodeAt(item.index).material() }) }
+            else { f.addRun(c, Draw { batch: item.batch, row: item.index, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, c.range(item.batch), true) }
+        }
+    }
     for part: u32 in 0..2 {
         let wanted = if part == 0 { 0 } else { I_TRANSPARENT }
         let custom: Option<fn(RenderItem, RenderItem) -> f64> = if !f.rules.sorts || callbacks == 0 { Option.None } else { std.web.Ref.from_id<Callbacks>(callbacks).edit { h => if part == 0 { h.opaqueSort.clone() } else { h.transparentSort.clone() } } }
@@ -423,7 +442,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
         f.draws.clear()
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
-            if item.layers & (if shadow { mask } else { f.lights.layers }) == 0 { continue }
+            if item.layers & (if shadow { mask } else { f.lights.layers }) == 0 || item.flags & I_BACKDROP != 0 { continue }
             if shadow { if item.flags & casters == 0 || (if exact { item.flags & I_TRANSPARENT != wanted } else { part == 1 }) { continue } }
             else if item.flags & I_TRANSPARENT != wanted || f.rules.parts & (part+1) == 0 { continue }
             if item.flags & I_CULLED != 0 {
@@ -559,6 +578,12 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
 priv fn shadowFaces(side: u32, vsm: bool) -> u64 {
     if side & 3 == three.DoubleSide { V_BOTH } else if (side & 3 == three.FrontSide) == (vsm || side & SHADOW_SIDE != 0) { V_FRONT } else { 0 }
 }
+// Only a physical material without its own environment reads the one of the scene.
+priv fn GpuCache.takesSky(c: GpuCache, look: u32, variant: u64) -> bool {
+    if look == 0 { return variant & V_STANDARD != 0 }
+    let k = look.to_u64()
+    c.looks[k].model == L_PHYSICAL && c.looks[k].flags & LOOK_UNLIT == 0 && !c.looks[k].has(M_ENV_MAP) && c.looks[k].node(N_ENV) == tsl.NONE
+}
 // The pipeline key of a run.
 fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
     let batch = c.batches[f.runs[run].batch.to_u64()].key
@@ -572,6 +597,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
     if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_SKINNED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
+    if key >> V_SKY & SKY_MODES != 0 && !c.takesSky(f.runs[run].look, variant) { key &= ~(SKY_MODES << V_SKY) }
     key
 }
 // The pipeline of a run and its key.

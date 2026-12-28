@@ -19,6 +19,8 @@ struct Request {
     premultiply: u32,
     orientation: u32,
     url: String,
+    /// The file of the picture, for a request without a url.
+    data: Vec<u8>,
     stopped: bool,
 }
 
@@ -51,16 +53,14 @@ pub fn request(address: u64, words: u32) {
         if at + length + options > view.len() {
             break;
         }
-        let mut url = String::with_capacity(length);
-        for i in 0..length {
-            url.push((view[at + i] & 0xff) as u8 as char);
-        }
+        let mut data: Vec<u8> = view[at..at + length].iter().map(|word| *word as u8).collect();
+        let url = if kind == 4 { String::from("image") } else { std::mem::take(&mut data).into_iter().map(char::from).collect() };
         at += length + options;
         let mut queue = QUEUE.lock().unwrap();
         if kind == 3 {
             queue.iter_mut().filter(|request| request.ticket == ticket).for_each(|request| request.stopped = true);
         } else {
-            queue.push_back(Request { kind, ticket, premultiply, orientation, url, stopped: false });
+            queue.push_back(Request { kind, ticket, premultiply, orientation, url, data, stopped: false });
         }
     }
 }
@@ -84,8 +84,9 @@ fn read(url: &str) -> Result<Vec<u8>, String> {
 
 /// Decodes PNG, JPEG or WebP to straight alpha RGBA8 in image orientation, then applies the options.
 fn decode(request: &Request) -> Result<(u32, u32, Vec<u8>), String> {
-    let bytes = read(&request.url)?;
-    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+    let file = if request.kind == 4 { Vec::new() } else { read(&request.url)? };
+    let bytes = if request.kind == 4 { &request.data } else { &file };
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| format!("{}: {error}", request.url))?;
     let mut decoder = reader.into_decoder().map_err(|error| format!("{}: {error}", request.url))?;
@@ -169,7 +170,7 @@ fn fail(inbox: &Inbox, kind: u32, ticket: u32, message: &str) {
         word[..chunk.len()].copy_from_slice(chunk);
         payload.push(u32::from_le_bytes(word));
     }
-    inbox.push(if kind == 1 { 33 } else { 35 }, &payload);
+    inbox.push(if kind == 2 { 35 } else { 33 }, &payload);
 }
 
 /// Runs the requests of the last frame and adds their records for the next one.
@@ -181,7 +182,7 @@ pub fn poll(inbox: &Inbox) {
     for request in requests {
         let result = match request.kind {
             _ if request.stopped => Err(String::from("Stopped")),
-            1 => decode(&request).map(|(width, height, bytes)| {
+            1 | 4 => decode(&request).map(|(width, height, bytes)| {
                 send_image(inbox, request.ticket, width, height, &bytes);
             }),
             _ => read(&request.url).map(|bytes| send_file(inbox, request.ticket, &bytes)),

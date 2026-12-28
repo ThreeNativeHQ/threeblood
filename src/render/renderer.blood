@@ -205,6 +205,7 @@ pub fn WebGPURenderer.dispose(mut r: WebGPURenderer) {
     r.dropTargets()
     r.dropOutput()
     dropHiddenFeeds(r.slot)
+    dropSkies()
     release(ALL_GONE, r.slot.to_u64())
     r.slot = 0
     r.info.reset()
@@ -475,6 +476,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     f.lights.casts = shadows
     f.lights.vsm = shadows && r.shadowMap.type == VSMShadowMap
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
+    let back = backdropOf(scene)
     let call = 0u32
     cacheRef().edit { c =>
         c.calls += 1
@@ -482,11 +484,13 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         f.call = call
         c.refresh()
         f.viewport = [r.canvas.width, r.canvas.height]
+        f.backdrop = back
         f.collect(mut c, scene, camera)
         if lights != scene { f.lightsOf(lights, camera) }
         // r188 draws a lit material black when lighting is off.
         if !r.lighting.enabled { f.lights.nodes.clear() }
-        f.lights.plan(mut c, camera, projection, view, shadows)
+        let sky = c.takeSky(scene)
+        f.lights.plan(mut c, camera, projection, view, shadows, sky)
         // r188 compiles without the shadow maps.
         if !draw || f.lights.views.len() == 0 { f.asks = false }
         if !f.hooked && !f.asks { f.castShadows(mut c, false) }
@@ -551,7 +555,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
 
     if draw { drawPasses(mut r, move f, scene, camera, projection, view, position) }
     else {
-        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 })
+        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
         cacheRef().edit { c =>
             let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
             for i: u64 in 0..f.runs.len() { let _ = c.pipeOf(f, i, if i < picture { f.lights.depthState() } else { state }) }
@@ -565,8 +569,10 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     let reversed = camera.reversedDepth()
     let size = r.area()
     let visible = size[0] != 0 && size[1] != 0
-    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 })
+    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
     runFeeds(mut r, f, state)
+    bakeSkies(mut r)
+    fillBackdrop(scene)
     let clear = [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha]
     let force = false
     if hasState(scene, SCENE) && scene.background() is .Some(color) { clear = [color.r(), color.g(), color.b(), 1.0]; force = true }
@@ -581,6 +587,9 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.info.render.frameCalls += 1+layers
 
     cacheRef().edit { c =>
+        // A nested render has another environment.
+        let _ = c.takeSky(scene)
+        if state >> V_SKY & SKY_MODES == 1 { c.setSkySource(scene) }
         let inverse = projection
         let _ = inverse.invert()
         tsl.cameraProjectionMatrixInverse().setValue(inverse)

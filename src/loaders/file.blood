@@ -25,6 +25,9 @@ priv struct LoaderState {
     mimeType: str = ""
     responseType: str = ""
     options: ImageBitmapOptions = ImageBitmapOptions { premultiplyAlpha: "none" }
+    // The loaders of picture data, src/loaders/hdr.blood.
+    texelType: u32 = 0
+    inner: Loader = Loader {}
 }
 
 priv const LOADER_BASE: u32 = 0
@@ -33,6 +36,11 @@ priv const LOADER_CUBE: u32 = 2
 priv const LOADER_FILE: u32 = 3
 priv const LOADER_IMAGE: u32 = 4
 priv const LOADER_IMAGE_BITMAP: u32 = 5
+// These read a file and make the texels in Blood.
+priv const LOADER_DATA: u32 = 6
+priv const LOADER_HDR: u32 = 7
+priv const LOADER_HDR_CUBE: u32 = 8
+priv const LOADER_ULTRA_HDR: u32 = 9
 
 // A loader handle. Two variables that hold one loader see the same state, as in r188.
 @derive(Copy, Eq) pub struct Loader { pub index: u32 = 0 }
@@ -226,15 +234,5 @@ pub fn FileLoader.setResponseType(l: Loader, value: str) -> Loader {
 
 // Loads the bytes of a url. r188 returns an ArrayBuffer, string or Blob by responseType; Blood gives bytes.
 pub fn FileLoader.load(l: Loader, url: str, onLoad: Option<fn(Vec<u8>) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) {
-    let manager = l.manager()
-    let path = l.path()
-    let resolved = manager.resolveURL(combinedPath(path, url))
-    let cached = Cache.get(fileCacheKey(resolved))
-    if cached is .Some(bytes) {
-        pendingTable().edit { t => t.push(LoadRequest { ticket: nextTicket(), kind: REQ_FILE, manager, url: resolved.clone(),
-            fileLoad: onLoad, loader: l, cached: .Some(bytes.clone()) }) }
-        manager.itemStart(resolved)
-        return
-    }
-    requestFile(l, manager, resolved, onLoad, onProgress, onError)
+    requestFile(l, url, LoadRequest { fileLoad: onLoad, onProgress, onError })
 }

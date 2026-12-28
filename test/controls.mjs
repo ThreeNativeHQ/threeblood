@@ -703,7 +703,7 @@ pub fn animate(mut app: App, time: f64) {
         let _ = color.setRGB(t.x(), t.y(), t.z())
         app.step = 2
     }
-    three.Object3D.setBackground(app.scene, .Some(color))
+    app.scene.background = color
     app.renderer.render(app.scene, app.camera)
 }
 
@@ -859,7 +859,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {
       const scaledDir = join(normalDir, 'scaled')
       cpSync(panAppDir, scaledDir, { recursive: true })
       const source = readFileSync(join(scaledDir, 'main.blood'), 'utf8')
-      const from = source.indexOf('    if app.step == 0 {'), to = source.indexOf('    three.Object3D.setBackground')
+      const from = source.indexOf('    if app.step == 0 {'), to = source.indexOf('    app.scene.background = color')
       assert(from > 0 && to > from)
       writeFileSync(join(scaledDir, 'main.blood'), source.slice(0, from) + `    let p = three.Object3D.position(app.camera)
     let _ = color.setRGB(p.x() * 0.1 + 0.5, p.y() * 0.1 + 0.5, p.z() * 0.1 + 0.2)

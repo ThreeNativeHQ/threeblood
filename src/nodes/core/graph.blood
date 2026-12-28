@@ -79,6 +79,8 @@ pub struct Graph {
     marks: Vec<u32> = []
     // The ViewportShare of ../../tsl/output.blood, or 0.
     screens: u64 = 0
+    // The environments, see ../../environment/sky.blood. They are not in GpuCache, because its own code reads them.
+    skies: u64 = 0
     // The textures of tsl.texture(), each with the uniform for its matrix. A source number starts at APP_TEXTURE.
     textures: Vec<three.Texture> = []
     matrices: Vec<Node> = []
@@ -95,6 +97,7 @@ pub fn edit<R>(apply: (mut Graph) -> R from { apply }) -> R {
         seed(mut graph)
         std.web.store<Graph>(ptr, move graph)
         std.web.setRoot(4, ptr)
+        turnNormals()
     }
     let graph = std.web.load<Graph>(ptr)
     let result = apply(mut graph)
@@ -102,6 +105,12 @@ pub fn edit<R>(apply: (mut Graph) -> R from { apply }) -> R {
     result
 }
 
+// normalView and normalWorld of r188 turn with the side of the material, and are flat with material.flatShading.
+priv fn turnNormals() {
+    let front = edit { g => { let row = g.rows[28]; g.push(row) } }
+    let turned = whenMap(FLAT, 0, when(VERTEX_STAGE, front, scene.normalFlat()), scene.negateOnBackSide(front))
+    edit { g => g.rows[28] = g.rows[turned.index().to_u64()] }
+}
 pub fn Graph.push(mut g: Graph, row: Row) -> Node {
     let id = g.rows.len().to_u32()
     g.rows.push(Row { block: g.block, ..row })
@@ -439,7 +448,7 @@ priv fn seed(mut g: Graph) {
     g.push(Row { op: .Operator, a: 16, b: 4, d: MUL })
     g.push(Row { op: .Split, a: 20, b: xyz })
     g.push(Row { op: .When, a: MOVED_FRAGMENT, b: 48, c: 49 })
-    // normalView, for a material that shows only front sides. r188 transformNormalToView.
+    // normalView of a front side. r188 transformNormalToView. See turnNormals().
     let normalize = g.name("normalize")
     g.push(Row { op: .Operator, a: 15, b: 6, d: MUL })
     let direction = g.link([Node { id: 23 }, ZERO])

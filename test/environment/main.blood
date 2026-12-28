@@ -1,0 +1,327 @@
+// The scenes of test/environment.mjs: environments, reflections and backgrounds. The r188 side is in that file.
+namespace environment_test
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, balls: Vec<three.Object3D>, kind: u32, frames: u32 = 0, maps: Vec<three.Texture> = [], targets: Vec<three.RenderTarget> = [], generator: Option<three.PMREMGenerator> = .None, waits: bool = false, sky: Option<three.Object3D> = .None, skyNode: Option<three.SkyNode> = .None }
+
+// A sky with a small, bright sun, in half floats.
+fn skyMap(tint: f64) -> three.Texture {
+    let bytes: Vec<u8> = []
+    for y: u32 in 0..32 { for x: u32 in 0..64 {
+        let sun = if x >= 20 && x < 23 && y >= 22 && y < 25 { 40.0 } else { 0.0 }
+        let texel = [0.2+0.6*x.to_f64()/63.0+sun, 0.3+0.5*y.to_f64()/31.0*tint+sun, if (x/8+y/8) % 2 == 0 { 0.9 } else { 0.2 }, 1.0]
+        for v in texel {
+            let half = three.DataUtils.toHalfFloat(v).to_u32()
+            bytes.push((half & 255).to_u8())
+            bytes.push((half >> 8).to_u8())
+        }
+    } }
+    let map = three.DataTexture.new(.Some(bytes.view_of()), 64, 32, three.RGBAFormat, three.HalfFloatType, three.EquirectangularReflectionMapping)
+    map.magFilter = three.LinearFilter
+    map.minFilter = three.LinearFilter
+    map.needsUpdate = true
+    map
+}
+fn openPicture(kind: u32) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(128.0, 96.0)
+    renderer.setClearColor(0x204060, 1.0)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    let scene = three.Scene.new()
+    let camera = if kind == 15 { three.OrthographicCamera.new(-3.0, 3.0, 2.25, -2.25, 0.5, 20.0) } else { three.PerspectiveCamera.new(50.0, 128.0/96.0, 0.5, 20.0) }
+    camera.position.set(0.4, 0.6, 5.0)
+    camera.lookAt(0.0, if kind > 25 && kind < 29 { 2.0 } else { 0.0 }, 0.0)
+    let sun = three.DirectionalLight.new(0xffffff, 1.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    scene.add(sun)
+    let map = skyMap(1.0)
+    let a = App { renderer, scene, camera, balls: [], kind }
+    a.maps.push(map)
+    for i: u32 in 0..6 {
+        let ball = three.Mesh.new(three.SphereGeometry.new(0.62, 32.0, 24.0, 0.0, if kind == 22 { 4.0 } else { std.f64.PI*2.0 }), surface(mut a, i, map))
+        ball.position.set((i % 3).to_f64()*1.4-1.4, (i/3).to_f64()*-1.4+0.7, 0.0)
+        ball.rotation.set(0.3, 0.2*i.to_f64(), 0.0)
+        scene.add(ball)
+        a.balls.push(ball)
+    }
+    if kind <= 1 || kind == 6 || kind == 16 || kind == 17 { scene.environment = map }
+    if kind == 23 {
+        let loader = three.HDRLoader.new()
+        let file = loader.load("sky.hdr")
+        file.mapping = three.EquirectangularReflectionMapping
+        scene.environment = file
+        scene.background = file
+        a.maps.push(file)
+        a.waits = true
+    }
+    if kind == 29 {
+        let file = three.UltraHDRLoader.new().load("sky.jpg")
+        file.mapping = three.EquirectangularReflectionMapping
+        scene.environment = file
+        scene.background = file
+        a.maps.push(file)
+        a.waits = true
+    }
+    if kind == 24 {
+        let loader = three.HDRCubeTextureLoader.new()
+        assert loader.type == three.HalfFloatType && loader.hdrLoader.type == three.HalfFloatType
+        let cube = three.HDRCubeTextureLoader.load(loader, ["0.hdr", "1.hdr", "2.hdr", "3.hdr", "4.hdr", "5.hdr"])
+        scene.environment = cube
+        scene.background = cube
+        a.maps.push(cube)
+        a.waits = true
+    }
+    if kind == 25 {
+        let room = three.RoomEnvironment.new()
+        let generator = three.PMREMGenerator.new(a.renderer)
+        let target = generator.fromSceneAsync(mut a.renderer, room, 0.04)
+        scene.environment = target.texture
+        a.targets.push(target)
+        a.generator = .Some(generator)
+        room.dispose()
+        scene.add(three.RoomEnvironment.new())
+    }
+    if kind == 26 || kind == 27 {
+        let sky = three.SkyMesh.new()
+        sky.scale.setScalar(15.0)
+        sky.sunPosition.value = three.Vector3.new(0.3, 0.25, -1.0)
+        sky.cloudSpeed.value = 0f64
+        if kind == 27 {
+            sky.turbidity.value = 6f64
+            sky.rayleigh.value = 2f64
+            sky.mieCoefficient.value = 0.01f64
+            sky.mieDirectionalG.value = 0.7f64
+            sky.mieDirectionalGSpread.value = 0.1f64
+            sky.mieColor.value = three.Color.new(0.6, 0.8, 0.9)
+            sky.mieAlbedo.value = three.Color.new(0.9, 0.8, 0.7)
+            sky.absorptionScale.value = 1.5f64
+            sky.absorptionColor.value = three.Color.new(0.4, 0.9, 0.1)
+            sky.sunSize.value = 5f64
+            sky.cloudScale.value = 0.0004f64
+            sky.cloudCoverage.value = 0.7f64
+            sky.cloudDensity.value = 0.6f64
+            sky.cloudElevation.value = 0.3f64
+            sky.showSunDisc.value = 0f64
+        }
+        assert sky.isSkyMesh && sky.isSky && !a.balls[0].isSkyMesh
+        scene.add(sky)
+        a.sky = .Some(sky)
+        a.renderer.toneMappingExposure = 0.3
+    }
+    if kind == 28 {
+        let sky = tsl.sky(tsl.normalWorld)
+        sky.sunPosition.value = three.Vector3.new(0.3, 0.6, -1.0)
+        sky.cloudSpeed.value = 0f64
+        scene.backgroundNode = sky
+        assert sky.directionNode == tsl.normalWorld
+        a.skyNode = .Some(sky)
+        a.renderer.toneMappingExposure = 0.3
+    }
+    if kind == 30 {
+        let cube = three.CubeRenderTarget.new(32)
+        cube.fromEquirectangularTexture(mut a.renderer, map)
+        let generator = a.renderer.getPMREMGenerator()
+        generator.compileCubemapShader(mut a.renderer)
+        generator.compileEquirectangularShader(mut a.renderer)
+        let sharp = generator.fromCubemap(mut a.renderer, cube.texture)
+        let same = generator.fromCubemapAsync(mut a.renderer, cube.texture, .Some(sharp))
+        assert same == sharp
+        let flat = generator.fromEquirectangularAsync(mut a.renderer, map)
+        scene.environment = sharp.texture
+        scene.background = flat.texture
+        // A cube in the direction of the normal, in the reflected direction, and one with the clear color of the renderer.
+        let clear = three.CubeRenderTarget.new(8)
+        clear.clear(mut a.renderer)
+        a.targets.push(clear)
+        for i: u64 in 0..3 {
+            let made = three.MeshBasicNodeMaterial.new()
+            made.colorNode = if i == 0 { tsl.cubeTexture(cube.texture, tsl.normalWorld) } else if i == 1 { tsl.cubeTexture(cube.texture) } else { tsl.cubeTexture(clear.texture) }
+            a.balls[i].material = made
+        }
+        a.targets.push(cube)
+        a.targets.push(sharp)
+        a.targets.push(flat)
+        assert three.PMREMGenerator.lodToRoughness(3.0, 4.0) == 0.5 && three.PMREMGenerator.lodToRoughness(0.0, 0.0) == 0.0
+        let _ = a.renderer.getBackgroundBlurGenerator()
+    }
+    if kind == 1 {
+        scene.environmentIntensity = 0.6
+        scene.environmentRotation.set(0.3, 1.1, 0.2)
+    }
+    if kind == 2 {
+        let room = three.Scene.new()
+        for i: u32 in 0..3 {
+            let box = three.Mesh.new(three.BoxGeometry.new(2.0, 2.0, 2.0), three.MeshBasicMaterial.new(.{ color: [0xff8040u32, 0x40a0ff, 0xffffff][i.to_u64()] }))
+            box.position.set(i.to_f64()*3.0-3.0, 1.0, -4.0+i.to_f64()*3.0)
+            room.add(box)
+        }
+        let generator = three.PMREMGenerator.new(a.renderer)
+        let target = generator.fromScene(mut a.renderer, room, 0.04)
+        scene.environment = target.texture
+        a.targets.push(target)
+        a.generator = generator
+    }
+    if kind == 19 || kind == 21 {
+        let generator = three.PMREMGenerator.new(a.renderer)
+        let target = generator.fromEquirectangular(mut a.renderer, map)
+        if kind == 19 { scene.environment = target.texture } else { scene.background = target.texture; scene.backgroundBlurriness = 0.3 }
+        a.targets.push(target)
+        a.generator = generator
+    }
+    if kind == 8 { scene.environmentNode = tsl.texture(map) }
+    if kind == 9 || kind == 10 || kind == 11 || kind == 15 || kind == 16 || kind == 20 { scene.background = map }
+    if kind == 10 { scene.backgroundBlurriness = 0.4 }
+    if kind == 20 { scene.backgroundBlurriness = 0.9 }
+    if kind == 11 {
+        scene.backgroundIntensity = 0.5
+        scene.backgroundRotation.set(0.2, 0.9, 0.1)
+    }
+    if kind == 12 {
+        let flat = skyMap(0.5)
+        flat.mapping = three.UVMapping
+        scene.background = flat
+        a.maps.push(flat)
+    }
+    if kind == 13 {
+        let cube = three.CubeRenderTarget.new(32)
+        cube.fromEquirectangularTexture(mut a.renderer, map)
+        scene.background = cube.texture
+        a.targets.push(cube)
+    }
+    if kind == 14 { scene.backgroundNode = tsl.vec4(tsl.normalWorld.xyz.mul(0.5f64).add(0.5f64), tsl.float(1f64)) }
+    a
+}
+// Six surfaces of each case.
+fn surface(mut a: App, i: u32, map: three.Texture) -> three.Material {
+    let part = i.to_f64()/5.0
+    let kind = a.kind
+    if kind == 4 || kind == 5 {
+        let made = if i % 3 == 0 { three.MeshBasicMaterial.new(.{ color: 0xffc080 }) } else if i % 3 == 1 { three.MeshLambertMaterial.new(.{ color: 0xffc080 }) } else { three.MeshPhongMaterial.new(.{ color: 0xffc080 }) }
+        let own = if kind == 5 && i < 3 { skyMap(1.0) } else { map }
+        if kind == 5 {
+            if i < 3 { own.mapping = three.EquirectangularRefractionMapping; a.maps.push(own) }
+            made.combine = if i < 3 { three.MixOperation } else { three.AddOperation }
+            made.refractionRatio = 0.8
+        }
+        made.envMap = own
+        made.reflectivity = 0.7
+        made.envMapRotation.set(0.0, 0.5, 0.0)
+        return made
+    }
+    if kind == 6 {
+        let made = three.MeshPhysicalMaterial.new(.{ color: 0xc08060, roughness: 0.4, metalness: 0.5 })
+        if i == 0 { made.clearcoat = 1.0; made.clearcoatRoughness = 0.1 }
+        if i == 1 { made.anisotropy = 0.8 }
+        if i == 2 { made.sheen = 1.0; made.sheenRoughness = 0.4; made.sheenColor.set(0x80a0ff) }
+        if i == 3 { made.iridescence = 1.0 }
+        if i == 4 { made.ior = 2.0; made.metalness = 0.0 }
+        if i == 5 { made.specularIntensity = 0.4; made.metalness = 0.0 }
+        return made
+    }
+    if kind == 22 {
+        let made = three.MeshStandardNodeMaterial.new(.{ side: [three.BackSide, three.DoubleSide, three.FrontSide][(i % 3).to_u64()] })
+        if i > 2 { made.flatShading = true }
+        made.fragmentNode = tsl.vec4((if i % 2 == 1 { tsl.normalView } else { tsl.normalWorld }).mul(0.5f64).add(0.5f64), tsl.float(1f64))
+        return made
+    }
+    if kind == 7 {
+        let made = three.MeshStandardNodeMaterial.new(.{ roughness: part, metalness: 1.0 })
+        made.envNode = if i < 3 { tsl.pmremTexture(map) } else { tsl.texture(map) }
+        return made
+    }
+    let made = three.MeshStandardMaterial.new(.{ color: 0xe0d0c0, roughness: part, metalness: if i % 2 == 0 { 1.0 } else { 0.0 } })
+    if kind == 3 {
+        made.envMap = map
+        made.envMapIntensity = 0.7
+        made.envMapRotation.set(0.0, 0.8, 0.3)
+    }
+    made
+}
+pub fn step(mut a: App) {
+    // The files of a case come before its first frame.
+    a.waits = a.waits && a.maps[1].version == 0
+    if !a.waits && a.frames < 4 { a.frames += 1 }
+    for i: u64 in 0..a.balls.len() { a.balls[i].rotation.x = 0.2*a.frames.to_f64() }
+    if a.kind == 17 && a.frames == 3 {
+        let next = skyMap(0.2)
+        a.maps.push(next)
+        a.scene.environment = next
+    }
+    if a.kind == 18 && a.frames == 2 { a.scene.environmentNode = tsl.pmremTexture(a.maps[0]).mul(tsl.vec3(1f64, tsl.float(0.5f64), tsl.float(0.3f64))).mul(tsl.uniform(0.8f64)) }
+    a.renderer.render(a.scene, a.camera)
+}
+@export("make")
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
+@export("step")
+pub fn stepApp(app: u64, mut out: [u32]) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } } }
+@export("waits")
+pub fn waitsForFiles(app: u64) -> bool { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.waits && a.maps[1].version() == 0 } } }
+@export("receive")
+pub fn receive(mut words: [u32]) { three.gpu.receive(mut words) }
+// Decodes a .hdr file. Gives width, height, gamma, exposure, the length of the header and the bytes of the texels, or the text of the error.
+@export("decode")
+pub fn decode(file: [u8], type: u32, mut out: [f64], mut bytes: [u8]) -> u32 {
+    let plain = try three.DataTextureLoader.new().parse([])
+    assert plain is .Err(_)
+    let loader = three.HDRLoader.new().setDataType(type)
+    assert loader.type == type
+    let result = try loader.parse(file)
+    match move result {
+        .Ok(data) => {
+            out[0] = data.width.to_f64()
+            out[1] = data.height.to_f64()
+            out[2] = data.gamma
+            out[3] = data.exposure
+            out[4] = data.header.len.to_f64()
+            for i: u64 in 0..data.data.len() { bytes[i] = data.data[i] }
+            data.data.len().to_u32()
+        }
+        .Err(error) => {
+            let text = match error { .Failed { message } => message }
+            out[0] = -1.0
+            for i: u64 in 0..text.len { bytes[i] = text.byte(i) }
+            text.len.to_u32()
+        }
+    }
+}
+// Parses an UltraHDR file without a host. Gives the length of the error, and its text.
+@export("ultra")
+pub fn ultra(file: [u8], mut bytes: [u8]) -> u32 {
+    let loader = three.UltraHDRLoader.new()
+    assert loader.type == three.HalfFloatType && loader.setDataType(three.FloatType).type == three.FloatType
+    let result = try three.UltraHDRLoader.parse(loader, file, { data => assert data.width == 0 })
+    match move result {
+        .Ok(_) => 0u32
+        .Err(error) => {
+            let text = match error { .Failed { message } => message }
+            for i: u64 in 0..text.len { bytes[i] = text.byte(i) }
+            text.len.to_u32()
+        }
+    }
+}
+// createDataTexture() of the same file: the settings of the texture.
+@export("dataTexture")
+pub fn dataTexture(file: [u8], mut out: [f64]) -> u32 {
+    let loader = three.HDRLoader.new()
+    let t = loader.createDataTexture(file) catch { _ => return 0 }
+    let values = [t.wrapS, t.wrapT, t.magFilter, t.minFilter, t.anisotropy, t.format, t.type, t.version, t.mapping]
+    for i: u64 in 0..9 { out[i] = values[i].to_f64() }
+    out[9] = if t.flipY { 1.0 } else { 0.0 }
+    out[10] = if t.generateMipmaps { 1.0 } else { 0.0 }
+    out[11] = if t.colorSpace == three.LinearSRGBColorSpace { 1.0 } else { 0.0 }
+    out[12] = t.width.to_f64()
+    out[13] = t.height.to_f64()
+    t.dispose()
+    14
+}
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        if a.generator is .Some(generator) { generator.dispose() }
+        if a.sky is .Some(sky) { sky.dispose() }
+        if a.skyNode is .Some(node) { node.dispose() }
+        for target in a.targets { target.dispose() }
+        for map in a.maps { map.dispose() }
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
+}
