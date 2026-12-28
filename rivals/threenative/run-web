@@ -1,0 +1,385 @@
+#!/usr/bin/env node
+import { chromium } from "playwright";
+import { createServer } from "node:http";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
+import { once } from "node:events";
+import { dirname, extname, resolve, sep, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
+
+const APP = dirname(fileURLToPath(import.meta.url));
+const DIST = resolve(APP, "dist");
+const mode = process.env.STRESS_MODE;
+if (mode !== "measure" && mode !== "capture") throw new Error(`stress: bad STRESS_MODE=${mode}`);
+const out = process.env.STRESS_OUT;
+if (!out) throw new Error("stress: STRESS_OUT is required");
+const settle = Number(process.env.STRESS_SETTLE ?? 60);
+const profile = Number(process.env.STRESS_PROFILE ?? 15);
+const freeze = Number(process.env.STRESS_FREEZE ?? 10);
+const view = process.env.STRESS_VIEW || "orbit";
+const uncapped = process.env.STRESS_UNCAPPED === "1" || (process.env.STRESS_UNCAPPED === undefined && mode === "measure");
+const crowd = process.env.STRESS_CROWD !== "0";
+const shadows = process.env.STRESS_SHADOWS !== "0";
+const antialias = process.env.STRESS_AA !== "0";
+
+const MIME = {
+  ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm",
+  ".json": "application/json", ".gltf": "model/gltf+json", ".glb": "model/gltf-binary", ".bin": "application/octet-stream",
+  ".png": "image/png", ".css": "text/css", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json",
+};
+
+function safePath(base, rel) {
+  const file = resolve(base, rel);
+  return file.startsWith(resolve(base) + sep) ? file : null;
+}
+
+async function startServer(port = 0) {
+  const server = createServer(async (req, res) => {
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    let pathname;
+    try { pathname = decodeURIComponent(new URL(req.url, "http://x").pathname); } catch { return res.writeHead(400).end(); }
+    if (pathname === "/favicon.ico") return res.writeHead(204).end();
+    const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const file = safePath(DIST, rel);
+    if (!file) return res.writeHead(404).end();
+    try {
+      const data = await readFile(file);
+      res.writeHead(200, { "Content-Type": MIME[extname(file)] || "application/octet-stream" }).end(data);
+    } catch {
+      res.writeHead(404).end();
+    }
+  }).listen(port, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+
+// Same timing instrument as test/reference/arm.mjs so every browser arm shares one definition.
+function instrument(cfg) {
+  const QUERIES = 64, RING = 32;
+  const state = {
+    callbacks: 0, t0: null, prevStart: null, phase: "settle", profileStart: null,
+    rows: [], pending: new Set(), current: null, ring: null, adapter: null,
+    errors: [], fatal: null, done: false, result: null,
+  };
+  window.__stress = state;
+  const notify = (message) => { try { window.__stressNotify?.(message); } catch {} };
+  const fatal = (message) => {
+    if (state.fatal) return;
+    state.fatal = String(message);
+    state.errors.push(state.fatal);
+    notify({ error: state.fatal });
+  };
+  addEventListener("error", (event) => {
+    const message = event.error?.stack || event.message || "script error";
+    fatal("page error: " + message);
+  });
+  addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    fatal("unhandled rejection: " + (reason?.stack || reason?.message || String(reason)));
+  });
+
+  const release = (slot) => { slot.busy = false; slot.used = 0; slot.frame = null; };
+  const acquire = () => {
+    if (!state.ring) return null;
+    const slot = state.ring.slots.find((s) => !s.busy);
+    if (!slot) return null;
+    slot.busy = true; slot.used = 0; slot.frame = state.current;
+    return slot;
+  };
+  const withTimestamps = (descriptor) => {
+    const frame = state.current;
+    if (frame) frame.drew = true
+    if (!frame || !state.ring || !descriptor || descriptor.timestampWrites) return descriptor;
+    if (frame.gpuSlot === undefined) frame.gpuSlot = acquire();
+    const slot = frame.gpuSlot;
+    if (!slot || slot.used + 2 > QUERIES) return descriptor;
+    const index = slot.used;
+    slot.used += 2;
+    return { ...descriptor, timestampWrites: { querySet: slot.querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 } };
+  };
+  if (globalThis.GPUCommandEncoder) {
+    for (const name of ["beginRenderPass", "beginComputePass"]) {
+      const original = GPUCommandEncoder.prototype[name];
+      if (!original) continue;
+      GPUCommandEncoder.prototype[name] = function (descriptor) {
+        return original.call(this, withTimestamps(descriptor));
+      };
+    }
+  }
+
+  const instrumentDevice = (device) => {
+    if (state.device === device) return;
+    state.device = device;
+    device.addEventListener("uncapturederror", (event) => {
+      fatal("WebGPU validation error: " + (event.error?.message || String(event.error)));
+    });
+    device.lost.then((info) => {
+      if (!state.done && !state.fatal) fatal(`WebGPU device lost: ${info.message || info.reason}`);
+    });
+    if (!device.features.has("timestamp-query")) return;
+    const slots = Array.from({ length: RING }, () => ({
+      querySet: device.createQuerySet({ type: "timestamp", count: QUERIES }),
+      resolveBuffer: device.createBuffer({ size: QUERIES * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+      readBuffer: device.createBuffer({ size: QUERIES * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+      busy: false, used: 0, frame: null,
+    }));
+    state.ring = { device, slots };
+  };
+
+  if (globalThis.GPUAdapter) {
+    const requestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (options) {
+      const info = this.info || {};
+      const snapshot = {
+        vendor: info.vendor || "", architecture: info.architecture || "",
+        device: info.device || "", description: info.description || "",
+        isFallbackAdapter: !!(info.isFallbackAdapter || this.isFallbackAdapter),
+      };
+      state.adapter = snapshot;
+      const text = [snapshot.vendor, snapshot.architecture, snapshot.device, snapshot.description].join(" ");
+      if (snapshot.isFallbackAdapter || /swiftshader|llvmpipe|lavapipe|software|basic render/i.test(text)) {
+        const message = `stress: rejecting fallback or software WebGPU adapter: ${JSON.stringify(snapshot)}`;
+        fatal(message);
+        throw Error(message);
+      }
+      const next = { ...(options || {}) };
+      if (this.features.has("timestamp-query")) {
+        const features = [...(next.requiredFeatures || [])];
+        if (!features.includes("timestamp-query")) features.push("timestamp-query");
+        next.requiredFeatures = features;
+      }
+      let device;
+      try {
+        device = await requestDevice.call(this, next);
+      } catch (error) {
+        fatal("WebGPU requestDevice failed: " + error.message);
+        throw error;
+      }
+      instrumentDevice(device);
+      return device;
+    };
+  }
+
+  const finishGpu = (frame) => {
+    const slot = frame.gpuSlot;
+    if (!slot) return;
+    if (!slot.used) { release(slot); return; }
+    const count = slot.used;
+    const { device } = state.ring;
+    try {
+      const encoder = device.createCommandEncoder();
+      encoder.resolveQuerySet(slot.querySet, 0, count, slot.resolveBuffer, 0);
+      encoder.copyBufferToBuffer(slot.resolveBuffer, 0, slot.readBuffer, 0, count * 8);
+      device.queue.submit([encoder.finish()]);
+    } catch {
+      release(slot);
+      return;
+    }
+    let promise;
+    promise = slot.readBuffer.mapAsync(GPUMapMode.READ, 0, count * 8).then(() => {
+      if (count === QUERIES) state.full = (state.full || 0) + 1;
+      const data = new BigUint64Array(slot.readBuffer.getMappedRange(0, count * 8));
+      const passes = [];
+      for (let i = 0; i < count; i += 2)
+        if (data[i] !== 0n && data[i + 1] >= data[i]) passes.push([data[i], data[i + 1]]);
+      slot.readBuffer.unmap();
+      passes.sort((a, b) => a[0] < b[0] ? -1 : 1);
+      let busy = 0n, until = 0n;
+      for (const [start, end] of passes) {
+        if (end <= until) continue;
+        busy += end - (start > until ? start : until);
+        until = end;
+      }
+      if (passes.length) frame.gpu = Number(busy) / 1e6;
+    }).catch(() => {
+      try { if (slot.readBuffer.mapState === "mapped") slot.readBuffer.unmap(); } catch {}
+    }).finally(() => {
+      release(slot);
+      state.pending.delete(promise);
+    });
+    state.pending.add(promise);
+  };
+
+  const snapshot = () => {
+    const canvas = document.querySelector("canvas");
+    if (!canvas) return fatal("stress: no canvas to capture");
+    canvas.toBlob((blob) => {
+      if (!blob) return fatal("stress: canvas.toBlob returned null");
+      const reader = new FileReader();
+      reader.onerror = () => fatal("stress: could not read canvas PNG");
+      reader.onload = () => {
+        const base64 = String(reader.result).split(",")[1];
+        window.__stressWrite(base64).then(() => {
+          state.done = true;
+          notify({ done: true });
+        }, (error) => fatal("stress: could not write PNG: " + error.message));
+      };
+      reader.readAsDataURL(blob);
+    }, "image/png");
+  };
+
+  const finalizeMeasure = () => {
+    const pending = [...state.pending];
+    Promise.allSettled(pending).then(() => {
+      if (state.fatal) return;
+      const missingGpu = state.rows.filter((row) => row.gpu === undefined).length;
+      state.result = {
+        missingGpu, full: state.full || 0, skips: state.skips || 0,
+        rows: state.rows.map((row) => ({ FrameTime: row.frameTime, CpuTime: row.cpu, GPUTime: row.gpu ?? 0 })),
+        adapter: state.adapter,
+      };
+      state.done = true;
+      notify({ done: true });
+    });
+  };
+
+  const raf = window.requestAnimationFrame;
+  window.requestAnimationFrame = function (callback) {
+    return raf.call(window, function (time) {
+      // ThreeNative starts its loop before the scene is loaded and startup presentation is released; count 30 presented frames from readiness.
+      if (cfg.mode === "capture" && !window.__stressSceneReady) {
+        callback(time);
+        return;
+      }
+      if (cfg.mode === "capture" ? state.callbacks >= 30 : state.phase === "done") return;
+      const start = performance.now();
+      const frame = { frameTime: state.prevStart === null ? null : start - state.prevStart, cpu: 0, gpu: undefined, gpuSlot: undefined };
+      state.prevStart = start;
+      state.callbacks++;
+      if (state.t0 === null) state.t0 = start;
+      state.current = frame;
+      let thrown = null;
+      try {
+        // ThreeNative's owned loop keeps its own clock and scene poses the frozen time; pass the real rAF timestamp.
+        callback(time);
+      } catch (error) {
+        thrown = error;
+        fatal("page error: " + (error?.stack || error?.message || String(error)));
+      }
+      const end = performance.now();
+      frame.cpu = end - start;
+      state.current = null;
+      if (cfg.mode === "capture" && state.callbacks === 30 && !thrown) snapshot();
+      finishGpu(frame);
+      if (cfg.mode === "measure" && !state.fatal) {
+        if (state.phase === "settle") {
+          if (end - state.t0 >= cfg.settle * 1000) {
+            state.phase = "profile";
+            state.profileStart = end;
+          }
+        } else if (state.phase === "profile") {
+          if (frame.drew) {
+            // An engine may skip drawing in a callback. That time belongs to the next frame on screen.
+            frame.frameTime += state.skipped?.frameTime ?? 0
+            frame.cpu += state.skipped?.cpu ?? 0
+            state.skipped = null
+            state.rows.push(frame)
+          } else {
+            state.skips = (state.skips ?? 0) + 1
+            state.skipped = { frameTime: frame.frameTime + (state.skipped?.frameTime ?? 0), cpu: frame.cpu + (state.skipped?.cpu ?? 0) }
+          }
+          if (end - state.profileStart >= cfg.profile * 1000) {
+            state.phase = "done";
+            finalizeMeasure();
+          }
+        }
+      }
+      if (thrown) throw thrown;
+    });
+  };
+}
+
+async function run() {
+  if (!existsSync(resolve(DIST, "index.html"))) throw new Error(`stress: ${DIST}/index.html is missing, build it first`);
+  const server = await startServer(0);
+  const port = server.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  const args = ["--ozone-platform=x11", "--enable-unsafe-webgpu", "--use-angle=vulkan", "--enable-features=Vulkan", "--enable-webgpu-developer-features"];
+  if (uncapped) args.push("--disable-frame-rate-limit", "--disable-gpu-vsync");
+  const launch = { headless: false, args };
+  // The newest installed Chromium, as test/reference/arm.mjs uses. This project's own playwright pins an older one.
+  const cache = join(homedir(), ".cache/ms-playwright");
+  launch.executablePath = readdirSync(cache).filter((n) => /^chromium-\d+$/.test(n))
+    .sort((a, b) => b.slice(9) - a.slice(9)).map((n) => join(cache, n, "chrome-linux64/chrome")).find(existsSync);
+  if (!launch.executablePath) throw new Error("stress: no Chromium, run npx playwright install chromium");
+  let chrome, browserFailure = null, signalDone = false, wake = null;
+  const finished = new Promise((resolve) => { wake = resolve; });
+  const fail = (message) => { if (!browserFailure) browserFailure = String(message); wake?.(); };
+  const done = () => { signalDone = true; wake?.(); };
+  try {
+    chrome = await chromium.launch(launch);
+    console.log("stress: Chromium", chrome.version());
+    const page = await chrome.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+    const modules = new Set();
+    page.on("request", (request) => { if (request.url().endsWith(".wasm")) modules.add(request.url().split("/").pop()); });
+    page.on("pageerror", (error) => fail("page error: " + error.message));
+    page.on("console", (message) => {
+      const text = message.text();
+      if (text.startsWith("STRESS_")) console.log(text);
+      if (message.type() === "error" && /webgpu|validation/i.test(text)) fail("WebGPU console error: " + text);
+    });
+    await page.exposeFunction("__stressWrite", async (base64) => {
+      await mkdir(dirname(resolve(out)), { recursive: true });
+      await writeFile(resolve(out), Buffer.from(base64, "base64"));
+    });
+    await page.exposeFunction("__stressNotify", (payload) => {
+      if (payload?.error) fail(payload.error);
+      else if (payload?.done) done();
+    });
+    await page.addInitScript(instrument, { mode, settle, profile, freeze });
+    const q = new URLSearchParams({
+      stressMode: mode, stressView: view, stressFreeze: String(freeze),
+      stressCrowd: crowd ? "1" : "0", stressShadows: shadows ? "1" : "0", stressAa: antialias ? "1" : "0",
+      stressSettle: String(settle), stressProfile: String(profile), stressUncapped: uncapped ? "1" : "0",
+    });
+    await page.goto(`${base}/index.html?${q}`);
+    const timeoutMs = 120000 + (mode === "measure" ? (settle + profile) * 1000 : 0);
+    const timer = setTimeout(() => fail(`stress: timed out after ${Math.round(timeoutMs / 1000)}s`), timeoutMs);
+    await finished;
+    clearTimeout(timer);
+    if (browserFailure) throw new Error(browserFailure);
+    if (!signalDone) throw new Error("stress: run stopped without finishing");
+    const errors = await page.evaluate(() => window.__stress?.errors || []);
+    if (errors.length) throw new Error(errors[0]);
+    if (mode === "capture") {
+      console.log("stress: wrote", resolve(out));
+      return;
+    }
+    const result = await page.evaluate(() => window.__stress?.result);
+    if (!result) throw new Error("stress: measurement result missing");
+    console.log(`stress: ${result.missingGpu} of ${result.rows.length} frames without GPU time, ${result.full} frames with too many passes to time`);
+    // The default ThreeNative build is multithreaded. Anything else is not the engine under test.
+    const threads = await page.evaluate(() => globalThis.crossOriginIsolated) && [...modules].some((name) => name.includes("-threads-"));
+    console.log(`stress: ${result.skips} callbacks drew nothing, engine ${[...modules].join(", ")}`);
+    if (!threads) throw new Error("stress: the multithreaded engine did not load: " + [...modules].join(", "));
+    const info = result.adapter;
+    const adapter = [info?.description, info?.device, info?.vendor, info?.architecture].map((v) => String(v || "").trim()).filter(Boolean).join(" / ");
+    if (!adapter.includes("NVIDIA GeForce RTX 2080")) {
+      throw new Error(`stress: WebGPU adapter "${adapter}" does not contain "NVIDIA GeForce RTX 2080": ${JSON.stringify(info)}`);
+    }
+    const screen = await page.evaluate(() => ({ viewport: `${innerWidth}x${innerHeight}`, scale: devicePixelRatio }));
+    if (screen.viewport !== "1280x720" || screen.scale !== 1)
+      throw new Error(`stress: viewport ${screen.viewport} at scale ${screen.scale}, expected 1280x720 at 1`);
+    const pageState = await page.evaluate(() => window.stress ? { built: window.stress.built, randomState: window.stress.randomState, shadow: window.stress.shadow } : null);
+    if (!pageState) throw new Error("stress: page did not set window.stress = {built, randomState}");
+    const target = resolve(out);
+    const metaPath = target.slice(0, target.length - extname(target).length) + ".meta.json";
+    let csv = "FrameTime,CpuTime,GPUTime\n";
+    for (const row of result.rows) csv += `${row.FrameTime.toFixed(4)},${row.CpuTime.toFixed(4)},${row.GPUTime.toFixed(4)}\n`;
+    const meta = { built: pageState.built, randomState: pageState.randomState, adapter, viewport: screen.viewport, ...(pageState.shadow ? { shadow: pageState.shadow } : {}) };
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, csv);
+    await writeFile(metaPath, JSON.stringify(meta) + "\n");
+    console.log("stress: wrote", target, "and", metaPath);
+  } finally {
+    await chrome?.close().catch(() => {});
+    server.close();
+  }
+}
+
+run().catch((error) => {
+  console.error(error?.stack || String(error));
+  process.exit(1);
+});
