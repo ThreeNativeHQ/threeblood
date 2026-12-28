@@ -1,8 +1,13 @@
 // PRD-014 part d: BatchedMesh, TextureUtils, Controls, ImageUtils and BufferGeometry.dispose against r188.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { loadavg, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import * as THREE from 'three'
+import { browser } from './reference/browser.mjs'
+import { difference } from './reference/capture.mjs'
+import { hook, ready } from './reference/gpu.mjs'
 import { named } from '../host/web/gpu/trap.js'
 
 mkdirSync('dist', { recursive: true })
@@ -480,4 +485,423 @@ function compareTrace(name, expected, trace) {
     assert.throws(() => runEngine(engine, 'trap_case', 20), /ThreeBlood: the app used a disposed object/, 'Blood stops on a disposed batch')
   }
   console.log(`BatchedMesh rejects invalid calls like r188 (${Object.keys(cases).length} cases)`)
+}
+
+// --- Pictures of BatchedMesh against r188 in the browser and in the native host ---
+{
+  const STEPS = 16
+  const NATIVE_STEPS = [0, 5, 6, 8, 10, 12, 14]
+  const cwd = mkdtempSync(join(tmpdir(), 'batched-pics-'))
+  try {
+    const app = join(cwd, 'app')
+    mkdirSync(app)
+    writeFileSync(join(app, 'package.blood'), 'Package {\n    name: "pictures"\n    src: "."\n    entry: "pictures.root"\n    deps: [Dep { name: "threeblood", caps: [] }]\n    caps: []\n}\n')
+    writeFileSync(join(app, 'main.blood'), readFileSync('test/batched/picture.blood', 'utf8'))
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd, stdio: 'inherit' })
+
+    const queue = () => {
+      const request = GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice = async function (...args) { const device = await request.apply(this, args); window.queue = device.queue; return device }
+    }
+    const tones = () => {
+      window.__triangles = 0
+      const indexed = GPURenderPassEncoder.prototype.drawIndexed
+      GPURenderPassEncoder.prototype.drawIndexed = function (...args) { window.__triangles += args[0] / 3 * (args[1] ?? 1); return indexed.apply(this, args) }
+      const plain = GPURenderPassEncoder.prototype.draw
+      GPURenderPassEncoder.prototype.draw = function (...args) { window.__triangles += args[0] / 3 * (args[1] ?? 1); return plain.apply(this, args) }
+    }
+    const blood = []
+    await browser(cwd + '/dist', async page => {
+      await ready(page)
+      await page.evaluate(tones)
+      for (let i = 0; i < STEPS; i++) {
+        const before = await page.evaluate(() => ({ draws: window.stats.draws, triangles: window.__triangles }))
+        await page.evaluate(time => window.tick(time), i * 1000)
+        await page.evaluate(() => window.queue.onSubmittedWorkDone())
+        const after = await page.evaluate(() => ({ draws: window.stats.draws, triangles: window.__triangles }))
+        assert.equal(await page.locator('p').textContent(), '', `the Blood picture step ${i} reported no error`)
+        blood.push({ shot: (await page.locator('canvas').screenshot()).toString('base64'), draws: after.draws - before.draws, triangles: after.triangles - before.triangles })
+      }
+    }, page => { hook(page); return page.addInitScript(queue) })
+    // 6 batches, 25 visible instances: 7 draw calls because the single-geometry batch merges its 6 instances into one.
+    assert.equal(blood[0].draws, 7, 'one draw call for each run of a batch, not one for each instance')
+    assert(blood[0].triangles === 234, 'the whole scene draws every instance')
+
+    const reference = []
+    await browser('node_modules/three/build', async page => {
+      await page.setViewportSize({ width: 1280, height: 720 })
+      await page.evaluate(async () => { window.T = await import('/three.webgpu.js') })
+      await page.evaluate(setupBatchedMirror)
+      for (let i = 0; i < STEPS; i++) {
+        const stats = await page.evaluate(time => window.show(time), i * 1000)
+        const shot = (await page.locator('canvas').screenshot()).toString('base64')
+        const result = await page.evaluate(difference, [blood[i].shot, shot])
+        assert(result.within >= 0.999 && result.covered > 0.02, `BatchedMesh picture step ${i} differs from r188: ${JSON.stringify(result)}`)
+        assert.equal(blood[i].draws, stats.draws, `step ${i} draws as r188`)
+        assert.equal(blood[i].triangles, stats.triangles, `step ${i} draws the triangles of r188`)
+        reference.push(shot)
+      }
+      // Each step changes the picture (or at least the culling counts of the off-screen instance).
+      for (const [a, b] of [[0, 1], [1, 2], [5, 6], [7, 8], [9, 10], [11, 12], [13, 14]]) {
+        const moved = await page.evaluate(difference, [blood[a].shot, blood[b].shot])
+        assert(moved.within < 0.999, `steps ${a} and ${b} have different pictures`)
+      }
+      assert.equal(blood[8].draws, 6, 'a batch out of the frustum is not drawn')
+      assert.equal(blood[10].triangles + 12, blood[11].triangles, 'perObjectFrustumCulled false draws the off-screen instance')
+
+      if (!process.env.WEB) {
+        const native = join(cwd, 'native')
+        execFileSync('tools/native/build', [app, native], { stdio: 'inherit', timeout: 600000 })
+        for (const step of NATIVE_STEPS) {
+          const out = join(native, `step${step}.png`)
+          const run = spawnSync(join(native, 'threeblood-host'), [join(native, 'app.so')], { encoding: 'utf8', timeout: 120000,
+            env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(step), STRESS_FRAMES: '1', STRESS_OUT: out } })
+          assert(run.status === 0 && !/error/i.test(run.stderr), `native step ${step}: ${run.stderr.slice(0, 1500) || run.signal}`)
+          const share = await page.evaluate(matchPicture, [readFileSync(out).toString('base64'), 'data:image/png;base64,' + reference[step]])
+          console.log('BatchedMesh native step', step, `matches r188: ${(share * 100).toFixed(2)}%`)
+          assert(share >= 0.995, `native picture step ${step} differs from r188: ${share}`)
+        }
+      }
+      console.log('BatchedMesh pictures match r188 in the browser' + (process.env.WEB ? '' : ' and natively') + `: ${STEPS} steps`)
+    })
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}
+
+// Runs in the r188 page: the share of the pixels of the native picture that are within four levels.
+async function matchPicture([png, url]) {
+  const pixels = async source => {
+    const image = new Image()
+    image.src = source
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const context = canvas.getContext('2d')
+    context.drawImage(image, 0, 0)
+    return context.getImageData(0, 0, canvas.width, canvas.height).data
+  }
+  const a = await pixels('data:image/png;base64,' + png), b = await pixels(url)
+  let same = 0
+  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].every(k => Math.abs(a[i + k] - b[i + k] * b[i + 3] / 255) <= 4)) same++
+  return same * 4 / a.length
+}
+
+// Runs in the r188 page: the scene of test/batched/picture.blood with the same steps.
+async function setupBatchedMirror() {
+  const T = window.T
+  document.body.style.margin = 0
+  const renderer = new T.WebGPURenderer({ antialias: false })
+  renderer.setSize(innerWidth, innerHeight)
+  renderer.setClearColor(0x101820, 1)
+  renderer.outputColorSpace = T.LinearSRGBColorSpace
+  await renderer.init()
+  renderer.domElement.style.display = 'block'
+  document.body.append(renderer.domElement)
+  const camera = new T.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 50)
+  camera.position.set(0, 0, 8)
+  camera.lookAt(0, 0, 0)
+  const scene = new T.Scene()
+  const place = (x, y, z, rotZ, rotY) => {
+    const m = new T.Matrix4().makeRotationZ(rotZ)
+    if (rotY !== 0) m.multiply(new T.Matrix4().makeRotationY(rotY))
+    m.elements[12] = x; m.elements[13] = y; m.elements[14] = z
+    return m
+  }
+  const triangle = indexed => {
+    const g = new T.BufferGeometry()
+    g.setAttribute('position', new T.Float32BufferAttribute([-0.45, -0.4, 0, 0.45, -0.4, 0, 0, 0.45, 0], 3))
+    g.setAttribute('normal', new T.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+    g.setAttribute('uv', new T.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1], 2))
+    if (indexed) g.setIndex([0, 1, 2])
+    return g
+  }
+  const byIndexAsc = list => list.sort((a, b) => a.index - b.index)
+
+  const batch = new T.BatchedMesh(12, 240, 480)
+  batch.material = new T.MeshBasicMaterial({ color: 0xffffff })
+  batch.addGeometry(new T.BoxGeometry(0.9, 0.9, 0.9))
+  batch.addGeometry(triangle(true), 6, 6)
+  batch.addInstance(0); batch.addInstance(0); batch.addInstance(1); batch.addInstance(0)
+  batch.setMatrixAt(0, place(-4.6, 1.8, 0.0, 0.3, 0.0))
+  batch.setMatrixAt(1, place(-3.2, 0.9, 0.5, -0.2, 0.0))
+  batch.setMatrixAt(2, place(-2.0, 2.0, -0.4, 0.2, 0.0))
+  batch.setMatrixAt(3, place(-1.2, 0.3, 0.2, 0.5, 0.0))
+  batch.setColorAt(0, new T.Color(1.0, 0.12, 0.08))
+  batch.setColorAt(1, new T.Color(0.1, 0.9, 0.2))
+  batch.setColorAt(3, new T.Color(0.12, 0.25, 1.0))
+  batch.addInstance(1); batch.setMatrixAt(4, place(0.0, 1.3, 0.0, -0.4, 0.0))
+  batch.addInstance(0); batch.setMatrixAt(5, place(-4.4, -0.9, 0.4, 0.0, 0.0)); batch.setColorAt(5, new T.Color(1.0, 0.5, 0.08))
+  batch.addInstance(0); batch.setMatrixAt(6, place(-3.0, -1.6, 0.0, 0.0, 0.0)); batch.setVisibleAt(6, false)
+  batch.addInstance(1); batch.setMatrixAt(7, place(-2.2, -0.6, -0.3, 0.7, 0.0)); batch.setColorAt(7, new T.Color(0.1, 0.8, 0.9))
+  scene.add(batch)
+
+  const clear = new T.BatchedMesh(6, 30, 40)
+  clear.material = new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })
+  clear.addGeometry(new T.BoxGeometry(1.2, 1.2, 0.15))
+  clear.addInstance(0); clear.addInstance(0); clear.addInstance(0)
+  clear.setMatrixAt(0, place(-1.6, -2.2, 0.35, 0.0, 0.0))
+  clear.setMatrixAt(1, place(-1.9, -2.2, -0.35, 0.3, 0.0))
+  clear.setMatrixAt(2, place(-1.6, -2.2, 0.05, 0.0, 0.0))
+  clear.setColorAt(0, new T.Color(1.0, 0.1, 0.1))
+  clear.setColorAt(1, new T.Color(0.1, 1.0, 0.1))
+  clear.setColorAt(2, new T.Color(0.1, 0.1, 1.0))
+  scene.add(clear)
+
+  const custom = new T.BatchedMesh(6, 30, 40)
+  custom.material = new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })
+  custom.addGeometry(new T.BoxGeometry(1.2, 1.2, 0.15))
+  custom.addInstance(0); custom.addInstance(0); custom.addInstance(0)
+  custom.setMatrixAt(0, place(0.6, -2.2, 0.35, 0.0, 0.0))
+  custom.setMatrixAt(1, place(0.9, -2.2, -0.35, -0.3, 0.0))
+  custom.setMatrixAt(2, place(0.6, -2.2, 0.05, 0.0, 0.0))
+  custom.setColorAt(0, new T.Color(1.0, 0.1, 0.1))
+  custom.setColorAt(1, new T.Color(0.1, 1.0, 0.1))
+  custom.setColorAt(2, new T.Color(0.1, 0.1, 1.0))
+  custom.setCustomSort(byIndexAsc)
+  scene.add(custom)
+
+  const single = new T.BatchedMesh(8, 60, 80)
+  single.material = new T.MeshBasicMaterial({ color: 0xffdd55 })
+  single.addGeometry(new T.BoxGeometry(0.5, 0.5, 0.5))
+  const spots = [[2.1, 2.4, 0.4, 0.2], [2.9, 2.1, -0.3, -0.4], [3.4, 2.6, 0.1, 0.6], [2.3, 1.7, -0.5, 0.1], [3.1, 1.5, 0.5, 0.3], [2.6, 1.2, -0.1, -0.2]]
+  for (let i = 0; i < 6; i++) { single.addInstance(0); single.setMatrixAt(i, place(spots[i][0], spots[i][1], spots[i][2], spots[i][3], 0)) }
+  scene.add(single)
+
+  const lines = new T.BatchedMesh(6, 30, 0)
+  lines.material = new T.MeshBasicMaterial({ color: 0xffffff })
+  lines.addGeometry(triangle(false))
+  lines.addInstance(0); lines.addInstance(0); lines.addInstance(0)
+  lines.setMatrixAt(0, place(1.8, -0.6, 0.0, 0.4, 0.0))
+  lines.setMatrixAt(1, place(2.7, -0.2, 0.5, -0.3, 0.0))
+  lines.setMatrixAt(2, place(3.4, -0.8, -0.2, 0.8, 0.0))
+  lines.setColorAt(0, new T.Color(0.15, 0.3, 1.0))
+  lines.setColorAt(1, new T.Color(1.0, 0.9, 0.2))
+  lines.setColorAt(2, new T.Color(1.0, 0.2, 0.8))
+  scene.add(lines)
+
+  const ghost = new T.BatchedMesh(6, 60, 80)
+  ghost.material = new T.MeshBasicMaterial({ color: 0xffffff })
+  ghost.addGeometry(new T.BoxGeometry(0.8, 0.8, 0.8))
+  ghost.addInstance(0); ghost.addInstance(0); ghost.addInstance(0)
+  ghost.setMatrixAt(0, place(-5.6, 2.8, 0.2, 0.0, 0.0))
+  ghost.setMatrixAt(1, place(-5.6, 1.8, -0.2, 0.0, 0.0))
+  ghost.setMatrixAt(2, place(4.6, 2.8, 0.3, 0.0, 0.0))
+  ghost.setColorAt(0, new T.Color(1.0, 0.85, 0.1))
+  ghost.setColorAt(1, new T.Color(0.2, 0.7, 1.0))
+  ghost.setColorAt(2, new T.Color(0.7, 0.2, 1.0))
+  scene.add(ghost)
+  const replacement = new T.BoxGeometry(0.45, 1.4, 0.45)
+
+  const mutate = step => {
+    if (step === 1) ghost.setMatrixAt(0, place(4.7, 1.5, 0.0, 0.0, 0.7))
+    else if (step === 2) ghost.setVisibleAt(1, false)
+    else if (step === 3) { ghost.setVisibleAt(1, true); ghost.deleteInstance(2) }
+    else if (step === 4) { const id = ghost.addInstance(0); ghost.setMatrixAt(id, place(-4.5, 0.2, 0.4, 0.0, 0.0)); ghost.setColorAt(id, new T.Color(0.8, 0.25, 1.0)) }
+    else if (step === 5) ghost.setGeometryAt(0, replacement)
+    // r188 recreates its two DataTextures in setInstanceCount without needsUpdate; a set call marks them.
+    else if (step === 6) { ghost.deleteInstance(2); ghost.setInstanceCount(2); ghost.setMatrixAt(0, place(4.7, 1.5, 0.0, 0.0, 0.7)); ghost.setColorAt(0, new T.Color(1.0, 0.85, 0.1)) }
+    else if (step === 7) { ghost.setInstanceCount(5); const id = ghost.addInstance(0); ghost.setMatrixAt(id, place(4.2, 0.4, -0.3, 0.3, 0.0)); ghost.setColorAt(id, new T.Color(0.2, 1.0, 0.8)) }
+    else if (step === 8) ghost.position.x = 30.0
+    else if (step === 9) { ghost.position.x = 0.0; ghost.setColorAt(0, new T.Color(1.0, 0.3, 0.2)) }
+    else if (step === 10) ghost.setMatrixAt(0, place(0.0, 25.0, 0.0, 0.0, 0.0))
+    else if (step === 11) ghost.perObjectFrustumCulled = false
+    else if (step === 12) clear.sortObjects = false
+    else if (step === 13) clear.sortObjects = true
+    else if (step === 14) custom.customSort = null
+    else if (step === 15) custom.customSort = byIndexAsc
+  }
+  window.__draws = 0
+  window.__triangles = 0
+  const indexed = GPURenderPassEncoder.prototype.drawIndexed
+  GPURenderPassEncoder.prototype.drawIndexed = function (count, instances, ...rest) {
+    window.__draws++
+    window.__triangles += count / 3 * (instances ?? 1)
+    return indexed.call(this, count, instances, ...rest)
+  }
+  const plain = GPURenderPassEncoder.prototype.draw
+  GPURenderPassEncoder.prototype.draw = function (count, instances, ...rest) {
+    window.__draws++
+    window.__triangles += count / 3 * (instances ?? 1)
+    return plain.call(this, count, instances, ...rest)
+  }
+  let applied = 0
+  window.show = async time => {
+    const step = Math.floor(time / 1000)
+    while (applied < step) { applied++; mutate(applied) }
+    const before = { draws: window.__draws, triangles: window.__triangles }
+    renderer.render(scene, camera)
+    const stats = { draws: window.__draws - before.draws, triangles: window.__triangles - before.triangles }
+    await renderer.backend.device.queue.onSubmittedWorkDone()
+    return stats
+  }
+}
+
+// --- 10,000 instances of one batch against r188 (BENCH=1) ---
+if (process.env.BENCH === '1') await measureBatched()
+async function measureBatched() {
+  const MODES = ['still', 'camera', '1% of the instances', 'all instances', 'no sort or cull']
+  const APP = `namespace batchedspeed
+pub fn root() {}
+pub struct App { scene: three.Object3D, camera: three.Object3D, renderer: three.WebGPURenderer, batch: three.Object3D }
+const SIDE: u32 = 100
+fn matFor(i: u32, t: f64) -> three.Matrix4 {
+    let m = three.Matrix4.new()
+    let _ = three.Matrix4.makeTranslation(m, (i % SIDE).to_f64() * 1.4 - 70.0, (i / SIDE).to_f64() * 1.4 - 70.0, (i % 7).to_f64() * 0.01 * t)
+    m
+}
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x101820, 1.0)
+    renderer.outputColorSpace = three.LinearSRGBColorSpace
+    let camera = three.PerspectiveCamera.new(60.0, width / height, 1.0, 1000.0)
+    camera.position.z = 130.0
+    let scene = three.Scene.new()
+    let batch = three.BatchedMesh.new(10000.0, 24.0, 36.0)
+    batch.setMaterial(three.MeshBasicMaterial.new(.{ color: 0x8ad5c1 }))
+    let _ = three.BatchedMesh.addGeometry(batch, three.BoxGeometry.new(0.6, 0.8, 1.0))
+    for i: u32 in 0..10000u32 {
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.setMatrixAt(batch, i.to_f64(), matFor(i, 0.0))
+    }
+    scene.add(batch)
+    App { scene, camera, renderer, batch }
+}
+pub fn animate(mut app: App, time: f64) {
+    let mode = std.f64.floor(time)
+    let clock = (time - mode) * 1000.0
+    if mode == 1.0 { app.camera.position.x = clock * 0.01 }
+    if mode == 2.0 { for i: u32 in 0..100u32 {
+        let k = (i * 7919u32 + clock.to_u32()) % 10000u32
+        let _ = three.BatchedMesh.setMatrixAt(app.batch, k.to_f64(), matFor(k, clock * 0.001))
+    } }
+    if mode == 3.0 { for i: u32 in 0..10000u32 { let _ = three.BatchedMesh.setMatrixAt(app.batch, i.to_f64(), matFor(i, clock * 0.001)) } }
+    if mode == 4.0 { app.batch.sortObjects = false; app.batch.perObjectFrustumCulled = false }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {}
+`
+  async function reference() {
+    const T = window.T
+    document.body.style.margin = 0
+    const renderer = new T.WebGPURenderer({ antialias: false })
+    renderer.setSize(innerWidth, innerHeight)
+    renderer.setClearColor(0x101820, 1)
+    renderer.outputColorSpace = T.LinearSRGBColorSpace
+    await renderer.init()
+    renderer.domElement.style.display = 'block'
+    document.body.append(renderer.domElement)
+    const camera = new T.PerspectiveCamera(60, innerWidth / innerHeight, 1, 1000)
+    camera.position.z = 130
+    const scene = new T.Scene()
+    const batch = new T.BatchedMesh(10000, 24, 36)
+    batch.material = new T.MeshBasicMaterial({ color: 0x8ad5c1 })
+    batch.addGeometry(new T.BoxGeometry(0.6, 0.8, 1.0))
+    const SIDE = 100
+    const matFor = (i, t) => new T.Matrix4().makeTranslation(i % SIDE * 1.4 - 70, Math.floor(i / SIDE) * 1.4 - 70, i % 7 * 0.01 * t)
+    for (let i = 0; i < 10000; i++) { batch.addInstance(0); batch.setMatrixAt(i, matFor(i, 0)) }
+    scene.add(batch)
+    window.__counts = () => {
+      window.__draws = 0
+      window.__triangles = 0
+      const indexed = GPURenderPassEncoder.prototype.drawIndexed
+      GPURenderPassEncoder.prototype.drawIndexed = function (count, instances, ...rest) {
+        window.__draws++
+        window.__triangles += count / 3 * (instances ?? 1)
+        return indexed.call(this, count, instances, ...rest)
+      }
+      const plain = GPURenderPassEncoder.prototype.draw
+      GPURenderPassEncoder.prototype.draw = function (count, instances, ...rest) {
+        window.__draws++
+        window.__triangles += count / 3 * (instances ?? 1)
+        return plain.call(this, count, instances, ...rest)
+      }
+    }
+    window.tick = async time => {
+      const mode = Math.floor(time), clock = (time - mode) * 1000
+      if (mode === 1) camera.position.x = clock * 0.01
+      if (mode === 2) for (let i = 0; i < 100; i++) { const k = (i * 7919 + Math.floor(clock)) % 10000; batch.setMatrixAt(k, matFor(k, clock * 0.001)) }
+      if (mode === 3) for (let i = 0; i < 10000; i++) batch.setMatrixAt(i, matFor(i, clock * 0.001))
+      if (mode === 4) { batch.sortObjects = false; batch.perObjectFrustumCulled = false }
+      window.__draws = 0
+      window.__triangles = 0
+      renderer.render(scene, camera)
+      window.lastDraws = window.__draws
+      window.lastTriangles = window.__triangles
+      await renderer.backend.device.queue.onSubmittedWorkDone()
+    }
+  }
+  const cpu = (page, mode, frames) => page.evaluate(async ([mode, frames]) => {
+    const times = []
+    for (let i = 0; i < frames; i++) {
+      const start = performance.now()
+      const done = window.tick(mode + (i % 900 + 1) / 1000)
+      times.push(performance.now() - start)
+      await done
+      await window.queue.onSubmittedWorkDone()
+    }
+    return times.sort((a, b) => a - b)[frames >> 1]
+  }, [mode, frames])
+  const median = list => [...list].sort((a, b) => a - b)[list.length >> 1]
+  const queue = () => {
+    const request = GPUAdapter.prototype.requestDevice
+    GPUAdapter.prototype.requestDevice = async function (...args) { const device = await request.apply(this, args); window.queue = device.queue; return device }
+  }
+  const cwd = mkdtempSync(join(tmpdir(), 'batched-speed-'))
+  try {
+    mkdirSync(join(cwd, 'speed'))
+    writeFileSync(join(cwd, 'speed', 'main.blood'), APP)
+    writeFileSync(join(cwd, 'speed', 'package.blood'), `Package {
+    name: "batchedspeed"
+    src: "."
+    entry: "batchedspeed.root"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+    execFileSync(resolve('tools/web/build'), ['speed'], { cwd, stdio: 'inherit' })
+    await browser(cwd + '/dist', async page => {
+      await ready(page)
+      const shots = []
+      for (let m = 0; m < MODES.length; m++) {
+        await cpu(page, m, 20)
+        shots.push((await page.locator('canvas').screenshot()).toString('base64'))
+      }
+      await browser('node_modules/three/build', async three => {
+        await three.setViewportSize({ width: 1280, height: 720 })
+        await three.evaluate(queue)
+        await three.evaluate(async () => { window.T = await import('/three.webgpu.js') })
+        await three.evaluate(reference)
+        await three.evaluate(() => window.__counts())
+        for (let m = 0; m < MODES.length; m++) {
+          await cpu(three, m, 20)
+          const shot = (await three.locator('canvas').screenshot()).toString('base64')
+          const result = await three.evaluate(difference, [shots[m], shot])
+          assert(result.within >= 0.999 && result.covered > 0.02, `10,000 instances differ from r188 in mode ${m}: ${JSON.stringify(result)}`)
+          const counts = await three.evaluate(() => ({ draws: window.lastDraws, triangles: window.lastTriangles }))
+          assert.equal(counts.draws, 1, `one draw call for 10,000 instances in mode ${m}`)
+          assert.equal(counts.triangles, 120000, `10,000 boxes draw 120,000 triangles in mode ${m}`)
+        }
+        const load = loadavg().map(x => x.toFixed(1)).join(' ')
+        console.log('load', load, 'machine', process.env.HOSTNAME || '')
+        for (let m = 0; m < MODES.length; m++) {
+          const pairs = []
+          for (let i = 0; i < 7; i++) {
+            const run = {}
+            for (const [arm, p] of i % 2 ? [['blood', page], ['r188', three]] : [['r188', three], ['blood', page]]) {
+              await p.bringToFront()
+              run[arm] = await cpu(p, m, 200)
+            }
+            pairs.push([run.r188, run.blood])
+          }
+          const ratio = median(pairs.map(([a, b]) => a / b))
+          console.log(`10,000 instances ${MODES[m].padEnd(18)} CPU p50 r188 ${median(pairs.map(p => p[0])).toFixed(3)} ms, Blood ${median(pairs.map(p => p[1])).toFixed(3)} ms, paired ratio ${ratio.toFixed(2)} (load ${load})`)
+        }
+      })
+    }, page => { hook(page); return page.addInitScript(queue) })
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
 }

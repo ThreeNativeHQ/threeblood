@@ -725,31 +725,33 @@ fn GpuCache.batchInstances(mut c: GpuCache, node: Object3D) -> u64 {
     let part = get64(cell(node, PART, 8))
     let max = std.num.max(get64(part+BW_MAX_INSTANCE), 1u64)
     let held = [get64(part+BW_GPU) & 0xffffffff, get64(part+BW_GPU) >> 32]
-    let orderMode = get64(part+BW_ORDER_MODE)
-    let orderLen = get64(part+BW_ORDER_LEN)
     let orderDirty = get64(part+BW_ORDER_DIRTY) != 0
+    let order = get64(part+BW_ORDER)
+    let orderLen = get64(part+BW_ORDER_LEN)
     for i: u64 in 0..2 {
         let from = get64(part+(if i == 0 { BW_MATRICES } else { BW_COLORS }))
         if from == 0 { continue }
-        let stride = if i == 0 { 16u64 } else { 4u64 }
+        // The matrices are 16 floats each in memory and on the GPU; the colors are 4 floats in
+        // memory, as in r188's colors texture, and packed to the 3 of the instanced color attribute.
+        let source = if i == 0 { 16u64 } else { 4u64 }
+        let stride = if i == 0 { 16u64 } else { 3u64 }
         let fresh = held[i] == 0
         if fresh {
             held[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(max*stride, 16u64)*4u64).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST }).id.to_u64()
         }
         let dirtyWord = if i == 0 { BW_MATRIX_DIRTY } else { BW_COLOR_DIRTY }
         if fresh || get64(part+dirtyWord) != 0 || orderDirty {
-            if orderMode != 0 {
+            if orderLen != 0 {
                 let slotWord = if i == 0 { BW_SLOT_MATRICES } else { BW_SLOT_COLORS }
                 let slot = get64(part+slotWord)
                 if slot == 0 {
                     slot = std.web.cells<f32>(max*stride)
                     put64(part+slotWord, slot)
                 }
-                let order = get64(part+BW_ORDER)
                 let s: u64 = 0
                 while s < orderLen {
                     let id = get32(order + s*4u64).to_u64()
-                    let src = from + id*stride*4u64
+                    let src = from + id*source*4u64
                     let dst = slot + s*stride*4u64
                     let w: u64 = 0
                     while w < stride {
@@ -759,8 +761,6 @@ fn GpuCache.batchInstances(mut c: GpuCache, node: Object3D) -> u64 {
                     s += 1u64
                 }
                 c.write(gpu.Buffer { id: held[i].to_u32() }, 0, slot, orderLen*stride)
-            } else {
-                c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, max*stride)
             }
             put64(part+dirtyWord, 0)
         }

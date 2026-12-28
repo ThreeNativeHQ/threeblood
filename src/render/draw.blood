@@ -295,33 +295,39 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let look = if c.memos[k].material == material && c.memos[k].stamp == stamp { c.memos[k].look } else { c.look(lookOf(material, mirrored)) }
     let standard = material.isMeshStandardMaterial()
     let lit = standard || (look != 0 && (c.looks[look.to_u64()].model >= L_LAMBERT && c.looks[look.to_u64()].model <= L_TOON || c.looks[look.to_u64()].model == L_SHADOW))
+    let geom = c.geometries[g]
+    let geomWide = geom.wide
+    let geomColored = geom.colored
+    let geomHasDist = geom.hasDist
+    let geomLength = geom.length
+    let geomSkinned = geom.skinned
+    let geomPooled = geom.pooled
     let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
-        | (if state & RECEIVE_SHADOW != 0 && lit { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
+        | (if state & RECEIVE_SHADOW != 0 && lit { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && geomSkinned { V_SKINNED } else { 0 })
     let own = state & HOOKED != 0 && paints(nodeAt(index))
     let alone = (if own { HOOKED } else { 0 }) | (state & OCCLUSION)
     // A shadow map uses the material of the mesh, also with an override. A variance map also draws the receivers.
     let side: u32 = if state & (CAST_SHADOW | RECEIVE_SHADOW) == 0 { 0 } else if source.shadowSide() is .Some(value) { value | SHADOW_SIDE } else { source.side() }
-    let geom = c.geometries[g]
     let kind = matKindOf(material)
     if state & LINE != 0 {
         if get64(page+PART+i*8) == 1 { variant |= V_LINE_LIST } else { variant |= V_LINE_STRIP }
     }
     if state & POINTS != 0 { variant |= V_POINTS }
-    if state & MESH != 0 && !geom.wide && material.wireframe() { variant |= V_WIRE | V_LINE_LIST }
+    if state & MESH != 0 && !geomWide && material.wireframe() { variant |= V_WIRE | V_LINE_LIST }
     if state & SPRITE != 0 { variant |= V_SPRITE }
-    if geom.wide { variant |= V_WIDE }
+    if geomWide { variant |= V_WIDE }
     if kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || ((kind == K_LINE2_NODE_MATERIAL || state & (LINE | MESH) != 0) && material.dashed()) {
         if kind == K_LINE2_NODE_MATERIAL || state & LINE != 0 { variant |= V_DASH }
     }
     if (state & (POINTS | SPRITE) != 0 || look != 0 && c.looks[look.to_u64()].flags & LOOK_POINTS != 0) && !material.sizeAttenuation() { variant |= V_NO_ATTEN }
-    if geom.colored && material.vertexColors() { variant |= V_VERTEX_COLOR }
-    if geom.wide {
-        if geom.colored { variant |= V_WIDE_COLOR }
+    if geomColored && material.vertexColors() { variant |= V_VERTEX_COLOR }
+    if geomWide {
+        if geomColored { variant |= V_WIDE_COLOR }
         if material.alphaToCoverage() { variant |= V_A2C }
         if material.worldUnits() { variant |= V_WIDE_WORLD }
     } else {
-        if geom.colored { variant |= V_GEOM_COLOR }
-        if geom.hasDist { variant |= V_GEOM_DIST }
+        if geomColored { variant |= V_GEOM_COLOR }
+        if geomHasDist { variant |= V_GEOM_DIST }
     }
     if fog && material.fog() { variant |= V_FOG }
     if material.alphaTest() > 0.0 { variant |= V_ALPHA_TEST }
@@ -330,21 +336,21 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
         if get64(part+32) != 0 { variant |= V_COLOR }
     } else if batched {
         // A batch draws through the instanced path, and its cases never share the pool.
-        if geom.pooled { c.leavePool(g); geom.pooled = false }
+        if geomPooled { c.leavePool(g); geomPooled = false }
         variant |= V_INSTANCED
         if get64(part+BW_COLORS) != 0 { variant |= V_COLOR }
-    } else if geom.pooled && variant & (V_SKINNED | V_WIRE) == 0 && (look == 0 || !c.looks[look.to_u64()].single()) { variant |= V_POOLED }
+    } else if geomPooled && variant & (V_SKINNED | V_WIRE) == 0 && (look == 0 || !c.looks[look.to_u64()].single()) { variant |= V_POOLED }
     let memo = c.memos[k]
-    if memo.epoch == c.epoch && memo.material == material && memo.look == look && memo.geometry == geometry.id && memo.length == geom.length && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side { return memo }
+    if memo.epoch == c.epoch && memo.material == material && memo.look == look && memo.geometry == geometry.id && memo.length == geomLength && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side { return memo }
     let number = if own { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | geom.length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || batched || alone != 0 { index+1 } else { 0 }, clip, side, look, own: if look != 0 && c.looks[look.to_u64()].single() { number+1 } else { 0 } }
+    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | geomLength } else { geometry.id }, variant, node: if state & INSTANCED != 0 || batched || alone != 0 { index+1 } else { 0 }, clip, side, look, own: if look != 0 && c.looks[look.to_u64()].single() { number+1 } else { 0 } }
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
     else {
         c.batches.push(Batch { key, geometry })
         c.numbers.insert(key, batch)
     }
-    c.memos[k] = Memo { material, geometry: geometry.id, length: geom.length, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number, stamp, look }
+    c.memos[k] = Memo { material, geometry: geometry.id, length: geomLength, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number, stamp, look }
     c.memos[k]
 }
 // One palette for each skeleton: the meshes of a skeleton share its rows, but not a mesh with its own bind matrices.

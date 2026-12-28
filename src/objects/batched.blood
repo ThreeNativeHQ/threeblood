@@ -1034,6 +1034,7 @@ pub fn BatchedMesh.setInstanceCount(mesh: Object3D, maxInstanceCount: f64) {
         if at != 0 { std.web.drop(at); put64(part+word, 0) }
     }
     put64(part+BW_MAX_INSTANCE, nextMax)
+    put64(part+BW_ORDER_MODE, 0)
     put64(part+BW_ORDER_DIRTY, 1)
     // The GPU buffers change size; the next draw makes them again.
     let packed = get64(part+BW_GPU)
@@ -1070,9 +1071,18 @@ priv fn batchPlan(mesh: Object3D, clip: Matrix4, cameraWorld: Matrix4, camera: O
     let cull = get64(part+BW_CULL) != 0
     let visibility = get64(part+BW_VISIBILITY) != 0
     if !visibility && !cull && !sort && get64(part+BW_PLANNED) != 0 { return }
+    let scratch = batchScratch()
+    scratch.edit { s => batchPlanItems(mut s.items, mesh, part, clip, cameraWorld, camera, transparent) }
+}
+
+priv fn batchPlanItems(mut items: Vec<BatchSortItem>, mesh: Object3D, part: u64, clip: Matrix4, cameraWorld: Matrix4, camera: Object3D, transparent: bool) {
+    let sort = get64(part+BW_SORT) != 0
+    let cull = get64(part+BW_CULL) != 0
     let geometry = mesh.geometry()
     let world = mesh.matrixWorld().get()
-    let planes = frustumFor(Matrix4.new().multiplyMatrices(clip, world))
+    let clipWorld = Matrix4.new()
+    let _ = Matrix4.multiplyMatrices(mut clipWorld, clip, world)
+    let planes = frustumFor(clipWorld)
     let camPos = Vector3.new(cameraWorld.elements[12], cameraWorld.elements[13], cameraWorld.elements[14])
     let forward = Vector3.new(0.0, 0.0, -1.0)
     if sort {
@@ -1082,8 +1092,6 @@ priv fn batchPlan(mesh: Object3D, clip: Matrix4, cameraWorld: Matrix4, camera: O
         let _ = forward.transformDirection(cameraWorld)
         let _ = forward.transformDirection(inverse)
     }
-    let scratch = batchScratch()
-    let items = scratch.edit { s => std.mem.take(mut s.items) }
     items.clear()
     let len = get64(part+BW_INSTANCE_LEN)
     let matrices = get64(part+BW_MATRICES)
@@ -1140,17 +1148,15 @@ priv fn batchPlan(mesh: Object3D, clip: Matrix4, cameraWorld: Matrix4, camera: O
     let instances: u64 = 0
     let lastStart: u32 = 0
     let lastCount: u32 = 0
-    let orderChanged = get64(part+BW_ORDER_MODE) != (if sort { 1u64 } else { 0u64 })
+    let orderChanged = get64(part+BW_ORDER_MODE) != 1
     let slot: u64 = 0
     let total = items.len()
     let k: u64 = 0
     while k < total {
         let item = items[k]
         let id = item.index.to_u64()
-        if sort {
-            if get32(order + slot*4u64) != id.to_u32() { orderChanged = true }
-            put32(order + slot*4u64, id.to_u32())
-        }
+        if get32(order + slot*4u64) != id.to_u32() { orderChanged = true }
+        put32(order + slot*4u64, id.to_u32())
         let start = item.start.to_u32()
         let count = item.count.to_u32()
         // A run merges with the last one when the range is the same and the instances are adjacent.
@@ -1179,10 +1185,9 @@ priv fn batchPlan(mesh: Object3D, clip: Matrix4, cameraWorld: Matrix4, camera: O
         put32(runs + (runCount-1u64)*16u64 + 12u64, instances.to_u32())
     }
     put64(part+BW_RUNS_LEN, runCount)
-    put64(part+BW_ORDER_LEN, if sort { total } else { 0u64 })
-    put64(part+BW_ORDER_MODE, if sort { 1u64 } else { 0u64 })
+    put64(part+BW_ORDER_LEN, total)
+    put64(part+BW_ORDER_MODE, 1)
     if orderChanged { put64(part+BW_ORDER_DIRTY, 1) }
     put64(part+BW_VISIBILITY, 0)
     put64(part+BW_PLANNED, 1)
-    scratch.edit { s => { s.items = move items } }
 }
