@@ -13,6 +13,7 @@ export const cells = Array.from({ length: 64 }, (_, i) => (Math.imul(i, 26544357
 const created = ['createBuffer', 'createTexture', 'createSampler', 'createBindGroupLayout', 'createBindGroup',
   'createShaderModule', 'createPipelineLayout', 'createRenderPipelineAsync', 'createComputePipelineAsync', 'createRenderPipeline', 'createComputePipeline']
 function hook(created) {
+  window.live = 0
   window.stats = { calls: 0, objects: 0, views: 0, imports: 0 }
   window.inputs = []
   const raf = window.requestAnimationFrame
@@ -29,8 +30,8 @@ function hook(created) {
     for (const key of ['start', 'frame', 'resize']) counted[key] = (...args) => {
       window.stats.calls++
       if (key === 'frame') {
-        const words = new Uint32Array(exports.memory.buffer, args[2], 8)
-        if (words[0] === 0x4e494254) window.inputs.push([...words.subarray(2, 5)])
+        const words = new Uint32Array(exports.memory.buffer, args[2], args[3])
+        if (words[0] === 0x4e494254) for (let at = 2; at < words[1]; at += words[at + 1]) window.inputs.push([...words.subarray(at, at + 3)])
       }
       return exports[key](...args)
     }
@@ -41,6 +42,11 @@ function hook(created) {
   for (const name of created) {
     const make = GPUDevice.prototype[name]
     GPUDevice.prototype[name] = function (...args) { window.stats.objects++; return make.apply(this, args) }
+  }
+  for (const [name, type] of [['createBuffer', GPUBuffer], ['createTexture', GPUTexture]]) {
+    const make = GPUDevice.prototype[name], destroy = type.prototype.destroy
+    GPUDevice.prototype[name] = function (...args) { window.live++; return make.apply(this, args) }
+    type.prototype.destroy = function () { window.live--; return destroy.call(this) }
   }
   // The canvas texture is new in each frame, and so are its views.
   const view = GPUTexture.prototype.createView
@@ -57,6 +63,12 @@ export function open(dist, run) {
   }, async page => {
     await page.setViewportSize(size)
     await page.addInitScript(hook, created)
+    // The test reads the object count of the executor.
+    await page.route('**/main.js', async route => {
+      const response = await route.fetch(), text = await response.text()
+      assert(text.includes('exec ??= executor('))
+      await route.fulfill({ response, body: text.replace('exec ??= executor(', 'exec = window.exec ??= executor(') })
+    })
   })
 }
 // One frame, and then the time that the GPU needs to answer.
@@ -65,7 +77,7 @@ export const frame = (page, time) => page.evaluate(async time => {
   await window.device.queue.onSubmittedWorkDone()
   await new Promise(done => setTimeout(done, 50))
 }, time)
-const shot = async page => (await page.locator('canvas').screenshot()).toString('base64')
+export const shot = async page => (await page.locator('canvas').screenshot()).toString('base64')
 export const alert = page => page.locator('p').textContent()
 
 // The 64 values that the picture shows in 8 pixel squares.
@@ -120,4 +132,39 @@ export async function picture(dist) {
     assert.equal(result.worst, 0)
   })
   return blood
+}
+
+// Phase 3: object counts and errors.
+export async function failures(dist) {
+  await open(dist, async page => {
+    await frame(page, 500)
+    await frame(page, 500)
+    const count = () => page.evaluate(() => [window.exec.live(), window.live])
+    const before = await count()
+    for (let i = 0; i < 100; i++) await page.evaluate(() => window.tick(2000))
+    await frame(page, 500)
+    await frame(page, 500)
+    assert.equal(await alert(page), '')
+    assert.deepEqual(await count(), before)
+    assert.deepEqual(await shown(page, await shot(page)), cells, 'Readback bytes after 100 cycles')
+    console.log('100 create and destroy cycles keep', before[0], 'live objects,', before[1], 'buffers and textures')
+  })
+  for (const [kind, name, time] of [[1, 'shader', 3000], [2, 'validation', 4000]]) {
+    await open(dist, async page => {
+      for (let i = 0; i < 4; i++) await frame(page, time)
+      const text = await alert(page), id = +text.match(new RegExp(name + ' error, object (\\d+)'))?.[1]
+      assert(id > 3, 'No object ID in: ' + text)
+      assert.equal((await shown(page, await shot(page)))[0], kind | id << 8, 'The app did not get the ' + name + ' error')
+      console.log(name, 'error names object', id)
+    })
+  }
+  await open(dist, async page => {
+    await frame(page, 500)
+    await page.evaluate(async () => { window.inputs = []; window.device.destroy(); await window.device.lost; await window.tick(600) })
+    assert.match(await alert(page), /device lost, object 0/)
+    assert.deepEqual(await page.evaluate(() => window.inputs.filter(([kind]) => kind === 3).map(([kind, , id]) => [kind, id])), [[3, 0]])
+    const calls = await page.evaluate(async () => { const { calls } = window.stats; await window.tick(700); return window.stats.calls - calls })
+    assert.equal(calls, 0)
+    console.log('device loss reaches the app once with object 0, then the page stops')
+  })
 }

@@ -78,10 +78,10 @@ export function executor(device, canvas, memory, push, show) {
   const place = () => ({ texture: texture(u()), mipLevel: u(), origin: { x: u(), y: u(), z: u() } })
   const size = () => ({ width: u(), height: u(), depthOrArrayLayers: u() })
 
-  // The canvas has a new texture in each frame.
+  // The canvas has a new texture in each frame, and none while it has no size.
   function texture(id) {
     if (id !== 1) return get(id)
-    return objects[1] ??= context.getCurrentTexture()
+    return visible ? objects[1] ??= context.getCurrentTexture() : undefined
   }
   function view(id) {
     if (!id) return undefined
@@ -95,7 +95,7 @@ export function executor(device, canvas, memory, push, show) {
     2: label => device.createTexture({
       label, size: size(), mipLevelCount: u(), sampleCount: u(), usage: u(), dimension: text(), format: name()
     }),
-    3: label => texture(u()).createView({
+    3: label => get(u()).createView({
       label, baseMipLevel: u(), mipLevelCount: maybe(u()), baseArrayLayer: u(), arrayLayerCount: maybe(u()),
       dimension: maybe(text()), format: name(), aspect: text()
     }),
@@ -226,9 +226,9 @@ export function executor(device, canvas, memory, push, show) {
     33() { const buffer = get(u()); if (draws()) pass.dispatchWorkgroupsIndirect(buffer, u()) },
     34() { if (draws()) pass.dispatchWorkgroups(u(), u(), u()) },
     35() { commands().copyBufferToBuffer(get(u()), u(), get(u()), u(), u()) },
-    36() { const from = texels(); commands().copyBufferToTexture(from, place(), size()) },
-    37() { const to = texels(); commands().copyTextureToBuffer(place(), to, size()) },
-    38() { commands().copyTextureToTexture(place(), place(), size()) },
+    36() { const from = texels(), to = place(); if (to.texture) commands().copyBufferToTexture(from, to, size()) },
+    37() { const to = texels(), from = place(); if (from.texture) commands().copyTextureToBuffer(from, to, size()) },
+    38() { const from = place(), to = place(); if (from.texture && to.texture) commands().copyTextureToTexture(from, to, size()) },
     39() {
       const id = u(), offset = u(), size = u(), target = address()
       const buffer = device.createBuffer({ label: '#' + id, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
