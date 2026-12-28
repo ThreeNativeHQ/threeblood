@@ -872,6 +872,41 @@ try {
     console.log('ok ImageBitmapLoader and path')
   }
 
+  // ---------- Object3D.toJSON and InstancedMesh morph textures ----------
+  {
+    const root = new THREE.Object3D()
+    root.uuid = 'node-root'; root.name = 'root'
+    root.castShadow = true; root.receiveShadow = true; root.frustumCulled = false
+    root.renderOrder = 5; root.static = true
+    root.matrixAutoUpdate = true; root.matrixWorldAutoUpdate = false
+    root.position.set(1, 2, 3); root.updateMatrix()
+    root.layers.mask = 6; root.userData = { k: 5 }
+    root.pivot = new THREE.Vector3(0, -1, 0)
+    const child = new THREE.Group()
+    child.uuid = 'node-child'; child.name = 'child'
+    child.position.set(4, 5, 6); child.updateMatrix()
+    root.add(child)
+    const grand = new THREE.Object3D()
+    grand.uuid = 'node-grand'; grand.position.set(0, 0, 9); grand.updateMatrix()
+    child.add(grand)
+    const ours = JSON.parse((() => { const n = wasm.scene(bytes, 65536); return new TextDecoder().decode(readBytes(n)) })())
+    assert.deepEqual(ours, JSON.parse(JSON.stringify(root.toJSON())), 'Object3D.toJSON')
+    console.log('ok Object3D.toJSON')
+
+    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), 2)
+    const t = new THREE.Texture(); const p = new THREE.Texture()
+    const r2expected = [
+      mesh.morphTexture === null ? 1 : 0,
+      mesh.previousMorphTexture === null ? 1 : 0
+    ]
+    mesh.morphTexture = t; mesh.previousMorphTexture = p
+    r2expected.push(mesh.morphTexture === t ? 1 : 0, mesh.previousMorphTexture === p ? 1 : 0)
+    mesh.morphTexture = null
+    r2expected.push(mesh.morphTexture === null ? 1 : 0, mesh.previousMorphTexture === p ? 1 : 0)
+    const r2mine = call('morph', [], 6)
+    compare('InstancedMesh morph textures', r2mine, r2expected)
+  }
+
   if (failures) { console.error(`${failures} check group(s) differ`); process.exitCode = 1 }
   else console.log('texture API values match r188')
 } finally {

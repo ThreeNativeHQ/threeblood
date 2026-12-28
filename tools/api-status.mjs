@@ -128,6 +128,8 @@ function inventory(usage) {
       }
       if (ts.isClassDeclaration(decl)) {
         const g = group(name, rel, prd, 'class')
+        // A class in a v1 PRD stays a class even when its file also exports constants under its label.
+        if (g.kind !== 'class' && !prd.startsWith('!') && prd !== 'later') { g.kind = 'class'; g.prd = prd }
         g.uses = count
         const type = checker.getDeclaredTypeOfSymbol(symbol)
         const base = decl.heritageClauses?.find(h => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]

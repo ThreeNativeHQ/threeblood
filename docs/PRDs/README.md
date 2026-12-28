@@ -17,7 +17,7 @@
 | [012](done/PRD-012-executor.md) | Done · one GPU executor for each host | 011 |
 | [013](PRD-013-math.md) | Math and curves | 011 |
 | [014](PRD-014-geometry.md) | Geometry and attributes | 011 |
-| [015](PRD-015-textures.md) | Textures and image loading | 012 |
+| [015](done/PRD-015-textures.md) | Textures and image loading | 012 |
 | [016](PRD-016-animation.md) | Animation | 002, 013 |
 | [017](PRD-017-input.md) | Cameras, picking and controls | 002, 012, 013 |
 | [018](PRD-018-materials.md) | Materials | 003, 015 |

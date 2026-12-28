@@ -77,12 +77,8 @@ priv const KIND_MASK: u32 = 131071
     gpuFormat: u32 = 0
     gpuLevels: u32 = 0
     rotation: f64 = 0.0
-    offsetX: f64 = 0.0
-    offsetY: f64 = 0.0
-    repeatX: f64 = 1.0
-    repeatY: f64 = 1.0
-    centerX: f64 = 0.0
-    centerY: f64 = 0.0
+    // Six f64: offset x, y, repeat x, y, center x, y.
+    vec: u64 = 0
     matrix: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
     // Places in the source and extra tables of the store.
     source: u32 = 0
@@ -117,7 +113,7 @@ priv struct SourceSlot {
 }
 
 // Values that a texture uses less often than its slot.
-priv struct Extra {
+priv struct TextureExtra {
     name: str = ""
     uuid: str = ""
     colorSpace: str = ""
@@ -141,7 +137,6 @@ priv struct Extra {
 @derive(Copy, Eq) pub struct Texture { pub page: u64 = 0, pub slot: u32 = 0, pub generation: u32 = 0 }
 
 // A live Vector2 property of a texture: offset, repeat or center.
-@derive(Copy, Eq) pub struct Vector2Ref { pub owner: Texture = Texture {}, pub which: u32 = 0 }
 
 @inline(always) priv fn slotSize() -> u64 { std.mem.size_of<Slot>() }
 @inline(always) @overflow(wrap) priv fn slotAt(t: Texture) -> u64 {
@@ -153,7 +148,7 @@ priv struct Extra {
     let i: u64 = 0
     while i < bytes { std.web.store<u8>(address + i, 0u8); i += 1u64 }
 }
-@cold priv fn openStore() -> u64 {
+@cold priv fn openTextureStore() -> u64 {
     let s = std.web.cells<u64>(ST_HEADER)
     zero(s, ST_HEADER * 8u64)
     let table = std.web.cells<u64>(1024)
@@ -164,7 +159,7 @@ priv struct Extra {
 }
 @inline priv fn store() -> u64 {
     let s = std.web.root(3)
-    if s == 0 { openStore() } else { s }
+    if s == 0 { openTextureStore() } else { s }
 }
 
 priv fn emptyObject() -> std.json.Value {
@@ -354,22 +349,29 @@ priv fn openTexture(flags: u32) -> Texture {
     let t = Texture { page, slot, generation: 1 }
     let source = TextureSource.new(Image {})
     let born = flags | F_IS_TEXTURE
-    std.web.store<Slot>(slotAt(t), Slot { id: id.to_u32(), flags: born, source: source.index, extra: newExtra() })
+    let vec = std.web.cells<f64>(6)
+    std.web.store<f64>(vec, 0.0)
+    std.web.store<f64>(vec + 8u64, 0.0)
+    std.web.store<f64>(vec + 16u64, 1.0)
+    std.web.store<f64>(vec + 24u64, 1.0)
+    std.web.store<f64>(vec + 32u64, 0.0)
+    std.web.store<f64>(vec + 40u64, 0.0)
+    std.web.store<Slot>(slotAt(t), Slot { id: id.to_u32(), flags: born, source: source.index, extra: newExtra(), vec })
     t
 }
 
-priv fn extraTable() -> std.web.Ref<Vec<std.web.Ref<Extra>>> {
+priv fn extraTable() -> std.web.Ref<Vec<std.web.Ref<TextureExtra>>> {
     let s = store()
     if std.web.load<u64>(s + ST_EXTRAS) == 0 {
-        let table = std.web.Ref.new(Vec.new<std.web.Ref<Extra>>())
-        std.web.store<std.web.Ref<Vec<std.web.Ref<Extra>>>>(s + ST_EXTRAS, table)
+        let table = std.web.Ref.new(Vec.new<std.web.Ref<TextureExtra>>())
+        std.web.store<std.web.Ref<Vec<std.web.Ref<TextureExtra>>>>(s + ST_EXTRAS, table)
     }
-    std.web.load<std.web.Ref<Vec<std.web.Ref<Extra>>>>(s + ST_EXTRAS)
+    std.web.load<std.web.Ref<Vec<std.web.Ref<TextureExtra>>>>(s + ST_EXTRAS)
 }
 priv fn newExtra() -> u32 {
-    extraTable().edit { t => { t.push(std.web.Ref.new(Extra { userData: emptyObject() })); t.len().to_u32() } }
+    extraTable().edit { t => { t.push(std.web.Ref.new(TextureExtra { userData: emptyObject() })); t.len().to_u32() } }
 }
-priv fn extraOf(t: Texture) -> std.web.Ref<Extra> {
+priv fn extraOf(t: Texture) -> std.web.Ref<TextureExtra> {
     let index = getSlot(t).extra.to_u64() - 1u64
     extraTable().edit { t => t[index].clone() }
 }
@@ -526,7 +528,7 @@ priv fn subclass(flags: u32, image: Image) -> Texture {
     t.source().setData(image)
     t
 }
-priv fn setFlag(t: Texture, flag: u32, value: bool) {
+priv fn setTextureFlag(t: Texture, flag: u32, value: bool) {
     let s = getSlot(t)
     s.flags = if value { s.flags | flag } else { s.flags & ~flag }
     putSlot(t, s)
@@ -552,37 +554,28 @@ pub fn Texture.setImage(t: Texture, image: Image) { t.source().setData(image) }
 
 // ---------- offset, repeat and center ----------
 
-priv fn vec2Of(t: Texture, which: u32) -> [f64; 2] {
-    let s = getSlot(t)
-    if which == 0u32 { [s.offsetX, s.offsetY] } else if which == 1u32 { [s.repeatX, s.repeatY] } else { [s.centerX, s.centerY] }
+priv fn vecAddress(s: Slot, which: u32) -> u64 { s.vec + which.to_u64() * 16u64 }
+priv fn vec2Of(s: Slot, which: u32) -> [f64; 2] {
+    let at = vecAddress(s, which)
+    [std.web.load<f64>(at), std.web.load<f64>(at + 8u64)]
 }
 priv fn putVec2(t: Texture, which: u32, x: f64, y: f64) {
     let s = getSlot(t)
-    if which == 0u32 { s.offsetX = x; s.offsetY = y } else if which == 1u32 { s.repeatX = x; s.repeatY = y } else { s.centerX = x; s.centerY = y }
-    putSlot(t, s)
+    let at = vecAddress(s, which)
+    std.web.store<f64>(at, x)
+    std.web.store<f64>(at + 8u64, y)
 }
 
-pub fn Texture.offset(t: Texture) -> Vector2Ref { Vector2Ref { owner: t, which: 0u32 } }
-pub fn Texture.repeat(t: Texture) -> Vector2Ref { Vector2Ref { owner: t, which: 1u32 } }
-pub fn Texture.center(t: Texture) -> Vector2Ref { Vector2Ref { owner: t, which: 2u32 } }
+pub fn Texture.offset(t: Texture) -> Vector2Ref { Vector2Ref { at: vecAddress(getSlot(t), 0u32) } }
+pub fn Texture.repeat(t: Texture) -> Vector2Ref { Vector2Ref { at: vecAddress(getSlot(t), 1u32) } }
+pub fn Texture.center(t: Texture) -> Vector2Ref { Vector2Ref { at: vecAddress(getSlot(t), 2u32) } }
 pub fn Texture.setOffset(t: Texture, value: Vector2) { putVec2(t, 0u32, value.x, value.y) }
 pub fn Texture.setRepeat(t: Texture, value: Vector2) { putVec2(t, 1u32, value.x, value.y) }
 pub fn Texture.setCenter(t: Texture, value: Vector2) { putVec2(t, 2u32, value.x, value.y) }
 
-pub fn Vector2Ref.x(v: Vector2Ref) -> f64 { vec2Of(v.owner, v.which)[0] }
-pub fn Vector2Ref.y(v: Vector2Ref) -> f64 { vec2Of(v.owner, v.which)[1] }
-pub fn Vector2Ref.setX(v: Vector2Ref, x: f64) { let c = vec2Of(v.owner, v.which); putVec2(v.owner, v.which, x, c[1]) }
-pub fn Vector2Ref.setY(v: Vector2Ref, y: f64) { let c = vec2Of(v.owner, v.which); putVec2(v.owner, v.which, c[0], y) }
-pub fn Vector2Ref.get(v: Vector2Ref) -> Vector2 { let c = vec2Of(v.owner, v.which); Vector2.new(c[0], c[1]) }
-pub fn Vector2Ref.put(v: Vector2Ref, value: Vector2) { putVec2(v.owner, v.which, value.x, value.y) }
-pub fn Vector2Ref.set(v: Vector2Ref, x: f64, y: f64) -> Vector2Ref { putVec2(v.owner, v.which, x, y); v }
-pub fn Vector2Ref.copyFrom(v: Vector2Ref, other: Vector2) -> Vector2Ref { putVec2(v.owner, v.which, other.x, other.y); v }
-
 // ---------- construction ----------
 
-pub fn Texture.new(image: Image = Image {}, mapping: u32 = 300, wrapS: u32 = 1001, wrapT: u32 = 1001,
-    magFilter: u32 = 1006, minFilter: u32 = 1008, format: u32 = 1023, type: u32 = 1009,
-    anisotropy: u32 = 1, colorSpace: str = "") -> Texture {
+pub fn Texture.new(image: Image = Image {}, mapping: u32 = 300, wrapS: u32 = 1001, wrapT: u32 = 1001, magFilter: u32 = 1006, minFilter: u32 = 1008, format: u32 = 1023, type: u32 = 1009, anisotropy: u32 = 1, colorSpace: str = "") -> Texture {
     let t = openTexture(F_TEXTURE | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO)
     let s = getSlot(t)
     s.mapping = mapping
@@ -606,12 +599,15 @@ pub fn Texture.updateMatrix(t: Texture) {
     let s = getSlot(t)
     let c = std.f64.cos(s.rotation)
     let sn = std.f64.sin(s.rotation)
-    let tx = s.offsetX
-    let ty = s.offsetY
-    let sx = s.repeatX
-    let sy = s.repeatY
-    let cx = s.centerX
-    let cy = s.centerY
+    let offset = vec2Of(s, 0u32)
+    let repeat = vec2Of(s, 1u32)
+    let center = vec2Of(s, 2u32)
+    let tx = offset[0]
+    let ty = offset[1]
+    let sx = repeat[0]
+    let sy = repeat[1]
+    let cx = center[0]
+    let cy = center[1]
     let n11 = sx * c
     let n12 = sx * sn
     let n13 = -sx * (c * cx + sn * cy) + cx + tx
@@ -677,12 +673,11 @@ pub fn Texture.copyFrom(t: Texture, source: Texture) -> Texture {
     if a.flags & F_DEPTH != 0 { a.compareFunction = b.compareFunction }
     if a.flags & F_EXTERNAL != 0 { a.externalTexture = b.externalTexture }
     a.rotation = b.rotation
-    a.offsetX = b.offsetX
-    a.offsetY = b.offsetY
-    a.repeatX = b.repeatX
-    a.repeatY = b.repeatY
-    a.centerX = b.centerX
-    a.centerY = b.centerY
+    for i: u32 in 0u32..3u32 {
+        let pair = vec2Of(b, i)
+        std.web.store<f64>(vecAddress(a, i), pair[0])
+        std.web.store<f64>(vecAddress(a, i) + 8u64, pair[1])
+    }
     a.matrix = b.matrix
     // The switches and the derived flags come from the source; the class stays that of this texture.
     a.flags = ((b.flags & ~CLASS_MASK) | (a.flags & CLASS_MASK)) & ~F_DISPOSED
@@ -788,9 +783,12 @@ pub fn Texture.toJSON(t: Texture, meta: Option<std.json.Value> = .None) -> std.j
     out.push("image", std.json.Value.Str { value: t.source().uuid() })
     out.push("mapping", std.json.Value.from_u64(s.mapping.to_u64()))
     out.push("channel", std.json.Value.from_u64(s.channel.to_u64()))
-    out.push("repeat", numberPair(s.repeatX, s.repeatY))
-    out.push("offset", numberPair(s.offsetX, s.offsetY))
-    out.push("center", numberPair(s.centerX, s.centerY))
+    let repeat = vec2Of(s, 1u32)
+    let offset = vec2Of(s, 0u32)
+    let center = vec2Of(s, 2u32)
+    out.push("repeat", numberPair(repeat[0], repeat[1]))
+    out.push("offset", numberPair(offset[0], offset[1]))
+    out.push("center", numberPair(center[0], center[1]))
     out.push("rotation", jsonNumber(s.rotation))
     out.push("wrap", numberPair(s.wrapS.to_f64(), s.wrapT.to_f64()))
     out.push("format", std.json.Value.from_u64(s.format.to_u64()))
