@@ -298,15 +298,18 @@ priv fn rayCornerUv(attribute: Option<BufferAttribute>, i: u32) -> Vector2 {
     if attribute is .Some(a) { Vector2.new(a.getX(at), a.getY(at)) } else { Vector2 {} }
 }
 
-// r188 SkinnedMesh.getVertexPosition.
+// r188 Mesh.getVertexPosition and SkinnedMesh.getVertexPosition.
 priv fn rayPosed(mesh: Object3D, index: u64) -> Vector3 {
-    let v = Object3D.applyBoneTransform(mesh, index, mut vertexAt(mesh, index))
+    let v = vertexAt(mesh, index)
+    if hasState(mesh, SKINNED) { v = Object3D.applyBoneTransform(mesh, index, mut v) }
     Vector3.new(v.x, v.y, v.z)
 }
 
 // The triangles of the draw range.
 // A hit on a geometry without normals or uvs has zeros there, and undefined in r188.
 priv fn rayAttributes(geometry: BufferGeometry, skinned: bool, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
+    // r188 InstancedMesh.raycast tests its geometry without the morph targets.
+    let posed = skinned || (isMorphed(object) && !hasState(object, INSTANCED))
     let position = geometry.getAttribute("position")
     if position is .None { return }
     let normal = geometry.getAttribute("normal")
@@ -321,7 +324,7 @@ priv fn rayAttributes(geometry: BufferGeometry, skinned: bool, local: Ray, rayca
         let c = [i.to_u32(), i.to_u32()+1, i.to_u32()+2]
         if index is .Some(list) { for k: u64 in 0..3 { c[k] = list.getX(i+k.to_f64()).to_u32() } }
         let p = [rayCorner(position, c[0]), rayCorner(position, c[1]), rayCorner(position, c[2])]
-        if skinned { for k: u64 in 0..3 { p[k] = rayPosed(object, c[k].to_u64()) } }
+        if posed { for k: u64 in 0..3 { p[k] = rayPosed(object, c[k].to_u64()) } }
         rayTriangleHit(object, world, raycaster, local, c[0], c[1], c[2], (i/3.0).to_u64(), p[0], p[1], p[2],
             rayCorner(normal, c[0]), rayCorner(normal, c[1]), rayCorner(normal, c[2]),
             rayCornerUv(uv, c[0]), rayCornerUv(uv, c[1]), rayCornerUv(uv, c[2]), materialSide, mut intersects)
