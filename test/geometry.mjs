@@ -4,11 +4,21 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import * as THREE from 'three'
 import { browser } from './reference/browser.mjs'
+import { named } from '../host/web/gpu/trap.js'
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/geometry', 'geometry_test.root', 'dist/geometry.wasm'], { stdio: 'inherit' })
-const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/geometry.wasm'))
+const wasmBytes = readFileSync('dist/geometry.wasm')
+const { instance: { exports: rawExports } } = await WebAssembly.instantiate(wasmBytes)
+const e = named(rawExports)
 e.__wasm_call_ctors()
+
+async function freshEngine() {
+  const { instance: { exports: fresh } } = await WebAssembly.instantiate(wasmBytes)
+  const engine = named(fresh)
+  engine.__wasm_call_ctors()
+  return engine
+}
 
 const OUT_CAPACITY = 100000
 const outPtr = e.blood_alloc(OUT_CAPACITY * 8, 16)
@@ -621,17 +631,23 @@ for (const mode of [2, 3]) {
   assert.equal(firstParsed.uploads[0].id, oldId, `mode ${mode}: old upload id`)
   const parsed = parseFrameCommands(second)
   assert.deepEqual(parsed.evictions, [oldId], `mode ${mode}: stale upload queued for eviction`)
-  assert.equal(parsed.uploads.length, 1, `mode ${mode}: second frame re-uploads the geometry`)
-  const upload = parsed.uploads[0]
-  assert.notEqual(upload.id, oldId, `mode ${mode}: fresh upload id`)
-  assert.equal(upload.vc, 72); assert.equal(upload.ic, 36)
-  const dv = new DataView(new Uint32Array(second).buffer)
-  const ext = mode === 2 ? [5, 10, 15] : [0.5, 0.5, 0.5]
-  for (let i = 0; i < upload.vc; i += 3) {
-    for (let axis = 0; axis < 3; axis++) {
-      const v = dv.getFloat32((upload.start + i + axis) * 4, true)
-      assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `mode ${mode}: ${v}`)
+  if (mode === 2) {
+    assert.equal(parsed.uploads.length, 1, `mode ${mode}: second frame re-uploads the geometry`)
+    const upload = parsed.uploads[0]
+    assert.notEqual(upload.id, oldId, `mode ${mode}: fresh upload id`)
+    assert.equal(upload.vc, 72); assert.equal(upload.ic, 36)
+    const dv = new DataView(new Uint32Array(second).buffer)
+    const ext = [5, 10, 15]
+    for (let i = 0; i < upload.vc; i += 3) {
+      for (let axis = 0; axis < 3; axis++) {
+        const v = dv.getFloat32((upload.start + i + axis) * 4, true)
+        assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `mode ${mode}: ${v}`)
+      }
     }
+  } else {
+    assert.equal(parsed.uploads.length, 0, 'mode 3: disposed geometry is not re-uploaded')
+    assert.equal(parsed.draws.length, 1, 'mode 3: empty pass still emits draw command')
+    assert.equal(parsed.draws[0].size, 0, 'mode 3: removed mesh leaves no draw')
   }
   e.blood_free(framePtr, frameCap * 4)
 }
@@ -657,11 +673,11 @@ for (const mode of [2, 3]) {
   assert.equal(parsed[0].draws[0].ids[0].geometry, id1)
   assert.equal(parsed[1].draws[0].ids[0].geometry, id2)
   assert.deepEqual(parsed[2].evictions, [id1], 'dispose evicts renderer 1 own upload')
-  assert.equal(parsed[2].uploads.length, 1); assert.notEqual(parsed[2].uploads[0].id, id1)
+  assert.equal(parsed[2].uploads.length, 0, 'disposed geometry is not re-uploaded by renderer 1')
   assert.deepEqual(parsed[3].evictions, [id2], 'dispose evicts renderer 2 own upload')
-  assert.equal(parsed[3].uploads.length, 1); assert.notEqual(parsed[3].uploads[0].id, id2)
-  assert.equal(parsed[2].draws[0].ids[0].geometry, parsed[2].uploads[0].id)
-  assert.equal(parsed[3].draws[0].ids[0].geometry, parsed[3].uploads[0].id)
+  assert.equal(parsed[3].uploads.length, 0, 'disposed geometry is not re-uploaded by renderer 2')
+  assert.equal(parsed[2].draws[0].size, 0, 'renderer 1 draws nothing after mesh removal')
+  assert.equal(parsed[3].draws[0].size, 0, 'renderer 2 draws nothing after mesh removal')
   e.blood_free(framePtr, frameCap * 4)
 }
 
@@ -675,20 +691,25 @@ for (const mode of [2, 3]) {
   twoPassFrames[mode] = frame
   const parsed = parseFrameCommands(frame)
   assert.equal(parsed.draws.length, 2, `mode ${mode}: two passes in one flush`)
-  assert.equal(parsed.uploads.length, 2, `mode ${mode}: both passes upload`)
+  assert.equal(parsed.draws[0].ids[0].geometry, parsed.uploads[0].id)
   const oldId = parsed.uploads[0].id
-  assert.equal(parsed.draws[0].ids[0].geometry, oldId)
   assert.deepEqual(parsed.evictions, [oldId], `mode ${mode}: eviction appears between passes`)
-  assert.notEqual(parsed.uploads[1].id, oldId)
-  assert.equal(parsed.draws[1].ids[0].geometry, parsed.uploads[1].id)
-  const upload = parsed.uploads[1]
-  const dv = new DataView(new Uint32Array(frame).buffer)
-  const ext = mode === 2 ? [5, 10, 15] : [0.5, 0.5, 0.5]
-  for (let i = 0; i < upload.vc; i += 3) {
-    for (let axis = 0; axis < 3; axis++) {
-      const v = dv.getFloat32((upload.start + i + axis) * 4, true)
-      assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `two-pass mode ${mode}: ${v}`)
+  if (mode === 2) {
+    assert.equal(parsed.uploads.length, 2, `mode ${mode}: both passes upload`)
+    assert.notEqual(parsed.uploads[1].id, oldId)
+    assert.equal(parsed.draws[1].ids[0].geometry, parsed.uploads[1].id)
+    const upload = parsed.uploads[1]
+    const dv = new DataView(new Uint32Array(frame).buffer)
+    const ext = [5, 10, 15]
+    for (let i = 0; i < upload.vc; i += 3) {
+      for (let axis = 0; axis < 3; axis++) {
+        const v = dv.getFloat32((upload.start + i + axis) * 4, true)
+        assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `two-pass mode ${mode}: ${v}`)
+      }
     }
+  } else {
+    assert.equal(parsed.uploads.length, 1, 'mode 3: disposed geometry uploads only in the first pass')
+    assert.equal(parsed.draws[1].size, 0, 'mode 3: second pass draws nothing')
   }
   e.blood_free(framePtr, frameCap * 4)
 }
@@ -716,24 +737,36 @@ for (const mode of [2, 3]) {
   const a3 = a; a3.setX(1, 8); E.num(a.getX(1))
   const a4 = a.clone(); a4.setX(1, 7)
   E.num(a.getX(1)); E.num(a4.getX(1))
-  const gd = new THREE.BufferGeometry(), gd2 = gd
-  const ad = new THREE.Float32BufferAttribute([1, 2, 3], 1), ad2 = ad
+  // deleteAttribute keeps the attribute alive until geometry.dispose(), so re-adding works.
+  const gd = new THREE.BufferGeometry()
+  const ad = new THREE.Float32BufferAttribute([1, 2, 3], 1)
   gd.setAttribute('position', ad)
-  gd.dispose(); ad.dispose()
-  E.bool(gd2.hasAttribute('position'))
-  const gda = gd2.getAttribute('position')
-  E.num(gda.getX(0)); E.num(gda.getY(0)); E.num(gda.getZ(0))
-  ad2.setX(0, 42)
-  E.num(ad.getX(0)); E.num(ad2.getY(0))
+  const held = gd.getAttribute('position')
+  gd.deleteAttribute('position')
+  E.bool(gd.hasAttribute('position'))
+  gd.setAttribute('other', held)
+  E.bool(gd.getAttribute('other') !== undefined)
+  E.num(held.getX(0)); E.num(held.getY(0)); E.num(held.getZ(0))
+  gd.dispose()
   check('shared', E)
+
+  // deleteAttribute keeps the attribute alive until geometry.dispose; re-adding it works.
+  {
+    const count = e.readd(outPtr, OUT_CAPACITY)
+    const rt = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
+    assert.equal(rt.bool(), false, 'deleted attribute is not in the geometry map')
+    assert.equal(rt.bool(), true, 'deleted attribute can be re-added under another name')
+    assert.equal(rt.num(), 1.5); assert.equal(rt.num(), 2.5); assert.equal(rt.num(), 3.5)
+    assert.equal(rt.i, rt.view.length)
+  }
 
   function runCycles() {
     const count = e.cycles(100, outPtr, OUT_CAPACITY)
     const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
-    assert.equal(t.bool(), true, 'disposed geometry, attribute, interleaved and box aliases stay usable')
-    assert.equal(t.bool(), true, '100 create/dispose/release cycles return live bytes to baseline with keep alive')
+    assert.equal(t.bool(), true, 'geometry, attribute, interleaved and box cycles stay consistent')
+    assert.equal(t.bool(), true, '100 create/dispose cycles return live bytes to baseline with keep alive')
     assert.equal(t.num(), 7); assert.equal(t.num(), 8); assert.equal(t.num(), 9)
-    assert.equal(t.bool(), true, 'releasing the last geometry owner returns live bytes to zero')
+    assert.equal(t.bool(), true, 'disposing the last geometry returns live bytes to zero')
     assert.equal(t.num(), 100)
     assert.equal(t.i, t.view.length)
   }
@@ -741,6 +774,19 @@ for (const mode of [2, 3]) {
   const afterFirst = e.memory.buffer.byteLength
   runCycles()
   assert.equal(e.memory.buffer.byteLength, afterFirst, '100 create and dispose cycles return memory to the baseline')
+
+  // 1,000 setAttribute replacements free each replaced attribute without a release call.
+  const counts = e.replacements(1000, outPtr, OUT_CAPACITY)
+  const rt = new Trace(new Float64Array(e.memory.buffer, outPtr, counts))
+  assert.equal(rt.bool(), true, '1,000 replacements keep the newest attribute value')
+  assert.equal(rt.bool(), true, '1,000 replacements return live bytes to baseline')
+  assert.equal(rt.bool(), true, 'disposing after replacements returns live bytes to zero')
+  assert.equal(rt.num(), 1000)
+  assert.equal(rt.i, rt.view.length)
+
+  // A saved array handle whose storage copyFrom() replaced traps with the named error.
+  const trapEngine = await freshEngine()
+  assert.throws(() => trapEngine.stale_array_after_copy(), /ThreeBlood: the app used a disposed object/, 'saved array after copyFrom traps')
 }
 
 // ---------- InterleavedBuffer, InterleavedBufferAttribute, InstancedInterleavedBuffer ----------
@@ -917,6 +963,34 @@ for (const mode of [2, 3]) {
   assert.deepEqual(Array.from(restored.getIndex().array), [0, 1, 2])
 }
 
+// ---------- a warm frame with many geometries stays linear in the geometry count ----------
+{
+  const cap = 2_000_000
+  const ptr = e.blood_alloc(cap * 4, 16)
+  assert(ptr, 'warm frame output allocation')
+  try {
+    const smallState = e.warm_setup(2000, ptr, cap)
+    const largeState = e.warm_setup(10000, ptr, cap)
+    assert(smallState && largeState, 'warm setup builds two scenes')
+    const runWarm = state => {
+      const start = performance.now()
+      const words = e.warm_frame(state, ptr, cap)
+      return { ms: performance.now() - start, words }
+    }
+    for (let i = 0; i < 3; i++) { assert(runWarm(smallState).words > 0); assert(runWarm(largeState).words > 0) }
+    const small = [], large = []
+    for (let i = 0; i < 7; i++) {
+      const s = runWarm(smallState), l = runWarm(largeState)
+      assert(s.words > 0 && l.words > 0)
+      small.push(s.ms); large.push(l.ms)
+    }
+    const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[sorted.length >> 1] }
+    const sm = median(small), lm = median(large)
+    assert(sm > 0, 'warm 2k frame time measured')
+    assert(lm / sm < 12, `warm frame is linear: 10k ${lm.toFixed(2)}ms vs 2k ${sm.toFixed(2)}ms`)
+  } finally { e.blood_free(ptr, cap * 4) }
+}
+
 // ---------- instanced geometry JSON keeps type and finite instance count ----------
 {
   const actual = JSON.parse(runString('instanced_json'))
@@ -987,8 +1061,9 @@ for (const mode of [2, 3]) {
       for (const name of ['disposeFrames', 'twoPassCopy', 'twoPassDispose']) {
         const r = result[name]
         assert.equal(r.error, null, `${name}: WebGPU validation passed`)
-        assert.equal(r.during.live, 3, `${name}: retains draws storage plus fresh vertex and index buffers`)
-        assert.equal(r.during.created, 5, `${name}: first upload plus fresh re-upload buffers and draws storage`)
+        const uploadsAgain = name === 'twoPassCopy'
+        assert.equal(r.during.live, uploadsAgain ? 3 : 1, `${name}: live buffers after the frame`)
+        assert.equal(r.during.created, uploadsAgain ? 5 : 3, `${name}: buffers created by the frame`)
         assert.equal(r.during.destroyed, 2, `${name}: evicted vertex and index buffers destroyed after submit`)
         assert.equal(r.liveAfterDispose, 0, `${name}: host dispose leaves no buffers`)
       }

@@ -21,6 +21,12 @@
 - Port each shape from the r188 source with the same vertex order, normals, UVs, groups and default arguments. Port `Shape`, `ShapePath`, `Earcut` and `ExtrudeGeometry` last.
 - Keep the present `width`, `vertices` and `indices` fields of `src/geometries/box.blood` and `loaded.blood` until PRD-003 and PRD-004 replace their users.
 
+## Decisions
+
+- Public getters return borrowed handles; they do not retain and there is no app-facing release call. `TypedArray`, `BufferAttribute`, `InterleavedBuffer` and `BufferGeometry` handles carry a generation. Using a handle whose storage was freed or reused stops with the named `use_after_free` trap, the same `ThreeBlood: the app used a disposed object...` error as a disposed scene object in PRD-002.
+- A geometry owns its active attributes. `setAttribute` (including replacing an existing name), `setIndex`, `setIndirect`, `setAttributes`, `setMorphAttributes` and `copyFrom` retain the new attribute and release the replaced one immediately, freeing its CPU storage when no other geometry or retired reference holds it. `deleteAttribute` moves the attribute to the geometry's retired list and keeps it alive until `geometry.dispose()`, so re-adding it to the same or another geometry works as in r188. `geometry.dispose()` frees the geometry cell and releases active and retired attributes; `BufferAttribute.dispose()` frees an unattached attribute's CPU storage and leaves an attached one to its geometry. Typed-array storage is reference-counted across attributes and interleaved buffers; replacing an array in `copyFrom` releases the old array, so a saved array handle to it traps when freed. Interleaved buffers live while an attribute references them; `geometryStoreTeardown()` remains the app-shutdown safety net.
+- Each `WebGPURenderer` owns a dense upload table indexed by the geometry's reusable dense slot, not a hash map: `uploads[slot]` holds the current upload ID or zero. Lookup and assignment are O(1), so a warm frame with 10,000 distinct geometries is linear. Invalidation clears the table entry immediately, queues the old upload ID for the frame's kind-5 command and frees the geometry slot for reuse; each renderer has its own table, so two renderers upload the same geometry independently.
+
 **Files this lane owns:** `src/geometries/`, `src/core/attribute.blood`, `src/core/geometry.blood`, `src/extras/shapes/`, `test/geometry.mjs`, `test/geometry/`
 
 ## Non-Goals
