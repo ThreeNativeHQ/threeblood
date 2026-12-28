@@ -399,3 +399,102 @@ pub fn gltf_churn() -> u32 {
     }
     1
 }
+
+priv fn cellsWithCanary(words: u64) -> u64 {
+    let at = std.web.cells<u64>(words + 8)
+    for i: u64 in 0..words + 8 { std.web.store<u64>(at + i * 8, if i < words { 0 } else { 77 }) }
+    at
+}
+priv fn canaryIntact(at: u64, words: u64) -> bool {
+    for i: u64 in words..words + 8 { if std.web.load<u64>(at + i * 8) != 77 { return false } }
+    true
+}
+// A property with three numbers in a mixer for one number, when the binding resolves only after the mixer exists.
+@export("late_width")
+pub fn late_width() -> u32 {
+    let root = three.Object3D.new()
+    let at = cellsWithCanary(13)
+    let binding = three.PropertyBinding.create(root, ".position")
+    let pm = three.PropertyMixer.newAt(binding, "number", 1, at, at + 64)
+    three.PropertyMixer.saveOriginalState(pm)
+    let first = canaryIntact(at, 13)
+    three.PropertyBinding.unbind(binding)
+    three.PropertyBinding.bind(binding)
+    three.PropertyMixer.saveOriginalState(pm)
+    three.PropertyMixer.restoreOriginalState(pm)
+    if first && canaryIntact(at, 13) { 1 } else { 0 }
+}
+// Replays an uncached action after its track got wider values.
+@export("widened_replay")
+pub fn widened_replay(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let root = three.Object3D.new()
+    let track = three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0)
+    let clip = clipWithTrack("w", track)
+    let mixer = three.AnimationMixer.new(root)
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    let _ = three.AnimationMixer.update(mixer, 0.25)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    let _ = three.AnimationAction.stop(action)
+    three.AnimationMixer.uncacheAction(mixer, clip)
+    three.KeyframeTrack.setValues(track, nums([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+    let _ = three.AnimationAction.play(action)
+    let _ = three.AnimationMixer.update(mixer, 0.5)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    let _ = three.AnimationAction.stop(action)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    cursor.to_u32()
+}
+@export("string_churn")
+pub fn string_churn(count: u32) -> u32 {
+    let root = three.Object3D.new()
+    let _ = three.Object3D.setName(root, "the name before the animation, long enough for its own memory")
+    let clip = clipWithTrack("sc", three.StringKeyframeTrack.new(".name", nums([0.0, 1.0]), strs(["a", "b"])))
+    let mixer = three.AnimationMixer.new(root)
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    for i: u32 in 0..count {
+        let _ = three.AnimationAction.play(action)
+        let _ = three.AnimationMixer.update(mixer, 0.5)
+        if three.Object3D.name(root) != "a" { return 0 }
+        let _ = three.AnimationAction.stop(action)
+        if three.Object3D.name(root) != "the name before the animation, long enough for its own memory" { return 0 }
+        if i % 2 == 0 { three.AnimationMixer.uncacheAction(mixer, clip) }
+    }
+    1
+}
+// Parses, samples and disposes an asset.
+@export("load_churn")
+pub fn load_churn(bytes: [u8], count: u32) -> u32 {
+    for _i: u32 in 0..count {
+        let loader = three.GLTFLoader.new()
+        let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return 0
+        if asset.animations.len() != 0 { three.GLTF.sample(asset, 0, 0.1) ?? return 0 }
+        three.GLTF.dispose(asset)
+        if asset.animations.len() != 0 { return 0 }
+    }
+    1
+}
+// An action of another mixer keeps the clip of a disposed asset. The clip then stops an old handle.
+@export("load_shared")
+pub fn load_shared(bytes: [u8]) -> f64 {
+    let loader = three.GLTFLoader.new()
+    let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return -1.0
+    let mixer = three.AnimationMixer.new(asset.scene)
+    let action = three.AnimationMixer.clipAction(mixer, asset.animations[0], .None, .None) ?? return -1.0
+    let _ = three.AnimationAction.play(action)
+    three.GLTF.dispose(asset)
+    // The memory of a freed clip would go to this asset.
+    let second = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return -1.0
+    let _ = three.AnimationMixer.update(mixer, 0.1)
+    three.AnimationClip.duration(three.AnimationAction.getClip(action)) - three.AnimationClip.duration(second.animations[0])
+}
+@export("load_stale")
+pub fn load_stale(bytes: [u8]) -> f64 {
+    let loader = three.GLTFLoader.new()
+    let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return -1.0
+    let old = asset.animations[0]
+    three.GLTF.dispose(asset)
+    let _second = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return -1.0
+    three.AnimationClip.duration(old)
+}

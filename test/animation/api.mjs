@@ -709,6 +709,43 @@ assert.equal(e.gltf_churn(), 1, 'sampler churn repeat completed')
 assert.equal(e.memory.buffer.byteLength, churnMemory, 'GLTF sampler churn grew memory')
 assert.equal(wasmText('binding_text'), expectedBindingText())
 
+// Memory that the animation owns: buffers stay in their bounds, and what play and load make goes away.
+assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mixer buffer')
+{
+  const got = wasmNums('widened_replay')
+  // r188 gives the wide value to the narrow buffer here. Blood keeps the arrays and the width of the action.
+  assert.deepEqual(got, [2.5, 5, 0], 'replay after the track got wider values')
+}
+{
+  assert.equal(e.string_churn(200), 1, 'string churn')
+  const before = e.memory.buffer.byteLength
+  assert.equal(e.string_churn(20000), 1, 'string churn repeat')
+  assert.equal(e.memory.buffer.byteLength, before, 'play and stop of a string track grow the memory')
+
+  // The loader keeps the scene of an asset, so the reference is the same file without its animations.
+  const json = JSON.parse(new TextDecoder().decode(mannequinBytes.subarray(20, 20 + mannequinBytes.readUInt32LE(12))))
+  const binary = mannequinBytes.subarray(20 + mannequinBytes.readUInt32LE(12))
+  delete json.animations
+  const text = JSON.stringify(json), head = Buffer.from(text + ' '.repeat(-text.length & 3))
+  const still = Buffer.concat([mannequinBytes.subarray(0, 20), head, binary])
+  still.writeUInt32LE(still.length, 8); still.writeUInt32LE(head.length, 12)
+  const put = (f, bytes) => { const at = f.blood_alloc(bytes.length, 16); new Uint8Array(f.memory.buffer, at, bytes.length).set(bytes); return at }
+  const growth = async bytes => {
+    const f = await freshModule(), at = put(f, bytes)
+    assert.equal(f.load_churn(at, bytes.length, 5), 1, 'load churn')
+    const start = f.memory.buffer.byteLength
+    assert.equal(f.load_churn(at, bytes.length, 60), 1, 'load churn repeat')
+    return f.memory.buffer.byteLength - start
+  }
+  const animated = await growth(mannequinBytes), plain = await growth(still)
+  console.log('60 loads grow by', animated, 'bytes with animations and', plain, 'without')
+  assert(animated - plain <= 65536 * 4, 'disposed assets keep their clips')
+  const f = await freshModule()
+  assert.equal(f.load_shared(put(f, mannequinBytes), mannequinBytes.length), 0, 'an action keeps its clip')
+  const g = await freshModule()
+  assert.throws(() => g.load_stale(put(g, mannequinBytes), mannequinBytes.length), WebAssembly.RuntimeError, 'an old clip handle traps')
+}
+
 async function freshModule() {
   const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/animation-api.wasm'))
   e.__wasm_call_ctors()

@@ -66,17 +66,21 @@ priv fn takeBackActionRaw(pool: u64, action: AnimationAction) {
 priv fn bindAction(mut m: MixerData, action: AnimationAction) {
     let root = actionRoot(m, action)
     let rootUuid = mixerRootUuid(root)
-    let clip = actionRef(action).edit { d => d.clip }
     let count = actionRef(action).edit { d => d.bindings.len() }
     let tracksAt = actionRef(action).edit { d => d.tracksAt }
     let arenaAt = actionRef(action).edit { d => d.arenaAt }
+    // The buffers of this action, also when a track now writes to the mixer of another one.
+    let ownBuffer = actionArenaBuffersAt(arenaAt, count)
     let i = 0
     while i < count {
-        let track = clipRef(clip).edit { c => c.tracks[i] }
-        let trackName = track.name()
+        // The action samples the arrays that it got from the track, so it keeps the name and the width of that time.
+        let track = actionRef(action).edit { d => d.held[i] }
         let existing = actionRef(action).edit { d => d.bindings[i] }
+        let trackName = if existing.at != 0 { pmBinding(existing).path() } else { track.name() }
         let typeName = track.ValueTypeName()
-        let valueSize = track.getValueSize()
+        let valueSize = actionTrackSizeAt(tracksAt, i)
+        let pmBuffer = ownBuffer
+        ownBuffer += actionTrackBufferBytes(tracksAt, i)
         let found = PropertyMixer {}
         let rs = rootBindingsSlot(m, rootUuid)
         if rs >= 0 {
@@ -100,7 +104,6 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
         } else {
             let raw = actionArenaBindingRaw(arenaAt, count, i)
             let pmAt = actionArenaPmAt(arenaAt, count, i)
-            let pmBuffer = actionTrackBufferAt(tracksAt, i)
             let pb = PropertyBinding.createAt(root, trackName, raw)
             PropertyBinding.bind(pb)
             let pm = PropertyMixer.newAt(pb, typeName, valueSize, pmAt, pmBuffer)

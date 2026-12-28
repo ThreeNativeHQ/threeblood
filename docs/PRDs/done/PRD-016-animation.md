@@ -32,6 +32,8 @@ One `AnimationMixer.new(root)` for every scene handle, with the r188 action rule
 
 ## Decisions
 
+- 2026-12-28 (coordinator): **Life of a clip.** `GLTF.dispose()` releases the clips and tracks that the loader made. An action holds its clip and its tracks, so they stay while a mixer still samples them. After that, an old handle stops with `use_after_free`. r188 has no `dispose()` there. Clips that an app makes stay until the app ends.
+- 2026-12-28 (coordinator): **An action keeps the arrays, name and width of its tracks from its creation.** r188 also keeps the arrays, but it reads the width again after `uncacheAction()`, and a wider track then gives wrong values.
 - 2026-12-28: `PropertyBinding.bind`, `PropertyMixer.apply` and `SkinnedMesh.bind` take their receiver as the first Blood argument (`differs` in `api/r188/checked/016.txt`); everything else follows the r188 names, order, defaults and property spelling.
 - 2026-12-28: `BodyMixer` and the owned GLTF mixer are removed; one `AnimationMixer.new(root)` drives scene handles, and skinned meshes keep packed bone rows for the existing renderer pipeline (GPU skinning itself is PRD-003).
 - 2026-12-28: the renderer reads 3×4 bone rows per joint while the public `Skeleton.boneMatrices` keeps 16 floats per joint as in r188.

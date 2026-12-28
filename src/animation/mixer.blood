@@ -128,8 +128,6 @@ priv fn releaseMixer(mixer: AnimationMixer) {
     let ai = 0
     while ai < actions.len() {
         let action = actions[ai]
-        let tracksAt = actionRef(action).edit { d => d.tracksAt }
-        let arenaAt = actionRef(action).edit { d => d.arenaAt }
         let bcount = actionRef(action).edit { d => d.bindings.len() }
         let bi = 0
         while bi < bcount {
@@ -141,16 +139,27 @@ priv fn releaseMixer(mixer: AnimationMixer) {
                     for k: u64 in 0..seenBindings.len() { if seenBindings[k] == pb.id { seen = true } }
                     if !seen {
                         seenBindings.push(pb.id)
+                        dropOriginalString(pm)
+                        rawReset(pb.raw)
                         releaseBindingRef(pb.id)
                     }
                 }
             }
             bi += 1
         }
+        ai += 1
+    }
+    // Actions share mixers, so the memory of all actions goes after the last binding.
+    for action in actions {
+        let tracksAt = actionRef(action).edit { d => d.tracksAt }
+        let arenaAt = actionRef(action).edit { d => d.arenaAt }
+        let held = actionRef(action).edit { d => d.held.clone() }
+        for track in held { dropTrack(track) }
+        let clip = actionRef(action).edit { d => d.clip }
+        dropClip(clip)
         if tracksAt != 0 { std.web.drop(tracksAt) }
         if arenaAt != 0 { std.web.drop(arenaAt) }
         actionRef(action).free()
-        ai += 1
     }
     let pool = mixerRef(mixer).edit { m => m.poolAt }
     if pool != 0 {
@@ -294,6 +303,7 @@ priv fn removeInactiveBinding(mut m: MixerData, pm: PropertyMixer) {
         if moved.at != 0 && moved.at != pm.at { pmStoreI64(moved, PM_CACHE, idx) }
     }
     pmStoreI64(pm, PM_CACHE, -1)
+    dropOriginalString(pm)
 }
 priv fn removeInactiveBindingsForAction(mut m: MixerData, action: AnimationAction) {
     let count = actionRef(action).edit { d => d.bindings.len() }
