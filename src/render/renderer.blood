@@ -76,6 +76,10 @@ pub struct WebGPURenderer {
     autoClearDepth: bool = true
     autoClearStencil: bool = true
     sortObjects: bool = true
+    // tsl.context() and its relatives, for all materials.
+    contextNode: tsl.Node = tsl.NONE
+    // PassNode.contextNode while the pass draws.
+    priv passContext: tsl.Node = tsl.NONE
     opaque: bool = true
     transparent: bool = true
     outputColorSpace: str = "srgb"
@@ -106,6 +110,8 @@ pub struct WebGPURenderer {
     priv context: OutputState = OutputState {}
     // True until something else than a quad draws to the canvas. A quad needs no more than one sample.
     priv quadsOnly: bool = true
+    // A mirror is being drawn. See ../post/reflector.blood.
+    priv mirrored: bool = false
     // The number in GpuCache.slots, or 0 before the first GPU work.
     priv slot: u32 = 0
     // The camera of the render call in progress or of the last one, and the depth of nested render calls.
@@ -483,7 +489,11 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let back = backdropOf(scene)
     let call = 0u32
+    let context = tsl.mergedContext(r.contextNode, r.passContext)
+    if hasState(scene, SCENE) { context = tsl.mergedContext(context, std.web.load<tsl.Node>(partOf(scene, SCENE)+200)) }
+    let around = tsl.NONE
     cacheRef().edit { c =>
+        around = c.useContext(context)
         c.calls += 1
         call = c.calls
         f.call = call
@@ -560,7 +570,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
 
     if draw { drawPasses(mut r, move f, scene, camera, projection, view, position) }
     else {
-        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
+        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | f.lights.bits() | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
         cacheRef().edit { c =>
             let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
             for i: u64 in 0..f.runs.len() { let _ = c.pipeOf(f, i, if i < picture { f.lights.depthState() } else { state }) }
@@ -568,14 +578,15 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         }
         r.frame = move f
     }
+    cacheRef().edit { c => let _ = c.useContext(around) }
 }
 priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, camera: Object3D, projection: Matrix4, view: Matrix4, position: Vector3) {
     let f = move frame
     let reversed = camera.reversedDepth()
     let size = r.area()
     let visible = size[0] != 0 && size[1] != 0
-    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
-    runFeeds(mut r, f, state)
+    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | f.lights.bits() | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
+    runFeeds(mut r, f, state, scene, camera)
     bakeSkies(mut r)
     fillBackdrop(scene)
     let clear = [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha]
@@ -591,11 +602,13 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.info.render.calls += 1+layers
     r.info.render.frameCalls += 1+layers
     r.refreshInputs(scene, view)
+    tsl.placeContexts(f.lights.order())
 
     cacheRef().edit { c =>
         // A nested render has another environment.
         let _ = c.takeSky(scene)
         if state >> V_SKY & SKY_MODES == 1 { c.setSkySource(scene) }
+        c.setLightMaps(f.lights.maps)
         let inverse = projection
         let _ = inverse.invert()
         tsl.cameraProjectionMatrixInverse().setValue(inverse)

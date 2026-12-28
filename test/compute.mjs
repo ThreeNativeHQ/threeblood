@@ -109,12 +109,32 @@ async function compare() {
       const count = T.storage(data, 'uint', data.count).toAtomic()
       nodes.push(T.Fn(() => { T.atomicAdd(count.element(i), T.uint(1)) })().compute(new THREE.IndirectStorageBufferAttribute(Uint32Array.of(3, 1, 1), 1), [4]))
     }
+    const bones = [new THREE.Bone(), new THREE.Bone()]
+    if (kind === 7) {
+      const geometry = new THREE.BoxGeometry(1, 2, 1), each = f => Array.from({ length: 24 }, (_, k) => f(k % 5 / 4)).flat()
+      geometry.setAttribute('skinIndex', new THREE.Float32BufferAttribute(each(() => [0, 1, 1, 0]), 4))
+      geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(each(w => [w * 0.75, 1 - w, w * 0.25, 0]), 4))
+      const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial())
+      bones[0].add(bones[1])
+      bones[1].position.y = 0.5
+      mesh.add(bones[0])
+      mesh.position.x = 2
+      mesh.updateMatrixWorld(true)
+      mesh.bind(new THREE.Skeleton(bones))
+      const place = T.storage(data, 'vec4', data.count)
+      nodes.push(T.Fn(() => { const moved = T.vec3(0).toVar(), same = T.computeSkinning(mesh, moved); place.element(i).assign(T.vec4(moved, same.x)) })().compute(24))
+    }
     let frames = 0
     const other = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
     await other.init()
     async function draw() {
       frames++
+      // r188 sends the bones once for each animation frame.
+      if (kind === 7) await new Promise(requestAnimationFrame)
       speed.value = frames * 0.125
+      bones[0].rotation.z = frames * 0.01
+      bones[1].rotation.x = frames * 0.02
+      bones[0].updateMatrixWorld(true)
       if (kind === 3) renderer.compute(nodes[0], [2, 2])
       else if (kind === 4) {
         await renderer.compileComputeAsync(nodes)
@@ -151,7 +171,7 @@ async function compare() {
     return { all, part, first: more[0], again: more[1], facts }
   }
   const cases = []
-  for (let kind = 0; kind < 7; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 8; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases

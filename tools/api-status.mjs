@@ -221,7 +221,8 @@ const RENAMED = { copy: 'copyFrom', clone: 'duplicate' }
 function find(g, member, has) {
   // A function that the file of a class exports, such as bloom() of BloomNode.js.
   if (g.kind === 'class' && g.free?.has(member)) return has.has(member) ? member : undefined
-  if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member].find(n => has.has(n))
+  // A property or a method of an r188 node class is one of the Blood node handle.
+  if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member, 'Node.' + member].find(n => has.has(n))
   const holders = HOLDER.filter(([p]) => p.test(g.name)).map(([, t]) => t)
   if (member === 'new') return has.has(g.name + '.new') ? g.name + '.new' : has.has(g.name) && !holders.length ? g.name : undefined
   return [g.name, ...holders].flatMap(t => [t + '.' + member, t + '.' + RENAMED[member]]).find(n => has.has(n))
@@ -232,7 +233,7 @@ function drift(g, member, has) {
   const wanted = (g.calls[member] ?? []).filter(c => !c.some(p => p.startsWith('...')))
   const name = find(g, member, has), mine = has.get(name)
   if (!wanted.length || !mine) return null
-  const method = g.kind !== 'class' && name === g.name + '.' + member
+  const method = g.kind !== 'class' && (name === g.name + '.' + member || name === 'Node.' + member)
   const own = method || g.kind === 'class' && member !== 'new' && !g.free?.has(member) && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine
   const plain = wanted.map(c => c.map(p => p.replace('?', '')))
   if (plain.some(c => c.join() === own.join())) return null

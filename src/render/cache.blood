@@ -41,6 +41,8 @@ fn Retained.free(mut r: Retained) {
     r.last.clear()
 }
 
+// `rows` and `bones` are the buffers that the group has.
+@derive(Copy, std.Default) struct MorphGpu { group: gpu.BindGroup = gpu.BindGroup {}, rows: u32 = 0, bones: u32 = 0 }
 @derive(std.Default) priv struct GeometryGpu {
     // The number of the geometry in this slot.
     id: u32 = 0
@@ -66,6 +68,8 @@ fn Retained.free(mut r: Retained) {
     stride: u32 = 6
     wide: bool = false
     colored: bool = false
+    // The colors have four numbers.
+    veiled: bool = false
     hasDist: bool = false
     // The number of its last upload of positions, indices or skin attributes, out of GpuCache.edits.
     edit: u32 = 0
@@ -73,6 +77,10 @@ fn Retained.free(mut r: Retained) {
     vertices: gpu.Buffer = gpu.Buffer {}
     // The vertices with their joints and weights, for a skinned mesh.
     skins: gpu.Buffer = gpu.Buffer {}
+    // morphShape() of the geometry, its targets, and the bind group with them.
+    morph: [u32; 3] = [0; 3]
+    targets: gpu.Buffer = gpu.Buffer {}
+    morphs: MorphGpu = MorphGpu {}
     indices: gpu.Buffer = gpu.Buffer {}
     // The edges of the triangles, for a material with wireframe.
     wires: gpu.Buffer = gpu.Buffer {}
@@ -142,6 +150,8 @@ priv struct StorageView { pipe: u32, call: u32, ids: Vec<u32> = [], group: gpu.B
 @derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {} }
 priv const SOURCE_SHADOW: u32 = 1
 priv const SOURCE_MOMENTS: u32 = 2
+// The first map of the spotlights. SOURCE_SKY is 3.
+priv const SOURCE_LIGHT_MAP: u32 = 4
 
 // Meshes with the same geometry and variant are one draw. `geometry` is the index count of a pooled geometry, with
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
@@ -153,7 +163,7 @@ priv const SHADOW_SIDE: u32 = 4
 // A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {}, wires: gpu.Buffer = gpu.Buffer {} }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0, stamp: u32 = 0, look: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0, stamp: u32 = 0, look: u32 = 0, around: tsl.Node = tsl.NONE }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -226,6 +236,9 @@ struct GpuCache {
     batches: Vec<Batch> = []
     numbers: Map<BatchKey, u32> = Map.new<BatchKey, u32>()
     memos: Vec<Memo> = []
+    // The context of the draws, and the memos of the passes with the other kind of context. See context.blood.
+    context: tsl.Node = tsl.NONE
+    contextMemos: Vec<Memo> = []
     // The clip planes of a pass as shader values.
     planes: Vec<tsl.Node> = []
     // Grows when a batch or a material number becomes free.
@@ -239,7 +252,7 @@ struct GpuCache {
     runStart: u64 = 0
     runEnd: u64 = 0
     bones: Retained = Retained {}
-    rowsLayouts: [gpu.BindGroupLayout; 2] = [gpu.BindGroupLayout {}, gpu.BindGroupLayout {}]
+    rowsLayouts: [gpu.BindGroupLayout; 3] = [gpu.BindGroupLayout {}, gpu.BindGroupLayout {}, gpu.BindGroupLayout {}]
     // Without a second buffer, with the bones, with the pool.
     rowsGroups: [gpu.BindGroup; 3] = [gpu.BindGroup {}, gpu.BindGroup {}, gpu.BindGroup {}]
     // The row numbers of all draws, for each render call of a frame.
@@ -260,6 +273,8 @@ struct GpuCache {
     shownSize: [u32; 2] = [0, 0]
     // The content of the storage buffers by the number of their attribute, the number of each tsl.instancedArray node,
     // and the buffers of each renderer.
+    // The meshes of tsl.computeSkinning.
+    skins: Vec<SkinBuffers> = []
     storages: Vec<StorageGpu> = []
     arrays: Map<u32, u32> = Map.new<u32, u32>()
     copies: Vec<Vec<StorageCopy>> = []
@@ -354,7 +369,9 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             let kind = geometry.type()
             g.wide = kind == "LineSegmentsGeometry" || kind == "LineGeometry"
             g.stride = geometry.vertexStride().to_u32()
+            if !g.wide { g.morph = morphShape(geometry) }
             g.colored = geometry.hasAttribute("color") || geometry.hasAttribute("instanceColorStart")
+            g.veiled = if geometry.getAttribute("color") is .Some(color) { color.itemSize() == 4.0 } else { false }
             g.hasDist = geometry.hasAttribute("lineDistance")
             g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
             g.skinned = geometry.hasSkin()
@@ -386,7 +403,7 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             g.layout = c.layoutOf(types)
             let indices = geometry.indexWords(0, std.u64.MAX)
             g.count = indices.len().to_u32()
-            if g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
+            if g.morph[0] == 0 && g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
                 let vertices = geometry.vertexWords(0, std.u64.MAX, false)
                 c.pour(mut g, vertices.view_of(), indices.view_of())
             }
@@ -490,8 +507,12 @@ fn GpuCache.renew(mut c: GpuCache, at: u64) {
 fn GpuCache.dropRetired(mut c: GpuCache) {
     if c.retired.len() == 0 { return }
     let old = std.mem.take(mut c.retired)
-    for i: u64 in 0..old.len() { for e in old[i].extras { e.buffer.destroy() }; c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
+    for i: u64 in 0..old.len() { for e in old[i].extras { e.buffer.destroy() }; dropMorphs(old[i].targets, old[i].morphs); c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
     c.forgetBatches()
+}
+priv fn dropMorphs(targets: gpu.Buffer, morphs: MorphGpu) {
+    if morphs.group.id != 0 { morphs.group.destroy() }
+    if targets.id != 0 { targets.destroy() }
 }
 fn GpuCache.scrap(mut c: GpuCache, buffers: [gpu.Buffer; 4], pooled: bool, part: [u32; 2]) {
     for buffer in buffers { if buffer.id != 0 { buffer.destroy() } }
@@ -613,6 +634,7 @@ fn GpuCache.ready(mut c: GpuCache, batch: u32) {
     c.batches[n].vertices = if skinned { c.geometries[g].skins } else { c.geometries[g].vertices }
     c.batches[n].indices = c.geometries[g].indices
     c.batches[n].wires = c.geometries[g].wires
+    if b.key.variant & V_MORPHED != 0 { let _ = c.morphBuffer(g) }
 }
 // A render callback can release an object that its frame draws, so the release waits for the end of the render call.
 priv fn release(kind: u32, id: u64) {
@@ -660,6 +682,7 @@ fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
     c.held -= 1
     let old = std.mem.take(mut c.geometries[at])
     for e in old.extras { e.buffer.destroy() }
+    dropMorphs(old.targets, old.morphs)
     c.scrap([old.vertices, old.skins, old.indices, old.wires], old.pooled, [old.vertexAt, old.words])
     c.forgetBatches()
 }
@@ -838,11 +861,12 @@ fn GpuCache.finishRows(mut c: GpuCache, used: u64) {
     let from = c.rows
     c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, used)*20)
 }
-fn GpuCache.rowsLayout(mut c: GpuCache, second: bool) -> gpu.BindGroupLayout {
-    let i: u64 = if second { 1 } else { 0 }
+// `more` is the number of storage buffers after the rows.
+fn GpuCache.rowsLayout(mut c: GpuCache, more: u32) -> gpu.BindGroupLayout {
+    let i = more.to_u64()
     if c.rowsLayouts[i].id == 0 {
         let entries: Vec<gpu.BindGroupLayoutEntry> = [gpu.bufferEntry(0, gpu.ShaderStage.VERTEX | gpu.ShaderStage.FRAGMENT, "read-only-storage")]
-        if second { entries.push(gpu.bufferEntry(1, gpu.ShaderStage.VERTEX, "read-only-storage")) }
+        for k: u32 in 0..more { entries.push(gpu.bufferEntry(k+1, gpu.ShaderStage.VERTEX, "read-only-storage")) }
         c.rowsLayouts[i] = gpu.createBindGroupLayout(entries.view_of())
     }
     c.rowsLayouts[i]
@@ -852,7 +876,7 @@ fn GpuCache.rowsGroup(mut c: GpuCache, variant: u64) -> gpu.BindGroup {
     if c.rowsGroups[i].id == 0 {
         let entries: Vec<gpu.BindGroupEntry> = [gpu.BindGroupEntry { binding: 0, resource: c.rowBuffer.id }]
         if i != 0 { entries.push(gpu.BindGroupEntry { binding: 1, resource: if i == 1 { c.bones.buffer.id } else { c.poolBuffer.buffer.id } }) }
-        let layout = c.rowsLayout(i != 0)
+        let layout = c.rowsLayout(if i != 0 { 1 } else { 0 })
         c.rowsGroups[i] = gpu.createBindGroup(layout, entries.view_of())
     }
     c.rowsGroups[i]
@@ -889,7 +913,7 @@ fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
     c.lights = gpu.BindGroup {}
     c.dropPast()
     c.dropRowGroups()
-    for i: u64 in 0..2 {
+    for i: u64 in 0..3 {
         if c.rowsLayouts[i].id != 0 { c.rowsLayouts[i].destroy() }
         c.rowsLayouts[i] = gpu.BindGroupLayout {}
     }

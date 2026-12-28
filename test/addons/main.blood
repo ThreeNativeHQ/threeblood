@@ -1,0 +1,306 @@
+namespace addons_test
+
+// The cases behind each export live in test/addons.mjs. An export reads its numbers from input
+// and writes its trace to out, one f64 per value, and returns how many it wrote.
+
+@export("noise")
+pub fn noise(input: [f64], mut out: [f64]) -> u32 {
+    let n = three.ImprovedNoise.new()
+    let count = input[0].to_u64()
+    let cursor = 0u64
+    for i: u64 in 0..count {
+        let at = 1u64 + i * 3u64
+        put(mut out, mut cursor, n.noise(input[at], input[at + 1u64], input[at + 2u64]))
+    }
+    cursor.to_u32()
+}
+
+@export("rounded_box")
+pub fn rounded_box(input: [f64], mut out: [f64]) -> u32 {
+    let g = three.RoundedBoxGeometry.new(input[0], input[1], input[2], input[3], input[4])
+    let cursor = 0u64
+    putGeometry(g, mut out, mut cursor)
+    cursor.to_u32()
+}
+
+@export("teapot")
+pub fn teapot(input: [f64], mut out: [f64]) -> u32 {
+    let g = three.TeapotGeometry.new(input[0], input[1], input[2] != 0.0, input[3] != 0.0, input[4] != 0.0, input[5] != 0.0, input[6] != 0.0)
+    let cursor = 0u64
+    putGeometry(g, mut out, mut cursor)
+    cursor.to_u32()
+}
+
+// A string in the input: a length then the bytes.
+priv fn readStr(input: [f64], mut cursor: u64) -> str {
+    let n = input[cursor].to_u64()
+    cursor += 1u64
+    let bytes: Vec<u8> = Vec.with_capacity(n)
+    for i: u64 in 0..n { bytes.push(input[cursor + i].to_u64().to_u8()) }
+    cursor += n
+    std.text.from_utf8_slice(bytes.view_of()) catch { _ => "" }
+}
+
+priv fn readJson(text: str) -> std.json.Value {
+    try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+}
+
+priv fn putShapes(shapes: Vec<three.Shape>, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, shapes.len().to_f64())
+    for shape in shapes {
+        let pts = three.Shape.getPoints(shape)
+        put(mut out, mut cursor, pts.len().to_f64())
+        for p in pts {
+            put(mut out, mut cursor, p.x)
+            put(mut out, mut cursor, p.y)
+        }
+        let holes = three.Shape.holes(shape)
+        let n = holes.length()
+        put(mut out, mut cursor, n.to_f64())
+        for i: u64 in 0..n {
+            let hp = three.Path.getPoints(holes.at(i))
+            put(mut out, mut cursor, hp.len().to_f64())
+            for p in hp {
+                put(mut out, mut cursor, p.x)
+                put(mut out, mut cursor, p.y)
+            }
+        }
+    }
+}
+
+priv fn dirOf(code: u64) -> str {
+    if code == 1u64 { "rtl".clone() } else if code == 2u64 { "tb".clone() } else { "ltr".clone() }
+}
+
+@export("font_props")
+pub fn font_props(input: [f64], mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let json = readStr(input, mut cursor)
+    let data = readJson(json)
+    let loader = three.FontLoader.new()
+    let font = three.FontLoader.parse(loader, data)
+    let back = font.data()
+    let outCursor = 0u64
+    putBool(font.isFont(), mut out, mut outCursor)
+    putStr(font.type(), mut out, mut outCursor)
+    put(mut out, mut outCursor, jsonFieldNumber(back, "resolution"))
+    putStr(jsonFieldString(back, "familyName"), mut out, mut outCursor)
+    put(mut out, mut outCursor, jsonFieldNumber(back, "ascender"))
+    put(mut out, mut outCursor, jsonFieldNumber(back, "descender"))
+    put(mut out, mut outCursor, jsonFieldNumber(back, "underlineThickness"))
+    if std.json.Value.get_view(back, "glyphs") is .Some(glyphs) {
+        put(mut out, mut outCursor, std.json.Value.len(glyphs.to_owned()).to_f64())
+        if std.json.Value.get_view(glyphs.to_owned(), "H") is .Some(h) {
+            put(mut out, mut outCursor, jsonFieldNumber(h.to_owned(), "ha"))
+            putStr(jsonFieldString(h.to_owned(), "o"), mut out, mut outCursor)
+        }
+    }
+    outCursor.to_u32()
+}
+
+@export("font_shapes")
+pub fn font_shapes(input: [f64], mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let json = readStr(input, mut cursor)
+    let text = readStr(input, mut cursor)
+    let size = input[cursor]
+    let code = input[cursor + 1u64].to_u64()
+    let data = readJson(json)
+    let loader = three.FontLoader.new()
+    let font = three.FontLoader.parse(loader, data)
+    let shapes = font.generateShapes(text, size, dirOf(code))
+    let outCursor = 0u64
+    putShapes(shapes, mut out, mut outCursor)
+    outCursor.to_u32()
+}
+
+@export("text_geometry")
+pub fn text_geometry(input: [f64], mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let json = readStr(input, mut cursor)
+    let text = readStr(input, mut cursor)
+    let size = input[cursor]
+    let code = input[cursor + 1u64].to_u64()
+    let depth = input[cursor + 2u64]
+    let bevel = input[cursor + 3u64]
+    let curveSegments = input[cursor + 4u64]
+    let data = readJson(json)
+    let loader = three.FontLoader.new()
+    let font = three.FontLoader.parse(loader, data)
+    let depthOpt: Option<f64> = if depth >= 0.0 { .Some(depth) } else { .None }
+    let bevelOpt: Option<bool> = if bevel >= 0.0 { .Some(bevel != 0.0) } else { .None }
+    let curveOpt: Option<f64> = if curveSegments >= 0.0 { .Some(curveSegments) } else { .None }
+    let g = three.TextGeometry.new(text, three.TextGeometryParameters { font: .Some(font), size: .Some(size), direction: .Some(dirOf(code)), depth: depthOpt, bevelEnabled: bevelOpt, curveSegments: curveOpt })
+    let outCursor = 0u64
+    putGeometry(g, mut out, mut outCursor)
+    outCursor.to_u32()
+}
+
+@export("lut_cube")
+pub fn lut_cube(input: [f64], mut out: [f64]) -> u32 {
+    let typeCode = input[0]
+    let r = 1u64
+    let text = readStr(input, mut r)
+    let loader = three.LUTCubeLoader.new()
+    let outCursor = 0u64
+    put(mut out, mut outCursor, three.LUTCubeLoader.type(loader).to_f64())
+    if typeCode != 0.0 { let _ = three.LUTCubeLoader.setType(loader, three.FloatType) }
+    put(mut out, mut outCursor, three.LUTCubeLoader.type(loader).to_f64())
+    let outcome: Result<three.LUTCubeResult, u64> = try { .Ok(three.LUTCubeLoader.parse(loader, text)?) } catch {
+        three.LUTCubeError.MissingSize => .Err(1u64)
+        three.LUTCubeError.InvalidDomain => .Err(2u64)
+    }
+    match outcome {
+        .Err(code) => put(mut out, mut outCursor, 0.0 + code.to_f64()),
+        .Ok(result) => {
+            put(mut out, mut outCursor, 10.0)
+            match result.title {
+                .Some(t) => { putBool(true, mut out, mut outCursor); putStr(t, mut out, mut outCursor) }
+                .None => { putBool(false, mut out, mut outCursor); putStr("", mut out, mut outCursor) }
+            }
+            put(mut out, mut outCursor, result.size)
+            put(mut out, mut outCursor, result.domainMin.x)
+            put(mut out, mut outCursor, result.domainMin.y)
+            put(mut out, mut outCursor, result.domainMin.z)
+            put(mut out, mut outCursor, result.domainMax.x)
+            put(mut out, mut outCursor, result.domainMax.y)
+            put(mut out, mut outCursor, result.domainMax.z)
+            let tex = result.texture3D
+            putBool(three.Data3DTexture.isData3DTexture(tex), mut out, mut outCursor)
+            put(mut out, mut outCursor, tex.type().to_f64())
+            put(mut out, mut outCursor, tex.magFilter().to_f64())
+            put(mut out, mut outCursor, tex.minFilter().to_f64())
+            put(mut out, mut outCursor, tex.wrapS().to_f64())
+            put(mut out, mut outCursor, tex.wrapT().to_f64())
+            put(mut out, mut outCursor, tex.wrapR().to_f64())
+            putBool(tex.generateMipmaps(), mut out, mut outCursor)
+            put(mut out, mut outCursor, tex.version().to_f64())
+            put(mut out, mut outCursor, tex.width().to_f64())
+            put(mut out, mut outCursor, tex.height().to_f64())
+            put(mut out, mut outCursor, tex.depth().to_f64())
+            let img = tex.image()
+            let bytes = three.Image.data(img)
+            put(mut out, mut outCursor, bytes.len().to_f64())
+            for b in bytes { put(mut out, mut outCursor, b.to_f64()) }
+        }
+    }
+    outCursor.to_u32()
+}
+
+
+priv fn readBytes(input: [f64], mut cursor: u64) -> Vec<u8> {
+    let n = input[cursor].to_u64()
+    cursor += 1u64
+    let bytes: Vec<u8> = Vec.with_capacity(n)
+    for i: u64 in 0..n { bytes.push(input[cursor + i].to_u64().to_u8()) }
+    cursor += n
+    bytes
+}
+
+priv fn plyPutMappings(loader: three.Loader, mut out: [f64], mut cursor: u64) {
+    let pm = three.PLYLoader.propertyNameMapping(loader)
+    let pk = pm.keys()
+    pk.sort()
+    put(mut out, mut cursor, pk.len().to_f64())
+    for k in pk {
+        putStr(k, mut out, mut cursor)
+        match pm.get_cloned_str(k) {
+            .Some(v) => putStr(v, mut out, mut cursor)
+            .None => putStr("", mut out, mut cursor)
+        }
+    }
+    let cm = three.PLYLoader.customPropertyMapping(loader)
+    let ck = cm.keys()
+    ck.sort()
+    put(mut out, mut cursor, ck.len().to_f64())
+    for k in ck {
+        putStr(k, mut out, mut cursor)
+        let vals = cm.get_cloned_str(k) ?? Vec.new<str>()
+        put(mut out, mut cursor, vals.len().to_f64())
+        for x in vals { putStr(x, mut out, mut cursor) }
+    }
+}
+
+@export("ply")
+pub fn ply(input: [f64], mut out: [f64]) -> u32 {
+    let mode = input[0].to_u64()
+    let r = 1u64
+    let loader = three.PLYLoader.new()
+    let outCursor = 0u64
+    if mode == 2u64 || mode == 3u64 {
+        let pm: Map<str, str> = Map.new()
+        let _ = pm.insert("color_x", "red")
+        let _ = pm.insert("color_y", "green")
+        let _ = pm.insert("color_z", "blue")
+        let _ = three.PLYLoader.setPropertyNameMapping(loader, pm)
+        let cm: Map<str, Vec<str>> = Map.new()
+        let names: Vec<str> = Vec.new()
+        names.push("custom_property_a")
+        names.push("custom_property_b")
+        let _ = cm.insert("customAttribute", names)
+        let _ = three.PLYLoader.setCustomPropertyNameMapping(loader, cm)
+        plyPutMappings(loader, mut out, mut outCursor)
+    }
+    if mode == 0u64 || mode == 2u64 {
+        let text = readStr(input, mut r)
+        putGeometry(three.PLYLoader.parse(loader, text), mut out, mut outCursor)
+    } else {
+        let bytes = readBytes(input, mut r)
+        putGeometry(three.PLYLoader.parse(loader, bytes), mut out, mut outCursor)
+    }
+    outCursor.to_u32()
+}
+
+priv fn objPutMaterial(m: three.Material, mut out: [f64], mut cursor: u64) {
+    putStr(m.type(), mut out, mut cursor)
+    putStr(m.name(), mut out, mut cursor)
+    if m.type() == "MeshPhongMaterial" { putBool(m.flatShading(), mut out, mut cursor) }
+    putBool(m.vertexColors(), mut out, mut cursor)
+    let c = m.color().get()
+    put(mut out, mut cursor, c.r)
+    put(mut out, mut cursor, c.g)
+    put(mut out, mut cursor, c.b)
+    if m.type() == "PointsMaterial" {
+        put(mut out, mut cursor, three.Material.size(m))
+        putBool(three.Material.sizeAttenuation(m), mut out, mut cursor)
+    }
+    let hasMap = m.map() is .Some(_)
+    putBool(hasMap, mut out, mut cursor)
+}
+
+priv fn objPutGroup(g: three.Object3D, mut out: [f64], mut cursor: u64) {
+    putStr(g.type(), mut out, mut cursor)
+    put(mut out, mut cursor, g.children().length().to_f64())
+    for child in g.children() {
+        putStr(child.type(), mut out, mut cursor)
+        putStr(child.name(), mut out, mut cursor)
+        putGeometry(child.geometry(), mut out, mut cursor)
+        objPutMaterial(child.material(), mut out, mut cursor)
+    }
+}
+
+@export("obj")
+pub fn obj(input: [f64], mut out: [f64]) -> u32 {
+    let mode = input[0].to_u64()
+    let r = 1u64
+    let text = readStr(input, mut r)
+    let loader = three.OBJLoader.new()
+    let outCursor = 0u64
+    if mode == 1u64 {
+        let creator = three.MaterialCreator.new()
+        let red = three.MeshPhongMaterial.new()
+        red.setName("creatorRed")
+        red.color().setRGB(0.8, 0.1, 0.2)
+        three.MaterialCreator.set(creator, "red", red)
+        let blue = three.MeshPhongMaterial.new()
+        blue.setName("creatorBlue")
+        blue.color().setRGB(0.1, 0.2, 0.8)
+        three.MaterialCreator.set(creator, "blue", blue)
+        let _ = three.OBJLoader.setMaterials(loader, .Some(creator))
+    }
+    let hasCreator = three.OBJLoader.materials(loader) is .Some(_)
+    putBool(hasCreator, mut out, mut outCursor)
+    let container = three.OBJLoader.parse(loader, text)
+    objPutGroup(container, mut out, mut outCursor)
+    outCursor.to_u32()
+}
