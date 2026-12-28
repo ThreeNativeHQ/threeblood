@@ -2,7 +2,7 @@
 namespace post_test
 pub fn root() {}
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, kind: u32, frames: u32 = 0
-    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], quad: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, extra: Vec<three.RTTNode> = [], blurs: Vec<three.GaussianBlurNode> = [], blooms: Vec<three.BloomNode> = [], copy: Option<three.Texture> = .None }
+    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], quad: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, extra: Vec<three.RTTNode> = [], blurs: Vec<three.GaussianBlurNode> = [], blooms: Vec<three.BloomNode> = [], copy: Option<three.Texture> = .None, volumes: Vec<three.Texture> = [] }
 
 fn openPicture(kind: u32) -> App {
     let renderer = three.WebGPURenderer.new(.{ antialias: kind == 9 || kind == 20 || kind == 30 || kind == 45 || kind == 46, reversedDepthBuffer: kind == 26 })
@@ -35,6 +35,55 @@ fn openPicture(kind: u32) -> App {
     }
     if kind >= 10 && kind != 28 { compose(mut a) }
     a
+}
+// Shaders write a texture, blur it into another one and write a volume. The picture has all three and a small level of the first one.
+fn stored(mut a: App) -> tsl.Node {
+    let ping = three.StorageTexture.new(32, 24)
+    let pong = three.StorageTexture.new(8, 8)
+    pong.type = three.HalfFloatType
+    pong.setSize(32, 24)
+    let volume = three.Storage3DTexture.new(8, 8, 8)
+    volume.generateMipmaps = false
+    let layers = three.StorageArrayTexture.new(4, 4, 2)
+    layers.setSize(8, 4, 3)
+    volume.setSize(8, 8, 8)
+    assert layers.isStorageTexture() && layers.isArrayTexture() && layers.image.depth == 3 && layers.image.width == 8
+    assert volume.isStorageTexture() && three.Storage3DTexture.is3DTexture(volume) && !three.Data3DTexture.isData3DTexture(volume) && volume.wrapR == three.ClampToEdgeWrapping
+    assert ping.isStorageTexture() && !three.Storage3DTexture.is3DTexture(ping) && ping.minFilter == three.LinearFilter && ping.generateMipmaps
+    a.volumes = [ping, pong, volume, layers]
+    let i = tsl.instanceIndex
+    let first = tsl.Fn({ _ =>
+        let x = i.mod(32u32)
+        let y = i.div(32u32)
+        tsl.textureStore(ping, tsl.uvec2(x, y), tsl.vec4(x.toFloat().div(32f64), y.toFloat().div(24f64), x.add(y).mod(4u32).toFloat().div(4f64), tsl.float(1f64))).toWriteOnly()
+    }).call().compute(768)
+    let from = tsl.storageTexture(ping).setAccess(three.NodeAccess.READ_ONLY)
+    let to = tsl.storageTexture(pong).setAccess(three.NodeAccess.WRITE_ONLY)
+    let second = tsl.Fn({ _ =>
+        let at = tsl.ivec2(i.mod(32u32), i.div(32u32))
+        let sum = from.load(at.add(tsl.ivec2(-1f64, tsl.int(1f64)))).add(from.load(at)).add(from.load(at.add(tsl.ivec2(1f64, tsl.int(-1f64)))))
+        tsl.textureStore(to, at, tsl.vec4(sum.rgb.div(2f64), tsl.float(1f64)))
+    }).call().compute(768)
+    let third = tsl.Fn({ _ =>
+        let at = tsl.uvec3(i.mod(8u32), i.div(8u32).mod(8u32), i.div(64u32))
+        tsl.textureStore(tsl.storageTexture3D(volume), at, tsl.vec4(tsl.vec3(at).div(8f64).add(tsl.texture(ping, tsl.vec2(0.5f64, tsl.float(0.5f64))).level(0f64).b.mul(0.2f64)), tsl.float(1f64)))
+    }).call().compute(512)
+    a.renderer.compute(first)
+    a.renderer.compute([second, third])
+    let at = tsl.uv()
+    let top = tsl.select(at.x.greaterThan(0.5f64), tsl.texture(ping, at), tsl.texture(pong, at))
+    let low = tsl.select(at.x.greaterThan(0.5f64), tsl.texture3D(volume, tsl.vec3(at, tsl.float(0.7f64))), tsl.texture(ping, at).level(3f64))
+    tsl.select(at.y.greaterThan(0.5f64), top, low)
+}
+// Four texels on each side.
+fn volumeOf(more: u32) -> three.Texture {
+    let bytes: Vec<u8> = []
+    for z: u32 in 0..4 { for y: u32 in 0..4 { for x: u32 in 0..4 { for v in [255-x*80, 255-(y*y*28) % 256/more, (z*85+x*30) % 256, 255] { bytes.push(v.to_u8()) } } } }
+    let volume = three.Data3DTexture.new(.Some(bytes.view_of()), 4, 4, 4)
+    volume.minFilter = three.LinearFilter
+    volume.magFilter = three.LinearFilter
+    volume.needsUpdate = true
+    volume
 }
 fn compose(mut a: App) {
     let kind = a.kind
@@ -126,6 +175,26 @@ fn compose(mut a: App) {
         flat.mrtNode = tsl.mrt(.{ mask: tsl.normalView.mul(0.5f64).add(0.5f64), output: tsl.vec4(tsl.uv(), tsl.float(0f64), tsl.float(1f64)) })
         a.boxes[1].material = flat
         out = tsl.select(tsl.screenUV().y.greaterThan(0.5f64), pass.getTextureNode("mask"), color)
+    }
+    if kind == 55 { out = stored(mut a) }
+    if kind == 53 || kind == 54 {
+        let first = volumeOf(1)
+        let second = volumeOf(2)
+        a.volumes = [first, second]
+        if kind == 53 {
+            let lut = tsl.lut3D(color, tsl.texture3D(first), 2.0, tsl.uniform(0.3f64))
+            assert lut.inputNode == color
+            lut.lutNode.value = second
+            lut.size.value = 4f64
+            lut.intensityNode.value = 0.8f64
+            out = lut.node()
+        } else {
+            let at = tsl.vec3(tsl.uv(), tsl.float(0.4f64))
+            let volume = tsl.texture3D(first, at)
+            let left = tsl.select(tsl.uv().y.greaterThan(0.5f64), volume.rgb, tsl.texture3DLoad(first, tsl.ivec3(at.mul(4f64))).rgb)
+            let right = tsl.select(tsl.uv().y.greaterThan(0.5f64), tsl.texture3D(first).normal(at).mul(0.5f64).add(0.5f64), tsl.texture3DLevel(first, at.mul(0.9f64), tsl.float(0f64)).rgb)
+            out = tsl.vec4(tsl.select(tsl.uv().x.greaterThan(0.5f64), left, right), tsl.float(1f64))
+        }
     }
     if kind == 50 || kind == 51 {
         // The scene pass reads another pass over the same scene, as the r188 examples with ambient occlusion do.
@@ -224,6 +293,7 @@ pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
         for pass in a.passes { pass.dispose() }
         for t in a.extra { t.dispose() }
         if a.copy is .Some(texture) { texture.dispose() }
+        for t in a.volumes { t.dispose() }
         for t in a.blurs { t.dispose() }
         for t in a.blooms { t.dispose() }
         if a.target is .Some(target) { target.dispose() }

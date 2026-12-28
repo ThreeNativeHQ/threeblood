@@ -58,6 +58,8 @@ pub const INSTANCED: u32 = 4
 pub const SKINNED: u32 = 8
 pub const MATERIALS: u32 = 16
 pub const PULLED: u32 = 32
+// The mesh has morph targets. The second number of its row is the place of their weights.
+pub const MORPHED: u32 = 64
 
 priv struct Entry { hash: u64, start: u64, length: u64 }
 
@@ -119,6 +121,7 @@ pub fn Graph.pick(g: Graph, row: Row) -> Option<u32> {
     let yes = if row.a == HAS_MAP { (g.cache.maps >> row.d.to_u64()) & 1 == 1 }
         else if row.a == CHANNEL { (g.cache.channels >> ((row.d >> 2) * 2).to_u64()) & 3 == (row.d & 3).to_u64() }
         else if row.a == SKINNED_MESH { g.cache.kind & SKINNED != 0 }
+        else if row.a == MORPHED_MESH { g.cache.kind & MORPHED != 0 }
         else if row.a == INSTANCED_MESH { g.cache.kind & INSTANCED != 0 }
         else { g.cache.flat }
     .Some(if yes { row.b } else { row.c })
@@ -211,7 +214,7 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
         .Texture | .Compare => {
             // The program holds the id of a built-in texture, so the key does too. App textures differ in the slot and in the kind of the binding.
             let s = slot(mut g.cache.textures, row.a)
-            append(mut g.cache.shape, [s, if row.a >= BUILTIN_TEXTURE_SOURCE { row.a } else if g.cubeSource(row.a) { 3 } else { g.depthSource(row.a) }])
+            append(mut g.cache.shape, [s, if row.a >= BUILTIN_TEXTURE_SOURCE { row.a } else if g.cubeSource(row.a) { 3 } else if row.flags & IMAGE != 0 { 8 | g.imageFormat(row.a) << 4 | (if g.volumeSource(row.a) { 1 } else { 0 }) } else if g.volumeSource(row.a) { 4 } else { g.depthSource(row.a) }])
         }
         // A storage buffer is one binding for each buffer key, not for each node.
         // The shape holds the key, not the slot: the slot order depends on the other buffers of the graph.
@@ -323,6 +326,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     for node in shader.more { g.sees(node.id) }
     if !compute {
         g.sees(positionLocal.id)
+        if shader.rows & MORPHED != 0 { g.sees(vertexIndex.id); g.sees(instanceIndex.id) }
         if shader.vertex == NONE { g.sees(CLIP.id) }
     }
     for id in outputs { g.refer(id) }

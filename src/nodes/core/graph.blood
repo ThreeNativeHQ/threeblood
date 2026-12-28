@@ -44,6 +44,10 @@ pub const FLOATS: u32 = 4
 pub const LAYOUT: u32 = 8
 // Texture: one texel, without a filter.
 const LOAD: u32 = 32
+// Texture: a storage texture, and what the shader does with it. Without a flag it writes. d is the value that it writes.
+const IMAGE: u32 = 64
+const IMAGE_READS: u32 = 4
+const IMAGE_BOTH: u32 = 8
 
 // Bits 0 to 3: a to d are nodes. Bit 4: b and c are a range of links.
 pub fn Row.reads(row: Row) -> u32 {
@@ -106,6 +110,8 @@ pub struct Graph {
 }
 // The numbers of texture sources: the ones of the renderer, then the maps of a material, then the textures of the app.
 pub const MAP_TEXTURE: u32 = 16
+// Value.type of a texture. Its data has the parts of the handle.
+const TEXTURE_VALUE: u32 = 0xffffffff
 pub const APP_TEXTURE: u32 = 64
 
 pub fn edit<R>(apply: (mut Graph) -> R from { apply }) -> R {
@@ -173,6 +179,7 @@ pub const FLAT: u32 = 18
 // The mesh of the draw is a SkinnedMesh or an InstancedMesh.
 pub const SKINNED_MESH: u32 = 19
 pub const INSTANCED_MESH: u32 = 20
+pub const MORPHED_MESH: u32 = 21
 pub fn whenMap(condition: u32, detail: u32, thenNode: Node, elseNode: Node) -> Node {
     push(Row { op: .When, a: condition, b: thenNode.id, c: elseNode.id, d: detail })
 }
@@ -317,7 +324,7 @@ impl IntoNode for three.Texture {
             g.push(Row { op: .Texture, a: APP_TEXTURE + (g.textures.len() - 1).to_u32() })
         }
     }
-    fn value(value: three.Texture) -> Value { Value {} }
+    fn value(value: three.Texture) -> Value { let v = Value { type: TEXTURE_VALUE }; v.data[0] = value.page.to_f64(); v.data[1] = value.slot.to_f64(); v.data[2] = value.generation.to_f64(); v }
 }
 impl IntoNode for three.Matrix4 {
     fn node(v: three.Matrix4) -> Node { constant(Value { type: MAT4, data: v.elements }) }
@@ -331,6 +338,12 @@ pub fn Node.setValue<V: IntoNode>(node: Node, value: V) {
     let v = value.value()
     edit { g =>
         let row = g.rows[node.id.to_u64()]
+        // textureNode.value = texture.
+        // ponytail: the nodes of one texture share its place, so all of them change. Give each node a place when an app needs two.
+        if row.op == Op.Texture && v.type == TEXTURE_VALUE && row.a >= APP_TEXTURE {
+            g.textures[(row.a - APP_TEXTURE).to_u64()] = three.Texture { page: v.data[0].to_u64(), slot: v.data[1].to_u32(), generation: v.data[2].to_u32() }
+            return
+        }
         assert row.op == Op.Uniform
         if g.write(row.a, row.type, v) { g.rows[node.id.to_u64()].d += 1 }
     }

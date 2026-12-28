@@ -13,6 +13,10 @@ pub const TEXTURE_ARRAY: u32 = 6
 pub const DEPTH_2D: u32 = 7
 pub const DEPTH_SAMPLES: u32 = 8
 pub const TEXTURE_CUBE: u32 = 9
+pub const TEXTURE_3D: u32 = 10
+pub const TEXTURE_STORE: u32 = 11
+// The formats of a storage texture with float texels.
+const IMAGE_FORMATS: [str; 6] = ["rgba8unorm", "rgba8snorm", "rgba16float", "rgba32float", "rg32float", "r32float"]
 // Texture sources at or above this id are built into the engine, not app textures.
 pub const BUILTIN_TEXTURE_SOURCE: u32 = 0x80000000
 // Stage bits of GPUShaderStage.
@@ -20,7 +24,10 @@ pub const VERTEX: u32 = 1
 pub const FRAGMENT: u32 = 2
 pub const COMPUTE: u32 = 4
 
-@derive(Copy) pub struct Binding { group: u32, binding: u32, kind: u32, visibility: u32, slot: u32 = 0, size: u32 = 0, read_only: bool = false, builtin: u32 = 0 }
+@derive(Copy) pub struct Binding { group: u32, binding: u32, kind: u32, visibility: u32, slot: u32 = 0, size: u32 = 0, read_only: bool = false, builtin: u32 = 0, texel: u32 = 0, access: u32 = 0, volume: bool = false }
+pub fn Binding.format(b: Binding) -> str { IMAGE_FORMATS[b.texel.to_u64()].clone() }
+// access: 1 writes, 2 reads and 3 does both.
+pub fn Binding.writes(b: Binding) -> bool { b.kind == TEXTURE_STORE && b.access & 1 != 0 }
 // The engine resource of a built-in texture binding, or 0 when an app texture fills the slot.
 pub fn Binding.builtinResource(binding: Binding) -> u32 {
     if binding.builtin != BUILTIN_TEXTURE_SOURCE { 0 }
@@ -696,6 +703,10 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             for i: u64 in 0..b.inputs.len() { if b.inputs[i].name == row.a { at = .Some(i) } }
             let index = at ?? b.inputs.len()
             if at is .None { b.inputs.push(AttributeType { name: row.a, type: have }) }
+            // ponytail: r188 morphs the vertex color of the material but not attribute("color"). Split them when an app needs the plain one.
+            if b.rows & MORPHED != 0 && g.names[row.a.to_u64()] == "color" && have is VEC3 | VEC4 {
+                return format(if have == VEC4 { "morphColor(in$index)" } else { "morphColor(vec4<f32>(in$index, 1.0)).xyz" }, have, type)
+            }
             format("in$index", have, type)
         }
         .Builtin => {
@@ -728,9 +739,9 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
                 return "frontFacing"
             }
             // The vertex inputs of place_instance.
-            if word is "skin_joints" | "skin_weights" | "instance_place" {
+            if word is "skin_joints" | "skin_weights" | "instance_place" | "morph_place" | "place_turn" {
                 if s.stage != VERTEX || s.function != 0 { b.fail("$word: only the vertex shader of a mesh has it"); return "0" }
-                return if word == "skin_joints" { "joints" } else if word == "skin_weights" { "weights" } else { "mat4x4<f32>(instance0, instance1, instance2, instance3)" }
+                return if word == "morph_place" { "morphPlace" } else if word == "place_turn" { "turn" } else if word == "skin_joints" { "joints" } else if word == "skin_weights" { "weights" } else { "mat4x4<f32>(instance0, instance1, instance2, instance3)" }
             }
             let name = g.names[row.a.to_u64()].clone()
             if s.function != 0 { b.fail("$name: a function with a layout cannot read it. Pass it as an input") }
@@ -825,6 +836,8 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             g.expression(mut b, mut s, row.b, 0)
         }
         _ => {
+            // textureStore() is a statement. As the last line of a Fn it is also its result, without a value.
+            if row.op == Op.Texture && row.flags & IMAGE != 0 && row.d != 0 { return "" }
             let whole = is_array(type) || is_matrix(type)
             let value = g.value_text(mut b, mut s, row, type)
             // Only a variable takes a computed index.
@@ -1001,15 +1014,21 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let slot = g.texture_slot(row.a)
             while b.texture_stages.len() <= slot.to_u64() { b.texture_stages.push(0) }
             b.texture_stages[slot.to_u64()] |= s.stage
-            if row.type != 0 { return if g.depthSource(row.a) == 2 { "textureDimensions(x$slot)" } else { "textureDimensions(x$slot, ${if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})" } }
+            if row.type != 0 { return if g.depthSource(row.a) == 2 || g.imageSource(row.a) { "textureDimensions(x$slot)" } else { "textureDimensions(x$slot, ${if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})" } }
             if row.b == 0 { b.fail("texture(): needs coordinates") }
+            if row.flags & IMAGE != 0 {
+                let place = g.expression(mut b, mut s, row.b, vector(if row.d != 0 { 2 } else { 1 }, if g.volumeSource(row.a) { 3 } else { 2 }))
+                if row.d != 0 { return "textureStore(x$slot, $place, ${g.expression(mut b, mut s, row.d, VEC4)})" }
+                return "textureLoad(x$slot, $place)"
+            }
+            if g.imageSource(row.a) { b.fail("texture(): one shader cannot sample a texture and use it as a storage texture") }
             if row.flags & LOAD != 0 {
                 if g.cubeSource(row.a) { b.fail("textureLoad(): a cube texture has no texels by number") }
-                let texel = g.expression(mut b, mut s, row.b, vector(1, 2))
+                let texel = g.expression(mut b, mut s, row.b, vector(1, if g.volumeSource(row.a) { 3 } else { 2 }))
                 return "textureLoad(x$slot, $texel, ${if row.c != 0 && g.depthSource(row.a) != 2 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})"
             }
             let cube = g.cubeSource(row.a)
-            let at = g.expression(mut b, mut s, row.b, if cube { VEC3 } else { VEC2 })
+            let at = g.expression(mut b, mut s, row.b, if cube || g.volumeSource(row.a) { VEC3 } else { VEC2 })
             // r188 CubeTextureNode.setupUV: a cube texture has a left-handed space.
             if cube { at = "($at * vec3<f32>(-1.0, 1.0, 1.0))" }
             let deep = g.depthSource(row.a)
@@ -1109,6 +1128,20 @@ fn Graph.depthSource(g: Graph, id: u32) -> u32 {
 fn Graph.cubeSource(g: Graph, id: u32) -> bool {
     if id == MAP_TEXTURE + three.M_ENV_MAP || id == three.SOURCE_SKY { return true }
     id >= APP_TEXTURE && (id - APP_TEXTURE).to_u64() < g.textures.len() && three.CubeTexture.isCubeTexture(g.textures[(id - APP_TEXTURE).to_u64()])
+}
+// True when the shader has the texture as a storage texture.
+priv fn Graph.imageSource(g: Graph, id: u32) -> bool {
+    for i in g.cache.order { let row = g.rows[i.to_u64()]; if row.op == Op.Texture && row.a == id && row.flags & IMAGE != 0 { return true } }
+    false
+}
+// The place in IMAGE_FORMATS, or their number for another format.
+fn Graph.imageFormat(g: Graph, id: u32) -> u32 {
+    let format = g.textures[(id - APP_TEXTURE).to_u64()].storageFormat()
+    for i: u32 in 0..IMAGE_FORMATS.len().to_u32() { if IMAGE_FORMATS[i.to_u64()] == format { return i } }
+    IMAGE_FORMATS.len().to_u32()
+}
+fn Graph.volumeSource(g: Graph, id: u32) -> bool {
+    id >= APP_TEXTURE && (id - APP_TEXTURE).to_u64() < g.textures.len() && g.textures[(id - APP_TEXTURE).to_u64()].isVolume()
 }
 priv fn Graph.texture_slot(g: Graph, id: u32) -> u32 {
     for i: u64 in 0..g.cache.textures.len() { if g.cache.textures[i] == id { return i.to_u32() } }
@@ -1470,6 +1503,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let outputs: Vec<u32> = [shader.position.id, clip]
         for n in sent { outputs.push(b.ids[n.to_u64()]) }
         g.prelude(mut b, mut v, outputs, 0)
+        g.place_morph(mut b, mut v)
         g.place_instance(mut b, mut v)
         if shader.position != NONE {
             let place = g.expression(mut b, mut v, positionLocal.id, 0)
@@ -1528,11 +1562,12 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
     let code = std.bytes.Bytes.new()
     code.push_str("diagnostic(off, derivative_uniformity);\n")
     if b.subgroups { code.push_str("enable subgroups;\n") }
-    g.layout(b, mut program, mut code, shader.compute != NONE, kernel)
+    g.layout(mut b, mut program, mut code, shader.compute != NONE, kernel)
     code.push_bytes(b.globals.view_of())
     code.push_bytes(b.functions.view_of())
     math_helpers(b.inverses, mut code)
     code.push_bytes(main.view_of())
+    program.error = b.error.clone()
     program.code = code.into_str_lossy()
     program
 }
@@ -1555,6 +1590,37 @@ priv fn Graph.pulled_inputs(g: Graph, mut b: Builder, shader: Shader) -> str {
     text
 }
 
+// The first step of r188 NodeMaterial.setupPosition: morphReference().
+priv fn Graph.place_morph(g: Graph, mut b: Builder, mut v: Scope) {
+    if b.rows & MORPHED == 0 { return }
+    let vertex = g.expression(mut b, mut v, vertexIndex.id, 0)
+    let instance = g.expression(mut b, mut v, instanceIndex.id, 0)
+    let place = g.expression(mut b, mut v, positionLocal.id, 0)
+    v.line("let morphRow = objects[row].info.y * 12u;")
+    v.line("let morphCount = u32(morphWeight(morphRow));")
+    v.line("let morphWords = u32(morphWeight(morphRow + 1u));")
+    v.line("morphBits = u32(morphWeight(morphRow + 2u));")
+    v.line("let morphVertices = u32(morphWeight(morphRow + 3u));")
+    v.line("let morphAt = morphRow + 4u + $instance * (morphCount + 1u);")
+    v.line("morphBase = morphWeight(morphAt);")
+    v.line("var morphMove = vec3<f32>(0.0);")
+    v.line("var morphTurn = vec3<f32>(0.0);")
+    v.line("morphTint = vec4<f32>(0.0);")
+    v.line("for (var t = 0u; t < morphCount; t++) {")
+    v.line("\tlet w = morphWeight(morphAt + 1u + t);")
+    v.line("\tif (w == 0.0) { continue; }")
+    v.line("\tlet m = (t * morphVertices + $vertex) * morphWords;")
+    v.line("\tmorphMove += w * vec3<f32>(targets[m], targets[m + 1u], targets[m + 2u]);")
+    v.line("\tif ((morphBits & 2u) != 0u) { morphTurn += w * vec3<f32>(targets[m + 3u], targets[m + 4u], targets[m + 5u]); }")
+    v.line("\tif ((morphBits & 4u) != 0u) { let c = m + morphWords - 4u; morphTint += w * vec4<f32>(targets[c], targets[c + 1u], targets[c + 2u], targets[c + 3u]); }")
+    v.line("}")
+    v.line("if ((morphBits & 1u) != 0u) { $place = $place * morphBase + morphMove; }")
+    v.line("let morphPlace = $place;")
+    if g.number(normalLocal.id) != 0 {
+        let normal = g.expression(mut b, mut v, normalLocal.id, 0)
+        v.line("if ((morphBits & 2u) != 0u) { $normal = $normal * morphBase + morphTurn; }")
+    }
+}
 // Shader.rows: what r188 NodeMaterial.setupPosition does for an InstancedMesh and a SkinnedMesh, before positionNode.
 priv fn Graph.place_instance(g: Graph, mut b: Builder, mut v: Scope) {
     if b.rows & (INSTANCED | SKINNED) == 0 { return }
@@ -1567,9 +1633,9 @@ priv fn Graph.place_instance(g: Graph, mut b: Builder, mut v: Scope) {
     } else { v.line("let deform = mat4x4<f32>(instance0, instance1, instance2, instance3);") }
     let place = g.expression(mut b, mut v, positionLocal.id, 0)
     v.line("$place = (deform * vec4<f32>($place, 1.0)).xyz;")
+    v.line("let turn = mat3x3<f32>(deform[0].xyz, deform[1].xyz, deform[2].xyz);")
     if g.number(normalLocal.id) == 0 { return }
     let normal = g.expression(mut b, mut v, normalLocal.id, 0)
-    v.line("let turn = mat3x3<f32>(deform[0].xyz, deform[1].xyz, deform[2].xyz);")
     // r188 transformNormal for an instance.
     v.line(if skinned { "$normal = turn * $normal;" } else { "$normal = turn * ($normal / vec3<f32>(dot(turn[0], turn[0]), dot(turn[1], turn[1]), dot(turn[2], turn[2])));" })
 }
@@ -1650,7 +1716,7 @@ priv fn Builder.interstage(mut b: Builder, i: u64) -> str {
 }
 
 // One buffer for each uniform group, then the textures of the material.
-priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.bytes.Bytes, compute: bool, kernel: bool) {
+priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: std.bytes.Bytes, compute: bool, kernel: bool) {
     for i: u64 in 0..g.structs.len() {
         if !b.types.contains(STRUCT + i.to_u32()) { continue }
         code.push_str("struct S$i {\n")
@@ -1663,9 +1729,13 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         if b.rows & MATERIALS != 0 { code.push_str("var<private> material : u32;\n") }
         program.bindings.push(Binding { group: OBJECT, binding: 0, kind: STORAGE_BUFFER, visibility })
         code.push_str("fn normalMatrix(m : mat4x4<f32>) -> mat3x3<f32> {\n\tlet x = cross(m[1].xyz, m[2].xyz);\n\treturn mat3x3<f32>(x, cross(m[2].xyz, m[0].xyz), cross(m[0].xyz, m[1].xyz)) * (1.0 / dot(m[0].xyz, x));\n}\n")
-        if b.rows & SKINNED != 0 {
+        if b.rows & (SKINNED | MORPHED) != 0 {
             code.push_str("@group($OBJECT) @binding(1) var<storage, read> bones : array<mat3x4<f32>>;\nfn boneMatrix(i : u32) -> mat4x4<f32> {\n\tlet m = transpose(bones[i]);\n\treturn mat4x4<f32>(vec4<f32>(m[0], 0.0), vec4<f32>(m[1], 0.0), vec4<f32>(m[2], 0.0), vec4<f32>(m[3], 1.0));\n}\n")
             program.bindings.push(Binding { group: OBJECT, binding: 1, kind: STORAGE_BUFFER, visibility: VERTEX })
+        }
+        if b.rows & MORPHED != 0 {
+            code.push_str("@group($OBJECT) @binding(2) var<storage, read> targets : array<f32>;\nfn morphWeight(i : u32) -> f32 { return bones[i / 12u][(i % 12u) / 4u][i % 4u]; }\nvar<private> morphBits : u32;\nvar<private> morphBase : f32;\nvar<private> morphTint : vec4<f32>;\nfn morphColor(c : vec4<f32>) -> vec4<f32> {\n\tif ((morphBits & 4u) == 0u) { return c; }\n\tlet all = c * morphBase + morphTint;\n\treturn vec4<f32>(all.xyz, select(c.w, all.w, (morphBits & 8u) != 0u));\n}\n")
+            program.bindings.push(Binding { group: OBJECT, binding: 2, kind: STORAGE_BUFFER, visibility: VERTEX })
         }
         if b.rows & PULLED != 0 {
             code.push_str("@group($OBJECT) @binding(1) var<storage, read> geometry : array<u32>;\n")
@@ -1700,17 +1770,31 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         let depth = b.depths.contains(i)
         let array = b.arrays.contains(i)
         let cube = g.cubeSource(g.cache.textures[i.to_u64()])
+        let volume = g.volumeSource(g.cache.textures[i.to_u64()])
         let deep = g.depthSource(g.cache.textures[i.to_u64()])
+        if g.imageSource(g.cache.textures[i.to_u64()]) {
+            let id = g.cache.textures[i.to_u64()]
+            let texel = g.imageFormat(id)
+            if texel.to_u64() == IMAGE_FORMATS.len() { b.fail("storageTexture(): WebGPU cannot store the format of the texture"); continue }
+            let access: u32 = 0
+            for r in g.cache.order {
+                let row = g.rows[r.to_u64()]
+                if row.op == Op.Texture && row.a == id && row.flags & IMAGE != 0 { access |= if row.flags & IMAGE_BOTH != 0 { 3 } else if row.flags & IMAGE_READS != 0 { 2 } else { 1 } }
+            }
+            code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if volume { "texture_storage_3d" } else { "texture_storage_2d" }}<${IMAGE_FORMATS[texel.to_u64()]}, ${if access == 1 { "write" } else if access == 2 { "read" } else { "read_write" }}>;\n")
+            program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: TEXTURE_STORE, visibility, slot: first + i, texel, access, volume })
+            continue
+        }
         if deep != 0 {
             code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if deep == 2 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" }};\n")
             program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if deep == 2 { DEPTH_SAMPLES } else { DEPTH_2D }, visibility, slot: first + i })
             continue
         }
-        code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else if array { "texture_2d_array<f32>" } else if cube { "texture_cube<f32>" } else { "texture_2d<f32>" }};\n")
+        code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else if array { "texture_2d_array<f32>" } else if cube { "texture_cube<f32>" } else if volume { "texture_3d<f32>" } else { "texture_2d<f32>" }};\n")
         code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : ${if depth { "sampler_comparison" } else { "sampler" }};\n")
         let source = g.cache.textures[i.to_u64()]
         let builtin = if source >= BUILTIN_TEXTURE_SOURCE { source } else { 0 }
-        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if depth { DEPTH_ARRAY } else if array { TEXTURE_ARRAY } else if cube { TEXTURE_CUBE } else { TEXTURE_2D }, visibility, slot: first + i, builtin })
+        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if depth { DEPTH_ARRAY } else if array { TEXTURE_ARRAY } else if cube { TEXTURE_CUBE } else if volume { TEXTURE_3D } else { TEXTURE_2D }, visibility, slot: first + i, builtin })
         program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: if depth { COMPARISON } else { SAMPLER }, visibility, slot: first + i, builtin })
     }
     // Storage buffers: group 3, one binding for each buffer. As in r188, a vertex or fragment shader only reads them,

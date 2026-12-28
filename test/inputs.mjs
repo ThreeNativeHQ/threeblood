@@ -10,7 +10,7 @@ import { browser } from './reference/browser.mjs'
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
   'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
-  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode']
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -136,11 +136,36 @@ async function compare([kind, FRAMES]) {
   device.destroy()
 
   // range() depends on the id of the object, so the balls of r188 come first and get our ids.
-  const many = i => kind === 3 && i < 2 || kind === 5 && (i === 1 || i === 3) || kind === 8 && (i === 1 || i === 3)
+  const many = i => kind === 3 && i < 2 || kind === 5 && (i === 1 || i === 3) || (kind === 8 || kind === 13) && (i === 1 || i === 3)
+  const morphs = (geometry, i) => {
+    const { position, normal } = geometry.attributes, relative = i === 2 || i === 5, sets = { position: [], normal: [], color: [] }
+    for (let t = 0; t < 2; t++) {
+      const place = [], turn = [], tint = []
+      for (let k = 0; k < position.count; k++) {
+        const p = [position.getX(k), position.getY(k), position.getZ(k)], n = [normal.getX(k), normal.getY(k), normal.getZ(k)]
+        const to = t ? [p[0], p[1] + 0.3 * p[0], p[2] * 0.5] : [p[0] * 1.6, p[1] * 0.6, p[2]], by = t ? [n[0], n[2], n[1]] : [n[1], n[0], n[2]]
+        for (let c = 0; c < 3; c++) { place.push(to[c] - (relative ? p[c] : 0)); turn.push(by[c] - (relative ? n[c] : 0)); tint.push(c === t ? 0.9 : k / 900) }
+        if (i === 5) tint.push(0.5)
+      }
+      sets.position.push(new THREE.Float32BufferAttribute(place, 3))
+      sets.normal.push(new THREE.Float32BufferAttribute(turn, 3))
+      sets.color.push(new THREE.Float32BufferAttribute(tint, i === 5 ? 4 : 3))
+    }
+    if (i === 1 || i === 4) geometry.setAttribute('tangent', new THREE.Float32BufferAttribute(Array.from({ length: position.count }, (_, k) => [normal.getZ(k), 0, -normal.getX(k), 1]).flat(), 4))
+    geometry.morphAttributes.position = sets.position
+    if (i > 1) geometry.morphAttributes.normal = sets.normal
+    if (i === 3 || i === 5) {
+      geometry.morphAttributes.color = sets.color
+      const size = i === 5 ? 4 : 3
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: position.count * size }, (_, k) => k % size === 3 ? 1 : 0.5), size))
+    }
+    geometry.morphTargetsRelative = relative
+  }
   const balls = ids.map((id, i) => {
     if (i === 0) for (let last = -1; last < id - 1;) last = new THREE.Object3D().id
     const geometry = new THREE.SphereGeometry(0.62, 32, 24)
-    const ball = kind === 8 && i > 3 ? new THREE.SkinnedMesh(geometry) : many(i) ? new THREE.InstancedMesh(geometry, undefined, 3) : new THREE.Mesh(geometry)
+    if (kind === 13) morphs(geometry, i)
+    const ball = (kind === 8 || kind === 13) && i > 3 ? new THREE.SkinnedMesh(geometry) : many(i) ? new THREE.InstancedMesh(geometry, undefined, 3) : new THREE.Mesh(geometry)
     if (kind === 3 && ball.id !== id) throw Error(`r188 has the id ${ball.id}, Blood has ${id}`)
     return ball
   })
@@ -257,6 +282,11 @@ async function compare([kind, FRAMES]) {
     () => T.cubeTextureBase(cube, T.normalWorld).xyz.mul(0.5).add(T.uniformCubeTexture(cube).xyz.mul(0.5))
   ]
   const contextual = (at, i) => {
+    if (kind === 13) {
+      const made = new THREE.MeshStandardNodeMaterial({ color: 0xddccbb, roughness: 0.6, vertexColors: i === 3 || i === 5 })
+      if (i === 1 || i === 4) made.outputNode = T.vec4(T.tangentView.mul(0.5).add(0.5), 1)
+      return made
+    }
     if (kind === 12) {
       const made = i === 4 ? new THREE.MeshLambertNodeMaterial({ color: 0xddccbb }) : new THREE.MeshStandardNodeMaterial({ color: 0xddccbb, roughness: 0.4, metalness: 0.3 })
       if (i === 0) made.lightsNode = T.lights([l])
@@ -304,7 +334,7 @@ async function compare([kind, FRAMES]) {
     scene.add(ball)
   })
   const bones = []
-  if (kind === 8) for (const mesh of balls.slice(4)) {
+  if (kind === 8 || kind === 13) for (const mesh of balls.slice(4)) {
     const position = mesh.geometry.attributes.position, index = [], weight = []
     for (let k = 0; k < position.count; k++) {
       const up = Math.min(Math.max(position.getY(k) + 0.5, 0), 1)
@@ -345,6 +375,13 @@ async function compare([kind, FRAMES]) {
       renderer.setRenderTarget(null)
       scene.overrideMaterial = null
     }
+    if (kind === 13) balls.forEach((ball, i) => {
+      if (many(i)) {
+        const one = new THREE.Mesh(ball.geometry)
+        for (let k = 0; k < 3; k++) { one.morphTargetInfluences = [0.2 * t, 0.4 * k]; ball.setMorphAt(k, one) }
+        ball.morphTexture.needsUpdate = true
+      } else { ball.morphTargetInfluences[0] = 0.2 * t; ball.morphTargetInfluences[1] = 0.1 * i }
+    })
     if (kind > 6) {
       camera.position.set(0.4 + 0.1 * t, 0.6, 5 - 0.1 * t * t)
       balls.forEach((ball, i) => { ball.position.z = 0.05 * t * i })

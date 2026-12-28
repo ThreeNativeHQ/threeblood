@@ -40,6 +40,7 @@ priv const V_GEOM_COLOR: u64 = 1 << 33
 priv const V_GEOM_DIST: u64 = 1 << 34
 priv const V_ORTHO: u64 = 1 << 35
 priv const V_A2C: u64 = 1 << 36
+priv const V_MORPHED: u64 = 1 << 36
 priv const V_WIDE_COLOR: u64 = 1 << 37
 priv const V_ALPHA_TEST: u64 = 1 << 38
 priv const V_WIDE_WORLD: u64 = 1 << 39
@@ -157,6 +158,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
     }
     if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
+    if key & V_MORPHED != 0 { rows |= tsl.MORPHED }
     let clipped = key & V_CLIPPED != 0
     if key & V_DEPTH != 0 {
         // Only a fragment that discards needs a fragment shader here.
@@ -264,6 +266,8 @@ priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry 
         tsl.UNIFORM_BUFFER => gpu.bufferEntry(b.binding, b.visibility)
         tsl.TEXTURE_2D => gpu.textureEntry(b.binding, b.visibility)
         tsl.TEXTURE_CUBE => gpu.textureEntry(b.binding, b.visibility, "float", "cube")
+        tsl.TEXTURE_3D => gpu.textureEntry(b.binding, b.visibility, "float", "3d")
+        tsl.TEXTURE_STORE => gpu.storageTextureEntry(b.binding, b.visibility, b.format(), if b.access == 1 { "write-only" } else if b.access == 2 { "read-only" } else { "read-write" }, if b.volume { "3d" } else { "2d" })
         tsl.DEPTH_2D => gpu.textureEntry(b.binding, b.visibility, "depth")
         tsl.DEPTH_SAMPLES => gpu.textureEntry(b.binding, b.visibility, "depth", "2d", true)
         tsl.DEPTH_ARRAY => gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array")
@@ -288,7 +292,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
             entries.push(layoutEntry(b, true))
             if b.kind == tsl.UNIFORM_BUFFER || b.kind == tsl.STORAGE_BUFFER { words[group.to_u64()] = (b.size/4).to_u64() }
             else {
-                textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.SAMPLER || b.kind == tsl.COMPARISON { 1 } else { 0 }])
+                textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.SAMPLER || b.kind == tsl.COMPARISON { 1 } else if b.kind == tsl.TEXTURE_STORE { 2 } else { 0 }])
             }
         }
         layouts[group.to_u64()] = gpu.createBindGroupLayout(entries.view_of())
@@ -357,7 +361,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: 24, format: "uint8x4" })
         attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location+1, offset: 28, format: "float32x4" })
     }
-    let rows = c.rowsLayout(key & (V_SKINNED | V_POOLED) != 0)
+    let rows = c.rowsLayout(if key & V_MORPHED != 0 { 2 } else if key & (V_SKINNED | V_POOLED) != 0 { 1 } else { 0 })
     let all: Vec<gpu.BindGroupLayout> = [layouts[0], layouts[1], rows]
     let storages: Vec<[u32; 3]> = []
     let entries: Vec<gpu.BindGroupLayoutEntry> = []
@@ -559,7 +563,7 @@ fn GpuCache.ownBinding(mut c: GpuCache, pipe: u32, number: u32) -> gpu.BindGroup
         if t[1] < tsl.MAP_TEXTURE { let source = c.sources[t[1].to_u64()]; ids.push(if sampler { source.sampler.id } else { source.view.id }); continue }
         let texture = if t[1] == tsl.MAP_TEXTURE+M_ENV_MAP { materialSky(material) } else if t[1] < tsl.APP_TEXTURE { matMapAt(material, t[1]-tsl.MAP_TEXTURE) } else { tsl.edit { g => g.textures[(t[1]-tsl.APP_TEXTURE).to_u64()] } }
         if t[1] >= tsl.APP_TEXTURE && !sampler { tsl.edit { g => g.matrices[(t[1]-tsl.APP_TEXTURE).to_u64()] }.setValue(textureMatrix(texture)) }
-        ids.push(if sampler { texture.sampler(false).id } else { texture.view().id })
+        ids.push(if sampler { texture.sampler(false).id } else if t[2] == 2 { texture.storageView().id } else { texture.view().id })
     }
     let words = c.pipes[p].words[1]
     // The textures of a pass with a history change places in each frame, so a material keeps the group before this one.

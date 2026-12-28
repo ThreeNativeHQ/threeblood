@@ -125,9 +125,23 @@ priv fn viewDimension(s: Slot) -> str {
 }
 
 // A texture that a render pass or a copy fills. As in r188, it has its size on the GPU without an update by the app.
-priv fn isAttachment(s: Slot) -> bool { s.flags & (F_DEPTH | F_FRAMEBUFFER | F_RENDER_TARGET) != 0 }
+priv fn isAttachment(s: Slot) -> bool { s.flags & (F_DEPTH | F_FRAMEBUFFER | F_RENDER_TARGET | F_STORAGE) != 0 }
 
 // The GPU format: internalFormat, or the one of format, type and colorSpace. Empty when WebGPU has none.
+fn Texture.storageFormat(t: Texture) -> str { ownFormat(t) }
+// The view that a shader writes: a storage binding has one level.
+fn Texture.storageView(t: Texture) -> three.gpu.TextureView {
+    let r = resolve(t)
+    let s = getSlot(t)
+    if s.gpuLevels < 2 { return three.gpu.TextureView { id: r.view } }
+    if s.gpuStore == 0 {
+        s.gpuStore = three.gpu.Texture { id: r.texture }.createView(three.gpu.TextureViewDescriptor { dimension: viewDimension(s), mipLevelCount: 1 }).id
+        putSlot(t, s)
+    }
+    three.gpu.TextureView { id: s.gpuStore }
+}
+// A shader wrote the first level. The next one that samples the texture makes the others.
+fn Texture.stored(t: Texture) { if getSlot(t).flags & F_MIPMAPS_AUTO != 0 && getSlot(t).gpuLevels > 1 { setTextureFlag(t, F_STALE, true) } }
 priv fn ownFormat(t: Texture) -> str {
     let s = getSlot(t)
     t.internalFormat() ?? three.gpu.textureFormat(s.format, s.texType, t.colorSpace())
@@ -366,7 +380,8 @@ priv fn upload(t: Texture) -> Resolved {
         dropTextureGpu(t)
     }
     let usage = three.gpu.TextureUsage.TEXTURE_BINDING | three.gpu.TextureUsage.COPY_DST | three.gpu.TextureUsage.COPY_SRC |
-        (if attachment || (canMip && !compress) { three.gpu.TextureUsage.RENDER_ATTACHMENT } else { 0u32 })
+        (if s.flags & F_STORAGE != 0 { three.gpu.TextureUsage.STORAGE_BINDING } else { 0u32 }) |
+        (if (attachment && s.flags & F_STORAGE == 0) || (canMip && !compress) { three.gpu.TextureUsage.RENDER_ATTACHMENT } else { 0u32 })
     let texture: three.gpu.Texture = three.gpu.Texture { id: getSlot(t).gpuTexture }
     if texture.id == 0 {
         texture = three.gpu.createTexture(three.gpu.TextureDescriptor {
@@ -429,7 +444,7 @@ priv fn upload(t: Texture) -> Resolved {
         // The mipmaps of a cube hold no base level.
         if isCube { writeLevels(t, texture, 1, std.num.max(w / 2u32, 1u32), std.num.max(h / 2u32, 1u32), layers, bpp) }
     }
-    if canMip && s.flags & F_MIPMAPS_AUTO != 0 && levels > 1 {
+    if canMip && s.flags & F_MIPMAPS_AUTO != 0 && s.flags & F_STORAGE == 0 && levels > 1 {
         generateMipmaps(texture, w, h, layers, levels, format, isCube, changed)
     }
     if ready { t.clearUpdateRanges() }
@@ -463,7 +478,15 @@ priv fn resolve(t: Texture) -> Resolved {
 pub fn Texture.upload(t: Texture) -> three.gpu.Texture { three.gpu.Texture { id: resolve(t).texture } }
 
 // The view for texture_2d, texture_cube, texture_2d_array or texture_3d bindings.
-pub fn Texture.view(t: Texture) -> three.gpu.TextureView { three.gpu.TextureView { id: resolve(t).view } }
+pub fn Texture.view(t: Texture) -> three.gpu.TextureView {
+    let r = resolve(t)
+    let s = getSlot(t)
+    if s.flags & F_STALE != 0 {
+        setTextureFlag(t, F_STALE, false)
+        generateMipmaps(three.gpu.Texture { id: r.texture }, s.gpuWidth, s.gpuHeight, s.gpuDepth, s.gpuLevels, ownFormat(t), false, Vec.new())
+    }
+    three.gpu.TextureView { id: r.view }
+}
 
 // r188 copyTextureToTexture takes a Box2 or a Box3, and a Vector2 or a Vector3. The build step picks the variant.
 pub enum CopyRegion { Flat { box: Box2 }, Deep { box: Box3 } }
@@ -546,8 +569,11 @@ priv fn dropTextureGpu(t: Texture) {
     let s = getSlot(t)
     // An external texture has only a view here. Its GPU texture belongs to the app.
     if s.gpuView != 0 { three.gpu.TextureView { id: s.gpuView }.destroy() }
+    if s.gpuStore != 0 { three.gpu.TextureView { id: s.gpuStore }.destroy() }
     if s.gpuTexture != 0 { three.gpu.Texture { id: s.gpuTexture }.destroy() }
     let freed = s
+    freed.gpuStore = 0
+    freed.flags &= ~F_STALE
     freed.gpuTexture = 0
     freed.gpuView = 0
     freed.gpuVersion = 0
