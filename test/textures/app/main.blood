@@ -2,7 +2,7 @@ namespace textures_app
 pub fn root() {}
 
 // Draws one full-screen quad for the case that the time selects (time / 1000). test/textures.mjs compares
-// each case with r188 rendering the same texture. Cases 30 and 31 exercise loads.
+// each case with r188 rendering the same texture. Cases 60 to 63 exercise loads.
 
 struct Frame { width: u32, height: u32 }
 pub fn Frame.flush(mut frame: Frame, mut output: [u32]) -> u32 {
@@ -77,7 +77,20 @@ struct Params { c0: vec4f, c1: vec4f, c2: vec4f, info: vec4f }
 }
 @fragment fn fragment(in: Out) -> @location(0) vec4f {
   let dir = vec3f((in.uv - vec2f(0.5)) * 2.0, params.info.x);
-  return textureSample(tex, texSampler, dir);
+  return vec4f(textureSample(tex, texSampler, dir).rgb, 1.0);
+}"#
+
+priv const SHADER_UINT: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_2d<u32>;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  let texel = textureLoad(tex, vec2u(in.uv * vec2f(textureDimensions(tex))), 0);
+  return vec4f(vec2f(texel.xy) / 255.0, 0.0, 1.0);
 }"#
 
 pub struct App {
@@ -103,6 +116,8 @@ pub struct App {
     canvasA: three.Texture
     d3d: three.Texture
     arrayA: three.Texture
+    // Cases 30 to 36: flipped and premultiplied levels, integer formats.
+    more: Vec<three.Texture> = Vec.new()
     lost: three.Texture
     missing: three.Texture
     abortTex: three.Texture
@@ -145,14 +160,70 @@ priv fn pattern(width: u32, height: u32, seed: u32) -> Vec<u8> {
     out
 }
 
+// The pattern with an alpha that changes from texel to texel.
+priv fn glass(width: u32, height: u32, seed: u32) -> Vec<u8> {
+    let out = pattern(width, height, seed)
+    for i: u64 in 0..out.len() / 4 { out[i * 4 + 3] = ((i * 37 + 40) & 255).to_u8() }
+    out
+}
+priv fn levelsOf(sides: [u32], seed: u32, faces: u32, alpha: bool) -> Vec<three.Mipmap> {
+    let out = Vec.new<three.Mipmap>()
+    for i: u64 in 0..sides.len {
+        let side = sides[i]
+        let tall = side * std.num.max(faces, 1u32)
+        let bytes = if alpha { glass(side, tall, seed + i.to_u32()) } else { pattern(side, tall, seed + i.to_u32()) }
+        out.push(three.Mipmap { data: three.Image.new(bytes.view_of(), side, side, faces), width: side, height: side })
+    }
+    out
+}
+priv fn finishTexture(t: three.Texture) -> three.Texture {
+    t.setColorSpace(three.SRGBColorSpace)
+    t.setNeedsUpdate(true)
+    t
+}
+priv fn buildMore(mut app: App) {
+    // 30: an image with its own levels, flipped.
+    let flipped = three.Texture.new(three.Image.new(pattern(256, 256, 1).view_of(), 256, 256))
+    flipped.setMipmaps(levelsOf([256u32, 128, 64], 1, 0, false))
+    app.more.push(finishTexture(flipped))
+    // 31 and 32: a flipped data texture with two levels and with one.
+    for sides in [[4u32, 2].to_vec(), [4u32].to_vec()] {
+        let data = three.DataTexture.new(.Some(pattern(4, 4, 2).view_of()), 4, 4)
+        data.setMipmaps(levelsOf(sides.view_of(), 2, 0, false))
+        data.setFlipY(true)
+        app.more.push(finishTexture(data))
+    }
+    // 33: premultiplied levels. 34: a flipped, premultiplied cube.
+    let clear = three.Texture.new(three.Image.new(glass(256, 256, 3).view_of(), 256, 256))
+    clear.setMipmaps(levelsOf([256u32, 128], 3, 0, true))
+    clear.setPremultiplyAlpha(true)
+    app.more.push(finishTexture(clear))
+    let cube = three.CubeTexture.new(three.Image.new(glass(16, 96, 5).view_of(), 16, 16, 6))
+    cube.setGenerateMipmaps(false)
+    cube.setPremultiplyAlpha(true)
+    cube.setFlipY(true)
+    app.more.push(finishTexture(cube))
+    // 35 and 36: one and two channels of 32 bits, five rows.
+    for channels: u32 in 1..3 {
+        let bytes = Vec.new<u8>()
+        for i: u32 in 0..15 * channels {
+            bytes.push(((i * 47 + 30) & 255).to_u8())
+            for _k in 0..3 { bytes.push(0u8) }
+        }
+        let whole = three.DataTexture.new(.Some(bytes.view_of()), 3, 5, if channels == 1 { three.RedIntegerFormat } else { three.RGIntegerFormat }, three.UnsignedIntType)
+        whole.setNeedsUpdate(true)
+        app.more.push(whole)
+    }
+}
+
 priv fn build(mut app: App) {
     let fragment = three.gpu.ShaderStage.FRAGMENT
-    let dimensions = ["2d", "3d", "2d-array", "cube", "2d"]
-    let sources = [SHADER_2D, SHADER_3D, SHADER_ARRAY, SHADER_CUBE, SHADER_RGB]
-    for i: u64 in 0..5 {
+    let dimensions = ["2d", "3d", "2d-array", "cube", "2d", "2d"]
+    let sources = [SHADER_2D, SHADER_3D, SHADER_ARRAY, SHADER_CUBE, SHADER_RGB, SHADER_UINT]
+    for i: u64 in 0..6 {
         let layout = three.gpu.createBindGroupLayout([
             three.gpu.samplerEntry(0, fragment, "filtering"),
-            three.gpu.textureEntry(1, fragment, "float", dimensions[i], false),
+            three.gpu.textureEntry(1, fragment, if i == 5 { "uint" } else { "float" }, dimensions[i], false),
             three.gpu.bufferEntry(2, fragment, "uniform"),
         ])
         let module = three.gpu.createShaderModule(sources[i])
@@ -258,6 +329,7 @@ priv fn build(mut app: App) {
     app.abortManager.abort()
     app.abortTex.dispose()
     app.blank = three.Texture.new()
+    buildMore(mut app)
 }
 
 priv fn reset(t: three.Texture) {
@@ -475,6 +547,15 @@ priv fn drawCase(mut app: App, case: u32) {
         app.cubeMips.setMagFilter(three.NearestFilter)
         app.cubeMips.setMinFilter(three.NearestFilter)
         drawQuad(mut app, app.cubeMips, 3, 0.5)
+    } else if case >= 30 && case <= 36 {
+        let t = app.more[(case - 30).to_u64()]
+        reset(t)
+        let near = case != 30 && case != 33
+        if near {
+            t.setMagFilter(three.NearestFilter)
+            t.setMinFilter(three.NearestFilter)
+        }
+        drawQuad(mut app, t, if case == 34 { 3u64 } else if case >= 35 { 5u64 } else { 4u64 }, 0.2)
     }
 }
 
@@ -485,22 +566,22 @@ pub fn animate(mut app: App, time: f64) {
         app.built = true
     }
     let case = (time / 1000.0).to_u32()
-    if case == 30 {
+    if case == 60 {
         // The late response for a texture disposed before it arrived: the texture stays an empty texture.
         drawQuad(mut app, app.lost, 0, 0.0)
         return
     }
-    if case == 31 {
+    if case == 61 {
         // A failed load leaves the texture at version 0.
         drawQuad(mut app, app.missing, 0, 0.0)
         return
     }
-    if case == 32 {
+    if case == 62 {
         // An aborted (superseded) load does not change a disposed texture.
         drawQuad(mut app, app.abortTex, 0, 0.0)
         return
     }
-    if case == 33 {
+    if case == 63 {
         // A texture that was never loaded: the blank default picture the three cases above must equal.
         drawQuad(mut app, app.blank, 0, 0.0)
         return

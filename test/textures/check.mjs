@@ -1009,6 +1009,16 @@ try {
     wasm.dataChurn(400)
     // The 1,200 textures have 19 MB of pixels. A disposed texture keeps its settings, about 650 bytes.
     assert(wasm.memory.buffer.byteLength - flat < 1024 * 1024, 'disposed data textures keep their pixels')
+    {
+      const { instance: { exports: fresh } } = await WebAssembly.instantiate(readFileSync(join(folder, 'check.wasm')))
+      fresh.__wasm_call_ctors?.()
+      assert.equal(fresh.requestEarly(), 'data/early.bin'.length, 'a request from start() lost its bytes')
+      assert.equal(fresh.requestChurn(2, 200), 200, 'loaded files')
+      const start = fresh.memory.buffer.byteLength
+      assert.equal(fresh.requestChurn(202, 5000), 5200, 'loaded files')
+      // Each request has a block of 1.6 KB.
+      assert(fresh.memory.buffer.byteLength - start < 256 * 1024, 'settled loads keep their request blocks')
+    }
     console.log('ok texture memory plateau')
   }
 

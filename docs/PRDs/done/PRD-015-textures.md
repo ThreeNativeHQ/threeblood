@@ -72,6 +72,8 @@ Material-map rendering (`MeshBasicMaterial.map` and the node materials) is defer
 - **Constructor images.** The pixels that `DataTexture`, `Data3DTexture`, `DataArrayTexture` and the other sized constructors make go with the last source. A disposed texture keeps its settings (about 650 bytes), because r188 lets the app read them.
 - **Cube mipmaps.** `texture.mipmaps` of a cube holds the levels from 1 on, as in r188. The base faces always go to level 0.
 - **Two nearest filters.** With `NearestFilter` for both filters r188 reads only level 0, so the shared sampler stops at level 0. The node lanes (PRD-018, PRD-021) use `textureLoad` when a shader asks such a texture for an explicit level.
+- **Flip and premultiply.** `flipY` and `premultiplyAlpha` apply to each level, also to explicit mipmaps and cube faces. A flipped data texture with explicit mipmaps flips only level 0, once for each level, because r188 does that.
+- **Bytes on the way to the host.** Uploads and load requests from before the first frame stay until that frame ends. Later ones go when the next frame starts.
 - **Cube slot ownership.** A cube group is released only when the calling texture and load generation match the slot's owner, so a late reply or a second cube cannot clear a reused slot.
 - **InstancedMesh morph texture slots.** PRD-003's renderer stores sphere data in words 15 to 19 of the instanced mesh part, so `morphTexture` and `previousMorphTexture` occupy words 20 to 23.
 - **Standard `WebGPURenderer` onLoad proof.** `test/textures/standard` loads a translucent texture in `start`; its `onLoad` marks the texture and the next frame turns the clear color green. `node test/textures.mjs` checks the green pixel in both the browser host and the native capture.

@@ -1244,6 +1244,44 @@ pub fn sources(mut out: [f64]) -> u32 {
     6
 }
 
+priv fn countFile(bytes: Vec<u8>) { std.web.setSpareWord(50, std.web.spareWord(50) + bytes.len() / 4) }
+// Files that load one after the other. Returns all files that arrived. The tickets start at `first`.
+@export("requestChurn")
+pub fn requestChurn(first: u32, count: u32) -> u32 {
+    let loader = three.FileLoader.new()
+    let url = "data/"
+    for _i in 0..20 { url.push("a-long-folder-name/") }
+    url.push("level.bin")
+    for i: u32 in 0..count {
+        three.FileLoader.load(loader, url, .Some(countFile))
+        endFrame()
+        let words: [u32; 8] = [0x4e494254, 8, 34, 6, first + i, 4, 0, 7]
+        three.gpu.receive(mut words)
+        three.processAssets()
+    }
+    std.web.spareWord(50).to_u32()
+}
+// A request from before the first frame still has its bytes when that frame ends. Returns the length of its url.
+@export("requestEarly")
+pub fn requestEarly() -> u32 {
+    three.FileLoader.load(three.FileLoader.new(), "data/early.bin")
+    let input: [u32; 2] = [0u32; 2]
+    three.gpu.receive(mut input)
+    // New blocks of the same size take any memory that came free.
+    let noise = Vec.new<Vec<u32>>()
+    for _i in 0..64 {
+        let block = Vec.new<u32>()
+        for _k in 0..19 { block.push(9) }
+        noise.push(block)
+    }
+    let words: [u32; 16] = [0u32; 16]
+    let _ = three.gpu.flush(mut words, 1, 1, 1, 1)
+    let at = words[10].to_u64() | (words[11].to_u64() << 32)
+    let block = std.web.load<u32>(at + 4).to_u64() | (std.web.load<u32>(at + 8).to_u64() << 32)
+    if std.web.load<u32>(at) & 255 != 65 || std.web.load<u32>(block) != 2 || std.web.load<u32>(block + 20) != 100 || noise.len() != 64 { return 0 }
+    std.web.load<u32>(block + 16)
+}
+
 // Data textures that come and go. Their constructor made the image.
 @export("dataChurn")
 pub fn dataChurn(count: u32) -> u32 {

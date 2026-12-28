@@ -116,7 +116,9 @@ priv fn viewDimension(s: Slot) -> str {
 }
 
 priv fn texelBytes(s: Slot) -> u32 {
-    let channels = if s.format == RedFormat { 1u32 } else if s.format == RGFormat { 2u32 } else { 4u32 }
+    // RGB has only packed types, with one unit for a texel.
+    let channels = if s.format == RedFormat || s.format == RedIntegerFormat || s.format == RGBFormat || s.flags & F_DEPTH != 0 { 1u32 }
+        else if s.format == RGFormat || s.format == RGIntegerFormat { 2u32 } else { 4u32 }
     let unit = if s.texType == UnsignedByteType || s.texType == ByteType { 1u32 }
         else if s.texType == ShortType || s.texType == UnsignedShortType || s.texType == HalfFloatType { 2u32 }
         else { 4u32 }
@@ -133,7 +135,7 @@ priv fn mipChain(w: u32, h: u32) -> u32 {
 // Whether the format accepts render attachments, which the mip pass needs.
 priv fn renderable(s: Slot, format: str) -> bool {
     if s.flags & F_COMPRESSED != 0 || s.flags & F_DEPTH != 0 { return false }
-    if s.texType != UnsignedByteType && s.texType != ByteType && s.texType != HalfFloatType && s.texType != FloatType { return false }
+    if s.texType != UnsignedByteType && s.texType != HalfFloatType && s.texType != FloatType { return false }
     format != ""
 }
 
@@ -201,10 +203,11 @@ priv fn generateMipmaps(texture: three.gpu.Texture, w: u32, h: u32, depth: u32, 
     for group in groups { group.destroy() }
 }
 
-// Copies the image into a fresh staged block with flipped rows and padded rows, ready for writeTexture.
+// Copies the image into a fresh staged block with padded rows, ready for writeTexture. It flips the rows and multiplies
+// the color by the alpha when the texture asks for it. A flipped cube also changes its top and bottom faces, as in r188.
 // The block lives in the frame-owned storage until the next frame starts, so queued writes keep their bytes.
 @overflow(wrap)
-priv fn stagedBytes(img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u32, flip: bool) -> u64 {
+priv fn stagedBytes(img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u32, flip: bool, premultiply: bool, cube: bool) -> u64 {
     let rows = h.to_u64()
     let slices = depth.to_u64()
     let row = rowBytes.to_u64()
@@ -214,9 +217,16 @@ priv fn stagedBytes(img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u3
     for slice in 0..slices {
         for y in 0..rows {
             let from = if flip { rows - 1u64 - y } else { y }
-            let start = (slice * rows + from) * row
+            let face = if cube && flip && (slice == 2 || slice == 3) { 5u64 - slice } else { slice }
+            let start = (face * rows + from) * row
             source.edit { b => {
-                for i in 0..row { out.push(b[start + i]) }
+                if premultiply {
+                    for i in 0..row {
+                        let alpha = b[start + (i | 3u64)].to_u32()
+                        let value = b[start + i]
+                        out.push(if i & 3u64 == 3u64 { value } else { ((value.to_u32() * alpha + 127u32) / 255u32).to_u8() })
+                    }
+                } else { for i in 0..row { out.push(b[start + i]) } }
                 for _i in row..padded { out.push(0u8) }
             } }
         }
@@ -227,10 +237,18 @@ priv fn stagedBytes(img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u3
 // The bytes of the image when no row needs padding or flipping, at the address kept by the image.
 priv fn directBytes(img: Image) -> u64 { imageBytes(img).edit { b => std.web.address(b.view_of()) } }
 
+// r188 multiplies the color of an image, and leaves the numbers of a data texture alone.
+priv fn premultipliesTexels(s: Slot) -> bool {
+    s.flags & F_PREMULTIPLY != 0 && s.flags & (F_DATA | F_DATA3D | F_DATA_ARRAY) == 0 && s.format == RGBAFormat && s.texType == UnsignedByteType
+}
+
 // Copies a mipmaps array into the texture. The first one goes to the given level, which has the size w by h.
 @overflow(wrap)
 priv fn writeLevels(t: Texture, texture: three.gpu.Texture, first: u32, w: u32, h: u32, depth: u32, bpp: u32) {
     let mips = t.mipmaps()
+    let s = getSlot(t)
+    let premultiply = premultipliesTexels(s)
+    let cube = s.flags & F_CUBE != 0
     let level = first
     let mw = w
     let mh = h
@@ -240,17 +258,20 @@ priv fn writeLevels(t: Texture, texture: three.gpu.Texture, first: u32, w: u32, 
         let multi = mh > 1 || depth > 1
         let padded = (rowBytes + 255u32) / 256u32 * 256u32
         let needsPad = multi && padded != rowBytes
+        // r188 flips level 0 of a data texture again after each level, and no other level.
+        let flip = s.flags & F_FLIP_Y != 0 && (s.flags & F_DATA == 0 || (level == 0u32 && mips.len() % 2u64 == 1u64))
         let size = three.gpu.Extent3D { width: mw, height: mh, depthOrArrayLayers: depth }
         let place = three.gpu.TexelCopyTextureInfo { texture, mipLevel: level }
-        if !needsPad {
+        if !needsPad && !flip && !premultiply {
             let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: if multi { rowBytes } else { 0u32 },
                 rowsPerImage: if depth > 1 { mh } else { 0u32 } }
             holdUploadImage(mip.data)
             three.gpu.writeTextureAt(place, directBytes(mip.data), mip.data.byteLength().to_u32(), layout, size)
         } else {
-            let address = stagedBytes(mip.data, mh, depth, rowBytes, padded, false)
-            let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: padded, rowsPerImage: if depth > 1 { mh } else { 0u32 } }
-            three.gpu.writeTextureAt(place, address, padded * mh * depth, layout, size)
+            let row = if needsPad { padded } else { rowBytes }
+            let address = stagedBytes(mip.data, mh, depth, rowBytes, row, flip, premultiply, cube)
+            let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: if multi { row } else { 0u32 }, rowsPerImage: if depth > 1 { mh } else { 0u32 } }
+            three.gpu.writeTextureAt(place, address, row * mh * depth, layout, size)
         }
         level += 1u32
         mw = std.num.max(mw / 2u32, 1u32)
@@ -272,13 +293,12 @@ priv fn upload(t: Texture) -> Resolved {
     let isDepth = s.flags & F_DEPTH != 0
     let mips = t.mipmaps()
     let compress = s.flags & F_COMPRESSED != 0
-    let wantsMips = s.flags & F_GENERATE_MIPMAPS != 0 || mips.len() > 0
-    let canMip = wantsMips && renderable(s, format)
+    let canMip = s.flags & F_GENERATE_MIPMAPS != 0 && mips.len() == 0 && renderable(s, format)
     let levels = if compress { std.num.max(mips.len().to_u32(), 1u32) }
-        else if !canMip { 1u32 }
         else if isCube && mips.len() > 0 { mips.len().to_u32() + 1u32 }
         else if mips.len() > 0 { mips.len().to_u32() }
-        else { mipChain(w, h) }
+        else if canMip { mipChain(w, h) }
+        else { 1u32 }
     let hasPixels = img.id != 0 && img.byteLength() > 0
     if !hasPixels && !isDepth && s.flags & F_FRAMEBUFFER == 0 && s.flags & F_RENDER_TARGET == 0 {
         return defaultSlot(format, isCube)
@@ -317,16 +337,17 @@ priv fn upload(t: Texture) -> Resolved {
         let padded = (rowBytes + 255u32) / 256u32 * 256u32
         let needsPad = multi && padded != rowBytes
         let flip = s.flags & F_FLIP_Y != 0
+        let premultiply = premultipliesTexels(s)
         let size = three.gpu.Extent3D { width: w, height: h, depthOrArrayLayers: layers }
         let place = three.gpu.TexelCopyTextureInfo { texture }
-        if !needsPad && !flip {
+        if !needsPad && !flip && !premultiply {
             let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: if multi { rowBytes } else { 0u32 },
                 rowsPerImage: if layers > 1 { h } else { 0u32 } }
             holdUploadImage(img)
             three.gpu.writeTextureAt(place, directBytes(img), img.byteLength().to_u32(), layout, size)
         } else {
             let row = if needsPad { padded } else { rowBytes }
-            let address = stagedBytes(img, h, layers, rowBytes, row, flip)
+            let address = stagedBytes(img, h, layers, rowBytes, row, flip, premultiply, isCube)
             let layout = three.gpu.TexelCopyBufferLayout { bytesPerRow: if multi { row } else { 0u32 },
                 rowsPerImage: if layers > 1 { h } else { 0u32 } }
             three.gpu.writeTextureAt(place, address, row * h * layers, layout, size)
@@ -334,7 +355,7 @@ priv fn upload(t: Texture) -> Resolved {
         // The mipmaps of a cube hold no base level.
         if isCube { writeLevels(t, texture, 1, std.num.max(w / 2u32, 1u32), std.num.max(h / 2u32, 1u32), layers, bpp) }
     }
-    if canMip && mips.len() == 0 && s.flags & F_MIPMAPS_AUTO != 0 && levels > 1 {
+    if canMip && s.flags & F_MIPMAPS_AUTO != 0 && levels > 1 {
         generateMipmaps(texture, w, h, layers, levels, format, isCube)
     }
     t.clearUpdateRanges()

@@ -43,6 +43,13 @@ export const cases = [
   { source: 'cubeMips', colorSpace: 'srgb', kind: 'cube', info: 0.05, state: { mag: 'linear' } },
   // Two texels for each pixel: with two nearest filters r188 still reads level 0.
   { source: 'cubeMips', colorSpace: 'srgb', kind: 'cube', info: 0.5, state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'levels', sides: [256, 128, 64], seed: 1, flipY: true, colorSpace: 'srgb', state: { mag: 'linear' } },
+  { source: 'levels', sides: [4, 2], seed: 2, data: true, flipY: true, colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'levels', sides: [4], seed: 2, data: true, flipY: true, colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'levels', sides: [256, 128], seed: 3, glass: true, flipY: true, colorSpace: 'srgb', state: { mag: 'linear' } },
+  { source: 'glassCube', colorSpace: 'srgb', kind: 'cube', info: 0.2, state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'integer', channels: 1, kind: 'uint', state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'integer', channels: 2, kind: 'uint', state: { mag: 'nearest', min: 'nearest' } },
 ]
 
 const size = { width: 128, height: 128 }
@@ -133,6 +140,11 @@ function reference(page) {
       }
       return out
     }
+    window.glass = (width, height, seed) => {
+      const out = window.pattern(width, height, seed)
+      for (let i = 0; i < out.length / 4; i++) out[i * 4 + 3] = (i * 37 + 40) & 255
+      return out
+    }
     window.setupReference = async width => {
       const THREE = await import('/node_modules/three/build/three.webgpu.js')
       const TSL = await import('/node_modules/three/build/three.tsl.js')
@@ -221,6 +233,28 @@ function reference(page) {
         texture.generateMipmaps = false
         if (!state.min) texture.minFilter = THREE.LinearMipmapLinearFilter
         texture.needsUpdate = true
+      } else if (spec.source === 'levels') {
+        const images = spec.sides.map((side, i) => {
+          const bytes = (spec.glass ? window.glass : window.pattern)(side, side, spec.seed + i)
+          return spec.data ? { data: bytes, width: side, height: side } : new ImageData(new Uint8ClampedArray(bytes), side, side)
+        })
+        const { data, width, height } = images[0]
+        texture = apply(spec.data ? new THREE.DataTexture(data, width, height) : new THREE.Texture(images[0]))
+        texture.mipmaps = images
+        texture.flipY = spec.flipY
+        texture.premultiplyAlpha = !!spec.glass
+        texture.needsUpdate = true
+      } else if (spec.source === 'glassCube') {
+        const all = window.glass(16, 96, 5)
+        texture = apply(new THREE.CubeTexture(Array.from({ length: 6 }, (_, face) =>
+          new ImageData(new Uint8ClampedArray(all.slice(face * 1024, face * 1024 + 1024)), 16, 16))))
+        texture.generateMipmaps = false
+        texture.premultiplyAlpha = texture.flipY = true
+        texture.needsUpdate = true
+      } else if (spec.source === 'integer') {
+        const data = Uint32Array.from({ length: 15 * spec.channels }, (_, i) => (i * 47 + 30) & 255)
+        texture = apply(new THREE.DataTexture(data, 3, 5, spec.channels === 1 ? THREE.RedIntegerFormat : THREE.RGIntegerFormat, THREE.UnsignedIntType))
+        texture.needsUpdate = true
       } else if (spec.source === 'd3d') {
         const data = new Uint8Array(4 * 4 * 4 * 4)
         let at = 0
@@ -252,6 +286,10 @@ function reference(page) {
         material = new THREE.MeshBasicNodeMaterial()
         // r188 CubeTextureNode.setupUV negates x on WebGPU; negate it here so r188 samples the same direction as the app.
         if (spec.kind === 'cube') material.colorNode = TSL.cubeTexture(texture, TSL.vec3(TSL.uv().x.sub(0.5).mul(2.0).negate(), TSL.uv().y.sub(0.5).mul(2.0), spec.info))
+        else if (spec.kind === 'uint') {
+          const texel = TSL.textureLoad(texture, TSL.ivec2(TSL.uv().mul(TSL.vec2(3, 5))))
+          material.colorNode = TSL.vec3(texel.x.toFloat(), spec.channels === 2 ? texel.y.toFloat() : 0, 0).div(255)
+        }
         else if (spec.kind === 'd3d') material.colorNode = TSL.texture3D(texture, TSL.vec3(TSL.uv(), spec.info)).level(0)
         else if (spec.kind === 'array') material.colorNode = TSL.texture(texture, TSL.uv()).depth(spec.info)
       }
@@ -294,14 +332,14 @@ try {
     // AC-5: a late, failed or superseded (aborted) load does not touch a disposed texture. Their answers
     // arrived during the frames above; each case draws its texture and must match the never-loaded one.
     const specials = {}
-    for (const time of [30000, 31000, 32000, 33000]) {
+    for (const time of [60000, 61000, 62000, 63000]) {
       await page.evaluate(() => { window.stats.textureBytes = 0 })
       await tick(page, time)
       specials[time] = (await page.locator('canvas').screenshot()).toString('base64')
       assert.equal(await page.evaluate(() => window.stats.textureBytes), 0, 'Case ' + time + ' uploaded bytes')
     }
-    for (const time of [30000, 31000, 32000]) {
-      const result = await page.evaluate(difference, [specials[time], specials[33000]])
+    for (const time of [60000, 61000, 62000]) {
+      const result = await page.evaluate(difference, [specials[time], specials[63000]])
       assert.equal(result.differing, 0, 'Case ' + time + ' is not the blank default texture: ' + JSON.stringify(result))
     }
     console.log('late, failed and superseded loads left the disposed textures blank')
@@ -319,8 +357,8 @@ try {
       const result = await page.evaluate(difference, [shots[i], captureNative(i)])
       assert(result.within >= 0.999, 'native case ' + i + ' differs from the browser: ' + JSON.stringify(result))
     }
-    const blankNative = captureNative(33)
-    for (const i of [30, 31, 32]) {
+    const blankNative = captureNative(63)
+    for (const i of [60, 61, 62]) {
       const result = await page.evaluate(difference, [captureNative(i), blankNative])
       assert.equal(result.differing, 0, 'native case ' + i + ' is not the blank default texture: ' + JSON.stringify(result))
     }
@@ -399,7 +437,7 @@ try {
         }
       })
       await page.goto(page.url() + '?threads=2')
-      await page.waitForFunction(() => window.textureBytes >= 2048 * 2048 * 4 || document.querySelector('p').textContent, null, { timeout: 30000 })
+      await page.waitForFunction(() => window.textureBytes >= 2048 * 2048 * 4 || document.querySelector('p').textContent, null, { timeout: 60000 })
       assert.equal(await page.locator('p').textContent(), '')
       await page.waitForTimeout(300)
       assert(green(await corner((await page.locator('canvas').screenshot()).toString('base64'))), 'no frame after the large texture')

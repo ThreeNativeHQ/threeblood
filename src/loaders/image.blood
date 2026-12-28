@@ -48,6 +48,15 @@ priv fn fileCacheKey(url: str) -> str {
     key
 }
 
+// Frees the request blocks that the host read. Called when a frame starts and no command of an earlier one waits.
+pub fn clearSentRequests() {
+    if std.web.root(9) == 0 { return }
+    std.web.load<std.web.Ref<Vec<std.web.Ref<Vec<u32>>>>>(loadStore() + LS_BLOCKS).edit { t => {
+        for i: u64 in 0..t.len() { std.web.Ref.free(t[i]) }
+        t.clear()
+    } }
+}
+
 // Sends one request block to the host. The block is kept alive: the host reads it after the frame call.
 priv fn emitRequest(kind: u32, ticket: u32, premultiply: u32, orientation: u32, url: str) {
     let block = std.web.Ref.new(Vec.new<u32>())
@@ -61,7 +70,6 @@ priv fn emitRequest(kind: u32, ticket: u32, premultiply: u32, orientation: u32, 
     } }
     let address = block.edit { b => std.web.address(b.view_of()) }
     let words = block.edit { b => b.len().to_u32() }
-    // ponytail: one small block per load stays in memory. Free blocks from the last frame when a frame hook exists.
     std.web.load<std.web.Ref<Vec<std.web.Ref<Vec<u32>>>>>(loadStore() + LS_BLOCKS).edit { t => t.push(block.clone()) }
     three.gpu.requestAssets(address, words)
 }
