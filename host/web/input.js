@@ -72,10 +72,22 @@ export function input(canvas, push) {
   }
   measure()
 
-  const down = event => push(17, pointerWords(event))
+  // The canvas keeps a pressed pointer as the r188 controls do, so a release outside of the page or its frame arrives.
+  const held = new Set()
+  const down = event => {
+    push(17, pointerWords(event))
+    try {
+      canvas.setPointerCapture(event.pointerId)
+      held.add(event.pointerId)
+    } catch {} // The pointer is gone or locked.
+  }
   const move = event => push(18, pointerWords(event))
-  const up = event => push(19, pointerWords(event))
-  const cancel = event => push(20, pointerWords(event))
+  const up = event => { held.delete(event.pointerId); push(19, pointerWords(event)) }
+  const cancel = event => { held.delete(event.pointerId); push(20, pointerWords(event)) }
+  // After an up or a cancel the pointer is no longer held. A pointer lock takes the capture, and its up still arrives.
+  const lost = event => {
+    if (held.delete(event.pointerId) && !canvas.ownerDocument.pointerLockElement) push(20, pointerWords(event))
+  }
   const wheel = event => {
     push(21, [
       modifiers(event), event.deltaMode >>> 0,
@@ -91,6 +103,7 @@ export function input(canvas, push) {
     event.preventDefault()
   }
   canvas.addEventListener('pointerdown', down)
+  canvas.addEventListener('lostpointercapture', lost)
   element.addEventListener('pointermove', move)
   element.addEventListener('pointerup', up)
   element.addEventListener('pointercancel', cancel)
@@ -124,6 +137,7 @@ export function input(canvas, push) {
   return () => {
     resizeObserver?.disconnect()
     canvas.removeEventListener('pointerdown', down)
+    canvas.removeEventListener('lostpointercapture', lost)
     element.removeEventListener('pointermove', move)
     element.removeEventListener('pointerup', up)
     element.removeEventListener('pointercancel', cancel)

@@ -408,6 +408,30 @@ window.ctrlReady = true
       }
       compareTrace('browser orbit path', expected, browserTrace)
       console.log('browser events through the shipped page and host/web/input.js replay the canonical orbit path')
+      // The game in a frame of another page: a drag that ends outside the frame, then one that loses its pointer.
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+      await page.evaluate(() => {
+        document.body.innerHTML = '<iframe src="./index.html" style="position:fixed;left:100px;top:100px;width:400px;height:300px;border:0"></iframe>'
+      })
+      const game = await (await page.waitForSelector('iframe')).contentFrame()
+      await game.waitForFunction(() => window.ctrlReady === true)
+      const kinds = async () => (await game.evaluate(() => window.takeCtrlRecords())).map(record => record[0]).filter(kind => kind !== 16)
+      await page.mouse.move(200, 200)
+      await kinds()
+      await page.mouse.down()
+      assert.equal(await game.evaluate(() => document.querySelector('canvas').hasPointerCapture(1)), true, 'the canvas holds the pointer')
+      await page.mouse.move(700, 550)
+      await page.mouse.up()
+      assert.deepEqual(await kinds(), [17, 18, 19], 'a drag that ends outside the frame')
+      await page.mouse.move(250, 250)
+      await kinds()
+      await page.mouse.down()
+      await page.mouse.move(255, 250)
+      await game.evaluate(() => document.querySelector('canvas').releasePointerCapture(1))
+      await page.mouse.move(260, 250)
+      assert.deepEqual(await kinds(), [17, 18, 20, 18], 'one cancel when the pointer is taken away')
+      await page.mouse.up()
+      console.log('a drag that leaves the frame ends, and a lost pointer cancels its drag')
     }, async () => {})
   } finally {
     rmSync(webRoot, { recursive: true, force: true })
