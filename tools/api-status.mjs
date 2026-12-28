@@ -7,7 +7,8 @@
 // api/r188/checked/<prd>.txt names the r188 test that covers it. That file has three kinds of lines:
 //   test/math.mjs: Vector3.add Vector3.sub      the test compares these members with r188
 //   differs Vector3.foo: reason                 allowed signature difference, with the Blood spelling
-//   skip Vector3.bar: reason                    leaves the count and stays visible in the chart
+//   skip Vector3.bar: reason                    leaves the count and stays visible in the chart.
+//                                              A reason that names another PRD waits for it: the member stays open
 import ts from 'typescript'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -42,6 +43,9 @@ const OWNERS = [
   [/^src\/(geometries|extras\/)|^src\/core\/(BufferGeometry|BufferAttribute|Instanced|Interleaved|GLBuffer)/, '014'],
   [/^src\/cameras\/|^src\/core\/(Raycaster|Clock|Timer)/, '017'],
   [/^src\/core\/RenderTarget/, '020'],
+  [/^src\/loaders\/(Audio|BufferGeometry|Object|Material|Animation|nodes\/\w+)Loader/, '006'],
+  [/^src\/loaders\/CompressedTextureLoader/, '004'],
+  [/^src\/loaders\/DataTextureLoader/, '022'],
   [/^src\/(textures|loaders)\//, '015'],
   [/^src\/scenes\/Fog/, '023'],
   [/^src\/(core|scenes)\//, '002'],
@@ -93,8 +97,12 @@ const MOVED = {
   'Renderer.getCanvasTarget': '020', 'Renderer.toneMapping': '020', 'Renderer.toneMappingExposure': '020', 'Renderer.currentToneMapping': '020',
   'Renderer.dithering': '020', 'Renderer.currentDithering': '020', 'Renderer.needsFrameBufferTarget': '020', 'Renderer.isOutputTarget': '020',
   'Renderer.currentColorSpace': '020', 'Renderer.currentSamples': '020', 'Renderer.getOutputBufferType': '020',
-  'Renderer.initTexture': '015', 'Renderer.initTextureAsync': '015', 'Renderer.copyFramebufferToTexture': '015',
-  'Renderer.copyTextureToTexture': '015', 'Renderer.hasFeature': '015',
+  'Renderer.initTexture': '015', 'Renderer.initTextureAsync': '015', 'Renderer.copyTextureToTexture': '015',
+  // A copy of the frame needs the targets of PRD-020. KTX2Loader is the user of the device features.
+  'Renderer.copyFramebufferToTexture': '020', 'Renderer.hasFeature': '004',
+  // A storage texture has no use before the nodes that write it.
+  'StorageTexture.new': '021', 'StorageTexture.setSize': '021', 'Storage3DTexture.new': '021', 'Storage3DTexture.setSize': '021', 'Storage3DTexture.wrapR': '021',
+  'Storage3DTexture.is3DTexture': '021', 'Storage3DTexture.isStorageTexture': '021', 'StorageArrayTexture.new': '021', 'StorageArrayTexture.setSize': '021', 'StorageArrayTexture.isStorageTexture': '021',
   'Renderer.lighting': '019', 'Renderer.logarithmicDepthBuffer': '018', 'Renderer.highPrecision': '018', 'Renderer.contextNode': '018',
   'Renderer.getPMREMGenerator': '022', 'Renderer.getBackgroundBlurGenerator': '022'
 }
@@ -144,6 +152,8 @@ function inventory(usage) {
       }
       if (ts.isClassDeclaration(decl)) {
         const g = group(name, rel, prd, 'class')
+        // A class in a v1 PRD stays a class even when its file also exports constants under its label.
+        if (g.kind !== 'class' && !prd.startsWith('!') && prd !== 'later') { g.kind = 'class'; g.prd = prd }
         g.uses = count
         const type = checker.getDeclaredTypeOfSymbol(symbol)
         const base = decl.heritageClauses?.find(h => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]
@@ -241,6 +251,14 @@ function states(groups, has) {
     if (!known.has(m[2])) problems.push(`${f}: r188 has no ${m[2]}`)
     else (m[1] === 'skip' ? skipped : different).set(m[2], m[3])
   }
+  // A skip that names another PRD waits for it, so the member stays open. "as name" repeats the reason of a neighbor.
+  const reason = (id, depth = 0) => {
+    const text = skipped.get(id) ?? '', name = text.match(/^as (\w+)\b/)?.[1]
+    const next = name && [id.split('.')[0] + '.' + name, name].find(n => n !== id && skipped.has(n))
+    return next && depth < 5 ? reason(next, depth + 1) : text
+  }
+  const waiting = [...skipped.keys()].filter(id => /PRD-0\d\d/.test(reason(id)) && !/^PRD-0\d\d non-goal/.test(reason(id)))
+  for (const id of waiting) { different.set(id, 'waits: ' + reason(id)); skipped.delete(id) }
   for (const [f, lines] of files) for (const line of lines) {
     if (/^(differs|skip) /.test(line)) { if (!/:\s+\S/.test(line)) problems.push(`${f}: no reason in "${line}"`); continue }
     const [test, rest] = line.split(/:\s+/)
