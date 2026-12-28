@@ -583,4 +583,16 @@ for (const [name, kind, args, make] of [
     compareJSON(normalizeJSON(parsed), normalizeJSON(refJson), name)
   })
 }
+
+run('cross-type copy into a shape exports BufferGeometry', () => {
+  const n = e.crossCopyJSON(outPtr, OUT)
+  assert(n >= 0, 'crossCopyJSON overflow')
+  const parsed = JSON.parse(readText(n))
+  assert.equal(parsed.type, 'BufferGeometry', 'cross copy type')
+  assert.equal(parsed.width, undefined, 'cross copy has no stale plane width')
+  assert.ok(parsed.data, 'cross copy data')
+  const ref = new THREE.SphereGeometry(2, 7, 5)
+  const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
+  compareLoaded('cross copy reloaded', loaded, ref)
+})
 console.log(count + ' shape checks passed (attributes against r188, JSON + loader round trips, dispose cycles, shared attributes)')
