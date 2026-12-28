@@ -910,6 +910,71 @@ const programs = {
     const n = new THREE.MeshNormalNodeMaterial()
     textOut(n.type)
     flag(n.isNodeMaterial && n.isMeshNormalMaterial && n.isMeshNormalNodeMaterial)
+  },
+  override() {
+    const material = new THREE.MeshBasicMaterial({ color: 0xff0000 })
+    const scene = new THREE.Scene()
+    flag(scene.overrideMaterial === null)
+    scene.overrideMaterial = material
+    flag(scene.overrideMaterial === material)
+    const copy = scene.clone()
+    material.color.setHex(0x00ff00)
+    const cloned = copy.overrideMaterial
+    flag(cloned !== null && cloned !== material)
+    number(cloned.color.r); number(cloned.color.g); number(cloned.color.b)
+  },
+  clearMaps() {
+    const m = new THREE.MeshStandardMaterial({
+      map: new Texture(), roughness: 0.5, opacity: 0.25, shadowSide: 2, precision: 'highp',
+      clippingPlanes: [new Plane(new Vector3(0, 1, 0), 5)], defines: { X: '1' }
+    })
+    m.setValues({ map: null, shadowSide: null, precision: null, clippingPlanes: null, defines: null })
+    number(m.map ? 1 : 0)
+    number(m.shadowSide === null ? -1 : m.shadowSide)
+    number(m.precision === null ? 0 : 1)
+    number(m.clippingPlanes === null ? -1 : m.clippingPlanes.length)
+    number(m.defines === undefined || m.defines === null ? 0 : 1)
+    number(m.roughness); number(m.opacity)
+    m.setValues({ map: new Texture(), shadowSide: 1, precision: 'mediump' })
+    number(m.map ? 1 : 0)
+    number(m.shadowSide === null ? -1 : m.shadowSide)
+    textOut(m.precision ?? '')
+    const n = new THREE.MeshBasicMaterial({ map: null, fog: false })
+    number(n.fog)
+    number(n.map ? 1 : 0)
+    number(n.opacity)
+  },
+  many() {
+    const list = []
+    for (let i = 0; i < 32776; i++) list.push(new THREE.MeshStandardMaterial({ roughness: 0.25 }))
+    number(list.length)
+    list[0].opacity = 0.5
+    list[16384].opacity = 0.6
+    list[32775].opacity = 0.7
+    number(list[0].opacity); number(list[16384].opacity); number(list[32775].opacity)
+    number(list[32775].roughness)
+    flag(list[0].isMeshStandardMaterial && list[32775].isMeshStandardMaterial)
+    flag(list[0].id < list[32775].id)
+  },
+  crossCopy() {
+    const basicNode = new THREE.MeshBasicNodeMaterial({ color: 0xff0000 })
+    const standardNode = new THREE.MeshStandardNodeMaterial({ roughness: 0.3, metalness: 0.4 })
+    standardNode.copy(basicNode)
+    number(standardNode.color.r); number(standardNode.color.g); number(standardNode.color.b)
+    number(standardNode.roughness); number(standardNode.metalness)
+    number(standardNode.version)
+    flag(standardNode.alphaTest === 0)
+    const basicSource = new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true, wireframeLinewidth: 3 })
+    const basicTarget = new THREE.MeshBasicMaterial()
+    basicTarget.copy(basicSource)
+    number(basicTarget.color.r); number(basicTarget.color.g); number(basicTarget.color.b)
+    flag(basicTarget.wireframe); number(basicTarget.wireframeLinewidth)
+    number(basicTarget.reflectivity); number(basicTarget.refractionRatio)
+    const fromBasic = new THREE.MeshBasicMaterial({ color: 0x0000ff, opacity: 0.5 })
+    const toNode = new THREE.MeshStandardNodeMaterial({ roughness: 0.9 })
+    toNode.copy(fromBasic)
+    number(toNode.color.r); number(toNode.color.g); number(toNode.color.b)
+    number(toNode.roughness); number(toNode.opacity)
   }
 }
 
@@ -922,4 +987,14 @@ for (const [name, program] of Object.entries(programs)) {
   assert.equal(length, expected.length, name)
   total += length
 }
+// The first material of a fresh runtime has row 0: the scene override slot must not read it as empty.
+const fresh = (await WebAssembly.instantiate(wasmModule)).exports
+fresh.__wasm_call_ctors()
+const freshOut = fresh.blood_alloc(16384, 16)
+const overrideExpected = (() => { t = []; programs.override(); return t })()
+const overrideLength = Number(fresh.override(freshOut, 2048))
+const overrideActual = [...new Float64Array(fresh.memory.buffer, freshOut, overrideLength)]
+overrideExpected.forEach((x, i) => assert(Object.is(x, overrideActual[i]) || Math.abs(x - overrideActual[i]) <= 1e-10, `fresh override ${i}: r188 ${x}, Blood ${overrideActual[i]}`))
+assert.equal(overrideLength, overrideExpected.length, 'fresh override')
+total += overrideLength
 console.log(`${total} material values matched r188: every member of ${TABLE.length} classes, new(parameters), setValues, copy, clone, dispose, version and needsUpdate`)

@@ -806,3 +806,110 @@ pub fn identity(mut out: [f64]) -> u64 {
     flag(mut t, n.isNodeMaterial() && n.isMeshNormalMaterial() && n.isMeshNormalNodeMaterial())
     written(mut t, mut out)
 }
+
+// The first material of a runtime has row 0; the scene override slot keeps it apart from null and
+// clones it, as r188 Scene.copy does.
+@export("override")
+pub fn override(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let material = three.MeshBasicMaterial.new(.{ color: 0xff0000 })
+    let scene = three.Scene.new()
+    let none = scene.overrideMaterial()
+    flag(mut t, none is .None)
+    scene.overrideMaterial = material
+    let held = scene.overrideMaterial()
+    if held is .Some(found) { flag(mut t, found == material) } else { flag(mut t, false) }
+    let copy = scene.duplicate()
+    material.color().setHex(0x00ff00)
+    let cloned = copy.overrideMaterial()
+    if cloned is .Some(other) {
+        flag(mut t, other != material)
+        let c = other.color()
+        number(mut t, c.r()); number(mut t, c.g()); number(mut t, c.b())
+    } else { flag(mut t, false) }
+    written(mut t, mut out)
+}
+
+// setValues: null clears a nullable property; a field that is not given keeps its value.
+@export("clearMaps")
+pub fn clearMaps(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let planes: Vec<three.ClipPlane> = Vec.new()
+    planes.push(three.ClipPlane { normalX: 0.0, normalY: 1.0, normalZ: 0.0, constant: 5.0 })
+    let df = parseJson("{\"X\":\"1\"}")
+    let m = three.MeshStandardMaterial.new(.{
+        map: three.TextureRef.new(3), roughness: 0.5, opacity: 0.25, shadowSide: 2,
+        precision: "highp", clippingPlanes: planes, defines: df
+    })
+    m.setValues(.{ map: null, shadowSide: null, precision: null, clippingPlanes: null, defines: null })
+    number(mut t, if m.map() is .Some(_) { 1.0 } else { 0.0 })
+    if m.shadowSide() is .Some(v) { number(mut t, v.to_f64()) } else { number(mut t, -1.0) }
+    if m.precision() is .Some(_) { number(mut t, 1.0) } else { number(mut t, 0.0) }
+    if m.clippingPlanes() is .Some(list) { number(mut t, list.len().to_f64()) } else { number(mut t, -1.0) }
+    if m.defines() is .Some(_) { number(mut t, 1.0) } else { number(mut t, 0.0) }
+    number(mut t, m.roughness()); number(mut t, m.opacity())
+    m.setValues(.{ map: three.TextureRef.new(4), shadowSide: 1, precision: "mediump" })
+    number(mut t, if m.map() is .Some(tex) { if tex.at() == 4 { 1.0 } else { 2.0 } } else { 0.0 })
+    if m.shadowSide() is .Some(v) { number(mut t, v.to_f64()) } else { number(mut t, -1.0) }
+    if m.precision() is .Some(p) { text(mut t, p) } else { text(mut t, "") }
+    // A constructor parameter can be null too, and omitted fields keep the r188 defaults.
+    let n = three.MeshBasicMaterial.new(.{ map: null, fog: false })
+    flag(mut t, n.fog())
+    number(mut t, if n.map() is .Some(_) { 1.0 } else { 0.0 })
+    number(mut t, n.opacity())
+    written(mut t, mut out)
+}
+
+// More materials than the first page table holds: the table grows and every row keeps its id.
+@export("many")
+pub fn many(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let list: Vec<three.Material> = Vec.new()
+    for _i: u32 in 0..32776 {
+        list.push(three.MeshStandardMaterial.new(.{ roughness: 0.25 }))
+    }
+    number(mut t, list.len().to_f64())
+    let first = list[0]
+    let middle = list[16384]
+    let last = list[32775]
+    first.setOpacity(0.5)
+    middle.setOpacity(0.6)
+    last.setOpacity(0.7)
+    number(mut t, first.opacity()); number(mut t, middle.opacity()); number(mut t, last.opacity())
+    number(mut t, last.roughness())
+    flag(mut t, first.isMeshStandardMaterial() && last.isMeshStandardMaterial())
+    flag(mut t, first.id() < last.id())
+    written(mut t, mut out)
+}
+
+// copy between classes: a node material copies the fields both materials have; a classic material
+// copies its own class chain.
+@export("crossCopy")
+pub fn crossCopy(mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    // Basic node into a standard node: the target keeps its own roughness.
+    let basicNode = three.MeshBasicNodeMaterial.new(.{ color: 0xff0000 })
+    let standardNode = three.MeshStandardNodeMaterial.new(.{ roughness: 0.3, metalness: 0.4 })
+    standardNode.copyFrom(basicNode)
+    let c1 = standardNode.color()
+    number(mut t, c1.r()); number(mut t, c1.g()); number(mut t, c1.b())
+    number(mut t, standardNode.roughness()); number(mut t, standardNode.metalness())
+    number(mut t, standardNode.version().to_f64())
+    flag(mut t, standardNode.alphaTest() == 0.0)
+    // Classic basic into a classic basic: every field of the class is copied.
+    let basicSource = three.MeshBasicMaterial.new(.{ color: 0x00ff00, wireframe: true, wireframeLinewidth: 3.0 })
+    let basicTarget = three.MeshBasicMaterial.new()
+    basicTarget.copyFrom(basicSource)
+    let c2 = basicTarget.color()
+    number(mut t, c2.r()); number(mut t, c2.g()); number(mut t, c2.b())
+    flag(mut t, basicTarget.wireframe()); number(mut t, basicTarget.wireframeLinewidth())
+    number(mut t, basicTarget.reflectivity()); number(mut t, basicTarget.refractionRatio())
+    // Classic basic into a standard node: only the common fields are copied.
+    let fromBasic = three.MeshBasicMaterial.new(.{ color: 0x0000ff, opacity: 0.5 })
+    let toNode = three.MeshStandardNodeMaterial.new(.{ roughness: 0.9 })
+    toNode.copyFrom(fromBasic)
+    let c3 = toNode.color()
+    number(mut t, c3.r()); number(mut t, c3.g()); number(mut t, c3.b())
+    number(mut t, toNode.roughness()); number(mut t, toNode.opacity())
+    written(mut t, mut out)
+}
