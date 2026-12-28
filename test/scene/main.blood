@@ -692,7 +692,8 @@ fn leaveScene(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.
         mesh.dispose()
     }
 }
-// What a render changes in the scene. In a basic scene, the callbacks of two meshes remove and dispose them. use: 1 a lit scene, 2 the scene does not update itself, 4 the camera does not,
+// What a render changes in the scene. In a basic scene, the callbacks of two meshes remove and dispose them.
+// In a lit scene, the callback must not run, because the camera does not see the mesh. use: 1 a lit scene, 2 the scene does not update itself, 4 the camera does not,
 // 8 the camera does not see the LOD.
 @export("rendered")
 pub fn rendered(use: u32, mut out: [f64]) -> u64 {
@@ -706,6 +707,7 @@ pub fn rendered(use: u32, mut out: [f64]) -> u64 {
         // The lit path draws no box. The camera does not see this mesh, so it only selects the path.
         let lit = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshStandardMaterial.new())
         lit.layers.set(2)
+        lit.onBeforeRender = leaveScene
         scene.add(lit)
     } else {
         for _i: u32 in 0..2 {
@@ -737,6 +739,30 @@ pub fn rendered(use: u32, mut out: [f64]) -> u64 {
     number(mut t, held.matrixWorld.elements[12])
     for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
     t.list.len()
+}
+
+// The words of a lit frame. lights: 0 none, 1 seen by the camera, 2 seen in one frame and on another layer in the next.
+@export("lit_words")
+pub fn lit_words(lights: u32, mut out: [u32]) -> u32 {
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let ambient = three.AmbientLight.new(0xff8040, 2)
+    let sun = three.DirectionalLight.new(0x4080ff, 3)
+    // Selects the lit path. The camera does not see it.
+    let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshStandardMaterial.new())
+    mesh.layers.set(2)
+    scene.add(mesh)
+    if lights != 0 { scene.add(ambient); scene.add(sun) }
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    renderer.render(scene, camera)
+    if lights == 2 {
+        ambient.layers.set(2)
+        sun.layers.set(2)
+    }
+    renderer.flush(mut out)
+    renderer.render(scene, camera)
+    renderer.flush(mut out)
 }
 
 @export("sample")

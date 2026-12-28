@@ -642,6 +642,19 @@ for (let use = 0; use < 16; use++) {
   assert.deepEqual([...new Float64Array(e.memory.buffer, out, 6)], [use & 2 ? 0 : 3, z, -z, z && !(use & 8) ? 1 : 0, use & 1 ? 3 : 2, use & 4 ? 0 : 2].map(x => x + 0), `render ${use}`)
 }
 
+// A light on a layer that the camera does not see gives the lit frame of a scene without lights.
+const litFrame = async lights => {
+  const e = await engine(), out = e.blood_alloc(65536, 16)
+  const n = e.lit_words(lights, out, 16384)
+  const words = [...new Uint32Array(e.memory.buffer, out, n)]
+  const at = words.findIndex((w, i) => w === 11 && words[i + 1] === 0 && words[i + 4] === 196 * 4)
+  assert(at >= 0, 'No frame buffer in the lit words')
+  return [...new Float32Array(e.memory.buffer, words[at + 2], 196)]
+}
+const [dark, seen, hidden] = [await litFrame(0), await litFrame(1), await litFrame(2)]
+assert.notDeepEqual(seen, dark)
+assert.deepEqual(hidden, dark)
+
 // A use of a disposed object stops the app, as a use of null is a TypeError in r188. The web host names the cause.
 for (let use = 0; use < 6; use++) {
   const e = await engine()
