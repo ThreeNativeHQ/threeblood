@@ -27,7 +27,7 @@ export function cases(T, data) {
     materialDispersion, materialRetroreflectivity, materialLightMap, materialAO,
     viewZToOrthographicDepth, viewZToReversedOrthographicDepth, viewZToPerspectiveDepth, viewZToReversedPerspectiveDepth,
     viewZToLogarithmicDepth, logarithmicDepthToViewZ,
-    uv, instanceIndex, positionLocal, normalLocal, abs, sin, cos, floor, textureLevel, uniform } = T
+    uv, instanceIndex, positionLocal, positionView, normalLocal, abs, sin, cos, floor, textureLevel, uniform } = T
   const f = float(instanceIndex).mul(0.37).sub(9.1)
   const v = vec3(f, f.mul(1.7).sin(), f.cos().add(0.25))
   const w = vec3(f.mul(0.5).cos(), 0.75, f)
@@ -173,6 +173,12 @@ export function cases(T, data) {
     TBNViewMatrixNoNormal: () => vec4(TBNViewMatrix.mul(q()), 1),
     tangentViewNoNormal: () => vec4(tangentView, 1),
     bitangentViewNoNormal: () => vec4(bitangentView, 1),
+    // A vertexNode that moves the clip position also moves the view position that a fragment reads.
+    positionViewMoved: () => vec4(positionView, 1),
+    normalFlatMoved: () => vec4(normalFlat, 1),
+    tangentViewFrameMoved: () => vec4(tangentViewFrame, 1),
+    densityFogFactorMoved: () => vec4(densityFogFactor(0.35)),
+    positionViewDirectionMoved: () => vec4(positionViewDirection, 1),
     parallaxUVScale2: () => vec4(parallaxUV(uv(), vec2(0.05, 0.1)), 1),
     TBNViewMatrixNoNormalBackDouble: () => vec4(TBNViewMatrix.mul(q()), 1),
     tangentViewNoNormalBackDouble: () => vec4(tangentView, 1),
@@ -235,5 +241,5 @@ export function cases(T, data) {
 // Shader.vertex adds, so both stages move the same way.
 export function movedVertex(T) {
   const { cameraProjectionMatrix, modelViewMatrix, positionLocal, vec4 } = T
-  return cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(positionLocal, 1))).add(vec4(0.1, -0.05, 0, 0))
+  return cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(positionLocal, 1))).add(vec4(0.1, -0.05, 0.02, 0))
 }
