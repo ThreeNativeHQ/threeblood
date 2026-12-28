@@ -1,0 +1,140 @@
+// The render target objects, compared with r188 by test/post.mjs.
+namespace threeblood_post.root
+
+priv struct Trace { out: Vec<f64> }
+priv fn add(mut t: Trace, value: f64) { t.out.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.out.push(if value { 1.0 } else { 0.0 }) }
+priv fn whole(mut t: Trace, value: u32) { t.out.push(value.to_f64()) }
+
+priv fn picture(mut t: Trace, x: three.Texture, owner: three.RenderTarget) {
+    whole(mut t, x.image.width)
+    whole(mut t, x.image.height)
+    whole(mut t, x.image.depth)
+    for v in [x.mapping, x.wrapS, x.wrapT, x.magFilter, x.minFilter, x.anisotropy, x.format, x.type] { whole(mut t, v) }
+    flag(mut t, x.internalFormat is .Some(_))
+    flag(mut t, x.colorSpace == "srgb")
+    for v in [x.generateMipmaps, x.mipmapsAutoUpdate, x.flipY, x.isRenderTargetTexture, x.isArrayTexture, x.isCubeTexture, three.Data3DTexture.isData3DTexture(x)] { flag(mut t, v) }
+    flag(mut t, x.renderTarget == .Some(owner))
+}
+priv fn target(mut t: Trace, a: three.RenderTarget) {
+    whole(mut t, a.width)
+    whole(mut t, a.height)
+    whole(mut t, a.depth)
+    whole(mut t, a.samples)
+    for v in [a.isRenderTarget, a.isRenderTarget3D, a.isCubeRenderTarget, a.scissorTest, a.depthBuffer, a.stencilBuffer, a.resolveColorBuffer, a.resolveDepthBuffer, a.resolveStencilBuffer, a.storeMultisampledColorBuffer, a.storeMultisampledDepthBuffer, a.storeMultisampledStencilBuffer, a.multiview, a.useArrayDepthTexture] { flag(mut t, v) }
+    for v in [a.viewport.get(), a.scissor.get()] { for n in [v.x, v.y, v.z, v.w] { add(mut t, n) } }
+    whole(mut t, a.textures.len().to_u32())
+    for x in a.textures { picture(mut t, x, a) }
+    if a.textures.len() > 0 { flag(mut t, a.texture.id == a.textures[0].id) }
+    if a.depthTexture is .Some(d) { picture(mut t, d, a); flag(mut t, three.DepthTexture.isDepthTexture(d)) } else { add(mut t, -1.0) }
+}
+priv fn depthOf(width: u32, height: u32) -> three.Texture { three.DepthTexture.new(width, height) ?? three.Texture.new() }
+priv fn blend(mut t: Trace, b: three.BlendMode) {
+    for v in [b.blending, b.blendSrc, b.blendDst, b.blendEquation, b.blendSrcAlpha ?? 9999, b.blendDstAlpha ?? 9999, b.blendEquationAlpha ?? 9999] { whole(mut t, v) }
+    flag(mut t, b.premultiplyAlpha)
+}
+
+@export("targets")
+pub fn targets(mut out: [f64]) -> u32 {
+    let t = Trace { out: Vec.new<f64>() }
+    let plain = three.RenderTarget.new()
+    target(mut t, plain)
+    let full = three.RenderTarget.new(64, 32, three.RenderTargetOptions {
+        generateMipmaps: true, internalFormat: .Some("RGBA8"), minFilter: three.LinearMipmapLinearFilter, depthBuffer: false, stencilBuffer: true
+        resolveColorBuffer: false, resolveDepthBuffer: false, resolveStencilBuffer: false
+        storeMultisampledColorBuffer: false, storeMultisampledDepthBuffer: false, storeMultisampledStencilBuffer: false
+        depthTexture: .Some(depthOf(64, 32)), samples: 4, count: 3, depth: 5, multiview: true, useArrayDepthTexture: true
+        mapping: .Some(three.EquirectangularReflectionMapping), wrapS: .Some(three.RepeatWrapping), wrapT: .Some(three.MirroredRepeatWrapping)
+        magFilter: .Some(three.NearestFilter), format: .Some(three.RedFormat), type: .Some(three.HalfFloatType), anisotropy: .Some(4)
+        colorSpace: .Some(three.SRGBColorSpace), flipY: true, mipmapsAutoUpdate: .Some(false)
+    })
+    target(mut t, full)
+    // The same size resets the boxes and nothing else.
+    let _ = full.viewport.set(1.0, 2.0, 3.0, 4.0)
+    let _ = full.scissor.set(5.0, 6.0, 7.0, 8.0)
+    full.scissorTest = true
+    target(mut t, full)
+    let twin = full.duplicate()
+    target(mut t, twin)
+    flag(mut t, twin.texture.id != full.texture.id)
+    flag(mut t, twin.depthTexture != full.depthTexture)
+    full.setSize(64, 32, 5)
+    target(mut t, full)
+    full.setSize(20, 10)
+    target(mut t, full)
+    // The copy has images of its own.
+    target(mut t, twin)
+    plain.setSize(8, 9, 3)
+    target(mut t, plain)
+    target(mut t, plain.copyFrom(full))
+
+    let volume = three.RenderTarget3D.new(7, 6, 5, three.RenderTargetOptions { format: .Some(three.RGFormat), wrapR: .Some(three.RepeatWrapping) })
+    target(mut t, volume)
+    whole(mut t, volume.texture.wrapR)
+    volume.setSize(3, 4, 2)
+    target(mut t, volume)
+    let cube = three.CubeRenderTarget.new(16, three.RenderTargetOptions { type: .Some(three.HalfFloatType) })
+    target(mut t, cube)
+
+    // A shared depth texture stays with its first target, and a target with depth only has the size of its depth texture.
+    let depth = depthOf(12, 13)
+    let first = three.RenderTarget.new(12, 13, three.RenderTargetOptions { depthTexture: .Some(depth), count: 0 })
+    let second = three.RenderTarget.new(12, 13)
+    second.depthTexture = .Some(depth)
+    target(mut t, first)
+    target(mut t, second)
+    let shared = second.duplicate()
+    flag(mut t, shared.depthTexture == .Some(depth))
+    second.setSize(40, 41)
+    target(mut t, second)
+    first.setSize(20, 21)
+    target(mut t, first)
+    first.depthTexture = .None
+    target(mut t, first)
+    flag(mut t, depth.renderTarget is .None)
+
+    // Each value that an app can set after the constructor.
+    let set = three.RenderTarget.new(2, 2)
+    set.width = 5
+    set.height = 6
+    set.depth = 7
+    set.samples = 4
+    set.depthBuffer = false
+    set.stencilBuffer = true
+    set.resolveColorBuffer = false
+    set.resolveDepthBuffer = false
+    set.resolveStencilBuffer = false
+    set.storeMultisampledColorBuffer = false
+    set.storeMultisampledDepthBuffer = false
+    set.storeMultisampledStencilBuffer = false
+    set.multiview = true
+    set.useArrayDepthTexture = true
+    set.viewport = three.Vector4.new(1.0, 2.0, 3.0, 4.0)
+    set.scissor = three.Vector4.new(5.0, 6.0, 7.0, 8.0)
+    let other = three.Texture.new()
+    set.texture = other
+    target(mut t, set)
+    set.textures = [other, three.Texture.new()]
+    target(mut t, set)
+
+    let b = three.BlendMode.new()
+    blend(mut t, b)
+    blend(mut t, three.BlendMode.new(three.AdditiveBlending))
+    b.blending = three.CustomBlending
+    b.blendSrc = three.OneFactor
+    b.blendDst = three.ZeroFactor
+    b.blendEquation = three.MaxEquation
+    b.blendSrcAlpha = .Some(three.OneFactor)
+    b.blendDstAlpha = .Some(three.ZeroFactor)
+    b.blendEquationAlpha = .Some(three.MinEquation)
+    b.premultiplyAlpha = true
+    let c = b.duplicate()
+    b.blending = three.NoBlending
+    blend(mut t, c)
+    let _ = c.copyFrom(b)
+    blend(mut t, c)
+
+    if t.out.len() > out.len { return 0 }
+    for i: u64 in 0..t.out.len() { out[i] = t.out[i] }
+    t.out.len().to_u32()
+}

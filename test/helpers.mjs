@@ -329,6 +329,22 @@ const programs = {
     flag(box.object === cube)
     box.setFromObject(sprite)
     flag(box.object === sprite)
+    // The box of a turned mesh with a morph target, of points and of instances, from the bounds and from each vertex.
+    const shape = new THREE.BoxGeometry(1, 2, 3), moved = shape.getAttribute('position').clone()
+    for (let i = 0; i < moved.count; i++) moved.setX(i, 4 + i)
+    shape.morphAttributes.position = [moved]
+    const bent = new THREE.Mesh(shape)
+    bent.morphTargetInfluences[0] = 0.5
+    const many = new THREE.InstancedMesh(new THREE.BoxGeometry(), undefined, 2)
+    many.setMatrixAt(0, new THREE.Matrix4().makeTranslation(5, 0, 0))
+    many.setMatrixAt(1, new THREE.Matrix4().makeTranslation(-3, 1, 0))
+    for (const object of [bent, new THREE.Points(new THREE.BoxGeometry(1, 2, 3)), many]) {
+      object.rotation.z = 0.7
+      for (const precise of [false, true]) {
+        const { min, max } = new THREE.Box3().setFromObject(object, precise)
+        t.push(...min.toArray(), ...max.toArray())
+      }
+    }
     const plane = new THREE.PlaneHelper(new THREE.Plane(V(0, 1, 0), 2), 3)
     t.push(plane.size, plane.plane.constant, new THREE.Box3Helper(new THREE.Box3(V(0, 1, 2), V(3, 4, 5))).box.max.z)
     kinds(new THREE.SkeletonHelper(new THREE.Bone()))

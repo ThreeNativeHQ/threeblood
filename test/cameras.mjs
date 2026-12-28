@@ -397,12 +397,12 @@ const programs = {
       number(empty.cameras.length)
     }
     {
-      const camera = new CubeCamera(d[11], d[12], 1234)
+      const camera = new CubeCamera(d[11], d[12], { width: 1234 })
       text(camera.type)
       flag(Boolean(camera.isCamera))
       flag(Boolean(camera.isPerspectiveCamera))
       coordinate(camera.coordinateSystem)
-      number(camera.renderTarget)
+      number(camera.renderTarget.width)
       number(camera.activeMipmapLevel)
       number(camera.children.length)
       for (const child of camera.children) {
