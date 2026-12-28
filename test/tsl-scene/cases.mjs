@@ -173,6 +173,7 @@ export function cases(T, data) {
     TBNViewMatrixNoNormal: () => vec4(TBNViewMatrix.mul(q()), 1),
     tangentViewNoNormal: () => vec4(tangentView, 1),
     bitangentViewNoNormal: () => vec4(bitangentView, 1),
+    parallaxUVScale2: () => vec4(parallaxUV(uv(), vec2(0.05, 0.1)), 1),
     TBNViewMatrixNoNormalBackDouble: () => vec4(TBNViewMatrix.mul(q()), 1),
     tangentViewNoNormalBackDouble: () => vec4(tangentView, 1),
     bitangentViewNoNormalBackDouble: () => vec4(bitangentView, 1),
