@@ -74,7 +74,7 @@ try {
       t.updateRanges.length,
       t.userData && typeof t.userData === 'object' && !Array.isArray(t.userData) ? 1 : 0,
       t.onUpdate ? 1 : 0,
-      t.renderTarget === null || t.renderTarget === undefined ? 0 : t.renderTarget,
+      t.renderTarget === null || t.renderTarget === undefined ? 0 : t.renderTarget.width,
       t.isCubeTexture === true ? 1 : 0,
       t.isDataTexture === true ? 1 : 0,
       t.isData3DTexture === true ? 1 : 0,
@@ -131,7 +131,7 @@ try {
     t.normalized = true
     t.name = 'tex'
     t.uuid = 'my-uuid'
-    t.renderTarget = 42
+    t.renderTarget = new THREE.RenderTarget(42, 1)
     t.isRenderTargetTexture = true
     t.isPMREMTexture = true
     t.offset.set(0.1, 0.2)
