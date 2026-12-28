@@ -269,7 +269,10 @@ impl Packet {
         let from = word_address(&self.words, at) as *const u8;
         let start = self.words.len();
         self.words.resize(start + bytes.div_ceil(4), 0);
-        unsafe { std::ptr::copy_nonoverlapping(from, self.words[start..].as_mut_ptr().cast(), bytes) };
+        // A stream without a command can have no address.
+        if bytes != 0 {
+            unsafe { std::ptr::copy_nonoverlapping(from, self.words[start..].as_mut_ptr().cast(), bytes) };
+        }
         // An index in the packet until its size is final.
         set_address(&mut self.words, at, start as u64);
     }
@@ -1198,6 +1201,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_stream_has_no_address() {
+        let mut packet = Packet { words: vec![0, 0, 0], app_ms: 0.0 };
+        packet.move_in(0, 0);
+        assert_eq!(packet.words, [3, 0, 0]);
+    }
 
     #[test]
     fn a_skipped_canvas_texture_does_not_lose_a_frame() {

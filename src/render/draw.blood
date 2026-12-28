@@ -18,6 +18,8 @@ priv const I_USED: u32 = 16
 
 // One draw of a pass: an item, and what the sort needs.
 @derive(Copy) priv struct Draw { batch: u32, row: u32, tie: u32, groupOrder: f64, renderOrder: f64, z: f64 }
+// A draw of a frame with render callbacks: its place in items, and the material of the mesh before the callbacks.
+@derive(Copy) priv struct Late { item: u32, material: Material }
 // One GPU draw: rows start to start+count of the order buffer.
 @derive(Copy) priv struct Run { batch: u32, start: u32, count: u32 }
 // The part of the tree below a group: until `end` in the order array, this group order applies.
@@ -27,13 +29,13 @@ priv const I_USED: u32 = 16
     items: Vec<Item> = []
     scopes: Vec<Scope> = []
     draws: Vec<Draw> = []
-    sorted: Vec<Draw> = []
+    late: Vec<Late> = []
     counts: Vec<u32> = []
     order: Vec<u32> = []
     runs: Vec<Run> = []
     // The end of each pass in runs. The cascades come first.
     ends: Vec<u64> = []
-    hooked: Vec<u32> = []
+    hooked: bool = false
     // The bone rows of all rigs, and the first row of each rig.
     bones: Vec<f32> = []
     rigs: Map<u64, u32> = Map.new()
@@ -54,7 +56,8 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.order.clear()
     f.runs.clear()
     f.ends.clear()
-    f.hooked.clear()
+    f.hooked = false
+    f.late.clear()
     f.bones.clear()
     f.rigs.clear()
     f.ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
@@ -131,7 +134,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if sz > largest { largest = sz }
     let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
     if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
-    if state & HOOKED != 0 { f.hooked.push(f.items.len().to_u32()) }
+    if state & HOOKED != 0 { f.hooked = true }
     let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
     if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
@@ -287,11 +290,14 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
 }
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
 // and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
+// With a render callback, the picture pass goes to `late` in the full order of r188, because a callback can change the
+// draws after it.
 @overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, shadow: bool, reversed: bool) {
     let planes = frustumFor(clip)
     let m = clip.elements
     let table = get64(nodeStore()+TABLE)
     let first = f.runs.len()
+    let exact = f.hooked && !shadow
     for part: u32 in 0..2 {
         let wanted = if part == 0 { 0 } else { I_TRANSPARENT }
         f.draws.clear()
@@ -305,13 +311,17 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
                 if !inside { continue }
             }
             f.items[k].flags = item.flags | I_USED
-            // Opaque meshes that are equal go batch by batch, and transparent ones by object id, as in r188.
-            let tie = if part == 0 { item.batch } else { get32(pageOf(table, item.index)+ID+(item.index & 1023).to_u64()*4) }
-            f.draws.push(Draw { batch: item.batch, row: item.index, tie, groupOrder: item.groupOrder, renderOrder: item.renderOrder
-                z: if part == 1 { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed { -1.0 } else { 1.0 }) } else { 0.0 } })
+            // Opaque meshes go batch by batch, and all others by depth and object id, as in r188: opaque from the front.
+            let sorted = part == 1 || exact
+            let tie = if !sorted { item.batch } else { get32(pageOf(table, item.index)+ID+(item.index & 1023).to_u64()*4) }
+            f.draws.push(Draw { batch: item.batch, row: if exact { k.to_u32() } else { item.index }, tie, groupOrder: item.groupOrder, renderOrder: item.renderOrder
+                z: if sorted { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed != (part == 0) { -1.0 } else { 1.0 }) } else { 0.0 } })
         }
         let list = std.mem.take(mut f.draws)
-        if part == 1 || f.ordered {
+        if exact {
+            if list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
+            for d in list { f.late.push(Late { item: d.row, material: nodeAt(f.items[d.row.to_u64()].index).material() }) }
+        } else if part == 1 || f.ordered {
             // The sort is stable, so equal meshes keep the scene order.
             if list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
             for d in list { let fresh = f.runs.len() == first; f.addRun(c, d, fresh) }

@@ -132,27 +132,31 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
         for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) }
         f.pass(c, clip, false, reversed)
     }
-    // All callbacks run before the passes of this call, in draw order, so a nested render draws first.
-    if f.hooked.len() != 0 {
-        let start = if layers == 0 { 0 } else { f.ends[layers.to_u64()-1] }
-        for i: u64 in start..f.runs.len() {
-            let row = f.order[f.runs[i].start.to_u64()]
+    // All callbacks run before the passes of this call, in draw order, so a nested render draws first. Each draw uses what
+    // the callbacks before it leave, as in r188.
+    if f.hooked {
+        let start = f.runs.len()
+        for i: u64 in 0..f.late.len() {
+            let at = f.late[i].item.to_u64()
+            let row = f.items[at].index
             let node = nodeAt(row)
-            if !hasState(node, HOOKED) { continue }
-            let material = node.material()
-            // The first callback gets the material of the mesh. The draw uses what the callback leaves, as in r188.
-            node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None)
+            let hooked = hasState(node, HOOKED)
+            let material = f.late[i].material
+            // The first callback gets the material of the mesh, and the last one gets the material of the draw.
+            if hooked { node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None) }
             let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
-            let own = cacheRef().edit { c =>
+            cacheRef().edit { c =>
                 let g = c.geometry(node.geometry())
                 let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override)
-                f.runs[i].batch = memo.batch
-                c.materials[memo.number.to_u64()].material
+                f.items[at].info[0] = memo.number
+                if override is .Some(other) && material.allowOverride() { material = other }
+                if hooked { c.materials[memo.number.to_u64()].material.copyFrom(material) }
+                let fresh = f.runs.len() == start
+                f.addRun(c, Draw { batch: memo.batch, row, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, fresh)
             }
-            if override is .Some(other) && material.allowOverride() { material = other }
-            own.copyFrom(material)
-            node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None)
+            if hooked { node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None) }
         }
+        f.ends[layers.to_u64()] = f.runs.len()
     }
 
     let linear = r.outputColorSpace == LinearSRGBColorSpace
