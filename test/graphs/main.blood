@@ -1,0 +1,62 @@
+namespace graphs_test
+pub fn root() {}
+
+priv fn write(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    for i: u64 in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len()
+}
+// Line 1: the layout as JSON. Line 2: the error. Then the WGSL text.
+priv fn describe(key: u32, slots: [u32]) -> str {
+    let p = tsl.program(key)
+    let text = "{\"key\":$key,\"slots\":["
+    for i: u64 in 0..slots.len() { if i > 0 { text.push(",") }; text.push("${slots[i]}") }
+    text.push("],\"bindings\":[")
+    for i: u64 in 0..p.bindings.len() {
+        let b = p.bindings[i]
+        if i > 0 { text.push(",") }
+        text.push("[${b.group},${b.binding},${b.kind},${b.visibility},${b.slot},${b.size}]")
+    }
+    text.push("],\"attributes\":[")
+    for i: u64 in 0..p.attributes.len() {
+        if i > 0 { text.push(",") }
+        text.push("[\"${tsl.name_of(p.attributes[i].name)}\",\"${tsl.type_name(p.attributes[i].type)}\"]")
+    }
+    text.push("]}\n${p.error}\n${p.code}")
+    text
+}
+priv fn mesh() -> Vec<tsl.AttributeType> {
+    [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3"), tsl.AttributeType.new("uv", "vec2"),
+        tsl.AttributeType.new("uv1", "vec2"), tsl.AttributeType.new("weight", "float")]
+}
+
+@export("names")
+pub fn names(mut out: [u8]) -> u64 {
+    let text = ""
+    for name in COMPUTE { text.push("compute $name\n") }
+    for name in RENDER { text.push("render $name\n") }
+    write(text, mut out)
+}
+@export("graph")
+pub fn graph(index: u32, mut out: [u8]) -> u64 {
+    let at = index.to_u64()
+    let shader = if at < COMPUTE.len() { tsl.Shader { compute: compute(COMPUTE[at]) } } else { tsl.Shader { attributes: mesh(), ..render(RENDER[at - COMPUTE.len()]) } }
+    let slots: Vec<u32> = []
+    let key = tsl.build(shader, mut slots)
+    write(describe(key, slots), mut out)
+}
+// Sets time, the camera and the model matrices from one list of numbers.
+@export("inputs")
+pub fn inputs(data: [f64]) {
+    let nodes = [tsl.time, tsl.cameraProjectionMatrix, tsl.cameraViewMatrix, tsl.cameraPosition, tsl.modelWorldMatrix, tsl.modelNormalMatrix]
+    let at: u64 = 0
+    for node in nodes {
+        let v = node.value()
+        let count = tsl.type_length(v.type).to_u64()
+        for i: u64 in 0..count { v.data[i] = data[at + i] }
+        at += count
+        node.setValue(v)
+    }
+}
+@export("uniforms")
+pub fn uniforms(key: u32, group: u32, slots: [u32], mut out: [u32]) { tsl.write_uniforms(key, group, slots, mut out) }

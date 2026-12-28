@@ -1,0 +1,212 @@
+// The graphs of cases.blood in r188 TSL. Both files have the same names, order and code.
+// member names: api/r188/checked/005.txt
+export function cases(T, data) {
+  const { Fn, If, Switch, Loop, Break, Continue, Return, Discard, select, uniform, uniformArray, attribute, varying, texture, color,
+    bool, int, uint, float, vec2, vec3, vec4, ivec2, ivec3, ivec4, uvec2, uvec3, uvec4, bvec2, bvec3, bvec4, mat2, mat3, mat4, array, struct,
+    add, sub, mul, div, mod, dot, cross, normalize, mix, sin, cos, abs, max, min, pow, sqrt, clamp, uv, positionLocal, positionGeometry,
+    positionWorld, positionView, normalLocal, normalGeometry, normalView, normalWorld, modelWorldMatrix, modelViewMatrix,
+    cameraProjectionMatrix, cameraViewMatrix, cameraPosition, instanceIndex, vertexIndex, time, output, nodeObject, property } = T
+  const { Vector2, Vector3, Color, Matrix4 } = data.three
+  const f = float(instanceIndex).mul(0.37).sub(9.1)
+  const i = int(instanceIndex).sub(20)
+  const v = vec3(f, f.mul(1.7).sin(), f.cos().add(0.25))
+  const w = vec3(f.mul(0.5).cos(), 0.75, f)
+
+  const compute = {
+    operators: () => vec4(add(f, 1.5), sub(2, f), mul(f, v).y, div(f, 3)).add(vec4(f.add(v).z, f.sub(1), v.mul(w).x, w.div(v).y)),
+    remainder: () => vec4(mod(f, 2.5), f.mod(3), float(mod(i, 7)), float(uint(instanceIndex).mod(5))),
+    integers: () => vec4(i.add(3).mul(2), i.div(3), uint(instanceIndex).mul(2).add(1), i.mul(0.5)),
+    // r188 gives an implicit number the type of its partner when the number fits.
+    promotion: () => vec4(i.add(2.75), uint(instanceIndex).add(-1), float(i).add(i), i.sub(uint(3))),
+    bits: () => vec4(i.bitAnd(6), i.bitOr(9), i.bitXor(5), i.bitNot()).add(vec4(i.shiftLeft(2), uint(instanceIndex).shiftRight(1), 0, 0)),
+    comparisons: () => vec4(f.lessThan(0), i.equal(4), f.greaterThanEqual(w.x), i.notEqual(3).and(f.greaterThan(-5))),
+    logic: () => vec4(f.lessThan(0).or(i.lessThanEqual(9)), f.lessThan(0).xor(i.lessThan(30)), f.lessThan(0).not(), 1),
+    math: () => vec4(abs(f), sin(f), cos(f), sqrt(abs(f))).add(vec4(max(f, 0.5), min(f, v.y), pow(abs(f), 1.5), clamp(f, -3, 2))),
+    vectors: () => vec4(normalize(v), dot(v, w)).add(vec4(cross(v, w), clamp(f))),
+    mixing: () => vec4(mix(v, w, 0.3), mix(f, 2, sin(f))).add(vec4(sin(f).mix(v, w), 0)),
+    selects: () => vec4(select(f.lessThan(0), v, w), select(i.greaterThan(5), 1, f)).add(vec4(f.greaterThan(1).select(2, 3), 0, 0, 0)),
+    vec2s: () => vec4(vec2(f, 2), vec2(f)).add(vec4(vec2(v), vec2(1, i))),
+    vec3s: () => vec4(vec3(f), 1).add(vec4(vec3(vec2(f, 1), 2), vec3(v).x)).add(vec4(vec3(w.xy, f), 0)),
+    vec4s: () => vec4(v, 1).add(vec4(f)).add(vec4(vec2(f, 1), w.yz)).add(vec4(1, 2, 3, 4)),
+    ints: () => vec4(ivec2(f, 3), ivec2(i)).add(vec4(ivec3(v), int(f))).add(vec4(ivec4(i, 1, 2, 3))).add(vec4(ivec4(v, 1))),
+    uints: () => vec4(uvec2(instanceIndex, 3), uvec2(7)).add(vec4(uvec3(abs(v)), uint(abs(f)))).add(vec4(uvec4(instanceIndex, 1, 2, 3))),
+    bools: () => vec4(bvec2(f.lessThan(0), true), bvec2(i)).add(vec4(bvec3(true, false, i.equal(2)), bool(i))).add(vec4(bvec4(i))),
+    conversions: () => vec4(v.toFloat(), i.toFloat(), f.toInt(), float(true)).add(f.toVec4()).add(vec4(v.toVec2(), v.toIVec2())),
+    colors: () => vec4(color(0xff8040), 1).add(vec4(color(0.1, 0.2, 0.3).mul(f), color(new Color(0.5, 0.25, 1)).g)),
+    objects: () => vec4(nodeObject(1.5), nodeObject(f), 0, 0).add(vec4(nodeObject(new Vector3(1, 2, 3)), 0)),
+    constants: () => vec4(new Vector3(1, 2, 3), 0.1).add(vec4(vec3(1e-7, 1e21, -0), 3)).add(vec4(new Vector2(4, 5), 0, 0)),
+    mat2s: () => vec4(mat2(1, 2, 3, 4).mul(v.xy), mat2(f, 2, 3, w.x).mul(v.yz)),
+    mat3s: () => vec4(mat3(1, 2, 3, 4, 5, 6, 7, 8, 9).mul(v), f).add(vec4(mat3(v, w, v.zxy).mul(w), 1)),
+    mat4s: () => mat4(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16).mul(vec4(v, 1)).add(mat4(vec4(v, 1), vec4(w, 0), vec4(f), vec4(1, 2, 3, 4)).mul(v)),
+    matrices: () => {
+      const m = mat3(v, w, v.zxy)
+      return vec4(v.mul(m), m.mul(m).element(1).y).add(vec4(m.mul(2).element(2), mat3(mat4(vec4(v, 1), vec4(w, 0), vec4(f), vec4(1))).element(0).x))
+    },
+    swizzles: () => vec4(v.zyx, w.r).add(v.xxyy).add(w.bgra.rrgb).add(vec4(v.yz, f.xx)).add(v.xyzx),
+    elements: () => vec4(v.element(1), v.element(uint(instanceIndex).mod(3)), vec4(v, w.x).element(i.abs().mod(4)), 0),
+    uniforms: () => vec4(uniform(1.25).mul(f), uniform(new Vector3(1, 2, 3)).mul(v)).add(vec4(uniform(new Vector2(3, 4)), uniform(7, 'int'), uniform(9, 'uint')))
+      .add(vec4(uniform(new Color(0.1, 0.2, 0.3)), uniform(2).add(uniform(true, 'bool')))),
+    uniformMatrix: () => uniform(new Matrix4().set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)).mul(vec4(v, 1)),
+    uniformArrays: () => vec4(uniformArray([1, 2, 3, 4], 'float').element(uint(instanceIndex).mod(4)), uniformArray([new Vector3(1, 2, 3), new Vector3(4, 5, 6)], 'vec3').element(uint(instanceIndex).mod(2))),
+    arrays: () => {
+      const list = array([f, float(2), v.x.mul(3)])
+      return vec4(list.element(uint(instanceIndex).mod(3)), array([v, w]).element(1))
+    },
+    structs: () => {
+      const Light = struct({ direction: 'vec3', power: 'float' }, 'Light')
+      const a = Light(v, f)
+      return vec4(a.get('direction').mul(2), a.get('power'))
+    },
+    properties: () => Fn(() => {
+      const p = property('vec3', 'both')
+      p.assign(v.add(1))
+      return vec4(property('vec3', 'both'), 1)
+    })(),
+    variables: () => Fn(() => {
+      const a = v.toVar()
+      const before = a.x.add(1)
+      a.assign(a.mul(2))
+      const after = a.x.add(1).toVar()
+      a.y.assign(5)
+      a.xz.assign(vec2(f, 1))
+      a.x.addAssign(3)
+      a.element(2).assign(9)
+      return vec4(a, after.sub(f))
+    })(),
+    // An expression becomes a variable when code writes to it.
+    assignments: () => Fn(() => {
+      const a = vec3(1, 2, 3)
+      const b = f.mul(2)
+      If(f.lessThan(0), () => { a.assign(w); b.subAssign(1) })
+      a.mulAssign(2)
+      a.divAssign(4)
+      return vec4(a, b)
+    })(),
+    branches: () => Fn(() => {
+      const r = vec4(0).toVar()
+      If(i.lessThan(-10), () => { r.x.assign(1) }).ElseIf(i.lessThan(0), () => { r.y.assign(f) }).ElseIf(i.lessThan(10), () => {
+        If(i.equal(3), () => { r.z.assign(8) }).Else(() => { r.z.assign(4) })
+      }).Else(() => { r.assign(vec4(9)) })
+      return r
+    })(),
+    // A value that two branches use, and a value after them.
+    scopes: () => Fn(() => {
+      const r = float(0).toVar()
+      const k = f.mul(3).sin()
+      If(f.lessThan(0), () => { r.assign(k) }).Else(() => { r.assign(k.add(1)) })
+      return vec4(r, k, r.add(k), 1)
+    })(),
+    // One expression node before and after a change of its variable.
+    reused: () => Fn(() => {
+      const r = f.toVar()
+      const e = r.mul(2).add(1)
+      const first = e.toVar()
+      r.assign(7)
+      return vec4(first, e, r.mul(2), r.x)
+    })(),
+    // An expression runs where the code first reads it.
+    late: () => Fn(() => {
+      const r = f.toVar()
+      const e = r.mul(2).add(1)
+      r.assign(7)
+      return vec4(e, r, 0, 0)
+    })(),
+    repeated: () => Fn(() => {
+      const r = f.toVar()
+      const e = r.mul(2).add(1)
+      const k = w.mul(f)
+      Loop(3, () => { r.assign(e); r.addAssign(k.y) })
+      return vec4(r, e, k.x, 0)
+    })(),
+    switches: () => Fn(() => {
+      const r = float(0).toVar()
+      Switch(uint(instanceIndex).mod(4)).Case(0, () => { r.assign(5) }).Case(1, () => { r.assign(f) }).Default(() => { r.assign(-1) })
+      return vec4(r)
+    })(),
+    loops: () => Fn(() => {
+      const r = vec4(0).toVar()
+      Loop(5, ({ i }) => { r.x.addAssign(float(i).mul(f)) })
+      Loop(int(instanceIndex).mod(6), ({ i }) => { r.y.addAssign(i) })
+      Loop({ start: 1, end: 10, type: 'float', condition: '<=', update: 1.5 }, ({ i }) => { r.z.addAssign(i) })
+      Loop({ start: 7, end: 2 }, ({ i }) => { r.w.addAssign(i) })
+      return r
+    })(),
+    nestedLoops: () => Fn(() => {
+      const r = float(0).toVar()
+      Loop(3, 4, ({ i, j }) => { r.addAssign(float(i.mul(j)).add(f)) })
+      return vec4(r)
+    })(),
+    whileLoop: () => Fn(() => {
+      const r = float(instanceIndex).toVar()
+      const n = float(0).toVar()
+      Loop(r.greaterThan(1), () => { r.divAssign(2); n.addAssign(1) })
+      return vec4(r, n, 0, 0)
+    })(),
+    breaks: () => Fn(() => {
+      const r = float(0).toVar()
+      Loop(uint(20), ({ i }) => {
+        If(i.equal(4), () => { Continue() })
+        If(i.greaterThan(int(instanceIndex).mod(11)), () => { Break() })
+        r.addAssign(i)
+      })
+      return vec4(r)
+    })(),
+    returns: () => Fn(() => {
+      If(uint(instanceIndex).mod(3).equal(1), () => { Return() })
+      return vec4(v, 1)
+    })(),
+    functions: () => {
+      const wave = Fn(([x, k]) => {
+        const y = x.mul(k).toVar()
+        If(y.lessThan(0), () => { y.assign(y.mul(-0.5)) })
+        return y.sin()
+      })
+      return vec4(wave(f, 2), wave(v.x, w.x), wave(wave(f, 1), 3), wave(f, 2).add(1))
+    },
+    // A parameter that the function writes to.
+    parameters: () => {
+      const grow = Fn(([x]) => { const y = x.toVar(); y.mulAssign(2); return y })
+      return Fn(() => {
+        const a = f.toVar()
+        const b = grow(a)
+        a.addAssign(1)
+        return vec4(a, b, grow(a), 0)
+      })()
+    },
+    layouts: () => {
+      const bent = Fn(([p, k]) => {
+        const r = p.mul(k).toVar()
+        Loop(3, () => { r.assign(r.add(r.yzx.mul(0.25))) })
+        return r
+      }, { name: 'bent', type: 'vec3', inputs: [{ name: 'p', type: 'vec3' }, { name: 'k', type: 'float' }] })
+      return vec4(bent(v, 0.5), bent(w, f).x)
+    },
+    clock: () => vec4(time.mul(f), time, 0, 0),
+    textures: () => vec4(texture(data.texture, v.xy, 0).rgb, texture(data.texture, vec2(0.3, f), 0).a)
+  }
+
+  // Fragment colors of one mesh. `position` moves the vertices, `vertex` gives the clip position.
+  const render = {
+    geometry: () => ({ fragment: vec4(positionGeometry, attribute('weight', 'float')) }),
+    normals: () => ({ fragment: vec4(normalGeometry, 1).add(vec4(normalLocal.mul(2), 0)) }),
+    positions: () => ({ fragment: vec4(positionLocal, 1).add(vec4(positionWorld, 0)).add(vec4(positionView, 0)) }),
+    directions: () => ({ fragment: vec4(normalView, 1).add(vec4(normalWorld, 0)) }),
+    coordinates: () => ({ fragment: vec4(uv(), uv(1)) }),
+    moved: () => ({ position: positionLocal.add(normalLocal.mul(sin(positionGeometry.x.mul(3)).mul(0.2))), fragment: vec4(positionLocal, 1).add(vec4(positionWorld, 0)) }),
+    varyings: () => ({ fragment: vec4(varying(positionGeometry.mul(2).sin()), attribute('weight', 'float').mul(3).toVarying()) }),
+    // Lines, not faces, would show the index of a vertex, so the test sends it as a float.
+    indices: () => ({ fragment: vec4(varying(float(vertexIndex)), varying(float(vertexIndex).mul(positionGeometry.x)), 0, 1) }),
+    clip: () => ({ vertex: vec4(positionGeometry.xy.mul(0.5), 0.5, 1), fragment: vec4(uv(), 0, 1) }),
+    camera: () => ({ vertex: cameraProjectionMatrix.mul(cameraViewMatrix).mul(modelWorldMatrix).mul(vec4(positionLocal, 1)),
+      fragment: vec4(cameraPosition, 1).add(vec4(modelViewMatrix.mul(vec4(positionLocal, 1)).xyz, 0)) }),
+    sampled: () => ({ fragment: texture(data.texture, uv().mul(3)).mul(vec4(1, 2, 3, 1)) }),
+    defaultCoordinates: () => ({ fragment: texture(data.texture).add(texture(data.texture, uv().yx, null, 0)) }),
+    displaced: () => ({ position: positionLocal.add(vec3(0, 0, texture(data.texture, uv(), 0).r)), fragment: vec4(positionWorld, 1) }),
+    discarded: () => ({ fragment: Fn(() => { Discard(uv().x.greaterThan(0.5)); If(uv().y.lessThan(0.3), () => { Discard() }); return vec4(uv(), 1, 1) })() }),
+    outputs: () => ({ fragment: Fn(() => { output.assign(vec4(uv(), 2, 1)); return output.mul(2) })() }),
+    missing: () => ({ fragment: vec4(attribute('absent', 'vec3'), 1).add(vec4(0, attribute('weight', 'float'), 0, 0)) }),
+    // Both stages read one variable.
+    shared: () => { const s = attribute('weight', 'float').mul(2).toVar(); return { position: positionLocal.mul(s.mul(0.1).add(1)), fragment: vec4(s, s.sin(), 0, 1) } }
+  }
+  return { compute, render }
+}
