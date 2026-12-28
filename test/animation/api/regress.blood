@@ -838,6 +838,55 @@ pub fn utf8_track(mut out: [f64]) -> u32 {
     cursor.to_u32()
 }
 
+// Frames of a string track in a part of a clip and in a parsed clip. The number says which name each time gives.
+@export("text_clips")
+pub fn text_clips(mut out: [f64]) -> u32 {
+    let names = ["first", "second", "third", "fourth"]
+    let track = three.StringKeyframeTrack.new(".name", nums([0.0, 1.0, 2.0, 3.0]), ["first".clone(), "second".clone(), "third".clone(), "fourth".clone()].to_vec())
+    let source = clipWithTrack("text", track)
+    let part = three.AnimationUtils.subclip(source, "part", 1.0, 3.0, 1.0)
+    let parsed = three.AnimationClip.parse(three.AnimationClip.toJSON(source))
+    let cursor: u64 = 0
+    for clip in [part, parsed] {
+        let root = three.Object3D.new()
+        let mixer = three.AnimationMixer.new(root)
+        let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+        let _ = three.AnimationAction.play(action)
+        put(mut out, mut cursor, three.AnimationClip.duration(clip))
+        for step in [0.25f64, 0.5, 0.5, 1.0] {
+            let _ = three.AnimationMixer.update(mixer, step)
+            let found = -1.0
+            for i: u64 in 0..4 { if three.Object3D.name(root) == names[i] { found = i.to_f64() } }
+            put(mut out, mut cursor, found)
+        }
+        three.AnimationMixer.dispose(mixer)
+        three.Object3D.dispose(root)
+        three.AnimationClip.dispose(clip)
+    }
+    three.AnimationClip.dispose(source)
+    three.KeyframeTrack.dispose(track)
+    cursor.to_u32()
+}
+
+// The app disposes tracks that the engine made for a clip, before the clip and after it left the clip.
+@export("made_tracks")
+pub fn made_tracks(count: u32) -> u32 {
+    let source = clipWithTrack("source", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 8.0]), 0))
+    for _i in 0..count {
+        let copy = three.AnimationClip.duplicate(source)
+        three.KeyframeTrack.dispose(three.TrackList.at(three.AnimationClip.tracks(copy), 0))
+        if three.TrackList.length(three.AnimationClip.tracks(copy)) != 1 { return 0 }
+        three.AnimationClip.dispose(copy)
+        let other = three.AnimationClip.parse(three.AnimationClip.toJSON(source))
+        three.KeyframeTrack.dispose(three.TrackList.at(three.AnimationClip.tracks(other), 0))
+        let next = three.NumberKeyframeTrack.new(".position[y]", nums([0.0, 1.0]), nums([0.0, 1.0]), 0)
+        three.AnimationClip.setTracks(other, [next].to_vec())
+        three.KeyframeTrack.dispose(next)
+        three.AnimationClip.dispose(other)
+    }
+    1
+}
+
 // An app that makes new clips and skeletons in each turn and disposes them. `shared` is in two clips, and each clip also
 // gets a copy, a part and a parsed one.
 @export("clip_churn")

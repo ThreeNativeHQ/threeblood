@@ -677,6 +677,8 @@ pub struct KeyframeTrackJSON {
     pub name: str = ""
     pub times: Vec<f64> = []
     pub values: Vec<f64> = []
+    // The values of a string track. r188 has them in `values`, which holds one type here.
+    pub strings: Vec<str> = []
     pub type: str = ""
     pub interpolation: Option<u32> = .None
     pub settings: Option<KeyframeTrackSettings> = .None
@@ -697,6 +699,7 @@ pub fn KeyframeTrack.toJSON(track: KeyframeTrack) -> KeyframeTrackJSON {
             name: t.name.clone()
             times: markValues(t.times)
             values: markValues(t.values)
+            strings: copyStrings(t.strings)
             type: trackKindName(t.kind).clone()
         }
         if t.interpolation != trackDefaultInterpolation(t.kind) {
@@ -717,7 +720,7 @@ priv struct ClipData {
     blendMode: u32
     // The clip holds each of these.
     tracks: Vec<KeyframeTrack>
-    // The tracks that the engine made for this clip. They end with it.
+    // The tracks that the engine made for this clip. They end with it, and the clip holds each of these too.
     made: Vec<KeyframeTrack> = Vec.new()
     uuid: str
     userData: std.json.Value
@@ -739,7 +742,7 @@ priv fn dropClip(clip: AnimationClip) {
 // mixers that played it too. A track that the app made has its own dispose().
 pub fn AnimationClip.dispose(clip: AnimationClip) { releaseClip(clip) }
 priv fn adoptTracks(clip: AnimationClip, tracks: Vec<KeyframeTrack>) {
-    clipRef(clip).edit { c => for i: u64 in 0..tracks.len() { c.made.push(tracks[i]) } }
+    clipRef(clip).edit { c => for i: u64 in 0..tracks.len() { holdTrack(tracks[i]); c.made.push(tracks[i]) } }
 }
 priv fn releaseClip(clip: AnimationClip) {
     clipRef(clip).edit { c => c.life.released = true }
@@ -750,7 +753,7 @@ priv fn freeClip(clip: AnimationClip) {
     let tracks = clipRef(clip).edit { c => std.mem.take(mut c.tracks) }
     let made = clipRef(clip).edit { c => std.mem.take(mut c.made) }
     for track in tracks { dropTrack(track) }
-    for track in made { releaseTrack(track) }
+    for track in made { releaseTrack(track); dropTrack(track) }
     let free = animRoot() + 16
     let next = std.web.load<u64>(free)
     clipRef(clip).edit { c =>
@@ -763,6 +766,7 @@ priv fn emptyJsonObject() -> std.json.Value {
 }
 priv fn newClipHandle(data: ClipData) -> AnimationClip {
     for i: u64 in 0..data.tracks.len() { holdTrack(data.tracks[i]) }
+    for i: u64 in 0..data.made.len() { holdTrack(data.made[i]) }
     let free = animRoot() + 16
     let id = std.web.load<u64>(free)
     if id == 0 { return AnimationClip { id: std.web.Ref.new(data.clone()).id(), generation: 1 } }
@@ -948,6 +952,8 @@ priv fn parseKeyframeTrack(json: KeyframeTrackJSON) -> KeyframeTrack {
         QuaternionKeyframeTrack.new(json.name.clone(), times, values, interpolation)
     } else if kindName == "bool" || kindName == "boolean" {
         BooleanKeyframeTrack.new(json.name.clone(), times, values)
+    } else if kindName == "string" {
+        StringKeyframeTrack.new(json.name.clone(), times, json.strings.clone())
     } else {
         KeyframeTrack.new(json.name.clone(), times, values, interpolation)
     }
@@ -1137,13 +1143,25 @@ pub fn AnimationUtils.flattenJSON(jsonKeys: Vec<JSONKey>, mut times: Vec<f64>, m
     }
 }
 
+priv fn keepStrings(track: KeyframeTrack, kept: Vec<u64>) {
+    trackRef(track).edit { t =>
+        let strings: Vec<str> = Vec.with_capacity<str>(kept.len())
+        let ids: Vec<u64> = Vec.with_capacity<u64>(kept.len())
+        for i in kept { strings.push(t.strings[i].clone()); ids.push(t.stringIds[i]) }
+        let _ = std.mem.replace(mut t.strings, move strings)
+        let old = std.mem.replace(mut t.stringIds, move ids)
+        t.retiredStringIds.push(old)
+    }
+}
 pub fn AnimationUtils.subclip(sourceClip: AnimationClip, name: str, startFrame: f64, endFrame: f64, fps: f64 = 30.0) -> AnimationClip {
     let clip = sourceClip.duplicate()
     clip.setName(name.clone())
     let tracks: Vec<KeyframeTrack> = Vec.new()
-    let sourceTracks = sourceClip.tracks()
+    let sourceTracks = clip.tracks()
     for ti: u64 in 0..sourceTracks.length() {
-        let track = sourceTracks.at(ti).duplicate()
+        let track = sourceTracks.at(ti)
+        let text = track.ValueTypeName() == "string"
+        let kept: Vec<u64> = Vec.new()
         let valueSize = track.getValueSize()
         let times: Vec<f64> = Vec.new()
         let values: Vec<f64> = Vec.new()
@@ -1153,18 +1171,16 @@ pub fn AnimationUtils.subclip(sourceClip: AnimationClip, name: str, startFrame: 
             let frame = ns.at(j) * fps
             if frame < startFrame || frame >= endFrame { continue }
             times.push(ns.at(j))
+            kept.push(j)
+            if text { continue }
             for k: u64 in 0..valueSize { values.push(nv.at(j * valueSize + k)) }
         }
-        if times.len() == 0 {
-            releaseTrack(track)
-            continue
-        }
+        if times.len() == 0 { continue }
         track.setTimes(times)
-        track.setValues(values)
+        if text { keepStrings(track, kept) } else { track.setValues(values) }
         tracks.push(track)
     }
     clip.setTracks(tracks)
-    adoptTracks(clip, tracks)
     let minStartTime: f64 = std.f64.INFINITY
     let trimmed = clip.tracks()
     for i: u64 in 0..trimmed.length() {

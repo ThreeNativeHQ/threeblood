@@ -845,7 +845,20 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     }
     compare([...new Float64Array(f.memory.buffer, out, 2)], expected, 'utf8_track')
     assert.deepEqual(expected, [2, 2])
-    for (const churn of ['clip_churn', 'skeleton_churn']) {
+    {
+      const at = f.blood_alloc(80, 8), names = ['first', 'second', 'third', 'fourth'], want = []
+      const source = new AnimationClip('text', -1, [new StringKeyframeTrack('.name', [0, 1, 2, 3], names)])
+      assert.equal(f.text_clips(at, 10), 10)
+      for (const clip of [AnimationUtils.subclip(source, 'part', 1, 3, 1), AnimationClip.parse(AnimationClip.toJSON(source))]) {
+        const root = new Object3D(), mixer = new AnimationMixer(root)
+        mixer.clipAction(clip).play()
+        want.push(clip.duration)
+        for (const step of [.25, .5, .5, 1]) { mixer.update(step); want.push(names.indexOf(root.name)) }
+      }
+      compare([...new Float64Array(f.memory.buffer, at, 10)], want, 'text_clips')
+      assert(want.includes(1) && want.includes(2), 'the names never changed')
+    }
+    for (const churn of ['clip_churn', 'skeleton_churn', 'made_tracks']) {
       assert.equal(f[churn](50), 1, churn)
       const start = f.memory.buffer.byteLength
       assert.equal(f[churn](2000), 1, churn)
