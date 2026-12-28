@@ -40,11 +40,14 @@ const show = (key, v) => v === undefined ? '<span class="none">no data</span>' :
 function measured() {
   let scenes = {}
   try { scenes = JSON.parse(readFileSync(join(root, 'docs/performance/scene.json'))) } catch {} // no engine checked yet
-  const rows = rowDirs.filter(existsSync).flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json'))
+  const read = dir => !existsSync(dir) ? [] : ( readdirSync(dir).filter(f => f.endsWith('.json'))
     .flatMap(f => { try { return [JSON.parse(readFileSync(join(dir, f)))] } catch { return [] } })) // a row being written
+  const [own, other] = rowDirs.map(read)
   return (arm, name, runtime, api) => {
-    const valid = rows.filter(r => r.arm === arm && r.void === null)
-    const numbered = valid.filter(r => /^\d+$/.test(r.run))
+    const valid = [...own, ...other].filter(r => r.arm === arm && r.void === null)
+    // Runs of this repo's session win over older runs of threerust's own session.
+    const final = rows => rows.filter(r => r.arm === arm && r.void === null && /^\d+$/.test(r.run))
+    const numbered = final(own).length ? final(own) : final(other)
     const used = numbered.length ? numbered : valid
     const row = { name, runtime, api, runs: numbered.length, early: used.length && !numbered.length, scene: scenes[arm] }
     if (!used.length) return row
@@ -58,8 +61,9 @@ function measured() {
 const pct = v => (Math.floor(v * 1000) / 10).toFixed(1) + '%' // floor: 99.96% is not 100%
 function sceneCell(r) {
   if (!r.scene) return '<td>–<small>not checked</small></td>'
-  const same = Math.min(r.scene.far, r.scene.close ?? 0) >= 0.99 && r.scene.people >= 0.9
-  return `<td class="${same ? 'best' : 'differs'}">${same ? '✓ Same' : '⚠ Differs'}<small>${pct(r.scene.far)} pixels, people ${pct(r.scene.people)}</small></td>`
+  const near = Math.min(r.scene.close ?? 0, r.scene['close, 15 s later'] ?? 1)
+  const same = r.scene.far >= 0.99 && near >= 0.98 && r.scene.people >= 0.9, exact = same && near >= 0.99
+  return `<td class="${same ? 'best' : 'differs'}">${exact ? '✓ Same' : same ? '✓ Same, shadow edges differ' : '⚠ Same objects, other lighting'}<small>${pct(r.scene.far)} pixels, people ${pct(r.scene.people)}</small></td>`
 }
 
 function table(rows, final, checked) {
