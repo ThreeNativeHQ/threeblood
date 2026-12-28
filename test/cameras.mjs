@@ -860,6 +860,11 @@ const programs = {
       // Blood has no undefined number, so a vertex that is not there gives NaN.
       const known = v => { for (const k of Object.keys(v)) v[k] ??= NaN; return v }
       vector3(known(panel.getVertexPosition(i, new Vector3())))
+      if (i < 4) {
+        vector3(skin.getVertexPosition(i, new Vector3()))
+        vector3(skin.getVertexAttribute('normal', i, new Vector3()))
+        vector2(skin.getVertexAttribute('uv', i, new Vector2()))
+      }
       vector3(known(copies.getVertexAttribute('normal', i, new Vector3())))
       vector2(known(panel.getVertexAttribute('uv', i, new Vector2())))
     }

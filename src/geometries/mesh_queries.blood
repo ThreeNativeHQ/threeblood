@@ -5,6 +5,8 @@ namespace three
 pub trait VertexTarget {
     fn vertexFromAttribute(target: Self, attribute: BufferAttribute, index: f64) -> Self;
     fn vertexFromNumbers(target: Self, x: f64, y: f64, z: f64) -> Self;
+    // The place of target in the pose of a skinned mesh. A direction has no place, so its fourth number is zero.
+    fn vertexPosed(target: Self, mesh: Object3D, index: u64, direction: bool) -> Self;
     fn vertexZero(target: Self) -> Self;
     fn vertexAdd(target: Self, value: Self) -> Self;
     fn vertexSub(target: Self, value: Self) -> Self;
@@ -17,6 +19,7 @@ impl VertexTarget for Vector2 {
         Vector2 { x: attribute.getX(index), y: attribute.getY(index) }
     }
     fn vertexFromNumbers(target: Vector2, x: f64, y: f64, z: f64) -> Vector2 { let _ = target; let _ = z; Vector2 { x, y } }
+    fn vertexPosed(target: Vector2, mesh: Object3D, index: u64, direction: bool) -> Vector2 { let _ = mesh; let _ = index; let _ = direction; target }
     fn vertexZero(target: Vector2) -> Vector2 { let _ = target; Vector2 { x: 0.0, y: 0.0 } }
     fn vertexAdd(target: Vector2, value: Vector2) -> Vector2 { Vector2 { x: target.x + value.x, y: target.y + value.y } }
     fn vertexSub(target: Vector2, value: Vector2) -> Vector2 { Vector2 { x: target.x - value.x, y: target.y - value.y } }
@@ -31,6 +34,10 @@ impl VertexTarget for Vector3 {
         Vector3 { x: attribute.getX(index), y: attribute.getY(index), z: attribute.getZ(index) }
     }
     fn vertexFromNumbers(target: Vector3, x: f64, y: f64, z: f64) -> Vector3 { let _ = target; Vector3 { x, y, z } }
+    fn vertexPosed(target: Vector3, mesh: Object3D, index: u64, direction: bool) -> Vector3 {
+        let v = mesh.applyBoneTransform(index, mut Vector4.new(target.x, target.y, target.z, if direction { 0.0 } else { 1.0 }))
+        Vector3 { x: v.x, y: v.y, z: v.z }
+    }
     fn vertexZero(target: Vector3) -> Vector3 { let _ = target; Vector3 { x: 0.0, y: 0.0, z: 0.0 } }
     fn vertexAdd(target: Vector3, value: Vector3) -> Vector3 {
         Vector3 { x: target.x + value.x, y: target.y + value.y, z: target.z + value.z }
@@ -49,6 +56,10 @@ impl VertexTarget for Vector4 {
         Vector4 { x: attribute.getX(index), y: attribute.getY(index), z: attribute.getZ(index), w: attribute.getW(index) }
     }
     fn vertexFromNumbers(target: Vector4, x: f64, y: f64, z: f64) -> Vector4 { let _ = target; Vector4 { x, y, z, w: std.f64.NAN } }
+    fn vertexPosed(target: Vector4, mesh: Object3D, index: u64, direction: bool) -> Vector4 {
+        let v = mesh.applyBoneTransform(index, mut Vector4.new(target.x, target.y, target.z, if direction { 0.0 } else { target.w }))
+        Vector4 { x: v.x, y: v.y, z: v.z, w: target.w }
+    }
     fn vertexZero(target: Vector4) -> Vector4 { let _ = target; Vector4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 } }
     fn vertexAdd(target: Vector4, value: Vector4) -> Vector4 {
         Vector4 { x: target.x + value.x, y: target.y + value.y, z: target.z + value.z, w: target.w + value.w }
@@ -98,6 +109,13 @@ priv fn loadedVertex(geometry: BufferGeometry, name: str, index: f64) -> Option<
 
 // r188 Mesh.getVertexAttribute: the attribute at index, plus the morph target influences.
 pub fn Object3D.getVertexAttribute<T: VertexTarget>(mesh: Object3D, name: str, index: f64, target: T) -> T {
+    let out = morphedVertex(mesh, name, index, target)
+    // r188 SkinnedMesh.getVertexAttribute. r188 throws for a vertex that is not there.
+    let direction = name == "normal" || name == "tangent"
+    if !hasState(mesh, SKINNED) || !(direction || name == "position") || !(index >= 0.0 && index < vertexCount(mesh).to_f64()) { return out }
+    T.vertexPosed(out, mesh, index.to_u64(), direction)
+}
+priv fn morphedVertex<T: VertexTarget>(mesh: Object3D, name: str, index: f64, target: T) -> T {
     let geometry = mesh.geometry()
     let found = geometry.getAttribute(name)
     if found is .None { if loadedVertex(geometry, name, index) is .Some(v) { return T.vertexFromNumbers(target, v[0], v[1], v[2]) } }
@@ -129,6 +147,7 @@ pub fn Object3D.getVertexPosition(mesh: Object3D, index: f64, target: Vector3) -
 
 // r188 InstancedMesh.boundingSphere: null until the app, computeBoundingSphere() or the first draw sets it.
 pub fn Object3D.boundingSphere(mesh: Object3D) -> Option<Sphere> {
+    if hasState(mesh, SKINNED) { return skinnedSphere(mesh) }
     let at = partOf(mesh, INSTANCED)
     if get64(at+160) == 0 { return .None }
     .Some(Sphere {
@@ -138,12 +157,14 @@ pub fn Object3D.boundingSphere(mesh: Object3D) -> Option<Sphere> {
 }
 
 pub fn Object3D.setBoundingSphere(mesh: Object3D, boundingSphere: Option<Sphere>) {
+    if hasState(mesh, SKINNED) { setSkinnedSphere(mesh, boundingSphere); return }
     let at = partOf(mesh, INSTANCED)
     if boundingSphere is .Some(s) { std.web.store<[f64; 4]>(at+168, [s.center.x, s.center.y, s.center.z, s.radius]) }
     put64(at+160, if boundingSphere is .Some(_) { 1 } else { 0 })
 }
 
 pub fn Object3D.computeBoundingSphere(mesh: Object3D) {
+    if hasState(mesh, SKINNED) { computeSkinnedSphere(mesh); return }
     let at = partOf(mesh, INSTANCED)
     let geometry = mesh.geometry()
     if geometry.boundingSphere() is .None { geometry.computeBoundingSphere() }
