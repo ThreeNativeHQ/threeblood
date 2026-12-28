@@ -53,6 +53,8 @@ priv const I_USED: u32 = 16
     cascades: Vec<Cascade> = []
     ambient: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
     sun: Option<Object3D> = .None
+    // How many items have occlusionTest.
+    tested: u32 = 0
     // True when an item has a group order or a render order.
     ordered: bool = false
     rules: Rules = Rules {}
@@ -73,6 +75,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
     f.sun = .None
     f.ordered = false
+    f.tested = 0
     f.rules.drawCalls = 0
     f.rules.triangles = 0.0
     let s = nodeStore()
@@ -134,7 +137,8 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let standard = material.isMeshStandardMaterial()
     let variant = (if standard { V_STANDARD } else { 0 }) | (if material.transparent() { V_TRANSPARENT } else { 0 })
         | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
-    let alone = state & (INSTANCED | HOOKED) != 0
+    let alone = state & (INSTANCED | HOOKED | OCCLUSION) != 0
+    if state & OCCLUSION != 0 { f.tested += 1 }
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
@@ -448,17 +452,19 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
 }
 // All attachments keep their content, because a later render() without autoClear continues it.
 priv fn loadOf(target: Target, bit: u32) -> str { if target.keep & bit != 0 { "load" } else { "clear" } }
-fn beginTarget(target: Target) {
-    if target.color.id == 0 { gpu.beginRenderPass([], view: target.depth); return }
+fn GpuCache.beginTarget(mut c: GpuCache, target: Target, queries: gpu.QuerySet = gpu.QuerySet {}) {
+    let times = c.stamps()
+    if target.color.id == 0 { gpu.beginRenderPass([], gpu.DepthStencilAttachment { view: target.depth }, gpu.QuerySet {}, times); return }
     gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear, loadOp: loadOf(target, 1) }],
-        view: target.depth, depthLoadOp: loadOf(target, 2), depthClearValue: target.far, stencil: target.stencil, stencilLoadOp: loadOf(target, 4), stencilClearValue: target.stencilClear)
+        gpu.DepthStencilAttachment { view: target.depth, depthLoadOp: loadOf(target, 2), depthClearValue: target.far, stencil: target.stencil, stencilLoadOp: loadOf(target, 4), stencilClearValue: target.stencilClear }, queries, times)
 }
 // A run of pooled geometries has one index count.
 fn GpuCache.trianglesOf(c: GpuCache, f: Frame, run: Run, count: u32) -> f64 {
     (c.geometries[c.batches[run.batch.to_u64()].geometry.id.to_u64()].count/3*count).to_f64()
 }
-fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target) {
-    beginTarget(target)
+fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target, tested: u32) {
+    let queries = if tested != 0 { c.openOcclusion(tested) } else { 0u64 }
+    c.beginTarget(target, if tested != 0 { c.hides[queries].set } else { gpu.QuerySet {} })
     if target.placed { let v = target.view; gpu.setViewport(v[0], v[1], v[2], v[3], v[4], v[5]) }
     if target.cropped { gpu.setScissorRect(target.cut[0], target.cut[1], target.cut[2], target.cut[3]) }
     let pipeline: u32 = 0xffffffff
@@ -478,10 +484,15 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
             view = 0
         }
         if call.view.id != view { view = call.view.id; gpu.setBindGroup(0, call.view) }
+        let asks = tested != 0 && b.key.node != 0 && hasState(nodeAt(b.key.node-1), OCCLUSION)
+        if asks {
+            gpu.beginOcclusionQuery(c.hides[queries].marks.len().to_u32())
+            c.hides[queries].marks.push(nodeAt(b.key.node-1))
+        }
         let instanced = call.instances != 0
         if instanced || !ordered { gpu.setVertexBuffer(0, order, if instanced { run.start*4 } else { 0 }) }
         ordered = !instanced
-        if b.key.variant & V_POOLED != 0 { gpu.draw(b.key.geometry & ~POOL_BIT, run.count, 0, run.start); continue }
+        if b.key.variant & V_POOLED != 0 { gpu.draw(b.key.geometry & ~POOL_BIT, run.count, 0, run.start); if asks { gpu.endOcclusionQuery() }; continue }
         if b.geometry.id != geometry {
             geometry = b.geometry.id
             gpu.setVertexBuffer(1, c.geometries[g].vertices)
@@ -492,8 +503,10 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
             if b.key.variant & V_COLOR != 0 && target.color.id != 0 { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
             gpu.drawIndexed(c.geometries[g].count, nodeAt(b.key.node-1).count())
         } else { gpu.drawIndexed(c.geometries[g].count, run.count, 0, 0, run.start) }
+        if asks { gpu.endOcclusionQuery() }
     }
     gpu.endPass()
+    if tested != 0 { c.closeOcclusion(queries) }
 }
 
 fn GpuCache.setPassNodes(mut c: GpuCache, projection: Matrix4, view: Matrix4, position: Vector3) {

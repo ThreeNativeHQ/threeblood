@@ -11,6 +11,7 @@ namespace three.gpu
 @derive(Copy, Eq) pub struct BindGroupLayout { pub id: u32 = 0 }
 @derive(Copy, Eq) pub struct BindGroup { pub id: u32 = 0 }
 @derive(Copy, Eq) pub struct ShaderModule { pub id: u32 = 0 }
+@derive(Copy, Eq) pub struct QuerySet { pub id: u32 = 0 }
 // A render or a compute pipeline.
 @derive(Copy, Eq) pub struct Pipeline { pub id: u32 = 0 }
 
@@ -21,6 +22,7 @@ pub fn Sampler.destroy(sampler: Sampler) { release(sampler.id) }
 pub fn BindGroupLayout.destroy(layout: BindGroupLayout) { release(layout.id) }
 pub fn BindGroup.destroy(group: BindGroup) { release(group.id) }
 pub fn ShaderModule.destroy(module: ShaderModule) { release(module.id) }
+pub fn QuerySet.destroy(set: QuerySet) { release(set.id) }
 pub fn Pipeline.destroy(pipeline: Pipeline) { release(pipeline.id) }
 
 // The canvas of this frame. The host skips a pass that draws to it while the canvas has no size.
@@ -39,6 +41,7 @@ pub const BufferUsage.VERTEX: u32 = 32
 pub const BufferUsage.UNIFORM: u32 = 64
 pub const BufferUsage.STORAGE: u32 = 128
 pub const BufferUsage.INDIRECT: u32 = 256
+pub const BufferUsage.QUERY_RESOLVE: u32 = 512
 pub struct TextureUsage {}
 pub const TextureUsage.COPY_SRC: u32 = 1
 pub const TextureUsage.COPY_DST: u32 = 2
@@ -287,6 +290,17 @@ pub fn createComputePipeline(layouts: [BindGroupLayout], compute: ShaderModule) 
     Pipeline { id }
 }
 
+// 10: id, 1 for "timestamp", count. In a device without timestamps the times of the set stay 0. A read gives nanoseconds.
+pub fn createQuerySet(queryType: str, count: u32) -> QuerySet {
+    let start = creates()
+    let id = create(10)
+    let s = state() + CREATE
+    pushFlag(s, queryType == "timestamp")
+    push(s, count)
+    finish(start)
+    QuerySet { id }
+}
+
 // ---------- queue ----------
 
 // The host reads the data after the frame call returns. Keep it alive and unchanged until the next frame.
@@ -349,10 +363,11 @@ pub struct DepthStencilAttachment {
     (if load == "load" { 1u32 } else { 0u32 }) | (if store == "discard" { 2u32 } else { 0u32 })
 }
 // 18: depth view, depth ops, depth clear, has stencil, stencil ops, stencil clear, color count, then for each
-// color: view, resolve view, ops, clear RGBA. Ops: 1 load, 2 discard.
-pub fn beginRenderPass(colorAttachments: [ColorAttachment], depth: DepthStencilAttachment = DepthStencilAttachment {}) {
+// color: view, resolve view, ops, clear RGBA. Ops: 1 load, 2 discard. Then the occlusion query set, and the timestamp query
+// set with the index of its first query. The end of the pass takes the next index.
+pub fn beginRenderPass(colorAttachments: [ColorAttachment], depth: DepthStencilAttachment = DepthStencilAttachment {}, occlusionQuerySet: QuerySet = QuerySet {}, timestampWrites: TimestampWrites = TimestampWrites {}) {
     let count = colorAttachments.len()
-    let at = command(18, 8 + count * 7)
+    let at = command(18, 11 + count * 7)
     set(at, 1, depth.view.id)
     set(at, 2, ops(depth.depthLoadOp, depth.depthStoreOp))
     setFloat(at, 3, depth.depthClearValue)
@@ -368,9 +383,17 @@ pub fn beginRenderPass(colorAttachments: [ColorAttachment], depth: DepthStencilA
         for i: u64 in 0..4 { setFloat(at, index + 3 + i, color.clearValue[i]) }
         index += 7
     }
+    set(at, index, occlusionQuerySet.id)
+    set(at, index + 1, timestampWrites.querySet.id)
+    set(at, index + 2, timestampWrites.index)
 }
-// 19: no arguments.
-pub fn beginComputePass() { let _ = command(19, 1) }
+@derive(Copy) pub struct TimestampWrites { querySet: QuerySet = QuerySet {}, index: u32 = 0 }
+// 19: timestamp query set, index.
+pub fn beginComputePass(timestampWrites: TimestampWrites = TimestampWrites {}) {
+    let at = command(19, 3)
+    set(at, 1, timestampWrites.querySet.id)
+    set(at, 2, timestampWrites.index)
+}
 // 20: no arguments.
 pub fn endPass() { let _ = command(20, 1) }
 
@@ -501,4 +524,20 @@ pub fn readBuffer<T>(buffer: Buffer, bufferOffset: u32, mut data: [T]) {
     set(at, 2, bufferOffset)
     set(at, 3, (data.len() * std.mem.size_of<T>()).to_u32())
     setAddress(at, 4, std.web.address(data))
+}
+
+// ---------- queries ----------
+
+// 40: index.
+pub fn beginOcclusionQuery(queryIndex: u32) { set(command(40, 2), 1, queryIndex) }
+// 41: no arguments.
+pub fn endOcclusionQuery() { let _ = command(41, 1) }
+// 42: query set, first query, count, buffer, offset.
+pub fn resolveQuerySet(querySet: QuerySet, firstQuery: u32, queryCount: u32, destination: Buffer, destinationOffset: u32 = 0) {
+    let at = command(42, 6)
+    set(at, 1, querySet.id)
+    set(at, 2, firstQuery)
+    set(at, 3, queryCount)
+    set(at, 4, destination.id)
+    set(at, 5, destinationOffset)
 }

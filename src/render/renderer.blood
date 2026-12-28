@@ -221,7 +221,7 @@ pub fn WebGPURenderer.clear(mut r: WebGPURenderer, color: bool = true, depth: bo
     let size = r.pixels()
     if size[0] == 0 || size[1] == 0 { return }
     let target = r.target(size, [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha], color, depth, stencil)
-    beginTarget(target)
+    cacheRef().edit { c => c.beginTarget(target) }
     gpu.endPass()
 }
 pub fn WebGPURenderer.clearColor(mut r: WebGPURenderer) { r.clear(true, false, false) }
@@ -383,7 +383,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
             from = 0
             for i: u64 in 0..last+1 {
                 let to = if i < last { Target { depth: c.shadowViews[i] } } else { target }
-                c.drawPass(f, from, f.ends[i], rows, to)
+                c.drawPass(f, from, f.ends[i], rows, to, if i < last { 0 } else { f.tested })
                 from = f.ends[i]
             }
         }
@@ -412,12 +412,12 @@ priv fn WebGPURenderer.place(r: WebGPURenderer, mut target: Target, size: [u32; 
 // SDK entry only. Copies the frame out, or returns zero when it does not fit.
 pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
     let size = r.pixels()
+    cacheRef().edit { c => c.pollReads(); c.pollQueries() }
     let count = gpu.flush(mut out, size[0], size[1], r.canvas.width.to_u32(), r.canvas.height.to_u32())
     if r.callbacks != 0 { for e in gpu.errors() { if e.kind == "lost" { r.onDeviceLost(e) } else { r.onError(e) } } }
     r.info.frame += 1
     if r.info.autoReset { r.info.reset() }
     cacheRef().edit { c =>
-        c.pollReads()
         c.stage.chunk = 0
         c.stage.used = 0
         c.passes = 0

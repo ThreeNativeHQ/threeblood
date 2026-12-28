@@ -20,7 +20,8 @@ function show(text) {
 async function openDevice() {
   const adapter = await navigator.gpu?.requestAdapter()
   // tsl compute shaders use subgroups when the adapter has them, as in r188.
-  const requiredFeatures = ['subgroups'].filter(name => adapter?.features.has(name))
+  // three.GPUTimer uses the timestamps.
+  const requiredFeatures = ['subgroups', 'timestamp-query'].filter(name => adapter?.features.has(name))
   device = await adapter?.requestDevice({ requiredFeatures }).catch(() => null)
   if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
   addEventListener('resize', () => { resized = true })

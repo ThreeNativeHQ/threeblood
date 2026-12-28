@@ -192,6 +192,8 @@ enum Object {
     Module(wgpu::ShaderModule),
     Render(wgpu::RenderPipeline),
     Compute(wgpu::ComputePipeline),
+    /// None for timestamps in a device without them.
+    Queries(Option<wgpu::QuerySet>),
     /// An object that the GPU refused. Commands that need it do nothing, as pipelines in r188.
     Failed,
 }
@@ -207,6 +209,8 @@ struct Read {
     id: u32,
     buffer: wgpu::Buffer,
     target: u64,
+    /// The buffer has timestamps, and the app reads nanoseconds.
+    stamps: bool,
     ready: Arc<AtomicBool>,
 }
 
@@ -228,6 +232,8 @@ pub struct Exec {
     encoder: Option<wgpu::CommandEncoder>,
     new_reads: Vec<Read>,
     reads: Vec<Read>,
+    /// Buffers that got timestamps.
+    stamps: HashSet<u32>,
     /// The app runs on another thread, and the address of a read is a ticket.
     pub threaded: bool,
     timer: Option<Timer>,
@@ -244,7 +250,8 @@ macro_rules! getters {
     )* } };
 }
 getters!(render Render wgpu::RenderPipeline, compute Compute wgpu::ComputePipeline, buffer Buffer wgpu::Buffer, own_texture Texture wgpu::Texture, own_view View wgpu::TextureView,
-    layout Layout wgpu::BindGroupLayout, group Group wgpu::BindGroup, module Module wgpu::ShaderModule);
+    layout Layout wgpu::BindGroupLayout, group Group wgpu::BindGroup, module Module wgpu::ShaderModule,
+    queries Queries Option<wgpu::QuerySet>);
 
 fn load<T>(ops: u32, clear: T) -> wgpu::Operations<T> {
     wgpu::Operations {
@@ -353,7 +360,7 @@ impl Exec {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, inbox: Arc<Inbox>) -> Self {
         let objects = (0..FIRST).map(|_| Object::None).collect();
         let dfg = dfg::new(&device, &queue);
-        Self { device, queue, format, inbox, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), threaded: false, timer: None }
+        Self { device, queue, format, inbox, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None }
     }
 
     /// Objects that exist now, without the canvas.
@@ -408,6 +415,12 @@ impl Exec {
                 usage: wgpu::BufferUsages::from_bits_truncate(wgpu::wgt::BufferUsagesBits([w.u()?, 0])),
                 mapped_at_creation: false,
             })),
+            10 => {
+                let (stamps, count) = (w.flag()?, w.u()?);
+                let ty = if stamps { wgpu::QueryType::Timestamp } else { wgpu::QueryType::Occlusion };
+                let known = !stamps || self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+                Object::Queries(known.then(|| self.device.create_query_set(&wgpu::QuerySetDescriptor { label, ty, count })))
+            }
             2 => {
                 let (size, mip_level_count, sample_count, usage) = (w.size()?, w.u()?, w.u()?, w.u()?);
                 Object::Texture(self.device.create_texture(&wgpu::TextureDescriptor {
@@ -646,7 +659,7 @@ impl Exec {
         let mut at = 0;
         while at < words.len() {
             let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
-            if !(1..=9).contains(&code) || next < at + 2 || next > words.len() {
+            if !(1..=10).contains(&code) || next < at + 2 || next > words.len() {
                 return Err(format!("Invalid create command {code}"));
             }
             let id = words[at + 1];
@@ -711,8 +724,16 @@ impl Exec {
                 return true;
             }
             if let Ok(data) = read.buffer.get_mapped_range(..) {
+                let mut data = data.to_vec();
+                if read.stamps {
+                    let period = self.queue.get_timestamp_period() as f64;
+                    for stamp in data.chunks_exact_mut(8) {
+                        let ticks = u64::from_le_bytes(stamp.try_into().unwrap());
+                        stamp.copy_from_slice(&((ticks as f64 * period) as u64).to_le_bytes());
+                    }
+                }
                 if self.threaded {
-                    self.inbox.reads.lock().unwrap().push((read.target, data.to_vec()));
+                    self.inbox.reads.lock().unwrap().push((read.target, data));
                     return false;
                 }
                 // The app keeps the target in place until the record arrives.
@@ -763,6 +784,12 @@ impl Exec {
         result
     }
 
+    /// The timestamp query set of a pass and its first index.
+    fn times(&self, w: &mut Words) -> Result<Option<(&wgpu::QuerySet, u32)>, Fail> {
+        let (id, index) = (w.some()?, w.u()?);
+        Ok(id.map(|id| self.queries(id)).transpose()?.and_then(Option::as_ref).map(|set| (set, index)))
+    }
+
     fn begin_render(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -773,6 +800,7 @@ impl Exec {
         let (stencil, stencil_ops, stencil_clear) = (w.flag()?, w.u()?, w.u()?);
         let count = w.u()? as usize;
         let colors = w.words.get(w.at..w.at + count * 7).ok_or("Invalid GPU command")?;
+        w.at += count * 7;
         let on_canvas = |id: u32| id == 2 || id == 3;
         if canvas.is_none() && colors.chunks_exact(7).any(|c| on_canvas(c[0]) || on_canvas(c[1])) {
             return Ok(Pass::Skip);
@@ -796,10 +824,18 @@ impl Exec {
                 stencil_ops: stencil.then(|| load(stencil_ops, stencil_clear)),
             })
         };
+        let occlusion = w.some()?.map(|id| self.queries(id)).transpose()?.and_then(Option::as_ref);
+        let stamps = self.times(w)?;
         let pass = encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &attachments,
                 depth_stencil_attachment,
+                occlusion_query_set: occlusion,
+                timestamp_writes: stamps.map(|(query_set, index)| wgpu::RenderPassTimestampWrites {
+                    query_set,
+                    beginning_of_pass_write_index: Some(index),
+                    end_of_pass_write_index: Some(index + 1),
+                }),
                 ..Default::default()
             })
             .forget_lifetime();
@@ -813,7 +849,7 @@ impl Exec {
         let mut at = 0;
         while at < words.len() {
             let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
-            if !(16..=39).contains(&code) || next == at || next > words.len() {
+            if !(16..=42).contains(&code) || next == at || next > words.len() {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let w = &mut Words { words: &words[..next], at: at + 1 };
@@ -890,12 +926,29 @@ impl Exec {
             }
             19 => {
                 *broken = 1;
-                *pass = self.record(|_, encoder| {
-                    Ok(Pass::Compute(encoder.begin_compute_pass(&Default::default()).forget_lifetime()))
+                *pass = self.record(|exec, encoder| {
+                    let timestamp_writes = exec.times(w)?.map(|(query_set, index)| wgpu::ComputePassTimestampWrites {
+                        query_set,
+                        beginning_of_pass_write_index: Some(index),
+                        end_of_pass_write_index: Some(index + 1),
+                    });
+                    let descriptor = wgpu::ComputePassDescriptor { label: None, timestamp_writes };
+                    Ok(Pass::Compute(encoder.begin_compute_pass(&descriptor).forget_lifetime()))
                 })?;
             }
             20 => *pass = Pass::None,
-            21..=34 => self.in_pass(code, w, pass, *broken)?,
+            21..=34 | 40 | 41 => self.in_pass(code, w, pass, *broken)?,
+            42 => {
+                let (set, first, count, to, offset) = (w.u()?, w.u()?, w.u()?, w.u()?, w.u()? as u64);
+                let stamps = self.record(|exec, encoder| {
+                    let Some(set) = exec.queries(set)? else { return Ok(false) };
+                    encoder.resolve_query_set(set, first..first + count, exec.buffer(to)?, offset);
+                    Ok(matches!(set.ty(), wgpu::QueryType::Timestamp))
+                })?;
+                if stamps {
+                    self.stamps.insert(to);
+                }
+            }
             _ => {
                 let read = self.record(|exec, encoder| exec.copy(encoder, code, w, canvas))?;
                 self.new_reads.extend(read);
@@ -941,6 +994,8 @@ impl Exec {
             }
             (Pass::Render(pass), 31) => pass.draw_indirect(self.buffer(w.u()?)?, w.u()? as u64),
             (Pass::Render(pass), 32) => pass.draw_indexed_indirect(self.buffer(w.u()?)?, w.u()? as u64),
+            (Pass::Render(pass), 40) => pass.begin_occlusion_query(w.u()?),
+            (Pass::Render(pass), 41) => pass.end_occlusion_query(),
             (Pass::Compute(pass), 33) => pass.dispatch_workgroups_indirect(self.buffer(w.u()?)?, w.u()? as u64),
             (Pass::Compute(pass), 34) => pass.dispatch_workgroups(w.u()?, w.u()?, w.u()?),
             _ => return Err(format!("GPU command {code} is not valid here").into()),
@@ -991,7 +1046,7 @@ impl Exec {
                     mapped_at_creation: false,
                 });
                 encoder.copy_buffer_to_buffer(source, offset, &buffer, 0, size);
-                return Ok(Some(Read { id, buffer, target, ready: Default::default() }));
+                return Ok(Some(Read { id, buffer, target, stamps: self.stamps.contains(&id), ready: Default::default() }));
             }
         }
         Ok(None)
@@ -1021,6 +1076,7 @@ impl Exec {
         self.creates(creates)?;
         self.commands(commands, canvas)?;
         for id in destroys {
+            self.stamps.remove(id);
             match self.objects.get_mut(*id as usize).map(|object| std::mem::replace(object, Object::None)) {
                 Some(Object::Buffer(buffer)) => {
                     // The app can free the target of a read that is still on the way.
@@ -1111,5 +1167,42 @@ mod tests {
         exec.execute(&[], &read(4, 0), &[], None).unwrap();
         exec.collect(true);
         assert_eq!(unsafe { std::ptr::read_volatile(&target) }, [0; 4]);
+    }
+
+    #[test]
+    fn queries_reach_the_app() {
+        let inbox = Arc::<Inbox>::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
+        let timed = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let mut exec = Exec::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
+        let mut target = [1u64; 3];
+        let to = target.as_mut_ptr() as u64;
+        // Two timestamps, one occlusion query, their buffer (QUERY_RESOLVE and COPY_SRC), a texture and its view.
+        let text = |text: &str| {
+            let mut words = vec![text.len() as u32];
+            words.extend(text.as_bytes().chunks(4).map(|c| c.iter().rev().fold(0, |word, byte| word << 8 | *byte as u32)));
+            words
+        };
+        let mut creates = vec![4 << 8 | 10, 4, 1, 2, 4 << 8 | 10, 5, 0, 1, 4 << 8 | 1, 6, 512, 512 | 4];
+        for (mut head, texts) in [(vec![2, 7, 4, 4, 1, 1, 1, 16], ["2d", "rgba8unorm", ""]), (vec![3, 8, 7, 0, 0, 0, 0], ["", "", "all"])] {
+            texts.iter().take(if head[0] == 2 { 2 } else { 3 }).for_each(|t| head.extend(text(t)));
+            head[0] |= (head.len() as u32) << 8;
+            creates.extend(head);
+        }
+        let commands = [
+            18 << 8 | 18, 0, 0, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 5, 4, 0, // a pass with both sets
+            2 << 8 | 40, 0, 1 << 8 | 41, 1 << 8 | 20, // an empty query
+            6 << 8 | 42, 4, 0, 2, 6, 0, 6 << 8 | 42, 5, 0, 1, 6, 256, // resolve
+            6 << 8 | 39, 6, 0, 16, to as u32, (to >> 32) as u32, // read
+            6 << 8 | 39, 6, 256, 8, (to + 16) as u32, ((to + 16) >> 32) as u32,
+        ];
+        exec.execute(&creates, &commands, &[], None).unwrap();
+        exec.collect(true);
+        let [begin, end, passed] = unsafe { std::ptr::read_volatile(&target) };
+        assert_eq!(passed, 0, "No sample passed");
+        assert!(end >= begin && (begin > 0) == timed, "{begin} {end}");
+        let kinds: Vec<u32> = inbox.records.lock().unwrap().iter().map(|record| record[0]).collect();
+        assert_eq!(kinds, [READ, READ]);
     }
 }

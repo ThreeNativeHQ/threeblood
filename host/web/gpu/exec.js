@@ -161,6 +161,11 @@ export function executor(device, canvas, memory, push, show,
     9: label => {
       const module = get(u())
       return device.createComputePipelineAsync({ label, compute: { module }, layout: layouts(label) })
+    },
+    // Without timestamps in the device the set is an empty object: its passes run, and their times stay 0.
+    10: label => {
+      const type = flag() ? 'timestamp' : 'occlusion', count = u()
+      return type === 'timestamp' && !device.features.has('timestamp-query') ? {} : device.createQuerySet({ label, type, count })
     }
   }
   function runCreates(end) {
@@ -179,7 +184,7 @@ export function executor(device, canvas, memory, push, show,
       at = next
       objects[id] = object
       // A pipeline is a promise here. It gives the pipeline or its error.
-      if (object) pending.push({ id, kind, needs, scope, made: code < 8 ? object : object.then(pipeline => pipeline, error => error) })
+      if (object) pending.push({ id, kind, needs, scope, made: code !== 8 && code !== 9 ? object : object.then(pipeline => pipeline, error => error) })
     }
     needs = undefined
   }
@@ -215,6 +220,10 @@ export function executor(device, canvas, memory, push, show,
   }
   const load = ops => ops & 1 ? 'load' : 'clear', store = ops => ops & 2 ? 'discard' : 'store'
   const draws = () => !skip && !broken
+  const times = () => {
+    const id = u(), index = u(), querySet = id ? get(id) : undefined
+    return querySet instanceof GPUQuerySet ? { querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 } : undefined
+  }
   const run = {
     16() { // A write lands before the commands of its submit, so earlier passes must go first.
       const buffer = get(u()), offset = u(), source = address(), count = u()
@@ -244,9 +253,10 @@ export function executor(device, canvas, memory, push, show,
       if (skip) return
       const depthStencilAttachment = depth ? { view: view(depth), depthClearValue, depthLoadOp: load(depthOps), depthStoreOp: store(depthOps) } : undefined
       if (depth && stencil) Object.assign(depthStencilAttachment, { stencilClearValue, stencilLoadOp: load(stencilOps), stencilStoreOp: store(stencilOps) })
-      pass = commands().beginRenderPass({ colorAttachments, depthStencilAttachment })
+      const queries = u()
+      pass = commands().beginRenderPass({ colorAttachments, depthStencilAttachment, occlusionQuerySet: queries ? get(queries) : undefined, timestampWrites: times() })
     },
-    19() { skip = false; broken = 1; pass = commands().beginComputePass() },
+    19() { skip = false; broken = 1; const timestampWrites = times(); pass = commands().beginComputePass({ timestampWrites }) },
     20() { if (!skip) pass.end(); skip = false; pass = undefined },
     21() { const pipeline = get(u()); if (!skip) pass.setPipeline(pipeline) },
     22() { const index = u(), group = get(u()); if (!skip) pass.setBindGroup(index, group) },
@@ -273,6 +283,12 @@ export function executor(device, canvas, memory, push, show,
       const buffer = device.createBuffer({ label: '#' + id, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       commands().copyBufferToBuffer(source, offset, buffer, 0, size)
       reads.push({ id, source, buffer, size, target })
+    },
+    40() { if (!skip) pass.beginOcclusionQuery(u()) },
+    41() { if (!skip) pass.endOcclusionQuery() },
+    42() {
+      const set = get(u()), first = u(), count = u(), buffer = get(u()), offset = u()
+      if (set instanceof GPUQuerySet) commands().resolveQuerySet(set, first, count, buffer, offset)
     }
   }
   const texels = () => ({ buffer: get(u()), offset: u(), bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) })
