@@ -97,14 +97,11 @@ async function compare(bytes) {
   geometryNoNormal.deleteAttribute('normal')
   geometryNoNormal.deleteAttribute('tangent')
   const meshNoNormal = placed(new THREE.Mesh(geometryNoNormal), mesh)
-  const meshBack = placed(new THREE.Mesh(geometry), mesh)
-  meshBack.rotation.y += Math.PI
+  const turn = mesh.rotation.y
   const sceneNoTangent = new THREE.Scene().add(meshNoTangent)
   const sceneNoNormal = new THREE.Scene().add(meshNoNormal)
-  const sceneBack = new THREE.Scene().add(meshBack)
   sceneNoTangent.environmentIntensity = scene.environmentIntensity
   sceneNoNormal.environmentIntensity = scene.environmentIntensity
-  sceneBack.environmentIntensity = scene.environmentIntensity
   const ortho = new THREE.OrthographicCamera(-1.5, 1.5, 1.5, -1.5, 0.1, 20)
   ortho.position.copy(camera.position)
   ortho.lookAt(0, 0, 0)
@@ -285,8 +282,10 @@ async function compare(bytes) {
         const orthoRow = options & 2
         const side = options & 8 ? THREE.DoubleSide : options & 4 ? THREE.BackSide : THREE.FrontSide
         const backFace = options & 12
-        const activeMesh = noNormal ? meshNoNormal : noTangent ? meshNoTangent : backFace ? meshBack : mesh
-        const activeScene = noNormal ? sceneNoNormal : noTangent ? sceneNoTangent : backFace ? sceneBack : scene
+        const activeMesh = noNormal ? meshNoNormal : noTangent ? meshNoTangent : mesh
+        // Each mesh can show its back faces, with or without attributes.
+        activeMesh.rotation.y = turn + (backFace ? Math.PI : 0)
+        const activeScene = noNormal ? sceneNoNormal : noTangent ? sceneNoTangent : scene
         const activeCamera = orthoRow ? ortho : camera
         const material = Object.assign(new THREE.MeshPhysicalNodeMaterial(), fields)
         material.side = side

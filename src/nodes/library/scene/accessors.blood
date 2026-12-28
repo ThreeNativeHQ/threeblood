@@ -64,6 +64,10 @@ pub fn negateOnBackSide(vector: tsl.Node) -> tsl.Node {
     let v = vector.toVec3()
     tsl.when(tsl.BACK_SIDE, negate(v), tsl.when(tsl.DOUBLE_SIDE, v.mul(faceDirection()), v))
 }
+// r188 isFlatShading(): a geometry without normals has face normals, and nothing flips on its back side.
+priv fn smoothOnBackSide(vector: tsl.Node) -> tsl.Node {
+    tsl.when(tsl.HAS_ATTRIBUTE, negateOnBackSide(vector), vector, "normal")
+}
 pub fn directionToFaceDirection(vector: tsl.Node) -> tsl.Node { negateOnBackSide(vector) }
 
 // ---------- normal (r188 Normal.js) ----------
@@ -105,8 +109,7 @@ pub fn normalWorldGeometry() -> tsl.Node {
 // the flat normal on a geometry without normals (r188 does not flip a flat normal).
 // The core tsl.normalView is the geometry normal of a front side only.
 pub fn normalView() -> tsl.Node {
-    let smooth = negateOnBackSide(normalViewSmooth())
-    tsl.when(tsl.HAS_ATTRIBUTE, smooth, tsl.when(tsl.VERTEX_STAGE, smooth, normalFlat()), "normal")
+    smoothOnBackSide(normalViewGeometry())
 }
 pub fn normalWorld() -> tsl.Node { transformNormalByInverseViewMatrix(normalView(), tsl.cameraViewMatrix) }
 // No clearcoat normal map in Blood yet (PRD-018): r188 falls back to normalView.
@@ -120,7 +123,7 @@ pub fn tangentLocal() -> tsl.Node { tangentGeometry().xyz() }
 pub fn tangentView() -> tsl.Node {
     let attribute = tsl.modelViewMatrix.mul(tsl.vec4(tangentLocal(), n(0.0))).xyz().toVarying("v_tangentView").normalize()
     let frame = tangentFrameVectors()
-    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[0], "tangent")))
+    smoothOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[0], "tangent")))
 }
 pub fn tangentWorld() -> tsl.Node {
     transformDirection(tangentView(), cameraWorldMatrix()).toVarying("v_tangentWorld").normalize()
@@ -135,7 +138,7 @@ pub fn bitangentLocal() -> tsl.Node { bitangent(tsl.normalLocal.cross(tangentLoc
 pub fn bitangentView() -> tsl.Node {
     let attribute = bitangent(normalView().cross(tangentView())).normalize()
     let frame = tangentFrameVectors()
-    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[1], "tangent")))
+    smoothOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[1], "tangent")))
 }
 pub fn bitangentWorld() -> tsl.Node { bitangent(normalWorld().cross(tangentWorld())).normalize() }
 // Normal mapping without precomputed tangents, as r188 TangentUtils.js. The two frame vectors as raw
