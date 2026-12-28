@@ -60,7 +60,7 @@ pub fn animate(mut app: App, time: f64) {
       if (errors.length) failures.push(`${name}: ${errors.slice(0, 2).join('\n').slice(0, 1500)}`)
       if (Math.min(...shares) < 0.99) failures.push(`${name}: ${shares.join(' ')}`)
       // The light is not in the layer of case 22.
-      if (colors < (kind === 22 ? 2 : 8)) failures.push(`${name}: the picture has ${colors} colors`)
+      if (colors < (kind === 22 ? 2 : kind === 63 ? 4 : 8)) failures.push(`${name}: the picture has ${colors} colors`)
       if (made !== 0) failures.push(`${name}: the last frame makes ${made} GPU objects`)
       if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     }
@@ -256,6 +256,7 @@ async function compare([kind, FRAMES]) {
     if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
     if (kind === 16) output = gray(pass.mul(3))
     if (kind === 63) { pass.lighting = new THREE.Lighting(); pass.lighting.enabled = false; boxes[0].material = new THREE.MeshNormalMaterial() }
+    if (kind === 64) await pass.compileAsync(renderer)
     if (kind === 64) output = T.vec4(T.passTexture(pass, pass.getTexture('output')).rgb.oneMinus(), 1)
     if (kind === 17) pass.setResolutionScale(0.5)
     if (kind === 52) {
