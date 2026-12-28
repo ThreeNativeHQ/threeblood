@@ -26,7 +26,7 @@ try {
     }
     assert(ours.alone.has && ours.alone.stamped && ours.alone.delta > 0, 'a timer after the dispose() of another renderer')
     assert.deepEqual(viewsTheirs, [true, false], 'r188 answers for the front and the back')
-    assert.deepEqual(views, { views: 0b100, inside: 0b100, after: 0b10 }, 'the answers of the front, the back and the back in another renderer')
+    assert.deepEqual(views, { views: 0b100, inside: 0b1000, after: 0b10 }, 'the answers of the front, the back and the back in another renderer, and compile() asks for the back too')
     assert.deepEqual(many, { covered: 4100, last: 0, errors: 0, lit: [255, 255, 0] }, 'more tested objects than one query set holds')
     assert.equal(plain.has, 0, 'no timestamps in the device')
     assert.equal(plainTheirs, null)
