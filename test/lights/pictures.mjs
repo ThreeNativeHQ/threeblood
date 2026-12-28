@@ -12,7 +12,7 @@ const NESTED = 61
 // What the lists above do not have: settings that change alone, and mixes of maps.
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
-  79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type' }
+  79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -178,6 +178,7 @@ async function setup(freezes) {
       }
       if (kind === 80) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
       if (kind === 81) add(cast(point(), 1024))
+      if (kind === 86) { l = add(cast(point(), 256)); l.distance = 5; return l }
       if (kind === 82) return add(cast(point(), 256))
       if (kind === 77) add(box(cast(at(new THREE.DirectionalLight(0xaaccff, 2), -4, 7, 2), 512), 8))
       if (kind === 70 || kind === 72 || kind === 74 || kind === 83) {
@@ -338,6 +339,11 @@ async function setup(freezes) {
             if (frames === 6) renderer.shadowMap.type = THREE.BasicShadowMap
             if (frames === 7) mover.position.x = 0.4
             if (frames === 8) renderer.shadowMap.type = THREE.VSMShadowMap
+          }
+          if (kind === 86) {
+            if (frames === 2) light.shadow.autoUpdate = false
+            if (frames === 3) light.distance = 30
+            if (frames === 5) light.shadow.needsUpdate = true
           }
           if (kind === 85) {
             if (frames === 2) light.shadow.autoUpdate = false
