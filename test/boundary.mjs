@@ -7,8 +7,8 @@ import { bridge, submit } from '../host/web/bridge.js'
 execFileSync('tools/web/build', ['examples/probe'])
 const module = await instrument(readFileSync('dist/app.wasm'))
 const engine = await bridge(module)
-// Startup only: input, output, the scene store with its first page, one geometry and one material.
-assert.equal(engine.allocations.value, 10)
+// Startup only: input, output, the scene store with its first page, one geometry and the material store with its first page.
+assert.equal(engine.allocations.value, 12)
 const extraImport = new WebAssembly.Module(Uint8Array.from([
   0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 2,7,1,1,97,1,98,0,0
 ]))
@@ -25,7 +25,7 @@ for (const count of [1, 10000]) {
     assert.equal(draws, count)
   }
   assert.equal(engine.memory.buffer, buffer)
-  assert.equal(engine.allocations.value, 10)
+  assert.equal(engine.allocations.value, 12)
   assert.deepEqual(engine.stats, {...before, calls:before.calls + 600, inputBytes:before.inputBytes + 7200})
   console.log(count, 'draws × 600 frames, 600 calls, 7200 input bytes, no growth or new views')
 }

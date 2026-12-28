@@ -15,6 +15,10 @@ pub const NONE: Node = Node { id: 0 }
     When
     // Statements. `next` links them in one block.
     Declare, Assign, If, Loop, Range, Break, Continue, Return, Discard, Run
+    // Compute. A storage buffer, a workgroup array, an atomic, a barrier, a subgroup call, a dispatch.
+    Storage, Workgroup, Atomic, Barrier, Subgroup, Compute
+    // A rotation of a vec2 or a vec3 position: the position's type picks the matrix. d names the order.
+    Rotate
     // One of several candidates: pairs of a node and the type it is for. a is the value whose type picks.
     Overload
 }
@@ -42,9 +46,9 @@ pub const LAYOUT: u32 = 8
 // Bits 0 to 3: a to d are nodes. Bit 4: b and c are a range of links.
 pub fn Row.reads(row: Row) -> u32 {
     match row.op {
-        .Var | .Varying | .Convert | .Split | .Member | .LoopIndex | .Declare | .Discard | .Run => 1
+        .Var | .Varying | .Convert | .Split | .Member | .LoopIndex | .Declare | .Discard | .Run | .Compute => 1
         .Property => 2
-        .Operator | .Element | .Assign | .Flow => 3
+        .Operator | .Element | .Assign | .Flow | .Atomic | .Subgroup | .Rotate => 3
         .Math | .Select | .If | .Range | .Loop => 7
         .When => 6
         .Texture => 14
@@ -303,16 +307,16 @@ pub const positionView: Node = Node { id: 22 }
 pub const normalView: Node = Node { id: 28 }
 pub const normalWorld: Node = Node { id: 32 }
 pub const CLIP: Node = Node { id: 34 }
-pub const PROJECTION_INVERSE: Node = Node { id: 35 }
+pub const PROJECTION_INVERSE: Node = Node { id: 43 }
 // Math constants that always exist: EPSILON, INFINITY, HALF_PI, PI, PI2, TWO_PI.
-pub const EPSILON: Node = Node { id: 42 }
-pub const INFINITY: Node = Node { id: 43 }
-pub const HALF_PI: Node = Node { id: 44 }
-pub const PI: Node = Node { id: 45 }
-pub const PI2: Node = Node { id: 46 }
-pub const TWO_PI: Node = Node { id: 47 }
+pub const EPSILON: Node = Node { id: 50 }
+pub const INFINITY: Node = Node { id: 51 }
+pub const HALF_PI: Node = Node { id: 52 }
+pub const PI: Node = Node { id: 53 }
+pub const PI2: Node = Node { id: 54 }
+pub const TWO_PI: Node = Node { id: 55 }
 // Nodes below this number mean the same in every graph.
-pub const FIXED: u32 = 48
+pub const FIXED: u32 = 56
 
 // Uniform groups, from the least to the most frequent change.
 pub const RENDER: u32 = 0
@@ -390,7 +394,7 @@ priv fn seed(mut g: Graph) {
     // positionView
     g.push(Row { op: .Operator, a: 16, b: 4, d: MUL })
     g.push(Row { op: .Split, a: 20, b: xyz })
-    g.push(Row { op: .When, a: MOVED_FRAGMENT, b: 40, c: 41 })
+    g.push(Row { op: .When, a: MOVED_FRAGMENT, b: 48, c: 49 })
     // normalView, for a material that shows only front sides. r188 transformNormalToView.
     let normalize = g.name("normalize")
     g.push(Row { op: .Operator, a: 15, b: 6, d: MUL })
@@ -409,13 +413,22 @@ priv fn seed(mut g: Graph) {
     g.push(Row { op: .Math, a: 26, d: normalize, flags: FLOATS })
     // The clip position without a vertexNode.
     g.push(Row { op: .Operator, a: 11, b: 21, d: MUL })
+    // The compute builtins. See ../../../tsl/compute.blood.
+    g.push(Row { op: .Builtin, a: g.name("global_id"), type: vector(2, 3) })
+    g.push(Row { op: .Builtin, a: g.name("local_id"), type: vector(2, 3) })
+    g.push(Row { op: .Builtin, a: g.name("workgroup_id"), type: vector(2, 3) })
+    g.push(Row { op: .Builtin, a: g.name("num_workgroups"), type: vector(2, 3) })
+    g.push(Row { op: .Builtin, a: g.name("subgroup_size"), type: UINT })
+    g.push(Row { op: .Builtin, a: g.name("invocation_local_index"), type: UINT })
+    g.push(Row { op: .Builtin, a: g.name("subgroup_invocation_id"), type: UINT })
+    g.push(Row { op: .Builtin, a: g.name("subgroup_id"), type: UINT })
     // r188 positionView of a fragment behind a vertexNode: cameraProjectionMatrixInverse * clipSpace, over w.
     g.uniform(identity, RENDER)
     g.push(Row { op: .Builtin, a: g.name("clip_space"), type: VEC4 })
-    g.push(Row { op: .Operator, a: 35, b: 36, d: MUL })
-    g.push(Row { op: .Split, a: 37, b: xyz })
-    g.push(Row { op: .Split, a: 37, b: swizzle("w") })
-    g.push(Row { op: .Operator, a: 38, b: 39, d: DIV })
+    g.push(Row { op: .Operator, a: 43, b: 44, d: MUL })
+    g.push(Row { op: .Split, a: 45, b: xyz })
+    g.push(Row { op: .Split, a: 45, b: swizzle("w") })
+    g.push(Row { op: .Operator, a: 46, b: 47, d: DIV })
     g.push(Row { op: .Varying, a: 21 })
     // Math constants of MathNode.js, as constant nodes.
     g.constant(scalar(FLOAT, 1e-6))
@@ -424,6 +437,6 @@ priv fn seed(mut g: Graph) {
     let pi = g.constant(scalar(FLOAT, 3.141592653589793))
     let two = g.constant(scalar(FLOAT, 6.283185307179586))
     g.constant(scalar(FLOAT, 6.283185307179586))
-    assert half.index() == 44 && pi.index() == 45 && two.index() == 46
+    assert half.index() == 52 && pi.index() == 53 && two.index() == 54
     assert g.rows.len() == FIXED.to_u64()
 }
