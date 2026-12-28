@@ -55,6 +55,9 @@ export const cases = [
   { source: 'waiting', colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
   { source: 'waiting', later: true, colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
   { source: 'copied', colorSpace: 'srgb', state: { mag: 'linear', min: 'linear-mipmap-linear' } },
+  // A disposed texture keeps its image and its levels: drawn again as it is, and after needsUpdate.
+  { source: 'levels', sides: [256, 128, 64], seed: 11, disposed: true, colorSpace: 'srgb', state: { mag: 'linear' } },
+  { source: 'levels', sides: [256, 128, 64], seed: 12, disposed: true, again: true, colorSpace: 'srgb', state: { mag: 'linear' } },
 ]
 
 const size = { width: 128, height: 128 }
@@ -245,7 +248,7 @@ function reference(page) {
         const { data, width, height } = images[0]
         texture = apply(spec.data ? new THREE.DataTexture(data, width, height) : new THREE.Texture(images[0]))
         texture.mipmaps = images
-        texture.flipY = spec.flipY
+        texture.flipY = !!spec.flipY
         texture.premultiplyAlpha = !!spec.glass
         texture.needsUpdate = true
       } else if (spec.source === 'glassCube') {
@@ -302,6 +305,11 @@ function reference(page) {
         }
         texture = apply(new THREE.DataArrayTexture(data, 4, 4, 2)); texture.needsUpdate = true
       } else throw Error('Unknown source ' + spec.source)
+      if (spec.disposed) {
+        renderer.initTexture(texture)
+        texture.dispose()
+        if (spec.again) texture.needsUpdate = true
+      }
       window.ref.textures.push(texture)
       if (window.ref.mesh) { scene.remove(window.ref.mesh); window.ref.mesh.geometry.dispose(); window.ref.mesh.material.dispose() }
       const geometry = new THREE.PlaneGeometry(2, 2)

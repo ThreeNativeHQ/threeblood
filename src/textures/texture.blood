@@ -44,7 +44,6 @@ priv const F_PREMULTIPLY: u32 = 1 << 22
 priv const F_FLIP_Y: u32 = 1 << 23
 priv const F_MATRIX_AUTO: u32 = 1 << 24
 priv const F_NORMALIZED: u32 = 1 << 25
-priv const F_DISPOSED: u32 = 1 << 26
 priv const F_ARRAY_TEXTURE: u32 = 1 << 27
 // The class bits of a slot. The other kind bits (array, render target, PMREM) are copied by copyFrom.
 priv const CLASS_MASK: u32 = 1 | 2 | 4 | 8 | 32 | 64 | 128 | 256 | 1024 | 2048 | 4096 | 8192 | 16384 | 32768 | 65536
@@ -135,7 +134,7 @@ priv struct TextureExtra {
     updateRanges: Vec<UpdateRange> = Vec.new()
     layerUpdates: Vec<u32> = Vec.new()
     renderTarget: u64 = 0
-    // The generation of the load that is on the way for this texture. Zero: none, and disposed.
+    // The generation of the last load for this texture. dispose() starts another one.
     loadTicket: u32 = 0
 }
 
@@ -707,7 +706,7 @@ priv fn setTextureFlag(t: Texture, flag: u32, value: bool) {
     s.flags = if value { s.flags | flag } else { s.flags & ~flag }
     putSlot(t, s)
 }
-priv fn textureDisposed(t: Texture) -> bool { t.page == 0 || getSlot(t).flags & F_DISPOSED != 0 }
+priv fn textureDisposed(t: Texture) -> bool { t.page == 0 }
 // The class of a texture, for the renderer.
 priv fn textureKind(t: Texture) -> u32 { getSlot(t).flags }
 pub fn Texture.addLayerUpdate(t: Texture, layerIndex: u32) {
@@ -804,7 +803,6 @@ pub fn Texture.setNeedsUpdate(t: Texture, value: bool) {
     if value {
         let s = getSlot(t)
         s.version += 1u32
-        s.flags = s.flags & ~F_DISPOSED
         putSlot(t, s)
         sourceOf(t).setNeedsUpdate(true)
     }
@@ -818,24 +816,27 @@ pub fn Texture.setNeedsPMREMUpdate(t: Texture, value: bool) {
 }
 pub fn Texture.needsPMREMUpdate(t: Texture) -> bool { getSlot(t).pmremVersion != 0 }
 
-priv fn disposed(t: Texture) -> bool { getSlot(t).flags & F_DISPOSED != 0 }
-
-// Frees the GPU resources and cancels the loads that are on the way for this texture.
+// Frees the GPU resources, as in r188: the image and the mipmaps stay, and the next use uploads them again. It also cancels
+// the loads that are on the way for this texture.
 pub fn Texture.dispose(t: Texture) {
-    let s = getSlot(t)
-    if s.flags & F_DISPOSED != 0u32 { return }
-    s.flags = s.flags | F_DISPOSED
-    let oldSource = s.source
-    s.source = 0u32
-    putSlot(t, s)
     dropTextureGpu(t)
-    // A response that arrives later finds generation 0 and changes nothing.
+    // A response that arrives later has an older generation and changes nothing.
+    let _ = nextGeneration(t)
+}
+// Blood extra: r188 leaves the pixels to the garbage collector. This disposes the texture and lets go of its image and its
+// mipmaps. The memory goes with the last texture that has the image. The texture is blank until it gets another image.
+pub fn Texture.disposeSource(t: Texture) {
+    t.dispose()
+    let s = getSlot(t)
+    let old = s.source
+    s.source = 0u32
+    s.version = 0u32
+    putSlot(t, s)
     extraOf(t).edit { e => {
-        e.loadTicket = 0u32
         for m in e.mipmaps { imageRelease(m.data) }
         e.mipmaps.clear()
     } }
-    releaseSource(oldSource)
+    releaseSource(old)
 }
 priv fn nextGeneration(t: Texture) -> u32 { extraOf(t).edit { e => { e.loadTicket += 1u32; e.loadTicket } } }
 priv fn generationOf(t: Texture) -> u32 { extraOf(t).edit { e => e.loadTicket } }
@@ -868,7 +869,7 @@ pub fn Texture.copyFrom(t: Texture, source: Texture) -> Texture {
     }
     a.matrix = b.matrix
     // The switches and the derived flags come from the source; the class stays that of this texture.
-    a.flags = ((b.flags & ~CLASS_MASK) | (a.flags & CLASS_MASK)) & ~F_DISPOSED
+    a.flags = (b.flags & ~CLASS_MASK) | (a.flags & CLASS_MASK)
     a.source = b.source
     putSlot(t, a)
     if oldSource != b.source {
