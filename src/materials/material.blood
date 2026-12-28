@@ -1,24 +1,54 @@
 namespace three
 
+// One type holds every built-in material, as Object3D holds every node kind. A variable is a Copy handle:
+// two meshes with one material change together, as in r188.
+// Words: 0 color, 3 opacity, 4 roughness, 5 metalness, 6 transparent, 7 isMeshStandardMaterial.
+@derive(Copy, Eq) pub struct Material { priv at: u64 }
+
 pub struct MeshBasicMaterialParameters { color: u32 = 0xffffff, transparent: bool = false, opacity: f64 = 1.0 }
-// One type holds every built-in material, as Object3D holds every node kind.
-pub struct Material {
-    color: Color = Color {}
-    transparent: bool = false
-    opacity: f64 = 1.0
-    isMeshStandardMaterial: bool = false
-    roughness: f64 = 1.0
-    metalness: f64 = 0.0
-}
-pub fn MeshBasicMaterial.new(parameters: MeshBasicMaterialParameters) -> Material {
-    let material = Material { transparent: parameters.transparent, opacity: parameters.opacity }
-    material.color.setHex(parameters.color)
+pub fn MeshBasicMaterial.new(parameters: MeshBasicMaterialParameters = MeshBasicMaterialParameters {}) -> Material {
+    let color = Color {}
+    color.setHex(parameters.color)
+    let material = openMaterial(color, false)
+    material.setTransparent(parameters.transparent)
+    material.setOpacity(parameters.opacity)
     material
 }
 
 pub struct MeshStandardMaterialParameters { color: u32 = 0xffffff, roughness: f64 = 1.0, metalness: f64 = 0.0 }
-pub fn MeshStandardMaterial.new(parameters: MeshStandardMaterialParameters) -> Material {
-    let material = Material { isMeshStandardMaterial: true, roughness: parameters.roughness, metalness: parameters.metalness }
-    material.color.setHex(parameters.color)
+pub fn MeshStandardMaterial.new(parameters: MeshStandardMaterialParameters = MeshStandardMaterialParameters {}) -> Material {
+    let color = Color {}
+    color.setHex(parameters.color)
+    let material = openMaterial(color, true)
+    material.setRoughness(parameters.roughness)
+    material.setMetalness(parameters.metalness)
     material
 }
+
+priv fn openMaterial(color: Color, standard: bool) -> Material {
+    let at = std.web.cells<u64>(8)
+    for i: u64 in 0..8 { put64(at+i*8, 0) }
+    let material = Material { at }
+    material.color().put(color)
+    material.setOpacity(1.0)
+    material.setRoughness(1.0)
+    put64(at+56, if standard { 1u64 } else { 0u64 })
+    material
+}
+// r188 Material.clone. Blood reserves that name.
+pub fn Material.duplicate(material: Material) -> Material {
+    let at = std.web.cells<u64>(8)
+    for i: u64 in 0..8 { put64(at+i*8, get64(material.at+i*8)) }
+    Material { at }
+}
+
+pub fn Material.color(material: Material) -> ColorRef { ColorRef { at: material.at, node: .None } }
+pub fn Material.opacity(material: Material) -> f64 { std.web.load<f64>(material.at+24) }
+pub fn Material.setOpacity(material: Material, opacity: f64) { std.web.store<f64>(material.at+24, opacity) }
+pub fn Material.roughness(material: Material) -> f64 { std.web.load<f64>(material.at+32) }
+pub fn Material.setRoughness(material: Material, roughness: f64) { std.web.store<f64>(material.at+32, roughness) }
+pub fn Material.metalness(material: Material) -> f64 { std.web.load<f64>(material.at+40) }
+pub fn Material.setMetalness(material: Material, metalness: f64) { std.web.store<f64>(material.at+40, metalness) }
+pub fn Material.transparent(material: Material) -> bool { get64(material.at+48) != 0 }
+pub fn Material.setTransparent(material: Material, transparent: bool) { put64(material.at+48, if transparent { 1u64 } else { 0u64 }) }
+pub fn Material.isMeshStandardMaterial(material: Material) -> bool { get64(material.at+56) != 0 }

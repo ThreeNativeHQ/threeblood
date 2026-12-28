@@ -1,164 +1,623 @@
+// Port of three r188 Object3D. See LICENSE-three. An Object3D variable is a Copy handle: all copies are the same node.
 namespace three
 
-priv fn noRenderHook(mut renderer: WebGPURenderer, mut scene: Object3D, mut camera: Object3D) {}
+// A range of the geometry that one material draws.
 
-pub struct Object3D {
-    // Canvas scene hooks. Render targets and per-mesh callbacks require separate signatures.
-    onBeforeRender: fn(mut WebGPURenderer, mut Object3D, mut Object3D) -> ()
-    onAfterRender: fn(mut WebGPURenderer, mut Object3D, mut Object3D) -> ()
+// Values that most nodes do not have.
+priv struct Extra {
     name: str = ""
-    position: Vector3 = Vector3 {}
-    rotation: Euler = Euler {}
-    quaternion: Quaternion = Quaternion {}
-    scale: Vector3 = Vector3 { x: 1.0, y: 1.0, z: 1.0 }
-    matrix: Matrix4
-    matrixWorld: Matrix4
-    priv parentWorld: Option<Matrix4> = .None
-    matrixAutoUpdate: bool = true
-    matrixWorldAutoUpdate: bool = true
-    matrixWorldNeedsUpdate: bool = false
-    layers: Layers = Layers {}
-    children: Vec<Object3D>
-    priv listeners: Vec<Registration>
-    priv gltfNode: Option<u64> = .None
-    priv gltfMesh: Option<u64> = .None
-    priv gltfSkin: Option<u64> = .None
-    visible: bool = true
-    frustumCulled: bool = true
-    renderOrder: f64 = 0.0
-    isScene: bool = false
-    background: Option<Color> = .None
-    isMesh: bool = false
-    isInstancedMesh: bool = false
-    count: u32 = 0
-    instanceMatrix: InstanceMatrix
-    geometry: BufferGeometry = BufferGeometry {}
-    material: Material = Material {}
-    castShadow: bool = false
-    receiveShadow: bool = false
-    isSkinnedMesh: bool = false
-    isBone: bool = false
-    priv joint: u32 = 0
-    // Set on the root of a skinned hierarchy. Its bones and skinned meshes are descendants.
-    priv skeleton: Option<std.web.Ref<Skeleton>> = .None
-    priv pose: Option<std.web.Ref<BodyPose>> = .None
-    light: Option<Box<Light>> = .None
-    isGroup: bool = false
-    isCamera: bool = false
-    matrixWorldInverse: Matrix4
-    projectionMatrix: Matrix4
-    projectionMatrixInverse: Matrix4
-    fov: f64 = 50.0
-    zoom: f64 = 1.0
-    aspect: f64 = 1.0
-    near: f64 = 0.1
-    far: f64 = 2000.0
+    uuid: str = ""
+    type: str = ""
+    listeners: Vec<Registration>
+    animations: Vec<AnimationClip>
+    userData: std.json.Value = std.json.Value.Null
+    customDepthMaterial: Option<Material> = .None
+    customDistanceMaterial: Option<Material> = .None
+    beforeRender: Option<fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()> = .None
+    afterRender: Option<fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()> = .None
+    beforeShadow: Option<fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()> = .None
+    afterShadow: Option<fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()> = .None
+    morphTargetInfluences: Option<Vec<f64>> = .None
+    morphTargetDictionary: Option<Map<str, u32>> = .None
+    gltfNode: Option<u64> = .None
+    gltfMesh: Option<u64> = .None
+    gltfSkin: Option<u64> = .None
+    joint: u32 = 0
 }
 
-pub fn Object3D.new() -> Object3D {
-    Object3D { onBeforeRender: noRenderHook, onAfterRender: noRenderHook, matrix: Matrix4.new(), matrixWorld: Matrix4.new(), matrixWorldInverse: Matrix4.new(),
-        projectionMatrix: Matrix4.new(), projectionMatrixInverse: Matrix4.new(),
-        instanceMatrix: InstanceMatrix { array: Vec.new() },
-        children: Vec.new(), listeners: Vec.new() }
-}
-
-pub fn Group.new() -> Object3D {
-    let group = Object3D.new()
-    group.isGroup = true
-    group
-}
-
-pub fn Object3D.add(mut node: Object3D, move child: Object3D) -> view Object3D from { node } {
-    child.parentWorld = .Some(node.matrixWorld.clone())
-    node.children.push(move child)
-    let index = node.children.len() - 1
-    node.children[index].dispatchEvent("added")
-    node.dispatchEvent("childadded")
-    node
-}
-
-pub fn Object3D.updateMatrix(mut node: Object3D) {
-    node.matrix.compose(node.position, node.quaternion, node.scale)
-    node.matrixWorldNeedsUpdate = true
-}
-
-priv fn applyBodyPose(mut node: Object3D, pose: BodyPose) {
-    if node.gltfNode is .Some(id) {
-        if id < pose.nodes.len() {
-            let source = pose.nodes[id]
-            node.position.set(source.position.x,source.position.y,source.position.z)
-            node.quaternion = source.quaternion.clone()
-            node.scale.set(source.scale.x,source.scale.y,source.scale.z)
-            // Euler rotation on bones stays stale until the app reads it from the quaternion.
-            if !node.isBone { fromQuaternion(node.quaternion,mut node.rotation) }
-        }
+@inline priv fn hasExtra(o: Object3D) -> bool { get64(cell(o, EXTRA, 8)) != 0 }
+priv fn extra(o: Object3D) -> std.web.Ref<Extra> {
+    let at = cell(o, EXTRA, 8)
+    if get64(at) == 0 {
+        std.web.store<std.web.Ref<Extra>>(at, std.web.Ref.new(Extra { listeners: Vec.new(), animations: Vec.new() }))
     }
-    for child in mut node.children { applyBodyPose(mut child,pose) }
+    std.web.load<std.web.Ref<Extra>>(at)
+}
+priv fn dropRecords(o: Object3D) {
+    if hasExtra(o) { extra(o).free() }
+    let part = get64(cell(o, PART, 8))
+    if part == 0 { return }
+    if hasState(o, SKELETON) { rigOf(o).free() }
+    else if hasState(o, INSTANCED) { dropInstances(part) }
+    else if hasState(o, DIRECTIONAL) { dropLight(part) }
+    else if hasState(o, LEVELS) { dropLevels(part) }
+    else { std.web.drop(part) }
 }
 
-priv fn update(mut node: Object3D, parent: Matrix4, root: bool, force: bool) {
-    let pose = node.pose.clone()
-    if pose is .Some(handle) {
-        handle.edit { body =>
-            if body.changed {
-                applyBodyPose(mut node,body)
-                body.changed = false
-            }
-        }
-    }
-    if node.matrixAutoUpdate { node.updateMatrix() }
-    let changed = force || node.matrixWorldNeedsUpdate
-    if changed {
-        if node.matrixWorldAutoUpdate {
-            if root { node.matrixWorld = node.matrix.clone() }
-            else { node.matrixWorld.multiplyMatrices(parent, node.matrix) }
-        }
-        node.matrixWorldNeedsUpdate = false
-    }
-    for i: u64 in 0..node.children.len() {
-        let world = node.matrixWorld.clone()
-        node.children[i].parentWorld = .Some(world.clone())
-        update(mut node.children[i], world, false, changed)
-    }
-    if node.isCamera { node.updateView() }
+@inline(always) priv fn hasState(o: Object3D, bit: u32) -> bool { get32(cell(o, STATE, 4)) & bit != 0 }
+@inline(always) priv fn setState(o: Object3D, bit: u32, on: bool) {
+    let at = cell(o, STATE, 4)
+    put32(at, if on { get32(at) | bit } else { get32(at) & ~bit })
 }
 
-pub fn Object3D.updateMatrixWorld(mut node: Object3D, force: bool) {
-    if node.parentWorld is .Some(parent) {
-        let world = parent.clone()
-        update(mut node, world, false, force)
+pub fn Object3D.new() -> Object3D { openNode(0) }
+pub fn Group.new() -> Object3D { openNode(GROUP) }
+
+// ---------- properties ----------
+pub fn Object3D.isObject3D(object: Object3D) -> bool { cell(object, STATE, 4) != 0 }
+pub fn Object3D.isGroup(object: Object3D) -> bool { hasState(object, GROUP) }
+pub fn Object3D.id(object: Object3D) -> u32 { get32(cell(object, ID, 4)) }
+
+pub fn Object3D.uuid(object: Object3D) -> str {
+    if hasExtra(object) {
+        let own = extra(object).edit { e => e.uuid.clone() }
+        if own.len != 0 { return own }
+    }
+    let random = std.rand.seeded(object.id().to_u64()+0x3b7e151628aed2a6)
+    let words = [random.next(), random.next()]
+    let digits: [u8] = "0123456789abcdef"
+    let out = ""
+    for i: u64 in 0..32 {
+        if i == 8 || i == 12 || i == 16 || i == 20 { out.push("-") }
+        let digit = (words[i/16] >> (i%16*4)) & 15
+        // RFC 4122 version 4: the version digit is 4 and the variant digit is 8 to b.
+        if i == 12 { digit = 4 }
+        if i == 16 { digit = 8+digit%4 }
+        out.push_byte(digits[digit])
+    }
+    out
+}
+pub fn Object3D.setUuid(object: Object3D, uuid: str) { extra(object).edit { e => e.uuid = uuid.clone() } }
+pub fn Object3D.name(object: Object3D) -> str { if hasExtra(object) { extra(object).edit { e => e.name.clone() } } else { "" } }
+pub fn Object3D.setName(object: Object3D, name: str) { extra(object).edit { e => e.name = name.clone() } }
+pub fn Object3D.type(object: Object3D) -> str {
+    if hasExtra(object) {
+        let own = extra(object).edit { e => e.type.clone() }
+        if own.len != 0 { return own }
+    }
+    let state = get32(cell(object, STATE, 4))
+    if state & SCENE != 0 { "Scene" } else if state & GROUP != 0 { "Group" } else if state & SKINNED != 0 { "SkinnedMesh" }
+    else if state & MESH != 0 { "Mesh" } else if state & BONE != 0 { "Bone" } else if state & CAMERA != 0 { "PerspectiveCamera" }
+    else if state & AMBIENT != 0 { "AmbientLight" } else if state & DIRECTIONAL != 0 { "DirectionalLight" }
+    else if state & LEVELS != 0 { "LOD" } else { "Object3D" }
+}
+pub fn Object3D.setType(object: Object3D, type: str) { extra(object).edit { e => e.type = type.clone() } }
+
+@inline(always) @overflow(wrap) priv fn vectorAt(o: Object3D, column: u64, bits: u32) -> Vector3Ref {
+    let at = cell(o, column, 24)
+    Vector3Ref { at, node: o, bits }
+}
+@inline(always) pub fn Object3D.position(object: Object3D) -> Vector3Ref { vectorAt(object, POSITION, SHIFTED) }
+@inline(always) pub fn Object3D.scale(object: Object3D) -> Vector3Ref { vectorAt(object, SCALE, MOVED) }
+pub fn Object3D.up(object: Object3D) -> Vector3Ref { vectorAt(object, UP, 0) }
+@inline pub fn Object3D.rotation(object: Object3D) -> EulerRef {
+    check(object)
+    EulerRef { node: object, part: 0 }
+}
+@inline pub fn Object3D.quaternion(object: Object3D) -> QuaternionRef {
+    check(object)
+    QuaternionRef { node: object }
+}
+pub fn Object3D.pivot(object: Object3D) -> Option<Vector3Ref> { if hasState(object, HAS_PIVOT) { .Some(vectorAt(object, PIVOT, MOVED)) } else { .None } }
+pub fn Object3D.setPivot(object: Object3D, pivot: Option<Vector3>) {
+    if pivot is .Some(value) {
+        setState(object, HAS_PIVOT, true)
+        setFlags(object, HOOK)
+        vectorAt(object, PIVOT, MOVED).put(value)
     } else {
-        update(mut node, Matrix4.new(), true, force)
+        setState(object, HAS_PIVOT, false)
+        setFlags(object, MOVED)
     }
 }
 
-// detachAt transfers ownership while retaining the former world transform for attach.
-pub fn Object3D.detachAt(mut node: Object3D, index: u64) -> Object3D fails { std.NotFound } {
-    node.updateMatrixWorld(true)
-    let child = node.removeAt(index)?
-    child.matrix = child.matrixWorld.clone()
-    child.matrix.decompose(mut child.position, mut child.quaternion, mut child.scale)
-    fromQuaternion(child.quaternion, mut child.rotation)
-    child
+@inline pub fn Object3D.matrix(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, LOCAL, 128), node: object, bits: MOVED | STALE } }
+pub fn Object3D.setMatrix(object: Object3D, matrix: Matrix4) { object.matrix().put(matrix) }
+@inline pub fn Object3D.matrixWorld(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, WORLD, 128), node: object, bits: STALE | WROTE } }
+pub fn Object3D.setMatrixWorld(object: Object3D, matrixWorld: Matrix4) { object.matrixWorld().put(matrixWorld) }
+pub fn Object3D.matrixAutoUpdate(object: Object3D) -> bool { hasFlag(object, AUTO) }
+pub fn Object3D.setMatrixAutoUpdate(object: Object3D, matrixAutoUpdate: bool) { setFlag(object, AUTO, matrixAutoUpdate) }
+pub fn Object3D.matrixWorldAutoUpdate(object: Object3D) -> bool { hasFlag(object, WORLD_AUTO) }
+pub fn Object3D.setMatrixWorldAutoUpdate(object: Object3D, matrixWorldAutoUpdate: bool) { setFlag(object, WORLD_AUTO, matrixWorldAutoUpdate) }
+pub fn Object3D.matrixWorldNeedsUpdate(object: Object3D) -> bool { hasFlag(object, NEEDS) }
+pub fn Object3D.setMatrixWorldNeedsUpdate(object: Object3D, matrixWorldNeedsUpdate: bool) { setFlag(object, NEEDS, matrixWorldNeedsUpdate) }
+
+// r188 writes these two only for high precision view matrices, so they stay identity. They exist after the first read.
+priv fn views(o: Object3D) -> u64 {
+    let at = cell(o, VIEWS, 8)
+    if get64(at) == 0 {
+        let block = std.web.cells<f64>(25)
+        for i: u64 in 0..25 { std.web.store<f64>(block+i*8, if i < 16 { if i%5 == 0 { 1.0 } else { 0.0 } } else if (i-16)%4 == 0 { 1.0 } else { 0.0 }) }
+        put64(at, block)
+    }
+    get64(at)
+}
+pub fn Object3D.modelViewMatrix(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: views(object), node: object, bits: 0 } }
+pub fn Object3D.normalMatrix(object: Object3D) -> Matrix3Ref { Matrix3Ref { at: views(object)+128, node: object } }
+
+pub fn Object3D.layers(object: Object3D) -> LayersRef { check(object); LayersRef { node: object } }
+pub fn Object3D.visible(object: Object3D) -> bool { hasState(object, VISIBLE) }
+pub fn Object3D.setVisible(object: Object3D, visible: bool) { setState(object, VISIBLE, visible) }
+pub fn Object3D.castShadow(object: Object3D) -> bool { hasState(object, CAST_SHADOW) }
+pub fn Object3D.setCastShadow(object: Object3D, castShadow: bool) { setState(object, CAST_SHADOW, castShadow) }
+pub fn Object3D.receiveShadow(object: Object3D) -> bool { hasState(object, RECEIVE_SHADOW) }
+pub fn Object3D.setReceiveShadow(object: Object3D, receiveShadow: bool) { setState(object, RECEIVE_SHADOW, receiveShadow) }
+pub fn Object3D.frustumCulled(object: Object3D) -> bool { hasState(object, CULLED) }
+pub fn Object3D.setFrustumCulled(object: Object3D, frustumCulled: bool) { setState(object, CULLED, frustumCulled) }
+pub fn Object3D.static(object: Object3D) -> bool { hasState(object, STATIC) }
+pub fn Object3D.setStatic(object: Object3D, static: bool) { setState(object, STATIC, static) }
+pub fn Object3D.occlusionTest(object: Object3D) -> bool { hasState(object, OCCLUSION) }
+pub fn Object3D.setOcclusionTest(object: Object3D, occlusionTest: bool) { setState(object, OCCLUSION, occlusionTest) }
+pub fn Object3D.renderOrder(object: Object3D) -> f64 { std.web.load<f64>(cell(object, RENDER_ORDER, 8)) }
+pub fn Object3D.setRenderOrder(object: Object3D, renderOrder: f64) { std.web.store<f64>(cell(object, RENDER_ORDER, 8), renderOrder) }
+
+pub fn Object3D.animations(object: Object3D) -> Vec<AnimationClip> { if hasExtra(object) { extra(object).edit { e => e.animations.clone() } } else { Vec.new() } }
+pub fn Object3D.setAnimations(object: Object3D, animations: Vec<AnimationClip>) { extra(object).edit { e => e.animations = animations.clone() } }
+pub fn Object3D.userData(object: Object3D) -> std.json.Value { if hasExtra(object) { extra(object).edit { e => e.userData.clone() } } else { std.json.Value.Null } }
+pub fn Object3D.setUserData(object: Object3D, userData: std.json.Value) { extra(object).edit { e => e.userData = userData.clone() } }
+pub fn Object3D.customDepthMaterial(object: Object3D) -> Option<Material> { if hasExtra(object) { extra(object).edit { e => e.customDepthMaterial } } else { .None } }
+pub fn Object3D.setCustomDepthMaterial(object: Object3D, customDepthMaterial: Option<Material>) { extra(object).edit { e => e.customDepthMaterial = customDepthMaterial } }
+pub fn Object3D.customDistanceMaterial(object: Object3D) -> Option<Material> { if hasExtra(object) { extra(object).edit { e => e.customDistanceMaterial } } else { .None } }
+pub fn Object3D.setCustomDistanceMaterial(object: Object3D, customDistanceMaterial: Option<Material>) { extra(object).edit { e => e.customDistanceMaterial = customDistanceMaterial } }
+
+// object.onBeforeRender = callback stores the callback. A call of object.onBeforeRender(...) runs it, as in r188.
+pub fn Object3D.setOnBeforeRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeRender = .Some(callback) } }
+pub fn Object3D.setOnAfterRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterRender = .Some(callback) } }
+pub fn Object3D.setOnBeforeShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeShadow = .Some(callback) } }
+pub fn Object3D.setOnAfterShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterShadow = .Some(callback) } }
+pub fn Object3D.onBeforeRender(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, material: Material, group: Option<GeometryGroup>) {
+    if !hasExtra(object) { return }
+    if (extra(object).edit { e => e.beforeRender }) is .Some(call) { call(mut renderer, scene, camera, geometry, material, group) }
+}
+pub fn Object3D.onAfterRender(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, material: Material, group: Option<GeometryGroup>) {
+    if !hasExtra(object) { return }
+    if (extra(object).edit { e => e.afterRender }) is .Some(call) { call(mut renderer, scene, camera, geometry, material, group) }
+}
+pub fn Object3D.onBeforeShadow(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, shadowCamera: Object3D, geometry: BufferGeometry, depthMaterial: Material, group: Option<GeometryGroup>) {
+    if !hasExtra(object) { return }
+    if (extra(object).edit { e => e.beforeShadow }) is .Some(call) { call(mut renderer, scene, camera, shadowCamera, geometry, depthMaterial, group) }
+}
+pub fn Object3D.onAfterShadow(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, shadowCamera: Object3D, geometry: BufferGeometry, depthMaterial: Material, group: Option<GeometryGroup>) {
+    if !hasExtra(object) { return }
+    if (extra(object).edit { e => e.afterShadow }) is .Some(call) { call(mut renderer, scene, camera, shadowCamera, geometry, depthMaterial, group) }
 }
 
-pub fn Object3D.attach(mut node: Object3D, move child: Object3D) -> view Object3D from { node } {
-    node.updateMatrixWorld(true)
-    let local = node.matrixWorld.clone()
+// ---------- tree ----------
+// The live child list. children().at(0) is children[0] of r188, and a for loop reads it in order.
+@derive(Copy) pub struct Children { priv node: Object3D, priv next: u32 }
+pub fn Object3D.children(object: Object3D) -> Children { Children { node: object, next: 0 } }
+pub fn Children.length(children: Children) -> u64 { childCount(children.node).to_u64() }
+pub fn Children.at(children: Children, index: u64) -> Object3D {
+    assert index < children.length()
+    childAt(children.node, index.to_u32())
+}
+pub fn Children.indexOf(children: Children, object: Object3D) -> i64 {
+    for i: u32 in 0..childCount(children.node) { if childAt(children.node, i) == object { return i.to_i64() } }
+    -1
+}
+impl std.Iter<Object3D> for Children {
+    @inline fn next(mut s: Self) -> Option<Object3D> {
+        if s.next >= childCount(s.node) { return .None }
+        s.next += 1
+        .Some(childAt(s.node, s.next-1))
+    }
+}
+pub fn Object3D.parent(object: Object3D) -> Option<Object3D> { parentOf(object) }
+
+priv fn link(object: Object3D, child: Object3D) {
+    // A listener of removed can add the child to another parent. The last parent wins.
+    if parentOf(child) is .Some(other) { take(other, child) }
+    // r188 accepts a cycle and overflows the stack in the next update.
+    let node = object
+    while parentOf(node) is .Some(above) { node = above }
+    assert node != child
+    put32(node.page+VERSION+node.slot.to_u64()*4, 0)
+    put32(cell(child, PARENT, 4), indexOf(object))
+    pushChild(object, child)
+    setFlags(child, STALE)
+}
+priv fn take(object: Object3D, child: Object3D) -> bool {
+    let index = object.children().indexOf(child)
+    if index < 0 { return false }
+    forgetOrder(object)
+    put32(cell(child, PARENT, 4), NONE)
+    put32(cell(child, VERSION, 4), 0)
+    setFlags(child, STALE)
+    dropChild(object, index.to_u32())
+    true
+}
+priv fn unlink(object: Object3D, child: Object3D) -> bool {
+    if !take(object, child) { return false }
+    child.dispatchEvent(Event { type: "removed" })
+    object.dispatchEvent(Event { type: "childremoved", child: .Some(child) })
+    true
+}
+priv fn announce(object: Object3D, child: Object3D) {
+    child.dispatchEvent(Event { type: "added" })
+    object.dispatchEvent(Event { type: "childadded", child: .Some(child) })
+}
+
+pub fn Object3D.add(parent: Object3D, object: Object3D) -> Object3D {
+    if object == parent { return parent }
+    openWalk()
+    if parentOf(object) is .Some(before) { unlink(before, object) }
+    link(parent, object)
+    announce(parent, object)
+    closeWalk()
+    parent
+}
+pub fn Object3D.remove(parent: Object3D, object: Object3D) -> Object3D {
+    openWalk()
+    let left = unlink(parent, object)
+    closeWalk()
+    if left { endNode(object) }
+    parent
+}
+pub fn Object3D.removeFromParent(object: Object3D) -> Object3D {
+    if parentOf(object) is .Some(parent) { parent.remove(object) }
+    object
+}
+pub fn Object3D.clear(object: Object3D) -> Object3D {
+    let all: Vec<Object3D> = Vec.new()
+    for child in object.children() { all.push(child) }
+    openWalk()
+    for child in all { object.remove(child) }
+    closeWalk()
+    object
+}
+pub fn Object3D.attach(parent: Object3D, object: Object3D) -> Object3D {
+    parent.updateWorldMatrix(true, false)
+    let local = parent.matrixWorld().get()
     local.invert()
-    let object = move child
-    if object.matrixAutoUpdate { object.updateMatrix() }
-    local.multiply(object.matrix)
-    object.matrix = move local
-    object.matrix.decompose(mut object.position, mut object.quaternion, mut object.scale)
-    fromQuaternion(object.quaternion, mut object.rotation)
-    update(mut object, node.matrixWorld, false, true)
-    node.add(move object)
+    let before = parentOf(object)
+    if before is .Some(old) {
+        old.updateWorldMatrix(true, false)
+        local.multiply(old.matrixWorld().get())
+    }
+    object.applyMatrix4(local)
+    openWalk()
+    if before is .Some(old) { unlink(old, object) }
+    link(parent, object)
+    object.updateWorldMatrix(false, true)
+    announce(parent, object)
+    closeWalk()
+    parent
 }
 
-pub fn Object3D.traverse(mut node: Object3D, callback: (mut Object3D) -> ()) {
-    callback(mut node)
-    for child in mut node.children {
-        child.traverse(callback)
+// Ends the object. Its slot is free at once, or when it leaves its parent. In a listener, a tree walk or a render
+// callback, the slot is free when that ends. A later use of the handle is an error.
+pub fn Object3D.dispose(object: Object3D) {
+    openWalk()
+    object.dispatchEvent(Event { type: "dispose" })
+    setState(object, DISPOSED, true)
+    closeWalk()
+    endNode(object)
+}
+
+pub fn Object3D.traverse(object: Object3D, callback: Object3D -> ()) {
+    openWalk()
+    callback(object)
+    let i: u32 = 0
+    let count = childCount(object)
+    while i < count && i < childCount(object) {
+        childAt(object, i).traverse(callback)
+        i += 1
     }
+    closeWalk()
+}
+pub fn Object3D.traverseVisible(object: Object3D, callback: Object3D -> ()) {
+    if !object.visible() { return }
+    openWalk()
+    callback(object)
+    let i: u32 = 0
+    let count = childCount(object)
+    while i < count && i < childCount(object) {
+        childAt(object, i).traverseVisible(callback)
+        i += 1
+    }
+    closeWalk()
+}
+pub fn Object3D.traverseAncestors(object: Object3D, callback: Object3D -> ()) {
+    openWalk()
+    let node = parentOf(object)
+    while node is .Some(parent) {
+        callback(parent)
+        node = parentOf(parent)
+    }
+    closeWalk()
+}
+
+// ---------- search ----------
+priv enum Property { Absent, Text { value: str }, Number { value: f64 }, Switch { value: bool } }
+// The value argument of getObjectByProperty: text, a number or a bool.
+pub trait PropertyValue { fn equals(v: Self, found: Property) -> bool }
+impl PropertyValue for str { fn equals(v: Self, found: Property) -> bool { if found is .Text { value } { value == v } else { false } } }
+impl PropertyValue for f64 { fn equals(v: Self, found: Property) -> bool { if found is .Number { value } { value == v } else { false } } }
+impl PropertyValue for u32 { fn equals(v: Self, found: Property) -> bool { if found is .Number { value } { value == v.to_f64() } else { false } } }
+impl PropertyValue for bool { fn equals(v: Self, found: Property) -> bool { if found is .Switch { value } { value == v } else { false } } }
+
+priv fn property(o: Object3D, name: str) -> Property {
+    if name == "name" { return .Text { value: o.name() } }
+    if name == "type" { return .Text { value: o.type() } }
+    if name == "uuid" { return .Text { value: o.uuid() } }
+    if name == "id" { return .Number { value: o.id().to_f64() } }
+    if name == "renderOrder" { return .Number { value: o.renderOrder() } }
+    if name == "count" && hasState(o, MESH) { return .Number { value: o.count().to_f64() } }
+    if name == "matrixAutoUpdate" { return .Switch { value: o.matrixAutoUpdate() } }
+    if name == "matrixWorldAutoUpdate" { return .Switch { value: o.matrixWorldAutoUpdate() } }
+    if name == "matrixWorldNeedsUpdate" { return .Switch { value: o.matrixWorldNeedsUpdate() } }
+    if name == "isObject3D" { return .Switch { value: true } }
+    let bit = if name == "visible" { VISIBLE } else if name == "castShadow" { CAST_SHADOW } else if name == "receiveShadow" { RECEIVE_SHADOW }
+        else if name == "frustumCulled" { CULLED } else if name == "static" { STATIC } else { 0u32 }
+    if bit != 0 { return .Switch { value: hasState(o, bit) } }
+    // r188 gives an is... property only to nodes of that kind.
+    let kind = if name == "isScene" { SCENE } else if name == "isGroup" { GROUP } else if name == "isMesh" { MESH } else if name == "isInstancedMesh" { INSTANCED }
+        else if name == "isSkinnedMesh" { SKINNED } else if name == "isBone" { BONE } else if name == "isCamera" { CAMERA }
+        else if name == "isLight" { AMBIENT | DIRECTIONAL } else if name == "isLOD" { LEVELS } else { 0u32 }
+    if kind != 0 && hasState(o, kind) { .Switch { value: true } } else { .Absent }
+}
+pub fn Object3D.getObjectById(object: Object3D, id: u32) -> Option<Object3D> { object.getObjectByProperty("id", id) }
+pub fn Object3D.getObjectByName(object: Object3D, name: str) -> Option<Object3D> { object.getObjectByProperty("name", name) }
+pub fn Object3D.getObjectByProperty<T: PropertyValue>(object: Object3D, name: str, value: T) -> Option<Object3D> {
+    if value.equals(property(object, name)) { return .Some(object) }
+    for child in object.children() {
+        let found = child.getObjectByProperty(name, value)
+        if found is .Some(_) { return found }
+    }
+    .None
+}
+pub fn Object3D.getObjectsByProperty<T: PropertyValue>(object: Object3D, name: str, value: T, move result: Vec<Object3D> = Vec.new()) -> Vec<Object3D> {
+    let list = move result
+    object.traverse { node => if value.equals(property(node, name)) { list.push(node) } }
+    list
+}
+
+// ---------- transforms ----------
+pub fn Object3D.updateMatrix(object: Object3D) {
+    let flags = cell(object, FLAGS, 4)
+    composeNode(object.page, object.slot.to_u64(), get32(flags))
+    put32(flags, (get32(flags) & ~MOVED) | STALE | NEEDS)
+}
+pub fn Object3D.updateMatrixWorld(object: Object3D, force: bool = false) {
+    updateOne(object, force)
+    updateBelow(object)
+}
+pub fn Object3D.updateWorldMatrix(object: Object3D, updateParents: bool, updateChildren: bool, force: bool = false) -> bool {
+    let forced = force
+    if updateParents { if parentOf(object) is .Some(parent) { if parent.updateWorldMatrix(true, false) { forced = true } } }
+    let changed = updateOne(object, forced)
+    if updateChildren { updateBelow(object) } else { leaveBelow(object) }
+    changed
+}
+pub fn Object3D.applyMatrix4(object: Object3D, matrix: Matrix4) {
+    if object.matrixAutoUpdate() { object.updateMatrix() }
+    let m = Matrix4.new()
+    m.multiplyMatrices(matrix, object.matrix().get())
+    object.matrix().put(m)
+    let position = Vector3 {}
+    let quaternion = Quaternion {}
+    let scale = Vector3 {}
+    m.decompose(mut position, mut quaternion, mut scale)
+    if object.pivot() is .Some(pivot) {
+        // The matrix maps the pivot to position + pivot, see composeSlow.
+        position = pivot.get()
+        position.applyMatrix4(m)
+        position.sub(pivot.get())
+    }
+    object.position().put(position)
+    object.quaternion().put(quaternion)
+    object.scale().put(scale)
+}
+
+priv fn turn(a: Quaternion, b: Quaternion) -> Quaternion {
+    Quaternion {
+        x: a.x*b.w+a.w*b.x+a.y*b.z-a.z*b.y,
+        y: a.y*b.w+a.w*b.y+a.z*b.x-a.x*b.z,
+        z: a.z*b.w+a.w*b.z+a.x*b.y-a.y*b.x,
+        w: a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z
+    }
+}
+priv fn axisAngle(axis: Vector3, angle: f64) -> Quaternion {
+    let s = std.f64.sin(angle/2.0)
+    Quaternion { x: axis.x*s, y: axis.y*s, z: axis.z*s, w: std.f64.cos(angle/2.0) }
+}
+pub fn Object3D.applyQuaternion(object: Object3D, q: Quaternion) -> Object3D {
+    object.quaternion().put(turn(q, object.quaternion().get()))
+    object
+}
+pub fn Object3D.setRotationFromAxisAngle(object: Object3D, axis: Vector3, angle: f64) { object.quaternion().put(axisAngle(axis, angle)) }
+pub fn Object3D.setRotationFromEuler(object: Object3D, euler: Euler) {
+    let q = Quaternion {}
+    q.setFromEuler(euler)
+    object.quaternion().put(q)
+}
+pub fn Object3D.setRotationFromMatrix(object: Object3D, m: Matrix4) {
+    let q = Quaternion {}
+    q.setFromRotationMatrix(m)
+    object.quaternion().put(q)
+}
+pub fn Object3D.setRotationFromQuaternion(object: Object3D, q: Quaternion) { object.quaternion().put(q) }
+pub fn Object3D.rotateOnAxis(object: Object3D, axis: Vector3, angle: f64) -> Object3D {
+    object.quaternion().put(turn(object.quaternion().get(), axisAngle(axis, angle)))
+    object
+}
+pub fn Object3D.rotateOnWorldAxis(object: Object3D, axis: Vector3, angle: f64) -> Object3D { object.applyQuaternion(axisAngle(axis, angle)) }
+pub fn Object3D.rotateX(object: Object3D, angle: f64) -> Object3D { object.rotateOnAxis(Vector3 { x: 1.0 }, angle) }
+pub fn Object3D.rotateY(object: Object3D, angle: f64) -> Object3D { object.rotateOnAxis(Vector3 { y: 1.0 }, angle) }
+pub fn Object3D.rotateZ(object: Object3D, angle: f64) -> Object3D { object.rotateOnAxis(Vector3 { z: 1.0 }, angle) }
+pub fn Object3D.translateOnAxis(object: Object3D, axis: Vector3, distance: f64) -> Object3D {
+    let q = object.quaternion().get()
+    // Vector3.applyQuaternion of r188.
+    let tx = 2.0*(q.y*axis.z-q.z*axis.y)
+    let ty = 2.0*(q.z*axis.x-q.x*axis.z)
+    let tz = 2.0*(q.x*axis.y-q.y*axis.x)
+    let p = object.position()
+    p.set(p.x()+(axis.x+q.w*tx+q.y*tz-q.z*ty)*distance, p.y()+(axis.y+q.w*ty+q.z*tx-q.x*tz)*distance, p.z()+(axis.z+q.w*tz+q.x*ty-q.y*tx)*distance)
+    object
+}
+pub fn Object3D.translateX(object: Object3D, distance: f64) -> Object3D { object.translateOnAxis(Vector3 { x: 1.0 }, distance) }
+pub fn Object3D.translateY(object: Object3D, distance: f64) -> Object3D { object.translateOnAxis(Vector3 { y: 1.0 }, distance) }
+pub fn Object3D.translateZ(object: Object3D, distance: f64) -> Object3D { object.translateOnAxis(Vector3 { z: 1.0 }, distance) }
+
+pub fn Object3D.localToWorld(object: Object3D, mut vector: Vector3) -> view Vector3 from { vector } {
+    object.updateWorldMatrix(true, false)
+    vector.applyMatrix4(object.matrixWorld().get())
+    vector
+}
+pub fn Object3D.worldToLocal(object: Object3D, mut vector: Vector3) -> view Vector3 from { vector } {
+    object.updateWorldMatrix(true, false)
+    let m = object.matrixWorld().get()
+    m.invert()
+    vector.applyMatrix4(m)
+    vector
+}
+pub fn Object3D.getWorldPosition(object: Object3D, mut target: Vector3) -> view Vector3 from { target } {
+    object.updateWorldMatrix(true, false)
+    let e = object.matrixWorld().elements()
+    target.set(e.at(12), e.at(13), e.at(14))
+    target
+}
+pub fn Object3D.getWorldQuaternion(object: Object3D, mut target: Quaternion) -> view Quaternion from { target } {
+    object.updateWorldMatrix(true, false)
+    let position = Vector3 {}
+    let scale = Vector3 {}
+    let world = object.matrixWorld().get()
+    world.decompose(mut position, mut target, mut scale)
+    target
+}
+pub fn Object3D.getWorldScale(object: Object3D, mut target: Vector3) -> view Vector3 from { target } {
+    object.updateWorldMatrix(true, false)
+    let position = Vector3 {}
+    let quaternion = Quaternion {}
+    let world = object.matrixWorld().get()
+    world.decompose(mut position, mut quaternion, mut target)
+    target
+}
+pub fn Object3D.getWorldDirection(object: Object3D, mut target: Vector3) -> view Vector3 from { target } {
+    object.updateWorldMatrix(true, false)
+    let e = object.matrixWorld().elements()
+    // Cameras look down their negative z axis.
+    let sign = if hasState(object, CAMERA) { -1.0 } else { 1.0 }
+    target.set(e.at(8), e.at(9), e.at(10))
+    target.normalize()
+    target.multiplyScalar(sign)
+    target
+}
+
+// The first argument of lookAt: a point, or its x with y and z after it.
+pub trait LookAtTarget { fn point(v: Self, y: f64, z: f64) -> Vector3 }
+impl LookAtTarget for Vector3 { fn point(v: Self, y: f64, z: f64) -> Vector3 { v.clone() } }
+impl LookAtTarget for f64 { fn point(v: Self, y: f64, z: f64) -> Vector3 { Vector3 { x: v, y, z } } }
+pub fn Object3D.lookAt<T: LookAtTarget>(object: Object3D, x: T, y: f64 = 0.0, z: f64 = 0.0) {
+    let target = x.point(y, z)
+    object.updateWorldMatrix(true, false)
+    let e = object.matrixWorld().elements()
+    let position = Vector3.new(e.at(12), e.at(13), e.at(14))
+    let m = Matrix4.new()
+    if hasState(object, CAMERA | AMBIENT | DIRECTIONAL) { m.lookAt(position, target, object.up().get()) }
+    else { m.lookAt(target, position, object.up().get()) }
+    let q = Quaternion {}
+    q.setFromRotationMatrix(m)
+    if parentOf(object) is .Some(parent) {
+        let above = Quaternion {}
+        above.setFromRotationMatrix(rotationOf(parent.matrixWorld().get()))
+        q = turn(Quaternion { x: -above.x, y: -above.y, z: -above.z, w: above.w }, q)
+    }
+    object.quaternion().put(q)
+}
+// Matrix4.extractRotation of r188.
+priv fn rotationOf(m: Matrix4) -> Matrix4 {
+    let out = Matrix4.new()
+    let e = m.elements
+    if e[0]*(e[5]*e[10]-e[9]*e[6])-e[4]*(e[1]*e[10]-e[9]*e[2])+e[8]*(e[1]*e[6]-e[5]*e[2]) == 0.0 { return out }
+    for axis: u64 in 0..3 {
+        let i = axis*4
+        let scale = 1.0/std.f64.sqrt(e[i]*e[i]+e[i+1]*e[i+1]+e[i+2]*e[i+2])
+        for j: u64 in 0..3 { out.elements[i+j] = e[i+j]*scale }
+    }
+    out
+}
+
+// ---------- copies ----------
+// Blood reserves the names clone and copy, so r188 clone is duplicate and r188 copy is copyFrom. The build step accepts both r188 names.
+pub fn Object3D.duplicate(object: Object3D, recursive: bool = true) -> Object3D {
+    let kind = get32(cell(object, STATE, 4)) & ~(VISIBLE | CAST_SHADOW | RECEIVE_SHADOW | CULLED | STATIC | OCCLUSION | DISPOSED | SKELETON | HAS_PIVOT)
+    let copy = openNode(kind)
+    openPart(copy, kind)
+    copy.copyFrom(object, recursive)
+}
+priv fn openPart(o: Object3D, kind: u32) {
+    if kind & SCENE != 0 { openScene(o) }
+    else if kind & INSTANCED != 0 { openInstances(o, 0) }
+    else if kind & CAMERA != 0 { openCamera(o) }
+    else if kind & (AMBIENT | DIRECTIONAL) != 0 { openLight(o) }
+    else if kind & LEVELS != 0 { openLevels(o) }
+}
+pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = true) -> Object3D {
+    if hasExtra(source) {
+        let from = extra(source).edit { e => e.clone() }
+        extra(object).edit { e =>
+            e.name = from.name.clone()
+            e.animations = from.animations.clone()
+            e.userData = from.userData.clone()
+            e.gltfNode = from.gltfNode
+            e.gltfMesh = from.gltfMesh
+            e.gltfSkin = from.gltfSkin
+            e.joint = from.joint
+        }
+    } else if hasExtra(object) {
+        extra(object).edit { e =>
+            e.name = ""
+            e.animations.clear()
+            e.userData = std.json.Value.Null
+        }
+    }
+    object.up().put(source.up().get())
+    object.position().put(source.position().get())
+    put32(cell(object, ORDERS, 4), get32(cell(source, ORDERS, 4)))
+    object.quaternion().put(source.quaternion().get())
+    object.scale().put(source.scale().get())
+    object.setPivot(if source.pivot() is .Some(pivot) { .Some(pivot.get()) } else { .None })
+    std.web.store<M16>(cell(object, LOCAL, 128), std.web.load<M16>(cell(source, LOCAL, 128)))
+    std.web.store<M16>(cell(object, WORLD, 128), std.web.load<M16>(cell(source, WORLD, 128)))
+    let kept = AUTO | WORLD_AUTO | NEEDS | MOVED
+    let flags = cell(object, FLAGS, 4)
+    put32(flags, (get32(flags) & ~kept) | (get32(cell(source, FLAGS, 4)) & kept) | STALE | WROTE)
+    let plain = VISIBLE | CAST_SHADOW | RECEIVE_SHADOW | CULLED | STATIC
+    let state = cell(object, STATE, 4)
+    put32(state, (get32(state) & ~plain) | (get32(cell(source, STATE, 4)) & plain))
+    put32(cell(object, LAYERS, 4), get32(cell(source, LAYERS, 4)))
+    object.setRenderOrder(source.renderOrder())
+    if hasState(object, LEVELS) && hasState(source, LEVELS) {
+        copyLevels(object, source)
+        return object
+    }
+    if recursive {
+        // The list can grow when source is an ancestor of object.
+        for i: u32 in 0..childCount(source) { object.add(childAt(source, i).duplicate()) }
+    }
+    copyKind(object, source)
+    // The copy of a skinned model moves its own bones.
+    if recursive && hasState(source, SKELETON) { openRig(object, rigOf(source).edit { rig => rig.skeleton }) }
+    object
+}
+priv fn copyKind(o: Object3D, source: Object3D) {
+    if hasState(o, MESH) && hasState(source, MESH) { copyMesh(o, source) }
+    let to = get64(cell(o, PART, 8))
+    let from = get64(cell(source, PART, 8))
+    // A copy of an object to itself must not free what it reads.
+    if to == 0 || from == 0 || to == from { return }
+    if hasState(o, SCENE) && hasState(source, SCENE) { copyScene(to, from) }
+    else if hasState(o, INSTANCED) && hasState(source, INSTANCED) { copyInstances(to, from) }
+    else if hasState(o, CAMERA) && hasState(source, CAMERA) { copyCamera(to, from) }
+    else if hasState(o, AMBIENT | DIRECTIONAL) && hasState(source, AMBIENT | DIRECTIONAL) { copyLight(to, from) }
 }
