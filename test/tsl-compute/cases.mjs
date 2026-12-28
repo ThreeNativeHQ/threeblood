@@ -221,6 +221,17 @@ export function cases(T, data) {
       })().compute(64, [64])
       return { buffers: [{ node: out, type: 'vec4' }], compute }
     },
+    storageMatrix: () => {
+      const world = instancedArray(64, 'mat4'), out = instancedArray(64, 'mat4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const f = float(i).mul(0.25)
+        world.element(i).assign(mat4(vec4(f, 1, 0, 0), vec4(0, f, 2, 0), vec4(0, 0, 1, 3), vec4(f, 5, 0, 1)))
+        out.element(i).assign(world.element(i).mul(world.element(i)))
+        out.element(i).element(uint(3)).assign(world.element(i).mul(vec4(1, f, 2, 1)))
+      })().compute(64, [64])
+      return { buffers: [{ node: world, type: 'mat4' }, { node: out, type: 'mat4' }], compute }
+    },
     storageRead: () => {
       const out = instancedArray(64, 'vec4')
       const input = instancedArray(64, 'vec4')
