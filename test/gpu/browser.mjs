@@ -211,13 +211,29 @@ export async function failures(dist) {
       window.inputs = []
       const good = await run([], read(900, 0), [])
       const inputs = own()
-      await run([], [], [900, 901, 902])
-      return { targets, refused, good, inputs }
+      // The next frame destroys buffer 902 and waits for a new object. The read of 902 lands in that wait.
+      window.inputs = []
+      const frame = (creates, commands, destroys) => {
+        words.set([...creates, ...commands, ...destroys])
+        const end = at + creates.length * 4
+        return window.exec.execute([4, 16, 1280, 720, 1280, 720, 0, at, 0, creates.length, end, 0, commands.length, end + commands.length * 4, 0, destroys.length])
+      }
+      words.fill(1)
+      frame([], read(902, 0), [])
+      const pop = GPUDevice.prototype.popErrorScope
+      window.device.popErrorScope = async () => { const error = await pop.call(window.device); await new Promise(done => setTimeout(done, 200)); return error }
+      await frame([4 << 8 | 1, 903, 16, 12], [], [902])
+      delete window.device.popErrorScope
+      await window.tick(500)
+      const canceled = [[...words.subarray(48, 52)], own()]
+      await run([], [], [900, 901, 903])
+      return { targets, refused, good, inputs, canceled }
     })
     assert.deepEqual(result.targets, Array(3).fill([1, 1, 1, 1]), 'A refused read changed the data of the app')
     assert.deepEqual(result.refused.map(([kind]) => kind), [2, 2, 2], 'Each refused read gives one error and no data')
     assert.deepEqual(result.refused.slice(0, 2), [[2, 900], [2, 901]])
     assert.deepEqual([result.good, result.inputs], [[0, 0, 0, 0], [[4, 900]]], 'A good read still arrives')
+    assert.deepEqual(result.canceled, [[1, 1, 1, 1], []], 'A read landed after the app destroyed its buffer')
     console.log('refused reads keep the data of the app and report an error')
   })
   for (const [kind, name, time] of broken) {

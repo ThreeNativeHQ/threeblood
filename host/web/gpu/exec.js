@@ -17,6 +17,8 @@ export function executor(device, canvas, memory, push, show) {
   const objects = [undefined, undefined, undefined, undefined]
   const reported = new Set()
   let pending = [], reads = [], lost = false
+  // The objects that the current frame destroys. The app can free the target of their reads at once.
+  let dying = new Set()
   let bytes, words, floats, at = 0
   let encoder, pass, visible, skip
   // The object that the current command found last. An error without a label belongs to it.
@@ -195,7 +197,7 @@ export function executor(device, canvas, memory, push, show) {
   }
   function finishRead({ id, source, buffer, size, target }, refused) {
     Promise.all([refused, buffer.mapAsync(GPUMapMode.READ)]).then(([error]) => {
-      if (error || objects[id] !== source) return // The app destroyed the buffer and can free the target.
+      if (error || dying.has(id) || objects[id] !== source) return // The app destroyed the buffer.
       // The memory can have a new buffer after it grew. The address stays.
       new Uint8Array(memory.buffer, target, size).set(new Uint8Array(buffer.getMappedRange()))
       push(READ, [id])
@@ -301,6 +303,7 @@ export function executor(device, canvas, memory, push, show) {
       canvas.style.height = cssHeight + 'px'
     }
     visible = width > 0 && height > 0
+    dying = new Set(words.subarray(destroyAt >>> 2, (destroyAt >>> 2) + destroys))
     at = createAt >>> 2
     runCreates(at + creates)
     const finish = () => {
