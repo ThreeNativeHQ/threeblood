@@ -40,6 +40,11 @@ The other PRDs cover core classes and the most used add-ons. A few loaders, geom
 |---|---|---|---|
 | Release | Clean Blood project → web and Linux apps | New | AC-4 |
 
+## Decisions
+
+- 2026-12-28 (coordinator): **Audio lifetime.** `AudioContext.close()` and `AudioNode.dispose()` free the host objects after the last sound, listener or filter that uses them. The sounds of a disposed listener stop and detach. r188 leaves this to its garbage collector.
+- 2026-12-28 (coordinator): **Long clips.** Samples go to the host in parts of 1,048,576, because one GPU stream command holds 2^24 words at most.
+
 ## Execution Phases
 
 #### Phase 1: Add-ons
