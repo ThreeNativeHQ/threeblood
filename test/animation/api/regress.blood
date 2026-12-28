@@ -886,6 +886,80 @@ pub fn short_text(step: u32) -> u32 {
     1
 }
 
+// Reads, writes and reads each path on a mesh with a physical material, then plays half of a fade.
+@export("material_paths")
+pub fn material_paths(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let material = three.MeshPhysicalMaterial.new()
+    let avatar = three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), material)
+    three.Object3D.setName(avatar, "avatar")
+    let scene = three.Scene.new()
+    let _ = three.Object3D.add(scene, avatar)
+    let paths = ["avatar.material.opacity", "avatar.material.color", "avatar.material.color[g]", "avatar.material.emissive", "avatar.material.emissiveIntensity",
+        "avatar.material.roughness", "avatar.material.metalness", "avatar.material.clearcoat", "avatar.material.transmission", "avatar.material.alphaTest",
+        "avatar.material.transparent", "avatar.material.visible", "avatar.material.nothing", "avatar.material.color[w]", "avatar.material[0].opacity", "avatar.materials.opacity"]
+    for path in paths {
+        let binding = three.PropertyBinding.create(scene, path)
+        let values = nums([-1.0, -1.0, -1.0, -1.0])
+        three.PropertyBinding.getValue(binding, mut values, 1)
+        for v in values { put(mut out, mut cursor, v) }
+        let next = nums([-1.0, 0.25, 0.5, 0.75])
+        three.PropertyBinding.setValue(binding, mut next, 1)
+        three.PropertyBinding.getValue(binding, mut values, 1)
+        for v in values { put(mut out, mut cursor, v) }
+    }
+    let track = three.NumberKeyframeTrack.new("avatar.material.opacity", nums([0.0, 1.0]), nums([1.0, 0.0]))
+    let mixer = three.AnimationMixer.new(scene)
+    let action = three.AnimationMixer.clipAction(mixer, three.AnimationClip.new("fade", -1.0, [track]), .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    let _ = three.AnimationMixer.update(mixer, 0.5)
+    put(mut out, mut cursor, three.Material.opacity(material))
+    // A group: the numbers of the first object, also after unbind().
+    let group = three.AnimationObjectGroup.new([avatar])
+    let all = three.PropertyBinding.create(group, ".position")
+    three.Vector3Ref.setY(three.Object3D.position(avatar), 3.0)
+    for _turn in 0..2 {
+        let values = nums([-1.0, -1.0, -1.0, -1.0])
+        three.PropertyBinding.getValue(all, mut values, 1)
+        for v in values { put(mut out, mut cursor, v) }
+        three.PropertyBinding.unbind(all)
+    }
+    cursor.to_u32()
+}
+// A list that has no room for the three numbers of a position. 0 to 3: read and write of one object, then of a group.
+// 4 and 5: an offset past the end. 6: enough room.
+@export("short_values")
+pub fn short_values(which: u32) -> u32 {
+    let node = three.Object3D.new()
+    let binding = three.PropertyBinding.create(node, ".position")
+    if which == 2 || which == 3 { binding = three.PropertyBinding.create(three.AnimationObjectGroup.new([node]), ".position") }
+    let values = nums([1.0, 2.0, 3.0])
+    let offset: u64 = if which == 6 { 0 } else if which > 3 { 18446744073709551615 } else { 1 }
+    if which % 2 == 0 { three.PropertyBinding.getValue(binding, mut values, offset) } else { three.PropertyBinding.setValue(binding, mut values, offset) }
+    1
+}
+// Skeletons from JSON with one bone that the app has and one that it does not have. A copy outlives its original in each turn.
+@export("json_churn")
+pub fn json_churn(count: u32) -> u32 {
+    let mine = three.Bone.new()
+    for _i: u32 in 0..count {
+        let json = three.SkeletonJSON { uuid: "s", bones: [three.Object3D.uuid(mine), "no-such-bone"], boneInverses: [] }
+        let skeleton = three.Skeleton.fromJSON(three.Skeleton.new(), json, [mine])
+        let copy = three.Skeleton.duplicate(skeleton)
+        let last = three.Skeleton.duplicate(copy)
+        let bones = three.Skeleton.bones(skeleton)
+        if bones[0] != mine || !three.Object3D.isBone(bones[1]) { return 0 }
+        three.Skeleton.dispose(skeleton)
+        three.Skeleton.dispose(copy)
+        three.Skeleton.update(last)
+        if three.Object3D.name(bones[1]) != "" { return 0 }
+        three.Skeleton.dispose(last)
+        if three.Object3D.id(mine) == 0 { return 0 }
+    }
+    three.Object3D.dispose(mine)
+    1
+}
+
 // The names of all nodes, then their positions and rotations after a step of the first clip. Zero when the file does not load.
 @export("named_nodes")
 pub fn named_nodes(mut out: [f64], bytes: [u8]) -> u32 {

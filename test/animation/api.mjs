@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, mkdirSync } from 'node:fs'
 import {
-  Float32BufferAttribute, Frustum, MeshBasicMaterial, PerspectiveCamera,
+  BoxGeometry, Float32BufferAttribute, Frustum, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PerspectiveCamera,
   BufferGeometry, AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
   ColorKeyframeTrack, QuaternionKeyframeTrack, BooleanKeyframeTrack, StringKeyframeTrack,
   Object3D, Matrix4, Raycaster, PropertyBinding, PropertyMixer, Scene, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
@@ -912,7 +912,45 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
       assert.equal(n, want.length, 'render_pose')
       compare([...new Float64Array(g.memory.buffer, at, n)], want, 'render_pose')
     }
-    for (const churn of ['clip_churn', 'skeleton_churn', 'made_tracks']) {
+    {
+      const g = await freshModule(), at = g.blood_alloc(4096 * 8, 16), want = [], n = g.material_paths(at, 4096)
+      const material = new MeshPhysicalMaterial(), avatar = new Mesh(new BoxGeometry(), material), scene = new Scene()
+      avatar.name = 'avatar'
+      scene.add(avatar)
+      const { error } = console
+      console.error = () => {}
+      for (const path of ['opacity', 'color', 'color[g]', 'emissive', 'emissiveIntensity', 'roughness', 'metalness', 'clearcoat', 'transmission', 'alphaTest',
+        'transparent', 'visible', 'nothing', 'color[w]', '[0].opacity', 's.opacity']) {
+        const binding = PropertyBinding.create(scene, 'avatar.material' + (/^[a-z]{2}/.test(path) ? '.' : '') + path), values = [-1, -1, -1, -1]
+        binding.getValue(values, 1)
+        want.push(...values)
+        // A track of booleans has booleans in r188 and numbers in Blood.
+        binding.setValue(typeof material[path] === 'boolean' ? [-1, true] : [-1, .25, .5, .75], 1)
+        binding.getValue(values, 1)
+        want.push(...values)
+      }
+      console.error = error
+      const mixer = new AnimationMixer(scene)
+      mixer.clipAction(new AnimationClip('fade', -1, [new NumberKeyframeTrack('avatar.material.opacity', [0, 1], [1, 0])])).play()
+      mixer.update(.5)
+      assert.equal(material.opacity, .5)
+      want.push(material.opacity)
+      const all = PropertyBinding.create(new AnimationObjectGroup(avatar), '.position')
+      avatar.position.y = 3
+      for (let turn = 0; turn < 2; turn++) {
+        const values = [-1, -1, -1, -1]
+        all.getValue(values, 1)
+        want.push(...values)
+        all.unbind()
+      }
+      compare([...new Float64Array(g.memory.buffer, at, n)], want.map(Number), 'material_paths')
+    }
+    for (const which of [0, 1, 2, 3, 4, 5]) {
+      const g = await freshModule()
+      assert.throws(() => g.short_values(which), WebAssembly.RuntimeError, 'short_values ' + which)
+    }
+    assert.equal((await freshModule()).short_values(6), 1, 'short_values with room')
+    for (const churn of ['clip_churn', 'skeleton_churn', 'made_tracks', 'json_churn']) {
       assert.equal(f[churn](50), 1, churn)
       const start = f.memory.buffer.byteLength
       assert.equal(f[churn](2000), 1, churn)

@@ -39,6 +39,10 @@ priv struct SkeletonData {
     previousBoneMatrices: Option<Vec<f32>> = .None
     boneTexture: Option<SkeletonTexture> = .None
     previousBoneTexture: Option<SkeletonTexture> = .None
+    // The bones that fromJSON() made because the app has none with that UUID. They go with the skeleton.
+    made: Vec<Object3D> = Vec.new()
+    // A copy holds the skeleton that owns such bones.
+    source: Skeleton = Skeleton {}
 }
 
 priv fn skeletonRef(s: Skeleton) -> std.web.Ref<SkeletonData> {
@@ -60,6 +64,13 @@ priv fn releaseSkeleton(s: Skeleton) {
 }
 priv fn freeSkeleton(s: Skeleton) {
     freeSkeletonTextures(s)
+    let made = skeletonRef(s).edit { d => std.mem.take(mut d.made) }
+    // A bone that the app disposed is gone, and one that it put in a tree belongs to the app.
+    for bone in made {
+        if get32(bone.page+GENERATION+bone.slot.to_u64()*4) != bone.generation { continue }
+        if bone.parent() is .None && childCount(bone) == 0 { bone.dispose() }
+    }
+    dropSkeleton(skeletonRef(s).edit { d => d.source })
     let free = animRoot() + 24
     let next = std.web.load<u64>(free)
     skeletonRef(s).edit { d => d = SkeletonData { life: Life { generation: s.generation + 1, next } } }
@@ -271,7 +282,11 @@ priv fn writePosedRows(s: Skeleton, mut out: Vec<f32>) {
 pub fn Skeleton.duplicate(s: Skeleton) -> Skeleton {
     let bones = Skeleton.bones(s)
     let inverses = Skeleton.boneInverses(s)
-    Skeleton.new(bones, inverses)
+    let copy = Skeleton.new(bones, inverses)
+    let source = skeletonRef(s).edit { d => if d.made.len() != 0 { s } else { d.source } }
+    holdSkeleton(source)
+    skeletonRef(copy).edit { d => d.source = source }
+    copy
 }
 
 pub fn Skeleton.getBoneByName(s: Skeleton, name: str) -> Option<Object3D> {
@@ -314,13 +329,14 @@ pub fn Skeleton.fromJSON(s: Skeleton, json: SkeletonJSON, bones: Vec<Object3D>) 
         let i = 0
         while i < json.bones.len() {
             let uuid = json.bones[i]
-            let found = Bone.new()
-            let j = 0
-            while j < bones.len() {
-                if bones[j].uuid() == uuid { found = bones[j] }
-                j += 1
+            let found: Option<Object3D> = .None
+            for bone in bones { if found is .None && bone.uuid() == uuid { found = .Some(bone) } }
+            if found is .Some(bone) { d.bones.push(bone) }
+            else {
+                let bone = Bone.new()
+                d.made.push(bone)
+                d.bones.push(bone)
             }
-            d.bones.push(found)
             let values: Vec<f64> = if i < json.boneInverses.len() { json.boneInverses[i].clone() } else { Vec.new() }
             let inv = Matrix4.new()
             let k: u64 = 0

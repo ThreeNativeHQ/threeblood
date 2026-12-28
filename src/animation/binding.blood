@@ -492,7 +492,6 @@ priv const BIND_WORD_BOOL: u64 = 8
 priv const BIND_COMPOSITE: u64 = 11
 priv const BIND_MATERIAL_NUM: u64 = 12
 priv const BIND_MATERIAL_BOOL: u64 = 13
-priv const BIND_MATERIAL_COLOR: u64 = 14
 priv const BIND_STRING: u64 = 15
 
 priv fn rawClear(raw: u64) { for i: u64 in 0..9 { std.web.store<u64>(raw + i * 8, 0) } }
@@ -645,31 +644,87 @@ pub fn PropertyBinding.findNode<Root: BindingRootArg>(root: Root, nodeName: str)
     findNodeInChildren(rootNode, nodeName)
 }
 
-priv fn resolveMaterial(raw: u64, material: Material, name: str) -> bool {
-    if name == "opacity" || name == "roughness" || name == "metalness" {
-        let which: u64 = if name == "opacity" { 0 } else if name == "roughness" { 1 } else { 2 }
-        rawReset(raw)
-        std.web.store<u64>(raw + BK_KIND, BIND_MATERIAL_NUM)
-        std.web.store<Material>(raw + BK_NODE, material)
-        std.web.store<u64>(raw + BK_COMP, which)
-        std.web.store<u64>(raw + BK_COUNT, 1)
-        std.web.store<u32>(raw + BK_BOUND, 1)
-        true
-    } else if name == "color" {
-        rawReset(raw)
-        std.web.store<u64>(raw + BK_KIND, BIND_MATERIAL_COLOR)
-        std.web.store<Material>(raw + BK_NODE, material)
-        std.web.store<u64>(raw + BK_COUNT, 3)
-        std.web.store<u32>(raw + BK_BOUND, 1)
-        true
-    } else if name == "transparent" {
-        rawReset(raw)
-        std.web.store<u64>(raw + BK_KIND, BIND_MATERIAL_BOOL)
-        std.web.store<Material>(raw + BK_NODE, material)
-        std.web.store<u64>(raw + BK_COUNT, 1)
-        std.web.store<u32>(raw + BK_BOUND, 1)
-        true
-    } else { false }
+// The column of a number of a material, or 0.
+priv fn materialNumber(name: str) -> u64 {
+    if name == "alphaTest" { return C_ALPHA_TEST }
+    if name == "anisotropy" { return C_ANISOTROPY }
+    if name == "anisotropyRotation" { return C_ANISOTROPY_ROTATION }
+    if name == "aoMapIntensity" { return C_AO_MAP_INTENSITY }
+    if name == "attenuationDistance" { return C_ATTENUATION_DISTANCE }
+    if name == "bumpScale" { return C_BUMP_SCALE }
+    if name == "clearcoat" { return C_CLEARCOAT }
+    if name == "clearcoatRoughness" { return C_CLEARCOAT_ROUGHNESS }
+    if name == "dashOffset" { return C_DASH_OFFSET }
+    if name == "dashSize" { return C_DASH_SIZE }
+    if name == "dispersion" { return C_DISPERSION }
+    if name == "displacementBias" { return C_DISPLACEMENT_BIAS }
+    if name == "displacementScale" { return C_DISPLACEMENT_SCALE }
+    if name == "emissiveIntensity" { return C_EMISSIVE_INTENSITY }
+    if name == "envMapIntensity" { return C_ENV_MAP_INTENSITY }
+    if name == "gapSize" { return C_GAP_SIZE }
+    if name == "ior" { return C_IOR }
+    if name == "iridescence" { return C_IRIDESCENCE }
+    if name == "iridescenceIOR" { return C_IRIDESCENCE_IOR }
+    if name == "lightMapIntensity" { return C_LIGHT_MAP_INTENSITY }
+    if name == "linewidth" { return C_LINEWIDTH }
+    if name == "metalness" { return C_METALNESS }
+    if name == "opacity" { return C_OPACITY }
+    if name == "rotation" { return C_ROTATION }
+    if name == "roughness" { return C_ROUGHNESS }
+    if name == "sheen" { return C_SHEEN }
+    if name == "sheenRoughness" { return C_SHEEN_ROUGHNESS }
+    if name == "shininess" { return C_SHININESS }
+    if name == "size" { return C_SIZE }
+    if name == "specularIntensity" { return C_SPECULAR_INTENSITY }
+    if name == "thickness" { return C_THICKNESS }
+    if name == "transmission" { return C_TRANSMISSION }
+    0
+}
+priv fn materialColor(name: str) -> u64 {
+    if name == "color" { return C_COLOR }
+    if name == "emissive" { return C_EMISSIVE }
+    if name == "specular" { return C_SPECULAR }
+    if name == "specularColor" { return C_SPECULAR_COLOR }
+    if name == "sheenColor" { return C_SHEEN_COLOR }
+    if name == "attenuationColor" { return C_ATTENUATION_COLOR }
+    0
+}
+priv fn materialFlag(name: str) -> u64 {
+    if name == "transparent" { return FLAG_TRANSPARENT }
+    if name == "visible" { return FLAG_VISIBLE }
+    if name == "wireframe" { return FLAG_WIREFRAME }
+    if name == "depthTest" { return FLAG_DEPTH_TEST }
+    if name == "depthWrite" { return FLAG_DEPTH_WRITE }
+    if name == "colorWrite" { return FLAG_COLOR_WRITE }
+    if name == "fog" { return FLAG_FOG }
+    if name == "toneMapped" { return FLAG_TONE_MAPPED }
+    0
+}
+// A material is never freed, so its cells keep their addresses.
+priv fn resolveMaterial(raw: u64, material: Material, name: str, index: Option<str> = .None) -> bool {
+    let number = materialNumber(name)
+    let color = materialColor(name)
+    let flag = materialFlag(name)
+    let kind = BIND_MATERIAL_NUM
+    let data: u64 = 0
+    let count: u64 = 1
+    if color != 0 {
+        data = matCell(material, color, 24)
+        if index is .Some(ix) {
+            data += if ix == "r" { 0u64 } else if ix == "g" { 8 } else if ix == "b" { 16 } else { return false }
+        } else { count = 3 }
+    } else if optHas(index) { return false }
+    else if number != 0 { data = matCell(material, number, 8) }
+    else if flag != 0 { kind = BIND_MATERIAL_BOOL }
+    else { return false }
+    rawReset(raw)
+    std.web.store<u64>(raw + BK_KIND, kind)
+    std.web.store<u64>(raw + BK_DATA, data)
+    std.web.store<u64>(raw + BK_COUNT, count)
+    std.web.store<Material>(raw + BK_NODE, material)
+    std.web.store<u64>(raw + BK_COMP, flag)
+    std.web.store<u32>(raw + BK_BOUND, 1)
+    true
 }
 
 priv fn resolveObjectProperty(raw: u64, node: Object3D, parsed: ParsedPath) -> bool {
@@ -760,11 +815,12 @@ priv fn resolveBinding(raw: u64, parsed: ParsedPath, node: Object3D, root: Bindi
     let _ = root
     let target = parsed.objectName
     if target is .Some(objName) {
-        if objName == "material" || objName == "materials" {
+        if objName == "material" {
             if !node.isMesh() { return }
             let material = node.material()
-            if parsed.propertyIndex is .Some(prop) { let _ = resolveMaterial(raw, material, prop) }
-            else if objName == "material" { let _ = resolveObjectProperty(raw, node, parsed) }
+            // A mesh has one material here, so an index of a material list finds nothing.
+            if optHas(parsed.objectIndex) { return }
+            let _ = resolveMaterial(raw, material, parsed.propertyName, parsed.propertyIndex)
             return
         }
         if objName == "bones" {
@@ -910,6 +966,8 @@ pub fn PropertyBinding.unbind(binding: PropertyBinding) {
             if child.id != 0 { PropertyBinding.unbind(child) }
             i += 1
         }
+        // The group stays, and its next read or write binds the children again.
+        return
     }
     bindingRef(binding).edit { d => d.node = .None }
     rawReset(binding.raw)
@@ -923,7 +981,7 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64, cell: 
     let kind = std.web.load<u64>(raw + BK_KIND)
     checkRawNode(raw, kind)
     let base = buffer + offset * 8
-    if kind == BIND_NUMERIC || kind == BIND_VECTOR {
+    if kind == BIND_NUMERIC || kind == BIND_VECTOR || kind == BIND_MATERIAL_NUM {
         let data = std.web.load<u64>(raw + BK_DATA)
         let count = std.web.load<u64>(raw + BK_COUNT)
         let i: u64 = 0
@@ -971,20 +1029,9 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64, cell: 
         if id == 0 { id = stringBox(""); std.web.store<u64>(raw + BK_DATA, id) }
         std.web.Ref.from_id<StrBox>(id).edit { b => b.value = Object3D.name(node) }
         std.web.store<f64>(base, id.to_f64())
-    } else if kind == BIND_MATERIAL_NUM {
-        let material = std.web.load<Material>(raw + BK_NODE)
-        let which = std.web.load<u64>(raw + BK_COMP)
-        let v = if which == 0 { Material.opacity(material) } else if which == 1 { Material.roughness(material) } else { Material.metalness(material) }
-        std.web.store<f64>(base, v)
     } else if kind == BIND_MATERIAL_BOOL {
         let material = std.web.load<Material>(raw + BK_NODE)
-        std.web.store<f64>(base, if Material.transparent(material) { 1.0 } else { 0.0 })
-    } else if kind == BIND_MATERIAL_COLOR {
-        let material = std.web.load<Material>(raw + BK_NODE)
-        let c = Material.color(material)
-        std.web.store<f64>(base, c.r())
-        std.web.store<f64>(base + 8, c.g())
-        std.web.store<f64>(base + 16, c.b())
+        std.web.store<f64>(base, if matHasFlag(material, std.web.load<u64>(raw + BK_COMP)) { 1.0 } else { 0.0 })
     } else if kind == BIND_COMPOSITE {
         let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
@@ -1097,21 +1144,16 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64, cell: 
         let handle = std.web.load<f64>(base).to_u64()
         if handle != 0 { Object3D.setName(node, stringBoxValue(handle)) }
     } else if kind == BIND_MATERIAL_NUM {
-        let material = std.web.load<Material>(raw + BK_NODE)
-        let which = std.web.load<u64>(raw + BK_COMP)
-        let v = std.web.load<f64>(base)
-        if which == 0 { Material.setOpacity(material, v) }
-        else if which == 1 { Material.setRoughness(material, v) }
-        else { Material.setMetalness(material, v) }
+        let data = std.web.load<u64>(raw + BK_DATA)
+        let count = std.web.load<u64>(raw + BK_COUNT)
+        // r188 sets needsUpdate each time. Here the version changes when a number starts or stops to matter, as in the setters.
+        if count == 1 && (std.web.load<f64>(data) > 0.0) != (std.web.load<f64>(base) > 0.0) { matBumpVersion(std.web.load<Material>(raw + BK_NODE)) }
+        for i: u64 in 0..count { std.web.store<f64>(data + i * 8, std.web.load<f64>(base + i * 8)) }
     } else if kind == BIND_MATERIAL_BOOL {
         let material = std.web.load<Material>(raw + BK_NODE)
-        Material.setTransparent(material, std.web.load<f64>(base) != 0.0)
-    } else if kind == BIND_MATERIAL_COLOR {
-        let material = std.web.load<Material>(raw + BK_NODE)
-        let c = Material.color(material)
-        c.setR(std.web.load<f64>(base))
-        c.setG(std.web.load<f64>(base + 8))
-        c.setB(std.web.load<f64>(base + 16))
+        let flag = std.web.load<u64>(raw + BK_COMP)
+        let on = std.web.load<f64>(base) != 0.0
+        if matHasFlag(material, flag) != on { matSetFlag(material, flag, on); matBumpVersion(material) }
     } else if kind == BIND_COMPOSITE {
         let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
@@ -1144,10 +1186,31 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64, cell: 
     bindingSetKindRaw(raw, std.web.load<u64>(raw + BK_KIND), buffer, offset)
 }
 @inline(always) pub fn pmBindingRawAt(pmAt: u64) -> u64 { std.web.load<u64>(pmAt + PM_BINDING + 8) }
+// The numbers of the property that a binding finds, or of the widest one in a group.
+priv fn bindingWidth(binding: PropertyBinding) -> u64 {
+    let raw = binding.raw
+    if std.web.load<u32>(raw + BK_BOUND) == 0 { bindOne(binding) }
+    if std.web.load<u64>(raw + BK_KIND) != BIND_COMPOSITE { return std.web.load<u64>(raw + BK_COUNT) }
+    let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
+    let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
+    let width: u64 = 0
+    let start = groupRef(group).edit { g => g.nCached }
+    let count = listRef(list).edit { l => l.bindings.len() }
+    for i: u64 in start..count {
+        let child = listRef(list).edit { l => l.bindings[i] }
+        if child.id != 0 { width = std.num.max(width, bindingWidth(child)) }
+    }
+    width
+}
+priv fn checkRoom(binding: PropertyBinding, buffer: [f64], offset: u64) {
+    assert offset <= buffer.len && bindingWidth(binding) <= buffer.len - offset
+}
 pub fn PropertyBinding.getValue(binding: PropertyBinding, mut buffer: [f64], offset: u64) {
+    checkRoom(binding, buffer, offset)
     bindingGetRaw(binding, std.web.address(buffer), offset)
 }
 pub fn PropertyBinding.setValue(binding: PropertyBinding, mut buffer: [f64], offset: u64) {
+    checkRoom(binding, buffer, offset)
     bindingSetRaw(binding, std.web.address(buffer), offset)
 }
 
