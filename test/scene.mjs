@@ -256,6 +256,13 @@ const programs = {
   },
   copies() {
     const source = new Object3D(), child = new Object3D()
+    for (const order of ['XYZ', 'YZX', 'ZXY', 'XZY', 'YXZ', 'ZYX']) {
+      child.rotation.set(0.4, -0.7, 1.1, order)
+      turn(child.quaternion)
+      child.rotation.set(0, 0.5, 0, order)
+      turn(child.quaternion)
+    }
+    child.rotation.set(0, 0, 0, 'XYZ')
     source.add(child)
     child.position.x = 4
     source.name = 'source'
