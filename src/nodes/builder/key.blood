@@ -20,9 +20,19 @@ pub struct Shader {
     compute: Node = NONE
     // Blending, depth, target formats and so on. The renderer chooses the bits.
     state: u64 = 0
+    // How the vertex stage finds its object. 0: the uniforms modelWorldMatrix and modelNormalMatrix.
+    rows: u32 = 0
     // Empty: each attribute has the type that the graph names.
     attributes: Vec<AttributeType> = []
 }
+
+// Shader.rows bits. ROWS: a storage buffer holds one world matrix for each object, and the vertex input after the
+// attributes holds the number of the row. SINGLE: the draw is one object, so instanceIndex counts its instances.
+// INSTANCED: four more inputs hold the instance matrix. SKINNED: two more inputs hold the joints and the weights.
+pub const ROWS: u32 = 1
+pub const SINGLE: u32 = 2
+pub const INSTANCED: u32 = 4
+pub const SKINNED: u32 = 8
 
 priv struct Entry { hash: u64, start: u64, length: u64 }
 
@@ -142,7 +152,7 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
             let type = g.attribute_type(row)
             append(mut g.cache.shape, [row.a, type])
         }
-        .Texture => {
+        .Texture | .Compare => {
             let s = slot(mut g.cache.textures, row.a)
             g.cache.shape.push(s)
         }
@@ -215,7 +225,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     for id in outputs { g.refer(id) }
     g.cache.roots.sort_unstable()
     for i: u64 in 0..g.cache.roots.len() { g.refer(g.cache.roots[i]) }
-    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32()])
+    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows])
 
     slots.clear()
     for id in g.cache.uniforms { slots.push(id) }
