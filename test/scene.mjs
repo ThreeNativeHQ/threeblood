@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as THREE from 'three'
 import { named } from '../host/web/gpu/trap.js'
-const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, PerspectiveCamera, Vector3, Quaternion, Matrix4, Euler } = THREE
+const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, PerspectiveCamera, Vector3, Quaternion, Matrix4, Euler, EventDispatcher } = THREE
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-scene-'))
 let module
@@ -336,7 +336,7 @@ const programs = {
     parent.attach(child)
     child.dispose()
     number(child.renderOrder)
-    const dispatcher = new Object3D()
+    const dispatcher = Object.assign(new EventDispatcher(), { position: new Vector3() })
     flag(dispatcher.hasEventListener('start', onNext))
     dispatcher.addEventListener('start', onNext)
     flag(dispatcher.hasEventListener('start', onNext))
