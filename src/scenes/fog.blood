@@ -3,8 +3,10 @@
 namespace three
 
 // A fog record is 8 words:
-//   0 kind (0 Fog, 1 FogExp2), 1 color r, 2 color g, 3 color b,
+//   0 kind (0 Fog, 1 FogExp2), 1 color block pointer, 2-3 unused,
 //   4 near, 5 far, 6 density, 7 name record (0 when empty).
+// Color is its own 3-float block so assigning fog.color replaces the block, and a reference taken
+// before the assignment keeps its old value like the old Color object in r188.
 priv struct FogName { value: str }
 
 @derive(Copy, Eq) pub struct Fog { priv at: u64 }
@@ -14,9 +16,11 @@ priv fn fogNewRecord(kind: u32, color: Color, near: f64, far: f64, density: f64)
     let at = std.web.cells<u64>(8)
     for i: u64 in 0..8 { put64(at+i*8, 0) }
     std.web.store<u32>(at, kind)
-    std.web.store<f64>(at+8, color.r)
-    std.web.store<f64>(at+16, color.g)
-    std.web.store<f64>(at+24, color.b)
+    let colors = std.web.cells<f64>(3)
+    std.web.store<f64>(colors, color.r)
+    std.web.store<f64>(colors+8, color.g)
+    std.web.store<f64>(colors+16, color.b)
+    put64(at+8, colors)
     std.web.store<f64>(at+32, near)
     std.web.store<f64>(at+40, far)
     std.web.store<f64>(at+48, density)
@@ -41,9 +45,21 @@ pub fn Fog.name(fog: Fog) -> str {
     if get64(fog.at+56) == 0 { "" } else { std.web.load<std.web.Ref<FogName>>(fog.at+56).edit { n => n.value.clone() } }
 }
 pub fn Fog.setName(fog: Fog, name: str) {
-    std.web.store<std.web.Ref<FogName>>(fog.at+56, std.web.Ref.new(FogName { value: name.clone() }))
+    let slot = fog.at+56
+    if get64(slot) == 0 {
+        std.web.store<std.web.Ref<FogName>>(slot, std.web.Ref.new(FogName { value: name.clone() }))
+    } else {
+        std.web.load<std.web.Ref<FogName>>(slot).edit { n => n.value = name.clone() }
+    }
 }
-pub fn Fog.color(fog: Fog) -> ColorRef { ColorRef { at: fog.at+8, node: .None } }
+pub fn Fog.color(fog: Fog) -> ColorRef { ColorRef { at: get64(fog.at+8), node: .None } }
+pub fn Fog.setColor(fog: Fog, color: Color) {
+    let colors = std.web.cells<f64>(3)
+    std.web.store<f64>(colors, color.r)
+    std.web.store<f64>(colors+8, color.g)
+    std.web.store<f64>(colors+16, color.b)
+    put64(fog.at+8, colors)
+}
 pub fn Fog.near(fog: Fog) -> f64 { std.web.load<f64>(fog.at+32) }
 pub fn Fog.setNear(fog: Fog, near: f64) { std.web.store<f64>(fog.at+32, near) }
 pub fn Fog.far(fog: Fog) -> f64 { std.web.load<f64>(fog.at+40) }

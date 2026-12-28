@@ -396,6 +396,22 @@ pub fn copyClone(mut out: [f64]) -> u64 {
     number(mut t, l2Copy.scale()); number(mut t, l2Copy.dashSize()); number(mut t, l2Copy.gapSize())
     number(mut t, l2Copy.linewidth()); text(mut t, l2Copy.linecap()); text(mut t, l2Copy.linejoin())
     rgb(mut t, l2Copy.color()); flag(mut t, l2Copy.fog()); number(mut t, l2Copy.version().to_f64())
+    // r188 copies an unset dashed as undefined: the target keeps its dashed setting and the
+    // copy/clone of a default material adds no version bump.
+    let unseeded = three.Line2NodeMaterial.new()
+    let keepDashed = three.Line2NodeMaterial.new(.{ dashed: true })
+    keepDashed.copyFrom(unseeded)
+    flag(mut t, keepDashed.dashed()); number(mut t, keepDashed.version().to_f64())
+    let defaultCopy = three.Line2NodeMaterial.new()
+    defaultCopy.copyFrom(unseeded)
+    flag(mut t, defaultCopy.dashed()); number(mut t, defaultCopy.version().to_f64())
+    let defaultClone = unseeded.duplicate()
+    flag(mut t, defaultClone.dashed()); number(mut t, defaultClone.version().to_f64())
+    // A defined false dashed is copied and bumps a target whose dashed was true.
+    let seededOff = three.Line2NodeMaterial.new(.{ dashed: false })
+    let seededOnCopy = three.Line2NodeMaterial.new(.{ dashed: true })
+    seededOnCopy.copyFrom(seededOff)
+    flag(mut t, seededOnCopy.dashed()); number(mut t, seededOnCopy.version().to_f64())
     // A node line material copying a classic line material copies the line fields.
     let classicLine = three.LineBasicMaterial.new(.{
         color: 0xabcdef, linewidth: 6.0, linecap: "butt", linejoin: "miter", fog: false, opacity: 0.5
@@ -599,12 +615,19 @@ pub fn fogLive(mut out: [f64]) -> u64 {
     f.color.setHex(0x336699)
     f.color.copy(three.Color { r: 0.1, g: 0.2, b: 0.3 })
     text(mut t, f.name()); number(mut t, f.near()); number(mut t, f.far()); rgb(mut t, f.color())
+    // Assigning fog.color replaces the colour reference, as r188 does; an old ref keeps its value.
+    let oldColor = f.color()
+    f.color = three.Color { r: 0.3, g: 0.2, b: 0.1 }
+    rgb(mut t, oldColor); rgb(mut t, f.color())
     let e = three.FogExp2.new(0xffffff, 0.001)
     e.name = "exp"
     e.density *= 2.0
     e.color.g = 0.5
     e.color.copy(three.Color { r: 0.6, g: 0.7, b: 0.8 })
     text(mut t, e.name()); number(mut t, e.density()); rgb(mut t, e.color())
+    let oldExpColor = e.color()
+    e.color = three.Color { r: 0.2, g: 0.3, b: 0.4 }
+    rgb(mut t, oldExpColor); rgb(mut t, e.color())
     written(mut t, mut out)
 }
 
@@ -651,6 +674,8 @@ pub fn sceneFog(mut out: [f64]) -> u64 {
     scene.fog.near = 12.0
     scene.fog.color.setHex(0x112233)
     number(mut t, f.near()); rgb(mut t, f.color())
+    scene.fog.color = three.Color { r: 0.2, g: 0.4, b: 0.6 }
+    rgb(mut t, f.color())
     let e = three.FogExp2.new(0x445566, 0.004)
     e.name = "exp"
     scene.fog = e
@@ -658,6 +683,8 @@ pub fn sceneFog(mut out: [f64]) -> u64 {
         flag(mut t, read == e); flag(mut t, read.isFogExp2()); flag(mut t, !read.isFog())
         rgb(mut t, read.color()); number(mut t, read.density())
     } else { flag(mut t, false) }
+    scene.fog.color = three.Color { r: 0.7, g: 0.5, b: 0.3 }
+    rgb(mut t, e.color())
     let copy = scene.duplicate()
     if copy.fog is .Some(copied) {
         flag(mut t, copied != e); flag(mut t, copied.isFogExp2()); flag(mut t, !copied.isFog())

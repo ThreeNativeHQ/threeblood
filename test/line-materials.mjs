@@ -435,6 +435,19 @@ const programs = {
     number(l2Copy.dashSize); number(l2Copy.gapSize); number(l2Copy.linewidth)
     textOut(l2Copy.linecap); textOut(l2Copy.linejoin); colorOut(l2Copy.color); flag(l2Copy.fog)
     number(l2Copy.version)
+    const unseeded = new THREE.Line2NodeMaterial()
+    const keepDashed = new THREE.Line2NodeMaterial({ dashed: true })
+    keepDashed.copy(unseeded)
+    flag(!!keepDashed.dashed); number(keepDashed.version)
+    const defaultCopy = new THREE.Line2NodeMaterial()
+    defaultCopy.copy(unseeded)
+    flag(!!defaultCopy.dashed); number(defaultCopy.version)
+    const defaultClone = unseeded.clone()
+    flag(!!defaultClone.dashed); number(defaultClone.version)
+    const seededOff = new THREE.Line2NodeMaterial({ dashed: false })
+    const seededOnCopy = new THREE.Line2NodeMaterial({ dashed: true })
+    seededOnCopy.copy(seededOff)
+    flag(!!seededOnCopy.dashed); number(seededOnCopy.version)
     const classicLine = new THREE.LineBasicMaterial({
       color: 0xabcdef, linewidth: 6, linecap: 'butt', linejoin: 'miter', fog: false, opacity: 0.5
     })
@@ -587,12 +600,18 @@ const programs = {
     f.color.setHex(0x336699)
     f.color.copy(new Color(0.1, 0.2, 0.3))
     textOut(f.name); number(f.near); number(f.far); colorOut(f.color)
+    const oldColor = f.color
+    f.color = new Color(0.3, 0.2, 0.1)
+    colorOut(oldColor); colorOut(f.color)
     const e = new THREE.FogExp2(0xffffff, 0.001)
     e.name = 'exp'
     e.density *= 2
     e.color.g = 0.5
     e.color.copy(new Color(0.6, 0.7, 0.8))
     textOut(e.name); number(e.density); colorOut(e.color)
+    const oldExpColor = e.color
+    e.color = new Color(0.2, 0.3, 0.4)
+    colorOut(oldExpColor); colorOut(e.color)
   },
   fogClone() {
     const f = new THREE.Fog(0x336699, 5, 50)
@@ -627,6 +646,8 @@ const programs = {
     scene.fog.near = 12
     scene.fog.color.setHex(0x112233)
     number(f.near); colorOut(f.color)
+    scene.fog.color = new Color(0.2, 0.4, 0.6)
+    colorOut(f.color)
     const e = new THREE.FogExp2(0x445566, 0.004)
     e.name = 'exp'
     scene.fog = e
@@ -634,6 +655,8 @@ const programs = {
       flag(scene.fog === e); flag(scene.fog.isFogExp2 === true); flag(!scene.fog.isFog)
       colorOut(scene.fog.color); number(scene.fog.density)
     } else { flag(false) }
+    scene.fog.color = new Color(0.7, 0.5, 0.3)
+    colorOut(e.color)
     const copy = scene.clone()
     if (copy.fog !== null) {
       flag(copy.fog !== e); flag(copy.fog.isFogExp2 === true); flag(!copy.fog.isFog)

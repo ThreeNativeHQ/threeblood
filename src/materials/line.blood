@@ -49,10 +49,15 @@ pub fn Material.gapSize(material: Material) -> f64 { std.web.load<f64>(matCell(m
 pub fn Material.setGapSize(material: Material, gapSize: f64) { std.web.store<f64>(matCell(material, C_GAP_SIZE, 8), gapSize) }
 pub fn Material.dashOffset(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_DASH_OFFSET, 8)) }
 pub fn Material.setDashOffset(material: Material, dashOffset: f64) { std.web.store<f64>(matCell(material, C_DASH_OFFSET, 8), dashOffset) }
-pub fn Material.linecap(material: Material) -> str { material.wireframeLinecap() }
-pub fn Material.setLinecap(material: Material, linecap: str) { material.setWireframeLinecap(linecap) }
-pub fn Material.linejoin(material: Material) -> str { material.wireframeLinejoin() }
-pub fn Material.setLinejoin(material: Material, linejoin: str) { material.setWireframeLinejoin(linejoin) }
+priv fn matLineKind(kind: u32) -> bool {
+    kind == K_LINE_BASIC_MATERIAL || kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_BASIC_NODE_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || kind == K_LINE2_NODE_MATERIAL
+}
+// r188 line materials own linecap/linejoin; mesh materials only have wireframeLinecap/Join, which
+// stay in the same extra record, so the line setters apply only to line kinds.
+pub fn Material.linecap(material: Material) -> str { if matLineKind(matKindOf(material)) { material.wireframeLinecap() } else { "" } }
+pub fn Material.setLinecap(material: Material, linecap: str) { if matLineKind(matKindOf(material)) { material.setWireframeLinecap(linecap) } }
+pub fn Material.linejoin(material: Material) -> str { if matLineKind(matKindOf(material)) { material.wireframeLinejoin() } else { "" } }
+pub fn Material.setLinejoin(material: Material, linejoin: str) { if matLineKind(matKindOf(material)) { material.setWireframeLinejoin(linejoin) } }
 
 pub fn Material.dashed(material: Material) -> bool { matHasFlag(material, FLAG_DASHED) }
 pub fn Material.setDashed(material: Material, dashed: bool) {
@@ -107,7 +112,8 @@ priv fn copyLineExtras(material: Material, source: Material, targetKind: u32, so
     let nodeDashedSource = sourceKind == K_LINE_DASHED_NODE_MATERIAL || sourceKind == K_LINE2_NODE_MATERIAL
     if nodeDashedTarget && nodeDashedSource { material.setDashOffset(source.dashOffset()) }
     if targetKind == K_LINE2_NODE_MATERIAL && sourceKind == K_LINE2_NODE_MATERIAL {
-        material.setDashed(source.dashed())
+        // r188 NodeMaterial.copy skips a source property whose getter returns undefined.
+        if matHasFlag(source, FLAG_DASHED_DEFINED) { material.setDashed(source.dashed()) }
         material.setWorldUnits(source.worldUnits())
     }
 }
