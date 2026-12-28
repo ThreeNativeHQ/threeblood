@@ -95,4 +95,101 @@ async function start() {
   }
   requestAnimationFrame(tick)
 }
-start().catch(error => { document.querySelector('p').textContent = error.message })
+async function startThreads() {
+  const adapter = await navigator.gpu?.requestAdapter()
+  const device = await adapter?.requestDevice().catch(() => null)
+  if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
+  const canvas = document.querySelector('canvas')
+  let stopped = false
+  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
+  function fail(error) {
+    stopped = true
+    document.querySelector('p').textContent = error.message
+  }
+  device.lost.then(info => { if (!stopped) fail(Error('WebGPU device lost. ' + info.message)) })
+  device.onuncapturederror = event => fail(event.error)
+  const draw = await replay(device, canvas)
+
+  let views, ready = null, outstanding = false, resized = false, initialized = false, busy = false, scheduled = false
+  let settle
+  const waiting = new Promise((resolve, reject) => { settle = { resolve, reject } })
+  worker.onmessage = event => {
+    const message = event.data
+    if (message.type === 'ready') {
+      views = message.packets.map(buffer => ({
+        words: new Uint32Array(buffer),
+        floats: new Float32Array(buffer)
+      }))
+      if (message.stress) window.stress = message.stress
+      initialized = true
+      settle.resolve()
+    } else if (message.type === 'frame') {
+      outstanding = false
+      ready = message
+      schedule()
+    } else if (message.type === 'error') {
+      const error = Error(message.message)
+      if (!initialized) settle.reject(error)
+      else if (!stopped) fail(error)
+    }
+  }
+  worker.onerror = event => {
+    const error = Error(event.message || 'Worker error')
+    if (!initialized) settle.reject(error)
+    else if (!stopped) fail(error)
+  }
+  worker.postMessage({
+    type: 'init', width: innerWidth, height: innerHeight,
+    close: new URLSearchParams(location.search).get('view') === 'close' ? 1 : 0
+  })
+  await waiting
+  addEventListener('resize', () => { resized = true })
+
+  addEventListener('pagehide', event => {
+    if (event.persisted) return
+    stopped = true
+    worker.terminate()
+    draw.dispose()
+    device.destroy()
+  })
+
+  function request(time) {
+    outstanding = true
+    const resize = resized
+    resized = false
+    worker.postMessage({ type: 'frame', time, width: innerWidth, height: innerHeight, resized: resize })
+  }
+
+  function schedule() {
+    if (stopped || busy || scheduled) return
+    scheduled = true
+    requestAnimationFrame(tick)
+  }
+
+  async function tick(time) {
+    scheduled = false
+    if (stopped) return
+    busy = true
+    try {
+      if (ready) {
+        const frame = ready
+        ready = null
+        request(time)
+        const view = views[frame.slot]
+        await draw(view.words, view.floats, frame.count)
+        worker.postMessage({ type: 'return', slot: frame.slot })
+      } else if (!outstanding) {
+        request(time)
+      }
+    } catch (error) {
+      busy = false
+      return stopped || fail(error)
+    }
+    busy = false
+    if (ready) schedule()
+  }
+  schedule()
+}
+
+const startApp = new URLSearchParams(location.search).get('threads') === '2' ? startThreads : start
+startApp().catch(error => { document.querySelector('p').textContent = error.message })
