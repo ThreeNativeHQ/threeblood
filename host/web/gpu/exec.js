@@ -274,7 +274,7 @@ export function executor(device, canvas, memory, push, show,
       commands().copyBufferToBuffer(source, offset, buffer, 0, size)
       reads.push({ id, source, buffer, size, target })
     },
-    40() { const source = address(), words = u(); if (onRequest) onRequest(source, words) }
+    65() { const source = address(), words = u(); if (onRequest) onRequest(source, words) }
   }
   const texels = () => ({ buffer: get(u()), offset: u(), bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) })
 

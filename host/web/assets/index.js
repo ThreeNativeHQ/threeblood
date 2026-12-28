@@ -1,5 +1,5 @@
 // Files and images for the next frame input. This module owns input kinds 32 to 35, see src/gpu/stream.blood
-// and src/loaders/image.blood for the request block that comes with command 40.
+// and src/loaders/image.blood for the request block that comes with command 65.
 // An image is delivered in chunks so that a large picture never becomes one huge record:
 //   32 [ticket, width, height, total bytes, offset, ...bytes]   34 [ticket, total bytes, offset, ...bytes]
 //   33 [ticket, text length, ...text]                           35 [ticket, text length, ...text]
@@ -104,7 +104,7 @@ export function assets(push, memory, device) {
     }
   }
   return {
-    // Reads the request block of command 40 out of Wasm memory and starts each request.
+    // Reads the request block of command 65 out of Wasm memory and starts each request.
     request(address, words) {
       if (!memory || words === 0) return
       const view = new Uint32Array(memory.buffer, address, words)

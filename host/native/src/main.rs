@@ -297,7 +297,7 @@ impl Packet {
             let write = match code {
                 16 => Some((at + 3, 1)),
                 17 => Some((at + 9, 1)),
-                40 => Some((at + 1, 4)),
+                65 => Some((at + 1, 4)),
                 _ => None,
             };
             if let Some((place, scale)) = write {

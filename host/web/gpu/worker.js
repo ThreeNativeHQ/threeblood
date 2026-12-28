@@ -37,7 +37,7 @@ function pack(slot, header) {
     if (!length) throw Error('Invalid GPU command ' + code)
     if (code === 16) move(at + 3, words[at + 5])
     else if (code === 17) move(at + 9, words[at + 11])
-    else if (code === 40) move(at + 1, words[at + 3] * 4)
+    else if (code === 65) move(at + 1, words[at + 3] * 4)
     else if (code === 39) {
       reads.set(++ticket, [words[at + 1], words[at + 4]])
       words[at + 4] = ticket

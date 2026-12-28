@@ -1,5 +1,5 @@
 //! Files and images for the next frame input. This module owns input kinds 32 to 35, see
-//! src/gpu/stream.blood and src/loaders/image.blood for the request block that comes with command 40.
+//! src/gpu/stream.blood and src/loaders/image.blood for the request block that comes with command 65.
 //! The browser host decodes with createImageBitmap and sends the same records; host/web/assets/index.js.
 //! An image is delivered in chunks so that a large picture never becomes one huge record.
 
@@ -29,7 +29,7 @@ pub fn set_root(path: &Path) {
     let _ = ROOT.set(path.to_path_buf());
 }
 
-/// Reads the request block of command 40 out of the memory of the app. The requests run in the next poll.
+/// Reads the request block of command 65 out of the memory of the app. The requests run in the next poll.
 pub fn request(address: u64, words: u32) {
     if address == 0 || words == 0 {
         return;

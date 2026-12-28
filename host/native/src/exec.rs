@@ -813,7 +813,7 @@ impl Exec {
         let mut at = 0;
         while at < words.len() {
             let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
-            if !(16..=40).contains(&code) || next == at || next > words.len() {
+            if !matches!(code, 16..=39 | 65) || next == at || next > words.len() {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let w = &mut Words { words: &words[..next], at: at + 1 };
@@ -896,7 +896,7 @@ impl Exec {
             }
             20 => *pass = Pass::None,
             21..=34 => self.in_pass(code, w, pass, *broken)?,
-            40 => {
+            65 => {
                 // An asset request. The assets module answers with input records in the next poll.
                 let source = w.address()?;
                 let count = w.u()?;
