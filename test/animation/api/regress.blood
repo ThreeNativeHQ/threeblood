@@ -783,3 +783,57 @@ pub fn bound_frustum(mut out: [f64], bytes: [u8]) -> u32 {
     }
     cursor.to_u32()
 }
+
+// Characters join and leave a group that plays. Half of them are inactive when they leave.
+@export("group_churn")
+pub fn group_churn(count: u32) -> u32 {
+    let stay = three.Object3D.new()
+    let extra = three.Object3D.new()
+    let group = three.AnimationObjectGroup.new([stay])
+    let mixer = three.AnimationMixer.new(group)
+    let clip = clipWithTrack("walk", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    let good = true
+    for i: u32 in 0..count {
+        let guest = three.Object3D.new()
+        three.AnimationObjectGroup.add(group, guest)
+        // A mixer writes only a value that changed, so the time is new in each turn.
+        let time = if i % 2 == 0 { 0.5 } else { 0.25 }
+        three.AnimationMixer.setTime(mixer, time)
+        if three.Vector3Ref.x(three.Object3D.position(guest)) != time * 10.0 || three.Vector3Ref.x(three.Object3D.position(stay)) != time * 10.0 { good = false }
+        if i % 2 == 0 { three.AnimationObjectGroup.remove(group, guest) }
+        three.AnimationObjectGroup.uncache(group, guest)
+        three.Object3D.dispose(guest)
+        // A whole group that comes and goes.
+        let other = three.AnimationObjectGroup.new([extra])
+        let second = three.AnimationMixer.new(other)
+        let run = three.AnimationMixer.clipAction(second, clip, .None, .None) ?? return 0
+        let _ = three.AnimationAction.play(run)
+        let _ = three.AnimationMixer.update(second, 0.25)
+        three.AnimationMixer.dispose(second)
+        three.AnimationObjectGroup.dispose(other)
+    }
+    if good { 1 } else { 0 }
+}
+
+// Tracks for nodes with names outside ASCII, with a directory and with an index.
+@export("utf8_track")
+pub fn utf8_track(mut out: [f64]) -> u32 {
+    let root = three.Object3D.new()
+    let pot = three.Object3D.new()
+    three.Object3D.setName(pot, "急須")
+    three.Object3D.add(root, pot)
+    let cursor: u64 = 0
+    for name in ["急須.position[x]", "dossiê/急須.position[x]"] {
+        let mixer = three.AnimationMixer.new(root)
+        let clip = clipWithTrack("é", three.NumberKeyframeTrack.new(name, nums([0.0, 1.0]), nums([0.0, 8.0]), 0))
+        let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+        let _ = three.AnimationAction.play(action)
+        let _ = three.AnimationMixer.update(mixer, 0.25)
+        put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(pot)))
+        three.AnimationMixer.dispose(mixer)
+        three.Vector3Ref.set(three.Object3D.position(pot), 0.0, 0.0, 0.0)
+    }
+    cursor.to_u32()
+}

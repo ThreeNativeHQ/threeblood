@@ -829,6 +829,27 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     assert.equal(f.mixer_churn(5000), 1, 'mixer churn repeat')
     assert.equal(f.memory.buffer.byteLength, start, 'disposed mixers keep memory')
   }
+  {
+    const f = await freshModule(), out = f.blood_alloc(16, 16)
+    assert.equal(f.utf8_track(out, 2), 2)
+    const root = new Object3D(), pot = new Object3D(), expected = []
+    pot.name = '急須'
+    root.add(pot)
+    for (const name of ['急須.position[x]', 'dossiê/急須.position[x]']) {
+      const mixer = new AnimationMixer(root)
+      mixer.clipAction(new AnimationClip('é', -1, [new NumberKeyframeTrack(name, [0, 1], [0, 8])])).play()
+      mixer.update(.25)
+      expected.push(pot.position.x)
+      mixer.stopAllAction()
+      pot.position.set(0, 0, 0)
+    }
+    compare([...new Float64Array(f.memory.buffer, out, 2)], expected, 'utf8_track')
+    assert.deepEqual(expected, [2, 2])
+    assert.equal(f.group_churn(200), 1, 'group churn')
+    const start = f.memory.buffer.byteLength
+    assert.equal(f.group_churn(5000), 1)
+    assert.equal(f.memory.buffer.byteLength, start, 'objects that left a group keep memory')
+  }
   for (const actions of [1, 2, 3]) {
     const f = await freshModule()
     assert.equal(f.dispose_in_event(200, actions), 503, 'a listener ends its mixer: the old pose stays, and the next mixer plays')

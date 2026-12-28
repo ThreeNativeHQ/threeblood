@@ -42,7 +42,7 @@ priv fn textSub(s: str, from: u64, to: u64) -> str {
     let out = ""
     let end = if to < s.len { to } else { s.len }
     let start = if from < end { from } else { end }
-    for i: u64 in start..end { out.push_byte(std.text.byte(s, i)) }
+    out.push(s[start..end])
     out
 }
 priv fn subFrom(s: str, from: u64) -> str {
@@ -336,6 +336,22 @@ pub fn AnimationObjectGroup.remove(group: AnimationObjectGroup, object: Object3D
         }
     }
 }
+priv fn dropGroupBinding(b: PropertyBinding) {
+    if b.id == 0 { return }
+    rawReset(b.raw)
+    std.web.drop(b.raw)
+    releaseBindingRef(b.id)
+}
+// Frees the group. The objects stay. End the mixers that use the group first. r188 leaves this to its garbage collector.
+pub fn AnimationObjectGroup.dispose(group: AnimationObjectGroup) {
+    let lists = groupRef(group).edit { g => std.mem.take(mut g.lists) }
+    for list in lists {
+        let bindings = listRef(list).edit { l => std.mem.take(mut l.bindings) }
+        for b in bindings { dropGroupBinding(b) }
+        listRef(list).free()
+    }
+    groupRef(group).free()
+}
 pub fn AnimationObjectGroup.uncache(group: AnimationObjectGroup, object: Object3D) {
     let index = groupIndex(group, object.uuid())
     groupRef(group).edit { g =>
@@ -355,6 +371,7 @@ pub fn AnimationObjectGroup.uncache(group: AnimationObjectGroup, object: Object3
                 listRef(list).edit { l =>
                     let lastCached = l.bindings[firstActive]
                     let last = l.bindings[lastIndex]
+                    dropGroupBinding(l.bindings[idx])
                     l.bindings[idx] = lastCached
                     l.bindings[firstActive] = last
                     l.bindings.truncate(lastIndex)
@@ -368,6 +385,7 @@ pub fn AnimationObjectGroup.uncache(group: AnimationObjectGroup, object: Object3
             for j: u64 in 0..g.lists.len() {
                 let list = g.lists[j]
                 listRef(list).edit { l =>
+                    dropGroupBinding(l.bindings[idx])
                     l.bindings[idx] = l.bindings[lastIndex]
                     l.bindings.truncate(lastIndex)
                 }
