@@ -1288,7 +1288,7 @@ priv fn shapeParametersCopy(source: ShapeParameters) -> ShapeParameters {
             shapes: copyShapeList(v.shapes, v.ownsShapes), curveSegments: v.curveSegments, many: v.many, ownsShapes: v.ownsShapes,
         })
         .Extrude(v) => .Extrude(ExtrudeGeometryData {
-            shapes: copyShapeList(v.shapes, v.ownsShapes), options: v.options.clone(), ownsShapes: v.ownsShapes,
+            shapes: copyShapeList(v.shapes, v.ownsShapes), options: copyExtrudeOptions(v.options, v.ownsPath), ownsShapes: v.ownsShapes, ownsPath: v.ownsPath,
         })
         other => other.clone()
     }
@@ -1308,7 +1308,10 @@ priv fn shapeParametersRelease(sp: ShapeParameters) {
         .Wireframe(p) => geometryRelease(p.held)
         .Tube(t) => if t.ownsPath { Curve.dispose(t.path) }
         .ShapeGeometry(v) => if v.ownsShapes { disposeShapes(v.shapes) }
-        .Extrude(v) => if v.ownsShapes { disposeShapes(v.shapes) }
+        .Extrude(v) => {
+            if v.ownsShapes { disposeShapes(v.shapes) }
+            if v.ownsPath && v.options.extrudePath is .Some(path) { if curveAlive(path) { Curve.dispose(path) } }
+        }
         _ => {}
     }
 }
@@ -1319,6 +1322,13 @@ priv fn copyShapeList(shapes: Vec<Shape>, owned: bool) -> Vec<Shape> {
     for i: u64 in 0..shapes.len() {
         if owned { out.push(Shape.duplicate(shapes[i])) } else { out.push(shapes[i]) }
     }
+    out
+}
+
+// A geometry from JSON made its extrude path, so a copy of it gets its own one.
+priv fn copyExtrudeOptions(options: ExtrudeGeometryOptions, owned: bool) -> ExtrudeGeometryOptions {
+    let out = options.clone()
+    if owned && options.extrudePath is .Some(path) { out.extrudePath = .Some(Curve.duplicate(path)) }
     out
 }
 
@@ -1507,6 +1517,10 @@ priv fn pushCurveJson(mut out: str, c: Curve) {
         pushFieldNum(mut out, "aRotation", Curve.aRotation(c))
     } else if kind == "CurvePath" || kind == "Path" {
         pushFieldBool(mut out, "autoClose", Curve.autoClose(c))
+        if kind == "Path" {
+            let at = Curve.currentPoint(c)
+            pushFieldName(mut out, "currentPoint"); pushVecJson(mut out, Vector3.new(at.x, at.y, 0.0), true)
+        }
         let cs = Curve.curves(c)
         let count = cs.length()
         pushFieldName(mut out, "curves")

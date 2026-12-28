@@ -1247,6 +1247,57 @@ const flatCatmullPath = () => new THREE.CatmullRomCurve3([
   check('extrude_geometry', E)
 }
 
+// Curve JSON: each kind, a curve of the same kind that reads it, a Path, and a tube from its own JSON.
+{
+  const { Vector2: V2, Vector3: V3 } = THREE
+  const line = () => new THREE.LineCurve3(new V3(1, 2, 3), new V3(-3, 4.5, 6))
+  const quad = () => new THREE.QuadraticBezierCurve3(new V3(0, 1, 1), new V3(2, 3, 2), new V3(4, -1, 3))
+  const catmull = () => new THREE.CatmullRomCurve3([new V3(0, 1, 2), new V3(2, 3, 1), new V3(4, -1, 0)], true, 'catmullrom', 0.75)
+  const kinds = [
+    () => new THREE.ArcCurve(1, 2, 3, 0.5, 4, true), () => new THREE.EllipseCurve(1, 2, 3, 1.5, 0.5, 4, false, 0.25),
+    () => new THREE.LineCurve(new V2(1, 2), new V2(-3, 4.5)), line,
+    () => new THREE.SplineCurve([new V2(0, 1), new V2(2, 3), new V2(4, -1)]), catmull,
+    () => new THREE.CubicBezierCurve(new V2(0, 1), new V2(2, 3), new V2(4, -1), new V2(5, 0.5)),
+    () => new THREE.CubicBezierCurve3(new V3(0, 1, 1), new V3(2, 3, 2), new V3(4, -1, 3), new V3(5, 0.5, 4)),
+    () => new THREE.QuadraticBezierCurve(new V2(0, 1), new V2(2, 3), new V2(4, -1)), quad,
+    () => { const path = new THREE.CurvePath(); path.add(line()); path.add(quad()); path.autoClose = true; return path },
+    () => new THREE.Curve(),
+  ]
+  const C = new Expected()
+  kinds.forEach((make, kind) => {
+    const c = make()
+    c.arcLengthDivisions = 40 + kind
+    const json = JSON.parse(JSON.stringify(c.toJSON()))
+    C.json(json)
+    const back = new c.constructor().fromJSON(json)
+    C.json(JSON.parse(JSON.stringify(back.toJSON())))
+    if (kind < 11) C.num(back.getLength())
+  })
+  const p = new THREE.Path()
+  p.moveTo(1, 2).lineTo(3, 5).quadraticCurveTo(4, 5, 6, 1)
+  const json = JSON.parse(JSON.stringify(p.toJSON()))
+  C.json(json)
+  C.json(JSON.parse(JSON.stringify(new THREE.Path().fromJSON(json).lineTo(9, 9).toJSON())))
+  emitFlatGeometry(C, THREE.TubeGeometry.fromJSON(JSON.parse(JSON.stringify(new THREE.TubeGeometry(catmull(), 12, 0.5, 5, true).toJSON()))))
+  check('curve_json', C)
+
+  // Two shapes with one hole: the second one keeps it when the first one goes.
+  const H = new Expected()
+  for (let turn = 0; turn < 2; turn++) {
+    const shape = squareShape(false, false), hole = new THREE.Path()
+    hole.moveTo(-0.5, -0.5).lineTo(-0.5, 0.5).lineTo(0.5, 0.5)
+    shape.holes.push(hole)
+    emitFlatGeometry(H, new THREE.ShapeGeometry(shape))
+  }
+  check('shared_holes', H)
+
+  const engine = await freshEngine()
+  assert.equal(engine.flat_json_churn(100), 1)
+  const pages = engine.memory.buffer.byteLength
+  assert.equal(engine.flat_json_churn(3000), 1)
+  assert.equal(engine.memory.buffer.byteLength, pages, 'geometry from JSON and shared holes free their curves')
+}
+
 // Shape and Extrude JSON
 {
   const normalizeFlatJson = input => {
@@ -1444,7 +1495,7 @@ const flatCatmullPath = () => new THREE.CatmullRomCurve3([
     writeFileSync(appDir + '/package.blood', readFileSync('examples/cube/package.blood', 'utf8').replaceAll('cube', 'geomcache'))
     writeFileSync(appDir + '/main.blood', `namespace geomcache
 pub fn root() {}
-pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, big: three.Object3D, geometry: three.BufferGeometry, count: u32 }
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, big: three.Object3D, geometry: three.BufferGeometry, many: three.Object3D, count: u32 }
 pub fn start(width: f64, height: f64) -> App {
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(width, height)
@@ -1458,7 +1509,10 @@ pub fn start(width: f64, height: f64) -> App {
     let big = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
     big.position.x = 3.0
     scene.add(big)
-    App { renderer, scene, camera, big, geometry, count: 0 }
+    let many = three.InstancedMesh.new(three.BoxGeometry.new(), three.MeshBasicMaterial.new(), 1)
+    many.setMatrixAt(0, three.Matrix4.new().makeTranslation(100.0, 0.0, 0.0))
+    scene.add(many)
+    App { renderer, scene, camera, big, geometry, many, count: 0 }
 }
 pub fn animate(mut app: App, time: f64) {
     app.count += 1
@@ -1471,6 +1525,8 @@ pub fn animate(mut app: App, time: f64) {
         let _ = app.scene.remove(app.big)
         app.geometry.dispose()
     }
+    if app.count == 5 { app.many.setMatrixAt(0, three.Matrix4.new()) }
+    if app.count == 6 { app.many.computeBoundingSphere() }
     app.renderer.render(app.scene, app.camera)
 }
 pub fn resize(mut app: App, width: f64, height: f64) {
@@ -1506,7 +1562,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {
         const app = await open(64, 64, 0)
         const exec = executor(device, canvas, app.memory, app.push, text => errors.push(text))
         const frames = []
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < 6; i++) {
           const before = { ...buffers }
           await exec.execute(app.frame(i * 16))
           await device.queue.onSubmittedWorkDone()
@@ -1526,6 +1582,8 @@ pub fn resize(mut app: App, width: f64, height: f64) {
       assert(result.frames[2].destroyed >= 2 && result.frames[2].live < result.frames[1].live, 'dispose frees the replacement buffers')
       assert.equal(result.frames[3].draws, 1, 'the small box still draws after the large box leaves')
       assert.equal(result.frames[3].live, result.frames[2].live, 'a steady frame leaks no GPU buffers')
+      assert.equal(result.frames[4].draws, 1, 'an instanced mesh keeps its bounding sphere, as in r188')
+      assert.equal(result.frames[5].draws, 2, 'computeBoundingSphere() brings the edited instanced mesh into view')
     })
   } finally {
     rmSync(cwd, { recursive: true, force: true })

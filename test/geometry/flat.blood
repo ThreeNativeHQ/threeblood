@@ -840,22 +840,22 @@ pub fn extrude_geometry(mut out: [f64]) -> u32 {
     fjMap.insert(three.Shape.uuid(fjShape), fjShape)
     let fjData = three.ExtrudeGeometryJSON {
         shapes: fjIds,
-        options: three.ExtrudeGeometryOptions { depth: .Some(1.5), bevelEnabled: .Some(false) },
+        options: three.ExtrudeGeometryOptionsJSON { depth: .Some(1.5), bevelEnabled: .Some(false) },
     }
     let g14 = three.ExtrudeGeometry.fromJSON(fjData, fjMap)
     putExtrudeCase(g14, mut out, mut cursor)
     three.BufferGeometry.dispose(g14)
     let curve2 = flatQuadraticPath()
-    let fjIds2: Vec<str> = Vec.with_capacity(1)
-    fjIds2.push(three.Shape.uuid(fjShape))
-    let fjData2 = three.ExtrudeGeometryJSON {
-        shapes: fjIds2,
-        options: three.ExtrudeGeometryOptions { steps: .Some(3.0), extrudePath: .Some(curve2) },
-    }
-    let g15 = three.ExtrudeGeometry.fromJSON(fjData2, fjMap)
-    putExtrudeCase(g15, mut out, mut cursor)
-    three.BufferGeometry.dispose(g15)
+    let written = three.ExtrudeGeometry.new(fjShape, three.ExtrudeGeometryOptions { steps: .Some(3.0), extrudePath: .Some(curve2) })
+    let text = written.toJSON()
+    three.BufferGeometry.dispose(written)
     three.Curve.dispose(curve2)
+    let g15 = three.ExtrudeGeometry.fromJSON(std.json.decode<three.ExtrudeGeometryJSON>(text) ?? return 0, fjMap)
+    // The copy has its own path.
+    let g16 = three.BufferGeometry.duplicate(g15)
+    three.BufferGeometry.dispose(g15)
+    putExtrudeCase(g16, mut out, mut cursor)
+    three.BufferGeometry.dispose(g16)
     three.Shape.dispose(fjShape)
     cursor.to_u32()
 }
@@ -1188,4 +1188,125 @@ pub fn flat_churn(count: f64, mut out: [f64]) -> u32 {
     putBool(live == baseline, mut out, mut cursor)
     put(mut out, mut cursor, live)
     cursor.to_u32()
+}
+
+fn flat2(x: f64, y: f64) -> three.Vector2 { three.Vector2.new(x, y) }
+fn flat3(x: f64, y: f64, z: f64) -> three.Vector3 { three.Vector3.new(x, y, z) }
+priv fn jsonCurve(kind: u64) -> three.Curve {
+    if kind == 0 { three.ArcCurve.new(1.0, 2.0, 3.0, 0.5, 4.0, true) }
+    else if kind == 1 { three.EllipseCurve.new(1.0, 2.0, 3.0, 1.5, 0.5, 4.0, false, 0.25) }
+    else if kind == 2 { three.LineCurve.new(flat2(1.0, 2.0), flat2(-3.0, 4.5)) }
+    else if kind == 3 { three.LineCurve3.new(flat3(1.0, 2.0, 3.0), flat3(-3.0, 4.5, 6.0)) }
+    else if kind == 4 { three.SplineCurve.new(.Some([flat2(0.0, 1.0), flat2(2.0, 3.0), flat2(4.0, -1.0)])) }
+    else if kind == 5 { three.CatmullRomCurve3.new(.Some([flat3(0.0, 1.0, 2.0), flat3(2.0, 3.0, 1.0), flat3(4.0, -1.0, 0.0)]), true, "catmullrom", 0.75) }
+    else if kind == 6 { three.CubicBezierCurve.new(flat2(0.0, 1.0), flat2(2.0, 3.0), flat2(4.0, -1.0), flat2(5.0, 0.5)) }
+    else if kind == 7 { three.CubicBezierCurve3.new(flat3(0.0, 1.0, 1.0), flat3(2.0, 3.0, 2.0), flat3(4.0, -1.0, 3.0), flat3(5.0, 0.5, 4.0)) }
+    else if kind == 8 { three.QuadraticBezierCurve.new(flat2(0.0, 1.0), flat2(2.0, 3.0), flat2(4.0, -1.0)) }
+    else if kind == 9 { three.QuadraticBezierCurve3.new(flat3(0.0, 1.0, 1.0), flat3(2.0, 3.0, 2.0), flat3(4.0, -1.0, 3.0)) }
+    else if kind == 10 {
+        let path = three.CurvePath.new()
+        path.setAutoClose(true)
+        // The path frees its segments, because it is their only owner after this.
+        let _ = path.fromJSON(std.json.Value.parse("{\"arcLengthDivisions\":50,\"autoClose\":true,\"curves\":[${jsonCurve(3).toJSON()},${jsonCurve(9).toJSON()}]}") ?? std.json.Value.Null)
+        path
+    } else { three.Curve.new() }
+}
+priv fn emptyCurve(kind: u64) -> three.Curve {
+    if kind == 0 { three.ArcCurve.new() } else if kind == 1 { three.EllipseCurve.new() } else if kind == 2 { three.LineCurve.new() }
+    else if kind == 3 { three.LineCurve3.new() } else if kind == 4 { three.SplineCurve.new() } else if kind == 5 { three.CatmullRomCurve3.new() }
+    else if kind == 6 { three.CubicBezierCurve.new() } else if kind == 7 { three.CubicBezierCurve3.new() } else if kind == 8 { three.QuadraticBezierCurve.new() }
+    else if kind == 9 { three.QuadraticBezierCurve3.new() } else if kind == 10 { three.CurvePath.new() } else { three.Curve.new() }
+}
+// The JSON of each kind, and of a second curve that reads it. Then a Path, and a tube that its own JSON makes again.
+@export("curve_json")
+pub fn curve_json(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    for kind: u64 in 0..12 {
+        let c = jsonCurve(kind)
+        c.setArcLengthDivisions(40.0+kind.to_f64())
+        let text = c.toJSON()
+        putStr(text, mut out, mut cursor)
+        let back = emptyCurve(kind)
+        // The old lengths must go.
+        if kind < 11 { let _ = back.getLength() }
+        let _ = back.fromJSON(std.json.Value.parse(text) ?? return 0)
+        putStr(back.toJSON(), mut out, mut cursor)
+        if kind < 11 { put(mut out, mut cursor, back.getLength()) }
+        three.Curve.dispose(c)
+        three.Curve.dispose(back)
+    }
+    let p = three.Path.new()
+    let _ = p.moveTo(1.0, 2.0)
+    let _ = p.lineTo(3.0, 5.0)
+    let _ = p.quadraticCurveTo(4.0, 5.0, 6.0, 1.0)
+    let text = p.toJSON()
+    putStr(text, mut out, mut cursor)
+    let q = three.Path.new()
+    let _ = q.fromJSON(std.json.Value.parse(text) ?? return 0)
+    let _ = q.lineTo(9.0, 9.0)
+    putStr(q.toJSON(), mut out, mut cursor)
+    three.Path.dispose(p)
+    three.Path.dispose(q)
+    let tube = three.TubeGeometry.new(jsonCurve(5), 12.0, 0.5, 5.0, true)
+    let made = tube.toJSON()
+    three.BufferGeometry.dispose(tube)
+    let again = three.TubeGeometry.fromJSON(std.json.decode<three.TubeGeometryJSON>(made) ?? return 0)
+    putFlatGeometry(again, mut out, mut cursor)
+    three.BufferGeometry.dispose(again)
+    cursor.to_u32()
+}
+// Two shapes with one hole. The second one builds after dispose() and holes.clear() of the first one.
+@export("shared_holes")
+pub fn shared_holes(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    for turn: u32 in 0..2 {
+        let first = flatSquare(false, false)
+        let second = flatSquare(false, false)
+        let hole = three.Path.new()
+        let _ = hole.moveTo(-0.5, -0.5)
+        let _ = hole.lineTo(-0.5, 0.5)
+        let _ = hole.lineTo(0.5, 0.5)
+        three.ShapeHoles.push(three.Shape.holes(first), hole)
+        three.ShapeHoles.push(three.Shape.holes(second), hole)
+        if turn == 0 { three.Shape.dispose(first) } else { three.ShapeHoles.clear(three.Shape.holes(first)); three.Shape.dispose(first) }
+        let g = three.ShapeGeometry.new(second)
+        putFlatGeometry(g, mut out, mut cursor)
+        three.BufferGeometry.dispose(g)
+        three.Shape.dispose(second)
+    }
+    cursor.to_u32()
+}
+@export("flat_json_churn")
+pub fn flat_json_churn(count: u32) -> u32 {
+    let shape = flatSquare(false, false)
+    let map: Map<str, three.Shape> = Map.new()
+    map.insert(three.Shape.uuid(shape), shape)
+    let path = flatQuadraticPath()
+    let source = three.ExtrudeGeometry.new(shape, three.ExtrudeGeometryOptions { steps: .Some(2.0), extrudePath: .Some(path) })
+    let text = source.toJSON()
+    let hole = three.Path.new()
+    let _ = hole.moveTo(-0.5, -0.5)
+    let _ = hole.lineTo(-0.5, 0.5)
+    let _ = hole.lineTo(0.5, 0.5)
+    let json = hole.toJSON()
+    three.Path.dispose(hole)
+    for _i: u32 in 0..count {
+        let a = three.ExtrudeGeometry.fromJSON(std.json.decode<three.ExtrudeGeometryJSON>(text) ?? return 0, map)
+        let b = three.BufferGeometry.duplicate(a)
+        three.BufferGeometry.dispose(a)
+        three.BufferGeometry.dispose(b)
+        let one = flatSquare(false, false)
+        let two = flatSquare(false, false)
+        let shared = three.Path.new().fromJSON(std.json.Value.parse(json) ?? return 0)
+        three.ShapeHoles.push(three.Shape.holes(one), shared)
+        three.ShapeHoles.push(three.Shape.holes(two), shared)
+        let copy = three.Shape.duplicate(two)
+        three.Shape.dispose(one)
+        three.Shape.dispose(two)
+        three.Shape.dispose(copy)
+    }
+    three.BufferGeometry.dispose(source)
+    three.Curve.dispose(path)
+    three.Shape.dispose(shape)
+    1
 }

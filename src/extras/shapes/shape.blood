@@ -14,7 +14,7 @@ priv struct ShapeExtra {
 }
 
 // A Copy handle: every copy sees the same uuid and holes. dispose() frees the path, its made
-// segments and its holes.
+// segments, and each hole that no other shape has.
 @derive(Copy) pub struct Shape { priv path: Path, priv extra: u64 = 0 }
 
 priv fn shapeExtra(s: Shape) -> std.web.Ref<ShapeExtra> { refFrom<ShapeExtra>(s.extra) }
@@ -27,6 +27,10 @@ priv fn curveAlive(c: Curve) -> bool { c.cell != 0 && std.web.load<u64>(c.cell) 
 priv fn pathLive(p: Path) { let _ = dataOf(p.curve) }
 priv fn shapeLive(s: Shape) { pathLive(s.path) }
 
+// A path in shape.holes or shapePath.subPaths belongs to all owners that have it, and goes with the last one.
+priv fn holdPath(p: Path) { editCurve(p.curve) { mut d => { d.parents += 1; d.made = true } } }
+priv fn releasePaths(paths: Vec<Path>) { releaseCurves([p.curve for p in paths]) }
+
 pub fn Shape.new(points: Option<[Vector2]> = .None) -> Shape {
     let path = Path.new(points)
     editCurve(path.curve) { mut d => { d.type = "Shape" } }
@@ -38,7 +42,7 @@ pub fn Shape.dispose(s: Shape) {
     shapeLive(s)
     let extra = shapeExtra(s)
     let holes = extra.edit { e => std.mem.take(mut e.holes) }
-    for hole in holes { if curveAlive(hole.curve) { Path.dispose(hole) } }
+    releasePaths(holes)
     Path.dispose(s.path)
     std.web.Ref.free(extra)
 }
@@ -108,10 +112,14 @@ pub fn Shape.copyFrom(s: Shape, source: Shape) -> Shape {
     let _ = Path.copyFrom(s.path, source.path)
     let sourceHoles = shapeExtra(source).edit { e => e.holes.clone() }
     let copied: Vec<Path> = Vec.with_capacity(sourceHoles.len())
-    for hole in sourceHoles { copied.push(Path.duplicate(hole)) }
+    for hole in sourceHoles {
+        let own = Path.duplicate(hole)
+        holdPath(own)
+        copied.push(own)
+    }
     let extra = shapeExtra(s)
     let old = extra.edit { e => std.mem.take(mut e.holes) }
-    for hole in old { if curveAlive(hole.curve) { Path.dispose(hole) } }
+    releasePaths(old)
     extra.edit { mut e => { e.holes = copied.clone() } }
     s
 }
@@ -122,8 +130,7 @@ pub fn Shape.duplicate(s: Shape) -> Shape {
     copy
 }
 
-// shape.holes: the holes of a shape, live like geometry.attributes. A Shape owns its holes and
-// dispose() disposes them.
+// shape.holes: the holes of a shape, live like geometry.attributes. Two shapes can have one hole.
 @derive(Copy) pub struct ShapeHoles { priv shape: Shape, priv next: u64 = 0 }
 
 pub fn Shape.holes(s: Shape) -> ShapeHoles { shapeLive(s); ShapeHoles { shape: s, next: 0 } }
@@ -140,7 +147,7 @@ pub fn ShapeHoles.at(h: ShapeHoles, index: u64) -> Path {
 
 pub fn ShapeHoles.push(h: ShapeHoles, path: Path) {
     shapeLive(h.shape)
-    pathLive(path)
+    holdPath(path)
     let extra = shapeExtra(h.shape)
     extra.edit { mut e => e.holes.push(path) }
 }
@@ -149,7 +156,7 @@ pub fn ShapeHoles.clear(h: ShapeHoles) {
     shapeLive(h.shape)
     let extra = shapeExtra(h.shape)
     let old = extra.edit { e => std.mem.take(mut e.holes) }
-    for hole in old { if curveAlive(hole.curve) { Path.dispose(hole) } }
+    releasePaths(old)
 }
 
 impl std.Iter<Path> for ShapeHoles {
@@ -217,7 +224,7 @@ pub fn ShapePath.dispose(sp: ShapePath) {
     spLive(sp)
     let state = spState(sp)
     let subs = state.edit { s => std.mem.take(mut s.subPaths) }
-    for p in subs { if curveAlive(p.curve) { Path.dispose(p) } }
+    releasePaths(subs)
     std.web.Ref.free(state)
     Curve.dispose(sp.token)
 }
@@ -257,7 +264,7 @@ pub fn ShapePathSubPaths.at(list: ShapePathSubPaths, index: u64) -> Path {
 }
 pub fn ShapePathSubPaths.push(list: ShapePathSubPaths, path: Path) {
     spLive(list.owner)
-    shapePathCheckPath(path)
+    holdPath(path)
     spState(list.owner).edit { mut s => s.subPaths.push(path) }
 }
 impl std.Iter<Path> for ShapePathSubPaths {
@@ -281,6 +288,7 @@ pub fn ShapePath.moveTo(sp: ShapePath, x: f64, y: f64) -> ShapePath {
     spLive(sp)
     let p = Path.new()
     let _ = Path.moveTo(p, x, y)
+    holdPath(p)
     spState(sp).edit { mut s => {
         s.currentPath = .Some(p)
         s.subPaths.push(p)

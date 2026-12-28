@@ -26,9 +26,23 @@ pub struct ExtrudeGeometryParameters {
     options: ExtrudeGeometryOptions
 }
 
+// What toJSON() writes. std.json.decode<ExtrudeGeometryJSON>(text) reads it. A UVGenerator has no JSON.
+@derive(std.Json)
+pub struct ExtrudeGeometryOptionsJSON {
+    pub curveSegments: Option<f64> = .None
+    pub steps: Option<f64> = .None
+    pub depth: Option<f64> = .None
+    pub bevelEnabled: Option<bool> = .None
+    pub bevelThickness: Option<f64> = .None
+    pub bevelSize: Option<f64> = .None
+    pub bevelOffset: Option<f64> = .None
+    pub bevelSegments: Option<f64> = .None
+    pub extrudePath: Option<std.json.Value> = .None
+}
+@derive(std.Json)
 pub struct ExtrudeGeometryJSON {
-    shapes: Vec<str>
-    options: ExtrudeGeometryOptions = ExtrudeGeometryOptions {}
+    pub shapes: Vec<str>
+    pub options: ExtrudeGeometryOptionsJSON = ExtrudeGeometryOptionsJSON {}
 }
 
 // What the geometry keeps of its constructor arguments. options is the app's options value with
@@ -37,6 +51,8 @@ pub struct ExtrudeGeometryData {
     shapes: Vec<Shape>
     options: ExtrudeGeometryOptions
     ownsShapes: bool = false
+    // True when fromJSON() made options.extrudePath.
+    ownsPath: bool = false
 }
 
 const EXTRUDE_GEOMETRY_DEFAULT_POINTS: [Vector2; 4] = [
@@ -496,20 +512,20 @@ priv fn extrudeAddShape(mut b: ExtrudeBuild, shape: Shape, options: ExtrudeGeome
 // Blood has no generic parameter defaults: new() always takes the Shape or the list of Shapes.
 // newDefault() builds the r188 default square.
 pub fn ExtrudeGeometry.new<S: ShapeSource>(shapes: S, options: ExtrudeGeometryOptions = ExtrudeGeometryOptions {}) -> BufferGeometry {
-    extrudeGeometryBuild(S.shapeList(shapes), options)
+    extrudeGeometryBuild(S.shapeList(shapes), options, false)
 }
 
 pub fn ExtrudeGeometry.newDefault(options: ExtrudeGeometryOptions = ExtrudeGeometryOptions {}) -> BufferGeometry {
-    extrudeGeometryBuild(defaultExtrudeGeometryList(DefaultExtrudeGeometrySource {}), options)
+    extrudeGeometryBuild(defaultExtrudeGeometryList(DefaultExtrudeGeometrySource {}), options, false)
 }
 
-priv fn extrudeGeometryBuild(input: ShapeList, options: ExtrudeGeometryOptions) -> BufferGeometry {
+priv fn extrudeGeometryBuild(input: ShapeList, options: ExtrudeGeometryOptions, ownsPath: bool) -> BufferGeometry {
     let g = BufferGeometry.new()
     let kept = listed(input.shapes, input.many, input.owned)
     geomEdit(g) { s =>
         s.typeName = "ExtrudeGeometry".clone()
         s.shapeParameters = .Some(ShapeParameters.Extrude(ExtrudeGeometryData {
-            shapes: kept.shapes.clone(), options: options.clone(), ownsShapes: input.owned
+            shapes: kept.shapes.clone(), options: options.clone(), ownsShapes: input.owned, ownsPath
         }))
     }
     let generator = options.UVGenerator ?? worldUVGenerator()
@@ -544,7 +560,13 @@ pub fn ExtrudeGeometry.fromJSON(data: ExtrudeGeometryJSON, shapes: Map<str, Shap
     for id in data.shapes {
         if shapes.get_cloned_str(id) is .Some(shape) { geometryShapes.push(shape) }
     }
-    ExtrudeGeometry.new(geometryShapes, data.options)
+    let o = data.options
+    let extrudePath: Option<Curve> = .None
+    if o.extrudePath is .Some(json) { extrudePath = .Some(curveOfJson(json)) }
+    extrudeGeometryBuild(listed(geometryShapes, true, false), ExtrudeGeometryOptions {
+        curveSegments: o.curveSegments, steps: o.steps, depth: o.depth, bevelEnabled: o.bevelEnabled, bevelThickness: o.bevelThickness
+        bevelSize: o.bevelSize, bevelOffset: o.bevelOffset, bevelSegments: o.bevelSegments, extrudePath
+    }, extrudePath is .Some(_))
 }
 
 // The options object of ExtrudeGeometry.toJSON: only the fields the app set. r188 copies functions
