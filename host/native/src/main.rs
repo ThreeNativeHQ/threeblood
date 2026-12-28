@@ -502,6 +502,12 @@ impl AppThread {
         }
     }
 
+    /// The app thread waits with a frame from before the device loss. The app sees the loss in the frame after it.
+    fn recv_after_loss(&self) -> Result<Packet, String> {
+        self.recycle(self.recv()?);
+        self.recv()
+    }
+
     fn recycle(&self, packet: Packet) {
         if let Some(sender) = &self.recycle {
             let _ = sender.send(packet);
@@ -558,7 +564,7 @@ impl Feed {
             }
             Feed::Threaded { app, packet } => {
                 painter.exec.collect(wait);
-                *packet = Some(app.recv()?);
+                *packet = Some(if painter.inbox.is_lost() { app.recv_after_loss()? } else { app.recv()? });
                 Ok(16)
             }
         }
@@ -711,6 +717,7 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
 }
 
 fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32, u32, Vec<u8>), String> {
+    // A new texture for each frame, as the canvas of a window has.
     let mut target: Option<wgpu::Texture> = None;
     for _ in 0..env.frames.max(1) {
         let count = feed.pull(env.freeze * 1000.0, painter, true)?;
@@ -719,23 +726,21 @@ fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32
         if width == 0 || height == 0 {
             return Err("frame has zero size".into());
         }
-        if target.as_ref().is_none_or(|t| t.width() != width || t.height() != height) {
-            target = Some(painter.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("capture"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-                texture_binding_view_dimension: None,
-            }));
-        }
+        target = Some(painter.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            texture_binding_view_dimension: None,
+        }));
         let result = painter.draw(words, target.as_ref().unwrap());
         feed.release();
         result?;
@@ -900,7 +905,7 @@ impl MeasureApp {
             wgpu::PresentMode::AutoVsync
         };
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: config_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width,
@@ -1231,6 +1236,37 @@ mod tests {
         let mut packet = Packet { words: vec![0, 0, 0], app_ms: 0.0 };
         packet.move_in(0, 0);
         assert_eq!(packet.words, [3, 0, 0]);
+    }
+
+    #[test]
+    fn the_app_thread_sees_a_device_loss() {
+        let inbox = Arc::<Inbox>::default();
+        let (frames, received) = mpsc::sync_channel(0);
+        let (recycle, _packets) = mpsc::channel();
+        let (made, first) = mpsc::channel();
+        let input = inbox.clone();
+        let handle = std::thread::spawn(move || {
+            loop {
+                let mut words = vec![0; 64];
+                input.feed(&mut words);
+                let _ = made.send(());
+                if frames.send(Incoming::Frame(Packet { words, app_ms: 0.0 })).is_err() {
+                    return None;
+                }
+            }
+        });
+        let mut app = AppThread {
+            ready: None,
+            frames: Some(received),
+            recycle: Some(recycle),
+            size: Arc::default(),
+            stop: Arc::default(),
+            handle: Some(handle),
+        };
+        first.recv().unwrap();
+        inbox.device_lost("gone");
+        assert_ne!(app.recv_after_loss().unwrap().words[0], 0);
+        app.shutdown();
     }
 
     #[test]
