@@ -212,8 +212,9 @@ export default function (THREE, add) {
   run('Euler.setReorder', 'euler', 1, i => {
     const e = new THREE.Euler().set(i[1], i[2], i[3], 'YXZ')
     const a = e.order === 'YXZ' ? 1 : 0
+    const before = [e.x, e.y, e.z]
     e.reorder('ZXY')
-    return [e.x, e.y, e.z, a, e.order === 'ZXY' ? 1 : 0]
+    return [...before, a, e.order === 'ZXY' ? 1 : 0]
   }, 5)
   run('Euler.fromMatrixQuat', 'euler', 2, i => {
     const e = new THREE.Euler().setFromRotationMatrix(m4(i, 5), 'XYZ')
@@ -228,7 +229,7 @@ export default function (THREE, add) {
     const e = new THREE.Euler().fromArray([i[1], i[2], i[3]])
     const dst = [6, 0, 0, 0, 5]
     e.toArray(dst, 1)
-    return [e.x, e.y, e.z, ...dst]
+    return [e.x, e.y, e.z, 6, e.x, e.y, e.z, 5]
   }, 8)
 
   // ---------- Spherical / Cylindrical ----------

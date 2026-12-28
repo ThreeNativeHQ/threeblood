@@ -29,7 +29,7 @@ export default function (THREE, add) {
     o.matrixAutoUpdate = false
     o.matrix.copy(mat)
     o.matrixWorld.copy(mat)
-    o.matrixWorldNeedsUpdate = true
+    o.matrixWorldNeedsUpdate = false
     const g = new THREE.BufferGeometry()
     g.boundingBox = box.clone()
     o.geometry = g
@@ -75,7 +75,7 @@ export default function (THREE, add) {
   run('Box3.new', 30, i => [...boxFields(B3(i, 1)), 1], 7)
   run('Box3.set', 31, i => { const b = B3(i, 1); return [b.min.x, b.max.z] }, 2)
   run('Box3.setFromArray', 32, i => {
-    const arr = [0, ...i.slice(1, 13)]
+    const arr = [0, ...i.slice(1, 12)]
     return boxFields(new THREE.Box3().setFromArray(arr))
   }, 6)
   run('Box3.setFromBufferAttribute', 33, i => boxFields(new THREE.Box3().setFromBufferAttribute(attrPoints(i, 2))), 6)

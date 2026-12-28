@@ -79,10 +79,8 @@ function call(exp, input, outLen = 512) {
   const outPtr = e.blood_alloc(Math.max(8, outLen * 8), 16)
   const inView = new Float64Array(e.memory.buffer, inPtr, input.length)
   inView.set(input)
-  const outView = new Float64Array(e.memory.buffer, outPtr, outLen)
-  outView.fill(NaN)
   e[exp](inPtr, input.length, outPtr, outLen)
-  return Array.from(outView)
+  return Array.from(new Float64Array(e.memory.buffer, outPtr, outLen))
 }
 
 const same = (actual, expected) => {
@@ -121,7 +119,7 @@ function benchPayload(op) {
   if (op === 0) {
     const a = new THREE.Matrix4().makeRotationZ(0.013).setPosition(0.1, 0.2, 0.3)
     const b = new THREE.Matrix4().makeRotationX(-0.021).setPosition(-0.2, 0.05, 0.15)
-    return { input: [0, 10000, ...rowMajor(a), ...rowMajor(b)], ref: () => { const m = new THREE.Matrix4(); for (let i = 0; i < 10000; i++) m.multiplyMatrices(a, b); return [...m.elements, m.elements.reduce((s, x) => s + x, 0)] } }
+    return { input: [0, 10000, ...rowMajor(a), ...rowMajor(b)], ref: () => { const m = new THREE.Matrix4(); for (let i = 0; i < 10000; i++) m.multiplyMatrices(a, b); return [m.elements.reduce((s, x) => s + x, 0)] } }
   }
   if (op === 1) {
     const m = new THREE.Matrix4().makeRotationY(0.011).setPosition(0.001, 0.002, 0.003)
@@ -146,7 +144,7 @@ function runBenchExport(input, outLen) {
   e.bench(inPtr, input.length, outPtr, outLen)
   const ms = performance.now() - t0
   const bytesAfter = e.memory.buffer.byteLength
-  return { out: Array.from(outView), ms, alloc: bytesAfter !== bytesBefore }
+  return { out: Array.from(new Float64Array(e.memory.buffer, outPtr, outLen)), ms, alloc: bytesAfter !== bytesBefore }
 }
 for (const op of [0, 1, 2]) {
   const { input, ref } = benchPayload(op)

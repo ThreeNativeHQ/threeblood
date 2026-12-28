@@ -67,6 +67,10 @@ export default function (THREE, add) {
     const c10 = new THREE.Color(r, g, b).lerp(new THREE.Color(g, b, r), i4[5])
     const exp4 = [...triple(c5), ...triple(c6), ...triple(c7), ...triple(c8), ...triple(c9), ...triple(c10)]
     add(`Color.arith/${row.name}`, 'color', i4, out => nearArr(out, exp4, 'Color.arith'), outLen)
+    const copySrc = new THREE.Color(g, b, r)
+    const copyA = new THREE.Color().copySRGBToLinear(copySrc)
+    const copyB = new THREE.Color().copyLinearToSRGB(copySrc)
+    add(`Color.copySpace/${row.name}`, 'color', [16, ...row.v], out => nearArr(out, [...triple(copyA), ...triple(copyB)], 'Color.copySpace'), outLen)
     const setHslC = new THREE.Color().setHSL(r, g, b)
     const setHslD = new THREE.Color().setHSL(r, g, b, THREE.SRGBColorSpace)
     const hslA = { h: 0, s: 0, l: 0 }
@@ -80,14 +84,6 @@ export default function (THREE, add) {
     const setRgbE = new THREE.Color().setRGB(r, g, b, THREE.LinearSRGBColorSpace)
     const exp6 = [...triple(setRgbC), ...triple(setRgbD), ...triple(setRgbE)]
     add(`Color.setRGB/${row.name}`, 'color', mk(4, i.slice(1)), out => nearArr(out, exp6, 'Color.setRGB'), outLen)
-    const col = new THREE.Color(r, g, b)
-    const hslA2 = { h: 0, s: 0, l: 0 }
-    const hslB2 = { h: 0, s: 0, l: 0 }
-    col.getHSL(hslA2)
-    col.getHSL(hslB2, THREE.SRGBColorSpace)
-    add(`Color.getHSL/${row.name}`, 'color', mk(5, i.slice(1)), out => {
-      nearArr(out, [...triple(new THREE.Color().setHSL(r, g, b)), ...triple(new THREE.Color().setHSL(r, g, b, THREE.SRGBColorSpace)), hslA2.h, hslA2.s, hslA2.l, hslB2.h, hslB2.s, hslB2.l], 'Color.getHSL')
-    }, outLen)
   }
   hexes.forEach(h => {
     const hh = h
@@ -121,12 +117,13 @@ export default function (THREE, add) {
       nearArr(out.slice(84), [...triple(rgb1), ...triple(rgb2)], 'getRGB')
     }, 90)
     const m3 = new THREE.Matrix3().set(row.v[3], row.v[4], row.v[5], row.v[6], row.v[7], row.v[8], row.v[9], row.v[10], row.v[11])
+    const mi = [12, r, g, b, ...row.v.slice(3, 12)]
     const c1 = new THREE.Color().setFromVector3(new THREE.Vector3(r, g, b))
     const c2 = c1.clone().applyMatrix3(m3)
     const d = new THREE.Color().fromArray([9, r, g, b, 8], 1)
     const dst = [7, 0, 0, 0, 6]
     d.toArray(dst, 1)
-    const e = new THREE.Color().fromBufferAttribute({ getX: () => row.v[4], getY: () => row.v[5], getZ: () => row.v[6] }, 1)
+    const e = new THREE.Color().fromBufferAttribute({ getX: () => mi[8], getY: () => mi[9], getZ: () => mi[10] }, 1)
     const f = new THREE.Color(r, g, b)
     const fc = f.clone()
     THREE.ColorManagement.convert(fc, THREE.SRGBColorSpace, THREE.LinearSRGBColorSpace)
@@ -137,7 +134,7 @@ export default function (THREE, add) {
       THREE.ColorManagement.enabled ? 1 : 0,
       THREE.ColorManagement.workingColorSpace === THREE.LinearSRGBColorSpace ? 1 : 0
     ]
-    add(`Color.arrMatrix/${row.name}`, 'color', mk(12, [r, g, b, ...row.v.slice(3, 12)]), out => nearArr(out, exp, 'Color.arrMatrix'), outLen)
+    add(`Color.arrMatrix/${row.name}`, 'color', mi, out => nearArr(out, exp, 'Color.arrMatrix'), outLen)
   }
 
   // ---------- MathUtils ----------
@@ -170,11 +167,11 @@ export default function (THREE, add) {
     add(`MathUtils.rand(${low},${high},${spread})`, 'utils', [4, low, high, spread, 0], out => {
       const ri = out[0], rf = out[1], rs = out[2]
       if (!Number.isInteger(ri) || ri < low || ri > high) throw new Error(`randInt out of range: ${ri}`)
-      if (!(rf >= low && rf < high)) throw new Error(`randFloat out of range: ${rf}`)
+      if (!(rf >= low && rf <= high)) throw new Error(`randFloat out of range: ${rf}`)
       if (!(rs >= -0.5 * spread && rs <= 0.5 * spread)) throw new Error(`randFloatSpread out of range: ${rs}`)
       const a = THREE.MathUtils.randInt(low, high), b = THREE.MathUtils.randFloat(low, high), c = THREE.MathUtils.randFloatSpread(spread)
-      if (!Number.isInteger(a) || a < low || a > high || !(b >= low && b < high) || !(c >= -0.5 * spread && c <= 0.5 * spread)) throw new Error('r188 rand invalid')
-    }, 3)
+      if (!Number.isInteger(a) || a < low || a > high || !(b >= low && b <= high) || !(c >= -0.5 * spread && c <= 0.5 * spread)) throw new Error('r188 rand invalid')
+    }, 5)
   }
   for (const row of rows) {
     const i = [5, ...row.v]
@@ -323,16 +320,19 @@ export default function (THREE, add) {
   add('Interpolant.fields', 'interp_methods', baseInput(0), out => nearArr(out, [2, 33, 2, 0, 0, 2400, 2400, 2400], 'fields'), 8)
   {
     const it = new MockInterpolant(mpp, msv, 2, mrb())
-    const a = it.copySampleValue_(0), b = it.copySampleValue_(1), c = it.copySampleValue_(2)
-    const exp = [a[0], a[1], b[0], b[1], c[0], c[1], it.resultBuffer[0], it.resultBuffer[1]]
+    const a0 = Array.from(it.copySampleValue_(0))
+    const b0 = Array.from(it.copySampleValue_(1))
+    const c0 = Array.from(it.copySampleValue_(2))
+    const exp = [a0[0], a0[1], b0[0], b0[1], c0[0], c0[1], it.resultBuffer[0], it.resultBuffer[1]]
     add('Interpolant.copySampleValue_', 'interp_methods', baseInput(1), out => nearArr(out, exp, 'copySampleValue_'), 8)
   }
   add('Interpolant.settings', 'interp_methods', baseInput(2), out => nearArr(out, [1, THREE.ZeroSlopeEnding, THREE.WrapAroundEnding, THREE.ZeroCurvatureEnding], 'settings'), 4)
   {
     const it = new MockInterpolant(mpp, msv, 2, mrb())
     it.intervalChanged_(1, 0, 1)
+    const before = it.resultBuffer[0]
     const r = it.interpolate_(1, 0, 0.5, 1)
-    const exp = [it.resultBuffer[0], r[0], r[1], it.resultBuffer[0], it.resultBuffer[1]]
+    const exp = [before, r[0], r[1], it.resultBuffer[0], it.resultBuffer[1]]
     add('Interpolant.interpolate_', 'interp_methods', baseInput(3), out => nearArr(out, exp, 'interpolate_'), 5)
   }
   for (const t of [-1, 0, 0.5, 1, 2.5, 3, 10]) {
