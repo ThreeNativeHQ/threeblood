@@ -22,8 +22,8 @@ Run the arm through `tools/gate.py` of threerust, so each engine has the same wi
 
 | Platform | ThreeBlood | Compare with |
 |---|---|---|
-| Native Linux, Vulkan, X11 | The app as a Linux library, drawn by a small `wgpu` host | threerust (also `wgpu`) and Godot |
-| Chromium, WebGPU | The app as Wasm | Three.js r188 |
+| Native Linux, Vulkan, X11 | The app as a Linux library, drawn by a small `wgpu` host | threerust (also `wgpu`), Godot, ThreeNative desktop |
+| Chromium, WebGPU | The app as Wasm | Three.js r188, ThreeNative web |
 
 Both ThreeBlood arms use the same app source, the same frame commands and the same `lit.wgsl`. Browser CPU time counts only the page thread, not the Chromium GPU process, so compare CPU times only inside a pair. This is the first piece of PRD-007. The rest of that PRD stays open.
 
@@ -44,6 +44,8 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 - **Instance, 4 bytes:** the object index, as a per-instance vertex attribute.
 - **Frame, 196 floats:** projection (0), view (16), ambient (32), sun color (36), sun direction in view space (40), `near, shadowFar, cascades, 0` (44), cascade start (48), cascade end (52), four world-to-shadow-texture matrices (56), normal bias (120), bias (124), texel size (128), four world-to-light-clip matrices (132). Matrices are column-major. Clip depth is 0 to 1.
 
+**ThreeNative.** João, 2026-12-27: "pull threenative data for the same exact test also". Its ledger (417 rows, checked 2026-12-27) has no row for this scene. The published rows (desktop 211 to 219 FPS, web 178 FPS, Godot 274 FPS) also have 300 physics bodies, fire, 16 local lights, sky and post effects. `rivals/threenative/` therefore runs `stress.mjs` on ThreeNative 0.3.44, and only those rows go into the comparison.
+
 ## Non-Goals
 
 - Textures, point lights, transparency or basic materials in a lit scene.
@@ -57,7 +59,7 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 - [ ] AC-3 [local] Cascade cameras and matrices at t = 10 s match r188. — proof: `node test/shadow.mjs` — Evidence: pending.
 - [ ] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: pending.
 - [ ] AC-8 [local] The unchanged app draws the same five images natively, at least 99% of pixels. — proof: `node test/stress.mjs native` — Evidence: pending.
-- [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: pending.
+- [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: pending.
 - [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: pending.
 - [ ] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: pending.
 
