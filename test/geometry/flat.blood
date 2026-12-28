@@ -1,0 +1,1320 @@
+// PRD-014 part c programs: Shape, ShapePath, ShapeUtils, ShapeGeometry, ExtrudeGeometry,
+// DataUtils and the Mesh/InstancedMesh queries. Every step has the same step in r188 in
+// test/geometry.mjs.
+namespace geometry_test
+
+// ---------- trace helpers ----------
+
+priv fn putCoords(pts: Vec<three.Vector2>, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, pts.len().to_f64())
+    for p in pts {
+        put(mut out, mut cursor, p.x)
+        put(mut out, mut cursor, p.y)
+    }
+}
+
+priv fn putFlatAttr(g: three.BufferGeometry, name: str, mut out: [f64], mut cursor: u64) {
+    match g.getAttribute(name) {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(a) => {
+            putBool(true, mut out, mut cursor)
+            putStr(three.TypedArray.typeName(a.array()), mut out, mut cursor)
+            putArray(a, mut out, mut cursor)
+        }
+    }
+}
+
+priv fn putFlatGeometry(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    putStr(g.type(), mut out, mut cursor)
+    let groups = g.groups()
+    put(mut out, mut cursor, groups.len().to_f64())
+    for grp in groups { putGroup(grp, mut out, mut cursor) }
+    putFlatAttr(g, "position", mut out, mut cursor)
+    putFlatAttr(g, "normal", mut out, mut cursor)
+    putFlatAttr(g, "uv", mut out, mut cursor)
+    match g.getIndex() {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(a) => {
+            putBool(true, mut out, mut cursor)
+            putStr(three.TypedArray.typeName(a.array()), mut out, mut cursor)
+            putArray(a, mut out, mut cursor)
+        }
+    }
+}
+
+priv fn putFaces(faces: Vec<[u32; 3]>, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, faces.len().to_f64())
+    for f in faces {
+        put(mut out, mut cursor, f[0].to_f64())
+        put(mut out, mut cursor, f[1].to_f64())
+        put(mut out, mut cursor, f[2].to_f64())
+    }
+}
+
+// ---------- shape builders, the same on both sides ----------
+
+priv fn flatSquareInto(s: three.Shape, closed: bool, clockwise: bool) {
+    if clockwise {
+        let _ = three.Shape.moveTo(s, -1.0, -1.0)
+        let _ = three.Shape.lineTo(s, -1.0, 1.0)
+        let _ = three.Shape.lineTo(s, 1.0, 1.0)
+        let _ = three.Shape.lineTo(s, 1.0, -1.0)
+        if closed { let _ = three.Shape.lineTo(s, -1.0, -1.0) }
+    } else {
+        let _ = three.Shape.moveTo(s, -1.0, -1.0)
+        let _ = three.Shape.lineTo(s, 1.0, -1.0)
+        let _ = three.Shape.lineTo(s, 1.0, 1.0)
+        let _ = three.Shape.lineTo(s, -1.0, 1.0)
+        if closed { let _ = three.Shape.lineTo(s, -1.0, -1.0) }
+    }
+}
+
+priv fn flatSquare(closed: bool, clockwise: bool) -> three.Shape {
+    let s = three.Shape.new()
+    flatSquareInto(s, closed, clockwise)
+    s
+}
+
+priv fn flatTriangle() -> three.Shape {
+    let s = three.Shape.new()
+    let _ = three.Shape.moveTo(s, 0.0, 0.0)
+    let _ = three.Shape.lineTo(s, 2.5, 0.0)
+    let _ = three.Shape.lineTo(s, 0.75, 1.8)
+    s
+}
+
+priv fn flatAddRectHole(s: three.Shape, x0: f64, y0: f64, x1: f64, y1: f64, clockwise: bool) {
+    let h = three.Path.new()
+    if clockwise {
+        let _ = three.Path.moveTo(h, x0, y0)
+        let _ = three.Path.lineTo(h, x0, y1)
+        let _ = three.Path.lineTo(h, x1, y1)
+        let _ = three.Path.lineTo(h, x1, y0)
+        let _ = three.Path.lineTo(h, x0, y0)
+    } else {
+        let _ = three.Path.moveTo(h, x0, y0)
+        let _ = three.Path.lineTo(h, x1, y0)
+        let _ = three.Path.lineTo(h, x1, y1)
+        let _ = three.Path.lineTo(h, x0, y1)
+        let _ = three.Path.lineTo(h, x0, y0)
+    }
+    three.ShapeHoles.push(three.Shape.holes(s), h)
+}
+
+priv fn flatCircleShape() -> three.Shape {
+    let s = three.Shape.new()
+    let _ = three.Shape.moveTo(s, 2.0, 0.0)
+    let _ = three.Shape.absarc(s, 0.0, 0.0, 2.0, 0.0, 6.283185307179586, false)
+    s
+}
+
+priv fn flatCurvyShape() -> three.Shape {
+    let s = three.Shape.new()
+    let _ = three.Shape.moveTo(s, 0.0, 0.0)
+    let _ = three.Shape.lineTo(s, 2.0, 0.0)
+    let _ = three.Shape.quadraticCurveTo(s, 2.5, 1.0, 2.0, 1.5)
+    let _ = three.Shape.bezierCurveTo(s, 1.5, 2.0, 0.8, 2.2, 0.6, 1.8)
+    let pts: Vec<three.Vector2> = Vec.with_capacity(2)
+    pts.push(three.Vector2.new(0.3, 1.5))
+    pts.push(three.Vector2.new(0.0, 1.0))
+    let _ = three.Shape.splineThru(s, pts.view_of())
+    s
+}
+
+priv fn flatBowtie() -> three.Shape {
+    let s = three.Shape.new()
+    let _ = three.Shape.moveTo(s, 0.0, 0.0)
+    let _ = three.Shape.lineTo(s, 1.0, 1.0)
+    let _ = three.Shape.lineTo(s, 1.0, 0.0)
+    let _ = three.Shape.lineTo(s, 0.0, 1.0)
+    s
+}
+
+priv fn flatTouching() -> three.Shape {
+    let s = three.Shape.new()
+    let _ = three.Shape.moveTo(s, 0.0, 0.0)
+    let _ = three.Shape.lineTo(s, 2.0, 0.0)
+    let _ = three.Shape.lineTo(s, 1.0, 1.0)
+    let _ = three.Shape.lineTo(s, 2.0, 2.0)
+    let _ = three.Shape.lineTo(s, 0.0, 2.0)
+    let _ = three.Shape.lineTo(s, 1.0, 1.0)
+    s
+}
+
+priv fn flatSquareWithHole(clockwiseHole: bool) -> three.Shape {
+    let s = flatSquare(false, false)
+    flatAddRectHole(s, -0.5, -0.5, 0.5, 0.5, clockwiseHole)
+    s
+}
+
+priv fn jsonFrom(text: str) -> std.json.Value {
+    try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+}
+
+// ---------- DataUtils ----------
+
+@export("half_utils")
+pub fn half_utils(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let vals: [f64; 24] = [0.0, -0.0, 1.0, -1.0, 0.5, 0.25, 65504.0, 65505.0, -65505.0, 1e10, -1e10,
+        std.f64.INFINITY, -std.f64.INFINITY, std.f64.NAN, 6.103515625e-05, 6.097555160522461e-05,
+        5.960464477539063e-08, 1e-8, -1e-8, 3.141592653589793, 2.718281828459045, 1234.5678, -0.000123456, 32768.0]
+    put(mut out, mut cursor, vals.len.to_f64())
+    for v in vals { put(mut out, mut cursor, three.DataUtils.toHalfFloat(v)) }
+    let bits: [u32; 16] = [0u32, 1, 2, 1023, 1024, 15360, 48128, 31743, 31744, 64512, 32256, 32768, 32769, 1023, 1024, 65535]
+    put(mut out, mut cursor, bits.len.to_f64())
+    for b in bits { put(mut out, mut cursor, three.DataUtils.fromHalfFloat(b.to_f64())) }
+    let sum = 0.0
+    let nans: u64 = 0
+    let negZero: u64 = 0
+    for i: u64 in 0..65536 {
+        let v = three.DataUtils.fromHalfFloat(i.to_f64())
+        if v != v {
+            nans += 1
+        } else {
+            sum += v
+            if v == 0.0 && 1.0 / v < 0.0 { negZero += 1 }
+        }
+    }
+    put(mut out, mut cursor, sum)
+    put(mut out, mut cursor, nans.to_f64())
+    put(mut out, mut cursor, negZero.to_f64())
+    // f32 bit patterns through toHalfFloat: exact sum of the bit patterns
+    let halfSum = 0.0
+    for i: u64 in 0..4096 {
+        let word = (i.to_u32() << 20) | (i.to_u32() * 65537u32) | 0x3f800000u32
+        let value = std.f32.from_bits(word).to_f64()
+        halfSum += three.DataUtils.toHalfFloat(value)
+    }
+    put(mut out, mut cursor, halfSum)
+    cursor.to_u32()
+}
+
+// ---------- Shape, ShapePath.toShapes and ShapeUtils ----------
+
+priv fn putShapes(shapes: Vec<three.Shape>, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, shapes.len().to_f64())
+    for s in shapes {
+        putStr(three.Shape.type(s), mut out, mut cursor)
+        let holes = three.Shape.holes(s)
+        let hn = holes.length()
+        put(mut out, mut cursor, hn.to_f64())
+        putCoords(three.Shape.getPoints(s, 12.0), mut out, mut cursor)
+        for j: u64 in 0..hn {
+            putCoords(three.Path.getPoints(holes.at(j), 12.0), mut out, mut cursor)
+        }
+    }
+}
+
+priv fn putShapesAndDispose(shapes: Vec<three.Shape>, mut out: [f64], mut cursor: u64) {
+    putShapes(shapes, mut out, mut cursor)
+    for s in shapes { three.Shape.dispose(s) }
+}
+
+priv fn emitShapePathCase(caseId: u64, mut out: [f64], mut cursor: u64) {
+    let sp = three.ShapePath.new()
+    if caseId == 0 {
+        let _ = three.ShapePath.moveTo(sp, 0.0, 0.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, 0.0)
+        let _ = three.ShapePath.lineTo(sp, 0.0, 2.0)
+    } else if caseId == 1 || caseId == 2 || caseId == 3 {
+        let _ = three.ShapePath.moveTo(sp, -2.0, -2.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, -2.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, 2.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, 2.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, -2.0)
+        if caseId == 1 {
+            // opposite winding: a hole in every fill rule
+            let _ = three.ShapePath.moveTo(sp, -1.0, -1.0)
+            let _ = three.ShapePath.lineTo(sp, -1.0, 1.0)
+            let _ = three.ShapePath.lineTo(sp, 1.0, 1.0)
+            let _ = three.ShapePath.lineTo(sp, 1.0, -1.0)
+            let _ = three.ShapePath.lineTo(sp, -1.0, -1.0)
+        } else {
+            // same winding: excluded by nonzero, a hole under evenodd
+            let _ = three.ShapePath.moveTo(sp, -1.0, -1.0)
+            let _ = three.ShapePath.lineTo(sp, 1.0, -1.0)
+            let _ = three.ShapePath.lineTo(sp, 1.0, 1.0)
+            let _ = three.ShapePath.lineTo(sp, -1.0, 1.0)
+            let _ = three.ShapePath.lineTo(sp, -1.0, -1.0)
+        }
+        if caseId == 3 {
+            three.ShapePath.setUserData(sp, jsonFrom("{\"style\":{\"fillRule\":\"evenodd\"}}"))
+        }
+    } else if caseId == 4 {
+        // outer, hole, and an island inside the hole
+        let _ = three.ShapePath.moveTo(sp, -3.0, -3.0)
+        let _ = three.ShapePath.lineTo(sp, 3.0, -3.0)
+        let _ = three.ShapePath.lineTo(sp, 3.0, 3.0)
+        let _ = three.ShapePath.lineTo(sp, -3.0, 3.0)
+        let _ = three.ShapePath.lineTo(sp, -3.0, -3.0)
+        let _ = three.ShapePath.moveTo(sp, -2.0, -2.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, 2.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, 2.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, -2.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, -2.0)
+        let _ = three.ShapePath.moveTo(sp, -1.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, 1.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, 1.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, -1.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, -1.0, -1.0)
+    } else if caseId == 5 {
+        // two disjoint equal-area squares: the stable sort keeps their order
+        let _ = three.ShapePath.moveTo(sp, -4.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, -4.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, -4.0, -1.0)
+        let _ = three.ShapePath.moveTo(sp, 2.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, 4.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, 4.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, -1.0)
+    } else if caseId == 6 {
+        // too short, collinear and a valid triangle
+        let _ = three.ShapePath.moveTo(sp, 0.0, 0.0)
+        let _ = three.ShapePath.lineTo(sp, 1.0, 0.0)
+        let _ = three.ShapePath.moveTo(sp, 0.0, 0.0)
+        let _ = three.ShapePath.lineTo(sp, 1.0, 0.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, 0.0)
+        let _ = three.ShapePath.moveTo(sp, -3.0, -3.0)
+        let _ = three.ShapePath.lineTo(sp, 3.0, -3.0)
+        let _ = three.ShapePath.lineTo(sp, 0.0, 3.0)
+    } else if caseId == 7 {
+        // curved outer and curved hole, opposite winding
+        let _ = three.ShapePath.moveTo(sp, 2.0, 0.0)
+        let _ = three.ShapePath.bezierCurveTo(sp, 2.0, 1.2, 1.2, 2.0, 0.0, 2.0)
+        let _ = three.ShapePath.bezierCurveTo(sp, -1.2, 2.0, -2.0, 1.2, -2.0, 0.0)
+        let _ = three.ShapePath.bezierCurveTo(sp, -2.0, -1.2, -1.2, -2.0, 0.0, -2.0)
+        let _ = three.ShapePath.bezierCurveTo(sp, 1.2, -2.0, 2.0, -1.2, 2.0, 0.0)
+        let _ = three.ShapePath.moveTo(sp, 1.0, 0.0)
+        let _ = three.ShapePath.quadraticCurveTo(sp, 0.0, -1.0, -1.0, 0.0)
+        let _ = three.ShapePath.quadraticCurveTo(sp, 0.0, 1.0, 1.0, 0.0)
+    }
+    putShapesAndDispose(three.ShapePath.toShapes(sp), mut out, mut cursor)
+    three.ShapePath.dispose(sp)
+}
+
+@export("shape_data")
+pub fn shape_data(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    // Shape
+    let s = three.Shape.new()
+    putStr(three.Shape.type(s), mut out, mut cursor)
+    let uuid = three.Shape.uuid(s)
+    putBool(uuid.len == 36, mut out, mut cursor)
+    putBool(three.Shape.uuid(s) == uuid, mut out, mut cursor)
+    put(mut out, mut cursor, three.Shape.holes(s).length().to_f64())
+    let pts: Vec<three.Vector2> = Vec.with_capacity(4)
+    pts.push(three.Vector2.new(0.0, 0.0))
+    pts.push(three.Vector2.new(2.0, 0.0))
+    pts.push(three.Vector2.new(2.0, 1.0))
+    pts.push(three.Vector2.new(0.0, 1.0))
+    let s2 = three.Shape.new(.Some(pts.view_of()))
+    putStr(three.Shape.type(s2), mut out, mut cursor)
+    putBool(three.Shape.uuid(s2) != uuid, mut out, mut cursor)
+    putCoords(three.Shape.getPoints(s2, 12.0), mut out, mut cursor)
+    let s3 = flatSquareWithHole(true)
+    flatAddRectHole(s3, 0.7, 0.7, 0.9, 0.9, false)
+    let ex = three.Shape.extractPoints(s3, 6.0)
+    putCoords(ex.shape, mut out, mut cursor)
+    put(mut out, mut cursor, ex.holes.len().to_f64())
+    for h in ex.holes { putCoords(h, mut out, mut cursor) }
+    let hp = three.Shape.getPointsHoles(s3, 4.0)
+    put(mut out, mut cursor, hp.len().to_f64())
+    for h in hp { putCoords(h, mut out, mut cursor) }
+    let dup = three.Shape.duplicate(s3)
+    putBool(three.Shape.uuid(dup) != three.Shape.uuid(s3), mut out, mut cursor)
+    put(mut out, mut cursor, three.Shape.holes(dup).length().to_f64())
+    putCoords(three.Shape.getPoints(dup, 12.0), mut out, mut cursor)
+    let dst = three.Shape.new()
+    let _ = three.Shape.copyFrom(dst, s3)
+    putBool(three.Shape.uuid(dst) != three.Shape.uuid(s3), mut out, mut cursor)
+    put(mut out, mut cursor, three.Shape.holes(dst).length().to_f64())
+    let sc = flatCurvyShape()
+    putCoords(three.Shape.getPoints(sc, 8.0), mut out, mut cursor)
+    let circle = flatCircleShape()
+    putCoords(three.Shape.getPoints(circle, 6.0), mut out, mut cursor)
+    three.Shape.dispose(s)
+    three.Shape.dispose(s2)
+    three.Shape.dispose(s3)
+    three.Shape.dispose(dup)
+    three.Shape.dispose(dst)
+    three.Shape.dispose(sc)
+    three.Shape.dispose(circle)
+
+    // ShapeUtils area and winding
+    let sq: Vec<three.Vector2> = Vec.with_capacity(4)
+    sq.push(three.Vector2.new(0.0, 0.0))
+    sq.push(three.Vector2.new(2.0, 0.0))
+    sq.push(three.Vector2.new(2.0, 2.0))
+    sq.push(three.Vector2.new(0.0, 2.0))
+    put(mut out, mut cursor, three.ShapeUtils.area(sq.view_of()))
+    putBool(three.ShapeUtils.isClockWise(sq.view_of()), mut out, mut cursor)
+    let cw: Vec<three.Vector2> = Vec.with_capacity(4)
+    cw.push(three.Vector2.new(0.0, 0.0))
+    cw.push(three.Vector2.new(0.0, 2.0))
+    cw.push(three.Vector2.new(2.0, 2.0))
+    cw.push(three.Vector2.new(2.0, 0.0))
+    put(mut out, mut cursor, three.ShapeUtils.area(cw.view_of()))
+    putBool(three.ShapeUtils.isClockWise(cw.view_of()), mut out, mut cursor)
+    let none: Vec<three.Vector2> = Vec.new()
+    put(mut out, mut cursor, three.ShapeUtils.area(none.view_of()))
+    putBool(three.ShapeUtils.isClockWise(none.view_of()), mut out, mut cursor)
+
+    // ShapeUtils.triangulateShape
+    // 1: square
+    let t1: Vec<three.Vector2> = Vec.with_capacity(4)
+    t1.push(three.Vector2.new(0.0, 0.0))
+    t1.push(three.Vector2.new(2.0, 0.0))
+    t1.push(three.Vector2.new(2.0, 2.0))
+    t1.push(three.Vector2.new(0.0, 2.0))
+    let noHoles: Vec<Vec<three.Vector2>> = Vec.new()
+    putFaces(three.ShapeUtils.triangulateShape(t1.view_of(), noHoles), mut out, mut cursor)
+    // 2: L shape
+    let t2: Vec<three.Vector2> = Vec.with_capacity(6)
+    t2.push(three.Vector2.new(0.0, 0.0))
+    t2.push(three.Vector2.new(2.0, 0.0))
+    t2.push(three.Vector2.new(2.0, 1.0))
+    t2.push(three.Vector2.new(1.0, 1.0))
+    t2.push(three.Vector2.new(1.0, 2.0))
+    t2.push(three.Vector2.new(0.0, 2.0))
+    putFaces(three.ShapeUtils.triangulateShape(t2.view_of(), noHoles), mut out, mut cursor)
+    // 3: square with a hole
+    let t3: Vec<three.Vector2> = Vec.with_capacity(4)
+    t3.push(three.Vector2.new(0.0, 0.0))
+    t3.push(three.Vector2.new(4.0, 0.0))
+    t3.push(three.Vector2.new(4.0, 4.0))
+    t3.push(three.Vector2.new(0.0, 4.0))
+    let t3Holes: Vec<Vec<three.Vector2>> = Vec.with_capacity(1)
+    let hole3: Vec<three.Vector2> = Vec.with_capacity(4)
+    hole3.push(three.Vector2.new(1.0, 1.0))
+    hole3.push(three.Vector2.new(1.0, 3.0))
+    hole3.push(three.Vector2.new(3.0, 3.0))
+    hole3.push(three.Vector2.new(3.0, 1.0))
+    t3Holes.push(hole3)
+    putFaces(three.ShapeUtils.triangulateShape(t3.view_of(), t3Holes), mut out, mut cursor)
+    // 4: duplicated end point
+    let t4: Vec<three.Vector2> = Vec.with_capacity(5)
+    t4.push(three.Vector2.new(0.0, 0.0))
+    t4.push(three.Vector2.new(2.0, 0.0))
+    t4.push(three.Vector2.new(2.0, 2.0))
+    t4.push(three.Vector2.new(0.0, 2.0))
+    t4.push(three.Vector2.new(0.0, 0.0))
+    putFaces(three.ShapeUtils.triangulateShape(t4.view_of(), noHoles), mut out, mut cursor)
+    // 5: bowtie and touching
+    let t5: Vec<three.Vector2> = Vec.with_capacity(4)
+    t5.push(three.Vector2.new(0.0, 0.0))
+    t5.push(three.Vector2.new(1.0, 1.0))
+    t5.push(three.Vector2.new(1.0, 0.0))
+    t5.push(three.Vector2.new(0.0, 1.0))
+    putFaces(three.ShapeUtils.triangulateShape(t5.view_of(), noHoles), mut out, mut cursor)
+    let t6: Vec<three.Vector2> = Vec.with_capacity(6)
+    t6.push(three.Vector2.new(0.0, 0.0))
+    t6.push(three.Vector2.new(2.0, 0.0))
+    t6.push(three.Vector2.new(1.0, 1.0))
+    t6.push(three.Vector2.new(2.0, 2.0))
+    t6.push(three.Vector2.new(0.0, 2.0))
+    t6.push(three.Vector2.new(1.0, 1.0))
+    putFaces(three.ShapeUtils.triangulateShape(t6.view_of(), noHoles), mut out, mut cursor)
+    // 6: empty
+    let t0: Vec<three.Vector2> = Vec.new()
+    putFaces(three.ShapeUtils.triangulateShape(t0.view_of(), noHoles), mut out, mut cursor)
+
+    // ShapePath basics
+    let sp = three.ShapePath.new()
+    putStr(three.ShapePath.type(sp), mut out, mut cursor)
+    let col = three.ShapePath.color(sp)
+    put(mut out, mut cursor, col.r)
+    put(mut out, mut cursor, col.g)
+    put(mut out, mut cursor, col.b)
+    putBool(three.ShapePath.currentPath(sp) is .None, mut out, mut cursor)
+    put(mut out, mut cursor, three.ShapePath.subPaths(sp).length().to_f64())
+    putStr(std.json.encode(three.ShapePath.userData(sp)), mut out, mut cursor)
+    let _ = three.ShapePath.moveTo(sp, 0.0, 0.0)
+    let _ = three.ShapePath.lineTo(sp, 1.0, 0.0)
+    let _ = three.ShapePath.quadraticCurveTo(sp, 1.5, 0.5, 1.0, 1.0)
+    let _ = three.ShapePath.bezierCurveTo(sp, 0.5, 1.5, 0.0, 1.0, 0.0, 0.0)
+    let spts: Vec<three.Vector2> = Vec.with_capacity(2)
+    spts.push(three.Vector2.new(-0.5, 0.5))
+    spts.push(three.Vector2.new(-1.0, 0.0))
+    let _ = three.ShapePath.splineThru(sp, spts.view_of())
+    let subs = three.ShapePath.subPaths(sp)
+    put(mut out, mut cursor, subs.length().to_f64())
+    let cur = three.ShapePath.currentPath(sp)
+    putBool(cur is .Some(_), mut out, mut cursor)
+    if cur is .Some(cp) { putCoords(three.Path.getPoints(cp, 5.0), mut out, mut cursor) }
+    three.ShapePath.setColor(sp, three.Color.new(0.25, 0.5, 0.75))
+    let col2 = three.ShapePath.color(sp)
+    put(mut out, mut cursor, col2.r)
+    put(mut out, mut cursor, col2.g)
+    put(mut out, mut cursor, col2.b)
+    three.ShapePath.setUserData(sp, jsonFrom("{\"style\":{\"fillRule\":\"evenodd\"}}"))
+    putStr(std.json.encode(three.ShapePath.userData(sp)), mut out, mut cursor)
+    for i: u64 in 0..subs.length() {
+        putCoords(three.Path.getPoints(subs.at(i), 3.0), mut out, mut cursor)
+    }
+    three.ShapePath.dispose(sp)
+
+    // ShapePath.toShapes cases
+    emitShapePathCase(0, mut out, mut cursor)
+    emitShapePathCase(1, mut out, mut cursor)
+    emitShapePathCase(2, mut out, mut cursor)
+    emitShapePathCase(3, mut out, mut cursor)
+    emitShapePathCase(4, mut out, mut cursor)
+    emitShapePathCase(5, mut out, mut cursor)
+    emitShapePathCase(6, mut out, mut cursor)
+    emitShapePathCase(7, mut out, mut cursor)
+    cursor.to_u32()
+}
+
+// ---------- ShapeGeometry ----------
+
+priv fn putShapeGeometryParams(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    match three.ShapeGeometry.parameters(g) {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(p) => {
+            putBool(true, mut out, mut cursor)
+            put(mut out, mut cursor, p.curveSegments)
+            put(mut out, mut cursor, p.shapes.len().to_f64())
+            if p.shapes.len() > 0 { putCoords(three.Shape.getPoints(p.shapes[0], 12.0), mut out, mut cursor) }
+        }
+    }
+}
+
+priv fn putShapeGeometryCase(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    putFlatGeometry(g, mut out, mut cursor)
+    putShapeGeometryParams(g, mut out, mut cursor)
+}
+
+@export("shape_geometry")
+pub fn shape_geometry(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    // 1: default triangle
+    let g1 = three.ShapeGeometry.newDefault()
+    putShapeGeometryCase(g1, mut out, mut cursor)
+    three.BufferGeometry.dispose(g1)
+
+    // 2: single open triangle, default curveSegments
+    let tri = flatTriangle()
+    let g2 = three.ShapeGeometry.new(tri)
+    putShapeGeometryCase(g2, mut out, mut cursor)
+    three.BufferGeometry.dispose(g2)
+    three.Shape.dispose(tri)
+
+    // 3: closed triangle (duplicate end point)
+    let tris = three.Shape.new()
+    let _ = three.Shape.moveTo(tris, 0.0, 0.0)
+    let _ = three.Shape.lineTo(tris, 2.0, 0.0)
+    let _ = three.Shape.lineTo(tris, 0.0, 2.0)
+    let _ = three.Shape.lineTo(tris, 0.0, 0.0)
+    let g3 = three.ShapeGeometry.new(tris, 8.0)
+    putShapeGeometryCase(g3, mut out, mut cursor)
+    three.BufferGeometry.dispose(g3)
+    three.Shape.dispose(tris)
+
+    // 4: circle arc with curveSegments 5
+    let circle = flatCircleShape()
+    let g4 = three.ShapeGeometry.new(circle, 5.0)
+    putShapeGeometryCase(g4, mut out, mut cursor)
+    three.BufferGeometry.dispose(g4)
+    three.Shape.dispose(circle)
+
+    // 5: square with a hole
+    let holed = flatSquareWithHole(true)
+    let g5 = three.ShapeGeometry.new(holed)
+    putShapeGeometryCase(g5, mut out, mut cursor)
+    three.BufferGeometry.dispose(g5)
+    three.Shape.dispose(holed)
+
+    // 6: hole drawn in the same winding as the outer contour
+    let sameHole = flatSquareWithHole(false)
+    let g6 = three.ShapeGeometry.new(sameHole, 12.0)
+    putShapeGeometryCase(g6, mut out, mut cursor)
+    three.BufferGeometry.dispose(g6)
+    three.Shape.dispose(sameHole)
+
+    // 7: list of shapes, one group each
+    let list: Vec<three.Shape> = Vec.with_capacity(2)
+    let mA = flatTriangle()
+    let mB = flatSquareWithHole(true)
+    list.push(mA)
+    list.push(mB)
+    let g7 = three.ShapeGeometry.new(list, 8.0)
+    putShapeGeometryCase(g7, mut out, mut cursor)
+    three.BufferGeometry.dispose(g7)
+    three.Shape.dispose(mA)
+    three.Shape.dispose(mB)
+
+    // 8: empty list and empty shape
+    let emptyList: Vec<three.Shape> = Vec.new()
+    let g8 = three.ShapeGeometry.new(emptyList, 12.0)
+    putShapeGeometryCase(g8, mut out, mut cursor)
+    three.BufferGeometry.dispose(g8)
+    let emptyShape = three.Shape.new()
+    let g9 = three.ShapeGeometry.new(emptyShape)
+    putShapeGeometryCase(g9, mut out, mut cursor)
+    three.BufferGeometry.dispose(g9)
+    three.Shape.dispose(emptyShape)
+
+    // 9: single point and self contact
+    let one = three.Shape.new()
+    let _ = three.Shape.moveTo(one, 1.0, 2.0)
+    let g10 = three.ShapeGeometry.new(one)
+    putShapeGeometryCase(g10, mut out, mut cursor)
+    three.BufferGeometry.dispose(g10)
+    three.Shape.dispose(one)
+    let bow = flatBowtie()
+    let g11 = three.ShapeGeometry.new(bow)
+    putShapeGeometryCase(g11, mut out, mut cursor)
+    three.BufferGeometry.dispose(g11)
+    three.Shape.dispose(bow)
+    let touch = flatTouching()
+    let g12 = three.ShapeGeometry.new(touch)
+    putShapeGeometryCase(g12, mut out, mut cursor)
+    three.BufferGeometry.dispose(g12)
+    three.Shape.dispose(touch)
+
+    // 10: duplicate of the default geometry outlives the original
+    let d = three.ShapeGeometry.newDefault()
+    let cp = three.BufferGeometry.duplicate(d)
+    three.BufferGeometry.dispose(d)
+    putShapeGeometryCase(cp, mut out, mut cursor)
+    three.BufferGeometry.dispose(cp)
+
+    // 11: copyFrom a custom shape into a default geometry
+    let srcShape = flatSquare(false, false)
+    let srcG = three.ShapeGeometry.new(srcShape, 4.0)
+    let dst = three.ShapeGeometry.newDefault()
+    let _ = three.BufferGeometry.copyFrom(dst, srcG)
+    putShapeGeometryCase(dst, mut out, mut cursor)
+    three.BufferGeometry.dispose(dst)
+    three.BufferGeometry.dispose(srcG)
+    three.Shape.dispose(srcShape)
+
+    // 12: fromJSON
+    let fjShape = flatTriangle()
+    let fjUuid = three.Shape.uuid(fjShape)
+    let fjIds: Vec<str> = Vec.with_capacity(1)
+    fjIds.push(fjUuid)
+    let fjMap: Map<str, three.Shape> = Map.new()
+    fjMap.insert(three.Shape.uuid(fjShape), fjShape)
+    let fjData = three.ShapeGeometryJSON { shapes: fjIds, curveSegments: 7.0 }
+    let g13 = three.ShapeGeometry.fromJSON(fjData, fjMap)
+    putShapeGeometryCase(g13, mut out, mut cursor)
+    three.BufferGeometry.dispose(g13)
+    three.Shape.dispose(fjShape)
+    cursor.to_u32()
+}
+
+@export("shape_geometry_json")
+pub fn shape_geometry_json(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    // 1: default
+    let g1 = three.ShapeGeometry.newDefault()
+    putStr(g1.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g1)
+    // 2: non-ASCII name and userData, single shape with a hole
+    let s = flatSquareWithHole(true)
+    let g2 = three.ShapeGeometry.new(s, 6.0)
+    let _ = g2.setName("géométrie-図-∆")
+    let ud: Map<str, str> = Map.new()
+    ud.insert("étiquette".clone(), "valeur-✓".clone())
+    let _ = g2.setUserData(ud)
+    putStr(g2.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g2)
+    three.Shape.dispose(s)
+    // 3: list of two shapes
+    let list: Vec<three.Shape> = Vec.with_capacity(2)
+    let a = flatTriangle()
+    let b = flatSquare(false, true)
+    list.push(a)
+    list.push(b)
+    let g3 = three.ShapeGeometry.new(list, 9.0)
+    putStr(g3.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g3)
+    three.Shape.dispose(a)
+    three.Shape.dispose(b)
+    cursor.to_u32()
+}
+
+// ---------- ExtrudeGeometry ----------
+
+priv fn putExtrudeParams(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    match three.ExtrudeGeometry.parameters(g) {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(p) => {
+            putBool(true, mut out, mut cursor)
+            put(mut out, mut cursor, p.shapes.len().to_f64())
+            if p.shapes.len() > 0 { putCoords(three.Shape.getPoints(p.shapes[0], 12.0), mut out, mut cursor) }
+            let o = p.options
+            putBool(o.curveSegments is .Some(_), mut out, mut cursor)
+            if o.curveSegments is .Some(v) { put(mut out, mut cursor, v) }
+            putBool(o.steps is .Some(_), mut out, mut cursor)
+            if o.steps is .Some(v) { put(mut out, mut cursor, v) }
+            putBool(o.depth is .Some(_), mut out, mut cursor)
+            if o.depth is .Some(v) { put(mut out, mut cursor, v) }
+            putBool(o.bevelEnabled is .Some(_), mut out, mut cursor)
+            if o.bevelEnabled is .Some(v) { putBool(v, mut out, mut cursor) }
+            putBool(o.bevelThickness is .Some(_), mut out, mut cursor)
+            if o.bevelThickness is .Some(v) { put(mut out, mut cursor, v) }
+            putBool(o.bevelSize is .Some(_), mut out, mut cursor)
+            if o.bevelSize is .Some(v) { put(mut out, mut cursor, v) }
+            putBool(o.bevelOffset is .Some(_), mut out, mut cursor)
+            if o.bevelOffset is .Some(v) { put(mut out, mut cursor, v) }
+            putBool(o.bevelSegments is .Some(_), mut out, mut cursor)
+            if o.bevelSegments is .Some(v) { put(mut out, mut cursor, v) }
+            putBool(o.extrudePath is .Some(_), mut out, mut cursor)
+            if o.extrudePath is .Some(path) { putStr(three.Curve.type(path), mut out, mut cursor) }
+            putBool(o.UVGenerator is .Some(_), mut out, mut cursor)
+        }
+    }
+}
+
+priv fn putExtrudeCase(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    putFlatGeometry(g, mut out, mut cursor)
+    putExtrudeParams(g, mut out, mut cursor)
+}
+
+priv fn flatCustomTop(geometry: three.BufferGeometry, vertices: [f64], indexA: f64, indexB: f64, indexC: f64) -> Vec<three.Vector2> {
+    let tag = if three.ExtrudeGeometry.parameters(geometry) is .Some(_) { 0.0 } else { 50.0 }
+    let out: Vec<three.Vector2> = Vec.with_capacity(3)
+    let ia = indexA.to_u64()
+    let ib = indexB.to_u64()
+    let ic = indexC.to_u64()
+    out.push(three.Vector2.new(vertices[ia * 3] * 2.0 + tag, vertices[ia * 3 + 1] - 0.5))
+    out.push(three.Vector2.new(vertices[ib * 3] * 2.0 + tag, vertices[ib * 3 + 1] - 0.5))
+    out.push(three.Vector2.new(vertices[ic * 3] * 2.0 + tag, vertices[ic * 3 + 1] - 0.5))
+    out
+}
+
+priv fn flatCustomSide(geometry: three.BufferGeometry, vertices: [f64], indexA: f64, indexB: f64, indexC: f64, indexD: f64) -> Vec<three.Vector2> {
+    let tag = if three.ExtrudeGeometry.parameters(geometry) is .Some(_) { 1.0 } else { 60.0 }
+    let out: Vec<three.Vector2> = Vec.with_capacity(4)
+    let ia = indexA.to_u64()
+    let ib = indexB.to_u64()
+    let ic = indexC.to_u64()
+    let id = indexD.to_u64()
+    out.push(three.Vector2.new(vertices[ia * 3 + 2] * 0.5 + tag, vertices[ia * 3] + vertices[ia * 3 + 1]))
+    out.push(three.Vector2.new(vertices[ib * 3 + 2] * 0.5 + tag, vertices[ib * 3] + vertices[ib * 3 + 1]))
+    out.push(three.Vector2.new(vertices[ic * 3 + 2] * 0.5 + tag, vertices[ic * 3] + vertices[ic * 3 + 1]))
+    out.push(three.Vector2.new(vertices[id * 3 + 2] * 0.5 + tag, vertices[id * 3] + vertices[id * 3 + 1]))
+    out
+}
+
+priv fn flatQuadraticPath() -> three.Curve {
+    three.QuadraticBezierCurve3.new(three.Vector3.new(-1.0, -1.0, 0.0), three.Vector3.new(-1.0, 1.0, 0.0), three.Vector3.new(1.0, 1.0, 0.0))
+}
+
+priv fn flatCatmullPath() -> three.Curve {
+    let pts: Vec<three.Vector3> = Vec.with_capacity(4)
+    pts.push(three.Vector3.new(-10.0, 0.0, 10.0))
+    pts.push(three.Vector3.new(-5.0, 5.0, 5.0))
+    pts.push(three.Vector3.new(0.0, 0.0, 0.0))
+    pts.push(three.Vector3.new(5.0, -5.0, 5.0))
+    three.CatmullRomCurve3.new(.Some(pts.view_of()), true)
+}
+
+@export("extrude_geometry")
+pub fn extrude_geometry(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    // 1: default square
+    let g1 = three.ExtrudeGeometry.newDefault()
+    putExtrudeCase(g1, mut out, mut cursor)
+    three.BufferGeometry.dispose(g1)
+
+    // 2: closed square shape with default options
+    let sq = flatSquare(true, false)
+    let g2 = three.ExtrudeGeometry.new(sq)
+    putExtrudeCase(g2, mut out, mut cursor)
+    three.BufferGeometry.dispose(g2)
+    three.Shape.dispose(sq)
+
+    // 3: all scalar options set, with a hole
+    let holed = flatSquareWithHole(true)
+    let opts3 = three.ExtrudeGeometryOptions {
+        curveSegments: .Some(4.0), steps: .Some(2.0), depth: .Some(2.5), bevelEnabled: .Some(true),
+        bevelThickness: .Some(0.4), bevelSize: .Some(0.25), bevelOffset: .Some(0.1), bevelSegments: .Some(2.0)
+    }
+    let g3 = three.ExtrudeGeometry.new(holed, opts3)
+    putExtrudeCase(g3, mut out, mut cursor)
+    three.BufferGeometry.dispose(g3)
+    three.Shape.dispose(holed)
+
+    // 4: bevels off
+    let sq2 = flatSquare(true, false)
+    let opts4 = three.ExtrudeGeometryOptions { steps: .Some(3.0), depth: .Some(1.7), bevelEnabled: .Some(false) }
+    let g4 = three.ExtrudeGeometry.new(sq2, opts4)
+    putExtrudeCase(g4, mut out, mut cursor)
+    three.BufferGeometry.dispose(g4)
+    three.Shape.dispose(sq2)
+
+    // 5: bevelSegments 0 with bevel enabled and a closed contour with a hole
+    let closedHoled = flatSquareWithHole(true)
+    let opts5 = three.ExtrudeGeometryOptions { bevelSegments: .Some(0.0), bevelSize: .Some(0.3), bevelOffset: .Some(0.05) }
+    let g5 = three.ExtrudeGeometry.new(closedHoled, opts5)
+    putExtrudeCase(g5, mut out, mut cursor)
+    three.BufferGeometry.dispose(g5)
+    three.Shape.dispose(closedHoled)
+
+    // 6: list of shapes
+    let list: Vec<three.Shape> = Vec.with_capacity(2)
+    let la = flatSquare(true, false)
+    let lb = flatTriangle()
+    list.push(la)
+    list.push(lb)
+    let opts6 = three.ExtrudeGeometryOptions { depth: .Some(0.5), bevelEnabled: .Some(false) }
+    let g6 = three.ExtrudeGeometry.new(list, opts6)
+    putExtrudeCase(g6, mut out, mut cursor)
+    three.BufferGeometry.dispose(g6)
+    three.Shape.dispose(la)
+    three.Shape.dispose(lb)
+
+    // 7: extrude path with a quadratic bezier
+    let pathSq = flatSquare(false, true)
+    let curve = flatQuadraticPath()
+    let opts7 = three.ExtrudeGeometryOptions { extrudePath: .Some(curve), steps: .Some(4.0), depth: .Some(1.0) }
+    let g7 = three.ExtrudeGeometry.new(pathSq, opts7)
+    putExtrudeCase(g7, mut out, mut cursor)
+    three.BufferGeometry.dispose(g7)
+    three.Shape.dispose(pathSq)
+    three.Curve.dispose(curve)
+
+    // 8: extrude path with a closed CatmullRomCurve3
+    let tri = flatTriangle()
+    let cat = flatCatmullPath()
+    let opts8 = three.ExtrudeGeometryOptions { extrudePath: .Some(cat), steps: .Some(3.0) }
+    let g8 = three.ExtrudeGeometry.new(tri, opts8)
+    putExtrudeCase(g8, mut out, mut cursor)
+    three.BufferGeometry.dispose(g8)
+    three.Shape.dispose(tri)
+    three.Curve.dispose(cat)
+
+    // 9: custom UVGenerator
+    let uvSq = flatSquare(true, false)
+    let gen = three.UVGenerator { generateTopUV: flatCustomTop, generateSideWallUV: flatCustomSide }
+    let opts9 = three.ExtrudeGeometryOptions {
+        curveSegments: .Some(3.0), steps: .Some(2.0), bevelEnabled: .Some(true), bevelSegments: .Some(2.0), UVGenerator: .Some(gen)
+    }
+    let g9 = three.ExtrudeGeometry.new(uvSq, opts9)
+    putExtrudeCase(g9, mut out, mut cursor)
+    three.BufferGeometry.dispose(g9)
+    three.Shape.dispose(uvSq)
+
+    // 10: empty shape and empty list
+    let emptyShape = three.Shape.new()
+    let g10 = three.ExtrudeGeometry.new(emptyShape)
+    putExtrudeCase(g10, mut out, mut cursor)
+    three.BufferGeometry.dispose(g10)
+    three.Shape.dispose(emptyShape)
+    let noShapes: Vec<three.Shape> = Vec.new()
+    let g11 = three.ExtrudeGeometry.new(noShapes)
+    putExtrudeCase(g11, mut out, mut cursor)
+    three.BufferGeometry.dispose(g11)
+
+    // 11: self contact shapes with bevels off
+    let bow = flatBowtie()
+    let optsBow = three.ExtrudeGeometryOptions { bevelEnabled: .Some(false) }
+    let g12 = three.ExtrudeGeometry.new(bow, optsBow)
+    putExtrudeCase(g12, mut out, mut cursor)
+    three.BufferGeometry.dispose(g12)
+    three.Shape.dispose(bow)
+    let touch = flatTouching()
+    let g13 = three.ExtrudeGeometry.new(touch, optsBow)
+    putExtrudeCase(g13, mut out, mut cursor)
+    three.BufferGeometry.dispose(g13)
+    three.Shape.dispose(touch)
+
+    // 12: duplicate of the default geometry outlives the original
+    let d = three.ExtrudeGeometry.newDefault()
+    let cp = three.BufferGeometry.duplicate(d)
+    three.BufferGeometry.dispose(d)
+    putExtrudeCase(cp, mut out, mut cursor)
+    three.BufferGeometry.dispose(cp)
+
+    // 13: fromJSON without and with an extrude path
+    let fjShape = flatSquare(false, false)
+    let fjIds: Vec<str> = Vec.with_capacity(1)
+    fjIds.push(three.Shape.uuid(fjShape))
+    let fjMap: Map<str, three.Shape> = Map.new()
+    fjMap.insert(three.Shape.uuid(fjShape), fjShape)
+    let fjData = three.ExtrudeGeometryJSON {
+        shapes: fjIds,
+        options: three.ExtrudeGeometryOptionsJSON { depth: .Some(1.5), bevelEnabled: .Some(false) },
+    }
+    let g14 = three.ExtrudeGeometry.fromJSON(fjData, fjMap)
+    putExtrudeCase(g14, mut out, mut cursor)
+    three.BufferGeometry.dispose(g14)
+    let curve2 = flatQuadraticPath()
+    let written = three.ExtrudeGeometry.new(fjShape, three.ExtrudeGeometryOptions { steps: .Some(3.0), extrudePath: .Some(curve2) })
+    let text = written.toJSON()
+    three.BufferGeometry.dispose(written)
+    three.Curve.dispose(curve2)
+    let g15 = three.ExtrudeGeometry.fromJSON(std.json.decode<three.ExtrudeGeometryJSON>(text) ?? return 0, fjMap)
+    // The copy has its own path.
+    let g16 = three.BufferGeometry.duplicate(g15)
+    three.BufferGeometry.dispose(g15)
+    putExtrudeCase(g16, mut out, mut cursor)
+    three.BufferGeometry.dispose(g16)
+    three.Shape.dispose(fjShape)
+    cursor.to_u32()
+}
+
+@export("extrude_geometry_json")
+pub fn extrude_geometry_json(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    // 1: default
+    let g1 = three.ExtrudeGeometry.newDefault()
+    putStr(g1.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g1)
+    // 2: every scalar option set, non-ASCII name and userData
+    let s2 = flatSquareWithHole(true)
+    let opts2 = three.ExtrudeGeometryOptions {
+        curveSegments: .Some(4.0), steps: .Some(2.0), depth: .Some(2.5), bevelEnabled: .Some(false),
+        bevelThickness: .Some(0.4), bevelSize: .Some(0.25), bevelOffset: .Some(0.1), bevelSegments: .Some(2.0)
+    }
+    let g2 = three.ExtrudeGeometry.new(s2, opts2)
+    let _ = g2.setName("extrusion-日本-✓")
+    let ud: Map<str, str> = Map.new()
+    ud.insert("ünité".clone(), "cm-℃".clone())
+    let _ = g2.setUserData(ud)
+    putStr(g2.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g2)
+    three.Shape.dispose(s2)
+    // 3: options with an extrude path
+    let s3 = flatTriangle()
+    let curve = flatQuadraticPath()
+    let opts3 = three.ExtrudeGeometryOptions { steps: .Some(3.0), extrudePath: .Some(curve) }
+    let g3 = three.ExtrudeGeometry.new(s3, opts3)
+    putStr(g3.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g3)
+    three.Shape.dispose(s3)
+    three.Curve.dispose(curve)
+    // 4: custom UVGenerator serializes as an empty object
+    let s4 = flatSquare(true, false)
+    let gen = three.UVGenerator { generateTopUV: flatCustomTop, generateSideWallUV: flatCustomSide }
+    let opts4 = three.ExtrudeGeometryOptions { bevelEnabled: .Some(false), UVGenerator: .Some(gen) }
+    let g4 = three.ExtrudeGeometry.new(s4, opts4)
+    putStr(g4.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g4)
+    three.Shape.dispose(s4)
+    // 5: list of shapes
+    let list: Vec<three.Shape> = Vec.with_capacity(2)
+    let a = flatTriangle()
+    let b = flatSquare(false, true)
+    list.push(a)
+    list.push(b)
+    let g5 = three.ExtrudeGeometry.new(list)
+    putStr(g5.toJSON(), mut out, mut cursor)
+    three.BufferGeometry.dispose(g5)
+    three.Shape.dispose(a)
+    three.Shape.dispose(b)
+    cursor.to_u32()
+}
+
+// ---------- Mesh vertex queries and InstancedMesh bounding sphere ----------
+
+@export("mesh_queries")
+pub fn mesh_queries(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let g = three.BufferGeometry.new()
+    let _ = three.BufferGeometry.setAttribute(g, "position", three.Float32BufferAttribute.new(
+        [0.0f32, 0.0f32, 0.0f32, 1.0f32, 2.0f32, 3.0f32, -1.0f32, 0.5f32, 4.0f32, 2.0f32, -3.0f32, 0.25f32], 3.0))
+    let _ = three.BufferGeometry.setAttribute(g, "normal", three.Float32BufferAttribute.new(
+        [0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.6f32, 0.8f32, 0.0f32], 3.0))
+    let _ = three.BufferGeometry.setAttribute(g, "uv", three.Float32BufferAttribute.new(
+        [0.1f32, 0.2f32, 0.3f32, 0.4f32, 0.5f32, 0.6f32, 0.7f32, 0.8f32], 2.0))
+    let _ = three.BufferGeometry.setAttribute(g, "weights", three.Float32BufferAttribute.new(
+        [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32], 4.0))
+    let material = three.MeshBasicMaterial.new()
+    let mesh = three.Mesh.new(g, material)
+    for i: u64 in 0..4 {
+        let p = three.Object3D.getVertexPosition(mesh, i.to_f64(), three.Vector3.new(9.0, 9.0, 9.0))
+        put(mut out, mut cursor, p.x)
+        put(mut out, mut cursor, p.y)
+        put(mut out, mut cursor, p.z)
+    }
+    let n = three.Object3D.getVertexAttribute(mesh, "normal", 2.0, three.Vector3.new(0.0, 0.0, 0.0))
+    put(mut out, mut cursor, n.x)
+    put(mut out, mut cursor, n.y)
+    put(mut out, mut cursor, n.z)
+    let uv = three.Object3D.getVertexAttribute(mesh, "uv", 3.0, three.Vector2.new(0.0, 0.0))
+    put(mut out, mut cursor, uv.x)
+    put(mut out, mut cursor, uv.y)
+    let w = three.Object3D.getVertexAttribute(mesh, "weights", 1.0, three.Vector4.new(0.0, 0.0, 0.0, 0.0))
+    put(mut out, mut cursor, w.x)
+    put(mut out, mut cursor, w.y)
+    put(mut out, mut cursor, w.z)
+    put(mut out, mut cursor, w.w)
+    let p2 = three.Object3D.getVertexAttribute(mesh, "position", 3.0, three.Vector2.new(0.0, 0.0))
+    put(mut out, mut cursor, p2.x)
+    put(mut out, mut cursor, p2.y)
+    mesh.dispose()
+    three.BufferGeometry.dispose(g)
+
+    // Morph targets
+    let mg = three.BufferGeometry.new()
+    let _ = three.BufferGeometry.setAttribute(mg, "position", three.Float32BufferAttribute.new(
+        [0.0f32, 0.0f32, 0.0f32, 1.0f32, 2.0f32, 3.0f32, -1.0f32, 0.5f32, 4.0f32, 2.0f32, -3.0f32, 0.25f32], 3.0))
+    let morph1 = three.Float32BufferAttribute.new([1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 0.0f32, 0.0f32], 3.0)
+    let morph2 = three.Float32BufferAttribute.new([0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, -1.0f32, 0.0f32, 0.0f32], 3.0)
+    let _ = three.BufferAttribute.setName(morph2, "smile")
+    let mlist: Vec<three.BufferAttribute> = Vec.with_capacity(2)
+    mlist.push(morph1)
+    mlist.push(morph2)
+    let mmap: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    mmap.insert("position".clone(), mlist)
+    let _ = three.BufferGeometry.setMorphAttributes(mg, mmap)
+    let mesh2 = three.Mesh.new(mg, material)
+    emitMorphState(mesh2, mut out, mut cursor)
+    let inf: Vec<f64> = Vec.with_capacity(2)
+    inf.push(0.25)
+    inf.push(0.75)
+    three.Object3D.setMorphTargetInfluences(mesh2, .Some(inf))
+    for i: u64 in 0..4 {
+        let p = three.Object3D.getVertexPosition(mesh2, i.to_f64(), three.Vector3.new(0.0, 0.0, 0.0))
+        put(mut out, mut cursor, p.x)
+        put(mut out, mut cursor, p.y)
+        put(mut out, mut cursor, p.z)
+    }
+    let _ = three.BufferGeometry.setMorphTargetsRelative(mg, true)
+    for i: u64 in 0..4 {
+        let p = three.Object3D.getVertexPosition(mesh2, i.to_f64(), three.Vector3.new(0.0, 0.0, 0.0))
+        put(mut out, mut cursor, p.x)
+        put(mut out, mut cursor, p.y)
+        put(mut out, mut cursor, p.z)
+    }
+    // Replacing the morph list and calling updateMorphTargets resets the influences.
+    let only: Vec<three.BufferAttribute> = Vec.with_capacity(1)
+    only.push(morph1)
+    let mmap2: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    mmap2.insert("position".clone(), only)
+    let _ = three.BufferGeometry.setMorphAttributes(mg, mmap2)
+    three.Object3D.updateMorphTargets(mesh2)
+    emitMorphState(mesh2, mut out, mut cursor)
+    mesh2.dispose()
+
+    // InstancedMesh keeps an empty updateMorphTargets, as r188 does.
+    let im2 = three.InstancedMesh.new(mg, material, 2u32)
+    putBool(three.Object3D.morphTargetInfluences(im2) is .None, mut out, mut cursor)
+    three.Object3D.updateMorphTargets(im2)
+    putBool(three.Object3D.morphTargetInfluences(im2) is .None, mut out, mut cursor)
+    im2.dispose()
+    three.BufferGeometry.dispose(mg)
+
+    // InstancedMesh bounding sphere
+    let box = three.BoxGeometry.new(2.0, 2.0, 2.0)
+    putBool(three.BufferGeometry.boundingSphere(box) is .None, mut out, mut cursor)
+    let im = three.InstancedMesh.new(box, material, 3u32)
+    putBool(three.Object3D.boundingSphere(im) is .None, mut out, mut cursor)
+    let m1 = three.Matrix4.new()
+    let _ = three.Matrix4.makeTranslation(m1, 5.0, 0.0, 0.0)
+    let _ = three.Object3D.setMatrixAt(im, 1u32, m1)
+    let rot = three.Matrix4.new()
+    let _ = three.Matrix4.makeRotationZ(rot, 0.7)
+    let scal = three.Matrix4.new()
+    let _ = three.Matrix4.makeScale(scal, 1.5, 0.5, 2.0)
+    let composed = three.Matrix4.new()
+    let _ = three.Matrix4.multiplyMatrices(composed, rot, scal)
+    composed.elements[12] = -3.0
+    composed.elements[13] = 1.0
+    composed.elements[14] = 2.0
+    let _ = three.Object3D.setMatrixAt(im, 2u32, composed)
+    three.Object3D.computeBoundingSphere(im)
+    emitInstanceSphere(im, mut out, mut cursor)
+    putBool(three.BufferGeometry.boundingSphere(box) is .Some(_), mut out, mut cursor)
+    // Move the instances and recompute.
+    let m2 = three.Matrix4.new()
+    let _ = three.Matrix4.makeTranslation(m2, -2.0, 3.0, 1.0)
+    let _ = three.Object3D.setMatrixAt(im, 0u32, m2)
+    three.Object3D.computeBoundingSphere(im)
+    emitInstanceSphere(im, mut out, mut cursor)
+    // count 1 and count 0
+    let _ = three.Object3D.setCount(im, 1u32)
+    three.Object3D.computeBoundingSphere(im)
+    emitInstanceSphere(im, mut out, mut cursor)
+    let _ = three.Object3D.setCount(im, 0u32)
+    three.Object3D.computeBoundingSphere(im)
+    emitInstanceSphere(im, mut out, mut cursor)
+    im.dispose()
+    three.BufferGeometry.dispose(box)
+    three.Material.dispose(material)
+    cursor.to_u32()
+}
+
+priv fn emitMorphState(mesh: three.Object3D, mut out: [f64], mut cursor: u64) {
+    let inf = three.Object3D.morphTargetInfluences(mesh)
+    match inf {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(list) => {
+            putBool(true, mut out, mut cursor)
+            put(mut out, mut cursor, list.len().to_f64())
+            for v in list { put(mut out, mut cursor, v) }
+        }
+    }
+    let dict = three.Object3D.morphTargetDictionary(mesh)
+    match dict {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(map) => {
+            putBool(true, mut out, mut cursor)
+            put(mut out, mut cursor, map.len().to_f64())
+            match map.get_cloned_str("0") {
+                .None => putBool(false, mut out, mut cursor),
+                .Some(v) => { putBool(true, mut out, mut cursor); put(mut out, mut cursor, v.to_f64()) }
+            }
+            match map.get_cloned_str("smile") {
+                .None => putBool(false, mut out, mut cursor),
+                .Some(v) => { putBool(true, mut out, mut cursor); put(mut out, mut cursor, v.to_f64()) }
+            }
+        }
+    }
+}
+
+priv fn emitInstanceSphere(im: three.Object3D, mut out: [f64], mut cursor: u64) {
+    match three.Object3D.boundingSphere(im) {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(s) => {
+            putBool(true, mut out, mut cursor)
+            put(mut out, mut cursor, s.center.x)
+            put(mut out, mut cursor, s.center.y)
+            put(mut out, mut cursor, s.center.z)
+            put(mut out, mut cursor, s.radius)
+        }
+    }
+}
+
+// ---------- dispose traps ----------
+
+@export("shape_disposed")
+pub fn shape_disposed() {
+    let s = three.Shape.new()
+    three.Shape.dispose(s)
+    let _ = three.Shape.uuid(s)
+}
+
+@export("owned_shape_disposed")
+pub fn owned_shape_disposed() {
+    let g = three.ShapeGeometry.newDefault()
+    let saved = three.ShapeGeometry.parameters(g)
+    three.BufferGeometry.dispose(g)
+    if saved is .Some(p) {
+        if p.shapes.len() > 0 {
+            let _ = three.Shape.uuid(p.shapes[0])
+        }
+    }
+}
+
+@export("owned_extrude_disposed")
+pub fn owned_extrude_disposed() {
+    let g = three.ExtrudeGeometry.newDefault()
+    let saved = three.ExtrudeGeometry.parameters(g)
+    three.BufferGeometry.dispose(g)
+    if saved is .Some(p) {
+        if p.shapes.len() > 0 {
+            let _ = three.Shape.uuid(p.shapes[0])
+        }
+    }
+}
+
+// ---------- churn: thousands of flat handles keep memory flat ----------
+
+@export("flat_churn")
+pub fn flat_churn(count: f64, mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let baseline = three.geometryLiveBytes()
+    let n = count.to_u64()
+    let material = three.MeshBasicMaterial.new()
+    let good = true
+    for iter: u64 in 0..n {
+        let s = flatCircleShape()
+        flatAddRectHole(s, -0.5, -0.5, 0.5, 0.5, true)
+        let pts = three.Shape.extractPoints(s, 4.0)
+        if pts.shape.len() == 0 { good = false }
+        let sg = three.ShapeGeometry.new(s, 4.0)
+        if sg.getAttribute("position") is .None { good = false }
+        three.BufferGeometry.dispose(sg)
+        three.Shape.dispose(s)
+
+        let d = three.ShapeGeometry.newDefault()
+        let cp = three.BufferGeometry.duplicate(d)
+        three.BufferGeometry.dispose(d)
+        if cp.getAttribute("position") is .None { good = false }
+        three.BufferGeometry.dispose(cp)
+
+        let sp = three.ShapePath.new()
+        let _ = three.ShapePath.moveTo(sp, -2.0, -2.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, -2.0)
+        let _ = three.ShapePath.lineTo(sp, 2.0, 2.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, 2.0)
+        let _ = three.ShapePath.lineTo(sp, -2.0, -2.0)
+        let _ = three.ShapePath.moveTo(sp, -1.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, -1.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, 1.0, 1.0)
+        let _ = three.ShapePath.lineTo(sp, 1.0, -1.0)
+        let _ = three.ShapePath.lineTo(sp, -1.0, -1.0)
+        let shapes = three.ShapePath.toShapes(sp)
+        if shapes.len() != 1 { good = false }
+        for sh in shapes { three.Shape.dispose(sh) }
+        three.ShapePath.dispose(sp)
+
+        let e = three.ExtrudeGeometry.newDefault()
+        if e.getAttribute("position") is .None { good = false }
+        three.BufferGeometry.dispose(e)
+        let es = flatSquareWithHole(true)
+        let opts = three.ExtrudeGeometryOptions {
+            steps: .Some(2.0), depth: .Some(1.5), bevelEnabled: .Some(true), bevelSegments: .Some(1.0)
+        }
+        let ex = three.ExtrudeGeometry.new(es, opts)
+        if ex.getAttribute("uv") is .None { good = false }
+        three.BufferGeometry.dispose(ex)
+        three.Shape.dispose(es)
+
+        let geom = three.BoxGeometry.new(2.0, 2.0, 2.0)
+        let mesh = three.Mesh.new(geom, material)
+        let p = three.Object3D.getVertexPosition(mesh, 0.0, three.Vector3.new(0.0, 0.0, 0.0))
+        if p.x != p.x { good = false }
+        mesh.dispose()
+        three.BufferGeometry.dispose(geom)
+        let box2 = three.BoxGeometry.new()
+        let im = three.InstancedMesh.new(box2, material, 2u32)
+        three.Object3D.computeBoundingSphere(im)
+        if three.Object3D.boundingSphere(im) is .None { good = false }
+        im.dispose()
+        three.BufferGeometry.dispose(box2)
+    }
+    three.Material.dispose(material)
+    let live = three.geometryLiveBytes()
+    putBool(good, mut out, mut cursor)
+    putBool(live == baseline, mut out, mut cursor)
+    put(mut out, mut cursor, live)
+    cursor.to_u32()
+}
+
+fn flat2(x: f64, y: f64) -> three.Vector2 { three.Vector2.new(x, y) }
+fn flat3(x: f64, y: f64, z: f64) -> three.Vector3 { three.Vector3.new(x, y, z) }
+priv fn jsonCurve(kind: u64) -> three.Curve {
+    if kind == 0 { three.ArcCurve.new(1.0, 2.0, 3.0, 0.5, 4.0, true) }
+    else if kind == 1 { three.EllipseCurve.new(1.0, 2.0, 3.0, 1.5, 0.5, 4.0, false, 0.25) }
+    else if kind == 2 { three.LineCurve.new(flat2(1.0, 2.0), flat2(-3.0, 4.5)) }
+    else if kind == 3 { three.LineCurve3.new(flat3(1.0, 2.0, 3.0), flat3(-3.0, 4.5, 6.0)) }
+    else if kind == 4 { three.SplineCurve.new(.Some([flat2(0.0, 1.0), flat2(2.0, 3.0), flat2(4.0, -1.0)])) }
+    else if kind == 5 { three.CatmullRomCurve3.new(.Some([flat3(0.0, 1.0, 2.0), flat3(2.0, 3.0, 1.0), flat3(4.0, -1.0, 0.0)]), true, "catmullrom", 0.75) }
+    else if kind == 6 { three.CubicBezierCurve.new(flat2(0.0, 1.0), flat2(2.0, 3.0), flat2(4.0, -1.0), flat2(5.0, 0.5)) }
+    else if kind == 7 { three.CubicBezierCurve3.new(flat3(0.0, 1.0, 1.0), flat3(2.0, 3.0, 2.0), flat3(4.0, -1.0, 3.0), flat3(5.0, 0.5, 4.0)) }
+    else if kind == 8 { three.QuadraticBezierCurve.new(flat2(0.0, 1.0), flat2(2.0, 3.0), flat2(4.0, -1.0)) }
+    else if kind == 9 { three.QuadraticBezierCurve3.new(flat3(0.0, 1.0, 1.0), flat3(2.0, 3.0, 2.0), flat3(4.0, -1.0, 3.0)) }
+    else if kind == 10 {
+        let path = three.CurvePath.new()
+        path.setAutoClose(true)
+        // The path frees its segments, because it is their only owner after this.
+        let _ = path.fromJSON(std.json.Value.parse("{\"arcLengthDivisions\":50,\"autoClose\":true,\"curves\":[${jsonCurve(3).toJSON()},${jsonCurve(9).toJSON()}]}") ?? std.json.Value.Null)
+        path
+    } else { three.Curve.new() }
+}
+priv fn emptyCurve(kind: u64) -> three.Curve {
+    if kind == 0 { three.ArcCurve.new() } else if kind == 1 { three.EllipseCurve.new() } else if kind == 2 { three.LineCurve.new() }
+    else if kind == 3 { three.LineCurve3.new() } else if kind == 4 { three.SplineCurve.new() } else if kind == 5 { three.CatmullRomCurve3.new() }
+    else if kind == 6 { three.CubicBezierCurve.new() } else if kind == 7 { three.CubicBezierCurve3.new() } else if kind == 8 { three.QuadraticBezierCurve.new() }
+    else if kind == 9 { three.QuadraticBezierCurve3.new() } else if kind == 10 { three.CurvePath.new() } else { three.Curve.new() }
+}
+// The JSON of each kind, and of a second curve that reads it. Then a Path, and a tube that its own JSON makes again.
+@export("curve_json")
+pub fn curve_json(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    for kind: u64 in 0..12 {
+        let c = jsonCurve(kind)
+        c.setArcLengthDivisions(40.0+kind.to_f64())
+        let text = c.toJSON()
+        putStr(text, mut out, mut cursor)
+        let back = emptyCurve(kind)
+        // The old lengths must go.
+        if kind < 11 { let _ = back.getLength() }
+        let _ = back.fromJSON(std.json.Value.parse(text) ?? return 0)
+        putStr(back.toJSON(), mut out, mut cursor)
+        if kind < 11 { put(mut out, mut cursor, back.getLength()) }
+        three.Curve.dispose(c)
+        three.Curve.dispose(back)
+    }
+    let p = three.Path.new()
+    let _ = p.moveTo(1.0, 2.0)
+    let _ = p.lineTo(3.0, 5.0)
+    let _ = p.quadraticCurveTo(4.0, 5.0, 6.0, 1.0)
+    let text = p.toJSON()
+    putStr(text, mut out, mut cursor)
+    let q = three.Path.new()
+    let _ = q.fromJSON(std.json.Value.parse(text) ?? return 0)
+    let _ = q.lineTo(9.0, 9.0)
+    putStr(q.toJSON(), mut out, mut cursor)
+    three.Path.dispose(p)
+    three.Path.dispose(q)
+    let tube = three.TubeGeometry.new(jsonCurve(5), 12.0, 0.5, 5.0, true)
+    let made = tube.toJSON()
+    three.BufferGeometry.dispose(tube)
+    let again = three.TubeGeometry.fromJSON(std.json.decode<three.TubeGeometryJSON>(made) ?? return 0)
+    putFlatGeometry(again, mut out, mut cursor)
+    three.BufferGeometry.dispose(again)
+    cursor.to_u32()
+}
+// Two shapes with one hole. The second one builds after dispose() and holes.clear() of the first one.
+@export("shared_holes")
+pub fn shared_holes(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    for turn: u32 in 0..2 {
+        let first = flatSquare(false, false)
+        let second = flatSquare(false, false)
+        let hole = three.Path.new()
+        let _ = hole.moveTo(-0.5, -0.5)
+        let _ = hole.lineTo(-0.5, 0.5)
+        let _ = hole.lineTo(0.5, 0.5)
+        three.ShapeHoles.push(three.Shape.holes(first), hole)
+        three.ShapeHoles.push(three.Shape.holes(second), hole)
+        if turn == 0 { three.Shape.dispose(first) } else { three.ShapeHoles.clear(three.Shape.holes(first)); three.Shape.dispose(first) }
+        let g = three.ShapeGeometry.new(second)
+        putFlatGeometry(g, mut out, mut cursor)
+        three.BufferGeometry.dispose(g)
+        three.Shape.dispose(second)
+    }
+    cursor.to_u32()
+}
+@export("flat_json_churn")
+pub fn flat_json_churn(count: u32) -> u32 {
+    let shape = flatSquare(false, false)
+    let map: Map<str, three.Shape> = Map.new()
+    map.insert(three.Shape.uuid(shape), shape)
+    let path = flatQuadraticPath()
+    let source = three.ExtrudeGeometry.new(shape, three.ExtrudeGeometryOptions { steps: .Some(2.0), extrudePath: .Some(path) })
+    let text = source.toJSON()
+    let hole = three.Path.new()
+    let _ = hole.moveTo(-0.5, -0.5)
+    let _ = hole.lineTo(-0.5, 0.5)
+    let _ = hole.lineTo(0.5, 0.5)
+    let json = hole.toJSON()
+    three.Path.dispose(hole)
+    for _i: u32 in 0..count {
+        let a = three.ExtrudeGeometry.fromJSON(std.json.decode<three.ExtrudeGeometryJSON>(text) ?? return 0, map)
+        let b = three.BufferGeometry.duplicate(a)
+        three.BufferGeometry.dispose(a)
+        three.BufferGeometry.dispose(b)
+        let one = flatSquare(false, false)
+        let two = flatSquare(false, false)
+        let shared = three.Path.new().fromJSON(std.json.Value.parse(json) ?? return 0)
+        three.ShapeHoles.push(three.Shape.holes(one), shared)
+        three.ShapeHoles.push(three.Shape.holes(two), shared)
+        let copy = three.Shape.duplicate(two)
+        three.Shape.dispose(one)
+        three.Shape.dispose(two)
+        three.Shape.dispose(copy)
+    }
+    three.BufferGeometry.dispose(source)
+    three.Curve.dispose(path)
+    three.Shape.dispose(shape)
+    1
+}
+@export("missing_shape")
+pub fn missing_shape(which: u32) {
+    let ids: Vec<str> = Vec.new()
+    ids.push("not here")
+    let none: Map<str, three.Shape> = Map.new()
+    let _ = if which == 0 { three.ShapeGeometry.fromJSON(three.ShapeGeometryJSON { shapes: ids }, none) }
+        else { three.ExtrudeGeometry.fromJSON(three.ExtrudeGeometryJSON { shapes: ids }, none) }
+}

@@ -48,6 +48,8 @@ fn Retained.free(mut r: Retained) {
     stale: bool = false
     // The last render call that drew it. r188 uploads an attribute once for each call.
     drawn: u32 = 0
+    // GpuCache.outer when a draw between shadow callbacks has this copy. It then stays as it is, and a change opens a new one.
+    held: u32 = 0
     // Local bounding sphere.
     x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, radius: f64 = 0.0
     known: bool = false
@@ -65,9 +67,9 @@ fn Retained.free(mut r: Retained) {
     wide: bool = false
     colored: bool = false
     hasDist: bool = false
+    // The number of its last upload of positions, indices or skin attributes, out of GpuCache.edits.
+    edit: u32 = 0
     skinned: bool = false
-    // For each joint of a skinned geometry: a sphere around its vertices. The radius is -1 for a joint without vertices.
-    spheres: Vec<f64> = []
     vertices: gpu.Buffer = gpu.Buffer {}
     // The vertices with their joints and weights, for a skinned mesh.
     skins: gpu.Buffer = gpu.Buffer {}
@@ -121,13 +123,15 @@ priv const SOURCE_MOMENTS: u32 = 2
 
 // Meshes with the same geometry and variant are one draw. `geometry` is the index count of a pooled geometry, with
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
-// draws alone: an instanced mesh and a mesh with render callbacks.
-@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32 }
+// draws alone: an instanced mesh and a mesh with render callbacks. `side` is material.side of a caster, or material.shadowSide
+// with SHADOW_SIDE.
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32, side: u32 }
 priv const POOL_BIT: u32 = 0x80000000
+priv const SHADOW_SIDE: u32 = 4
 // A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {}, wires: gpu.Buffer = gpu.Buffer {} }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -165,6 +169,8 @@ struct GpuCache {
     geometryId: u32 = 1
     // Render calls in progress. Releases wait for the end of the last one.
     depth: u32 = 0
+    // The number of the outermost render call.
+    outer: u32 = 0
     waiting: Vec<Release> = []
     // Copies that a render callback replaced. The draws before it still use them.
     retired: Vec<GeometryGpu> = []
@@ -180,6 +186,7 @@ struct GpuCache {
     planes: Vec<tsl.Node> = []
     // Grows when a batch or a material number becomes free.
     epoch: u32 = 1
+    edits: u32 = 0
     // World matrices as f32 and four numbers, by the index of the node in the store, and their GPU copy.
     rows: u64 = 0
     rowRoom: u64 = 0
@@ -283,7 +290,8 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
     if c.geometries[at].known && c.geometries[at].id != geometry.id { std.web.stale() }
     if c.geometries[at].stale { c.renew(at) }
     if !c.geometries[at].known {
-        let g = GeometryGpu { known: true, id: geometry.id }
+        c.edits += 1
+        let g = GeometryGpu { known: true, id: geometry.id, edit: c.edits }
         c.held += 1
         if loaded(geometry) is .Some(data) {
             data.edit { d =>
@@ -294,7 +302,6 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
                 g.skinned = d.skinned
                 g.stride = if d.skinned { 11 } else { 6 }
                 g.count = d.indices.len().to_u32()
-                if g.skinned { g.spheres = jointSpheres(d.vertices.view_of()) }
                 if g.count <= POOLED && !g.skinned { c.pour(mut g, d.vertices.view_of(), d.indices.view_of()) }
             }
         } else {
@@ -309,7 +316,6 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             if g.skinned {
                 g.watched[3] = geometry.getAttribute("skinIndex") ?? BufferAttribute {}
                 g.watched[4] = geometry.getAttribute("skinWeight") ?? BufferAttribute {}
-                g.spheres = jointSpheres(geometry.vertexWords(0, std.u64.MAX, true).view_of())
             }
             for k: u64 in 0..5 {
                 let now = attributeWatch(g.watched[k])
@@ -338,7 +344,7 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
     }
     if !c.geometries[at].bounded {
         c.geometries[at].bounded = true
-        if c.geometries[at].geometry.ptr != 0 {
+        if c.geometries[at].geometry.ptr != 0 || !c.geometries[at].skinned {
             let sphere = drawnSphere(geometry)
             c.geometries[at].x = sphere.center.x
             c.geometries[at].y = sphere.center.y
@@ -391,16 +397,17 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
         if now[0] != c.geometries[at].extraVersions[k] { c.geometries[at].stale = true; return }
     }
     for k: u64 in 0..5 { if attributeWatch(c.geometries[at].watched[k])[3] != c.geometries[at].counts[k] { c.geometries[at].stale = true; return } }
-    let moved = false
     for k: u64 in 0..5 {
         let attribute = c.geometries[at].watched[k]
         let now = attributeWatch(attribute)
         if now[1] == 1 { c.dynamic = true }
         else if now[0] == c.geometries[at].versions[k] { continue }
+        if c.geometries[at].held == c.outer { c.geometries[at].stale = true; done.push(attribute); continue }
         if k == 2 && c.geometries[at].wires.id != 0 { c.geometries[at].stale = true; return }
         c.geometries[at].versions[k] = now[0]
+        // A shadow map has no normals.
+        if k != 1 { c.edits += 1; c.geometries[at].edit = c.edits }
         done.push(attribute)
-        if k != 2 { moved = true }
         let step = if k == 2 { 1.0 } else { now[2].to_f64() }
         let ranges = attribute.updateRanges()
         if ranges.len() == 0 { c.rewrite(at, k, 0, std.u64.MAX) }
@@ -408,10 +415,9 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
             c.rewrite(at, k, std.f64.floor(range.start/step).to_u64(), std.f64.ceil((range.start+range.count)/step).to_u64())
         }
     }
-    if moved && c.geometries[at].skinned { c.geometries[at].spheres = jointSpheres(c.geometries[at].geometry.vertexWords(0, std.u64.MAX, true).view_of()) }
 }
 // The first draw of a geometry in a frame with render callbacks: a callback before it can have changed the attributes.
-fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -> u64 {
+fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32, holds: bool = false) -> u64 {
     let at = c.geometry(geometry)
     if c.geometries[at].drawn == call { return at }
     let done: Vec<BufferAttribute> = []
@@ -419,6 +425,7 @@ fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -
     for attribute in done { attribute.clearUpdateRanges() }
     if c.geometries[at].stale { c.geometry(geometry) }
     c.geometries[at].drawn = call
+    if holds { c.geometries[at].held = c.outer }
     at
 }
 // Sets the old copy aside until the render ends, and makes the next draw start a new batch.
@@ -454,32 +461,6 @@ fn GpuCache.rewrite(mut c: GpuCache, at: u64, k: u64, from: u64, end: u64) {
     } else if (if index { c.geometries[at].indices } else { c.geometries[at].vertices }).id != 0 {
         c.writeWords(if index { c.geometries[at].indices } else { c.geometries[at].vertices }, start, words.view_of())
     }
-}
-// The words of a skinned vertex are in src/geometries/loaded.blood.
-priv fn jointSpheres(vertices: [u32]) -> Vec<f64> {
-    let count = 0u64
-    for v: u64 in 0..vertices.len/11 { for k: u32 in 0..4 { count = std.num.max(count, (vertices[v*11+6] >> (k*8) & 255).to_u64()+1) } }
-    let low = Vec.filled<f64>(count*3, std.f64.INFINITY)
-    let high = Vec.filled<f64>(count*3, -std.f64.INFINITY)
-    let out = Vec.filled<f64>(count*4, -1.0)
-    // First the box of each joint, then the reach from its center.
-    for turn: u32 in 0..2 {
-        for v: u64 in 0..vertices.len/11 {
-            for k: u32 in 0..4 {
-                if f32.from_bits(vertices[v*11+7+k.to_u64()]) == 0.0 { continue }
-                let j = (vertices[v*11+6] >> (k*8) & 255).to_u64()
-                let reach = 0.0f64
-                for i: u64 in 0..3 {
-                    let x = f32.from_bits(vertices[v*11+i]).to_f64()
-                    if turn == 0 { low[j*3+i] = std.f64.min(low[j*3+i], x); high[j*3+i] = std.f64.max(high[j*3+i], x) }
-                    else { reach += (x-out[j*4+i])*(x-out[j*4+i]) }
-                }
-                if turn == 1 { out[j*4+3] = std.f64.max(out[j*4+3], std.f64.sqrt(reach)) }
-            }
-        }
-        if turn == 0 { for j: u64 in 0..count { for i: u64 in 0..3 { out[j*4+i] = (low[j*3+i]+high[j*3+i])*0.5 } } }
-    }
-    out
 }
 // Puts a small geometry in the pool. The first free part with enough room takes it.
 // ponytail: free parts do not join. Join them when an app mixes many sizes.
@@ -702,12 +683,12 @@ fn GpuCache.flushRun(mut c: GpuCache) {
     c.runStart = 0
     c.runEnd = 0
 }
-fn GpuCache.finishRows(mut c: GpuCache) {
+fn GpuCache.finishRows(mut c: GpuCache, used: u64) {
     c.flushRun()
     if !c.rowsLost { return }
     c.rowsLost = false
     let from = c.rows
-    c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, get64(nodeStore()+USED))*20)
+    c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, used)*20)
 }
 fn GpuCache.rowsLayout(mut c: GpuCache, second: bool) -> gpu.BindGroupLayout {
     let i: u64 = if second { 1 } else { 0 }

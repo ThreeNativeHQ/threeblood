@@ -19,9 +19,10 @@ priv const V_REVERSED: u64 = 1024
 priv const V_STENCIL: u64 = 2048
 // A canvas without a depth buffer.
 priv const V_FLAT: u64 = 4096
-// How a shader reads shadows has 3 bits, see S_PCF. A depth pass of a variance map has V_FRONT. The counts of the clip planes have 4 bits each.
+// How a shader reads shadows has 3 bits, see S_PCF. A depth pass has V_FRONT or V_BOTH for the faces that it draws, and none of them for the back faces. The counts of the clip planes have 4 bits each.
 priv const V_CASCADES: u64 = 13
 priv const V_FRONT: u64 = V_LINEAR
+priv const V_BOTH: u64 = V_MULTISAMPLE
 priv const V_UNION: u64 = 16
 priv const V_INTERSECTION: u64 = 20
 priv const V_CLIPPED: u64 = 0xff0000
@@ -114,6 +115,9 @@ priv fn compareDepth(source: u32, at: tsl.Node, layer: tsl.Node, depth: tsl.Node
     tsl.push(tsl.Row { op: .Compare, a: source, b: at.id, c: layer.id, d: depth.id })
 }
 
+// The first level of a layer of a color array.
+priv fn sampleLayer(source: u32, at: tsl.Node, layer: tsl.Node) -> tsl.Node { tsl.push(tsl.Row { op: .Compare, a: source, b: at.id, c: layer.id }) }
+
 priv fn clippedColor(key: u64, planes: Vec<tsl.Node>, color: tsl.Node) -> tsl.Node {
     tsl.Fn({ _ => { discardClipped(planes, (key >> V_UNION) & 15, (key >> V_INTERSECTION) & 15); color } }).call()
 }
@@ -188,6 +192,7 @@ priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry 
         tsl.UNIFORM_BUFFER => gpu.bufferEntry(b.binding, b.visibility)
         tsl.TEXTURE_2D => gpu.textureEntry(b.binding, b.visibility)
         tsl.DEPTH_ARRAY => gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array")
+        tsl.TEXTURE_ARRAY => gpu.textureEntry(b.binding, b.visibility, "float", "2d-array")
         tsl.COMPARISON => gpu.samplerEntry(b.binding, b.visibility, "comparison")
         _ => gpu.samplerEntry(b.binding, b.visibility)
     }
@@ -262,8 +267,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader) -> Pipe {
     let all: Vec<gpu.BindGroupLayout> = [layouts[0], layouts[1], rows]
     for b in program.bindings { if b.group == 3 { all.push(c.lightLayout()) } }
     let pipeline = if key & V_DEPTH != 0 {
-        // r188 draws the back faces of a FrontSide material in a shadow map, and the front faces in a variance map.
-        gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), [], vertex: module, fragment: if key & V_CLIPPED != 0 { module } else { gpu.ShaderModule {} }, cullMode: if key & V_FRONT != 0 { "back" } else { "front" }, depthFormat: "depth32float")
+        gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), [], vertex: module, fragment: if key & V_CLIPPED != 0 { module } else { gpu.ShaderModule {} }, cullMode: if key & V_BOTH != 0 { "none" } else if key & V_FRONT != 0 { "back" } else { "front" }, depthFormat: "depth32float")
     } else {
         let format = canvasFormat(key)
         let blend: Option<gpu.BlendState> = if key & V_TRANSPARENT != 0 { gpu.blending(NormalBlending, false) } else { Option.None }

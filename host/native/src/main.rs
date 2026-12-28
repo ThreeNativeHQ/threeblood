@@ -170,6 +170,9 @@ fn files_blob(assets: &Path) -> Result<Vec<u8>, String> {
 
 impl AppSource {
     fn load(app_path: &Path, assets: Option<&Path>, view: u32, clock_start: Instant, at: Start) -> Result<Self, String> {
+        if let Some(folder) = assets {
+            assets::set_root(folder);
+        }
         let library = unsafe { libloading::Library::new(app_path) }
             .map_err(|error| format!("{}: {error}", app_path.display()))?;
         let frame_fn: FrameFn = unsafe {
@@ -301,12 +304,13 @@ impl Packet {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let write = match code {
-                16 => Some(at + 3),
-                17 => Some(at + 9),
+                16 => Some((at + 3, 1)),
+                17 => Some((at + 9, 1)),
+                65 => Some((at + 1, 4)),
                 _ => None,
             };
-            if let Some(place) = write {
-                self.move_in(place, self.words[place + 2] as usize);
+            if let Some((place, scale)) = write {
+                self.move_in(place, self.words[place + 2] as usize * scale);
                 places.push(place);
             }
             if code == 39 {

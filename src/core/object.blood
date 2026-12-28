@@ -205,8 +205,16 @@ pub fn Object3D.setOnAfterRender(object: Object3D, callback: fn(mut WebGPURender
     setState(object, HOOKED, true)
     extra(object).edit { e => e.afterRender = .Some(callback) }
 }
-pub fn Object3D.setOnBeforeShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeShadow = .Some(callback) } }
-pub fn Object3D.setOnAfterShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterShadow = .Some(callback) } }
+pub fn Object3D.setOnBeforeShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.beforeShadow = .Some(callback) }
+}
+pub fn Object3D.setOnAfterShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.afterShadow = .Some(callback) }
+}
+// True for a HOOKED object with a render callback. One with only shadow callbacks draws in the picture as all others.
+priv fn paints(object: Object3D) -> bool { hasExtra(object) && extra(object).edit { e => e.beforeRender is .Some(_) || e.afterRender is .Some(_) } }
 pub fn Object3D.onBeforeRender(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, material: Material, group: Option<GeometryGroup>) {
     if !hasExtra(object) { return }
     if (extra(object).edit { e => e.beforeRender }) is .Some(call) { call(mut renderer, scene, camera, geometry, material, group) }
@@ -685,4 +693,71 @@ priv fn copyKind(o: Object3D, source: Object3D) {
     else if hasState(o, CUBE) && hasState(source, CUBE) { copyCube(to, from) }
     else if hasState(o, CAMERA) && hasState(source, CAMERA) { copyCamera(to, from) }
     else if hasState(o, AMBIENT | DIRECTIONAL) && hasState(source, AMBIENT | DIRECTIONAL) { copyLight(to, from) }
+}
+
+// ---------- JSON ----------
+priv fn objectJsonNumber(x: f64) -> std.json.Value { .Number { value: std.json.Number { text: std.json.encode(x) } } }
+priv fn objectJsonList(values: [f64]) -> std.json.Value {
+    let list = std.buf.new<std.json.Value>()
+    for v in values { list.push(objectJsonNumber(v)) }
+    .List { items: list }
+}
+priv fn objectJson(object: Object3D) -> std.json.Value {
+    let out = std.json.object()
+    out.push("uuid", std.json.Value.Str { value: object.uuid() })
+    out.push("type", std.json.Value.Str { value: object.type() })
+    out.push("name", std.json.Value.Str { value: object.name() })
+    out.push("castShadow", std.json.Value.Bool { value: object.castShadow() })
+    out.push("receiveShadow", std.json.Value.Bool { value: object.receiveShadow() })
+    out.push("visible", std.json.Value.Bool { value: object.visible() })
+    out.push("frustumCulled", std.json.Value.Bool { value: object.frustumCulled() })
+    out.push("renderOrder", objectJsonNumber(object.renderOrder()))
+    out.push("static", std.json.Value.Bool { value: object.static() })
+    out.push("matrixAutoUpdate", std.json.Value.Bool { value: object.matrixAutoUpdate() })
+    out.push("matrixWorldAutoUpdate", std.json.Value.Bool { value: object.matrixWorldAutoUpdate() })
+    let userData = object.userData()
+    if std.json.Value.is_object(userData) && std.json.Value.len(userData) > 0u64 { out.push("userData", userData) }
+    out.push("layers", objectJsonNumber(object.layers().mask().to_f64()))
+    let matrix = object.matrix().get().elements
+    let m = std.buf.new<std.json.Value>()
+    for i: u64 in 0..16u64 { m.push(objectJsonNumber(matrix[i])) }
+    out.push("matrix", std.json.Value.List { items: m })
+    let up = object.up().get()
+    out.push("up", objectJsonList([up.x, up.y, up.z]))
+    let pivot = object.pivot()
+    if pivot is .Some(p) { out.push("pivot", objectJsonList([p.x(), p.y(), p.z()])) }
+    let influences = object.morphTargetInfluences()
+    if influences is .Some(list) {
+        let values = std.buf.new<std.json.Value>()
+        for v in list { values.push(objectJsonNumber(v)) }
+        out.push("morphTargetInfluences", std.json.Value.List { items: values })
+    }
+    if object.isMesh() { out.push("count", objectJsonNumber(object.count().to_f64())) }
+    if object.isInstancedMesh() {
+        out.push("type", std.json.Value.Str { value: "InstancedMesh" })
+        let morph = object.morphTexture()
+        if morph is .Some(t) { out.push("morphTexture", std.json.Value.Str { value: t.uuid() }) }
+    }
+    let kids = object.children()
+    if kids.length() > 0u64 {
+        let children = std.buf.new<std.json.Value>()
+        for i: u64 in 0..kids.length() { children.push(objectJson(kids.at(i))) }
+        out.push("children", std.json.Value.List { items: children })
+    }
+    out.finish()
+}
+// JSON serialisation of an Object3D tree, as r188 builds it. Geometry, material, animation, skeleton and
+// InstancedMesh batch data are left to their own PRDs' toJSON; the fields here match r188 for plain objects.
+pub fn Object3D.toJSON(object: Object3D, meta: Option<std.json.Value> = .None) -> std.json.Value {
+    let isRoot = match meta { .None => true, .Some(v) => std.json.Value.is_str(v) }
+    let out = std.json.object()
+    if isRoot {
+        let metadata = std.json.object()
+        metadata.push("version", objectJsonNumber(4.7))
+        metadata.push("type", std.json.Value.Str { value: "Object" })
+        metadata.push("generator", std.json.Value.Str { value: "Object3D.toJSON" })
+        out.push("metadata", metadata.finish())
+    }
+    out.push("object", objectJson(object))
+    out.finish()
 }

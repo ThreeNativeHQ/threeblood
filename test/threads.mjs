@@ -164,8 +164,7 @@ async function losesDevice(work) {
         super(...args)
         loss.worker = this
         this.addEventListener('message', ({ data }) => {
-          if (data.type === 'ready') loss.packets = data.packets
-          if (data.type === 'frame') loss.frames.push(new Uint32Array(loss.packets[data.slot])[4])
+          if (data.type === 'frame') loss.frames.push(new Uint32Array(data.packet)[4])
         })
       }
     }

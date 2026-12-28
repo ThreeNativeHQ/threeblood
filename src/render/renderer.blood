@@ -90,6 +90,11 @@ pub struct WebGPURenderer {
     // The camera of the render call in progress or of the last one, and the depth of nested render calls.
     priv viewing: Option<Object3D> = .None
     priv nested: u32 = 0
+    // True while a caster has its callbacks.
+    priv shading: bool = false
+    // The arguments of the shadow callbacks: the material of the shadow maps, and the camera of a cascade.
+    priv depthMaterial: Option<Material> = .None
+    priv cascadeCamera: Option<Object3D> = .None
 }
 
 pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererParameters {}) -> WebGPURenderer {
@@ -105,6 +110,11 @@ pub fn WebGPURenderer.init(r: WebGPURenderer) { let _ = r }
 pub fn WebGPURenderer.initialized(r: WebGPURenderer) -> bool { let _ = r; true }
 pub fn WebGPURenderer.hasInitialized(r: WebGPURenderer) -> bool { let _ = r; true }
 pub fn WebGPURenderer.coordinateSystem(r: WebGPURenderer) -> u32 { let _ = r; WebGPUCoordinateSystem }
+pub fn WebGPURenderer.initTexture(r: WebGPURenderer, texture: Texture) { let _ = r; let _ = texture.upload() }
+pub fn WebGPURenderer.copyTextureToTexture(r: WebGPURenderer, srcTexture: Texture, dstTexture: Texture, srcRegion: Option<CopyRegion> = .None, dstPosition: Option<CopyPosition> = .None, srcLevel: u32 = 0, dstLevel: u32 = 0) {
+    let _ = r
+    copyTexture(srcTexture, dstTexture, srcRegion, dstPosition, srcLevel, dstLevel)
+}
 pub fn WebGPURenderer.getMaxAnisotropy(r: WebGPURenderer) -> u32 { let _ = r; 16 }
 
 // ---------- size, viewport and clear values (r188 CanvasTarget.js) ----------
@@ -166,6 +176,10 @@ priv fn WebGPURenderer.pixels(r: WebGPURenderer) -> [u32; 2] {
 }
 // Frees the GPU objects. The objects of the app stay usable with another renderer.
 pub fn WebGPURenderer.dispose(mut r: WebGPURenderer) {
+    if r.depthMaterial is .Some(material) { material.dispose() }
+    if r.cascadeCamera is .Some(camera) { camera.dispose() }
+    r.depthMaterial = .None
+    r.cascadeCamera = .None
     r.dropTargets()
     release(ALL_GONE, r.slot.to_u64())
     r.slot = 0
@@ -236,7 +250,7 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
 
 pub fn WebGPURenderer.clear(mut r: WebGPURenderer, color: bool = true, depth: bool = true, stencil: bool = true) {
     let size = r.pixels()
-    if size[0] == 0 || size[1] == 0 { return }
+    if size[0] == 0 || size[1] == 0 || r.shading { return }
     let target = r.target(size, [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha], color, depth, stencil)
     cacheRef().edit { c => c.beginTarget(target) }
     gpu.endPass()
@@ -259,6 +273,7 @@ priv fn sceneHook(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, befo
 }
 
 pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
+    three.processAssets()
     // A render callback can release a node, a geometry or a material of this frame.
     drawScene(mut r, scene, camera, scene, true)
 }
@@ -267,8 +282,10 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Obj
 pub fn WebGPURenderer.compile(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, targetScene: Option<Object3D> = .None) { drawScene(mut r, scene, camera, targetScene ?? scene, false) }
 pub fn WebGPURenderer.compileAsync(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, targetScene: Option<Object3D> = .None) { r.compile(scene, camera, targetScene) }
 priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
+    // r188 draws a call in a shadow callback into the shadow map, so it shows in no picture.
+    if r.shading { return }
     openWalk()
-    cacheRef().edit { c => c.depth += 1 }
+    cacheRef().edit { c => if c.depth == 0 { c.shareShadows(); c.outer += 1 }; c.depth += 1 }
     let before = r.viewing
     r.viewing = .Some(camera)
     r.nested += 1
@@ -288,6 +305,67 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
         }
     }
     closeWalk()
+}
+// The callbacks of the casters, in the order of r188 ShadowBaseNode.js and Renderer.renderObject. Each shadow map keeps what a
+// caster is between its callbacks. They run outside the cache, as the render callbacks do.
+priv fn askCasters(mut r: WebGPURenderer, mut f: Frame, scene: Object3D, override: Option<Material>, callbacks: u64) {
+    f.asked = true
+    let depth = r.depthMaterial ?? NodeMaterial.new()
+    if r.depthMaterial is .None {
+        depth.setName("ShadowMaterial")
+        depth.setBlending(NoBlending)
+        depth.setFog(false)
+        r.depthMaterial = .Some(depth)
+    }
+    // r188 sorts the lights by id.
+    let turns: Vec<u64> = []
+    for i: u64 in 0..f.lights.views.len() {
+        let v = f.lights.views[i]
+        if v.kept { continue }
+        if cascaded(v) && r.cascadeCamera is .None { r.cascadeCamera = .Some(OrthographicCamera.new()) }
+        turns.push(v.light.id().to_u64() << 32 | i)
+    }
+    std.slice.sort(mut turns)
+    let late = std.mem.take(mut f.late)
+    r.shading = true
+    for turn in turns {
+        let at = turn & 0xffffffff
+        let v = f.lights.views[at]
+        let spare = r.cascadeCamera ?? v.light
+        let camera = cameraOf(v, spare)
+        let main = if cascaded(v) { camera } else { v.light.shadow().camera() }
+        let call = 0u32
+        f.late.clear()
+        cacheRef().edit { c =>
+            c.calls += 1
+            call = c.calls
+            f.cullHooks(mut c)
+            f.pass(c, cameraClip(camera), I_HOOKS, false, callbacks, Outline {}, v.mask)
+            f.ends.clear()
+        }
+        for i: u64 in 0..f.late.len() {
+            let item = f.items[f.late[i].item.to_u64()]
+            let material = f.late[i].material
+            let node = nodeAt(item.index)
+            let geometry = node.geometry()
+            node.onBeforeShadow(mut r, node, camera, main, geometry, depth, .None)
+            node.onBeforeRender(mut r, scene, camera, geometry, material, .None)
+            cacheRef().edit { c =>
+                let now = node.geometry()
+                if now.id != 0 {
+                    let g = c.lateGeometry(now, call, true)
+                    let memo = c.choose(node.page, node.slot.to_u64(), item.index, g, material, override, item.clip, f.fogKind != 0)
+                    c.ready(memo.batch)
+                    f.shades.push(Shade { view: at, batch: memo.batch, range: c.range(memo.batch), info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), item.info[3]] })
+                    for e in node.matrixWorld().get().elements { f.worlds.push(e) }
+                }
+            }
+            node.onAfterRender(mut r, scene, camera, geometry, depth, .None)
+            node.onAfterShadow(mut r, node, camera, main, geometry, depth, .None)
+        }
+    }
+    r.shading = false
+    f.late = move late
 }
 priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     if scene.matrixWorldAutoUpdate() { scene.updateMatrixWorld() }
@@ -318,6 +396,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     let e = camera.matrixWorld().get().elements
     let position = Vector3.new(e[12], e[13], e[14])
     let shadows = r.shadowMap.enabled
+    f.lights.casts = shadows
     f.lights.vsm = shadows && r.shadowMap.type == VSMShadowMap
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let call = 0u32
@@ -334,8 +413,20 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         // r188 draws a lit material black when lighting is off.
         if !r.lighting.enabled { f.lights.nodes.clear() }
         f.lights.plan(mut c, camera, projection, view, shadows)
-        if !f.hooked { f.castShadows(mut c) }
-        f.pass(c, clip, 0, reversed, callbacks)
+        // r188 compiles without the shadow maps.
+        if !draw || f.lights.views.len() == 0 { f.asks = false }
+        if !f.hooked && !f.asks { f.castShadows(mut c, false) }
+        if f.hooked || !f.asks { f.pass(c, clip, 0, reversed, callbacks) }
+    }
+    let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
+    if f.asks && !f.hooked {
+        let reads = cacheRef().edit { c => f.reads(c, clip) }
+        if reads { askCasters(mut r, mut f, scene, override, callbacks) }
+        cacheRef().edit { c =>
+            if reads { for i: u64 in 0..f.items.len() { f.renewItem(mut c, i, call, override) } }
+            f.castShadows(mut c, !reads)
+            f.pass(c, clip, 0, reversed, callbacks)
+        }
     }
     // All callbacks run before the passes of this call, in draw order, so a nested render draws first. Each draw uses what
     // the callbacks before it leave, as in r188.
@@ -344,17 +435,23 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
             let at = f.late[i].item.to_u64()
             let row = f.items[at].index
             let node = nodeAt(row)
-            let hooked = hasState(node, HOOKED)
+            let hooked = paints(node)
             let material = f.late[i].material
             // The first callback gets the material of the mesh, and the last one gets the material of the draw.
             if hooked { node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None) }
             let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
+            // r188 draws the shadow maps for the first mesh that reads them.
+            if f.asks && !f.asked {
+                let reads = cacheRef().edit { c => c.batches[f.items[at].batch.to_u64()].key.variant & V_RECEIVE != 0 }
+                if reads { askCasters(mut r, mut f, scene, override, callbacks) }
+            }
             cacheRef().edit { c =>
-                let g = c.lateGeometry(node.geometry(), call)
+                let g = c.lateGeometry(node.geometry(), call, f.asks && !f.asked)
                 let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override, f.items[at].clip, f.fogKind != 0)
                 c.ready(memo.batch)
                 f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
                 f.items[at].batch = memo.batch
+                f.reshape(at, c.geometries[g].edit)
                 f.late[i].batch = memo.batch
                 f.late[i].range = c.range(memo.batch)
                 if override is .Some(other) && material.allowOverride() { material = other }
@@ -365,7 +462,9 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         // The shadow passes come first, with the geometries that the callbacks left.
         f.ends.clear()
         cacheRef().edit { c =>
-            f.castShadows(mut c)
+            // Also a caster that the picture does not show can have a new geometry.
+            for i: u64 in 0..f.items.len() { if f.items[i].flags & (I_CASTS | I_USED) == I_CASTS { f.renewItem(mut c, i, call, .None) } }
+            f.castShadows(mut c, f.asks && !f.asked)
             let start = f.runs.len()
             for i: u64 in 0..f.late.len() {
                 let d = f.late[i]
@@ -382,7 +481,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         cacheRef().edit { c =>
             let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
             for i: u64 in 0..f.runs.len() { let _ = c.pipe(c.keyOf(f, i, if i < picture { f.lights.depthState() } else { state })) }
-            c.forgetShadows()
+            c.forgetShadows(f)
         }
         r.frame = move f
     }
@@ -440,7 +539,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
             }
             c.drawShadows(f, rows)
             c.drawPass(f, if last == 0 { 0 } else { f.ends[last-1] }, f.ends[last], rows, target, f.tested != 0, lights)
-        } else { c.forgetShadows() }
+        } else { c.forgetShadows(f) }
     }
     r.info.memory = cacheRef().edit { c => InfoMemory { geometries: c.held, programs: (c.pipes.len()*2).to_u32() } }
     r.info.render.drawCalls += f.rules.drawCalls
@@ -484,7 +583,8 @@ pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
         c.stage.used = 0
         c.passes = 0
         c.renders = 0
-        c.shadows.used = 0
+        for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i].busy = false }
+        c.shadows.blur.used = 0
     }
     count
 }

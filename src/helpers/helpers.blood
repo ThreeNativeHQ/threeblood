@@ -801,11 +801,15 @@ priv fn helperUpdate(o: Object3D) -> bool {
     false
 }
 
-// Box3.expandByObject needs the bounds of an Object3D. It takes geometry bounds of the drawable
-// object kinds and unions its children, as r188 does.
+// Box3.expandByObject needs the bounds of an Object3D. As in r188 a skinned and an instanced mesh have their own box,
+// and the precise form reads the vertices of all other kinds.
 impl BoundedObject for Object3D {
     fn updateWorld(o: Self) -> () { let _ = o.updateWorldMatrix(false, false) }
     fn localBounds(o: Self) -> Option<Box3> {
+        if hasState(o, SKINNED | INSTANCED) {
+            if o.boundingBox() is .None { o.computeBoundingBox() }
+            return o.boundingBox()
+        }
         if hasState(o, MESH | LINE | POINTS | SPRITE) {
             let geometry = o.geometry()
             if geometry.boundingBox() is .Some(box) { return .Some(box) }
@@ -814,8 +818,15 @@ impl BoundedObject for Object3D {
         }
         .None
     }
-    fn preciseCount(o: Self) -> Option<u64> { let _ = o; .None }
-    fn precisePoint(o: Self, index: u64) -> Vector3 { let _ = o; let _ = index; Vector3 {} }
+    fn preciseCount(o: Self) -> Option<u64> {
+        if !hasState(o, MESH | LINE | POINTS | SPRITE) || hasState(o, INSTANCED) { return .None }
+        if o.geometry().getAttribute("position") is .Some(list) { .Some(list.count().to_u64()) } else { .None }
+    }
+    fn precisePoint(o: Self, index: u64) -> Vector3 {
+        if hasState(o, MESH) { return o.getVertexPosition(index.to_f64(), Vector3 {}) }
+        let position = o.geometry().getAttribute("position") ?? return Vector3 {}
+        rayPositionAt(position, index)
+    }
     fn worldMatrixOf(o: Self) -> Matrix4 { o.matrixWorld().get() }
     fn childCount(o: Self) -> u64 { o.children().length() }
     fn childAt(o: Self, index: u64) -> Self { o.children().at(index) }
