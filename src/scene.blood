@@ -32,12 +32,12 @@ priv fn copyScene(to: u64, from: u64) {
 pub fn Object3D.isScene(object: Object3D) -> bool { hasState(object, SCENE) }
 pub fn Object3D.background(scene: Object3D) -> Option<ColorRef> {
     let at = partOf(scene, SCENE)
-    if get64(at+24) == 0 { .None } else { .Some(ColorRef { at }) }
+    if get64(at+24) == 0 { .None } else { .Some(ColorRef { at, node: .Some(scene) }) }
 }
 pub fn Object3D.setBackground(scene: Object3D, background: Option<Color>) {
     let at = partOf(scene, SCENE)
     if background is .Some(color) {
-        ColorRef { at }.put(color)
+        ColorRef { at, node: .Some(scene) }.put(color)
         put64(at+24, 1)
     } else { put64(at+24, 0) }
 }
@@ -46,14 +46,14 @@ pub fn Object3D.setBackgroundBlurriness(scene: Object3D, backgroundBlurriness: f
 pub fn Object3D.backgroundIntensity(scene: Object3D) -> f64 { std.web.load<f64>(partOf(scene, SCENE)+40) }
 pub fn Object3D.setBackgroundIntensity(scene: Object3D, backgroundIntensity: f64) { std.web.store<f64>(partOf(scene, SCENE)+40, backgroundIntensity) }
 pub fn Object3D.backgroundRotation(scene: Object3D) -> EulerRef {
-    let at = partOf(scene, SCENE)
-    EulerRef { at: at+48, order: at+72, flags: 0, quaternion: 0 }
+    let _ = partOf(scene, SCENE)
+    EulerRef { node: scene, part: 6 }
 }
 pub fn Object3D.environmentIntensity(scene: Object3D) -> f64 { std.web.load<f64>(partOf(scene, SCENE)+80) }
 pub fn Object3D.setEnvironmentIntensity(scene: Object3D, environmentIntensity: f64) { std.web.store<f64>(partOf(scene, SCENE)+80, environmentIntensity) }
 pub fn Object3D.environmentRotation(scene: Object3D) -> EulerRef {
-    let at = partOf(scene, SCENE)
-    EulerRef { at: at+88, order: at+112, flags: 0, quaternion: 0 }
+    let _ = partOf(scene, SCENE)
+    EulerRef { node: scene, part: 11 }
 }
 pub fn Object3D.overrideMaterial(scene: Object3D) -> Option<Material> {
     let at = partOf(scene, SCENE)+120
@@ -146,23 +146,33 @@ priv fn copyInstances(to: u64, from: u64) {
 }
 
 // The part of r188 InstancedBufferAttribute that instanceMatrix and instanceColor use.
-@derive(Copy, Eq) pub struct InstanceAttributeRef { priv at: u64, priv count: u64, priv itemSize: u64, priv dirty: u64 }
-@derive(Copy, Eq) pub struct FloatArray { priv from: u64, priv length: u64 }
-pub fn InstanceAttributeRef.array(a: InstanceAttributeRef) -> FloatArray { FloatArray { from: a.at, length: a.count*a.itemSize } }
-pub fn InstanceAttributeRef.count(a: InstanceAttributeRef) -> u32 { a.count.to_u32() }
-pub fn InstanceAttributeRef.itemSize(a: InstanceAttributeRef) -> u32 { a.itemSize.to_u32() }
-pub fn InstanceAttributeRef.setNeedsUpdate(a: InstanceAttributeRef, needsUpdate: bool) { if needsUpdate { put64(a.dirty, 1) } }
-pub fn FloatArray.length(a: FloatArray) -> u64 { a.length }
-pub fn FloatArray.at(a: FloatArray, index: u64) -> f64 { assert index < a.length; std.web.load<f32>(a.from+index*4).to_f64() }
-pub fn FloatArray.setAt(a: FloatArray, index: u64, value: f64) { assert index < a.length; std.web.store<f32>(a.from+index*4, value.to_f32()) }
+// word is the PART word of the floats, 0 or 4. The word of needsUpdate is 3 or 5. A copy into the mesh replaces the
+// floats, so each access reads the address again.
+@derive(Copy, Eq) pub struct InstanceAttributeRef { priv mesh: Object3D, priv word: u64 }
+@derive(Copy, Eq) pub struct FloatArray { priv source: InstanceAttributeRef }
+pub fn InstanceAttributeRef.array(a: InstanceAttributeRef) -> FloatArray { FloatArray { source: a } }
+pub fn InstanceAttributeRef.count(a: InstanceAttributeRef) -> u32 { get64(partOf(a.mesh, INSTANCED)+8).to_u32() }
+pub fn InstanceAttributeRef.itemSize(a: InstanceAttributeRef) -> u32 { if a.word == 0 { 16 } else { 3 } }
+pub fn InstanceAttributeRef.setNeedsUpdate(a: InstanceAttributeRef, needsUpdate: bool) {
+    let at = partOf(a.mesh, INSTANCED)
+    if needsUpdate { put64(at+(if a.word == 0 { 24u64 } else { 40u64 }), 1) }
+}
+pub fn FloatArray.length(a: FloatArray) -> u64 { a.source.count().to_u64()*a.source.itemSize().to_u64() }
+priv fn FloatArray.place(a: FloatArray, index: u64) -> u64 {
+    assert index < a.length()
+    let from = get64(partOf(a.source.mesh, INSTANCED)+a.source.word*8)
+    if from == 0 { std.web.stale() }
+    from+index*4
+}
+pub fn FloatArray.at(a: FloatArray, index: u64) -> f64 { std.web.load<f32>(a.place(index)).to_f64() }
+pub fn FloatArray.setAt(a: FloatArray, index: u64, value: f64) { std.web.store<f32>(a.place(index), value.to_f32()) }
 
 pub fn Object3D.instanceMatrix(mesh: Object3D) -> InstanceAttributeRef {
-    let at = partOf(mesh, INSTANCED)
-    InstanceAttributeRef { at: get64(at), count: get64(at+8), itemSize: 16, dirty: at+24 }
+    let _ = partOf(mesh, INSTANCED)
+    InstanceAttributeRef { mesh, word: 0 }
 }
 pub fn Object3D.instanceColor(mesh: Object3D) -> Option<InstanceAttributeRef> {
-    let at = partOf(mesh, INSTANCED)
-    if get64(at+32) == 0 { .None } else { .Some(InstanceAttributeRef { at: get64(at+32), count: get64(at+8), itemSize: 3, dirty: at+40 }) }
+    if get64(partOf(mesh, INSTANCED)+32) == 0 { .None } else { .Some(InstanceAttributeRef { mesh, word: 4 }) }
 }
 @overflow(wrap) pub fn Object3D.setMatrixAt(mesh: Object3D, index: u32, matrix: Matrix4) -> Object3D {
     let at = partOf(mesh, INSTANCED)

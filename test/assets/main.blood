@@ -62,3 +62,33 @@ pub fn sample(data: [u8], mut out: [f64], clip: u32, seconds: f64) -> u32 {
     tree(scene.children[0],mut out,mut cursor)
     cursor.to_u32()
 }
+
+// The highest place in the store that a new node gets: its page address plus its slot. The nodes are free again after the call.
+priv fn nextSlot() -> u32 {
+    let highest = 0u32
+    let nodes: Vec<three.Object3D> = Vec.new()
+    let at = std.web.cells<u64>(2)
+    // More nodes than one load needs, so the order of the free slots does not matter.
+    for _i: u32 in 0..256 {
+        let node = three.Object3D.new()
+        nodes.push(node)
+        std.web.store<three.Object3D>(at, node)
+        let slot = std.web.load<u32>(at)+std.web.load<u32>(at+8)
+        if slot > highest { highest = slot }
+    }
+    for node in nodes { node.dispose() }
+    std.web.drop(at)
+    highest
+}
+
+// Loads the file and disposes its nodes. Returns the highest place that a new node gets after that.
+@export("reload")
+pub fn reload(data: [u8]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    if (try loader.parseAsync(data, "")) is .Ok(asset) {
+        let nodes: Vec<three.Object3D> = Vec.new()
+        asset.scene.traverse { node => nodes.push(node) }
+        for node in nodes { node.dispose() }
+    }
+    nextSlot()
+}

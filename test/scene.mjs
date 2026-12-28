@@ -539,4 +539,14 @@ for (let use = 0; use < 6; use++) {
   const e = await engine()
   assert.throws(() => e.stale(use), /ThreeBlood: the app used a disposed object, or a property that is null/, `stale use ${use}`)
 }
-console.log(total, 'scene values matched r188, and 6 uses of a disposed or missing object stopped with a clear error')
+for (let use = 0; use < 25; use++) {
+  const e = await engine()
+  assert.throws(() => e.stale_view(use), /ThreeBlood: the app used a disposed object/, `saved property ${use}`)
+}
+{
+  const e = await engine()
+  const saved = e.save()
+  assert.throws(() => e.write_saved(saved), /ThreeBlood: the app used a disposed object/)
+  assert.equal(e.replacement(saved), 0, 'A saved property moved the new node')
+}
+console.log(total, 'scene values matched r188, and 32 uses of a disposed or missing object stopped with a clear error')

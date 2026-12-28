@@ -41,10 +41,10 @@ Apply the [r188 compatibility and measurement rules](../README.md).
 
 - [x] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: 256 seeded cases × 102 values, including all six Euler orders, receiver views and clone isolation. Direct SDK pair updates passed node test/rotation.mjs. Blood syntax limits are below.
 - [x] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: 175 values matched r188 for direct edits, forced updates, callback removal, reparenting, layers and nested camera projection and view inverses.
-- [x] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: 10,000 moving nodes update 2.92 times (depth 2) and 3.75 times (depth 64) as fast as r188. Rotating nodes reach 2.00 and 2.14, see [speed](#scene-handles-speed-on-2026-12-28).
+- [x] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: 10,000 moving nodes update 2.81 times (depth 2) and 3.76 times (depth 64) as fast as r188. Rotating nodes reach 1.90 and 2.20, see [speed](#scene-handles-speed-on-2026-12-28).
 - [x] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: node test/scene.mjs matched r188 when a removed child was mutated after a new insertion at index zero.
 - [x] AC-5 [local] A 16-node control updates in less than 1 microsecond at p95. — proof: `node test/scene-speed.mjs` — Evidence: at most 0.313 µs at p95 over the six 16-node rows.
-- [x] AC-6 [local] After `scene.add(cube)`, the app moves, rotates, reparents, removes and disposes that same cube through its own variable, and the scene trace matches r188. A stale handle gives a clear error. — proof: `node test/scene.mjs` — Evidence: 835 values matched r188 through app variables. 6 uses of a disposed or missing object stop with the cause in the error.
+- [x] AC-6 [local] After `scene.add(cube)`, the app moves, rotates, reparents, removes and disposes that same cube through its own variable, and the scene trace matches r188. A stale handle gives a clear error. — proof: `node test/scene.mjs` — Evidence: 835 values matched r188 through app variables. 32 uses of a disposed or missing object stop with the cause in the error, 26 of them through a property that the app saved before the dispose.
 - [x] AC-7 [local] The r188 property syntax compiles in an app for reads, writes, compound writes, struct fields, `Vec` elements and closures, and an app struct with a real `position` field keeps its meaning. — proof: `node test/lower.mjs` — Evidence: 52 values matched r188 for reads, writes, compound writes, struct fields, `Vec` elements and closures. 4 errors name the line and column of the source file.
 - [x] AC-8 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 002` — Evidence: "PRD-002 is complete", exit 0. 15 members that need a class of a later PRD are now open in the list of that PRD, see [Decisions](#decisions).
 - [x] AC-9 [local] The cube, render, stress and native pictures do not change. — proof: `for t in cube render instances stress playback crowd native; do node test/$t.mjs; done` — Evidence: all seven commands exit 0. Cube, overlap, callbacks, transparent and 10,000 instances: 0 pixels differ. Stress and native views: 100% of pixels within the limit, native with one and two threads. Also passed: lit, shadow, assets, consumer, boundary, threads, graphs, render-speed, layout, handles, math.
@@ -93,7 +93,8 @@ Apply the [r188 compatibility and measurement rules](../README.md).
 - **Property objects.** `position`, `rotation`, `quaternion`, `matrix`, `color` and `layers` return small references into the store (`src/core/refs.blood`). `three.present(option)` opens a nullable property, and stops the app where JavaScript throws a TypeError.
 - **`copy` and `clone`.** Blood 0.0.23 reserves both method names, also as `r#copy`. The engine names are `copyFrom` and `duplicate`. `tools/lower` accepts `copy` and `clone` in an app, and `tools/api-status.mjs` knows the two names. `clone()` on a value of unknown type is a build error.
 - **`dispose()` on a node.** r188 leaves the memory to the garbage collector, and Blood has none. `dispose()` sends the `dispose` event. It frees a node without a parent at once, and other nodes when they leave the parent.
-- **Stale handles.** A use of a disposed node traps. The web host adds the cause to the error: "the app used a disposed object, or a property that is null or that the object does not have".
+- **Stale handles.** A use of a disposed node traps. A saved property, such as `let p = cube.position`, holds its node and checks it at each access, so it cannot move a new node in the same slot. The web host adds the cause to the error: "the app used a disposed object, or a property that is null or that the object does not have".
+- **Loader memory.** A failed `parseAsync` frees each node, geometry and material that it made. After a good load the app disposes the nodes. Geometry, materials and the data of a skeleton stay until PRD-014, PRD-018 and PRD-016 add their `dispose()`. The app also disposes `light.target`, because it can be a shared node.
 - **Callbacks.** A stored function in Blood cannot capture variables. A listener reads `event.target`, and a render callback reads its arguments. `scene.onBeforeRender = f` sets the callback.
 - **Listener identity.** Each place that names a function makes a different function value in Blood. `tools/lower` sends all of them through one generated accessor, so `removeEventListener` finds the listener.
 - **Render callbacks.** The basic path calls the mesh callbacks around each draw, in draw order. The lit path calls them in scene order before culling, because it draws in batches. PRD-003 replaces that path. The shadow callbacks are stored and the app can call them, but the renderer does not. PRD-019 owns the shadow pass.
@@ -120,35 +121,35 @@ node.position.x += 1.0              // works
 
 ## Scene handles speed on 2026-12-28
 
-`flock /tmp/threeblood-gpu.lock node test/scene-speed.mjs`, Chromium 161.0.8219.4, Ryzen 9 5900X, load average 7 to 11. Each row is the median of seven alternating pairs, as r188 time divided by Blood time. A higher number is better.
+`flock /tmp/threeblood-gpu.lock node test/scene-speed.mjs`, Chromium 161.0.8219.4, Ryzen 9 5900X, load average 6 to 11. Each row is the median of seven alternating pairs, as r188 time divided by Blood time. A higher number is better.
 
 | Nodes | Depth | Moving | p50 ratio | p95 ratio |
 |---:|---:|---:|---:|---:|
-| 16 | 2 | all | 2.00 | 2.00 |
-| 16 | 2 | every 100th | 3.00 | 3.00 |
+| 16 | 2 | all | 2.00 | 1.60 |
+| 16 | 2 | every 100th | 3.00 | 2.33 |
 | 16 | 2 | none | 3.00 | 3.50 |
-| 16 | 64 | all | 2.33 | 3.00 |
-| 16 | 64 | every 100th | 3.50 | 2.67 |
-| 16 | 64 | none | 7.00 | 3.50 |
-| 10000 | 2 | all | 2.92 | 2.79 |
-| 10000 | 2 | every 100th | 5.14 | 5.00 |
-| 10000 | 2 | none | 5.14 | 5.00 |
-| 10000 | 64 | all | 3.75 | 3.58 |
-| 10000 | 64 | every 100th | 5.86 | 6.80 |
-| 10000 | 64 | none | 7.64 | 7.17 |
+| 16 | 64 | all | 2.33 | 2.50 |
+| 16 | 64 | every 100th | 3.50 | 4.33 |
+| 16 | 64 | none | 3.50 | 4.33 |
+| 10000 | 2 | all | 2.81 | 2.82 |
+| 10000 | 2 | every 100th | 5.14 | 4.93 |
+| 10000 | 2 | none | 5.00 | 5.07 |
+| 10000 | 64 | all | 3.76 | 3.96 |
+| 10000 | 64 | every 100th | 6.00 | 5.41 |
+| 10000 | 64 | none | 7.64 | 8.42 |
 
-The 16-node control needs 0.156 to 0.313 µs at p95.
+The 16-node control needs 0.156 to 0.312 µs at p95.
 
-This fixture changes positions, and `updateNode` has a short path for a change of position only. I measured the other changes with the same test and an edited fixture, all 10,000 nodes changing, load average 11 to 15:
+This fixture changes positions, and `updateNode` has a short path for a change of position only. I measured the other changes with the same test and an edited fixture, all 10,000 nodes changing, load average 6 to 8:
 
 | Change | Depth 2 | Depth 64 |
 |---|---:|---:|
-| `quaternion.y` | 4.14 | 4.75 |
-| `scale.x` | 2.05 | 2.58 |
-| `rotation.y` | 2.00 | 2.14 |
-| `rotation.set(x, y, z)` | 2.07 | 2.19 |
+| `quaternion.y` | 4.12 | 4.74 |
+| `scale.x` | 2.00 | 2.43 |
+| `rotation.y` | 1.90 | 2.20 |
+| `rotation.set(x, y, z)` | 1.95 | 2.11 |
 
-⚠️ `rotation` is at the limit. Six sine and cosine calls take most of its time. The first version reached 1.59 and 1.71. It compared the order name as text for each node, and now it uses the stored number.
+⚠️ `rotation` is just below 2 at depth 2. The gate of AC-3 measures moving nodes, so this row does not decide it. Six sine and cosine calls take most of its time.
 
 ## Compiler constraints and progress of phases 1 and 2
 
