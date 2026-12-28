@@ -23,6 +23,14 @@ priv const I_USED: u32 = 16
 // The part of the tree below a group: until `end` in the order array, this group order applies.
 @derive(Copy) priv struct Scope { end: u32, order: f64 }
 
+// The renderer sets parts and sorts, and renderer.info counts the draws.
+@derive(Copy, std.Default) priv struct Rules {
+    // Bit 0 draws the opaque items, bit 1 the transparent ones.
+    parts: u32 = 3
+    sorts: bool = true
+    drawCalls: u32 = 0
+    triangles: f64 = 0.0
+}
 @derive(std.Default) struct Frame {
     items: Vec<Item> = []
     scopes: Vec<Scope> = []
@@ -45,6 +53,7 @@ priv const I_USED: u32 = 16
     sun: Option<Object3D> = .None
     // True when an item has a group order or a render order.
     ordered: bool = false
+    rules: Rules = Rules {}
 }
 
 // ---------- list ----------
@@ -60,6 +69,8 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
     f.sun = .None
     f.ordered = false
+    f.rules.drawCalls = 0
+    f.rules.triangles = 0.0
     let s = nodeStore()
     let root = rootOf(scene)
     if get32(root.page+VERSION+root.slot.to_u64()*4) != get64(s+ORDER_VERSION).to_u32() { orderTree(s, root) }
@@ -83,18 +94,26 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             let inner = Scope { end: at+get32(page+SIZE+i*4), order: scope.order }
             if state & GROUP != 0 && shown { inner.order = std.web.load<f64>(page+RENDER_ORDER+i*8) }
             if state & LEVELS != 0 && shown && node.autoUpdate() { node.update(camera) }
-            if shown && state & AMBIENT != 0 {
-                // ponytail: one ambient and one directional light, as before. PRD-019 adds the light list.
-                let color = node.color()
-                f.ambient = Color { r: color.r()*node.intensity(), g: color.g()*node.intensity(), b: color.b()*node.intensity() }
-            }
-            if shown && state & DIRECTIONAL != 0 { f.sun = .Some(node) }
+            if shown { f.light(node, state) }
             f.scopes.push(scope)
             scope = inner
         }
         if shown && state & MESH != 0 { f.mesh(mut c, page, i, index, state, scope, override) }
         at += 1
     }
+}
+// ponytail: one ambient and one directional light, as before. PRD-019 adds the light list.
+fn Frame.light(mut f: Frame, node: Object3D, state: u32) {
+    if state & AMBIENT != 0 {
+        let color = node.color()
+        f.ambient = Color { r: color.r()*node.intensity(), g: color.g()*node.intensity(), b: color.b()*node.intensity() }
+    }
+    if state & DIRECTIONAL != 0 { f.sun = .Some(node) }
+}
+// renderer.compile(scene, camera, targetScene) uses the lights of the target scene too.
+fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
+    let layers = camera.layers().get()
+    scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 { f.light(node, get32(cell(node, STATE, 4))) } }
 }
 @overflow(wrap) fn Frame.mesh(mut f: Frame, mut c: GpuCache, page: u64, i: u64, index: u32, state: u32, scope: Scope, override: Option<Material>) {
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
@@ -104,6 +123,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if !material.visible() { return }
     // r188 sorts with the material of the mesh and draws with the override.
     let transparent = material.transparent()
+    if f.rules.parts & (if transparent { 2 } else { 1 }) == 0 { return }
     if override is .Some(other) && material.allowOverride() { material = other }
     let g = c.geometry(geometry)
     let standard = material.isMeshStandardMaterial()
@@ -278,12 +298,14 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
 }
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
 // and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
-@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, shadow: bool, reversed: bool) {
+@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, shadow: bool, reversed: bool, callbacks: u64 = 0) {
     let planes = frustumFor(clip)
     let m = clip.elements
     let first = f.runs.len()
     for part: u32 in 0..2 {
         let wanted = if part == 0 { 0 } else { I_TRANSPARENT }
+        let custom: Option<fn(RenderItem, RenderItem) -> f64> = if !f.rules.sorts || callbacks == 0 { Option.None } else { std.web.Ref.from_id<Callbacks>(callbacks).edit { h => if part == 0 { h.opaqueSort.clone() } else { h.transparentSort.clone() } } }
+        let deep = part == 1 || custom is .Some(_)
         f.draws.clear()
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
@@ -296,12 +318,13 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
             }
             f.items[k].flags = item.flags | I_USED
             f.draws.push(Draw { batch: item.batch, row: item.index, groupOrder: item.groupOrder, renderOrder: item.renderOrder
-                z: if part == 1 { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed { -1.0 } else { 1.0 }) } else { 0.0 } })
+                z: if deep { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed { -1.0 } else { 1.0 }) } else { 0.0 } })
         }
         let list = std.mem.take(mut f.draws)
-        if part == 1 || f.ordered {
+        if deep || f.ordered && f.rules.sorts {
             // The sort is stable, so equal meshes keep the scene order.
-            if list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
+            if custom is .Some(method) { list = f.sortWith(list, method, reversed) }
+            else if f.rules.sorts && list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
             for d in list { let fresh = f.runs.len() == first; f.addRun(c, d, fresh) }
         } else if list.len() > 0 {
             f.counts.clear()
@@ -322,6 +345,19 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
         f.draws = move list
     }
     f.ends.push(f.runs.len())
+}
+// The sort function of the app sees the items of r188.
+fn Frame.sortWith(mut f: Frame, list: Vec<Draw>, method: fn(RenderItem, RenderItem) -> f64, reversed: bool) -> Vec<Draw> {
+    let keyed: Vec<RenderItem> = Vec.with_capacity(list.len())
+    for i: u64 in 0..list.len() {
+        let d = list[i]
+        let node = nodeAt(d.row)
+        keyed.push(RenderItem { at: i, id: node.id(), object: node, geometry: node.geometry(), material: node.material(), groupOrder: d.groupOrder, renderOrder: d.renderOrder, z: if reversed { -d.z } else { d.z } })
+    }
+    std.slice.sort_by(mut keyed) { a, b => { let way = method(a, b); if way < 0.0 { Ordering.Less } else if way > 0.0 { Ordering.Greater } else { Ordering.Equal } } }
+    let sorted: Vec<Draw> = Vec.with_capacity(list.len())
+    for item in keyed { sorted.push(list[item.at]) }
+    sorted
 }
 fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
     let table = get64(nodeStore()+TABLE)
@@ -345,12 +381,28 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
 @derive(Copy) priv struct Target {
     color: gpu.TextureView = gpu.TextureView {}, resolve: gpu.TextureView = gpu.TextureView {}, depth: gpu.TextureView = gpu.TextureView {}
     clear: [f64; 4] = [0.0; 4]
-    // The depth of the far plane.
+    // Bit 0 keeps the color, bit 1 the depth, bit 2 the stencil.
+    keep: u32 = 0
+    // The depth of a clear.
     far: f64 = 1.0
+    stencil: bool = false
+    stencilClear: u32 = 0
+    // The viewport with its depth range, and the scissor, when they are not the full target.
+    view: [f64; 6] = [0.0; 6], placed: bool = false
+    cut: [u32; 4] = [0; 4], cropped: bool = false
 }
 // The GPU objects of one run.
 @derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64 }
 
+// The pipeline key of a run.
+fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u32) -> u32 {
+    let variant = c.batches[f.runs[run].batch.to_u64()].key.variant
+    // A shadow map needs no color, and only a mesh that receives shadows reads the cascades.
+    if state & V_DEPTH != 0 { return state | (variant & (V_INSTANCED | V_SKINNED | V_POOLED)) }
+    let key = state | variant
+    if key & V_RECEIVE == 0 { key &= (1u32 << V_CASCADES)-1 }
+    key
+}
 // Uploads what the runs of a pass need. All passes prepare before the first one draws: a write between two passes would
 // split the submit.
 fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u32) {
@@ -360,10 +412,7 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
     let call = Call { pipe: 0, view: gpu.BindGroup {}, material: gpu.BindGroup {}, instances: 0 }
     for i: u64 in from..end {
         let b = c.batches[f.runs[i].batch.to_u64()]
-        let key = state | b.key.variant
-        // A shadow map needs no color, and only a mesh that receives shadows reads the cascades.
-        if state & V_DEPTH != 0 { key = state | (b.key.variant & (V_INSTANCED | V_SKINNED | V_POOLED)) }
-        else if key & V_RECEIVE == 0 { key &= (1u32 << V_CASCADES)-1 }
+        let key = c.keyOf(f, i, state)
         let pipe = c.pipe(key)
         if pipe != last {
             last = pipe
@@ -372,14 +421,27 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
         if b.key.variant & V_POOLED == 0 { c.uploadGeometry(b.geometry) }
         call.instances = if b.key.variant & V_INSTANCED != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 }
         f.calls.push(call)
+        // r188 counts one draw for each object.
+        let count = if call.instances != 0 { nodeAt(b.key.node-1).count() } else { f.runs[i].count }
+        f.rules.drawCalls += if call.instances != 0 { 1 } else { count }
+        f.rules.triangles += c.trianglesOf(f, f.runs[i], count)
     }
 }
+// All attachments keep their content, because a later render() without autoClear continues it.
+priv fn loadOf(target: Target, bit: u32) -> str { if target.keep & bit != 0 { "load" } else { "clear" } }
+fn beginTarget(target: Target) {
+    if target.color.id == 0 { gpu.beginRenderPass([], view: target.depth); return }
+    gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear, loadOp: loadOf(target, 1) }],
+        view: target.depth, depthLoadOp: loadOf(target, 2), depthClearValue: target.far, stencil: target.stencil, stencilLoadOp: loadOf(target, 4), stencilClearValue: target.stencilClear)
+}
+// A run of pooled geometries has one index count.
+fn GpuCache.trianglesOf(c: GpuCache, f: Frame, run: Run, count: u32) -> f64 {
+    (c.geometries[c.batches[run.batch.to_u64()].geometry.id.to_u64()].count/3*count).to_f64()
+}
 fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target) {
-    if target.color.id == 0 { gpu.beginRenderPass([], view: target.depth) }
-    else {
-        gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear
-            storeOp: if target.resolve.id != 0 { "discard" } else { "store" } }], view: target.depth, depthStoreOp: "discard", depthClearValue: target.far)
-    }
+    beginTarget(target)
+    if target.placed { let v = target.view; gpu.setViewport(v[0], v[1], v[2], v[3], v[4], v[5]) }
+    if target.cropped { gpu.setScissorRect(target.cut[0], target.cut[1], target.cut[2], target.cut[3]) }
     let pipeline: u32 = 0xffffffff
     let geometry: u32 = 0
     let ordered = false

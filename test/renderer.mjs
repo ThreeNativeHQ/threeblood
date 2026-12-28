@@ -1,0 +1,182 @@
+// PRD-003 AC-6: the state of WebGPURenderer and what it does to the picture, against r188 in one page.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { browser } from './reference/browser.mjs'
+
+const root = mkdtempSync(join(tmpdir(), 'renderer-'))
+try {
+  execFileSync('tools/runtime/build', ['test/renderer', 'renderer_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
+  symlinkSync(resolve('host'), join(root, 'host'))
+  symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
+  await browser(root, async page => {
+    const cases = await page.evaluate(compare)
+    let pixels = 0, values = 0
+    for (const { kind, ours, theirs } of cases) {
+      const wrong = ours.pixels.filter((v, i) => Math.abs(v - theirs.pixels[i]) > 1).length
+      assert.equal(ours.pixels.length, theirs.pixels.length, `case ${kind}: size`)
+      assert.equal(wrong, 0, `case ${kind}: ${wrong} of ${ours.pixels.length} channels differ from r188`)
+      assert(new Set(new Uint32Array(Uint8Array.from(ours.pixels).buffer)).size > 1, `case ${kind}: empty picture`)
+      for (const name of Object.keys(theirs.values)) {
+        assert(Math.abs(ours.values[name] - theirs.values[name]) < 1e-9, `case ${kind}: ${name} is ${ours.values[name]}, r188 has ${theirs.values[name]}`)
+        values++
+      }
+      assert.deepEqual(ours.compiled, theirs.compiled, `case ${kind}: pipelines of compile() and of the render() after it`)
+      pixels += ours.pixels.length / 4
+    }
+    console.log(`${cases.length} renderer cases match r188: ${pixels} pixels and ${values} values`)
+  })
+} finally { rmSync(root, { recursive: true, force: true }) }
+
+// Runs in the page.
+async function compare() {
+  const THREE = await import('/node_modules/three/build/three.webgpu.js')
+  const { executor } = await import('/host/web/gpu/exec.js')
+  const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
+  e.__wasm_call_ctors()
+  const out = e.blood_alloc(1024, 16), errors = []
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  device.onuncapturederror = event => errors.push(event.error.message)
+  const read = canvas => {
+    const context = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')
+    context.drawImage(canvas, 0, 0)
+    return [...context.getImageData(0, 0, canvas.width, canvas.height).data]
+  }
+  // Counts the new pipelines.
+  let pipelines = 0
+  for (const name of ['createRenderPipeline', 'createRenderPipelineAsync']) {
+    const run = GPUDevice.prototype[name]
+    GPUDevice.prototype[name] = function (...args) { pipelines++; return run.apply(this, args) }
+  }
+  const NAMES = ['isRenderer', 'isWebGPURenderer', 'alpha', 'depth', 'stencil', 'reversedDepthBuffer', 'autoClear', 'autoClearColor', 'autoClearDepth', 'autoClearStencil',
+    'sortObjects', 'opaque', 'transparent', 'initialized', 'hasInitialized', 'getScissorTest', 'samples', 'coordinateSystem', 'getMaxAnisotropy', 'getClearStencil',
+    'getPixelRatio', 'getClearAlpha', 'getClearDepth', 'width', 'height', 'bufferWidth', 'bufferHeight', 'viewX', 'viewY', 'viewW', 'viewH', 'cutX', 'cutY', 'cutW', 'cutH',
+    'red', 'green', 'blue', 'calls', 'renderCalls', 'frameCalls', 'drawCalls', 'computeCalls', 'geometries', 'triangles', 'points', 'lines']
+
+  async function ours(kind) {
+    const canvas = document.createElement('canvas')
+    const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(`case ${kind}: ${text}`))
+    const step = async (name, app) => {
+      if (e[name](app, out, 16) !== 16) throw Error('The frame does not fit')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    }
+    const app = e.make(kind)
+    await step('draw', app)
+    // A second frame starts from the state of the first one.
+    await step('draw', app)
+    const pixels = read(canvas)
+    await step('finish', app)
+    const second = e.make(kind)
+    pipelines = 0
+    await step('compiled', second)
+    const compiled = [pipelines > 0]
+    pipelines = 0
+    if (kind === 0) { await step('draw', second); compiled.push(pipelines) }
+    await step('finish', second)
+    const third = e.make(kind), count = e.values(third, out, 128)
+    const list = new Float64Array(e.memory.buffer, out, count)
+    const values = Object.fromEntries(NAMES.map((name, i) => [name, list[i]]))
+    await step('finish', third)
+    if (exec.live() !== 0) errors.push(`case ${kind}: ${exec.live()} objects after dispose()`)
+    exec.dispose()
+    return { pixels, values, compiled }
+  }
+  async function theirs(kind) {
+    const { Mesh, BoxGeometry, MeshBasicMaterial, Scene, PerspectiveCamera } = THREE
+    const parameters = { 5: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 8: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
+    async function open() {
+      const canvas = document.createElement('canvas')
+      canvas.width = 300
+      canvas.height = 150
+      const renderer = new THREE.WebGPURenderer({ canvas, ...parameters })
+      renderer.outputColorSpace = THREE.LinearSRGBColorSpace
+      await renderer.init()
+      renderer.setSize(64, 64)
+      renderer.setClearColor(0x204060, kind === 6 ? 0.25 : 1)
+      const scene = new Scene(), other = new Scene(), camera = new PerspectiveCamera(50, 1, 0.1, 100)
+      camera.position.z = 4
+      const mesh = (scene, size, color, x, y, z, opacity = 1) => {
+        const node = new Mesh(new BoxGeometry(size, size, 0.1), new MeshBasicMaterial({ color, opacity, transparent: opacity < 1 }))
+        node.position.set(x, y, z)
+        scene.add(node)
+      }
+      mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
+      mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
+      mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
+      mesh(scene, 1.0, 0x2222ff, 0.4, -0.2, 0.8, 0.5)
+      mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
+      return { canvas, renderer, scene, other, camera }
+    }
+    const byId = (a, b) => b.id - a.id
+    function frame({ renderer, scene, other, camera }) {
+      if (kind === 1) {
+        renderer.setViewport(8, 4, 40, 50, 0.2, 0.9)
+        renderer.setScissor(12, 10, 90, 30)
+        renderer.setScissorTest(true)
+      }
+      if (kind === 2) {
+        renderer.setPixelRatio(2)
+        renderer.setSize(32, 32)
+        renderer.setViewport(3, 5, 20, 24)
+      }
+      if (kind === 3 || kind === 5 || kind === 9) {
+        renderer.autoClear = true
+        renderer.render(scene, camera)
+        renderer.autoClear = false
+        renderer.render(other, camera)
+        return
+      }
+      if (kind === 4) {
+        renderer.autoClear = false
+        renderer.setClearColor(0x664422, 1)
+        renderer.clear()
+        renderer.render(scene, camera)
+        renderer.clearDepth()
+        renderer.render(other, camera)
+        return
+      }
+      if (kind === 10) renderer.opaque = false
+      if (kind === 11) renderer.transparent = false
+      if (kind === 12) renderer.sortObjects = false
+      if (kind === 13) renderer.setTransparentSort((a, b) => a.z - b.z)
+      if (kind === 14) {
+        renderer.setOpaqueSort(byId)
+        renderer.setTransparentSort(byId)
+      }
+      if (kind === 15) { renderer.clearDepth(); renderer.autoClearDepth = false; renderer.render(other, camera) }
+      if (kind === 16) renderer.setClearColor(0x884422, 0.5)
+      if (kind === 17) { renderer.setClearDepth(0.975); renderer.setClearStencil(3) }
+      renderer.render(scene, camera)
+    }
+    const app = await open()
+    frame(app)
+    frame(app)
+    const pixels = read(app.canvas)
+    const second = await open()
+    pipelines = 0
+    await second.renderer.compile(second.scene, second.camera)
+    const compiled = [pipelines > 0]
+    pipelines = 0
+    if (kind === 0) { frame(second); compiled.push(pipelines) }
+    const third = await open(), r = third.renderer
+    frame(third)
+    const size = r.getSize(new THREE.Vector2()), buffer = r.getDrawingBufferSize(new THREE.Vector2())
+    const view = r.getViewport(new THREE.Vector4()), cut = r.getScissor(new THREE.Vector4()), color = r.getClearColor(new THREE.Color())
+    const { info } = r
+    const list = [r.isRenderer, r.isWebGPURenderer, r.alpha, r.depth, r.stencil, r.reversedDepthBuffer, r.autoClear, r.autoClearColor, r.autoClearDepth, r.autoClearStencil,
+      r.sortObjects, r.opaque, r.transparent, r.initialized, r.hasInitialized(), r.getScissorTest(), r.samples, r.coordinateSystem, r.getMaxAnisotropy(), r.getClearStencil(),
+      r.getPixelRatio(), r.getClearAlpha(), r.getClearDepth(), size.x, size.y, buffer.x, buffer.y, view.x, view.y, view.z, view.w, cut.x, cut.y, cut.z, cut.w,
+      color.r, color.g, color.b, info.calls, info.render.calls, info.render.frameCalls, info.render.drawCalls, info.compute.calls, info.memory.geometries,
+      info.render.triangles, info.render.points, info.render.lines]
+    const values = Object.fromEntries(NAMES.map((name, i) => [name, Number(list[i])]))
+    for (const { renderer } of [app, second, third]) await renderer.dispose()
+    return { pixels, values, compiled }
+  }
+  const cases = []
+  for (let kind = 0; kind < 18; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  device.destroy()
+  if (errors.length) throw Error(errors.join('\n'))
+  return cases
+}

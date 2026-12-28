@@ -1,0 +1,140 @@
+// The renderer cases of test/renderer.mjs. Each case is one app that draws one or more frames.
+namespace renderer_test
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, other: three.Object3D, camera: three.Object3D, kind: u32 }
+
+fn mesh(scene: three.Object3D, size: f64, color: u32, x: f64, y: f64, z: f64, opacity: f64 = 1.0) -> three.Object3D {
+    let node = three.Mesh.new(three.BoxGeometry.new(size, size, 0.1), three.MeshBasicMaterial.new(.{ color, opacity, transparent: opacity < 1.0 }))
+    node.position.set(x, y, z)
+    scene.add(node)
+    node
+}
+fn open(kind: u32) -> App {
+    let parameters = three.WebGPURendererParameters {}
+    if kind == 5 { parameters.antialias = true }
+    if kind == 6 { parameters.alpha = false }
+    if kind == 7 { parameters.depth = false }
+    if kind == 8 { parameters.stencil = true }
+    if kind == 9 { parameters.reversedDepthBuffer = true }
+    let renderer = three.WebGPURenderer.new(parameters)
+    renderer.outputColorSpace = three.LinearSRGBColorSpace
+    renderer.setSize(64.0, 64.0)
+    renderer.setClearColor(0x204060, if kind == 6 { 0.25 } else { 1.0 })
+    let scene = three.Scene.new()
+    let other = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
+    camera.position.z = 4.0
+    // A near mesh first and a far one after it, so that the depth and the order show.
+    let _ = mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
+    let _ = mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
+    let _ = mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
+    let _ = mesh(scene, 1.0, 0x2222ff, 0.4, -0.2, 0.8, 0.5)
+    let _ = mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
+    App { renderer, scene, other, camera, kind }
+}
+fn byId(a: three.RenderItem, b: three.RenderItem) -> f64 { b.id.to_f64()-a.id.to_f64() }
+fn near(a: three.RenderItem, b: three.RenderItem) -> f64 { a.z-b.z }
+
+fn frame(mut app: App) {
+    let scene: three.Object3D = app.scene
+    let other: three.Object3D = app.other
+    let camera: three.Object3D = app.camera
+    let kind = app.kind
+    if kind == 1 {
+        app.renderer.setViewport(8.0, 4.0, 40.0, 50.0, 0.2, 0.9)
+        app.renderer.setScissor(12.0, 10.0, 90.0, 30.0)
+        app.renderer.setScissorTest(true)
+    }
+    if kind == 2 {
+        app.renderer.setPixelRatio(2.0)
+        app.renderer.setSize(32.0, 32.0)
+        app.renderer.setViewport(3.0, 5.0, 20.0, 24.0)
+    }
+    if kind == 3 || kind == 5 || kind == 9 {
+        // The second scene keeps the color and the depth of the first one.
+        app.renderer.autoClear = true
+        app.renderer.render(scene, camera)
+        app.renderer.autoClear = false
+        app.renderer.render(other, camera)
+        return
+    }
+    if kind == 4 {
+        // Only the depth goes, so the second scene covers the first one.
+        app.renderer.autoClear = false
+        app.renderer.setClearColor(0x664422, 1.0)
+        app.renderer.clear()
+        app.renderer.render(scene, camera)
+        app.renderer.clearDepth()
+        app.renderer.render(other, camera)
+        return
+    }
+    if kind == 10 { app.renderer.opaque = false }
+    if kind == 11 { app.renderer.transparent = false }
+    if kind == 12 { app.renderer.sortObjects = false }
+    if kind == 13 { app.renderer.setTransparentSort(.Some(near)) }
+    if kind == 14 {
+        // Without a depth test only the order decides.
+        app.renderer.setOpaqueSort(.Some(byId))
+        app.renderer.setTransparentSort(.Some(byId))
+    }
+    if kind == 15 { app.renderer.clearDepth(); app.renderer.autoClearDepth = false; app.renderer.render(other, camera) }
+    if kind == 16 { app.renderer.setClearColor(0x884422, 0.5) }
+    if kind == 17 { app.renderer.setClearDepth(0.975) ; app.renderer.setClearStencil(3) }
+    app.renderer.render(scene, camera)
+}
+
+@export("make")
+pub fn make(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(open(kind))) }
+@export("draw")
+pub fn draw(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => frame(mut a); a.renderer.flush(mut out) } }
+}
+@export("compiled")
+pub fn compiled(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let scene: three.Object3D = a.scene
+        let camera: three.Object3D = a.camera
+        a.renderer.compile(scene, camera)
+        a.renderer.compileAsync(scene, camera)
+        a.renderer.flush(mut out)
+    } }
+}
+@export("finish")
+pub fn finish(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.renderer.dispose(); a.renderer.flush(mut out) } }
+}
+// The state of the renderer after one frame that no host saw, in the order of test/renderer.mjs.
+@export("values")
+pub fn values(app: u64, mut out: [f64]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        frame(mut a)
+        let r = a.renderer
+        let v: Vec<f64> = []
+        let bits = [r.isRenderer, r.isWebGPURenderer, r.alpha, r.depth, r.stencil, r.reversedDepthBuffer, r.autoClear, r.autoClearColor, r.autoClearDepth, r.autoClearStencil
+            r.sortObjects, r.opaque, r.transparent, r.initialized(), r.hasInitialized(), r.getScissorTest()]
+        for b in bits { v.push(if b { 1.0 } else { 0.0 }) }
+        for n in [r.samples, r.coordinateSystem(), r.getMaxAnisotropy(), r.getClearStencil()] { v.push(n.to_f64()) }
+        v.push(r.getPixelRatio())
+        v.push(r.getClearAlpha())
+        v.push(r.getClearDepth())
+        let two = three.Vector2 {}
+        let _ = r.getSize(mut two)
+        v.push(two.x); v.push(two.y)
+        let _ = r.getDrawingBufferSize(mut two)
+        v.push(two.x); v.push(two.y)
+        let four = three.Vector4 {}
+        let _ = r.getViewport(mut four)
+        for n in [four.x, four.y, four.z, four.w] { v.push(n) }
+        let _ = r.getScissor(mut four)
+        for n in [four.x, four.y, four.z, four.w] { v.push(n) }
+        let color = three.Color {}
+        let _ = r.getClearColor(mut color)
+        for n in [color.r, color.g, color.b] { v.push(n) }
+        for n in [r.info.calls, r.info.render.calls, r.info.render.frameCalls, r.info.render.drawCalls, r.info.compute.calls, r.info.memory.geometries] { v.push(n.to_f64()) }
+        for n in [r.info.render.triangles, r.info.render.points, r.info.render.lines] { v.push(n) }
+        for i: u64 in 0..v.len() { out[i] = v[i] }
+        a.renderer.init()
+        v.len().to_u32()
+    } }
+}
