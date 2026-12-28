@@ -1,4 +1,6 @@
 // Runs the Blood Wasm app in a worker and packs each frame for the page.
+import { named } from './trap.js'
+
 const capacity = 1 << 18
 // ponytail: fixed 8 MiB packets; grow when a scene's command words and blobs need more.
 const packetSize = 8 << 20
@@ -96,8 +98,7 @@ function pack(slot, count) {
 async function init(message) {
   const module = await WebAssembly.compileStreaming(fetch('./app.wasm'))
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
-  const { exports } = await WebAssembly.instantiate(module)
-  wasm = exports
+  wasm = named((await WebAssembly.instantiate(module)).exports)
   wasm.__wasm_call_ctors()
   const seed = new Uint32Array(4)
   crypto.getRandomValues(seed)

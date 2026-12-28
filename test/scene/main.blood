@@ -1,135 +1,948 @@
+// The scene program of test/scene.mjs in Blood. Every step has the same step in r188.
 namespace scene_test
 pub fn root() {}
 
-@export("sample")
-pub fn sample(mut out: [f64]) {
+struct Trace { list: Vec<f64> }
+priv fn number(mut t: Trace, value: f64) { t.list.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.list.push(if value { 1.0 } else { 0.0 }) }
+priv fn text(mut t: Trace, value: str) {
+    t.list.push(value.len.to_f64())
+    for i: u64 in 0..value.len { t.list.push(value.byte(i).to_f64()) }
+}
+priv fn vector(mut t: Trace, v: three.Vector3) {
+    t.list.push(v.x)
+    t.list.push(v.y)
+    t.list.push(v.z)
+}
+priv fn turn(mut t: Trace, q: three.Quaternion) {
+    t.list.push(q.x)
+    t.list.push(q.y)
+    t.list.push(q.z)
+    t.list.push(q.w)
+}
+priv fn matrix(mut t: Trace, m: three.Matrix4) { for i: u64 in 0..16 { t.list.push(m.elements[i]) } }
+
+// The one variable cube of the app moves, turns, changes parent, leaves and is disposed.
+priv fn handles(mut t: Trace) {
+    let scene = three.Scene.new()
+    let left = three.Group.new()
+    let right = three.Group.new()
+    let cube = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(.{ color: 0x00ff00 }))
+    left.position.set(5, 0, 0)
+    right.position.set(-6, 1, 0)
+    right.rotation.y = 0.5
+    scene.add(left, right)
+    left.add(cube)
+    cube.position.x = 12
+    cube.rotation.z += 0.25
+    scene.updateMatrixWorld()
+    matrix(mut t, cube.matrixWorld)
+    right.add(cube)
+    cube.position.y -= 2
+    scene.updateMatrixWorld()
+    matrix(mut t, cube.matrixWorld)
+    number(mut t, left.children.length.to_f64())
+    flag(mut t, right.children[0] == cube && cube.parent == right)
+    left.attach(cube)
+    matrix(mut t, cube.matrix)
+    matrix(mut t, cube.matrixWorld)
+    scene.updateMatrixWorld()
+    matrix(mut t, cube.matrixWorld)
+    left.remove(cube)
+    flag(mut t, cube.parent == null)
+    number(mut t, left.children.length.to_f64())
+    // A removed object keeps its state and can move and return.
+    cube.position.z = 3
+    cube.updateMatrixWorld()
+    matrix(mut t, cube.matrixWorld)
+    scene.add(cube)
+    cube.removeFromParent()
+    cube.dispose()
+    // The slot of cube goes to a new object. The new object starts clean.
+    let next = three.Object3D.new()
+    vector(mut t, next.position)
+    flag(mut t, next == cube)
+}
+
+priv fn updates(mut t: Trace) {
     let scene = three.Object3D.new()
     let group = three.Group.new()
-    group.position.x = 5.0
+    group.position.x = 5
     let mesh = three.Object3D.new()
-    mesh.position.y = 7.0
-    group.add(move mesh)
-    scene.add(move group)
-    scene.children[0].children[0].position.x = 12.0
+    mesh.position.y = 7
+    group.add(mesh)
+    scene.add(group)
+    mesh.position.x = 12
     scene.updateMatrixWorld(false)
-    for i: u64 in 0..16 {
-        out[i] = scene.children[0].children[0].matrixWorld.elements[i]
-    }
+    matrix(mut t, mesh.matrixWorld)
+    flag(mut t, mesh.matrixAutoUpdate && mesh.matrixWorldAutoUpdate)
+    flag(mut t, mesh.matrixWorldNeedsUpdate)
     scene.matrixAutoUpdate = false
-    scene.children[0].matrixAutoUpdate = false
-    scene.children[0].children[0].matrixAutoUpdate = false
-    scene.children[0].matrix.elements[12] = 20.0
+    group.matrixAutoUpdate = false
+    mesh.matrixAutoUpdate = false
+    group.matrix.elements[12] = 20
     scene.updateMatrixWorld(false)
-    out[16] = scene.children[0].children[0].matrixWorld.elements[12]
+    number(mut t, mesh.matrixWorld.elements[12])
     scene.updateMatrixWorld(true)
-    out[17] = scene.children[0].children[0].matrixWorld.elements[12]
-    scene.children[0].matrixWorldAutoUpdate = false
-    scene.children[0].matrixWorld.elements[12] = 33.0
+    number(mut t, mesh.matrixWorld.elements[12])
+    group.matrixWorldNeedsUpdate = true
+    group.matrix.elements[12] = 21
+    scene.updateMatrixWorld()
+    number(mut t, mesh.matrixWorld.elements[12])
+    group.matrixWorldAutoUpdate = false
+    group.matrixWorld.elements[12] = 33
     scene.updateMatrixWorld(true)
-    out[18] = scene.children[0].children[0].matrixWorld.elements[12]
-    let prior = scene.children[0].removeAt(0) ?? three.Object3D.new()
-    scene.children[0].add(three.Object3D.new())
-    prior.position.x = -99.0
-    out[19] = scene.children[0].children[0].position.x
-    let parent = three.Group.new()
-    parent.addEventListener("childadded", three.Listener { name: "onAdd", callback: onAdd })
-    parent.addEventListener("childadded", three.Listener { name: "onAdd", callback: onAdd })
-    parent.addEventListener("childadded", three.Listener { name: "next", callback: next })
-    parent.addEventListener("childremoved", three.Listener { name: "onRemove", callback: onRemove })
-    parent.add(three.Object3D.new())
-    out[20] = parent.position.x
-    out[21] = parent.children.len().to_f64()
-    parent.add(three.Object3D.new())
-    out[22] = parent.position.x
-    parent.layers.set(2)
-    parent.layers.enable(4)
-    parent.layers.toggle(2)
-    parent.layers.enable(7)
-    parent.layers.disable(7)
-    out[23] = parent.layers.mask.to_f64()
-    let camera = three.PerspectiveCamera.new(60.0, 1.5, 0.1, 100.0)
-    camera.position.z = 4.0
+    number(mut t, mesh.matrixWorld.elements[12])
+    // updateWorldMatrix reads the parents and writes the children on request.
+    let a = three.Object3D.new()
+    let b = three.Object3D.new()
+    let c = three.Object3D.new()
+    a.add(b)
+    b.add(c)
+    a.position.set(1, 2, 3)
+    b.position.set(4, 5, 6)
+    c.position.set(7, 8, 9)
+    b.updateWorldMatrix(false, false)
+    matrix(mut t, b.matrixWorld)
+    b.updateWorldMatrix(true, false)
+    matrix(mut t, b.matrixWorld)
+    matrix(mut t, c.matrixWorld)
+    b.updateWorldMatrix(true, true)
+    matrix(mut t, c.matrixWorld)
+    // pivot: a turn around a point of the object.
+    b.pivot = three.Vector3.new(1, 0, 2)
+    b.rotation.y = 0.7
+    b.updateMatrix()
+    matrix(mut t, b.matrix)
+    b.pivot = null
+    flag(mut t, b.pivot == null)
+    a.static = true
+    flag(mut t, a.static)
+    a.occlusionTest = true
+    flag(mut t, a.occlusionTest)
+    matrix(mut t, a.modelViewMatrix)
+    let normal = a.normalMatrix
+    for i: u64 in 0..9 { number(mut t, normal.elements[i]) }
+}
+
+priv fn transforms(mut t: Trace) {
+    let parent = three.Object3D.new()
+    let o = three.Object3D.new()
+    parent.add(o)
+    parent.position.set(3, -1, 2)
+    parent.rotation.set(0.1, 0.2, 0.3)
+    parent.scale.set(2, 2, 2)
+    o.position.set(1, 2, 3)
+    let m = three.Matrix4.new()
+    m.elements[12] = 5
+    m.elements[0] = 2
+    o.applyMatrix4(m)
+    vector(mut t, o.position)
+    vector(mut t, o.scale)
+    let half = three.Quaternion { x: 0.0, y: 0.6, z: 0.0, w: 0.8 }
+    o.applyQuaternion(half)
+    turn(mut t, o.quaternion)
+    let axis = three.Vector3.new(0.6, 0.8, 0)
+    o.setRotationFromAxisAngle(axis, 0.7)
+    turn(mut t, o.quaternion)
+    o.setRotationFromEuler(three.Euler { x: 0.3, y: -0.2, z: 1.1 })
+    turn(mut t, o.quaternion)
+    parent.updateMatrix()
+    let turned = three.Object3D.new()
+    turned.rotation.set(0.4, 0.5, 0.6)
+    turned.updateMatrix()
+    o.setRotationFromMatrix(turned.matrix)
+    turn(mut t, o.quaternion)
+    o.setRotationFromQuaternion(half)
+    turn(mut t, o.quaternion)
+    o.rotateOnAxis(axis, 0.3)
+    o.rotateOnWorldAxis(axis, -0.4)
+    o.rotateX(0.1).rotateY(0.2)
+    o.rotateZ(0.3)
+    turn(mut t, o.quaternion)
+    vector(mut t, three.Vector3.new(o.rotation.x, o.rotation.y, o.rotation.z))
+    o.translateOnAxis(axis, 2)
+    o.translateX(1)
+    o.translateY(2).translateZ(3)
+    vector(mut t, o.position)
+    o.scale.set(1, 2, 0.5)
+    // A matrix without volume gives scale 1 and no turn. The targets are live properties.
+    let flat = three.Matrix4.new()
+    flat.elements[0] = 0
+    flat.decompose(turned.position, turned.quaternion, turned.scale)
+    turn(mut t, turned.quaternion)
+    vector(mut t, turned.scale)
+    let v = three.Vector3.new(1, 2, 3)
+    o.localToWorld(v)
+    vector(mut t, v)
+    o.worldToLocal(v)
+    vector(mut t, v)
+    o.getWorldPosition(v)
+    vector(mut t, v)
+    o.getWorldScale(v)
+    vector(mut t, v)
+    o.getWorldDirection(v)
+    vector(mut t, v)
+    let q = three.Quaternion {}
+    o.getWorldQuaternion(q)
+    turn(mut t, q)
+    o.up.set(0, 0, 1)
+    vector(mut t, o.up)
+    o.lookAt(4, 5, 6)
+    turn(mut t, o.quaternion)
+    o.lookAt(three.Vector3.new(-4, 5, 6))
+    turn(mut t, o.quaternion)
+    let camera = three.PerspectiveCamera.new(60, 1.5, 0.1, 100)
+    camera.position.set(1, 2, 3)
+    camera.lookAt(0, 0, 0)
+    turn(mut t, camera.quaternion)
     let rig = three.Group.new()
-    rig.position.x = 10.0
-    rig.add(move camera)
-    rig.updateMatrixWorld(false)
-    for i: u64 in 0..16 {
-        out[24+i] = rig.children[0].matrixWorldInverse.elements[i]
-        out[40+i] = rig.children[0].projectionMatrix.elements[i]
-        out[56+i] = rig.children[0].projectionMatrixInverse.elements[i]
+    rig.position.x = 10
+    rig.scale.set(2, 2, 2)
+    rig.add(camera)
+    rig.updateMatrixWorld()
+    matrix(mut t, camera.matrixWorldInverse)
+    matrix(mut t, camera.projectionMatrix)
+    camera.zoom = 1.75
+    camera.aspect = 9.0/16.0
+    camera.fov = 43
+    camera.updateProjectionMatrix()
+    matrix(mut t, camera.projectionMatrix)
+    matrix(mut t, camera.projectionMatrixInverse)
+}
+
+priv fn trees(mut t: Trace) {
+    let root = three.Object3D.new()
+    let a = three.Group.new()
+    let b = three.Object3D.new()
+    let c = three.Object3D.new()
+    let d = three.Object3D.new()
+    a.name = "a"
+    b.name = "twin"
+    c.name = "twin"
+    d.name = "d"
+    root.add(a, b)
+    a.add(c, d)
+    b.visible = false
+    a.renderOrder = 7
+    text(mut t, a.name)
+    text(mut t, a.type)
+    text(mut t, root.type)
+    flag(mut t, a.isGroup && a.isObject3D && !root.isGroup)
+    number(mut t, (d.id - a.id).to_f64())
+    number(mut t, a.uuid.len.to_f64())
+    flag(mut t, a.uuid == a.uuid && a.uuid != b.uuid)
+    b.type = "Special"
+    text(mut t, b.type)
+    let order: f64 = 0
+    root.traverse { node => order = order * 10 + (node.id - root.id + 1).to_f64() }
+    number(mut t, order)
+    order = 0
+    root.traverseVisible { node => order = order * 10 + (node.id - root.id + 1).to_f64() }
+    number(mut t, order)
+    order = 0
+    d.traverseAncestors { node => order = order * 10 + (node.id - root.id + 1).to_f64() }
+    number(mut t, order)
+    flag(mut t, root.getObjectById(d.id) == d)
+    // r188 visits children in depth order, so c comes before b.
+    flag(mut t, root.getObjectByName("twin") == c)
+    flag(mut t, root.getObjectByName("none") == null)
+    flag(mut t, root.getObjectByProperty("visible", false) == b)
+    flag(mut t, root.getObjectByProperty("renderOrder", 7) == a)
+    let twins = root.getObjectsByProperty("name", "twin")
+    number(mut t, twins.len().to_f64())
+    flag(mut t, twins[1] == b)
+    twins = root.getObjectsByProperty("name", "d", twins)
+    number(mut t, twins.len().to_f64())
+    number(mut t, a.children.indexOf(d).to_f64())
+    a.remove(c, d)
+    number(mut t, a.children.length.to_f64())
+    a.add(c, d, b)
+    a.add(c)
+    number(mut t, (a.children[2].id - root.id).to_f64())
+    number(mut t, root.children.length.to_f64())
+    a.clear()
+    number(mut t, a.children.length.to_f64())
+    flag(mut t, c.parent == null)
+    // More children than one block of the list.
+    for i: u64 in 0..40 {
+        let child = three.Object3D.new()
+        child.position.y = i.to_f64()
+        a.add(child)
     }
-    let source = three.Group.new()
-    source.position.set(4.0, 3.0, 2.0)
-    source.scale.set(2.0, 2.0, 2.0)
-    let box = three.Object3D.new()
-    box.position.set(1.0, 2.0, 3.0)
-    box.quaternion.setFromEuler(three.Euler { x: 0.25, y: 0.375, z: 0.5 })
-    source.add(move box)
-    let detached = source.detachAt(0) ?? three.Object3D.new()
-    let dest = three.Group.new()
-    dest.position.set(-1.0, 0.0, -4.0)
-    dest.attach(move detached)
-    for i: u64 in 0..16 {
-        out[72+i] = dest.children[0].matrix.elements[i]
-        out[88+i] = dest.children[0].matrixWorld.elements[i]
+    a.remove(a.children[3])
+    let sum: f64 = 0
+    for child in a.children { sum = sum * 1.5 + child.position.y }
+    number(mut t, sum)
+}
+
+priv fn copies(mut t: Trace) {
+    let source = three.Object3D.new()
+    let child = three.Object3D.new()
+    for order in ["XYZ", "YZX", "ZXY", "XZY", "YXZ", "ZYX"] {
+        child.rotation.set(0.4, -0.7, 1.1, order)
+        turn(mut t, child.quaternion)
+        child.rotation.set(0, 0.5, 0, order)
+        turn(mut t, child.quaternion)
     }
-    let mat = three.Matrix4.new()
-    mat.elements[0] = 0.0
-    mat.decompose(mut dest.position, mut dest.quaternion, mut dest.scale)
-    out[104] = dest.scale.x
-    out[105] = dest.quaternion.w
-    rig.scale.set(2.0, 2.0, 2.0)
-    rig.updateMatrixWorld(true)
-    for i: u64 in 0..16 {
-        out[106+i] = rig.children[0].matrixWorldInverse.elements[i]
+    child.rotation.set(0, 0, 0, "XYZ")
+    source.add(child)
+    child.position.x = 4
+    source.name = "source"
+    source.up.set(1, 0, 0)
+    source.position.set(1, 2, 3)
+    source.rotation.order = "ZYX"
+    source.rotation.set(0.1, 0.2, 0.3)
+    source.scale.set(4, 5, 6)
+    source.pivot = three.Vector3.new(1, 1, 1)
+    source.updateMatrixWorld()
+    source.matrixAutoUpdate = false
+    source.matrixWorldAutoUpdate = false
+    source.matrixWorldNeedsUpdate = true
+    source.layers.mask = 6
+    source.visible = false
+    source.castShadow = true
+    source.receiveShadow = true
+    source.frustumCulled = false
+    source.renderOrder = 9
+    source.static = true
+    source.userData = std.json.Value.Bool(true)
+    let one = source.clone()
+    let two = three.Object3D.new()
+    two.copy(source, false)
+    source.position.x = 100
+    child.position.x = 100
+    for o in [one, two] {
+        text(mut t, o.name)
+        vector(mut t, o.up)
+        vector(mut t, o.position)
+        turn(mut t, o.quaternion)
+        text(mut t, o.rotation.order)
+        vector(mut t, o.scale)
+        vector(mut t, o.pivot)
+        matrix(mut t, o.matrix)
+        matrix(mut t, o.matrixWorld)
+        flag(mut t, o.matrixAutoUpdate)
+        flag(mut t, o.matrixWorldAutoUpdate)
+        flag(mut t, o.matrixWorldNeedsUpdate)
+        number(mut t, o.layers.mask.to_f64())
+        flag(mut t, o.visible)
+        flag(mut t, o.castShadow)
+        flag(mut t, o.receiveShadow)
+        flag(mut t, o.frustumCulled)
+        number(mut t, o.renderOrder)
+        flag(mut t, o.static)
+        flag(mut t, o.userData == std.json.Value.Bool(true))
+        number(mut t, o.children.length.to_f64())
     }
-    for i: u64 in 0..32 { dest.add(three.Object3D.new()) }
-    let visits: f64 = 0.0
-    dest.traverse { target =>
-        visits += 1.0
-        target.position.y += visits
+    number(mut t, one.children[0].position.x)
+    // A copy has its own transform.
+    one.position.x = 50
+    number(mut t, two.position.x)
+    // A clip list belongs to the object.
+    number(mut t, one.animations.len().to_f64())
+    one.animations = [three.AnimationClip { name: "walk", duration: 2, tracks: std.web.Ref.new<Vec<three.ClipTrack>>(Vec.new()) }]
+    number(mut t, one.clone().animations[0].duration)
+}
+
+priv fn onNext(event: three.Event) {
+    let node = event.target
+    node.position.x = node.position.x * 10 + 3
+}
+priv fn onAdd(event: three.Event) {
+    let node = event.target
+    node.position.x = node.position.x * 10 + 1
+    node.removeEventListener("childadded", onNext)
+    node.remove(event.child)
+}
+priv fn events(mut t: Trace) {
+    let parent = three.Group.new()
+    parent.addEventListener("childadded", onAdd)
+    parent.addEventListener("childadded", onAdd)
+    parent.addEventListener("childadded", onNext)
+    parent.addEventListener("childremoved") { event => event.target.position.x = event.target.position.x * 10 + 2 }
+    parent.add(three.Object3D.new())
+    number(mut t, parent.position.x)
+    number(mut t, parent.children.length.to_f64())
+    parent.add(three.Object3D.new())
+    number(mut t, parent.position.x)
+    // added, removed and dispose arrive at the object. Blood stores a function only without captures.
+    let child = three.Object3D.new()
+    child.addEventListener("added") { event => event.target.renderOrder = event.target.renderOrder * 10 + 1 }
+    child.addEventListener("removed") { event => event.target.renderOrder = event.target.renderOrder * 10 + 2 }
+    child.addEventListener("dispose") { event => event.target.renderOrder = event.target.renderOrder * 10 + 3 }
+    let other = three.Group.new()
+    other.add(child)
+    parent.removeEventListener("childadded", onAdd)
+    parent.attach(child)
+    child.dispose()
+    number(mut t, child.renderOrder)
+    let dispatcher = three.EventDispatcher.new()
+    flag(mut t, dispatcher.hasEventListener("start", onNext))
+    dispatcher.addEventListener("start", onNext)
+    flag(mut t, dispatcher.hasEventListener("start", onNext))
+    flag(mut t, dispatcher.hasEventListener("start", onAdd))
+    dispatcher.dispatchEvent(.{ type: "start" })
+    dispatcher.dispatchEvent(.{ type: "end" })
+    number(mut t, dispatcher.position.x)
+    dispatcher.removeEventListener("start", onNext)
+    flag(mut t, dispatcher.hasEventListener("start", onNext))
+}
+
+priv fn layers(mut t: Trace) {
+    let o = three.Object3D.new()
+    o.layers.set(2)
+    o.layers.enable(4)
+    o.layers.toggle(2)
+    o.layers.enable(7)
+    o.layers.disable(7)
+    number(mut t, o.layers.mask.to_f64())
+    let other = three.Layers.new()
+    number(mut t, other.mask.to_f64())
+    flag(mut t, o.layers.test(other))
+    other.enable(4)
+    flag(mut t, o.layers.test(other))
+    flag(mut t, other.isEnabled(4))
+    flag(mut t, o.layers.isEnabled(1))
+    o.layers.enableAll()
+    flag(mut t, o.layers.isEnabled(31))
+    o.layers.disableAll()
+    number(mut t, o.layers.mask.to_f64())
+}
+
+priv fn scenes(mut t: Trace) {
+    let scene = three.Scene.new()
+    text(mut t, scene.type)
+    flag(mut t, scene.isScene)
+    flag(mut t, scene.background == null)
+    flag(mut t, scene.overrideMaterial == null)
+    number(mut t, scene.backgroundBlurriness)
+    number(mut t, scene.backgroundIntensity)
+    number(mut t, scene.environmentIntensity)
+    scene.background = three.Color { r: 0.25, g: 0.5, b: 0.75 }
+    scene.backgroundBlurriness = 0.4
+    scene.backgroundIntensity *= 3
+    scene.backgroundRotation.y = 0.6
+    scene.environmentIntensity += 0.5
+    scene.environmentRotation.set(1, 2, 3, "XZY")
+    scene.overrideMaterial = three.MeshBasicMaterial.new(.{ color: 0x0000ff })
+    let copy = scene.clone()
+    scene.background.r = 1
+    scene.overrideMaterial.color.setHex(0xffffff)
+    number(mut t, copy.background.r)
+    number(mut t, copy.background.b)
+    number(mut t, copy.backgroundBlurriness)
+    number(mut t, copy.backgroundIntensity)
+    number(mut t, copy.backgroundRotation.y)
+    number(mut t, copy.environmentIntensity)
+    number(mut t, copy.environmentRotation.z)
+    text(mut t, copy.environmentRotation.order)
+    number(mut t, copy.overrideMaterial.color.r)
+    number(mut t, copy.overrideMaterial.color.b)
+}
+
+priv fn meshes(mut t: Trace) {
+    let geometry = three.BoxGeometry.new(2, 2, 2)
+    let material = three.MeshBasicMaterial.new(.{ color: 0xff0000 })
+    let mesh = three.Mesh.new(geometry, material)
+    text(mut t, mesh.type)
+    flag(mut t, mesh.isMesh && !mesh.isInstancedMesh)
+    flag(mut t, mesh.material == material)
+    number(mut t, mesh.count.to_f64())
+    flag(mut t, mesh.morphTargetInfluences == null && mesh.morphTargetDictionary == null)
+    mesh.morphTargetInfluences = [0.25, 0.5]
+    let names: Map<str, u32> = Map.new()
+    names.insert("smile", 1)
+    mesh.morphTargetDictionary = names
+    let copy = mesh.clone()
+    copy.material.color.g = 0.5
+    number(mut t, mesh.material.color.g)
+    number(mut t, copy.morphTargetInfluences[1])
+    number(mut t, (copy.morphTargetDictionary.get("smile") ?? 0).to_f64())
+    flag(mut t, mesh.customDepthMaterial == null && mesh.customDistanceMaterial == null)
+    mesh.customDepthMaterial = material
+    mesh.customDistanceMaterial = material
+    flag(mut t, mesh.customDepthMaterial == material && mesh.customDistanceMaterial == material)
+
+    let many = three.InstancedMesh.new(geometry, material, 3)
+    text(mut t, many.type)
+    flag(mut t, many.isInstancedMesh && many.isMesh)
+    number(mut t, many.count.to_f64())
+    let m = three.Matrix4.new()
+    many.getMatrixAt(2, m)
+    matrix(mut t, m)
+    for i: u32 in 0..3 {
+        m.elements[12] = i.to_f64() * 10
+        m.elements[5] = 1.1
+        many.setMatrixAt(i, m)
     }
-    out[122] = visits
-    out[123] = dest.children[0].position.y
-    out[124] = dest.children[32].position.y
-    let outer = three.Group.new()
-    outer.position.x = 8.0
-    let inner = three.Group.new()
-    inner.position.x = 3.0
-    inner.add(three.Object3D.new())
-    outer.add(move inner)
-    let target = three.Group.new()
-    target.position.x = -6.0
-    outer.add(move target)
-    outer.updateMatrixWorld(true)
-    let moving = outer.children[0].detachAt(0) ?? three.Object3D.new()
-    outer.children[1].attach(move moving)
-    out[125] = outer.children[1].children[0].position.x
-    out[126] = outer.children[1].children[0].matrixWorld.elements[12]
-    rig.children[0].zoom = 1.75
-    rig.children[0].aspect = 9.0/16.0
-    rig.children[0].fov = 43.0
-    rig.children[0].updateProjectionMatrix()
-    rig.position.y = 3.0
-    rig.quaternion.setFromEuler(three.Euler { y: 0.4 })
-    rig.updateMatrixWorld(true)
-    for i: u64 in 0..16 {
-        out[127+i] = rig.children[0].projectionMatrix.elements[i]
-        out[143+i] = rig.children[0].projectionMatrixInverse.elements[i]
-        out[159+i] = rig.children[0].matrixWorldInverse.elements[i]
+    many.getMatrixAt(2, m)
+    matrix(mut t, m)
+    number(mut t, many.instanceMatrix.array[44])
+    number(mut t, many.instanceMatrix.count.to_f64())
+    many.instanceMatrix.needsUpdate = true
+    flag(mut t, many.instanceColor == null)
+    let color = three.Color { r: 0.1, g: 0.2, b: 0.3 }
+    many.setColorAt(1, color)
+    color.r = 0.9
+    many.getColorAt(0, color)
+    number(mut t, color.r)
+    many.getColorAt(1, color)
+    number(mut t, color.b)
+    number(mut t, many.instanceColor.array.length.to_f64())
+    flag(mut t, many.boundingBox == null)
+    many.computeBoundingBox()
+    many.geometry = three.BoxGeometry.new(4, 2, 2)
+    many.computeBoundingBox()
+    let box = many.boundingBox
+    vector(mut t, box.min)
+    vector(mut t, box.max)
+    many.setMorphAt(1, mesh)
+    let read = three.Mesh.new(geometry, material)
+    read.morphTargetInfluences = [0, 0]
+    many.getMorphAt(1, read)
+    number(mut t, read.morphTargetInfluences[0])
+    number(mut t, read.morphTargetInfluences[1])
+    let twin = many.clone()
+    m.elements[12] = -5
+    many.setMatrixAt(2, m)
+    twin.getMatrixAt(2, m)
+    number(mut t, m.elements[12])
+    number(mut t, twin.count.to_f64())
+}
+
+priv fn levels(mut t: Trace) {
+    let lod = three.LOD.new()
+    let camera = three.PerspectiveCamera.new()
+    let high = three.Object3D.new()
+    let mid = three.Object3D.new()
+    let low = three.Object3D.new()
+    text(mut t, lod.type)
+    flag(mut t, lod.isLOD && lod.autoUpdate && !lod.transition)
+    flag(mut t, lod.getObjectForDistance(5) == null)
+    lod.addLevel(low, 50, 0.1)
+    lod.addLevel(high, 5)
+    lod.addLevel(mid, -25, 0.05)
+    number(mut t, lod.levels.len().to_f64())
+    for level in lod.levels {
+        number(mut t, level.distance)
+        number(mut t, level.hysteresis)
+    }
+    flag(mut t, lod.levels[1].object == mid && lod.children.length == 3)
+    for distance in [0.0f64, 10, 24, 25, 46, 60] { number(mut t, (lod.getObjectForDistance(distance).id - lod.id).to_f64()) }
+    for step: u64 in 0..2 {
+        lod.transition = step == 1
+        for z in [0.0f64, 24.5, 30, 47, 60, 46, 44, 20] {
+            camera.position.z = z
+            camera.updateMatrixWorld()
+            lod.update(camera)
+            number(mut t, lod.getCurrentLevel().to_f64())
+            number(mut t, lod.getTransitionProgress())
+            flag(mut t, high.visible)
+            flag(mut t, mid.visible)
+            flag(mut t, low.visible)
+        }
+    }
+    lod.autoUpdate = false
+    let copy = lod.clone()
+    number(mut t, copy.levels.len().to_f64())
+    flag(mut t, copy.autoUpdate)
+    flag(mut t, lod.removeLevel(25))
+    flag(mut t, lod.removeLevel(26))
+    number(mut t, lod.levels.len().to_f64())
+    number(mut t, lod.children.length.to_f64())
+}
+
+// The renderer calls these. test/scene.mjs calls them with the same arguments as r188.
+priv fn hooks(mut t: Trace) {
+    let renderer = three.WebGPURenderer.new()
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let material = three.MeshBasicMaterial.new()
+    let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), material)
+    let geometry = mesh.geometry
+    scene.add(camera)
+    mesh.onBeforeRender(renderer, scene, camera, geometry, material, null)
+    mesh.onAfterRender(renderer, scene, camera, geometry, material, null)
+    mesh.onBeforeShadow(renderer, scene, camera, camera, geometry, material, null)
+    mesh.onAfterShadow(renderer, scene, camera, camera, geometry, material, null)
+    mesh.onBeforeRender = { renderer, scene, camera, geometry, material, group => scene.renderOrder = scene.renderOrder * 10 + material.opacity }
+    mesh.onAfterRender = { renderer, scene, camera, geometry, material, group => if camera == scene.children[0] { scene.renderOrder = scene.renderOrder * 10 + 2 } }
+    mesh.onBeforeShadow = { renderer, scene, camera, shadowCamera, geometry, depthMaterial, group => if shadowCamera == camera { scene.renderOrder = scene.renderOrder * 10 + 3 } }
+    mesh.onAfterShadow = { renderer, scene, camera, shadowCamera, geometry, depthMaterial, group => if group is .None { scene.renderOrder = scene.renderOrder * 10 + 4 } }
+    mesh.onBeforeShadow(renderer, scene, camera, camera, geometry, material, null)
+    mesh.onAfterShadow(renderer, scene, camera, camera, geometry, material, null)
+    mesh.onBeforeRender(renderer, scene, camera, geometry, material, null)
+    mesh.onAfterRender(renderer, scene, camera, geometry, material, null)
+    number(mut t, scene.renderOrder)
+}
+
+// A direct edit of a world matrix reaches a child that updates alone.
+priv fn edits(mut t: Trace) {
+    for way: u32 in 0..4 {
+        let parent = three.Object3D.new()
+        let child = three.Object3D.new()
+        let below = three.Object3D.new()
+        parent.add(child)
+        child.add(below)
+        parent.updateMatrixWorld()
+        parent.matrixWorld.elements[12] = 5
+        if way == 0 { child.updateMatrixWorld(true) }
+        else if way == 1 { child.updateMatrixWorld() }
+        else if way == 2 { child.updateWorldMatrix(false, true) }
+        else { child.updateWorldMatrix(false, false); below.updateMatrixWorld() }
+        matrix(mut t, child.matrixWorld)
+        matrix(mut t, below.matrixWorld)
+        parent.updateMatrixWorld()
+        matrix(mut t, below.matrixWorld)
     }
 }
 
-priv fn onRemove(mut node: three.Object3D) {
-    node.position.x = node.position.x * 10.0 + 2.0
+priv fn onLeave(event: three.Event) { event.target.dispose() }
+priv fn onLost(event: three.Event) { event.target.position.x = event.target.position.x * 10 + event.child.position.x }
+// Listeners and tree walks that dispose the nodes they get.
+priv fn endings(mut t: Trace) {
+    let parent = three.Object3D.new()
+    parent.addEventListener("childremoved", onLost)
+    for x: u32 in 1..4 {
+        let child = three.Object3D.new()
+        child.position.x = x.to_f64()
+        child.addEventListener("removed", onLeave)
+        child.addEventListener("removed", onNext)
+        parent.add(child)
+    }
+    parent.remove(parent.children[1])
+    number(mut t, parent.position.x)
+    parent.clear()
+    number(mut t, parent.position.x)
+    number(mut t, parent.children.length.to_f64())
+    let other = three.Object3D.new()
+    let moved = three.Object3D.new()
+    moved.addEventListener("removed", onLeave)
+    parent.add(moved)
+    other.add(moved)
+    number(mut t, other.children.length.to_f64())
+    moved.position.x = 7
+    number(mut t, other.children[0].position.x)
+    let root = three.Object3D.new()
+    for _i: u32 in 0..3 {
+        let child = three.Object3D.new()
+        child.add(three.Object3D.new())
+        root.add(child)
+    }
+    // A group keeps its draw order from its time as a root. Its parent ends after the group got another child.
+    let group = three.Object3D.new()
+    let first = three.Object3D.new()
+    let second = three.Object3D.new()
+    group.add(first)
+    group.updateMatrixWorld()
+    let above = three.Object3D.new()
+    above.add(group)
+    group.remove(first)
+    group.add(second)
+    above.dispose()
+    second.position.x = 4
+    group.position.y = 2
+    group.updateMatrixWorld()
+    matrix(mut t, second.matrixWorld)
+    matrix(mut t, first.matrixWorld)
+    let visited = 0.0f64
+    root.traverse { node => visited += 1.0; node.dispose() }
+    number(mut t, visited)
 }
 
-priv fn onAdd(mut node: three.Object3D) {
-    node.position.x = node.position.x * 10.0 + 1.0
-    node.removeEventListener("childadded", three.Listener { name: "next", callback: next })
-    let _ = node.removeAt(0) ?? three.Object3D.new()
+// Random operations on a tree of 12 nodes, each with 5 numbers. Writes the state of all nodes after each one.
+@export("shuffle")
+pub fn shuffle(ops: [f64], mut out: [f64]) -> u64 {
+    let nodes: Vec<three.Object3D> = Vec.new()
+    for i: u32 in 0..12 { nodes.push(if i%4 == 3 { three.PerspectiveCamera.new() } else { three.Object3D.new() }) }
+    let at: u64 = 0
+    for step: u64 in 0..ops.len/5 {
+        let kind = ops[step*5].to_u32()
+        let a = nodes[ops[step*5+1].to_u64()]
+        let b = nodes[ops[step*5+2].to_u64()]
+        let v = ops[step*5+3]
+        let on = ops[step*5+4] == 1.0
+        if kind == 0 { a.add(b) }
+        else if kind == 1 { a.removeFromParent() }
+        else if kind == 2 { a.attach(b) }
+        else if kind == 3 { a.position.x = v }
+        else if kind == 4 { a.rotation.y = v }
+        else if kind == 5 { a.quaternion.set(0.6, 0, 0.8, 0) }
+        else if kind == 6 { a.scale.z = 1 + v * v }
+        else if kind == 7 { a.matrixAutoUpdate = on }
+        else if kind == 8 { a.matrixWorldAutoUpdate = on }
+        else if kind == 9 { a.matrixWorldNeedsUpdate = on }
+        else if kind == 10 { a.matrix.elements[12] = v }
+        else if kind == 11 { a.matrixWorld.elements[13] = v }
+        else if kind == 12 { a.updateMatrix() }
+        else if kind == 13 { a.updateMatrixWorld(on) }
+        else if kind == 14 { a.updateWorldMatrix(on, v > 0) }
+        else if kind == 15 { a.updateWorldMatrix(on, v > 0, true) }
+        else if kind == 16 { a.lookAt(v, 1, 2) }
+        else if kind == 17 { a.position.y = v; a.position.z = v }
+        else if kind == 18 {
+            // The new node takes the slot of the old one.
+            a.removeFromParent().dispose()
+            nodes[ops[step*5+1].to_u64()] = three.Object3D.new()
+        }
+        else if kind == 19 { a.copyFrom(b, false) }
+        else if on { a.pivot = three.Vector3.new(v, 1, 0) }
+        else { a.pivot = null }
+        for node in nodes {
+            for i: u64 in 0..16 { out[at+i] = node.matrix.elements[i]; out[at+16+i] = node.matrixWorld.elements[i] }
+            out[at+32] = node.quaternion.y
+            out[at+33] = node.rotation.y
+            out[at+34] = node.position.x
+            out[at+35] = if node.isCamera { node.matrixWorldInverse.elements[12] } else { 0 }
+            at += 36
+        }
+    }
+    at
 }
 
-priv fn next(mut node: three.Object3D) {
-    node.position.x = node.position.x * 10.0 + 3.0
+fn leaveScene(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let mesh = scene.children[0]
+    if mesh.isMesh {
+        scene.remove(mesh)
+        mesh.dispose()
+    }
+}
+// What a render changes in the scene. In a basic scene, the callbacks of two meshes remove and dispose them.
+// In a lit scene, the callback must not run, because the camera does not see the mesh. use: 1 a lit scene, 2 the scene does not update itself, 4 the camera does not,
+// 8 the camera does not see the LOD.
+@export("rendered")
+pub fn rendered(use: u32, mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let node = three.Object3D.new()
+    let lod = three.LOD.new()
+    lod.addLevel(three.Object3D.new(), 0).addLevel(three.Object3D.new(), 5)
+    if use & 1 != 0 {
+        // The lit path draws no box. The camera does not see this mesh, so it only selects the path.
+        let lit = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshStandardMaterial.new())
+        lit.layers.set(2)
+        lit.onBeforeRender = leaveScene
+        scene.add(lit)
+    } else {
+        for _i: u32 in 0..2 {
+            let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new())
+            mesh.onBeforeRender = leaveScene
+            scene.add(mesh)
+        }
+    }
+    scene.add(node)
+    scene.add(lod)
+    scene.updateMatrixWorld()
+    let held = three.Object3D.new()
+    camera.add(held)
+    camera.updateMatrixWorld()
+    held.position.x = 2
+    node.position.x = 3
+    camera.position.z = 9
+    if use & 2 != 0 { scene.matrixWorldAutoUpdate = false }
+    if use & 4 != 0 { camera.matrixWorldAutoUpdate = false }
+    if use & 8 != 0 { lod.layers.set(2) }
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    renderer.render(scene, camera)
+    number(mut t, node.matrixWorld.elements[12])
+    number(mut t, camera.matrixWorld.elements[14])
+    number(mut t, camera.matrixWorldInverse.elements[14])
+    number(mut t, lod.getCurrentLevel().to_f64())
+    number(mut t, scene.children.length.to_f64())
+    number(mut t, held.matrixWorld.elements[12])
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+// The words of a lit frame. lights: 0 none, 1 seen by the camera, 2 seen in one frame and on another layer in the next.
+@export("lit_words")
+pub fn lit_words(lights: u32, mut out: [u32]) -> u32 {
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let ambient = three.AmbientLight.new(0xff8040, 2)
+    let sun = three.DirectionalLight.new(0x4080ff, 3)
+    // Selects the lit path. The camera does not see it.
+    let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshStandardMaterial.new())
+    mesh.layers.set(2)
+    scene.add(mesh)
+    if lights != 0 { scene.add(ambient); scene.add(sun) }
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    renderer.render(scene, camera)
+    if lights == 2 {
+        ambient.layers.set(2)
+        sun.layers.set(2)
+    }
+    renderer.flush(mut out)
+    renderer.render(scene, camera)
+    renderer.flush(mut out)
+}
+
+// Copies through a second handle of the same object. Each value is one that the object had before.
+@export("self_copy")
+pub fn self_copy(count: u32, mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let mesh = three.InstancedMesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(), count)
+    let matrix = three.Matrix4.new()
+    matrix.elements[12] = 7
+    mesh.setMatrixAt(count - 1, matrix)
+    mesh.setColorAt(count - 1, three.Color { r: 0.0, g: 1.0, b: 0.0 })
+    let same = mesh
+    mesh.copy(same, false)
+    let sun = three.DirectionalLight.new(0xffffff, 3)
+    sun.shadow.shadowNode = three.CSMShadowNode { breaks: [0.5, 1.0], maxFar: 160.0, lightMargin: 200.0 }
+    sun.shadow.bias = 0.25
+    let light = sun
+    sun.copy(light, false)
+    // New memory takes the place of anything that the copies freed.
+    for _i: u32 in 0..4 { let _ = three.InstancedMesh.new(mesh.geometry, mesh.material, count); let _ = three.DirectionalLight.new() }
+    mesh.getMatrixAt(count - 1, matrix)
+    let color = three.Color { r: 0.0, g: 0.0, b: 0.0 }
+    mesh.getColorAt(count - 1, color)
+    number(mut t, matrix.elements[12])
+    number(mut t, color.g)
+    mesh.getMatrixAt(0, matrix)
+    mesh.getColorAt(0, color)
+    for k: u64 in 0..4 { number(mut t, matrix.elements[k]) }
+    number(mut t, color.r)
+    number(mut t, color.g)
+    number(mut t, sun.shadow.bias)
+    number(mut t, sun.intensity)
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+// The words of the last of four frames. Before each frame the drawn instanced mesh copies a source that changed.
+@export("copied_batch")
+pub fn copied_batch(mut out: [u32]) -> u32 {
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let source = three.InstancedMesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(), 2)
+    let mesh = three.InstancedMesh.new(source.geometry, source.material, 2)
+    scene.add(mesh)
+    camera.position.z = 9
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    let matrix = three.Matrix4.new()
+    let count = 0u32
+    for i: u32 in 0..4 {
+        matrix.elements[12] = 0.25 * i.to_f64()
+        source.setMatrixAt(1, matrix)
+        mesh.copy(source)
+        renderer.render(scene, camera)
+        count = renderer.flush(mut out)
+    }
+    count
+}
+
+@export("sample")
+pub fn sample(mut out: [f64], part: u32) -> u64 {
+    let t = Trace { list: Vec.new() }
+    if part == 0 { handles(mut t) }
+    else if part == 1 { updates(mut t) }
+    else if part == 2 { transforms(mut t) }
+    else if part == 3 { trees(mut t) }
+    else if part == 4 { copies(mut t) }
+    else if part == 5 { events(mut t) }
+    else if part == 6 { layers(mut t) }
+    else if part == 7 { scenes(mut t) }
+    else if part == 8 { meshes(mut t) }
+    else if part == 9 { levels(mut t) }
+    else if part == 10 { hooks(mut t) }
+    else if part == 11 { edits(mut t) }
+    else { endings(mut t) }
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+// Each use of a disposed object stops with a trap, also when a new object has its slot.
+@export("stale")
+pub fn stale(use: u32) {
+    let scene = three.Scene.new()
+    let cube = three.Object3D.new()
+    scene.add(cube)
+    // The object lives until it leaves its parent, because the scene still draws it.
+    cube.dispose()
+    cube.position.x = 1
+    scene.remove(cube)
+    let next = three.Object3D.new()
+    if use == 0 { cube.position.x = 2 }
+    else if use == 1 { scene.add(cube) }
+    else if use == 2 { cube.dispose() }
+    else if use == 3 { cube.updateMatrixWorld() }
+    else if use == 4 { next.parent.position.x = 1 }
+    else { next.background = null }
+}
+
+// A property that the app saved before its node went away. The slot has a new node at the time of the use.
+struct Saved { view: three.Vector3Ref, next: three.Object3D }
+@export("save")
+pub fn save() -> u64 {
+    let cube = three.Object3D.new()
+    let view = cube.position
+    cube.dispose()
+    std.web.Ref.id(std.web.Ref.new(Saved { view, next: three.Object3D.new() }))
+}
+@export("write_saved")
+pub fn write_saved(saved: u64) { std.web.Ref.from_id<Saved>(saved).edit { s => s.view.setX(5.0) } }
+@export("replacement")
+pub fn replacement(saved: u64) -> f64 { std.web.Ref.from_id<Saved>(saved).edit { s => s.next.position().x() } }
+
+@export("stale_view")
+pub fn stale_view(use: u32) -> f64 {
+    let node = three.Object3D.new()
+    let position = node.position
+    let up = node.up
+    let rotation = node.rotation
+    let quaternion = node.quaternion
+    let matrix = node.matrix
+    let world = node.matrixWorld.elements
+    let view = node.modelViewMatrix
+    let normal = node.normalMatrix.elements
+    let layers = node.layers
+    let children = node.children
+    let camera = three.PerspectiveCamera.new()
+    let projection = camera.projectionMatrix
+    let light = three.DirectionalLight.new()
+    let color = light.color
+    let shadow = light.shadow
+    let scene = three.Scene.new()
+    scene.background = three.Color { r: 1.0 }
+    let background = scene.background
+    let turned = scene.backgroundRotation
+    let mesh = three.InstancedMesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(), 2)
+    mesh.setColorAt(0, three.Color { r: 1.0 })
+    let instances = mesh.instanceMatrix
+    let floats = mesh.instanceMatrix.array
+    let colors = mesh.instanceColor
+    for o in [node, camera, light, scene, mesh] { o.dispose() }
+    for _i: u32 in 0..5 { three.Object3D.new() }
+    if use == 0 { position.x }
+    else if use == 1 { position.set(1, 2, 3); 0.0 }
+    else if use == 2 { up.y = 2; 0.0 }
+    else if use == 3 { rotation.y }
+    else if use == 4 { rotation.y = 1; 0.0 }
+    else if use == 5 { rotation.set(1, 2, 3); 0.0 }
+    else if use == 6 { rotation.order.len.to_f64() }
+    else if use == 7 { quaternion.w }
+    else if use == 8 { quaternion.set(1, 0, 0, 0); 0.0 }
+    else if use == 9 { matrix.get().elements[0] }
+    else if use == 10 { matrix.elements[0] = 2; 0.0 }
+    else if use == 11 { world[0] }
+    else if use == 12 { world[0] = 2; 0.0 }
+    else if use == 13 { view.elements[0] }
+    else if use == 14 { normal[0] }
+    else if use == 15 { layers.mask = 2; 0.0 }
+    else if use == 16 { children.length.to_f64() }
+    else if use == 17 { projection.elements[0] }
+    else if use == 18 { color.r = 0.5; 0.0 }
+    else if use == 19 { shadow.bias = 1; 0.0 }
+    else if use == 20 { background.r }
+    else if use == 21 { turned.x = 1; 0.0 }
+    else if use == 22 { instances.needsUpdate = true; 0.0 }
+    else if use == 23 { floats[0] = 2; 0.0 }
+    else { colors.array[0] }
 }

@@ -1,0 +1,135 @@
+// The compute rows of cases.blood as programs: the layout, the error and the WGSL text.
+namespace tsl_compute_test
+pub fn root() {}
+
+priv fn write(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    for i: u64 in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len()
+}
+// Line 1: the layout as JSON. Line 2: the error. Then the WGSL text.
+priv fn describe(key: u32, slots: [u32]) -> str {
+    let p = tsl.program(key)
+    let text = "{\"key\":$key,\"workgroup\":[${p.workgroup[0]},${p.workgroup[1]},${p.workgroup[2]}],\"dispatch\":[${p.dispatch[0]},${p.dispatch[1]},${p.dispatch[2]}],\"indirect\":${p.indirect},\"slots\":["
+    for i: u64 in 0..slots.len() {
+        if i > 0 { text.push(",") }
+        text.push("${slots[i]}")
+    }
+    text.push("],\"storage\":[")
+    for i: u64 in 0..p.storage_types.len() {
+        if i > 0 { text.push(",") }
+        text.push("\"${tsl.type_name(p.storage_types[i])}\"")
+    }
+    text.push("],\"bindings\":[")
+    for i: u64 in 0..p.bindings.len() {
+        let b = p.bindings[i]
+        if i > 0 { text.push(",") }
+        let read_only = if b.read_only { "1" } else { "0" }
+        text.push("[${b.group},${b.binding},${b.kind},${b.visibility},${b.slot},${b.size},$read_only]")
+    }
+    text.push("]}\n${p.error}\n${p.code}")
+    text
+}
+
+@export("names")
+pub fn names(mut out: [u8]) -> u64 { write(NAMES, mut out) }
+// 0 reads the buffers that a compute shader wrote: the place in the vertex stage, the color in the fragment stage.
+// 1 is equirectUV() with its default direction, which goes from the vertex to the fragment stage.
+@export("picture")
+pub fn picture(index: u32, mut out: [u8]) -> u64 {
+    if index == 1 {
+        let slots: Vec<u32> = []
+        let shader = tsl.Shader { vertex: tsl.vec4(tsl.positionGeometry.xy(), n(0.5), n(1.0)), fragment: tsl.vec4(tsl.equirectUV(), n(0.0), n(1.0)) }
+        let key = tsl.build(shader, mut slots)
+        return write(describe(key, slots), mut out)
+    }
+    let places = tsl.storage(2147483664u32, "vec4")
+    let colors = tsl.storage(2147483665u32, "vec4")
+    let vertex = tsl.vec4(places.element(tsl.instanceIndex).xyz().add(tsl.positionGeometry), n(1.0))
+    let slots: Vec<u32> = []
+    let key = tsl.build(tsl.Shader { vertex: vertex, fragment: colors.element(tsl.instanceIndex) }, mut slots)
+    write(describe(key, slots), mut out)
+}
+@export("graph")
+pub fn graph(index: u32, mut out: [u8]) -> u64 {
+    let slots: Vec<u32> = []
+    let key = tsl.build(shader(index), mut slots)
+    write(describe(key, slots), mut out)
+}
+
+// The build checks of the review: a cache key that tells two storage graphs apart, the dispatch of a counted
+// dispatch, and a write to a read-only storage buffer.
+@export("selfcheck")
+pub fn selfcheck(mut out: [u8]) -> u64 {
+    let slots: Vec<u32> = []
+    // Graph A: two atomic buffers, the one created second is used first.
+    let a1 = tsl.instancedArray(4u32, "vec4")
+    let b1 = tsl.instancedArray(4u32, "vec4")
+    let bodyA = tsl.Fn({ _ =>
+        b1.toAtomic().element(tsl.uint(0f64)).assign(1u32)
+        a1.toAtomic().element(tsl.uint(0f64)).assign(2u32)
+    }).call()
+    let keyA = tsl.build(tsl.Shader { compute: tsl.compute(bodyA, 4u32, [4u32]) }, mut slots)
+    // Graph B: two wrapper rows of one buffer.
+    let a2 = tsl.instancedArray(4u32, "vec4")
+    let bodyB = tsl.Fn({ _ =>
+        a2.toAtomic().element(tsl.uint(0f64)).assign(1u32)
+        a2.toAtomic().element(tsl.uint(1f64)).assign(2u32)
+    }).call()
+    let keyB = tsl.build(tsl.Shader { compute: tsl.compute(bodyB, 4u32, [4u32]) }, mut slots)
+    // A counted dispatch of 0 invocations dispatches no workgroup; a large count spills over 65535 into Y.
+    let body = tsl.Fn({ _ => tsl.vec4(1f64, n(1.0), n(1.0), n(1.0)) }).call()
+    let zero = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(body, 0u32, [64u32]) }, mut slots))
+    let big = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(body, 4294967295u32, [64u32]) }, mut slots))
+    let kernel = tsl.program(tsl.build(tsl.Shader { compute: tsl.computeKernel(body, [64u32]) }, mut slots))
+    // A write to a read-only storage buffer is refused at build time.
+    let ro = tsl.instancedArray(4u32, "vec4").toReadOnly()
+    let bad = tsl.Fn({ _ => ro.element(tsl.uint(0f64)).assign(tsl.vec4(1f64, n(1.0), n(1.0), n(1.0))) }).call()
+    let error = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(bad, 4u32, [4u32]) }, mut slots)).error
+    // toReadOnly() and toAtomic() change the node: ignoring the returned node still changes the alias.
+    let alias = tsl.instancedArray(4u32, "vec4")
+    let _ = alias.toReadOnly()
+    let badAlias = tsl.Fn({ _ => alias.element(tsl.uint(0f64)).assign(tsl.vec4(1f64, n(1.0), n(1.0), n(1.0))) }).call()
+    let aliasError = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(badAlias, 4u32, [4u32]) }, mut slots)).error
+    let atom = tsl.instancedArray(4u32, "uint")
+    let _ = atom.toAtomic()
+    let atomicBody = tsl.Fn({ _ => let _ = tsl.atomicAdd(atom.element(tsl.uint(0f64)), 1u32) }).call()
+    let atomicError = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(atomicBody, 4u32, [4u32]) }, mut slots)).error
+    // Storage slots map to the buffer keys of storage() on a miss and on a cache hit.
+    let h1 = tsl.storage(2147483664u32, "vec4")
+    let h2 = tsl.storage(2147483665u32, "vec4")
+    let handlesBody = tsl.Fn({ _ =>
+        let i = tsl.instanceIndex
+        h2.element(i).assign(h1.element(i).add(1f64))
+    }).call()
+    let hk = tsl.build(tsl.Shader { compute: tsl.compute(handlesBody, 4u32, [4u32]) }, mut slots)
+    let slot0 = if slots.len() > 0 { slots[0] } else { 0u32 }
+    let slot1 = if slots.len() > 1 { slots[1] } else { 0u32 }
+    let hit = tsl.build(tsl.Shader { compute: tsl.compute(handlesBody, 4u32, [4u32]) }, mut slots)
+    let same = if hk == hit && slots.len() == 2 && slots[0] == 2147483664u32 && slots[1] == 2147483665u32 { "1" } else { "0" }
+    let atomicText = if atomicError == "" { "ok" } else { atomicError }
+    // rotate() of a vec2 position with a vec3 rotation is refused.
+    let badRotate = tsl.Fn({ _ => tsl.rotate(tsl.vec2(n(0.1), n(0.2)), tsl.vec3(n(0.1), n(0.2), n(0.3))) }).call()
+    let rotateError = tsl.program(tsl.build(tsl.Shader { compute: badRotate }, mut slots)).error
+    let a_count = tsl.program(keyA).bindings.len()
+    let b_count = tsl.program(keyB).bindings.len()
+    let guard = if zero.code.contains(">= 0u") { "1" } else { "0" }
+    let text = "keyA $keyA bindingsA $a_count keyB $keyB bindingsB $b_count\n"
+    text.push("zero ${zero.dispatch[0]} ${zero.dispatch[1]} ${zero.dispatch[2]} guard $guard\n")
+    text.push("big ${big.dispatch[0]} ${big.dispatch[1]} ${big.dispatch[2]}\n")
+    text.push("kernel ${kernel.dispatch[0]} ${kernel.dispatch[1]} ${kernel.dispatch[2]}\n")
+    text.push("error $error\n")
+    text.push("alias $aliasError\n")
+    text.push("atomic $atomicText\n")
+    text.push("slots $slot0 $slot1 hit $same\n")
+    text.push("rotate $rotateError\n")
+    // A vertex shader reads a storage buffer and does not write it.
+    let out4 = tsl.instancedArray(4u32, "vec4")
+    let badWrite = tsl.Fn({ _ =>
+        out4.element(tsl.instanceIndex).assign(tsl.vec4(1f64, n(1.0), n(1.0), n(1.0)))
+        tsl.vec4(tsl.positionGeometry, n(1.0))
+    }).call()
+    let writeError = tsl.program(tsl.build(tsl.Shader { vertex: badWrite, fragment: tsl.vec4(1f64, n(1.0), n(1.0), n(1.0)) }, mut slots)).error
+    text.push("vertexWrite $writeError\n")
+    write(text, mut out)
+}

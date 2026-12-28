@@ -1,4 +1,5 @@
 import { replay } from './replay.js'
+import { named } from './trap.js'
 import { executor } from './exec.js'
 import { input } from './input.js'
 import { assets } from './assets/index.js'
@@ -7,10 +8,16 @@ import { assets } from './assets/index.js'
 const capacity = 1 << 18
 const INPUT_MARK = 0x4e494254 // src/gpu/stream.blood
 
-async function start() {
+// tsl compute shaders use subgroups when the adapter has them, as in r188.
+async function openDevice() {
   const adapter = await navigator.gpu?.requestAdapter()
-  const device = await adapter?.requestDevice().catch(() => null)
+  const requiredFeatures = ['subgroups'].filter(name => adapter?.features.has(name))
+  const device = await adapter?.requestDevice({ requiredFeatures }).catch(() => null)
   if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
+  return device
+}
+async function start() {
+  const device = await openDevice()
   const canvas = document.querySelector('canvas')
   let stopped = false
   function fail(error) {
@@ -25,7 +32,7 @@ async function start() {
 
   const module = await WebAssembly.compileStreaming(fetch('./app.wasm'))
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
-  const { exports: wasm } = await WebAssembly.instantiate(module)
+  const wasm = named((await WebAssembly.instantiate(module)).exports)
   wasm.__wasm_call_ctors()
   const seed = new Uint32Array(4)
   crypto.getRandomValues(seed)
@@ -141,9 +148,7 @@ async function start() {
   requestAnimationFrame(tick)
 }
 async function startThreads() {
-  const adapter = await navigator.gpu?.requestAdapter()
-  const device = await adapter?.requestDevice().catch(() => null)
-  if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
+  const device = await openDevice()
   const canvas = document.querySelector('canvas')
   let stopped = false
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
