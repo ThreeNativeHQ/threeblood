@@ -1,0 +1,136 @@
+namespace shadow_test
+pub fn root() {}
+
+priv struct ShadowState {
+    camera: three.Object3D
+    sun: three.Object3D
+    ambient: three.Color
+    cascades: Vec<three.Cascade>
+    out: Vec<f32>
+}
+
+// The stress scene's camera and sun (test/stress/stress.mjs, values in LIGHT).
+priv fn scene() -> ShadowState {
+    let camera = three.PerspectiveCamera.new(60.0, 1280.0 / 720.0, 0.1, 600.0)
+    let sun = three.DirectionalLight.new(0xfff2e0, 3.0)
+    let direction = three.Vector3.new(0.555, 0.742, 0.38)
+    direction.normalize()
+    direction.multiplyScalar(30.0)
+    sun.position.set(direction.x, direction.y, direction.z)
+    sun.castShadow = true
+    match move sun.light {
+        .Some(box) => {
+            let parts = box.view_of_mut()
+            parts[0].shadow.mapSize = 2048
+            parts[0].shadow.bias = -0.0005
+            parts[0].shadow.normalBias = 0.05
+            let breaks: Vec<f64> = Vec.new()
+            breaks.push(16.0 / 160.0)
+            breaks.push(48.0 / 160.0)
+            breaks.push(96.0 / 160.0)
+            breaks.push(1.0)
+            parts[0].shadow.shadowNode = .Some(three.CSMShadowNode { breaks: move breaks, maxFar: 160.0, lightMargin: 200.0 })
+            sun.light = .Some(move box)
+        }
+        .None => { sun.light = .None }
+    }
+    let ambient = three.Color {}
+    ambient.setHex(0xffffff)
+    ambient.r *= 0.6
+    ambient.g *= 0.6
+    ambient.b *= 0.6
+    ShadowState { camera, sun, ambient, cascades: Vec.new(), out: Vec.new() }
+}
+
+@export("begin")
+pub fn open() -> u32 {
+    provide { std.Unsafe } { std.web.pin(move scene()) }
+}
+
+@export("frame")
+pub fn frame(ptr: u32, x: f64, y: f64, z: f64, mut out: [f64]) -> u32 {
+    if out.len < 196 { return 0 }
+    provide { std.Unsafe } {
+        std.web.step<ShadowState, u32>(ptr) { state =>
+            state.camera.position.set(x, y, z)
+            state.camera.lookAt(0.0, 2.0, 0.0)
+            state.camera.updateMatrixWorld(true)
+            three.litFrame(mut state.out, state.camera, state.ambient, state.sun, mut state.cascades)
+            let n = state.out.len()
+            for i: u64 in 0..n { out[i] = state.out[i].to_f64() }
+            n.to_u32()
+        }
+    }
+}
+
+// mode 1: castShadow off. mode 2: castShadow on but no shadowNode.
+@export("plainFrame")
+pub fn plainFrame(mode: u32, x: f64, y: f64, z: f64, mut out: [f64]) -> u32 {
+    if out.len < 196 { return 0 }
+    let state = scene()
+    state.camera.position.set(x, y, z)
+    state.camera.lookAt(0.0, 2.0, 0.0)
+    state.camera.updateMatrixWorld(true)
+    if mode == 1 { state.sun.castShadow = false }
+    if mode == 2 {
+        match move state.sun.light {
+            .Some(box) => {
+                let parts = box.view_of_mut()
+                parts[0].shadow.shadowNode = .None
+                state.sun.light = .Some(move box)
+            }
+            .None => { state.sun.light = .None }
+        }
+    }
+    three.litFrame(mut state.out, state.camera, state.ambient, state.sun, mut state.cascades)
+    let n = state.out.len()
+    for i: u64 in 0..n { out[i] = state.out[i].to_f64() }
+    n.to_u32()
+}
+
+@export("propColors")
+pub fn propColors(hsl: [f64], mut out: [f64]) -> u32 {
+    if hsl.len < 9 || out.len < 9 { return 0 }
+    for i: u64 in 0..3 {
+        let color = three.Color {}
+        color.setHSL(hsl[i*3], hsl[i*3+1], hsl[i*3+2])
+        out[i*3] = color.r
+        out[i*3+1] = color.g
+        out[i*3+2] = color.b
+    }
+    9
+}
+
+@export("lookAt")
+pub fn lookAt(mut out: [f64]) -> u32 {
+    if out.len < 30 { return 0 }
+    let camera = three.PerspectiveCamera.new(60.0, 16.0 / 9.0, 0.1, 600.0)
+    camera.position.set(10.0, 20.0, 30.0)
+    camera.lookAt(0.0, 2.0, 0.0)
+    out[0] = camera.rotation.x
+    out[1] = camera.rotation.y
+    out[2] = camera.rotation.z
+    out[3] = camera.quaternion.x
+    out[4] = camera.quaternion.y
+    out[5] = camera.quaternion.z
+    out[6] = camera.quaternion.w
+    let m = three.Matrix4.new()
+    m.lookAt(three.Vector3.new(0.0, 5.0, 0.0), three.Vector3.new(0.0, 0.0, 0.0), three.Vector3.new(0.0, 1.0, 0.0))
+    for i: u64 in 0..16 { out[7+i] = m.elements[i] }
+    let node = three.Object3D.new()
+    node.position.set(10.0, 20.0, 30.0)
+    node.lookAt(0.0, 2.0, 0.0)
+    out[23] = node.quaternion.x
+    out[24] = node.quaternion.y
+    out[25] = node.quaternion.z
+    out[26] = node.quaternion.w
+    out[27] = node.rotation.x
+    out[28] = node.rotation.y
+    out[29] = node.rotation.z
+    30
+}
+
+@export("dispose")
+pub fn dispose(ptr: u32) {
+    provide { std.Unsafe } { std.web.release<ShadowState>(ptr) }
+}
