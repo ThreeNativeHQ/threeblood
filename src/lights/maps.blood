@@ -7,7 +7,7 @@ namespace three
 
 // A caster that moved belongs to the moving ones until it was quiet for this many render calls.
 priv const QUIET: u32 = 60
-@derive(Copy) priv struct Caster { sign: u64 = 0, turn: u32 = 0, quiet: u32 = 0, moves: bool = false }
+@derive(Copy) priv struct Caster { sign: u64 = 0, quiet: u32 = 0, moves: bool = false }
 
 // What a layer has: hashes of its cameras, of all casters of the scene, and of the casters that it drew.
 @derive(std.Default) priv struct ShadowLayer {
@@ -29,7 +29,7 @@ priv const QUIET: u32 = 60
     clips: Vec<Matrix4> = []
 }
 // True for the map of a shadow that does not update by itself. It stays, also when a frame does not use it.
-fn ShadowLayer.held(l: ShadowLayer) -> bool { l.clips.len() != 0 && get64(l.shadow.at) == l.shadow.generation && !l.shadow.autoUpdate() }
+fn ShadowLayer.held(l: ShadowLayer) -> bool { l.clips.len() != 0 && get64(l.shadow.at) == l.shadow.generation && get64(l.shadow.at+8) != 2 && !l.shadow.autoUpdate() }
 // The lights of one render call on the GPU.
 @derive(std.Default) priv struct LitGpu { rows: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
 
@@ -230,7 +230,7 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
 
 // ---------- casters ----------
 // A hash of all that changes the depth of a caster.
-@overflow(wrap) fn Frame.signOf(f: Frame, c: GpuCache, item: Item, table: u64, turn: u32) -> u64 {
+@overflow(wrap) fn Frame.signOf(f: Frame, c: GpuCache, item: Item, table: u64, instances: u64) -> u64 {
     let hash: u64 = 0x51ed270b
     if item.flags & I_SKINNED != 0 {
         let from = item.info[3].to_u64()*12
@@ -243,9 +243,7 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
         for i: u64 in 0..16 { hash = blend(hash, get64(world+i*8)) }
     }
     let key = c.batches[item.batch.to_u64()].key
-    // Geometries in the pool share a batch, so this one comes from the mesh.
-    let geometry = std.web.load<BufferGeometry>(pageOf(table, item.index)+GEOMETRY+(item.index & 1023).to_u64()*64)
-    hash = blend(hash, c.geometries[geometry.slot.to_u64()].edit.to_u64() | item.layers.to_u64() << 32)
+    hash = blend(hash, item.edit.to_u64() | item.layers.to_u64() << 32)
     if key.clip != 0 {
         let clip = f.clips[(key.clip-1).to_u64()]
         for i: u32 in 0..clip.union[1]+clip.inter[1] { for v in f.planes[(clip.at[1]+i).to_u64()] { hash = blend(hash, v.to_bits()) } }
@@ -254,7 +252,7 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
     hash = blend(hash, item.info[1].to_u64() | item.info[2].to_u64() << 32)
     hash = blend(hash, range[0].to_u64() | range[1].to_u64() << 32)
     hash = blend(hash, key.side.to_u64())
-    blend(hash, key.geometry.to_u64() | turn.to_u64() << 32)
+    blend(blend(hash, instances), key.geometry.to_u64())
 }
 // Finds the casters that changed since the last render call, and returns a hash of all of them.
 @overflow(wrap) fn Frame.signCasters(mut f: Frame, mut c: GpuCache, mut moving: bool) -> u64 {
@@ -268,13 +266,13 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
         let i = item.index.to_u64()
         while c.shadows.casters.len() <= i { c.shadows.casters.push(Caster {}) }
         let caster = c.shadows.casters[i]
-        // An upload of the instances clears the flag, so each one counts.
+        let instances: u64 = 0
         if c.batches[item.batch.to_u64()].key.variant & V_INSTANCED != 0 {
+            // Another mesh can have the index of an old one.
             let node = nodeAt(item.index)
-            if get64(partOf(node, INSTANCED)+24) != 0 { caster.turn += 1 }
-            caster.turn = (caster.turn & 0xffff) ^ (node.count() << 16)
+            instances = blend(node.id().to_u64() | node.count().to_u64() << 32, get64(partOf(node, INSTANCED)+160))
         }
-        let sign = f.signOf(c, item, table, caster.turn)
+        let sign = f.signOf(c, item, table, instances)
         if sign != caster.sign {
             if caster.sign != 0 { caster.moves = true; changed = true }
             caster.sign = sign
@@ -540,7 +538,11 @@ fn GpuCache.openBlur(mut c: GpuCache) {
 priv fn GpuCache.blurShadows(mut c: GpuCache, f: Frame) {
     let tiles: Vec<f32> = []
     let list: Vec<u64> = []
-    for p in f.lights.passes { if p.target == P_MAP && f.lights.views[p.view].blurs { c.shadows.blur.held[f.lights.views[p.view].moment.to_u64()] = [0.0, 0.0, 0.0] } }
+    // A map with a new picture has no moments in any layer.
+    for p in f.lights.passes {
+        if p.target != P_MAP { continue }
+        for i: u64 in 0..c.shadows.blur.held.len() { if c.shadows.blur.held[i][0] == f.lights.views[p.view].layer.to_f64()+1.0 { c.shadows.blur.held[i] = [0.0, 0.0, 0.0] } }
+    }
     for i: u64 in 0..f.lights.views.len() {
         let v = f.lights.views[i]
         if !v.blurs { continue }

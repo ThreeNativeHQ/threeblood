@@ -10,7 +10,8 @@ export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
 // Case 21 with a render call in a callback. r188 has the same picture without it.
 const NESTED = 61
 // What the lists above do not have: settings that change alone, and mixes of maps.
-const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen' }
+const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
+  73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -75,7 +76,7 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (![NESTED, ...FREEZES].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (![NESTED, ...FREEZES, 78].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
     // The second frame with the same moving caster copies the casters that stay.
     if (kind >= 20 && kind < 60 && kind % 10 !== 8 && draws[3] > draws[2] / 2) failures.push(`${name}: one moving caster draws ${draws[3]} casters`)
     if (kind === 23 && draws[8] <= 6) failures.push(`${name}: a new type of shadow map keeps the casters of the old one`)
@@ -162,7 +163,14 @@ async function setup(freezes) {
       if (kind === 63) add(cast(point(), 2048))
       if (freezes.includes(kind)) { add(cast(spot(0.3), 256)); add(cast(point(), 128)) }
       if (kind === 71) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
-      if (kind === 70 || kind === 72) {
+      if (kind === 73) {
+        const many = add(new THREE.InstancedMesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial({ color: 0x8844aa, roughness: 0.7 }), 3))
+        for (let i = 0; i < 3; i++) many.setMatrixAt(i, new THREE.Matrix4().makeTranslation(i - 1, 2.6, 0.5))
+        many.castShadow = true
+        many.frustumCulled = false
+      }
+      if (kind === 77) add(box(cast(at(new THREE.DirectionalLight(0xaaccff, 2), -4, 7, 2), 512), 8))
+      if (kind === 70 || kind === 72 || kind === 74) {
         l = add(cast(directional(), 512))
         if (kind === 70) l.shadow.camera.layers.enable(1)
         l.shadow.shadowNode = new CSMShadowNode(l, { cascades: 3, maxFar: 30, mode: 'custom', lightMargin: 20, customSplitsCallback: (n, near, far, target) => target.push(0.15, 0.4, 1) })
@@ -249,9 +257,10 @@ async function setup(freezes) {
     renderer.setSize(256, 256)
     renderer.setClearColor(0x204060, 1)
     renderer.shadowMap.enabled = kind >= 20
+    if (kind === 75) renderer.outputColorSpace = THREE.LinearSRGBColorSpace
     renderer.lighting = new THREE.Lighting()
     renderer.lighting.enabled = kind !== 14
-    renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 || [62, 63, 65, 68].includes(kind) ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
+    renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 || [62, 63, 65, 68, 77].includes(kind) ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 60)
     camera.position.set(4, 4, 7)
     camera.lookAt(0, 0.5, 0)
@@ -262,7 +271,7 @@ async function setup(freezes) {
       scene.add(node)
       return node
     }
-    put(new THREE.BoxGeometry(14, 0.2, 14), 0xcccccc, 0.8, 0, 0, -0.1, 0)
+    const floor = put(new THREE.BoxGeometry(14, 0.2, 14), 0xcccccc, 0.8, 0, 0, -0.1, 0)
     const wall = put(new THREE.BoxGeometry(0.6, 2.4, 1.6), 0xcc4422, 0.6, 0, -1.8, 1.2, -0.6)
     wall.rotation.y = 0.5
     put(ball(0.8), 0xddbb66, 0.25, 1, 1.6, 0.8, -0.8)
@@ -271,6 +280,8 @@ async function setup(freezes) {
     if (kind === 69 || kind === 70) mover.layers.set(1)
     if (kind === 64 || kind === 65) { mover.geometry = new THREE.PlaneGeometry(1.6, 1.6); mover.material.side = THREE.DoubleSide }
     const light = lights(kind, scene)
+    if (kind === 75) floor.material.transparent = true
+    if (kind === 78) mover.position.set(3.2, 5.6, 2.4)
     if (kind === 72) camera.lookAt(8, 0.5, 0)
     let frames = 0
     return {
@@ -281,6 +292,35 @@ async function setup(freezes) {
           if (frames === 3) light.shadow.blurSamples = 3
           if (frames === 4) Object.assign(light.shadow, { autoUpdate: false, radius: 1, blurSamples: 12 })
           if (frames === 6) light.shadow.needsUpdate = true
+          frames++
+          return renderer.render(scene, camera)
+        }
+        if (kind >= 73) {
+          const added = scene.children[6]
+          if (kind === 73 && frames === 2) {
+            light.castShadow = false
+            added.setMatrixAt(1, new THREE.Matrix4().makeTranslation(0.6, 2.2, 1.8))
+            added.instanceMatrix.needsUpdate = true
+          }
+          if (kind === 73 && frames === 3) light.castShadow = true
+          if (kind === 74 && frames === 2) mover.position.x = 1
+          if (kind === 74 && frames === 4) for (const { shadow } of [light, ...light.shadow.shadowNode.lights]) shadow.mapSize.set(256, 256)
+          if (kind === 75) {
+            if (frames === 2) renderer.opaque = false
+            if (frames === 3) mover.position.x = 1
+            if (frames === 5) { renderer.opaque = true; renderer.transparent = false }
+          }
+          // r188 reads the destroyed texture in the frame after light.shadow.dispose(), so only the Blood side calls it.
+          if (kind === 76 && frames === 5) mover.position.x = 1
+          if (kind === 77) {
+            if (frames === 2) light.shadow.autoUpdate = false
+            if (frames === 3) added.castShadow = false
+            if (frames === 4) { mover.position.x = 1.4; light.shadow.needsUpdate = true }
+            if (frames === 5) added.castShadow = true
+          }
+          if (kind === 78 && frames === 2) for (const node of scene.children) if (node.isMesh) node.onBeforeRender = () => {
+            if (mover.name === '') { mover.name = 'new'; mover.geometry = new THREE.BoxGeometry(2.4, 0.3, 0.3) }
+          }
           frames++
           return renderer.render(scene, camera)
         }

@@ -71,7 +71,15 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
             let _ = join(scene, cast(point(), 128.0))
         }
         if kind == 71 { let l = join(scene, cast(at(three.SunLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0), 512.0)); l.shadow.camera.far = 40.0; return l }
-        if kind == 70 || kind == 72 {
+        if kind == 73 {
+            let many = three.InstancedMesh.new(three.BoxGeometry.new(0.5, 0.5, 0.5), three.MeshStandardMaterial.new(.{ color: 0x8844aa, roughness: 0.7 }), 3)
+            for i: u32 in 0..3 { let _ = many.setMatrixAt(i, three.Matrix4.new().makeTranslation(i.to_f64()-1.0, 2.6, 0.5)) }
+            many.castShadow = true
+            many.frustumCulled = false
+            scene.add(many)
+        }
+        if kind == 77 { let _ = join(scene, box(cast(at(three.DirectionalLight.new(0xaaccff, 2.0), -4.0, 7.0, 2.0), 512.0), 8.0)) }
+        if kind == 70 || kind == 72 || kind == 74 {
             let l = join(scene, cast(directional(), 512.0))
             l.shadow.shadowNode = three.CSMShadowNode { breaks: [0.15, 0.4, 1.0], maxFar: 30.0, lightMargin: 20.0 }
             if kind == 70 { l.shadow.camera.layers.enable(1) }
@@ -180,9 +188,11 @@ fn openPicture(kind: u32) -> App {
     renderer.setSize(256.0, 256.0)
     renderer.setClearColor(0x204060, 1.0)
     renderer.shadowMap.enabled = kind >= 20
+    // The sRGB output of r188 is an opaque draw, so renderer.opaque = false stops it.
+    if kind == 75 { renderer.outputColorSpace = three.LinearSRGBColorSpace }
     renderer.lighting = three.Lighting.new()
     renderer.lighting.enabled = kind != 14
-    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 || kind == 62 || kind == 63 || kind == 65 || kind == 68 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
+    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 || kind == 62 || kind == 63 || kind == 65 || kind == 68 || kind == 77 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
     let scene = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 60.0)
     camera.position.set(4.0, 4.0, 7.0)
@@ -200,6 +210,9 @@ fn openPicture(kind: u32) -> App {
     }
     if kind == 69 || kind == 70 { mover.layers.set(1) }
     let light = lightsOf(kind, scene)
+    if kind == 75 { floor.material.transparent = true }
+    // The camera does not see it, and its shadow is in the picture.
+    if kind == 78 { mover.position.set(3.2, 5.6, 2.4) }
     if kind == 72 { camera.lookAt(8.0, 0.5, 0.0) }
     if kind == 61 { floor.onBeforeRender = peek }
     App { renderer, scene, camera, light, mover, wall, kind }
@@ -227,6 +240,53 @@ fn soften(mut app: App) {
     if app.frames == 3 { light.shadow.blurSamples = 3 }
     if app.frames == 4 { light.shadow.autoUpdate = false; light.shadow.radius = 1.0; light.shadow.blurSamples = 12 }
     if app.frames == 6 { light.shadow.needsUpdate = true }
+    app.frames += 1
+    app.renderer.render(app.scene, app.camera)
+}
+// Gives the mesh that the camera does not see a new geometry.
+fn reshape(mut _r: three.WebGPURenderer, scene: three.Object3D, _camera: three.Object3D, _geometry: three.BufferGeometry, _material: three.Material, _group: Option<three.GeometryGroup>) {
+    let mover: three.Object3D = scene.children[4]
+    if mover.name == "" { mover.name = "new"; mover.geometry = three.BoxGeometry.new(2.4, 0.3, 0.3) }
+}
+// Cases 73 to 78: one change at a time, that a kept map can miss.
+fn alter(mut app: App) {
+    let scene: three.Object3D = app.scene
+    let mover: three.Object3D = app.mover
+    let light: three.Object3D = app.light
+    let n = app.frames
+    if app.kind == 73 {
+        let many: three.Object3D = scene.children[6]
+        if n == 2 {
+            light.castShadow = false
+            let _ = many.setMatrixAt(1, three.Matrix4.new().makeTranslation(0.6, 2.2, 1.8))
+            many.instanceMatrix.needsUpdate = true
+        }
+        if n == 3 { light.castShadow = true }
+    }
+    if app.kind == 74 {
+        if n == 2 { mover.position.x = 1.0 }
+        if n == 4 { light.shadow.mapSize.set(256, 256) }
+    }
+    if app.kind == 75 {
+        if n == 2 { app.renderer.opaque = false }
+        if n == 3 { mover.position.x = 1.0 }
+        if n == 5 { app.renderer.opaque = true; app.renderer.transparent = false }
+    }
+    if app.kind == 76 {
+        if n == 3 || n == 5 { light.shadow.dispose() }
+        // A map that waits for needsUpdate comes back too.
+        if n == 6 { light.shadow.autoUpdate = false }
+        if n == 7 { light.shadow.dispose() }
+        if n == 5 { mover.position.x = 1.0 }
+    }
+    if app.kind == 77 {
+        let first: three.Object3D = scene.children[6]
+        if n == 2 { light.shadow.autoUpdate = false }
+        if n == 3 { first.castShadow = false }
+        if n == 4 { mover.position.x = 1.4; light.shadow.needsUpdate = true }
+        if n == 5 { first.castShadow = true }
+    }
+    if app.kind == 78 && n == 2 { for node in scene.children { if node.isMesh { node.onBeforeRender = reshape } } }
     app.frames += 1
     app.renderer.render(app.scene, app.camera)
 }
@@ -270,6 +330,7 @@ fn freeze(mut app: App) {
 // Cases 64 and 65 also change the shadow side of the plane, in frames 7 and 8 without another change.
 fn step(mut app: App) {
     if app.kind == 72 { return turnTo(mut app) }
+    if app.kind >= 73 { return alter(mut app) }
     if app.kind == 62 { return soften(mut app) }
     if app.kind == 67 || app.kind == 68 || app.kind == 71 { return freeze(mut app) }
     let mover: three.Object3D = app.mover

@@ -5,6 +5,8 @@ namespace three
 // A visible mesh of this frame. x to r is its bounding sphere in world space.
 @derive(Copy) priv struct Item {
     index: u32, batch: u32, flags: u32, clip: u32, layers: u32
+    // GeometryGpu.edit of its geometry.
+    edit: u32
     // The numbers of its row: material, first vertex word, first index word, first bone.
     info: [u32; 4]
     x: f64, y: f64, z: f64, r: f64
@@ -131,7 +133,10 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if !material.visible() { return }
     // r188 sorts with the material of the mesh and draws with the override.
     let transparent = material.transparent()
-    if f.rules.parts & (if transparent { 2 } else { 1 }) == 0 { return }
+    // renderer.opaque and renderer.transparent do not change the shadow maps.
+    let casts = state & (if !f.lights.casts { 0 } else if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0
+    let drawn = f.rules.parts & (if transparent { 2 } else { 1 }) != 0
+    if !drawn && !casts { return }
     let g = c.geometry(geometry)
     // A render callback can fill it.
     if c.geometries[g].count == 0 && state & HOOKED == 0 { return }
@@ -160,7 +165,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if sz > largest { largest = sz }
     let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
     let layers = get32(page+LAYERS+i*4)
-    if layers & f.lights.layers != 0 {
+    if drawn && layers & f.lights.layers != 0 {
         if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
         if state & HOOKED != 0 { f.hooked = true }
         if state & OCCLUSION != 0 { f.tested += 1 }
@@ -168,11 +173,23 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
     if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
-        index, batch: memo.batch, clip: scope.clip, layers, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
-        flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & (if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0 { I_CASTS } else { 0 })
+        index, batch: memo.batch, clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
+        flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if casts { I_CASTS } else { 0 })
             | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
+}
+// Takes the geometry that the callbacks left in a caster that the picture does not draw.
+fn Frame.renewCaster(mut f: Frame, mut c: GpuCache, at: u64, call: u32) {
+    let node = nodeAt(f.items[at].index)
+    let geometry = node.geometry()
+    if geometry.id == 0 { f.items[at].flags ^= I_CASTS; return }
+    let g = c.lateGeometry(geometry, call)
+    let memo = c.choose(node.page, node.slot.to_u64(), f.items[at].index, g, node.material(), .None, f.items[at].clip)
+    c.ready(memo.batch)
+    f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
+    f.items[at].batch = memo.batch
+    f.items[at].edit = c.geometries[g].edit
 }
 // The batch and the material number of a mesh. `g` is the place of its geometry in the cache.
 @inline fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32) -> Memo {
@@ -344,7 +361,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
             let item = f.items[k]
             if item.layers & (if shadow { mask } else { f.lights.layers }) == 0 { continue }
             if shadow { if part == 1 || item.flags & casters == 0 { continue } }
-            else if item.flags & I_TRANSPARENT != wanted { continue }
+            else if item.flags & I_TRANSPARENT != wanted || f.rules.parts & (part+1) == 0 { continue }
             if item.flags & I_CULLED != 0 {
                 let inside = true
                 for p in planes { if p[0]*item.x+p[1]*item.y+p[2]*item.z+p[3] < -item.r { inside = false; break } }
