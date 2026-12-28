@@ -1,0 +1,317 @@
+namespace gpu_app
+pub fn root() {}
+
+// Uses each executor command once. test/gpu/page.js draws the same picture by hand.
+// The time selects the case: below 2000 the picture, 2000 new objects in each frame, 3000 a bad shader,
+// 4000 a write past the end of a buffer.
+
+priv const QUADS: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) alpha: f32 }
+@group(0) @binding(0) var<uniform> aspect: vec4f;
+@group(0) @binding(1) var checker: texture_2d<f32>;
+@group(0) @binding(2) var smooth_sampler: sampler;
+@vertex fn vertex(@location(0) corner: vec2f, @location(1) uv: vec2f, @location(2) place: vec4f, @builtin(instance_index) i: u32) -> Out {
+  let c = cos(place.w); let s = sin(place.w);
+  let p = vec2f(corner.x * c - corner.y * s, corner.x * s + corner.y * c) * 0.2;
+  return Out(vec4f(p.x / aspect.x + place.x, p.y + place.y, place.z, 1), uv * 2, select(1.0, 0.6, i % 2 == 1));
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  return vec4f(textureSample(checker, smooth_sampler, in.uv).rgb, in.alpha);
+}"#
+priv const FILL: str = r#"
+@group(0) @binding(0) var<storage, read_write> cells: array<u32, 64>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+  cells[id.x] = (id.x * 2654435761u + 188u) >> 8;
+}"#
+priv const COUNT: str = r#"
+@group(0) @binding(0) var<storage, read_write> args: array<u32, 9>;
+@compute @workgroup_size(1) fn main() {
+  args[0] = 384; args[1] = 1; args[2] = 0; args[3] = 0;
+  args[4] = 6; args[5] = 2; args[6] = 0; args[7] = 0; args[8] = 0;
+}"#
+priv const CELLS: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) @interpolate(flat) color: vec3f }
+@group(0) @binding(0) var<storage, read> cells: array<u32, 64>;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> Out {
+  let cell = i / 6; let corner = vec2u(0x34u >> (i % 6), 0x26u >> (i % 6)) & vec2u(1);
+  let p = (vec2f(vec2u(cell % 16, cell / 16)) + vec2f(corner) * 0.75) * 0.05;
+  return Out(vec4f(p + vec2f(0.1, -0.9), 0.05, 1), unpack4x8unorm(cells[cell]).rgb);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f { return vec4f(in.color, 1); }"#
+priv const FLAT: str = r#"
+@vertex fn vertex(@location(0) corner: vec2f, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(corner * (1 - 0.5 * f32(i)), 0.02, 1);
+}
+@fragment fn fragment() -> @location(0) vec4f { return vec4f(0.9, 0.5, 0.1, 1); }"#
+priv const TEXELS: str = r#"
+@group(0) @binding(0) var texels: texture_2d<f32>;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(vec2u(i & 1, i >> 1)) * 4 - 1, 0, 1);
+}
+@fragment fn fragment(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  return vec4f(textureLoad(texels, vec2u(p.xy) / 8, 0).rgb, 1);
+}"#
+
+// SDK shape: the build calls renderer.flush after each animate.
+struct Frame { width: u32, height: u32 }
+pub fn Frame.flush(mut frame: Frame, mut output: [u32]) -> u32 {
+    three.gpu.flush(mut output, frame.width, frame.height, frame.width, frame.height)
+}
+
+struct Objects {
+    buffers: Vec<three.gpu.Buffer>
+    textures: Vec<three.gpu.Texture>
+    views: Vec<three.gpu.TextureView>
+    sampler: three.gpu.Sampler
+    layouts: Vec<three.gpu.BindGroupLayout>
+    groups: Vec<three.gpu.BindGroup>
+    modules: Vec<three.gpu.ShaderModule>
+    pipelines: Vec<three.gpu.Pipeline>
+}
+pub struct App {
+    renderer: Frame
+    objects: Objects
+    fresh: bool = true
+    asked: bool = false
+    broken: u32 = 0
+    quad: Vec<f32>
+    indices: Vec<u16>
+    checker: Vec<u8>
+    dispatch: Vec<u32>
+    aspect: Vec<f32>
+    places: Vec<f32>
+    // The bytes that the GPU wrote, and later the last error. The picture shows them.
+    read: Vec<u32>
+    texels: Vec<u32>
+}
+
+fn create(width: u32, height: u32) -> Objects {
+    let vertexStage = three.gpu.ShaderStage.VERTEX
+    let fragmentStage = three.gpu.ShaderStage.FRAGMENT
+    let computeStage = three.gpu.ShaderStage.COMPUTE
+    let copied = three.gpu.BufferUsage.COPY_DST
+    let storage = three.gpu.BufferUsage.STORAGE
+    let quad = three.gpu.createBuffer(size: 64, usage: three.gpu.BufferUsage.VERTEX | copied)
+    let indices = three.gpu.createBuffer(size: 12, usage: three.gpu.BufferUsage.INDEX | copied)
+    let places = three.gpu.createBuffer(size: 384, usage: three.gpu.BufferUsage.VERTEX | copied)
+    let aspect = three.gpu.createBuffer(size: 16, usage: three.gpu.BufferUsage.UNIFORM | copied)
+    let cells = three.gpu.createBuffer(size: 256, usage: storage | three.gpu.BufferUsage.COPY_SRC)
+    let args = three.gpu.createBuffer(size: 36, usage: storage | three.gpu.BufferUsage.INDIRECT)
+    let dispatch = three.gpu.createBuffer(size: 12, usage: three.gpu.BufferUsage.INDIRECT | copied)
+    let copy = three.gpu.createBuffer(size: 256, usage: three.gpu.BufferUsage.COPY_SRC | copied)
+    let rows = three.gpu.createBuffer(size: 2048, usage: three.gpu.BufferUsage.COPY_SRC | copied)
+
+    let textureUsage = three.gpu.TextureUsage.COPY_SRC | three.gpu.TextureUsage.COPY_DST | three.gpu.TextureUsage.TEXTURE_BINDING
+    let srgb = three.gpu.textureFormat(three.RGBAFormat, three.UnsignedByteType, three.SRGBColorSpace)
+    let first = three.gpu.createTexture(width: 8, height: 8, mipLevelCount: 2, format: srgb.clone(), usage: textureUsage)
+    let second = three.gpu.createTexture(width: 8, height: 8, mipLevelCount: 2, format: srgb.clone(), usage: textureUsage)
+    let third = three.gpu.createTexture(width: 8, height: 8, mipLevelCount: 2, format: srgb.clone(), usage: textureUsage)
+    let texels = three.gpu.createTexture(width: 16, height: 4, format: "rgba8unorm", usage: textureUsage)
+    let color = three.gpu.createTexture(width: width, height: height, sampleCount: 4, format: "canvas-srgb", usage: three.gpu.TextureUsage.RENDER_ATTACHMENT)
+    let depth = three.gpu.createTexture(width: width, height: height, sampleCount: 4, format: "depth24plus-stencil8", usage: three.gpu.TextureUsage.RENDER_ATTACHMENT)
+    let views = [third.createView(), texels.createView(dimension: "2d", mipLevelCount: 1), color.createView(), depth.createView()]
+    let sampler = three.gpu.createSampler(
+        addressModeU: three.gpu.addressMode(three.RepeatWrapping), addressModeV: three.gpu.addressMode(three.MirroredRepeatWrapping),
+        magFilter: three.gpu.filterMode(three.LinearFilter), minFilter: three.gpu.filterMode(three.LinearMipmapLinearFilter),
+        mipmapFilter: three.gpu.mipmapFilterMode(three.LinearMipmapLinearFilter))
+
+    let quadLayout = three.gpu.createBindGroupLayout([three.gpu.bufferEntry(0, vertexStage),
+        three.gpu.textureEntry(1, fragmentStage), three.gpu.samplerEntry(2, fragmentStage)])
+    let writeLayout = three.gpu.createBindGroupLayout([three.gpu.bufferEntry(0, computeStage, "storage")])
+    let readLayout = three.gpu.createBindGroupLayout([three.gpu.bufferEntry(0, vertexStage, "read-only-storage")])
+    let texelLayout = three.gpu.createBindGroupLayout([three.gpu.textureEntry(0, fragmentStage, "unfilterable-float")])
+    let groups = [
+        three.gpu.createBindGroup(quadLayout, [three.gpu.BindGroupEntry { binding: 0, resource: aspect.id },
+            three.gpu.BindGroupEntry { binding: 1, resource: views[0].id }, three.gpu.BindGroupEntry { binding: 2, resource: sampler.id }]),
+        three.gpu.createBindGroup(writeLayout, [three.gpu.BindGroupEntry { binding: 0, resource: cells.id }]),
+        three.gpu.createBindGroup(writeLayout, [three.gpu.BindGroupEntry { binding: 0, resource: args.id, offset: 0, size: 36 }]),
+        three.gpu.createBindGroup(readLayout, [three.gpu.BindGroupEntry { binding: 0, resource: cells.id }]),
+        three.gpu.createBindGroup(texelLayout, [three.gpu.BindGroupEntry { binding: 0, resource: views[1].id }]),
+    ]
+
+    let modules = [three.gpu.createShaderModule(QUADS), three.gpu.createShaderModule(FILL), three.gpu.createShaderModule(COUNT),
+        three.gpu.createShaderModule(CELLS), three.gpu.createShaderModule(FLAT), three.gpu.createShaderModule(TEXELS)]
+    let corner = three.gpu.VertexBufferLayout { arrayStride: 16 }
+    let stencilFormat = three.gpu.textureFormat(three.DepthStencilFormat, three.UnsignedInt248Type)
+    let pipelines = [
+        three.gpu.createRenderPipeline([quadLayout], [corner, three.gpu.VertexBufferLayout { arrayStride: 16, instanced: true }],
+            [three.gpu.VertexAttribute { shaderLocation: 0, format: "float32x2" },
+                three.gpu.VertexAttribute { shaderLocation: 1, offset: 8, format: "float32x2" },
+                three.gpu.VertexAttribute { buffer: 1, shaderLocation: 2, format: "float32x4" }],
+            [three.gpu.ColorTargetState { format: "canvas-srgb", blend: three.gpu.blending(three.NormalBlending, false) }],
+            vertex: modules[0], fragment: modules[0], cullMode: three.gpu.cullMode(three.FrontSide), frontFace: three.gpu.frontFace(three.FrontSide),
+            depthFormat: stencilFormat.clone(), depthCompare: three.gpu.depthCompare(three.LessEqualDepth), sampleCount: 4),
+        three.gpu.createComputePipeline([writeLayout], modules[1]),
+        three.gpu.createComputePipeline([writeLayout], modules[2]),
+        three.gpu.createRenderPipeline([readLayout], [], [], [three.gpu.ColorTargetState { format: "canvas-srgb" }],
+            vertex: modules[3], fragment: modules[3], depthFormat: stencilFormat.clone(), sampleCount: 4),
+        // The first flat quad writes the stencil only. The second fills the rest with the blend constant.
+        three.gpu.createRenderPipeline([], [corner], [three.gpu.VertexAttribute { shaderLocation: 0, format: "float32x2" }],
+            [three.gpu.ColorTargetState { format: "canvas-srgb", writeMask: 0 }],
+            vertex: modules[4], fragment: modules[4], depthFormat: stencilFormat.clone(), depthWriteEnabled: false, sampleCount: 4,
+            stencil: three.gpu.StencilFaceState { passOp: three.gpu.stencilOperation(three.ReplaceStencilOp) }),
+        three.gpu.createRenderPipeline([], [corner], [three.gpu.VertexAttribute { shaderLocation: 0, format: "float32x2" }],
+            [three.gpu.ColorTargetState { format: "canvas-srgb", blend: .Some(three.gpu.BlendState {
+                color: three.gpu.blendComponent(three.ConstantColorFactor, three.OneMinusConstantColorFactor, three.AddEquation),
+                alpha: three.gpu.blendComponent(three.OneFactor, three.ZeroFactor, three.AddEquation) }) }],
+            vertex: modules[4], fragment: modules[4], depthFormat: stencilFormat.clone(), depthWriteEnabled: false, sampleCount: 4,
+            stencil: three.gpu.StencilFaceState { compare: three.gpu.compare(three.NotEqualStencilFunc) }),
+        three.gpu.createRenderPipeline([texelLayout], [], [], [three.gpu.ColorTargetState { format: "canvas" }],
+            vertex: modules[5], fragment: modules[5]),
+    ]
+    Objects { buffers: [quad, indices, places, aspect, cells, args, dispatch, copy, rows], textures: [first, second, third, texels, color, depth],
+        views: views.to_vec(), sampler, layouts: [quadLayout, writeLayout, readLayout, texelLayout],
+        groups: groups.to_vec(), modules: modules.to_vec(), pipelines: pipelines.to_vec() }
+}
+
+fn destroy(o: Objects) {
+    for x in o.buffers { x.destroy() }
+    for x in o.textures { x.destroy() }
+    for x in o.views { x.destroy() }
+    o.sampler.destroy()
+    for x in o.layouts { x.destroy() }
+    for x in o.groups { x.destroy() }
+    for x in o.modules { x.destroy() }
+    for x in o.pipelines { x.destroy() }
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let checker: Vec<u8> = []
+    for level: u64 in 0..2 {
+        let size: u64 = if level == 0 { 8 } else { 4 }
+        for y: u64 in 0..size { for x: u64 in 0..size {
+            let on = (x + y) % 2 == 0
+            checker.push(if on { 250 } else { 30 })
+            checker.push((x * 30).to_u8())
+            checker.push((y * 30 + level * 90).to_u8())
+            checker.push(255)
+        } }
+    }
+    let places: Vec<f32> = []
+    for i: u64 in 0..96 { places.push(0.0) }
+    let zeros: Vec<u32> = []
+    for i: u64 in 0..64 { zeros.push(0) }
+    App { renderer: Frame { width: width.to_u32(), height: height.to_u32() }, objects: create(width.to_u32(), height.to_u32()),
+        quad: [-1.0, -1.0, 0.0, 1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0],
+        indices: [0, 1, 2, 2, 1, 3], checker, dispatch: [1, 1, 1], aspect: [(width / height).to_f32(), 0.0, 0.0, 0.0],
+        places, read: zeros.clone(), texels: zeros }
+}
+
+fn upload(app: App) {
+    let o = app.objects
+    three.gpu.writeBuffer(o.buffers[0], 0, app.quad.view_of())
+    three.gpu.writeBuffer(o.buffers[1], 0, app.indices.view_of())
+    three.gpu.writeBuffer(o.buffers[3], 0, app.aspect.view_of())
+    three.gpu.writeBuffer(o.buffers[6], 0, app.dispatch.view_of())
+    // The picture goes through each kind of texture copy before a shader samples it.
+    let first = o.textures[0]
+    let second = o.textures[1]
+    for level: u32 in 0..2 {
+        let size: u32 = if level == 0 { 8 } else { 4 }
+        let extent = three.gpu.Extent3D { width: size, height: size }
+        let row = three.gpu.TexelCopyBufferLayout { offset: level * 256, bytesPerRow: size * 4, rowsPerImage: size }
+        three.gpu.writeTexture(three.gpu.TexelCopyTextureInfo { texture: first, mipLevel: level }, app.checker.view_of(), row, extent)
+    }
+    for level: u32 in 0..2 {
+        let size: u32 = if level == 0 { 8 } else { 4 }
+        let extent = three.gpu.Extent3D { width: size, height: size }
+        let row = three.gpu.TexelCopyBufferLayout { bytesPerRow: 256, rowsPerImage: size }
+        three.gpu.copyTextureToBuffer(three.gpu.TexelCopyTextureInfo { texture: first, mipLevel: level }, o.buffers[8], row, extent)
+        three.gpu.copyBufferToTexture(o.buffers[8], row, three.gpu.TexelCopyTextureInfo { texture: second, mipLevel: level }, extent)
+        three.gpu.copyTextureToTexture(three.gpu.TexelCopyTextureInfo { texture: second, mipLevel: level },
+            three.gpu.TexelCopyTextureInfo { texture: o.textures[2], mipLevel: level }, extent)
+    }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if time == 2000.0 {
+        let before = three.gpu.live()
+        destroy(app.objects)
+        app.objects = create(app.renderer.width, app.renderer.height)
+        assert three.gpu.live() == before
+        app.fresh = true
+    }
+    let o = app.objects
+    let changed = app.fresh
+    if app.fresh { upload(app) }
+    if three.gpu.isRead(o.buffers[7]) {
+        for i: u64 in 0..64 { app.texels[i] = app.read[i] }
+        changed = true
+    }
+    for error in three.gpu.errors() {
+        // Red is the kind and green is the ID, only when it is the object that this app broke.
+        let kind: u32 = if error.kind == "shader" { 1 } else if error.kind == "validation" { 2 } else { 3 }
+        if app.texels[0] == 0 || app.texels[0] > 0xffff { for i: u64 in 0..64 { app.texels[i] = 0 } }
+        if app.broken != 0 && error.id == app.broken && error.message.len() > 0 { app.texels[0] = kind | (error.id << 8) }
+        changed = true
+    }
+    if changed {
+        three.gpu.writeTexture(three.gpu.TexelCopyTextureInfo { texture: o.textures[3] }, app.texels.view_of(),
+            three.gpu.TexelCopyBufferLayout { bytesPerRow: 64, rowsPerImage: 4 }, three.gpu.Extent3D { width: 16, height: 4 })
+    }
+    if app.broken == 0 && time == 3000.0 { app.broken = three.gpu.createShaderModule("fn main( { not WGSL").id }
+    if app.broken == 0 && time == 4000.0 {
+        let small = three.gpu.createBuffer(size: 16, usage: three.gpu.BufferUsage.UNIFORM | three.gpu.BufferUsage.COPY_DST)
+        app.broken = small.id
+        three.gpu.writeBuffer(small, 0, app.quad.view_of())
+    }
+
+    for i: u64 in 0..24 {
+        let column = (i % 6).to_f64()
+        let row = (i / 6).to_f64()
+        app.places[i * 4] = (column * 0.3 - 0.75).to_f32()
+        app.places[i * 4 + 1] = (row * 0.35 - 0.3).to_f32()
+        app.places[i * 4 + 2] = (0.9 - i.to_f64() * 0.03).to_f32()
+        app.places[i * 4 + 3] = (time / 1000.0 + i.to_f64() * 0.2).to_f32()
+    }
+    three.gpu.writeBuffer(o.buffers[2], 0, app.places.view_of())
+
+    three.gpu.beginComputePass()
+    three.gpu.setPipeline(o.pipelines[1])
+    three.gpu.setBindGroup(0, o.groups[1])
+    three.gpu.dispatchWorkgroups(1)
+    three.gpu.setPipeline(o.pipelines[2])
+    three.gpu.setBindGroup(0, o.groups[2])
+    three.gpu.dispatchWorkgroupsIndirect(o.buffers[6])
+    three.gpu.endPass()
+    if !app.asked {
+        app.asked = true
+        three.gpu.copyBufferToBuffer(o.buffers[4], 0, o.buffers[7], 0, 256)
+        three.gpu.readBuffer(o.buffers[7], 0, mut app.read)
+    }
+
+    three.gpu.beginRenderPass([three.gpu.ColorAttachment { view: o.views[2], resolveTarget: three.gpu.canvasSRGBView(),
+        storeOp: "discard", clearValue: [0.02, 0.03, 0.05, 1.0] }],
+        view: o.views[3], depthStoreOp: "discard", stencil: true, stencilStoreOp: "discard")
+    three.gpu.setVertexBuffer(0, o.buffers[0])
+    three.gpu.setVertexBuffer(1, o.buffers[2])
+    three.gpu.setIndexBuffer(o.buffers[1], "uint16")
+    three.gpu.setPipeline(o.pipelines[0])
+    three.gpu.setBindGroup(0, o.groups[0])
+    three.gpu.drawIndexed(6, 24)
+    three.gpu.setPipeline(o.pipelines[3])
+    three.gpu.setBindGroup(0, o.groups[3])
+    three.gpu.drawIndirect(o.buffers[5])
+    three.gpu.setViewport(900.0, 20.0, 300.0, 200.0)
+    three.gpu.setScissorRect(920, 0, 240, 720)
+    three.gpu.setPipeline(o.pipelines[4])
+    three.gpu.setStencilReference(1)
+    three.gpu.drawIndexed(6, 1, 0, 0, 1)
+    three.gpu.setPipeline(o.pipelines[5])
+    three.gpu.setBlendConstant(0.75, 0.75, 0.75, 1.0)
+    three.gpu.drawIndexedIndirect(o.buffers[5], 16)
+    three.gpu.endPass()
+
+    three.gpu.beginRenderPass([three.gpu.ColorAttachment { view: three.gpu.canvasView(), loadOp: "load" }])
+    three.gpu.setScissorRect(0, 0, 128, 32)
+    three.gpu.setPipeline(o.pipelines[6])
+    three.gpu.setBindGroup(0, o.groups[4])
+    three.gpu.draw(3)
+    three.gpu.endPass()
+    app.fresh = false
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.width = width.to_u32()
+    app.renderer.height = height.to_u32()
+}

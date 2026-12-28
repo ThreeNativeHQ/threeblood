@@ -1,0 +1,296 @@
+// Runs the command streams that src/gpu/ writes. The stream layout is in src/gpu/stream.blood and the
+// arguments of each code are in src/gpu/commands.blood. This file holds no scene, material or light logic.
+const decoder = new TextDecoder()
+const SHADER = 1, VALIDATION = 2, LOST = 3, READ = 4
+const KIND = { [SHADER]: 'shader error', [VALIDATION]: 'validation error', [LOST]: 'device lost' }
+
+// memory: the WebAssembly.Memory of the app. push(kind, words): adds a record to the next frame input.
+// show(text): tells the user about an error.
+export function executor(device, canvas, memory, push, show) {
+  const context = canvas.getContext('webgpu')
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  context.configure({
+    device, format, viewFormats: [format + '-srgb'], alphaMode: 'premultiplied',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+  })
+  // 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
+  const objects = [undefined, undefined, undefined, undefined]
+  const reported = new Set()
+  let pending = [], reads = [], lost = false
+  let bytes, words, floats, at = 0
+  let encoder, pass, compute, visible, skip, broken
+
+  // ---------- errors ----------
+  function report(kind, id, message) {
+    // An invalid object fails again in each frame. One report is enough.
+    const key = kind + ' ' + id
+    if (reported.has(key)) return
+    reported.add(key)
+    const text = message.slice(0, 1000), data = new TextEncoder().encode(text)
+    const record = new Uint32Array(2 + Math.ceil(data.length / 4))
+    record[0] = id
+    record[1] = data.length
+    new Uint8Array(record.buffer, 8).set(data)
+    push(kind, record)
+    show(`WebGPU ${KIND[kind]}, object ${id}: ${text}`)
+  }
+  // Labels are "#id", and the browser puts them in its messages.
+  function fault(error) { report(VALIDATION, +(/"#(\d+)"/.exec(error.message)?.[1] ?? 0), error.message) }
+  device.lost.then(info => {
+    if (lost) return
+    lost = true
+    report(LOST, 0, info.message || info.reason)
+  })
+  const get = id => {
+    const object = objects[id]
+    if (object === undefined) throw Error(`Unknown GPU object ${id}`)
+    return object
+  }
+  // Runs one create call. A failure belongs to this ID.
+  function checked(kind, id, make) {
+    device.pushErrorScope('validation')
+    const object = make()
+    device.popErrorScope().then(error => { if (error) report(kind, id, error.message) }, () => {})
+    return object
+  }
+
+  // ---------- arguments ----------
+  const u = () => words[at++]
+  const f = () => floats[at++]
+  const i = () => words[at++] | 0
+  const flag = () => words[at++] !== 0
+  function text() {
+    const count = u(), start = at * 4
+    at += (count + 3) >> 2
+    return decoder.decode(bytes.subarray(start, start + count))
+  }
+  const maybe = value => value || undefined
+  const name = () => {
+    const value = text()
+    return value === 'canvas' ? format : value === 'canvas-srgb' ? format + '-srgb' : maybe(value)
+  }
+  const address = () => u() + u() * 2 ** 32
+  const list = read => Array.from({ length: u() }, read)
+  const layouts = label => {
+    const bindGroupLayouts = list(() => get(u()))
+    return device.createPipelineLayout({ label, bindGroupLayouts })
+  }
+  const place = () => ({ texture: texture(u()), mipLevel: u(), origin: { x: u(), y: u(), z: u() } })
+  const size = () => ({ width: u(), height: u(), depthOrArrayLayers: u() })
+
+  // The canvas has a new texture in each frame.
+  function texture(id) {
+    if (id !== 1) return get(id)
+    return objects[1] ??= context.getCurrentTexture()
+  }
+  function view(id) {
+    if (!id) return undefined
+    if (id > 3) return get(id)
+    return objects[id] ??= texture(1).createView({ label: '#' + id, format: id === 3 ? format + '-srgb' : format })
+  }
+
+  // ---------- create ----------
+  const create = {
+    1: label => device.createBuffer({ label, size: u(), usage: u() }),
+    2: label => device.createTexture({
+      label, size: size(), mipLevelCount: u(), sampleCount: u(), usage: u(), dimension: text(), format: name()
+    }),
+    3: label => texture(u()).createView({
+      label, baseMipLevel: u(), mipLevelCount: maybe(u()), baseArrayLayer: u(), arrayLayerCount: maybe(u()),
+      dimension: maybe(text()), format: name(), aspect: text()
+    }),
+    4: label => device.createSampler({
+      label, maxAnisotropy: u(), lodMinClamp: f(), lodMaxClamp: f(), addressModeU: text(), addressModeV: text(),
+      addressModeW: text(), magFilter: text(), minFilter: text(), mipmapFilter: text(), compare: maybe(text())
+    }),
+    5: label => device.createBindGroupLayout({ label, entries: list(() => {
+      const entry = { binding: u(), visibility: u() }, kind = u(), multisampled = flag()
+      const type = text(), format = name(), viewDimension = maybe(text())
+      if (kind === 0) entry.buffer = { type }
+      else if (kind === 1) entry.sampler = { type }
+      else if (kind === 2) entry.texture = { sampleType: type, viewDimension, multisampled }
+      else entry.storageTexture = { access: type, format, viewDimension }
+      return entry
+    }) }),
+    6: label => device.createBindGroup({ label, layout: get(u()), entries: list(() => {
+      const binding = u(), object = get(u()), offset = u(), size = maybe(u())
+      return { binding, resource: object instanceof GPUBuffer ? { buffer: object, offset, size } : object }
+    }) }),
+    7: label => device.createShaderModule({ label, code: text() }),
+    8: label => {
+      const layout = layouts(label)
+      const buffers = list(() => ({ arrayStride: u(), stepMode: flag() ? 'instance' : 'vertex', attributes: [] }))
+      list(() => buffers[u()].attributes.push({ shaderLocation: u(), offset: u(), format: text() }))
+      const component = () => ({ srcFactor: text(), dstFactor: text(), operation: text() })
+      const targets = list(() => ({
+        format: name(), writeMask: u(), blend: flag() ? { color: component(), alpha: component() } : undefined
+      }))
+      const vertex = { module: get(u()), buffers }, fragment = u()
+      const descriptor = {
+        label, layout, vertex, fragment: fragment ? { module: get(fragment), targets } : undefined,
+        primitive: { topology: text(), stripIndexFormat: maybe(text()), frontFace: text(), cullMode: text() },
+        multisample: { count: u(), alphaToCoverageEnabled: flag() }
+      }
+      const depth = { format: name(), depthWriteEnabled: flag(), depthCompare: text() }
+      const stencil = { compare: text(), failOp: text(), depthFailOp: text(), passOp: text() }
+      Object.assign(depth, {
+        stencilFront: stencil, stencilBack: stencil, stencilReadMask: u(), stencilWriteMask: u(),
+        depthBias: i(), depthBiasSlopeScale: f(), depthBiasClamp: f()
+      })
+      if (depth.format) descriptor.depthStencil = depth
+      return device.createRenderPipelineAsync(descriptor)
+    },
+    9: label => {
+      const module = get(u())
+      return device.createComputePipelineAsync({ label, compute: { module }, layout: layouts(label) })
+    }
+  }
+  function runCreates(end) {
+    while (at < end) {
+      const head = words[at++], code = head & 255, next = at - 1 + (head >>> 8), id = u()
+      for (let kind = SHADER; kind <= VALIDATION; kind++) reported.delete(kind + ' ' + id)
+      const object = checked(code === 7 ? SHADER : VALIDATION, id, () => create[code]('#' + id))
+      if (code >= 8) {
+        // The pipeline is null when it fails, and draws with it do nothing, as in r188.
+        objects[id] = null
+        pending.push(object.then(pipeline => { objects[id] = pipeline }, error => report(VALIDATION, id, error.message)))
+      } else {
+        objects[id] = object
+      }
+      if (at !== next) throw Error('Invalid create command ' + code)
+    }
+  }
+
+  // ---------- commands ----------
+  const commands = () => encoder ??= device.createCommandEncoder()
+  function submit() {
+    if (encoder) device.queue.submit([encoder.finish()])
+    encoder = undefined
+    for (const read of reads) finishRead(read)
+    reads = []
+  }
+  function finishRead({ id, buffer, size, target }) {
+    buffer.mapAsync(GPUMapMode.READ).then(() => {
+      // The memory can have a new buffer after it grew. The address stays.
+      new Uint8Array(memory.buffer, target, size).set(new Uint8Array(buffer.getMappedRange()))
+      push(READ, [id])
+    }, () => {}).finally(() => buffer.destroy())
+  }
+  const load = ops => ops & 1 ? 'load' : 'clear', store = ops => ops & 2 ? 'discard' : 'store'
+  const draws = () => !skip && !broken
+  const run = {
+    16() { // A write lands before the commands of its submit, so earlier passes must go first.
+      const buffer = get(u()), offset = u(), source = address(), count = u()
+      if (encoder) submit()
+      if (count) device.queue.writeBuffer(buffer, offset, bytes, source, count)
+    },
+    17() {
+      const target = place(), extent = size(), source = address(), count = u()
+      if (encoder) submit()
+      device.queue.writeTexture(target, bytes, { offset: source, bytesPerRow: u(), rowsPerImage: u() }, extent)
+    },
+    18() {
+      const depth = u(), depthOps = u(), depthClearValue = f(), stencil = flag(), stencilOps = u(), stencilClearValue = u()
+      const count = u(), colorAttachments = []
+      skip = false
+      for (let n = 0; n < count; n++, at += 7) {
+        const [color, resolve, ops] = [words[at], words[at + 1], words[at + 2]]
+        if (!visible && ((color > 0 && color < 4) || (resolve > 0 && resolve < 4))) { skip = true; continue }
+        if (skip) continue
+        colorAttachments.push({
+          view: view(color), resolveTarget: view(resolve), loadOp: load(ops), storeOp: store(ops),
+          clearValue: { r: floats[at + 3], g: floats[at + 4], b: floats[at + 5], a: floats[at + 6] }
+        })
+      }
+      compute = false
+      broken = true
+      if (skip) return
+      const depthStencilAttachment = depth ? { view: view(depth), depthClearValue, depthLoadOp: load(depthOps), depthStoreOp: store(depthOps) } : undefined
+      if (depth && stencil) Object.assign(depthStencilAttachment, { stencilClearValue, stencilLoadOp: load(stencilOps), stencilStoreOp: store(stencilOps) })
+      pass = commands().beginRenderPass({ colorAttachments, depthStencilAttachment })
+    },
+    19() { skip = false; broken = true; compute = true; pass = commands().beginComputePass() },
+    20() { if (!skip) pass.end(); skip = false; pass = undefined },
+    21() { const pipeline = get(u()); broken = !pipeline; if (draws()) pass.setPipeline(pipeline) },
+    22() { const index = u(), group = get(u()); if (!skip) pass.setBindGroup(index, group) },
+    23() { const slot = u(), buffer = get(u()), offset = u(); if (!skip) pass.setVertexBuffer(slot, buffer, offset) },
+    24() { const buffer = get(u()), wide = flag(), offset = u(); if (!skip) pass.setIndexBuffer(buffer, wide ? 'uint32' : 'uint16', offset) },
+    25() { if (!skip) pass.setViewport(f(), f(), f(), f(), f(), f()) },
+    26() { if (!skip) pass.setScissorRect(u(), u(), u(), u()) },
+    27() { if (!skip) pass.setStencilReference(u()) },
+    28() { if (!skip) pass.setBlendConstant({ r: f(), g: f(), b: f(), a: f() }) },
+    29() { if (draws()) pass.draw(u(), u(), u(), u()) },
+    30() { if (draws()) pass.drawIndexed(u(), u(), u(), i(), u()) },
+    31() { const buffer = get(u()); if (draws()) pass.drawIndirect(buffer, u()) },
+    32() { const buffer = get(u()); if (draws()) pass.drawIndexedIndirect(buffer, u()) },
+    33() { const buffer = get(u()); if (draws()) pass.dispatchWorkgroupsIndirect(buffer, u()) },
+    34() { if (draws()) pass.dispatchWorkgroups(u(), u(), u()) },
+    35() { commands().copyBufferToBuffer(get(u()), u(), get(u()), u(), u()) },
+    36() { const from = texels(); commands().copyBufferToTexture(from, place(), size()) },
+    37() { const to = texels(); commands().copyTextureToBuffer(place(), to, size()) },
+    38() { commands().copyTextureToTexture(place(), place(), size()) },
+    39() {
+      const id = u(), offset = u(), size = u(), target = address()
+      const buffer = device.createBuffer({ label: '#' + id, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      commands().copyBufferToBuffer(get(id), offset, buffer, 0, size)
+      reads.push({ id, buffer, size, target })
+    }
+  }
+  const texels = () => ({ buffer: get(u()), offset: u(), bytesPerRow: u(), rowsPerImage: u() })
+
+  function runCommands(start, count) {
+    for (at = start; at < start + count;) {
+      const head = words[at], next = at + (head >>> 8), command = run[head & 255]
+      if (!command || next === at) throw Error('Invalid GPU command ' + (head & 255))
+      at++
+      command()
+      at = next
+    }
+    submit()
+  }
+
+  // Runs one frame from its header. Returns a promise only when a new pipeline must compile first.
+  function execute(header) {
+    if (lost) return
+    if (bytes?.buffer !== memory.buffer) {
+      bytes = new Uint8Array(memory.buffer)
+      words = new Uint32Array(memory.buffer)
+      floats = new Float32Array(memory.buffer)
+    }
+    const [, , width, height, cssWidth, cssHeight, , createAt, , creates, commandAt, , count, destroyAt, , destroys] = header
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+      canvas.style.width = cssWidth + 'px'
+      canvas.style.height = cssHeight + 'px'
+    }
+    visible = width > 0 && height > 0
+    at = createAt >>> 2
+    runCreates(at + creates)
+    const finish = () => {
+      runCommands(commandAt >>> 2, count)
+      objects[1] = objects[2] = objects[3] = undefined
+      for (let n = destroyAt >>> 2; n < (destroyAt >>> 2) + destroys; n++) {
+        const object = get(words[n]) // Null after a failed pipeline.
+        object?.destroy?.()
+        objects[words[n]] = undefined
+      }
+    }
+    if (!pending.length) return finish()
+    const compiled = pending
+    pending = []
+    return Promise.all(compiled).then(() => { if (!lost) finish() })
+  }
+  return {
+    execute, fault,
+    lost: () => lost,
+    // Objects that exist now, without the canvas.
+    live: () => objects.reduce((n, object) => n + (object !== undefined), 0),
+    dispose() {
+      lost = true
+      for (const object of objects) object?.destroy?.()
+      objects.length = 0
+      context.unconfigure()
+    }
+  }
+}

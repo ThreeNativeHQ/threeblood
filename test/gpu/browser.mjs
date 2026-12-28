@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { browser } from '../reference/browser.mjs'
+import { difference } from '../reference/capture.mjs'
+import { handWritten } from './page.js'
+
+export const size = { width: 1280, height: 720 }
+const source = readFileSync('test/gpu/app/main.blood', 'utf8')
+const shaders = Object.fromEntries([...source.matchAll(/const (\w+): str = r#"([\s\S]*?)"#/g)].map(m => [m[1], m[2]]))
+// What the FILL shader writes.
+export const cells = Array.from({ length: 64 }, (_, i) => (Math.imul(i, 2654435761) + 188 >>> 0) >>> 8)
+
+const created = ['createBuffer', 'createTexture', 'createSampler', 'createBindGroupLayout', 'createBindGroup',
+  'createShaderModule', 'createPipelineLayout', 'createRenderPipelineAsync', 'createComputePipelineAsync', 'createRenderPipeline', 'createComputePipeline']
+function hook(created) {
+  window.stats = { calls: 0, objects: 0, views: 0, imports: 0 }
+  window.inputs = []
+  const raf = window.requestAnimationFrame
+  window.requestAnimationFrame = callback => {
+    if (callback.name === 'tick') { window.tick = callback; return 1 }
+    return raf.call(window, callback)
+  }
+  const instantiate = WebAssembly.instantiate
+  WebAssembly.instantiate = async (module, ...rest) => {
+    window.stats.imports += WebAssembly.Module.imports(module).length
+    const { exports } = await instantiate(module, ...rest)
+    window.wasm = exports
+    const counted = { ...exports }
+    for (const key of ['start', 'frame', 'resize']) counted[key] = (...args) => {
+      window.stats.calls++
+      if (key === 'frame') {
+        const words = new Uint32Array(exports.memory.buffer, args[2], 8)
+        if (words[0] === 0x4e494254) window.inputs.push([...words.subarray(2, 5)])
+      }
+      return exports[key](...args)
+    }
+    return { exports: counted }
+  }
+  const request = GPUAdapter.prototype.requestDevice
+  GPUAdapter.prototype.requestDevice = async function (...args) { return window.device = await request.apply(this, args) }
+  for (const name of created) {
+    const make = GPUDevice.prototype[name]
+    GPUDevice.prototype[name] = function (...args) { window.stats.objects++; return make.apply(this, args) }
+  }
+  // The canvas texture is new in each frame, and so are its views.
+  const view = GPUTexture.prototype.createView
+  const canvas = new WeakSet(), current = GPUCanvasContext.prototype.getCurrentTexture
+  GPUCanvasContext.prototype.getCurrentTexture = function () { const t = current.call(this); canvas.add(t); return t }
+  GPUTexture.prototype.createView = function (...args) { if (!canvas.has(this)) window.stats.views++; return view.apply(this, args) }
+}
+// Opens the built app. The test calls each frame itself.
+export function open(dist, run) {
+  return browser(dist, async page => {
+    await page.waitForFunction(() => window.tick || document.querySelector('p').textContent, null, { polling: 50, timeout: 10000 })
+    assert.equal(await page.locator('p').textContent(), '')
+    await run(page)
+  }, async page => {
+    await page.setViewportSize(size)
+    await page.addInitScript(hook, created)
+  })
+}
+// One frame, and then the time that the GPU needs to answer.
+export const frame = (page, time) => page.evaluate(async time => {
+  await window.tick(time)
+  await window.device.queue.onSubmittedWorkDone()
+  await new Promise(done => setTimeout(done, 50))
+}, time)
+const shot = async page => (await page.locator('canvas').screenshot()).toString('base64')
+export const alert = page => page.locator('p').textContent()
+
+// The 64 values that the picture shows in 8 pixel squares.
+export const shown = (page, image) => page.evaluate(async image => {
+  const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + image)).blob())
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+  context.drawImage(bitmap, 0, 0)
+  return Array.from({ length: 64 }, (_, i) => {
+    const [r, g, b] = context.getImageData(i % 16 * 8 + 4, Math.floor(i / 16) * 8 + 4, 1, 1).data
+    return r | g << 8 | b << 16
+  })
+}, image)
+export function compare(page, a, b, name) {
+  return page.evaluate(difference, [a, b]).then(result => {
+    console.log(name, JSON.stringify(result))
+    assert(result.covered > 0.02, 'The picture is blank')
+    assert.equal(result.within, 1, name + ' differs')
+    return result
+  })
+}
+
+// Phase 1: the Blood program against the page by hand, the readback bytes and the frame budget.
+export async function picture(dist) {
+  let blood
+  await open(dist, async page => {
+    await frame(page, 500)
+    await frame(page, 500)
+    blood = await shot(page)
+    assert.equal(await alert(page), '')
+    assert.deepEqual(await shown(page, blood), cells, 'Readback bytes in Chromium')
+    const result = await page.evaluate(() => {
+      for (let i = 0; i < 10; i++) window.tick(i)
+      const before = { ...window.stats }, memory = window.wasm.memory.buffer
+      for (let i = 0; i < 600; i++) window.tick(i)
+      const spent = Object.fromEntries(Object.keys(before).map(key => [key, window.stats[key] - before[key]]))
+      return { ...spent, imports: window.stats.imports, grew: window.wasm.memory.buffer !== memory }
+    })
+    await page.evaluate(() => window.device.queue.onSubmittedWorkDone())
+    assert.equal(await alert(page), '')
+    assert.deepEqual(result, { calls: 600, objects: 0, views: 0, imports: 0, grew: false })
+    console.log('600 frames', JSON.stringify(result))
+  })
+  await browser(dist, async page => {
+    await page.setViewportSize(size)
+    await page.evaluate(handWritten, { shaders, time: 500, cells })
+    const reference = await shot(page)
+    if (process.env.CAPTURE) {
+      writeFileSync(process.env.CAPTURE + '/gpu-blood.png', Buffer.from(blood, 'base64'))
+      writeFileSync(process.env.CAPTURE + '/gpu-hand.png', Buffer.from(reference, 'base64'))
+    }
+    const result = await compare(page, blood, reference, 'Blood against WebGPU by hand')
+    assert.equal(result.worst, 0)
+  })
+  return blood
+}

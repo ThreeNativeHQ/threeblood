@@ -1,0 +1,3 @@
+// Files and images for the next frame input. PRD-015 fills this module.
+// push(kind, words) adds one record. This module owns kinds 32 to 47, see src/gpu/stream.blood.
+export function assets(push) {}
