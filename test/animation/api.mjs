@@ -864,6 +864,31 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     }
     assert.equal(f.short_text(3), 1)
     {
+      const edited = change => {
+        const next = JSON.parse(new TextDecoder().decode(mannequinBytes.subarray(20, 20 + mannequinBytes.readUInt32LE(12))))
+        change(next)
+        const text = JSON.stringify(next), head = Buffer.from(text + ' '.repeat(-Buffer.byteLength(text) & 3))
+        const file = Buffer.concat([mannequinBytes.subarray(0, 20), head, binary])
+        file.writeUInt32LE(file.length, 8); file.writeUInt32LE(head.length, 12)
+        return file
+      }
+      const g = await freshModule(), at = g.blood_alloc(65536 * 8, 16)
+      // r188 counts each name apart, so these three nodes get the names Arm_1, Arm and Arm_1. A track moves the first match.
+      const file = edited(next => { const [a, b, c] = next.animations[0].channels.map(x => x.target.node).filter((x, i, all) => all.indexOf(x) === i); next.nodes[a].name = 'Arm_1'; next.nodes[b].name = 'Arm'; next.nodes[c].name = 'Arm' })
+      const n = g.named_nodes(at, 65536, put(g, file), file.length), want = []
+      const { scene: model, animations } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '')
+      const mixer = new AnimationMixer(model)
+      mixer.clipAction(animations[0]).play()
+      mixer.update(.3)
+      const names = []
+      model.traverse(node => { names.push(node.name); want.push(node.name.length, ...Buffer.from(node.name), ...node.position, ...node.quaternion) })
+      console.log('repeated names', names.filter(x => x.startsWith('Arm')))
+      compare([...new Float64Array(g.memory.buffer, at, n)], want, 'named_nodes')
+      // A clip for a node outside the scene: the loader refuses the file, it does not stop.
+      const loose = edited(next => { next.animations[0].channels[0].target.node = next.nodes.push({ name: 'Loose' }) - 1 })
+      assert.equal(g.named_nodes(at, 65536, put(g, loose), loose.length), 0, 'a file with a loose animated node')
+    }
+    {
       // r188 calls skeleton.update() from its skinning node, after it keeps the matrices of the frame before.
       const g = await freshModule(), at = g.blood_alloc(65536 * 8, 16), want = []
       const n = g.render_pose(at, 65536, put(g, mannequinBytes), mannequinBytes.length)
@@ -872,13 +897,16 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
       const mesh = model.getObjectByName('Mannequin_1'), { skeleton } = mesh, { bones } = skeleton
       skeleton.computeBoneTexture()
       skeleton.previousBoneMatrices = new Float32Array(skeleton.boneMatrices)
-      for (let turn = 0; turn < 4; turn++) {
+      for (let turn = 0; turn < 5; turn++) {
         bones[3].rotation.x = turn * .3 + .2
         if (turn === 2) mesh.bind(skeleton, new Matrix4().makeRotationY(.4))
         if (turn === 3) mesh.bindMode = 'detached'
         scene.updateMatrixWorld()
-        skeleton.previousBoneMatrices.set(skeleton.boneMatrices)
-        skeleton.update()
+        // r188 does not update a skeleton that it does not draw: a real WebGPURenderer keeps the last drawn pose.
+        if (turn < 4) {
+          skeleton.previousBoneMatrices.set(skeleton.boneMatrices)
+          skeleton.update()
+        }
         for (let i = 0; i < bones.length * 16; i++) want.push(skeleton.boneMatrices[i], skeleton.previousBoneMatrices[i])
       }
       assert.equal(n, want.length, 'render_pose')

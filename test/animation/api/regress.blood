@@ -886,8 +886,31 @@ pub fn short_text(step: u32) -> u32 {
     1
 }
 
+// The names of all nodes, then their positions and rotations after a step of the first clip. Zero when the file does not load.
+@export("named_nodes")
+pub fn named_nodes(mut out: [f64], bytes: [u8]) -> u32 {
+    let cursor: u64 = 0
+    let loader = three.GLTFLoader.new()
+    let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return 0
+    let mixer = three.AnimationMixer.new(asset.scene)
+    let action = three.AnimationMixer.clipAction(mixer, asset.animations[0], .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    let _ = three.AnimationMixer.update(mixer, 0.3)
+    let nodes: Vec<three.Object3D> = Vec.new()
+    three.Object3D.traverse(asset.scene) { node => nodes.push(node) }
+    for node in nodes {
+        let name = three.Object3D.name(node)
+        put(mut out, mut cursor, name.len.to_f64())
+        for i: u64 in 0..name.len { put(mut out, mut cursor, std.text.byte(name, i).to_f64()) }
+        let at = three.Vector3Ref.get(three.Object3D.position(node))
+        let q = three.QuaternionRef.get(three.Object3D.quaternion(node))
+        for v in [at.x, at.y, at.z, q.x, q.y, q.z, q.w] { put(mut out, mut cursor, v) }
+    }
+    cursor.to_u32()
+}
+
 // The matrices of a skeleton and its texture after each render, without a call of update(). The mesh has the plain bind
-// matrices in the first two frames, then others, then the detached mode.
+// matrices in the first two frames, then others, then the detached mode. The camera does not see the layer of the last one.
 @export("render_pose")
 pub fn render_pose(mut out: [f64], bytes: [u8]) -> u32 {
     let cursor: u64 = 0
@@ -905,8 +928,9 @@ pub fn render_pose(mut out: [f64], bytes: [u8]) -> u32 {
     let _ = three.Object3D.add(scene, asset.scene)
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
     let renderer = three.WebGPURenderer.new()
-    for turn: u32 in 0..4 {
+    for turn: u32 in 0..5 {
         three.EulerRef.setX(three.Object3D.rotation(bones[3]), turn.to_f64() * 0.3 + 0.2)
+        if turn == 4 { three.Object3D.traverse(asset.scene) { node => three.LayersRef.setMask(three.Object3D.layers(node), 2) } }
         if turn == 2 {
             let bind = three.Matrix4.new()
             let _ = three.Matrix4.makeRotationY(bind, 0.4)
@@ -915,7 +939,7 @@ pub fn render_pose(mut out: [f64], bytes: [u8]) -> u32 {
         if turn == 3 { three.Object3D.setBindMode(mesh, "detached") }
         three.SkeletonTexture.setNeedsUpdate(texture, false)
         three.WebGPURenderer.render(renderer, scene, camera)
-        if !three.SkeletonTexture.needsUpdate(texture) { return 0 }
+        if three.SkeletonTexture.needsUpdate(texture) == (turn == 4) { return 0 }
         let now = three.Skeleton.boneMatrices(skeleton)
         let shown = three.SkeletonTexture.data(texture)
         if shown.len() != now.len() { return 0 }
