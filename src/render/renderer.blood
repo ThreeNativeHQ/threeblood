@@ -4,6 +4,7 @@ namespace three
 // 1 upload: geometry id, position floats, indices, positions, indices.
 // 2 sRGB pass or 4 linear pass:   draws, linear RGBA clear, (geometry id, batch id, count) per draw, 20 floats per draw (MVP, color).
 // 3 upload: batch id, float count. Instance matrices follow the commands in upload order.
+// 5 evict: geometry upload id, released by the host cache.
 priv const HEADER: u64 = 7
 
 pub const LinearSRGBColorSpace: str = "srgb-linear"
@@ -81,6 +82,14 @@ priv fn recordMesh(mut r: WebGPURenderer, mut node: Object3D, view: Matrix4, gro
         clip: move clip, material: node.material.clone(), groupOrder, renderOrder: node.renderOrder, z, ordinal })
 }
 
+priv fn WebGPURenderer.appendEvictions(mut r: WebGPURenderer) {
+    let pending = takeUploadEvictions()
+    for id in pending {
+        r.words.push(5)
+        r.words.push(id)
+    }
+}
+
 priv fn collect(mut r: WebGPURenderer, mut node: Object3D, layers: Layers, view: Matrix4, parentOrder: f64) {
     if !node.visible { return }
     let order = if node.isGroup && layers.test(node.layers) { node.renderOrder } else { parentOrder }
@@ -116,6 +125,7 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut cam
         view.elements[col*4+2] = (view.elements[col*4+2] + view.elements[col*4+3]) * 0.5
     }
 
+    r.appendEvictions()
     r.items.clear()
     collect(mut r,mut scene,camera.layers,view,0.0)
     let draws = r.items.len().to_u32()

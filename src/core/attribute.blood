@@ -17,8 +17,8 @@ priv fn refFrom<T>(ptr: u64) -> std.web.Ref<T> {
     std.web.load<std.web.Ref<T>>(std.web.address(slot))
 }
 
-// Root table slot 8 owns every geometry/attribute CPU allocation so a store teardown can
-// reclaim them after r188-style dispose() (which only invalidates GPU resources).
+// Root table slot 8 owns every geometry/attribute CPU allocation. release() reclaims
+// individual owners; geometryStoreTeardown() reclaims whatever still remains at shutdown.
 priv struct AllocationStore {
     attributeId: u64 = 0
     geometryId: u64 = 0
@@ -30,6 +30,7 @@ priv struct AllocationStore {
     arrays: Vec<u64>
     geometries: Vec<u64>
     serializations: Vec<u64>
+    pendingEvictions: Vec<u32>
     liveBytes: u64 = 0
 }
 
@@ -38,7 +39,7 @@ priv fn allocationStore() -> std.web.Ref<AllocationStore> {
     if ptr == 0 {
         let r = std.web.Ref.new<AllocationStore>(AllocationStore {
             attributes: Vec.new(), buffers: Vec.new(), arrays: Vec.new(),
-            geometries: Vec.new(), serializations: Vec.new(),
+            geometries: Vec.new(), serializations: Vec.new(), pendingEvictions: Vec.new(),
         })
         std.web.setRoot(8, std.web.Ref.id(r))
         return r
@@ -422,6 +423,7 @@ priv struct AttributeState {
     interleavedPtr: u64 = 0
     offset: f64 = 0.0
     disposed: bool = false
+    refs: u64 = 1
 }
 
 priv struct InterleavedBufferState {
@@ -436,6 +438,7 @@ priv struct InterleavedBufferState {
     onUploadCallback: fn() -> ()
     isInstanced: bool = false
     meshPerAttribute: f64 = 1.0
+    refs: u64 = 1
 }
 
 priv struct SerializationState {
@@ -488,6 +491,56 @@ priv fn allocLiveBytes() -> u64 {
     allocationStore().edit { s => s.liveBytes }
 }
 
+priv fn queueUploadEviction(id: u32) {
+    if id != 0 { allocationStore().edit { s => s.pendingEvictions.push(id) } }
+}
+
+priv fn takeUploadEvictions() -> Vec<u32> {
+    allocationStore().edit { s => std.mem.take(mut s.pendingEvictions) }
+}
+
+priv fn removeU64(move list: Vec<u64>, ptr: u64) -> Vec<u64> {
+    let i: u64 = 0
+    while i < list.len() {
+        if list[i] == ptr { let _ = list.remove(i) ?? 0u64 } else { i += 1 }
+    }
+    list
+}
+
+priv fn allocUnregisterArray(ptr: u64, bytes: u64) {
+    allocationStore().edit { s =>
+        let list = std.mem.take(mut s.arrays)
+        s.arrays = removeU64(move list, ptr)
+        if s.liveBytes >= bytes { s.liveBytes -= bytes } else { s.liveBytes = 0 }
+    }
+}
+
+priv fn allocUnregisterAttribute(ptr: u64) {
+    allocationStore().edit { s =>
+        let list = std.mem.take(mut s.attributes)
+        s.attributes = removeU64(move list, ptr)
+        let bytes = std.mem.size_of<AttributeState>()
+        if s.liveBytes >= bytes { s.liveBytes -= bytes } else { s.liveBytes = 0 }
+    }
+}
+
+priv fn allocUnregisterInterleavedBuffer(ptr: u64) {
+    allocationStore().edit { s =>
+        let list = std.mem.take(mut s.buffers)
+        s.buffers = removeU64(move list, ptr)
+        let bytes = std.mem.size_of<InterleavedBufferState>()
+        if s.liveBytes >= bytes { s.liveBytes -= bytes } else { s.liveBytes = 0 }
+    }
+}
+
+priv fn allocUnregisterGeometry(ptr: u64, bytes: u64) {
+    allocationStore().edit { s =>
+        let list = std.mem.take(mut s.geometries)
+        s.geometries = removeU64(move list, ptr)
+        if s.liveBytes >= bytes { s.liveBytes -= bytes } else { s.liveBytes = 0 }
+    }
+}
+
 priv fn allocFreeAttributeStore() {
     let store = allocationStore()
     let attrs = store.edit { s => std.mem.take(mut s.attributes) }
@@ -498,7 +551,10 @@ priv fn allocFreeAttributeStore() {
     for i: u64 in 0..buffers.len() { std.web.Ref.free(refFrom<InterleavedBufferState>(buffers[i])) }
     for i: u64 in 0..arrays.len() { std.web.Ref.free(refFrom<Elements>(arrays[i])) }
     for i: u64 in 0..serializations.len() { std.web.Ref.free(refFrom<SerializationState>(serializations[i])) }
-    store.edit { s => s.liveBytes = 0 }
+    store.edit { s =>
+        s.liveBytes = 0
+        s.pendingEvictions.clear()
+    }
 }
 
 @derive(Copy)
@@ -627,6 +683,7 @@ pub fn InterleavedBufferAttribute.new(interleavedBuffer: InterleavedBuffer = Int
         interleavedPtr: interleavedBuffer.ptr,
         offset,
     }
+    if interleavedBuffer.ptr != 0 { ibRetain(interleavedBuffer.ptr) }
     let r = std.web.Ref.new<AttributeState>(state)
     registerAttribute(std.web.Ref.id(r))
     BufferAttribute { ptr: std.web.Ref.id(r) }
@@ -634,6 +691,65 @@ pub fn InterleavedBufferAttribute.new(interleavedBuffer: InterleavedBuffer = Int
 
 priv fn editAttr<R>(a: BufferAttribute, apply: (mut AttributeState) -> R from { apply }) -> R {
     refFrom<AttributeState>(a.ptr).edit(apply)
+}
+
+priv fn freeArrayStorage(array: TypedArray) {
+    if array.ptr == 0 { return }
+    let bytes = refFrom<Elements>(array.ptr).edit { e => std.mem.size_of<Elements>() + elementsBytes(e) }
+    allocUnregisterArray(array.ptr, bytes)
+    std.web.Ref.free(refFrom<Elements>(array.ptr))
+}
+
+priv fn ibRetain(ptr: u64) {
+    if ptr != 0 { ibRef(ptr).edit { b => b.refs += 1 } }
+}
+
+priv fn ibReleaseRef(b: InterleavedBuffer, freeWhenZero: bool) {
+    if b.ptr == 0 { return }
+    let refs = ibRef(b.ptr).edit { s => if s.refs > 0 { s.refs -= 1 }; s.refs }
+    if freeWhenZero && refs == 0 { freeInterleavedBufferState(b.ptr) }
+}
+
+priv fn freeInterleavedBufferState(ptr: u64) {
+    if ptr == 0 { return }
+    let array = ibRef(ptr).edit { b => b.array }
+    allocUnregisterInterleavedBuffer(ptr)
+    std.web.Ref.free(ibRef(ptr))
+    freeArrayStorage(array)
+}
+
+pub fn InterleavedBuffer.release(b: InterleavedBuffer) {
+    ibReleaseRef(b, true)
+}
+
+priv fn attrRetain(a: BufferAttribute) {
+    if a.ptr != 0 { editAttr(a) { s => s.refs += 1 } }
+}
+
+priv fn attrReleaseRef(a: BufferAttribute, freeWhenZero: bool) {
+    if a.ptr == 0 { return }
+    let refs = editAttr(a) { s => if s.refs > 0 { s.refs -= 1 }; s.refs }
+    if freeWhenZero && refs == 0 { freeAttributeState(a) }
+}
+
+pub fn BufferAttribute.release(a: BufferAttribute) {
+    attrReleaseRef(a, true)
+}
+
+priv fn freeAttributeState(a: BufferAttribute) {
+    if a.ptr == 0 { return }
+    let info: [u64; 3] = editAttr(a) { s => [
+        s.interleavedPtr,
+        if s.ownsArray { 1u64 } else { 0u64 },
+        s.array.ptr,
+    ] }
+    allocUnregisterAttribute(a.ptr)
+    std.web.Ref.free(refFrom<AttributeState>(a.ptr))
+    if info[0] != 0 {
+        ibReleaseRef(InterleavedBuffer { ptr: info[0] }, true)
+    } else if info[1] != 0 && info[2] != 0 {
+        freeArrayStorage(TypedArray { ptr: info[2] })
+    }
 }
 
 // ---- BufferAttribute properties ----
@@ -1084,7 +1200,7 @@ pub fn BufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {
 }
 
 // r188 dispose invalidates GPU resources; CPU data stays usable through every handle.
-// CPU cells are reclaimed only by geometryStoreTeardown().
+// release() drops one owner reference and frees the cell when the last owner is gone.
 pub fn BufferAttribute.dispose(a: BufferAttribute) {
     if a.ptr == 0 { return }
     editAttr(a) { s => s.disposed = true }

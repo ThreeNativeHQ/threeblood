@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import * as THREE from 'three'
+import { browser } from './reference/browser.mjs'
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/geometry', 'geometry_test.root', 'dist/geometry.wasm'], { stdio: 'inherit' })
@@ -569,6 +571,57 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   assert.deepEqual(max, [rb.max.x, rb.max.y, rb.max.z])
 }
 
+// Copying into or disposing a rendered box evicts the old upload; the next frame re-uploads.
+function parseFrameCommands(frame) {
+  let at = 7
+  const end = frame[6], evictions = [], uploads = []
+  while (at < end) {
+    const kind = frame[at]
+    if (kind === 1) {
+      const id = frame[at + 1], vc = frame[at + 2], ic = frame[at + 3]
+      uploads.push({ id, vc, ic, start: at + 4 })
+      at += 4 + vc + ic
+    } else if (kind === 5) {
+      evictions.push(frame[at + 1])
+      at += 2
+    } else if (kind === 3) {
+      at += 3
+    } else break
+  }
+  return { evictions, uploads }
+}
+const lifecycleFrames = {}
+for (const mode of [2, 3]) {
+  const frameCap = 2048
+  const framePtr = e.blood_alloc(frameCap * 4, 16)
+  const total = e.render_lifecycle(mode, framePtr, frameCap)
+  const words = new Uint32Array(e.memory.buffer, framePtr, total)
+  const firstLen = words[0], secondLen = words[1], oldId = words[2]
+  assert.equal(total, 3 + firstLen + secondLen, `mode ${mode}: packed frame length`)
+  const first = Array.from(words.subarray(3, 3 + firstLen))
+  const second = Array.from(words.subarray(3 + firstLen, 3 + firstLen + secondLen))
+  lifecycleFrames[mode] = [first, second]
+  const firstParsed = parseFrameCommands(first)
+  assert.deepEqual(firstParsed.evictions, [], `mode ${mode}: first frame has no eviction`)
+  assert.equal(firstParsed.uploads.length, 1, `mode ${mode}: first frame uploads geometry`)
+  assert.equal(firstParsed.uploads[0].id, oldId, `mode ${mode}: old upload id`)
+  const parsed = parseFrameCommands(second)
+  assert.deepEqual(parsed.evictions, [oldId], `mode ${mode}: stale upload queued for eviction`)
+  assert.equal(parsed.uploads.length, 1, `mode ${mode}: second frame re-uploads the geometry`)
+  const upload = parsed.uploads[0]
+  assert.notEqual(upload.id, oldId, `mode ${mode}: fresh upload id`)
+  assert.equal(upload.vc, 72); assert.equal(upload.ic, 36)
+  const dv = new DataView(new Uint32Array(second).buffer)
+  const ext = mode === 2 ? [5, 10, 15] : [0.5, 0.5, 0.5]
+  for (let i = 0; i < upload.vc; i += 3) {
+    for (let axis = 0; axis < 3; axis++) {
+      const v = dv.getFloat32((upload.start + i + axis) * 4, true)
+      assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `mode ${mode}: ${v}`)
+    }
+  }
+  e.blood_free(framePtr, frameCap * 4)
+}
+
 // ---------- sharing and dispose cycles ----------
 {
   const E = new Expected()
@@ -606,13 +659,10 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   function runCycles() {
     const count = e.cycles(100, outPtr, OUT_CAPACITY)
     const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
-    assert.equal(t.bool(), true) // disposed geometry alias still has its attribute
-    assert.equal(t.num(), 0); assert.equal(t.num(), 0); assert.equal(t.num(), 0)
-    assert.equal(t.num(), 1) // disposed attribute alias still keeps data
-    assert.equal(t.bool(), true) // disposed BoxGeometry keeps its attributes
-    assert.equal(t.num(), 0) // teardown baseline
-    assert.equal(t.bool(), true) // cycles hold live allocations before teardown
-    assert.equal(t.bool(), true) // teardown returns live allocations to baseline
+    assert.equal(t.bool(), true, 'disposed geometry, attribute, interleaved and box aliases stay usable')
+    assert.equal(t.bool(), true, '100 create/dispose/release cycles return live bytes to baseline with keep alive')
+    assert.equal(t.num(), 7); assert.equal(t.num(), 8); assert.equal(t.num(), 9)
+    assert.equal(t.bool(), true, 'releasing the last geometry owner returns live bytes to zero')
     assert.equal(t.num(), 100)
     assert.equal(t.i, t.view.length)
   }
@@ -809,4 +859,58 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   assert.equal(restored.name, 'instanced')
   assert.deepEqual(Array.from(restored.getAttribute('position').array), [1, 2, 3, 4, 5, 6])
 }
-console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing, copy/JSON and dispose cycles matched r188')
+// The host replay destroys evicted upload buffers instead of retaining a dead cache entry.
+{
+  const dir = mkdtempSync(tmpdir() + '/geometry-gpu-')
+  copyFileSync('host/web/gpu/replay.js', dir + '/replay.js')
+  copyFileSync('host/web/gpu/lit.js', dir + '/lit.js')
+  try {
+    await browser(dir, async page => {
+      const result = await page.evaluate(async frames => {
+        const { replay } = await import('/replay.js')
+        const adapter = await navigator.gpu.requestAdapter()
+        if (!adapter) throw Error('WebGPU unavailable for geometry host eviction test')
+        const device = await adapter.requestDevice()
+        const canvas = document.createElement('canvas')
+        const liveBuffers = new Set()
+        const stats = { created: 0, destroyed: 0 }
+        const createBuffer = device.createBuffer.bind(device)
+        device.createBuffer = desc => {
+          const buffer = createBuffer(desc)
+          stats.created++
+          liveBuffers.add(buffer)
+          const destroy = buffer.destroy.bind(buffer)
+          buffer.destroy = () => {
+            if (liveBuffers.delete(buffer)) stats.destroyed++
+            destroy()
+          }
+          return buffer
+        }
+        const draw = await replay(device, canvas)
+        function feed(frame) {
+          const words = Uint32Array.from(frame)
+          draw(words, new Float32Array(words.buffer), words.length)
+        }
+        device.pushErrorScope('validation')
+        feed(frames[0])
+        await device.queue.onSubmittedWorkDone()
+        const afterFirst = { live: liveBuffers.size, created: stats.created, destroyed: stats.destroyed }
+        feed(frames[1])
+        await device.queue.onSubmittedWorkDone()
+        const afterSecond = { live: liveBuffers.size, created: stats.created, destroyed: stats.destroyed }
+        const error = await device.popErrorScope()
+        draw.dispose()
+        device.destroy()
+        return { afterFirst, afterSecond, error: error?.message ?? null }
+      }, lifecycleFrames[3])
+      assert.equal(result.error, null, 'WebGPU validation for host eviction frames')
+      assert.equal(result.afterSecond.live, result.afterFirst.live, 'eviction keeps retained buffer count flat')
+      assert.equal(result.afterSecond.live, 3, 'host retains draws buffer plus fresh vertex and index buffers')
+      assert.equal(result.afterSecond.created - result.afterFirst.created, 2, 're-render after dispose uploads fresh vertex and index buffers')
+      assert.equal(result.afterSecond.destroyed - result.afterFirst.destroyed, 2, 'eviction destroys stale vertex and index buffers')
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing, copy/JSON, dispose cycles and host eviction matched r188')

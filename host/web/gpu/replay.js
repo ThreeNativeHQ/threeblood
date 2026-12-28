@@ -104,6 +104,7 @@ export async function replay(device, canvas) {
       if (words[at] === 1) at += 4 + words[at + 2] + words[at + 3]
       else if (words[at] === 2 || words[at] === 4) { total += words[at + 1]; at += 6 + words[at + 1] * 23 }
       else if (words[at] === 3) { matrix += words[at + 2]; at += 3 }
+      else if (words[at] === 5) at += 2
       else throw Error('Invalid command')
       if (!Number.isInteger(at) || at > end) throw Error('Invalid command')
     }
@@ -122,6 +123,16 @@ export async function replay(device, canvas) {
           indices: upload(words, at + 4 + vertices, indices, GPUBufferUsage.INDEX), count: indices
         })
         at += 4 + vertices + indices
+        continue
+      }
+      if (words[at] === 5) {
+        const id = words[at + 1], old = geometries.get(id)
+        if (old) {
+          old.vertices.destroy()
+          old.indices.destroy()
+          geometries.delete(id)
+        }
+        at += 2
         continue
       }
       if (words[at] === 3) {

@@ -1123,17 +1123,22 @@ pub fn shared(mut out: [f64]) -> u32 {
 pub fn cycles(count: f64, mut out: [f64]) -> u32 {
     let cursor = 0u64
     three.geometryStoreTeardown()
+    // An unrelated live geometry stays readable throughout the churn.
+    let keep = three.BufferGeometry.new()
+    let keepAttr = three.Float32BufferAttribute.new([7.0f32, 8.0f32, 9.0f32], 3.0)
+    let _ = keep.setAttribute("position", keepAttr)
+    keepAttr.release()
     let baseline = three.geometryLiveBytes()
     let n = count.to_u64()
-    let probeGeo = three.BufferGeometry.new()
-    let probeAttr = three.Float32BufferAttribute.new([0.0f32], 1.0)
-    let probeBox = three.BufferGeometry.new()
+    let allGood = true
     for iter: u64 in 0..n {
         let g = three.BufferGeometry.new()
         let p = three.Float32BufferAttribute.new([0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32], 3.0)
         let nn = three.Float32BufferAttribute.new([0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32], 3.0)
         let _ = g.setAttribute("position", p)
         let _ = g.setAttribute("normal", nn)
+        p.release()
+        nn.release()
         let idxv: Vec<u32> = [0u32, 1u32, 2u32]
         let _ = g.setIndex(idxv)
         let ma = three.Float32BufferAttribute.new([0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 2.0f32, 2.0f32, 2.0f32], 3.0)
@@ -1142,33 +1147,46 @@ pub fn cycles(count: f64, mut out: [f64]) -> u32 {
         let mmap: Map<str, Vec<three.BufferAttribute>> = Map.new()
         mmap.insert("position".clone(), mlist)
         let _ = g.setMorphAttributes(mmap)
+        ma.release()
         g.addGroup(0.0, 3.0, 0.0)
-        let _ = g.setName("cycle")
+        let ib = ibF([0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32], 3.0)
+        let iv = three.InterleavedBufferAttribute.new(ib, 3.0, 0.0)
+        ib.release()
+        let _ = g.setAttribute("interleaved", iv)
+        iv.release()
         g.dispose()
-        p.dispose()
-        nn.dispose()
-        ma.dispose()
+        // Dispose only drops GPU resources: every alias keeps using the CPU data.
+        if !g.hasAttribute("position") { allGood = false }
+        if g.getAttribute("position") is .Some(pa) {
+            if pa.getX(1.0) != 1.0 || pa.getY(0.0) != 0.0 { allGood = false }
+        } else { allGood = false }
+        if p.getX(1.0) != 1.0 || p.getY(1.0) != 0.0 { allGood = false }
+        if g.getAttribute("interleaved") is .Some(ia) {
+            if ia.getY(2.0) != 1.0 { allGood = false }
+        } else { allGood = false }
+        g.release()
         let box = three.BoxGeometry.new()
         box.dispose()
-        if iter == 0 {
-            probeGeo = g
-            probeAttr = p
-            probeBox = box
-        }
+        if !box.hasAttribute("position") { allGood = false }
+        if box.getAttribute("position") is .Some(bp) {
+            if bp.count() != 24.0 { allGood = false }
+        } else { allGood = false }
+        box.release()
     }
-    putBool(probeGeo.hasAttribute("position"), mut out, mut cursor)
-    if probeGeo.getAttribute("position") is .Some(pa) {
-        put(mut out, mut cursor, pa.getX(0.0))
-        put(mut out, mut cursor, pa.getY(0.0))
-        put(mut out, mut cursor, pa.getZ(0.0))
+    let live = three.geometryLiveBytes()
+    putBool(allGood, mut out, mut cursor)
+    putBool(live == baseline, mut out, mut cursor)
+    if keep.getAttribute("position") is .Some(ka) {
+        put(mut out, mut cursor, ka.getX(0.0))
+        put(mut out, mut cursor, ka.getY(0.0))
+        put(mut out, mut cursor, ka.getZ(0.0))
+    } else {
+        put(mut out, mut cursor, 0.0)
+        put(mut out, mut cursor, 0.0)
+        put(mut out, mut cursor, 0.0)
     }
-    put(mut out, mut cursor, probeAttr.getX(1.0))
-    putBool(probeBox.hasAttribute("position"), mut out, mut cursor)
-    put(mut out, mut cursor, baseline)
-    let liveAfterCycles = three.geometryLiveBytes()
-    putBool(liveAfterCycles > baseline, mut out, mut cursor)
-    three.geometryStoreTeardown()
-    putBool(three.geometryLiveBytes() == baseline, mut out, mut cursor)
+    keep.release()
+    putBool(three.geometryLiveBytes() == 0.0, mut out, mut cursor)
     put(mut out, mut cursor, n.to_f64())
     cursor.to_u32()
 }
@@ -1188,6 +1206,46 @@ pub fn render_box(useDuplicate: f64, mut out: [u32]) -> u32 {
     let _ = scene.add(mesh)
     renderer.render(mut scene, mut camera)
     renderer.flush(mut out)
+}
+
+@export("render_lifecycle")
+pub fn render_lifecycle(mode: f64, mut out: [u32]) -> u32 {
+    let geometry = three.BoxGeometry.new()
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(400.0, 300.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera.position.set(0.0, 0.0, 50.0)
+    let scene = three.Scene.new()
+    let material = three.MeshBasicMaterial.new(three.MeshBasicMaterialParameters { color: 0x44aa88 })
+    let mesh = three.Mesh.new(geometry, material)
+    let _ = scene.add(mesh)
+    renderer.render(mut scene, mut camera)
+    let firstWords = renderer.flush(mut out)
+    let firstLen = firstWords.to_u64()
+    let oldId = if firstLen > 8 { out[8] } else { 0u32 }
+    let first: Vec<u32> = Vec.with_capacity(firstLen)
+    for i: u64 in 0..firstLen { first.push(out[i]) }
+    if mode == 2.0 {
+        let big = three.BoxGeometry.new(10.0, 20.0, 30.0)
+        let _ = geometry.copyFrom(big)
+        big.release()
+    } else {
+        geometry.dispose()
+    }
+    renderer.render(mut scene, mut camera)
+    let secondWords = renderer.flush(mut out)
+    let secondLen = secondWords.to_u64()
+    let second: Vec<u32> = Vec.with_capacity(secondLen)
+    for i: u64 in 0..secondLen { second.push(out[i]) }
+    let total = 3u64 + firstLen + secondLen
+    if total > out.len { return 0u32 }
+    out[0] = firstWords
+    out[1] = secondWords
+    out[2] = oldId
+    for i: u64 in 0..firstLen { out[3 + i] = first[i] }
+    for i: u64 in 0..secondLen { out[3 + firstLen + i] = second[i] }
+    total.to_u32()
 }
 
 @export("interleaved_copy")
