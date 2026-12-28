@@ -210,7 +210,7 @@ function translate(s, T) {
   const samples = 4, shadowSize = csm.lights[0].shadow.mapSize.x, cascades = csm.lights.length
   const bg = scene.background
   w.push(12, samples, shadowSize, cascades,
-    bits(bg.r), bits(bg.g), bits(bg.b), bits(1))
+    bits(bg.r), bits(bg.g), bits(bg.b), bits(1), 0)
   const casters = groups.filter(g => g.cast)
   for (let c = 0; c < cascades; c++) {
     w.push(casters.length)

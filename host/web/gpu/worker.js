@@ -75,7 +75,7 @@ function pack(slot, count) {
       at += 7
     } else if (command === 12) {
       const cascades = out[at + 3]
-      at += 8
+      at += 9
       for (let pass = 0; pass < cascades; pass++) {
         const draws = out[at++]
         at += draws * 3
@@ -85,7 +85,7 @@ function pack(slot, count) {
     } else if (command === 1) {
       at += 4 + out[at + 2] + out[at + 3]
     } else if (command === 2 || command === 4) {
-      at += 6 + out[at + 1] * 23
+      at += 7 + out[at + 1] * 23
     } else if (command === 3) {
       at += 3
     } else {
@@ -142,7 +142,7 @@ async function init(message) {
     }
     wasm.blood_free(reportPointer, 24)
   } else {
-    app = wasm.start(message.width, message.height)
+    app = wasm.start(message.width, message.height, message.time)
   }
   postMessage({ type: 'ready', packets, stress })
 }

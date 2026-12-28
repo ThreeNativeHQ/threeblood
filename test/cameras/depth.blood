@@ -1,0 +1,44 @@
+namespace cameras_test
+
+struct DepthKeep { renderer: three.WebGPURenderer }
+
+// input: 0 mode (0 basic, 1 lit), 1 reversed depth (1 true). Red near mesh in front of a blue far mesh.
+@export("depth")
+pub fn depth(glb: [u8], input: [f64], mut out: [f64]) -> u64 {
+    let mode = input[0].to_u32()
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64.0, 64.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.5, 20.0)
+    camera.position.set(0.0, 0.0, 5.0)
+    camera.reversedDepth = input[1] != 0.0
+    camera.updateProjectionMatrix()
+    let scene = three.Scene.new()
+    if mode == 0 {
+        let nearMesh = three.Mesh.new(three.BoxGeometry.new(0.8, 0.8, 0.2), three.MeshBasicMaterial.new(.{ color: 0xff0000 }))
+        nearMesh.position.set(0.0, 0.0, 1.5)
+        scene.add(nearMesh)
+        let farMesh = three.Mesh.new(three.BoxGeometry.new(1.6, 1.6, 0.2), three.MeshBasicMaterial.new(.{ color: 0x0000ff }))
+        farMesh.position.set(0.0, 0.0, 0.0)
+        scene.add(farMesh)
+    } else {
+        let loader = three.GLTFLoader.new()
+        let asset = loader.parseAsync(glb, "") ?? return 0
+        scene.add(asset.scene)
+        if asset.scene.getObjectByName("Near") is .Some(nearMesh) {
+            nearMesh.position.set(0.0, 0.0, 1.5)
+            nearMesh.scale.set(0.8, 0.8, 1.0)
+        }
+        if asset.scene.getObjectByName("Far") is .Some(farMesh) {
+            farMesh.scale.set(1.6, 1.6, 1.0)
+        }
+        scene.add(three.AmbientLight.new())
+    }
+    scene.updateMatrixWorld(true)
+    renderer.render(scene, camera)
+    let words: [u32; 4096] = [0u32; 4096]
+    let n = renderer.flush(mut words)
+    for i: u64 in 0..n.to_u64() { out[i] = words[i].to_f64() }
+    let _ = std.web.Ref.new(DepthKeep { renderer })
+    n.to_u64()
+}
