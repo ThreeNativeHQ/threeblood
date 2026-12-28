@@ -5,7 +5,7 @@ namespace three
 // PART words: 0 background, 3 has a background, 4 blurriness, 5 intensity, 6 rotation, 9 its order,
 // 10 environment intensity, 11 rotation, 14 its order, 15 overrideMaterial, 16 fog, 17 its generation, 18 environment,
 // 20 background texture, 22 environmentNode, 23 backgroundNode. Word 3 is 1 for a color and 2 for a texture.
-priv const SCENE_WORDS: u64 = 24
+priv const SCENE_WORDS: u64 = 26
 
 pub fn Scene.new() -> Object3D {
     let scene = openNode(SCENE)
@@ -77,6 +77,12 @@ pub fn Object3D.backgroundNode(scene: Object3D) -> Option<tsl.Node> { storedNode
 pub fn Object3D.setBackgroundNode(scene: Object3D, backgroundNode: Option<tsl.Node>) {
     std.web.store<tsl.Node>(partOf(scene, SCENE)+184, backgroundNode ?? tsl.NONE)
     if backgroundNode is .Some(_) { let _ = openSkies() }
+}
+// A node with the color of a pixel after the fog. It reads tsl.output, and it wins over scene.fog.
+pub fn Object3D.fogNode(scene: Object3D) -> Option<tsl.Node> { storedNode(partOf(scene, SCENE)+192) }
+pub fn Object3D.setFogNode(scene: Object3D, fogNode: Option<tsl.Node>) {
+    std.web.store<tsl.Node>(partOf(scene, SCENE)+192, fogNode ?? tsl.NONE)
+    std.web.store<tsl.Node>(partOf(scene, SCENE)+200, if fogNode is .Some(node) { tsl.fogContext(node) } else { tsl.NONE })
 }
 pub fn Object3D.backgroundBlurriness(scene: Object3D) -> f64 { std.web.load<f64>(partOf(scene, SCENE)+32) }
 pub fn Object3D.setBackgroundBlurriness(scene: Object3D, backgroundBlurriness: f64) { std.web.store<f64>(partOf(scene, SCENE)+32, backgroundBlurriness) }
@@ -315,7 +321,7 @@ pub fn Object3D.setMorphAt(mesh: Object3D, index: u32, object: Object3D) -> Obje
         std.web.store<f32>(to+4+i*4, influences[i].to_f32())
     }
     // The first value is the weight of the shape without morph targets.
-    std.web.store<f32>(to, (1.0-sum).to_f32())
+    std.web.store<f32>(to, (if mesh.geometry().morphTargetsRelative() { 1.0 } else { 1.0-sum }).to_f32())
     mesh
 }
 pub fn Object3D.getMorphAt(mesh: Object3D, index: u32, object: Object3D) {
@@ -330,12 +336,14 @@ pub fn Object3D.getMorphAt(mesh: Object3D, index: u32, object: Object3D) {
 }
 pub fn Object3D.boundingBox(mesh: Object3D) -> Option<Box3> {
     if mesh.isLightProbeGrid() { return .Some(gridBox(mesh)) }
+    if isBatchNode(mesh) { return batchBox(mesh) }
     if hasState(mesh, SKINNED) { return skinnedBox(mesh) }
     let at = partOf(mesh, INSTANCED)
     if get64(at+96) == 0 { return .None }
     .Some(Box3 { min: std.web.load<Vector3>(at+48), max: std.web.load<Vector3>(at+72) })
 }
 pub fn Object3D.computeBoundingBox(mesh: Object3D) {
+    if isBatchNode(mesh) { batchComputeBox(mesh); return }
     if hasState(mesh, SKINNED) { computeSkinnedBox(mesh); return }
     let at = partOf(mesh, INSTANCED)
     let geometry = mesh.geometry()

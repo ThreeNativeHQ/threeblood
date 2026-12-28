@@ -1,0 +1,190 @@
+namespace addons_test
+
+pub fn root() {}
+
+priv fn put(mut out: [f64], mut cursor: u64, value: f64) {
+    out[cursor] = value
+    cursor += 1
+}
+
+priv fn putStr(s: str, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, s.len.to_f64())
+    for j: u64 in 0..s.len {
+        out[cursor] = std.text.byte(s, j).to_f64()
+        cursor += 1
+    }
+}
+
+priv fn putBool(value: bool, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, if value { 1.0 } else { 0.0 })
+}
+
+priv fn putArray(a: three.TypedArray, mut out: [f64], mut cursor: u64) {
+    let n = three.TypedArray.len(a)
+    put(mut out, mut cursor, n.to_f64())
+    for i: u64 in 0..n {
+        put(mut out, mut cursor, three.TypedArray.get(a, i.to_f64()))
+    }
+}
+
+// The attribute fields that test/addons.mjs traces for every attribute, in this order.
+priv fn putAttr(a: three.BufferAttribute, mut out: [f64], mut cursor: u64) {
+    putStr(three.TypedArray.typeName(a.array()), mut out, mut cursor)
+    putArray(a.array(), mut out, mut cursor)
+    put(mut out, mut cursor, a.count())
+    put(mut out, mut cursor, a.itemSize())
+    putBool(a.normalized(), mut out, mut cursor)
+    putStr(a.name(), mut out, mut cursor)
+    put(mut out, mut cursor, a.usage())
+    put(mut out, mut cursor, a.gpuType())
+}
+
+priv fn putOptionalAttr(a: Option<three.BufferAttribute>, mut out: [f64], mut cursor: u64) {
+    match a {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(attr) => {
+            putBool(true, mut out, mut cursor)
+            putAttr(attr, mut out, mut cursor)
+        }
+    }
+}
+
+// The names of the attributes of a geometry, sorted, so both sides visit them in one order.
+priv fn attrNames(g: three.BufferGeometry) -> Vec<str> {
+    let names = g.attributes().keys()
+    names.sort()
+    names
+}
+
+// One geometry: type, every attribute in name order, index, groups, morph targets, bounding sphere.
+priv fn putGeometry(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    putStr(g.type(), mut out, mut cursor)
+    let names = attrNames(g)
+    put(mut out, mut cursor, names.len().to_f64())
+    for name in names {
+        putStr(name, mut out, mut cursor)
+        match g.getAttribute(name) {
+            .None => putBool(false, mut out, mut cursor)
+            .Some(attr) => {
+                putBool(true, mut out, mut cursor)
+                putAttr(attr, mut out, mut cursor)
+            }
+        }
+    }
+    putOptionalAttr(g.getIndex(), mut out, mut cursor)
+    let groups = g.groups()
+    put(mut out, mut cursor, groups.len().to_f64())
+    for grp in groups {
+        put(mut out, mut cursor, grp.start)
+        put(mut out, mut cursor, grp.count)
+        put(mut out, mut cursor, grp.materialIndex)
+    }
+    let morph = g.morphAttributes()
+    let morphNames = morph.keys()
+    morphNames.sort()
+    put(mut out, mut cursor, morphNames.len().to_f64())
+    for name in morphNames {
+        putStr(name, mut out, mut cursor)
+        let list = morph.get_cloned_str(name) ?? Vec.new<three.BufferAttribute>()
+        put(mut out, mut cursor, list.len().to_f64())
+        for attr in list {
+            putAttr(attr, mut out, mut cursor)
+        }
+    }
+    putBool(g.morphTargetsRelative(), mut out, mut cursor)
+    match g.boundingSphere() {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(bs) => {
+            putBool(true, mut out, mut cursor)
+            put(mut out, mut cursor, bs.center.x)
+            put(mut out, mut cursor, bs.center.y)
+            put(mut out, mut cursor, bs.center.z)
+            put(mut out, mut cursor, bs.radius)
+        }
+    }
+}
+
+priv fn jsonFieldNumber(v: std.json.Value, key: str) -> f64 {
+    match std.json.Value.get_view(v, key) {
+        .Some(x) => match x.as_f64() { .Some(n) => n, .None => -1.0 },
+        .None => -1.0,
+    }
+}
+
+priv fn jsonFieldString(v: std.json.Value, key: str) -> str {
+    match std.json.Value.get_view(v, key) {
+        .Some(x) => match x.as_str_view() { .Some(s) => s.to_owned(), .None => "".clone() },
+        .None => "".clone(),
+    }
+}
+
+// The attribute fields of BufferGeometryUtils traces: interleaved attributes carry their buffer.
+priv fn putBguAttr(a: three.BufferAttribute, mut out: [f64], mut cursor: u64) {
+    putStr(three.TypedArray.typeName(a.array()), mut out, mut cursor)
+    putArray(a.array(), mut out, mut cursor)
+    put(mut out, mut cursor, a.count())
+    put(mut out, mut cursor, a.itemSize())
+    putBool(a.normalized(), mut out, mut cursor)
+    putStr(a.name(), mut out, mut cursor)
+    let interleaved = a.isInterleavedBufferAttribute()
+    putBool(interleaved, mut out, mut cursor)
+    if interleaved {
+        put(mut out, mut cursor, a.offset())
+        let d = a.data()
+        put(mut out, mut cursor, three.InterleavedBuffer.stride(d))
+        put(mut out, mut cursor, three.InterleavedBuffer.usage(d))
+        let instanced = three.InterleavedBuffer.isInstancedInterleavedBuffer(d)
+        putBool(instanced, mut out, mut cursor)
+        if instanced { put(mut out, mut cursor, three.InterleavedBuffer.meshPerAttribute(d)) }
+        putBool(three.InterleavedBuffer.isInterleavedBuffer(d), mut out, mut cursor)
+    } else {
+        put(mut out, mut cursor, a.usage())
+        put(mut out, mut cursor, a.gpuType())
+        let instanced = a.isInstancedBufferAttribute()
+        putBool(instanced, mut out, mut cursor)
+        if instanced { put(mut out, mut cursor, a.meshPerAttribute()) }
+        putBool(a.isFloat16BufferAttribute(), mut out, mut cursor)
+    }
+}
+
+// A geometry for BufferGeometryUtils traces: attributes in name order, index, groups, morphs.
+priv fn putBguGeometry(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    putStr(g.type(), mut out, mut cursor)
+    let names = attrNames(g)
+    put(mut out, mut cursor, names.len().to_f64())
+    for name in names {
+        putStr(name, mut out, mut cursor)
+        match g.getAttribute(name) {
+            .None => putBool(false, mut out, mut cursor)
+            .Some(attr) => {
+                putBool(true, mut out, mut cursor)
+                putBguAttr(attr, mut out, mut cursor)
+            }
+        }
+    }
+    match g.getIndex() {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(idx) => {
+            putBool(true, mut out, mut cursor)
+            putBguAttr(idx, mut out, mut cursor)
+        }
+    }
+    let groups = g.groups()
+    put(mut out, mut cursor, groups.len().to_f64())
+    for grp in groups {
+        put(mut out, mut cursor, grp.start)
+        put(mut out, mut cursor, grp.count)
+        put(mut out, mut cursor, grp.materialIndex)
+    }
+    let morph = g.morphAttributes()
+    let morphNames = morph.keys()
+    morphNames.sort()
+    put(mut out, mut cursor, morphNames.len().to_f64())
+    for name in morphNames {
+        putStr(name, mut out, mut cursor)
+        let list = morph.get_cloned_str(name) ?? Vec.new<three.BufferAttribute>()
+        put(mut out, mut cursor, list.len().to_f64())
+        for attr in list { putBguAttr(attr, mut out, mut cursor) }
+    }
+    putBool(g.morphTargetsRelative(), mut out, mut cursor)
+}

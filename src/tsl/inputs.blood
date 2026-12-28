@@ -8,8 +8,43 @@ pub fn textureLoad<T: IntoNode>(value: T, uvNode: Node = NONE, levelNode: Node =
     edit { g =>
         let row = g.rows[source.id.to_u64()]
         if row.op != Op.Texture { return g.fail("TSL: textureLoad(): the value is not a texture") }
-        g.push(Row { op: .Texture, flags: LOAD, a: row.a, b: if uvNode == NONE { row.b } else { uvNode.id }, c: if levelNode == NONE { row.c } else { levelNode.id } })
+        g.push(Row { op: .Texture, flags: LOAD | row.flags, a: row.a, b: if uvNode == NONE { row.b } else { uvNode.id }, c: if levelNode == NONE { row.c } else { levelNode.id } })
     }
+}
+// ---------- StorageTextureNode.js ----------
+pub fn storageTexture<T: IntoNode>(value: T, uvNode: Node = NONE, storeNode: Node = NONE) -> Node {
+    let source = value.node()
+    let at = if uvNode == NONE { uvec3(0f64) } else { uvNode }
+    let node = edit { g =>
+        let row = g.rows[source.id.to_u64()]
+        if row.op != Op.Texture || row.a < APP_TEXTURE || !g.textures[(row.a-APP_TEXTURE).to_u64()].isStorageTexture() { return g.fail("TSL: storageTexture(): the value is not a storage texture") }
+        g.push(Row { op: .Texture, flags: IMAGE | row.flags, a: row.a, b: at.id, d: storeNode.id })
+    }
+    if storeNode != NONE && isTextureNode(node) { let _ = statement("textureStore()", Row { op: .Run, a: node.id }) }
+    node
+}
+pub fn storageTexture3D<T: IntoNode>(value: T, uvNode: Node = NONE, storeNode: Node = NONE) -> Node { storageTexture(value, uvNode, storeNode) }
+pub fn textureStore<T: IntoNode>(value: T, uvNode: Node, storeNode: Node = NONE) -> Node { storageTexture(value, uvNode, storeNode) }
+// ---------- Texture3DNode.js ----------
+pub fn texture3D<T: IntoNode>(value: T, uvNode: Node = NONE, levelNode: Node = NONE) -> Node {
+    let source = value.node()
+    let at = if uvNode == NONE { vec3(0.5f64) } else { uvNode }
+    edit { g =>
+        let row = g.rows[source.id.to_u64()]
+        if row.op != Op.Texture || !g.volumeSource(row.a) { return g.fail("TSL: texture3D(): the value is not a 3D texture") }
+        g.push(Row { op: .Texture, a: row.a, b: at.id, c: levelNode.id })
+    }
+}
+pub fn texture3DLoad<T: IntoNode>(value: T, uvNode: Node = NONE, levelNode: Node = NONE) -> Node { textureLoad(texture3D(value), if uvNode == NONE { ivec3(0f64) } else { uvNode }, levelNode) }
+pub fn texture3DLevel<T: IntoNode>(value: T, uvNode: Node, levelNode: Node) -> Node { texture3D(value, uvNode, levelNode) }
+priv fn side(x: f64, y: f64, z: f64) -> Node { vec3(x, float(y), float(z)) }
+priv fn redStep(node: Node, at: Node, x: f64, y: f64, z: f64) -> Node { node.sample(at.sub(side(x, y, z))).level(0f64).r().sub(node.sample(at.add(side(x, y, z))).level(0f64).r()) }
+// The direction in which the red channel falls, for the light on a volume.
+pub fn Node.normal(node: Node, uvNode: Node) -> Node {
+    let near = 0.0001f64
+    let slope = vec3(redStep(node, uvNode, 0.01, 0.0, 0.0), redStep(node, uvNode, 0.0, 0.01, 0.0), redStep(node, uvNode, 0.0, 0.0, 0.01))
+    let far = select(uvNode.x().greaterThan(1.0-near), side(-1.0, 0.0, 0.0), select(uvNode.y().greaterThan(1.0-near), side(0.0, -1.0, 0.0), select(uvNode.z().greaterThan(1.0-near), side(0.0, 0.0, -1.0), slope)))
+    select(uvNode.x().lessThan(near), side(1.0, 0.0, 0.0), select(uvNode.y().lessThan(near), side(0.0, 1.0, 0.0), select(uvNode.z().lessThan(near), side(0.0, 0.0, 1.0), far))).normalize()
 }
 pub fn Node.load<U: IntoNode>(node: Node, uvNode: U) -> Node { textureLoad(node, uvNode.node()) }
 pub fn textureMatrix<T: IntoNode>(value: T) -> Node {
@@ -37,6 +72,24 @@ pub fn sample<R: IntoNode>(callback: (Node) -> R from { callback }, uvNode: Node
     edit { g => g.samples.push((node, f)) }
     node
 }
+
+// A function in the place of a node of a material.
+fn heldFn(f: FnNode) -> Node {
+    let known: Option<Node> = edit { g => { for s in g.samples { if s.1 == f { return .Some(s.0) } }; .None } }
+    if known is .Some(node) { return node }
+    edit { g => { let node = g.push(Row { op: .Property, type: FLOAT, a: g.name("function") }); g.samples.push((node, f)); node } }
+}
+fn heldBy(node: Node) -> Option<FnNode> { edit { g => { for s in g.samples { if s.0 == node { return .Some(s.1) } }; .None } } }
+// The same for an object with an id.
+fn standIn(id: u64) -> Node {
+    let known: Option<Node> = edit { g => { for s in g.stands { if s.1 == id { return .Some(s.0) } }; .None } }
+    if known is .Some(node) { return node }
+    edit { g => { let node = g.push(Row { op: .Property, type: FLOAT, a: g.name("object") }); g.stands.push((node, id)); node } }
+}
+fn standsFor(node: Node) -> u64 { edit { g => { for s in g.stands { if s.0 == node { return s.1 } }; 0 } } }
+
+// The color of the instance, in a mesh with instanceColor.
+pub fn instanceColor() -> Node { varying(attribute("instanceColor", "vec3")) }
 
 // ---------- PropertyNode.js ----------
 // A value that the vertex shader writes and the fragment shader reads. Two with one name are one variable.
@@ -205,7 +258,9 @@ pub fn getNormalFromDepth(uv: Node, depthTexture: Node, projectionMatrixInverse:
     dpdx.cross(dpdy).normalize()
 }
 // The renderer has no logarithmic depth buffer, so the depth is the one of the projection already.
-pub fn projectionDepth<D: IntoNode, N: IntoNode, F: IntoNode>(depth: D, near: N, far: F) -> Node { let _ = (near.value(), far.value()); depth.node() }
+pub fn projectionDepth<D: IntoNode, N: IntoNode, F: IntoNode>(depth: D, near: N, far: F) -> Node {
+    when(LOGARITHMIC, viewZToPerspectiveDepth(logarithmicDepthToViewZ(depth.node(), near.node(), far.node()), near.node(), far.node()), depth.node())
+}
 
 // ---------- examples/jsm/tsl/math/Bayer.js ----------
 // r188 reads this matrix from a picture. Its numbers are the usual Bayer matrix, so the shader computes them.

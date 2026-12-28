@@ -1,6 +1,6 @@
 // Port of three r188 TransformControls drag logic and properties (examples/jsm/controls/
-// TransformControls.js). See LICENSE-three. The visible gizmo and the picker plane classes are
-// PRD-023 line and helper work: pointerHover, getHelper, setColors and the two classes stay open.
+// TransformControls.js). See LICENSE-three. The visible gizmo and the picker plane are in
+// gizmo.blood (TransformControlsGizmo and TransformControlsPlane).
 namespace three
 
 @derive(Copy) pub struct Pointer { pub x: f64 = 0.0, pub y: f64 = 0.0, pub button: i32 = -1i32 }
@@ -65,12 +65,17 @@ pub fn Pointer.new(x: f64 = 0.0, y: f64 = 0.0, button: i32 = -1i32) -> Pointer {
     positionStart: Vector3 = Vector3 {}
     quaternionStart: Quaternion = Quaternion {}
     scaleStart: Vector3 = Vector3 {}
+    root: Object3D = Object3D {}
+    gizmo: Object3D = Object3D {}
+    plane: Object3D = Object3D {}
 }
 
 @derive(Copy, Eq) pub struct TransformControls { priv at: u64 }
 priv fn tcFrom(cell: u64) -> TransformControls { TransformControls { at: cell } }
 priv fn tcGet(c: TransformControls) -> TransformState { std.web.load<TransformState>(c.at) }
 priv fn tcPut(c: TransformControls, s: TransformState) { std.web.store<TransformState>(c.at, s) }
+priv fn tcRootOf(c: TransformControls) -> Object3D { tcGet(c).root }
+priv fn tcGizmoOf(c: TransformControls) -> Object3D { tcGet(c).gizmo }
 
 pub fn TransformControls.new(camera: Object3D, domElement: Option<Element> = .None) -> TransformControls {
     let at = std.web.cells<TransformState>(1)
@@ -91,8 +96,15 @@ pub fn TransformControls.new(camera: Object3D, domElement: Option<Element> = .No
     s.listeners = ctlListeners()
     s.listenerCount = 0
     tcPut(c, s)
+    tcNodesCreate(c, at)
     if domElement is .Some(el) { tcConnect(c, el) }
     c
+}
+
+pub fn TransformControls.getHelper(c: TransformControls) -> Object3D { tcRootOf(c) }
+
+pub fn TransformControls.setColors(c: TransformControls, xAxis: ColorInput, yAxis: ColorInput, zAxis: ColorInput, active: ColorInput) {
+    tcGizmoSetColors(tcGizmoOf(c), xAxis, yAxis, zAxis, active)
 }
 
 priv fn tcFireChanged(s: TransformState, prop: str, value: EventValue) {
@@ -401,16 +413,21 @@ pub fn TransformControls.disconnect(c: TransformControls) {
     tcPut(c, s)
     ctlUnregister(c.at)
 }
-pub fn TransformControls.dispose(c: TransformControls) { c.disconnect() }
+pub fn TransformControls.dispose(c: TransformControls) {
+    c.disconnect()
+    tcRootDispose(tcRootOf(c))
+}
 
 // ---------- attachment ----------
 pub fn TransformControls.attach(c: TransformControls, object: Object3D) -> TransformControls {
     c.setObject(.Some(object))
+    tcRootOf(c).setVisible(true)
     c
 }
 pub fn TransformControls.detach(c: TransformControls) -> TransformControls {
     c.setObject(.None)
     c.setAxis(.None)
+    tcRootOf(c).setVisible(false)
     c
 }
 pub fn TransformControls.reset(c: TransformControls) {
@@ -552,6 +569,8 @@ priv fn tcPlaneHit(s: TransformState) -> Option<Vector3> {
     if result is .Some(point) { return .Some(point) }
     .None
 }
+
+pub fn TransformControls.pointerHover(c: TransformControls, pointer: Option<Pointer>) { tcHover(c, pointer) }
 
 // ---------- pointer interaction ----------
 pub fn TransformControls.pointerDown(c: TransformControls, pointer: Option<Pointer>) {
@@ -818,7 +837,14 @@ priv fn tcOnPointerDown(c: TransformControls, p: HostPointer) {
     if !s.moveListening { s.pointerId = p.id }
     s.moveListening = true
     tcPut(c, s)
+    // r188 onPointerDown calls pointerHover before pointerDown.
+    c.pointerHover(.Some(tcHostPointer(c, p)))
     c.pointerDown(.Some(tcHostPointer(c, p)))
+}
+priv fn tcOnPointerHover(c: TransformControls, p: HostPointer) {
+    let s = tcGet(c)
+    if !s.enabled { return }
+    if p.kind == 0u32 || p.kind == 1u32 { c.pointerHover(.Some(tcHostPointer(c, p))) }
 }
 priv fn tcOnPointerMove(c: TransformControls, p: HostPointer) {
     let s = tcGet(c)

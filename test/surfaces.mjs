@@ -13,7 +13,8 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
   'vertexNode', 'object space normalMap', 'tangents', 'another map', 'map goes away', 'mirrored', 'mirrored back side with shadow',
   'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
   'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode',
-  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen']
+  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels', 'MeshSSSNodeMaterial', 'MeshSSSNodeMaterial with a texture', 'volume', 'volume nodes, spot map, rectangle light', 'volume with shadows', 'volume with depthNode', 'fogNode', 'fogNode, transparent, fog off on a wall', 'instanceColor', 'NodeMaterialInstance',
+  'LightingModel on a MeshBasicNodeMaterial', 'PhysicalLightingModel with more light', 'LightingModel of an app', 'lights() without lights']
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -78,13 +79,13 @@ async function compare(kind) {
     return { pixels, live }
   }
   function texture(kind) {
-    const bytes = []
+    const bytes = [], width = kind === 20 ? 1 : kind === 21 ? 2 : 4
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
       const odd = (x + y) % 2
       bytes.push(...kind === 0 ? [x * 32, y * 32, odd * 200, odd ? 255 : 90] : kind === 9 ? [x * 29 % 120 + 68, y * 41 % 120 + 68, 220, 255]
-        : [(x * 37 + y * 91 + kind * 53) % 256, (x * 71 + y * 13 + kind * 29) % 256, (x * 17 + y * 57 + kind * 83) % 256, 255])
+        : [(x * 37 + y * 91 + kind * 53) % 256, (x * 71 + y * 13 + kind * 29) % 256, (x * 17 + y * 57 + kind * 83) % 256, 255].slice(0, width))
     }
-    const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8)
+    const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8, width === 1 ? THREE.RedFormat : width === 2 ? THREE.RGFormat : THREE.RGBAFormat)
     t.magFilter = t.minFilter = THREE.LinearFilter
     t.wrapS = t.wrapT = THREE.RepeatWrapping
     if (kind === 0) t.colorSpace = THREE.SRGBColorSpace
@@ -147,6 +148,55 @@ async function compare(kind) {
     72: () => nodes('MeshStandardNodeMaterial', () => ({ geometryNode: T.Fn(() => { T.positionLocal.addAssign(T.vec3(0.3, 0.2, 0)) })() })),
     78: () => physical({ transmission: 1, roughness: 0.25, thickness: 0.6 }), 79: () => physical({ transmission: 0.9, roughness: 0.1, ior: 1.3, thickness: 1.5, attenuationColor: 0xff8040, attenuationDistance: 0.8, transmissionMap: t(1), thicknessMap: t(3) }),
     80: () => physical({ transmission: 1, roughness: 0, thickness: 1, dispersion: 6, ior: 1.7 }), 81: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: DoubleSide }),
+    85: () => standard({ map: t(20), roughnessMap: t(20), metalnessMap: t(21), aoMap: t(20), emissive: 0x203040, emissiveMap: t(20), metalness: 0.8, roughness: 0.9 }),
+    86: () => nodes('MeshSSSNodeMaterial', () => ({ color: new THREE.Color(0x885544), roughness: 0.4, clearcoat: 0.6, thicknessColorNode: T.vec3(1, 0.4, 0.2) })),
+    87: () => nodes('MeshSSSNodeMaterial', () => ({ map: t(0), roughness: 0.6, thicknessColorNode: T.texture(t(1), T.uv()).rgb, thicknessDistortionNode: T.float(0.3), thicknessAmbientNode: T.float(0.2), thicknessAttenuationNode: T.uv().x, thicknessPowerNode: T.float(3), thicknessScaleNode: T.float(4) })),
+    88: () => nodes('VolumeNodeMaterial', () => ({ scatteringNode: T.Fn(({ positionRay }) => positionRay.x.mul(12).sin().mul(60).add(90)) })),
+    89: () => nodes('VolumeNodeMaterial', () => ({
+      steps: 12, color: new THREE.Color(0xff0000), offsetNode: T.uv().x, scatteringAnisotropyNode: T.float(0.4),
+      scatteringNode: ({ positionRay }) => T.vec3(80, 40, positionRay.y.abs().mul(100)), scatteringEmissiveNode: ({ positionRay }) => T.vec3(8, 2, positionRay.z.mul(9).fract().mul(20))
+    })),
+    90: () => nodes('VolumeNodeMaterial', () => ({ steps: 40, scatteringNode: () => T.float(100) })),
+    91: () => nodes('VolumeNodeMaterial', () => ({ opacity: 0.6, scatteringNode: () => T.float(150), depthNode: T.float(0.982) })),
+    92: () => standard({ map: t(0) }), 93: () => standard({ color: 0xffcc88, transparent: true, opacity: 0.7 }),
+    95: () => new THREE.NodeMaterialInstance(nodes('MeshStandardNodeMaterial', () => ({ emissiveNode: T.uv().x.mul(0.5).mul(T.vec3(0, 1, 0)), roughness: 0.4 }))),
+    96: (sun, lamp) => {
+      class Custom extends THREE.LightingModel { direct({ lightColor, reflectedLight }) { reflectedLight.directDiffuse.addAssign(lightColor.mul(0.2)) } }
+      return nodes('MeshBasicNodeMaterial', () => ({ color: new THREE.Color(0xff0000), lightsNode: T.lights([sun, lamp]).context({ lightingModel: new Custom() }) }))
+    },
+    97: () => {
+      class Leaf extends THREE.PhysicalLightingModel {
+        direct(light, builder) {
+          const behind = T.normalView.dot(light.lightDirection).negate().max(0)
+          light.reflectedLight.directDiffuse.addAssign(behind.mul(light.lightColor).mul(T.vec3(0.2, 0.8, 0.1)).div(Math.PI))
+          super.direct(light, builder)
+        }
+        finish(builder) { super.finish(builder); builder.context.outgoingLight.mulAssign(T.vec3(1, 0.8, 0.6)) }
+      }
+      const m = nodes('MeshPhysicalNodeMaterial', () => ({ color: new THREE.Color(0x60a0ff), roughness: 0.4, clearcoat: 1 }))
+      m.setupLightingModel = () => new Leaf()
+      return m
+    },
+    98: (sun, lamp, scene) => {
+      const area = new THREE.RectAreaLight(0x40ff80, 3, 2, 1)
+      area.position.set(0.5, 1, 2)
+      scene.add(area)
+      class Own extends THREE.LightingModel {
+        direct({ lightDirection, lightColor, reflectedLight }) {
+          reflectedLight.directDiffuse.addAssign(T.normalView.dot(lightDirection).mul(0.5).add(0.5).mul(lightColor).mul(T.diffuseColor.rgb).div(Math.PI))
+          reflectedLight.directSpecular.addAssign(lightColor.mul(T.normalView.dot(lightDirection).max(0).pow(T.roughness.mul(40))).mul(0.2))
+        }
+        directRectArea({ lightColor, reflectedLight, lightPosition, halfWidth, halfHeight }) {
+          reflectedLight.directSpecular.addAssign(lightColor.mul(lightPosition.sub(T.positionView).length()).mul(halfWidth.length().add(halfHeight.length())).mul(0.01))
+        }
+        indirect({ context }) { context.reflectedLight.indirectDiffuse.addAssign(context.irradiance.mul(T.diffuseColor.rgb).mul(context.ambientOcclusion).div(Math.PI)) }
+      }
+      const m = nodes('MeshStandardNodeMaterial', () => ({ color: new THREE.Color(0xff8040), roughness: 0.5, emissiveNode: T.vec3(0, 0.05, 0.1), lights: true }))
+      m.setupLightingModel = () => new Own()
+      return m
+    },
+    99: () => nodes('MeshStandardNodeMaterial', () => ({ color: new THREE.Color(0xff8040), lightsNode: T.lights([]) })),
+    94: () => nodes('MeshStandardNodeMaterial', () => ({ colorNode: T.instanceColor.mul(0.5).add(0.4) })),
     82: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: THREE.BackSide }), 84: () => physical({ color: 0xc0d0ff, transmission: 0.7, roughness: 0.3, thickness: 0.5, metalness: 0.3, transparent: true, opacity: 0.6, sheen: 0.5, sheenColor: 0xff8080 }),
     83: () => nodes('MeshPhysicalNodeMaterial', () => ({ transmissionNode: T.uv().x, thicknessNode: T.uv().y, attenuationDistanceNode: T.float(0.5), attenuationColorNode: T.vec3(0.4, 0.9, 0.6), dispersionNode: T.float(4), roughnessNode: T.float(0.15) })),
     76: () => nodes('MeshPhongNodeMaterial', () => ({ specularNode: T.vec3(T.uv(), 0.8), shininessNode: T.uv().x.mul(60).add(5), emissiveNode: T.vec3(0, 0.1, 0) })),
@@ -171,18 +221,24 @@ async function compare(kind) {
     lamp.position.set(-2, 1, 2)
     scene.add(sun, lamp, new THREE.AmbientLight(0x8090a0, 0.6))
     if (kind >= 54) { const sky = new THREE.HemisphereLight(0x80a0ff, 0x604020, 1.5); sky.position.set(0.3, 1, 0.2); scene.add(sky) }
-    const material = materials[kind]()
+    if (kind === 89 || kind === 98) {
+      const { RectAreaLightTexturesLib } = await import('/node_modules/three/examples/jsm/lights/RectAreaLightTexturesLib.js')
+      THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init())
+    }
+    const material = materials[kind](sun, lamp, scene)
     const list = [new THREE.SphereGeometry(0.8, 24, 16), new THREE.BoxGeometry(1, 1, 1), new THREE.PlaneGeometry(1.6, 1.6)].map((geometry, i) => {
       const { position: p, uv } = geometry.attributes, each = f => Array.from({ length: p.count }, (_, k) => f(k)).flat()
       if (kind === 42) geometry.setAttribute('uv1', new THREE.Float32BufferAttribute(each(k => [uv.getY(k), uv.getX(k)]), 2))
       if (kind === 37) geometry.setAttribute('color', new THREE.Float32BufferAttribute(each(k => [p.getX(k) + 0.5, p.getY(k) + 0.5, 0.5, p.getY(k) * 0.5 + 0.5]), 4))
       if (kind === 49) geometry.computeTangents()
-      const node = kind === 40 ? new THREE.InstancedMesh(geometry, material, 2) : new Mesh(geometry, material)
-      if (kind === 40) {
+      const node = (kind === 40 || kind === 94) ? new THREE.InstancedMesh(geometry, material, 2) : new Mesh(geometry, material)
+      if ((kind === 40 || kind === 94)) {
         for (let k = 0; k < 2; k++) node.setMatrixAt(k, new THREE.Matrix4().makeTranslation(0, k * 0.8 - 0.4, 0))
+        if (kind === 94) for (let k = 0; k < 2; k++) node.setColorAt(k, new THREE.Color().setRGB(k, 0.5, 1 - k))
         node.scale.setScalar(0.6)
       }
       node.position.set(i * 1.3 - 1.3, i * 0.2 - 0.2, i * -0.5)
+      if (kind === 95 && i) { node.material = material.clone(); node.material.color = new THREE.Color([0, 0xff4020, 0x2040ff][i]); node.material.roughness = 0.2 * i }
       scene.add(node)
       return node
     })
@@ -222,6 +278,24 @@ async function compare(kind) {
       floor.receiveShadow = true
       scene.add(floor)
     }
+    if (kind >= 88 && kind < 92) {
+      const spot = new THREE.SpotLight(0x80ffc0, 60, 0, 0.5, 0.4), rect = new THREE.RectAreaLight(0xffffff, 6, 2, 1)
+      spot.position.set(1, 3, 3)
+      rect.position.set(1.5, 1, 2)
+      rect.lookAt(0.6, 0, 0)
+      if (kind === 89) {
+        spot.map = t(2)
+        scene.add(rect)
+      }
+      scene.add(spot, spot.target)
+      if (kind === 90) {
+        renderer.shadowMap.enabled = spot.castShadow = lamp.castShadow = true
+        spot.shadow.bias = lamp.shadow.bias = -0.002
+        for (const node of list) node.receiveShadow = true
+        const blocks = [[0.7, 1.4, 1.5], [-1.5, 0.6, 1.2]].map(place => { const block = new Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), basic({ color: 0x404040 })); block.position.set(...place); block.castShadow = true; return block })
+        scene.add(...blocks)
+      }
+    }
     if (kind >= 78) {
       const wall = new Mesh(new THREE.PlaneGeometry(7, 5), basic({ map: t(5) }))
       wall.position.z = -2
@@ -229,6 +303,7 @@ async function compare(kind) {
     }
     if (kind === 81) for (const node of list) node.position.x *= 0.5
     if (kind === 19) { const front = new Mesh(new THREE.PlaneGeometry(2, 1), basic({ color: 0x404040 })); front.position.z = 1.5; scene.add(front) }
+    if (kind === 92 || kind === 93) { scene.fogNode = T.fog(T.vec3(0.2, 0.5, T.uv().x), T.rangeFogFactor(3, 6)); if (kind === 93) scene.children.at(-1).material.fog = false }
     if (kind === 46) scene.fog = new THREE.Fog(0x4080c0, 3, 7)
     renderer.setClearColor(0x204060, 1)
     const target = new THREE.RenderTarget(96, 64, { stencilBuffer: kind === 20 })

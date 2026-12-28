@@ -1014,7 +1014,7 @@ for (const [name, program] of Object.entries(programs)) {
   total += length
 }
 // The node properties. A classic class has no such field in r188 until the app sets it, and its copy() does not take it.
-const NODE_PROPERTIES = 'colorNode opacityNode alphaTestNode maskNode normalNode positionNode vertexNode fragmentNode outputNode aoNode lightMapNode depthNode backdropNode backdropAlphaNode envNode geometryNode castShadowNode castShadowPositionNode maskShadowNode receivedShadowPositionNode emissiveNode metalnessNode roughnessNode shininessNode specularNode clearcoatNode clearcoatRoughnessNode clearcoatNormalNode sheenNode sheenRoughnessNode iridescenceNode iridescenceIORNode iridescenceThicknessNode specularIntensityNode specularColorNode iorNode transmissionNode thicknessNode attenuationDistanceNode attenuationColorNode dispersionNode anisotropyNode diffuseRoughnessNode retroreflectivityNode thicknessColorNode thicknessDistortionNode thicknessAmbientNode thicknessAttenuationNode thicknessPowerNode thicknessScaleNode offsetNode scatteringNode scatteringEmissiveNode scatteringAnisotropyNode rotationNode scaleNode sizeNode dashScaleNode dashSizeNode gapSizeNode lineColorNode'.split(' ')
+const NODE_PROPERTIES = 'colorNode opacityNode alphaTestNode maskNode normalNode positionNode vertexNode fragmentNode outputNode aoNode lightMapNode depthNode backdropNode backdropAlphaNode contextNode envNode geometryNode castShadowNode castShadowPositionNode maskShadowNode receivedShadowPositionNode emissiveNode metalnessNode roughnessNode shininessNode specularNode clearcoatNode clearcoatRoughnessNode clearcoatNormalNode sheenNode sheenRoughnessNode iridescenceNode iridescenceIORNode iridescenceThicknessNode specularIntensityNode specularColorNode iorNode transmissionNode thicknessNode attenuationDistanceNode attenuationColorNode dispersionNode anisotropyNode diffuseRoughnessNode retroreflectivityNode thicknessColorNode thicknessDistortionNode thicknessAmbientNode thicknessAttenuationNode thicknessPowerNode thicknessScaleNode offsetNode scatteringAnisotropyNode rotationNode scaleNode sizeNode dashScaleNode dashSizeNode gapSizeNode lineColorNode'.split(' ')
 const NODE_KINDS = [...KINDS, 'SpriteMaterial', 'SpriteNodeMaterial', 'PointsMaterial', 'PointsNodeMaterial', 'LineBasicMaterial', 'LineBasicNodeMaterial', 'LineDashedMaterial', 'LineDashedNodeMaterial', 'Line2NodeMaterial']
 for (const [kind, name] of NODE_KINDS.entries()) {
   const make = () => new THREE[name](), node = THREE.TSL.float(0.5), isNode = make().isNodeMaterial === true
@@ -1033,6 +1033,18 @@ for (const [kind, name] of NODE_KINDS.entries()) {
     assert.equal(e.nodeMember(kind, index), bits, `${name}.${property}`)
     total++
   }
+  for (const [index, [property, value]] of [['receivedShadowNode', x => x], ['mrtNode', THREE.TSL.mrt({ output: THREE.TSL.output })], ['lightsNode', THREE.TSL.lights()], ['scatteringNode', x => x], ['scatteringEmissiveNode', x => x]].entries()) {
+    const m = make()
+    if (isNode && !(property in m)) continue
+    let bits = (m[property] ?? null) === null ? 1 : 0
+    m[property] = value
+    if (m[property] === value) bits |= 2
+    bits |= make().copy(m)[property] === value ? 4 : 8
+    m[property] = null
+    if (m[property] === null) bits |= 16
+    assert.equal(e.nodeObjects(kind, index), bits, `${name}.${property}`)
+    total++
+  }
   const pendant = isNode ? name : name.replace('Material', 'NodeMaterial'), m = new THREE[pendant]()
   let bits = m.lights ? 1 : 0
   m.lights = !m.lights
@@ -1040,6 +1052,40 @@ for (const [kind, name] of NODE_KINDS.entries()) {
   if ((isNode ? new THREE[name]().copy(m) : new THREE[pendant]()).lights) bits |= 4
   assert.equal(e.nodeLights(kind), bits, `${name}.lights`)
   total++
+}
+{
+  const list = THREE.TSL.lights(), light = new THREE.PointLight(), empty = list.hasLights ? 100 : 0
+  const held = list.setLights([light, new THREE.AmbientLight()]).getLights()
+  assert.equal(e.lightList(), empty + held.length + (list.hasLights && held[0] === light ? 10 : 0), 'lights()')
+  total++
+}
+{
+  // NodeMaterialInstance: values of its own, and the nodes and the version of its node material.
+  const source = new THREE.MeshStandardNodeMaterial({ color: 0x336699, roughness: 0.3, name: 'source' }), node = THREE.TSL.vec3(1)
+  source.colorNode = node
+  const m = new THREE.NodeMaterialInstance(source), facts = []
+  const note = (...values) => facts.push(...values.map(Number))
+  note(m.isNodeMaterialInstance, m.isNodeMaterial, m.isMeshStandardNodeMaterial, m.nodeMaterial === source, m.type === 'NodeMaterialInstance', m.name === 'source', m.uuid === source.uuid, m.color.getHex(), m.roughness * 100, m.colorNode === node)
+  // The instance shares the Color object in r188, so an app sets a new one.
+  m.color = new THREE.Color(0xff0000)
+  m.roughness = 0.75
+  note(source.color.getHex(), source.roughness * 100)
+  source.needsUpdate = true
+  note(m.version, source.version)
+  m.needsUpdate = true
+  m.version = 9
+  note(m.version, source.version)
+  source.colorNode = null
+  source.emissiveNode = node
+  note(m.colorNode === null, m.emissiveNode === node, m.customProgramCacheKey() === source.uuid + ',' + source.version)
+  const copy = m.clone()
+  note(copy.isNodeMaterialInstance, copy.nodeMaterial === source, copy.color.getHex(), copy.roughness * 100, copy === m)
+  const other = new THREE.NodeMaterialInstance(new THREE.MeshStandardNodeMaterial())
+  other.copy(m)
+  note(other.nodeMaterial === source, other.color.getHex(), other.emissiveNode === node, source.isNodeMaterialInstance === true)
+  const at = e.blood_alloc(facts.length * 8, 8), count = e.instanceFacts(at, facts.length)
+  assert.deepEqual([...new Float64Array(e.memory.buffer, at, count)].map(v => Math.round(v * 1e6) / 1e6), facts.map(v => Math.round(v * 1e6) / 1e6), 'NodeMaterialInstance')
+  total += count
 }
 // The first material of a fresh runtime has row 0: the scene override slot must not read it as empty.
 const fresh = (await WebAssembly.instantiate(wasmModule)).exports

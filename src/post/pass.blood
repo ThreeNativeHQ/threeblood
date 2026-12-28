@@ -76,9 +76,70 @@ priv struct PassTexture { name: str, now: Texture, before: Option<Texture> = .No
 priv struct PassData {
     scope: str, scene: Object3D, camera: Object3D, target: RenderTarget, options: PassOptions, feed: u32 = 0
     textures: Vec<PassTexture> = [], near: tsl.Node, far: tsl.Node
-    overrideMaterial: Option<Material> = .None, transparent: bool = true, opaque: bool = true, mrt: Option<MRTNode> = .None
+    overrideMaterial: Option<Material> = .None, transparent: bool = true, opaque: bool = true, mrt: Option<MRTNode> = .None, contextNode: Option<tsl.Node> = .None
     autoClear: [bool; 4], layers: Option<u32> = .None, scale: f64 = 1.0, name: str = ""
-    viewport: Option<Vector4> = .None, scissor: Option<Vector4> = .None
+    viewport: Option<Vector4> = .None, scissor: Option<Vector4> = .None, outline: Option<ToonOutline> = .None
+    // What r188 reads from a Lighting here: its `enabled`.
+    lighting: Option<bool> = .None
+}
+// r188 ToonOutlinePassNode.js: the nodes of the outlines, their material, and a copy for each material that moves its vertices.
+// ponytail: a copy lives as long as the pass, also when the app disposes its material.
+@derive(Copy) priv struct MovedOutline { source: Material, copy: Material, version: u32 }
+priv struct ToonOutline { colorNode: tsl.Node, thicknessNode: tsl.Node, alphaNode: tsl.Node, plain: Material, moved: Vec<MovedOutline> = [] }
+priv fn outlineMaterial(colorNode: tsl.Node, thicknessNode: tsl.Node, alphaNode: tsl.Node) -> Material {
+    let material = NodeMaterial.new()
+    material.setName("Toon_Outline")
+    material.setSide(BackSide)
+    let place = tsl.cameraProjectionMatrix.mul(tsl.modelViewMatrix)
+    let at = place.mul(tsl.vec4(tsl.positionLocal, tsl.float(1f64)))
+    let out = place.mul(tsl.vec4(tsl.positionLocal.sub(tsl.normalLocal), tsl.float(1f64)))
+    material.setVertexNode(.Some(at.add(tsl.normalize(at.sub(out)).mul(thicknessNode).mul(at.w()))))
+    material.setColorNode(.Some(tsl.vec4(colorNode, if alphaNode == tsl.NONE { tsl.float(1f64) } else { alphaNode })))
+    if alphaNode != tsl.NONE { material.setTransparent(true) }
+    material
+}
+fn openOutlines(p: PassNode, colorNode: tsl.Node, thicknessNode: tsl.Node, alphaNode: tsl.Node) {
+    let outline = ToonOutline { colorNode, thicknessNode, alphaNode, plain: outlineMaterial(colorNode, thicknessNode, alphaNode) }
+    passData(p).edit { d => { d.outline = .Some(outline.clone()); d.name = "Outline Pass" } }
+}
+priv fn toonOutlineOf(p: PassNode, material: Material) -> Material {
+    let outline = (passData(p).edit { d => d.outline.clone() }) ?? return material
+    if material.positionNode() is .None { return outline.plain }
+    let version = material.version()
+    for i: u64 in 0..outline.moved.len() {
+        let known = outline.moved[i]
+        if known.source != material { continue }
+        if known.version != version {
+            known.copy.setPositionNode(material.positionNode())
+            known.version = version
+            outline.moved[i] = known
+            passData(p).edit { d => d.outline = .Some(outline.clone()) }
+        }
+        return known.copy
+    }
+    let copy = outlineMaterial(outline.colorNode, outline.thicknessNode, outline.alphaNode)
+    copy.setPositionNode(material.positionNode())
+    outline.moved.push(MovedOutline { source: material, copy, version })
+    passData(p).edit { d => d.outline = .Some(outline.clone()) }
+    copy
+}
+// r188 draws the outline of an object right before the object. All outlines before the scene give the same picture, because the
+// depth test keeps the nearest one. Only the toon materials have an outline.
+// ponytail: it changes the materials and layers of the scene for one more render, in place of a hook for each object.
+priv fn drawOutlines(mut r: WebGPURenderer, p: PassNode, scene: Object3D, camera: Object3D) {
+    let list: Vec<Object3D> = []
+    scene.traverseVisible({ o => if o.isMesh() || o.isLine() || o.isPoints() || o.isSprite() { list.push(o) } })
+    let held: Vec<(Material, u32)> = []
+    for o in list {
+        let material = o.material()
+        held.push((material, o.layers().mask()))
+        if (material.isMeshToonMaterial() || material.isMeshToonNodeMaterial()) && !material.wireframe() { o.setMaterial(toonOutlineOf(p, material)) } else { o.layers().setMask(0) }
+    }
+    r.render(scene, camera)
+    for i: u64 in 0..list.len() {
+        list[i].setMaterial(held[i].0)
+        list[i].layers().setMask(held[i].1)
+    }
 }
 @derive(Copy, Eq) pub struct PassNode { priv id: u64 }
 priv fn passData(p: PassNode) -> std.web.Ref<PassData> { std.web.Ref.from_id<PassData>(p.id) }
@@ -133,6 +194,11 @@ pub fn PassNode.setAutoClearStencil(p: PassNode, value: bool) { passData(p).edit
 pub fn PassNode.name(p: PassNode) -> str { passData(p).edit { d => d.name.clone() } }
 pub fn PassNode.setName(p: PassNode, name: str) { passData(p).edit { d => d.name = name.clone() } }
 pub fn PassNode.setMRT(p: PassNode, mrt: Option<MRTNode>) -> PassNode { passData(p).edit { d => d.mrt = mrt }; p }
+pub fn PassNode.contextNode(p: PassNode) -> Option<tsl.Node> { passData(p).edit { d => d.contextNode } }
+pub fn PassNode.setContextNode(p: PassNode, contextNode: Option<tsl.Node>) { passData(p).edit { d => d.contextNode = contextNode } }
+// The lighting of the pass, or that of the renderer without one.
+pub fn PassNode.lighting(p: PassNode) -> Option<Lighting> { if (passData(p).edit { d => d.lighting }) is .Some(enabled) { .Some(Lighting { enabled }) } else { Option.None } }
+pub fn PassNode.setLighting(p: PassNode, lighting: Option<Lighting>) { let value: Option<bool> = if lighting is .Some(l) { .Some(l.enabled) } else { .None }; passData(p).edit { d => d.lighting = value } }
 pub fn PassNode.getMRT(p: PassNode) -> Option<MRTNode> { passData(p).edit { d => d.mrt } }
 pub fn PassNode.setLayers(p: PassNode, layers: Layers) -> PassNode { passData(p).edit { d => d.layers = .Some(layers.mask) }; p }
 pub fn PassNode.getLayers(p: PassNode) -> Option<Layers> { if (passData(p).edit { d => d.layers }) is .Some(mask) { .Some(Layers { mask }) } else { Option.None } }
@@ -199,6 +265,8 @@ pub fn PassNode.getTextureNode(p: PassNode, name: str = "output") -> tsl.Node {
     passData(p).edit { d => d.textures[at].node = made.0; d.textures[at].place = made.1+1 }
     made.0
 }
+// tsl.passTexture(pass, texture).
+fn passTextureNode(p: PassNode, texture: Texture) -> tsl.Node { feedSlot(passData(p).edit { d => d.feed }, texture).0 }
 pub fn PassNode.getPreviousTextureNode(p: PassNode, name: str = "output") -> tsl.Node {
     let at = p.placeOf(name)
     let known = passData(p).edit { d => d.textures[at].beforeNode }
@@ -274,8 +342,22 @@ priv fn updatePass(mut r: WebGPURenderer, id: u64, setup: bool) {
     r.autoClearStencil = clears[3]
     r.transparent = p.transparent()
     r.opaque = p.opaque()
-    r.render(scene, camera)
+    r.passContext = p.contextNode() ?? tsl.NONE
+    let lit = r.lighting.enabled
+    if (passData(p).edit { d => d.lighting }) is .Some(enabled) { r.lighting.enabled = enabled }
+    if (passData(p).edit { d => d.outline is .Some(_) }) {
+        drawOutlines(mut r, p, scene, camera)
+        // The outlines have the background and the clear values, so the scene keeps the picture.
+        let at = if holds { partOf(scene, SCENE) } else { 0 }
+        let kind = if holds { get64(at+24) } else { 0 }
+        let node = if holds { std.web.load<tsl.Node>(at+184) } else { tsl.NONE }
+        if holds { put64(at+24, 0); std.web.store<tsl.Node>(at+184, tsl.NONE) }
+        r.autoClear = false
+        r.render(scene, camera)
+        if holds { put64(at+24, kind); std.web.store<tsl.Node>(at+184, node) }
+    } else { r.render(scene, camera) }
     if holds { if over is .Some(_) { scene.setOverrideMaterial(before) } }
+    r.lighting.enabled = lit
     r.putState(state)
     camera.layers().setMask(mask)
 }
@@ -287,11 +369,16 @@ pub fn PassNode.compileAsync(p: PassNode, mut renderer: WebGPURenderer) {
     p.setSize(size[0], size[1])
     renderer.setRenderTarget(.Some(p.renderTarget()))
     renderer.mrt = p.getMRT()
+    renderer.passContext = p.contextNode() ?? tsl.NONE
     renderer.compile(p.scene(), p.camera())
     renderer.putState(state)
 }
 pub fn PassNode.dispose(p: PassNode) {
     closeFeed(passData(p).edit { d => d.feed })
+    if (passData(p).edit { d => d.outline.clone() }) is .Some(outline) {
+        outline.plain.dispose()
+        for m in outline.moved { m.copy.dispose() }
+    }
     p.renderTarget().dispose()
     let others: Vec<Texture> = passData(p).edit { d => { let all: Vec<Texture> = []; for t in d.textures { if t.before is .Some(b) { all.push(b) } }; all } }
     for t in others { dropTextureGpu(t) }

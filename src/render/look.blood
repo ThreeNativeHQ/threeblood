@@ -13,6 +13,8 @@ priv const L_NORMAL: u32 = 5
 priv const L_MATCAP: u32 = 6
 // ShadowMaterial draws only the shadows that it receives.
 priv const L_SHADOW: u32 = 7
+// VolumeNodeMaterial: a ray through the box of the geometry.
+priv const L_VOLUME: u32 = 8
 
 // Look.flags.
 priv const LOOK_FLAT: u32 = 1
@@ -57,6 +59,8 @@ priv const FRONT_HALF: u32 = 2
     model: u32 = 0
     maps: u64 = 0
     channels: u64 = 0
+    // Two bits for each map: the components that its format has not.
+    thin: u64 = 0
     flags: u32 = 0
     side: u32 = 0
     blending: u32 = 1
@@ -69,10 +73,13 @@ priv const FRONT_HALF: u32 = 2
     // The blend constant of CustomBlending.
     constant: [f64; 4] = [0.0; 4]
     nodes: Vec<tsl.Node> = []
+    // L_VOLUME: the corners of the box, and the steps of a ray.
+    // ponytail: the shader has the box as constants, so a box that changes makes another shader. An app with such a box needs an object uniform.
+    box: [f64; 7] = [0.0; 7]
 }
 priv fn sameLook(a: Look, b: Look) -> bool {
-    a.model == b.model && a.maps == b.maps && a.channels == b.channels && a.flags == b.flags && a.side == b.side && a.blending == b.blending && a.depthFunc == b.depthFunc
-        && a.blend == b.blend && a.stencil == b.stencil && a.offset == b.offset && a.constant == b.constant && a.nodes == b.nodes
+    a.model == b.model && a.maps == b.maps && a.channels == b.channels && a.thin == b.thin && a.flags == b.flags && a.side == b.side && a.blending == b.blending && a.depthFunc == b.depthFunc
+        && a.blend == b.blend && a.stencil == b.stencil && a.offset == b.offset && a.constant == b.constant && a.nodes == b.nodes && a.box == b.box
 }
 priv fn modelOf(material: Material) -> u32 {
     if material.isMeshStandardMaterial() || material.isMeshStandardNodeMaterial() { return L_PHYSICAL }
@@ -83,19 +90,21 @@ priv fn modelOf(material: Material) -> u32 {
     else if kind == K_MESH_NORMAL_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL { L_NORMAL }
     else if kind == K_MESH_MATCAP_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL { L_MATCAP }
     else if kind == K_SHADOW_MATERIAL || kind == K_SHADOW_NODE_MATERIAL { L_SHADOW }
+    else if kind == K_VOLUME_NODE_MATERIAL { L_VOLUME }
     else { L_BASIC }
 }
 // A layer is on when its amount is above zero or a node gives the amount.
 priv fn layered(material: Material, amount: f64, node: u32) -> bool { amount > 0.0 || matNode(material, node) != tsl.NONE }
 // r188 RenderList.push: these go to the transparent list, because they read the picture behind them.
 priv fn seesThrough(material: Material) -> bool { material.transmission() > 0.0 || matNode(material, N_TRANSMISSION) != tsl.NONE || matNode(material, N_BACKDROP) != tsl.NONE }
-priv fn lookOf(material: Material, mirrored: bool) -> Look {
+priv fn lookOf(material: Material, mirrored: bool, context: tsl.Node = tsl.NONE) -> Look {
     let look = Look { model: modelOf(material), side: material.side(), blending: material.blending(), depthFunc: material.depthFunc() }
     for map: u32 in 0..MAPS {
         let texture = matMapAt(material, map)
         if texture == (Texture {}) { continue }
         look.maps |= 1u64 << map.to_u64()
         look.channels |= std.num.min(texture.channel(), 3).to_u64() << (map*2).to_u64()
+        look.thin |= (4-formatWidth(texture)).to_u64() << (map*2).to_u64()
     }
     // r188 turns the bump map off for a wireframe.
     if material.wireframe() { look.maps &= ~(1u64 << M_BUMP_MAP.to_u64()) }
@@ -127,7 +136,7 @@ priv fn lookOf(material: Material, mirrored: bool) -> Look {
         look.stencil = [material.stencilFunc(), material.stencilRef(), material.stencilFuncMask(), material.stencilWriteMask(), material.stencilFail(), material.stencilZFail(), material.stencilZPass()]
     }
     if material.polygonOffset() { look.offset = [material.polygonOffsetFactor(), material.polygonOffsetUnits()] }
-    if look.model == L_PHYSICAL && (matKindOf(material) == K_MESH_PHYSICAL_MATERIAL || matKindOf(material) == K_MESH_PHYSICAL_NODE_MATERIAL) {
+    if look.model == L_PHYSICAL && (matKindOf(material) == K_MESH_PHYSICAL_MATERIAL || matKindOf(material) == K_MESH_PHYSICAL_NODE_MATERIAL || matKindOf(material) == K_MESH_SSS_NODE_MATERIAL) {
         look.flags |= LOOK_PHYSICAL | (if layered(material, material.clearcoat(), N_CLEARCOAT) { LOOK_CLEARCOAT } else { 0 }) | (if layered(material, material.sheen(), N_SHEEN) { LOOK_SHEEN } else { 0 })
             | (if layered(material, material.iridescence(), N_IRIDESCENCE) { LOOK_IRIDESCENCE } else { 0 }) | (if layered(material, material.anisotropy(), N_ANISOTROPY) { LOOK_ANISOTROPY } else { 0 })
             | (if layered(material, material.retroreflectivity(), N_RETROREFLECTIVITY) { LOOK_RETRO } else { 0 }) | (if layered(material, material.transmission(), N_TRANSMISSION) { LOOK_TRANSMISSION | (if layered(material, material.dispersion(), N_DISPERSION) { LOOK_DISPERSION } else { 0 }) | (if look.side == DoubleSide && !material.forceSinglePass() { LOOK_TWO_PASS } else { 0 }) } else { 0 })
@@ -135,6 +144,11 @@ priv fn lookOf(material: Material, mirrored: bool) -> Look {
     }
     // Without the empty places at the end.
     let nodes = matNodes(material)
+    let own = modelIn(nodes)
+    if own.id != 0 { look.flags &= ~own.layersOff() }
+    // r188 setupLighting: a list with lights also lights a material whose `lights` is false. LightingModel and lightsNode can both ask for it.
+    if material.lightsNode() is .Some(list) { if list.hasLights() { look.flags &= ~LOOK_UNLIT } else if !material.lights() { look.flags |= LOOK_UNLIT } }
+    addContext(mut nodes, context, material.transparent())
     let count = nodes.len()
     while count != 0 && nodes[count-1] == tsl.NONE { count -= 1 }
     for i: u64 in 0..count { look.nodes.push(nodes[i]) }
@@ -155,6 +169,8 @@ fn Look.compare(look: Look, reversed: bool) -> str {
 // True when the order of the opaque draws shows in the picture.
 fn Look.layers(look: Look) -> bool { look.flags & (LOOK_NO_DEPTH_TEST | LOOK_NO_DEPTH_WRITE | LOOK_STENCIL) != 0 || look.blending != NormalBlending || look.depthFunc != LessEqualDepth }
 // A look with textures or nodes has its own buffer and bind group for each material.
+// The lighting model of an app, or one with the id 0.
+fn Look.hooks(look: Look) -> LightingModel { modelIn(look.nodes) }
 fn Look.single(look: Look) -> bool { look.maps != 0 || look.nodes.len() != 0 || look.flags & (LOOK_PHYSICAL | LOOK_SKY_NODE) != 0 }
 fn Look.node(look: Look, index: u32) -> tsl.Node { if index.to_u64() < look.nodes.len() { look.nodes[index.to_u64()] } else { tsl.NONE } }
 // The nodes of the app in place of the values of lines, sprites and points.
@@ -177,6 +193,8 @@ fn Look.cuts(look: Look, tested: bool) -> bool {
     false
 }
 // The number of a look.
+// Vertex colors that the vertex buffer of look 0 does not have: of a skinned or morphed mesh, or with an alpha that shows.
+const LOOK_TINTED: u32 = 1 << 26
 fn GpuCache.look(mut c: GpuCache, look: Look) -> u32 {
     if c.looks.len() == 0 {
         c.looks.push(Look {})
