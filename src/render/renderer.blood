@@ -7,7 +7,7 @@ pub const SRGBColorSpace: str = "srgb"
 pub struct WebGPURendererParameters {
     alpha: bool = true, depth: bool = true, stencil: bool = false, antialias: bool = false, samples: u32 = 0, reversedDepthBuffer: bool = false
 }
-pub struct ShadowMap { pub enabled: bool = false }
+pub struct ShadowMap { pub enabled: bool = false, pub type: u32 = PCFShadowMap }
 
 // renderer.info, as r188 Info.js. A frame of the SDK resets the counts of the frame when autoReset is true.
 pub struct InfoRender { calls: u32 = 0, frameCalls: u32 = 0, drawCalls: u32 = 0, triangles: f64 = 0.0, points: f64 = 0.0, lines: f64 = 0.0 }
@@ -294,9 +294,9 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     clip.multiplyMatrices(projection, view)
     let e = camera.matrixWorld().get().elements
     let position = Vector3.new(e[12], e[13], e[14])
-    let layers = 0u32
-    let mapSize = 512u32
     let shadows = r.shadowMap.enabled
+    f.lights.vsm = shadows && r.shadowMap.type == VSMShadowMap
+    f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let call = 0u32
     cacheRef().edit { c =>
         c.calls += 1
@@ -304,15 +304,9 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         c.refresh()
         f.collect(mut c, scene, camera)
         if lights != scene { f.lightsOf(lights, camera) }
-        let casts = false
-        if f.sun is .Some(sun) {
-            mapSize = sun.shadow().mapSize().x().to_u32()
-            casts = sun.castShadow() && shadows
-        }
-        litFrame(mut f.values, camera, f.ambient, f.sun, casts, mut f.cascades)
-        layers = std.num.min(f.cascades.len(), 4).to_u32()
-        if !f.hooked { for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) } }
-        f.pass(c, clip, false, reversed, callbacks)
+        f.lights.plan(mut c, camera, projection, view, shadows)
+        if !f.hooked { f.castShadows(mut c) }
+        f.pass(c, clip, 0, reversed, callbacks)
     }
     // All callbacks run before the passes of this call, in draw order, so a nested render draws first. Each draw uses what
     // the callbacks before it leave, as in r188.
@@ -342,7 +336,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         // The shadow passes come first, with the geometries that the callbacks left.
         f.ends.clear()
         cacheRef().edit { c =>
-            for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) }
+            f.castShadows(mut c)
             let start = f.runs.len()
             for i: u64 in 0..f.late.len() {
                 let d = f.late[i]
@@ -353,21 +347,23 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         f.ends.push(f.runs.len())
     }
 
-    if draw { drawPasses(mut r, move f, scene, camera, layers, mapSize, projection, view, position) }
+    if draw { drawPasses(mut r, move f, scene, camera, projection, view, position) }
     else {
-        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (layers << V_CASCADES)
+        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode << V_CASCADES)
         cacheRef().edit { c =>
-            for i: u64 in 0..f.runs.len() { let _ = c.pipe(c.keyOf(f, i, if layers != 0 && i < f.ends[layers.to_u64()-1] { V_DEPTH } else { state })) }
+            let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
+            for i: u64 in 0..f.runs.len() { let _ = c.pipe(c.keyOf(f, i, if i < picture { f.lights.depthState() } else { state })) }
+            c.forgetShadows()
         }
         r.frame = move f
     }
 }
-priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, camera: Object3D, layers: u32, mapSize: u32, projection: Matrix4, view: Matrix4, position: Vector3) {
+priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, camera: Object3D, projection: Matrix4, view: Matrix4, position: Vector3) {
     let f = move frame
     let reversed = camera.reversedDepth()
     let size = r.pixels()
     let visible = size[0] != 0 && size[1] != 0
-    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (layers << V_CASCADES)
+    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode << V_CASCADES)
     let clear = [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha]
     let force = false
     if hasState(scene, SCENE) && scene.background() is .Some(color) { clear = [color.r(), color.g(), color.b(), 1.0]; force = true }
@@ -376,6 +372,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     // A camera can have reversed depth of its own, without the parameter of the renderer.
     if reversed { target.far = 1.0-r.canvas.clearDepthValue }
     r.place(mut target, size)
+    let layers = f.lights.drawn()
     r.info.calls += 1+layers
     r.info.render.calls += 1+layers
     r.info.render.frameCalls += 1+layers
@@ -394,34 +391,19 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
         c.orders[c.renders] = move order
         c.renders += 1
         if visible {
-            if layers != 0 { c.openShadow(mapSize, layers) }
             if c.nodes is .None { c.nodes = .Some(openShaderNodes()) }
-            if c.nodes is .Some(n) {
-                let v = f.values.view_of()
-                n.ambient.setValue(f.ambient)
-                n.sun.setValue(Color { r: v[36].to_f64(), g: v[37].to_f64(), b: v[38].to_f64() })
-                n.direction.setValue(Vector3.new(v[40].to_f64(), v[41].to_f64(), v[42].to_f64()))
-                n.shadow.setValue(vector4(v[44].to_f64(), v[45].to_f64(), v[120].to_f64(), v[128].to_f64()))
-                for i: u64 in 0..layers.to_u64() {
-                    n.cascades[i].matrix.setValue(f.cascades[i].matrix)
-                    n.cascades[i].range.setValue(vector4(f.cascades[i].start, f.cascades[i].end, f.cascades[i].bias, 0.0))
-                }
-            }
+            let lights = c.lightGroup(f, c.renders-1)
             let from = 0u64
-            let last = layers.to_u64()
+            let last = f.lights.passes.len()
             for i: u64 in 0..last+1 {
                 let end = f.ends[i]
-                if i < last { c.setPassNodes(f.cascades[i].clip, Matrix4.new(), position) } else { c.setPassNodes(projection, view, position) }
-                c.prepare(mut f, from, end, if i < last { V_DEPTH } else { state })
+                if i < last { c.setPassNodes(f.lights.views[f.lights.passes[i].view].clip, Matrix4.new(), position) } else { c.setPassNodes(projection, view, position) }
+                c.prepare(mut f, from, end, if i < last { f.lights.depthState() } else { state })
                 from = end
             }
-            from = 0
-            for i: u64 in 0..last+1 {
-                let to = if i < last { Target { depth: c.shadowViews[i] } } else { target }
-                c.drawPass(f, from, f.ends[i], rows, to, if i < last { 0 } else { f.tested })
-                from = f.ends[i]
-            }
-        }
+            c.drawShadows(f, rows)
+            c.drawPass(f, if last == 0 { 0 } else { f.ends[last-1] }, f.ends[last], rows, target, f.tested, lights)
+        } else { c.forgetShadows() }
     }
     r.info.memory = cacheRef().edit { c => InfoMemory { geometries: c.held, programs: (c.pipes.len()*2).to_u32() } }
     r.info.render.drawCalls += f.rules.drawCalls
@@ -457,6 +439,7 @@ pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
         c.stage.used = 0
         c.passes = 0
         c.renders = 0
+        c.shadows.used = 0
     }
     count
 }

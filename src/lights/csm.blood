@@ -4,10 +4,6 @@ namespace three
 // cascade index, and its world-to-shadow-texture and world-to-light-clip matrices.
 pub struct Cascade { start: f64 = 0.0, end: f64 = 0.0, bias: f64 = 0.0, matrix: Matrix4, clip: Matrix4 }
 
-// r188 DirectionalLightShadow camera defaults.
-const SHADOW_NEAR: f64 = 0.5
-const SHADOW_FAR: f64 = 500.0
-
 // WebGPU clip z is 0..1, so the bias keeps z instead of scaling it.
 priv fn shadowBias() -> Matrix4 {
     Matrix4 { elements: [0.5,0.0,0.0,0.0, 0.0,0.5,0.0,0.0, 0.0,0.0,1.0,0.0, 0.5,0.5,0.0,1.0] }
@@ -15,7 +11,7 @@ priv fn shadowBias() -> Matrix4 {
 
 // Ports CSMFrustum and CSMShadowNode's _updateShadowBounds and updateBefore, fade off.
 // projection is the camera's projection with WebGPU clip depth 0..1.
-priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, target: Vector3, mapTexels: u32, bias: f64, node: CSMShadowNode, mut out: Vec<Cascade>) {
+priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, target: Vector3, mapTexels: u32, shadow: LightShadow, node: CSMShadowNode, mut out: Vec<Cascade>) {
     let inverse = projection.clone()
     inverse.invert()
     let corners: [[f64; 2]; 4] = [[1.0, 1.0], [1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0]]
@@ -88,12 +84,12 @@ priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3,
         let cameraView = cameraWorld.clone()
         cameraView.invert()
         let shadowProjection = Matrix4.new()
-        shadowProjection.makeOrthographic(left, right, top, bottom, SHADOW_NEAR, SHADOW_FAR, WebGPUCoordinateSystem)
+        shadowProjection.makeOrthographic(left, right, top, bottom, shadow.camera().near(), shadow.camera().far(), WebGPUCoordinateSystem)
         let clip = Matrix4.new()
         clip.multiplyMatrices(shadowProjection, cameraView)
         let matrix = Matrix4.new()
         matrix.multiplyMatrices(biasMatrix, clip)
         let start = if i == 0 { 0.0 } else { node.breaks[i-1] }
-        out.push(move Cascade { start, end: node.breaks[i], bias: bias * (i + 1).to_f64(), matrix: move matrix, clip: move clip })
+        out.push(move Cascade { start, end: node.breaks[i], bias: shadow.bias() * (i + 1).to_f64(), matrix: move matrix, clip: move clip })
     }
 }

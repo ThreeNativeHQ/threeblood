@@ -15,6 +15,8 @@ priv const I_CASTS: u32 = 2
 priv const I_SKINNED: u32 = 4
 priv const I_TRANSPARENT: u32 = 8
 priv const I_USED: u32 = 16
+// A caster that moves, in place of I_CASTS.
+priv const I_MOVES: u32 = 32
 
 // One draw of a pass: an item, and what the sort needs.
 @derive(Copy) priv struct Draw { batch: u32, row: u32, tie: u32, groupOrder: f64, renderOrder: f64, z: f64 }
@@ -45,18 +47,15 @@ priv const I_USED: u32 = 16
     counts: Vec<u32> = []
     order: Vec<u32> = []
     runs: Vec<Run> = []
-    // The end of each pass in runs. The cascades come first.
+    // The end of each pass in runs. The shadow maps come first.
     ends: Vec<u64> = []
     hooked: bool = false
     // The bone rows of all rigs, and the first row of each rig.
     bones: Vec<f32> = []
     rigs: Map<u64, u32> = Map.new()
     posed: Vec<[f64; 4]> = []
-    values: Vec<f32> = []
     calls: Vec<Call> = []
-    cascades: Vec<Cascade> = []
-    ambient: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
-    sun: Option<Object3D> = .None
+    lights: LightList = LightList {}
     // How many items have occlusionTest.
     tested: u32 = 0
     // True when an item has a group order or a render order.
@@ -77,8 +76,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.late.clear()
     f.bones.clear()
     f.rigs.clear()
-    f.ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
-    f.sun = .None
+    f.lights.clear()
     f.ordered = false
     f.tested = 0
     f.rules.drawCalls = 0
@@ -107,7 +105,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             if state & GROUP != 0 && shown { inner.order = std.web.load<f64>(page+RENDER_ORDER+i*8) }
             if state & CLIPPING != 0 && shown { inner.clip = f.clip(node, scope.clip) }
             if state & LEVELS != 0 && shown && node.autoUpdate() { node.update(camera) }
-            if shown { f.light(node, state) }
+            if shown && state & (AMBIENT | DIRECTIONAL) != 0 { f.lights.nodes.push(node) }
             f.scopes.push(scope)
             scope = inner
         }
@@ -115,18 +113,10 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         at += 1
     }
 }
-// ponytail: one ambient and one directional light, as before. PRD-019 adds the light list.
-fn Frame.light(mut f: Frame, node: Object3D, state: u32) {
-    if state & AMBIENT != 0 {
-        let color = node.color()
-        f.ambient = Color { r: color.r()*node.intensity(), g: color.g()*node.intensity(), b: color.b()*node.intensity() }
-    }
-    if state & DIRECTIONAL != 0 { f.sun = .Some(node) }
-}
 // renderer.compile(scene, camera, targetScene) uses the lights of the target scene too.
 fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let layers = camera.layers().get()
-    scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 { f.light(node, get32(cell(node, STATE, 4))) } }
+    scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 && hasState(node, AMBIENT | DIRECTIONAL) { f.lights.nodes.push(node) } }
 }
 @overflow(wrap) fn Frame.mesh(mut f: Frame, mut c: GpuCache, page: u64, i: u64, index: u32, state: u32, scope: Scope, override: Option<Material>) {
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
@@ -171,7 +161,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
         index, batch: memo.batch, clip: scope.clip, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
-        flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & CAST_SHADOW != 0 { I_CASTS } else { 0 })
+        flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & (if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0 { I_CASTS } else { 0 })
             | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
@@ -326,9 +316,10 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
 // and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
 // With a render callback, the picture pass goes to `late` in the full order of r188, because a callback can change the
-// draws after it.
-@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, shadow: bool, reversed: bool, callbacks: u64 = 0) {
+// draws after it. `casters` has I_CASTS, I_MOVES or both for a shadow map, and 0 for the picture.
+@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, casters: u32, reversed: bool, callbacks: u64 = 0) {
     let planes = frustumFor(clip)
+    let shadow = casters != 0
     let m = clip.elements
     let table = get64(nodeStore()+TABLE)
     let first = f.runs.len()
@@ -340,7 +331,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
         f.draws.clear()
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
-            if shadow { if part == 1 || item.flags & I_CASTS == 0 { continue } }
+            if shadow { if part == 1 || item.flags & casters == 0 { continue } }
             else if item.flags & I_TRANSPARENT != wanted { continue }
             if item.flags & I_CULLED != 0 {
                 let inside = true
@@ -443,7 +434,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u32) -> u32 {
         let pass = if state & V_DEPTH != 0 { 1u64 } else { 0u64 }
         variant |= (clip.union[pass] << V_UNION) | (clip.inter[pass] << V_INTERSECTION)
     }
-    // A shadow map needs no color, and only a mesh that receives shadows reads the cascades.
+    // A shadow map needs no color, and only a mesh that receives shadows reads them.
     if state & V_DEPTH != 0 { return state | (variant & (V_INSTANCED | V_SKINNED | V_POOLED | V_CLIPPED)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u32 << V_CASCADES) }
@@ -489,11 +480,18 @@ fn GpuCache.beginTarget(mut c: GpuCache, target: Target, queries: gpu.QuerySet =
     gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear, loadOp: loadOf(target, 1) }],
         gpu.DepthStencilAttachment { view: target.depth, depthLoadOp: loadOf(target, 2), depthClearValue: target.far, stencil: target.stencil, stencilLoadOp: loadOf(target, 4), stencilClearValue: target.stencilClear }, queries, times)
 }
-fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target, tested: u32) {
+fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target, tested: u32, lights: gpu.BindGroup) {
     let queries = if tested != 0 { c.openOcclusion(tested) } else { 0u64 }
     c.beginTarget(target, if tested != 0 { c.hides[queries].set } else { gpu.QuerySet {} })
     if target.placed { let v = target.view; gpu.setViewport(v[0], v[1], v[2], v[3], v[4], v[5]) }
     if target.cropped { gpu.setScissorRect(target.cut[0], target.cut[1], target.cut[2], target.cut[3]) }
+    gpu.setBindGroup(3, lights)
+    c.drawRuns(f, from, end, order, true, tested, queries)
+    gpu.endPass()
+    if tested != 0 { c.closeOcclusion(queries) }
+}
+// The runs of one camera, in a pass that is open.
+fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, colors: bool, tested: u32, queries: u64) {
     let pipeline: u32 = 0xffffffff
     let view: u32 = 0
     let geometry: u32 = 0
@@ -526,13 +524,11 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         }
         if instanced {
             gpu.setVertexBuffer(2, gpu.Buffer { id: (call.instances & 0xffffffff).to_u32() })
-            if b.key.variant & V_COLOR != 0 && target.color.id != 0 { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
+            if b.key.variant & V_COLOR != 0 && colors { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
             gpu.drawIndexed(run.range[1], nodeAt(b.key.node-1).count(), run.range[0])
         } else { gpu.drawIndexed(run.range[1], run.count, run.range[0], 0, run.start) }
         if asks { gpu.endOcclusionQuery() }
     }
-    gpu.endPass()
-    if tested != 0 { c.closeOcclusion(queries) }
 }
 
 fn GpuCache.setPassNodes(mut c: GpuCache, projection: Matrix4, view: Matrix4, position: Vector3) {
