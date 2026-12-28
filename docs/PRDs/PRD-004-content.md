@@ -1,16 +1,24 @@
-# PRD-004 — Ship a playable third-person arena in Blood
+# PRD-004 — GLTFLoader and the arena on the public API
 
 **Status:** IN PROGRESS
 **Priority:** P1 — Real assets exercise more of the public interface than procedural geometry.
-**Complexity:** 9 (HIGH)
+**Complexity:** 6 (MEDIUM)
 **Owner:** ThreeBlood engineering
-**Depends on:** PRD-003
+**Depends on:** PRD-003, PRD-014, PRD-015, PRD-016, PRD-017, PRD-018, PRD-019
+**Lane:** leanpi. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../api/PRD-004.md)
 
 ## Context
 
 Loading, animation and picking share identities. A loader can produce a correct first frame yet break subsequent updates or retain GPU memory.
 
 ## Solution
+
+**What changes for v1.** `GLTFLoader.load` returns scene handles, attributes, textures, materials and clips of the public API. The loader accepts the full glTF 2.0 core and the extensions of the work list, not one fixed file shape.
+
+The first arena drew through its own WebGPU host. João removed it on 2026-12-28. Build the game again with public names only: `WebGPURenderer`, `GLTFLoader`, `AnimationMixer`, `DirectionalLight` with shadows, `Raycaster` and `Timer`. The old game rules are in git at `b8b8770:examples/arena/game.blood`, with their test at `b8b8770:test/game.mjs`. Reuse them.
+
+DRACO and KTX2 decode in Blood or in a Rust and Wasm library that both hosts package. Record the choice and its size.
 
 Use a small licensed local GLB with textured skin, multiple clips and shared geometry. Queue browser fetch and decode work in the command stream. Deliver bounded completions with request generations. Keep parsing, interpolation, hit testing and application callbacks in Blood.
 
@@ -24,9 +32,12 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 - [x] AC-1 [local] A Blood app loads the fixture with matching hierarchy and resource sharing. — proof: `node test/assets.mjs` — Evidence: Chromium r188 GLTFLoader and Wasm matched Warden hierarchy, geometry and shared materials.
 - [x] AC-2 [local] Animated poses and sorted hit results match the r188 WebGPU replay. — proof: `node test/playback.mjs` — Evidence: 22 poses rendered on r188 WebGPU. Bone matrices and 4994 rays matched, including 1398 hits and 465 rays with multiple sorted hits. Worst relative error 4.7e-13.
-- [x] AC-3 [local] A Blood-only build passes a scripted arena run from spawn through combat to restart. — proof: `node test/arena.mjs` — Evidence: Clean external build of Sunspire in Chromium at 1920×1080. Scripted keyboard input won 8/8 at 100 HP, restarted, lost and restarted over 1852 controlled frames. Two additional frames verified that releasing ArrowUp preserves held W. An injected frame failure followed by pagehide released the app once.
+- [x] AC-3 [local] A Blood-only build passes a scripted arena run from spawn through combat to restart. — proof: `node test/arena.mjs` — Evidence: Clean external build of Sunspire in Chromium at 1920×1080. Scripted keyboard input won 8/8 at 100 HP, restarted, lost and restarted over 1852 controlled frames. Two additional frames verified that releasing ArrowUp preserves held W. An injected frame failure followed by pagehide released the app once. This was the removed host. AC-6 repeats it on the public API.
 - [x] AC-4 [local] Stale completions cannot resurrect disposed assets. — proof: `node test/assets.mjs` — Evidence: Generation tests rejected superseded fetch and decode responses after disposal.
-- [ ] AC-5 [local] The arena sustains 120 FPS at 1080p under the README bridge and p95 limits. — proof: `node test/arena.mjs` — Evidence: pending.
+- [ ] AC-5 [local] Eight animated enemies, shadows and the court render at 1920×1080 with a p95 frame time of at most 8.33 ms on the RTX 2080, without a display limit, and not slower than the same r188 scene. — proof: `BENCH=1 node test/arena.mjs` — Evidence: pending.
+- [ ] AC-6 [local] The arena on the public API passes the scripted fight from spawn to restart in the browser and natively, and imports no arena code from a host. — proof: `node test/arena.mjs` — Evidence: pending.
+- [ ] AC-7 [local] Eight Khronos sample models (static, animated, skinned, morph, sparse, KTX2, DRACO, extensions) give the r188 hierarchy, attributes and pictures. — proof: `node test/gltf.mjs` — Evidence: pending.
+- [ ] AC-8 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 004` — Evidence: pending.
 
 ## Integration Ledger
 
@@ -46,21 +57,23 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 - [x] Asset lifecycle passes through Blood GLTFLoader → scene.add — proof: `node test/assets.mjs` — covers AC-1, AC-4.
 
-#### Phase 2: Interaction
+#### Phase 2: Full loader
 
-**Status:** IN PROGRESS
-**Files:** src/animation/, src/objects/, src/core/raycaster.blood, test/playback.mjs
-**Implementation:** Advance fixed times, crossfade animation clips and cast rays from the camera.
+**Status:** NOT STARTED
+**Files this lane owns:** `src/loaders/gltf.blood`, `src/loaders/schema.blood`, `src/loaders/sample.blood`, `src/loaders/validate.blood`, `src/loaders/draco.blood`, `src/loaders/ktx2.blood`, `test/gltf.mjs`, `test/gltf/`, `test/assets.mjs`, `test/assets/`
+**Implementation:** Return public handles. Then the extensions, DRACO and KTX2.
 
-- [ ] Interaction passes through Blood AnimationMixer → Raycaster → render — proof: `node test/playback.mjs` — covers AC-2.
+- [ ] Loaded models match r188 — proof: `node test/gltf.mjs && node test/assets.mjs` — covers AC-2, AC-7, AC-8.
 
-#### Phase 3: Arena release
+#### Phase 3: Arena
 
-**Status:** IN PROGRESS
-**Files:** examples/arena/, api/r188/, test/arena.mjs
-**Implementation:** Build a third-person follow camera, movement, attack, enemy pursuit and restart. Require visible dynamic shadows and working input. Replay the same seeded fight at full resolution in both engines. Proposed fixture uses eight enemies and a 60-second measured run per pair after warmup. Require median presented throughput of at least 120 FPS across seven runs. Count distinct presented frames, excluding duplicates. Review captures and trace callbacks. Verify every arena API against the inventory. Record any missing device capability as unverified.
+**Status:** NOT STARTED
+**Files:** `examples/arena/`, `test/arena.mjs`, `test/game.mjs`
+**Implementation:** Third-person camera, movement, attack, enemy pursuit and restart. Replay the same seeded fight in r188. Save a picture and a short video for João in `~/Downloads/threeblood-arena/`.
 
-- [ ] Arena release passes through Blood arena → WebGPU presentation — proof: `node test/arena.mjs` — covers AC-3, AC-5.
+- [ ] The arena runs on the public API in the browser and natively — proof: `node test/arena.mjs` — covers AC-3, AC-5, AC-6.
+
+## Notes on the removed first version
 
 The arena uses the SDK's specialized WebGPU host for an instanced skinned mesh and a shadow pass. The game, poses, court geometry and camera live in Blood. The renderer does not yet expose this path via the general Three.js material and lighting API. The arena uses the same AnimationMixer and bone palette as the playback test. The Blood test checks the bone palette immediately after picking. The r188 test submits a WebGPU render before reading the joint transforms. The arena itself does not yet consume pick results.
 

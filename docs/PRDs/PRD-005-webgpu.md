@@ -1,67 +1,70 @@
-# PRD-005 — WebGPU and typed shader graphs
+# PRD-005 — Node graph and WGSL builder
 
-**Status:** NOT STARTED  
-**Priority:** P2 — The WebGPU and TSL interfaces need independent parity checks.  
-**Complexity:** 9 (HIGH)  
-**Owner:** ThreeBlood engineering  
-**Depends on:** PRD-004
+**Status:** NOT STARTED
+**Priority:** P1 — Every material, light and effect is a node graph, so this decides how fast the port can grow.
+**Complexity:** 9 (HIGH)
+**Owner:** ThreeBlood engineering
+**Depends on:** PRD-011
+**Lane:** opus. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../api/PRD-005.md)
 
 ## Context
 
-The r188 common Renderer rejects render before initialization. TSL builds graphs using dynamic JS conventions. Matching names alone cannot prove shader semantics.
+Shaders are hand-written files today. r188 builds every material from TSL nodes. TSL uses JavaScript proxies, closures and operator-like methods, and Blood has none of these.
 
 ## Solution
 
-Use the same Blood graph, scene and command stream. Reuse the PRD-003 WebGPU decoder. Lower Blood shader graphs to WGSL. Preserve shared types across namespaces. Map dynamic swizzles and operators to compilable Blood expressions and document discrepancies. Require a WebGPU device.
+A node is a `Copy` handle: an index in one graph arena on `std.web.root(4)`. One arena row holds the operation, type, inputs and constant.
 
-Apply the [r188 compatibility and measurement rules](README.md).
+- `Fn`, `If`, `Loop` and `Switch` take scoped Blood closures. They run once and record a graph.
+- `color.mul(0.5).add(uv().x)` chains, because node handles are `Copy`. Numbers, vectors, colors and textures convert to nodes through one `IntoNode` trait. Swizzles are fields that PRD-002 lowers, or methods until then.
+- The builder walks the graph once: type check, common subexpressions, stage split with varyings, then WGSL text, bind groups and vertex layout.
+- A pipeline key holds the graph shape and the render state, and leaves out uniform values. Equal graphs from two materials share one pipeline.
+- Type errors name the operation that caused them.
+- Put TSL names in their own Blood namespace, as `three/tsl` is a separate module. Prove the import spelling with a compiler probe first and record it here.
+- The builder output is text plus layout, so this lane needs no executor. Validate the text with the browser compiler and with `naga` natively.
+
+**Files this lane owns:** `src/nodes/core/`, `src/nodes/builder/`, `src/tsl.blood`, `test/graphs.mjs`, `test/graphs/`
 
 ## Non-Goals
 
-- Native graphics backends.
+- The function library (PRD-021) and lighting models (PRD-018).
+- Drawing a scene. PRD-003 connects the builder to the renderer.
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Blood examples produce matching reference outputs. — proof: `node test/graphs.mjs` — Evidence: pending.
-- [ ] AC-2 [local] Early render fails as in r188. — proof: `node test/gpu-life.mjs` — Evidence: pending.
-- [ ] AC-3 [shared · engineering CI gpu-render] Hardware captures and compute output match r188. — proof: `node test/gpu-render.mjs` — Evidence: pending.
-- [ ] AC-4 [local] Simulated loss discards stale handles. — proof: `node test/gpu-life.mjs` — Evidence: pending.
-- [ ] AC-5 [shared · engineering CI gpu-render] The hardware run meets the README performance budgets. — proof: `node test/gpu-render.mjs` — Evidence: pending.
-
-## Blocked on
-
-- AC-3 and AC-5 require a verified WebGPU browser runner. Engineering provisions gpu-render and records adapter, driver and run link in this PRD.
+- [ ] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 005` — Evidence: pending.
+- [ ] AC-2 [local] Graphs with constants, uniforms, attributes, varyings, swizzles, `If`, `Loop`, `Fn` calls and texture samples compile without a warning in Chromium and in `naga`. — proof: `node test/graphs.mjs` — Evidence: pending.
+- [ ] AC-3 [local] Compute versions of those graphs give the numbers of the same r188 TSL code on the same adapter, within 1e-5 relative error. — proof: `node test/graphs.mjs` — Evidence: pending.
+- [ ] AC-4 [local] A changed uniform value keeps the pipeline key, and a changed graph changes it. — proof: `node test/graphs.mjs` — Evidence: pending.
+- [ ] AC-5 [local] A type error names the wrong operation. — proof: `node test/graphs.mjs` — Evidence: pending.
+- [ ] AC-6 [local] Building the standard material graph takes at most 1 ms at p50, and a cached lookup allocates no memory. — proof: `node test/graphs.mjs` — Evidence: pending.
 
 ## Integration Ledger
 
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
-| Graph semantics | Blood TSL → shader generation | src/tsl/ | AC-1 |
-| Initialization and recovery | Blood WebGPURenderer.init → render | src/render/webgpu.blood | AC-2, AC-4 |
-| Hardware rendering | WebGPU browser → adapter | examples/gpu/ | AC-3, AC-5 |
+| Shader graphs | Blood TSL → builder → WGSL text and layout | New. PRD-003 uses it | AC-3 |
 
 ## Execution Phases
 
-#### Phase 1: Graph semantics
+#### Phase 1: Graph
 
-**Status:** NOT STARTED  
-**Files:** src/tsl/, src/nodes/, test/graphs.mjs  
-**Implementation:** A changed uniform reuses its pipeline and a type error points to the offending graph operation. Compile constants, uniforms, texture sampling, swizzles, control flow and compute graphs. Compare deterministic outputs and diagnostics. Cache shader variants independently of uniform values.
+**Status:** NOT STARTED
+**Implementation:** Node arena, types, `IntoNode`, operators, functions, control flow.
 
-- [ ] Graph semantics passes through Blood TSL → shader generation — proof: `node test/graphs.mjs` — covers AC-1.
+- [ ] The graph records and checks types — proof: `node test/graphs.mjs` — covers AC-1, AC-5.
 
-#### Phase 2: Initialization and recovery
+#### Phase 2: Builder
 
-**Status:** NOT STARTED  
-**Files:** src/render/webgpu.blood, host/web/gpu/, test/gpu-life.mjs  
-**Implementation:** Reject unsupported devices explicitly. Return async completion via input batches. Exercise early render, adapter rejection and device loss. Keep invalid resources out of replay.
+**Status:** NOT STARTED
+**Implementation:** WGSL, bindings, varyings, keys.
 
-- [ ] Initialization and recovery passes through Blood WebGPURenderer.init → render — proof: `node test/gpu-life.mjs` — covers AC-2, AC-4.
+- [ ] The generated shaders compile and give the r188 numbers — proof: `node test/graphs.mjs` — covers AC-2, AC-3.
 
-#### Phase 3: Hardware rendering
+#### Phase 3: Cache
 
-**Status:** NOT STARTED  
-**Files:** examples/gpu/, test/gpu-render.mjs  
-**Implementation:** Software fallback cannot pass. Run a textured node material, storage compute and multipass scene on a hardware-backed browser. Require adapter identity and backend selection. Compare against r188 WebGPU on the same adapter.
+**Status:** NOT STARTED
+**Implementation:** Pipeline keys and shared graphs.
 
-- [ ] Hardware rendering passes through WebGPU browser → adapter — proof: `node test/gpu-render.mjs` — covers AC-3, AC-5.
+- [ ] Keys and build time meet the limits — proof: `node test/graphs.mjs` — covers AC-4, AC-6.

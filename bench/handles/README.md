@@ -28,6 +28,6 @@ Run `node bench/handles/run.mjs` from the repository root. The store helpers are
 | `new BoxGeometry()` with defaults | Default parameters work: `BoxGeometry.new()` |
 | `v.add(a).multiplyScalar(2)` | Works on `Copy` handles. Fails on value structs with `invalid_inout_argument` |
 | `new BoxGeometry(1, 1, 1)` | `type_mismatch`, "expected `f64`, found `u64`", with the exact place |
-| `new MeshBasicMaterial({ color: 0xff0000 })` | `syntax_error`. A named literal `MeshBasicMaterialParameters { color: 0xff0000 }` works, with field defaults |
+| `new MeshBasicMaterial({ color: 0xff0000 })` | Write `MeshBasicMaterial.new(color: 0xff0000)`. The compiler fills the `MeshBasicMaterialParameters` struct, with field defaults |
 | Two overloads of one name | `duplicate_definition`. Use a trait-typed parameter or default parameters |
 | `new Mesh()` | `syntax_error`: "Blood has no `new`". Write `Mesh.new()` |
