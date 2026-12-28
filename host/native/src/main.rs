@@ -31,6 +31,8 @@ struct Env {
     uncapped: bool,
     threads: u32,
     frames: u32,
+    /// Milliseconds between two frames of a capture.
+    step: f64,
 }
 
 fn env_or(name: &str, default: &str) -> String {
@@ -60,6 +62,7 @@ fn read_env() -> Result<Env, String> {
         uncapped: env_or("STRESS_UNCAPPED", "0") == "1",
         threads,
         frames: env_or("STRESS_FRAMES", "2").parse().unwrap_or(2),
+        step: env_or("STRESS_STEP", "0").parse().unwrap_or(0.0),
     })
 }
 
@@ -131,6 +134,10 @@ type DisposeFn = unsafe extern "C" fn(u64);
 type SeedFn = unsafe extern "C" fn(u32, u32, u32, u32);
 
 fn host_entropy() -> Result<[u32; 4], String> {
+    // A test compares pictures that use random numbers.
+    if let Some(seed) = std::env::var("STRESS_SEED").ok().and_then(|text| text.parse().ok()) {
+        return Ok([seed; 4]);
+    }
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut bytes))
@@ -724,8 +731,8 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
 fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32, u32, Vec<u8>), String> {
     // A new texture for each frame, as the canvas of a window has.
     let mut target: Option<wgpu::Texture> = None;
-    for _ in 0..env.frames.max(1) {
-        let count = feed.pull(env.freeze * 1000.0, painter, true)?;
+    for frame in 0..env.frames.max(1) {
+        let count = feed.pull(env.freeze * 1000.0 + f64::from(frame) * env.step, painter, true)?;
         let words = feed.words(count);
         let (width, height) = (words[2], words[3]);
         if width == 0 || height == 0 {
@@ -1179,6 +1186,7 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
                 uncapped: env.uncapped,
                 threads: env.threads,
                 frames: env.frames,
+                step: env.step,
             },
             report: [0; 6],
             window: None,
