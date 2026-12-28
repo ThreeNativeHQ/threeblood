@@ -47,7 +47,8 @@ priv fn dropRecords(o: Object3D) {
         extra(o).free()
     }
     let part = get64(cell(o, PART, 8))
-    if part == 0 { return }
+    // The part of a line is its kind, not an address.
+    if part == 0 || hasState(o, LINE) { return }
     if hasState(o, INSTANCED) { dropInstances(part) }
     else if hasState(o, SKINNED) { dropSkinned(part) }
     else if hasState(o, AMBIENT | DIRECTIONAL) { dropLight(part) }
@@ -330,6 +331,7 @@ pub fn Object3D.attach(parent: Object3D, object: Object3D) -> Object3D {
 pub fn Object3D.dispose(object: Object3D) {
     openWalk()
     object.dispatchEvent(Event { type: "dispose" })
+    if hasState(object, HELPER) { helperEnd(object) }
     if hasState(object, INSTANCED) { release(INSTANCES_ENDED, get64(cell(object, PART, 8))) }
     setState(object, DISPOSED, true)
     closeWalk()
@@ -430,7 +432,10 @@ pub fn Object3D.updateMatrix(object: Object3D) {
     put32(flags, (get32(flags) & ~MOVED) | STALE | NEEDS)
 }
 pub fn Object3D.updateMatrixWorld(object: Object3D, force: bool = false) {
-    if hasState(object, HELPER) { helperBeforeMatrixWorld(object) }
+    if hasState(object, HELPER) {
+        if parentOf(object) is .Some(parent) { let _ = parent.updateWorldMatrix(true, false) }
+        helperBeforeMatrixWorld(object)
+    }
     updateOne(object, force)
     updateBelow(object)
 }

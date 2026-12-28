@@ -15,6 +15,7 @@ priv const I_CASTS: u32 = 2
 priv const I_SKINNED: u32 = 4
 priv const I_TRANSPARENT: u32 = 8
 priv const I_USED: u32 = 16
+priv const I_SPRITE: u32 = 64
 // A caster that moves, in place of I_CASTS.
 priv const I_MOVES: u32 = 32
 
@@ -142,7 +143,6 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if !material.visible() { return }
     // r188 WebGPU rejects LineLoop; it stays pickable but draws nothing.
     if state & LINE != 0 && get64(page+PART+i*8) == 2 { return }
-    if state & SPRITE != 0 { syncSpriteGeometry(nodeAt(index)) }
     // r188 sorts with the material of the mesh and draws with the override.
     let transparent = material.transparent()
     if f.rules.parts & (if transparent { 2 } else { 1 }) == 0 { return }
@@ -184,7 +184,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     f.items.push(Item {
         index, batch: memo.batch, clip: scope.clip, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & (if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0 { I_CASTS } else { 0 })
-            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
+            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if variant & V_SPRITE != 0 { I_SPRITE } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
 }
@@ -447,13 +447,20 @@ fn Frame.sortWith(mut f: Frame, list: Vec<Draw>, method: fn(RenderItem, RenderIt
 }
 fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
     let table = get64(nodeStore()+TABLE)
+    let sprite = 0u64
     for k: u64 in 0..f.items.len() {
         let flags = f.items[k].flags
         if flags & I_USED == 0 { continue }
         let index = f.items[k].index
         let world = if flags & I_SKINNED != 0 { 0 } else { pageOf(table, index)+WORLD+(index & 1023).to_u64()*128 }
+        if flags & I_SPRITE != 0 {
+            if sprite == 0 { sprite = std.web.cells<f64>(16) }
+            spriteRow(world, nodeAt(index), sprite)
+            world = sprite
+        }
         c.syncRow(index, world, f.items[k].info)
     }
+    std.web.drop(sprite)
     c.finishRows()
     if f.bones.len() != 0 {
         let bones = std.mem.take(mut c.bones)
