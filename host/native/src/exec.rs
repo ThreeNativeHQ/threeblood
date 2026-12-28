@@ -2,7 +2,7 @@
 //! and the arguments of each code are in src/gpu/commands.blood. host/web/gpu/exec.js is the same for the
 //! browser. This file holds no scene, material or light logic.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -206,6 +206,15 @@ pub struct Canvas<'a> {
     pub srgb: &'a wgpu::TextureView,
 }
 
+/// A canvas that the host makes for an element other than the page canvas.
+struct Surface {
+    texture: wgpu::Texture,
+    plain: wgpu::TextureView,
+    srgb: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
 struct Read {
     id: u32,
     buffer: wgpu::Buffer,
@@ -239,6 +248,10 @@ pub struct Exec {
     /// The app runs on another thread, and the address of a read is a ticket.
     pub threaded: bool,
     timer: Option<Timer>,
+    /// The offscreen canvases of the app, by element id. 1 is the canvas of the frame, which the host passes in.
+    surfaces: HashMap<u32, Surface>,
+    /// The canvas that the canvas texture and views are of, as useCanvas() selects it.
+    current: u32,
 }
 
 macro_rules! getters {
@@ -365,12 +378,29 @@ impl Exec {
         let sink = inbox.clone();
         let push: audio::Push = Arc::new(move |kind, payload| sink.push(kind, payload));
         let audio = audio::Audio::new(push);
-        Self { device, queue, format, inbox, audio, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None }
+        Self { device, queue, format, inbox, audio, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None, surfaces: HashMap::new(), current: 1 }
     }
 
     /// Objects that exist now, without the canvas.
     pub fn live(&self) -> usize {
         self.objects.iter().filter(|object| !matches!(object, Object::None)).count()
+    }
+
+    /// The offscreen canvases that the app made, in id order.
+    pub fn extra_surfaces(&self) -> Vec<(u32, &wgpu::Texture)> {
+        let mut list: Vec<(u32, &wgpu::Texture)> = self
+            .surfaces
+            .iter()
+            .filter(|(id, s)| **id > 1 && s.width > 0 && s.height > 0)
+            .map(|(id, s)| (*id, &s.texture))
+            .collect();
+        list.sort_by_key(|(id, _)| *id);
+        list
+    }
+
+    /// True when the current canvas has a texture this frame.
+    fn showing(&self, canvas: Option<&Canvas>) -> bool {
+        if self.current == 1 { canvas.is_some() } else { self.surfaces.get(&self.current).is_some_and(|s| s.width > 0 && s.height > 0) }
     }
 
     fn missing(&self, id: u32) -> Fail {
@@ -390,9 +420,20 @@ impl Exec {
     }
 
     fn view<'a>(&'a self, id: u32, canvas: Option<&Canvas<'a>>) -> Result<&'a wgpu::TextureView, Fail> {
-        match (id, canvas) {
-            (2, Some(canvas)) => Ok(canvas.view),
-            (3, Some(canvas)) => Ok(canvas.srgb),
+        match id {
+            2 | 3 => {
+                if self.current == 1 {
+                    match canvas {
+                        Some(canvas) => Ok(if id == 2 { canvas.view } else { canvas.srgb }),
+                        None => self.own_view(id),
+                    }
+                } else {
+                    match self.surfaces.get(&self.current) {
+                        Some(surface) => Ok(if id == 2 { &surface.plain } else { &surface.srgb }),
+                        None => self.own_view(id),
+                    }
+                }
+            }
             _ => self.own_view(id),
         }
     }
@@ -759,9 +800,15 @@ impl Exec {
         let id = w.u()?;
         let mip_level = w.u()?;
         let origin = wgpu::Origin3d { x: w.u()?, y: w.u()?, z: w.u()? };
-        let texture = match (id, canvas) {
-            (1, None) => return Ok(None),
-            (1, Some(canvas)) => canvas.texture,
+        let texture = match id {
+            1 if self.current == 1 => match canvas {
+                None => return Ok(None),
+                Some(canvas) => canvas.texture,
+            },
+            1 => match self.surfaces.get(&self.current) {
+                Some(surface) => &surface.texture,
+                None => return Ok(None),
+            },
             _ => self.own_texture(id)?,
         };
         Ok(Some(wgpu::TexelCopyTextureInfo { texture, mip_level, origin, aspect: wgpu::TextureAspect::All }))
@@ -807,7 +854,7 @@ impl Exec {
         let colors = w.words.get(w.at..w.at + count * 7).ok_or("Invalid GPU command")?;
         w.at += count * 7;
         let on_canvas = |id: u32| id == 2 || id == 3;
-        if canvas.is_none() && colors.chunks_exact(7).any(|c| on_canvas(c[0]) || on_canvas(c[1])) {
+        if !self.showing(canvas) && colors.chunks_exact(7).any(|c| on_canvas(c[0]) || on_canvas(c[1])) {
             return Ok(Pass::Skip);
         }
         let mut attachments = Vec::with_capacity(count);
@@ -862,7 +909,7 @@ impl Exec {
                 at = next;
                 continue;
             }
-            if !matches!(code, 16..=39 | 65..=68) {
+            if !matches!(code, 16..=39 | 65..=68 | 70) {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let w = &mut Words { words: &words[..next], at: at + 1 };
@@ -967,6 +1014,36 @@ impl Exec {
                 if stamps {
                     self.stamps.insert(to);
                 }
+            }
+            // The canvas of the next draws and copies: 1 is the page canvas of the frame, the host makes the others.
+            70 => {
+                let id = w.u()?;
+                let (width, height) = (w.u()?, w.u()?);
+                let _ = (w.u()?, w.u()?);
+                if id != 1 {
+                    let same = self.surfaces.get(&id).is_some_and(|s| s.width == width && s.height == height && width > 0 && height > 0);
+                    if !same {
+                        self.surfaces.remove(&id);
+                        if width > 0 && height > 0 {
+                            let srgba = self.format.add_srgb_suffix();
+                            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                                label: Some("canvas"),
+                                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                                mip_level_count: 1,
+                                sample_count: 1,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: self.format,
+                                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                                view_formats: &[srgba],
+                                texture_binding_view_dimension: None,
+                            });
+                            let plain = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(self.format), ..Default::default() });
+                            let srgb = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(srgba), ..Default::default() });
+                            self.surfaces.insert(id, Surface { texture, plain, srgb, width, height });
+                        }
+                    }
+                }
+                self.current = id;
             }
             _ => {
                 let read = self.record(|exec, encoder| exec.copy(encoder, code, w, canvas))?;
@@ -1092,6 +1169,8 @@ impl Exec {
         if self.inbox.is_lost() {
             return Ok(());
         }
+        // Each frame starts on the canvas that the host passes in.
+        self.current = 1;
         self.creates(creates)?;
         self.commands(commands, canvas)?;
         for id in destroys {

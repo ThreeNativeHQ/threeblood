@@ -15,14 +15,32 @@ export function executor(device, canvas, memory, push, show,
     new Uint8Array(memory.buffer).set(data, address)
     push(READ, [id])
   }, onRequest) {
-  const context = canvas.getContext('webgpu')
   const format = navigator.gpu.getPreferredCanvasFormat()
-  context.configure({
-    device, format, viewFormats: [format + '-srgb'], alphaMode: 'premultiplied',
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
-  })
-  // 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
+  // 0 is no object. 1 to 3 are the texture of the current canvas, its view and its sRGB view.
   const objects = [undefined, undefined, undefined, undefined]
+  // The canvases of the frames: 1 is the page canvas, and the host makes an offscreen canvas for each other id.
+  const surfaces = new Map()
+  function surface(id) {
+    let found = surfaces.get(id)
+    if (!found) {
+      found = { element: id === 1 ? canvas : new OffscreenCanvas(1, 1), context: null, width: 0, height: 0, texture: undefined, views: [] }
+      surfaces.set(id, found)
+    }
+    return found
+  }
+  function contextOf(s) {
+    if (s.context) return s.context
+    s.context = s.element.getContext('webgpu')
+    s.context.configure({
+      device, format, viewFormats: [format + '-srgb'], alphaMode: 'premultiplied',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
+    })
+    return s.context
+  }
+  const page = surface(1)
+  contextOf(page)
+  // The canvas that the canvas views and the canvas texture (1) are of.
+  let drawn = page
   const sound = audio(push)
   let dfgTexture, dfgView, dfgSampler
   const lut = dfg(device).then(made => { dfgTexture = made.texture; dfgView = made.view; dfgSampler = made.sampler })
@@ -101,12 +119,14 @@ export function executor(device, canvas, memory, push, show,
   // The canvas has a new texture in each frame, and none while it has no size.
   function texture(id) {
     if (id !== 1) return get(id)
-    return visible ? objects[1] ??= context.getCurrentTexture() : undefined
+    if (!visible) return undefined
+    if (!drawn.texture) drawn.texture = contextOf(drawn).getCurrentTexture()
+    return drawn.texture
   }
   function view(id) {
     if (!id) return undefined
     if (id > 3) return get(id)
-    return objects[id] ??= texture(1).createView({ label: '#' + id, format: id === 3 ? format + '-srgb' : format })
+    return drawn.views[id] ??= texture(1).createView({ label: '#' + id, format: id === 3 ? format + '-srgb' : format })
   }
 
   // ---------- create ----------
@@ -292,6 +312,22 @@ export function executor(device, canvas, memory, push, show,
     68() {
       const set = get(u()), first = u(), count = u(), buffer = get(u()), offset = u()
       if (set instanceof GPUQuerySet) commands().resolveQuerySet(set, first, count, buffer, offset)
+    },
+    70() {
+      const id = u(), width = u(), height = u()
+      u(); u()
+      const s = surface(id)
+      // The page canvas is sized by the frame header. A new id has a canvas of its own.
+      if (id !== 1) {
+        if (s.element.width !== width || s.element.height !== height) {
+          s.element.width = width
+          s.element.height = height
+        }
+        s.width = width
+        s.height = height
+      }
+      drawn = s
+      visible = s.width > 0 && s.height > 0
     }
   }
   const texels = () => ({ buffer: get(u()), offset: u(), bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) })
@@ -339,13 +375,16 @@ export function executor(device, canvas, memory, push, show,
       canvas.style.width = cssWidth + 'px'
       canvas.style.height = cssHeight + 'px'
     }
+    page.width = width
+    page.height = height
+    drawn = page
     visible = width > 0 && height > 0
     dying = new Set(words.subarray(destroyAt >>> 2, (destroyAt >>> 2) + destroys))
     at = createAt >>> 2
     runCreates(at + creates)
     const finish = () => {
       runCommands(commandAt >>> 2, count)
-      objects[1] = objects[2] = objects[3] = undefined
+      for (const s of surfaces.values()) { s.texture = undefined; s.views = [] }
       for (let n = destroyAt >>> 2; n < (destroyAt >>> 2) + destroys; n++) {
         const id = words[n], object = objects[id]
         if (object === undefined) throw Error(`Unknown GPU object ${id}`)
@@ -364,12 +403,15 @@ export function executor(device, canvas, memory, push, show,
     lost: () => lost,
     // Objects that exist now, without the canvas.
     live: () => objects.reduce((n, object) => n + (object !== undefined), 0),
+    // The canvas of a surface: 1 is the page canvas, other ids are offscreen canvases made for the app.
+    canvas: id => id === 1 ? canvas : surfaces.get(id)?.element,
     dispose() {
       lost = true
       for (const object of objects) object?.destroy?.()
       dfgTexture?.destroy()
       objects.length = 0
-      context.unconfigure()
+      for (const s of surfaces.values()) s.context?.unconfigure()
+      surfaces.clear()
     }
   }
 }
