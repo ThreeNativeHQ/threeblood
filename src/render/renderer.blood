@@ -22,7 +22,7 @@ pub fn Info.reset(mut info: Info) {
     info.compute.frameCalls = 0
 }
 // What setOpaqueSort and setTransparentSort compare. z is the clip depth of the center, as in r188.
-@derive(Copy) pub struct RenderItem { id: u32, object: Object3D, geometry: BufferGeometry, material: Material, groupOrder: f64, renderOrder: f64, z: f64, group: Option<GeometryGroup> = .None, priv at: u64 = 0 }
+pub struct RenderItem { id: u32, object: Object3D, geometry: BufferGeometry, material: Material, groupOrder: f64, renderOrder: f64, z: f64, group: Option<GeometryGroup> = .None, priv at: u64 = 0 }
 
 // The canvas of the renderer: r188 CanvasTarget.js, and the clear values.
 @derive(Copy) priv struct Canvas {
@@ -256,7 +256,12 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
     cacheRef().edit { c =>
         c.depth -= 1
         if c.depth == 0 {
-            for i: u64 in 0..c.waiting.len() { let gone = c.waiting[i]; c.release(gone) }
+            c.dropRetired()
+            for i: u64 in 0..c.waiting.len() {
+                let gone = c.waiting[i]
+                // A draw after the change has already made the new copy.
+                if gone.kind != GEOMETRY_GONE || c.geometries[gone.id].stale { c.release(gone) }
+            }
             c.waiting.clear()
         }
     }
@@ -289,7 +294,11 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     let layers = 0u32
     let mapSize = 512u32
     let shadows = r.shadowMap.enabled
+    let call = 0u32
     cacheRef().edit { c =>
+        c.calls += 1
+        call = c.calls
+        c.refresh()
         f.collect(mut c, scene, camera)
         if lights != scene { f.lightsOf(lights, camera) }
         let casts = false
@@ -299,23 +308,48 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         }
         litFrame(mut f.values, camera, f.ambient, f.sun, casts, mut f.cascades)
         layers = std.num.min(f.cascades.len(), 4).to_u32()
-        for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) }
+        // compile() runs no callbacks of the objects.
+        if !draw { f.hooked = false }
+        if !f.hooked { for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) } }
         f.pass(c, clip, false, reversed, callbacks)
     }
-    // All callbacks run before the passes of this call, in draw order, so a nested render draws first.
-    if draw && f.hooked.len() != 0 {
-        let start = if layers == 0 { 0 } else { f.ends[layers.to_u64()-1] }
-        for i: u64 in start..f.runs.len() {
-            let row = f.order[f.runs[i].start.to_u64()]
+    // All callbacks run before the passes of this call, in draw order, so a nested render draws first. Each draw uses what
+    // the callbacks before it leave, as in r188.
+    if f.hooked {
+        for i: u64 in 0..f.late.len() {
+            let at = f.late[i].item.to_u64()
+            let row = f.items[at].index
             let node = nodeAt(row)
-            if !hasState(node, HOOKED) { continue }
-            let material = node.material()
-            if material.allowOverride() && hasState(scene, SCENE) && scene.overrideMaterial() is .Some(other) { material = other }
-            node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None)
-            let own = cacheRef().edit { c => c.materials[c.memos[row.to_u64()].number.to_u64()].material }
-            own.copyFrom(material)
-            node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None)
+            let hooked = hasState(node, HOOKED)
+            let material = f.late[i].material
+            // The first callback gets the material of the mesh, and the last one gets the material of the draw.
+            if hooked { node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None) }
+            let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
+            cacheRef().edit { c =>
+                let g = c.lateGeometry(node.geometry(), call)
+                let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override, f.items[at].clip)
+                c.ready(memo.batch)
+                f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
+                f.items[at].batch = memo.batch
+                f.late[i].batch = memo.batch
+                f.late[i].range = c.range(memo.batch)
+                if override is .Some(other) && material.allowOverride() { material = other }
+                if hooked { let _ = c.materials[memo.number.to_u64()].material.copyFrom(material) }
+            }
+            if hooked { node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None) }
         }
+        // The shadow passes come first, with the geometries that the callbacks left.
+        f.ends.clear()
+        cacheRef().edit { c =>
+            for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) }
+            let start = f.runs.len()
+            for i: u64 in 0..f.late.len() {
+                let d = f.late[i]
+                let fresh = f.runs.len() == start
+                f.addRun(c, Draw { batch: d.batch, row: f.items[d.item.to_u64()].index, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, d.range, fresh)
+            }
+        }
+        f.ends.push(f.runs.len())
     }
 
     if draw { drawPasses(mut r, move f, scene, camera, layers, mapSize, projection, view, position) }

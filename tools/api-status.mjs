@@ -77,7 +77,7 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
   'modelWorldMatrix modelViewMatrix cameraProjectionMatrix cameraViewMatrix cameraPosition instanceIndex vertexIndex time output nodeObject nodeProxy property').split(' '))
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
 const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|(Ambient|Directional)?Light)$/, 'Object3D'],
-  [/^Mesh\w*Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
+  [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
   [/^Renderer$/, 'WebGPURenderer'], [/^(Clipping|Bundle)Group$/, 'Object3D'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
 const MOVED = {
