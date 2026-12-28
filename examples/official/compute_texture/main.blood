@@ -1,0 +1,82 @@
+// r188 examples/webgpu_compute_texture.html
+namespace compute_texture
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer }
+
+pub fn start(width: f64, height: f64) -> App {
+    let aspect = width / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect, 1, -1, 0, 2)
+    camera.position.z = 1
+
+    let scene = three.Scene.new()
+
+    // texture
+
+    let textureWidth: u32 = 512
+    let textureHeight: u32 = 512
+
+    let storageTexture = three.StorageTexture.new(textureWidth, textureHeight)
+    //storageTexture.minFilter = THREE.LinearMipMapLinearFilter;
+
+    // create function
+
+    let computeTexture = tsl.Fn({ _ =>
+        let posX = tsl.instanceIndex.mod(textureWidth)
+        let posY = tsl.instanceIndex.div(textureWidth)
+        let indexUV = tsl.uvec2(posX, posY)
+
+        // https://www.shadertoy.com/view/Xst3zN
+
+        let x = tsl.float(posX).div(50.0)
+        let y = tsl.float(posY).div(50.0)
+
+        let v1 = x.sin()
+        let v2 = y.sin()
+        let v3 = x.add(y).sin()
+        let v4 = x.mul(x).add(y.mul(y)).sqrt().add(5.0).sin()
+        let v = v1.add(v2, v3, v4)
+
+        let r = v.sin()
+        let g = v.add(std.f64.PI).sin()
+        let b = v.add(std.f64.PI).sub(0.5).sin()
+
+        tsl.textureStore(storageTexture, indexUV, tsl.vec4(r, g, b, tsl.float(1f64))).toWriteOnly()
+    })
+
+    // compute
+
+    let computeNode = computeTexture.call().compute(textureWidth * textureHeight).setName("Storage Texture / Generate")
+
+    let material = three.MeshBasicNodeMaterial.new(.{ color: 0x00ff00 })
+    material.colorNode = tsl.texture(storageTexture)
+
+    let plane = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(plane)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+
+    // compute texture
+    renderer.compute(computeNode)
+
+    App { camera, scene, renderer }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+
+    let aspect = width / height
+
+    let frustumHeight = app.camera.top - app.camera.bottom
+
+    app.camera.left = -frustumHeight * aspect / 2
+    app.camera.right = frustumHeight * aspect / 2
+
+    app.camera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}
