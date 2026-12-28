@@ -54,9 +54,9 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] The Blood layout equals the r188 layout. — proof: `node test/layout.mjs` — Evidence: pending.
+- [x] AC-1 [local] The Blood layout equals the r188 layout. — proof: `node test/layout.mjs` — Evidence: 2026-12-27: exit 0, 53,609 values matched, rerun on the merged branch.
 - [ ] AC-2 [local] Bone matrices of walkers 0, 1 and 119 at t = 10 s match r188 within `1e-4`. — proof: `node test/crowd.mjs` — Evidence: pending.
-- [ ] AC-3 [local] Cascade cameras and matrices at t = 10 s match r188. — proof: `node test/shadow.mjs` — Evidence: pending.
+- [x] AC-3 [local] Cascade cameras and matrices at t = 10 s match r188. — proof: `node test/shadow.mjs` — Evidence: 2026-12-27: exit 0, the golden capture and 20 more orbit times matched r188 `CSMFrustum`, 196 frame values each, rerun on the merged branch.
 - [ ] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: pending.
 - [ ] AC-8 [local] The unchanged app draws the same five images natively, at least 99% of pixels. — proof: `node test/stress.mjs native` — Evidence: pending.
 - [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: pending.
