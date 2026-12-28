@@ -126,6 +126,7 @@ priv fn rayVisit(r: Raycaster, object: Object3D, recursive: bool, mut intersects
 // r188 Object3D.raycast does nothing; Mesh, InstancedMesh, SkinnedMesh and LOD override it.
 pub fn Object3D.raycast(object: Object3D, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
     if hasState(object, MESH) {
+        let materialSide = object.material().side()
         if hasState(object, INSTANCED) {
             // r188 InstancedMesh.raycast raycasts a Mesh with matrixWorld * instanceMatrix per instance.
             for id: u64 in 0..object.count().to_u64() {
@@ -134,10 +135,10 @@ pub fn Object3D.raycast(object: Object3D, raycaster: Raycaster, mut intersects: 
                 let world = Matrix4.new()
                 let _ = world.multiplyMatrices(object.matrixWorld().get(), instance)
                 let before = intersects.len()
-                rayGeometry(object, object.geometry(), world, raycaster, mut intersects)
+                rayGeometry(object, object.geometry(), world, raycaster, materialSide, mut intersects)
                 for k: u64 in before..intersects.len() { intersects[k].instanceId = .Some(id.to_u32()) }
             }
-        } else { rayGeometry(object, object.geometry(), object.matrixWorld().get(), raycaster, mut intersects) }
+        } else { rayGeometry(object, object.geometry(), object.matrixWorld().get(), raycaster, materialSide, mut intersects) }
     } else if hasState(object, LEVELS) {
         // r188 LOD.raycast uses the level for the distance from the ray origin to the LOD.
         let levels = object.levels()
@@ -154,7 +155,7 @@ priv fn rayTransform(m: Matrix4, v: Vector3, w: f64) -> Vector3 {
     Vector3.new(e[0]*v.x+e[4]*v.y+e[8]*v.z+e[12]*w, e[1]*v.x+e[5]*v.y+e[9]*v.z+e[13]*w, e[2]*v.x+e[6]*v.y+e[10]*v.z+e[14]*w)
 }
 
-priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
+priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, raycaster: Raycaster, materialSide: u32, mut intersects: Vec<Intersection>) {
     let inverse = world
     let _ = inverse.invert()
     let local = raycaster.ray
@@ -162,9 +163,9 @@ priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, 
     let skinned = hasState(object, SKINNED)
     let bones: Vec<Matrix4> = if skinned { rayRigBones(object) } else { Vec.new() }
     if loaded(geometry) is .Some(data) {
-        data.edit { g => rayLoaded(g, skinned, bones, inverse, local, raycaster, world, object, mut intersects) }
+        data.edit { g => rayLoaded(g, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
     } else {
-        rayBox(geometry, local, raycaster, world, object, mut intersects)
+        rayBox(geometry, local, raycaster, world, object, materialSide, mut intersects)
     }
 }
 
@@ -212,7 +213,7 @@ priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
     bones
 }
 
-priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: Matrix4, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, mut intersects: Vec<Intersection>) {
+priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: Matrix4, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
     let words = g.vertices.view_of()
     let stride: u64 = if g.skinned { 11 } else { 6 }
     let skin = g.skinned && skinned
@@ -238,7 +239,7 @@ priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: 
         let nB = if skin { normals[ib] } else { rayNormal(words,ib,stride) }
         let nC = if skin { normals[ic] } else { rayNormal(words,ic,stride) }
         rayTriangleHit(object, world, raycaster, local, g.indices[f*3], g.indices[f*3+1], g.indices[f*3+2], f,
-            vA, vB, vC, nA, nB, nC, rayUv(uvWords,ia), rayUv(uvWords,ib), rayUv(uvWords,ic), mut intersects)
+            vA, vB, vC, nA, nB, nC, rayUv(uvWords,ia), rayUv(uvWords,ib), rayUv(uvWords,ic), materialSide, mut intersects)
     }
 }
 
@@ -290,7 +291,7 @@ priv fn rayBoxPoints(geometry: BufferGeometry) -> [Vector3; 24] {
     points
 }
 
-priv fn rayBox(geometry: BufferGeometry, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, mut intersects: Vec<Intersection>) {
+priv fn rayBox(geometry: BufferGeometry, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
     let points = rayBoxPoints(geometry)
     let normals: [Vector3; 24] = [Vector3 {}; 24]
     let uvs: [Vector2; 24] = [Vector2 {}; 24]
@@ -311,17 +312,20 @@ priv fn rayBox(geometry: BufferGeometry, local: Ray, raycaster: Raycaster, world
         let b = side*4 + BOX_QUAD[q+1]
         let c = side*4 + BOX_QUAD[q+2]
         rayTriangleHit(object, world, raycaster, local, a.to_u32(), b.to_u32(), c.to_u32(), f,
-            points[a], points[b], points[c], normals[a], normals[b], normals[c], uvs[a], uvs[b], uvs[c], mut intersects)
+            points[a], points[b], points[c], normals[a], normals[b], normals[c], uvs[a], uvs[b], uvs[c], materialSide, mut intersects)
     }
 }
 
 // ---------- one triangle ----------
-// r188 checkGeometryIntersection and checkIntersection. Every material of this engine is r188's
-// default FrontSide until PRD-018 adds Material.side.
+// r188 checkGeometryIntersection and checkIntersection: BackSide reverses the winding and keeps
+// culling, FrontSide keeps both, DoubleSide disables culling; hit metadata keeps the original vertices.
 priv fn rayTriangleHit(object: Object3D, world: Matrix4, raycaster: Raycaster, local: Ray, a: u32, b: u32, c: u32, faceIndex: u64,
-    vA: Vector3, vB: Vector3, vC: Vector3, nA: Vector3, nB: Vector3, nC: Vector3, uvA: Vector2, uvB: Vector2, uvC: Vector2, mut intersects: Vec<Intersection>) {
+    vA: Vector3, vB: Vector3, vC: Vector3, nA: Vector3, nB: Vector3, nC: Vector3, uvA: Vector2, uvB: Vector2, uvC: Vector2, materialSide: u32, mut intersects: Vec<Intersection>) {
     let point = Vector3 {}
-    let _ = local.intersectTriangle(vA, vB, vC, true, mut point) ?? return
+    let culling = materialSide != three.DoubleSide
+    let pA = if materialSide == three.BackSide { vC } else { vA }
+    let pC = if materialSide == three.BackSide { vA } else { vC }
+    let _ = local.intersectTriangle(pA, vB, pC, culling, mut point) ?? return
     let worldPoint = point
     let _ = worldPoint.applyMatrix4(world)
     let distance = raycaster.ray.origin.distanceTo(worldPoint)

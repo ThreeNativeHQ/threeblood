@@ -635,6 +635,36 @@ const programs = {
       traceList(hits)
     }
     assert(movedHits > 0, 'no hit on the reparented skinned mesh')
+
+    // Material side: rays from both sides of a box face match r188 for FrontSide, BackSide and DoubleSide.
+    {
+      const sideScene = new Scene()
+      const sideMaterial = new MeshBasicMaterial()
+      const sideBox = new Mesh(new BoxGeometry(1.2, 1.2, 0.4), sideMaterial)
+      sideBox.name = 'SideBox'
+      sideScene.add(sideBox)
+      sideScene.updateMatrixWorld(true)
+      const sideCaster = new Raycaster()
+      const sideOrigins = [0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0, 0.15, 0.1, 0.0]
+      const sideTargets = [0.15, 0.1, 0.0, 0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0]
+      const sides = [THREE.FrontSide, THREE.BackSide, THREE.DoubleSide]
+      const expectedCounts = [[1, 0, 1, 0], [1, 1, 1, 1], [2, 1, 2, 1]]
+      for (let i = 0; i < 3; i++) {
+        sideMaterial.side = sides[i]
+        const counts = []
+        for (let j = 0; j < 4; j++) {
+          const o = new Vector3(sideOrigins[j * 3], sideOrigins[j * 3 + 1], sideOrigins[j * 3 + 2])
+          const d = new Vector3(sideTargets[j * 3] - sideOrigins[j * 3], sideTargets[j * 3 + 1] - sideOrigins[j * 3 + 1], sideTargets[j * 3 + 2] - sideOrigins[j * 3 + 2])
+          d.normalize()
+          sideCaster.set(o, d)
+          const hits = sideCaster.intersectObject(sideBox, false)
+          counts.push(hits.length)
+          number(sides[i])
+          traceList(hits)
+        }
+        assert.deepEqual(counts, expectedCounts[i], `side ${sides[i]} hit counts ${counts}`)
+      }
+    }
     return t
   },
 
