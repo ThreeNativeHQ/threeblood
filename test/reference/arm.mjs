@@ -469,6 +469,7 @@ async function run() {
     for (const row of result.rows) {
       csv += `${row.FrameTime.toFixed(4)},${row.CpuTime.toFixed(4)},${row.GPUTime.toFixed(4)}\n`
     }
+    if (page.workers().length !== threads - 1) throw Error(`stress: STRESS_THREADS=${threads} but the page has ${page.workers().length} workers`)
     const meta = { built, randomState, adapter, viewport: screen.viewport }
     if (threads === 2) meta.threads = 2
     await mkdir(dirname(target), { recursive: true })
