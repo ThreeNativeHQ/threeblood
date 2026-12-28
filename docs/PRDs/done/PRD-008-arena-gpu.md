@@ -20,7 +20,7 @@ Blood keeps animation, gameplay, joint matrices and picking. The SDK dispatches 
 
 - Language migration, CUDA, native hosts, a public shader API or a new renderer.
 - GPU scene traversal, culling and indirect draws. These would change more than one variable.
-- Closing the CPU transform target in [002](../PRD-002-scene.md) or claiming 120 FPS from GPU timings.
+- Closing the CPU transform target in [002](PRD-002-scene.md) or claiming 120 FPS from GPU timings.
 
 ## Acceptance Criteria
 

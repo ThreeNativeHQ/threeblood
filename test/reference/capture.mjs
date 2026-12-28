@@ -18,7 +18,7 @@ export async function compare(cwd, name, overlap) {
     }
   }, hook)
   await browser('node_modules/three/build', async page => {
-    await page.evaluate(setup, {overlap,callbacks:name==='callbacks',transparent:name==='transparent'})
+    await page.evaluate(setup, {overlap,callbacks:name==='callbacks',transparent:name==='transparent',manual:name==='manual'})
     for (const [time, width, height] of shots) {
       await size(page, width, height)
       await page.evaluate(time => window.show(time), time)
@@ -35,7 +35,7 @@ export async function compare(cwd, name, overlap) {
   })
 }
 
-async function setup({overlap,callbacks,transparent}) {
+async function setup({overlap,callbacks,transparent,manual}) {
   const THREE = await import('/three.webgpu.js')
   document.body.style.margin = 0
   const scene = new THREE.Scene()
@@ -57,6 +57,16 @@ async function setup({overlap,callbacks,transparent}) {
     const outside=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial())
     outside.position.x=100
     scene.add(front,back,outside)
+  }
+  if (manual) {
+    const other = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 0.75), new THREE.MeshBasicMaterial({color:0xcc3311}))
+    other.position.set(0.4, 0.3, 0.2)
+    scene.add(other)
+    scene.updateMatrixWorld()
+    camera.updateMatrixWorld()
+    scene.matrixWorldAutoUpdate = camera.matrixWorldAutoUpdate = false
+    other.position.x = 5
+    camera.position.x = 1
   }
   const renderer = new THREE.WebGPURenderer()
   renderer.setClearColor(0x101820, 1)
@@ -82,6 +92,7 @@ async function setup({overlap,callbacks,transparent}) {
     cube.rotation.x = time / 2000
     cube.rotation.y = time / 1000
     trace=''
+    if (manual) cube.updateMatrixWorld()
     if (callbacks) renderer.render(scene,camera)
     renderer.render(scene, camera)
     if (callbacks && trace!=='BABA') throw Error(trace)
