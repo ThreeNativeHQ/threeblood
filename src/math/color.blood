@@ -6,27 +6,174 @@ namespace three
 pub struct HSL { h: f64 = 0.0, s: f64 = 0.0, l: f64 = 0.0 }
 
 // ColorManagement is a static object in three.js. Blood uses namespace-style functions on a
-// zero-size struct. The built-in spaces are linear-srgb (working) and srgb.
+// zero-size struct and stores the mutable enabled flag, working space and typed space registry
+// in root slot 14. Linear sRGB and sRGB are built in; apps extend the registry with define().
 pub struct ColorManagement {}
+
+pub struct ColorSpaceDefinition {
+    primaries: [f64; 6]
+    whitePoint: [f64; 2]
+    transfer: str
+    toXYZ: Matrix3
+    fromXYZ: Matrix3
+    luminanceCoefficients: [f64; 3]
+}
+
+pub fn ColorSpaceDefinition.new(primaries: [f64; 6], whitePoint: [f64; 2], transfer: str,
+    toXYZ: Matrix3, fromXYZ: Matrix3, luminanceCoefficients: [f64; 3]) -> ColorSpaceDefinition {
+    ColorSpaceDefinition { primaries, whitePoint, transfer: transfer.clone(), toXYZ, fromXYZ, luminanceCoefficients }
+}
+
+priv struct ColorSpaceEntry {
+    name: str
+    definition: ColorSpaceDefinition
+}
+
+priv struct ColorManagementState {
+    enabled: bool
+    workingColorSpace: str
+    spaces: Vec<ColorSpaceEntry>
+}
 
 priv const COLOR_MGMT_SLOT: u64 = 14
 
+priv fn cloneDefinition(def: ColorSpaceDefinition) -> ColorSpaceDefinition {
+    ColorSpaceDefinition {
+        primaries: def.primaries,
+        whitePoint: def.whitePoint,
+        transfer: def.transfer.clone(),
+        toXYZ: def.toXYZ.clone(),
+        fromXYZ: def.fromXYZ.clone(),
+        luminanceCoefficients: def.luminanceCoefficients,
+    }
+}
+
+priv fn builtInSpace(name: str) -> ColorSpaceDefinition {
+    let rec709: [f64; 6] = [0.640, 0.330, 0.300, 0.600, 0.150, 0.060]
+    let d65: [f64; 2] = [0.3127, 0.3290]
+    let toXYZ = Matrix3.new(
+        0.4123908, 0.3575843, 0.1804808,
+        0.2126390, 0.7151687, 0.0721923,
+        0.0193308, 0.1191948, 0.9505322)
+    let fromXYZ = Matrix3.new(
+        3.2409699, -1.5373832, -0.4986108,
+        -0.9692436, 1.8759675, 0.0415551,
+        0.0556301, -0.2039770, 1.0569715)
+    let transfer = if name == SRGBColorSpace { SRGBTransfer } else { LinearTransfer }
+    ColorSpaceDefinition.new(rec709, d65, transfer, toXYZ, fromXYZ, [0.2126, 0.7152, 0.0722])
+}
+
+priv fn colorStatePtr() -> u64 { std.web.root(COLOR_MGMT_SLOT) }
+
+priv fn initColorState() -> u64 {
+    let spaces = Vec.with_capacity<ColorSpaceEntry>(2)
+    spaces.push(ColorSpaceEntry { name: LinearSRGBColorSpace, definition: builtInSpace(LinearSRGBColorSpace) })
+    spaces.push(ColorSpaceEntry { name: SRGBColorSpace, definition: builtInSpace(SRGBColorSpace) })
+    let state = ColorManagementState { enabled: true, workingColorSpace: LinearSRGBColorSpace, spaces }
+    let ptr = std.web.cells<ColorManagementState>(1)
+    std.web.store<ColorManagementState>(ptr, move state)
+    std.web.setRoot(COLOR_MGMT_SLOT, ptr)
+    ptr
+}
+
+priv fn spaceIn(state: ColorManagementState, name: str) -> Option<ColorSpaceDefinition> {
+    let i: u64 = 0
+    while i < state.spaces.len() {
+        if state.spaces[i].name == name {
+            return .Some(cloneDefinition(state.spaces[i].definition))
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn findSpace(name: str) -> Option<ColorSpaceDefinition> {
+    let ptr = colorStatePtr()
+    if ptr == 0 {
+        if name == LinearSRGBColorSpace || name == SRGBColorSpace {
+            return .Some(builtInSpace(name))
+        }
+        return .None
+    }
+    let state = std.web.load<ColorManagementState>(ptr)
+    let found = spaceIn(state, name)
+    std.web.store<ColorManagementState>(ptr, move state)
+    found
+}
+
 pub fn ColorManagement.enabled() -> bool {
-    let ptr = std.web.root(COLOR_MGMT_SLOT)
+    let ptr = colorStatePtr()
     if ptr == 0 { return true }
-    std.web.load<u64>(ptr) != 0
+    let state = std.web.load<ColorManagementState>(ptr)
+    let value = state.enabled
+    std.web.store<ColorManagementState>(ptr, move state)
+    value
 }
 
 pub fn ColorManagement.setEnabled(enabled: bool) {
-    let ptr = std.web.root(COLOR_MGMT_SLOT)
+    let ptr = colorStatePtr()
     if ptr == 0 {
-        ptr = std.web.cells<u64>(1)
-        std.web.setRoot(COLOR_MGMT_SLOT, ptr)
+        if enabled { return }
+        ptr = initColorState()
     }
-    std.web.store<u64>(ptr, if enabled { 1 } else { 0 })
+    let state = std.web.load<ColorManagementState>(ptr)
+    state.enabled = enabled
+    std.web.store<ColorManagementState>(ptr, move state)
 }
 
-pub fn ColorManagement.workingColorSpace() -> str { LinearSRGBColorSpace }
+pub fn ColorManagement.workingColorSpace() -> str {
+    let ptr = colorStatePtr()
+    if ptr == 0 { return LinearSRGBColorSpace }
+    let state = std.web.load<ColorManagementState>(ptr)
+    let value = state.workingColorSpace.clone()
+    std.web.store<ColorManagementState>(ptr, move state)
+    value
+}
+
+pub fn ColorManagement.setWorkingColorSpace(colorSpace: str) {
+    let ptr = colorStatePtr()
+    if ptr == 0 { ptr = initColorState() }
+    let state = std.web.load<ColorManagementState>(ptr)
+    state.workingColorSpace = colorSpace.clone()
+    std.web.store<ColorManagementState>(ptr, move state)
+}
+
+/// Adds or replaces named typed color-space definitions (primaries, transfer, XYZ matrices and
+/// luminance coefficients). r188 takes a Record; Blood takes one typed definition per call.
+pub fn ColorManagement.define(name: str, definition: ColorSpaceDefinition) {
+    let ptr = colorStatePtr()
+    if ptr == 0 { ptr = initColorState() }
+    let state = std.web.load<ColorManagementState>(ptr)
+    let replaced = false
+    let i: u64 = 0
+    while i < state.spaces.len() {
+        if state.spaces[i].name == name {
+            state.spaces[i] = ColorSpaceEntry { name: name.clone(), definition: cloneDefinition(definition) }
+            replaced = true
+            break
+        }
+        i += 1
+    }
+    if !replaced {
+        state.spaces.push(ColorSpaceEntry { name: name.clone(), definition: cloneDefinition(definition) })
+    }
+    std.web.store<ColorManagementState>(ptr, move state)
+}
+
+pub fn ColorManagement.getTransfer(colorSpace: str) -> str {
+    if colorSpace == NoColorSpace { return LinearTransfer }
+    match findSpace(colorSpace) {
+        .Some(def) => def.transfer,
+        .None => LinearTransfer,
+    }
+}
+
+pub fn ColorManagement.getPrimaries(colorSpace: str) -> [f64; 6] {
+    match findSpace(colorSpace) {
+        .Some(def) => def.primaries,
+        .None => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+}
 
 priv fn srgbToLinear(c: f64) -> f64 {
     if c < 0.04045 { c * 0.0773993808 } else { std.f64.pow(c * 0.9478672986 + 0.0521327014, 2.4) }
@@ -36,18 +183,42 @@ priv fn linearToSRGB(c: f64) -> f64 {
     if c < 0.0031308 { c * 12.92 } else { 1.055 * std.f64.pow(c, 0.41666) - 0.055 }
 }
 
+priv fn samePrimaries(a: [f64; 6], b: [f64; 6]) -> bool {
+    let i: u64 = 0
+    while i < 6 {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn applyColorMatrix(mut c: Color, m: Matrix3) {
+    let e = m.elements
+    let r = c.r
+    let g = c.g
+    let b = c.b
+    c.r = e[0] * r + e[3] * g + e[6] * b
+    c.g = e[1] * r + e[4] * g + e[7] * b
+    c.b = e[2] * r + e[5] * g + e[8] * b
+}
+
 priv fn convertIn(color: Color, sourceColorSpace: str, targetColorSpace: str) -> Color {
     let c = color
     if !ColorManagement.enabled() || sourceColorSpace == targetColorSpace || sourceColorSpace == "" || targetColorSpace == "" {
         return c
     }
-    if sourceColorSpace == SRGBColorSpace {
+    let source = match findSpace(sourceColorSpace) { .Some(def) => def, .None => return c }
+    let target = match findSpace(targetColorSpace) { .Some(def) => def, .None => return c }
+    if source.transfer == SRGBTransfer {
         c.r = srgbToLinear(c.r)
         c.g = srgbToLinear(c.g)
         c.b = srgbToLinear(c.b)
     }
-    // Both built-in spaces share the REC.709 primaries, so no matrix step runs.
-    if targetColorSpace == SRGBColorSpace {
+    if !samePrimaries(source.primaries, target.primaries) {
+        applyColorMatrix(mut c, source.toXYZ)
+        applyColorMatrix(mut c, target.fromXYZ)
+    }
+    if target.transfer == SRGBTransfer {
         c.r = linearToSRGB(c.r)
         c.g = linearToSRGB(c.g)
         c.b = linearToSRGB(c.b)
@@ -71,9 +242,15 @@ pub fn ColorManagement.colorSpaceToWorking(mut color: Color, sourceColorSpace: s
     ColorManagement.convert(mut color, sourceColorSpace, ColorManagement.workingColorSpace())
 }
 
-pub fn ColorManagement.getLuminanceCoefficients(mut target: Vector3, colorSpace: str = LinearSRGBColorSpace) -> view Vector3 from { target } {
-    let _ = colorSpace
-    target.set(0.2126, 0.7152, 0.0722)
+pub fn ColorManagement.getLuminanceCoefficients(mut target: Vector3, colorSpace: str = "") -> view Vector3 from { target } {
+    let cs = if colorSpace == "" { ColorManagement.workingColorSpace() } else { colorSpace }
+    match findSpace(cs) {
+        .Some(def) => {
+            let lum = def.luminanceCoefficients
+            target.set(lum[0], lum[1], lum[2])
+        }
+        .None => target.set(0.2126, 0.7152, 0.0722),
+    }
 }
 
 pub trait ColorSource {
@@ -197,11 +374,12 @@ pub fn Color.setHex(mut color: Color, hex: u32, colorSpace: str = SRGBColorSpace
     color
 }
 
-pub fn Color.setRGB(mut color: Color, r: f64, g: f64, b: f64, colorSpace: str = LinearSRGBColorSpace) -> view Color from { color } {
+pub fn Color.setRGB(mut color: Color, r: f64, g: f64, b: f64, colorSpace: str = "") -> view Color from { color } {
     color.r = r
     color.g = g
     color.b = b
-    let out = convertIn(color.clone(), colorSpace, ColorManagement.workingColorSpace())
+    let cs = if colorSpace == "" { ColorManagement.workingColorSpace() } else { colorSpace }
+    let out = convertIn(color.clone(), cs, ColorManagement.workingColorSpace())
     color.r = out.r
     color.g = out.g
     color.b = out.b
@@ -218,7 +396,7 @@ priv fn hue2rgb(p: f64, q: f64, t: f64) -> f64 {
     else { p }
 }
 
-pub fn Color.setHSL(mut color: Color, h: f64, s: f64, l: f64, colorSpace: str = LinearSRGBColorSpace) -> view Color from { color } {
+pub fn Color.setHSL(mut color: Color, h: f64, s: f64, l: f64, colorSpace: str = "") -> view Color from { color } {
     let hh = MathUtils.euclideanModulo(h, 1.0)
     let ss = mathClamp(s, 0.0, 1.0)
     let ll = mathClamp(l, 0.0, 1.0)
@@ -233,7 +411,8 @@ pub fn Color.setHSL(mut color: Color, h: f64, s: f64, l: f64, colorSpace: str = 
         color.g = hue2rgb(q, p, hh)
         color.b = hue2rgb(q, p, hh - 1.0 / 3.0)
     }
-    let out = convertIn(color.clone(), colorSpace, ColorManagement.workingColorSpace())
+    let cs = if colorSpace == "" { ColorManagement.workingColorSpace() } else { colorSpace }
+    let out = convertIn(color.clone(), cs, ColorManagement.workingColorSpace())
     color.r = out.r
     color.g = out.g
     color.b = out.b
@@ -634,8 +813,9 @@ pub fn Color.getHexString(color: Color, colorSpace: str = SRGBColorSpace) -> str
     std.text.fmt_hex_u64(v, 6)
 }
 
-pub fn Color.getHSL(color: Color, mut target: HSL, colorSpace: str = LinearSRGBColorSpace) -> view HSL from { target } {
-    let temp = convertIn(color.clone(), ColorManagement.workingColorSpace(), colorSpace)
+pub fn Color.getHSL(color: Color, mut target: HSL, colorSpace: str = "") -> view HSL from { target } {
+    let cs = if colorSpace == "" { ColorManagement.workingColorSpace() } else { colorSpace }
+    let temp = convertIn(color.clone(), ColorManagement.workingColorSpace(), cs)
     let r = temp.r
     let g = temp.g
     let b = temp.b
@@ -661,8 +841,9 @@ pub fn Color.getHSL(color: Color, mut target: HSL, colorSpace: str = LinearSRGBC
     target
 }
 
-pub fn Color.getRGB(color: Color, mut target: Color, colorSpace: str = LinearSRGBColorSpace) -> view Color from { target } {
-    let temp = convertIn(color.clone(), ColorManagement.workingColorSpace(), colorSpace)
+pub fn Color.getRGB(color: Color, mut target: Color, colorSpace: str = "") -> view Color from { target } {
+    let cs = if colorSpace == "" { ColorManagement.workingColorSpace() } else { colorSpace }
+    let temp = convertIn(color.clone(), ColorManagement.workingColorSpace(), cs)
     target.r = temp.r
     target.g = temp.g
     target.b = temp.b

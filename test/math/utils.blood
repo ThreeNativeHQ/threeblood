@@ -252,6 +252,65 @@ pub fn color(input: [f64], mut out: [f64]) {
         let d = three.Color { r: 0.25, g: 0.5, b: 0.75 }
         let _ = d.set(0xff0000u32, 0.25, 0.5)
         put3(mut out, 3, three.Vector3 { x: d.r, y: d.g, z: d.b })
+    } else if op == 22 {
+        three.ColorManagement.setWorkingColorSpace(three.SRGBColorSpace)
+        let c = three.Color {}
+        let _ = c.setHex(0x808080u32)
+        put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
+        let d = three.Color {}
+        let _ = d.setRGB(0.25, 0.5, 0.75)
+        put3(mut out, 3, three.Vector3 { x: d.r, y: d.g, z: d.b })
+        out[6] = three.Color.getHex(c)
+        let target = three.Color {}
+        let _ = three.Color.getRGB(c, mut target)
+        put3(mut out, 7, three.Vector3 { x: target.r, y: target.g, z: target.b })
+        let e = three.Color {}
+        let _ = e.setRGB(0.25, 0.5, 0.75, three.LinearSRGBColorSpace)
+        put3(mut out, 10, three.Vector3 { x: e.r, y: e.g, z: e.b })
+        let h = three.Color {}
+        let _ = h.setHSL(0.5, 0.5, 0.5)
+        put3(mut out, 13, three.Vector3 { x: h.r, y: h.g, z: h.b })
+        let hsl = three.HSL {}
+        let _ = h.getHSL(mut hsl)
+        out[16] = hsl.h
+        out[17] = hsl.s
+        out[18] = hsl.l
+        out[19] = if three.ColorManagement.workingColorSpace() == three.SRGBColorSpace { 1.0 } else { 0.0 }
+        three.ColorManagement.setWorkingColorSpace(three.LinearSRGBColorSpace)
+        let f = three.Color {}
+        let _ = f.setHex(0x808080u32)
+        put3(mut out, 20, three.Vector3 { x: f.r, y: f.g, z: f.b })
+        out[23] = if three.ColorManagement.workingColorSpace() == three.LinearSRGBColorSpace { 1.0 } else { 0.0 }
+    } else if op == 23 {
+        let primaries: [f64; 6] = [0.7, 0.3, 0.2, 0.6, 0.1, 0.1]
+        let white: [f64; 2] = [0.3127, 0.3290]
+        let toXYZ = three.Matrix3.new(0.6, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 1.2)
+        let fromXYZ = three.Matrix3.new(1.6666666666666667, 0.0, 0.0, 0.0, 1.25, 0.0, 0.0, 0.0, 0.8333333333333334)
+        let lum: [f64; 3] = [0.25, 0.65, 0.10]
+        let def = three.ColorSpaceDefinition.new(primaries, white, three.SRGBTransfer, toXYZ, fromXYZ, lum)
+        three.ColorManagement.define("test-space", def)
+        let c = three.Color {}
+        let _ = c.setRGB(0.5, 0.25, 0.75, "test-space")
+        put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
+        let d = three.Color { r: 0.2, g: 0.4, b: 0.6 }
+        let _ = three.ColorManagement.convert(mut d, three.LinearSRGBColorSpace, "test-space")
+        put3(mut out, 3, three.Vector3 { x: d.r, y: d.g, z: d.b })
+        let e = three.Color { r: 0.2, g: 0.4, b: 0.6 }
+        let _ = three.ColorManagement.convert(mut e, "test-space", three.SRGBColorSpace)
+        put3(mut out, 6, three.Vector3 { x: e.r, y: e.g, z: e.b })
+        let p = three.ColorManagement.getPrimaries("test-space")
+        let i: u64 = 0
+        while i < 6 {
+            out[9 + i] = p[i]
+            i += 1
+        }
+        out[15] = if three.ColorManagement.getTransfer("test-space") == three.SRGBTransfer { 1.0 } else { 0.0 }
+        let target = three.Vector3 {}
+        let _ = three.ColorManagement.getLuminanceCoefficients(mut target, "test-space")
+        out[16] = target.x
+        out[17] = target.y
+        out[18] = target.z
+        out[19] = if three.ColorManagement.getTransfer(three.NoColorSpace) == three.LinearTransfer { 1.0 } else { 0.0 }
     }
 }
 
@@ -613,6 +672,58 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         out[10] = kept.get(99)
         three.ResultBufferView.release(move kept)
         std.sync.Shared.release_mutex<Vec<f64>>(move second)
+    } else if op == 9 {
+        let pp1: [f64; 4] = [0.0, 1.0, 2.0, 3.0]
+        let sv1: [f64; 4] = [0.0, 10.0, 20.0, 30.0]
+        let lin = three.LinearInterpolant.new(pp1[0..4], sv1[0..4], 1, Option.None)
+        lin.intervalChanged_(1, 0.0, 1.0)
+        let rl = lin.interpolate_(1, 0.0, 0.5, 1.0)
+        out[0] = rl.get(0)
+        three.ResultBufferView.release(move rl)
+        three.Interpolant.release(move lin)
+        let dis = three.DiscreteInterpolant.new(pp1[0..4], sv1[0..4], 1, Option.None)
+        dis.intervalChanged_(1, 0.0, 1.0)
+        let rd = dis.interpolate_(1, 0.0, 0.5, 1.0)
+        out[1] = rd.get(0)
+        three.ResultBufferView.release(move rd)
+        three.Interpolant.release(move dis)
+        let cub = three.CubicInterpolant.new(pp1[0..4], sv1[0..4], 1, Option.None)
+        cub.intervalChanged_(1, 0.0, 1.0)
+        let rc1 = cub.interpolate_(1, 0.0, 0.5, 1.0)
+        out[2] = rc1.get(0)
+        three.ResultBufferView.release(move rc1)
+        cub.intervalChanged_(2, 1.0, 2.0)
+        let rc2 = cub.interpolate_(2, 1.0, 1.5, 2.0)
+        out[3] = rc2.get(0)
+        three.ResultBufferView.release(move rc2)
+        three.Interpolant.release(move cub)
+        let qpp: [f64; 2] = [0.0, 1.0]
+        let qsv: [f64; 8] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.7071067811865476, 0.0, 0.7071067811865476]
+        let qit = three.QuaternionLinearInterpolant.new(qpp[0..2], qsv[0..8], 4, Option.None)
+        qit.intervalChanged_(1, 0.0, 1.0)
+        let rq = qit.interpolate_(1, 0.0, 0.5, 1.0)
+        out[4] = rq.get(0)
+        out[5] = rq.get(1)
+        out[6] = rq.get(2)
+        out[7] = rq.get(3)
+        three.ResultBufferView.release(move rq)
+        three.Interpolant.release(move qit)
+        let bpp: [f64; 2] = [0.0, 1.0]
+        let bsv: [f64; 2] = [0.0, 10.0]
+        let bz = three.BezierInterpolant.new(bpp[0..2], bsv[0..2], 1, Option.None)
+        bz.outTangents.push(0.25)
+        bz.outTangents.push(2.0)
+        bz.outTangents.push(0.0)
+        bz.outTangents.push(0.0)
+        bz.inTangents.push(0.0)
+        bz.inTangents.push(0.0)
+        bz.inTangents.push(0.75)
+        bz.inTangents.push(8.0)
+        bz.intervalChanged_(1, 0.0, 1.0)
+        let rb = bz.interpolate_(1, 0.0, 0.5, 1.0)
+        out[8] = rb.get(0)
+        three.ResultBufferView.release(move rb)
+        three.Interpolant.release(move bz)
     }
 }
 
