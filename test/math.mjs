@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, mkdirSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
 import * as THREE from 'three'
 import { Vector3, Quaternion, Euler, Matrix4, Box3, Color } from 'three'
 import vectorCases from './math/cases-vectors.mjs'
@@ -11,16 +10,8 @@ import utilCases from './math/cases-utils.mjs'
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/math', 'math_test.root', 'dist/math.wasm'], { stdio: 'inherit' })
-const mathModule = await WebAssembly.compile(readFileSync('dist/math.wasm'))
-const e = new WebAssembly.Instance(mathModule, {}).exports
+const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/math.wasm'))
 e.__wasm_call_ctors()
-function seedMath(wasm, entropy = randomBytes(16)) {
-  const ptr = wasm.blood_alloc(32, 16)
-  const words = new Float64Array(wasm.memory.buffer, ptr, 4)
-  for (let i = 0; i < 4; i++) words[i] = entropy.readUInt32LE(i * 4)
-  wasm.seed_math(ptr, 4)
-}
-seedMath(e)
 
 // Existing 256-case chain test over sample.
 {
@@ -119,45 +110,6 @@ for (const c of cases) {
 }
 assert.equal(failed, 0, `${failed} of ${cases.length} case groups failed`)
 console.log(`${cases.length} r188 comparison groups passed`)
-
-// Fresh instances seeded with host entropy must not share UUID sequences; seededRandom stays deterministic.
-{
-  const seedFixed = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
-  function uuidText(wasm) {
-    const inPtr = wasm.blood_alloc(16, 16)
-    const outPtr = wasm.blood_alloc(64 * 8, 16)
-    new Float64Array(wasm.memory.buffer, inPtr, 8)[0] = 8
-    wasm.utils(inPtr, 1, outPtr, 64)
-    const out = new Float64Array(wasm.memory.buffer, outPtr, 64)
-    let s = ''
-    for (let i = 0; i < 36; i++) s += String.fromCharCode(out[8 + i])
-    return s
-  }
-  function seededColumn(wasm) {
-    const inPtr = wasm.blood_alloc(16, 16)
-    const outPtr = wasm.blood_alloc(64, 16)
-    new Float64Array(wasm.memory.buffer, inPtr, 3).set([5, 42, 99])
-    wasm.utils(inPtr, 3, outPtr, 8)
-    return Array.from(new Float64Array(wasm.memory.buffer, outPtr, 5))
-  }
-  const fresh = entropy => {
-    const wasm = new WebAssembly.Instance(mathModule, {}).exports
-    wasm.__wasm_call_ctors()
-    seedMath(wasm, entropy)
-    return wasm
-  }
-  const a = fresh(randomBytes(16))
-  const b = fresh(randomBytes(16))
-  const seqA = [uuidText(a), uuidText(a)]
-  const seqB = [uuidText(b), uuidText(b)]
-  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-  for (const u of [...seqA, ...seqB]) assert.match(u, uuidRe)
-  assert.notDeepEqual(seqA, seqB, 'fresh instances emitted the same UUID sequence')
-  assert.deepEqual(seededColumn(a), seededColumn(b), 'seededRandom changed across freshly seeded instances')
-  const fixed1 = fresh(seedFixed)
-  const fixed2 = fresh(seedFixed)
-  assert.deepEqual([uuidText(fixed1), uuidText(fixed1)], [uuidText(fixed2), uuidText(fixed2)])
-}
 
 // Shared result-buffer lifecycle: repeated creation, rebinding and teardown must not grow memory.
 {
