@@ -1,0 +1,296 @@
+// Light programs of test/lights.mjs in Blood. Every step has the same step in r188.
+namespace lights_test
+pub fn root() {}
+
+struct Trace { list: Vec<f64> = [] }
+priv fn number(mut t: Trace, value: f64) { t.list.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.list.push(if value { 1.0 } else { 0.0 }) }
+priv fn text(mut t: Trace, value: str) {
+    t.list.push(value.len.to_f64())
+    for i: u64 in 0..value.len { t.list.push(value.byte(i).to_f64()) }
+}
+priv fn color(mut t: Trace, c: three.Color) { number(mut t, c.r); number(mut t, c.g); number(mut t, c.b) }
+priv fn vector(mut t: Trace, v: three.Vector3) { number(mut t, v.x); number(mut t, v.y); number(mut t, v.z) }
+priv fn matrix(mut t: Trace, m: three.Matrix4) { for i: u64 in 0..16 { number(mut t, m.elements[i]) } }
+priv fn frustum(mut t: Trace, f: three.Frustum) { for i: u64 in 0..6 { vector(mut t, f.planes[i].normal); number(mut t, f.planes[i].constant) } }
+priv fn view(mut t: Trace, v: three.Vector4) { number(mut t, v.x); number(mut t, v.y); number(mut t, v.z); number(mut t, v.w) }
+priv fn written(mut t: Trace, mut out: [f64]) -> u64 {
+    assert t.list.len() <= out.len
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+priv fn describe(mut t: Trace, l: three.Object3D) {
+    text(mut t, l.type)
+    flag(mut t, l.isLight); flag(mut t, l.isAmbientLight); flag(mut t, l.isHemisphereLight); flag(mut t, l.isDirectionalLight)
+    flag(mut t, l.isPointLight); flag(mut t, l.isSpotLight); flag(mut t, l.isRectAreaLight); flag(mut t, l.isSunLight); flag(mut t, l.isLightProbe)
+    color(mut t, l.color); number(mut t, l.intensity); vector(mut t, l.position); matrix(mut t, l.matrix)
+    if l.isHemisphereLight { color(mut t, l.groundColor) }
+    if l.isPointLight || l.isSpotLight { number(mut t, l.distance); number(mut t, l.decay); number(mut t, l.power) }
+    if l.isSpotLight { number(mut t, l.angle); number(mut t, l.penumbra) }
+    if l.isSpotLight || l.isDirectionalLight { vector(mut t, l.target.position) }
+    if l.isRectAreaLight { number(mut t, l.width); number(mut t, l.height); number(mut t, l.power) }
+    if l.isLightProbe { for i: u64 in 0..9 { vector(mut t, l.sh.coefficients[i]) } }
+    if l.isPointLight || l.isSpotLight || l.isDirectionalLight || l.isSunLight { shadow(mut t, l.shadow) }
+}
+priv fn shadow(mut t: Trace, s: three.LightShadow) {
+    flag(mut t, s.isDirectionalLightShadow); flag(mut t, s.isSpotLightShadow); flag(mut t, s.isPointLightShadow); flag(mut t, s.isSunLightShadow)
+    number(mut t, s.intensity); number(mut t, s.bias); number(mut t, s.normalBias); number(mut t, s.radius); number(mut t, s.blurSamples.to_f64())
+    number(mut t, s.mapSize.x); number(mut t, s.mapSize.y); number(mut t, s.mapSize.width); number(mut t, s.mapSize.height); number(mut t, s.mapType.to_f64())
+    flag(mut t, s.autoUpdate); flag(mut t, s.needsUpdate); flag(mut t, s.shadowNode == null)
+    if s.isSpotLightShadow { number(mut t, s.focus); number(mut t, s.aspect) }
+    text(mut t, s.camera.type); number(mut t, s.camera.near); number(mut t, s.camera.far); matrix(mut t, s.camera.projectionMatrix)
+    matrix(mut t, s.matrix)
+    number(mut t, s.getViewportCount().to_f64()); number(mut t, s.getFrameExtents().x); number(mut t, s.getFrameExtents().y)
+    for i: u32 in 0..s.getViewportCount() { view(mut t, s.getViewport(i)) }
+    text(mut t, s.getCamera(0).type)
+    frustum(mut t, s.getFrustum())
+}
+
+priv fn lights() -> Vec<three.Object3D> {
+    let sh = three.SphericalHarmonics3.new()
+    sh.coefficients[2].set(0.25, 0.5, 0.75)
+    [
+        three.Light.new(), three.Light.new(0x336699, 0.5)
+        three.AmbientLight.new(), three.AmbientLight.new("tomato", 2)
+        three.HemisphereLight.new(), three.HemisphereLight.new(0x8899ff, 0x332211, 1.5)
+        three.DirectionalLight.new(), three.DirectionalLight.new(0xffeedd, 3)
+        three.PointLight.new(), three.PointLight.new(0xff8800, 20, 12, 1.5)
+        three.SpotLight.new(), three.SpotLight.new(0x00ff88, 30, 40, 0.6, 0.25, 1)
+        three.ProjectorLight.new(), three.ProjectorLight.new(0x8800ff, 5, 9, 0.4, 0.5, 1.25)
+        three.RectAreaLight.new(), three.RectAreaLight.new(0x112233, 4, 3, 2)
+        three.SunLight.new(), three.SunLight.new(0xfff0e0, 2.5)
+        three.LightProbe.new(), three.LightProbe.new(sh, 0.75)
+    ]
+}
+priv fn end(list: Vec<three.Object3D>) {
+    for l in list {
+        if l.isSpotLight || l.isDirectionalLight { l.target.dispose() }
+        l.dispose()
+    }
+}
+
+@export("classes")
+pub fn classes(mut out: [f64]) -> u64 {
+    let t = Trace {}
+    let list = lights()
+    for l in list { describe(mut t, l) }
+    flag(mut t, three.Object3D.new().isLight); flag(mut t, three.Object3D.new().isPointLight)
+    end(list)
+    written(mut t, mut out)
+}
+
+@export("values")
+pub fn values(mut out: [f64]) -> u64 {
+    let t = Trace {}
+    let hemisphere = three.HemisphereLight.new(0xffffff, 0x000000)
+    hemisphere.groundColor.setHex(0x123456)
+    hemisphere.groundColor.r = 0.5
+    describe(mut t, hemisphere)
+    let point = three.PointLight.new(0xffffff, 100)
+    number(mut t, point.power)
+    point.intensity = 40
+    number(mut t, point.power)
+    point.power = 100
+    point.distance = 7
+    point.decay = 1
+    describe(mut t, point)
+    let spot = three.SpotLight.new(0xffffff, 100)
+    number(mut t, spot.power)
+    spot.power = 100
+    spot.angle = 0.3
+    spot.penumbra = 0.75
+    spot.distance = 9
+    spot.decay = 0
+    spot.color.setHex(0x223344)
+    spot.target.position.set(1, 2, 3)
+    let aim = three.Object3D.new()
+    aim.position.x = 4
+    describe(mut t, spot)
+    spot.target = aim
+    flag(mut t, spot.target == aim)
+    describe(mut t, spot)
+    let rect = three.RectAreaLight.new(0xffffff, 1, 2, 3)
+    rect.width = 4
+    rect.height = 5
+    rect.power = 100
+    describe(mut t, rect)
+    let projector = three.ProjectorLight.new()
+    flag(mut t, three.ProjectorLight.aspect(projector) == null)
+    three.ProjectorLight.setAspect(projector, 1.5)
+    number(mut t, three.present(three.ProjectorLight.aspect(projector)))
+    let scene = three.Scene.new()
+    scene.add(point)
+    flag(mut t, scene.getObjectByProperty("isLight", true) == .Some(point))
+    flag(mut t, scene.getObjectByProperty("isPointLight", true) == .Some(point))
+    flag(mut t, scene.getObjectByProperty("isSpotLight", true) == null)
+    written(mut t, mut out)
+}
+
+priv fn change(l: three.Object3D) {
+    l.name = "changed"
+    l.color.setHex(0x445566)
+    l.intensity = 0.125
+    l.position.set(3, 4, 5)
+    if l.isHemisphereLight { l.groundColor.setHex(0x665544) }
+    if l.isPointLight || l.isSpotLight { l.distance = 11; l.decay = 0.5 }
+    if l.isSpotLight { l.angle = 0.2; l.penumbra = 0.1 }
+    if l.isSpotLight || l.isDirectionalLight { l.target.position.set(7, 8, 9) }
+    if l.isRectAreaLight { l.width = 6; l.height = 7 }
+    if l.isPointLight || l.isSpotLight || l.isDirectionalLight || l.isSunLight { l.shadow.bias = 0.5; l.shadow.radius = 3; l.shadow.camera.near = 2; l.shadow.mapSize.set(64, 32) }
+}
+@export("copies")
+pub fn copies(mut out: [f64]) -> u64 {
+    let t = Trace {}
+    for l in lights() {
+        let same = l.clone()
+        change(l)
+        describe(mut t, same)
+        let other = l.clone()
+        describe(mut t, other)
+        same.copy(l)
+        describe(mut t, same)
+        text(mut t, same.name)
+        change(other)
+        l.intensity = 9
+        describe(mut t, same)
+        if l.isSpotLight || l.isDirectionalLight { flag(mut t, same.target == l.target) }
+        same.copy(same)
+        end([l, same, other])
+    }
+    written(mut t, mut out)
+}
+
+@export("shadows")
+pub fn shadows(mut out: [f64]) -> u64 {
+    let t = Trace {}
+    let a = three.LightShadow.new(three.OrthographicCamera.new(-5, 5, 5, -5, 0.5, 500))
+    let b = three.LightShadow.new(three.OrthographicCamera.new(-3, 3, 3, -3, 0.3, 300))
+    shadow(mut t, a)
+    let c = a.clone()
+    c.mapSize.set(256, 128)
+    shadow(mut t, a); shadow(mut t, b); shadow(mut t, c)
+    b.copy(a)
+    flag(mut t, b.camera == a.camera)
+    b.mapSize.width = 1024
+    b.mapSize.height = 2048
+    b.mapSize.x = 512
+    b.intensity = 0.5; b.bias = -0.001; b.normalBias = 0.02; b.radius = 4; b.blurSamples = 25; b.mapType = three.HalfFloatType
+    b.autoUpdate = false; b.needsUpdate = true
+    shadow(mut t, a); shadow(mut t, b)
+    b.mapSize = three.Vector2.new(16, 8)
+    let camera = three.PerspectiveCamera.new(40, 2, 1, 9)
+    b.camera = camera
+    flag(mut t, b.camera == camera)
+    shadow(mut t, b)
+    let spot = three.SpotLight.new().shadow
+    spot.focus = 0.5
+    spot.aspect = 2
+    let next = spot.clone()
+    spot.focus = 0.25
+    shadow(mut t, spot); shadow(mut t, next)
+    for s in [b, spot, three.PointLight.new().shadow, three.DirectionalLight.new().shadow, three.SunLight.new().shadow] {
+        let json = s.toJSON()
+        let camera = json.get("camera") ?? std.json.Value.Null
+        for name in ["intensity", "bias", "normalBias", "radius", "blurSamples", "mapType"] { number(mut t, jsonNumber(json, name)) }
+        for name in ["fov", "zoom", "near", "far", "focus", "aspect", "filmGauge", "filmOffset", "left", "right", "top", "bottom", "layers", "renderOrder"] { number(mut t, jsonNumber(camera, name)) }
+        number(mut t, jsonNumber(json, "focus")); number(mut t, jsonNumber(json, "aspect"))
+        for i: u64 in 0..2 { number(mut t, item(json, "mapSize", i)) }
+        flag(mut t, (json.get("autoUpdate") ?? std.json.Value.Null) == std.json.Value.Bool { value: true })
+        for i: u64 in 0..3 { number(mut t, item(camera, "up", i)) }
+        text(mut t, std.json.encode(camera.get("type") ?? std.json.Value.Null))
+        flag(mut t, has(camera, "uuid")); flag(mut t, has(camera, "matrix"))
+    }
+    written(mut t, mut out)
+}
+priv fn has(o: std.json.Value, key: str) -> bool { (o.get(key) ?? std.json.Value.Null) != std.json.Value.Null }
+priv fn item(o: std.json.Value, key: str, i: u64) -> f64 { ((o.get(key) ?? std.json.Value.Null).at(i) ?? std.json.Value.Null).as_f64() ?? -1.0 }
+priv fn jsonNumber(o: std.json.Value, key: str) -> f64 {
+    let value = o.get(key) ?? std.json.Value.Null
+    value.as_f64() ?? -1.0
+}
+
+@export("matrices")
+pub fn matrices(input: [f64], mut out: [f64]) -> u64 {
+    let t = Trace {}
+    for l in [three.DirectionalLight.new(), three.SpotLight.new(0xffffff, 1, input[9], 0.7), three.SpotLight.new()] {
+        let group = three.Group.new()
+        group.position.set(input[0], input[1], input[2])
+        group.rotation.set(input[3], input[4], input[5])
+        l.position.set(input[6], input[7], input[8])
+        l.target.position.set(input[5], input[4], input[3])
+        group.add(l)
+        group.add(l.target)
+        group.updateMatrixWorld()
+        l.shadow.mapSize.set(1024, 512)
+        for system in [three.WebGLCoordinateSystem, three.WebGPUCoordinateSystem] {
+            l.shadow.camera.coordinateSystem = system
+            l.shadow.camera.updateProjectionMatrix()
+            l.shadow.updateMatrices(l)
+            shadow(mut t, l.shadow)
+            matrix(mut t, l.shadow.camera.matrixWorld)
+        }
+    }
+    written(mut t, mut out)
+}
+
+@export("sun")
+pub fn sun(input: [f64], mut out: [f64]) -> u64 {
+    let t = Trace {}
+    for wide in [false, true] {
+        let l = three.SunLight.new()
+        l.position.set(input[0], input[1], input[2])
+        l.updateMatrixWorld()
+        let camera = if wide { three.OrthographicCamera.new(-8, 8, 6, -6, 0.5, 90) } else { three.PerspectiveCamera.new(55, 1.6, 0.2, 700) }
+        camera.coordinateSystem = three.WebGPUCoordinateSystem
+        camera.updateProjectionMatrix()
+        camera.position.set(input[3], input[4], input[5])
+        camera.lookAt(input[6], input[7], input[8])
+        camera.updateMatrixWorld()
+        l.shadow.camera.coordinateSystem = three.WebGPUCoordinateSystem
+        l.shadow.updateMatrices(l, camera)
+        for i: u32 in 0..2 {
+            matrix(mut t, l.shadow.getMatrix(i)); matrix(mut t, l.shadow.getCamera(i).projectionMatrix); matrix(mut t, l.shadow.getCamera(i).matrixWorld)
+            frustum(mut t, l.shadow.getFrustum(i)); view(mut t, l.shadow.getViewport(i))
+        }
+    }
+    written(mut t, mut out)
+}
+
+// Makes, copies and ends every kind of light. The memory must stay flat.
+@export("life")
+pub fn life(count: u32) -> f64 {
+    let sum = 0.0f64
+    for _i: u32 in 0..count {
+        let list = lights()
+        let more: Vec<three.Object3D> = []
+        for l in list { more.push(l.clone()) }
+        let one = three.LightShadow.new(list[0])
+        let two = list[6].shadow.clone()
+        two.shadowNode = three.CSMShadowNode { breaks: [0.5, 1.0] }
+        sum += two.mapSize.x
+        one.dispose()
+        two.dispose()
+        end(list)
+        end(more)
+    }
+    sum
+}
+// A handle of a light that ended must stop the app.
+@export("stale")
+pub fn stale(what: u32) -> f64 {
+    let light = three.DirectionalLight.new()
+    let shadow = light.shadow
+    let size = shadow.mapSize
+    let camera = shadow.camera
+    let ambient = three.AmbientLight.new()
+    if what == 0 { return ambient.distance }
+    if what == 1 { return ambient.shadow.bias }
+    light.dispose()
+    let next = three.SpotLight.new()
+    if what == 2 { return shadow.bias }
+    if what == 3 { return size.x }
+    if what == 4 { return camera.near }
+    if what == 5 { return light.intensity }
+    next.shadow.bias+1.0
+}
