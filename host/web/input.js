@@ -73,20 +73,33 @@ export function input(canvas, push) {
   measure()
 
   // The canvas keeps a pressed pointer as the r188 controls do, so a release outside of the page or its frame arrives.
-  const held = new Set()
+  // Each held pointer keeps the button that pressed it.
+  const held = new Map()
+  const taken = new Set()
   const down = event => {
+    taken.delete(event.pointerId)
     push(17, pointerWords(event))
     try {
       canvas.setPointerCapture(event.pointerId)
-      held.add(event.pointerId)
+      held.set(event.pointerId, event.button)
     } catch {} // The pointer is gone or locked.
   }
   const move = event => push(18, pointerWords(event))
-  const up = event => { held.delete(event.pointerId); push(19, pointerWords(event)) }
-  const cancel = event => { held.delete(event.pointerId); push(20, pointerWords(event)) }
+  // A pointer ends once, with the button that pressed it. The up of a pointer that was taken away stays out.
+  const end = (kind, event) => {
+    const words = pointerWords(event), button = held.get(event.pointerId)
+    held.delete(event.pointerId)
+    if (taken.delete(event.pointerId)) return
+    if (kind === 20 && button !== undefined) words[2] = button >>> 0
+    push(kind, words)
+  }
+  const up = event => end(19, event)
+  const cancel = event => end(20, event)
   // After an up or a cancel the pointer is no longer held. A pointer lock takes the capture, and its up still arrives.
   const lost = event => {
-    if (held.delete(event.pointerId) && !canvas.ownerDocument.pointerLockElement) push(20, pointerWords(event))
+    if (!held.has(event.pointerId) || canvas.ownerDocument.pointerLockElement) return
+    cancel(event)
+    taken.add(event.pointerId)
   }
   const wheel = event => {
     push(21, [

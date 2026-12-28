@@ -322,6 +322,7 @@ console.log('orbit path matches r188:', frames.length, 'frames, worst diff', wor
 }
 
 // --- browser: real DOM events through the shipped page and host/web/input.js ---
+const takenDrags = [] // The records of a left and of a right drag that lost their pointer.
 {
   const webRoot = mkdtempSync(join(tmpdir(), 'threeblood-controls-web-'))
   try {
@@ -423,14 +424,19 @@ window.ctrlReady = true
       await page.mouse.move(700, 550)
       await page.mouse.up()
       assert.deepEqual(await kinds(), [17, 18, 19], 'a drag that ends outside the frame')
-      await page.mouse.move(250, 250)
-      await kinds()
-      await page.mouse.down()
-      await page.mouse.move(255, 250)
-      await game.evaluate(() => document.querySelector('canvas').releasePointerCapture(1))
-      await page.mouse.move(260, 250)
-      assert.deepEqual(await kinds(), [17, 18, 20, 18], 'one cancel when the pointer is taken away')
-      await page.mouse.up()
+      for (const [code, button] of [[0, 'left'], [2, 'right']]) {
+        await page.mouse.move(250, 250)
+        await kinds()
+        await page.mouse.down({ button })
+        await page.mouse.move(255, 250)
+        await game.evaluate(() => document.querySelector('canvas').releasePointerCapture(1))
+        await page.mouse.move(280, 270)
+        await page.mouse.up({ button })
+        const drag = (await game.evaluate(() => window.takeCtrlRecords())).filter(record => record[0] !== 16 && record[0] !== 24)
+        assert.deepEqual(drag.map(record => record[0]), [17, 18, 20, 18], 'one cancel and no up when the pointer is taken away')
+        assert.equal(drag[2][4] | 0, code, 'the cancel names the button of the drag')
+        takenDrags.push(drag)
+      }
       console.log('a drag that leaves the frame ends, and a lost pointer cancels its drag')
     }, async () => {})
   } finally {
@@ -1057,6 +1063,8 @@ function transformTrace(settings, frames) {
   scene.updateMatrixWorld(true)
   const controls = new TransformControls(camera, dom.element)
   controls.pointerHover = () => {}
+  let ups = 0
+  controls.addEventListener('mouseUp', () => ups++)
   scene.add(controls.getHelper())
   controls.attach(child)
   controls.mode = ['translate', 'rotate', 'scale'][settings.mode]
@@ -1080,7 +1088,7 @@ function transformTrace(settings, frames) {
     out.push(child.position.x, child.position.y, child.position.z,
       child.quaternion.x, child.quaternion.y, child.quaternion.z, child.quaternion.w,
       child.scale.x, child.scale.y, child.scale.z,
-      controls.dragging ? 1 : 0, controls.axis === null ? 0 : 1)
+      controls.dragging ? 1 : 0, controls.axis === null ? 0 : 1, ups)
   }
   controls.dispose()
   return out
@@ -1121,7 +1129,7 @@ for (const mode of [0, 1, 2]) {
     for (const local of [false, true]) {
       const settings = { mode, axis, local }
       const frames = transformFrames()
-      const actual = bloodCall('transform_script', transformInput(settings, frames), frames.length * 12 + 8)
+      const actual = bloodCall('transform_script', transformInput(settings, frames), frames.length * 13 + 8)
       const expected = transformTrace(settings, frames)
       compareTrace(`transform mode ${mode} axis ${AXIS_NAMES[axis]} ${local ? 'local' : 'world'}`, expected, actual)
       transformRuns++
@@ -1129,6 +1137,28 @@ for (const mode of [0, 1, 2]) {
   }
 }
 console.log('transform drag paths match r188 for', transformRuns, 'mode/axis/space runs')
+
+// A drag that lost its pointer ends as an r188 drag does with an up at that place.
+for (const drag of takenDrags) {
+  const events = drag.map(record => {
+    const [x, y, pageX, pageY] = new Float64Array(Uint32Array.from(record.slice(6)).buffer)
+    return { kind: record[0], id: record[2], pointerType: 'mouse', button: record[4] | 0, modifiers: record[5], clientX: x, clientY: y, pageX, pageY }
+  })
+  const asUp = event => event.kind === 20 ? { ...event, kind: 19 } : event
+  const looks = [{ events: [box], delta: .016 }, ...events.map(event => ({ events: [event], delta: .016 })), ...Array(60).fill({ events: [], delta: .016 })]
+  const walked = bloodCall('first_person_script', fpInput(looks, 0), looks.length * 8 + 8)
+  compareTrace('first person drag that lost its pointer', fpTrace(looks.map(look => ({ ...look, events: look.events.map(asUp) })), 0), walked)
+  const last = walked.slice(-8), before = walked.slice(-16, -8)
+  assert(Math.hypot(...[0, 1, 2].map(i => last[i] - before[i])) < 1e-6, 'the camera still moves after its drag was taken')
+  if (events[0].button !== 0) continue
+  const settings = { mode: 0, axis: 0, local: false }, frames = [[box], ...events.map(event => [event])]
+  const moved = bloodCall('transform_script', transformInput(settings, frames), frames.length * 13 + 8)
+  // r188 ends its move listener with the up, so the last move changes nothing there too.
+  compareTrace('transform drag that lost its pointer', transformTrace(settings, frames.map(list => list.map(asUp))), moved)
+  assert.deepEqual([moved.at(-1), moved.at(-3)], [1, 0], 'one mouseUp, and the drag is over')
+  assert(moved[13 * 2] !== moved[13], 'the drag moved the object')
+}
+console.log('drags that lost their pointer end in first person and transform controls')
 
 const extraRuns = [
   { settings: { mode: 0, axis: 0, local: false, flags: 1, translationSnap: 0.25 }, events: [[320, 200], [400, 250]] },
@@ -1156,7 +1186,7 @@ for (const run of extraRuns) {
     [mouse(19, ...run.events[1])],
     [],
   ]
-  const actual = bloodCall('transform_script', transformInput(run.settings, frames), frames.length * 12 + 8)
+  const actual = bloodCall('transform_script', transformInput(run.settings, frames), frames.length * 13 + 8)
   const expected = transformTrace(run.settings, frames)
   compareTrace(`transform extra ${JSON.stringify(run.settings)}`, expected, actual)
 }
