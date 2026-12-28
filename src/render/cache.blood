@@ -718,8 +718,10 @@ fn GpuCache.closeMaterial(mut c: GpuCache, index: u32) {
 }
 
 // ---------- instances ----------
-// The buffers of an instanced mesh, with the matrices and colors that changed.
+// The buffers of an instanced mesh or a batch, with the matrices and colors that changed.
 fn GpuCache.instances(mut c: GpuCache, node: Object3D) -> u64 {
+    let part = get64(cell(node, PART, 8))
+    if batchPart(part) { return c.batchInstances(node) }
     let part = partOf(node, INSTANCED)
     let count = get64(part+8)
     let held = [get64(part+16) & 0xffffffff, get64(part+16) >> 32]
@@ -738,6 +740,67 @@ fn GpuCache.instances(mut c: GpuCache, node: Object3D) -> u64 {
     }
     put64(part+16, held[0] | (held[1] << 32))
     get64(part+16)
+}
+
+// The buffers of a BatchedMesh: its matrices and colors, in sorted slot order when its draw plan sorted the
+// instances, so drawIndexed(firstInstance) reads the matrices of the right instances.
+fn GpuCache.batchInstances(mut c: GpuCache, node: Object3D) -> u64 {
+    let part = get64(cell(node, PART, 8))
+    let max = std.num.max(get64(part+BW_MAX_INSTANCE), 1u64)
+    let held = [get64(part+BW_GPU) & 0xffffffff, get64(part+BW_GPU) >> 32]
+    let orderDirty = get64(part+BW_ORDER_DIRTY) != 0
+    let order = get64(part+BW_ORDER)
+    let orderLen = get64(part+BW_ORDER_LEN)
+    for i: u64 in 0..2 {
+        let from = get64(part+(if i == 0 { BW_MATRICES } else { BW_COLORS }))
+        if from == 0 { continue }
+        // The matrices are 16 floats each in memory and on the GPU; the colors are 4 floats in
+        // memory, as in r188's colors texture, and packed to the 3 of the instanced color attribute.
+        let source = if i == 0 { 16u64 } else { 4u64 }
+        let stride = if i == 0 { 16u64 } else { 3u64 }
+        let fresh = held[i] == 0
+        if fresh {
+            held[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(max*stride, 16u64)*4u64).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST }).id.to_u64()
+        }
+        let dirtyWord = if i == 0 { BW_MATRIX_DIRTY } else { BW_COLOR_DIRTY }
+        if fresh || get64(part+dirtyWord) != 0 || orderDirty {
+            if orderLen != 0 {
+                let slotWord = if i == 0 { BW_SLOT_MATRICES } else { BW_SLOT_COLORS }
+                let slot = get64(part+slotWord)
+                if slot == 0 {
+                    slot = std.web.cells<f32>(max*stride)
+                    put64(part+slotWord, slot)
+                }
+                let s: u64 = 0
+                while s < orderLen {
+                    let id = get32(order + s*4u64).to_u64()
+                    let src = from + id*source*4u64
+                    let dst = slot + s*stride*4u64
+                    let w: u64 = 0
+                    while w < stride {
+                        put32(dst + w*4u64, get32(src + w*4u64))
+                        w += 1u64
+                    }
+                    s += 1u64
+                }
+                c.write(gpu.Buffer { id: held[i].to_u32() }, 0, slot, orderLen*stride)
+            }
+            put64(part+dirtyWord, 0)
+        }
+    }
+    put64(part+BW_GPU, held[0] | (held[1] << 32))
+    put64(part+BW_ORDER_DIRTY, 0)
+    get64(part+BW_GPU)
+}
+
+// Takes a geometry out of the pool: a batch needs its own vertex buffer for draws of separate ranges.
+fn GpuCache.leavePool(mut c: GpuCache, at: u64) {
+    if !c.geometries[at].pooled { return }
+    c.poolFree.push([c.geometries[at].vertexAt, c.geometries[at].words])
+    c.geometries[at].pooled = false
+    c.geometries[at].vertexAt = 0
+    c.geometries[at].indexAt = 0
+    c.geometries[at].words = 0
 }
 
 // ---------- rows ----------
@@ -866,6 +929,12 @@ fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
         if part == 0 || !hasState(nodeAt(index), INSTANCED) || get64(part+16) == 0 { continue }
         c.release(Release { kind: INSTANCES_GONE, id: get64(part+16) })
         put64(part+16, 0)
+    }
+    for index: u32 in 0..get64(nodeStore()+USED).to_u32() {
+        let part = get64(cell(nodeAt(index), PART, 8))
+        if part == 0 || !batchPart(part) || get64(part+BW_GPU) == 0 { continue }
+        c.release(Release { kind: INSTANCES_GONE, id: get64(part+BW_GPU) })
+        put64(part+BW_GPU, 0)
     }
     c.dropShadows()
     c.forgetBatches()

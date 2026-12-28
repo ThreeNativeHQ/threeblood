@@ -71,11 +71,48 @@ fn materialOf(mut made: Vec<three.Texture>, kind: u32, uniform: tsl.Node) -> thr
         m.emissiveNode = tsl.uv().x.mul(0.5f64).mul(tsl.vec3(0f64, tsl.float(1f64), tsl.float(0f64)))
         return three.NodeMaterialInstance.new(m)
     }
+    if kind == 97 {
+        let m = three.MeshPhysicalNodeMaterial.new(.{ color: 0x60a0ff, roughness: 0.4, clearcoat: 1.0 })
+        let model = three.PhysicalLightingModel.new()
+        model.direct = { light, _ =>
+            let behind = tsl.normalView.dot(light.lightDirection).negate().max(0f64)
+            light.reflectedLight.directDiffuse.addAssign(behind.mul(light.lightColor).mul(tsl.vec3(0.2f64, tsl.float(0.8f64), tsl.float(0.1f64))).div(std.f64.PI))
+        }
+        model.finish = { builder => builder.context.outgoingLight.mulAssign(tsl.vec3(1f64, tsl.float(0.8f64), tsl.float(0.6f64))) }
+        m.setupLightingModel = { => model }
+        return m
+    }
+    if kind == 98 {
+        let m = three.MeshStandardNodeMaterial.new(.{ color: 0xff8040, roughness: 0.5 })
+        m.emissiveNode = tsl.vec3(0f64, tsl.float(0.05f64), tsl.float(0.1f64))
+        let model = three.LightingModel.new()
+        model.direct = { light, _ =>
+            let facing = tsl.normalView.dot(light.lightDirection)
+            light.reflectedLight.directDiffuse.addAssign(facing.mul(0.5f64).add(0.5f64).mul(light.lightColor).mul(tsl.diffuseColor().rgb).div(std.f64.PI))
+            light.reflectedLight.directSpecular.addAssign(light.lightColor.mul(facing.max(0f64).pow(tsl.roughness().mul(40f64))).mul(0.2f64))
+        }
+        model.indirect = { builder =>
+            let context = builder.context
+            context.reflectedLight.indirectDiffuse.addAssign(context.irradiance.mul(tsl.diffuseColor().rgb).mul(context.ambientOcclusion).div(std.f64.PI))
+        }
+        // A model on top of another one, as with super.
+        let top = three.LightingModel.new()
+        top.start = { builder => model.start(builder) }
+        top.direct = { light, builder => model.direct(light, builder) }
+        top.directRectArea = { light, _ => light.reflectedLight.directSpecular.addAssign(light.lightColor.mul(light.lightPosition.sub(tsl.positionView).length()).mul(light.halfWidth.length().add(light.halfHeight.length())).mul(0.01f64)) }
+        top.indirect = { builder => model.indirect(builder) }
+        top.finish = { builder => model.finish(builder) }
+        assert m.setupLightingModel() is .None && top.isRequired(tsl.lights([three.PointLight.new()])) && !top.isRequired(tsl.lights([]))
+        m.setupLightingModel = { => top }
+        return m
+    }
     if kind == 94 {
         let m = three.MeshStandardNodeMaterial.new()
         m.colorNode = tsl.instanceColor().mul(0.5f64).add(0.4f64)
         return m
     }
+    if kind == 96 { return three.MeshBasicNodeMaterial.new(.{ color: 0xff0000 }) }
+    if kind == 99 { return three.MeshStandardNodeMaterial.new(.{ color: 0xff8040 }) }
     if kind == 92 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0) }) }
     if kind == 93 { return three.MeshStandardMaterial.new(.{ color: 0xffcc88, transparent: true, opacity: 0.7 }) }
     if kind == 1 { return three.MeshBasicMaterial.new(.{ map: texture(mut made, 0), alphaMap: texture(mut made, 1), transparent: true, opacity: 0.8, color: 0xffcc88 }) }
@@ -273,6 +310,17 @@ pub fn make(kind: u32) -> u64 {
             geometry.setAttribute("color", three.Float32BufferAttribute.new(values, 4.0))
         }
         if kind == 49 { geometry.computeTangents() }
+        if kind == 96 && i == 0 {
+            let model = three.LightingModel.new()
+            model.direct = { light, _ => light.reflectedLight.directDiffuse.addAssign(light.lightColor.mul(0.2f64)) }
+            material.lightsNode = tsl.lights([sun, lamp]).context(.{ lightingModel: model })
+        }
+        if kind == 98 && i == 0 {
+            let area = three.RectAreaLight.new(0x40ff80, 3.0, 2.0, 1.0)
+            area.position.set(0.5, 1.0, 2.0)
+            scene.add(area)
+        }
+        if kind == 99 && i == 0 { material.lightsNode = tsl.lights([]) }
         let node = if kind == 40 || kind == 94 { three.InstancedMesh.new(geometry, material, 2) } else { three.Mesh.new(geometry, material) }
         if kind == 94 { for k: u32 in 0..2 { node.setColorAt(k, three.Color.new(k.to_f64(), 0.5, 1.0-k.to_f64())) } }
         if kind == 40 || kind == 94 {
