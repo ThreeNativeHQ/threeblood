@@ -7,6 +7,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { named } from '../host/web/gpu/trap.js'
+import { decode, gpu } from './reference/frame.mjs'
 
 const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, InstancedMesh, LOD, PerspectiveCamera, OrthographicCamera, ArrayCamera, CubeCamera, StereoCamera, Camera, Raycaster, Vector2, Vector3, Vector4, Quaternion, Euler, Matrix4, Frustum, Clock, Timer, WebGLCoordinateSystem, WebGPUCoordinateSystem } = THREE
 
@@ -654,6 +655,17 @@ const programs = {
       traceList(hits)
     }
     assert(movedHits > 0, 'no hit on the reparented skinned mesh')
+    let partHits = 0
+    skin.geometry.setDrawRange(3, 3)
+    for (let i = 0; i < 4; i++) {
+      const o = new Vector3(skinOrigins[i * 3], skinOrigins[i * 3 + 1], skinOrigins[i * 3 + 2])
+      caster.set(o, new Vector3(skinTargets[i * 3], skinTargets[i * 3 + 1], skinTargets[i * 3 + 2]).sub(o).normalize())
+      const hits = caster.intersectObject(skin, false)
+      partHits += hits.length
+      traceList(hits)
+    }
+    skin.geometry.setDrawRange(0, Infinity)
+    assert(partHits < movedHits, 'the draw range of a loaded geometry limits the picks')
 
     // Material side on a box, a loaded quad, an instanced mesh and a mirrored mesh, from both sides.
     {
@@ -931,59 +943,21 @@ for (const [name, program] of Object.entries(programs)) {
 }
 
 // Frames through WebGPURenderer: both coordinate systems and both depth directions match r188.
-const f32Scratch = new Float32Array(1), u32Scratch = new Uint32Array(f32Scratch.buffer)
-const floatOf = bits => { u32Scratch[0] = bits; return f32Scratch[0] }
-
-function parseBasicFrame(words) {
-  const end = words[6]
-  let at = 7
-  while (at < end) {
-    const cmd = words[at]
-    if (cmd === 1) at += 4 + words[at + 2] + words[at + 3]
-    else if (cmd === 3) at += 3
-    else if (cmd === 2 || cmd === 4) {
-      const draws = words[at + 1]
-      const reversed = words[at + 6] !== 0
-      const clips = []
-      for (let i = 0; i < draws; i++) {
-        const base = at + 7 + draws * 3 + i * 23
-        clips.push(Array.from(words.slice(base, base + 16), floatOf))
-      }
-      return { draws, clips, reversed }
-    } else throw Error('basic frame command ' + cmd)
-  }
-  throw Error('basic frame has no draw command')
+// Main pass of a frame of WebGPURenderer.
+const drawn = gpu(), headerPtr = e.blood_alloc(64, 16)
+function frameOf(input) {
+  new Float64Array(e.memory.buffer, frameInputPtr, 3).set(input)
+  const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 3, outPtr, 200000))
+  assert.equal(n, 16)
+  new Uint32Array(e.memory.buffer, headerPtr, 16).set(Array.from(new Float64Array(e.memory.buffer, outPtr, n)))
+  return drawn(e, headerPtr)
 }
-function parseLitFrame(words) {
-  const end = words[6]
-  let at = 7
-  let frameAddr = 0
-  const buffers = [], geometries = new Map()
-  while (at < end) {
-    const cmd = words[at]
-    if (cmd === 10) {
-      geometries.set(words[at + 1], words[at + 8] !== 0)
-      at += 9
-    } else if (cmd === 11) {
-      const which = words[at + 1]
-      buffers[which] = { addr: words[at + 2] + words[at + 3] * 2 ** 32, bytes: words[at + 4] }
-      if (which === 0) frameAddr = buffers[0].addr
-      at += 7
-    } else if (cmd === 12) {
-      const cascades = words[at + 3]
-      const reversed = words[at + 8] !== 0
-      at += 9
-      for (let pass = 0; pass < cascades; pass++) {
-        const draws = words[at++]
-        at += draws * 3
-      }
-      const mainDraws = words[at++]
-      const firstGeometry = mainDraws ? words[at] : null
-      at += mainDraws * 3
-      return { frameAddr, mainDraws, reversed, buffers, geometries, firstGeometry }
-    } else throw Error('lit frame command ' + cmd)
-  }
-  throw Error('lit frame has no command 12')
+// True when the uniforms of the pass hold this matrix.
+const holds = (draw, matrix) => {
+  const floats = new Float32Array(draw.groups[0][0].buffer)
+  for (let at = 0; at + 16 <= floats.length; at += 4)
+    if (matrix.elements.every((v, i) => Math.abs(floats[at + i] - v) <= 2e-5 * (1 + Math.abs(v)))) return true
+  return false
 }
 
 const frameInputPtr = e.blood_alloc(3 * 8, 8)
@@ -1001,47 +975,28 @@ for (const cs of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
     wc.coordinateSystem = WebGPUCoordinateSystem
     wc.updateProjectionMatrix()
     const expectedFrameProjection = (reversed || cs === WebGPUCoordinateSystem) ? rc.projectionMatrix.clone() : wc.projectionMatrix.clone()
-    const expectedClip = new Matrix4().multiplyMatrices(expectedFrameProjection, rc.matrixWorldInverse)
-    for (const mode of [0, 1]) {
-      new Float64Array(e.memory.buffer, frameInputPtr, 3).set([cs, mode, reversed ? 1 : 0])
-      const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 3, outPtr, 200000))
-      const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
-      const { draws, clips, reversed: flagValue } = parseBasicFrame(words)
-      assert.equal(flagValue, reversed, `basic frame depth flag cs ${cs} reversed ${reversed}`)
-      if (mode === 0) assert.equal(draws, 0, `basic frame, cs ${cs}, reversed ${reversed}: box in front of the near plane drew`)
-      else {
-        assert.equal(draws, 1, `basic frame, cs ${cs}, reversed ${reversed}: box in view did not draw`)
-        clips[0].forEach((v, i) => assert(Math.abs(v - expectedClip.elements[i]) <= 2e-5 * (1 + Math.abs(expectedClip.elements[i])), `basic clip cs ${cs} reversed ${reversed} ${i}: r188 ${expectedClip.elements[i]} Blood ${v}`))
-      }
-    }
-    for (const mode of [2, 3]) {
-      new Float64Array(e.memory.buffer, frameInputPtr, 3).set([cs, mode, reversed ? 1 : 0])
-      const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 3, outPtr, 200000))
-      const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
-      const { frameAddr, mainDraws, reversed: flagValue } = parseLitFrame(words)
-      assert.equal(flagValue, reversed, `lit frame depth flag cs ${cs} reversed ${reversed}`)
-      if (mode === 2) assert.equal(mainDraws, 0, `lit frame, cs ${cs}, reversed ${reversed}: mesh in front of the near plane drew`)
-      else {
-        assert.equal(mainDraws, 1, `lit frame, cs ${cs}, reversed ${reversed}: mesh in view did not draw`)
-        const frame = new Float32Array(e.memory.buffer, frameAddr, 196)
-        for (let i = 0; i < 16; i++) assert(Math.abs(frame[i] - expectedFrameProjection.elements[i]) <= 2e-5 * (1 + Math.abs(expectedFrameProjection.elements[i])), `lit projection cs ${cs} reversed ${reversed} ${i}: r188 ${expectedFrameProjection.elements[i]} Blood ${frame[i]}`)
-      }
+    for (const mode of [0, 1, 2, 3]) {
+      const label = `${mode < 2 ? 'basic' : 'lit'} frame, cs ${cs}, reversed ${reversed}`
+      const { draws, far } = frameOf([cs, mode, reversed ? 1 : 0])
+      assert.equal(far, reversed ? 0 : 1, `${label}: depth clear`)
+      assert.equal(draws.length, mode % 2, `${label}: ${mode % 2 ? 'mesh in view did not draw' : 'mesh in front of the near plane drew'}`)
+      if (mode % 2 === 0) continue
+      assert(holds(draws[0], expectedFrameProjection), `${label}: projection differs from r188`)
+      assert(holds(draws[0], rc.matrixWorldInverse), `${label}: view matrix differs from r188`)
     }
   }
 }
 
 // A reparented skinned mesh renders with its bound rig palette, and the pick lies on the rendered triangle.
 {
-  new Float64Array(e.memory.buffer, frameInputPtr, 3).set([WebGLCoordinateSystem, 4, 0])
-  const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 3, outPtr, 200000))
-  const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
-  const frame = parseLitFrame(words)
-  assert.equal(frame.mainDraws, 1, 'reparented skinned mesh did not draw')
-  assert.equal(frame.geometries.get(frame.firstGeometry), true, 'reparented mesh did not draw through the skinned pipeline')
-  assert(frame.buffers[1] && frame.buffers[3], 'lit frame has no object or bone buffer')
-  const objects = new Uint32Array(e.memory.buffer, frame.buffers[1].addr, frame.buffers[1].bytes / 4)
-  const bones = new Float32Array(e.memory.buffer, frame.buffers[3].addr, frame.buffers[3].bytes / 4)
-  const firstBone = objects[13]
+  const { draws } = frameOf([WebGLCoordinateSystem, 4, 0])
+  assert.equal(draws.length, 1, 'reparented skinned mesh did not draw')
+  const [objects, palette] = draws[0].groups[2]
+  assert(palette, 'reparented mesh did not draw through the skinned pipeline')
+  const bones = new Float32Array(palette.buffer)
+  // The last number of an object row. Only the skinned mesh has a row that is not empty.
+  const row = Array.from({ length: objects.length / 20 }, (_, i) => objects.slice(i * 20, i * 20 + 20)).find(r => r.some(x => x))
+  const firstBone = row ? row[19] : 0
 
   const loader = new GLTFLoader()
   const asset = await loader.parseAsync(glbBuffer, '')
@@ -1166,20 +1121,9 @@ pub fn resize(mut app: App, width: f64, height: f64) {
     const app = game.start(64, 64, 1200)
     assert(app !== 0, 'tickgame start failed')
     const alpha = time => {
-      const n = game.frame(app, time, out, capacity)
-      assert(n > 0, 'tickgame frame failed')
-      const words = new Uint32Array(game.memory.buffer, out, n)
-      const end = words[6]
-      let at = 7
-      while (at < end) {
-        const cmd = words[at]
-        if (cmd === 1) at += 4 + words[at + 2] + words[at + 3]
-        else if (cmd === 2) {
-          assert.equal(words[at + 1], 0)
-          return floatOf(words[at + 5])
-        } else at += 3
-      }
-      throw Error('tickgame frame has no draw command')
+      assert(game.frame(app, time, out, capacity) > 0, 'tickgame frame failed')
+      const { commands } = decode(game, out)
+      return new Float32Array(new Uint32Array([commands.find(([code]) => code === 18)[14]]).buffer)[0]
     }
     const timerDelta = alpha(1216)
     assert(Math.abs(timerDelta - 0.016) < 1e-6, `Timer made at startup advanced by ${timerDelta}`)

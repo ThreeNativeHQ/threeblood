@@ -58,7 +58,7 @@ function quadGlb() {
 }
 const glb = quadGlb()
 
-// Overlapping red near and blue far meshes through the basic and lit paths, normal and reversed depth.
+// Overlapping red near and blue far meshes through the basic and lit materials, normal and reversed depth.
 const root = mkdtempSync(join(tmpdir(), 'depth-'))
 try {
   execFileSync(resolve('tools/runtime/build'), ['test/cameras', 'cameras_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -66,16 +66,16 @@ try {
   symlinkSync(resolve('host'), join(root, 'host'))
   writeFileSync(join(root, 'index.html'), '<!doctype html><meta charset="utf-8"><script type="module" src="/page.mjs"></script>')
   writeFileSync(join(root, 'page.mjs'), `
-import { replay } from '/host/web/gpu/replay.js'
+import { executor } from '/host/web/gpu/exec.js'
 
 window.runDepthTest = async () => {
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice()
   device.addEventListener('uncapturederror', event => console.error('GPU ' + event.error.message))
   const canvas = document.createElement('canvas')
-  const draw = await replay(device, canvas)
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
   e.__wasm_call_ctors()
+  const exec = executor(device, canvas, e.memory, () => {}, text => console.error(text))
   const glb = new Uint8Array(await (await fetch('/quad.glb')).arrayBuffer())
   const glbPtr = e.blood_alloc(glb.length, 1)
   new Uint8Array(e.memory.buffer, glbPtr, glb.length).set(glb)
@@ -89,16 +89,8 @@ window.runDepthTest = async () => {
       const raw = new Float64Array(e.memory.buffer, out, n)
       const words = new Uint32Array(n)
       for (let i = 0; i < n; i++) words[i] = raw[i] >>> 0
-      // The frame's buffer addresses point into Wasm memory, so replay reads a copy with the words at its start.
-      const memory = e.memory.buffer.slice(0)
-      new Uint32Array(memory, 0, n).set(words)
-      const frameWords = new Uint32Array(memory, 0, n)
-      const floats = new Float32Array(memory)
       device.pushErrorScope('validation')
-      for (let pass = 0; pass < 2; pass++) {
-        const pending = draw(frameWords, floats, n)
-        if (pending) await pending
-      }
+      await exec.execute(words)
       const error = await device.popErrorScope()
       if (error) throw Error(error.message)
       await device.queue.onSubmittedWorkDone()
@@ -107,13 +99,12 @@ window.runDepthTest = async () => {
       const pixel = (x, y) => Array.from(context.getImageData(x, y, 1, 1).data)
       results.push({
         mode, reversed,
-        command: words[7],
         center: pixel(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2)),
         farOnly: pixel(Math.round(canvas.width * 22 / 64), Math.floor(canvas.height / 2))
       })
     }
   }
-  draw.dispose()
+  exec.dispose()
   device.destroy()
   return results
 }
@@ -121,10 +112,8 @@ window.runDepthTest = async () => {
   await browser(root, async page => {
     await page.waitForFunction(() => !!window.runDepthTest, null, { timeout: 60000 })
     const results = await page.evaluate(() => window.runDepthTest())
-    for (const { mode, reversed, command, center, farOnly } of results) {
+    for (const { mode, reversed, center, farOnly } of results) {
       const label = `${mode === 0 ? 'basic' : 'lit'} ${reversed ? 'reversed' : 'normal'}`
-      if (mode === 0) assert(command === 1 || command === 2 || command === 4, `${label}: not a basic command ${command}`)
-      else assert.equal(command, 10, `${label}: not a lit command ${command}`)
       assert(center[0] > center[2] + 40, `${label}: near red is hidden, center ${center}`)
       assert(farOnly[2] > farOnly[0] + 40, `${label}: far blue is missing, corner ${farOnly}`)
     }
