@@ -11,6 +11,8 @@ pub const NONE: Node = Node { id: 0 }
 @derive(Copy, Eq, std.arena.Ordinal) pub enum Op {
     None, Const, Uniform, UniformArray, Attribute, Builtin, Varying, Property, Var, Operator, Math, Join, Convert, Split, Element, Member
     Select, Array, Struct, Texture, Param, LoopIndex, Function, Call, Flow, Block, Error
+    // One of two nodes, chosen while the program is built. See `when`.
+    When
     // Statements. `next` links them in one block.
     Declare, Assign, If, Loop, Range, Break, Continue, Return, Discard, Run
     // Compute. A storage buffer, a workgroup array, an atomic, a barrier, a subgroup call, a dispatch.
@@ -46,6 +48,7 @@ pub fn Row.reads(row: Row) -> u32 {
         .Property => 2
         .Operator | .Element | .Assign | .Flow | .Atomic | .Subgroup | .Rotate => 3
         .Math | .Select | .If | .Range | .Loop => 7
+        .When => 6
         .Texture => 14
         .Join | .Array | .Struct => 16
         .Call => 17
@@ -111,6 +114,21 @@ pub fn Graph.link(mut g: Graph, nodes: [Node]) -> u32 {
     start
 }
 pub fn push(row: Row) -> Node { edit { g => g.push(row) } }
+
+// The question that a `when` row asks while the program is built, in Row.a. Row.d is its attribute name.
+// r188 decides these in its builders: shader stage, the attributes of the geometry, material.side and the
+// kind of camera.
+pub const VERTEX_STAGE: u32 = 0
+pub const HAS_ATTRIBUTE: u32 = 1
+pub const BACK_SIDE: u32 = 2
+pub const DOUBLE_SIDE: u32 = 3
+pub const ORTHOGRAPHIC: u32 = 4
+// A fragment shader behind a custom vertex position (Shader.vertex).
+pub const MOVED_FRAGMENT: u32 = 5
+// One of two nodes, chosen at build time. Only the chosen branch is generated in each stage, as r188 does.
+pub fn when(condition: u32, thenNode: Node, elseNode: Node, name: str = "") -> Node {
+    edit { g => g.push(Row { op: .When, a: condition, b: thenNode.id, c: elseNode.id, d: g.name(name) }) }
+}
 
 // ---------- values ----------
 // Numbers of one constant or uniform. Matrices are in column order.
@@ -287,8 +305,9 @@ pub const positionView: Node = Node { id: 22 }
 pub const normalView: Node = Node { id: 28 }
 pub const normalWorld: Node = Node { id: 32 }
 pub const CLIP: Node = Node { id: 34 }
+pub const PROJECTION_INVERSE: Node = Node { id: 43 }
 // Nodes below this number mean the same in every graph.
-pub const FIXED: u32 = 43
+pub const FIXED: u32 = 50
 
 // Uniform groups, from the least to the most frequent change.
 pub const RENDER: u32 = 0
@@ -366,7 +385,7 @@ priv fn seed(mut g: Graph) {
     // positionView
     g.push(Row { op: .Operator, a: 16, b: 4, d: MUL })
     g.push(Row { op: .Split, a: 20, b: xyz })
-    g.push(Row { op: .Varying, a: 21 })
+    g.push(Row { op: .When, a: MOVED_FRAGMENT, b: 48, c: 49 })
     // normalView, for a material that shows only front sides. r188 transformNormalToView.
     let normalize = g.name("normalize")
     g.push(Row { op: .Operator, a: 15, b: 6, d: MUL })
@@ -394,5 +413,13 @@ priv fn seed(mut g: Graph) {
     g.push(Row { op: .Builtin, a: g.name("invocation_local_index"), type: UINT })
     g.push(Row { op: .Builtin, a: g.name("subgroup_invocation_id"), type: UINT })
     g.push(Row { op: .Builtin, a: g.name("subgroup_id"), type: UINT })
+    // r188 positionView of a fragment behind a vertexNode: cameraProjectionMatrixInverse * clipSpace, over w.
+    g.uniform(identity, RENDER)
+    g.push(Row { op: .Builtin, a: g.name("clip_space"), type: VEC4 })
+    g.push(Row { op: .Operator, a: 43, b: 44, d: MUL })
+    g.push(Row { op: .Split, a: 45, b: xyz })
+    g.push(Row { op: .Split, a: 45, b: swizzle("w") })
+    g.push(Row { op: .Operator, a: 46, b: 47, d: DIV })
+    g.push(Row { op: .Varying, a: 21 })
     assert g.rows.len() == FIXED.to_u64()
 }

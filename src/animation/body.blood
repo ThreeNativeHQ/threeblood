@@ -57,20 +57,16 @@ pub fn AnimationClip.findByName(gltf: GLTF, name: str) -> Option<AnimationClip> 
     .None
 }
 
-// three.js calls it AnimationMixer. Here the scene owns the body, so the mixer holds only its
-// pose. AnimationMixer owns a GLTF.
+// three.js calls it AnimationMixer. AnimationMixer of this engine owns a GLTF.
 pub struct BodyMixer {
-    pose: std.web.Ref<BodyPose>
+    root: Object3D
     tracks: Option<std.web.Ref<Vec<ClipTrack>>> = .None
     duration: f64 = 0.0
     time: f64 = 0.0
     last: Vec<u32>
 }
 
-pub fn BodyMixer.new(root: Object3D) -> BodyMixer {
-    let pose = root.pose ?? std.web.Ref.new(BodyPose { changed: false, nodes: Vec.new() })
-    BodyMixer { pose, tracks: .None, duration: 0.0, time: 0.0, last: Vec.new() }
-}
+pub fn BodyMixer.new(root: Object3D) -> BodyMixer { BodyMixer { root, last: Vec.new() } }
 
 priv fn wrapTime(seconds: f64, duration: f64) -> f64 {
     if duration <= 0.0 || !std.f64.is_finite(seconds) { return 0.0 }
@@ -87,11 +83,12 @@ pub fn BodyMixer.play(mut m: BodyMixer, clip: AnimationClip) {
     for _i: u64 in 0..count { m.last.push(0u32) }
 }
 
-priv fn sampleInto(tracks: Vec<ClipTrack>, mut body: BodyPose, mut last: Vec<u32>, seconds: f64) {
+priv fn sampleInto(tracks: Vec<ClipTrack>, nodes: Vec<Option<Object3D>>, mut last: Vec<u32>, seconds: f64) {
     for index: u64 in 0..tracks.len() {
         let track = tracks[index]
         let count = track.times.len()
-        if count == 0 || track.node >= body.nodes.len() { continue }
+        if count == 0 || track.node >= nodes.len() { continue }
+        let .Some(node) = nodes[track.node] else { continue }
         let lo: u64 = 0
         let hi: u64 = 0
         let weight = 0.0f64
@@ -134,7 +131,8 @@ priv fn sampleInto(tracks: Vec<ClipTrack>, mut body: BodyPose, mut last: Vec<u32
                 z: track.values[b+2].to_f64(),
                 w: track.values[b+3].to_f64(),
             }
-            body.nodes[track.node].quaternion = interpolate(from,to,weight)
+            let q = interpolate(from,to,weight)
+            node.quaternion().set(q.x,q.y,q.z,q.w)
         } else {
             let a = lo*3
             let b = hi*3
@@ -143,24 +141,19 @@ priv fn sampleInto(tracks: Vec<ClipTrack>, mut body: BodyPose, mut last: Vec<u32
             let y = left*track.values[a+1].to_f64()+weight*track.values[b+1].to_f64()
             let z = left*track.values[a+2].to_f64()+weight*track.values[b+2].to_f64()
             if track.path is .Translation {
-                body.nodes[track.node].position.set(x,y,z)
+                node.position().set(x,y,z)
             } else {
-                body.nodes[track.node].scale.set(x,y,z)
+                node.scale().set(x,y,z)
             }
         }
     }
-    body.changed = true
 }
 
 priv fn sampleTracks(mut m: BodyMixer, seconds: f64) {
     if m.tracks is .Some(tracks) {
+        if !hasState(m.root,SKELETON) { return }
         let last = std.mem.take(mut m.last)
-        let time = seconds
-        tracks.edit { list =>
-            m.pose.edit { body =>
-                sampleInto(list,mut body,mut last,time)
-            }
-        }
+        tracks.edit { list => rigOf(m.root).edit { rig => sampleInto(list,rig.nodes,mut last,seconds) } }
         m.last = move last
     }
 }
@@ -175,43 +168,18 @@ pub fn BodyMixer.update(mut m: BodyMixer, delta: f64) {
     sampleTracks(mut m,m.time)
 }
 
-priv fn writeBoneNodes(node: Object3D, inverses: Vec<f64>, base: u64, mut out: Vec<f32>) {
-    if node.isBone {
-        let slot = node.joint.to_u64()
-        if slot*16+16 <= inverses.len() {
-            let inverse = Matrix4.new()
-            for j: u64 in 0..16 { inverse.elements[j] = inverses[slot*16+j] }
-            let result = Matrix4.new()
-            result.multiplyMatrices(node.matrixWorld,inverse)
-            let at = base+slot*12
-            out[at] = result.elements[0].to_f32()
-            out[at+1] = result.elements[4].to_f32()
-            out[at+2] = result.elements[8].to_f32()
-            out[at+3] = result.elements[12].to_f32()
-            out[at+4] = result.elements[1].to_f32()
-            out[at+5] = result.elements[5].to_f32()
-            out[at+6] = result.elements[9].to_f32()
-            out[at+7] = result.elements[13].to_f32()
-            out[at+8] = result.elements[2].to_f32()
-            out[at+9] = result.elements[6].to_f32()
-            out[at+10] = result.elements[10].to_f32()
-            out[at+11] = result.elements[14].to_f32()
-        }
-    }
-    for child in node.children { writeBoneNodes(child,inverses,base,mut out) }
-}
-
-priv fn writeBodyBones(root: Object3D, mut out: Vec<f32>) {
-    if root.skeleton is .Some(skeleton) {
-        skeleton.edit { skel =>
-            let joints = skel.inverses.len()/16
-            let base = out.len()
-            for _i: u64 in 0..joints*12 { out.push(0.0f32) }
-            writeBoneNodes(root,skel.inverses,base,mut out)
-        }
-    }
-}
-
+// Adds three rows for each joint: the world matrix of the bone times its inverse bind matrix.
 pub fn writeBoneRows(root: Object3D, mut out: Vec<f32>) {
-    writeBodyBones(root,mut out)
+    if !hasState(root,SKELETON) { return }
+    rigOf(root).edit { rig => rig.skeleton.edit { skeleton =>
+        let inverse = Matrix4.new()
+        let result = Matrix4.new()
+        for slot: u64 in 0..rig.bones.len() {
+            if rig.bones[slot] is .Some(bone) {
+                for j: u64 in 0..16 { inverse.elements[j] = skeleton.inverses[slot*16+j] }
+                result.multiplyMatrices(bone.matrixWorld().get(),inverse)
+                for row: u64 in 0..3 { for column: u64 in 0..4 { out.push(result.elements[column*4+row].to_f32()) } }
+            } else { for _i: u64 in 0..12 { out.push(0.0f32) } }
+        }
+    } }
 }

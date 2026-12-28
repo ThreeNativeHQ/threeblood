@@ -1,41 +1,54 @@
+// Port of three r188 EventDispatcher. See LICENSE-three. Every node is a dispatcher, and
+// EventDispatcher.new() is a node without another use.
 namespace three
 
-// Blood function pointers do not implement Eq. A listener name supplies callback identity.
-pub struct Listener { name: str, callback: fn(mut Object3D) -> () }
-pub struct Registration { kind: str, listener: Listener }
+// child is set for childadded and childremoved. target is set while the listeners run.
+pub struct Event { type: str = "", target: Option<Object3D> = .None, child: Option<Object3D> = .None }
+priv struct Registration { type: str, listener: fn(Event) -> () }
 
-pub fn Object3D.hasEventListener(node: Object3D, kind: str, listener: Listener) -> bool {
-    for entry in node.listeners {
-        if entry.kind == kind && entry.listener.name == listener.name { return true }
-    }
-    false
+pub fn EventDispatcher.new() -> Object3D { openNode(0) }
+
+// Function values have no ==. Two values of one function have the same bytes.
+priv struct Held { listener: fn(Event) -> () }
+priv fn sameListener(a: fn(Event) -> (), b: fn(Event) -> ()) -> bool {
+    let size = std.mem.size_of<Held>()
+    let at = std.web.cells<Held>(2)
+    std.web.store<Held>(at, Held { listener: a })
+    std.web.store<Held>(at+size, Held { listener: b })
+    let same = true
+    for i: u64 in 0..size/4 { if get32(at+i*4) != get32(at+size+i*4) { same = false } }
+    std.web.drop(at)
+    same
 }
 
-pub fn Object3D.addEventListener(mut node: Object3D, kind: str, listener: Listener) {
-    if !node.hasEventListener(kind, listener) {
-        node.listeners.push(Registration { kind: kind.clone(), listener: listener.clone() })
-    }
-}
-
-pub fn Object3D.removeEventListener(mut node: Object3D, kind: str, listener: Listener) {
-    node.listeners.retain { entry => entry.kind != kind || entry.listener.name != listener.name }
-}
-
-pub fn Object3D.dispatchEvent(mut node: Object3D, kind: str) {
-    if node.listeners.len() == 0 { return }
-    let snapshot = node.listeners.clone()
-    for entry in snapshot {
-        if entry.kind == kind {
-            let call = entry.listener.callback
-            call(mut node)
-        }
+pub fn Object3D.hasEventListener(object: Object3D, type: str, listener: fn(Event) -> ()) -> bool {
+    if !hasExtra(object) { return false }
+    extra(object).edit { e =>
+        let found = false
+        for entry in e.listeners { if entry.type == type && sameListener(entry.listener, listener) { found = true } }
+        found
     }
 }
-
-pub fn Object3D.removeAt(mut node: Object3D, index: u64) -> Object3D fails { std.NotFound } {
-    let child = node.children.remove(index)?
-    child.parentWorld = .None
-    child.dispatchEvent("removed")
-    node.dispatchEvent("childremoved")
-    child
+pub fn Object3D.addEventListener(object: Object3D, type: str, listener: fn(Event) -> ()) {
+    if !object.hasEventListener(type, listener) {
+        extra(object).edit { e => e.listeners.push(Registration { type: type.clone(), listener }) }
+    }
+}
+pub fn Object3D.removeEventListener(object: Object3D, type: str, listener: fn(Event) -> ()) {
+    if !hasExtra(object) { return }
+    extra(object).edit { e => e.listeners.retain { entry => entry.type != type || !sameListener(entry.listener, listener) } }
+}
+pub fn Object3D.dispatchEvent(object: Object3D, event: Event) {
+    if !hasExtra(object) { return }
+    // A listener can remove listeners, so run a copy of the list.
+    let calls: Vec<fn(Event) -> ()> = Vec.new()
+    extra(object).edit { e => for entry in e.listeners { if entry.type == event.type { calls.push(entry.listener) } } }
+    if calls.len() == 0 { return }
+    let sent = Event { type: event.type.clone(), target: .Some(object), child: event.child }
+    openWalk()
+    for i: u64 in 0..calls.len() {
+        let call = calls[i]
+        call(sent)
+    }
+    closeWalk()
 }

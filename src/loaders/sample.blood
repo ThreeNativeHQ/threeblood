@@ -95,8 +95,8 @@ priv fn mixRotation(a: Pose, b: Pose, rest: Quaternion, wa: f64, wb: f64) -> Qua
     rest.clone()
 }
 
-priv fn sampleNode(mut obj: Object3D, doc: GLB, bin: [u8], first: GLBClip, second: GLBClip, seconds: f64, secondTime: f64, weight: f64, sourceEnabled: bool) {
-    if obj.gltfNode is .Some(id) {
+priv fn sampleNode(obj: Object3D, doc: GLB, bin: [u8], first: GLBClip, second: GLBClip, seconds: f64, secondTime: f64, weight: f64, sourceEnabled: bool) {
+    if gltfId(obj) is .Some(id) {
         let a = if sourceEnabled { samplePose(id,doc,bin,first,seconds) } else { Pose {} }
         let b = if weight > 0.0 { samplePose(id,doc,bin,second,secondTime) } else { Pose {} }
         let n = doc.nodes[id]
@@ -104,28 +104,27 @@ priv fn sampleNode(mut obj: Object3D, doc: GLB, bin: [u8], first: GLBClip, secon
         // r188 stores action weights in Float32Array, even for double precision transforms.
         let wa = (1.0-weight).to_f32().to_f64()
         let wb = weight.to_f32().to_f64()
-        obj.quaternion = mixRotation(a,b,q,wa,wb)
-        fromQuaternion(obj.quaternion,mut obj.rotation)
+        obj.quaternion().put(mixRotation(a,b,q,wa,wb))
         if a.moved || b.moved {
             let rest = if n.translation.len()==3 { Vector3.new(n.translation[0],n.translation[1],n.translation[2]) } else { Vector3 {} }
             if !a.moved { a.position = rest.clone() }
             if !b.moved { b.position = rest.clone() }
-            obj.position = mixVector(a.position,b.position,weight)
+            obj.position().put(mixVector(a.position,b.position,weight))
         }
         if a.resized || b.resized {
             let rest = if n.scale.len()==3 { Vector3.new(n.scale[0],n.scale[1],n.scale[2]) } else { Vector3.new(1.0,1.0,1.0) }
             if !a.resized { a.scale = rest.clone() }
             if !b.resized { b.scale = rest.clone() }
-            obj.scale = mixVector(a.scale,b.scale,weight)
+            obj.scale().put(mixVector(a.scale,b.scale,weight))
         }
     }
-    for child in mut obj.children { sampleNode(mut child,doc,bin,first,second,seconds,secondTime,weight,sourceEnabled) }
+    for child in obj.children() { sampleNode(child,doc,bin,first,second,seconds,secondTime,weight,sourceEnabled) }
 }
 
 pub fn GLTF.blend(mut asset: GLTF, first: u64, second: u64, seconds: f64, weight: f64) fails { AssetError } {
     if first >= asset.animations.len() || second >= asset.animations.len() || !std.f64.is_finite(seconds) ||
         !std.f64.is_finite(weight) || weight < 0.0 || weight > 1.0 { fail .Bounds }
-    sampleNode(mut asset.scene,asset.parser,asset.binary.view_of(),asset.animations[first],asset.animations[second],seconds,seconds,weight,true)
+    sampleNode(asset.scene,asset.parser,asset.binary.view_of(),asset.animations[first],asset.animations[second],seconds,seconds,weight,true)
     asset.scene.updateMatrixWorld(true)
 }
 
@@ -134,17 +133,17 @@ pub fn GLTF.sample(mut asset: GLTF, clipIndex: u64, seconds: f64) fails { AssetE
 }
 
 priv fn writeBones(obj: Object3D, skin: GLBSkin, inverses: [u8], mut output: [f32]) {
-    if obj.gltfNode is .Some(id) {
+    if gltfId(obj) is .Some(id) {
         for i: u64 in 0..skin.joints.len() {
             if skin.joints[i] != id { continue }
             let inverse = Matrix4.new()
             for j: u64 in 0..16 { inverse.elements[j] = scalar(inverses,64*i+4*j) }
             let world = Matrix4.new()
-            world.multiplyMatrices(obj.matrixWorld,inverse)
+            world.multiplyMatrices(obj.matrixWorld().get(),inverse)
             for j: u64 in 0..16 { output[16*i+j] = world.elements[j].to_f32() }
         }
     }
-    for child in obj.children { writeBones(child,skin,inverses,mut output) }
+    for child in obj.children() { writeBones(child,skin,inverses,mut output) }
 }
 
 pub fn GLTF.boneMatrices(asset: GLTF, mut output: [f32]) fails { AssetError } {
