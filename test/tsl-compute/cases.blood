@@ -3,7 +3,7 @@ namespace tsl_compute_test
 
 // kind, name, output type, dispatches. `value` writes the vec4 result of a compute shader.
 // `storage` writes storage buffers, whose element types follow in the layout.
-pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\nvalue attenuation vec4 1\nvalue propertiesFloat vec4 1\nvalue propertiesColor vec4 1\nvalue controlFlow vec4 1\nstorage storageOrder vec4 1\nstorage storageReadOnly vec4 1\nstorage storageWrappers uint 1\nstorage storagePadded uint 1\nhandles handlesOrder vec4 1\nvalue rotate2D vec4 1\nvalue valueBuiltins vec4 1\nvalue valueSubgroup vec4 1\nstorage storageMatrix mat4 1\n"
+pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\nvalue attenuation vec4 1\nvalue propertiesFloat vec4 1\nvalue propertiesColor vec4 1\nvalue controlFlow vec4 1\nstorage storageOrder vec4 1\nstorage storageReadOnly vec4 1\nstorage storageWrappers uint 1\nstorage storagePadded uint 1\nhandles handlesOrder vec4 1\nvalue rotate2D vec4 1\nvalue valueBuiltins vec4 1\nvalue valueSubgroup vec4 1\nstorage storageMatrix mat4 1\nstorage dispatchGroups vec4 1\nindirect dispatchIndirect vec4 1\n"
 
 pub fn shader(index: u32) -> tsl.Shader {
     match index {
@@ -53,7 +53,9 @@ pub fn shader(index: u32) -> tsl.Shader {
         43 => tsl.Shader { compute: rotate2D() }
         44 => tsl.Shader { compute: valueBuiltins() }
         45 => tsl.Shader { compute: valueSubgroup() }
-        _ => tsl.Shader { compute: storageMatrix() }
+        46 => tsl.Shader { compute: storageMatrix() }
+        47 => tsl.Shader { compute: dispatchGroups() }
+        _ => tsl.Shader { compute: dispatchIndirect() }
     }
 }
 
@@ -290,6 +292,20 @@ priv fn storageWrite() -> tsl.Node {
         out.element(i).assign(tsl.vec4(tsl.float(i), f, f.mul(2f64), n(1.0)))
     }).call()
     tsl.compute(body, 64u32, [64u32])
+}
+// r188 compute([x, y, z], size): a grid of workgroups instead of a number of invocations.
+priv fn grid(out: tsl.Node) -> tsl.Node {
+    tsl.Fn({ _ =>
+        let w = tsl.workgroupId
+        let at = w.x().add(w.y().mul(4f64)).add(w.z().mul(8f64)).mul(4f64).add(tsl.invocationLocalIndex)
+        out.element(at).assign(tsl.vec4(tsl.vec3(w), tsl.float(tsl.numWorkgroups.x())))
+    }).call()
+}
+priv fn dispatchGroups() -> tsl.Node { tsl.compute(grid(tsl.instancedArray(64u32, "vec4")), [4u32, 2u32, 2u32], [4u32]) }
+// r188 compute(indirectBuffer, size): the first three numbers of a GPU buffer are the grid.
+priv fn dispatchIndirect() -> tsl.Node {
+    let out = tsl.instancedArray(64u32, "vec4")
+    tsl.compute(grid(out), tsl.storage(77u32, "uint"), [4u32])
 }
 // Matrix elements, as the instance transforms of the r188 meshlet example: a write, a read and a write of one column.
 priv fn storageMatrix() -> tsl.Node {

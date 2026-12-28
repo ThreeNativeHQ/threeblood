@@ -28,6 +28,11 @@ export function cases(T, data) {
   const seed = () => float(instanceIndex).mul(0.137).add(0.31)
   const direction = () => vec3(seed().sin(), seed().mul(1.3).cos(), seed().mul(0.7))
   const point = () => vec2(seed().mul(0.21).sub(0.3), seed().mul(0.13).sub(0.1))
+  const grid = out => Fn(() => {
+    const w = workgroupId
+    const at = w.x.add(w.y.mul(4)).add(w.z.mul(8)).mul(4).add(invocationLocalIndex)
+    out.element(at).assign(vec4(vec3(w), float(numWorkgroups.x)))
+  })()
   const projection = () => mat4(1.3, 0, 0, 0, 0, 1.7, 0, 0, 0, 0, -1.002, -1, 0, 0, -0.2, 0)
   const inverse = () => mat4(0.7, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, -5, 0, 0, -1, 5)
 
@@ -220,6 +225,17 @@ export function cases(T, data) {
         out.element(i).assign(vec4(float(i), f, f.mul(2), 1))
       })().compute(64, [64])
       return { buffers: [{ node: out, type: 'vec4' }], compute }
+    },
+    dispatchGroups: () => {
+      const out = instancedArray(64, 'vec4')
+      return { buffers: [{ node: out, type: 'vec4' }], compute: grid(out).compute([4, 2, 2], [4]) }
+    },
+    dispatchIndirect: () => {
+      const out = instancedArray(64, 'vec4')
+      const indirect = new THREE.IndirectStorageBufferAttribute(new Uint32Array([3, 2, 1]), 1)
+      // r188 makes the GPU buffer of an indirect attribute when a shader or a draw first uses it.
+      const prepare = Fn(() => { storage(indirect, 'uint', 3).element(0).assign(3) })().compute(1)
+      return { buffers: [{ node: out, type: 'vec4' }], compute: grid(out).compute(indirect, [4]), indirect: [3, 2, 1], prepare }
     },
     storageMatrix: () => {
       const world = instancedArray(64, 'mat4'), out = instancedArray(64, 'mat4')

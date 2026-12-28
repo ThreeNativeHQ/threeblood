@@ -117,18 +117,26 @@ async function compare(bytes) {
       return { group, layout: made, value: device.createBindGroup({ layout: made, entries }) }
     })
   }
-  async function run(layout, shader, buffers, dispatches) {
+  async function run(layout, shader, buffers, dispatches, indirect) {
     const groups = bindGroup(layout, buffers)
     const pipeline = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: groups.map(g => g.layout) }),
       compute: { module: shader, entryPoint: 'computeMain' },
     })
+    // The last slot of an indirect dispatch is the handle of the buffer with the grid.
+    let grid
+    if (layout.indirect) {
+      if (layout.slots.at(-1) !== (0x80000000 | 77) >>> 0) throw Error('the last slot is not the indirect buffer')
+      grid = device.createBuffer({ size: 12, usage: 0x100 | 0x8 })
+      device.queue.writeBuffer(grid, 0, new Uint32Array(indirect))
+    }
     const encoder = device.createCommandEncoder()
     for (let i = 0; i < dispatches; i++) {
       const pass = encoder.beginComputePass()
       pass.setPipeline(pipeline)
       groups.forEach(g => pass.setBindGroup(g.group, g.value))
-      pass.dispatchWorkgroups(...layout.dispatch)
+      if (layout.indirect) pass.dispatchWorkgroupsIndirect(grid, 0)
+      else pass.dispatchWorkgroups(...layout.dispatch)
       pass.end()
     }
     device.queue.submit([encoder.finish()])
@@ -204,7 +212,8 @@ async function compare(bytes) {
           const array = node.value.array
           array.set(typeInfo(layout.storage[index]).integer ? seedWords(array.length, index) : new Float32Array(seedWords(array.length, index).buffer))
         })
-        const actual = await run(layout, shader, buffs, row.dispatches)
+        const actual = await run(layout, shader, buffs, row.dispatches, r188.indirect)
+        if (r188.prepare) await renderer.computeAsync(r188.prepare)
         for (let i = 0; i < row.dispatches; i++) await renderer.computeAsync(r188.compute)
         for (const [index, buffer] of buffs.entries()) {
           const expected = await renderer.getArrayBufferAsync(r188.buffers[salts[index]].node.value)

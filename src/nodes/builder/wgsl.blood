@@ -27,6 +27,8 @@ pub struct Program {
     // Compute: the workgroup size and the number of workgroups to dispatch.
     workgroup: [u32; 3] = [0; 3]
     dispatch: [u32; 3] = [0; 3]
+    // The grid comes from a buffer: the last slot of build(). `dispatch` is 0 then.
+    indirect: bool = false
     // The element type of each storage buffer, in the order of the bindings.
     storage_types: Vec<u32> = []
 }
@@ -1178,12 +1180,15 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let row = g.rows[shader.compute.id.to_u64()]
         // A counted dispatch of compute(): a number of invocations makes a grid of workgroups, and a count
         // of 0 dispatches none. computeKernel has no count of its own and runs one workgroup.
-        let counted = row.c & 1 != 0
+        let counted = row.c == COUNTED
         let size = b.workgroup[0] * b.workgroup[1] * b.workgroup[2]
         let groups = if !counted { 1 } else if row.b == 0 { 0 } else { (row.b - 1) / size + 1 }
         // r188 WebGPUBackend: above the device's maxComputeWorkgroupsPerDimension (65535 in WebGPU) the grid goes 2D.
         let max = 65535
-        dispatch = if groups > max { [max, (groups - 1) / max + 1, 1] } else { [groups, 1, 1] }
+        let at = row.b.to_u64()
+        dispatch = if row.c == GROUPS { [g.values[at].to_u32(), g.values[at + 1].to_u32(), g.values[at + 2].to_u32()] }
+            else if row.c == INDIRECT { [0; 3] }
+            else if groups > max { [max, (groups - 1) / max + 1, 1] } else { [groups, 1, 1] }
         let s = b.scope(COMPUTE, 0)
         // r188 puts the early return first: a variable initialized from an atomic in the prelude must not run in
         // a padded invocation. A barrier or a subgroup call needs uniform control flow, so no early return is
@@ -1276,7 +1281,8 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if shader.fragment != NONE { main.push_bytes(fragment_code.view_of()) }
     }
 
-    let program = Program { error: b.error.clone(), attributes: b.inputs.clone(), workgroup: b.workgroup, dispatch }
+    let program = Program { error: b.error.clone(), attributes: b.inputs.clone(), workgroup: b.workgroup, dispatch,
+        indirect: kernel && g.rows[shader.compute.id.to_u64()].c == INDIRECT }
     let code = std.bytes.Bytes.new()
     code.push_str("diagnostic(off, derivative_uniformity);\n")
     if b.subgroups { code.push_str("enable subgroups;\n") }

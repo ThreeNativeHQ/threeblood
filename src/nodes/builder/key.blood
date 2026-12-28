@@ -191,8 +191,13 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
             append(mut g.cache.shape, [s, row.b, row.c])
         }
         .Atomic | .Subgroup => g.cache.shape.push(row.d)
-        // A dispatch: the count, whether it is counted, and the workgroup size.
-        .Compute => append(mut g.cache.shape, [row.b, row.c, row.d])
+        // A dispatch: its kind, the workgroup size, and the numbers. An indirect buffer is a slot, not a part of the key.
+        .Compute => {
+            append(mut g.cache.shape, [row.c, row.d])
+            let at = row.b.to_u64()
+            if row.c == GROUPS { for i: u64 in 0..3 { g.cache.shape.push(g.values[at + i].to_u32()) } }
+            else if row.c != INDIRECT { g.cache.shape.push(row.b) }
+        }
         .Barrier => g.cache.shape.push(row.a)
         .Builtin | .Property | .Error | .Struct => g.cache.shape.push(row.a)
         .When => append(mut g.cache.shape, [row.a, row.d, if row.a == HAS_ATTRIBUTE && g.has_attribute(row.d) { 1 } else { 0 }])
@@ -276,6 +281,10 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     for id in g.cache.textures { slots.push(id) }
     // A storage buffer slot maps to the buffer key that the app gave to storage() or instancedArray().
     for id in g.cache.storages { slots.push(g.rows[id.to_u64()].a) }
+    if compute {
+        let row = g.rows[shader.compute.id.to_u64()]
+        if row.op == Op.Compute && row.c == INDIRECT { slots.push(row.b) }
+    }
 
     let h = hash(g.cache.shape)
     let known = g.mistake.is_empty()

@@ -80,14 +80,53 @@ pub fn subgroupRow(method: str, a: Node, b: Node, type: u32) -> Node {
     }
 }
 
-// r188 compute(node, count, workgroupSize): the body, the number of invocations and the workgroup size.
-// `size` is x | y << 10 | z << 20. `counted` is false for computeKernel, which has no count of its own;
-// a counted dispatch with a count of 0 dispatches no workgroup.
-pub fn computeRow(body: Node, count: u32, size: u32, counted: bool) -> Node {
+// The size of a dispatch, `row.c` of a Compute row. ONCE is computeKernel, which has no count of its own.
+pub const ONCE: u32 = 0
+// `row.b` invocations. 0 dispatches no workgroup.
+pub const COUNTED: u32 = 1
+// Three numbers of workgroups, at `row.b` in the values.
+pub const GROUPS: u32 = 2
+// The first three u32 of the storage buffer with the key `row.b`.
+pub const INDIRECT: u32 = 3
+// What r188 compute() takes as `count`: a number, [x, y, z] or an indirect buffer.
+pub trait DispatchSize { fn dispatch(v: Self) -> (u32, u32) }
+impl DispatchSize for u32 { fn dispatch(v: u32) -> (u32, u32) { (COUNTED, v) } }
+impl DispatchSize for i64 {
+    fn dispatch(v: i64) -> (u32, u32) {
+        if v < 0 || v > 4294967295 { edit { g => g.fail("TSL: compute(): $v is not a number of invocations") }; return (COUNTED, 0) }
+        (COUNTED, v.to_u32())
+    }
+}
+impl DispatchSize for [u32; 1] { fn dispatch(v: [u32; 1]) -> (u32, u32) { groups(v[0], 1, 1) } }
+impl DispatchSize for [u32; 2] { fn dispatch(v: [u32; 2]) -> (u32, u32) { groups(v[0], v[1], 1) } }
+impl DispatchSize for [u32; 3] { fn dispatch(v: [u32; 3]) -> (u32, u32) { groups(v[0], v[1], v[2]) } }
+// The node of storage() or instancedArray(). r188 takes the IndirectStorageBufferAttribute of that node.
+impl DispatchSize for Node {
+    fn dispatch(v: Node) -> (u32, u32) {
+        edit { g =>
+            let row = g.rows[v.id.to_u64()]
+            if row.op != Op.Storage { let _ = g.fail("TSL: compute(): the count is a number, [x, y, z] or a storage buffer") }
+            (INDIRECT, row.a)
+        }
+    }
+}
+priv fn groups(x: u32, y: u32, z: u32) -> (u32, u32) {
+    edit { g =>
+        let at = g.values.len().to_u32()
+        g.values.push(x.to_f64())
+        g.values.push(y.to_f64())
+        g.values.push(z.to_f64())
+        (GROUPS, at)
+    }
+}
+
+// r188 compute(node, count, workgroupSize): the body, the dispatch and the workgroup size x | y << 10 | z << 20.
+pub fn computeRow(body: Node, size: u32, dispatch: (u32, u32)) -> Node {
+    let (kind, count) = dispatch
     edit { g =>
         if size & 0x3ff == 0 || size >> 10 & 0x3ff == 0 || size >> 20 & 0x3ff == 0 {
             g.fail("TSL: compute(): workgroupSize must have a positive size in 1, 2 or 3 dimensions")
         }
-        g.push(Row { op: .Compute, a: body.id, b: count, c: if counted { 1 } else { 0 }, d: size })
+        g.push(Row { op: .Compute, a: body.id, b: count, c: kind, d: size })
     }
 }
