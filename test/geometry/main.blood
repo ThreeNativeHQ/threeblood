@@ -257,8 +257,8 @@ pub fn attributes(mut out: [f64]) -> u32 {
     let _ = mp.applyMatrix4(m4)
     putArray(mp, mut out, mut cursor)
     let m3attr = fattr([1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32], 3.0)
-    let m3 = three.Matrix4.new()
-    m3.elements = [2.0, 0.5, -0.25, 0.0, 0.0, 1.5, 0.25, 0.0, 0.5, -0.5, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    let m3 = three.Matrix3.new()
+    m3.elements = [2.0, 0.5, -0.25, 0.0, 1.5, 0.25, 0.5, -0.5, 3.0]
     let _ = m3attr.applyMatrix3(m3)
     putArray(m3attr, mut out, mut cursor)
     let m2attr = fattr([1.0f32, 2.0f32, 4.0f32, 5.0f32], 2.0)
@@ -446,8 +446,8 @@ pub fn interleaved(mut out: [f64]) -> u32 {
     }
     let ibm2 = ibF([1.0f32, 2.0f32, 3.0f32, 0.0f32, 4.0f32, 5.0f32, 6.0f32, 0.0f32], 4.0)
     let iam2 = three.InterleavedBufferAttribute.new(ibm2, 3.0, 0.0)
-    let m3 = three.Matrix4.new()
-    m3.elements = [2.0, 0.5, -0.25, 0.0, 0.0, 1.5, 0.25, 0.0, 0.5, -0.5, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    let m3 = three.Matrix3.new()
+    m3.elements = [2.0, 0.5, -0.25, 0.0, 1.5, 0.25, 0.5, -0.5, 3.0]
     let _ = iam2.applyNormalMatrix(m3)
     let marr2 = ibm2.array()
     for i: u64 in 0..three.TypedArray.len(marr2) {
@@ -881,7 +881,7 @@ pub fn geometry_methods(mut out: [f64]) -> u32 {
     let nonames = noattrs.keys()
     for i: u64 in 0..nonames.len() {
         putStr(nonames[i], mut out, mut cursor)
-        if noattrs.get_cloned_str(nonames[i]) is .Some(na) { putAttr(na, mut out, mut cursor) }
+        if noattrs.get(nonames[i]) is .Some(na) { putAttr(na, mut out, mut cursor) }
     }
     let nomorphs = nout.morphAttributes()
     put(mut out, mut cursor, nomorphs.len().to_f64())
@@ -930,7 +930,7 @@ pub fn geometry_methods(mut out: [f64]) -> u32 {
     let cpnames = cpattrs.keys()
     for i: u64 in 0..cpnames.len() {
         putStr(cpnames[i], mut out, mut cursor)
-        let ca = cpattrs.get_cloned_str(cpnames[i]) ?? three.Float32BufferAttribute.new([], 1.0)
+        let ca = cpattrs.get(cpnames[i]) ?? three.Float32BufferAttribute.new([], 1.0)
         putStr(ca.name(), mut out, mut cursor)
         putAttr(ca, mut out, mut cursor)
     }
@@ -963,7 +963,7 @@ pub fn geometry_methods(mut out: [f64]) -> u32 {
     let cdupnames = cdupattrs.keys()
     for i: u64 in 0..cdupnames.len() {
         putStr(cdupnames[i], mut out, mut cursor)
-        let ca = cdupattrs.get_cloned_str(cdupnames[i]) ?? three.Float32BufferAttribute.new([], 1.0)
+        let ca = cdupattrs.get(cdupnames[i]) ?? three.Float32BufferAttribute.new([], 1.0)
         putAttr(ca, mut out, mut cursor)
     }
     putBool(cdup.getIndex() is .Some(_), mut out, mut cursor)
@@ -1130,6 +1130,10 @@ pub fn readd(mut out: [f64]) -> u32 {
     let held = g.getAttribute("position")
     let _ = g.deleteAttribute("position")
     putBool(g.hasAttribute("position"), mut out, mut cursor)
+    // An unrelated copyFrom keeps the retired attribute alive until dispose.
+    let source = three.BufferGeometry.new()
+    let _ = source.setAttribute("position", three.Float32BufferAttribute.new([9.0f32, 9.0f32, 9.0f32], 1.0))
+    let _ = g.copyFrom(source)
     if held is .Some(p) {
         let _ = g.setAttribute("other", p)
         putBool(g.hasAttribute("other"), mut out, mut cursor)
@@ -1142,6 +1146,34 @@ pub fn readd(mut out: [f64]) -> u32 {
         put(mut out, mut cursor, 0.0)
         put(mut out, mut cursor, 0.0)
     }
+    g.dispose()
+    source.dispose()
+    cursor.to_u32()
+}
+
+@export("attributes_view")
+pub fn attributes_view(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let g = three.BufferGeometry.new()
+    let same = g
+    let first = three.Float32BufferAttribute.new([1.0f32, 2.0f32, 3.0f32], 1.0)
+    let _ = g.setAttribute("position", first)
+    let fromSecond = same.attributes.position
+    put(mut out, mut cursor, fromSecond.getX(0.0))
+    let _ = fromSecond.setX(0.0, 7.0)
+    let fromFirst = g.attributes.position
+    put(mut out, mut cursor, fromFirst.getX(0.0))
+    let replacement = three.Float32BufferAttribute.new([9.0f32, 8.0f32, 7.0f32], 1.0)
+    same.attributes.position = replacement
+    let updated = g.attributes.position
+    put(mut out, mut cursor, updated.getX(0.0))
+    put(mut out, mut cursor, g.attributes.length.to_f64())
+    let custom = three.Float32BufferAttribute.new([4.0f32, 5.0f32], 1.0)
+    same.attributes.set("custom", custom)
+    let back = g.attributes.get("custom") ?? return 0
+    put(mut out, mut cursor, back.getX(1.0))
+    same.attributes.remove("position")
+    putBool(same.hasAttribute("position"), mut out, mut cursor)
     g.dispose()
     cursor.to_u32()
 }

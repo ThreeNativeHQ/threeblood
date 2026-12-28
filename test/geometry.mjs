@@ -752,12 +752,48 @@ for (const mode of [2, 3]) {
 
   // deleteAttribute keeps the attribute alive until geometry.dispose; re-adding it works.
   {
+    const g = new THREE.BufferGeometry()
+    const a = new THREE.Float32BufferAttribute([1.5, 2.5, 3.5], 1)
+    g.setAttribute('position', a)
+    const held = g.getAttribute('position')
+    g.deleteAttribute('position')
+    const source = new THREE.BufferGeometry()
+    source.setAttribute('position', new THREE.Float32BufferAttribute([9, 9, 9], 1))
+    g.copy(source)
+    g.setAttribute('other', held)
+    assert.equal(g.hasAttribute('position'), true, 'r188 copyFrom leaves the copied attribute')
+    assert.equal(g.getAttribute('other').getX(0), 1.5)
+    g.dispose(); source.dispose()
     const count = e.readd(outPtr, OUT_CAPACITY)
     const rt = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
     assert.equal(rt.bool(), false, 'deleted attribute is not in the geometry map')
-    assert.equal(rt.bool(), true, 'deleted attribute can be re-added under another name')
+    assert.equal(rt.bool(), true, 'deleted attribute survives copyFrom and re-adds under another name')
     assert.equal(rt.num(), 1.5); assert.equal(rt.num(), 2.5); assert.equal(rt.num(), 3.5)
     assert.equal(rt.i, rt.view.length)
+  }
+
+  // geometry.attributes is a live view: property reads/writes observe both handles.
+  {
+    const E = new Expected()
+    const g = new THREE.BufferGeometry()
+    const same = g
+    g.setAttribute('position', new THREE.Float32BufferAttribute([1, 2, 3], 1))
+    const fromSecond = same.attributes.position
+    E.num(fromSecond.getX(0))
+    fromSecond.setX(0, 7)
+    const fromFirst = g.attributes.position
+    E.num(fromFirst.getX(0))
+    const replacement = new THREE.Float32BufferAttribute([9, 8, 7], 1)
+    same.attributes.position = replacement
+    E.num(g.attributes.position.getX(0))
+    E.num(Object.keys(g.attributes).length)
+    const custom = new THREE.Float32BufferAttribute([4, 5], 1)
+    same.attributes.custom = custom
+    E.num(g.attributes.custom.getX(1))
+    delete same.attributes.position
+    E.bool(same.hasAttribute('position'))
+    g.dispose()
+    check('attributes_view', E)
   }
 
   function runCycles() {

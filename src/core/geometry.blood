@@ -298,9 +298,53 @@ pub fn BufferGeometry.uuid(g: BufferGeometry) -> str {
     geomEdit(g) { s => s.uuid.clone() }
 }
 
-pub fn BufferGeometry.attributes(g: BufferGeometry) -> Map<str, BufferAttribute> {
-    borrowAttributes(g)
+// The live attributes view: reads and writes go through getAttribute and setAttribute, so
+// ownership stays with the geometry. Standard names also have property accessors for r188.
+@derive(Copy) pub struct GeometryAttributes { priv geometry: BufferGeometry }
+
+pub fn BufferGeometry.attributes(g: BufferGeometry) -> GeometryAttributes { GeometryAttributes { geometry: g } }
+pub fn GeometryAttributes.length(attributes: GeometryAttributes) -> u64 {
+    if attributes.geometry.ptr == 0 { return 0 }
+    geomEdit(attributes.geometry) { s => s.attributes.len() }
 }
+pub fn GeometryAttributes.len(attributes: GeometryAttributes) -> u64 { GeometryAttributes.length(attributes) }
+pub fn GeometryAttributes.keys(attributes: GeometryAttributes) -> Vec<str> {
+    if attributes.geometry.ptr == 0 { return Vec.new() }
+    geomEdit(attributes.geometry) { s => s.attributes.keys() }
+}
+pub fn GeometryAttributes.get(attributes: GeometryAttributes, name: str) -> Option<BufferAttribute> {
+    BufferGeometry.getAttribute(attributes.geometry, name)
+}
+pub fn GeometryAttributes.set(attributes: GeometryAttributes, name: str, attribute: BufferAttribute) {
+    let _ = BufferGeometry.setAttribute(attributes.geometry, name, attribute)
+}
+pub fn GeometryAttributes.remove(attributes: GeometryAttributes, name: str) {
+    let _ = BufferGeometry.deleteAttribute(attributes.geometry, name)
+}
+priv fn liveAttribute(attributes: GeometryAttributes, name: str) -> BufferAttribute {
+    present(BufferGeometry.getAttribute(attributes.geometry, name))
+}
+pub fn GeometryAttributes.position(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "position") }
+pub fn GeometryAttributes.setPosition(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "position", attribute) }
+pub fn GeometryAttributes.normal(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "normal") }
+pub fn GeometryAttributes.setNormal(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "normal", attribute) }
+pub fn GeometryAttributes.tangent(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "tangent") }
+pub fn GeometryAttributes.setTangent(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "tangent", attribute) }
+pub fn GeometryAttributes.uv(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv") }
+pub fn GeometryAttributes.setUv(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv", attribute) }
+pub fn GeometryAttributes.uv1(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv1") }
+pub fn GeometryAttributes.setUv1(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv1", attribute) }
+pub fn GeometryAttributes.uv2(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv2") }
+pub fn GeometryAttributes.setUv2(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv2", attribute) }
+pub fn GeometryAttributes.uv3(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv3") }
+pub fn GeometryAttributes.setUv3(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv3", attribute) }
+pub fn GeometryAttributes.color(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "color") }
+pub fn GeometryAttributes.setColor(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "color", attribute) }
+pub fn GeometryAttributes.skinIndex(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "skinIndex") }
+pub fn GeometryAttributes.setSkinIndex(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "skinIndex", attribute) }
+pub fn GeometryAttributes.skinWeight(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "skinWeight") }
+pub fn GeometryAttributes.setSkinWeight(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "skinWeight", attribute) }
+
 pub fn BufferGeometry.setAttributes(g: BufferGeometry, value: Map<str, BufferAttribute>) -> BufferGeometry {
     if g.ptr != 0 {
         let old = borrowAttributes(g)
@@ -927,54 +971,6 @@ priv fn makeRotationZ(theta: f64) -> Matrix4 {
     m
 }
 
-// Inverse transpose of the upper-left 3x3 of m, in Matrix3 element layout.
-priv fn normalMatrix3(m: Matrix4) -> [f64; 9] {
-    let e = m.elements
-    let n11 = e[0]
-    let n21 = e[1]
-    let n31 = e[2]
-    let n12 = e[4]
-    let n22 = e[5]
-    let n32 = e[6]
-    let n13 = e[8]
-    let n23 = e[9]
-    let n33 = e[10]
-    let t11 = n33 * n22 - n32 * n23
-    let t12 = n32 * n13 - n33 * n12
-    let t13 = n23 * n12 - n22 * n13
-    let det = n11 * t11 + n21 * t12 + n31 * t13
-    if det == 0.0 {
-        return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    }
-    let inv = 1.0 / det
-    let t0 = t11 * inv
-    let t1 = (n31 * n23 - n33 * n21) * inv
-    let t2 = (n32 * n21 - n31 * n22) * inv
-    let t3 = t12 * inv
-    let t4 = (n33 * n11 - n31 * n13) * inv
-    let t5 = (n31 * n12 - n32 * n11) * inv
-    let t6 = t13 * inv
-    let t7 = (n21 * n13 - n23 * n11) * inv
-    let t8 = (n22 * n11 - n21 * n12) * inv
-    // transpose swaps 1<->3, 2<->6, 5<->7
-    [t0, t3, t6, t1, t4, t7, t2, t5, t8]
-}
-
-priv fn normalMatrix4(m: Matrix4) -> Matrix4 {
-    let nm = normalMatrix3(m)
-    let out = Matrix4.new()
-    out.elements[0] = nm[0]
-    out.elements[1] = nm[1]
-    out.elements[2] = nm[2]
-    out.elements[4] = nm[3]
-    out.elements[5] = nm[4]
-    out.elements[6] = nm[5]
-    out.elements[8] = nm[6]
-    out.elements[9] = nm[7]
-    out.elements[10] = nm[8]
-    out
-}
-
 pub fn BufferGeometry.applyMatrix4(g: BufferGeometry, matrix: Matrix4) -> BufferGeometry {
     if g.ptr == 0 { return g }
     let position = borrowAttribute(g, "position")
@@ -984,7 +980,8 @@ pub fn BufferGeometry.applyMatrix4(g: BufferGeometry, matrix: Matrix4) -> Buffer
     }
     let normal = borrowAttribute(g, "normal")
     if normal is .Some(attr) {
-        let nm = normalMatrix4(matrix)
+        let nm = Matrix3.new()
+        let _ = nm.getNormalMatrix(matrix)
         let _ = attr.applyNormalMatrix(nm)
         let _ = attr.setNeedsUpdate(true)
     }
@@ -1194,7 +1191,6 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let oldIndex = borrowIndex(g)
     let oldAttrs = borrowAttributes(g)
     let oldMorphs = borrowMorphAttributes(g)
-    let oldRetired = geomEdit(g) { s => std.mem.take(mut s.retired) }
     geomEdit(g) { s =>
         s.width = sourceSize[0]
         s.height = sourceSize[1]
@@ -1220,7 +1216,6 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     if oldIndex is .Some(a) { attrReleaseRef(a, true) }
     releaseAttrMap(oldAttrs)
     releaseMorphMap(oldMorphs)
-    releaseAttrList(oldRetired)
     g
 }
 
