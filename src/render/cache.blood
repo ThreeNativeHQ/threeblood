@@ -41,7 +41,13 @@ priv fn Retained.free(mut r: Retained) {
     r.last.clear()
 }
 
-priv struct GeometryGpu {
+@derive(std.Default) priv struct GeometryGpu {
+    // The number of the geometry in this slot.
+    id: u32 = 0
+    // A render callback replaced an attribute, so the next draw needs a new copy.
+    stale: bool = false
+    // The last render call that drew it. r188 uploads an attribute once for each call.
+    drawn: u32 = 0
     // Local bounding sphere.
     x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, radius: f64 = 0.0
     known: bool = false
@@ -101,7 +107,8 @@ priv const SOURCE_SHADOW: u32 = 1
 // draws alone: an instanced mesh and a mesh with render callbacks.
 @derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u32, node: u32 }
 priv const POOL_BIT: u32 = 0x80000000
-@derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry }
+// A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
+@derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {}, count: u32 = 0 }
 // The batch of a node in the last frame.
 @derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, variant: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
 // An object that the app released while a frame was in progress.
@@ -140,6 +147,9 @@ struct GpuCache {
     // Render calls in progress. Releases wait for the end of the last one.
     depth: u32 = 0
     waiting: Vec<Release> = []
+    // Copies that a render callback replaced. The draws before it still use them.
+    retired: Vec<GeometryGpu> = []
+    calls: u32 = 0
     // Passes and render calls of this frame.
     passes: u32 = 0
     renders: u64 = 0
@@ -213,8 +223,11 @@ fn GpuCache.writeWords(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, words: 
 fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
     let at = geometry.slot.to_u64()
     while c.geometries.len() <= at { c.geometries.push(GeometryGpu {}) }
+    // The slot of a disposed geometry can belong to another one.
+    if c.geometries[at].known && c.geometries[at].id != geometry.id { std.web.stale() }
+    if c.geometries[at].stale { c.renew(at) }
     if !c.geometries[at].known {
-        let g = GeometryGpu { known: true }
+        let g = GeometryGpu { known: true, id: geometry.id }
         if loaded(geometry) is .Some(data) {
             data.edit { d =>
                 g.x = d.center.x
@@ -261,23 +274,51 @@ fn GpuCache.refresh(mut c: GpuCache) {
     c.dynamic = false
     let done: Vec<BufferAttribute> = []
     for at: u64 in 0..c.geometries.len() {
-        if !c.geometries[at].known || !geometryLive(c.geometries[at].geometry) { continue }
-        for k: u64 in 0..3 {
-            let attribute = c.geometries[at].watched[k]
-            let now = attributeWatch(attribute)
-            if now[1] == 1 { c.dynamic = true }
-            else if now[0] == c.geometries[at].versions[k] { continue }
-            c.geometries[at].versions[k] = now[0]
-            done.push(attribute)
-            let step = if k == 2 { 1.0 } else { now[2].to_f64() }
-            let ranges = attribute.updateRanges()
-            if ranges.len() == 0 { c.rewrite(at, k == 2, 0, std.u64.MAX) }
-            for range in ranges {
-                c.rewrite(at, k == 2, std.f64.floor(range.start/step).to_u64(), std.f64.ceil((range.start+range.count)/step).to_u64())
-            }
-        }
+        c.refreshAt(at, mut done)
     }
     for attribute in done { attribute.clearUpdateRanges() }
+}
+fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) {
+    if !c.geometries[at].known || c.geometries[at].stale || !geometryLive(c.geometries[at].geometry) { return }
+    for k: u64 in 0..3 {
+        let attribute = c.geometries[at].watched[k]
+        let now = attributeWatch(attribute)
+        if now[1] == 1 { c.dynamic = true }
+        else if now[0] == c.geometries[at].versions[k] { continue }
+        c.geometries[at].versions[k] = now[0]
+        done.push(attribute)
+        let step = if k == 2 { 1.0 } else { now[2].to_f64() }
+        let ranges = attribute.updateRanges()
+        if ranges.len() == 0 { c.rewrite(at, k == 2, 0, std.u64.MAX) }
+        for range in ranges {
+            c.rewrite(at, k == 2, std.f64.floor(range.start/step).to_u64(), std.f64.ceil((range.start+range.count)/step).to_u64())
+        }
+    }
+}
+// The first draw of a geometry in a frame with render callbacks: a callback before it can have changed the attributes.
+fn GpuCache.refreshLate(mut c: GpuCache, at: u64, call: u32) {
+    if c.geometries[at].drawn == call { return }
+    c.geometries[at].drawn = call
+    let done: Vec<BufferAttribute> = []
+    c.refreshAt(at, mut done)
+    for attribute in done { attribute.clearUpdateRanges() }
+}
+// Sets the old copy aside until the render ends, and makes the next draw start a new batch.
+fn GpuCache.renew(mut c: GpuCache, at: u64) {
+    let id = c.geometries[at].id
+    c.retired.push(std.mem.take(mut c.geometries[at]))
+    for b in c.batches { if b.key.geometry == id { let _ = c.numbers.remove(b.key) } }
+    c.epoch += 1
+}
+fn GpuCache.dropRetired(mut c: GpuCache) {
+    if c.retired.len() == 0 { return }
+    let old = std.mem.take(mut c.retired)
+    for i: u64 in 0..old.len() { c.scrap(old[i].vertices, old[i].indices, old[i].pooled, [old[i].vertexAt, old[i].words]) }
+    c.forgetBatches()
+}
+fn GpuCache.scrap(mut c: GpuCache, vertices: gpu.Buffer, indices: gpu.Buffer, pooled: bool, part: [u32; 2]) {
+    if vertices.id != 0 { vertices.destroy(); indices.destroy() }
+    if pooled { c.poolFree.push(part) }
 }
 // Writes a part of the vertices or of the indices again.
 fn GpuCache.rewrite(mut c: GpuCache, at: u64, index: bool, from: u64, end: u64) {
@@ -365,10 +406,28 @@ fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry) {
     c.geometries[at].vertices = buffers[0]
     c.geometries[at].indices = buffers[1]
 }
+// Gives a batch its buffers.
+fn GpuCache.ready(mut c: GpuCache, batch: u32) {
+    let n = batch.to_u64()
+    let b = c.batches[n]
+    if b.key.variant & V_POOLED != 0 || b.vertices.id != 0 { return }
+    c.uploadGeometry(b.geometry)
+    let g = b.geometry.slot.to_u64()
+    c.batches[n].vertices = c.geometries[g].vertices
+    c.batches[n].indices = c.geometries[g].indices
+    c.batches[n].count = c.geometries[g].count
+}
 // A render callback can release an object that its frame draws, so the release waits for the end of the render call.
 priv fn release(kind: u32, id: u64) {
     if gpu.cache() == 0 { return }
-    cacheRef().edit { c => if c.depth > 0 { c.waiting.push(Release { kind, id }) } else { c.release(Release { kind, id }) } }
+    cacheRef().edit { c =>
+        if c.depth == 0 { c.release(Release { kind, id }) }
+        else if kind != GEOMETRY_GONE { c.waiting.push(Release { kind, id }) }
+        else if id < c.geometries.len() && c.geometries[id].known && !c.geometries[id].stale {
+            c.geometries[id].stale = true
+            c.waiting.push(Release { kind, id })
+        }
+    }
 }
 fn GpuCache.release(mut c: GpuCache, gone: Release) {
     match gone.kind {
@@ -396,12 +455,8 @@ fn GpuCache.release(mut c: GpuCache, gone: Release) {
 // r188 BufferGeometry.dispose frees the GPU copy. The geometry stays usable, and the next draw uploads it again.
 fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
     if at >= c.geometries.len() || !c.geometries[at].known { return }
-    if c.geometries[at].vertices.id != 0 {
-        c.geometries[at].vertices.destroy()
-        c.geometries[at].indices.destroy()
-    }
-    if c.geometries[at].pooled { c.poolFree.push([c.geometries[at].vertexAt, c.geometries[at].words]) }
-    c.geometries[at] = GeometryGpu {}
+    let old = std.mem.take(mut c.geometries[at])
+    c.scrap(old.vertices, old.indices, old.pooled, [old.vertexAt, old.words])
     c.forgetBatches()
 }
 fn GpuCache.forgetBatches(mut c: GpuCache) {

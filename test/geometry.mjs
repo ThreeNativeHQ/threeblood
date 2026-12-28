@@ -725,6 +725,11 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   // A saved array handle whose storage copyFrom() replaced traps with the named error.
   const trapEngine = await freshEngine()
   assert.throws(() => trapEngine.stale_array_after_copy(), /ThreeBlood: the app used a disposed object/, 'saved array after copyFrom traps')
+  // A mesh with a disposed geometry must not draw the geometry that took its place in the GPU cache.
+  for (const size of [1, 3]) {
+    const engine = await freshEngine(), words = 1 << 16, out = engine.blood_alloc(words * 4, 16)
+    assert.throws(() => engine.stale_geometry_draw(size, out, words), /ThreeBlood: the app used a disposed object/, 'a disposed geometry of a mesh traps')
+  }
 }
 
 // ---------- InterleavedBuffer, InterleavedBufferAttribute, InstancedInterleavedBuffer ----------
@@ -1073,6 +1078,27 @@ pub fn start(width: f64, height: f64) -> App {
     mesh(scene, d, 0xddbb22, -40.0, -2.5)
     App { renderer, scene, camera, a, b, c, d, buffer, step: 0 }
 }
+fn flatten(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let p: three.BufferAttribute = three.present(geometry.getAttribute("position"))
+    p.needsUpdate = true
+    for i: u32 in 0..p.count.to_u32() { p.setY(i.to_f64(), p.getY(i.to_f64()) * 0.5) }
+}
+fn replace(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let p: three.BufferAttribute = three.present(geometry.getAttribute("position")).duplicate()
+    for i: u32 in 0..p.count.to_u32() { p.setX(i.to_f64(), p.getX(i.to_f64()) * 0.4) }
+    let _ = geometry.setAttribute("position", p)
+}
+fn fill(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new([-1.0f32, -1.0f32, 0.0f32, 1.0f32, -1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32], 3.0))
+}
+fn keep(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {}
+fn hooked(scene: three.Object3D, geometry: three.BufferGeometry, color: u32, x: f64, y: f64, call: fn(mut three.WebGPURenderer, three.Object3D, three.Object3D, three.BufferGeometry, three.Material, Option<three.GeometryGroup>)) {
+    let mesh = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color }))
+    mesh.position.set(x, y, 0.0)
+    mesh.frustumCulled = false
+    mesh.onBeforeRender = call
+    scene.add(mesh)
+}
 pub fn animate(mut app: App, time: f64) {
     let step = time.to_u32()
     if step != app.step {
@@ -1100,6 +1126,12 @@ pub fn animate(mut app: App, time: f64) {
         if step == 3 { app.buffer.array.set(8.0, 1.0); app.scene.children[2].position.x = 3.1 }
         if step == 4 { app.d.boundingSphere = .Some(three.BoundingSphere.new(three.Vector3.new(0.0, 0.0, 0.0), 0.5)) }
         if step == 5 { app.d.computeBoundingSphere() }
+        // Render callbacks that change a geometry: in place, by a new attribute on a shared geometry (large, then small),
+        // and from empty.
+        if step == 6 { app.scene.children[1].onBeforeRender = flatten }
+        if step == 7 { app.scene.children[1].onBeforeRender = keep; hooked(app.scene, app.b, 0xaa33cc, 0.0, 2.5, replace) }
+        if step == 8 { app.scene.children[4].onBeforeRender = keep; hooked(app.scene, app.a, 0x33ccaa, -3.0, 2.5, replace) }
+        if step == 9 { app.scene.children[5].onBeforeRender = keep; hooked(app.scene, three.BufferGeometry.new(), 0xffffff, 3.0, 2.5, fill) }
     }
     app.renderer.render(app.scene, app.camera)
 }
@@ -1115,7 +1147,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
     await browser(cwd + '/dist', async page => {
       await ready(page)
       const shots = []
-      for (let i = 0; i < 6; i++) { await step(page, i); shots.push(await picture(page)) }
+      for (let i = 0; i < 10; i++) { await step(page, i); shots.push(await picture(page)) }
       await browser('node_modules/three/build', async three => {
         await three.setViewportSize(page.viewportSize())
         await three.evaluate(queue)
@@ -1154,10 +1186,27 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
             if (step === 3) { buffer.array[8] = 1; scene.children[2].position.x = 3.1 }
             if (step === 4) d.boundingSphere = new T.Sphere(new T.Vector3(), .5)
             if (step === 5) d.computeBoundingSphere()
+            const keep = () => {}, hooked = (geometry, color, x, y, call) => { mesh(geometry, color, x, y); const m = scene.children.at(-1); m.frustumCulled = false; m.onBeforeRender = call }
+            const replace = (r, s, c, geometry) => {
+              const p = geometry.attributes.position.clone()
+              for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) * .4)
+              geometry.setAttribute('position', p)
+            }
+            if (step === 6) scene.children[1].onBeforeRender = (r, s, c, geometry) => {
+              const p = geometry.attributes.position
+              for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) * .5)
+              p.needsUpdate = true
+            }
+            if (step === 7) { scene.children[1].onBeforeRender = keep; hooked(b, 0xaa33cc, 0, 2.5, replace) }
+            if (step === 8) { scene.children[4].onBeforeRender = keep; hooked(a, 0x33ccaa, -3, 2.5, replace) }
+            if (step === 9) {
+              scene.children[5].onBeforeRender = keep
+              hooked(new T.BufferGeometry(), 0xffffff, 3, 2.5, (r, s, c, geometry) => geometry.setAttribute('position', new T.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 0, 1, 0], 3)))
+            }
             renderer.render(scene, camera)
           }
         })
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 10; i++) {
           await step(three, i)
           const result = await three.evaluate(difference, [shots[i], await picture(three)])
           console.log('geometry edit step', i, JSON.stringify(result))
