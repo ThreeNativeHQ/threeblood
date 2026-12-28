@@ -4,12 +4,13 @@ namespace graphs_test
 // A number in the place of an optional node.
 priv fn n(x: f64) -> tsl.Node { x.node() }
 
-pub const COMPUTE: [str; 51] = ["operators", "remainder", "integers", "promotion", "bits", "comparisons", "logic", "math", "vectors", "mixing", "selects",
+pub const COMPUTE: [str; 60] = ["operators", "remainder", "integers", "promotion", "bits", "comparisons", "logic", "math", "vectors", "mixing", "selects",
     "vec2s", "vec3s", "vec4s", "ints", "uints", "bools", "conversions", "colors", "objects", "constants", "mat2s", "mat3s", "mat4s", "matrices", "swizzles", "elements",
-    "uniforms", "uniformMatrix", "uniformArrays", "arrays", "structs", "properties", "variables", "assignments", "branches", "scopes", "reused", "late", "repeated", "switches",
+    "uniforms", "uniformMatrix", "uniformArrays", "arrays", "structs", "properties", "variables", "assignments", "branches", "scopes", "reused", "late", "repeated", "independent", "members", "uniformShapes", "arrayShapes", "widths",
+    "integerMath", "vectorConditions", "placeholder", "deep", "switches",
     "loops", "nestedLoops", "whileLoop", "breaks", "returns", "functions", "parameters", "layouts", "clock", "textures"]
-pub const RENDER: [str; 17] = ["geometry", "normals", "positions", "directions", "coordinates", "moved", "varyings", "indices", "clip", "camera", "sampled",
-    "defaultCoordinates", "displaced", "discarded", "outputs", "missing", "shared"]
+pub const RENDER: [str; 23] = ["geometry", "normals", "positions", "directions", "coordinates", "moved", "varyings", "indices", "clip", "camera", "sampled",
+    "defaultCoordinates", "displaced", "discarded", "outputs", "missing", "shared", "integerVarying", "writtenVarying", "attributeWidths", "writtenLocals", "bothStages", "standard"]
 
 pub fn compute(name: str) -> tsl.Node {
     let f = tsl.float(tsl.instanceIndex).mul(0.37f64).sub(9.1f64)
@@ -133,6 +134,66 @@ pub fn compute(name: str) -> tsl.Node {
             tsl.Loop(3u64, { _ => r.assign(e); r.addAssign(k.y()) })
             tsl.vec4(r, e, k.x(), n(0.0))
         }).call()
+        "independent" => tsl.Fn({ _ =>
+            let a = tsl.int(1f64)
+            let b = tsl.int(1f64)
+            let c = tsl.nodeObject(1f64).toVar()
+            a.addAssign(4f64)
+            c.addAssign(2f64)
+            tsl.vec4(a, b, c, tsl.nodeObject(1f64))
+        }).call()
+        "members" => tsl.Fn({ _ =>
+            let Light = tsl.r#struct([tsl.StructMember { name: "direction", type: "vec3" }, tsl.StructMember { name: "power", type: "float" }])
+            let a = Light.call([v, f]).toVar()
+            a.get("power").assign(3f64)
+            a.get("direction").y().assign(f)
+            tsl.vec4(a.get("direction"), a.get("power").add(Light.call([w]).get("power")))
+        }).call()
+        "uniformShapes" => {
+            let m3 = tsl.Value { type: tsl.MAT3 }
+            for k: u64 in 0..9 { m3.data[k % 3 * 3 + k / 3] = k.to_f64() + 1.0 }
+            let m2 = tsl.Value { type: tsl.MAT2 }
+            for k: u64 in 0..4 { m2.data[k % 2 * 2 + k / 2] = k.to_f64() + 1.0 }
+            tsl.vec4(tsl.uniform(m3).mul(v), n(1.0)).add(tsl.uniform(tsl.vec4(1f64, n(2.0), n(3.0), n(4.0))))
+                .add(tsl.vec4(tsl.uniform(m2).mul(v.xy()), tsl.uniform(5f64), tsl.uniform(three.Vector2.new(6.0, 7.0)).y()))
+        }
+        "arrayShapes" => {
+            let k = index.mod(2f64)
+            let first = three.Matrix4.new()
+            first.elements[5] = 2.0
+            first.elements[10] = 3.0
+            let second = three.Matrix4.new()
+            second.elements[12] = 4.0
+            second.elements[13] = 5.0
+            second.elements[14] = 6.0
+            tsl.vec4(tsl.uniformArray([three.Vector2.new(1.0, 2.0), three.Vector2.new(3.0, 4.0)], "vec2").element(k), tsl.uniformArray([5f64, 6f64], "int").element(k),
+                tsl.uniformArray([7f64, 8f64], "uint").element(k))
+                .add(tsl.uniformArray([tsl.vec4(1f64, n(2.0), n(3.0), n(4.0)), tsl.vec4(5f64, n(6.0), n(7.0), n(8.0))], "vec4").element(k))
+                .add(tsl.vec4(tsl.uniformArray([three.Color { r: 1.0, g: 2.0, b: 3.0 }, three.Color { r: 4.0, g: 5.0, b: 6.0 }], "color").element(k), n(0.0)))
+                .add(tsl.uniformArray([first, second], "mat4").element(k).mul(tsl.vec4(v, n(1.0))))
+        }
+        "widths" => tsl.vec4(v.xy().add(w), f.max(v).x()).add(tsl.vec4(v.clamp(f, n(3.0)), v.min(0.5f64).y()))
+            .add(tsl.vec4(tsl.mix(v, w, v), tsl.dot(v.xy(), w.xy()))).add(tsl.vec4(tsl.max(f, v), n(0.0)))
+        "integerMath" => tsl.vec4(tsl.abs(i), tsl.min(i, 4f64), tsl.max(i, tsl.uint(3f64)), tsl.clamp(i, n(-2.0), n(5.0)))
+            .add(tsl.vec4(tsl.sin(i), tsl.sqrt(tsl.abs(i)), tsl.pow(tsl.abs(i), 2f64), i.mod(-7f64))).add(tsl.vec4(tsl.ivec3(v).mul(2f64), i.div(-3f64)))
+        "vectorConditions" => tsl.vec4(tsl.select(v.lessThan(w), v, w), tsl.bool(v.lessThan(2f64))).add(tsl.vec4(v.equal(w), v.greaterThan(0f64).x()))
+            .add(tsl.vec4(tsl.select(f.lessThan(0f64), tsl.vec3(1f64), n(2.0)), n(0.0)))
+        "placeholder" => tsl.Fn({ _ =>
+            let p = tsl.property("float", "kept", tsl.float(4f64))
+            tsl.vec4(p.add(f), p, n(0.0), n(0.0))
+        }).call()
+        "deep" => {
+            let sum = tsl.Fn({ p =>
+                let r = tsl.float(0f64).toVar()
+                tsl.Loop(3u64, { i => tsl.If(i.equal(1f64), { => tsl.Continue() }); r.addAssign(p[0].mul(i)) })
+                r
+            })
+            tsl.Fn({ _ =>
+                let r = tsl.float(0f64).toVar()
+                tsl.Loop(4u64, { i => tsl.If(i.greaterThan(1f64), { => r.addAssign(sum.call(f.add(i))) }).Else({ => r.subAssign(sum.call(n(1.0))) }) })
+                tsl.vec4(r, sum.call(r), n(0.0), n(0.0))
+            }).call()
+        }
         "switches" => tsl.Fn({ _ =>
             let r = tsl.float(0f64).toVar()
             tsl.Switch(index.mod(4f64)).Case(0f64, { => r.assign(5f64) }).Case(1f64, { => r.assign(f) }).Default({ => r.assign(-1f64) })
@@ -247,6 +308,29 @@ pub fn render(name: str) -> tsl.Shader {
             let s = weight.mul(2f64).toVar()
             tsl.Shader { position: tsl.positionLocal.mul(s.mul(0.1f64).add(1f64)), fragment: tsl.vec4(s, s.sin(), n(0.0), n(1.0)) }
         }
+        "integerVarying" => tsl.Shader { fragment: tsl.vec4(tsl.varying(tsl.int(tsl.vertexIndex).div(100f64)), tsl.varying(tsl.uvec2(tsl.vertexIndex, n(7.0)).div(100f64)), n(1.0)) }
+        "writtenVarying" => {
+            let t = tsl.varying(tsl.vec2(0f64))
+            tsl.Shader {
+                position: tsl.Fn({ _ => t.assign(tsl.uv().mul(2f64)); tsl.positionLocal }).call()
+                fragment: tsl.vec4(t, n(0.0), n(1.0))
+            }
+        }
+        "attributeWidths" => tsl.Shader { fragment: tsl.vec4(tsl.attribute("uv", "vec4").xyz(), n(1.0))
+            .add(tsl.vec4(tsl.attribute("position", "vec2"), tsl.attribute("weight", "vec3").yz())) }
+        "writtenLocals" => tsl.Shader {
+            position: tsl.Fn({ _ =>
+                tsl.normalLocal.assign(tsl.normalLocal.yzx())
+                tsl.positionLocal.addAssign(tsl.vec3(0.1f64, n(0.0), n(0.0)))
+                tsl.positionLocal
+            }).call()
+            fragment: tsl.vec4(tsl.normalView, n(1.0)).add(tsl.vec4(tsl.positionWorld, n(0.0)))
+        }
+        "bothStages" => {
+            let bend = tsl.Fn({ p => tsl.sin(p[0].mul(2f64)) }, tsl.FnLayout { name: "bend", type: "vec3", inputs: [tsl.FnInput { name: "p", type: "vec3" }] })
+            tsl.Shader { position: tsl.positionLocal.add(bend.call(tsl.positionGeometry).mul(0.1f64)), fragment: tsl.vec4(bend.call(tsl.positionLocal), n(1.0)) }
+        }
+        "standard" => standard()
         _ => tsl.Shader {}
     }
 }

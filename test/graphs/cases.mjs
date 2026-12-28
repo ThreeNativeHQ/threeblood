@@ -6,7 +6,7 @@ export function cases(T, data) {
     add, sub, mul, div, mod, dot, cross, normalize, mix, sin, cos, abs, max, min, pow, sqrt, clamp, uv, positionLocal, positionGeometry,
     positionWorld, positionView, normalLocal, normalGeometry, normalView, normalWorld, modelWorldMatrix, modelViewMatrix,
     cameraProjectionMatrix, cameraViewMatrix, cameraPosition, instanceIndex, vertexIndex, time, output, nodeObject, property } = T
-  const { Vector2, Vector3, Color, Matrix4 } = data.three
+  const { Vector2, Vector3, Vector4, Color, Matrix3, Matrix4 } = data.three
   const f = float(instanceIndex).mul(0.37).sub(9.1)
   const i = int(instanceIndex).sub(20)
   const v = vec3(f, f.mul(1.7).sin(), f.cos().add(0.25))
@@ -118,6 +118,50 @@ export function cases(T, data) {
       Loop(3, () => { r.assign(e); r.addAssign(k.y) })
       return vec4(r, e, k.x, 0)
     })(),
+    // test/unit/src/nodes/tsl/TSLCore.tests.js: equal constants stay independent.
+    independent: () => Fn(() => {
+      const a = int(1), b = int(1), c = nodeObject(1).toVar()
+      a.addAssign(4)
+      c.addAssign(2)
+      return vec4(a, b, c, nodeObject(1))
+    })(),
+    members: () => Fn(() => {
+      const Light = struct({ direction: 'vec3', power: 'float' })
+      const a = Light(v, f).toVar()
+      a.get('power').assign(3)
+      a.get('direction').y.assign(f)
+      return vec4(a.get('direction'), a.get('power').add(Light(w).get('power')))
+    })(),
+    // r188 has no mat2 uniform, so the reference has a constant.
+    uniformShapes: () => vec4(uniform(new Matrix3().set(1, 2, 3, 4, 5, 6, 7, 8, 9)).mul(v), 1).add(uniform(new Vector4(1, 2, 3, 4)))
+      .add(vec4(mat2(1, 2, 3, 4).mul(v.xy), uniform(5), uniform(new Vector2(6, 7)).y)),
+    arrayShapes: () => {
+      const k = uint(instanceIndex).mod(2)
+      return vec4(uniformArray([new Vector2(1, 2), new Vector2(3, 4)], 'vec2').element(k), uniformArray([5, 6], 'int').element(k), uniformArray([7, 8], 'uint').element(k))
+        .add(uniformArray([new Vector4(1, 2, 3, 4), new Vector4(5, 6, 7, 8)], 'vec4').element(k)).add(vec4(uniformArray([new Color(1, 2, 3), new Color(4, 5, 6)], 'color').element(k), 0))
+        .add(uniformArray([new Matrix4().makeScale(1, 2, 3), new Matrix4().makeTranslation(4, 5, 6)], 'mat4').element(k).mul(vec4(v, 1)))
+    },
+    widths: () => vec4(v.xy.add(w), f.max(v).x).add(vec4(v.clamp(f, 3), v.min(0.5).y)).add(vec4(mix(v, w, v), dot(v.xy, w.xy))).add(vec4(max(f, v), 0)),
+    integerMath: () => vec4(abs(i), min(i, 4), max(i, uint(3)), clamp(i, -2, 5)).add(vec4(sin(i), sqrt(abs(i)), pow(abs(i), 2), i.mod(-7))).add(vec4(ivec3(v).mul(2), i.div(-3))),
+    vectorConditions: () => vec4(select(v.lessThan(w), v, w), bool(v.lessThan(2))).add(vec4(v.equal(w), v.greaterThan(0).x)).add(vec4(select(f.lessThan(0), vec3(1), 2), 0)),
+    placeholder: () => Fn(() => {
+      const p = property('float', 'kept', float(4))
+      return vec4(p.add(f), p, 0, 0)
+    })(),
+    // A loop in a function in a branch of a loop. Every r188 loop variable is `i`, so an argument that reads the outer one needs
+    // a name in r188. Blood gives each loop its own variable.
+    deep: () => {
+      const sum = Fn(([x]) => {
+        const r = float(0).toVar()
+        Loop(3, ({ i }) => { If(i.equal(1), () => { Continue() }); r.addAssign(x.mul(i)) })
+        return r
+      })
+      return Fn(() => {
+        const r = float(0).toVar()
+        Loop({ start: 0, end: 4, name: 'k' }, ({ k }) => { If(k.greaterThan(1), () => { r.addAssign(sum(f.add(k))) }).Else(() => { r.subAssign(sum(1)) }) })
+        return vec4(r, sum(r), 0, 0)
+      })()
+    },
     switches: () => Fn(() => {
       const r = float(0).toVar()
       Switch(uint(instanceIndex).mod(4)).Case(0, () => { r.assign(5) }).Case(1, () => { r.assign(f) }).Default(() => { r.assign(-1) })
@@ -206,7 +250,24 @@ export function cases(T, data) {
     outputs: () => ({ fragment: Fn(() => { output.assign(vec4(uv(), 2, 1)); return output.mul(2) })() }),
     missing: () => ({ fragment: vec4(attribute('absent', 'vec3'), 1).add(vec4(0, attribute('weight', 'float'), 0, 0)) }),
     // Both stages read one variable.
-    shared: () => { const s = attribute('weight', 'float').mul(2).toVar(); return { position: positionLocal.mul(s.mul(0.1).add(1)), fragment: vec4(s, s.sin(), 0, 1) } }
+    shared: () => { const s = attribute('weight', 'float').mul(2).toVar(); return { position: positionLocal.mul(s.mul(0.1).add(1)), fragment: vec4(s, s.sin(), 0, 1) } },
+    integerVarying: () => ({ fragment: vec4(varying(int(vertexIndex).div(100)), varying(uvec2(vertexIndex, 7).div(100)), 1) }),
+    writtenVarying: () => {
+      const t = varying(vec2(0))
+      return { position: Fn(() => { t.assign(uv().mul(2)); return positionLocal })(), fragment: vec4(t, 0, 1) }
+    },
+    attributeWidths: () => ({ fragment: vec4(attribute('uv', 'vec4').xyz, 1).add(vec4(attribute('position', 'vec2'), attribute('weight', 'vec3').yz)) }),
+    // As skinning does it.
+    writtenLocals: () => ({
+      position: Fn(() => { normalLocal.assign(normalLocal.yzx); positionLocal.addAssign(vec3(0.1, 0, 0)); return positionLocal })(),
+      fragment: vec4(normalView, 1).add(vec4(positionWorld, 0))
+    }),
+    bothStages: () => {
+      const bend = Fn(([p]) => sin(p.mul(2)), { name: 'bend', type: 'vec3', inputs: [{ name: 'p', type: 'vec3' }] })
+      return { position: positionLocal.add(bend(positionGeometry).mul(0.1)), fragment: vec4(bend(positionLocal), 1) }
+    },
+    // The shader that r188 itself makes for this material.
+    standard: () => ({ material: new data.three.MeshStandardNodeMaterial({ color: new Color(0.8, 0.3, 0.1), roughness: 0.35, metalness: 0.4, emissive: new Color(0.02, 0.01, 0.05) }) })
   }
   return { compute, render }
 }

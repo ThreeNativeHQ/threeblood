@@ -1,0 +1,109 @@
+// Pipeline keys, type errors and speed.
+namespace graphs_test
+
+priv fn key(shader: tsl.Shader) -> u32 {
+    let slots: Vec<u32> = []
+    tsl.build(shader, mut slots)
+}
+priv fn tinted(scale: tsl.Node, flags: u64 = 0) -> tsl.Shader {
+    tsl.Shader { fragment: tsl.vec4(tsl.uv(), scale, n(1.0)), attributes: mesh(), state: flags }
+}
+// Lines of "name key". Names with one start must have one key.
+@export("keys")
+pub fn keys(mut out: [u8]) -> u64 {
+    let text = ""
+    let u = tsl.uniform(0.25f64)
+    text.push("same ${key(tinted(u))}\n")
+    u.setValue(0.75f64)
+    text.push("same changed value ${key(tinted(u))}\n")
+    text.push("same other material ${key(tinted(tsl.uniform(9f64)))}\n")
+    text.push("same named variables ${key(tinted(tsl.uniform(9f64, "float")))}\n")
+    text.push("constant ${key(tinted(n(0.25)))}\n")
+    text.push("other constant ${key(tinted(n(0.5)))}\n")
+    text.push("operation ${key(tinted(u.add(1f64)))}\n")
+    text.push("other operation ${key(tinted(u.sub(1f64)))}\n")
+    text.push("function ${key(tinted(u.sin()))}\n")
+    text.push("other function ${key(tinted(u.cos()))}\n")
+    text.push("one uniform twice ${key(tinted(u.mul(u)))}\n")
+    text.push("two uniforms ${key(tinted(u.mul(tsl.uniform(3f64))))}\n")
+    text.push("integer uniform ${key(tinted(tsl.uniform(1f64, "int")))}\n")
+    text.push("camera uniform ${key(tinted(tsl.time))}\n")
+    text.push("attribute ${key(tinted(tsl.attribute("weight", "float")))}\n")
+    text.push("other attribute ${key(tinted(tsl.attribute("uv", "float")))}\n")
+    text.push("render state ${key(tinted(u, 1))}\n")
+    text.push("high render state ${key(tinted(u, 1 << 40))}\n")
+    text.push("geometry without uv ${key(tsl.Shader { attributes: [tsl.AttributeType.new("position", "vec3")], ..tinted(u) })}\n")
+    text.push("position ${key(tsl.Shader { position: tsl.positionLocal.mul(2f64), ..tinted(u) })}\n")
+    text.push("branch ${key(tinted(tsl.Fn({ _ => let r = u.toVar(); tsl.If(u.lessThan(1f64), { => r.assign(2f64) }); r }).call()))}\n")
+    text.push("other branch ${key(tinted(tsl.Fn({ _ => let r = u.toVar(); tsl.If(u.lessThan(1f64), { => r.assign(3f64) }); r }).call()))}\n")
+    text.push("texture ${key(tinted(tsl.texture(tsl.textureSource(1)).r()))}\n")
+    write(text, mut out)
+}
+priv fn mistake(name: str) -> tsl.Node {
+    let v = tsl.vec3(1f64)
+    let m = tsl.mat3(v, v, v)
+    let map = tsl.textureSource(1)
+    match name {
+        "add()" => m.add(v)
+        "mul()" => tsl.mat4(tsl.vec4(1f64), tsl.vec4(1f64), tsl.vec4(1f64), tsl.vec4(1f64)).mul(m)
+        "sin()" => m.sin()
+        "cross()" => tsl.cross(1f64, 2f64)
+        "normalize()" => tsl.normalize(tsl.uniform(2f64))
+        "vec4()" => tsl.vec4(v, v)
+        "float()" => tsl.float(m)
+        "swizzle" => m.xy()
+        "element()" => tsl.float(1f64).element(0f64)
+        "select()" => tsl.select(true, v, m)
+        "array()" => tsl.array([v, m]).element(0f64)
+        "get()" => tsl.r#struct([tsl.StructMember { name: "a", type: "float" }]).call([v.x()]).get("b")
+        "struct()" => tsl.r#struct([tsl.StructMember { name: "a", type: "vec9" }]).call([v.x()]).get("a")
+        "assign()" => tsl.Fn({ _ => tsl.uniform(1f64).assign(2f64); v }).call()
+        "If()" => tsl.Fn({ _ => tsl.If(m, { => v.toVar() }); v }).call()
+        "Loop()" => tsl.Fn({ _ => tsl.Loop(m, { _ => v.toVar() }); v }).call()
+        "Discard()" => tsl.Fn({ _ => tsl.Discard(); v }).call()
+        "Break()" => tsl.Break()
+        "attribute()" => tsl.attribute("uv", "vec2")
+        "vertexIndex" => tsl.float(tsl.vertexIndex)
+        "texture()" => tsl.texture(v)
+        "uniform()" => tsl.uniform("vec7")
+        "uniformArray()" => tsl.uniformArray([1f64], "vec7").element(0f64)
+        "property()" => tsl.property("vec7")
+        "call()" => tsl.Fn({ p => p[1].mul(2f64) }).call(v)
+        "mix()" => tsl.mix(v, v, m)
+        "and()" => v.lessThan(1f64).and(m)
+        "constant" => tsl.vec2(0f64).add(tsl.vec2(1f64, n(1e300)))
+        _ => v
+    }
+}
+priv const MISTAKES: [str; 28] = ["add()", "mul()", "sin()", "cross()", "normalize()", "vec4()", "float()", "swizzle", "element()", "select()", "array()", "get()",
+    "struct()", "assign()", "If()", "Loop()", "Discard()", "Break()", "attribute()", "vertexIndex", "texture()", "uniform()", "uniformArray()", "property()", "call()",
+    "mix()", "and()", "constant"]
+// Lines of "name|error". The last line is a correct graph after the wrong ones.
+@export("mistakes")
+pub fn mistakes(mut out: [u8]) -> u64 {
+    let text = ""
+    for name in MISTAKES { text.push("$name|${tsl.program(key(tsl.Shader { compute: mistake(name) })).error}\n") }
+    text.push("correct|${tsl.program(key(tsl.Shader { compute: mistake("correct") })).error}\n")
+    write(text, mut out)
+}
+
+// Records the standard material and builds it. A new state each time, so the cache has no answer.
+@export("build_standard")
+pub fn build_standard(flags: u32) -> u32 { key(tsl.Shader { attributes: mesh(), state: flags.to_u64() + 1, ..standard() }) }
+// Allocations of `count` lookups of a known material whose uniform changes each time.
+@export("lookup_standard")
+pub fn lookup_standard(count: u32) -> u64 {
+    let shader = tsl.Shader { attributes: mesh(), ..standard() }
+    let glow = tsl.uniform(0f64)
+    shader.fragment = shader.fragment.add(glow)
+    let slots: Vec<u32> = []
+    let first = tsl.build(shader, mut slots)
+    let before = std.perf.heap_allocs()
+    // The counter works.
+    assert before > 0
+    for i: u32 in 0..count {
+        glow.setValue(i.to_f64())
+        assert tsl.build(shader, mut slots) == first
+    }
+    std.perf.heap_allocs() - before
+}
