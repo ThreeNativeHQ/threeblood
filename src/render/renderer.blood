@@ -18,6 +18,7 @@ pub struct WebGPURenderer {
     priv words: Vec<u32>
     priv matrices: Vec<f32>
     priv items: Vec<DrawItem>
+    priv uploads: u64 = 0
     priv uploaded: u32 = 0
     priv width: f64 = 300.0
     priv height: f64 = 150.0
@@ -30,7 +31,7 @@ pub struct WebGPURenderer {
 }
 
 pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererParameters {}) -> WebGPURenderer {
-    let r = WebGPURenderer { words: Vec.new(), matrices: Vec.new(), items: Vec.new(), antialias: parameters.antialias }
+    let r = WebGPURenderer { words: Vec.new(), matrices: Vec.new(), items: Vec.new(), uploads: newRendererUploadState(), antialias: parameters.antialias }
     r.begin()
     r
 }
@@ -55,14 +56,17 @@ priv fn recordMesh(mut r: WebGPURenderer, mut node: Object3D, view: Matrix4, gro
     let clip = Matrix4.new()
     clip.multiplyMatrices(view,node.matrixWorld)
     if culled(node,clip) { return }
-    if geometryUploadId(node.geometry) == 0 {
-        r.uploaded += 1
-        geometrySetUploadId(node.geometry, r.uploaded)
-        r.words.push(1)
-        r.words.push(r.uploaded)
-        r.words.push(72)
-        r.words.push(36)
-        node.geometry.record(mut r.words)
+    let existingUpload = geometryExistingUploadId(r.uploads, node.geometry)
+    let geometryUpload = if existingUpload != 0 { existingUpload } else {
+        let fresh = geometryUploadId(r.uploads, node.geometry)
+        if fresh != 0 {
+            r.words.push(1)
+            r.words.push(fresh)
+            r.words.push(72)
+            r.words.push(36)
+            node.geometry.record(mut r.words)
+        }
+        fresh
     }
     if node.isInstancedMesh && (node.instanceMatrix.id == 0 || node.instanceMatrix.needsUpdate) {
         if node.instanceMatrix.id == 0 {
@@ -77,13 +81,13 @@ priv fn recordMesh(mut r: WebGPURenderer, mut node: Object3D, view: Matrix4, gro
     }
     let ordinal = r.items.len()
     let z = clip.elements[14]/clip.elements[15]
-    r.items.push(DrawItem { geometry: geometryUploadId(node.geometry), batch: node.instanceMatrix.id,
+    r.items.push(DrawItem { geometry: geometryUpload, batch: node.instanceMatrix.id,
         instances: if node.isInstancedMesh { node.count } else { 1 },
         clip: move clip, material: node.material.clone(), groupOrder, renderOrder: node.renderOrder, z, ordinal })
 }
 
 priv fn WebGPURenderer.appendEvictions(mut r: WebGPURenderer) {
-    let pending = takeUploadEvictions()
+    let pending = rendererTakeEvictions(r.uploads)
     for id in pending {
         r.words.push(5)
         r.words.push(id)

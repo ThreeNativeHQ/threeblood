@@ -37,7 +37,7 @@ priv struct GeometryState {
     instanceCount: f64 = std.f64.INFINITY
     parameters: Option<BoxGeometryParameters> = .None
     uuid: str
-    uploadId: u32 = 0
+    uploads: Vec<RendererUploadLink>
     width: f64 = 1.0
     height: f64 = 1.0
     depth: f64 = 1.0
@@ -45,8 +45,8 @@ priv struct GeometryState {
     disposed: bool = false
 }
 
-// id is the r188 readonly id. Legacy uploadId, width/height/depth and data live in the
-// shared state until PRD-003 replaces the renderer and loader bridges.
+// id is the r188 readonly id. Legacy width/height/depth and data live in the shared
+// state until PRD-003 replaces the renderer and loader bridges; uploads are per renderer.
 @derive(Copy)
 pub struct BufferGeometry {
     priv ptr: u64 = 0
@@ -73,6 +73,7 @@ priv fn newGeometryState() -> GeometryState {
         instanceCount: std.f64.INFINITY,
         parameters: .None,
         uuid: makeUuid(3),
+        uploads: Vec.new(),
     }
 }
 
@@ -93,6 +94,31 @@ priv fn geomRef(ptr: u64) -> std.web.Ref<GeometryState> { refFrom<GeometryState>
 
 priv fn geomEdit<R>(g: BufferGeometry, apply: (mut GeometryState) -> R from { apply }) -> R {
     geomRef(g.ptr).edit(apply)
+}
+
+priv fn geometryExistingUploadId(renderer: u64, geometry: BufferGeometry) -> u32 {
+    if geometry.ptr == 0 || renderer == 0 { return 0 }
+    rendererUploadLookup(renderer, geometry.id)
+}
+
+priv fn geometryUploadId(renderer: u64, geometry: BufferGeometry) -> u32 {
+    if geometry.ptr == 0 || renderer == 0 { return 0 }
+    let existing = rendererUploadLookup(renderer, geometry.id)
+    if existing != 0 { return existing }
+    let assigned = rendererUploadAssign(renderer, geometry.id)
+    if assigned != 0 {
+        geomEdit(geometry) { s => s.uploads.push(RendererUploadLink { renderer, uploadId: assigned }) }
+    }
+    assigned
+}
+
+priv fn geometryInvalidateUploads(g: BufferGeometry) {
+    if g.ptr == 0 { return }
+    let links = geomEdit(g) { s => s.uploads.clone() }
+    for i: u64 in 0..links.len() {
+        rendererQueueEviction(links[i].renderer, g.id, links[i].uploadId)
+    }
+    geomEdit(g) { s => s.uploads.clear() }
 }
 
 priv fn retainAttrMap(m: Map<str, BufferAttribute>) {
@@ -125,13 +151,6 @@ priv fn releaseMorphMap(m: Map<str, Vec<BufferAttribute>>) {
     }
 }
 
-priv fn geometryUploadId(g: BufferGeometry) -> u32 {
-    if g.ptr == 0 { return 0 }
-    geomEdit(g) { s => s.uploadId }
-}
-priv fn geometrySetUploadId(g: BufferGeometry, value: u32) {
-    if g.ptr != 0 { geomEdit(g) { s => s.uploadId = value } }
-}
 priv fn geometryWidth(g: BufferGeometry) -> f64 {
     if g.ptr == 0 { return 1.0 }
     geomEdit(g) { s => s.width }
@@ -1083,6 +1102,7 @@ priv fn paramsCopy(p: Option<BoxGeometryParameters>) -> Option<BoxGeometryParame
 
 pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) -> BufferGeometry {
     if g.ptr == 0 || source.ptr == 0 || g.ptr == source.ptr { return g }
+    geometryInvalidateUploads(g)
     let name = source.name()
     let sourceIndex = source.getIndex()
     let newIndex: Option<BufferAttribute> = match sourceIndex {
@@ -1132,8 +1152,6 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let oldIndex = BufferGeometry.getIndex(g)
     let oldAttrs = BufferGeometry.attributes(g)
     let oldMorphs = BufferGeometry.morphAttributes(g)
-    let oldUpload = geomEdit(g) { s => s.uploadId }
-    if oldUpload != 0 { queueUploadEviction(oldUpload) }
     geomEdit(g) { s =>
         s.width = sourceSize[0]
         s.height = sourceSize[1]
@@ -1149,7 +1167,6 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         s.drawRange = DrawRange { start: range.start, count: range.count }
         s.userData = data.clone()
         s.transformed = transformed
-        s.uploadId = 0
         if s.isInstanced {
             s.instanceCount = geomEdit(source) { src => src.instanceCount }
         }
@@ -1184,18 +1201,15 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
 // The renderer queues the old upload for host eviction and re-uploads on the next frame.
 pub fn BufferGeometry.dispose(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    let oldUpload = geomEdit(g) { s => s.uploadId }
-    if oldUpload != 0 { queueUploadEviction(oldUpload) }
-    geomEdit(g) { s =>
-        s.disposed = true
-        s.uploadId = 0
-    }
+    geometryInvalidateUploads(g)
+    geomEdit(g) { s => s.disposed = true }
 }
 
 // Drops this geometry's references to its attributes and frees the geometry cell.
 // Attributes shared with another geometry or still held by the caller stay alive.
 pub fn BufferGeometry.release(g: BufferGeometry) {
     if g.ptr == 0 { return }
+    geometryInvalidateUploads(g)
     let index = BufferGeometry.getIndex(g)
     let indirect = BufferGeometry.getIndirect(g)
     let attrs = BufferGeometry.attributes(g)
@@ -1373,5 +1387,6 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
         out.push(",\"isInstancedBufferGeometry\":true")
     }
     out.push("}")
+    releaseSerialization(tables)
     out
 }

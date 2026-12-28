@@ -574,7 +574,7 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
 // Copying into or disposing a rendered box evicts the old upload; the next frame re-uploads.
 function parseFrameCommands(frame) {
   let at = 7
-  const end = frame[6], evictions = [], uploads = []
+  const end = frame[6], evictions = [], uploads = [], draws = []
   while (at < end) {
     const kind = frame[at]
     if (kind === 1) {
@@ -586,9 +586,23 @@ function parseFrameCommands(frame) {
       at += 2
     } else if (kind === 3) {
       at += 3
-    } else break
+    } else if (kind === 2 || kind === 4) {
+      const size = frame[at + 1], ids = []
+      for (let i = 0; i < size; i++) {
+        ids.push({
+          geometry: frame[at + 6 + i * 3],
+          batch: frame[at + 7 + i * 3],
+          count: frame[at + 8 + i * 3]
+        })
+      }
+      draws.push({ kind, size, ids })
+      at += 6 + size * 23
+    } else {
+      throw new Error(`Unknown frame command ${kind} at ${at}`)
+    }
   }
-  return { evictions, uploads }
+  assert.equal(at, end, 'frame command end')
+  return { evictions, uploads, draws }
 }
 const lifecycleFrames = {}
 for (const mode of [2, 3]) {
@@ -617,6 +631,63 @@ for (const mode of [2, 3]) {
     for (let axis = 0; axis < 3; axis++) {
       const v = dv.getFloat32((upload.start + i + axis) * 4, true)
       assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `mode ${mode}: ${v}`)
+    }
+  }
+  e.blood_free(framePtr, frameCap * 4)
+}
+
+// ---------- two renderers sharing geometry keep per-renderer uploads/evictions ----------
+{
+  const frameCap = 2048
+  const framePtr = e.blood_alloc(frameCap * 4, 16)
+  const total = e.render_shared(framePtr, frameCap)
+  const all = Array.from(new Uint32Array(e.memory.buffer, framePtr, total))
+  assert.equal(all[0], 4, 'shared renderer export packs four frames')
+  const lens = all.slice(1, 5)
+  let offset = 5
+  const frames = lens.map(n => { const frame = all.slice(offset, offset + n); offset += n; return frame })
+  assert.equal(offset, all.length)
+  const parsed = frames.map(parseFrameCommands)
+  assert.equal(parsed[0].uploads.length, 1, 'renderer 1 uploads shared geometry')
+  assert.deepEqual(parsed[0].evictions, [])
+  assert.equal(parsed[1].uploads.length, 1, 'renderer 2 uploads shared geometry independently')
+  assert.deepEqual(parsed[1].evictions, [])
+  const id1 = parsed[0].uploads[0].id, id2 = parsed[1].uploads[0].id
+  assert.equal(parsed[0].draws.length, 1); assert.equal(parsed[1].draws.length, 1)
+  assert.equal(parsed[0].draws[0].ids[0].geometry, id1)
+  assert.equal(parsed[1].draws[0].ids[0].geometry, id2)
+  assert.deepEqual(parsed[2].evictions, [id1], 'dispose evicts renderer 1 own upload')
+  assert.equal(parsed[2].uploads.length, 1); assert.notEqual(parsed[2].uploads[0].id, id1)
+  assert.deepEqual(parsed[3].evictions, [id2], 'dispose evicts renderer 2 own upload')
+  assert.equal(parsed[3].uploads.length, 1); assert.notEqual(parsed[3].uploads[0].id, id2)
+  assert.equal(parsed[2].draws[0].ids[0].geometry, parsed[2].uploads[0].id)
+  assert.equal(parsed[3].draws[0].ids[0].geometry, parsed[3].uploads[0].id)
+  e.blood_free(framePtr, frameCap * 4)
+}
+
+// ---------- disposal and copy between two passes of one flush ----------
+const twoPassFrames = {}
+for (const mode of [2, 3]) {
+  const frameCap = 2048
+  const framePtr = e.blood_alloc(frameCap * 4, 16)
+  const total = e.render_two_pass(mode, framePtr, frameCap)
+  const frame = Array.from(new Uint32Array(e.memory.buffer, framePtr, total))
+  twoPassFrames[mode] = frame
+  const parsed = parseFrameCommands(frame)
+  assert.equal(parsed.draws.length, 2, `mode ${mode}: two passes in one flush`)
+  assert.equal(parsed.uploads.length, 2, `mode ${mode}: both passes upload`)
+  const oldId = parsed.uploads[0].id
+  assert.equal(parsed.draws[0].ids[0].geometry, oldId)
+  assert.deepEqual(parsed.evictions, [oldId], `mode ${mode}: eviction appears between passes`)
+  assert.notEqual(parsed.uploads[1].id, oldId)
+  assert.equal(parsed.draws[1].ids[0].geometry, parsed.uploads[1].id)
+  const upload = parsed.uploads[1]
+  const dv = new DataView(new Uint32Array(frame).buffer)
+  const ext = mode === 2 ? [5, 10, 15] : [0.5, 0.5, 0.5]
+  for (let i = 0; i < upload.vc; i += 3) {
+    for (let axis = 0; axis < 3; axis++) {
+      const v = dv.getFloat32((upload.start + i + axis) * 4, true)
+      assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `two-pass mode ${mode}: ${v}`)
     }
   }
   e.blood_free(framePtr, frameCap * 4)
@@ -859,19 +930,18 @@ for (const mode of [2, 3]) {
   assert.equal(restored.name, 'instanced')
   assert.deepEqual(Array.from(restored.getAttribute('position').array), [1, 2, 3, 4, 5, 6])
 }
-// The host replay destroys evicted upload buffers instead of retaining a dead cache entry.
+// The host replay destroys evicted upload buffers after submitting, keeping the cache flat.
 {
   const dir = mkdtempSync(tmpdir() + '/geometry-gpu-')
   copyFileSync('host/web/gpu/replay.js', dir + '/replay.js')
   copyFileSync('host/web/gpu/lit.js', dir + '/lit.js')
   try {
     await browser(dir, async page => {
-      const result = await page.evaluate(async frames => {
+      const result = await page.evaluate(async scenarios => {
         const { replay } = await import('/replay.js')
         const adapter = await navigator.gpu.requestAdapter()
         if (!adapter) throw Error('WebGPU unavailable for geometry host eviction test')
         const device = await adapter.requestDevice()
-        const canvas = document.createElement('canvas')
         const liveBuffers = new Set()
         const stats = { created: 0, destroyed: 0 }
         const createBuffer = device.createBuffer.bind(device)
@@ -886,28 +956,42 @@ for (const mode of [2, 3]) {
           }
           return buffer
         }
-        const draw = await replay(device, canvas)
-        function feed(frame) {
-          const words = Uint32Array.from(frame)
-          draw(words, new Float32Array(words.buffer), words.length)
+        const out = {}
+        for (const [name, frames] of Object.entries(scenarios)) {
+          const before = { created: stats.created, destroyed: stats.destroyed }
+          const canvas = document.createElement('canvas')
+          const draw = await replay(device, canvas)
+          device.pushErrorScope('validation')
+          for (const frame of frames) {
+            const words = Uint32Array.from(frame)
+            draw(words, new Float32Array(words.buffer), words.length)
+            await device.queue.onSubmittedWorkDone()
+          }
+          const during = {
+            live: liveBuffers.size,
+            created: stats.created - before.created,
+            destroyed: stats.destroyed - before.destroyed
+          }
+          const error = await device.popErrorScope()
+          draw.dispose()
+          await device.queue.onSubmittedWorkDone()
+          out[name] = { during, error: error?.message ?? null, liveAfterDispose: liveBuffers.size }
         }
-        device.pushErrorScope('validation')
-        feed(frames[0])
-        await device.queue.onSubmittedWorkDone()
-        const afterFirst = { live: liveBuffers.size, created: stats.created, destroyed: stats.destroyed }
-        feed(frames[1])
-        await device.queue.onSubmittedWorkDone()
-        const afterSecond = { live: liveBuffers.size, created: stats.created, destroyed: stats.destroyed }
-        const error = await device.popErrorScope()
-        draw.dispose()
         device.destroy()
-        return { afterFirst, afterSecond, error: error?.message ?? null }
-      }, lifecycleFrames[3])
-      assert.equal(result.error, null, 'WebGPU validation for host eviction frames')
-      assert.equal(result.afterSecond.live, result.afterFirst.live, 'eviction keeps retained buffer count flat')
-      assert.equal(result.afterSecond.live, 3, 'host retains draws buffer plus fresh vertex and index buffers')
-      assert.equal(result.afterSecond.created - result.afterFirst.created, 2, 're-render after dispose uploads fresh vertex and index buffers')
-      assert.equal(result.afterSecond.destroyed - result.afterFirst.destroyed, 2, 'eviction destroys stale vertex and index buffers')
+        return out
+      }, {
+        disposeFrames: lifecycleFrames[3],
+        twoPassCopy: [twoPassFrames[2]],
+        twoPassDispose: [twoPassFrames[3]]
+      })
+      for (const name of ['disposeFrames', 'twoPassCopy', 'twoPassDispose']) {
+        const r = result[name]
+        assert.equal(r.error, null, `${name}: WebGPU validation passed`)
+        assert.equal(r.during.live, 3, `${name}: retains draws storage plus fresh vertex and index buffers`)
+        assert.equal(r.during.created, 5, `${name}: first upload plus fresh re-upload buffers and draws storage`)
+        assert.equal(r.during.destroyed, 2, `${name}: evicted vertex and index buffers destroyed after submit`)
+        assert.equal(r.liveAfterDispose, 0, `${name}: host dispose leaves no buffers`)
+      }
     })
   } finally {
     rmSync(dir, { recursive: true, force: true })

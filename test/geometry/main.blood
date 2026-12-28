@@ -1154,6 +1154,36 @@ pub fn cycles(count: f64, mut out: [f64]) -> u32 {
         ib.release()
         let _ = g.setAttribute("interleaved", iv)
         iv.release()
+        // Repeated copies must release replaced arrays; shared typed arrays outlive the first owner.
+        let baseAttr = three.Float32BufferAttribute.new([1.5f32, 2.5f32, 3.5f32, 4.5f32], 2.0)
+        let sharedAttr = three.BufferAttribute.new(baseAttr.array(), 2.0, false)
+        baseAttr.release()
+        if sharedAttr.getX(0.0) != 1.5 || sharedAttr.getY(1.0) != 4.5 { allGood = false }
+        let ibShared = ibF([5.0f32, 6.0f32, 7.0f32, 8.0f32], 2.0)
+        let fromIb = three.BufferAttribute.new(ibShared.array(), 2.0, false)
+        ibShared.release()
+        if fromIb.getX(0.0) != 5.0 || fromIb.getY(1.0) != 8.0 { allGood = false }
+        sharedAttr.release()
+        fromIb.release()
+        let ibHolder = ibF([9.0f32, 10.0f32, 11.0f32, 12.0f32], 2.0)
+        let ibFromArray = three.InterleavedBuffer.new(ibHolder.array(), 2.0)
+        ibHolder.release()
+        if three.TypedArray.get(ibFromArray.array(), 3.0) != 12.0 { allGood = false }
+        ibFromArray.release()
+        let copySrc = three.Float32BufferAttribute.new([1.0f32, 2.0f32, 3.0f32, 4.0f32], 2.0)
+        let copyDst = three.Float32BufferAttribute.new([0.0f32, 0.0f32, 0.0f32, 0.0f32], 2.0)
+        for k: u64 in 0..3 { let _ = copyDst.copyFrom(copySrc) }
+        if copyDst.getX(0.0) != 1.0 { allGood = false }
+        copySrc.release()
+        copyDst.release()
+        let ibSrc = ibF([1.0f32, 2.0f32, 3.0f32, 4.0f32], 2.0)
+        let ibDst = ibF([0.0f32, 0.0f32, 0.0f32, 0.0f32], 2.0)
+        for k: u64 in 0..3 { let _ = ibDst.copyFrom(ibSrc) }
+        if three.TypedArray.get(ibDst.array(), 0.0) != 1.0 { allGood = false }
+        ibSrc.release()
+        ibDst.release()
+        let json = g.toJSON()
+        if json.len == 0 { allGood = false }
         g.dispose()
         // Dispose only drops GPU resources: every alias keeps using the CPU data.
         if !g.hasAttribute("position") { allGood = false }
@@ -1245,6 +1275,76 @@ pub fn render_lifecycle(mode: f64, mut out: [u32]) -> u32 {
     out[2] = oldId
     for i: u64 in 0..firstLen { out[3 + i] = first[i] }
     for i: u64 in 0..secondLen { out[3 + firstLen + i] = second[i] }
+    total.to_u32()
+}
+
+@export("render_two_pass")
+pub fn render_two_pass(mode: f64, mut out: [u32]) -> u32 {
+    let geometry = three.BoxGeometry.new()
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(400.0, 300.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera.position.set(0.0, 0.0, 50.0)
+    let scene = three.Scene.new()
+    let material = three.MeshBasicMaterial.new(three.MeshBasicMaterialParameters { color: 0x44aa88 })
+    let mesh = three.Mesh.new(geometry, material)
+    let _ = scene.add(mesh)
+    renderer.render(mut scene, mut camera)
+    if mode == 2.0 {
+        let big = three.BoxGeometry.new(10.0, 20.0, 30.0)
+        let _ = geometry.copyFrom(big)
+        big.release()
+    } else {
+        geometry.dispose()
+    }
+    renderer.render(mut scene, mut camera)
+    renderer.flush(mut out)
+}
+
+@export("render_shared")
+pub fn render_shared(mut out: [u32]) -> u32 {
+    let geometry = three.BoxGeometry.new()
+    let renderer1 = three.WebGPURenderer.new()
+    renderer1.setSize(400.0, 300.0)
+    renderer1.setClearColor(0x101820, 1.0)
+    let camera1 = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera1.position.set(0.0, 0.0, 50.0)
+    let scene1 = three.Scene.new()
+    let material1 = three.MeshBasicMaterial.new(three.MeshBasicMaterialParameters { color: 0x44aa88 })
+    let mesh1 = three.Mesh.new(geometry, material1)
+    let _ = scene1.add(mesh1)
+    let renderer2 = three.WebGPURenderer.new()
+    renderer2.setSize(400.0, 300.0)
+    renderer2.setClearColor(0x182010, 1.0)
+    let camera2 = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera2.position.set(0.0, 0.0, 50.0)
+    let scene2 = three.Scene.new()
+    let material2 = three.MeshBasicMaterial.new(three.MeshBasicMaterialParameters { color: 0x88aa44 })
+    let mesh2 = three.Mesh.new(geometry, material2)
+    let _ = scene2.add(mesh2)
+    let packed: Vec<u32> = Vec.new()
+    renderer1.render(mut scene1, mut camera1)
+    let n1 = renderer1.flush(mut out)
+    for i: u64 in 0..n1.to_u64() { packed.push(out[i]) }
+    renderer2.render(mut scene2, mut camera2)
+    let n2 = renderer2.flush(mut out)
+    for i: u64 in 0..n2.to_u64() { packed.push(out[i]) }
+    geometry.dispose()
+    renderer1.render(mut scene1, mut camera1)
+    let n3 = renderer1.flush(mut out)
+    for i: u64 in 0..n3.to_u64() { packed.push(out[i]) }
+    renderer2.render(mut scene2, mut camera2)
+    let n4 = renderer2.flush(mut out)
+    for i: u64 in 0..n4.to_u64() { packed.push(out[i]) }
+    let total = 5u64 + packed.len()
+    if total > out.len { return 0u32 }
+    out[0] = 4u32
+    out[1] = n1
+    out[2] = n2
+    out[3] = n3
+    out[4] = n4
+    for i: u64 in 0..packed.len() { out[5 + i] = packed[i] }
     total.to_u32()
 }
 

@@ -1,4 +1,4 @@
-// Replays the command words documented in src/render/renderer.blood.
+// Replays the command words documented in src/render/renderer.blood. Command 5 evicts a geometry upload.
 import { lit } from './lit.js'
 const stride = 80
 
@@ -114,6 +114,7 @@ export async function replay(device, canvas) {
 
     let encoder = device.createCommandEncoder()
     const texture = visible && context.getCurrentTexture()
+    const evicted = []
     let first = 0
     for (let at = 7; at < end;) {
       if (words[at] === 1) {
@@ -128,9 +129,8 @@ export async function replay(device, canvas) {
       if (words[at] === 5) {
         const id = words[at + 1], old = geometries.get(id)
         if (old) {
-          old.vertices.destroy()
-          old.indices.destroy()
           geometries.delete(id)
+          evicted.push(old)
         }
         at += 2
         continue
@@ -202,6 +202,10 @@ export async function replay(device, canvas) {
       }
     }
     device.queue.submit([encoder.finish()])
+    for (const old of evicted) {
+      old.vertices.destroy()
+      old.indices.destroy()
+    }
   }
 
   draw.dispose = () => {

@@ -17,8 +17,8 @@ priv fn refFrom<T>(ptr: u64) -> std.web.Ref<T> {
     std.web.load<std.web.Ref<T>>(std.web.address(slot))
 }
 
-// Root table slot 8 owns every geometry/attribute CPU allocation. release() reclaims
-// individual owners; geometryStoreTeardown() reclaims whatever still remains at shutdown.
+// Root table slot 8 owns geometry, attribute, typed-array and renderer upload-state
+// allocations. release() reclaims owners; geometryStoreTeardown() reclaims the rest.
 priv struct AllocationStore {
     attributeId: u64 = 0
     geometryId: u64 = 0
@@ -28,18 +28,43 @@ priv struct AllocationStore {
     attributes: Vec<u64>
     buffers: Vec<u64>
     arrays: Vec<u64>
+    arrayRefs: Vec<u64>
     geometries: Vec<u64>
     serializations: Vec<u64>
-    pendingEvictions: Vec<u32>
+    rendererStates: Vec<u64>
     liveBytes: u64 = 0
+}
+
+@derive(Copy)
+priv struct RendererUploadLink {
+    renderer: u64 = 0
+    uploadId: u32 = 0
+}
+
+@derive(Copy)
+priv struct RendererGeometryUpload {
+    geometryId: u32 = 0
+    uploadId: u32 = 0
+}
+
+@derive(Copy)
+priv struct RendererEviction {
+    geometryId: u32 = 0
+    uploadId: u32 = 0
+}
+
+priv struct RendererUploadState {
+    nextUploadId: u32 = 0
+    geometries: Vec<RendererGeometryUpload>
+    pending: Vec<RendererEviction>
 }
 
 priv fn allocationStore() -> std.web.Ref<AllocationStore> {
     let ptr = std.web.root(8)
     if ptr == 0 {
         let r = std.web.Ref.new<AllocationStore>(AllocationStore {
-            attributes: Vec.new(), buffers: Vec.new(), arrays: Vec.new(),
-            geometries: Vec.new(), serializations: Vec.new(), pendingEvictions: Vec.new(),
+            attributes: Vec.new(), buffers: Vec.new(), arrays: Vec.new(), arrayRefs: Vec.new(),
+            geometries: Vec.new(), serializations: Vec.new(), rendererStates: Vec.new(),
         })
         std.web.setRoot(8, std.web.Ref.id(r))
         return r
@@ -375,7 +400,10 @@ impl BufferAttributeArray for Vec<u32> {
     fn toTypedArray(move values: Vec<u32>) -> TypedArray { makeTypedArray(Elements.U32(move values)) }
 }
 impl BufferAttributeArray for TypedArray {
-    fn toTypedArray(move values: TypedArray) -> TypedArray { values }
+    fn toTypedArray(move values: TypedArray) -> TypedArray {
+        arrayRetain(values)
+        values
+    }
 }
 
 // A sequence of numbers for set() and copyArray(): a TypedArray or a Vec.
@@ -451,6 +479,7 @@ priv struct SerializationState {
 priv fn registerArray(ptr: u64, bytes: u64) {
     allocationStore().edit { s =>
         s.arrays.push(ptr)
+        s.arrayRefs.push(1)
         s.liveBytes += bytes
     }
 }
@@ -476,6 +505,13 @@ priv fn registerSerialization(ptr: u64) {
     }
 }
 
+priv fn registerRendererState(ptr: u64) {
+    allocationStore().edit { s =>
+        s.rendererStates.push(ptr)
+        s.liveBytes += std.mem.size_of<RendererUploadState>()
+    }
+}
+
 priv fn allocRegisterGeometry(ptr: u64, bytes: u64) {
     allocationStore().edit { s =>
         s.geometries.push(ptr)
@@ -491,12 +527,124 @@ priv fn allocLiveBytes() -> u64 {
     allocationStore().edit { s => s.liveBytes }
 }
 
-priv fn queueUploadEviction(id: u32) {
-    if id != 0 { allocationStore().edit { s => s.pendingEvictions.push(id) } }
+priv fn newRendererUploadState() -> u64 {
+    let r = std.web.Ref.new<RendererUploadState>(RendererUploadState {
+        nextUploadId: 0,
+        geometries: Vec.new(),
+        pending: Vec.new(),
+    })
+    registerRendererState(std.web.Ref.id(r))
+    std.web.Ref.id(r)
 }
 
-priv fn takeUploadEvictions() -> Vec<u32> {
-    allocationStore().edit { s => std.mem.take(mut s.pendingEvictions) }
+priv fn rendererUploadLookup(renderer: u64, geometryId: u32) -> u32 {
+    if renderer == 0 || geometryId == 0 { return 0 }
+    let found: u32 = 0
+    refFrom<RendererUploadState>(renderer).edit { s =>
+        let i: u64 = 0
+        while i < s.geometries.len() {
+            if s.geometries[i].geometryId == geometryId {
+                found = s.geometries[i].uploadId
+                break
+            }
+            i += 1
+        }
+    }
+    found
+}
+
+priv fn rendererUploadAssign(renderer: u64, geometryId: u32) -> u32 {
+    if renderer == 0 || geometryId == 0 { return 0 }
+    let assigned: u32 = 0
+    refFrom<RendererUploadState>(renderer).edit { s =>
+        let next = s.nextUploadId + 1u32
+        s.nextUploadId = next
+        assigned = next
+        let i: u64 = 0
+        let replaced = false
+        while i < s.geometries.len() {
+            if s.geometries[i].geometryId == geometryId {
+                s.geometries[i].uploadId = next
+                replaced = true
+                break
+            }
+            i += 1
+        }
+        if !replaced {
+            s.geometries.push(RendererGeometryUpload { geometryId, uploadId: next })
+        }
+    }
+    assigned
+}
+
+priv fn rendererQueueEviction(renderer: u64, geometryId: u32, uploadId: u32) {
+    if renderer == 0 || uploadId == 0 { return }
+    refFrom<RendererUploadState>(renderer).edit { s =>
+        s.pending.push(RendererEviction { geometryId, uploadId })
+    }
+}
+
+priv fn rendererTakeEvictions(renderer: u64) -> Vec<u32> {
+    if renderer == 0 { return Vec.new() }
+    refFrom<RendererUploadState>(renderer).edit { s =>
+        let pending = std.mem.take(mut s.pending)
+        let out: Vec<u32> = Vec.with_capacity(pending.len())
+        for i: u64 in 0..pending.len() {
+            let ev = pending[i]
+            out.push(ev.uploadId)
+            let j: u64 = 0
+            while j < s.geometries.len() {
+                if s.geometries[j].geometryId == ev.geometryId && s.geometries[j].uploadId == ev.uploadId {
+                    let _ = s.geometries.remove(j) ?? RendererGeometryUpload {}
+                    break
+                }
+                j += 1
+            }
+        }
+        out
+    }
+}
+
+priv fn arrayRetain(array: TypedArray) {
+    if array.ptr == 0 { return }
+    allocationStore().edit { s =>
+        let i: u64 = 0
+        let found = false
+        while i < s.arrays.len() {
+            if s.arrays[i] == array.ptr {
+                s.arrayRefs[i] += 1
+                found = true
+                break
+            }
+            i += 1
+        }
+        let _ = found
+    }
+}
+
+priv fn arrayRelease(array: TypedArray) {
+    if array.ptr == 0 { return }
+    let bytes = refFrom<Elements>(array.ptr).edit { e => std.mem.size_of<Elements>() + elementsBytes(e) }
+    let freeNow = allocationStore().edit { s =>
+        let i: u64 = 0
+        let doFree = false
+        while i < s.arrays.len() {
+            if s.arrays[i] == array.ptr {
+                if s.arrayRefs[i] > 1 {
+                    s.arrayRefs[i] -= 1
+                } else {
+                    let _ = s.arrays.remove(i) ?? 0u64
+                    let _ = s.arrayRefs.remove(i) ?? 0u64
+                    if s.liveBytes >= bytes { s.liveBytes -= bytes } else { s.liveBytes = 0 }
+                    doFree = true
+                }
+                break
+            }
+            i += 1
+        }
+        doFree
+    }
+    if freeNow { std.web.Ref.free(refFrom<Elements>(array.ptr)) }
 }
 
 priv fn removeU64(move list: Vec<u64>, ptr: u64) -> Vec<u64> {
@@ -505,14 +653,6 @@ priv fn removeU64(move list: Vec<u64>, ptr: u64) -> Vec<u64> {
         if list[i] == ptr { let _ = list.remove(i) ?? 0u64 } else { i += 1 }
     }
     list
-}
-
-priv fn allocUnregisterArray(ptr: u64, bytes: u64) {
-    allocationStore().edit { s =>
-        let list = std.mem.take(mut s.arrays)
-        s.arrays = removeU64(move list, ptr)
-        if s.liveBytes >= bytes { s.liveBytes -= bytes } else { s.liveBytes = 0 }
-    }
 }
 
 priv fn allocUnregisterAttribute(ptr: u64) {
@@ -541,19 +681,32 @@ priv fn allocUnregisterGeometry(ptr: u64, bytes: u64) {
     }
 }
 
+priv fn releaseSerialization(data: SerializationData) {
+    if data.ptr == 0 { return }
+    allocationStore().edit { s =>
+        let list = std.mem.take(mut s.serializations)
+        s.serializations = removeU64(move list, data.ptr)
+        let bytes = std.mem.size_of<SerializationState>()
+        if s.liveBytes >= bytes { s.liveBytes -= bytes } else { s.liveBytes = 0 }
+    }
+    std.web.Ref.free(refFrom<SerializationState>(data.ptr))
+}
+
 priv fn allocFreeAttributeStore() {
     let store = allocationStore()
     let attrs = store.edit { s => std.mem.take(mut s.attributes) }
     let buffers = store.edit { s => std.mem.take(mut s.buffers) }
     let arrays = store.edit { s => std.mem.take(mut s.arrays) }
     let serializations = store.edit { s => std.mem.take(mut s.serializations) }
+    let renderers = store.edit { s => std.mem.take(mut s.rendererStates) }
     for i: u64 in 0..attrs.len() { std.web.Ref.free(refFrom<AttributeState>(attrs[i])) }
     for i: u64 in 0..buffers.len() { std.web.Ref.free(refFrom<InterleavedBufferState>(buffers[i])) }
     for i: u64 in 0..arrays.len() { std.web.Ref.free(refFrom<Elements>(arrays[i])) }
     for i: u64 in 0..serializations.len() { std.web.Ref.free(refFrom<SerializationState>(serializations[i])) }
+    for i: u64 in 0..renderers.len() { std.web.Ref.free(refFrom<RendererUploadState>(renderers[i])) }
     store.edit { s =>
         s.liveBytes = 0
-        s.pendingEvictions.clear()
+        s.arrayRefs.clear()
     }
 }
 
@@ -694,10 +847,7 @@ priv fn editAttr<R>(a: BufferAttribute, apply: (mut AttributeState) -> R from { 
 }
 
 priv fn freeArrayStorage(array: TypedArray) {
-    if array.ptr == 0 { return }
-    let bytes = refFrom<Elements>(array.ptr).edit { e => std.mem.size_of<Elements>() + elementsBytes(e) }
-    allocUnregisterArray(array.ptr, bytes)
-    std.web.Ref.free(refFrom<Elements>(array.ptr))
+    arrayRelease(array)
 }
 
 priv fn ibRetain(ptr: u64) {
@@ -1164,6 +1314,7 @@ priv fn BufferAttribute.writeArray<T: ArrayValues>(a: BufferAttribute, value: T,
 
 pub fn BufferAttribute.copyFrom(a: BufferAttribute, source: BufferAttribute) -> BufferAttribute {
     if a.ptr == 0 || source.ptr == 0 || a.ptr == source.ptr { return a }
+    let oldArray = editAttr(a) { s => if s.ownsArray { s.array } else { TypedArray {} } }
     let sourceArray = source.array()
     let copied = cloneTyped(sourceArray)
     editAttr(a) { s =>
@@ -1177,6 +1328,7 @@ pub fn BufferAttribute.copyFrom(a: BufferAttribute, source: BufferAttribute) -> 
         s.gpuType = source.gpuType().to_u32()
         if s.isInstanced { s.meshPerAttribute = source.meshPerAttribute() }
     }
+    if oldArray.ptr != 0 { arrayRelease(oldArray) }
     a
 }
 
@@ -1546,6 +1698,7 @@ pub fn InterleavedBuffer.set<T: ArrayValues>(b: InterleavedBuffer, value: T, off
 
 pub fn InterleavedBuffer.copyFrom(b: InterleavedBuffer, source: InterleavedBuffer) -> InterleavedBuffer {
     if b.ptr == 0 || source.ptr == 0 || b.ptr == source.ptr { return b }
+    let oldArray = b.array()
     let srcArray = source.array()
     let copied = cloneTyped(srcArray)
     ibRef(b.ptr).edit { s =>
@@ -1556,6 +1709,7 @@ pub fn InterleavedBuffer.copyFrom(b: InterleavedBuffer, source: InterleavedBuffe
         s.usage = source.usage().to_u32()
         if s.isInstanced { s.meshPerAttribute = source.meshPerAttribute() }
     }
+    if oldArray.ptr != 0 { arrayRelease(TypedArray { ptr: oldArray.ptr }) }
     b
 }
 
