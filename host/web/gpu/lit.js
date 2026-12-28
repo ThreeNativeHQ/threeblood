@@ -76,7 +76,7 @@ export async function lit(device, context, format) {
     instanceBuffer
   ]
 
-  function pipeline(kind, samples) {
+  function pipeline(kind, samples, reversed = false) {
     const shadow = kind.startsWith('shadow')
     const skinned = kind.endsWith('skinned')
     return device.createRenderPipelineAsync({
@@ -99,46 +99,53 @@ export async function lit(device, context, format) {
       depthStencil: {
         format: shadow ? 'depth32float' : 'depth24plus',
         depthWriteEnabled: true,
-        depthCompare: 'less-equal'
+        depthCompare: shadow ? 'less-equal' : (reversed ? 'greater-equal' : 'less-equal')
       },
       multisample: { count: shadow ? 1 : samples }
     })
   }
 
   const planned = []
-  for (const kind of ['main', 'skinned', 'shadow', 'shadow_skinned'])
+  for (const reversed of [false, true])
+    for (const samples of [4, 1])
+      for (const kind of ['main', 'skinned'])
+        planned.push(pipeline(kind, samples, reversed))
+  for (const kind of ['shadow', 'shadow_skinned'])
     planned.push(pipeline(kind, 4))
-  for (const kind of ['main', 'skinned'])
-    planned.push(pipeline(kind, 1))
   const created = await Promise.all(planned)
-  const main4 = { static: created[0], skinned: created[1] }
-  const shadowPipelines = { static: created[2], skinned: created[3] }
-  const main1 = { static: created[4], skinned: created[5] }
-  const mainPipelines = { 4: main4, 1: main1 }
+  const shadowPipelines = { static: created[8], skinned: created[9] }
+  const mainPipelines = {
+    '4:0': { static: created[0], skinned: created[1] },
+    '1:0': { static: created[2], skinned: created[3] },
+    '4:1': { static: created[4], skinned: created[5] },
+    '1:1': { static: created[6], skinned: created[7] }
+  }
 
-  function mainPipelinesFor(samples) {
-    if (!mainPipelines[samples]) {
+  function mainPipelinesFor(samples, reversed) {
+    const key = samples + ':' + (reversed ? 1 : 0)
+    if (!mainPipelines[key]) {
       // Covers rare sample counts after startup. Shader errors were already reported above.
-      mainPipelines[samples] = {
+      const depthCompare = reversed ? 'greater-equal' : 'less-equal'
+      mainPipelines[key] = {
         static: device.createRenderPipeline({
-          label: 'main ' + samples, layout: mainLayout,
+          label: 'main ' + samples + (reversed ? ' reversed' : ''), layout: mainLayout,
           vertex: { module, entryPoint: 'vertex_main', buffers: staticBuffers },
           fragment: { module, entryPoint: 'fragment_main', targets: [{ format: srgb }] },
           primitive: { frontFace: 'ccw', cullMode: 'back' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare },
           multisample: { count: samples }
         }),
         skinned: device.createRenderPipeline({
-          label: 'skinned ' + samples, layout: mainLayout,
+          label: 'skinned ' + samples + (reversed ? ' reversed' : ''), layout: mainLayout,
           vertex: { module, entryPoint: 'vertex_skinned_main', buffers: skinnedBuffers },
           fragment: { module, entryPoint: 'fragment_main', targets: [{ format: srgb }] },
           primitive: { frontFace: 'ccw', cullMode: 'back' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare },
           multisample: { count: samples }
         })
       }
     }
-    return mainPipelines[samples]
+    return mainPipelines[key]
   }
 
   const geometries = new Map()
@@ -273,6 +280,7 @@ export async function lit(device, context, format) {
         const samples = words[at + 1]
         const size = words[at + 2]
         const cascades = words[at + 3]
+        const reversed = words[at + 8] !== 0
         const alpha = floats[at + 7]
         const clear = {
           r: alpha === 1 ? floats[at + 4] : premultiplied(floats[at + 4], alpha),
@@ -280,7 +288,7 @@ export async function lit(device, context, format) {
           b: alpha === 1 ? floats[at + 6] : premultiplied(floats[at + 6], alpha),
           a: alpha
         }
-        at += 8
+        at += 9
         ensureShadow(size, cascades)
         const canvas = context.canvas
         const width = canvas.width, height = canvas.height
@@ -293,7 +301,7 @@ export async function lit(device, context, format) {
             device.queue.writeBuffer(shadowClipBuffers[i], 0, memory, frameAddress + (132 + i * 16) * 4, 64)
         }
         let encoder = cascades > 0 && visibleTarget ? device.createCommandEncoder() : null
-        const pipelines = mainPipelinesFor(samples)
+        const pipelines = mainPipelinesFor(samples, reversed)
         const instanceBuffer = buffers[4]?.buffer
         for (let passIndex = 0; passIndex < cascades; passIndex++) {
           const count = words[at++]
@@ -340,7 +348,7 @@ export async function lit(device, context, format) {
             loadOp: 'clear', storeOp: samples > 1 ? 'discard' : 'store', clearValue: clear
           }],
           depthStencilAttachment: {
-            view: depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard'
+            view: depthView, depthClearValue: reversed ? 0 : 1, depthLoadOp: 'clear', depthStoreOp: 'discard'
           }
         })
         pass.setBindGroup(0, group0)

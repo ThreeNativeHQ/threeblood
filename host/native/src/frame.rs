@@ -104,7 +104,7 @@ pub struct LitRenderer {
     layout1: wgpu::BindGroupLayout,
     main_layout: wgpu::PipelineLayout,
     shadow_pipelines: Pipelines,
-    main_pipelines: std::collections::HashMap<u32, Pipelines>,
+    main_pipelines: std::collections::HashMap<u32, [Pipelines; 2]>,
     geometries: std::collections::HashMap<u32, Geometry>,
     buffers: [Option<BufferEntry>; 5],
     frame_address: u64,
@@ -227,7 +227,7 @@ impl LitRenderer {
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
-        let make = |shadow: bool, skinned: bool, samples: u32| {
+        let make = |shadow: bool, skinned: bool, samples: u32, reversed: bool| {
             let (layout, entry, buffers): (&wgpu::PipelineLayout, &str, &[Option<wgpu::VertexBufferLayout>]) = if shadow {
                 let entry = if skinned { "shadow_vertex_skinned_main" } else { "shadow_vertex_main" };
                 (&shadow_layout, entry, if skinned { &skinned_buffers } else { &static_buffers })
@@ -266,7 +266,11 @@ impl LitRenderer {
                         wgpu::TextureFormat::Depth24Plus
                     },
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    depth_compare: Some(if reversed {
+                        wgpu::CompareFunction::GreaterEqual
+                    } else {
+                        wgpu::CompareFunction::LessEqual
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -279,17 +283,23 @@ impl LitRenderer {
             })
         };
         let shadow_pipelines = Pipelines {
-            static_pipeline: make(true, false, 4),
-            skinned_pipeline: make(true, true, 4),
+            static_pipeline: make(true, false, 4, false),
+            skinned_pipeline: make(true, true, 4, false),
         };
         let mut main_pipelines = std::collections::HashMap::new();
         for samples in [4u32, 1] {
             main_pipelines.insert(
                 samples,
-                Pipelines {
-                    static_pipeline: make(false, false, samples),
-                    skinned_pipeline: make(false, true, samples),
-                },
+                [
+                    Pipelines {
+                        static_pipeline: make(false, false, samples, false),
+                        skinned_pipeline: make(false, true, samples, false),
+                    },
+                    Pipelines {
+                        static_pipeline: make(false, false, samples, true),
+                        skinned_pipeline: make(false, true, samples, true),
+                    },
+                ],
             );
         }
 
@@ -624,7 +634,7 @@ impl LitRenderer {
                 attributes: &INSTANCE_ATTRIBUTES,
             }),
         ];
-        let make = |skinned: bool| {
+        let make = |skinned: bool, reversed: bool| {
             let (entry, buffers): (&str, &[Option<wgpu::VertexBufferLayout>]) = if skinned {
                 ("vertex_skinned_main", &skinned_buffers)
             } else {
@@ -657,7 +667,11 @@ impl LitRenderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth24Plus,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    depth_compare: Some(if reversed {
+                        wgpu::CompareFunction::GreaterEqual
+                    } else {
+                        wgpu::CompareFunction::LessEqual
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -671,10 +685,16 @@ impl LitRenderer {
         };
         self.main_pipelines.insert(
             samples,
-            Pipelines {
-                static_pipeline: make(false),
-                skinned_pipeline: make(true),
-            },
+            [
+                Pipelines {
+                    static_pipeline: make(false, false),
+                    skinned_pipeline: make(true, false),
+                },
+                Pipelines {
+                    static_pipeline: make(false, true),
+                    skinned_pipeline: make(true, true),
+                },
+            ],
         );
     }
 
@@ -800,7 +820,7 @@ impl LitRenderer {
                     at += 7;
                 }
                 12 => {
-                    if at + 8 > end {
+                    if at + 9 > end {
                         return Err("Invalid lit command".into());
                     }
                     let samples = words[at + 1];
@@ -810,6 +830,7 @@ impl LitRenderer {
                     let g = f32::from_bits(words[at + 5]);
                     let b = f32::from_bits(words[at + 6]);
                     let alpha = f32::from_bits(words[at + 7]);
+                    let reversed = words[at + 8] != 0;
                     let clear = if alpha == 1.0 {
                         wgpu::Color {
                             r: r as f64,
@@ -825,7 +846,7 @@ impl LitRenderer {
                             a: alpha as f64,
                         }
                     };
-                    at += 8;
+                    at += 9;
                     self.ensure_shadow(size, cascades);
                     if visible {
                         self.ensure_targets(width, height, samples);
@@ -921,7 +942,7 @@ impl LitRenderer {
                                     wgpu::RenderPassDepthStencilAttachment {
                                         view: &targets.depth_view,
                                         depth_ops: Some(wgpu::Operations {
-                                            load: wgpu::LoadOp::Clear(1.0),
+                                            load: wgpu::LoadOp::Clear(if reversed { 0.0 } else { 1.0 }),
                                             store: wgpu::StoreOp::Discard,
                                         }),
                                         stencil_ops: None,
@@ -932,7 +953,7 @@ impl LitRenderer {
                                 multiview_mask: None,
                             },
                         );
-                        let pipelines = &self.main_pipelines[&samples];
+                        let pipelines = &self.main_pipelines[&samples][reversed as usize];
                         self.draw_main(pass, count, words, &mut at, pipelines)?;
                     } else {
                         at += count * 3;

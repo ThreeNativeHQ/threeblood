@@ -37,19 +37,20 @@ export async function replay(device, canvas) {
     color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
     alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
   }
-  // Canvas encoding, alpha blending and instancing are independent pipeline choices.
+  // Canvas encoding, alpha blending, instancing and depth direction are independent pipeline choices.
   async function pipelines(target) {
     return Promise.all(layouts.map((layout,i)=>{
       const common = {
         layout: device.createPipelineLayout({bindGroupLayouts:[layout]}),
         vertex: { module, entryPoint: i ? 'instanced' : 'vertex',
           buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
-        primitive: { cullMode: 'back' },
-        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' }
+        primitive: { cullMode: 'back' }
       }
-      return Promise.all([undefined,blend].map(mode=>device.createRenderPipelineAsync({
-        ...common, fragment: {module, targets:[{format:target,blend:mode}]}
-      })))
+      return Promise.all([undefined,blend].map(mode=>Promise.all(['less-equal','greater-equal'].map(depthCompare=>device.createRenderPipelineAsync({
+        ...common,
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare },
+        fragment: {module, targets:[{format:target,blend:mode}]}
+      })))))
     }))
   }
   const [encoded,linear] = await Promise.all([pipelines(srgb),pipelines(format)])
@@ -102,7 +103,7 @@ export async function replay(device, canvas) {
     let total = 0, matrix = end
     for (let at = 7; at < end;) {
       if (words[at] === 1) at += 4 + words[at + 2] + words[at + 3]
-      else if (words[at] === 2 || words[at] === 4) { total += words[at + 1]; at += 6 + words[at + 1] * 23 }
+      else if (words[at] === 2 || words[at] === 4) { total += words[at + 1]; at += 7 + words[at + 1] * 23 }
       else if (words[at] === 3) { matrix += words[at + 2]; at += 3 }
       else throw Error('Invalid command')
       if (!Number.isInteger(at) || at > end) throw Error('Invalid command')
@@ -143,7 +144,8 @@ export async function replay(device, canvas) {
         continue
       }
       const isLinear = words[at] === 4
-      const size = words[at + 1], ids = at + 6, data = ids + size * 3, a = floats[at + 5], clear = [...floats.subarray(at + 2, at + 5)]
+      const size = words[at + 1], reversed = words[at + 6] !== 0, ids = at + 7, data = ids + size * 3
+      const a = floats[at + 5], clear = [...floats.subarray(at + 2, at + 5)]
       at = data + size * 20
       if (!visible) continue
       let regular = false, usesBatch = false
@@ -161,7 +163,7 @@ export async function replay(device, canvas) {
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store',
           clearValue: [...clear.map(c => isLinear || a===1 ? c*a : premultiplied(c,a)), a] }],
-        depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 }
+        depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: reversed ? 0 : 1 }
       })
       let active, previous
       for (let i = 0; i < size; i++) {
@@ -169,7 +171,7 @@ export async function replay(device, canvas) {
         const geometry = geometries.get(words[atDraw])
         const batch = batches.get(words[atDraw + 1])
         const binding = batch ? batch.group : group
-        const pipeline = variants[batch ? 1 : 0][floats[data+i*20+19] < 1 ? 1 : 0]
+        const pipeline = variants[batch ? 1 : 0][floats[data+i*20+19] < 1 ? 1 : 0][reversed ? 1 : 0]
         if (pipeline !== previous) {
           pass.setPipeline(pipeline)
           previous = pipeline

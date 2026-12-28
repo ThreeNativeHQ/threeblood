@@ -9,8 +9,11 @@ pub fn litFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sun: Option
     for i: u64 in 0..FRAME_FLOATS { out.push(0.0) }
     let projection = camera.projectionMatrix().get()
     // WebGL clip z (-1..1) to WebGPU 0..1, as WebGPURenderer.render converts its view-projection.
-    for col: u64 in 0..4 {
-        projection.elements[col*4+2] = (projection.elements[col*4+2] + projection.elements[col*4+3]) * 0.5
+    // A WebGPU or reversed depth projection is already in 0..1.
+    if !depthMapped(camera) {
+        for col: u64 in 0..4 {
+            projection.elements[col*4+2] = (projection.elements[col*4+2] + projection.elements[col*4+3]) * 0.5
+        }
     }
     let view = camera.matrixWorldInverse().get().elements
     for i: u64 in 0..16 {
@@ -20,6 +23,14 @@ pub fn litFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sun: Option
     out[32] = ambient.r.to_f32()
     out[33] = ambient.g.to_f32()
     out[34] = ambient.b.to_f32()
+    // Cascades unproject clip z = 0 as near and 1 as far, so a reversed projection is flipped back first.
+    let cascadeProjection = Matrix4.new()
+    if camera.reversedDepth() {
+        let flip = Matrix4.new(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+        let _ = cascadeProjection.multiplyMatrices(flip, projection)
+    } else {
+        for i: u64 in 0..16 { cascadeProjection.elements[i] = projection.elements[i] }
+    }
     let sunPosition = Vector3 {}
     let target = Vector3 {}
     let mapSize: u32 = 512
@@ -56,7 +67,7 @@ pub fn litFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sun: Option
             if get64(partOf(light, DIRECTIONAL)+72) != 0 {
                 shadowNodeAt(partOf(light, DIRECTIONAL)).edit { node =>
                     shadowFar = std.f64.minimum(camera.far(), node.maxFar)
-                    csmCascades(camera, projection, sunPosition, target, mapSize, light.shadow().bias(), node, mut cascades)
+                    csmCascades(camera, cascadeProjection, sunPosition, target, mapSize, light.shadow().bias(), node, mut cascades)
                 }
             }
         }

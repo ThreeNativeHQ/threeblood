@@ -1,10 +1,8 @@
+// Port of three r188 PerspectiveCamera. See LICENSE-three.
 namespace three
 
-// PART words: fov, zoom, aspect, near, far, projectionMatrix at 5, its inverse at 21, matrixWorldInverse at 37.
-priv const CAMERA_WORDS: u64 = 53
-
 pub fn PerspectiveCamera.new(fov: f64 = 50.0, aspect: f64 = 1.0, near: f64 = 0.1, far: f64 = 2000.0) -> Object3D {
-    let camera = openNode(CAMERA)
+    let camera = openNode(CAMERA | PERSPECTIVE)
     openCamera(camera)
     camera.setFov(fov)
     camera.setAspect(aspect)
@@ -13,57 +11,81 @@ pub fn PerspectiveCamera.new(fov: f64 = 50.0, aspect: f64 = 1.0, near: f64 = 0.1
     camera.updateProjectionMatrix()
     camera
 }
-priv fn openCamera(o: Object3D) {
-    let at = std.web.cells<f64>(CAMERA_WORDS)
-    for i: u64 in 0..CAMERA_WORDS { std.web.store<f64>(at+i*8, if i >= 5 && (i-5)%16%5 == 0 { 1.0 } else { 0.0 }) }
-    std.web.store<f64>(at+8, 1.0)
-    put64(cell(o, PART, 8), at)
-    setFlags(o, HOOK)
-}
-priv fn copyCamera(to: u64, from: u64) { for i: u64 in 0..CAMERA_WORDS { put64(to+i*8, get64(from+i*8)) } }
 
-pub fn Object3D.isCamera(object: Object3D) -> bool { hasState(object, CAMERA) }
-priv fn cameraValue(o: Object3D, word: u64) -> f64 { std.web.load<f64>(partOf(o, CAMERA)+word*8) }
-priv fn setCameraValue(o: Object3D, word: u64, value: f64) { std.web.store<f64>(partOf(o, CAMERA)+word*8, value) }
+pub fn Object3D.isPerspectiveCamera(camera: Object3D) -> bool { hasState(camera, PERSPECTIVE) }
 pub fn Object3D.fov(camera: Object3D) -> f64 { cameraValue(camera, 0) }
 pub fn Object3D.setFov(camera: Object3D, fov: f64) { setCameraValue(camera, 0, fov) }
-pub fn Object3D.zoom(camera: Object3D) -> f64 { cameraValue(camera, 1) }
-pub fn Object3D.setZoom(camera: Object3D, zoom: f64) { setCameraValue(camera, 1, zoom) }
 pub fn Object3D.aspect(camera: Object3D) -> f64 { cameraValue(camera, 2) }
 pub fn Object3D.setAspect(camera: Object3D, aspect: f64) { setCameraValue(camera, 2, aspect) }
-pub fn Object3D.near(camera: Object3D) -> f64 { cameraValue(camera, 3) }
-pub fn Object3D.setNear(camera: Object3D, near: f64) { setCameraValue(camera, 3, near) }
-pub fn Object3D.far(camera: Object3D) -> f64 { cameraValue(camera, 4) }
-pub fn Object3D.setFar(camera: Object3D, far: f64) { setCameraValue(camera, 4, far) }
-priv fn cameraMatrix(o: Object3D, word: u64) -> Matrix4Ref { Matrix4Ref { at: partOf(o, CAMERA)+word*8, node: o, bits: 0 } }
-pub fn Object3D.projectionMatrix(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 5) }
-pub fn Object3D.projectionMatrixInverse(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 21) }
-pub fn Object3D.matrixWorldInverse(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 37) }
+pub fn Object3D.focus(camera: Object3D) -> f64 { cameraValue(camera, 53) }
+pub fn Object3D.setFocus(camera: Object3D, focus: f64) { setCameraValue(camera, 53, focus) }
+pub fn Object3D.filmGauge(camera: Object3D) -> f64 { cameraValue(camera, 54) }
+pub fn Object3D.setFilmGauge(camera: Object3D, filmGauge: f64) { setCameraValue(camera, 54, filmGauge) }
+pub fn Object3D.filmOffset(camera: Object3D) -> f64 { cameraValue(camera, 55) }
+pub fn Object3D.setFilmOffset(camera: Object3D, filmOffset: f64) { setCameraValue(camera, 55, filmOffset) }
 
-pub fn Object3D.updateProjectionMatrix(camera: Object3D) {
-    let n = camera.near()
-    let f = camera.far()
-    let top = n * std.f64.tan(camera.fov() * 0.008726646259971648) / camera.zoom()
-    let depth = f - n
-    let m = Matrix4 { elements: [
-        n / (top * camera.aspect()),0.0,0.0,0.0,
-        0.0,n / top,0.0,0.0,
-        0.0,0.0,-(f + n) / depth,-1.0,
-        0.0,0.0,-2.0 * f * n / depth,0.0
-    ] }
-    camera.projectionMatrix().put(m)
-    m.invert()
-    camera.projectionMatrixInverse().put(m)
+const DEG2RAD: f64 = 0.017453292519943295
+const RAD2DEG: f64 = 57.29577951308232
+
+pub fn Object3D.getFilmWidth(camera: Object3D) -> f64 { camera.filmGauge() * std.f64.min(camera.aspect(), 1.0) }
+pub fn Object3D.getFilmHeight(camera: Object3D) -> f64 { camera.filmGauge() / std.f64.max(camera.aspect(), 1.0) }
+pub fn Object3D.setFocalLength(camera: Object3D, focalLength: f64) {
+    let vExtentSlope = 0.5 * camera.getFilmHeight() / focalLength
+    camera.setFov(RAD2DEG * 2.0 * std.f64.atan(vExtentSlope))
+    camera.updateProjectionMatrix()
+}
+pub fn Object3D.getFocalLength(camera: Object3D) -> f64 {
+    let vExtentSlope = std.f64.tan(DEG2RAD * 0.5 * camera.fov())
+    0.5 * camera.getFilmHeight() / vExtentSlope
+}
+pub fn Object3D.getEffectiveFOV(camera: Object3D) -> f64 {
+    RAD2DEG * 2.0 * std.f64.atan(std.f64.tan(DEG2RAD * 0.5 * camera.fov()) / camera.zoom())
 }
 
-// The world update calls this for each camera. world and part are addresses in the store.
-priv fn updateView(world: u64, part: u64) {
-    let m = std.web.load<Matrix4>(world)
-    let position = Vector3 {}
-    let quaternion = Quaternion {}
-    let scale = Vector3 {}
-    m.decompose(mut position, mut quaternion, mut scale)
-    if scale.x != 1.0 || scale.y != 1.0 || scale.z != 1.0 { m.compose(position, quaternion, Vector3.new(1.0, 1.0, 1.0)) }
-    m.invert()
-    std.web.store<M16>(part+37*8, M16 { e: m.elements })
+pub fn Object3D.getViewBounds(camera: Object3D, distance: f64, mut minTarget: Vector2, mut maxTarget: Vector2) {
+    let v3 = Vector3.new(-1.0, -1.0, 0.5)
+    let _ = v3.applyMatrix4(camera.projectionMatrixInverse().get())
+    let _ = minTarget.set(v3.x, v3.y)
+    let _ = minTarget.multiplyScalar(-distance / v3.z)
+    let far = Vector3.new(1.0, 1.0, 0.5)
+    let _ = far.applyMatrix4(camera.projectionMatrixInverse().get())
+    let _ = maxTarget.set(far.x, far.y)
+    let _ = maxTarget.multiplyScalar(-distance / far.z)
+}
+pub fn Object3D.getViewSize(camera: Object3D, distance: f64, mut target: Vector2) -> view Vector2 from { target } {
+    let minTarget = Vector2 {}
+    let maxTarget = Vector2 {}
+    camera.getViewBounds(distance, mut minTarget, mut maxTarget)
+    let _ = target.subVectors(maxTarget, minTarget)
+    target
+}
+
+priv fn updatePerspective(camera: Object3D) {
+    let near = camera.near()
+    let top = near * std.f64.tan(DEG2RAD * 0.5 * camera.fov()) / camera.zoom()
+    let height = 2.0 * top
+    let width = camera.aspect() * height
+    let left = -0.5 * width
+    let at = cameraAt(camera)
+    if get64(at+62*8) != 0 && get64(at+63*8) != 0 {
+        let fullWidth = std.web.load<f64>(at+64*8)
+        let fullHeight = std.web.load<f64>(at+65*8)
+        let offsetX = std.web.load<f64>(at+66*8)
+        let offsetY = std.web.load<f64>(at+67*8)
+        let viewWidth = std.web.load<f64>(at+68*8)
+        let viewHeight = std.web.load<f64>(at+69*8)
+        left += offsetX * width / fullWidth
+        top -= offsetY * height / fullHeight
+        width *= viewWidth / fullWidth
+        height *= viewHeight / fullHeight
+    }
+    let skew = camera.filmOffset()
+    if skew != 0.0 { left += near * skew / camera.getFilmWidth() }
+    let projection = camera.projectionMatrix().get()
+    let _ = projection.makePerspective(left, left + width, top, top - height, near, camera.far(),
+        camera.coordinateSystem() ?? WebGLCoordinateSystem, camera.reversedDepth())
+    camera.projectionMatrix().put(projection)
+    let inverse = projection
+    let _ = inverse.invert()
+    camera.projectionMatrixInverse().put(inverse)
 }
