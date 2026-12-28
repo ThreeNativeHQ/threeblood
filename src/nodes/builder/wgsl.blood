@@ -6,6 +6,8 @@ pub const UNIFORM_BUFFER: u32 = 0
 pub const TEXTURE_2D: u32 = 1
 pub const SAMPLER: u32 = 2
 pub const STORAGE_BUFFER: u32 = 3
+pub const DEPTH_ARRAY: u32 = 4
+pub const COMPARISON: u32 = 5
 // Texture sources at or above this id are built into the engine, not app textures.
 pub const BUILTIN_TEXTURE_SOURCE: u32 = 0x80000000
 // Stage bits of GPUShaderStage.
@@ -131,6 +133,12 @@ priv struct Builder {
     front_facing: bool = false
     used: [u32; 3] = [0; 3]
     texture_stages: Vec<u32> = []
+    // Texture slots that hold a depth array and a comparison sampler.
+    depths: Vec<u32> = []
+    // Shader.rows, and whether the fragment stage reads the row and the material number.
+    rows: u32 = 0
+    row_in_fragment: bool = false
+    material_in_fragment: bool = false
     // Inverse matrix helpers that the module needs: 1 mat2, 2 mat3, 4 mat4.
     inverses: u32 = 0
     storage_stages: Vec<u32> = []
@@ -187,6 +195,7 @@ priv fn Graph.operation(g: Graph, row: Row) -> str {
         .Array => "array"
         .Struct => "struct"
         .Texture => "texture"
+        .Compare => "compare"
         .Varying => "varying"
         .Var => "toVar"
         .Assign => "assign"
@@ -270,6 +279,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
     match row.op {
         .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
         .Texture => VEC4
+        .Compare => FLOAT
         .UniformArray => row.type | row.b << 16
         .Attribute => {
             let have = g.attribute_type(row)
@@ -440,7 +450,7 @@ priv fn Graph.merge(g: Graph, mut b: Builder) {
         let reads = row.reads()
         let fine = row.flags & ASSIGNED == 0 && (match row.op {
             .Const | .Uniform | .UniformArray | .Attribute | .Builtin | .Param | .LoopIndex | .Operator | .Math | .Join | .Convert | .Split | .Member
-                | .Select | .Texture | .Rotate => true
+                | .Select | .Texture | .Compare | .Rotate => true
             _ => false
         })
         let h: u64 = std.arena.Ordinal.index(row.op) * 31 + row.type.to_u64()
@@ -565,7 +575,7 @@ priv fn Graph.constant_text(g: Graph, mut b: Builder, row: Row, want: u32) -> st
 priv fn Graph.waits(g: Graph, b: Builder, s: Scope, node: u32) -> bool {
     let n = b.same[g.number(node)].to_u64()
     let row = g.rows[b.ids[n].to_u64()]
-    row.op is .Operator | .Math | .Join | .Array | .Struct | .Convert | .Texture | .Select | .Rotate && row.flags & ASSIGNED == 0 && !s.has(n)
+    row.op is .Operator | .Math | .Join | .Array | .Struct | .Convert | .Texture | .Compare | .Select | .Rotate && row.flags & ASSIGNED == 0 && !s.has(n)
 }
 // Writes the operands of an operation in reading order with its own stack: a long chain would overflow the Wasm stack.
 priv fn Graph.settle(g: Graph, mut b: Builder, mut s: Scope, root: u32) {
@@ -615,6 +625,13 @@ priv fn Graph.expression(g: Graph, mut b: Builder, mut s: Scope, node: u32, want
     format(text, type, want)
 }
 
+// The uniforms of a group. Objects of one draw can have different materials.
+priv fn Builder.group_text(mut b: Builder, group: u32, stage: u32) -> str {
+    if group != MATERIAL || b.rows & MATERIALS == 0 { return "g$group" }
+    if stage == FRAGMENT { b.material_in_fragment = true }
+    "g$group[material]"
+}
+
 // The answer to Op.When: what r188 reads from its builder while it generates code.
 priv fn Graph.holds(g: Graph, stage: u32, row: Row) -> bool {
     if row.a == VERTEX_STAGE { return stage == VERTEX }
@@ -644,14 +661,19 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
     let a = g.type_of(b, row.a)
     match row.op {
         .Uniform => {
+            if b.rows & ROWS != 0 && (id == modelWorldMatrix.id || id == modelNormalMatrix.id) {
+                if s.stage == FRAGMENT { b.row_in_fragment = true }
+                return if b.rows & SKINNED != 0 { "${wgsl(type)}(${if type == MAT4 { "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1" } else { "1,0,0,0,1,0,0,0,1" }})" }
+                    else if type == MAT4 { "objects[row].matrix" } else { "normalMatrix(objects[row].matrix)" }
+            }
             let slot = g.uniform_slot(id)
             b.used[row.c.to_u64()] |= s.stage
-            let text = "g${row.c}.m$slot"
+            let text = "${b.group_text(row.c, s.stage)}.m$slot"
             if component(type) == 3 && is_plain(type) { format(text, stored(type), type) } else { text }
         }
         .UniformArray => {
             b.used[row.c.to_u64()] |= s.stage
-            "g${row.c}.m${g.uniform_slot(id)}"
+            "${b.group_text(row.c, s.stage)}.m${g.uniform_slot(id)}"
         }
         .Param => "a${row.a}"
         .LoopIndex => "n$n"
@@ -693,6 +715,9 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             let name = g.names[row.a.to_u64()].clone()
             if s.function != 0 { b.fail("$name: a function with a layout cannot read it. Pass it as an input") }
             if s.stage == FRAGMENT { return b.carry(n) }
+            // Meshes of one batch are instances for the GPU only.
+            if b.rows & (ROWS | SINGLE) == ROWS && name == "instance_index" { return "0u" }
+            if b.rows & PULLED != 0 && name == "vertex_index" { return "vertex" }
             if s.stage == COMPUTE {
                 if name == "instance_index" { return b.index_text() }
                 if name == "global_id" { return "invocation" }
@@ -962,6 +987,15 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0)" }
             if row.d != 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
             "textureSample(x$slot, y$slot, $at)"
+        }
+        .Compare => {
+            let slot = g.texture_slot(row.a)
+            while b.texture_stages.len() <= slot.to_u64() { b.texture_stages.push(0) }
+            b.texture_stages[slot.to_u64()] |= s.stage
+            if !b.depths.contains(slot) { b.depths.push(slot) }
+            let at = g.expression(mut b, mut s, row.b, VEC2)
+            let layer = g.expression(mut b, mut s, row.c, INT)
+            "textureSampleCompareLevel(x$slot, y$slot, $at, $layer, ${g.expression(mut b, mut s, row.d, FLOAT)})"
         }
         .Call => {
             g.function(mut b, row.a, s.stage)
@@ -1275,6 +1309,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
     b.same = [n.to_u32() for n in 0..count]
     b.types = Vec.filled<u32>(count, 0)
     b.written = Vec.filled<bool>(count, false)
+    b.rows = shader.rows
     for id in g.cache.order {
         let n = g.number(id)
         b.ids[n] = id
@@ -1339,15 +1374,18 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
             if i > 0 { fragment_code.push_str(", ") }
             fragment_code.push_str(b.interstage(i))
         }
-        if b.frag_coord {
-            if b.varyings.len() > 0 { fragment_code.push_str(", ") }
-            fragment_code.push_str("@builtin(position) fragCoord : vec4<f32>")
-        }
-        if b.front_facing {
-            if b.varyings.len() > 0 || b.frag_coord { fragment_code.push_str(", ") }
-            fragment_code.push_str("@builtin(front_facing) frontFacing : bool")
-        }
+        let inputs: Vec<str> = []
+        if b.varyings.len() > 0 { inputs.push("") }
+        let row_varying = "@location(${b.varyings.len()}) @interpolate(flat, either) rowIn : u32"
+        let material_varying = "@location(${b.varyings.len()+1}) @interpolate(flat, either) materialIn : u32"
+        if b.row_in_fragment { inputs.push(row_varying.clone()) }
+        if b.material_in_fragment { inputs.push(material_varying.clone()) }
+        if b.frag_coord { inputs.push("@builtin(position) fragCoord : vec4<f32>") }
+        if b.front_facing { inputs.push("@builtin(front_facing) frontFacing : bool") }
+        for i: u64 in 0..inputs.len() { if i > 0 { fragment_code.push_str(", ") }; fragment_code.push_str(inputs[i]) }
         fragment_code.push_str(") -> @location(0) vec4<f32> {\n")
+        if b.row_in_fragment { fragment_code.push_str("\trow = rowIn;\n") }
+        if b.material_in_fragment { fragment_code.push_str("\tmaterial = materialIn;\n") }
         s.finish(mut fragment_code)
         let v = b.scope(VERTEX, 0)
         b.written = Vec.filled<bool>(count, false)
@@ -1356,6 +1394,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let outputs: Vec<u32> = [shader.position.id, clip]
         for n in sent { outputs.push(b.ids[n.to_u64()]) }
         g.prelude(mut b, mut v, outputs, 0)
+        g.place_instance(mut b, mut v)
         if shader.position != NONE {
             let place = g.expression(mut b, mut v, positionLocal.id, 0)
             let value = g.expression(mut b, mut v, shader.position.id, VEC3)
@@ -1372,15 +1411,27 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
                 else { g.expression(mut b, mut v, node, 0) }
             v.line("out.w$n = $value;")
         }
+        if b.row_in_fragment { v.line("out.rowIn = row;") }
+        if b.material_in_fragment { v.line("out.materialIn = objects[row].info.x;") }
         v.line("return out;")
         main.push_str("struct VertexOutput {\n\t@builtin(position) position : vec4<f32>,\n")
         for i: u64 in 0..sent.len() { main.push_str("\t${b.interstage(i)},\n") }
+        if b.row_in_fragment { main.push_str("\t$row_varying,\n") }
+        if b.material_in_fragment { main.push_str("\t$material_varying,\n") }
         main.push_str("};\n@vertex\nfn vertexMain(")
         let first = true
-        for i: u64 in 0..b.inputs.len() {
+        let at = if b.rows & ROWS != 0 { 1u64 } else { 0 }
+        if b.rows & ROWS != 0 { first = false; main.push_str("@location(0) rowIn : u32") }
+        if b.rows & PULLED != 0 { main.push_str(", @builtin(vertex_index) corner : u32") }
+        else { for i: u64 in 0..b.inputs.len() {
             if !first { main.push_str(", ") }
             first = false
-            main.push_str("@location($i) in$i : ${wgsl(b.inputs[i].type)}")
+            main.push_str("@location(${at + i}) in$i : ${wgsl(b.inputs[i].type)}")
+        } }
+        if b.rows & ROWS != 0 {
+            let at = b.inputs.len()
+            if b.rows & INSTANCED != 0 { for i: u64 in 0..4 { main.push_str(", @location(${at + 1 + i}) instance$i : vec4<f32>") } }
+            if b.rows & SKINNED != 0 { main.push_str(", @location(${at + 1}) joints : vec4<u32>, @location(${at + 2}) weights : vec4<f32>") }
         }
         for name in b.builtins {
             if !first { main.push_str(", ") }
@@ -1389,6 +1440,9 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
             main.push_str("@builtin($word) $word : u32")
         }
         main.push_str(") -> VertexOutput {\n")
+        if b.rows & ROWS != 0 { main.push_str("\trow = rowIn;\n") }
+        if b.rows & MATERIALS != 0 { main.push_str("\tmaterial = objects[row].info.x;\n") }
+        if b.rows & PULLED != 0 { main.push_str(g.pulled_inputs(mut b, shader)) }
         v.finish(mut main)
         if shader.fragment != NONE { main.push_bytes(fragment_code.view_of()) }
     }
@@ -1405,6 +1459,43 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
     code.push_bytes(main.view_of())
     program.code = code.into_str_lossy()
     program
+}
+
+// PULLED: the vertex inputs from the words of the geometry.
+priv fn Graph.pulled_inputs(g: Graph, mut b: Builder, shader: Shader) -> str {
+    let text = "\tlet vertex = geometry[objects[row].info.z + corner];\n\tlet start = objects[row].info.y + vertex * ${shader.stride}u;\n"
+    for i: u64 in 0..b.inputs.len() {
+        let type = b.inputs[i].type
+        let found = false
+        for a in shader.attributes {
+            if a.name != b.inputs[i].name { continue }
+            found = true
+            let words = ""
+            for k: u32 in 0..type_length(type) { words.push("${if k > 0 { ", " } else { "" }}geometry[start + ${a.offset + k}u]") }
+            text.push("\tlet in$i = bitcast<${wgsl(type)}>(${if type_length(type) == 1 { words } else { "vec${type_length(type)}<u32>($words)" }});\n")
+        }
+        if !found { b.fail("attribute(): the geometry has no ${g.names[b.inputs[i].name.to_u64()]}") }
+    }
+    text
+}
+
+// Shader.rows: what r188 NodeMaterial.setupPosition does for an InstancedMesh and a SkinnedMesh, before positionNode.
+priv fn Graph.place_instance(g: Graph, mut b: Builder, mut v: Scope) {
+    if b.rows & (INSTANCED | SKINNED) == 0 { return }
+    let skinned = b.rows & SKINNED != 0
+    if skinned {
+        // ponytail: bone rows hold world space, so a skinned mesh does not use its matrix.
+        // PRD-016 owns SkinnedMesh and can move them to local space.
+        v.line("let bone = objects[row].info.w;")
+        v.line("let deform = weights.x * boneMatrix(bone + joints.x) + weights.y * boneMatrix(bone + joints.y) + weights.z * boneMatrix(bone + joints.z) + weights.w * boneMatrix(bone + joints.w);")
+    } else { v.line("let deform = mat4x4<f32>(instance0, instance1, instance2, instance3);") }
+    let place = g.expression(mut b, mut v, positionLocal.id, 0)
+    v.line("$place = (deform * vec4<f32>($place, 1.0)).xyz;")
+    if g.number(normalLocal.id) == 0 { return }
+    let normal = g.expression(mut b, mut v, normalLocal.id, 0)
+    v.line("let turn = mat3x3<f32>(deform[0].xyz, deform[1].xyz, deform[2].xyz);")
+    // r188 transformNormal for an instance.
+    v.line(if skinned { "$normal = turn * $normal;" } else { "$normal = turn * ($normal / vec3<f32>(dot(turn[0], turn[0]), dot(turn[1], turn[1]), dot(turn[2], turn[2])));" })
 }
 
 // WGSL functions that MathNode.js also adds, from WGSLNodeBuilder.js's polyfills. See ../../core/LICENSE-three.
@@ -1490,9 +1581,25 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         for m: u64 in 0..g.structs[i].types.len() { code.push_str("\tm$m : ${wgsl(g.structs[i].types[m])},\n") }
         code.push_str("};\n")
     }
+    if b.rows & ROWS != 0 {
+        let visibility = if b.row_in_fragment { VERTEX | FRAGMENT } else { VERTEX }
+        code.push_str("struct ObjectRow {\n\tmatrix : mat4x4<f32>,\n\tinfo : vec4<u32>,\n};\n@group($OBJECT) @binding(0) var<storage, read> objects : array<ObjectRow>;\nvar<private> row : u32;\n")
+        if b.rows & MATERIALS != 0 { code.push_str("var<private> material : u32;\n") }
+        program.bindings.push(Binding { group: OBJECT, binding: 0, kind: STORAGE_BUFFER, visibility })
+        code.push_str("fn normalMatrix(m : mat4x4<f32>) -> mat3x3<f32> {\n\tlet x = cross(m[1].xyz, m[2].xyz);\n\treturn mat3x3<f32>(x, cross(m[2].xyz, m[0].xyz), cross(m[0].xyz, m[1].xyz)) * (1.0 / dot(m[0].xyz, x));\n}\n")
+        if b.rows & SKINNED != 0 {
+            code.push_str("@group($OBJECT) @binding(1) var<storage, read> bones : array<mat3x4<f32>>;\nfn boneMatrix(i : u32) -> mat4x4<f32> {\n\tlet m = transpose(bones[i]);\n\treturn mat4x4<f32>(vec4<f32>(m[0], 0.0), vec4<f32>(m[1], 0.0), vec4<f32>(m[2], 0.0), vec4<f32>(m[3], 1.0));\n}\n")
+            program.bindings.push(Binding { group: OBJECT, binding: 1, kind: STORAGE_BUFFER, visibility: VERTEX })
+        }
+        if b.rows & PULLED != 0 {
+            code.push_str("@group($OBJECT) @binding(1) var<storage, read> geometry : array<u32>;\n")
+            program.bindings.push(Binding { group: OBJECT, binding: 1, kind: STORAGE_BUFFER, visibility: VERTEX })
+        }
+    }
     for group: u32 in 0..3 {
         if b.used[group.to_u64()] == 0 { continue }
         let end: u32 = 0
+        let list = group == MATERIAL && b.rows & MATERIALS != 0
         code.push_str("struct G$group {\n")
         for slot: u64 in 0..g.cache.uniforms.len() {
             let id = g.cache.uniforms[slot]
@@ -1503,20 +1610,24 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
             let offset = (end + align - 1) / align * align
             end = offset + size_of(element) * std.num.max(row.b, 1)
             program.members.push(Member { group, slot: slot.to_u32(), offset, type: row.type, count: row.b })
-            code.push_str("\t${if row.op == Op.UniformArray { "@align(16) " } else { "" }}m$slot : ${wgsl(if row.b == 0 { element } else { element | row.b << 16 })},\n")
+            code.push_str("\t${if row.op == Op.UniformArray || (list && offset == 0) { "@align(16) " } else { "" }}m$slot : ${wgsl(if row.b == 0 { element } else { element | row.b << 16 })},\n")
         }
-        code.push_str("};\n@group($group) @binding(0) var<uniform> g$group : G$group;\n")
-        program.bindings.push(Binding { group, binding: 0, kind: UNIFORM_BUFFER, visibility: b.used[group.to_u64()], size: (end + 15) / 16 * 16 })
+        let binding: u32 = if group == OBJECT && b.rows & ROWS != 0 { 2 } else { 0 }
+        // The first member of a list has 16 byte alignment, so the size below is also the step of the array.
+        code.push_str("};\n@group($group) @binding($binding) var${if list { "<storage, read>" } else { "<uniform>" }} g$group : ${if list { "array<G$group>" } else { "G$group" }};\n")
+        program.bindings.push(Binding { group, binding, kind: if list { STORAGE_BUFFER } else { UNIFORM_BUFFER }, visibility: b.used[group.to_u64()], size: (end + 15) / 16 * 16, read_only: list })
     }
     let first = g.cache.uniforms.len().to_u32()
     for i: u32 in 0..b.texture_stages.len().to_u32() {
         let visibility = b.texture_stages[i.to_u64()]
         if visibility == 0 { continue }
-        code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : texture_2d<f32>;\n@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : sampler;\n")
+        let depth = b.depths.contains(i)
+        code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else { "texture_2d<f32>" }};\n")
+        code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : ${if depth { "sampler_comparison" } else { "sampler" }};\n")
         let source = g.cache.textures[i.to_u64()]
         let builtin = if source >= BUILTIN_TEXTURE_SOURCE { source } else { 0 }
-        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: TEXTURE_2D, visibility, slot: first + i, builtin })
-        program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: SAMPLER, visibility, slot: first + i, builtin })
+        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if depth { DEPTH_ARRAY } else { TEXTURE_2D }, visibility, slot: first + i, builtin })
+        program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: if depth { COMPARISON } else { SAMPLER }, visibility, slot: first + i, builtin })
     }
     // Storage buffers: group 3, one binding for each buffer. As in r188, a vertex or fragment shader only reads them,
     // except the atomic buffers of a fragment shader.

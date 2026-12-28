@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as THREE from 'three'
 import { named } from '../host/web/gpu/trap.js'
+import { decode } from './reference/frame.mjs'
 const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, PerspectiveCamera, Vector3, Quaternion, Matrix4, Euler, EventDispatcher } = THREE
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-scene-'))
@@ -657,11 +658,13 @@ for (let use = 0; use < 16; use++) {
 // A light on a layer that the camera does not see gives the lit frame of a scene without lights.
 const litFrame = async lights => {
   const e = await engine(), out = e.blood_alloc(65536, 16)
-  const n = e.lit_words(lights, out, 16384)
-  const words = [...new Uint32Array(e.memory.buffer, out, n)]
-  const at = words.findIndex((w, i) => w === 11 && words[i + 1] === 0 && words[i + 4] === 196 * 4)
-  assert(at >= 0, 'No frame buffer in the lit words')
-  return [...new Float32Array(e.memory.buffer, words[at + 2], 196)]
+  assert.equal(e.lit_words(lights, out, 16384), 16)
+  const { created, writes } = decode(e, out)
+  // The lights are in a uniform buffer, the materials in a storage buffer.
+  const uniforms = new Set(created.filter(o => o.code === 1 && o.usage & (64 | 128)).map(o => o.id))
+  const values = writes.filter(w => uniforms.has(w.id)).map(w => [...w.data])
+  assert(values.length >= 2, 'No uniforms in the lit frame')
+  return values
 }
 const [dark, seen, hidden] = [await litFrame(0), await litFrame(1), await litFrame(2)]
 assert.notDeepEqual(seen, dark)
@@ -686,14 +689,14 @@ for (let count = 1; count <= 12; count++) {
   assert.deepEqual([...new Float64Array(e.memory.buffer, out, n)], [...expected, sun.shadow.bias, sun.intensity], `A copy of ${count} instances to themselves`)
 }
 
-// A copy into a drawn instanced mesh uploads new matrices into the same GPU batch.  The geometry has ID 1.
+// A copy into a drawn instanced mesh uploads new matrices into the same GPU buffer.
 {
-  const e = await engine(), out = e.blood_alloc(65536, 16), n = e.copied_batch(out, 16384)
-  const words = [...new Uint32Array(e.memory.buffer, out, n)], floats = new Float32Array(e.memory.buffer, out, n)
-  const at = words.findIndex((w, i) => w === 3 && words[i + 2] === 32)
-  assert(at >= 0, 'The copied matrices have no upload')
-  assert.equal(words[at + 1], 2, 'Each copy made a new GPU batch')
-  assert(floats.includes(0.75), 'The upload has old matrices')
+  const e = await engine(), out = e.blood_alloc(65536, 16)
+  assert.equal(e.copied_batch(out, 16384), 16)
+  const { created, writes } = decode(e, out)
+  assert.deepEqual(created, [], 'Each copy made new GPU objects')
+  assert.deepEqual(writes.map(w => w.data.length), [32], 'The copied matrices are the only upload')
+  assert(new Float32Array(writes[0].data.buffer).includes(0.75), 'The upload has old matrices')
 }
 
 // A use of a disposed object stops the app, as a use of null is a TypeError in r188. The web host names the cause.

@@ -66,8 +66,8 @@ export function open(dist, run) {
     // The test reads the object count of the executor.
     await page.route('**/main.js', async route => {
       const response = await route.fetch(), text = await response.text()
-      assert(text.includes('exec ??= executor('))
-      await route.fulfill({ response, body: text.replace('exec ??= executor(', 'exec = window.exec ??= executor(') })
+      assert(text.includes('const exec = executor('))
+      await route.fulfill({ response, body: text.replace('const exec = executor(', 'const exec = window.exec = executor(') })
     })
   })
 }

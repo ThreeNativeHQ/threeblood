@@ -181,6 +181,11 @@ try {
     const matched = share(out, join('test/stress/golden/close-t10.png'))
     console.log('close-t10 no crowd', (matched * 100).toFixed(2) + '%')
     assert(matched < 0.99, 'Close view matched without the crowd')
+    const still = join(work, 'static.png')
+    capture(join(bare, 'dist'), still, 10, 'orbit')
+    const same = share(still, join('test/stress/golden/static-t10.png'))
+    console.log('static-t10', (same * 100).toFixed(2) + '%')
+    assert(same >= 0.99, 'static-t10 differs from r188')
   } finally {
     rmSync(bare, { recursive: true, force: true })
   }
