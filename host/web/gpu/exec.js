@@ -13,7 +13,7 @@ export function executor(device, canvas, memory, push, show,
   deliver = (id, address, data) => {
     new Uint8Array(memory.buffer).set(data, address)
     push(READ, [id])
-  }) {
+  }, onRequest) {
   const context = canvas.getContext('webgpu')
   const format = navigator.gpu.getPreferredCanvasFormat()
   context.configure({
@@ -284,6 +284,7 @@ export function executor(device, canvas, memory, push, show,
       commands().copyBufferToBuffer(source, offset, buffer, 0, size)
       reads.push({ id, source, buffer, size, target })
     },
+    65() { const source = address(), words = u(); if (onRequest) onRequest(source, words) },
     66() { if (!skip) pass.beginOcclusionQuery(u()) },
     67() { if (!skip) pass.endOcclusionQuery() },
     68() {
