@@ -52,78 +52,102 @@ priv fn WebGPURenderer.begin(mut r: WebGPURenderer) {
     for i: u64 in 0..HEADER { r.words.push(0) }
 }
 
-priv fn recordMesh(mut r: WebGPURenderer, mut node: Object3D, view: Matrix4, groupOrder: f64) {
+priv fn recordMesh(mut r: WebGPURenderer, node: Object3D, view: Matrix4, groupOrder: f64) {
     let clip = Matrix4.new()
-    clip.multiplyMatrices(view,node.matrixWorld)
+    clip.multiplyMatrices(view,node.matrixWorld().get())
     if culled(node,clip) { return }
-    let existingUpload = geometryExistingUploadId(r.uploads, node.geometry)
+    let geometry = node.geometry()
+    let existingUpload = geometryExistingUploadId(r.uploads, geometry)
     let geometryUpload = if existingUpload != 0 { existingUpload } else {
-        let fresh = geometryUploadId(r.uploads, node.geometry)
+        let fresh = geometryUploadId(r.uploads, geometry)
         if fresh != 0 {
             r.words.push(1)
             r.words.push(fresh)
             r.words.push(72)
             r.words.push(36)
-            node.geometry.record(mut r.words)
+            geometry.record(mut r.words)
         }
         fresh
     }
-    if node.isInstancedMesh && (node.instanceMatrix.id == 0 || node.instanceMatrix.needsUpdate) {
-        if node.instanceMatrix.id == 0 {
+    let batch: u32 = 0
+    let instances: u32 = 1
+    if node.isInstancedMesh() {
+        let part = partOf(node,INSTANCED)
+        let fresh = get64(part+16) == 0
+        if fresh {
             r.uploaded += 1
-            node.instanceMatrix.id = r.uploaded
+            put64(part+16,r.uploaded.to_u64())
         }
-        r.words.push(3)
-        r.words.push(node.instanceMatrix.id)
-        r.words.push(node.instanceMatrix.array.len().to_u32())
-        r.matrices.append_copy(node.instanceMatrix.array)
-        node.instanceMatrix.needsUpdate = false
+        batch = get64(part+16).to_u32()
+        instances = node.count()
+        if fresh || get64(part+24) != 0 {
+            let count = get64(part+8)*16
+            r.words.push(3)
+            r.words.push(batch)
+            r.words.push(count.to_u32())
+            let from = get64(part)
+            for i: u64 in 0..count { r.matrices.push(std.web.load<f32>(from+i*4)) }
+            put64(part+24,0)
+        }
     }
     let ordinal = r.items.len()
     let z = clip.elements[14]/clip.elements[15]
-    r.items.push(DrawItem { geometry: geometryUpload, batch: node.instanceMatrix.id,
-        instances: if node.isInstancedMesh { node.count } else { 1 },
-        clip: move clip, material: node.material.clone(), groupOrder, renderOrder: node.renderOrder, z, ordinal })
+    let material = node.material()
+    r.items.push(DrawItem { node, geometry: geometryUpload, batch, instances, clip: move clip,
+        color: material.color().get(), transparent: material.transparent(), opacity: material.opacity(),
+        groupOrder, renderOrder: node.renderOrder(), z, ordinal })
 }
 
 priv fn WebGPURenderer.appendEvictions(mut r: WebGPURenderer) {
     let pending = rendererTakeEvictions(r.uploads)
+    // TODO dense table
     for id in pending {
         r.words.push(5)
         r.words.push(id)
     }
 }
 
-priv fn collect(mut r: WebGPURenderer, mut node: Object3D, layers: Layers, view: Matrix4, parentOrder: f64) {
-    if !node.visible { return }
-    let order = if node.isGroup && layers.test(node.layers) { node.renderOrder } else { parentOrder }
-    if node.isMesh && layers.test(node.layers) { recordMesh(mut r,mut node,view,order) }
-    for child in mut node.children { collect(mut r,mut child,layers,view,order) }
+priv fn collect(mut r: WebGPURenderer, node: Object3D, camera: Object3D, layers: Layers, view: Matrix4, parentOrder: f64) {
+    if !node.visible() { return }
+    let shown = layers.test(node.layers().get())
+    let order = if node.isGroup() && shown { node.renderOrder() } else { parentOrder }
+    if node.isLOD() && shown && node.autoUpdate() { node.update(camera) }
+    if node.isMesh() && shown { recordMesh(mut r,node,view,order) }
+    for child in node.children() { collect(mut r,child,camera,layers,view,order) }
 }
 
-priv fn hasLit(mut node: Object3D, parentVisible: bool) -> bool {
-    let visible = parentVisible && node.visible
-    if !visible { return false }
-    if node.isMesh && node.material.isMeshStandardMaterial { return true }
-    for child in mut node.children {
-        if hasLit(mut child, visible) { return true }
-    }
+priv fn hasLit(node: Object3D) -> bool {
+    if !node.visible() { return false }
+    if node.isMesh() && node.material().isMeshStandardMaterial() { return true }
+    for child in node.children() { if hasLit(child) { return true } }
     false
 }
 
-pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut camera: Object3D) {
-    scene.updateMatrixWorld(false)
-    camera.updateMatrixWorld(false)
-    let before = scene.onBeforeRender
-    before(mut r, mut scene, mut camera)
-    if hasLit(mut scene, true) {
-        renderLit(mut r, mut scene, camera)
-        let after = scene.onAfterRender
-        after(mut r, mut scene, mut camera)
+// The scene callbacks run without a geometry and a material, as in r188.
+priv fn sceneHook(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, before: bool) {
+    if !hasExtra(scene) { return }
+    if before { scene.onBeforeRender(mut r, scene, camera, BufferGeometry {}, three.Material.none(), .None) }
+    else { scene.onAfterRender(mut r, scene, camera, BufferGeometry {}, three.Material.none(), .None) }
+}
+
+pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
+    // A render callback can dispose a node of this frame.
+    openWalk()
+    renderScene(mut r, scene, camera)
+    closeWalk()
+}
+priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
+    if scene.matrixWorldAutoUpdate() { scene.updateMatrixWorld() }
+    // r188 updates a camera of the scene once.
+    if camera.parent() is .None && camera.matrixWorldAutoUpdate() { camera.updateMatrixWorld() }
+    sceneHook(mut r, scene, camera, true)
+    if hasLit(scene) {
+        renderLit(mut r, scene, camera)
+        sceneHook(mut r, scene, camera, false)
         return
     }
     let view = Matrix4.new()
-    view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    view.multiplyMatrices(camera.projectionMatrix().get(), camera.matrixWorldInverse().get())
     // Map clip z from the -1..1 range of updateProjectionMatrix to WebGPU's 0..1 range.
     for col: u64 in 0..4 {
         view.elements[col*4+2] = (view.elements[col*4+2] + view.elements[col*4+3]) * 0.5
@@ -131,9 +155,18 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut cam
 
     r.appendEvictions()
     r.items.clear()
-    collect(mut r,mut scene,camera.layers,view,0.0)
+    collect(mut r,scene,camera,camera.layers().get(),view,0.0)
     let draws = r.items.len().to_u32()
     if draws > 1 { std.slice.sort_by(mut r.items,compareDraws) }
+    // A callback can change the material of its draw.
+    for i: u64 in 0..r.items.len() {
+        let node = r.items[i].node
+        if !hasExtra(node) { continue }
+        node.onBeforeRender(mut r, scene, camera, node.geometry(), node.material(), .None)
+        r.items[i].color = node.material().color().get()
+        r.items[i].opacity = node.material().opacity()
+        node.onAfterRender(mut r, scene, camera, node.geometry(), node.material(), .None)
+    }
     r.words.push(if r.outputColorSpace == LinearSRGBColorSpace { 4 } else { 2 })
     r.words.push(draws)
     push(mut r.words, r.clear.r)
@@ -147,13 +180,12 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut cam
     }
     for item in r.items {
         for value in item.clip.elements { push(mut r.words,value) }
-        push(mut r.words,item.material.color.r)
-        push(mut r.words,item.material.color.g)
-        push(mut r.words,item.material.color.b)
-        push(mut r.words,if item.material.transparent { item.material.opacity } else { 1.0 })
+        push(mut r.words,item.color.r)
+        push(mut r.words,item.color.g)
+        push(mut r.words,item.color.b)
+        push(mut r.words,if item.transparent { item.opacity } else { 1.0 })
     }
-    let after = scene.onAfterRender
-    after(mut r, mut scene, mut camera)
+    sceneHook(mut r, scene, camera, false)
 }
 
 // SDK entry only. Copies the frame out, or returns zero when it does not fit.

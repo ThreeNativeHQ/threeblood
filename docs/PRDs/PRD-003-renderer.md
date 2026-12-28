@@ -43,6 +43,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 - [ ] AC-7 [local] The cube, the overlap scene, the instanced grid and the stress scene draw through the one path with the pictures of today, in the browser and natively, and the old path is gone. — proof: `for t in cube render instances stress native; do node test/$t.mjs; done` — Evidence: pending.
 - [ ] AC-8 [local] A static frame uploads only the camera bytes. 1% moving objects upload at most 2% of the object bytes. — proof: `node test/render-speed.mjs` — Evidence: pending.
 - [ ] AC-9 [local] CPU time for 10,000 separate meshes is at least 2 times better than r188 at p50, and the stress scene is not slower than on `main` before this PRD. — proof: `BENCH=1 node test/render-speed.mjs` — Evidence: pending.
+- [ ] AC-10 [local] `dispose()` of a drawn mesh, instanced mesh or geometry frees its GPU buffers after the last frame that draws them. After 100 create, draw and dispose cycles in one app the count of live GPU objects is the same as after the first cycle, in the browser and natively. — proof: `node test/render.mjs` — Evidence: pending. Moved here from the review of PRD-002, because `replay.js` and `basic.rs` keep each batch until the app stops and this PRD deletes them.
 
 ## Integration Ledger
 

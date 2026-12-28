@@ -9,7 +9,7 @@ pub struct App {
     viewClose: bool
     walkers: Vec<stress.Walker>
     mixers: Vec<three.BodyMixer>
-    holders: Vec<u64>
+    holders: Vec<three.Object3D>
     duration: f64
 }
 
@@ -17,7 +17,7 @@ priv fn material(look: (u32, f64)) -> three.Material {
     three.MeshStandardMaterial.new(color: look.0, roughness: look.1)
 }
 
-priv fn solid(mut mesh: three.Object3D, cast: bool) {
+priv fn solid(mesh: three.Object3D, cast: bool) {
     mesh.castShadow = cast
     mesh.receiveShadow = true
 }
@@ -31,16 +31,16 @@ pub fn start(width: f64, height: f64, mannequinData: [u8], meshesData: [u8], vie
     let scene = three.Scene.new()
     let background = three.Color {}
     background.setHex(LIGHT.background)
-    scene.background = .Some(background)
+    scene.background = background
 
     let ground = three.Mesh.new(meshes.geometryOf("Ground"), material(LOOK.ground))
-    solid(mut ground, false)
+    solid(ground, false)
     ground.scale.set(WORLD * 2.0, 1.0, WORLD * 2.0)
-    scene.add(move ground)
+    scene.add(ground)
 
     let dummy = three.Object3D.new()
     let trunk = three.InstancedMesh.new(meshes.geometryOf("Trunk"), material(LOOK.trunk), data.trees.len().to_u32())
-    solid(mut trunk, true)
+    solid(trunk, true)
     for i: u64 in 0..data.trees.len() {
         let t = data.trees[i]
         dummy.position.set(t.x, 0.0, t.z)
@@ -51,10 +51,10 @@ pub fn start(width: f64, height: f64, mannequinData: [u8], meshesData: [u8], vie
         dummy.updateMatrix()
         trunk.setMatrixAt(i.to_u32(), dummy.matrix)
     }
-    scene.add(move trunk)
+    scene.add(trunk)
 
     let canopy = three.InstancedMesh.new(meshes.geometryOf("Canopy"), material(LOOK.canopy), data.trees.len().to_u32())
-    solid(mut canopy, true)
+    solid(canopy, true)
     for i: u64 in 0..data.trees.len() {
         let t = data.trees[i]
         dummy.position.set(t.x, t.height * 0.3, t.z)
@@ -65,10 +65,10 @@ pub fn start(width: f64, height: f64, mannequinData: [u8], meshesData: [u8], vie
         dummy.updateMatrix()
         canopy.setMatrixAt(i.to_u32(), dummy.matrix)
     }
-    scene.add(move canopy)
+    scene.add(canopy)
 
     let rock = three.InstancedMesh.new(meshes.geometryOf("Rock"), material(LOOK.rock), data.rocks.len().to_u32())
-    solid(mut rock, true)
+    solid(rock, true)
     for i: u64 in 0..data.rocks.len() {
         let r = data.rocks[i]
         dummy.position.set(r.x, r.size * 0.2, r.z)
@@ -79,83 +79,72 @@ pub fn start(width: f64, height: f64, mannequinData: [u8], meshesData: [u8], vie
         dummy.updateMatrix()
         rock.setMatrixAt(i.to_u32(), dummy.matrix)
     }
-    scene.add(move rock)
+    scene.add(rock)
 
     let wall = material(LOOK.wall)
     let roofing = material(LOOK.roof)
     for h in data.houses {
         let house = three.Group.new()
-        let walls = three.Mesh.new(meshes.geometryOf("House"), wall.clone())
-        let roof = three.Mesh.new(meshes.geometryOf("Roof"), roofing.clone())
-        solid(mut walls, true)
-        solid(mut roof, true)
+        let walls = three.Mesh.new(meshes.geometryOf("House"), wall)
+        let roof = three.Mesh.new(meshes.geometryOf("Roof"), roofing)
+        solid(walls, true)
+        solid(roof, true)
         walls.scale.set(h.width, h.height, h.width * 0.8)
         roof.scale.set(h.width * 0.9, h.width * 0.5, h.width * 0.75)
         roof.position.y = h.height
-        house.add(move walls)
-        house.add(move roof)
+        house.add(walls)
+        house.add(roof)
         house.position.set(h.x, 0.0, h.z)
         house.rotation.y = h.ry
-        scene.add(move house)
+        scene.add(house)
     }
 
     for p in data.props {
         let look = three.MeshStandardMaterial.new(roughness: p.roughness)
-        let _ = look.color.setHSL(p.hsl[0], p.hsl[1], p.hsl[2])
+        look.color.setHSL(p.hsl[0], p.hsl[1], p.hsl[2])
         let geometry = if p.barrel { meshes.geometryOf("Barrel") } else { meshes.geometryOf("Crate") }
-        let prop = three.Mesh.new(move geometry, move look)
-        solid(mut prop, true)
+        let prop = three.Mesh.new(geometry, look)
+        solid(prop, true)
         prop.scale.set(p.size, p.size, p.size)
         prop.position.set(p.x, p.size / 2.0, p.z)
         prop.rotation.y = p.ry
-        scene.add(move prop)
+        scene.add(prop)
     }
 
     let walkers = move data.walkers
     let mixers: Vec<three.BodyMixer> = Vec.new()
-    let holders: Vec<u64> = Vec.new()
+    let holders: Vec<three.Object3D> = Vec.new()
     for walker in walkers {
         let holder = three.Group.new()
         let body = three.SkeletonUtils.duplicate(mannequin.scene)
         body.traverse { o => if o.isMesh { o.castShadow = true; o.receiveShadow = true } }
         let mixer = three.BodyMixer.new(body)
         mixer.play(clip)
-        holder.add(move body)
-        let index = scene.children.len()
-        scene.add(move holder)
+        holder.add(body)
+        scene.add(holder)
         mixers.push(move mixer)
-        holders.push(index)
+        holders.push(holder)
     }
     let duration = clip.duration
     if view == 1 {
-        for i: u64 in 0..scene.children.len() {
-            scene.children[i].visible = i == 0
-        }
-        for holder in holders { scene.children[holder].visible = true }
+        for child in scene.children { child.visible = child == ground }
+        for holder in holders { holder.visible = true }
     }
 
     scene.add(three.AmbientLight.new(LIGHT.ambientColor, LIGHT.ambientIntensity))
     let sun = three.DirectionalLight.new(LIGHT.sunColor, LIGHT.sunIntensity)
     sun.position.set(LIGHT.sunDirection[0], LIGHT.sunDirection[1], LIGHT.sunDirection[2])
-    sun.position.normalize()
-    sun.position.multiplyScalar(30.0)
+    sun.position.normalize().multiplyScalar(30.0)
     sun.castShadow = true
     let far = LIGHT.cascades[3]
     let breaks: Vec<f64> = Vec.with_capacity(4)
     for value in LIGHT.cascades { breaks.push(value / far) }
     let node = three.CSMShadowNode { breaks: move breaks, maxFar: far, lightMargin: LIGHT.lightMargin }
-    match move sun.light {
-        .Some(box) => {
-            let parts = box.view_of_mut()
-            parts[0].shadow.mapSize = LIGHT.mapSize.to_u32()
-            parts[0].shadow.bias = LIGHT.bias
-            parts[0].shadow.normalBias = LIGHT.normalBias
-            parts[0].shadow.shadowNode = .Some(node)
-            sun.light = .Some(move box)
-        }
-        .None => { sun.light = .None }
-    }
-    scene.add(move sun)
+    sun.shadow.mapSize = LIGHT.mapSize.to_u32()
+    sun.shadow.bias = LIGHT.bias
+    sun.shadow.normalBias = LIGHT.normalBias
+    sun.shadow.shadowNode = node
+    scene.add(sun)
 
     let camera = three.PerspectiveCamera.new(60.0, width / height, 0.1, 600.0)
     let renderer = three.WebGPURenderer.new(antialias: true)
@@ -180,12 +169,12 @@ pub fn animate(mut app: App, time: f64) {
         let w = app.walkers[i]
         let at = walk(w, seconds)
         let holder = app.holders[i]
-        app.scene.children[holder].position.set(at.x, 0.0, at.z)
-        app.scene.children[holder].rotation.y = at.ry
+        holder.position.set(at.x, 0.0, at.z)
+        holder.rotation.y = at.ry
         let duration = app.duration
         app.mixers[i].setTime((w.clipOffset * duration + seconds) % duration)
     }
-    app.renderer.render(mut app.scene, mut app.camera)
+    app.renderer.render(app.scene, app.camera)
 }
 
 pub fn resize(mut app: App, width: f64, height: f64) {
@@ -211,7 +200,7 @@ pub fn report(app: App, mut out: [u32]) -> u32 {
             props += 1
         } else if child.isGroup {
             groups += 1
-            if child.children.len() == 2 && child.children[0].isMesh && child.children[1].isMesh {
+            if child.children.length == 2 && child.children[0].isMesh && child.children[1].isMesh {
                 houses += 1
             }
         }

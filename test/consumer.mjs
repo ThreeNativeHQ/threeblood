@@ -9,7 +9,7 @@ const cwd = mkdtempSync(tmpdir() + '/threeblood-')
 try {
   cpSync('examples/probe', cwd + '/probe', {recursive:true})
   assert.deepEqual(readdirSync(cwd + '/probe'), ['main.blood','package.blood'])
-  for (const cmd of ['dirname','grep','mktemp','mkdir','rm','cp','clang','clang-23','wasm-ld','ld.lld','lld']) {
+  for (const cmd of ['dirname','grep','mktemp','cat','cut','find','mv','sha256sum','sort','mkdir','rm','cp','clang','clang-23','wasm-ld','ld.lld','lld']) {
     symlinkSync('/usr/bin/' + cmd, cwd + '/' + cmd)
   }
   execFileSync(resolve('tools/web/build'), ['probe'], {cwd,env:{...process.env,PATH:cwd}})

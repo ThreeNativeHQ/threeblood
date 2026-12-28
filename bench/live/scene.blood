@@ -1,45 +1,36 @@
 namespace scene_speed
 pub fn root() {}
 
+// The same lists as the r188 side of test/scene-speed.mjs: all nodes, and one root for each chain.
+struct Bench { nodes: Vec<three.Object3D>, roots: Vec<three.Object3D> }
+
 @export("init")
 pub fn init(count: u32, depth: u32) -> u32 {
     if count < 1 || count > 10000 || depth < 1 || depth > 64 { return 0 }
-    let roots: Vec<three.Object3D> = Vec.new()
-    let i: u32 = 0
-    while i < count {
-        let end = if i + depth > count { count } else { i + depth }
+    let bench = Bench { nodes: Vec.new(), roots: Vec.new() }
+    for i: u32 in 0..count {
         let node = three.Object3D.new()
-        node.position.set(0.0, (end-1).to_f64(), 1.0)
-        let j = end - 1
-        while j > i {
-            j -= 1
-            let parent = three.Object3D.new()
-            parent.position.set(0.0, j.to_f64(), 1.0)
-            parent.add(move node)
-            node = move parent
-        }
-        roots.push(move node)
-        i = end
+        node.position().set(0.0, i.to_f64(), 1.0)
+        if i % depth == 0 { bench.roots.push(node) } else { bench.nodes[i.to_u64()-1].add(node) }
+        bench.nodes.push(node)
     }
-    provide { std.Unsafe } { std.web.pin(move roots) }
+    provide { std.Unsafe } { std.web.pin(move bench) }
 }
 
 @export("step")
 pub fn step(ptr: u32, stride: u32, frame: u32) -> f64 {
     provide { std.Unsafe } {
-        std.web.step<Vec<three.Object3D>, f64>(ptr) { roots =>
-            let sum = 0.0f64
-            let index = 0u32
-            for root in mut roots {
-                if stride != 0 {
-                    root.traverse { object =>
-                        if index % stride == 0 { object.position.x = frame.to_f64() }
-                        index += 1
-                    }
+        std.web.step<Bench, f64>(ptr) { bench =>
+            if stride != 0 {
+                let i: u64 = 0
+                while i < bench.nodes.len() {
+                    bench.nodes[i].position().setX(frame.to_f64())
+                    i += stride.to_u64()
                 }
-                root.updateMatrixWorld(false)
-                root.traverse { object => sum += object.matrixWorld.elements[12] }
             }
+            for root in bench.roots { root.updateMatrixWorld() }
+            let sum = 0.0f64
+            for node in bench.nodes { sum += node.matrixWorld().elements().at(12) }
             sum
         }
     }
@@ -47,22 +38,25 @@ pub fn step(ptr: u32, stride: u32, frame: u32) -> f64 {
 
 @export("drop_state")
 pub fn drop_state(ptr: u32) {
-    provide { std.Unsafe } { std.web.release<Vec<three.Object3D>>(ptr) }
+    provide { std.Unsafe } {
+        std.web.step<Bench, ()>(ptr) { bench => for node in bench.nodes { node.removeFromParent().dispose() } }
+        std.web.release<Bench>(ptr)
+    }
 }
 
 @export("snapshot")
 pub fn snapshot(ptr: u32, mut out: [f64]) -> u32 {
     provide { std.Unsafe } {
-        std.web.step<Vec<three.Object3D>, u32>(ptr) { roots =>
+        std.web.step<Bench, u32>(ptr) { bench =>
             let offset = 0u64
-            for root in mut roots {
-                root.traverse { object =>
-                    for i: u64 in 0..16 {
-                        out[offset+i] = object.matrix.elements[i]
-                        out[offset+16+i] = object.matrixWorld.elements[i]
-                    }
-                    offset += 32
+            for node in bench.nodes {
+                let local = node.matrix().get()
+                let world = node.matrixWorld().get()
+                for i: u64 in 0..16 {
+                    out[offset+i] = local.elements[i]
+                    out[offset+16+i] = world.elements[i]
                 }
+                offset += 32
             }
             offset.to_u32()
         }
