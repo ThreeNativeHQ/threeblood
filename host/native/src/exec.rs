@@ -98,53 +98,72 @@ impl Inbox {
 
 // ---------- arguments ----------
 
+/// Why a command did not run. id 0 is the object of the command itself.
+struct Fail {
+    id: u32,
+    /// Empty when the command needs an object that failed before. The app got that error.
+    text: String,
+}
+
+impl From<String> for Fail {
+    fn from(text: String) -> Self {
+        Self { id: 0, text }
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
 struct Words<'a> {
     words: &'a [u32],
     at: usize,
 }
 
 impl<'a> Words<'a> {
-    fn u(&mut self) -> Result<u32, String> {
+    fn u(&mut self) -> Result<u32, Fail> {
         let value = *self.words.get(self.at).ok_or("Invalid GPU command")?;
         self.at += 1;
         Ok(value)
     }
-    fn f(&mut self) -> Result<f32, String> {
+    fn f(&mut self) -> Result<f32, Fail> {
         self.u().map(f32::from_bits)
     }
-    fn flag(&mut self) -> Result<bool, String> {
+    fn flag(&mut self) -> Result<bool, Fail> {
         self.u().map(|value| value != 0)
     }
-    fn address(&mut self) -> Result<u64, String> {
+    fn address(&mut self) -> Result<u64, Fail> {
         Ok(self.u()? as u64 | (self.u()? as u64) << 32)
     }
-    fn text(&mut self) -> Result<&'a str, String> {
+    fn text(&mut self) -> Result<&'a str, Fail> {
         let count = self.u()? as usize;
         let end = self.at + count.div_ceil(4);
         let words = self.words.get(self.at..end).ok_or("Invalid GPU command")?;
         self.at = end;
-        std::str::from_utf8(&bytemuck::cast_slice(words)[..count]).map_err(|error| error.to_string())
+        std::str::from_utf8(&bytemuck::cast_slice(words)[..count]).map_err(|error| error.to_string().into())
     }
     /// A WebGPU text value. wgpu reads the names of the JavaScript API.
-    fn value<T: Deserialize<'a>>(&mut self) -> Result<T, String> {
+    fn value<T: Deserialize<'a>>(&mut self) -> Result<T, Fail> {
         parse(self.text()?)
     }
-    fn maybe<T: Deserialize<'a>>(&mut self) -> Result<Option<T>, String> {
+    fn maybe<T: Deserialize<'a>>(&mut self) -> Result<Option<T>, Fail> {
         let text = self.text()?;
         if text.is_empty() { Ok(None) } else { parse(text).map(Some) }
     }
-    fn size(&mut self) -> Result<wgpu::Extent3d, String> {
+    fn size(&mut self) -> Result<wgpu::Extent3d, Fail> {
         Ok(wgpu::Extent3d { width: self.u()?, height: self.u()?, depth_or_array_layers: self.u()? })
     }
-    fn some(&mut self) -> Result<Option<u32>, String> {
+    fn some(&mut self) -> Result<Option<u32>, Fail> {
         self.u().map(|value| (value != 0).then_some(value))
     }
 }
 
-fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, String> {
+fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, Fail> {
     let from: serde::de::value::BorrowedStrDeserializer<'a, serde::de::value::Error> =
         serde::de::value::BorrowedStrDeserializer::new(text);
-    T::deserialize(from.into_deserializer()).map_err(|error| format!("{text}: {error}"))
+    T::deserialize(from.into_deserializer()).map_err(|error| format!("{text}: {error}").into())
 }
 
 /// # Safety
@@ -166,7 +185,7 @@ enum Object {
     Module(wgpu::ShaderModule),
     Render(wgpu::RenderPipeline),
     Compute(wgpu::ComputePipeline),
-    /// A pipeline that did not compile. Draws with it do nothing, as in r188.
+    /// An object that the GPU refused. Commands that need it do nothing, as pipelines in r188.
     Failed,
 }
 
@@ -205,15 +224,15 @@ pub struct Exec {
 
 macro_rules! getters {
     ($($name:ident $kind:ident $type:ty),*) => { impl Exec { $(
-        fn $name(&self, id: u32) -> Result<&$type, String> {
+        fn $name(&self, id: u32) -> Result<&$type, Fail> {
             match self.objects.get(id as usize) {
                 Some(Object::$kind(object)) => Ok(object),
-                _ => Err(format!("Unknown GPU object {id}")),
+                _ => Err(self.missing(id)),
             }
         }
     )* } };
 }
-getters!(buffer Buffer wgpu::Buffer, own_texture Texture wgpu::Texture, own_view View wgpu::TextureView,
+getters!(render Render wgpu::RenderPipeline, compute Compute wgpu::ComputePipeline, buffer Buffer wgpu::Buffer, own_texture Texture wgpu::Texture, own_view View wgpu::TextureView,
     layout Layout wgpu::BindGroupLayout, group Group wgpu::BindGroup, module Module wgpu::ShaderModule);
 
 fn load<T>(ops: u32, clear: T) -> wgpu::Operations<T> {
@@ -223,9 +242,9 @@ fn load<T>(ops: u32, clear: T) -> wgpu::Operations<T> {
     }
 }
 
-fn rest(buffer: &wgpu::Buffer, id: u32, offset: u32) -> Result<wgpu::BufferSlice<'_>, String> {
+fn rest(buffer: &wgpu::Buffer, id: u32, offset: u32) -> Result<wgpu::BufferSlice<'_>, Fail> {
     if offset as u64 >= buffer.size() {
-        return Err(format!("Offset {offset} is past the end of GPU object {id}"));
+        return Err(Fail { id, text: format!("Offset {offset} is past the end of GPU object {id}") });
     }
     Ok(buffer.slice(offset as u64..))
 }
@@ -242,7 +261,14 @@ impl Exec {
         self.objects.iter().filter(|object| !matches!(object, Object::None)).count()
     }
 
-    fn name(&self, words: &mut Words) -> Result<Option<wgpu::TextureFormat>, String> {
+    fn missing(&self, id: u32) -> Fail {
+        match self.objects.get(id as usize) {
+            Some(Object::Failed) => Fail { id, text: String::new() },
+            _ => Fail { id, text: format!("Unknown GPU object {id}") },
+        }
+    }
+
+    fn name(&self, words: &mut Words) -> Result<Option<wgpu::TextureFormat>, Fail> {
         match words.text()? {
             "" => Ok(None),
             "canvas" => Ok(Some(self.format)),
@@ -251,7 +277,7 @@ impl Exec {
         }
     }
 
-    fn view<'a>(&'a self, id: u32, canvas: Option<&Canvas<'a>>) -> Result<&'a wgpu::TextureView, String> {
+    fn view<'a>(&'a self, id: u32, canvas: Option<&Canvas<'a>>) -> Result<&'a wgpu::TextureView, Fail> {
         match (id, canvas) {
             (2, Some(canvas)) => Ok(canvas.view),
             (3, Some(canvas)) => Ok(canvas.srgb),
@@ -261,10 +287,10 @@ impl Exec {
 
     // ---------- create ----------
 
-    fn pipeline_layout(&self, label: &str, words: &mut Words) -> Result<wgpu::PipelineLayout, String> {
+    fn pipeline_layout(&self, label: &str, words: &mut Words) -> Result<wgpu::PipelineLayout, Fail> {
         let layouts = (0..words.u()?)
             .map(|_| self.layout(words.u()?).map(Some))
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, Fail>>()?;
         Ok(self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &layouts,
@@ -272,7 +298,7 @@ impl Exec {
         }))
     }
 
-    fn create(&self, code: u32, id: u32, w: &mut Words) -> Result<Object, String> {
+    fn create(&self, code: u32, id: u32, w: &mut Words) -> Result<Object, Fail> {
         let name = format!("#{id}");
         let label = Some(name.as_str());
         Ok(match code {
@@ -344,7 +370,7 @@ impl Exec {
                                     "uniform" => wgpu::BufferBindingType::Uniform,
                                     "storage" => wgpu::BufferBindingType::Storage { read_only: false },
                                     "read-only-storage" => wgpu::BufferBindingType::Storage { read_only: true },
-                                    _ => return Err(format!("{value}: unknown buffer type")),
+                                    _ => return Err(format!("{value}: unknown buffer type").into()),
                                 },
                                 has_dynamic_offset: false,
                                 min_binding_size: None,
@@ -357,7 +383,7 @@ impl Exec {
                                     "depth" => wgpu::TextureSampleType::Depth,
                                     "sint" => wgpu::TextureSampleType::Sint,
                                     "uint" => wgpu::TextureSampleType::Uint,
-                                    _ => return Err(format!("{value}: unknown sample type")),
+                                    _ => return Err(format!("{value}: unknown sample type").into()),
                                 },
                                 view_dimension,
                                 multisampled,
@@ -391,7 +417,7 @@ impl Exec {
                             }),
                             Some(Object::View(view)) => wgpu::BindingResource::TextureView(view),
                             Some(Object::Sampler(sampler)) => wgpu::BindingResource::Sampler(sampler),
-                            _ => return Err(format!("Unknown GPU object {id}")),
+                            _ => return Err(self.missing(id)),
                         },
                     });
                 }
@@ -418,11 +444,11 @@ impl Exec {
                     cache: None,
                 }))
             }
-            _ => return Err(format!("Invalid create command {code}")),
+            _ => return Err(format!("Invalid create command {code}").into()),
         })
     }
 
-    fn render_pipeline(&self, name: &str, w: &mut Words) -> Result<Object, String> {
+    fn render_pipeline(&self, name: &str, w: &mut Words) -> Result<Object, Fail> {
         let layout = self.pipeline_layout(name, w)?;
         let mut strides = Vec::new();
         for _ in 0..w.u()? {
@@ -449,7 +475,7 @@ impl Exec {
             let format = self.name(w)?.ok_or("A color target needs a format")?;
             let write_mask = wgpu::ColorWrites::from_bits_truncate(w.u()?);
             let blend = if w.flag()? {
-                let mut component = || -> Result<wgpu::BlendComponent, String> {
+                let mut component = || -> Result<wgpu::BlendComponent, Fail> {
                     Ok(wgpu::BlendComponent { src_factor: w.value()?, dst_factor: w.value()?, operation: w.value()? })
                 };
                 Some(wgpu::BlendState { color: component()?, alpha: component()? })
@@ -512,37 +538,40 @@ impl Exec {
 
     // wgpu has no asynchronous compile call, so the frame that creates a pipeline waits here.
     fn creates(&mut self, words: &[u32]) -> Result<(), String> {
-        let mut w = Words { words, at: 0 };
-        while w.at < words.len() {
-            let head = w.u()?;
-            let (code, next, id) = (head & 255, w.at - 1 + (head >> 8) as usize, w.u()?);
+        let mut at = 0;
+        while at < words.len() {
+            let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
+            if !(1..=9).contains(&code) || next < at + 2 || next > words.len() {
+                return Err(format!("Invalid create command {code}"));
+            }
+            let id = words[at + 1];
+            let mut w = Words { words: &words[..next], at: at + 2 };
+            at = next;
             self.inbox.reported.lock().unwrap().retain(|(kind, other)| *other != id || *kind == LOST);
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let object = self.create(code, id, &mut w);
             let error = pollster::block_on(scope.pop());
-            let mut object = object?;
-            if let Some(error) = error {
-                self.inbox.report(if code == 7 { SHADER } else { VALIDATION }, id, &error.to_string());
-                if code >= 8 {
-                    object = Object::Failed;
+            let object = match (object, error) {
+                (Ok(_), None) if w.at != next => return Err(format!("Invalid create command {code}")),
+                (Ok(object), None) => object,
+                (object, error) => {
+                    let text = object.err().map_or_else(String::new, |fail| fail.text);
+                    let text = error.map_or(text, |error| error.to_string());
+                    if !text.is_empty() {
+                        self.inbox.report(if code == 7 { SHADER } else { VALIDATION }, id, &text);
+                    }
+                    Object::Failed
                 }
-            }
+            };
             if self.objects.len() <= id as usize {
                 self.objects.resize_with(id as usize + 1, || Object::None);
             }
             self.objects[id as usize] = object;
-            if w.at != next {
-                return Err(format!("Invalid create command {code}"));
-            }
         }
         Ok(())
     }
 
     // ---------- commands ----------
-
-    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
-        self.encoder.get_or_insert_with(|| self.device.create_command_encoder(&Default::default()))
-    }
 
     fn submit(&mut self) {
         if let Some(encoder) = self.encoder.take() {
@@ -584,7 +613,7 @@ impl Exec {
         &'a self,
         w: &mut Words,
         canvas: Option<&Canvas<'a>>,
-    ) -> Result<Option<wgpu::TexelCopyTextureInfo<'a>>, String> {
+    ) -> Result<Option<wgpu::TexelCopyTextureInfo<'a>>, Fail> {
         let id = w.u()?;
         let mip_level = w.u()?;
         let origin = wgpu::Origin3d { x: w.u()?, y: w.u()?, z: w.u()? };
@@ -596,7 +625,7 @@ impl Exec {
         Ok(Some(wgpu::TexelCopyTextureInfo { texture, mip_level, origin, aspect: wgpu::TextureAspect::All }))
     }
 
-    fn texels<'a>(&'a self, w: &mut Words) -> Result<wgpu::TexelCopyBufferInfo<'a>, String> {
+    fn texels<'a>(&'a self, w: &mut Words) -> Result<wgpu::TexelCopyBufferInfo<'a>, Fail> {
         Ok(wgpu::TexelCopyBufferInfo {
             buffer: self.buffer(w.u()?)?,
             layout: wgpu::TexelCopyBufferLayout {
@@ -607,7 +636,21 @@ impl Exec {
         })
     }
 
-    fn begin_render(&mut self, w: &mut Words, canvas: Option<&Canvas>) -> Result<Pass, String> {
+    /// Records into the encoder, which stays even when the command fails.
+    fn record<T>(&mut self, run: impl FnOnce(&Self, &mut wgpu::CommandEncoder) -> Result<T, Fail>) -> Result<T, Fail> {
+        let mut encoder =
+            self.encoder.take().unwrap_or_else(|| self.device.create_command_encoder(&Default::default()));
+        let result = run(self, &mut encoder);
+        self.encoder = Some(encoder);
+        result
+    }
+
+    fn begin_render(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        w: &mut Words,
+        canvas: Option<&Canvas>,
+    ) -> Result<Pass, Fail> {
         let (depth, depth_ops, depth_clear) = (w.u()?, w.u()?, w.f()?);
         let (stencil, stencil_ops, stencil_clear) = (w.flag()?, w.u()?, w.u()?);
         let count = w.u()? as usize;
@@ -616,8 +659,6 @@ impl Exec {
         if canvas.is_none() && colors.chunks_exact(7).any(|c| on_canvas(c[0]) || on_canvas(c[1])) {
             return Ok(Pass::Skip);
         }
-        self.encoder();
-        let mut encoder = self.encoder.take().unwrap();
         let mut attachments = Vec::with_capacity(count);
         for c in colors.chunks_exact(7) {
             let [r, g, b, a] = [c[3], c[4], c[5], c[6]].map(|bits| f32::from_bits(bits) as f64);
@@ -644,55 +685,40 @@ impl Exec {
                 ..Default::default()
             })
             .forget_lifetime();
-        self.encoder = Some(encoder);
         Ok(Pass::Render(pass))
     }
 
     fn commands(&mut self, words: &[u32], canvas: Option<&Canvas>) -> Result<(), String> {
         let mut pass = Pass::None;
-        let mut broken = true;
+        // One bit for each failed pipeline, group, vertex buffer and index buffer in use. Draws wait until it is 0.
+        let mut broken = 1u32;
         let mut at = 0;
         while at < words.len() {
             let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
-            if next == at || next > words.len() {
+            if !(16..=39).contains(&code) || next == at || next > words.len() {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let w = &mut Words { words: &words[..next], at: at + 1 };
+            let slot = w.words.get(w.at).copied().unwrap_or(0);
+            let bit = match code {
+                21 => 1,
+                22 => 2u32.wrapping_shl(slot),
+                23 => 512u32.wrapping_shl(slot),
+                24 => 1 << 30,
+                _ => 0,
+            };
             at = next;
-            match code {
-                // A write lands before the commands of its submit, so earlier passes must go first.
-                16 => {
-                    let (id, offset, source, count) = (w.u()?, w.u()?, w.address()?, w.u()?);
-                    self.submit();
-                    self.inbox.current.store(id, Ordering::Relaxed);
-                    let data = unsafe { memory(source, count as usize) };
-                    self.queue.write_buffer(self.buffer(id)?, offset as u64, data);
-                    self.inbox.current.store(0, Ordering::Relaxed);
+            match self.command(code, w, canvas, &mut pass, &mut broken) {
+                Ok(()) => broken &= !bit,
+                Err(fail) => {
+                    if !fail.text.is_empty() {
+                        self.inbox.report(VALIDATION, fail.id, &fail.text);
+                    }
+                    broken |= bit;
+                    if code == 18 || code == 19 {
+                        pass = Pass::Skip;
+                    }
                 }
-                17 => {
-                    self.submit();
-                    self.inbox.current.store(w.words[w.at], Ordering::Relaxed);
-                    let place = self.place(w, None)?.ok_or("The canvas is not a copy target")?;
-                    let (size, source, count) = (w.size()?, w.address()?, w.u()?);
-                    let layout =
-                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: w.some()?, rows_per_image: w.some()? };
-                    let data = unsafe { memory(source, count as usize) };
-                    self.queue.write_texture(place, data, layout, size);
-                    self.inbox.current.store(0, Ordering::Relaxed);
-                }
-                18 => {
-                    pass = self.begin_render(w, canvas)?;
-                    broken = true;
-                }
-                19 => {
-                    let compute = self.encoder().begin_compute_pass(&Default::default()).forget_lifetime();
-                    pass = Pass::Compute(compute);
-                    broken = true;
-                }
-                20 => pass = Pass::None,
-                21..=34 => self.in_pass(code, w, &mut pass, &mut broken)?,
-                35..=39 => self.copy(code, w, canvas)?,
-                _ => return Err(format!("Invalid GPU command {code}")),
             }
         }
         drop(pass);
@@ -700,31 +726,62 @@ impl Exec {
         Ok(())
     }
 
-    fn in_pass(&self, code: u32, w: &mut Words, pass: &mut Pass, broken: &mut bool) -> Result<(), String> {
+    fn command(
+        &mut self,
+        code: u32,
+        w: &mut Words,
+        canvas: Option<&Canvas>,
+        pass: &mut Pass,
+        broken: &mut u32,
+    ) -> Result<(), Fail> {
+        match code {
+            // A write lands before the commands of its submit, so earlier passes must go first.
+            16 => {
+                let (id, offset, source, count) = (w.u()?, w.u()?, w.address()?, w.u()?);
+                self.submit();
+                let data = unsafe { memory(source, count as usize) };
+                let buffer = self.buffer(id)?;
+                self.inbox.current.store(id, Ordering::Relaxed);
+                self.queue.write_buffer(buffer, offset as u64, data);
+                self.inbox.current.store(0, Ordering::Relaxed);
+            }
+            17 => {
+                self.submit();
+                let id = w.words[w.at];
+                let place = self.place(w, None)?.ok_or("The canvas is not a copy target")?;
+                let (size, source, count) = (w.size()?, w.address()?, w.u()?);
+                let layout =
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: w.some()?, rows_per_image: w.some()? };
+                let data = unsafe { memory(source, count as usize) };
+                self.inbox.current.store(id, Ordering::Relaxed);
+                self.queue.write_texture(place, data, layout, size);
+                self.inbox.current.store(0, Ordering::Relaxed);
+            }
+            18 => {
+                *broken = 1;
+                *pass = self.record(|exec, encoder| exec.begin_render(encoder, w, canvas))?;
+            }
+            19 => {
+                *broken = 1;
+                *pass = self.record(|_, encoder| {
+                    Ok(Pass::Compute(encoder.begin_compute_pass(&Default::default()).forget_lifetime()))
+                })?;
+            }
+            20 => *pass = Pass::None,
+            21..=34 => self.in_pass(code, w, pass, *broken)?,
+            _ => {
+                let read = self.record(|exec, encoder| exec.copy(encoder, code, w, canvas))?;
+                self.new_reads.extend(read);
+            }
+        }
+        Ok(())
+    }
+
+    fn in_pass(&self, code: u32, w: &mut Words, pass: &mut Pass, broken: u32) -> Result<(), Fail> {
         match (pass, code) {
             (Pass::Skip, _) => {}
-            (Pass::Render(pass), 21) => {
-                let id = w.u()?;
-                *broken = match self.objects.get(id as usize) {
-                    Some(Object::Render(pipeline)) => {
-                        pass.set_pipeline(pipeline);
-                        false
-                    }
-                    Some(Object::Failed) => true,
-                    _ => return Err(format!("Unknown GPU object {id}")),
-                };
-            }
-            (Pass::Compute(pass), 21) => {
-                let id = w.u()?;
-                *broken = match self.objects.get(id as usize) {
-                    Some(Object::Compute(pipeline)) => {
-                        pass.set_pipeline(pipeline);
-                        false
-                    }
-                    Some(Object::Failed) => true,
-                    _ => return Err(format!("Unknown GPU object {id}")),
-                };
-            }
+            (Pass::Render(pass), 21) => pass.set_pipeline(self.render(w.u()?)?),
+            (Pass::Compute(pass), 21) => pass.set_pipeline(self.compute(w.u()?)?),
             (Pass::Render(pass), 22) => pass.set_bind_group(w.u()?, self.group(w.u()?)?, &[]),
             (Pass::Compute(pass), 22) => pass.set_bind_group(w.u()?, self.group(w.u()?)?, &[]),
             (Pass::Render(pass), 23) => {
@@ -745,7 +802,7 @@ impl Exec {
                 b: w.f()? as f64,
                 a: w.f()? as f64,
             }),
-            (Pass::Render(_), 29..=32) | (Pass::Compute(_), 33 | 34) if *broken => {}
+            (Pass::Render(_), 29..=32) | (Pass::Compute(_), 33 | 34) if broken != 0 => {}
             (Pass::Render(pass), 29) => {
                 let (vertices, instances, vertex, instance) = (w.u()?, w.u()?, w.u()?, w.u()?);
                 pass.draw(vertex..vertex + vertices, instance..instance + instances);
@@ -759,14 +816,18 @@ impl Exec {
             (Pass::Render(pass), 32) => pass.draw_indexed_indirect(self.buffer(w.u()?)?, w.u()? as u64),
             (Pass::Compute(pass), 33) => pass.dispatch_workgroups_indirect(self.buffer(w.u()?)?, w.u()? as u64),
             (Pass::Compute(pass), 34) => pass.dispatch_workgroups(w.u()?, w.u()?, w.u()?),
-            _ => return Err(format!("GPU command {code} is not valid here")),
+            _ => return Err(format!("GPU command {code} is not valid here").into()),
         }
         Ok(())
     }
 
-    fn copy(&mut self, code: u32, w: &mut Words, canvas: Option<&Canvas>) -> Result<(), String> {
-        self.encoder();
-        let mut encoder = self.encoder.take().unwrap();
+    fn copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        code: u32,
+        w: &mut Words,
+        canvas: Option<&Canvas>,
+    ) -> Result<Option<Read>, Fail> {
         match code {
             35 => {
                 let (from, start) = (self.buffer(w.u()?)?, w.u()? as u64);
@@ -788,18 +849,18 @@ impl Exec {
             }
             _ => {
                 let (id, offset, size, target) = (w.u()?, w.u()? as u64, w.u()? as u64, w.address()?);
+                let source = self.buffer(id)?;
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some(&format!("#{id}")),
                     size,
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
                 });
-                encoder.copy_buffer_to_buffer(self.buffer(id)?, offset, &buffer, 0, size);
-                self.new_reads.push(Read { id, buffer, target, ready: Default::default() });
+                encoder.copy_buffer_to_buffer(source, offset, &buffer, 0, size);
+                return Ok(Some(Read { id, buffer, target, ready: Default::default() }));
             }
         }
-        self.encoder = Some(encoder);
-        Ok(())
+        Ok(None)
     }
 
     /// Runs one frame from its header.

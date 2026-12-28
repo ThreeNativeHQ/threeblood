@@ -1006,17 +1006,6 @@ struct Row {
     gpu_ms: Option<f64>,
 }
 
-enum Tick {
-    Skip,
-    Error(String),
-    Frame {
-        now: Instant,
-        cpu_ms: f64,
-        frame_id: u64,
-        times: Vec<(u64, f64)>,
-    },
-}
-
 struct MeasureApp {
     feed: Feed,
     env: Env,
@@ -1043,6 +1032,30 @@ fn srgb_pair(format: wgpu::TextureFormat) -> Option<wgpu::TextureFormat> {
         Rgba8UnormSrgb => Some(Rgba8UnormSrgb),
         _ => None,
     }
+}
+
+/// The canvas texture of the next frame, or None when the window cannot show one now.
+fn acquire(gpu: &SurfaceGpu) -> Result<Option<wgpu::SurfaceTexture>, String> {
+    use wgpu::CurrentSurfaceTexture::*;
+    match gpu.surface.get_current_texture() {
+        Success(texture) | Suboptimal(texture) => Ok(Some(texture)),
+        Outdated => {
+            gpu.surface.configure(&gpu.renderer.device, &gpu.config);
+            Ok(None)
+        }
+        Timeout | Occluded => Ok(None),
+        Lost => Err("the surface was lost".into()),
+        Validation => Err("surface texture validation error".into()),
+    }
+}
+
+/// Runs the app only when its frame has a target. A frame that the app made cannot be lost: it creates
+/// objects and writes data that later frames need.
+fn with_target<T>(
+    target: Result<Option<T>, String>,
+    frame: impl FnOnce() -> Result<usize, String>,
+) -> Result<Option<(T, usize)>, String> {
+    target?.map(|target| frame().map(|count| (target, count))).transpose()
 }
 
 impl MeasureApp {
@@ -1141,82 +1154,47 @@ impl MeasureApp {
         let begin = Instant::now();
         let _ = self.settle_start.get_or_insert(begin);
         let time_ms = self.clock_start.elapsed().as_secs_f64() * 1000.0;
+        let gpu = self.gpu.as_mut().unwrap();
+        // The app sees the device loss in one more frame. It cannot draw again, so this frame needs no target.
+        if gpu.renderer.inbox.is_lost() {
+            let _ = self.feed.pull(time_ms, &mut gpu.renderer, false);
+            self.fail("the GPU device was lost".into());
+            event_loop.exit();
+            return;
+        }
+        let acquired = acquire(gpu);
         let frame_start = Instant::now();
-        let painter = &mut self.gpu.as_mut().unwrap().renderer;
-        let lost = painter.inbox.is_lost();
-        let count = match self.feed.pull(time_ms, painter, false) {
-            Ok(count) => count,
+        let (texture, count) = match with_target(acquired, || self.feed.pull(time_ms, &mut gpu.renderer, false)) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return,
             Err(error) => {
                 self.fail(error);
                 event_loop.exit();
                 return;
             }
         };
-        // The app saw the device loss in this frame. It cannot draw again.
-        if lost {
-            self.fail("the GPU device was lost".into());
-            event_loop.exit();
-            return;
-        }
         let frame_call_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
         let app_ms = self.feed.app_ms();
         let words = self.feed.words(count);
-        let outcome = {
-            let gpu = self.gpu.as_mut().unwrap();
-            match gpu.surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(texture)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                    let draw_start = Instant::now();
-                    let result = gpu.renderer.draw(words, &texture.texture);
-                    let draw_ms = draw_start.elapsed().as_secs_f64() * 1000.0;
-                    gpu.renderer.queue.present(texture);
-                    let now = Instant::now();
-                    let (frame_id, times) = match gpu.renderer.lit.as_mut() {
-                        Some(lit) => (lit.frame_index(), lit.take_gpu_times()),
-                        None => (0, Vec::new()),
-                    };
-                    match result {
-                        Ok(()) => Tick::Frame {
-                            now,
-                            cpu_ms: match app_ms {
-                                Some(app_ms) => app_ms.max(draw_ms),
-                                None => frame_call_ms + draw_ms,
-                            },
-                            frame_id,
-                            times,
-                        },
-                        Err(error) => Tick::Error(error),
-                    }
-                }
-                wgpu::CurrentSurfaceTexture::Outdated => {
-                    gpu.surface.configure(&gpu.renderer.device, &gpu.config);
-                    Tick::Skip
-                }
-                wgpu::CurrentSurfaceTexture::Lost => {
-                    Tick::Error("the surface was lost".into())
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                    Tick::Skip
-                }
-                wgpu::CurrentSurfaceTexture::Validation => {
-                    Tick::Error("surface texture validation error".into())
-                }
-            }
+        let gpu = self.gpu.as_mut().unwrap();
+        let draw_start = Instant::now();
+        let result = gpu.renderer.draw(words, &texture.texture);
+        let draw_ms = draw_start.elapsed().as_secs_f64() * 1000.0;
+        gpu.renderer.queue.present(texture);
+        let now = Instant::now();
+        let (frame_id, times) = match gpu.renderer.lit.as_mut() {
+            Some(lit) => (lit.frame_index(), lit.take_gpu_times()),
+            None => (0, Vec::new()),
         };
         self.feed.release();
-        let (now, cpu_ms, frame_id, times) = match outcome {
-            Tick::Skip => return,
-            Tick::Error(error) => {
-                self.fail(error);
-                event_loop.exit();
-                return;
-            }
-            Tick::Frame {
-                now,
-                cpu_ms,
-                frame_id,
-                times,
-            } => (now, cpu_ms, frame_id, times),
+        if let Err(error) = result {
+            self.fail(error);
+            event_loop.exit();
+            return;
+        }
+        let cpu_ms = match app_ms {
+            Some(app_ms) => app_ms.max(draw_ms),
+            None => frame_call_ms + draw_ms,
         };
         match self.step {
             _ if self.running() => {}
@@ -1481,5 +1459,22 @@ fn main() {
     if let Err(error) = result {
         eprintln!("threeblood-host: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skipped_canvas_texture_does_not_lose_a_frame() {
+        let mut frames = 0;
+        let mut step = |target| with_target(target, || { frames += 1; Ok(frames) });
+        assert_eq!(step(Ok(None)), Ok(None));
+        // The app makes its first frame, with its new objects, only now.
+        assert_eq!(step(Ok(Some("texture"))), Ok(Some(("texture", 1))));
+        assert_eq!(step(Ok(None)), Ok(None));
+        assert_eq!(step(Ok(Some("texture"))), Ok(Some(("texture", 2))));
+        assert!(step(Err("lost".into())).is_err());
     }
 }

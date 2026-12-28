@@ -3,7 +3,8 @@ pub fn root() {}
 
 // Uses each executor command once. test/gpu/page.js draws the same picture by hand.
 // The time selects the case: below 2000 the picture, 2000 new objects in each frame, 3000 a bad shader,
-// 4000 a write past the end of a buffer.
+// 4000 a write past the end of a buffer, 5000 a sampler with an unknown filter and a draw that needs it,
+// 6000 a texture write with too little data, 7000 a texture write with an offset past the end.
 
 priv const QUADS: str = r#"
 struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) alpha: f32 }
@@ -74,6 +75,7 @@ pub struct App {
     fresh: bool = true
     asked: bool = false
     broken: u32 = 0
+    group: three.gpu.BindGroup = three.gpu.BindGroup {}
     quad: Vec<f32>
     indices: Vec<u16>
     checker: Vec<u8>
@@ -255,6 +257,19 @@ pub fn animate(mut app: App, time: f64) {
         app.broken = small.id
         three.gpu.writeBuffer(small, 0, app.quad.view_of())
     }
+    if app.broken == 0 && time == 5000.0 {
+        let sampler = three.gpu.createSampler(magFilter: "blurry")
+        app.broken = sampler.id
+        app.group = three.gpu.createBindGroup(o.layouts[0], [three.gpu.BindGroupEntry { binding: 0, resource: o.buffers[3].id },
+            three.gpu.BindGroupEntry { binding: 1, resource: o.views[0].id }, three.gpu.BindGroupEntry { binding: 2, resource: sampler.id }])
+    }
+    if app.broken == 0 && time >= 6000.0 {
+        let texture = three.gpu.createTexture(width: 8, height: 8, format: "rgba8unorm", usage: three.gpu.TextureUsage.COPY_DST)
+        app.broken = texture.id
+        let offset: u32 = if time == 6000.0 { 4 } else { 70000 }
+        three.gpu.writeTexture(three.gpu.TexelCopyTextureInfo { texture }, app.quad.view_of(),
+            three.gpu.TexelCopyBufferLayout { offset, bytesPerRow: 32, rowsPerImage: 8 }, three.gpu.Extent3D { width: 8, height: 8 })
+    }
 
     for i: u64 in 0..24 {
         let column = (i % 6).to_f64()
@@ -307,6 +322,11 @@ pub fn animate(mut app: App, time: f64) {
     three.gpu.setPipeline(o.pipelines[6])
     three.gpu.setBindGroup(0, o.groups[4])
     three.gpu.draw(3)
+    if time == 5000.0 {
+        // The group failed with its sampler, so this draw does nothing.
+        three.gpu.setBindGroup(0, app.group)
+        three.gpu.draw(3)
+    }
     three.gpu.endPass()
     app.fresh = false
 }

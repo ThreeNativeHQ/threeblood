@@ -18,7 +18,13 @@ export function executor(device, canvas, memory, push, show) {
   const reported = new Set()
   let pending = [], reads = [], lost = false
   let bytes, words, floats, at = 0
-  let encoder, pass, compute, visible, skip, broken
+  let encoder, pass, visible, skip
+  // The object that the current command found last. An error without a label belongs to it.
+  let current = 0
+  // One bit for each failed pipeline, group, vertex buffer and index buffer in use. Draws wait until it is 0.
+  let broken = 0
+  // A failed object is null. The app got its error, so commands that need it stop without a second one.
+  const FAILED = Error('failed object')
 
   // ---------- errors ----------
   function report(kind, id, message) {
@@ -43,15 +49,22 @@ export function executor(device, canvas, memory, push, show) {
   })
   const get = id => {
     const object = objects[id]
+    current = id
     if (object === undefined) throw Error(`Unknown GPU object ${id}`)
+    if (object === null) throw FAILED
     return object
   }
-  // Runs one create call. A failure belongs to this ID.
+  // Runs one create call. A failure belongs to this ID. Wrong text values throw, other errors use the scope.
   function checked(kind, id, make) {
     device.pushErrorScope('validation')
-    const object = make()
-    device.popErrorScope().then(error => { if (error) report(kind, id, error.message) }, () => {})
-    return object
+    try {
+      return make()
+    } catch (error) {
+      if (error !== FAILED) report(kind, id, error.message)
+      return null
+    } finally {
+      device.popErrorScope().then(error => { if (error) report(kind, id, error.message) }, () => {})
+    }
   }
 
   // ---------- arguments ----------
@@ -148,16 +161,18 @@ export function executor(device, canvas, memory, push, show) {
   function runCreates(end) {
     while (at < end) {
       const head = words[at++], code = head & 255, next = at - 1 + (head >>> 8), id = u()
+      if (!create[code] || next <= at) throw Error('Invalid create command ' + code)
       for (let kind = SHADER; kind <= VALIDATION; kind++) reported.delete(kind + ' ' + id)
       const object = checked(code === 7 ? SHADER : VALIDATION, id, () => create[code]('#' + id))
-      if (code >= 8) {
+      if (object && code >= 8) {
         // The pipeline is null when it fails, and draws with it do nothing, as in r188.
         objects[id] = null
         pending.push(object.then(pipeline => { objects[id] = pipeline }, error => report(VALIDATION, id, error.message)))
       } else {
         objects[id] = object
       }
-      if (at !== next) throw Error('Invalid create command ' + code)
+      if (object && at !== next) throw Error('Invalid create command ' + code)
+      at = next
     }
   }
 
@@ -188,7 +203,8 @@ export function executor(device, canvas, memory, push, show) {
     17() {
       const target = place(), extent = size(), source = address(), count = u()
       if (encoder) submit()
-      device.queue.writeTexture(target, bytes, { offset: source, bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) }, extent)
+      // Only the bytes of the app, so that a short source is an error and not a read past its end.
+      device.queue.writeTexture(target, bytes.subarray(source, source + count), { bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) }, extent)
     },
     18() {
       const depth = u(), depthOps = u(), depthClearValue = f(), stencil = flag(), stencilOps = u(), stencilClearValue = u()
@@ -203,16 +219,15 @@ export function executor(device, canvas, memory, push, show) {
           clearValue: { r: floats[at + 3], g: floats[at + 4], b: floats[at + 5], a: floats[at + 6] }
         })
       }
-      compute = false
-      broken = true
+      broken = 1
       if (skip) return
       const depthStencilAttachment = depth ? { view: view(depth), depthClearValue, depthLoadOp: load(depthOps), depthStoreOp: store(depthOps) } : undefined
       if (depth && stencil) Object.assign(depthStencilAttachment, { stencilClearValue, stencilLoadOp: load(stencilOps), stencilStoreOp: store(stencilOps) })
       pass = commands().beginRenderPass({ colorAttachments, depthStencilAttachment })
     },
-    19() { skip = false; broken = true; compute = true; pass = commands().beginComputePass() },
+    19() { skip = false; broken = 1; pass = commands().beginComputePass() },
     20() { if (!skip) pass.end(); skip = false; pass = undefined },
-    21() { const pipeline = get(u()); broken = !pipeline; if (draws()) pass.setPipeline(pipeline) },
+    21() { const pipeline = get(u()); if (!skip) pass.setPipeline(pipeline) },
     22() { const index = u(), group = get(u()); if (!skip) pass.setBindGroup(index, group) },
     23() { const slot = u(), buffer = get(u()), offset = u(); if (!skip) pass.setVertexBuffer(slot, buffer, offset) },
     24() { const buffer = get(u()), wide = flag(), offset = u(); if (!skip) pass.setIndexBuffer(buffer, wide ? 'uint32' : 'uint16', offset) },
@@ -243,8 +258,17 @@ export function executor(device, canvas, memory, push, show) {
     for (at = start; at < start + count;) {
       const head = words[at], next = at + (head >>> 8), command = run[head & 255]
       if (!command || next === at) throw Error('Invalid GPU command ' + (head & 255))
+      const code = head & 255, bit = code === 21 ? 1 : code === 22 ? 2 << words[at + 1] : code === 23 ? 512 << words[at + 1] : code === 24 ? 1 << 30 : 0
       at++
-      command()
+      current = 0
+      try {
+        command()
+        broken &= ~bit
+      } catch (error) {
+        if (error !== FAILED) report(VALIDATION, current, error.message)
+        broken |= bit
+        if (code === 18 || code === 19) skip = true
+      }
       at = next
     }
     submit()

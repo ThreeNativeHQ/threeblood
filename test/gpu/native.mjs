@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { browser } from '../reference/browser.mjs'
-import { cells, compare, frame, open, shot, shown } from './browser.mjs'
+import { broken, cells, compare, frame, open, shot, shown } from './browser.mjs'
 
 // Draws `frames` frames at one time in the native host. The last one is the picture.
 function capture(app, seconds, frames) {
@@ -37,7 +37,7 @@ export async function native(folder, blood) {
     assert.deepEqual([run.signal, run.stderr], ['SIGTERM', ''], 'The window of ' + name + ' stopped')
   }
   console.log('native windows of both apps run without an error')
-  const shader = capture(folder + '/gpu', '3', '4'), write = capture(folder + '/gpu', '4', '4')
+  const failed = broken.map(([kind, name, time]) => [kind, name, time, capture(folder + '/gpu', time / 1000 + '', '4')])
 
   mkdirSync(folder + '/web')
   execFileSync(resolve('tools/web/build'), [resolve('examples/cube')], { cwd: folder + '/web', stdio: 'inherit' })
@@ -50,11 +50,11 @@ export async function native(folder, blood) {
     assert.deepEqual(await shown(page, picture.image), cells, 'Readback bytes in the native host')
     await compare(page, picture.image, blood, 'Native against Chromium')
     await compare(page, cube.image, webCube, 'Native cube against Chromium')
-    for (const [kind, name, result] of [[1, 'shader', shader], [2, 'validation', write]]) {
+    for (const [kind, name, time, result] of failed) {
       const id = +result.log.match(new RegExp(name + ' error, object (\\d+)'))?.[1]
       assert(id > 3, 'No object ID in: ' + result.log)
       assert.equal((await shown(page, result.image))[0], kind | id << 8, 'The app did not get the ' + name + ' error')
-      console.log('native', name, 'error names object', id)
+      console.log('native', name, 'error at', time, 'names object', id)
     }
   })
 }

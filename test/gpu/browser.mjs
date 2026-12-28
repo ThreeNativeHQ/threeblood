@@ -134,6 +134,9 @@ export async function picture(dist) {
   return blood
 }
 
+// The times at which the app breaks one object: error kind, its name, time. See test/gpu/app/main.blood.
+export const broken = [[1, 'shader', 3000], [2, 'validation', 4000], [2, 'validation', 5000], [2, 'validation', 6000], [2, 'validation', 7000]]
+
 // Phase 3: object counts and errors.
 export async function failures(dist) {
   await open(dist, async page => {
@@ -171,13 +174,13 @@ export async function failures(dist) {
     assert.deepEqual(target, [1, 1, 1, 1], 'The app can free the target of a destroyed buffer')
     console.log('destroy cancels a read, and one row needs no row length')
   })
-  for (const [kind, name, time] of [[1, 'shader', 3000], [2, 'validation', 4000]]) {
+  for (const [kind, name, time] of broken) {
     await open(dist, async page => {
       for (let i = 0; i < 4; i++) await frame(page, time)
       const text = await alert(page), id = +text.match(new RegExp(name + ' error, object (\\d+)'))?.[1]
       assert(id > 3, 'No object ID in: ' + text)
       assert.equal((await shown(page, await shot(page)))[0], kind | id << 8, 'The app did not get the ' + name + ' error')
-      console.log(name, 'error names object', id)
+      console.log(name, 'error at', time, 'names object', id)
     })
   }
   await open(dist, async page => {
