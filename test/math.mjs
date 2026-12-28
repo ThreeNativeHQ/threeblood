@@ -111,65 +111,135 @@ for (const c of cases) {
 assert.equal(failed, 0, `${failed} of ${cases.length} case groups failed`)
 console.log(`${cases.length} r188 comparison groups passed`)
 
+// Shared result-buffer lifecycle: repeated creation, rebinding and teardown must not grow memory.
+{
+  const inPtr = e.blood_alloc(16, 16)
+  const outPtr = e.blood_alloc(16, 16)
+  const inView = new Float64Array(e.memory.buffer, inPtr, 2)
+  const outView = new Float64Array(e.memory.buffer, outPtr, 2)
+  inView[0] = 0
+  inView[1] = 200
+  e.interp_lifecycle(inPtr, 2, outPtr, 2)
+  assert.equal(outView[0], 1.25)
+  assert.equal(outView[1], 200)
+  const bytesBefore = e.memory.buffer.byteLength
+  inView[1] = 20000
+  e.interp_lifecycle(inPtr, 2, outPtr, 2)
+  const bytesAfter = e.memory.buffer.byteLength
+  assert.equal(outView[0], 1.25)
+  assert.equal(outView[1], 20000)
+  assert.equal(bytesAfter, bytesBefore, `interpolant lifecycle grew wasm memory from ${bytesBefore} to ${bytesAfter}`)
+}
+
 // AC-4: 10,000 calls of each hot math method allocate no wasm memory and are no slower than r188.
 const rowMajor = m => {
   const el = m.elements
   return [el[0], el[4], el[8], el[12], el[1], el[5], el[9], el[13], el[2], el[6], el[10], el[14], el[3], el[7], el[11], el[15]]
 }
-function benchPayload(op) {
+function benchPayload(op, iterations) {
   if (op === 0) {
     const a = new THREE.Matrix4().makeRotationZ(0.013).setPosition(0.1, 0.2, 0.3)
     const b = new THREE.Matrix4().makeRotationX(-0.021).setPosition(-0.2, 0.05, 0.15)
-    return { input: [0, 10000, ...rowMajor(a), ...rowMajor(b)], ref: () => { const m = new THREE.Matrix4(); for (let i = 0; i < 10000; i++) m.multiplyMatrices(a, b); return [m.elements.reduce((s, x) => s + x, 0)] } }
+    return {
+      input: [0, iterations, ...rowMajor(a), ...rowMajor(b)],
+      ref: () => { const m = new THREE.Matrix4(); const bb = b.clone(); let sum = 0; for (let i = 0; i < iterations; i++) { m.multiplyMatrices(a, bb); bb.elements[0] = m.elements[0]; for (let k = 0; k < 16; k++) sum += m.elements[k] } return [sum] }
+    }
   }
   if (op === 1) {
     const m = new THREE.Matrix4().makeRotationY(0.011).setPosition(0.001, 0.002, 0.003)
     const v0 = new THREE.Vector3(0.5, -0.25, 0.75)
-    return { input: [1, 10000, v0.x, v0.y, v0.z, ...rowMajor(m)], ref: () => { const v = v0.clone(); let sum = 0; for (let i = 0; i < 10000; i++) { v.applyMatrix4(m); sum += v.x } return [v.x, v.y, v.z, sum] } }
+    return {
+      input: [1, iterations, v0.x, v0.y, v0.z, ...rowMajor(m)],
+      ref: () => { const v = v0.clone(); let sum = 0; for (let i = 0; i < iterations; i++) { v.applyMatrix4(m); sum += v.x } return [v.x, v.y, v.z, sum] }
+    }
   }
   const a0 = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, -0.2, 0.4)).normalize()
   const b = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.1, 0.5, -0.2)).normalize()
   return {
-    input: [2, 10000, a0.x, a0.y, a0.z, a0.w, b.x, b.y, b.z, b.w, 0.01],
-    ref: () => { const a = a0.clone(); let sum = 0; for (let i = 0; i < 10000; i++) { a.slerp(b, 0.01); sum += a.x } return [a.x, a.y, a.z, a.w, sum] }
+    input: [2, iterations, a0.x, a0.y, a0.z, a0.w, b.x, b.y, b.z, b.w, 0.01],
+    ref: () => { const a = a0.clone(); let sum = 0; for (let i = 0; i < iterations; i++) { a.slerp(b, 0.01); sum += a.x } return [a.x, a.y, a.z, a.w, sum] }
   }
 }
-function runBenchExport(input, outLen) {
+function bindBench(input, outLen) {
   const inPtr = e.blood_alloc(input.length * 8, 16)
   const outPtr = e.blood_alloc(outLen * 8, 16)
   const inView = new Float64Array(e.memory.buffer, inPtr, input.length)
   inView.set(input)
-  const outView = new Float64Array(e.memory.buffer, outPtr, outLen)
-  const bytesBefore = e.memory.buffer.byteLength
-  const t0 = performance.now()
-  e.bench(inPtr, input.length, outPtr, outLen)
-  const ms = performance.now() - t0
-  const bytesAfter = e.memory.buffer.byteLength
-  return { out: Array.from(new Float64Array(e.memory.buffer, outPtr, outLen)), ms, alloc: bytesAfter !== bytesBefore }
+  return {
+    reachable: () => new Float64Array(e.memory.buffer, outPtr, outLen),
+    run: () => e.bench(inPtr, input.length, outPtr, outLen)
+  }
+}
+const median = values => {
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[sorted.length >> 1]
+}
+const cpuMs = () => {
+  const u = process.cpuUsage()
+  return (u.user + u.system) / 1000
 }
 for (const op of [0, 1, 2]) {
-  const { input, ref } = benchPayload(op)
-  const expected = ref()
   const allocSlot = op === 0 ? 1 : op === 1 ? 4 : 5
-  const first = runBenchExport(input, 8)
+  const allocPayload = benchPayload(op, 10000)
+  const expected = allocPayload.ref()
+  const allocBench = bindBench(allocPayload.input, 8)
+  const bytesBefore = e.memory.buffer.byteLength
+  const tAlloc = cpuMs()
+  allocBench.run()
+  const allocMs = cpuMs() - tAlloc
+  const outAfterAlloc = Array.from(allocBench.reachable())
+  const bytesAfter = e.memory.buffer.byteLength
   for (let j = 0; j < expected.length; j++) {
-    assert(same(first.out[j], expected[j]), `bench op ${op} slot ${j}: ${first.out[j]} vs ${expected[j]}`)
+    assert(same(outAfterAlloc[j], expected[j]), `bench op ${op} slot ${j}: ${outAfterAlloc[j]} vs ${expected[j]}`)
   }
-  assert(first.out[allocSlot] === 0, `bench op ${op} heap allocs: ${first.out[allocSlot]}`)
-  let bloodBest = Infinity
-  for (let r = 0; r < 5; r++) {
-    const res = runBenchExport(input, 8)
-    assert(!res.alloc, `bench op ${op} allocated wasm memory`)
-    assert(res.out[allocSlot] === 0, `bench op ${op} heap allocs: ${res.out[allocSlot]}`)
-    bloodBest = Math.min(bloodBest, res.ms)
+  assert.equal(outAfterAlloc[allocSlot], 0, `bench op ${op} heap allocs: ${outAfterAlloc[allocSlot]}`)
+  assert.equal(bytesAfter, bytesBefore, `bench op ${op} grew wasm memory`)
+  const timingPayload = benchPayload(op, 100000)
+  const timingExpected = timingPayload.ref()
+  const timingBench = bindBench(timingPayload.input, 8)
+  for (let r = 0; r < 20; r++) {
+    timingBench.run()
+    timingPayload.ref()
   }
-  let refBest = Infinity
-  for (let r = 0; r < 5; r++) {
-    const t0 = performance.now()
-    ref()
-    refBest = Math.min(refBest, performance.now() - t0)
+  const bloodTimes = []
+  const refTimes = []
+  const rounds = 21
+  let measuredOk = true
+  for (let r = 0; r < rounds; r++) {
+    const bloodFirst = (r & 1) === 0
+    let t0 = cpuMs()
+    if (bloodFirst) {
+      timingBench.run()
+      const bloodMs = cpuMs() - t0
+      const out = Array.from(timingBench.reachable())
+      for (let j = 0; j < timingExpected.length; j++) {
+        if (!same(out[j], timingExpected[j])) measuredOk = false
+      }
+      if (out[allocSlot] !== 0) measuredOk = false
+      t0 = cpuMs()
+      timingPayload.ref()
+      const refMs = cpuMs() - t0
+      bloodTimes.push(bloodMs)
+      refTimes.push(refMs)
+    } else {
+      timingPayload.ref()
+      const refMs = cpuMs() - t0
+      t0 = cpuMs()
+      timingBench.run()
+      const bloodMs = cpuMs() - t0
+      const out = Array.from(timingBench.reachable())
+      for (let j = 0; j < timingExpected.length; j++) {
+        if (!same(out[j], timingExpected[j])) measuredOk = false
+      }
+      if (out[allocSlot] !== 0) measuredOk = false
+      bloodTimes.push(bloodMs)
+      refTimes.push(refMs)
+    }
   }
-  console.log(`bench op ${op}: blood ${bloodBest.toFixed(3)}ms, r188 ${refBest.toFixed(3)}ms, alloc 0`)
-  assert(bloodBest <= refBest * 1.05 + 0.15, `bench op ${op}: blood ${bloodBest}ms slower than r188 ${refBest}ms`)
+  assert(measuredOk, `bench op ${op} measured output mismatch or heap allocation`)
+  const bloodMedian = median(bloodTimes)
+  const refMedian = median(refTimes)
+  console.log(`bench op ${op}: 10k single ${allocMs.toFixed(3)}ms, paired median blood ${bloodMedian.toFixed(3)}ms, r188 ${refMedian.toFixed(3)}ms, alloc 0`)
+  assert(bloodMedian <= refMedian, `bench op ${op}: blood ${bloodMedian.toFixed(3)}ms slower than r188 ${refMedian.toFixed(3)}ms`)
 }
 console.log('10,000-call allocation and speed benchmark passed')

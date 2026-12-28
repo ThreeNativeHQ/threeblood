@@ -22,7 +22,7 @@ pub fn color(input: [f64], mut out: [f64]) {
     let g = input[2]
     let b = input[3]
     if op == 0 {
-        let c = three.Color.new(r.to_u32())
+        let c = three.Color.fromSource(r.to_u32())
         put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
         let d = three.Color { r: input[2], g: input[3], b: input[4] }
         out[3] = d.r
@@ -35,7 +35,7 @@ pub fn color(input: [f64], mut out: [f64]) {
             else if sel == 3 { "hsl(120, 50%, 50%)" }
             else if sel == 4 { "skyblue" }
             else { "#abc" }
-        let c = three.Color.new(style)
+        let c = three.Color.fromSource(style)
         put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
     } else if op == 2 {
         let c = three.Color {}
@@ -210,6 +210,8 @@ pub fn color(input: [f64], mut out: [f64]) {
         out[22] = if three.ColorManagement.workingColorSpace() == three.LinearSRGBColorSpace { 1.0 } else { 0.0 }
     } else if op == 17 {
         three.ColorManagement.setEnabled(false)
+        let firstRandom = three.MathUtils.randFloat(0.0, 1.0)
+        let secondRandom = three.MathUtils.randFloat(0.0, 1.0)
         let off = three.ColorManagement.enabled()
         let c = three.Color { r: 0.25, g: 0.5, b: 0.75 }
         let _ = c.setRGB(0.5, 0.5, 0.5, three.SRGBColorSpace)
@@ -224,6 +226,16 @@ pub fn color(input: [f64], mut out: [f64]) {
         let _ = e.setRGB(0.5, 0.5, 0.5, three.SRGBColorSpace)
         put3(mut out, 7, three.Vector3 { x: e.r, y: e.g, z: e.b })
         out[10] = if on { 1.0 } else { 0.0 }
+        let randAfterOn = three.MathUtils.randFloat(0.0, 1.0)
+        three.ColorManagement.setEnabled(false)
+        let randAfterOff = three.MathUtils.randFloat(0.0, 1.0)
+        out[11] = if !three.ColorManagement.enabled() { 1.0 } else { 0.0 }
+        out[12] = if randAfterOn.to_bits() != firstRandom.to_bits() && randAfterOn.to_bits() != secondRandom.to_bits() { 1.0 } else { 0.0 }
+        out[13] = if randAfterOff.to_bits() != randAfterOn.to_bits() && randAfterOff.to_bits() != firstRandom.to_bits() { 1.0 } else { 0.0 }
+        three.ColorManagement.setEnabled(true)
+        out[14] = if three.ColorManagement.enabled() { 1.0 } else { 0.0 }
+        let _post = three.MathUtils.randFloat(0.0, 1.0)
+        out[15] = if three.ColorManagement.enabled() { 1.0 } else { 0.0 }
     } else if op == 18 {
         let c = three.Color.new(r, g, b)
         put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
@@ -231,6 +243,15 @@ pub fn color(input: [f64], mut out: [f64]) {
         let c = three.Color { r: 0.25, g: 0.5, b: 0.75 }
         let _ = c.set(r, g, b)
         put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
+    } else if op == 20 {
+        let c = three.Color.new()
+        put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
+    } else if op == 21 {
+        let c = three.Color.fromSource(0xff0000u32, 0.25, 0.5)
+        put3(mut out, 0, three.Vector3 { x: c.r, y: c.g, z: c.b })
+        let d = three.Color { r: 0.25, g: 0.5, b: 0.75 }
+        let _ = d.set(0xff0000u32, 0.25, 0.5)
+        put3(mut out, 3, three.Vector3 { x: d.r, y: d.g, z: d.b })
     }
 }
 
@@ -334,20 +355,23 @@ pub fn interp(input: [f64], mut out: [f64]) {
         j += 1
     }
     let hasRB = input[110] != 0.0
-    let rb: Vec<f64> = Vec.with_capacity<f64>(stride)
-    let k: u64 = 0
-    while k < stride {
-        rb.push(input[111 + k])
-        k += 1
+    let rbOpt: Option<std.sync.Shared<std.sync.Mutex<Vec<f64>>>> = if hasRB {
+        let rb: Vec<f64> = Vec.with_capacity<f64>(stride)
+        let k: u64 = 0
+        while k < stride {
+            rb.push(input[111 + k])
+            k += 1
+        }
+        Option.Some(std.sync.Shared.new_mutex<Vec<f64>>(move rb))
+    } else {
+        Option.None
     }
-    let rbRef = std.web.Ref.new(rb)
-    let rbOpt: Option<std.web.Ref<Vec<f64>>> = if hasRB { Option.Some(rbRef) } else { Option.None }
     let it = if kind == 1 {
-        three.DiscreteInterpolant.new(pp.view_of(), sv.view_of(), stride, rbOpt)
+        three.DiscreteInterpolant.new(pp.view_of(), sv.view_of(), stride, move rbOpt)
     } else if kind == 2 {
-        three.LinearInterpolant.new(pp.view_of(), sv.view_of(), stride, rbOpt)
+        three.LinearInterpolant.new(pp.view_of(), sv.view_of(), stride, move rbOpt)
     } else if kind == 3 {
-        let c = three.CubicInterpolant.new(pp.view_of(), sv.view_of(), stride, rbOpt)
+        let c = three.CubicInterpolant.new(pp.view_of(), sv.view_of(), stride, move rbOpt)
         let sCode = input[108].to_u64()
         let eCode = input[109].to_u64()
         let endingStart = if sCode == 1u64 { three.ZeroSlopeEnding } else if sCode == 2u64 { three.WrapAroundEnding } else { three.ZeroCurvatureEnding }
@@ -355,9 +379,9 @@ pub fn interp(input: [f64], mut out: [f64]) {
         c.settings = Option.Some(three.InterpolantSettings { endingStart, endingEnd })
         c
     } else if kind == 4 {
-        three.QuaternionLinearInterpolant.new(pp.view_of(), sv.view_of(), stride, rbOpt)
+        three.QuaternionLinearInterpolant.new(pp.view_of(), sv.view_of(), stride, move rbOpt)
     } else {
-        let bz = three.BezierInterpolant.new(pp.view_of(), sv.view_of(), stride, rbOpt)
+        let bz = three.BezierInterpolant.new(pp.view_of(), sv.view_of(), stride, move rbOpt)
         if input[116] != 0.0 {
             let a: u64 = 0
             while a < 32 {
@@ -369,24 +393,39 @@ pub fn interp(input: [f64], mut out: [f64]) {
         bz
     }
     let res = it.evaluate(t)
-    res.edit { buf => {
-        let m: u64 = 0
-        while m < stride && m < buf.len() {
-            out[m] = buf[m]
-            m += 1
-        }
-    }}
+    let m: u64 = 0
+    while m < stride && m < res.len() {
+        out[m] = res.get(m)
+        m += 1
+    }
+    three.Interpolant.release(move it)
 }
 
-priv fn makeRB(len: u64) -> std.web.Ref<Vec<f64>> {
-    let values = Vec.with_capacity<f64>(len)
+priv fn sharedVec(values: [f64]) -> std.sync.Shared<std.sync.Mutex<Vec<f64>>> {
+    let v: Vec<f64> = Vec.with_capacity<f64>(values.len())
+    for x in values { v.push(x) }
+    std.sync.Shared.new_mutex<Vec<f64>>(move v)
+}
+
+priv fn sharedZero(len: u64) -> std.sync.Shared<std.sync.Mutex<Vec<f64>>> {
+    let v: Vec<f64> = Vec.with_capacity<f64>(len)
     let i: u64 = 0
-    while i < len { values.push(0.0); i += 1 }
-    std.web.Ref.new(values)
+    while i < len { v.push(0.0); i += 1 }
+    std.sync.Shared.new_mutex<Vec<f64>>(move v)
 }
 
-priv fn rbAt(handle: std.web.Ref<Vec<f64>>, i: u64) -> f64 {
-    handle.edit { b => b[i] }
+priv fn bufAt(b: std.sync.Shared<std.sync.Mutex<Vec<f64>>>, i: u64) -> f64 {
+    b.with_mutex(|mut v: Vec<f64>| -> f64 { v[i] })
+}
+
+priv fn bufAddr(b: std.sync.Shared<std.sync.Mutex<Vec<f64>>>) -> u64 {
+    b.with_mutex(|mut v: Vec<f64>| -> u64 { std.web.address(v.view_of()) })
+}
+
+priv fn newBaseIt() -> three.Interpolant {
+    let pp: [f64; 4] = [0.0, 1.0, 2.0, 3.0]
+    let sv: [f64; 8] = [1.0, 11.0, 2.0, 22.0, 3.0, 33.0, 4.0, 44.0]
+    three.Interpolant.new(pp[0..4], sv[0..8], 2, Option.None)
 }
 
 @export("interp_methods")
@@ -394,86 +433,112 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
     let op = input[0].to_u64()
     let pp: [f64; 4] = [0.0, 1.0, 2.0, 3.0]
     let sv: [f64; 8] = [1.0, 11.0, 2.0, 22.0, 3.0, 33.0, 4.0, 44.0]
-    let it = three.Interpolant.new(pp[0..4], sv[0..8], 2, Option.Some(makeRB(2)))
     if op == 0 {
+        let it = newBaseIt()
         out[0] = it.parameterPositions[2]
         out[1] = it.sampleValues[5]
         out[2] = it.valueSize.to_f64()
-        out[3] = rbAt(it.resultBuffer, 0)
+        let rv = it.resultView()
+        out[3] = rv.get(0)
         out[4] = if it.settings is .Some(_) { 1.0 } else { 0.0 }
-        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.Some(makeRB(2)))
+        three.Interpolant.release(move it)
+        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.None)
         out[5] = c.DefaultSettings_.endingStart.to_f64()
         out[6] = c.getSettings_().endingStart.to_f64()
         out[7] = c.getSettings_().endingEnd.to_f64()
+        three.Interpolant.release(move c)
     } else if op == 1 {
+        let it = newBaseIt()
         let r0 = it.copySampleValue_(0)
-        out[0] = rbAt(r0, 0)
-        out[1] = rbAt(r0, 1)
+        out[0] = r0.get(0)
+        out[1] = r0.get(1)
         let r1 = it.copySampleValue_(1)
-        out[2] = rbAt(r1, 0)
-        out[3] = rbAt(r1, 1)
+        out[2] = r1.get(0)
+        out[3] = r1.get(1)
         let r2 = it.copySampleValue_(2)
-        out[4] = rbAt(r2, 0)
-        out[5] = rbAt(r2, 1)
-        out[6] = rbAt(it.resultBuffer, 0)
-        out[7] = rbAt(it.resultBuffer, 1)
+        out[4] = r2.get(0)
+        out[5] = r2.get(1)
+        let rv = it.resultView()
+        out[6] = rv.get(0)
+        out[7] = rv.get(1)
+        three.Interpolant.release(move it)
     } else if op == 2 {
-        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.Some(makeRB(2)))
+        let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.None)
         c.settings = Option.Some(three.InterpolantSettings { endingStart: three.ZeroSlopeEnding, endingEnd: three.WrapAroundEnding })
         out[0] = if c.settings is .Some(_) { 1.0 } else { 0.0 }
         let s = c.getSettings_()
         out[1] = s.endingStart.to_f64()
         out[2] = s.endingEnd.to_f64()
         out[3] = c.DefaultSettings_.endingStart.to_f64()
+        three.Interpolant.release(move c)
     } else if op == 3 {
+        let it = newBaseIt()
         it.intervalChanged_(1, 0.0, 1.0)
-        out[0] = rbAt(it.resultBuffer, 0)
+        let rv = it.resultView()
+        out[0] = rv.get(0)
         let r = it.interpolate_(1, 0.0, 0.5, 1.0)
-        out[1] = rbAt(r, 0)
-        out[2] = rbAt(r, 1)
-        out[3] = rbAt(it.resultBuffer, 0)
-        out[4] = rbAt(it.resultBuffer, 1)
+        out[1] = r.get(0)
+        out[2] = r.get(1)
+        out[3] = r.get(0)
+        out[4] = r.get(1)
+        three.Interpolant.release(move it)
     } else if op == 4 {
+        let it = newBaseIt()
         let r = it.evaluate(input[1])
-        out[0] = rbAt(r, 0)
-        out[1] = rbAt(r, 1)
+        out[0] = r.get(0)
+        out[1] = r.get(1)
+        three.Interpolant.release(move it)
     } else if op == 5 {
+        let it = newBaseIt()
         let t0 = it.evaluate(input[1])
-        out[0] = rbAt(t0, 0)
-        out[1] = rbAt(t0, 1)
+        out[0] = t0.get(0)
+        out[1] = t0.get(1)
         let t1 = it.evaluate(input[2])
-        out[2] = rbAt(t1, 0)
-        out[3] = rbAt(t1, 1)
+        out[2] = t1.get(0)
+        out[3] = t1.get(1)
         let t2 = it.evaluate(input[3])
-        out[4] = rbAt(t2, 0)
-        out[5] = rbAt(t2, 1)
+        out[4] = t2.get(0)
+        out[5] = t2.get(1)
         let t3 = it.evaluate(input[4])
-        out[6] = rbAt(t3, 0)
-        out[7] = rbAt(t3, 1)
+        out[6] = t3.get(0)
+        out[7] = t3.get(1)
         let t4 = it.evaluate(input[5])
-        out[8] = rbAt(t4, 0)
-        out[9] = rbAt(t4, 1)
+        out[8] = t4.get(0)
+        out[9] = t4.get(1)
+        three.Interpolant.release(move it)
     } else if op == 6 {
-        let first = makeRB(2)
         let pp2: [f64; 2] = [0.0, 1.0]
         let sv2: [f64; 4] = [1.0, 3.0, 2.0, 4.0]
-        let li = three.LinearInterpolant.new(pp2[0..2], sv2[0..4], 2, Option.Some(first))
+        let first = sharedZero(2)
+        let firstAddr = bufAddr(first)
+        out[0] = first.strong_count().to_f64()
+        let li = three.LinearInterpolant.new(pp2[0..2], sv2[0..4], 2, Option.Some(first.share()))
+        out[1] = first.strong_count().to_f64()
         let res = li.evaluate(0.5)
-        out[0] = rbAt(first, 0)
-        out[1] = rbAt(first, 1)
-        out[2] = if std.web.Ref.id(li.resultBuffer) == std.web.Ref.id(first) { 1.0 } else { 0.0 }
-        out[3] = rbAt(res, 0)
-        out[4] = rbAt(res, 1)
-        let second = makeRB(2)
-        li.resultBuffer = second
+        out[2] = res.get(0)
+        out[3] = res.get(1)
+        out[4] = bufAt(first, 0)
+        out[5] = bufAt(first, 1)
+        out[6] = if bufAddr(li.resultBuffer) == firstAddr { 1.0 } else { 0.0 }
+        out[7] = res.len().to_f64()
+        let second = sharedZero(2)
+        let secondAddr = bufAddr(second)
+        li.rebindResultBuffer(second.share())
+        out[8] = first.strong_count().to_f64()
+        out[9] = second.strong_count().to_f64()
+        out[10] = bufAt(first, 0)
+        out[11] = bufAt(first, 1)
         let res2 = li.evaluate(0.25)
-        out[5] = rbAt(second, 0)
-        out[6] = rbAt(second, 1)
-        out[7] = rbAt(first, 0)
-        out[8] = rbAt(first, 1)
-        out[9] = if std.web.Ref.id(li.resultBuffer) == std.web.Ref.id(second) { 1.0 } else { 0.0 }
-        out[10] = rbAt(res2, 0)
-        out[11] = rbAt(res2, 1)
+        out[12] = res2.get(0)
+        out[13] = res2.get(1)
+        out[14] = if bufAddr(li.resultBuffer) == secondAddr { 1.0 } else { 0.0 }
+        out[15] = bufAt(second, 0)
+        out[16] = bufAt(second, 1)
+        three.Interpolant.release(move li)
+        out[17] = first.strong_count().to_f64()
+        out[18] = second.strong_count().to_f64()
+        std.sync.Shared.release_mutex<Vec<f64>>(move first)
+        std.sync.Shared.release_mutex<Vec<f64>>(move second)
     } else if op == 7 {
         let ppq: [f64; 4] = [0.0, 1.0, 2.0, 3.0]
         let svq: [f64; 16] = [
@@ -482,8 +547,8 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
             0.0, 0.7071067811865476, 0.0, 0.7071067811865476,
             0.0, 0.0, 0.7071067811865476, 0.7071067811865476
         ]
-        let qbuf = makeRB(4)
-        let qit = three.QuaternionLinearInterpolant.new(ppq[0..4], svq[0..16], 4, Option.Some(qbuf))
+        let qbuf = sharedZero(4)
+        let qit = three.QuaternionLinearInterpolant.new(ppq[0..4], svq[0..16], 4, Option.Some(qbuf.share()))
         let _ = qit.evaluate(1.25)
         let before = std.perf.heap_allocs()
         let copiesBefore = std.perf.buffer_copies()
@@ -496,11 +561,33 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         let copiesAfter = std.perf.buffer_copies()
         out[0] = (after - before).to_f64()
         out[1] = (copiesAfter - copiesBefore).to_f64()
-        out[2] = rbAt(qbuf, 0)
-        out[3] = rbAt(qbuf, 1)
-        out[4] = rbAt(qbuf, 2)
-        out[5] = rbAt(qbuf, 3)
+        out[2] = bufAt(qbuf, 0)
+        out[3] = bufAt(qbuf, 1)
+        out[4] = bufAt(qbuf, 2)
+        out[5] = bufAt(qbuf, 3)
+        three.Interpolant.release(move qit)
+        std.sync.Shared.release_mutex<Vec<f64>>(move qbuf)
     }
+}
+
+@export("interp_lifecycle")
+pub fn interp_lifecycle(input: [f64], mut out: [f64]) {
+    let iterations = input[1].to_u64()
+    let pp2: [f64; 2] = [0.0, 1.0]
+    let sv2: [f64; 4] = [1.0, 3.0, 2.0, 4.0]
+    let i: u64 = 0
+    while i < iterations {
+        let li = three.LinearInterpolant.new(pp2[0..2], sv2[0..4], 2, Option.None)
+        let _ = li.evaluate(0.5)
+        let next = sharedZero(2)
+        li.rebindResultBuffer(next.share())
+        let r = li.evaluate(0.25)
+        out[0] = r.get(0)
+        three.Interpolant.release(move li)
+        std.sync.Shared.release_mutex<Vec<f64>>(move next)
+        i += 1
+    }
+    out[1] = iterations.to_f64()
 }
 
 @export("bench")
@@ -512,18 +599,17 @@ pub fn bench(input: [f64], mut out: [f64]) {
         let b = three.Matrix4.new(input[18], input[19], input[20], input[21], input[22], input[23], input[24], input[25], input[26], input[27], input[28], input[29], input[30], input[31], input[32], input[33])
         let m = three.Matrix4.new()
         let before = std.perf.heap_allocs()
-        let i: u64 = 0
-        while i < iterations {
+        let sum: f64 = 0.0
+        for i: u64 in 0..iterations {
             let _ = m.multiplyMatrices(a, b)
-            i += 1
+            b.elements[0] = m.elements[0]
+            let k: u64 = 0
+            while k < 16 {
+                sum += m.elements[k]
+                k += 1
+            }
         }
         let after = std.perf.heap_allocs()
-        let sum: f64 = 0.0
-        let k: u64 = 0
-        while k < 16 {
-            sum += m.elements[k]
-            k += 1
-        }
         out[0] = sum
         out[1] = (after - before).to_f64()
     } else if op == 1 {
@@ -531,11 +617,9 @@ pub fn bench(input: [f64], mut out: [f64]) {
         let m = three.Matrix4.new(input[5], input[6], input[7], input[8], input[9], input[10], input[11], input[12], input[13], input[14], input[15], input[16], input[17], input[18], input[19], input[20])
         let sum: f64 = 0.0
         let before = std.perf.heap_allocs()
-        let i: u64 = 0
-        while i < iterations {
+        for i: u64 in 0..iterations {
             let _ = v.applyMatrix4(m)
             sum += v.x
-            i += 1
         }
         let after = std.perf.heap_allocs()
         out[0] = v.x
@@ -547,12 +631,11 @@ pub fn bench(input: [f64], mut out: [f64]) {
         let a = three.Quaternion.new(input[2], input[3], input[4], input[5])
         let b = three.Quaternion.new(input[6], input[7], input[8], input[9])
         let sum: f64 = 0.0
+        let t = input[10]
         let before = std.perf.heap_allocs()
-        let i: u64 = 0
-        while i < iterations {
-            let _ = a.slerp(b, input[10])
+        for i: u64 in 0..iterations {
+            let _ = a.slerp(b, t)
             sum += a.x
-            i += 1
         }
         let after = std.perf.heap_allocs()
         out[0] = a.x

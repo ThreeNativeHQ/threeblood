@@ -29,12 +29,12 @@ export default function (THREE, add) {
     const i = [0, h, r, g, b]
     const c = new THREE.Color(h)
     const exp = [c.r, c.g, c.b, r, 1]
-    add(`Color.new(${h.toString(16)})`, 'color', i, out => nearArr(out, exp, 'Color.new'), outLen)
+    add(`Color.fromSource(${h.toString(16)})`, 'color', i, out => nearArr(out, exp, 'Color.fromSource'), outLen)
   }
   const styles = ['#ff00ff', 'rgb(10, 20, 30)', 'rgba(10, 20, 30, 0.5)', 'hsl(120, 50%, 50%)', 'skyblue', '#abc']
   styles.forEach((style, idx) => {
     const c = new THREE.Color(style)
-    add(`Color.newStyle(${idx})`, 'color', [1, 0, 0, idx], out => nearArr(out, triple(c), 'Color.newStyle'), outLen)
+    add(`Color.fromSourceStyle(${idx})`, 'color', [1, 0, 0, idx], out => nearArr(out, triple(c), 'Color.fromSourceStyle'), outLen)
     const d = new THREE.Color().setStyle(style)
     const e = new THREE.Color().setStyle(style, THREE.SRGBColorSpace)
     add(`Color.setStyle(${idx})`, 'color', [7, 0, 0, idx], out => nearArr(out, [...triple(d), ...triple(e)], 'Color.setStyle'), outLen)
@@ -155,8 +155,13 @@ export default function (THREE, add) {
     const e = new THREE.Color(0.25, 0.5, 0.75)
     e.setRGB(0.5, 0.5, 0.5, THREE.SRGBColorSpace)
     THREE.ColorManagement.enabled = prev
-    const exp = [...triple(c), ...triple(d), off ? 1 : 0, ...triple(e), on ? 1 : 0]
-    add('ColorManagement.enabled', 'color', [17, 0, 0, 0], out => nearArr(out, exp, 'ColorManagement.enabled'), 11)
+    const exp = [...triple(c), ...triple(d), off ? 1 : 0, ...triple(e), on ? 1 : 0, 1, 1, 1, 1, 1]
+    add('ColorManagement.enabled', 'color', [17, 0, 0, 0], out => nearArr(out, exp, 'ColorManagement.enabled'), 16)
+    const white = new THREE.Color()
+    add('Color.new()', 'color', [20, 0, 0, 0], out => nearArr(out, triple(white), 'Color.new()'), 3)
+    const hexR = new THREE.Color(0xff0000, 0.25, 0.5)
+    const hexRSet = new THREE.Color().set(0xff0000, 0.25, 0.5)
+    add('Color.fromSource(hex, g, b)', 'color', [21, 0, 0, 0], out => nearArr(out, [...triple(hexR), ...triple(hexRSet)], 'Color.fromSource(hex,g,b)'), 6)
   }
 
   // ---------- MathUtils ----------
@@ -373,12 +378,12 @@ export default function (THREE, add) {
     const first = new Float64Array(2)
     const li = new THREE.LinearInterpolant(new Float64Array([0, 1]), new Float64Array([1, 3, 2, 4]), 2, first)
     const res = li.evaluate(0.5)
-    const exp = [first[0], first[1], li.resultBuffer === first ? 1 : 0, res[0], res[1]]
+    const exp = [1, 2, res[0], res[1], first[0], first[1], li.resultBuffer === first ? 1 : 0, res.length]
     const second = new Float64Array(2)
     li.resultBuffer = second
     const res2 = li.evaluate(0.25)
-    exp.push(second[0], second[1], first[0], first[1], li.resultBuffer === second ? 1 : 0, res2[0], res2[1])
-    add('Interpolant.sharedResultBuffer', 'interp_methods', baseInput(6), out => nearArr(out, exp, 'sharedResultBuffer'), 12)
+    exp.push(1, 2, first[0], first[1], res2[0], res2[1], li.resultBuffer === second ? 1 : 0, second[0], second[1], 1, 1)
+    add('Interpolant.sharedResultBuffer', 'interp_methods', baseInput(6), out => nearArr(out, exp, 'sharedResultBuffer'), 19)
   }
   {
     const ppq = new Float64Array([0, 1, 2, 3])
