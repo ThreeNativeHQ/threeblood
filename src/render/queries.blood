@@ -3,9 +3,9 @@
 namespace three
 
 // A query set, and the words of its results after a read. `marks` holds what each query measures.
-priv struct Queries<T> { set: gpu.QuerySet = gpu.QuerySet {}, resolve: gpu.Buffer = gpu.Buffer {}, words: Vec<u32> = [], marks: Vec<T> = [], used: u32 = 0, busy: bool = false }
-priv fn openQueries<T>(kind: str, count: u32) -> Queries<T> {
-    let q = Queries<T> { set: gpu.createQuerySet(kind, count), resolve: gpu.createBuffer(gpu.BufferDescriptor { size: count*8, usage: gpu.BufferUsage.QUERY_RESOLVE | gpu.BufferUsage.COPY_SRC }) }
+priv struct Queries<T> { set: gpu.QuerySet = gpu.QuerySet {}, resolve: gpu.Buffer = gpu.Buffer {}, words: Vec<u32> = [], marks: Vec<T> = [], used: u32 = 0, busy: bool = false, owner: u32 = 0 }
+priv fn openQueries<T>(kind: str, count: u32, owner: u32) -> Queries<T> {
+    let q = Queries<T> { owner, set: gpu.createQuerySet(kind, count), resolve: gpu.createBuffer(gpu.BufferDescriptor { size: count*8, usage: gpu.BufferUsage.QUERY_RESOLVE | gpu.BufferUsage.COPY_SRC }) }
     for _i: u32 in 0..count*2 { q.words.push(0) }
     q
 }
@@ -28,14 +28,14 @@ priv const QUERIES: u32 = 4096
 // The number of a query set for this render call.
 fn GpuCache.openOcclusion(mut c: GpuCache, count: u32) -> u64 {
     for i: u64 in 0..c.hides.len() {
-        if c.hides[i].busy || c.hides[i].used != 0 { continue }
+        if c.hides[i].busy || c.hides[i].used != 0 || c.hides[i].owner != c.owner { continue }
         if c.hides[i].words.len() < (count*2).to_u64() {
             c.hides[i].free()
-            c.hides[i] = openQueries<Object3D>("occlusion", count)
+            c.hides[i] = openQueries<Object3D>("occlusion", count, c.owner)
         }
         return i
     }
-    c.hides.push(openQueries<Object3D>("occlusion", count))
+    c.hides.push(openQueries<Object3D>("occlusion", count, c.owner))
     c.hides.len()-1
 }
 fn GpuCache.closeOcclusion(mut c: GpuCache, at: u64) {
@@ -99,8 +99,8 @@ fn GpuCache.closeMeasure(mut c: GpuCache, at: u64) {
 fn GpuCache.stamps(mut c: GpuCache) -> gpu.TimestampWrites {
     if c.timing == 0 { return gpu.TimestampWrites {} }
     let at = c.clocks.len()
-    for i: u64 in 0..c.clocks.len() { if !c.clocks[i].busy && c.clocks[i].used < STAMPS { at = i; break } }
-    if at == c.clocks.len() { c.clocks.push(openQueries<[u32; 2]>("timestamp", STAMPS)) }
+    for i: u64 in 0..c.clocks.len() { if !c.clocks[i].busy && c.clocks[i].used < STAMPS && c.clocks[i].owner == c.owner { at = i; break } }
+    if at == c.clocks.len() { c.clocks.push(openQueries<[u32; 2]>("timestamp", STAMPS, c.owner)) }
     let index = c.clocks[at].used
     c.clocks[at].used += 2
     for t: u64 in 0..c.timers.len() {
@@ -149,11 +149,25 @@ fn GpuCache.pollQueries(mut c: GpuCache) {
         } else if c.clocks[i].used != 0 { c.clocks[i].ask() }
     }
 }
-fn GpuCache.dropQueries(mut c: GpuCache) {
-    for i: u64 in 0..c.hides.len() { c.hides[i].free() }
-    c.hides.clear()
-    for i: u64 in 0..c.clocks.len() { c.clocks[i].free() }
-    c.clocks.clear()
-    // The times of open queries are lost.
-    for i: u64 in 0..c.measures.len() { c.measures[i].pending = 0 }
+fn GpuCache.dropQueries(mut c: GpuCache, owner: u32) {
+    let i = c.hides.len()
+    while i > 0 {
+        i -= 1
+        if c.hides[i].owner != owner { continue }
+        c.hides[i].free()
+        let _ = c.hides.swap_remove(i) ?? Queries<Object3D> {}
+    }
+    i = c.clocks.len()
+    while i > 0 {
+        i -= 1
+        if c.clocks[i].owner != owner { continue }
+        // The times of these passes are lost. A timer keeps the times of the other renderers.
+        for k: u64 in 0..c.clocks[i].marks.len() {
+            let at = c.clocks[i].marks[k][1].to_u64()
+            c.measures[at].pending -= 1
+            c.closeMeasure(at)
+        }
+        c.clocks[i].free()
+        let _ = c.clocks.swap_remove(i) ?? Queries<[u32; 2]> {}
+    }
 }

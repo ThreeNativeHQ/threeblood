@@ -18,7 +18,7 @@ export function executor(device, canvas, memory, push, show,
   const format = navigator.gpu.getPreferredCanvasFormat()
   context.configure({
     device, format, viewFormats: [format + '-srgb'], alphaMode: 'premultiplied',
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
   })
   // 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
   const objects = [undefined, undefined, undefined, undefined]

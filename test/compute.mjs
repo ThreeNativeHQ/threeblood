@@ -80,7 +80,7 @@ async function compare() {
     const data = kind === 1 ? new THREE.StorageBufferAttribute(numbers(192), 3) : kind === 5 ? new THREE.StorageInstancedBufferAttribute(16, 1, Uint32Array) : new THREE.StorageBufferAttribute(numbers(256), 4)
     const list = T.instancedArray(64, 'uint')
     let target = kind === 2 || kind === 3 ? list.value : data
-    if (kind === 0 || kind === 4) {
+    if (kind === 0 || kind === 4 || kind === 6) {
       const place = T.storage(data, 'vec4', data.count)
       nodes.push(T.Fn(() => { place.element(i).assign(place.element(i).mul(1.01).add(speed)) })().compute(64))
     }
@@ -98,6 +98,8 @@ async function compare() {
       nodes.push(T.Fn(() => { T.atomicAdd(count.element(i), T.uint(1)) })().compute(new THREE.IndirectStorageBufferAttribute(Uint32Array.of(3, 1, 1), 1), [4]))
     }
     let frames = 0
+    const other = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
+    await other.init()
     async function draw() {
       frames++
       speed.value = frames * 0.125
@@ -108,6 +110,8 @@ async function compare() {
         if (frames === 3) { data.array.set(numbers(128)); data.needsUpdate = true }
         await renderer.computeAsync(nodes[0])
       } else renderer.compute(nodes)
+      if (kind === 6 && frames < 50) other.compute(nodes)
+      if (kind === 6 && frames === 50) await other.dispose()
     }
     const readback = new THREE.ReadbackBuffer(1024)
     readback.name = 'result'
@@ -124,10 +128,11 @@ async function compare() {
       readback.name === 'result', flat.count, flat.itemSize, each.count, each.itemSize, readback.maxByteLength, renderer.info.calls, renderer.info.compute.calls].map(Number)
     readback.dispose()
     await renderer.dispose()
+    if (kind !== 6) await other.dispose()
     return { all, part, facts }
   }
   const cases = []
-  for (let kind = 0; kind < 6; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 7; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases

@@ -705,6 +705,7 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
 }
 
 fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32, u32, Vec<u8>), String> {
+    // A new texture for each frame, as the canvas of a window has.
     let mut target: Option<wgpu::Texture> = None;
     for _ in 0..env.frames.max(1) {
         let count = feed.pull(env.freeze * 1000.0, painter, true)?;
@@ -713,23 +714,21 @@ fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32
         if width == 0 || height == 0 {
             return Err("frame has zero size".into());
         }
-        if target.as_ref().is_none_or(|t| t.width() != width || t.height() != height) {
-            target = Some(painter.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("capture"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-                texture_binding_view_dimension: None,
-            }));
-        }
+        target = Some(painter.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            texture_binding_view_dimension: None,
+        }));
         let result = painter.draw(words, target.as_ref().unwrap());
         feed.release();
         result?;
@@ -891,7 +890,7 @@ impl MeasureApp {
             wgpu::PresentMode::AutoVsync
         };
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: config_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width,

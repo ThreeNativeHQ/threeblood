@@ -5,7 +5,9 @@ namespace three
 
 // ---------- storage attributes ----------
 // The content of a storage buffer. `size` counts bytes on the GPU, where a vec3 takes 16 bytes.
-priv struct StorageGpu { words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, sent: u32 = 0, kind: u32 = 0, buffer: gpu.Buffer = gpu.Buffer {}, gone: bool = false }
+priv struct StorageGpu { words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, kind: u32 = 0, gone: bool = false }
+// The buffer of one renderer, and the version of the content that it has.
+@derive(Copy) priv struct StorageCopy { buffer: gpu.Buffer = gpu.Buffer {}, sent: u32 = 0 }
 priv const S_INSTANCED: u32 = 1
 priv const S_INDIRECT: u32 = 2
 
@@ -57,20 +59,24 @@ pub fn StorageBufferAttribute.set<C: StorageArray>(a: StorageBufferAttribute, ar
         c.storages[i].version += 1
     }
 }
-// Frees the GPU buffer. The garbage collector does this in r188.
+// Frees the GPU buffers of all renderers. The garbage collector does this in r188.
 pub fn StorageBufferAttribute.dispose(a: StorageBufferAttribute) {
     cacheRef().edit { c =>
         let i = a.id.to_u64()
-        if c.storages[i].buffer.id != 0 { c.storages[i].buffer.destroy() }
+        for k: u64 in 0..c.copies.len() {
+            if i >= c.copies[k].len() { continue }
+            if c.copies[k][i].buffer.id != 0 { c.copies[k][i].buffer.destroy() }
+            c.copies[k][i] = StorageCopy {}
+        }
         c.storages[i] = StorageGpu { gone: true }
         c.storageEpoch += 1
     }
 }
 
 // ---------- kernels ----------
-// The GPU objects of one compute node.
+// The GPU objects of one compute node in one renderer.
 priv struct Kernel {
-    node: u32, key: u32 = 0
+    node: u32, owner: u32, key: u32 = 0
     slots: Vec<u32> = []
     layouts: Vec<gpu.BindGroupLayout> = []
     groups: Vec<gpu.BindGroup> = []
@@ -93,7 +99,7 @@ impl ComputeNodes for Vec<tsl.Node> {
 }
 
 priv const HANDLE_BIT: u32 = 0x80000000
-// The buffer of a storage key, with its new content. `size` is the size of an instancedArray.
+// The buffer of a storage key in the current renderer, with its new content. `size` is the size of an instancedArray.
 fn GpuCache.storageBuffer(mut c: GpuCache, key: u32, size: u32) -> gpu.Buffer {
     let i = (key & ~HANDLE_BIT).to_u64()
     if key & HANDLE_BIT == 0 {
@@ -106,22 +112,23 @@ fn GpuCache.storageBuffer(mut c: GpuCache, key: u32, size: u32) -> gpu.Buffer {
         }
     }
     assert !c.storages[i].gone
-    if c.storages[i].buffer.id == 0 {
+    let own = (c.owner-1).to_u64()
+    while c.copies[own].len() <= i { c.copies[own].push(StorageCopy {}) }
+    let copy = c.copies[own][i]
+    if copy.buffer.id != 0 && copy.sent == c.storages[i].version { return copy.buffer }
+    if copy.buffer.id == 0 {
         let usage = gpu.BufferUsage.STORAGE | gpu.BufferUsage.VERTEX | gpu.BufferUsage.INDIRECT | gpu.BufferUsage.COPY_SRC | gpu.BufferUsage.COPY_DST
-        c.storages[i].buffer = gpu.createBuffer(gpu.BufferDescriptor { size: std.num.max(c.storages[i].size, 4), usage })
-        c.storages[i].sent = 0
+        copy.buffer = gpu.createBuffer(gpu.BufferDescriptor { size: std.num.max(c.storages[i].size, 4), usage })
     }
-    let buffer = c.storages[i].buffer
-    if c.storages[i].sent != c.storages[i].version {
-        c.storages[i].sent = c.storages[i].version
-        let from = std.web.address(c.storages[i].words.view_of())
-        c.write(buffer, 0, from, c.storages[i].words.len())
-    }
-    buffer
+    copy.sent = c.storages[i].version
+    c.copies[own][i] = copy
+    let from = std.web.address(c.storages[i].words.view_of())
+    c.write(copy.buffer, 0, from, c.storages[i].words.len())
+    copy.buffer
 }
 priv fn GpuCache.kernel(mut c: GpuCache, node: tsl.Node) -> u64 {
-    for i: u64 in 0..c.kernels.len() { if c.kernels[i].node == node.id { return i } }
-    let k = Kernel { node: node.id }
+    for i: u64 in 0..c.kernels.len() { if c.kernels[i].node == node.id && c.kernels[i].owner == c.owner { return i } }
+    let k = Kernel { node: node.id, owner: c.owner }
     k.key = tsl.build(tsl.Shader { compute: node }, mut k.slots)
     let program = tsl.program(k.key)
     k.module = gpu.createShaderModule(if program.error == "" { program.code } else { program.error })
@@ -175,7 +182,9 @@ pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNod
     r.info.calls += 1
     r.info.compute.calls += 1
     r.info.compute.frameCalls += 1
+    let owner = r.own()
     cacheRef().edit { c =>
+        c.owner = owner
         for i: u64 in 0..count { let at = c.kernel(computeNodes.nodeOf(i)); c.prepareKernel(at) }
         gpu.beginComputePass(c.stamps())
         for i: u64 in 0..count {
@@ -199,9 +208,9 @@ pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNod
 }
 // The host waits for a new pipeline before the picture, so there is no promise.
 pub fn WebGPURenderer.computeAsync<N: ComputeNodes>(mut r: WebGPURenderer, computeNodes: N, dispatchSize: Vec<u32> = []) { r.compute(computeNodes, dispatchSize) }
-pub fn WebGPURenderer.compileComputeAsync<N: ComputeNodes>(r: WebGPURenderer, computeNodes: N) {
-    let _ = r
-    cacheRef().edit { c => for i: u64 in 0..computeNodes.nodeCount() { let _ = c.kernel(computeNodes.nodeOf(i)) } }
+pub fn WebGPURenderer.compileComputeAsync<N: ComputeNodes>(mut r: WebGPURenderer, computeNodes: N) {
+    let owner = r.own()
+    cacheRef().edit { c => c.owner = owner; for i: u64 in 0..computeNodes.nodeCount() { let _ = c.kernel(computeNodes.nodeOf(i)) } }
 }
 
 // ---------- readback ----------
@@ -255,10 +264,11 @@ impl StorageKey for StorageBufferAttribute { fn storageKey(v: StorageBufferAttri
 // The node of tsl.instancedArray(). r188 has the attribute in node.value.
 impl StorageKey for tsl.Node { fn storageKey(v: tsl.Node) -> u32 { v.id } }
 // Starts a read of `count` bytes, or of all bytes. r188 returns a promise. Here target.buffer is .Some in a later frame.
-pub fn WebGPURenderer.getArrayBufferAsync<S: StorageKey>(r: WebGPURenderer, attribute: S, target: ReadbackBuffer, offset: u32 = 0, count: i32 = -1) {
-    let _ = r
+pub fn WebGPURenderer.getArrayBufferAsync<S: StorageKey>(mut r: WebGPURenderer, attribute: S, target: ReadbackBuffer, offset: u32 = 0, count: i32 = -1) {
+    let owner = r.own()
     assert offset % 4 == 0 && (count <= 0 || count % 4 == 0)
     cacheRef().edit { c =>
+        c.owner = owner
         let key = attribute.storageKey()
         let buffer = c.storageBuffer(key, 0)
         let i = if key & HANDLE_BIT != 0 { (key & ~HANDLE_BIT).to_u64() } else { (c.arrays.get_cloned(key) ?? 0).to_u64() }
@@ -276,8 +286,11 @@ pub fn WebGPURenderer.getArrayBufferAsync<S: StorageKey>(r: WebGPURenderer, attr
 // The end of a frame: the news of this frame about finished reads would be lost after it.
 fn GpuCache.pollReads(c: GpuCache) { for at in c.readbacks { std.web.Ref.from_id<ReadbackData>(at).edit { d => let _ = d.reading.poll() } } }
 
-fn GpuCache.dropCompute(mut c: GpuCache) {
-    for i: u64 in 0..c.kernels.len() {
+fn GpuCache.dropCompute(mut c: GpuCache, owner: u32) {
+    let i = c.kernels.len()
+    while i > 0 {
+        i -= 1
+        if c.kernels[i].owner != owner { continue }
         for k: u64 in 0..c.kernels[i].layouts.len() {
             c.kernels[i].uniforms[k].free()
             if c.kernels[i].groups[k].id != 0 { c.kernels[i].groups[k].destroy() }
@@ -285,13 +298,11 @@ fn GpuCache.dropCompute(mut c: GpuCache) {
         }
         c.kernels[i].pipeline.destroy()
         c.kernels[i].module.destroy()
+        let _ = c.kernels.swap_remove(i) ?? Kernel { node: 0, owner: 0 }
     }
-    c.kernels.clear()
-    for i: u64 in 0..c.storages.len() {
-        if c.storages[i].buffer.id != 0 { c.storages[i].buffer.destroy() }
-        c.storages[i].buffer = gpu.Buffer {}
-    }
-    c.storageEpoch += 1
+    let own = (owner-1).to_u64()
+    for copy in c.copies[own] { if copy.buffer.id != 0 { copy.buffer.destroy() } }
+    c.copies[own].clear()
 }
 
 // tsl.storage(attribute, type), and tsl.compute(node, attribute) with a grid from the GPU.

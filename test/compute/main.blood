@@ -2,7 +2,7 @@
 namespace compute_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, kind: u32, nodes: Vec<tsl.Node>, speed: tsl.Node, target: three.ReadbackBuffer, data: three.StorageBufferAttribute, list: tsl.Node, frames: u32 = 0 }
+pub struct App { renderer: three.WebGPURenderer, kind: u32, nodes: Vec<tsl.Node>, speed: tsl.Node, target: three.ReadbackBuffer, data: three.StorageBufferAttribute, list: tsl.Node, other: three.WebGPURenderer, frames: u32 = 0 }
 
 fn numbers(count: u32) -> Vec<f32> {
     let out: Vec<f32> = []
@@ -18,7 +18,7 @@ pub fn make(kind: u32) -> u64 {
     let data = if kind == 1 { three.StorageBufferAttribute.new(numbers(192), 3) } else if kind == 5 { three.StorageInstancedBufferAttribute.new(16u32, 1) } else { three.StorageBufferAttribute.new(numbers(256), 4) }
     let list = tsl.instancedArray(64u32, "uint")
     let i = tsl.instanceIndex
-    if kind == 0 || kind == 4 {
+    if kind == 0 || kind == 4 || kind == 6 {
         let place = tsl.storage(data, "vec4")
         nodes.push(tsl.compute(tsl.Fn({ _ => place.element(i).assign(place.element(i).mul(1.01f64).add(speed)) }).call(), 64u32))
     }
@@ -40,7 +40,7 @@ pub fn make(kind: u32) -> u64 {
     }
     let target = three.ReadbackBuffer.new(1024)
     target.setName("result")
-    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, nodes, speed, target, data, list }))
+    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, nodes, speed, target, data, list, other: three.WebGPURenderer.new() }))
 }
 fn dispatch(mut app: App) {
     app.frames += 1
@@ -54,6 +54,9 @@ fn dispatch(mut app: App) {
         if app.frames == 3 { app.data.set(numbers(128)) }
         app.renderer.computeAsync(nodes[0])
     } else { app.renderer.compute(nodes) }
+    // A second renderer runs the same node on its own copy of the buffer, and goes away.
+    if app.kind == 6 && app.frames < 50 { app.other.compute(nodes) }
+    if app.kind == 6 && app.frames == 50 { app.other.dispose() }
 }
 // A frame with a dispatch. `read` starts a read: 1 for all bytes, 2 for a part.
 @export("draw")

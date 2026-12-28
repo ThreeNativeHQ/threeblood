@@ -188,9 +188,18 @@ struct GpuCache {
     shadowViews: Vec<gpu.TextureView> = []
     shadowSize: u32 = 0
     nodes: Option<ShaderNodes> = .None
-    // Storage buffers by the number of their attribute, and the number of each tsl.instancedArray node.
+    // For each renderer with GPU work, by its number minus one: true while the number is in use.
+    slots: Vec<bool> = []
+    // The renderer of the current passes. It owns their kernels, storage buffers and queries.
+    owner: u32 = 0
+    // The picture that goes to the canvas at the end of this frame.
+    shown: gpu.Texture = gpu.Texture {}
+    shownSize: [u32; 2] = [0, 0]
+    // The content of the storage buffers by the number of their attribute, the number of each tsl.instancedArray node,
+    // and the buffers of each renderer.
     storages: Vec<StorageGpu> = []
     arrays: Map<u32, u32> = Map.new<u32, u32>()
+    copies: Vec<Vec<StorageCopy>> = []
     // Grows when a storage buffer goes away.
     storageEpoch: u32 = 1
     kernels: Vec<Kernel> = []
@@ -209,6 +218,14 @@ struct GpuCache {
 priv fn cacheRef() -> std.web.Ref<GpuCache> {
     if gpu.cache() == 0 { gpu.setCache(std.web.Ref.new(GpuCache {}).id()) }
     std.web.Ref.from_id<GpuCache>(gpu.cache())
+}
+
+// The number of a renderer.
+fn GpuCache.openSlot(mut c: GpuCache) -> u32 {
+    for i: u64 in 0..c.slots.len() { if !c.slots[i] { c.slots[i] = true; return i.to_u32()+1 } }
+    c.slots.push(true)
+    c.copies.push([])
+    c.slots.len().to_u32()
 }
 
 // ---------- writes ----------
@@ -502,7 +519,8 @@ fn GpuCache.release(mut c: GpuCache, gone: Release) {
             put64(gone.id+16, 0)
             if held != 0 { c.release(Release { kind: INSTANCES_GONE, id: held }) }
         }
-        _ => c.releaseAll()
+        // The id is the number of the renderer. The others make the shared objects again at their next draw.
+        _ => c.releaseAll(gone.id.to_u32())
     }
 }
 // r188 BufferGeometry.dispose frees the GPU copy. The geometry stays usable, and the next draw uploads it again.
@@ -646,7 +664,7 @@ fn GpuCache.rowsGroup(mut c: GpuCache, variant: u32) -> gpu.BindGroup {
 
 // ---------- the end ----------
 // r188 Renderer.dispose. Objects of the app stay usable with a new renderer.
-fn GpuCache.releaseAll(mut c: GpuCache) {
+fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
     for at: u64 in 0..c.geometries.len() { c.dropGeometry(at) }
     c.pool.clear()
     c.poolFree.clear()
@@ -686,7 +704,9 @@ fn GpuCache.releaseAll(mut c: GpuCache) {
         put64(part+16, 0)
     }
     c.dropShadow()
-    c.dropCompute()
-    c.dropQueries()
     c.forgetBatches()
+    if owner == 0 { return }
+    c.dropCompute(owner)
+    c.dropQueries(owner)
+    c.slots[(owner-1).to_u64()] = false
 }

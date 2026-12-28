@@ -24,6 +24,7 @@ try {
       assert(outer.delta >= inner.delta, `${name}: the outer timer has more passes`)
       assert.deepEqual(none, { has: 1, stamped: 0, delta: 0, span: 0 }, `${name}: no passes`)
     }
+    assert(ours.alone.has && ours.alone.stamped && ours.alone.delta > 0, 'a timer after the dispose() of another renderer')
     assert.deepEqual(many, { covered: 4100, last: 0, errors: 0, lit: [255, 255, 0] }, 'more tested objects than one query set holds')
     assert.equal(plain.has, 0, 'no timestamps in the device')
     assert.equal(plainTheirs, null)
@@ -80,6 +81,9 @@ async function compare() {
     const { inner, outer } = answers()
     await draw(2)
     const none = answers().inner
+    await draw(6)
+    for (let n = 0; n < 8; n++) await draw(0)
+    const alone = answers().inner
     // The object of the broken shader stays, so another app counts the live objects.
     await finish()
     const live = exec.live()
@@ -90,7 +94,7 @@ async function compare() {
     await device.lost
     await pause()
     await draw(0)
-    return { before, after, times: { inner, outer, none }, errors, losses: answers().losses, live }
+    return { before, after, times: { inner, outer, none }, alone, errors, losses: answers().losses, live }
   }
   // A query set holds 4096 queries, so these take two passes. The second pass keeps the picture of the first one.
   async function many() {

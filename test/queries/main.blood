@@ -2,7 +2,7 @@
 namespace queries_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, wall: three.Object3D, behind: three.Object3D, beside: three.Object3D, work: tsl.Node, timer: three.GPUTimer, outer: three.GPUTimer, seen: std.web.Ref<Seen>, many: Vec<three.Object3D> = [] }
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, wall: three.Object3D, behind: three.Object3D, beside: three.Object3D, work: tsl.Node, timer: three.GPUTimer, outer: three.GPUTimer, seen: std.web.Ref<Seen>, many: Vec<three.Object3D> = [], other: three.WebGPURenderer }
 @derive(Copy) pub struct Seen { errors: u32 = 0, losses: u32 = 0 }
 
 fn box(scene: three.Object3D, size: f64, x: f64, z: f64) -> three.Object3D {
@@ -43,10 +43,11 @@ pub fn make() -> u64 {
     let work = tsl.compute(body.call(), 65536u32)
     let timer = three.GPUTimer.new(renderer)
     let outer = three.GPUTimer.new(renderer)
-    std.web.Ref.id(std.web.Ref.new(App { renderer, scene, camera, wall, behind, beside, work, timer, outer, seen: counters }))
+    std.web.Ref.id(std.web.Ref.new(App { renderer, scene, camera, wall, behind, beside, work, timer, outer, seen: counters, other: three.WebGPURenderer.new() }))
 }
 // what: 0 renders, 1 times a dispatch and a render, 2 times nothing, 3 moves the wall, 4 makes a broken shader,
-// 5 adds tested boxes: 5000 out of view, 4100 behind the wall and one beside it.
+// 5 adds tested boxes: 5000 out of view, 4100 behind the wall and one beside it,
+// 6 times a dispatch, and disposes another renderer that ran a dispatch.
 @export("draw")
 pub fn draw(app: u64, what: u32, mut out: [u32]) -> u32 {
     three.gpu.receive(mut out)
@@ -75,6 +76,12 @@ pub fn draw(app: u64, what: u32, mut out: [u32]) -> u32 {
             a.timer.end()
             a.renderer.render(scene, camera)
             a.outer.end()
+        } else if what == 6 {
+            a.timer.begin()
+            a.renderer.compute(a.work)
+            a.timer.end()
+            a.other.compute(a.work)
+            a.other.dispose()
         } else if what == 2 { a.timer.begin(); a.timer.end() } else { a.renderer.render(scene, camera) }
         a.renderer.flush(mut out)
     } }
