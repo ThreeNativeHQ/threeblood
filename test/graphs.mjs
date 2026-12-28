@@ -101,7 +101,7 @@ async function compare(bytes) {
   const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
   // The table that r188 uses for the specular light of the standard material.
   const dfg = device.createTexture({ size: [16, 16], format: 'rg16float', usage: 6 })
-  device.queue.writeTexture({ texture: dfg }, new Uint32Array((await (await fetch('/src/render/dfg.blood')).text()).match(/0x[0-9a-f]{8}/g)), { bytesPerRow: 64 }, [16, 16])
+  device.queue.writeTexture({ texture: dfg }, await (await fetch('/host/web/gpu/dfg.bin')).arrayBuffer(), { bytesPerRow: 64 }, [16, 16])
   const smooth = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
   const reference = cases(T, data)
 

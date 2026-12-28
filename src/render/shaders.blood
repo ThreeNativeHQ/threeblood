@@ -130,7 +130,7 @@ priv fn standardColor(n: ShaderNodes, color: tsl.Node, cascades: u32) -> tsl.Nod
     let diffuse = color.mul(oneMinus(n.metalness))
     let view = tsl.normalize(tsl.varying(tsl.positionView.mul(-1f64)))
     let dotNV = normal.dot(view).clamp()
-    let dfg = tsl.texture(tsl.textureSource(SOURCE_DFG), tsl.vec2(roughness, dotNV), tsl.float(0f64)).rg()
+    let dfg = tsl.DFGLUT(tsl.DFGLUTArgs { roughness, dotNV })
     let compensation = specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64)
     let total = scattering(dielectric, f90, dfg)
 
@@ -316,7 +316,8 @@ fn GpuCache.binding(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
         let entries: Vec<gpu.BindGroupEntry> = []
         if words != 0 { entries.push(gpu.BindGroupEntry { binding: 0, resource: c.pipes[p].materials.buffer.id }) }
         for t in c.pipes[p].textures {
-            let source = c.sources[t[1].to_u64()]
+            let table = t[1] == tsl.BUILTIN_TEXTURE_SOURCE
+            let source = if table { Source { view: gpu.dfgView(), sampler: gpu.dfgSampler() } } else { c.sources[t[1].to_u64()] }
             entries.push(gpu.BindGroupEntry { binding: t[0], resource: if t[2] == 1 { source.sampler.id } else { source.view.id } })
         }
         c.pipes[p].group = gpu.createBindGroup(c.pipes[p].layouts[1], entries.view_of())
@@ -326,39 +327,22 @@ fn GpuCache.binding(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
 }
 
 // ---------- textures of the renderer ----------
-fn GpuCache.openSources(mut c: GpuCache) {
-    if c.sources.len() != 0 { return }
-    let usage = gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.COPY_DST
-    let table = gpu.createTexture(width: 16, height: 16, format: "rg16float", usage: usage)
-    gpu.writeTexture(gpu.TexelCopyTextureInfo { texture: table }, DFG, gpu.TexelCopyBufferLayout { bytesPerRow: 64, rowsPerImage: 16 }, gpu.Extent3D { width: 16, height: 16 })
-    c.textures[0] = table
-    c.sources = [Source {}, Source { view: table.createView(), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear") }, Source {}]
-}
 fn GpuCache.dropShadow(mut c: GpuCache) {
-    if c.textures[1].id == 0 { return }
+    if c.shadowMap.id == 0 { return }
     for view in c.shadowViews { view.destroy() }
     c.shadowViews.clear()
     c.sources[SOURCE_SHADOW.to_u64()].view.destroy()
     c.sources[SOURCE_SHADOW.to_u64()].sampler.destroy()
-    c.textures[1].destroy()
-    c.textures[1] = gpu.Texture {}
+    c.shadowMap.destroy()
+    c.shadowMap = gpu.Texture {}
 }
 fn GpuCache.openShadow(mut c: GpuCache, size: u32, count: u32) {
-    if c.textures[1].id != 0 && c.shadowSize == size && c.shadowViews.len() == count.to_u64() { return }
+    if c.shadowMap.id != 0 && c.shadowSize == size && c.shadowViews.len() == count.to_u64() { return }
     c.dropShadow()
     let map = gpu.createTexture(width: size, height: size, depthOrArrayLayers: count, format: "depth32float", usage: gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.RENDER_ATTACHMENT)
     for layer: u32 in 0..count { c.shadowViews.push(map.createView(dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1)) }
     c.sources[SOURCE_SHADOW.to_u64()] = Source { view: map.createView(dimension: "2d-array"), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear", compare: "less-equal") }
-    c.textures[1] = map
+    c.shadowMap = map
     c.shadowSize = size
     c.sourced += 1
-}
-fn GpuCache.dropSources(mut c: GpuCache) {
-    if c.sources.len() == 0 { return }
-    c.dropShadow()
-    c.sources[SOURCE_DFG.to_u64()].view.destroy()
-    c.sources[SOURCE_DFG.to_u64()].sampler.destroy()
-    c.textures[0].destroy()
-    c.textures[0] = gpu.Texture {}
-    c.sources.clear()
 }

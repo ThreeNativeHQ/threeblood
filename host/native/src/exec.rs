@@ -7,6 +7,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+use crate::dfg;
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 
@@ -17,6 +18,9 @@ const LOST: u32 = 3;
 pub const READ: u32 = 4;
 /// 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
 const FIRST: usize = 4;
+/// Built-in resource ids of src/gpu/commands.blood: the DFG lookup texture view and its sampler.
+const DFG_VIEW: u32 = 0xfffffffe;
+const DFG_SAMPLER: u32 = 0xffffffff;
 /// Frames that can wait for their GPU time.
 const SLOTS: usize = 8;
 
@@ -219,6 +223,7 @@ pub struct Exec {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     inbox: Arc<Inbox>,
+    dfg: dfg::Dfg,
     objects: Vec<Object>,
     encoder: Option<wgpu::CommandEncoder>,
     new_reads: Vec<Read>,
@@ -347,7 +352,8 @@ impl Exec {
     /// format is the canvas format without sRGB encoding.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, inbox: Arc<Inbox>) -> Self {
         let objects = (0..FIRST).map(|_| Object::None).collect();
-        Self { device, queue, format, inbox, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), threaded: false, timer: None }
+        let dfg = dfg::new(&device, &queue);
+        Self { device, queue, format, inbox, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), threaded: false, timer: None }
     }
 
     /// Objects that exist now, without the canvas.
@@ -503,15 +509,19 @@ impl Exec {
                     let (binding, id, offset, size) = (w.u()?, w.u()?, w.u()?, w.u()?);
                     entries.push(wgpu::BindGroupEntry {
                         binding,
-                        resource: match self.objects.get(id as usize) {
-                            Some(Object::Buffer(buffer)) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer,
-                                offset: offset as u64,
-                                size: NonZeroU64::new(size as u64),
-                            }),
-                            Some(Object::View(view)) => wgpu::BindingResource::TextureView(view),
-                            Some(Object::Sampler(sampler)) => wgpu::BindingResource::Sampler(sampler),
-                            _ => return Err(self.missing(id)),
+                        resource: match id {
+                            DFG_VIEW => wgpu::BindingResource::TextureView(&self.dfg.view),
+                            DFG_SAMPLER => wgpu::BindingResource::Sampler(&self.dfg.sampler),
+                            _ => match self.objects.get(id as usize) {
+                                Some(Object::Buffer(buffer)) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer,
+                                    offset: offset as u64,
+                                    size: NonZeroU64::new(size as u64),
+                                }),
+                                Some(Object::View(view)) => wgpu::BindingResource::TextureView(view),
+                                Some(Object::Sampler(sampler)) => wgpu::BindingResource::Sampler(sampler),
+                                _ => return Err(self.missing(id)),
+                            },
                         },
                     });
                 }

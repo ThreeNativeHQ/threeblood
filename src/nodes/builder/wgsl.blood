@@ -8,12 +8,21 @@ pub const SAMPLER: u32 = 2
 pub const STORAGE_BUFFER: u32 = 3
 pub const DEPTH_ARRAY: u32 = 4
 pub const COMPARISON: u32 = 5
+// Texture sources at or above this id are built into the engine, not app textures.
+pub const BUILTIN_TEXTURE_SOURCE: u32 = 0x80000000
 // Stage bits of GPUShaderStage.
 pub const VERTEX: u32 = 1
 pub const FRAGMENT: u32 = 2
 pub const COMPUTE: u32 = 4
 
-@derive(Copy) pub struct Binding { group: u32, binding: u32, kind: u32, visibility: u32, slot: u32 = 0, size: u32 = 0, read_only: bool = false }
+@derive(Copy) pub struct Binding { group: u32, binding: u32, kind: u32, visibility: u32, slot: u32 = 0, size: u32 = 0, read_only: bool = false, builtin: u32 = 0 }
+// The engine resource of a built-in texture binding, or 0 when an app texture fills the slot.
+pub fn Binding.builtinResource(binding: Binding) -> u32 {
+    if binding.builtin != BUILTIN_TEXTURE_SOURCE { 0 }
+    else if binding.kind == TEXTURE_2D { three.gpu.dfgView().id }
+    else if binding.kind == SAMPLER { three.gpu.dfgSampler().id }
+    else { 0 }
+}
 // One uniform in the buffer of its group. `count` is 0 for a single value.
 @derive(Copy) pub struct Member { group: u32, slot: u32, offset: u32, type: u32, count: u32 }
 
@@ -130,6 +139,8 @@ priv struct Builder {
     rows: u32 = 0
     row_in_fragment: bool = false
     material_in_fragment: bool = false
+    // Inverse matrix helpers that the module needs: 1 mat2, 2 mat3, 4 mat4.
+    inverses: u32 = 0
     storage_stages: Vec<u32> = []
     // A compute shader: the workgroup size, and whether it enables the subgroup functions.
     workgroup: [u32; 3] = [64, 1, 1]
@@ -142,6 +153,31 @@ priv fn Graph.number(g: Graph, id: u32) -> u64 {
     if id != 0 && at < g.cache.seen.len() && g.cache.seen[at] == g.cache.walk { g.cache.local[at].to_u64() } else { 0 }
 }
 priv fn Graph.type_of(g: Graph, b: Builder, id: u32) -> u32 { b.types[g.number(id)] }
+// The candidate of an Overload row that the type of `row.a` picks.
+priv fn Graph.overloaded(g: Graph, b: Builder, row: Row) -> u32 {
+    let count = row.c / 2
+    if count == 0 { return 0 }
+    let probe = g.type_of(b, row.a)
+    let chosen = g.links[row.b.to_u64()]
+    if row.d == 0 {
+        // r188 ConvertNode: the last type of the same length, else the first.
+        for i: u32 in 0..count {
+            let target = g.type_of(b, g.links[(row.b + 2 * i + 1).to_u64()])
+            if type_length(target) == type_length(probe) { chosen = g.links[(row.b + 2 * i).to_u64()] }
+        }
+    } else {
+        // r188 FunctionOverloadingNode: the first candidate whose input type matches.
+        let found = false
+        for i: u32 in 0..count {
+            let target = g.type_of(b, g.links[(row.b + 2 * i + 1).to_u64()])
+            if !found && target == probe { chosen = g.links[(row.b + 2 * i).to_u64()]; found = true }
+        }
+    }
+    chosen
+}
+priv fn bitcast_name(name: str) -> bool {
+    name == "bitcast" || name == "floatBitsToInt" || name == "floatBitsToUint" || name == "intBitsToFloat" || name == "uintBitsToFloat"
+}
 
 // ---------- types of nodes ----------
 priv const SYMBOLS: [str; 21] = ["+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "^^", "!", "&", "|", "^", "~", "<<", ">>"]
@@ -167,6 +203,7 @@ priv fn Graph.operation(g: Graph, row: Row) -> str {
         .Loop | .Range => "Loop"
         .Discard => "Discard"
         .Call => "call"
+        .Overload => "overload"
         .Storage => "storage"
         .Workgroup => "workgroupArray"
         .Atomic | .Subgroup => g.names[row.d.to_u64()].clone()
@@ -231,7 +268,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
         .Operator => if row.d == NOT || row.d == BIT_NOT { 1 } else { 2 }
         .Element | .Assign | .Select => 2
         .Convert | .Split | .Member | .Varying | .Var | .If => 1
-        .Math | .Atomic => 1
+        .Math | .Overload | .Atomic => 1
         .Rotate => 2
         _ => 0
     }
@@ -266,20 +303,45 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
             operator_type(row.d, a, second, g.promoted(b, [row.a, row.b]))
         }
         .Math => {
-            let whole = g.names[row.d.to_u64()] == "transpose" || g.names[row.d.to_u64()] == "determinant"
+            let method = g.names[row.d.to_u64()].clone()
+            if bitcast_name(method) {
+                if !is_plain(a) { b.fail("$name(): cannot use ${type_name(a)}"); return FLOAT }
+                if method == "bitcast" {
+                    if row.type == 0 { b.fail("bitcast(): needs a type"); return UINT }
+                    if type_length(row.type) != type_length(a) { b.fail("bitcast(): ${type_name(a)} and ${type_name(row.type)} have different sizes"); return row.type }
+                    return row.type
+                }
+                if method == "floatBitsToInt" { return with_component(a, 1) }
+                if method == "floatBitsToUint" { return with_component(a, 2) }
+                return with_component(a, 0)
+            }
+            let whole = method == "transpose" || method == "determinant" || method == "inverse" || method == "transformDirection"
             for operand in [row.a, row.b, row.c] {
                 let t = g.type_of(b, operand)
                 if operand != 0 && !(is_plain(t) || whole && is_matrix(t)) { b.fail("$name(): cannot use ${type_name(t)}"); return FLOAT }
+            }
+            if method == "inverse" {
+                if !is_matrix(a) { b.fail("inverse(): needs a matrix, got ${type_name(a)}"); return FLOAT }
+                return a
+            }
+            if method == "transformDirection" {
+                let second = g.type_of(b, row.b)
+                if !(is_matrix(a) || is_matrix(second)) { b.fail("transformDirection(): needs a matrix"); return VEC3 }
+                return VEC3
             }
             let type = g.input_type(b, row)
             if shape(type) == 1 && (name == "normalize" || name == "dot" || name == "cross") { b.fail("$name(): needs a vector, got ${type_name(a)}") }
             if row.type != 0 { row.type } else { type }
         }
-        .Convert => {
-            let fine = is_plain(a) && is_plain(row.type) || is_matrix(a) && is_matrix(row.type) && a >= row.type
-            if !fine { b.fail("$name(): cannot convert ${type_name(a)}") }
-            row.type
+        .Overload => {
+            let chosen = g.overloaded(b, row)
+            if chosen == 0 { b.fail("overload(): needs a candidate"); return FLOAT }
+            let type = g.type_of(b, chosen)
+            if type == 0 { b.fail("overload(): the chosen candidate has no value") }
+            type
         }
+        // Checked where it is written: an Overload also holds the conversions that it does not pick.
+        .Convert => row.type
         .Join => {
             let total: u32 = 0
             for i: u32 in 0..row.c {
@@ -788,17 +850,62 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             "$x ${SYMBOLS[op.to_u64()]} $y"
         }
         .Math => {
-            let input = if g.names[row.d.to_u64()] == "cross" { VEC3 } else { g.input_type(b, row) }
-            let text = "${g.names[row.d.to_u64()]}(${g.expression(mut b, mut s, row.a, input)}"
+            let method = g.names[row.d.to_u64()].clone()
+            if method == "bitcast" {
+                let input = g.type_of(b, row.a)
+                return "bitcast<${wgsl(type)}>(${g.expression(mut b, mut s, row.a, input)})"
+            }
+            if method == "floatBitsToInt" || method == "floatBitsToUint" || method == "intBitsToFloat" || method == "uintBitsToFloat" {
+                let comp: u32 = if method == "intBitsToFloat" || method == "uintBitsToFloat" { 0 }
+                    else if method == "floatBitsToInt" { 1 } else { 2 }
+                let input: u32 = if method == "uintBitsToFloat" { 2 } else if method == "intBitsToFloat" { 1 } else { 0 }
+                let from = g.type_of(b, row.a)
+                return "bitcast<${wgsl(type)}>(${g.expression(mut b, mut s, row.a, with_component(from, input))})"
+            }
+            if method == "inverse" {
+                let helper = if type == MAT2 { b.inverses |= 1; "tsl_inverse_mat2" }
+                    else if type == MAT3 { b.inverses |= 2; "tsl_inverse_mat3" }
+                    else { b.inverses |= 4; "tsl_inverse_mat4" }
+                return "$helper(${g.expression(mut b, mut s, row.a, type)})"
+            }
+            if method == "transformDirection" {
+                let second = g.type_of(b, row.b)
+                let mat = if is_matrix(a) { row.a } else { row.b }
+                let dir = if is_matrix(a) { row.b } else { row.a }
+                let m = g.expression(mut b, mut s, mat, if is_matrix(a) { a } else { second })
+                let d = g.expression(mut b, mut s, dir, VEC3)
+                let n = shape(if is_matrix(a) { a } else { second }) - 3
+                if n == 4 { return "normalize(($m * vec4<f32>(vec3<f32>($d), 0.0)).xyz)" }
+                if n == 2 { return "normalize(vec3<f32>($m * vec2<f32>(($d).xy), 0.0))" }
+                return "normalize($m * vec3<f32>($d))"
+            }
+            if (method == "dpdx" || method == "dpdy" || method == "fwidth") && s.stage != FRAGMENT {
+                b.fail("$method(): only a fragment shader has derivatives")
+                return "0.0"
+            }
+            let input = if method == "cross" { VEC3 } else { g.input_type(b, row) }
+            if method == "mix" && row.c != 0 {
+                let thirdNode = g.type_of(b, row.c)
+                if shape(thirdNode) > 1 && component(thirdNode) == 3 {
+                    let x = g.expression(mut b, mut s, row.a, input)
+                    let y = g.expression(mut b, mut s, row.b, input)
+                    let cond = g.expression(mut b, mut s, row.c, with_component(input, 3))
+                    return "select($x, $y, $cond)"
+                }
+            }
+            let call = if method == "atan" && row.b != 0 { "atan2" } else { method }
+            let text = "$call(${g.expression(mut b, mut s, row.a, input)}"
             if row.b != 0 { text.push(", "); text.push(g.expression(mut b, mut s, row.b, input)) }
             if row.c != 0 {
-                let third = if (g.names[row.d.to_u64()] == "mix" || g.names[row.d.to_u64()] == "refract") && shape(g.type_of(b, row.c)) == 1 { FLOAT } else { input }
+                let thirdNode = g.type_of(b, row.c)
+                let third = if (method == "mix" || method == "refract") && shape(thirdNode) == 1 { FLOAT } else { input }
                 text.push(", ")
                 text.push(g.expression(mut b, mut s, row.c, third))
             }
             text.push(")")
             text
         }
+        .Overload => g.expression(mut b, mut s, g.overloaded(b, row), type)
         // r188 RotateNode: a vec2 position turns by the 2x2 sine and cosine matrix that rotateUV uses;
         // a vec3 position by the three Euler matrices of the order.
         .Rotate => {
@@ -818,7 +925,12 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let m2 = axis_text(order, 2, x, y, z)
             "($m0 * $m1 * $m2 * vec4<f32>($p, 1.0)).xyz"
         }
-        .Convert => g.expression(mut b, mut s, row.a, type)
+        .Convert => {
+            let a = g.type_of(b, row.a)
+            let fine = is_plain(a) && is_plain(row.type) || is_matrix(a) && is_matrix(row.type) && a >= row.type
+            if !fine { b.fail("${type_name(row.type)}(): cannot convert ${type_name(a)}") }
+            g.expression(mut b, mut s, row.a, type)
+        }
         .Join | .Array | .Struct => {
             let text = "${wgsl(type)}("
             for i: u32 in 0..row.c {
@@ -1343,6 +1455,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
     g.layout(b, mut program, mut code, shader.compute != NONE, kernel)
     code.push_bytes(b.globals.view_of())
     code.push_bytes(b.functions.view_of())
+    math_helpers(b.inverses, mut code)
     code.push_bytes(main.view_of())
     program.code = code.into_str_lossy()
     program
@@ -1383,6 +1496,74 @@ priv fn Graph.place_instance(g: Graph, mut b: Builder, mut v: Scope) {
     v.line("let turn = mat3x3<f32>(deform[0].xyz, deform[1].xyz, deform[2].xyz);")
     // r188 transformNormal for an instance.
     v.line(if skinned { "$normal = turn * $normal;" } else { "$normal = turn * ($normal / vec3<f32>(dot(turn[0], turn[0]), dot(turn[1], turn[1]), dot(turn[2], turn[2])));" })
+}
+
+// WGSL functions that MathNode.js also adds, from WGSLNodeBuilder.js's polyfills. See ../../core/LICENSE-three.
+priv fn math_helpers(used: u32, mut code: std.bytes.Bytes) {
+    if used & 1 != 0 {
+        code.push_str(r#"fn tsl_inverse_mat2( m : mat2x2<f32> ) -> mat2x2<f32> {
+	let det = m[ 0 ][ 0 ] * m[ 1 ][ 1 ] - m[ 0 ][ 1 ] * m[ 1 ][ 0 ];
+	return mat2x2<f32>( m[ 1 ][ 1 ], - m[ 0 ][ 1 ], - m[ 1 ][ 0 ], m[ 0 ][ 0 ] ) * ( 1.0 / det );
+}
+"#)
+    }
+    if used & 2 != 0 {
+        code.push_str(r#"fn tsl_inverse_mat3( m : mat3x3<f32> ) -> mat3x3<f32> {
+	let a00 = m[ 0 ][ 0 ]; let a01 = m[ 0 ][ 1 ]; let a02 = m[ 0 ][ 2 ];
+	let a10 = m[ 1 ][ 0 ]; let a11 = m[ 1 ][ 1 ]; let a12 = m[ 1 ][ 2 ];
+	let a20 = m[ 2 ][ 0 ]; let a21 = m[ 2 ][ 1 ]; let a22 = m[ 2 ][ 2 ];
+	let b01 = a22 * a11 - a12 * a21;
+	let b11 = - a22 * a10 + a12 * a20;
+	let b21 = a21 * a10 - a11 * a20;
+	let det = a00 * b01 + a01 * b11 + a02 * b21;
+	return mat3x3<f32>(
+		b01, ( - a22 * a01 + a02 * a21 ), ( a12 * a01 - a02 * a11 ),
+		b11, ( a22 * a00 - a02 * a20 ), ( - a12 * a00 + a02 * a10 ),
+		b21, ( - a21 * a00 + a01 * a20 ), ( a11 * a00 - a01 * a10 )
+	) * ( 1.0 / det );
+}
+"#)
+    }
+    if used & 4 != 0 {
+        code.push_str(r#"fn tsl_inverse_mat4( m : mat4x4<f32> ) -> mat4x4<f32> {
+	let a00 = m[ 0 ][ 0 ]; let a01 = m[ 0 ][ 1 ]; let a02 = m[ 0 ][ 2 ]; let a03 = m[ 0 ][ 3 ];
+	let a10 = m[ 1 ][ 0 ]; let a11 = m[ 1 ][ 1 ]; let a12 = m[ 1 ][ 2 ]; let a13 = m[ 1 ][ 3 ];
+	let a20 = m[ 2 ][ 0 ]; let a21 = m[ 2 ][ 1 ]; let a22 = m[ 2 ][ 2 ]; let a23 = m[ 2 ][ 3 ];
+	let a30 = m[ 3 ][ 0 ]; let a31 = m[ 3 ][ 1 ]; let a32 = m[ 3 ][ 2 ]; let a33 = m[ 3 ][ 3 ];
+	let b00 = a00 * a11 - a01 * a10;
+	let b01 = a00 * a12 - a02 * a10;
+	let b02 = a00 * a13 - a03 * a10;
+	let b03 = a01 * a12 - a02 * a11;
+	let b04 = a01 * a13 - a03 * a11;
+	let b05 = a02 * a13 - a03 * a12;
+	let b06 = a20 * a31 - a21 * a30;
+	let b07 = a20 * a32 - a22 * a30;
+	let b08 = a20 * a33 - a23 * a30;
+	let b09 = a21 * a32 - a22 * a31;
+	let b10 = a21 * a33 - a23 * a31;
+	let b11 = a22 * a33 - a23 * a32;
+	let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+	return mat4x4<f32>(
+		a11 * b11 - a12 * b10 + a13 * b09,
+		a02 * b10 - a01 * b11 - a03 * b09,
+		a31 * b05 - a32 * b04 + a33 * b03,
+		a22 * b04 - a21 * b05 - a23 * b03,
+		a12 * b08 - a10 * b11 - a13 * b07,
+		a00 * b11 - a02 * b08 + a03 * b07,
+		a32 * b02 - a30 * b05 - a33 * b01,
+		a20 * b05 - a22 * b02 + a23 * b01,
+		a10 * b10 - a11 * b08 + a13 * b06,
+		a01 * b08 - a00 * b10 - a03 * b06,
+		a30 * b04 - a31 * b02 + a33 * b00,
+		a21 * b02 - a20 * b04 - a23 * b00,
+		a11 * b07 - a10 * b09 - a12 * b06,
+		a00 * b09 - a01 * b07 + a02 * b06,
+		a31 * b01 - a30 * b03 - a32 * b00,
+		a20 * b03 - a21 * b01 + a22 * b00
+	) * ( 1.0 / det );
+}
+"#)
+    }
 }
 
 priv fn Builder.interstage(mut b: Builder, i: u64) -> str {
@@ -1443,8 +1624,10 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         let depth = b.depths.contains(i)
         code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else { "texture_2d<f32>" }};\n")
         code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : ${if depth { "sampler_comparison" } else { "sampler" }};\n")
-        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if depth { DEPTH_ARRAY } else { TEXTURE_2D }, visibility, slot: first + i })
-        program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: if depth { COMPARISON } else { SAMPLER }, visibility, slot: first + i })
+        let source = g.cache.textures[i.to_u64()]
+        let builtin = if source >= BUILTIN_TEXTURE_SOURCE { source } else { 0 }
+        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if depth { DEPTH_ARRAY } else { TEXTURE_2D }, visibility, slot: first + i, builtin })
+        program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: if depth { COMPARISON } else { SAMPLER }, visibility, slot: first + i, builtin })
     }
     // Storage buffers: group 3, one binding for each buffer. As in r188, a vertex or fragment shader only reads them,
     // except the atomic buffers of a fragment shader.
