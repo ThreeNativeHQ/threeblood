@@ -2,7 +2,7 @@
 
 **Closed:** 2026-12-28 at `56b301f`, PR #8, archived to `done/`.
 
-**Status:** DONE — 2026-12-28. Every phase and acceptance box verified.
+**Status:** DONE — 2026-12-28. Every acceptance box passes locally. Two review findings are open, see below.
 **Priority:** P1 — Every material, light and effect is a node graph, so this decides how fast the port can grow.
 **Complexity:** 9 (HIGH)
 **Owner:** ThreeBlood engineering
@@ -41,6 +41,13 @@ A node is a `Copy` handle: an index in one graph arena on `std.web.root(4)`. One
 - [x] AC-4 [local] A changed uniform value keeps the pipeline key, and a changed graph changes it. — proof: `node test/graphs.mjs` — Evidence: 4 equal graphs with other uniform values share one key. 22 different graphs and render states have 22 keys.
 - [x] AC-5 [local] A type error names the wrong operation. — proof: `node test/graphs.mjs` — Evidence: 30 wrong graphs. Each error names its operation, such as `TSL: mul(): cannot combine mat4 and mat3`.
 - [x] AC-6 [local] Building the standard material graph takes at most 1 ms at p50, and a cached lookup allocates no memory. — proof: `node test/graphs.mjs` — Evidence: 0.189 ms p50 and 0.248 ms p95 for 201 builds, with recording, in Node 20 on the desktop at load 6.5. 1000 cached lookups with a changed uniform make 0 allocations.
+
+## Open review findings
+
+The third review of `0f4b375` was a REJECT. These defects are not fixed.
+
+- A `mat2` uniform array after a scalar in one group gives invalid WGSL. The member needs `@align(16)`, and a test must compare it with r188.
+- `uniformArray` copies its values once. r188 reads the source array again for each render. A change needs a way into the existing values without a new pipeline key, with a test.
 
 ## Decisions
 
