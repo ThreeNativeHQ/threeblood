@@ -1069,7 +1069,9 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         // r188 WebGPUBackend: a number of invocations makes a one-dimensional grid of workgroups.
         let size = b.workgroup[0] * b.workgroup[1] * b.workgroup[2]
         let groups = if row.b == 0 { 0 } else { (row.b + size - 1) / size }
-        dispatch = [std.num.max(groups, 1), 1, 1]
+        // r188 WebGPUBackend: above the device's maxComputeWorkgroupsPerDimension (65535 in WebGPU) the grid goes 2D.
+        let max = 65535
+        dispatch = if groups > max { [max, (groups - 1) / max + 1, 1] } else { [std.num.max(groups, 1), 1, 1] }
         let s = b.scope(COMPUTE, 0)
         g.prelude(mut b, mut s, [row.a], 0)
         // r188: a barrier or a subgroup call needs uniform control flow, so no early return goes in front of it.
@@ -1199,7 +1201,8 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         for i: u64 in 0..g.cache.storages.len() {
             let row = g.rows[g.cache.storages[i].to_u64()]
             let element = if row.c & 1 != 0 { "atomic<${wgsl(row.type)}>" } else { wgsl(row.type) }
-            code.push_str("@group(3) @binding($i) var<storage, read_write> s$i : array<$element>;\n")
+            let access = if row.c & 2 != 0 { "read" } else { "read_write" }
+            code.push_str("@group(3) @binding($i) var<storage, $access> s$i : array<$element>;\n")
             let stride = (size_of(row.type) + align_of(row.type) - 1) / align_of(row.type) * align_of(row.type)
             program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility: COMPUTE, slot: i.to_u32(), size: row.b * stride })
             program.storage_types.push(row.type)
