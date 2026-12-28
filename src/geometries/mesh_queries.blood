@@ -1,0 +1,138 @@
+// Port of three r188 Mesh vertex queries and InstancedMesh bounds (PRD-014 part c). See LICENSE-three.
+namespace three
+
+// The r188 target types of Mesh.getVertexAttribute: Vector2, Vector3 and Vector4.
+pub trait VertexTarget {
+    fn vertexFromAttribute(target: Self, attribute: BufferAttribute, index: f64) -> Self;
+    fn vertexZero(target: Self) -> Self;
+    fn vertexAdd(target: Self, value: Self) -> Self;
+    fn vertexSub(target: Self, value: Self) -> Self;
+    fn vertexScaleAdd(target: Self, value: Self, scale: f64) -> Self;
+}
+
+impl VertexTarget for Vector2 {
+    fn vertexFromAttribute(target: Vector2, attribute: BufferAttribute, index: f64) -> Vector2 {
+        let _ = target
+        Vector2 { x: attribute.getX(index), y: attribute.getY(index) }
+    }
+    fn vertexZero(target: Vector2) -> Vector2 { let _ = target; Vector2 { x: 0.0, y: 0.0 } }
+    fn vertexAdd(target: Vector2, value: Vector2) -> Vector2 { Vector2 { x: target.x + value.x, y: target.y + value.y } }
+    fn vertexSub(target: Vector2, value: Vector2) -> Vector2 { Vector2 { x: target.x - value.x, y: target.y - value.y } }
+    fn vertexScaleAdd(target: Vector2, value: Vector2, scale: f64) -> Vector2 {
+        Vector2 { x: target.x + value.x * scale, y: target.y + value.y * scale }
+    }
+}
+
+impl VertexTarget for Vector3 {
+    fn vertexFromAttribute(target: Vector3, attribute: BufferAttribute, index: f64) -> Vector3 {
+        let _ = target
+        Vector3 { x: attribute.getX(index), y: attribute.getY(index), z: attribute.getZ(index) }
+    }
+    fn vertexZero(target: Vector3) -> Vector3 { let _ = target; Vector3 { x: 0.0, y: 0.0, z: 0.0 } }
+    fn vertexAdd(target: Vector3, value: Vector3) -> Vector3 {
+        Vector3 { x: target.x + value.x, y: target.y + value.y, z: target.z + value.z }
+    }
+    fn vertexSub(target: Vector3, value: Vector3) -> Vector3 {
+        Vector3 { x: target.x - value.x, y: target.y - value.y, z: target.z - value.z }
+    }
+    fn vertexScaleAdd(target: Vector3, value: Vector3, scale: f64) -> Vector3 {
+        Vector3 { x: target.x + value.x * scale, y: target.y + value.y * scale, z: target.z + value.z * scale }
+    }
+}
+
+impl VertexTarget for Vector4 {
+    fn vertexFromAttribute(target: Vector4, attribute: BufferAttribute, index: f64) -> Vector4 {
+        let _ = target
+        Vector4 { x: attribute.getX(index), y: attribute.getY(index), z: attribute.getZ(index), w: attribute.getW(index) }
+    }
+    fn vertexZero(target: Vector4) -> Vector4 { let _ = target; Vector4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 } }
+    fn vertexAdd(target: Vector4, value: Vector4) -> Vector4 {
+        Vector4 { x: target.x + value.x, y: target.y + value.y, z: target.z + value.z, w: target.w + value.w }
+    }
+    fn vertexSub(target: Vector4, value: Vector4) -> Vector4 {
+        Vector4 { x: target.x - value.x, y: target.y - value.y, z: target.z - value.z, w: target.w - value.w }
+    }
+    fn vertexScaleAdd(target: Vector4, value: Vector4, scale: f64) -> Vector4 {
+        Vector4 { x: target.x + value.x * scale, y: target.y + value.y * scale, z: target.z + value.z * scale, w: target.w + value.w * scale }
+    }
+}
+
+// r188 Mesh.updateMorphTargets. InstancedMesh overrides it with an empty method in r188.
+pub fn Object3D.updateMorphTargets(mesh: Object3D) {
+    if mesh.isInstancedMesh() { return }
+    let morphAttributes = mesh.geometry().morphAttributes()
+    let keys = morphAttributes.keys()
+    if keys.len() == 0 { return }
+    let attrs = morphAttributes.get_cloned_str(keys[0]) ?? Vec.new()
+    let influences: Vec<f64> = Vec.with_capacity(attrs.len())
+    let dictionary: Map<str, u32> = Map.new()
+    for m: u64 in 0..attrs.len() {
+        let attribute = attrs[m]
+        let name = attribute.name()
+        let key = if name.len > 0 { name } else { "${m}" }
+        influences.push(0.0)
+        dictionary.insert(key, m.to_u32())
+    }
+    mesh.setMorphTargetInfluences(.Some(influences))
+    mesh.setMorphTargetDictionary(.Some(dictionary))
+}
+
+// r188 Mesh.getVertexAttribute: the attribute at index, plus the morph target influences.
+pub fn Object3D.getVertexAttribute<T: VertexTarget>(mesh: Object3D, name: str, index: f64, target: T) -> T {
+    let geometry = mesh.geometry()
+    let attribute: BufferAttribute = present(geometry.getAttribute(name))
+    let morphAttribute: Option<Vec<BufferAttribute>> = geometry.morphAttributes().get_cloned_str(name)
+    let morphTargetsRelative = geometry.morphTargetsRelative()
+    let out = T.vertexFromAttribute(target, attribute, index)
+    let morphInfluences = mesh.morphTargetInfluences()
+    if morphAttribute is .Some(list) && morphInfluences is .Some(influences) {
+        let acc = T.vertexZero(out)
+        for i: u64 in 0..list.len() {
+            let influence = if i < influences.len() { influences[i] } else { std.f64.NAN }
+            if influence == 0.0 { continue }
+            let temp = T.vertexFromAttribute(out, list[i], index)
+            if morphTargetsRelative {
+                acc = T.vertexScaleAdd(acc, temp, influence)
+            } else {
+                acc = T.vertexScaleAdd(acc, T.vertexSub(temp, out), influence)
+            }
+        }
+        return T.vertexAdd(out, acc)
+    }
+    out
+}
+
+pub fn Object3D.getVertexPosition(mesh: Object3D, index: f64, target: Vector3) -> Vector3 {
+    mesh.getVertexAttribute("position", index, target)
+}
+
+// r188 InstancedMesh.boundingSphere: null until computeBoundingSphere() sets it.
+pub fn Object3D.boundingSphere(mesh: Object3D) -> Option<Sphere> {
+    let at = partOf(mesh, INSTANCED)
+    if get64(at+160) == 0 { return .None }
+    .Some(Sphere {
+        center: Vector3 { x: std.web.load<f64>(at+168), y: std.web.load<f64>(at+176), z: std.web.load<f64>(at+184) },
+        radius: std.web.load<f64>(at+192),
+    })
+}
+
+pub fn Object3D.computeBoundingSphere(mesh: Object3D) {
+    let at = partOf(mesh, INSTANCED)
+    let geometry = mesh.geometry()
+    if geometry.boundingSphere() is .None { geometry.computeBoundingSphere() }
+    let source = geometry.boundingSphere() ?? BoundingSphere.new()
+    let sphere = Sphere.new()
+    let _ = sphere.makeEmpty()
+    let m = Matrix4.new()
+    for i: u32 in 0..mesh.count() {
+        mesh.getMatrixAt(i, mut m)
+        let one = Sphere { center: source.center, radius: source.radius }
+        let _ = one.applyMatrix4(m)
+        let _ = sphere.union(one)
+    }
+    std.web.store<f64>(at+168, sphere.center.x)
+    std.web.store<f64>(at+176, sphere.center.y)
+    std.web.store<f64>(at+184, sphere.center.z)
+    std.web.store<f64>(at+192, sphere.radius)
+    put64(at+160, 1)
+}

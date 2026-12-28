@@ -1180,6 +1180,13 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     if sameType && sourceShape is .Some(sh) {
         if !retainedSourceReaches(sh, g.ptr) { keepShape = true }
     }
+    let copiedShape: Option<ShapeParameters> = if sameType && keepShape {
+        match sourceShape {
+            .Some(sh) => .Some(shapeParametersCopy(sh)),
+            .None => .None,
+        }
+    } else { .None }
+    let copiedParams: Option<BoxGeometryParameters> = if sameType { paramsCopy(sourceParams) } else { .None }
     if newIndex is .Some(a) { attrRetain(a) }
     retainAttrMap(newAttrs)
     retainMorphMap(newMorphs)
@@ -1202,26 +1209,8 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         if s.isInstanced {
             s.instanceCount = geomEdit(source) { src => src.instanceCount }
         }
-        if sameType {
-            match sourceShape {
-                .Some(sh) => {
-                    if keepShape {
-                        s.shapeParameters = .Some(shapeParametersCopy(sh))
-                        s.parameters = paramsCopy(sourceParams)
-                    } else {
-                        s.shapeParameters = .None
-                        s.parameters = .None
-                    }
-                }
-                .None => {
-                    s.shapeParameters = .None
-                    s.parameters = paramsCopy(sourceParams)
-                }
-            }
-        } else {
-            s.shapeParameters = .None
-            s.parameters = .None
-        }
+        s.shapeParameters = copiedShape.clone()
+        s.parameters = copiedParams.clone()
     }
     if oldIndex is .Some(a) { attrReleaseRef(a, true) }
     releaseAttrMap(oldAttrs)
@@ -1244,12 +1233,19 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     }
     let sourceInstanced = geomEdit(g) { s => s.isInstanced }
     let sourceCount = geomEdit(g) { s => s.instanceCount }
+    let copiedShape: Option<ShapeParameters> = if keepShape {
+        match sourceShape {
+            .Some(sh) => .Some(shapeParametersCopy(sh)),
+            .None => .None,
+        }
+    } else { .None }
+    let copiedParams: Option<BoxGeometryParameters> = if sourceParams is .Some(_) { paramsCopy(sourceParams) } else { .None }
     geomEdit(copy) { s =>
         s.typeName = sourceType.clone()
         s.isInstanced = sourceInstanced
         if sourceInstanced { s.instanceCount = sourceCount }
-        if sourceParams is .Some(_) { s.parameters = paramsCopy(sourceParams) }
-        if keepShape && sourceShape is .Some(sh) { s.shapeParameters = .Some(shapeParametersCopy(sh)) }
+        if copiedParams is .Some(_) { s.parameters = copiedParams.clone() }
+        s.shapeParameters = copiedShape.clone()
     }
     if keepShape && sourceShape is .Some(sh) { shapeParametersRetain(sh) }
     copy
@@ -1288,6 +1284,12 @@ priv fn shapeParametersCopy(source: ShapeParameters) -> ShapeParameters {
             tubularSegments: t.tubularSegments, radius: t.radius, radialSegments: t.radialSegments, closed: t.closed,
             tangents: t.tangents.clone(), normals: t.normals.clone(), binormals: t.binormals.clone(), ownsPath: t.ownsPath,
         })
+        .ShapeGeometry(v) => .ShapeGeometry(ShapeGeometryData {
+            shapes: copyShapeList(v.shapes, v.ownsShapes), curveSegments: v.curveSegments, many: v.many, ownsShapes: v.ownsShapes,
+        })
+        .Extrude(v) => .Extrude(ExtrudeGeometryData {
+            shapes: copyShapeList(v.shapes, v.ownsShapes), options: v.options.clone(), ownsShapes: v.ownsShapes,
+        })
         other => other.clone()
     }
 }
@@ -1305,7 +1307,24 @@ priv fn shapeParametersRelease(sp: ShapeParameters) {
         .Edges(p) => geometryRelease(p.held)
         .Wireframe(p) => geometryRelease(p.held)
         .Tube(t) => if t.ownsPath { Curve.dispose(t.path) }
+        .ShapeGeometry(v) => if v.ownsShapes { disposeShapes(v.shapes) }
+        .Extrude(v) => if v.ownsShapes { disposeShapes(v.shapes) }
         _ => {}
+    }
+}
+
+// A copied geometry keeps its own copy of the constructor-made Shape; app-given shapes stay shared.
+priv fn copyShapeList(shapes: Vec<Shape>, owned: bool) -> Vec<Shape> {
+    let out: Vec<Shape> = Vec.with_capacity(shapes.len())
+    for i: u64 in 0..shapes.len() {
+        if owned { out.push(Shape.duplicate(shapes[i])) } else { out.push(shapes[i]) }
+    }
+    out
+}
+
+priv fn disposeShapes(shapes: Vec<Shape>) {
+    for s in shapes {
+        if shapeCurveAlive(s) { Shape.dispose(s) }
     }
 }
 
@@ -1629,6 +1648,17 @@ priv fn pushShapeParameters(mut out: str, sp: ShapeParameters) {
             pushFieldNum(mut out, "radius", p.radius)
             pushFieldNum(mut out, "radialSegments", p.radialSegments)
             pushFieldBool(mut out, "closed", p.closed)
+        }
+        .ShapeGeometry(p) => {
+            pushFieldName(mut out, "shapes")
+            pushShapeUuids(mut out, p.shapes)
+            pushFieldNum(mut out, "curveSegments", p.curveSegments)
+        }
+        .Extrude(p) => {
+            pushFieldName(mut out, "shapes")
+            pushShapeUuids(mut out, p.shapes)
+            pushFieldName(mut out, "options")
+            pushExtrudeOptionsJson(mut out, p.options)
         }
     }
 }
