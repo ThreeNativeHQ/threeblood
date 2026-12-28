@@ -389,5 +389,46 @@ pub fn cull(glb: [u8], mut out: [f64]) -> u64 {
         vector3(mut t, copies.getVertexAttribute("normal", i, three.Vector3 {}))
         vector2(mut t, panel.getVertexAttribute("uv", i, three.Vector2 {}))
     }
+    // The public bounds decide first. Each step picks the instances, the glTF panel and the glTF skinned mesh from the front.
+    let away = three.Sphere.new(three.Vector3.new(500.0, 0.0, 0.0), 1.0)
+    let farBox = three.Box3.new(three.Vector3.new(500.0, 0.0, 0.0), three.Vector3.new(501.0, 1.0, 1.0))
+    let fresh = three.InstancedMesh.new(geometry, material, 1)
+    fresh.setMatrixAt(0, m.makeTranslation(0.0, 0.0, 0.0))
+    let nothing: Option<three.Sphere> = .None
+    let noBox: Option<three.Box3> = .None
+    for step: u32 in 0..12 {
+        if step == 1 { fresh.setMatrixAt(0, m.makeTranslation(40.0, 0.0, 0.0)) }
+        if step == 2 { fresh.computeBoundingSphere() }
+        if step == 3 { fresh.setBoundingSphere(.Some(away)) }
+        if step == 4 { fresh.setBoundingSphere(nothing) }
+        if step == 5 { geometry.setBoundingSphere(.Some(three.BoundingSphere { center: three.Vector3.new(500.0, 0.0, 0.0), radius: 1.0 })) }
+        if step == 6 { geometry.setBoundingSphere(.None) }
+        if step == 7 { geometry.setBoundingBox(.Some(farBox)) }
+        if step == 8 { geometry.setBoundingBox(.None); if scene.getObjectByName("BoneA") is .Some(bone) { bone.position.x += 30.0 } }
+        if step == 9 { skin.computeBoundingSphere() }
+        if step == 10 { skin.setBoundingBox(.Some(farBox)) }
+        if step == 11 { skin.setBoundingBox(noBox); skin.setBoundingSphere(.Some(away)) }
+        scene.updateMatrixWorld(true)
+        fresh.updateMatrixWorld(true)
+        for node in [fresh, panel, skin] {
+            let hits = 0u64
+            for dx in [0.0f64, 30.0, 40.0] {
+                // Through the middle of the first triangle of the mesh, as it is in the world.
+                let at = three.Vector3.new(0.1, -0.1, 0.0)
+                if node == skin {
+                    at = node.getVertexPosition(0.0, three.Vector3 {})
+                    let _ = at.add(node.getVertexPosition(1.0, three.Vector3 {}))
+                    let _ = at.add(node.getVertexPosition(2.0, three.Vector3 {}))
+                    let _ = at.multiplyScalar(1.0/3.0)
+                } else { at.x += dx }
+                let _ = at.applyMatrix4(node.matrixWorld)
+                let from = at
+                from.z += 5.0
+                let down = three.Vector3.new(0.0, 0.0, -1.0)
+                hits += three.Raycaster.new(from, down).intersectObject(node, false).len()
+            }
+            number(mut t, hits.to_f64())
+        }
+    }
     write(mut t, mut out)
 }

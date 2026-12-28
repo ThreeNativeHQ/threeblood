@@ -128,7 +128,8 @@ pub fn Object3D.raycast(object: Object3D, raycaster: Raycaster, mut intersects: 
     if hasState(object, MESH) {
         let materialSide = object.material().side()
         if hasState(object, INSTANCED) {
-            // r188 InstancedMesh.raycast raycasts a Mesh with matrixWorld * instanceMatrix per instance.
+            // r188 InstancedMesh.raycast: the sphere of all instances, then a Mesh with matrixWorld * instanceMatrix per instance.
+            if !rayReaches(raycaster, object) { return }
             for id: u64 in 0..object.count().to_u64() {
                 let instance = Matrix4.new()
                 let _ = object.getMatrixAt(id.to_u32(), mut instance)
@@ -155,12 +156,41 @@ priv fn rayTransform(m: Matrix4, v: Vector3, w: f64) -> Vector3 {
     Vector3.new(e[0]*v.x+e[4]*v.y+e[8]*v.z+e[12]*w, e[1]*v.x+e[5]*v.y+e[9]*v.z+e[13]*w, e[2]*v.x+e[6]*v.y+e[10]*v.z+e[14]*w)
 }
 
+// The public sphere of an instanced or a skinned mesh in local space. As in r188 the first use computes it, and it stays until
+// the app sets it or computes it again.
+priv fn meshSphere(mesh: Object3D) -> Sphere {
+    if mesh.boundingSphere() is .None { mesh.computeBoundingSphere() }
+    mesh.boundingSphere() ?? Sphere.new()
+}
+priv fn rayReaches(raycaster: Raycaster, mesh: Object3D) -> bool {
+    let sphere = meshSphere(mesh)
+    let _ = sphere.applyMatrix4(mesh.matrixWorld().get())
+    raycaster.ray.intersectsSphere(sphere)
+}
+
+// r188 Mesh.raycast and SkinnedMesh.raycast: the bounding sphere, the bounding box if there is one, then the triangles.
 priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, raycaster: Raycaster, materialSide: u32, mut intersects: Vec<Intersection>) {
+    let skinned = hasState(object, SKINNED)
+    if skinned { if !rayReaches(raycaster, object) { return } }
+    else {
+        let bounds = drawnSphere(geometry)
+        let sphere = Sphere { center: bounds.center, radius: bounds.radius }
+        let _ = sphere.applyMatrix4(world)
+        let ray = raycaster.ray
+        let _ = ray.recast(raycaster.near)
+        if !sphere.containsPoint(ray.origin) {
+            let near = Vector3 {}
+            if ray.intersectSphere(sphere, mut near) is .None { return }
+            let reach = raycaster.far-raycaster.near
+            if ray.origin.distanceToSquared(near) > reach*reach { return }
+        }
+    }
     let inverse = world
     let _ = inverse.invert()
     let local = raycaster.ray
     let _ = local.applyMatrix4(inverse)
-    let skinned = hasState(object, SKINNED)
+    let box = if skinned { object.boundingBox() } else { geometry.boundingBox() }
+    if box is .Some(b) && !local.intersectsBox(b) { return }
     let bones: Vec<Matrix4> = if skinned { rayRigBones(object) } else { Vec.new() }
     let bindInverse = if skinned { object.bindMatrixInverse().get() } else { inverse }
     if loaded(geometry) is .Some(data) {
@@ -274,22 +304,11 @@ priv fn rayPosed(mesh: Object3D, index: u64) -> Vector3 {
     Vector3.new(v.x, v.y, v.z)
 }
 
-// r188 Mesh.raycast: the bounding sphere, the bounding box if the app computed it, then the triangles of the draw range.
+// The triangles of the draw range.
 // A hit on a geometry without normals or uvs has zeros there, and undefined in r188.
 priv fn rayAttributes(geometry: BufferGeometry, skinned: bool, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
     let position = geometry.getAttribute("position")
     if position is .None { return }
-    let sphere = rayGeometrySphere(geometry, skinned, object)
-    let _ = sphere.applyMatrix4(world)
-    let ray = raycaster.ray
-    let _ = ray.recast(raycaster.near)
-    if !sphere.containsPoint(ray.origin) {
-        let near = Vector3 {}
-        if ray.intersectSphere(sphere, mut near) is .None { return }
-        let reach = raycaster.far-raycaster.near
-        if ray.origin.distanceToSquared(near) > reach*reach { return }
-    }
-    if !skinned && geometry.boundingBox() is .Some(box) && !local.intersectsBox(box) { return }
     let normal = geometry.getAttribute("normal")
     let uv = geometry.getAttribute("uv")
     let index = geometry.getIndex()
@@ -351,35 +370,9 @@ impl FrustumObject for ObjectSphere { fn worldBoundingSphere(o: Self) -> Sphere 
 pub fn Object3D.intersectsFrustum(object: Object3D, frustum: Frustum) -> bool {
     if !hasState(object, MESH) { return true }
     let geometry = object.geometry()
-    let local = if hasState(object, INSTANCED) {
-        if object.boundingSphere() is .None { object.computeBoundingSphere() }
-        object.boundingSphere() ?? Sphere.new()
-    } else { rayGeometrySphere(geometry, hasState(object, SKINNED), object) }
+    let local = if hasState(object, INSTANCED | SKINNED) { meshSphere(object) }
+        else { let sphere = drawnSphere(geometry); Sphere { center: sphere.center, radius: sphere.radius } }
     let world = local
     let _ = world.applyMatrix4(object.matrixWorld().get())
     frustum.intersectsObject(ObjectSphere { sphere: world })
-}
-
-// r188 geometry.boundingSphere, or Object3D.computeBoundingSphere for a skinned mesh, in local space.
-priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Object3D) -> Sphere {
-    if skinned { if loaded(geometry) is .Some(data) {
-        return data.edit { g =>
-            let words = g.vertices.view_of()
-            let stride: u64 = if g.skinned { 11 } else { 6 }
-            let bones = rayRigBones(object)
-            let inverse = object.bindMatrixInverse().get()
-            let sphere = Sphere.new()
-            for i: u64 in 0..words.len / stride {
-                let _ = sphere.expandByPoint(raySkinVertex(rayPosition(words,i,stride), 1.0, words, i, bones, inverse))
-            }
-            sphere
-        }
-    } }
-    if skinned && geometry.hasSkin() {
-        let sphere = Sphere.new()
-        for i: u64 in 0..vertexCount(object) { let _ = sphere.expandByPoint(rayPosed(object, i)) }
-        return sphere
-    }
-    let sphere = drawnSphere(geometry)
-    Sphere { center: sphere.center, radius: sphere.radius }
 }
