@@ -1,7 +1,8 @@
 // The rows of cases.blood in r188 TSL. Both files have the same names, order and code.
 export function cases(T, data) {
+  const { three: THREE } = data
   const {
-    Fn, If, Switch, vec2, vec3, vec4, uvec4, mat4, float, int, uint, assign, Var, Const, floor,
+    Fn, If, Switch, storage, vec2, vec3, vec4, uvec4, mat4, float, int, uint, assign, Var, Const, floor,
     instanceIndex, localId, globalId, workgroupId, numWorkgroups, subgroupSize,
     invocationLocalIndex, invocationSubgroupIndex, subgroupIndex,
     instancedArray, workgroupArray, computeKernel,
@@ -122,16 +123,38 @@ export function cases(T, data) {
       })().compute(64, [64])
       return { buffers: [{ node: out, type: 'vec4' }, { node: input, type: 'vec4' }], compute }
     },
-    // Two atomic wrappers of one buffer.
+    // toAtomic() changes the buffer itself: the alias made before it is atomic too.
     storageWrappers: () => {
       const out = instancedArray(64, 'uint'), counter = instancedArray(64, 'uint')
-      const c1 = counter.toAtomic(), c2 = counter.toAtomic()
+      const c1 = counter.toAtomic()
       const compute = Fn(() => {
         const i = instanceIndex
         out.element(i).assign(atomicAdd(c1.element(i), 1))
-        atomicAdd(c2.element(i), 2)
+        atomicAdd(counter.element(i), 2)
       })().compute(64, [64])
       return { buffers: [{ node: out, type: 'uint' }, { node: counter, type: 'uint' }], compute }
+    },
+    // 65 invocations over 64 wide workgroups: a variable of the prelude initialized from an atomic must not run in
+    // the padded invocation, so the counter counts 65.
+    storagePadded: () => {
+      const counter = instancedArray(1, 'uint').toAtomic(), out = instancedArray(65, 'uint')
+      const first = atomicAdd(counter.element(0), 1).toVar()
+      const compute = Fn(() => {
+        const i = instanceIndex
+        out.element(i).assign(i.add(first.mul(0)))
+      })().compute(65, [64])
+      return { buffers: [{ node: counter, type: 'uint' }, { node: out, type: 'uint' }], compute }
+    },
+    // Two buffers that the host binds by handle; the one with the larger handle is used first.
+    handlesOrder: () => {
+      const out = storage(new THREE.StorageBufferAttribute(new Float32Array(256), 4), 'vec4')
+      const input = storage(new THREE.StorageBufferAttribute(new Float32Array(256), 4), 'vec4')
+      const compute = Fn(() => {
+        const i = instanceIndex
+        const t = input.element(uint(63).sub(i)).add(1).toVar()
+        out.element(i).assign(t.mul(2))
+      })().compute(64, [64])
+      return { buffers: [{ node: out, type: 'vec4' }, { node: input, type: 'vec4' }], handles: { 2147483664: 0, 2147483665: 1 }, compute }
     },
     // r188 LightUtils.getDistanceAttenuation with the three float nodes.
     attenuation: () => {

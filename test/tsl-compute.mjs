@@ -19,6 +19,9 @@ try {
       big: 'big 65535 1025 1',
       kernel: 'kernel 1 1 1',
       error: 'error TSL: assign(): a read-only storage buffer cannot be written',
+      alias: 'alias TSL: assign(): a read-only storage buffer cannot be written',
+      atomic: 'atomic ok',
+      slots: 'slots 2147483664 2147483665 hit 1',
     }
     for (const line of lines) console.log(line)
     assert(!failures.length, '\n' + failures.join('\n'))
@@ -82,13 +85,16 @@ async function compare(bytes) {
     if (messages.length) throw Error(messages.map(m => `${m.type} ${m.lineNum}: ${m.message}`).join('\n'))
     return shader
   }
-  // One buffer for each storage binding, filled with the seed of its slot.
-  function buffersOf(layout, resultSize = 0) {
-    const storage = layout.bindings.filter(([, , kind]) => kind === 3).sort((a, b) => a[4] - b[4])
-    return storage.map(([, , , visibility, slot, size]) => {
-      const bytes = size || resultSize
+  // The storage bindings in slot order.
+  function storageBindings(layout) {
+    return layout.bindings.filter(([, , kind]) => kind === 3).sort((a, b) => a[4] - b[4])
+  }
+  // One buffer for each storage binding, filled with the seed of its salt.
+  function buffersOf(layout, resultSize = 0, saltOf = index => index, sizeOf = () => 0) {
+    return storageBindings(layout).map(([, , , visibility, slot, size], index) => {
+      const bytes = size || resultSize || sizeOf(index)
       const buffer = device.createBuffer({ size: bytes, usage: 0x80 | 0x4 | 0x8 })
-      if (bytes) device.queue.writeBuffer(buffer, 0, new Uint8Array(seedWords(bytes / 4, slot).buffer))
+      if (bytes) device.queue.writeBuffer(buffer, 0, new Uint8Array(seedWords(bytes / 4, saltOf(index)).buffer))
       return { buffer, visibility, slot, size: bytes }
     })
   }
@@ -157,6 +163,9 @@ async function compare(bytes) {
     big: checks[2],
     kernel: checks[3],
     error: checks[4],
+    alias: checks[5],
+    atomic: checks[6],
+    slots: checks[7],
   }
   for (const [index, row] of rows.entries()) {
     try {
@@ -175,18 +184,29 @@ async function compare(bytes) {
         check(row.name, row.output, actual[0], expected, false)
       } else {
         // Storage buffers: the same starting words, the same dispatches, then the whole buffers.
-        const buffs = buffersOf(layout)
-        if (buffs.length !== r188.buffers.length) throw Error(`the layout has ${buffs.length} storage buffers, r188 has ${r188.buffers.length}`)
-        r188.buffers.forEach(({ node }, slot) => {
+        // An instancedArray row seeds buffer i with salt i; a handles row resolves each slot to its handle
+        // through the slots of build() and then to the salt of that handle.
+        const bindings = storageBindings(layout)
+        if (bindings.length !== r188.buffers.length) throw Error(`the layout has ${bindings.length} storage buffers, r188 has ${r188.buffers.length}`)
+        const salts = row.kind === 'handles' ? bindings.map(b => {
+          const handle = layout.slots[b[4]]
+          const salt = r188.handles[handle]
+          if (salt === undefined) throw Error(`slot ${b[4]} binds handle ${handle}, which r188 has no buffer for`)
+          return salt
+        }) : bindings.map((_, index) => index)
+        // A host buffer has no count in storage(), so its binding size is 0: the test knows it from r188.
+        const buffs = buffersOf(layout, 0, index => salts[index], index => r188.buffers[salts[index]].node.value.array.byteLength)
+        r188.buffers.forEach(({ node }, index) => {
           const array = node.value.array
-          array.set(typeInfo(layout.storage[slot]).integer ? seedWords(array.length, slot) : new Float32Array(seedWords(array.length, slot).buffer))
+          array.set(typeInfo(layout.storage[index]).integer ? seedWords(array.length, index) : new Float32Array(seedWords(array.length, index).buffer))
         })
         const actual = await run(layout, shader, buffs, row.dispatches)
         for (let i = 0; i < row.dispatches; i++) await renderer.computeAsync(r188.compute)
-        for (const [slot, buffer] of buffs.entries()) {
-          const expected = await renderer.getArrayBufferAsync(r188.buffers[slot].node.value)
-          const info = typeInfo(layout.storage[slot])
-          check(row.name, `buffer ${slot} (${layout.storage[slot]})`, actual[slot], expected, info.integer)
+        for (const [index, buffer] of buffs.entries()) {
+          const expected = await renderer.getArrayBufferAsync(r188.buffers[salts[index]].node.value)
+          const info = typeInfo(layout.storage[index])
+          const what = row.kind === 'handles' ? `handle ${layout.slots[bindings[index][4]]}` : `buffer ${index} (${layout.storage[index]})`
+          check(row.name, what, actual[index], expected, info.integer)
         }
       }
     } catch (error) { failures.push(`${row.name}: ${error.message}`) }

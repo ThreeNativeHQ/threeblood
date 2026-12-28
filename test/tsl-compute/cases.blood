@@ -3,7 +3,7 @@ namespace tsl_compute_test
 
 // kind, name, output type, dispatches. `value` writes the vec4 result of a compute shader.
 // `storage` writes storage buffers, whose element types follow in the layout.
-pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\nvalue attenuation vec4 1\nvalue propertiesFloat vec4 1\nvalue propertiesColor vec4 1\nvalue controlFlow vec4 1\nstorage storageOrder vec4 1\nstorage storageReadOnly vec4 1\nstorage storageWrappers uint 1\n"
+pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\nvalue attenuation vec4 1\nvalue propertiesFloat vec4 1\nvalue propertiesColor vec4 1\nvalue controlFlow vec4 1\nstorage storageOrder vec4 1\nstorage storageReadOnly vec4 1\nstorage storageWrappers uint 1\nstorage storagePadded uint 1\nhandles handlesOrder vec4 1\n"
 
 pub fn shader(index: u32) -> tsl.Shader {
     match index {
@@ -47,7 +47,9 @@ pub fn shader(index: u32) -> tsl.Shader {
         37 => tsl.Shader { compute: controlFlow() }
         38 => tsl.Shader { compute: storageOrder() }
         39 => tsl.Shader { compute: storageReadOnly() }
-        _ => tsl.Shader { compute: storageWrappers() }
+        40 => tsl.Shader { compute: storageWrappers() }
+        41 => tsl.Shader { compute: storagePadded() }
+        _ => tsl.Shader { compute: handlesOrder() }
     }
 }
 
@@ -176,16 +178,39 @@ priv fn storageReadOnly() -> tsl.Node {
     }).call()
     tsl.compute(body, 64u32, [64u32])
 }
-// Two atomic wrappers of one buffer.
+// toAtomic() changes the buffer itself: the alias made before it is atomic too.
 priv fn storageWrappers() -> tsl.Node {
     let out = tsl.instancedArray(64u32, "uint")
     let counter = tsl.instancedArray(64u32, "uint")
     let c1 = counter.toAtomic()
-    let c2 = counter.toAtomic()
     let body = tsl.Fn({ _ =>
         let i = tsl.instanceIndex
         out.element(i).assign(tsl.atomicAdd(c1.element(i), 1u32))
-        let _ = tsl.atomicAdd(c2.element(i), 2u32)
+        let _ = tsl.atomicAdd(counter.element(i), 2u32)
+    }).call()
+    tsl.compute(body, 64u32, [64u32])
+}
+
+// 65 invocations over 64 wide workgroups: a variable of the prelude initialized from an atomic must not run in
+// the padded invocation, so the counter counts 65.
+priv fn storagePadded() -> tsl.Node {
+    let counter = tsl.instancedArray(1u32, "uint").toAtomic()
+    let out = tsl.instancedArray(65u32, "uint")
+    let first = tsl.atomicAdd(counter.element(tsl.uint(0f64)), 1u32).toVar()
+    let body = tsl.Fn({ _ =>
+        let i = tsl.instanceIndex
+        out.element(i).assign(i.add(first.mul(0u32)))
+    }).call()
+    tsl.compute(body, 65u32, [64u32])
+}
+// Two buffers that the host binds by handle; the one with the larger handle is used first.
+priv fn handlesOrder() -> tsl.Node {
+    let out = tsl.storage(2147483664u32, "vec4")
+    let input = tsl.storage(2147483665u32, "vec4")
+    let body = tsl.Fn({ _ =>
+        let i = tsl.instanceIndex
+        let t = input.element(tsl.uint(63f64).sub(i)).add(1f64).toVar()
+        out.element(i).assign(t.mul(2f64))
     }).call()
     tsl.compute(body, 64u32, [64u32])
 }

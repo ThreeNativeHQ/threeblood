@@ -8,9 +8,14 @@ priv fn write(text: str, mut out: [u8]) -> u64 {
     bytes.len()
 }
 // Line 1: the layout as JSON. Line 2: the error. Then the WGSL text.
-priv fn describe(key: u32) -> str {
+priv fn describe(key: u32, slots: [u32]) -> str {
     let p = tsl.program(key)
-    let text = "{\"key\":$key,\"workgroup\":[${p.workgroup[0]},${p.workgroup[1]},${p.workgroup[2]}],\"dispatch\":[${p.dispatch[0]},${p.dispatch[1]},${p.dispatch[2]}],\"storage\":["
+    let text = "{\"key\":$key,\"workgroup\":[${p.workgroup[0]},${p.workgroup[1]},${p.workgroup[2]}],\"dispatch\":[${p.dispatch[0]},${p.dispatch[1]},${p.dispatch[2]}],\"slots\":["
+    for i: u64 in 0..slots.len() {
+        if i > 0 { text.push(",") }
+        text.push("${slots[i]}")
+    }
+    text.push("],\"storage\":[")
     for i: u64 in 0..p.storage_types.len() {
         if i > 0 { text.push(",") }
         text.push("\"${tsl.type_name(p.storage_types[i])}\"")
@@ -32,7 +37,7 @@ pub fn names(mut out: [u8]) -> u64 { write(NAMES, mut out) }
 pub fn graph(index: u32, mut out: [u8]) -> u64 {
     let slots: Vec<u32> = []
     let key = tsl.build(shader(index), mut slots)
-    write(describe(key), mut out)
+    write(describe(key, slots), mut out)
 }
 
 // The build checks of the review: a cache key that tells two storage graphs apart, the dispatch of a counted
@@ -64,6 +69,28 @@ pub fn selfcheck(mut out: [u8]) -> u64 {
     let ro = tsl.instancedArray(4u32, "vec4").toReadOnly()
     let bad = tsl.Fn({ _ => ro.element(tsl.uint(0f64)).assign(tsl.vec4(1f64, n(1.0), n(1.0), n(1.0))) }).call()
     let error = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(bad, 4u32, [4u32]) }, mut slots)).error
+    // toReadOnly() and toAtomic() change the node: ignoring the returned node still changes the alias.
+    let alias = tsl.instancedArray(4u32, "vec4")
+    let _ = alias.toReadOnly()
+    let badAlias = tsl.Fn({ _ => alias.element(tsl.uint(0f64)).assign(tsl.vec4(1f64, n(1.0), n(1.0), n(1.0))) }).call()
+    let aliasError = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(badAlias, 4u32, [4u32]) }, mut slots)).error
+    let atom = tsl.instancedArray(4u32, "uint")
+    let _ = atom.toAtomic()
+    let atomicBody = tsl.Fn({ _ => let _ = tsl.atomicAdd(atom.element(tsl.uint(0f64)), 1u32) }).call()
+    let atomicError = tsl.program(tsl.build(tsl.Shader { compute: tsl.compute(atomicBody, 4u32, [4u32]) }, mut slots)).error
+    // Storage slots map to the buffer keys of storage() on a miss and on a cache hit.
+    let h1 = tsl.storage(2147483664u32, "vec4")
+    let h2 = tsl.storage(2147483665u32, "vec4")
+    let handlesBody = tsl.Fn({ _ =>
+        let i = tsl.instanceIndex
+        h2.element(i).assign(h1.element(i).add(1f64))
+    }).call()
+    let hk = tsl.build(tsl.Shader { compute: tsl.compute(handlesBody, 4u32, [4u32]) }, mut slots)
+    let slot0 = if slots.len() > 0 { slots[0] } else { 0u32 }
+    let slot1 = if slots.len() > 1 { slots[1] } else { 0u32 }
+    let hit = tsl.build(tsl.Shader { compute: tsl.compute(handlesBody, 4u32, [4u32]) }, mut slots)
+    let same = if hk == hit && slots.len() == 2 && slots[0] == 2147483664u32 && slots[1] == 2147483665u32 { "1" } else { "0" }
+    let atomicText = if atomicError == "" { "ok" } else { atomicError }
     let a_count = tsl.program(keyA).bindings.len()
     let b_count = tsl.program(keyB).bindings.len()
     let guard = if zero.code.contains(">= 0u") { "1" } else { "0" }
@@ -72,5 +99,8 @@ pub fn selfcheck(mut out: [u8]) -> u64 {
     text.push("big ${big.dispatch[0]} ${big.dispatch[1]} ${big.dispatch[2]}\n")
     text.push("kernel ${kernel.dispatch[0]} ${kernel.dispatch[1]} ${kernel.dispatch[2]}\n")
     text.push("error $error\n")
+    text.push("alias $aliasError\n")
+    text.push("atomic $atomicText\n")
+    text.push("slots $slot0 $slot1 hit $same\n")
     write(text, mut out)
 }

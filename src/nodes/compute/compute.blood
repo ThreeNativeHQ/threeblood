@@ -31,23 +31,26 @@ pub fn workgroupRow(type: u32, count: u32) -> Node {
     }
 }
 // r188 toAtomic(): the elements of a storage buffer or of a workgroup array are atomic.
+// As in r188 it changes the node itself and returns it, so an alias made before the call is atomic too.
 pub fn Node.toAtomic(node: Node) -> Node {
     edit { g =>
         let row = g.rows[node.id.to_u64()]
-        if row.c & 2 != 0 { return g.fail("TSL: toAtomic(): a read-only storage buffer cannot be atomic") }
-        if row.op is .Storage | .Workgroup {
-            g.push(Row { op: row.op, type: row.type, a: row.a, b: row.b, c: row.c | 1 })
-        } else { g.fail("TSL: toAtomic(): the node is not a storage buffer or a workgroup array") }
+        if row.c & 2 != 0 { let _ = g.fail("TSL: toAtomic(): a read-only storage buffer cannot be atomic") }
+        else if row.op is .Storage | .Workgroup { g.rows[node.id.to_u64()].c |= 1 }
+        else { let _ = g.fail("TSL: toAtomic(): the node is not a storage buffer or a workgroup array") }
     }
+    node
 }
 // r188 toReadOnly(): a storage buffer that the shader only reads. `row.c` bit 1.
+// As in r188 it changes the node itself and returns it.
 pub fn Node.toReadOnly(node: Node) -> Node {
     edit { g =>
         let row = g.rows[node.id.to_u64()]
-        if row.op != Op.Storage { g.fail("TSL: toReadOnly(): the node is not a storage buffer") }
-        else if row.c & 1 != 0 { g.fail("TSL: toReadOnly(): an atomic storage buffer cannot be read-only") }
-        else { g.push(Row { op: row.op, type: row.type, a: row.a, b: row.b, c: row.c | 2 }) }
+        if row.op != Op.Storage { let _ = g.fail("TSL: toReadOnly(): the node is not a storage buffer") }
+        else if row.c & 1 != 0 { let _ = g.fail("TSL: toReadOnly(): an atomic storage buffer cannot be read-only") }
+        else { g.rows[node.id.to_u64()].c |= 2 }
     }
+    node
 }
 
 // r188 AtomicFunctionNode: a call with a pointer to an element of an atomic buffer or array.
