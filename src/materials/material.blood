@@ -503,6 +503,9 @@ priv fn openMaterial(kind: u32) -> Material {
 pub struct ClipPlane { normalX: f64 = 0.0, normalY: f64 = 0.0, normalZ: f64 = 0.0, constant: f64 = 0.0 }
 
 priv struct MaterialExtra {
+    // NodeMaterialInstance: its node material. And the instances of a node material.
+    instanceOf: Option<Material> = .None
+    instances: Vec<Material> = []
     name: str
     uuid: str
     type: Option<str>
@@ -1272,8 +1275,8 @@ pub fn Material.setIridescenceThicknessRange(material: Material, iridescenceThic
 
 // ---------- identity, type and version ----------
 pub fn Material.id(material: Material) -> u32 { get32(matCell(material, MAT_ID, 4)) }
-pub fn Material.version(material: Material) -> u32 { get32(matCell(material, MAT_VERSION, 4)) }
-pub fn Material.setVersion(material: Material, version: u32) { put32(matCell(material, MAT_VERSION, 4), version) }
+pub fn Material.version(material: Material) -> u32 { get32(matCell(material.nodeMaterial() ?? material, MAT_VERSION, 4)) }
+pub fn Material.setVersion(material: Material, version: u32) { if !material.isNodeMaterialInstance() { put32(matCell(material, MAT_VERSION, 4), version) } }
 
 // r188 type is the own class name of a classic material and the static type of a node material,
 // whose setter does nothing.
@@ -1313,10 +1316,38 @@ pub fn Material.setUuid(material: Material, uuid: str) { matExtra(material).edit
 // r188 needsUpdate has only a setter: true bumps version. The work list names the member
 // needsUpdate, and the build step looks for the setter under its set name.
 pub fn Material.needsUpdate(material: Material, needsUpdate: bool) { material.setNeedsUpdate(needsUpdate) }
-pub fn Material.setNeedsUpdate(material: Material, needsUpdate: bool) { if needsUpdate { matBumpVersion(material) } }
+// An instance has the version of its node material, so this does nothing there.
+pub fn Material.setNeedsUpdate(material: Material, needsUpdate: bool) { if needsUpdate && !material.isNodeMaterialInstance() { matBumpVersion(material); touchInstances(material) } }
 
 pub fn Material.new() -> Material { openMaterial(K_MATERIAL) }
 pub fn NodeMaterial.new() -> Material { openMaterial(K_NODE_MATERIAL) }
+
+// ---------- NodeMaterialInstance ----------
+// A material with the nodes and the shader of `nodeMaterial`, and with values of its own. Its nodes are read-only.
+// In r188 the instance has the same Color objects as its node material until the app sets new ones. Here it has its own from the start.
+pub struct NodeMaterialInstance {}
+pub fn NodeMaterialInstance.new(nodeMaterial: Material) -> Material {
+    // r188 THREE.NodeMaterialInstance: The parameter must be a NodeMaterial.
+    assert nodeMaterial.isNodeMaterial()
+    let source = nodeMaterial.nodeMaterial() ?? nodeMaterial
+    let instance = openMaterial(matKindOf(source))
+    joinInstance(instance, source)
+    instance.copyFrom(nodeMaterial)
+}
+fn joinInstance(instance: Material, source: Material) {
+    assert matKindOf(instance) == matKindOf(source)
+    if instance.nodeMaterial() is .Some(old) { matExtra(old).edit { e => e.instances = [m for m in e.instances if m != instance] } }
+    matExtra(instance).edit { e => { e.instanceOf = .Some(source); e.type = .Some("NodeMaterialInstance") } }
+    matExtra(source).edit { e => e.instances.push(instance) }
+    matTouch(instance)
+}
+pub fn Material.nodeMaterial(material: Material) -> Option<Material> { if matHasExtra(material) { matExtra(material).edit { e => e.instanceOf } } else { .None } }
+pub fn Material.isNodeMaterialInstance(material: Material) -> bool { material.nodeMaterial() is .Some(_) }
+fn touchInstances(material: Material) {
+    if !matHasExtra(material) { return }
+    let list = matExtra(material).edit { e => e.instances.clone() }
+    for instance in list { matTouch(instance) }
+}
 
 // ---------- class flags ----------
 pub fn Material.isMaterial(material: Material) -> bool { let _ = matKindOf(material); true }
@@ -1520,6 +1551,7 @@ pub fn Material.setValues(material: Material, values: MaterialParameters = Mater
 // r188 Material.clone. Blood reserves that name, so it is duplicate here; the build step accepts
 // both spellings.
 pub fn Material.duplicate(material: Material) -> Material {
+    if material.nodeMaterial() is .Some(source) { return NodeMaterialInstance.new(source).copyFrom(material) }
     let copy = openMaterial(matKindOf(material))
     copy.copyFrom(material)
 }
@@ -1736,7 +1768,10 @@ priv fn freeMaterial(material: Material) {
 
 // r188 customProgramCacheKey returns the source text of onBeforeCompile. Blood has no shader text
 // callback, so the key is the text of the r188 default hook.
-pub fn Material.customProgramCacheKey(material: Material) -> str { "onBeforeCompile( /* shaderobject, renderer */ ) {}" }
+pub fn Material.customProgramCacheKey(material: Material) -> str {
+    if material.nodeMaterial() is .Some(source) { return "${source.uuid()},${source.version()}" }
+    "onBeforeCompile( /* shaderobject, renderer */ ) {}"
+}
 
 // r188 Material.onBeforeRender is an empty hook; the WebGPU renderer calls object.onBeforeRender.
 pub fn Material.onBeforeRender(material: Material, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, object: Object3D, group: Option<GeometryGroup>) { let _ = material }

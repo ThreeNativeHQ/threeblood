@@ -51,6 +51,16 @@ priv const V_SKY: u64 = 41
 priv const SKY_MODES: u64 = 63
 // The formats of a render target: the place plus one in GpuCache.outputs, or 0 for the canvas.
 priv const V_OUTPUT: u64 = 50
+// The renderer has a logarithmic depth buffer.
+priv const V_LOG_DEPTH: u64 = 1 << 63
+// The place of the render target formats in the list, plus one.
+priv fn outputPlace(key: u64) -> u64 { (key & ~V_LOG_DEPTH) >> V_OUTPUT }
+// r188 NodeMaterial.setupDepth for a material without depthNode.
+priv fn bufferDepth(key: u64) -> tsl.Node {
+    if key & V_LOG_DEPTH == 0 || key & (V_FLAT | V_DEPTH) != 0 { return tsl.NONE }
+    let z = tsl.positionView.z()
+    if key & V_ORTHO != 0 { tsl.viewZToOrthographicDepth(z, tsl.cameraNear(), tsl.cameraFar()) } else { tsl.viewZToLogarithmicDepth(z, tsl.cameraNear(), tsl.cameraFar()) }
+}
 // How many maps the lights have.
 priv const V_LIGHT_MAPS: u64 = 47
 
@@ -201,13 +211,13 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
     } else { tsl.vec4(color, alpha) }
     let vertex = if key & V_WIDE != 0 { wv.clip } else if key & V_SPRITE != 0 { spriteClip(n, key, Look {}) } else { tsl.NONE }
     if clipped { result = clippedColor(key, planes, result) }
-    tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride, orthographic: key & V_ORTHO != 0 }
+    tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride, orthographic: key & V_ORTHO != 0, logarithmic: key & V_LOG_DEPTH != 0, depth: bufferDepth(key) }
 }
 
 // The colors of a render target, as r188 NodeMaterial.setup with an MRTNode.
 fn GpuCache.outputs(c: GpuCache, n: ShaderNodes, key: u64, move shader: tsl.Shader, surface: bool, mrt: Option<MRTNode>) -> tsl.Shader {
     let s = move shader
-    let place = key >> V_OUTPUT
+    let place = outputPlace(key)
     if place == 0 || key & V_DEPTH != 0 { return s }
     let nodes = c.outputs[place-1].nodes.clone()
     if mrt is .Some(m) { for i: u64 in 0..nodes.len() { if m.get(c.outputs[place-1].names[i]) is .Some(node) { nodes[i] = node } } }
@@ -388,7 +398,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
             else if key & V_LINE_LIST != 0 { "line-list" } else { "triangle-list" }
         let strip = if key & V_LINE_STRIP != 0 && key & V_POOLED == 0 { "uint32" } else { "" }
         let cull = if key & (V_LINE_STRIP | V_LINE_LIST | V_POINTS | V_SPRITE | V_WIDE) != 0 { "none" } else { gpu.cullMode(look.side) }
-        let place = key >> V_OUTPUT
+        let place = outputPlace(key)
         let colors: Vec<gpu.ColorTargetState> = []
         if place == 0 { colors.push(gpu.ColorTargetState { format: canvasFormat(key), blend: blend.clone(), writeMask: mask }) }
         else {
