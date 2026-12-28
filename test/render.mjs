@@ -46,7 +46,7 @@ if(import.meta.filename===process.argv[1]) await withTwoPassCube(cwd=>browser(cw
       if(live.size!==4) throw Error('Expected depth, draws, vertices and indices')
       if(i===0){
         // Half-alpha linear gray should read back as unpremultiplied sRGB.
-        const words=new Uint32Array([3,13,64,64,64,64,13,2,0,0,0,0,0])
+        const words=new Uint32Array([3,14,64,64,64,64,14,2,0,0,0,0,0,0])
         const floats=new Float32Array(words.buffer)
         floats.set([.25,.25,.25,.5],9)
         draw(words,floats,words.length)

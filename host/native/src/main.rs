@@ -225,11 +225,11 @@ fn relocate(words: &mut [u32], base: u64) -> Result<(), String> {
                 at += 7;
             }
             12 => {
-                if at + 8 > end {
+                if at + 9 > end {
                     return Err("Invalid lit command".into());
                 }
                 let cascades = words[at + 3] as usize;
-                at += 8;
+                at += 9;
                 for _ in 0..cascades {
                     let count = *words.get(at).ok_or("Invalid lit command")? as usize;
                     at += 1 + count * 3;
@@ -442,11 +442,11 @@ fn copy_ranges(words: &[u32], data: &mut Vec<u8>) -> Result<(), String> {
                 at += 7;
             }
             12 => {
-                if at + 8 > end {
+                if at + 9 > end {
                     return Err("Invalid lit command".into());
                 }
                 let cascades = words[at + 3] as usize;
-                at += 8;
+                at += 9;
                 for _ in 0..cascades {
                     let count = *words.get(at).ok_or("Invalid lit command")? as usize;
                     at += 1 + count * 3;
@@ -494,11 +494,11 @@ fn repack(words: &mut [u32], base: u64, total: usize) -> Result<(), String> {
                 at += 7;
             }
             12 => {
-                if at + 8 > end {
+                if at + 9 > end {
                     return Err("Invalid lit command".into());
                 }
                 let cascades = words[at + 3] as usize;
-                at += 8;
+                at += 9;
                 for _ in 0..cascades {
                     let count = *words.get(at).ok_or("Invalid lit command")? as usize;
                     at += 1 + count * 3;

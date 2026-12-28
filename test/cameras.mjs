@@ -820,16 +820,9 @@ for (const [name, program] of Object.entries(programs)) {
   total += got.length
 }
 
-// Frames through WebGPURenderer: a WebGL and a WebGPU camera both use 0..1 depth once.
+// Frames through WebGPURenderer: both coordinate systems and both depth directions match r188.
 const f32Scratch = new Float32Array(1), u32Scratch = new Uint32Array(f32Scratch.buffer)
 const floatOf = bits => { u32Scratch[0] = bits; return f32Scratch[0] }
-const refCamera = new PerspectiveCamera(50, 1.3333333333333333, 2, 50)
-refCamera.position.set(0, 0, 5)
-refCamera.updateMatrixWorld(true)
-refCamera.coordinateSystem = WebGPUCoordinateSystem
-refCamera.updateProjectionMatrix()
-const expectedProjection = refCamera.projectionMatrix.clone()
-const expectedClip = new Matrix4().multiplyMatrices(expectedProjection, refCamera.matrixWorldInverse)
 
 function parseBasicFrame(words) {
   const end = words[6]
@@ -840,12 +833,13 @@ function parseBasicFrame(words) {
     else if (cmd === 3) at += 3
     else if (cmd === 2 || cmd === 4) {
       const draws = words[at + 1]
+      const reversed = words[at + 6] !== 0
       const clips = []
       for (let i = 0; i < draws; i++) {
-        const base = at + 6 + draws * 3 + i * 23
+        const base = at + 7 + draws * 3 + i * 23
         clips.push(Array.from(words.slice(base, base + 16), floatOf))
       }
-      return { draws, clips }
+      return { draws, clips, reversed }
     } else throw Error('basic frame command ' + cmd)
   }
   throw Error('basic frame has no draw command')
@@ -854,51 +848,161 @@ function parseLitFrame(words) {
   const end = words[6]
   let at = 7
   let frameAddr = 0
+  const buffers = [], geometries = new Map()
   while (at < end) {
     const cmd = words[at]
-    if (cmd === 10) at += 9
-    else if (cmd === 11) {
-      if (words[at + 1] === 0) frameAddr = words[at + 2] + words[at + 3] * 2 ** 32
+    if (cmd === 10) {
+      geometries.set(words[at + 1], words[at + 8] !== 0)
+      at += 9
+    } else if (cmd === 11) {
+      const which = words[at + 1]
+      buffers[which] = { addr: words[at + 2] + words[at + 3] * 2 ** 32, bytes: words[at + 4] }
+      if (which === 0) frameAddr = buffers[0].addr
       at += 7
     } else if (cmd === 12) {
       const cascades = words[at + 3]
-      at += 8
+      const reversed = words[at + 8] !== 0
+      at += 9
       for (let pass = 0; pass < cascades; pass++) {
         const draws = words[at++]
         at += draws * 3
       }
       const mainDraws = words[at++]
-      return { frameAddr, mainDraws }
+      const firstGeometry = mainDraws ? words[at] : null
+      at += mainDraws * 3
+      return { frameAddr, mainDraws, reversed, buffers, geometries, firstGeometry }
     } else throw Error('lit frame command ' + cmd)
   }
   throw Error('lit frame has no command 12')
 }
 
-const frameInputPtr = e.blood_alloc(2 * 8, 8)
+const frameInputPtr = e.blood_alloc(3 * 8, 8)
 for (const cs of [WebGLCoordinateSystem, WebGPUCoordinateSystem]) {
-  for (const mode of [0, 1]) {
-    new Float64Array(e.memory.buffer, frameInputPtr, 2).set([cs, mode])
-    const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 2, outPtr, 200000))
-    const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
-    const { draws, clips } = parseBasicFrame(words)
-    if (mode === 0) assert.equal(draws, 0, `basic frame, coordinate system ${cs}: box in front of the near plane drew`)
-    else {
-      assert.equal(draws, 1, `basic frame, coordinate system ${cs}: box in view did not draw`)
-      clips[0].forEach((v, i) => assert(Math.abs(v - expectedClip.elements[i]) <= 2e-5 * (1 + Math.abs(expectedClip.elements[i])), `basic clip cs ${cs} ${i}: r188 ${expectedClip.elements[i]} Blood ${v}`))
+  for (const reversed of [false, true]) {
+    const rc = new PerspectiveCamera(50, 1.3333333333333333, 2, 50)
+    rc.position.set(0, 0, 5)
+    rc.updateMatrixWorld(true)
+    rc.coordinateSystem = cs
+    if (reversed) rc._reversedDepth = true
+    rc.updateProjectionMatrix()
+    const wc = new PerspectiveCamera(50, 1.3333333333333333, 2, 50)
+    wc.position.set(0, 0, 5)
+    wc.updateMatrixWorld(true)
+    wc.coordinateSystem = WebGPUCoordinateSystem
+    wc.updateProjectionMatrix()
+    const expectedFrameProjection = (reversed || cs === WebGPUCoordinateSystem) ? rc.projectionMatrix.clone() : wc.projectionMatrix.clone()
+    const expectedClip = new Matrix4().multiplyMatrices(expectedFrameProjection, rc.matrixWorldInverse)
+    for (const mode of [0, 1]) {
+      new Float64Array(e.memory.buffer, frameInputPtr, 3).set([cs, mode, reversed ? 1 : 0])
+      const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 3, outPtr, 200000))
+      const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
+      const { draws, clips, reversed: flagValue } = parseBasicFrame(words)
+      assert.equal(flagValue, reversed, `basic frame depth flag cs ${cs} reversed ${reversed}`)
+      if (mode === 0) assert.equal(draws, 0, `basic frame, cs ${cs}, reversed ${reversed}: box in front of the near plane drew`)
+      else {
+        assert.equal(draws, 1, `basic frame, cs ${cs}, reversed ${reversed}: box in view did not draw`)
+        clips[0].forEach((v, i) => assert(Math.abs(v - expectedClip.elements[i]) <= 2e-5 * (1 + Math.abs(expectedClip.elements[i])), `basic clip cs ${cs} reversed ${reversed} ${i}: r188 ${expectedClip.elements[i]} Blood ${v}`))
+      }
+    }
+    for (const mode of [2, 3]) {
+      new Float64Array(e.memory.buffer, frameInputPtr, 3).set([cs, mode, reversed ? 1 : 0])
+      const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 3, outPtr, 200000))
+      const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
+      const { frameAddr, mainDraws, reversed: flagValue } = parseLitFrame(words)
+      assert.equal(flagValue, reversed, `lit frame depth flag cs ${cs} reversed ${reversed}`)
+      if (mode === 2) assert.equal(mainDraws, 0, `lit frame, cs ${cs}, reversed ${reversed}: mesh in front of the near plane drew`)
+      else {
+        assert.equal(mainDraws, 1, `lit frame, cs ${cs}, reversed ${reversed}: mesh in view did not draw`)
+        const frame = new Float32Array(e.memory.buffer, frameAddr, 196)
+        for (let i = 0; i < 16; i++) assert(Math.abs(frame[i] - expectedFrameProjection.elements[i]) <= 2e-5 * (1 + Math.abs(expectedFrameProjection.elements[i])), `lit projection cs ${cs} reversed ${reversed} ${i}: r188 ${expectedFrameProjection.elements[i]} Blood ${frame[i]}`)
+      }
     }
   }
-  for (const mode of [2, 3]) {
-    new Float64Array(e.memory.buffer, frameInputPtr, 2).set([cs, mode])
-    const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 2, outPtr, 200000))
-    const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
-    const { frameAddr, mainDraws } = parseLitFrame(words)
-    if (mode === 2) assert.equal(mainDraws, 0, `lit frame, coordinate system ${cs}: mesh in front of the near plane drew`)
-    else {
-      assert.equal(mainDraws, 1, `lit frame, coordinate system ${cs}: mesh in view did not draw`)
-      const frame = new Float32Array(e.memory.buffer, frameAddr, 196)
-      for (let i = 0; i < 16; i++) assert(Math.abs(frame[i] - expectedProjection.elements[i]) <= 2e-5 * (1 + Math.abs(expectedProjection.elements[i])), `lit projection cs ${cs} ${i}: r188 ${expectedProjection.elements[i]} Blood ${frame[i]}`)
-    }
+}
+
+// A reparented skinned mesh renders with its bound rig palette, and the pick lies on the rendered triangle.
+{
+  new Float64Array(e.memory.buffer, frameInputPtr, 3).set([WebGLCoordinateSystem, 4, 0])
+  const n = Number(e.frame(glbPtr, glb.length, frameInputPtr, 3, outPtr, 200000))
+  const words = Array.from(new Float64Array(e.memory.buffer, outPtr, n), x => x >>> 0)
+  const frame = parseLitFrame(words)
+  assert.equal(frame.mainDraws, 1, 'reparented skinned mesh did not draw')
+  assert.equal(frame.geometries.get(frame.firstGeometry), true, 'reparented mesh did not draw through the skinned pipeline')
+  assert(frame.buffers[1] && frame.buffers[3], 'lit frame has no object or bone buffer')
+  const objects = new Uint32Array(e.memory.buffer, frame.buffers[1].addr, frame.buffers[1].bytes / 4)
+  const bones = new Float32Array(e.memory.buffer, frame.buffers[3].addr, frame.buffers[3].bytes / 4)
+  const firstBone = objects[13]
+
+  const loader = new GLTFLoader()
+  const asset = await loader.parseAsync(glbBuffer, '')
+  asset.scene.position.set(-0.4, 0.3, -0.2)
+  asset.scene.rotation.set(0.15, -0.5, 0.25)
+  asset.scene.scale.set(1.25, 0.85, 1.1)
+  asset.scene.getObjectByName('BoneA').rotation.set(0.35, -0.25, 0.4)
+  const boneB = asset.scene.getObjectByName('BoneB')
+  boneB.position.set(0.25, 0.7, -0.15)
+  boneB.rotation.set(-0.2, 0.55, 0.3)
+  asset.scene.updateMatrixWorld(true)
+  const skin = asset.scene.getObjectByName('Skin')
+  const holder = new Group()
+  holder.position.set(1.5, -0.5, 0.25)
+  holder.rotation.set(0.2, 0.3, -0.1)
+  const scene = new Scene()
+  scene.add(holder)
+  holder.attach(skin)
+  scene.updateMatrixWorld(true)
+
+  const expectedBones = []
+  const joint = new Matrix4()
+  for (let j = 0; j < skin.skeleton.bones.length; j++) {
+    joint.multiplyMatrices(skin.skeleton.bones[j].matrixWorld, skin.skeleton.boneInverses[j])
+    const m = joint.elements
+    for (const row of [0, 1, 2]) for (let column = 0; column < 4; column++) expectedBones.push(m[column * 4 + row])
   }
+  assert(firstBone * 12 + expectedBones.length <= bones.length, `bone palette too short: first ${firstBone}, ${bones.length} floats`)
+  expectedBones.forEach((v, i) => assert(Math.abs(v - bones[firstBone * 12 + i]) <= 2e-5 * (1 + Math.abs(v)), `bone palette ${i}: r188 ${v} Blood ${bones[firstBone * 12 + i]}`))
+
+  const geometry = skin.geometry
+  const position = geometry.attributes.position, joints = geometry.attributes.skinIndex, weights = geometry.attributes.skinWeight
+  const rendered = index => {
+    const x = position.getX(index), y = position.getY(index), z = position.getZ(index)
+    const out = new Vector3()
+    const j = [joints.getX(index), joints.getY(index), joints.getZ(index), joints.getW(index)]
+    const w = [weights.getX(index), weights.getY(index), weights.getZ(index), weights.getW(index)]
+    for (let k = 0; k < 4; k++) {
+      if (!w[k]) continue
+      const base = (firstBone + j[k]) * 12
+      out.x += w[k] * (bones[base] * x + bones[base + 1] * y + bones[base + 2] * z + bones[base + 3])
+      out.y += w[k] * (bones[base + 4] * x + bones[base + 5] * y + bones[base + 6] * z + bones[base + 7])
+      out.z += w[k] * (bones[base + 8] * x + bones[base + 9] * y + bones[base + 10] * z + bones[base + 11])
+    }
+    return out
+  }
+  const indices = geometry.index
+  let probe = null
+  for (let t = 0; t < indices.count; t += 3) {
+    const ia = indices.getX(t), ib = indices.getX(t + 1), ic = indices.getX(t + 2)
+    const pa = rendered(ia), pb = rendered(ib), pc = rendered(ic)
+    const normal = pb.clone().sub(pa).cross(pc.clone().sub(pa))
+    if (normal.z <= 0) continue
+    probe = pa.clone().add(pb).add(pc).multiplyScalar(1 / 3)
+    break
+  }
+  assert(probe, 'no front triangle in the rendered skinned mesh')
+  const caster = new Raycaster(probe.clone().add(new Vector3(0, 0, 3)), new Vector3(0, 0, -1))
+  const hits = caster.intersectObject(skin, false)
+  assert(hits.length > 0, 'no pick on the reparented skinned mesh')
+  const point = hits[0].point
+  const face = hits[0].face
+  const a = rendered(face.a), b = rendered(face.b), c = rendered(face.c)
+  const v0 = b.clone().sub(a), v1 = c.clone().sub(a), v2 = point.clone().sub(a)
+  const d00 = v0.dot(v0), d01 = v0.dot(v1), d11 = v1.dot(v1), d20 = v2.dot(v0), d21 = v2.dot(v1)
+  const denom = d00 * d11 - d01 * d01
+  const v = (d11 * d20 - d01 * d21) / denom
+  const w = (d00 * d21 - d01 * d20) / denom
+  const u = 1 - v - w
+  const plane = Math.abs(v2.dot(v0.clone().cross(v1))) / v0.clone().cross(v1).length()
+  assert(u >= -1e-3 && v >= -1e-3 && w >= -1e-3 && plane <= 2e-3, `picked point is off the rendered triangle: ${u} ${v} ${w} plane ${plane}`)
 }
 
 // A Clock or Timer made in GAME.start sees the host startup time, not zero.

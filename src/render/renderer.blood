@@ -2,7 +2,7 @@ namespace three
 
 // Words in a frame: version, total words, width, height, CSS width, CSS height, command end, commands, then a packed matrix tail.
 // 1 upload: geometry id, position floats, indices, positions, indices.
-// 2 sRGB pass or 4 linear pass:   draws, linear RGBA clear, (geometry id, batch id, count) per draw, 20 floats per draw (MVP, color).
+// 2 sRGB pass or 4 linear pass:   draws, linear RGBA clear, reversed depth (1 or 0), (geometry id, batch id, count) per draw, 20 floats per draw (MVP, color).
 // 3 upload: batch id, float count. Instance matrices follow the commands in upload order.
 priv const HEADER: u64 = 7
 
@@ -50,7 +50,7 @@ priv fn WebGPURenderer.begin(mut r: WebGPURenderer) {
     for i: u64 in 0..HEADER { r.words.push(0) }
 }
 
-priv fn recordMesh(mut r: WebGPURenderer, node: Object3D, view: Matrix4, groupOrder: f64) {
+priv fn recordMesh(mut r: WebGPURenderer, node: Object3D, view: Matrix4, groupOrder: f64, reversed: bool) {
     let clip = Matrix4.new()
     clip.multiplyMatrices(view,node.matrixWorld().get())
     if culled(node,clip) { return }
@@ -88,10 +88,11 @@ priv fn recordMesh(mut r: WebGPURenderer, node: Object3D, view: Matrix4, groupOr
     }
     let ordinal = r.items.len()
     let z = clip.elements[14]/clip.elements[15]
+    let sortZ = if reversed { -z } else { z }
     let material = node.material()
     r.items.push(DrawItem { node, geometry: geometry.id, batch, instances, clip: move clip,
         color: material.color().get(), transparent: material.transparent(), opacity: material.opacity(),
-        groupOrder, renderOrder: node.renderOrder(), z, ordinal })
+        groupOrder, renderOrder: node.renderOrder(), z: sortZ, ordinal })
 }
 
 priv fn collect(mut r: WebGPURenderer, node: Object3D, camera: Object3D, layers: Layers, view: Matrix4, parentOrder: f64) {
@@ -99,7 +100,7 @@ priv fn collect(mut r: WebGPURenderer, node: Object3D, camera: Object3D, layers:
     let shown = layers.test(node.layers().get())
     let order = if node.isGroup() && shown { node.renderOrder() } else { parentOrder }
     if node.isLOD() && shown && node.autoUpdate() { node.update(camera) }
-    if node.isMesh() && shown { recordMesh(mut r,node,view,order) }
+    if node.isMesh() && shown { recordMesh(mut r,node,view,order,camera.reversedDepth()) }
     for child in node.children() { collect(mut r,child,camera,layers,view,order) }
 }
 
@@ -164,6 +165,8 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     push(mut r.words, r.clear.g)
     push(mut r.words, r.clear.b)
     push(mut r.words, r.alpha)
+    // 1 when the main pass uses reversed depth: clear 0 and compare greater-equal.
+    r.words.push(if camera.reversedDepth() { 1u32 } else { 0u32 })
     for item in r.items {
         r.words.push(item.geometry)
         r.words.push(item.batch)

@@ -2,9 +2,10 @@ namespace cameras_test
 
 struct FrameKeep { renderer: three.WebGPURenderer }
 
-// Frames through WebGPURenderer for a WebGL or a WebGPU camera.
+// Frames through WebGPURenderer for a WebGL or a WebGPU camera, normal or reversed depth.
 // input: 0 coordinate system, 1 mode: 0 basic box in front of the near plane,
-// 1 basic box in view, 2 lit loaded mesh in front of the near plane, 3 lit loaded mesh in view.
+// 1 basic box in view, 2 lit loaded mesh in front of the near plane, 3 lit loaded mesh in view,
+// 4 lit skinned mesh reparented under a transformed group outside its GLTF scene, 2 reversed depth.
 @export("frame")
 pub fn frame(glb: [u8], input: [f64], mut out: [f64]) -> u64 {
     let mode = input[1].to_u32()
@@ -13,17 +14,36 @@ pub fn frame(glb: [u8], input: [f64], mut out: [f64]) -> u64 {
     let camera = three.PerspectiveCamera.new(50.0, 1.3333333333333333, 2.0, 50.0)
     camera.position.set(0.0, 0.0, 5.0)
     camera.coordinateSystem = input[0].to_u32()
+    camera.reversedDepth = input[2] != 0.0
     camera.updateProjectionMatrix()
     let scene = three.Scene.new()
     let loader = three.GLTFLoader.new()
     let asset = loader.parseAsync(glb, "") ?? return 0
-    let node = if mode < 2 {
-        three.Mesh.new(three.BoxGeometry.new(0.4, 0.4, 0.4), three.MeshBasicMaterial.new())
+    if mode == 4 {
+        asset.scene.position.set(-0.4, 0.3, -0.2)
+        asset.scene.rotation.set(0.15, -0.5, 0.25)
+        asset.scene.scale.set(1.25, 0.85, 1.1)
+        if asset.scene.getObjectByName("BoneA") is .Some(bone) { bone.rotation.set(0.35, -0.25, 0.4) }
+        if asset.scene.getObjectByName("BoneB") is .Some(bone) {
+            bone.position.set(0.25, 0.7, -0.15)
+            bone.rotation.set(-0.2, 0.55, 0.3)
+        }
+        asset.scene.updateMatrixWorld(true)
+        let skin = asset.scene.getObjectByName("Skin") ?? return 0
+        let holder = three.Group.new()
+        holder.position.set(1.5, -0.5, 0.25)
+        holder.rotation.set(0.2, 0.3, -0.1)
+        scene.add(holder)
+        holder.attach(skin)
     } else {
-        asset.scene.getObjectByName("Panel") ?? return 0
+        let node = if mode < 2 {
+            three.Mesh.new(three.BoxGeometry.new(0.4, 0.4, 0.4), three.MeshBasicMaterial.new())
+        } else {
+            asset.scene.getObjectByName("Panel") ?? return 0
+        }
+        node.position.set(0.0, 0.0, if mode % 2 == 0 { if mode < 2 { 3.5 } else { 4.2 } } else { 0.0 })
+        scene.add(node)
     }
-    node.position.set(0.0, 0.0, if mode % 2 == 0 { if mode < 2 { 3.5 } else { 4.2 } } else { 0.0 })
-    scene.add(node)
     scene.updateMatrixWorld(true)
     renderer.render(scene, camera)
     let words: [u32; 4096] = [0u32; 4096]

@@ -33,8 +33,8 @@ pub struct Basic {
     commands: Vec<u32>,
     destroys: Vec<u32>,
     layouts: [u32; 2],
-    /// By format (sRGB, linear), then plain or instanced, then opaque or blended.
-    pipelines: [[[u32; 2]; 2]; 2],
+    /// By format (sRGB, linear), then plain or instanced, then opaque or blended, then normal or reversed depth.
+    pipelines: [[[[u32; 2]; 2]; 2]; 2],
     draws: Option<Batch>,
     depth: Option<(u32, u32, u32, u32)>,
     geometries: HashMap<u32, Geometry>,
@@ -95,28 +95,31 @@ impl Basic {
                         let names = ["src-alpha", "one-minus-src-alpha", "add", "one", "one-minus-src-alpha", "add"];
                         [vec![1], names.map(text).concat()].concat()
                     };
-                    let state = [
-                        ["triangle-list", "", "ccw", "back"].map(text).concat(),
-                        vec![1, 0],
-                        text("depth24plus"),
-                        vec![1],
-                        ["less-equal", "always", "keep", "keep", "keep"].map(text).concat(),
-                        vec![0xff, 0xff, 0, 0, 0],
-                    ]
-                    .concat();
-                    self.pipelines[linear][binding][blended] = self.create(
-                        8,
-                        &[
-                            &[1, layout, 1, 12, 0, 1, 0, 0, 0],
-                            &text("float32x3"),
-                            &[1],
-                            &text(format),
-                            &[15],
-                            &blend,
-                            &[module, module],
-                            &state,
-                        ],
-                    );
+                    for reversed in 0..2 {
+                        let compare = if reversed == 0 { "less-equal" } else { "greater-equal" };
+                        let state = [
+                            ["triangle-list", "", "ccw", "back"].map(text).concat(),
+                            vec![1, 0],
+                            text("depth24plus"),
+                            vec![1],
+                            [compare, "always", "keep", "keep", "keep"].map(text).concat(),
+                            vec![0xff, 0xff, 0, 0, 0],
+                        ]
+                        .concat();
+                        self.pipelines[linear][binding][blended][reversed] = self.create(
+                            8,
+                            &[
+                                &[1, layout, 1, 12, 0, 1, 0, 0, 0],
+                                &text("float32x3"),
+                                &[1],
+                                &text(format),
+                                &[15],
+                                &blend,
+                                &[module, module],
+                                &state,
+                            ],
+                        );
+                    }
                 }
             }
         }
@@ -155,7 +158,7 @@ impl Basic {
                 1 => at += 4 + (word(at + 2)? + word(at + 3)?) as usize,
                 2 | 4 => {
                     total += word(at + 1)?;
-                    at += 6 + word(at + 1)? as usize * 23;
+                    at += 7 + word(at + 1)? as usize * 23;
                 }
                 3 => at += 3,
                 _ => return Err("Invalid command".into()),
@@ -205,7 +208,8 @@ impl Basic {
             let linear = command == 4;
             let count = word(at + 1)? as usize;
             let clear = range(at + 2, 4)?;
-            let (ids, data) = (at + 6, at + 6 + count * 3);
+            let reversed = word(at + 6)?;
+            let (ids, data) = (at + 7, at + 7 + count * 3);
             range(data, count * 20)?;
             at = data + count * 20;
             for i in 0..count {
@@ -225,8 +229,9 @@ impl Basic {
             });
             let depth = self.depth.map_or(0, |(_, view, ..)| view);
             let view = if linear { 2 } else { 3 };
+            let depth_clear = if reversed != 0 { 0.0f32 } else { 1.0f32 };
             self.command(18, &[
-                depth, 0, 1f32.to_bits(), 0, 0, 0, 1, view, 0, 0, color[0], color[1], color[2], clear[3],
+                depth, 0, depth_clear.to_bits(), 0, 0, 0, 1, view, 0, 0, color[0], color[1], color[2], clear[3],
             ]);
             for i in 0..count {
                 let [geometry, batch, instances] = words[ids + i * 3..ids + i * 3 + 3].try_into().unwrap();
@@ -235,7 +240,7 @@ impl Basic {
                 let (vertices, indices, size) = (geometry.vertices, geometry.indices, geometry.count);
                 let group = self.batches.get(&batch).map_or(draws_group, |batch| batch.group);
                 let instanced = (batch != 0) as usize;
-                self.command(21, &[self.pipelines[linear as usize][instanced][blended as usize]]);
+                self.command(21, &[self.pipelines[linear as usize][instanced][blended as usize][reversed as usize]]);
                 self.command(22, &[0, group]);
                 self.command(23, &[0, vertices, 0]);
                 self.command(24, &[indices, 1, 0]);
