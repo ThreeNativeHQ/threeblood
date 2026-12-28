@@ -1,0 +1,548 @@
+// Audio programs of test/audio.mjs. Every audio step has the same step in r188.
+namespace audio_test
+pub fn root() {}
+
+struct Trace { list: Vec<f64> }
+priv fn number(mut t: Trace, value: f64) { t.list.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.list.push(if value { 1.0 } else { 0.0 }) }
+priv fn text(mut t: Trace, value: str) {
+    t.list.push(value.len().to_f64())
+    for i: u64 in 0..value.len { t.list.push(value.byte(i).to_f64()) }
+}
+priv fn optional(mut t: Trace, value: Option<f64>) {
+    if value is .Some(v) { number(mut t, v) } else { number(mut t, -1.0) }
+}
+priv fn nodeIs(mut t: Trace, value: Option<three.AudioNode>, expected: three.AudioNode) {
+    if value is .Some(node) { flag(mut t, node == expected) } else { flag(mut t, false) }
+}
+priv fn nodeNone(mut t: Trace, value: Option<three.AudioNode>) { flag(mut t, value is .None) }
+priv fn bufferIs(mut t: Trace, value: Option<three.AudioBuffer>, expected: three.AudioBuffer) {
+    if value is .Some(buffer) { flag(mut t, buffer == expected) } else { flag(mut t, false) }
+}
+priv fn sum(values: Vec<u8>) -> f64 {
+    let total = 0.0
+    for value in values { total += value.to_f64() }
+    total
+}
+priv fn write(mut t: Trace, mut out: [f64]) -> u64 {
+    assert t.list.len() <= out.len
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+priv fn sineSamples() -> Vec<f32> {
+    let samples: Vec<f32> = Vec.with_capacity<f32>(24000)
+    let i: u64 = 0
+    while i < 24000 {
+        let phase = 2.0 * 3.141592653589793 * 440.0 * i.to_f64() / 48000.0
+        samples.push(std.f64.sin(phase).to_f32())
+        i += 1
+    }
+    samples
+}
+
+struct State {
+    listener: three.Object3D,
+    audio: three.Object3D,
+    positional: three.Object3D,
+    nodeAudio: three.Object3D,
+    autoAudio: three.Object3D,
+    buffer: three.AudioBuffer,
+    filter1: three.AudioNode,
+    filter2: three.AudioNode,
+    analyser: three.AudioAnalyser,
+    smallAnalyser: three.AudioAnalyser,
+}
+
+@export("setup")
+pub fn setup() -> u32 {
+    three.setTime(1000.0)
+    let listener = three.AudioListener.new()
+    let audio = three.Audio.new(listener)
+    let positional = three.PositionalAudio.new(listener)
+    let nodeAudio = three.Audio.new(listener)
+    let autoAudio = three.Audio.new(listener)
+    let filter1 = three.AudioFilter.new("lowpass", 300.0, 1.0)
+    let filter2 = three.AudioFilter.new("highpass", 800.0, 1.0)
+    let samples = sineSamples()
+    let buffer = three.AudioBuffer.new(samples.view_of(), 48000.0)
+    let analyser = three.AudioAnalyser.new(audio)
+    let smallAnalyser = three.AudioAnalyser.new(audio, 512u32)
+    audio.setBuffer(buffer)
+    positional.setBuffer(buffer)
+    let state = State { listener, audio, positional, nodeAudio, autoAudio, buffer, filter1, filter2, analyser, smallAnalyser }
+    provide { std.Unsafe } { std.web.pin(move state) }
+}
+
+@export("flush")
+pub fn flush(mut out: [u32]) -> u64 { three.gpu.flush(mut out, 1, 1, 1, 1).to_u64() }
+
+@export("deliver")
+pub fn deliver(input: [u32]) {
+    let copy: Vec<u32> = Vec.with_capacity<u32>(input.len())
+    for word in input { copy.push(word) }
+    three.gpu.receive(mut copy.view_of_mut())
+}
+
+@export("step")
+pub fn step(app: u32, input: [f64], mut out: [f64]) -> u64 {
+    three.setTime(input[1])
+    provide { std.Unsafe } {
+        std.web.step<State, u64>(app) { state =>
+            let t = Trace { list: Vec.new() }
+            run(state, input, mut t)
+            write(mut t, mut out)
+        }
+    }
+}
+
+priv fn run(state: State, input: [f64], mut t: Trace) {
+    let op = input[0].to_u32()
+    if op == 0 { defaults(state, mut t) }
+    else if op == 1 { setVolumes(state) }
+    else if op == 2 { readVolumes(state, mut t) }
+    else if op == 3 { setFields(state) }
+    else if op == 4 { readFields(state, mut t) }
+    else if op == 5 { clearFields(state) }
+    else if op == 6 { filters(state, mut t) }
+    else if op == 7 { positionalParams(state, mut t) }
+    else if op == 8 { listenerFilter(state, mut t) }
+    else if op == 9 { nodeSource(state, mut t) }
+    else if op == 10 { autoPlay(state, mut t) }
+    else if op == 11 { play(state, input, mut t) }
+    else if op == 12 { pause(state, mut t) }
+    else if op == 13 { stop(state, input, mut t) }
+    else if op == 14 { onEnded(state, mut t) }
+    else if op == 15 { readPlayState(state, mut t) }
+    else if op == 16 { playingRateDetune(state, input, mut t) }
+    else if op == 17 { playingLoop(state, input, mut t) }
+    else if op == 18 { connect(state, mut t) }
+    else if op == 19 { disconnect(state, mut t) }
+    else if op == 20 { analyserRead(state, mut t) }
+    else if op == 21 { contextTest(mut t) }
+    else if op == 22 { listenerTransform(state, input, mut t) }
+    else if op == 23 { positionalTransform(state, input, mut t) }
+    else if op == 24 { positionalPlay(state, mut t) }
+    else if op == 25 { positionalPause(state, mut t) }
+    else if op == 26 { positionalStop(state, mut t) }
+    else if op == 27 { smallAnalyserRead(state, mut t) }
+    else if op == 28 { loopSetup(state, mut t) }
+    else if op == 29 { durationSetup(state, mut t) }
+    else if op == 30 { rateSetup(state, mut t) }
+}
+
+priv fn defaults(state: State, mut t: Trace) {
+    let listener = state.listener
+    let audio = state.audio
+    let positional = state.positional
+    let node = state.nodeAudio
+    let analyser = state.analyser
+    flag(mut t, listener.context() == three.AudioContext.getContext())
+    let listenerFilter = listener.filter
+    nodeNone(mut t, listenerFilter)
+    flag(mut t, listener.gain() == listener.getInput())
+    number(mut t, listener.getMasterVolume())
+    number(mut t, listener.timeDelta)
+    flag(mut t, node.listener() == listener)
+    flag(mut t, node.context() == listener.context())
+    flag(mut t, node.gain() == node.getOutput())
+    flag(mut t, node.autoplay)
+    let nodeBuffer = node.buffer
+    flag(mut t, nodeBuffer is .None)
+    text(mut t, node.sourceType)
+    flag(mut t, node.hasPlaybackControl)
+    flag(mut t, node.isPlaying)
+    let nodeSource = node.source
+    flag(mut t, nodeSource is .None)
+    number(mut t, node.getVolume())
+    number(mut t, node.detune)
+    number(mut t, node.getDetune())
+    flag(mut t, node.loop)
+    flag(mut t, node.getLoop())
+    number(mut t, node.loopStart)
+    number(mut t, node.loopEnd)
+    number(mut t, node.offset)
+    optional(mut t, node.duration)
+    number(mut t, node.playbackRate)
+    number(mut t, node.getPlaybackRate())
+    number(mut t, node.getFilters().len().to_f64())
+    let nodeFilters = node.filters
+    number(mut t, nodeFilters.len().to_f64())
+    let filter = node.getFilter()
+    nodeNone(mut t, filter)
+    flag(mut t, positional.panner() == positional.getOutput())
+    flag(mut t, positional.panner() != positional.gain())
+    number(mut t, positional.getRefDistance())
+    number(mut t, positional.getMaxDistance())
+    number(mut t, positional.getRolloffFactor())
+    text(mut t, positional.getDistanceModel())
+    let analyserNode = analyser.analyser()
+    flag(mut t, analyserNode != audio.getOutput())
+    let data = analyser.data
+    number(mut t, data.len().to_f64())
+    number(mut t, sum(data))
+    let smallData = state.smallAnalyser.data
+    number(mut t, smallData.len().to_f64())
+    flag(mut t, three.AudioContext.getContext() == three.AudioContext.getContext())
+    bufferIs(mut t, audio.buffer, state.buffer)
+    text(mut t, audio.sourceType)
+    flag(mut t, audio.listener() == listener)
+    flag(mut t, audio.context() == listener.context())
+    flag(mut t, audio.gain() == audio.getOutput())
+}
+
+priv fn setVolumes(state: State) {
+    state.audio.setVolume(0.25)
+    state.listener.setMasterVolume(0.5)
+}
+priv fn readVolumes(state: State, mut t: Trace) {
+    number(mut t, state.audio.getVolume())
+    number(mut t, state.listener.getMasterVolume())
+}
+
+priv fn setFields(state: State) {
+    let audio = state.audio
+    audio.detune = 1200.0
+    audio.playbackRate = 1.5
+    audio.loop = true
+    audio.loopStart = 0.05
+    audio.loopEnd = 0.30
+    audio.offset = 0.02
+    audio.duration = 0.15
+    let _ = audio.getLoop()
+}
+priv fn readFields(state: State, mut t: Trace) {
+    let audio = state.audio
+    number(mut t, audio.detune)
+    number(mut t, audio.getDetune())
+    number(mut t, audio.playbackRate)
+    number(mut t, audio.getPlaybackRate())
+    flag(mut t, audio.loop)
+    flag(mut t, audio.getLoop())
+    number(mut t, audio.loopStart)
+    number(mut t, audio.loopEnd)
+    number(mut t, audio.offset)
+    optional(mut t, audio.duration)
+    flag(mut t, audio.autoplay)
+    text(mut t, audio.sourceType)
+    flag(mut t, audio.isPlaying)
+}
+priv fn clearFields(state: State) {
+    let audio = state.audio
+    audio.setDetune(0.0)
+    audio.setPlaybackRate(1.0)
+    audio.setLoop(false)
+    audio.setLoopStart(0.0)
+    audio.setLoopEnd(0.0)
+    audio.setOffset(0.0)
+    let _ = audio.setDuration(.None)
+}
+
+priv fn filters(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.setFilters([state.filter1, state.filter2])
+    let list = audio.getFilters()
+    number(mut t, list.len().to_f64())
+    flag(mut t, list.len() == 2 && list[0] == state.filter1 && list[1] == state.filter2)
+    nodeIs(mut t, audio.getFilter(), state.filter1)
+    let props = audio.filters
+    number(mut t, props.len().to_f64())
+    audio.setFilters()
+    number(mut t, audio.getFilters().len().to_f64())
+    audio.setFilter(.Some(state.filter1))
+    nodeIs(mut t, audio.getFilter(), state.filter1)
+    audio.setFilter(.None)
+    nodeNone(mut t, audio.getFilter())
+    audio.filters = [state.filter2]
+    let assigned = audio.filters
+    number(mut t, assigned.len().to_f64())
+    nodeIs(mut t, audio.getFilter(), state.filter2)
+    audio.setFilters()
+    number(mut t, audio.getFilters().len().to_f64())
+}
+
+priv fn positionalParams(state: State, mut t: Trace) {
+    let p = state.positional
+    p.setRefDistance(2.5)
+    p.setMaxDistance(200.0)
+    p.setRolloffFactor(1.25)
+    p.setDistanceModel("exponential")
+    p.setDirectionalCone(60.0, 120.0, 0.25)
+    number(mut t, p.getRefDistance())
+    number(mut t, p.getMaxDistance())
+    number(mut t, p.getRolloffFactor())
+    text(mut t, p.getDistanceModel())
+}
+
+priv fn listenerFilter(state: State, mut t: Trace) {
+    let listener = state.listener
+    listener.setFilter(.Some(state.filter1))
+    nodeIs(mut t, listener.getFilter(), state.filter1)
+    let filter = listener.filter
+    nodeIs(mut t, filter, state.filter1)
+    listener.setFilter(.Some(state.filter2))
+    nodeIs(mut t, listener.getFilter(), state.filter2)
+    listener.removeFilter()
+    nodeNone(mut t, listener.getFilter())
+    let none = listener.filter
+    nodeNone(mut t, none)
+}
+
+priv fn nodeSource(state: State, mut t: Trace) {
+    let audio = state.nodeAudio
+    audio.setNodeSource(state.filter1)
+    let source = audio.source
+    nodeIs(mut t, source, state.filter1)
+    text(mut t, audio.sourceType)
+    flag(mut t, audio.hasPlaybackControl)
+    flag(mut t, audio.isPlaying)
+    flag(mut t, audio.loop)
+    flag(mut t, audio.getLoop())
+    audio.setLoop(true)
+    flag(mut t, audio.loop)
+    audio.play()
+    flag(mut t, audio.isPlaying)
+    audio.setPlaybackRate(2.0)
+    number(mut t, audio.getPlaybackRate())
+    audio.setDetune(300.0)
+    number(mut t, audio.getDetune())
+    audio.disconnect()
+    audio.connect()
+    let again = audio.source
+    nodeIs(mut t, again, state.filter1)
+}
+
+priv fn autoPlay(state: State, mut t: Trace) {
+    let audio = state.autoAudio
+    audio.setAutoplay(true)
+    flag(mut t, audio.autoplay)
+    audio.setBuffer(state.buffer)
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+    text(mut t, audio.sourceType)
+    audio.stop()
+    flag(mut t, audio.isPlaying)
+    let stopped = audio.source
+    flag(mut t, stopped is .Some)
+}
+
+priv fn play(state: State, input: [f64], mut t: Trace) {
+    let audio = state.audio
+    let delay = input[2]
+    if delay > 0.0 { audio.play(delay) } else { audio.play() }
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+    text(mut t, audio.sourceType)
+}
+
+priv fn pause(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.pause()
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+    text(mut t, audio.sourceType)
+}
+
+priv fn stop(state: State, input: [f64], mut t: Trace) {
+    let audio = state.audio
+    let delay = input[2]
+    if delay > 0.0 { audio.stop(delay) } else { audio.stop() }
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+    text(mut t, audio.sourceType)
+}
+
+priv fn onEnded(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.onEnded()
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+    text(mut t, audio.sourceType)
+}
+
+priv fn readPlayState(state: State, mut t: Trace) {
+    let audio = state.audio
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+    text(mut t, audio.sourceType)
+    flag(mut t, audio.hasPlaybackControl)
+    number(mut t, audio.getVolume())
+    number(mut t, audio.getPlaybackRate())
+    number(mut t, audio.getDetune())
+    flag(mut t, audio.getLoop())
+    flag(mut t, audio.loop)
+    number(mut t, audio.loopStart)
+    number(mut t, audio.loopEnd)
+    number(mut t, audio.offset)
+    optional(mut t, audio.duration)
+    let filter = audio.getFilter()
+    nodeNone(mut t, filter)
+    number(mut t, audio.getFilters().len().to_f64())
+}
+
+priv fn playingRateDetune(state: State, input: [f64], mut t: Trace) {
+    let audio = state.audio
+    audio.setPlaybackRate(input[2])
+    audio.setDetune(input[3])
+    number(mut t, audio.getPlaybackRate())
+    number(mut t, audio.getDetune())
+}
+
+priv fn playingLoop(state: State, input: [f64], mut t: Trace) {
+    let audio = state.audio
+    let value = input[2] != 0.0
+    audio.setLoop(value)
+    flag(mut t, audio.getLoop())
+    flag(mut t, audio.loop)
+}
+
+priv fn connect(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.connect()
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+}
+
+priv fn disconnect(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.disconnect()
+    flag(mut t, audio.isPlaying)
+    let source = audio.source
+    flag(mut t, source is .Some)
+}
+
+priv fn analyserRead(state: State, mut t: Trace) {
+    let analyser = state.analyser
+    let data = analyser.getFrequencyData()
+    number(mut t, data.len().to_f64())
+    for i: u64 in 0..data.len() { number(mut t, data[i].to_f64()) }
+    number(mut t, analyser.getAverageFrequency())
+    let live = analyser.data
+    number(mut t, live.len().to_f64())
+    number(mut t, sum(live))
+}
+
+priv fn smallAnalyserRead(state: State, mut t: Trace) {
+    let analyser = state.smallAnalyser
+    let data = analyser.getFrequencyData()
+    number(mut t, data.len().to_f64())
+    number(mut t, sum(data))
+    let node = analyser.analyser()
+    flag(mut t, node != state.audio.getOutput())
+}
+
+priv fn contextTest(mut t: Trace) {
+    let original = three.AudioContext.getContext()
+    let same = original == three.AudioContext.getContext()
+    let fresh = three.AudioContext.new()
+    three.AudioContext.setContext(fresh)
+    let changed = three.AudioContext.getContext() == fresh
+    three.AudioContext.setContext(original)
+    let restored = three.AudioContext.getContext() == original
+    flag(mut t, same)
+    flag(mut t, changed)
+    flag(mut t, restored)
+}
+
+priv fn listenerTransform(state: State, input: [f64], mut t: Trace) {
+    let listener = state.listener
+    listener.position.set(input[2], input[3], input[4])
+    listener.rotation.set(input[5], input[6], input[7])
+    listener.updateMatrixWorld()
+    number(mut t, listener.timeDelta())
+}
+
+priv fn positionalTransform(state: State, input: [f64], mut t: Trace) {
+    let p = state.positional
+    p.position.set(input[2], input[3], input[4])
+    p.rotation.set(input[5], input[6], input[7])
+    p.updateMatrixWorld()
+    flag(mut t, p.isPlaying)
+}
+
+priv fn positionalPlay(state: State, mut t: Trace) {
+    let p = state.positional
+    p.setLoop(true)
+    p.play()
+    flag(mut t, p.isPlaying)
+    let source = p.source
+    flag(mut t, source is .Some)
+    text(mut t, p.sourceType)
+}
+
+priv fn positionalPause(state: State, mut t: Trace) {
+    let p = state.positional
+    p.pause()
+    flag(mut t, p.isPlaying)
+    let source = p.source
+    flag(mut t, source is .Some)
+}
+
+priv fn positionalStop(state: State, mut t: Trace) {
+    let p = state.positional
+    p.stop()
+    flag(mut t, p.isPlaying)
+    let source = p.source
+    flag(mut t, source is .Some)
+}
+
+priv fn loopSetup(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.setLoop(true)
+    audio.setLoopStart(0.05)
+    audio.setLoopEnd(0.30)
+    audio.setOffset(0.0)
+    audio.setDuration(.None)
+    audio.setPlaybackRate(1.0)
+    audio.setDetune(0.0)
+    flag(mut t, audio.getLoop())
+    number(mut t, audio.loopStart)
+    number(mut t, audio.loopEnd)
+    number(mut t, audio.offset)
+    optional(mut t, audio.duration)
+    number(mut t, audio.getPlaybackRate())
+    number(mut t, audio.getDetune())
+}
+
+priv fn durationSetup(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.setLoop(false)
+    audio.setLoopStart(0.0)
+    audio.setLoopEnd(0.0)
+    audio.setOffset(0.1)
+    audio.setDuration(.Some(0.12))
+    audio.setPlaybackRate(1.0)
+    audio.setDetune(0.0)
+    flag(mut t, audio.getLoop())
+    number(mut t, audio.loopStart)
+    number(mut t, audio.loopEnd)
+    number(mut t, audio.offset)
+    optional(mut t, audio.duration)
+    number(mut t, audio.getPlaybackRate())
+    number(mut t, audio.getDetune())
+}
+
+priv fn rateSetup(state: State, mut t: Trace) {
+    let audio = state.audio
+    audio.setLoop(false)
+    audio.setLoopStart(0.0)
+    audio.setLoopEnd(0.0)
+    audio.setOffset(0.0)
+    audio.setDuration(.None)
+    audio.setPlaybackRate(1.0)
+    audio.setDetune(0.0)
+    flag(mut t, audio.getLoop())
+    number(mut t, audio.loopStart)
+    number(mut t, audio.loopEnd)
+    number(mut t, audio.offset)
+    optional(mut t, audio.duration)
+    number(mut t, audio.getPlaybackRate())
+    number(mut t, audio.getDetune())
+}

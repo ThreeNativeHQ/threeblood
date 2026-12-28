@@ -1,6 +1,7 @@
 // Runs the command streams that src/gpu/ writes. The stream layout is in src/gpu/stream.blood and the
 // arguments of each code are in src/gpu/commands.blood. This file holds no scene, material or light logic.
 import { dfg } from './dfg.js'
+import { audio } from './audio.js'
 const decoder = new TextDecoder()
 const DFG_VIEW = 0xfffffffe, DFG_SAMPLER = 0xffffffff
 const SHADER = 1, VALIDATION = 2, LOST = 3, READ = 4
@@ -17,6 +18,7 @@ export function executor(device, canvas, memory, push, show) {
   })
   // 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
   const objects = [undefined, undefined, undefined, undefined]
+  const sound = audio(push)
   let dfgTexture, dfgView, dfgSampler
   const lut = dfg(device).then(made => { dfgTexture = made.texture; dfgView = made.view; dfgSampler = made.sampler })
   const reported = new Set()
@@ -276,8 +278,15 @@ export function executor(device, canvas, memory, push, show) {
   function runCommands(start, count) {
     for (at = start; at < start + count;) {
       const head = words[at], next = at + (head >>> 8), command = run[head & 255]
-      if (!command || next === at) throw Error('Invalid GPU command ' + (head & 255))
-      const code = head & 255, bit = code === 21 ? 1 : code === 22 ? 2 << words[at + 1] : code === 23 ? 512 << words[at + 1] : code === 24 ? 1 << 30 : 0
+      const code = head & 255
+      if (code >= 40 && code <= 64) {
+        if (next <= at) throw Error('Invalid audio command ' + code)
+        sound.run(code, words, floats, at + 1)
+        at = next
+        continue
+      }
+      if (!command || next === at) throw Error('Invalid GPU command ' + code)
+      const bit = code === 21 ? 1 : code === 22 ? 2 << words[at + 1] : code === 23 ? 512 << words[at + 1] : code === 24 ? 1 << 30 : 0
       at++
       current = 0
       try {

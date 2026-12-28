@@ -1,0 +1,836 @@
+//! Runs the audio commands 40..64 of src/audio/commands.blood with web-audio-api.
+//! host/web/audio.js is the same for the browser. The engine holds the audio state; this module only
+//! builds the audio graph, schedules playback and reports ended events and analyser bytes in the
+//! next frame input of src/gpu/stream.blood.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use web_audio_api::AudioBuffer;
+use web_audio_api::context::{AudioContext, AudioContextOptions, BaseAudioContext};
+use web_audio_api::node::{
+    AnalyserNode, AudioBufferSourceNode, AudioNode, AudioScheduledSourceNode, BiquadFilterNode,
+    BiquadFilterType, DistanceModelType, GainNode, PannerNode, PanningModelType,
+};
+
+const CONTEXT: u32 = 40;
+const LISTENER: u32 = 41;
+const AUDIO: u32 = 42;
+const BUFFER: u32 = 43;
+const FILTER: u32 = 44;
+const SET_BUFFER: u32 = 45;
+const PLAY: u32 = 46;
+const PAUSE: u32 = 47;
+const STOP: u32 = 48;
+const CONNECT: u32 = 49;
+const SET_NODE_SOURCE: u32 = 50;
+const DISCONNECT: u32 = 51;
+const SET_FILTERS: u32 = 52;
+const SET_LOOP: u32 = 53;
+const SET_DETUNE: u32 = 54;
+const SET_RATE: u32 = 55;
+const SET_VOLUME: u32 = 56;
+const MASTER_VOLUME: u32 = 57;
+const LISTENER_FILTER: u32 = 58;
+const ANALYSER: u32 = 59;
+const ANALYSE: u32 = 60;
+const LISTENER_TRANSFORM: u32 = 61;
+const PANNER_TRANSFORM: u32 = 62;
+const PANNER_SET: u32 = 63;
+const ENDED: u32 = 64;
+
+const ANALYSER_BYTES: u32 = 5;
+const ENDED_EVENT: u32 = 6;
+
+pub type Push = Arc<dyn Fn(u32, &[u32]) + Send + Sync>;
+
+enum Node {
+    Gain(GainNode),
+    Panner(PannerNode),
+    Filter(BiquadFilterNode),
+    Analyser(AnalyserNode),
+    Source(AudioBufferSourceNode),
+}
+
+impl Node {
+    fn audio(&self) -> &dyn AudioNode {
+        match self {
+            Node::Gain(node) => node,
+            Node::Panner(node) => node,
+            Node::Filter(node) => node,
+            Node::Analyser(node) => node,
+            Node::Source(node) => node,
+        }
+    }
+}
+
+struct ListenerRec {
+    context_id: u32,
+    gain_id: u32,
+    filter_id: u32,
+}
+
+struct AudioRec {
+    context_id: u32,
+    gain_id: u32,
+    panner_id: u32,
+    filters: Vec<u32>,
+    connected: bool,
+    source_id: u32,
+    progress: f64,
+    started_at: f64,
+    playback_rate: f64,
+    looping: bool,
+    duration: Option<f64>,
+    buffer_id: u32,
+    buffer_duration: f64,
+}
+
+struct AnalyserRec {
+    seq: u32,
+}
+
+pub struct Audio {
+    push: Push,
+    contexts: HashMap<u32, AudioContext>,
+    nodes: HashMap<u32, Node>,
+    buffers: HashMap<u32, AudioBuffer>,
+    listeners: HashMap<u32, ListenerRec>,
+    audios: HashMap<u32, AudioRec>,
+    analysers: HashMap<u32, AnalyserRec>,
+    event_seq: AtomicU32,
+}
+
+struct Args<'a> {
+    words: &'a [u32],
+    at: usize,
+}
+
+impl<'a> Args<'a> {
+    fn u(&mut self) -> Result<u32, String> {
+        let value = self.words.get(self.at).copied().ok_or("Invalid audio command")?;
+        self.at += 1;
+        Ok(value)
+    }
+    fn f(&mut self) -> Result<f32, String> {
+        self.u().map(f32::from_bits)
+    }
+}
+
+impl Audio {
+    pub fn new(push: Push) -> Self {
+        Self {
+            push,
+            contexts: HashMap::new(),
+            nodes: HashMap::new(),
+            buffers: HashMap::new(),
+            listeners: HashMap::new(),
+            audios: HashMap::new(),
+            analysers: HashMap::new(),
+            event_seq: AtomicU32::new(0),
+        }
+    }
+
+    fn node(&self, id: u32) -> Option<&dyn AudioNode> {
+        self.nodes.get(&id).map(Node::audio)
+    }
+
+    fn end_time(&self, context_id: u32, time_delta: f32) -> Option<f64> {
+        let context = self.contexts.get(&context_id)?;
+        Some(context.current_time() + f64::from(time_delta.max(0.0)))
+    }
+
+    fn output_id(rec: &AudioRec) -> u32 {
+        if rec.panner_id != 0 { rec.panner_id } else { rec.gain_id }
+    }
+
+    fn chain(&self, rec: &AudioRec, connect: bool) {
+        if rec.source_id == 0 || !self.nodes.contains_key(&rec.source_id) {
+            return;
+        }
+        let out = Self::output_id(rec);
+        let mut ids = Vec::with_capacity(rec.filters.len() + 2);
+        ids.push(rec.source_id);
+        for filter in &rec.filters {
+            if self.nodes.contains_key(filter) {
+                ids.push(*filter);
+            }
+        }
+        ids.push(out);
+        for pair in ids.windows(2) {
+            let (Some(from), Some(to)) = (self.node(pair[0]), self.node(pair[1])) else {
+                break;
+            };
+            if connect {
+                from.connect(to);
+            } else {
+                from.disconnect_dest(to);
+            }
+        }
+    }
+
+    pub fn run(&mut self, code: u32, words: &[u32]) -> Result<(), String> {
+        let mut args = Args { words, at: 0 };
+        match code {
+            CONTEXT => {
+                let id = args.u()?;
+                let options = AudioContextOptions {
+                    sample_rate: Some(48000.0),
+                    sink_id: "none".to_string(),
+                    ..AudioContextOptions::default()
+                };
+                let context = AudioContext::try_new(options).map_err(|error| error.to_string())?;
+                context.resume_sync();
+                self.contexts.insert(id, context);
+            }
+            LISTENER => {
+                let (id, context_id, gain_id) = (args.u()?, args.u()?, args.u()?);
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let gain = context.create_gain();
+                let destination = context.destination();
+                gain.connect(&destination);
+                self.nodes.insert(gain_id, Node::Gain(gain));
+                self.listeners.insert(id, ListenerRec { context_id, gain_id, filter_id: 0 });
+            }
+            AUDIO => {
+                let (id, listener_id, gain_id, panner_id) =
+                    (args.u()?, args.u()?, args.u()?, args.u()?);
+                let Some(listener) = self.listeners.get(&listener_id) else { return Ok(()) };
+                let (context_id, listener_gain_id) = (listener.context_id, listener.gain_id);
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let gain = context.create_gain();
+                if let Some(listener_gain) = self.node(listener_gain_id) {
+                    gain.connect(listener_gain);
+                }
+                if panner_id != 0 {
+                    let mut panner = context.create_panner();
+                    panner.set_panning_model(PanningModelType::HRTF);
+                    panner.set_distance_model(DistanceModelType::Inverse);
+                    panner.set_ref_distance(1.0);
+                    panner.set_max_distance(10000.0);
+                    panner.set_rolloff_factor(1.0);
+                    panner.set_cone_inner_angle(360.0);
+                    panner.set_cone_outer_angle(360.0);
+                    panner.set_cone_outer_gain(0.0);
+                    panner.connect(&gain);
+                    self.nodes.insert(panner_id, Node::Panner(panner));
+                }
+                self.nodes.insert(gain_id, Node::Gain(gain));
+                self.audios.insert(
+                    id,
+                    AudioRec {
+                        context_id,
+                        gain_id,
+                        panner_id,
+                        filters: Vec::new(),
+                        connected: false,
+                        source_id: 0,
+                        progress: 0.0,
+                        started_at: 0.0,
+                        playback_rate: 1.0,
+                        looping: false,
+                        duration: None,
+                        buffer_id: 0,
+                        buffer_duration: 0.0,
+                    },
+                );
+            }
+            BUFFER => {
+                let id = args.u()?;
+                let context_id = args.u()?;
+                let rate = args.f()?;
+                let length = args.u()?;
+                let mut samples = Vec::with_capacity(length as usize);
+                for _ in 0..length {
+                    samples.push(args.f()?);
+                }
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let mut buffer = context.create_buffer(1, (length as usize).max(1), rate);
+                if length > 0 {
+                    let data = buffer.get_channel_data_mut(0);
+                    let count = length as usize;
+                    data[..count].copy_from_slice(&samples[..count]);
+                }
+                self.buffers.insert(id, buffer);
+            }
+            FILTER => {
+                let (id, context_id, kind, frequency, q) =
+                    (args.u()?, args.u()?, args.u()?, args.f()?, args.f()?);
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let mut filter = context.create_biquad_filter();
+                filter.set_type(match kind {
+                    1 => BiquadFilterType::Highpass,
+                    2 => BiquadFilterType::Bandpass,
+                    3 => BiquadFilterType::Lowshelf,
+                    4 => BiquadFilterType::Highshelf,
+                    5 => BiquadFilterType::Peaking,
+                    6 => BiquadFilterType::Notch,
+                    7 => BiquadFilterType::Allpass,
+                    _ => BiquadFilterType::Lowpass,
+                });
+                filter.frequency().set_value(frequency);
+                filter.q().set_value(q);
+                self.nodes.insert(id, Node::Filter(filter));
+            }
+            SET_BUFFER => {
+                let (id, buffer_id) = (args.u()?, args.u()?);
+                if let Some(rec) = self.audios.get_mut(&id) {
+                    rec.buffer_id = buffer_id;
+                }
+            }
+            PLAY => {
+                let (id, source_id, buffer_id) = (args.u()?, args.u()?, args.u()?);
+                let (delay, offset) = (args.f()?, args.f()?);
+                let has_duration = args.u()?;
+                let duration = args.f()?;
+                let looping = args.u()? != 0;
+                let (loop_start, loop_end) = (args.f()?, args.f()?);
+                let (detune, rate) = (args.f()?, args.f()?);
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                let context_id = rec.context_id;
+                let progress = rec.progress;
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let mut source = context.create_buffer_source();
+                let now = context.current_time();
+                let buffer = self.buffers.get(&buffer_id);
+                if let Some(buffer) = buffer {
+                    source.set_buffer(buffer.clone());
+                }
+                source.set_loop(looping);
+                source.set_loop_start(f64::from(loop_start));
+                source.set_loop_end(f64::from(loop_end));
+                let start_at = now + f64::from(delay);
+                let start_offset = (progress + f64::from(offset)).max(0.0);
+                let seq = self.event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                let push = self.push.clone();
+                source.set_onended(move |_| push(ENDED_EVENT, &[seq, id]));
+                if has_duration != 0 {
+                    source.start_at_with_offset_and_duration(
+                        start_at,
+                        start_offset,
+                        f64::from(duration),
+                    );
+                } else {
+                    source.start_at_with_offset(start_at, start_offset);
+                }
+                source.detune().set_target_at_time(detune, now, 0.01);
+                source.playback_rate().set_target_at_time(rate, now, 0.01);
+                let buffer_duration = buffer.map(|buffer| buffer.duration()).unwrap_or(0.0);
+                self.nodes.insert(source_id, Node::Source(source));
+                if let Some(rec) = self.audios.get_mut(&id) {
+                    rec.source_id = source_id;
+                    rec.connected = false;
+                    rec.started_at = start_at;
+                    rec.playback_rate = f64::from(rate);
+                    rec.looping = looping;
+                    rec.duration = (has_duration != 0).then_some(f64::from(duration));
+                    rec.buffer_id = buffer_id;
+                    rec.buffer_duration = buffer_duration;
+                }
+            }
+            PAUSE => {
+                let id = args.u()?;
+                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                if let Some(context) = self.contexts.get(&rec.context_id) {
+                    let now = context.current_time();
+                    rec.progress += (now - rec.started_at).max(0.0) * rec.playback_rate;
+                    if rec.looping {
+                        let total = rec.duration.unwrap_or(rec.buffer_duration);
+                        if total > 0.0 {
+                            rec.progress %= total;
+                        }
+                    }
+                }
+                let source_id = rec.source_id;
+                if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
+                    source.clear_onended();
+                    source.stop();
+                }
+            }
+            STOP => {
+                let (id, delay) = (args.u()?, args.f()?);
+                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                rec.progress = 0.0;
+                let (source_id, context_id) = (rec.source_id, rec.context_id);
+                if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
+                    source.clear_onended();
+                    if let Some(context) = self.contexts.get(&context_id) {
+                        source.stop_at(context.current_time() + f64::from(delay));
+                    }
+                }
+            }
+            CONNECT => {
+                let id = args.u()?;
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                if rec.connected {
+                    return Ok(());
+                }
+                self.chain(rec, true);
+                if let Some(rec) = self.audios.get_mut(&id) {
+                    rec.connected = true;
+                }
+            }
+            SET_NODE_SOURCE => {
+                let (id, node_id) = (args.u()?, args.u()?);
+                if let Some(rec) = self.audios.get_mut(&id) {
+                    rec.source_id = node_id;
+                    rec.connected = false;
+                }
+            }
+            DISCONNECT => {
+                let id = args.u()?;
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                if !rec.connected {
+                    return Ok(());
+                }
+                self.chain(rec, false);
+                if let Some(rec) = self.audios.get_mut(&id) {
+                    rec.connected = false;
+                }
+            }
+            SET_FILTERS => {
+                let id = args.u()?;
+                let count = args.u()?;
+                let mut filters = Vec::with_capacity(count as usize);
+                for _ in 0..count {
+                    let filter = args.u()?;
+                    if self.nodes.contains_key(&filter) {
+                        filters.push(filter);
+                    }
+                }
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                let was_connected = rec.connected;
+                if was_connected {
+                    self.chain(rec, false);
+                }
+                if let Some(rec) = self.audios.get_mut(&id) {
+                    rec.filters = filters;
+                }
+                if was_connected {
+                    let rec = self.audios.get(&id).unwrap();
+                    self.chain(rec, true);
+                }
+            }
+            SET_LOOP => {
+                let (id, looping) = (args.u()?, args.u()? != 0);
+                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                rec.looping = looping;
+                let source_id = rec.source_id;
+                if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
+                    source.set_loop(looping);
+                }
+            }
+            SET_DETUNE => {
+                let (id, value) = (args.u()?, args.f()?);
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                let Some(context) = self.contexts.get(&rec.context_id) else { return Ok(()) };
+                if let Some(Node::Source(source)) = self.nodes.get(&rec.source_id) {
+                    source.detune().set_target_at_time(value, context.current_time(), 0.01);
+                }
+            }
+            SET_RATE => {
+                let (id, value) = (args.u()?, args.f()?);
+                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                rec.playback_rate = f64::from(value);
+                let context_id = rec.context_id;
+                let source_id = rec.source_id;
+                if let (Some(context), Some(Node::Source(source))) =
+                    (self.contexts.get(&context_id), self.nodes.get(&source_id))
+                {
+                    source.playback_rate().set_target_at_time(
+                        value,
+                        context.current_time(),
+                        0.01,
+                    );
+                }
+            }
+            SET_VOLUME => {
+                let (id, value) = (args.u()?, args.f()?);
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                let Some(context) = self.contexts.get(&rec.context_id) else { return Ok(()) };
+                if let Some(Node::Gain(gain)) = self.nodes.get(&rec.gain_id) {
+                    gain.gain().set_target_at_time(value, context.current_time(), 0.01);
+                }
+            }
+            MASTER_VOLUME => {
+                let (id, value) = (args.u()?, args.f()?);
+                let Some(rec) = self.listeners.get(&id) else { return Ok(()) };
+                let Some(context) = self.contexts.get(&rec.context_id) else { return Ok(()) };
+                if let Some(Node::Gain(gain)) = self.nodes.get(&rec.gain_id) {
+                    gain.gain().set_target_at_time(value, context.current_time(), 0.01);
+                }
+            }
+            LISTENER_FILTER => {
+                let (id, filter_id) = (args.u()?, args.u()?);
+                let Some(rec) = self.listeners.get(&id) else { return Ok(()) };
+                let (context_id, gain_id, old_filter) =
+                    (rec.context_id, rec.gain_id, rec.filter_id);
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let destination = context.destination();
+                let Some(Node::Gain(gain)) = self.nodes.get(&gain_id) else { return Ok(()) };
+                if old_filter != 0 {
+                    if let Some(old) = self.node(old_filter) {
+                        gain.disconnect_dest(old);
+                        old.disconnect_dest(&destination);
+                    }
+                } else {
+                    gain.disconnect_dest(&destination);
+                }
+                if filter_id != 0 {
+                    if let Some(filter) = self.node(filter_id) {
+                        gain.connect(filter);
+                        filter.connect(&destination);
+                        if let Some(rec) = self.listeners.get_mut(&id) {
+                            rec.filter_id = filter_id;
+                        }
+                        return Ok(());
+                    }
+                }
+                gain.connect(&destination);
+                if let Some(rec) = self.listeners.get_mut(&id) {
+                    rec.filter_id = 0;
+                }
+            }
+            ANALYSER => {
+                let (id, audio_id, fft_size) = (args.u()?, args.u()?, args.u()?);
+                let Some(rec) = self.audios.get(&audio_id) else { return Ok(()) };
+                let context_id = rec.context_id;
+                let output_id = Self::output_id(rec);
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let mut analyser = context.create_analyser();
+                analyser.set_fft_size(fft_size as usize);
+                if let Some(output) = self.node(output_id) {
+                    output.connect(&analyser);
+                }
+                self.nodes.insert(id, Node::Analyser(analyser));
+                self.analysers.insert(id, AnalyserRec { seq: 0 });
+            }
+            ANALYSE => {
+                let id = args.u()?;
+                let Some(rec) = self.analysers.get_mut(&id) else { return Ok(()) };
+                rec.seq = rec.seq.wrapping_add(1);
+                let seq = rec.seq;
+                let Some(Node::Analyser(analyser)) = self.nodes.get_mut(&id) else { return Ok(()) };
+                let count = analyser.frequency_bin_count();
+                let mut bytes = vec![0u8; count];
+                analyser.get_byte_frequency_data(&mut bytes);
+                let mut payload = Vec::with_capacity(3 + count.div_ceil(4));
+                payload.extend_from_slice(&[seq, id, count as u32]);
+                for chunk in bytes.chunks(4) {
+                    let mut word = [0u8; 4];
+                    word[..chunk.len()].copy_from_slice(chunk);
+                    payload.push(u32::from_le_bytes(word));
+                }
+                (self.push)(ANALYSER_BYTES, &payload);
+            }
+            LISTENER_TRANSFORM => {
+                let id = args.u()?;
+                let values = [
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                ];
+                let time_delta = args.f()?;
+                let Some(rec) = self.listeners.get(&id) else { return Ok(()) };
+                let Some(end) = self.end_time(rec.context_id, time_delta) else { return Ok(()) };
+                let context = self.contexts.get(&rec.context_id).unwrap();
+                let listener = context.listener();
+                let params = [
+                    listener.position_x(),
+                    listener.position_y(),
+                    listener.position_z(),
+                    listener.forward_x(),
+                    listener.forward_y(),
+                    listener.forward_z(),
+                    listener.up_x(),
+                    listener.up_y(),
+                    listener.up_z(),
+                ];
+                for (param, value) in params.into_iter().zip(values) {
+                    param.linear_ramp_to_value_at_time(value, end);
+                }
+            }
+            PANNER_TRANSFORM => {
+                let id = args.u()?;
+                let values = [
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                    args.f()?,
+                ];
+                let time_delta = args.f()?;
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                if rec.panner_id == 0 {
+                    return Ok(());
+                }
+                let Some(end) = self.end_time(rec.context_id, time_delta) else { return Ok(()) };
+                let Some(Node::Panner(panner)) = self.nodes.get(&rec.panner_id) else {
+                    return Ok(());
+                };
+                let params = [
+                    panner.position_x(),
+                    panner.position_y(),
+                    panner.position_z(),
+                    panner.orientation_x(),
+                    panner.orientation_y(),
+                    panner.orientation_z(),
+                ];
+                for (param, value) in params.into_iter().zip(values) {
+                    param.linear_ramp_to_value_at_time(value, end);
+                }
+            }
+            PANNER_SET => {
+                let (id, field) = (args.u()?, args.u()?);
+                let distance = if field == 3 { Some(args.u()?) } else { None };
+                let value = if field == 3 { 0.0 } else { args.f()? };
+                let Some(rec) = self.audios.get(&id) else { return Ok(()) };
+                let Some(Node::Panner(panner)) = self.nodes.get_mut(&rec.panner_id) else {
+                    return Ok(());
+                };
+                match field {
+                    0 => panner.set_ref_distance(f64::from(value)),
+                    1 => panner.set_max_distance(f64::from(value)),
+                    2 => panner.set_rolloff_factor(f64::from(value)),
+                    3 => panner.set_distance_model(match distance.unwrap_or(1) {
+                        0 => DistanceModelType::Linear,
+                        2 => DistanceModelType::Exponential,
+                        _ => DistanceModelType::Inverse,
+                    }),
+                    4 => panner.set_cone_inner_angle(f64::from(value)),
+                    5 => panner.set_cone_outer_angle(f64::from(value)),
+                    6 => panner.set_cone_outer_gain(f64::from(value)),
+                    _ => {}
+                }
+            }
+            ENDED => {
+                let id = args.u()?;
+                if let Some(rec) = self.audios.get_mut(&id) {
+                    rec.progress = 0.0;
+                }
+            }
+            _ => return Err(format!("Invalid audio command {code}")),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    fn sink() -> (Push, Arc<Mutex<Vec<(u32, Vec<u32>)>>>) {
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let sink = records.clone();
+        let push: Push = Arc::new(move |kind, payload| {
+            sink.lock().unwrap().push((kind, payload.to_vec()));
+        });
+        (push, records)
+    }
+
+    fn words(value: &[u32]) -> Vec<u32> {
+        value.to_vec()
+    }
+
+    fn floats(value: &[f32]) -> Vec<u32> {
+        value.iter().map(|v| v.to_bits()).collect()
+    }
+
+    fn wait(records: &Arc<Mutex<Vec<(u32, Vec<u32>)>>>, kind: u32) -> Vec<Vec<u32>> {
+        let start = Instant::now();
+        loop {
+            let found: Vec<Vec<u32>> = records
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(k, _)| *k == kind)
+                .map(|(_, payload)| payload.clone())
+                .collect();
+            if !found.is_empty() || start.elapsed() > Duration::from_secs(3) {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn setup(audio: &mut Audio) {
+        assert_eq!(audio.run(CONTEXT, &words(&[1])), Ok(()));
+        assert_eq!(audio.run(LISTENER, &words(&[10, 1, 11])), Ok(()));
+        assert_eq!(audio.run(AUDIO, &words(&[20, 10, 21, 0])), Ok(()));
+        assert_eq!(audio.run(AUDIO, &words(&[30, 10, 31, 32])), Ok(()));
+    }
+
+    #[test]
+    fn graph_and_analyser_work_without_an_audio_device() {
+        let (push, records) = sink();
+        let mut audio = Audio::new(push);
+        setup(&mut audio);
+        assert_eq!(audio.contexts[&1].sample_rate(), 48000.0);
+
+        // 440 Hz sine at 48 kHz, 0.2 s
+        let rate = 48000.0f32;
+        let count = 9600u32;
+        let mut samples: Vec<u32> = Vec::new();
+        for i in 0..count {
+            let t = i as f32 / rate;
+            samples.push((t * 440.0 * std::f32::consts::TAU).sin().to_bits());
+        }
+        let mut buffer = words(&[1, 1]);
+        buffer.push(rate.to_bits());
+        buffer.push(count);
+        buffer.extend_from_slice(&samples);
+        assert_eq!(audio.run(BUFFER, &buffer), Ok(()));
+
+        assert_eq!(audio.run(ANALYSER, &words(&[50, 20, 512])), Ok(()));
+        assert_eq!(audio.run(SET_BUFFER, &words(&[20, 1])), Ok(()));
+        let mut play = words(&[20, 60, 1]);
+        play.extend_from_slice(&floats(&[0.0, 0.0]));
+        play.push(0);
+        play.extend_from_slice(&floats(&[0.0]));
+        play.push(0);
+        play.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(audio.run(PLAY, &play), Ok(()));
+        assert_eq!(audio.run(CONNECT, &words(&[20])), Ok(()));
+        assert_eq!(audio.run(SET_VOLUME, &{
+            let mut v = words(&[20]);
+            v.extend_from_slice(&floats(&[0.5]));
+            v
+        }), Ok(()));
+
+        // Let the silent backend render some quanta.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(audio.run(ANALYSE, &words(&[50])), Ok(()));
+        let found = wait(&records, ANALYSER_BYTES);
+        assert!(!found.is_empty(), "analyser tapped the silent audio graph");
+        let payload = &found[0];
+        assert_eq!(payload[0], 1);
+        assert_eq!(payload[1], 50);
+        assert_eq!(payload[2], 256);
+        let mut bytes = Vec::new();
+        for word in &payload[3..] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let (peak, energy) = bytes.iter().enumerate().fold((0usize, 0u32), |(peak, energy), (i, b)| {
+            if *b > *bytes.get(peak).unwrap() { (i, energy + u32::from(*b)) } else { (peak, energy + u32::from(*b)) }
+        });
+        assert!(energy > 0, "analyser saw only silence");
+        assert!((4..=6).contains(&peak), "440 Hz peak at bin {peak}");
+
+        // The source ends on its own and reports ENDED_EVENT.
+        let ended = wait(&records, ENDED_EVENT);
+        assert!(!ended.is_empty(), "ended event was reported");
+        assert_eq!(ended[0][1], 20);
+        audio.run(ENDED, &words(&[20])).unwrap();
+        assert_eq!(audio.run(PAUSE, &words(&[20])), Ok(()));
+        assert_eq!(audio.run(STOP, &{
+            let mut v = words(&[20]);
+            v.extend_from_slice(&floats(&[0.0]));
+            v
+        }), Ok(()));
+    }
+
+    #[test]
+    fn positional_parameters_and_filters_apply() {
+        let (push, _records) = sink();
+        let mut audio = Audio::new(push);
+        setup(&mut audio);
+        audio.run(FILTER, &{
+            let mut v = words(&[40, 1, 1]);
+            v.extend_from_slice(&floats(&[300.0, 1.0]));
+            v
+        }).unwrap();
+        audio.run(FILTER, &{
+            let mut v = words(&[41, 1, 2]);
+            v.extend_from_slice(&floats(&[800.0, 1.0]));
+            v
+        }).unwrap();
+        audio.run(SET_FILTERS, &words(&[30, 2, 40, 41])).unwrap();
+        audio.run(LISTENER_FILTER, &words(&[10, 40])).unwrap();
+        audio.run(LISTENER_FILTER, &words(&[10, 0])).unwrap();
+        audio.run(PANNER_SET, &{
+            let mut v = words(&[30, 0]);
+            v.extend_from_slice(&floats(&[2.0]));
+            v
+        }).unwrap();
+        audio.run(PANNER_SET, &words(&[30, 3, 0])).unwrap();
+        audio.run(PANNER_SET, &words(&[30, 3, 2])).unwrap();
+        audio.run(PANNER_TRANSFORM, &{
+            let mut v = words(&[30]);
+            v.extend_from_slice(&floats(&[1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 0.0]));
+            v
+        }).unwrap();
+        audio.run(LISTENER_TRANSFORM, &{
+            let mut v = words(&[10]);
+            v.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0]));
+            v
+        }).unwrap();
+        audio.run(MASTER_VOLUME, &{
+            let mut v = words(&[10]);
+            v.extend_from_slice(&floats(&[0.25]));
+            v
+        }).unwrap();
+        assert_eq!(audio.run(SET_LOOP, &words(&[30, 1])), Ok(()));
+        assert_eq!(audio.run(SET_DETUNE, &{
+            let mut v = words(&[30]);
+            v.extend_from_slice(&floats(&[1200.0]));
+            v
+        }), Ok(()));
+        assert_eq!(audio.run(SET_RATE, &{
+            let mut v = words(&[30]);
+            v.extend_from_slice(&floats(&[0.5]));
+            v
+        }), Ok(()));
+        // Pause the looping source created above so the test does not leave it running.
+        {
+            let Node::Panner(panner) = &audio.nodes[&32] else { panic!("missing panner") };
+            assert_eq!(panner.ref_distance(), 2.0);
+            assert_eq!(panner.distance_model(), DistanceModelType::Exponential);
+        }
+        audio.run(SET_NODE_SOURCE, &words(&[30, 40])).unwrap();
+        audio.run(CONNECT, &words(&[30])).unwrap();
+        audio.run(DISCONNECT, &words(&[30])).unwrap();
+        audio.run(CONNECT, &words(&[30])).unwrap();
+        assert_eq!(audio.listeners[&10].filter_id, 0);
+        assert!(audio.audios[&30].connected);
+
+        let mut buffer = words(&[2, 1]);
+        buffer.push(48000.0f32.to_bits());
+        buffer.push(480);
+        for _ in 0..480 {
+            buffer.push(0.0f32.to_bits());
+        }
+        audio.run(BUFFER, &buffer).unwrap();
+        audio.run(SET_BUFFER, &words(&[20, 2])).unwrap();
+        let mut play = words(&[20, 60, 2]);
+        play.extend_from_slice(&floats(&[0.0, 0.05]));
+        play.push(0);
+        play.extend_from_slice(&floats(&[0.0]));
+        play.push(1);
+        play.extend_from_slice(&floats(&[0.05, 0.3, 100.0, 2.0]));
+        audio.run(PLAY, &play).unwrap();
+        {
+            let Node::Source(source) = &audio.nodes[&60] else { panic!("missing source") };
+            assert!(source.loop_());
+            assert!((source.loop_start() - 0.05).abs() < 1e-6);
+            assert!((source.loop_end() - 0.3).abs() < 1e-6);
+        }
+        audio.run(CONNECT, &words(&[20])).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        {
+            let Node::Source(source) = &audio.nodes[&60] else { panic!("missing source") };
+            assert!((source.playback_rate().value() - 2.0).abs() < 0.05);
+            assert!((source.detune().value() - 100.0).abs() < 10.0);
+        }
+        audio.run(PAUSE, &words(&[20])).unwrap();
+    }
+}

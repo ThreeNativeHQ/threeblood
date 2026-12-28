@@ -1,0 +1,381 @@
+// Runs the audio commands 40..64 of src/audio/commands.blood with Web Audio.
+// The engine holds the audio state; this host only builds the Web Audio nodes, schedules playback and
+// reports ended events and analyser bytes in the next frame input of src/gpu/stream.blood.
+
+const CONTEXT = 40, LISTENER = 41, AUDIO = 42, BUFFER = 43, FILTER = 44, SET_BUFFER = 45
+const PLAY = 46, PAUSE = 47, STOP = 48, CONNECT = 49, SET_NODE_SOURCE = 50, DISCONNECT = 51
+const SET_FILTERS = 52, SET_LOOP = 53, SET_DETUNE = 54, SET_RATE = 55, SET_VOLUME = 56
+const MASTER_VOLUME = 57, LISTENER_FILTER = 58, ANALYSER = 59, ANALYSE = 60
+const LISTENER_TRANSFORM = 61, PANNER_TRANSFORM = 62, PANNER_SET = 63, ENDED = 64
+
+const FILTER_TYPES = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass']
+const DISTANCE = ['linear', 'inverse', 'exponential']
+
+export function audio(push) {
+  const contexts = new Map()
+  const nodes = new Map()
+  const buffers = new Map()
+  const listeners = new Map()
+  const audios = new Map()
+  const analysers = new Map()
+  let eventSeq = 0
+
+  function output(rec) { return rec.spatial ? rec.panner : rec.gain }
+
+  function chain(rec, connect) {
+    const source = rec.source
+    if (!source) return
+    const out = output(rec)
+    if (connect) {
+      if (rec.filters.length) {
+        source.connect(rec.filters[0])
+        for (let i = 1; i < rec.filters.length; i++) rec.filters[i - 1].connect(rec.filters[i])
+        rec.filters[rec.filters.length - 1].connect(out)
+      } else source.connect(out)
+    } else if (rec.filters.length) {
+      try { source.disconnect(rec.filters[0]) } catch {}
+      for (let i = 1; i < rec.filters.length; i++) {
+        try { rec.filters[i - 1].disconnect(rec.filters[i]) } catch {}
+      }
+      try { rec.filters[rec.filters.length - 1].disconnect(out) } catch {}
+    } else {
+      try { source.disconnect(out) } catch {}
+    }
+  }
+
+  function run(code, words, floats, start) {
+    let at = start
+    const u = () => words[at++]
+    const f = () => floats[at++]
+    switch (code) {
+      case CONTEXT: {
+        const id = u()
+        const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
+        contexts.set(id, new Ctor())
+        break
+      }
+      case LISTENER: {
+        const id = u(), contextId = u(), gainId = u()
+        const context = contexts.get(contextId)
+        if (!context) break
+        const gain = context.createGain()
+        gain.connect(context.destination)
+        nodes.set(gainId, gain)
+        listeners.set(id, { context, contextId, gainId, gain, filterId: 0, filter: null })
+        break
+      }
+      case AUDIO: {
+        const id = u(), listenerId = u(), gainId = u(), pannerId = u()
+        const listener = listeners.get(listenerId)
+        if (!listener) break
+        const context = listener.context
+        const gain = context.createGain()
+        gain.connect(listener.gain)
+        nodes.set(gainId, gain)
+        let panner = null
+        if (pannerId) {
+          panner = context.createPanner()
+          panner.panningModel = 'HRTF'
+          panner.distanceModel = 'inverse'
+          panner.refDistance = 1
+          panner.maxDistance = 10000
+          panner.rolloffFactor = 1
+          panner.coneInnerAngle = 360
+          panner.coneOuterAngle = 360
+          panner.coneOuterGain = 0
+          panner.connect(gain)
+          nodes.set(pannerId, panner)
+        }
+        audios.set(id, {
+          context, gain, gainId, panner, pannerId, spatial: pannerId !== 0,
+          filters: [], connected: false, source: null, sourceId: 0,
+          progress: 0, startedAt: 0, playbackRate: 1, loop: false, duration: null, bufferDuration: 0
+        })
+        break
+      }
+      case BUFFER: {
+        const id = u(), contextId = u(), rate = f(), length = u()
+        const context = contexts.get(contextId)
+        if (!context) break
+        const samples = new Float32Array(length)
+        for (let i = 0; i < length; i++) samples[i] = f()
+        const buffer = context.createBuffer(1, Math.max(length, 1), rate)
+        buffer.copyToChannel(samples, 0)
+        buffers.set(id, buffer)
+        break
+      }
+      case FILTER: {
+        const id = u(), contextId = u(), kind = u(), frequency = f(), q = f()
+        const context = contexts.get(contextId)
+        if (!context) break
+        const filter = context.createBiquadFilter()
+        filter.type = FILTER_TYPES[kind] ?? 'lowpass'
+        filter.frequency.value = frequency
+        filter.Q.value = q
+        nodes.set(id, filter)
+        break
+      }
+      case SET_BUFFER: {
+        const id = u(), bufferId = u()
+        const rec = audios.get(id)
+        if (rec) rec.bufferId = bufferId
+        break
+      }
+      case PLAY: {
+        const id = u(), sourceId = u(), bufferId = u(), delay = f(), offset = f()
+        const hasDuration = u(), duration = f(), loop = u() !== 0, loopStart = f(), loopEnd = f()
+        const detune = f(), rate = f()
+        const rec = audios.get(id)
+        if (!rec) break
+        const context = rec.context
+        const source = context.createBufferSource()
+        const buffer = buffers.get(bufferId)
+        if (buffer) source.buffer = buffer
+        source.loop = loop
+        source.loopStart = loopStart
+        source.loopEnd = loopEnd
+        const startAt = context.currentTime + delay
+        if (buffer) {
+          if (hasDuration) source.start(startAt, rec.progress + offset, duration)
+          else source.start(startAt, rec.progress + offset)
+        } else {
+          source.start(startAt)
+        }
+        source.detune.setTargetAtTime(detune, context.currentTime, 0.01)
+        source.playbackRate.setTargetAtTime(rate, context.currentTime, 0.01)
+        const seq = ++eventSeq
+        source.onended = () => push(6, [seq, id])
+        nodes.set(sourceId, source)
+        rec.source = source
+        rec.sourceId = sourceId
+        rec.connected = false // a new source still needs the connect command of play
+        rec.startedAt = startAt
+        rec.playbackRate = rate
+        rec.loop = loop
+        rec.duration = hasDuration ? duration : null
+        rec.bufferDuration = buffer ? buffer.duration : 0
+        break
+      }
+      case PAUSE: {
+        const id = u()
+        const rec = audios.get(id)
+        if (!rec) break
+        const context = rec.context
+        rec.progress += Math.max(context.currentTime - rec.startedAt, 0) * rec.playbackRate
+        if (rec.loop) {
+          const total = rec.duration ?? rec.bufferDuration
+          if (total > 0) rec.progress %= total
+        }
+        if (rec.source) {
+          rec.source.onended = null
+          try { rec.source.stop() } catch {}
+        }
+        break
+      }
+      case STOP: {
+        const id = u(), delay = f()
+        const rec = audios.get(id)
+        if (!rec) break
+        rec.progress = 0
+        if (rec.source) {
+          rec.source.onended = null
+          try { rec.source.stop(rec.context.currentTime + delay) } catch {}
+        }
+        break
+      }
+      case CONNECT: {
+        const id = u()
+        const rec = audios.get(id)
+        if (!rec || rec.connected) break
+        chain(rec, true)
+        rec.connected = true
+        break
+      }
+      case SET_NODE_SOURCE: {
+        const id = u(), nodeId = u()
+        const rec = audios.get(id)
+        if (!rec) break
+        rec.sourceId = nodeId
+        rec.source = nodes.get(nodeId) ?? null
+        rec.connected = false
+        break
+      }
+      case DISCONNECT: {
+        const id = u()
+        const rec = audios.get(id)
+        if (!rec || !rec.connected) break
+        chain(rec, false)
+        rec.connected = false
+        break
+      }
+      case SET_FILTERS: {
+        const id = u(), count = u()
+        const filters = []
+        for (let i = 0; i < count; i++) {
+          const node = nodes.get(u())
+          if (node) filters.push(node)
+        }
+        const rec = audios.get(id)
+        if (!rec) break
+        const was = rec.connected
+        if (was) chain(rec, false)
+        rec.filters = filters
+        if (was) {
+          chain(rec, true)
+          rec.connected = true
+        }
+        break
+      }
+      case SET_LOOP: {
+        const id = u(), loop = u() !== 0
+        const rec = audios.get(id)
+        if (!rec) break
+        rec.loop = loop
+        if (rec.source) rec.source.loop = loop
+        break
+      }
+      case SET_DETUNE: {
+        const id = u(), value = f()
+        const rec = audios.get(id)
+        if (rec?.source) rec.source.detune.setTargetAtTime(value, rec.context.currentTime, 0.01)
+        break
+      }
+      case SET_RATE: {
+        const id = u(), value = f()
+        const rec = audios.get(id)
+        if (!rec) break
+        rec.playbackRate = value
+        if (rec.source) rec.source.playbackRate.setTargetAtTime(value, rec.context.currentTime, 0.01)
+        break
+      }
+      case SET_VOLUME: {
+        const id = u(), value = f()
+        const rec = audios.get(id)
+        if (rec) rec.gain.gain.setTargetAtTime(value, rec.context.currentTime, 0.01)
+        break
+      }
+      case MASTER_VOLUME: {
+        const id = u(), value = f()
+        const rec = listeners.get(id)
+        if (rec) rec.gain.gain.setTargetAtTime(value, rec.context.currentTime, 0.01)
+        break
+      }
+      case LISTENER_FILTER: {
+        const id = u(), filterId = u()
+        const rec = listeners.get(id)
+        if (!rec) break
+        const destination = rec.context.destination
+        if (rec.filter) {
+          try { rec.gain.disconnect(rec.filter) } catch {}
+          try { rec.filter.disconnect(destination) } catch {}
+        } else {
+          try { rec.gain.disconnect(destination) } catch {}
+        }
+        if (filterId) {
+          const filter = nodes.get(filterId)
+          if (filter) {
+            rec.gain.connect(filter)
+            filter.connect(destination)
+            rec.filter = filter
+            rec.filterId = filterId
+            break
+          }
+        }
+        rec.gain.connect(destination)
+        rec.filter = null
+        rec.filterId = 0
+        break
+      }
+      case ANALYSER: {
+        const id = u(), audioId = u(), fftSize = u()
+        const rec = audios.get(audioId)
+        if (!rec) break
+        const analyser = rec.context.createAnalyser()
+        analyser.fftSize = fftSize
+        nodes.set(id, analyser)
+        output(rec).connect(analyser)
+        analysers.set(id, { node: analyser, seq: 0 })
+        break
+      }
+      case ANALYSE: {
+        const id = u()
+        const rec = analysers.get(id)
+        if (!rec) break
+        const bytes = new Uint8Array(rec.node.frequencyBinCount)
+        rec.node.getByteFrequencyData(bytes)
+        const payload = [++rec.seq, id, bytes.length]
+        for (let i = 0; i < bytes.length; i += 4) {
+          payload.push((bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8) | ((bytes[i + 2] ?? 0) << 16) | ((bytes[i + 3] ?? 0) << 24))
+        }
+        push(5, payload)
+        break
+      }
+      case LISTENER_TRANSFORM: {
+        const id = u(), px = f(), py = f(), pz = f(), fx = f(), fy = f(), fz = f()
+        const ux = f(), uy = f(), uz = f(), timeDelta = f()
+        const rec = listeners.get(id)
+        if (!rec) break
+        const listener = rec.context.listener
+        const end = rec.context.currentTime + Math.max(timeDelta, 0)
+        if (listener.positionX) {
+          listener.positionX.linearRampToValueAtTime(px, end)
+          listener.positionY.linearRampToValueAtTime(py, end)
+          listener.positionZ.linearRampToValueAtTime(pz, end)
+          listener.forwardX.linearRampToValueAtTime(fx, end)
+          listener.forwardY.linearRampToValueAtTime(fy, end)
+          listener.forwardZ.linearRampToValueAtTime(fz, end)
+          listener.upX.linearRampToValueAtTime(ux, end)
+          listener.upY.linearRampToValueAtTime(uy, end)
+          listener.upZ.linearRampToValueAtTime(uz, end)
+        } else {
+          listener.setPosition(px, py, pz)
+          listener.setOrientation(fx, fy, fz, ux, uy, uz)
+        }
+        break
+      }
+      case PANNER_TRANSFORM: {
+        const id = u(), px = f(), py = f(), pz = f(), ox = f(), oy = f(), oz = f(), timeDelta = f()
+        const rec = audios.get(id)
+        if (!rec?.panner) break
+        const panner = rec.panner
+        const end = rec.context.currentTime + Math.max(timeDelta, 0)
+        if (panner.positionX) {
+          panner.positionX.linearRampToValueAtTime(px, end)
+          panner.positionY.linearRampToValueAtTime(py, end)
+          panner.positionZ.linearRampToValueAtTime(pz, end)
+          panner.orientationX.linearRampToValueAtTime(ox, end)
+          panner.orientationY.linearRampToValueAtTime(oy, end)
+          panner.orientationZ.linearRampToValueAtTime(oz, end)
+        } else {
+          panner.setPosition(px, py, pz)
+          panner.setOrientation(ox, oy, oz)
+        }
+        break
+      }
+      case PANNER_SET: {
+        const id = u(), field = u()
+        const rec = audios.get(id)
+        if (!rec?.panner) break
+        if (field === 3) {
+          rec.panner.distanceModel = DISTANCE[u()] ?? 'inverse'
+        } else {
+          const value = f()
+          if (field === 0) rec.panner.refDistance = value
+          else if (field === 1) rec.panner.maxDistance = value
+          else if (field === 2) rec.panner.rolloffFactor = value
+          else if (field === 4) rec.panner.coneInnerAngle = value
+          else if (field === 5) rec.panner.coneOuterAngle = value
+          else if (field === 6) rec.panner.coneOuterGain = value
+        }
+        break
+      }
+      case ENDED: {
+        const id = u()
+        const rec = audios.get(id)
+        if (rec) rec.progress = 0
+        break
+      }
+    }
+  }
+  return { run }
+}

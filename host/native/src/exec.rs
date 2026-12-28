@@ -7,6 +7,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::audio;
 use crate::dfg;
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
@@ -220,6 +221,7 @@ pub struct Exec {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     inbox: Arc<Inbox>,
+    audio: audio::Audio,
     dfg: dfg::Dfg,
     objects: Vec<Object>,
     encoder: Option<wgpu::CommandEncoder>,
@@ -259,7 +261,10 @@ impl Exec {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, inbox: Arc<Inbox>) -> Self {
         let objects = (0..FIRST).map(|_| Object::None).collect();
         let dfg = dfg::new(&device, &queue);
-        Self { device, queue, format, inbox, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new() }
+        let sink = inbox.clone();
+        let push: audio::Push = Arc::new(move |kind, payload| sink.push(kind, payload));
+        let audio = audio::Audio::new(push);
+        Self { device, queue, format, inbox, audio, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new() }
     }
 
     /// Objects that exist now, without the canvas.
@@ -713,7 +718,15 @@ impl Exec {
         let mut at = 0;
         while at < words.len() {
             let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
-            if !(16..=39).contains(&code) || next == at || next > words.len() {
+            if next == at || next > words.len() {
+                return Err(format!("Invalid GPU command {code}"));
+            }
+            if (40..=64).contains(&code) {
+                self.audio.run(code, &words[at + 1..next])?;
+                at = next;
+                continue;
+            }
+            if !(16..=39).contains(&code) {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let w = &mut Words { words: &words[..next], at: at + 1 };
