@@ -193,6 +193,16 @@ fn GpuCache.pipe(mut c: GpuCache, key: u32) -> u32 {
     c.shapes.insert(key.to_u64(), index)
     index
 }
+priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry {
+    match b.kind {
+        tsl.STORAGE_BUFFER => gpu.bufferEntry(b.binding, b.visibility, if readOnly { "read-only-storage" } else { "storage" })
+        tsl.UNIFORM_BUFFER => gpu.bufferEntry(b.binding, b.visibility)
+        tsl.TEXTURE_2D => gpu.textureEntry(b.binding, b.visibility)
+        tsl.DEPTH_ARRAY => gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array")
+        tsl.COMPARISON => gpu.samplerEntry(b.binding, b.visibility, "comparison")
+        _ => gpu.samplerEntry(b.binding, b.visibility)
+    }
+}
 fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
     let slots: Vec<u32> = []
     let number = tsl.build(shader, mut slots)
@@ -206,15 +216,9 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
         let entries: Vec<gpu.BindGroupLayoutEntry> = []
         for b in program.bindings {
             if b.group != group { continue }
-            match b.kind {
-                tsl.STORAGE_BUFFER => { words[group.to_u64()] = (b.size/4).to_u64(); entries.push(gpu.bufferEntry(b.binding, b.visibility, "read-only-storage")) }
-                tsl.UNIFORM_BUFFER => { words[group.to_u64()] = (b.size/4).to_u64(); entries.push(gpu.bufferEntry(b.binding, b.visibility)) }
-                tsl.TEXTURE_2D => entries.push(gpu.textureEntry(b.binding, b.visibility))
-                tsl.DEPTH_ARRAY => entries.push(gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array"))
-                tsl.COMPARISON => entries.push(gpu.samplerEntry(b.binding, b.visibility, "comparison"))
-                _ => entries.push(gpu.samplerEntry(b.binding, b.visibility))
-            }
-            if b.kind != tsl.UNIFORM_BUFFER && b.kind != tsl.STORAGE_BUFFER {
+            entries.push(layoutEntry(b, true))
+            if b.kind == tsl.UNIFORM_BUFFER || b.kind == tsl.STORAGE_BUFFER { words[group.to_u64()] = (b.size/4).to_u64() }
+            else {
                 textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.SAMPLER || b.kind == tsl.COMPARISON { 1 } else { 0 }])
             }
         }
