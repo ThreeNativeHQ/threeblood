@@ -104,9 +104,10 @@ pub fn Object3D.morphTargetDictionary(mesh: Object3D) -> Option<Map<str, u32>> {
 pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: Option<Map<str, u32>>) { extra(mesh).edit { e => e.morphTargetDictionary = morphTargetDictionary.clone() } }
 
 // ---------- instanced mesh ----------
-// PART words: 0 matrix floats, 1 instances, 2 upload id, 3 matrix needsUpdate, 4 color floats, 5 color needsUpdate,
-// 6 to 11 bounding box, 12 has a box, 13 morph floats, 14 floats of one instance.
-priv const INSTANCE_WORDS: u64 = 15
+// PART words: 0 matrix floats, 1 instances, 2 GPU buffers, 3 matrix needsUpdate, 4 color floats, 5 color needsUpdate,
+// 6 to 11 bounding box, 12 has a box, 13 morph floats, 14 floats of one instance, 15 to 18 sphere of the renderer, 19 its count plus one.
+// Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
+priv const INSTANCE_WORDS: u64 = 20
 
 pub fn InstancedMesh.new(geometry: BufferGeometry, material: Material, count: u32) -> Object3D {
     let mesh = openMesh(MESH | INSTANCED, geometry, material)
@@ -125,6 +126,7 @@ priv fn openInstances(o: Object3D, count: u64) {
     put64(cell(o, PART, 8), at)
 }
 priv fn dropInstances(at: u64) {
+    if get64(at+16) != 0 { release(INSTANCES_GONE, get64(at+16)) }
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(at+i*8)) }
     std.web.drop(at)
 }
@@ -138,6 +140,11 @@ priv fn copyInstances(to: u64, from: u64) {
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(to+i*8)) }
     let count = get64(from+8)
     let upload = get64(to+16)
+    // GPU buffers have a fixed size.
+    if upload != 0 && get64(to+8) != count {
+        release(INSTANCES_GONE, upload)
+        upload = 0
+    }
     for i: u64 in 0..INSTANCE_WORDS { put64(to+i*8, get64(from+i*8)) }
     put64(to, copyFloats(get64(from), count*16))
     put64(to+32, copyFloats(get64(from+32), count*3))
@@ -145,6 +152,7 @@ priv fn copyInstances(to: u64, from: u64) {
     // The copy keeps its own GPU batch, and the batch needs the new matrices.
     put64(to+16, upload)
     put64(to+24, 1)
+    put64(to+40, 1)
 }
 
 // The part of r188 InstancedBufferAttribute that instanceMatrix and instanceColor use.

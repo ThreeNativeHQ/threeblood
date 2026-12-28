@@ -61,14 +61,13 @@ async function unsupported(failure) {
 
 async function gpuFailure(failure) {
   await browser(cwd+'/dist', async page=>{
-    if(failure==='lost'){
-      await page.waitForFunction(()=>!!window.tick,null,{polling:50})
-      await page.evaluate(()=>{window.tick(0); window.device.destroy()})
-    }
+    await page.waitForFunction(()=>!!window.tick,null,{polling:50})
+    // The first frame makes the shader and the pipeline.
+    await page.evaluate(async lost=>{await window.tick(0); if(lost) window.device.destroy()},failure==='lost')
     await page.waitForFunction(()=>document.querySelector('p').textContent,null,{polling:50})
     const error=await page.locator('p').textContent()
     assert.match(error,failure==='lost'?/device lost/i:/shader|wgsl/i)
-    const draws=await page.evaluate(()=>{window.tick?.(16); return window.stats.draws})
+    const draws=await page.evaluate(async()=>{await window.tick(16); return window.stats.draws})
     assert.equal(draws,failure==='lost'?1:0)
     console.log(failure,'stopped drawing and showed an error')
   },async page=>{

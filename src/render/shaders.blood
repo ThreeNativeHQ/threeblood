@@ -1,0 +1,342 @@
+// The shaders of the built-in materials as node graphs, and their pipelines. The light model is r188
+// PhysicalLightingModel.js with one ambient light, one directional light and its cascades. See ../core/LICENSE-three.
+// PRD-018 owns the materials, PRD-019 the lights and shadows.
+namespace three
+
+// Pipe key bits. The low bits are the variant of a mesh, the high bits come from the pass.
+priv const V_RECEIVE: u32 = 1
+priv const V_INSTANCED: u32 = 2
+priv const V_SKINNED: u32 = 4
+priv const V_COLOR: u32 = 8
+priv const V_STANDARD: u32 = 16
+priv const V_TRANSPARENT: u32 = 32
+priv const V_DEPTH: u32 = 64
+// The canvas without the sRGB encoding.
+priv const V_LINEAR: u32 = 128
+priv const V_MULTISAMPLE: u32 = 256
+// The count of cascades starts here.
+priv const V_CASCADES: u32 = 12
+
+priv struct CascadeNodes { matrix: tsl.Node, range: tsl.Node }
+priv struct ShaderNodes {
+    // Material values.
+    color: tsl.Node, opacity: tsl.Node, roughness: tsl.Node, metalness: tsl.Node
+    // Light values. `direction` is in view space. `shadow`: near, far, normal bias, texel size.
+    ambient: tsl.Node, sun: tsl.Node, direction: tsl.Node, shadow: tsl.Node
+    // range: start, end, bias.
+    cascades: Vec<CascadeNodes>
+}
+
+priv fn renderUniform<V: tsl.IntoNode>(value: V) -> tsl.Node {
+    let v = value.value()
+    tsl.edit { g => g.uniform(v, tsl.RENDER) }
+}
+priv fn vector4(x: f64, y: f64, z: f64, w: f64) -> tsl.Value {
+    let v = tsl.Value { type: tsl.VEC4 }
+    v.data[0] = x
+    v.data[1] = y
+    v.data[2] = z
+    v.data[3] = w
+    v
+}
+priv fn openShaderNodes() -> ShaderNodes {
+    let nothing = vector4(0.0, 0.0, 0.0, 0.0)
+    let cascades: Vec<CascadeNodes> = []
+    for _i: u64 in 0..4 { cascades.push(CascadeNodes { matrix: renderUniform(Matrix4.new()), range: tsl.edit { g => g.uniform(nothing, tsl.RENDER) } }) }
+    ShaderNodes {
+        color: tsl.uniform(Color {}), opacity: tsl.uniform(1f64), roughness: tsl.uniform(1f64), metalness: tsl.uniform(0f64)
+        ambient: renderUniform(Color {}), sun: renderUniform(Color {}), direction: renderUniform(Vector3 {})
+        shadow: tsl.edit { g => g.uniform(nothing, tsl.RENDER) }
+        cascades
+    }
+}
+
+priv fn exp2(x: tsl.Node) -> tsl.Node { tsl.math("exp2", tsl.FLOATS, 0, x) }
+priv fn fract(x: tsl.Node) -> tsl.Node { tsl.math("fract", tsl.FLOATS, 0, x) }
+priv fn dpdx(x: tsl.Node) -> tsl.Node { tsl.math("dpdx", tsl.FLOATS, 0, x) }
+priv fn dpdy(x: tsl.Node) -> tsl.Node { tsl.math("dpdy", tsl.FLOATS, 0, x) }
+priv fn oneMinus(x: tsl.Node) -> tsl.Node { tsl.sub(1f64, x) }
+priv fn schlick(f0: tsl.Node, f90: tsl.Node, dotVH: tsl.Node) -> tsl.Node {
+    let fresnel = exp2(dotVH.mul(-5.55473f64).sub(6.98316f64).mul(dotVH))
+    f0.mul(oneMinus(fresnel)).add(f90.mul(fresnel))
+}
+priv fn visibility(alpha: tsl.Node, dotNL: tsl.Node, dotNV: tsl.Node) -> tsl.Node {
+    let a = alpha.mul(alpha)
+    let l = dotNL.mul(a.add(oneMinus(a).mul(dotNV.mul(dotNV))).sqrt())
+    let v = dotNV.mul(a.add(oneMinus(a).mul(dotNL.mul(dotNL))).sqrt())
+    tsl.div(0.5f64, l.add(v).max(1e-6f64))
+}
+priv fn distribution(alpha: tsl.Node, dotNH: tsl.Node) -> tsl.Node {
+    let a = alpha.mul(alpha)
+    let d = oneMinus(dotNH.mul(dotNH).mul(oneMinus(a)))
+    a.div(d.mul(d)).mul(0.3183098861837907f64)
+}
+priv fn scattering(specular: tsl.Node, f90: tsl.Node, dfg: tsl.Node) -> tsl.Node {
+    let single = specular.mul(dfg.x()).add(f90.mul(dfg.y()))
+    let average = specular.add(oneMinus(specular).mul(0.047619f64))
+    let rest = oneMinus(dfg.x().add(dfg.y()))
+    single.add(single.mul(average).div(oneMinus(rest.mul(average))).mul(rest))
+}
+priv fn bounce(occlusion: tsl.Node, albedo: tsl.Node) -> tsl.Node {
+    let a = albedo.mul(2.0404f64).sub(0.3324f64)
+    let b = albedo.mul(-4.7951f64).add(0.6417f64)
+    let c = albedo.mul(2.7552f64).add(0.6903f64)
+    occlusion.max(occlusion.mul(a).add(b).mul(occlusion).add(c).mul(occlusion))
+}
+priv fn compareDepth(source: u32, at: tsl.Node, layer: tsl.Node, depth: tsl.Node) -> tsl.Node {
+    tsl.push(tsl.Row { op: .Compare, a: source, b: at.id, c: layer.id, d: depth.id })
+}
+
+// r188 PCFShadowFilter for each cascade. The last cascade that covers the depth wins.
+priv fn shadowTerm(n: ShaderNodes, count: u32, normal: tsl.Node) -> tsl.Node {
+    let near = n.shadow.x()
+    let depth = tsl.positionView.z().add(near).div(near.sub(n.shadow.y()))
+    let normalWorld = tsl.normalize(tsl.vec4(normal, tsl.float(0f64)).mul(tsl.cameraViewMatrix).xyz())
+    let place = tsl.positionWorld.add(normalWorld.mul(n.shadow.z())).toVar()
+    let pixel = tsl.edit { g => { let a = g.name("frag_coord"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC4 }) } }
+    let phi = fract(fract(tsl.dot(pixel.xy(), tsl.vec2(0.06711056f64, tsl.float(0.00583715f64)))).mul(52.9829189f64)).mul(6.28318530718f64).toVar()
+    let value = tsl.float(1f64).toVar()
+    for i: u64 in 0..count.to_u64() {
+        let c = n.cascades[i]
+        tsl.If(depth.greaterThanEqual(c.range.x()).and(depth.lessThanEqual(c.range.y()))) { =>
+            let shadow = c.matrix.mul(tsl.vec4(place, tsl.float(1f64)))
+            let uv = tsl.vec2(shadow.x(), oneMinus(shadow.y())).toVar()
+            let z = shadow.z().add(c.range.z()).toVar()
+            let inside = uv.x().greaterThanEqual(0f64).and(uv.x().lessThanEqual(1f64)).and(uv.y().greaterThanEqual(0f64)).and(uv.y().lessThanEqual(1f64)).and(z.lessThanEqual(1f64))
+            value.assign(1f64)
+            tsl.If(inside) { =>
+                let sum = tsl.float(0f64)
+                for k: u64 in 0..5 {
+                    let angle = phi.add(k.to_f64()*2.399963229728653)
+                    let away = std.f64.sqrt((k.to_f64()+0.5)/5.0)
+                    let offset = tsl.vec2(angle.cos(), angle.sin()).mul(n.shadow.w()).mul(away)
+                    sum = sum.add(compareDepth(SOURCE_SHADOW, uv.add(offset), tsl.int(i.to_i32()), z.clamp()))
+                }
+                value.assign(sum.mul(0.2f64))
+            }
+        }
+    }
+    value
+}
+
+priv fn standardColor(n: ShaderNodes, color: tsl.Node, cascades: u32) -> tsl.Node {
+    let normal = tsl.normalView
+    let slope = dpdx(normal).abs().max(dpdy(normal).abs())
+    let roughness = n.roughness.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64)
+    let f90 = tsl.float(1f64)
+    let dielectric = tsl.vec3(0.04f64)
+    let specular = tsl.mix(dielectric, color, n.metalness)
+    let diffuse = color.mul(oneMinus(n.metalness))
+    let view = tsl.normalize(tsl.varying(tsl.positionView.mul(-1f64)))
+    let dotNV = normal.dot(view).clamp()
+    let dfg = tsl.texture(tsl.textureSource(SOURCE_DFG), tsl.vec2(roughness, dotNV), tsl.float(0f64)).rg()
+    let compensation = specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64)
+    let total = scattering(dielectric, f90, dfg)
+
+    let light = tsl.normalize(n.direction)
+    let half = tsl.normalize(light.add(view))
+    let dotNL = normal.dot(light).clamp()
+    let dotVH = view.dot(half).clamp()
+    let dotNH = normal.dot(half).clamp()
+    let alpha = roughness.mul(roughness)
+    let irradiance = n.sun.mul(dotNL)
+    if cascades > 0 { irradiance = irradiance.mul(tsl.Fn({ _ => shadowTerm(n, cascades, normal) }).call()) }
+    let directDiffuse = irradiance.mul(diffuse.mul(0.3183098861837907f64)).mul(oneMinus(schlick(dielectric, f90, dotVH)))
+    let lobe = schlick(specular, f90, dotVH).mul(visibility(alpha, dotNL, dotNV)).mul(distribution(alpha, dotNH))
+    let directSpecular = irradiance.mul(lobe).mul(compensation)
+
+    let occlusion = tsl.float(1f64)
+    let indirectDiffuse = n.ambient.mul(bounce(occlusion, diffuse)).mul(diffuse.mul(0.3183098861837907f64)).mul(oneMinus(total))
+    let mixed = tsl.mix(total, scattering(color, f90, dfg), n.metalness)
+    let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
+    let specularOcclusion = occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
+    let indirectSpecular = n.ambient.mul(0.3183098861837907f64).mul(mixed).mul(bounce(specularOcclusion, specular))
+    directDiffuse.add(indirectDiffuse).add(directSpecular.add(indirectSpecular)).max(0f64)
+}
+
+priv fn shaderFor(n: ShaderNodes, key: u32) -> tsl.Shader {
+    let rows = tsl.ROWS
+    if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
+    if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
+    if key & V_DEPTH != 0 { return tsl.Shader { state: key.to_u64(), rows } }
+    let color = n.color
+    if key & V_COLOR != 0 { color = color.mul(tsl.varying(tsl.attribute("instanceColor", "vec3"))) }
+    if key & V_STANDARD != 0 { color = standardColor(n, color, key >> V_CASCADES) }
+    // r188 NodeMaterial.setupDiffuseColor: an opaque material has alpha 1.
+    let alpha = if key & V_TRANSPARENT != 0 { n.opacity } else { tsl.float(1f64) }
+    tsl.Shader { fragment: tsl.vec4(color, alpha), state: key.to_u64(), rows }
+}
+
+// The pipeline of a key. A graph or a pipeline is made once.
+fn GpuCache.pipe(mut c: GpuCache, key: u32) -> u32 {
+    if c.shapes.get_cloned(key.to_u64()) is .Some(known) { return known }
+    if c.nodes is .None { c.nodes = .Some(openShaderNodes()) }
+    let index = c.pipes.len().to_u32()
+    if c.nodes is .Some(nodes) { let pipe = c.openPipe(key, shaderFor(nodes, key)); c.pipes.push(move pipe) }
+    c.shapes.insert(key.to_u64(), index)
+    index
+}
+fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
+    let slots: Vec<u32> = []
+    let number = tsl.build(shader, mut slots)
+    let program = tsl.program(number)
+    // A mistake in a graph of an app is a shader error of WebGPU. PRD-021 reports it by name.
+    let module = gpu.createShaderModule(if program.error == "" { program.code } else { program.error })
+    let words = [0u64, 0]
+    let textures: Vec<[u32; 3]> = []
+    let layouts = [gpu.BindGroupLayout {}, gpu.BindGroupLayout {}]
+    for group: u32 in 0..2 {
+        let entries: Vec<gpu.BindGroupLayoutEntry> = []
+        for b in program.bindings {
+            if b.group != group { continue }
+            match b.kind {
+                tsl.UNIFORM_BUFFER => { words[group.to_u64()] = (b.size/4).to_u64(); entries.push(gpu.bufferEntry(b.binding, b.visibility)) }
+                tsl.TEXTURE_2D => entries.push(gpu.textureEntry(b.binding, b.visibility))
+                tsl.DEPTH_ARRAY => entries.push(gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array"))
+                tsl.COMPARISON => entries.push(gpu.samplerEntry(b.binding, b.visibility, "comparison"))
+                _ => entries.push(gpu.samplerEntry(b.binding, b.visibility))
+            }
+            if b.kind != tsl.UNIFORM_BUFFER {
+                textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.SAMPLER || b.kind == tsl.COMPARISON { 1 } else { 0 }])
+            }
+        }
+        layouts[group.to_u64()] = gpu.createBindGroupLayout(entries.view_of())
+    }
+    let skinned = key & V_SKINNED != 0
+    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24 } },
+        gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 { 0 } else { 4 }, instanced: true }]
+    let attributes: Vec<gpu.VertexAttribute> = []
+    let location: u32 = 0
+    for a in program.attributes {
+        let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
+        let color = name == "instanceColor"
+        attributes.push(gpu.VertexAttribute { buffer: if color { 3 } else { 0 }, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
+        location += 1
+    }
+    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, format: "uint32" })
+    if key & V_INSTANCED != 0 {
+        buffers.push(gpu.VertexBufferLayout { arrayStride: 64, instanced: true })
+        if key & V_COLOR != 0 { buffers.push(gpu.VertexBufferLayout { arrayStride: 12, instanced: true }) }
+        for i: u32 in 0..4 { attributes.push(gpu.VertexAttribute { buffer: 2, shaderLocation: location+1+i, offset: i*16, format: "float32x4" }) }
+    }
+    if skinned {
+        attributes.push(gpu.VertexAttribute { shaderLocation: location+1, offset: 24, format: "uint8x4" })
+        attributes.push(gpu.VertexAttribute { shaderLocation: location+2, offset: 28, format: "float32x4" })
+    }
+    let rows = c.rowsLayout(skinned)
+    let all = [layouts[0], layouts[1], rows]
+    let pipeline = if key & V_DEPTH != 0 {
+        // r188 draws the back faces of a FrontSide material in a shadow map.
+        gpu.createRenderPipeline(all, buffers.view_of(), attributes.view_of(), [], vertex: module, cullMode: "front", depthFormat: "depth32float")
+    } else {
+        let format = if key & V_LINEAR != 0 { "canvas" } else { "canvas-srgb" }
+        let blend: Option<gpu.BlendState> = if key & V_TRANSPARENT != 0 { gpu.blending(NormalBlending, false) } else { Option.None }
+        gpu.createRenderPipeline(all, buffers.view_of(), attributes.view_of(), [gpu.ColorTargetState { format, blend }],
+            vertex: module, fragment: module, cullMode: "back", depthFormat: "depth24plus", sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
+    }
+    Pipe { key: number, pipeline, module, layouts, words, slots, textures }
+}
+
+// Group 0 of a pipeline in a pass. The caller put the values of the pass in the nodes.
+fn GpuCache.view(mut c: GpuCache, pipe: u32, pass: u32) -> gpu.BindGroup {
+    let at = c.views.len()
+    for i: u64 in 0..c.views.len() { if c.views[i].pipe == pipe && c.views[i].pass == pass { at = i; break } }
+    if at == c.views.len() { c.views.push(View { pipe, pass }) }
+    let p = pipe.to_u64()
+    let words = c.pipes[p].words[0]
+    c.scratch.clear()
+    for _i: u64 in 0..words { c.scratch.push(0) }
+    tsl.write_uniforms(c.pipes[p].key, tsl.RENDER, c.pipes[p].slots.view_of(), mut c.scratch)
+    let uniforms = std.mem.take(mut c.views[at].uniforms)
+    let data = std.web.address(c.scratch.view_of())
+    if c.sync(mut uniforms, data, words, gpu.BufferUsage.UNIFORM) {
+        if c.views[at].group.id != 0 { c.views[at].group.destroy() }
+        c.views[at].group = gpu.createBindGroup(c.pipes[p].layouts[0], [gpu.BindGroupEntry { binding: 0, resource: uniforms.buffer.id }])
+    }
+    c.views[at].uniforms = move uniforms
+    c.views[at].group
+}
+
+// Group 1 of a pipeline for a material. Only a change of the material goes to the GPU.
+fn GpuCache.binding(mut c: GpuCache, material: u32, pipe: u32) -> gpu.BindGroup {
+    let m = material.to_u64()
+    let p = pipe.to_u64()
+    let b = c.materials[m].bindings.len()
+    for i: u64 in 0..b { if c.materials[m].bindings[i].pipe == pipe { b = i; break } }
+    if b == c.materials[m].bindings.len() { c.materials[m].bindings.push(Binding { pipe }) }
+    let words = c.pipes[p].words[1]
+    let from = c.materials[m].at
+    let fresh = c.materials[m].bindings[b].group.id == 0
+    if words != 0 {
+        let changed = !c.materials[m].bindings[b].filled
+        for i: u64 in 0..8 { if c.materials[m].bindings[b].source[i] != get64(from+i*8) { changed = true; c.materials[m].bindings[b].source[i] = get64(from+i*8) } }
+        if changed {
+            c.materials[m].bindings[b].filled = true
+            let source = Material { at: from }
+            if c.nodes is .Some(n) {
+                n.color.setValue(source.color().get())
+                n.opacity.setValue(source.opacity())
+                n.roughness.setValue(source.roughness())
+                n.metalness.setValue(source.metalness())
+            }
+            c.scratch.clear()
+            for _i: u64 in 0..words { c.scratch.push(0) }
+            tsl.write_uniforms(c.pipes[p].key, tsl.MATERIAL, c.pipes[p].slots.view_of(), mut c.scratch)
+            let uniforms = std.mem.take(mut c.materials[m].bindings[b].uniforms)
+            let data = std.web.address(c.scratch.view_of())
+            if c.sync(mut uniforms, data, words, gpu.BufferUsage.UNIFORM) { fresh = true }
+            c.materials[m].bindings[b].uniforms = move uniforms
+        }
+    }
+    if c.pipes[p].textures.len() != 0 && c.materials[m].bindings[b].sourced != c.sourced { fresh = true }
+    if fresh {
+        if c.materials[m].bindings[b].group.id != 0 { c.materials[m].bindings[b].group.destroy() }
+        let entries: Vec<gpu.BindGroupEntry> = []
+        if words != 0 { entries.push(gpu.BindGroupEntry { binding: 0, resource: c.materials[m].bindings[b].uniforms.buffer.id }) }
+        for t in c.pipes[p].textures {
+            let source = c.sources[t[1].to_u64()]
+            entries.push(gpu.BindGroupEntry { binding: t[0], resource: if t[2] == 1 { source.sampler.id } else { source.view.id } })
+        }
+        c.materials[m].bindings[b].group = gpu.createBindGroup(c.pipes[p].layouts[1], entries.view_of())
+        c.materials[m].bindings[b].sourced = c.sourced
+    }
+    c.materials[m].bindings[b].group
+}
+
+// ---------- textures of the renderer ----------
+fn GpuCache.openSources(mut c: GpuCache) {
+    if c.sources.len() != 0 { return }
+    let usage = gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.COPY_DST
+    let table = gpu.createTexture(width: 16, height: 16, format: "rg16float", usage: usage)
+    gpu.writeTexture(gpu.TexelCopyTextureInfo { texture: table }, DFG, gpu.TexelCopyBufferLayout { bytesPerRow: 64, rowsPerImage: 16 }, gpu.Extent3D { width: 16, height: 16 })
+    c.textures[0] = table
+    c.sources = [Source {}, Source { view: table.createView(), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear") }, Source {}]
+}
+fn GpuCache.dropShadow(mut c: GpuCache) {
+    if c.textures[1].id == 0 { return }
+    for view in c.shadowViews { view.destroy() }
+    c.shadowViews.clear()
+    c.sources[SOURCE_SHADOW.to_u64()].view.destroy()
+    c.sources[SOURCE_SHADOW.to_u64()].sampler.destroy()
+    c.textures[1].destroy()
+    c.textures[1] = gpu.Texture {}
+}
+fn GpuCache.openShadow(mut c: GpuCache, size: u32, count: u32) {
+    if c.textures[1].id != 0 && c.shadowSize == size && c.shadowViews.len() == count.to_u64() { return }
+    c.dropShadow()
+    let map = gpu.createTexture(width: size, height: size, depthOrArrayLayers: count, format: "depth32float", usage: gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.RENDER_ATTACHMENT)
+    for layer: u32 in 0..count { c.shadowViews.push(map.createView(dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1)) }
+    c.sources[SOURCE_SHADOW.to_u64()] = Source { view: map.createView(dimension: "2d-array"), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear", compare: "less-equal") }
+    c.textures[1] = map
+    c.shadowSize = size
+    c.sourced += 1
+}
+fn GpuCache.dropSources(mut c: GpuCache) {
+    if c.sources.len() == 0 { return }
+    c.dropShadow()
+    c.sources[SOURCE_DFG.to_u64()].view.destroy()
+    c.sources[SOURCE_DFG.to_u64()].sampler.destroy()
+    c.textures[0].destroy()
+    c.textures[0] = gpu.Texture {}
+    c.sources.clear()
+}

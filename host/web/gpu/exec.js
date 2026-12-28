@@ -4,9 +4,14 @@ const decoder = new TextDecoder()
 const SHADER = 1, VALIDATION = 2, LOST = 3, READ = 4
 const KIND = { [SHADER]: 'shader error', [VALIDATION]: 'validation error', [LOST]: 'device lost' }
 
-// memory: the WebAssembly.Memory of the app. push(kind, words): adds a record to the next frame input.
-// show(text): tells the user about an error.
-export function executor(device, canvas, memory, push, show) {
+// memory: the WebAssembly.Memory of the app, or a packet of the worker. push(kind, words): adds a record to the next frame input.
+// show(text): tells the user about an error. deliver(id, address, bytes): gives the bytes of a read to the app.
+export function executor(device, canvas, memory, push, show,
+  // The memory can have a new buffer after it grew. The address stays.
+  deliver = (id, address, data) => {
+    new Uint8Array(memory.buffer).set(data, address)
+    push(READ, [id])
+  }) {
   const context = canvas.getContext('webgpu')
   const format = navigator.gpu.getPreferredCanvasFormat()
   context.configure({
@@ -68,7 +73,8 @@ export function executor(device, canvas, memory, push, show) {
   function text() {
     const count = u(), start = at * 4
     at += (count + 3) >> 2
-    return decoder.decode(bytes.subarray(start, start + count))
+    // A decoder refuses shared memory, so this is a copy.
+    return decoder.decode(bytes.slice(start, start + count))
   }
   const maybe = value => value || undefined
   const name = () => {
@@ -198,9 +204,7 @@ export function executor(device, canvas, memory, push, show) {
   function finishRead({ id, source, buffer, size, target }, refused) {
     Promise.all([refused, buffer.mapAsync(GPUMapMode.READ)]).then(([error]) => {
       if (error || dying.has(id) || objects[id] !== source) return // The app destroyed the buffer.
-      // The memory can have a new buffer after it grew. The address stays.
-      new Uint8Array(memory.buffer, target, size).set(new Uint8Array(buffer.getMappedRange()))
-      push(READ, [id])
+      deliver(id, target, new Uint8Array(buffer.getMappedRange()).slice())
     }, () => {}).finally(() => buffer.destroy())
   }
   const load = ops => ops & 1 ? 'load' : 'clear', store = ops => ops & 2 ? 'discard' : 'store'

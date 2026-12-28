@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict'
 import {browser} from './browser.mjs'
 
-// Ordinary frames must reuse GPU buffers, Wasm memory and the single frame call.
+// Ordinary frames must reuse GPU buffers, Wasm memory and the single frame call. The cube turns, so each frame uploads
+// its world matrix, one time for all passes. The camera stays.
 export async function budget(cwd,passes=1) {
   await browser(cwd + '/dist', async page => {
     await ready(page)
-    const result = await page.evaluate(() => {
-      window.tick(0)
+    const result = await page.evaluate(async () => {
+      // The first frame waits for its pipelines.
+      await window.tick(0)
       const before = {...window.stats}, memory = window.wasm.memory.buffer
       for (let i = 1; i <= 600; i++) window.tick(i * 16)
       const spent = Object.fromEntries(Object.keys(before).map(key => [key, window.stats[key] - before[key]]))
       return {...spent, imports: window.stats.imports, grew: window.wasm.memory.buffer !== memory}
     })
     assert.equal(await page.locator('p').textContent(), '')
-    assert.deepEqual(result, {calls:600, buffers:0, uploadBytes:600 * 80 * passes, draws:600 * passes, imports:0, grew:false})
+    assert.deepEqual(result, {calls:600, buffers:0, uploadBytes:600 * 64, draws:600 * passes, imports:0, grew:false})
     const adapter = await page.evaluate(async () => {
       const {info} = await navigator.gpu.requestAdapter()
       return {vendor:info.vendor, architecture:info.architecture, fallback:!!info.isFallbackAdapter}
@@ -55,6 +57,6 @@ export function hook(page) { return page.addInitScript(() => {
   if (!window.GPUDevice) return
   const {createBuffer} = GPUDevice.prototype, {writeBuffer} = GPUQueue.prototype, {drawIndexed} = GPURenderPassEncoder.prototype
   GPUDevice.prototype.createBuffer = function (...args) { window.stats.buffers++; return createBuffer.apply(this, args) }
-  GPUQueue.prototype.writeBuffer = function (...args) { window.stats.uploadBytes += args[4] * 4; return writeBuffer.apply(this, args) }
+  GPUQueue.prototype.writeBuffer = function (...args) { window.stats.uploadBytes += args[4]; return writeBuffer.apply(this, args) }
   GPURenderPassEncoder.prototype.drawIndexed = function (...args) { window.stats.draws++; return drawIndexed.apply(this, args) }
 }) }

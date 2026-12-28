@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
@@ -14,9 +14,11 @@ const INPUT_MARK: u32 = 0x4e494254;
 const SHADER: u32 = 1;
 const VALIDATION: u32 = 2;
 const LOST: u32 = 3;
-const READ: u32 = 4;
+pub const READ: u32 = 4;
 /// 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
 const FIRST: usize = 4;
+/// Frames that can wait for their GPU time.
+const SLOTS: usize = 8;
 
 // ---------- frame input ----------
 
@@ -28,8 +30,8 @@ pub struct Inbox {
     /// The object of the write that runs now, or 0. wgpu does not name it in each message.
     current: AtomicU32,
     lost: AtomicBool,
-    /// True once the app draws with command streams. Older apps cannot read errors, so the host stops.
-    streams: AtomicBool,
+    /// Finished reads of an app on another thread, with their tickets. That thread owns the memory of the app.
+    reads: Mutex<Vec<(u64, Vec<u8>)>>,
 }
 
 impl Inbox {
@@ -50,9 +52,6 @@ impl Inbox {
             _ => "device lost",
         };
         eprintln!("WebGPU {name}, object {id}: {message}");
-        if !self.streams.load(Ordering::Relaxed) {
-            std::process::exit(1);
-        }
         let text: String = message.chars().take(1000).collect();
         let mut payload = vec![id, text.len() as u32];
         for chunk in text.as_bytes().chunks(4) {
@@ -72,6 +71,10 @@ impl Inbox {
     pub fn device_lost(&self, message: &str) {
         self.lost.store(true, Ordering::Relaxed);
         self.report(LOST, 0, message);
+    }
+
+    pub fn take_reads(&self) -> Vec<(u64, Vec<u8>)> {
+        std::mem::take(&mut self.reads.lock().unwrap())
     }
 
     pub fn is_lost(&self) -> bool {
@@ -220,6 +223,9 @@ pub struct Exec {
     encoder: Option<wgpu::CommandEncoder>,
     new_reads: Vec<Read>,
     reads: Vec<Read>,
+    /// The app runs on another thread, and the address of a read is a ticket.
+    pub threaded: bool,
+    timer: Option<Timer>,
 }
 
 macro_rules! getters {
@@ -249,11 +255,99 @@ fn rest(buffer: &wgpu::Buffer, id: u32, offset: u32) -> Result<wgpu::BufferSlice
     Ok(buffer.slice(offset as u64..))
 }
 
+/// GPU time from the first pass of a frame to its last command, for the measure mode.
+struct Timer {
+    slots: Vec<TimerSlot>,
+    frame: u64,
+    started: bool,
+    period: f64,
+    sender: mpsc::Sender<(usize, u64)>,
+    done: mpsc::Receiver<(usize, u64)>,
+}
+
+struct TimerSlot {
+    queries: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    map: wgpu::Buffer,
+    busy: bool,
+}
+
+impl Timer {
+    fn slot(&self) -> usize {
+        self.frame as usize % self.slots.len()
+    }
+    fn start(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let slot = &self.slots[self.slot()];
+        if self.started || slot.busy {
+            return;
+        }
+        encoder.write_timestamp(&slot.queries, 0);
+        self.started = true;
+    }
+    fn stop(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let slot = &self.slots[self.slot()];
+        encoder.write_timestamp(&slot.queries, 1);
+        encoder.resolve_query_set(&slot.queries, 0..2, &slot.resolve, 0);
+        encoder.copy_buffer_to_buffer(&slot.resolve, 0, &slot.map, 0, 16);
+    }
+    fn read(&mut self) {
+        if !std::mem::take(&mut self.started) {
+            return;
+        }
+        let (index, frame, sender) = (self.slot(), self.frame, self.sender.clone());
+        self.slots[index].busy = true;
+        self.slots[index].map.map_async(wgpu::MapMode::Read, .., move |_| {
+            let _ = sender.send((index, frame));
+        });
+    }
+}
+
 impl Exec {
+    /// Starts the GPU timer. The device needs the timestamp features.
+    pub fn measure(&mut self) {
+        let buffer = |usage| {
+            self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage, mapped_at_creation: false })
+        };
+        let slots = (0..SLOTS)
+            .map(|_| TimerSlot {
+                queries: self.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: None,
+                    ty: wgpu::QueryType::Timestamp,
+                    count: 2,
+                }),
+                resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+                map: buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+                busy: false,
+            })
+            .collect();
+        let (sender, done) = mpsc::channel();
+        let period = self.queue.get_timestamp_period() as f64;
+        self.timer = Some(Timer { slots, frame: 0, started: false, period, sender, done });
+    }
+
+    /// The number of the last frame, and the milliseconds of each frame that the GPU finished since the last call.
+    pub fn gpu_times(&mut self) -> (u64, Vec<(u64, f64)>) {
+        let Some(timer) = &mut self.timer else {
+            return (0, Vec::new());
+        };
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        let mut times = Vec::new();
+        for (index, frame) in timer.done.try_iter() {
+            let slot = &mut timer.slots[index];
+            slot.busy = false;
+            if let Ok(data) = slot.map.get_mapped_range(..) {
+                let stamps: &[u64] = bytemuck::cast_slice(&data);
+                times.push((frame, stamps[1].saturating_sub(stamps[0]) as f64 * timer.period / 1e6));
+            }
+            slot.map.unmap();
+        }
+        (timer.frame, times)
+    }
+
     /// format is the canvas format without sRGB encoding.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, inbox: Arc<Inbox>) -> Self {
         let objects = (0..FIRST).map(|_| Object::None).collect();
-        Self { device, queue, format, inbox, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new() }
+        Self { device, queue, format, inbox, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), threaded: false, timer: None }
     }
 
     /// Objects that exist now, without the canvas.
@@ -606,6 +700,10 @@ impl Exec {
                 return true;
             }
             if let Ok(data) = read.buffer.get_mapped_range(..) {
+                if self.threaded {
+                    self.inbox.reads.lock().unwrap().push((read.target, data.to_vec()));
+                    return false;
+                }
                 // The app keeps the target in place until the record arrives.
                 unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), read.target as *mut u8, data.len()) };
                 self.inbox.push(READ, &[read.id]);
@@ -645,8 +743,10 @@ impl Exec {
 
     /// Records into the encoder, which stays even when the command fails.
     fn record<T>(&mut self, run: impl FnOnce(&Self, &mut wgpu::CommandEncoder) -> Result<T, Fail>) -> Result<T, Fail> {
-        let mut encoder =
-            self.encoder.take().unwrap_or_else(|| self.device.create_command_encoder(&Default::default()));
+        let mut encoder = self.encoder.take().unwrap_or_else(|| self.device.create_command_encoder(&Default::default()));
+        if let Some(timer) = &mut self.timer {
+            timer.start(&mut encoder);
+        }
         let result = run(self, &mut encoder);
         self.encoder = Some(encoder);
         result
@@ -729,7 +829,16 @@ impl Exec {
             }
         }
         drop(pass);
+        if let Some(timer) = &mut self.timer
+            && timer.started
+        {
+            let encoder = self.encoder.get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
+            timer.stop(encoder);
+        }
         self.submit();
+        if let Some(timer) = &mut self.timer {
+            timer.read();
+        }
         Ok(())
     }
 
@@ -879,10 +988,12 @@ impl Exec {
 
     /// Runs one frame from its header.
     pub fn run(&mut self, header: &[u32], canvas: Option<&Canvas>) -> Result<(), String> {
-        self.inbox.streams.store(true, Ordering::Relaxed);
         let stream = |at: usize| unsafe {
             memory::<u32>(header[at] as u64 | (header[at + 1] as u64) << 32, header[at + 2] as usize)
         };
+        if let Some(timer) = &mut self.timer {
+            timer.frame += 1;
+        }
         self.execute(stream(7), stream(10), stream(13), canvas)
     }
 
@@ -924,7 +1035,6 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
         let mut exec = Exec::new(device.clone(), queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
-        inbox.streams.store(true, Ordering::Relaxed);
         // A 16 byte uniform buffer with ID 4.
         exec.execute(&[4 << 8 | 1, 4, 16, 64], &[], &[], None).unwrap();
         assert_eq!(exec.live(), 1);
@@ -946,7 +1056,6 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
         let mut exec = Exec::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
-        inbox.streams.store(true, Ordering::Relaxed);
         let (data, mut target) = ([7u32; 4], [1u32; 4]);
         let (from, to) = (data.as_ptr() as u64, target.as_mut_ptr() as u64);
         let commands = [
@@ -973,7 +1082,6 @@ mod tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
         let mut exec = Exec::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
-        inbox.streams.store(true, Ordering::Relaxed);
         let mut target = [1u32; 4];
         let to = target.as_mut_ptr() as u64;
         let read = |id: u32, offset: u32| [6 << 8 | 39, id, offset, 16, to as u32, (to >> 32) as u32];
