@@ -671,7 +671,8 @@ const litFrame = async lights => {
   const e = await engine(), out = e.blood_alloc(65536, 16)
   assert.equal(e.lit_words(lights, out, 16384), 16)
   const { created, writes } = decode(e, out)
-  const uniforms = new Set(created.filter(o => o.code === 1 && o.usage & 64).map(o => o.id))
+  // The lights are in a uniform buffer, the materials in a storage buffer.
+  const uniforms = new Set(created.filter(o => o.code === 1 && o.usage & (64 | 128)).map(o => o.id))
   const values = writes.filter(w => uniforms.has(w.id)).map(w => [...w.data])
   assert(values.length >= 2, 'No uniforms in the lit frame')
   return values

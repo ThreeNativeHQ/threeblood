@@ -120,10 +120,6 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     let mapSize = 512u32
     cacheRef().edit { c =>
         c.openSources()
-        if c.depthMaterial == 0 {
-            c.openMaterial(Material.none())
-            c.depthMaterial = c.openMaterial(Material.none())
-        }
         f.collect(mut c, scene, camera)
         let casts = false
         if f.sun is .Some(sun) {
@@ -145,7 +141,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
             let material = node.material()
             if material.allowOverride() && hasState(scene, SCENE) && scene.overrideMaterial() is .Some(other) { material = other }
             node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None)
-            let own = cacheRef().edit { c => c.batches[f.runs[i].batch.to_u64()].material }
+            let own = cacheRef().edit { c => c.materials[c.memos[row.to_u64()].number.to_u64()].material }
             own.copyFrom(material)
             node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None)
         }
@@ -160,10 +156,13 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     if clear[3] != 1.0 { for i: u64 in 0..3 { clear[i] = if linear { clear[i]*clear[3] } else { premultiplied(clear[i], clear[3]) } } }
     let screen = if linear { gpu.canvasView() } else { gpu.canvasSRGBView() }
     let state = (if linear { V_LINEAR } else { 0 }) | (if r.antialias { V_MULTISAMPLE } else { 0 }) | (layers << V_CASCADES)
-    let target = if r.antialias { Target { color: r.colorView, resolve: screen, depth: r.depthView, clear, state } } else { Target { color: screen, depth: r.depthView, clear, state } }
+    let target = if r.antialias { Target { color: r.colorView, resolve: screen, depth: r.depthView, clear } } else { Target { color: screen, depth: r.depthView, clear } }
 
     cacheRef().edit { c =>
+        c.checkMaterials()
+        c.uploadPool()
         f.syncRows(mut c)
+        f.calls.clear()
         while c.orders.len() <= c.renders { c.orders.push(Retained {}) }
         let order = std.mem.take(mut c.orders[c.renders])
         // An empty scene still needs a buffer to bind.
@@ -187,14 +186,19 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
                 }
             }
             let from = 0u64
-            for i: u64 in 0..layers.to_u64() {
-                c.setPassNodes(f.cascades[i].clip, Matrix4.new(), position)
-                let depth = c.shadowViews[i]
-                c.drawPass(f, from, f.ends[i], rows, Target { depth, state: V_DEPTH })
+            let last = layers.to_u64()
+            for i: u64 in 0..last+1 {
+                let end = f.ends[i]
+                if i < last { c.setPassNodes(f.cascades[i].clip, Matrix4.new(), position) } else { c.setPassNodes(projection, view, position) }
+                c.prepare(mut f, from, end, if i < last { V_DEPTH } else { state })
+                from = end
+            }
+            from = 0
+            for i: u64 in 0..last+1 {
+                let to = if i < last { Target { depth: c.shadowViews[i] } } else { target }
+                c.drawPass(f, from, f.ends[i], rows, to)
                 from = f.ends[i]
             }
-            c.setPassNodes(projection, view, position)
-            c.drawPass(f, from, f.ends[layers.to_u64()], rows, target)
         }
     }
     r.frame = move f

@@ -14,6 +14,7 @@ priv const V_DEPTH: u32 = 64
 // The canvas without the sRGB encoding.
 priv const V_LINEAR: u32 = 128
 priv const V_MULTISAMPLE: u32 = 256
+priv const V_POOLED: u32 = 512
 // The count of cascades starts here.
 priv const V_CASCADES: u32 = 12
 
@@ -156,15 +157,24 @@ priv fn standardColor(n: ShaderNodes, color: tsl.Node, cascades: u32) -> tsl.Nod
 
 priv fn shaderFor(n: ShaderNodes, key: u32) -> tsl.Shader {
     let rows = tsl.ROWS
+    let attributes: Vec<tsl.AttributeType> = []
+    let stride = 0u32
+    if key & V_POOLED != 0 {
+        rows |= tsl.PULLED
+        attributes = [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3")]
+        attributes[1].offset = 3
+        stride = 6
+    }
     if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
-    if key & V_DEPTH != 0 { return tsl.Shader { state: key.to_u64(), rows } }
+    if key & V_DEPTH != 0 { return tsl.Shader { state: key.to_u64(), rows, attributes, stride } }
+    rows |= tsl.MATERIALS
     let color = n.color
     if key & V_COLOR != 0 { color = color.mul(tsl.varying(tsl.attribute("instanceColor", "vec3"))) }
     if key & V_STANDARD != 0 { color = standardColor(n, color, key >> V_CASCADES) }
     // r188 NodeMaterial.setupDiffuseColor: an opaque material has alpha 1.
     let alpha = if key & V_TRANSPARENT != 0 { n.opacity } else { tsl.float(1f64) }
-    tsl.Shader { fragment: tsl.vec4(color, alpha), state: key.to_u64(), rows }
+    tsl.Shader { fragment: tsl.vec4(color, alpha), state: key.to_u64(), rows, attributes, stride }
 }
 
 // The pipeline of a key. A graph or a pipeline is made once.
@@ -190,40 +200,42 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
         for b in program.bindings {
             if b.group != group { continue }
             match b.kind {
+                tsl.STORAGE_BUFFER => { words[group.to_u64()] = (b.size/4).to_u64(); entries.push(gpu.bufferEntry(b.binding, b.visibility, "read-only-storage")) }
                 tsl.UNIFORM_BUFFER => { words[group.to_u64()] = (b.size/4).to_u64(); entries.push(gpu.bufferEntry(b.binding, b.visibility)) }
                 tsl.TEXTURE_2D => entries.push(gpu.textureEntry(b.binding, b.visibility))
                 tsl.DEPTH_ARRAY => entries.push(gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array"))
                 tsl.COMPARISON => entries.push(gpu.samplerEntry(b.binding, b.visibility, "comparison"))
                 _ => entries.push(gpu.samplerEntry(b.binding, b.visibility))
             }
-            if b.kind != tsl.UNIFORM_BUFFER {
+            if b.kind != tsl.UNIFORM_BUFFER && b.kind != tsl.STORAGE_BUFFER {
                 textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.SAMPLER || b.kind == tsl.COMPARISON { 1 } else { 0 }])
             }
         }
         layouts[group.to_u64()] = gpu.createBindGroupLayout(entries.view_of())
     }
     let skinned = key & V_SKINNED != 0
-    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24 } },
-        gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 { 0 } else { 4 }, instanced: true }]
-    let attributes: Vec<gpu.VertexAttribute> = []
-    let location: u32 = 0
-    for a in program.attributes {
-        let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
-        let color = name == "instanceColor"
-        attributes.push(gpu.VertexAttribute { buffer: if color { 3 } else { 0 }, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
-        location += 1
+    // The row numbers, then the geometry, the instance matrices and the instance colors.
+    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 { 0 } else { 4 }, instanced: true }]
+    let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
+    let location: u32 = 1
+    if key & V_POOLED == 0 {
+        buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24 } })
+        for a in program.attributes {
+            let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
+            attributes.push(gpu.VertexAttribute { buffer: if name == "instanceColor" { 3 } else { 1 }, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
+            location += 1
+        }
     }
-    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, format: "uint32" })
     if key & V_INSTANCED != 0 {
         buffers.push(gpu.VertexBufferLayout { arrayStride: 64, instanced: true })
         if key & V_COLOR != 0 { buffers.push(gpu.VertexBufferLayout { arrayStride: 12, instanced: true }) }
-        for i: u32 in 0..4 { attributes.push(gpu.VertexAttribute { buffer: 2, shaderLocation: location+1+i, offset: i*16, format: "float32x4" }) }
+        for i: u32 in 0..4 { attributes.push(gpu.VertexAttribute { buffer: 2, shaderLocation: location+i, offset: i*16, format: "float32x4" }) }
     }
     if skinned {
-        attributes.push(gpu.VertexAttribute { shaderLocation: location+1, offset: 24, format: "uint8x4" })
-        attributes.push(gpu.VertexAttribute { shaderLocation: location+2, offset: 28, format: "float32x4" })
+        attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: 24, format: "uint8x4" })
+        attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location+1, offset: 28, format: "float32x4" })
     }
-    let rows = c.rowsLayout(skinned)
+    let rows = c.rowsLayout(key & (V_SKINNED | V_POOLED) != 0)
     let all = [layouts[0], layouts[1], rows]
     let pipeline = if key & V_DEPTH != 0 {
         // r188 draws the back faces of a FrontSide material in a shadow map.
@@ -257,26 +269,33 @@ fn GpuCache.view(mut c: GpuCache, pipe: u32, pass: u32) -> gpu.BindGroup {
     c.views[at].group
 }
 
-// Group 1 of a pipeline for a material. Only a change of the material goes to the GPU.
-fn GpuCache.binding(mut c: GpuCache, material: u32, pipe: u32) -> gpu.BindGroup {
-    let m = material.to_u64()
+// Finds the materials that changed since the last render call. All pipelines read the result.
+fn GpuCache.checkMaterials(mut c: GpuCache) {
+    for i: u64 in 0..c.materials.len() {
+        let material = c.materials[i].material
+        if material == Material.none() { continue }
+        let color = material.color().get()
+        let now = [color.r, color.g, color.b, material.opacity(), material.roughness(), material.metalness()]
+        let same = c.materials[i].version != 0
+        for k: u64 in 0..6 { if c.materials[i].held[k] != now[k] { same = false } }
+        if same { continue }
+        c.changes += 1
+        c.materials[i].held = now
+        c.materials[i].version = c.changes
+    }
+}
+// Group 1 of a pipeline. Only a change of a material goes to the GPU.
+fn GpuCache.binding(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
     let p = pipe.to_u64()
-    let b = c.materials[m].bindings.len()
-    for i: u64 in 0..b { if c.materials[m].bindings[i].pipe == pipe { b = i; break } }
-    if b == c.materials[m].bindings.len() { c.materials[m].bindings.push(Binding { pipe }) }
     let words = c.pipes[p].words[1]
-    let from = c.materials[m].material
-    let fresh = c.materials[m].bindings[b].group.id == 0
-    if words != 0 {
-        let changed = !c.materials[m].bindings[b].filled
-        let color = from.color().get()
-        let now = [color.r, color.g, color.b, from.opacity(), from.roughness(), from.metalness()]
-        for i: u64 in 0..6 { if c.materials[m].bindings[b].source[i] != now[i] { changed = true } }
-        if changed {
-            c.materials[m].bindings[b].filled = true
-            c.materials[m].bindings[b].source = now
+    let fresh = c.pipes[p].group.id == 0
+    if words != 0 && c.pipes[p].synced != c.changes {
+        while c.pipes[p].block.len() < c.materials.len()*words { c.pipes[p].block.push(0) }
+        for i: u64 in 0..c.materials.len() {
+            if c.materials[i].version <= c.pipes[p].synced { continue }
+            let now = c.materials[i].held
             if c.nodes is .Some(n) {
-                n.color.setValue(color)
+                n.color.setValue(Color { r: now[0], g: now[1], b: now[2] })
                 n.opacity.setValue(now[3])
                 n.roughness.setValue(now[4])
                 n.metalness.setValue(now[5])
@@ -284,25 +303,26 @@ fn GpuCache.binding(mut c: GpuCache, material: u32, pipe: u32) -> gpu.BindGroup 
             c.scratch.clear()
             for _i: u64 in 0..words { c.scratch.push(0) }
             tsl.write_uniforms(c.pipes[p].key, tsl.MATERIAL, c.pipes[p].slots.view_of(), mut c.scratch)
-            let uniforms = std.mem.take(mut c.materials[m].bindings[b].uniforms)
-            let data = std.web.address(c.scratch.view_of())
-            if c.sync(mut uniforms, data, words, gpu.BufferUsage.UNIFORM) { fresh = true }
-            c.materials[m].bindings[b].uniforms = move uniforms
+            for k: u64 in 0..words { c.pipes[p].block[i*words+k] = c.scratch[k] }
         }
+        c.pipes[p].synced = c.changes
+        let r = std.mem.take(mut c.pipes[p].materials)
+        if c.sync(mut r, std.web.address(c.pipes[p].block.view_of()), c.pipes[p].block.len(), gpu.BufferUsage.STORAGE) { fresh = true }
+        c.pipes[p].materials = move r
     }
-    if c.pipes[p].textures.len() != 0 && c.materials[m].bindings[b].sourced != c.sourced { fresh = true }
+    if c.pipes[p].textures.len() != 0 && c.pipes[p].sourced != c.sourced { fresh = true }
     if fresh {
-        if c.materials[m].bindings[b].group.id != 0 { c.materials[m].bindings[b].group.destroy() }
+        if c.pipes[p].group.id != 0 { c.pipes[p].group.destroy() }
         let entries: Vec<gpu.BindGroupEntry> = []
-        if words != 0 { entries.push(gpu.BindGroupEntry { binding: 0, resource: c.materials[m].bindings[b].uniforms.buffer.id }) }
+        if words != 0 { entries.push(gpu.BindGroupEntry { binding: 0, resource: c.pipes[p].materials.buffer.id }) }
         for t in c.pipes[p].textures {
             let source = c.sources[t[1].to_u64()]
             entries.push(gpu.BindGroupEntry { binding: t[0], resource: if t[2] == 1 { source.sampler.id } else { source.view.id } })
         }
-        c.materials[m].bindings[b].group = gpu.createBindGroup(c.pipes[p].layouts[1], entries.view_of())
-        c.materials[m].bindings[b].sourced = c.sourced
+        c.pipes[p].group = gpu.createBindGroup(c.pipes[p].layouts[1], entries.view_of())
+        c.pipes[p].sourced = c.sourced
     }
-    c.materials[m].bindings[b].group
+    c.pipes[p].group
 }
 
 // ---------- textures of the renderer ----------

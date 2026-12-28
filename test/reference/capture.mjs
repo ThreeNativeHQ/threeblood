@@ -6,14 +6,14 @@ import {ready,hook} from './gpu.mjs'
 // Two times at the first size, then one after a resize.
 const shots = [[1000, 800, 600], [2600, 800, 600], [2600, 500, 700]]
 export async function compare(cwd, name, overlap) {
-  const blood = [], reference = [], draws = []
+  const blood = [], reference = [], objects = []
   await browser(cwd + '/dist', async page => {
     await ready(page)
     for (const [time, width, height] of shots) {
       await size(page, width, height)
       await page.evaluate(time => window.tick(time), time)
       assert.equal(await page.locator('p').textContent(), '')
-      draws.push(await page.evaluate(() => { const {draws} = window.stats; window.stats.draws = 0; return draws }))
+      objects.push(await page.evaluate(() => { const {objects} = window; window.objects = 0; return objects }))
       blood.push(await capture(page, width, height, name + '-blood-' + blood.length))
     }
   }, hook)
@@ -21,8 +21,8 @@ export async function compare(cwd, name, overlap) {
     await page.evaluate(setup, {overlap,callbacks:name==='callbacks',transparent:name==='transparent',manual:name==='manual'})
     for (const [time, width, height] of shots) {
       await size(page, width, height)
-      const calls = await page.evaluate(time => window.show(time), time)
-      if (name === 'transparent') assert.equal(draws[reference.length], calls - 1, 'Draw calls differ from r188') // r188 has one more draw for its output pass
+      const drawn = await page.evaluate(time => window.show(time), time)
+      if (name === 'transparent') assert.equal(objects[reference.length], drawn - 1, 'Drawn objects differ from r188') // r188 has one more draw for its output pass
       reference.push(await capture(page, width, height, name + '-r188-' + reference.length))
     }
     for (let i = 0; i < shots.length; i++) {
@@ -33,7 +33,7 @@ export async function compare(cwd, name, overlap) {
     }
     const moved = await page.evaluate(difference, [blood[0], blood[1]])
     assert(moved.within < 0.999, 'Cube did not rotate')
-  })
+  }, hook)
 }
 
 async function setup({overlap,callbacks,transparent,manual}) {
@@ -99,9 +99,10 @@ async function setup({overlap,callbacks,transparent,manual}) {
     trace=''
     if (manual) cube.updateMatrixWorld()
     if (callbacks) renderer.render(scene,camera)
+    window.objects = 0
     renderer.render(scene, camera)
     if (callbacks && trace!=='BABA') throw Error(trace)
-    return renderer.info.render.drawCalls
+    return window.objects
   }
 }
 

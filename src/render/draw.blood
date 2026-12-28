@@ -4,7 +4,9 @@ namespace three
 
 // A visible mesh of this frame. x to r is its bounding sphere in world space.
 @derive(Copy) priv struct Item {
-    index: u32, batch: u32, flags: u32, bone: u32
+    index: u32, batch: u32, flags: u32
+    // The numbers of its row: material, first vertex word, first index word, first bone.
+    info: [u32; 4]
     x: f64, y: f64, z: f64, r: f64
     groupOrder: f64, renderOrder: f64
 }
@@ -34,6 +36,7 @@ priv const I_USED: u32 = 16
     hooked: Vec<u32> = []
     bones: Vec<f32> = []
     values: Vec<f32> = []
+    calls: Vec<Call> = []
     cascades: Vec<Cascade> = []
     ambient: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
     sun: Option<Object3D> = .None
@@ -103,27 +106,29 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let transparent = material.transparent()
     if override is .Some(other) && material.allowOverride() { material = other }
     let g = c.geometry(geometry)
-    let variant = (if state & RECEIVE_SHADOW != 0 && material.isMeshStandardMaterial() { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
+    let standard = material.isMeshStandardMaterial()
+    let variant = (if standard { V_STANDARD } else { 0 }) | (if material.transparent() { V_TRANSPARENT } else { 0 })
+        | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
     let alone = state & (INSTANCED | HOOKED) != 0
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
-    }
+    } else if c.geometries[g].pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
     if memo.epoch != c.epoch || memo.material != material || memo.geometry != geometry.id || memo.variant != variant {
         let number = if state & HOOKED != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-        let key = BatchKey { geometry: geometry.id, material: number, variant, node: if alone { index+1 } else { 0 } }
+        let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].count } else { geometry.id }, variant, node: if alone { index+1 } else { 0 } }
         let batch = c.batches.len().to_u32()
         if c.numbers.get_cloned(key) is .Some(known) { batch = known }
         else {
-            c.batches.push(Batch { key, geometry, material: c.materials[number.to_u64()].material })
+            c.batches.push(Batch { key, geometry })
             c.numbers.insert(key, batch)
         }
-        c.batches[batch.to_u64()].material = c.materials[number.to_u64()].material
-        c.memos[k] = Memo { material, geometry: geometry.id, variant, epoch: c.epoch, batch }
+        c.memos[k] = Memo { material, geometry: geometry.id, variant, epoch: c.epoch, batch, number }
         memo.batch = batch
+        memo.number = number
     }
     let m = std.web.load<M16>(page+WORLD+i*128).e
     let x = c.geometries[g].x
@@ -146,9 +151,9 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
     if state & HOOKED != 0 { f.hooked.push(f.items.len().to_u32()) }
     f.items.push(Item {
-        index, batch: memo.batch, bone: scope.bone
+        index, batch: memo.batch, info: [memo.number, c.geometries[g].vertexAt, c.geometries[g].indexAt, scope.bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & CAST_SHADOW != 0 { I_CASTS } else { 0 })
-            | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if transparent { I_TRANSPARENT } else { 0 })
+            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
         x: m[0]*x+m[4]*y+m[8]*z+m[12], y: m[1]*x+m[5]*y+m[9]*z+m[13], z: m[2]*x+m[6]*y+m[10]*z+m[14]
         r: radius*std.f64.sqrt(largest), groupOrder: scope.order, renderOrder
     })
@@ -274,8 +279,8 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
         let flags = f.items[k].flags
         if flags & I_USED == 0 { continue }
         let index = f.items[k].index
-        if flags & I_SKINNED != 0 { c.syncBone(index, f.items[k].bone) }
-        else { c.syncRow(index, pageOf(table, index)+WORLD+(index & 1023).to_u64()*128) }
+        let world = if flags & I_SKINNED != 0 { 0 } else { pageOf(table, index)+WORLD+(index & 1023).to_u64()*128 }
+        c.syncRow(index, world, f.items[k].info)
     }
     c.finishRows()
     if f.bones.len() != 0 {
@@ -290,76 +295,68 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
 @derive(Copy) priv struct Target {
     color: gpu.TextureView = gpu.TextureView {}, resolve: gpu.TextureView = gpu.TextureView {}, depth: gpu.TextureView = gpu.TextureView {}
     clear: [f64; 4] = [0.0; 4]
-    // Pipe key bits of this target.
-    state: u32 = 0
 }
-// A run with its GPU objects.
+// The GPU objects of one run.
 @derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64 }
 
-// Draws a part of the runs. All uploads come before the pass, because a write in a pass is not possible.
-fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target) {
+// Uploads what the runs of a pass need. All passes prepare before the first one draws: a write between two passes would
+// split the submit.
+fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u32) {
     let pass = c.passes
     c.passes += 1
-    let calls: Vec<Call> = Vec.with_capacity<Call>(end-from)
     let last: u32 = 0xffffffff
-    let view = gpu.BindGroup {}
+    let call = Call { pipe: 0, view: gpu.BindGroup {}, material: gpu.BindGroup {}, instances: 0 }
     for i: u64 in from..end {
         let b = c.batches[f.runs[i].batch.to_u64()]
-        let depth = target.state & V_DEPTH != 0
-        let key = target.state | (b.key.variant & (V_INSTANCED | V_SKINNED))
-        if !depth {
-            key |= b.key.variant & V_COLOR
-            if b.material.transparent() { key |= V_TRANSPARENT }
-            if b.material.isMeshStandardMaterial() {
-                key |= V_STANDARD
-                if b.key.variant & V_RECEIVE == 0 { key &= (1u32 << V_CASCADES)-1 }
-            } else { key &= (1u32 << V_CASCADES)-1 }
-        }
+        let key = state | b.key.variant
+        // A shadow map needs no color, and only a mesh that receives shadows reads the cascades.
+        if state & V_DEPTH != 0 { key = state | (b.key.variant & (V_INSTANCED | V_SKINNED | V_POOLED)) }
+        else if key & V_RECEIVE == 0 { key &= (1u32 << V_CASCADES)-1 }
         let pipe = c.pipe(key)
         if pipe != last {
-            view = c.view(pipe, pass)
             last = pipe
+            call = Call { pipe, view: c.view(pipe, pass), material: c.binding(pipe), instances: 0 }
         }
-        let material = c.binding(if depth { c.depthMaterial } else { b.key.material }, pipe)
-        c.uploadGeometry(b.geometry)
-        calls.push(Call { pipe, view, material, instances: if b.key.variant & V_INSTANCED != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 } })
+        if b.key.variant & V_POOLED == 0 { c.uploadGeometry(b.geometry) }
+        call.instances = if b.key.variant & V_INSTANCED != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 }
+        f.calls.push(call)
     }
+}
+fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target) {
     if target.color.id == 0 { gpu.beginRenderPass([], view: target.depth) }
     else {
         gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear
             storeOp: if target.resolve.id != 0 { "discard" } else { "store" } }], view: target.depth, depthStoreOp: "discard")
     }
     let pipeline: u32 = 0xffffffff
-    let group: u32 = 0
     let geometry: u32 = 0
     let ordered = false
     for i: u64 in from..end {
         let run = f.runs[i]
-        let call = calls[i-from]
+        let call = f.calls[i]
         let b = c.batches[run.batch.to_u64()]
         let g = b.geometry.id.to_u64()
         if call.pipe != pipeline {
             pipeline = call.pipe
             gpu.setPipeline(c.pipes[pipeline.to_u64()].pipeline)
             gpu.setBindGroup(0, call.view)
-            gpu.setBindGroup(2, c.rowsGroup(b.key.variant & V_SKINNED != 0))
+            gpu.setBindGroup(1, call.material)
+            gpu.setBindGroup(2, c.rowsGroup(b.key.variant))
         }
-        if call.material.id != group { group = call.material.id; gpu.setBindGroup(1, call.material) }
+        let instanced = call.instances != 0
+        if instanced || !ordered { gpu.setVertexBuffer(0, order, if instanced { run.start*4 } else { 0 }) }
+        ordered = !instanced
+        if b.key.variant & V_POOLED != 0 { gpu.draw(b.key.geometry & ~POOL_BIT, run.count, 0, run.start); continue }
         if b.geometry.id != geometry {
             geometry = b.geometry.id
-            gpu.setVertexBuffer(0, c.geometries[g].vertices)
+            gpu.setVertexBuffer(1, c.geometries[g].vertices)
             gpu.setIndexBuffer(c.geometries[g].indices)
         }
-        if call.instances != 0 {
-            gpu.setVertexBuffer(1, order, run.start*4)
+        if instanced {
             gpu.setVertexBuffer(2, gpu.Buffer { id: (call.instances & 0xffffffff).to_u32() })
-            if b.key.variant & V_COLOR != 0 && target.state & V_DEPTH == 0 { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
-            ordered = false
+            if b.key.variant & V_COLOR != 0 && target.color.id != 0 { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
             gpu.drawIndexed(c.geometries[g].count, nodeAt(b.key.node-1).count())
-        } else {
-            if !ordered { ordered = true; gpu.setVertexBuffer(1, order) }
-            gpu.drawIndexed(c.geometries[g].count, run.count, 0, 0, run.start)
-        }
+        } else { gpu.drawIndexed(c.geometries[g].count, run.count, 0, 0, run.start) }
     }
     gpu.endPass()
 }
