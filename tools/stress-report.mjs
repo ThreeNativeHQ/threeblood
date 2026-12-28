@@ -15,20 +15,20 @@ if (!out) throw Error('usage: stress-report.mjs <out.html> [--watch]')
 
 const needed = 3
 const gate = [
-  { title: 'Native Linux', note: 'Vulkan, no browser', arms: [['threeblood-native', 'ThreeBlood'], ['threerust', 'threerust'], ['godot', 'Godot 4.7'], ['threenative-native', 'ThreeNative desktop']] },
-  { title: 'Browser', note: 'The same Chromium for every engine', arms: [['threeblood', 'ThreeBlood'], ['r188', 'Three.js r188'], ['threenative-web', 'ThreeNative web']] },
+  { title: 'Native Linux', note: 'Vulkan, no browser', arms: [['threeblood-native', 'ThreeBlood', 'Vulkan'], ['threerust', 'threerust', 'Vulkan'], ['godot', 'Godot 4.7', 'Vulkan'], ['threenative-native', 'ThreeNative desktop', 'Vulkan']] },
+  { title: 'Browser', note: 'The same Chromium for every engine', arms: [['threeblood', 'ThreeBlood', 'WebGPU'], ['r188', 'Three.js r188', 'WebGPU'], ['threenative-web', 'ThreeNative web', 'WebGPU']] },
 ]
 // Full stress lab, plain "stress" preset with 8 layers. Copied from threenative-engine docs/stress-loop/ledger.json
 // (matchedRuntime and rows 357, 359). "systems" and "extended" rows have more layers and stay out.
 const lab = [
   { title: 'Native desktop', rows: [
-    { name: 'Godot 4.7', fps: 274.134, frameP95: 4.583, source: 'PRD-945 reference' },
-    { name: 'ThreeNative desktop', fps: 211, frameP95: 6.201, source: 'PRD-945, guarded culling candidate' },
-    { name: 'Unreal 5.8.3', fps: 81.235, frameP95: 13.792, gpuP50: 11.829, source: 'Ledger row 359, 2026-11-11, settings matched to ThreeNative' }] },
+    { name: 'Godot 4.7', api: 'Vulkan', fps: 274.134, frameP95: 4.583, source: 'PRD-945 reference' },
+    { name: 'ThreeNative desktop', api: 'Vulkan', fps: 211, frameP95: 6.201, source: 'PRD-945, guarded culling candidate' },
+    { name: 'Unreal 5.8.3', api: 'Vulkan', fps: 81.235, frameP95: 13.792, gpuP50: 11.829, source: 'Ledger row 359, 2026-11-11, settings matched to ThreeNative' }] },
   { title: 'Browser', rows: [
-    { name: 'ThreeNative web', fps: 177.95, frameP95: 8.075, source: 'PRD-945' },
-    { name: 'Godot 4.7 web', fps: 100.849, frameP95: 11.605, source: 'PRD-945 reference, WebGL 2' },
-    { name: 'Three.js', fps: 84.15, frameP95: 17.29, gpuP50: 0.73, source: 'Ledger row 357, 2026-11-11' }] },
+    { name: 'ThreeNative web', api: 'WebGPU', fps: 177.95, frameP95: 8.075, source: 'PRD-945' },
+    { name: 'Godot 4.7 web', api: 'WebGL 2', fps: 100.849, frameP95: 11.605, source: 'PRD-945 reference' },
+    { name: 'Three.js', api: 'WebGPU', fps: 84.15, frameP95: 17.29, gpuP50: 0.73, source: 'Ledger row 357, 2026-11-11, one 4096 shadow map' }] },
 ]
 const metrics = [['fps', 'FPS', 1], ['frameP95', 'Frame p95', -1], ['cpuP50', 'CPU p50', -1], ['gpuP50', 'GPU p50', -1]]
 
@@ -40,11 +40,11 @@ const show = (key, v) => v === undefined ? '<span class="none">no data</span>' :
 function measured() {
   const rows = rowDirs.filter(existsSync).flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json'))
     .flatMap(f => { try { return [JSON.parse(readFileSync(join(dir, f)))] } catch { return [] } })) // a row being written
-  return (arm, name) => {
+  return (arm, name, api) => {
     const valid = rows.filter(r => r.arm === arm && r.void === null)
     const numbered = valid.filter(r => /^\d+$/.test(r.run))
     const used = numbered.length ? numbered : valid
-    const row = { name, runs: used.length }
+    const row = { name, api, runs: used.length }
     if (!used.length) return row
     for (const [key] of metrics) row[key] = median(used.map(r => r[key]))
     const fps = used.map(r => r.fps)
@@ -66,16 +66,16 @@ function table(rows, final) {
     const won = compared && i === 0
     const gap = compared && i ? `<span class="chip lose">▼ ${(100 * (1 - r.fps / have[0].fps)).toFixed(0)}% behind</span>` : ''
     return `<tr class="${won ? 'won' : ''}"><th scope="row"><b>${html(r.name)}</b>${won ? `<span class="chip win">${badge}</span>` : gap}
-<small>${html(r.source || '')}</small></th>
+<small>${html(r.source || '')}</small></th><td>${r.api}</td>
 <td class="plot" title="${html(r.name)}: ${r.fps.toFixed(1)} FPS"><i class="${r.name === 'ThreeBlood' ? 'us' : ''}" style="width:${(100 * r.fps / have[0].fps).toFixed(1)}%"></i></td>
 ${metrics.map(([k]) => `<td class="${best[k] !== undefined && r[k] === best[k] ? 'best' : ''}">${best[k] !== undefined && r[k] === best[k] ? '✓ ' : ''}${show(k, r[k])}</td>`).join('')}</tr>`
-  }).join('') + waiting.map(r => `<tr class="wait"><th scope="row"><b>${html(r.name)}</b><span class="chip">Waiting for its first run</span></th><td class="plot"></td>${metrics.map(() => '<td>–</td>').join('')}</tr>`).join('')
-  return `<div class="scroll"><table><thead><tr><th>Engine</th><th class="plot">FPS, longer is better</th>${metrics.map(([, label, sign]) => `<th>${label}<small>${sign > 0 ? 'higher wins' : 'lower wins'}</small></th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`
+  }).join('') + waiting.map(r => `<tr class="wait"><th scope="row"><b>${html(r.name)}</b><span class="chip">Waiting for its first run</span></th><td>${r.api}</td><td class="plot"></td>${metrics.map(() => '<td>–</td>').join('')}</tr>`).join('')
+  return `<div class="scroll"><table><thead><tr><th>Engine</th><th>Graphics API</th><th class="plot">FPS, longer is better</th>${metrics.map(([, label, sign]) => `<th>${label}<small>${sign > 0 ? 'higher wins' : 'lower wins'}</small></th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`
 }
 
 function page() {
   const read = measured()
-  const groups = gate.map(g => ({ ...g, rows: g.arms.map(([arm, name]) => read(arm, name)) }))
+  const groups = gate.map(g => ({ ...g, rows: g.arms.map(arm => read(...arm)) }))
   const verdicts = groups.map(g => {
     const have = g.rows.filter(r => r.fps !== undefined).sort((a, b) => b.fps - a.fps)
     const final = g.rows.every(r => r.runs >= needed)
@@ -93,7 +93,7 @@ h1{font-size:26px;margin:0}h2{font-size:19px;margin:34px 0 2px}h3{font-size:15px
 .key{display:flex;gap:18px;flex-wrap:wrap;margin:14px 0 0;color:var(--soft)}.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}table{border-collapse:collapse;width:100%;min-width:860px}
 th,td{padding:10px 12px;border-top:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}thead th{border-top:0;color:var(--soft);font-weight:500;font-size:13px}
-th:first-child,.plot{text-align:left}tbody th{font-weight:400}small{display:block;color:var(--soft);font-size:12px;font-weight:400}.plot{width:30%}
+th:first-child,th:nth-child(2),td:nth-child(2),.plot{text-align:left}tbody th{font-weight:400}small{display:block;color:var(--soft);font-size:12px;font-weight:400}.plot{width:24%}
 .plot i{display:block;height:16px;background:var(--them);border-radius:0 4px 4px 0}.plot i.us{background:var(--us)}
 .won{background:var(--good-bg)}.best{color:var(--good-ink);font-weight:650}.wait,.none{color:var(--soft)}
 .chip{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:99px;font-size:12px;border:1px solid var(--line);color:var(--soft)}.win{background:var(--good);border-color:var(--good);color:#fff;font-weight:650}.win{color:#06210a}.lose{background:var(--bad-bg);border-color:transparent;color:var(--bad-ink)}
