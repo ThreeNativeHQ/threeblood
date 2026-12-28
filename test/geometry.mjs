@@ -1,0 +1,635 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync } from 'node:fs'
+import * as THREE from 'three'
+
+mkdirSync('dist', { recursive: true })
+execFileSync('tools/runtime/build', ['test/geometry', 'geometry_test.root', 'dist/geometry.wasm'], { stdio: 'inherit' })
+const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/geometry.wasm'))
+e.__wasm_call_ctors()
+
+const OUT_CAPACITY = 100000
+const outPtr = e.blood_alloc(OUT_CAPACITY * 8, 16)
+assert(outPtr, 'output allocation failed')
+
+function run(name) {
+  const count = e[name](outPtr, OUT_CAPACITY)
+  const view = new Float64Array(e.memory.buffer, outPtr, count)
+  return new Trace(view)
+}
+
+class Trace {
+  constructor(view) { this.view = view; this.i = 0 }
+  num() { return this.view[this.i++] }
+  bool() { return this.num() === 1 }
+  str() {
+    const n = this.num()
+    const bytes = new Uint8Array(n)
+    for (let i = 0; i < n; i++) bytes[i] = this.num()
+    return new TextDecoder().decode(bytes)
+  }
+  json() { return JSON.parse(this.str()) }
+}
+
+class Expected {
+  constructor() { this.items = [] }
+  num(v) { this.items.push({ n: v }) }
+  bool(v) { this.items.push({ n: v ? 1 : 0 }) }
+  str(v) { this.items.push({ s: v }) }
+  json(v) { this.items.push({ j: v }) }
+}
+
+function check(name, expected) {
+  const t = run(name)
+  const got = []
+  expected.items.forEach((item, i) => {
+    if ('s' in item) { const v = t.str(); got.push(v); assert.equal(v, item.s, `${name}: string at item ${i}`) }
+    else if ('j' in item) { const v = t.json(); got.push(v); compareJson(v, item.j, `${name}: json at item ${i}`) }
+    else {
+      const actual = t.num(); got.push(actual)
+      const ref = item.n
+      const ok = Object.is(actual, ref) || Number.isNaN(actual) && Number.isNaN(ref) ||
+        Math.abs(actual - ref) <= 1e-5 + 1e-5 * Math.abs(ref)
+      assert(ok, `${name}: item ${i}: ${actual} != ${ref}`)
+    }
+  })
+  assert.equal(t.i, t.view.length, `${name}: unconsumed trace`)
+}
+
+function emitArray(E, arr) {
+  E.num(arr.length)
+  for (const v of Array.from(arr)) E.num(v)
+}
+
+function emitCommon(E, attr) {
+  E.bool(attr.isFloat16BufferAttribute === true)
+  E.bool(attr.isBufferAttribute === true)
+  E.bool(attr.isInstancedBufferAttribute === true)
+  E.bool(attr.isInterleavedBufferAttribute === true)
+  E.str(attr.array.constructor.name)
+  emitArray(E, attr.array)
+  E.num(attr.count)
+  E.num(attr.itemSize)
+  E.bool(attr.normalized)
+  E.str(attr.name)
+  E.num(attr.usage)
+  E.num(attr.gpuType)
+  E.num(attr.version)
+  E.num(attr.getX(0)); E.num(attr.getY(0)); E.num(attr.getZ(0)); E.num(attr.getW(0))
+  E.num(attr.getComponent(0, 1))
+}
+
+function compareJson(actual, expected, label) {
+  if (expected === 'UUID') {
+    assert.equal(typeof actual, 'string', `${label}: uuid string`)
+    assert(actual.length > 0, `${label}: uuid not empty`)
+  } else if (typeof expected === 'number' && typeof actual === 'number') {
+    assert(Math.abs(actual - expected) <= 1e-5 + 1e-5 * Math.abs(expected), `${label}: ${actual} != ${expected}`)
+  } else if (expected && typeof expected === 'object') {
+    assert(actual && typeof actual === 'object', `${label}: expected object`)
+    const ak = Object.keys(actual), ek = Object.keys(expected)
+    assert.deepEqual(ak.sort(), ek.sort(), `${label}: keys`)
+    for (const k of ek) compareJson(actual[k], expected[k], `${label}.${k}`)
+  } else assert.equal(actual, expected, label)
+}
+
+const m4arr = [2.0, 0.5, -0.25, 0.0, 0.0, 1.5, 0.25, 0.0, 0.5, -0.5, 3.0, 0.0, 0.3, -0.2, 0.1, 1.0]
+const m4 = new THREE.Matrix4().fromArray(m4arr)
+const m3arr = [2.0, 0.5, -0.25, 0.0, 1.5, 0.25, 0.5, -0.5, 3.0]
+const m3 = new THREE.Matrix3().fromArray(m3arr)
+
+// ---------- BufferAttribute ----------
+{
+  const E = new Expected()
+  emitCommon(E, new THREE.Float32BufferAttribute([1.5, -2.25, 3.0, 4.5], 4))
+  emitCommon(E, new THREE.Float16BufferAttribute([1.5, -2.25, 3.0, 4.5], 4))
+  emitCommon(E, new THREE.Int8BufferAttribute([-128, -5, 7, 100], 4))
+  emitCommon(E, new THREE.Uint8BufferAttribute([0, 5, 200, 255], 4))
+  emitCommon(E, new THREE.Uint8ClampedBufferAttribute([0, 5, 200, 255], 4))
+  emitCommon(E, new THREE.Int16BufferAttribute([-32768, -100, 200, 32767], 4))
+  emitCommon(E, new THREE.Uint16BufferAttribute([0, 100, 50000, 65535], 4))
+  emitCommon(E, new THREE.Int32BufferAttribute([-2147483648, -1000, 2000, 2147483647], 4))
+  emitCommon(E, new THREE.Uint32BufferAttribute([0, 1000, 4000000000, 4294967295], 4))
+  emitCommon(E, new THREE.BufferAttribute(new Float32Array([1.5, -2.25, 3.0, 4.5]), 4))
+  emitCommon(E, new THREE.BufferAttribute(new Uint8Array([0, 255, 128, 64]), 1, true))
+  E.bool(true); E.bool(true) // id > 0, increasing
+
+  const a = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]), 4, false)
+  a.setX(1, a.getX(1) * -1); a.setY(1, a.getY(1) * -1); a.setZ(0, a.getZ(0) * -1); a.setW(0, a.getW(0) * -1)
+  emitArray(E, a.array)
+  a.setXY(0, -1, -2); emitArray(E, a.array)
+  a.setXYZ(1, -4, -5, -6); emitArray(E, a.array)
+  a.setXYZW(0, -1, -2, -3, -4); emitArray(E, a.array)
+  a.setComponent(0, 1, 9)
+  E.num(a.getComponent(0, 1)); E.num(a.getX(1)); E.num(a.getY(1)); E.num(a.getZ(0)); E.num(a.getW(0))
+
+  const un = new THREE.BufferAttribute(new Uint8Array([0, 255, 128, 64]), 1, true)
+  E.num(un.getX(0)); E.num(un.getX(1)); E.num(un.getX(2)); E.num(un.getX(3))
+  un.setX(0, 0.5); un.setX(1, -0.5); un.setX(2, 1.0); un.setX(3, 100.0)
+  emitArray(E, un.array); E.num(un.getX(0))
+  const sn = new THREE.BufferAttribute(new Int8Array([-128, -127, 127, 0]), 1, true)
+  E.num(sn.getX(0)); E.num(sn.getX(1)); E.num(sn.getX(2)); E.num(sn.getX(3))
+  sn.setX(0, -0.5); E.num(sn.array[0])
+
+  const p = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6]), 3)
+  E.str(p.name); p.name = 'pos'; E.str(p.name)
+  p.setUsage(THREE.DynamicDrawUsage); E.num(p.usage)
+  p.gpuType = THREE.IntType; E.num(p.gpuType)
+  p.itemSize = 2; E.num(p.itemSize); E.num(p.count)
+  p.normalized = true; E.bool(p.normalized); p.normalized = false
+  p.needsUpdate = true; p.needsUpdate = true; p.needsUpdate = false; E.num(p.version)
+  p.addUpdateRange(1, 2); p.addUpdateRange(4, 3)
+  E.num(p.updateRanges.length); for (const r of p.updateRanges) { E.num(r.start); E.num(r.count) }
+  p.clearUpdateRanges(); E.num(p.updateRanges.length)
+  p.onUpload(() => {})
+  E.num(1) // bump callback invoked once
+
+  const s = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4]), 2, false)
+  s.set([9]); emitArray(E, s.array)
+  s.set([8], 2); emitArray(E, s.array)
+  s.copyArray(new Float32Array([5, 6, 7, 8])); emitArray(E, s.array)
+  const src3 = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]), 3)
+  const dst3 = new THREE.BufferAttribute(new Float32Array(9), 3)
+  dst3.copyAt(1, src3, 2); dst3.copyAt(0, src3, 1); dst3.copyAt(2, src3, 0)
+  emitArray(E, dst3.array)
+  src3.copyAt(0, dst3, 0); emitArray(E, src3.array)
+
+  const original = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6]), 3)
+  original.name = 'source'; original.setUsage(THREE.DynamicDrawUsage); original.needsUpdate = true
+  const dest = new THREE.BufferAttribute(new Float32Array([0]), 1)
+  dest.copy(original)
+  emitArray(E, dest.array); E.str(dest.name); E.num(dest.itemSize); E.num(dest.usage); E.num(dest.count); E.num(dest.version)
+  const dup = original.clone(); dup.setX(0, 99)
+  emitArray(E, original.array); emitArray(E, dup.array); E.str(dup.name); E.num(dup.usage)
+
+  const mp = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), 3)
+  mp.applyMatrix4(m4); emitArray(E, mp.array)
+  const m3attr = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6]), 3)
+  m3attr.applyMatrix3(m3); emitArray(E, m3attr.array)
+  const m2attr = new THREE.BufferAttribute(new Float32Array([1, 2, 4, 5]), 2)
+  m2attr.applyMatrix3(m3); emitArray(E, m2attr.array)
+  const nattr = new THREE.BufferAttribute(new Float32Array([0, 0, 1, 1, 0, 0, 0.5, 0.5, 0.5]), 3)
+  nattr.applyNormalMatrix(m3); emitArray(E, nattr.array)
+  const dattr = new THREE.BufferAttribute(new Float32Array([0, 1, 0, 1, 2, 3]), 3)
+  dattr.transformDirection(m4); emitArray(E, dattr.array)
+
+  const originalJson = original.toJSON()
+  E.json(originalJson)
+  const normJson = new THREE.BufferAttribute(new Uint8Array([0, 255, 128]), 1, true)
+  normJson.name = 'attributeName'; normJson.setUsage(THREE.DynamicDrawUsage); normJson.addUpdateRange(1, 2)
+  E.json(normJson.toJSON())
+  const inst = new THREE.InstancedBufferAttribute(new Float32Array([1, 2, 3, 4]), 2, false, 123)
+  emitCommon(E, inst)
+  E.json(inst.toJSON())
+  const inst2 = new THREE.InstancedBufferAttribute(new Float32Array([9, 8]), 1)
+  E.num(inst2.meshPerAttribute)
+  inst2.copy(inst)
+  E.num(inst2.meshPerAttribute)
+  emitArray(E, inst2.array)
+
+  check('attributes', E)
+}
+
+
+function emitBox(E, b) {
+  E.num(b.min.x); E.num(b.min.y); E.num(b.min.z)
+  E.num(b.max.x); E.num(b.max.y); E.num(b.max.z)
+}
+function emitBoxOpt(E, b) { E.bool(b !== null); if (b !== null) emitBox(E, b) }
+function emitSphere(E, s) { E.num(s.center.x); E.num(s.center.y); E.num(s.center.z); E.num(s.radius) }
+function emitSphereOpt(E, s) { E.bool(s !== null); if (s !== null) emitSphere(E, s) }
+function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array) }
+
+// ---------- BufferGeometry ----------
+{
+  const E = new Expected()
+  const g = new THREE.BufferGeometry()
+  E.str(g.type); E.bool(g.isBufferGeometry); E.bool(g.isInstancedBufferGeometry === true)
+  E.str(g.name); E.bool(g.uuid.length > 0); E.bool(g.id >= 0)
+  E.num(Object.keys(g.attributes).length)
+  E.bool(g.getIndex() === null); E.bool(g.getIndirect() === null); E.num(g.indirectOffset)
+  E.num(Object.keys(g.morphAttributes).length); E.bool(g.morphTargetsRelative)
+  E.num(g.groups.length); E.num(g.drawRange.start); E.num(g.drawRange.count)
+  emitBoxOpt(E, g.boundingBox); emitSphereOpt(E, g.boundingSphere)
+  E.num(Object.keys(g.userData).length)
+
+  const g2 = new THREE.BufferGeometry()
+  E.bool(g2.id !== g.id); E.bool(g2.id > g.id)
+  const ig = new THREE.InstancedBufferGeometry()
+  E.str(ig.type); E.bool(ig.isInstancedBufferGeometry); E.bool(ig.isBufferGeometry)
+  E.num(ig.instanceCount); ig.instanceCount = 5; E.num(ig.instanceCount)
+  const ig2 = new THREE.InstancedBufferGeometry(); ig2.instanceCount = 2; ig2.copy(ig)
+  E.str(ig2.type); E.bool(ig2.isInstancedBufferGeometry); E.num(ig2.instanceCount)
+  const igdup = ig.clone()
+  E.str(igdup.type); E.bool(igdup.isInstancedBufferGeometry); E.num(igdup.instanceCount)
+
+  const position = new THREE.Float32BufferAttribute([0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5], 3)
+  const normal = new THREE.Float32BufferAttribute([1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0], 3)
+  g.setAttribute('position', position); g.setAttribute('normal', normal)
+  E.num(Object.keys(g.attributes).length)
+  E.bool(g.hasAttribute('position')); E.bool(g.hasAttribute('missing'))
+  emitAttr(E, g.getAttribute('position')); emitAttr(E, g.getAttribute('normal'))
+  E.bool(g.getAttribute('missing') === undefined)
+  g.setAttribute('normal', normal); E.num(Object.keys(g.attributes).length)
+  g.deleteAttribute('normal'); E.bool(g.hasAttribute('normal')); E.num(Object.keys(g.attributes).length)
+  g.deleteAttribute('missing'); E.num(Object.keys(g.attributes).length)
+
+  g.setIndex([0, 2, 1, 2, 3, 1]); emitAttr(E, g.getIndex())
+  g.setIndex([65535, 65536, 65537]); emitAttr(E, g.getIndex())
+  const idxAttr = new THREE.Uint8BufferAttribute([3, 2, 1, 0], 1)
+  g.setIndex(idxAttr); emitAttr(E, g.getIndex()); E.bool(g.index !== null)
+
+  const indirect = new THREE.Float32BufferAttribute([0, 1, 2], 3)
+  g.setIndirect(indirect, 4); emitAttr(E, g.getIndirect()); E.bool(g.indirect !== null); E.num(g.indirectOffset)
+  g.indirectOffset = 8; E.num(g.indirectOffset)
+  g.setIndirect(null); E.bool(g.getIndirect() === null); E.num(g.indirectOffset)
+
+  g.addGroup(0, 1, 0); g.addGroup(1, 2, 2); g.addGroup(5, 6)
+  E.num(g.groups.length)
+  for (const grp of g.groups) { E.num(grp.start); E.num(grp.count); E.num(grp.materialIndex) }
+  g.clearGroups(); E.num(g.groups.length)
+  g.setDrawRange(1, 7); E.num(g.drawRange.start); E.num(g.drawRange.count)
+  g.name = 'mesh'; E.str(g.name); E.str(g.type)
+  g.userData.foo = 'bar'
+  E.num(Object.keys(g.userData).length); E.str(g.userData.foo)
+
+  const morphAttr = new THREE.Float32BufferAttribute([1, 2, 3, 4, 5, 6], 3)
+  g.morphAttributes.position = [morphAttr]; g.morphTargetsRelative = true
+  E.num(Object.keys(g.morphAttributes).length); E.bool(g.morphTargetsRelative)
+  E.num(g.morphAttributes.position.length)
+  emitAttr(E, g.morphAttributes.position[0])
+  g.morphAttributes = {}; g.morphTargetsRelative = false
+  E.num(Object.keys(g.morphAttributes).length)
+
+  const gp = new THREE.BufferGeometry()
+  const pts = [new THREE.Vector3(1, 2, 3), new THREE.Vector3(4, 5, 0), new THREE.Vector3(7, 8, -0)]
+  gp.setFromPoints(pts)
+  emitAttr(E, gp.getAttribute('position'))
+  const gex = new THREE.BufferGeometry()
+  const existing = new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3)
+  gex.setAttribute('position', existing); gex.setFromPoints(pts)
+  emitAttr(E, gex.getAttribute('position')); E.num(gex.getAttribute('position').version)
+
+  const gb = new THREE.BufferGeometry()
+  gb.setAttribute('position', new THREE.Float32BufferAttribute([-1, -2, -3, 13, -2, -3.5, -1, -20, 0, -4, 5, 6], 3))
+  emitBoxOpt(E, gb.boundingBox); gb.computeBoundingBox(); emitBoxOpt(E, gb.boundingBox)
+  gb.computeBoundingSphere(); emitSphereOpt(E, gb.boundingSphere)
+  const gsingle = new THREE.BufferGeometry()
+  gsingle.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, -1], 3))
+  gsingle.computeBoundingBox(); emitBoxOpt(E, gsingle.boundingBox)
+  const gempty = new THREE.BufferGeometry()
+  gempty.computeBoundingBox(); emitBoxOpt(E, gempty.boundingBox)
+  gempty.computeBoundingSphere(); emitSphereOpt(E, gempty.boundingSphere)
+  const gsphere = new THREE.BufferGeometry()
+  gsphere.setAttribute('position', new THREE.Float32BufferAttribute([-5, 11, -3, 5, -11, 3], 3))
+  gsphere.computeBoundingSphere(); emitSphereOpt(E, gsphere.boundingSphere)
+  const g16 = new THREE.BufferGeometry()
+  g16.setAttribute('position', new THREE.Float16BufferAttribute([-1, -2, -3, 13, -2, -3.5, -1, -20, 0, -4, 5, 6], 3))
+  g16.computeBoundingBox(); emitBoxOpt(E, g16.boundingBox)
+  g16.computeBoundingSphere(); emitSphereOpt(E, g16.boundingSphere)
+
+  for (let mode = 0; mode < 2; mode++) {
+    const gm = new THREE.BufferGeometry()
+    gm.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 2, 2, 2], 3))
+    gm.morphAttributes.position = [new THREE.Float32BufferAttribute([1, 1, 1, 3, 3, 3], 3)]
+    gm.morphTargetsRelative = mode === 1
+    gm.computeBoundingBox(); emitBoxOpt(E, gm.boundingBox)
+    gm.computeBoundingSphere(); emitSphereOpt(E, gm.boundingSphere)
+  }
+
+  const gset = new THREE.BufferGeometry()
+  gset.boundingBox = new THREE.Box3(new THREE.Vector3(-1, -2, -3), new THREE.Vector3(4, 5, 6))
+  emitBoxOpt(E, gset.boundingBox)
+  gset.boundingBox = null; emitBoxOpt(E, gset.boundingBox)
+  gset.boundingSphere = new THREE.Sphere(new THREE.Vector3(2, 3, 4), 0.5)
+  emitSphereOpt(E, gset.boundingSphere)
+  gset.boundingSphere = null; emitSphereOpt(E, gset.boundingSphere)
+
+  check('geometry', E)
+}
+
+
+// ---------- BufferGeometry methods ----------
+{
+  const E = new Expected()
+  const emitTransform = (tr) => {
+    const p = tr.getAttribute('position'), n = tr.getAttribute('normal'), t = tr.getAttribute('tangent')
+    if (p) { emitArray(E, p.array); E.num(p.version) }
+    if (n) { emitArray(E, n.array); E.num(n.version) }
+    if (t) { emitArray(E, t.array); E.num(t.version) }
+    emitBoxOpt(E, tr.boundingBox); emitSphereOpt(E, tr.boundingSphere)
+  }
+  const nccw = new THREE.BufferGeometry()
+  nccw.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+  nccw.computeVertexNormals(); emitAttr(E, nccw.getAttribute('normal'))
+  const ncw = new THREE.BufferGeometry()
+  ncw.setAttribute('position', new THREE.Float32BufferAttribute([1, 0, 0, -1, 0, 0, 0, 1, 0], 3))
+  ncw.computeVertexNormals(); emitAttr(E, ncw.getAttribute('normal'))
+  const n45 = new THREE.BufferGeometry()
+  n45.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, -1, 1, 1, 0], 3))
+  n45.computeVertexNormals(); emitAttr(E, n45.getAttribute('normal'))
+  const nline = new THREE.BufferGeometry()
+  nline.setAttribute('position', new THREE.Float32BufferAttribute([1, 0, 0, -1, 0, 0], 3))
+  nline.computeVertexNormals(); emitAttr(E, nline.getAttribute('normal'))
+  const nidx = new THREE.BufferGeometry()
+  nidx.setAttribute('position', new THREE.Float32BufferAttribute([0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5], 3))
+  nidx.setIndex([0, 2, 1, 3, 5, 4])
+  nidx.computeVertexNormals(); emitAttr(E, nidx.getAttribute('normal'))
+  nidx.computeVertexNormals(); emitAttr(E, nidx.getAttribute('normal'))
+  const nmismatch = new THREE.BufferGeometry()
+  nmismatch.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+  nmismatch.setAttribute('normal', new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0], 3))
+  nmismatch.computeVertexNormals(); emitAttr(E, nmismatch.getAttribute('normal'))
+  const gnorm = new THREE.BufferGeometry()
+  gnorm.setAttribute('normal', new THREE.Float32BufferAttribute([3, 4, 0, 0, 0, 0, 0, 0, -5], 3))
+  gnorm.normalizeNormals(); emitAttr(E, gnorm.getAttribute('normal'))
+
+  const gt = new THREE.BufferGeometry()
+  gt.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0, 2, 1, 0], 3))
+  gt.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+  gt.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1], 2))
+  gt.setIndex([0, 2, 1, 0, 3, 2, 1, 2, 4, 2, 5, 4])
+  gt.addGroup(0, 6, 0); gt.addGroup(6, 6, 1)
+  gt.computeTangents()
+  E.bool(gt.hasAttribute('tangent')); emitAttr(E, gt.getAttribute('tangent'))
+  const gd = new THREE.BufferGeometry()
+  gd.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+  gd.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+  gd.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 2))
+  gd.setIndex([0, 1, 2]); gd.computeTangents()
+  emitAttr(E, gd.getAttribute('tangent'))
+  const gmissing = new THREE.BufferGeometry(); gmissing.computeTangents()
+  E.bool(gmissing.hasAttribute('tangent'))
+
+  const tr = new THREE.BufferGeometry()
+  tr.setAttribute('position', new THREE.Float32BufferAttribute([1, 2, 3, -1, 0.5, 2, 0, 3, -1, 2, -2, 1], 3))
+  tr.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 2, 3], 3))
+  tr.setAttribute('tangent', new THREE.Float32BufferAttribute([1, 0, 0, 1, 0, 1, 0, -1, 0, 0, 1, 1, 1, 1, 0, -1], 4))
+  tr.computeBoundingBox(); tr.computeBoundingSphere()
+  tr.applyMatrix4(m4); emitTransform(tr)
+  const q = new THREE.Quaternion(0.5, 0.5, 0.5, 0.5)
+  tr.applyQuaternion(q); emitTransform(tr)
+  tr.rotateX(0.7); emitTransform(tr)
+  tr.rotateY(-0.4); tr.rotateZ(1.1); emitTransform(tr)
+  tr.translate(1.5, -2.5, 3.5); emitTransform(tr)
+  tr.scale(2, -1, 0.5); emitTransform(tr)
+  tr.lookAt(new THREE.Vector3(1, 2, 3)); emitTransform(tr)
+  const gc = new THREE.BufferGeometry()
+  gc.setAttribute('position', new THREE.Float32BufferAttribute([1, 3, 5, 3, 5, 7, 5, 7, 9], 3))
+  gc.computeBoundingBox(); gc.computeBoundingSphere(); gc.center(); emitTransform(gc)
+
+  const nsrc = new THREE.BufferGeometry()
+  nsrc.setAttribute('position', new THREE.Float32BufferAttribute([0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5], 3))
+  nsrc.setAttribute('normal', new THREE.Float32BufferAttribute([1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0], 3))
+  const nib = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]), 4)
+  nsrc.setAttribute('interleaved', new THREE.InterleavedBufferAttribute(nib, 2, 2))
+  nsrc.setIndex([0, 2, 1, 2, 3, 1])
+  nsrc.morphAttributes.position = [new THREE.Float32BufferAttribute([10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120], 3)]
+  nsrc.morphTargetsRelative = true
+  nsrc.addGroup(0, 3, 0); nsrc.addGroup(3, 3, 1)
+  const nout = nsrc.toNonIndexed()
+  E.bool(nout.id !== nsrc.id); E.str(nout.type); E.bool(nout.getIndex() === null)
+  const nonames = Object.keys(nout.attributes)
+  E.num(nonames.length)
+  for (const name of nonames) { E.str(name); emitAttr(E, nout.attributes[name]) }
+  E.num(Object.keys(nout.morphAttributes).length)
+  const nomorph = nout.morphAttributes.position
+  E.num(nomorph.length)
+  for (const a of nomorph) emitAttr(E, a)
+  E.bool(nout.morphTargetsRelative)
+  E.num(nout.groups.length)
+  for (const grp of nout.groups) { E.num(grp.start); E.num(grp.count); E.num(grp.materialIndex) }
+  E.bool(nsrc.getIndex() !== null)
+  E.bool(nout.toNonIndexed() === nout)
+
+  const csrc = new THREE.BufferGeometry()
+  csrc.name = 'copied'
+  const cpos = new THREE.Float32BufferAttribute([1, 2, 3, 4, 5, 6], 3); cpos.name = 'posName'
+  csrc.setAttribute('position', cpos)
+  csrc.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 3))
+  csrc.setIndex([0, 1, 2])
+  csrc.morphAttributes.position = [new THREE.Float32BufferAttribute([9, 8, 7, 6, 5, 4], 3)]
+  csrc.morphTargetsRelative = true
+  csrc.addGroup(0, 3, 1)
+  csrc.computeBoundingBox(); csrc.computeBoundingSphere()
+  csrc.setDrawRange(0, 3)
+  csrc.userData.k = 'v'
+  csrc.translate(1, 2, 3)
+  const cp = new THREE.BufferGeometry().copy(csrc)
+  E.bool(cp.id !== csrc.id); E.str(cp.name)
+  const cpnames = Object.keys(cp.attributes)
+  E.num(cpnames.length)
+  for (const name of cpnames) { E.str(name); E.str(cp.attributes[name].name); emitAttr(E, cp.attributes[name]) }
+  emitAttr(E, cp.getIndex())
+  E.num(Object.keys(cp.morphAttributes).length)
+  const cplist = cp.morphAttributes.position
+  E.num(cplist.length)
+  for (const a of cplist) emitAttr(E, a)
+  E.bool(cp.morphTargetsRelative)
+  E.num(cp.groups.length)
+  for (const grp of cp.groups) { E.num(grp.start); E.num(grp.count); E.num(grp.materialIndex) }
+  emitBoxOpt(E, cp.boundingBox); emitSphereOpt(E, cp.boundingSphere)
+  E.num(cp.drawRange.start); E.num(cp.drawRange.count)
+  E.num(Object.keys(cp.userData).length); E.str(cp.userData.k)
+  cpos.setX(0, 99)
+  E.num(csrc.getAttribute('position').getX(0)); E.num(cp.getAttribute('position').getX(0))
+  const cdup = csrc.clone()
+  E.bool(cdup.id !== csrc.id); E.str(cdup.name)
+  const cdupnames = Object.keys(cdup.attributes)
+  E.num(cdupnames.length)
+  for (const name of cdupnames) { E.str(name); emitAttr(E, cdup.attributes[name]) }
+  E.bool(cdup.getIndex() !== null)
+  E.num(cdup.groups.length)
+  emitBoxOpt(E, cdup.boundingBox); emitSphereOpt(E, cdup.boundingSphere)
+  E.num(cdup.drawRange.start); E.num(cdup.drawRange.count)
+  E.num(Object.keys(cdup.userData).length); E.str(cdup.userData.k)
+  E.bool(true)
+
+  const gj = new THREE.BufferGeometry()
+  gj.name = 'JSONQUnit.test'
+  const attr1 = new THREE.Uint16BufferAttribute([1, 3, 5, 7], 1); attr1.name = 'attribute1'
+  gj.setAttribute('attribute1', attr1)
+  gj.setIndex(new THREE.Uint16BufferAttribute([0, 1, 2, 3], 1))
+  gj.addGroup(0, 1, 2)
+  gj.boundingSphere = new THREE.Sphere(new THREE.Vector3(2, 3, 4), 0.5)
+  gj.userData.foo = 'bar'
+  gj.morphAttributes.attribute1 = [attr1.clone()]
+  const j0 = gj.toJSON(); j0.uuid = 'UUID'; E.json(j0)
+  const gj2 = new THREE.BufferGeometry(); gj2.name = 'plain'
+  const j1 = gj2.toJSON(); j1.uuid = 'UUID'; E.json(j1)
+
+  check('geometry_methods', E)
+}
+
+// ---------- BoxGeometry ----------
+{
+  const E = new Expected()
+  const emitBoxGeo = (g) => {
+    E.str(g.type)
+    const p = g.parameters
+    E.num(p.width); E.num(p.height); E.num(p.depth)
+    E.num(p.widthSegments); E.num(p.heightSegments); E.num(p.depthSegments)
+    E.num(Object.keys(g.attributes).length)
+    emitAttr(E, g.getAttribute('position'))
+    emitAttr(E, g.getAttribute('normal'))
+    emitAttr(E, g.getAttribute('uv'))
+    emitAttr(E, g.getIndex())
+    E.num(g.groups.length)
+    for (const grp of g.groups) { E.num(grp.start); E.num(grp.count); E.num(grp.materialIndex) }
+  }
+  const b0 = new THREE.BoxGeometry()
+  emitBoxGeo(b0)
+  const b1 = new THREE.BoxGeometry(10, 20, 30, 2, 3, 4)
+  emitBoxGeo(b1)
+  const bfrac = new THREE.BoxGeometry(4, 6, 8, 2.9, 1.2, 3.7)
+  emitBoxGeo(bfrac)
+  const params = { width: 10, height: 20, depth: 30, widthSegments: 2, heightSegments: 3, depthSegments: 4 }
+  const bf = THREE.BoxGeometry.fromJSON(params)
+  emitBoxGeo(bf)
+  const copied = new THREE.BoxGeometry(); copied.copy(b1)
+  emitBoxGeo(copied)
+  const dup = b1.clone()
+  emitBoxGeo(dup)
+  const jb1 = b1.toJSON(); jb1.uuid = 'UUID'; E.json(jb1)
+  const bt = new THREE.BoxGeometry(10, 20, 30); bt.translate(1, 2, 3)
+  const jbt = bt.toJSON(); jbt.uuid = 'UUID'; E.json(jbt)
+  const btd = bt.clone()
+  const jbtd = btd.toJSON(); jbtd.uuid = 'UUID'; E.json(jbtd)
+  check('box', E)
+}
+
+// ---------- sharing and dispose cycles ----------
+{
+  const E = new Expected()
+  const g1 = new THREE.BufferGeometry(), g2 = g1
+  const a = new THREE.Float32BufferAttribute([1, 2, 3, 4, 5, 6], 3)
+  g1.setAttribute('position', a)
+  E.bool(g2.getAttribute('position') !== undefined)
+  E.num(g2.getAttribute('position').getX(0)); E.num(g2.getAttribute('position').getY(0)); E.num(g2.getAttribute('position').getZ(0))
+  const aCopy = a; aCopy.setX(0, 9)
+  E.num(g2.getAttribute('position').getX(0))
+  g2.setDrawRange(2, 3)
+  E.num(g1.drawRange.start); E.num(g1.drawRange.count)
+  g2.addGroup(0, 6, 1)
+  E.num(g1.groups.length)
+  E.num(g1.groups[0].start); E.num(g1.groups[0].count); E.num(g1.groups[0].materialIndex)
+  g2.name = 'shared'; E.str(g1.name)
+  g2.setIndirect(a, 5); E.bool(g1.getIndirect() !== null); E.num(g1.indirectOffset)
+  g1.deleteAttribute('position'); E.bool(g2.hasAttribute('position'))
+  const b = g1.clone(); b.name = 'other'
+  E.str(g1.name); E.bool(b.id !== g1.id)
+  const a3 = a; a3.setX(1, 8); E.num(a.getX(1))
+  const a4 = a.clone(); a4.setX(1, 7)
+  E.num(a.getX(1)); E.num(a4.getX(1))
+  check('shared', E)
+
+  const baseline = e.memory.buffer.byteLength
+  const count = e.cycles(100, outPtr, OUT_CAPACITY)
+  assert.equal(count, 1)
+  const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
+  assert.equal(t.num(), 100)
+  assert.equal(e.memory.buffer.byteLength, baseline, 'geometry dispose cycles leaked memory')
+}
+
+// ---------- InterleavedBuffer, InterleavedBufferAttribute, InstancedInterleavedBuffer ----------
+{
+  const E = new Expected()
+  const ibArray = [1, 2, 3, 7, 8, 9]
+  const ib = new THREE.InterleavedBuffer(new Float32Array(ibArray), 3)
+  E.bool(ib.isInterleavedBuffer); E.bool(ib.isInstancedInterleavedBuffer === true)
+  E.num(ib.count); E.num(ib.stride); E.num(ib.usage); E.num(ib.version)
+  E.bool(ib.uuid.length > 0)
+  E.num(ib.array.length); for (const v of ib.array) E.num(v)
+  ib.setUsage(THREE.DynamicDrawUsage); E.num(ib.usage)
+  ib.needsUpdate = true; E.num(ib.version)
+  ib.addUpdateRange(1, 2); ib.addUpdateRange(4, 3)
+  E.num(ib.updateRanges.length); for (const r of ib.updateRanges) { E.num(r.start); E.num(r.count) }
+  ib.clearUpdateRanges(); E.num(ib.updateRanges.length)
+  ib.onUpload(() => {}); E.num(1)
+  const ibjson = ib.toJSON({})
+  const normIbJson = { ...ibjson, uuid: 'UUID', buffer: 'UUID' }
+  E.json(normIbJson)
+
+  const a = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]), 3)
+  const b = new THREE.InterleavedBuffer(new Float32Array(9), 3)
+  b.copyAt(1, a, 2); b.copyAt(0, a, 1); b.copyAt(2, a, 0)
+  for (const v of b.array) E.num(v)
+  const s = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 7, 8, 9]), 3)
+  s.set([0, -1])
+  E.num(s.array[0]); E.num(s.array[1])
+  s.setUsage(THREE.DynamicDrawUsage)
+  const copied = new THREE.InterleavedBuffer(new Float32Array([0]), 1)
+  copied.copy(s)
+  E.num(copied.count); E.num(copied.stride); E.num(copied.usage)
+  for (const v of copied.array) E.num(v)
+  const dup = s.clone({}); dup.array[0] = 77
+  E.num(s.array[0]); E.num(dup.array[0]); E.num(dup.stride); E.num(dup.usage)
+  E.bool(s.uuid === dup.uuid)
+
+  const iib = new THREE.InstancedInterleavedBuffer(new Float32Array([1, 2, 3, 7, 8, 9]), 3, 123)
+  E.bool(iib.isInterleavedBuffer); E.bool(iib.isInstancedInterleavedBuffer)
+  E.num(iib.meshPerAttribute); iib.meshPerAttribute = 4; E.num(iib.meshPerAttribute)
+  const iibcopy = new THREE.InstancedInterleavedBuffer(new Float32Array([0]), 1)
+  iibcopy.copy(iib)
+  E.bool(iibcopy.isInstancedInterleavedBuffer); E.num(iibcopy.meshPerAttribute)
+  const iibjson = iib.toJSON({})
+  E.json({ ...iibjson, uuid: 'UUID', buffer: 'UUID' })
+  const iibdup = iib.clone({})
+  E.bool(iibdup.isInstancedInterleavedBuffer); E.num(iibdup.meshPerAttribute)
+
+  const ibb = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 7, 8, 9]), 3)
+  const ia = new THREE.InterleavedBufferAttribute(ibb, 2, 0)
+  E.bool(ia.isInterleavedBufferAttribute === true); E.bool(ia.isBufferAttribute === true)
+  E.num(ia.count); E.num(ia.itemSize); E.num(ia.offset); E.bool(ia.normalized)
+  E.str(ia.name); ia.name = 'inter'; E.str(ia.name)
+  E.bool(ia.data.uuid === ibb.uuid)
+  E.num(ia.getX(0)); E.num(ia.getY(0)); E.num(ia.getX(1)); E.num(ia.getY(1)); E.num(ia.getComponent(1, 1))
+  ia.setX(0, 123); ia.setX(1, 321)
+  for (const v of ia.array) E.num(v)
+  const vbefore = ibb.version
+  ia.needsUpdate = true
+  E.num(ibb.version - vbefore)
+
+  const iboff = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]), 3)
+  const iaoff = new THREE.InterleavedBufferAttribute(iboff, 2, 1)
+  iaoff.setX(0, 123); iaoff.setX(1, 321)
+  E.num(iaoff.array[1]); E.num(iaoff.array[4]); E.num(iaoff.getX(0))
+  iaoff.setXY(0, 5, 6); iaoff.setZ(1, 7)
+  E.num(iaoff.array[1]); E.num(iaoff.array[2]); E.num(iaoff.array[6])
+
+  const ibfull = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 0, 4, 5, 6, 0]), 4)
+  const iafull = new THREE.InterleavedBufferAttribute(ibfull, 3, 0)
+  iafull.setXYZ(0, 1, 2, 3); iafull.setXYZW(1, 4, 5, 6, 7)
+  E.num(iafull.getW(1)); E.num(iafull.getComponent(0, 2))
+
+  const ibn = new THREE.InterleavedBuffer(new Uint8Array([0, 255, 128, 64]), 2)
+  const ian = new THREE.InterleavedBufferAttribute(ibn, 1, 0, true)
+  E.num(ian.getX(0)); E.num(ian.getX(1))
+  ian.setX(0, 0.5); E.num(ibn.array[0])
+
+  const ibm = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 0, 4, 5, 6, 0]), 4)
+  const iam = new THREE.InterleavedBufferAttribute(ibm, 3, 0)
+  iam.applyMatrix4(m4); for (const v of ibm.array) E.num(v)
+  const ibm2 = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 0, 4, 5, 6, 0]), 4)
+  const iam2 = new THREE.InterleavedBufferAttribute(ibm2, 3, 0)
+  iam2.applyNormalMatrix(m3); for (const v of ibm2.array) E.num(v)
+  const ibm3 = new THREE.InterleavedBuffer(new Float32Array([0, 1, 0, 0, 1, 2, 3, 0]), 4)
+  const iam3 = new THREE.InterleavedBufferAttribute(ibm3, 3, 0)
+  iam3.transformDirection(m4); for (const v of ibm3.array) E.num(v)
+
+  E.json(ia.toJSON())
+  const iaJsonData = ia.toJSON({})
+  E.json({ ...iaJsonData, data: 'UUID' })
+  const iaclone = ia.clone()
+  E.bool(iaclone.isInterleavedBufferAttribute === true)
+  E.bool(iaclone.isBufferAttribute === true)
+  E.num(iaclone.itemSize); E.bool(iaclone.normalized)
+  E.str(iaclone.array.constructor.name)
+  emitArray(E, iaclone.array)
+  iaclone.setX(0, -5); E.num(ia.getX(0))
+  const emptyIa = new THREE.InterleavedBufferAttribute()
+  E.bool(emptyIa.isInterleavedBufferAttribute)
+
+  check('interleaved', E)
+}
+console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing and 100 dispose cycles matched r188')

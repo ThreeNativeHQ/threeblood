@@ -5,7 +5,7 @@ pub struct GeometryGroup { start: f64 = 0.0, count: f64 = 0.0, materialIndex: f6
 pub struct DrawRange { start: f64 = 0.0, count: f64 = 0.0 }
 pub struct BoundingSphere { center: Vector3 = Vector3 {}, radius: f64 = -1.0 }
 
-pub fn BoundingSphere.new(center: Vector3 = Vector3 {}, radius: f64 = -1.0) -> BoundingSphere {
+pub fn BoundingSphere.new(move center: Vector3 = Vector3 {}, radius: f64 = -1.0) -> BoundingSphere {
     BoundingSphere { center, radius }
 }
 
@@ -42,7 +42,8 @@ priv struct GeometryState {
 
 // id is the r188 readonly id. uploadId, width, height and depth stay for the current
 // renderer until PRD-003: the box upload path and GLTF data pointer.
-@derive(Copy) pub struct BufferGeometry {
+@derive(Copy)
+pub struct BufferGeometry {
     priv ptr: u64 = 0
     pub id: u32 = 0
     priv uploadId: u32 = 0
@@ -377,8 +378,14 @@ priv fn expandByMorphs(mut b: Box3, list: Vec<BufferAttribute>, relative: bool) 
         let mb = Box3.new()
         boxExpandAttribute(mut mb, morph)
         if relative {
-            boxExpandPoint(mut b, b.min.x + mb.min.x, b.min.y + mb.min.y, b.min.z + mb.min.z)
-            boxExpandPoint(mut b, b.max.x + mb.max.x, b.max.y + mb.max.y, b.max.z + mb.max.z)
+            let minx = b.min.x + mb.min.x
+            let miny = b.min.y + mb.min.y
+            let minz = b.min.z + mb.min.z
+            let maxx = b.max.x + mb.max.x
+            let maxy = b.max.y + mb.max.y
+            let maxz = b.max.z + mb.max.z
+            boxExpandPoint(mut b, minx, miny, minz)
+            boxExpandPoint(mut b, maxx, maxy, maxz)
         } else {
             boxExpandPoint(mut b, mb.min.x, mb.min.y, mb.min.z)
             boxExpandPoint(mut b, mb.max.x, mb.max.y, mb.max.z)
@@ -397,7 +404,7 @@ pub fn BufferGeometry.computeBoundingBox(g: BufferGeometry) {
         boxExpandAttribute(mut box, pos)
         expandByMorphs(mut box, morphList, relative)
     }
-    geomEdit(g) { s => s.boundingBox = .Some(box) }
+    geomEdit(g) { s => s.boundingBox = .Some(box.clone()) }
 }
 
 pub fn BufferGeometry.computeBoundingSphere(g: BufferGeometry) {
@@ -447,7 +454,7 @@ pub fn BufferGeometry.computeBoundingSphere(g: BufferGeometry) {
         sphere.center = center
         sphere.radius = std.f64.sqrt(maxRadiusSq)
     }
-    geomEdit(g) { s => s.boundingSphere = .Some(sphere) }
+    geomEdit(g) { s => s.boundingSphere = .Some(sphere.clone()) }
 }
 
 // ---- normals and tangents ----
@@ -862,7 +869,7 @@ pub fn BufferGeometry.scale(g: BufferGeometry, x: f64, y: f64, z: f64) -> Buffer
 
 pub fn BufferGeometry.lookAt(g: BufferGeometry, vector: Vector3) -> BufferGeometry {
     let m = Matrix4.new()
-    let _ = m.lookAt(Vector3.new(0.0, 0.0, 0.0), vector, Vector3.new(0.0, 1.0, 0.0))
+    let _ = m.lookAt(vector, Vector3.new(0.0, 0.0, 0.0), Vector3.new(0.0, 1.0, 0.0))
     BufferGeometry.applyMatrix4(g, m)
 }
 
@@ -963,11 +970,19 @@ pub fn BufferGeometry.toNonIndexed(g: BufferGeometry) -> BufferGeometry {
     out
 }
 
-pub fn BufferGeometry.copyFrom(g: BufferGeometry, source: BufferGeometry) -> BufferGeometry {
+priv fn paramsCopy(p: Option<BoxGeometryParameters>) -> Option<BoxGeometryParameters> {
+    match p {
+        .None => .None,
+        .Some(x) => .Some(BoxGeometryParameters { width: x.width, height: x.height, depth: x.depth,
+            widthSegments: x.widthSegments, heightSegments: x.heightSegments, depthSegments: x.depthSegments }),
+    }
+}
+
+pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) -> BufferGeometry {
     if g.ptr == 0 || source.ptr == 0 || g.ptr == source.ptr { return g }
     let name = source.name()
     let sourceIndex = source.getIndex()
-    let newIndex = match sourceIndex {
+    let newIndex: Option<BufferAttribute> = match sourceIndex {
         .None => .None,
         .Some(a) => .Some(a.duplicate()),
     }
@@ -997,32 +1012,35 @@ pub fn BufferGeometry.copyFrom(g: BufferGeometry, source: BufferGeometry) -> Buf
         newGroups.push(GeometryGroup { start: grp.start, count: grp.count, materialIndex: grp.materialIndex })
     }
     let sourceBox = source.boundingBox()
-    let newBox = match sourceBox { .None => .None, .Some(b) => .Some(copyBox3(b)) }
+    let newBox: Option<Box3> = match sourceBox { .None => .None, .Some(b) => .Some(copyBox3(b)) }
     let sourceSphere = source.boundingSphere()
-    let newSphere = match sourceSphere { .None => .None, .Some(s) => .Some(copySphere(s)) }
+    let newSphere: Option<BoundingSphere> = match sourceSphere { .None => .None, .Some(s) => .Some(copySphere(s)) }
     let range = source.drawRange()
     let data = source.userData()
     let transformed = geomEdit(source) { s => s.transformed }
-    let sourceParams = geomEdit(source) { s => match s.parameters { .None => .None, .Some(p) => .Some(BoxGeometryParameters { width: p.width, height: p.height, depth: p.depth, widthSegments: p.widthSegments, heightSegments: p.heightSegments, depthSegments: p.depthSegments }) } }
+    let sourceParams = geomEdit(source) { s => paramsCopy(s.parameters) }
     let sourceShape = geomEdit(source) { s => s.shapeParameters.clone() }
     g.width = source.width
     g.height = source.height
     g.depth = source.depth
     geomEdit(g) { s =>
         s.name = name.clone()
-        s.index = newIndex
-        s.attributes = newAttrs
-        s.morphAttributes = newMorphs
+        s.index = newIndex.clone()
+        s.attributes = newAttrs.clone()
+        s.morphAttributes = newMorphs.clone()
         s.morphTargetsRelative = morphRelative
-        s.groups = newGroups
-        s.boundingBox = newBox
-        s.boundingSphere = newSphere
+        s.groups = newGroups.clone()
+        s.boundingBox = newBox.clone()
+        s.boundingSphere = newSphere.clone()
         s.drawRange = DrawRange { start: range.start, count: range.count }
-        s.userData = data
+        s.userData = data.clone()
         s.transformed = transformed
         s.shapeParameters = sourceShape.clone()
-        if s.parameters is .Some(_) && sourceParams is .Some(p) {
-            s.parameters = .Some(p)
+        if s.isInstanced {
+            s.instanceCount = geomEdit(source) { src => src.instanceCount }
+        }
+        if s.parameters is .Some(_) && sourceParams is .Some(_) {
+            s.parameters = paramsCopy(sourceParams)
         }
     }
     g
@@ -1032,11 +1050,15 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     if g.ptr == 0 { return BufferGeometry {} }
     let copy = BufferGeometry.new()
     let sourceType = g.type()
-    let sourceParams = geomEdit(g) { s => match s.parameters { .None => .None, .Some(p) => .Some(BoxGeometryParameters { width: p.width, height: p.height, depth: p.depth, widthSegments: p.widthSegments, heightSegments: p.heightSegments, depthSegments: p.depthSegments }) } }
+    let sourceParams = geomEdit(g) { s => paramsCopy(s.parameters) }
     let _ = copy.copyFrom(g)
+    let sourceInstanced = geomEdit(g) { s => s.isInstanced }
+    let sourceCount = geomEdit(g) { s => s.instanceCount }
     geomEdit(copy) { s =>
-        s.typeName = sourceType
-        if sourceParams is .Some(p) { s.parameters = .Some(p) }
+        s.typeName = sourceType.clone()
+        s.isInstanced = sourceInstanced
+        if sourceInstanced { s.instanceCount = sourceCount }
+        if sourceParams is .Some(_) { s.parameters = paramsCopy(sourceParams) }
     }
     copy
 }
@@ -1061,8 +1083,8 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
     out.push(std.json.encode(g.uuid()))
     let gType = g.type()
     let transformed = g.ptr != 0 && geomEdit(g) { s => s.transformed }
-    let params = if g.ptr != 0 {
-        geomEdit(g) { s => match s.parameters { .None => .None, .Some(p) => .Some(BoxGeometryParameters { width: p.width, height: p.height, depth: p.depth, widthSegments: p.widthSegments, heightSegments: p.heightSegments, depthSegments: p.depthSegments }) } }
+    let params: Option<BoxGeometryParameters> = if g.ptr != 0 {
+        geomEdit(g) { s => paramsCopy(s.parameters) }
     } else { .None }
     let reportedType = if params is .Some(_) && transformed { "BufferGeometry" } else { gType }
     out.push(",\"type\":")
@@ -1125,7 +1147,7 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
         let list = morphs.get_cloned_str(morphNames[i]) ?? Vec.new()
         if list.len() > 0 {
             hasMorphs = true
-            pushJsonKey(mut morphText, morphNames[i], morphText.len == 0 || morphText.len == 1)
+            pushJsonKey(mut morphText, morphNames[i], morphText.len == 0)
             morphText.push("[")
             for j: u64 in 0..list.len() {
                 if j > 0 { morphText.push(",") }
