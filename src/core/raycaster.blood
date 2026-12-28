@@ -1,7 +1,27 @@
-// Port of three r188 Raycaster, Ray.intersectTriangle and Mesh raycasting. See LICENSE-three.
+// Port of three r188 Raycaster, the raycast of each object kind and frustum culling. See LICENSE-three.
 namespace three
 
-pub struct Raycaster { ray: Ray, near: f64 = 0.0, far: f64, layers: Layers = Layers {} }
+// r188 Raycaster.params. Line and Points thresholds arrive with PRD-023; Mesh, LOD and Sprite
+// have no settings in r188.
+pub struct RaycastThreshold { threshold: f64 = 1.0 }
+pub struct RaycastMeshParams {}
+pub struct RaycasterParams {
+    Mesh: RaycastMeshParams = RaycastMeshParams {}
+    Line: RaycastThreshold = RaycastThreshold {}
+    LOD: RaycastMeshParams = RaycastMeshParams {}
+    Points: RaycastThreshold = RaycastThreshold {}
+    Sprite: RaycastMeshParams = RaycastMeshParams {}
+}
+
+pub struct Raycaster {
+    ray: Ray = Ray {}
+    near: f64 = 0.0
+    far: f64 = std.f64.INFINITY
+    camera: Option<Object3D> = .None
+    layers: Layers = Layers {}
+    params: RaycasterParams = RaycasterParams {}
+}
+
 pub struct Face { a: u32, b: u32, c: u32, normal: Vector3, materialIndex: u32 = 0 }
 
 pub struct Intersection {
@@ -13,13 +33,121 @@ pub struct Intersection {
     barycoord: Vector3
     uv: Vector2
     normal: Vector3
+    // r188 leaves it undefined for a plain Mesh, so a plain Mesh leaves it .None.
+    instanceId: Option<u32> = .None
 }
 
-pub fn Raycaster.new() -> Raycaster { Raycaster { ray: Ray {}, far: std.f64.INFINITY } }
+pub fn Raycaster.new(origin: Vector3 = Vector3 {}, direction: Vector3 = Vector3 { z: -1.0 }, near: f64 = 0.0, far: f64 = std.f64.INFINITY) -> Raycaster {
+    Raycaster { ray: Ray { origin, direction }, near, far }
+}
 
 // Direction must be normalized, as in r188.
 pub fn Raycaster.set(mut r: Raycaster, origin: Vector3, direction: Vector3) {
-    r.ray = Ray { origin: origin.clone(), direction: direction.clone() }
+    let _ = r.ray.set(origin, direction)
+}
+
+pub fn Raycaster.setFromCamera(mut r: Raycaster, coords: Vector2, camera: Object3D) {
+    if camera.isPerspectiveCamera() {
+        let _ = r.ray.origin.setFromMatrixPosition(camera.matrixWorld().get())
+        let target = Vector3.new(coords.x, coords.y, 0.5)
+        let _ = target.unproject(camera)
+        let _ = target.sub(r.ray.origin)
+        let _ = target.normalize()
+        r.ray.direction = target
+        r.camera = .Some(camera)
+    } else if camera.isOrthographicCamera() {
+        let origin = Vector3.new(coords.x, coords.y, camera.projectionMatrix().get().elements[14])
+        let _ = origin.unproject(camera)
+        r.ray.origin = origin
+        let direction = Vector3.new(0.0, 0.0, -1.0)
+        let _ = direction.transformDirection(camera.matrixWorld().get())
+        r.ray.direction = direction
+        r.camera = .Some(camera)
+    }
+}
+
+pub fn Raycaster.setFromXRController(mut r: Raycaster, controller: Object3D) -> view Raycaster from { r } {
+    let world = controller.matrixWorld().get()
+    let rotation = Matrix4.new()
+    let _ = rotation.extractRotation(world)
+    let _ = r.ray.origin.setFromMatrixPosition(world)
+    let direction = Vector3.new(0.0, 0.0, -1.0)
+    let _ = direction.applyMatrix4(rotation)
+    r.ray.direction = direction
+    r
+}
+
+// r188 fills and returns an intersects array. A Blood mut parameter cannot have a default value,
+// so the array is always new and comes back sorted.
+pub fn Raycaster.intersectObject(r: Raycaster, object: Object3D, recursive: bool = true) -> Vec<Intersection> {
+    let hits: Vec<Intersection> = Vec.new()
+    rayVisit(r, object, recursive, mut hits)
+    raySort(mut hits)
+    hits
+}
+
+// r188 takes an Array. Blood objects give Children, Vec<Object3D> or a slice of nodes.
+pub trait RaycastTargets {
+    fn rayTargetCount(t: Self) -> u64 from {}
+    fn rayTargetAt(t: Self, index: u64) -> Object3D from {}
+}
+impl RaycastTargets for Children {
+    fn rayTargetCount(t: Self) -> u64 { t.length() }
+    fn rayTargetAt(t: Self, index: u64) -> Object3D { t.at(index) }
+}
+impl RaycastTargets for Vec<Object3D> {
+    fn rayTargetCount(t: Self) -> u64 { t.len() }
+    fn rayTargetAt(t: Self, index: u64) -> Object3D { t[index] }
+}
+impl RaycastTargets for [Object3D] {
+    fn rayTargetCount(t: Self) -> u64 { t.len }
+    fn rayTargetAt(t: Self, index: u64) -> Object3D { t[index] }
+}
+
+pub fn Raycaster.intersectObjects<T: RaycastTargets>(r: Raycaster, objects: T, recursive: bool = true) -> Vec<Intersection> {
+    let hits: Vec<Intersection> = Vec.new()
+    for i: u64 in 0..objects.rayTargetCount() { rayVisit(r, objects.rayTargetAt(i), recursive, mut hits) }
+    raySort(mut hits)
+    hits
+}
+
+priv fn raySort(mut hits: Vec<Intersection>) {
+    std.slice.sort_by(mut hits, { (a: Intersection, b: Intersection) -> Ordering =>
+        if a.distance < b.distance { Ordering.Less } else if a.distance > b.distance { Ordering.Greater } else { Ordering.Equal }
+    })
+}
+
+priv fn rayVisit(r: Raycaster, object: Object3D, recursive: bool, mut intersects: Vec<Intersection>) {
+    if object.layers().get().test(r.layers) { object.raycast(r, mut intersects) }
+    if recursive { for child in object.children() { rayVisit(r, child, true, mut intersects) } }
+}
+
+// ---------- raycast of each object kind ----------
+// r188 Object3D.raycast does nothing; Mesh, InstancedMesh, SkinnedMesh and LOD override it.
+pub fn Object3D.raycast(object: Object3D, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
+    if hasState(object, MESH) {
+        let materialSide = object.material().side()
+        if hasState(object, INSTANCED) {
+            // r188 InstancedMesh.raycast raycasts a Mesh with matrixWorld * instanceMatrix per instance.
+            for id: u64 in 0..object.count().to_u64() {
+                let instance = Matrix4.new()
+                let _ = object.getMatrixAt(id.to_u32(), mut instance)
+                let world = Matrix4.new()
+                let _ = world.multiplyMatrices(object.matrixWorld().get(), instance)
+                let before = intersects.len()
+                rayGeometry(object, object.geometry(), world, raycaster, materialSide, mut intersects)
+                for k: u64 in before..intersects.len() { intersects[k].instanceId = .Some(id.to_u32()) }
+            }
+        } else { rayGeometry(object, object.geometry(), object.matrixWorld().get(), raycaster, materialSide, mut intersects) }
+    } else if hasState(object, LEVELS) {
+        // r188 LOD.raycast uses the level for the distance from the ray origin to the LOD.
+        let levels = object.levels()
+        if levels.len() > 0 {
+            let e = object.matrixWorld().get().elements
+            let distance = raycaster.ray.origin.distanceTo(Vector3.new(e[12], e[13], e[14]))
+            if object.getObjectForDistance(distance) is .Some(level) { level.raycast(raycaster, mut intersects) }
+        }
+    }
 }
 
 priv fn rayTransform(m: Matrix4, v: Vector3, w: f64) -> Vector3 {
@@ -27,198 +155,280 @@ priv fn rayTransform(m: Matrix4, v: Vector3, w: f64) -> Vector3 {
     Vector3.new(e[0]*v.x+e[4]*v.y+e[8]*v.z+e[12]*w, e[1]*v.x+e[5]*v.y+e[9]*v.z+e[13]*w, e[2]*v.x+e[6]*v.y+e[10]*v.z+e[14]*w)
 }
 
-priv fn rayPoint(m: Matrix4, v: Vector3) -> Vector3 {
-    let e = m.elements
-    let point = rayTransform(m,v,1.0)
-    point.multiplyScalar(1.0/(e[3]*v.x+e[7]*v.y+e[11]*v.z+e[15]))
-    point
-}
-
-priv fn rayDelta(a: Vector3, b: Vector3) -> Vector3 { Vector3.new(a.x-b.x,a.y-b.y,a.z-b.z) }
-
-priv fn rayBlend(a: Vector3, b: Vector3, c: Vector3, w: Vector3) -> Vector3 {
-    Vector3.new(a.x*w.x+b.x*w.y+c.x*w.z, a.y*w.x+b.y*w.y+c.y*w.z, a.z*w.x+b.z*w.y+c.z*w.z)
-}
-
-// Reads camera.matrixWorld. Update the camera first, as in r188.
-pub fn Raycaster.setFromCamera(mut r: Raycaster, coords: Vector2, camera: Object3D) {
-    if !camera.isCamera() { return }
-    let e = camera.matrixWorld().get().elements
-    let origin = Vector3.new(e[12],e[13],e[14])
-    let far = rayPoint(camera.matrixWorld().get(),rayPoint(camera.projectionMatrixInverse().get(),Vector3.new(coords.x,coords.y,0.5)))
-    let direction = rayDelta(far,origin)
-    direction.normalize()
-    r.ray = Ray { origin, direction }
-}
-
-// Watertight front-face test by Woop, Benthin and Wald. Returns the distance along the ray.
-priv fn rayTriangle(ray: Ray, a: Vector3, b: Vector3, c: Vector3) -> Option<f64> {
-    let d: [f64; 3] = [ray.direction.x,ray.direction.y,ray.direction.z]
-    let x = std.f64.abs(d[0])
-    let y = std.f64.abs(d[1])
-    let z = std.f64.abs(d[2])
-    let kz: u64 = if x >= y && x >= z { 0 } else if y >= z { 1 } else { 2 }
-    if d[kz] == 0.0 { return .None }
-    let kx = (kz+1)%3
-    let ky = (kz+2)%3
-    if d[kz] < 0.0 {
-        let swap = kx
-        kx = ky
-        ky = swap
+priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, raycaster: Raycaster, materialSide: u32, mut intersects: Vec<Intersection>) {
+    let inverse = world
+    let _ = inverse.invert()
+    let local = raycaster.ray
+    let _ = local.applyMatrix4(inverse)
+    let skinned = hasState(object, SKINNED)
+    let bones: Vec<Matrix4> = if skinned { rayRigBones(object) } else { Vec.new() }
+    if loaded(geometry) is .Some(data) {
+        data.edit { g => rayLoaded(g, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
+    } else {
+        rayBox(geometry, local, raycaster, world, object, materialSide, mut intersects)
     }
-    let p = rayDelta(a,ray.origin)
-    let q = rayDelta(b,ray.origin)
-    let s = rayDelta(c,ray.origin)
-    let va: [f64; 3] = [p.x,p.y,p.z]
-    let vb: [f64; 3] = [q.x,q.y,q.z]
-    let vc: [f64; 3] = [s.x,s.y,s.z]
-    let sx = d[kx]/d[kz]
-    let sy = d[ky]/d[kz]
-    let ax = va[kx]-sx*va[kz]
-    let ay = va[ky]-sy*va[kz]
-    let bx = vb[kx]-sx*vb[kz]
-    let by = vb[ky]-sy*vb[kz]
-    let cx = vc[kx]-sx*vc[kz]
-    let cy = vc[ky]-sy*vc[kz]
-    let u = cx*by-cy*bx
-    let v = ax*cy-ay*cx
-    let w = bx*ay-by*ax
-    if u < 0.0 || v < 0.0 || w < 0.0 { return .None }
-    let det = u+v+w
-    if det == 0.0 { return .None }
-    let scaled = 1.0/d[kz]*(u*va[kz]+v*vb[kz]+w*vc[kz])
-    if scaled < 0.0 { return .None }
-    .Some(scaled/det)
 }
 
-priv fn rayBarycoord(point: Vector3, a: Vector3, b: Vector3, c: Vector3) -> Vector3 {
-    let v0 = rayDelta(c,a)
-    let v1 = rayDelta(b,a)
-    let v2 = rayDelta(point,a)
-    let d00 = v0.dot(v0)
-    let d01 = v0.dot(v1)
-    let d02 = v0.dot(v2)
-    let d11 = v1.dot(v1)
-    let d12 = v1.dot(v2)
-    let denom = d00*d11-d01*d01
-    if denom == 0.0 { return Vector3 {} }
-    let inverse = 1.0/denom
-    let u = (d11*d02-d01*d12)*inverse
-    let v = (d00*d12-d01*d02)*inverse
-    Vector3.new(1.0-u-v,v,u)
+// ---------- loaded geometry ----------
+priv fn rayFloat(words: [u32], at: u64) -> f64 { std.f32.from_bits(words[at]).to_f64() }
+priv fn rayPosition(words: [u32], i: u64, stride: u64) -> Vector3 {
+    Vector3.new(rayFloat(words,i*stride), rayFloat(words,i*stride+1), rayFloat(words,i*stride+2))
+}
+priv fn rayNormal(words: [u32], i: u64, stride: u64) -> Vector3 {
+    Vector3.new(rayFloat(words,i*stride+3), rayFloat(words,i*stride+4), rayFloat(words,i*stride+5))
 }
 
-priv fn rayBones(node: Object3D, skin: GLBSkin, inverses: [u8], mut bones: Vec<Matrix4>, mut found: u64) {
-    if gltfId(node) is .Some(id) {
-        for i: u64 in 0..skin.joints.len() {
-            if skin.joints[i] != id { continue }
-            let inverse = Matrix4.new()
-            for j: u64 in 0..16 { inverse.elements[j] = scalar(inverses,64*i+4*j) }
-            bones[i].multiplyMatrices(node.matrixWorld().get(),inverse)
-            found += 1
-        }
-    }
-    for child in node.children() { rayBones(child,skin,inverses,mut bones,mut found) }
-}
-
-priv fn rayVector(data: [u8], i: u64) -> Vector3 {
-    Vector3.new(scalar(data,i*12),scalar(data,i*12+4),scalar(data,i*12+8))
-}
-
-// r188 SkinnedMesh.applyBoneTransform with GLTFLoader's identity bind matrix. w is 1 for points, 0 for directions.
-priv fn raySkin(v: Vector3, w: f64, i: u64, joints: [u8], weights: [u8], bones: Vec<Matrix4>, inverse: Matrix4) -> Vector3 {
+// r188 SkinnedMesh.applyBoneTransform with GLTFLoader's bindMatrix: bones hold bone.matrixWorld * inverseBind,
+// and inverse is the inverse matrixWorld that r188's SkinnedMesh keeps in bindMatrixInverse.
+priv fn raySkinVertex(local: Vector3, w: f64, words: [u32], i: u64, bones: Vec<Matrix4>, inverse: Matrix4) -> Vector3 {
     let sum = Vector3 {}
+    let packed = words[i*11+6]
     for k: u64 in 0..4 {
-        let weight = scalar(weights,i*16+k*4)
+        let weight = rayFloat(words,i*11+7+k)
         if weight == 0.0 { continue }
-        let part = rayTransform(bones[joints[i*4+k].to_u64()],v,w)
-        part.multiplyScalar(weight)
-        sum.add(part)
+        let joint = ((packed >> (k*8).to_u32()) & 255).to_u64()
+        let part = rayTransform(bones[joint], local, w)
+        let _ = part.multiplyScalar(weight)
+        let _ = sum.add(part)
     }
-    rayTransform(inverse,sum,w)
+    rayTransform(inverse, sum, w)
 }
 
-priv fn rayMesh(r: Raycaster, asset: GLTF, root: Object3D, node: Object3D, mut hits: Vec<Intersection>) fails { AssetError } {
-    let p = asset.geometry(node)?.primitives[0]
-    let position = asset.accessor(p.attributes.POSITION)?
-    let normals = asset.accessor(p.attributes.NORMAL)?
-    let uvs = asset.accessor(p.attributes.TEXCOORD_0)?
-    let indices = asset.accessor(p.indices)?
-    let inverse = node.matrixWorld().get()
-    inverse.invert()
-    let direction = rayTransform(inverse,r.ray.direction,0.0)
-    direction.normalize()
-    let local = Ray { origin: rayPoint(inverse,r.ray.origin), direction }
-
-    let points: Vec<Vector3> = Vec.new()
-    for i: u64 in 0..position.len/12 { points.push(rayVector(position,i)) }
+// One matrix of bone.matrixWorld * inverseBind per joint, in joint slot order.
+priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
     let bones: Vec<Matrix4> = Vec.new()
-    let joints = position[0..0]
-    let weights = position[0..0]
-    if (extra(node).edit { e => e.gltfSkin }) is .Some(s) {
-        if s >= asset.parser.skins.len() { fail .Bounds }
-        let skin = asset.parser.skins[s]
-        joints = asset.accessor(p.attributes.JOINTS_0 ?? fail .InvalidGLB)?
-        weights = asset.accessor(p.attributes.WEIGHTS_0 ?? fail .InvalidGLB)?
-        for _i: u64 in 0..skin.joints.len() { bones.push(Matrix4.new()) }
-        let found: u64 = 0
-        rayBones(root,skin,asset.accessor(skin.inverseBindMatrices)?,mut bones,mut found)
-        if found != skin.joints.len() { fail .Bounds }
-        for i: u64 in 0..points.len() { points[i] = raySkin(points[i],1.0,i,joints,weights,bones,inverse) }
+    if nodeRig(object) is .Some(handle) {
+        handle.edit { rig => rig.skeleton.edit { skeleton =>
+            let inverse = Matrix4.new()
+            for slot: u64 in 0..rig.bones.len() {
+                let matrix = Matrix4.new()
+                if rig.bones[slot] is .Some(bone) {
+                    for j: u64 in 0..16 { inverse.elements[j] = skeleton.inverses[slot*16+j] }
+                    let _ = matrix.multiplyMatrices(bone.matrixWorld().get(), inverse)
+                }
+                bones.push(matrix)
+            }
+        } }
     }
+    bones
+}
 
-    // ponytail: tests every triangle, add bounds or a BVH if picking shows up in a profile.
-    for f: u64 in 0..indices.len/6 {
-        let ids: [u64; 3] = [0,0,0]
-        for k: u64 in 0..3 { ids[k] = std.bytes.load_u16_le(indices,f*6+k*2).to_u64() }
-        let a = points[ids[0]]
-        let b = points[ids[1]]
-        let c = points[ids[2]]
-        let t = rayTriangle(local,a,b,c) ?? continue
-        let at = local.direction.clone()
-        at.multiplyScalar(t)
-        at.add(local.origin)
-        let point = rayPoint(node.matrixWorld().get(),at)
-        let distance = rayDelta(point,r.ray.origin).length()
-        if distance < r.near || distance > r.far { continue }
-
-        let bary = rayBarycoord(at,a,b,c)
-        let n: [Vector3; 3] = [rayVector(normals,ids[0]),rayVector(normals,ids[1]),rayVector(normals,ids[2])]
-        if bones.len() != 0 {
-            for k: u64 in 0..3 { n[k] = raySkin(n[k],0.0,ids[k],joints,weights,bones,inverse) }
+priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: Matrix4, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
+    let words = g.vertices.view_of()
+    let stride: u64 = if g.skinned { 11 } else { 6 }
+    let skin = g.skinned && skinned
+    let count = words.len / stride
+    let points: Vec<Vector3> = Vec.with_capacity<Vector3>(count)
+    let normals: Vec<Vector3> = Vec.with_capacity<Vector3>(count)
+    if skin {
+        for i: u64 in 0..count {
+            points.push(raySkinVertex(rayPosition(words,i,stride), 1.0, words, i, bones, inverse))
+            normals.push(raySkinVertex(rayNormal(words,i,stride), 0.0, words, i, bones, inverse))
         }
-        let normal = rayBlend(n[0],n[1],n[2],bary)
-        if normal.dot(local.direction) > 0.0 { normal.multiplyScalar(-1.0) }
-        let uv: [f64; 2] = [0.0,0.0]
-        for k: u64 in 0..2 {
-            uv[k] = scalar(uvs,ids[0]*8+k*4)*bary.x+scalar(uvs,ids[1]*8+k*4)*bary.y+scalar(uvs,ids[2]*8+k*4)*bary.z
-        }
-        let flat = rayDelta(c,b)
-        flat.cross(rayDelta(a,b))
-        flat.normalize()
-        hits.push(Intersection {
-            distance, point, object: node, faceIndex: f, barycoord: bary, uv: Vector2.new(uv[0],uv[1]), normal,
-            face: Face { a: ids[0].to_u32(), b: ids[1].to_u32(), c: ids[2].to_u32(), normal: flat }
-        })
+    }
+    let uvWords = g.uvs.view_of()
+    // ponytail: every triangle of the mesh, add bounds or a BVH if picking shows up in a profile.
+    for f: u64 in 0..g.indices.len()/3 {
+        let ia = g.indices[f*3].to_u64()
+        let ib = g.indices[f*3+1].to_u64()
+        let ic = g.indices[f*3+2].to_u64()
+        let vA = if skin { points[ia] } else { rayPosition(words,ia,stride) }
+        let vB = if skin { points[ib] } else { rayPosition(words,ib,stride) }
+        let vC = if skin { points[ic] } else { rayPosition(words,ic,stride) }
+        let nA = if skin { normals[ia] } else { rayNormal(words,ia,stride) }
+        let nB = if skin { normals[ib] } else { rayNormal(words,ib,stride) }
+        let nC = if skin { normals[ic] } else { rayNormal(words,ic,stride) }
+        rayTriangleHit(object, world, raycaster, local, g.indices[f*3], g.indices[f*3+1], g.indices[f*3+2], f,
+            vA, vB, vC, nA, nB, nC, rayUv(uvWords,ia), rayUv(uvWords,ib), rayUv(uvWords,ic), materialSide, mut intersects)
     }
 }
 
-priv fn rayVisit(r: Raycaster, asset: GLTF, root: Object3D, node: Object3D, recursive: bool, mut hits: Vec<Intersection>) fails { AssetError } {
-    if gltfMeshId(node) is .Some(_) {
-        if node.layers().get().test(r.layers) { rayMesh(r,asset,root,node,mut hits)? }
+priv fn rayUv(words: [u32], i: u64) -> Vector2 {
+    if words.len == 0 { return Vector2 {} }
+    Vector2.new(rayFloat(words,i*2), rayFloat(words,i*2+1))
+}
+
+// ---------- BoxGeometry ----------
+// r188 BoxGeometry with one segment per side: the six buildPlane calls of BufferGeometry.record.
+priv const BOX_U: [u64; 6] = [2, 2, 0, 0, 0, 0]
+priv const BOX_V: [u64; 6] = [1, 1, 2, 2, 1, 1]
+priv const BOX_W: [u64; 6] = [0, 0, 1, 1, 2, 2]
+priv const BOX_UDIR: [f64; 6] = [-1.0, 1.0, 1.0, 1.0, 1.0, -1.0]
+priv const BOX_VDIR: [f64; 6] = [-1.0, -1.0, 1.0, -1.0, -1.0, -1.0]
+priv const BOX_QUAD: [u64; 6] = [0, 2, 1, 2, 3, 1]
+
+priv fn boxSize(geometry: BufferGeometry, side: u64) -> [f64; 3] {
+    let w = geometry.width
+    let h = geometry.height
+    let d = geometry.depth
+    if side == 0 { [d, h, w] }
+    else if side == 1 { [d, h, -w] }
+    else if side == 2 { [w, d, h] }
+    else if side == 3 { [w, d, -h] }
+    else if side == 4 { [w, h, d] }
+    else { [w, h, -d] }
+}
+
+priv fn boxCorner(geometry: BufferGeometry, side: u64, corner: u64) -> Vector3 {
+    let sizes = boxSize(geometry, side)
+    let ix = corner % 2
+    let iy = corner / 2
+    let x = ix.to_f64() * sizes[0] - sizes[0] * 0.5
+    let y = iy.to_f64() * sizes[1] - sizes[1] * 0.5
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    p[BOX_U[side]] = x * BOX_UDIR[side]
+    p[BOX_V[side]] = y * BOX_VDIR[side]
+    p[BOX_W[side]] = sizes[2] * 0.5
+    Vector3.new(p[0].to_f32().to_f64(), p[1].to_f32().to_f64(), p[2].to_f32().to_f64())
+}
+
+// The 24 positions r188 BoxGeometry builds, rounded to Float32 as its attribute is.
+priv fn rayBoxPoints(geometry: BufferGeometry) -> [Vector3; 24] {
+    let points: [Vector3; 24] = [Vector3 {}; 24]
+    for side: u64 in 0..6 {
+        for corner: u64 in 0..4 { points[side*4+corner] = boxCorner(geometry, side, corner) }
     }
-    if recursive {
-        for child in node.children() { rayVisit(r,asset,root,child,true,mut hits)? }
+    points
+}
+
+priv fn rayBox(geometry: BufferGeometry, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
+    let points = rayBoxPoints(geometry)
+    let normals: [Vector3; 24] = [Vector3 {}; 24]
+    let uvs: [Vector2; 24] = [Vector2 {}; 24]
+    for side: u64 in 0..6 {
+        let w = BOX_W[side]
+        let sign = if boxSize(geometry, side)[2] > 0.0 { 1.0 } else { -1.0 }
+        let normal = Vector3 {}
+        if w == 0 { normal.x = sign } else if w == 1 { normal.y = sign } else { normal.z = sign }
+        for corner: u64 in 0..4 {
+            normals[side*4+corner] = normal
+            uvs[side*4+corner] = Vector2.new((corner % 2).to_f64(), 1.0 - (corner / 2).to_f64())
+        }
+    }
+    for f: u64 in 0..12 {
+        let side = f / 2
+        let q = (f % 2) * 3
+        let a = side*4 + BOX_QUAD[q]
+        let b = side*4 + BOX_QUAD[q+1]
+        let c = side*4 + BOX_QUAD[q+2]
+        rayTriangleHit(object, world, raycaster, local, a.to_u32(), b.to_u32(), c.to_u32(), f,
+            points[a], points[b], points[c], normals[a], normals[b], normals[c], uvs[a], uvs[b], uvs[c], materialSide, mut intersects)
     }
 }
 
-// r188 intersectObject for nodes loaded from asset, which owns their vertices.
-// The final argument supplies the GLTF backing storage and skeleton for this node.
-pub fn Raycaster.intersectObject(r: Raycaster, object: Object3D, recursive: bool, asset: GLTF) -> Vec<Intersection> fails { AssetError } {
-    let hits: Vec<Intersection> = Vec.new()
-    rayVisit(r,asset,asset.scene,object,recursive,mut hits)?
-    std.slice.sort_by(mut hits, { (a: Intersection, b: Intersection) -> Ordering =>
-        if a.distance < b.distance { Ordering.Less } else if a.distance > b.distance { Ordering.Greater } else { Ordering.Equal }
+// ---------- one triangle ----------
+// r188 checkGeometryIntersection and checkIntersection: BackSide reverses the winding and keeps
+// culling, FrontSide keeps both, DoubleSide disables culling; hit metadata keeps the original vertices.
+priv fn rayTriangleHit(object: Object3D, world: Matrix4, raycaster: Raycaster, local: Ray, a: u32, b: u32, c: u32, faceIndex: u64,
+    vA: Vector3, vB: Vector3, vC: Vector3, nA: Vector3, nB: Vector3, nC: Vector3, uvA: Vector2, uvB: Vector2, uvC: Vector2, materialSide: u32, mut intersects: Vec<Intersection>) {
+    let point = Vector3 {}
+    let culling = materialSide != three.DoubleSide
+    let pA = if materialSide == three.BackSide { vC } else { vA }
+    let pC = if materialSide == three.BackSide { vA } else { vC }
+    let _ = local.intersectTriangle(pA, vB, pC, culling, mut point) ?? return
+    let worldPoint = point
+    let _ = worldPoint.applyMatrix4(world)
+    let distance = raycaster.ray.origin.distanceTo(worldPoint)
+    if distance < raycaster.near || distance > raycaster.far { return }
+    let bary = Vector3 {}
+    let _ = Triangle.getBarycoord(point, vA, vB, vC, mut bary)
+    let uv = Vector2.new(uvA.x*bary.x+uvB.x*bary.y+uvC.x*bary.z, uvA.y*bary.x+uvB.y*bary.y+uvC.y*bary.z)
+    let normal = Vector3.new(nA.x*bary.x+nB.x*bary.y+nC.x*bary.z, nA.y*bary.x+nB.y*bary.y+nC.y*bary.z, nA.z*bary.x+nB.z*bary.y+nC.z*bary.z)
+    if normal.dot(local.direction) > 0.0 { let _ = normal.multiplyScalar(-1.0) }
+    let faceNormal = Vector3 {}
+    let _ = Triangle.getNormal(vA, vB, vC, mut faceNormal)
+    intersects.push(Intersection {
+        distance
+        point: worldPoint
+        object
+        faceIndex
+        face: Face { a, b, c, normal: faceNormal }
+        barycoord: bary
+        uv
+        normal
     })
-    hits
+}
+
+// ---------- frustum culling ----------
+// r188 Object3D.intersectsFrustum returns true; Mesh, InstancedMesh and SkinnedMesh test their bounds.
+priv struct ObjectSphere { sphere: Sphere }
+impl FrustumObject for ObjectSphere { fn worldBoundingSphere(o: Self) -> Sphere { o.sphere } }
+
+pub fn Object3D.intersectsFrustum(object: Object3D, frustum: Frustum) -> bool {
+    if !hasState(object, MESH) { return true }
+    let geometry = object.geometry()
+    let local = if hasState(object, INSTANCED) {
+        // r188 InstancedMesh.computeBoundingSphere unions the geometry sphere through every instance.
+        let base = rayGeometrySphere(geometry, false, object)
+        let sphere = Sphere.new()
+        let _ = sphere.makeEmpty()
+        let instance = Matrix4.new()
+        for i: u64 in 0..object.count().to_u64() {
+            let _ = object.getMatrixAt(i.to_u32(), mut instance)
+            let one = base
+            let _ = one.applyMatrix4(instance)
+            let _ = sphere.union(one)
+        }
+        sphere
+    } else { rayGeometrySphere(geometry, hasState(object, SKINNED), object) }
+    let world = local
+    let _ = world.applyMatrix4(object.matrixWorld().get())
+    frustum.intersectsObject(ObjectSphere { sphere: world })
+}
+
+// r188 geometry.boundingSphere, or SkinnedMesh.computeBoundingSphere for a skinned mesh, in local space.
+priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Object3D) -> Sphere {
+    if loaded(geometry) is .Some(data) {
+        return data.edit { g =>
+            let words = g.vertices.view_of()
+            let stride: u64 = if g.skinned { 11 } else { 6 }
+            let count = words.len / stride
+            if skinned {
+                let bones = rayRigBones(object)
+                let inverse = object.matrixWorld().get()
+                let _ = inverse.invert()
+                let sphere = Sphere.new()
+                for i: u64 in 0..count {
+                    let _ = sphere.expandByPoint(raySkinVertex(rayPosition(words,i,stride), 1.0, words, i, bones, inverse))
+                }
+                sphere
+            } else if !g.skinned { Sphere { center: g.center, radius: g.radius } }
+            else {
+                // A skinned geometry on a plain mesh: BufferGeometry.computeBoundingSphere over its positions.
+                let min = Vector3.new(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+                let max = Vector3.new(-std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
+                for i: u64 in 0..count {
+                    let p = rayPosition(words,i,stride)
+                    min.x = std.f64.min(min.x, p.x); min.y = std.f64.min(min.y, p.y); min.z = std.f64.min(min.z, p.z)
+                    max.x = std.f64.max(max.x, p.x); max.y = std.f64.max(max.y, p.y); max.z = std.f64.max(max.z, p.z)
+                }
+                rayCenterRadius(min, max, words, stride, count)
+            }
+        }
+    }
+    let points = rayBoxPoints(geometry)
+    let min = Vector3.new(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+    let max = Vector3.new(-std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
+    for p in points {
+        min.x = std.f64.min(min.x, p.x); min.y = std.f64.min(min.y, p.y); min.z = std.f64.min(min.z, p.z)
+        max.x = std.f64.max(max.x, p.x); max.y = std.f64.max(max.y, p.y); max.z = std.f64.max(max.z, p.z)
+    }
+    let center = Vector3.new((min.x+max.x)*0.5, (min.y+max.y)*0.5, (min.z+max.z)*0.5)
+    let radiusSq = 0.0
+    for p in points {
+        let d = (p.x-center.x)*(p.x-center.x) + (p.y-center.y)*(p.y-center.y) + (p.z-center.z)*(p.z-center.z)
+        if d > radiusSq { radiusSq = d }
+    }
+    Sphere { center, radius: std.f64.sqrt(radiusSq) }
+}
+
+priv fn rayCenterRadius(min: Vector3, max: Vector3, words: [u32], stride: u64, count: u64) -> Sphere {
+    let center = Vector3.new((min.x+max.x)*0.5, (min.y+max.y)*0.5, (min.z+max.z)*0.5)
+    let radiusSq = 0.0
+    for i: u64 in 0..count {
+        let p = rayPosition(words,i,stride)
+        let d = (p.x-center.x)*(p.x-center.x) + (p.y-center.y)*(p.y-center.y) + (p.z-center.z)*(p.z-center.z)
+        if d > radiusSq { radiusSq = d }
+    }
+    Sphere { center, radius: std.f64.sqrt(radiusSq) }
 }

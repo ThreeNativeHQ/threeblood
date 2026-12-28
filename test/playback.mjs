@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { browser } from './reference/browser.mjs'
 
 const file = 'examples/arena/assets/warden.glb'
+// Textures are not drawn until PRD-015, but the loader keeps the geometry and skin pickable for the original file.
 const data = readFileSync(file)
 
 // Off-center coordinates keep rays away from shared edges, where rounding picks the face.

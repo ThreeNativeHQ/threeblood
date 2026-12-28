@@ -147,9 +147,22 @@ priv fn buildGeometry(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> Ge
     for i: u64 in 0..indexAccessor.count {
         indices.push(loadIndex(bin,ibase+i*istride,kind).to_u32())
     }
+    // Raycasting interpolates uv; the vertex layout that the renderer uploads stays fixed.
+    let uvs = Vec.with_capacity<u32>(count*2)
+    if attr.TEXCOORD_0 != NO_ACCESSOR {
+        let uvAccessor = doc.accessors[attr.TEXCOORD_0]
+        let ubase = start(doc,uvAccessor)
+        let ustride = accessorStride(doc,uvAccessor,8)
+        for i: u64 in 0..count {
+            for k: u64 in 0..2 { uvs.push(std.bytes.load_u32_le(bin,ubase+i*ustride+k*4)) }
+        }
+    } else {
+        for _i: u64 in 0..count*2 { uvs.push(0) }
+    }
     GeometryData {
         vertices,
         indices,
+        uvs,
         skinned,
         center: Vector3.new(cx,cy,cz),
         radius,
@@ -158,7 +171,7 @@ priv fn buildGeometry(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> Ge
 
 priv fn buildPrimitive(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> Object3D fails { AssetError } {
     let materialDef = doc.materials[p.material]
-    if materialDef.pbrMetallicRoughness.baseColorTexture is .Some(_) { return Object3D.new() }
+    // A baseColorTexture is not sampled until PRD-015, but the geometry and skin stay pickable.
     let geometry = BufferGeometry { id: newGeometryId(), data: std.web.Ref.new(buildGeometry(doc,bin,p,skinned)?).id() }
     let pbr = materialDef.pbrMetallicRoughness
     let factor = pbr.baseColorFactor
@@ -167,6 +180,7 @@ priv fn buildPrimitive(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> O
     material.setOpacity(factor[3])
     material.setRoughness(pbr.roughnessFactor)
     material.setMetalness(pbr.metallicFactor)
+    if materialDef.doubleSided { material.setSide(DoubleSide) }
     openMesh(if skinned { MESH | SKINNED } else { MESH },geometry,material)
 }
 

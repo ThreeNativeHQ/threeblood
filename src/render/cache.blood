@@ -46,6 +46,8 @@ priv struct GeometryGpu {
     x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, radius: f64 = 0.0
     known: bool = false
     skinned: bool = false
+    // For each joint of a skinned geometry: a sphere around its vertices. The radius is -1 for a joint without vertices.
+    spheres: Vec<f64> = []
     vertices: gpu.Buffer = gpu.Buffer {}
     indices: gpu.Buffer = gpu.Buffer {}
     count: u32 = 0
@@ -147,7 +149,7 @@ struct GpuCache {
     rowsGroups: [gpu.BindGroup; 3] = [gpu.BindGroup {}, gpu.BindGroup {}, gpu.BindGroup {}]
     // The row numbers of all draws, for each render call of a frame.
     orders: Vec<Retained> = []
-    sources: Vec<Source> = [Source {}, Source {}]
+    sources: Vec<Source> = []
     // Grows when a source changes.
     sourced: u32 = 1
     shadowMap: gpu.Texture = gpu.Texture {}
@@ -206,6 +208,7 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
                 g.radius = d.radius
                 g.skinned = d.skinned
                 g.count = d.indices.len().to_u32()
+                if g.skinned { g.spheres = jointSpheres(d.vertices.view_of()) }
                 if g.count <= POOLED && !g.skinned { c.pour(mut g, d.vertices.view_of(), d.indices.view_of()) }
             }
         } else {
@@ -219,6 +222,32 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
         c.geometries[at] = move g
     }
     at
+}
+// The words of a skinned vertex are in src/geometries/loaded.blood.
+priv fn jointSpheres(vertices: [u32]) -> Vec<f64> {
+    let count = 0u64
+    for v: u64 in 0..vertices.len/11 { for k: u32 in 0..4 { count = std.num.max(count, (vertices[v*11+6] >> (k*8) & 255).to_u64()+1) } }
+    let low = Vec.filled<f64>(count*3, std.f64.INFINITY)
+    let high = Vec.filled<f64>(count*3, -std.f64.INFINITY)
+    let out = Vec.filled<f64>(count*4, -1.0)
+    // First the box of each joint, then the reach from its center.
+    for turn: u32 in 0..2 {
+        for v: u64 in 0..vertices.len/11 {
+            for k: u32 in 0..4 {
+                if f32.from_bits(vertices[v*11+7+k.to_u64()]) == 0.0 { continue }
+                let j = (vertices[v*11+6] >> (k*8) & 255).to_u64()
+                let reach = 0.0f64
+                for i: u64 in 0..3 {
+                    let x = f32.from_bits(vertices[v*11+i]).to_f64()
+                    if turn == 0 { low[j*3+i] = std.f64.min(low[j*3+i], x); high[j*3+i] = std.f64.max(high[j*3+i], x) }
+                    else { reach += (x-out[j*4+i])*(x-out[j*4+i]) }
+                }
+                if turn == 1 { out[j*4+3] = std.f64.max(out[j*4+3], std.f64.sqrt(reach)) }
+            }
+        }
+        if turn == 0 { for j: u64 in 0..count { for i: u64 in 0..3 { out[j*4+i] = (low[j*3+i]+high[j*3+i])*0.5 } } }
+    }
+    out
 }
 // Puts a small geometry in the pool. The first free part with enough room takes it.
 // ponytail: free parts do not join. Join them when an app mixes many sizes.

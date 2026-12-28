@@ -37,6 +37,12 @@
 |---|---|---|---|
 | Controls | Host events → frame input → `OrbitControls` → camera handle | New | AC-4 |
 
+## Decisions
+
+- 2026-12-28 (coordinator): the culling of skinned meshes by their posed skeleton moves to PRD-003 as AC-11. `src/render/lit.blood` culled by the mesh node before this PRD too, and PRD-003 replaces that file. Picking already uses the posed skeleton.
+- 2026-12-28 (coordinator): the `TBLITD1` frame dump has no compatibility promise. `test/lit.mjs` writes it fresh for each native run and deletes it, no dump is stored in the repo, and PRD-003 removes the format. Writer and reader change together.
+- 2026-12-28 (coordinator): the drawing of `DoubleSide` and `BackSide` materials is in PRD-003 and PRD-018 part b. Picking and the glTF loader already follow `material.side`.
+
 ## Execution Phases
 
 #### Phase 1: Cameras and time

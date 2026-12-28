@@ -28,7 +28,7 @@ const start=(page,frames)=>page.evaluate(async frames=>{
   device.onuncapturederror=event=>errors.push(event.error.message)
   // Two apps, one after the other: the second one starts with no object of the first one.
   for(let run=0;run<2;run++){
-    const app=await open(64,64,0)
+    const app=await open(64,64,0,0)
     const exec=executor(device,canvas,app.memory,app.push,text=>errors.push(text))
     const counts=[]
     for(let i=0;i<frames;i++){await exec.execute(app.frame(i*16)); counts.push(exec.live())}

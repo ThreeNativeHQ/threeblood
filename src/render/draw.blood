@@ -20,8 +20,8 @@ priv const I_USED: u32 = 16
 @derive(Copy) priv struct Draw { batch: u32, row: u32, groupOrder: f64, renderOrder: f64, z: f64 }
 // One GPU draw: rows start to start+count of the order buffer.
 @derive(Copy) priv struct Run { batch: u32, start: u32, count: u32 }
-// The part of the tree below a node: until `end` in the order array, this group order and this first bone apply.
-@derive(Copy) priv struct Scope { end: u32, order: f64, bone: u32 }
+// The part of the tree below a group: until `end` in the order array, this group order applies.
+@derive(Copy) priv struct Scope { end: u32, order: f64 }
 
 @derive(std.Default) struct Frame {
     items: Vec<Item> = []
@@ -34,7 +34,10 @@ priv const I_USED: u32 = 16
     // The end of each pass in runs. The cascades come first.
     ends: Vec<u64> = []
     hooked: Vec<u32> = []
+    // The bone rows of all rigs, and the first row of each rig.
     bones: Vec<f32> = []
+    rigs: Map<u64, u32> = Map.new()
+    posed: Vec<[f64; 4]> = []
     values: Vec<f32> = []
     calls: Vec<Call> = []
     cascades: Vec<Cascade> = []
@@ -53,6 +56,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.ends.clear()
     f.hooked.clear()
     f.bones.clear()
+    f.rigs.clear()
     f.ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
     f.sun = .None
     f.ordered = false
@@ -65,24 +69,20 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let end = at+get32(cell(scene, SIZE, 4))
     let layers = camera.layers().get()
     let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
-    let scope = Scope { end, order: 0.0, bone: 0 }
+    let scope = Scope { end, order: 0.0 }
     while at < end {
-        while at >= scope.end { scope = f.scopes.pop() ?? Scope { end, order: 0.0, bone: 0 } }
+        while at >= scope.end { scope = f.scopes.pop() ?? Scope { end, order: 0.0 } }
         let index = get32(order+at.to_u64()*4)
         let page = pageOf(table, index)
         let i = (index & 1023).to_u64()
         let state = get32(page+STATE+i*4)
         if state & VISIBLE == 0 { at += get32(page+SIZE+i*4); continue }
         let shown = layers.mask & get32(page+LAYERS+i*4) != 0
-        if state & (GROUP | LEVELS | SKELETON | AMBIENT | DIRECTIONAL) != 0 {
+        if state & (GROUP | LEVELS | AMBIENT | DIRECTIONAL) != 0 {
             let node = nodeAt(index)
-            let inner = Scope { end: at+get32(page+SIZE+i*4), order: scope.order, bone: scope.bone }
+            let inner = Scope { end: at+get32(page+SIZE+i*4), order: scope.order }
             if state & GROUP != 0 && shown { inner.order = std.web.load<f64>(page+RENDER_ORDER+i*8) }
             if state & LEVELS != 0 && shown && node.autoUpdate() { node.update(camera) }
-            if state & SKELETON != 0 {
-                inner.bone = (f.bones.len()/12).to_u32()
-                writeBoneRows(node, mut f.bones)
-            }
             if shown && state & AMBIENT != 0 {
                 // ponytail: one ambient and one directional light, as before. PRD-019 adds the light list.
                 let color = node.color()
@@ -114,6 +114,10 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
     } else if c.geometries[g].pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
+    let bone = 0u32
+    if variant & V_SKINNED != 0 {
+        if nodeRig(nodeAt(index)) is .Some(rig) { bone = f.palette(rig) } else { return }
+    }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
@@ -150,13 +154,59 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
     if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
     if state & HOOKED != 0 { f.hooked.push(f.items.len().to_u32()) }
+    let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
+    if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
-        index, batch: memo.batch, info: [memo.number, c.geometries[g].vertexAt, c.geometries[g].indexAt, scope.bone]
+        index, batch: memo.batch, info: [memo.number, c.geometries[g].vertexAt, c.geometries[g].indexAt, bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & CAST_SHADOW != 0 { I_CASTS } else { 0 })
             | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
-        x: m[0]*x+m[4]*y+m[8]*z+m[12], y: m[1]*x+m[5]*y+m[9]*z+m[13], z: m[2]*x+m[6]*y+m[10]*z+m[14]
-        r: radius*std.f64.sqrt(largest), groupOrder: scope.order, renderOrder
+        x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
+}
+// One palette for each rig: the meshes of a rig share its rows.
+fn Frame.palette(mut f: Frame, rig: std.web.Ref<Rig>) -> u32 {
+    if f.rigs.get_cloned(rig.id()) is .Some(first) { return first }
+    let first = (f.bones.len()/12).to_u32()
+    writeRigBoneRows(rig, mut f.bones)
+    f.rigs.insert(rig.id(), first)
+    first
+}
+// A sphere around the posed mesh, for all passes. A vertex is a mean of its places at its bones, so it stays between
+// the moved spheres of the bones.
+@overflow(wrap) fn Frame.posedSphere(mut f: Frame, bone: u32, spheres: [f64]) -> [f64; 4] {
+    f.posed.clear()
+    let low = [std.f64.INFINITY; 3]
+    let high = [-std.f64.INFINITY; 3]
+    for j: u64 in 0..spheres.len/4 {
+        let r = spheres[j*4+3]
+        if r < 0.0 { continue }
+        let at = (bone.to_u64()+j)*12
+        let place = [0.0f64; 4]
+        // The products of the axes: xx, yy, zz, xy, xz, yz.
+        let p = [0.0f64; 6]
+        for i: u64 in 0..3 {
+            let a = f.bones[at+i*4].to_f64()
+            let b = f.bones[at+i*4+1].to_f64()
+            let e = f.bones[at+i*4+2].to_f64()
+            place[i] = a*spheres[j*4]+b*spheres[j*4+1]+e*spheres[j*4+2]+f.bones[at+i*4+3].to_f64()
+            p = [p[0]+a*a, p[1]+b*b, p[2]+e*e, p[3]+a*b, p[4]+a*e, p[5]+b*e]
+        }
+        // The largest row sum bounds the stretch, also for a sheared bone.
+        let xy = std.f64.abs(p[3])
+        let xz = std.f64.abs(p[4])
+        let yz = std.f64.abs(p[5])
+        place[3] = r*std.f64.sqrt(std.f64.max(p[0]+xy+xz, std.f64.max(p[1]+xy+yz, p[2]+xz+yz)))
+        for i: u64 in 0..3 { low[i] = std.f64.min(low[i], place[i]-place[3]); high[i] = std.f64.max(high[i], place[i]+place[3]) }
+        f.posed.push(place)
+    }
+    let all = [(low[0]+high[0])*0.5, (low[1]+high[1])*0.5, (low[2]+high[2])*0.5, 0.0]
+    for p in f.posed {
+        let x = p[0]-all[0]
+        let y = p[1]-all[1]
+        let z = p[2]-all[2]
+        all[3] = std.f64.max(all[3], std.f64.sqrt(x*x+y*y+z*z)+p[3])
+    }
+    all
 }
 // A callback changes the material for its own draw only, so its mesh draws with a copy.
 fn GpuCache.ownMaterial(mut c: GpuCache, node: Object3D, material: Material) -> u32 {
@@ -228,7 +278,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
 }
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
 // and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
-@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, shadow: bool) {
+@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, shadow: bool, reversed: bool) {
     let planes = frustumFor(clip)
     let m = clip.elements
     let first = f.runs.len()
@@ -246,7 +296,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
             }
             f.items[k].flags = item.flags | I_USED
             f.draws.push(Draw { batch: item.batch, row: item.index, groupOrder: item.groupOrder, renderOrder: item.renderOrder
-                z: if part == 1 { m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14] } else { 0.0 } })
+                z: if part == 1 { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed { -1.0 } else { 1.0 }) } else { 0.0 } })
         }
         let list = std.mem.take(mut f.draws)
         if part == 1 || f.ordered {
@@ -295,6 +345,8 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
 @derive(Copy) priv struct Target {
     color: gpu.TextureView = gpu.TextureView {}, resolve: gpu.TextureView = gpu.TextureView {}, depth: gpu.TextureView = gpu.TextureView {}
     clear: [f64; 4] = [0.0; 4]
+    // The depth of the far plane.
+    far: f64 = 1.0
 }
 // The GPU objects of one run.
 @derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64 }
@@ -326,7 +378,7 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
     if target.color.id == 0 { gpu.beginRenderPass([], view: target.depth) }
     else {
         gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear
-            storeOp: if target.resolve.id != 0 { "discard" } else { "store" } }], view: target.depth, depthStoreOp: "discard")
+            storeOp: if target.resolve.id != 0 { "discard" } else { "store" } }], view: target.depth, depthStoreOp: "discard", depthClearValue: target.far)
     }
     let pipeline: u32 = 0xffffffff
     let geometry: u32 = 0

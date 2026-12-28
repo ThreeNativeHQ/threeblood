@@ -109,8 +109,9 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     // A callback can render another scene, so this call owns its lists.
     let f = std.mem.take(mut r.frame)
     let projection = camera.projectionMatrix().get()
-    // Clip z of updateProjectionMatrix is -1 to 1, and WebGPU has 0 to 1.
-    for col: u64 in 0..4 { projection.elements[col*4+2] = (projection.elements[col*4+2]+projection.elements[col*4+3])*0.5 }
+    // The clip z of a WebGL projection is -1 to 1, and WebGPU has 0 to 1.
+    if !depthMapped(camera) { for col: u64 in 0..4 { projection.elements[col*4+2] = (projection.elements[col*4+2]+projection.elements[col*4+3])*0.5 } }
+    let reversed = camera.reversedDepth()
     let view = camera.matrixWorldInverse().get()
     let clip = Matrix4.new()
     clip.multiplyMatrices(projection, view)
@@ -127,8 +128,8 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
         }
         litFrame(mut f.values, camera, f.ambient, f.sun, casts, mut f.cascades)
         layers = std.num.min(f.cascades.len(), 4).to_u32()
-        for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true) }
-        f.pass(c, clip, false)
+        for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) }
+        f.pass(c, clip, false, reversed)
     }
     // All callbacks run before the passes of this call, in draw order, so a nested render draws first.
     if f.hooked.len() != 0 {
@@ -154,8 +155,8 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     if hasState(scene, SCENE) && scene.background() is .Some(color) { clear = [color.r(), color.g(), color.b(), 1.0] }
     if clear[3] != 1.0 { for i: u64 in 0..3 { clear[i] = if linear { clear[i]*clear[3] } else { premultiplied(clear[i], clear[3]) } } }
     let screen = if linear { gpu.canvasView() } else { gpu.canvasSRGBView() }
-    let state = (if linear { V_LINEAR } else { 0 }) | (if r.antialias { V_MULTISAMPLE } else { 0 }) | (layers << V_CASCADES)
-    let target = if r.antialias { Target { color: r.colorView, resolve: screen, depth: r.depthView, clear } } else { Target { color: screen, depth: r.depthView, clear } }
+    let state = (if linear { V_LINEAR } else { 0 }) | (if r.antialias { V_MULTISAMPLE } else { 0 }) | (if reversed { V_REVERSED } else { 0 }) | (layers << V_CASCADES)
+    let target = if r.antialias { Target { color: r.colorView, resolve: screen, depth: r.depthView, clear, far: if reversed { 0.0 } else { 1.0 } } } else { Target { color: screen, depth: r.depthView, clear, far: if reversed { 0.0 } else { 1.0 } } }
 
     cacheRef().edit { c =>
         c.checkMaterials()
