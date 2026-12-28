@@ -523,7 +523,8 @@ impl Exec {
             }
             7 => Object::Module(self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label,
-                source: wgpu::ShaderSource::Wgsl(w.text()?.into()),
+                // ponytail: naga 31 has the subgroup functions but refuses the directive. Remove this when it reads it.
+                source: wgpu::ShaderSource::Wgsl(w.text()?.replacen("enable subgroups;", "", 1).into()),
             })),
             8 => self.render_pipeline(&name, w)?,
             9 => {

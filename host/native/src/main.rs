@@ -87,7 +87,8 @@ fn request_device(
         ));
     }
     let supported = adapter.features();
-    let mut required = wgpu::Features::empty();
+    // tsl compute shaders use subgroups when the adapter has them, as in r188.
+    let mut required = supported & wgpu::Features::SUBGROUP;
     if supported.contains(wgpu::Features::TIMESTAMP_QUERY)
         && supported.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
     {
