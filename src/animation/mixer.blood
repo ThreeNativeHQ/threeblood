@@ -33,9 +33,15 @@ priv struct MixerData {
     bindingsByRoot: Vec<RootBindings> = Vec.new()
     // All actions of this mixer. An action that the app uncached can still play.
     made: Vec<AnimationAction> = Vec.new()
+    // All bindings of this mixer. An action can leave its own binding for the one of another action.
+    bound: Vec<PropertyMixer> = Vec.new()
+    // Updates that run now, and dispose() from one of their events.
+    updates: u32 = 0
+    ended: bool = false
     eventsId: u64 = 0
 }
 
+priv fn mixerEnded(m: AnimationMixer) -> bool { mixerRef(m).edit { d => d.ended } }
 priv fn mixerRef(m: AnimationMixer) -> std.web.Ref<MixerData> { std.web.Ref.from_id<MixerData>(m.id) }
 priv fn poolRead(pool: u64, off: u64) -> u64 { std.web.load<u64>(pool + off) }
 priv fn poolWrite(pool: u64, off: u64, v: u64) { std.web.store<u64>(pool + off, v) }
@@ -120,35 +126,23 @@ priv fn poolSwapRemoveBinding(pool: u64, index: u64) -> PropertyMixer {
 
 // Frees the mixer, its actions and its bindings, and lets its clips and tracks go. The objects keep their pose. r188 has
 // no such method, because its garbage collector does this. A later use of the mixer or of an action is an error.
+// A "loop" or "finished" listener can call it: the update stops, and the memory goes when the update returns.
 pub fn AnimationMixer.dispose(mixer: AnimationMixer) {
+    let busy = mixerRef(mixer).edit { m =>
+        m.ended = true
+        m.updates > 0
+    }
+    if busy { return }
     let eventsId = mixerRef(mixer).edit { m => m.eventsId }
     let actions = mixerRef(mixer).edit { m => std.mem.take(mut m.made) }
-    let seenBindings: Vec<u64> = Vec.new()
-    let ai = 0
-    while ai < actions.len() {
-        let action = actions[ai]
-        let bcount = actionRef(action).edit { d => d.bindings.len() }
-        let bi = 0
-        while bi < bcount {
-            let pm = actionRef(action).edit { d => d.bindings[bi] }
-            if pm.at != 0 {
-                let pb = pmBinding(pm)
-                if pb.id != 0 {
-                    let seen = false
-                    for k: u64 in 0..seenBindings.len() { if seenBindings[k] == pb.id { seen = true } }
-                    if !seen {
-                        seenBindings.push(pb.id)
-                        dropOriginalString(pm)
-                        rawReset(pb.raw)
-                        releaseBindingRef(pb.id)
-                    }
-                }
-            }
-            bi += 1
-        }
-        ai += 1
+    let bound = mixerRef(mixer).edit { m => std.mem.take(mut m.bound) }
+    for pm in bound {
+        let pb = pmBinding(pm)
+        dropOriginalString(pm)
+        rawReset(pb.raw)
+        releaseBindingRef(pb.id)
     }
-    // Actions share mixers, so the memory of all actions goes after the last binding.
+    // The bindings are in the memory of the actions, so that goes after the last binding.
     for action in actions {
         let tracksAt = actionRef(action).edit { d => d.tracksAt }
         let arenaAt = actionRef(action).edit { d => d.arenaAt }

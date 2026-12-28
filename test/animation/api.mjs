@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, mkdirSync } from 'node:fs'
 import {
-  Float32BufferAttribute, MeshBasicMaterial,
+  Float32BufferAttribute, Frustum, MeshBasicMaterial, PerspectiveCamera,
   BufferGeometry, AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
   ColorKeyframeTrack, QuaternionKeyframeTrack, BooleanKeyframeTrack, StringKeyframeTrack,
   Object3D, Matrix4, Raycaster, PropertyBinding, PropertyMixer, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
@@ -828,6 +828,38 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     const start = f.memory.buffer.byteLength
     assert.equal(f.mixer_churn(5000), 1, 'mixer churn repeat')
     assert.equal(f.memory.buffer.byteLength, start, 'disposed mixers keep memory')
+  }
+  for (const actions of [1, 2]) {
+    const f = await freshModule()
+    assert.equal(f.dispose_in_event(200, actions), 5, 'a listener ends its mixer, and the pose stays')
+    const start = f.memory.buffer.byteLength
+    assert.equal(f.dispose_in_event(5000, actions), 5)
+    assert.equal(f.memory.buffer.byteLength, start, 'mixers that end in a listener keep memory')
+  }
+  {
+    const f = await freshModule()
+    assert.equal(f.replay_churn(200), 1, 'replay churn')
+    const start = f.memory.buffer.byteLength
+    assert.equal(f.replay_churn(5000), 1)
+    assert.equal(f.memory.buffer.byteLength, start, 'a binding without a user keeps memory')
+  }
+  {
+    const f = await freshModule(), at = put(f, mannequinBytes), out = f.blood_alloc(41 * 8, 16)
+    assert.equal(f.bound_frustum(out, 41, at, mannequinBytes.length), 41)
+    const { scene } = await new GLTFLoader().parseAsync(mannequinBytes.buffer.slice(mannequinBytes.byteOffset, mannequinBytes.byteOffset + mannequinBytes.byteLength), '')
+    const mesh = scene.getObjectByName('Mannequin_1'), camera = new PerspectiveCamera(50, 1, .1, 50)
+    mesh.bindMode = 'detached'
+    camera.position.set(0, 1, 6)
+    camera.updateMatrixWorld(true)
+    const frustum = new Frustum().setFromProjectionMatrix(camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse))
+    const expected = Array.from({ length: 41 }, (_, i) => {
+      mesh.position.x = i * .4 - 8
+      scene.updateMatrixWorld(true)
+      mesh.computeBoundingSphere()
+      return +frustum.intersectsObject(mesh)
+    })
+    assert(expected.includes(0) && expected.includes(1), 'the mesh does not cross the frustum')
+    assert.deepEqual([...new Float64Array(f.memory.buffer, out, 41)], expected, 'detached mesh in the frustum')
   }
   {
     const f = await freshModule(), at = put(f, mannequinBytes), out = f.blood_alloc(48 * 8, 16)

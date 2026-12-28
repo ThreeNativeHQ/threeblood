@@ -690,3 +690,74 @@ pub fn reordered_sample(mut out: [f64], bytes: [u8]) -> u32 {
     }
     cursor.to_u32()
 }
+
+// A "finished" listener ends the mixer in the middle of its update. The kinds are: 0 one action, 1 two actions.
+@export("dispose_in_event")
+pub fn dispose_in_event(count: u32, actions: u32) -> f64 {
+    let clip = clipWithTrack("once", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
+    let other = clipWithTrack("more", three.NumberKeyframeTrack.new(".position[y]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
+    let last = 0.0
+    for _i: u32 in 0..count {
+        let root = three.Object3D.new()
+        let mixer = three.AnimationMixer.new(root)
+        let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return -1.0
+        let _ = three.AnimationAction.setLoop(action, three.LoopOnce, 1.0)
+        let _ = three.AnimationAction.play(action)
+        if actions > 1 {
+            let second = three.AnimationMixer.clipAction(mixer, other, .None, .None) ?? return -1.0
+            let _ = three.AnimationAction.play(second)
+        }
+        three.AnimationMixer.addEventListener(mixer, "finished", { e => if e.target is .Some(m) { three.AnimationMixer.dispose(m) } })
+        let _ = three.AnimationMixer.update(mixer, 0.5)
+        let _ = three.AnimationMixer.update(mixer, 1.0)
+        last = three.Vector3Ref.x(three.Object3D.position(root))
+        three.Object3D.dispose(root)
+    }
+    last
+}
+
+// The first action plays again after another one took its property, so its own binding has no user.
+@export("replay_churn")
+pub fn replay_churn(count: u32) -> u32 {
+    let one = clipWithTrack("one", three.StringKeyframeTrack.new(".name", nums([0.0, 1.0]), strs(["a", "b"])))
+    let two = clipWithTrack("two", three.StringKeyframeTrack.new(".name", nums([0.0, 1.0]), strs(["c", "d"])))
+    for _i: u32 in 0..count {
+        let root = three.Object3D.new()
+        let mixer = three.AnimationMixer.new(root)
+        let a = three.AnimationMixer.clipAction(mixer, one, .None, .None) ?? return 0
+        let _ = three.AnimationAction.play(a)
+        let _ = three.AnimationMixer.update(mixer, 0.1)
+        three.AnimationMixer.uncacheAction(mixer, one, .None)
+        let b = three.AnimationMixer.clipAction(mixer, two, .None, .None) ?? return 0
+        let _ = three.AnimationAction.play(b)
+        let _ = three.AnimationAction.play(a)
+        let _ = three.AnimationMixer.update(mixer, 0.1)
+        three.AnimationMixer.dispose(mixer)
+        three.Object3D.dispose(root)
+    }
+    1
+}
+
+// A detached skinned mesh moves over the side planes of a camera. The bones stay where they are.
+@export("bound_frustum")
+pub fn bound_frustum(mut out: [f64], bytes: [u8]) -> u32 {
+    let cursor: u64 = 0
+    let loader = three.GLTFLoader.new()
+    let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return 0
+    let mesh = three.Object3D.new()
+    three.Object3D.traverse(asset.scene) { node => if three.Object3D.name(node) == "Mannequin_1" { mesh = node } }
+    three.Object3D.setBindMode(mesh, "detached")
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 50.0)
+    let _ = three.Vector3Ref.set(three.Object3D.position(camera), 0.0, 1.0, 6.0)
+    three.Object3D.updateMatrixWorld(camera, true)
+    let view = three.Matrix4Ref.get(three.Object3D.projectionMatrix(camera))
+    let _ = three.Matrix4.multiply(view, three.Matrix4Ref.get(three.Object3D.matrixWorldInverse(camera)))
+    let frustum = three.Frustum.new()
+    let _ = three.Frustum.setFromProjectionMatrix(frustum, view)
+    for i: u32 in 0..41 {
+        three.Vector3Ref.setX(three.Object3D.position(mesh), i.to_f64() * 0.4 - 8.0)
+        three.Object3D.updateMatrixWorld(asset.scene, true)
+        put(mut out, mut cursor, if three.Object3D.intersectsFrustum(mesh, frustum) { 1.0 } else { 0.0 })
+    }
+    cursor.to_u32()
+}

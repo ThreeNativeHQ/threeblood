@@ -107,6 +107,7 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
             let pb = PropertyBinding.createAt(root, trackName, raw)
             PropertyBinding.bind(pb)
             let pm = PropertyMixer.newAt(pb, typeName, valueSize, pmAt, pmBuffer)
+            m.bound.push(pm)
             pmStoreI64(pm, PM_REF, 1)
             addInactiveBinding(mut m, pm, rootUuid, trackName)
             actionRef(action).edit { d =>
@@ -338,6 +339,17 @@ priv struct MixerRun {
 }
 
 pub fn AnimationMixer.update(mixer: AnimationMixer, deltaTime: f64) -> AnimationMixer {
+    mixerRef(mixer).edit { m => m.updates += 1 }
+    mixerStep(mixer, deltaTime)
+    let over = mixerRef(mixer).edit { m =>
+        m.updates -= 1
+        m.ended && m.updates == 0
+    }
+    if over { mixer.dispose() }
+    mixer
+}
+
+priv fn mixerStep(mixer: AnimationMixer, deltaTime: f64) {
     let run = mixerRef(mixer).edit { m =>
         let delta = deltaTime * m.timeScaleVal
         m.time += delta
@@ -361,11 +373,11 @@ pub fn AnimationMixer.update(mixer: AnimationMixer, deltaTime: f64) -> Animation
     while cursor < nActions {
         if cursor < poolRead(run.pool, POOL_ACTIONS_LEN) {
             let action = poolActionAt(run.pool, cursor)
-            if action.id != 0 { actionUpdate(mixer, action, run.time, run.delta, timeDirection, run.accu) }
+            if action.id != 0 && !actionUpdate(mixer, action, run.time, run.delta, timeDirection, run.accu) { return }
         }
         cursor += 1
     }
-    if skipApply { return mixer }
+    if skipApply { return }
     let j = 0
     while j < nBindings {
         if j < poolRead(run.pool, POOL_BINDINGS_LEN) {
@@ -374,5 +386,4 @@ pub fn AnimationMixer.update(mixer: AnimationMixer, deltaTime: f64) -> Animation
         }
         j += 1
     }
-    mixer
 }
