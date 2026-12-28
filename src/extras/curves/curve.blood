@@ -53,34 +53,67 @@ priv struct CurveData {
     isQuadraticBezierCurve: bool = false
     isQuadraticBezierCurve3: bool = false
     kind: u64 = 0
+    alias: u64 = 0
     cacheArcLengths: Vec<f64>
     cacheLengths: Vec<f64>
 }
 
-// A Copy handle to the shared curve state, like an Object3D handle or a JavaScript object
-// reference. All copies of a Curve are the same curve, so CurvePath.add keeps the caller's
-// curve identity.
-@derive(Copy)
-pub struct Curve { priv at: u64 }
+// A Curve owns one heap cell with its shared curve state. Methods write through the cell's
+// address, so an owner, its retained children and aliases share one curve while the owning
+// parent is alive. CurvePath.add moves the child's cell contents into a fresh parent-owned
+// cell and leaves the added value as an alias, so the parent frees the cell and its buffers
+// when it drops and a dropped child cannot free data its parent retains.
+pub struct Curve { priv cell: Vec<CurveData> }
 
 pub struct FrenetFrames { tangents: Vec<Vector3>, normals: Vec<Vector3>, binormals: Vec<Vector3> }
 
-priv fn newCurve() -> Curve {
-    let at = std.web.cells<CurveData>(1)
-    std.web.store<CurveData>(at, move CurveData {
+priv fn emptyCurveData() -> CurveData {
+    CurveData {
         curves: Vec.new(),
         points: Vec.new(),
         cacheArcLengths: Vec.new(),
         cacheLengths: Vec.new()
-    })
-    Curve { at }
+    }
+}
+
+priv fn newCurve() -> Curve {
+    let cell: Vec<CurveData> = Vec.new()
+    cell.push(emptyCurveData())
+    Curve { cell }
+}
+
+priv fn ownAt(c: Curve) -> u64 { std.web.address(c.cell.view_linear()) }
+
+priv fn effectiveAt(c: Curve) -> u64 {
+    let base = ownAt(c)
+    let d = std.web.load<CurveData>(base)
+    let a = d.alias
+    std.web.store<CurveData>(base, move d)
+    if a != 0 { a } else { base }
+}
+
+priv fn aliasTo(at: u64) -> Curve {
+    let c = newCurve()
+    let base = ownAt(c)
+    let d = std.web.load<CurveData>(base)
+    d.alias = at
+    std.web.store<CurveData>(base, move d)
+    c
 }
 
 priv fn editCurve<R>(c: Curve, apply: (mut CurveData) -> R from { apply }) -> R {
-    let value = std.web.load<CurveData>(c.at)
+    let at = effectiveAt(c)
+    let value = std.web.load<CurveData>(at)
     let result = apply(mut value)
-    std.web.store<CurveData>(c.at, move value)
+    std.web.store<CurveData>(at, move value)
     result
+}
+
+priv fn appendChild(c: Curve, move child: Curve) {
+    let at = effectiveAt(c)
+    let d = std.web.load<CurveData>(at)
+    d.curves.push(move child)
+    std.web.store<CurveData>(at, move d)
 }
 
 priv fn isPathKind(d: view CurveData) -> bool {
@@ -106,7 +139,17 @@ pub fn Curve.arcLengthDivisions(c: Curve) -> f64 { editCurve(c) { d => d.arcLeng
 pub fn Curve.setArcLengthDivisions(c: Curve, value: f64) { editCurve(c) { mut d => { d.arcLengthDivisions = value } } }
 pub fn Curve.needsUpdate(c: Curve) -> bool { editCurve(c) { d => d.needsUpdate } }
 pub fn Curve.setNeedsUpdate(c: Curve, value: bool) { editCurve(c) { mut d => { d.needsUpdate = value } } }
-pub fn Curve.curves(c: Curve) -> Vec<Curve> { editCurve(c) { d => d.curves.clone() } }
+pub fn Curve.curves(c: Curve) -> Vec<Curve> {
+    editCurve(c) { d => {
+        let out: Vec<Curve> = Vec.new()
+        let i: u64 = 0
+        while i < d.curves.len() {
+            out.push(aliasTo(ownAt(d.curves[i])))
+            i += 1
+        }
+        out
+    }}
+}
 pub fn Curve.autoClose(c: Curve) -> bool { editCurve(c) { d => d.autoClose } }
 pub fn Curve.setAutoClose(c: Curve, value: bool) { editCurve(c) { mut d => { d.autoClose = value } } }
 pub fn Curve.currentPoint(c: Curve) -> Vector2 { editCurve(c) { d => d.currentPoint } }
