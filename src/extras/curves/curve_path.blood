@@ -5,6 +5,15 @@ namespace three
 // CURVE_KIND_CURVEPATH.
 pub struct CurvePath { autoClose: bool, curves: Vec<Curve> }
 
+// Anything add accepts: a Curve or the 2D Path wrapper over one.
+pub trait CurveSource {
+    fn curveBase(c: Self) -> u64;
+}
+
+impl CurveSource for Curve {
+    fn curveBase(c: Curve) -> u64 { ownAt(c) }
+}
+
 pub fn CurvePath.new() -> Curve {
     let c = newCurve()
     editCurve(c) { mut d => {
@@ -14,15 +23,40 @@ pub fn CurvePath.new() -> Curve {
     c
 }
 
-pub fn Curve.add(c: Curve, curve: Curve) {
-    editCurve(c) { mut d => { d.curves.push(curve) } }
+pub fn Curve.add<T: CurveSource>(c: Curve, curve: T) {
+    CurvePath.add(c, curve)
 }
 
-pub fn CurvePath.add(c: Curve, curve: Curve) {
-    editCurve(c) { mut d => { d.curves.push(curve) } }
+pub fn CurvePath.add<T: CurveSource>(c: Curve, curve: T) {
+    let from = T.curveBase(curve)
+    let base = std.web.load<CurveData>(from)
+    let alias = base.alias
+    std.web.store<CurveData>(from, move base)
+    let data = if alias != 0 {
+        let src = std.web.load<CurveData>(alias)
+        let copy = src.clone()
+        std.web.store<CurveData>(alias, move src)
+        copy
+    } else {
+        let moved = std.web.load<CurveData>(from)
+        std.web.store<CurveData>(from, move emptyCurveData())
+        moved
+    }
+    let cell: Vec<CurveData> = Vec.new()
+    cell.push(move data)
+    let fresh = Curve { cell }
+    let freshAt = ownAt(fresh)
+    std.web.store<CurveData>(from, move CurveData {
+        alias: freshAt,
+        curves: Vec.new(),
+        points: Vec.new(),
+        cacheArcLengths: Vec.new(),
+        cacheLengths: Vec.new()
+    })
+    appendChild(c, move fresh)
 }
 
-pub fn Curve.closePath(c: Curve) -> Curve {
+pub fn Curve.closePath(c: Curve) -> view Curve from { c } {
     let _ = CurvePath.closePath(c)
     c
 }
@@ -32,36 +66,37 @@ pub fn Curve.closePath(c: Curve) -> Curve {
 priv fn curveIs2D(c: Curve) -> bool {
     let pathKind = editCurve(c) { d => isPathKind(d) }
     if pathKind {
-        let count = editCurve(c) { d => d.curves.len() }
-        if count == 0 { return true }
-        let first = editCurve(c) { d => d.curves[0] }
-        return curveIs2D(first)
+        let firstAt = editCurve(c) { d =>
+            if d.curves.len() == 0 { 0 } else { ownAt(d.curves[0]) }
+        }
+        if firstAt == 0 { return true }
+        return curveIs2D(aliasTo(firstAt))
     }
     editCurve(c) { d =>
         !(d.isLineCurve3 || d.isCatmullRomCurve3 || d.isCubicBezierCurve3 || d.isQuadraticBezierCurve3)
     }
 }
 
-pub fn CurvePath.closePath(c: Curve) -> Curve {
-    let count = editCurve(c) { d => d.curves.len() }
-    if count == 0 { return c }
-    let first = editCurve(c) { d => d.curves[0] }
-    let last = editCurve(c) { d => d.curves[count - 1] }
-    let startPoint = Curve.getPoint(first, 0.0)
-    let endPoint = Curve.getPoint(last, 1.0)
-    if !startPoint.equals(endPoint) {
-        if curveIs2D(first) {
-            let line = LineCurve.new(
-                Vector2.new(endPoint.x, endPoint.y),
-                Vector2.new(startPoint.x, startPoint.y))
-            editCurve(c) { mut d => { d.curves.push(line) } }
-        } else {
-            let line = LineCurve3.new(
-                Vector3.new(endPoint.x, endPoint.y, endPoint.z),
-                Vector3.new(startPoint.x, startPoint.y, startPoint.z))
-            editCurve(c) { mut d => { d.curves.push(line) } }
+pub fn CurvePath.closePath(c: Curve) -> view Curve from { c } {
+    editCurve(c) { mut d => {
+        let count = d.curves.len()
+        if count == 0 { return }
+        let startPoint = Curve.getPoint(d.curves[0], 0.0)
+        let endPoint = Curve.getPoint(d.curves[count - 1], 1.0)
+        if !startPoint.equals(endPoint) {
+            if curveIs2D(d.curves[0]) {
+                let line = LineCurve.new(
+                    Vector2.new(endPoint.x, endPoint.y),
+                    Vector2.new(startPoint.x, startPoint.y))
+                d.curves.push(move line)
+            } else {
+                let line = LineCurve3.new(
+                    Vector3.new(endPoint.x, endPoint.y, endPoint.z),
+                    Vector3.new(startPoint.x, startPoint.y, startPoint.z))
+                d.curves.push(move line)
+            }
         }
-    }
+    }}
     c
 }
 
@@ -70,19 +105,19 @@ pub fn Curve.getCurveLengths(c: Curve) -> Vec<f64> {
 }
 
 pub fn CurvePath.getCurveLengths(c: Curve) -> Vec<f64> {
-    let curves = editCurve(c) { d => d.curves.clone() }
-    let cached = editCurve(c) { d => d.cacheLengths.clone() }
-    if cached.len() == curves.len() { return cached }
-    let lengths: Vec<f64> = Vec.new()
-    let sums = 0.0
-    let i: u64 = 0
-    while i < curves.len() {
-        sums += Curve.getLength(curves[i])
-        lengths.push(sums)
-        i += 1
-    }
-    editCurve(c) { mut d => { d.cacheLengths = lengths.clone() } }
-    lengths
+    editCurve(c) { mut d => {
+        if d.cacheLengths.len() == d.curves.len() { return d.cacheLengths.clone() }
+        let lengths: Vec<f64> = Vec.new()
+        let sums = 0.0
+        let i: u64 = 0
+        while i < d.curves.len() {
+            sums += Curve.getLength(d.curves[i])
+            lengths.push(sums)
+            i += 1
+        }
+        d.cacheLengths = lengths.clone()
+        lengths
+    }}
 }
 
 priv fn curvePathLengths(c: Curve) -> Vec<f64> {
@@ -101,19 +136,22 @@ priv fn curvePathGetPoint(c: Curve, t: f64, mut target: Vector3) -> Vector3 {
     let curveLengths = CurvePath.getCurveLengths(c)
     if curveLengths.len() == 0 { return target }
     let total = curveLengths[curveLengths.len() - 1]
-    let d = t * total
-    let i: u64 = 0
-    while i < curveLengths.len() {
-        if curveLengths[i] >= d {
-            let diff = curveLengths[i] - d
-            let curve = editCurve(c) { d => d.curves[i] }
-            let segmentLength = Curve.getLength(curve)
-            let u = if segmentLength == 0.0 { 0.0 } else { 1.0 - diff / segmentLength }
-            return Curve.getPointAt(curve, u, target)
+    let dist = t * total
+    editCurve(c) { mut d => {
+        let result = target
+        let i: u64 = 0
+        while i < curveLengths.len() {
+            if curveLengths[i] >= dist {
+                let diff = curveLengths[i] - dist
+                let segmentLength = Curve.getLength(d.curves[i])
+                let u = if segmentLength == 0.0 { 0.0 } else { 1.0 - diff / segmentLength }
+                result = Curve.getPointAt(d.curves[i], u, target)
+                break
+            }
+            i += 1
         }
-        i += 1
-    }
-    target
+        result
+    }}
 }
 
 priv fn childResolution(child: Curve, divisions: f64) -> f64 {

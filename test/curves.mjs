@@ -252,10 +252,12 @@ function pathNewCase() {
 }
 
 function nestedPathCase() {
-  const inner = new CurvePath()
-  inner.add(new LineCurve3(new Vector3(0, 0, 1), new Vector3(1, 0, 2)))
   const outer = new CurvePath()
-  outer.add(inner)
+  {
+    const inner = new CurvePath()
+    inner.add(new LineCurve3(new Vector3(0, 0, 1), new Vector3(1, 0, 2)))
+    outer.add(inner)
+  }
   outer.closePath()
   const out = []
   const cs = outer.curves
@@ -284,6 +286,27 @@ function pathSamplesCase() {
   const p3 = new Path(samples)
   out.push(p3.curves.length, p3.getLength())
   run('pathSamples', [29], out)
+}
+
+function pathChildCase() {
+  const outer = new CurvePath()
+  {
+    const inner = new Path()
+    inner.moveTo(0, 0)
+    inner.lineTo(2, 0)
+    outer.add(inner)
+    inner.lineTo(2, 3)
+    inner.updateArcLengths()
+  }
+  outer.updateArcLengths()
+  const out = []
+  out.push(outer.curves.length, typeCode(outer.curves[0]), outer.curves[0].curves.length, outer.getLength())
+  const lens = outer.getCurveLengths()
+  out.push(lens.length, ...lens)
+  for (let i = 0; i < 200; i++) add2(out, outer.getPoint(sampleT(i)))
+  for (let i = 0; i < 200; i++) add2(out, outer.getPointAt(sampleT(i)))
+  addPoints2(out, outer.getPoints())
+  run('pathChild', [30], out)
 }
 
 function baseCase() {
@@ -361,8 +384,27 @@ curvePathCase()
 pathNewCase()
 nestedPathCase()
 pathSamplesCase()
+pathChildCase()
 baseCase()
 framesCase()
 interpolantsCase()
 
 console.log('curves, paths and interpolants match r188 at 200 sample points each')
+
+function memoryPlateauCase() {
+  const input = new Float64Array(e.memory.buffer, inPtr, IN)
+  const ops = [27, 30, 22]
+  const batch = () => {
+    for (const op of ops) {
+      input[0] = op
+      e.sample(inPtr, 1, outPtr, OUT)
+    }
+  }
+  for (let i = 0; i < 1000; i++) batch()
+  const warmed = e.memory.buffer.byteLength
+  for (let i = 0; i < 2000; i++) batch()
+  const after = e.memory.buffer.byteLength
+  assert.equal(after, warmed, 'repeated temporary paths reach a memory plateau')
+}
+memoryPlateauCase()
+console.log('repeated temporary paths reach a memory plateau')

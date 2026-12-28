@@ -496,11 +496,59 @@ priv fn pathNewOp(input: [f64], mut out: [f64]) -> u64 {
     next
 }
 
-priv fn nestedPathOp(mut out: [f64]) -> u64 {
+priv fn makeNestedCurve3() -> three.Curve {
     let inner = three.CurvePath.new()
     inner.add(three.LineCurve3.new(three.Vector3.new(0.0, 0.0, 1.0), three.Vector3.new(1.0, 0.0, 2.0)))
-    let outer = three.CurvePath.new()
+    inner
+}
+
+priv fn appendEditedPathChild(outer: three.Curve) {
+    let inner = three.Path.new()
+    let _ = inner.moveTo(0.0, 0.0)
+    let _ = inner.lineTo(2.0, 0.0)
     outer.add(inner)
+    let _ = inner.lineTo(2.0, 3.0)
+    inner.updateArcLengths()
+}
+
+priv fn pathChildOp(mut out: [f64]) -> u64 {
+    let outer = three.CurvePath.new()
+    appendEditedPathChild(outer)
+    outer.updateArcLengths()
+    let cs = outer.curves()
+    let child = cs[0]
+    let next = 1
+    next = put(mut out, next, cs.len().to_f64())
+    next = put(mut out, next, typeCode(child.type()))
+    next = put(mut out, next, child.curves().len().to_f64())
+    next = put(mut out, next, outer.getLength())
+    let lens = outer.getCurveLengths()
+    next = put(mut out, next, lens.len().to_f64())
+    for l in lens { next = put(mut out, next, l) }
+    for i: u64 in 0..200 {
+        let t = i.to_f64() / 199.0
+        let p = outer.getPoint(t)
+        next = put(mut out, next, p.x)
+        next = put(mut out, next, p.y)
+    }
+    for i: u64 in 0..200 {
+        let t = i.to_f64() / 199.0
+        let p = outer.getPointAt(t)
+        next = put(mut out, next, p.x)
+        next = put(mut out, next, p.y)
+    }
+    let pts = outer.getPoints()
+    next = put(mut out, next, pts.len().to_f64())
+    for p in pts {
+        next = put(mut out, next, p.x)
+        next = put(mut out, next, p.y)
+    }
+    next
+}
+
+priv fn nestedPathOp(mut out: [f64]) -> u64 {
+    let outer = three.CurvePath.new()
+    outer.add(makeNestedCurve3())
     let _ = outer.closePath()
     let cs = outer.curves()
     let next = 1
@@ -599,6 +647,7 @@ pub fn sample(input: [f64], mut out: [f64]) {
         else if op == 27 { nestedPathOp(mut out) }
         else if op == 28 { interpolantsOp(input, mut out) }
         else if op == 29 { pathSamplesOp(mut out) }
+        else if op == 30 { pathChildOp(mut out) }
         else { 1 }
     out[0] = (at - 1).to_f64()
 }
