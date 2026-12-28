@@ -490,6 +490,12 @@ impl AppThread {
         }
     }
 
+    /// The app thread waits with a frame from before the device loss. The app sees the loss in the frame after it.
+    fn recv_after_loss(&self) -> Result<Packet, String> {
+        self.recycle(self.recv()?);
+        self.recv()
+    }
+
     fn recycle(&self, packet: Packet) {
         if let Some(sender) = &self.recycle {
             let _ = sender.send(packet);
@@ -546,7 +552,7 @@ impl Feed {
             }
             Feed::Threaded { app, packet } => {
                 painter.exec.collect(wait);
-                *packet = Some(app.recv()?);
+                *packet = Some(if painter.inbox.is_lost() { app.recv_after_loss()? } else { app.recv()? });
                 Ok(16)
             }
         }
@@ -1207,6 +1213,37 @@ mod tests {
         let mut packet = Packet { words: vec![0, 0, 0], app_ms: 0.0 };
         packet.move_in(0, 0);
         assert_eq!(packet.words, [3, 0, 0]);
+    }
+
+    #[test]
+    fn the_app_thread_sees_a_device_loss() {
+        let inbox = Arc::<Inbox>::default();
+        let (frames, received) = mpsc::sync_channel(0);
+        let (recycle, _packets) = mpsc::channel();
+        let (made, first) = mpsc::channel();
+        let input = inbox.clone();
+        let handle = std::thread::spawn(move || {
+            loop {
+                let mut words = vec![0; 64];
+                input.feed(&mut words);
+                let _ = made.send(());
+                if frames.send(Incoming::Frame(Packet { words, app_ms: 0.0 })).is_err() {
+                    return None;
+                }
+            }
+        });
+        let mut app = AppThread {
+            ready: None,
+            frames: Some(received),
+            recycle: Some(recycle),
+            size: Arc::default(),
+            stop: Arc::default(),
+            handle: Some(handle),
+        };
+        first.recv().unwrap();
+        inbox.device_lost("gone");
+        assert_ne!(app.recv_after_loss().unwrap().words[0], 0);
+        app.shutdown();
     }
 
     #[test]

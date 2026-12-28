@@ -336,7 +336,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
     for part: u32 in 0..2 {
         let wanted = if part == 0 { 0 } else { I_TRANSPARENT }
         let custom: Option<fn(RenderItem, RenderItem) -> f64> = if !f.rules.sorts || callbacks == 0 { Option.None } else { std.web.Ref.from_id<Callbacks>(callbacks).edit { h => if part == 0 { h.opaqueSort.clone() } else { h.transparentSort.clone() } } }
-        let deep = part == 1 || exact || custom is .Some(_) || f.rules.flat && !shadow
+        let deep = part == 1 || exact || custom is .Some(_) || (f.rules.flat || f.tested != 0) && !shadow
         f.draws.clear()
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
@@ -489,7 +489,14 @@ fn GpuCache.beginTarget(mut c: GpuCache, target: Target, queries: gpu.QuerySet =
     gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear, loadOp: loadOf(target, 1) }],
         gpu.DepthStencilAttachment { view: target.depth, depthLoadOp: loadOf(target, 2), depthClearValue: target.far, stencil: target.stencil, stencilLoadOp: loadOf(target, 4), stencilClearValue: target.stencilClear }, queries, times)
 }
-fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target, tested: u32) {
+// The node of a draw that needs an occlusion query.
+fn GpuCache.askedBy(c: GpuCache, run: Run) -> Option<Object3D> {
+    let node = c.batches[run.batch.to_u64()].key.node
+    if node != 0 && hasState(nodeAt(node-1), OCCLUSION) { .Some(nodeAt(node-1)) } else { Option.None }
+}
+fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, target: Target, tests: bool) {
+    let tested = 0u32
+    if tests { for i: u64 in from..end { if c.askedBy(f.runs[i]) is .Some(_) { tested = std.num.min(tested+1, QUERIES) } } }
     let queries = if tested != 0 { c.openOcclusion(tested) } else { 0u64 }
     c.beginTarget(target, if tested != 0 { c.hides[queries].set } else { gpu.QuerySet {} })
     if target.placed { let v = target.view; gpu.setViewport(v[0], v[1], v[2], v[3], v[4], v[5]) }
@@ -500,6 +507,16 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
     let ordered = false
     for i: u64 in from..end {
         let run = f.runs[i]
+        let asks: Option<Object3D> = if tested != 0 { c.askedBy(run) } else { Option.None }
+        if asks is .Some(_) && c.hides[queries].marks.len() == QUERIES.to_u64() {
+            // The query set is full. The other draws go to a pass that keeps the attachments.
+            gpu.endPass()
+            c.closeOcclusion(queries)
+            let rest = target
+            rest.keep = 7
+            c.drawPass(f, i, end, order, rest, true)
+            return
+        }
         let call = f.calls[i]
         let b = c.batches[run.batch.to_u64()]
         if call.pipe != pipeline {
@@ -510,15 +527,14 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
             view = 0
         }
         if call.view.id != view { view = call.view.id; gpu.setBindGroup(0, call.view) }
-        let asks = tested != 0 && b.key.node != 0 && hasState(nodeAt(b.key.node-1), OCCLUSION)
-        if asks {
+        if asks is .Some(node) {
             gpu.beginOcclusionQuery(c.hides[queries].marks.len().to_u32())
-            c.hides[queries].marks.push(nodeAt(b.key.node-1))
+            c.hides[queries].marks.push(node)
         }
         let instanced = call.instances != 0
         if instanced || !ordered { gpu.setVertexBuffer(0, order, if instanced { run.start*4 } else { 0 }) }
         ordered = !instanced
-        if b.key.variant & V_POOLED != 0 { gpu.draw(run.range[1], run.count, 0, run.start); if asks { gpu.endOcclusionQuery() }; continue }
+        if b.key.variant & V_POOLED != 0 { gpu.draw(run.range[1], run.count, 0, run.start); if asks is .Some(_) { gpu.endOcclusionQuery() }; continue }
         if b.vertices.id != geometry {
             geometry = b.vertices.id
             gpu.setVertexBuffer(1, b.vertices)
@@ -529,7 +545,7 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
             if b.key.variant & V_COLOR != 0 && target.color.id != 0 { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
             gpu.drawIndexed(run.range[1], nodeAt(b.key.node-1).count(), run.range[0])
         } else { gpu.drawIndexed(run.range[1], run.count, run.range[0], 0, run.start) }
-        if asks { gpu.endOcclusionQuery() }
+        if asks is .Some(_) { gpu.endOcclusionQuery() }
     }
     gpu.endPass()
     if tested != 0 { c.closeOcclusion(queries) }

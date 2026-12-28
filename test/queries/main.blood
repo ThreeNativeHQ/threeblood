@@ -2,7 +2,7 @@
 namespace queries_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, wall: three.Object3D, behind: three.Object3D, beside: three.Object3D, work: tsl.Node, timer: three.GPUTimer, outer: three.GPUTimer, seen: std.web.Ref<Seen> }
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, wall: three.Object3D, behind: three.Object3D, beside: three.Object3D, work: tsl.Node, timer: three.GPUTimer, outer: three.GPUTimer, seen: std.web.Ref<Seen>, many: Vec<three.Object3D> = [] }
 @derive(Copy) pub struct Seen { errors: u32 = 0, losses: u32 = 0 }
 
 fn box(scene: three.Object3D, size: f64, x: f64, z: f64) -> three.Object3D {
@@ -27,9 +27,9 @@ pub fn make() -> u64 {
     let scene = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
     camera.position.z = 4.0
-    // The wall is in front of the small box, and draws first.
-    let wall = box(scene, 1.5, -0.8, 1.0)
+    // The wall comes after the small box in the scene. It is nearer, so it draws first.
     let behind = box(scene, 0.4, -0.8, -1.0)
+    let wall = box(scene, 1.5, -0.8, 1.0)
     let beside = box(scene, 0.4, 0.9, 0.0)
     behind.occlusionTest = true
     beside.occlusionTest = true
@@ -45,7 +45,8 @@ pub fn make() -> u64 {
     let outer = three.GPUTimer.new(renderer)
     std.web.Ref.id(std.web.Ref.new(App { renderer, scene, camera, wall, behind, beside, work, timer, outer, seen: counters }))
 }
-// what: 0 renders, 1 times a dispatch and a render, 2 times nothing, 3 moves the wall, 4 makes a broken shader.
+// what: 0 renders, 1 times a dispatch and a render, 2 times nothing, 3 moves the wall, 4 makes a broken shader,
+// 5 adds tested boxes: 5000 out of view, 4100 behind the wall and one beside it.
 @export("draw")
 pub fn draw(app: u64, what: u32, mut out: [u32]) -> u32 {
     three.gpu.receive(mut out)
@@ -55,6 +56,17 @@ pub fn draw(app: u64, what: u32, mut out: [u32]) -> u32 {
         let wall: three.Object3D = a.wall
         if what == 3 { wall.position.x = 0.9 }
         if what == 4 { let _ = three.gpu.createShaderModule("not a shader") }
+        if what == 5 {
+            let geometry = three.BoxGeometry.new(0.4, 0.4, 0.1)
+            let material = three.MeshBasicMaterial.new(.{ color: 0xffffff })
+            for i: u32 in 0..9101 {
+                let node = three.Mesh.new(geometry, material)
+                node.position.set(if i < 5000 { 100.0 } else if i < 9100 { -0.8 } else { 0.9 }, 0.0, -1.0)
+                node.occlusionTest = true
+                scene.add(node)
+                a.many.push(node)
+            }
+        }
         if what == 1 {
             a.outer.begin()
             a.renderer.compute(a.work)
@@ -86,7 +98,11 @@ pub fn answers(app: u64, mut out: [f64]) -> u32 {
         let now = a.seen.edit { s => Seen { errors: s.errors, losses: s.losses } }
         out[11] = now.errors.to_f64()
         out[12] = now.losses.to_f64()
-        13
+        // The number of covered boxes, and the last box.
+        out[13] = 0.0
+        for node in a.many { if a.renderer.isOccluded(node) { out[13] += 1.0 } }
+        out[14] = if a.many.len() != 0 && a.renderer.isOccluded(a.many[a.many.len()-1]) { 1.0 } else { 0.0 }
+        15
     } }
 }
 @export("finish")

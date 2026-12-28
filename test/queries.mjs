@@ -12,7 +12,7 @@ try {
   symlinkSync(resolve('host'), join(root, 'host'))
   symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
   await browser(root, async page => {
-    const { ours, theirs, plain, plainTheirs } = await page.evaluate(compare)
+    const { ours, theirs, plain, plainTheirs, many } = await page.evaluate(compare)
     assert.deepEqual(ours.before, theirs.before, 'isOccluded() with the wall in front of the box')
     assert.deepEqual(ours.after, theirs.after, 'isOccluded() after the wall moved')
     assert.notDeepEqual(ours.before, ours.after)
@@ -24,6 +24,7 @@ try {
       assert(outer.delta >= inner.delta, `${name}: the outer timer has more passes`)
       assert.deepEqual(none, { has: 1, stamped: 0, delta: 0, span: 0 }, `${name}: no passes`)
     }
+    assert.deepEqual(many, { covered: 4100, last: 0, errors: 0, lit: [255, 255, 0] }, 'more tested objects than one query set holds')
     assert.equal(plain.has, 0, 'no timestamps in the device')
     assert.equal(plainTheirs, null)
     assert.deepEqual([ours.errors, ours.losses], [theirs.errors, 1], 'callbacks')
@@ -46,23 +47,24 @@ async function compare() {
     const { exports: e } = await WebAssembly.instantiate(module)
     e.__wasm_call_ctors()
     const device = await (await adapter()).requestDevice({ requiredFeatures })
-    const out = e.blood_alloc(LIMIT * 4, 16), app = e.make()
+    const out = e.blood_alloc(LIMIT * 4, 16), app = e.make(), canvas = document.createElement('canvas')
     let records = []
-    const exec = executor(device, document.createElement('canvas'), e.memory, (code, payload) => records.push([code, payload.length + 2, ...payload]), () => {})
+    const exec = executor(device, canvas, e.memory, (code, payload) => records.push([code, payload.length + 2, ...payload]), () => {})
     device.onuncapturederror = event => exec.fault(event.error)
-    async function draw(what) {
+    async function draw(what, seen) {
       const input = records.flat()
       records = []
       if (input.length) new Uint32Array(e.memory.buffer, out).set([0x4e494254, input.length + 2, ...input])
       if (e.draw(app, what, out, LIMIT) !== 16) throw Error('The frame does not fit')
       await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+      seen?.(canvas)
       await device.queue.onSubmittedWorkDone()
       await pause()
     }
     const answers = () => {
       const list = [...new Float64Array(e.memory.buffer, out, e.answers(app, out, LIMIT / 2))]
       const time = at => ({ has: list[at], stamped: list[at + 1], delta: list[at + 2], span: list[at + 3] })
-      return { occluded: list.slice(0, 3).map(Boolean), inner: time(3), outer: time(7), errors: list[11], losses: list[12] }
+      return { occluded: list.slice(0, 3).map(Boolean), inner: time(3), outer: time(7), errors: list[11], losses: list[12], covered: list[13], last: list[14] }
     }
     const finish = async () => { e.finish(app, out, LIMIT); await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice()) }
     return { device, exec, draw, answers, finish }
@@ -90,6 +92,22 @@ async function compare() {
     await draw(0)
     return { before, after, times: { inner, outer, none }, errors, losses: answers().losses, live }
   }
+  // A query set holds 4096 queries, so these take two passes. The second pass keeps the picture of the first one.
+  async function many() {
+    const { device, draw, answers, finish } = await open([])
+    await draw(5)
+    for (let n = 0; n < 8; n++) await draw(0)
+    let lit
+    await draw(0, canvas => {
+      const context = new OffscreenCanvas(64, 64).getContext('2d')
+      context.drawImage(canvas, 0, 0)
+      lit = [[14, 32], [44, 32], [2, 2]].map(([x, y]) => context.getImageData(x, y, 1, 1).data[0])
+    })
+    const { covered, last, errors } = answers()
+    await finish()
+    device.destroy()
+    return { covered, last, errors, lit }
+  }
   async function theirs() {
     const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
     renderer.setSize(64, 64)
@@ -104,7 +122,7 @@ async function compare() {
       scene.add(node)
       return node
     }
-    const wall = box(1.5, -0.8, 1), behind = box(0.4, -0.8, -1), beside = box(0.4, 0.9, 0)
+    const behind = box(0.4, -0.8, -1), wall = box(1.5, -0.8, 1), beside = box(0.4, 0.9, 0)
     behind.occlusionTest = beside.occlusionTest = true
     // r188 answers only inside of a render call.
     let occluded
@@ -165,5 +183,5 @@ async function compare() {
     await renderer.dispose()
     return time
   }
-  return { ours: await ours(), theirs: await theirs(), plain: await plain(), plainTheirs: await plainTheirs() }
+  return { ours: await ours(), theirs: await theirs(), plain: await plain(), plainTheirs: await plainTheirs(), many: await many() }
 }
