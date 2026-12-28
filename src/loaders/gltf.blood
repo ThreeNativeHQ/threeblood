@@ -186,12 +186,34 @@ pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF 
     validateBuffers(doc,bin)?
     validateMeshes(doc,bin)?
     validateClips(doc,bin)?
+    let made: Vec<Object3D> = Vec.new()
+    let built = try buildScene(doc,bin,mut made)
+    if built is .Err(_) { for node in made { dropLoaded(node) } }
+    let scene = built?
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(bin)
+    let animations = std.mem.take(mut doc.animations)
+    GLTF { scene, animations, parser: move doc, binary: move bytes }
+}
+
+// A failed load has no user, so its geometry and material go with the node.
+priv fn dropLoaded(node: Object3D) {
+    if node.isMesh() {
+        if loaded(node.geometry()) is .Some(data) { data.free() }
+        std.web.drop(node.material().at)
+    }
+    node.removeFromParent().dispose()
+}
+
+// made lists each new node at once, so a failure can free all of them.
+priv fn buildScene(doc: GLB, bin: [u8], mut made: Vec<Object3D>) -> Object3D fails { AssetError } {
     let cache = NameCache { names: Vec.new(), counts: Vec.new() }
     let scene = Group.new()
+    made.push(scene)
     if doc.scenes[0].name.len != 0 { scene.setName(uniqueName(mut cache,doc.scenes[0].name)) }
     let seen = Vec.filled(doc.nodes.len(), false)
     for id in doc.scenes[0].nodes {
-        let node = readNode(doc,bin,id,mut seen,mut cache,0)?
+        let node = readNode(doc,bin,id,mut seen,mut cache,mut made,0)?
         scene.add(node)
     }
     for present in seen { if !present { fail .Unsupported } }
@@ -200,19 +222,15 @@ pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF 
         openRig(scene,std.web.Ref.new(Skeleton { inverses }))
     }
     scene.updateMatrixWorld(true)
-    let bytes = std.bytes.Bytes.new()
-    bytes.push_bytes(bin)
-    let animations = std.mem.take(mut doc.animations)
-    GLTF { scene, animations, parser: move doc, binary: move bytes }
+    scene
 }
 
-priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: NameCache, depth: u64) -> Object3D fails { AssetError } {
+priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: NameCache, mut made: Vec<Object3D>, depth: u64) -> Object3D fails { AssetError } {
     if id >= doc.nodes.len() || depth > 32 || seen[id] { fail .InvalidGLB }
     seen[id] = true
     let entry = doc.nodes[id]
     let nodeName = if entry.name.len != 0 { uniqueName(mut cache,entry.name) } else { "" }
-    let obj = Object3D.new()
-    if entry.mesh is .Some(index) {
+    let obj = if entry.mesh is .Some(index) {
         if index >= doc.meshes.len() { fail .Bounds }
         let mesh = doc.meshes[index]
         let skinned = entry.skin is .Some(_)
@@ -226,23 +244,30 @@ priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: N
         }
         if mesh.primitives.len() == 1 {
             let primitiveName = uniqueName(mut cache,meshName(mesh,index))
-            obj = buildPrimitive(doc,bin,mesh.primitives[0],skinned)?
-            obj.setName(if entry.name.len != 0 { nodeName } else { primitiveName })
-            setGltfMesh(obj,index,entry.skin)
+            let single = buildPrimitive(doc,bin,mesh.primitives[0],skinned)?
+            made.push(single)
+            single.setName(if entry.name.len != 0 { nodeName } else { primitiveName })
+            setGltfMesh(single,index,entry.skin)
+            single
         } else {
             let group = Group.new()
+            made.push(group)
             group.setName(nodeName)
             for p in mesh.primitives {
                 let primitiveName = uniqueName(mut cache,meshName(mesh,index))
                 let child = buildPrimitive(doc,bin,p,skinned)?
+                made.push(child)
                 child.setName(primitiveName)
                 setGltfMesh(child,index,entry.skin)
                 group.add(child)
             }
-            obj = group
+            group
         }
     } else if entry.skin is .Some(_) { fail .InvalidGLB } else {
-        obj.setName(nodeName)
+        let plain = Object3D.new()
+        made.push(plain)
+        plain.setName(nodeName)
+        plain
     }
     let joint = jointSlot(doc,id)
     if joint is .Some(_) { setState(obj,BONE,true) }
@@ -263,7 +288,7 @@ priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: N
         obj.quaternion().set(entry.rotation[0],entry.rotation[1],entry.rotation[2],entry.rotation[3])
     }
     for child in entry.children {
-        let next = readNode(doc,bin,child,mut seen,mut cache,depth+1)?
+        let next = readNode(doc,bin,child,mut seen,mut cache,mut made,depth+1)?
         obj.add(next)
     }
     obj
