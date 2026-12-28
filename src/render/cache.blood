@@ -34,7 +34,7 @@ priv fn Stage.take(mut s: Stage, words: u64) -> u64 {
 
 // A buffer with a copy of its content, so that only changed words go to the GPU.
 @derive(std.Default) struct Retained { buffer: gpu.Buffer = gpu.Buffer {}, words: u64 = 0, last: Vec<u32> = [] }
-priv fn Retained.free(mut r: Retained) {
+fn Retained.free(mut r: Retained) {
     if r.buffer.id != 0 { r.buffer.destroy() }
     r.buffer = gpu.Buffer {}
     r.words = 0
@@ -108,21 +108,22 @@ priv struct Pipe {
     group: gpu.BindGroup = gpu.BindGroup {}
 }
 // The uniforms of group 0 for one pass of one pipeline.
-priv struct View { pipe: u32, pass: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
+priv struct View { pipe: u32, pass: u32, clip: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
 
 // What tsl.textureSource(number) reads. PRD-015 adds the textures of the app.
 @derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {} }
 priv const SOURCE_SHADOW: u32 = 1
+priv const SOURCE_MOMENTS: u32 = 2
 
 // Meshes with the same geometry and variant are one draw. `geometry` is the index count of a pooled geometry, with
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
 // draws alone: an instanced mesh and a mesh with render callbacks.
-@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u32, node: u32 }
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32 }
 priv const POOL_BIT: u32 = 0x80000000
 // A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {} }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -138,6 +139,8 @@ struct GpuCache {
     stage: Stage = Stage {}
     // By the slot of the geometry. A disposed geometry gives its slot to the next one.
     geometries: Vec<GeometryGpu> = []
+    // How many of them are known, for renderer.info.
+    held: u32 = 0
     // The attribute changes that the rows have. True when a drawn attribute has a dynamic usage.
     changesSeen: u32 = 0
     dynamic: bool = false
@@ -169,6 +172,8 @@ struct GpuCache {
     batches: Vec<Batch> = []
     numbers: Map<BatchKey, u32> = Map.new<BatchKey, u32>()
     memos: Vec<Memo> = []
+    // The clip planes of a pass as shader values.
+    planes: Vec<tsl.Node> = []
     // Grows when a batch or a material number becomes free.
     epoch: u32 = 1
     // World matrices as f32 and four numbers, by the index of the node in the store, and their GPU copy.
@@ -187,16 +192,51 @@ struct GpuCache {
     sources: Vec<Source> = []
     // Grows when a source changes.
     sourced: u32 = 1
-    shadowMap: gpu.Texture = gpu.Texture {}
-    shadowViews: Vec<gpu.TextureView> = []
-    shadowSize: u32 = 0
+    shadows: ShadowMaps = ShadowMaps {}
+    // The tables of the rectangle lights, see ../lights/ltc.blood.
+    tables: Vec<f32> = []
     nodes: Option<ShaderNodes> = .None
+    // For each renderer with GPU work, by its number minus one: true while the number is in use.
+    slots: Vec<bool> = []
+    // The renderer of the current passes. It owns their kernels, storage buffers and queries.
+    owner: u32 = 0
+    // The picture that goes to the canvas at the end of this frame.
+    shown: gpu.Texture = gpu.Texture {}
+    shownSize: [u32; 2] = [0, 0]
+    // The content of the storage buffers by the number of their attribute, the number of each tsl.instancedArray node,
+    // and the buffers of each renderer.
+    storages: Vec<StorageGpu> = []
+    arrays: Map<u32, u32> = Map.new<u32, u32>()
+    copies: Vec<Vec<StorageCopy>> = []
+    // Grows when a storage buffer goes away.
+    storageEpoch: u32 = 1
+    kernels: Vec<Kernel> = []
+    hides: Vec<Queries<Object3D>> = []
+    sights: Vec<Sight> = []
+    // The place in sights and the number of the render call that opens queries now.
+    turn: [u32; 2] = [0, 0]
+    // Pairs of a query and a measurement.
+    clocks: Vec<Queries<[u32; 2]>> = []
+    timers: Vec<TimerGpu> = []
+    measures: Vec<Measure> = []
+    // How many timers run.
+    timing: u32 = 0
+    // The addresses of the readback buffers in use.
+    readbacks: Vec<u64> = []
     scratch: Vec<u32> = []
 }
 
 priv fn cacheRef() -> std.web.Ref<GpuCache> {
     if gpu.cache() == 0 { gpu.setCache(std.web.Ref.new(GpuCache {}).id()) }
     std.web.Ref.from_id<GpuCache>(gpu.cache())
+}
+
+// The number of a renderer.
+fn GpuCache.openSlot(mut c: GpuCache) -> u32 {
+    for i: u64 in 0..c.slots.len() { if !c.slots[i] { c.slots[i] = true; return i.to_u32()+1 } }
+    c.slots.push(true)
+    c.copies.push([])
+    c.slots.len().to_u32()
 }
 
 // ---------- writes ----------
@@ -240,6 +280,7 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
     if c.geometries[at].stale { c.renew(at) }
     if !c.geometries[at].known {
         let g = GeometryGpu { known: true, id: geometry.id }
+        c.held += 1
         if loaded(geometry) is .Some(data) {
             data.edit { d =>
                 g.x = d.center.x
@@ -370,6 +411,7 @@ fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -
 // Sets the old copy aside until the render ends, and makes the next draw start a new batch.
 fn GpuCache.renew(mut c: GpuCache, at: u64) {
     let id = c.geometries[at].id
+    if c.geometries[at].known { c.held -= 1 }
     c.retired.push(std.mem.take(mut c.geometries[at]))
     for b in c.batches { if b.key.geometry == id { let _ = c.numbers.remove(b.key) } }
     c.epoch += 1
@@ -516,12 +558,14 @@ fn GpuCache.release(mut c: GpuCache, gone: Release) {
             put64(gone.id+16, 0)
             if held != 0 { c.release(Release { kind: INSTANCES_GONE, id: held }) }
         }
-        _ => c.releaseAll()
+        // The id is the number of the renderer. The others make the shared objects again at their next draw.
+        _ => c.releaseAll(gone.id.to_u32())
     }
 }
 // r188 BufferGeometry.dispose frees the GPU copy. The geometry stays usable, and the next draw uploads it again.
 fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
     if at >= c.geometries.len() || !c.geometries[at].known { return }
+    c.held -= 1
     let old = std.mem.take(mut c.geometries[at])
     c.scrap(old.vertices, old.indices, old.pooled, [old.vertexAt, old.words])
     c.forgetBatches()
@@ -646,7 +690,7 @@ fn GpuCache.rowsLayout(mut c: GpuCache, second: bool) -> gpu.BindGroupLayout {
     }
     c.rowsLayouts[i]
 }
-fn GpuCache.rowsGroup(mut c: GpuCache, variant: u32) -> gpu.BindGroup {
+fn GpuCache.rowsGroup(mut c: GpuCache, variant: u64) -> gpu.BindGroup {
     let i: u64 = if variant & V_SKINNED != 0 { 1 } else if variant & V_POOLED != 0 { 2 } else { 0 }
     if c.rowsGroups[i].id == 0 {
         let entries: Vec<gpu.BindGroupEntry> = [gpu.BindGroupEntry { binding: 0, resource: c.rowBuffer.id }]
@@ -659,7 +703,7 @@ fn GpuCache.rowsGroup(mut c: GpuCache, variant: u32) -> gpu.BindGroup {
 
 // ---------- the end ----------
 // r188 Renderer.dispose. Objects of the app stay usable with a new renderer.
-fn GpuCache.releaseAll(mut c: GpuCache) {
+fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
     for at: u64 in 0..c.geometries.len() { c.dropGeometry(at) }
     c.pool.clear()
     c.poolFree.clear()
@@ -692,6 +736,16 @@ fn GpuCache.releaseAll(mut c: GpuCache) {
     c.rowBuffer = gpu.Buffer {}
     c.bones.free()
     for i: u64 in 0..c.orders.len() { c.orders[i].free() }
-    c.dropShadow()
+    for index: u32 in 0..get64(nodeStore()+USED).to_u32() {
+        let part = get64(cell(nodeAt(index), PART, 8))
+        if part == 0 || !hasState(nodeAt(index), INSTANCED) || get64(part+16) == 0 { continue }
+        c.release(Release { kind: INSTANCES_GONE, id: get64(part+16) })
+        put64(part+16, 0)
+    }
+    c.dropShadows()
     c.forgetBatches()
+    if owner == 0 { return }
+    c.dropCompute(owner)
+    c.dropQueries(owner)
+    c.slots[(owner-1).to_u64()] = false
 }

@@ -1,0 +1,158 @@
+// PRD-003 AC-6: renderer.compute(), the storage attributes and the readback, against r188 on one adapter.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { browser } from './reference/browser.mjs'
+
+const root = mkdtempSync(join(tmpdir(), 'compute-'))
+try {
+  execFileSync('tools/runtime/build', ['test/compute', 'compute_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
+  symlinkSync(resolve('host'), join(root, 'host'))
+  symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
+  await browser(root, async page => {
+    const cases = await page.evaluate(compare)
+    for (const { kind, ours, theirs } of cases) {
+      assert.deepEqual(ours.facts, theirs.facts, `case ${kind}: facts`)
+      assert.equal(ours.early, 0, `case ${kind}: the second read is ready before the GPU wrote it`)
+      for (const name of ['all', 'part', 'first', 'again']) {
+        assert.equal(ours[name].length, theirs[name].length, `case ${kind}: length of ${name}`)
+        ours[name].forEach((v, i) => assert(Math.abs(v - theirs[name][i]) <= 1e-5 * Math.max(1, Math.abs(v)), `case ${kind}: ${name}[${i}] is ${v}, r188 has ${theirs[name][i]}`))
+      }
+      assert(ours.all.some(v => v !== ours.all[0]), `case ${kind}: no content`)
+      assert.notDeepEqual(ours.part, ours.all.slice(4, 12), `case ${kind}: the second read has the content of the first one`)
+      assert.notDeepEqual(ours.again, ours.first, `case ${kind}: the read in the frame of an arrival has the old content`)
+      assert.equal(ours.live, 0, `case ${kind}: GPU objects after dispose()`)
+    }
+    console.log(`${cases.length} compute cases match r188 after 100 dispatches each`)
+  })
+} finally { rmSync(root, { recursive: true, force: true }) }
+
+// Runs in the page.
+async function compare() {
+  const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
+  const { executor } = await import('/host/web/gpu/exec.js')
+  const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
+  e.__wasm_call_ctors()
+  const LIMIT = 300, out = e.blood_alloc(LIMIT * 4, 16), errors = []
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  device.onuncapturederror = event => errors.push(event.error.message)
+  const integer = kind => kind === 2 || kind === 3 || kind === 5
+  const typed = (kind, buffer) => [...new (integer(kind) ? Uint32Array : Float32Array)(buffer)]
+
+  async function ours(kind) {
+    let records = []
+    const exec = executor(device, document.createElement('canvas'), e.memory, (code, payload) => records.push([code, payload.length + 2, ...payload]), text => errors.push(`case ${kind}: ${text}`))
+    const app = e.make(kind)
+    async function draw(read) {
+      const input = records.flat()
+      records = []
+      if (input.length) new Uint32Array(e.memory.buffer, out).set([0x4e494254, input.length + 2, ...input])
+      if (e.draw(app, read, out, LIMIT) !== 16) throw Error('The frame does not fit')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    }
+    async function wait() {
+      for (let n = 0; n < 100; n++) {
+        await device.queue.onSubmittedWorkDone()
+        await new Promise(done => setTimeout(done, 5))
+        await draw(3)
+        const count = e.words(app, out, LIMIT)
+        if (count) return typed(kind, e.memory.buffer.slice(out, out + count * 4))
+      }
+      throw Error('No readback')
+    }
+    for (let i = 0; i < 99; i++) await draw(0)
+    await draw(1)
+    const all = await wait()
+    await draw(2)
+    const part = await wait()
+    await draw(1)
+    let first = []
+    for (let n = 0; n < 100 && !first.length; n++) {
+      await device.queue.onSubmittedWorkDone()
+      await new Promise(done => setTimeout(done, 5))
+      await draw(4)
+      first = typed(kind, e.memory.buffer.slice(out, out + e.first(app, out, LIMIT) * 4))
+    }
+    const early = e.words(app, out, LIMIT)
+    const again = early ? [] : await wait()
+    const facts = [...new Uint32Array(e.memory.buffer, out, e.facts(app, out, LIMIT))]
+    e.finish(app, out, LIMIT)
+    await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    const live = exec.live()
+    exec.dispose()
+    return { all, part, first, early, again, facts, live }
+  }
+  async function theirs(kind) {
+    const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
+    await renderer.init()
+    const numbers = count => Float32Array.from({ length: count }, (_, i) => i * 0.5)
+    const speed = T.uniform(0.25), i = T.instanceIndex, nodes = []
+    const data = kind === 1 ? new THREE.StorageBufferAttribute(numbers(192), 3) : kind === 5 ? new THREE.StorageInstancedBufferAttribute(16, 1, Uint32Array) : new THREE.StorageBufferAttribute(numbers(256), 4)
+    const list = T.instancedArray(64, 'uint')
+    let target = kind === 2 || kind === 3 ? list.value : data
+    if (kind === 0 || kind === 4 || kind === 6) {
+      const place = T.storage(data, 'vec4', data.count)
+      nodes.push(T.Fn(() => { place.element(i).assign(place.element(i).mul(1.01).add(speed)) })().compute(64))
+    }
+    if (kind === 1) {
+      const place = T.storage(data, 'vec3', data.count)
+      nodes.push(T.Fn(() => { place.element(i).assign(place.element(i).add(speed)) })().compute(64))
+    }
+    if (kind === 2) {
+      nodes.push(T.Fn(() => { list.element(i).assign(list.element(i).add(i).add(T.uint(1))) })().compute(64))
+      nodes.push(T.Fn(() => { list.element(i).assign(list.element(i).mul(T.uint(3))) })().compute(32))
+    }
+    if (kind === 3) nodes.push(T.Fn(() => { list.element(i).addAssign(T.uint(5)) })().computeKernel([8]))
+    if (kind === 5) {
+      const count = T.storage(data, 'uint', data.count).toAtomic()
+      nodes.push(T.Fn(() => { T.atomicAdd(count.element(i), T.uint(1)) })().compute(new THREE.IndirectStorageBufferAttribute(Uint32Array.of(3, 1, 1), 1), [4]))
+    }
+    let frames = 0
+    const other = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
+    await other.init()
+    async function draw() {
+      frames++
+      speed.value = frames * 0.125
+      if (kind === 3) renderer.compute(nodes[0], [2, 2])
+      else if (kind === 4) {
+        await renderer.compileComputeAsync(nodes)
+        renderer.compute(nodes)
+        if (frames === 3) { data.array.set(numbers(128)); data.needsUpdate = true }
+        await renderer.computeAsync(nodes[0])
+      } else renderer.compute(nodes)
+      if (kind === 6 && frames < 50) other.compute(nodes)
+      if (kind === 6 && frames === 50) await other.dispose()
+    }
+    const readback = new THREE.ReadbackBuffer(1024)
+    readback.name = 'result'
+    for (let n = 0; n < 100; n++) await draw()
+    await renderer.getArrayBufferAsync(target, readback)
+    const all = typed(kind, readback.buffer.slice())
+    readback.release()
+    await draw()
+    await renderer.getArrayBufferAsync(target, readback, 16, 32)
+    const part = typed(kind, readback.buffer.slice())
+    readback.release()
+    const more = []
+    for (let n = 0; n < 2; n++) {
+      await draw()
+      await renderer.getArrayBufferAsync(target, readback)
+      more.push(typed(kind, readback.buffer.slice()))
+      readback.release()
+    }
+    const grid = new THREE.IndirectStorageBufferAttribute(3, 1), each = new THREE.StorageInstancedBufferAttribute(3, 4), flat = new THREE.StorageBufferAttribute(7, 2)
+    const facts = [flat.isStorageBufferAttribute, grid.isStorageBufferAttribute, grid.isIndirectStorageBufferAttribute, each.isStorageInstancedBufferAttribute, readback.isReadbackBuffer,
+      readback.name === 'result', flat.count, flat.itemSize, each.count, each.itemSize, readback.maxByteLength, renderer.info.calls, renderer.info.compute.calls].map(Number)
+    readback.dispose()
+    await renderer.dispose()
+    if (kind !== 6) await other.dispose()
+    return { all, part, first: more[0], again: more[1], facts }
+  }
+  const cases = []
+  for (let kind = 0; kind < 7; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  device.destroy()
+  if (errors.length) throw Error(errors.join('\n'))
+  return cases
+}

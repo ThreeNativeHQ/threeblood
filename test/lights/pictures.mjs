@@ -1,0 +1,332 @@
+// The light and shadow pictures against r188, in one page. The Blood side of the scenes is ./pictures.blood.
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+export const LIGHTS = ['ambient', 'hemisphere', 'directional', 'point', 'point decay 1', 'spot', 'spot sharp', 'rectangle', 'projector', 'sun', 'projector wide', 'many', 'in a group', 'layers', 'no lighting', 'empty grid']
+export const SHADOWS = ['directional', 'spot', 'point', 'cascades', 'sun', 'projector', 'settings', 'several', 'autoUpdate', 'point settings']
+export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
+// Case 21 with a render call in a callback. r188 has the same picture without it.
+const NESTED = 61
+const FRAMES = 9
+
+// The same scenes as an app of the native host. The time of the frame selects the scene.
+export function nativeApp(root) {
+  const app = join(root, 'pictures')
+  mkdirSync(app)
+  const source = readFileSync('test/lights/pictures.blood', 'utf8')
+  writeFileSync(join(app, 'package.blood'), `Package {
+    name: "pictures"
+    src: "."
+    entry: "pictures.start"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+  writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export(')).replace('namespace lights_test', 'namespace pictures') + `
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openPicture(0) }
+pub fn resize(mut app: App, width: f64, height: f64) { app.renderer.setSize(width, height) }
+pub fn animate(mut app: App, time: f64) {
+    let kind = (time/1000.0).to_u32()
+    if app.frames == 0 && kind != app.kind { app = openPicture(kind) }
+    step(mut app)
+}
+`)
+  execFileSync('tools/native/build', [app, join(root, 'native')], { stdio: 'inherit', timeout: 600000 })
+}
+function nativePicture(root, kind, frames) {
+  const out = join(root, 'native', 'out.png')
+  const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+    env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(frames), STRESS_OUT: out } })
+  assert.equal(run.status, 0, run.stderr || String(run.signal))
+  assert.doesNotMatch(run.stderr, /error/i)
+  return readFileSync(out).toString('base64')
+}
+
+export async function pictures(page, root) {
+  const build = '/node_modules/three/build/three.webgpu.js'
+  await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
+  await page.evaluate(setup)
+  const only = process.env.KIND?.split(',').map(Number)
+  const kinds = [...LIGHTS.keys(), ...TYPES.flatMap((_, t) => SHADOWS.map((_, i) => 20 + t * 10 + i)), NESTED].filter(kind => !only || only.includes(kind))
+  const failures = []
+  for (const kind of kinds) {
+    const name = kind === NESTED ? 'nested call' : kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`
+    const { shares, draws, live, errors, images } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
+    // Within 2 levels for the lights, and within 8 levels for the shadows.
+    const limit = kind < 20 ? 0.999 : 0.99
+    const worst = Math.min(...shares)
+    console.log(`${String(kind).padStart(2)} ${name.padEnd(24)} ${(worst * 100).toFixed(3)}%  shadow draws ${draws.join(' ')}`)
+    if (images) {
+      mkdirSync(process.env.CAPTURE, { recursive: true })
+      images.forEach((url, i) => writeFileSync(resolve(process.env.CAPTURE, `${kind}-${Math.floor(i / 2)}-${i % 2 ? 'r188' : 'blood'}.png`), Buffer.from(url.split(',')[1], 'base64')))
+    }
+    // Moving casters over the casters that stay, then the last frame.
+    const native = []
+    for (const frames of [4, FRAMES]) native.push(await page.evaluate(([png, frame, levels]) => window.compare(png, frame, levels), [nativePicture(root, kind, frames), frames - 1, kind < 20 ? 2 : 8]))
+    console.log(`   native ${native.map(s => (s * 100).toFixed(3) + '%').join(' ')}`)
+    if (Math.min(...native) < limit) failures.push(`${name}: native ${native.join(' ')}`)
+    if (errors.length) failures.push(`${name}: ${errors.slice(0, 3).join('\n')}`)
+    if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
+    if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
+    if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
+    else if (kind !== NESTED && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    // The second frame with the same moving caster copies the casters that stay.
+    if (kind >= 20 && kind !== NESTED && kind % 10 !== 8 && draws[3] > draws[2] / 2) failures.push(`${name}: one moving caster draws ${draws[3]} casters`)
+    if (kind === 23 && draws[8] <= 6) failures.push(`${name}: a new type of shadow map keeps the casters of the old one`)
+    // Three cascades and one caster that moved: at most one copy and one draw each.
+    if (kind >= 20 && kind % 10 === 3 && draws[7] > 6) failures.push(`${name}: a small move of the camera draws ${draws[7]} casters`)
+  }
+  assert.deepEqual(failures, [])
+  const { counts, grew, errors } = await page.evaluate(() => window.churn(600))
+  assert.deepEqual(errors, [])
+  assert.equal(grew, 0, 'lights with shadows grow the memory')
+  assert.deepEqual([...new Set(counts)], [counts[0]], 'lights with shadows leave GPU objects')
+  console.log(`600 frames with a new light and shadow each keep ${counts[0]} live GPU objects`)
+  return kinds.length
+}
+
+// Runs in the page.
+async function setup() {
+  const THREE = await import('/node_modules/three/build/three.webgpu.js')
+  const addon = path => import('/node_modules/three/examples/jsm/' + path)
+  const { CSMShadowNode } = await addon('csm/CSMShadowNode.js')
+  const { LightProbeGrid } = await addon('lighting/LightProbeGrid.js')
+  const { SunLight } = await addon('lights/SunLight.js')
+  const { SunLightNode } = await addon('lights/SunLightNode.js')
+  const { RectAreaLightTexturesLib } = await addon('lights/RectAreaLightTexturesLib.js')
+  THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init())
+  const { executor } = await import('/host/web/gpu/exec.js')
+  const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
+  e.__wasm_call_ctors()
+  const out = e.blood_alloc(1024, 16)
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  let errors = []
+  device.onuncapturederror = event => errors.push(event.error.message)
+  // Counts what goes into the passes without a color.
+  let drawn = 0
+  const depth = new WeakSet(), begin = GPUCommandEncoder.prototype.beginRenderPass
+  GPUCommandEncoder.prototype.beginRenderPass = function (d) { const pass = begin.call(this, d); if (![...d.colorAttachments].length) depth.add(pass); return pass }
+  for (const name of ['draw', 'drawIndexed']) {
+    const draw = GPURenderPassEncoder.prototype[name]
+    GPURenderPassEncoder.prototype[name] = function (...args) { if (depth.has(this)) drawn += args[1] ?? 1; return draw.apply(this, args) }
+  }
+  const read = (canvas, images) => {
+    const copy = document.createElement('canvas')
+    copy.width = canvas.width
+    copy.height = canvas.height
+    const context = copy.getContext('2d', { willReadFrequently: true })
+    context.drawImage(canvas, 0, 0)
+    images?.push(copy.toDataURL())
+    return context.getImageData(0, 0, canvas.width, canvas.height).data
+  }
+
+  function ball(radius) {
+    const positions = [], normals = [], index = []
+    for (let j = 0; j < 17; j++) for (let i = 0; i < 25; i++) {
+      const a = i / 24 * 2 * Math.PI, b = j / 16 * Math.PI
+      for (const v of [-Math.cos(a) * Math.sin(b), Math.cos(b), Math.sin(a) * Math.sin(b)]) { positions.push(v * radius); normals.push(v) }
+      if (i < 24 && j < 16) {
+        const k = j * 25 + i
+        if (j !== 0) index.push(k + 1, k, k + 26)
+        if (j !== 15) index.push(k, k + 25, k + 26)
+      }
+    }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+    g.setIndex(index)
+    return g
+  }
+  const at = (light, x, y, z) => { light.position.set(x, y, z); return light }
+  const cast = (light, size) => { light.castShadow = true; light.shadow.mapSize.set(size, size); light.shadow.bias = -0.002; return light }
+  const box = (light, size) => { Object.assign(light.shadow.camera, { left: -size, right: size, top: size, bottom: -size, near: 1, far: 30 }); return light }
+  const directional = () => at(new THREE.DirectionalLight(0xffeedd, 3), 4, 7, 3)
+  const point = () => at(new THREE.PointLight(0xffddaa, 40, 12), 1, 3.5, 1.5)
+  const spot = penumbra => at(new THREE.SpotLight(0xddeeff, 120, 20, 0.5, penumbra), -3, 6, 3)
+  const projector = () => at(new THREE.ProjectorLight(0xddffee, 120, 20, 0.5, 0.4), -3, 6, 3)
+  const sun = () => at(new SunLight(0xffeedd, 3), 4, 7, 3)
+  const rect = () => { const light = at(new THREE.RectAreaLight(0xffffff, 8, 3, 2), -1, 2.5, 4); light.lookAt(0, 0.5, 0); return light }
+
+  function lights(kind, scene) {
+    const add = light => { scene.add(light); return light }
+    let l
+    if (kind >= 20) {
+      add(new THREE.AmbientLight(0xffffff, 0.3))
+      switch (kind % 10) {
+        case 0: return add(box(cast(directional(), 512), 8))
+        case 1: l = add(cast(spot(0.3), 512)); l.shadow.normalBias = 0.02; return l
+        case 2: return add(cast(point(), 256))
+        case 3: {
+          l = add(cast(directional(), 512))
+          l.shadow.shadowNode = new CSMShadowNode(l, { cascades: 3, maxFar: 30, mode: 'custom', lightMargin: 20, customSplitsCallback: (n, near, far, target) => target.push(0.15, 0.4, 1) })
+          return l
+        }
+        case 4: l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l
+        case 5: return add(cast(projector(), 512))
+        case 6:
+          l = add(box(cast(directional(), 512), 8))
+          l.shadow.mapSize.set(512, 256)
+          Object.assign(l.shadow, { radius: 3, intensity: 0.6, normalBias: 0.05, blurSamples: 5 })
+          return l
+        case 7:
+          add(new THREE.HemisphereLight(0x88aaff, 0x443322, 0.5))
+          add(cast(spot(0.3), 256))
+          add(new THREE.PointLight(0xff4422, 10))
+          add(cast(point(), 128))
+          return add(box(cast(directional(), 512), 8))
+        case 8: l = add(box(cast(directional(), 512), 8)); l.shadow.autoUpdate = false; l.shadow.needsUpdate = true; return l
+        default: l = add(cast(point(), 256)); l.shadow.radius = 4; l.shadow.intensity = 0.5; return l
+      }
+    }
+    switch (kind) {
+      case 0: return add(new THREE.AmbientLight(0x8899aa, 2))
+      case 1: return add(at(new THREE.HemisphereLight(0x88aaff, 0x664422, 2.5), 0.3, 1, 0.2))
+      case 2: return add(directional())
+      case 3: return add(point())
+      case 4: return add(at(new THREE.PointLight(0xffddaa, 12, 0, 1), 1, 3.5, 1.5))
+      case 5: return add(spot(0.3))
+      case 6: return add(spot(0))
+      case 7: return add(rect())
+      case 8: return add(projector())
+      case 9: return add(sun())
+      case 10: l = add(projector()); l.aspect = 1.7; l.penumbra = 1; return l
+      case 11:
+        for (let i = 0; i < 20; i++) add(at(new THREE.PointLight(0x446688 + i * 0x0a0400, 3, 6), i % 5 * 2 - 4, 1.2, Math.floor(i / 5) * 2 - 3))
+        add(new THREE.LightProbe())
+        add(new THREE.AmbientLight(0x112233, 1))
+        add(new THREE.HemisphereLight(0x88aaff, 0x664422, 0.5))
+        add(at(new THREE.HemisphereLight(0x331100, 0x001133, 1), 1, 0, 0))
+        add(rect())
+        add(spot(0.5))
+        add(new THREE.AmbientLight(0x221100, 1))
+        return add(directional())
+      case 12: {
+        const group = new THREE.Group()
+        group.position.set(1, 0.5, 0)
+        group.rotation.y = 0.6
+        scene.add(group)
+        l = spot(0.3)
+        l.target.position.set(1, 0, 1)
+        group.add(l)
+        scene.add(l.target)
+        return l
+      }
+      case 14: add(directional()); return add(new THREE.AmbientLight(0xffffff, 0.4))
+      case 15: add(new LightProbeGrid(6, 4, 6, 2, 2, 2)); return add(directional())
+      default:
+        add(directional()).layers.set(1)
+        add(point()).visible = false
+        return add(new THREE.AmbientLight(0xffffff, 0.4))
+    }
+  }
+
+  async function open(kind) {
+    const canvas = document.createElement('canvas')
+    const renderer = new THREE.WebGPURenderer({ canvas, antialias: false })
+    renderer.library.addLight(SunLightNode, SunLight)
+    await renderer.init()
+    renderer.setSize(256, 256)
+    renderer.setClearColor(0x204060, 1)
+    renderer.shadowMap.enabled = kind >= 20
+    renderer.lighting = new THREE.Lighting()
+    renderer.lighting.enabled = kind !== 14
+    renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 60)
+    camera.position.set(4, 4, 7)
+    camera.lookAt(0, 0.5, 0)
+    const put = (geometry, color, roughness, metalness, x, y, z) => {
+      const node = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness, metalness }))
+      node.position.set(x, y, z)
+      node.castShadow = node.receiveShadow = true
+      scene.add(node)
+      return node
+    }
+    put(new THREE.BoxGeometry(14, 0.2, 14), 0xcccccc, 0.8, 0, 0, -0.1, 0)
+    const wall = put(new THREE.BoxGeometry(0.6, 2.4, 1.6), 0xcc4422, 0.6, 0, -1.8, 1.2, -0.6)
+    wall.rotation.y = 0.5
+    put(ball(0.8), 0xddbb66, 0.25, 1, 1.6, 0.8, -0.8)
+    put(ball(0.6), 0x3366cc, 0.4, 0, -0.2, 0.6, 1.6)
+    const mover = put(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0x44aa66, 1, 0, 0.4, 1.4, 0)
+    const light = lights(kind, scene)
+    let frames = 0
+    return {
+      canvas, renderer,
+      step() {
+        if (frames === 2 || frames === 3) { mover.position.x = 0.4 + frames * 0.3; mover.rotation.y = frames * 0.2 }
+        if (frames === 4) { wall.visible = false; if (kind % 10 === 8 && kind >= 20) light.shadow.needsUpdate = true }
+        if (frames === 5) { light.position.x += 0.7; camera.position.x = 3 }
+        if (frames === 7) camera.position.x = 3.01
+        if (frames === 8) { camera.position.x = 3.02; if (kind === 23) renderer.shadowMap.type = THREE.VSMShadowMap }
+        frames++
+        renderer.render(scene, camera)
+      }
+    }
+  }
+
+  // The share of pixels of a PNG that are within `levels` of the r188 picture of a frame of the last run.
+  let kept = []
+  window.compare = async (png, frame, levels) => {
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + png
+    await image.decode()
+    const a = read(image), b = kept[frame]
+    if (a.length !== b.length) return 0
+    let same = 0
+    for (let p = 0; p < a.length; p += 4) if (Math.max(Math.abs(a[p] - b[p]), Math.abs(a[p + 1] - b[p + 1]), Math.abs(a[p + 2] - b[p + 2])) <= levels) same++
+    return same / (a.length / 4)
+  }
+  window.churn = async frames => {
+    errors = []
+    const exec = executor(device, document.createElement('canvas'), e.memory, () => {}, text => errors.push(text)), app = e.make(60), counts = []
+    let bytes = 0
+    for (let i = 0; i < frames; i++) {
+      if (e.step(app, out, 16) !== 16) throw Error('The frame does not fit')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+      // After four rounds all pipelines and the largest maps exist. A round has 12 lights.
+      if (i === 47) bytes = e.memory.buffer.byteLength
+      if (i > 47 && i % 12 === 11) counts.push(exec.live())
+    }
+    const grew = e.memory.buffer.byteLength - bytes
+    e.finish(app, out, 16)
+    exec.dispose()
+    return { counts, grew, errors }
+  }
+  window.run = async (kind, frames, keep) => {
+    errors = []
+    const canvas = document.createElement('canvas')
+    const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
+    const send = async (name, app) => {
+      if (e[name](app, out, 16) !== 16) throw Error('The frame does not fit')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    }
+    const app = e.make(kind), theirs = await open(kind)
+    kept = []
+    const shares = [], draws = [], images = keep ? [] : null
+    for (let i = 0; i < frames; i++) {
+      drawn = 0
+      await send('step', app)
+      draws.push(drawn)
+      const a = read(canvas, images)
+      // r188 updates a shadow one time for each animation frame, and its own loop counts them.
+      theirs.renderer._animation.updateFrame()
+      theirs.step()
+      const b = read(theirs.canvas, images)
+      kept.push(b)
+      let same = 0, colors = new Set()
+      for (let p = 0; p < a.length; p += 4) {
+        const delta = Math.max(Math.abs(a[p] - b[p]), Math.abs(a[p + 1] - b[p + 1]), Math.abs(a[p + 2] - b[p + 2]), Math.abs(a[p + 3] - b[p + 3]))
+        if (delta <= (kind < 20 ? 2 : 8)) same++
+        colors.add(b[p] << 16 | b[p + 1] << 8 | b[p + 2])
+      }
+      if (colors.size < 50 && kind !== 14) errors.push(`r188 picture ${i} has only ${colors.size} colors`)
+      shares.push(a.length === b.length ? same / (a.length / 4) : 0)
+    }
+    await send('finish', app)
+    const live = exec.live()
+    exec.dispose()
+    await theirs.renderer.dispose()
+    return { shares, draws, live, errors, images }
+  }
+}
