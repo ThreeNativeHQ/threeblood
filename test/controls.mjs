@@ -1,0 +1,1175 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as THREE from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { FirstPersonControls } from 'three/examples/jsm/controls/FirstPersonControls.js'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import { input as hostInput } from '../host/web/input.js'
+import { browser } from './reference/browser.mjs'
+
+const temp = mkdtempSync(join(tmpdir(), 'threeblood-controls-'))
+let module
+let wasmBytes
+try {
+  const wasm = join(temp, 'controls.wasm')
+  execFileSync('tools/runtime/build', ['test/controls', 'controls_test.root', wasm], { stdio: 'inherit' })
+  wasmBytes = readFileSync(wasm)
+  module = await WebAssembly.compile(wasmBytes)
+} finally { rmSync(temp, { recursive: true }) }
+
+async function engine() {
+  const { exports } = await WebAssembly.instantiate(module)
+  exports.__wasm_call_ctors()
+  return exports
+}
+const e = await engine()
+
+// --- fake DOM for r188 controls in Node ---
+function makeDom() {
+  const elementListeners = new Map()
+  const documentListeners = new Map()
+  const windowListeners = new Map()
+  const rect = { left: 0, top: 0, width: 800, height: 600 }
+  function add(map, type, fn, options) {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
+    if (!map.has(type)) map.set(type, [])
+    const list = map.get(type)
+    if (!list.some(entry => entry.fn === fn && entry.capture === capture)) list.push({ fn, capture })
+  }
+  function remove(map, type, fn, options) {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
+    const list = map.get(type)
+    if (!list) return
+    const index = list.findIndex(entry => entry.fn === fn && entry.capture === capture)
+    if (index >= 0) list.splice(index, 1)
+  }
+  const document = {
+    pointerLockElement: null,
+    addEventListener: (type, fn, options) => add(documentListeners, type, fn, options),
+    removeEventListener: (type, fn, options) => remove(documentListeners, type, fn, options),
+  }
+  const element = {
+    ownerDocument: document,
+    style: {},
+    clientWidth: rect.width,
+    clientHeight: rect.height,
+    getBoundingClientRect: () => ({ left: rect.left, top: rect.top, width: rect.width, height: rect.height, right: rect.left + rect.width, bottom: rect.top + rect.height }),
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    focus() {},
+    addEventListener: (type, fn, options) => add(elementListeners, type, fn, options),
+    removeEventListener: (type, fn, options) => remove(elementListeners, type, fn, options),
+  }
+  const windowObject = {
+    addEventListener: (type, fn, options) => add(windowListeners, type, fn, options),
+    removeEventListener: (type, fn, options) => remove(windowListeners, type, fn, options),
+  }
+  function fire(map, type, event, captureOnly = null) {
+    for (const entry of [...(map.get(type) || [])]) {
+      if (captureOnly !== null && entry.capture !== captureOnly) continue
+      entry.fn.call(element, event)
+    }
+  }
+  function setBox(left, top, width, height, clientWidth, clientHeight) {
+    rect.left = left; rect.top = top; rect.width = width; rect.height = height
+    element.clientWidth = clientWidth; element.clientHeight = clientHeight
+  }
+  function dispatch(event) {
+    if (event.kind === 16) { setBox(event.left, event.top, event.width, event.height, event.clientWidth, event.clientHeight); return }
+    if (event.kind === 17) { fire(elementListeners, 'pointerdown', event); return }
+    if (event.kind === 18) { fire(elementListeners, 'pointermove', event); fire(documentListeners, 'pointermove', event); fire(windowListeners, 'pointermove', event); return }
+    if (event.kind === 19) { fire(elementListeners, 'pointerup', event); fire(documentListeners, 'pointerup', event); fire(windowListeners, 'pointerup', event); return }
+    if (event.kind === 20) { fire(elementListeners, 'pointercancel', event); fire(documentListeners, 'pointercancel', event); fire(windowListeners, 'pointercancel', event); return }
+    if (event.kind === 21) { fire(elementListeners, 'wheel', event); return }
+    if (event.kind === 22) {
+      fire(documentListeners, 'keydown', event, true)
+      fire(elementListeners, 'keydown', event)
+      fire(windowListeners, 'keydown', event)
+      return
+    }
+    if (event.kind === 23) {
+      fire(documentListeners, 'keyup', event, true)
+      fire(elementListeners, 'keyup', event)
+      fire(windowListeners, 'keyup', event)
+      return
+    }
+    if (event.kind === 24) { fire(elementListeners, 'contextmenu', event); return }
+  }
+  globalThis.window = windowObject
+  globalThis.document = document
+  return { element, document, window: windowObject, setBox, dispatch, elementListeners, documentListeners, windowListeners }
+}
+
+function domEvent(event) {
+  const mods = {
+    ctrlKey: Boolean(event.modifiers & 1), shiftKey: Boolean(event.modifiers & 2),
+    altKey: Boolean(event.modifiers & 4), metaKey: Boolean(event.modifiers & 8),
+  }
+  const base = { ...mods, preventDefault() { this.defaultPrevented = true }, defaultPrevented: false }
+  if (event.kind >= 17 && event.kind <= 20) {
+    return { ...base, pointerId: event.id, pointerType: event.pointerType, button: event.button,
+      clientX: event.clientX, clientY: event.clientY, pageX: event.pageX, pageY: event.pageY }
+  }
+  if (event.kind === 21) return { ...base, deltaMode: event.deltaMode, deltaX: event.deltaX, deltaY: event.deltaY, deltaZ: event.deltaZ, clientX: event.clientX, clientY: event.clientY }
+  if (event.kind === 22 || event.kind === 23) return { ...base, code: event.code, key: event.key, repeat: Boolean(event.repeat) }
+  if (event.kind === 24) return { ...base, clientX: event.clientX, clientY: event.clientY }
+}
+
+// --- frame input record encoding for the Blood app ---
+const f64buffer = new ArrayBuffer(8)
+const f64view = new DataView(f64buffer)
+function real(value) {
+  f64view.setFloat64(0, value, true)
+  return [f64view.getUint32(0, true), f64view.getUint32(4, true)]
+}
+function textWords(text) {
+  const bytes = new TextEncoder().encode(text)
+  const words = [bytes.length]
+  for (let i = 0; i < bytes.length; i += 4) {
+    let word = 0
+    for (let j = 0; j < 4 && i + j < bytes.length; j++) word |= bytes[i + j] << (j * 8)
+    words.push(word >>> 0)
+  }
+  return words
+}
+function eventPayload(event) {
+  if (event.kind === 16) return [1, ...real(event.left), ...real(event.top), ...real(event.width), ...real(event.height), ...real(event.clientWidth), ...real(event.clientHeight)]
+  if (event.kind >= 17 && event.kind <= 20) {
+    const type = event.pointerType === 'touch' ? 2 : event.pointerType === 'pen' ? 1 : 0
+    return [event.id >>> 0, type, (event.button ?? -1) >>> 0, event.modifiers >>> 0,
+      ...real(event.clientX), ...real(event.clientY), ...real(event.pageX), ...real(event.pageY)]
+  }
+  if (event.kind === 21) return [event.modifiers >>> 0, event.deltaMode >>> 0, ...real(event.deltaX), ...real(event.deltaY), ...real(event.deltaZ), ...real(event.clientX), ...real(event.clientY)]
+  if (event.kind === 22 || event.kind === 23) return [event.modifiers >>> 0, event.repeat ? 1 : 0, ...textWords(event.code), ...textWords(event.key)]
+  if (event.kind === 24) return [event.modifiers >>> 0, ...real(event.clientX), ...real(event.clientY)]
+}
+function frameWords(events) {
+  const words = []
+  for (const event of events) {
+    const payload = eventPayload(event)
+    words.push(event.kind, payload.length + 2, ...payload)
+  }
+  return words
+}
+
+// --- Blood trace ---
+function readFloats(ptr, n) { return [...new Float64Array(e.memory.buffer, ptr, n)] }
+async function bloodOrbit(frames, flags) {
+  const values = [flags, frames.length]
+  for (const events of frames) {
+    const words = frameWords(events)
+    values.push(words.length, ...words.map(x => x >>> 0))
+  }
+  const inputPtr = e.blood_alloc(values.length * 8, 8)
+  new Float64Array(e.memory.buffer, inputPtr, values.length).set(values)
+  const outPtr = e.blood_alloc(frames.length * 15 * 8 + 64, 8)
+  const count = Number(e.orbit_script(inputPtr, values.length, outPtr, frames.length * 15 + 8))
+  const trace = readFloats(outPtr, count)
+  e.blood_free(inputPtr, values.length * 8)
+  e.blood_free(outPtr, frames.length * 15 * 8 + 64)
+  return trace
+}
+
+// --- r188 Orbit trace ---
+function orbitTrace(frames, flags) {
+  const dom = makeDom()
+  const ortho = Boolean(flags & 16)
+  const camera = ortho ? new THREE.OrthographicCamera(-4, 4, 3, -3, 0.1, 100) : new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1, 6)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  scene.updateMatrixWorld(true)
+  const controls = new OrbitControls(camera, dom.element)
+  controls.enableDamping = Boolean(flags & 1)
+  controls.zoomToCursor = Boolean(flags & 2)
+  controls.autoRotate = Boolean(flags & 4)
+  controls.screenSpacePanning = !(flags & 8)
+  controls.dampingFactor = 0.08
+  controls.minDistance = 2
+  controls.maxDistance = 12
+  controls.minPolarAngle = 0.2
+  controls.maxPolarAngle = 2.7
+  controls.minAzimuthAngle = -2.2
+  controls.maxAzimuthAngle = 2.2
+  controls.zoomSpeed = 1.2
+  controls.rotateSpeed = 0.8
+  controls.panSpeed = 0.7
+  controls.keyPanSpeed = 5
+  controls.keyRotateSpeed = 0.6
+  controls.autoRotateSpeed = 1.5
+  if (flags & 32) {
+    controls.keys = { LEFT: 'KeyJ', UP: 'KeyI', RIGHT: 'KeyL', BOTTOM: 'KeyK' }
+    controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.ROTATE }
+    controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE }
+  }
+  controls.listenToKeyEvents(dom.element)
+  const out = []
+  for (const events of frames) {
+    for (const event of events) {
+      if (event.kind === 16 || event.kind === 17 || event.kind === 18 || event.kind === 19 || event.kind === 20 || event.kind === 21 || event.kind === 22 || event.kind === 23 || event.kind === 24) {
+        dom.dispatch(event.kind === 16 ? event : { ...event, ...domEvent(event) })
+      }
+      if (event.kind === 17) {
+        // need listeners bound to the actual event object; handled in dom.dispatch wrapper below
+      }
+    }
+    controls.update()
+    scene.updateMatrixWorld(true)
+    out.push(
+      camera.position.x, camera.position.y, camera.position.z,
+      camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w,
+      controls.target.x, controls.target.y, controls.target.z,
+      controls.getDistance(), controls.getPolarAngle(), controls.getAzimuthalAngle(),
+      camera.zoom, controls.state,
+    )
+  }
+  return out
+}
+
+// --- script ---
+const box = { kind: 16, left: 0, top: 0, width: 800, height: 600, clientWidth: 800, clientHeight: 600 }
+const mods = { modifiers: 0 }
+const frames = [
+  [box],
+  [
+    { kind: 17, id: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300, pageX: 400, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 1, pointerType: 'mouse', button: -1, clientX: 460, clientY: 340, pageX: 460, pageY: 340, modifiers: 0 },
+    { kind: 19, id: 1, pointerType: 'mouse', button: 0, clientX: 470, clientY: 350, pageX: 470, pageY: 350, modifiers: 0 },
+  ],
+  [
+    { kind: 21, modifiers: 0, deltaMode: 0, deltaX: 0, deltaY: -1920, deltaZ: 0, clientX: 500, clientY: 250 },
+  ],
+  [
+    { kind: 22, modifiers: 0, repeat: false, code: 'ArrowUp', key: 'ArrowUp' },
+    { kind: 23, modifiers: 0, repeat: false, code: 'ArrowUp', key: 'ArrowUp' },
+  ],
+  ...Array.from({ length: 6 }, () => []),
+  [
+    { kind: 17, id: 11, pointerType: 'touch', button: 0, clientX: 300, clientY: 300, pageX: 300, pageY: 300, modifiers: 0 },
+    { kind: 17, id: 12, pointerType: 'touch', button: 0, clientX: 420, clientY: 300, pageX: 420, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 12, pointerType: 'touch', button: -1, clientX: 500, clientY: 320, pageX: 500, pageY: 320, modifiers: 0 },
+    { kind: 18, id: 11, pointerType: 'touch', button: -1, clientX: 280, clientY: 280, pageX: 280, pageY: 280, modifiers: 0 },
+    { kind: 19, id: 12, pointerType: 'touch', button: 0, clientX: 500, clientY: 320, pageX: 500, pageY: 320, modifiers: 0 },
+    { kind: 19, id: 11, pointerType: 'touch', button: 0, clientX: 280, clientY: 280, pageX: 280, pageY: 280, modifiers: 0 },
+  ],
+  ...Array.from({ length: 8 }, () => []),
+]
+// Fix r188 dispatch to pass event object (the spread above replaced it with event + dom fields, which dom.dispatch expects).
+// Rebuild orbitTrace dispatch cleanly by adapting makeDom fire: dom.dispatch currently accesses event.kind and calls fire with event itself.
+// In orbitTrace we passed merged object which kept kind and dom fields; fine.
+const expected = orbitTrace(frames, 3)
+const actual = await bloodOrbit(frames, 3)
+assert.equal(actual.length, expected.length, `trace length actual ${actual.length} expected ${expected.length}`)
+let worst = 0
+for (let i = 0; i < expected.length; i++) {
+  const d = Math.abs(actual[i] - expected[i])
+  worst = Math.max(worst, d)
+  assert(d <= 1e-9 * (1 + Math.abs(expected[i])), `frame ${Math.floor(i / 15)} field ${i % 15}: r188 ${expected[i]} blood ${actual[i]}`)
+}
+console.log('orbit path matches r188:', frames.length, 'frames, worst diff', worst)
+
+// --- hot frame path allocates nothing ---
+{
+  for (const [name, frame] of [['mouse drag', frames[1]], ['wheel', frames[2]], ['key', frames[3]], ['touch', frames[10]]]) {
+    const words = frameWords(frame)
+    const values = [words.length, ...words]
+    const inputPtr = e.blood_alloc(values.length * 8, 8)
+    new Float64Array(e.memory.buffer, inputPtr, values.length).set(values)
+    const outPtr = e.blood_alloc(16, 8)
+    const n = Number(e.alloc_probe(inputPtr, values.length, outPtr, 2))
+    const probe = readFloats(outPtr, n)
+    e.blood_free(inputPtr, values.length * 8)
+    e.blood_free(outPtr, 16)
+    assert.equal(probe[0], 0, `${name} heap allocations per frame`)
+    assert.equal(probe[1], 0, `${name} buffer copies per frame`)
+  }
+  console.log('100 scripted frames each of mouse drag, wheel, key and touch allocate 0 heap bytes and copy 0 buffers')
+}
+
+// --- host/native/src/input.rs records against the canonical script ---
+{
+  const output = execFileSync('cargo', [
+    'test', '--quiet', '--manifest-path', 'host/native/Cargo.toml',
+    'input::tests::scripted_frames', '--', '--nocapture',
+  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 })
+  const nativeFrames = output.split('\n')
+    .filter(line => line.startsWith('NATIVE_FRAME'))
+    .map(line => {
+      const flat = line.slice('NATIVE_FRAME'.length).trim()
+      if (!flat) return []
+      const words = flat.split(' ').map(Number)
+      const records = []
+      for (let at = 0; at < words.length;) {
+        const size = words[at + 1]
+        records.push(words.slice(at, at + size))
+        at += size
+      }
+      return records
+    })
+  assert.equal(nativeFrames.length, frames.length, 'native host frame count')
+  const nativeTrace = orbitFromFrameRecords(nativeFrames, 3)
+  compareTrace('native host orbit path', expected, nativeTrace)
+  console.log('host/native/src/input.rs records replay the canonical orbit path identically')
+
+// --- browser: real DOM events through host/web/input.js into the same script ---
+{
+  const webRoot = mkdtempSync(join(tmpdir(), 'threeblood-controls-web-'))
+  try {
+    writeFileSync(join(webRoot, 'controls.wasm'), wasmBytes)
+    writeFileSync(join(webRoot, 'input.js'), readFileSync('host/web/input.js'))
+    await browser(webRoot, async page => {
+      await page.evaluate(async () => {
+        document.body.style.margin = '0'
+        document.body.style.overflow = 'hidden'
+        const canvas = document.createElement('canvas')
+        canvas.width = 800; canvas.height = 600
+        canvas.style.cssText = 'position:fixed;left:0;top:0;width:800px;height:600px;touch-action:none'
+        document.body.appendChild(canvas)
+        const mod = await import('/input.js')
+        window.ctrlRecords = []
+        window.ctrlInput = mod.input(canvas, (kind, payload) => {
+          window.ctrlRecords.push([kind, payload.length + 2, ...payload])
+        })
+        window.takeCtrlRecords = () => { const r = window.ctrlRecords; window.ctrlRecords = []; return r }
+        const bytes = new Uint8Array(await (await fetch('/controls.wasm')).arrayBuffer())
+        const { instance } = await WebAssembly.instantiate(bytes)
+        window.ctrlWasm = instance.exports
+        window.ctrlWasm.__wasm_call_ctors()
+        window.runCtrlOrbit = (recordFrames, flags) => {
+          const wasm = window.ctrlWasm
+          const values = [flags, recordFrames.length]
+          for (const records of recordFrames) {
+            const flat = records.flat()
+            values.push(flat.length, ...flat.map(x => x >>> 0))
+          }
+          const inPtr = wasm.blood_alloc(values.length * 8, 8)
+          new Float64Array(wasm.memory.buffer, inPtr, values.length).set(values)
+          const outPtr = wasm.blood_alloc(recordFrames.length * 15 * 8 + 64, 8)
+          const count = Number(wasm.orbit_script(inPtr, values.length, outPtr, recordFrames.length * 15 + 8))
+          const out = [...new Float64Array(wasm.memory.buffer, outPtr, count)]
+          wasm.blood_free(inPtr, values.length * 8)
+          wasm.blood_free(outPtr, recordFrames.length * 15 * 8 + 64)
+          return out
+        }
+      })
+      const browserFrames = [await page.evaluate(() => window.takeCtrlRecords())]
+      // Frame 1: mouse drag.
+      await page.mouse.move(400, 300)
+      await page.mouse.down()
+      await page.mouse.move(460, 340, { steps: 1 })
+      await page.mouse.up()
+      browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
+      // Frame 2: wheel at 500,250.
+      await page.mouse.move(500, 250)
+      await page.mouse.wheel(0, -1920)
+      browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
+      // Frame 3: arrow key down and up.
+      await page.keyboard.press('ArrowUp')
+      browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
+      // Frames 4..9: no input.
+      for (let i = 0; i < 6; i++) browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
+      // Frame 10: two-finger touch.
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: 300, y: 300, id: 11 }, { x: 420, y: 300, id: 12 }],
+      })
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: 500, y: 320, id: 12 }, { x: 280, y: 280, id: 11 }],
+      })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
+      // Frames 11..18: no input.
+      for (let i = 0; i < 8; i++) browserFrames.push(await page.evaluate(() => window.takeCtrlRecords()))
+      assert.equal(browserFrames.length, frames.length, 'browser frame count')
+      const browserTrace = await page.evaluate(({ list, flags }) => window.runCtrlOrbit(list, flags), { list: browserFrames, flags: 3 })
+      if (browserTrace.some((v, i) => !Object.is(v, expected[i]) && Math.abs(v - expected[i]) > 1e-9 * (1 + Math.abs(expected[i])))) {
+        console.log('browser frames:', JSON.stringify(browserFrames))
+      }
+      compareTrace('browser orbit path', expected, browserTrace)
+      console.log('browser events through host/web/input.js replay the canonical orbit path')
+    })
+  } finally {
+    rmSync(webRoot, { recursive: true, force: true })
+  }
+}
+}
+
+// --- host/web/input.js records against the canonical script ---
+function inputDom() {
+  const canvasListeners = new Map(), windowListeners = new Map()
+  const rect = { left: 0, top: 0, width: 800, height: 600 }
+  const add = (map, type, fn) => { if (!map.has(type)) map.set(type, []); map.get(type).push(fn) }
+  const remove = (map, type, fn) => { const list = map.get(type); if (!list) return; const i = list.indexOf(fn); if (i >= 0) list.splice(i, 1) }
+  const windowObject = {
+    scrollX: 0, scrollY: 0,
+    addEventListener: (type, fn) => add(windowListeners, type, fn),
+    removeEventListener: (type, fn) => remove(windowListeners, type, fn),
+  }
+  const document = { defaultView: windowObject }
+  const canvas = {
+    ownerDocument: document,
+    clientWidth: 800, clientHeight: 600,
+    getBoundingClientRect: () => ({ ...rect }),
+    addEventListener: (type, fn) => add(canvasListeners, type, fn),
+    removeEventListener: (type, fn) => remove(canvasListeners, type, fn),
+  }
+  function fire(map, type, event) { for (const fn of [...(map.get(type) || [])]) fn(event) }
+  function dispatch(event) {
+    const base = {
+      ctrlKey: Boolean(event.modifiers & 1), shiftKey: Boolean(event.modifiers & 2),
+      altKey: Boolean(event.modifiers & 4), metaKey: Boolean(event.modifiers & 8),
+      preventDefault() { this.defaultPrevented = true }, defaultPrevented: false,
+    }
+    if (event.kind >= 17 && event.kind <= 20) {
+      const type = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'][event.kind - 17]
+      const dom = { ...base, pointerId: event.id, pointerType: event.pointerType, button: event.button,
+        clientX: event.clientX, clientY: event.clientY, pageX: event.pageX, pageY: event.pageY, view: windowObject }
+      fire(event.kind === 17 ? canvasListeners : windowListeners, type, dom)
+      return dom
+    }
+    if (event.kind === 21) {
+      const dom = { ...base, deltaMode: event.deltaMode, deltaX: event.deltaX, deltaY: event.deltaY, deltaZ: event.deltaZ, clientX: event.clientX, clientY: event.clientY }
+      fire(canvasListeners, 'wheel', dom); return dom
+    }
+    if (event.kind === 22 || event.kind === 23) {
+      const dom = { ...base, code: event.code, key: event.key, repeat: event.repeat }
+      fire(windowListeners, event.kind === 22 ? 'keydown' : 'keyup', dom); return dom
+    }
+    if (event.kind === 24) {
+      const dom = { ...base, clientX: event.clientX, clientY: event.clientY }
+      fire(canvasListeners, 'contextmenu', dom); return dom
+    }
+  }
+  function setRect(left, top, width, height, clientWidth = width, clientHeight = height) {
+    Object.assign(rect, { left, top, width, height })
+    canvas.clientWidth = clientWidth; canvas.clientHeight = clientHeight
+  }
+  return { canvas, window: windowObject, canvasListeners, windowListeners, fire, dispatch, setRect, rect }
+}
+function orbitFromFrameRecords(recordFrames, flags) {
+  const values = [flags, recordFrames.length]
+  for (const records of recordFrames) {
+    const flat = records.flat()
+    values.push(flat.length, ...flat)
+  }
+  const inputPtr = e.blood_alloc(values.length * 8 + 8, 8)
+  new Float64Array(e.memory.buffer, inputPtr, values.length).set(values)
+  const outPtr = e.blood_alloc(recordFrames.length * 15 * 8 + 64, 8)
+  const count = Number(e.orbit_script(inputPtr, values.length, outPtr, recordFrames.length * 15 + 8))
+  const trace = readFloats(outPtr, count)
+  e.blood_free(inputPtr, values.length * 8 + 8)
+  e.blood_free(outPtr, recordFrames.length * 15 * 8 + 64)
+  return trace
+}
+{
+  const dom = inputDom()
+  const records = []
+  const current = []
+  const push = (kind, payload) => current.push([kind, payload.length + 2, ...payload])
+  const cleanup = hostInput(dom.canvas, push)
+  const actualFrames = [current.splice(0)]
+  for (let i = 1; i < frames.length; i++) {
+    for (const event of frames[i]) dom.dispatch(event)
+    actualFrames.push(current.splice(0))
+  }
+  const splitRecords = words => {
+    const records = []
+    for (let at = 0; at < words.length;) { const n = words[at + 1]; records.push(words.slice(at, at + n)); at += n }
+    return records
+  }
+  const expectedFrames = frames.map(events => splitRecords(frameWords(events)))
+  assert.equal(actualFrames.length, expectedFrames.length, 'input.js frame count')
+  for (let f = 0; f < expectedFrames.length; f++) {
+    assert.deepEqual(actualFrames[f], expectedFrames[f], `input.js frame ${f} records`)
+  }
+  const expectedTrace = orbitTrace(frames, 3)
+  const actualTrace = orbitFromFrameRecords(actualFrames, 3)
+  compareTrace('input.js orbit path', expectedTrace, actualTrace)
+  cleanup()
+  // Touch fallback when a browser sends TouchEvents instead of PointerEvents.
+  const touchDom = inputDom()
+  const touchRecords = []
+  hostInput(touchDom.canvas, (kind, payload) => touchRecords.push([kind, payload.length + 2, ...payload]))
+  touchRecords.length = 0
+  const touch = (kind, type, touch) => touchDom.fire(kind === 17 ? touchDom.canvasListeners : touchDom.windowListeners, type, {
+    ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, preventDefault() { this.defaultPrevented = true },
+    changedTouches: [touch],
+  })
+  touch(17, 'touchstart', { identifier: 5, clientX: 100, clientY: 120, pageX: 100, pageY: 120 })
+  touch(18, 'touchmove', { identifier: 5, clientX: 110, clientY: 130, pageX: 110, pageY: 130 })
+  touch(19, 'touchend', { identifier: 5, clientX: 110, clientY: 130, pageX: 110, pageY: 130 })
+  assert.deepEqual(touchRecords.map(r => r[0]), [17, 18, 19], 'touch fallback record kinds')
+  const touchEvent = (kind, id, x, y, button) => ({ kind, id, pointerType: 'touch', button, clientX: x, clientY: y, pageX: x, pageY: y, modifiers: 0 })
+  const expectedTouch = [touchEvent(17, 5, 100, 120, 0), touchEvent(18, 5, 110, 130, -1), touchEvent(19, 5, 110, 130, 0)].map(event => {
+    const payload = [event.id, 2, (event.button ?? -1) >>> 0, 0, ...real(event.clientX), ...real(event.clientY), ...real(event.pageX), ...real(event.pageY)]
+    return [event.kind, payload.length + 2, ...payload]
+  })
+  assert.deepEqual(touchRecords, expectedTouch, 'touch fallback records')
+  // Element size stays quiet until the box changes.
+  const sizeDom = inputDom()
+  const sizeRecords = []
+  hostInput(sizeDom.canvas, (kind, payload) => sizeRecords.push([kind, payload.length + 2, ...payload]))
+  const before = sizeRecords.length
+  sizeDom.fire(sizeDom.windowListeners, 'resize', {})
+  assert.equal(sizeRecords.length, before, 'resize with same box pushes nothing')
+  sizeDom.setRect(10, 20, 700, 500)
+  sizeDom.fire(sizeDom.windowListeners, 'resize', {})
+  assert.equal(sizeRecords.length, before + 1, 'resize with new box pushes one record')
+  assert.equal(sizeRecords[before][0], 16)
+  const boxPayload = sizeRecords[before].slice(2)
+  assert.equal(boxPayload[0], 1)
+  assert.equal(boxPayload[1], ...real(10).slice(0, 1))
+  console.log('host/web/input.js records match the canonical frame list, touch fallback and element size')
+}
+
+const customFrames = [
+  [box],
+  [
+    { kind: 17, id: 1, pointerType: 'mouse', button: 1, clientX: 400, clientY: 300, pageX: 400, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 1, pointerType: 'mouse', button: -1, clientX: 430, clientY: 315, pageX: 430, pageY: 315, modifiers: 0 },
+    { kind: 19, id: 1, pointerType: 'mouse', button: 1, clientX: 430, clientY: 315, pageX: 430, pageY: 315, modifiers: 0 },
+  ],
+  [
+    { kind: 17, id: 1, pointerType: 'mouse', button: 2, clientX: 400, clientY: 300, pageX: 400, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 1, pointerType: 'mouse', button: -1, clientX: 450, clientY: 340, pageX: 450, pageY: 340, modifiers: 0 },
+    { kind: 19, id: 1, pointerType: 'mouse', button: 2, clientX: 450, clientY: 340, pageX: 450, pageY: 340, modifiers: 0 },
+  ],
+  [
+    { kind: 17, id: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300, pageX: 400, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 1, pointerType: 'mouse', button: -1, clientX: 460, clientY: 350, pageX: 460, pageY: 350, modifiers: 0 },
+    { kind: 19, id: 1, pointerType: 'mouse', button: 0, clientX: 460, clientY: 350, pageX: 460, pageY: 350, modifiers: 0 },
+  ],
+  [
+    { kind: 22, modifiers: 0, repeat: false, code: 'KeyJ', key: 'j' },
+    { kind: 22, modifiers: 1, repeat: false, code: 'KeyI', key: 'i' },
+  ],
+  [
+    { kind: 17, id: 7, pointerType: 'touch', button: 0, clientX: 300, clientY: 300, pageX: 300, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 7, pointerType: 'touch', button: -1, clientX: 360, clientY: 330, pageX: 360, pageY: 330, modifiers: 0 },
+    { kind: 19, id: 7, pointerType: 'touch', button: 0, clientX: 360, clientY: 330, pageX: 360, pageY: 330, modifiers: 0 },
+  ],
+  [
+    { kind: 17, id: 11, pointerType: 'touch', button: 0, clientX: 300, clientY: 300, pageX: 300, pageY: 300, modifiers: 0 },
+    { kind: 17, id: 12, pointerType: 'touch', button: 0, clientX: 420, clientY: 300, pageX: 420, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 12, pointerType: 'touch', button: -1, clientX: 500, clientY: 340, pageX: 500, pageY: 340, modifiers: 0 },
+    { kind: 18, id: 11, pointerType: 'touch', button: -1, clientX: 270, clientY: 320, pageX: 270, pageY: 320, modifiers: 0 },
+    { kind: 19, id: 12, pointerType: 'touch', button: 0, clientX: 500, clientY: 340, pageX: 500, pageY: 340, modifiers: 0 },
+    { kind: 19, id: 11, pointerType: 'touch', button: 0, clientX: 270, clientY: 320, pageX: 270, pageY: 320, modifiers: 0 },
+  ],
+  [],
+]
+{
+  const expected = orbitTrace(customFrames, 32)
+  const actual = await bloodOrbit(customFrames, 32)
+  compareTrace('orbit custom keys/mouseButtons/touches', expected, actual)
+  console.log('orbit custom keys, mouseButtons and touches match r188')
+}
+
+function bloodCall(name, values, outCapacity) {
+  const inputPtr = e.blood_alloc(values.length * 8 + 8, 8)
+  new Float64Array(e.memory.buffer, inputPtr, values.length).set(values)
+  const outPtr = e.blood_alloc(outCapacity * 8, 8)
+  const count = Number(e[name](inputPtr, values.length, outPtr, outCapacity))
+  const trace = readFloats(outPtr, count)
+  e.blood_free(inputPtr, values.length * 8 + 8)
+  e.blood_free(outPtr, outCapacity * 8)
+  return trace
+}
+function fpInput(frames, flags) {
+  const values = [flags, frames.length]
+  for (const frame of frames) {
+    const words = frameWords(frame.events)
+    values.push(words.length)
+    for (const word of words) values.push(word >>> 0)
+    values.push(frame.delta)
+  }
+  return values
+}
+function fpTrace(frames, flags) {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1.2, 6)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  scene.updateMatrixWorld(true)
+  const controls = new FirstPersonControls(camera, dom.element)
+  controls.movementSpeed = 2.5
+  controls.lookSpeed = 0.004
+  controls.dampingFactor = 0.2
+  controls.heightCoef = 1.5
+  controls.heightMin = 0.5
+  controls.heightMax = 2.0
+  controls.verticalMin = 0.6
+  controls.verticalMax = 2.4
+  controls.autoForward = Boolean(flags & 1)
+  controls.heightSpeed = Boolean(flags & 2)
+  controls.constrainVertical = Boolean(flags & 4)
+  controls.lookVertical = !(flags & 8)
+  controls.lookAt(0, 0, 0)
+  const out = []
+  for (const frame of frames) {
+    for (const event of frame.events) dom.dispatch(event.kind === 16 ? event : { ...event, ...domEvent(event) })
+    controls.update(frame.delta)
+    scene.updateMatrixWorld(true)
+    out.push(camera.position.x, camera.position.y, camera.position.z,
+      camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w,
+      controls.mouseDragOn ? 1 : 0)
+  }
+  controls.dispose()
+  return out
+}
+const fpFrames = [
+  { events: [box], delta: 0.016 },
+  { events: [
+    { kind: 17, id: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300, pageX: 400, pageY: 300, modifiers: 0 },
+    { kind: 18, id: 1, pointerType: 'mouse', button: -1, clientX: 430, clientY: 320, pageX: 430, pageY: 320, modifiers: 0 },
+  ], delta: 0.016 },
+  { events: [], delta: 0.032 },
+  { events: [
+    { kind: 19, id: 1, pointerType: 'mouse', button: 0, clientX: 430, clientY: 320, pageX: 430, pageY: 320, modifiers: 0 },
+    { kind: 22, modifiers: 0, repeat: false, code: 'KeyW', key: 'w' },
+    { kind: 22, modifiers: 0, repeat: false, code: 'ArrowRight', key: 'ArrowRight' },
+  ], delta: 0.05 },
+  { events: [
+    { kind: 23, modifiers: 0, repeat: false, code: 'KeyW', key: 'w' },
+    { kind: 23, modifiers: 0, repeat: false, code: 'ArrowRight', key: 'ArrowRight' },
+    { kind: 22, modifiers: 0, repeat: false, code: 'KeyR', key: 'r' },
+  ], delta: 0.05 },
+  { events: [
+    { kind: 23, modifiers: 0, repeat: false, code: 'KeyR', key: 'r' },
+    { kind: 17, id: 7, pointerType: 'touch', button: 0, clientX: 320, clientY: 280, pageX: 320, pageY: 280, modifiers: 0 },
+  ], delta: 0.03 },
+  { events: [
+    { kind: 18, id: 7, pointerType: 'touch', button: -1, clientX: 360, clientY: 300, pageX: 360, pageY: 300, modifiers: 0 },
+  ], delta: 0.03 },
+  { events: [
+    { kind: 19, id: 7, pointerType: 'touch', button: 0, clientX: 360, clientY: 300, pageX: 360, pageY: 300, modifiers: 0 },
+  ], delta: 0.03 },
+  { events: [], delta: 0.03 },
+]
+function transformInput(settings, frames) {
+  const values = [settings.mode, settings.axis, settings.local ? 1 : 0, settings.flags ?? 0,
+    settings.translationSnap ?? 0, settings.rotationSnap ?? 0, settings.scaleSnap ?? 0,
+    ...(settings.viewport ?? [0, 0, 0, 0]),
+    settings.minX ?? -Infinity, settings.maxX ?? Infinity,
+    settings.minY ?? -Infinity, settings.maxY ?? Infinity,
+    settings.minZ ?? -Infinity, settings.maxZ ?? Infinity, frames.length]
+  for (const events of frames) {
+    const words = frameWords(events)
+    values.push(words.length)
+    for (const word of words) values.push(word >>> 0)
+  }
+  return values
+}
+const AXIS_NAMES = ['X', 'Y', 'Z', 'XY', 'YZ', 'XZ', 'XYZ', 'E', 'XYZE', null]
+function transformTrace(settings, frames) {
+  const dom = makeDom()
+  const flags = settings.flags ?? 0
+  const camera = (flags & 16) ? new THREE.OrthographicCamera(-4, 4, 3, -3, 0.1, 200) : new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 200)
+  camera.position.set(3, 2.5, 5)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  const parent = new THREE.Group()
+  parent.position.set(0.4, -0.2, 0.1)
+  parent.rotation.set(0.1, 0.2, -0.15)
+  parent.scale.set(1.1, 0.9, 1.25)
+  scene.add(parent)
+  const child = new THREE.Object3D()
+  child.position.set(0.3, 0.1, -0.2)
+  child.rotation.set(0.2, -0.3, 0.25)
+  child.scale.set(1.0, 1.2, 0.8)
+  parent.add(child)
+  scene.updateMatrixWorld(true)
+  const controls = new TransformControls(camera, dom.element)
+  controls.pointerHover = () => {}
+  scene.add(controls.getHelper())
+  controls.attach(child)
+  controls.mode = ['translate', 'rotate', 'scale'][settings.mode]
+  controls.space = settings.local ? 'local' : 'world'
+  controls.translationSnap = (flags & 1) ? settings.translationSnap : null
+  controls.rotationSnap = (flags & 2) ? settings.rotationSnap : null
+  controls.scaleSnap = (flags & 4) ? settings.scaleSnap : null
+  controls.viewport = (flags & 8) ? new THREE.Vector4(...settings.viewport) : null
+  controls.minX = settings.minX ?? -Infinity
+  controls.maxX = settings.maxX ?? Infinity
+  controls.minY = settings.minY ?? -Infinity
+  controls.maxY = settings.maxY ?? Infinity
+  controls.minZ = settings.minZ ?? -Infinity
+  controls.maxZ = settings.maxZ ?? Infinity
+  controls.axis = AXIS_NAMES[settings.axis]
+  scene.updateMatrixWorld(true)
+  const out = []
+  for (const events of frames) {
+    for (const event of events) dom.dispatch(event.kind === 16 ? event : { ...event, ...domEvent(event) })
+    scene.updateMatrixWorld(true)
+    out.push(child.position.x, child.position.y, child.position.z,
+      child.quaternion.x, child.quaternion.y, child.quaternion.z, child.quaternion.w,
+      child.scale.x, child.scale.y, child.scale.z,
+      controls.dragging ? 1 : 0, controls.axis === null ? 0 : 1)
+  }
+  controls.dispose()
+  return out
+}
+function compareTrace(label, expected, actual) {
+  assert.equal(actual.length, expected.length, `${label} length: r188 ${expected.length} blood ${actual.length}`)
+  let worst = 0
+  for (let i = 0; i < expected.length; i++) {
+    if (Object.is(actual[i], expected[i])) continue
+    const d = Math.abs(actual[i] - expected[i])
+    worst = Math.max(worst, d)
+    assert(d <= 1e-9 * (1 + Math.abs(expected[i])), `${label} value ${i}: r188 ${expected[i]} blood ${actual[i]}`)
+  }
+  return worst
+}
+for (const flags of [0, 1, 2, 4, 8, 12, 15]) {
+  const actual = bloodCall('first_person_script', fpInput(fpFrames, flags), fpFrames.length * 8 + 8)
+  const expected = fpTrace(fpFrames, flags)
+  compareTrace(`first person flags ${flags}`, expected, actual)
+}
+console.log('first person paths match r188 for', 7, 'flag sets')
+
+const mouse = (kind, x, y, extra = {}) => ({ kind, id: 1, pointerType: 'mouse', button: kind === 18 ? -1 : 0, clientX: x, clientY: y, pageX: x, pageY: y, modifiers: 0, ...extra })
+function transformFrames() {
+  return [
+    [box],
+    [mouse(17, 420, 280)],
+    [mouse(18, 480, 320)],
+    [mouse(18, 440, 360)],
+    [mouse(19, 440, 360)],
+    [],
+  ]
+}
+let transformRuns = 0
+for (const mode of [0, 1, 2]) {
+  const axes = mode === 1 ? [0, 1, 2, 6, 7, 8] : [0, 1, 2, 3, 4, 5, 6]
+  for (const axis of axes) {
+    for (const local of [false, true]) {
+      const settings = { mode, axis, local }
+      const frames = transformFrames()
+      const actual = bloodCall('transform_script', transformInput(settings, frames), frames.length * 12 + 8)
+      const expected = transformTrace(settings, frames)
+      compareTrace(`transform mode ${mode} axis ${AXIS_NAMES[axis]} ${local ? 'local' : 'world'}`, expected, actual)
+      transformRuns++
+    }
+  }
+}
+console.log('transform drag paths match r188 for', transformRuns, 'mode/axis/space runs')
+
+const extraRuns = [
+  { settings: { mode: 0, axis: 0, local: false, flags: 1, translationSnap: 0.25 }, events: [[320, 200], [400, 250]] },
+  { settings: { mode: 0, axis: 0, local: true, flags: 1, translationSnap: 0.25 }, events: [[320, 200], [400, 250]] },
+  { settings: { mode: 0, axis: 6, local: true, flags: 1, translationSnap: 0.25 }, events: [[320, 200], [400, 250]] },
+  { settings: { mode: 0, axis: 1, local: false, flags: 8, viewport: [100, 50, 400, 300] }, events: [[300, 250], [380, 300]] },
+  { settings: { mode: 0, axis: 0, local: false, flags: 16 }, events: [[420, 280], [480, 320]] },
+  { settings: { mode: 1, axis: 0, local: false, flags: 2, rotationSnap: Math.PI / 8 }, events: [[420, 280], [500, 340]] },
+  { settings: { mode: 1, axis: 7, local: false, flags: 2, rotationSnap: Math.PI / 8 }, events: [[420, 280], [500, 340]] },
+  { settings: { mode: 1, axis: 8, local: true, flags: 2, rotationSnap: Math.PI / 8 }, events: [[420, 280], [500, 340]] },
+  { settings: { mode: 1, axis: 2, local: true, flags: 16, rotationSnap: Math.PI / 10 }, events: [[420, 280], [500, 340]] },
+  { settings: { mode: 2, axis: 0, local: false, flags: 4, scaleSnap: 0.2 }, events: [[420, 280], [520, 340]] },
+  { settings: { mode: 2, axis: 6, local: true, flags: 4, scaleSnap: 0.2 }, events: [[420, 280], [520, 340]] },
+  { settings: { mode: 2, axis: 4, local: false, flags: 16 }, events: [[420, 280], [520, 340]] },
+  { settings: { mode: 0, axis: 9, local: false }, events: [[420, 280], [480, 320]] },
+  { settings: { mode: 0, axis: 0, local: false, minX: -0.15, maxX: 0.55, minY: -0.3, maxY: 0.2, minZ: -0.1, maxZ: 0.4 }, events: [[300, 300], [600, 300]] },
+  { settings: { mode: 0, axis: 1, local: false, minX: -0.15, maxX: 0.55, minY: -0.3, maxY: 0.2, minZ: -0.1, maxZ: 0.4 }, events: [[420, 400], [420, 50]] },
+  { settings: { mode: 0, axis: 2, local: false, minX: -0.15, maxX: 0.55, minY: -0.3, maxY: 0.2, minZ: -0.1, maxZ: 0.4 }, events: [[420, 300], [50, 300]] },
+]
+for (const run of extraRuns) {
+  const frames = [
+    [box],
+    [mouse(17, ...run.events[0])],
+    [mouse(18, ...run.events[1])],
+    [mouse(19, ...run.events[1])],
+    [],
+  ]
+  const actual = bloodCall('transform_script', transformInput(run.settings, frames), frames.length * 12 + 8)
+  const expected = transformTrace(run.settings, frames)
+  compareTrace(`transform extra ${JSON.stringify(run.settings)}`, expected, actual)
+}
+console.log('transform snaps, viewport, ortho and no-axis runs match r188:', extraRuns.length)
+
+// --- OrbitControls properties and events against r188 ---
+function orbitProps() {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1, 6)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  scene.updateMatrixWorld(true)
+  const controls = new OrbitControls(camera, dom.element)
+  const out = []
+  const flag = v => out.push(v ? 1 : 0)
+  const number = v => out.push(v)
+  const text = v => out.push(v.length, ...Buffer.from(v))
+  const counts = new Array(32).fill(0)
+  const eventIndex = new Map([
+    ['change', 0], ['start', 1], ['end', 2], ['objectChange', 3], ['mouseDown', 4], ['mouseUp', 5],
+    ['dragging-changed', 6], ['axis-changed', 7], ['mode-changed', 8], ['space-changed', 9],
+    ['camera-changed', 10], ['object-changed', 11], ['size-changed', 12],
+    ['translationSnap-changed', 13], ['rotationSnap-changed', 14], ['scaleSnap-changed', 15],
+    ['enabled-changed', 16], ['showX-changed', 17], ['showY-changed', 18], ['showZ-changed', 19],
+    ['showXY-changed', 20], ['showYZ-changed', 21], ['showXZ-changed', 22], ['showXYZE-changed', 23],
+    ['showE-changed', 24], ['minX-changed', 25], ['maxX-changed', 26], ['minY-changed', 27],
+    ['maxY-changed', 28], ['minZ-changed', 29], ['maxZ-changed', 30],
+  ])
+  const note = e => { const i = eventIndex.get(e.type); if (i !== undefined) counts[i]++ }
+  controls.addEventListener('change', note)
+  controls.addEventListener('start', note)
+  controls.addEventListener('end', note)
+  flag(controls.enableDamping)
+  number(controls.dampingFactor)
+  flag(controls.enableZoom)
+  number(controls.zoomSpeed)
+  flag(controls.enableRotate)
+  number(controls.rotateSpeed)
+  number(controls.keyRotateSpeed)
+  flag(controls.enablePan)
+  number(controls.panSpeed)
+  flag(controls.screenSpacePanning)
+  number(controls.keyPanSpeed)
+  flag(controls.zoomToCursor)
+  flag(controls.autoRotate)
+  number(controls.autoRotateSpeed)
+  text(controls.cursorStyle)
+  number(controls.minDistance); number(controls.maxDistance)
+  number(controls.minZoom); number(controls.maxZoom)
+  number(controls.minTargetRadius); number(controls.maxTargetRadius)
+  number(controls.minPolarAngle); number(controls.maxPolarAngle)
+  number(controls.minAzimuthAngle); number(controls.maxAzimuthAngle)
+  number(controls.target.x); number(controls.target.y); number(controls.target.z)
+  number(controls.cursor.x); number(controls.cursor.y); number(controls.cursor.z)
+  number(controls.position0.x); number(controls.position0.y); number(controls.position0.z)
+  number(controls.target0.x); number(controls.target0.y); number(controls.target0.z)
+  number(controls.zoom0)
+  number(controls.getPolarAngle()); number(controls.getAzimuthalAngle()); number(controls.getDistance())
+  number(controls.state)
+  text(controls.keys.LEFT); text(controls.keys.UP); text(controls.keys.RIGHT); text(controls.keys.BOTTOM)
+  number(controls.mouseButtons.LEFT ?? -1); number(controls.mouseButtons.MIDDLE ?? -1); number(controls.mouseButtons.RIGHT ?? -1)
+  number(controls.touches.ONE ?? -1); number(controls.touches.TWO ?? -1)
+  controls.autoRotate = true; controls.autoRotateSpeed = 3.5
+  controls.dampingFactor = 0.12; controls.enableDamping = false
+  controls.enablePan = false; controls.enableRotate = false; controls.enableZoom = false
+  controls.keyPanSpeed = 3; controls.keyRotateSpeed = 2
+  controls.maxAzimuthAngle = 1.2; controls.maxDistance = 20; controls.maxPolarAngle = 2.1
+  controls.maxTargetRadius = 4; controls.maxZoom = 3
+  controls.minAzimuthAngle = -1.5; controls.minDistance = 1.5; controls.minPolarAngle = 0.4
+  controls.minTargetRadius = 0.5; controls.minZoom = 0.5
+  controls.panSpeed = 1.4; controls.rotateSpeed = 1.3
+  controls.screenSpacePanning = false; controls.zoomSpeed = 2.2; controls.zoomToCursor = true
+  controls.cursorStyle = 'pointer'
+  controls.target.set(0.2, -0.3, 0.1); controls.target.x = 0.35
+  controls.cursor = new THREE.Vector3(0.1, 0.2, 0.4); controls.cursor.z = 0.45
+  controls.position0 = new THREE.Vector3(1, 2, 3); controls.position0.y = 2.5
+  controls.target0.set(0.7, 0.1, -0.2); controls.target0.x = 0.8
+  controls.zoom0 = 1.5
+  controls.keys = { LEFT: 'KeyA', UP: 'KeyW', RIGHT: 'KeyD', BOTTOM: 'KeyS' }
+  controls.mouseButtons = { LEFT: 2, MIDDLE: 0, RIGHT: null }
+  controls.touches = { ONE: 1, TWO: 3 }
+  flag(controls.autoRotate); number(controls.autoRotateSpeed); number(controls.dampingFactor)
+  flag(controls.enableDamping); flag(controls.enablePan); flag(controls.enableRotate); flag(controls.enableZoom)
+  number(controls.keyPanSpeed); number(controls.keyRotateSpeed)
+  number(controls.maxAzimuthAngle); number(controls.maxDistance); number(controls.maxPolarAngle)
+  number(controls.maxTargetRadius); number(controls.maxZoom)
+  number(controls.minAzimuthAngle); number(controls.minDistance); number(controls.minPolarAngle)
+  number(controls.minTargetRadius); number(controls.minZoom)
+  number(controls.panSpeed); number(controls.rotateSpeed); flag(controls.screenSpacePanning)
+  number(controls.zoomSpeed); flag(controls.zoomToCursor); text(controls.cursorStyle)
+  number(controls.target.x); number(controls.target.y); number(controls.target.z)
+  number(controls.cursor.x); number(controls.cursor.y); number(controls.cursor.z)
+  number(controls.position0.x); number(controls.position0.y); number(controls.position0.z)
+  number(controls.target0.x); number(controls.target0.y); number(controls.target0.z)
+  number(controls.zoom0)
+  text(controls.keys.LEFT); text(controls.keys.UP); text(controls.keys.RIGHT); text(controls.keys.BOTTOM)
+  number(controls.mouseButtons.LEFT ?? -1); number(controls.mouseButtons.MIDDLE ?? -1); number(controls.mouseButtons.RIGHT ?? -1)
+  number(controls.touches.ONE ?? -1); number(controls.touches.TWO ?? -1)
+  controls.saveState()
+  camera.position.set(2, 3, 9)
+  controls.target.set(1, 0.5, -0.5)
+  camera.zoom = 2.5
+  controls.reset()
+  number(camera.position.x); number(camera.position.y); number(camera.position.z)
+  number(controls.target.x); number(controls.target.y); number(controls.target.z)
+  number(camera.zoom)
+  number(controls.getPolarAngle()); number(controls.getAzimuthalAngle()); number(controls.getDistance())
+  number(counts[0])
+  controls.pan(0.3, -0.2)
+  number(camera.position.x); number(camera.position.y); number(camera.position.z)
+  number(controls.target.x); number(controls.target.y); number(controls.target.z)
+  controls.dollyIn(0.8)
+  number(controls.getDistance()); number(camera.position.x)
+  controls.dollyOut(0.9)
+  number(controls.getDistance()); number(camera.position.z)
+  controls.rotateLeft(0.15)
+  number(controls.getAzimuthalAngle()); number(camera.position.x)
+  controls.rotateUp(-0.2)
+  number(controls.getPolarAngle()); number(camera.position.y)
+  number(counts[0]); number(counts[1]); number(counts[2])
+  controls.enablePan = true; controls.enableRotate = true
+  controls.listenToKeyEvents(dom.element)
+  const pump = code => dom.dispatch({ ...{ kind: 22, modifiers: 0, repeat: false, code, key: code }, ...domEvent({ kind: 22, modifiers: 0, repeat: false, code, key: code }) })
+  pump('KeyW')
+  number(camera.position.x); number(camera.position.y); number(camera.position.z)
+  number(controls.target.x); number(controls.target.y); number(controls.target.z)
+  number(counts[1])
+  controls.stopListenToKeyEvents()
+  const before = counts[0]
+  pump('KeyW')
+  number(counts[0] - before)
+  number(camera.position.x)
+  controls.dispose()
+  return out
+}
+{
+  const expected = orbitProps()
+  const input = new Float64Array(8)
+  const inputPtr = e.blood_alloc(64, 8)
+  new Float64Array(e.memory.buffer, inputPtr, 8).set(input)
+  const outPtr = e.blood_alloc(5000 * 8, 8)
+  const n = Number(e.orbit_props(inputPtr, 8, outPtr, 5000))
+  const actual = readFloats(outPtr, n)
+  e.blood_free(inputPtr, 64)
+  e.blood_free(outPtr, 5000 * 8)
+  compareTrace('orbit props', expected, actual)
+  console.log('orbit properties, vectors, save/reset, programmatic moves, key listening and events match r188:', actual.length, 'values')
+
+// --- FirstPersonControls properties against r188 ---
+function firstPersonProps() {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1.2, 6)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  scene.updateMatrixWorld(true)
+  const controls = new FirstPersonControls(camera, dom.element)
+  const out = []
+  const flag = v => out.push(v ? 1 : 0)
+  const number = v => out.push(v)
+  flag(controls.lookVertical); // keep order check below; placeholder replaced by explicit sequence
+  out.length = 0
+  number(controls.movementSpeed); number(controls.lookSpeed); number(controls.dampingFactor)
+  flag(controls.lookVertical); flag(controls.autoForward); flag(controls.heightSpeed)
+  number(controls.heightCoef); number(controls.heightMin); number(controls.heightMax)
+  flag(controls.constrainVertical); number(controls.verticalMin); number(controls.verticalMax)
+  flag(controls.mouseDragOn); flag(controls.enabled); flag(controls.object === camera); flag(controls.domElement !== null)
+  controls.movementSpeed = 4.2; controls.lookSpeed = 0.012; controls.dampingFactor = 0.35
+  controls.lookVertical = false; controls.autoForward = true; controls.heightSpeed = true
+  controls.heightCoef = 2.5; controls.heightMin = 0.25; controls.heightMax = 3.5
+  controls.constrainVertical = true; controls.verticalMin = 0.8; controls.verticalMax = 2.1
+  controls.mouseDragOn = true
+  number(controls.movementSpeed); number(controls.lookSpeed); number(controls.dampingFactor)
+  flag(controls.lookVertical); flag(controls.autoForward); flag(controls.heightSpeed)
+  number(controls.heightCoef); number(controls.heightMin); number(controls.heightMax)
+  flag(controls.constrainVertical); number(controls.verticalMin); number(controls.verticalMax)
+  flag(controls.mouseDragOn)
+  controls.mouseDragOn = false
+  controls.lookAt(new THREE.Vector3(1, 2, 3))
+  number(camera.quaternion.x); number(camera.quaternion.y); number(camera.quaternion.z); number(camera.quaternion.w)
+  number(camera.position.x); number(camera.position.y); number(camera.position.z)
+  controls.lookAt(-1, 0.25, 4)
+  number(camera.quaternion.x); number(camera.quaternion.y); number(camera.quaternion.z); number(camera.quaternion.w)
+  controls.lookAt(0, 0, 0).lookAt(0, 1, 0)
+  number(camera.quaternion.x); number(camera.quaternion.y); number(camera.quaternion.z); number(camera.quaternion.w)
+  const before = camera.quaternion.clone()
+  const warn = console.warn
+  console.warn = () => {}
+  try { controls.handleResize() } finally { console.warn = warn }
+  flag(camera.quaternion.x === before.x && camera.quaternion.y === before.y && camera.quaternion.z === before.z && camera.quaternion.w === before.w)
+  controls.enabled = false
+  controls.update(0.5)
+  number(camera.position.x); number(camera.position.y); number(camera.position.z)
+  controls.enabled = true
+  controls.update(0.5)
+  number(camera.position.x); number(camera.position.y); number(camera.position.z)
+  number(camera.quaternion.x); number(camera.quaternion.y); number(camera.quaternion.z); number(camera.quaternion.w)
+  controls.dispose()
+  const second = new FirstPersonControls(camera)
+  flag(second.domElement === null)
+  number(second.movementSpeed)
+  second.lookAt(0, 1, 0)
+  number(camera.quaternion.x); number(camera.quaternion.y); number(camera.quaternion.z); number(camera.quaternion.w)
+  return out
+}
+{
+  const expected = firstPersonProps()
+  const inputPtr = e.blood_alloc(64, 8)
+  const outPtr = e.blood_alloc(5000 * 8, 8)
+  const n = Number(e.first_person_props(inputPtr, 8, outPtr, 5000))
+  const actual = readFloats(outPtr, n)
+  e.blood_free(inputPtr, 64)
+  e.blood_free(outPtr, 5000 * 8)
+  compareTrace('first person props', expected, actual)
+  console.log('first person properties, lookAt, handleResize and disabled update match r188:', actual.length, 'values')
+}
+
+// --- TransformControls properties and direct pointer methods against r188 ---
+const eventIndex = new Map([
+  ['change', 0], ['start', 1], ['end', 2], ['objectChange', 3], ['mouseDown', 4], ['mouseUp', 5],
+  ['dragging-changed', 6], ['axis-changed', 7], ['mode-changed', 8], ['space-changed', 9],
+  ['camera-changed', 10], ['object-changed', 11], ['size-changed', 12],
+  ['translationSnap-changed', 13], ['rotationSnap-changed', 14], ['scaleSnap-changed', 15],
+  ['enabled-changed', 16], ['showX-changed', 17], ['showY-changed', 18], ['showZ-changed', 19],
+  ['showXY-changed', 20], ['showYZ-changed', 21], ['showXZ-changed', 22], ['showXYZE-changed', 23],
+  ['showE-changed', 24], ['minX-changed', 25], ['maxX-changed', 26], ['minY-changed', 27],
+  ['maxY-changed', 28], ['minZ-changed', 29], ['maxZ-changed', 30],
+])
+function transformProps() {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 200)
+  camera.position.set(3, 2.5, 5)
+  camera.lookAt(0, 0, 0)
+  const other = new THREE.PerspectiveCamera(60, 1, 0.5, 100)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  const parent = new THREE.Group()
+  parent.position.set(0.4, -0.2, 0.1)
+  scene.add(parent)
+  const child = new THREE.Object3D()
+  child.position.set(0.3, 0.1, -0.2)
+  parent.add(child)
+  scene.updateMatrixWorld(true)
+  const controls = new TransformControls(camera, dom.element)
+  scene.add(controls.getHelper())
+  const out = []
+  const flag = v => out.push(v ? 1 : 0)
+  const number = v => out.push(v)
+  const text = v => out.push(v.length, ...Buffer.from(v))
+  const counts = new Array(32).fill(0)
+  const note = e => { const i = eventIndex.get(e.type); if (i !== undefined) counts[i]++ }
+  for (const type of eventIndex.keys()) controls.addEventListener(type, note)
+  text(controls.mode); text(controls.space); number(controls.size)
+  flag(controls.enabled); flag(controls.dragging); flag(controls.axis === null)
+  flag(controls.camera === camera); flag(controls.object === undefined)
+  flag(controls.translationSnap === null); flag(controls.rotationSnap === null); flag(controls.scaleSnap === null)
+  flag(controls.viewport === null)
+  flag(controls.showX); flag(controls.showY); flag(controls.showZ); flag(controls.showXY)
+  flag(controls.showYZ); flag(controls.showXZ); flag(controls.showXYZE); flag(controls.showE)
+  number(controls.minX); number(controls.maxX); number(controls.minY); number(controls.maxY)
+  number(controls.minZ); number(controls.maxZ)
+  text(controls.getMode())
+  const rc = controls.getRaycaster()
+  number(rc.ray.origin.x); number(rc.ray.origin.y); number(rc.ray.origin.z)
+  number(rc.ray.direction.x); number(rc.ray.direction.y); number(rc.ray.direction.z)
+  number(rc.near); number(rc.far)
+  controls.mode = 'rotate'; controls.space = 'local'; controls.size = 1.5
+  controls.enabled = false; controls.dragging = true; controls.dragging = false
+  controls.axis = 'X'; controls.axis = null
+  controls.camera = other
+  controls.attach(child); controls.detach()
+  controls.axis = 'Y'; controls.detach()
+  controls.attach(child)
+  controls.translationSnap = 0.25; controls.rotationSnap = 0.5; controls.scaleSnap = 0.2
+  text(controls.mode); text(controls.space); number(controls.size)
+  flag(controls.enabled); flag(controls.dragging); flag(controls.axis === null)
+  flag(controls.camera === other); flag(controls.object === child)
+  number(controls.translationSnap ?? -1); number(controls.rotationSnap ?? -1); number(controls.scaleSnap ?? -1)
+  controls.camera = camera
+  controls.setMode('scale'); controls.setSpace('world'); controls.setSize(2)
+  controls.setTranslationSnap(0.3); controls.setRotationSnap(0.4); controls.setScaleSnap(0.25)
+  text(controls.getMode()); text(controls.mode); text(controls.space); number(controls.size)
+  number(controls.translationSnap ?? -1); number(controls.rotationSnap ?? -1); number(controls.scaleSnap ?? -1)
+  controls.setTranslationSnap(null); controls.setRotationSnap(null); controls.setScaleSnap(null)
+  flag(controls.translationSnap === null); flag(controls.rotationSnap === null); flag(controls.scaleSnap === null)
+  controls.showX = false; controls.showY = false; controls.showZ = false; controls.showXY = false
+  controls.showYZ = false; controls.showXZ = false; controls.showXYZE = false; controls.showE = false
+  flag(controls.showX); flag(controls.showY); flag(controls.showZ); flag(controls.showXY)
+  flag(controls.showYZ); flag(controls.showXZ); flag(controls.showXYZE); flag(controls.showE)
+  controls.showX = true; controls.showY = true; controls.showZ = true; controls.showXY = true
+  controls.showYZ = true; controls.showXZ = true; controls.showXYZE = true; controls.showE = true
+  controls.minX = 0.1; controls.maxX = 0.9; controls.minY = -0.8; controls.maxY = 0.8
+  controls.minZ = -0.6; controls.maxZ = 0.6; controls.minX = 0.15 // minx in the work list
+  number(controls.minX); number(controls.maxX); number(controls.minY); number(controls.maxY)
+  number(controls.minZ); number(controls.maxZ)
+  controls.viewport = new THREE.Vector4(10, 20, 300, 150)
+  flag(controls.viewport === null)
+  number(controls.viewport.x); number(controls.viewport.y); number(controls.viewport.z); number(controls.viewport.w)
+  controls.viewport.x = 15
+  number(controls.viewport.x)
+  controls.viewport = null
+  flag(controls.viewport === null)
+  controls.enabled = true; controls.mode = 'translate'; controls.space = 'world'; controls.size = 1
+  for (let i = 0; i < 31; i++) number(counts[i])
+  controls.dispose()
+  return out
+}
+{
+  const expected = transformProps()
+  const inputPtr = e.blood_alloc(64, 8)
+  const outPtr = e.blood_alloc(8000 * 8, 8)
+  const n = Number(e.transform_props(inputPtr, 8, outPtr, 8000))
+  const actual = readFloats(outPtr, n)
+  e.blood_free(inputPtr, 64)
+  e.blood_free(outPtr, 8000 * 8)
+  compareTrace('transform props', expected, actual)
+  console.log('transform properties, events, snaps, viewport, min/max and raycaster match r188:', actual.length, 'values')
+}
+
+function transformDirect() {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 200)
+  camera.position.set(3, 2.5, 5)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  const parent = new THREE.Group()
+  parent.position.set(0.4, -0.2, 0.1)
+  parent.rotation.set(0.1, 0.2, -0.15)
+  scene.add(parent)
+  const child = new THREE.Object3D()
+  child.position.set(0.3, 0.1, -0.2)
+  child.rotation.set(0.2, -0.3, 0.25)
+  parent.add(child)
+  scene.updateMatrixWorld(true)
+  const controls = new TransformControls(camera, dom.element)
+  scene.add(controls.getHelper())
+  const counts = new Array(32).fill(0)
+  const note = e => { const i = eventIndex.get(e.type); if (i !== undefined) counts[i]++ }
+  for (const type of ['change', 'objectChange', 'mouseDown', 'mouseUp', 'dragging-changed', 'axis-changed']) controls.addEventListener(type, note)
+  controls.attach(child)
+  controls.mode = 'translate'; controls.space = 'world'; controls.axis = 'X'
+  scene.updateMatrixWorld(true)
+  const out = []
+  const flag = v => out.push(v ? 1 : 0)
+  const number = v => out.push(v)
+  number(child.position.x); number(child.position.y); number(child.position.z)
+  controls.pointerDown({ x: 0, y: 0, button: 0 })
+  flag(controls.dragging); flag(controls.axis !== null)
+  const rc = controls.getRaycaster()
+  number(rc.ray.origin.x); number(rc.ray.origin.y); number(rc.ray.origin.z)
+  number(rc.ray.direction.x); number(rc.ray.direction.y); number(rc.ray.direction.z)
+  controls.pointerMove({ x: 0.2, y: 0.1, button: -1 })
+  scene.updateMatrixWorld(true)
+  number(child.position.x); number(child.position.y); number(child.position.z)
+  number(child.quaternion.x); number(child.quaternion.y); number(child.quaternion.z); number(child.quaternion.w)
+  number(child.scale.x); number(child.scale.y); number(child.scale.z)
+  controls.reset()
+  scene.updateMatrixWorld(true)
+  number(child.position.x); number(child.position.y); number(child.position.z)
+  number(counts[0]); number(counts[3])
+  controls.pointerUp({ x: 0.2, y: 0.1, button: 0 })
+  flag(controls.dragging); flag(controls.axis !== null)
+  number(counts[4]); number(counts[5]); number(counts[6]); number(counts[7]); number(counts[0])
+  controls.dispose()
+  return out
+}
+{
+  const expected = transformDirect()
+  const inputPtr = e.blood_alloc(64, 8)
+  const outPtr = e.blood_alloc(4000 * 8, 8)
+  const n = Number(e.transform_direct(inputPtr, 8, outPtr, 4000))
+  const actual = readFloats(outPtr, n)
+  e.blood_free(inputPtr, 64)
+  e.blood_free(outPtr, 4000 * 8)
+  compareTrace('transform direct', expected, actual)
+  console.log('transform pointerDown/Move/Up, reset, getRaycaster and events match r188:', actual.length, 'values')
+}
+}

@@ -1,0 +1,989 @@
+namespace controls_test
+pub fn root() {}
+
+@export("smoke")
+pub fn smoke(input: [f64], mut out: [f64]) -> u64 {
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
+    camera.position.set(0.0, 0.0, 5.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    camera.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.target.set(0.0, 0.0, 0.0)
+    controls.minDistance = 2.0
+    controls.keys = .{ LEFT: "KeyA", UP: "KeyW", RIGHT: "KeyD", BOTTOM: "KeyS" }
+    controls.mouseButtons = .{ LEFT: 0, MIDDLE: 1, RIGHT: 2 }
+    controls.touches = .{ ONE: 0, TWO: 2 }
+    out[9] = if controls.mouseButtons.LEFT == 0 { 1.0 } else { 0.0 }
+    let moved = controls.update()
+    out[0] = camera.position.x
+    out[1] = camera.position.y
+    out[2] = camera.position.z
+    out[3] = controls.getDistance()
+    out[4] = if moved { 1.0 } else { 0.0 }
+    out[5] = controls.target.x
+    let fp = three.FirstPersonControls.new(camera, renderer.domElement)
+    fp.lookAt(three.Vector3.new(1.0, 2.0, 3.0))
+    fp.movementSpeed = 2.0
+    fp.update(input[0])
+    out[6] = camera.position.x
+    let tc = three.TransformControls.new(camera, renderer.domElement)
+    tc.attach(three.Object3D.new())
+    tc.mode = "translate"
+    tc.space = "local"
+    tc.translationSnap = input[1]
+    tc.setSize(2.0)
+    out[7] = tc.size
+    out[8] = tc.translationSnap
+    out[9] = if tc.dragging { 1.0 } else { 0.0 }
+    10u64
+}
+
+// One scripted frame input list on the OrbitControls path. input:
+//   0 flags (1 damping, 2 zoomToCursor, 4 autoRotate, 8 no screenSpacePanning, 16 orthographic)
+//   1 frame count
+//   then per frame: word count W, then W words of frame input records (kind, words, payload...).
+// Writes per frame: camera position xyz, quaternion xyzw, target xyz, distance, polar, azimuth,
+// zoom, control state.
+@export("orbit_script")
+pub fn orbit_script(input: [f64], mut out: [f64]) -> u64 {
+    let flags = input[0].to_u32()
+    let frames = input[1].to_u64()
+    let camera: three.Object3D = if flags & 16u32 != 0u32 {
+        three.OrthographicCamera.new(-4.0, 4.0, 3.0, -3.0, 0.1, 100.0)
+    } else {
+        three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    }
+    camera.position.set(0.0, 1.0, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = flags & 1u32 != 0u32
+    controls.zoomToCursor = flags & 2u32 != 0u32
+    controls.autoRotate = flags & 4u32 != 0u32
+    controls.screenSpacePanning = flags & 8u32 == 0u32
+    controls.dampingFactor = 0.08
+    controls.minDistance = 2.0
+    controls.maxDistance = 12.0
+    controls.minPolarAngle = 0.2
+    controls.maxPolarAngle = 2.7
+    controls.minAzimuthAngle = -2.2
+    controls.maxAzimuthAngle = 2.2
+    controls.zoomSpeed = 1.2
+    controls.rotateSpeed = 0.8
+    controls.panSpeed = 0.7
+    controls.keyPanSpeed = 5.0
+    controls.keyRotateSpeed = 0.6
+    controls.autoRotateSpeed = 1.5
+    if flags & 32u32 != 0u32 {
+        controls.keys = .{ LEFT: "KeyJ", UP: "KeyI", RIGHT: "KeyL", BOTTOM: "KeyK" }
+        controls.mouseButtons = .{ LEFT: null, MIDDLE: 2, RIGHT: 0 }
+        controls.touches = .{ ONE: 1, TWO: 3 }
+    }
+    controls.listenToKeyEvents(renderer.domElement)
+    let at = 2u64
+    let count: u64 = 0
+    let f: u64 = 0
+    while f < frames {
+        let words = input[at].to_u64()
+        at += 1u64
+        let frame: [u32; 4096] = [0u32; 4096]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let i: u64 = 0
+        while i < words {
+            frame[2u64 + i] = input[at + i].to_u32()
+            i += 1u64
+        }
+        at += words
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        let _ = controls.update()
+        scene.updateMatrixWorld(true)
+        let p = camera.position.get()
+        let q = camera.quaternion.get()
+        let t = controls.target.get()
+        out[count] = p.x
+        out[count+1u64] = p.y
+        out[count+2u64] = p.z
+        out[count+3u64] = q.x
+        out[count+4u64] = q.y
+        out[count+5u64] = q.z
+        out[count+6u64] = q.w
+        out[count+7u64] = t.x
+        out[count+8u64] = t.y
+        out[count+9u64] = t.z
+        out[count+10u64] = controls.getDistance()
+        out[count+11u64] = controls.getPolarAngle()
+        out[count+12u64] = controls.getAzimuthalAngle()
+        out[count+13u64] = camera.zoom()
+        out[count+14u64] = controls.state.to_f64()
+        count += 15u64
+        f += 1u64
+    }
+    controls.disconnect()
+    count
+}
+
+// FirstPersonControls on a scripted frame input list. input:
+//   0 flags (1 autoForward, 2 heightSpeed, 4 constrainVertical, 8 lookVertical off)
+//   1 frame count
+//   then per frame: record word count W, W words, delta seconds (f64 in the input array).
+// Writes per frame: camera position xyz, quaternion xyzw, mouseDragOn.
+@export("first_person_script")
+pub fn first_person_script(input: [f64], mut out: [f64]) -> u64 {
+    let flags = input[0].to_u32()
+    let frames = input[1].to_u64()
+    let camera = three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 1.2, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    let controls = three.FirstPersonControls.new(camera, renderer.domElement)
+    controls.movementSpeed = 2.5
+    controls.lookSpeed = 0.004
+    controls.dampingFactor = 0.2
+    controls.heightCoef = 1.5
+    controls.heightMin = 0.5
+    controls.heightMax = 2.0
+    controls.verticalMin = 0.6
+    controls.verticalMax = 2.4
+    controls.autoForward = flags & 1u32 != 0u32
+    controls.heightSpeed = flags & 2u32 != 0u32
+    controls.constrainVertical = flags & 4u32 != 0u32
+    controls.lookVertical = flags & 8u32 == 0u32
+    let _ = controls.lookAt(0.0, 0.0, 0.0)
+    let at = 2u64
+    let count: u64 = 0
+    let f: u64 = 0
+    while f < frames {
+        let words = input[at].to_u64()
+        at += 1u64
+        let frame: [u32; 4096] = [0u32; 4096]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let i: u64 = 0
+        while i < words {
+            frame[2u64 + i] = input[at + i].to_u32()
+            i += 1u64
+        }
+        at += words
+        let delta = input[at]
+        at += 1u64
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        controls.update(delta)
+        scene.updateMatrixWorld(true)
+        let p = camera.position.get()
+        let q = camera.quaternion.get()
+        out[count] = p.x
+        out[count+1u64] = p.y
+        out[count+2u64] = p.z
+        out[count+3u64] = q.x
+        out[count+4u64] = q.y
+        out[count+5u64] = q.z
+        out[count+6u64] = q.w
+        out[count+7u64] = if controls.mouseDragOn { 1.0 } else { 0.0 }
+        count += 8u64
+        f += 1u64
+    }
+    controls.disconnect()
+    count
+}
+
+// TransformControls drag on a scripted frame input list. input:
+//   0 mode (0 translate, 1 rotate, 2 scale), 1 axis code (0 X, 1 Y, 2 Z, 3 XY, 4 YZ, 5 XZ,
+//   6 XYZ, 7 E, 8 XYZE, 9 null), 2 space (1 local), 3 flags (1 translationSnap, 2 rotationSnap,
+//   4 scaleSnap, 8 viewport, 16 orthographic), 4 translationSnap, 5 rotationSnap, 6 scaleSnap,
+//   7..10 viewport xyzw, 11 frame count? No: 11..16 minX maxX minY maxY minZ maxZ, 17 frame count.
+// Writes per frame: child position xyz, quaternion xyzw, scale xyz, dragging, axis present.
+@export("transform_script")
+pub fn transform_script(input: [f64], mut out: [f64]) -> u64 {
+    let modeCode = input[0].to_u32()
+    let axisCode = input[1].to_u32()
+    let localSpace = input[2].to_u32() == 1u32
+    let flags = input[3].to_u32()
+    let frames = input[17].to_u64()
+    let camera: three.Object3D = if flags & 16u32 != 0u32 {
+        three.OrthographicCamera.new(-4.0, 4.0, 3.0, -3.0, 0.1, 200.0)
+    } else {
+        three.PerspectiveCamera.new(45.0, 4.0 / 3.0, 0.1, 200.0)
+    }
+    camera.position.set(3.0, 2.5, 5.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let parent = three.Group.new()
+    parent.position.set(0.4, -0.2, 0.1)
+    parent.rotation.set(0.1, 0.2, -0.15)
+    parent.scale.set(1.1, 0.9, 1.25)
+    scene.add(parent)
+    let child = three.Object3D.new()
+    child.position.set(0.3, 0.1, -0.2)
+    child.rotation.set(0.2, -0.3, 0.25)
+    child.scale.set(1.0, 1.2, 0.8)
+    parent.add(child)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    let controls = three.TransformControls.new(camera, renderer.domElement)
+    let _ = controls.attach(child)
+    if modeCode == 1u32 { controls.mode = "rotate" } else if modeCode == 2u32 { controls.mode = "scale" } else { controls.mode = "translate" }
+    if localSpace { controls.space = "local" } else { controls.space = "world" }
+    if flags & 1u32 != 0u32 { controls.translationSnap = input[4] } else { controls.translationSnap = null }
+    if flags & 2u32 != 0u32 { controls.rotationSnap = input[5] } else { controls.rotationSnap = null }
+    if flags & 4u32 != 0u32 { controls.scaleSnap = input[6] } else { controls.scaleSnap = null }
+    if flags & 8u32 != 0u32 {
+        controls.viewport = three.Vector4.new(input[7], input[8], input[9], input[10])
+    } else {
+        controls.viewport = null
+    }
+    controls.minX = input[11]
+    controls.maxX = input[12]
+    controls.minY = input[13]
+    controls.maxY = input[14]
+    controls.minZ = input[15]
+    controls.maxZ = input[16]
+    let axisText = ""
+    if axisCode == 0u32 { axisText = "X" } else if axisCode == 1u32 { axisText = "Y" } else if axisCode == 2u32 { axisText = "Z" } else if axisCode == 3u32 { axisText = "XY" } else if axisCode == 4u32 { axisText = "YZ" } else if axisCode == 5u32 { axisText = "XZ" } else if axisCode == 6u32 { axisText = "XYZ" } else if axisCode == 7u32 { axisText = "E" } else if axisCode == 8u32 { axisText = "XYZE" }
+    if axisCode != 9u32 { controls.axis = axisText } else { controls.axis = null }
+    scene.updateMatrixWorld(true)
+    let at = 18u64
+    let count: u64 = 0
+    let f: u64 = 0
+    while f < frames {
+        let words = input[at].to_u64()
+        at += 1u64
+        let frame: [u32; 4096] = [0u32; 4096]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let i: u64 = 0
+        while i < words {
+            frame[2u64 + i] = input[at + i].to_u32()
+            i += 1u64
+        }
+        at += words
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        scene.updateMatrixWorld(true)
+        let p = child.position.get()
+        let q = child.quaternion.get()
+        let s = child.scale.get()
+        out[count] = p.x
+        out[count+1u64] = p.y
+        out[count+2u64] = p.z
+        out[count+3u64] = q.x
+        out[count+4u64] = q.y
+        out[count+5u64] = q.z
+        out[count+6u64] = q.w
+        out[count+7u64] = s.x
+        out[count+8u64] = s.y
+        out[count+9u64] = s.z
+        out[count+10u64] = if controls.dragging { 1.0 } else { 0.0 }
+        out[count+11u64] = if controls.axis == null { 0.0 } else { 1.0 }
+        count += 12u64
+        f += 1u64
+    }
+    controls.disconnect()
+    count
+}
+
+// ---------- shared test helpers ----------
+priv fn putFlag(mut out: [f64], at: u64, value: bool) -> u64 {
+    out[at] = if value { 1.0 } else { 0.0 }
+    at + 1u64
+}
+priv fn putNumber(mut out: [f64], at: u64, value: f64) -> u64 {
+    out[at] = value
+    at + 1u64
+}
+priv fn optNumber(value: Option<u32>) -> f64 {
+    if value is .Some(v) { v.to_f64() } else { -1.0 }
+}
+priv fn optFloat(value: Option<f64>) -> f64 {
+    if value is .Some(v) { v } else { -1.0 }
+}
+priv fn putText(mut out: [f64], mut at: u64, value: str) -> u64 {
+    out[at] = value.len.to_f64()
+    at += 1u64
+    for i: u64 in 0..value.len {
+        out[at] = value.byte(i).to_f64()
+        at += 1u64
+    }
+    at
+}
+priv const EVENT_SLOT: u64 = 50
+priv fn initEvents() {
+    let at = std.web.cells<u32>(32)
+    for i: u64 in 0..32u64 { std.web.store<u32>(at + i*4u64, 0u32) }
+    std.web.setSpareWord(EVENT_SLOT, at)
+}
+priv fn bumpEvent(index: u64) {
+    if index >= 32u64 { return }
+    let at = std.web.spareWord(EVENT_SLOT)
+    let n = std.web.load<u32>(at + index*4u64)
+    std.web.store<u32>(at + index*4u64, n + 1u32)
+}
+priv fn eventCount(index: u64) -> f64 {
+    let at = std.web.spareWord(EVENT_SLOT)
+    std.web.load<u32>(at + index*4u64).to_f64()
+}
+priv fn noteEvent(e: three.Event) {
+    let t = e.type
+    if t == "change" { bumpEvent(0u64) }
+    else if t == "start" { bumpEvent(1u64) }
+    else if t == "end" { bumpEvent(2u64) }
+    else if t == "objectChange" { bumpEvent(3u64) }
+    else if t == "mouseDown" { bumpEvent(4u64) }
+    else if t == "mouseUp" { bumpEvent(5u64) }
+    else if t == "dragging-changed" { bumpEvent(6u64) }
+    else if t == "axis-changed" { bumpEvent(7u64) }
+    else if t == "mode-changed" { bumpEvent(8u64) }
+    else if t == "space-changed" { bumpEvent(9u64) }
+    else if t == "camera-changed" { bumpEvent(10u64) }
+    else if t == "object-changed" { bumpEvent(11u64) }
+    else if t == "size-changed" { bumpEvent(12u64) }
+    else if t == "translationSnap-changed" { bumpEvent(13u64) }
+    else if t == "rotationSnap-changed" { bumpEvent(14u64) }
+    else if t == "scaleSnap-changed" { bumpEvent(15u64) }
+    else if t == "enabled-changed" { bumpEvent(16u64) }
+    else if t == "showX-changed" { bumpEvent(17u64) }
+    else if t == "showY-changed" { bumpEvent(18u64) }
+    else if t == "showZ-changed" { bumpEvent(19u64) }
+    else if t == "showXY-changed" { bumpEvent(20u64) }
+    else if t == "showYZ-changed" { bumpEvent(21u64) }
+    else if t == "showXZ-changed" { bumpEvent(22u64) }
+    else if t == "showXYZE-changed" { bumpEvent(23u64) }
+    else if t == "showE-changed" { bumpEvent(24u64) }
+    else if t == "minX-changed" { bumpEvent(25u64) }
+    else if t == "maxX-changed" { bumpEvent(26u64) }
+    else if t == "minY-changed" { bumpEvent(27u64) }
+    else if t == "maxY-changed" { bumpEvent(28u64) }
+    else if t == "minZ-changed" { bumpEvent(29u64) }
+    else if t == "maxZ-changed" { bumpEvent(30u64) }
+}
+priv fn frameText(mut frame: [u32], mut p: u64, s: str) -> u64 {
+    frame[p] = s.len.to_u32()
+    p += 1u64
+    let words = (s.len + 3u64) / 4u64
+    let w: u64 = 0u64
+    while w < words { frame[p+w] = 0u32; w += 1u64 }
+    for i: u64 in 0..s.len {
+        let shift = ((i % 4u64) * 8u64).to_u32()
+        frame[p + i/4u64] = frame[p + i/4u64] | (s.byte(i).to_u32() << shift)
+    }
+    p + words
+}
+priv fn frameReal(mut frame: [u32], mut p: u64, value: f64) -> u64 {
+    let bits = value.to_bits()
+    frame[p] = (bits & 0xffffffffu64).to_u32()
+    frame[p+1u64] = (bits >> 32u64).to_u32()
+    p + 2u64
+}
+priv fn pumpElement() {
+    let frame: [u32; 32] = [0u32; 32]
+    frame[0] = 0x4e494254u32
+    frame[2] = 16u32
+    let p: u64 = 4u64
+    frame[p] = 1u32
+    p += 1u64
+    p = frameReal(mut frame, p, 0.0)
+    p = frameReal(mut frame, p, 0.0)
+    p = frameReal(mut frame, p, 800.0)
+    p = frameReal(mut frame, p, 600.0)
+    p = frameReal(mut frame, p, 800.0)
+    p = frameReal(mut frame, p, 600.0)
+    frame[3] = (p - 2u64).to_u32()
+    frame[1] = p.to_u32()
+    three.gpu.receive(mut frame)
+    three.controlsDispatch()
+}
+priv fn pumpKey(code: str) {
+    let frame: [u32; 128] = [0u32; 128]
+    frame[0] = 0x4e494254u32
+    frame[2] = 22u32
+    let p: u64 = 4u64
+    frame[p] = 0u32
+    p += 1u64
+    frame[p] = 0u32
+    p += 1u64
+    p = frameText(mut frame, p, code)
+    p = frameText(mut frame, p, code)
+    frame[3] = (p - 2u64).to_u32()
+    frame[1] = p.to_u32()
+    three.gpu.receive(mut frame)
+    three.controlsDispatch()
+}
+
+@export("orbit_props")
+pub fn orbit_props(input: [f64], mut out: [f64]) -> u64 {
+    let _ = input
+    let camera = three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 1.0, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    initEvents()
+    pumpElement()
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.addEventListener("change", noteEvent)
+    controls.addEventListener("start", noteEvent)
+    controls.addEventListener("end", noteEvent)
+    let n: u64 = 0u64
+    n = putFlag(mut out, n, controls.enableDamping)
+    n = putNumber(mut out, n, controls.dampingFactor)
+    n = putFlag(mut out, n, controls.enableZoom)
+    n = putNumber(mut out, n, controls.zoomSpeed)
+    n = putFlag(mut out, n, controls.enableRotate)
+    n = putNumber(mut out, n, controls.rotateSpeed)
+    n = putNumber(mut out, n, controls.keyRotateSpeed)
+    n = putFlag(mut out, n, controls.enablePan)
+    n = putNumber(mut out, n, controls.panSpeed)
+    n = putFlag(mut out, n, controls.screenSpacePanning)
+    n = putNumber(mut out, n, controls.keyPanSpeed)
+    n = putFlag(mut out, n, controls.zoomToCursor)
+    n = putFlag(mut out, n, controls.autoRotate)
+    n = putNumber(mut out, n, controls.autoRotateSpeed)
+    n = putText(mut out, n, controls.cursorStyle)
+    n = putNumber(mut out, n, controls.minDistance)
+    n = putNumber(mut out, n, controls.maxDistance)
+    n = putNumber(mut out, n, controls.minZoom)
+    n = putNumber(mut out, n, controls.maxZoom)
+    n = putNumber(mut out, n, controls.minTargetRadius)
+    n = putNumber(mut out, n, controls.maxTargetRadius)
+    n = putNumber(mut out, n, controls.minPolarAngle)
+    n = putNumber(mut out, n, controls.maxPolarAngle)
+    n = putNumber(mut out, n, controls.minAzimuthAngle)
+    n = putNumber(mut out, n, controls.maxAzimuthAngle)
+    let t0 = controls.target.get()
+    n = putNumber(mut out, n, t0.x); n = putNumber(mut out, n, t0.y); n = putNumber(mut out, n, t0.z)
+    let c0 = controls.cursor.get()
+    n = putNumber(mut out, n, c0.x); n = putNumber(mut out, n, c0.y); n = putNumber(mut out, n, c0.z)
+    let p0 = controls.position0.get()
+    n = putNumber(mut out, n, p0.x); n = putNumber(mut out, n, p0.y); n = putNumber(mut out, n, p0.z)
+    let tz0 = controls.target0.get()
+    n = putNumber(mut out, n, tz0.x); n = putNumber(mut out, n, tz0.y); n = putNumber(mut out, n, tz0.z)
+    n = putNumber(mut out, n, controls.zoom0)
+    n = putNumber(mut out, n, controls.getPolarAngle())
+    n = putNumber(mut out, n, controls.getAzimuthalAngle())
+    n = putNumber(mut out, n, controls.getDistance())
+    n = putNumber(mut out, n, controls.state.to_f64())
+    n = putText(mut out, n, controls.keys.LEFT)
+    n = putText(mut out, n, controls.keys.UP)
+    n = putText(mut out, n, controls.keys.RIGHT)
+    n = putText(mut out, n, controls.keys.BOTTOM)
+    n = putNumber(mut out, n, optNumber(controls.mouseButtons.LEFT))
+    n = putNumber(mut out, n, optNumber(controls.mouseButtons.MIDDLE))
+    n = putNumber(mut out, n, optNumber(controls.mouseButtons.RIGHT))
+    n = putNumber(mut out, n, optNumber(controls.touches.ONE))
+    n = putNumber(mut out, n, optNumber(controls.touches.TWO))
+    // Setters and accessor pairs.
+    controls.autoRotate = true
+    controls.autoRotateSpeed = 3.5
+    controls.dampingFactor = 0.12
+    controls.enableDamping = false
+    controls.enablePan = false
+    controls.enableRotate = false
+    controls.enableZoom = false
+    controls.keyPanSpeed = 3.0
+    controls.keyRotateSpeed = 2.0
+    controls.maxAzimuthAngle = 1.2
+    controls.maxDistance = 20.0
+    controls.maxPolarAngle = 2.1
+    controls.maxTargetRadius = 4.0
+    controls.maxZoom = 3.0
+    controls.minAzimuthAngle = -1.5
+    controls.minDistance = 1.5
+    controls.minPolarAngle = 0.4
+    controls.minTargetRadius = 0.5
+    controls.minZoom = 0.5
+    controls.panSpeed = 1.4
+    controls.rotateSpeed = 1.3
+    controls.screenSpacePanning = false
+    controls.zoomSpeed = 2.2
+    controls.zoomToCursor = true
+    controls.cursorStyle = "pointer"
+    controls.target.set(0.2, -0.3, 0.1)
+    controls.target.x = 0.35
+    controls.cursor = three.Vector3.new(0.1, 0.2, 0.4)
+    controls.cursor.z = 0.45
+    controls.position0 = three.Vector3.new(1.0, 2.0, 3.0)
+    controls.position0.y = 2.5
+    controls.target0.set(0.7, 0.1, -0.2)
+    controls.target0.x = 0.8
+    controls.zoom0 = 1.5
+    controls.keys = .{ LEFT: "KeyA", UP: "KeyW", RIGHT: "KeyD", BOTTOM: "KeyS" }
+    controls.mouseButtons = .{ LEFT: 2, MIDDLE: 0, RIGHT: null }
+    controls.touches = .{ ONE: 1, TWO: 3 }
+    n = putFlag(mut out, n, controls.autoRotate)
+    n = putNumber(mut out, n, controls.autoRotateSpeed)
+    n = putNumber(mut out, n, controls.dampingFactor)
+    n = putFlag(mut out, n, controls.enableDamping)
+    n = putFlag(mut out, n, controls.enablePan)
+    n = putFlag(mut out, n, controls.enableRotate)
+    n = putFlag(mut out, n, controls.enableZoom)
+    n = putNumber(mut out, n, controls.keyPanSpeed)
+    n = putNumber(mut out, n, controls.keyRotateSpeed)
+    n = putNumber(mut out, n, controls.maxAzimuthAngle)
+    n = putNumber(mut out, n, controls.maxDistance)
+    n = putNumber(mut out, n, controls.maxPolarAngle)
+    n = putNumber(mut out, n, controls.maxTargetRadius)
+    n = putNumber(mut out, n, controls.maxZoom)
+    n = putNumber(mut out, n, controls.minAzimuthAngle)
+    n = putNumber(mut out, n, controls.minDistance)
+    n = putNumber(mut out, n, controls.minPolarAngle)
+    n = putNumber(mut out, n, controls.minTargetRadius)
+    n = putNumber(mut out, n, controls.minZoom)
+    n = putNumber(mut out, n, controls.panSpeed)
+    n = putNumber(mut out, n, controls.rotateSpeed)
+    n = putFlag(mut out, n, controls.screenSpacePanning)
+    n = putNumber(mut out, n, controls.zoomSpeed)
+    n = putFlag(mut out, n, controls.zoomToCursor)
+    n = putText(mut out, n, controls.cursorStyle)
+    let tv = controls.target.get()
+    n = putNumber(mut out, n, tv.x); n = putNumber(mut out, n, tv.y); n = putNumber(mut out, n, tv.z)
+    let cv = controls.cursor.get()
+    n = putNumber(mut out, n, cv.x); n = putNumber(mut out, n, cv.y); n = putNumber(mut out, n, cv.z)
+    let pv = controls.position0.get()
+    n = putNumber(mut out, n, pv.x); n = putNumber(mut out, n, pv.y); n = putNumber(mut out, n, pv.z)
+    let tzv = controls.target0.get()
+    n = putNumber(mut out, n, tzv.x); n = putNumber(mut out, n, tzv.y); n = putNumber(mut out, n, tzv.z)
+    n = putNumber(mut out, n, controls.zoom0)
+    n = putText(mut out, n, controls.keys.LEFT)
+    n = putText(mut out, n, controls.keys.UP)
+    n = putText(mut out, n, controls.keys.RIGHT)
+    n = putText(mut out, n, controls.keys.BOTTOM)
+    n = putNumber(mut out, n, optNumber(controls.mouseButtons.LEFT))
+    n = putNumber(mut out, n, optNumber(controls.mouseButtons.MIDDLE))
+    n = putNumber(mut out, n, optNumber(controls.mouseButtons.RIGHT))
+    n = putNumber(mut out, n, optNumber(controls.touches.ONE))
+    n = putNumber(mut out, n, optNumber(controls.touches.TWO))
+    // saveState and reset restore target, position and zoom.
+    controls.saveState()
+    camera.position.set(2.0, 3.0, 9.0)
+    controls.target.set(1.0, 0.5, -0.5)
+    camera.zoom = 2.5
+    controls.reset()
+    let rp = camera.position.get()
+    let rt = controls.target.get()
+    n = putNumber(mut out, n, rp.x); n = putNumber(mut out, n, rp.y); n = putNumber(mut out, n, rp.z)
+    n = putNumber(mut out, n, rt.x); n = putNumber(mut out, n, rt.y); n = putNumber(mut out, n, rt.z)
+    n = putNumber(mut out, n, camera.zoom())
+    n = putNumber(mut out, n, controls.getPolarAngle())
+    n = putNumber(mut out, n, controls.getAzimuthalAngle())
+    n = putNumber(mut out, n, controls.getDistance())
+    n = putNumber(mut out, n, eventCount(0u64))
+    // Programmatic moves, with damping off.
+    controls.pan(0.3, -0.2)
+    n = putNumber(mut out, n, camera.position.x())
+    n = putNumber(mut out, n, camera.position.y())
+    n = putNumber(mut out, n, camera.position.z())
+    n = putNumber(mut out, n, controls.target.x())
+    n = putNumber(mut out, n, controls.target.y())
+    n = putNumber(mut out, n, controls.target.z())
+    controls.dollyIn(0.8)
+    n = putNumber(mut out, n, controls.getDistance())
+    n = putNumber(mut out, n, camera.position.x())
+    controls.dollyOut(0.9)
+    n = putNumber(mut out, n, controls.getDistance())
+    n = putNumber(mut out, n, camera.position.z())
+    controls.rotateLeft(0.15)
+    n = putNumber(mut out, n, controls.getAzimuthalAngle())
+    n = putNumber(mut out, n, camera.position.x())
+    controls.rotateUp(-0.2)
+    n = putNumber(mut out, n, controls.getPolarAngle())
+    n = putNumber(mut out, n, camera.position.y())
+    n = putNumber(mut out, n, eventCount(0u64))
+    n = putNumber(mut out, n, eventCount(1u64))
+    n = putNumber(mut out, n, eventCount(2u64))
+    // listenToKeyEvents and stopListenToKeyEvents.
+    controls.enablePan = true
+    controls.enableRotate = true
+    controls.listenToKeyEvents(renderer.domElement)
+    pumpKey("KeyW")
+    n = putNumber(mut out, n, camera.position.x())
+    n = putNumber(mut out, n, camera.position.y())
+    n = putNumber(mut out, n, camera.position.z())
+    n = putNumber(mut out, n, controls.target.x())
+    n = putNumber(mut out, n, controls.target.y())
+    n = putNumber(mut out, n, controls.target.z())
+    n = putNumber(mut out, n, eventCount(1u64))
+    controls.stopListenToKeyEvents()
+    let before = eventCount(0u64)
+    pumpKey("KeyW")
+    n = putNumber(mut out, n, eventCount(0u64) - before)
+    n = putNumber(mut out, n, camera.position.x())
+    controls.disconnect()
+    n
+}
+
+@export("first_person_props")
+pub fn first_person_props(input: [f64], mut out: [f64]) -> u64 {
+    let _ = input
+    let camera = three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 1.2, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    pumpElement()
+    let controls = three.FirstPersonControls.new(camera, renderer.domElement)
+    let n: u64 = 0u64
+    n = putNumber(mut out, n, controls.movementSpeed)
+    n = putNumber(mut out, n, controls.lookSpeed)
+    n = putNumber(mut out, n, controls.dampingFactor)
+    n = putFlag(mut out, n, controls.lookVertical)
+    n = putFlag(mut out, n, controls.autoForward)
+    n = putFlag(mut out, n, controls.heightSpeed)
+    n = putNumber(mut out, n, controls.heightCoef)
+    n = putNumber(mut out, n, controls.heightMin)
+    n = putNumber(mut out, n, controls.heightMax)
+    n = putFlag(mut out, n, controls.constrainVertical)
+    n = putNumber(mut out, n, controls.verticalMin)
+    n = putNumber(mut out, n, controls.verticalMax)
+    n = putFlag(mut out, n, controls.mouseDragOn)
+    n = putFlag(mut out, n, controls.enabled)
+    n = putFlag(mut out, n, controls.object == camera)
+    n = putFlag(mut out, n, controls.domElement != null)
+    controls.movementSpeed = 4.2
+    controls.lookSpeed = 0.012
+    controls.dampingFactor = 0.35
+    controls.lookVertical = false
+    controls.autoForward = true
+    controls.heightSpeed = true
+    controls.heightCoef = 2.5
+    controls.heightMin = 0.25
+    controls.heightMax = 3.5
+    controls.constrainVertical = true
+    controls.verticalMin = 0.8
+    controls.verticalMax = 2.1
+    controls.mouseDragOn = true
+    n = putNumber(mut out, n, controls.movementSpeed)
+    n = putNumber(mut out, n, controls.lookSpeed)
+    n = putNumber(mut out, n, controls.dampingFactor)
+    n = putFlag(mut out, n, controls.lookVertical)
+    n = putFlag(mut out, n, controls.autoForward)
+    n = putFlag(mut out, n, controls.heightSpeed)
+    n = putNumber(mut out, n, controls.heightCoef)
+    n = putNumber(mut out, n, controls.heightMin)
+    n = putNumber(mut out, n, controls.heightMax)
+    n = putFlag(mut out, n, controls.constrainVertical)
+    n = putNumber(mut out, n, controls.verticalMin)
+    n = putNumber(mut out, n, controls.verticalMax)
+    n = putFlag(mut out, n, controls.mouseDragOn)
+    controls.mouseDragOn = false
+    let _ = controls.lookAt(three.Vector3.new(1.0, 2.0, 3.0))
+    let q = camera.quaternion.get()
+    n = putNumber(mut out, n, q.x); n = putNumber(mut out, n, q.y); n = putNumber(mut out, n, q.z); n = putNumber(mut out, n, q.w)
+    let p = camera.position.get()
+    n = putNumber(mut out, n, p.x); n = putNumber(mut out, n, p.y); n = putNumber(mut out, n, p.z)
+    let _ = controls.lookAt(-1.0, 0.25, 4.0)
+    q = camera.quaternion.get()
+    n = putNumber(mut out, n, q.x); n = putNumber(mut out, n, q.y); n = putNumber(mut out, n, q.z); n = putNumber(mut out, n, q.w)
+    let chained = controls.lookAt(0.0, 0.0, 0.0)
+    chained.lookAt(0.0, 1.0, 0.0)
+    q = camera.quaternion.get()
+    n = putNumber(mut out, n, q.x); n = putNumber(mut out, n, q.y); n = putNumber(mut out, n, q.z); n = putNumber(mut out, n, q.w)
+    let beforeQ = camera.quaternion.get()
+    controls.handleResize()
+    let afterQ = camera.quaternion.get()
+    n = putFlag(mut out, n, beforeQ.x == afterQ.x && beforeQ.y == afterQ.y && beforeQ.z == afterQ.z && beforeQ.w == afterQ.w)
+    controls.enabled = false
+    controls.update(0.5)
+    p = camera.position.get()
+    n = putNumber(mut out, n, p.x); n = putNumber(mut out, n, p.y); n = putNumber(mut out, n, p.z)
+    controls.enabled = true
+    controls.update(0.5)
+    p = camera.position.get()
+    n = putNumber(mut out, n, p.x); n = putNumber(mut out, n, p.y); n = putNumber(mut out, n, p.z)
+    q = camera.quaternion.get()
+    n = putNumber(mut out, n, q.x); n = putNumber(mut out, n, q.y); n = putNumber(mut out, n, q.z); n = putNumber(mut out, n, q.w)
+    controls.disconnect()
+    let second = three.FirstPersonControls.new(camera)
+    n = putFlag(mut out, n, second.domElement == null)
+    n = putNumber(mut out, n, second.movementSpeed)
+    let _ = second.lookAt(0.0, 1.0, 0.0)
+    q = camera.quaternion.get()
+    n = putNumber(mut out, n, q.x); n = putNumber(mut out, n, q.y); n = putNumber(mut out, n, q.z); n = putNumber(mut out, n, q.w)
+    n
+}
+
+@export("transform_props")
+pub fn transform_props(input: [f64], mut out: [f64]) -> u64 {
+    let _ = input
+    let camera = three.PerspectiveCamera.new(45.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(3.0, 2.5, 5.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let other = three.PerspectiveCamera.new(60.0, 1.0, 0.5, 100.0)
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let parent = three.Group.new()
+    parent.position.set(0.4, -0.2, 0.1)
+    scene.add(parent)
+    let child = three.Object3D.new()
+    child.position.set(0.3, 0.1, -0.2)
+    parent.add(child)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    pumpElement()
+    initEvents()
+    let controls = three.TransformControls.new(camera, renderer.domElement)
+    let events = ["change", "objectChange", "mouseDown", "mouseUp", "dragging-changed", "axis-changed", "mode-changed", "space-changed", "camera-changed", "object-changed", "size-changed", "translationSnap-changed", "rotationSnap-changed", "scaleSnap-changed", "enabled-changed", "showX-changed", "showY-changed", "showZ-changed", "showXY-changed", "showYZ-changed", "showXZ-changed", "showXYZE-changed", "showE-changed", "minX-changed", "maxX-changed", "minY-changed", "maxY-changed", "minZ-changed", "maxZ-changed"]
+    for i: u64 in 0..events.len { controls.addEventListener(events[i], noteEvent) }
+    let n: u64 = 0u64
+    n = putText(mut out, n, controls.mode)
+    n = putText(mut out, n, controls.space)
+    n = putNumber(mut out, n, controls.size)
+    n = putFlag(mut out, n, controls.enabled)
+    n = putFlag(mut out, n, controls.dragging)
+    n = putFlag(mut out, n, controls.axis == null)
+    n = putFlag(mut out, n, controls.camera == camera)
+    n = putFlag(mut out, n, controls.object == null)
+    n = putFlag(mut out, n, controls.translationSnap == null)
+    n = putFlag(mut out, n, controls.rotationSnap == null)
+    n = putFlag(mut out, n, controls.scaleSnap == null)
+    n = putFlag(mut out, n, controls.viewport == null)
+    n = putFlag(mut out, n, controls.showX)
+    n = putFlag(mut out, n, controls.showY)
+    n = putFlag(mut out, n, controls.showZ)
+    n = putFlag(mut out, n, controls.showXY)
+    n = putFlag(mut out, n, controls.showYZ)
+    n = putFlag(mut out, n, controls.showXZ)
+    n = putFlag(mut out, n, controls.showXYZE)
+    n = putFlag(mut out, n, controls.showE)
+    n = putNumber(mut out, n, controls.minX)
+    n = putNumber(mut out, n, controls.maxX)
+    n = putNumber(mut out, n, controls.minY)
+    n = putNumber(mut out, n, controls.maxY)
+    n = putNumber(mut out, n, controls.minZ)
+    n = putNumber(mut out, n, controls.maxZ)
+    n = putText(mut out, n, controls.getMode())
+    let rc = controls.getRaycaster()
+    n = putNumber(mut out, n, rc.ray.origin.x)
+    n = putNumber(mut out, n, rc.ray.origin.y)
+    n = putNumber(mut out, n, rc.ray.origin.z)
+    n = putNumber(mut out, n, rc.ray.direction.x)
+    n = putNumber(mut out, n, rc.ray.direction.y)
+    n = putNumber(mut out, n, rc.ray.direction.z)
+    n = putNumber(mut out, n, rc.near)
+    n = putNumber(mut out, n, rc.far)
+    controls.mode = "rotate"
+    controls.space = "local"
+    controls.size = 1.5
+    controls.enabled = false
+    controls.dragging = true
+    controls.dragging = false
+    controls.axis = "X"
+    controls.axis = null
+    controls.camera = other
+    controls.attach(child)
+    controls.detach()
+    controls.axis = "Y"
+    controls.detach()
+    controls.attach(child)
+    controls.translationSnap = 0.25
+    controls.rotationSnap = 0.5
+    controls.scaleSnap = 0.2
+    n = putText(mut out, n, controls.mode)
+    n = putText(mut out, n, controls.space)
+    n = putNumber(mut out, n, controls.size)
+    n = putFlag(mut out, n, controls.enabled)
+    n = putFlag(mut out, n, controls.dragging)
+    n = putFlag(mut out, n, controls.axis == null)
+    n = putFlag(mut out, n, controls.camera == other)
+    n = putFlag(mut out, n, controls.object == child)
+    n = putNumber(mut out, n, optFloat(controls.translationSnap))
+    n = putNumber(mut out, n, optFloat(controls.rotationSnap))
+    n = putNumber(mut out, n, optFloat(controls.scaleSnap))
+    controls.camera = camera
+    controls.setMode("scale")
+    controls.setSpace("world")
+    controls.setSize(2.0)
+    controls.setTranslationSnap(0.3)
+    controls.setRotationSnap(0.4)
+    controls.setScaleSnap(0.25)
+    n = putText(mut out, n, controls.getMode())
+    n = putText(mut out, n, controls.mode)
+    n = putText(mut out, n, controls.space)
+    n = putNumber(mut out, n, controls.size)
+    n = putNumber(mut out, n, optFloat(controls.translationSnap))
+    n = putNumber(mut out, n, optFloat(controls.rotationSnap))
+    n = putNumber(mut out, n, optFloat(controls.scaleSnap))
+    controls.setTranslationSnap(null)
+    controls.setRotationSnap(null)
+    controls.setScaleSnap(null)
+    n = putFlag(mut out, n, controls.translationSnap == null)
+    n = putFlag(mut out, n, controls.rotationSnap == null)
+    n = putFlag(mut out, n, controls.scaleSnap == null)
+    controls.showX = false; controls.showY = false; controls.showZ = false; controls.showXY = false
+    controls.showYZ = false; controls.showXZ = false; controls.showXYZE = false; controls.showE = false
+    n = putFlag(mut out, n, controls.showX); n = putFlag(mut out, n, controls.showY)
+    n = putFlag(mut out, n, controls.showZ); n = putFlag(mut out, n, controls.showXY)
+    n = putFlag(mut out, n, controls.showYZ); n = putFlag(mut out, n, controls.showXZ)
+    n = putFlag(mut out, n, controls.showXYZE); n = putFlag(mut out, n, controls.showE)
+    controls.showX = true; controls.showY = true; controls.showZ = true; controls.showXY = true
+    controls.showYZ = true; controls.showXZ = true; controls.showXYZE = true; controls.showE = true
+    controls.minX = 0.1; controls.maxX = 0.9
+    controls.minY = -0.8; controls.maxY = 0.8
+    controls.minZ = -0.6; controls.maxZ = 0.6
+    controls.minx = 0.15
+    n = putNumber(mut out, n, controls.minX)
+    n = putNumber(mut out, n, controls.maxX)
+    n = putNumber(mut out, n, controls.minY)
+    n = putNumber(mut out, n, controls.maxY)
+    n = putNumber(mut out, n, controls.minZ)
+    n = putNumber(mut out, n, controls.maxZ)
+    // minx is the name in the work list; it is minX in r188.
+    controls.viewport = three.Vector4.new(10.0, 20.0, 300.0, 150.0)
+    n = putFlag(mut out, n, controls.viewport == null)
+    let vp = controls.viewport
+    n = putNumber(mut out, n, vp.x); n = putNumber(mut out, n, vp.y)
+    n = putNumber(mut out, n, vp.z); n = putNumber(mut out, n, vp.w)
+    controls.viewport.x = 15.0
+    let vp2 = controls.viewport
+    n = putNumber(mut out, n, vp2.x)
+    controls.viewport = null
+    n = putFlag(mut out, n, controls.viewport == null)
+    controls.enabled = true
+    controls.mode = "translate"
+    controls.space = "world"
+    controls.size = 1.0
+    for i: u64 in 0..31u64 { n = putNumber(mut out, n, eventCount(i)) }
+    controls.disconnect()
+    n
+}
+
+@export("transform_direct")
+pub fn transform_direct(input: [f64], mut out: [f64]) -> u64 {
+    let _ = input
+    let camera = three.PerspectiveCamera.new(45.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(3.0, 2.5, 5.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let parent = three.Group.new()
+    parent.position.set(0.4, -0.2, 0.1)
+    parent.rotation.set(0.1, 0.2, -0.15)
+    scene.add(parent)
+    let child = three.Object3D.new()
+    child.position.set(0.3, 0.1, -0.2)
+    child.rotation.set(0.2, -0.3, 0.25)
+    parent.add(child)
+    scene.updateMatrixWorld(true)
+    initEvents()
+    let renderer = three.WebGPURenderer.new()
+    pumpElement()
+    let controls = three.TransformControls.new(camera, renderer.domElement)
+    controls.addEventListener("change", noteEvent)
+    controls.addEventListener("objectChange", noteEvent)
+    controls.addEventListener("mouseDown", noteEvent)
+    controls.addEventListener("mouseUp", noteEvent)
+    controls.addEventListener("dragging-changed", noteEvent)
+    controls.addEventListener("axis-changed", noteEvent)
+    let _ = controls.attach(child)
+    controls.mode = "translate"
+    controls.space = "world"
+    controls.axis = "X"
+    scene.updateMatrixWorld(true)
+    let n: u64 = 0u64
+    let p = child.position.get()
+    n = putNumber(mut out, n, p.x); n = putNumber(mut out, n, p.y); n = putNumber(mut out, n, p.z)
+    controls.pointerDown(three.Pointer.new(0.0, 0.0, 0))
+    n = putFlag(mut out, n, controls.dragging)
+    n = putFlag(mut out, n, controls.axis != null)
+    let rc = controls.getRaycaster()
+    n = putNumber(mut out, n, rc.ray.origin.x); n = putNumber(mut out, n, rc.ray.origin.y); n = putNumber(mut out, n, rc.ray.origin.z)
+    n = putNumber(mut out, n, rc.ray.direction.x); n = putNumber(mut out, n, rc.ray.direction.y); n = putNumber(mut out, n, rc.ray.direction.z)
+    controls.pointerMove(three.Pointer.new(0.2, 0.1, -1))
+    scene.updateMatrixWorld(true)
+    p = child.position.get()
+    n = putNumber(mut out, n, p.x); n = putNumber(mut out, n, p.y); n = putNumber(mut out, n, p.z)
+    let q = child.quaternion.get()
+    n = putNumber(mut out, n, q.x); n = putNumber(mut out, n, q.y); n = putNumber(mut out, n, q.z); n = putNumber(mut out, n, q.w)
+    let s = child.scale.get()
+    n = putNumber(mut out, n, s.x); n = putNumber(mut out, n, s.y); n = putNumber(mut out, n, s.z)
+    controls.reset()
+    scene.updateMatrixWorld(true)
+    p = child.position.get()
+    n = putNumber(mut out, n, p.x); n = putNumber(mut out, n, p.y); n = putNumber(mut out, n, p.z)
+    n = putNumber(mut out, n, eventCount(0u64))
+    n = putNumber(mut out, n, eventCount(3u64))
+    controls.pointerUp(three.Pointer.new(0.2, 0.1, 0))
+    n = putFlag(mut out, n, controls.dragging)
+    n = putFlag(mut out, n, controls.axis != null)
+    n = putNumber(mut out, n, eventCount(4u64))
+    n = putNumber(mut out, n, eventCount(5u64))
+    n = putNumber(mut out, n, eventCount(6u64))
+    n = putNumber(mut out, n, eventCount(7u64))
+    n = putNumber(mut out, n, eventCount(0u64))
+    controls.disconnect()
+    n
+}
+
+
+priv fn allocNoop(event: three.Event) { let _ = event }
+
+// Runs the given record words repeatedly through receive, dispatch and update and returns the
+// heap allocation and buffer copy counts of the hot loop. The warmup frame primes the input
+// ring and control cells so the measured loop is steady state.
+@export("alloc_probe")
+pub fn alloc_probe(input: [f64], mut out: [f64]) -> u64 {
+    let words = input[0].to_u64()
+    let camera = three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 1.0, 6.0)
+    let _ = camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let renderer = three.WebGPURenderer.new()
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.zoomToCursor = true
+    controls.minDistance = 2.0
+    controls.maxDistance = 12.0
+    controls.listenToKeyEvents(renderer.domElement)
+    controls.addEventListener("change", allocNoop)
+    controls.addEventListener("start", allocNoop)
+    controls.addEventListener("end", allocNoop)
+    pumpElement()
+    let _ = controls.update()
+    let warm: [u32; 256] = [0u32; 256]
+    warm[0] = 0x4e494254u32
+    warm[1] = (2u64 + words).to_u32()
+    let i: u64 = 0
+    while i < words {
+        warm[2u64 + i] = input[1u64 + i].to_u32()
+        i += 1u64
+    }
+    three.gpu.receive(mut warm)
+    three.controlsDispatch()
+    let _ = controls.update()
+    let before = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    let f: u64 = 0
+    while f < 100u64 {
+        let frame: [u32; 256] = [0u32; 256]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let j: u64 = 0
+        while j < words {
+            frame[2u64 + j] = input[1u64 + j].to_u32()
+            j += 1u64
+        }
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        let _ = controls.update()
+        f += 1u64
+    }
+    out[0] = (std.perf.heap_allocs() - before).to_f64()
+    out[1] = (std.perf.buffer_copies() - copies).to_f64()
+    controls.disconnect()
+    2u64
+}
