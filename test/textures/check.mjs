@@ -1049,6 +1049,49 @@ try {
     console.log('ok GPU IDs, upload pins and source ownership')
   }
 
+  // 10. abort() of a FileLoader, of an ImageBitmapLoader and of a manager. r188 runs with a fetch that only an abort ends.
+  // In Blood the bytes are on the way already, so the late answer must not call onLoad. The next load works.
+  {
+    const realFetch = globalThis.fetch, realRequest = globalThis.Request
+    globalThis.Request = class { constructor(url, init) { Object.assign(this, init, { url }) } }
+    globalThis.fetch = (request, init = request) => new Promise((_, stop) => init.signal.addEventListener('abort', () => stop(init.signal.reason)))
+    const { instance: { exports: fresh } } = await WebAssembly.instantiate(readFileSync(join(folder, 'check.wasm')))
+    fresh.__wasm_call_ctors()
+    const at = fresh.init(), numbers = fresh.blood_alloc(512 * 8, 16), input = fresh.blood_alloc(65536, 16)
+    const send = ([kind, payload]) => {
+      const record = [0x4e494254, payload.length + 4, kind, payload.length + 2, ...payload]
+      new Uint32Array(fresh.memory.buffer, input, record.length).set(record)
+      fresh.input(at, input, record.length)
+    }
+    const report = () => { fresh.report(at, numbers, 37); return Array.from(new Float64Array(fresh.memory.buffer, numbers, 37)) }
+    let ticket = 1
+    try {
+      for (const which of [14, 13, 15]) {
+        const { manager, counts } = managerCounts()
+        const loader = which === 14 ? new THREE.ImageBitmapLoader(manager) : new THREE.FileLoader(manager)
+        const seen = { loads: 0, errors: 0 }
+        loader.load(which === 14 ? 'tex/a.png' : 'data/x.bin', () => seen.loads++, undefined, () => seen.errors++)
+        ;(which === 15 ? manager : loader).abort()
+        await new Promise(done => setTimeout(done, 10))
+        fresh.setup(at, which)
+        assert.equal(report()[7], 0, `abort ${which}: the item ends before the answer`)
+        const late = which === 14 ? imageRecord(ticket, 2, 2, pixel) : fileRecord(ticket, new Uint8Array([1, 2, 3]))
+        send(late)
+        send(late)
+        const after = report()
+        assert.deepEqual([after[18] + after[9], after[0], after[4], after[7], after[8]],
+          [seen.loads, seen.errors, counts.progress.length, counts.load, counts.error], `abort ${which}: loads, errors, manager progress, load and error`)
+        assert.deepEqual([after[0], after[7]], [1, 1], `abort ${which}: one error and one end`)
+        ticket++
+        if (which === 14) continue
+        fresh.cacheLoad(at)
+        send(fileRecord(ticket++, new Uint8Array([4, 5])))
+        assert.deepEqual([report()[9], report()[11]], [1, 2], `abort ${which}: the next load`)
+      }
+    } finally { globalThis.fetch = realFetch; globalThis.Request = realRequest }
+    console.log('ok abort of loaders and managers')
+  }
+
   // ---------- host assets module ----------
   {
     const { assets } = await import('../../host/web/assets/index.js')
@@ -1058,14 +1101,14 @@ try {
       const requests = []
       const push = (kind, payload) => requests.push([kind, Array.from(payload)])
       const block = new ArrayBuffer(64)
-      new Uint32Array(block).set([2, 77, 0, 0, 1, 120])
-      assets(push, { buffer: block }).request(0, 6)
+      new Uint32Array(block).set([2, 77, 0, 0, 1, 0, 120])
+      assets(push, { buffer: block }).request(0, 7)
       await new Promise(done => setTimeout(done, 10))
       assert.deepEqual(requests, [[34, [77, 0, 0]]], 'empty file must send one record')
       // A non-empty file is split into chunks that carry the whole length and each offset.
       globalThis.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', arrayBuffer: async () => new Uint8Array(9000).fill(7).buffer })
       const split = []
-      assets((kind, payload) => split.push([kind, payload.length, payload[0], payload[1], payload[2]]), { buffer: block }).request(0, 6)
+      assets((kind, payload) => split.push([kind, payload.length, payload[0], payload[1], payload[2]]), { buffer: block }).request(0, 7)
       await new Promise(done => setTimeout(done, 10))
       assert.deepEqual(split, [[34, 1027, 77, 9000, 0], [34, 1027, 77, 9000, 4096], [34, 205, 77, 9000, 8192]])
     } finally { globalThis.fetch = realFetch }

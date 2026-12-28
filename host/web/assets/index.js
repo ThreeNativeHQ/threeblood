@@ -9,6 +9,8 @@ export function assets(push, memory, device) {
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   const premultiplyNames = ['none', 'premultiply', 'default']
+  // The requests that wait for bytes, by ticket.
+  const running = new Map()
 
   function fail(kind, ticket, message) {
     const bytes = encoder.encode(message).slice(0, 1000)
@@ -77,9 +79,15 @@ export function assets(push, memory, device) {
     texture.destroy()
     return { width, height, bytes: pixels }
   }
-  async function image(ticket, premultiplyCode, orientation, url) {
+  // options: the fetch options of the loader, see src/loaders/image.blood.
+  function get(ticket, url, options) {
+    const controller = new AbortController()
+    running.set(ticket, controller)
+    return fetch('./assets/' + url, { ...options && JSON.parse(options), signal: controller.signal })
+  }
+  async function image(ticket, premultiplyCode, orientation, url, options) {
     try {
-      const response = await fetch('./assets/' + url)
+      const response = await get(ticket, url, options)
       if (!response.ok) throw Error(`${response.status} ${response.statusText}`)
       const blob = await response.blob()
       const bitmap = await createImageBitmap(blob, {
@@ -91,17 +99,17 @@ export function assets(push, memory, device) {
       send(32, ticket, bytes, (offset, count) => [ticket, width, height, bytes.length, offset])
     } catch (error) {
       fail(33, ticket, error?.message ?? String(error))
-    }
+    } finally { running.delete(ticket) }
   }
-  async function file(ticket, url) {
+  async function file(ticket, url, options) {
     try {
-      const response = await fetch('./assets/' + url)
+      const response = await get(ticket, url, options)
       if (!response.ok) throw Error(`${response.status} ${response.statusText}`)
       const bytes = new Uint8Array(await response.arrayBuffer())
       send(34, ticket, bytes, (offset, count) => [ticket, bytes.length, offset])
     } catch (error) {
       fail(35, ticket, error?.message ?? String(error))
-    }
+    } finally { running.delete(ticket) }
   }
   return {
     // Reads the request block of command 65 out of Wasm memory and starts each request.
@@ -109,17 +117,17 @@ export function assets(push, memory, device) {
       if (!memory || words === 0) return
       const view = new Uint32Array(memory.buffer, address, words)
       let at = 0
-      while (at + 5 <= words) {
+      while (at + 6 <= words) {
         const kind = view[at], ticket = view[at + 1], premultiplyCode = view[at + 2], orientation = view[at + 3]
-        const length = view[at + 4]
-        at += 5
-        if (at + length > words) break
-        const urlBytes = new Uint8Array(length)
-        for (let i = 0; i < length; i++) urlBytes[i] = view[at + i] & 0xff
-        at += length
-        const url = decoder.decode(urlBytes)
-        if (kind === 1) image(ticket, premultiplyCode, orientation, url)
-        else if (kind === 2) file(ticket, url)
+        const length = view[at + 4], rest = view[at + 5]
+        at += 6
+        if (at + length + rest > words) break
+        const url = decoder.decode(Uint8Array.from(view.subarray(at, at + length)))
+        const options = decoder.decode(Uint8Array.from(view.subarray(at + length, at + length + rest)))
+        at += length + rest
+        if (kind === 1) image(ticket, premultiplyCode, orientation, url, options)
+        else if (kind === 2) file(ticket, url, options)
+        else if (kind === 3) running.get(ticket)?.abort()
       }
     }
   }

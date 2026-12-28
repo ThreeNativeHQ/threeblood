@@ -1,10 +1,17 @@
 namespace texture_standard
 pub fn root() {}
 
-// A standard WebGPURenderer app that loads one texture and shows that onLoad fired by turning its clear color green.
-pub struct App { scene: three.Object3D, camera: three.Object3D, cube: three.Object3D, renderer: three.WebGPURenderer, texture: three.Texture }
+// A standard WebGPURenderer app that loads one texture and two files. It stops the load of slow.bin in its first frame, and
+// asks for secret.bin with a header after the error of that load. The clear color turns green when the texture and secret.bin
+// are there and slow.bin gave one error.
+pub struct App { scene: three.Object3D, camera: three.Object3D, cube: three.Object3D, renderer: three.WebGPURenderer, texture: three.Texture, files: three.Loader, frame: u32 = 0 }
 
 fn ready(t: three.Texture) { t.setName("ready") }
+// Word 50 of the root counts: 1 for each error, 100 for the secret, 10000 for a load that must not come.
+fn count(n: u64) { std.web.setSpareWord(50, std.web.spareWord(50) + n) }
+fn secret(bytes: Vec<u8>) { count(if bytes.len() == 3 { 100u64 } else { 10000u64 }) }
+fn late(_bytes: Vec<u8>) { count(10000) }
+fn failed(_text: str) { count(1) }
 
 pub fn start(width: f64, height: f64) -> App {
     let renderer = three.WebGPURenderer.new()
@@ -17,11 +24,21 @@ pub fn start(width: f64, height: f64) -> App {
     scene.add(cube)
     let loader = three.TextureLoader.new()
     let texture = loader.load("translucent.png", .Some(ready), .None, .None)
-    App { scene, camera, cube, renderer, texture }
+    let files = three.FileLoader.new()
+    three.FileLoader.load(files, "slow.bin", .Some(late), .None, .Some(failed))
+    App { scene, camera, cube, renderer, texture, files }
 }
 
 pub fn animate(mut app: App, time: f64) {
-    if app.texture.name() == "ready" {
+    app.frame += 1
+    if app.frame == 1 { let _ = app.files.abort() }
+    if std.web.spareWord(50) == 1 {
+        count(1000)
+        let header = std.json.object()
+        header.push("x-key", std.json.Value.Str { value: "key 1" })
+        three.FileLoader.load(app.files.setRequestHeader(header.finish()), "secret.bin", .Some(secret), .None, .Some(failed))
+    }
+    if app.texture.name() == "ready" && std.web.spareWord(50) == 1101 {
         app.renderer.setClearColor(0x00ff00, 1.0)
         let _ = app.texture.upload()
     }

@@ -1,7 +1,9 @@
 // The asset requests to the host and their responses, plus ImageLoader and ImageBitmapLoader.
 // Request block (command 65, src/gpu/commands.blood): a list of requests, each
-//   kind (1 image, 2 file), ticket, premultiply (0 none, 1 premultiply, 2 default), imageOrientation (0 from-image,
-//   1 flipY), url length, then one word for each url byte.
+//   kind (1 image, 2 file, 3 stop the request of the ticket), ticket, premultiply (0 none, 1 premultiply, 2 default),
+//   imageOrientation (0 from-image, 1 flipY), url length, options length, then one word for each byte of both texts.
+// The options are the JSON of the fetch options: headers, credentials, priority and cache. The native host reads files
+// and has no use for them. A stopped request that has no answer yet answers with a failure.
 // Input records (src/gpu/stream.blood, kinds 32 to 35):
 //   32 image: ticket, width, height, byte count, then the RGBA bytes packed four to a word.
 //   33 image failed: ticket, text length, text bytes.
@@ -11,6 +13,7 @@ namespace three
 
 priv const REQ_IMAGE: u32 = 1
 priv const REQ_FILE: u32 = 2
+priv const REQ_STOP: u32 = 3
 priv const RECORD_IMAGE: u32 = 32
 priv const RECORD_IMAGE_ERROR: u32 = 33
 priv const RECORD_FILE: u32 = 34
@@ -58,7 +61,7 @@ pub fn clearSentRequests() {
 }
 
 // Sends one request block to the host. The block is kept alive: the host reads it after the frame call.
-priv fn emitRequest(kind: u32, ticket: u32, premultiply: u32, orientation: u32, url: str) {
+priv fn emitRequest(kind: u32, ticket: u32, premultiply: u32, orientation: u32, url: str, options: str) {
     let block = std.web.Ref.new(Vec.new<u32>())
     block.edit { b => {
         b.push(kind)
@@ -66,12 +69,43 @@ priv fn emitRequest(kind: u32, ticket: u32, premultiply: u32, orientation: u32, 
         b.push(premultiply)
         b.push(orientation)
         b.push(url.len.to_u32())
+        b.push(options.len.to_u32())
         for i: u64 in 0..url.len { b.push(std.text.byte(url, i).to_u32()) }
+        for i: u64 in 0..options.len { b.push(std.text.byte(options, i).to_u32()) }
     } }
     let address = block.edit { b => std.web.address(b.view_of()) }
     let words = block.edit { b => b.len().to_u32() }
     std.web.load<std.web.Ref<Vec<std.web.Ref<Vec<u32>>>>>(loadStore() + LS_BLOCKS).edit { t => t.push(block.clone()) }
     three.gpu.requestAssets(address, words)
+}
+
+// The fetch options that r188 gives to the requests of this loader.
+priv fn fetchOptions(l: Loader) -> str {
+    let kind = loaderKind(l)
+    let o = std.json.object()
+    if kind != LOADER_FILE && kind != LOADER_IMAGE_BITMAP {
+        // An image element has no headers. Its crossOrigin decides about the credentials.
+        o.push("credentials", std.json.Value.Str { value: if l.crossOrigin() == "use-credentials" { "include" } else { "same-origin" } })
+        return std.json.encode(o.finish())
+    }
+    let include = l.withCredentials() || (kind == LOADER_IMAGE_BITMAP && l.crossOrigin() != "anonymous")
+    o.push("headers", l.requestHeader())
+    o.push("credentials", std.json.Value.Str { value: if include { "include" } else { "same-origin" } })
+    o.push("priority", std.json.Value.Str { value: l.priority() })
+    o.push("cache", std.json.Value.Str { value: l.cache() })
+    std.json.encode(o.finish())
+}
+
+// Stops the requests of one loader or of one manager. The other index is 0.
+priv fn abortRequests(loader: u32, manager: u32) {
+    let tickets: Vec<u32> = Vec.new()
+    pendingTable().edit { t => {
+        for i: u64 in 0..t.len() {
+            let mine = t[i].loader.index == loader || managerOf(t[i].manager).index == manager
+            if mine && t[i].stops && !t[i].aborted { t[i].aborted = true; tickets.push(t[i].ticket) }
+        }
+    } }
+    for ticket in tickets { emitRequest(REQ_STOP, ticket, 0u32, 0u32, "", "") }
 }
 
 priv fn failRequest(manager: LoadingManager, url: str, onError: Option<fn(str) -> ()>) {
@@ -86,7 +120,7 @@ priv fn failRequest(manager: LoadingManager, url: str, onError: Option<fn(str) -
 }
 
 // Starts an image request for a texture. Returns its ticket, or 0 when the url was refused.
-priv fn beginImage(manager: LoadingManager, texture: Texture, generation: u32, url: str, premultiply: u32,
+priv fn beginImage(l: Loader, manager: LoadingManager, texture: Texture, generation: u32, url: str, premultiply: u32,
     orientation: u32, onLoad: Option<fn(Texture) -> ()>, onProgress: Option<fn(str, u64, u64) -> ()>,
     onError: Option<fn(str) -> ()>, face: u32, group: u32, managed: bool) -> u32 {
     if !validImageUrl(url) {
@@ -96,13 +130,14 @@ priv fn beginImage(manager: LoadingManager, texture: Texture, generation: u32, u
     }
     let ticket = nextTicket()
     pendingTable().edit { t => t.push(LoadRequest { ticket, kind: REQ_IMAGE, texture, generation, manager,
-        epoch: LoadingManager.abortController(manager), url: url.clone(), face, group, onLoad, onError, onProgress, managed }) }
+        epoch: LoadingManager.abortController(manager), url: url.clone(), face, group, onLoad, onError, onProgress, managed,
+        loader: l, stops: loaderKind(l) == LOADER_IMAGE_BITMAP }) }
     manager.itemStart(url)
-    emitRequest(REQ_IMAGE, ticket, premultiply, orientation, url)
+    emitRequest(REQ_IMAGE, ticket, premultiply, orientation, url, fetchOptions(l))
     ticket
 }
 
-priv fn requestFile(manager: LoadingManager, url: str, onLoad: Option<fn(Vec<u8>) -> ()>,
+priv fn requestFile(l: Loader, manager: LoadingManager, url: str, onLoad: Option<fn(Vec<u8>) -> ()>,
     onProgress: Option<fn(str, u64, u64) -> ()>, onError: Option<fn(str) -> ()>) {
     if !validAssetPath(url) || !plainPath(url) {
         failRequest(manager, url, onError)
@@ -110,9 +145,10 @@ priv fn requestFile(manager: LoadingManager, url: str, onLoad: Option<fn(Vec<u8>
     }
     let ticket = nextTicket()
     pendingTable().edit { t => t.push(LoadRequest { ticket, kind: REQ_FILE, manager,
-        epoch: LoadingManager.abortController(manager), url: url.clone(), fileLoad: onLoad, onError, onProgress }) }
+        epoch: LoadingManager.abortController(manager), url: url.clone(), fileLoad: onLoad, onError, onProgress,
+        loader: l, stops: true }) }
     manager.itemStart(url)
-    emitRequest(REQ_FILE, ticket, 0u32, 0u32, url)
+    emitRequest(REQ_FILE, ticket, 0u32, 0u32, url, fetchOptions(l))
 }
 
 priv fn pendingExists(ticket: u32) -> bool {
@@ -183,6 +219,7 @@ priv fn imageArrived(record: three.gpu.Record) {
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return
+    if req.aborted { loadFailed(req, ""); return }
     if !current(req) {
         if req.group != 0u32 { cubeRelease(req.group, req.texture, req.generation) }
         req.manager.itemEnd(req.url)
@@ -215,7 +252,12 @@ priv fn imageFailed(record: three.gpu.Record) {
         req.manager.itemEnd(req.url)
         return
     }
-    if req.onError is .Some(report) { report(text) }
+    loadFailed(req, text)
+}
+
+// An aborted load also comes here when its bytes were already on the way.
+priv fn loadFailed(req: LoadRequest, text: str) {
+    if req.onError is .Some(report) { report(if req.aborted { "AbortError: the load was aborted" } else { text }) }
     req.manager.itemError(req.url)
     req.manager.itemEnd(req.url)
 }
@@ -229,10 +271,7 @@ priv fn fileArrived(record: three.gpu.Record) {
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return
-    if req.epoch != LoadingManager.abortController(req.manager) {
-        req.manager.itemEnd(req.url)
-        return
-    }
+    if req.aborted { loadFailed(req, ""); return }
     let bytes = full.bytes
     Cache.add(fileCacheKey(req.url), bytes.clone())
     if req.onProgress is .Some(progress) { progress(req.url, 1u64, 1u64) }
@@ -245,11 +284,7 @@ priv fn fileFailed(record: three.gpu.Record) {
     dropChunk(ticket)
     let found = takePending(ticket)
     if found is .None { return }
-    let req = found ?? return
-    let text = record.text(1)
-    if req.onError is .Some(report) { report(text) }
-    req.manager.itemError(req.url)
-    req.manager.itemEnd(req.url)
+    loadFailed(found ?? return, record.text(1))
 }
 
 // Handles the asset records of the frame input. WebGPURenderer.render calls it, and so must an app

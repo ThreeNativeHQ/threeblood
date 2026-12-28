@@ -19,6 +19,7 @@ struct Request {
     premultiply: u32,
     orientation: u32,
     url: String,
+    stopped: bool,
 }
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -36,24 +37,31 @@ pub fn request(address: u64, words: u32) {
     }
     let view = unsafe { std::slice::from_raw_parts(address as *const u32, words as usize) };
     let mut at = 0usize;
-    while at + 5 <= view.len() {
-        let (kind, ticket, premultiply, orientation, length) = (
+    while at + 6 <= view.len() {
+        // The fetch options after the url are for HTTP. A file has no headers, credentials, priority or cache mode.
+        let (kind, ticket, premultiply, orientation, length, options) = (
             view[at],
             view[at + 1],
             view[at + 2],
             view[at + 3],
             view[at + 4] as usize,
+            view[at + 5] as usize,
         );
-        at += 5;
-        if at + length > view.len() {
+        at += 6;
+        if at + length + options > view.len() {
             break;
         }
         let mut url = String::with_capacity(length);
         for i in 0..length {
             url.push((view[at + i] & 0xff) as u8 as char);
         }
-        at += length;
-        QUEUE.lock().unwrap().push_back(Request { kind, ticket, premultiply, orientation, url });
+        at += length + options;
+        let mut queue = QUEUE.lock().unwrap();
+        if kind == 3 {
+            queue.iter_mut().filter(|request| request.ticket == ticket).for_each(|request| request.stopped = true);
+        } else {
+            queue.push_back(Request { kind, ticket, premultiply, orientation, url, stopped: false });
+        }
     }
 }
 
@@ -172,6 +180,7 @@ pub fn poll(inbox: &Inbox) {
     };
     for request in requests {
         let result = match request.kind {
+            _ if request.stopped => Err(String::from("Stopped")),
             1 => decode(&request).map(|(width, height, bytes)| {
                 send_image(inbox, request.ticket, width, height, &bytes);
             }),

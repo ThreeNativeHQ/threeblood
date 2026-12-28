@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
@@ -370,6 +370,17 @@ try {
       const result = await page.evaluate(difference, [specials[i * 1000], specials[like[i] * 1000]])
       assert.equal(result.differing, 0, 'Case ' + i + ' is not the blank default texture: ' + JSON.stringify(result))
     }
+    const external = { 68: 16, 69: 18 }
+    for (const i in external) {
+      await tick(page, i * 1000)
+      await tick(page, i * 1000)
+      const shot = (await page.locator('canvas').screenshot()).toString('base64')
+      const result = await page.evaluate(difference, [shot, shots[external[i]]])
+      assert.equal(result.differing, 0, 'Case ' + i + ': the external texture differs from its source: ' + JSON.stringify(result))
+    }
+    // The app checks the errors of the GPU at the start of a frame.
+    await page.evaluate(() => new Promise(done => setTimeout(done, 100)))
+    await tick(page, 16000)
     // AC-3: the native host gives the same pixels as the browser for every case.
     execFileSync('tools/native/build', ['test/textures/app', dist + '/native'], { stdio: 'inherit', timeout: 600000 })
     const captureNative = i => {
@@ -393,7 +404,11 @@ try {
       const result = await page.evaluate(difference, [captureNative(i), captureNative(like[i])])
       assert.equal(result.differing, 0, 'native case ' + i + ' is not the blank default texture: ' + JSON.stringify(result))
     }
-    console.log('native host matched the browser for all cases')
+    for (const i in external) {
+      const result = await page.evaluate(difference, [captureNative(i), captureNative(external[i])])
+      assert.equal(result.differing, 0, 'native case ' + i + ': the external texture differs from its source: ' + JSON.stringify(result))
+    }
+    console.log('native host matched the browser for all cases, and external textures show their source')
   }, hook)
   await browser('.', async page => {
     await page.setViewportSize(size)
@@ -423,14 +438,17 @@ try {
     cpSync('test/textures/standard', folder + '/app', { recursive: true })
     mkdirSync(folder + '/app/assets')
     cpSync('test/textures/app/assets/textures/translucent.png', folder + '/app/assets/translucent.png')
+    writeFileSync(folder + '/app/assets/secret.bin', 'key')
+    writeFileSync(folder + '/app/assets/slow.bin', 'slow')
     execFileSync(resolve('tools/web/build'), [folder + '/app'], { cwd: folder, stdio: 'inherit' })
     execFileSync('tools/native/build', [folder + '/app', folder + '/native'], { stdio: 'inherit', timeout: 600000 })
     const out = folder + '/native.png'
     const run = spawnSync(folder + '/native/threeblood-host', [folder + '/native/app.so', folder + '/native/assets'], {
-      env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: '4', STRESS_OUT: out },
+      env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: '8', STRESS_OUT: out },
       encoding: 'utf8', timeout: 60000 })
     assert.equal(run.status, 0, run.stderr || run.signal)
     const native = readFileSync(out).toString('base64')
+    const asked = [], stopped = []
     await browser(folder + '/dist', async page => {
       await page.setViewportSize({ width: 64, height: 64 })
       const corner = base64 => page.evaluate(async base64 => {
@@ -449,7 +467,9 @@ try {
       assert.equal(await page.locator('p').textContent(), '')
       assert(green(await corner(shot)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the browser')
       assert(green(await corner(native)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the native host')
-      console.log('standard WebGPURenderer app fired TextureLoader onLoad in browser and native')
+      assert.deepEqual(asked, ['key 1'], 'secret.bin was not asked for one time with its header')
+      assert.deepEqual(stopped, ['net::ERR_ABORTED'], 'abort() did not stop the request of slow.bin')
+      console.log('standard WebGPURenderer app fired TextureLoader onLoad in browser and native, sent its header and stopped a load')
 
       // The worker sends a 2048x2048 texture, 16 MiB in one frame, to the page.
       const large = Buffer.from(await page.evaluate(async () => {
@@ -475,6 +495,15 @@ try {
       assert(green(await corner((await page.locator('canvas').screenshot()).toString('base64'))), 'no frame after the large texture')
       assert.equal(await page.locator('p').textContent(), '')
       console.log('the worker sent a 2048x2048 texture')
-    }, () => {})
+    }, async page => {
+      // The server gives secret.bin only with its header, and does not answer for slow.bin.
+      page.on('requestfailed', request => { if (request.url().endsWith('/slow.bin')) stopped.push(request.failure().errorText) })
+      await page.route('**/slow.bin', () => {})
+      await page.route('**/secret.bin', route => {
+        const key = route.request().headers()['x-key']
+        asked.push(key)
+        return key === 'key 1' ? route.continue() : route.fulfill({ status: 401 })
+      })
+    })
   } finally { rmSync(folder, { recursive: true, force: true }) }
 }

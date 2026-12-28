@@ -627,5 +627,43 @@ pub fn animate(mut app: App, time: f64) {
         drawQuad(mut app, app.pending[at], kinds[at], 0.0)
         return
     }
+    if case == 68 || case == 69 {
+        drawExternal(mut app, case)
+        return
+    }
     drawCase(mut app, case)
+}
+// GPU textures of other textures through one ExternalTexture: 68 shows the picture of case 16. 69 changes the source and
+// shows the picture of case 18.
+priv fn drawExternal(mut app: App, case: u32) {
+    if case == 69 {
+        app.canvasA.setWrapS(three.RepeatWrapping)
+        app.canvasA.setWrapT(three.RepeatWrapping)
+    }
+    let before = three.gpu.live()
+    let owner = if case == 69 { app.canvasA } else { app.dataA }
+    let source = owner.upload()
+    let t = three.ExternalTexture.new(app.dataA.upload())
+    let held = three.gpu.live()
+    reset(t)
+    if case == 69 {
+        assert t.view().id != 0
+        three.ExternalTexture.setSourceTexture(t, source)
+        t.setWrapS(three.RepeatWrapping)
+        t.setWrapT(three.RepeatWrapping)
+        t.setMagFilter(three.LinearFilter)
+        t.setMinFilter(three.LinearFilter)
+        repeatTo(t, 2.0, 2.0)
+    } else {
+        t.setMagFilter(three.NearestFilter)
+        t.setMinFilter(three.NearestFilter)
+    }
+    let _ = t.sampler()
+    held = three.gpu.live()
+    let view = t.view()
+    assert view.id != source.id && t.view() == view && t.upload() == source
+    drawQuad(mut app, t, 0, 0.0)
+    t.dispose()
+    // The wrapper frees its view, and the source stays.
+    assert before > 0 && three.gpu.live() <= held && owner.upload() == source
 }

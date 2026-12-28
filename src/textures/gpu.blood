@@ -397,8 +397,16 @@ priv fn upload(t: Texture) -> Resolved {
 
 priv fn resolve(t: Texture) -> Resolved {
     let s = getSlot(t)
-    if s.flags & F_EXTERNAL != 0 { return Resolved { texture: s.externalTexture, view: s.externalTexture } }
     if s.flags & F_DISPOSED != 0 { return defaultSlot(t) }
+    if s.flags & F_EXTERNAL != 0 {
+        if s.externalTexture == 0 { return defaultSlot(t) }
+        if s.flags & F_MATRIX_AUTO != 0 { t.updateMatrix(); s = getSlot(t) }
+        if s.gpuView == 0 {
+            s.gpuView = three.gpu.Texture { id: s.externalTexture }.createView(three.gpu.TextureViewDescriptor { dimension: viewDimension(s) }).id
+            putSlot(t, s)
+        }
+        return Resolved { texture: s.externalTexture, view: s.gpuView }
+    }
     if s.flags & F_MATRIX_AUTO != 0 { t.updateMatrix() }
     if s.gpuTexture != 0 && s.gpuVersion == s.version { return Resolved { texture: s.gpuTexture, view: s.gpuView } }
     if s.version == 0 { return defaultSlot(t) }
@@ -448,10 +456,9 @@ pub fn Texture.sampler(t: Texture) -> three.gpu.Sampler {
 // Frees the GPU objects of a disposed texture.
 priv fn dropTextureGpu(t: Texture) {
     let s = getSlot(t)
-    if s.gpuTexture != 0 {
-        three.gpu.TextureView { id: s.gpuView }.destroy()
-        three.gpu.Texture { id: s.gpuTexture }.destroy()
-    }
+    // An external texture has only a view here. Its GPU texture belongs to the app.
+    if s.gpuView != 0 { three.gpu.TextureView { id: s.gpuView }.destroy() }
+    if s.gpuTexture != 0 { three.gpu.Texture { id: s.gpuTexture }.destroy() }
     let freed = s
     freed.gpuTexture = 0
     freed.gpuView = 0
