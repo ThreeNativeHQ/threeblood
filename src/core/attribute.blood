@@ -375,6 +375,7 @@ pub struct UpdateRange { pub start: f64 = 0.0, pub count: f64 = 0.0 }
 priv struct AttributeState {
     array: TypedArray
     ownsArray: bool = true
+    owners: u64 = 1
     name: str = ""
     itemSize: f64 = 0.0
     count: f64 = 0.0
@@ -426,10 +427,11 @@ priv fn ibCount(ptr: u64) -> f64 {
 @derive(Copy)
 pub struct BufferAttribute { priv ptr: u64 = 0 }
 
-priv fn makeAttribute(move array: TypedArray, itemSize: f64, normalized: bool, float16: bool) -> BufferAttribute {
+priv fn makeAttribute(move array: TypedArray, itemSize: f64, normalized: bool, float16: bool, owners: u64 = 1) -> BufferAttribute {
     let rawCount = if itemSize == 0.0 { std.f64.INFINITY } else { TypedArray.len(array).to_f64() / itemSize }
     let state = AttributeState {
         array,
+        owners,
         name: "",
         itemSize,
         count: rawCount,
@@ -457,6 +459,41 @@ pub fn BufferAttribute.new<T: BufferAttributeArray>(move array: T, itemSize: f64
 
 pub fn Float32BufferAttribute.new(move array: Vec<f32>, itemSize: f64, normalized: bool = false) -> BufferAttribute {
     makeAttribute(makeTypedArray(Elements.F32(array)), itemSize, normalized, false)
+}
+
+// Internal builders hand their buffers to a geometry: the geometry reference is the only owner.
+priv fn ownedFloat32Attribute(move array: Vec<f32>, itemSize: f64, normalized: bool = false) -> BufferAttribute {
+    makeAttribute(makeTypedArray(Elements.F32(array)), itemSize, normalized, false, 0)
+}
+
+priv fn ownedUint16Attribute(move array: Vec<u16>, itemSize: f64, normalized: bool = false) -> BufferAttribute {
+    makeAttribute(makeTypedArray(Elements.U16(array)), itemSize, normalized, false, 0)
+}
+
+priv fn ownedUint32Attribute(move array: Vec<u32>, itemSize: f64, normalized: bool = false) -> BufferAttribute {
+    makeAttribute(makeTypedArray(Elements.U32(array)), itemSize, normalized, false, 0)
+}
+
+// Geometry states retain the attributes they reference and release them on delete or dispose;
+// the cell and its array are freed when the last owner releases it.
+priv fn attrRetain(a: BufferAttribute) {
+    if a.ptr != 0 { editAttr(a) { mut s => { s.owners += 1 } } }
+}
+
+priv fn attrRelease(a: BufferAttribute) {
+    if a.ptr == 0 { return }
+    let free = editAttr(a) { mut s => {
+        if s.owners > 0 { s.owners -= 1 }
+        s.owners == 0
+    } }
+    if free { freeAttributeCell(a) }
+}
+
+priv fn freeAttributeCell(a: BufferAttribute) {
+    if a.ptr == 0 { return }
+    let arrayPtr = editAttr(a) { s => if s.ownsArray { s.array.ptr } else { 0 } }
+    if arrayPtr != 0 { std.web.Ref.free(refFrom<Elements>(arrayPtr)) }
+    std.web.Ref.free(refFrom<AttributeState>(a.ptr))
 }
 
 pub fn Float16BufferAttribute.new(move array: Vec<f32>, itemSize: f64, normalized: bool = false) -> BufferAttribute {
@@ -988,10 +1025,7 @@ pub fn BufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {
 }
 
 pub fn BufferAttribute.dispose(a: BufferAttribute) {
-    if a.ptr == 0 { return }
-    let arrayPtr = editAttr(a) { s => if s.ownsArray { s.array.ptr } else { 0 } }
-    if arrayPtr != 0 { std.web.Ref.free(refFrom<Elements>(arrayPtr)) }
-    std.web.Ref.free(refFrom<AttributeState>(a.ptr))
+    attrRelease(a)
 }
 
 pub fn InterleavedBufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {

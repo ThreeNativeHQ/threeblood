@@ -350,8 +350,6 @@ for (const [name, args] of [
   })
 }
 
-console.log(count + ' shape cases match r188')
-
 // AC-5: building a 256 x 256 sphere is not slower than r188.
 const WS = 256
 e.buildSphere(32, 32)
@@ -369,3 +367,162 @@ const median = xs => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
 const bloodMs = median(bloodTimes), refMs = median(refTimes)
 assert.ok(bloodMs <= refMs, `256x256 sphere: blood ${bloodMs.toFixed(2)} ms slower than r188 ${refMs.toFixed(2)} ms`)
 console.log(`256x256 sphere: blood ${bloodMs.toFixed(2)} ms, r188 ${refMs.toFixed(2)} ms, ${(refMs / bloodMs).toFixed(1)}x faster`)
+
+// ---- shape JSON and r188 loader round trip ----
+function readText(n) {
+  const view = new Float64Array(e.memory.buffer, outPtr, n)
+  const len = view[0]
+  const bytes = new Uint8Array(len)
+  for (let i = 0; i < len; i++) bytes[i] = view[i + 1]
+  return new TextDecoder().decode(bytes)
+}
+function bloodJSON(id, args) {
+  new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
+  const n = e.toJSON(id, argPtr, args.length, outPtr, OUT)
+  assert(n >= 0, 'toJSON overflow for shape ' + id)
+  return readText(n)
+}
+function bloodJSONDefaults(id) {
+  const n = e.toJSONDefaults(id, outPtr, OUT)
+  assert(n >= 0, 'toJSONDefaults overflow for shape ' + id)
+  return readText(n)
+}
+function bloodJSONTransformed(id, args) {
+  new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
+  const n = e.toJSONTransformed(id, argPtr, args.length, outPtr, OUT)
+  assert(n >= 0, 'toJSONTransformed overflow for shape ' + id)
+  return readText(n)
+}
+function normalizeJSON(v) {
+  if (Array.isArray(v)) return v.map(normalizeJSON)
+  if (v && typeof v === 'object') {
+    const out = {}
+    for (const k of Object.keys(v)) out[k] = k === 'uuid' ? 'UUID' : normalizeJSON(v[k])
+    return out
+  }
+  return v
+}
+function compareJSON(actual, expected, label) {
+  if (typeof expected === 'number' && typeof actual === 'number') {
+    close(actual, expected, label)
+  } else if (expected && typeof expected === 'object') {
+    assert(actual && typeof actual === 'object', label + ' expected object')
+    assert.equal(Array.isArray(actual), Array.isArray(expected), label + ' array shape')
+    const ak = Object.keys(actual).sort(), ek = Object.keys(expected).sort()
+    assert.deepEqual(ak, ek, label + ' keys')
+    if (Array.isArray(expected)) for (let i = 0; i < expected.length; i++) compareJSON(actual[i], expected[i], `${label}[${i}]`)
+    else for (const k of ek) compareJSON(actual[k], expected[k], `${label}.${k}`)
+  } else {
+    assert.equal(actual, expected, label)
+  }
+}
+function compareLoaded(name, loaded, ref) {
+  assert.ok(loaded, name + ' reloaded geometry')
+  for (const key of ['position', 'normal', 'uv']) {
+    const a = loaded.getAttribute(key), b = ref.getAttribute(key)
+    if (!b) { assert.equal(a, undefined, `${name} loaded ${key} unexpected`); continue }
+    assert.ok(a, `${name} loaded ${key} missing`)
+    assert.equal(a.itemSize, b.itemSize, `${name} loaded ${key} itemSize`)
+    assert.equal(a.array.constructor.name, b.array.constructor.name, `${name} loaded ${key} type`)
+    assert.equal(a.array.length, b.array.length, `${name} loaded ${key} length`)
+    for (let i = 0; i < b.array.length; i++) close(a.array[i], b.array[i], `${name} loaded ${key}[${i}]`)
+  }
+  const ai = loaded.getIndex(), bi = ref.getIndex()
+  if (!bi) assert.equal(ai, null, `${name} loaded index unexpected`)
+  else {
+    assert.ok(ai, `${name} loaded index missing`)
+    assert.equal(ai.array.constructor.name, bi.array.constructor.name, `${name} loaded index type`)
+    assert.equal(ai.array.length, bi.array.length, `${name} loaded index length`)
+    for (let i = 0; i < bi.array.length; i++) assert.equal(ai.array[i], bi.array[i], `${name} loaded index[${i}]`)
+  }
+  assert.equal(loaded.groups.length, ref.groups.length, `${name} loaded groups`)
+  for (let i = 0; i < ref.groups.length; i++) {
+    assert.equal(loaded.groups[i].start, ref.groups[i].start, `${name} loaded group start`)
+    assert.equal(loaded.groups[i].count, ref.groups[i].count, `${name} loaded group count`)
+    assert.equal(loaded.groups[i].materialIndex, ref.groups[i].materialIndex, `${name} loaded group material`)
+  }
+}
+function objectLoaderFor(parsed) {
+  if (parsed.type === 'BufferGeometry') return true
+  const G = THREE[parsed.type]
+  return !!(G && typeof G.fromJSON === 'function')
+}
+const jsonCases = [
+  ['Plane JSON', 1, [2.5, 3.5, 4, 5], () => new THREE.PlaneGeometry(2.5, 3.5, 4, 5)],
+  ['Sphere JSON', 2, [2.25, 7, 5, 0.3, 4.2, 0.4, 2.1], () => new THREE.SphereGeometry(2.25, 7, 5, 0.3, 4.2, 0.4, 2.1)],
+  ['Circle JSON', 3, [2.5, 9, 0.7, 3.6], () => new THREE.CircleGeometry(2.5, 9, 0.7, 3.6)],
+  ['Ring JSON', 4, [1.2, 3.4, 11, 3, 0.4, 4.4], () => new THREE.RingGeometry(1.2, 3.4, 11, 3, 0.4, 4.4)],
+  ['Cylinder JSON', 5, [1.4, 0.7, 2.6, 9, 4, 1, 0.3, 4.1], () => new THREE.CylinderGeometry(1.4, 0.7, 2.6, 9, 4, true, 0.3, 4.1)],
+  ['Cone JSON', 6, [1.7, 2.4, 11, 3, 0, 0.5, 4.0], () => new THREE.ConeGeometry(1.7, 2.4, 11, 3, false, 0.5, 4.0)],
+  ['Capsule JSON', 7, [0.7, 2.4, 5, 12, 3], () => new THREE.CapsuleGeometry(0.7, 2.4, 5, 12, 3)],
+  ['Torus JSON', 8, [2.2, 0.55, 9, 21, 4.5, 0.4, 5.1], () => new THREE.TorusGeometry(2.2, 0.55, 9, 21, 4.5, 0.4, 5.1)],
+  ['TorusKnot JSON', 9, [1.6, 0.3, 30, 10, 3, 5], () => new THREE.TorusKnotGeometry(1.6, 0.3, 30, 10, 3, 5)],
+  ['Lathe JSON', 10, [3, 0, -0.5, 0.5, 0, 0, 0.5, 6, 0.2, 10], () => new THREE.LatheGeometry([new THREE.Vector2(0, -0.5), new THREE.Vector2(0.5, 0), new THREE.Vector2(0, 0.5)], 6, 0.2, 10)],
+  ['Polyhedron JSON', 11, polyArgs(octaV, octaI, 1.3, 2), () => new THREE.PolyhedronGeometry(octaV, octaI, 1.3, 2)],
+  ['Tetrahedron JSON', 12, [1.7, 2], () => new THREE.TetrahedronGeometry(1.7, 2)],
+  ['Octahedron JSON', 13, [2.1, 1], () => new THREE.OctahedronGeometry(2.1, 1)],
+  ['Icosahedron JSON', 14, [1.4, 2], () => new THREE.IcosahedronGeometry(1.4, 2)],
+  ['Dodecahedron JSON', 15, [1.4, 1], () => new THREE.DodecahedronGeometry(1.4, 1)],
+  ['Edges JSON', 16, [30, 5, 1, 1, 1, 8, 2, 0, 0, PI * 2], () => new THREE.EdgesGeometry(new THREE.CylinderGeometry(1, 1, 1, 8, 2), 30)],
+  ['Wireframe JSON', 17, [2, 1, 6, 4, 0, PI * 2, 0, PI], () => new THREE.WireframeGeometry(new THREE.SphereGeometry(1, 6, 4))],
+  ['Tube quadratic JSON', 20, [0, 20, 2.0, 5.0, 1], () => new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(new THREE.Vector3(-1, -1, 0), new THREE.Vector3(-1, 1, 0), new THREE.Vector3(1, 1, 0)), 20, 2.0, 5.0, true)],
+  ['Tube line JSON', 20, [1, 16, 0.5, 6, 0], () => new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)), 16, 0.5, 6, false)],
+  ['Tube catmull JSON', 20, [2, 30, 0.7, 6, 1], () => new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(-10, 0, 10), new THREE.Vector3(-5, 5, 5), new THREE.Vector3(0, 0, 0), new THREE.Vector3(5, -5, 5), new THREE.Vector3(10, 0, 10)]), 30, 0.7, 6, true)],
+]
+for (const [name, id, args, make] of jsonCases) {
+  run(name, () => {
+    const parsed = JSON.parse(bloodJSON(id, args))
+    const ref = make()
+    const refJson = JSON.parse(JSON.stringify(ref.toJSON()))
+    compareJSON(normalizeJSON(parsed), normalizeJSON(refJson), name + ' json')
+    if (objectLoaderFor(parsed)) {
+      const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
+      compareLoaded(name, loaded, ref)
+      compareJSON(normalizeJSON(loaded.toJSON()), normalizeJSON(refJson), name + ' reloaded json')
+    }
+  })
+}
+for (const [name, id] of [['Edges default JSON', 16], ['Wireframe default JSON', 17]]) {
+  run(name, () => {
+    const parsed = JSON.parse(bloodJSONDefaults(id))
+    const ref = (id === 16 ? new THREE.EdgesGeometry() : new THREE.WireframeGeometry()).toJSON()
+    compareJSON(normalizeJSON(parsed), normalizeJSON(JSON.parse(JSON.stringify(ref))), name)
+  })
+}
+for (const [name, id, args, make] of [
+  ['Plane transformed JSON', 1, [8, 4, 2, 3], () => new THREE.PlaneGeometry(8, 4, 2, 3)],
+  ['Sphere transformed JSON', 2, [1.5, 7, 5, 0, PI * 2, 0, PI], () => new THREE.SphereGeometry(1.5, 7, 5)],
+  ['Lathe transformed JSON', 10, [3, 0, -0.5, 0.5, 0, 0, 0.5, 6, 0.2, 2], () => new THREE.LatheGeometry([new THREE.Vector2(0, -0.5), new THREE.Vector2(0.5, 0), new THREE.Vector2(0, 0.5)], 6, 0.2, 2)],
+  ['Tube transformed JSON', 20, [1, 16, 0.5, 6, 0], () => new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)), 16, 0.5, 6, false)],
+]) {
+  run(name, () => {
+    const parsed = JSON.parse(bloodJSONTransformed(id, args))
+    const ref = make()
+    ref.translate(1, 2, 3)
+    assert.equal(parsed.type, 'BufferGeometry', name + ' type')
+    const refJson = JSON.parse(JSON.stringify(ref.toJSON()))
+    compareJSON(normalizeJSON(parsed), normalizeJSON(refJson), name)
+    const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
+    compareLoaded(name, loaded, ref)
+  })
+}
+
+// ---- dispose frees generated buffers; shared attributes survive until the last geometry ----
+run('shape dispose cycles', () => {
+  e.cycles(2)
+  const base = e.memory.buffer.byteLength
+  e.cycles(100)
+  assert.equal(e.memory.buffer.byteLength, base, 'shape dispose cycles leaked memory')
+})
+run('shared attributes survive dispose', () => {
+  const n = e.sharedDispose(outPtr, OUT)
+  assert.equal(n, 6)
+  const out = new Float64Array(e.memory.buffer, outPtr, n)
+  const ref = new THREE.SphereGeometry(1, 5, 4)
+  const pos = ref.getAttribute('position'), idx = ref.getIndex()
+  assert.equal(out[0], pos.count, 'shared position count')
+  close(out[1], pos.getX(0), 'shared x'); close(out[2], pos.getY(0), 'shared y'); close(out[3], pos.getZ(0), 'shared z')
+  assert.equal(out[4], idx.count, 'shared index count')
+  assert.equal(out[5], idx.getX(2), 'shared index value')
+})
+console.log(count + ' shape checks passed (attributes against r188, JSON + loader round trips, dispose cycles, shared attributes)')
