@@ -1,0 +1,726 @@
+// PRD-014 part d: BatchedMesh, TextureUtils, Controls, ImageUtils and BufferGeometry.dispose.
+// Each @export is compared against r188 in test/batched.mjs.
+namespace batched_test
+pub fn root() {}
+
+priv fn put(mut out: [f64], mut cursor: u64, value: f64) {
+    out[cursor] = value
+    cursor += 1
+}
+priv fn putBool(value: bool, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, if value { 1.0 } else { 0.0 })
+}
+priv fn putStr(s: str, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, s.len.to_f64())
+    for j: u64 in 0..s.len { put(mut out, mut cursor, std.text.byte(s, j).to_f64()) }
+}
+priv fn putOptionValue(v: Option<u32>, mut out: [f64], mut cursor: u64) {
+    if v is .Some(x) { put(mut out, mut cursor, x.to_f64()) } else { put(mut out, mut cursor, -1.0) }
+}
+priv fn putTransform(t: three.Texture, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, three.Vector2Ref.x(t.repeat()))
+    put(mut out, mut cursor, three.Vector2Ref.y(t.repeat()))
+    put(mut out, mut cursor, three.Vector2Ref.x(t.offset()))
+    put(mut out, mut cursor, three.Vector2Ref.y(t.offset()))
+}
+
+// ---------- TextureUtils, ImageUtils, Controls ----------
+@export("extras")
+pub fn extras(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let _tu = three.TextureUtils.new()
+    put(mut out, mut cursor, 1.0)
+    // 4 x 2 image.
+    let bytes: Vec<u8> = []
+    for i: u32 in 0..8u32 { bytes.push((i*37u32).to_u8()) }
+    let tex = three.Texture.new(three.Image.new(bytes.view_of(), 4, 2))
+    putTransform(tex, mut out, mut cursor)
+    let r1 = three.TextureUtils.contain(tex, 1.5)
+    putBool(r1 == tex, mut out, mut cursor)
+    putTransform(tex, mut out, mut cursor)
+    let r2 = three.TextureUtils.contain(tex, 0.75)
+    putBool(r2 == tex, mut out, mut cursor)
+    putTransform(tex, mut out, mut cursor)
+    let r3 = three.TextureUtils.cover(tex, 1.5)
+    putBool(r3 == tex, mut out, mut cursor)
+    putTransform(tex, mut out, mut cursor)
+    let r4 = three.TextureUtils.cover(tex, 0.75)
+    putBool(r4 == tex, mut out, mut cursor)
+    putTransform(tex, mut out, mut cursor)
+    // fill resets repeat and offset, and leaves center alone.
+    tex.setRepeat(three.Vector2.new(2.0, 3.0))
+    tex.setOffset(three.Vector2.new(-0.25, 0.5))
+    tex.setCenter(three.Vector2.new(0.2, 0.3))
+    let r5 = three.TextureUtils.fill(tex)
+    putBool(r5 == tex, mut out, mut cursor)
+    putTransform(tex, mut out, mut cursor)
+    put(mut out, mut cursor, three.Vector2Ref.x(tex.center()) * 10.0)
+    put(mut out, mut cursor, three.Vector2Ref.y(tex.center()) * 10.0)
+    // An image without a width, and a texture without an image, both have image aspect 1.
+    let flat = three.Texture.new(three.Image.new(bytes.view_of(), 0, 0))
+    let _ = three.TextureUtils.contain(flat, 2.0)
+    putTransform(flat, mut out, mut cursor)
+    let empty = three.Texture.new()
+    let _ = three.TextureUtils.cover(empty, 2.0)
+    putTransform(empty, mut out, mut cursor)
+    // Aspect 1 image: contain and cover at 1.5 and 0.6.
+    let square = three.Texture.new(three.Image.new(bytes.view_of(), 3, 3))
+    let _ = three.TextureUtils.contain(square, 1.5)
+    putTransform(square, mut out, mut cursor)
+    let _ = three.TextureUtils.cover(square, 1.5)
+    putTransform(square, mut out, mut cursor)
+    // getByteLength over formats and types.
+    let formats = [three.AlphaFormat, three.RedFormat, three.RedIntegerFormat, three.RGFormat, three.RGIntegerFormat,
+        three.RGBFormat, three.RGBAFormat, three.RGBAIntegerFormat, three.RGB_S3TC_DXT1_Format, three.RGBA_S3TC_DXT1_Format,
+        three.RGBA_S3TC_DXT3_Format, three.RGBA_S3TC_DXT5_Format, three.RGB_PVRTC_2BPPV1_Format, three.RGBA_PVRTC_2BPPV1_Format,
+        three.RGB_PVRTC_4BPPV1_Format, three.RGBA_PVRTC_4BPPV1_Format, three.RGB_ETC1_Format, three.RGB_ETC2_Format,
+        three.R11_EAC_Format, three.SIGNED_R11_EAC_Format, three.RGBA_ETC2_EAC_Format, three.RG11_EAC_Format,
+        three.SIGNED_RG11_EAC_Format, three.RGBA_ASTC_4x4_Format, three.RGBA_ASTC_5x4_Format, three.RGBA_ASTC_5x5_Format,
+        three.RGBA_ASTC_6x5_Format, three.RGBA_ASTC_6x6_Format, three.RGBA_ASTC_8x5_Format, three.RGBA_ASTC_8x6_Format,
+        three.RGBA_ASTC_8x8_Format, three.RGBA_ASTC_10x5_Format, three.RGBA_ASTC_10x6_Format, three.RGBA_ASTC_10x8_Format,
+        three.RGBA_ASTC_10x10_Format, three.RGBA_ASTC_12x10_Format, three.RGBA_ASTC_12x12_Format, three.RGBA_BPTC_Format,
+        three.RGB_BPTC_SIGNED_Format, three.RGB_BPTC_UNSIGNED_Format, three.RED_RGTC1_Format, three.SIGNED_RED_RGTC1_Format,
+        three.RED_GREEN_RGTC2_Format, three.SIGNED_RED_GREEN_RGTC2_Format]
+    let types = [three.UnsignedByteType, three.ByteType, three.ShortType, three.UnsignedShortType, three.IntType,
+        three.UnsignedIntType, three.FloatType, three.HalfFloatType, three.UnsignedShort4444Type, three.UnsignedShort5551Type,
+        three.UnsignedInt5999Type, three.UnsignedInt101111Type]
+    let sizes = [1.0f64, 4.0f64, 5.0f64, 13.0f64]
+    for w in sizes {
+        for h in [3.0f64, 8.0f64] {
+            for f in formats {
+                for t in types { put(mut out, mut cursor, three.TextureUtils.getByteLength(w, h, f, t)) }
+            }
+        }
+    }
+    // ImageUtils.sRGBToLinear on two images.
+    let _iu = three.ImageUtils.new()
+    put(mut out, mut cursor, 1.0)
+    let pixels: Vec<u8> = []
+    for v in [0u32, 1u32, 2u32, 10u32, 11u32, 12u32, 64u32, 128u32, 200u32, 254u32, 255u32, 128u32] { pixels.push(v.to_u8()) }
+    let src = three.Image.new(pixels.view_of(), 3, 4)
+    let linear = three.ImageUtils.sRGBToLinear(src)
+    put(mut out, mut cursor, linear.width().to_f64())
+    put(mut out, mut cursor, linear.height().to_f64())
+    for b in linear.data().view_of() { put(mut out, mut cursor, b.to_f64()) }
+    let src2 = three.Image.new(pixels.view_of(), 2, 2)
+    let linear2 = three.ImageUtils.sRGBToLinear(src2)
+    put(mut out, mut cursor, linear2.width().to_f64())
+    put(mut out, mut cursor, linear2.height().to_f64())
+    for b in linear2.data().view_of() { put(mut out, mut cursor, b.to_f64()) }
+    // Controls base class.
+    let obj = three.Object3D.new()
+    let controls = three.Controls.new(obj)
+    putBool(controls.object == obj, mut out, mut cursor)
+    putBool(controls.domElement is .None, mut out, mut cursor)
+    putBool(controls.enabled, mut out, mut cursor)
+    put(mut out, mut cursor, controls.state.to_f64())
+    putStr(controls.keys.LEFT, mut out, mut cursor)
+    putStr(controls.keys.UP, mut out, mut cursor)
+    putStr(controls.keys.RIGHT, mut out, mut cursor)
+    putStr(controls.keys.BOTTOM, mut out, mut cursor)
+    putOptionValue(controls.mouseButtons.LEFT, mut out, mut cursor)
+    putOptionValue(controls.mouseButtons.MIDDLE, mut out, mut cursor)
+    putOptionValue(controls.mouseButtons.RIGHT, mut out, mut cursor)
+    putOptionValue(controls.touches.ONE, mut out, mut cursor)
+    putOptionValue(controls.touches.TWO, mut out, mut cursor)
+    controls.enabled = false
+    controls.state = 7
+    controls.keys = .{ LEFT: "KeyA", UP: "KeyW", RIGHT: "KeyD", BOTTOM: "KeyS" }
+    controls.mouseButtons = .{ LEFT: 0, MIDDLE: 1, RIGHT: 2 }
+    controls.touches = .{ ONE: 0, TWO: 2 }
+    putBool(controls.enabled, mut out, mut cursor)
+    put(mut out, mut cursor, controls.state.to_f64())
+    putStr(controls.keys.LEFT, mut out, mut cursor)
+    putStr(controls.keys.UP, mut out, mut cursor)
+    putStr(controls.keys.RIGHT, mut out, mut cursor)
+    putStr(controls.keys.BOTTOM, mut out, mut cursor)
+    putOptionValue(controls.mouseButtons.LEFT, mut out, mut cursor)
+    putOptionValue(controls.mouseButtons.MIDDLE, mut out, mut cursor)
+    putOptionValue(controls.mouseButtons.RIGHT, mut out, mut cursor)
+    putOptionValue(controls.touches.ONE, mut out, mut cursor)
+    putOptionValue(controls.touches.TWO, mut out, mut cursor)
+    let other = three.Object3D.new()
+    controls.object = other
+    putBool(controls.object == other, mut out, mut cursor)
+    putBool(controls.object == obj, mut out, mut cursor)
+    let element = three.Element.canvas()
+    controls.connect(element)
+    putBool(controls.domElement is .Some(_), mut out, mut cursor)
+    controls.disconnect()
+    putBool(controls.domElement is .Some(_), mut out, mut cursor)
+    controls.dispose()
+    controls.update()
+    controls.update(0.016)
+    controls.domElement = .None
+    putBool(controls.domElement is .None, mut out, mut cursor)
+    put(mut out, mut cursor, 9.0)
+    let second = three.Controls.new(obj, .Some(element))
+    putBool(second.domElement is .Some(_), mut out, mut cursor)
+    putBool(second.object == obj, mut out, mut cursor)
+    putBool(second.enabled, mut out, mut cursor)
+    put(mut out, mut cursor, second.state.to_f64())
+    // BufferGeometry.dispose: frees its CPU data and its GPU buffers; a second call does nothing.
+    let geometry = three.BufferGeometry.new()
+    let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new([1.0f32, 2.0f32, 3.0f32], 3.0))
+    putBool(three.BufferGeometry.hasAttribute(geometry, "position"), mut out, mut cursor)
+    geometry.dispose()
+    putBool(three.BufferGeometry.isBufferGeometry(geometry), mut out, mut cursor)
+    put(mut out, mut cursor, 10.0)
+    cursor.to_u32()
+}
+
+// A second read of a disposed geometry. r188 keeps the data, Blood stops the app with use_after_free.
+@export("disposed_geometry")
+pub fn disposed_geometry(mut out: [f64]) -> u32 {
+    let geometry = three.BufferGeometry.new()
+    let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new([1.0f32, 2.0f32, 3.0f32], 3.0))
+    geometry.dispose()
+    let cursor = 0u64
+    if geometry.getAttribute("position") is .Some(_) { putBool(true, mut out, mut cursor) } else { putBool(false, mut out, mut cursor) }
+    cursor.to_u32()
+}
+
+// TextureUtils throws for an unknown format or type. r188 throws Error, Blood stops with a trap.
+@export("extras_trap")
+pub fn extras_trap(kind: f64, mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    if kind == 0.0 {
+        put(mut out, mut cursor, three.TextureUtils.getByteLength(4.0, 4.0, 9999u32, three.UnsignedByteType))
+    } else if kind == 1.0 {
+        put(mut out, mut cursor, three.TextureUtils.getByteLength(4.0, 4.0, three.RGBAFormat, 9999u32))
+    } else {
+        put(mut out, mut cursor, -1.0)
+    }
+    cursor.to_u32()
+}
+
+// ---------- BatchedMesh ----------
+priv fn emitGeometry(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    for name in ["position".clone(), "normal".clone(), "uv".clone()] {
+        if three.BufferGeometry.getAttribute(g, name) is .Some(a) {
+            putBool(true, mut out, mut cursor)
+            let arr = a.array()
+            putStr(three.TypedArray.typeName(arr), mut out, mut cursor)
+            put(mut out, mut cursor, arr.len().to_f64())
+            for i: u64 in 0..arr.len() { put(mut out, mut cursor, three.TypedArray.get(arr, i.to_f64())) }
+        } else { putBool(false, mut out, mut cursor) }
+    }
+    if three.BufferGeometry.getIndex(g) is .Some(a) {
+        putBool(true, mut out, mut cursor)
+        let arr = a.array()
+        putStr(three.TypedArray.typeName(arr), mut out, mut cursor)
+        put(mut out, mut cursor, arr.len().to_f64())
+        for i: u64 in 0..arr.len() { put(mut out, mut cursor, three.TypedArray.get(arr, i.to_f64())) }
+    } else { putBool(false, mut out, mut cursor) }
+}
+priv fn emitRange(r: three.BatchedMeshGeometryRange, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, r.vertexStart)
+    put(mut out, mut cursor, r.vertexCount)
+    put(mut out, mut cursor, r.reservedVertexCount)
+    put(mut out, mut cursor, r.indexStart)
+    put(mut out, mut cursor, r.indexCount)
+    put(mut out, mut cursor, r.reservedIndexCount)
+    put(mut out, mut cursor, r.start)
+    put(mut out, mut cursor, r.count)
+}
+priv fn emitBox(b: three.Box3, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, b.min.x)
+    put(mut out, mut cursor, b.min.y)
+    put(mut out, mut cursor, b.min.z)
+    put(mut out, mut cursor, b.max.x)
+    put(mut out, mut cursor, b.max.y)
+    put(mut out, mut cursor, b.max.z)
+}
+priv fn emitSphere(s: three.Sphere, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, s.center.x)
+    put(mut out, mut cursor, s.center.y)
+    put(mut out, mut cursor, s.center.z)
+    put(mut out, mut cursor, s.radius)
+}
+priv fn emitMatrix(m: three.Matrix4, mut out: [f64], mut cursor: u64) {
+    for i: u64 in 0..16u64 { put(mut out, mut cursor, m.elements[i]) }
+}
+priv fn emitColor(c: three.Color, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, c.r)
+    put(mut out, mut cursor, c.g)
+    put(mut out, mut cursor, c.b)
+}
+
+priv fn shapeGeometry(seed: f64, count: u32, indexed: bool) -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let pos: Vec<f32> = []
+    let nor: Vec<f32> = []
+    let uv: Vec<f32> = []
+    for i: u32 in 0..count {
+        let f = i.to_f64()
+        pos.push((seed + f).to_f32())
+        pos.push((seed*2.0 + f*0.5).to_f32())
+        pos.push((f - seed).to_f32())
+        nor.push(0.0f32)
+        nor.push(1.0f32)
+        nor.push(0.0f32)
+        uv.push(f.to_f32())
+        uv.push(seed.to_f32())
+    }
+    let _ = g.setAttribute("position", three.Float32BufferAttribute.new(pos, 3.0))
+    let _ = g.setAttribute("normal", three.Float32BufferAttribute.new(nor, 3.0))
+    let _ = g.setAttribute("uv", three.Float32BufferAttribute.new(uv, 2.0))
+    if indexed {
+        let idx: Vec<u16> = []
+        for i: u32 in 0..count { idx.push(i.to_u16()) }
+        let _ = g.setIndex(three.Uint16BufferAttribute.new(idx, 1.0))
+    }
+    g
+}
+
+@export("batched")
+pub fn batched(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let batch = three.BatchedMesh.new(4.0, 12.0, 24.0)
+    putBool(batch.isBatchedMesh, mut out, mut cursor)
+    put(mut out, mut cursor, three.BatchedMesh.maxInstanceCount(batch))
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(batch))
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(batch))
+    put(mut out, mut cursor, three.BatchedMesh.unusedIndexCount(batch))
+    putBool(batch.boundingBox is .None, mut out, mut cursor)
+    putBool(batch.boundingSphere is .None, mut out, mut cursor)
+    putBool(batch.sortObjects, mut out, mut cursor)
+    putBool(batch.perObjectFrustumCulled, mut out, mut cursor)
+    putBool(three.Object3D.customSort(batch) is .None, mut out, mut cursor)
+    emitGeometry(batch.geometry, mut out, mut cursor)
+
+    let g1 = shapeGeometry(1.0, 3u32, true)
+    let g2 = shapeGeometry(4.0, 4u32, true)
+    let id0 = three.BatchedMesh.addGeometry(batch, g1)
+    let id1 = three.BatchedMesh.addGeometry(batch, g2, 8.0, 10.0)
+    put(mut out, mut cursor, id0)
+    put(mut out, mut cursor, id1)
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(batch))
+    put(mut out, mut cursor, three.BatchedMesh.unusedIndexCount(batch))
+    emitGeometry(batch.geometry, mut out, mut cursor)
+
+    let i0 = three.BatchedMesh.addInstance(batch, 0.0)
+    let i1 = three.BatchedMesh.addInstance(batch, 0.0)
+    let i2 = three.BatchedMesh.addInstance(batch, 1.0)
+    let i3 = three.BatchedMesh.addInstance(batch, 1.0)
+    put(mut out, mut cursor, i0)
+    put(mut out, mut cursor, i1)
+    put(mut out, mut cursor, i2)
+    put(mut out, mut cursor, i3)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(batch))
+
+    let m = three.Matrix4.new()
+    let _ = three.BatchedMesh.getMatrixAt(batch, 0.0, m)
+    emitMatrix(m, mut out, mut cursor)
+    let tr = three.Matrix4.new()
+    let _ = three.Matrix4.makeTranslation(tr, 2.0, 3.0, 4.0)
+    let _ = three.BatchedMesh.setMatrixAt(batch, 1.0, tr)
+    let _ = three.BatchedMesh.getMatrixAt(batch, 1.0, m)
+    emitMatrix(m, mut out, mut cursor)
+    let sc = three.Matrix4.new()
+    let _ = three.Matrix4.makeScale(sc, 2.0, 0.5, 1.5)
+    sc.elements[12] = -3.0
+    sc.elements[13] = 1.0
+    sc.elements[14] = 0.5
+    let _ = three.BatchedMesh.setMatrixAt(batch, 2.0, sc)
+    let _ = three.BatchedMesh.getMatrixAt(batch, 2.0, m)
+    emitMatrix(m, mut out, mut cursor)
+
+    putBool(three.BatchedMesh.getVisibleAt(batch, 0.0), mut out, mut cursor)
+    let _ = three.BatchedMesh.setVisibleAt(batch, 0.0, false)
+    putBool(three.BatchedMesh.getVisibleAt(batch, 0.0), mut out, mut cursor)
+    let _ = three.BatchedMesh.setVisibleAt(batch, 0.0, true)
+    putBool(three.BatchedMesh.getVisibleAt(batch, 0.0), mut out, mut cursor)
+    put(mut out, mut cursor, three.BatchedMesh.getGeometryIdAt(batch, 0.0))
+    let _ = three.BatchedMesh.setGeometryIdAt(batch, 0.0, 1.0)
+    put(mut out, mut cursor, three.BatchedMesh.getGeometryIdAt(batch, 0.0))
+    let _ = three.BatchedMesh.setGeometryIdAt(batch, 0.0, 0.0)
+
+    let c = three.Color.new()
+    let _ = three.BatchedMesh.getColorAt(batch, 0.0, c)
+    emitColor(c, mut out, mut cursor)
+    let _ = three.BatchedMesh.getColorAt(batch, 3.0, c)
+    emitColor(c, mut out, mut cursor)
+    let _ = three.BatchedMesh.setColorAt(batch, 0.0, three.Color.new(0.2, 0.4, 0.6))
+    let _ = three.BatchedMesh.getColorAt(batch, 0.0, c)
+    emitColor(c, mut out, mut cursor)
+    let _ = three.BatchedMesh.getColorAt(batch, 1.0, c)
+    emitColor(c, mut out, mut cursor)
+    let _ = three.BatchedMesh.setColorAt(batch, 3.0, three.Color.new(1.0, 0.5, 0.25))
+    let _ = three.BatchedMesh.getColorAt(batch, 3.0, c)
+    emitColor(c, mut out, mut cursor)
+    let _ = three.BatchedMesh.getColorAt(batch, 2.0, c)
+    emitColor(c, mut out, mut cursor)
+
+    let _ = three.BatchedMesh.deleteInstance(batch, 1.0)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(batch))
+    let n1 = three.BatchedMesh.addInstance(batch, 1.0)
+    put(mut out, mut cursor, n1)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(batch))
+    let _ = three.BatchedMesh.getMatrixAt(batch, 1.0, m)
+    emitMatrix(m, mut out, mut cursor)
+    let _ = three.BatchedMesh.getColorAt(batch, 1.0, c)
+    emitColor(c, mut out, mut cursor)
+    let _ = three.BatchedMesh.deleteInstance(batch, 2.0)
+    let _ = three.BatchedMesh.deleteInstance(batch, 0.0)
+    let a0 = three.BatchedMesh.addInstance(batch, 0.0)
+    let a1 = three.BatchedMesh.addInstance(batch, 0.0)
+    put(mut out, mut cursor, a0)
+    put(mut out, mut cursor, a1)
+    putBool(three.BatchedMesh.getVisibleAt(batch, 0.0), mut out, mut cursor)
+    let _ = three.BatchedMesh.deleteInstance(batch, 3.0)
+    let a2 = three.BatchedMesh.addInstance(batch, 1.0)
+    put(mut out, mut cursor, a2)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(batch))
+
+    emitRange(three.BatchedMesh.getGeometryRangeAt(batch, 0.0), mut out, mut cursor)
+    emitRange(three.BatchedMesh.getGeometryRangeAt(batch, 1.0), mut out, mut cursor)
+
+    let box = three.Box3.new()
+    let sphere = three.Sphere.new()
+    let gotBox = three.BatchedMesh.getBoundingBoxAt(batch, 0.0, box)
+    putBool(gotBox is .Some(_), mut out, mut cursor)
+    emitBox(box, mut out, mut cursor)
+    let _ = three.BatchedMesh.getBoundingBoxAt(batch, 0.0, box)
+    emitBox(box, mut out, mut cursor)
+    let gotSphere = three.BatchedMesh.getBoundingSphereAt(batch, 0.0, sphere)
+    putBool(gotSphere is .Some(_), mut out, mut cursor)
+    emitSphere(sphere, mut out, mut cursor)
+    let _ = three.BatchedMesh.getBoundingBoxAt(batch, 1.0, box)
+    emitBox(box, mut out, mut cursor)
+    let _ = three.BatchedMesh.getBoundingSphereAt(batch, 1.0, sphere)
+    emitSphere(sphere, mut out, mut cursor)
+    putBool(three.BatchedMesh.getBoundingBoxAt(batch, 7.0, box) is .None, mut out, mut cursor)
+    putBool(three.BatchedMesh.getBoundingSphereAt(batch, 7.0, sphere) is .None, mut out, mut cursor)
+
+    putBool(batch.boundingBox is .None, mut out, mut cursor)
+    batch.computeBoundingBox()
+    putBool(batch.boundingBox is .Some(_), mut out, mut cursor)
+    let bbox = batch.boundingBox
+    if bbox is .Some(b) { emitBox(b, mut out, mut cursor) }
+    putBool(batch.boundingSphere is .None, mut out, mut cursor)
+    batch.computeBoundingSphere()
+    putBool(batch.boundingSphere is .Some(_), mut out, mut cursor)
+    let bsphere = batch.boundingSphere
+    if bsphere is .Some(s) { emitSphere(s, mut out, mut cursor) }
+    let mv = three.Matrix4.new()
+    let _ = three.Matrix4.makeTranslation(mv, -5.0, 2.0, 1.0)
+    let _ = three.BatchedMesh.setMatrixAt(batch, 0.0, mv)
+    batch.computeBoundingBox()
+    let bbox2 = batch.boundingBox
+    if bbox2 is .Some(b) { emitBox(b, mut out, mut cursor) }
+    batch.computeBoundingSphere()
+    let bsphere2 = batch.boundingSphere
+    if bsphere2 is .Some(s) { emitSphere(s, mut out, mut cursor) }
+
+    // setGeometryAt swaps the data and the range keeps the same counts.
+    let g1b = shapeGeometry(9.0, 3u32, true)
+    let sid = three.BatchedMesh.setGeometryAt(batch, 0.0, g1b)
+    put(mut out, mut cursor, sid)
+    emitRange(three.BatchedMesh.getGeometryRangeAt(batch, 0.0), mut out, mut cursor)
+    emitGeometry(batch.geometry, mut out, mut cursor)
+    let _ = three.BatchedMesh.getBoundingBoxAt(batch, 0.0, box)
+    emitBox(box, mut out, mut cursor)
+
+    // A source geometry that already had its bounds computed.
+    let gb = shapeGeometry(3.0, 3u32, true)
+    gb.computeBoundingBox()
+    putBool(gb.boundingBox is .Some(_), mut out, mut cursor)
+    let batch2 = three.BatchedMesh.new(2.0, 6.0, 6.0)
+    let gid = three.BatchedMesh.addGeometry(batch2, gb)
+    put(mut out, mut cursor, gid)
+    let _ = three.BatchedMesh.getBoundingBoxAt(batch2, 0.0, box)
+    emitBox(box, mut out, mut cursor)
+    let _ = three.BatchedMesh.getBoundingSphereAt(batch2, 0.0, sphere)
+    emitSphere(sphere, mut out, mut cursor)
+
+    // Unindexed geometries.
+    let batch3 = three.BatchedMesh.new(2.0, 6.0, 6.0)
+    let f0 = three.BatchedMesh.addGeometry(batch3, shapeGeometry(5.0, 3u32, false))
+    let f1 = three.BatchedMesh.addGeometry(batch3, shapeGeometry(7.0, 3u32, false))
+    let fi = three.BatchedMesh.addInstance(batch3, 0.0)
+    put(mut out, mut cursor, f0)
+    put(mut out, mut cursor, f1)
+    put(mut out, mut cursor, fi)
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(batch3))
+    emitRange(three.BatchedMesh.getGeometryRangeAt(batch3, 1.0), mut out, mut cursor)
+    emitGeometry(batch3.geometry, mut out, mut cursor)
+    let gotBox3 = three.BatchedMesh.getBoundingBoxAt(batch3, 1.0, box)
+    putBool(gotBox3 is .Some(_), mut out, mut cursor)
+    emitBox(box, mut out, mut cursor)
+
+    // optimize repacks the holes out.
+    let b4 = three.BatchedMesh.new(4.0, 16.0, 32.0)
+    let ga = shapeGeometry(1.0, 3u32, true)
+    let gb4 = shapeGeometry(5.0, 4u32, true)
+    let gc = shapeGeometry(9.0, 3u32, true)
+    let ga2 = shapeGeometry(13.0, 4u32, true)
+    let o0 = three.BatchedMesh.addGeometry(b4, ga)
+    let o1 = three.BatchedMesh.addGeometry(b4, gb4)
+    let o2 = three.BatchedMesh.addGeometry(b4, gc)
+    let u0 = three.BatchedMesh.addInstance(b4, 0.0)
+    let u1 = three.BatchedMesh.addInstance(b4, 2.0)
+    let u2 = three.BatchedMesh.addInstance(b4, 1.0)
+    put(mut out, mut cursor, o0)
+    put(mut out, mut cursor, o1)
+    put(mut out, mut cursor, o2)
+    put(mut out, mut cursor, u0)
+    put(mut out, mut cursor, u1)
+    put(mut out, mut cursor, u2)
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(b4))
+    put(mut out, mut cursor, three.BatchedMesh.unusedIndexCount(b4))
+    let _ = three.BatchedMesh.deleteGeometry(b4, 1.0)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(b4))
+    let o3 = three.BatchedMesh.addGeometry(b4, ga2, 4.0, 4.0)
+    put(mut out, mut cursor, o3)
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(b4))
+    put(mut out, mut cursor, three.BatchedMesh.unusedIndexCount(b4))
+    emitGeometry(b4.geometry, mut out, mut cursor)
+    emitRange(three.BatchedMesh.getGeometryRangeAt(b4, 1.0), mut out, mut cursor)
+    let _ = three.BatchedMesh.optimize(b4)
+    emitRange(three.BatchedMesh.getGeometryRangeAt(b4, 0.0), mut out, mut cursor)
+    emitRange(three.BatchedMesh.getGeometryRangeAt(b4, 1.0), mut out, mut cursor)
+    emitRange(three.BatchedMesh.getGeometryRangeAt(b4, 2.0), mut out, mut cursor)
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(b4))
+    put(mut out, mut cursor, three.BatchedMesh.unusedIndexCount(b4))
+    emitGeometry(b4.geometry, mut out, mut cursor)
+    let _ = three.BatchedMesh.deleteGeometry(b4, 2.0)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(b4))
+    let _ = three.BatchedMesh.deleteGeometry(b4, 2.0)
+    let _ = three.BatchedMesh.deleteGeometry(b4, 99.0)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(b4))
+
+    // setGeometrySize grows and shrinks the combined buffers, and changes the index type with the vertex count.
+    let b5 = three.BatchedMesh.new(1.0, 3.0, 3.0)
+    let _ = three.BatchedMesh.addGeometry(b5, shapeGeometry(2.0, 3u32, true))
+    emitGeometry(b5.geometry, mut out, mut cursor)
+    let _ = three.BatchedMesh.setGeometrySize(b5, 70000.0, 140000.0)
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(b5))
+    put(mut out, mut cursor, three.BatchedMesh.unusedIndexCount(b5))
+    let wide = three.BufferGeometry.getAttribute(b5.geometry, "position")
+    if wide is .Some(a) {
+        let arr = a.array()
+        putStr(three.TypedArray.typeName(arr), mut out, mut cursor)
+        put(mut out, mut cursor, arr.len().to_f64())
+        put(mut out, mut cursor, three.TypedArray.get(arr, 0.0))
+        put(mut out, mut cursor, three.TypedArray.get(arr, 3.0))
+        put(mut out, mut cursor, three.TypedArray.get(arr, 8.0))
+    }
+    let wideIndex = three.BufferGeometry.getIndex(b5.geometry)
+    if wideIndex is .Some(a) {
+        let arr = a.array()
+        putStr(three.TypedArray.typeName(arr), mut out, mut cursor)
+        put(mut out, mut cursor, arr.len().to_f64())
+        put(mut out, mut cursor, three.TypedArray.get(arr, 0.0))
+        put(mut out, mut cursor, three.TypedArray.get(arr, 2.0))
+    }
+    let _ = three.BatchedMesh.setGeometrySize(b5, 65535.0, 131070.0)
+    put(mut out, mut cursor, three.BatchedMesh.unusedVertexCount(b5))
+    put(mut out, mut cursor, three.BatchedMesh.unusedIndexCount(b5))
+    let narrowIndex = three.BufferGeometry.getIndex(b5.geometry)
+    if narrowIndex is .Some(a) {
+        let arr = a.array()
+        putStr(three.TypedArray.typeName(arr), mut out, mut cursor)
+        put(mut out, mut cursor, arr.len().to_f64())
+        put(mut out, mut cursor, three.TypedArray.get(arr, 0.0))
+        put(mut out, mut cursor, three.TypedArray.get(arr, 2.0))
+    }
+    emitRange(three.BatchedMesh.getGeometryRangeAt(b5, 0.0), mut out, mut cursor)
+
+    // setInstanceCount shrinks free tail ids, grows, and keeps the data.
+    let b6 = three.BatchedMesh.new(4.0, 3.0, 3.0)
+    let _ = three.BatchedMesh.addGeometry(b6, shapeGeometry(1.0, 3u32, true))
+    let _ = three.BatchedMesh.addInstance(b6, 0.0)
+    let _ = three.BatchedMesh.addInstance(b6, 0.0)
+    let _ = three.BatchedMesh.addInstance(b6, 0.0)
+    let _ = three.BatchedMesh.addInstance(b6, 0.0)
+    let cm = three.Matrix4.new()
+    let _ = three.Matrix4.makeTranslation(cm, 7.0, 8.0, 9.0)
+    let _ = three.BatchedMesh.setMatrixAt(b6, 1.0, cm)
+    let _ = three.BatchedMesh.setColorAt(b6, 1.0, three.Color.new(0.1, 0.2, 0.3))
+    let _ = three.BatchedMesh.deleteInstance(b6, 3.0)
+    let _ = three.BatchedMesh.setInstanceCount(b6, 3.0)
+    put(mut out, mut cursor, three.BatchedMesh.maxInstanceCount(b6))
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(b6))
+    let _ = three.BatchedMesh.getMatrixAt(b6, 1.0, m)
+    emitMatrix(m, mut out, mut cursor)
+    let _ = three.BatchedMesh.getColorAt(b6, 1.0, c)
+    emitColor(c, mut out, mut cursor)
+    let _ = three.BatchedMesh.setInstanceCount(b6, 6.0)
+    put(mut out, mut cursor, three.BatchedMesh.maxInstanceCount(b6))
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(b6))
+    let added = three.BatchedMesh.addInstance(b6, 0.0)
+    put(mut out, mut cursor, added)
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(b6))
+    let _ = three.BatchedMesh.getMatrixAt(b6, 1.0, m)
+    emitMatrix(m, mut out, mut cursor)
+    let _ = three.BatchedMesh.getMatrixAt(b6, added, m)
+    emitMatrix(m, mut out, mut cursor)
+    let _ = three.BatchedMesh.getColorAt(b6, 1.0, c)
+    emitColor(c, mut out, mut cursor)
+    // Shrink with a free id in the middle.
+    let b7 = three.BatchedMesh.new(5.0, 3.0, 3.0)
+    let _ = three.BatchedMesh.addGeometry(b7, shapeGeometry(1.0, 3u32, true))
+    for i: u32 in 0..5u32 { let _ = three.BatchedMesh.addInstance(b7, 0.0) }
+    let _ = three.BatchedMesh.deleteInstance(b7, 2.0)
+    let _ = three.BatchedMesh.deleteInstance(b7, 4.0)
+    let _ = three.BatchedMesh.setInstanceCount(b7, 4.0)
+    put(mut out, mut cursor, three.BatchedMesh.maxInstanceCount(b7))
+    put(mut out, mut cursor, three.BatchedMesh.instanceCount(b7))
+    let fresh = three.BatchedMesh.addInstance(b7, 0.0)
+    put(mut out, mut cursor, fresh)
+
+    // Switches and custom sort.
+    batch.sortObjects = false
+    putBool(batch.sortObjects, mut out, mut cursor)
+    batch.perObjectFrustumCulled = false
+    putBool(batch.perObjectFrustumCulled, mut out, mut cursor)
+    batch.sortObjects = true
+    batch.perObjectFrustumCulled = true
+    putBool(batch.sortObjects, mut out, mut cursor)
+    putBool(batch.perObjectFrustumCulled, mut out, mut cursor)
+    let returnedSort = batch.setCustomSort(.Some(reverseSort))
+    putBool(returnedSort == batch, mut out, mut cursor)
+    putBool(three.Object3D.customSort(batch) is .Some(_), mut out, mut cursor)
+    batch.customSort = null
+    putBool(three.Object3D.customSort(batch) is .None, mut out, mut cursor)
+    // Valid ids pass validation.
+    three.BatchedMesh.validateInstanceId(batch, 0.0)
+    three.BatchedMesh.validateGeometryId(batch, 0.0)
+    put(mut out, mut cursor, 11.0)
+    cursor.to_u32()
+}
+
+priv fn reverseSort(mut list: Vec<three.BatchSortItem>, camera: three.Object3D) {
+    let _ = camera
+    std.slice.sort_by(mut list, { (a: three.BatchSortItem, b: three.BatchSortItem) -> Ordering => if a.index > b.index { Ordering.Less } else if a.index < b.index { Ordering.Greater } else { Ordering.Equal } })
+}
+
+// Errors of r188 BatchedMesh stop the app in Blood, as use_after_free.
+@export("trap_case")
+pub fn trap_case(kind: f64, mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    if kind == 0.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+    } else if kind == 1.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        three.BatchedMesh.validateInstanceId(batch, 0.0)
+    } else if kind == 2.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.deleteInstance(batch, 0.0)
+        three.BatchedMesh.validateInstanceId(batch, 0.0)
+    } else if kind == 3.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        three.BatchedMesh.validateGeometryId(batch, 0.0)
+    } else if kind == 4.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.deleteGeometry(batch, 0.0)
+        three.BatchedMesh.validateGeometryId(batch, 0.0)
+    } else if kind == 5.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true), 4.0, 3.0)
+    } else if kind == 6.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true), 3.0, 4.0)
+    } else if kind == 7.0 {
+        let batch = three.BatchedMesh.new(2.0, 6.0, 6.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let g = three.BufferGeometry.new()
+        let _ = g.setAttribute("position", three.Float32BufferAttribute.new([0.0f32, 0.0f32, 0.0f32], 3.0))
+        let _ = g.setIndex(three.Uint16BufferAttribute.new([0u16, 0u16, 0u16], 1.0))
+        let _ = three.BatchedMesh.addGeometry(batch, g)
+    } else if kind == 8.0 {
+        let batch = three.BatchedMesh.new(2.0, 6.0, 6.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(2.0, 3u32, false))
+    } else if kind == 9.0 {
+        let batch = three.BatchedMesh.new(2.0, 6.0, 6.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let g = shapeGeometry(2.0, 3u32, true)
+        let _ = g.setAttribute("uv", three.Float32BufferAttribute.new([0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32], 3.0))
+        let _ = three.BatchedMesh.addGeometry(batch, g)
+    } else if kind == 10.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.setGeometryAt(batch, 1.0, shapeGeometry(1.0, 3u32, true))
+    } else if kind == 11.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.setGeometryAt(batch, 0.0, shapeGeometry(2.0, 4u32, true))
+    } else if kind == 12.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.deleteInstance(batch, 0.0)
+    } else if kind == 13.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.getGeometryRangeAt(batch, 0.0)
+    } else if kind == 14.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let m = three.Matrix4.new()
+        let _ = three.BatchedMesh.getMatrixAt(batch, 0.0, m)
+    } else if kind == 15.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.setGeometryIdAt(batch, 0.0, 1.0)
+    } else if kind == 16.0 {
+        let batch = three.BatchedMesh.new(2.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.setInstanceCount(batch, 1.0)
+    } else if kind == 17.0 {
+        let batch = three.BatchedMesh.new(3.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.deleteInstance(batch, 1.0)
+        let _ = three.BatchedMesh.setInstanceCount(batch, 2.0)
+    } else if kind == 18.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        three.BatchedMesh.setGeometrySize(batch, 2.0, 3.0)
+    } else if kind == 19.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        three.BatchedMesh.setGeometrySize(batch, 3.0, 2.0)
+    } else if kind == 20.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        batch.dispose()
+        put(mut out, mut cursor, three.BatchedMesh.instanceCount(batch))
+    } else if kind == 21.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        putBool(three.BatchedMesh.getVisibleAt(batch, 0.0), mut out, mut cursor)
+    } else if kind == 22.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.setColorAt(batch, 0.0, three.Color.new())
+    } else if kind == 23.0 {
+        let batch = three.BatchedMesh.new(2.0, 3.0, 3.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+        let _ = three.BatchedMesh.deleteInstance(batch, 1.0)
+        let _ = three.BatchedMesh.setInstanceCount(batch, 1.0)
+        let _ = three.BatchedMesh.addInstance(batch, 0.0)
+    } else if kind == 24.0 {
+        let batch = three.BatchedMesh.new(1.0, 3.0, 3.0)
+        let box = three.Box3.new()
+        putBool(three.BatchedMesh.getBoundingBoxAt(batch, 5.0, box) is .None, mut out, mut cursor)
+    } else if kind == 25.0 {
+        let batch = three.BatchedMesh.new(2.0, 6.0, 6.0)
+        let _ = three.BatchedMesh.addGeometry(batch, shapeGeometry(1.0, 3u32, true))
+        let g = shapeGeometry(2.0, 3u32, true)
+        let _ = g.deleteAttribute("uv")
+        let _ = three.BatchedMesh.setGeometryAt(batch, 0.0, g)
+    }
+    put(mut out, mut cursor, 1.0)
+    cursor.to_u32()
+}

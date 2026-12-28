@@ -11,7 +11,7 @@ const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with expo
   'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
   'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
   'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
-  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth']
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth', 'lighting of a pass', 'passTexture']
 const FRAMES = 4
 const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
@@ -60,7 +60,7 @@ pub fn animate(mut app: App, time: f64) {
       if (errors.length) failures.push(`${name}: ${errors.slice(0, 2).join('\n').slice(0, 1500)}`)
       if (Math.min(...shares) < 0.99) failures.push(`${name}: ${shares.join(' ')}`)
       // The light is not in the layer of case 22.
-      if (colors < (kind === 22 ? 2 : 8)) failures.push(`${name}: the picture has ${colors} colors`)
+      if (colors < (kind === 22 ? 2 : kind === 63 ? 4 : 8)) failures.push(`${name}: the picture has ${colors} colors`)
       if (made !== 0) failures.push(`${name}: the last frame makes ${made} GPU objects`)
       if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     }
@@ -255,6 +255,9 @@ async function compare([kind, FRAMES]) {
     if (kind === 14) output = gray(pass.getViewZNode().mul(-0.1))
     if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
     if (kind === 16) output = gray(pass.mul(3))
+    if (kind === 63) { pass.lighting = new THREE.Lighting(); pass.lighting.enabled = false; boxes[0].material = new THREE.MeshNormalMaterial() }
+    if (kind === 64) await pass.compileAsync(renderer)
+    if (kind === 64) output = T.vec4(T.passTexture(pass, pass.getTexture('output')).rgb.oneMinus(), 1)
     if (kind === 17) pass.setResolutionScale(0.5)
     if (kind === 52) {
       pass.setMRT(T.mrt({ output: T.output, mask: T.float(0) }))
