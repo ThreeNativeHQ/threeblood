@@ -77,8 +77,9 @@ pub fn perspectiveDepthToViewZ<D: IntoNode, N: IntoNode, F: IntoNode>(depth: D, 
     eitherDepth(n.mul(f).div(n.sub(f).mul(d).sub(n)), n.mul(f).div(f.sub(n).mul(d).sub(f)))
 }
 pub fn depthToViewZ<D: IntoNode, N: IntoNode, F: IntoNode>(depth: D, near: N, far: F, camera: three.Object3D) -> Node {
-    if camera.isOrthographicCamera() { orthographicDepthToViewZ(depth, near, far) } else { perspectiveDepthToViewZ(depth, near, far) }
+    if camera.isOrthographicCamera() { orthographicDepthToViewZ(depth, near, far) } else { perspectiveBufferToViewZ(depth.node(), near.node(), far.node()) }
 }
+priv fn perspectiveBufferToViewZ(depth: Node, near: Node, far: Node) -> Node { when(LOGARITHMIC, logarithmicDepthToViewZ(depth, near, far), perspectiveDepthToViewZ(depth, near, far)) }
 
 // ---------- textures of passes ----------
 // A texture node whose texture can change after the shader exists. The number is its place in the list of the graph.
@@ -126,10 +127,28 @@ pub fn Node.bias<B: IntoNode>(node: Node, biasNode: B) -> Node {
     let bias = biasNode.node()
     edit { g => { let row = g.rows[node.id.to_u64()]; g.push(Row { op: .Texture, a: row.a, b: row.b, d: bias.id }) } }
 }
+// ---------- ReflectorNode.js ----------
+pub fn reflector(parameters: three.ReflectorParameters = three.ReflectorParameters {}) -> Node { three.openReflector(parameters) }
+// The properties and the methods of a reflector() node.
+pub fn Node.target(node: Node) -> three.Object3D { three.reflectorOf(node).target() }
+pub fn Node.reflector(node: Node) -> three.ReflectorBaseNode { three.reflectorOf(node) }
+pub fn Node.getDepthNode(node: Node) -> Node { three.reflectorOf(node).depthNode() }
+pub fn Node.dispose(node: Node) { three.reflectorOf(node).dispose() }
+pub fn Node.uvNode(node: Node) -> Node { uvOf(node) }
+pub fn Node.setUvNode<U: IntoNode>(node: Node, uvNode: U) { let at = uvNode.node(); edit { g => { assert g.rows[node.id.to_u64()].op == Op.Texture; g.rows[node.id.to_u64()].b = at.id } } }
+// uv.flipX() is 1-x, and y as it is.
+pub fn Node.flipX(node: Node) -> Node { vec2(float(1f64).sub(node.x()), node.y()) }
+pub fn Node.flipY(node: Node) -> Node { vec2(node.x(), float(1f64).sub(node.y())) }
 // The coordinates of a texture node.
 pub fn uvOf(node: Node) -> Node { edit { g => Node { id: g.rows[node.id.to_u64()].b } } }
 
 pub fn pass(scene: three.Object3D, camera: three.Object3D, options: three.PassOptions = three.PassOptions {}) -> three.PassNode { three.PassNode.new("color", scene, camera, options) }
+// `color` is a node or a three.Color, and `alpha` makes the outlines transparent.
+pub fn toonOutlinePass(scene: three.Object3D, camera: three.Object3D, color: Node = NONE, thickness: Node = NONE, alpha: Node = NONE) -> three.PassNode {
+    let p = three.PassNode.new("color", scene, camera)
+    three.openOutlines(p, if color == NONE { vec3(0f64) } else { color }, if thickness == NONE { float(0.003f64) } else { thickness }, alpha)
+    p
+}
 pub fn depthPass(scene: three.Object3D, camera: three.Object3D, options: three.PassOptions = three.PassOptions {}) -> three.PassNode { three.PassNode.new("depth", scene, camera, options) }
 pub fn rtt<N: IntoNode>(node: N, width: Option<u32> = .None, height: Option<u32> = .None, options: three.RTTOptions = three.RTTOptions {}) -> three.RTTNode {
     three.RTTNode.new(.Some(node.node()), width, height, options)
@@ -203,9 +222,9 @@ pub fn viewportSharedTexture(uvNode: Node = NONE, levelNode: Node = NONE) -> Nod
     viewportShare().edit { s => s.color = .Some(t) }
     viewportNode(t, uvNode, levelNode, 0)
 }
-pub fn viewportDepthTexture(uvNode: Node = NONE, levelNode: Node = NONE, depthTexture: Option<three.Texture> = .None) -> Node {
-    let t = depthTexture ?? viewportShare().edit { s => s.depth } ?? (three.DepthTexture.new(1, 1) catch { _ => three.Texture.new() })
-    if depthTexture is .None { viewportShare().edit { s => s.depth = .Some(t) } }
+pub fn viewportDepthTexture(uvNode: Node = NONE, levelNode: Node = NONE) -> Node {
+    let t = viewportShare().edit { s => s.depth } ?? (three.DepthTexture.new(1, 1) catch { _ => three.Texture.new() })
+    viewportShare().edit { s => s.depth = .Some(t) }
     viewportNode(t, uvNode, levelNode, 2)
 }
 // ---------- the depth of an object and of the picture (r188 ViewportDepthNode.js) ----------
@@ -215,7 +234,7 @@ pub fn depth() -> Node {
 }
 // 0 at the near plane and 1 at the far plane: of the object, or of a value of the depth buffer.
 pub fn linearDepth(valueNode: Node = NONE) -> Node {
-    let z = if valueNode == NONE { positionView.z() } else { when(ORTHOGRAPHIC, orthographicDepthToViewZ(valueNode, cameraNear(), cameraFar()), perspectiveDepthToViewZ(valueNode, cameraNear(), cameraFar())) }
+    let z = if valueNode == NONE { positionView.z() } else { when(ORTHOGRAPHIC, orthographicDepthToViewZ(valueNode, cameraNear(), cameraFar()), perspectiveBufferToViewZ(valueNode, cameraNear(), cameraFar())) }
     viewZToOrthographicDepth(z, cameraNear(), cameraFar())
 }
 // One node for all callers, as in r188.

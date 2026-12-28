@@ -6,14 +6,15 @@ pub struct App { renderer: three.WebGPURenderer, kind: u32, scene: three.Object3
 
 fn texture(mut made: Vec<three.Texture>, kind: u32) -> three.Texture {
     let bytes: Vec<u8> = []
+    let width: u64 = if kind == 20 { 1 } else if kind == 21 { 2 } else { 4 }
     for y: u32 in 0..8 { for x: u32 in 0..8 {
         let odd = (x+y)%2
         let texel: [u32; 4] = if kind == 0 { [x*32, y*32, odd*200, if odd == 1 { 255 } else { 90 }] }
             else if kind == 9 { [x*29%120+68, y*41%120+68, 220, 255] }
             else { [(x*37+y*91+kind*53)%256, (x*71+y*13+kind*29)%256, (x*17+y*57+kind*83)%256, 255] }
-        for v in texel { bytes.push(v.to_u8()) }
+        for i: u64 in 0..width { bytes.push(texel[i].to_u8()) }
     } }
-    let t = three.DataTexture.new(.Some(bytes.view_of()), 8, 8)
+    let t = three.DataTexture.new(.Some(bytes.view_of()), 8, 8, if width == 1 { three.RedFormat } else if width == 2 { three.RGFormat } else { three.RGBAFormat })
     t.magFilter = three.LinearFilter
     t.minFilter = three.LinearFilter
     t.wrapS = three.RepeatWrapping
@@ -25,6 +26,58 @@ fn texture(mut made: Vec<three.Texture>, kind: u32) -> three.Texture {
 }
 fn materialOf(mut made: Vec<three.Texture>, kind: u32, uniform: tsl.Node) -> three.Material {
     if kind == 0 { return three.MeshBasicMaterial.new(.{ map: texture(mut made, 0) }) }
+    if kind == 85 { let red = texture(mut made, 20); return three.MeshStandardMaterial.new(.{ map: red, roughnessMap: red, metalnessMap: texture(mut made, 21), aoMap: red, emissive: 0x203040, emissiveMap: red, metalness: 0.8, roughness: 0.9 }) }
+    if kind == 86 {
+        let m = three.MeshSSSNodeMaterial.new(.{ color: 0x885544, roughness: 0.4, clearcoat: 0.6 })
+        m.thicknessColorNode = tsl.vec3(1f64, tsl.float(0.4f64), tsl.float(0.2f64))
+        return m
+    }
+    if kind == 87 {
+        let m = three.MeshSSSNodeMaterial.new(.{ map: texture(mut made, 0), roughness: 0.6 })
+        m.thicknessColorNode = tsl.texture(texture(mut made, 1), tsl.uv()).rgb
+        m.thicknessDistortionNode = tsl.float(0.3f64)
+        m.thicknessAmbientNode = tsl.float(0.2f64)
+        m.thicknessAttenuationNode = tsl.uv().x
+        m.thicknessPowerNode = tsl.float(3f64)
+        m.thicknessScaleNode = tsl.float(4f64)
+        return m
+    }
+    if kind == 88 {
+        let m = three.VolumeNodeMaterial.new()
+        m.scatteringNode = tsl.Fn({ p => p[0].x.mul(12f64).sin().mul(60f64).add(90f64) })
+        return m
+    }
+    if kind == 89 {
+        let m = three.VolumeNodeMaterial.new(.{ steps: 12.0, color: 0xff0000 })
+        m.offsetNode = tsl.uv().x
+        m.scatteringAnisotropyNode = tsl.float(0.4f64)
+        m.scatteringNode = tsl.Fn({ p => tsl.vec3(80f64, tsl.float(40f64), p[0].y.abs().mul(100f64)) })
+        m.scatteringEmissiveNode = tsl.Fn({ p => tsl.vec3(8f64, tsl.float(2f64), p[0].z.mul(9f64).fract().mul(20f64)) })
+        return m
+    }
+    if kind == 90 {
+        let m = three.VolumeNodeMaterial.new(.{ steps: 40.0 })
+        m.scatteringNode = tsl.Fn({ _ => tsl.float(100f64) })
+        return m
+    }
+    if kind == 91 {
+        let m = three.VolumeNodeMaterial.new(.{ opacity: 0.6 })
+        m.scatteringNode = tsl.Fn({ _ => tsl.float(150f64) })
+        m.depthNode = tsl.float(0.982f64)
+        return m
+    }
+    if kind == 95 {
+        let m = three.MeshStandardNodeMaterial.new(.{ roughness: 0.4 })
+        m.emissiveNode = tsl.uv().x.mul(0.5f64).mul(tsl.vec3(0f64, tsl.float(1f64), tsl.float(0f64)))
+        return three.NodeMaterialInstance.new(m)
+    }
+    if kind == 94 {
+        let m = three.MeshStandardNodeMaterial.new()
+        m.colorNode = tsl.instanceColor().mul(0.5f64).add(0.4f64)
+        return m
+    }
+    if kind == 92 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0) }) }
+    if kind == 93 { return three.MeshStandardMaterial.new(.{ color: 0xffcc88, transparent: true, opacity: 0.7 }) }
     if kind == 1 { return three.MeshBasicMaterial.new(.{ map: texture(mut made, 0), alphaMap: texture(mut made, 1), transparent: true, opacity: 0.8, color: 0xffcc88 }) }
     if kind == 2 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0), roughnessMap: texture(mut made, 1), metalnessMap: texture(mut made, 2), metalness: 0.8, roughness: 0.9 }) }
     if kind == 3 { return three.MeshStandardMaterial.new(.{ color: 0x804020, emissive: 0x4080ff, emissiveIntensity: 0.7, emissiveMap: texture(mut made, 0) }) }
@@ -220,12 +273,19 @@ pub fn make(kind: u32) -> u64 {
             geometry.setAttribute("color", three.Float32BufferAttribute.new(values, 4.0))
         }
         if kind == 49 { geometry.computeTangents() }
-        let node = if kind == 40 { three.InstancedMesh.new(geometry, material, 2) } else { three.Mesh.new(geometry, material) }
-        if kind == 40 {
+        let node = if kind == 40 || kind == 94 { three.InstancedMesh.new(geometry, material, 2) } else { three.Mesh.new(geometry, material) }
+        if kind == 94 { for k: u32 in 0..2 { node.setColorAt(k, three.Color.new(k.to_f64(), 0.5, 1.0-k.to_f64())) } }
+        if kind == 40 || kind == 94 {
             for k: u32 in 0..2 { node.setMatrixAt(k, three.Matrix4.new().makeTranslation(0.0, k.to_f64()*0.8-0.4, 0.0)) }
             node.scale.setScalar(0.6)
         }
         node.position.set(i.to_f64()*1.3-1.3, i.to_f64()*0.2-0.2, i.to_f64()*-0.5)
+        if kind == 95 && i != 0 {
+            let own = material.clone()
+            own.color.setHex(if i == 1 { 0xff4020 } else { 0x2040ff })
+            own.roughness = 0.2*i.to_f64()
+            node.material = own
+        }
         scene.add(node)
         nodes.push(node)
     }
@@ -273,9 +333,34 @@ pub fn make(kind: u32) -> u64 {
         floor.receiveShadow = true
         scene.add(floor)
     }
+    if kind >= 88 && kind < 92 {
+        let spot = three.SpotLight.new(0x80ffc0, 60.0, 0.0, 0.5, 0.4)
+        let rect = three.RectAreaLight.new(0xffffff, 6.0, 2.0, 1.0)
+        spot.position.set(1.0, 3.0, 3.0)
+        rect.position.set(1.5, 1.0, 2.0)
+        rect.lookAt(0.6, 0.0, 0.0)
+        if kind == 89 { spot.map = texture(mut made, 2); scene.add(rect) }
+        scene.add(spot)
+        scene.add(spot.target)
+        if kind == 90 {
+            renderer.shadowMap.enabled = true
+            spot.castShadow = true
+            lamp.castShadow = true
+            spot.shadow.bias = -0.002
+            lamp.shadow.bias = -0.002
+            for node in nodes { node.receiveShadow = true }
+            for i: u32 in 0..2 {
+                let block = three.Mesh.new(three.BoxGeometry.new(0.4, 0.4, 0.4), three.MeshBasicMaterial.new(.{ color: 0x404040 }))
+                if i == 0 { block.position.set(0.7, 1.4, 1.5) } else { block.position.set(-1.5, 0.6, 1.2) }
+                block.castShadow = true
+                scene.add(block)
+            }
+        }
+    }
     if kind >= 78 {
         let wall = three.Mesh.new(three.PlaneGeometry.new(7.0, 5.0), three.MeshBasicMaterial.new(.{ map: texture(mut made, 5) }))
         wall.position.z = -2.0
+        if kind == 93 { wall.material.fog = false }
         scene.add(wall)
     }
     if kind == 81 { for node in nodes { node.position.x = node.position.x*0.5 } }
@@ -284,6 +369,7 @@ pub fn make(kind: u32) -> u64 {
         front.position.z = 1.5
         scene.add(front)
     }
+    if kind == 92 || kind == 93 { scene.fogNode = tsl.fog(tsl.vec3(0.2f64, tsl.float(0.5f64), tsl.uv().x), tsl.rangeFogFactor(3f64, 6f64)) }
     if kind == 46 { scene.fog = three.Fog.new(0x4080c0, 3.0, 7.0) }
     renderer.setClearColor(0x204060, 1.0)
     let target = three.RenderTarget.new(96, 64, .{ stencilBuffer: kind == 20 })

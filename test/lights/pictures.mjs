@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-export const LIGHTS = ['ambient', 'hemisphere', 'directional', 'point', 'point decay 1', 'spot', 'spot sharp', 'rectangle', 'projector', 'sun', 'projector wide', 'many', 'in a group', 'layers', 'no lighting', 'empty grid']
+export const LIGHTS = ['ambient', 'hemisphere', 'directional', 'point', 'point decay 1', 'spot', 'spot sharp', 'rectangle', 'projector', 'sun', 'projector wide', 'many', 'in a group', 'layers', 'no lighting', 'empty grid', 'spot map', 'IES spot', 'spot maps and projector']
 export const SHADOWS = ['directional', 'spot', 'point', 'cascades', 'sun', 'projector', 'settings', 'several', 'autoUpdate', 'point settings']
 export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
 // Case 21 with a render call in a callback. r188 has the same picture without it.
@@ -13,7 +13,7 @@ const NESTED = 61
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
   79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
-  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render' }
+  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -81,7 +81,7 @@ export async function pictures(page, root) {
     else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
     // The callbacks of the shadow maps, with their arguments, in the order of r188. A frame has some without a frozen map.
     logs.forEach(([ours, theirs], i) => { if (ours !== theirs) failures.push(`${name}: calls of frame ${i}:\n  ${ours}\n  r188 ${theirs}`) })
-    if (kind >= 87 && !logs[0][1]) failures.push(`${name}: r188 has no calls`)
+    if (kind >= 87 && kind < 91 && !logs[0][1]) failures.push(`${name}: r188 has no calls`)
     // Seven layers of 1024 texels, not of three faces side by side.
     if (kind === 81 && largest > 30e6) failures.push(`${name}: a texture with ${largest} bytes`)
     // The second frame with the same moving caster copies the casters that stay.
@@ -161,6 +161,27 @@ async function setup(freezes) {
   const box = (light, size) => { Object.assign(light.shadow.camera, { left: -size, right: size, top: size, bottom: -size, near: 1, far: 30 }); return light }
   const directional = () => at(new THREE.DirectionalLight(0xffeedd, 3), 4, 7, 3)
   const point = () => at(new THREE.PointLight(0xffddaa, 40, 12), 1, 3.5, 1.5)
+  function picture() {
+    const bytes = []
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) bytes.push(x * 16, y * 16, (x >> 2) + (y >> 2) & 1 ? 255 : 40, 255)
+    const t = new THREE.DataTexture(new Uint8Array(bytes), 16, 16)
+    t.minFilter = THREE.LinearMipmapLinearFilter
+    t.magFilter = THREE.LinearFilter
+    t.generateMipmaps = true
+    t.colorSpace = THREE.SRGBColorSpace
+    t.needsUpdate = true
+    return t
+  }
+  // The tilt angle goes along x and the twist along y.
+  function profile() {
+    const bytes = []
+    for (let y = 0; y < 36; y++) for (let x = 0; x < 90; x++) bytes.push(x < 24 ? 255 - x * 6 - (y % 9 < 4 ? 80 : 0) : 0)
+    const t = new THREE.DataTexture(new Uint8Array(bytes), 90, 36, THREE.RedFormat)
+    t.minFilter = t.magFilter = THREE.LinearFilter
+    t.unpackAlignment = 1
+    t.needsUpdate = true
+    return t
+  }
   const spot = penumbra => at(new THREE.SpotLight(0xddeeff, 120, 20, 0.5, penumbra), -3, 6, 3)
   const projector = () => at(new THREE.ProjectorLight(0xddffee, 120, 20, 0.5, 0.4), -3, 6, 3)
   const sun = () => at(new SunLight(0xffeedd, 3), 4, 7, 3)
@@ -183,6 +204,7 @@ async function setup(freezes) {
       if (kind === 80) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
       if (kind === 81) add(cast(point(), 1024))
       if (kind === 87) add(cast(point(), 256))
+      if (kind === 91) { l = add(cast(spot(0.3), 512)); l.map = picture(); return l }
       if (kind === 89) { l = add(cast(at(new SunLight(0xffeedd, 2), 4, 7, 3), 512)); l.shadow.camera.far = 40; return add(cast(spot(0.3), 256)) }
       if (kind === 86) { l = add(cast(point(), 256)); l.distance = 5; return l }
       if (kind === 82) return add(cast(point(), 256))
@@ -257,6 +279,9 @@ async function setup(freezes) {
         scene.add(l.target)
         return l
       }
+      case 16: l = add(spot(0.3)); l.map = picture(); return l
+      case 17: { l = add(at(new THREE.IESSpotLight(0xddeeff, 120, 20, 0.5, 0.3), -3, 6, 3)); l.iesMap = profile(); const plain = add(at(new THREE.IESSpotLight(0xff8844, 60, 20, 0.4, 0.3), 3, 6, 3)); plain.map = picture(); return l }
+      case 18: { const p = add(projector()); p.map = picture(); add(point()); l = add(at(new THREE.SpotLight(0xffddaa, 90, 20, 0.45, 0.5), 3, 6, 2)); l.map = picture(); add(at(new THREE.SpotLight(0x88ff88, 40, 20, 0.3, 0.5), 0, 6, 4)); return l }
       case 14: add(directional()); return add(new THREE.AmbientLight(0xffffff, 0.4))
       case 15: add(new LightProbeGrid(6, 4, 6, 2, 2, 2)); return add(directional())
       default:
@@ -302,7 +327,7 @@ async function setup(freezes) {
     if (kind === 84) mover.position.set(-16, 5.6, 2.4)
     if (kind === 80) { mover.layers.set(1); camera.layers.enable(1) }
     if (kind === 72) camera.lookAt(8, 0.5, 0)
-    if (kind >= 87) {
+    if (kind >= 87 && kind < 91) {
       if (kind === 90) mover.position.y = 1.5
       const spare = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.3, 0.5), new THREE.MeshStandardMaterial())
       const whole = v => String(Math.round(v)).replace(/^-0$/, '0')
@@ -387,7 +412,7 @@ async function setup(freezes) {
             if (frames === 7) mover.position.x = 0.4
             if (frames === 8) renderer.shadowMap.type = THREE.VSMShadowMap
           }
-          if (kind >= 87) {
+          if (kind >= 87 && kind < 91) {
             scene.log = ''
             if (frames === 2) mover.position.x = 1
             if (frames === 7) { mover.position.x = 0.6; camera.position.x = 3 }
@@ -521,7 +546,7 @@ async function setup(freezes) {
       theirs.renderer._animation.updateFrame()
       theirs.step()
       const b = read(theirs.canvas, images)
-      if (kind >= 87) logs.push([String.fromCharCode(...new Uint32Array(e.memory.buffer, text, e.notes(app, text, 1 << 16))), theirs.log()])
+      if (kind >= 87 && kind < 91) logs.push([String.fromCharCode(...new Uint32Array(e.memory.buffer, text, e.notes(app, text, 1 << 16))), theirs.log()])
       kept.push(b)
       let same = 0, colors = new Set()
       for (let p = 0; p < a.length; p += 4) {

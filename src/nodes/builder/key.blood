@@ -36,9 +36,12 @@ pub struct Shader {
     side: u32 = 0
     // True for an orthographic camera. r188 reads it while it builds `positionViewDirection`.
     orthographic: bool = false
+    logarithmic: bool = false
     // The maps of the material by their number, two bits for the uv channel of each one, and material.flatShading.
     maps: u64 = 0
     channels: u64 = 0
+    // Two bits for each map: the components that its format has not.
+    thin: u64 = 0
     flat: bool = false
     // Empty: each attribute has the type that the graph names.
     attributes: Vec<AttributeType> = []
@@ -89,8 +92,11 @@ pub struct Cache {
     // The side of the material and the camera kind of the shader this walk builds (Shader.side, .orthographic).
     side: u32 = 0
     orthographic: bool = false
+    logarithmic: bool = false
     maps: u64 = 0
     channels: u64 = 0
+    // Two bits for each map: the components that its format has not.
+    thin: u64 = 0
     flat: bool = false
     // Shader.rows.
     kind: u32 = 0
@@ -214,7 +220,7 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
         .Texture | .Compare => {
             // The program holds the id of a built-in texture, so the key does too. App textures differ in the slot and in the kind of the binding.
             let s = slot(mut g.cache.textures, row.a)
-            append(mut g.cache.shape, [s, if row.a >= BUILTIN_TEXTURE_SOURCE { row.a } else if g.cubeSource(row.a) { 3 } else if row.flags & IMAGE != 0 { 8 | g.imageFormat(row.a) << 4 | (if g.volumeSource(row.a) { 1 } else { 0 }) } else if g.volumeSource(row.a) { 4 } else { g.depthSource(row.a) }])
+            append(mut g.cache.shape, [s, if row.a >= BUILTIN_TEXTURE_SOURCE { row.a } else if g.cubeSource(row.a) { 3 } else if row.flags & IMAGE != 0 { 8 | g.imageFormat(row.a) << 4 | (if g.volumeSource(row.a) { 1 } else { 0 }) } else if g.volumeSource(row.a) { 4 } else { g.depthSource(row.a) }, g.sourceWidth(row.a)])
         }
         // A storage buffer is one binding for each buffer key, not for each node.
         // The shape holds the key, not the slot: the slot order depends on the other buffers of the graph.
@@ -312,9 +318,11 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     g.cache.attributes.clear()
     g.cache.side = shader.side
     g.cache.orthographic = shader.orthographic
+    g.cache.logarithmic = shader.logarithmic
     g.cache.moved = shader.vertex != NONE
     g.cache.maps = shader.maps
     g.cache.channels = shader.channels
+    g.cache.thin = shader.thin
     g.cache.flat = shader.flat
     g.cache.kind = shader.rows
     g.cache.named.clear()
@@ -334,7 +342,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     if shader.more.len() != 0 { g.cache.shape.push(shader.more.len().to_u32()) }
     g.cache.roots.sort_unstable()
     for i: u64 in 0..g.cache.roots.len() { g.refer(g.cache.roots[i]) }
-    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows, shader.side, if shader.orthographic { 1 } else { 0 }])
+    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows, shader.side, (if shader.orthographic { 1 } else { 0 }) + (if shader.logarithmic { 2 } else { 0 })])
     if shader.rows & PULLED != 0 {
         g.cache.shape.push(shader.stride)
         for a in shader.attributes { append(mut g.cache.shape, [a.name, a.offset]) }

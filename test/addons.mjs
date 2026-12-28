@@ -1,0 +1,1066 @@
+// Add-ons of PRD-006 phase 1, first half, compared with three r188.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { TeapotGeometry } from 'three/addons/geometries/TeapotGeometry.js'
+import { FontLoader, Font } from 'three/addons/loaders/FontLoader.js'
+import { TextGeometry } from 'three/addons/geometries/TextGeometry.js'
+import { LUTCubeLoader } from 'three/addons/loaders/LUTCubeLoader.js'
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js'
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'
+import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
+import {
+  FloatType, IntType, BufferAttribute, Float32BufferAttribute, Float16BufferAttribute,
+  InstancedBufferAttribute, Uint16BufferAttribute, Uint8BufferAttribute, InterleavedBuffer,
+  InterleavedBufferAttribute, InstancedInterleavedBuffer, DynamicDrawUsage, StaticDrawUsage,
+  TriangleFanDrawMode, TriangleStripDrawMode, BoxGeometry, BufferGeometry, Mesh, MeshBasicMaterial,
+  Bone, Skeleton, SkinnedMesh, Matrix4, MeshPhongMaterial,
+} from 'three'
+
+const temp = mkdtempSync(join(tmpdir(), 'threeblood-addons-'))
+process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
+const wasmPath = join(temp, 'addons.wasm')
+execFileSync('tools/runtime/build', ['test/addons', 'addons_test.root', wasmPath], { stdio: 'inherit' })
+const module = await WebAssembly.compile(readFileSync(wasmPath))
+async function engine() {
+  const { exports } = await WebAssembly.instantiate(module)
+  exports.__wasm_call_ctors()
+  return exports
+}
+const e = await engine()
+
+// One export call: input is an array of numbers, the answer is the trace the Blood function wrote.
+const OUT_CAPACITY = 4000000
+const outPtr = e.blood_alloc(OUT_CAPACITY * 8, 16)
+const inPtr = e.blood_alloc(1000000 * 8, 16)
+function run(name, input = []) {
+  new Float64Array(e.memory.buffer, inPtr, input.length).set(input)
+  const count = e[name](inPtr, input.length, outPtr, OUT_CAPACITY)
+  return Array.from(new Float64Array(e.memory.buffer, outPtr, count))
+}
+
+function close(actual, ref, label, tol = 1e-6) {
+  if (Object.is(actual, ref)) return
+  if (Number.isNaN(actual) && Number.isNaN(ref)) return
+  assert(Number.isFinite(actual) && Number.isFinite(ref) && Math.abs(actual - ref) <= tol + tol * Math.abs(ref),
+    `${label}: ${actual} != ${ref}`)
+}
+function sameTrace(got, want, label, tol = 1e-6) {
+  assert.equal(got.length, want.length, `${label}: trace length ${got.length} != ${want.length}`)
+  for (let i = 0; i < got.length; i++) close(got[i], want[i], `${label}[${i}]`, tol)
+}
+
+// The same trace that test/addons/helpers.blood putGeometry writes, made from an r188 geometry.
+class Trace {
+  constructor() { this.v = [] }
+  num(x) { this.v.push(x) }
+  bool(x) { this.num(x ? 1 : 0) }
+  str(s) { const b = new TextEncoder().encode(s); this.num(b.length); for (const c of b) this.num(c) }
+}
+const enc = new TextEncoder()
+function putArray(t, array) { t.num(array.length); for (const x of array) t.num(x) }
+function putAttr(t, a) {
+  t.str(a.array.constructor.name)
+  putArray(t, a.array)
+  t.num(a.count)
+  t.num(a.itemSize)
+  t.bool(a.normalized)
+  t.str(a.name)
+  t.num(a.usage)
+  t.num(a.gpuType)
+}
+function putOptionalAttr(t, a) { t.bool(a !== null && a !== undefined); if (a) putAttr(t, a) }
+function putBguAttr(t, a) {
+  t.str(a.array.constructor.name)
+  putArray(t, a.array)
+  t.num(a.count); t.num(a.itemSize); t.bool(a.normalized); t.str(a.name)
+  const inter = a.isInterleavedBufferAttribute === true
+  t.bool(inter)
+  if (inter) {
+    t.num(a.offset)
+    const d = a.data
+    t.num(d.stride); t.num(d.usage)
+    const inst = d.isInstancedInterleavedBuffer === true
+    t.bool(inst); if (inst) t.num(d.meshPerAttribute)
+    t.bool(d.isInterleavedBuffer === true)
+  } else {
+    t.num(a.usage); t.num(a.gpuType)
+    const inst = a.isInstancedBufferAttribute === true
+    t.bool(inst); if (inst) t.num(a.meshPerAttribute)
+    t.bool(a.isFloat16BufferAttribute === true)
+  }
+}
+function putBguGeometry(t, g) {
+  t.str(g.type)
+  const names = Object.keys(g.attributes).sort()
+  t.num(names.length)
+  for (const name of names) { t.str(name); const a = g.getAttribute(name); t.bool(a !== undefined); if (a) putBguAttr(t, a) }
+  t.bool(g.index !== null && g.index !== undefined)
+  if (g.index) putBguAttr(t, g.index)
+  t.num(g.groups.length)
+  for (const grp of g.groups) { t.num(grp.start); t.num(grp.count); t.num(grp.materialIndex) }
+  const morphNames = Object.keys(g.morphAttributes).sort()
+  t.num(morphNames.length)
+  for (const name of morphNames) { t.str(name); t.num(g.morphAttributes[name].length); for (const a of g.morphAttributes[name]) putBguAttr(t, a) }
+  t.bool(g.morphTargetsRelative)
+}
+function putGeometry(t, g) {
+  t.str(g.type)
+  const names = Object.keys(g.attributes).sort()
+  t.num(names.length)
+  for (const name of names) { t.str(name); const a = g.getAttribute(name); t.bool(a !== undefined); if (a) putAttr(t, a) }
+  putOptionalAttr(t, g.getIndex())
+  t.num(g.groups.length)
+  for (const grp of g.groups) { t.num(grp.start); t.num(grp.count); t.num(grp.materialIndex) }
+  const morphNames = Object.keys(g.morphAttributes).sort()
+  t.num(morphNames.length)
+  for (const name of morphNames) { t.str(name); t.num(g.morphAttributes[name].length); for (const a of g.morphAttributes[name]) putAttr(t, a) }
+  t.bool(g.morphTargetsRelative)
+  const bs = g.boundingSphere
+  t.bool(bs !== null && bs !== undefined)
+  if (bs) { t.num(bs.center.x); t.num(bs.center.y); t.num(bs.center.z); t.num(bs.radius) }
+  return t.v
+}
+
+// ---------- ImprovedNoise ----------
+{
+  const points = [
+    0.1, 0.2, 0.3, 0, 0, 0, 1, 2, 3, -0.5, -1.5, -2.5, -1.25, 7.75, 100.5,
+    255.5, 256.5, 511.5, -256.5, -257.25, -0.0001, 3.999999, 4.000001, 4.5,
+    12.345, 67.89, -0.123, 1000.25, -1000.75, 0.5, 0.4999, 0.5001, 0.9999,
+  ]
+  const noise = new ImprovedNoise()
+  const want = []
+  for (let i = 0; i < points.length; i += 3) want.push(noise.noise(points[i], points[i + 1], points[i + 2]))
+  sameTrace(run('noise', [points.length / 3, ...points]), want, 'ImprovedNoise.noise', 1e-12)
+}
+
+console.log('addons: ImprovedNoise matched r188')
+
+// ---------- RoundedBoxGeometry ----------
+{
+  const cases = [
+    [1, 1, 1, 2, 0.1], [2, 3, 4, 1, 0.25], [2, 3, 4, 3, 0.5], [1, 1, 1, 0, 0.1],
+    [1, 1, 1, 2, 2], [5, 2, 0.5, 4, 0.2], [0.5, 0.5, 0.5, 5, 0.05],
+  ]
+  for (const c of cases) {
+    const [width, height, depth, segments, radius] = c
+    const g = new RoundedBoxGeometry(width, height, depth, segments, radius)
+    sameTrace(run('rounded_box', c), putGeometry(new Trace(), g), `RoundedBoxGeometry${JSON.stringify(c)}`)
+  }
+  const g = new RoundedBoxGeometry()
+  sameTrace(run('rounded_box', [1, 1, 1, 2, 0.1]), putGeometry(new Trace(), g), 'RoundedBoxGeometry default')
+}
+console.log('addons: RoundedBoxGeometry matched r188')
+
+// ---------- TeapotGeometry ----------
+{
+  const cases = [
+    [50, 10, 1, 1, 1, 1, 1], [1, 3, 1, 1, 1, 1, 1], [1, 3, 0, 1, 1, 1, 1], [1, 3, 1, 0, 1, 1, 1],
+    [1, 3, 1, 1, 0, 1, 1], [1, 2, 1, 1, 1, 0, 0], [2.5, 4, 1, 1, 1, 1, 0], [1, 1.9, 1, 1, 1, 1, 1],
+    [-3, 5, 1, 1, 1, 0, 0], [7, 2, 0, 0, 1, 1, 1],
+  ]
+  for (const c of cases) {
+    const [size, segments, bottom, lid, body, fitLid, blinn] = c
+    const g = new TeapotGeometry(size, segments, !!bottom, !!lid, !!body, !!fitLid, !!blinn)
+    sameTrace(run('teapot', c), putGeometry(new Trace(), g), `TeapotGeometry${JSON.stringify(c)}`, 1e-5)
+  }
+  const g = new TeapotGeometry()
+  sameTrace(run('teapot', [50, 10, 1, 1, 1, 1, 1]), putGeometry(new Trace(), g), 'TeapotGeometry default', 1e-5)
+}
+console.log('addons: TeapotGeometry matched r188')
+
+// ---------- Font, FontLoader and TextGeometry ----------
+const fontData = {
+  familyName: 'Test',
+  ascender: 800, descender: -200, underlinePosition: -100, underlineThickness: 50,
+  boundingBox: { yMin: -200, xMin: 0, yMax: 900, xMax: 1000 },
+  resolution: 1000,
+  original_font_information: { family: 'Test' },
+  glyphs: {
+    H: { ha: 700, x_min: 0, x_max: 700, o: 'm 100 0 l 100 800 l 200 800 l 200 450 l 500 450 l 500 800 l 600 800 l 600 0 l 500 0 l 500 350 l 200 350 l 200 0 l 100 0' },
+    i: { ha: 200, x_min: 0, x_max: 200, o: 'm 100 0 l 100 600 l 200 600 l 200 0 l 100 0' },
+    O: { ha: 800, x_min: 0, x_max: 800, o: 'm 0 0 l 0 700 l 700 700 l 700 0 l 0 0 m 100 100 l 100 600 l 600 600 l 600 100 l 100 100' },
+    q: { ha: 600, x_min: 0, x_max: 600, o: 'm 100 0 q 100 800 300 800 b 400 800 500 700 500 500 l 500 0' },
+    ' ': { ha: 300, x_min: 0, x_max: 0 },
+    '?': { ha: 500, x_min: 0, x_max: 500, o: 'm 100 0 l 100 600 l 400 600 l 400 0 l 100 0' },
+  },
+}
+const fontJson = JSON.stringify(fontData)
+const fontBytes = [...new TextEncoder().encode(fontJson)]
+const strInput = s => { const b = [...new TextEncoder().encode(s)]; return [b.length, ...b] }
+const dirCode = d => d === 'rtl' ? 1 : d === 'tb' ? 2 : 0
+
+{
+  // Font.props through FontLoader.parse
+  const loader = new FontLoader()
+  const font = loader.parse(JSON.parse(fontJson))
+  const want = new Trace()
+  want.bool(font.isFont)
+  want.str(font.type)
+  want.num(font.data.resolution)
+  want.str(font.data.familyName)
+  want.num(font.data.ascender)
+  want.num(font.data.descender)
+  want.num(font.data.underlineThickness)
+  want.num(Object.keys(font.data.glyphs).length)
+  want.num(font.data.glyphs.H.ha)
+  want.str(font.data.glyphs.H.o)
+  sameTrace(run('font_props', strInput(fontJson)), want.v, 'Font properties')
+
+  const cases = [['Hi', 100, 'ltr'], ['Hi', 50, 'rtl'], ['Hi\nO', 80, 'tb'], ['O', 100, 'ltr'], ['q?x', 30, 'ltr'], ['O', 100, 'rtl']]
+  for (const [text, size, direction] of cases) {
+    const shapes = new Font(fontData).generateShapes(text, size, direction)
+    const t = new Trace()
+    t.num(shapes.length)
+    for (const s of shapes) {
+      const pts = s.getPoints()
+      t.num(pts.length); for (const p of pts) { t.num(p.x); t.num(p.y) }
+      t.num(s.holes.length)
+      for (const h of s.holes) { const hp = h.getPoints(); t.num(hp.length); for (const p of hp) { t.num(p.x); t.num(p.y) } }
+    }
+    const input = [...strInput(fontJson), ...strInput(text), size, dirCode(direction)]
+    sameTrace(run('font_shapes', input), t.v, `Font.generateShapes(${JSON.stringify([text, size, direction])})`, 1e-5)
+  }
+
+  // TextGeometry
+  const textCases = [
+    ['Hi', 100, 'ltr', undefined, undefined, undefined],
+    ['Hi', 50, 'ltr', 20, true, 3],
+    ['O', 80, 'ltr', 10, false, 2],
+    ['q\nO', 60, 'rtl', 5, true, 4],
+    ['i', 30, 'tb', 10, false, 1],
+  ]
+  for (const [text, size, direction, depth, bevelEnabled, curveSegments] of textCases) {
+    const p = { font: new Font(fontData), size, direction }
+    if (depth !== undefined) p.depth = depth
+    if (bevelEnabled !== undefined) p.bevelEnabled = bevelEnabled
+    if (curveSegments !== undefined) p.curveSegments = curveSegments
+    const g = new TextGeometry(text, p)
+    const input = [...strInput(fontJson), ...strInput(text), size, dirCode(direction), depth ?? -1, bevelEnabled === undefined ? -1 : (bevelEnabled ? 1 : 0), curveSegments ?? -1]
+    sameTrace(run('text_geometry', input), putGeometry(new Trace(), g), `TextGeometry ${JSON.stringify([text, size, direction, depth, bevelEnabled, curveSegments])}`, 1e-5)
+  }
+}
+console.log('addons: Font, FontLoader and TextGeometry matched r188')
+
+// ---------- LUTCubeLoader ----------
+{
+  const lutTrace = (float, text) => {
+    const t = new Trace()
+    const loader = new LUTCubeLoader()
+    t.num(loader.type)
+    if (float) loader.setType(FloatType)
+    t.num(loader.type)
+    let result = null, code = 0
+    try { result = loader.parse(text) } catch (e) {
+      code = /Missing LUT_3D_SIZE/.test(e.message) ? 1 : 2
+    }
+    if (result === null) { t.num(code) } else {
+      t.num(10)
+      t.bool(result.title !== null); t.str(result.title ?? '')
+      t.num(result.size)
+      t.num(result.domainMin.x); t.num(result.domainMin.y); t.num(result.domainMin.z)
+      t.num(result.domainMax.x); t.num(result.domainMax.y); t.num(result.domainMax.z)
+      const tex = result.texture3D
+      t.bool(tex.isData3DTexture === true)
+      t.num(tex.type); t.num(tex.magFilter); t.num(tex.minFilter)
+      t.num(tex.wrapS); t.num(tex.wrapT); t.num(tex.wrapR)
+      t.bool(tex.generateMipmaps); t.num(tex.version)
+      t.num(tex.image.width); t.num(tex.image.height); t.num(tex.image.depth)
+      const data = tex.image.data
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      t.num(bytes.length)
+      for (const b of bytes) t.num(b)
+    }
+    return t.v
+  }
+  const rows = ['0 0 0', '1 0 0', '0 1 0', '0 0 1', '1 1 0', '1 0 1', '0 1 1', '1 1 1']
+  const cube = [
+    '# a cube LUT',
+    'TITLE "Sample 3D"',
+    'LUT_3D_SIZE 2',
+    'DOMAIN_MIN 0.0 -0.1 0.0',
+    'DOMAIN_MAX 1.0 1.5 2.0',
+    ...rows,
+  ].join('\n')
+  const cases = [
+    [0, cube], [1, cube],
+    [0, 'LUT_3D_SIZE 3\n0 0 0\n-.5 1e-3 0.25\n0.125 0.5 0.875\n1.0 1 1\n2 3 4\n'],
+    [1, 'LUT_3D_SIZE 1\n0.25 -0.5 2.5\n1 1 1\n'],
+    [0, 'TITLE "No size"\n0 0 0\n'],
+    [0, 'LUT_3D_SIZE 2\nDOMAIN_MIN 1 0 0\nDOMAIN_MAX 0 1 1\n0 0 0\n'],
+    [1, 'LUT_3D_SIZE 2\nDOMAIN_MAX 1 0.5 1\n0.1 0.2 0.3    \nmissing\n  0 0 0\n1 1 1\n'],
+  ]
+  for (const [float, text] of cases) {
+    const input = [float, ...strInput(text)]
+    sameTrace(run('lut_cube', input), lutTrace(float, text), `LUTCubeLoader ${JSON.stringify([float, text.slice(0, 30)])}`)
+  }
+}
+console.log('addons: LUTCubeLoader matched r188')
+
+
+// ---------- BufferGeometryUtils ----------
+{
+  const F32 = (vals, itemSize, normalized = false) => new Float32BufferAttribute(new Float32Array(vals), itemSize, normalized)
+  const F64 = (vals, itemSize) => new BufferAttribute(new Float64Array(vals), itemSize, false)
+  const U16 = (vals, itemSize) => new Uint16BufferAttribute(new Uint16Array(vals), itemSize)
+  const U8 = (vals, itemSize, normalized) => new Uint8BufferAttribute(new Uint8Array(vals), itemSize, normalized)
+  const F16 = (vals, itemSize) => new Float16BufferAttribute(new Float32Array(vals), itemSize)
+  const interleave = (a, itemSize, offset, normalized = false) => new InterleavedBufferAttribute(a, itemSize, offset, normalized)
+  const bguTrace = (op, build) => { const t = new Trace(); build(t); return run('bgu', [op]) }
+  let op = 0
+  const check = (label, build) => sameTrace(bguTrace(++op, build), (() => { const t = new Trace(); build(t); return t.v })(), `BufferGeometryUtils ${label}`)
+
+  // 1: deepCloneAttribute
+  sameTrace(run('bgu', [1]), (() => {
+    const t = new Trace()
+    const plain = F32([1, 2, 3, 4, 5, 6], 3); plain.name = 'pos'; plain.setUsage(35048)
+    putBguAttr(t, BufferGeometryUtils.deepCloneAttribute(plain))
+    const inst = new InstancedBufferAttribute(new Float32Array([1, 2, 3, 4]), 2, false, 3); inst.name = 'inst'
+    putBguAttr(t, BufferGeometryUtils.deepCloneAttribute(inst))
+    const inter = BufferGeometryUtils.interleaveAttributes([F32([1, 2, 3, 4, 5, 6], 3), Object.assign(F32([0.25, 0.5, 0.75, 1], 2), { name: 'uv' })])
+    t.num(inter.length)
+    if (inter.length === 2) {
+      putBguAttr(t, BufferGeometryUtils.deepCloneAttribute(inter[0]))
+      putBguAttr(t, BufferGeometryUtils.deepCloneAttribute(inter[1]))
+    }
+    return t.v
+  })(), 'deepCloneAttribute')
+
+  // 2: interleaveAttributes
+  sameTrace(run('bgu', [2]), (() => {
+    const t = new Trace()
+    const res = BufferGeometryUtils.interleaveAttributes([F32([1, 2, 3, 4, 5, 6], 3), F32([0.25, 0.5, 0.75, 1], 2, true)])
+    if (res === null) t.bool(false); else {
+      t.bool(true); t.num(res.length)
+      for (const a of res) putBguAttr(t, a)
+      t.bool(res[0].data === res[1].data)
+    }
+    const bad = BufferGeometryUtils.interleaveAttributes([F32([1, 2], 2), F64([1, 2], 2)])
+    t.bool(bad !== null); if (bad) t.num(bad.length)
+    return t.v
+  })(), 'interleaveAttributes')
+
+  // 3: deinterleaveGeometry / deinterleaveAttribute
+  sameTrace(run('bgu', [3]), (() => {
+    const t = new Trace()
+    const ib = new InterleavedBuffer(new Float32Array([1, 2, 3, 0.25, 0.5, 4, 5, 6, 0.75, 1]), 5)
+    const pos = interleave(ib, 3, 0)
+    const uv = interleave(ib, 2, 3)
+    const g = new BufferGeometry()
+    g.setAttribute('position', pos); g.setAttribute('uv', uv); g.setAttribute('dup', uv)
+    g.morphAttributes = { position: [interleave(ib, 3, 0), interleave(ib, 2, 3)] }
+    BufferGeometryUtils.deinterleaveGeometry(g)
+    putBguGeometry(t, g)
+    t.bool(g.getAttribute('uv') === g.getAttribute('dup'))
+    const iib = new InstancedInterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6]), 3, 2)
+    putBguAttr(t, BufferGeometryUtils.deinterleaveAttribute(interleave(iib, 3, 0)))
+    return t.v
+  })(), 'deinterleave')
+
+  // 4: estimateBytesUsed
+  sameTrace(run('bgu', [4]), (() => {
+    const t = new Trace()
+    const g = new BufferGeometry()
+    g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0], 3))
+    g.setAttribute('color', U8([1, 2, 3, 4], 4, true))
+    g.setIndex(U16([0, 1, 2, 2, 1, 3], 1))
+    t.num(BufferGeometryUtils.estimateBytesUsed(g))
+    const ib = new InterleavedBuffer(new Float32Array([1, 2, 3, 0.25, 0.5, 4, 5, 6, 0.75, 1]), 5)
+    const g2 = new BufferGeometry()
+    g2.setAttribute('position', interleave(ib, 3, 0)); g2.setAttribute('uv', interleave(ib, 2, 3))
+    g2.setIndex(U16([0, 1, 0], 1))
+    t.num(BufferGeometryUtils.estimateBytesUsed(g2))
+    t.num(BufferGeometryUtils.estimateBytesUsed(new BufferGeometry()))
+    return t.v
+  })(), 'estimateBytesUsed')
+
+  // 5: mergeAttributes
+  sameTrace(run('bgu', [5]), (() => {
+    const t = new Trace()
+    const ok = (list) => { const r = BufferGeometryUtils.mergeAttributes(list); t.bool(r !== null); if (r) putBguAttr(t, r) }
+    ok([F32([1, 2, 3, 4, 5, 6, 7, 8, 9], 3), F32([10, 11, 12, 13, 14, 15], 3)])
+    t.bool(BufferGeometryUtils.mergeAttributes([F32([1, 2, 3], 3), F32([1, 2, 3], 3, true)]) === null)
+    t.bool(BufferGeometryUtils.mergeAttributes([F32([1, 2, 3, 4], 2), F32([1, 2, 3], 3)]) === null)
+    t.bool(BufferGeometryUtils.mergeAttributes([F32([1, 2], 2), F64([1, 2], 2)]) === null)
+    const gpuB = F32([3, 4], 1); gpuB.gpuType = IntType
+    t.bool(BufferGeometryUtils.mergeAttributes([F32([1, 2], 1), gpuB]) === null)
+    const ib = new InterleavedBuffer(new Float32Array([1, 2, 3, 0.25, 0.5, 4, 5, 6, 0.75, 1]), 5)
+    ok([interleave(ib, 3, 0), F32([7, 8, 9, 10, 11, 12], 3)])
+    return t.v
+  })(), 'mergeAttributes')
+
+  // 6: remapAttribute
+  sameTrace(run('bgu', [6]), (() => {
+    const t = new Trace()
+    const plain = F32([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 3); plain.name = 'pos'; plain.setUsage(35048); plain.gpuType = IntType
+    putBguAttr(t, BufferGeometryUtils.remapAttribute(plain, [2, 0, 1, 2]))
+    const inst = new InstancedBufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6]), 2, false, 3); inst.name = 'inst'; inst.setUsage(35048)
+    putBguAttr(t, BufferGeometryUtils.remapAttribute(inst, [1, 0]))
+    const ib = new InterleavedBuffer(new Float32Array([1, 2, 3, 0.25, 0.5, 4, 5, 6, 0.75, 1, 7, 8, 9, 1.25, 1.5]), 5)
+    ib.setUsage(35048)
+    const ipos = interleave(ib, 3, 0); ipos.name = 'position'
+    const iuv = interleave(ib, 2, 3, true); iuv.name = 'uv'
+    const buffers = new Map()
+    const r1 = BufferGeometryUtils.remapAttribute(ipos, [2, 0, 0], buffers)
+    const r2 = BufferGeometryUtils.remapAttribute(iuv, [2, 0, 0], buffers)
+    putBguAttr(t, r1); putBguAttr(t, r2); t.bool(r1.data === r2.data)
+    const r3 = BufferGeometryUtils.remapAttribute(ipos, [2, 0, 0])
+    const r4 = BufferGeometryUtils.remapAttribute(iuv, [2, 0, 0])
+    putBguAttr(t, r3); t.bool(r3.data === r4.data); t.bool(r3.data === r1.data)
+    const iib = new InstancedInterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6]), 3, 2)
+    iib.setUsage(35048)
+    putBguAttr(t, BufferGeometryUtils.remapAttribute(interleave(iib, 3, 0), [1, 0]))
+    return t.v
+  })(), 'remapAttribute')
+
+  // 7: mergeGeometries
+  sameTrace(run('bgu', [7]), (() => {
+    const t = new Trace()
+    const makeGeo = (pos, uv, idx, uvFirst = false) => {
+      const g = new BufferGeometry()
+      const p = F32(pos, 3)
+      if (uv.length > 0) {
+        const u = F32(uv, 2)
+        if (uvFirst) { g.setAttribute('uv', u); g.setAttribute('position', p) } else { g.setAttribute('position', p); g.setAttribute('uv', u) }
+      } else g.setAttribute('position', p)
+      if (idx.length > 0) g.setIndex(idx)
+      return g
+    }
+    const merge = (list, useGroups) => { const r = BufferGeometryUtils.mergeGeometries(list, useGroups); t.bool(r !== null); if (r) putBguGeometry(t, r) }
+    const morphGeo = (relative, targetCount, offset) => {
+      const g = new BufferGeometry()
+      g.setAttribute('position', F32([offset, 0, 0, 1 + offset, 0, 0, offset, 1, 0], 3))
+      g.setAttribute('normal', F32([0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+      g.morphTargetsRelative = relative
+      g.morphAttributes = { position: [], normal: [] }
+      for (let ti = 0; ti < targetCount; ti++) {
+        const d = (ti + 1) * 0.1 + offset
+        g.morphAttributes.position.push(F32([d, 0, 0, 0, d, 0, 0, 0, d], 3))
+        g.morphAttributes.normal.push(F32([0, d, 0, 0, 0, d, d, 0, 0], 3))
+      }
+      g.setIndex([0, 1, 2])
+      return g
+    }
+    const g1 = makeGeo([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 0, 1, 0, 0, 1], [0, 1, 2])
+    const g2 = makeGeo([2, 0, 0, 3, 0, 0, 2, 1, 0], [0, 0, 1, 0, 0, 1], [0, 2, 1], true)
+    const g3 = makeGeo([0, 0, 0, 1, 0, 0, 0, 1, 0], [], [])
+    const g4 = makeGeo([2, 0, 0, 3, 0, 0, 2, 1, 0, 3, 1, 0], [], [])
+    merge([g1, g2], true)
+    merge([g1, g2], false)
+    merge([g3, g4], true)
+    merge([g3, g4], false)
+    merge([g1, g3], false)
+    merge([g1, makeGeo([2, 0, 0, 3, 0, 0, 2, 1, 0], [], [0, 2, 1])], false)
+    const extra = makeGeo([2, 0, 0, 3, 0, 0, 2, 1, 0], [0, 0, 1, 0, 0, 1], [0, 2, 1])
+    extra.setAttribute('normal', F32([0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+    merge([g1, extra], false)
+    const gF64 = new BufferGeometry()
+    gF64.setAttribute('position', F64([2, 0, 0, 3, 0, 0, 2, 1, 0], 3))
+    gF64.setAttribute('uv', F32([0, 0, 1, 0, 0, 1], 2))
+    gF64.setIndex([0, 2, 1])
+    merge([g1, gF64], false)
+    const m1 = morphGeo(false, 2, 0)
+    merge([m1, morphGeo(false, 2, 5)], false)
+    const mr2 = morphGeo(true, 1, 3)
+    merge([morphGeo(true, 1, 0), mr2], false)
+    merge([morphGeo(false, 1, 0), mr2], false)
+    merge([m1, morphGeo(false, 1, 0)], false)
+    merge([m1, g1], false)
+    const gUv = new BufferGeometry()
+    gUv.setAttribute('uv', F32([0, 0, 1, 0, 0, 1], 2))
+    merge([gUv], true)
+    merge([gUv], false)
+    merge([g1, g2, g1], true)
+    return t.v
+  })(), 'mergeGeometries')
+
+  // 8: toTrianglesDrawMode
+  sameTrace(run('bgu', [8]), (() => {
+    const t = new Trace()
+    const fanGeo = (indexed) => {
+      const pos = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0.5, 0]
+      const idx = indexed ? [0, 1, 2, 3, 4] : []
+      const g = new BufferGeometry()
+      g.setAttribute('position', F32(pos, 3))
+      if (idx.length > 0) g.setIndex(idx)
+      return g
+    }
+    const g = fanGeo(true); g.setIndex([0, 1, 2, 3, 4]); g.addGroup(0, 5, 0)
+    const conv = BufferGeometryUtils.toTrianglesDrawMode(g, TriangleFanDrawMode)
+    putBguGeometry(t, conv); putBguGeometry(t, g)
+    const g2 = fanGeo(false); g2.addGroup(0, 5, 1)
+    putBguGeometry(t, BufferGeometryUtils.toTrianglesDrawMode(g2, TriangleFanDrawMode))
+    const stripPos = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 1, 0, 2, 0, 0]
+    const g3 = new BufferGeometry(); g3.setAttribute('position', F32(stripPos, 3)); g3.setIndex([0, 1, 2, 3, 4, 5]); g3.addGroup(0, 6, 0)
+    putBguGeometry(t, BufferGeometryUtils.toTrianglesDrawMode(g3, TriangleStripDrawMode))
+    const g4 = new BufferGeometry(); g4.setAttribute('position', F32(stripPos, 3))
+    putBguGeometry(t, BufferGeometryUtils.toTrianglesDrawMode(g4, TriangleStripDrawMode))
+    const g5 = new BufferGeometry(); g5.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0], 3)); g5.setIndex([0, 1, 2])
+    putBguGeometry(t, BufferGeometryUtils.toTrianglesDrawMode(g5, 0))
+    putBguGeometry(t, BufferGeometryUtils.toTrianglesDrawMode(g5, 5))
+    const g6 = new BufferGeometry(); g6.setAttribute('uv', F32([0, 0, 1, 0, 0, 1], 2))
+    putBguGeometry(t, BufferGeometryUtils.toTrianglesDrawMode(g6, TriangleFanDrawMode))
+    const g7 = new BufferGeometry(); g7.setAttribute('position', F32([0, 0, 0, 1, 0, 0], 3)); g7.setIndex([0, 1])
+    putBguGeometry(t, BufferGeometryUtils.toTrianglesDrawMode(g7, TriangleFanDrawMode))
+    return t.v
+  })(), 'toTrianglesDrawMode')
+
+  // 9: mergeGroups
+  sameTrace(run('bgu', [9]), (() => {
+    const t = new Trace()
+    const countGeo = (count) => {
+      const pos = []
+      for (let i = 0; i < count; i++) pos.push(i, i % 2, i % 3)
+      const g = new BufferGeometry(); g.setAttribute('position', F32(pos, 3)); return g
+    }
+    let g = countGeo(6); g.setIndex([0, 1, 2, 3, 4, 5]); g.addGroup(3, 3, 2); g.addGroup(0, 3, 1); g.addGroup(0, 3, 2)
+    putBguGeometry(t, BufferGeometryUtils.mergeGroups(g))
+    g = countGeo(9); g.addGroup(6, 3, 0); g.addGroup(0, 6, 1)
+    putBguGeometry(t, BufferGeometryUtils.mergeGroups(g))
+    g = countGeo(6); g.setIndex([0, 1, 2, 3, 4, 5]); g.addGroup(3, Infinity, 0); g.addGroup(0, 3, 1)
+    putBguGeometry(t, BufferGeometryUtils.mergeGroups(g))
+    g = countGeo(6); g.setIndex([0, 1, 2, 3, 4, 5])
+    putBguGeometry(t, BufferGeometryUtils.mergeGroups(g))
+    g = countGeo(9); g.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8]); g.addGroup(0, 3, 1); g.addGroup(3, 3, 0); g.addGroup(6, 3, 1)
+    putBguGeometry(t, BufferGeometryUtils.mergeGroups(g))
+    g = countGeo(6); g.setIndex([0, 1, 2, 3, 4, 5]); g.addGroup(0, 2, 0); g.addGroup(2, 3, 0)
+    putBguGeometry(t, BufferGeometryUtils.mergeGroups(g))
+    g = countGeo(6); g.addGroup(0, 3, 0)
+    putBguGeometry(t, BufferGeometryUtils.mergeGroups(g))
+    return t.v
+  })(), 'mergeGroups')
+
+  // 10: mergeVertices
+  sameTrace(run('bgu', [10]), (() => {
+    const t = new Trace()
+    const dupGeo = () => {
+      const g = new BufferGeometry()
+      g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 0.00001, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+      return g
+    }
+    putBguGeometry(t, BufferGeometryUtils.mergeVertices(dupGeo()))
+    putBguGeometry(t, BufferGeometryUtils.mergeVertices(dupGeo(), 1e-6))
+    let g = new BufferGeometry(); g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 0.00001, 0, 0], 3)); g.setIndex([0, 1, 2, 3, 2, 1])
+    putBguGeometry(t, BufferGeometryUtils.mergeVertices(g))
+    g = new BufferGeometry()
+    g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 0.00001, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+    g.setAttribute('uv', F32([0, 0, 1, 0, 0, 1, 0.5, 0.5, 1, 0, 0, 1], 2))
+    putBguGeometry(t, BufferGeometryUtils.mergeVertices(g))
+    g = new BufferGeometry()
+    g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 0.00001, 0, 0], 3))
+    g.setAttribute('normal', F32([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+    g.setIndex([0, 1, 2, 3, 2, 1])
+    g.morphAttributes = {
+      position: [F32([0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4], 3)],
+      normal: [F32([0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1], 3)],
+    }
+    putBguGeometry(t, BufferGeometryUtils.mergeVertices(g))
+    const ib = new InterleavedBuffer(new Float32Array([
+      0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0.00001, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), 5)
+    g = new BufferGeometry()
+    g.setAttribute('position', interleave(ib, 3, 0)); g.setAttribute('uv', interleave(ib, 2, 3))
+    const res = BufferGeometryUtils.mergeVertices(g)
+    putBguGeometry(t, res)
+    const pa = res.getAttribute('position'), ua = res.getAttribute('uv')
+    t.bool(pa.isInterleavedBufferAttribute === true && ua.isInterleavedBufferAttribute === true && pa.data === ua.data)
+    g = new BufferGeometry()
+    g.setAttribute('position', F64([0, 0, 0, 1, 0, 0, 0, 0, 0], 3))
+    g.setAttribute('color', U8([0, 0, 0, 255, 128, 64, 0, 0, 0], 3, true))
+    putBguGeometry(t, BufferGeometryUtils.mergeVertices(g))
+    g = new BufferGeometry(); g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0.00001, 0, 0, 2, 0, 0], 3))
+    putBguGeometry(t, BufferGeometryUtils.mergeVertices(g))
+    return t.v
+  })(), 'mergeVertices')
+
+  // 11: computeMorphedAttributes
+  sameTrace(run('bgu', [11]), (() => {
+    const t = new Trace()
+    const putOpt = (a) => { t.bool(a !== undefined && a !== null); if (a) putBguAttr(t, a) }
+    const putMorphed = (m) => { putBguAttr(t, m.positionAttribute); putOpt(m.normalAttribute); putBguAttr(t, m.morphedPositionAttribute); putOpt(m.morphedNormalAttribute) }
+    const morphTargetsGeo = (relative, targets) => {
+      const g = new BufferGeometry()
+      g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0], 3))
+      g.setAttribute('normal', F32([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+      g.setIndex([0, 1, 2, 2, 1, 3])
+      g.morphTargetsRelative = relative
+      g.morphAttributes = { position: [], normal: [] }
+      for (let ti = 0; ti < targets; ti++) {
+        const d = (ti + 1) * 0.5
+        g.morphAttributes.position.push(F32([d, 0, 0, 0, d, 0, 0, 0, d, d, d, 0], 3))
+        g.morphAttributes.normal.push(F32([0, d, 0, 0, 0, d, d, 0, 0, 0, d, d], 3))
+      }
+      return g
+    }
+    const morphed = (influences, g) => {
+      const mesh = new Mesh(g, new MeshBasicMaterial())
+      if (influences !== null) mesh.morphTargetInfluences = influences
+      putMorphed(BufferGeometryUtils.computeMorphedAttributes(mesh))
+    }
+    morphed([0.5], morphTargetsGeo(false, 1))
+    morphed([0.25, 0.75], morphTargetsGeo(true, 2))
+    let g = new BufferGeometry()
+    g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1], 3))
+    g.morphAttributes = { position: [F32([0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0, 5, 0, 0, 6], 3)] }
+    morphed([0.5], g)
+    const gd = morphTargetsGeo(false, 1); gd.setDrawRange(3, 3)
+    morphed([0.5], gd)
+    morphed(null, morphTargetsGeo(false, 1))
+    morphed([0, 1], morphTargetsGeo(false, 2))
+    morphed([0.5], morphTargetsGeo(false, 2))
+    const skinned = (g) => {
+      const bone = new Bone(); bone.position.set(2, 0.5, 0.25)
+      const skeleton = new Skeleton([bone], [new Matrix4()])
+      const sm = new SkinnedMesh(g, new MeshBasicMaterial())
+      sm.bind(skeleton, new Matrix4())
+      bone.updateMatrixWorld(true)
+      return sm
+    }
+    const skinnedGeo = () => {
+      const g = new BufferGeometry()
+      g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+      g.setAttribute('normal', F32([0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+      g.setAttribute('skinIndex', new Uint16BufferAttribute(new Uint16Array(12), 4))
+      g.setAttribute('skinWeight', F32([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4))
+      g.setIndex([0, 1, 2])
+      return g
+    }
+    putMorphed(BufferGeometryUtils.computeMorphedAttributes(skinned(skinnedGeo())))
+    const sg = skinnedGeo()
+    sg.morphAttributes = { position: [F32([0, 0, 1, 0, 0, 2, 0, 0, 3], 3)] }
+    const sm2 = skinned(sg)
+    sm2.morphTargetInfluences = [0.5]
+    putMorphed(BufferGeometryUtils.computeMorphedAttributes(sm2))
+    return t.v
+  })(), 'computeMorphedAttributes')
+
+  // 12: toCreasedNormals
+  sameTrace(run('bgu', [12]), (() => {
+    const t = new Trace()
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(new BoxGeometry(1, 1, 1)))
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(new BoxGeometry(1, 1, 1), 2.0))
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(new BoxGeometry(1, 1, 1), 2.0, 1e-9))
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(new BoxGeometry(1, 1, 1).toNonIndexed()))
+    const foldGeo = () => {
+      const g = new BufferGeometry()
+      g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], 3))
+      g.setIndex([0, 1, 2, 0, 3, 1])
+      return g
+    }
+    const splitFoldGeo = () => {
+      const g = new BufferGeometry()
+      g.setAttribute('position', F32([0, 0, 0, 1, 0, 0, 0, 1, 0, 0.000001, 0, 0, 0, 0, 1, 1.000001, 0, 0], 3))
+      g.setIndex([0, 1, 2, 3, 4, 5])
+      return g
+    }
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(foldGeo()))
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(foldGeo(), 2.0))
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(splitFoldGeo(), 2.0))
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(splitFoldGeo(), 2.0, 1e-9))
+    const ib = new InterleavedBuffer(new Float32Array([
+      0, 0, 0, 0.25, 0.5, 1, 0, 0, 0.75, 0.5, 0, 1, 0, 0.25, 0.25, 0, 0, 1, 0.5, 0.75]), 5)
+    const gint = new BufferGeometry()
+    gint.setAttribute('position', interleave(ib, 3, 0)); gint.setAttribute('uv', interleave(ib, 2, 3))
+    gint.setIndex([0, 1, 2, 0, 3, 1])
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(gint, 2.0))
+    const deg = new BufferGeometry()
+    deg.setAttribute('position', F32([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0], 3))
+    putBguGeometry(t, BufferGeometryUtils.toCreasedNormals(deg))
+    return t.v
+  })(), 'toCreasedNormals')
+}
+console.log('addons: BufferGeometryUtils matched r188')
+
+// ---------- PLYLoader ----------
+{
+  const bytesInput = arr => { const b = Array.from(arr); return [b.length, ...b] }
+  const utf8 = s => new TextEncoder().encode(s)
+  const putPlyMappings = (t, loader) => {
+    const pm = loader.propertyNameMapping, pk = Object.keys(pm).sort()
+    t.num(pk.length); for (const k of pk) { t.str(k); t.str(pm[k]) }
+    const cm = loader.customPropertyMapping, ck = Object.keys(cm).sort()
+    t.num(ck.length); for (const k of ck) { t.str(k); t.num(cm[k].length); for (const x of cm[k]) t.str(x) }
+  }
+  const plyCheck = (label, mode, data) => {
+    const text = typeof data === 'string'
+    const raw = text ? utf8(data) : (data instanceof Uint8Array ? data : new Uint8Array(data))
+    const loader = new PLYLoader()
+    const t = new Trace()
+    if (mode >= 2) {
+      loader.setPropertyNameMapping({ color_x: 'red', color_y: 'green', color_z: 'blue' })
+      loader.setCustomPropertyNameMapping({ customAttribute: ['custom_property_a', 'custom_property_b'] })
+      putPlyMappings(t, loader)
+    }
+    const g = (mode === 0 || mode === 2) ? loader.parse(new TextDecoder().decode(raw)) : loader.parse(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+    putGeometry(t, g)
+    const input = [mode, ...bytesInput(raw)]
+    sameTrace(run('ply', input), t.v, `PLYLoader ${label}`, 1e-5)
+  }
+  const lines = (...a) => a.join('\n') + '\n'
+
+  const asciiA = lines(
+    'ply', 'format ascii 1.0', 'comment made by test',
+    'element vertex 3',
+    'property float x', 'property float y', 'property float z',
+    'property float nx', 'property float ny', 'property float nz',
+    'property float s', 'property float t',
+    'property uchar red', 'property uchar green', 'property uchar blue',
+    'element face 1',
+    'property list uchar int vertex_indices',
+    'end_header',
+    '0 0 0 0 0 1 0 0 255 0 0',
+    '1 0 0 0 0 1 1 0 0 255 0',
+    '0 1 0 0 0 1 0 1 0 0 255',
+    '3 0 1 2',
+  )
+  plyCheck('ascii text', 0, asciiA)
+  plyCheck('ascii bytes', 1, asciiA)
+  const asciiCRLF = asciiA.replace(/\n/g, '\r\n')
+  plyCheck('ascii crlf text', 0, asciiCRLF)
+  plyCheck('ascii crlf bytes', 1, asciiCRLF)
+
+  const asciiAlias = lines(
+    'ply', 'format ascii 1.0', 'obj_info some info', 'comment another comment', '',
+    'element vertex 2',
+    'property double px', 'property float py', 'property float pz',
+    'property float normalx', 'property float normaly', 'property float normalz',
+    'property float u', 'property float v',
+    'property uchar red', 'property uchar green', 'property uchar blue',
+    'element face 1',
+    'property list uchar uint vertex_index',
+    'property list uchar float texcoord',
+    'end_header',
+    '0.125 0.5 1.5 0 1 0 0.25 0.75 10 20 30',
+    '2.5 -1.25 0.5 0 0 1 1 0.5 200 100 50',
+    '4 0 1 0 1 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8',
+  )
+  plyCheck('ascii aliases and quad texcoord', 0, asciiAlias)
+  plyCheck('ascii aliases bytes', 1, asciiAlias)
+
+  const asciiFaceColor = lines(
+    'ply', 'format ascii 1.0',
+    'element vertex 3',
+    'property float x', 'property float y', 'property float z',
+    'element face 1',
+    'property list uchar int vertex_indices',
+    'property uchar red', 'property uchar green', 'property uchar blue',
+    'end_header',
+    '0 0 0', '1 0 0', '0 1 0',
+    '3 0 1 2',
+  )
+  plyCheck('ascii face color', 0, asciiFaceColor)
+
+  const asciiMapped = lines(
+    'ply', 'format ascii 1.0', 'weird_header_line 1 2 3',
+    'element vertex 3',
+    'property float x', 'property float y', 'property float z',
+    'property float color_x', 'property float color_y', 'property float color_z',
+    'property int custom_property_a', 'property int custom_property_b',
+    'element face 1',
+    'property list uchar int vertex_indices',
+    'end_header',
+    '0 0 0 0.25 0.5 1.0 -5 200000',
+    '1 0 0 0.1 0.2 0.3 7 -3',
+    '0 1 0 0.5 0.75 0.125 0 1',
+    '3 0 1 2',
+  )
+  plyCheck('ascii mapped float colors custom int32', 2, asciiMapped)
+  plyCheck('ascii mapped bytes', 3, asciiMapped)
+
+  const asciiMappedMixed = lines(
+    'ply', 'format ascii 1.0',
+    'element vertex 2',
+    'property float x', 'property float y', 'property float z',
+    'property float color_x', 'property float color_y', 'property float color_z',
+    'property short custom_property_a', 'property int custom_property_b',
+    'end_header',
+    '0 0 0 0.5 0.5 0.5 -7 42',
+    '1 2 3 1.0 0.25 0.75 300 -400',
+  )
+  plyCheck('ascii mapped mixed custom types', 2, asciiMappedMixed)
+
+  const asciiTypes = lines(
+    'ply', 'format ascii 1.0',
+    'element vertex 2',
+    'property float x', 'property float y', 'property float z',
+    'property ushort red', 'property ushort green', 'property ushort blue',
+    'end_header',
+    '0 0 0 65535 32768 0',
+    '1 2 3 1000 2000 3000',
+  )
+  plyCheck('ascii ushort colors', 0, asciiTypes)
+
+  const asciiPointCloud = lines(
+    'ply', 'format ascii 1.0',
+    'element vertex 4',
+    'property float x', 'property float y', 'property float z',
+    'end_header',
+    '0 0 0', '1.5e1 -2.5 0.125', '0.333333 1 2', '3 4 5',
+  )
+  plyCheck('ascii point cloud', 0, asciiPointCloud)
+
+  const asciiTruncated = lines(
+    'ply', 'format ascii 1.0',
+    'element vertex 5',
+    'property float x', 'property float y', 'property float z',
+    'end_header',
+    '0 0 0',
+    '1 2 3',
+  )
+  plyCheck('ascii truncated vertex count', 0, asciiTruncated)
+
+  // binary little endian
+  {
+    const header = lines(
+      'ply', 'format binary_little_endian 1.0',
+      'element vertex 2',
+      'property float x', 'property float y', 'property float z',
+      'property uchar red', 'property uchar green', 'property uchar blue',
+      'element face 1',
+      'property list uchar int vertex_indices',
+      'end_header',
+    )
+    const hb = utf8(header)
+    const body = new ArrayBuffer(2 * 15 + 1 + 12)
+    const dv = new DataView(body)
+    let at = 0
+    for (const [x, y, z, r, g, b] of [[0, 0, 0, 255, 0, 0], [1, 0.5, -2, 0, 128, 64]]) {
+      dv.setFloat32(at, x, true); at += 4
+      dv.setFloat32(at, y, true); at += 4
+      dv.setFloat32(at, z, true); at += 4
+      dv.setUint8(at, r); at += 1; dv.setUint8(at, g); at += 1; dv.setUint8(at, b); at += 1
+    }
+    dv.setUint8(at, 3); at += 1
+    dv.setInt32(at, 0, true); at += 4
+    dv.setInt32(at, 1, true); at += 4
+    dv.setInt32(at, 0, true); at += 4
+    const all = new Uint8Array(hb.length + body.byteLength)
+    all.set(hb, 0); all.set(new Uint8Array(body), hb.length)
+    plyCheck('binary little endian', 1, all)
+  }
+
+  // binary big endian with doubles, shorts, ushorts and quad texcoords
+  {
+    const header = lines(
+      'ply', 'format binary_big_endian 1.0',
+      'element vertex 4',
+      'property double x', 'property double y', 'property double z',
+      'property short nx', 'property short ny', 'property short nz',
+      'property ushort red', 'property ushort green', 'property ushort blue',
+      'property float s', 'property float t',
+      'element face 1',
+      'property list uchar int vertex_indices',
+      'property list uchar float texcoord',
+      'end_header',
+    )
+    const hb = utf8(header)
+    const verts = [
+      [0, 0, 0, 0, 0, 32767, 65535, 0, 0, 0, 0],
+      [1, 0, 0, 0, 0, 32767, 0, 65535, 0, 1, 0],
+      [1, 1, 0, 0, 0, 32767, 0, 0, 65535, 1, 1],
+      [0, 1, 0, 0, 0, 32767, 32768, 32768, 32768, 0, 1],
+    ]
+    const body = new ArrayBuffer(4 * (24 + 6 + 6 + 8) + 1 + 16 + 1 + 32)
+    const dv = new DataView(body)
+    let at = 0
+    for (const v of verts) {
+      dv.setFloat64(at, v[0], false); at += 8
+      dv.setFloat64(at, v[1], false); at += 8
+      dv.setFloat64(at, v[2], false); at += 8
+      dv.setInt16(at, v[3], false); at += 2
+      dv.setInt16(at, v[4], false); at += 2
+      dv.setInt16(at, v[5], false); at += 2
+      dv.setUint16(at, v[6], false); at += 2
+      dv.setUint16(at, v[7], false); at += 2
+      dv.setUint16(at, v[8], false); at += 2
+      dv.setFloat32(at, v[9], false); at += 4
+      dv.setFloat32(at, v[10], false); at += 4
+    }
+    dv.setUint8(at, 4); at += 1
+    for (const i of [0, 1, 2, 3]) { dv.setInt32(at, i, false); at += 4 }
+    dv.setUint8(at, 8); at += 1
+    for (const u of [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]) { dv.setFloat32(at, u, false); at += 4 }
+    const all = new Uint8Array(hb.length + body.byteLength)
+    all.set(hb, 0); all.set(new Uint8Array(body), hb.length)
+    plyCheck('binary big endian doubles', 1, all)
+  }
+}
+console.log('addons: PLYLoader matched r188')
+
+// ---------- OBJLoader ----------
+{
+  class StubCreator {
+    constructor() { this.m = {} }
+    create(name) { return this.m[name] }
+    set(name, mat) { this.m[name] = mat }
+  }
+  const putObjMaterial = (t, m) => {
+    t.str(m.type); t.str(m.name)
+    if (m.type === 'MeshPhongMaterial') t.bool(m.flatShading === true)
+    t.bool(m.vertexColors === true)
+    t.num(m.color.r); t.num(m.color.g); t.num(m.color.b)
+    if (m.type === 'PointsMaterial') { t.num(m.size); t.bool(m.sizeAttenuation === true) }
+    t.bool(m.map !== null && m.map !== undefined)
+  }
+  const putObjGroup = (t, container) => {
+    t.str(container.type)
+    t.num(container.children.length)
+    for (const child of container.children) {
+      t.str(child.type); t.str(child.name); putGeometry(t, child.geometry)
+      const m = Array.isArray(child.material) ? child.material[0] : child.material
+      putObjMaterial(t, m)
+    }
+  }
+  const objCheck = (label, mode, text) => {
+    const loader = new OBJLoader()
+    const t = new Trace()
+    if (mode === 1) {
+      const creator = new StubCreator()
+      const red = new MeshPhongMaterial(); red.name = 'creatorRed'; red.color.setRGB(0.8, 0.1, 0.2)
+      creator.set('red', red)
+      const blue = new MeshPhongMaterial(); blue.name = 'creatorBlue'; blue.color.setRGB(0.1, 0.2, 0.8)
+      creator.set('blue', blue)
+      loader.setMaterials(creator)
+    }
+    t.bool(loader.materials !== null && loader.materials !== undefined)
+    putObjGroup(t, loader.parse(text))
+    sameTrace(run('obj', [mode, ...strInput(text)]), t.v, `OBJLoader ${label}`, 1e-6)
+  }
+  const lines = (...a) => a.join('\n') + '\n'
+
+  objCheck('basic text', 0, lines(
+    '# a comment',
+    'mtllib model.mtl',
+    'o first',
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'v 1 1 0',
+    'vt 0 0', 'vt 1 0', 'vt 0 1', 'vt 1 1',
+    'vn 0 0 1',
+    'usemtl red',
+    's off',
+    'f 1/1/1 2/2/1 3/3/1',
+    'f 2/2/1 4/4/1 3/3/1',
+    'g second object',
+    'v 0 0 1', 'v 1 0 1', 'v 0 1 1',
+    'f -3 -2 -1',
+  ))
+
+  objCheck('vertex colors', 0, lines(
+    'v 0 0 0 1 0 0',
+    'v 1 0 0 0 1 0',
+    'v 0 1 0 0 0 1',
+    'f 1 2 3',
+  ))
+
+  objCheck('points', 0, lines(
+    'v 0 0 0', 'v 1 2 3', 'v 0 1 0',
+    'p 1 2',
+    'p -1',
+  ))
+
+  objCheck('lines no uv', 0, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    'l 1 2 3',
+  ))
+
+  objCheck('lines with uv', 0, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    'vt 0 0', 'vt 1 0', 'vt 0.5 0.5',
+    'l 1/1 2/2 3/3',
+  ))
+
+  objCheck('quads and ngons', 0, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 1 1 0', 'v 0 1 0', 'v 0.5 2 0',
+    'vt 0 0', 'vt 1 0', 'vt 1 1', 'vt 0 1', 'vt 0.5 1',
+    'vn 0 0 1',
+    'f 1/1/1 2/2/1 3/3/1 4/4/1',
+    'f 1//1 3//1 5//1',
+    'f 1/1 2/2 3/3 4/4 5/5',
+  ))
+
+  objCheck('multi material and inheritance', 0, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'v 1 1 0',
+    'usemtl m1',
+    'f 1 2 3',
+    'usemtl m2',
+    'f 2 4 3',
+    'usemtl m3',
+    'o next',
+    'f 1 2 3',
+  ))
+
+  objCheck('smooth off', 0, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    's off',
+    'usemtl soft',
+    'f 1 2 3',
+  ))
+
+  objCheck('smooth on', 0, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    's 1',
+    'usemtl flat',
+    'f 1 2 3',
+  ))
+
+  objCheck('point cloud plain', 0, lines(
+    'v 0 0 0', 'v 1 2 3',
+  ))
+
+  objCheck('point cloud colored', 0, lines(
+    'v 0 0 0 1 0 0', 'v 1 2 3 0 1 0',
+  ))
+
+  objCheck('empty', 0, lines('# nothing here', ''))
+
+  objCheck('crlf and continuation', 0, lines(
+    'v 0 0 \\',
+    '0',
+    'v 1 0 0',
+    'v 0 1 0',
+    'f 1 2 \\',
+    '3',
+  ).replace(/\n/g, '\r\n'))
+
+  objCheck('smooth spacing and unknown lines', 0, lines(
+    'mtllib  a.mtl',
+    'usemap something',
+    's  OFF',
+    'usemtl spaced',
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    'f 1 2 3',
+    'o empty object',
+    's  1',
+    'v 9 9 9',
+    'o real',
+    'f 1 2 3',
+  ))
+
+  objCheck('creator mesh', 1, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    'usemtl red',
+    'f 1 2 3',
+  ))
+
+  objCheck('creator line', 1, lines(
+    'v 0 0 0', 'v 1 0 0',
+    'usemtl red',
+    'l 1 2',
+  ))
+
+  objCheck('creator points', 1, lines(
+    'v 0 0 0', 'v 1 2 3',
+    'usemtl blue',
+    'p 1 2',
+  ))
+
+  objCheck('creator missing material', 1, lines(
+    'v 0 0 0', 'v 1 0 0', 'v 0 1 0',
+    'usemtl green',
+    'f 1 2 3',
+  ))
+}
+console.log('addons: OBJLoader matched r188')

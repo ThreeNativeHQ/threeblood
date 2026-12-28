@@ -94,3 +94,21 @@ priv fn workgroup_size(size: [u32]) -> u32 {
     let z: u32 = if size.len() > 2 { size[2] } else { 1 }
     x | y << 10 | z << 20
 }
+
+// ---------- Skinning.js ----------
+// The position of vertex instanceIndex with the bones of a skinned mesh, for a compute shader. WebGPURenderer.compute sends the
+// bones before each dispatch.
+pub fn computeSkinning(skinnedMesh: three.Object3D, toPosition: Node = NONE) -> Node {
+    let skin = three.skinBuffers(skinnedMesh)
+    let bones = storage(skin.bones, "mat4").toReadOnly()
+    let joints = storage(skin.joints, "uvec4").toReadOnly().element(instanceIndex).toVar()
+    let weights = storage(skin.weights, "vec4").toReadOnly().element(instanceIndex).toVar()
+    let bound = skin.bind.mul(vec4(storage(skin.positions, "vec3").toReadOnly().element(instanceIndex), float(1f64))).toVar()
+    let posed = bones.element(joints.x()).mul(bound).mul(weights.x())
+        .add(bones.element(joints.y()).mul(bound).mul(weights.y()))
+        .add(bones.element(joints.z()).mul(bound).mul(weights.z()))
+        .add(bones.element(joints.w()).mul(bound).mul(weights.w()))
+    let position = skin.inverse.mul(posed).xyz()
+    if toPosition != NONE { let _ = toPosition.assign(position) }
+    position
+}

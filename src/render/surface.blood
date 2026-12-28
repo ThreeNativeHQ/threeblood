@@ -70,7 +70,7 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
         } else {
             let color = look.own(N_COLOR, scene.materialColor()).toVec4()
             if key & V_VERTEX_COLOR != 0 { color = color.mul(scene.vertexColor()) }
-            if key & V_COLOR != 0 { color = color.mul(tsl.vec4(tsl.varying(tsl.attribute("instanceColor", "vec3")), tsl.float(1f64))) }
+            if key & V_COLOR != 0 { color = color.mul(tsl.vec4(tsl.instanceColor(), tsl.float(1f64))) }
             diffuse.assign(color)
             let alpha = diffuse.w().mul(opacity).toVar()
             discardAlpha(look, key, alpha)
@@ -109,11 +109,19 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
             lit.specular = tsl.specularColor()
             lit.strength = scene.materialSpecularStrength().toVar()
         }
-        if look.flags & LOOK_UNLIT != 0 {
+        // The nodes can read textures, so they run before the loop over the lights.
+        if look.node(N_THICKNESS_COLOR) != tsl.NONE {
+            lit.thickness = [look.node(N_THICKNESS_COLOR).toVec3().toVar()]
+            for k: u32 in N_THICKNESS_DISTORTION..N_THICKNESS_SCALE+1 { lit.thickness.push(look.own(k, tsl.float(0f64)).toFloat().toVar()) }
+        }
+        if model == L_VOLUME && look.flags & LOOK_UNLIT == 0 {
+            light = marched(look, lit, diffuse, key)
+            if look.node(N_EMISSIVE) != tsl.NONE { light = light.add(look.node(N_EMISSIVE).toVec3()) }
+        } else if look.flags & LOOK_UNLIT != 0 {
             light = backed(lit, light)
             if model != L_BASIC { light = light.add(look.own(N_EMISSIVE, scene.materialEmissive()).toVec3()) }
         } else if model == L_PHYSICAL || model == L_LAMBERT || model == L_PHONG || model == L_TOON {
-            light = lightLoop(lit, ((key >> V_CASCADES) & 7).to_u32())
+            light = lightLoop(lit, ((key >> V_CASCADES) & 7).to_u32(), ((key >> V_LIGHT_MAPS) & 7).to_u32())
             tsl.emissive().assign(look.own(N_EMISSIVE, scene.materialEmissive()).toVec3())
             light = light.add(tsl.emissive())
         } else {
@@ -234,11 +242,70 @@ priv fn transmitted(look: Look, mut lit: Lit) {
     lit.backdrop = tsl.vec4(oneMinus(mirror).mul(passed.mul(behind.xyz())), oneMinus(oneMinus(behind.w()).mul(factor))).toVar()
     lit.backdropAlpha = tsl.transmission()
 }
+// r188 VolumetricLightingModel.start: the light that a ray collects between the camera and the back of the volume. The alpha of `diffuse` becomes the cover.
+priv fn marched(look: Look, lit: Lit, diffuse: tsl.Node, key: u64) -> tsl.Node {
+    let b = look.box
+    let low = tsl.vec3(b[0], tsl.float(b[1]), tsl.float(b[2]))
+    let high = tsl.vec3(b[3], tsl.float(b[4]), tsl.float(b[5]))
+    let end = tsl.positionWorld.toVar()
+    let inverse = tsl.modelWorldMatrixInverse()
+    let eye = inverse.mul(tsl.vec4(tsl.cameraPosition, tsl.float(1f64))).xyz().toVar()
+    let ray = inverse.mul(tsl.vec4(end, tsl.float(1f64))).xyz().sub(eye).toVar()
+    let entry = low.sub(eye).div(ray).min(high.sub(eye).div(ray)).toVar()
+    let near = entry.x().max(entry.y()).max(entry.z()).clamp().toVar()
+    let start = tsl.mix(tsl.cameraPosition, end, near).toVar()
+    // The opaque scene can end the ray before the back of the volume.
+    if look.node(N_DEPTH) != tsl.NONE {
+        let depth = look.node(N_DEPTH).toFloat()
+        let deep = if key & V_ORTHO != 0 { tsl.orthographicDepthToViewZ(depth, tsl.cameraNear(), tsl.cameraFar()) } else if key & V_LOG_DEPTH != 0 { tsl.logarithmicDepthToViewZ(depth, tsl.cameraNear(), tsl.cameraFar()) } else { tsl.perspectiveDepthToViewZ(depth, tsl.cameraNear(), tsl.cameraFar()) }
+        let far = deep.div(tsl.positionView.z()).min(1f64).toVar()
+        tsl.Discard(far.lessThanEqual(near))
+        end = tsl.mix(tsl.cameraPosition, end, far).toVar()
+    }
+    let whole = end.sub(start).toVar()
+    let long = length3(whole).toVar()
+    let step = length3(tsl.modelWorldMatrix.mul(tsl.vec4(high.sub(low), tsl.float(0f64))).xyz()).div(b[6]).toVar()
+    let steps = tsl.uint(tsl.math("ceil", tsl.FLOATS, 0, long.div(step)).min(b[6])).toVar()
+    let along = tsl.normalize(whole).toVar()
+    let gone = tsl.float(0f64).toVar()
+    let left = tsl.vec3(1f64).toVar()
+    let result = tsl.vec3(0f64).toVar()
+    if look.node(N_OFFSET) != tsl.NONE { gone.addAssign(look.node(N_OFFSET).toFloat().mul(step)) }
+    let phase: Vec<tsl.Node> = []
+    if look.node(N_SCATTERING_ANISOTROPY) != tsl.NONE { phase = [look.node(N_SCATTERING_ANISOTROPY).toFloat().clamp(tsl.float(-0.99f64), tsl.float(0.99f64)).toVar(), scene.positionViewDirection().mul(-1f64).toVar()] }
+    let scope = shadowScope(((key >> V_CASCADES) & 7).to_u32(), start, tsl.normalWorld)
+    scope.single = true
+    tsl.Loop(upTo(number(0), steps)) { _i =>
+        let place = start.add(along.mul(gone)).toVar()
+        scope.place = place
+        let arriving = volumeLight(lit, scope, ((key >> V_LIGHT_MAPS) & 7).to_u32(), phase)
+        // The matter takes light away in the dark too.
+        let density = (if tsl.heldBy(look.node(N_SCATTERING)) is .Some(f) { f.call(place).toVec3() } else { tsl.vec3(1f64) }).mul(0.01f64).toVar()
+        let light = arriving.mul(density).toVar()
+        if tsl.heldBy(look.node(N_SCATTERING_EMISSIVE)) is .Some(f) { light.addAssign(f.call(place).toVec3().mul(0.01f64)) }
+        let part = gone.lessThan(long).select(step, tsl.float(0f64))
+        let optical = density.mul(part).toVar()
+        let falloff = tsl.math("exp", tsl.FLOATS, 0, optical.mul(-1f64)).toVar()
+        light.mulAssign(tsl.mix(tsl.vec3(1f64), oneMinus(falloff).div(optical.max(0.0000001f64)), tsl.vec3(optical.x().greaterThan(0.001f64).select(tsl.float(1f64), tsl.float(0f64)), optical.y().greaterThan(0.001f64).select(tsl.float(1f64), tsl.float(0f64)), optical.z().greaterThan(0.001f64).select(tsl.float(1f64), tsl.float(0f64)))).mul(part))
+        result.addAssign(light.mul(left))
+        left.mulAssign(falloff)
+        tsl.If(left.x().max(left.y()).max(left.z()).lessThan(0.0001f64)) { => let _ = tsl.Break() }
+        gone.addAssign(step)
+    }
+    let cover = diffuse.w().toVar()
+    diffuse.assign(alphaOf(diffuse, cover.mul(oneMinus(left.x().add(left.y()).add(left.z()).div(3f64)))))
+    result.mul(cover)
+}
 // r188 NodeMaterial.setupOutput, then outputNode.
 priv fn finished(n: ShaderNodes, look: Look, key: u64, color: tsl.Node) -> tsl.Node {
     let result = color.toVar()
-    if key & V_FOG != 0 { result = alphaOf(applyFog(n, result.xyz(), key), result.w()).toVar() }
-    if look.flags & LOOK_PREMULTIPLIED != 0 { result = scene.premultiplyAlpha(result) }
+    let fog = look.override(tsl.standIn(tsl.FOG_PLACE))
+    if key & V_FOG != 0 && fog != tsl.NONE {
+        tsl.output.assign(result)
+        result = fog.toVec4().toVar()
+    } else if key & V_FOG != 0 { result = alphaOf(applyFog(n, result.xyz(), key), result.w()).toVar() }
+    // The light of a volume has the cover in it.
+    if look.flags & LOOK_PREMULTIPLIED != 0 && look.model != L_VOLUME { result = scene.premultiplyAlpha(result) }
     if look.node(N_FRAGMENT) != tsl.NONE { return result }
     tsl.output.assign(result)
     if look.node(N_OUTPUT) != tsl.NONE { look.node(N_OUTPUT).toVec4() } else { tsl.output }
@@ -282,6 +349,6 @@ priv fn surfaceShader(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, look: Loo
         else if look.node(N_FRAGMENT) != tsl.NONE { tsl.Fn({ _ => finished(n, look, key, look.node(N_FRAGMENT).toVec4()) }).call() }
         else { surfaceColor(n, look, key, sky) }
     if key & V_CLIPPED != 0 { result = clippedColor(key, planes, result) }
-    tsl.Shader { fragment: result, vertex, depth: if look.node(N_DEPTH) != tsl.NONE && key & V_FLAT == 0 { look.node(N_DEPTH).toFloat() } else { tsl.NONE }, position: surfacePosition(look, shadow), state: key, rows, attributes, stride, maps: look.maps, channels: look.channels,
-        flat: look.flags & LOOK_FLAT != 0, side: look.side, orthographic: key & V_ORTHO != 0 }
+    tsl.Shader { fragment: result, vertex, depth: if look.node(N_DEPTH) != tsl.NONE && key & V_FLAT == 0 { look.node(N_DEPTH).toFloat() } else { bufferDepth(key) }, position: surfacePosition(look, shadow), state: key, rows, attributes, stride, maps: look.maps, channels: look.channels, thin: look.thin,
+        flat: look.flags & LOOK_FLAT != 0, side: look.side, orthographic: key & V_ORTHO != 0, logarithmic: key & V_LOG_DEPTH != 0 }
 }

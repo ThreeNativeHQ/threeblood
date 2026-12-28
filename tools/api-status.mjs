@@ -83,7 +83,7 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
 const HELD = new Set(['PassNode', 'RTTNode'])
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
 const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|Line|LineSegments|LineLoop|Points|Sprite|Audio|AudioListener|PositionalAudio|\w+Helper|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
-  [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
+  [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial|NodeMaterialInstance)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
   [/^Renderer$/, 'WebGPURenderer'], [/^((Clipping|Bundle)Group|QuadMesh|SkyMesh|RoomEnvironment)$/, 'Object3D'], [/^CubeRenderTarget$/, 'RenderTarget'], [/^((Data|HDRCube)Texture|HDR|UltraHDR)Loader$/, 'Loader'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
 const MOVED = {
@@ -221,7 +221,8 @@ const RENAMED = { copy: 'copyFrom', clone: 'duplicate' }
 function find(g, member, has) {
   // A function that the file of a class exports, such as bloom() of BloomNode.js.
   if (g.kind === 'class' && g.free?.has(member)) return has.has(member) ? member : undefined
-  if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member].find(n => has.has(n))
+  // A property or a method of an r188 node class is one of the Blood node handle.
+  if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member, 'Node.' + member].find(n => has.has(n))
   const holders = HOLDER.filter(([p]) => p.test(g.name)).map(([, t]) => t)
   if (member === 'new') return has.has(g.name + '.new') ? g.name + '.new' : has.has(g.name) && !holders.length ? g.name : undefined
   return [g.name, ...holders].flatMap(t => [t + '.' + member, t + '.' + RENAMED[member]]).find(n => has.has(n))
@@ -232,7 +233,7 @@ function drift(g, member, has) {
   const wanted = (g.calls[member] ?? []).filter(c => !c.some(p => p.startsWith('...')))
   const name = find(g, member, has), mine = has.get(name)
   if (!wanted.length || !mine) return null
-  const method = g.kind !== 'class' && name === g.name + '.' + member
+  const method = g.kind !== 'class' && (name === g.name + '.' + member || name === 'Node.' + member)
   const own = method || g.kind === 'class' && member !== 'new' && !g.free?.has(member) && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine
   const plain = wanted.map(c => c.map(p => p.replace('?', '')))
   if (plain.some(c => c.join() === own.join())) return null

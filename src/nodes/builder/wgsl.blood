@@ -292,7 +292,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
     }
     match row.op {
         .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
-        .Texture => if row.type != 0 { row.type } else if g.depthSource(row.a) != 0 { FLOAT } else { VEC4 }
+        .Texture => if row.type != 0 { row.type } else if g.depthSource(row.a) != 0 { FLOAT } else { vector(0, g.sourceWidth(row.a)) }
         .Compare => if row.d == 0 { VEC4 } else { FLOAT }
         .UniformArray => row.type | row.b << 16
         .Attribute => {
@@ -655,6 +655,7 @@ priv fn Graph.holds(g: Graph, stage: u32, row: Row) -> bool {
     if row.a == BACK_SIDE { return g.cache.side == 1 }
     if row.a == DOUBLE_SIDE { return g.cache.side == 2 }
     if row.a == ORTHOGRAPHIC { return g.cache.orthographic }
+    if row.a == LOGARITHMIC { return g.cache.logarithmic }
     if row.a == MOVED_FRAGMENT { return stage == FRAGMENT && g.cache.moved }
     false
 }
@@ -1011,37 +1012,9 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             name
         }
         .Texture => {
-            let slot = g.texture_slot(row.a)
-            while b.texture_stages.len() <= slot.to_u64() { b.texture_stages.push(0) }
-            b.texture_stages[slot.to_u64()] |= s.stage
-            if row.type != 0 { return if g.depthSource(row.a) == 2 || g.imageSource(row.a) { "textureDimensions(x$slot)" } else { "textureDimensions(x$slot, ${if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})" } }
-            if row.b == 0 { b.fail("texture(): needs coordinates") }
-            if row.flags & IMAGE != 0 {
-                let place = g.expression(mut b, mut s, row.b, vector(if row.d != 0 { 2 } else { 1 }, if g.volumeSource(row.a) { 3 } else { 2 }))
-                if row.d != 0 { return "textureStore(x$slot, $place, ${g.expression(mut b, mut s, row.d, VEC4)})" }
-                return "textureLoad(x$slot, $place)"
-            }
-            if g.imageSource(row.a) { b.fail("texture(): one shader cannot sample a texture and use it as a storage texture") }
-            if row.flags & LOAD != 0 {
-                if g.cubeSource(row.a) { b.fail("textureLoad(): a cube texture has no texels by number") }
-                let texel = g.expression(mut b, mut s, row.b, vector(1, if g.volumeSource(row.a) { 3 } else { 2 }))
-                return "textureLoad(x$slot, $texel, ${if row.c != 0 && g.depthSource(row.a) != 2 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})"
-            }
-            let cube = g.cubeSource(row.a)
-            let at = g.expression(mut b, mut s, row.b, if cube || g.volumeSource(row.a) { VEC3 } else { VEC2 })
-            // r188 CubeTextureNode.setupUV: a cube texture has a left-handed space.
-            if cube { at = "($at * vec3<f32>(-1.0, 1.0, 1.0))" }
-            let deep = g.depthSource(row.a)
-            if deep != 0 {
-                // The nearest texel, with the wrapping of ClampToEdgeWrapping.
-                if deep == 2 { return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot))), 0)" }
-                let level = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
-                return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot, $level))), $level)"
-            }
-            if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)})" }
-            if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0)" }
-            if row.d != 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
-            "textureSample(x$slot, y$slot, $at)"
+            let text = g.texel_text(mut b, mut s, row)
+            let width = g.sourceWidth(row.a)
+            if row.type != 0 || width == 4 || g.depthSource(row.a) != 0 || row.flags & IMAGE != 0 && row.d != 0 { text } else { "$text.${if width == 1 { "x" } else if width == 2 { "xy" } else { "xyz" }}" }
         }
         .Compare => {
             let slot = g.texture_slot(row.a)
@@ -1095,6 +1068,40 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
         _ => { b.fail("${g.operation(row)} is not a value"); "0.0" }
     }
 }
+// The text of a texture row, before the components that the format has not.
+priv fn Graph.texel_text(g: Graph, mut b: Builder, mut s: Scope, row: Row) -> str {
+    let slot = g.texture_slot(row.a)
+    while b.texture_stages.len() <= slot.to_u64() { b.texture_stages.push(0) }
+    b.texture_stages[slot.to_u64()] |= s.stage
+    if row.type != 0 { return if g.depthSource(row.a) == 2 || g.imageSource(row.a) { "textureDimensions(x$slot)" } else { "textureDimensions(x$slot, ${if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})" } }
+    if row.b == 0 { b.fail("texture(): needs coordinates") }
+    if row.flags & IMAGE != 0 {
+        let place = g.expression(mut b, mut s, row.b, vector(if row.d != 0 { 2 } else { 1 }, if g.volumeSource(row.a) { 3 } else { 2 }))
+        if row.d != 0 { return "textureStore(x$slot, $place, ${g.expression(mut b, mut s, row.d, VEC4)})" }
+        return "textureLoad(x$slot, $place)"
+    }
+    if g.imageSource(row.a) { b.fail("texture(): one shader cannot sample a texture and use it as a storage texture") }
+    if row.flags & LOAD != 0 {
+        if g.cubeSource(row.a) { b.fail("textureLoad(): a cube texture has no texels by number") }
+        let texel = g.expression(mut b, mut s, row.b, vector(1, if g.volumeSource(row.a) { 3 } else { 2 }))
+        return "textureLoad(x$slot, $texel, ${if row.c != 0 && g.depthSource(row.a) != 2 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})"
+    }
+    let cube = g.cubeSource(row.a)
+    let at = g.expression(mut b, mut s, row.b, if cube || g.volumeSource(row.a) { VEC3 } else { VEC2 })
+    // r188 CubeTextureNode.setupUV: a cube texture has a left-handed space.
+    if cube { at = "($at * vec3<f32>(-1.0, 1.0, 1.0))" }
+    let deep = g.depthSource(row.a)
+    if deep != 0 {
+        // The nearest texel, with the wrapping of ClampToEdgeWrapping.
+        if deep == 2 { return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot))), 0)" }
+        let level = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
+        return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot, $level))), $level)"
+    }
+    if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)})" }
+    if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0)" }
+    if row.d != 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
+    "textureSample(x$slot, y$slot, $at)"
+}
 priv fn Builder.carry(mut b: Builder, n: u64) -> str {
     if !b.varyings.contains(n.to_u32()) { b.varyings.push(n.to_u32()) }
     "w$n"
@@ -1139,6 +1146,13 @@ fn Graph.imageFormat(g: Graph, id: u32) -> u32 {
     let format = g.textures[(id - APP_TEXTURE).to_u64()].storageFormat()
     for i: u32 in 0..IMAGE_FORMATS.len().to_u32() { if IMAGE_FORMATS[i.to_u64()] == format { return i } }
     IMAGE_FORMATS.len().to_u32()
+}
+// r188 getTextureType: how many components the format of a texture has.
+fn Graph.sourceWidth(g: Graph, id: u32) -> u32 {
+    if id < MAP_TEXTURE { return 4 }
+    if id < APP_TEXTURE { return 4 - (g.cache.thin >> ((id - MAP_TEXTURE) * 2).to_u64() & 3).to_u32() }
+    if (id - APP_TEXTURE).to_u64() >= g.textures.len() { return 4 }
+    three.formatWidth(g.textures[(id - APP_TEXTURE).to_u64()])
 }
 fn Graph.volumeSource(g: Graph, id: u32) -> bool {
     id >= APP_TEXTURE && (id - APP_TEXTURE).to_u64() < g.textures.len() && g.textures[(id - APP_TEXTURE).to_u64()].isVolume()

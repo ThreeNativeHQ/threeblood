@@ -29,6 +29,8 @@ priv struct TargetView { face: u32, level: u32, colors: Vec<[u32; 2]>, depth: u3
     // All GPU objects of this record: views, then textures.
     ownViews: Vec<gpu.TextureView> = []
     ownTextures: Vec<gpu.Texture> = []
+    // The passes that make the mipmaps of its colors.
+    chains: Vec<MipChain> = []
     // The GPU textures and the samples that the views were made for.
     made: Vec<u32> = []
     samples: u32 = 0
@@ -248,6 +250,7 @@ priv fn RenderTarget.dropViews(t: RenderTarget, all: bool = true) {
         targetData(t).edit { d => std.mem.swap(mut d.gpu, mut d.spare) }
     }
     let old = targetData(t).edit { d => { let old = std.mem.take(mut d.gpu); old } }
+    for chain in old.chains { dropChain(chain) }
     for view in old.ownViews { view.destroy() }
     for texture in old.ownTextures { texture.destroy() }
 }
@@ -327,7 +330,7 @@ fn RenderTarget.open(t: RenderTarget, mut c: GpuCache, face: u32, level: u32, mr
                 baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: if volume { 0 } else { face }, arrayLayerCount: 1, dimension: if volume { "3d" } else { "2d" } })
             d.gpu.ownViews.push(flat)
             if samples == 1 { view.colors.push([flat.id, 0]); continue }
-            let wide = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: c.outputs[(output >> V_OUTPUT)-1].colors[i].clone(), usage: gpu.TextureUsage.RENDER_ATTACHMENT)
+            let wide = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: c.outputs[outputPlace(output)-1].colors[i].clone(), usage: gpu.TextureUsage.RENDER_ATTACHMENT)
             let whole = wide.createView()
             d.gpu.ownTextures.push(wide)
             d.gpu.ownViews.push(whole)
@@ -342,7 +345,7 @@ fn RenderTarget.open(t: RenderTarget, mut c: GpuCache, face: u32, level: u32, mr
             } else {
                 for k in d.gpu.depths { if k.level == level { view.depth = k.view } }
                 if view.depth == 0 {
-                    let deep = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: c.outputs[(output >> V_OUTPUT)-1].depth.clone(), usage: gpu.TextureUsage.RENDER_ATTACHMENT | gpu.TextureUsage.COPY_SRC)
+                    let deep = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: c.outputs[outputPlace(output)-1].depth.clone(), usage: gpu.TextureUsage.RENDER_ATTACHMENT | gpu.TextureUsage.COPY_SRC)
                     let whole = deep.createView()
                     d.gpu.ownTextures.push(deep)
                     d.gpu.ownViews.push(whole)
@@ -375,7 +378,11 @@ fn RenderTarget.finish(t: RenderTarget) {
     for texture in t.textures() {
         let s = getSlot(texture)
         if s.gpuLevels < 2 || s.flags & F_GENERATE_MIPMAPS == 0 || s.flags & F_MIPMAPS_AUTO == 0 { continue }
-        generateMipmaps(gpu.Texture { id: s.gpuTexture }, s.gpuWidth, s.gpuHeight, s.gpuDepth, s.gpuLevels, ownFormat(texture), s.flags & F_CUBE != 0, [])
+        let known = targetData(t).edit { d => { let ran = false; for i: u64 in 0..d.gpu.chains.len() { if d.gpu.chains[i].texture == s.gpuTexture { runChain(d.gpu.chains[i]); ran = true } }; ran } }
+        if known { continue }
+        let chain = openChain(gpu.Texture { id: s.gpuTexture }, s.gpuDepth, s.gpuLevels, ownFormat(texture), [])
+        runChain(chain)
+        targetData(t).edit { d => d.gpu.chains.push(chain.clone()) }
     }
 }
 

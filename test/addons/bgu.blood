@@ -1,0 +1,769 @@
+namespace addons_test
+
+// Fixtures for BufferGeometryUtils, mirrored by test/addons.mjs with three r188.
+
+priv fn bguList(vals: [f64]) -> Vec<f64> {
+    let v: Vec<f64> = Vec.with_capacity(vals.len())
+    for x in vals { v.push(x) }
+    v
+}
+
+priv fn bguF32Vec(vals: Vec<f64>) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(vals.len())
+    for x in vals { v.push(x.to_f32()) }
+    v
+}
+
+priv fn bguAttrF32(vals: Vec<f64>, itemSize: f64, normalized: bool = false) -> three.BufferAttribute {
+    three.Float32BufferAttribute.new(bguF32Vec(vals), itemSize, normalized)
+}
+
+priv fn bguAttrU16(vals: Vec<f64>, itemSize: f64) -> three.BufferAttribute {
+    let v: Vec<u16> = Vec.with_capacity(vals.len())
+    for x in vals { v.push(x.to_u16()) }
+    three.Uint16BufferAttribute.new(v, itemSize, false)
+}
+
+priv fn bguAttrU8(vals: Vec<f64>, itemSize: f64, normalized: bool) -> three.BufferAttribute {
+    let v: Vec<u8> = Vec.with_capacity(vals.len())
+    for x in vals { v.push(x.to_u8()) }
+    three.Uint8BufferAttribute.new(v, itemSize, normalized)
+}
+
+priv fn bguAttrF64(move vals: Vec<f64>, itemSize: f64) -> three.BufferAttribute {
+    three.BufferAttribute.new(move vals, itemSize, false)
+}
+
+priv fn bguIdx(vals: [f64]) -> Vec<u32> {
+    let v: Vec<u32> = Vec.with_capacity(vals.len())
+    for x in vals { v.push(x.to_u32()) }
+    v
+}
+
+@export("bgu")
+pub fn bgu(input: [f64], mut out: [f64]) -> u32 {
+    let op = input[0].to_u64()
+    let cursor = 0u64
+    if op == 1u64 { bguOp1(mut out, mut cursor) }
+    if op == 2u64 { bguOp2(mut out, mut cursor) }
+    if op == 3u64 { bguOp3(mut out, mut cursor) }
+    if op == 4u64 { bguOp4(mut out, mut cursor) }
+    if op == 5u64 { bguOp5(mut out, mut cursor) }
+    if op == 6u64 { bguOp6(mut out, mut cursor) }
+    if op == 7u64 { bguOp7(mut out, mut cursor) }
+    if op == 8u64 { bguOp8(mut out, mut cursor) }
+    if op == 9u64 { bguOp9(mut out, mut cursor) }
+    if op == 10u64 { bguOp10(mut out, mut cursor) }
+    if op == 11u64 { bguOp11(mut out, mut cursor) }
+    if op == 12u64 { bguOp12(mut out, mut cursor) }
+    cursor.to_u32()
+}
+
+// deepCloneAttribute: plain, instanced, float16, interleaved.
+priv fn bguOp1(mut out: [f64], mut cursor: u64) {
+    let plain = bguAttrF32(bguList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 3.0, false)
+    let _ = plain.setName("pos")
+    let _ = plain.setUsage(35048.0)
+    putBguAttr(three.deepCloneAttribute(plain), mut out, mut cursor)
+
+    let instVals = bguF32Vec(bguList([1.0, 2.0, 3.0, 4.0]))
+    let inst = three.InstancedBufferAttribute.new(instVals, 2.0, false, 3.0)
+    let _ = inst.setName("inst")
+    putBguAttr(three.deepCloneAttribute(inst), mut out, mut cursor)
+
+
+    let pair: Vec<three.BufferAttribute> = Vec.new()
+    pair.push(bguAttrF32(bguList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 3.0, false))
+    let uv = bguAttrF32(bguList([0.25, 0.5, 0.75, 1.0]), 2.0, false)
+    let _ = uv.setName("uv")
+    pair.push(uv)
+    let inter = three.interleaveAttributes(pair) ?? Vec.new<three.BufferAttribute>()
+    put(mut out, mut cursor, inter.len().to_f64())
+    if inter.len() == 2 {
+        putBguAttr(three.deepCloneAttribute(inter[0]), mut out, mut cursor)
+        putBguAttr(three.deepCloneAttribute(inter[1]), mut out, mut cursor)
+    }
+}
+
+// interleaveAttributes: mixed types, normalized, and mismatched types.
+priv fn bguOp2(mut out: [f64], mut cursor: u64) {
+    let a = bguAttrF32(bguList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 3.0, false)
+    let b = bguAttrF32(bguList([0.25, 0.5, 0.75, 1.0]), 2.0, true)
+    let pair: Vec<three.BufferAttribute> = Vec.new()
+    pair.push(a)
+    pair.push(b)
+    match three.interleaveAttributes(pair) {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(res) => {
+            putBool(true, mut out, mut cursor)
+            put(mut out, mut cursor, res.len().to_f64())
+            for attr in res.clone() { putBguAttr(attr, mut out, mut cursor) }
+            putBool(three.InterleavedBuffer.uuid(res[0].data()) == three.InterleavedBuffer.uuid(res[1].data()), mut out, mut cursor)
+        }
+    }
+
+    let c = bguAttrF32(bguList([1.0, 2.0]), 2.0, false)
+    let d = bguAttrF64(bguList([1.0, 2.0]), 2.0)
+    let mismatch: Vec<three.BufferAttribute> = Vec.new()
+    mismatch.push(c)
+    mismatch.push(d)
+    match three.interleaveAttributes(mismatch) {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(res) => { putBool(true, mut out, mut cursor); put(mut out, mut cursor, res.len().to_f64()) }
+    }
+}
+
+// deinterleaveGeometry and deinterleaveAttribute.
+priv fn bguOp3(mut out: [f64], mut cursor: u64) {
+    let vals = bguF32Vec(bguList([1.0, 2.0, 3.0, 0.25, 0.5, 4.0, 5.0, 6.0, 0.75, 1.0]))
+    let ib = three.InterleavedBuffer.new(vals, 5.0)
+    let pos = three.InterleavedBufferAttribute.new(ib, 3.0, 0.0, false)
+    let uv = three.InterleavedBufferAttribute.new(ib, 2.0, 3.0, false)
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", pos)
+    let _ = g.setAttribute("uv", uv)
+    let _ = g.setAttribute("dup", uv)
+    let m1 = three.InterleavedBufferAttribute.new(ib, 3.0, 0.0, false)
+    let m2 = three.InterleavedBufferAttribute.new(ib, 2.0, 3.0, false)
+    let list: Vec<three.BufferAttribute> = Vec.new()
+    list.push(m1)
+    list.push(m2)
+    let morph: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let _ = morph.insert("position", list)
+    let _ = g.setMorphAttributes(morph)
+    three.deinterleaveGeometry(g)
+    putBguGeometry(g, mut out, mut cursor)
+    let sameDup = false
+    match g.getAttribute("uv") {
+        .Some(dupA) => match g.getAttribute("dup") {
+            .Some(dupB) => { sameDup = dupA == dupB }
+            .None => {}
+        }
+        .None => {}
+    }
+    putBool(sameDup, mut out, mut cursor)
+
+    // deinterleaveAttribute of an instanced interleaved buffer
+    let ivals = bguF32Vec(bguList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+    let iib = three.InstancedInterleavedBuffer.new(ivals, 3.0, 2.0)
+    let iba = three.InterleavedBufferAttribute.new(iib, 3.0, 0.0, false)
+    putBguAttr(three.deinterleaveAttribute(iba), mut out, mut cursor)
+}
+
+// estimateBytesUsed: plain, indexed, interleaved.
+priv fn bguOp4(mut out: [f64], mut cursor: u64) {
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]), 3.0, false))
+    let _ = g.setAttribute("color", bguAttrU8(bguList([1.0, 2.0, 3.0, 4.0]), 4.0, true))
+    let _ = g.setIndex(bguAttrU16(bguList([0.0, 1.0, 2.0, 2.0, 1.0, 3.0]), 1.0))
+    put(mut out, mut cursor, three.estimateBytesUsed(g))
+
+    let vals = bguF32Vec(bguList([1.0, 2.0, 3.0, 0.25, 0.5, 4.0, 5.0, 6.0, 0.75, 1.0]))
+    let ib = three.InterleavedBuffer.new(vals, 5.0)
+    let g2 = three.BufferGeometry.new()
+    let _ = g2.setAttribute("position", three.InterleavedBufferAttribute.new(ib, 3.0, 0.0, false))
+    let _ = g2.setAttribute("uv", three.InterleavedBufferAttribute.new(ib, 2.0, 3.0, false))
+    let _ = g2.setIndex(bguAttrU16(bguList([0.0, 1.0, 0.0]), 1.0))
+    put(mut out, mut cursor, three.estimateBytesUsed(g2))
+
+    let empty = three.BufferGeometry.new()
+    put(mut out, mut cursor, three.estimateBytesUsed(empty))
+}
+
+// mergeAttributes: success and every mismatch.
+priv fn bguOp5(mut out: [f64], mut cursor: u64) {
+    let two: Vec<three.BufferAttribute> = Vec.new()
+    two.push(bguAttrF32(bguList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]), 3.0, false))
+    two.push(bguAttrF32(bguList([10.0, 11.0, 12.0, 13.0, 14.0, 15.0]), 3.0, false))
+    match three.mergeAttributes(two) {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(r) => { putBool(true, mut out, mut cursor); putBguAttr(r, mut out, mut cursor) }
+    }
+
+    let norm: Vec<three.BufferAttribute> = Vec.new()
+    norm.push(bguAttrF32(bguList([1.0, 2.0, 3.0]), 3.0, false))
+    norm.push(bguAttrF32(bguList([1.0, 2.0, 3.0]), 3.0, true))
+    let normMerged = three.mergeAttributes(norm)
+    putBool(normMerged is .None, mut out, mut cursor)
+
+    let size: Vec<three.BufferAttribute> = Vec.new()
+    size.push(bguAttrF32(bguList([1.0, 2.0, 3.0, 4.0]), 2.0, false))
+    size.push(bguAttrF32(bguList([1.0, 2.0, 3.0]), 3.0, false))
+    let sizeMerged = three.mergeAttributes(size)
+    putBool(sizeMerged is .None, mut out, mut cursor)
+
+    let type: Vec<three.BufferAttribute> = Vec.new()
+    type.push(bguAttrF32(bguList([1.0, 2.0]), 2.0, false))
+    type.push(bguAttrF64(bguList([1.0, 2.0]), 2.0))
+    let typeMerged = three.mergeAttributes(type)
+    putBool(typeMerged is .None, mut out, mut cursor)
+
+    let gpuA = bguAttrF32(bguList([1.0, 2.0]), 1.0, false)
+    let gpuB = bguAttrF32(bguList([3.0, 4.0]), 1.0, false)
+    let _ = gpuB.setGpuType(1013.0)
+    let gpu: Vec<three.BufferAttribute> = Vec.new()
+    gpu.push(gpuA)
+    gpu.push(gpuB)
+    let gpuMerged = three.mergeAttributes(gpu)
+    putBool(gpuMerged is .None, mut out, mut cursor)
+
+    // interleaved plus plain
+    let ivals = bguF32Vec(bguList([1.0, 2.0, 3.0, 0.25, 0.5, 4.0, 5.0, 6.0, 0.75, 1.0]))
+    let ib = three.InterleavedBuffer.new(ivals, 5.0)
+    let iba = three.InterleavedBufferAttribute.new(ib, 3.0, 0.0, false)
+    let mixed: Vec<three.BufferAttribute> = Vec.new()
+    mixed.push(iba)
+    mixed.push(bguAttrF32(bguList([7.0, 8.0, 9.0, 10.0, 11.0, 12.0]), 3.0, false))
+    match three.mergeAttributes(mixed) {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(r) => { putBool(true, mut out, mut cursor); putBguAttr(r, mut out, mut cursor) }
+    }
+}
+
+// remapAttribute: plain, instanced, float16, interleaved with and without a shared buffer map.
+priv fn bguOp6(mut out: [f64], mut cursor: u64) {
+    let plain = bguAttrF32(bguList([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0]), 3.0, false)
+    let _ = plain.setName("pos")
+    let _ = plain.setUsage(35048.0)
+    let _ = plain.setGpuType(1013.0)
+    let idx = bguIdx([2.0, 0.0, 1.0, 2.0])
+    putBguAttr(three.remapAttribute(plain, idx.view_of()), mut out, mut cursor)
+
+    let instVals = bguF32Vec(bguList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+    let inst = three.InstancedBufferAttribute.new(instVals, 2.0, false, 3.0)
+    let _ = inst.setName("inst")
+    let _ = inst.setUsage(35048.0)
+    let iidx = bguIdx([1.0, 0.0])
+    putBguAttr(three.remapAttribute(inst, iidx.view_of()), mut out, mut cursor)
+
+
+    let ivals = bguF32Vec(bguList([1.0, 2.0, 3.0, 0.25, 0.5, 4.0, 5.0, 6.0, 0.75, 1.0, 7.0, 8.0, 9.0, 1.25, 1.5]))
+    let ib = three.InterleavedBuffer.new(ivals, 5.0)
+    let _ = three.InterleavedBuffer.setUsage(ib, 35048.0)
+    let ipos = three.InterleavedBufferAttribute.new(ib, 3.0, 0.0, false)
+    let _ = ipos.setName("position")
+    let iuv = three.InterleavedBufferAttribute.new(ib, 2.0, 3.0, true)
+    let _ = iuv.setName("uv")
+    let midx = bguIdx([2.0, 0.0, 0.0])
+    let buffers = three.AttributeBuffers.new()
+    let r1 = three.remapAttribute(ipos, midx.view_of(), .Some(buffers))
+    let r2 = three.remapAttribute(iuv, midx.view_of(), .Some(buffers))
+    putBguAttr(r1, mut out, mut cursor)
+    putBguAttr(r2, mut out, mut cursor)
+    putBool(three.InterleavedBuffer.uuid(r1.data()) == three.InterleavedBuffer.uuid(r2.data()), mut out, mut cursor)
+
+    let r3 = three.remapAttribute(ipos, midx.view_of())
+    let r4 = three.remapAttribute(iuv, midx.view_of())
+    putBguAttr(r3, mut out, mut cursor)
+    putBool(three.InterleavedBuffer.uuid(r3.data()) == three.InterleavedBuffer.uuid(r4.data()), mut out, mut cursor)
+    putBool(three.InterleavedBuffer.uuid(r3.data()) == three.InterleavedBuffer.uuid(r1.data()), mut out, mut cursor)
+
+    let sivals = bguF32Vec(bguList([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+    let iib = three.InstancedInterleavedBuffer.new(sivals, 3.0, 2.0)
+    let _ = three.InterleavedBuffer.setUsage(iib, 35048.0)
+    let siba = three.InterleavedBufferAttribute.new(iib, 3.0, 0.0, false)
+    let sidx = bguIdx([1.0, 0.0])
+    putBguAttr(three.remapAttribute(siba, sidx.view_of()), mut out, mut cursor)
+}
+
+
+priv fn bguIdxVec(vals: Vec<f64>) -> Vec<u32> {
+    let v: Vec<u32> = Vec.with_capacity(vals.len())
+    for x in vals { v.push(x.to_u32()) }
+    v
+}
+
+priv fn bguMakeGeo(posVals: Vec<f64>, uvVals: Vec<f64>, idxVals: Vec<f64>, uvFirst: bool) -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let pos = bguAttrF32(posVals, 3.0, false)
+    if uvVals.len() > 0 {
+        let uv = bguAttrF32(uvVals, 2.0, false)
+        if uvFirst {
+            let _ = g.setAttribute("uv", uv)
+            let _ = g.setAttribute("position", pos)
+        } else {
+            let _ = g.setAttribute("position", pos)
+            let _ = g.setAttribute("uv", uv)
+        }
+    } else {
+        let _ = g.setAttribute("position", pos)
+    }
+    if idxVals.len() > 0 { let _ = g.setIndex(bguIdxVec(idxVals)) }
+    g
+}
+
+priv fn bguMerge(list: Vec<three.BufferGeometry>, useGroups: bool, mut out: [f64], mut cursor: u64) {
+    match three.mergeGeometries(list, useGroups) {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(g) => {
+            putBool(true, mut out, mut cursor)
+            putBguGeometry(g, mut out, mut cursor)
+        }
+    }
+}
+
+priv fn bguMorphGeo(relative: bool, targetCount: u64, offset: f64) -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([offset, 0.0, 0.0, 1.0 + offset, 0.0, 0.0, offset, 1.0, 0.0]), 3.0, false))
+    let _ = g.setAttribute("normal", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 3.0, false))
+    let _ = g.setMorphTargetsRelative(relative)
+    let mp: Vec<three.BufferAttribute> = Vec.new()
+    let mn: Vec<three.BufferAttribute> = Vec.new()
+    for ti: u64 in 0..targetCount {
+        let d = (ti + 1u64).to_f64() * 0.1 + offset
+        mp.push(bguAttrF32(bguList([d, 0.0, 0.0, 0.0, d, 0.0, 0.0, 0.0, d]), 3.0, false))
+        mn.push(bguAttrF32(bguList([0.0, d, 0.0, 0.0, 0.0, d, d, 0.0, 0.0]), 3.0, false))
+    }
+    let mm: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let _ = mm.insert("position", mp)
+    let _ = mm.insert("normal", mn)
+    let _ = g.setMorphAttributes(mm)
+    let _ = g.setIndex(bguIdx([0.0, 1.0, 2.0]))
+    g
+}
+
+// mergeGeometries: indexed, non-indexed, groups, morphs, every mismatch.
+priv fn bguOp7(mut out: [f64], mut cursor: u64) {
+    let g1 = bguMakeGeo(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), bguList([0.0, 1.0, 2.0]), false)
+    let g2 = bguMakeGeo(bguList([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0]), bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), bguList([0.0, 2.0, 1.0]), true)
+    let g3 = bguMakeGeo(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), Vec.new(), Vec.new(), false)
+    let g4 = bguMakeGeo(bguList([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0, 3.0, 1.0, 0.0]), Vec.new(), Vec.new(), false)
+
+    let pair: Vec<three.BufferGeometry> = Vec.new()
+    pair.push(g1)
+    pair.push(g2)
+    bguMerge(pair.clone(), true, mut out, mut cursor)
+    bguMerge(pair.clone(), false, mut out, mut cursor)
+
+    let nonIdx: Vec<three.BufferGeometry> = Vec.new()
+    nonIdx.push(g3)
+    nonIdx.push(g4)
+    bguMerge(nonIdx.clone(), true, mut out, mut cursor)
+    bguMerge(nonIdx.clone(), false, mut out, mut cursor)
+
+    let badIdx: Vec<three.BufferGeometry> = Vec.new()
+    badIdx.push(g1)
+    badIdx.push(g3)
+    bguMerge(badIdx, false, mut out, mut cursor)
+
+    let noUv = bguMakeGeo(bguList([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0]), Vec.new(), bguList([0.0, 2.0, 1.0]), false)
+    let missing: Vec<three.BufferGeometry> = Vec.new()
+    missing.push(g1)
+    missing.push(noUv)
+    bguMerge(missing, false, mut out, mut cursor)
+
+    let extra = bguMakeGeo(bguList([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0]), bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), bguList([0.0, 2.0, 1.0]), false)
+    let _ = extra.setAttribute("normal", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 3.0, false))
+    let withExtra: Vec<three.BufferGeometry> = Vec.new()
+    withExtra.push(g1)
+    withExtra.push(extra)
+    bguMerge(withExtra, false, mut out, mut cursor)
+
+    let gF64 = three.BufferGeometry.new()
+    let _ = gF64.setAttribute("position", bguAttrF64(bguList([2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0]), 3.0))
+    let _ = gF64.setAttribute("uv", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 2.0, false))
+    let _ = gF64.setIndex(bguIdx([0.0, 2.0, 1.0]))
+    let withF64: Vec<three.BufferGeometry> = Vec.new()
+    withF64.push(g1)
+    withF64.push(gF64)
+    bguMerge(withF64, false, mut out, mut cursor)
+
+    let m1 = bguMorphGeo(false, 2u64, 0.0)
+    let m2 = bguMorphGeo(false, 2u64, 5.0)
+    let morphs: Vec<three.BufferGeometry> = Vec.new()
+    morphs.push(m1)
+    morphs.push(m2)
+    bguMerge(morphs, false, mut out, mut cursor)
+
+    let mr1 = bguMorphGeo(true, 1u64, 0.0)
+    let mr2 = bguMorphGeo(true, 1u64, 3.0)
+    let relMorphs: Vec<three.BufferGeometry> = Vec.new()
+    relMorphs.push(mr1)
+    relMorphs.push(mr2)
+    bguMerge(relMorphs, false, mut out, mut cursor)
+
+    let relMismatch: Vec<three.BufferGeometry> = Vec.new()
+    relMismatch.push(bguMorphGeo(false, 1u64, 0.0))
+    relMismatch.push(mr2)
+    bguMerge(relMismatch, false, mut out, mut cursor)
+
+    let targetMismatch: Vec<three.BufferGeometry> = Vec.new()
+    targetMismatch.push(m1)
+    targetMismatch.push(bguMorphGeo(false, 1u64, 0.0))
+    bguMerge(targetMismatch, false, mut out, mut cursor)
+
+    let morphMissing: Vec<three.BufferGeometry> = Vec.new()
+    morphMissing.push(m1)
+    morphMissing.push(g1)
+    bguMerge(morphMissing, false, mut out, mut cursor)
+
+    let gUv = three.BufferGeometry.new()
+    let _ = gUv.setAttribute("uv", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 2.0, false))
+    let uvOnly: Vec<three.BufferGeometry> = Vec.new()
+    uvOnly.push(gUv)
+    bguMerge(uvOnly.clone(), true, mut out, mut cursor)
+    bguMerge(uvOnly, false, mut out, mut cursor)
+
+    let three4: Vec<three.BufferGeometry> = Vec.new()
+    three4.push(g1)
+    three4.push(g2)
+    three4.push(g1)
+    bguMerge(three4, true, mut out, mut cursor)
+}
+
+priv fn bguFanGeo(indexed: bool) -> three.BufferGeometry {
+    let pos = bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 2.0, 0.5, 0.0])
+    let idx = if indexed { bguList([0.0, 1.0, 2.0, 3.0, 4.0]) } else { Vec.new() }
+    bguMakeGeo(pos, Vec.new(), idx, false)
+}
+
+// toTrianglesDrawMode: fan, strip, indexed and non-indexed, passthrough modes.
+priv fn bguOp8(mut out: [f64], mut cursor: u64) {
+    let g = bguFanGeo(true)
+    let _ = g.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 4.0]))
+    g.addGroup(0.0, 5.0, 0.0)
+    let conv = three.toTrianglesDrawMode(g, 2u32)
+    putBguGeometry(conv, mut out, mut cursor)
+    putBguGeometry(g, mut out, mut cursor)
+
+    let g2 = bguFanGeo(false)
+    g2.addGroup(0.0, 5.0, 1.0)
+    putBguGeometry(three.toTrianglesDrawMode(g2, 2u32), mut out, mut cursor)
+
+    let stripPos = bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 2.0, 0.0, 0.0])
+    let g3 = bguMakeGeo(stripPos.clone(), Vec.new(), bguList([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]), false)
+    g3.addGroup(0.0, 6.0, 0.0)
+    putBguGeometry(three.toTrianglesDrawMode(g3, 1u32), mut out, mut cursor)
+
+    let g4 = bguMakeGeo(stripPos, Vec.new(), Vec.new(), false)
+    putBguGeometry(three.toTrianglesDrawMode(g4, 1u32), mut out, mut cursor)
+
+    let g5 = bguMakeGeo(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), Vec.new(), bguList([0.0, 1.0, 2.0]), false)
+    putBguGeometry(three.toTrianglesDrawMode(g5, 0u32), mut out, mut cursor)
+    putBguGeometry(three.toTrianglesDrawMode(g5, 5u32), mut out, mut cursor)
+
+    let g6 = three.BufferGeometry.new()
+    let _ = g6.setAttribute("uv", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 2.0, false))
+    putBguGeometry(three.toTrianglesDrawMode(g6, 2u32), mut out, mut cursor)
+
+    let g7 = bguMakeGeo(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0]), Vec.new(), bguList([0.0, 1.0]), false)
+    putBguGeometry(three.toTrianglesDrawMode(g7, 2u32), mut out, mut cursor)
+}
+
+priv fn bguCountGeo(count: u64) -> three.BufferGeometry {
+    let pos: Vec<f64> = Vec.with_capacity(count * 3u64)
+    for i: u64 in 0..count {
+        pos.push(i.to_f64())
+        pos.push((i % 2u64).to_f64())
+        pos.push((i % 3u64).to_f64())
+    }
+    bguMakeGeo(pos, Vec.new(), bguList([]), false)
+}
+
+// mergeGroups: ordering, non-indexed, Infinity counts, merging, no groups.
+priv fn bguOp9(mut out: [f64], mut cursor: u64) {
+    let g = bguCountGeo(6u64)
+    let _ = g.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]))
+    g.addGroup(3.0, 3.0, 2.0)
+    g.addGroup(0.0, 3.0, 1.0)
+    g.addGroup(0.0, 3.0, 2.0)
+    putBguGeometry(three.mergeGroups(g), mut out, mut cursor)
+
+    let g2 = bguCountGeo(9u64)
+    g2.addGroup(6.0, 3.0, 0.0)
+    g2.addGroup(0.0, 6.0, 1.0)
+    putBguGeometry(three.mergeGroups(g2), mut out, mut cursor)
+
+    let g3 = bguCountGeo(6u64)
+    let _ = g3.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]))
+    g3.addGroup(3.0, std.f64.INFINITY, 0.0)
+    g3.addGroup(0.0, 3.0, 1.0)
+    putBguGeometry(three.mergeGroups(g3), mut out, mut cursor)
+
+    let g4 = bguCountGeo(6u64)
+    let _ = g4.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]))
+    putBguGeometry(three.mergeGroups(g4), mut out, mut cursor)
+
+    let g5 = bguCountGeo(9u64)
+    let _ = g5.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]))
+    g5.addGroup(0.0, 3.0, 1.0)
+    g5.addGroup(3.0, 3.0, 0.0)
+    g5.addGroup(6.0, 3.0, 1.0)
+    putBguGeometry(three.mergeGroups(g5), mut out, mut cursor)
+
+    let g6 = bguCountGeo(6u64)
+    let _ = g6.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]))
+    g6.addGroup(0.0, 2.0, 0.0)
+    g6.addGroup(2.0, 3.0, 0.0)
+    putBguGeometry(three.mergeGroups(g6), mut out, mut cursor)
+
+    let g7 = bguCountGeo(6u64)
+    g7.addGroup(0.0, 3.0, 0.0)
+    putBguGeometry(three.mergeGroups(g7), mut out, mut cursor)
+}
+
+
+priv fn bguDupGeo() -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.00001, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ]), 3.0, false))
+    g
+}
+
+priv fn bguSameBuffer(g: three.BufferGeometry, a: str, b: str) -> bool {
+    let sameAttr = false
+    match g.getAttribute(a) {
+        .Some(x) => match g.getAttribute(b) {
+            .Some(y) => { sameAttr = x == y }
+            .None => {}
+        }
+        .None => {}
+    }
+    if sameAttr { return true }
+    match g.getAttribute(a) {
+        .Some(x) => match g.getAttribute(b) {
+            .Some(y) => {
+                if x.isInterleavedBufferAttribute() && y.isInterleavedBufferAttribute() {
+                    return three.InterleavedBuffer.uuid(x.data()) == three.InterleavedBuffer.uuid(y.data())
+                }
+                false
+            }
+            .None => false
+        }
+        .None => false
+    }
+}
+
+// mergeVertices: duplicates, tolerance, index, uv, morphs, interleaved, types, first occurrence order.
+priv fn bguOp10(mut out: [f64], mut cursor: u64) {
+    putBguGeometry(three.mergeVertices(bguDupGeo()), mut out, mut cursor)
+    putBguGeometry(three.mergeVertices(bguDupGeo(), 1e-6), mut out, mut cursor)
+
+    let gi = three.BufferGeometry.new()
+    let _ = gi.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.00001, 0.0, 0.0]), 3.0, false))
+    let _ = gi.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 2.0, 1.0]))
+    putBguGeometry(three.mergeVertices(gi), mut out, mut cursor)
+
+    let guv = three.BufferGeometry.new()
+    let _ = guv.setAttribute("position", bguAttrF32(bguList([
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.00001, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ]), 3.0, false))
+    let _ = guv.setAttribute("uv", bguAttrF32(bguList([
+        0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+        0.5, 0.5, 1.0, 0.0, 0.0, 1.0,
+    ]), 2.0, false))
+    putBguGeometry(three.mergeVertices(guv), mut out, mut cursor)
+
+    let gm = three.BufferGeometry.new()
+    let _ = gm.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.00001, 0.0, 0.0]), 3.0, false))
+    let _ = gm.setAttribute("normal", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 3.0, false))
+    let _ = gm.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 2.0, 1.0]))
+    let mp: Vec<three.BufferAttribute> = Vec.new()
+    mp.push(bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 4.0]), 3.0, false))
+    let mn: Vec<three.BufferAttribute> = Vec.new()
+    mn.push(bguAttrF32(bguList([0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]), 3.0, false))
+    let mm: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let _ = mm.insert("position", mp)
+    let _ = mm.insert("normal", mn)
+    let _ = gm.setMorphAttributes(mm)
+    putBguGeometry(three.mergeVertices(gm), mut out, mut cursor)
+
+    let ivals = bguF32Vec(bguList([
+        0.0, 0.0, 0.0, 0.0, 0.0,
+        1.0, 0.0, 0.0, 1.0, 0.0,
+        0.0, 1.0, 0.0, 0.0, 1.0,
+        0.00001, 0.0, 0.0, 0.0, 0.0,
+        1.0, 0.0, 0.0, 1.0, 0.0,
+        0.0, 1.0, 0.0, 0.0, 1.0,
+    ]))
+    let ib = three.InterleavedBuffer.new(ivals, 5.0)
+    let gint = three.BufferGeometry.new()
+    let _ = gint.setAttribute("position", three.InterleavedBufferAttribute.new(ib, 3.0, 0.0, false))
+    let _ = gint.setAttribute("uv", three.InterleavedBufferAttribute.new(ib, 2.0, 3.0, false))
+    let resInter = three.mergeVertices(gint)
+    putBguGeometry(resInter, mut out, mut cursor)
+    putBool(bguSameBuffer(resInter, "position", "uv"), mut out, mut cursor)
+
+    let gt = three.BufferGeometry.new()
+    let _ = gt.setAttribute("position", bguAttrF64(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]), 3.0))
+    let _ = gt.setAttribute("color", bguAttrU8(bguList([0.0, 0.0, 0.0, 255.0, 128.0, 64.0, 0.0, 0.0, 0.0]), 3.0, true))
+    putBguGeometry(three.mergeVertices(gt), mut out, mut cursor)
+
+    let go = three.BufferGeometry.new()
+    let _ = go.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.00001, 0.0, 0.0, 2.0, 0.0, 0.0]), 3.0, false))
+    putBguGeometry(three.mergeVertices(go), mut out, mut cursor)
+}
+
+priv fn bguPutOptAttr(a: Option<three.BufferAttribute>, mut out: [f64], mut cursor: u64) {
+    match a {
+        .None => putBool(false, mut out, mut cursor)
+        .Some(attr) => {
+            putBool(true, mut out, mut cursor)
+            putBguAttr(attr, mut out, mut cursor)
+        }
+    }
+}
+
+priv fn bguPutMorphed(m: three.MorphedAttributes, mut out: [f64], mut cursor: u64) {
+    putBguAttr(m.positionAttribute, mut out, mut cursor)
+    bguPutOptAttr(m.normalAttribute, mut out, mut cursor)
+    putBguAttr(m.morphedPositionAttribute, mut out, mut cursor)
+    bguPutOptAttr(m.morphedNormalAttribute, mut out, mut cursor)
+}
+
+priv fn bguMorphTargetsGeo(relative: bool, targets: u64) -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0]), 3.0, false))
+    let _ = g.setAttribute("normal", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 3.0, false))
+    let _ = g.setIndex(bguIdx([0.0, 1.0, 2.0, 2.0, 1.0, 3.0]))
+    let _ = g.setMorphTargetsRelative(relative)
+    let mp: Vec<three.BufferAttribute> = Vec.new()
+    let mn: Vec<three.BufferAttribute> = Vec.new()
+    for ti: u64 in 0..targets {
+        let d = (ti + 1u64).to_f64() * 0.5
+        mp.push(bguAttrF32(bguList([d, 0.0, 0.0, 0.0, d, 0.0, 0.0, 0.0, d, d, d, 0.0]), 3.0, false))
+        mn.push(bguAttrF32(bguList([0.0, d, 0.0, 0.0, 0.0, d, d, 0.0, 0.0, 0.0, d, d]), 3.0, false))
+    }
+    let mm: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let _ = mm.insert("position", mp)
+    let _ = mm.insert("normal", mn)
+    let _ = g.setMorphAttributes(mm)
+    g
+}
+
+priv fn bguMorphed(map: Option<Vec<f64>>, g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    let mesh = three.Mesh.new(g, .Some(three.MeshBasicMaterial.new()))
+    match map {
+        .Some(infl) => { three.Object3D.setMorphTargetInfluences(mesh, .Some(infl.clone())) }
+        .None => {}
+    }
+    let m = three.computeMorphedAttributes(mesh)
+    bguPutMorphed(m, mut out, mut cursor)
+}
+
+priv fn bguSkinnedGeo() -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]), 3.0, false))
+    let _ = g.setAttribute("normal", bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]), 3.0, false))
+    let si: Vec<u16> = Vec.filled(12u64, 0u16)
+    let _ = g.setAttribute("skinIndex", three.Uint16BufferAttribute.new(si, 4.0, false))
+    let _ = g.setAttribute("skinWeight", bguAttrF32(bguList([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]), 4.0, false))
+    let _ = g.setIndex(bguIdx([0.0, 1.0, 2.0]))
+    g
+}
+
+priv fn bguSkinnedMesh(g: three.BufferGeometry) -> three.Object3D {
+    let bone = three.Bone.new()
+    bone.position.x = 2.0
+    bone.position.y = 0.5
+    bone.position.z = 0.25
+    let bones: Vec<three.Object3D> = Vec.new()
+    bones.push(bone)
+    let invs: Vec<three.Matrix4> = Vec.new()
+    invs.push(three.Matrix4.new())
+    let skeleton = three.Skeleton.new(bones, invs)
+    let sm = three.SkinnedMesh.new(g, .Some(three.MeshBasicMaterial.new()))
+    three.Object3D.bind(sm, skeleton, .Some(three.Matrix4.new()))
+    bone.updateMatrixWorld(true)
+    sm
+}
+
+// computeMorphedAttributes: morphs relative and absolute, non-indexed, no normal, drawRange, skinned.
+priv fn bguOp11(mut out: [f64], mut cursor: u64) {
+    let infl: Vec<f64> = Vec.new()
+    infl.push(0.5)
+    bguMorphed(.Some(infl.clone()), bguMorphTargetsGeo(false, 1u64), mut out, mut cursor)
+
+    let infl2: Vec<f64> = Vec.new()
+    infl2.push(0.25)
+    infl2.push(0.75)
+    bguMorphed(.Some(infl2), bguMorphTargetsGeo(true, 2u64), mut out, mut cursor)
+
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0]), 3.0, false))
+    let mp: Vec<three.BufferAttribute> = Vec.new()
+    mp.push(bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 4.0, 0.0, 0.0, 5.0, 0.0, 0.0, 6.0]), 3.0, false))
+    let mm: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let _ = mm.insert("position", mp)
+    let _ = g.setMorphAttributes(mm)
+    bguMorphed(.Some(infl.clone()), g, mut out, mut cursor)
+
+    let gd = bguMorphTargetsGeo(false, 1u64)
+    gd.setDrawRange(3.0, 3.0)
+    bguMorphed(.Some(infl.clone()), gd, mut out, mut cursor)
+
+    bguMorphed(.None, bguMorphTargetsGeo(false, 1u64), mut out, mut cursor)
+
+    let infl01: Vec<f64> = Vec.new()
+    infl01.push(0.0)
+    infl01.push(1.0)
+    bguMorphed(.Some(infl01), bguMorphTargetsGeo(false, 2u64), mut out, mut cursor)
+
+    bguMorphed(.Some(infl.clone()), bguMorphTargetsGeo(false, 2u64), mut out, mut cursor)
+
+    let sm = bguSkinnedMesh(bguSkinnedGeo())
+    bguPutMorphed(three.computeMorphedAttributes(sm), mut out, mut cursor)
+
+    let smg = bguSkinnedGeo()
+    let smp: Vec<three.BufferAttribute> = Vec.new()
+    smp.push(bguAttrF32(bguList([0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 3.0]), 3.0, false))
+    let smm: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    let _ = smm.insert("position", smp)
+    let _ = smg.setMorphAttributes(smm)
+    let sm2 = bguSkinnedMesh(smg)
+    three.Object3D.setMorphTargetInfluences(sm2, .Some(infl.clone()))
+    bguPutMorphed(three.computeMorphedAttributes(sm2), mut out, mut cursor)
+}
+
+priv fn bguFoldGeo() -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), 3.0, false))
+    let _ = g.setIndex(bguIdx([0.0, 1.0, 2.0, 0.0, 3.0, 1.0]))
+    g
+}
+
+priv fn bguSplitFoldGeo() -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", bguAttrF32(bguList([
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.000001, 0.0, 0.0, 0.0, 0.0, 1.0, 1.000001, 0.0, 0.0,
+    ]), 3.0, false))
+    let _ = g.setIndex(bguIdx([0.0, 1.0, 2.0, 3.0, 4.0, 5.0]))
+    g
+}
+
+// toCreasedNormals: boxes, folds, tolerance, interleaved positions, degenerate faces.
+priv fn bguOp12(mut out: [f64], mut cursor: u64) {
+    putBguGeometry(three.toCreasedNormals(three.BoxGeometry.new(1.0, 1.0, 1.0)), mut out, mut cursor)
+    putBguGeometry(three.toCreasedNormals(three.BoxGeometry.new(1.0, 1.0, 1.0), 2.0), mut out, mut cursor)
+    putBguGeometry(three.toCreasedNormals(three.BoxGeometry.new(1.0, 1.0, 1.0), 2.0, 1e-9), mut out, mut cursor)
+    let nb = three.BoxGeometry.new(1.0, 1.0, 1.0).toNonIndexed()
+    putBguGeometry(three.toCreasedNormals(nb), mut out, mut cursor)
+    putBguGeometry(three.toCreasedNormals(bguFoldGeo()), mut out, mut cursor)
+    putBguGeometry(three.toCreasedNormals(bguFoldGeo(), 2.0), mut out, mut cursor)
+    putBguGeometry(three.toCreasedNormals(bguSplitFoldGeo(), 2.0), mut out, mut cursor)
+    putBguGeometry(three.toCreasedNormals(bguSplitFoldGeo(), 2.0, 1e-9), mut out, mut cursor)
+
+    let ivals = bguF32Vec(bguList([
+        0.0, 0.0, 0.0, 0.25, 0.5,
+        1.0, 0.0, 0.0, 0.75, 0.5,
+        0.0, 1.0, 0.0, 0.25, 0.25,
+        0.0, 0.0, 1.0, 0.5, 0.75,
+    ]))
+    let ib = three.InterleavedBuffer.new(ivals, 5.0)
+    let gint = three.BufferGeometry.new()
+    let _ = gint.setAttribute("position", three.InterleavedBufferAttribute.new(ib, 3.0, 0.0, false))
+    let _ = gint.setAttribute("uv", three.InterleavedBufferAttribute.new(ib, 2.0, 3.0, false))
+    let _ = gint.setIndex(bguIdx([0.0, 1.0, 2.0, 0.0, 3.0, 1.0]))
+    putBguGeometry(three.toCreasedNormals(gint, 2.0), mut out, mut cursor)
+
+    let deg = three.BufferGeometry.new()
+    let _ = deg.setAttribute("position", bguAttrF32(bguList([
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ]), 3.0, false))
+    putBguGeometry(three.toCreasedNormals(deg), mut out, mut cursor)
+}
