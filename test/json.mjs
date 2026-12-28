@@ -539,6 +539,7 @@ function shapeClip(clip) {
 
   const spot = new THREE.SpotLight(0x00ffdd, 3, 25, 0.6, 0.3, 1.2)
   spot.name = 'spot'
+  spot.map = envTex
   spot.position.set(0, 5, 0)
   spot.shadow.focus = 2
   spot.shadow.aspect = 1.5
@@ -832,7 +833,7 @@ function shapeClip(clip) {
       out.color = rgb(obj.color); out.intensity = obj.intensity
       if (obj.isHemisphereLight) out.groundColor = rgb(obj.groundColor)
       if (obj.isPointLight || obj.isSpotLight) { out.distance = obj.distance; out.decay = obj.decay }
-      if (obj.isSpotLight) { out.angle = obj.angle; out.penumbra = obj.penumbra }
+      if (obj.isSpotLight) { out.angle = obj.angle; out.penumbra = obj.penumbra; out.map = obj.map ? obj.map.uuid : 'none' }
       if (obj.isRectAreaLight) { out.width = obj.width; out.height = obj.height }
       if (obj.isDirectionalLight || obj.isSpotLight) {
         const targetUuid = obj.target.uuid
