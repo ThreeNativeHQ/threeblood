@@ -15,6 +15,7 @@ priv const V_DEPTH: u32 = 64
 priv const V_LINEAR: u32 = 128
 priv const V_MULTISAMPLE: u32 = 256
 priv const V_POOLED: u32 = 512
+priv const V_REVERSED: u32 = 1024
 // The count of cascades starts here.
 priv const V_CASCADES: u32 = 12
 
@@ -244,7 +245,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
         let format = if key & V_LINEAR != 0 { "canvas" } else { "canvas-srgb" }
         let blend: Option<gpu.BlendState> = if key & V_TRANSPARENT != 0 { gpu.blending(NormalBlending, false) } else { Option.None }
         gpu.createRenderPipeline(all, buffers.view_of(), attributes.view_of(), [gpu.ColorTargetState { format, blend }],
-            vertex: module, fragment: module, cullMode: "back", depthFormat: "depth24plus", sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
+            vertex: module, fragment: module, cullMode: "back", depthFormat: "depth24plus", depthCompare: if key & V_REVERSED != 0 { "greater-equal" } else { "less-equal" }, sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
     }
     Pipe { key: number, pipeline, module, layouts, words, slots, textures }
 }
@@ -341,6 +342,7 @@ fn GpuCache.openShadow(mut c: GpuCache, size: u32, count: u32) {
     c.dropShadow()
     let map = gpu.createTexture(width: size, height: size, depthOrArrayLayers: count, format: "depth32float", usage: gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.RENDER_ATTACHMENT)
     for layer: u32 in 0..count { c.shadowViews.push(map.createView(dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1)) }
+    if c.sources.len() == 0 { c.sources = [Source {}, Source {}] }
     c.sources[SOURCE_SHADOW.to_u64()] = Source { view: map.createView(dimension: "2d-array"), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear", compare: "less-equal") }
     c.shadowMap = map
     c.shadowSize = size

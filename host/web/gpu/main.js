@@ -28,7 +28,7 @@ async function openDevice() {
 
 async function start() {
   await openDevice()
-  const app = await open(innerWidth, innerHeight, close)
+  const app = await open(innerWidth, innerHeight, close, performance.now())
   if (app.stress) window.stress = app.stress
   const exec = executor(device, canvas, app.memory, app.push, show)
   device.onuncapturederror = event => exec.fault(event.error)
@@ -88,7 +88,7 @@ async function startThreads() {
     if (!packets) settle.reject(error)
     else if (!stopped) fail(error)
   }
-  worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close })
+  worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close, time: performance.now() })
   await waiting
   input(canvas, push)
   assets(push)

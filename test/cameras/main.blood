@@ -1,0 +1,367 @@
+// Camera programs of test/cameras.mjs in Blood. Every step has the same step in r188.
+namespace cameras_test
+pub fn root() {}
+
+struct Trace { list: Vec<f64> }
+priv fn number(mut t: Trace, value: f64) { t.list.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.list.push(if value { 1.0 } else { 0.0 }) }
+priv fn text(mut t: Trace, value: str) {
+    t.list.push(value.len.to_f64())
+    for i: u64 in 0..value.len { t.list.push(value.byte(i).to_f64()) }
+}
+priv fn vector2(mut t: Trace, v: three.Vector2) { t.list.push(v.x); t.list.push(v.y) }
+priv fn vector3(mut t: Trace, v: three.Vector3) { t.list.push(v.x); t.list.push(v.y); t.list.push(v.z) }
+priv fn turn(mut t: Trace, q: three.Quaternion) {
+    t.list.push(q.x); t.list.push(q.y); t.list.push(q.z); t.list.push(q.w)
+}
+priv fn matrix(mut t: Trace, m: three.Matrix4) { for i: u64 in 0..16 { t.list.push(m.elements[i]) } }
+priv fn coordinate(mut t: Trace, value: Option<u32>) {
+    if value is .Some(v) { number(mut t, v.to_f64()) } else { number(mut t, -1.0) }
+}
+priv fn write(mut t: Trace, mut out: [f64]) -> u64 {
+    assert t.list.len() <= out.len
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+// input: 0..3 position, 3..6 rotation xyz, 6..9 scale, 9 fov, 10 aspect, 11 near, 12 far,
+// 13 zoom, 14 focus, 15 filmGauge, 16 filmOffset, 17 fullWidth, 18 fullHeight, 19 offsetX,
+// 20 offsetY, 21 viewWidth, 22 viewHeight, 23 ortho left, 24 right, 25 top, 26 bottom,
+// 27 ortho zoom, 28..32 viewport xyzw, 32 view distance, 33 focal length.
+@export("camera")
+pub fn camera(input: [f64], mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    perspective(mut t, input)
+    orthographic(mut t, input)
+    arrayCamera(mut t, input)
+    cubeCamera(mut t, input)
+    stereoCamera(mut t, input)
+    baseCamera(mut t)
+    write(mut t, mut out)
+}
+
+priv fn perspective(mut t: Trace, d: [f64]) {
+    let camera = three.PerspectiveCamera.new(d[9], d[10], d[11], d[12])
+    text(mut t, camera.type)
+    flag(mut t, camera.isCamera)
+    flag(mut t, camera.isPerspectiveCamera)
+    flag(mut t, camera.isOrthographicCamera)
+    flag(mut t, camera.isArrayCamera)
+    coordinate(mut t, camera.coordinateSystem)
+    flag(mut t, camera.reversedDepth)
+    camera.zoom = d[13]
+    camera.focus = d[14]
+    camera.filmGauge = d[15]
+    camera.filmOffset = d[16]
+    camera.updateProjectionMatrix()
+    number(mut t, camera.fov)
+    number(mut t, camera.aspect)
+    number(mut t, camera.near)
+    number(mut t, camera.far)
+    number(mut t, camera.zoom)
+    number(mut t, camera.focus)
+    number(mut t, camera.filmGauge)
+    number(mut t, camera.filmOffset)
+    matrix(mut t, camera.projectionMatrix)
+    matrix(mut t, camera.projectionMatrixInverse)
+    number(mut t, camera.getFilmWidth())
+    number(mut t, camera.getFilmHeight())
+    number(mut t, camera.getFocalLength())
+    number(mut t, camera.getEffectiveFOV())
+    flag(mut t, camera.view == null)
+    camera.setViewOffset(d[17], d[18], d[19], d[20], d[21], d[22])
+    number(mut t, camera.aspect)
+    flag(mut t, camera.view.enabled)
+    number(mut t, camera.view.fullWidth)
+    number(mut t, camera.view.fullHeight)
+    number(mut t, camera.view.offsetX)
+    number(mut t, camera.view.offsetY)
+    number(mut t, camera.view.width)
+    number(mut t, camera.view.height)
+    matrix(mut t, camera.projectionMatrix)
+    matrix(mut t, camera.projectionMatrixInverse)
+    let minTarget = three.Vector2.new()
+    let maxTarget = three.Vector2.new()
+    camera.getViewBounds(d[32], minTarget, maxTarget)
+    vector2(mut t, minTarget)
+    vector2(mut t, maxTarget)
+    let size = three.Vector2.new()
+    let _ = camera.getViewSize(d[32], size)
+    vector2(mut t, size)
+    camera.clearViewOffset()
+    flag(mut t, camera.view == null)
+    flag(mut t, camera.view.enabled)
+    matrix(mut t, camera.projectionMatrix)
+    camera.setFocalLength(d[33])
+    number(mut t, camera.fov)
+    matrix(mut t, camera.projectionMatrix)
+    camera.viewport = three.Vector4.new(d[28], d[29], d[30], d[31])
+    flag(mut t, camera.viewport == null)
+    number(mut t, camera.viewport.x)
+    number(mut t, camera.viewport.y)
+    number(mut t, camera.viewport.z)
+    number(mut t, camera.viewport.w)
+    camera.viewport = null
+    flag(mut t, camera.viewport == null)
+    camera.coordinateSystem = three.WebGPUCoordinateSystem
+    camera.updateProjectionMatrix()
+    matrix(mut t, camera.projectionMatrix)
+    matrix(mut t, camera.projectionMatrixInverse)
+    camera.coordinateSystem = three.WebGLCoordinateSystem
+    camera.position.set(d[0], d[1], d[2])
+    camera.rotation.set(d[3], d[4], d[5])
+    camera.scale.set(d[6], d[7], d[8])
+    camera.updateMatrixWorld(true)
+    matrix(mut t, camera.matrixWorld)
+    matrix(mut t, camera.matrixWorldInverse)
+    camera.lookAt(d[0] + 1.0, d[1] - 0.5, d[2] - 2.0)
+    camera.updateMatrixWorld(true)
+    turn(mut t, camera.quaternion)
+    matrix(mut t, camera.matrixWorld)
+    let direction = three.Vector3.new()
+    let _ = camera.getWorldDirection(direction)
+    vector3(mut t, direction)
+    let copy = camera.clone()
+    camera.fov = 30.0
+    camera.zoom = 2.5
+    camera.updateProjectionMatrix()
+    copy.updateProjectionMatrix()
+    text(mut t, copy.type)
+    number(mut t, copy.fov)
+    number(mut t, copy.zoom)
+    number(mut t, copy.focus)
+    number(mut t, copy.filmGauge)
+    number(mut t, copy.filmOffset)
+    number(mut t, copy.aspect)
+    number(mut t, copy.near)
+    number(mut t, copy.far)
+    matrix(mut t, copy.projectionMatrix)
+    coordinate(mut t, copy.coordinateSystem)
+    flag(mut t, copy.view == null)
+    matrix(mut t, copy.matrixWorldInverse)
+}
+
+priv fn orthographic(mut t: Trace, d: [f64]) {
+    let camera = three.OrthographicCamera.new(d[23], d[24], d[25], d[26], d[11], d[12])
+    text(mut t, camera.type)
+    flag(mut t, camera.isCamera)
+    flag(mut t, camera.isOrthographicCamera)
+    flag(mut t, camera.isPerspectiveCamera)
+    coordinate(mut t, camera.coordinateSystem)
+    flag(mut t, camera.reversedDepth)
+    camera.zoom = d[27]
+    camera.updateProjectionMatrix()
+    number(mut t, camera.left)
+    number(mut t, camera.right)
+    number(mut t, camera.top)
+    number(mut t, camera.bottom)
+    number(mut t, camera.near)
+    number(mut t, camera.far)
+    number(mut t, camera.zoom)
+    matrix(mut t, camera.projectionMatrix)
+    matrix(mut t, camera.projectionMatrixInverse)
+    flag(mut t, camera.view == null)
+    camera.setViewOffset(d[17], d[18], d[19], d[20], d[21], d[22])
+    flag(mut t, camera.view.enabled)
+    number(mut t, camera.view.fullWidth)
+    number(mut t, camera.view.fullHeight)
+    number(mut t, camera.view.offsetX)
+    number(mut t, camera.view.offsetY)
+    number(mut t, camera.view.width)
+    number(mut t, camera.view.height)
+    matrix(mut t, camera.projectionMatrix)
+    matrix(mut t, camera.projectionMatrixInverse)
+    camera.clearViewOffset()
+    flag(mut t, camera.view.enabled)
+    matrix(mut t, camera.projectionMatrix)
+    camera.coordinateSystem = three.WebGPUCoordinateSystem
+    camera.updateProjectionMatrix()
+    matrix(mut t, camera.projectionMatrix)
+    camera.position.set(d[0], d[1], d[2])
+    camera.rotation.set(d[3], d[4], d[5])
+    camera.scale.set(d[6], d[7], d[8])
+    camera.updateMatrixWorld(true)
+    matrix(mut t, camera.matrixWorld)
+    matrix(mut t, camera.matrixWorldInverse)
+}
+
+priv fn arrayCamera(mut t: Trace, d: [f64]) {
+    let left = three.PerspectiveCamera.new(d[9], d[10], d[11], d[12])
+    let right = three.PerspectiveCamera.new(d[9] * 0.5 + 15.0, d[10] * 0.5, d[11], d[12])
+    let list: Vec<three.Object3D> = Vec.new()
+    list.push(left)
+    list.push(right)
+    let camera = three.ArrayCamera.new(list)
+    text(mut t, camera.type)
+    flag(mut t, camera.isArrayCamera)
+    flag(mut t, camera.isMultiViewCamera)
+    flag(mut t, camera.isCamera)
+    flag(mut t, camera.isPerspectiveCamera)
+    flag(mut t, camera.perCameraFrustumCulled)
+    number(mut t, camera.cameras.len().to_f64())
+    flag(mut t, camera.cameras[0] == left)
+    flag(mut t, camera.cameras[1] == right)
+    flag(mut t, camera.cameras[0] == right)
+    camera.perCameraFrustumCulled = true
+    flag(mut t, camera.perCameraFrustumCulled)
+    number(mut t, camera.fov)
+    number(mut t, camera.aspect)
+    coordinate(mut t, camera.coordinateSystem)
+    camera.position.set(d[0], d[1], d[2])
+    camera.rotation.set(d[3], d[4], d[5])
+    camera.updateMatrixWorld(true)
+    matrix(mut t, camera.matrixWorld)
+    matrix(mut t, left.matrixWorld)
+    matrix(mut t, right.matrixWorld)
+    flag(mut t, camera.getObjectByProperty("isArrayCamera", true) == camera)
+    let single = three.PerspectiveCamera.new()
+    flag(mut t, single.getObjectByProperty("isArrayCamera", true) == null)
+    let empty = three.ArrayCamera.new()
+    number(mut t, empty.cameras.len().to_f64())
+    text(mut t, empty.type)
+    let clone = camera.clone()
+    number(mut t, clone.cameras.len().to_f64())
+    flag(mut t, clone.isArrayCamera)
+    flag(mut t, clone.perCameraFrustumCulled)
+    let one: Vec<three.Object3D> = [right]
+    clone.cameras = one
+    number(mut t, camera.cameras.len().to_f64())
+    let kept = three.ArrayCamera.new(one)
+    kept.viewport = .Some(three.Vector4.new(1.0, 2.0, 3.0, 4.0))
+    kept.perCameraFrustumCulled = true
+    let _ = kept.copy(empty)
+    number(mut t, kept.cameras.len().to_f64())
+    flag(mut t, kept.cameras[0] == right)
+    flag(mut t, kept.perCameraFrustumCulled)
+    number(mut t, if kept.viewport is .Some(v) { v.z } else { -1.0 })
+    kept.cameras = list
+    number(mut t, empty.cameras.len().to_f64())
+}
+
+priv fn cubeCamera(mut t: Trace, d: [f64]) {
+    let camera = three.CubeCamera.new(d[11], d[12], 1234)
+    text(mut t, camera.type)
+    flag(mut t, camera.isCamera)
+    flag(mut t, camera.isPerspectiveCamera)
+    coordinate(mut t, camera.coordinateSystem)
+    number(mut t, camera.renderTarget.to_f64())
+    number(mut t, camera.activeMipmapLevel)
+    number(mut t, camera.children.length.to_f64())
+    for child in camera.children {
+        text(mut t, child.type)
+        number(mut t, child.fov)
+        number(mut t, child.aspect)
+        number(mut t, child.near)
+        number(mut t, child.far)
+        number(mut t, child.layers.mask.to_f64())
+        flag(mut t, child.matrixAutoUpdate)
+    }
+    camera.activeMipmapLevel = 2
+    number(mut t, camera.activeMipmapLevel)
+    camera.coordinateSystem = three.WebGLCoordinateSystem
+    camera.updateCoordinateSystem()
+    coordinate(mut t, camera.coordinateSystem)
+    for child in camera.children {
+        number(mut t, child.layers.mask.to_f64())
+        vector3(mut t, child.up)
+        turn(mut t, child.quaternion)
+        matrix(mut t, child.matrixWorld)
+    }
+    camera.layers.enable(2)
+    camera.coordinateSystem = three.WebGPUCoordinateSystem
+    camera.updateCoordinateSystem()
+    coordinate(mut t, camera.coordinateSystem)
+    for child in camera.children {
+        number(mut t, child.layers.mask.to_f64())
+        vector3(mut t, child.up)
+        turn(mut t, child.quaternion)
+        matrix(mut t, child.matrixWorld)
+    }
+}
+
+priv fn stereoCamera(mut t: Trace, d: [f64]) {
+    let camera = three.PerspectiveCamera.new(d[9], d[10], d[11], d[12])
+    camera.zoom = d[13]
+    camera.focus = d[14]
+    camera.position.set(d[0], d[1], d[2])
+    camera.rotation.set(d[3], d[4], d[5])
+    camera.scale.set(d[6], d[7], d[8])
+    camera.updateMatrixWorld(true)
+    camera.updateProjectionMatrix()
+    let stereo = three.StereoCamera.new()
+    text(mut t, stereo.type)
+    number(mut t, stereo.aspect)
+    number(mut t, stereo.eyeSep)
+    let left = stereo.cameraL
+    let right = stereo.cameraR
+    for eye in [left, right] {
+        text(mut t, eye.type)
+        number(mut t, eye.fov)
+        number(mut t, eye.aspect)
+        number(mut t, eye.near)
+        number(mut t, eye.far)
+        number(mut t, eye.zoom)
+        number(mut t, eye.layers.mask.to_f64())
+        flag(mut t, eye.matrixAutoUpdate)
+    }
+    stereo.aspect = d[10]
+    stereo.eyeSep = d[13] * 0.1
+    stereo.update(camera)
+    matrix(mut t, left.projectionMatrix)
+    matrix(mut t, right.projectionMatrix)
+    matrix(mut t, left.matrix)
+    matrix(mut t, right.matrix)
+    flag(mut t, left.matrixWorldNeedsUpdate)
+    flag(mut t, right.matrixWorldNeedsUpdate)
+    left.updateMatrixWorld()
+    right.updateMatrixWorld()
+    matrix(mut t, left.matrixWorld)
+    matrix(mut t, right.matrixWorld)
+    camera.focus = d[14] * 1.5
+    stereo.update(camera)
+    matrix(mut t, left.projectionMatrix)
+    matrix(mut t, right.projectionMatrix)
+    camera.updateMatrixWorld(true)
+    camera.zoom = d[13] * 1.25
+    stereo.eyeSep = d[13] * 0.2
+    stereo.update(camera)
+    matrix(mut t, left.projectionMatrix)
+    matrix(mut t, right.projectionMatrix)
+    matrix(mut t, left.matrix)
+    matrix(mut t, right.matrix)
+    vector3(mut t, three.Vector3.new(left.matrixWorld.elements[12], left.matrixWorld.elements[13], left.matrixWorld.elements[14]))
+}
+
+priv fn baseCamera(mut t: Trace) {
+    let camera = three.Camera.new()
+    text(mut t, camera.type)
+    flag(mut t, camera.isCamera)
+    flag(mut t, camera.isPerspectiveCamera)
+    flag(mut t, camera.isOrthographicCamera)
+    coordinate(mut t, camera.coordinateSystem)
+    flag(mut t, camera.reversedDepth)
+    matrix(mut t, camera.projectionMatrix)
+    matrix(mut t, camera.projectionMatrixInverse)
+    matrix(mut t, camera.matrixWorldInverse)
+    flag(mut t, camera.viewport == null)
+    camera.viewport = three.Vector4.new(1.0, 2.0, 3.0, 4.0)
+    number(mut t, camera.viewport.z)
+    camera.viewport = null
+    flag(mut t, camera.viewport == null)
+}
+
+// Makes and disposes ArrayCameras with a list, a clone and a copy.
+@export("cycle")
+pub fn cycle(count: u64) {
+    let view = three.PerspectiveCamera.new()
+    for _i: u64 in 0..count {
+        let list: Vec<three.Object3D> = [view, view]
+        let camera = three.ArrayCamera.new(list)
+        let clone = camera.clone()
+        clone.cameras = list
+        let _ = clone.copy(camera)
+        clone.dispose()
+        camera.dispose()
+    }
+    view.dispose()
+}

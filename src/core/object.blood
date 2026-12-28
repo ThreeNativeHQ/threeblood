@@ -23,6 +23,8 @@ priv struct Extra {
     joint: u32 = 0
     // The number plus one of the material copy that a mesh with render callbacks draws with.
     own: u32 = 0
+    // The skeleton rig that a skinned mesh keeps after it leaves its GLTF group.
+    rig: u64 = 0
 }
 
 @inline priv fn hasExtra(o: Object3D) -> bool { get64(cell(o, EXTRA, 8)) != 0 }
@@ -37,14 +39,17 @@ priv fn dropRecords(o: Object3D) {
     if hasExtra(o) {
         let own = extra(o).edit { e => e.own }
         if own != 0 { release(OWN_GONE, (own-1).to_u64()) }
+        let rig = extra(o).edit { e => e.rig }
+        if rig != 0 { releaseRig(std.web.Ref.from_id<Rig>(rig)) }
         extra(o).free()
     }
     let part = get64(cell(o, PART, 8))
     if part == 0 { return }
-    if hasState(o, SKELETON) { rigOf(o).free() }
+    if hasState(o, SKELETON) { releaseRig(rigOf(o)) }
     else if hasState(o, INSTANCED) { dropInstances(part) }
     else if hasState(o, DIRECTIONAL) { dropLight(part) }
     else if hasState(o, LEVELS) { dropLevels(part) }
+    else if hasState(o, CAMERA) { dropCamera(part) }
     else { std.web.drop(part) }
 }
 
@@ -91,7 +96,13 @@ pub fn Object3D.type(object: Object3D) -> str {
     }
     let state = get32(cell(object, STATE, 4))
     if state & SCENE != 0 { "Scene" } else if state & GROUP != 0 { "Group" } else if state & SKINNED != 0 { "SkinnedMesh" }
-    else if state & MESH != 0 { "Mesh" } else if state & BONE != 0 { "Bone" } else if state & CAMERA != 0 { "PerspectiveCamera" }
+    else if state & MESH != 0 { "Mesh" } else if state & BONE != 0 { "Bone" }
+    else if state & CUBE != 0 { "CubeCamera" }
+    else if state & CAMERA != 0 {
+        // r188 ArrayCamera extends PerspectiveCamera and leaves its type as PerspectiveCamera.
+        if state & ORTHO != 0 { "OrthographicCamera" }
+        else if state & PERSPECTIVE != 0 { "PerspectiveCamera" } else { "Camera" }
+    }
     else if state & AMBIENT != 0 { "AmbientLight" } else if state & DIRECTIONAL != 0 { "DirectionalLight" }
     else if state & LEVELS != 0 { "LOD" } else { "Object3D" }
 }
@@ -372,6 +383,8 @@ priv fn property(o: Object3D, name: str) -> Property {
     // r188 gives an is... property only to nodes of that kind.
     let kind = if name == "isScene" { SCENE } else if name == "isGroup" { GROUP } else if name == "isMesh" { MESH } else if name == "isInstancedMesh" { INSTANCED }
         else if name == "isSkinnedMesh" { SKINNED } else if name == "isBone" { BONE } else if name == "isCamera" { CAMERA }
+        else if name == "isArrayCamera" { ARRAY } else if name == "isPerspectiveCamera" { PERSPECTIVE }
+        else if name == "isOrthographicCamera" { ORTHO }
         else if name == "isLight" { AMBIENT | DIRECTIONAL } else if name == "isLOD" { LEVELS } else { 0u32 }
     if kind != 0 && hasState(o, kind) { .Switch { value: true } } else { .Absent }
 }
@@ -566,11 +579,14 @@ pub fn Object3D.duplicate(object: Object3D, recursive: bool = true) -> Object3D 
 priv fn openPart(o: Object3D, kind: u32) {
     if kind & SCENE != 0 { openScene(o) }
     else if kind & INSTANCED != 0 { openInstances(o, 0) }
+    else if kind & CUBE != 0 { openCube(o) }
     else if kind & CAMERA != 0 { openCamera(o) }
     else if kind & (AMBIENT | DIRECTIONAL) != 0 { openLight(o) }
     else if kind & LEVELS != 0 { openLevels(o) }
 }
 pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = true) -> Object3D {
+    let oldRig = if hasExtra(object) { extra(object).edit { e => e.rig } } else { 0 }
+    let newRig = if hasExtra(source) { extra(source).edit { e => e.rig } } else { 0 }
     if hasExtra(source) {
         let from = extra(source).edit { e => e.clone() }
         extra(object).edit { e =>
@@ -581,13 +597,19 @@ pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = t
             e.gltfMesh = from.gltfMesh
             e.gltfSkin = from.gltfSkin
             e.joint = from.joint
+            e.rig = from.rig
         }
     } else if hasExtra(object) {
         extra(object).edit { e =>
             e.name = ""
             e.animations.clear()
             e.userData = std.json.Value.Null
+            e.rig = 0
         }
+    }
+    if oldRig != newRig {
+        if oldRig != 0 { releaseRig(std.web.Ref.from_id<Rig>(oldRig)) }
+        if newRig != 0 { retainRig(std.web.Ref.from_id<Rig>(newRig)) }
     }
     object.up().put(source.up().get())
     object.position().put(source.position().get())
@@ -626,6 +648,7 @@ priv fn copyKind(o: Object3D, source: Object3D) {
     if to == 0 || from == 0 || to == from { return }
     if hasState(o, SCENE) && hasState(source, SCENE) { copyScene(to, from) }
     else if hasState(o, INSTANCED) && hasState(source, INSTANCED) { copyInstances(to, from) }
+    else if hasState(o, CUBE) && hasState(source, CUBE) { copyCube(to, from) }
     else if hasState(o, CAMERA) && hasState(source, CAMERA) { copyCamera(to, from) }
     else if hasState(o, AMBIENT | DIRECTIONAL) && hasState(source, AMBIENT | DIRECTIONAL) { copyLight(to, from) }
 }
