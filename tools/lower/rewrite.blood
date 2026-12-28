@@ -95,6 +95,14 @@ fn Work.fit(w: Work, move out: Out, want: str) -> Out {
         pieces.push(text(")"))
         return Out { pieces, ty: want.clone() }
     }
+    // A property that can be null in the place of a value: null is an error there, as in r188.
+    let held = option(o.ty)
+    if held != "" && (held == want || w.table.valueOf(held) == want) {
+        let pieces: Vec<Piece> = [text("three.present(")]
+        append(mut pieces, o.pieces)
+        pieces.push(text(")"))
+        return w.fit(Out { pieces, ty: held }, want)
+    }
     let value = w.table.valueOf(o.ty)
     if value != "" && (value == want || want == "*") {
         o.pieces.push(text(".get()"))
@@ -112,8 +120,10 @@ fn Work.open(w: Work, move base: Out, name: str) -> Out {
     let o = move base
     let inner = option(o.ty)
     if inner == "" { return o }
-    if name != "" && !w.table.has(inner, name) && !w.table.has(inner, "duplicate") && w.table.valueOf(inner) == "" { return o }
-    if name == "" && !w.table.has(inner, "at") { return o }
+    let list = head(inner) == "Vec" || head(inner) == "Map"
+    if name == "" && !list && !w.table.has(inner, "at") { return o }
+    if name != "" && !(list && (name == "len" || name == "get")) && w.table.field(inner, name) is .None &&
+        !w.table.has(inner, name) && !w.table.has(inner, "duplicate") && w.table.valueOf(inner) == "" { return o }
     let pieces: Vec<Piece> = [text("three.present(")]
     append(mut pieces, o.pieces)
     pieces.push(text(")"))
@@ -163,6 +173,24 @@ fn Work.read(w: Work, move base: Out, name: str, between: Vec<Piece>) -> Out {
     Out { pieces: move b.pieces, place: b.place }
 }
 
+// Blood makes a new function value at each place that names a function, so removeEventListener does not find
+// the listener. Every use of an app listener reads its one value from the function that main.blood adds.
+fn Work.reference(w: Work, from: u64, to: u64, path: str, ty: str) -> Out {
+    let listener = ty == LISTENER && (w.table.listeners.contains("${w.ns}.$path") || w.table.listeners.contains(path))
+    Out { pieces: if listener { [piece(from, to), text("__listener()")] } else { [piece(from, to)] }, ty: ty.clone(), plain: true }
+}
+
+// The last expression of a block. Blood returns its value. r188 callbacks and statements drop it.
+fn Work.last(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, stmt: bool) -> Out {
+    let v = w.emit(t, id, want, stmt)
+    let called = t.exprs[id.index()].kind is .DotCall { .. } || t.exprs[id.index()].kind is .Call { .. }
+    if stmt && called && v.ty != "()" && v.ty != "" {
+        v.pieces = joined([text("let _ = ")], v.pieces)
+        v.ty = "()"
+    }
+    v
+}
+
 fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, stmt: bool) -> Out {
     let from = lo(t, id)
     let to = hi(t, id)
@@ -180,7 +208,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             if w.find(name) is .Some(ty) { return Out { pieces: [if from == to { text(name) } else { piece(from, to) }], ty, place: true, plain: true } }
             if name == "null" { return Out { pieces: [text(".None")], ty: "none" } }
             let known = w.table.values.get_cloned("${w.ns}.$name") ?? functionType(w.fun(name))
-            Out { pieces: [piece(from, to)], ty: known, plain: true }
+            w.reference(from, to, name, known)
         }
         .Field { base, name } => {
             let path = w.path(t, id)
@@ -188,7 +216,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
                 let known = w.table.values.get_cloned(path) ?? w.table.values.get_cloned("${w.ns}.$path") ?? functionType(w.fun(path))
                 // A constant struct: CONFIG.camera.fov.
                 if known == "" { if w.fieldOfConstant(t, base, name) is .Some(ty) { known = ty } }
-                return Out { pieces: [piece(from, to)], ty: known, plain: true }
+                return w.reference(from, to, path, known)
             }
             let b = w.emit(t, base, "", false)
             let start = lo(t, base)
@@ -225,6 +253,12 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             let r = w.emit(t, rhs, if compares || logic { "" } else { number }, false)
             if (l.ty == "f64" || l.ty == "f32") && r.ty == "int" { r = w.emit(t, rhs, l.ty, false) }
             else if (r.ty == "f64" || r.ty == "f32") && l.ty == "int" { l = w.emit(t, lhs, r.ty, false) }
+            // x == null is a test of the variant, because Eq is not known for every type.
+            if (op is .Eq || op is .Ne) && r.ty == "none" {
+                let pieces = joined([text(if op is .Eq { "(" } else { "!(" })], l.pieces)
+                pieces.push(text(" is .None)"))
+                return Out { pieces, ty: "bool" }
+            }
             // cube.parent == scene compares a property that can be null with a value.
             if op is .Eq || op is .Ne {
                 if option(l.ty) != "" && r.ty != "" { r = w.fit(move r, l.ty) } else if option(r.ty) != "" && l.ty != "" { l = w.fit(move l, r.ty) }
@@ -239,7 +273,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
         .DotCall { recv, member, args, type_args, member_hi } => w.call(t, id, recv, member, member_hi.to_u64(), args, type_args, want, stmt)
         .Call { callee, args, .. } => {
             let path = w.path(t, callee)
-            let c = w.emit(t, callee, "", false)
+            let c = if path != "" { verbatim(t, callee, functionType(w.fun(path))) } else { w.emit(t, callee, "", false) }
             let f: Option<Fun> = if path != "" { w.fun(path) } else { .None }
             if f is .None {
                 let made = Fun { params: Vec.new(), ret: callResult(c.ty), generics: Vec.new() }
@@ -296,7 +330,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             let v = w.value(t, value, declared)
             let kept = w.vars.len()
             w.bind(name, if declared != "" { declared } else { v.ty })
-            let rest = w.emit(t, body, want, stmt)
+            let rest = w.last(t, body, want, stmt)
             w.vars.truncate(kept)
             if name.starts_with("__idx") { return Out { pieces: joined(joined([text("{ let $name = ")], v.pieces), joined([text("; ")], joined(rest.pieces, [text(" }")]))), ty: rest.ty } }
             Out { pieces: build(from, to, [Splice { lo: lo(t, value), hi: hi(t, value), pieces: v.pieces.clone() }, Splice { lo: lo(t, body), hi: hi(t, body), pieces: rest.pieces.clone() }]), ty: rest.ty }
@@ -311,7 +345,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             }
             let kept = w.vars.len()
             w.bindPattern(t, pat, if declared != "" { declared } else { v.ty })
-            let rest = w.emit(t, body, want, stmt)
+            let rest = w.last(t, body, want, stmt)
             w.vars.truncate(kept)
             parts.push(Splice { lo: lo(t, body), hi: hi(t, body), pieces: rest.pieces.clone() })
             Out { pieces: build(from, to, parts), ty: rest.ty }
@@ -325,13 +359,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             }
             let ty = "()"
             if tail is .Some(last) {
-                let v = w.emit(t, last, want, stmt)
-                let called = t.exprs[last.index()].kind is .DotCall { .. } || t.exprs[last.index()].kind is .Call { .. }
-                if stmt && called && v.ty != "()" && v.ty != "" {
-                    // Blood returns the last value of a block. r188 callbacks and statements drop it.
-                    v.pieces = joined([text("let _ = ")], v.pieces)
-                    v.ty = "()"
-                }
+                let v = w.last(t, last, want, stmt)
                 if !stmt { v = w.fit(move v, want) }
                 ty = v.ty.clone()
                 parts.push(Splice { lo: lo(t, last), hi: hi(t, last), pieces: v.pieces.clone() })

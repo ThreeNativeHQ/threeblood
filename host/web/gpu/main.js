@@ -1,4 +1,5 @@
 import { replay } from './replay.js'
+import { named } from './trap.js'
 
 // ponytail: fixed 1 MiB frame, about 12,000 draws. Grow it when a scene needs more.
 const capacity = 1 << 18
@@ -19,7 +20,7 @@ async function start() {
 
   const module = await WebAssembly.compileStreaming(fetch('./app.wasm'))
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
-  const { exports: wasm } = await WebAssembly.instantiate(module)
+  const wasm = named((await WebAssembly.instantiate(module)).exports)
   wasm.__wasm_call_ctors()
   const output = wasm.blood_alloc(capacity * 4, 16) >>> 0
   if (!output) throw Error('Frame allocation failed')

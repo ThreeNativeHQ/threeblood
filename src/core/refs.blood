@@ -111,20 +111,23 @@ pub fn QuaternionRef.put(q: QuaternionRef, value: Quaternion) { let _ = q.set(va
 
 // bits says what a write makes stale.
 @derive(Copy, Eq) pub struct Matrix4Ref { priv at: u64, priv flags: u64, priv bits: u32 }
-@derive(Copy, Eq) pub struct Elements { priv at: u64, priv flags: u64, priv bits: u32 }
-pub fn Matrix4Ref.elements(m: Matrix4Ref) -> Elements { Elements { at: m.at, flags: m.flags, bits: m.bits } }
+@derive(Copy, Eq) pub struct Elements { priv at: u64, priv flags: u64, priv bits: u32, priv count: u32 }
+pub fn Matrix4Ref.elements(m: Matrix4Ref) -> Elements { Elements { at: m.at, flags: m.flags, bits: m.bits, count: 16 } }
 pub fn Matrix4Ref.get(m: Matrix4Ref) -> Matrix4 { std.web.load<Matrix4>(m.at) }
 pub fn Matrix4Ref.put(m: Matrix4Ref, value: Matrix4) {
     std.web.store<M16>(m.at, M16 { e: value.elements })
     mark(m.flags, m.bits)
 }
-@inline(always) pub fn Elements.at(e: Elements, index: u64) -> f64 { assert index < 16; std.web.load<f64>(e.at+index*8) }
+@inline(always) pub fn Elements.at(e: Elements, index: u64) -> f64 { assert index < e.count.to_u64(); std.web.load<f64>(e.at+index*8) }
 pub fn Elements.setAt(e: Elements, index: u64, value: f64) {
-    assert index < 16
+    assert index < e.count.to_u64()
     std.web.store<f64>(e.at+index*8, value)
     mark(e.flags, e.bits)
 }
-pub fn Elements.length(e: Elements) -> u64 { 16 }
+pub fn Elements.length(e: Elements) -> u64 { e.count.to_u64() }
+
+@derive(Copy, Eq) pub struct Matrix3Ref { priv at: u64 }
+pub fn Matrix3Ref.elements(m: Matrix3Ref) -> Elements { Elements { at: m.at, flags: 0, bits: 0, count: 9 } }
 
 @derive(Copy, Eq) pub struct ColorRef { priv at: u64 }
 pub fn ColorRef.r(c: ColorRef) -> f64 { std.web.load<f64>(c.at) }
@@ -139,9 +142,9 @@ pub fn ColorRef.put(c: ColorRef, value: Color) {
 }
 
 // The value of an r188 property that can be null. Null here is the trap use_after_free, as a TypeError is in r188.
-pub fn present<T>(move value: Option<T>) -> T {
-    match move value {
-        .Some(found) => found,
+pub fn present<T: Clone>(value: Option<T>) -> T {
+    match value {
+        .Some(found) => found.clone(),
         .None => {
             std.web.stale()
             present<T>(.None)
