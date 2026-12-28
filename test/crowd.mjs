@@ -148,3 +148,13 @@ assert.equal(e.memory.buffer, memory, 'Wasm memory grew over 600 frames')
 timesFrame.sort()
 console.log(`crowd: 3 walkers matched r188 (max ${maxGolden.toExponential(1)}), update 60 steps max ${maxUpdate.toExponential(1)}, clone isolation, ${seen.size} meshes, 0 memory growth`)
 console.log(`one frame of 120 bodies (update, matrices, bones): p50 ${timesFrame[300].toFixed(3)} ms`)
+
+for (const use of [0, 1, 2]) {
+  const { exports: e } = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync('dist/crowd.wasm')))
+  e.__wasm_call_ctors()
+  const at = e.blood_alloc(mannequin.length, 16)
+  new Uint8Array(e.memory.buffer, at, mannequin.length).set(mannequin)
+  if (use) assert.throws(() => e.loose_bone(at, mannequin.length, use), WebAssembly.RuntimeError)
+  else assert.equal(e.loose_bone(at, mannequin.length, use), 1, 'A bone that left the tree must keep its place in the skeleton')
+}
+console.log('a removed bone stays in the skeleton as in r188, and a disposed bone stops the app')
