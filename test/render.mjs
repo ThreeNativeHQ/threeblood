@@ -11,7 +11,7 @@ export async function withTwoPassCube(run) {
   try {
     cpSync('examples/cube',cwd+'/cube',{recursive:true})
     const file=cwd+'/cube/main.blood'
-    const render='app.renderer.render(mut app.scene, mut app.camera)'
+    const render='app.renderer.render(app.scene, app.camera)'
     writeFileSync(file,readFileSync(file,'utf8').replace(render,render+'\n    '+render))
     execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})
     await run(cwd)
@@ -76,11 +76,11 @@ if(import.meta.filename===process.argv[1]) {
   try {
     cpSync('examples/cube',cwd+'/cube',{recursive:true})
     const file=cwd+'/cube/main.blood'
-    const render='app.renderer.render(mut app.scene, mut app.camera)'
-    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(color: 0xcc3311))
+    const render='app.renderer.render(app.scene, app.camera)'
+    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
     other.position.set(0.4, 0.3, 0.2)
     other.rotation.y = 0.5
-    scene.add(move other)
+    scene.add(other)
     scene.onBeforeRender = before
     scene.onAfterRender = after
     App { scene,`).replace(render,`app.scene.name = ""
@@ -88,14 +88,14 @@ if(import.meta.filename===process.argv[1]) {
     ${render}
     assert app.scene.name == "BABA"`)
     writeFileSync(file,source+`
-fn before(mut r: three.WebGPURenderer, mut scene: three.Object3D, mut camera: three.Object3D) {
+fn before(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
     assert camera.position.z == 2.0
     scene.name = if scene.name == "" { "B" } else if scene.name == "BA" { "BAB" } else { "error" }
     scene.children[1].visible = scene.name == "BAB"
     camera.fov = if scene.name == "BAB" { 60.0 } else { 75.0 }
     camera.updateProjectionMatrix()
 }
-fn after(mut r: three.WebGPURenderer, mut scene: three.Object3D, mut camera: three.Object3D) {
+fn after(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
     scene.name = if scene.name == "B" { "BA" } else if scene.name == "BAB" { "BABA" } else { "error" }
 }
 `)
@@ -109,22 +109,22 @@ if(import.meta.filename===process.argv[1]) {
   try {
     cpSync('examples/cube',cwd+'/cube',{recursive:true})
     const file=cwd+'/cube/main.blood'
-    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let front = three.Mesh.new(three.BoxGeometry.new(0.6,0.65,0.1), three.MeshBasicMaterial.new(color: 0xee4433, transparent: true, opacity: 0.5))
+    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let front = three.Mesh.new(three.BoxGeometry.new(0.6,0.65,0.1), three.MeshBasicMaterial.new(.{ color: 0xee4433, transparent: true, opacity: 0.5 }))
     front.position.set(-0.12,0.0,0.95)
-    scene.add(move front)
-    let back = three.Mesh.new(three.BoxGeometry.new(0.8,0.5,0.1), three.MeshBasicMaterial.new(color: 0x3366ee, transparent: true, opacity: 0.4))
+    scene.add(front)
+    let back = three.Mesh.new(three.BoxGeometry.new(0.8,0.5,0.1), three.MeshBasicMaterial.new(.{ color: 0x3366ee, transparent: true, opacity: 0.4 }))
     back.position.set(0.15,0.0,0.8)
-    scene.add(move back)
-    let outside = three.Mesh.new(three.BoxGeometry.new(1.0,1.0,1.0), three.MeshBasicMaterial.new(color: 0xffffff))
+    scene.add(back)
+    let outside = three.Mesh.new(three.BoxGeometry.new(1.0,1.0,1.0), three.MeshBasicMaterial.new(.{ color: 0xffffff }))
     outside.position.x = 100.0
-    scene.add(move outside)
-    let hidden = three.InstancedMesh.new(three.BoxGeometry.new(1.0,1.0,1.0), three.MeshBasicMaterial.new(color: 0xffffff), 2)
+    scene.add(outside)
+    let hidden = three.InstancedMesh.new(three.BoxGeometry.new(1.0,1.0,1.0), three.MeshBasicMaterial.new(.{ color: 0xffffff }), 2)
     let m = three.Matrix4.new()
     m.elements[12] = -100.0
     hidden.setMatrixAt(0,m)
     m.elements[12] = 100.0
     hidden.setMatrixAt(1,m)
-    scene.add(move hidden)
+    scene.add(hidden)
     App { scene,`)
     writeFileSync(file,source)
     execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})

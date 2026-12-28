@@ -178,6 +178,12 @@ priv const ORDER_VERSION: u64 = 64
 }
 
 @inline(always) @overflow(wrap) priv fn put(at: u64, value: f64) { std.web.store<f64>(at, value) }
+// A native pair needs 16-byte alignment, and the position column has a stride of 24 bytes.
+@inline(always) @overflow(wrap) priv fn copyPosition(position: u64, matrix: u64) {
+    put(matrix+96, std.web.load<f64>(position))
+    put(matrix+104, std.web.load<f64>(position+8))
+    put(matrix+112, std.web.load<f64>(position+16))
+}
 // Matrix4.compose of r188 on addresses.
 @inline(always) @overflow(wrap) priv fn composeAt(position: u64, quaternion: u64, scale: u64, out: u64) {
     let q = std.web.load<Xyzw>(quaternion)
@@ -206,8 +212,7 @@ priv const ORDER_VERSION: u64 = 64
     put(out+72, (yz-wx)*s.z)
     put(out+80, (1.0-(xx+yy))*s.z)
     put(out+88, 0.0)
-    std.web.store<simd<f64, 2>>(out+96, pair(position))
-    put(out+112, std.web.load<f64>(position+16))
+    copyPosition(position, out)
     put(out+120, 1.0)
 }
 @inline(always) @overflow(wrap) priv fn copyMatrix(from: u64, to: u64) {
@@ -247,8 +252,7 @@ priv const ORDER_VERSION: u64 = 64
         if f & (MOVED | HOOK) == SHIFTED {
             let local = page+LOCAL+i*128
             let position = page+POSITION+i*24
-            std.web.store<simd<f64, 2>>(local+96, pair(position))
-            put(local+112, std.web.load<f64>(position+16))
+            copyPosition(position, local)
             f = (f & ~SHIFTED) | SLID
         } else {
             composeNode(page, i, f)
