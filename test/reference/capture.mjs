@@ -6,14 +6,14 @@ import {ready,hook} from './gpu.mjs'
 // Two times at the first size, then one after a resize.
 const shots = [[1000, 800, 600], [2600, 800, 600], [2600, 500, 700]]
 export async function compare(cwd, name, overlap) {
-  const blood = [], reference = []
+  const blood = [], reference = [], draws = []
   await browser(cwd + '/dist', async page => {
     await ready(page)
     for (const [time, width, height] of shots) {
       await size(page, width, height)
       await page.evaluate(time => window.tick(time), time)
       assert.equal(await page.locator('p').textContent(), '')
-      if(name==='transparent') assert.equal(await page.evaluate(()=>window.stats.draws),3*(blood.length+1))
+      draws.push(await page.evaluate(() => { const {draws} = window.stats; window.stats.draws = 0; return draws }))
       blood.push(await capture(page, width, height, name + '-blood-' + blood.length))
     }
   }, hook)
@@ -21,7 +21,8 @@ export async function compare(cwd, name, overlap) {
     await page.evaluate(setup, {overlap,callbacks:name==='callbacks',transparent:name==='transparent',manual:name==='manual'})
     for (const [time, width, height] of shots) {
       await size(page, width, height)
-      await page.evaluate(time => window.show(time), time)
+      const calls = await page.evaluate(time => window.show(time), time)
+      if (name === 'transparent') assert.equal(draws[reference.length], calls, 'Draw calls differ from r188')
       reference.push(await capture(page, width, height, name + '-r188-' + reference.length))
     }
     for (let i = 0; i < shots.length; i++) {
@@ -56,7 +57,11 @@ async function setup({overlap,callbacks,transparent,manual}) {
     back.position.set(.15,0,.8)
     const outside=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial())
     outside.position.x=100
-    scene.add(front,back,outside)
+    // Its sphere covers the view, but its two instances do not.
+    const hidden=new THREE.InstancedMesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial(),2)
+    hidden.setMatrixAt(0,new THREE.Matrix4().makeTranslation(-100,0,0))
+    hidden.setMatrixAt(1,new THREE.Matrix4().makeTranslation(100,0,0))
+    scene.add(front,back,outside,hidden)
   }
   if (manual) {
     const other = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 0.75), new THREE.MeshBasicMaterial({color:0xcc3311}))
@@ -96,6 +101,7 @@ async function setup({overlap,callbacks,transparent,manual}) {
     if (callbacks) renderer.render(scene,camera)
     renderer.render(scene, camera)
     if (callbacks && trace!=='BABA') throw Error(trace)
+    return renderer.info.render.drawCalls
   }
 }
 
