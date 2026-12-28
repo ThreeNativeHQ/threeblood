@@ -38,7 +38,7 @@ Port each class of the work list from the r188 source, most used first. Keep `f6
 
 ## Decisions
 
-- 2026-12-28 (coordinator): a curve is a handle that lives until `curve.dispose()`, because Blood has no garbage collector. `Curve.clone` and `Curve.copy` make deep copies, as in r188.
+- 2026-12-28 (coordinator): a curve is a handle that lives until `curve.dispose()`, because Blood has no garbage collector. `Curve.clone` and `Curve.copy` make deep copies, as in r188. `path.dispose()` frees only the segments that the path made and that the app did not read with `curves()`. A use of a disposed curve stops with the same named error as a disposed scene object. r188 has no `Curve.dispose()`, so Three.js code does not reach it.
 - 2026-12-28 (coordinator): the `applyMatrix4` speed check transforms different points, as an app does. When one vector goes through the same matrix again and again, Blood is about 27% slower than r188 (0.86 against 0.68 ms for 100,000 calls). The Wasm loop has no memory access, and the same loop written by hand runs at r188 speed, so the cause is in how V8 compiles the module. It is not found.
 - 2026-12-28 (coordinator): each host seeds `MathUtils.generateUUID` and `random` before the app starts: `crypto.getRandomValues()` in the browser and the OS in the native host.
 

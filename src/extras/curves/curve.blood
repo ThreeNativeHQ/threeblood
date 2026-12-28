@@ -96,7 +96,7 @@ priv fn newCurve() -> Curve {
 
 // Stops the app when the curve is disposed, also when a new curve has its cell.
 priv fn dataOf(c: Curve) -> u64 {
-    assert c.cell != 0 && std.web.load<u64>(c.cell) == c.generation
+    if c.cell == 0 || std.web.load<u64>(c.cell) != c.generation { std.web.stale() }
     c.cell + 16
 }
 
@@ -119,7 +119,8 @@ priv fn appendMade(c: Curve, child: Curve) {
 }
 
 // Not in r188, where the garbage collector does it. Frees the curve. A path also frees the segments that
-// lineTo, arc and closePath made, unless another path holds them. Curves that the app added stay.
+// lineTo, arc and closePath made, unless another path holds them. Curves that the app added, or read with
+// curves(), stay until the app disposes them.
 pub fn Curve.dispose(c: Curve) {
     let value = std.web.load<CurveData>(dataOf(c))
     std.web.store<u64>(c.cell, c.generation + 1)
@@ -155,9 +156,9 @@ pub fn Curve.new() -> Curve { newCurve() }
 // Blood reserves the names clone and copy. The build step accepts the r188 names, see PRD-002.
 // As in r188, a path gets its own copy of each curve, and the arc lengths start empty.
 pub fn Curve.copyFrom(c: Curve, source: Curve) -> Curve {
-    let children = [child.duplicate() for child in source.curves()]
+    let children = [child.duplicate() for child in childrenOf(source)]
     let from = editCurve(source) { d => d.clone() }
-    let old = c.curves()
+    let old = childrenOf(c)
     editCurve(c) { mut d => {
         d = CurveData {
             type: d.type.clone(), kind: d.kind, parents: d.parents, made: d.made, needsUpdate: d.needsUpdate,
@@ -182,7 +183,13 @@ pub fn Curve.arcLengthDivisions(c: Curve) -> f64 { editCurve(c) { d => d.arcLeng
 pub fn Curve.setArcLengthDivisions(c: Curve, value: f64) { editCurve(c) { mut d => { d.arcLengthDivisions = value } } }
 pub fn Curve.needsUpdate(c: Curve) -> bool { editCurve(c) { d => d.needsUpdate } }
 pub fn Curve.setNeedsUpdate(c: Curve, value: bool) { editCurve(c) { mut d => { d.needsUpdate = value } } }
-pub fn Curve.curves(c: Curve) -> Vec<Curve> { editCurve(c) { d => d.curves.clone() } }
+priv fn childrenOf(c: Curve) -> Vec<Curve> { editCurve(c) { d => d.curves.clone() } }
+// The app holds the segments from here, so dispose() of the path leaves them alone.
+pub fn Curve.curves(c: Curve) -> Vec<Curve> {
+    let children = childrenOf(c)
+    for child in children { editCurve(child) { mut d => { d.made = false } } }
+    children
+}
 pub fn Curve.autoClose(c: Curve) -> bool { editCurve(c) { d => d.autoClose } }
 pub fn Curve.setAutoClose(c: Curve, value: bool) { editCurve(c) { mut d => { d.autoClose = value } } }
 pub fn Curve.currentPoint(c: Curve) -> Vector2 { editCurve(c) { d => d.currentPoint } }
