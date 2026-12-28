@@ -22,6 +22,7 @@ try {
       alias: 'alias TSL: assign(): a read-only storage buffer cannot be written',
       atomic: 'atomic ok',
       slots: 'slots 2147483664 2147483665 hit 1',
+      rotate: 'rotate TSL: rotate(): a vec2 position takes a number rotation, got vec3',
     }
     for (const line of lines) console.log(line)
     assert(!failures.length, '\n' + failures.join('\n'))
@@ -166,6 +167,7 @@ async function compare(bytes) {
     alias: checks[5],
     atomic: checks[6],
     slots: checks[7],
+    rotate: checks[8],
   }
   for (const [index, row] of rows.entries()) {
     try {

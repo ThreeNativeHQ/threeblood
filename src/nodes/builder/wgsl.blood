@@ -157,6 +157,7 @@ priv fn Graph.operation(g: Graph, row: Row) -> str {
         .Atomic | .Subgroup => g.names[row.d.to_u64()].clone()
         .Barrier => g.names[row.a.to_u64()].clone()
         .Compute => "compute"
+        .Rotate => "rotate"
         _ => "node"
     }
 }
@@ -216,6 +217,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
         .Element | .Assign | .Select => 2
         .Convert | .Split | .Member | .Varying | .Var | .If => 1
         .Math | .Atomic => 1
+        .Rotate => 2
         _ => 0
     }
     if (needs > 0 && a == 0) || (needs > 1 && g.type_of(b, row.b) == 0) {
@@ -328,6 +330,19 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
             if is_plain(a) != is_plain(from) || !is_plain(a) && a != from { b.fail("assign(): cannot put ${type_name(from)} into ${type_name(a)}") }
             0
         }
+        .Rotate => {
+            let second = g.type_of(b, row.b)
+            if !is_plain(a) || (shape(a) != 2 && shape(a) != 3) {
+                b.fail("rotate(): the position must be a vec2 or a vec3, got ${type_name(a)}")
+                return FLOAT
+            }
+            if shape(a) == 2 && (!is_plain(second) || shape(second) != 1) {
+                b.fail("rotate(): a vec2 position takes a number rotation, got ${type_name(second)}")
+            } else if shape(a) == 3 && (!is_plain(second) || shape(second) != 3) {
+                b.fail("rotate(): a vec3 position takes a vec3 rotation, got ${type_name(second)}")
+            }
+            if shape(a) == 2 { VEC2 } else { VEC3 }
+        }
         .Error => {
             if b.error.is_empty() { b.error = g.names[row.a.to_u64()].clone() }
             FLOAT
@@ -351,7 +366,7 @@ priv fn Graph.merge(g: Graph, mut b: Builder) {
         let reads = row.reads()
         let fine = row.flags & ASSIGNED == 0 && (match row.op {
             .Const | .Uniform | .UniformArray | .Attribute | .Builtin | .Param | .LoopIndex | .Operator | .Math | .Join | .Convert | .Split | .Member
-                | .Select | .Texture => true
+                | .Select | .Texture | .Rotate => true
             _ => false
         })
         let h: u64 = std.arena.Ordinal.index(row.op) * 31 + row.type.to_u64()
@@ -476,7 +491,7 @@ priv fn Graph.constant_text(g: Graph, mut b: Builder, row: Row, want: u32) -> st
 priv fn Graph.waits(g: Graph, b: Builder, s: Scope, node: u32) -> bool {
     let n = b.same[g.number(node)].to_u64()
     let row = g.rows[b.ids[n].to_u64()]
-    row.op is .Operator | .Math | .Join | .Array | .Struct | .Convert | .Texture | .Select && row.flags & ASSIGNED == 0 && !s.has(n)
+    row.op is .Operator | .Math | .Join | .Array | .Struct | .Convert | .Texture | .Select | .Rotate && row.flags & ASSIGNED == 0 && !s.has(n)
 }
 // Writes the operands of an operation in reading order with its own stack: a long chain would overflow the Wasm stack.
 priv fn Graph.settle(g: Graph, mut b: Builder, mut s: Scope, root: u32) {
@@ -665,6 +680,11 @@ priv fn Graph.place(g: Graph, mut b: Builder, mut s: Scope, id: u32) -> str {
     } else { g.expression(mut b, mut s, id, 0) }
 }
 
+priv fn axis_text(order: str, at: u64, x: str, y: str, z: str) -> str {
+    if at >= order.len() { return z.clone() }
+    let letter = order[at..at + 1]
+    if letter == "X" { x.clone() } else if letter == "Y" { y.clone() } else { z.clone() }
+}
 priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type: u32) -> str {
     let a = g.type_of(b, row.a)
     match row.op {
@@ -699,6 +719,25 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             }
             text.push(")")
             text
+        }
+        // r188 RotateNode: a vec2 position turns by the 2x2 sine and cosine matrix that rotateUV uses;
+        // a vec3 position by the three Euler matrices of the order.
+        .Rotate => {
+            if type == VEC2 {
+                let p = g.expression(mut b, mut s, row.a, VEC2)
+                let r = g.expression(mut b, mut s, row.b, FLOAT)
+                return "mat2x2<f32>(cos($r), sin($r), -sin($r), cos($r)) * $p"
+            }
+            let p = g.expression(mut b, mut s, row.a, VEC3)
+            let r = g.expression(mut b, mut s, row.b, VEC3)
+            let x = "mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, cos(($r).x), sin(($r).x), 0.0), vec4<f32>(0.0, -sin(($r).x), cos(($r).x), 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0))"
+            let y = "mat4x4<f32>(vec4<f32>(cos(($r).y), 0.0, -sin(($r).y), 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(sin(($r).y), 0.0, cos(($r).y), 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0))"
+            let z = "mat4x4<f32>(vec4<f32>(cos(($r).z), sin(($r).z), 0.0, 0.0), vec4<f32>(-sin(($r).z), cos(($r).z), 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0))"
+            let order = g.names[row.d.to_u64()].clone()
+            let m0 = axis_text(order, 0, x, y, z)
+            let m1 = axis_text(order, 1, x, y, z)
+            let m2 = axis_text(order, 2, x, y, z)
+            "($m0 * $m1 * $m2 * vec4<f32>($p, 1.0)).xyz"
         }
         .Convert => g.expression(mut b, mut s, row.a, type)
         .Join | .Array | .Struct => {

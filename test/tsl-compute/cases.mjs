@@ -156,6 +156,17 @@ export function cases(T, data) {
       })().compute(64, [64])
       return { buffers: [{ node: out, type: 'vec4' }, { node: input, type: 'vec4' }], handles: { 2147483664: 0, 2147483665: 1 }, compute }
     },
+    // rotate() of a vec2 position by a number: the position may come from a swizzle, so only the builder
+    // knows it is a vec2.
+    rotate2D: () => {
+      const t = float(instanceIndex)
+      const x = t.mul(0.031).add(-0.4)
+      const y = t.mul(-0.017).add(0.6)
+      const z = t.mul(0.023).add(0.2)
+      const a = rotate(vec3(x, y, z).xy, t.mul(0.11).add(-0.5))
+      const b = rotate(vec2(x.mul(-0.7), y), t.mul(0.07).add(0.8), 'ZYX')
+      return vec4(a, b)
+    },
     // r188 LightUtils.getDistanceAttenuation with the three float nodes.
     attenuation: () => {
       const d = seed().mul(3)
