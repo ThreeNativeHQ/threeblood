@@ -1113,7 +1113,6 @@ mod tests {
             "no-such-output-device".to_string(),
             None,
         );
-        inbox.streams.store(true, Ordering::Relaxed);
         let commands = [(2u32 << 8) | 40, 1];
         exec.execute(&[4 << 8 | 1, 4, 16, 64], &commands, &[], None).unwrap();
         assert_eq!(exec.live(), 1, "the GPU object of the frame was created");
