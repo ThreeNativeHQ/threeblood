@@ -181,10 +181,17 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
 // One palette for each skeleton: the meshes of a skeleton share its rows, but not a mesh with its own bind matrices.
 fn Frame.palette(mut f: Frame, mesh: Object3D) -> u32 {
     let first = (f.bones.len()/12).to_u32()
-    if !plainBind(mesh) { writeBoundRows(mesh, mut f.bones); return first }
     let skeleton = mesh.skeleton()
-    if f.rigs.get_cloned(skeleton.id) is .Some(known) { return known }
-    writeSkeletonRows(skeleton, mut f.bones)
+    let plain = plainBind(mesh)
+    if plain && f.rigs.get_cloned(skeleton.id) is .Some(known) { return known }
+    // The app reads the matrices of this pose from the skeleton. A second key marks a skeleton that is up to date.
+    let ready = skeleton.id | 0x8000000000000000u64
+    if f.rigs.get_cloned(ready) is .None {
+        poseSkeleton(skeleton)
+        f.rigs.insert(ready, first)
+    }
+    if !plain { writeBoundRows(mesh, mut f.bones); return first }
+    writePosedRows(skeleton, mut f.bones)
     f.rigs.insert(skeleton.id, first)
     first
 }

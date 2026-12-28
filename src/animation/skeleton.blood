@@ -11,7 +11,8 @@ priv struct SkeletonTextureData {
     width: u32 = 0
     height: u32 = 0
     needsUpdate: bool = false
-    data: Vec<f32> = Vec.new()
+    // The texture shows the bone matrices of this skeleton. r188 shares one array between them.
+    owner: Skeleton
 }
 
 @derive(std.Json)
@@ -174,7 +175,7 @@ pub fn SkeletonTexture.width(t: SkeletonTexture) -> u32 { textureRef(t).edit { d
 pub fn SkeletonTexture.height(t: SkeletonTexture) -> u32 { textureRef(t).edit { d => d.height } }
 pub fn SkeletonTexture.needsUpdate(t: SkeletonTexture) -> bool { textureRef(t).edit { d => d.needsUpdate } }
 pub fn SkeletonTexture.setNeedsUpdate(t: SkeletonTexture, value: bool) { textureRef(t).edit { d => d.needsUpdate = value } }
-pub fn SkeletonTexture.data(t: SkeletonTexture) -> Vec<f32> { textureRef(t).edit { d => copyF32List(d.data) } }
+pub fn SkeletonTexture.data(t: SkeletonTexture) -> Vec<f32> { Skeleton.boneMatrices(textureRef(t).edit { d => d.owner }) }
 
 pub fn Skeleton.init(s: Skeleton) { skeletonInit(s) }
 pub fn Skeleton.calculateInverses(s: Skeleton) { skeletonCalculateInverses(s) }
@@ -227,7 +228,8 @@ pub fn Skeleton.update(s: Skeleton) {
             let inverse = if i < d.boneInverses.len() { d.boneInverses[i] } else { Matrix4.new() }
             offset.multiplyMatrices(world, inverse)
             let j = 0
-            while j < 16 {
+            // As a typed array, the list keeps its length when setBones() adds bones.
+            while j < 16 && i * 16 + j < d.boneMatrices.len() {
                 d.boneMatrices[i * 16 + j] = offset.elements[j].to_f32()
                 j += 1
             }
@@ -237,6 +239,32 @@ pub fn Skeleton.update(s: Skeleton) {
     }
     if hasTexture is .Some(texture) {
         textureRef(texture).edit { t => t.needsUpdate = true }
+    }
+}
+
+// The renderer calls this once for each skeleton in a render, as the r188 skinning node does.
+priv fn poseSkeleton(s: Skeleton) {
+    skeletonRef(s).edit { d =>
+        let held = std.mem.take(mut d.previousBoneMatrices)
+        if held is .Some(values) {
+            let i: u64 = 0
+            while i < values.len() && i < d.boneMatrices.len() { values[i] = d.boneMatrices[i]; i += 1 }
+            d.previousBoneMatrices = .Some(values)
+            if d.previousBoneTexture is .Some(texture) { textureRef(texture).edit { t => t.needsUpdate = true } }
+        }
+    }
+    Skeleton.update(s)
+}
+// The first three rows of each bone matrix, for the shader.
+priv fn writePosedRows(s: Skeleton, mut out: Vec<f32>) {
+    skeletonRef(s).edit { d =>
+        for slot: u64 in 0..d.bones.len() {
+            let at = slot * 16
+            let whole = at + 16 <= d.boneMatrices.len()
+            for row: u64 in 0..3 {
+                for column: u64 in 0..4 { out.push(if whole { d.boneMatrices[at + column * 4 + row] } else { 0.0f32 }) }
+            }
+        }
     }
 }
 
@@ -275,7 +303,7 @@ pub fn Skeleton.computeBoneTexture(s: Skeleton) -> Skeleton {
         }
         d.boneMatrices = copyF32List(data)
     }
-    let texture = SkeletonTexture { id: std.web.Ref.new(SkeletonTextureData { width: side.to_u32(), height: side.to_u32(), needsUpdate: true, data }).id() }
+    let texture = SkeletonTexture { id: std.web.Ref.new(SkeletonTextureData { width: side.to_u32(), height: side.to_u32(), needsUpdate: true, owner: s }).id() }
     skeletonRef(s).edit { d => d.boneTexture = .Some(texture) }
     s
 }

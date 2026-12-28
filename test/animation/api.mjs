@@ -5,7 +5,7 @@ import {
   Float32BufferAttribute, Frustum, MeshBasicMaterial, PerspectiveCamera,
   BufferGeometry, AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
   ColorKeyframeTrack, QuaternionKeyframeTrack, BooleanKeyframeTrack, StringKeyframeTrack,
-  Object3D, Matrix4, Raycaster, PropertyBinding, PropertyMixer, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
+  Object3D, Matrix4, Raycaster, PropertyBinding, PropertyMixer, Scene, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
   NormalAnimationBlendMode, AdditiveAnimationBlendMode, LoopOnce
 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -863,6 +863,27 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
       assert.throws(() => short.short_text(step), WebAssembly.RuntimeError, 'a string track with too few strings, step ' + step)
     }
     assert.equal(f.short_text(3), 1)
+    {
+      // r188 calls skeleton.update() from its skinning node, after it keeps the matrices of the frame before.
+      const g = await freshModule(), at = g.blood_alloc(65536 * 8, 16), want = []
+      const n = g.render_pose(at, 65536, put(g, mannequinBytes), mannequinBytes.length)
+      const { scene: model } = await new GLTFLoader().parseAsync(mannequinBytes.buffer.slice(mannequinBytes.byteOffset, mannequinBytes.byteOffset + mannequinBytes.byteLength), ''), scene = new Scene()
+      scene.add(model)
+      const mesh = model.getObjectByName('Mannequin_1'), { skeleton } = mesh, { bones } = skeleton
+      skeleton.computeBoneTexture()
+      skeleton.previousBoneMatrices = new Float32Array(skeleton.boneMatrices)
+      for (let turn = 0; turn < 4; turn++) {
+        bones[3].rotation.x = turn * .3 + .2
+        if (turn === 2) mesh.bind(skeleton, new Matrix4().makeRotationY(.4))
+        if (turn === 3) mesh.bindMode = 'detached'
+        scene.updateMatrixWorld()
+        skeleton.previousBoneMatrices.set(skeleton.boneMatrices)
+        skeleton.update()
+        for (let i = 0; i < bones.length * 16; i++) want.push(skeleton.boneMatrices[i], skeleton.previousBoneMatrices[i])
+      }
+      assert.equal(n, want.length, 'render_pose')
+      compare([...new Float64Array(g.memory.buffer, at, n)], want, 'render_pose')
+    }
     for (const churn of ['clip_churn', 'skeleton_churn', 'made_tracks']) {
       assert.equal(f[churn](50), 1, churn)
       const start = f.memory.buffer.byteLength
