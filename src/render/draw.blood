@@ -21,7 +21,7 @@ priv const I_USED: u32 = 16
 // One GPU draw: rows start to start+count of the order buffer.
 @derive(Copy) priv struct Run { batch: u32, start: u32, count: u32 }
 // The part of the tree below a group: until `end` in the order array, this group order applies.
-@derive(Copy) priv struct Scope { end: u32, order: f64 }
+@derive(Copy) priv struct Scope { end: u32, order: f64, clip: u32 = 0 }
 
 // The renderer sets parts and sorts, and renderer.info counts the draws.
 @derive(Copy, std.Default) priv struct Rules {
@@ -34,6 +34,8 @@ priv const I_USED: u32 = 16
 @derive(std.Default) struct Frame {
     items: Vec<Item> = []
     scopes: Vec<Scope> = []
+    clips: Vec<Clip> = []
+    planes: Vec<[f64; 4]> = []
     draws: Vec<Draw> = []
     sorted: Vec<Draw> = []
     counts: Vec<u32> = []
@@ -60,6 +62,8 @@ priv const I_USED: u32 = 16
 fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3D) {
     f.items.clear()
     f.scopes.clear()
+    f.clips.clear()
+    f.planes.clear()
     f.order.clear()
     f.runs.clear()
     f.ends.clear()
@@ -91,8 +95,9 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         let shown = layers.mask & get32(page+LAYERS+i*4) != 0
         if state & (GROUP | LEVELS | AMBIENT | DIRECTIONAL) != 0 {
             let node = nodeAt(index)
-            let inner = Scope { end: at+get32(page+SIZE+i*4), order: scope.order }
+            let inner = Scope { end: at+get32(page+SIZE+i*4), order: scope.order, clip: scope.clip }
             if state & GROUP != 0 && shown { inner.order = std.web.load<f64>(page+RENDER_ORDER+i*8) }
+            if state & CLIPPING != 0 && shown { inner.clip = f.clip(node, scope.clip) }
             if state & LEVELS != 0 && shown && node.autoUpdate() { node.update(camera) }
             if shown { f.light(node, state) }
             f.scopes.push(scope)
@@ -141,16 +146,16 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
-    if memo.epoch != c.epoch || memo.material != material || memo.geometry != geometry.id || memo.variant != variant {
+    if memo.epoch != c.epoch || memo.material != material || memo.geometry != geometry.id || memo.variant != variant || memo.clip != scope.clip {
         let number = if state & HOOKED != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-        let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].count } else { geometry.id }, variant, node: if alone { index+1 } else { 0 } }
+        let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].count } else { geometry.id }, variant, node: if alone { index+1 } else { 0 }, clip: scope.clip }
         let batch = c.batches.len().to_u32()
         if c.numbers.get_cloned(key) is .Some(known) { batch = known }
         else {
             c.batches.push(Batch { key, geometry })
             c.numbers.insert(key, batch)
         }
-        c.memos[k] = Memo { material, geometry: geometry.id, variant, epoch: c.epoch, batch, number }
+        c.memos[k] = Memo { material, geometry: geometry.id, variant, clip: scope.clip, epoch: c.epoch, batch, number }
         memo.batch = batch
         memo.number = number
     }
@@ -396,11 +401,17 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
 
 // The pipeline key of a run.
 fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u32) -> u32 {
-    let variant = c.batches[f.runs[run].batch.to_u64()].key.variant
+    let batch = c.batches[f.runs[run].batch.to_u64()].key
+    let variant = batch.variant
+    if batch.clip != 0 {
+        let clip = f.clips[(batch.clip-1).to_u64()]
+        let pass = if state & V_DEPTH != 0 { 1u64 } else { 0u64 }
+        variant |= (clip.union[pass] << V_UNION) | (clip.inter[pass] << V_INTERSECTION)
+    }
     // A shadow map needs no color, and only a mesh that receives shadows reads the cascades.
-    if state & V_DEPTH != 0 { return state | (variant & (V_INSTANCED | V_SKINNED | V_POOLED)) }
+    if state & V_DEPTH != 0 { return state | (variant & (V_INSTANCED | V_SKINNED | V_POOLED | V_CLIPPED)) }
     let key = state | variant
-    if key & V_RECEIVE == 0 { key &= (1u32 << V_CASCADES)-1 }
+    if key & V_RECEIVE == 0 { key &= ~(7u32 << V_CASCADES) }
     key
 }
 // Uploads what the runs of a pass need. All passes prepare before the first one draws: a write between two passes would
@@ -409,14 +420,22 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
     let pass = c.passes
     c.passes += 1
     let last: u32 = 0xffffffff
+    let clip = 0u32
     let call = Call { pipe: 0, view: gpu.BindGroup {}, material: gpu.BindGroup {}, instances: 0 }
     for i: u64 in from..end {
         let b = c.batches[f.runs[i].batch.to_u64()]
         let key = c.keyOf(f, i, state)
         let pipe = c.pipe(key)
-        if pipe != last {
+        let planes = if key & V_CLIPPED != 0 { b.key.clip } else { 0 }
+        if pipe != last || planes != clip {
             last = pipe
-            call = Call { pipe, view: c.view(pipe, pass), material: c.binding(pipe), instances: 0 }
+            clip = planes
+            if clip != 0 {
+                let now = f.clips[(clip-1).to_u64()]
+                let k = if key & V_DEPTH != 0 { 1u64 } else { 0u64 }
+                for n: u32 in 0..now.union[k]+now.inter[k] { let p = f.planes[(now.at[k]+n).to_u64()]; c.planes[n.to_u64()].setValue(vector4(p[0], p[1], p[2], p[3])) }
+            }
+            call = Call { pipe, view: c.view(pipe, pass, clip), material: c.binding(pipe), instances: 0 }
         }
         if b.key.variant & V_POOLED == 0 { c.uploadGeometry(b.geometry) }
         call.instances = if b.key.variant & V_INSTANCED != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 }
@@ -443,6 +462,7 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
     if target.placed { let v = target.view; gpu.setViewport(v[0], v[1], v[2], v[3], v[4], v[5]) }
     if target.cropped { gpu.setScissorRect(target.cut[0], target.cut[1], target.cut[2], target.cut[3]) }
     let pipeline: u32 = 0xffffffff
+    let view: u32 = 0
     let geometry: u32 = 0
     let ordered = false
     for i: u64 in from..end {
@@ -453,10 +473,11 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         if call.pipe != pipeline {
             pipeline = call.pipe
             gpu.setPipeline(c.pipes[pipeline.to_u64()].pipeline)
-            gpu.setBindGroup(0, call.view)
             gpu.setBindGroup(1, call.material)
             gpu.setBindGroup(2, c.rowsGroup(b.key.variant))
+            view = 0
         }
+        if call.view.id != view { view = call.view.id; gpu.setBindGroup(0, call.view) }
         let instanced = call.instances != 0
         if instanced || !ordered { gpu.setVertexBuffer(0, order, if instanced { run.start*4 } else { 0 }) }
         ordered = !instanced

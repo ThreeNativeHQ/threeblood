@@ -12,6 +12,8 @@ try {
   symlinkSync(resolve('host'), join(root, 'host'))
   symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
   await browser(root, async page => {
+    const build = '/node_modules/three/build/three.webgpu.js'
+    await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
     const cases = await page.evaluate(compare)
     let pixels = 0, values = 0
     for (const { kind, ours, theirs } of cases) {
@@ -26,6 +28,8 @@ try {
       assert.deepEqual(ours.compiled, theirs.compiled, `case ${kind}: pipelines of compile() and of the render() after it`)
       pixels += ours.pixels.length / 4
     }
+    // Each group setting shows in the picture.
+    assert.equal(new Set(cases.slice(18).map(c => c.ours.pixels.join())).size, 8)
     console.log(`${cases.length} renderer cases match r188: ${pixels} pixels and ${values} values`)
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
@@ -33,6 +37,7 @@ try {
 // Runs in the page.
 async function compare() {
   const THREE = await import('/node_modules/three/build/three.webgpu.js')
+  const { CSMShadowNode } = await import('/node_modules/three/examples/jsm/csm/CSMShadowNode.js')
   const { executor } = await import('/host/web/gpu/exec.js')
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
   e.__wasm_call_ctors()
@@ -102,6 +107,12 @@ async function compare() {
         node.position.set(x, y, z)
         scene.add(node)
       }
+      if (kind === 23 || kind === 24) {
+        camera.position.set(0, 2, 4)
+        camera.lookAt(0, -0.5, 0)
+        return { canvas, renderer, scene, other, camera, group: shadows(scene, renderer, camera) }
+      }
+      if (kind >= 18) return { canvas, renderer, scene, other, camera, group: groups(scene, mesh) }
       mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
       mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
       mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
@@ -109,8 +120,69 @@ async function compare() {
       mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
       return { canvas, renderer, scene, other, camera }
     }
+    const plane = (x, y, z, constant) => new THREE.Plane(new THREE.Vector3(x, y, z), constant)
+    function groups(scene, mesh) {
+      const group = kind === 25 ? new THREE.BundleGroup() : new THREE.ClippingGroup()
+      scene.add(group)
+      mesh(scene, 1.0, 0xffee00, -0.9, 0.9, -1.0)
+      mesh(group, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
+      mesh(group, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
+      mesh(group, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
+      if (kind === 25) { group.needsUpdate = true; return group }
+      group.clippingPlanes = [plane(1, 0, 0, 0.3), plane(0, -1, 0, 0.4)]
+      if (kind === 19) group.clipIntersection = true
+      if (kind === 20) {
+        group.clippingPlanes = [plane(-1, 0, 0, 0.5)]
+        const inner = new THREE.ClippingGroup(), last = new THREE.ClippingGroup()
+        inner.clippingPlanes = [plane(1, 0, 0, 0.11), plane(0.6, 0.8, 0, 0.213)]
+        inner.clipIntersection = true
+        group.add(inner)
+        mesh(inner, 2.0, 0x4488ff, 0, 0, 0.7)
+        last.clippingPlanes = [plane(0, 1, 0, 0.7)]
+        inner.add(last)
+        mesh(last, 1.8, 0xff88ff, -0.2, -0.2, 0.9)
+      }
+      if (kind === 22) {
+        const material = new MeshBasicMaterial({ color: 0x8844cc })
+        for (let i = 0; i < 2; i++) {
+          const own = new THREE.ClippingGroup(), node = new Mesh(new BoxGeometry(0.5, 1.6, 0.1), material)
+          own.clippingPlanes = [plane(0, 1, 0, i === 0 ? 0.2 : -0.3)]
+          node.position.set(i * 0.7 - 0.3, 0, 1.2)
+          own.add(node)
+          const many = new THREE.InstancedMesh(new BoxGeometry(0.2, 1.2, 0.1), material, 2), m = new THREE.Matrix4()
+          for (let k = 0; k < 2; k++) many.setMatrixAt(k, m.makeTranslation(i * 0.7 - 1 + k * 0.25, 0.1, 1.3))
+          own.add(many)
+          scene.add(own)
+        }
+      }
+      return group
+    }
+    function shadows(scene, renderer, camera) {
+      renderer.shadowMap.enabled = true
+      const sun = new THREE.DirectionalLight(0xffffff, 3)
+      sun.position.set(3, 6, 5)
+      sun.castShadow = true
+      sun.shadow.mapSize.set(512, 512)
+      sun.shadow.shadowNode = new CSMShadowNode(sun, { cascades: 2, maxFar: 20, mode: 'custom', lightMargin: 20, customSplitsCallback: (n, near, far, target) => target.push(0.4, 1) })
+      scene.add(sun)
+      const floor = new Mesh(new BoxGeometry(6, 0.2, 6), new THREE.MeshStandardMaterial({ color: 0xcccccc }))
+      floor.position.y = -1.2
+      floor.receiveShadow = true
+      scene.add(floor)
+      const group = new THREE.ClippingGroup()
+      group.clippingPlanes = [plane(1, 0, 0, 0)]
+      group.clipShadows = kind === 23
+      const caster = new Mesh(new BoxGeometry(1.6, 1.2, 0.4), new THREE.MeshStandardMaterial({ color: 0xcc4422 }))
+      caster.castShadow = true
+      group.add(caster)
+      scene.add(group)
+      return group
+    }
     const byId = (a, b) => b.id - a.id
-    function frame({ renderer, scene, other, camera }) {
+    function frame(app) {
+      const { renderer, scene, other, camera, group } = app
+      app.frames = (app.frames ?? 0) + 1
+      if (kind === 21) { group.enabled = app.frames > 1; group.clippingPlanes = [plane(1, 0, 0, app.frames * 0.2 - 0.4)] }
       if (kind === 1) {
         renderer.setViewport(8, 4, 40, 50, 0.2, 0.9)
         renderer.setScissor(12, 10, 90, 30)
@@ -175,7 +247,7 @@ async function compare() {
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 18; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 26; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases

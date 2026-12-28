@@ -84,7 +84,7 @@ priv struct Pipe {
     group: gpu.BindGroup = gpu.BindGroup {}
 }
 // The uniforms of group 0 for one pass of one pipeline.
-priv struct View { pipe: u32, pass: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
+priv struct View { pipe: u32, pass: u32, clip: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
 
 // What tsl.textureSource(number) reads. PRD-015 adds the textures of the app.
 @derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {} }
@@ -93,11 +93,11 @@ priv const SOURCE_SHADOW: u32 = 1
 // Meshes with the same geometry and variant are one draw. `geometry` is the index count of a pooled geometry, with
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
 // draws alone: an instanced mesh and a mesh with render callbacks.
-@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u32, node: u32 }
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u32, node: u32, clip: u32 }
 priv const POOL_BIT: u32 = 0x80000000
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, variant: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, variant: u32 = 0, clip: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -136,6 +136,8 @@ struct GpuCache {
     batches: Vec<Batch> = []
     numbers: Map<BatchKey, u32> = Map.new<BatchKey, u32>()
     memos: Vec<Memo> = []
+    // The clip planes of a pass as shader values.
+    planes: Vec<tsl.Node> = []
     // Grows when a batch or a material number becomes free.
     epoch: u32 = 1
     // World matrices as f32 and four numbers, by the index of the node in the store, and their GPU copy.
@@ -512,6 +514,12 @@ fn GpuCache.releaseAll(mut c: GpuCache) {
     c.rowBuffer = gpu.Buffer {}
     c.bones.free()
     for i: u64 in 0..c.orders.len() { c.orders[i].free() }
+    for index: u32 in 0..get64(nodeStore()+USED).to_u32() {
+        let part = get64(cell(nodeAt(index), PART, 8))
+        if part == 0 || !hasState(nodeAt(index), INSTANCED) || get64(part+16) == 0 { continue }
+        c.release(Release { kind: INSTANCES_GONE, id: get64(part+16) })
+        put64(part+16, 0)
+    }
     c.dropShadow()
     c.dropCompute()
     c.forgetBatches()

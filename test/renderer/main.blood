@@ -2,13 +2,76 @@
 namespace renderer_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, other: three.Object3D, camera: three.Object3D, kind: u32 }
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, other: three.Object3D, camera: three.Object3D, kind: u32, group: three.Object3D, frames: u32 = 0 }
 
 fn mesh(scene: three.Object3D, size: f64, color: u32, x: f64, y: f64, z: f64, opacity: f64 = 1.0) -> three.Object3D {
     let node = three.Mesh.new(three.BoxGeometry.new(size, size, 0.1), three.MeshBasicMaterial.new(.{ color, opacity, transparent: opacity < 1.0 }))
     node.position.set(x, y, z)
     scene.add(node)
     node
+}
+fn plane(x: f64, y: f64, z: f64, constant: f64) -> three.Plane { three.Plane.new(three.Vector3.new(x, y, z), constant) }
+// The scenes of the groups, from case 18 on.
+fn groups(scene: three.Object3D, kind: u32) -> three.Object3D {
+    let group = if kind == 25 { three.BundleGroup.new() } else { three.ClippingGroup.new() }
+    scene.add(group)
+    let _ = mesh(scene, 1.0, 0xffee00, -0.9, 0.9, -1.0)
+    let _ = mesh(group, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
+    let _ = mesh(group, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
+    let _ = mesh(group, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
+    if kind == 25 { group.needsUpdate = true; return group }
+    group.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.3), plane(0.0, -1.0, 0.0, 0.4)]
+    if kind == 19 { group.clipIntersection = true }
+    if kind == 20 {
+        group.clippingPlanes = [plane(-1.0, 0.0, 0.0, 0.5)]
+        let inner = three.ClippingGroup.new()
+        inner.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.11), plane(0.6, 0.8, 0.0, 0.213)]
+        inner.clipIntersection = true
+        group.add(inner)
+        let _ = mesh(inner, 2.0, 0x4488ff, 0.0, 0.0, 0.7)
+        let last = three.ClippingGroup.new()
+        last.clippingPlanes = [plane(0.0, 1.0, 0.0, 0.7)]
+        inner.add(last)
+        let _ = mesh(last, 1.8, 0xff88ff, -0.2, -0.2, 0.9)
+    }
+    if kind == 22 {
+        // Two groups with one material, and an instanced mesh.
+        let material = three.MeshBasicMaterial.new(.{ color: 0x8844cc })
+        for i: u32 in 0..2 {
+            let own = three.ClippingGroup.new()
+            own.clippingPlanes = [plane(0.0, 1.0, 0.0, if i == 0 { 0.2 } else { -0.3 })]
+            let node = three.Mesh.new(three.BoxGeometry.new(0.5, 1.6, 0.1), material)
+            node.position.set(i.to_f64()*0.7-0.3, 0.0, 1.2)
+            own.add(node)
+            let many = three.InstancedMesh.new(three.BoxGeometry.new(0.2, 1.2, 0.1), material, 2)
+            let m = three.Matrix4.new()
+            for k: u32 in 0..2 { m.makeTranslation(i.to_f64()*0.7-1.0+k.to_f64()*0.25, 0.1, 1.3); many.setMatrixAt(k, m) }
+            own.add(many)
+            scene.add(own)
+        }
+    }
+    group
+}
+fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadows: bool) -> three.Object3D {
+    renderer.shadowMap.enabled = true
+    let sun = three.DirectionalLight.new(0xffffff, 3.0)
+    sun.position.set(3.0, 6.0, 5.0)
+    sun.castShadow = true
+    sun.shadow.mapSize = 512
+    sun.shadow.shadowNode = three.CSMShadowNode { breaks: [0.4, 1.0], maxFar: 20.0, lightMargin: 20.0 }
+    scene.add(sun)
+    let floor = three.Mesh.new(three.BoxGeometry.new(6.0, 0.2, 6.0), three.MeshStandardMaterial.new(.{ color: 0xcccccc }))
+    floor.position.y = -1.2
+    floor.receiveShadow = true
+    scene.add(floor)
+    let group = three.ClippingGroup.new()
+    group.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.0)]
+    group.clipShadows = clipShadows
+    let caster = three.Mesh.new(three.BoxGeometry.new(1.6, 1.2, 0.4), three.MeshStandardMaterial.new(.{ color: 0xcc4422 }))
+    caster.castShadow = true
+    group.add(caster)
+    scene.add(group)
+    group
 }
 fn open(kind: u32) -> App {
     let parameters = three.WebGPURendererParameters {}
@@ -25,13 +88,19 @@ fn open(kind: u32) -> App {
     let other = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
     camera.position.z = 4.0
+    if kind == 23 || kind == 24 {
+        camera.position.set(0.0, 2.0, 4.0)
+        camera.lookAt(0.0, -0.5, 0.0)
+        return App { group: shadows(scene, mut renderer, kind == 23), renderer, scene, other, camera, kind }
+    }
+    if kind >= 18 { return App { renderer, group: groups(scene, kind), scene, other, camera, kind } }
     // A near mesh first and a far one after it, so that the depth and the order show.
     let _ = mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
     let _ = mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
     let _ = mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
     let _ = mesh(scene, 1.0, 0x2222ff, 0.4, -0.2, 0.8, 0.5)
     let _ = mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
-    App { renderer, scene, other, camera, kind }
+    App { renderer, scene, other, camera, kind, group: scene }
 }
 fn byId(a: three.RenderItem, b: three.RenderItem) -> f64 { b.id.to_f64()-a.id.to_f64() }
 fn near(a: three.RenderItem, b: three.RenderItem) -> f64 { a.z-b.z }
@@ -41,6 +110,10 @@ fn frame(mut app: App) {
     let other: three.Object3D = app.other
     let camera: three.Object3D = app.camera
     let kind = app.kind
+    let group: three.Object3D = app.group
+    app.frames += 1
+    // The planes move, and the group is off in the first frame.
+    if kind == 21 { group.enabled = app.frames > 1; group.clippingPlanes = [plane(1.0, 0.0, 0.0, app.frames.to_f64()*0.2-0.4)] }
     if kind == 1 {
         app.renderer.setViewport(8.0, 4.0, 40.0, 50.0, 0.2, 0.9)
         app.renderer.setScissor(12.0, 10.0, 90.0, 30.0)
