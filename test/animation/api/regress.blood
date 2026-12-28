@@ -837,3 +837,81 @@ pub fn utf8_track(mut out: [f64]) -> u32 {
     }
     cursor.to_u32()
 }
+
+// An app that makes new clips and skeletons in each turn and disposes them. `shared` is in two clips, and each clip also
+// gets a copy, a part and a parsed one.
+@export("clip_churn")
+pub fn clip_churn(count: u32) -> u32 {
+    let good = true
+    for i: u32 in 0..count {
+        let root = three.Object3D.new()
+        let times: Vec<f64> = Vec.new()
+        let values: Vec<f64> = Vec.new()
+        for k: u32 in 0..200 { times.push(k.to_f64() / 100.0); values.push(k.to_f64()) }
+        let shared = three.NumberKeyframeTrack.new(".position[x]", times, values, 0)
+        let names = three.StringKeyframeTrack.new(".name", nums([0.0, 1.0]), ["a name for turn ${i}".clone(), "a second name for it".clone()].to_vec())
+        let one = three.AnimationClip.new("one", -1.0, [shared, names].to_vec())
+        let two = clipWithTrack("two", shared)
+        let copy = three.AnimationClip.duplicate(one)
+        let part = three.AnimationUtils.subclip(one, "part", 10.0, 50.0, 100.0)
+        let parsed = three.AnimationClip.parse(three.AnimationClip.toJSON(two))
+        three.KeyframeTrack.dispose(shared)
+        three.KeyframeTrack.dispose(names)
+        let mixer = three.AnimationMixer.new(root)
+        for clip in [one, copy, part, parsed] {
+            let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+            let _ = three.AnimationAction.play(action)
+        }
+        // Actions keep a clip that the app disposed.
+        three.AnimationClip.dispose(one)
+        three.AnimationClip.dispose(copy)
+        three.AnimationClip.dispose(part)
+        three.AnimationClip.dispose(parsed)
+        let _ = three.AnimationMixer.update(mixer, 0.25)
+        if three.Object3D.name(root) != "a name for turn ${i}" { good = false }
+        three.AnimationMixer.dispose(mixer)
+        // The second clip still has the shared track.
+        let last = three.AnimationMixer.new(root)
+        let action = three.AnimationMixer.clipAction(last, two, .None, .None) ?? return 0
+        let _ = three.AnimationAction.play(action)
+        let _ = three.AnimationMixer.update(last, 0.5)
+        if std.f64.abs(three.Vector3Ref.x(three.Object3D.position(root)) - 50.0) > 1e-4 { good = false }
+        three.AnimationMixer.dispose(last)
+        three.AnimationClip.dispose(two)
+        three.Object3D.dispose(root)
+    }
+    if good { 1 } else { 0 }
+}
+@export("skeleton_churn")
+pub fn skeleton_churn(count: u32) -> u32 {
+    let geometry = three.BoxGeometry.new(1.0, 1.0, 1.0)
+    let material = three.MeshBasicMaterial.new()
+    for i: u32 in 0..count {
+        let bones: Vec<three.Object3D> = Vec.new()
+        for _k in 0..20 { bones.push(three.Bone.new()) }
+        let skeleton = three.Skeleton.new(bones)
+        let a = three.SkinnedMesh.new(geometry, material)
+        let b = three.SkinnedMesh.new(geometry, material)
+        three.Object3D.bind(a, skeleton)
+        three.Object3D.bind(b, skeleton)
+        // Before the meshes in one turn, after them in the next.
+        if i % 2 == 0 { three.Skeleton.dispose(skeleton) }
+        three.Object3D.dispose(a)
+        if three.Skeleton.bones(three.Object3D.skeleton(b)).len() != 20 { return 0 }
+        three.Object3D.dispose(b)
+        if i % 2 == 1 { three.Skeleton.dispose(skeleton) }
+        for bone in bones { three.Object3D.dispose(bone) }
+    }
+    1
+}
+// The app disposes a clip and a track of a loaded asset. The asset still plays, and its own end still works.
+@export("asset_clip_dispose")
+pub fn asset_clip_dispose(bytes: [u8]) -> u32 {
+    let asset = three.GLTFLoader.parseAsync(three.GLTFLoader.new(), bytes, "") ?? return 0
+    let clip = asset.animations[0]
+    three.KeyframeTrack.dispose(three.TrackList.at(three.AnimationClip.tracks(clip), 0))
+    three.AnimationClip.dispose(clip)
+    three.GLTF.sample(mut asset, 0, 0.3) ?? return 0
+    three.GLTF.dispose(mut asset)
+    1
+}

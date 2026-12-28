@@ -845,6 +845,13 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     }
     compare([...new Float64Array(f.memory.buffer, out, 2)], expected, 'utf8_track')
     assert.deepEqual(expected, [2, 2])
+    for (const churn of ['clip_churn', 'skeleton_churn']) {
+      assert.equal(f[churn](50), 1, churn)
+      const start = f.memory.buffer.byteLength
+      assert.equal(f[churn](2000), 1, churn)
+      assert.equal(f.memory.buffer.byteLength, start, churn + ' keeps memory')
+    }
+    assert.equal(f.asset_clip_dispose(put(f, mannequinBytes), mannequinBytes.length), 1)
     assert.equal(f.group_churn(200), 1, 'group churn')
     const start = f.memory.buffer.byteLength
     assert.equal(f.group_churn(5000), 1)

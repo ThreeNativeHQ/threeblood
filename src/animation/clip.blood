@@ -139,10 +139,12 @@ priv struct TrackData {
     values: Vec<f32>
     strings: Vec<str>
     stringIds: Vec<u64>
+    // Every string cell of this track, also after trim() and optimize() left some out.
+    cells: Vec<u64> = Vec.new()
     tangentIn: Vec<f32>
     tangentOut: Vec<f32>
     hasTangents: bool
-    // ponytail: old arrays stay alive for actions holding raw sample pointers; release them if actions gain a dispose path.
+    // ponytail: old arrays stay alive for actions holding raw sample pointers; they go with the track.
     retiredTimes: Vec<Vec<f32>>
     retiredValues: Vec<Vec<f32>>
     retiredStringIds: Vec<Vec<u64>>
@@ -179,8 +181,12 @@ priv fn releaseTrack(track: KeyframeTrack) {
     let last = trackRef(track).edit { t => t.life.released = true; t.life.users == 0 }
     if last { freeTrack(track) }
 }
-// Only a loader releases tracks, and it makes no string tracks: copies of those share their string cells.
+// Ends the use of the track by the app that made it. The memory goes when no clip and no action uses it any more. r188
+// has no such method, because its garbage collector does this.
+pub fn KeyframeTrack.dispose(track: KeyframeTrack) { releaseTrack(track) }
 priv fn freeTrack(track: KeyframeTrack) {
+    let cells = trackRef(track).edit { t => std.mem.take(mut t.cells) }
+    for cell in cells { dropStringBox(cell) }
     let free = animRoot() + 8
     let next = std.web.load<u64>(free)
     trackRef(track).edit { t =>
@@ -267,6 +273,7 @@ pub fn StringKeyframeTrack.new(name: str, times: Vec<f64>, values: Vec<str>) -> 
         times: plainVec(times)
         values: Vec.new()
         strings
+        cells: stringIds.clone()
         stringIds
         tangentIn: Vec.new()
         tangentOut: Vec.new()
@@ -643,6 +650,8 @@ pub fn KeyframeTrack.optimize(track: KeyframeTrack) -> KeyframeTrack {
 }
 pub fn KeyframeTrack.duplicate(track: KeyframeTrack) -> KeyframeTrack {
     trackRef(track).edit { t =>
+        let cells: Vec<u64> = Vec.with_capacity<u64>(t.strings.len())
+        for i: u64 in 0..t.strings.len() { cells.push(stringBox(t.strings[i])) }
         newTrackHandle(TrackData {
             name: t.name.clone()
             kind: t.kind
@@ -650,7 +659,8 @@ pub fn KeyframeTrack.duplicate(track: KeyframeTrack) -> KeyframeTrack {
             times: copyF32(t.times)
             values: copyF32(t.values)
             strings: copyStrings(t.strings)
-            stringIds: t.stringIds.clone()
+            stringIds: cells.clone()
+            cells
             tangentIn: copyF32(t.tangentIn)
             tangentOut: copyF32(t.tangentOut)
             hasTangents: t.hasTangents
@@ -705,7 +715,10 @@ priv struct ClipData {
     name: str
     duration: f64
     blendMode: u32
+    // The clip holds each of these.
     tracks: Vec<KeyframeTrack>
+    // The tracks that the engine made for this clip. They end with it.
+    made: Vec<KeyframeTrack> = Vec.new()
     uuid: str
     userData: std.json.Value
 }
@@ -722,13 +735,22 @@ priv fn dropClip(clip: AnimationClip) {
     let last = clipRef(clip).edit { c => c.life.users -= 1; c.life.released && c.life.users == 0 }
     if last { freeClip(clip) }
 }
-// Releases a clip that a loader made. The loader releases the tracks, because an app can give the clip other ones.
+// Ends the use of the clip by the app that made it. The memory goes when no action has the clip any more, so dispose the
+// mixers that played it too. A track that the app made has its own dispose().
+pub fn AnimationClip.dispose(clip: AnimationClip) { releaseClip(clip) }
+priv fn adoptTracks(clip: AnimationClip, tracks: Vec<KeyframeTrack>) {
+    clipRef(clip).edit { c => for i: u64 in 0..tracks.len() { c.made.push(tracks[i]) } }
+}
 priv fn releaseClip(clip: AnimationClip) {
     clipRef(clip).edit { c => c.life.released = true }
     let last = clipRef(clip).edit { c => c.life.users == 0 }
     if last { freeClip(clip) }
 }
 priv fn freeClip(clip: AnimationClip) {
+    let tracks = clipRef(clip).edit { c => std.mem.take(mut c.tracks) }
+    let made = clipRef(clip).edit { c => std.mem.take(mut c.made) }
+    for track in tracks { dropTrack(track) }
+    for track in made { releaseTrack(track) }
     let free = animRoot() + 16
     let next = std.web.load<u64>(free)
     clipRef(clip).edit { c =>
@@ -740,6 +762,7 @@ priv fn emptyJsonObject() -> std.json.Value {
     try { std.json.Value.parse("{}")? } catch { _ => std.json.Value.Null }
 }
 priv fn newClipHandle(data: ClipData) -> AnimationClip {
+    for i: u64 in 0..data.tracks.len() { holdTrack(data.tracks[i]) }
     let free = animRoot() + 16
     let id = std.web.load<u64>(free)
     if id == 0 { return AnimationClip { id: std.web.Ref.new(data.clone()).id(), generation: 1 } }
@@ -776,9 +799,14 @@ pub fn TrackList.at(list: TrackList, index: u64) -> KeyframeTrack {
     }
 }
 pub fn TrackList.setAt(list: TrackList, index: u64, track: KeyframeTrack) {
-    clipRef(list.clip).edit { c => assert index < c.tracks.len(); c.tracks[index] = track }
+    holdTrack(track)
+    let old = clipRef(list.clip).edit { c => assert index < c.tracks.len(); let was = c.tracks[index]; c.tracks[index] = track; was }
+    dropTrack(old)
 }
-pub fn TrackList.push(list: TrackList, track: KeyframeTrack) { clipRef(list.clip).edit { c => c.tracks.push(track) } }
+pub fn TrackList.push(list: TrackList, track: KeyframeTrack) {
+    holdTrack(track)
+    clipRef(list.clip).edit { c => c.tracks.push(track) }
+}
 impl std.Iter<KeyframeTrack> for TrackList {
     fn next(mut s: Self) -> Option<KeyframeTrack> {
         let length = s.clip.tracks().length()
@@ -789,7 +817,10 @@ impl std.Iter<KeyframeTrack> for TrackList {
     }
 }
 pub fn AnimationClip.setTracks(clip: AnimationClip, tracks: Vec<KeyframeTrack>) {
+    for i: u64 in 0..tracks.len() { holdTrack(tracks[i]) }
+    let old = clipRef(clip).edit { c => std.mem.take(mut c.tracks) }
     clipRef(clip).edit { c => c.tracks = copyTracks(tracks) }
+    for track in old { dropTrack(track) }
 }
 pub fn AnimationClip.name(clip: AnimationClip) -> str { clipRef(clip).edit { c => c.name.clone() } }
 pub fn AnimationClip.setName(clip: AnimationClip, name: str) { clipRef(clip).edit { c => c.name = name.clone() } }
@@ -846,6 +877,7 @@ pub fn AnimationClip.duplicate(clip: AnimationClip) -> AnimationClip {
             name: c.name.clone()
             duration: c.duration
             blendMode: c.blendMode
+            made: copyTracks(tracks)
             tracks
             uuid: animUuid()
             userData: c.userData.clone()
@@ -877,6 +909,7 @@ pub fn AnimationClip.parse(json: ClipJSON) -> AnimationClip {
         tracks.push(track)
     }
     let clip = AnimationClip.new(json.name.clone(), json.duration, tracks, json.blendMode)
+    adoptTracks(clip, tracks)
     clip.setUuid(json.uuid.clone())
     let parsed = try { std.json.decode<std.json.Value>(json.userData)? } catch { _ => emptyJsonObject() }
     clip.setUserData(parsed)
@@ -971,7 +1004,9 @@ pub fn AnimationClip.CreateFromMorphTargetSequence(name: str, morphTargetSequenc
         let _ = track.scale(1.0 / fps)
         tracks.push(track)
     }
-    AnimationClip.new(name.clone(), -1.0, tracks)
+    let clip = AnimationClip.new(name.clone(), -1.0, tracks)
+    adoptTracks(clip, tracks)
+    clip
 }
 pub fn AnimationClip.CreateClipsFromMorphTargetSequences(morphTargets: Vec<str>, fps: f64, noLoop: bool) -> Vec<AnimationClip> {
     let names: Vec<str> = Vec.new()
@@ -1120,12 +1155,16 @@ pub fn AnimationUtils.subclip(sourceClip: AnimationClip, name: str, startFrame: 
             times.push(ns.at(j))
             for k: u64 in 0..valueSize { values.push(nv.at(j * valueSize + k)) }
         }
-        if times.len() == 0 { continue }
+        if times.len() == 0 {
+            releaseTrack(track)
+            continue
+        }
         track.setTimes(times)
         track.setValues(values)
         tracks.push(track)
     }
     clip.setTracks(tracks)
+    adoptTracks(clip, tracks)
     let minStartTime: f64 = std.f64.INFINITY
     let trimmed = clip.tracks()
     for i: u64 in 0..trimmed.length() {
