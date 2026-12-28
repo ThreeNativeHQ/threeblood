@@ -1,0 +1,664 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, mkdirSync } from 'node:fs'
+import {
+  AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
+  ColorKeyframeTrack, QuaternionKeyframeTrack, BooleanKeyframeTrack, StringKeyframeTrack,
+  Object3D, PropertyBinding, PropertyMixer, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
+  NormalAnimationBlendMode, AdditiveAnimationBlendMode
+} from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+
+mkdirSync('dist', { recursive: true })
+execFileSync('tools/runtime/build', ['test/animation/api', 'animation_api.root', 'dist/animation-api.wasm'], { stdio: 'inherit' })
+const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/animation-api.wasm'))
+e.__wasm_call_ctors()
+
+const numPtr = e.blood_alloc(4096 * 8, 16)
+const textPtr = e.blood_alloc(8192, 1)
+const mannequinBytes = readFileSync('examples/stress/assets/mannequin.glb')
+assert(numPtr && textPtr)
+
+function wasmNums(name) {
+  const n = e[name](numPtr, 4096)
+  assert(n > 0, `${name} returned ${n}`)
+  return Array.from(new Float64Array(e.memory.buffer, numPtr, n))
+}
+function wasmText(name) {
+  const n = e[name](textPtr, 8192)
+  assert(n > 0, `${name} returned ${n}`)
+  return new TextDecoder().decode(new Uint8Array(e.memory.buffer, textPtr, n))
+}
+
+function compare(actual, expected, label) {
+  assert.equal(actual.length, expected.length, `${label}: length ${actual.length} vs ${expected.length}`)
+  for (let i = 0; i < expected.length; i++) {
+    const ref = expected[i], got = actual[i]
+    const ok = Object.is(got, ref) || Math.abs(got - ref) <= 1e-6 + 1e-6 * Math.abs(ref)
+    assert(ok, `${label} slot ${i}: ${got} vs r188 ${ref}`)
+  }
+}
+
+// ---------- r188 mirror of test/animation/api/main.blood ----------
+function expectedTracksNums() {
+  const out = []
+  const put = v => out.push(v)
+  const putBool = b => out.push(b ? 1 : 0)
+  function dumpTrack(track) {
+    put(track.getValueSize())
+    put(track.getInterpolation())
+    put(track.DefaultInterpolation)
+    putBool(track.validate())
+    put(track.times.length)
+    for (const t of track.times) put(t)
+    put(track.values.length)
+    for (const v of track.values) put(v)
+  }
+  function dumpSettings(track) {
+    const s = track.settings
+    if (s && s.inTangents !== undefined && s.outTangents !== undefined) {
+      put(s.inTangents.length)
+      for (const v of s.inTangents) put(v)
+      put(s.outTangents.length)
+      for (const v of s.outTangents) put(v)
+    } else put(-1)
+  }
+  function evalInterp(interp, t) {
+    const result = interp.evaluate(t)
+    put(result.length)
+    for (const v of result) put(v)
+  }
+  const number = new NumberKeyframeTrack('num', [0, 1, 2], [0, 2, 4], 0)
+  dumpTrack(number)
+  const vector = new VectorKeyframeTrack('vec', [0, 1], [0, 1, 2, 3, 4, 5], InterpolateSmooth)
+  dumpTrack(vector)
+  const color = new ColorKeyframeTrack('col', [0, 1], [0, 0, 0, 1, 0.5, 0.25], 0)
+  dumpTrack(color)
+  const quat = new QuaternionKeyframeTrack('quat', [0, 1], [0, 0, 0, 1, 0, 0.70710678, 0, 0.70710678], 0)
+  dumpTrack(quat)
+  const boolean = new BooleanKeyframeTrack('bool', [0, 1], [1, 0])
+  dumpTrack(boolean)
+  const text = new StringKeyframeTrack('str', [0, 1], ['a', 'b'])
+  put(text.getValueSize())
+  put(text.getInterpolation())
+  put(text.DefaultInterpolation)
+  putBool(text.validate())
+  put(text.times.length)
+  for (const t of text.times) put(t)
+  const base = new KeyframeTrack('base', [0, 1], [0, 3], 0)
+  dumpTrack(base)
+
+  const qi = new QuaternionKeyframeTrack('qi', [0, 1], [0, 0, 0, 1, 0, 0, 0, 1], InterpolateLinear)
+  qi.setInterpolation(InterpolateSmooth)
+  put(qi.getInterpolation())
+  const bi = new BooleanKeyframeTrack('bi', [0, 1], [1, 0])
+  bi.setInterpolation(InterpolateLinear)
+  put(bi.getInterpolation())
+  bi.setInterpolation(InterpolateBezier)
+  put(bi.getInterpolation())
+  const ni = new NumberKeyframeTrack('ni', [0, 1], [0, 2], InterpolateLinear)
+  ni.setInterpolation(InterpolateSmooth)
+  put(ni.getInterpolation())
+
+  const bez = new NumberKeyframeTrack('bez', [0, 1], [0, 1], InterpolateBezier)
+  bez.settings = {
+    inTangents: new Float32Array([-0.5, 0, 0.5, 1]),
+    outTangents: new Float32Array([0.5, 0, 1.5, 1])
+  }
+  dumpSettings(bez)
+  const bi1 = bez.InterpolantFactoryMethodBezier()
+  evalInterp(bi1, 0.5)
+  bez.shift(2.0)
+  dumpSettings(bez)
+  for (const t of bez.times) put(t)
+  const bi2 = bez.InterpolantFactoryMethodBezier()
+  evalInterp(bi2, 2.5)
+  bez.scale(0.5)
+  dumpSettings(bez)
+  for (const t of bez.times) put(t)
+  const bi3 = bez.InterpolantFactoryMethodBezier()
+  evalInterp(bi3, 1.25)
+
+  const cut = new NumberKeyframeTrack('cut', [0, 1, 2, 3, 4], [0, 1, 2, 3, 4], 0)
+  cut.trim(1.0, 3.0)
+  dumpTrack(cut)
+  const cut2 = new NumberKeyframeTrack('cut2', [0, 1], [0, 1], 0)
+  cut2.trim(5.0, 6.0)
+  dumpTrack(cut2)
+
+  const valid = new NumberKeyframeTrack('valid', [0, 1], [0, 0.5], 0)
+  putBool(valid.validate())
+  const badValues = new NumberKeyframeTrack('bad', [0, 1], [0, NaN], 0)
+  putBool(badValues.validate())
+  const badOrder = new NumberKeyframeTrack('order', [1, 0], [0, 1], 0)
+  putBool(badOrder.validate())
+
+  const opt = new NumberKeyframeTrack('opt', [0, 1, 2, 3, 4], [0, 0, 0, 0, 1], 0)
+  opt.optimize()
+  dumpTrack(opt)
+  const smoothOpt = new NumberKeyframeTrack('sopt', [0, 1, 2, 3, 4], [0, 0, 0, 0, 1], InterpolateSmooth)
+  smoothOpt.optimize()
+  dumpTrack(smoothOpt)
+
+  const factory = new NumberKeyframeTrack('fac', [0, 1, 2], [0, 10, 0], InterpolateLinear)
+  const fd = factory.InterpolantFactoryMethodDiscrete()
+  evalInterp(fd, 0.5)
+  evalInterp(fd, 1.0)
+  const fl = factory.InterpolantFactoryMethodLinear()
+  evalInterp(fl, 0.5)
+  evalInterp(fl, 1.5)
+  const fs = factory.InterpolantFactoryMethodSmooth()
+  evalInterp(fs, 0.5)
+  evalInterp(fs, 1.5)
+  const fb = factory.InterpolantFactoryMethodBezier()
+  evalInterp(fb, 0.5)
+  evalInterp(fb, 1.5)
+  return out
+}
+
+function recursive(expectedName, expectedTracksTypeNames) {
+  const out = []
+  const put = v => out.push(v)
+  const putBool = b => out.push(b ? 1 : 0)
+  const dumpTrack = track => {
+    put(track.getValueSize())
+    put(track.getInterpolation())
+    put(track.DefaultInterpolation)
+    putBool(track.validate())
+    put(track.times.length)
+    for (const t of track.times) put(t)
+    put(track.values.length)
+    for (const v of track.values) put(v)
+  }
+  const dumpClip = (count, clip) => {
+    put(clip.duration)
+    put(clip.blendMode)
+    put(clip.tracks.length)
+    for (let i = 0; i < count && i < clip.tracks.length; i++) dumpTrack(clip.tracks[i])
+  }
+  return { out, put, putBool, dumpTrack, dumpClip }
+}
+
+function expectedClipNums() {
+  const { out, put, putBool, dumpClip } = recursive()
+  const nt = new NumberKeyframeTrack('n', [0, 1], [0, 2], 0)
+  const vt = new VectorKeyframeTrack('v', [0, 1], [0, 1, 2, 3, 4, 5], 0)
+  const clip = new AnimationClip('walk', -1, [nt, vt], AdditiveAnimationBlendMode)
+  dumpClip(2, clip)
+  putBool(clip.validate())
+  clip.resetDuration()
+  put(clip.duration)
+
+  const tt1 = new NumberKeyframeTrack('trim', [0, 1, 2, 3], [0, 1, 2, 3], 0)
+  const trimClip = new AnimationClip('trim', 1.5, [tt1], NormalAnimationBlendMode)
+  trimClip.trim()
+  dumpClip(1, trimClip)
+
+  const ot1 = new NumberKeyframeTrack('opt', [0, 1, 2, 3, 4], [0, 0, 0, 0, 1], 0)
+  const optClip = new AnimationClip('opt', -1, [ot1], NormalAnimationBlendMode)
+  optClip.optimize()
+  dumpClip(1, optClip)
+
+  const badTrack = new NumberKeyframeTrack('bad', [0, 1], [0, NaN], 0)
+  const badClip = new AnimationClip('bad', -1, [badTrack], NormalAnimationBlendMode)
+  putBool(badClip.validate())
+
+  const cloneTrack = new NumberKeyframeTrack('n', [0, 1], [0, 2], 0)
+  const source = new AnimationClip('clone', -1, [cloneTrack], NormalAnimationBlendMode)
+  const copy = source.clone()
+  putBool(source.uuid !== copy.uuid)
+  dumpClip(1, copy)
+  copy.tracks[0].shift(5.0)
+  for (const t of source.tracks[0].times) put(t)
+  for (const t of copy.tracks[0].times) put(t)
+
+  const parsedClip = AnimationClip.parse({
+    name: 'parsed', duration: 2.0, tracks: [{ name: 'p', times: [0, 1], values: [0, 4], type: 'number' }],
+    uuid: 'parsed-uuid', blendMode: AdditiveAnimationBlendMode, userData: '{"x":1}', fps: 2.0
+  })
+  dumpClip(1, parsedClip)
+  parsedClip.name = 'parsed2'
+  parsedClip.duration = 3.0
+  parsedClip.blendMode = NormalAnimationBlendMode
+  parsedClip.uuid = 'parsed-uuid-2'
+  put(parsedClip.duration)
+  put(parsedClip.blendMode)
+
+  const findA = new NumberKeyframeTrack('a', [0], [0], 0)
+  const findClipA = new AnimationClip('findA', -1, [findA], NormalAnimationBlendMode)
+  const findClipB = new AnimationClip('findB', -1, [], NormalAnimationBlendMode)
+  putBool(AnimationClip.findByName([findClipA, findClipB], 'findB') !== null)
+  putBool(AnimationClip.findByName([findClipA, findClipB], 'nope') !== null)
+  const node = new Object3D()
+  node.name = 'holder'
+  node.animations = [findClipA, findClipB]
+  putBool(AnimationClip.findByName(node, 'findA') !== null)
+  putBool(AnimationClip.findByName(node, 'x') !== null)
+
+  const morph = AnimationClip.CreateFromMorphTargetSequence('morph', ['a', 'b'].map(name => ({ name })), 2.0, false)
+  dumpClip(2, morph)
+  const morphNoLoop = AnimationClip.CreateFromMorphTargetSequence('morphNL', ['a', 'b'].map(name => ({ name })), 2.0, true)
+  dumpClip(2, morphNoLoop)
+  const seqClips = AnimationClip.CreateClipsFromMorphTargetSequences(['Walk_001', 'Walk_002', 'Run_001', 'Ignore'].map(name => ({ name })), 2.0, false)
+  put(seqClips.length)
+  for (const c of seqClips) {
+    put(c.duration)
+    put(c.tracks.length)
+    for (const track of c.tracks) {
+      put(track.times.length)
+      for (const t of track.times) put(t)
+      for (const v of track.values) put(v)
+    }
+  }
+  return out
+}
+
+function expectedClipText() {
+  const lines = []
+  const putLine = s => lines.push(s + '\n')
+  const nt = new NumberKeyframeTrack('n', [0, 1], [0, 2], 0)
+  const vt = new VectorKeyframeTrack('v', [0, 1], [0, 0, 0, 1, 1, 1], 0)
+  const vt2 = new VectorKeyframeTrack('v', [0, 1], [0, 0, 0, 1, 1, 1], InterpolateLinear)
+  const clip = new AnimationClip('walk', -1, [nt, vt], AdditiveAnimationBlendMode)
+  putLine(clip.name)
+  const jtrack = KeyframeTrack.toJSON(nt)
+  putLine(jtrack.name)
+  putLine(jtrack.type)
+  const jclip = AnimationClip.toJSON(clip)
+  putLine(jclip.name)
+  putLine(jclip.userData)
+  putLine(jclip.tracks[0].name)
+  putLine(jclip.tracks[0].type)
+  putLine(jclip.tracks[1].type)
+  const parsed = AnimationClip.parse({
+    name: 'parsed', duration: 2.0, tracks: [{ name: 'p', times: [0, 1], values: [0, 4], type: 'number' }],
+    uuid: 'parsed-uuid', blendMode: AdditiveAnimationBlendMode, userData: '{"x":1}', fps: 2.0
+  })
+  putLine(parsed.name)
+  putLine(parsed.uuid)
+  putLine(AnimationClip.toJSON(parsed).userData)
+  putLine(AnimationClip.toJSON(parsed).tracks[0].type)
+  parsed.name = 'renamed'
+  parsed.uuid = 'uuid2'
+  putLine(parsed.name)
+  putLine(parsed.uuid)
+  const morph = AnimationClip.CreateFromMorphTargetSequence('morph', ['a', 'b'].map(name => ({ name })), 2.0, false)
+  putLine(morph.name)
+  for (const track of morph.tracks) putLine(track.name)
+  const seq = AnimationClip.CreateClipsFromMorphTargetSequences(['Walk_001', 'Walk_002', 'Run_001', 'Ignore'].map(name => ({ name })), 2.0, false)
+  for (const c of seq) {
+    putLine(c.name)
+    for (const track of c.tracks) putLine(track.name)
+  }
+  void vt2
+  return lines.join('')
+}
+
+function expectedUtilsNums() {
+  const out = []
+  const put = v => out.push(v)
+  const putBool = b => out.push(b ? 1 : 0)
+  const dumpVec = values => { put(values.length); for (const v of values) put(v) }
+  const dumpNumberArray = array => { put(array.length); for (const v of array) put(v) }
+  const dumpTrack = track => {
+    put(track.getValueSize())
+    put(track.getInterpolation())
+    put(track.DefaultInterpolation)
+    putBool(track.validate())
+    put(track.times.length)
+    for (const t of track.times) put(t)
+    put(track.values.length)
+    for (const v of track.values) put(v)
+  }
+  const dumpClip = (count, clip) => {
+    put(clip.duration)
+    put(clip.blendMode)
+    put(clip.tracks.length)
+    for (let i = 0; i < count && i < clip.tracks.length; i++) dumpTrack(clip.tracks[i])
+  }
+  const f32 = AnimationUtils.convertArray([123456.789, 0.1, -3.7], Float32Array)
+  dumpNumberArray(f32)
+  const f64 = AnimationUtils.convertArray([123456.789, 0.1, -3.7], Float64Array)
+  dumpNumberArray(f64)
+  putBool(AnimationUtils.isTypedArray(f32))
+  putBool(AnimationUtils.isTypedArray([1, 2]))
+  const track = new NumberKeyframeTrack('t', [0, 1], [0, 1], 0)
+  putBool(AnimationUtils.isTypedArray(track.times))
+  putBool(AnimationUtils.hasTangents(undefined))
+  putBool(AnimationUtils.hasTangents({ inTangents: [0], outTangents: [0] }))
+  const order = AnimationUtils.getKeyframeOrder([2, 0, 1])
+  put(order.length)
+  for (const v of order) put(v)
+  const sorted = AnimationUtils.sortedArray([10, 11, 20, 21, 30, 31], 2, order)
+  dumpVec(sorted)
+  const times = [], values = []
+  AnimationUtils.flattenJSON([{ time: 0, value: 0 }, { time: 1, value: 5 }, { time: 2 }, { time: 3, value: 7 }], times, values, 'value')
+  dumpVec(times)
+  dumpVec(values)
+  const arrayTimes = [], arrayValues = []
+  AnimationUtils.flattenJSON([{ time: 0, value: [0, 1] }, { time: 1, value: [2, 3] }], arrayTimes, arrayValues, 'value')
+  dumpVec(arrayTimes)
+  dumpVec(arrayValues)
+  const subTimes = new NumberKeyframeTrack('sub', [0, 1, 2, 3], [0, 1, 2, 3], 0)
+  const source = new AnimationClip('src', -1, [subTimes], NormalAnimationBlendMode)
+  const sub = AnimationUtils.subclip(source, 'sub', 30, 90, 30)
+  dumpClip(1, sub)
+  sub.name = 'sub'
+  for (const t of sub.tracks[0].times) put(t)
+  const refN = new VectorKeyframeTrack('p', [0, 1, 2], [0, 0, 0, 2, 0, 0, 4, 0, 0], 0)
+  const tgtN = new VectorKeyframeTrack('p', [0, 1, 2], [1, 1, 0, 3, 1, 0, 5, 1, 0], 0)
+  const refQ = new QuaternionKeyframeTrack('q', [0, 1], [0, 0, 0, 1, 0, 0.70710678, 0, 0.70710678], 0)
+  const tgtQ = new QuaternionKeyframeTrack('q', [0, 1], [0, 0, 0, 1, 0, 0.5, 0, 0.8660254], 0)
+  const skipBool = new BooleanKeyframeTrack('b', [0, 1], [1, 0])
+  const refClip = new AnimationClip('ref', -1, [refN, refQ, skipBool], NormalAnimationBlendMode)
+  const tgtClip = new AnimationClip('tgt', -1, [tgtN, tgtQ, skipBool], NormalAnimationBlendMode)
+  const additive = AnimationUtils.makeClipAdditive(tgtClip, 30, refClip, 30)
+  dumpClip(3, additive)
+  put(1)
+  return out
+}
+
+function expectedBindingText() {
+  const lines = []
+  const putLine = s => lines.push(s + '\n')
+  const opt = v => v === undefined || v === null ? 'none' : String(v)
+  const parsedLines = (name, parsed) => {
+    putLine(name)
+    putLine(opt(parsed.nodeName))
+    putLine(opt(parsed.objectName))
+    putLine(opt(parsed.objectIndex))
+    putLine(parsed.propertyName ?? '')
+    putLine(opt(parsed.propertyIndex))
+  }
+  putLine(PropertyBinding.sanitizeNodeName('valid-name-123_'))
+  putLine(PropertyBinding.sanitizeNodeName('急須'))
+  putLine(PropertyBinding.sanitizeNodeName('space separated name 123_ -'))
+  putLine(PropertyBinding.sanitizeNodeName('"Mátyás" %_* 😇'))
+  putLine(PropertyBinding.sanitizeNodeName('/invalid: name ^123.[_]'))
+  for (const name of ['root.children[arm].position[x]', 'arm.position', 'root.material.opacity', 'root.bones[RightHand].quaternion', '.position', 'root.materials[2].color']) {
+    parsedLines(name, PropertyBinding.parseTrackName(name))
+  }
+  const root = new Object3D()
+  root.name = 'root'
+  const child = new Object3D()
+  child.name = 'arm'
+  child.position.set(1, 2, 3)
+  root.add(child)
+  const b = new PropertyBinding(child, '.position')
+  putLine(b.path)
+  putLine(opt(b.parsedPath.nodeName))
+  putLine(b.parsedPath.propertyName ?? '')
+  putLine(b.node ? b.node.name : 'none')
+  putLine(b.rootNode.name)
+  b.bind()
+  b.unbind()
+  putLine(b.node ? 'some' : 'none')
+  const found = PropertyBinding.findNode(root, 'arm')
+  putLine(found ? found.name : 'none')
+  const missing = PropertyBinding.findNode(root, 'missing')
+  putLine(missing ? 'some' : 'none')
+  const created = PropertyBinding.create(root, 'arm.position')
+  putLine(created.path)
+  putLine(created.rootNode.name)
+  const group = new AnimationObjectGroup()
+  putLine(group.isAnimationObjectGroup ? 'yes' : 'no')
+  group.add(child)
+  const composite = PropertyBinding.create(group, '.position')
+  composite.bind()
+  composite.unbind()
+  const directComposite = new PropertyBinding.Composite(group, '.position')
+  group.remove(child)
+  group.uncache(child)
+  directComposite.unbind()
+  return lines.join('')
+}
+
+function expectedBindingNums() {
+  const out = []
+  const put = v => out.push(v)
+  const putBool = b => out.push(b ? 1 : 0)
+  const root = new Object3D()
+  root.name = 'root'
+  const child = new Object3D()
+  child.name = 'arm'
+  child.position.set(1, 2, 3)
+  root.add(child)
+  const b = new PropertyBinding(child, '.position')
+  b.bind()
+  putBool(b.node !== null && b.node !== undefined)
+  putBool(b.rootNode === child)
+  const pm = new PropertyMixer(b, 'vector', 3)
+  put(pm.valueSize)
+  put(pm.buffer.length)
+  for (let i = 0; i < pm.buffer.length; i++) put(pm.buffer[i])
+  pm.buffer[0] = 10
+  pm.buffer[1] = 20
+  pm.buffer[2] = 30
+  put(pm.cumulativeWeight)
+  put(pm.cumulativeWeightAdditive)
+  pm.accumulate(0, 1.0)
+  put(pm.cumulativeWeight)
+  for (let i = 0; i < pm.buffer.length; i++) put(pm.buffer[i])
+  pm.apply(0)
+  put(child.position.x)
+  put(child.position.y)
+  put(child.position.z)
+  pm.saveOriginalState()
+  child.position.set(99, 98, 97)
+  pm.restoreOriginalState()
+  put(child.position.x)
+  put(child.position.y)
+  put(child.position.z)
+  pm.useCount = 2
+  pm.referenceCount = 3
+  put(pm.useCount)
+  put(pm.referenceCount)
+  pm.cumulativeWeight = 0.25
+  pm.cumulativeWeightAdditive = 0.5
+  put(pm.cumulativeWeight)
+  put(pm.cumulativeWeightAdditive)
+  pm.buffer[0] = 4
+  pm.buffer[1] = 5
+  pm.buffer[2] = 6
+  pm.accumulateAdditive(0.5)
+  put(pm.cumulativeWeightAdditive)
+  for (let i = 0; i < pm.buffer.length; i++) put(pm.buffer[i])
+  putBool(pm.binding.path === '.position')
+  b.unbind()
+  putBool(b.node !== null && b.node !== undefined)
+
+  const mr = new Object3D()
+  const clip = new AnimationClip('move', -1, [new NumberKeyframeTrack('.position[x]', [0, 1], [0, 1], 0)])
+  const mixer = new AnimationMixer(mr)
+  putBool(mixer.getRoot() === mr)
+  putBool(mixer.existingAction(clip) !== null)
+  const stats = m => [
+    m.stats.actions.total, m.stats.actions.inUse,
+    m.stats.bindings.total, m.stats.bindings.inUse,
+    m.stats.controlInterpolants.total, m.stats.controlInterpolants.inUse
+  ]
+  for (const v of stats(mixer)) put(v)
+  const action = mixer.clipAction(clip)
+  putBool(mixer.existingAction(clip) !== null)
+  action.play()
+  mixer.update(0.5)
+  for (const v of stats(mixer)) put(v)
+  mixer.uncacheAction(clip)
+  putBool(mixer.existingAction(clip) !== null)
+  for (const v of stats(mixer)) put(v)
+  return out
+}
+
+const checks = [
+  ['tracks_nums', expectedTracksNums],
+  ['clip_nums', expectedClipNums],
+  ['utils_nums', expectedUtilsNums],
+  ['binding_nums', expectedBindingNums]
+]
+for (const [name, expected] of checks) {
+  compare(wasmNums(name), expected(), name)
+}
+assert.equal(wasmText('binding_text'), expectedBindingText())
+function expectedSkinnedNums(gltf) {
+  const out = []
+  const put = v => out.push(v)
+  const putBool = b => out.push(b ? 1 : 0)
+  const dumpMatrix = m => { for (const v of m.elements) put(v) }
+  const dumpBox = b => {
+    const c = b.getCenter(new Vector3()), s = b.getSize(new Vector3())
+    put(c.x); put(c.y); put(c.z); put(s.x); put(s.y); put(s.z)
+  }
+  const root = gltf.scene
+  root.updateMatrixWorld(true)
+  let mesh = null
+  root.traverse(node => { if (node.isSkinnedMesh) mesh = node })
+  putBool(mesh.isSkinnedMesh)
+  putBool(mesh.bindMode === 'attached')
+  mesh.bindMode = 'detached'
+  putBool(mesh.bindMode === 'detached')
+  mesh.bindMode = 'attached'
+  putBool(mesh.bindMode === 'attached')
+  dumpMatrix(mesh.bindMatrix)
+  dumpMatrix(mesh.bindMatrixInverse)
+  const skeleton = mesh.skeleton
+  putBool(skeleton === mesh.skeleton)
+  const bones = skeleton.bones
+  put(bones.length)
+  put(skeleton.boneInverses.length)
+  put(skeleton.boneMatrices.length)
+  skeleton.calculateInverses()
+  const firstBone = bones[0]
+  const oldPos = new Vector3().copy(firstBone.position)
+  firstBone.position.set(oldPos.x + 1, oldPos.y + 2, oldPos.z + 3)
+  root.updateMatrixWorld(true)
+  skeleton.update()
+  put(skeleton.boneMatrices.length)
+  for (let i = 0; i < 16; i++) put(skeleton.boneMatrices[i])
+  skeleton.pose()
+  put(firstBone.position.x); put(firstBone.position.y); put(firstBone.position.z)
+  putBool(skeleton.getBoneByName(firstBone.name) !== undefined)
+  putBool(skeleton.getBoneByName('no-such-bone') !== undefined)
+  putBool(skeleton.previousBoneMatrices === null)
+  skeleton.previousBoneMatrices = new Float32Array(skeleton.boneMatrices)
+  put(skeleton.previousBoneMatrices ? skeleton.previousBoneMatrices.length : -1)
+  putBool(skeleton.boneTexture === null)
+  putBool(skeleton.computeBoneTexture() === skeleton)
+  if (skeleton.boneTexture) {
+    const tex = skeleton.boneTexture
+    put(1)
+    put(tex.image.width)
+    put(tex.image.height)
+    putBool(tex.version >= 1)
+    put(tex.image.data.length)
+    for (let i = 0; i < 8; i++) put(tex.image.data[i])
+  } else put(-1)
+  putBool(skeleton.previousBoneTexture === null)
+  skeleton.previousBoneTexture = null
+  putBool(skeleton.previousBoneTexture === null)
+  skeleton.dispose()
+  putBool(skeleton.boneTexture === null)
+  const emptySkeleton = new Skeleton()
+  put(emptySkeleton.bones.length)
+  put(emptySkeleton.boneInverses.length)
+  put(emptySkeleton.boneMatrices.length)
+  emptySkeleton.init()
+  put(emptySkeleton.boneMatrices.length)
+  emptySkeleton.pose()
+  emptySkeleton.update()
+  emptySkeleton.dispose()
+  const row = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 3, 4, 1]
+  const parsed = new Skeleton().fromJSON({ uuid: 'json-uuid', bones: ['missing-bone-uuid'], boneInverses: [row] }, {})
+  putBool(parsed.uuid === 'json-uuid')
+  put(parsed.bones.length)
+  const parsedJson = parsed.toJSON()
+  put(parsedJson.boneInverses.length)
+  const parsedRow = parsedJson.boneInverses[0]
+  put(parsedRow.length)
+  for (const v of parsedRow) put(v)
+  const singleBone = new Bone()
+  putBool(singleBone.isBone)
+  const oneSkeleton = new Skeleton([singleBone], [])
+  oneSkeleton.init()
+  oneSkeleton.calculateInverses()
+  put(oneSkeleton.bones.length)
+  put(oneSkeleton.boneInverses.length)
+  put(oneSkeleton.boneMatrices.length)
+  const byName = skeleton.getBoneByName(firstBone.name)
+  putBool(byName === firstBone)
+  const target = new Vector4(0.5, 1.5, 2.5, 1.0)
+  mesh.applyBoneTransform(0, target)
+  put(target.x); put(target.y); put(target.z); put(target.w)
+  mesh.normalizeSkinWeights()
+  const target2 = new Vector4(0.5, 1.5, 2.5, 1.0)
+  mesh.applyBoneTransform(0, target2)
+  put(target2.x); put(target2.y); put(target2.z); put(target2.w)
+  putBool(mesh.boundingBox === null)
+  putBool(mesh.boundingSphere === null)
+  mesh.computeBoundingBox()
+  if (mesh.boundingBox) { put(1); dumpBox(mesh.boundingBox) } else put(-1)
+  mesh.computeBoundingSphere()
+  if (mesh.boundingSphere) { put(1); const b = new Box3(); mesh.boundingSphere.getBoundingBox(b); dumpBox(b) } else put(-1)
+  mesh.pose()
+  mesh.bind(skeleton)
+  dumpMatrix(mesh.bindMatrix)
+  dumpMatrix(mesh.bindMatrixInverse)
+  return out
+}
+
+const gltf = await new GLTFLoader().parseAsync(mannequinBytes.buffer.slice(mannequinBytes.byteOffset, mannequinBytes.byteOffset + mannequinBytes.byteLength), '')
+const mannequinPtr = e.blood_alloc(mannequinBytes.length + 16, 16)
+assert(mannequinPtr)
+new Uint8Array(e.memory.buffer, mannequinPtr, mannequinBytes.length).set(mannequinBytes)
+{
+  const n = e.skinned_nums(numPtr, 4096, mannequinPtr, mannequinBytes.length)
+  assert(n > 0, `skinned_nums returned ${n}`)
+  const actual = Array.from(new Float64Array(e.memory.buffer, numPtr, n))
+  compare(actual, expectedSkinnedNums(gltf), 'skinned_nums')
+}
+
+assert.equal(wasmText('tracks_text'), [
+  'num\nnumber\nFloat32Array\nFloat32Array\n',
+  'vec\nvector\nFloat32Array\nFloat32Array\n',
+  'col\ncolor\nFloat32Array\nFloat32Array\n',
+  'quat\nquaternion\nFloat32Array\nFloat32Array\n',
+  'bool\nbool\nFloat32Array\nArray\n',
+  'str\nstring\nFloat32Array\nArray\n',
+  'base\n\nFloat32Array\nFloat32Array\n'
+].join(''))
+assert.equal(wasmText('clip_text'), expectedClipText())
+assert.equal(wasmText('utils_text'), 'ok\n')
+
+// Members covered here, named for api/r188/checked/016.txt.
+void [
+  'KeyframeTrack.new', 'KeyframeTrack.clone', 'KeyframeTrack.toJSON', 'KeyframeTrack.times',
+  'KeyframeTrack.values', 'KeyframeTrack.setTimes', 'KeyframeTrack.setValues',
+  'KeyframeTrack.getValueSize', 'KeyframeTrack.getInterpolation', 'KeyframeTrack.setInterpolation',
+  'KeyframeTrack.settings', 'KeyframeTrack.setSettings', 'KeyframeTrack.shift', 'KeyframeTrack.scale',
+  'KeyframeTrack.trim', 'KeyframeTrack.validate', 'KeyframeTrack.optimize', 'KeyframeTrack.name',
+  'KeyframeTrack.setName', 'KeyframeTrack.DefaultInterpolation', 'KeyframeTrack.ValueTypeName',
+  'KeyframeTrack.TimeBufferType', 'KeyframeTrack.ValueBufferType',
+  'KeyframeTrack.InterpolantFactoryMethodDiscrete', 'KeyframeTrack.InterpolantFactoryMethodLinear',
+  'KeyframeTrack.InterpolantFactoryMethodSmooth', 'KeyframeTrack.InterpolantFactoryMethodBezier',
+  'AnimationClip.new', 'AnimationClip.name', 'AnimationClip.setName', 'AnimationClip.uuid',
+  'AnimationClip.setUuid', 'AnimationClip.duration', 'AnimationClip.setDuration',
+  'AnimationClip.blendMode', 'AnimationClip.setBlendMode', 'AnimationClip.tracks',
+  'AnimationClip.resetDuration', 'AnimationClip.trim', 'AnimationClip.optimize',
+  'AnimationClip.validate', 'AnimationClip.duplicate', 'AnimationClip.toJSON',
+  'AnimationClip.parse', 'AnimationClip.findByName', 'AnimationClip.CreateFromMorphTargetSequence',
+  'AnimationClip.CreateClipsFromMorphTargetSequences',
+  'AnimationUtils.convertArray', 'AnimationUtils.isTypedArray', 'AnimationUtils.hasTangents',
+  'AnimationUtils.getKeyframeOrder', 'AnimationUtils.sortedArray', 'AnimationUtils.flattenJSON',
+  'AnimationUtils.subclip', 'AnimationUtils.makeClipAdditive', 'AnimationUtils.new',
+  'PropertyBinding.new', 'PropertyBinding.create', 'PropertyBinding.Composite', 'PropertyBinding.findNode',
+  'PropertyBinding.parseTrackName', 'PropertyBinding.sanitizeNodeName', 'PropertyBinding.path',
+  'PropertyBinding.parsedPath', 'PropertyBinding.rootNode', 'PropertyBinding.bind', 'PropertyBinding.unbind',
+  'PropertyMixer.new', 'PropertyMixer.binding', 'PropertyMixer.valueSize', 'PropertyMixer.buffer',
+  'PropertyMixer.accumulate', 'PropertyMixer.accumulateAdditive', 'PropertyMixer.apply',
+  'PropertyMixer.saveOriginalState', 'PropertyMixer.restoreOriginalState', 'PropertyMixer.cumulativeWeight',
+  'PropertyMixer.cumulativeWeightAdditive', 'PropertyMixer.useCount', 'PropertyMixer.referenceCount',
+  'AnimationObjectGroup.new', 'AnimationObjectGroup.isAnimationObjectGroup',
+  'AnimationObjectGroup.add', 'AnimationObjectGroup.remove', 'AnimationObjectGroup.uncache',
+  'AnimationMixer.getRoot', 'AnimationMixer.existingAction', 'AnimationMixer.stats',
+  'AnimationAction.getMixer', 'AnimationAction.getRoot'
+]
+console.log('KeyframeTrack, AnimationClip, AnimationUtils, PropertyBinding and PropertyMixer match r188')

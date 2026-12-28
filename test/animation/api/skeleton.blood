@@ -1,0 +1,169 @@
+namespace animation_api
+
+priv fn dumpMatrixRef(m: three.Matrix4Ref, mut out: [f64], mut cursor: u64) {
+    let elems = three.Matrix4Ref.elements(m)
+    for i: u64 in 0..16 { put(mut out, mut cursor, three.Elements.at(elems, i)) }
+}
+
+priv fn dumpBox3(box: three.Box3, mut out: [f64], mut cursor: u64) {
+    let c = three.Vector3.new()
+    let s = three.Vector3.new()
+    let _ = three.Box3.getCenter(box, mut c)
+    let _ = three.Box3.getSize(box, mut s)
+    for i: u64 in 0..3 { put(mut out, mut cursor, three.Vector3.getComponent(c, i)) }
+    for i: u64 in 0..3 { put(mut out, mut cursor, three.Vector3.getComponent(s, i)) }
+}
+
+@export("skinned_nums")
+pub fn skinned_nums(mut out: [f64], data: [u8]) -> u32 {
+    let cursor: u64 = 0
+    let loader = three.GLTFLoader.new()
+    let model = three.GLTFLoader.parseAsync(loader, data, "") ?? return 0
+    let root = model.scene
+    three.Object3D.updateMatrixWorld(root, true)
+    let mesh = three.Object3D.new()
+    let bone = three.Object3D.new()
+    three.Object3D.traverse(root, { node =>
+        if three.Object3D.isSkinnedMesh(node) { mesh = node }
+        if three.Object3D.isBone(node) { bone = node }
+    })
+    if !three.Object3D.isSkinnedMesh(mesh) { return 0 }
+
+    putBool(mut out, mut cursor, three.Object3D.isSkinnedMesh(mesh))
+    putBool(mut out, mut cursor, three.SkinnedMesh.bindMode(mesh) == "attached")
+    three.SkinnedMesh.setBindMode(mesh, "detached")
+    putBool(mut out, mut cursor, three.SkinnedMesh.bindMode(mesh) == "detached")
+    three.SkinnedMesh.setBindMode(mesh, "attached")
+    putBool(mut out, mut cursor, three.SkinnedMesh.bindMode(mesh) == "attached")
+    dumpMatrixRef(three.SkinnedMesh.bindMatrix(mesh), mut out, mut cursor)
+    dumpMatrixRef(three.SkinnedMesh.bindMatrixInverse(mesh), mut out, mut cursor)
+
+    let skel = three.SkinnedMesh.skeleton(mesh)
+    putBool(mut out, mut cursor, skel == three.SkinnedMesh.skeleton(mesh))
+    let bones = three.Skeleton.bones(skel)
+    let inverses = three.Skeleton.boneInverses(skel)
+    let matrices = three.Skeleton.boneMatrices(skel)
+    put(mut out, mut cursor, bones.len().to_f64())
+    put(mut out, mut cursor, inverses.len().to_f64())
+    put(mut out, mut cursor, matrices.len().to_f64())
+
+    three.Skeleton.calculateInverses(skel)
+    let firstBone = bones[0]
+    let oldPos = three.Object3D.position(firstBone)
+    let px = three.Vector3Ref.x(oldPos)
+    let py = three.Vector3Ref.y(oldPos)
+    let pz = three.Vector3Ref.z(oldPos)
+    let _ = three.Vector3Ref.set(three.Object3D.position(firstBone), px + 1.0, py + 2.0, pz + 3.0)
+    three.Object3D.updateMatrixWorld(root, true)
+    three.Skeleton.update(skel)
+    let updated = three.Skeleton.boneMatrices(skel)
+    put(mut out, mut cursor, updated.len().to_f64())
+    for i: u64 in 0..16 { put(mut out, mut cursor, updated[i].to_f64()) }
+
+    three.Skeleton.pose(skel)
+    let posAfterPose = three.Object3D.position(firstBone)
+    put(mut out, mut cursor, three.Vector3Ref.x(posAfterPose))
+    put(mut out, mut cursor, three.Vector3Ref.y(posAfterPose))
+    put(mut out, mut cursor, three.Vector3Ref.z(posAfterPose))
+
+    let firstName = three.Object3D.name(firstBone)
+    putBool(mut out, mut cursor, three.Skeleton.getBoneByName(skel, firstName) is .Some(_))
+    putBool(mut out, mut cursor, three.Skeleton.getBoneByName(skel, "no-such-bone") is .Some(_))
+
+    let prev0 = three.Skeleton.previousBoneMatrices(skel)
+    putBool(mut out, mut cursor, prev0 is .None)
+    three.Skeleton.setPreviousBoneMatrices(skel, .Some(three.Skeleton.boneMatrices(skel)))
+    let prev1 = three.Skeleton.previousBoneMatrices(skel)
+    if prev1 is .Some(v) { put(mut out, mut cursor, v.len().to_f64()) } else { put(mut out, mut cursor, -1.0) }
+
+    putBool(mut out, mut cursor, three.Skeleton.boneTexture(skel) is .None)
+    let textured = three.Skeleton.computeBoneTexture(skel)
+    putBool(mut out, mut cursor, textured == skel)
+    let texOpt = three.Skeleton.boneTexture(skel)
+    if texOpt is .Some(tex) {
+        put(mut out, mut cursor, 1.0)
+        put(mut out, mut cursor, three.SkeletonTexture.width(tex).to_f64())
+        put(mut out, mut cursor, three.SkeletonTexture.height(tex).to_f64())
+        putBool(mut out, mut cursor, three.SkeletonTexture.needsUpdate(tex))
+        let texData = three.SkeletonTexture.data(tex)
+        put(mut out, mut cursor, texData.len().to_f64())
+        for i: u64 in 0..8 { if i < texData.len() { put(mut out, mut cursor, texData[i].to_f64()) } }
+    } else { put(mut out, mut cursor, -1.0) }
+    putBool(mut out, mut cursor, three.Skeleton.previousBoneTexture(skel) is .None)
+    three.Skeleton.setPreviousBoneTexture(skel, .None)
+    putBool(mut out, mut cursor, three.Skeleton.previousBoneTexture(skel) is .None)
+    three.Skeleton.dispose(skel)
+    putBool(mut out, mut cursor, three.Skeleton.boneTexture(skel) is .None)
+
+    let emptySkel = three.Skeleton.new()
+    put(mut out, mut cursor, three.Skeleton.bones(emptySkel).len().to_f64())
+    put(mut out, mut cursor, three.Skeleton.boneInverses(emptySkel).len().to_f64())
+    put(mut out, mut cursor, three.Skeleton.boneMatrices(emptySkel).len().to_f64())
+    three.Skeleton.init(emptySkel)
+    put(mut out, mut cursor, three.Skeleton.boneMatrices(emptySkel).len().to_f64())
+    three.Skeleton.pose(emptySkel)
+    three.Skeleton.update(emptySkel)
+    three.Skeleton.dispose(emptySkel)
+
+    let jsonBones: Vec<str> = Vec.new()
+    jsonBones.push("missing-bone-uuid")
+    let row = nums([1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 2.0,3.0,4.0,1.0])
+    let jsonInv: Vec<Vec<f64>> = Vec.new()
+    jsonInv.push(row)
+    let json = three.SkeletonJSON { uuid: "json-uuid", bones: jsonBones, boneInverses: jsonInv }
+    let emptyBones: Vec<three.Object3D> = Vec.new()
+    let parsed = three.Skeleton.fromJSON(three.Skeleton.new(), json, emptyBones)
+    putBool(mut out, mut cursor, three.Skeleton.uuid(parsed) == "json-uuid")
+    put(mut out, mut cursor, three.Skeleton.bones(parsed).len().to_f64())
+    let parsedJson = three.Skeleton.toJSON(parsed)
+    put(mut out, mut cursor, parsedJson.boneInverses.len().to_f64())
+    let parsedRow = parsedJson.boneInverses[0]
+    put(mut out, mut cursor, parsedRow.len().to_f64())
+    for i: u64 in 0..parsedRow.len() { put(mut out, mut cursor, parsedRow[i]) }
+
+    let singleBone = three.Bone.new()
+    putBool(mut out, mut cursor, three.Object3D.isBone(singleBone))
+    let singleBones: Vec<three.Object3D> = Vec.new()
+    singleBones.push(singleBone)
+    let noInverses: Vec<three.Matrix4> = Vec.new()
+    let oneSkel = three.Skeleton.new(singleBones, noInverses)
+    three.Skeleton.init(oneSkel)
+    three.Skeleton.calculateInverses(oneSkel)
+    put(mut out, mut cursor, three.Skeleton.bones(oneSkel).len().to_f64())
+    put(mut out, mut cursor, three.Skeleton.boneInverses(oneSkel).len().to_f64())
+    put(mut out, mut cursor, three.Skeleton.boneMatrices(oneSkel).len().to_f64())
+
+    let boneName0 = three.Skeleton.getBoneByName(skel, firstName)
+    if boneName0 is .Some(b) {
+        putBool(mut out, mut cursor, b == firstBone)
+    } else { putBool(mut out, mut cursor, false) }
+
+    let target = three.Vector4.new(0.5, 1.5, 2.5, 1.0)
+    let moved = three.SkinnedMesh.applyBoneTransform(mesh, 0, mut target)
+    for i: u64 in 0..4 { put(mut out, mut cursor, three.Vector4.getComponent(moved, i)) }
+    three.SkinnedMesh.normalizeSkinWeights(mesh)
+    let target2 = three.Vector4.new(0.5, 1.5, 2.5, 1.0)
+    let moved2 = three.SkinnedMesh.applyBoneTransform(mesh, 0, mut target2)
+    for i: u64 in 0..4 { put(mut out, mut cursor, three.Vector4.getComponent(moved2, i)) }
+    putBool(mut out, mut cursor, three.SkinnedMesh.boundingBox(mesh) is .None)
+    putBool(mut out, mut cursor, three.SkinnedMesh.boundingSphere(mesh) is .None)
+    three.SkinnedMesh.computeBoundingBox(mesh)
+    let boxOpt = three.SkinnedMesh.boundingBox(mesh)
+    if boxOpt is .Some(box) { put(mut out, mut cursor, 1.0); dumpBox3(box, mut out, mut cursor) } else { put(mut out, mut cursor, -1.0) }
+    three.SkinnedMesh.computeBoundingSphere(mesh)
+    let sphereOpt = three.SkinnedMesh.boundingSphere(mesh)
+    if sphereOpt is .Some(sphere) {
+        put(mut out, mut cursor, 1.0)
+        let sphereBox = three.Box3.new()
+        let _ = three.Sphere.getBoundingBox(sphere, mut sphereBox)
+        dumpBox3(sphereBox, mut out, mut cursor)
+    } else { put(mut out, mut cursor, -1.0) }
+
+    three.SkinnedMesh.pose(mesh)
+    three.SkinnedMesh.bind(mesh, skel)
+    let bindAfter = three.SkinnedMesh.bindMatrix(mesh)
+    dumpMatrixRef(bindAfter, mut out, mut cursor)
+    dumpMatrixRef(three.SkinnedMesh.bindMatrixInverse(mesh), mut out, mut cursor)
+
+    cursor.to_u32()
+}

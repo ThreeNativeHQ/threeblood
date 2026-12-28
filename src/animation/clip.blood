@@ -108,12 +108,12 @@ impl std.Iter<f64> for NumberArray {
     }
 }
 
-@derive(Copy) pub struct KeyframeTrackSettings {
+pub struct KeyframeTrackSettings {
     pub inTangents: Vec<f64> = Vec.new()
     pub outTangents: Vec<f64> = Vec.new()
 }
 pub fn KeyframeTrackSettings.new(inTangents: Vec<f64>, outTangents: Vec<f64>) -> KeyframeTrackSettings {
-    KeyframeTrackSettings { inTangents, outTangents }
+    KeyframeTrackSettings { inTangents: inTangents.clone(), outTangents: outTangents.clone() }
 }
 
 @derive(Copy, Eq) pub struct KeyframeTrack { priv id: u64 = 0 }
@@ -216,21 +216,29 @@ pub fn KeyframeTrack.DefaultInterpolation(track: KeyframeTrack) -> u32 {
 }
 pub fn KeyframeTrack.name(track: KeyframeTrack) -> str { trackRef(track).edit { t => t.name.clone() } }
 pub fn KeyframeTrack.setName(track: KeyframeTrack, name: str) { trackRef(track).edit { t => t.name = name.clone() } }
-pub fn KeyframeTrack.times(track: KeyframeTrack) -> FloatArray {
+// A Float32Array view over track storage, read lazily by address.
+@derive(Copy, Eq) pub struct TrackArray { priv from: u64 = 0, priv length: u64 = 0 }
+pub fn TrackArray.length(a: TrackArray) -> u64 { a.length }
+pub fn TrackArray.at(a: TrackArray, index: u64) -> f64 {
+    assert index < a.length
+    std.web.load<f32>(a.from + index * 4).to_f64()
+}
+
+pub fn KeyframeTrack.times(track: KeyframeTrack) -> TrackArray {
     trackRef(track).edit { t =>
         let length = t.times.len()
         let from = if length == 0 { 0 } else { std.web.address(t.times.view_of()) }
-        FloatArray { from, length }
+        TrackArray { from, length }
     }
 }
 pub fn KeyframeTrack.setTimes(track: KeyframeTrack, times: Vec<f64>) {
     trackRef(track).edit { t => t.times = plainVec(times.clone()) }
 }
-pub fn KeyframeTrack.values(track: KeyframeTrack) -> FloatArray {
+pub fn KeyframeTrack.values(track: KeyframeTrack) -> TrackArray {
     trackRef(track).edit { t =>
         let length = t.values.len()
         let from = if length == 0 { 0 } else { std.web.address(t.values.view_of()) }
-        FloatArray { from, length }
+        TrackArray { from, length }
     }
 }
 pub fn KeyframeTrack.setValues(track: KeyframeTrack, values: Vec<f64>) {
@@ -269,27 +277,29 @@ pub fn KeyframeTrack.setSettings(track: KeyframeTrack, settings: Option<Keyframe
     }
 }
 
-priv fn trackInterpolant(track: KeyframeTrack, kind: u32, result: Option<[f64]>) -> Interpolant {
-    trackRef(track).edit { t =>
-        let times = markValues(t.times)
-        let values = markValues(t.values)
-        let size = if t.times.len() == 0 { 1 } else { t.values.len() / t.times.len() }
-        if kind == 1 { DiscreteInterpolant.new(times.view_of(), values.view_of(), size, result) }
-        else if kind == 2 {
-            if t.kind == TRACK_QUATERNION {
-                QuaternionLinearInterpolant.new(times.view_of(), values.view_of(), size, result)
-            } else {
-                LinearInterpolant.new(times.view_of(), values.view_of(), size, result)
-            }
-        } else if kind == 3 { CubicInterpolant.new(times.view_of(), values.view_of(), size, result) }
-        else {
-            let interp = BezierInterpolant.new(times.view_of(), values.view_of(), size, result)
-            if t.hasTangents {
-                interp.inTangents = markValues(t.tangentIn)
-                interp.outTangents = markValues(t.tangentOut)
-            }
-            interp
+priv fn trackInterpolant(track: KeyframeTrack, kind: u32, move result: Option<std.sync.Shared<std.sync.Mutex<Vec<f64>>>>) -> Interpolant {
+    let times = trackRef(track).edit { t => markValues(t.times) }
+    let values = trackRef(track).edit { t => markValues(t.values) }
+    let size = if times.len() == 0 { 1 } else { values.len() / times.len() }
+    let quaternion = trackRef(track).edit { t => t.kind == TRACK_QUATERNION }
+    let hasTangents = trackRef(track).edit { t => t.hasTangents }
+    let tangentIn = trackRef(track).edit { t => markValues(t.tangentIn) }
+    let tangentOut = trackRef(track).edit { t => markValues(t.tangentOut) }
+    if kind == 1 { DiscreteInterpolant.new(times.view_of(), values.view_of(), size, move result) }
+    else if kind == 2 {
+        if quaternion {
+            QuaternionLinearInterpolant.new(times.view_of(), values.view_of(), size, move result)
+        } else {
+            LinearInterpolant.new(times.view_of(), values.view_of(), size, move result)
         }
+    } else if kind == 3 { CubicInterpolant.new(times.view_of(), values.view_of(), size, move result) }
+    else {
+        let interp = BezierInterpolant.new(times.view_of(), values.view_of(), size, move result)
+        if hasTangents {
+            interp.inTangents = tangentIn
+            interp.outTangents = tangentOut
+        }
+        interp
     }
 }
 priv fn trackCreateInterpolant(track: KeyframeTrack) -> Interpolant {
@@ -300,17 +310,17 @@ priv fn trackCreateInterpolant(track: KeyframeTrack) -> Interpolant {
     trackInterpolant(track, kind, .None)
 }
 
-pub fn KeyframeTrack.InterpolantFactoryMethodDiscrete(track: KeyframeTrack, result: Option<[f64]> = .None) -> Interpolant {
-    trackInterpolant(track, 1, result)
+pub fn KeyframeTrack.InterpolantFactoryMethodDiscrete(track: KeyframeTrack, move result: Option<std.sync.Shared<std.sync.Mutex<Vec<f64>>>> = .None) -> Interpolant {
+    trackInterpolant(track, 1, move result)
 }
-pub fn KeyframeTrack.InterpolantFactoryMethodLinear(track: KeyframeTrack, result: Option<[f64]> = .None) -> Interpolant {
-    trackInterpolant(track, 2, result)
+pub fn KeyframeTrack.InterpolantFactoryMethodLinear(track: KeyframeTrack, move result: Option<std.sync.Shared<std.sync.Mutex<Vec<f64>>>> = .None) -> Interpolant {
+    trackInterpolant(track, 2, move result)
 }
-pub fn KeyframeTrack.InterpolantFactoryMethodSmooth(track: KeyframeTrack, result: Option<[f64]> = .None) -> Interpolant {
-    trackInterpolant(track, 3, result)
+pub fn KeyframeTrack.InterpolantFactoryMethodSmooth(track: KeyframeTrack, move result: Option<std.sync.Shared<std.sync.Mutex<Vec<f64>>>> = .None) -> Interpolant {
+    trackInterpolant(track, 3, move result)
 }
-pub fn KeyframeTrack.InterpolantFactoryMethodBezier(track: KeyframeTrack, result: Option<[f64]> = .None) -> Interpolant {
-    trackInterpolant(track, 4, result)
+pub fn KeyframeTrack.InterpolantFactoryMethodBezier(track: KeyframeTrack, move result: Option<std.sync.Shared<std.sync.Mutex<Vec<f64>>>> = .None) -> Interpolant {
+    trackInterpolant(track, 4, move result)
 }
 pub fn KeyframeTrack.createInterpolant(track: KeyframeTrack) -> Interpolant {
     trackCreateInterpolant(track)
@@ -490,9 +500,10 @@ pub struct KeyframeTrackJSON {
     pub name: str = ""
     pub times: Vec<f64> = []
     pub values: Vec<f64> = []
-    pub typeName: str = ""
+    pub type: str = ""
     pub interpolation: Option<u32> = .None
     pub settings: Option<KeyframeTrackSettings> = .None
+    pub keys: Vec<JSONKey> = []
 }
 pub struct ClipJSON {
     pub name: str = ""
@@ -509,7 +520,7 @@ pub fn KeyframeTrack.toJSON(track: KeyframeTrack) -> KeyframeTrackJSON {
             name: t.name.clone()
             times: markValues(t.times)
             values: markValues(t.values)
-            typeName: trackKindName(t.kind).clone()
+            type: trackKindName(t.kind).clone()
         }
         if t.interpolation != trackDefaultInterpolation(t.kind) {
             json.interpolation = .Some(t.interpolation)
@@ -532,6 +543,9 @@ priv struct ClipData {
 }
 @derive(Copy, Eq) pub struct AnimationClip { priv id: u64 = 0 }
 priv fn clipRef(clip: AnimationClip) -> std.web.Ref<ClipData> { std.web.Ref.from_id<ClipData>(clip.id) }
+priv fn emptyJsonObject() -> std.json.Value {
+    try { std.json.Value.parse("{}")? } catch { _ => std.json.Value.Null }
+}
 priv fn newClipHandle(data: ClipData) -> AnimationClip { AnimationClip { id: std.web.Ref.new(data.clone()).id() } }
 
 pub fn AnimationClip.new(name: str = "", duration: f64 = -1.0, tracks: Vec<KeyframeTrack> = Vec.new(), blendMode: u32 = NormalAnimationBlendMode) -> AnimationClip {
@@ -541,7 +555,7 @@ pub fn AnimationClip.new(name: str = "", duration: f64 = -1.0, tracks: Vec<Keyfr
         blendMode
         tracks: copyTracks(tracks)
         uuid: animUuid()
-        userData: std.json.Value.Null
+        userData: emptyJsonObject()
     })
     if duration < 0.0 { let _ = clip.resetDuration() }
     clip
@@ -650,7 +664,8 @@ pub fn AnimationClip.toJSON(clip: AnimationClip) -> ClipJSON {
 }
 pub fn AnimationClip.parse(json: ClipJSON) -> AnimationClip {
     let tracks: Vec<KeyframeTrack> = Vec.with_capacity<KeyframeTrack>(json.tracks.len())
-    let frameTime = 1.0 / (json.fps ?? 1.0)
+    let fps = if json.fps is .Some(f) && f != 0.0 { f } else { 1.0 }
+    let frameTime = 1.0 / fps
     for i: u64 in 0..json.tracks.len() {
         let track = parseKeyframeTrack(json.tracks[i])
         let _ = track.scale(frameTime)
@@ -658,10 +673,7 @@ pub fn AnimationClip.parse(json: ClipJSON) -> AnimationClip {
     }
     let clip = AnimationClip.new(json.name.clone(), json.duration, tracks, json.blendMode)
     clip.setUuid(json.uuid.clone())
-    let parsed = match std.json.decode<std.json.Value>(json.userData) {
-        .Ok(v) => v
-        .Err(_) => std.json.Value.Null
-    }
+    let parsed = try { std.json.decode<std.json.Value>(json.userData)? } catch { _ => emptyJsonObject() }
     clip.setUserData(parsed)
     clip
 }
@@ -680,9 +692,12 @@ priv fn subText(s: str, from: u64, to: u64) -> str {
     out
 }
 priv fn parseKeyframeTrack(json: KeyframeTrackJSON) -> KeyframeTrack {
-    let kindName = lowerText(json.typeName)
+    let kindName = lowerText(json.type)
     let times = f64Copy(json.times)
     let values = f64Copy(json.values)
+    if times.len() == 0 && json.keys.len() > 0 {
+        AnimationUtils.flattenJSON(json.keys, mut times, mut values, "value")
+    }
     let interpolation = json.interpolation ?? 0
     let track = if kindName == "scalar" || kindName == "double" || kindName == "float" || kindName == "number" || kindName == "integer" {
         NumberKeyframeTrack.new(json.name.clone(), times, values, interpolation)
@@ -697,7 +712,7 @@ priv fn parseKeyframeTrack(json: KeyframeTrackJSON) -> KeyframeTrack {
     } else {
         KeyframeTrack.new(json.name.clone(), times, values, interpolation)
     }
-    if json.settings is .Some(s) { track.setSettings(.Some(s)) }
+    if json.settings is .Some(s) { track.setSettings(.Some(KeyframeTrackSettings { inTangents: s.inTangents.clone(), outTangents: s.outTangents.clone() })) }
     track
 }
 
@@ -746,7 +761,7 @@ pub fn AnimationClip.CreateFromMorphTargetSequence(name: str, morphTargetSequenc
             sortedTimes.push(count.to_f64())
             sortedValues.push(sortedValues[0])
         }
-        let track = NumberKeyframeTrack.new(".morphTargetInfluences[" + morphTargetSequence[i] + "]", sortedTimes, sortedValues)
+        let track = NumberKeyframeTrack.new(".morphTargetInfluences[${morphTargetSequence[i]}]", sortedTimes, sortedValues)
         let _ = track.scale(1.0 / fps)
         tracks.push(track)
     }
@@ -773,9 +788,9 @@ pub fn AnimationClip.CreateClipsFromMorphTargetSequences(morphTargets: Vec<str>,
             group.push(target.clone())
             groups.push(move group)
         } else {
-            let group = move groups[found.to_u64()]
+            let group = groups[found.to_u64()].clone()
             group.push(target.clone())
-            groups[found.to_u64()] = move group
+            groups[found.to_u64()] = group
         }
     }
     let clips: Vec<AnimationClip> = Vec.with_capacity<AnimationClip>(groups.len())
@@ -804,6 +819,7 @@ pub trait TypedArrayLike {
 }
 impl TypedArrayLike for NumberArray { fn typedValue(v: NumberArray) -> bool { v.typed } }
 impl TypedArrayLike for FloatArray { fn typedValue(v: FloatArray) -> bool { let _ = v; true } }
+impl TypedArrayLike for TrackArray { fn typedValue(v: TrackArray) -> bool { let _ = v; true } }
 impl TypedArrayLike for Vec<f64> { fn typedValue(v: Vec<f64>) -> bool { let _ = v; false } }
 pub fn AnimationUtils.isTypedArray<T: TypedArrayLike>(object: T) -> bool { object.typedValue() }
 
@@ -857,7 +873,7 @@ pub struct JSONKey {
     pub isArray: bool = false
 }
 pub fn JSONKey.new(time: f64, value: f64) -> JSONKey { JSONKey { time, value } }
-pub fn JSONKey.array(time: f64, values: Vec<f64>) -> JSONKey { JSONKey { time, values, isArray: true } }
+pub fn JSONKey.array(time: f64, values: Vec<f64>) -> JSONKey { JSONKey { time, values: values.clone(), isArray: true } }
 
 pub fn AnimationUtils.flattenJSON(jsonKeys: Vec<JSONKey>, mut times: Vec<f64>, mut values: Vec<f64>, valuePropertyName: str) -> () {
     let _ = valuePropertyName
@@ -919,10 +935,12 @@ pub fn AnimationUtils.subclip(sourceClip: AnimationClip, name: str, startFrame: 
 
 priv fn sampleTrackAt(track: KeyframeTrack, time: f64) -> Vec<f64> {
     let it = trackCreateInterpolant(track)
-    let result = it.evaluate(time)
-    let size = it.valueSize
+    let view = Interpolant.evaluate(mut it, time)
+    let size = ResultBufferView.len(view)
     let out: Vec<f64> = Vec.with_capacity<f64>(size)
-    for i: u64 in 0..size { out.push(result[i]) }
+    for i: u64 in 0..size { out.push(ResultBufferView.get(view, i)) }
+    ResultBufferView.release(move view)
+    Interpolant.release(move it)
     out
 }
 
