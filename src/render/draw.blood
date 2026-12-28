@@ -116,7 +116,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if variant & V_SKINNED != 0 {
         let node = nodeAt(index)
         if !node.hasSkeleton() { return }
-        bone = f.palette(node.skeleton())
+        bone = f.palette(node)
     }
     let m = std.web.load<M16>(page+WORLD+i*128).e
     let x = c.geometries[g].x
@@ -178,10 +178,12 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     c.memos[k] = Memo { material, geometry: geometry.id, variant, hooked, epoch: c.epoch, batch, number }
     c.memos[k]
 }
-// One palette for each skeleton: the meshes of a skeleton share its rows.
-fn Frame.palette(mut f: Frame, skeleton: Skeleton) -> u32 {
-    if f.rigs.get_cloned(skeleton.id) is .Some(first) { return first }
+// One palette for each skeleton: the meshes of a skeleton share its rows, but not a mesh with its own bind matrices.
+fn Frame.palette(mut f: Frame, mesh: Object3D) -> u32 {
     let first = (f.bones.len()/12).to_u32()
+    if !plainBind(mesh) { writeBoundRows(mesh, mut f.bones); return first }
+    let skeleton = mesh.skeleton()
+    if f.rigs.get_cloned(skeleton.id) is .Some(known) { return known }
     writeSkeletonRows(skeleton, mut f.bones)
     f.rigs.insert(skeleton.id, first)
     first

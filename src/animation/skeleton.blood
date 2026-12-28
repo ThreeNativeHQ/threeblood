@@ -2,7 +2,8 @@ namespace three
 
 // Port of three r188 Skeleton and SkeletonUtils.clone. See LICENSE-three.
 
-@derive(Copy, Eq) pub struct Skeleton { priv id: u64 = 0 }
+// The skeletons that a loader or SkeletonUtils made go away with the last mesh that has them. One that the app made stays.
+@derive(Copy, Eq) pub struct Skeleton { priv id: u64 = 0, priv generation: u32 = 0 }
 
 @derive(Copy, Eq) pub struct SkeletonTexture { priv id: u64 = 0 }
 priv struct SkeletonTextureData {
@@ -28,6 +29,7 @@ pub struct SkeletonJSON {
 }
 
 priv struct SkeletonData {
+    life: Life = Life {}
     uuid: str = ""
     bones: Vec<Object3D> = Vec.new()
     boneInverses: Vec<Matrix4> = Vec.new()
@@ -37,7 +39,43 @@ priv struct SkeletonData {
     previousBoneTexture: Option<SkeletonTexture> = .None
 }
 
-priv fn skeletonRef(s: Skeleton) -> std.web.Ref<SkeletonData> { std.web.Ref.from_id<SkeletonData>(s.id) }
+priv fn skeletonRef(s: Skeleton) -> std.web.Ref<SkeletonData> {
+    if s.id == 0 { std.web.stale() }
+    let ref = std.web.Ref.from_id<SkeletonData>(s.id)
+    let now = ref.edit { d => d.life.generation }
+    if now != s.generation { std.web.stale() }
+    ref
+}
+priv fn holdSkeleton(s: Skeleton) { if s.id != 0 { skeletonRef(s).edit { d => d.life.users += 1 } } }
+priv fn dropSkeleton(s: Skeleton) {
+    if s.id == 0 { return }
+    let last = skeletonRef(s).edit { d => d.life.users -= 1; d.life.released && d.life.users == 0 }
+    if last { freeSkeleton(s) }
+}
+priv fn releaseSkeleton(s: Skeleton) {
+    let last = skeletonRef(s).edit { d => d.life.released = true; d.life.users == 0 }
+    if last { freeSkeleton(s) }
+}
+priv fn freeSkeleton(s: Skeleton) {
+    Skeleton.dispose(s)
+    let free = animRoot() + 24
+    let next = std.web.load<u64>(free)
+    skeletonRef(s).edit { d => d = SkeletonData { life: Life { generation: s.generation + 1, next } } }
+    std.web.store<u64>(free, s.id)
+}
+priv fn newSkeletonHandle(data: SkeletonData) -> Skeleton {
+    let free = animRoot() + 24
+    let id = std.web.load<u64>(free)
+    if id == 0 { return Skeleton { id: std.web.Ref.new(data.clone()).id(), generation: 1 } }
+    let ref = std.web.Ref.from_id<SkeletonData>(id)
+    let old = ref.edit { d => d.life }
+    std.web.store<u64>(free, old.next)
+    ref.edit { d =>
+        d = data.clone()
+        d.life = Life { generation: old.generation }
+    }
+    Skeleton { id, generation: old.generation }
+}
 priv fn textureRef(t: SkeletonTexture) -> std.web.Ref<SkeletonTextureData> { std.web.Ref.from_id<SkeletonTextureData>(t.id) }
 priv fn copyBones(source: Vec<Object3D>) -> Vec<Object3D> {
     let out: Vec<Object3D> = Vec.with_capacity<Object3D>(source.len())
@@ -64,7 +102,7 @@ pub fn Skeleton.new(bones: Vec<Object3D> = Vec.new(), boneInverses: Vec<Matrix4>
         bones: copyBones(bones),
         boneInverses: copyMatrixList(boneInverses),
     }
-    let handle = Skeleton { id: std.web.Ref.new(data).id() }
+    let handle = newSkeletonHandle(data)
     skeletonInit(handle)
     handle
 }
@@ -335,11 +373,11 @@ pub fn SkeletonUtils.duplicate(source: Object3D) -> Object3D {
             }
             let inverses = Skeleton.boneInverses(sourceSkeleton)
             let clonedSkeleton = Skeleton.new(mapped, inverses)
-            let bindMatrix = SkinnedMesh.bindMatrix(sourceMesh).get()
-            let mode = SkinnedMesh.bindMode(sourceMesh)
-            Object3D.setSkeleton(clonedMesh, clonedSkeleton)
-            SkinnedMesh.bind(clonedMesh, clonedSkeleton, .Some(bindMatrix))
-            SkinnedMesh.setBindMode(clonedMesh, mode)
+            let bindMatrix = Object3D.bindMatrix(sourceMesh).get()
+            let mode = Object3D.bindMode(sourceMesh)
+            Object3D.bind(clonedMesh, clonedSkeleton, .Some(bindMatrix))
+            Object3D.setBindMode(clonedMesh, mode)
+            releaseSkeleton(clonedSkeleton)
         }
         i += 1
     }
@@ -366,7 +404,15 @@ priv fn gltfId(node: Object3D) -> Option<u64> {
     if hasExtra(node) { extra(node).edit { e => e.gltfNode } } else { .None }
 }
 
-pub fn writeSkeletonRows(skeleton: Skeleton, mut out: Vec<f32>) {
+pub fn writeSkeletonRows(skeleton: Skeleton, mut out: Vec<f32>) { boneRows(skeleton, .None, mut out) }
+// The rows for a mesh with its own bind matrices: matrixWorld * bindMatrixInverse * bone * bindMatrix, as the r188
+// SkinningNode. In the attached mode matrixWorld * bindMatrixInverse is the identity matrix.
+priv fn writeBoundRows(mesh: Object3D, mut out: Vec<f32>) {
+    let left = Matrix4.new()
+    if Object3D.bindMode(mesh) == DetachedBindMode { left.multiplyMatrices(mesh.matrixWorld().get(), mesh.bindMatrixInverse().get()) }
+    boneRows(mesh.skeleton(), .Some([left, mesh.bindMatrix().get()]), mut out)
+}
+priv fn boneRows(skeleton: Skeleton, sides: Option<[Matrix4; 2]>, mut out: Vec<f32>) {
     skeletonRef(skeleton).edit { d =>
         let result = Matrix4.new()
         let slot: u64 = 0
@@ -375,6 +421,11 @@ pub fn writeSkeletonRows(skeleton: Skeleton, mut out: Vec<f32>) {
             let world = if bone.generation != 0 { bone.matrixWorld().get() } else { Matrix4.new() }
             let inv = if slot < d.boneInverses.len() { d.boneInverses[slot] } else { Matrix4.new() }
             result.multiplyMatrices(world, inv)
+            if sides is .Some(both) {
+                let bound = Matrix4.new()
+                bound.multiplyMatrices(both[0], result)
+                result.multiplyMatrices(bound, both[1])
+            }
             let row: u64 = 0
             while row < 3 {
                 let column: u64 = 0

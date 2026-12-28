@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync } from 'node:fs'
 import {
   AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
   ColorKeyframeTrack, QuaternionKeyframeTrack, BooleanKeyframeTrack, StringKeyframeTrack,
-  Object3D, PropertyBinding, PropertyMixer, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
+  Object3D, Matrix4, Raycaster, PropertyBinding, PropertyMixer, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
   NormalAnimationBlendMode, AdditiveAnimationBlendMode, LoopOnce
 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -717,6 +717,7 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
   assert.deepEqual(got, [2.5, 5, 0], 'replay after the track got wider values')
 }
 {
+  assert.equal(e.quaternion_width(), 1, 'a quaternion mixer for one number stays in its buffer')
   assert.equal(e.string_churn(200), 1, 'string churn')
   const before = e.memory.buffer.byteLength
   assert.equal(e.string_churn(20000), 1, 'string churn repeat')
@@ -730,16 +731,52 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
   const still = Buffer.concat([mannequinBytes.subarray(0, 20), head, binary])
   still.writeUInt32LE(still.length, 8); still.writeUInt32LE(head.length, 12)
   const put = (f, bytes) => { const at = f.blood_alloc(bytes.length, 16); new Uint8Array(f.memory.buffer, at, bytes.length).set(bytes); return at }
-  const growth = async bytes => {
+  const growth = async (bytes, name = 'load_churn') => {
     const f = await freshModule(), at = put(f, bytes)
-    assert.equal(f.load_churn(at, bytes.length, 5), 1, 'load churn')
+    assert.equal(f[name](at, bytes.length, 5), 1, name)
     const start = f.memory.buffer.byteLength
-    assert.equal(f.load_churn(at, bytes.length, 60), 1, 'load churn repeat')
+    assert.equal(f[name](at, bytes.length, 60), 1, name + ' repeat')
     return f.memory.buffer.byteLength - start
   }
   const animated = await growth(mannequinBytes), plain = await growth(still)
   console.log('60 loads grow by', animated, 'bytes with animations and', plain, 'without')
   assert(animated - plain <= 65536 * 4, 'disposed assets keep their clips')
+  assert(await growth(mannequinBytes, 'replaced_churn') - plain <= 65536 * 4, 'disposed assets keep the tracks that the app replaced')
+  {
+    // Each call loads the file one time.
+    const f = await freshModule(), at = put(f, mannequinBytes)
+    const [, few, many] = [5, 5, 100].map(count => {
+      const start = f.memory.buffer.byteLength
+      assert.equal(f.clone_churn(at, mannequinBytes.length, count), 1, 'clone churn')
+      return f.memory.buffer.byteLength - start
+    })
+    assert(many - few <= 65536 * 2, 'disposed copies keep their skeletons: ' + few + ', ' + many)
+  }
+  {
+    const f = await freshModule(), at = put(f, mannequinBytes), out = f.blood_alloc(4096 * 8, 16)
+    const n = f.bound_picks(out, 4096, at, mannequinBytes.length)
+    const { scene } = await new GLTFLoader().parseAsync(mannequinBytes.buffer.slice(mannequinBytes.byteOffset, mannequinBytes.byteOffset + mannequinBytes.byteLength), '')
+    const mesh = scene.getObjectByName('Mannequin_1')
+    mesh.skeleton.bones[3].rotation.x = .4
+    mesh.bind(mesh.skeleton, new Matrix4().makeRotationY(.4).setPosition(.3, .2, 0))
+    const expected = [], caster = new Raycaster()
+    let total = 0
+    for (const mode of ['attached', 'detached']) {
+      mesh.bindMode = mode
+      mesh.position.set(.2, -.1, .3)
+      scene.updateMatrixWorld(true)
+      mesh.computeBoundingSphere()
+      expected.push(...mesh.bindMatrixInverse.elements)
+      for (let i = 0; i < 140; i++) {
+        caster.set(new Vector3(i % 14 * .2 - 1.3, Math.floor(i / 14) * .2 + .05, 5), new Vector3(0, 0, -1))
+        const hits = caster.intersectObject(mesh, false)
+        total += hits.length
+        expected.push(hits.length, ...hits.flatMap(hit => [hit.distance, hit.faceIndex]))
+      }
+    }
+    assert(total > 20, 'only ' + total + ' hits')
+    compare([...new Float64Array(f.memory.buffer, out, n)], expected, 'bound_picks')
+  }
   const f = await freshModule()
   assert.equal(f.load_shared(put(f, mannequinBytes), mannequinBytes.length), 0, 'an action keeps its clip')
   const g = await freshModule()

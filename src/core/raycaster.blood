@@ -162,8 +162,9 @@ priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, 
     let _ = local.applyMatrix4(inverse)
     let skinned = hasState(object, SKINNED)
     let bones: Vec<Matrix4> = if skinned { rayRigBones(object) } else { Vec.new() }
+    let bindInverse = if skinned { object.bindMatrixInverse().get() } else { inverse }
     if loaded(geometry) is .Some(data) {
-        data.edit { g => rayLoaded(g, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
+        data.edit { g => rayLoaded(g, skinned, bones, bindInverse, local, raycaster, world, object, materialSide, mut intersects) }
     } else {
         rayAttributes(geometry, local, raycaster, world, object, materialSide, mut intersects)
     }
@@ -178,8 +179,7 @@ priv fn rayNormal(words: [u32], i: u64, stride: u64) -> Vector3 {
     Vector3.new(rayFloat(words,i*stride+3), rayFloat(words,i*stride+4), rayFloat(words,i*stride+5))
 }
 
-// r188 SkinnedMesh.applyBoneTransform with GLTFLoader's bindMatrix: bones hold bone.matrixWorld * inverseBind,
-// and inverse is the inverse matrixWorld that r188's SkinnedMesh keeps in bindMatrixInverse.
+// r188 Object3D.applyBoneTransform: bones hold bone.matrixWorld * inverseBind * bindMatrix, and inverse is bindMatrixInverse.
 priv fn raySkinVertex(local: Vector3, w: f64, words: [u32], i: u64, bones: Vec<Matrix4>, inverse: Matrix4) -> Vector3 {
     let sum = Vector3 {}
     let packed = words[i*11+6]
@@ -194,19 +194,22 @@ priv fn raySkinVertex(local: Vector3, w: f64, words: [u32], i: u64, bones: Vec<M
     rayTransform(inverse, sum, w)
 }
 
-// One matrix of bone.matrixWorld * inverseBind per joint, in joint slot order.
+// One matrix of bone.matrixWorld * inverseBind * bindMatrix per joint, in joint slot order.
 priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
     let bones: Vec<Matrix4> = Vec.new()
     if object.hasSkeleton() {
         let skeleton = object.skeleton()
         let list = skeleton.bones()
         let inverses = skeleton.boneInverses()
+        let bind = object.bindMatrix().get()
         let slot: u64 = 0
         while slot < list.len() {
             let matrix = Matrix4.new()
             let bone = list[slot]
             if bone.generation != 0 && slot < inverses.len() {
-                let _ = matrix.multiplyMatrices(bone.matrixWorld().get(), inverses[slot])
+                let posed = Matrix4.new()
+                let _ = posed.multiplyMatrices(bone.matrixWorld().get(), inverses[slot])
+                let _ = matrix.multiplyMatrices(posed, bind)
             }
             bones.push(matrix)
             slot += 1
@@ -355,7 +358,7 @@ pub fn Object3D.intersectsFrustum(object: Object3D, frustum: Frustum) -> bool {
     frustum.intersectsObject(ObjectSphere { sphere: world })
 }
 
-// r188 geometry.boundingSphere, or SkinnedMesh.computeBoundingSphere for a skinned mesh, in local space.
+// r188 geometry.boundingSphere, or Object3D.computeBoundingSphere for a skinned mesh, in local space.
 priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Object3D) -> Sphere {
     if loaded(geometry) is .Some(data) {
         return data.edit { g =>

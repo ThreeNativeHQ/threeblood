@@ -44,3 +44,44 @@ pub fn draw(app: u64, node: f64, bone: f64, mut out: [u32]) -> u32 {
         }
     }
 }
+
+// The same model with a bind matrix, in both modes, or with the r188 formula worked into the bones: mode 1 has it in the
+// inverse bind matrices, and mode 2 also in a group above the bones. bound = false is the reference.
+@export("bind")
+pub fn bind(app: u64, mode: u32, bound: bool) {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(app).edit { a =>
+            let mesh: three.Object3D = a.mesh
+            let hips: three.Object3D = a.hips
+            let scene: three.Object3D = a.scene
+            mesh.position.x = 0.4
+            scene.updateMatrixWorld(true)
+            let shift = three.Matrix4.new()
+            shift.makeRotationZ(0.5)
+            shift.setPosition(0.3, -0.2, 0.1)
+            let skeleton: three.Skeleton = mesh.skeleton
+            if bound {
+                mesh.bind(skeleton, .Some(shift))
+                mesh.bindMode = if mode == 2 { "detached" } else { "attached" }
+            } else {
+                let inverses: Vec<three.Matrix4> = Vec.new()
+                for m in skeleton.boneInverses { let n = three.Matrix4.new(); n.multiplyMatrices(m, shift); inverses.push(n) }
+                skeleton.boneInverses = inverses
+                if mode == 2 {
+                    let above: three.Object3D = hips.parent() ?? return
+                    let back = shift
+                    back.invert()
+                    let lift = three.Matrix4.new()
+                    lift.multiplyMatrices(mesh.matrixWorld.get(), back)
+                    let all = three.Matrix4.new()
+                    all.multiplyMatrices(lift, above.matrixWorld.get())
+                    let group = three.Group.new()
+                    group.matrixAutoUpdate = false
+                    group.matrix.copy(all)
+                    let _ = scene.add(group)
+                    let _ = group.add(hips)
+                }
+            }
+        }
+    }
+}

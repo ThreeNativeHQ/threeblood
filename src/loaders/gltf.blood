@@ -9,8 +9,9 @@ pub struct GLTF {
     parser: GLB
     binary: std.bytes.Bytes
     samplerAt: u64 = 0
-    // The loader made the clips, so dispose() releases them.
-    madeClips: bool = false
+    // What the loader made, so dispose() releases it, also after the app changed the lists.
+    madeClips: Vec<AnimationClip> = []
+    madeTracks: Vec<KeyframeTrack> = []
 }
 
 priv struct NameCache { names: Vec<str>, counts: Vec<u64> }
@@ -212,9 +213,12 @@ pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF 
     let nodeById = Vec.filled(doc.nodes.len(),emptyObject())
     scene.traverse { node => if gltfId(node) is .Some(id) { nodeById[id] = node } }
     let animations = buildClips(doc,bin,nodeById)
+    let madeTracks: Vec<KeyframeTrack> = []
+    for clip in animations { for track in clip.tracks() { madeTracks.push(track) } }
+    let madeClips = animations.clone()
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(bin)
-    GLTF { scene, animations, parser: move doc, binary: move bytes, samplerAt: 0, madeClips: true }
+    GLTF { scene, animations, parser: move doc, binary: move bytes, samplerAt: 0, madeClips: move madeClips, madeTracks: move madeTracks }
 }
 
 // A failed load has no user, so its geometry and material go with the node.
@@ -243,23 +247,26 @@ priv fn buildScene(doc: GLB, bin: [u8], mut made: Vec<Object3D>) -> Object3D fai
     scene.updateMatrixWorld(true)
     let nodeById = Vec.filled(doc.nodes.len(),emptyObject())
     scene.traverse { node => if gltfId(node) is .Some(id) { nodeById[id] = node } }
+    // All reads that can fail come before the first skeleton.
+    let inverses: Vec<Vec<Matrix4>> = []
+    for skin in doc.skins { inverses.push(readInverses(doc,bin,skin)?) }
     let skeletons: Vec<Skeleton> = Vec.with_capacity<Skeleton>(doc.skins.len())
     for s: u64 in 0..doc.skins.len() {
         let skin = doc.skins[s]
         let bones: Vec<Object3D> = Vec.with_capacity<Object3D>(skin.joints.len())
         for joint in skin.joints { bones.push(nodeById[joint]) }
-        let inverses = readInverses(doc,bin,skin)?
-        skeletons.push(Skeleton.new(bones,inverses))
+        skeletons.push(Skeleton.new(bones,inverses[s]))
     }
     scene.traverse { node =>
         if node.isSkinnedMesh() {
             let skinIndex: Option<u64> = if hasExtra(node) { extra(node).edit { e => e.gltfSkin } } else { .None }
             if skinIndex is .Some(index) && index < skeletons.len() {
-                SkinnedMesh.bind(node,skeletons[index],.Some(Matrix4.new()))
-                SkinnedMesh.normalizeSkinWeights(node)
+                Object3D.bind(node,skeletons[index],.Some(Matrix4.new()))
+                Object3D.normalizeSkinWeights(node)
             }
         }
     }
+    for skeleton in skeletons { releaseSkeleton(skeleton) }
     scene.updateMatrixWorld(true)
     scene
 }

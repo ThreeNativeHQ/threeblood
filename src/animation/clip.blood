@@ -46,16 +46,16 @@ priv fn copyTracks(source: Vec<KeyframeTrack>) -> Vec<KeyframeTrack> {
     out
 }
 
-// std.web.root(6): the uuid count, the first free track and the first free clip.
+// std.web.root(6): the uuid count, the first free track, the first free clip and the first free skeleton.
 priv fn animRoot() -> u64 {
     if std.web.root(6) == 0 {
-        let p = std.web.cells<u64>(3)
-        for i: u64 in 0..3 { std.web.store<u64>(p + i * 8, 0) }
+        let p = std.web.cells<u64>(4)
+        for i: u64 in 0..4 { std.web.store<u64>(p + i * 8, 0) }
         std.web.setRoot(6, p)
     }
     std.web.root(6)
 }
-// The life of a clip or a track. A loader releases what it made, and the last action that samples it frees it. The next
+// The life of a clip, a track or a skeleton. A loader releases what it made, and its last user frees it. The next
 // one takes the cell with a new generation, so an old handle stops with use_after_free.
 @derive(Copy, std.Default) priv struct Life { generation: u32 = 1, users: u32 = 0, released: bool = false, next: u64 = 0 }
 
@@ -722,10 +722,9 @@ priv fn dropClip(clip: AnimationClip) {
     let last = clipRef(clip).edit { c => c.life.users -= 1; c.life.released && c.life.users == 0 }
     if last { freeClip(clip) }
 }
-// Releases a clip that a loader made, with its tracks.
+// Releases a clip that a loader made. The loader releases the tracks, because an app can give the clip other ones.
 priv fn releaseClip(clip: AnimationClip) {
-    let tracks = clipRef(clip).edit { c => c.life.released = true; copyTracks(c.tracks) }
-    for track in tracks { releaseTrack(track) }
+    clipRef(clip).edit { c => c.life.released = true }
     let last = clipRef(clip).edit { c => c.life.users == 0 }
     if last { freeClip(clip) }
 }
@@ -782,11 +781,11 @@ pub fn TrackList.setAt(list: TrackList, index: u64, track: KeyframeTrack) {
 pub fn TrackList.push(list: TrackList, track: KeyframeTrack) { clipRef(list.clip).edit { c => c.tracks.push(track) } }
 impl std.Iter<KeyframeTrack> for TrackList {
     fn next(mut s: Self) -> Option<KeyframeTrack> {
-        let length = clipRef(s.clip).edit { c => c.tracks.len() }
+        let length = s.clip.tracks().length()
         if s.next >= length { return .None }
         let index = s.next
         s.next += 1
-        .Some(clipRef(s.clip).edit { c => c.tracks[index] })
+        .Some(s.clip.tracks().at(index))
     }
 }
 pub fn AnimationClip.setTracks(clip: AnimationClip, tracks: Vec<KeyframeTrack>) {

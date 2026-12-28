@@ -498,3 +498,85 @@ pub fn load_stale(bytes: [u8]) -> f64 {
     let _second = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return -1.0
     three.AnimationClip.duration(old)
 }
+// A quaternion mixer for one number.
+@export("quaternion_width")
+pub fn quaternion_width() -> u32 {
+    let root = three.Object3D.new()
+    let at = cellsWithCanary(14)
+    let pm = three.PropertyMixer.newAt(three.PropertyBinding.create(root, ".quaternion"), "quaternion", 1, at, at + 64)
+    three.PropertyMixer.saveOriginalState(pm)
+    three.PropertyMixer.accumulate(pm, 0, 0.5)
+    three.PropertyMixer.accumulateAdditive(pm, 0.5)
+    three.PropertyMixer.apply(pm, 0)
+    three.PropertyMixer.restoreOriginalState(pm)
+    let mixer = three.AnimationMixer.new(root)
+    let clip = clipWithTrack("q", three.QuaternionKeyframeTrack.new(".quaternion", nums([0.0, 1.0]), nums([0.0, 1.0])))
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    let _ = three.AnimationMixer.update(mixer, 0.5)
+    let q = three.QuaternionRef.get(three.Object3D.quaternion(root))
+    if canaryIntact(at, 14) && q.x == 0.0 && q.y == 0.0 && q.z == 0.0 && q.w == 1.0 { 1 } else { 0 }
+}
+// Disposes assets whose clips got a track of the app. The track stays.
+@export("replaced_churn")
+pub fn replaced_churn(bytes: [u8], count: u32) -> u32 {
+    let mine = three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0)
+    for _i: u32 in 0..count {
+        let loader = three.GLTFLoader.new()
+        let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return 0
+        for clip in asset.animations {
+            let tracks: Vec<three.KeyframeTrack> = Vec.new()
+            tracks.push(mine)
+            three.AnimationClip.setTracks(clip, tracks)
+        }
+        three.GLTF.dispose(asset)
+    }
+    if three.TrackArray.length(three.KeyframeTrack.times(mine)) == 2 { 1 } else { 0 }
+}
+// Makes and disposes copies of a skinned model. A second mesh keeps the skeleton of the last copy.
+@export("clone_churn")
+pub fn clone_churn(bytes: [u8], count: u32) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return 0
+    let other = three.SkinnedMesh.new()
+    for _i: u32 in 0..count {
+        let copy = three.SkeletonUtils.duplicate(asset.scene)
+        let nodes: Vec<three.Object3D> = Vec.new()
+        three.Object3D.traverse(copy) { node => nodes.push(node) }
+        for node in nodes { if three.Object3D.hasSkeleton(node) { three.Object3D.bind(other, three.Object3D.skeleton(node), .Some(three.Matrix4.new())) } }
+        for node in nodes { three.Object3D.dispose(node) }
+        if three.Skeleton.bones(three.Object3D.skeleton(other)).len() == 0 { return 0 }
+    }
+    1
+}
+// Picks a posed skinned mesh with a bind matrix, attached and detached.
+@export("bound_picks")
+pub fn bound_picks(mut out: [f64], bytes: [u8]) -> u32 {
+    let cursor: u64 = 0
+    let loader = three.GLTFLoader.new()
+    let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return 0
+    let scene = asset.scene
+    let mesh = three.Object3D.new()
+    three.Object3D.traverse(scene) { node => if three.Object3D.name(node) == "Mannequin_1" { mesh = node } }
+    let bones = three.Skeleton.bones(three.Object3D.skeleton(mesh))
+    three.EulerRef.setX(three.Object3D.rotation(bones[3]), 0.4)
+    let bind = three.Matrix4.new()
+    let _ = three.Matrix4.makeRotationY(bind, 0.4)
+    let _ = three.Matrix4.setPosition(bind, 0.3, 0.2, 0.0)
+    three.Object3D.bind(mesh, three.Object3D.skeleton(mesh), .Some(bind))
+    let caster = three.Raycaster.new()
+    for mode in ["attached", "detached"] {
+        three.Object3D.setBindMode(mesh, mode)
+        let _ = three.Vector3Ref.set(three.Object3D.position(mesh), 0.2, -0.1, 0.3)
+        three.Object3D.updateMatrixWorld(scene, true)
+        for m in three.Matrix4Ref.get(three.Object3D.bindMatrixInverse(mesh)).elements { put(mut out, mut cursor, m) }
+        for i: u32 in 0..140 {
+            let origin = three.Vector3.new((i % 14).to_f64() * 0.2 - 1.3, (i / 14).to_f64() * 0.2 + 0.05, 5.0)
+            three.Raycaster.set(caster, origin, three.Vector3.new(0.0, 0.0, -1.0))
+            let hits = three.Raycaster.intersectObject(caster, mesh, false)
+            put(mut out, mut cursor, hits.len().to_f64())
+            for hit in hits { put(mut out, mut cursor, hit.distance); put(mut out, mut cursor, hit.faceIndex.to_f64()) }
+        }
+    }
+    cursor.to_u32()
+}

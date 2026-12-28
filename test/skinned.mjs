@@ -42,6 +42,16 @@ try {
         context.drawImage(canvas, 0, 0)
         views[name] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
       }
+      for (const mode of [1, 2]) for (const bound of [0, 1]) {
+        const other = e.make(data, file.length)
+        e.bind(other, mode, bound)
+        draws.length = 0
+        if (e.draw(other, .4, 0, out, 16) !== 16) throw Error('The frame does not fit')
+        await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+        const context = new OffscreenCanvas(128, 128).getContext('2d')
+        context.drawImage(canvas, 0, 0)
+        views[(bound ? 'bound ' : 'reference ') + mode] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
+      }
       exec.dispose()
       device.destroy()
       if (errors.length) throw Error(errors.join('\n'))
@@ -53,6 +63,13 @@ try {
     assert.deepEqual(views.home.passes, [1, 1])
     assert.deepEqual(views['node away'].passes, [1, 1], 'Culled with the place of the node')
     assert.deepEqual(views['node away'].pixels, views.home.pixels)
+    for (const mode of [1, 2]) {
+      const seen = views['bound ' + mode].pixels, wanted = views['reference ' + mode].pixels
+      const other = seen.filter((p, i) => p !== wanted[i]).length
+      console.log('bind mode', mode, 'differing pixels', other, 'against the unbound picture', seen.filter((p, i) => p !== views.home.pixels[i]).length)
+      assert(seen.filter((p, i) => p !== views.home.pixels[i]).length > 100, 'The bind matrix changed nothing')
+      assert(other <= 2, 'Bind mode ' + mode + ' draws in another place')
+    }
     assert.deepEqual(views['bones away'].passes, [0, 0], 'Drawn although the bones are out of view')
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
