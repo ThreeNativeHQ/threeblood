@@ -1,16 +1,21 @@
 // The rows of cases.blood in r188 TSL. Both files have the same names, order and code.
 export function cases(T, data) {
   const {
-    Fn, vec2, vec3, vec4, uvec4, mat4, float, int, uint, assign, Var, Const, floor,
+    Fn, If, Switch, vec2, vec3, vec4, uvec4, mat4, float, int, uint, assign, Var, Const, floor,
     instanceIndex, localId, globalId, workgroupId, numWorkgroups, subgroupSize,
     invocationLocalIndex, invocationSubgroupIndex, subgroupIndex,
     instancedArray, workgroupArray, computeKernel,
     oscSine, oscTriangle, oscSawtooth, oscSquare,
     packNormalToRGB, unpackRGBToNormal, packNormalToOctahedral, unpackOctahedralToNormal, unpackNormal, colorToDirection, directionToColor,
     remap, remapClamp, rotate, rotateUV, spherizeUV, equirectUV, equirectDirection, spritesheetUV,
+    getDistanceAttenuation,
+    roughness, metalness, clearcoat, clearcoatRoughness, sheenRoughness, iridescence, iridescenceIOR, iridescenceThickness,
+    alphaT, anisotropy, specularF90, shininess, dashSize, gapSize, pointWidth, ior, transmission, thickness, attenuationDistance,
+    dispersion, retroreflectivity, ambientOcclusion, diffuseRoughness, diffuseColor, diffuseContribution, emissive, sheen,
+    anisotropyT, anisotropyB, specularColor, specularColorBlended, attenuationColor,
     getScreenPosition, getScreenPositionFromClip, getScreenPositionAndDepth, getViewPosition,
     interleavedGradientNoise, isBackgroundDepth, isDepthInFront, safeHalfFloat, vogelDiskSample,
-    atomicAdd, atomicSub, atomicMax, atomicMin, atomicAnd, atomicOr, atomicXor, atomicExchange, atomicStore, atomicLoad,
+    atomicAdd, atomicSub, atomicFunc, atomicMax, atomicMin, atomicAnd, atomicOr, atomicXor, atomicExchange, atomicStore, atomicLoad,
     workgroupBarrier, storageBarrier, textureBarrier,
     subgroupAdd, subgroupInclusiveAdd, subgroupExclusiveAdd, subgroupMul, subgroupInclusiveMul, subgroupExclusiveMul,
     subgroupMin, subgroupMax, subgroupAnd, subgroupOr, subgroupXor, subgroupBallot, subgroupAll, subgroupAny, subgroupElect,
@@ -82,6 +87,37 @@ export function cases(T, data) {
       const f = seed()
       return vec4(vogelDiskSample(int(f), int(17), f), 0, 0.5)
     },
+    // If, ElseIf, Else and Switch, Case, Default of r188 StackNode.js. r188 keeps one condition per stack, so each
+    // is in its own Fn.
+    controlFlow: () => {
+      const f = seed()
+      const a = Fn(() => {
+        const r = float(0).toVar()
+        If(f.lessThan(7), () => { r.assign(1) }).ElseIf(f.lessThan(14), () => { r.assign(2) }).Else(() => { r.assign(3) })
+        return r
+      })()
+      const b = Fn(() => {
+        const r = float(0).toVar()
+        Switch(uint(f).mod(3)).Case(0, () => { r.assign(4) }).Case(1, () => { r.assign(5) }).Default(() => { r.assign(6) })
+        return r
+      })()
+      return vec4(a, b, f.mod(7), 1)
+    },
+    // r188 LightUtils.getDistanceAttenuation with the three float nodes.
+    attenuation: () => {
+      const d = seed().mul(3)
+      return vec4(getDistanceAttenuation({ lightDistance: d, cutoffDistance: seed().mul(5), decayExponent: 2 }), getDistanceAttenuation({ lightDistance: d, cutoffDistance: 0, decayExponent: d.mod(3).add(1) }), 0, 0)
+    },
+    // The material property nodes of r188 PropertyNode.js. In a compute shader nothing writes them.
+    propertiesFloat: () => vec4(roughness, metalness, clearcoat, clearcoatRoughness)
+      .add(vec4(sheenRoughness, iridescence, iridescenceIOR, iridescenceThickness))
+      .add(vec4(alphaT, anisotropy, specularF90, shininess))
+      .add(vec4(dashSize, gapSize, pointWidth, ior))
+      .add(vec4(transmission, thickness, attenuationDistance, dispersion))
+      .add(vec4(retroreflectivity, ambientOcclusion, diffuseRoughness, 0)),
+    propertiesColor: () => diffuseColor.add(vec4(diffuseContribution, 1)).add(vec4(emissive, 1))
+      .add(vec4(sheen, 1)).add(vec4(anisotropyT, 1)).add(vec4(anisotropyB, 1))
+      .add(vec4(specularColor, 1)).add(vec4(specularColorBlended, 1)).add(vec4(attenuationColor, 1)),
     coreVars: () => Fn(() => {
       const a = Var(seed())
       a.assign(a.mul(2).add(1))
@@ -141,7 +177,7 @@ export function cases(T, data) {
         atomicMin(b.element(i), 20)
         out.element(i).addAssign(atomicAnd(c.element(i), 15))
         atomicOr(c.element(i), 48)
-        atomicXor(c.element(i), 17)
+        atomicFunc('atomicXor', c.element(i), 17)
         atomicExchange(d.element(i), 7)
         atomicStore(d.element(i), 9)
         out.element(i).addAssign(atomicLoad(d.element(i)))

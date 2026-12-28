@@ -3,7 +3,7 @@ namespace tsl_compute_test
 
 // kind, name, output type, dispatches. `value` writes the vec4 result of a compute shader.
 // `storage` writes storage buffers, whose element types follow in the layout.
-pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\n"
+pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\nvalue attenuation vec4 1\nvalue propertiesFloat vec4 1\nvalue propertiesColor vec4 1\nvalue controlFlow vec4 1\n"
 
 pub fn shader(index: u32) -> tsl.Shader {
     match index {
@@ -40,7 +40,11 @@ pub fn shader(index: u32) -> tsl.Shader {
         30 => tsl.Shader { compute: subgroupShuffle() }
         31 => tsl.Shader { compute: subgroupShuffle2() }
         32 => tsl.Shader { compute: subgroupQuad() }
-        _ => tsl.Shader { compute: computeKernel() }
+        33 => tsl.Shader { compute: computeKernel() }
+        34 => tsl.Shader { compute: attenuation() }
+        35 => tsl.Shader { compute: propertiesFloat() }
+        36 => tsl.Shader { compute: propertiesColor() }
+        _ => tsl.Shader { compute: controlFlow() }
     }
 }
 
@@ -132,6 +136,42 @@ priv fn coreVars() -> tsl.Node {
     }).call()
 }
 
+// If, ElseIf, Else and Switch, Case, Default of r188 StackNode.js. r188 keeps one condition per stack, so each
+// is in its own Fn.
+priv fn controlFlow() -> tsl.Node {
+    let f = seed()
+    let a = tsl.Fn({ _ =>
+        let r = tsl.float(0f64).toVar()
+        tsl.If(f.lessThan(7f64), { => r.assign(1f64) }).ElseIf(f.lessThan(14f64), { => r.assign(2f64) }).Else({ => r.assign(3f64) })
+        r
+    }).call()
+    let b = tsl.Fn({ _ =>
+        let r = tsl.float(0f64).toVar()
+        tsl.Switch(tsl.uint(f).mod(3f64)).Case(0f64, { => r.assign(4f64) }).Case(1f64, { => r.assign(5f64) }).Default({ => r.assign(6f64) })
+        r
+    }).call()
+    tsl.vec4(a, b, f.mod(7f64), n(1.0))
+}
+// r188 LightUtils.getDistanceAttenuation with the three float nodes.
+priv fn attenuation() -> tsl.Node {
+    let d = seed().mul(3f64)
+    tsl.vec4(tsl.getDistanceAttenuation(d, seed().mul(5f64), n(2.0)), tsl.getDistanceAttenuation(d, n(0.0), d.mod(3f64).add(1f64)), n(0.0), n(0.0))
+}
+// The material property nodes of r188 PropertyNode.js. In a compute shader nothing writes them.
+priv fn propertiesFloat() -> tsl.Node {
+    tsl.vec4(tsl.roughness(), tsl.metalness(), tsl.clearcoat(), tsl.clearcoatRoughness())
+        .add(tsl.vec4(tsl.sheenRoughness(), tsl.iridescence(), tsl.iridescenceIOR(), tsl.iridescenceThickness()))
+        .add(tsl.vec4(tsl.alphaT(), tsl.anisotropy(), tsl.specularF90(), tsl.shininess()))
+        .add(tsl.vec4(tsl.dashSize(), tsl.gapSize(), tsl.pointWidth(), tsl.ior()))
+        .add(tsl.vec4(tsl.transmission(), tsl.thickness(), tsl.attenuationDistance(), tsl.dispersion()))
+        .add(tsl.vec4(tsl.retroreflectivity(), tsl.ambientOcclusion(), tsl.diffuseRoughness(), n(0.0)))
+}
+priv fn propertiesColor() -> tsl.Node {
+    tsl.diffuseColor().add(tsl.vec4(tsl.diffuseContribution(), n(1.0))).add(tsl.vec4(tsl.emissive(), n(1.0)))
+        .add(tsl.vec4(tsl.sheen(), n(1.0))).add(tsl.vec4(tsl.anisotropyT(), n(1.0))).add(tsl.vec4(tsl.anisotropyB(), n(1.0)))
+        .add(tsl.vec4(tsl.specularColor(), n(1.0))).add(tsl.vec4(tsl.specularColorBlended(), n(1.0))).add(tsl.vec4(tsl.attenuationColor(), n(1.0)))
+}
+
 // 64 particles: the position of each moves by its velocity, and gravity changes the velocity.
 priv fn particleStep() -> tsl.Node {
     let positions = tsl.instancedArray(64u32, "vec4")
@@ -187,7 +227,7 @@ priv fn atomicOps() -> tsl.Node {
         let _ = tsl.atomicMin(b.element(i), 20u32)
         out.element(i).addAssign(tsl.atomicAnd(c.element(i), 15u32))
         let _ = tsl.atomicOr(c.element(i), 48u32)
-        let _ = tsl.atomicXor(c.element(i), 17u32)
+        let _ = tsl.atomicFunc("atomicXor", c.element(i), tsl.uint(17f64))
         let _ = tsl.atomicExchange(d.element(i), 7u32)
         let _ = tsl.atomicStore(d.element(i), 9u32)
         out.element(i).addAssign(tsl.atomicLoad(d.element(i)))
