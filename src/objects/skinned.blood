@@ -1,0 +1,280 @@
+namespace three
+
+// Port of three r188 Bone and SkinnedMesh over the packed store. See LICENSE-three.
+
+pub const AttachedBindMode: str = "attached"
+pub const DetachedBindMode: str = "detached"
+
+pub fn Bone.new() -> Object3D {
+    let bone = openNode(BONE)
+    setState(bone, BONE, true)
+    bone
+}
+
+// Skinned part block (48 words = 384 bytes):
+// 0 bindMatrix (16 doubles), 128 bindMatrixInverse (16 doubles),
+// 256 bindMode word, 264 skeleton handle, 272 Box3, 320 has box,
+// 328 Sphere, 360 has sphere.
+priv const SKINNED_WORDS: u64 = 48
+priv const SK_BIND_MATRIX: u64 = 0
+priv const SK_BIND_INVERSE: u64 = 128
+priv const SK_BIND_MODE: u64 = 256
+priv const SK_SKELETON: u64 = 264
+priv const SK_BOX: u64 = 272
+priv const SK_BOX_SET: u64 = 320
+priv const SK_SPHERE: u64 = 328
+priv const SK_SPHERE_SET: u64 = 360
+priv const SKINNED_BYTES: u64 = 384
+
+priv fn skinnedPart(mesh: Object3D) -> u64 { partOf(mesh, SKINNED) }
+
+priv fn openSkinned(mesh: Object3D) {
+    let at = std.web.cells<u64>(SKINNED_WORDS)
+    let i = 0
+    while i < SKINNED_WORDS { std.web.store<u64>(at + i * 8, 0); i += 1 }
+    std.web.store<Matrix4>(at + SK_BIND_MATRIX, Matrix4.new())
+    std.web.store<Matrix4>(at + SK_BIND_INVERSE, Matrix4.new())
+    put64(cell(mesh, PART, 8), at)
+    setState(mesh, SKELETON, true)
+}
+priv fn copySkinned(to: Object3D, source: Object3D) {
+    let from = skinnedPart(source)
+    if !hasState(to, SKINNED) || get64(cell(to, PART, 8)) == 0 { openSkinned(to) }
+    let into = skinnedPart(to)
+    let i = 0
+    while i < SKINNED_BYTES {
+        std.web.store<u32>(into + i, std.web.load<u32>(from + i))
+        i += 4
+    }
+    setState(to, SKELETON, true)
+}
+
+pub fn SkinnedMesh.new(geometry: BufferGeometry = BufferGeometry {}, material: Option<Material> = .None) -> Object3D {
+    let mesh = openMesh(MESH | SKINNED, geometry, material ?? MeshBasicMaterial.new(MeshBasicMaterialParameters {}))
+    openSkinned(mesh)
+    mesh
+}
+
+pub fn SkinnedMesh.bindMode(mesh: Object3D) -> str {
+    if std.web.load<u64>(skinnedPart(mesh) + SK_BIND_MODE) == 0 { AttachedBindMode } else { DetachedBindMode }
+}
+pub fn SkinnedMesh.setBindMode(mesh: Object3D, mode: str) {
+    std.web.store<u64>(skinnedPart(mesh) + SK_BIND_MODE, if mode == DetachedBindMode { 1 } else { 0 })
+}
+pub fn SkinnedMesh.bindMatrix(mesh: Object3D) -> Matrix4Ref {
+    Matrix4Ref { at: skinnedPart(mesh) + SK_BIND_MATRIX, flags: 0, bits: 0 }
+}
+pub fn SkinnedMesh.bindMatrixInverse(mesh: Object3D) -> Matrix4Ref {
+    Matrix4Ref { at: skinnedPart(mesh) + SK_BIND_INVERSE, flags: 0, bits: 0 }
+}
+pub fn SkinnedMesh.setBindMatrix(mesh: Object3D, matrix: Matrix4) {
+    std.web.store<Matrix4>(skinnedPart(mesh) + SK_BIND_MATRIX, matrix)
+}
+pub fn SkinnedMesh.setBindMatrixInverse(mesh: Object3D, matrix: Matrix4) {
+    std.web.store<Matrix4>(skinnedPart(mesh) + SK_BIND_INVERSE, matrix)
+}
+
+pub fn Object3D.hasSkeleton(object: Object3D) -> bool {
+    if !object.isSkinnedMesh() || !hasState(object, SKINNED) { return false }
+    let at = get64(cell(object, PART, 8))
+    at != 0 && std.web.load<u64>(at + SK_SKELETON) != 0
+}
+pub fn Object3D.skeleton(object: Object3D) -> Skeleton {
+    if !object.hasSkeleton() { return Skeleton {} }
+    let at = get64(cell(object, PART, 8))
+    std.web.load<Skeleton>(at + SK_SKELETON)
+}
+pub fn Object3D.setSkeleton(object: Object3D, skeleton: Skeleton) {
+    if !object.isSkinnedMesh() { return }
+    if get64(cell(object, PART, 8)) == 0 { openSkinned(object) }
+    std.web.store<Skeleton>(skinnedPart(object) + SK_SKELETON, skeleton)
+}
+pub fn SkinnedMesh.skeleton(mesh: Object3D) -> Skeleton { Object3D.skeleton(mesh) }
+pub fn SkinnedMesh.setSkeleton(mesh: Object3D, skeleton: Skeleton) { Object3D.setSkeleton(mesh, skeleton) }
+
+pub fn SkinnedMesh.bind(mesh: Object3D, skeleton: Skeleton, bindMatrix: Option<Matrix4> = .None) {
+    let at = skinnedPart(mesh)
+    std.web.store<Skeleton>(at + SK_SKELETON, skeleton)
+    if bindMatrix is .None {
+        mesh.updateMatrixWorld(true)
+        Skeleton.calculateInverses(skeleton)
+        let world = mesh.matrixWorld().get()
+        std.web.store<Matrix4>(at + SK_BIND_MATRIX, world)
+        let inv = world
+        inv.invert()
+        std.web.store<Matrix4>(at + SK_BIND_INVERSE, inv)
+    } else {
+        let given = bindMatrix ?? Matrix4.new()
+        std.web.store<Matrix4>(at + SK_BIND_MATRIX, given)
+        let inv = given
+        inv.invert()
+        std.web.store<Matrix4>(at + SK_BIND_INVERSE, inv)
+    }
+}
+
+pub fn SkinnedMesh.pose(mesh: Object3D) {
+    if mesh.hasSkeleton() { Skeleton.pose(mesh.skeleton()) }
+}
+
+pub fn SkinnedMesh.normalizeSkinWeights(mesh: Object3D) {
+    if loaded(mesh.geometry()) is .Some(data) {
+        data.edit { g =>
+            if g.skinned {
+            let stride: u64 = 11
+            let count = g.vertices.len() / stride
+            let i = 0
+            while i < count {
+                let at = i * stride
+                let w0 = std.f32.from_bits(g.vertices[at + 7]).to_f64()
+                let w1 = std.f32.from_bits(g.vertices[at + 8]).to_f64()
+                let w2 = std.f32.from_bits(g.vertices[at + 9]).to_f64()
+                let w3 = std.f32.from_bits(g.vertices[at + 10]).to_f64()
+                let sum = std.f64.abs(w0) + std.f64.abs(w1) + std.f64.abs(w2) + std.f64.abs(w3)
+                let scale = if sum != 0.0 { 1.0 / sum } else { 0.0 }
+                if sum != 0.0 && scale != std.f64.INFINITY {
+                    g.vertices[at + 7] = (w0 * scale).to_f32().to_bits()
+                    g.vertices[at + 8] = (w1 * scale).to_f32().to_bits()
+                    g.vertices[at + 9] = (w2 * scale).to_f32().to_bits()
+                    g.vertices[at + 10] = (w3 * scale).to_f32().to_bits()
+                } else {
+                    g.vertices[at + 7] = 1.0f32.to_bits()
+                    g.vertices[at + 8] = 0.0f32.to_bits()
+                    g.vertices[at + 9] = 0.0f32.to_bits()
+                    g.vertices[at + 10] = 0.0f32.to_bits()
+                }
+                i += 1
+            }
+            }
+        }
+    }
+}
+
+@derive(Copy) priv struct SkinSample {
+    joints: [u64; 4] = [0, 0, 0, 0]
+    weights: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+priv fn readSkinSample(mesh: Object3D, index: u64) -> Option<SkinSample> {
+    let geometry = mesh.geometry()
+    if loaded(geometry) is .Some(data) {
+        data.edit { g =>
+            let stride: u64 = 11
+            if !g.skinned || index >= g.vertices.len() / stride { .None } else {
+                let at = index * stride
+                let word = g.vertices[at + 6]
+                let sample = SkinSample {
+                    joints: [(word & 0xff).to_u64(), ((word >> 8) & 0xff).to_u64(), ((word >> 16) & 0xff).to_u64(), ((word >> 24) & 0xff).to_u64()],
+                    weights: [
+                        std.f32.from_bits(g.vertices[at + 7]).to_f64(),
+                        std.f32.from_bits(g.vertices[at + 8]).to_f64(),
+                        std.f32.from_bits(g.vertices[at + 9]).to_f64(),
+                        std.f32.from_bits(g.vertices[at + 10]).to_f64(),
+                    ],
+                }
+                .Some(sample)
+            }
+        }
+    } else { .None }
+}
+
+pub fn SkinnedMesh.applyBoneTransform(mesh: Object3D, index: u64, mut target: Vector4) -> Vector4 {
+    let sampleOpt = readSkinSample(mesh, index)
+    if sampleOpt is .None { return target }
+    let skin = sampleOpt ?? return target
+    let base = Vector4.new(target.x, target.y, target.z, target.w)
+    base.applyMatrix4(std.web.load<Matrix4>(skinnedPart(mesh) + SK_BIND_MATRIX))
+    let sum = Vector4.new(0.0, 0.0, 0.0, 0.0)
+    if mesh.hasSkeleton() {
+        let skeleton = Object3D.skeleton(mesh)
+        skeletonRef(skeleton).edit { d =>
+            let k = 0
+            while k < 4 {
+                let weight = skin.weights[k]
+                let joint = skin.joints[k]
+                if weight != 0.0 && joint < d.bones.len() && joint < d.boneInverses.len() {
+                    let v = base
+                    v.applyMatrix4(d.boneInverses[joint])
+                    v.applyMatrix4(d.bones[joint].matrixWorld().get())
+                    sum.x += v.x * weight
+                    sum.y += v.y * weight
+                    sum.z += v.z * weight
+                    sum.w += v.w * weight
+                }
+                k += 1
+            }
+        }
+    }
+    sum.w = base.w
+    sum.applyMatrix4(std.web.load<Matrix4>(skinnedPart(mesh) + SK_BIND_INVERSE))
+    sum
+}
+
+priv fn vertexCount(mesh: Object3D) -> u64 {
+    let geometry = mesh.geometry()
+    if loaded(geometry) is .Some(data) {
+        data.edit { g => g.vertices.len() / if g.skinned { 11 } else { 6 } }
+    } else { 0 }
+}
+priv fn vertexAt(mesh: Object3D, index: u64) -> Vector4 {
+    let geometry = mesh.geometry()
+    if loaded(geometry) is .Some(data) {
+        data.edit { g =>
+            let stride: u64 = if g.skinned { 11 } else { 6 }
+            let at = index * stride
+            if at + 2 < g.vertices.len() {
+                Vector4.new(
+                    std.f32.from_bits(g.vertices[at]).to_f64(),
+                    std.f32.from_bits(g.vertices[at + 1]).to_f64(),
+                    std.f32.from_bits(g.vertices[at + 2]).to_f64(),
+                    1.0,
+                )
+            } else { Vector4.new(0.0, 0.0, 0.0, 1.0) }
+        }
+    } else { Vector4.new(0.0, 0.0, 0.0, 1.0) }
+}
+
+pub fn SkinnedMesh.computeBoundingBox(mesh: Object3D) {
+    let box = Box3.new()
+    let count = vertexCount(mesh)
+    let i = 0
+    while i < count {
+        let moved = SkinnedMesh.applyBoneTransform(mesh, i, mut vertexAt(mesh, i))
+        box.expandByPoint(Vector3.new(moved.x, moved.y, moved.z))
+        i += 1
+    }
+    let at = skinnedPart(mesh)
+    std.web.store<Box3>(at + SK_BOX, box)
+    std.web.store<u64>(at + SK_BOX_SET, 1)
+}
+
+pub fn SkinnedMesh.computeBoundingSphere(mesh: Object3D) {
+    let sphere = Sphere.new()
+    let count = vertexCount(mesh)
+    let i = 0
+    while i < count {
+        let moved = SkinnedMesh.applyBoneTransform(mesh, i, mut vertexAt(mesh, i))
+        sphere.expandByPoint(Vector3.new(moved.x, moved.y, moved.z))
+        i += 1
+    }
+    let at = skinnedPart(mesh)
+    std.web.store<Sphere>(at + SK_SPHERE, sphere)
+    std.web.store<u64>(at + SK_SPHERE_SET, 1)
+}
+
+pub fn SkinnedMesh.boundingBox(mesh: Object3D) -> Option<Box3> {
+    let at = skinnedPart(mesh)
+    if std.web.load<u64>(at + SK_BOX_SET) == 0 { .None } else { .Some(std.web.load<Box3>(at + SK_BOX)) }
+}
+pub fn SkinnedMesh.setBoundingBox(mesh: Object3D, value: Option<Box3>) {
+    let at = skinnedPart(mesh)
+    if value is .Some(box) { std.web.store<Box3>(at + SK_BOX, box); std.web.store<u64>(at + SK_BOX_SET, 1) }
+    else { std.web.store<u64>(at + SK_BOX_SET, 0) }
+}
+pub fn SkinnedMesh.boundingSphere(mesh: Object3D) -> Option<Sphere> {
+    let at = skinnedPart(mesh)
+    if std.web.load<u64>(at + SK_SPHERE_SET) == 0 { .None } else { .Some(std.web.load<Sphere>(at + SK_SPHERE)) }
+}
+pub fn SkinnedMesh.setBoundingSphere(mesh: Object3D, value: Option<Sphere>) {
+    let at = skinnedPart(mesh)
+    if value is .Some(sphere) { std.web.store<Sphere>(at + SK_SPHERE, sphere); std.web.store<u64>(at + SK_SPHERE_SET, 1) }
+    else { std.web.store<u64>(at + SK_SPHERE_SET, 0) }
+}
