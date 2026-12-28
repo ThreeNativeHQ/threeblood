@@ -33,6 +33,16 @@ priv fn describe(key: u32, slots: [u32]) -> str {
 
 @export("names")
 pub fn names(mut out: [u8]) -> u64 { write(NAMES, mut out) }
+// particles() reads the buffers that a compute shader wrote: the place in the vertex stage, the color in the fragment stage.
+@export("particles")
+pub fn particles(mut out: [u8]) -> u64 {
+    let places = tsl.storage(2147483664u32, "vec4")
+    let colors = tsl.storage(2147483665u32, "vec4")
+    let vertex = tsl.vec4(places.element(tsl.instanceIndex).xyz().add(tsl.positionGeometry), n(1.0))
+    let slots: Vec<u32> = []
+    let key = tsl.build(tsl.Shader { vertex: vertex, fragment: colors.element(tsl.instanceIndex) }, mut slots)
+    write(describe(key, slots), mut out)
+}
 @export("graph")
 pub fn graph(index: u32, mut out: [u8]) -> u64 {
     let slots: Vec<u32> = []
@@ -106,5 +116,13 @@ pub fn selfcheck(mut out: [u8]) -> u64 {
     text.push("atomic $atomicText\n")
     text.push("slots $slot0 $slot1 hit $same\n")
     text.push("rotate $rotateError\n")
+    // A vertex shader reads a storage buffer and does not write it.
+    let out4 = tsl.instancedArray(4u32, "vec4")
+    let badWrite = tsl.Fn({ _ =>
+        out4.element(tsl.instanceIndex).assign(tsl.vec4(1f64, n(1.0), n(1.0), n(1.0)))
+        tsl.vec4(tsl.positionGeometry, n(1.0))
+    }).call()
+    let writeError = tsl.program(tsl.build(tsl.Shader { vertex: badWrite, fragment: tsl.vec4(1f64, n(1.0), n(1.0), n(1.0)) }, mut slots)).error
+    text.push("vertexWrite $writeError\n")
     write(text, mut out)
 }

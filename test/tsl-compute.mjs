@@ -23,6 +23,7 @@ try {
       atomic: 'atomic ok',
       slots: 'slots 2147483664 2147483665 hit 1',
       rotate: 'rotate TSL: rotate(): a vec2 position takes a number rotation, got vec3',
+      vertexWrite: 'vertexWrite TSL: assign(): only a compute shader can write a storage buffer',
     }
     for (const line of lines) console.log(line)
     assert(!failures.length, '\n' + failures.join('\n'))
@@ -168,6 +169,7 @@ async function compare(bytes) {
     atomic: checks[6],
     slots: checks[7],
     rotate: checks[8],
+    vertexWrite: checks[9],
   }
   for (const [index, row] of rows.entries()) {
     try {
@@ -214,5 +216,63 @@ async function compare(bytes) {
     } catch (error) { failures.push(`${row.name}: ${error.message}`) }
     for (const problem of problems.splice(0)) failures.push(`${row.name}: ${problem}`)
   }
+  // A picture of particles whose place and color a compute shader wrote. Both programs read the same numbers.
+  try {
+    const COUNT = 16, SIZE = 64
+    const places = T.instancedArray(COUNT, 'vec4'), colors = T.instancedArray(COUNT, 'vec4')
+    await renderer.computeAsync(T.Fn(() => {
+      const i = T.float(T.instanceIndex)
+      places.element(T.instanceIndex).assign(T.vec4(i.mod(4).mul(0.45).sub(0.7), i.div(4).floor().mul(0.45).sub(0.7), 0.5, 1))
+      colors.element(T.instanceIndex).assign(T.vec4(i.div(16), i.mod(3).div(3), 0.25, 1))
+    })().compute(COUNT))
+    const geometry = new THREE.PlaneGeometry(0.3, 0.3)
+    const material = new THREE.NodeMaterial()
+    material.vertexNode = T.vec4(places.element(T.instanceIndex).xyz.add(T.positionGeometry), 1)
+    material.fragmentNode = colors.element(T.instanceIndex)
+    const mesh = new THREE.Mesh(geometry, material)
+    mesh.count = COUNT
+    mesh.frustumCulled = false
+    const target = new THREE.RenderTarget(SIZE, SIZE, { type: THREE.FloatType, depthBuffer: false })
+    renderer.setRenderTarget(target)
+    await renderer.renderAsync(new THREE.Scene().add(mesh), new THREE.PerspectiveCamera())
+    const expected = await renderer.readRenderTargetPixelsAsync(target, 0, 0, SIZE, SIZE)
+    const all = text(e.particles), [head, error] = all.split('\n', 2), layout = JSON.parse(head)
+    if (error) throw Error(error)
+    const shader = await module(all.slice(head.length + error.length + 2))
+    const buffers = []
+    for (const [, , , , slot] of storageBindings(layout)) {
+      const words = await renderer.getArrayBufferAsync((layout.slots[slot] === 2147483664 ? places : colors).value)
+      const buffer = device.createBuffer({ size: words.byteLength, usage: 0x80 | 0x8 })
+      device.queue.writeBuffer(buffer, 0, words)
+      buffers.push({ buffer, slot })
+    }
+    const upload = (array, usage) => {
+      const buffer = device.createBuffer({ size: array.byteLength, usage: usage | 0x8 })
+      device.queue.writeBuffer(buffer, 0, array)
+      return buffer
+    }
+    const groups = bindGroup(layout, buffers)
+    const pipeline = device.createRenderPipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: groups.map(g => g.layout) }),
+      vertex: { module: shader, entryPoint: 'vertexMain', buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
+      fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format: 'rgba32float' }] },
+    })
+    const color = device.createTexture({ size: [SIZE, SIZE], format: 'rgba32float', usage: 0x10 | 1 })
+    const read = device.createBuffer({ size: SIZE * SIZE * 16, usage: 1 | 8 })
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: color.createView(), loadOp: 'clear', storeOp: 'store' }] })
+    pass.setPipeline(pipeline)
+    groups.forEach(g => pass.setBindGroup(g.group, g.value))
+    pass.setVertexBuffer(0, upload(geometry.attributes.position.array, 0x20))
+    pass.setIndexBuffer(upload(geometry.index.array, 0x10), 'uint16')
+    pass.drawIndexed(geometry.index.count, COUNT)
+    pass.end()
+    encoder.copyTextureToBuffer({ texture: color }, { buffer: read, bytesPerRow: SIZE * 16 }, [SIZE, SIZE])
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(1)
+    if (new Set(expected).size < 16) throw Error('the r188 picture is empty')
+    check('particles', 'picture', read.getMappedRange().slice(0), expected.buffer, false)
+  } catch (error) { failures.push(`particles: ${error.message}`) }
+  for (const problem of problems.splice(0)) failures.push(`particles: ${problem}`)
   return { failures, lines, rows: rows.length, selfcheck }
 }
