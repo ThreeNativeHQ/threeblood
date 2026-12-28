@@ -163,6 +163,49 @@ export default function (THREE, add) {
     const hexRSet = new THREE.Color().set(0xff0000, 0.25, 0.5)
     add('Color.fromSource(hex, g, b)', 'color', [21, 0, 0, 0], out => nearArr(out, [...triple(hexR), ...triple(hexRSet)], 'Color.fromSource(hex,g,b)'), 6)
   }
+  {
+    const prev = THREE.ColorManagement.workingColorSpace
+    THREE.ColorManagement.workingColorSpace = THREE.SRGBColorSpace
+    const c = new THREE.Color().setHex(0x808080)
+    const d = new THREE.Color().setRGB(0.25, 0.5, 0.75)
+    const hex = c.getHex()
+    const target = new THREE.Color()
+    c.getRGB(target)
+    const e = new THREE.Color().setRGB(0.25, 0.5, 0.75, THREE.LinearSRGBColorSpace)
+    const h = new THREE.Color().setHSL(0.5, 0.5, 0.5)
+    const hsl = h.getHSL({ h: 0, s: 0, l: 0 })
+    const workingSrgb = THREE.ColorManagement.workingColorSpace === THREE.SRGBColorSpace ? 1 : 0
+    THREE.ColorManagement.workingColorSpace = THREE.LinearSRGBColorSpace
+    const f = new THREE.Color().setHex(0x808080)
+    const workingLinear = THREE.ColorManagement.workingColorSpace === THREE.LinearSRGBColorSpace ? 1 : 0
+    THREE.ColorManagement.workingColorSpace = prev
+    const exp = [...triple(c), ...triple(d), hex, ...triple(target), ...triple(e), ...triple(h),
+      hsl.h, hsl.s, hsl.l, workingSrgb, ...triple(f), workingLinear]
+    add('ColorManagement.workingSpace', 'color', [22, 0, 0, 0], out => nearArr(out, exp, 'workingSpace'), 24)
+  }
+  {
+    const def = {
+      primaries: [0.7, 0.3, 0.2, 0.6, 0.1, 0.1],
+      whitePoint: [0.3127, 0.3290],
+      transfer: THREE.SRGBTransfer,
+      toXYZ: new THREE.Matrix3().set(0.6, 0, 0, 0, 0.8, 0, 0, 0, 1.2),
+      fromXYZ: new THREE.Matrix3().set(1 / 0.6, 0, 0, 0, 1 / 0.8, 0, 0, 0, 1 / 1.2),
+      luminanceCoefficients: [0.25, 0.65, 0.10]
+    }
+    THREE.ColorManagement.define({ 'test-space': def })
+    const c = new THREE.Color().setRGB(0.5, 0.25, 0.75, 'test-space')
+    const d = new THREE.Color(0.2, 0.4, 0.6)
+    THREE.ColorManagement.convert(d, THREE.LinearSRGBColorSpace, 'test-space')
+    const e = new THREE.Color(0.2, 0.4, 0.6)
+    THREE.ColorManagement.convert(e, 'test-space', THREE.SRGBColorSpace)
+    const p = THREE.ColorManagement.getPrimaries('test-space')
+    const target = THREE.ColorManagement.getLuminanceCoefficients(new THREE.Vector3(), 'test-space')
+    const exp = [...triple(c), ...triple(d), ...triple(e), ...p,
+      THREE.ColorManagement.getTransfer('test-space') === THREE.SRGBTransfer ? 1 : 0,
+      target.x, target.y, target.z,
+      THREE.ColorManagement.getTransfer(THREE.NoColorSpace) === THREE.LinearTransfer ? 1 : 0]
+    add('ColorManagement.define', 'color', [23, 0, 0, 0], out => nearArr(out, exp, 'define'), 20)
+  }
 
   // ---------- MathUtils ----------
   const runU = (label, op, fn, outLen = 32) => {
@@ -388,6 +431,33 @@ export default function (THREE, add) {
   {
     const exp = [1.5, 3.5, 2, 1.25, 3.25, 1.25, 3.25, 1.5, 3.5, 2, NaN]
     add('Interpolant.retainedResult', 'interp_methods', baseInput(8), out => nearArr(out, exp, 'retainedResult'), 11)
+  }
+  {
+    const pp = new Float64Array([0, 1, 2, 3])
+    const sv = new Float64Array([0, 10, 20, 30])
+    const lin = new THREE.LinearInterpolant(pp, sv, 1)
+    lin.intervalChanged_(1, 0, 1)
+    const linearMid = lin.interpolate_(1, 0, 0.5, 1)[0]
+    const dis = new THREE.DiscreteInterpolant(pp, sv, 1)
+    dis.intervalChanged_(1, 0, 1)
+    const discreteMid = dis.interpolate_(1, 0, 0.5, 1)[0]
+    const cub = new THREE.CubicInterpolant(pp, sv, 1)
+    cub.intervalChanged_(1, 0, 1)
+    const cubicMid = cub.interpolate_(1, 0, 0.5, 1)[0]
+    cub.intervalChanged_(2, 1, 2)
+    const cubicMid2 = cub.interpolate_(2, 1, 1.5, 2)[0]
+    const qit = new THREE.QuaternionLinearInterpolant(
+      new Float64Array([0, 1]),
+      new Float64Array([0, 0, 0, 1, 0, Math.SQRT1_2, 0, Math.SQRT1_2]), 4)
+    qit.intervalChanged_(1, 0, 1)
+    const qres = Array.from(qit.interpolate_(1, 0, 0.5, 1))
+    const bz = new THREE.BezierInterpolant(new Float64Array([0, 1]), new Float64Array([0, 10]), 1)
+    bz.outTangents = new Float64Array([0.25, 2.0, 0, 0])
+    bz.inTangents = new Float64Array([0, 0, 0.75, 8.0])
+    bz.intervalChanged_(1, 0, 1)
+    const bezierMid = bz.interpolate_(1, 0, 0.5, 1)[0]
+    const exp = [linearMid, discreteMid, cubicMid, cubicMid2, ...qres, bezierMid]
+    add('Interpolant.directInterpolate', 'interp_methods', baseInput(9), out => nearArr(out, exp, 'directInterpolate'), 9)
   }
   {
     const ppq = new Float64Array([0, 1, 2, 3])
