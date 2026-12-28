@@ -51,7 +51,6 @@ priv const I_USED: u32 = 16
     // The bone rows of all rigs, and the first row of each rig.
     bones: Vec<f32> = []
     rigs: Map<u64, u32> = Map.new()
-    posed: Vec<[f64; 4]> = []
     values: Vec<f32> = []
     calls: Vec<Call> = []
     cascades: Vec<Cascade> = []
@@ -155,8 +154,9 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let y = c.geometries[g].y
     let z = c.geometries[g].z
     let radius = c.geometries[g].radius
-    if state & INSTANCED != 0 && state & CULLED != 0 {
-        let sphere = instanceSphere(nodeAt(index))
+    if state & CULLED != 0 && (state & INSTANCED != 0 || variant & V_SKINNED != 0) {
+        // The public sphere, as r188 Frustum.intersectsObject.
+        let sphere = if state & INSTANCED != 0 { instanceSphere(nodeAt(index)) } else { let s = meshSphere(nodeAt(index)); [s.center.x, s.center.y, s.center.z, s.radius] }
         x = sphere[0]
         y = sphere[1]
         z = sphere[2]
@@ -172,7 +172,6 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if state & HOOKED != 0 { f.hooked = true }
     if state & OCCLUSION != 0 { f.tested += 1 }
     let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
-    if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
         index, batch: memo.batch, clip: scope.clip, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & CAST_SHADOW != 0 { I_CASTS } else { 0 })
@@ -227,45 +226,6 @@ fn Frame.palette(mut f: Frame, mesh: Object3D) -> u32 {
     writePosedRows(skeleton, mut f.bones)
     f.rigs.insert(skeleton.id, first)
     first
-}
-// A sphere around the posed mesh, for all passes. A vertex is a mean of its places at its bones, so it stays between
-// the moved spheres of the bones.
-@overflow(wrap) fn Frame.posedSphere(mut f: Frame, bone: u32, spheres: [f64]) -> [f64; 4] {
-    f.posed.clear()
-    let low = [std.f64.INFINITY; 3]
-    let high = [-std.f64.INFINITY; 3]
-    for j: u64 in 0..spheres.len/4 {
-        let r = spheres[j*4+3]
-        if r < 0.0 { continue }
-        let at = (bone.to_u64()+j)*12
-        // A geometry can name more joints than the rig has.
-        if at+12 > f.bones.len() { break }
-        let place = [0.0f64; 4]
-        // The products of the axes: xx, yy, zz, xy, xz, yz.
-        let p = [0.0f64; 6]
-        for i: u64 in 0..3 {
-            let a = f.bones[at+i*4].to_f64()
-            let b = f.bones[at+i*4+1].to_f64()
-            let e = f.bones[at+i*4+2].to_f64()
-            place[i] = a*spheres[j*4]+b*spheres[j*4+1]+e*spheres[j*4+2]+f.bones[at+i*4+3].to_f64()
-            p = [p[0]+a*a, p[1]+b*b, p[2]+e*e, p[3]+a*b, p[4]+a*e, p[5]+b*e]
-        }
-        // The largest row sum bounds the stretch, also for a sheared bone.
-        let xy = std.f64.abs(p[3])
-        let xz = std.f64.abs(p[4])
-        let yz = std.f64.abs(p[5])
-        place[3] = r*std.f64.sqrt(std.f64.max(p[0]+xy+xz, std.f64.max(p[1]+xy+yz, p[2]+xz+yz)))
-        for i: u64 in 0..3 { low[i] = std.f64.min(low[i], place[i]-place[3]); high[i] = std.f64.max(high[i], place[i]+place[3]) }
-        f.posed.push(place)
-    }
-    let all = [(low[0]+high[0])*0.5, (low[1]+high[1])*0.5, (low[2]+high[2])*0.5, 0.0]
-    for p in f.posed {
-        let x = p[0]-all[0]
-        let y = p[1]-all[1]
-        let z = p[2]-all[2]
-        all[3] = std.f64.max(all[3], std.f64.sqrt(x*x+y*y+z*z)+p[3])
-    }
-    all
 }
 // A callback changes the material for its own draw only, so its mesh draws with a copy.
 fn GpuCache.ownMaterial(mut c: GpuCache, node: Object3D, material: Material) -> u32 {
