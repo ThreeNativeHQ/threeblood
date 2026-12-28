@@ -350,7 +350,7 @@ try {
     // AC-5: a late, failed or superseded (aborted) load does not touch a disposed texture. Their answers
     // arrived during the frames above; each case draws its texture and must match the never-loaded one.
     const specials = {}
-    for (const time of [60000, 61000, 62000, 63000]) {
+    for (const time of [60000, 61000, 62000, 63000, 64000, 65000, 66000, 67000]) {
       await page.evaluate(() => { window.stats.textureBytes = 0 })
       await tick(page, time)
       specials[time] = (await page.locator('canvas').screenshot()).toString('base64')
@@ -361,6 +361,15 @@ try {
       assert.equal(result.differing, 0, 'Case ' + time + ' is not the blank default texture: ' + JSON.stringify(result))
     }
     console.log('late, failed and superseded loads left the disposed textures blank')
+    // An integer, an array and a 3D texture before their first upload have a default texture that fits their binding.
+    // The app stops when the GPU refused something in a frame before.
+    const like = { 64: 67, 65: 63, 66: 63, 67: 67 }
+    await page.evaluate(() => new Promise(done => setTimeout(done, 100)))
+    await tick(page, 67000)
+    for (const i in like) {
+      const result = await page.evaluate(difference, [specials[i * 1000], specials[like[i] * 1000]])
+      assert.equal(result.differing, 0, 'Case ' + i + ' is not the blank default texture: ' + JSON.stringify(result))
+    }
     // AC-3: the native host gives the same pixels as the browser for every case.
     execFileSync('tools/native/build', ['test/textures/app', dist + '/native'], { stdio: 'inherit', timeout: 600000 })
     const captureNative = i => {
@@ -378,6 +387,10 @@ try {
     const blankNative = captureNative(63)
     for (const i of [60, 61, 62]) {
       const result = await page.evaluate(difference, [captureNative(i), blankNative])
+      assert.equal(result.differing, 0, 'native case ' + i + ' is not the blank default texture: ' + JSON.stringify(result))
+    }
+    for (const i in like) {
+      const result = await page.evaluate(difference, [captureNative(i), captureNative(like[i])])
       assert.equal(result.differing, 0, 'native case ' + i + ' is not the blank default texture: ' + JSON.stringify(result))
     }
     console.log('native host matched the browser for all cases')
