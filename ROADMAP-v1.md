@@ -44,7 +44,7 @@ graph LR
 | 1 | [013 Math and curves](docs/PRDs/done/PRD-013-math.md) | done | leanpi | `src/math/`, `src/extras/curves/` |
 | 1 | [014 Geometry](docs/PRDs/PRD-014-geometry.md) | done | leanpi | `src/geometries/`, `src/extras/shapes/` |
 | 2 | [003 Renderer](docs/PRDs/done/PRD-003-renderer.md) | done | opus | `src/render/`, `host/web/gpu/` |
-| 2 | [015 Textures](docs/PRDs/PRD-015-textures.md) | 012 | leanpi | `src/textures/`, `host/web/assets/` |
+| 2 | [015 Textures](docs/PRDs/done/PRD-015-textures.md) | 012 | leanpi | `src/textures/`, `host/web/assets/` |
 | 2 | [016 Animation](docs/PRDs/done/PRD-016-animation.md) | done | leanpi | `src/animation/` |
 | 2 | [017 Cameras, picking, controls](docs/PRDs/PRD-017-input.md) | 002, 012, 013 | leanpi | `src/cameras/`, `src/controls/` |
 | 2 | [021 TSL library and compute](docs/PRDs/PRD-021-tsl.md) | 005 | leanpi | `src/nodes/library/`, `src/nodes/compute/` |
