@@ -176,15 +176,15 @@ pub fn pick(glb: [u8], rays: [f64], mut out: [f64]) -> u64 {
     }
     // Material side: FrontSide keeps the winding, BackSide reverses it, DoubleSide disables culling.
     let sides: [u32; 3] = [three.FrontSide, three.BackSide, three.DoubleSide]
+    let sideCaster = three.Raycaster.new()
+    let sideOrigins: [f64; 12] = [0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0, 0.15, 0.1, 0.0]
+    let sideTargets: [f64; 12] = [0.15, 0.1, 0.0, 0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0]
     let sideMaterial = three.MeshBasicMaterial.new()
     let sideBox = three.Mesh.new(three.BoxGeometry.new(1.2, 1.2, 0.4), sideMaterial)
     sideBox.name = "SideBox"
     let sideScene = three.Scene.new()
     sideScene.add(sideBox)
     sideScene.updateMatrixWorld(true)
-    let sideCaster = three.Raycaster.new()
-    let sideOrigins: [f64; 12] = [0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0, 0.15, 0.1, 0.0]
-    let sideTargets: [f64; 12] = [0.15, 0.1, 0.0, 0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0]
     for i: u64 in 0..3 {
         let side = sides[i]
         sideMaterial.side = side
@@ -195,6 +195,71 @@ pub fn pick(glb: [u8], rays: [f64], mut out: [f64]) -> u64 {
             sideCaster.set(o, d)
             number(mut t, side.to_f64())
             traceHits(mut t, sideCaster.intersectObject(sideBox, false))
+        }
+    }
+    // Loaded mesh: Panel's single quad, front and back of its centroid.
+    let panel = scene.getObjectByName("Panel") ?? return 0
+    let panelMaterial = panel.material
+    let panelOrigins: [f64; 6] = [0.2666667, -0.1666667, 2.0, 0.2666667, -0.1666667, -2.0]
+    for i: u64 in 0..3 {
+        let side = sides[i]
+        panelMaterial.side = side
+        for j: u64 in 0..2 {
+            let o = three.Vector3.new(panelOrigins[j*3], panelOrigins[j*3+1], panelOrigins[j*3+2])
+            let target = three.Vector3.new(0.2666667, -0.1666667, 0.0333333)
+            let _ = o.applyMatrix4(panel.matrixWorld.get())
+            let _ = target.applyMatrix4(panel.matrixWorld.get())
+            let d = three.Vector3.new(target.x-o.x, target.y-o.y, target.z-o.z)
+            d.normalize()
+            sideCaster.set(o, d)
+            number(mut t, side.to_f64())
+            traceHits(mut t, sideCaster.intersectObject(panel, false))
+        }
+    }
+    // Instanced mesh: two boxes, each cast from both sides.
+    let instanceMaterial = three.MeshBasicMaterial.new()
+    let sideInstances = three.InstancedMesh.new(three.BoxGeometry.new(1.2, 1.2, 0.4), instanceMaterial, 2)
+    sideInstances.name = "SideInstances"
+    let instanceMatrix = three.Matrix4.new()
+    sideInstances.setMatrixAt(0, instanceMatrix)
+    let _ = instanceMatrix.setPosition(3.0, 0.0, 0.0)
+    sideInstances.setMatrixAt(1, instanceMatrix)
+    let instanceScene = three.Scene.new()
+    instanceScene.add(sideInstances)
+    instanceScene.updateMatrixWorld(true)
+    for i: u64 in 0..3 {
+        let side = sides[i]
+        instanceMaterial.side = side
+        for k: u64 in 0..2 {
+            let offset = k.to_f64() * 3.0
+            for j: u64 in 0..4 {
+                let o = three.Vector3.new(sideOrigins[j*3]+offset, sideOrigins[j*3+1], sideOrigins[j*3+2])
+                let d = three.Vector3.new(sideTargets[j*3]+offset-o.x, sideTargets[j*3+1]-o.y, sideTargets[j*3+2]-o.z)
+                d.normalize()
+                sideCaster.set(o, d)
+                number(mut t, side.to_f64())
+                traceHits(mut t, sideCaster.intersectObject(sideInstances, false))
+            }
+        }
+    }
+    // Mirrored matrix: a box with negative scale.
+    let mirrorMaterial = three.MeshBasicMaterial.new()
+    let sideMirror = three.Mesh.new(three.BoxGeometry.new(1.2, 1.2, 0.4), mirrorMaterial)
+    sideMirror.name = "SideMirror"
+    sideMirror.scale.set(-1.0, 1.0, 1.0)
+    let mirrorScene = three.Scene.new()
+    mirrorScene.add(sideMirror)
+    mirrorScene.updateMatrixWorld(true)
+    for i: u64 in 0..3 {
+        let side = sides[i]
+        mirrorMaterial.side = side
+        for j: u64 in 0..4 {
+            let o = three.Vector3.new(sideOrigins[j*3], sideOrigins[j*3+1], sideOrigins[j*3+2])
+            let d = three.Vector3.new(sideTargets[j*3]-sideOrigins[j*3], sideTargets[j*3+1]-sideOrigins[j*3+1], sideTargets[j*3+2]-sideOrigins[j*3+2])
+            d.normalize()
+            sideCaster.set(o, d)
+            number(mut t, side.to_f64())
+            traceHits(mut t, sideCaster.intersectObject(sideMirror, false))
         }
     }
     write(mut t, mut out)

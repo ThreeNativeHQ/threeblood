@@ -636,34 +636,93 @@ const programs = {
     }
     assert(movedHits > 0, 'no hit on the reparented skinned mesh')
 
-    // Material side: rays from both sides of a box face match r188 for FrontSide, BackSide and DoubleSide.
+    // Material side on a box, a loaded quad, an instanced mesh and a mirrored mesh, from both sides.
     {
-      const sideScene = new Scene()
-      const sideMaterial = new MeshBasicMaterial()
-      const sideBox = new Mesh(new BoxGeometry(1.2, 1.2, 0.4), sideMaterial)
-      sideBox.name = 'SideBox'
-      sideScene.add(sideBox)
-      sideScene.updateMatrixWorld(true)
       const sideCaster = new Raycaster()
       const sideOrigins = [0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0, 0.15, 0.1, 0.0]
       const sideTargets = [0.15, 0.1, 0.0, 0.15, 0.1, 3.0, 0.15, 0.1, 0.0, 0.15, 0.1, -3.0]
       const sides = [THREE.FrontSide, THREE.BackSide, THREE.DoubleSide]
       const expectedCounts = [[1, 0, 1, 0], [1, 1, 1, 1], [2, 1, 2, 1]]
-      for (let i = 0; i < 3; i++) {
-        sideMaterial.side = sides[i]
+      const castSide = (target, material, origins, targets, count, side, label, expected) => {
+        material.side = side
         const counts = []
-        for (let j = 0; j < 4; j++) {
-          const o = new Vector3(sideOrigins[j * 3], sideOrigins[j * 3 + 1], sideOrigins[j * 3 + 2])
-          const d = new Vector3(sideTargets[j * 3] - sideOrigins[j * 3], sideTargets[j * 3 + 1] - sideOrigins[j * 3 + 1], sideTargets[j * 3 + 2] - sideOrigins[j * 3 + 2])
+        for (let j = 0; j < count; j++) {
+          const o = new Vector3(origins[j * 3], origins[j * 3 + 1], origins[j * 3 + 2])
+          const d = new Vector3(targets[j * 3] - o.x, targets[j * 3 + 1] - o.y, targets[j * 3 + 2] - o.z)
           d.normalize()
           sideCaster.set(o, d)
-          const hits = sideCaster.intersectObject(sideBox, false)
+          const hits = sideCaster.intersectObject(target, false)
           counts.push(hits.length)
-          number(sides[i])
+          number(side)
           traceList(hits)
         }
-        assert.deepEqual(counts, expectedCounts[i], `side ${sides[i]} hit counts ${counts}`)
+        if (expected) assert.deepEqual(counts, expected, `${label} side ${side} hit counts ${counts}`)
+        return counts
       }
+      const sideMaterial = new MeshBasicMaterial()
+      const sideBox = new Mesh(new BoxGeometry(1.2, 1.2, 0.4), sideMaterial)
+      sideBox.name = 'SideBox'
+      const sideScene = new Scene()
+      sideScene.add(sideBox)
+      sideScene.updateMatrixWorld(true)
+      for (let i = 0; i < 3; i++) castSide(sideBox, sideMaterial, sideOrigins, sideTargets, 4, sides[i], 'box', expectedCounts[i])
+
+      const panel = scene.getObjectByName('Panel')
+      const panelMaterial = panel.material
+      const panelWorld = panel.matrixWorld
+      const panelOrigins = [0.2666667, -0.1666667, 2.0, 0.2666667, -0.1666667, -2.0]
+      const panelTargets = [0.2666667, -0.1666667, 0.0333333, 0.2666667, -0.1666667, 0.0333333]
+      for (let j = 0; j < 2; j++) {
+        panelTargets[j * 3 + 0] = new Vector3(0.2666667, -0.1666667, 0.0333333).applyMatrix4(panelWorld).x
+        panelTargets[j * 3 + 1] = new Vector3(0.2666667, -0.1666667, 0.0333333).applyMatrix4(panelWorld).y
+        panelTargets[j * 3 + 2] = new Vector3(0.2666667, -0.1666667, 0.0333333).applyMatrix4(panelWorld).z
+        panelOrigins[j * 3 + 0] = new Vector3(0.2666667, -0.1666667, j === 0 ? 2.0 : -2.0).applyMatrix4(panelWorld).x
+        panelOrigins[j * 3 + 1] = new Vector3(0.2666667, -0.1666667, j === 0 ? 2.0 : -2.0).applyMatrix4(panelWorld).y
+        panelOrigins[j * 3 + 2] = new Vector3(0.2666667, -0.1666667, j === 0 ? 2.0 : -2.0).applyMatrix4(panelWorld).z
+      }
+      const panelExpected = [[1, 0], [0, 1], [1, 1]]
+      for (let i = 0; i < 3; i++) castSide(panel, panelMaterial, panelOrigins, panelTargets, 2, sides[i], 'panel', panelExpected[i])
+
+      const instanceMaterial = new MeshBasicMaterial()
+      const sideInstances = new InstancedMesh(new BoxGeometry(1.2, 1.2, 0.4), instanceMaterial, 2)
+      sideInstances.name = 'SideInstances'
+      const instanceMatrix = new Matrix4()
+      sideInstances.setMatrixAt(0, instanceMatrix)
+      instanceMatrix.setPosition(3.0, 0.0, 0.0)
+      sideInstances.setMatrixAt(1, instanceMatrix)
+      const instanceScene = new Scene()
+      instanceScene.add(sideInstances)
+      instanceScene.updateMatrixWorld(true)
+      for (let i = 0; i < 3; i++) {
+        instanceMaterial.side = sides[i]
+        const ids = new Set()
+        const counts = []
+        for (let k = 0; k < 2; k++) {
+          const offset = k * 3.0
+          for (let j = 0; j < 4; j++) {
+            const o = new Vector3(sideOrigins[j * 3] + offset, sideOrigins[j * 3 + 1], sideOrigins[j * 3 + 2])
+            const d = new Vector3(sideTargets[j * 3] + offset - o.x, sideTargets[j * 3 + 1] - o.y, sideTargets[j * 3 + 2] - o.z)
+            d.normalize()
+            sideCaster.set(o, d)
+            const hits = sideCaster.intersectObject(sideInstances, false)
+            counts.push(hits.length)
+            number(sides[i])
+            traceList(hits)
+            for (const h of hits) ids.add(h.instanceId)
+          }
+        }
+        assert.deepEqual(counts, [...expectedCounts[i], ...expectedCounts[i]], `instances side ${sides[i]} hit counts ${counts}`)
+        assert.deepEqual([...ids].sort(), [0, 1], `instances side ${sides[i]} ids ${[...ids]}`)
+      }
+
+      const mirrorMaterial = new MeshBasicMaterial()
+      const sideMirror = new Mesh(new BoxGeometry(1.2, 1.2, 0.4), mirrorMaterial)
+      sideMirror.name = 'SideMirror'
+      sideMirror.scale.set(-1.0, 1.0, 1.0)
+      const mirrorScene = new Scene()
+      mirrorScene.add(sideMirror)
+      mirrorScene.updateMatrixWorld(true)
+      for (let i = 0; i < 3; i++) castSide(sideMirror, mirrorMaterial, sideOrigins, sideTargets, 4, sides[i], 'mirror', expectedCounts[i])
     }
     return t
   },
