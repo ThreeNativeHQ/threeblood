@@ -6,7 +6,7 @@ export function cases(T, data) {
     add, sub, mul, div, mod, dot, cross, normalize, mix, sin, cos, abs, max, min, pow, sqrt, clamp, uv, positionLocal, positionGeometry,
     positionWorld, positionView, normalLocal, normalGeometry, normalView, normalWorld, modelWorldMatrix, modelViewMatrix,
     cameraProjectionMatrix, cameraViewMatrix, cameraPosition, instanceIndex, vertexIndex, time, output, nodeObject, property } = T
-  const { Vector2, Vector3, Vector4, Color, Matrix3, Matrix4 } = data.three
+  const { Vector2, Vector3, Vector4, Color, Matrix2, Matrix3, Matrix4 } = data.three
   const f = float(instanceIndex).mul(0.37).sub(9.1)
   const i = int(instanceIndex).sub(20)
   const v = vec3(f, f.mul(1.7).sin(), f.cos().add(0.25))
@@ -159,6 +159,12 @@ export function cases(T, data) {
       return vec4(uniformArray([new Vector2(1, 2), new Vector2(3, 4)], 'vec2').element(k), uniformArray([5, 6], 'int').element(k), uniformArray([7, 8], 'uint').element(k))
         .add(uniformArray([new Vector4(1, 2, 3, 4), new Vector4(5, 6, 7, 8)], 'vec4').element(k)).add(vec4(uniformArray([new Color(1, 2, 3), new Color(4, 5, 6)], 'color').element(k), 0))
         .add(uniformArray([new Matrix4().makeScale(1, 2, 3), new Matrix4().makeTranslation(4, 5, 6)], 'mat4').element(k).mul(vec4(v, 1)))
+    },
+    alignedArray: () => vec4(uniform(3), uniformArray([new Matrix2().set(1, 2, 3, 4), new Matrix2().set(5, 6, 7, 8)], 'mat2').element(uint(instanceIndex).mod(2)).mul(v.xy), 1),
+    changedArray: () => {
+      const list = [new Vector3(1, 2, 3), new Vector3(4, 5, 6)], node = uniformArray(list, 'vec3')
+      list[1] = new Vector3(7, 8, 9)
+      return vec4(node.element(uint(instanceIndex).mod(2)), 1)
     },
     widths: () => vec4(v.xy.add(w), f.max(v).x).add(vec4(v.clamp(f, 3), v.min(0.5).y)).add(vec4(mix(v, w, v), dot(v.xy, w.xy))).add(vec4(max(f, v), 0)),
     integerMath: () => vec4(abs(i), min(i, 4), max(i, uint(3)), clamp(i, -2, 5)).add(vec4(sin(i), sqrt(abs(i)), pow(abs(i), 2), i.mod(-7))).add(vec4(ivec3(v).mul(2), i.div(-3))),

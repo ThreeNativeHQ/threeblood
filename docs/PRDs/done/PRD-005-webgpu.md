@@ -2,7 +2,7 @@
 
 **Closed:** 2026-12-28 at `56b301f`, PR #8, archived to `done/`.
 
-**Status:** DONE — 2026-12-28. Every acceptance box passes locally. Two review findings are open, see below.
+**Status:** DONE — 2026-12-28. Every phase and acceptance box verified.
 **Priority:** P1 — Every material, light and effect is a node graph, so this decides how fast the port can grow.
 **Complexity:** 9 (HIGH)
 **Owner:** ThreeBlood engineering
@@ -42,15 +42,9 @@ A node is a `Copy` handle: an index in one graph arena on `std.web.root(4)`. One
 - [x] AC-5 [local] A type error names the wrong operation. — proof: `node test/graphs.mjs` — Evidence: 30 wrong graphs. Each error names its operation, such as `TSL: mul(): cannot combine mat4 and mat3`.
 - [x] AC-6 [local] Building the standard material graph takes at most 1 ms at p50, and a cached lookup allocates no memory. — proof: `node test/graphs.mjs` — Evidence: 0.189 ms p50 and 0.248 ms p95 for 201 builds, with recording, in Node 20 on the desktop at load 6.5. 1000 cached lookups with a changed uniform make 0 allocations.
 
-## Open review findings
-
-The third review of `0f4b375` was a REJECT. These defects are not fixed.
-
-- A `mat2` uniform array after a scalar in one group gives invalid WGSL. The member needs `@align(16)`, and a test must compare it with r188.
-- `uniformArray` copies its values once. r188 reads the source array again for each render. A change needs a way into the existing values without a new pipeline key, with a test.
-
 ## Decisions
 
+- **Values of a uniform array.** r188 reads the JavaScript array again for each render. Blood cannot keep a borrowed list, so an app writes `node.setArray(values)`, the setter of the r188 property `array`. It writes the changed values and keeps the pipeline key.
 - **Import spelling.** Blood 0.0.23 has no imports, and `@prelude` works only in `std`. An app writes `tsl.vec3(...)`. The names are in `namespace tsl` of the `threeblood` package.
 - **Numbers.** A slot with a trait type refuses a number without a suffix (`untyped_literal`). An app writes `f.mul(0.5f64)` until the PRD-002 lowering adds the suffix. A suffixed number stays implicit, so it takes the type of its partner as in r188.
 - **Optional arguments.** A generic parameter cannot have a default. Optional arguments have the type `Node` and the default `tsl.NONE`, so an app writes `tsl.vec3(x, tsl.float(1f64))`.

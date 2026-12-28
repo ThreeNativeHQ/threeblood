@@ -233,13 +233,30 @@ pub fn Node.setValue<V: IntoNode>(node: Node, value: V) {
     edit { g =>
         let row = g.rows[node.id.to_u64()]
         assert row.op == Op.Uniform
+        if g.write(row.a, row.type, v) { g.rows[node.id.to_u64()].d += 1 }
+    }
+}
+// The property `array` of a uniformArray. As in r188 the length stays: more values than at first are ignored.
+pub fn Node.setArray<V: IntoNode>(node: Node, array: [V]) {
+    let list: Vec<Value> = [v.value() for v in array]
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        assert row.op == Op.UniformArray
         let changed = false
-        for i: u64 in 0..type_length(row.type).to_u64() {
-            let at = row.a.to_u64() + i
-            if g.values[at] != v.data[i] { g.values[at] = v.data[i]; changed = true }
+        for i: u32 in 0..std.num.min(list.len().to_u32(), row.b) {
+            if g.write(row.a + i * type_length(row.type), row.type, list[i.to_u64()]) { changed = true }
         }
         if changed { g.rows[node.id.to_u64()].d += 1 }
     }
+}
+// Returns true when a number changed.
+priv fn Graph.write(mut g: Graph, a: u32, type: u32, v: Value) -> bool {
+    let changed = false
+    for i: u64 in 0..type_length(type).to_u64() {
+        let at = a.to_u64() + i
+        if g.values[at] != v.data[i] { g.values[at] = v.data[i]; changed = true }
+    }
+    changed
 }
 // Counts the changes of a uniform, so that a renderer uploads only new values.
 pub fn Node.version(node: Node) -> u32 { edit { g => g.rows[node.id.to_u64()].d } }
