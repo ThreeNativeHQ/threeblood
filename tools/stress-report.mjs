@@ -38,22 +38,31 @@ const html = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
 const show = (key, v) => v === undefined ? '<span class="none">no data</span>' : key === 'fps' ? round(v, 1) : round(v, 2) + ' ms'
 
 function measured() {
+  let scenes = {}
+  try { scenes = JSON.parse(readFileSync(join(root, 'docs/performance/scene.json'))) } catch {} // no engine checked yet
   const rows = rowDirs.filter(existsSync).flatMap(dir => readdirSync(dir).filter(f => f.endsWith('.json'))
     .flatMap(f => { try { return [JSON.parse(readFileSync(join(dir, f)))] } catch { return [] } })) // a row being written
   return (arm, name, runtime, api) => {
     const valid = rows.filter(r => r.arm === arm && r.void === null)
     const numbered = valid.filter(r => /^\d+$/.test(r.run))
     const used = numbered.length ? numbered : valid
-    const row = { name, runtime, api, runs: used.length }
+    const row = { name, runtime, api, runs: numbered.length, early: used.length && !numbered.length, scene: scenes[arm] }
     if (!used.length) return row
     for (const [key] of metrics) row[key] = median(used.map(r => r[key]))
     const fps = used.map(r => r.fps)
-    row.source = (used.length > 1 ? `${used.length} runs, FPS ${Math.min(...fps)} to ${Math.max(...fps)}` : '1 run') + `, ${used.at(-1).date}`
+    row.source = (row.early ? 'Early, not final: ' : '') + (used.length > 1 ? `${used.length} runs, FPS ${Math.min(...fps)} to ${Math.max(...fps)}` : '1 run') + `, ${used.at(-1).date}`
     return row
   }
 }
 
-function table(rows, final) {
+const pct = v => (Math.floor(v * 1000) / 10).toFixed(1) + '%' // floor: 99.96% is not 100%
+function sceneCell(r) {
+  if (!r.scene) return '<td>–<small>not checked</small></td>'
+  const same = Math.min(r.scene.far, r.scene.close ?? 0) >= 0.99 && r.scene.people >= 0.9
+  return `<td class="${same ? 'best' : 'differs'}">${same ? '✓ Same' : '⚠ Differs'}<small>${pct(r.scene.far)} pixels, people ${pct(r.scene.people)}</small></td>`
+}
+
+function table(rows, final, checked) {
   const have = rows.filter(r => r.fps !== undefined).sort((a, b) => b.fps - a.fps)
   const waiting = rows.filter(r => r.fps === undefined)
   const best = Object.fromEntries(metrics.map(([k, , sign]) => {
@@ -66,11 +75,11 @@ function table(rows, final) {
     const won = compared && i === 0
     const gap = compared && i ? `<span class="chip lose">▼ ${(100 * (1 - r.fps / have[0].fps)).toFixed(0)}% behind</span>` : ''
     return `<tr class="${won ? 'won' : ''}"><th scope="row"><b>${html(r.name)}</b>${won ? `<span class="chip win">${badge}</span>` : gap}
-<small>${html(r.source || '')}</small></th><td>${r.api}<small>${r.runtime}</small></td>
+<small>${html(r.source || '')}</small></th><td>${r.api}<small>${r.runtime}</small></td>${checked ? sceneCell(r) : ''}
 <td class="plot" title="${html(r.name)}: ${r.fps.toFixed(1)} FPS"><i class="${r.name === 'ThreeBlood' ? 'us' : ''}" style="width:${(100 * r.fps / have[0].fps).toFixed(1)}%"></i></td>
 ${metrics.map(([k]) => `<td class="${best[k] !== undefined && r[k] === best[k] ? 'best' : ''}">${best[k] !== undefined && r[k] === best[k] ? '✓ ' : ''}${show(k, r[k])}</td>`).join('')}</tr>`
-  }).join('') + waiting.map(r => `<tr class="wait"><th scope="row"><b>${html(r.name)}</b><span class="chip">Waiting for its first run</span></th><td>${r.api}<small>${r.runtime}</small></td><td class="plot"></td>${metrics.map(() => '<td>–</td>').join('')}</tr>`).join('')
-  return `<div class="scroll"><table><thead><tr><th>Engine</th><th>Runs on</th><th class="plot">FPS, longer is better</th>${metrics.map(([, label, sign]) => `<th>${label}<small>${sign > 0 ? 'higher wins' : 'lower wins'}</small></th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`
+  }).join('') + waiting.map(r => `<tr class="wait"><th scope="row"><b>${html(r.name)}</b><span class="chip">Waiting for its first run</span></th><td>${r.api}<small>${r.runtime}</small></td>${checked ? sceneCell(r) : ''}<td class="plot"></td>${metrics.map(() => '<td>–</td>').join('')}</tr>`).join('')
+  return `<div class="scroll"><table${checked ? ' class="matched"' : ''}><thead><tr><th>Engine</th><th>Runs on</th>${checked ? '<th>Scene against r188</th>' : ''}<th class="plot">FPS bar</th>${metrics.map(([, label, sign]) => `<th>${label}<small>${sign > 0 ? 'higher wins' : 'lower wins'}</small></th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`
 }
 
 function page() {
@@ -86,16 +95,16 @@ function page() {
 <style>
 :root{color-scheme:light dark;--bg:#f6f6f6;--card:#fff;--ink:#191919;--soft:#666;--line:#e4e4e4;--us:#257de0;--them:#b4b4b4;--good:#0aac23;--good-ink:#006c10;--good-bg:#e6f6e8;--bad-ink:#b02728;--bad-bg:#fbe9e9}
 @media(prefers-color-scheme:dark){:root{--bg:#111;--card:#191919;--ink:#efefef;--soft:#9c9c9c;--line:#303030;--us:#338ced;--them:#6b6b6b;--good-ink:#5fd873;--good-bg:#12301a;--bad-ink:#f39a9a;--bad-bg:#3a1a1b}}
-*{box-sizing:border-box}body{margin:0 auto;max-width:1100px;padding:28px 20px 60px;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0 auto;max-width:1300px;padding:28px 20px 60px;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
 h1{font-size:26px;margin:0}h2{font-size:19px;margin:34px 0 2px}h3{font-size:15px;margin:18px 0 6px}p{margin:4px 0;color:var(--soft);max-width:78ch}
 .tiles{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0 0}.tile{flex:1 1 260px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:grid;gap:2px}
 .tile strong{font-size:24px}.tile span,.tile small{color:var(--soft)}.tile em{font-style:normal;font-weight:600}.good{color:var(--good-ink)}
 .key{display:flex;gap:18px;flex-wrap:wrap;margin:14px 0 0;color:var(--soft)}.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .scroll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}table{border-collapse:collapse;width:100%;min-width:860px}
 th,td{padding:10px 12px;border-top:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}thead th{border-top:0;color:var(--soft);font-weight:500;font-size:13px}
-th:first-child,th:nth-child(2),td:nth-child(2),.plot{text-align:left}tbody th{font-weight:400}small{display:block;color:var(--soft);font-size:12px;font-weight:400}.plot{width:24%}
+th:first-child,th:nth-child(2),td:nth-child(2),.matched th:nth-child(3),.matched td:nth-child(3),.plot{text-align:left}tbody th{font-weight:400}small{display:block;color:var(--soft);font-size:12px;font-weight:400}.plot{width:20%}.matched .plot{width:11%}
 .plot i{display:block;height:16px;background:var(--them);border-radius:0 4px 4px 0}.plot i.us{background:var(--us)}
-.won{background:var(--good-bg)}.best{color:var(--good-ink);font-weight:650}.wait,.none{color:var(--soft)}
+.won{background:var(--good-bg)}.best{color:var(--good-ink);font-weight:650}.differs{color:var(--bad-ink);font-weight:650}.wait,.none{color:var(--soft)}
 .chip{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:99px;font-size:12px;border:1px solid var(--line);color:var(--soft)}.win{background:var(--good);border-color:var(--good);color:#fff;font-weight:650}.win{color:#06210a}.lose{background:var(--bad-bg);border-color:transparent;color:var(--bad-ink)}
 </style>
 <h1>ThreeBlood stress test</h1>
@@ -104,7 +113,8 @@ th:first-child,th:nth-child(2),td:nth-child(2),.plot{text-align:left}tbody th{fo
 <div class="key"><span><i style="background:var(--us)"></i>ThreeBlood</span><span><i style="background:var(--them)"></i>Other engines</span><span><i style="background:var(--good)"></i>Winner, and ✓ best value in a column</span></div>
 <h2>Matched scene: the threerust gate</h2>
 <p>4,000 trees, 6,000 rocks, 120 houses, 600 props, 120 walking humanoids, one sun with four shadow maps. Values are the median of the valid runs. A winner needs ${needed} valid runs from every engine in the table.</p>
-${groups.map(g => `<h3>${g.title}</h3><p>${g.note}</p>${table(g.rows, g.rows.every(r => r.runs >= needed))}`).join('')}
+<p>Every ThreeBlood, Three.js and ThreeNative run starts with a picture check against Three.js r188, with a separate check of the humanoids. A run with a different scene is refused. Godot has the same objects and poses, but its lighting and shadow filters differ.</p>
+${groups.map(g => `<h3>${g.title}</h3><p>${g.note}</p>${table(g.rows, g.rows.every(r => r.runs >= needed), true)}`).join('')}
 <p>Browser CPU time is the main thread only. Chromium also works in its GPU process, and that time is not in the number.</p>
 <h2>Different scene: the full ThreeNative stress lab</h2>
 <p>Do not compare these numbers with the tables above. This scene adds 300 physics bodies, 12 fires, 16 local lights, sky and post effects. These are saved results of the plain stress preset, not the extended one, and they come from different days.</p>

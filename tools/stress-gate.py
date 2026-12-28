@@ -11,6 +11,7 @@ threeblood-native and threenative-native on the desktop.
 ROWS, commit root and assets come from this repo; gate.py comes from THREERUST (~/projects/threerust).
 """
 import importlib.util
+import json
 import os
 import shlex
 import shutil
@@ -108,6 +109,11 @@ def same(arm):
              "close": near(shots["close", 10], golden("close-t10")).mean(),
              "close, 15 s later": near(shots["close", 25], golden("close-t25")).mean()}
     print(f"{arm} against r188:", ", ".join(f"{k} {100 * v:.2f}%" for k, v in score.items()))
+    path = os.path.join(ROOT, "docs/performance/scene.json")
+    scenes = json.load(open(path)) if os.path.exists(path) else {}
+    scenes[arm] = {k: round(float(v), 4) for k, v in score.items()}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    json.dump(scenes, open(path, "w"), indent=1)
     # ponytail: 90% for people allows for edge pixels, a missing crowd scores 0%.
     if min(score["far"], score["close"], score["close, 15 s later"]) < 0.99 or score["people"] < 0.9:
         raise SystemExit(f"gate: {arm} does not draw the r188 scene, no row")
