@@ -3,13 +3,15 @@ namespace three
 // AnimationMixer memory management, clipAction and update. See LICENSE-three.
 
 pub trait ClipArg {
-    fn clipFor(v: Self, root: Object3D) -> Option<AnimationClip>
+    fn clipFor(v: Self, root: MixerRoot) -> Option<AnimationClip>
 }
 impl ClipArg for AnimationClip {
-    fn clipFor(v: AnimationClip, root: Object3D) -> Option<AnimationClip> { let _ = root; .Some(v) }
+    fn clipFor(v: AnimationClip, root: MixerRoot) -> Option<AnimationClip> { let _ = root; .Some(v) }
 }
 impl ClipArg for str {
-    fn clipFor(v: str, root: Object3D) -> Option<AnimationClip> { AnimationClip.findByName(root, v) }
+    fn clipFor(v: str, root: MixerRoot) -> Option<AnimationClip> {
+        if mixerRootKind(root) == 1 { AnimationClip.findByName(mixerRootNode(root), v) } else { .None }
+    }
 }
 
 priv fn lendBindingRaw(pool: u64, pm: PropertyMixer) {
@@ -62,9 +64,8 @@ priv fn takeBackActionRaw(pool: u64, action: AnimationAction) {
 }
 
 priv fn bindAction(mut m: MixerData, action: AnimationAction) {
-    let local = actionRef(action).edit { d => d.localRoot }
-    let root = if local is .Some(r) { r } else { m.root }
-    let rootUuid = root.uuid()
+    let root = actionRoot(m, action)
+    let rootUuid = mixerRootUuid(root)
     let clip = actionRef(action).edit { d => d.clip }
     let count = actionRef(action).edit { d => d.bindings.len() }
     let tracksAt = actionRef(action).edit { d => d.tracksAt }
@@ -74,39 +75,38 @@ priv fn bindAction(mut m: MixerData, action: AnimationAction) {
         let track = clipRef(clip).edit { c => c.tracks[i] }
         let trackName = track.name()
         let existing = actionRef(action).edit { d => d.bindings[i] }
-        if existing.at != 0 {
-            if pmLoadI64(existing, PM_CACHE) < 0 {
-                pmStoreI64(existing, PM_REF, pmLoadI64(existing, PM_REF) + 1)
-                addInactiveBinding(mut m, existing, rootUuid, trackName)
+        let found = PropertyMixer {}
+        let rs = rootBindingsSlot(m, rootUuid)
+        if rs >= 0 {
+            let rb = m.bindingsByRoot[rs.to_u64()]
+            let es = bindingEntrySlot(rb, trackName)
+            if es >= 0 { found = rb.entries[es.to_u64()].mixer }
+        }
+        if found.at != 0 {
+            pmStoreI64(found, PM_REF, pmLoadI64(found, PM_REF) + 1)
+            actionRef(action).edit { d =>
+                d.bindings[i] = found
+                actionTrackSetMixer(d.tracksAt, i, found.at, found.bufferAt())
             }
-            actionRef(action).edit { d => actionTrackSetMixer(d.tracksAt, i, existing.at, existing.bufferAt()) }
+        } else if existing.at != 0 {
+            pmStoreI64(existing, PM_REF, pmLoadI64(existing, PM_REF) + 1)
+            addInactiveBinding(mut m, existing, rootUuid, trackName)
+            actionRef(action).edit { d =>
+                d.bindings[i] = existing
+                actionTrackSetMixer(d.tracksAt, i, existing.at, existing.bufferAt())
+            }
         } else {
-            let found = PropertyMixer {}
-            let rs = rootBindingsSlot(m, rootUuid)
-            if rs >= 0 {
-                let rb = m.bindingsByRoot[rs.to_u64()]
-                let es = bindingEntrySlot(rb, trackName)
-                if es >= 0 { found = rb.entries[es.to_u64()].mixer }
-            }
-            if found.at != 0 {
-                pmStoreI64(found, PM_REF, pmLoadI64(found, PM_REF) + 1)
-                actionRef(action).edit { d =>
-                    d.bindings[i] = found
-                    actionTrackSetMixer(d.tracksAt, i, found.at, found.bufferAt())
-                }
-            } else {
-                let raw = actionArenaBindingRaw(arenaAt, count, i)
-                let pmAt = actionArenaPmAt(arenaAt, count, i)
-                let pmBuffer = actionTrackBufferAt(tracksAt, i)
-                let pb = PropertyBinding.createAt(root, trackName, raw)
-                PropertyBinding.bind(pb)
-                let pm = PropertyMixer.newAt(pb, track.ValueTypeName(), track.getValueSize(), pmAt, pmBuffer)
-                pmStoreI64(pm, PM_REF, 1)
-                addInactiveBinding(mut m, pm, rootUuid, trackName)
-                actionRef(action).edit { d =>
-                    d.bindings[i] = pm
-                    actionTrackSetMixer(d.tracksAt, i, pm.at, pm.bufferAt())
-                }
+            let raw = actionArenaBindingRaw(arenaAt, count, i)
+            let pmAt = actionArenaPmAt(arenaAt, count, i)
+            let pmBuffer = actionTrackBufferAt(tracksAt, i)
+            let pb = PropertyBinding.createAt(root, trackName, raw)
+            PropertyBinding.bind(pb)
+            let pm = PropertyMixer.newAt(pb, track.ValueTypeName(), track.getValueSize(), pmAt, pmBuffer)
+            pmStoreI64(pm, PM_REF, 1)
+            addInactiveBinding(mut m, pm, rootUuid, trackName)
+            actionRef(action).edit { d =>
+                d.bindings[i] = pm
+                actionTrackSetMixer(d.tracksAt, i, pm.at, pm.bufferAt())
             }
         }
         i += 1
@@ -174,13 +174,13 @@ pub fn mixerIsActiveAction(mixer: AnimationMixer, action: AnimationAction) -> bo
     }
 }
 
-pub fn AnimationMixer.clipAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Clip, optionalRoot: Option<Object3D> = .None, blendMode: Option<u32> = .None) -> Option<AnimationAction> {
+pub fn AnimationMixer.clipAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Clip, optionalRoot: Option<MixerRoot> = .None, blendMode: Option<u32> = .None) -> Option<AnimationAction> {
     let root = if optionalRoot is .Some(r) { r } else { mixerRef(mixer).edit { m => m.root } }
     let clipObject = clip.clipFor(root)
     if clipObject is .None { return .None }
     let clipHandle = clipObject ?? AnimationClip {}
     let clipUuid = clipRef(clipHandle).edit { c => c.uuid.clone() }
-    let rootUuid = root.uuid()
+    let rootUuid = mixerRootUuid(root)
     let wanted = if blendMode is .Some(b) { b } else { clipRef(clipHandle).edit { c => c.blendMode } }
     let existing: Option<AnimationAction> = mixerRef(mixer).edit { m =>
         let ci = clipSlotIndex(m, clipUuid)
@@ -205,13 +205,13 @@ pub fn AnimationMixer.clipAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Cli
     .Some(action)
 }
 
-pub fn AnimationMixer.existingAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Clip, optionalRoot: Option<Object3D> = .None) -> Option<AnimationAction> {
+pub fn AnimationMixer.existingAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Clip, optionalRoot: Option<MixerRoot> = .None) -> Option<AnimationAction> {
     let root = if optionalRoot is .Some(r) { r } else { mixerRef(mixer).edit { m => m.root } }
     let clipObject = clip.clipFor(root)
     if clipObject is .None { return .None }
     let clipHandle = clipObject ?? AnimationClip {}
     let clipUuid = clipRef(clipHandle).edit { c => c.uuid.clone() }
-    let rootUuid = root.uuid()
+    let rootUuid = mixerRootUuid(root)
     mixerRef(mixer).edit { m =>
         let ci = clipSlotIndex(m, clipUuid)
         if ci < 0 { .None } else {
@@ -222,7 +222,7 @@ pub fn AnimationMixer.existingAction<Clip: ClipArg>(mixer: AnimationMixer, clip:
     }
 }
 
-pub fn AnimationMixer.uncacheAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Clip, optionalRoot: Option<Object3D> = .None) {
+pub fn AnimationMixer.uncacheAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Clip, optionalRoot: Option<MixerRoot> = .None) {
     let existing = mixer.existingAction(clip, optionalRoot)
     if existing is .Some(action) {
         mixerDeactivateAction(mixer, action)
@@ -265,8 +265,9 @@ pub fn AnimationMixer.uncacheClip(mixer: AnimationMixer, clip: AnimationClip) {
     }
 }
 
-pub fn AnimationMixer.uncacheRoot(mixer: AnimationMixer, root: Object3D) {
-    let rootUuid = root.uuid()
+pub fn AnimationMixer.uncacheRoot<Root: MixerRootArg>(mixer: AnimationMixer, root: Root) {
+    let rootRef = root.mixerRoot()
+    let rootUuid = mixerRootUuid(rootRef)
     let actions: Vec<AnimationAction> = Vec.new()
     mixerRef(mixer).edit { m =>
         for i: u64 in 0..m.actionsByClip.len() {

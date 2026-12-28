@@ -378,6 +378,33 @@ pub fn AnimationObjectGroup.uncache(group: AnimationObjectGroup, object: Object3
 }
 
 // ---------- PropertyBinding ----------
+// A mixer or action root is an Object3D or an AnimationObjectGroup.
+@derive(Copy, Eq) pub struct MixerRoot {
+    priv kind: u32 = 0
+    priv node: Object3D = Object3D { page: 0, slot: 0, generation: 0 }
+    priv objects: AnimationObjectGroup = AnimationObjectGroup {}
+}
+pub fn MixerRoot.fromObject(object: Object3D) -> MixerRoot { MixerRoot { kind: 1, node: object } }
+pub fn MixerRoot.fromGroup(group: AnimationObjectGroup) -> MixerRoot { MixerRoot { kind: 2, objects: group } }
+pub trait MixerRootArg {
+    fn mixerRoot(v: Self) -> MixerRoot
+}
+impl MixerRootArg for Object3D {
+    fn mixerRoot(v: Object3D) -> MixerRoot { MixerRoot { kind: 1, node: v } }
+}
+impl MixerRootArg for AnimationObjectGroup {
+    fn mixerRoot(v: AnimationObjectGroup) -> MixerRoot { MixerRoot { kind: 2, objects: v } }
+}
+impl MixerRootArg for MixerRoot {
+    fn mixerRoot(v: MixerRoot) -> MixerRoot { v }
+}
+priv fn mixerRootKind(root: MixerRoot) -> u32 { root.kind }
+priv fn mixerRootUuid(root: MixerRoot) -> str {
+    if root.kind == 2 { root.objects.uuid() } else { root.node.uuid() }
+}
+priv fn mixerRootNode(root: MixerRoot) -> Object3D {
+    if root.kind == 1 { root.node } else { emptyObject() }
+}
 @derive(Copy)
 priv struct BindingRootInfo {
     kind: u32
@@ -396,6 +423,15 @@ impl BindingRootArg for AnimationObjectGroup {
 }
 impl BindingRootArg for Skeleton {
     fn bindingRoot(v: Skeleton) -> BindingRootInfo { BindingRootInfo { kind: 3, object: emptyObject(), group: AnimationObjectGroup {}, skeleton: v } }
+}
+impl BindingRootArg for MixerRoot {
+    fn bindingRoot(v: MixerRoot) -> BindingRootInfo {
+        if v.kind == 2 {
+            BindingRootInfo { kind: 2, object: emptyObject(), group: v.objects, skeleton: Skeleton {} }
+        } else {
+            BindingRootInfo { kind: 1, object: v.node, group: AnimationObjectGroup {}, skeleton: Skeleton {} }
+        }
+    }
 }
 priv fn emptyObject() -> Object3D { Object3D { page: 0, slot: 0, generation: 0 } }
 
@@ -440,16 +476,24 @@ priv const BIND_MATERIAL_COLOR: u64 = 14
 priv fn rawReset(raw: u64) {
     for i: u64 in 0..9 { std.web.store<u64>(raw + i * 8, 0) }
 }
-priv fn rawSetNumeric(raw: u64, data: u64, count: u64) {
+priv fn checkRawNode(raw: u64, kind: u64) {
+    if kind >= BIND_NUMERIC && kind <= BIND_WORD_BOOL {
+        let node = std.web.load<Object3D>(raw + BK_NODE)
+        check(node)
+    }
+}
+priv fn rawSetNumeric(raw: u64, node: Object3D, data: u64, count: u64) {
     rawReset(raw)
     std.web.store<u64>(raw + BK_KIND, BIND_NUMERIC)
+    std.web.store<Object3D>(raw + BK_NODE, node)
     std.web.store<u64>(raw + BK_DATA, data)
     std.web.store<u64>(raw + BK_COUNT, count)
     std.web.store<u64>(raw + BK_BOUND, 1)
 }
-priv fn rawSetVector(raw: u64, data: u64, flags: u64, bits: u32, clear: u32, count: u64) {
+priv fn rawSetVector(raw: u64, node: Object3D, data: u64, flags: u64, bits: u32, clear: u32, count: u64) {
     rawReset(raw)
     std.web.store<u64>(raw + BK_KIND, BIND_VECTOR)
+    std.web.store<Object3D>(raw + BK_NODE, node)
     std.web.store<u64>(raw + BK_DATA, data)
     std.web.store<u64>(raw + BK_FLAGS, flags)
     std.web.store<u32>(raw + BK_BITS, bits)
@@ -535,14 +579,14 @@ priv fn resolveObjectProperty(raw: u64, node: Object3D, parsed: ParsedPath) -> b
                 else { cell(node, UP, 24) + comp * 8 }
             let bits: u32 = if name == "position" { SHIFTED | NEEDS }
                 else if name == "scale" { MOVED | NEEDS } else { NEEDS }
-            rawSetVector(raw, data, cell(node, FLAGS, 4), bits, 0, 1)
+            rawSetVector(raw, node, data, cell(node, FLAGS, 4), bits, 0, 1)
             return true
         }
         let data = if name == "position" { cell(node, POSITION, 24) }
             else if name == "scale" { cell(node, SCALE, 24) } else { cell(node, UP, 24) }
         let bits: u32 = if name == "position" { SHIFTED | NEEDS }
             else if name == "scale" { MOVED | NEEDS } else { NEEDS }
-        rawSetVector(raw, data, cell(node, FLAGS, 4), bits, 0, 3)
+        rawSetVector(raw, node, data, cell(node, FLAGS, 4), bits, 0, 3)
         return true
     }
     if name == "quaternion" {
@@ -577,6 +621,7 @@ priv fn resolveObjectProperty(raw: u64, node: Object3D, parsed: ParsedPath) -> b
         } else { cell(node, STATE, 4) }
         rawReset(raw)
         std.web.store<u64>(raw + BK_KIND, BIND_BIT)
+        std.web.store<Object3D>(raw + BK_NODE, node)
         std.web.store<u64>(raw + BK_FLAGS, flags)
         std.web.store<u32>(raw + BK_BITS, mask)
         std.web.store<u64>(raw + BK_COUNT, 1)
@@ -584,7 +629,7 @@ priv fn resolveObjectProperty(raw: u64, node: Object3D, parsed: ParsedPath) -> b
         return true
     }
     if name == "renderOrder" {
-        rawSetNumeric(raw, cell(node, RENDER_ORDER, 8), 1)
+        rawSetNumeric(raw, node, cell(node, RENDER_ORDER, 8), 1)
         return true
     }
     false
@@ -756,6 +801,7 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     let raw = binding.raw
     if std.web.load<u64>(raw + BK_BOUND) == 0 { bindOne(binding) }
     let kind = std.web.load<u64>(raw + BK_KIND)
+    checkRawNode(raw, kind)
     let base = buffer + offset * 8
     if kind == BIND_NUMERIC || kind == BIND_VECTOR {
         let data = std.web.load<u64>(raw + BK_DATA)
@@ -832,6 +878,7 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     }
 }
 @inline(always) priv fn bindingSetKindRaw(raw: u64, kind: u64, buffer: u64, offset: u64) {
+    checkRawNode(raw, kind)
     let base = buffer + offset * 8
     if kind == BIND_NUMERIC {
         let data = std.web.load<u64>(raw + BK_DATA)

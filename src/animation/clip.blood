@@ -128,6 +128,11 @@ priv struct TrackData {
     tangentIn: Vec<f32>
     tangentOut: Vec<f32>
     hasTangents: bool
+    // ponytail: old arrays stay alive for actions holding raw sample pointers; release them if actions gain a dispose path.
+    retiredTimes: Vec<Vec<f32>>
+    retiredValues: Vec<Vec<f32>>
+    retiredTangentIn: Vec<Vec<f32>>
+    retiredTangentOut: Vec<Vec<f32>>
 }
 
 priv fn trackRef(track: KeyframeTrack) -> std.web.Ref<TrackData> { std.web.Ref.from_id<TrackData>(track.id) }
@@ -166,6 +171,10 @@ priv fn newTrackData(name: str, kind: u32, times: Vec<f64>, values: Vec<f32>, in
         tangentIn: Vec.new()
         tangentOut: Vec.new()
         hasTangents: false
+        retiredTimes: Vec.new()
+        retiredValues: Vec.new()
+        retiredTangentIn: Vec.new()
+        retiredTangentOut: Vec.new()
     }
 }
 
@@ -201,6 +210,10 @@ pub fn StringKeyframeTrack.new(name: str, times: Vec<f64>, values: Vec<str>) -> 
         tangentIn: Vec.new()
         tangentOut: Vec.new()
         hasTangents: false
+        retiredTimes: Vec.new()
+        retiredValues: Vec.new()
+        retiredTangentIn: Vec.new()
+        retiredTangentOut: Vec.new()
     }).id() }
 }
 
@@ -232,7 +245,11 @@ pub fn KeyframeTrack.times(track: KeyframeTrack) -> TrackArray {
     }
 }
 pub fn KeyframeTrack.setTimes(track: KeyframeTrack, times: Vec<f64>) {
-    trackRef(track).edit { t => t.times = plainVec(times.clone()) }
+    trackRef(track).edit { t =>
+        let next = plainVec(times.clone())
+        let old = std.mem.replace(mut t.times, move next)
+        t.retiredTimes.push(old)
+    }
 }
 pub fn KeyframeTrack.values(track: KeyframeTrack) -> TrackArray {
     trackRef(track).edit { t =>
@@ -242,7 +259,11 @@ pub fn KeyframeTrack.values(track: KeyframeTrack) -> TrackArray {
     }
 }
 pub fn KeyframeTrack.setValues(track: KeyframeTrack, values: Vec<f64>) {
-    trackRef(track).edit { t => t.values = plainVec(values.clone()) }
+    trackRef(track).edit { t =>
+        let next = plainVec(values.clone())
+        let old = std.mem.replace(mut t.values, move next)
+        t.retiredValues.push(old)
+    }
 }
 pub fn KeyframeTrack.getValueSize(track: KeyframeTrack) -> u64 {
     trackRef(track).edit { t =>
@@ -266,12 +287,20 @@ pub fn KeyframeTrack.settings(track: KeyframeTrack) -> Option<KeyframeTrackSetti
 pub fn KeyframeTrack.setSettings(track: KeyframeTrack, settings: Option<KeyframeTrackSettings>) {
     trackRef(track).edit { t =>
         if settings is .Some(s) {
-            t.tangentIn = plainVec(s.inTangents.clone())
-            t.tangentOut = plainVec(s.outTangents.clone())
+            let nextIn = plainVec(s.inTangents.clone())
+            let nextOut = plainVec(s.outTangents.clone())
+            let oldIn = std.mem.replace(mut t.tangentIn, move nextIn)
+            t.retiredTangentIn.push(oldIn)
+            let oldOut = std.mem.replace(mut t.tangentOut, move nextOut)
+            t.retiredTangentOut.push(oldOut)
             t.hasTangents = true
         } else {
-            t.tangentIn.clear()
-            t.tangentOut.clear()
+            let emptyIn: Vec<f32> = Vec.new()
+            let emptyOut: Vec<f32> = Vec.new()
+            let oldIn = std.mem.replace(mut t.tangentIn, move emptyIn)
+            t.retiredTangentIn.push(oldIn)
+            let oldOut = std.mem.replace(mut t.tangentOut, move emptyOut)
+            t.retiredTangentOut.push(oldOut)
             t.hasTangents = false
         }
     }
@@ -389,8 +418,10 @@ pub fn KeyframeTrack.trim(track: KeyframeTrack, startTime: f64, endTime: f64) ->
             for i: u64 in from..toU { newTimes.push(t.times[i]) }
             let newValues: Vec<f32> = Vec.with_capacity<f32>((toU - from) * stride)
             for i: u64 in from * stride..toU * stride { newValues.push(t.values[i]) }
-            t.times = newTimes
-            t.values = newValues
+            let oldTimes = std.mem.replace(mut t.times, move newTimes)
+            t.retiredTimes.push(oldTimes)
+            let oldValues = std.mem.replace(mut t.values, move newValues)
+            t.retiredValues.push(oldValues)
         }
     }
     track
@@ -470,11 +501,15 @@ pub fn KeyframeTrack.optimize(track: KeyframeTrack) -> KeyframeTrack {
                 for k: u64 in 0..writeIndex { newTimes.push(times[k]) }
                 let newValues: Vec<f32> = Vec.with_capacity<f32>(writeIndex * stride)
                 for k: u64 in 0..writeIndex * stride { newValues.push(values[k]) }
-                t.times = newTimes
-                t.values = newValues
+                let oldTimes = std.mem.replace(mut t.times, move newTimes)
+                t.retiredTimes.push(oldTimes)
+                let oldValues = std.mem.replace(mut t.values, move newValues)
+                t.retiredValues.push(oldValues)
             } else {
-                t.times = times
-                t.values = values
+                let oldTimes = std.mem.replace(mut t.times, move times)
+                t.retiredTimes.push(oldTimes)
+                let oldValues = std.mem.replace(mut t.values, move values)
+                t.retiredValues.push(oldValues)
             }
         }
     }
@@ -492,6 +527,10 @@ pub fn KeyframeTrack.duplicate(track: KeyframeTrack) -> KeyframeTrack {
             tangentIn: copyF32(t.tangentIn)
             tangentOut: copyF32(t.tangentOut)
             hasTangents: t.hasTangents
+            retiredTimes: Vec.new()
+            retiredValues: Vec.new()
+            retiredTangentIn: Vec.new()
+            retiredTangentOut: Vec.new()
         })
     }
 }

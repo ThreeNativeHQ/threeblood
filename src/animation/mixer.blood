@@ -24,7 +24,7 @@ priv struct RootAction { rootUuid: str = "", action: AnimationAction = Animation
 priv struct BindingEntry { name: str = "", mixer: PropertyMixer = PropertyMixer {} }
 priv struct RootBindings { rootUuid: str = "", entries: Vec<BindingEntry> = Vec.new() }
 priv struct MixerData {
-    root: Object3D = Object3D { page: 0, slot: 0, generation: 0 }
+    root: MixerRoot = MixerRoot {}
     time: f64 = 0.0
     timeScaleVal: f64 = 1.0
     accuIndex: u64 = 0
@@ -115,12 +115,13 @@ priv fn poolSwapRemoveBinding(pool: u64, index: u64) -> PropertyMixer {
     moved
 }
 
-pub fn AnimationMixer.new(root: Object3D) -> AnimationMixer {
+pub fn AnimationMixer.new<Root: MixerRootArg>(root: Root) -> AnimationMixer {
+    let rootRef = root.mixerRoot()
     let pool = std.web.cells<u64>(16)
     for i: u64 in 0..16 { std.web.store<u64>(pool + i * 8, 0) }
     let eventsId = std.web.Ref.new(MixerEvents {}).id()
     let data = MixerData {
-        root,
+        root: rootRef,
         time: 0.0,
         timeScaleVal: 1.0,
         accuIndex: 0,
@@ -130,7 +131,7 @@ pub fn AnimationMixer.new(root: Object3D) -> AnimationMixer {
     AnimationMixer { id: std.web.Ref.new(data).id() }
 }
 
-pub fn AnimationMixer.getRoot(mixer: AnimationMixer) -> Object3D { mixerRef(mixer).edit { m => m.root } }
+pub fn AnimationMixer.getRoot(mixer: AnimationMixer) -> MixerRoot { mixerRef(mixer).edit { m => m.root } }
 pub fn AnimationMixer.time(mixer: AnimationMixer) -> f64 { mixerRef(mixer).edit { m => m.time } }
 pub fn AnimationMixer.timeScale(mixer: AnimationMixer) -> f64 { mixerRef(mixer).edit { m => m.timeScaleVal } }
 pub fn AnimationMixer.setTimeScale(mixer: AnimationMixer, v: f64) { mixerRef(mixer).edit { m => m.timeScaleVal = v } }
@@ -180,10 +181,11 @@ priv fn bindingEntrySlot(rb: RootBindings, name: str) -> i64 {
     -1
 }
 
-priv fn actionRootUuid(m: MixerData, action: AnimationAction) -> str {
+priv fn actionRoot(m: MixerData, action: AnimationAction) -> MixerRoot {
     let local = actionRef(action).edit { d => d.localRoot }
-    if local is .Some(r) { r.uuid() } else { m.root.uuid() }
+    if local is .Some(r) { r } else { m.root }
 }
+priv fn actionRootUuid(m: MixerData, action: AnimationAction) -> str { mixerRootUuid(actionRoot(m, action)) }
 priv fn actionClipUuid(action: AnimationAction) -> str {
     let clip = actionRef(action).edit { d => d.clip }
     clipRef(clip).edit { c => c.uuid.clone() }

@@ -1,0 +1,190 @@
+namespace animation_api
+
+priv fn clipWithTrack(name: str, track: three.KeyframeTrack) -> three.AnimationClip {
+    let tracks: Vec<three.KeyframeTrack> = Vec.new()
+    tracks.push(track)
+    three.AnimationClip.new(name, -1.0, tracks, three.NormalAnimationBlendMode)
+}
+
+@export("shared_nums")
+pub fn shared_nums(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let root = three.Object3D.new()
+    let clipA = clipWithTrack("a", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
+    let clipB = clipWithTrack("b", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 100.0]), 0))
+    let mixer = three.AnimationMixer.new(root)
+    let actionA = three.AnimationMixer.clipAction(mixer, clipA, .None, .None) ?? return 0
+    let actionB = three.AnimationMixer.clipAction(mixer, clipB, .None, .None) ?? return 0
+    let _ = three.AnimationAction.setEffectiveWeight(actionA, 0.5)
+    let _ = three.AnimationAction.play(actionA)
+    let _ = three.AnimationMixer.update(mixer, 0.25)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    three.AnimationMixer.uncacheAction(mixer, clipA, .None)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    let _ = three.AnimationAction.play(actionA)
+    let _ = three.AnimationMixer.update(mixer, 0.25)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    three.AnimationMixer.uncacheAction(mixer, clipB, .None)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    let _ = three.AnimationMixer.update(mixer, 0.25)
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(root)))
+    let _ = actionB
+    cursor.to_u32()
+}
+
+@export("trim_nums")
+pub fn trim_nums(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let root = three.Object3D.new()
+    let tx = three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0, 2.0, 3.0]), nums([0.0, 10.0, 20.0, 30.0]), 0)
+    let ty = three.NumberKeyframeTrack.new(".position[y]", nums([0.0, 1.0, 2.0, 3.0]), nums([0.0, 0.0, 0.0, 40.0]), 0)
+    let tracks: Vec<three.KeyframeTrack> = Vec.new()
+    tracks.push(tx)
+    tracks.push(ty)
+    let clip = three.AnimationClip.new("trim", -1.0, tracks, three.NormalAnimationBlendMode)
+    let mixer = three.AnimationMixer.new(root)
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    let _ = three.AnimationMixer.setTime(mixer, 1.5)
+    let p0 = three.Object3D.position(root)
+    put(mut out, mut cursor, three.Vector3Ref.x(p0))
+    put(mut out, mut cursor, three.Vector3Ref.y(p0))
+    let _ = three.KeyframeTrack.trim(tx, 1.0, 2.0)
+    let _ = three.KeyframeTrack.optimize(ty)
+    let churn: u64 = 0
+    while churn < 64 {
+        let _ = three.NumberKeyframeTrack.new("churn", nums([0.0, 1.0, 2.0, 3.0]), nums([99.0, 99.0, 99.0, 99.0]), 0)
+        churn += 1
+    }
+    let _ = three.AnimationMixer.setTime(mixer, 1.5)
+    let p1 = three.Object3D.position(root)
+    put(mut out, mut cursor, three.Vector3Ref.x(p1))
+    put(mut out, mut cursor, three.Vector3Ref.y(p1))
+    cursor.to_u32()
+}
+
+priv fn disposeCell() -> u64 {
+    let cell = std.web.root(15)
+    if cell == 0 {
+        let fresh = std.web.cells<u64>(8)
+        std.web.setRoot(15, fresh)
+        fresh
+    } else { cell }
+}
+
+@export("dispose_setup")
+pub fn dispose_setup() -> u32 {
+    let root = three.Object3D.new()
+    let clip = clipWithTrack("dispose", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
+    let mixer = three.AnimationMixer.new(root)
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    let _ = three.AnimationMixer.update(mixer, 0.5)
+    three.Object3D.dispose(root)
+    let replacement = three.Object3D.new()
+    let _ = three.Vector3Ref.set(three.Object3D.position(replacement), 7.0, 7.0, 7.0)
+    let cell = disposeCell()
+    std.web.store<three.AnimationMixer>(cell, mixer)
+    std.web.store<three.AnimationAction>(cell + 8, action)
+    std.web.store<three.Object3D>(cell + 16, replacement)
+    1
+}
+
+@export("dispose_read")
+pub fn dispose_read() -> f64 {
+    let cell = std.web.root(15)
+    let replacement = std.web.load<three.Object3D>(cell + 16)
+    three.Vector3Ref.x(three.Object3D.position(replacement))
+}
+
+@export("dispose_update")
+pub fn dispose_update() -> u32 {
+    let cell = std.web.root(15)
+    let mixer = std.web.load<three.AnimationMixer>(cell)
+    let _ = three.AnimationMixer.update(mixer, 0.25)
+    1
+}
+
+@export("dispose_stop")
+pub fn dispose_stop() -> u32 {
+    let cell = std.web.root(15)
+    let action = std.web.load<three.AnimationAction>(cell + 8)
+    let _ = three.AnimationAction.stop(action)
+    1
+}
+
+priv fn groupNode(x: f64) -> three.Object3D {
+    let node = three.Object3D.new()
+    let _ = three.Vector3Ref.set(three.Object3D.position(node), x, 0.0, 0.0)
+    node
+}
+priv fn putX(node: three.Object3D, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, three.Vector3Ref.x(three.Object3D.position(node)))
+}
+
+@export("group_nums")
+pub fn group_nums(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let a = groupNode(1.0)
+    let b = groupNode(2.0)
+    let c = groupNode(3.0)
+    let initial: Vec<three.Object3D> = Vec.new()
+    initial.push(a)
+    initial.push(b)
+    let group = three.AnimationObjectGroup.new(initial)
+    let clip = clipWithTrack("g", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 10.0]), nums([0.0, 100.0]), 0))
+    let mixer = three.AnimationMixer.new(group)
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    putBool(mut out, mut cursor, three.AnimationMixer.getRoot(mixer) == three.MixerRoot.fromGroup(group))
+    putBool(mut out, mut cursor, three.AnimationAction.getRoot(action) == three.MixerRoot.fromGroup(group))
+    let _ = three.AnimationAction.play(action)
+    putX(a, mut out, mut cursor)
+    putX(b, mut out, mut cursor)
+    putX(c, mut out, mut cursor)
+    let _ = three.AnimationMixer.update(mixer, 1.0)
+    putX(a, mut out, mut cursor)
+    putX(b, mut out, mut cursor)
+    putX(c, mut out, mut cursor)
+    three.AnimationObjectGroup.remove(group, b)
+    let _ = three.AnimationMixer.update(mixer, 1.0)
+    putX(a, mut out, mut cursor)
+    putX(b, mut out, mut cursor)
+    putX(c, mut out, mut cursor)
+    three.AnimationObjectGroup.add(group, c)
+    let _ = three.AnimationMixer.update(mixer, 1.0)
+    putX(a, mut out, mut cursor)
+    putX(b, mut out, mut cursor)
+    putX(c, mut out, mut cursor)
+    three.AnimationObjectGroup.remove(group, a)
+    let _ = three.AnimationMixer.update(mixer, 1.0)
+    putX(a, mut out, mut cursor)
+    putX(b, mut out, mut cursor)
+    putX(c, mut out, mut cursor)
+    three.AnimationObjectGroup.add(group, b)
+    let _ = three.AnimationMixer.update(mixer, 1.0)
+    putX(a, mut out, mut cursor)
+    putX(b, mut out, mut cursor)
+    putX(c, mut out, mut cursor)
+    three.AnimationObjectGroup.uncache(group, c)
+    let _ = three.AnimationMixer.update(mixer, 1.0)
+    putX(a, mut out, mut cursor)
+    putX(b, mut out, mut cursor)
+    putX(c, mut out, mut cursor)
+
+    let otherRoot = three.Object3D.new()
+    let d = groupNode(4.0)
+    let e = groupNode(5.0)
+    let second: Vec<three.Object3D> = Vec.new()
+    second.push(d)
+    second.push(e)
+    let group2 = three.AnimationObjectGroup.new(second)
+    let overrideRoot = three.MixerRoot.fromGroup(group2)
+    let mixer2 = three.AnimationMixer.new(otherRoot)
+    let action2 = three.AnimationMixer.clipAction(mixer2, clip, .Some(overrideRoot), .None) ?? return 0
+    putBool(mut out, mut cursor, three.AnimationMixer.existingAction(mixer2, clip, .Some(overrideRoot)) is .Some(_))
+    let _ = three.AnimationAction.play(action2)
+    let _ = three.AnimationMixer.update(mixer2, 1.0)
+    putX(d, mut out, mut cursor)
+    putX(e, mut out, mut cursor)
+    cursor.to_u32()
+}

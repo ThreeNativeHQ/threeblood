@@ -489,16 +489,125 @@ function expectedBindingNums() {
   return out
 }
 
+function expectedSharedNums() {
+  const out = []
+  const put = v => out.push(v)
+  const root = new Object3D()
+  const clipA = new AnimationClip('a', -1, [new NumberKeyframeTrack('.position[x]', [0, 1], [0, 10], 0)], NormalAnimationBlendMode)
+  const clipB = new AnimationClip('b', -1, [new NumberKeyframeTrack('.position[x]', [0, 1], [0, 100], 0)], NormalAnimationBlendMode)
+  const mixer = new AnimationMixer(root)
+  const actionA = mixer.clipAction(clipA)
+  mixer.clipAction(clipB)
+  actionA.setEffectiveWeight(0.5)
+  actionA.play()
+  mixer.update(0.25)
+  put(root.position.x)
+  mixer.uncacheAction(clipA)
+  put(root.position.x)
+  actionA.play()
+  mixer.update(0.25)
+  put(root.position.x)
+  mixer.uncacheAction(clipB)
+  put(root.position.x)
+  mixer.update(0.25)
+  put(root.position.x)
+  return out
+}
+
+function expectedTrimNums() {
+  const out = []
+  const put = v => out.push(v)
+  const root = new Object3D()
+  const tx = new NumberKeyframeTrack('.position[x]', [0, 1, 2, 3], [0, 10, 20, 30], 0)
+  const ty = new NumberKeyframeTrack('.position[y]', [0, 1, 2, 3], [0, 0, 0, 40], 0)
+  const clip = new AnimationClip('trim', -1, [tx, ty], NormalAnimationBlendMode)
+  const mixer = new AnimationMixer(root)
+  const action = mixer.clipAction(clip)
+  action.play()
+  mixer.setTime(1.5)
+  put(root.position.x)
+  put(root.position.y)
+  tx.trim(1.0, 2.0)
+  ty.optimize()
+  for (let i = 0; i < 64; i++) new NumberKeyframeTrack('churn', [0, 1, 2, 3], [99, 99, 99, 99], 0)
+  mixer.setTime(1.5)
+  put(root.position.x)
+  put(root.position.y)
+  return out
+}
+
+function expectedGroupNums() {
+  const out = []
+  const put = v => out.push(v)
+  const putBool = b => out.push(b ? 1 : 0)
+  const a = new Object3D(); a.position.x = 1
+  const b = new Object3D(); b.position.x = 2
+  const c = new Object3D(); c.position.x = 3
+  const group = new AnimationObjectGroup(a, b)
+  const clip = new AnimationClip('g', -1, [new NumberKeyframeTrack('.position[x]', [0, 10], [0, 100], 0)], NormalAnimationBlendMode)
+  const mixer = new AnimationMixer(group)
+  const action = mixer.clipAction(clip)
+  putBool(mixer.getRoot() === group)
+  putBool(action.getRoot() === group)
+  action.play()
+  const putAll = () => { put(a.position.x); put(b.position.x); put(c.position.x) }
+  putAll()
+  mixer.update(1.0)
+  putAll()
+  group.remove(b)
+  mixer.update(1.0)
+  putAll()
+  group.add(c)
+  mixer.update(1.0)
+  putAll()
+  group.remove(a)
+  mixer.update(1.0)
+  putAll()
+  group.add(b)
+  mixer.update(1.0)
+  putAll()
+  group.uncache(c)
+  mixer.update(1.0)
+  putAll()
+  const otherRoot = new Object3D()
+  const d = new Object3D(); d.position.x = 4
+  const e = new Object3D(); e.position.x = 5
+  const group2 = new AnimationObjectGroup(d, e)
+  const mixer2 = new AnimationMixer(otherRoot)
+  const action2 = mixer2.clipAction(clip, group2)
+  putBool(mixer2.existingAction(clip, group2) !== null)
+  action2.play()
+  mixer2.update(1.0)
+  put(d.position.x); put(e.position.x)
+  return out
+}
+
 const checks = [
   ['tracks_nums', expectedTracksNums],
   ['clip_nums', expectedClipNums],
   ['utils_nums', expectedUtilsNums],
-  ['binding_nums', expectedBindingNums]
+  ['binding_nums', expectedBindingNums],
+  ['shared_nums', expectedSharedNums],
+  ['trim_nums', expectedTrimNums],
+  ['group_nums', expectedGroupNums]
 ]
 for (const [name, expected] of checks) {
   compare(wasmNums(name), expected(), name)
 }
 assert.equal(wasmText('binding_text'), expectedBindingText())
+
+async function freshModule() {
+  const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/animation-api.wasm'))
+  e.__wasm_call_ctors()
+  return e
+}
+for (const trigger of ['dispose_update', 'dispose_stop']) {
+  const f = await freshModule()
+  assert.equal(f.dispose_setup(), 1, 'dispose setup')
+  assert.equal(f.dispose_read(), 7, 'replacement starts at 7')
+  assert.throws(() => f[trigger](), WebAssembly.RuntimeError, `${trigger} must catch the stale node`)
+  assert.equal(f.dispose_read(), 7, `${trigger} must not touch the replacement node`)
+}
 function expectedSkinnedNums(gltf) {
   const out = []
   const put = v => out.push(v)
