@@ -100,6 +100,32 @@ try {
     console.log(view, (result * 100).toFixed(2) + '%')
     assert(result >= 0.99, view + ' differs from r188')
   }
+  const appDir = join(root, 'stress')
+  execFileSync('tools/native/build', ['examples/stress', appDir], {
+    stdio: 'inherit',
+    env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8' },
+    timeout: 300000,
+  })
+  const captures = [
+    ['orbit', '10', 'crowd-t10'],
+    ['close', '10', 'close-t10'],
+    ['close', '25', 'close-t25'],
+  ]
+  for (const [view, time, golden] of captures) {
+    const out = join(root, `two-${view}-t${time}.png`)
+    const run = spawnSync(join(appDir, 'threeblood-host'), [join(appDir, 'app.so'), join(appDir, 'assets')], {
+      env: {
+        ...process.env, STRESS_MODE: 'capture', STRESS_VIEW: view, STRESS_FREEZE: time,
+        STRESS_THREADS: '2', STRESS_OUT: out,
+      },
+      encoding: 'utf8',
+      timeout: 60000,
+    })
+    assert.equal(run.status, 0, `threads2 ${view}-t${time}: ` + (run.stderr || run.signal))
+    const result = share(decodePng(out), decodePng(join('test/stress/golden', golden + '.png')))
+    console.log(`threads2 ${view}-t${time}`, (result * 100).toFixed(2) + '%')
+    assert(result >= 0.99, `threads2 ${view}-t${time} differs from r188`)
+  }
   const csv = join(root, 'measure.csv')
   const measured = spawnSync(binary, [dump], {
     env: {
