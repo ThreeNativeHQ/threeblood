@@ -1,0 +1,692 @@
+namespace textures_app
+pub fn root() {}
+
+// Draws one full-screen quad for the case that the time selects (time / 1000). test/textures.mjs compares
+// each case with r188 rendering the same texture. Cases 60 to 67 draw textures without pixels.
+
+struct Frame { width: u32, height: u32 }
+pub fn Frame.flush(mut frame: Frame, mut output: [u32]) -> u32 {
+    three.gpu.flush(mut output, frame.width, frame.height, frame.width, frame.height)
+}
+
+priv const SHADER_2D: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+struct Params { c0: vec4f, c1: vec4f, c2: vec4f, info: vec4f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> params: Params;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  let m = mat3x3f(params.c0.xyz, params.c1.xyz, params.c2.xyz);
+  let uv = (m * vec3f(in.uv, 1.0)).xy;
+  return textureSample(tex, texSampler, uv);
+}"#
+priv const SHADER_RGB: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+struct Params { c0: vec4f, c1: vec4f, c2: vec4f, info: vec4f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> params: Params;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  let m = mat3x3f(params.c0.xyz, params.c1.xyz, params.c2.xyz);
+  let uv = (m * vec3f(in.uv, 1.0)).xy;
+  return vec4f(textureSample(tex, texSampler, uv).rgb, 1.0);
+}"#
+priv const SHADER_3D: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+struct Params { c0: vec4f, c1: vec4f, c2: vec4f, info: vec4f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_3d<f32>;
+@group(0) @binding(2) var<uniform> params: Params;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  return textureSampleLevel(tex, texSampler, vec3f(in.uv, params.info.x), 0);
+}"#
+priv const SHADER_ARRAY: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+struct Params { c0: vec4f, c1: vec4f, c2: vec4f, info: vec4f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_2d_array<f32>;
+@group(0) @binding(2) var<uniform> params: Params;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  return textureSample(tex, texSampler, in.uv, u32(params.info.x));
+}"#
+priv const SHADER_CUBE: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+struct Params { c0: vec4f, c1: vec4f, c2: vec4f, info: vec4f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_cube<f32>;
+@group(0) @binding(2) var<uniform> params: Params;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  let dir = vec3f((in.uv - vec2f(0.5)) * 2.0, params.info.x);
+  return vec4f(textureSample(tex, texSampler, dir).rgb, 1.0);
+}"#
+
+priv const SHADER_UINT: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_2d<u32>;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  let texel = textureLoad(tex, vec2u(in.uv * vec2f(textureDimensions(tex))), 0);
+  return vec4f(vec2f(texel.xy) / 255.0, 0.0, 1.0);
+}"#
+
+pub struct App {
+    renderer: Frame = Frame { width: 128, height: 128 }
+    built: bool = false
+    // The four sampling paths: 0 2D, 1 3D, 2 array, 3 cube.
+    layouts: Vec<three.gpu.BindGroupLayout>
+    pipelines: Vec<three.gpu.Pipeline>
+    modules: Vec<three.gpu.ShaderModule>
+    params: three.gpu.Buffer
+    uniform: Vec<f32> = Vec.new()
+    pngA: three.Texture
+    pngB: three.Texture
+    pngC: three.Texture
+    jpgA: three.Texture
+    webpA: three.Texture
+    seeThrough: three.Texture
+    cubeA: three.Texture
+    cubeMips: three.Texture
+    dataA: three.Texture
+    dataMip: three.Texture
+    dataMips: three.Texture
+    canvasA: three.Texture
+    d3d: three.Texture
+    arrayA: three.Texture
+    // Cases 30 to 40: flipped and premultiplied levels, integer formats, updates of a part.
+    more: Vec<three.Texture> = Vec.new()
+    // Cases 64 to 67: an integer, an array, a 3D and a cube texture before their first upload.
+    pending: Vec<three.Texture> = Vec.new()
+    lost: three.Texture
+    missing: three.Texture
+    abortTex: three.Texture
+    blank: three.Texture = three.Texture {}
+    abortManager: three.LoadingManager = three.LoadingManager {}
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let _ = width
+    let _ = height
+    App {
+        layouts: Vec.new(), pipelines: Vec.new(), modules: Vec.new(),
+        params: three.gpu.Buffer {}, pngA: three.Texture {}, pngB: three.Texture {}, pngC: three.Texture {},
+        jpgA: three.Texture {}, webpA: three.Texture {}, seeThrough: three.Texture {}, cubeA: three.Texture {}, cubeMips: three.Texture {},
+        dataA: three.Texture {}, dataMip: three.Texture {}, dataMips: three.Texture {}, canvasA: three.Texture {},
+        d3d: three.Texture {}, arrayA: three.Texture {}, lost: three.Texture {},
+        missing: three.Texture {}, abortTex: three.Texture {}
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    let _ = app
+    let _ = width
+    let _ = height
+}
+
+priv fn pattern(width: u32, height: u32, seed: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(width.to_u64() * height.to_u64() * 4u64)
+    for y: u32 in 0..height {
+        for x: u32 in 0..width {
+            let r = (x * 53u32 + seed * 17u32 + 16u32) & 255u32
+            let g = (y * 61u32 + seed * 9u32 + 32u32) & 255u32
+            let b = if (x + y + seed) % 2u32 == 0u32 { 210u32 } else { 40u32 }
+            out.push(r.to_u8())
+            out.push(g.to_u8())
+            out.push(b.to_u8())
+            out.push(255u8)
+        }
+    }
+    out
+}
+
+// The pattern with an alpha that changes from texel to texel.
+priv fn glass(width: u32, height: u32, seed: u32) -> Vec<u8> {
+    let out = pattern(width, height, seed)
+    for i: u64 in 0..out.len() / 4 { out[i * 4 + 3] = ((i * 37 + 40) & 255).to_u8() }
+    out
+}
+priv fn levelsOf(sides: [u32], seed: u32, faces: u32, alpha: bool) -> Vec<three.Mipmap> {
+    let out = Vec.new<three.Mipmap>()
+    for i: u64 in 0..sides.len {
+        let side = sides[i]
+        let tall = side * std.num.max(faces, 1u32)
+        let bytes = if alpha { glass(side, tall, seed + i.to_u32()) } else { pattern(side, tall, seed + i.to_u32()) }
+        out.push(three.Mipmap { data: three.Image.new(bytes.view_of(), side, side, faces), width: side, height: side })
+    }
+    out
+}
+priv fn finishTexture(t: three.Texture) -> three.Texture {
+    t.setColorSpace(three.SRGBColorSpace)
+    t.setNeedsUpdate(true)
+    t
+}
+priv fn buildMore(mut app: App) {
+    // 30: an image with its own levels, flipped.
+    let flipped = three.Texture.new(three.Image.new(pattern(256, 256, 1).view_of(), 256, 256))
+    flipped.setMipmaps(levelsOf([256u32, 128, 64], 1, 0, false))
+    app.more.push(finishTexture(flipped))
+    // 31 and 32: a flipped data texture with two levels and with one.
+    for sides in [[4u32, 2].to_vec(), [4u32].to_vec()] {
+        let data = three.DataTexture.new(.Some(pattern(4, 4, 2).view_of()), 4, 4)
+        data.setMipmaps(levelsOf(sides.view_of(), 2, 0, false))
+        data.setFlipY(true)
+        app.more.push(finishTexture(data))
+    }
+    // 33: premultiplied levels. 34: a flipped, premultiplied cube.
+    let clear = three.Texture.new(three.Image.new(glass(256, 256, 3).view_of(), 256, 256))
+    clear.setMipmaps(levelsOf([256u32, 128], 3, 0, true))
+    clear.setPremultiplyAlpha(true)
+    app.more.push(finishTexture(clear))
+    let cube = three.CubeTexture.new(three.Image.new(glass(16, 96, 5).view_of(), 16, 16, 6))
+    cube.setGenerateMipmaps(false)
+    cube.setPremultiplyAlpha(true)
+    cube.setFlipY(true)
+    app.more.push(finishTexture(cube))
+    // 35 and 36: one and two channels of 32 bits, five rows.
+    for channels: u32 in 1..3 {
+        let bytes = Vec.new<u8>()
+        for i: u32 in 0..15 * channels {
+            bytes.push(((i * 47 + 30) & 255).to_u8())
+            for _k in 0..3 { bytes.push(0u8) }
+        }
+        let whole = three.DataTexture.new(.Some(bytes.view_of()), 3, 5, if channels == 1 { three.RedIntegerFormat } else { three.RGIntegerFormat }, three.UnsignedIntType)
+        whole.setNeedsUpdate(true)
+        app.more.push(whole)
+    }
+    let whole = three.DataTexture.new(.Some(pattern(4, 4, 1).view_of()), 2, 2, three.RGIntegerFormat, three.UnsignedIntType)
+    app.pending.push(whole)
+    app.pending.push(three.DataArrayTexture.new(.Some(pattern(4, 8, 1).view_of()), 4, 4, 2))
+    app.pending.push(three.Data3DTexture.new(.Some(pattern(4, 8, 1).view_of()), 4, 4, 2))
+    app.pending.push(three.CubeTexture.new())
+    // 37 and 38: both layers are on the GPU, and then only the second one gets its new pixels.
+    let layered = three.DataArrayTexture.new(.Some(pattern(256, 512, 1).view_of()), 256, 256, 2)
+    layered.setGenerateMipmaps(true)
+    let _ = finishTexture(layered).view()
+    layered.setImage(three.Image.new(pattern(256, 512, 8).view_of(), 256, 256, 2))
+    layered.addLayerUpdate(1)
+    layered.setNeedsUpdate(true)
+    let _ = layered.view()
+    assert layered.layerUpdates().len() == 0
+    app.more.push(layered)
+    app.more.push(layered)
+    // 39: new pixels that are not ready. 40: the same, ready later. 41: two copies into a texture with levels.
+    for later in [false, true] {
+        let waiting = three.DataTexture.new(.Some(pattern(4, 4, 3).view_of()), 4, 4)
+        let _ = finishTexture(waiting).view()
+        waiting.setImage(three.Image.new(pattern(4, 4, 9).view_of(), 4, 4))
+        waiting.source().setDataReady(false)
+        waiting.setNeedsUpdate(true)
+        let _ = waiting.view()
+        if later {
+            waiting.source().setDataReady(true)
+            waiting.setNeedsUpdate(true)
+        }
+        app.more.push(waiting)
+    }
+    let renderer = three.WebGPURenderer.new()
+    let target = three.DataTexture.new(.Some(pattern(256, 256, 1).view_of()), 256, 256)
+    target.setGenerateMipmaps(true)
+    renderer.initTexture(finishTexture(target))
+    let small = finishTexture(three.DataTexture.new(.Some(pattern(64, 64, 4).view_of()), 64, 64))
+    renderer.copyTextureToTexture(small, target)
+    let part = three.Box3.new(three.Vector3.new(8.0, 16.0, 0.0), three.Vector3.new(56.0, 40.0, 1.0))
+    renderer.copyTextureToTexture(small, target, part, three.Vector3.new(100.0, 150.0, 0.0))
+    renderer.copyTextureToTexture(small, target, three.Box2.new(three.Vector2.new(4.0, 6.0), three.Vector2.new(36.0, 30.0)), three.Vector2.new(180.0, 40.0))
+    // A texture without pixels has no place on the GPU, so nothing happens.
+    renderer.copyTextureToTexture(three.Texture.new(), target)
+    renderer.copyTextureToTexture(small, three.Texture.new())
+    app.more.push(target)
+    // 42 and 43: a texture that was on the GPU and is disposed, without and with needsUpdate.
+    for seed: u32 in 11..13 {
+        let back = three.Texture.new(three.Image.new(pattern(256, 256, seed).view_of(), 256, 256))
+        back.setMipmaps(levelsOf([256u32, 128, 64], seed, 0, false))
+        back.setFlipY(false)
+        renderer.initTexture(finishTexture(back))
+        back.dispose()
+        if seed == 12 { back.setNeedsUpdate(true) }
+        app.more.push(back)
+    }
+}
+
+priv fn build(mut app: App) {
+    let fragment = three.gpu.ShaderStage.FRAGMENT
+    let dimensions = ["2d", "3d", "2d-array", "cube", "2d", "2d"]
+    let sources = [SHADER_2D, SHADER_3D, SHADER_ARRAY, SHADER_CUBE, SHADER_RGB, SHADER_UINT]
+    for i: u64 in 0..6 {
+        let layout = three.gpu.createBindGroupLayout([
+            three.gpu.samplerEntry(0, fragment, "filtering"),
+            three.gpu.textureEntry(1, fragment, if i == 5 { "uint" } else { "float" }, dimensions[i], false),
+            three.gpu.bufferEntry(2, fragment, "uniform"),
+        ])
+        let module = three.gpu.createShaderModule(sources[i])
+        let pipeline = three.gpu.createRenderPipeline([layout], [], [], [three.gpu.ColorTargetState { format: "canvas-srgb" }],
+            three.gpu.RenderPipelineDescriptor { vertex: module, fragment: module, topology: "triangle-list" })
+        app.layouts.push(layout)
+        app.modules.push(module)
+        app.pipelines.push(pipeline)
+    }
+    app.params = three.gpu.createBuffer(three.gpu.BufferDescriptor { size: 64,
+        usage: three.gpu.BufferUsage.UNIFORM | three.gpu.BufferUsage.COPY_DST })
+    for _i in 0..16 { app.uniform.push(0.0) }
+
+    let loader = three.TextureLoader.new()
+    app.pngA = loader.load("textures/checker.png")
+    app.pngA.setColorSpace(three.SRGBColorSpace)
+    app.pngB = loader.load("textures/checker.png")
+    app.pngC = loader.load("textures/checker.png")
+    app.pngC.setColorSpace(three.SRGBColorSpace)
+    app.pngC.setFlipY(false)
+    app.jpgA = loader.load("textures/photo.jpg")
+    app.jpgA.setColorSpace(three.SRGBColorSpace)
+    app.webpA = loader.load("textures/tiles.webp")
+    app.webpA.setColorSpace(three.SRGBColorSpace)
+    app.seeThrough = loader.load("textures/translucent.png")
+    app.seeThrough.setColorSpace(three.SRGBColorSpace)
+    let cube = three.CubeTextureLoader.new()
+    app.cubeA = three.CubeTextureLoader.load(cube, ["textures/cube/px.png", "textures/cube/nx.png", "textures/cube/py.png",
+        "textures/cube/ny.png", "textures/cube/pz.png", "textures/cube/nz.png"])
+
+    let bytes4 = pattern(4, 4, 1)
+    app.dataA = three.DataTexture.new(.Some(bytes4.view_of()), 4, 4)
+    app.dataA.setColorSpace(three.SRGBColorSpace)
+    app.dataA.setNeedsUpdate(true)
+    let bytes8 = pattern(8, 8, 2)
+    app.dataMip = three.DataTexture.new(.Some(bytes8.view_of()), 8, 8)
+    app.dataMip.setMagFilter(three.LinearFilter)
+    app.dataMip.setMinFilter(three.LinearMipmapLinearFilter)
+    app.dataMip.setColorSpace(three.SRGBColorSpace)
+    app.dataMip.setGenerateMipmaps(true)
+    app.dataMip.setNeedsUpdate(true)
+    // Explicit mip levels, each with padded rows, as r188 uploads them level by level.
+    let mip0 = pattern(4, 4, 4)
+    let mip1 = pattern(2, 2, 5)
+    app.dataMips = three.DataTexture.new(.Some(mip0.view_of()), 4, 4)
+    let levels = Vec.new<three.Mipmap>()
+    levels.push(three.Mipmap { data: three.Image.new(mip0.view_of(), 4, 4), width: 4, height: 4 })
+    levels.push(three.Mipmap { data: three.Image.new(mip1.view_of(), 2, 2), width: 2, height: 2 })
+    app.dataMips.setMipmaps(levels)
+    app.dataMips.setMagFilter(three.LinearFilter)
+    app.dataMips.setMinFilter(three.LinearMipmapLinearFilter)
+    app.dataMips.setColorSpace(three.SRGBColorSpace)
+    app.dataMips.setNeedsUpdate(true)
+    let canvasBytes = pattern(8, 8, 3)
+    app.canvasA = three.CanvasTexture.new(three.Image.new(canvasBytes.view_of(), 8, 8))
+    app.canvasA.setColorSpace(three.SRGBColorSpace)
+
+    let volume = Vec.with_capacity<u8>(4 * 4 * 4 * 4)
+    for z: u32 in 0..4 {
+        for y: u32 in 0..4 {
+            for x: u32 in 0..4 {
+                volume.push((x * 70u32 + z * 10u32 + 20u32).to_u8())
+                volume.push((y * 70u32 + z * 10u32 + 20u32).to_u8())
+                volume.push(if (x + y + z) % 2u32 == 0u32 { 220u8 } else { 30u8 })
+                volume.push(255u8)
+            }
+        }
+    }
+    // A cube with a base level and two levels of its own.
+    app.cubeMips = three.CubeTexture.new(three.Image.new(pattern(128, 768, 6).view_of(), 128, 128, 6))
+    let cubeLevels = Vec.new<three.Mipmap>()
+    cubeLevels.push(three.Mipmap { data: three.Image.new(pattern(64, 384, 7).view_of(), 64, 64, 6), width: 64, height: 64 })
+    cubeLevels.push(three.Mipmap { data: three.Image.new(pattern(32, 192, 8).view_of(), 32, 32, 6), width: 32, height: 32 })
+    app.cubeMips.setMipmaps(cubeLevels)
+    app.cubeMips.setGenerateMipmaps(false)
+    app.cubeMips.setColorSpace(three.SRGBColorSpace)
+    app.cubeMips.setNeedsUpdate(true)
+
+    app.d3d = three.Data3DTexture.new(.Some(volume.view_of()), 4, 4, 4)
+    app.d3d.setNeedsUpdate(true)
+
+    let layers = Vec.with_capacity<u8>(4 * 4 * 2 * 4)
+    for layer: u32 in 0..2 {
+        for y: u32 in 0..4 {
+            for x: u32 in 0..4 {
+                layers.push((x * 80u32 + layer * 20u32 + 10u32).to_u8())
+                layers.push((y * 80u32 + layer * 30u32 + 10u32).to_u8())
+                layers.push(if layer == 0u32 { 200u8 } else { 60u8 })
+                layers.push(255u8)
+            }
+        }
+    }
+    app.arrayA = three.DataArrayTexture.new(.Some(layers.view_of()), 4, 4, 2)
+    app.arrayA.setNeedsUpdate(true)
+
+    // Three loads whose answers must never reach a disposed texture: disposed at once while the picture is
+    // on the way, a missing file, and a load the manager aborted (superseded) before its answer arrives.
+    app.lost = loader.load("textures/checker.png")
+    app.lost.dispose()
+    app.missing = loader.load("textures/missing.png")
+    app.abortManager = three.LoadingManager.new()
+    app.abortTex = three.TextureLoader.new(.Some(app.abortManager)).load("textures/checker.png")
+    app.abortManager.abort()
+    app.abortTex.dispose()
+    app.blank = three.Texture.new()
+    buildMore(mut app)
+}
+
+priv fn reset(t: three.Texture) {
+    t.setOffset(three.Vector2 { x: 0.0, y: 0.0 })
+    t.setRepeat(three.Vector2 { x: 1.0, y: 1.0 })
+    t.setCenter(three.Vector2 { x: 0.0, y: 0.0 })
+    t.setRotation(0.0)
+    t.setWrapS(three.ClampToEdgeWrapping)
+    t.setWrapT(three.ClampToEdgeWrapping)
+    t.setWrapR(three.ClampToEdgeWrapping)
+    t.setMagFilter(three.LinearFilter)
+    t.setMinFilter(three.LinearMipmapLinearFilter)
+    t.setAnisotropy(1)
+}
+
+priv fn repeatTo(t: three.Texture, rx: f64, ry: f64) { t.setRepeat(three.Vector2 { x: rx, y: ry }) }
+priv fn offsetTo(t: three.Texture, ox: f64, oy: f64) { t.setOffset(three.Vector2 { x: ox, y: oy }) }
+
+priv fn drawQuad(mut app: App, texture: three.Texture, kind: u64, info: f64) {
+    texture.updateMatrix()
+    let m = texture.matrix()
+    // Kept in a Vec of the app: the host reads the bytes after the frame call returns.
+    app.uniform.clear()
+    app.uniform.push(m[0].to_f32()); app.uniform.push(m[1].to_f32()); app.uniform.push(m[2].to_f32()); app.uniform.push(0.0)
+    app.uniform.push(m[3].to_f32()); app.uniform.push(m[4].to_f32()); app.uniform.push(m[5].to_f32()); app.uniform.push(0.0)
+    app.uniform.push(m[6].to_f32()); app.uniform.push(m[7].to_f32()); app.uniform.push(m[8].to_f32()); app.uniform.push(0.0)
+    app.uniform.push(info.to_f32()); app.uniform.push(0.0); app.uniform.push(0.0); app.uniform.push(0.0)
+    three.gpu.writeBuffer(app.params, 0u32, app.uniform.view_of())
+    let sampler = texture.sampler()
+    let view = texture.view()
+    let group = three.gpu.createBindGroup(app.layouts[kind], [
+        three.gpu.BindGroupEntry { binding: 0, resource: sampler.id },
+        three.gpu.BindGroupEntry { binding: 1, resource: view.id },
+        three.gpu.BindGroupEntry { binding: 2, resource: app.params.id },
+    ])
+    three.gpu.beginRenderPass([three.gpu.ColorAttachment { view: three.gpu.canvasSRGBView(), clearValue: [0.0, 0.0, 0.0, 1.0] }])
+    three.gpu.setPipeline(app.pipelines[kind])
+    three.gpu.setBindGroup(0, group)
+    three.gpu.draw(3)
+    three.gpu.endPass()
+    group.destroy()
+}
+
+// Sets the texture state of one case and draws it.
+priv fn drawCase(mut app: App, case: u32) {
+    if case == 0 {
+        reset(app.pngA)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 1 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        repeatTo(app.pngA, 2.5, 1.5)
+        offsetTo(app.pngA, 0.25, 0.1)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 2 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.MirroredRepeatWrapping)
+        app.pngA.setWrapT(three.MirroredRepeatWrapping)
+        repeatTo(app.pngA, 2.0, 2.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 3 {
+        reset(app.pngA)
+        repeatTo(app.pngA, 1.5, 1.5)
+        offsetTo(app.pngA, -0.25, -0.25)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 4 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        app.pngA.setMagFilter(three.NearestFilter)
+        app.pngA.setMinFilter(three.NearestFilter)
+        repeatTo(app.pngA, 2.0, 2.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 5 {
+        reset(app.pngA)
+        app.pngA.setMinFilter(three.NearestFilter)
+        repeatTo(app.pngA, 3.0, 3.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 6 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        app.pngA.setMinFilter(three.NearestMipmapLinearFilter)
+        repeatTo(app.pngA, 3.0, 3.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 7 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        app.pngA.setMinFilter(three.LinearMipmapNearestFilter)
+        repeatTo(app.pngA, 3.0, 3.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 8 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        repeatTo(app.pngA, 4.0, 4.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 9 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        repeatTo(app.pngA, 1.5, 1.5)
+        app.pngA.setRotation(0.6)
+        app.pngA.setCenter(three.Vector2 { x: 0.5, y: 0.5 })
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 10 {
+        reset(app.pngC)
+        app.pngC.setWrapS(three.RepeatWrapping)
+        app.pngC.setWrapT(three.RepeatWrapping)
+        repeatTo(app.pngC, 2.0, 2.0)
+        drawQuad(mut app, app.pngC, 0, 0.0)
+    } else if case == 11 {
+        reset(app.pngB)
+        app.pngB.setWrapS(three.RepeatWrapping)
+        app.pngB.setWrapT(three.RepeatWrapping)
+        repeatTo(app.pngB, 2.0, 2.0)
+        drawQuad(mut app, app.pngB, 0, 0.0)
+    } else if case == 12 {
+        reset(app.jpgA)
+        app.jpgA.setWrapS(three.RepeatWrapping)
+        app.jpgA.setWrapT(three.RepeatWrapping)
+        repeatTo(app.jpgA, 2.0, 2.0)
+        drawQuad(mut app, app.jpgA, 0, 0.0)
+    } else if case == 13 {
+        reset(app.webpA)
+        offsetTo(app.webpA, 0.3, 0.2)
+        repeatTo(app.webpA, 1.5, 1.5)
+        drawQuad(mut app, app.webpA, 0, 0.0)
+    } else if case == 14 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        app.pngA.setAnisotropy(4)
+        repeatTo(app.pngA, 8.0, 1.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 15 {
+        reset(app.pngA)
+        app.pngA.setRotation(1.1)
+        app.pngA.setCenter(three.Vector2 { x: 0.25, y: 0.75 })
+        repeatTo(app.pngA, 2.0, 2.0)
+        offsetTo(app.pngA, 0.1, 0.2)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 16 {
+        reset(app.dataA)
+        app.dataA.setMagFilter(three.NearestFilter)
+        app.dataA.setMinFilter(three.NearestFilter)
+        drawQuad(mut app, app.dataA, 0, 0.0)
+    } else if case == 17 {
+        reset(app.dataMip)
+        app.dataMip.setWrapS(three.RepeatWrapping)
+        app.dataMip.setWrapT(three.RepeatWrapping)
+        repeatTo(app.dataMip, 3.0, 3.0)
+        drawQuad(mut app, app.dataMip, 0, 0.0)
+    } else if case == 18 {
+        reset(app.canvasA)
+        app.canvasA.setWrapS(three.RepeatWrapping)
+        app.canvasA.setWrapT(three.RepeatWrapping)
+        app.canvasA.setMagFilter(three.LinearFilter)
+        app.canvasA.setMinFilter(three.LinearFilter)
+        repeatTo(app.canvasA, 2.0, 2.0)
+        drawQuad(mut app, app.canvasA, 0, 0.0)
+    } else if case == 19 {
+        reset(app.cubeA)
+        app.cubeA.setMinFilter(three.LinearFilter)
+        app.cubeA.setMagFilter(three.LinearFilter)
+        drawQuad(mut app, app.cubeA, 3, 0.7)
+    } else if case == 20 {
+        reset(app.d3d)
+        app.d3d.setMagFilter(three.NearestFilter)
+        app.d3d.setMinFilter(three.NearestFilter)
+        drawQuad(mut app, app.d3d, 1, 0.375)
+    } else if case == 21 {
+        reset(app.d3d)
+        app.d3d.setMagFilter(three.LinearFilter)
+        app.d3d.setMinFilter(three.LinearFilter)
+        drawQuad(mut app, app.d3d, 1, 1.375)
+    } else if case == 22 {
+        reset(app.arrayA)
+        app.arrayA.setMagFilter(three.NearestFilter)
+        app.arrayA.setMinFilter(three.NearestFilter)
+        drawQuad(mut app, app.arrayA, 2, 1.0)
+    } else if case == 23 {
+        reset(app.arrayA)
+        app.arrayA.setMagFilter(three.LinearFilter)
+        app.arrayA.setMinFilter(three.LinearFilter)
+        drawQuad(mut app, app.arrayA, 2, 0.0)
+    } else if case == 24 {
+        reset(app.cubeA)
+        drawQuad(mut app, app.cubeA, 3, 0.0)
+    } else if case == 25 {
+        reset(app.pngA)
+        app.pngA.setWrapS(three.RepeatWrapping)
+        app.pngA.setWrapT(three.RepeatWrapping)
+        app.pngA.setMinFilter(three.NearestMipmapNearestFilter)
+        repeatTo(app.pngA, 3.0, 3.0)
+        drawQuad(mut app, app.pngA, 0, 0.0)
+    } else if case == 26 {
+        reset(app.dataMips)
+        app.dataMips.setWrapS(three.RepeatWrapping)
+        app.dataMips.setWrapT(three.RepeatWrapping)
+        repeatTo(app.dataMips, 3.0, 3.0)
+        drawQuad(mut app, app.dataMips, 0, 0.0)
+    } else if case == 27 {
+        reset(app.seeThrough)
+        app.seeThrough.setMagFilter(three.NearestFilter)
+        app.seeThrough.setMinFilter(three.NearestFilter)
+        drawQuad(mut app, app.seeThrough, 4, 0.0)
+    } else if case == 28 {
+        reset(app.cubeMips)
+        drawQuad(mut app, app.cubeMips, 3, 0.05)
+    } else if case == 29 {
+        reset(app.cubeMips)
+        app.cubeMips.setMagFilter(three.NearestFilter)
+        app.cubeMips.setMinFilter(three.NearestFilter)
+        drawQuad(mut app, app.cubeMips, 3, 0.5)
+    } else if case >= 30 && case <= 43 {
+        let t = app.more[(case - 30).to_u64()]
+        reset(t)
+        let near = case != 30 && case != 33 && case != 37 && case != 38 && case < 41
+        if near {
+            t.setMagFilter(three.NearestFilter)
+            t.setMinFilter(three.NearestFilter)
+        }
+        let kind = if case == 34 { 3u64 } else if case == 35 || case == 36 { 5u64 } else if case == 37 || case == 38 { 2u64 } else { 4u64 }
+        drawQuad(mut app, t, kind, if case == 38 { 1.0 } else if case == 34 { 0.2 } else { 0.0 })
+    }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    three.processAssets()
+    // The GPU accepted everything that the frames before sent.
+    assert three.gpu.errors().len() == 0
+    if !app.built {
+        build(mut app)
+        app.built = true
+    }
+    let case = (time / 1000.0).to_u32()
+    if case == 60 {
+        // The late response for a texture disposed before it arrived: the texture stays an empty texture.
+        drawQuad(mut app, app.lost, 0, 0.0)
+        return
+    }
+    if case == 61 {
+        // A failed load leaves the texture at version 0.
+        drawQuad(mut app, app.missing, 0, 0.0)
+        return
+    }
+    if case == 62 {
+        // An aborted (superseded) load does not change a disposed texture.
+        drawQuad(mut app, app.abortTex, 0, 0.0)
+        return
+    }
+    if case == 63 {
+        // A texture that was never loaded: the blank default picture the three cases above must equal.
+        drawQuad(mut app, app.blank, 0, 0.0)
+        return
+    }
+    if case >= 64 && case <= 67 {
+        let kinds = [5u64, 2, 1, 3]
+        let at = (case - 64).to_u64()
+        drawQuad(mut app, app.pending[at], kinds[at], 0.0)
+        return
+    }
+    if case == 68 || case == 69 {
+        drawExternal(mut app, case)
+        return
+    }
+    drawCase(mut app, case)
+}
+// GPU textures of other textures through one ExternalTexture: 68 shows the picture of case 16. 69 changes the source and
+// shows the picture of case 18.
+priv fn drawExternal(mut app: App, case: u32) {
+    if case == 69 {
+        app.canvasA.setWrapS(three.RepeatWrapping)
+        app.canvasA.setWrapT(three.RepeatWrapping)
+    }
+    let before = three.gpu.live()
+    let owner = if case == 69 { app.canvasA } else { app.dataA }
+    let source = owner.upload()
+    let t = three.ExternalTexture.new(app.dataA.upload())
+    let held = three.gpu.live()
+    reset(t)
+    if case == 69 {
+        assert t.view().id != 0
+        three.ExternalTexture.setSourceTexture(t, source)
+        t.setWrapS(three.RepeatWrapping)
+        t.setWrapT(three.RepeatWrapping)
+        t.setMagFilter(three.LinearFilter)
+        t.setMinFilter(three.LinearFilter)
+        repeatTo(t, 2.0, 2.0)
+    } else {
+        t.setMagFilter(three.NearestFilter)
+        t.setMinFilter(three.NearestFilter)
+    }
+    let _ = t.sampler()
+    held = three.gpu.live()
+    let view = t.view()
+    assert view.id != source.id && t.view() == view && t.upload() == source
+    drawQuad(mut app, t, 0, 0.0)
+    t.dispose()
+    // The wrapper frees its view, and the source stays.
+    assert before > 0 && three.gpu.live() <= held && owner.upload() == source
+}
