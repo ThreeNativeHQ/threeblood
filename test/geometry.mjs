@@ -591,6 +591,31 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   }
 }
 
+// ---------- picking follows the attributes ----------
+{
+  const E = new Expected()
+  const pick = (geometry, x, y) => {
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial())
+    const hits = new THREE.Raycaster(new THREE.Vector3(x, y, 5), new THREE.Vector3(0, 0, -1)).intersectObject(mesh)
+    E.num(hits.length)
+    for (const h of hits) for (const v of [h.distance, h.faceIndex, h.face.a, h.face.b, h.face.c, h.uv?.x ?? 0, h.uv?.y ?? 0, h.normal?.x ?? 0, h.normal?.z ?? 0]) E.num(v)
+  }
+  const box = new THREE.BoxGeometry(1, 1, 1, 2, 2, 2)
+  pick(box, .2, .1)
+  box.translate(2, 0, 0)
+  pick(box, .2, .1); pick(box, 2.2, .1)
+  box.setDrawRange(0, 24); pick(box, 2.2, .1)
+  box.setDrawRange(96, 24); pick(box, 2.2, .1)
+  pick(box.toNonIndexed(), 2.2, .1)
+  const flat = new THREE.BufferGeometry()
+  flat.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 1, 1, -1, 1, 0, 1, 1], 3))
+  pick(flat, .1, 0)
+  flat.getAttribute('position').setZ(2, 3)
+  flat.computeBoundingBox(); pick(flat, .1, 0)
+  flat.boundingBox.min.set(5, 5, 5); flat.boundingBox.max.set(6, 6, 6); pick(flat, .1, 0)
+  check('picks', E)
+}
+
 // ---------- sharing and dispose cycles ----------
 {
   const E = new Expected()
