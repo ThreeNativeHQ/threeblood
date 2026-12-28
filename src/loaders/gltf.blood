@@ -158,24 +158,17 @@ priv fn buildGeometry(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> Ge
 }
 
 priv fn buildPrimitive(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> Object3D fails { AssetError } {
-    let mesh = Object3D.new()
     let materialDef = doc.materials[p.material]
-    if materialDef.pbrMetallicRoughness.baseColorTexture is .Some(_) { return mesh }
-    let geometry = BufferGeometry { data: .Some(std.web.Ref.new(buildGeometry(doc,bin,p,skinned)?)) }
+    if materialDef.pbrMetallicRoughness.baseColorTexture is .Some(_) { return Object3D.new() }
+    let geometry = BufferGeometry { data: std.web.Ref.new(buildGeometry(doc,bin,p,skinned)?).id() }
     let pbr = materialDef.pbrMetallicRoughness
     let factor = pbr.baseColorFactor
-    let material = Material {
-        isMeshStandardMaterial: true,
-        color: Color { r: factor[0], g: factor[1], b: factor[2] },
-        opacity: factor[3],
-        roughness: pbr.roughnessFactor,
-        metalness: pbr.metallicFactor,
-    }
-    mesh.isMesh = true
-    mesh.isSkinnedMesh = skinned
-    mesh.geometry = move geometry
-    mesh.material = move material
-    mesh
+    let material = MeshStandardMaterial.new()
+    material.setColor(Color { r: factor[0], g: factor[1], b: factor[2] })
+    material.setOpacity(factor[3])
+    material.setRoughness(pbr.roughnessFactor)
+    material.setMetalness(pbr.metallicFactor)
+    openMesh(if skinned { MESH | SKINNED } else { MESH },geometry,material)
 }
 
 pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails { AssetError } {
@@ -193,34 +186,51 @@ pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF 
     validateBuffers(doc,bin)?
     validateMeshes(doc,bin)?
     validateClips(doc,bin)?
-    let cache = NameCache { names: Vec.new(), counts: Vec.new() }
-    let scene = Group.new()
-    if doc.scenes[0].name.len != 0 { scene.name = uniqueName(mut cache,doc.scenes[0].name) }
-    let seen = Vec.filled(doc.nodes.len(), false)
-    for id in doc.scenes[0].nodes {
-        let node = readNode(doc,bin,id,mut seen,mut cache,0)?
-        scene.add(move node)
-    }
-    for present in seen { if !present { fail .Unsupported } }
-    if doc.skins.len() > 0 {
-        let inverses = readInverses(doc,bin,doc.skins[0])?
-        scene.skeleton = .Some(std.web.Ref.new(Skeleton { inverses }))
-        scene.pose = .Some(makeBodyPose(scene))
-    }
-    scene.updateMatrixWorld(true)
+    let made: Vec<Object3D> = Vec.new()
+    let built = try buildScene(doc,bin,mut made)
+    if built is .Err(_) { for node in made { dropLoaded(node) } }
+    let scene = built?
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(bin)
     let animations = std.mem.take(mut doc.animations)
     GLTF { scene, animations, parser: move doc, binary: move bytes }
 }
 
-priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: NameCache, depth: u64) -> Object3D fails { AssetError } {
+// A failed load has no user, so its geometry and material go with the node.
+priv fn dropLoaded(node: Object3D) {
+    if node.isMesh() {
+        if loaded(node.geometry()) is .Some(data) { data.free() }
+        freeMaterial(node.material())
+    }
+    node.removeFromParent().dispose()
+}
+
+// made lists each new node at once, so a failure can free all of them.
+priv fn buildScene(doc: GLB, bin: [u8], mut made: Vec<Object3D>) -> Object3D fails { AssetError } {
+    let cache = NameCache { names: Vec.new(), counts: Vec.new() }
+    let scene = Group.new()
+    made.push(scene)
+    if doc.scenes[0].name.len != 0 { scene.setName(uniqueName(mut cache,doc.scenes[0].name)) }
+    let seen = Vec.filled(doc.nodes.len(), false)
+    for id in doc.scenes[0].nodes {
+        let node = readNode(doc,bin,id,mut seen,mut cache,mut made,0)?
+        scene.add(node)
+    }
+    for present in seen { if !present { fail .Unsupported } }
+    if doc.skins.len() > 0 {
+        let inverses = readInverses(doc,bin,doc.skins[0])?
+        openRig(scene,std.web.Ref.new(Skeleton { inverses }))
+    }
+    scene.updateMatrixWorld(true)
+    scene
+}
+
+priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: NameCache, mut made: Vec<Object3D>, depth: u64) -> Object3D fails { AssetError } {
     if id >= doc.nodes.len() || depth > 32 || seen[id] { fail .InvalidGLB }
     seen[id] = true
     let entry = doc.nodes[id]
     let nodeName = if entry.name.len != 0 { uniqueName(mut cache,entry.name) } else { "" }
-    let obj = Object3D.new()
-    if entry.mesh is .Some(index) {
+    let obj = if entry.mesh is .Some(index) {
         if index >= doc.meshes.len() { fail .Bounds }
         let mesh = doc.meshes[index]
         let skinned = entry.skin is .Some(_)
@@ -234,54 +244,66 @@ priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: N
         }
         if mesh.primitives.len() == 1 {
             let primitiveName = uniqueName(mut cache,meshName(mesh,index))
-            let meshObject = buildPrimitive(doc,bin,mesh.primitives[0],skinned)?
-            obj = move meshObject
-            obj.name = if entry.name.len != 0 { nodeName } else { primitiveName }
-            obj.gltfMesh = .Some(index)
-            obj.gltfSkin = entry.skin
+            let single = buildPrimitive(doc,bin,mesh.primitives[0],skinned)?
+            made.push(single)
+            single.setName(if entry.name.len != 0 { nodeName } else { primitiveName })
+            setGltfMesh(single,index,entry.skin)
+            single
         } else {
             let group = Group.new()
-            group.name = nodeName
+            made.push(group)
+            group.setName(nodeName)
             for p in mesh.primitives {
                 let primitiveName = uniqueName(mut cache,meshName(mesh,index))
                 let child = buildPrimitive(doc,bin,p,skinned)?
-                child.name = primitiveName
-                child.gltfMesh = .Some(index)
-                child.gltfSkin = entry.skin
-                group.add(move child)
+                made.push(child)
+                child.setName(primitiveName)
+                setGltfMesh(child,index,entry.skin)
+                group.add(child)
             }
-            obj = move group
+            group
         }
     } else if entry.skin is .Some(_) { fail .InvalidGLB } else {
-        obj.name = nodeName
+        let plain = Object3D.new()
+        made.push(plain)
+        plain.setName(nodeName)
+        plain
     }
-    obj.gltfNode = .Some(id)
-    if jointSlot(doc,id) is .Some(slot) {
-        obj.isBone = true
-        obj.joint = slot
+    let joint = jointSlot(doc,id)
+    if joint is .Some(_) { setState(obj,BONE,true) }
+    extra(obj).edit { e =>
+        e.gltfNode = .Some(id)
+        e.joint = joint ?? 0
     }
     if entry.translation.len() != 0 {
         if entry.translation.len() != 3 { fail .InvalidGLB }
-        obj.position.set(entry.translation[0],entry.translation[1],entry.translation[2])
+        obj.position().set(entry.translation[0],entry.translation[1],entry.translation[2])
     }
     if entry.scale.len() != 0 {
         if entry.scale.len() != 3 { fail .InvalidGLB }
-        obj.scale.set(entry.scale[0],entry.scale[1],entry.scale[2])
+        obj.scale().set(entry.scale[0],entry.scale[1],entry.scale[2])
     }
     if entry.rotation.len() != 0 {
         if entry.rotation.len() != 4 { fail .InvalidGLB }
-        obj.quaternion = Quaternion {x:entry.rotation[0],y:entry.rotation[1],z:entry.rotation[2],w:entry.rotation[3]}
-        fromQuaternion(obj.quaternion,mut obj.rotation)
+        obj.quaternion().set(entry.rotation[0],entry.rotation[1],entry.rotation[2],entry.rotation[3])
     }
     for child in entry.children {
-        let next = readNode(doc,bin,child,mut seen,mut cache,depth+1)?
-        obj.add(move next)
+        let next = readNode(doc,bin,child,mut seen,mut cache,mut made,depth+1)?
+        obj.add(next)
     }
     obj
 }
 
+priv fn setGltfMesh(node: Object3D, index: u64, skin: Option<u64>) {
+    extra(node).edit { e =>
+        e.gltfMesh = .Some(index)
+        e.gltfSkin = skin
+    }
+}
+priv fn gltfMeshId(node: Object3D) -> Option<u64> { if hasExtra(node) { extra(node).edit { e => e.gltfMesh } } else { .None } }
+
 pub fn GLTF.geometry(asset: GLTF, node: Object3D) -> view GLBMesh from { asset } fails { AssetError } {
-    let i = node.gltfMesh ?? fail .Bounds
+    let i = gltfMeshId(node) ?? fail .Bounds
     if i >= asset.parser.meshes.len() { fail .Bounds }
     asset.parser.meshes[i]
 }
@@ -291,17 +313,10 @@ pub fn GLTF.material(asset: GLTF, node: Object3D) -> view GLBMaterial from { ass
     asset.parser.materials[mesh.primitives[0].material]
 }
 
-priv fn geometryNamed(node: Object3D, name: str) -> Option<BufferGeometry> {
-    if node.name == name && node.isMesh { return .Some(node.geometry.clone()) }
-    for child in node.children {
-        if geometryNamed(child,name) is .Some(geometry) { return .Some(geometry) }
-    }
-    .None
-}
-
-// Blood cannot return a view into a searched child, so named geometry clones the shared handle.
 pub fn GLTF.geometryOf(asset: GLTF, name: str) -> BufferGeometry {
-    geometryNamed(asset.scene,name) ?? BufferGeometry {}
+    let found: Option<BufferGeometry> = .None
+    asset.scene.traverse { node => if found is .None && node.isMesh() && node.name() == name { found = .Some(node.geometry()) } }
+    found ?? BufferGeometry {}
 }
 
 pub fn GLTF.image(asset: GLTF, index: u64) -> [u8] from { asset } fails { AssetError } {

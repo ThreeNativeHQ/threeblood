@@ -1,0 +1,136 @@
+// The r188 property syntax. test/lower.mjs holds the same program for r188.
+namespace lower_test
+pub fn root() {}
+
+struct Player { mesh: three.Object3D, position: f64 = 0.0, last: three.Vector3 = three.Vector3 {} }
+struct Turret { barrel: three.Object3D, parts: Vec<three.Object3D> }
+struct Calls { count: f64 = 0.0 }
+priv fn pick(mut calls: Calls, node: three.Object3D) -> three.Object3D {
+    calls.count += 1
+    node
+}
+priv fn first(mut calls: Calls) -> u64 {
+    calls.count += 1
+    0
+}
+priv fn double(value: f64) -> f64 { value * 2 }
+
+@export("sample")
+pub fn sample(mut out: [f64]) {
+    let n: u64 = 0
+    let scene = three.Scene.new()
+    let cube = three.Mesh.new(three.BoxGeometry.new(1, 2, 1), three.MeshBasicMaterial.new(.{ color: 0xff0000 }))
+    let other = three.Group.new()
+    scene.add(cube, other)
+
+    // Writes, compound writes and reads.
+    cube.position.x = 2
+    cube.position.x += 3 * cube.position.x
+    cube.position.y -= 1 - 4
+    cube.position.z = cube.position.x / 2
+    cube.position.z *= cube.position.y + 1
+    cube.position.z /= 4
+    cube.rotation.y += 0.5
+    cube.rotation.order = "ZYX"
+    cube.rotation.x = double(cube.rotation.y)
+    cube.scale.set(1, 2, 3)
+    cube.visible = !cube.visible
+    cube.renderOrder += 2
+    cube.name = "cube"
+    cube.name = "${cube.name}!"
+    out[0] = cube.position.x
+    out[1] = cube.position.y
+    out[2] = cube.position.z
+    out[3] = cube.quaternion.x
+    out[4] = cube.quaternion.w
+    out[5] = if cube.visible { 1 } else { 0 }
+    out[6] = cube.renderOrder
+    out[7] = if "name ${cube.name} at ${cube.position.x}" == "name cube! at ${8.0f64}" { 1 } else { 0 }
+
+    // Methods of a live property, also in a chain, and its value in an expression.
+    other.position.copy(cube.position).add(cube.scale).multiplyScalar(2)
+    let v = three.Vector3.new(1, 2, 3)
+    v.add(other.position).sub(cube.position)
+    let direction = other.position.clone().sub(cube.position).normalize()
+    other.scale.copy(v)
+    other.quaternion.setFromEuler(three.Euler { y: 0.25 })
+    other.lookAt(1, 2, 3)
+    cube.getWorldPosition(v)
+    cube.getWorldPosition(other.up)
+    out[8] = other.position.x
+    out[9] = other.position.z
+    out[10] = other.scale.y
+    out[11] = direction.x
+    out[12] = other.quaternion.y
+    out[13] = v.z
+    out[14] = other.up.z
+    out[15] = other.position.distanceTo(cube.position)
+
+    // Struct fields. position of Player is a real field.
+    let player = Player { mesh: cube, last: cube.position }
+    player.position = 5
+    player.position += 1
+    player.mesh.position.x = player.position + 1
+    player.last.x += 10
+    out[16] = player.position
+    out[17] = cube.position.x
+    out[18] = player.last.x
+
+    // Vec elements, children, matrix elements and nullable properties.
+    let turret = Turret { barrel: other, parts: [cube, other] }
+    turret.parts[1].position.y = 9
+    turret.parts[0].parent.position.z -= 7
+    let list: Vec<three.Object3D> = Vec.new()
+    for i: u64 in 0..3 { list.push(three.Object3D.new()) }
+    for i: u64 in 0..3 { list[i].position.x = i.to_f64() * 2 }
+    for node in list { node.position.x += 1 }
+    turret.barrel.add(list[0], list[1])
+    turret.barrel.children[1].position.y = 4
+    scene.children[1].children[1].position.y += 1
+    list[2].matrixAutoUpdate = false
+    list[2].matrix.elements[12] = 3
+    list[2].matrix.elements[12] += 4
+    scene.background = three.Color { r: 1, g: 0, b: 0 }
+    out[19] = other.position.y
+    out[20] = scene.position.z
+    out[21] = list[1].position.x + list[2].position.x * 10
+    out[22] = list[1].position.y
+    out[23] = list[2].matrix.elements[12]
+    out[24] = scene.background.r
+    out[25] = if cube.parent == scene { 1 } else { 0 }
+    out[26] = other.children.length.to_f64()
+
+    // An index or a target with a call is evaluated once. Blood refuses += on a call result.
+    let calls = Calls {}
+    turret.parts[first(mut calls)].position.x += 1
+    pick(mut calls, cube).position.z = 6
+    pick(mut calls, other).children[0].scale.multiplyScalar(3)
+    out[27] = calls.count
+    out[28] = cube.position.x
+    out[29] = list[0].scale.x
+
+    // Closures.
+    let visits: f64 = 0
+    scene.traverse { node =>
+        visits += 1
+        node.position.y += visits
+        node.userData = std.json.Value.Bool(true)
+    }
+    scene.traverse { node => node.scale.set(2, 2, 2) }
+    out[30] = visits
+    out[31] = list[1].position.y
+    out[32] = cube.scale.z
+
+    // A copy is a new object. A second name is the same object.
+    let same = cube
+    let copy = cube.clone()
+    same.position.z = 11
+    copy.position.z += 1
+    out[33] = cube.position.z
+    out[34] = if copy.name == cube.name && copy != cube { 1 } else { 0 }
+    n = 35
+    scene.updateMatrixWorld()
+    for i: u64 in 0..16 { out[n+i] = cube.matrixWorld.elements[i] }
+    scene.background = null
+    out[51] = if scene.background is .None { 1 } else { 0 }
+}

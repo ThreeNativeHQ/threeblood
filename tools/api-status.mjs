@@ -72,8 +72,16 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
   'sin cos abs max min pow sqrt clamp uv positionLocal positionGeometry positionWorld positionView normalLocal normalGeometry normalView normalWorld ' +
   'modelWorldMatrix modelViewMatrix cameraProjectionMatrix cameraViewMatrix cameraPosition instanceIndex vertexIndex time output nodeObject nodeProxy property').split(' '))
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
-const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|Camera|PerspectiveCamera|OrthographicCamera)$/, 'Object3D'],
-  [/^Mesh\w*Material$/, 'Material'], [/^(Ambient|Directional)Light$/, 'Light'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry']]
+const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|(Ambient|Directional)?Light)$/, 'Object3D'],
+  [/^Mesh\w*Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry']]
+// Members that need a type of a later PRD. They stay open in the list of that PRD.
+const MOVED = {
+  'Object3D.intersectsFrustum': '017', 'Object3D.raycast': '017', 'Object3D.toJSON': '015',
+  'Mesh.getVertexAttribute': '014', 'Mesh.getVertexPosition': '014', 'Mesh.updateMorphTargets': '014',
+  'InstancedMesh.boundingSphere': '014', 'InstancedMesh.computeBoundingSphere': '014',
+  'InstancedMesh.morphTexture': '015', 'InstancedMesh.previousMorphTexture': '015',
+  'Scene.environment': '022', 'Scene.environmentNode': '022', 'Scene.backgroundNode': '022', 'Scene.fog': '023', 'Scene.fogNode': '023'
+}
 
 // ---------- inventory ----------
 function inventory(usage) {
@@ -147,7 +155,10 @@ function inventory(usage) {
       }
     }
   }
-  return [...groups.values()].map(g => ({ ...g, members: [...new Set(g.members)].sort() }))
+  return [...groups.values()].flatMap(g => {
+    const members = [...new Set(g.members)].sort(), owner = m => MOVED[g.name + '.' + m] ?? g.prd
+    return [...new Set([g.prd, ...members.map(owner)])].map(prd => ({ ...g, prd, members: members.filter(m => owner(m) === prd) }))
+  })
 }
 
 // ---------- Blood source ----------
@@ -156,7 +167,7 @@ function blood() {
   for (const f of readdirSync('src', { recursive: true }).filter(f => f.endsWith('.blood'))) {
     const text = readFileSync('src/' + f, 'utf8')
     // The value is the list of parameter names, or null for a field or constant.
-    for (const m of text.matchAll(/^pub fn (?:r#)?([\w.]+)(?:<[^>]*>)?\(([^\n]*)/gm)) {
+    for (const m of text.matchAll(/^(?:@\w+(?:\(\w+\))? )*pub fn (?:r#)?([\w.]+)(?:<[^>]*>)?\(([^\n]*)/gm)) {
       let depth = 0, end = 0
       for (; end < m[2].length && !(depth === 0 && m[2][end] === ')'); end++) depth += '([{'.includes(m[2][end]) ? 1 : ')]}'.includes(m[2][end]) ? -1 : 0
       has.set(m[1], [...m[2].slice(0, end).matchAll(/(?:^|, *)(?:mut |move )*(\w+) *:/g)].map(p => p[1]))
@@ -170,12 +181,14 @@ function blood() {
   }
   return has
 }
+// Blood reserves the method names copy and clone. tools/lower accepts them in an app.
+const RENAMED = { copy: 'copyFrom', clone: 'duplicate' }
 // The name of the Blood function or field, or undefined.
 function find(g, member, has) {
   if (g.kind !== 'class') return [member, 'MathUtils.' + member].find(n => has.has(n))
   const holders = HOLDER.filter(([p]) => p.test(g.name)).map(([, t]) => t)
   if (member === 'new') return has.has(g.name + '.new') ? g.name + '.new' : has.has(g.name) && !holders.length ? g.name : undefined
-  return [g.name, ...holders].map(t => t + '.' + member).find(n => has.has(n))
+  return [g.name, ...holders].flatMap(t => [t + '.' + member, t + '.' + RENAMED[member]]).find(n => has.has(n))
 }
 const present = (g, member, has) => find(g, member, has) !== undefined
 // Null when the Blood parameters equal one r188 overload by name and order. Blood keeps the receiver first.

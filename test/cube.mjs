@@ -14,7 +14,7 @@ try {
   cpSync('examples/cube', cwd + '/cube', {recursive:true})
   assert.deepEqual(readdirSync(cwd + '/cube').sort(), ['main.blood','package.blood'])
   mkdirSync(cwd + '/bin')
-  for (const cmd of ['dirname','grep','sed','mktemp','mkdir','rm','cp','clang','clang-23','wasm-ld','ld.lld','lld']) {
+  for (const cmd of ['dirname','grep','sed','mktemp','cat','cut','find','mv','sha256sum','sort','mkdir','rm','cp','clang','clang-23','wasm-ld','ld.lld','lld']) {
     symlinkSync('/usr/bin/' + cmd, cwd + '/bin/' + cmd)
   }
   build()
@@ -25,10 +25,10 @@ try {
 
   // One flat color cannot show occlusion or culling errors. Intersect a second box.
   const file = cwd + '/cube/main.blood', source = readFileSync(file, 'utf8')
-  const edited = source.replace('    App { scene,', `    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(color: 0xcc3311))
+  const edited = source.replace('    App { scene,', `    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
     other.position.set(0.4, 0.3, 0.2)
     other.rotation.y = 0.5
-    scene.add(move other)
+    scene.add(other)
     App { scene,`)
   assert.notEqual(edited, source)
   writeFileSync(file, edited)
