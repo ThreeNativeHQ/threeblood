@@ -13,11 +13,9 @@ const OUT = 1 << 20
 const argPtr = e.blood_alloc(ARGS * 8, 8)
 const outPtr = e.blood_alloc(OUT * 8, 8)
 assert(argPtr && outPtr)
+const PI = Math.PI
 
-function dump(id, args) {
-  new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
-  const n = e.dump(id, argPtr, args.length, outPtr, OUT)
-  assert(n >= 0, 'dump overflow for shape ' + id)
+function readShape(n) {
   const out = new Float64Array(e.memory.buffer, outPtr, n)
   const [p, nm, t, ix, g] = out
   let at = 5
@@ -28,6 +26,31 @@ function dump(id, args) {
   const groups = []
   for (let k = 0; k < g; k++) groups.push({ start: out[at + k * 3], count: out[at + k * 3 + 1], materialIndex: out[at + k * 3 + 2] })
   return { positions, normals, uvs, indices, groups }
+}
+
+function dump(id, args) {
+  new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
+  const n = e.dump(id, argPtr, args.length, outPtr, OUT)
+  assert(n >= 0, 'dump overflow for shape ' + id)
+  return readShape(n)
+}
+
+function defaults(id) {
+  const n = e.defaults(id, outPtr, OUT)
+  assert(n >= 0, 'defaults overflow for shape ' + id)
+  return readShape(n)
+}
+
+function fromJson(id) {
+  const n = e.fromJson(id, outPtr, OUT)
+  assert(n >= 0, 'fromJson overflow for shape ' + id)
+  return readShape(n)
+}
+
+function paramsOf(id) {
+  const n = e.params(id, outPtr, OUT)
+  const out = new Float64Array(e.memory.buffer, outPtr, Math.max(n, 0))
+  return { n, out }
 }
 
 function close(actual, ref, label) {
@@ -44,8 +67,12 @@ function compare(name, got, geometry) {
   const normal = geometry.getAttribute('normal')
   const uv = geometry.getAttribute('uv')
   const index = geometry.getIndex()
-  assert.equal(got.positions.length, position.count * 3, name + ' position count')
-  for (let i = 0; i < got.positions.length; i++) close(got.positions[i], position.array[i], `${name} position[${i}]`)
+  if (position) {
+    assert.equal(got.positions.length, position.count * 3, name + ' position count')
+    for (let i = 0; i < got.positions.length; i++) close(got.positions[i], position.array[i], `${name} position[${i}]`)
+  } else {
+    assert.equal(got.positions.length, 0, name + ' has no position')
+  }
   if (normal) {
     assert.equal(got.normals.length, normal.count * 3, name + ' normal count')
     for (let i = 0; i < got.normals.length; i++) close(got.normals[i], normal.array[i], `${name} normal[${i}]`)
@@ -68,10 +95,10 @@ function compare(name, got, geometry) {
   }
 }
 
-const PI = Math.PI
 const polyArgs = (vertices, indices, radius, detail) => [vertices.length, indices.length, ...indices, ...vertices, radius, detail]
 const octaV = [1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1]
 const octaI = [0, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2]
+
 const cases = [
   ['Plane default', 1, [1, 1, 1, 1], () => new THREE.PlaneGeometry()],
   ['Plane args', 1, [2.5, 3.5, 4, 5], () => new THREE.PlaneGeometry(2.5, 3.5, 4, 5)],
@@ -96,6 +123,7 @@ const cases = [
   ['TorusKnot default', 9, [1, 0.4, 64, 8, 2, 3], () => new THREE.TorusKnotGeometry()],
   ['TorusKnot args', 9, [1.6, 0.3, 30, 10, 3, 5], () => new THREE.TorusKnotGeometry(1.6, 0.3, 30, 10, 3, 5)],
   ['Lathe default points', 10, [3, 0, -0.5, 0.5, 0, 0, 0.5, 12, 0, PI * 2], () => new THREE.LatheGeometry()],
+  ['Lathe empty points', 10, [0, 12, 0, PI * 2], () => new THREE.LatheGeometry([])],
   ['Lathe args', 10, [4, 1, -1, 2, -0.5, 1.5, 0.5, 0.5, 1.5, 9, 0.4, 4.5], () => new THREE.LatheGeometry([new THREE.Vector2(1, -1), new THREE.Vector2(2, -0.5), new THREE.Vector2(1.5, 0.5), new THREE.Vector2(0.5, 1.5)], 9, 0.4, 4.5)],
   ['Polyhedron detail 0', 11, polyArgs(octaV, octaI, 2.5, 0), () => new THREE.PolyhedronGeometry(octaV, octaI, 2.5, 0)],
   ['Polyhedron detail 2', 11, polyArgs(octaV, octaI, 1.3, 2), () => new THREE.PolyhedronGeometry(octaV, octaI, 1.3, 2)],
@@ -115,7 +143,100 @@ const cases = [
   ['Wireframe polyhedron', 17, [13, 1.2, 0], () => new THREE.WireframeGeometry(new THREE.OctahedronGeometry(1.2, 0))],
 ]
 
-for (const [name, id, args, make] of cases) {
-  try { compare(name, dump(id, args), make()) } catch (err) { console.error('FAIL', name, err.message); process.exit(1) }
+function rawGeometry(positions, indices) {
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  if (indices) g.setIndex(indices)
+  return g
 }
-console.log(cases.length + ' shape cases match r188')
+const edgeVerts = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1]
+const rawEdgeCase = (name, indices, threshold = 1) => [name, 18, [threshold, 5, indices.length, ...edgeVerts, ...indices], () => new THREE.EdgesGeometry(rawGeometry(edgeVerts, indices), threshold)]
+const rawEdgeCases = [
+  rawEdgeCase('Edges singularity', [1, 1, 1]),
+  rawEdgeCase('Edges needle', [0, 0, 1]),
+  rawEdgeCase('Edges single triangle', [0, 1, 2]),
+  rawEdgeCase('Edges two flat triangles', [0, 1, 2, 0, 2, 3]),
+  rawEdgeCase('Edges two flat inverted', [0, 1, 2, 0, 3, 2]),
+  rawEdgeCase('Edges two non-coplanar', [0, 1, 2, 0, 4, 2]),
+  rawEdgeCase('Edges coplanar first', [0, 2, 3, 0, 1, 2, 0, 4, 2]),
+  rawEdgeCase('Edges tetrahedron', [0, 1, 2, 0, 1, 4, 0, 4, 2, 1, 2, 4]),
+]
+const groupedPositions = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
+const groupedIndices = [0, 1, 2, 0, 2, 3]
+const groupedCase = ['Wireframe grouped', 19, [4, 6, 2, ...groupedPositions, ...groupedIndices, 0, 3, 0, 3, 3, 1],
+  () => { const g = rawGeometry(groupedPositions, groupedIndices); g.addGroup(0, 3, 0); g.addGroup(3, 3, 1); return new THREE.WireframeGeometry(g) }]
+const defaultCases = [
+  ['Plane', 1, () => new THREE.PlaneGeometry()],
+  ['Sphere', 2, () => new THREE.SphereGeometry()],
+  ['Circle', 3, () => new THREE.CircleGeometry()],
+  ['Ring', 4, () => new THREE.RingGeometry()],
+  ['Cylinder', 5, () => new THREE.CylinderGeometry()],
+  ['Cone', 6, () => new THREE.ConeGeometry()],
+  ['Capsule', 7, () => new THREE.CapsuleGeometry()],
+  ['Torus', 8, () => new THREE.TorusGeometry()],
+  ['TorusKnot', 9, () => new THREE.TorusKnotGeometry()],
+  ['Lathe', 10, () => new THREE.LatheGeometry()],
+  ['Polyhedron', 11, () => new THREE.PolyhedronGeometry()],
+  ['Tetrahedron', 12, () => new THREE.TetrahedronGeometry()],
+  ['Octahedron', 13, () => new THREE.OctahedronGeometry()],
+  ['Icosahedron', 14, () => new THREE.IcosahedronGeometry()],
+  ['Dodecahedron', 15, () => new THREE.DodecahedronGeometry()],
+]
+
+const fromJsonCases = [
+  ['Plane', 1, () => THREE.PlaneGeometry.fromJSON({ width: 2.5, height: 3.5, widthSegments: 4, heightSegments: 5 })],
+  ['Sphere', 2, () => THREE.SphereGeometry.fromJSON({ radius: 2.25, widthSegments: 7, heightSegments: 5, phiStart: 0.3, phiLength: 4.2, thetaStart: 0.4, thetaLength: 2.1 })],
+  ['Circle', 3, () => THREE.CircleGeometry.fromJSON({ radius: 2.5, segments: 9, thetaStart: 0.7, thetaLength: 3.6 })],
+  ['Ring', 4, () => THREE.RingGeometry.fromJSON({ innerRadius: 1.2, outerRadius: 3.4, thetaSegments: 11, phiSegments: 3, thetaStart: 0.4, thetaLength: 4.4 })],
+  ['Cylinder', 5, () => THREE.CylinderGeometry.fromJSON({ radiusTop: 1.4, radiusBottom: 0.7, height: 2.6, radialSegments: 9, heightSegments: 4, openEnded: false, thetaStart: 0.3, thetaLength: 4.1 })],
+  ['Cone', 6, () => THREE.ConeGeometry.fromJSON({ radius: 1.7, height: 2.4, radialSegments: 11, heightSegments: 3, openEnded: false, thetaStart: 0.5, thetaLength: 4.0 })],
+  ['Capsule', 7, () => THREE.CapsuleGeometry.fromJSON({ radius: 0.7, height: 2.4, capSegments: 5, radialSegments: 12, heightSegments: 3 })],
+  ['Torus', 8, () => THREE.TorusGeometry.fromJSON({ radius: 2.2, tube: 0.55, radialSegments: 9, tubularSegments: 21, arc: 4.5, thetaStart: 0.4, thetaLength: 5.1 })],
+  ['TorusKnot', 9, () => THREE.TorusKnotGeometry.fromJSON({ radius: 1.6, tube: 0.3, tubularSegments: 30, radialSegments: 10, p: 3, q: 5 })],
+  ['Lathe', 10, () => THREE.LatheGeometry.fromJSON({ points: [new THREE.Vector2(1, -1), new THREE.Vector2(2, -0.5), new THREE.Vector2(1.5, 0.5), new THREE.Vector2(0.5, 1.5)], segments: 9, phiStart: 0.4, phiLength: 4.5 })],
+  ['Polyhedron', 11, () => THREE.PolyhedronGeometry.fromJSON({ vertices: octaV, indices: octaI, radius: 1.3, detail: 2 })],
+  ['Tetrahedron', 12, () => THREE.TetrahedronGeometry.fromJSON({ radius: 1.7, detail: 2 })],
+  ['Octahedron', 13, () => THREE.OctahedronGeometry.fromJSON({ radius: 2.1, detail: 1 })],
+  ['Icosahedron', 14, () => THREE.IcosahedronGeometry.fromJSON({ radius: 1.4, detail: 2 })],
+  ['Dodecahedron', 15, () => THREE.DodecahedronGeometry.fromJSON({ radius: 1.4, detail: 1 })],
+]
+
+let count = 0
+function run(label, fn) {
+  try { fn() } catch (err) { console.error('FAIL', label, err.message); process.exit(1) }
+  count++
+}
+
+for (const [name, id, args, make] of cases.concat(rawEdgeCases).concat([groupedCase])) run(name, () => compare(name, dump(id, args), make()))
+for (const [name, id, make] of defaultCases) run(name + ' defaults', () => compare(name + ' defaults', defaults(id), make()))
+for (const [name, id, make] of fromJsonCases) run(name + ' fromJSON', () => compare(name + ' fromJSON', fromJson(id), make()))
+
+// parameters
+const flatParams = p => {
+  if (Array.isArray(p.vertices)) return [p.vertices.length, p.indices.length, ...p.vertices, ...p.indices, p.radius, p.detail]
+  if (Array.isArray(p.points)) return [p.points.length, ...p.points.flatMap(v => [v.x, v.y]), p.segments, p.phiStart, p.phiLength]
+  return Object.entries(p).map(([, v]) => typeof v === 'boolean' ? (v ? 1 : 0) : v)
+}
+const paramCases = [
+  ['Plane', 1, new THREE.PlaneGeometry(2.5, 3.5, 4, 5).parameters],
+  ['Sphere', 2, new THREE.SphereGeometry(2.25, 7, 5, 0.3, 4.2, 0.4, 2.1).parameters],
+  ['Circle', 3, new THREE.CircleGeometry(2.5, 9, 0.7, 3.6).parameters],
+  ['Ring', 4, new THREE.RingGeometry(1.2, 3.4, 11, 3, 0.4, 4.4).parameters],
+  ['Cylinder', 5, new THREE.CylinderGeometry(1.4, 0.7, 2.6, 9, 4, false, 0.3, 4.1).parameters],
+  ['Capsule', 7, new THREE.CapsuleGeometry(0.7, 2.4, 5, 12, 3).parameters],
+  ['Torus', 8, new THREE.TorusGeometry(2.2, 0.55, 9, 21, 4.5, 0.4, 5.1).parameters],
+  ['TorusKnot', 9, new THREE.TorusKnotGeometry(1.6, 0.3, 30, 10, 3, 5).parameters],
+  ['Lathe', 10, new THREE.LatheGeometry([new THREE.Vector2(1, -1), new THREE.Vector2(2, -0.5), new THREE.Vector2(1.5, 0.5), new THREE.Vector2(0.5, 1.5)], 9, 0.4, 4.5).parameters],
+  ['Polyhedron', 11, new THREE.PolyhedronGeometry(octaV, octaI, 1.3, 2).parameters],
+  ['Edges', 16, { thresholdAngle: 30 }],
+]
+for (const [name, id, ref] of paramCases) {
+  run(name + ' parameters', () => {
+    const { n, out } = paramsOf(id)
+    const expected = flatParams(ref)
+    assert.ok(n >= expected.length, name + ' parameters too short: ' + n + ' < ' + expected.length)
+    for (let i = 0; i < expected.length; i++) close(out[i], expected[i], `${name} parameter[${i}]`)
+  })
+}
+
+console.log(count + ' shape cases match r188')
