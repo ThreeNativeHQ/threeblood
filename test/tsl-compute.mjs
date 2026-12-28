@@ -216,63 +216,75 @@ async function compare(bytes) {
     } catch (error) { failures.push(`${row.name}: ${error.message}`) }
     for (const problem of problems.splice(0)) failures.push(`${row.name}: ${problem}`)
   }
-  // A picture of particles whose place and color a compute shader wrote. Both programs read the same numbers.
-  try {
-    const COUNT = 16, SIZE = 64
-    const places = T.instancedArray(COUNT, 'vec4'), colors = T.instancedArray(COUNT, 'vec4')
+  // One picture from r188 and one from Blood with the same geometry and the same storage buffers.
+  async function picture(name, index, geometry, vertexNode, fragmentNode, count = 1, sources = {}) {
+    try {
+      const SIZE = 64
+      const material = new THREE.NodeMaterial()
+      material.vertexNode = vertexNode
+      material.fragmentNode = fragmentNode
+      const mesh = new THREE.Mesh(geometry, material)
+      mesh.count = count
+      mesh.frustumCulled = false
+      const target = new THREE.RenderTarget(SIZE, SIZE, { type: THREE.FloatType, depthBuffer: false })
+      renderer.setRenderTarget(target)
+      await renderer.renderAsync(new THREE.Scene().add(mesh), new THREE.PerspectiveCamera())
+      const expected = await renderer.readRenderTargetPixelsAsync(target, 0, 0, SIZE, SIZE)
+      const all = text(e.picture, index), [head, error] = all.split('\n', 2), layout = JSON.parse(head)
+      if (error) throw Error(error)
+      const shader = await module(all.slice(head.length + error.length + 2))
+      const upload = (data, usage) => {
+        const buffer = device.createBuffer({ size: data.byteLength, usage: usage | 0x8 })
+        device.queue.writeBuffer(buffer, 0, data)
+        return buffer
+      }
+      // The only uniforms here are matrices of an object at the origin.
+      const identity = new Float32Array(16).map((_, i) => i % 5 ? 0 : 1)
+      const layouts = [[], [], [], []], entries = [[], [], [], []]
+      for (const [group, binding, kind, visibility, slot, size, readOnly] of layout.bindings) {
+        if (kind !== 3 && size !== 64) throw Error(`unexpected binding of kind ${kind}`)
+        const buffer = kind === 3 ? upload(await renderer.getArrayBufferAsync(sources[layout.slots[slot]].value), 0x80) : upload(identity, 0x40)
+        layouts[group].push({ binding, visibility, buffer: { type: kind !== 3 ? 'uniform' : readOnly ? 'read-only-storage' : 'storage' } })
+        entries[group].push({ binding, resource: { buffer } })
+      }
+      const made = layouts.map(entries => device.createBindGroupLayout({ entries }))
+      const pipeline = device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: made }),
+        vertex: { module: shader, entryPoint: 'vertexMain', buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
+        fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format: 'rgba32float' }] },
+      })
+      const color = device.createTexture({ size: [SIZE, SIZE], format: 'rgba32float', usage: 0x10 | 1 })
+      const read = device.createBuffer({ size: SIZE * SIZE * 16, usage: 1 | 8 })
+      const encoder = device.createCommandEncoder()
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: color.createView(), loadOp: 'clear', storeOp: 'store' }] })
+      pass.setPipeline(pipeline)
+      made.forEach((layout, group) => pass.setBindGroup(group, device.createBindGroup({ layout, entries: entries[group] })))
+      pass.setVertexBuffer(0, upload(geometry.attributes.position.array, 0x20))
+      pass.setIndexBuffer(upload(geometry.index.array, 0x10), 'uint16')
+      pass.drawIndexed(geometry.index.count, count)
+      pass.end()
+      encoder.copyTextureToBuffer({ texture: color }, { buffer: read, bytesPerRow: SIZE * 16 }, [SIZE, SIZE])
+      device.queue.submit([encoder.finish()])
+      await read.mapAsync(1)
+      if (new Set(expected).size < 16) throw Error('the r188 picture is empty')
+      check(name, 'picture', read.getMappedRange().slice(0), expected.buffer, false)
+    } catch (error) { failures.push(`${name}: ${error.message}`) }
+    for (const problem of problems.splice(0)) failures.push(`${name}: ${problem}`)
+  }
+  // Particles whose place and color a compute shader wrote. Both programs read the same numbers.
+  {
+    const COUNT = 16, places = T.instancedArray(COUNT, 'vec4'), colors = T.instancedArray(COUNT, 'vec4')
     await renderer.computeAsync(T.Fn(() => {
       const i = T.float(T.instanceIndex)
       places.element(T.instanceIndex).assign(T.vec4(i.mod(4).mul(0.45).sub(0.7), i.div(4).floor().mul(0.45).sub(0.7), 0.5, 1))
       colors.element(T.instanceIndex).assign(T.vec4(i.div(16), i.mod(3).div(3), 0.25, 1))
     })().compute(COUNT))
-    const geometry = new THREE.PlaneGeometry(0.3, 0.3)
-    const material = new THREE.NodeMaterial()
-    material.vertexNode = T.vec4(places.element(T.instanceIndex).xyz.add(T.positionGeometry), 1)
-    material.fragmentNode = colors.element(T.instanceIndex)
-    const mesh = new THREE.Mesh(geometry, material)
-    mesh.count = COUNT
-    mesh.frustumCulled = false
-    const target = new THREE.RenderTarget(SIZE, SIZE, { type: THREE.FloatType, depthBuffer: false })
-    renderer.setRenderTarget(target)
-    await renderer.renderAsync(new THREE.Scene().add(mesh), new THREE.PerspectiveCamera())
-    const expected = await renderer.readRenderTargetPixelsAsync(target, 0, 0, SIZE, SIZE)
-    const all = text(e.particles), [head, error] = all.split('\n', 2), layout = JSON.parse(head)
-    if (error) throw Error(error)
-    const shader = await module(all.slice(head.length + error.length + 2))
-    const buffers = []
-    for (const [, , , , slot] of storageBindings(layout)) {
-      const words = await renderer.getArrayBufferAsync((layout.slots[slot] === 2147483664 ? places : colors).value)
-      const buffer = device.createBuffer({ size: words.byteLength, usage: 0x80 | 0x8 })
-      device.queue.writeBuffer(buffer, 0, words)
-      buffers.push({ buffer, slot })
-    }
-    const upload = (array, usage) => {
-      const buffer = device.createBuffer({ size: array.byteLength, usage: usage | 0x8 })
-      device.queue.writeBuffer(buffer, 0, array)
-      return buffer
-    }
-    const groups = bindGroup(layout, buffers)
-    const pipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: groups.map(g => g.layout) }),
-      vertex: { module: shader, entryPoint: 'vertexMain', buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
-      fragment: { module: shader, entryPoint: 'fragmentMain', targets: [{ format: 'rgba32float' }] },
-    })
-    const color = device.createTexture({ size: [SIZE, SIZE], format: 'rgba32float', usage: 0x10 | 1 })
-    const read = device.createBuffer({ size: SIZE * SIZE * 16, usage: 1 | 8 })
-    const encoder = device.createCommandEncoder()
-    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: color.createView(), loadOp: 'clear', storeOp: 'store' }] })
-    pass.setPipeline(pipeline)
-    groups.forEach(g => pass.setBindGroup(g.group, g.value))
-    pass.setVertexBuffer(0, upload(geometry.attributes.position.array, 0x20))
-    pass.setIndexBuffer(upload(geometry.index.array, 0x10), 'uint16')
-    pass.drawIndexed(geometry.index.count, COUNT)
-    pass.end()
-    encoder.copyTextureToBuffer({ texture: color }, { buffer: read, bytesPerRow: SIZE * 16 }, [SIZE, SIZE])
-    device.queue.submit([encoder.finish()])
-    await read.mapAsync(1)
-    if (new Set(expected).size < 16) throw Error('the r188 picture is empty')
-    check('particles', 'picture', read.getMappedRange().slice(0), expected.buffer, false)
-  } catch (error) { failures.push(`particles: ${error.message}`) }
-  for (const problem of problems.splice(0)) failures.push(`particles: ${problem}`)
+    await picture('particles', 0, new THREE.PlaneGeometry(0.3, 0.3), T.vec4(places.element(T.instanceIndex).xyz.add(T.positionGeometry), 1),
+      colors.element(T.instanceIndex), COUNT, { 2147483664: places, 2147483665: colors })
+  }
+  // Vertices at different distances: the direction is normalized before and after the interpolation.
+  const uneven = new THREE.PlaneGeometry(1, 1)
+  uneven.attributes.position.array.set([-0.9, 0.9, 3, 0.2, 0.8, 0.1, -0.3, -0.2, 0.4, 0.9, -0.9, 2])
+  await picture('equirectDefault', 1, uneven, T.vec4(T.positionGeometry.xy, 0.5, 1), T.vec4(T.equirectUV(), 0, 1))
   return { failures, lines, rows: rows.length, selfcheck }
 }

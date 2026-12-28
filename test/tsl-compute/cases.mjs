@@ -46,10 +46,7 @@ export function cases(T, data) {
       const u = unpackNormal(v.xy)
       return vec4(e, u.z, u.x)
     },
-    unpackOctahedral: () => Fn(() => {
-      const v = direction().normalize()
-      return vec4(unpackOctahedralToNormal(packNormalToOctahedral(v)), 1)
-    })(),
+    unpackOctahedral: () => vec4(unpackOctahedralToNormal(packNormalToOctahedral(direction().normalize())), 1),
     remap: () => {
       const f = seed()
       return vec4(remap(f, 0, 10), remap(f, 0, 10, 5, 7), remap(f, 0, 10, 0, 1, true), remapClamp(f, 0, 10))

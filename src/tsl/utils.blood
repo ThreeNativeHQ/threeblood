@@ -38,12 +38,13 @@ pub fn packNormalToOctahedral<X: IntoNode>(normal: X) -> Node {
     v.z().lessThan(0f64).select(oneMinus(p.yx().abs()).mul(signNotZero), p)
 }
 pub fn unpackOctahedralToNormal<X: IntoNode>(encoded: X) -> Node {
+    // Expressions without assign(), so that a graph without Fn() can call it.
     let e = encoded.node()
-    let normal = vec3(e, oneMinus(e.x().abs()).sub(e.y().abs())).toVar()
-    let t = normal.z().mul(-1f64).max(0f64).toVar()
-    normal.x().addAssign(normal.x().greaterThanEqual(0f64).select(t.mul(-1f64), t))
-    normal.y().addAssign(normal.y().greaterThanEqual(0f64).select(t.mul(-1f64), t))
-    normal.normalize()
+    let z = oneMinus(e.x().abs()).sub(e.y().abs())
+    let t = z.mul(-1f64).max(0f64)
+    let x = e.x().add(e.x().greaterThanEqual(0f64).select(t.mul(-1f64), t))
+    let y = e.y().add(e.y().greaterThanEqual(0f64).select(t.mul(-1f64), t))
+    vec3(x, y, z).normalize()
 }
 pub fn unpackNormal<X: IntoNode>(xy: X) -> Node {
     let v = xy.node()
@@ -85,8 +86,9 @@ pub fn spherizeUV<A: IntoNode, B: IntoNode>(uv: A, strength: B, center: Node = N
 }
 
 // ---------- equirect ----------
+// The default is r188 positionWorldDirection: normalized at each vertex and again after the interpolation.
 pub fn equirectUV(direction: Node = NONE) -> Node {
-    let d = if direction == NONE { modelWorldMatrix.mul(vec4(positionLocal, num(0.0))).xyz().normalize() } else { direction }
+    let d = if direction == NONE { modelWorldMatrix.mul(vec4(positionLocal, num(0.0))).xyz().normalize().toVarying().normalize() } else { direction }
     let u = call2("atan2", d.z(), d.x()).mul(0.15915494309189535f64).add(0.5f64)
     let v = call1("asin", d.y().clamp(num(-1.0), num(1.0))).mul(0.3183098861837907f64).add(0.5f64)
     vec2(u, v)
