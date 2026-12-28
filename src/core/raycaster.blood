@@ -162,11 +162,12 @@ priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, 
     let _ = local.applyMatrix4(inverse)
     let skinned = hasState(object, SKINNED)
     let bones: Vec<Matrix4> = if skinned { rayRigBones(object) } else { Vec.new() }
+    let bindInverse = if skinned { object.bindMatrixInverse().get() } else { inverse }
     if loaded(geometry) is .Some(data) {
         let range = geometry.drawRange()
-        data.edit { g => rayLoaded(g, range, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
+        data.edit { g => rayLoaded(g, range, skinned, bones, bindInverse, local, raycaster, world, object, materialSide, mut intersects) }
     } else {
-        rayAttributes(geometry, local, raycaster, world, object, materialSide, mut intersects)
+        rayAttributes(geometry, skinned && geometry.hasSkin(), local, raycaster, world, object, materialSide, mut intersects)
     }
 }
 
@@ -179,8 +180,7 @@ priv fn rayNormal(words: [u32], i: u64, stride: u64) -> Vector3 {
     Vector3.new(rayFloat(words,i*stride+3), rayFloat(words,i*stride+4), rayFloat(words,i*stride+5))
 }
 
-// r188 SkinnedMesh.applyBoneTransform with GLTFLoader's bindMatrix: bones hold bone.matrixWorld * inverseBind,
-// and inverse is the inverse matrixWorld that r188's SkinnedMesh keeps in bindMatrixInverse.
+// r188 Object3D.applyBoneTransform: bones hold bone.matrixWorld * inverseBind * bindMatrix, and inverse is bindMatrixInverse.
 priv fn raySkinVertex(local: Vector3, w: f64, words: [u32], i: u64, bones: Vec<Matrix4>, inverse: Matrix4) -> Vector3 {
     let sum = Vector3 {}
     let packed = words[i*11+6]
@@ -195,21 +195,26 @@ priv fn raySkinVertex(local: Vector3, w: f64, words: [u32], i: u64, bones: Vec<M
     rayTransform(inverse, sum, w)
 }
 
-// One matrix of bone.matrixWorld * inverseBind per joint, in joint slot order.
+// One matrix of bone.matrixWorld * inverseBind * bindMatrix per joint, in joint slot order.
 priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
     let bones: Vec<Matrix4> = Vec.new()
-    if nodeRig(object) is .Some(handle) {
-        handle.edit { rig => rig.skeleton.edit { skeleton =>
-            let inverse = Matrix4.new()
-            for slot: u64 in 0..rig.bones.len() {
-                let matrix = Matrix4.new()
-                if rig.bones[slot] is .Some(bone) {
-                    for j: u64 in 0..16 { inverse.elements[j] = skeleton.inverses[slot*16+j] }
-                    let _ = matrix.multiplyMatrices(bone.matrixWorld().get(), inverse)
-                }
-                bones.push(matrix)
+    if object.hasSkeleton() {
+        let skeleton = object.skeleton()
+        let list = skeleton.bones()
+        let inverses = skeleton.boneInverses()
+        let bind = object.bindMatrix().get()
+        let slot: u64 = 0
+        while slot < list.len() {
+            let matrix = Matrix4.new()
+            let bone = list[slot]
+            if bone.generation != 0 && slot < inverses.len() {
+                let posed = Matrix4.new()
+                let _ = posed.multiplyMatrices(bone.matrixWorld().get(), inverses[slot])
+                let _ = matrix.multiplyMatrices(posed, bind)
             }
-        } }
+            bones.push(matrix)
+            slot += 1
+        }
     }
     bones
 }
@@ -263,12 +268,18 @@ priv fn rayCornerUv(attribute: Option<BufferAttribute>, i: u32) -> Vector2 {
     if attribute is .Some(a) { Vector2.new(a.getX(at), a.getY(at)) } else { Vector2 {} }
 }
 
+// r188 SkinnedMesh.getVertexPosition.
+priv fn rayPosed(mesh: Object3D, index: u64) -> Vector3 {
+    let v = Object3D.applyBoneTransform(mesh, index, mut vertexAt(mesh, index))
+    Vector3.new(v.x, v.y, v.z)
+}
+
 // r188 Mesh.raycast: the bounding sphere, the bounding box if the app computed it, then the triangles of the draw range.
 // A hit on a geometry without normals or uvs has zeros there, and undefined in r188.
-priv fn rayAttributes(geometry: BufferGeometry, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
+priv fn rayAttributes(geometry: BufferGeometry, skinned: bool, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
     let position = geometry.getAttribute("position")
     if position is .None { return }
-    let sphere = rayGeometrySphere(geometry, false, object)
+    let sphere = rayGeometrySphere(geometry, skinned, object)
     let _ = sphere.applyMatrix4(world)
     let ray = raycaster.ray
     let _ = ray.recast(raycaster.near)
@@ -278,7 +289,7 @@ priv fn rayAttributes(geometry: BufferGeometry, local: Ray, raycaster: Raycaster
         let reach = raycaster.far-raycaster.near
         if ray.origin.distanceToSquared(near) > reach*reach { return }
     }
-    if geometry.boundingBox() is .Some(box) && !local.intersectsBox(box) { return }
+    if !skinned && geometry.boundingBox() is .Some(box) && !local.intersectsBox(box) { return }
     let normal = geometry.getAttribute("normal")
     let uv = geometry.getAttribute("uv")
     let index = geometry.getIndex()
@@ -290,8 +301,9 @@ priv fn rayAttributes(geometry: BufferGeometry, local: Ray, raycaster: Raycaster
     while i+2.0 < end {
         let c = [i.to_u32(), i.to_u32()+1, i.to_u32()+2]
         if index is .Some(list) { for k: u64 in 0..3 { c[k] = list.getX(i+k.to_f64()).to_u32() } }
-        rayTriangleHit(object, world, raycaster, local, c[0], c[1], c[2], (i/3.0).to_u64(),
-            rayCorner(position, c[0]), rayCorner(position, c[1]), rayCorner(position, c[2]),
+        let p = [rayCorner(position, c[0]), rayCorner(position, c[1]), rayCorner(position, c[2])]
+        if skinned { for k: u64 in 0..3 { p[k] = rayPosed(object, c[k].to_u64()) } }
+        rayTriangleHit(object, world, raycaster, local, c[0], c[1], c[2], (i/3.0).to_u64(), p[0], p[1], p[2],
             rayCorner(normal, c[0]), rayCorner(normal, c[1]), rayCorner(normal, c[2]),
             rayCornerUv(uv, c[0]), rayCornerUv(uv, c[1]), rayCornerUv(uv, c[2]), materialSide, mut intersects)
         i += 3.0
@@ -358,7 +370,7 @@ pub fn Object3D.intersectsFrustum(object: Object3D, frustum: Frustum) -> bool {
     frustum.intersectsObject(ObjectSphere { sphere: world })
 }
 
-// r188 geometry.boundingSphere, or SkinnedMesh.computeBoundingSphere for a skinned mesh, in local space.
+// r188 geometry.boundingSphere, or Object3D.computeBoundingSphere for a skinned mesh, in local space.
 priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Object3D) -> Sphere {
     if loaded(geometry) is .Some(data) {
         return data.edit { g =>
@@ -367,8 +379,7 @@ priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Objec
             let count = words.len / stride
             if skinned {
                 let bones = rayRigBones(object)
-                let inverse = object.matrixWorld().get()
-                let _ = inverse.invert()
+                let inverse = object.bindMatrixInverse().get()
                 let sphere = Sphere.new()
                 for i: u64 in 0..count {
                     let _ = sphere.expandByPoint(raySkinVertex(rayPosition(words,i,stride), 1.0, words, i, bones, inverse))
@@ -387,6 +398,11 @@ priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Objec
                 rayCenterRadius(min, max, words, stride, count)
             }
         }
+    }
+    if skinned && geometry.hasSkin() {
+        let sphere = Sphere.new()
+        for i: u64 in 0..vertexCount(object) { let _ = sphere.expandByPoint(rayPosed(object, i)) }
+        return sphere
     }
     let sphere = drawnSphere(geometry)
     Sphere { center: sphere.center, radius: sphere.radius }

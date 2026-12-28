@@ -119,8 +119,11 @@ pub fn BoxGeometry.fromJSON(data: BoxGeometryParameters) -> BufferGeometry {
 
 priv fn push(mut out: Vec<u32>, value: f64) { out.push(value.to_f32().to_bits()) }
 
-// What the renderer uploads: 6 words for each vertex from `from` to `end`, the position and the normal.
-fn BufferGeometry.vertexWords(geometry: BufferGeometry, from: u64, end: u64) -> Vec<u32> {
+// True when a skinned mesh can take its bones from the attributes.
+fn BufferGeometry.hasSkin(geometry: BufferGeometry) -> bool { geometry.getAttribute("skinIndex") is .Some(_) && geometry.getAttribute("skinWeight") is .Some(_) }
+// What the renderer uploads: 6 words for each vertex from `from` to `end`, the position and the normal. A skinned vertex
+// has 5 more: 4 joint bytes and 4 weights.
+fn BufferGeometry.vertexWords(geometry: BufferGeometry, from: u64, end: u64, skinned: bool) -> Vec<u32> {
     let out: Vec<u32> = []
     if geometry.getAttribute("position") is .Some(position) {
         let normal = geometry.getAttribute("normal")
@@ -129,6 +132,17 @@ fn BufferGeometry.vertexWords(geometry: BufferGeometry, from: u64, end: u64) -> 
             for value in [position.getX(at), position.getY(at), position.getZ(at)] { push(mut out, value) }
             if normal is .Some(n) { for value in [n.getX(at), n.getY(at), n.getZ(at)] { push(mut out, value) } }
             else { for value in [0.0f64, 0.0, 1.0] { push(mut out, value) } }
+            if skinned && geometry.getAttribute("skinIndex") is .Some(joints) && geometry.getAttribute("skinWeight") is .Some(weights) {
+                let word = 0u32
+                for k: u32 in 0..4 {
+                    // ponytail: 256 bones for each mesh, as in the glTF loader. Use 16-bit joints when a model needs more.
+                    let joint = joints.getComponent(at, k.to_f64()).to_u32()
+                    assert joint < 256
+                    word |= joint << (k*8)
+                }
+                out.push(word)
+                for k: u64 in 0..4 { push(mut out, weights.getComponent(at, k.to_f64())) }
+            }
         }
     }
     out
