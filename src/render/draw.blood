@@ -154,7 +154,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let z = c.geometries[g].z
     let radius = c.geometries[g].radius
     if state & INSTANCED != 0 && state & CULLED != 0 {
-        let sphere = instanceSphere(nodeAt(index), x, y, z, radius)
+        let sphere = instanceSphere(nodeAt(index))
         x = sphere[0]
         y = sphere[1]
         z = sphere[2]
@@ -272,33 +272,11 @@ fn GpuCache.ownMaterial(mut c: GpuCache, node: Object3D, material: Material) -> 
     extra(node).edit { e => e.own = own+1 }
     own
 }
-// A sphere around all instances: mesh.boundingSphere, which the first draw makes as in r188. r188 keeps it until the app
-// calls computeBoundingSphere(). Culling also follows needsUpdate here, so a moved instance stays in the picture.
-priv fn instanceSphere(node: Object3D, x: f64, y: f64, z: f64, radius: f64) -> [f64; 4] {
+// mesh.boundingSphere. As in r188 the first draw makes it, and it stays until the app sets it or calls computeBoundingSphere().
+priv fn instanceSphere(node: Object3D) -> [f64; 4] {
     let part = partOf(node, INSTANCED)
-    let count = node.count()
-    if get64(part+160) == 0 {
-        node.computeBoundingSphere()
-        if get64(part+24) == 1 { put64(part+24, 2) }
-    }
-    if get64(part+24) == 1 || get64(part+152) != count.to_u64()+1 {
-        let box = Box3.new()
-        let m = Matrix4.new()
-        let reach = 0.0f64
-        for i: u32 in 0..count {
-            node.getMatrixAt(i, mut m)
-            let center = Vector3.new(x, y, z)
-            center.applyMatrix4(m)
-            box.expandByPoint(center)
-            let e = m.elements
-            reach = std.f64.max(reach, std.f64.max(e[0]*e[0]+e[1]*e[1]+e[2]*e[2], std.f64.max(e[4]*e[4]+e[5]*e[5]+e[6]*e[6], e[8]*e[8]+e[9]*e[9]+e[10]*e[10])))
-        }
-        let half = Vector3.new((box.max.x-box.min.x)*0.5, (box.max.y-box.min.y)*0.5, (box.max.z-box.min.z)*0.5)
-        std.web.store<[f64; 4]>(part+120, [(box.max.x+box.min.x)*0.5, (box.max.y+box.min.y)*0.5, (box.max.z+box.min.z)*0.5, half.length()+radius*std.f64.sqrt(reach)])
-        put64(part+152, count.to_u64()+1)
-        if get64(part+24) == 1 { put64(part+24, 2) }
-    }
-    std.web.load<[f64; 4]>(part+120)
+    if get64(part+160) == 0 { node.computeBoundingSphere() }
+    std.web.load<[f64; 4]>(part+168)
 }
 
 // ---------- order ----------

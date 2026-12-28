@@ -1463,6 +1463,11 @@ const flatCatmullPath = () => new THREE.CatmullRomCurve3([
   const extrudeEngine = await freshEngine()
   assert.throws(() => extrudeEngine.owned_extrude_disposed(), /ThreeBlood: the app used a disposed object/, 'the default Shape of a disposed ExtrudeGeometry traps')
 
+  for (const which of [0, 1]) {
+    const engine = await freshEngine()
+    assert.throws(() => engine.missing_shape(which), /ThreeBlood/, 'fromJSON() stops for a shape that is not there')
+  }
+
   const engine = await freshEngine()
   const cap = 64
   const out = engine.blood_alloc(cap * 8, 8)
@@ -1527,6 +1532,8 @@ pub fn animate(mut app: App, time: f64) {
     }
     if app.count == 5 { app.many.setMatrixAt(0, three.Matrix4.new()) }
     if app.count == 6 { app.many.computeBoundingSphere() }
+    if app.count == 7 { app.many.boundingSphere = .Some(three.Sphere.new(three.Vector3.new(100.0, 0.0, 0.0), 1.0)); app.many.instanceMatrix.needsUpdate = true }
+    if app.count == 8 { app.many.boundingSphere = .None }
     app.renderer.render(app.scene, app.camera)
 }
 pub fn resize(mut app: App, width: f64, height: f64) {
@@ -1562,7 +1569,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {
         const app = await open(64, 64, 0)
         const exec = executor(device, canvas, app.memory, app.push, text => errors.push(text))
         const frames = []
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 8; i++) {
           const before = { ...buffers }
           await exec.execute(app.frame(i * 16))
           await device.queue.onSubmittedWorkDone()
@@ -1584,6 +1591,8 @@ pub fn resize(mut app: App, width: f64, height: f64) {
       assert.equal(result.frames[3].live, result.frames[2].live, 'a steady frame leaks no GPU buffers')
       assert.equal(result.frames[4].draws, 1, 'an instanced mesh keeps its bounding sphere, as in r188')
       assert.equal(result.frames[5].draws, 2, 'computeBoundingSphere() brings the edited instanced mesh into view')
+      assert.equal(result.frames[6].draws, 1, 'the sphere that the app sets stays, also after new matrices')
+      assert.equal(result.frames[7].draws, 2, 'without a sphere the next draw makes one')
     })
   } finally {
     rmSync(cwd, { recursive: true, force: true })
