@@ -232,7 +232,7 @@ priv enum Cached {
 priv struct ParserCacheEntry { key: str = "", value: Cached = Cached.Node { node: Object3D {} } }
 
 // An association inside the parser: kind 1 node, 2 material, 3 texture.
-priv struct Association { kind: u32 = 0, id: u32 = 0, name: str = "", reference: GLTFReference = GLTFReference {} }
+priv struct Association { kind: u32 = 0, id: u32 = 0, name: str = "", present: bool = true, reference: GLTFReference = GLTFReference {} }
 
 priv struct NameCount { name: str = "", count: u64 = 0 }
 
@@ -442,8 +442,9 @@ priv fn sanitizeNodeName(name: str) -> str {
     let out = ""
     for i: u64 in 0..name.len {
         let c = std.text.byte(name, i)
-        if c == 46u8 || c == 91u8 || c == 93u8 || c == 47u8 || c == 92u8 || c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { out.push_byte(95u8) }
-        else { out.push_byte(c) }
+        let whitespace = c == 32u8 || c == 9u8 || c == 10u8 || c == 11u8 || c == 12u8 || c == 13u8
+        let reserved = c == 91u8 || c == 93u8 || c == 46u8 || c == 58u8 || c == 47u8
+        if whitespace { out.push_byte(95u8) } else if !reserved { out.push_byte(c) }
     }
     out
 }
@@ -570,8 +571,8 @@ pub struct GLTFLoader {
     priv crossOriginValue: str = "anonymous"
     priv credentials: bool = false
     priv headers: std.json.Value = std.json.Value.Null
-    priv priorityValue: str = ""
-    priv cacheName: str = ""
+    priv priorityValue: str = "auto"
+    priv cacheName: str = "default"
     priv dracoInstance: Option<Loader> = .None
     priv ktx2Instance: Option<Loader> = .None
     priv meshoptInstance: Option<Loader> = .None
@@ -630,41 +631,45 @@ pub fn GLTFLoader.unregister(mut loader: GLTFLoader, callback: GLTFLoaderPlugin)
     loader.clone()
 }
 
-fn gltfFileArrived(bytes: Vec<u8>) {
-    let active = gltfStore().edit { s =>
+priv fn takePendingLoad() -> Option<PendingLoad> {
+    gltfStore().edit { s =>
         let at: u64 = 0
         let found = false
         for i: u64 in 0..s.pending.len() {
             if !found && s.pending[i].active { at = i; found = true }
         }
-        if found { .Some(s.pending.try_remove(at)) } else { .None }
+        if found { return s.pending.try_remove(at) }
+        .None
     }
-    let entry = active ?? return
-    let loader = entry.loader.clone()
-    let made = try parseDocument(loader, bytes.view_of(), entry.resourcePath)
-    if made is .Ok(gltf) {
-        if entry.onLoad is .Some(done) { done(gltf) }
-        entry.manager.itemEnd(entry.url)
-    } else if made is .Err(error) {
-        if entry.onError is .Some(report) { report(assetErrorText(error)) }
-        entry.manager.itemError(entry.url)
-        entry.manager.itemEnd(entry.url)
+}
+
+fn gltfFileArrived(bytes: Vec<u8>) {
+    match takePendingLoad() {
+        .None => {}
+        .Some(entry) => {
+            let loader = entry.loader.clone()
+            let made = try parseDocument(loader, bytes.view_of(), entry.resourcePath)
+            if made is .Ok(gltf) {
+                if entry.onLoad is .Some(done) { done(gltf) }
+                entry.manager.itemEnd(entry.url)
+            } else if made is .Err(error) {
+                if entry.onError is .Some(report) { report(assetErrorText(error)) }
+                entry.manager.itemError(entry.url)
+                entry.manager.itemEnd(entry.url)
+            }
+        }
     }
 }
 
 fn gltfLoadFailed(text: str) {
-    let active = gltfStore().edit { s =>
-        let at: u64 = 0
-        let found = false
-        for i: u64 in 0..s.pending.len() {
-            if !found && s.pending[i].active { at = i; found = true }
+    match takePendingLoad() {
+        .None => {}
+        .Some(entry) => {
+            if entry.onError is .Some(report) { report(text) }
+            entry.manager.itemError(entry.url)
+            entry.manager.itemEnd(entry.url)
         }
-        if found { .Some(s.pending.try_remove(at)) } else { .None }
     }
-    let entry = active ?? return
-    if entry.onError is .Some(report) { report(text) }
-    entry.manager.itemError(entry.url)
-    entry.manager.itemEnd(entry.url)
 }
 
 // r188 GLTFLoader.load. The host fetches the file; onLoad receives the GLTF when its bytes arrive.
@@ -673,9 +678,10 @@ pub fn GLTFLoader.load(loader: GLTFLoader, url: str, onLoad: Option<fn(GLTF) -> 
     let resourcePath = if loader.resourcePath().len != 0 {
         loader.resourcePath()
     } else if loader.path().len != 0 {
-        LoaderUtils.resolveURL(LoaderUtils.extractUrlBase(url), loader.path())
+        let baseUrl = LoaderUtils.extractUrlBase(url).clone()
+        LoaderUtils.resolveURL(baseUrl, loader.path())
     } else {
-        LoaderUtils.extractUrlBase(url)
+        LoaderUtils.extractUrlBase(url).clone()
     }
     manager.itemStart(url)
     gltfStore().edit { s =>
@@ -717,18 +723,19 @@ pub fn GLTFParser.new(json: GLB = GLB {}, options: GLTFOptions = GLTFOptions {})
 priv fn setupParserLoaders(parser: GLTFParser) {
     editParser(parser) { s =>
         let manager = s.options.manager
+        let managerOpt: Option<LoadingManager> = if manager.index != 0u32 { .Some(manager) } else { .None }
         let priority = s.options.priority.clone()
         let cache = s.options.cache.clone()
         let crossOrigin = s.options.crossOrigin.clone()
         let withCredentials = s.options.withCredentials
         let requestHeader = s.options.requestHeader.clone()
-        let textureLoader = ImageBitmapLoader.new(.Some(manager))
+        let textureLoader = ImageBitmapLoader.new(managerOpt)
         let _ = textureLoader.setPriority(priority.clone())
         let _ = textureLoader.setCache(cache.clone())
         let _ = textureLoader.setCrossOrigin(crossOrigin)
         let _ = textureLoader.setWithCredentials(withCredentials)
         let _ = textureLoader.setRequestHeader(requestHeader.clone())
-        let fileLoader = FileLoader.new(.Some(manager))
+        let fileLoader = FileLoader.new(managerOpt)
         let _ = fileLoader.setPriority(priority)
         let _ = fileLoader.setCache(cache)
         let _ = FileLoader.setResponseType(fileLoader, "arraybuffer")
@@ -780,8 +787,6 @@ priv fn parseDocument(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails {
     if hasBinary {
         if doc.buffers.len() != 0 && doc.buffers[0].uri is .Some(_) { fail .Unsupported }
         buffers.push(.Some(decoded.binary.clone()))
-    } else if doc.buffers.len() != 0 {
-        buffers.push(.None)
     }
     for i: u64 in 0..doc.buffers.len() {
         if i == 0u64 && hasBinary { continue }
@@ -803,6 +808,7 @@ priv fn parseDocument(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails {
     }
     let parser = newParser(move ParserState { json: doc.clone(), options: options.clone(), buffers })
     setupParserLoaders(parser)
+    if hasBinary { addParserExtension(parser, "KHR_binary_glTF") }
     let _ = parser.fileLoader().setRequestHeader(loader.requestHeader())
     editParser(parser) { s => s.dracoLoader = loader.dracoLoader() }
     let made = try finishDocument(loader, parser, doc)
@@ -1086,7 +1092,9 @@ priv fn assocIndex(s: ParserState, kind: u32, id: u32) -> Option<u64> {
 priv fn assocGetRaw(parser: GLTFParser, kind: u32, id: u32) -> Option<GLTFReference> {
     let out: Option<GLTFReference> = .None
     editParser(parser) { s =>
-        if assocIndex(s, kind, id) is .Some(at) { out = .Some(s.associations[at].reference) }
+        if assocIndex(s, kind, id) is .Some(at) {
+            if s.associations[at].present { out = .Some(s.associations[at].reference) }
+        }
     }
     out
 }
@@ -1099,6 +1107,7 @@ priv fn assocPut(parser: GLTFParser, kind: u32, id: u32, name: str, reference: G
     editParser(parser) { s =>
         if assocIndex(s, kind, id) is .Some(at) {
             s.associations[at].reference = reference
+            s.associations[at].present = true
             s.associations[at].name = name.clone()
             return
         }
@@ -1114,6 +1123,17 @@ priv fn assocPutMaterial(parser: GLTFParser, material: Material, reference: GLTF
 }
 priv fn assocPutTexture(parser: GLTFParser, texture: Texture, reference: GLTFReference) {
     assocPut(parser, 3u32, texture.id(), texture.name(), reference)
+}
+// r188 assignTexture sets the new texture key even when the old texture had no association.
+priv fn assocPutTextureAbsent(parser: GLTFParser, texture: Texture) {
+    editParser(parser) { s =>
+        if assocIndex(s, 3u32, texture.id()) is .Some(at) {
+            s.associations[at].present = false
+            s.associations[at].name = texture.name()
+            return
+        }
+        s.associations.push(Association { kind: 3u32, id: texture.id(), name: texture.name(), present: false })
+    }
 }
 priv fn assocGetByNode(parser: GLTFParser, node: Object3D) -> Option<GLTFReference> { assocGetRaw(parser, 1u32, node.id()) }
 priv fn assocGetByMaterial(parser: GLTFParser, material: Material) -> Option<GLTFReference> { assocGetRaw(parser, 2u32, material.id()) }
@@ -1132,10 +1152,15 @@ pub fn GLTFAssociations.set(a: GLTFAssociations, key: AssocKey, reference: GLTFR
     else if key is AssocKey.Texture { texture } { assocPutTexture(a.parser, texture, reference) }
 }
 
+priv fn assocHasRaw(parser: GLTFParser, kind: u32, id: u32) -> bool {
+    let found = false
+    editParser(parser) { s => if assocIndex(s, kind, id) is .Some(_) { found = true } }
+    found
+}
 pub fn GLTFAssociations.has(a: GLTFAssociations, key: AssocKey) -> bool {
-    if key is AssocKey.Node { node } { return assocGetRaw(a.parser, 1u32, node.id()) is .Some(_) }
-    if key is AssocKey.Material { material } { return assocGetRaw(a.parser, 2u32, material.id()) is .Some(_) }
-    if key is AssocKey.Texture { texture } { return assocGetRaw(a.parser, 3u32, texture.id()) is .Some(_) }
+    if key is AssocKey.Node { node } { return assocHasRaw(a.parser, 1u32, node.id()) }
+    if key is AssocKey.Material { material } { return assocHasRaw(a.parser, 2u32, material.id()) }
+    if key is AssocKey.Texture { texture } { return assocHasRaw(a.parser, 3u32, texture.id()) }
     false
 }
 
@@ -1179,6 +1204,13 @@ priv fn depScene(parser: GLTFParser, index: u64) -> Object3D fails { AssetError 
 pub fn loadDependencyNode(parser: GLTFParser, index: u64) -> Object3D fails { AssetError } {
     let key = indexKey("node", index)
     if cacheGet(parser, key) is .Some(Cached.Node { node }) { return node }
+    let plugins = editParser(parser) { s => s.plugins.clone() }
+    for i: u64 in 0..plugins.len() {
+        if plugins[i].loadNode is .Some(hook) {
+            let got: Option<Object3D> = hook(parser, index)
+            if got is .Some(node) { cachePut(parser, key, Cached.Node { node }); return node }
+        }
+    }
     let node = loadNodeFull(parser, index)?
     cachePut(parser, key, Cached.Node { node })
     node
@@ -1217,6 +1249,13 @@ priv fn depMaterial(parser: GLTFParser, index: u64) -> Material fails { AssetErr
 priv fn depTexture(parser: GLTFParser, index: u64) -> Texture fails { AssetError } {
     let key = indexKey("texture", index)
     if cacheGet(parser, key) is .Some(Cached.Texture { texture }) { return texture }
+    let plugins = editParser(parser) { s => s.plugins.clone() }
+    for i: u64 in 0..plugins.len() {
+        if plugins[i].loadTexture is .Some(hook) {
+            let got: Option<Texture> = hook(parser, index)
+            if got is .Some(texture) { cachePut(parser, key, Cached.Texture { texture }); return texture }
+        }
+    }
     let texture = loadTextureIndex(parser, index)?
     cachePut(parser, key, Cached.Texture { texture })
     texture
@@ -1318,7 +1357,7 @@ pub fn GLTFParser.getDependency(parser: GLTFParser, type: str, index: u64) -> GL
         }
     }
     if type == "light" { return .Light { light: depLight(parser, index)? } }
-    let message = "THREE.GLTFLoader: Unknown type: "
+    let message = "Unknown type: "
     message.push(type)
     fail gltfMessage(message)
 }
@@ -1362,7 +1401,7 @@ priv fn loadBufferViewIndex(parser: GLTFParser, index: u64) -> Vec<u8> fails { A
 }
 
 pub fn GLTFParser.loadBufferView(parser: GLTFParser, bufferViewIndex: u64) -> Vec<u8> fails { AssetError } {
-    depBufferView(parser, bufferViewIndex)
+    depBufferView(parser, bufferViewIndex)?
 }
 
 // ---------- accessors ----------
@@ -1553,7 +1592,7 @@ priv fn loadAccessorIndex(parser: GLTFParser, accessorIndex: u64) -> BufferAttri
 }
 
 pub fn GLTFParser.loadAccessor(parser: GLTFParser, accessorIndex: u64) -> BufferAttribute fails { AssetError } {
-    depAccessor(parser, accessorIndex)?
+    loadAccessorIndex(parser, accessorIndex)?
 }
 
 // ---------- textures ----------
@@ -1733,7 +1772,7 @@ priv fn loadTextureIndex(parser: GLTFParser, textureIndex: u64) -> Texture fails
 }
 
 pub fn GLTFParser.loadTexture(parser: GLTFParser, textureIndex: u64) -> Texture fails { AssetError } {
-    depTexture(parser, textureIndex)?
+    loadTextureIndex(parser, textureIndex)?
 }
 
 priv fn mapDefFromJson(v: Option<std.json.Value>) -> Option<GLTFMapDef> {
@@ -1803,7 +1842,7 @@ priv fn extendTextureTransform(texture: Texture, transform: std.json.Value) -> T
         let ry = out.repeat().y()
         let ox = out.offset().x()
         let oy = out.offset().y()
-        out.setMatrix([rx * c, ry * s, ox, -rx * s, ry * c, oy, 0.0, 0.0, 1.0])
+        out.setMatrix([rx * c, -rx * s, 0.0, ry * s, ry * c, 0.0, ox, oy, 1.0])
         out.setMatrixAutoUpdate(false)
     }
     out
@@ -1823,6 +1862,7 @@ pub fn GLTFParser.assignTexture(parser: GLTFParser, mut materialParams: Material
             let reference = assocGetByTexture(parser, texture)
             texture = extendTextureTransform(texture, found)
             if reference is .Some(r) { assocPutTexture(parser, texture, r) }
+            else { assocPutTextureAbsent(parser, texture) }
         }
     }
     if colorSpace.len != 0 { texture.setColorSpace(colorSpace) }
@@ -1844,10 +1884,24 @@ priv fn isPhysicalExtension(name: str) -> bool {
     name == EXT_MATERIALS_BUMP || name == EXT_KHR_MATERIALS_ANISOTROPY
 }
 
-// r188 GLTFParser.getMaterialType: the class name of the material at materialIndex.
+// r188 GLTFParser.getMaterialType: the fallback class, MeshStandardMaterial. The extensions and
+// plugins choose the material class inside loadMaterial.
 pub fn GLTFParser.getMaterialType(parser: GLTFParser, materialIndex: u64) -> str {
+    let _ = parser
+    let _ = materialIndex
+    "MeshStandardMaterial"
+}
+
+priv fn materialClassForIndex(parser: GLTFParser, materialIndex: u64) -> str {
     let doc = parser.json()
     if materialExtension(doc, materialIndex, EXT_KHR_MATERIALS_UNLIT) is .Some(_) { return "MeshBasicMaterial" }
+    let builtin = builtinPlugins()
+    for i: u64 in 0..builtin.len() {
+        let name = builtin[i].clone()
+        if isPhysicalExtension(name) {
+            if materialExtension(doc, materialIndex, name) is .Some(_) { return "MeshPhysicalMaterial" }
+        }
+    }
     let plugins = editParser(parser) { s => s.plugins.clone() }
     for i: u64 in 0..plugins.len() {
         let name = plugins[i].name.clone()
@@ -2009,7 +2063,7 @@ priv fn loadMaterialIndex(parser: GLTFParser, materialIndex: u64) -> Material fa
             params.metalness = .Some(1.0)
             params.roughness = .Some(1.0)
         }
-        let kind = GLTFParser.getMaterialType(parser, materialIndex)
+        let kind = materialClassForIndex(parser, materialIndex)
         applyMaterialExtensions(parser, materialIndex, doc, mut params)?
         let plugins = editParser(parser) { s => s.plugins.clone() }
         for i: u64 in 0..plugins.len() {
@@ -2053,7 +2107,7 @@ priv fn loadMaterialIndex(parser: GLTFParser, materialIndex: u64) -> Material fa
 }
 
 pub fn GLTFParser.loadMaterial(parser: GLTFParser, materialIndex: u64) -> Material fails { AssetError } {
-    depMaterial(parser, materialIndex)?
+    loadMaterialIndex(parser, materialIndex)?
 }
 
 priv fn createDefaultMaterial(parser: GLTFParser) -> Material {
@@ -2188,32 +2242,6 @@ priv fn primitiveKey(doc: GLB, primitive: GLBPrimitive) -> str {
     key
 }
 
-priv fn toTrianglesDrawMode(geometry: BufferGeometry, mode: u32) -> BufferGeometry {
-    let index = geometry.getIndex() ?? return geometry
-    let n = index.count().to_u64()
-    let out: Vec<u32> = Vec.new()
-    if mode == TriangleFanDrawMode {
-        if n < 3u64 { return geometry }
-        let first = index.getX(0.0).to_u32()
-        for i: u64 in 1u64..n - 1u64 {
-            out.push(first)
-            out.push(index.getX(i.to_f64()).to_u32())
-            out.push(index.getX((i + 1u64).to_f64()).to_u32())
-        }
-    } else {
-        if n < 3u64 { return geometry }
-        for i: u64 in 0..n - 2u64 {
-            let a = index.getX(i.to_f64()).to_u32()
-            let b = index.getX((i + 1u64).to_f64()).to_u32()
-            let c = index.getX((i + 2u64).to_f64()).to_u32()
-            if i % 2u64 == 0u64 { out.push(a); out.push(b); out.push(c) }
-            else { out.push(b); out.push(a); out.push(c) }
-        }
-    }
-    let _ = geometry.setIndex(out)
-    geometry
-}
-
 priv fn addExtrasToGeometry(geometry: BufferGeometry, extras: Option<std.json.Value>) {
     let extra = extras ?? return
     if !extra.is_object() { return }
@@ -2336,6 +2364,91 @@ priv fn callDracoHook(parser: GLTFParser, primitive: GLBPrimitive) -> Option<Buf
     .None
 }
 
+
+// The legacy ray and crowd queries read the dense GeometryData cell of a loaded geometry.
+// It carries float positions, normals, uv and (for skinned primitives) four joint bytes and weights.
+priv fn attachLegacyData(geometry: BufferGeometry) {
+    let position = geometry.getAttribute("position") ?? return
+    let count = position.count().to_u64()
+    if count == 0u64 { return }
+    geometry.computeBoundingSphere()
+    let sphere = geometry.boundingSphere() ?? BoundingSphere { center: Vector3.new(0.0,0.0,0.0), radius: 0.0 }
+    let normalAttr = geometry.getAttribute("normal")
+    let uvAttr = geometry.getAttribute("uv")
+    let jointsAttr = geometry.getAttribute("skinIndex")
+    let weightsAttr = geometry.getAttribute("skinWeight")
+    let skinned = jointsAttr is .Some(_) && weightsAttr is .Some(_)
+    let stride: u64 = if skinned { 11u64 } else { 6u64 }
+    let vertices = Vec.with_capacity<u32>(count*stride)
+    let uvs = Vec.with_capacity<u32>(count*2u64)
+    let minX = std.f64.INFINITY
+    let minY = std.f64.INFINITY
+    let minZ = std.f64.INFINITY
+    let maxX = -std.f64.INFINITY
+    let maxY = -std.f64.INFINITY
+    let maxZ = -std.f64.INFINITY
+    let i: u64 = 0
+    while i < count {
+        let x = position.getX(i.to_f64())
+        let y = position.getY(i.to_f64())
+        let z = position.getZ(i.to_f64())
+        if x < minX { minX = x }
+        if x > maxX { maxX = x }
+        if y < minY { minY = y }
+        if y > maxY { maxY = y }
+        if z < minZ { minZ = z }
+        if z > maxZ { maxZ = z }
+        vertices.push(x.to_f32().to_bits())
+        vertices.push(y.to_f32().to_bits())
+        vertices.push(z.to_f32().to_bits())
+        if normalAttr is .Some(nr) {
+            vertices.push(nr.getX(i.to_f64()).to_f32().to_bits())
+            vertices.push(nr.getY(i.to_f64()).to_f32().to_bits())
+            vertices.push(nr.getZ(i.to_f64()).to_f32().to_bits())
+        } else {
+            vertices.push(0u32); vertices.push(0u32); vertices.push(0u32)
+        }
+        if skinned {
+            let jr = jointsAttr ?? return
+            let wr = weightsAttr ?? return
+            let j0 = jr.getComponent(i.to_f64(), 0.0).to_u32() & 255u32
+            let j1 = jr.getComponent(i.to_f64(), 1.0).to_u32() & 255u32
+            let j2 = jr.getComponent(i.to_f64(), 2.0).to_u32() & 255u32
+            let j3 = jr.getComponent(i.to_f64(), 3.0).to_u32() & 255u32
+            vertices.push(j0 | (j1 << 8u32) | (j2 << 16u32) | (j3 << 24u32))
+            for k: u64 in 0..4u64 {
+                vertices.push(wr.getComponent(i.to_f64(), k.to_f64()).to_f32().to_bits())
+            }
+        }
+        if uvAttr is .Some(ur) {
+            uvs.push(ur.getX(i.to_f64()).to_f32().to_bits())
+            uvs.push(ur.getY(i.to_f64()).to_f32().to_bits())
+        } else {
+            uvs.push(0u32); uvs.push(0u32)
+        }
+        i += 1u64
+    }
+    let indices = Vec.new<u32>()
+    if geometry.getIndex() is .Some(index) {
+        let n = index.count().to_u64()
+        let k: u64 = 0
+        while k < n { indices.push(index.getX(k.to_f64()).to_u32()); k += 1u64 }
+    } else {
+        let k: u64 = 0
+        while k < count { indices.push(k.to_u32()); k += 1u64 }
+    }
+    let data = GeometryData {
+        vertices
+        indices
+        uvs
+        skinned
+        center: sphere.center.clone()
+        radius: sphere.radius
+    }
+    let ptr = std.web.Ref.id(std.web.Ref.new(move data))
+    geomEdit(geometry) { s => s.data = ptr }
+}
+
 // r188 GLTFParser.loadGeometries: one BufferGeometry per primitive, shared through the primitive key.
 pub fn GLTFParser.loadGeometries(parser: GLTFParser, primitives: Vec<GLBPrimitive>) -> Vec<BufferGeometry> fails { AssetError } {
     let doc = parser.json()
@@ -2362,6 +2475,7 @@ pub fn GLTFParser.loadGeometries(parser: GLTFParser, primitives: Vec<GLBPrimitiv
         }
         let mode = primitive.mode ?? 4u64
         let final = if mode == 5u64 { toTrianglesDrawMode(geometry, TriangleStripDrawMode) } else if mode == 6u64 { toTrianglesDrawMode(geometry, TriangleFanDrawMode) } else { geometry }
+        attachLegacyData(final)
         editParser(parser) { s => { s.primitiveKeys.push(key.clone()); s.primitiveGeoms.push(final) } }
         out.push(final)
     }
@@ -2463,7 +2577,7 @@ priv fn loadMeshIndex(parser: GLTFParser, meshIndex: u64) -> Object3D fails { As
 }
 
 pub fn GLTFParser.loadMesh(parser: GLTFParser, meshIndex: u64) -> Object3D fails { AssetError } {
-    depMesh(parser, meshIndex)?
+    loadMeshIndex(parser, meshIndex)?
 }
 
 pub fn GLTFParser.createNodeMesh(parser: GLTFParser, nodeIndex: u64) -> Option<Object3D> fails { AssetError } {
@@ -2509,7 +2623,7 @@ priv fn loadCameraIndex(parser: GLTFParser, cameraIndex: u64) -> Object3D fails 
 }
 
 pub fn GLTFParser.loadCamera(parser: GLTFParser, cameraIndex: u64) -> Object3D fails { AssetError } {
-    depCamera(parser, cameraIndex)?
+    loadCameraIndex(parser, cameraIndex)?
 }
 
 // ---------- lights (KHR_lights_punctual) ----------
@@ -2543,10 +2657,10 @@ priv fn loadLightIndex(parser: GLTFParser, lightIndex: u64) -> Object3D fails { 
         let _ = made.add(target)
         made
     } else if kind == "point" {
-        let made = PointLight.new(color, 1.0, range, 1.0)
+        let made = PointLight.new(color, 1.0, range, 2.0)
         made
     } else if kind == "spot" {
-        let made = SpotLight.new(color, 1.0, range, std.f64.PI / 4.0, 0.0, 1.0)
+        let made = SpotLight.new(color, 1.0, range, std.f64.PI / 4.0, 0.0, 2.0)
         let spot = jSub(.Some(lightDef.clone()), "spot") ?? gltfEmptyObject()
         let inner = jF64(.Some(spot.clone()), "innerConeAngle") ?? 0.0
         let outer = jF64(.Some(spot.clone()), "outerConeAngle") ?? std.f64.PI / 4.0
@@ -2600,7 +2714,7 @@ priv fn loadSkinIndex(parser: GLTFParser, skinIndex: u64) -> Skeleton fails { As
 }
 
 pub fn GLTFParser.loadSkin(parser: GLTFParser, skinIndex: u64) -> Skeleton fails { AssetError } {
-    depSkin(parser, skinIndex)?
+    loadSkinIndex(parser, skinIndex)?
 }
 
 // ---------- nodes and scenes ----------
@@ -2749,7 +2863,7 @@ priv fn loadSceneIndex(parser: GLTFParser, sceneIndex: u64) -> Object3D fails { 
 }
 
 pub fn GLTFParser.loadScene(parser: GLTFParser, sceneIndex: u64 = 0) -> Object3D fails { AssetError } {
-    depScene(parser, sceneIndex)?
+    loadSceneIndex(parser, sceneIndex)?
 }
 
 // ---------- animations ----------
@@ -2866,7 +2980,7 @@ priv fn loadAnimationIndex(parser: GLTFParser, animationIndex: u64) -> Animation
 }
 
 pub fn GLTFParser.loadAnimation(parser: GLTFParser, animationIndex: u64) -> AnimationClip fails { AssetError } {
-    depAnimation(parser, animationIndex)?
+    loadAnimationIndex(parser, animationIndex)?
 }
 
 // ---------- the builtin plugins of this file ----------
@@ -2969,7 +3083,8 @@ fn gltfCreateNodeMeshInstanced(parser: GLTFParser, nodeIndex: u64) -> Option<Obj
                 }
             }
         }
-        let _ = instancedMesh.copyFrom(mesh, false)
+        let _ = instancedMesh.setName(mesh.name())
+        instancedMesh.setUserData(mesh.userData())
         GLTFParser.assignFinalMaterial(parser, instancedMesh)
         instancedMeshes.push(instancedMesh)
     }
