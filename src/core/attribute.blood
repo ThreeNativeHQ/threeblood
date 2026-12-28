@@ -42,12 +42,6 @@ priv struct RendererUploadLink {
 }
 
 @derive(Copy)
-priv struct RendererGeometryUpload {
-    geometryId: u32 = 0
-    uploadId: u32 = 0
-}
-
-@derive(Copy)
 priv struct RendererEviction {
     geometryId: u32 = 0
     uploadId: u32 = 0
@@ -55,7 +49,7 @@ priv struct RendererEviction {
 
 priv struct RendererUploadState {
     nextUploadId: u32 = 0
-    geometries: Vec<RendererGeometryUpload>
+    geometries: Map<u32, u32>
     pending: Vec<RendererEviction>
 }
 
@@ -530,7 +524,7 @@ priv fn allocLiveBytes() -> u64 {
 priv fn newRendererUploadState() -> u64 {
     let r = std.web.Ref.new<RendererUploadState>(RendererUploadState {
         nextUploadId: 0,
-        geometries: Vec.new(),
+        geometries: Map.new<u32, u32>(),
         pending: Vec.new(),
     })
     registerRendererState(std.web.Ref.id(r))
@@ -541,13 +535,9 @@ priv fn rendererUploadLookup(renderer: u64, geometryId: u32) -> u32 {
     if renderer == 0 || geometryId == 0 { return 0 }
     let found: u32 = 0
     refFrom<RendererUploadState>(renderer).edit { s =>
-        let i: u64 = 0
-        while i < s.geometries.len() {
-            if s.geometries[i].geometryId == geometryId {
-                found = s.geometries[i].uploadId
-                break
-            }
-            i += 1
+        found = match std.Map.get_cloned(s.geometries, geometryId) {
+            .Some(id) => id,
+            .None => 0u32,
         }
     }
     found
@@ -560,19 +550,7 @@ priv fn rendererUploadAssign(renderer: u64, geometryId: u32) -> u32 {
         let next = s.nextUploadId + 1u32
         s.nextUploadId = next
         assigned = next
-        let i: u64 = 0
-        let replaced = false
-        while i < s.geometries.len() {
-            if s.geometries[i].geometryId == geometryId {
-                s.geometries[i].uploadId = next
-                replaced = true
-                break
-            }
-            i += 1
-        }
-        if !replaced {
-            s.geometries.push(RendererGeometryUpload { geometryId, uploadId: next })
-        }
+        std.Map.insert(mut s.geometries, geometryId, next)
     }
     assigned
 }
@@ -592,13 +570,12 @@ priv fn rendererTakeEvictions(renderer: u64) -> Vec<u32> {
         for i: u64 in 0..pending.len() {
             let ev = pending[i]
             out.push(ev.uploadId)
-            let j: u64 = 0
-            while j < s.geometries.len() {
-                if s.geometries[j].geometryId == ev.geometryId && s.geometries[j].uploadId == ev.uploadId {
-                    let _ = s.geometries.remove(j) ?? RendererGeometryUpload {}
-                    break
-                }
-                j += 1
+            let current = match std.Map.get_cloned(s.geometries, ev.geometryId) {
+                .Some(id) => id,
+                .None => 0u32,
+            }
+            if current == ev.uploadId {
+                let _ = std.Map.remove(mut s.geometries, ev.geometryId)
             }
         }
         out
@@ -930,10 +907,16 @@ pub fn InterleavedBufferAttribute.isInterleavedBufferAttribute(a: BufferAttribut
     BufferAttribute.isInterleavedBufferAttribute(a)
 }
 
-pub fn BufferAttribute.data(a: BufferAttribute) -> InterleavedBuffer {
+priv fn borrowAttributeData(a: BufferAttribute) -> InterleavedBuffer {
     if a.ptr == 0 { return InterleavedBuffer {} }
     let ptr = editAttr(a) { s => s.interleavedPtr }
     if ptr == 0 { InterleavedBuffer {} } else { InterleavedBuffer { ptr } }
+}
+
+pub fn BufferAttribute.data(a: BufferAttribute) -> InterleavedBuffer {
+    let buffer = borrowAttributeData(a)
+    if buffer.ptr != 0 { ibRetain(buffer.ptr) }
+    buffer
 }
 
 pub fn BufferAttribute.offset(a: BufferAttribute) -> f64 {
@@ -955,13 +938,23 @@ pub fn BufferAttribute.setName(a: BufferAttribute, value: str) -> BufferAttribut
     a
 }
 
-pub fn BufferAttribute.array(a: BufferAttribute) -> TypedArray {
+priv fn borrowAttributeArray(a: BufferAttribute) -> TypedArray {
     if a.ptr == 0 { return TypedArray {} }
     editAttr(a) { s =>
         if s.isInterleaved {
             if s.interleavedPtr != 0 { ibArray(s.interleavedPtr) } else { TypedArray {} }
         } else { s.array }
     }
+}
+
+pub fn BufferAttribute.array(a: BufferAttribute) -> TypedArray {
+    let array = borrowAttributeArray(a)
+    arrayRetain(array)
+    array
+}
+
+pub fn TypedArray.release(a: TypedArray) {
+    arrayRelease(a)
 }
 
 pub fn BufferAttribute.itemSize(a: BufferAttribute) -> f64 {
@@ -1277,9 +1270,9 @@ pub fn InterleavedBufferAttribute.transformDirection(a: BufferAttribute, m: Matr
 pub fn BufferAttribute.copyAt(a: BufferAttribute, index1: f64, attribute: BufferAttribute, index2: f64) -> BufferAttribute {
     if a.ptr == 0 || attribute.ptr == 0 { return a }
     let itemSize = a.itemSize().to_u64()
-    let sourceArray = attribute.array()
+    let sourceArray = borrowAttributeArray(attribute)
     let sourceItemSize = attribute.itemSize()
-    let destArray = a.array()
+    let destArray = borrowAttributeArray(a)
     for i: u64 in 0..itemSize {
         let raw = TypedArray.get(sourceArray, index2 * sourceItemSize + i.to_f64())
         TypedArray.set(destArray, index1 * a.itemSize() + i.to_f64(), raw)
@@ -1300,7 +1293,7 @@ pub fn BufferAttribute.set<T: ArrayValues>(a: BufferAttribute, value: T, offset:
 }
 
 priv fn BufferAttribute.writeArray<T: ArrayValues>(a: BufferAttribute, value: T, offset: f64, normalize: bool) {
-    let array = a.array()
+    let array = borrowAttributeArray(a)
     let destLen = TypedArray.len(array)
     let count = T.valueCount(value)
     let start = if offset >= 0.0 && std.f64.is_finite(offset) { offset.to_u64() } else { 0xffffffffffffffffu64 }
@@ -1315,7 +1308,7 @@ priv fn BufferAttribute.writeArray<T: ArrayValues>(a: BufferAttribute, value: T,
 pub fn BufferAttribute.copyFrom(a: BufferAttribute, source: BufferAttribute) -> BufferAttribute {
     if a.ptr == 0 || source.ptr == 0 || a.ptr == source.ptr { return a }
     let oldArray = editAttr(a) { s => if s.ownsArray { s.array } else { TypedArray {} } }
-    let sourceArray = source.array()
+    let sourceArray = borrowAttributeArray(source)
     let copied = cloneTyped(sourceArray)
     editAttr(a) { s =>
         s.array = copied
@@ -1337,7 +1330,7 @@ pub fn BufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {
     if a.isInterleavedBufferAttribute() {
         return InterleavedBufferAttribute.duplicate(a)
     }
-    let sourceArray = a.array()
+    let sourceArray = borrowAttributeArray(a)
     let copied = cloneTyped(sourceArray)
     let attribute = makeAttribute(copied, a.itemSize(), a.normalized(), a.isFloat16BufferAttribute())
     editAttr(attribute) { s =>
@@ -1363,7 +1356,7 @@ pub fn InterleavedBufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribu
     // Without a shared pool an interleaved clone de-interleaves, as r188 clone() does.
     let itemSize = a.itemSize()
     let count = a.count()
-    let array = a.array()
+    let array = borrowAttributeArray(a)
     let stride = editAttr(a) { s => if s.interleavedPtr != 0 { ibStride(s.interleavedPtr) } else { s.itemSize } }
     let offset = editAttr(a) { s => s.offset }
     let total = (count * itemSize).to_u64()
@@ -1482,7 +1475,7 @@ priv fn interleavedBufferJson(b: InterleavedBuffer) -> str {
     out.push(",\"buffer\":")
     out.push(std.json.encode(ibArrayKey(b.ptr)))
     out.push(",\"type\":")
-    out.push(std.json.encode(TypedArray.typeName(b.array())))
+    out.push(std.json.encode(TypedArray.typeName(borrowInterleavedBufferArray(b))))
     out.push(",\"stride\":")
     pushNumber(mut out, b.stride())
     out.push(",\"usage\":")
@@ -1498,7 +1491,7 @@ priv fn interleavedBufferJson(b: InterleavedBuffer) -> str {
 priv fn recordInterleavedTables(data: SerializationData, b: InterleavedBuffer) {
     if data.ptr == 0 || b.ptr == 0 { return }
     let arrayKey = ibArrayKey(b.ptr)
-    let words = arrayBufferWordsJson(b.array())
+    let words = arrayBufferWordsJson(borrowInterleavedBufferArray(b))
     let bufferJson = interleavedBufferJson(b)
     refFrom<SerializationState>(data.ptr).edit { s =>
         pushTableEntry(mut s.arrayKeys, mut s.arrayJson, arrayKey, words)
@@ -1533,9 +1526,9 @@ pub fn BufferAttribute.toJSON(a: BufferAttribute, data: Option<SerializationData
     out.push("{\"itemSize\":")
     pushNumber(mut out, a.itemSize())
     out.push(",\"type\":")
-    out.push(std.json.encode(TypedArray.typeName(a.array())))
+    out.push(std.json.encode(TypedArray.typeName(borrowAttributeArray(a))))
     out.push(",\"array\":[")
-    let array = a.array()
+    let array = borrowAttributeArray(a)
     let n = TypedArray.len(array)
     for i: u64 in 0..n {
         if i > 0 { out.push(",") }
@@ -1591,9 +1584,15 @@ pub fn InstancedInterleavedBuffer.isInstancedInterleavedBuffer(b: InterleavedBuf
     InterleavedBuffer.isInstancedInterleavedBuffer(b)
 }
 
-pub fn InterleavedBuffer.array(b: InterleavedBuffer) -> TypedArray {
+priv fn borrowInterleavedBufferArray(b: InterleavedBuffer) -> TypedArray {
     if b.ptr == 0 { return TypedArray {} }
     ibRef(b.ptr).edit { s => s.array }
+}
+
+pub fn InterleavedBuffer.array(b: InterleavedBuffer) -> TypedArray {
+    let array = borrowInterleavedBufferArray(b)
+    arrayRetain(array)
+    array
 }
 
 pub fn InterleavedBuffer.stride(b: InterleavedBuffer) -> f64 {
@@ -1674,8 +1673,8 @@ pub fn InterleavedBuffer.copyAt(b: InterleavedBuffer, index1: f64, interleavedBu
     if b.ptr == 0 || interleavedBuffer.ptr == 0 { return b }
     let stride = b.stride().to_u64()
     let srcStride = interleavedBuffer.stride()
-    let src = interleavedBuffer.array()
-    let dst = b.array()
+    let src = borrowInterleavedBufferArray(interleavedBuffer)
+    let dst = borrowInterleavedBufferArray(b)
     for i: u64 in 0..stride {
         TypedArray.set(dst, index1 * b.stride() + i.to_f64(), TypedArray.get(src, index2 * srcStride + i.to_f64()))
     }
@@ -1684,7 +1683,7 @@ pub fn InterleavedBuffer.copyAt(b: InterleavedBuffer, index1: f64, interleavedBu
 
 pub fn InterleavedBuffer.set<T: ArrayValues>(b: InterleavedBuffer, value: T, offset: f64 = 0.0) -> InterleavedBuffer {
     if b.ptr == 0 { return b }
-    let array = b.array()
+    let array = borrowInterleavedBufferArray(b)
     let destLen = TypedArray.len(array)
     let count = T.valueCount(value)
     let start = if offset >= 0.0 && std.f64.is_finite(offset) { offset.to_u64() } else { 0xffffffffffffffffu64 }
@@ -1698,8 +1697,8 @@ pub fn InterleavedBuffer.set<T: ArrayValues>(b: InterleavedBuffer, value: T, off
 
 pub fn InterleavedBuffer.copyFrom(b: InterleavedBuffer, source: InterleavedBuffer) -> InterleavedBuffer {
     if b.ptr == 0 || source.ptr == 0 || b.ptr == source.ptr { return b }
-    let oldArray = b.array()
-    let srcArray = source.array()
+    let oldArray = borrowInterleavedBufferArray(b)
+    let srcArray = borrowInterleavedBufferArray(source)
     let copied = cloneTyped(srcArray)
     ibRef(b.ptr).edit { s =>
         s.array = copied
@@ -1715,7 +1714,7 @@ pub fn InterleavedBuffer.copyFrom(b: InterleavedBuffer, source: InterleavedBuffe
 
 pub fn InterleavedBuffer.duplicate(b: InterleavedBuffer) -> InterleavedBuffer {
     if b.ptr == 0 { return InterleavedBuffer {} }
-    let srcArray = b.array()
+    let srcArray = borrowInterleavedBufferArray(b)
     let copied = cloneTyped(srcArray)
     let state = InterleavedBufferState {
         array: copied,
@@ -1738,7 +1737,7 @@ pub fn InterleavedBuffer.duplicate(b: InterleavedBuffer) -> InterleavedBuffer {
 pub fn InterleavedBuffer.toJSON(b: InterleavedBuffer, data: Option<SerializationData> = .None) -> str {
     if data is .Some(tables) && b.ptr != 0 {
         let key = ibArrayKey(b.ptr)
-        let words = arrayBufferWordsJson(b.array())
+        let words = arrayBufferWordsJson(borrowInterleavedBufferArray(b))
         refFrom<SerializationState>(tables.ptr).edit { s =>
             pushTableEntry(mut s.arrayKeys, mut s.arrayJson, key, words)
         }
@@ -1768,8 +1767,7 @@ pub fn InterleavedBufferAttribute.setNeedsUpdate(a: BufferAttribute, value: bool
 }
 
 pub fn InterleavedBufferAttribute.data(a: BufferAttribute) -> InterleavedBuffer {
-    if a.ptr == 0 { return InterleavedBuffer {} }
-    editAttr(a) { s => InterleavedBuffer { ptr: s.interleavedPtr } }
+    BufferAttribute.data(a)
 }
 
 pub fn InterleavedBufferAttribute.offset(a: BufferAttribute) -> f64 {
@@ -1789,11 +1787,11 @@ pub fn InterleavedBufferAttribute.toJSON(a: BufferAttribute, data: Option<Serial
         out.push("{\"itemSize\":")
         pushNumber(mut out, a.itemSize())
         out.push(",\"type\":")
-        out.push(std.json.encode(TypedArray.typeName(a.array())))
+        out.push(std.json.encode(TypedArray.typeName(borrowAttributeArray(a))))
         out.push(",\"array\":[")
         let stride = editAttr(a) { s => if s.interleavedPtr != 0 { ibStride(s.interleavedPtr) } else { s.itemSize } }
         let offset = editAttr(a) { s => s.offset }
-        let array = a.array()
+        let array = borrowAttributeArray(a)
         let itemSize = a.itemSize().to_u64()
         let count = a.count().to_u64()
         for i: u64 in 0..count {
@@ -1808,7 +1806,7 @@ pub fn InterleavedBufferAttribute.toJSON(a: BufferAttribute, data: Option<Serial
         out.push("}")
         out
     } else {
-        let buffer = a.data()
+        let buffer = borrowAttributeData(a)
         if data is .Some(tables) {
             recordInterleavedTables(tables, buffer)
         }
