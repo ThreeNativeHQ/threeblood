@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import { cpus, tmpdir } from 'node:os'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -64,7 +64,8 @@ function control([start, step, seed, wanted]) {
   addEventListener('unhandledrejection', event => window.problems.push(String(event.reason?.stack ?? event.reason)))
   const makeModule = GPUDevice.prototype.createShaderModule
   GPUDevice.prototype.createShaderModule = function (descriptor) {
-    const module = makeModule.call(this, descriptor)
+    const module = makeModule.call(this, descriptor);
+    (window.shaders ??= []).push(descriptor.code)
     module.getCompilationInfo().then(({ messages }) => {
       for (const m of messages) if (m.type === 'error') console.error(`${m.message}: ${descriptor.code.split('\n')[m.lineNum - 1]}`)
     })
@@ -101,7 +102,9 @@ const server = createServer((request, response) => {
   if (!existsSync(file)) return response.writeHead(404).end()
   let data = readFileSync(file)
   // The ids of r188 objects also use Math.random. Blood makes them only when an app reads them.
-  if (path === '/build/three.core.js') data = data.toString().replaceAll('Math.random() * 0xffffffff', '( globalThis.ids = ( globalThis.ids ?? 1 ) * 16807 % 2147483647 )')
+  if (path === '/build/three.core.js') data = data.toString().replaceAll('Math.random() * 0xffffffff', '( globalThis.ids = ( globalThis.ids ?? 1 ) * 16807 % 2147483647 )').replace('value: _object3DId ++', 'value: globalThis.objects >= 0 ? globalThis.objects ++ : _object3DId ++')
+  // range() uses Object3D.id. The first object of an app has the row 0 in Blood, and r188 makes some objects of its own before.
+  if (page) data = data.toString().replace('<script type="module">', '<script type="module">import "three/webgpu"; globalThis.objects = 0</script>\n<script type="module">')
   send(file.endsWith('.wasm') ? 'application/wasm' : file.endsWith('.html') ? 'text/html' : /\.m?js$/.test(file) ? 'text/javascript' : 'application/octet-stream', data)
 }).listen(0, '127.0.0.1')
 await once(server, 'listening')
@@ -126,6 +129,8 @@ async function pictures(chrome, url) {
   try {
     await page.goto(url)
     const shots = await page.evaluate(count => window.play(count), FRAMES.at(-1))
+    // SHOTS also gets the shaders of both pages.
+    if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, `${url.match(/webgpu_(\w+)/)?.[1] ?? url.split('/')[4]}-${url.includes('/blood/') ? 'blood' : 'r188'}.wgsl`), (await page.evaluate(() => window.shaders)).join('\n// ----------\n')) }
     return { shots: new Map(shots), errors }
   } catch (error) {
     return { shots: new Map(), errors: [error.message, ...errors] }
