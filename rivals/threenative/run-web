@@ -22,6 +22,7 @@ const uncapped = process.env.STRESS_UNCAPPED === "1" || (process.env.STRESS_UNCA
 const crowd = process.env.STRESS_CROWD !== "0";
 const shadows = process.env.STRESS_SHADOWS !== "0";
 const antialias = process.env.STRESS_AA !== "0";
+const shadowCache = process.env.STRESS_SHADOW_CACHE !== "0";
 
 const MIME = {
   ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm",
@@ -34,10 +35,13 @@ function safePath(base, rel) {
   return file.startsWith(resolve(base) + sep) ? file : null;
 }
 
+const oneThread = process.env.STRESS_THREADS === "1";
 async function startServer(port = 0) {
   const server = createServer(async (req, res) => {
-    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
-    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    if (!oneThread) {
+      res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    }
     let pathname;
     try { pathname = decodeURIComponent(new URL(req.url, "http://x").pathname); } catch { return res.writeHead(400).end(); }
     if (pathname === "/favicon.ico") return res.writeHead(204).end();
@@ -90,7 +94,6 @@ function instrument(cfg) {
   };
   const withTimestamps = (descriptor) => {
     const frame = state.current;
-    if (frame) frame.drew = true
     if (!frame || !state.ring || !descriptor || descriptor.timestampWrites) return descriptor;
     if (frame.gpuSlot === undefined) frame.gpuSlot = acquire();
     const slot = frame.gpuSlot;
@@ -99,6 +102,15 @@ function instrument(cfg) {
     slot.used += 2;
     return { ...descriptor, timestampWrites: { querySet: slot.querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 } };
   };
+  // A frame counts only when it takes a new canvas texture: that is what reaches the screen.
+  if (globalThis.GPUCanvasContext) {
+    const original = GPUCanvasContext.prototype.getCurrentTexture;
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      if (state.current) state.current.drew = true;
+      else state.outside = (state.outside || 0) + 1;
+      return original.call(this);
+    };
+  }
   if (globalThis.GPUCommandEncoder) {
     for (const name of ["beginRenderPass", "beginComputePass"]) {
       const original = GPUCommandEncoder.prototype[name];
@@ -226,7 +238,7 @@ function instrument(cfg) {
       if (state.fatal) return;
       const missingGpu = state.rows.filter((row) => row.gpu === undefined).length;
       state.result = {
-        missingGpu, full: state.full || 0, skips: state.skips || 0,
+        missingGpu, full: state.full || 0, skips: state.skips || 0, outside: state.outside || 0,
         rows: state.rows.map((row) => ({ FrameTime: row.frameTime, CpuTime: row.cpu, GPUTime: row.gpu ?? 0 })),
         adapter: state.adapter,
       };
@@ -331,9 +343,10 @@ async function run() {
     await page.addInitScript(instrument, { mode, settle, profile, freeze });
     const q = new URLSearchParams({
       stressMode: mode, stressView: view, stressFreeze: String(freeze),
-      stressCrowd: crowd ? "1" : "0", stressShadows: shadows ? "1" : "0", stressAa: antialias ? "1" : "0",
+      stressCrowd: crowd ? "1" : "0", stressShadows: shadows ? "1" : "0", stressAa: antialias ? "1" : "0", stressShadowCache: shadowCache ? "1" : "0",
       stressSettle: String(settle), stressProfile: String(profile), stressUncapped: uncapped ? "1" : "0",
     });
+    if (oneThread) q.set("tnIsolation", "0"); // ThreeNative's own switch: no reload into an isolated page
     await page.goto(`${base}/index.html?${q}`);
     const timeoutMs = 120000 + (mode === "measure" ? (settle + profile) * 1000 : 0);
     const timer = setTimeout(() => fail(`stress: timed out after ${Math.round(timeoutMs / 1000)}s`), timeoutMs);
@@ -350,10 +363,10 @@ async function run() {
     const result = await page.evaluate(() => window.__stress?.result);
     if (!result) throw new Error("stress: measurement result missing");
     console.log(`stress: ${result.missingGpu} of ${result.rows.length} frames without GPU time, ${result.full} frames with too many passes to time`);
-    // The default ThreeNative build is multithreaded. Anything else is not the engine under test.
+    // The default ThreeNative build is multithreaded. STRESS_THREADS=1 loads its one-thread engine.
     const threads = await page.evaluate(() => globalThis.crossOriginIsolated) && [...modules].some((name) => name.includes("-threads-"));
-    console.log(`stress: ${result.skips} callbacks drew nothing, engine ${[...modules].join(", ")}`);
-    if (!threads) throw new Error("stress: the multithreaded engine did not load: " + [...modules].join(", "));
+    console.log(`stress: ${result.skips} callbacks drew nothing, ${result.outside} canvas textures outside callbacks, engine ${[...modules].join(", ")}`);
+    if (threads === oneThread || !modules.size) throw new Error(`stress: wrong engine for STRESS_THREADS=${oneThread ? 1 : "default"}: ` + [...modules].join(", "));
     const info = result.adapter;
     const adapter = [info?.description, info?.device, info?.vendor, info?.architecture].map((v) => String(v || "").trim()).filter(Boolean).join(" / ");
     if (!adapter.includes("NVIDIA GeForce RTX 2080")) {

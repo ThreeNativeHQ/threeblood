@@ -5,6 +5,8 @@ export interface IStressOptions {
   readonly crowd: boolean;
   readonly shadows: boolean;
   readonly antialias: boolean;
+  /** false redraws every shadow map each frame, as the other engines do. */
+  readonly shadowCache: boolean;
   readonly settle: number;
   readonly profile: number;
   readonly uncapped: boolean;
@@ -28,6 +30,7 @@ export function parseStressOptions(read: ReadStressValue): IStressOptions {
     crowd: off(read("stressCrowd")),
     shadows: off(read("stressShadows")),
     antialias: off(read("stressAa")),
+    shadowCache: off(read("stressShadowCache")),
     settle: numberOr(read("stressSettle"), 60),
     profile: numberOr(read("stressProfile"), 15),
     uncapped: read("stressUncapped") === "1" || read("stressUncapped") === "true",

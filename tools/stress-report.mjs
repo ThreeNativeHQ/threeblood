@@ -15,8 +15,10 @@ if (!out) throw Error('usage: stress-report.mjs <out.html> [--watch]')
 
 const needed = 3 // valid runs per engine
 const gate = [
-  { title: 'Native Linux', note: 'Vulkan, no browser', arms: [['threeblood-native', 'ThreeBlood', 'Blood, 1 thread', 'Vulkan'], ['threerust', 'threerust', 'Rust, 1 thread', 'Vulkan'], ['godot', 'Godot 4.7', 'C++', 'Vulkan'], ['threenative-native', 'ThreeNative desktop', 'V8 and C++, multithread', 'Vulkan']] },
-  { title: 'Browser', note: 'The same Chromium for every engine', arms: [['threeblood', 'ThreeBlood', 'Wasm, 1 thread', 'WebGPU'], ['r188', 'Three.js r188', 'JavaScript, 1 thread', 'WebGPU'], ['threenative-web', 'ThreeNative web', 'Wasm, multithread', 'WebGPU']] },
+  { title: 'Native Linux, one thread', note: 'Vulkan, no browser. Each engine does its frame work on one thread.', arms: [['threeblood-native', 'ThreeBlood', 'Blood, 1 thread', 'Vulkan'], ['threerust', 'threerust', 'Rust, 1 thread', 'Vulkan'], ['godot', 'Godot 4.7', 'C++, default: 1 busy thread', 'Vulkan'], ['threenative-native-1t', 'ThreeNative desktop', 'V8 and C++, 1 thread + 1 helper', 'Vulkan']] },
+  { title: 'Native Linux, multithread', note: 'Vulkan, no browser. threerust has no multithreaded version yet.', arms: [['threeblood-native-mt', 'ThreeBlood', 'Blood, 2 threads', 'Vulkan'], ['godot-mt', 'Godot 4.7', 'C++, separate render thread', 'Vulkan'], ['threenative-native', 'ThreeNative desktop', 'V8 and C++, multithread', 'Vulkan'], ['threenative-native-redraw', 'ThreeNative, no shadow cache', 'V8 and C++, multithread', 'Vulkan']] },
+  { title: 'Browser, one thread', note: 'The same Chromium for every engine', arms: [['threeblood', 'ThreeBlood', 'Wasm, 1 thread', 'WebGPU'], ['r188', 'Three.js r188', 'JavaScript, 1 thread', 'WebGPU'], ['threenative-web-1t', 'ThreeNative web', 'Wasm, 1 thread', 'WebGPU']] },
+  { title: 'Browser, multithread', note: 'The same Chromium for every engine. Three.js has no multithreaded version.', arms: [['threeblood-mt', 'ThreeBlood', 'Wasm, 2 threads', 'WebGPU'], ['threenative-web', 'ThreeNative web', 'Wasm, multithread', 'WebGPU'], ['threenative-web-redraw', 'ThreeNative, no shadow cache', 'Wasm, multithread', 'WebGPU']] },
 ]
 // Full stress lab, plain "stress" preset with 8 layers. Copied from threenative-engine docs/stress-loop/ledger.json
 // (matchedRuntime and rows 357, 359). "systems" and "extended" rows have more layers and stay out.
@@ -35,7 +37,7 @@ const metrics = [['fps', 'FPS', 1], ['frameP95', 'Frame p95', -1], ['cpuP50', 'C
 const median = v => { const s = v.filter(Number.isFinite).sort((a, b) => a - b), m = s.length >> 1; return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : undefined }
 const round = (v, digits) => (Math.round(v * 10 ** digits + 1e-6) / 10 ** digits).toFixed(digits)
 const html = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
-const show = (key, v) => v === undefined ? '<span class="none">no data</span>' : key === 'fps' ? round(v, 1) : round(v, 2) + ' ms'
+const show = (key, v) => v == null ? '<span class="none">no data</span>' : key === 'fps' ? round(v, 1) : round(v, 2) + ' ms'
 
 function measured() {
   let scenes = {}
@@ -119,6 +121,7 @@ th:first-child,th:nth-child(2),td:nth-child(2),.matched th:nth-child(3),.matched
 <p>4,000 trees, 6,000 rocks, 120 houses, 600 props, 120 walking humanoids, one sun with four shadow maps. Values are the median of the valid runs. A winner needs ${needed} valid runs from every engine in the table.</p>
 <p>Every ThreeBlood, Three.js and ThreeNative run starts with a picture check against Three.js r188, with a separate check of the humanoids. A run with a different scene is refused. Godot has the same objects and poses, but its lighting and shadow filters differ.</p>
 ${groups.map(g => `<h3>${g.title}</h3><p>${g.note}</p>${table(g.rows, g.rows.every(r => r.runs >= needed), true)}`).join('')}
+<p>ThreeNative saves the shadow maps of static objects and redraws only the parts that changed. The other engines redraw all four maps in each frame. The "no shadow cache" rows show ThreeNative with the same shadow work.</p>
 <p>Browser CPU time is the main thread only. Chromium also works in its GPU process, and that time is not in the number.</p>
 <h2>Different scene: the full ThreeNative stress lab</h2>
 <p>Do not compare these numbers with the tables above. This scene adds 300 physics bodies, 12 fires, 16 local lights, sky and post effects. These are saved results of the plain stress preset, not the extended one, and they come from different days.</p>

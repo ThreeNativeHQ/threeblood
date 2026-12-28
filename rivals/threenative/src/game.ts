@@ -196,6 +196,7 @@ class StressScene extends Scene {
         marker: false,
         adaptiveRefresh: false,
         adaptiveCasterGate: false,
+        ...(this.#options.shadowCache ? {} : { refreshStep: 0 }),
       });
     }
     ctx.add(sun);

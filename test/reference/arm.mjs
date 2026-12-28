@@ -136,7 +136,6 @@ function instrument(cfg) {
   }
   const withTimestamps = descriptor => {
     const frame = state.current
-    if (frame) frame.drew = true
     if (!frame || !state.ring || !descriptor || descriptor.timestampWrites) return descriptor
     if (frame.gpuSlot === undefined) frame.gpuSlot = acquire()
     const slot = frame.gpuSlot
@@ -144,6 +143,14 @@ function instrument(cfg) {
     const index = slot.used
     slot.used += 2
     return { ...descriptor, timestampWrites: { querySet: slot.querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 } }
+  }
+  // A frame counts only when it takes a new canvas texture: that is what reaches the screen.
+  if (globalThis.GPUCanvasContext) {
+    const original = GPUCanvasContext.prototype.getCurrentTexture
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      if (state.current) state.current.drew = true
+      return original.call(this)
+    }
   }
   if (globalThis.GPUCommandEncoder) {
     for (const name of ['beginRenderPass', 'beginComputePass']) {

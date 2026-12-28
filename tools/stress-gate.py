@@ -101,6 +101,22 @@ for arm, command in {
         "threenative-web": [f"{threenative}/run-web"],
         "threenative-native": [f"{threenative}/run-native"]}.items():
     gate.ARMS[arm] = launcher(arm, *command)
+# Thread variants of the same builds, so one-thread engines compare with one-thread engines.
+# -mt: ThreeBlood runs Blood and the draw code on two threads, Godot uses its separate render thread.
+# -1t: ThreeNative keeps its work on the game thread. Its desktop engine refuses zero job workers, so it has one.
+godot = os.path.join(THREERUST, "rivals/godot/build/godot-gate.x86_64")
+for arm, command in {
+        "threeblood-mt": ["env", "STRESS_THREADS=2", gate.ARMS["threeblood"]],
+        "threeblood-native-mt": ["env", "STRESS_THREADS=2", gate.ARMS["threeblood-native"]],
+        "threenative-web-1t": ["env", "STRESS_THREADS=1", gate.ARMS["threenative-web"]],
+        "threenative-native-1t": ["env", "TN_GPU_THREAD=0", "TN_RENDER_THREAD=0", "TN_JOB_WORKERS=1", gate.ARMS["threenative-native"]],
+        # ThreeNative keeps static objects in saved shadow maps. -redraw draws all of them each frame, as the others do.
+        "threenative-web-redraw": ["env", "STRESS_SHADOW_CACHE=0", gate.ARMS["threenative-web"]],
+        "threenative-native-redraw": ["env", "STRESS_SHADOW_CACHE=0", gate.ARMS["threenative-native"]],
+        # Godot 4.7.1 crashes on exit in this mode, after it wrote its files. The files decide.
+        "godot-mt": ["sh", "-c", f'{shlex.quote(godot)} --resolution 1280x720 --render-thread separate "$@"; test -s "$STRESS_OUT"', "sh"],
+}.items():
+    gate.ARMS[arm] = launcher(arm, *command)
 
 
 def same(arm):
@@ -115,7 +131,7 @@ def same(arm):
     people = ~near(crowd, golden("static-t10"))
     with tempfile.TemporaryDirectory() as folder:
         shots = {}
-        for view, seconds in (("orbit", 10), ("close", 10), ("close", 25))[:1 if arm == "godot" else 3]:
+        for view, seconds in (("orbit", 10), ("close", 10), ("close", 25))[:1 if arm.startswith("godot") else 3]:
             out = os.path.join(folder, f"{view}{seconds}.png")
             gate.main(["capture", arm, out, "--seconds", str(seconds), "--view", view])
             shots[view, seconds] = load(out)
@@ -134,14 +150,15 @@ def same(arm):
     # ThreeNative refuses CSMShadowNode: its own shadow edges differ. Godot has another light model
     # and no close view. Both draw the same objects and poses (checked by eye, 2026-12-28).
     far_limit, close_limit, people_limit = {"godot": (0.83, 0, 0.85), "threenative-web": (0.99, 0.98, 0.9),
-                                            "threenative-native": (0.99, 0.98, 0.9)}.get(arm, (0.99, 0.99, 0.9))
+                                            "threenative-native": (0.99, 0.98, 0.9)}.get(
+                                                arm.removesuffix("-mt").removesuffix("-1t").removesuffix("-redraw"), (0.99, 0.99, 0.9))
     close = min(score.get("close", 0), score.get("close, 15 s later", 0))
     if score["far"] < far_limit or close < close_limit or score["people"] < people_limit:
         raise SystemExit(f"gate: {arm} does not draw the r188 scene, no row")
 
 
 if __name__ == "__main__":
-    if sys.argv[2:3] in (["godot"], ["threerust"]):
+    if sys.argv[2:3] in (["godot"], ["godot-mt"], ["threerust"]):
         gate.ROOT = THREERUST  # its assets and its commit
         gate.ARMS["threerust"] = os.environ.get("THREERUST_STRESS", gate.ARMS["threerust"])
     if sys.argv[1:2] == ["same"]:
