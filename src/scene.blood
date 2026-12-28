@@ -3,8 +3,8 @@ namespace three
 
 // ---------- scene ----------
 // PART words: 0 background, 3 has a background, 4 blurriness, 5 intensity, 6 rotation, 9 its order,
-// 10 environment intensity, 11 rotation, 14 its order, 15 overrideMaterial.
-priv const SCENE_WORDS: u64 = 16
+// 10 environment intensity, 11 rotation, 14 its order, 15 overrideMaterial, 16 fog, 17 its generation.
+priv const SCENE_WORDS: u64 = 18
 
 pub fn Scene.new() -> Object3D {
     let scene = openNode(SCENE)
@@ -18,10 +18,15 @@ priv fn openScene(o: Object3D) {
     std.web.store<f64>(at+80, 1.0)
     put64(cell(o, PART, 8), at)
 }
+priv fn dropScene(at: u64) {
+    holdFog(at, .None)
+    std.web.drop(at)
+}
 priv fn copyScene(to: u64, from: u64) {
-    for i: u64 in 0..SCENE_WORDS { put64(to+i*8, get64(from+i*8)) }
+    cloneSceneFog(to, from)
+    for i: u64 in 0..16 { put64(to+i*8, get64(from+i*8)) }
     // r188 clones this material.
-    if get64(from+120) != 0 { std.web.store<Material>(to+120, std.web.load<Material>(from+120).duplicate()) }
+    put64(to+120, cloneStoredMaterial(get64(from+120)))
 }
 // The record of one node kind. A property of another kind is an error, as it is undefined in r188.
 @inline priv fn partOf(o: Object3D, kind: u32) -> u64 {
@@ -56,17 +61,17 @@ pub fn Object3D.environmentRotation(scene: Object3D) -> EulerRef {
     EulerRef { node: scene, part: 11 }
 }
 pub fn Object3D.overrideMaterial(scene: Object3D) -> Option<Material> {
-    let at = partOf(scene, SCENE)+120
-    if get64(at) == 0 { .None } else { .Some(std.web.load<Material>(at)) }
+    materialFromStored(get64(partOf(scene, SCENE)+120))
 }
 pub fn Object3D.setOverrideMaterial(scene: Object3D, overrideMaterial: Option<Material>) {
     let at = partOf(scene, SCENE)+120
-    if overrideMaterial is .Some(material) { std.web.store<Material>(at, material) } else { put64(at, 0) }
+    if overrideMaterial is .Some(material) { put64(at, storedMaterial(material)) } else { put64(at, 0) }
 }
 
 // ---------- mesh ----------
 pub fn Mesh.new(geometry: BufferGeometry = BufferGeometry {}, material: Option<Material> = .None) -> Object3D {
-    openMesh(MESH, geometry, material ?? MeshBasicMaterial.new(MeshBasicMaterialParameters {}))
+    let actual = if geometry.ptr == 0 { BufferGeometry.new() } else { geometry }
+    openMesh(MESH, actual, material ?? MeshBasicMaterial.new())
 }
 priv fn openMesh(kind: u32, geometry: BufferGeometry, material: Material) -> Object3D {
     let mesh = openNode(kind)
@@ -104,9 +109,10 @@ pub fn Object3D.morphTargetDictionary(mesh: Object3D) -> Option<Map<str, u32>> {
 pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: Option<Map<str, u32>>) { extra(mesh).edit { e => e.morphTargetDictionary = morphTargetDictionary.clone() } }
 
 // ---------- instanced mesh ----------
-// PART words: 0 matrix floats, 1 instances, 2 upload id, 3 matrix needsUpdate, 4 color floats, 5 color needsUpdate,
-// 6 to 11 bounding box, 12 has a box, 13 morph floats, 14 floats of one instance.
-priv const INSTANCE_WORDS: u64 = 15
+// PART words: 0 matrix floats, 1 instances, 2 GPU buffers, 3 matrix needsUpdate, 4 color floats, 5 color needsUpdate,
+// 6 to 11 bounding box, 12 has a box, 13 morph floats, 14 floats of one instance, 15 to 18 sphere of the renderer, 19 its count plus one.
+// Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
+priv const INSTANCE_WORDS: u64 = 20
 
 pub fn InstancedMesh.new(geometry: BufferGeometry, material: Material, count: u32) -> Object3D {
     let mesh = openMesh(MESH | INSTANCED, geometry, material)
@@ -124,7 +130,13 @@ priv fn openInstances(o: Object3D, count: u64) {
     put64(at+8, count)
     put64(cell(o, PART, 8), at)
 }
+// Gives the GPU buffers back. The next draw makes them again.
+priv fn releaseInstances(at: u64) {
+    if get64(at+16) != 0 { release(INSTANCES_GONE, get64(at+16)) }
+    put64(at+16, 0)
+}
 priv fn dropInstances(at: u64) {
+    releaseInstances(at)
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(at+i*8)) }
     std.web.drop(at)
 }
@@ -137,6 +149,8 @@ priv fn copyFloats(from: u64, count: u64) -> u64 {
 priv fn copyInstances(to: u64, from: u64) {
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(to+i*8)) }
     let count = get64(from+8)
+    // GPU buffers have a fixed size.
+    if get64(to+8) != count { releaseInstances(to) }
     let upload = get64(to+16)
     for i: u64 in 0..INSTANCE_WORDS { put64(to+i*8, get64(from+i*8)) }
     put64(to, copyFloats(get64(from), count*16))
@@ -145,6 +159,7 @@ priv fn copyInstances(to: u64, from: u64) {
     // The copy keeps its own GPU batch, and the batch needs the new matrices.
     put64(to+16, upload)
     put64(to+24, 1)
+    put64(to+40, 1)
 }
 
 // The part of r188 InstancedBufferAttribute that instanceMatrix and instanceColor use.

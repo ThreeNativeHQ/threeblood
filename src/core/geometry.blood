@@ -19,6 +19,8 @@ pub struct BoxGeometryParameters {
 }
 
 priv struct GeometryState {
+    generation: u32 = 0
+    slot: u32 = 0
     name: str = ""
     typeName: str = "BufferGeometry"
     index: Option<BufferAttribute> = .None
@@ -36,23 +38,19 @@ priv struct GeometryState {
     isInstanced: bool = false
     instanceCount: f64 = std.f64.INFINITY
     parameters: Option<BoxGeometryParameters> = .None
-    shapeParameters: Option<ShapeParameters> = .None
-    geometryOwners: u64 = 1
-    disposed: bool = false
     uuid: str
+    retired: Vec<BufferAttribute>
+    data: u64 = 0
+    disposed: bool = false
 }
 
-// id is the r188 readonly id. uploadId, width, height and depth stay for the current
-// renderer until PRD-003: the box upload path and GLTF data pointer.
+// id is the r188 readonly id. The slot is the place of its row in the renderer cache.
 @derive(Copy)
 pub struct BufferGeometry {
     priv ptr: u64 = 0
+    priv generation: u32 = 0
+    priv slot: u32 = 0
     pub id: u32 = 0
-    priv uploadId: u32 = 0
-    priv width: f64 = 1.0
-    priv height: f64 = 1.0
-    priv depth: f64 = 1.0
-    priv data: u64 = 0
 }
 
 priv fn newGeometryState() -> GeometryState {
@@ -74,29 +72,127 @@ priv fn newGeometryState() -> GeometryState {
         isInstanced: false,
         instanceCount: std.f64.INFINITY,
         parameters: .None,
-        shapeParameters: .None,
-        geometryOwners: 1,
-        disposed: false,
         uuid: makeUuid(3),
+        retired: Vec.new(),
     }
 }
 
 pub fn BufferGeometry.new() -> BufferGeometry {
-    let r = std.web.Ref.new<GeometryState>(newGeometryState())
-    BufferGeometry { ptr: std.web.Ref.id(r), id: counterNext(1), uploadId: 0, width: 1.0, height: 1.0, depth: 1.0, data: 0 }
+    let state = newGeometryState()
+    let slot = allocGeometrySlot()
+    let id = counterNext(1)
+    let freePtr = allocationStore().edit { s =>
+        if s.freeGeometries.len() > 0 { s.freeGeometries.pop() ?? 0u64 } else { 0u64 }
+    }
+    if freePtr != 0 {
+        let old = std.web.load<GeometryState>(freePtr)
+        let next = old.generation + 1u32
+        let out = state
+        out.generation = next
+        out.slot = slot
+        std.web.store<GeometryState>(freePtr, out)
+        allocationStore().edit { s => s.liveBytes += std.mem.size_of<GeometryState>() }
+        BufferGeometry { ptr: freePtr, generation: next, slot, id }
+    } else {
+        let out = state
+        out.generation = 1u32
+        out.slot = slot
+        let r = std.web.Ref.new<GeometryState>(out)
+        let ptr = std.web.Ref.id(r)
+        allocRegisterGeometry(ptr, std.mem.size_of<GeometryState>())
+        BufferGeometry { ptr, generation: 1u32, slot, id }
+    }
 }
 
 // Loaded GLTF geometry carries the old GeometryData cell until PRD-004 replaces it.
 pub fn BufferGeometry.fromData(dataPtr: u64) -> BufferGeometry {
     let g = BufferGeometry.new()
-    g.data = dataPtr
+    geomEdit(g) { s => s.data = dataPtr }
     g
 }
 
 priv fn geomRef(ptr: u64) -> std.web.Ref<GeometryState> { refFrom<GeometryState>(ptr) }
 
 priv fn geomEdit<R>(g: BufferGeometry, apply: (mut GeometryState) -> R from { apply }) -> R {
+    let gen = geomRef(g.ptr).edit { s => s.generation }
+    if gen != g.generation { std.web.stale() }
     geomRef(g.ptr).edit(apply)
+}
+
+// Drops the cached GPU buffers of a geometry whose contents or lifetime changed. A frame in
+// progress defers the release until its last pass ends.
+priv fn geometryChanged(g: BufferGeometry) {
+    if g.ptr == 0 || g.id == 0 { return }
+    release(GEOMETRY_GONE, g.slot.to_u64())
+}
+priv fn geometryLive(g: BufferGeometry) -> bool { g.ptr != 0 && geomRef(g.ptr).edit { s => s.generation } == g.generation }
+// The next draw reads the bounding sphere again.
+priv fn boundsChanged(g: BufferGeometry) {
+    if gpu.cache() != 0 { cacheRef().edit { c => if g.slot.to_u64() < c.geometries.len() { c.geometries[g.slot.to_u64()].bounded = false } } }
+}
+
+priv fn borrowIndex(g: BufferGeometry) -> Option<BufferAttribute> {
+    if g.ptr == 0 { return .None }
+    geomEdit(g) { s => match s.index { .None => .None, .Some(a) => .Some(a) } }
+}
+
+priv fn borrowIndirect(g: BufferGeometry) -> Option<BufferAttribute> {
+    if g.ptr == 0 { return .None }
+    geomEdit(g) { s => match s.indirect { .None => .None, .Some(a) => .Some(a) } }
+}
+
+priv fn borrowAttribute(g: BufferGeometry, name: str) -> Option<BufferAttribute> {
+    if g.ptr == 0 { return .None }
+    geomEdit(g) { s => s.attributes.get_cloned_str(name) }
+}
+
+priv fn borrowAttributes(g: BufferGeometry) -> Map<str, BufferAttribute> {
+    if g.ptr == 0 { return Map.new() }
+    geomEdit(g) { s => s.attributes.clone() }
+}
+
+priv fn borrowMorphAttributes(g: BufferGeometry) -> Map<str, Vec<BufferAttribute>> {
+    if g.ptr == 0 { return Map.new() }
+    geomEdit(g) { s => s.morphAttributes.clone() }
+}
+
+priv fn retainAttrMap(m: Map<str, BufferAttribute>) {
+    let keys = m.keys()
+    for i: u64 in 0..keys.len() {
+        if m.get_cloned_str(keys[i]) is .Some(a) { attrRetain(a) }
+    }
+}
+
+priv fn releaseAttrMap(m: Map<str, BufferAttribute>) {
+    let keys = m.keys()
+    for i: u64 in 0..keys.len() {
+        if m.get_cloned_str(keys[i]) is .Some(a) { attrReleaseRef(a, true) }
+    }
+}
+
+priv fn releaseAttrList(list: Vec<BufferAttribute>) {
+    for i: u64 in 0..list.len() { attrReleaseRef(list[i], true) }
+}
+
+priv fn retainMorphMap(m: Map<str, Vec<BufferAttribute>>) {
+    let keys = m.keys()
+    for i: u64 in 0..keys.len() {
+        let list = m.get_cloned_str(keys[i]) ?? Vec.new()
+        for j: u64 in 0..list.len() { attrRetain(list[j]) }
+    }
+}
+
+priv fn releaseMorphMap(m: Map<str, Vec<BufferAttribute>>) {
+    let keys = m.keys()
+    for i: u64 in 0..keys.len() {
+        let list = m.get_cloned_str(keys[i]) ?? Vec.new()
+        for j: u64 in 0..list.len() { attrReleaseRef(list[j], true) }
+    }
+}
+
+priv fn geometryData(g: BufferGeometry) -> u64 {
+    if g.ptr == 0 { return 0 }
+    geomEdit(g) { s => s.data }
 }
 
 priv fn copyBox3(b: Box3) -> Box3 {
@@ -160,44 +256,74 @@ pub fn BufferGeometry.uuid(g: BufferGeometry) -> str {
     geomEdit(g) { s => s.uuid.clone() }
 }
 
-pub fn BufferGeometry.attributes(g: BufferGeometry) -> Map<str, BufferAttribute> {
-    if g.ptr == 0 { return Map.new() }
-    geomEdit(g) { s => s.attributes.clone() }
+// The live attributes view: reads and writes go through getAttribute and setAttribute, so
+// ownership stays with the geometry. Standard names also have property accessors for r188.
+@derive(Copy) pub struct GeometryAttributes { priv geometry: BufferGeometry }
+
+pub fn BufferGeometry.attributes(g: BufferGeometry) -> GeometryAttributes { GeometryAttributes { geometry: g } }
+pub fn GeometryAttributes.length(attributes: GeometryAttributes) -> u64 {
+    if attributes.geometry.ptr == 0 { return 0 }
+    geomEdit(attributes.geometry) { s => s.attributes.len() }
 }
+pub fn GeometryAttributes.len(attributes: GeometryAttributes) -> u64 { GeometryAttributes.length(attributes) }
+pub fn GeometryAttributes.keys(attributes: GeometryAttributes) -> Vec<str> {
+    if attributes.geometry.ptr == 0 { return Vec.new() }
+    geomEdit(attributes.geometry) { s => s.attributes.keys() }
+}
+pub fn GeometryAttributes.get(attributes: GeometryAttributes, name: str) -> Option<BufferAttribute> {
+    BufferGeometry.getAttribute(attributes.geometry, name)
+}
+pub fn GeometryAttributes.set(attributes: GeometryAttributes, name: str, attribute: BufferAttribute) {
+    let _ = BufferGeometry.setAttribute(attributes.geometry, name, attribute)
+}
+pub fn GeometryAttributes.remove(attributes: GeometryAttributes, name: str) {
+    let _ = BufferGeometry.deleteAttribute(attributes.geometry, name)
+}
+priv fn liveAttribute(attributes: GeometryAttributes, name: str) -> BufferAttribute {
+    present(BufferGeometry.getAttribute(attributes.geometry, name))
+}
+pub fn GeometryAttributes.position(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "position") }
+pub fn GeometryAttributes.setPosition(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "position", attribute) }
+pub fn GeometryAttributes.normal(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "normal") }
+pub fn GeometryAttributes.setNormal(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "normal", attribute) }
+pub fn GeometryAttributes.tangent(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "tangent") }
+pub fn GeometryAttributes.setTangent(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "tangent", attribute) }
+pub fn GeometryAttributes.uv(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv") }
+pub fn GeometryAttributes.setUv(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv", attribute) }
+pub fn GeometryAttributes.uv1(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv1") }
+pub fn GeometryAttributes.setUv1(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv1", attribute) }
+pub fn GeometryAttributes.uv2(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv2") }
+pub fn GeometryAttributes.setUv2(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv2", attribute) }
+pub fn GeometryAttributes.uv3(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "uv3") }
+pub fn GeometryAttributes.setUv3(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "uv3", attribute) }
+pub fn GeometryAttributes.color(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "color") }
+pub fn GeometryAttributes.setColor(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "color", attribute) }
+pub fn GeometryAttributes.skinIndex(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "skinIndex") }
+pub fn GeometryAttributes.setSkinIndex(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "skinIndex", attribute) }
+pub fn GeometryAttributes.skinWeight(a: GeometryAttributes) -> BufferAttribute { liveAttribute(a, "skinWeight") }
+pub fn GeometryAttributes.setSkinWeight(a: GeometryAttributes, attribute: BufferAttribute) { GeometryAttributes.set(a, "skinWeight", attribute) }
+
 pub fn BufferGeometry.setAttributes(g: BufferGeometry, value: Map<str, BufferAttribute>) -> BufferGeometry {
     if g.ptr != 0 {
-        let old = g.attributes()
-        let newNames = value.keys()
-        for i: u64 in 0..newNames.len() {
-            if value.get_cloned_str(newNames[i]) is .Some(a) { attrRetain(a) }
-        }
+        let old = borrowAttributes(g)
+        retainAttrMap(value)
         geomEdit(g) { s => s.attributes = value.clone() }
-        let oldNames = old.keys()
-        for i: u64 in 0..oldNames.len() {
-            if old.get_cloned_str(oldNames[i]) is .Some(a) { attrRelease(a) }
-        }
+        releaseAttrMap(old)
+        geometryChanged(g)
     }
     g
 }
 
 pub fn BufferGeometry.morphAttributes(g: BufferGeometry) -> Map<str, Vec<BufferAttribute>> {
-    if g.ptr == 0 { return Map.new() }
-    geomEdit(g) { s => s.morphAttributes.clone() }
+    borrowMorphAttributes(g)
 }
 pub fn BufferGeometry.setMorphAttributes(g: BufferGeometry, value: Map<str, Vec<BufferAttribute>>) -> BufferGeometry {
     if g.ptr != 0 {
-        let old = g.morphAttributes()
-        let names = value.keys()
-        for i: u64 in 0..names.len() {
-            let list = value.get_cloned_str(names[i]) ?? Vec.new()
-            for j: u64 in 0..list.len() { attrRetain(list[j]) }
-        }
+        let old = borrowMorphAttributes(g)
+        retainMorphMap(value)
         geomEdit(g) { s => s.morphAttributes = value.clone() }
-        let oldNames = old.keys()
-        for i: u64 in 0..oldNames.len() {
-            let list = old.get_cloned_str(oldNames[i]) ?? Vec.new()
-            for j: u64 in 0..list.len() { attrRelease(list[j]) }
-        }
+        releaseMorphMap(old)
+        geometryChanged(g)
     }
     g
 }
@@ -263,6 +389,7 @@ pub fn BufferGeometry.setBoundingSphere(g: BufferGeometry, value: Option<Boundin
                 .Some(b) => .Some(copySphere(b)),
             }
         }
+        boundsChanged(g)
     }
     g
 }
@@ -278,14 +405,12 @@ pub fn BufferGeometry.setUserData(g: BufferGeometry, value: Map<str, str>) -> Bu
 
 pub fn BufferGeometry.index(g: BufferGeometry) -> Option<BufferAttribute> { BufferGeometry.getIndex(g) }
 pub fn BufferGeometry.getIndex(g: BufferGeometry) -> Option<BufferAttribute> {
-    if g.ptr == 0 { return .None }
-    geomEdit(g) { s => match s.index { .None => .None, .Some(a) => .Some(a) } }
+    borrowIndex(g)
 }
 
 pub fn BufferGeometry.indirect(g: BufferGeometry) -> Option<BufferAttribute> { BufferGeometry.getIndirect(g) }
 pub fn BufferGeometry.getIndirect(g: BufferGeometry) -> Option<BufferAttribute> {
-    if g.ptr == 0 { return .None }
-    geomEdit(g) { s => match s.indirect { .None => .None, .Some(a) => .Some(a) } }
+    borrowIndirect(g)
 }
 pub fn BufferGeometry.indirectOffset(g: BufferGeometry) -> f64 {
     if g.ptr == 0 { return 0.0 }
@@ -297,25 +422,25 @@ pub fn BufferGeometry.setIndirectOffset(g: BufferGeometry, value: f64) -> Buffer
 }
 
 pub fn BufferGeometry.getAttribute(g: BufferGeometry, name: str) -> Option<BufferAttribute> {
-    if g.ptr == 0 { return .None }
-    geomEdit(g) { s => s.attributes.get_cloned_str(name) }
+    borrowAttribute(g, name)
 }
 
 pub fn BufferGeometry.setAttribute(g: BufferGeometry, name: str, attribute: BufferAttribute) -> BufferGeometry {
     if g.ptr != 0 {
-        let old = g.getAttribute(name)
+        let old = geomEdit(g) { s => s.attributes.get_cloned_str(name) }
         attrRetain(attribute)
-        geomEdit(g) { s => { let _ = s.attributes.insert(name.clone(), attribute) } }
-        if old is .Some(a) { attrRelease(a) }
+        geomEdit(g) { s => s.attributes.insert(name.clone(), attribute) }
+        if old is .Some(a) { attrReleaseRef(a, true) }
+        geometryChanged(g)
     }
     g
 }
 
 pub fn BufferGeometry.deleteAttribute(g: BufferGeometry, name: str) -> BufferGeometry {
     if g.ptr != 0 {
-        let old = g.getAttribute(name)
-        geomEdit(g) { s => { let _ = s.attributes.shift_remove(name) } }
-        if old is .Some(a) { attrRelease(a) }
+        let old = geomEdit(g) { s => s.attributes.shift_remove(name) }
+        if old is .Some(a) { geomEdit(g) { s => s.retired.push(a) } }
+        geometryChanged(g)
     }
     g
 }
@@ -339,6 +464,7 @@ pub fn BufferGeometry.setDrawRange(g: BufferGeometry, start: f64, count: f64) {
             s.drawRange.start = start
             s.drawRange.count = count
         }
+        rangesChanged()
     }
 }
 
@@ -356,38 +482,42 @@ impl BufferIndexSource for Vec<u32> {
             i += 1
         }
         if needs32 {
-            .Some(ownedUint32Attribute(source, 1.0, false))
+            .Some(Uint32BufferAttribute.new(source, 1.0, false))
         } else {
             let narrow: Vec<u16> = Vec.with_capacity(source.len())
             for value in source { narrow.push(value.to_u16()) }
-            .Some(ownedUint16Attribute(narrow, 1.0, false))
+            .Some(Uint16BufferAttribute.new(narrow, 1.0, false))
         }
     }
 }
 impl BufferIndexSource for BufferAttribute {
-    fn toIndexAttribute(move source: BufferAttribute) -> Option<BufferAttribute> { .Some(source) }
+    fn toIndexAttribute(move source: BufferAttribute) -> Option<BufferAttribute> {
+        .Some(source)
+    }
 }
 
 pub fn BufferGeometry.setIndex<T: BufferIndexSource>(g: BufferGeometry, move index: T) -> BufferGeometry {
     if g.ptr != 0 {
-        let old = g.getIndex()
-        let value = T.toIndexAttribute(move index)
-        if value is .Some(a) { attrRetain(a) }
-        geomEdit(g) { s => s.index = value }
-        if old is .Some(a) { attrRelease(a) }
+        let newIndex = T.toIndexAttribute(move index)
+        let old = borrowIndex(g)
+        if newIndex is .Some(a) { attrRetain(a) }
+        geomEdit(g) { s => s.index = newIndex.clone() }
+        if old is .Some(a) { attrReleaseRef(a, true) }
+        geometryChanged(g)
     }
     g
 }
 
 pub fn BufferGeometry.setIndirect(g: BufferGeometry, indirect: Option<BufferAttribute>, indirectOffset: f64 = 0.0) -> BufferGeometry {
     if g.ptr != 0 {
-        let old = g.getIndirect()
+        let old = borrowIndirect(g)
         if indirect is .Some(a) { attrRetain(a) }
         geomEdit(g) { s =>
             s.indirect = match indirect { .None => .None, .Some(a) => .Some(a) }
             s.indirectOffset = indirectOffset
         }
-        if old is .Some(a) { attrRelease(a) }
+        if old is .Some(a) { attrReleaseRef(a, true) }
+        geometryChanged(g)
     }
     g
 }
@@ -438,8 +568,8 @@ priv fn expandByMorphs(mut b: Box3, list: Vec<BufferAttribute>, relative: bool) 
 
 pub fn BufferGeometry.computeBoundingBox(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    let position = g.getAttribute("position")
-    let morphs = g.morphAttributes()
+    let position = borrowAttribute(g, "position")
+    let morphs = borrowMorphAttributes(g)
     let morphList = morphs.get_cloned_str("position") ?? Vec.new()
     let relative = g.morphTargetsRelative()
     let box = Box3.new()
@@ -452,8 +582,18 @@ pub fn BufferGeometry.computeBoundingBox(g: BufferGeometry) {
 
 pub fn BufferGeometry.computeBoundingSphere(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    let position = g.getAttribute("position")
-    let morphs = g.morphAttributes()
+    measureSphere(g)
+    boundsChanged(g)
+}
+// The sphere that r188 culls and sorts with: the one of the app, or the first one that the renderer computes.
+priv fn drawnSphere(g: BufferGeometry) -> BoundingSphere {
+    let known = geomEdit(g) { s => s.boundingSphere is .Some(_) }
+    if !known { measureSphere(g) }
+    g.boundingSphere() ?? BoundingSphere.new()
+}
+priv fn measureSphere(g: BufferGeometry) {
+    let position = borrowAttribute(g, "position")
+    let morphs = borrowMorphAttributes(g)
     let morphList = morphs.get_cloned_str("position") ?? Vec.new()
     let relative = g.morphTargetsRelative()
     let existing = g.boundingSphere()
@@ -504,7 +644,7 @@ pub fn BufferGeometry.computeBoundingSphere(g: BufferGeometry) {
 
 pub fn BufferGeometry.normalizeNormals(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    let normals = g.getAttribute("normal") ?? return
+    let normals = borrowAttribute(g, "normal") ?? return
     let count = normals.count().to_u64()
     for i: u64 in 0..count {
         let idx = i.to_f64()
@@ -520,13 +660,13 @@ pub fn BufferGeometry.normalizeNormals(g: BufferGeometry) {
 
 pub fn BufferGeometry.computeVertexNormals(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    let position = g.getAttribute("position") ?? return
+    let position = borrowAttribute(g, "position") ?? return
     let count = position.count()
-    let normal = match g.getAttribute("normal") {
+    let normal = match borrowAttribute(g, "normal") {
         .Some(existing) => {
             if existing.count() != count {
                 let zeros: Vec<f32> = Vec.filled((count * 3.0).to_u64(), 0.0f32)
-                let fresh = ownedFloat32Attribute(zeros, 3.0, false)
+                let fresh = Float32BufferAttribute.new(zeros, 3.0, false)
                 let _ = g.setAttribute("normal", fresh)
                 fresh
             } else {
@@ -539,12 +679,12 @@ pub fn BufferGeometry.computeVertexNormals(g: BufferGeometry) {
         }
         .None => {
             let zeros: Vec<f32> = Vec.filled((count * 3.0).to_u64(), 0.0f32)
-            let fresh = ownedFloat32Attribute(zeros, 3.0, false)
+            let fresh = Float32BufferAttribute.new(zeros, 3.0, false)
             let _ = g.setAttribute("normal", fresh)
             fresh
         }
     }
-    let index = g.getIndex()
+    let index = borrowIndex(g)
     if index is .Some(idx) {
         let il = idx.count()
         let i: f64 = 0.0
@@ -712,23 +852,23 @@ priv fn TangentWork.vertex(mut w: TangentWork, v: f64) {
 
 pub fn BufferGeometry.computeTangents(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    let index = g.getIndex() ?? return
-    let position = g.getAttribute("position") ?? return
-    let normal = g.getAttribute("normal") ?? return
-    let uv = g.getAttribute("uv") ?? return
+    let index = borrowIndex(g) ?? return
+    let position = borrowAttribute(g, "position") ?? return
+    let normal = borrowAttribute(g, "normal") ?? return
+    let uv = borrowAttribute(g, "uv") ?? return
     let count = position.count()
-    let tangent = match g.getAttribute("tangent") {
+    let tangent = match borrowAttribute(g, "tangent") {
         .Some(existing) => {
             if existing.count() != count {
                 let zeros: Vec<f32> = Vec.filled((count * 4.0).to_u64(), 0.0f32)
-                let fresh = ownedFloat32Attribute(zeros, 4.0, false)
+                let fresh = Float32BufferAttribute.new(zeros, 4.0, false)
                 let _ = g.setAttribute("tangent", fresh)
                 fresh
             } else { existing }
         }
         .None => {
             let zeros: Vec<f32> = Vec.filled((count * 4.0).to_u64(), 0.0f32)
-            let fresh = ownedFloat32Attribute(zeros, 4.0, false)
+            let fresh = Float32BufferAttribute.new(zeros, 4.0, false)
             let _ = g.setAttribute("tangent", fresh)
             fresh
         }
@@ -807,68 +947,21 @@ priv fn makeRotationZ(theta: f64) -> Matrix4 {
     m
 }
 
-// Inverse transpose of the upper-left 3x3 of m, in Matrix3 element layout.
-priv fn normalMatrix3(m: Matrix4) -> [f64; 9] {
-    let e = m.elements
-    let n11 = e[0]
-    let n21 = e[1]
-    let n31 = e[2]
-    let n12 = e[4]
-    let n22 = e[5]
-    let n32 = e[6]
-    let n13 = e[8]
-    let n23 = e[9]
-    let n33 = e[10]
-    let t11 = n33 * n22 - n32 * n23
-    let t12 = n32 * n13 - n33 * n12
-    let t13 = n23 * n12 - n22 * n13
-    let det = n11 * t11 + n21 * t12 + n31 * t13
-    if det == 0.0 {
-        return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    }
-    let inv = 1.0 / det
-    let t0 = t11 * inv
-    let t1 = (n31 * n23 - n33 * n21) * inv
-    let t2 = (n32 * n21 - n31 * n22) * inv
-    let t3 = t12 * inv
-    let t4 = (n33 * n11 - n31 * n13) * inv
-    let t5 = (n31 * n12 - n32 * n11) * inv
-    let t6 = t13 * inv
-    let t7 = (n21 * n13 - n23 * n11) * inv
-    let t8 = (n22 * n11 - n21 * n12) * inv
-    // transpose swaps 1<->3, 2<->6, 5<->7
-    [t0, t3, t6, t1, t4, t7, t2, t5, t8]
-}
-
-priv fn normalMatrix4(m: Matrix4) -> Matrix4 {
-    let nm = normalMatrix3(m)
-    let out = Matrix4.new()
-    out.elements[0] = nm[0]
-    out.elements[1] = nm[1]
-    out.elements[2] = nm[2]
-    out.elements[4] = nm[3]
-    out.elements[5] = nm[4]
-    out.elements[6] = nm[5]
-    out.elements[8] = nm[6]
-    out.elements[9] = nm[7]
-    out.elements[10] = nm[8]
-    out
-}
-
 pub fn BufferGeometry.applyMatrix4(g: BufferGeometry, matrix: Matrix4) -> BufferGeometry {
     if g.ptr == 0 { return g }
-    let position = g.getAttribute("position")
+    let position = borrowAttribute(g, "position")
     if position is .Some(attr) {
         let _ = attr.applyMatrix4(matrix)
         let _ = attr.setNeedsUpdate(true)
     }
-    let normal = g.getAttribute("normal")
+    let normal = borrowAttribute(g, "normal")
     if normal is .Some(attr) {
-        let nm = normalMatrix4(matrix)
+        let nm = Matrix3.new()
+        let _ = nm.getNormalMatrix(matrix)
         let _ = attr.applyNormalMatrix(nm)
         let _ = attr.setNeedsUpdate(true)
     }
-    let tangent = g.getAttribute("tangent")
+    let tangent = borrowAttribute(g, "tangent")
     if tangent is .Some(attr) {
         let _ = attr.transformDirection(matrix)
         let _ = attr.setNeedsUpdate(true)
@@ -928,7 +1021,7 @@ pub fn BufferGeometry.center(g: BufferGeometry) -> BufferGeometry {
 
 pub fn BufferGeometry.setFromPoints(g: BufferGeometry, points: [Vector3]) -> BufferGeometry {
     if g.ptr == 0 { return g }
-    if g.getAttribute("position") is .None {
+    if borrowAttribute(g, "position") is .None {
         let values: Vec<f32> = Vec.with_capacity(points.len * 3)
         for p in points {
             let z = if p.z != p.z || p.z == 0.0 { 0.0 } else { p.z }
@@ -936,9 +1029,10 @@ pub fn BufferGeometry.setFromPoints(g: BufferGeometry, points: [Vector3]) -> Buf
             values.push(p.y.to_f32())
             values.push(z.to_f32())
         }
-        let _ = g.setAttribute("position", ownedFloat32Attribute(values, 3.0, false))
+        let fresh = Float32BufferAttribute.new(values, 3.0, false)
+        let _ = g.setAttribute("position", fresh)
     } else {
-        let position = g.getAttribute("position") ?? return g
+        let position = borrowAttribute(g, "position") ?? return g
         let count = position.count().to_u64()
         let limit = if points.len < count { points.len } else { count }
         for i: u64 in 0..limit {
@@ -955,13 +1049,13 @@ priv fn convertIndexedAttribute(attribute: BufferAttribute, index: BufferAttribu
     let itemSize = attribute.itemSize()
     let normalized = attribute.normalized()
     let interleaved = attribute.isInterleavedBufferAttribute()
-    let stride = if interleaved { attribute.data().stride() } else { itemSize }
+    let stride = if interleaved { borrowAttributeData(attribute).stride() } else { itemSize }
     let offset = if interleaved { attribute.offset() } else { 0.0 }
-    let sourceArray = attribute.array()
-    let indexArray = index.array()
+    let sourceArray = borrowAttributeArray(attribute)
+    let indexArray = borrowAttributeArray(index)
     let indexCount = TypedArray.len(indexArray)
     let total = indexCount * itemSize.to_u64()
-    let blank = refFrom<Elements>(sourceArray.ptr).edit { e => elementsZeroed(e, total) }
+    let blank = editArray(sourceArray) { c => elementsZeroed(c.elements, total) }
     let outArray = makeTypedArray(blank)
     let jmax = itemSize.to_u64()
     let at: u64 = 0
@@ -972,18 +1066,18 @@ priv fn convertIndexedAttribute(attribute: BufferAttribute, index: BufferAttribu
             at += 1
         }
     }
-    let out = makeAttribute(outArray, itemSize, normalized, attribute.isFloat16BufferAttribute(), false)
+    let out = makeAttribute(outArray, itemSize, normalized, attribute.isFloat16BufferAttribute())
     out
 }
 
 pub fn BufferGeometry.toNonIndexed(g: BufferGeometry) -> BufferGeometry {
     if g.ptr == 0 { return g }
-    let index = match g.getIndex() {
+    let index = match borrowIndex(g) {
         .None => return g,
         .Some(value) => value,
     }
     let out = BufferGeometry.new()
-    let attributes = g.attributes()
+    let attributes = borrowAttributes(g)
     let names = attributes.keys()
     for i: u64 in 0..names.len() {
         let name = names[i]
@@ -991,7 +1085,7 @@ pub fn BufferGeometry.toNonIndexed(g: BufferGeometry) -> BufferGeometry {
         let converted = convertIndexedAttribute(attribute, index)
         let _ = out.setAttribute(name.clone(), converted)
     }
-    let morphs = g.morphAttributes()
+    let morphs = borrowMorphAttributes(g)
     let morphNames = morphs.keys()
     let outMorphs: Map<str, Vec<BufferAttribute>> = Map.new()
     for i: u64 in 0..morphNames.len() {
@@ -1022,25 +1116,24 @@ priv fn paramsCopy(p: Option<BoxGeometryParameters>) -> Option<BoxGeometryParame
 }
 
 pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) -> BufferGeometry {
-    if g.ptr == 0 || source.ptr == 0 || g.ptr == source.ptr { return g }
+    if g.ptr == 0 || source.ptr == 0 || (g.ptr == source.ptr && g.generation == source.generation) { return g }
+    geometryChanged(g)
     let name = source.name()
-    let sourceIndex = source.getIndex()
+    let sourceIndex = borrowIndex(source)
     let newIndex: Option<BufferAttribute> = match sourceIndex {
         .None => .None,
-        .Some(a) => .Some(ownedDuplicateAttribute(a)),
+        .Some(a) => .Some(a.duplicate()),
     }
-    if newIndex is .Some(a) { attrRetain(a) }
-    let sourceAttrs = source.attributes()
+    let copyCtx = newAttributeCopyContext()
+    let sourceAttrs = borrowAttributes(source)
     let newAttrs: Map<str, BufferAttribute> = Map.new()
     let attrNames = sourceAttrs.keys()
     for i: u64 in 0..attrNames.len() {
         let key = attrNames[i]
         let value = sourceAttrs.get_cloned_str(key) ?? continue
-        let dupAttr = ownedDuplicateAttribute(value)
-        attrRetain(dupAttr)
-        newAttrs.insert(key.clone(), dupAttr)
+        newAttrs.insert(key.clone(), duplicateAttributeForGeometry(value, mut copyCtx))
     }
-    let sourceMorphs = source.morphAttributes()
+    let sourceMorphs = borrowMorphAttributes(source)
     let newMorphs: Map<str, Vec<BufferAttribute>> = Map.new()
     let morphNames = sourceMorphs.keys()
     for i: u64 in 0..morphNames.len() {
@@ -1048,9 +1141,7 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         let list = sourceMorphs.get_cloned_str(key) ?? Vec.new()
         let copiedList: Vec<BufferAttribute> = Vec.with_capacity(list.len())
         for j: u64 in 0..list.len() {
-            let morphAttr = ownedDuplicateAttribute(list[j])
-            attrRetain(morphAttr)
-            copiedList.push(morphAttr)
+            copiedList.push(duplicateAttributeForGeometry(list[j], mut copyCtx))
         }
         newMorphs.insert(key.clone(), copiedList)
     }
@@ -1067,17 +1158,15 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let newSphere: Option<BoundingSphere> = match sourceSphere { .None => .None, .Some(s) => .Some(copySphere(s)) }
     let range = source.drawRange()
     let data = source.userData()
-    let oldAttrs = g.attributes()
-    let oldIndex = g.getIndex()
-    let oldMorphs = g.morphAttributes()
-    let oldShape = geomEdit(g) { s => s.shapeParameters.clone() }
-    let sameType = g.type() == source.type()
     let transformed = geomEdit(source) { s => s.transformed }
     let sourceParams = geomEdit(source) { s => paramsCopy(s.parameters) }
-    let sourceShape = geomEdit(source) { s => s.shapeParameters.clone() }
-    g.width = source.width
-    g.height = source.height
-    g.depth = source.depth
+    if newIndex is .Some(a) { attrRetain(a) }
+    retainAttrMap(newAttrs)
+    retainMorphMap(newMorphs)
+    let oldIndex = borrowIndex(g)
+    let oldAttrs = borrowAttributes(g)
+    let oldMorphs = borrowMorphAttributes(g)
+    rangesChanged()
     geomEdit(g) { s =>
         s.name = name.clone()
         s.index = newIndex.clone()
@@ -1090,15 +1179,6 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         s.drawRange = DrawRange { start: range.start, count: range.count }
         s.userData = data.clone()
         s.transformed = transformed
-        if sameType {
-            match sourceShape {
-                .Some(sh) => { s.shapeParameters = .Some(sh.clone()) }
-                .None => {}
-            }
-        } else {
-            s.shapeParameters = .None
-            s.parameters = .None
-        }
         if s.isInstanced {
             s.instanceCount = geomEdit(source) { src => src.instanceCount }
         }
@@ -1106,32 +1186,18 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
             s.parameters = paramsCopy(sourceParams)
         }
     }
-    let oldNames = oldAttrs.keys()
-    for i: u64 in 0..oldNames.len() {
-        if oldAttrs.get_cloned_str(oldNames[i]) is .Some(a) { attrRelease(a) }
-    }
-    if oldIndex is .Some(a) { attrRelease(a) }
-    let oldMorphNames = oldMorphs.keys()
-    for i: u64 in 0..oldMorphNames.len() {
-        let list = oldMorphs.get_cloned_str(oldMorphNames[i]) ?? Vec.new()
-        for j: u64 in 0..list.len() { attrRelease(list[j]) }
-    }
-    if sameType && sourceShape is .Some(sh) {
-        shapeParametersRetain(sh)
-        if oldShape is .Some(os) { shapeParametersRelease(os) }
-    } else if !sameType {
-        if oldShape is .Some(os) { shapeParametersRelease(os) }
-    }
+    if oldIndex is .Some(a) { attrReleaseRef(a, true) }
+    releaseAttrMap(oldAttrs)
+    releaseMorphMap(oldMorphs)
     g
 }
 
 pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     if g.ptr == 0 { return BufferGeometry {} }
-    let copy = BufferGeometry.new()
+    let initialized = BufferGeometry.new()
+    let copy = initialized.copyFrom(g)
     let sourceType = g.type()
     let sourceParams = geomEdit(g) { s => paramsCopy(s.parameters) }
-    let sourceShape = geomEdit(g) { s => s.shapeParameters.clone() }
-    let _ = copy.copyFrom(g)
     let sourceInstanced = geomEdit(g) { s => s.isInstanced }
     let sourceCount = geomEdit(g) { s => s.instanceCount }
     geomEdit(copy) { s =>
@@ -1139,71 +1205,48 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
         s.isInstanced = sourceInstanced
         if sourceInstanced { s.instanceCount = sourceCount }
         if sourceParams is .Some(_) { s.parameters = paramsCopy(sourceParams) }
-        if sourceShape is .Some(sh) { s.shapeParameters = .Some(sh.clone()) }
     }
-    if sourceShape is .Some(sh) { shapeParametersRetain(sh) }
     copy
 }
 
-priv fn geometryAttributeSlots(g: BufferGeometry) -> Vec<BufferAttribute> {
-    let slots = Vec.new<BufferAttribute>()
-    if g.ptr == 0 { return slots }
-    let attrs = g.attributes()
-    let names = attrs.keys()
-    for i: u64 in 0..names.len() {
-        if attrs.get_cloned_str(names[i]) is .Some(a) { slots.push(a) }
-    }
-    if g.getIndex() is .Some(a) { slots.push(a) }
-    if g.getIndirect() is .Some(a) { slots.push(a) }
-    let morphs = g.morphAttributes()
-    let morphNames = morphs.keys()
-    for i: u64 in 0..morphNames.len() {
-        let list = morphs.get_cloned_str(morphNames[i]) ?? Vec.new()
-        for j: u64 in 0..list.len() { slots.push(list[j]) }
-    }
-    slots
-}
-
-priv fn geometryRetain(g: BufferGeometry) {
-    if g.ptr != 0 { geomEdit(g) { s => s.geometryOwners += 1 } }
-}
-
-priv fn shapeParametersRetain(sp: ShapeParameters) {
-    match sp {
-        .Edges(p) => geometryRetain(p.geometry)
-        .Wireframe(p) => geometryRetain(p.geometry)
-        _ => {}
-    }
-}
-
-priv fn shapeParametersRelease(sp: ShapeParameters) {
-    match sp {
-        .Edges(p) => geometryRelease(p.geometry)
-        .Wireframe(p) => geometryRelease(p.geometry)
-        _ => {}
-    }
-}
-
-priv fn geometryRelease(g: BufferGeometry) {
-    if g.ptr == 0 { return }
-    let free = geomEdit(g) { s => {
-        if s.geometryOwners > 0 { s.geometryOwners -= 1 }
-        s.geometryOwners == 0
-    } }
-    if !free { return }
-    let slots = geometryAttributeSlots(g)
-    let shape = geomEdit(g) { s => s.shapeParameters.clone() }
-    std.web.Ref.free(geomRef(g.ptr))
-    for i: u64 in 0..slots.len() { attrRelease(slots[i]) }
-    if shape is .Some(sp) { shapeParametersRelease(sp) }
-}
-
+// Frees the CPU geometry, its attributes and its retired attribute list. Its GPU buffers are
+// released too; handles and attributes shared elsewhere stay valid.
 pub fn BufferGeometry.dispose(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    let already = geomEdit(g) { s => s.disposed }
-    if already { return }
-    geomEdit(g) { s => s.disposed = true }
-    geometryRelease(g)
+    let slot = geomEdit(g) { s => s.slot }
+    let index = borrowIndex(g)
+    let indirect = borrowIndirect(g)
+    let attrs = borrowAttributes(g)
+    let morphs = borrowMorphAttributes(g)
+    let retired = geomEdit(g) { s => std.mem.take(mut s.retired) }
+    geomRef(g.ptr).edit { s =>
+        let next = s.generation + 1u32
+        s = newGeometryState()
+        s.generation = next
+    }
+    allocUnregisterGeometry(g.ptr, std.mem.size_of<GeometryState>())
+    // A frame in progress can still draw the row of this slot, so the slot becomes free with the row.
+    if gpu.cache() == 0 { allocFreeGeometrySlot(slot) } else { release(GEOMETRY_FREED, slot.to_u64()) }
+    if index is .Some(a) { attrReleaseRef(a, true) }
+    if indirect is .Some(a) { attrReleaseRef(a, true) }
+    releaseAttrMap(attrs)
+    releaseMorphMap(morphs)
+    releaseAttrList(retired)
+}
+
+// Frees every geometry, attribute, interleaved buffer and typed array allocation held by this
+// store. Call at app teardown; handles are invalid afterward (r188 relies on GC here).
+pub fn geometryStoreTeardown() {
+    let geoms = allocTakeGeometries()
+    for i: u64 in 0..geoms.len() {
+        if geoms[i] != 0 { std.web.Ref.free(geomRef(geoms[i])) }
+    }
+    allocFreeAttributeStore()
+}
+
+// Live CPU bytes registered by this store; used by the dispose-cycle test.
+pub fn geometryLiveBytes() -> f64 {
+    allocLiveBytes().to_f64()
 }
 
 // ---- JSON ----
@@ -1212,237 +1255,6 @@ priv fn pushJsonKey(mut out: str, key: str, first: bool) {
     if !first { out.push(",") }
     out.push(std.json.encode(key))
     out.push(":")
-}
-
-priv fn pushJsonBool(mut out: str, value: bool) {
-    if value { out.push("true") } else { out.push("false") }
-}
-
-priv fn pushFieldName(mut out: str, key: str) {
-    out.push(",")
-    out.push(std.json.encode(key))
-    out.push(":")
-}
-
-priv fn pushFieldNum(mut out: str, key: str, value: f64) {
-    pushFieldName(mut out, key)
-    pushNumber(mut out, value)
-}
-
-priv fn pushFieldBool(mut out: str, key: str, value: bool) {
-    pushFieldName(mut out, key)
-    pushJsonBool(mut out, value)
-}
-
-priv fn pushVecJson(mut out: str, v: Vector3, two: bool) {
-    out.push("[")
-    pushNumber(mut out, v.x)
-    out.push(",")
-    pushNumber(mut out, v.y)
-    if !two {
-        out.push(",")
-        pushNumber(mut out, v.z)
-    }
-    out.push("]")
-}
-
-// Curve.toJSON for the built-in curve kinds TubeGeometry serializes.
-priv fn pushCurveJson(mut out: str, c: Curve) {
-    let kind = Curve.type(c)
-    out.push("{\"metadata\":{\"version\":4.7,\"type\":\"Curve\",\"generator\":\"Curve.toJSON\"}")
-    pushFieldNum(mut out, "arcLengthDivisions", Curve.arcLengthDivisions(c))
-    pushFieldName(mut out, "type")
-    out.push(std.json.encode(kind))
-    if kind == "LineCurve" || kind == "LineCurve3" {
-        let two = kind == "LineCurve"
-        pushFieldName(mut out, "v1"); pushVecJson(mut out, Curve.v1(c), two)
-        pushFieldName(mut out, "v2"); pushVecJson(mut out, Curve.v2(c), two)
-    } else if kind == "QuadraticBezierCurve" || kind == "QuadraticBezierCurve3" {
-        let two = kind == "QuadraticBezierCurve"
-        pushFieldName(mut out, "v0"); pushVecJson(mut out, Curve.v0(c), two)
-        pushFieldName(mut out, "v1"); pushVecJson(mut out, Curve.v1(c), two)
-        pushFieldName(mut out, "v2"); pushVecJson(mut out, Curve.v2(c), two)
-    } else if kind == "CubicBezierCurve" || kind == "CubicBezierCurve3" {
-        let two = kind == "CubicBezierCurve"
-        pushFieldName(mut out, "v0"); pushVecJson(mut out, Curve.v0(c), two)
-        pushFieldName(mut out, "v1"); pushVecJson(mut out, Curve.v1(c), two)
-        pushFieldName(mut out, "v2"); pushVecJson(mut out, Curve.v2(c), two)
-        pushFieldName(mut out, "v3"); pushVecJson(mut out, Curve.v3(c), two)
-    } else if kind == "CatmullRomCurve3" {
-        let pts = Curve.points(c)
-        pushFieldName(mut out, "points")
-        out.push("[")
-        for i: u64 in 0..pts.len() {
-            if i > 0 { out.push(",") }
-            pushVecJson(mut out, pts[i], false)
-        }
-        out.push("]")
-        pushFieldBool(mut out, "closed", Curve.closed(c))
-        pushFieldName(mut out, "curveType")
-        out.push(std.json.encode(Curve.curveType(c)))
-        pushFieldNum(mut out, "tension", Curve.tension(c))
-    } else if kind == "SplineCurve" {
-        let pts = Curve.points(c)
-        pushFieldName(mut out, "points")
-        out.push("[")
-        for i: u64 in 0..pts.len() {
-            if i > 0 { out.push(",") }
-            pushVecJson(mut out, pts[i], true)
-        }
-        out.push("]")
-    } else if kind == "EllipseCurve" || kind == "ArcCurve" {
-        pushFieldNum(mut out, "aX", Curve.aX(c))
-        pushFieldNum(mut out, "aY", Curve.aY(c))
-        pushFieldNum(mut out, "xRadius", Curve.xRadius(c))
-        pushFieldNum(mut out, "yRadius", Curve.yRadius(c))
-        pushFieldNum(mut out, "aStartAngle", Curve.aStartAngle(c))
-        pushFieldNum(mut out, "aEndAngle", Curve.aEndAngle(c))
-        pushFieldBool(mut out, "aClockwise", Curve.aClockwise(c))
-        pushFieldNum(mut out, "aRotation", Curve.aRotation(c))
-    } else if kind == "CurvePath" || kind == "Path" {
-        pushFieldBool(mut out, "autoClose", Curve.autoClose(c))
-        let cs = Curve.curves(c)
-        pushFieldName(mut out, "curves")
-        out.push("[")
-        for i: u64 in 0..cs.len() {
-            if i > 0 { out.push(",") }
-            pushCurveJson(mut out, cs[i])
-        }
-        out.push("]")
-    }
-    out.push("}")
-}
-
-priv fn pushShapeParameters(mut out: str, sp: ShapeParameters) {
-    match sp {
-        .Plane(p) => {
-            pushFieldNum(mut out, "width", p.width)
-            pushFieldNum(mut out, "height", p.height)
-            pushFieldNum(mut out, "widthSegments", p.widthSegments)
-            pushFieldNum(mut out, "heightSegments", p.heightSegments)
-        }
-        .Sphere(p) => {
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "widthSegments", p.widthSegments)
-            pushFieldNum(mut out, "heightSegments", p.heightSegments)
-            pushFieldNum(mut out, "phiStart", p.phiStart)
-            pushFieldNum(mut out, "phiLength", p.phiLength)
-            pushFieldNum(mut out, "thetaStart", p.thetaStart)
-            pushFieldNum(mut out, "thetaLength", p.thetaLength)
-        }
-        .Circle(p) => {
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "segments", p.segments)
-            pushFieldNum(mut out, "thetaStart", p.thetaStart)
-            pushFieldNum(mut out, "thetaLength", p.thetaLength)
-        }
-        .Ring(p) => {
-            pushFieldNum(mut out, "innerRadius", p.innerRadius)
-            pushFieldNum(mut out, "outerRadius", p.outerRadius)
-            pushFieldNum(mut out, "thetaSegments", p.thetaSegments)
-            pushFieldNum(mut out, "phiSegments", p.phiSegments)
-            pushFieldNum(mut out, "thetaStart", p.thetaStart)
-            pushFieldNum(mut out, "thetaLength", p.thetaLength)
-        }
-        .Cylinder(p) => {
-            pushFieldNum(mut out, "radiusTop", p.radiusTop)
-            pushFieldNum(mut out, "radiusBottom", p.radiusBottom)
-            pushFieldNum(mut out, "height", p.height)
-            pushFieldNum(mut out, "radialSegments", p.radialSegments)
-            pushFieldNum(mut out, "heightSegments", p.heightSegments)
-            pushFieldBool(mut out, "openEnded", p.openEnded)
-            pushFieldNum(mut out, "thetaStart", p.thetaStart)
-            pushFieldNum(mut out, "thetaLength", p.thetaLength)
-        }
-        .Cone(p) => {
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "height", p.height)
-            pushFieldNum(mut out, "radialSegments", p.radialSegments)
-            pushFieldNum(mut out, "heightSegments", p.heightSegments)
-            pushFieldBool(mut out, "openEnded", p.openEnded)
-            pushFieldNum(mut out, "thetaStart", p.thetaStart)
-            pushFieldNum(mut out, "thetaLength", p.thetaLength)
-        }
-        .Capsule(p) => {
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "height", p.height)
-            pushFieldNum(mut out, "capSegments", p.capSegments)
-            pushFieldNum(mut out, "radialSegments", p.radialSegments)
-            pushFieldNum(mut out, "heightSegments", p.heightSegments)
-        }
-        .Torus(p) => {
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "tube", p.tube)
-            pushFieldNum(mut out, "radialSegments", p.radialSegments)
-            pushFieldNum(mut out, "tubularSegments", p.tubularSegments)
-            pushFieldNum(mut out, "arc", p.arc)
-            pushFieldNum(mut out, "thetaStart", p.thetaStart)
-            pushFieldNum(mut out, "thetaLength", p.thetaLength)
-        }
-        .TorusKnot(p) => {
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "tube", p.tube)
-            pushFieldNum(mut out, "tubularSegments", p.tubularSegments)
-            pushFieldNum(mut out, "radialSegments", p.radialSegments)
-            pushFieldNum(mut out, "p", p.p)
-            pushFieldNum(mut out, "q", p.q)
-        }
-        .Lathe(p) => {
-            pushFieldName(mut out, "points")
-            out.push("[")
-            for i: u64 in 0..p.points.len() {
-                if i > 0 { out.push(",") }
-                out.push("{\"x\":")
-                pushNumber(mut out, p.points[i].x)
-                out.push(",\"y\":")
-                pushNumber(mut out, p.points[i].y)
-                out.push("}")
-            }
-            out.push("]")
-            pushFieldNum(mut out, "segments", p.segments)
-            pushFieldNum(mut out, "phiStart", p.phiStart)
-            pushFieldNum(mut out, "phiLength", p.phiLength)
-        }
-        .Polyhedron(p) => {
-            pushFieldName(mut out, "vertices")
-            out.push("[")
-            for i: u64 in 0..p.vertices.len() {
-                if i > 0 { out.push(",") }
-                pushNumber(mut out, p.vertices[i])
-            }
-            out.push("]")
-            pushFieldName(mut out, "indices")
-            out.push("[")
-            for i: u64 in 0..p.indices.len() {
-                if i > 0 { out.push(",") }
-                out.push("${p.indices[i]}")
-            }
-            out.push("]")
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "detail", p.detail)
-        }
-        .Tetrahedron(p) => { pushFieldNum(mut out, "radius", p.radius); pushFieldNum(mut out, "detail", p.detail) }
-        .Octahedron(p) => { pushFieldNum(mut out, "radius", p.radius); pushFieldNum(mut out, "detail", p.detail) }
-        .Icosahedron(p) => { pushFieldNum(mut out, "radius", p.radius); pushFieldNum(mut out, "detail", p.detail) }
-        .Dodecahedron(p) => { pushFieldNum(mut out, "radius", p.radius); pushFieldNum(mut out, "detail", p.detail) }
-        .Edges(p) => {
-            pushFieldName(mut out, "geometry")
-            if p.geometry.ptr != 0 { out.push(BufferGeometry.toJSON(p.geometry)) } else { out.push("null") }
-            pushFieldNum(mut out, "thresholdAngle", p.thresholdAngle)
-        }
-        .Wireframe(p) => {
-            pushFieldName(mut out, "geometry")
-            if p.geometry.ptr != 0 { out.push(BufferGeometry.toJSON(p.geometry)) } else { out.push("null") }
-        }
-        .Tube(p) => {
-            pushFieldName(mut out, "path")
-            pushCurveJson(mut out, p.path)
-            pushFieldNum(mut out, "tubularSegments", p.tubularSegments)
-            pushFieldNum(mut out, "radius", p.radius)
-            pushFieldNum(mut out, "radialSegments", p.radialSegments)
-            pushFieldBool(mut out, "closed", p.closed)
-        }
-    }
 }
 
 pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
@@ -1455,19 +1267,9 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
     let params: Option<BoxGeometryParameters> = if g.ptr != 0 {
         geomEdit(g) { s => paramsCopy(s.parameters) }
     } else { .None }
-    let shapeParams: Option<ShapeParameters> = if g.ptr != 0 {
-        geomEdit(g) { s => s.shapeParameters.clone() }
-    } else { .None }
-    let hasShape = shapeParams is .Some(_)
-    let tubePath: Option<Curve> = .None
-    if shapeParams is .Some(sp) {
-        match sp {
-            .Tube(t) => { tubePath = .Some(t.path.clone()) }
-            _ => {}
-        }
-    }
-    let hasConstructorParams = params is .Some(_) || hasShape
-    let reportedType = if gType == "BufferGeometry" || !hasConstructorParams || transformed { "BufferGeometry" } else { gType }
+    let instanced = g.ptr != 0 && geomEdit(g) { s => s.isInstanced }
+    let instanceCount = if g.ptr != 0 { geomEdit(g) { s => s.instanceCount } } else { std.f64.INFINITY }
+    let reportedType = if params is .Some(_) && transformed { "BufferGeometry" } else { gType }
     out.push(",\"type\":")
     out.push(std.json.encode(reportedType))
     out.push(",\"name\":")
@@ -1496,36 +1298,24 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
         pushNumber(mut out, p.heightSegments)
         out.push(",\"depthSegments\":")
         pushNumber(mut out, p.depthSegments)
+        if instanced {
+            out.push(",\"instanceCount\":")
+            pushNumber(mut out, instanceCount)
+            out.push(",\"isInstancedBufferGeometry\":true")
+        }
         out.push("}")
         return out
     }
-    if shapeParams is .Some(sp) && !transformed {
-        pushShapeParameters(mut out, sp)
-        out.push("}")
-        return out
-    }
-    out.push(",\"data\":{\"attributes\":{")
-    let attrs = g.attributes()
+    let tables = SerializationData.new()
+    let attrs = borrowAttributes(g)
+    let attrText = ""
     let names = attrs.keys()
     for i: u64 in 0..names.len() {
-        pushJsonKey(mut out, names[i], i == 0)
+        pushJsonKey(mut attrText, names[i], i == 0)
         let attr = attrs.get_cloned_str(names[i]) ?? BufferAttribute {}
-        out.push(attr.toJSON())
+        attrText.push(attr.toJSON(.Some(tables)))
     }
-    out.push("}")
-    if g.getIndex() is .Some(index) {
-        out.push(",\"index\":{\"type\":")
-        out.push(std.json.encode(TypedArray.typeName(index.array())))
-        out.push(",\"array\":[")
-        let array = index.array()
-        let n = TypedArray.len(array)
-        for i: u64 in 0..n {
-            if i > 0 { out.push(",") }
-            pushNumber(mut out, TypedArray.get(array, i.to_f64()))
-        }
-        out.push("]}")
-    }
-    let morphs = g.morphAttributes()
+    let morphs = borrowMorphAttributes(g)
     let morphNames = morphs.keys()
     let hasMorphs = false
     let morphText = ""
@@ -1537,10 +1327,37 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
             morphText.push("[")
             for j: u64 in 0..list.len() {
                 if j > 0 { morphText.push(",") }
-                morphText.push(list[j].toJSON())
+                morphText.push(list[j].toJSON(.Some(tables)))
             }
             morphText.push("]")
         }
+    }
+    let interleavedTables = serializationInterleavedJson(tables)
+    let arrayTables = serializationArrayBuffersJson(tables)
+    out.push(",\"data\":{\"attributes\":{")
+    out.push(attrText)
+    out.push("}")
+    if borrowIndex(g) is .Some(index) {
+        out.push(",\"index\":{\"type\":")
+        out.push(std.json.encode(TypedArray.typeName(borrowAttributeArray(index))))
+        out.push(",\"array\":[")
+        let array = borrowAttributeArray(index)
+        let n = TypedArray.len(array)
+        for i: u64 in 0..n {
+            if i > 0 { out.push(",") }
+            pushNumber(mut out, TypedArray.get(array, i.to_f64()))
+        }
+        out.push("]}")
+    }
+    if interleavedTables.len > 0 {
+        out.push(",\"interleavedBuffers\":{")
+        out.push(interleavedTables)
+        out.push("}")
+    }
+    if arrayTables.len > 0 {
+        out.push(",\"arrayBuffers\":{")
+        out.push(arrayTables)
+        out.push("}")
     }
     if hasMorphs {
         out.push(",\"morphAttributes\":{")
@@ -1576,10 +1393,12 @@ pub fn BufferGeometry.toJSON(g: BufferGeometry) -> str {
         out.push("}")
     }
     out.push("}")
-    if tubePath is .Some(tc) {
-        pushFieldName(mut out, "path")
-        pushCurveJson(mut out, tc)
+    if instanced {
+        out.push(",\"instanceCount\":")
+        pushNumber(mut out, instanceCount)
+        out.push(",\"isInstancedBufferGeometry\":true")
     }
     out.push("}")
+    releaseSerialization(tables)
     out
 }

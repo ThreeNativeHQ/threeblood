@@ -1,12 +1,27 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
 import * as THREE from 'three'
+import { browser } from './reference/browser.mjs'
+import { difference } from './reference/capture.mjs'
+import { hook, ready } from './reference/gpu.mjs'
+import { named } from '../host/web/gpu/trap.js'
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/geometry', 'geometry_test.root', 'dist/geometry.wasm'], { stdio: 'inherit' })
-const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/geometry.wasm'))
+const wasmBytes = readFileSync('dist/geometry.wasm')
+const { instance: { exports: rawExports } } = await WebAssembly.instantiate(wasmBytes)
+const e = named(rawExports)
 e.__wasm_call_ctors()
+
+async function freshEngine() {
+  const { instance: { exports: fresh } } = await WebAssembly.instantiate(wasmBytes)
+  const engine = named(fresh)
+  engine.__wasm_call_ctors()
+  return engine
+}
 
 const OUT_CAPACITY = 100000
 const outPtr = e.blood_alloc(OUT_CAPACITY * 8, 16)
@@ -16,6 +31,14 @@ function run(name) {
   const count = e[name](outPtr, OUT_CAPACITY)
   const view = new Float64Array(e.memory.buffer, outPtr, count)
   return new Trace(view)
+}
+
+function runString(name) {
+  const count = e[name](outPtr, OUT_CAPACITY)
+  const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
+  const value = t.str()
+  assert.equal(t.i, t.view.length, `${name}: unconsumed trace`)
+  return value
 }
 
 class Trace {
@@ -66,7 +89,8 @@ function emitCommon(E, attr) {
   E.bool(attr.isBufferAttribute === true)
   E.bool(attr.isInstancedBufferAttribute === true)
   E.bool(attr.isInterleavedBufferAttribute === true)
-  E.str(attr.array.constructor.name)
+  // Node 20 has no Float16Array. The browser part of this test checks the 16 bit values.
+  E.str(attr.isFloat16BufferAttribute ? 'Float16Array' : attr.array.constructor.name)
   emitArray(E, attr.array)
   E.num(attr.count)
   E.num(attr.itemSize)
@@ -93,6 +117,42 @@ function compareJson(actual, expected, label) {
   } else assert.equal(actual, expected, label)
 }
 
+// Canonicalize random UUID table keys/values in r188 geometry JSON so both sides compare.
+function normalizeGeometryJson(input) {
+  const obj = JSON.parse(JSON.stringify(input))
+  if (typeof obj.uuid === 'string') obj.uuid = 'UUID'
+  const data = obj.data
+  if (!data) return obj
+  const ibLabels = new Map(), abLabels = new Map()
+  const ibLabel = id => { if (!ibLabels.has(id)) ibLabels.set(id, `IB${ibLabels.size}`); return ibLabels.get(id) }
+  const abLabel = id => { if (!abLabels.has(id)) abLabels.set(id, `AB${abLabels.size}`); return abLabels.get(id) }
+  const normAttr = a => {
+    if (a && a.isInterleavedBufferAttribute) {
+      assert.equal(typeof a.data, 'string', 'interleaved attribute data uuid')
+      a.data = ibLabel(a.data)
+    }
+  }
+  for (const v of Object.values(data.attributes || {})) normAttr(v)
+  if (data.morphAttributes) for (const arr of Object.values(data.morphAttributes)) for (const v of arr) normAttr(v)
+  if (data.interleavedBuffers) {
+    const out = {}
+    for (const [id, entry] of Object.entries(data.interleavedBuffers)) {
+      assert.equal(entry.uuid, id, 'interleavedBuffers entry uuid matches its key')
+      const e = { ...entry, uuid: ibLabel(id) }
+      assert.equal(typeof e.buffer, 'string', 'interleaved buffer key')
+      e.buffer = abLabel(e.buffer)
+      out[e.uuid] = e
+    }
+    data.interleavedBuffers = out
+  }
+  if (data.arrayBuffers) {
+    const out = {}
+    for (const [id, arr] of Object.entries(data.arrayBuffers)) out[abLabel(id)] = arr
+    data.arrayBuffers = out
+  }
+  return obj
+}
+
 const m4arr = [2.0, 0.5, -0.25, 0.0, 0.0, 1.5, 0.25, 0.0, 0.5, -0.5, 3.0, 0.0, 0.3, -0.2, 0.1, 1.0]
 const m4 = new THREE.Matrix4().fromArray(m4arr)
 const m3arr = [2.0, 0.5, -0.25, 0.0, 1.5, 0.25, 0.5, -0.5, 3.0]
@@ -101,8 +161,10 @@ const m3 = new THREE.Matrix3().fromArray(m3arr)
 // ---------- BufferAttribute ----------
 {
   const E = new Expected()
-  emitCommon(E, new THREE.Float32BufferAttribute([1.5, -2.25, 3.0, 4.5], 4))
-  emitCommon(E, new THREE.Float16BufferAttribute([1.5, -2.25, 3.0, 4.5], 4))
+  const f32Attr = new THREE.Float32BufferAttribute([1.5, -2.25, 3.0, 4.5], 4)
+  emitCommon(E, f32Attr)
+  const f16Attr = new THREE.Float16BufferAttribute([1.5, -2.25, 3.0, 4.5], 4)
+  emitCommon(E, f16Attr)
   emitCommon(E, new THREE.Int8BufferAttribute([-128, -5, 7, 100], 4))
   emitCommon(E, new THREE.Uint8BufferAttribute([0, 5, 200, 255], 4))
   emitCommon(E, new THREE.Uint8ClampedBufferAttribute([0, 5, 200, 255], 4))
@@ -112,7 +174,7 @@ const m3 = new THREE.Matrix3().fromArray(m3arr)
   emitCommon(E, new THREE.Uint32BufferAttribute([0, 1000, 4000000000, 4294967295], 4))
   emitCommon(E, new THREE.BufferAttribute(new Float32Array([1.5, -2.25, 3.0, 4.5]), 4))
   emitCommon(E, new THREE.BufferAttribute(new Uint8Array([0, 255, 128, 64]), 1, true))
-  E.bool(true); E.bool(true) // id > 0, increasing
+  E.bool(f32Attr.id >= 0); E.bool(f16Attr.id > f32Attr.id)
 
   const a = new THREE.BufferAttribute(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]), 4, false)
   a.setX(1, a.getX(1) * -1); a.setY(1, a.getY(1) * -1); a.setZ(0, a.getZ(0) * -1); a.setW(0, a.getW(0) * -1)
@@ -496,6 +558,62 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   const btd = bt.clone()
   const jbtd = btd.toJSON(); jbtd.uuid = 'UUID'; E.json(jbtd)
   check('box', E)
+
+  // The PRD-003 render cache frees GPU buffers of disposed or replaced geometry.
+  {
+    const gpu = await freshEngine()
+    const frameCap = 128
+    const framePtr = gpu.blood_alloc(frameCap * 4, 16)
+    assert.equal(gpu.cache_lifecycle(framePtr, frameCap), 63,
+      'cache grows on draw, frees buffers on dispose, replacement and redraw cycles')
+
+    const count = gpu.render_default(framePtr, frameCap)
+    assert.equal(count, 16, 'render_default writes a frame header')
+    const header = new Uint32Array(gpu.memory.buffer, framePtr, count)
+    assert.equal(header[0], 4, 'frame version')
+    const mem = new Uint32Array(gpu.memory.buffer)
+    const commandStart = header[10] >>> 2, commandWords = header[12]
+    let draws = 0
+    for (let at = 0; at < commandWords;) {
+      const head = mem[commandStart + at], code = head & 255, words = head >>> 8
+      assert(words > 0, 'valid frame command width')
+      if (code === 29 || code === 30) draws++
+      at += words
+    }
+    assert.equal(draws, 0, 'a mesh with an empty geometry draws nothing, as in r188')
+
+    // A warmed app that keeps on making, drawing and disposing geometries keeps its memory and its GPU objects.
+    const warm = gpu.warm_setup(4, framePtr, frameCap)
+    const live = gpu.churn(warm, 300, framePtr, frameCap), bytes = gpu.memory.buffer.byteLength
+    assert.equal(gpu.churn(warm, 20000, framePtr, frameCap), live, 'geometry churn keeps GPU objects')
+    assert.equal(gpu.memory.buffer.byteLength, bytes, 'geometry churn grows the memory')
+    gpu.blood_free(framePtr, frameCap * 4)
+  }
+}
+
+// ---------- picking follows the attributes ----------
+{
+  const E = new Expected()
+  const pick = (geometry, x, y) => {
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial())
+    const hits = new THREE.Raycaster(new THREE.Vector3(x, y, 5), new THREE.Vector3(0, 0, -1)).intersectObject(mesh)
+    E.num(hits.length)
+    for (const h of hits) for (const v of [h.distance, h.faceIndex, h.face.a, h.face.b, h.face.c, h.uv?.x ?? 0, h.uv?.y ?? 0, h.normal?.x ?? 0, h.normal?.z ?? 0]) E.num(v)
+  }
+  const box = new THREE.BoxGeometry(1, 1, 1, 2, 2, 2)
+  pick(box, .2, .1)
+  box.translate(2, 0, 0)
+  pick(box, .2, .1); pick(box, 2.2, .1)
+  box.setDrawRange(0, 24); pick(box, 2.2, .1)
+  box.setDrawRange(96, 24); pick(box, 2.2, .1)
+  pick(box.toNonIndexed(), 2.2, .1)
+  const flat = new THREE.BufferGeometry()
+  flat.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 1, 1, -1, 1, 0, 1, 1], 3))
+  pick(flat, .1, 0)
+  flat.getAttribute('position').setZ(2, 3)
+  flat.computeBoundingBox(); pick(flat, .1, 0)
+  flat.boundingBox.min.set(5, 5, 5); flat.boundingBox.max.set(6, 6, 6); pick(flat, .1, 0)
+  check('picks', E)
 }
 
 // ---------- sharing and dispose cycles ----------
@@ -521,14 +639,99 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   const a3 = a; a3.setX(1, 8); E.num(a.getX(1))
   const a4 = a.clone(); a4.setX(1, 7)
   E.num(a.getX(1)); E.num(a4.getX(1))
+  // deleteAttribute keeps the attribute alive until geometry.dispose(), so re-adding works.
+  const gd = new THREE.BufferGeometry()
+  const ad = new THREE.Float32BufferAttribute([1, 2, 3], 1)
+  gd.setAttribute('position', ad)
+  const held = gd.getAttribute('position')
+  gd.deleteAttribute('position')
+  E.bool(gd.hasAttribute('position'))
+  gd.setAttribute('other', held)
+  E.bool(gd.getAttribute('other') !== undefined)
+  E.num(held.getX(0)); E.num(held.getY(0)); E.num(held.getZ(0))
+  gd.dispose()
   check('shared', E)
 
-  const baseline = e.memory.buffer.byteLength
-  const count = e.cycles(100, outPtr, OUT_CAPACITY)
-  assert.equal(count, 1)
-  const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
-  assert.equal(t.num(), 100)
-  assert.equal(e.memory.buffer.byteLength, baseline, 'geometry dispose cycles leaked memory')
+  // deleteAttribute keeps the attribute alive until geometry.dispose; re-adding it works.
+  {
+    const g = new THREE.BufferGeometry()
+    const a = new THREE.Float32BufferAttribute([1.5, 2.5, 3.5], 1)
+    g.setAttribute('position', a)
+    const held = g.getAttribute('position')
+    g.deleteAttribute('position')
+    const source = new THREE.BufferGeometry()
+    source.setAttribute('position', new THREE.Float32BufferAttribute([9, 9, 9], 1))
+    g.copy(source)
+    g.setAttribute('other', held)
+    assert.equal(g.hasAttribute('position'), true, 'r188 copyFrom leaves the copied attribute')
+    assert.equal(g.getAttribute('other').getX(0), 1.5)
+    g.dispose(); source.dispose()
+    const count = e.readd(outPtr, OUT_CAPACITY)
+    const rt = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
+    assert.equal(rt.bool(), false, 'deleted attribute is not in the geometry map')
+    assert.equal(rt.bool(), true, 'deleted attribute survives copyFrom and re-adds under another name')
+    assert.equal(rt.num(), 1.5); assert.equal(rt.num(), 2.5); assert.equal(rt.num(), 3.5)
+    assert.equal(rt.i, rt.view.length)
+  }
+
+  // geometry.attributes is a live view: property reads/writes observe both handles.
+  {
+    const E = new Expected()
+    const g = new THREE.BufferGeometry()
+    const same = g
+    g.setAttribute('position', new THREE.Float32BufferAttribute([1, 2, 3], 1))
+    const fromSecond = same.attributes.position
+    E.num(fromSecond.getX(0))
+    fromSecond.setX(0, 7)
+    const fromFirst = g.attributes.position
+    E.num(fromFirst.getX(0))
+    const replacement = new THREE.Float32BufferAttribute([9, 8, 7], 1)
+    same.attributes.position = replacement
+    E.num(g.attributes.position.getX(0))
+    E.num(Object.keys(g.attributes).length)
+    const custom = new THREE.Float32BufferAttribute([4, 5], 1)
+    same.attributes.custom = custom
+    E.num(g.attributes.custom.getX(1))
+    delete same.attributes.position
+    E.bool(same.hasAttribute('position'))
+    g.dispose()
+    check('attributes_view', E)
+  }
+
+  function runCycles() {
+    const count = e.cycles(100, outPtr, OUT_CAPACITY)
+    const t = new Trace(new Float64Array(e.memory.buffer, outPtr, count))
+    assert.equal(t.bool(), true, 'geometry, attribute, interleaved and box cycles stay consistent')
+    assert.equal(t.bool(), true, '100 create/dispose cycles return live bytes to baseline with keep alive')
+    assert.equal(t.num(), 7); assert.equal(t.num(), 8); assert.equal(t.num(), 9)
+    assert.equal(t.bool(), true, 'disposing the last geometry returns live bytes to zero')
+    assert.equal(t.num(), 100)
+    assert.equal(t.i, t.view.length)
+  }
+  runCycles()
+  const afterFirst = e.memory.buffer.byteLength
+  runCycles()
+  assert.equal(e.memory.buffer.byteLength, afterFirst, '100 create and dispose cycles return memory to the baseline')
+
+  // 1,000 setAttribute replacements free each replaced attribute without a release call.
+  const counts = e.replacements(1000, outPtr, OUT_CAPACITY)
+  const rt = new Trace(new Float64Array(e.memory.buffer, outPtr, counts))
+  assert.equal(rt.bool(), true, '1,000 replacements keep the newest attribute value')
+  assert.equal(rt.bool(), true, '1,000 replacements return live bytes to baseline')
+  assert.equal(rt.bool(), true, 'disposing after replacements returns live bytes to zero')
+  assert.equal(rt.num(), 1000)
+  assert.equal(rt.i, rt.view.length)
+
+  // A saved array handle whose storage copyFrom() replaced traps with the named error.
+  const trapEngine = await freshEngine()
+  assert.throws(() => trapEngine.stale_array_after_copy(), /ThreeBlood: the app used a disposed object/, 'saved array after copyFrom traps')
+  // A mesh with a disposed geometry must not draw the geometry that took its place in the GPU cache.
+  for (const size of [1, 3]) {
+    const engine = await freshEngine(), words = 1 << 16, out = engine.blood_alloc(words * 4, 16)
+    assert.throws(() => engine.stale_geometry_draw(size, out, words), /ThreeBlood: the app used a disposed object/, 'a disposed geometry of a mesh traps')
+    const shared = await freshEngine(), room = shared.blood_alloc(words * 4, 16)
+    assert.throws(() => shared.dispose_shared_in_callback(size, room, words), /ThreeBlood: the app used a disposed object/, 'a geometry that a callback disposed traps at the next draw')
+  }
 }
 
 // ---------- InterleavedBuffer, InterleavedBufferAttribute, InstancedInterleavedBuffer ----------
@@ -632,4 +835,450 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
 
   check('interleaved', E)
 }
-console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing and 100 dispose cycles matched r188')
+
+// ---------- interleaved geometry copy keeps shared cloned buffers ----------
+{
+  const E = new Expected()
+  const ib = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), 4)
+  ib.setUsage(THREE.DynamicDrawUsage)
+  const pos = new THREE.InterleavedBufferAttribute(ib, 3, 0)
+  pos.name = 'pos'
+  const uv = new THREE.InterleavedBufferAttribute(ib, 1, 3)
+  const mp = new THREE.InterleavedBufferAttribute(ib, 3, 1)
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', pos); g.setAttribute('uv', uv)
+  g.morphAttributes = { position: [mp] }
+  g.morphTargetsRelative = true
+  const copy = g.clone()
+  const cp = copy.getAttribute('position'), cu = copy.getAttribute('uv'), cm = copy.morphAttributes.position[0]
+  E.bool(cp.isInterleavedBufferAttribute === true); E.bool(cp.isBufferAttribute === true)
+  E.num(cp.itemSize); E.num(cp.offset); E.bool(cp.normalized); E.num(cp.count); E.str(cp.name)
+  E.bool(cp.data.isInstancedInterleavedBuffer === true)
+  E.num(cp.data.stride); E.num(cp.data.usage); E.bool(cp.data.uuid !== ib.uuid)
+  E.num(cu.offset); E.bool(cu.data.uuid === cp.data.uuid)
+  E.bool(cm.data.uuid === cp.data.uuid); E.num(cm.offset)
+  cp.setX(0, 99)
+  E.num(cp.data.array[0]); E.num(ib.array[0]); E.num(cu.getX(0)); E.str(cp.data.array.constructor.name)
+  const iib = new THREE.InstancedInterleavedBuffer(new Float32Array([0, 1, 2, 0, 3, 4, 5, 0]), 4, 7)
+  iib.setUsage(THREE.DynamicDrawUsage)
+  const iv = new THREE.InterleavedBufferAttribute(iib, 3, 0)
+  const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', iv)
+  const c2 = g2.clone(); const b2 = c2.getAttribute('position').data
+  E.bool(b2.isInstancedInterleavedBuffer === true); E.num(b2.meshPerAttribute); E.num(b2.usage); E.num(b2.stride); E.bool(b2.uuid !== iib.uuid)
+  check('interleaved_copy', E)
+}
+
+// ---------- interleaved geometry JSON tables and r188 loader round-trip ----------
+{
+  const actualJson = JSON.parse(runString('interleaved_json'))
+  const ib = new THREE.InterleavedBuffer(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]), 4)
+  ib.setUsage(THREE.DynamicDrawUsage)
+  const iib = new THREE.InstancedInterleavedBuffer(new Float32Array([0, 1, 2, 0, 3, 4, 5, 0]), 4, 7)
+  iib.setUsage(THREE.DynamicDrawUsage)
+  const g = new THREE.BufferGeometry()
+  g.name = 'interleaved'
+  g.setAttribute('position', new THREE.InterleavedBufferAttribute(ib, 3, 0))
+  g.setAttribute('uv', new THREE.InterleavedBufferAttribute(ib, 1, 3))
+  g.setAttribute('color', new THREE.InterleavedBufferAttribute(iib, 3, 0, true))
+  g.setIndex([0, 1, 2])
+  g.morphAttributes = { position: [new THREE.InterleavedBufferAttribute(ib, 3, 2)] }
+  g.morphTargetsRelative = true
+  g.addGroup(0, 3, 1)
+  const expectedJson = JSON.parse(JSON.stringify(g.toJSON()))
+  compareJson(normalizeGeometryJson(actualJson), normalizeGeometryJson(expectedJson), 'interleaved geometry json')
+
+  const restored = new THREE.BufferGeometryLoader().parse(actualJson)
+  assert.equal(restored.name, 'interleaved')
+  assert.equal(restored.morphTargetsRelative, true)
+  assert.equal(restored.groups.length, 1)
+  assert.equal(restored.groups[0].count, 3)
+  const rp = restored.getAttribute('position'), ru = restored.getAttribute('uv'), rc = restored.getAttribute('color')
+  const rm = restored.morphAttributes.position[0]
+  assert.equal(rp.isInterleavedBufferAttribute, true)
+  assert.equal(ru.isInterleavedBufferAttribute, true)
+  assert.equal(rc.isInterleavedBufferAttribute, true)
+  assert.equal(rm.isInterleavedBufferAttribute, true)
+  assert.equal(rp.data, ru.data); assert.equal(rp.data, rm.data)
+  assert.equal(rp.data.stride, 4); assert.equal(rp.data.usage, THREE.DynamicDrawUsage)
+  assert.deepEqual(Array.from(rp.data.array), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+  assert.equal(ru.offset, 3); assert.equal(rm.offset, 2)
+  assert.equal(rc.normalized, true); assert.equal(rc.offset, 0)
+  assert.equal(rc.data.isInstancedInterleavedBuffer, true)
+  assert.equal(rc.data.meshPerAttribute, 7); assert.equal(rc.data.usage, THREE.DynamicDrawUsage)
+  assert.deepEqual(Array.from(restored.getIndex().array), [0, 1, 2])
+}
+
+// ---------- a warm frame with many geometries stays linear in the geometry count ----------
+{
+  const cap = 2_000_000
+  const ptr = e.blood_alloc(cap * 4, 16)
+  assert(ptr, 'warm frame output allocation')
+  try {
+    const smallState = e.warm_setup(2000, ptr, cap)
+    const largeState = e.warm_setup(10000, ptr, cap)
+    assert(smallState && largeState, 'warm setup builds two scenes')
+    const runWarm = state => {
+      const start = performance.now()
+      const words = e.warm_frame(state, ptr, cap)
+      return { ms: performance.now() - start, words }
+    }
+    for (let i = 0; i < 3; i++) { assert(runWarm(smallState).words > 0); assert(runWarm(largeState).words > 0) }
+    const small = [], large = []
+    for (let i = 0; i < 7; i++) {
+      const s = runWarm(smallState), l = runWarm(largeState)
+      assert(s.words > 0 && l.words > 0)
+      small.push(s.ms); large.push(l.ms)
+    }
+    const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[sorted.length >> 1] }
+    const sm = median(small), lm = median(large)
+    assert(sm > 0, 'warm 2k frame time measured')
+    assert(lm / sm < 12, `warm frame is linear: 10k ${lm.toFixed(2)}ms vs 2k ${sm.toFixed(2)}ms`)
+  } finally { e.blood_free(ptr, cap * 4) }
+}
+
+// ---------- instanced geometry JSON keeps type and finite instance count ----------
+{
+  const actual = JSON.parse(runString('instanced_json'))
+  const ig = new THREE.InstancedBufferGeometry()
+  ig.name = 'instanced'; ig.instanceCount = 10
+  ig.setAttribute('position', new THREE.Float32BufferAttribute([1, 2, 3, 4, 5, 6], 3))
+  compareJson(normalizeGeometryJson(actual), normalizeGeometryJson(ig.toJSON()), 'instanced geometry json')
+  const restored = new THREE.BufferGeometryLoader().parse(actual)
+  assert.equal(restored.isInstancedBufferGeometry, true)
+  assert.equal(restored.instanceCount, 10)
+  assert.equal(restored.name, 'instanced')
+  assert.deepEqual(Array.from(restored.getAttribute('position').array), [1, 2, 3, 4, 5, 6])
+}
+// The PRD-003 web executor draws a mesh and frees geometry buffers on copy and dispose.
+{
+  const cwd = mkdtempSync(tmpdir() + '/geometry-cache-')
+  try {
+    const appDir = cwd + '/app'
+    mkdirSync(appDir)
+    writeFileSync(appDir + '/package.blood', readFileSync('examples/cube/package.blood', 'utf8').replaceAll('cube', 'geomcache'))
+    writeFileSync(appDir + '/main.blood', `namespace geomcache
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, big: three.Object3D, geometry: three.BufferGeometry, count: u32 }
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, width / height, 0.1, 1000.0)
+    camera.position.z = 10.0
+    let scene = three.Scene.new()
+    let small = three.Mesh.new(three.BoxGeometry.new())
+    scene.add(small)
+    let geometry = three.BoxGeometry.new(4.0, 4.0, 4.0, 4.0, 4.0, 4.0)
+    let big = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
+    big.position.x = 3.0
+    scene.add(big)
+    App { renderer, scene, camera, big, geometry, count: 0 }
+}
+pub fn animate(mut app: App, time: f64) {
+    app.count += 1
+    if app.count == 2 {
+        let replacement = three.BoxGeometry.new(2.0, 2.0, 2.0, 4.0, 4.0, 4.0)
+        let _ = app.geometry.copyFrom(replacement)
+        replacement.dispose()
+    }
+    if app.count == 3 {
+        let _ = app.scene.remove(app.big)
+        app.geometry.dispose()
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd, stdio: 'inherit' })
+    await browser(cwd + '/dist', async page => {
+      const result = await page.evaluate(async () => {
+        const { open } = await import('./app.js'), { executor } = await import('./exec.js')
+        const adapter = await navigator.gpu.requestAdapter()
+        if (!adapter) throw Error('WebGPU unavailable for geometry cache test')
+        const device = await adapter.requestDevice()
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 64
+        const errors = []
+        const buffers = { live: 0, created: 0, destroyed: 0, draws: 0 }
+        device.onuncapturederror = event => errors.push(event.error.message)
+        const createBuffer = device.createBuffer.bind(device)
+        device.createBuffer = desc => {
+          const buffer = createBuffer(desc)
+          buffers.live++; buffers.created++
+          const destroy = buffer.destroy.bind(buffer)
+          buffer.destroy = () => { buffers.live--; buffers.destroyed++; destroy() }
+          return buffer
+        }
+        for (const name of ['draw', 'drawIndexed']) {
+          const make = GPURenderPassEncoder.prototype[name]
+          GPURenderPassEncoder.prototype[name] = function (...args) { buffers.draws++; return make.apply(this, args) }
+        }
+        const app = await open(64, 64, 0)
+        const exec = executor(device, canvas, app.memory, app.push, text => errors.push(text))
+        const frames = []
+        for (let i = 0; i < 4; i++) {
+          const before = { ...buffers }
+          await exec.execute(app.frame(i * 16))
+          await device.queue.onSubmittedWorkDone()
+          frames.push({
+            draws: buffers.draws - before.draws, live: buffers.live,
+            created: buffers.created - before.created, destroyed: buffers.destroyed - before.destroyed
+          })
+        }
+        app.dispose(); exec.dispose()
+        await device.queue.onSubmittedWorkDone()
+        device.destroy()
+        return { frames, errors }
+      })
+      assert.deepEqual(result.errors, [], 'geometry cache frames pass WebGPU validation')
+      assert(result.frames[0].draws >= 2, 'the small and the large box draw')
+      assert(result.frames[1].destroyed >= 2 && result.frames[1].created >= 2, 'copyFrom frees old buffers and uploads the replacement')
+      assert(result.frames[2].destroyed >= 2 && result.frames[2].live < result.frames[1].live, 'dispose frees the replacement buffers')
+      assert.equal(result.frames[3].draws, 1, 'the small box still draws after the large box leaves')
+      assert.equal(result.frames[3].live, result.frames[2].live, 'a steady frame leaks no GPU buffers')
+    })
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}
+
+// Edits of drawn geometries, bounds that are not at the origin and 16 bit floats against r188 in the browser.
+{
+  const cwd = mkdtempSync(tmpdir() + '/geometry-edits-')
+  try {
+    mkdirSync(cwd + '/app')
+    writeFileSync(cwd + '/app/package.blood', readFileSync('examples/cube/package.blood', 'utf8').replaceAll('cube', 'geomedits'))
+    writeFileSync(cwd + '/app/main.blood', `namespace geomedits
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, a: three.BufferGeometry, b: three.BufferGeometry, c: three.BufferGeometry, d: three.BufferGeometry, buffer: three.InterleavedBuffer, step: u32 }
+fn mesh(scene: three.Object3D, geometry: three.BufferGeometry, color: u32, x: f64, y: f64) {
+    let mesh = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color }))
+    mesh.position.set(x, y, 0.0)
+    scene.add(mesh)
+}
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.PerspectiveCamera.new(60.0, width / height, 0.1, 100.0)
+    camera.position.z = 8.0
+    let scene = three.Scene.new()
+    let a = three.BoxGeometry.new()
+    let b = three.BoxGeometry.new(1.5, 1.5, 1.5, 4, 4, 4)
+    let values: Vec<f32> = [-1.0f32, -1.0f32, 0.0f32, 0.0f32, 1.0f32, -1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    let buffer = three.InterleavedBuffer.new(move values, 4)
+    let c = three.BufferGeometry.new()
+    c.setAttribute("position", three.InterleavedBufferAttribute.new(buffer, 3, 0))
+    let d = three.BoxGeometry.new()
+    d.translate(40.0, 0.0, 0.0)
+    mesh(scene, a, 0xcc3311, -3.0, 0.0)
+    mesh(scene, b, 0x33aa55, 0.0, 0.0)
+    mesh(scene, c, 0x3355cc, 3.0, 0.0)
+    mesh(scene, d, 0xddbb22, -40.0, -2.5)
+    App { renderer, scene, camera, a, b, c, d, buffer, step: 0 }
+}
+fn flatten(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let p: three.BufferAttribute = three.present(geometry.getAttribute("position"))
+    p.needsUpdate = true
+    for i: u32 in 0..p.count.to_u32() { p.setY(i.to_f64(), p.getY(i.to_f64()) * 0.5) }
+}
+fn replace(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let p: three.BufferAttribute = three.present(geometry.getAttribute("position")).duplicate()
+    for i: u32 in 0..p.count.to_u32() { p.setX(i.to_f64(), p.getX(i.to_f64()) * 0.4) }
+    let _ = geometry.setAttribute("position", p)
+}
+fn fill(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new([-1.0f32, -1.0f32, 0.0f32, 1.0f32, -1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32], 3.0))
+}
+fn shorten(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    scene.children[0].geometry.setDrawRange(0.0, 6.0)
+    geometry.setDrawRange(6.0, 6.0)
+}
+fn lengthen(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    scene.children[0].geometry.setDrawRange(0.0, std.f64.INFINITY)
+    scene.children[1].geometry.setDrawRange(0.0, 6.0)
+}
+fn keep(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {}
+fn hooked(scene: three.Object3D, geometry: three.BufferGeometry, color: u32, x: f64, y: f64, call: fn(mut three.WebGPURenderer, three.Object3D, three.Object3D, three.BufferGeometry, three.Material, Option<three.GeometryGroup>)) {
+    let mesh = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color }))
+    mesh.position.set(x, y, 0.0)
+    mesh.frustumCulled = false
+    mesh.onBeforeRender = call
+    scene.add(mesh)
+}
+pub fn animate(mut app: App, time: f64) {
+    let step = time.to_u32()
+    if step != app.step {
+        app.step = step
+        let a: three.BufferAttribute = three.present(app.a.getAttribute("position"))
+        let b: three.BufferAttribute = three.present(app.b.getAttribute("position"))
+        if step == 1 {
+            for i: u32 in 0..24 { a.setY(i.to_f64(), a.getY(i.to_f64()) * 2.0) }
+            a.needsUpdate = true
+            for i: u32 in 0..b.count.to_u32() { b.setX(i.to_f64(), b.getX(i.to_f64()) * 1.4) }
+            b.addUpdateRange(0, 120)
+            b.addUpdateRange(240, 60)
+            b.needsUpdate = true
+            app.buffer.array.set(9.0, 2.0)
+            app.buffer.needsUpdate = true
+        }
+        if step == 2 {
+            app.a.translate(0.0, 1.0, 0.0)
+            let index: three.BufferAttribute = three.present(app.b.getIndex())
+            for i: u32 in 200..400 { index.setX(i.to_f64(), 0.0) }
+            index.needsUpdate = true
+            app.buffer.setUsage(three.DynamicDrawUsage.to_f64())
+        }
+        // No needsUpdate: r188 uploads a dynamic attribute when its mesh changes, and Blood at each render.
+        if step == 3 { app.buffer.array.set(8.0, 1.0); app.scene.children[2].position.x = 3.1 }
+        if step == 4 { app.d.boundingSphere = .Some(three.BoundingSphere.new(three.Vector3.new(0.0, 0.0, 0.0), 0.5)) }
+        if step == 5 { app.d.computeBoundingSphere() }
+        // Render callbacks that change a geometry: in place, by a new attribute on a shared geometry (large, then small),
+        // and from empty.
+        if step == 6 { app.scene.children[1].onBeforeRender = flatten }
+        if step == 7 { app.scene.children[1].onBeforeRender = keep; hooked(app.scene, app.b, 0xaa33cc, 0.0, 2.5, replace) }
+        if step == 8 { app.scene.children[4].onBeforeRender = keep; hooked(app.scene, app.a, 0x33ccaa, -3.0, 2.5, replace) }
+        if step == 9 { app.scene.children[5].onBeforeRender = keep; hooked(app.scene, three.BufferGeometry.new(), 0xffffff, 3.0, 2.5, fill) }
+        // An index that grows in place: a small geometry next to others in the pool, and a large one.
+        if step == 10 {
+            for g in [app.a, app.b] {
+                let index: three.BufferAttribute = three.present(g.getIndex())
+                let more: Vec<u32> = Vec.new()
+                for i: u32 in 0..index.count.to_u32()+30 { more.push(index.getX((i % 24).to_f64()).to_u32()) }
+                let _ = index.copyFrom(three.Uint32BufferAttribute.new(move more, 1.0))
+                index.needsUpdate = true
+            }
+        }
+        // Draw ranges of warm geometries: in the pool, with buffers, and with instances. Then an empty range and a start below 0.
+        if step == 11 {
+            app.a.setDrawRange(6.0, 12.0)
+            app.b.setDrawRange(3.0, 15.0)
+            let twice = three.InstancedMesh.new(app.b, three.MeshBasicMaterial.new(.{ color: 0x77ddee }), 2)
+            for i: u32 in 0..2 { twice.setMatrixAt(i, three.Matrix4.new().makeTranslation(i.to_f64() * 3.0 - 1.5, -2.5, 0.0)) }
+            app.scene.add(twice)
+        }
+        if step == 12 { app.c.setDrawRange(0.0, 0.0); app.b.setDrawRange(-3.0, 9.0) }
+        // A callback changes the range for the draws after it, and the last callback sets it back.
+        if step == 13 { app.scene.children[4].onBeforeRender = shorten; app.scene.children[6].onBeforeRender = lengthen }
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd, stdio: 'inherit' })
+    const picture = async page => (await page.screenshot()).toString('base64')
+    const step = (page, i) => page.evaluate(async i => { await window.tick(i); await window.queue.onSubmittedWorkDone() }, i)
+    const queue = () => {
+      const request = GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice = async function (...args) { const device = await request.apply(this, args); window.queue = device.queue; return device }
+    }
+    await browser(cwd + '/dist', async page => {
+      await ready(page)
+      const shots = []
+      for (let i = 0; i < 14; i++) { await step(page, i); shots.push(await picture(page)) }
+      await browser('node_modules/three/build', async three => {
+        await three.setViewportSize(page.viewportSize())
+        await three.evaluate(queue)
+        await three.evaluate(async () => {
+          const T = await import('/three.webgpu.js')
+          window.T = T
+          document.body.style.margin = 0
+          const renderer = new T.WebGPURenderer()
+          renderer.setSize(innerWidth, innerHeight)
+          await renderer.init()
+          renderer.domElement.style.display = 'block'
+          document.body.append(renderer.domElement)
+          const scene = new T.Scene(), camera = new T.PerspectiveCamera(60, innerWidth / innerHeight, .1, 100)
+          camera.position.z = 8
+          const mesh = (geometry, color, x, y) => { const m = new T.Mesh(geometry, new T.MeshBasicMaterial({ color })); m.position.set(x, y, 0); scene.add(m) }
+          const a = new T.BoxGeometry(), b = new T.BoxGeometry(1.5, 1.5, 1.5, 4, 4, 4), c = new T.BufferGeometry(), d = new T.BoxGeometry()
+          const buffer = new T.InterleavedBuffer(new Float32Array([-1, -1, 0, 0, 1, -1, 0, 0, 0, 1, 0, 0]), 4)
+          c.setAttribute('position', new T.InterleavedBufferAttribute(buffer, 3, 0))
+          d.translate(40, 0, 0)
+          mesh(a, 0xcc3311, -3, 0); mesh(b, 0x33aa55, 0, 0); mesh(c, 0x3355cc, 3, 0); mesh(d, 0xddbb22, -40, -2.5)
+          window.tick = step => {
+            const p = a.attributes.position, q = b.attributes.position
+            if (step === 1) {
+              for (let i = 0; i < 24; i++) p.setY(i, p.getY(i) * 2)
+              p.needsUpdate = true
+              for (let i = 0; i < q.count; i++) q.setX(i, q.getX(i) * 1.4)
+              q.addUpdateRange(0, 120); q.addUpdateRange(240, 60); q.needsUpdate = true
+              buffer.array[9] = 2; buffer.needsUpdate = true
+            }
+            if (step === 2) {
+              a.translate(0, 1, 0)
+              for (let i = 200; i < 400; i++) b.index.setX(i, 0)
+              b.index.needsUpdate = true
+              buffer.setUsage(T.DynamicDrawUsage)
+            }
+            if (step === 3) { buffer.array[8] = 1; scene.children[2].position.x = 3.1 }
+            if (step === 4) d.boundingSphere = new T.Sphere(new T.Vector3(), .5)
+            if (step === 5) d.computeBoundingSphere()
+            const keep = () => {}, hooked = (geometry, color, x, y, call) => { mesh(geometry, color, x, y); const m = scene.children.at(-1); m.frustumCulled = false; m.onBeforeRender = call }
+            const replace = (r, s, c, geometry) => {
+              const p = geometry.attributes.position.clone()
+              for (let i = 0; i < p.count; i++) p.setX(i, p.getX(i) * .4)
+              geometry.setAttribute('position', p)
+            }
+            if (step === 6) scene.children[1].onBeforeRender = (r, s, c, geometry) => {
+              const p = geometry.attributes.position
+              for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) * .5)
+              p.needsUpdate = true
+            }
+            if (step === 7) { scene.children[1].onBeforeRender = keep; hooked(b, 0xaa33cc, 0, 2.5, replace) }
+            if (step === 8) { scene.children[4].onBeforeRender = keep; hooked(a, 0x33ccaa, -3, 2.5, replace) }
+            if (step === 9) {
+              scene.children[5].onBeforeRender = keep
+              hooked(new T.BufferGeometry(), 0xffffff, 3, 2.5, (r, s, c, geometry) => geometry.setAttribute('position', new T.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 0, 1, 0], 3)))
+            }
+            // r188 cannot grow a GPU buffer, so its reference gets new attributes with the same values.
+            if (step === 10) for (const g of [a, b]) {
+              const index = g.index
+              g.setIndex(Array.from({ length: index.count + 30 }, (_, i) => index.getX(i % 24)))
+            }
+            if (step === 11) {
+              a.setDrawRange(6, 12)
+              b.setDrawRange(3, 15)
+              const twice = new T.InstancedMesh(b, new T.MeshBasicMaterial({ color: 0x77ddee }), 2)
+              for (let i = 0; i < 2; i++) twice.setMatrixAt(i, new T.Matrix4().makeTranslation(i * 3 - 1.5, -2.5, 0))
+              scene.add(twice)
+            }
+            if (step === 12) { c.setDrawRange(0, 0); b.setDrawRange(-3, 9) }
+            if (step === 13) {
+              scene.children[4].onBeforeRender = () => { a.setDrawRange(0, 6); b.setDrawRange(6, 6) }
+              scene.children[6].onBeforeRender = () => { a.setDrawRange(0, Infinity); b.setDrawRange(0, 6) }
+            }
+            renderer.render(scene, camera)
+          }
+        })
+        for (let i = 0; i < 14; i++) {
+          await step(three, i)
+          const result = await three.evaluate(difference, [shots[i], await picture(three)])
+          console.log('geometry edit step', i, JSON.stringify(result))
+          assert(result.within >= .99999 && result.covered > .005, 'geometry edit step ' + i + ' differs from r188')
+          if (i) assert(shots[i] !== shots[i - 1], 'geometry edit step ' + i + ' changed nothing')
+        }
+        // Node 20 has no Float16Array, so the browser gives the reference.
+        const values = [1.0003, 70000, 65519, 65520, -65504, 2 ** -24, 2 ** -25, 3 * 2 ** -25, 6.1e-5, -0, NaN, -Infinity]
+        values.push(...values, 1.00048828125 + 2 ** -40, 1.0014648437, .1, -.3333333333)
+        while (values.length % 2) values.push(0)
+        const half = values.length / 2
+        const want = await three.evaluate(([values, half]) => {
+          const a = new window.T.Float16BufferAttribute(values.map(Math.fround), 1)
+          const out = values.map((value, i) => { if (i >= half) a.setX(i, value); return String(Object.is(a.getX(i), -0) ? '-0' : a.getX(i)) })
+          return { out, bytes: a.array.byteLength, type: a.toJSON().type }
+        }, [values, half])
+        const engine = await freshEngine()
+        const at = engine.blood_alloc(values.length * 8, 16)
+        new Float64Array(engine.memory.buffer, at, values.length).set(values)
+        const bytes = engine.half(at, values.length)
+        const got = Array.from(new Float64Array(engine.memory.buffer, at, values.length), v => Object.is(v, -0) ? '-0' : String(v))
+        assert.deepEqual({ got, bytes, type: 'Float16Array' }, { got: want.out, bytes: want.bytes, type: want.type }, '16 bit floats')
+      })
+    }, async page => { await hook(page); await page.addInitScript(queue) })
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
+}
+console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing, copy/JSON, cache lifecycle and dispose cycles matched r188')

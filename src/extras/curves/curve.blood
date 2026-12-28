@@ -53,17 +53,18 @@ priv struct CurveData {
     isQuadraticBezierCurve: bool = false
     isQuadraticBezierCurve3: bool = false
     kind: u64 = 0
-    alias: u64 = 0
+    // The number of paths that hold the curve.
+    parents: u32 = 0
+    // A path made it, not the app.
+    made: bool = false
     cacheArcLengths: Vec<f64>
     cacheLengths: Vec<f64>
 }
 
-// A Curve owns one heap cell with its shared curve state. Methods write through the cell's
-// address, so an owner, its retained children and aliases share one curve while the owning
-// parent is alive. CurvePath.add moves the child's cell contents into a fresh parent-owned
-// cell and leaves the added value as an alias, so the parent frees the cell and its buffers
-// when it drops and a dropped child cannot free data its parent retains.
-pub struct Curve { priv cell: Vec<CurveData> }
+// A Curve is a Copy handle, like a JavaScript object reference: every copy, and every path that holds
+// it, sees the same curve. It lives until dispose(), as geometries and materials do. A cell holds the
+// generation, the next free cell and the CurveData. Free cells are linked from std.web.root(11).
+@derive(Copy, Eq) pub struct Curve { priv cell: u64, priv generation: u64 }
 
 pub struct FrenetFrames { tangents: Vec<Vector3>, normals: Vec<Vector3>, binormals: Vec<Vector3> }
 
@@ -77,43 +78,68 @@ priv fn emptyCurveData() -> CurveData {
 }
 
 priv fn newCurve() -> Curve {
-    let cell: Vec<CurveData> = Vec.new()
-    cell.push(emptyCurveData())
-    Curve { cell }
+    if std.web.root(11) == 0 {
+        std.web.setRoot(11, std.web.cells<u64>(1))
+        std.web.store<u64>(std.web.root(11), 0)
+    }
+    let free = std.web.root(11)
+    let cell = std.web.load<u64>(free)
+    if cell == 0 {
+        cell = std.web.cells<u8>(16 + std.mem.size_of<CurveData>())
+        std.web.store<u64>(cell, 1)
+    } else {
+        std.web.store<u64>(free, std.web.load<u64>(cell + 8))
+    }
+    std.web.store<CurveData>(cell + 16, emptyCurveData())
+    Curve { cell, generation: std.web.load<u64>(cell) }
 }
 
-priv fn ownAt(c: Curve) -> u64 { std.web.address(c.cell.view_linear()) }
-
-priv fn effectiveAt(c: Curve) -> u64 {
-    let base = ownAt(c)
-    let d = std.web.load<CurveData>(base)
-    let a = d.alias
-    std.web.store<CurveData>(base, move d)
-    if a != 0 { a } else { base }
-}
-
-priv fn aliasTo(at: u64) -> Curve {
-    let c = newCurve()
-    let base = ownAt(c)
-    let d = std.web.load<CurveData>(base)
-    d.alias = at
-    std.web.store<CurveData>(base, move d)
-    c
+// Stops the app when the curve is disposed, also when a new curve has its cell.
+priv fn dataOf(c: Curve) -> u64 {
+    if c.cell == 0 || std.web.load<u64>(c.cell) != c.generation { std.web.stale() }
+    c.cell + 16
 }
 
 priv fn editCurve<R>(c: Curve, apply: (mut CurveData) -> R from { apply }) -> R {
-    let at = effectiveAt(c)
+    let at = dataOf(c)
     let value = std.web.load<CurveData>(at)
     let result = apply(mut value)
     std.web.store<CurveData>(at, move value)
     result
 }
 
-priv fn appendChild(c: Curve, move child: Curve) {
-    let at = effectiveAt(c)
-    let d = std.web.load<CurveData>(at)
-    d.curves.push(move child)
-    std.web.store<CurveData>(at, move d)
+priv fn appendChild(c: Curve, child: Curve) {
+    editCurve(child) { mut d => { d.parents += 1 } }
+    editCurve(c) { mut d => { d.curves.push(child) } }
+}
+// A segment that a path makes itself goes away with its last path.
+priv fn appendMade(c: Curve, child: Curve) {
+    editCurve(child) { mut d => { d.made = true } }
+    appendChild(c, child)
+}
+
+// Not in r188, where the garbage collector does it. Frees the curve. A path also frees the segments that
+// lineTo, arc and closePath made, unless another path holds them. Curves that the app added, or that it
+// keeps with retain(), stay until the app disposes them.
+pub fn Curve.dispose(c: Curve) {
+    let value = std.web.load<CurveData>(dataOf(c))
+    std.web.store<u64>(c.cell, c.generation + 1)
+    std.web.store<u64>(c.cell + 8, std.web.load<u64>(std.web.root(11)))
+    std.web.store<u64>(std.web.root(11), c.cell)
+    releaseCurves(value.curves)
+}
+// Not in r188. Keeps a segment that a path made after path.dispose(), until the app disposes it.
+pub fn Curve.retain(c: Curve) -> Curve {
+    editCurve(c) { mut d => { d.made = false } }
+    c
+}
+priv fn releaseCurves(curves: [Curve]) {
+    for child in curves {
+        // The app can dispose a child before its path.
+        if std.web.load<u64>(child.cell) != child.generation { continue }
+        let last = editCurve(child) { mut d => { d.parents -= 1; d.made && d.parents == 0 } }
+        if last { child.dispose() }
+    }
 }
 
 priv fn isPathKind(d: view CurveData) -> bool {
@@ -132,6 +158,29 @@ priv fn pointData(d: view CurveData, t: f64, mut target: Vector3) -> Vector3 {
 
 pub fn Curve.new() -> Curve { newCurve() }
 
+// Blood reserves the names clone and copy. The build step accepts the r188 names, see PRD-002.
+// As in r188, a path gets its own copy of each curve, and the arc lengths start empty.
+pub fn Curve.copyFrom(c: Curve, source: Curve) -> Curve {
+    let children = [child.duplicate() for child in childrenOf(source)]
+    let from = editCurve(source) { d => d.clone() }
+    let old = childrenOf(c)
+    editCurve(c) { mut d => {
+        d = CurveData {
+            type: d.type.clone(), kind: d.kind, parents: d.parents, made: d.made, needsUpdate: d.needsUpdate,
+            curves: Vec.new(), cacheArcLengths: Vec.new(), cacheLengths: Vec.new(), ..from.clone()
+        }
+    }}
+    releaseCurves(old)
+    for child in children { appendMade(c, child) }
+    c
+}
+pub fn Curve.duplicate(c: Curve) -> Curve {
+    let copy = newCurve()
+    let (kind, type) = editCurve(c) { d => (d.kind, d.type.clone()) }
+    editCurve(copy) { mut d => { d.kind = kind; d.type = type.clone() } }
+    copy.copyFrom(c)
+}
+
 // Property getters and setters. Blood properties on a Copy handle are explicit accessors.
 pub fn Curve.type(c: Curve) -> str { editCurve(c) { d => d.type.clone() } }
 pub fn Curve.setType(c: Curve, value: str) { editCurve(c) { mut d => { d.type = value.clone() } } }
@@ -139,16 +188,21 @@ pub fn Curve.arcLengthDivisions(c: Curve) -> f64 { editCurve(c) { d => d.arcLeng
 pub fn Curve.setArcLengthDivisions(c: Curve, value: f64) { editCurve(c) { mut d => { d.arcLengthDivisions = value } } }
 pub fn Curve.needsUpdate(c: Curve) -> bool { editCurve(c) { d => d.needsUpdate } }
 pub fn Curve.setNeedsUpdate(c: Curve, value: bool) { editCurve(c) { mut d => { d.needsUpdate = value } } }
-pub fn Curve.curves(c: Curve) -> Vec<Curve> {
-    editCurve(c) { d => {
-        let out: Vec<Curve> = Vec.new()
-        let i: u64 = 0
-        while i < d.curves.len() {
-            out.push(aliasTo(ownAt(d.curves[i])))
-            i += 1
-        }
-        out
-    }}
+priv fn childrenOf(c: Curve) -> Vec<Curve> { editCurve(c) { d => d.curves.clone() } }
+// path.curves, a view as scene.children is. Reading it changes no owner.
+@derive(Copy) pub struct CurveList { priv path: Curve, priv next: u64 }
+pub fn Curve.curves(c: Curve) -> CurveList { CurveList { path: c, next: 0 } }
+pub fn CurveList.length(list: CurveList) -> u64 { editCurve(list.path) { d => d.curves.len() } }
+pub fn CurveList.at(list: CurveList, index: u64) -> Curve {
+    assert index < list.length()
+    editCurve(list.path) { d => d.curves[index] }
+}
+impl std.Iter<Curve> for CurveList {
+    fn next(mut s: Self) -> Option<Curve> {
+        if s.next >= s.length() { return .None }
+        s.next += 1
+        .Some(s.at(s.next - 1))
+    }
 }
 pub fn Curve.autoClose(c: Curve) -> bool { editCurve(c) { d => d.autoClose } }
 pub fn Curve.setAutoClose(c: Curve, value: bool) { editCurve(c) { mut d => { d.autoClose = value } } }

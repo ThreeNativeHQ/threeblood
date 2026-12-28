@@ -1,18 +1,17 @@
 mod assets;
-mod basic;
+mod dfg;
 mod exec;
-mod frame;
 mod input;
 
+use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use basic::Basic;
 use exec::{Canvas, Exec, Inbox};
-use frame::LitRenderer;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
@@ -90,7 +89,8 @@ fn request_device(
         ));
     }
     let supported = adapter.features();
-    let mut required = wgpu::Features::empty();
+    // tsl compute shaders use subgroups when the adapter has them, as in r188.
+    let mut required = supported & wgpu::Features::SUBGROUP;
     if supported.contains(wgpu::Features::TIMESTAMP_QUERY)
         && supported.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
     {
@@ -110,160 +110,28 @@ fn request_device(
     Ok((adapter, device, queue))
 }
 
-// --- replay dump ---
-
-struct ReplayView {
-    name: String,
-    words: Vec<u32>,
-    memory: Vec<u8>,
-}
-
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn bytes(&mut self, len: usize) -> Result<&'a [u8], String> {
-        if self.at + len > self.data.len() {
-            return Err("truncated dump".into());
-        }
-        let out = &self.data[self.at..self.at + len];
-        self.at += len;
-        Ok(out)
-    }
-    fn u32(&mut self) -> Result<u32, String> {
-        let bytes = self.bytes(4)?;
-        Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
-    }
-    fn u64(&mut self) -> Result<u64, String> {
-        let bytes = self.bytes(8)?;
-        Ok(u64::from_le_bytes(bytes.try_into().unwrap()))
-    }
-}
-
-fn read_dump(path: &Path) -> Result<Vec<ReplayView>, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut reader = Reader { data: &bytes, at: 0 };
-    if reader.bytes(8)? != b"TBLITD1\0" {
-        return Err("not a threeblood dump".into());
-    }
-    let count = reader.u32()? as usize;
-    let mut views = Vec::with_capacity(count);
-    for _ in 0..count {
-        let name_len = reader.u32()? as usize;
-        let name = String::from_utf8(reader.bytes(name_len)?.to_vec())
-            .map_err(|_| "invalid view name".to_string())?;
-        let word_count = reader.u32()? as usize;
-        let raw = reader.bytes(word_count * 4)?;
-        let words = raw
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-            .collect();
-        let memory_len = reader.u64()? as usize;
-        let memory = reader.bytes(memory_len)?.to_vec();
-        views.push(ReplayView {
-            name,
-            words,
-            memory,
-        });
-    }
-    Ok(views)
-}
-
-fn is_dump(path: &Path) -> bool {
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut magic = [0u8; 8];
-    std::io::Read::read_exact(&mut file, &mut magic).is_ok() && &magic == b"TBLITD1\0"
-}
-
-fn select_view(mut views: Vec<ReplayView>, name: &str) -> Result<ReplayView, String> {
-    let index = if !views.iter().any(|v| v.name == name) && views.len() == 1 {
-        0
-    } else {
-        views
-            .iter()
-            .position(|v| v.name == name)
-            .ok_or_else(|| {
-                let names: Vec<&str> = views.iter().map(|v| v.name.as_str()).collect();
-                format!("no view {name} (have {})", names.join(", "))
-            })?
-    };
-    Ok(views.swap_remove(index))
-}
-
-fn add_address(words: &mut [u32], base: u64) {
-    let old = words[0] as u64 | ((words[1] as u64) << 32);
-    let new = old.wrapping_add(base);
-    words[0] = new as u32;
-    words[1] = (new >> 32) as u32;
-}
-
-fn relocate(words: &mut [u32], base: u64) -> Result<(), String> {
-    if words.len() < 7 || words[6] as usize > words.len() {
-        return Err("Invalid frame".into());
-    }
-    let end = words[6] as usize;
-    let mut at = 7usize;
-    while at < end {
-        match words[at] {
-            10 => {
-                if at + 9 > end {
-                    return Err("Invalid lit command".into());
-                }
-                add_address(&mut words[at + 2..at + 4], base);
-                add_address(&mut words[at + 5..at + 7], base);
-                at += 9;
-            }
-            11 => {
-                if at + 7 > end {
-                    return Err("Invalid lit command".into());
-                }
-                add_address(&mut words[at + 2..at + 4], base);
-                at += 7;
-            }
-            12 => {
-                if at + 8 > end {
-                    return Err("Invalid lit command".into());
-                }
-                let cascades = words[at + 3] as usize;
-                at += 8;
-                for _ in 0..cascades {
-                    let count = *words.get(at).ok_or("Invalid lit command")? as usize;
-                    at += 1 + count * 3;
-                    if at > end {
-                        return Err("Invalid lit command".into());
-                    }
-                }
-                let count = *words.get(at).ok_or("Invalid lit command")? as usize;
-                at += 1 + count * 3;
-                if at > end {
-                    return Err("Invalid lit command".into());
-                }
-            }
-            _ => return Err("Invalid lit command".into()),
-        }
-    }
-    Ok(())
-}
-
-fn load_replay(path: &Path, view_name: &str) -> Result<ReplayView, String> {
-    let mut view = select_view(read_dump(path)?, view_name)?;
-    let base = view.memory.as_ptr() as u64;
-    relocate(&mut view.words, base)?;
-    Ok(view)
-}
-
 // --- app library ---
 
-type StartFn = unsafe extern "C" fn(f64, f64) -> u64;
+type StartFn = unsafe extern "C" fn(f64, f64, f64) -> u64;
 type StressStartFn = unsafe extern "C" fn(f64, f64, *const u8, u64, u32) -> u64;
 type ResizeFn = unsafe extern "C" fn(u64, f64, f64);
 type FrameFn = unsafe extern "C" fn(u64, f64, *mut u32, u64) -> u32;
 type ReportFn = unsafe extern "C" fn(u64, *mut u32, u64) -> u32;
 type DisposeFn = unsafe extern "C" fn(u64);
+type SeedFn = unsafe extern "C" fn(u32, u32, u32, u32);
+
+fn host_entropy() -> Result<[u32; 4], String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| format!("host entropy: {error}"))?;
+    Ok([
+        u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+        u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
+    ])
+}
 
 struct AppSource {
     _library: libloading::Library,
@@ -292,7 +160,7 @@ fn files_blob(assets: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl AppSource {
-    fn load(app_path: &Path, assets: Option<&Path>, view: u32) -> Result<Self, String> {
+    fn load(app_path: &Path, assets: Option<&Path>, view: u32, clock_start: Instant) -> Result<Self, String> {
         let library = unsafe { libloading::Library::new(app_path) }
             .map_err(|error| format!("{}: {error}", app_path.display()))?;
         let frame_fn: FrameFn = unsafe {
@@ -300,6 +168,13 @@ impl AppSource {
                 .get::<FrameFn>(b"frame\0")
                 .map_err(|error| format!("missing frame: {error}"))?
         };
+        let seed_fn: SeedFn = unsafe {
+            *library
+                .get::<SeedFn>(b"seed_math\0")
+                .map_err(|error| format!("missing seed_math: {error}"))?
+        };
+        let entropy = host_entropy()?;
+        unsafe { seed_fn(entropy[0], entropy[1], entropy[2], entropy[3]) };
         let report_fn = unsafe { library.get::<ReportFn>(b"report\0").ok().map(|report| *report) };
         let resize_fn: ResizeFn = unsafe {
             *library
@@ -318,7 +193,8 @@ impl AppSource {
             unsafe { start(1280.0, 720.0, files.as_ptr(), files.len() as u64, view) }
         } else {
             let start = unsafe { library.get::<StartFn>(b"start\0").map_err(missing)? };
-            unsafe { start(1280.0, 720.0) }
+            let time = clock_start.elapsed().as_secs_f64() * 1000.0;
+            unsafe { start(1280.0, 720.0, time) }
         };
         if app == 0 {
             return Err("start failed".into());
@@ -334,75 +210,40 @@ impl AppSource {
     }
 }
 
-enum Source {
-    App(AppSource),
-    Replay(ReplayView),
-}
-
-impl Source {
+impl AppSource {
     fn frame(&mut self, time_ms: f64, out: &mut [u32]) -> Result<usize, String> {
-        match self {
-            Source::App(app) => {
-                let written = unsafe {
-                    (app.frame_fn)(app.app, time_ms, out.as_mut_ptr(), out.len() as u64)
-                };
-                if written == 0 || written as usize > out.len() {
-                    return Err("frame failed".into());
-                }
-                Ok(written as usize)
-            }
-            Source::Replay(view) => {
-                if view.words.len() > out.len() {
-                    return Err("frame does not fit".into());
-                }
-                out[..view.words.len()].copy_from_slice(&view.words);
-                Ok(view.words.len())
-            }
+        let written = unsafe { (self.frame_fn)(self.app, time_ms, out.as_mut_ptr(), out.len() as u64) };
+        if written != 16 || out[0] != 4 {
+            return Err("Invalid frame".into());
         }
+        Ok(16)
     }
 
     fn report(&self) -> Result<[u32; 6], String> {
-        match self {
-            Source::App(app) => {
-                let mut values = [0u32; 6];
-                let Some(report_fn) = app.report_fn else {
-                    return Ok(values);
-                };
-                let written =
-                    unsafe { report_fn(app.app, values.as_mut_ptr(), values.len() as u64) };
-                if written < 6 {
-                    return Err("report failed".into());
-                }
-                Ok(values)
-            }
-            Source::Replay(_) => Ok([0; 6]),
+        let mut values = [0u32; 6];
+        let Some(report_fn) = self.report_fn else {
+            return Ok(values);
+        };
+        let written = unsafe { report_fn(self.app, values.as_mut_ptr(), values.len() as u64) };
+        if written < 6 {
+            return Err("report failed".into());
         }
+        Ok(values)
     }
 
     fn resize(&mut self, width: f64, height: f64) {
-        if let Source::App(app) = self {
-            unsafe { (app.resize_fn)(app.app, width, height) };
-        }
+        unsafe { (self.resize_fn)(self.app, width, height) };
     }
 
     fn dispose(&mut self) {
-        if let Source::App(app) = self
-            && app.app != 0
-        {
-            unsafe { (app.dispose_fn)(app.app) };
-            app.app = 0;
+        if self.app != 0 {
+            unsafe { (self.dispose_fn)(self.app) };
+            self.app = 0;
         }
     }
 }
 
 // --- frame packets and app thread ---
-
-fn command_end(words: &[u32]) -> Result<usize, String> {
-    if words.len() < 7 || words[6] < 7 || words[6] as usize > words.len() {
-        return Err("Invalid frame".into());
-    }
-    Ok(words[6] as usize)
-}
 
 fn word_address(words: &[u32], at: usize) -> u64 {
     words[at] as u64 | ((words[at + 1] as u64) << 32)
@@ -413,127 +254,69 @@ fn set_address(words: &mut [u32], at: usize, value: u64) {
     words[at + 1] = (value >> 32) as u32;
 }
 
-fn copy_ranges(words: &[u32], data: &mut Vec<u8>) -> Result<(), String> {
-    let end = command_end(words)?;
-    let mut at = 7usize;
-    let mut append = |at: usize, len: usize| {
-        if len > 0 {
-            let address = word_address(words, at);
-            let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
-            data.extend_from_slice(bytes);
-        }
-    };
-    while at < end {
-        match words[at] {
-            10 => {
-                if at + 9 > end {
-                    return Err("Invalid lit command".into());
-                }
-                append(at + 2, words[at + 4] as usize);
-                append(at + 5, words[at + 7] as usize * 4);
-                at += 9;
-            }
-            11 => {
-                if at + 7 > end {
-                    return Err("Invalid lit command".into());
-                }
-                append(at + 2, words[at + 4] as usize);
-                at += 7;
-            }
-            12 => {
-                if at + 8 > end {
-                    return Err("Invalid lit command".into());
-                }
-                let cascades = words[at + 3] as usize;
-                at += 8;
-                for _ in 0..cascades {
-                    let count = *words.get(at).ok_or("Invalid lit command")? as usize;
-                    at += 1 + count * 3;
-                    if at > end {
-                        return Err("Invalid lit command".into());
-                    }
-                }
-                let count = *words.get(at).ok_or("Invalid lit command")? as usize;
-                at += 1 + count * 3;
-                if at > end {
-                    return Err("Invalid lit command".into());
-                }
-            }
-            _ => return Err("Invalid lit command".into()),
-        }
-    }
-    Ok(())
-}
+/// The reads on the way: a ticket, the buffer and the place in the app.
+type Reads = HashMap<u64, (u32, u64)>;
 
-fn repack(words: &mut [u32], base: u64, total: usize) -> Result<(), String> {
-    let end = command_end(words)?;
-    let mut at = 7usize;
-    let mut offset = 0usize;
-    while at < end {
-        match words[at] {
-            10 => {
-                if at + 9 > end {
-                    return Err("Invalid lit command".into());
-                }
-                let vertex_bytes = words[at + 4] as usize;
-                let index_bytes = words[at + 7] as usize * 4;
-                set_address(words, at + 2, base + offset as u64);
-                offset += vertex_bytes;
-                set_address(words, at + 5, base + offset as u64);
-                offset += index_bytes;
-                at += 9;
-            }
-            11 => {
-                if at + 7 > end {
-                    return Err("Invalid lit command".into());
-                }
-                let bytes = words[at + 4] as usize;
-                set_address(words, at + 2, base + offset as u64);
-                offset += bytes;
-                at += 7;
-            }
-            12 => {
-                if at + 8 > end {
-                    return Err("Invalid lit command".into());
-                }
-                let cascades = words[at + 3] as usize;
-                at += 8;
-                for _ in 0..cascades {
-                    let count = *words.get(at).ok_or("Invalid lit command")? as usize;
-                    at += 1 + count * 3;
-                    if at > end {
-                        return Err("Invalid lit command".into());
-                    }
-                }
-                let count = *words.get(at).ok_or("Invalid lit command")? as usize;
-                at += 1 + count * 3;
-                if at > end {
-                    return Err("Invalid lit command".into());
-                }
-            }
-            _ => return Err("Invalid lit command".into()),
-        }
-    }
-    if offset != total {
-        return Err("Invalid lit command".into());
-    }
-    Ok(())
-}
-
+/// One frame with all its bytes: the header, the three streams of src/gpu/stream.blood and the data of each write. The
+/// app changes its own memory while the other thread draws this one.
 struct Packet {
     words: Vec<u32>,
-    data: Vec<u8>,
     app_ms: f64,
 }
 
 impl Packet {
-    fn fill(&mut self, source: &[u32]) -> Result<(), String> {
+    fn move_in(&mut self, at: usize, bytes: usize) {
+        let from = word_address(&self.words, at) as *const u8;
+        let start = self.words.len();
+        self.words.resize(start + bytes.div_ceil(4), 0);
+        // A stream without a command can have no address.
+        if bytes != 0 {
+            unsafe { std::ptr::copy_nonoverlapping(from, self.words[start..].as_mut_ptr().cast(), bytes) };
+        }
+        // An index in the packet until its size is final.
+        set_address(&mut self.words, at, start as u64);
+    }
+
+    fn fill(&mut self, header: &[u32], reads: &mut Reads, ticket: &mut u64) -> Result<(), String> {
         self.words.clear();
-        self.words.extend_from_slice(source);
-        self.data.clear();
-        copy_ranges(&self.words, &mut self.data)?;
-        let base = self.data.as_ptr() as u64;
-        repack(&mut self.words, base, self.data.len())
+        self.words.extend_from_slice(header);
+        let mut places = vec![7, 10, 13];
+        for at in [7, 10, 13] {
+            self.move_in(at, self.words[at + 2] as usize * 4);
+        }
+        let (mut at, count) = (self.words[10] as usize, self.words[12] as usize);
+        let end = at + count;
+        while at < end {
+            let (code, length) = (self.words[at] & 255, (self.words[at] >> 8) as usize);
+            if length == 0 || at + length > end {
+                return Err(format!("Invalid GPU command {code}"));
+            }
+            let write = match code {
+                16 => Some(at + 3),
+                17 => Some(at + 9),
+                _ => None,
+            };
+            if let Some(place) = write {
+                self.move_in(place, self.words[place + 2] as usize);
+                places.push(place);
+            }
+            if code == 39 {
+                *ticket += 1;
+                reads.insert(*ticket, (self.words[at + 1], word_address(&self.words, at + 4)));
+                set_address(&mut self.words, at + 4, *ticket);
+            }
+            at += length;
+        }
+        // The app can free the target of a read when it destroys the buffer.
+        let (from, count) = (self.words[13] as usize, self.words[15] as usize);
+        let gone = &self.words[from..from + count];
+        reads.retain(|_, (id, _)| !gone.contains(id));
+        let base = self.words.as_ptr() as u64;
+        for at in places {
+            let address = base + word_address(&self.words, at) * 4;
+            set_address(&mut self.words, at, address);
+        }
+        Ok(())
     }
 }
 
@@ -544,52 +327,42 @@ enum Incoming {
 
 struct AppJob {
     app_path: PathBuf,
-    assets: PathBuf,
+    assets: Option<PathBuf>,
     view: u32,
     frozen_ms: Option<f64>,
     ready: Sender<Result<[u32; 6], String>>,
     frames: mpsc::SyncSender<Incoming>,
     recycle: Receiver<Packet>,
-    retired: Sender<Source>,
+    inbox: Arc<Inbox>,
+    size: Arc<Mutex<Option<(f64, f64)>>>,
     stop: Arc<AtomicBool>,
 }
 
-fn app_loop(job: AppJob) {
-    let mut source = Source::App(match AppSource::load(&job.app_path, Some(&job.assets), job.view) {
+/// Returns the app, because its library must outlive this thread.
+fn app_loop(job: AppJob) -> Option<AppSource> {
+    let clock_start = Instant::now();
+    let mut source = match AppSource::load(&job.app_path, job.assets.as_deref(), job.view, clock_start) {
         Ok(source) => source,
         Err(error) => {
             let _ = job.ready.send(Err(error));
-            return;
+            return None;
         }
-    });
+    };
     let report = match source.report() {
         Ok(report) => report,
         Err(error) => {
             source.dispose();
             let _ = job.ready.send(Err(error));
-            let _ = job.retired.send(source);
-            return;
+            return Some(source);
         }
     };
     if job.ready.send(Ok(report)).is_err() {
         source.dispose();
-        let _ = job.retired.send(source);
-        return;
+        return Some(source);
     }
-    let clock_start = Instant::now();
     let mut out = vec![0u32; FRAME_CAPACITY];
-    let mut free = vec![
-        Packet {
-            words: Vec::with_capacity(FRAME_CAPACITY),
-            data: Vec::new(),
-            app_ms: 0.0,
-        },
-        Packet {
-            words: Vec::with_capacity(FRAME_CAPACITY),
-            data: Vec::new(),
-            app_ms: 0.0,
-        },
-    ];
+    let (mut reads, mut ticket) = (Reads::new(), 0);
+    let mut free: Vec<Packet> = (0..2).map(|_| Packet { words: Vec::new(), app_ms: 0.0 }).collect();
     'frames: loop {
         if job.stop.load(Ordering::Acquire) {
             break;
@@ -615,6 +388,17 @@ fn app_loop(job: AppJob) {
         let time_ms = job
             .frozen_ms
             .unwrap_or_else(|| frame_start.duration_since(clock_start).as_secs_f64() * 1000.0);
+        if let Some((width, height)) = job.size.lock().unwrap().take() {
+            source.resize(width, height);
+        }
+        for (ticket, data) in job.inbox.take_reads() {
+            if let Some((id, target)) = reads.remove(&ticket) {
+                unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), target as *mut u8, data.len()) };
+                job.inbox.push(exec::READ, &[id]);
+            }
+        }
+        assets::poll(&job.inbox);
+        job.inbox.feed(&mut out);
         let count = match source.frame(time_ms, &mut out) {
             Ok(count) => count,
             Err(error) => {
@@ -622,7 +406,7 @@ fn app_loop(job: AppJob) {
                 break;
             }
         };
-        if let Err(error) = packet.fill(&out[..count]) {
+        if let Err(error) = packet.fill(&out[..count], &mut reads, &mut ticket) {
             let _ = job.frames.send(Incoming::Error(error));
             break;
         }
@@ -635,29 +419,30 @@ fn app_loop(job: AppJob) {
         }
     }
     source.dispose();
-    let _ = job.retired.send(source);
+    Some(source)
 }
 
 struct AppThread {
     ready: Option<Receiver<Result<[u32; 6], String>>>,
     frames: Option<Receiver<Incoming>>,
     recycle: Option<Sender<Packet>>,
-    retired: Option<Receiver<Source>>,
+    size: Arc<Mutex<Option<(f64, f64)>>>,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handle: Option<std::thread::JoinHandle<Option<AppSource>>>,
 }
 
 impl AppThread {
     fn spawn(
         app_path: PathBuf,
-        assets: PathBuf,
+        assets: Option<PathBuf>,
         view: u32,
         frozen_ms: Option<f64>,
+        inbox: Arc<Inbox>,
     ) -> Result<(Self, [u32; 6]), String> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let (frames_tx, frames_rx) = mpsc::sync_channel(0);
         let (recycle_tx, recycle_rx) = mpsc::channel();
-        let (retired_tx, retired_rx) = mpsc::channel();
+        let size = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let job = AppJob {
             app_path,
@@ -667,7 +452,8 @@ impl AppThread {
             ready: ready_tx,
             frames: frames_tx,
             recycle: recycle_rx,
-            retired: retired_tx,
+            inbox,
+            size: Arc::clone(&size),
             stop: Arc::clone(&stop),
         };
         let handle = std::thread::Builder::new()
@@ -678,7 +464,7 @@ impl AppThread {
             ready: Some(ready_rx),
             frames: Some(frames_rx),
             recycle: Some(recycle_tx),
-            retired: Some(retired_rx),
+            size,
             stop,
             handle: Some(handle),
         };
@@ -718,7 +504,6 @@ impl AppThread {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        self.retired.take();
     }
 }
 
@@ -730,7 +515,7 @@ impl Drop for AppThread {
 
 enum Feed {
     Direct {
-        source: Source,
+        source: AppSource,
         out: Vec<u32>,
     },
     Threaded {
@@ -740,7 +525,7 @@ enum Feed {
 }
 
 impl Feed {
-    fn direct(source: Source) -> Self {
+    fn direct(source: AppSource) -> Self {
         Feed::Direct {
             source,
             out: vec![0u32; FRAME_CAPACITY],
@@ -760,14 +545,9 @@ impl Feed {
                 source.frame(time_ms, out)
             }
             Feed::Threaded { app, packet } => {
-                let frame = app.recv()?;
-                // Command streams stay in the memory of the app, which the other thread changes now.
-                if frame.words.first() == Some(&4) {
-                    return Err("STRESS_THREADS=2 cannot run command streams yet, see PRD-003".into());
-                }
-                let count = frame.words.len();
-                *packet = Some(frame);
-                Ok(count)
+                painter.exec.collect(wait);
+                *packet = Some(app.recv()?);
+                Ok(16)
             }
         }
     }
@@ -783,6 +563,13 @@ impl Feed {
         match self {
             Feed::Direct { .. } => None,
             Feed::Threaded { packet, .. } => packet.as_ref().map(|packet| packet.app_ms),
+        }
+    }
+
+    fn resize(&mut self, width: f64, height: f64) {
+        match self {
+            Feed::Direct { source, .. } => source.resize(width, height),
+            Feed::Threaded { app, .. } => *app.size.lock().unwrap() = Some((width, height)),
         }
     }
 
@@ -807,15 +594,12 @@ impl Feed {
 
 // --- one frame on the GPU ---
 
-/// Picks the path from the frame: version 4 is a command stream, version 3 is an older renderer frame.
 struct Painter {
     device: wgpu::Device,
     queue: wgpu::Queue,
     srgb: wgpu::TextureFormat,
     inbox: Arc<Inbox>,
     exec: Exec,
-    basic: Basic,
-    lit: Option<LitRenderer>,
 }
 
 impl Painter {
@@ -827,28 +611,20 @@ impl Painter {
             queue,
             srgb: format.add_srgb_suffix(),
             inbox,
-            basic: Basic::default(),
-            lit: None,
         }
     }
 
     fn draw(&mut self, words: &[u32], texture: &wgpu::Texture) -> Result<(), String> {
         let view = |format| texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
-        let srgb = view(self.srgb);
-        if words[0] == 3 && words.len() > 7 && words[7] >= 10 {
-            if self.lit.is_none() {
-                self.lit = Some(LitRenderer::new(self.device.clone(), self.queue.clone(), self.srgb)?);
-            }
-            return self.lit.as_mut().unwrap().draw(words, &srgb, texture.width(), texture.height());
-        }
-        let plain = view(self.srgb.remove_srgb_suffix());
+        let (srgb, plain) = (view(self.srgb), view(self.srgb.remove_srgb_suffix()));
         let canvas = Canvas { texture, view: &plain, srgb: &srgb };
-        let canvas = (words[2] > 0 && words[3] > 0).then_some(&canvas);
-        if words[0] == 4 { self.exec.run(words, canvas) } else { self.basic.draw(&mut self.exec, words, canvas) }
+        // A second thread can still send frames in the size before a resize.
+        let old = self.exec.threaded && (words[2], words[3]) != (texture.width(), texture.height());
+        self.exec.run(words, (words[2] > 0 && words[3] > 0 && !old).then_some(&canvas))
     }
 }
 
-// --- offscreen capture / replay ---
+// --- offscreen capture ---
 
 fn read_pixels(
     device: &wgpu::Device,
@@ -922,24 +698,12 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
     Ok(())
 }
 
-fn frame_size(words: &[u32]) -> Result<(u32, u32), String> {
-    let valid = match words.first() {
-        Some(3) => words.len() >= 7 && words[6] >= 7 && words[6] as usize <= words.len(),
-        Some(4) => words.len() == 16,
-        _ => false,
-    };
-    if !valid {
-        return Err("Invalid frame".into());
-    }
-    Ok((words[2], words[3]))
-}
-
 fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32, u32, Vec<u8>), String> {
     let mut target: Option<wgpu::Texture> = None;
     for _ in 0..env.frames.max(1) {
         let count = feed.pull(env.freeze * 1000.0, painter, true)?;
         let words = feed.words(count);
-        let (width, height) = frame_size(words)?;
+        let (width, height) = (words[2], words[3]);
         if width == 0 || height == 0 {
             return Err("frame has zero size".into());
         }
@@ -970,12 +734,12 @@ fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32
     Ok((width, height, pixels))
 }
 
-fn offscreen(env: &Env, mut feed: Feed) -> Result<(), String> {
+fn offscreen(env: &Env, mut feed: Feed, inbox: Arc<Inbox>) -> Result<(), String> {
     let result = (|| {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let inbox = Arc::<Inbox>::default();
         let (_adapter, device, queue) = request_device(&instance, None, &inbox)?;
         let mut painter = Painter::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox);
+        painter.exec.threaded = matches!(feed, Feed::Threaded { .. });
         let (width, height, pixels) = draw_frames(&mut feed, env, &mut painter)?;
         let path = env
             .out
@@ -1008,6 +772,7 @@ struct Row {
 
 struct MeasureApp {
     feed: Feed,
+    inbox: Arc<Inbox>,
     env: Env,
     report: [u32; 6],
     window: Option<Arc<Window>>,
@@ -1088,7 +853,7 @@ impl MeasureApp {
         let surface = instance
             .create_surface(window.clone())
             .map_err(|error| format!("surface: {error}"))?;
-        let inbox = Arc::<Inbox>::default();
+        let inbox = self.inbox.clone();
         let (adapter, device, queue) = request_device(&instance, Some(&surface), &inbox)?;
         if !self.running() && (!device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
             || !device
@@ -1137,7 +902,11 @@ impl MeasureApp {
         surface.configure(&device, &config);
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
-        let renderer = Painter::new(device, queue, config_format.remove_srgb_suffix(), inbox);
+        let mut renderer = Painter::new(device, queue, config_format.remove_srgb_suffix(), inbox);
+        renderer.exec.threaded = matches!(self.feed, Feed::Threaded { .. });
+        if !self.running() {
+            renderer.exec.measure();
+        }
         self.gpu = Some(SurfaceGpu {
             _instance: instance,
             surface,
@@ -1182,10 +951,7 @@ impl MeasureApp {
         let draw_ms = draw_start.elapsed().as_secs_f64() * 1000.0;
         gpu.renderer.queue.present(texture);
         let now = Instant::now();
-        let (frame_id, times) = match gpu.renderer.lit.as_mut() {
-            Some(lit) => (lit.frame_index(), lit.take_gpu_times()),
-            None => (0, Vec::new()),
-        };
+        let (frame_id, times) = gpu.renderer.exec.gpu_times();
         self.feed.release();
         if let Err(error) = result {
             self.fail(error);
@@ -1327,8 +1093,8 @@ impl ApplicationHandler for MeasureApp {
                     gpu.config.width = size.width;
                     gpu.config.height = size.height;
                     gpu.surface.configure(&gpu.renderer.device, &gpu.config);
-                    if let (true, Feed::Direct { source, .. }) = (self.env.mode.is_empty(), &mut self.feed) {
-                        source.resize(size.width as f64, size.height as f64);
+                    if self.env.mode.is_empty() {
+                        self.feed.resize(size.width as f64, size.height as f64);
                     }
                 }
             }
@@ -1344,40 +1110,33 @@ impl ApplicationHandler for MeasureApp {
     }
 }
 
+/// The app and its report, on this thread or on its own.
+fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>, clock_start: Instant) -> Result<(Feed, [u32; 6]), String> {
+    let path = args.first().ok_or("usage: threeblood-host <app.so> [assets dir]")?;
+    let (assets, view) = (args.get(1).map(PathBuf::from), view_code(&env.view)?);
+    if env.threads == 2 {
+        let (app, report) = AppThread::spawn(PathBuf::from(path), assets, view, frozen_ms, inbox.clone())?;
+        return Ok((Feed::threaded(app), report));
+    }
+    let mut source = AppSource::load(Path::new(path), assets.as_deref(), view, clock_start)?;
+    match source.report() {
+        Ok(report) => Ok((Feed::direct(source), report)),
+        Err(error) => {
+            source.dispose();
+            Err(error)
+        }
+    }
+}
+
 /// A window: the measure mode, or any app without a mode.
 fn window(env: &Env, args: &[String]) -> Result<(), String> {
-    let first = args.first().ok_or("usage: threeblood-host <app.so> [assets dir]")?;
-    let first = Path::new(first);
-    let (feed, report) = if !is_dump(first) && env.threads == 2 {
-        let assets = args
-            .get(1)
-            .ok_or("measure needs <app.so> <assets dir>")?;
-        let (app, report) = AppThread::spawn(
-            first.to_path_buf(),
-            Path::new(assets).to_path_buf(),
-            view_code(&env.view)?,
-            None,
-        )?;
-        (Feed::threaded(app), report)
-    } else {
-        let mut source = if is_dump(first) {
-            Source::Replay(load_replay(first, &env.view)?)
-        } else {
-            let assets = args.get(1).map(Path::new);
-            Source::App(AppSource::load(first, assets, view_code(&env.view)?)?)
-        };
-        let report = match source.report() {
-            Ok(report) => report,
-            Err(error) => {
-                source.dispose();
-                return Err(error);
-            }
-        };
-        (Feed::direct(source), report)
-    };
+    let inbox = Arc::<Inbox>::default();
+    let clock_start = Instant::now();
+    let (feed, report) = open(env, args, None, &inbox, clock_start)?;
     (|| {
         let mut app = MeasureApp {
             feed,
+            inbox,
             env: Env {
                 mode: env.mode.clone(),
                 out: env.out.clone(),
@@ -1394,7 +1153,7 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
             gpu: None,
             rows: Vec::new(),
             step: 0,
-            clock_start: Instant::now(),
+            clock_start,
             settle_start: None,
             profile_start: None,
             prev_present: None,
@@ -1424,33 +1183,10 @@ fn main() {
         let env = read_env()?;
         let rest = args.get(1..).unwrap_or(&[]);
         match env.mode.as_str() {
-            "replay" => {
-                let path = rest
-                    .first()
-                    .ok_or("STRESS_MODE=replay needs a dump file")?;
-                let view = load_replay(Path::new(path), &env.view)?;
-                offscreen(&env, Feed::direct(Source::Replay(view)))
-            }
             "capture" => {
-                let app_path = rest.first().ok_or("capture needs <app.so> <assets dir>")?;
-                let view = view_code(&env.view)?;
-                let feed = if env.threads == 2 {
-                    let assets = rest.get(1).ok_or("capture needs <app.so> <assets dir>")?;
-                    let (app, _report) = AppThread::spawn(
-                        PathBuf::from(app_path),
-                        Path::new(assets).to_path_buf(),
-                        view,
-                        Some(env.freeze * 1000.0),
-                    )?;
-                    Feed::threaded(app)
-                } else {
-                    Feed::direct(Source::App(AppSource::load(
-                        Path::new(app_path),
-                        rest.get(1).map(Path::new),
-                        view,
-                    )?))
-                };
-                offscreen(&env, feed)
+                let inbox = Arc::<Inbox>::default();
+                let (feed, _report) = open(&env, rest, Some(env.freeze * 1000.0), &inbox, Instant::now())?;
+                offscreen(&env, feed, inbox)
             }
             "measure" | "" => window(&env, rest),
             other => Err(format!("STRESS_MODE={other} is not handled yet")),
@@ -1465,6 +1201,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_stream_has_no_address() {
+        let mut packet = Packet { words: vec![0, 0, 0], app_ms: 0.0 };
+        packet.move_in(0, 0);
+        assert_eq!(packet.words, [3, 0, 0]);
+    }
 
     #[test]
     fn a_skipped_canvas_texture_does_not_lose_a_frame() {

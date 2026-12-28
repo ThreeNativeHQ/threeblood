@@ -1,12 +1,19 @@
 // Runs the command streams that src/gpu/ writes. The stream layout is in src/gpu/stream.blood and the
 // arguments of each code are in src/gpu/commands.blood. This file holds no scene, material or light logic.
+import { dfg } from './dfg.js'
 const decoder = new TextDecoder()
+const DFG_VIEW = 0xfffffffe, DFG_SAMPLER = 0xffffffff
 const SHADER = 1, VALIDATION = 2, LOST = 3, READ = 4
 const KIND = { [SHADER]: 'shader error', [VALIDATION]: 'validation error', [LOST]: 'device lost' }
 
-// memory: the WebAssembly.Memory of the app. push(kind, words): adds a record to the next frame input.
-// show(text): tells the user about an error.
-export function executor(device, canvas, memory, push, show) {
+// memory: the WebAssembly.Memory of the app, or a packet of the worker. push(kind, words): adds a record to the next frame input.
+// show(text): tells the user about an error. deliver(id, address, bytes): gives the bytes of a read to the app.
+export function executor(device, canvas, memory, push, show,
+  // The memory can have a new buffer after it grew. The address stays.
+  deliver = (id, address, data) => {
+    new Uint8Array(memory.buffer).set(data, address)
+    push(READ, [id])
+  }) {
   const context = canvas.getContext('webgpu')
   const format = navigator.gpu.getPreferredCanvasFormat()
   context.configure({
@@ -15,6 +22,8 @@ export function executor(device, canvas, memory, push, show) {
   })
   // 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
   const objects = [undefined, undefined, undefined, undefined]
+  let dfgTexture, dfgView, dfgSampler
+  const lut = dfg(device).then(made => { dfgTexture = made.texture; dfgView = made.view; dfgSampler = made.sampler })
   const reported = new Set()
   let pending = [], reads = [], lost = false
   // The objects that the current frame destroys. The app can free the target of their reads at once.
@@ -52,9 +61,11 @@ export function executor(device, canvas, memory, push, show) {
     report(LOST, 0, info.message || info.reason)
   })
   const get = id => {
-    const object = objects[id]
     current = id
     needs?.push(id)
+    if (id === DFG_VIEW) return dfgView
+    if (id === DFG_SAMPLER) return dfgSampler
+    const object = objects[id]
     if (object === undefined) throw Error(`Unknown GPU object ${id}`)
     if (object === null) throw FAILED
     return object
@@ -68,7 +79,8 @@ export function executor(device, canvas, memory, push, show) {
   function text() {
     const count = u(), start = at * 4
     at += (count + 3) >> 2
-    return decoder.decode(bytes.subarray(start, start + count))
+    // A decoder refuses shared memory, so this is a copy.
+    return decoder.decode(bytes.slice(start, start + count))
   }
   const maybe = value => value || undefined
   const name = () => {
@@ -198,9 +210,7 @@ export function executor(device, canvas, memory, push, show) {
   function finishRead({ id, source, buffer, size, target }, refused) {
     Promise.all([refused, buffer.mapAsync(GPUMapMode.READ)]).then(([error]) => {
       if (error || dying.has(id) || objects[id] !== source) return // The app destroyed the buffer.
-      // The memory can have a new buffer after it grew. The address stays.
-      new Uint8Array(memory.buffer, target, size).set(new Uint8Array(buffer.getMappedRange()))
-      push(READ, [id])
+      deliver(id, target, new Uint8Array(buffer.getMappedRange()).slice())
     }, () => {}).finally(() => buffer.destroy())
   }
   const load = ops => ops & 1 ? 'load' : 'clear', store = ops => ops & 2 ? 'discard' : 'store'
@@ -287,8 +297,9 @@ export function executor(device, canvas, memory, push, show) {
     submit()
   }
 
-  // Runs one frame from its header. Returns a promise only when the frame creates objects.
+  // Runs one frame from its header. Returns a promise only when the frame creates objects or the lookup table still loads.
   function execute(header) {
+    if (!dfgView) return lut.then(() => execute(header))
     if (lost) return
     if (bytes?.buffer !== memory.buffer) {
       bytes = new Uint8Array(memory.buffer)
@@ -329,6 +340,7 @@ export function executor(device, canvas, memory, push, show) {
     dispose() {
       lost = true
       for (const object of objects) object?.destroy?.()
+      dfgTexture?.destroy()
       objects.length = 0
       context.unconfigure()
     }

@@ -1,8 +1,6 @@
 // Port of three r188 Object3D. See LICENSE-three. An Object3D variable is a Copy handle: all copies are the same node.
 namespace three
 
-// A range of the geometry that one material draws.
-
 // Values that most nodes do not have.
 priv struct Extra {
     name: str = ""
@@ -23,6 +21,10 @@ priv struct Extra {
     gltfMesh: Option<u64> = .None
     gltfSkin: Option<u64> = .None
     joint: u32 = 0
+    // The number plus one of the material copy that a mesh with render callbacks draws with.
+    own: u32 = 0
+    // The skeleton rig that a skinned mesh keeps after it leaves its GLTF group.
+    rig: u64 = 0
 }
 
 @inline priv fn hasExtra(o: Object3D) -> bool { get64(cell(o, EXTRA, 8)) != 0 }
@@ -34,13 +36,21 @@ priv fn extra(o: Object3D) -> std.web.Ref<Extra> {
     std.web.load<std.web.Ref<Extra>>(at)
 }
 priv fn dropRecords(o: Object3D) {
-    if hasExtra(o) { extra(o).free() }
+    if hasExtra(o) {
+        let own = extra(o).edit { e => e.own }
+        if own != 0 { release(OWN_GONE, (own-1).to_u64()) }
+        let rig = extra(o).edit { e => e.rig }
+        if rig != 0 { releaseRig(std.web.Ref.from_id<Rig>(rig)) }
+        extra(o).free()
+    }
     let part = get64(cell(o, PART, 8))
     if part == 0 { return }
-    if hasState(o, SKELETON) { rigOf(o).free() }
+    if hasState(o, SKELETON) { releaseRig(rigOf(o)) }
     else if hasState(o, INSTANCED) { dropInstances(part) }
     else if hasState(o, DIRECTIONAL) { dropLight(part) }
     else if hasState(o, LEVELS) { dropLevels(part) }
+    else if hasState(o, SCENE) { dropScene(part) }
+    else if hasState(o, CAMERA) { dropCamera(part) }
     else { std.web.drop(part) }
 }
 
@@ -87,7 +97,13 @@ pub fn Object3D.type(object: Object3D) -> str {
     }
     let state = get32(cell(object, STATE, 4))
     if state & SCENE != 0 { "Scene" } else if state & GROUP != 0 { "Group" } else if state & SKINNED != 0 { "SkinnedMesh" }
-    else if state & MESH != 0 { "Mesh" } else if state & BONE != 0 { "Bone" } else if state & CAMERA != 0 { "PerspectiveCamera" }
+    else if state & MESH != 0 { "Mesh" } else if state & BONE != 0 { "Bone" }
+    else if state & CUBE != 0 { "CubeCamera" }
+    else if state & CAMERA != 0 {
+        // r188 ArrayCamera extends PerspectiveCamera and leaves its type as PerspectiveCamera.
+        if state & ORTHO != 0 { "OrthographicCamera" }
+        else if state & PERSPECTIVE != 0 { "PerspectiveCamera" } else { "Camera" }
+    }
     else if state & AMBIENT != 0 { "AmbientLight" } else if state & DIRECTIONAL != 0 { "DirectionalLight" }
     else if state & LEVELS != 0 { "LOD" } else { "Object3D" }
 }
@@ -170,8 +186,14 @@ pub fn Object3D.customDistanceMaterial(object: Object3D) -> Option<Material> { i
 pub fn Object3D.setCustomDistanceMaterial(object: Object3D, customDistanceMaterial: Option<Material>) { extra(object).edit { e => e.customDistanceMaterial = customDistanceMaterial } }
 
 // object.onBeforeRender = callback stores the callback. A call of object.onBeforeRender(...) runs it, as in r188.
-pub fn Object3D.setOnBeforeRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeRender = .Some(callback) } }
-pub fn Object3D.setOnAfterRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterRender = .Some(callback) } }
+pub fn Object3D.setOnBeforeRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.beforeRender = .Some(callback) }
+}
+pub fn Object3D.setOnAfterRender(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.afterRender = .Some(callback) }
+}
 pub fn Object3D.setOnBeforeShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeShadow = .Some(callback) } }
 pub fn Object3D.setOnAfterShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterShadow = .Some(callback) } }
 pub fn Object3D.onBeforeRender(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, material: Material, group: Option<GeometryGroup>) {
@@ -298,6 +320,7 @@ pub fn Object3D.attach(parent: Object3D, object: Object3D) -> Object3D {
 pub fn Object3D.dispose(object: Object3D) {
     openWalk()
     object.dispatchEvent(Event { type: "dispose" })
+    if hasState(object, INSTANCED) { release(INSTANCES_ENDED, get64(cell(object, PART, 8))) }
     setState(object, DISPOSED, true)
     closeWalk()
     endNode(object)
@@ -362,6 +385,8 @@ priv fn property(o: Object3D, name: str) -> Property {
     // r188 gives an is... property only to nodes of that kind.
     let kind = if name == "isScene" { SCENE } else if name == "isGroup" { GROUP } else if name == "isMesh" { MESH } else if name == "isInstancedMesh" { INSTANCED }
         else if name == "isSkinnedMesh" { SKINNED } else if name == "isBone" { BONE } else if name == "isCamera" { CAMERA }
+        else if name == "isArrayCamera" { ARRAY } else if name == "isPerspectiveCamera" { PERSPECTIVE }
+        else if name == "isOrthographicCamera" { ORTHO }
         else if name == "isLight" { AMBIENT | DIRECTIONAL } else if name == "isLOD" { LEVELS } else { 0u32 }
     if kind != 0 && hasState(o, kind) { .Switch { value: true } } else { .Absent }
 }
@@ -490,16 +515,14 @@ pub fn Object3D.getWorldQuaternion(object: Object3D, mut target: Quaternion) -> 
     object.updateWorldMatrix(true, false)
     let position = Vector3 {}
     let scale = Vector3 {}
-    let world = object.matrixWorld().get()
-    world.decompose(mut position, mut target, mut scale)
+    object.matrixWorld().get().decompose(mut position, mut target, mut scale)
     target
 }
 pub fn Object3D.getWorldScale(object: Object3D, mut target: Vector3) -> view Vector3 from { target } {
     object.updateWorldMatrix(true, false)
     let position = Vector3 {}
     let quaternion = Quaternion {}
-    let world = object.matrixWorld().get()
-    world.decompose(mut position, mut quaternion, mut target)
+    object.matrixWorld().get().decompose(mut position, mut quaternion, mut target)
     target
 }
 pub fn Object3D.getWorldDirection(object: Object3D, mut target: Vector3) -> view Vector3 from { target } {
@@ -558,11 +581,14 @@ pub fn Object3D.duplicate(object: Object3D, recursive: bool = true) -> Object3D 
 priv fn openPart(o: Object3D, kind: u32) {
     if kind & SCENE != 0 { openScene(o) }
     else if kind & INSTANCED != 0 { openInstances(o, 0) }
+    else if kind & CUBE != 0 { openCube(o) }
     else if kind & CAMERA != 0 { openCamera(o) }
     else if kind & (AMBIENT | DIRECTIONAL) != 0 { openLight(o) }
     else if kind & LEVELS != 0 { openLevels(o) }
 }
 pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = true) -> Object3D {
+    let oldRig = if hasExtra(object) { extra(object).edit { e => e.rig } } else { 0 }
+    let newRig = if hasExtra(source) { extra(source).edit { e => e.rig } } else { 0 }
     if hasExtra(source) {
         let from = extra(source).edit { e => e.clone() }
         extra(object).edit { e =>
@@ -573,13 +599,19 @@ pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = t
             e.gltfMesh = from.gltfMesh
             e.gltfSkin = from.gltfSkin
             e.joint = from.joint
+            e.rig = from.rig
         }
     } else if hasExtra(object) {
         extra(object).edit { e =>
             e.name = ""
             e.animations.clear()
             e.userData = std.json.Value.Null
+            e.rig = 0
         }
+    }
+    if oldRig != newRig {
+        if oldRig != 0 { releaseRig(std.web.Ref.from_id<Rig>(oldRig)) }
+        if newRig != 0 { retainRig(std.web.Ref.from_id<Rig>(newRig)) }
     }
     object.up().put(source.up().get())
     object.position().put(source.position().get())
@@ -618,6 +650,7 @@ priv fn copyKind(o: Object3D, source: Object3D) {
     if to == 0 || from == 0 || to == from { return }
     if hasState(o, SCENE) && hasState(source, SCENE) { copyScene(to, from) }
     else if hasState(o, INSTANCED) && hasState(source, INSTANCED) { copyInstances(to, from) }
+    else if hasState(o, CUBE) && hasState(source, CUBE) { copyCube(to, from) }
     else if hasState(o, CAMERA) && hasState(source, CAMERA) { copyCamera(to, from) }
     else if hasState(o, AMBIENT | DIRECTIONAL) && hasState(source, AMBIENT | DIRECTIONAL) { copyLight(to, from) }
 }

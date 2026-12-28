@@ -3,9 +3,6 @@ namespace three
 
 pub fn BoxGeometry.new(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0, widthSegments: f64 = 1.0, heightSegments: f64 = 1.0, depthSegments: f64 = 1.0) -> BufferGeometry {
     let geometry = BufferGeometry.new()
-    geometry.width = width
-    geometry.height = height
-    geometry.depth = depth
     let parameters = BoxGeometryParameters { width, height, depth, widthSegments, heightSegments, depthSegments }
     geomEdit(geometry) { s =>
         s.typeName = "BoxGeometry"
@@ -92,9 +89,12 @@ pub fn BoxGeometry.new(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0, wi
         numberOfVertices += vertexCounter
     }
     let _ = geometry.setIndex(indices)
-    let _ = geometry.setAttribute("position", ownedFloat32Attribute(vertices, 3.0, false))
-    let _ = geometry.setAttribute("normal", ownedFloat32Attribute(normals, 3.0, false))
-    let _ = geometry.setAttribute("uv", ownedFloat32Attribute(uvs, 2.0, false))
+    let positions = Float32BufferAttribute.new(vertices, 3.0, false)
+    let _ = geometry.setAttribute("position", positions)
+    let normalsAttr = Float32BufferAttribute.new(normals, 3.0, false)
+    let _ = geometry.setAttribute("normal", normalsAttr)
+    let uvsAttr = Float32BufferAttribute.new(uvs, 2.0, false)
+    let _ = geometry.setAttribute("uv", uvsAttr)
     geometry
 }
 
@@ -119,27 +119,27 @@ pub fn BoxGeometry.fromJSON(data: BoxGeometryParameters) -> BufferGeometry {
 
 priv fn push(mut out: Vec<u32>, value: f64) { out.push(value.to_f32().to_bits()) }
 
-// Writes 24 xyz positions, then 36 indices, for the current basic-material box upload path.
-fn BufferGeometry.record(box: BufferGeometry, mut out: Vec<u32>) {
-    let size: [f64; 3] = [box.width * 0.5, box.height * 0.5, box.depth * 0.5]
-    // Each side lists its u, v and w axes, then the u, v and w directions.
-    let axes: [[u64; 3]; 6] = [[2,1,0], [2,1,0], [0,2,1], [0,2,1], [0,1,2], [0,1,2]]
-    let signs: [[f64; 3]; 6] = [
-        [-1.0,-1.0,1.0], [1.0,-1.0,-1.0], [1.0,1.0,1.0], [1.0,-1.0,-1.0], [1.0,-1.0,1.0], [-1.0,-1.0,-1.0]
-    ]
-    for side: u64 in 0..6 {
-        for corner: u64 in 0..4 {
-            let x = if corner % 2 == 0 { -1.0 } else { 1.0 }
-            let y = if corner < 2 { -1.0 } else { 1.0 }
-            let p: [f64; 3] = [0.0, 0.0, 0.0]
-            p[axes[side][0]] = x * signs[side][0]
-            p[axes[side][1]] = y * signs[side][1]
-            p[axes[side][2]] = signs[side][2]
-            for i: u64 in 0..3 { push(mut out, p[i] * size[i]) }
+// What the renderer uploads: 6 words for each vertex from `from` to `end`, the position and the normal.
+fn BufferGeometry.vertexWords(geometry: BufferGeometry, from: u64, end: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if geometry.getAttribute("position") is .Some(position) {
+        let normal = geometry.getAttribute("normal")
+        for i: u64 in from..std.num.min(end, position.count().to_u64()) {
+            let at = i.to_f64()
+            for value in [position.getX(at), position.getY(at), position.getZ(at)] { push(mut out, value) }
+            if normal is .Some(n) { for value in [n.getX(at), n.getY(at), n.getZ(at)] { push(mut out, value) } }
+            else { for value in [0.0f64, 0.0, 1.0] { push(mut out, value) } }
         }
     }
-    let quad: [u32; 6] = [0, 2, 1, 2, 3, 1]
-    for side: u32 in 0..6 {
-        for i: u64 in 0..6 { out.push(side * 4 + quad[i]) }
+    out
+}
+// The indices from `from` to `end`. A geometry without an index draws its vertices in order.
+fn BufferGeometry.indexWords(geometry: BufferGeometry, from: u64, end: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if geometry.getAttribute("position") is .Some(position) {
+        if geometry.getIndex() is .Some(index) {
+            for i: u64 in from..std.num.min(end, index.count().to_u64()) { out.push(index.getX(i.to_f64()).to_u32()) }
+        } else { for i: u64 in from..std.num.min(end, position.count().to_u64()) { out.push(i.to_u32()) } }
     }
+    out
 }
