@@ -39,7 +39,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 - [x] AC-3 [local] Verify the bridge budget during WebGPU submission. — proof: `node test/render-speed.mjs` — Evidence: Two passes over 600 warmed frames on NVIDIA Turing produced 600 host calls, zero imports, 1200 draws, 96000 bytes of matrix and color uploads, zero new buffers and no Wasm growth.
 - [x] AC-4 [local] Two timed captures and a resized frame match r188. — proof: `node test/cube.mjs` — Evidence: Zero differing pixels for 1s and 2.6s at 800x600 then 500x700, including the overlapping boxes control.
 - [x] AC-5 [local] After 100 load/dispose cycles live host resources return to the warmed baseline. — proof: `node test/render.mjs` — Evidence: All 100 two-pass app lifetimes released the depth texture, draw storage, vertex and index buffers. No WebGPU validation errors.
-- [ ] AC-6 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 003` — Evidence: pending.
+- [x] AC-6 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 003 && for t in renderer compute queries; do node test/$t.mjs; done` — Evidence: 2026-12-28: the list is empty. `renderer` compares 27 cases with r188: 109,376 pixels with at most 1 step of difference in a channel, and 1,458 values. `compute` compares 6 cases after 100 dispatches. `queries` compares the occlusion answers, the GPU time of one dispatch (0.014 ms, r188 0.015 ms) and the error callback. The reasons are in `api/r188/checked/003.txt`.
 - [ ] AC-7 [local] The cube, the overlap scene, the instanced grid and the stress scene draw through the one path with the pictures of today, in the browser and natively, and the old path is gone. — proof: `for t in cube render instances stress native; do node test/$t.mjs; done` — Evidence: pending.
 - [ ] AC-8 [local] A static frame uploads only the camera bytes. 1% moving objects upload at most 2% of the object bytes. — proof: `node test/render-speed.mjs` — Evidence: pending.
 - [ ] AC-9 [local] CPU time for 10,000 separate meshes is at least 2 times better than r188 at p50, and the stress scene is not slower than on `main` before this PRD. — proof: `BENCH=1 node test/render-speed.mjs` — Evidence: pending.
@@ -146,3 +146,25 @@ run boxes pair  r188                                Blood
 ### Transparent surfaces and frustum checks
 
 `node test/render.mjs` verified that half-alpha linear gray reads back within two levels of sRGB 137 and alpha 128. The renderer reuses a Blood draw list, checks non-instanced boxes against six clip planes, sorts transparent surfaces back to front and blends in linear space. The fixture submits a near box before a farther one and a fourth box outside the frustum. `node test/render.mjs` verified three draws per frame and no channel difference greater than one across three captures. This covers default depth writes and front faces. The fixture also places two instances outside opposite sides of the frustum. Blood tests individual instances until one is visible and skips the whole batch if none are visible. This differs from an aggregate bounding sphere. Intersecting transparent triangles remain outside this test. `node test/cube.mjs` also verified a visible error and no further drawing after a shader error and device destruction.
+
+## Part b: the API members
+
+Files: `src/render/renderer.blood`, `src/render/compute.blood`, `src/render/queries.blood`, `src/objects/groups.blood`, `test/renderer.mjs`, `test/compute.mjs`, `test/queries.mjs`, `api/r188/checked/003.txt`.
+
+| Capability | Consumer path | Evidence |
+|---|---|---|
+| Canvas state, clear, sort, info, compile | Blood renderer members → frame of the host | `test/renderer.mjs`, cases 0 to 17 and 26 |
+| Clipping groups and bundles | `three.ClippingGroup.new()` in a scene → planes in the generated shader | `test/renderer.mjs`, cases 18 to 25 |
+| Compute, storage attributes, readback | `renderer.compute(node)` → compute pass → `ReadbackBuffer.buffer` | `test/compute.mjs` |
+| Occlusion, GPU timer, error callbacks | query sets in `exec.js` and `exec.rs` → `isOccluded`, `GPUTimer.result` | `test/queries.mjs`, `cargo test` |
+
+Decisions of 2026-12-28:
+
+1. A member that needs a type or a pass of a later PRD moves to that PRD (`MOVED` and `OWNERS` in `tools/api-status.mjs`). BatchedMesh goes to 014. Storage textures, texture copies and `hasFeature` go to 015. `logarithmicDepthBuffer`, `highPrecision` and `contextNode` go to 018. `Lighting` goes to 019. Render targets, MRT, tone mapping, dithering, `BlendMode` and `CubeRenderTarget` go to 020. The PMREM and background blur generators go to 022.
+2. Where r188 returns a promise, the Blood call returns nothing and the result is `.Some` in a later frame. This applies to `getArrayBufferAsync` and `GPUTimer.end`.
+3. The clip planes stay in world space, and their counts are 4 bits each in the pipeline key. A mesh takes at most 15 planes of each kind.
+4. A `BundleGroup` draws as a group with live children, because the renderer already batches all meshes.
+5. A mesh with `occlusionTest` draws alone. A scene without such a mesh, or an app without a running timer, sends no query.
+6. The error and sort callbacks are in a record of their own. Blood 0.0.23 refuses to put a moved field back in a struct that also holds an `Option<fn>`.
+
+Open, for PRD-020: a transparent mesh on a canvas with a clear alpha below 1 differs from r188. The output pass of r188 removes the alpha premultiplication, encodes to sRGB and premultiplies again (`RenderOutputNode`). Blood draws to the sRGB view of the canvas, which encodes the premultiplied color. Part b has no output pass, so the output pass of PRD-020 has to do this step.

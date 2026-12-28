@@ -29,7 +29,7 @@ try {
       pixels += ours.pixels.length / 4
     }
     // Each group setting shows in the picture.
-    assert.equal(new Set(cases.slice(18).map(c => c.ours.pixels.join())).size, 8)
+    assert.equal(new Set(cases.slice(18, 26).map(c => c.ours.pixels.join())).size, 8)
     console.log(`${cases.length} renderer cases match r188: ${pixels} pixels and ${values} values`)
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
@@ -58,7 +58,8 @@ async function compare() {
   const NAMES = ['isRenderer', 'isWebGPURenderer', 'alpha', 'depth', 'stencil', 'reversedDepthBuffer', 'autoClear', 'autoClearColor', 'autoClearDepth', 'autoClearStencil',
     'sortObjects', 'opaque', 'transparent', 'initialized', 'hasInitialized', 'getScissorTest', 'samples', 'coordinateSystem', 'getMaxAnisotropy', 'getClearStencil',
     'getPixelRatio', 'getClearAlpha', 'getClearDepth', 'width', 'height', 'bufferWidth', 'bufferHeight', 'viewX', 'viewY', 'viewW', 'viewH', 'cutX', 'cutY', 'cutW', 'cutH',
-    'red', 'green', 'blue', 'calls', 'renderCalls', 'frameCalls', 'drawCalls', 'computeCalls', 'geometries', 'triangles', 'points', 'lines']
+    'red', 'green', 'blue', 'calls', 'renderCalls', 'frameCalls', 'drawCalls', 'computeCalls', 'geometries', 'triangles', 'points', 'lines',
+    'isClippingGroup', 'isBundleGroup', 'enabled', 'clipIntersection', 'clipShadows', 'planes', 'version']
 
   async function ours(kind) {
     const canvas = document.createElement('canvas')
@@ -90,7 +91,7 @@ async function compare() {
   }
   async function theirs(kind) {
     const { Mesh, BoxGeometry, MeshBasicMaterial, Scene, PerspectiveCamera } = THREE
-    const parameters = { 5: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 8: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
+    const parameters = { 5: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 8: { stencil: true }, 26: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
     async function open() {
       const canvas = document.createElement('canvas')
       canvas.width = 300
@@ -112,7 +113,7 @@ async function compare() {
         camera.lookAt(0, -0.5, 0)
         return { canvas, renderer, scene, other, camera, group: shadows(scene, renderer, camera) }
       }
-      if (kind >= 18) return { canvas, renderer, scene, other, camera, group: groups(scene, mesh) }
+      if (kind >= 18 && kind < 26) return { canvas, renderer, scene, other, camera, group: groups(scene, mesh) }
       mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
       mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
       mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
@@ -218,6 +219,16 @@ async function compare() {
         renderer.setTransparentSort(byId)
       }
       if (kind === 15) { renderer.clearDepth(); renderer.autoClearDepth = false; renderer.render(other, camera) }
+      if (kind === 26) {
+        renderer.setDrawingBufferSize(24, 30, 2)
+        renderer.autoClear = false
+        renderer.setClearColor(0x884422, 1)
+        renderer.setClearAlpha(0.5)
+        renderer.clearColor()
+        renderer.clearDepth()
+        renderer.clearStencil()
+        renderer.setClearAlpha(0.75)
+      }
       if (kind === 16) renderer.setClearColor(0x884422, 0.5)
       if (kind === 17) { renderer.setClearDepth(0.975); renderer.setClearStencil(3) }
       renderer.render(scene, camera)
@@ -241,13 +252,14 @@ async function compare() {
       r.sortObjects, r.opaque, r.transparent, r.initialized, r.hasInitialized(), r.getScissorTest(), r.samples, r.coordinateSystem, r.getMaxAnisotropy(), r.getClearStencil(),
       r.getPixelRatio(), r.getClearAlpha(), r.getClearDepth(), size.x, size.y, buffer.x, buffer.y, view.x, view.y, view.z, view.w, cut.x, cut.y, cut.z, cut.w,
       color.r, color.g, color.b, info.calls, info.render.calls, info.render.frameCalls, info.render.drawCalls, info.compute.calls, info.memory.geometries,
-      info.render.triangles, info.render.points, info.render.lines]
+      info.render.triangles, info.render.points, info.render.lines,
+      ...['isClippingGroup', 'isBundleGroup', 'enabled', 'clipIntersection', 'clipShadows'].map(name => third.group?.[name] ?? false), third.group?.clippingPlanes?.length ?? 0, third.group?.version ?? 0]
     const values = Object.fromEntries(NAMES.map((name, i) => [name, Number(list[i])]))
     for (const { renderer } of [app, second, third]) await renderer.dispose()
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 26; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 27; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases

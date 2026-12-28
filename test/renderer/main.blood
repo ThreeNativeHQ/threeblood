@@ -78,7 +78,7 @@ fn open(kind: u32) -> App {
     if kind == 5 { parameters.antialias = true }
     if kind == 6 { parameters.alpha = false }
     if kind == 7 { parameters.depth = false }
-    if kind == 8 { parameters.stencil = true }
+    if kind == 8 || kind == 26 { parameters.stencil = true }
     if kind == 9 { parameters.reversedDepthBuffer = true }
     let renderer = three.WebGPURenderer.new(parameters)
     renderer.outputColorSpace = three.LinearSRGBColorSpace
@@ -93,7 +93,7 @@ fn open(kind: u32) -> App {
         camera.lookAt(0.0, -0.5, 0.0)
         return App { group: shadows(scene, mut renderer, kind == 23), renderer, scene, other, camera, kind }
     }
-    if kind >= 18 { return App { renderer, group: groups(scene, kind), scene, other, camera, kind } }
+    if kind >= 18 && kind < 26 { return App { renderer, group: groups(scene, kind), scene, other, camera, kind } }
     // A near mesh first and a far one after it, so that the depth and the order show.
     let _ = mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
     let _ = mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
@@ -152,6 +152,16 @@ fn frame(mut app: App) {
         app.renderer.setTransparentSort(.Some(byId))
     }
     if kind == 15 { app.renderer.clearDepth(); app.renderer.autoClearDepth = false; app.renderer.render(other, camera) }
+    if kind == 26 {
+        app.renderer.setDrawingBufferSize(24.0, 30.0, 2.0)
+        app.renderer.autoClear = false
+        app.renderer.setClearColor(0x884422, 1.0)
+        app.renderer.setClearAlpha(0.5)
+        app.renderer.clearColor()
+        app.renderer.clearDepth()
+        app.renderer.clearStencil()
+        app.renderer.setClearAlpha(0.75)
+    }
     if kind == 16 { app.renderer.setClearColor(0x884422, 0.5) }
     if kind == 17 { app.renderer.setClearDepth(0.975) ; app.renderer.setClearStencil(3) }
     app.renderer.render(scene, camera)
@@ -206,6 +216,12 @@ pub fn values(app: u64, mut out: [f64]) -> u32 {
         for n in [color.r, color.g, color.b] { v.push(n) }
         for n in [r.info.calls, r.info.render.calls, r.info.render.frameCalls, r.info.render.drawCalls, r.info.compute.calls, r.info.memory.geometries] { v.push(n.to_f64()) }
         for n in [r.info.render.triangles, r.info.render.points, r.info.render.lines] { v.push(n) }
+        let group: three.Object3D = a.group
+        let clips = group.isClippingGroup
+        let bundle = group.isBundleGroup
+        for b in [clips, bundle, clips && group.enabled, clips && group.clipIntersection, clips && group.clipShadows] { v.push(if b { 1.0 } else { 0.0 }) }
+        v.push(if clips { group.clippingPlanes.len().to_f64() } else { 0.0 })
+        v.push(if bundle { group.version.to_f64() } else { 0.0 })
         for i: u64 in 0..v.len() { out[i] = v[i] }
         a.renderer.init()
         v.len().to_u32()
