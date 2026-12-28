@@ -93,11 +93,17 @@ async function compare(bytes) {
   geometryNoTangent.deleteAttribute('tangent')
   const placed = (object, source) => { object.position.copy(source.position); object.rotation.copy(source.rotation); object.scale.copy(source.scale); return object }
   const meshNoTangent = placed(new THREE.Mesh(geometryNoTangent), mesh)
+  const geometryNoNormal = geometry.clone()
+  geometryNoNormal.deleteAttribute('normal')
+  geometryNoNormal.deleteAttribute('tangent')
+  const meshNoNormal = placed(new THREE.Mesh(geometryNoNormal), mesh)
   const meshBack = placed(new THREE.Mesh(geometry), mesh)
   meshBack.rotation.y += Math.PI
   const sceneNoTangent = new THREE.Scene().add(meshNoTangent)
+  const sceneNoNormal = new THREE.Scene().add(meshNoNormal)
   const sceneBack = new THREE.Scene().add(meshBack)
   sceneNoTangent.environmentIntensity = scene.environmentIntensity
+  sceneNoNormal.environmentIntensity = scene.environmentIntensity
   sceneBack.environmentIntensity = scene.environmentIntensity
   const ortho = new THREE.OrthographicCamera(-1.5, 1.5, 1.5, -1.5, 0.1, 20)
   ortho.position.copy(camera.position)
@@ -243,6 +249,10 @@ async function compare(bytes) {
       if (program.code.includes('dpdx') !== derivatives) throw Error(`derivative frame should be ${derivatives}`)
     })
   }
+  await build(8, 'vertexFnTangentBitangent', program => {
+    if (!program.attributes.some(([n]) => n === 'tangent')) throw Error('wants the tangent input')
+    if (program.code.includes('dpdx') || program.code.includes('dpdy')) throw Error('a derivative in a vertex shader')
+  })
   if (keys[3] === keys[4]) failures.push('tangent attribute list: the graph with and without the list share a pipeline key')
   if (keys[5] === keys[6]) failures.push('tangent attribute list: the graph built without the list first shares a pipeline key')
   for (const [index, [kind, name]] of names.entries()) {
@@ -270,12 +280,13 @@ async function compare(bytes) {
         check(name, actual, expected)
       } else {
         const options = Number(e.options(index))
+        const noNormal = options & 32
         const noTangent = options & 1
         const orthoRow = options & 2
         const side = options & 8 ? THREE.DoubleSide : options & 4 ? THREE.BackSide : THREE.FrontSide
         const backFace = options & 12
-        const activeMesh = noTangent ? meshNoTangent : backFace ? meshBack : mesh
-        const activeScene = noTangent ? sceneNoTangent : backFace ? sceneBack : scene
+        const activeMesh = noNormal ? meshNoNormal : noTangent ? meshNoTangent : backFace ? meshBack : mesh
+        const activeScene = noNormal ? sceneNoNormal : noTangent ? sceneNoTangent : backFace ? sceneBack : scene
         const activeCamera = orthoRow ? ortho : camera
         const material = Object.assign(new THREE.MeshPhysicalNodeMaterial(), fields)
         material.side = side

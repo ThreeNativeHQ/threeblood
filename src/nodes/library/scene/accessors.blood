@@ -67,6 +67,15 @@ pub fn negateOnBackSide(vector: tsl.Node) -> tsl.Node {
 pub fn directionToFaceDirection(vector: tsl.Node) -> tsl.Node { negateOnBackSide(vector) }
 
 // ---------- normal (r188 Normal.js) ----------
+// A geometry without the normal attribute is flat shaded, as r188 isFlatShading() reads it (the material's
+// own flatShading flag is not modelled yet). r188 normalLocal reads the missing normal as (0, 1, 0).
+priv fn normalLocalValue() -> tsl.Node {
+    tsl.when(tsl.HAS_ATTRIBUTE, tsl.normalGeometry, vec3n(0.0, 1.0, 0.0), "normal")
+}
+priv fn normalViewSmooth() -> tsl.Node {
+    transformNormalToView(normalLocalValue()).toVarying("v_normalViewGeometry").normalize()
+}
+// r188 normalFlat: the face normal from the position derivatives. Only a fragment shader has them.
 pub fn normalFlat() -> tsl.Node {
     dpdx(tsl.positionView).cross(dpdy(tsl.positionView)).normalize()
 }
@@ -85,14 +94,20 @@ pub fn transformNormalToView(normal: tsl.Node) -> tsl.Node {
     transformNormalByViewMatrix(tsl.modelNormalMatrix.mul(normal.toVec3()), tsl.cameraViewMatrix)
 }
 pub fn normalViewGeometry() -> tsl.Node {
-    transformNormalToView(tsl.normalLocal).toVarying("v_normalViewGeometry").normalize()
+    tsl.when(tsl.HAS_ATTRIBUTE, normalViewSmooth(), tsl.when(tsl.VERTEX_STAGE, normalViewSmooth(), normalFlat()), "normal")
 }
 pub fn normalWorldGeometry() -> tsl.Node {
-    transformNormalByInverseViewMatrix(normalViewGeometry(), tsl.cameraViewMatrix).toVarying("v_normalWorldGeometry").normalize()
+    let smooth = transformNormalByInverseViewMatrix(normalViewSmooth(), tsl.cameraViewMatrix).toVarying("v_normalWorldGeometry").normalize()
+    let flat = transformNormalByInverseViewMatrix(normalFlat(), tsl.cameraViewMatrix).normalize()
+    tsl.when(tsl.HAS_ATTRIBUTE, smooth, tsl.when(tsl.VERTEX_STAGE, smooth, flat), "normal")
 }
-// r188 Normal.js normalView of a NORMAL or VERTEX build: the geometry normal, negated on the back side.
+// r188 Normal.js normalView of a NORMAL or VERTEX build: the geometry normal negated on the back side, or
+// the flat normal on a geometry without normals (r188 does not flip a flat normal).
 // The core tsl.normalView is the geometry normal of a front side only.
-pub fn normalView() -> tsl.Node { negateOnBackSide(normalViewGeometry()) }
+pub fn normalView() -> tsl.Node {
+    let smooth = negateOnBackSide(normalViewSmooth())
+    tsl.when(tsl.HAS_ATTRIBUTE, smooth, tsl.when(tsl.VERTEX_STAGE, smooth, normalFlat()), "normal")
+}
 pub fn normalWorld() -> tsl.Node { transformNormalByInverseViewMatrix(normalView(), tsl.cameraViewMatrix) }
 // No clearcoat normal map in Blood yet (PRD-018): r188 falls back to normalView.
 pub fn clearcoatNormalView() -> tsl.Node { normalView() }
@@ -104,7 +119,8 @@ pub fn tangentLocal() -> tsl.Node { tangentGeometry().xyz() }
 // geometry builds the frame from derivatives.
 pub fn tangentView() -> tsl.Node {
     let attribute = tsl.modelViewMatrix.mul(tsl.vec4(tangentLocal(), n(0.0))).xyz().toVarying("v_tangentView").normalize()
-    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, tangentViewFrame(), "tangent")))
+    let frame = tangentFrameVectors()
+    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[0], "tangent")))
 }
 pub fn tangentWorld() -> tsl.Node {
     transformDirection(tangentView(), cameraWorldMatrix()).toVarying("v_tangentWorld").normalize()
@@ -118,11 +134,14 @@ pub fn bitangentGeometry() -> tsl.Node {
 pub fn bitangentLocal() -> tsl.Node { bitangent(tsl.normalLocal.cross(tangentLocal())).normalize() }
 pub fn bitangentView() -> tsl.Node {
     let attribute = bitangent(normalView().cross(tangentView())).normalize()
-    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, bitangentViewFrame(), "tangent")))
+    let frame = tangentFrameVectors()
+    negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[1], "tangent")))
 }
 pub fn bitangentWorld() -> tsl.Node { bitangent(normalWorld().cross(tangentWorld())).normalize() }
-// Normal mapping without precomputed tangents, as r188 TangentUtils.js.
-pub fn tangentFrame() -> tsl.Node {
+// Normal mapping without precomputed tangents, as r188 TangentUtils.js. The two frame vectors as raw
+// expressions: the standalone accessors name them with toVar, while the build-time choices pass them
+// unnamed, so no declaration is left in a Fn body for a branch that a stage does not build.
+priv fn tangentFrameVectors() -> [tsl.Node; 2] {
     let q0 = dpdx(tsl.positionView)
     let q1 = dpdy(tsl.positionView)
     let st0 = dpdx(tsl.uv())
@@ -134,23 +153,15 @@ pub fn tangentFrame() -> tsl.Node {
     let b = q1perp.mul(st0.y()).add(q0perp.mul(st1.y()))
     let det = t.dot(t).max(b.dot(b))
     let scale = tsl.select(det.equal(0.0f64), tsl.float(0.0f64), inverseSqrt(det))
-    let out: [tsl.Node; 2] = [t.mul(scale), b.mul(scale)]
-    out[0]
+    [t.mul(scale), b.mul(scale)]
 }
-pub fn tangentViewFrame() -> tsl.Node { tangentFrame().toVar("tangentViewFrame") }
+pub fn tangentViewFrame() -> tsl.Node {
+    let frame = tangentFrameVectors()
+    frame[0].toVar("tangentViewFrame")
+}
 pub fn bitangentViewFrame() -> tsl.Node {
-    let q0 = dpdx(tsl.positionView)
-    let q1 = dpdy(tsl.positionView)
-    let st0 = dpdx(tsl.uv())
-    let st1 = dpdy(tsl.uv())
-    let n = normalView()
-    let q1perp = q1.cross(n)
-    let q0perp = n.cross(q0)
-    let t = q1perp.mul(st0.x()).add(q0perp.mul(st1.x()))
-    let b = q1perp.mul(st0.y()).add(q0perp.mul(st1.y()))
-    let det = t.dot(t).max(b.dot(b))
-    let scale = tsl.select(det.equal(0.0f64), tsl.float(0.0f64), inverseSqrt(det))
-    b.mul(scale).toVar("bitangentViewFrame")
+    let frame = tangentFrameVectors()
+    frame[1].toVar("bitangentViewFrame")
 }
 
 // ---------- reflect and refract (r188 ReflectVector.js) ----------
