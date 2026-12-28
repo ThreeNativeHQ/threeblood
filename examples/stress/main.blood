@@ -1,0 +1,227 @@
+namespace stress
+
+pub fn root() {}
+
+pub struct App {
+    scene: three.Object3D
+    camera: three.Object3D
+    renderer: three.WebGPURenderer
+    viewClose: bool
+    walkers: Vec<stress.Walker>
+    mixers: Vec<three.BodyMixer>
+    holders: Vec<u64>
+    duration: f64
+}
+
+priv fn material(look: (u32, f64)) -> three.Material {
+    three.MeshStandardMaterial.new(color: look.0, roughness: look.1)
+}
+
+priv fn solid(mut mesh: three.Object3D, cast: bool) {
+    mesh.castShadow = cast
+    mesh.receiveShadow = true
+}
+
+pub fn start(width: f64, height: f64, mannequinData: [u8], meshesData: [u8], view: u32) -> Option<App> {
+    let loader = three.GLTFLoader.new()
+    let meshes = loader.parseAsync(meshesData, "") ?? return .None
+    let mannequin = loader.parseAsync(mannequinData, "") ?? return .None
+    let clip = three.AnimationClip.findByName(mannequin, "Walk_Loop") ?? return .None
+    let data = layout()
+    let scene = three.Scene.new()
+    let background = three.Color {}
+    background.setHex(LIGHT.background)
+    scene.background = .Some(background)
+
+    let ground = three.Mesh.new(meshes.geometryOf("Ground"), material(LOOK.ground))
+    solid(mut ground, false)
+    ground.scale.set(WORLD * 2.0, 1.0, WORLD * 2.0)
+    scene.add(move ground)
+
+    let dummy = three.Object3D.new()
+    let trunk = three.InstancedMesh.new(meshes.geometryOf("Trunk"), material(LOOK.trunk), data.trees.len().to_u32())
+    solid(mut trunk, true)
+    for i: u64 in 0..data.trees.len() {
+        let t = data.trees[i]
+        dummy.position.set(t.x, 0.0, t.z)
+        dummy.rotation.x = 0.0
+        dummy.rotation.y = t.spin
+        dummy.rotation.z = 0.0
+        dummy.scale.set(1.0, t.height * 0.45, 1.0)
+        dummy.updateMatrix()
+        trunk.setMatrixAt(i.to_u32(), dummy.matrix)
+    }
+    scene.add(move trunk)
+
+    let canopy = three.InstancedMesh.new(meshes.geometryOf("Canopy"), material(LOOK.canopy), data.trees.len().to_u32())
+    solid(mut canopy, true)
+    for i: u64 in 0..data.trees.len() {
+        let t = data.trees[i]
+        dummy.position.set(t.x, t.height * 0.3, t.z)
+        dummy.rotation.x = 0.0
+        dummy.rotation.y = t.spin
+        dummy.rotation.z = 0.0
+        dummy.scale.set(t.height * 0.28, t.height * 0.75, t.height * 0.28)
+        dummy.updateMatrix()
+        canopy.setMatrixAt(i.to_u32(), dummy.matrix)
+    }
+    scene.add(move canopy)
+
+    let rock = three.InstancedMesh.new(meshes.geometryOf("Rock"), material(LOOK.rock), data.rocks.len().to_u32())
+    solid(mut rock, true)
+    for i: u64 in 0..data.rocks.len() {
+        let r = data.rocks[i]
+        dummy.position.set(r.x, r.size * 0.2, r.z)
+        dummy.rotation.x = r.rx
+        dummy.rotation.y = r.ry
+        dummy.rotation.z = 0.0
+        dummy.scale.set(r.size, r.size * 0.7, r.size)
+        dummy.updateMatrix()
+        rock.setMatrixAt(i.to_u32(), dummy.matrix)
+    }
+    scene.add(move rock)
+
+    let wall = material(LOOK.wall)
+    let roofing = material(LOOK.roof)
+    for h in data.houses {
+        let house = three.Group.new()
+        let walls = three.Mesh.new(meshes.geometryOf("House"), wall.clone())
+        let roof = three.Mesh.new(meshes.geometryOf("Roof"), roofing.clone())
+        solid(mut walls, true)
+        solid(mut roof, true)
+        walls.scale.set(h.width, h.height, h.width * 0.8)
+        roof.scale.set(h.width * 0.9, h.width * 0.5, h.width * 0.75)
+        roof.position.y = h.height
+        house.add(move walls)
+        house.add(move roof)
+        house.position.set(h.x, 0.0, h.z)
+        house.rotation.y = h.ry
+        scene.add(move house)
+    }
+
+    for p in data.props {
+        let look = three.MeshStandardMaterial.new(roughness: p.roughness)
+        let _ = look.color.setHSL(p.hsl[0], p.hsl[1], p.hsl[2])
+        let geometry = if p.barrel { meshes.geometryOf("Barrel") } else { meshes.geometryOf("Crate") }
+        let prop = three.Mesh.new(move geometry, move look)
+        solid(mut prop, true)
+        prop.scale.set(p.size, p.size, p.size)
+        prop.position.set(p.x, p.size / 2.0, p.z)
+        prop.rotation.y = p.ry
+        scene.add(move prop)
+    }
+
+    let walkers = move data.walkers
+    let mixers: Vec<three.BodyMixer> = Vec.new()
+    let holders: Vec<u64> = Vec.new()
+    for walker in walkers {
+        let holder = three.Group.new()
+        let body = three.SkeletonUtils.duplicate(mannequin.scene)
+        body.traverse { o => if o.isMesh { o.castShadow = true; o.receiveShadow = true } }
+        let mixer = three.BodyMixer.new(body)
+        mixer.play(clip)
+        holder.add(move body)
+        let index = scene.children.len()
+        scene.add(move holder)
+        mixers.push(move mixer)
+        holders.push(index)
+    }
+    let duration = clip.duration
+    if view == 1 {
+        for i: u64 in 0..scene.children.len() {
+            scene.children[i].visible = i == 0
+        }
+        for holder in holders { scene.children[holder].visible = true }
+    }
+
+    scene.add(three.AmbientLight.new(LIGHT.ambientColor, LIGHT.ambientIntensity))
+    let sun = three.DirectionalLight.new(LIGHT.sunColor, LIGHT.sunIntensity)
+    sun.position.set(LIGHT.sunDirection[0], LIGHT.sunDirection[1], LIGHT.sunDirection[2])
+    sun.position.normalize()
+    sun.position.multiplyScalar(30.0)
+    sun.castShadow = true
+    let far = LIGHT.cascades[3]
+    let breaks: Vec<f64> = Vec.with_capacity(4)
+    for value in LIGHT.cascades { breaks.push(value / far) }
+    let node = three.CSMShadowNode { breaks: move breaks, maxFar: far, lightMargin: LIGHT.lightMargin }
+    match move sun.light {
+        .Some(box) => {
+            let parts = box.view_of_mut()
+            parts[0].shadow.mapSize = LIGHT.mapSize.to_u32()
+            parts[0].shadow.bias = LIGHT.bias
+            parts[0].shadow.normalBias = LIGHT.normalBias
+            parts[0].shadow.shadowNode = .Some(node)
+            sun.light = .Some(move box)
+        }
+        .None => { sun.light = .None }
+    }
+    scene.add(move sun)
+
+    let camera = three.PerspectiveCamera.new(60.0, width / height, 0.1, 600.0)
+    let renderer = three.WebGPURenderer.new(antialias: true)
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    .Some(App { scene, camera, renderer, viewClose: view == 1, walkers, mixers, holders, duration })
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let seconds = time / 1000.0
+    if app.viewClose && app.walkers.len() > 0 {
+        let at = walk(app.walkers[0], seconds)
+        app.camera.position.set(at.x + 1.5, 1.4, at.z + 2.5)
+        app.camera.lookAt(at.x, 0.9, at.z)
+    } else {
+        let at = orbit(seconds)
+        app.camera.position.set(at[0], at[1], at[2])
+        app.camera.lookAt(0.0, 2.0, 0.0)
+    }
+    for i: u64 in 0..app.walkers.len() {
+        let w = app.walkers[i]
+        let at = walk(w, seconds)
+        let holder = app.holders[i]
+        app.scene.children[holder].position.set(at.x, 0.0, at.z)
+        app.scene.children[holder].rotation.y = at.ry
+        let duration = app.duration
+        app.mixers[i].setTime((w.clipOffset * duration + seconds) % duration)
+    }
+    app.renderer.render(mut app.scene, mut app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn report(app: App, mut out: [u32]) -> u32 {
+    if out.len < 6 { return 0 }
+    let trees: u32 = 0
+    let rocks: u32 = 0
+    let instanced: u32 = 0
+    let houses: u32 = 0
+    let props: u32 = 0
+    let groups: u32 = 0
+    for child in app.scene.children {
+        if child.isInstancedMesh {
+            if instanced == 0 { trees = child.count }
+            if instanced == 2 { rocks = child.count }
+            instanced += 1
+        } else if child.isMesh {
+            props += 1
+        } else if child.isGroup {
+            groups += 1
+            if child.children.len() == 2 && child.children[0].isMesh && child.children[1].isMesh {
+                houses += 1
+            }
+        }
+    }
+    if props > 0 { props -= 1 }
+    out[0] = trees
+    out[1] = rocks
+    out[2] = houses
+    out[3] = props
+    out[4] = groups - houses
+    out[5] = STATES.crowd
+    6
+}

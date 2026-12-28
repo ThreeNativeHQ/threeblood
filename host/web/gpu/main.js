@@ -23,7 +23,47 @@ async function start() {
   wasm.__wasm_call_ctors()
   const output = wasm.blood_alloc(capacity * 4, 16) >>> 0
   if (!output) throw Error('Frame allocation failed')
-  const app = wasm.start(innerWidth, innerHeight)
+  let app
+  if (typeof wasm.report === 'function') {
+    const names = await fetch('./assets.json').then(r => {
+      if (!r.ok) throw Error('Missing assets.json')
+      return r.json()
+    })
+    const files = await Promise.all(names.map(async name => {
+      const response = await fetch('./assets/' + name)
+      if (!response.ok) throw Error('Missing asset ' + name)
+      return new Uint8Array(await response.arrayBuffer())
+    }))
+    let bytes = 4
+    for (const file of files) bytes += 4 + ((file.length + 3) & ~3)
+    const pointer = wasm.blood_alloc(bytes, 16) >>> 0
+    if (!pointer) throw Error('Asset allocation failed')
+    const view = new DataView(wasm.memory.buffer, pointer, bytes)
+    view.setUint32(0, files.length, true)
+    let at = 4
+    for (const file of files) {
+      view.setUint32(at, file.length, true)
+      at += 4
+      new Uint8Array(wasm.memory.buffer, pointer + at, file.length).set(file)
+      at += (file.length + 3) & ~3
+    }
+    const close = new URLSearchParams(location.search).get('view') === 'close' ? 1 : 0
+    app = wasm.start(innerWidth, innerHeight, pointer, bytes, close)
+    wasm.blood_free(pointer, bytes)
+    if (!app) throw Error('Stress scene initialization failed')
+    const reportPointer = wasm.blood_alloc(6 * 4, 16) >>> 0
+    if (!reportPointer) throw Error('Report allocation failed')
+    const count = wasm.report(app, reportPointer, 6)
+    if (count !== 6) throw Error('Invalid stress report')
+    const report = new Uint32Array(wasm.memory.buffer, reportPointer, 6)
+    window.stress = {
+      built: { trees: report[0], rocks: report[1], houses: report[2], props: report[3], crowd: report[4] },
+      randomState: report[5]
+    }
+    wasm.blood_free(reportPointer, 24)
+  } else {
+    app = wasm.start(innerWidth, innerHeight)
+  }
   let words, floats, resized = false
   addEventListener('resize', () => { resized = true })
 
