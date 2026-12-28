@@ -92,3 +92,32 @@ pub fn reload(data: [u8]) -> u32 {
     }
     nextSlot()
 }
+
+// The words of a second lit frame, in which the camera sees another instanced mesh with the same geometry, count and transform.
+@export("layer_swap")
+pub fn layer_swap(data: [u8], mut out: [u32]) -> u32 {
+    let slot = three.AssetSlot.new()
+    let active = slot.begin("warden.glb") ?? return 0
+    let asset = slot.finish(active,data) ?? return 0
+    let found: Vec<three.Object3D> = Vec.new()
+    asset.scene.traverse { node => if node.isMesh { found.push(node) } }
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let matrix = three.Matrix4.new()
+    for i: u32 in 0..2 {
+        let mesh = three.InstancedMesh.new(found[0].geometry, found[0].material, 2)
+        for j: u32 in 0..2 {
+            matrix.elements[12] = (10 * i + j + 1).to_f64()
+            mesh.setMatrixAt(j, matrix)
+        }
+        mesh.layers.set(i)
+        scene.add(mesh)
+    }
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    renderer.render(scene, camera)
+    renderer.flush(mut out)
+    camera.layers.set(1)
+    renderer.render(scene, camera)
+    renderer.flush(mut out)
+}

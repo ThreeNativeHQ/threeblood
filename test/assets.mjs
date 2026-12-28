@@ -78,6 +78,19 @@ for (const [name,bytes] of [['good file',data],['late error',late]]) {
   if (memory) assert.equal(e.memory.buffer.byteLength,memory,'Memory after 3,000 failed loads')
 }
 
+// A camera that changes layers sees another instanced mesh in the same place of the frame. Its transforms must arrive.
+{
+  const bytes = change(d=>{ for (const m of d.materials) delete m.pbrMetallicRoughness.baseColorTexture })
+  new Uint8Array(e.memory.buffer,input,bytes.length).set(bytes)
+  const words = e.blood_alloc(65536,16)
+  const count = e.layer_swap(input,bytes.length,words,16384)
+  const list = new Uint32Array(e.memory.buffer,words,count)
+  const at = list.findIndex((w,i)=>w===11 && list[i+1]===1 && list[i+4]===128 && list[i+5]===0)
+  assert(at>=0,'The second mesh has no upload')
+  const objects = new Float32Array(e.memory.buffer,list[at+2],32)
+  assert.deepEqual([objects[3],objects[19]],[11,12],'Instance transforms after a change of layers')
+}
+
 await browser('node_modules/three',async page=>{
   await page.route('**/queue.js',route=>route.fulfill({path:'host/web/assets/queue.js',contentType:'text/javascript'}))
   await page.route('**/warden.glb',route=>route.fulfill({path:file,contentType:'model/gltf-binary'}))

@@ -39,7 +39,7 @@ node test/consumer.mjs
 node test/boundary.mjs
 node test/math.mjs
 node test/handles.mjs
-node test/rotation.mjs
+node test/lower.mjs
 node test/scene.mjs
 node test/cube.mjs
 node test/gpu.mjs
