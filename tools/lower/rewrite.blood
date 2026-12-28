@@ -88,12 +88,43 @@ fn Work.fit(w: Work, move out: Out, want: str) -> Out {
     if want == "" || o.ty == "" || o.ty == want { return o }
     let inner = option(want)
     if inner != "" {
-        if option(o.ty) != "" || o.ty == "none" { return o }
+        // Blood's own .None means not given and stays .None, even inside a nullable field.
+        if o.ty == "none" { return o }
+        // r188 null in a nullable field is .Some(.None); in a plain nullable it is .None.
+        if o.ty == "null" {
+            if option(inner) != "" { return Out { pieces: [text(".Some(.None)")], ty: want.clone() } }
+            return Out { pieces: o.pieces, ty: "none" }
+        }
+        if o.ty == inner {
+            let pieces: Vec<Piece> = [text(".Some(")]
+            append(mut pieces, o.pieces)
+            pieces.push(text(")"))
+            return Out { pieces, ty: want.clone() }
+        }
+        if option(o.ty) != "" { return o }
         let made = w.fit(move o, inner)
         let pieces: Vec<Piece> = [text(".Some(")]
         append(mut pieces, made.pieces)
         pieces.push(text(")"))
         return Out { pieces, ty: want.clone() }
+    }
+    // r188 colors: a material parameter takes a hex number, a CSS style string or a Color.
+    if want == "three.ColorInput" {
+        let variant = if o.ty == "int" || o.ty == "u32" { "Hex" } else if o.ty == "str" { "Style" } else { "" }
+        if variant != "" {
+            let pieces: Vec<Piece> = [text(if variant == "Hex" { ".Hex { value: " } else { ".Style { value: " })]
+            append(mut pieces, o.pieces)
+            pieces.push(text("}"))
+            return Out { pieces, ty: want.clone() }
+        }
+        let value = w.table.valueOf(o.ty)
+        if o.ty == "three.Color" || value == "three.Color" {
+            if value != "" { o.pieces.push(text(".get()")) }
+            let pieces: Vec<Piece> = [text(".Value { color: ")]
+            append(mut pieces, o.pieces)
+            pieces.push(text("}"))
+            return Out { pieces, ty: want.clone() }
+        }
     }
     // A property that can be null in the place of a value: null is an error there, as in r188.
     let held = option(o.ty)
@@ -206,7 +237,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
         }
         .Path { name } => {
             if w.find(name) is .Some(ty) { return Out { pieces: [if from == to { text(name) } else { piece(from, to) }], ty, place: true, plain: true } }
-            if name == "null" { return Out { pieces: [text(".None")], ty: "none" } }
+            if name == "null" { return Out { pieces: [text(".None")], ty: "null" } }
             let known = w.table.values.get_cloned("${w.ns}.$name") ?? functionType(w.fun(name))
             w.reference(from, to, name, known)
         }
@@ -254,7 +285,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             if (l.ty == "f64" || l.ty == "f32") && r.ty == "int" { r = w.emit(t, rhs, l.ty, false) }
             else if (r.ty == "f64" || r.ty == "f32") && l.ty == "int" { l = w.emit(t, lhs, r.ty, false) }
             // x == null is a test of the variant, because Eq is not known for every type.
-            if (op is .Eq || op is .Ne) && r.ty == "none" {
+            if (op is .Eq || op is .Ne) && (r.ty == "none" || r.ty == "null") {
                 let pieces = joined([text(if op is .Eq { "(" } else { "!(" })], l.pieces)
                 pieces.push(text(" is .None)"))
                 return Out { pieces, ty: "bool" }

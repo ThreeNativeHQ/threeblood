@@ -51,10 +51,10 @@ priv struct GeometryGpu {
     count: u32 = 0
 }
 
-// The uniform buffer and the group of one material in one pipeline. `source` is the material record that it holds.
-priv struct Binding { pipe: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {}, sourced: u32 = 0, source: [u64; 8] = [0; 8], filled: bool = false }
+// The uniform buffer and the group of one material in one pipeline. `source` has the material values that it holds.
+priv struct Binding { pipe: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {}, sourced: u32 = 0, source: [f64; 6] = [0.0; 6], filled: bool = false }
 // `own` is true for the private copy of a mesh with render callbacks.
-priv struct MaterialGpu { at: u64 = 0, own: bool = false, bindings: Vec<Binding> = [] }
+priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, bindings: Vec<Binding> = [] }
 
 // A pipeline with the layouts of its groups. Group 2 is the same for all pipelines, see rowsLayout.
 priv struct Pipe {
@@ -83,7 +83,7 @@ priv const SOURCE_FRAME: u32 = 3
 @derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, material: u32, variant: u32, node: u32 }
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, material: Material }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: u64 = 0, geometry: u32 = 0, variant: u32 = 0, epoch: u32 = 0, batch: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, variant: u32 = 0, epoch: u32 = 0, batch: u32 = 0 }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -96,7 +96,7 @@ struct GpuCache {
     stage: Stage = Stage {}
     geometries: Vec<GeometryGpu> = []
     materials: Vec<MaterialGpu> = []
-    // Index in materials by the material address.
+    // Index in materials by the material row.
     owners: Map<u64, u32> = Map.new<u64, u32>()
     spare: Vec<u32> = []
     pipes: Vec<Pipe> = []
@@ -259,19 +259,19 @@ fn GpuCache.forgetBatches(mut c: GpuCache) {
 }
 
 // ---------- materials ----------
-fn GpuCache.openMaterial(mut c: GpuCache, at: u64, own: bool = false) -> u32 {
+fn GpuCache.openMaterial(mut c: GpuCache, material: Material, own: bool = false) -> u32 {
     if c.spare.len() != 0 {
         let index = c.spare.pop() ?? 0
-        c.materials[index.to_u64()] = MaterialGpu { at, own }
+        c.materials[index.to_u64()] = MaterialGpu { material, own }
         return index
     }
-    c.materials.push(MaterialGpu { at, own })
+    c.materials.push(MaterialGpu { material, own })
     (c.materials.len()-1).to_u32()
 }
 fn GpuCache.material(mut c: GpuCache, material: Material) -> u32 {
-    if c.owners.get_cloned(material.at) is .Some(index) { return index }
-    let index = c.openMaterial(material.at)
-    c.owners.insert(material.at, index)
+    if c.owners.get_cloned(material.row) is .Some(index) { return index }
+    let index = c.openMaterial(material)
+    c.owners.insert(material.row, index)
     index
 }
 fn GpuCache.closeMaterial(mut c: GpuCache, index: u32) {
@@ -280,7 +280,7 @@ fn GpuCache.closeMaterial(mut c: GpuCache, index: u32) {
         c.materials[i].bindings[b].uniforms.free()
         c.materials[i].bindings[b].group.destroy()
     }
-    if c.materials[i].own { std.web.drop(c.materials[i].at) }
+    if c.materials[i].own { freeMaterial(c.materials[i].material) }
     c.materials[i] = MaterialGpu {}
     c.spare.push(index)
     c.forgetBatches()

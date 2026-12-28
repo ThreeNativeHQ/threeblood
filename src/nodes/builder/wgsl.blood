@@ -112,14 +112,16 @@ priv struct Builder {
     properties: Vec<u32> = []
     globals: std.bytes.Bytes = std.bytes.Bytes.new()
     builtins: Vec<u32> = []
+    // The fragment's position in pixels and its facing, from the fragment entry point.
+    frag_coord: bool = false
+    front_facing: bool = false
     used: [u32; 3] = [0; 3]
     texture_stages: Vec<u32> = []
     // Texture slots that hold a depth array and a comparison sampler.
     depths: Vec<u32> = []
-    // Shader.rows, and whether the fragment stage reads the row or its pixel position.
+    // Shader.rows, and whether the fragment stage reads the row.
     rows: u32 = 0
     row_in_fragment: bool = false
-    frag_coord: bool = false
 }
 priv fn Builder.fail(mut b: Builder, text: str) { if b.error.is_empty() { b.error = "TSL: $text" } }
 // The number of a node in this walk. 0 when the walk did not see it, as for a row field that is no node.
@@ -309,6 +311,12 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
         .If => {
             if !is_plain(a) { b.fail("If(): the condition is ${type_name(a)}") }
             0
+        }
+        .When => {
+            let yes = g.type_of(b, row.b)
+            let no = g.type_of(b, row.c)
+            if yes == 0 || yes != no { b.fail("when(): cannot choose between ${type_name(yes)} and ${type_name(no)}") }
+            yes
         }
         .Range => {
             let end = g.type_of(b, row.b)
@@ -518,6 +526,17 @@ priv fn Graph.expression(g: Graph, mut b: Builder, mut s: Scope, node: u32, want
     format(text, type, want)
 }
 
+// The answer to Op.When: what r188 reads from its builder while it generates code.
+priv fn Graph.holds(g: Graph, stage: u32, row: Row) -> bool {
+    if row.a == VERTEX_STAGE { return stage == VERTEX }
+    if row.a == HAS_ATTRIBUTE { return g.has_attribute(row.d) }
+    if row.a == BACK_SIDE { return g.cache.side == 1 }
+    if row.a == DOUBLE_SIDE { return g.cache.side == 2 }
+    if row.a == ORTHOGRAPHIC { return g.cache.orthographic }
+    if row.a == MOVED_FRAGMENT { return stage == FRAGMENT && g.cache.moved }
+    false
+}
+
 // Gives a variable its first value.
 priv fn Graph.declare(g: Graph, mut b: Builder, mut s: Scope, id: u32) {
     let n = g.number(id)
@@ -565,12 +584,29 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             format("in$index", have, type)
         }
         .Builtin => {
-            if s.function != 0 { b.fail("${g.names[row.a.to_u64()]}: a function with a layout cannot read it. Pass it as an input") }
-            if g.names[row.a.to_u64()] == "frag_coord" {
-                if s.stage != FRAGMENT { b.fail("fragCoord: only a fragment shader has it") }
+            let word = g.names[row.a.to_u64()]
+            if word == "frag_coord" {
+                if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
+                if s.stage != FRAGMENT { b.fail("$word: only a fragment shader has it"); return "0" }
                 b.frag_coord = true
                 return "fragCoord"
             }
+            if word == "clip_space" {
+                // r188 Position.js: the clip position of the vertex, and a zero vec4 outside the fragment stage.
+                if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
+                if s.stage != FRAGMENT { return "${wgsl(VEC4)}()" }
+                return b.carry(n)
+            }
+            if word == "front_facing" {
+                if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
+                // r188 FrontFacingNode.generate: a vertex or compute stage has front faces, a BackSide material
+                // draws only back faces, and the other sides read the fragment builtin.
+                if s.stage != FRAGMENT { return "true" }
+                if g.cache.side == 1 { return "false" }
+                b.front_facing = true
+                return "frontFacing"
+            }
+            if s.function != 0 { b.fail("${g.names[row.a.to_u64()]}: a function with a layout cannot read it. Pass it as an input") }
             if s.stage == FRAGMENT { return b.carry(n) }
             // Meshes of one batch are instances for the GPU only.
             if b.rows & (ROWS | SINGLE) == ROWS && g.names[row.a.to_u64()] == "instance_index" { return "0u" }
@@ -678,7 +714,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let text = "${g.names[row.d.to_u64()]}(${g.expression(mut b, mut s, row.a, input)}"
             if row.b != 0 { text.push(", "); text.push(g.expression(mut b, mut s, row.b, input)) }
             if row.c != 0 {
-                let third = if g.names[row.d.to_u64()] == "mix" && shape(g.type_of(b, row.c)) == 1 { FLOAT } else { input }
+                let third = if (g.names[row.d.to_u64()] == "mix" || g.names[row.d.to_u64()] == "refract") && shape(g.type_of(b, row.c)) == 1 { FLOAT } else { input }
                 text.push(", ")
                 text.push(g.expression(mut b, mut s, row.c, third))
             }
@@ -705,6 +741,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             text.push(")")
             text
         }
+        .When => g.expression(mut b, mut s, if g.holds(s.stage, row) { row.b } else { row.c }, type)
         .Select => {
             if shape(a) > 1 {
                 // Each component has its own condition, so both values are necessary.
@@ -880,6 +917,8 @@ priv fn Graph.roots(g: Graph, root: u32, stage: u32, mut seen: Vec<bool>, mut ou
         let row = g.rows[id.to_u64()]
         // The vertex stage computes what is behind a varying.
         if stage == FRAGMENT && row.op == Op.Varying { continue }
+        // Only the chosen side of a build-time choice is part of the program.
+        if row.op == Op.When { stack.push(if g.holds(stage, row) { row.b } else { row.c }); continue }
         let reads = row.reads()
         if reads & 1 != 0 && row.op != Op.Call { stack.push(row.a) }
         if reads & 2 != 0 { stack.push(row.b) }
@@ -1001,9 +1040,13 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
             if i > 0 { fragment_code.push_str(", ") }
             fragment_code.push_str(b.interstage(i))
         }
+        let inputs: Vec<str> = []
+        if b.varyings.len() > 0 { inputs.push("") }
         let row_varying = "@location(${b.varyings.len()}) @interpolate(flat, either) row : u32"
-        if b.row_in_fragment { fragment_code.push_str("${if b.varyings.len() > 0 { ", " } else { "" }}$row_varying") }
-        if b.frag_coord { fragment_code.push_str("${if b.varyings.len() > 0 || b.row_in_fragment { ", " } else { "" }}@builtin(position) fragCoord : vec4<f32>") }
+        if b.row_in_fragment { inputs.push(row_varying.clone()) }
+        if b.frag_coord { inputs.push("@builtin(position) fragCoord : vec4<f32>") }
+        if b.front_facing { inputs.push("@builtin(front_facing) frontFacing : bool") }
+        for i: u64 in 0..inputs.len() { if i > 0 { fragment_code.push_str(", ") }; fragment_code.push_str(inputs[i]) }
         fragment_code.push_str(") -> @location(0) vec4<f32> {\n")
         s.finish(mut fragment_code)
         let v = b.scope(VERTEX, 0)
@@ -1023,7 +1066,11 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let at = g.expression(mut b, mut v, clip, VEC4)
         v.line("out.position = $at;")
         for n in sent {
-            let value = g.expression(mut b, mut v, b.ids[n.to_u64()], 0)
+            let node = b.ids[n.to_u64()]
+            let row = g.rows[node.to_u64()]
+            // The fragment stage's clip position is the vertex position that this pipeline writes.
+            let value = if row.op == Op.Builtin && g.names[row.a.to_u64()] == "clip_space" { g.expression(mut b, mut v, clip, VEC4) }
+                else { g.expression(mut b, mut v, node, 0) }
             v.line("out.w$n = $value;")
         }
         if b.row_in_fragment { v.line("out.row = row;") }

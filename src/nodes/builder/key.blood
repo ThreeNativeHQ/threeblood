@@ -22,6 +22,11 @@ pub struct Shader {
     state: u64 = 0
     // How the vertex stage finds its object. 0: the uniforms modelWorldMatrix and modelNormalMatrix.
     rows: u32 = 0
+    // The side of the material: 0 front, 1 back, 2 double, as r188 material.side. r188 reads it while it builds
+    // `frontFacing` and `negateOnBackSide`.
+    side: u32 = 0
+    // True for an orthographic camera. r188 reads it while it builds `positionViewDirection`.
+    orthographic: bool = false
     // Empty: each attribute has the type that the graph names.
     attributes: Vec<AttributeType> = []
 }
@@ -56,6 +61,11 @@ pub struct Cache {
     named: Vec<u32> = []
     // The shape of this graph, and the shapes of all programs.
     shape: Vec<u32> = []
+    // The side of the material and the camera kind of the shader this walk builds (Shader.side, .orthographic).
+    side: u32 = 0
+    orthographic: bool = false
+    // The shader has its own clip position (Shader.vertex). The shape has it through the number of that node.
+    moved: bool = false
     shapes: Vec<u32> = []
     entries: Vec<Entry> = []
     table: Vec<u32> = []
@@ -67,6 +77,12 @@ pub fn Graph.attribute_type(g: Graph, row: Row) -> u32 {
     if g.cache.attributes.len() == 0 { return if row.type == 0 { FLOAT } else { row.type } }
     for a in g.cache.attributes { if a.name == row.a { return a.type } }
     0
+}
+// True when the geometry lists this attribute. An empty list only says that the graph names the types, so
+// it names no attribute. Both the WGSL of Op.HAS_ATTRIBUTE and the pipeline key ask this.
+pub fn Graph.has_attribute(g: Graph, name: u32) -> bool {
+    for a in g.cache.attributes { if a.name == name { return true } }
+    false
 }
 
 priv fn append(mut list: Vec<u32>, words: [u32]) { for w in words { list.push(w) } }
@@ -157,6 +173,7 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
             g.cache.shape.push(s)
         }
         .Builtin | .Property | .Error | .Struct => g.cache.shape.push(row.a)
+        .When => append(mut g.cache.shape, [row.a, row.d, if row.a == HAS_ATTRIBUTE && g.has_attribute(row.d) { 1 } else { 0 }])
         .Split | .Member => g.cache.shape.push(row.b)
         .Operator | .Math | .Range => g.cache.shape.push(row.d)
         .Array | .Join => g.cache.shape.push(row.c)
@@ -212,6 +229,9 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     g.cache.textures.clear()
     g.cache.shape.clear()
     g.cache.attributes.clear()
+    g.cache.side = shader.side
+    g.cache.orthographic = shader.orthographic
+    g.cache.moved = shader.vertex != NONE
     g.cache.named.clear()
     for a in shader.attributes { g.cache.attributes.push(a) }
 
@@ -225,7 +245,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     for id in outputs { g.refer(id) }
     g.cache.roots.sort_unstable()
     for i: u64 in 0..g.cache.roots.len() { g.refer(g.cache.roots[i]) }
-    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows])
+    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows, shader.side, if shader.orthographic { 1 } else { 0 }])
 
     slots.clear()
     for id in g.cache.uniforms { slots.push(id) }

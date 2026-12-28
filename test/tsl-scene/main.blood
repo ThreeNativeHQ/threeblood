@@ -1,0 +1,160 @@
+// test/tsl-scene.mjs runs each row of cases.mjs in r188 and in Blood on one GPU device.
+namespace tsl_scene_test
+
+pub fn root() {}
+
+priv fn write(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    for i: u64 in 0..bytes.len() { out[i] = bytes[i] }
+    bytes.len()
+}
+// Line 1: the layout as JSON. Line 2: the error. Then the WGSL text.
+priv fn describe(key: u32, slots: [u32]) -> str {
+    let p = tsl.program(key)
+    let text = "{\"key\":$key,\"slots\":["
+    for i: u64 in 0..slots.len() { if i > 0 { text.push(",") }; text.push("${slots[i]}") }
+    text.push("],\"bindings\":[")
+    for i: u64 in 0..p.bindings.len() {
+        let b = p.bindings[i]
+        if i > 0 { text.push(",") }
+        text.push("[${b.group},${b.binding},${b.kind},${b.visibility},${b.slot},${b.size}]")
+    }
+    text.push("],\"attributes\":[")
+    for i: u64 in 0..p.attributes.len() {
+        if i > 0 { text.push(",") }
+        text.push("[\"${tsl.name_of(p.attributes[i].name)}\",\"${tsl.type_name(p.attributes[i].type)}\"]")
+    }
+    text.push("]}\n${p.error}\n${p.code}")
+    text
+}
+priv fn mesh() -> Vec<tsl.AttributeType> {
+    [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3"), tsl.AttributeType.new("uv", "vec2"),
+        tsl.AttributeType.new("tangent", "vec4"), tsl.AttributeType.new("color", "vec3"), tsl.AttributeType.new("color1", "vec4")]
+}
+priv fn mesh_no_tangent() -> Vec<tsl.AttributeType> {
+    [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3"), tsl.AttributeType.new("uv", "vec2")]
+}
+priv fn mesh_no_normal() -> Vec<tsl.AttributeType> {
+    [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("uv", "vec2")]
+}
+// What a render row is besides its nodes: 1 the geometry has no tangent attribute, 2 an orthographic
+// camera, 4 the material draws the back side, 8 it draws both sides, 16 a vertex node moves the clip
+// position, 32 the geometry has neither a normal nor a tangent attribute.
+priv fn row_options(name: str) -> u32 {
+    if name == "tangentViewNoTangent" || name == "bitangentViewNoTangent" || name == "TBNViewMatrixNoTangent"
+        || name == "parallaxUVNoTangent" { return 1 }
+    if name == "positionViewDirectionOrtho" || name == "reflectViewOrtho" || name == "parallaxUVOrtho" { return 2 }
+    if name == "frontFacingBack" || name == "negateOnBackSideBack" || name == "TBNViewMatrixBack" || name == "tangentViewBack" { return 4 }
+    if name == "negateOnBackSideDouble" || name == "tangentViewFrameBackDouble" || name == "bitangentViewFrameBackDouble"
+        || name == "TBNViewMatrixBackDouble" || name == "tangentViewBackDouble" || name == "bitangentViewBackDouble" { return 8 }
+    if name == "TBNViewMatrixNoTangentBackDouble" || name == "bitangentViewNoTangentBackDouble"
+        || name == "tangentViewFrameNoTangentBackDouble" { return 9 }
+    if name == "clipSpaceMoved" || name == "modelViewProjectionMoved" || name == "positionViewMoved" || name == "normalFlatMoved"
+        || name == "tangentViewFrameMoved" || name == "densityFogFactorMoved" || name == "positionViewDirectionMoved" { return 16 }
+    if name == "normalViewGeometryNoNormal" || name == "normalWorldGeometryNoNormal" || name == "clearcoatNormalViewNoNormal"
+        || name == "reflectViewNoNormal" || name == "refractViewNoNormal" || name == "tangentViewFrameNoNormal"
+        || name == "bitangentViewFrameNoNormal" || name == "TBNViewMatrixNoNormal" || name == "tangentViewNoNormal"
+        || name == "bitangentViewNoNormal" { return 32 }
+    if name == "TBNViewMatrixNoNormalBackDouble" || name == "tangentViewNoNormalBackDouble"
+        || name == "bitangentViewNoNormalBackDouble" { return 40 }
+    0
+}
+priv fn render_shader(name: str) -> tsl.Shader {
+    let o = row_options(name)
+    let attributes = if o & 32 != 0 { mesh_no_normal() } else if o & 1 != 0 { mesh_no_tangent() } else { mesh() }
+    let side: u32 = if o & 8 != 0 { 2 } else if o & 4 != 0 { 1 } else { 0 }
+    let vertex = if o & 16 != 0 { tsl.CLIP.add(tsl.vec4(0.1f64, n(-0.05), n(0.02), n(0.0))) } else { tsl.NONE }
+    tsl.Shader { attributes: attributes, orthographic: o & 2 != 0, side: side, vertex: vertex, ..render(name) }
+}
+// The options of a row by its number in names(), for the r188 side of the test.
+@export("options")
+pub fn options(index: u32) -> u32 {
+    if index.to_u64() < COMPUTE.len() { 0 } else { row_options(RENDER[index.to_u64() - COMPUTE.len()]) }
+}
+
+@export("names")
+pub fn names(mut out: [u8]) -> u64 {
+    let text = ""
+    for name in COMPUTE { text.push("compute $name\n") }
+    for name in RENDER { text.push("render $name\n") }
+    write(text, mut out)
+}
+@export("graph")
+pub fn graph(index: u32, mut out: [u8]) -> u64 {
+    let at = index.to_u64()
+    let shader = if at < COMPUTE.len() { tsl.Shader { compute: compute(COMPUTE[at]) } } else { render_shader(RENDER[at - COMPUTE.len()]) }
+    let slots: Vec<u32> = []
+    let key = tsl.build(shader, mut slots)
+    write(describe(key, slots), mut out)
+}
+// Build-time choices that no single fragment row shows: the vertex stage has front faces and reads the
+// tangent attribute, and a double-sided material negates on the side that faces it.
+priv fn context_shader(index: u32) -> tsl.Shader {
+    if index == 0 { return tsl.Shader { attributes: mesh(), vertex: tsl.vec4(tsl.positionLocal.add(tsl.vec3(tsl.float(tsl.frontFacing()), n(0.0), n(0.0))), n(1.0)) } }
+    if index == 1 { return tsl.Shader { attributes: mesh(), vertex: tsl.vec4(tsl.tangentView(), n(1.0)) } }
+    if index == 2 { return tsl.Shader { attributes: mesh(), side: 2, vertex: tsl.vec4(tsl.negateOnBackSide(tsl.tangentView()), n(1.0)) } }
+    if index == 3 { return tsl.Shader { attributes: mesh(), fragment: tsl.vec4(tsl.tangentView(), n(1.0)) } }
+    if index == 4 { return tsl.Shader { fragment: tsl.vec4(tsl.tangentView(), n(1.0)) } }
+    if index == 5 { return tsl.Shader { fragment: tsl.vec4(tsl.tangentView().add(tsl.vec3(0.25f64, n(0.0), n(0.0))), n(1.0)) } }
+    if index == 6 { return tsl.Shader { attributes: mesh(), fragment: tsl.vec4(tsl.tangentView().add(tsl.vec3(0.25f64, n(0.0), n(0.0))), n(1.0)) } }
+    if index == 7 { return tsl.Shader { attributes: mesh(), vertex: tsl.clipSpace() } }
+    if index == 8 {
+        // Both tangent accessors inside an inline Fn of a vertex shader, on a mesh that has tangents.
+        let frame = tsl.Fn({ _ => tsl.tangentView().add(tsl.bitangentView()) })
+        return tsl.Shader { attributes: mesh(), vertex: tsl.vec4(tsl.positionLocal.add(frame.call()), n(1.0)) }
+    }
+    tsl.Shader {}
+}
+@export("contexts")
+pub fn contexts(index: u32, mut out: [u8]) -> u64 {
+    let slots: Vec<u32> = []
+    let key = tsl.build(context_shader(index), mut slots)
+    write(describe(key, slots), mut out)
+}
+// An app uniform made between two scene inputs is its own uniform, and a write to a scene input leaves it
+// alone. A fixed offset of the first scene input once made the two share one value.
+@export("uniformIsolation")
+pub fn uniformIsolation() -> u64 {
+    let dpr = tsl.screenDPR()
+    let app = tsl.uniform(0.75f64)
+    let size = tsl.screenSize()
+    dpr.setValue(2.0f64)
+    size.setValue(scene.v2(3.0, 5.0))
+    assert app.value().data[0] == 0.75
+    app.setValue(0.9f64)
+    assert dpr.value().data[0] == 2.0
+    assert size.value().data[0] == 3.0
+    assert size.value().data[1] == 5.0
+    1
+}
+// Sets every input of the cases from one list of numbers: the scene of the r188 render.
+@export("inputs")
+pub fn inputs(data: [f64]) {
+    let nodes: [tsl.Node] = [
+        tsl.time, tsl.cameraProjectionMatrix, tsl.cameraViewMatrix, tsl.cameraPosition, tsl.modelWorldMatrix, tsl.modelNormalMatrix,
+        tsl.screenDPR(), tsl.screenSize(), tsl.viewport(), scene.cameraIndexUniform(), tsl.cameraNear(), tsl.cameraFar(),
+        tsl.cameraWorldMatrix(), tsl.cameraNormalMatrix(), tsl.cameraProjectionMatrixInverse(),
+        tsl.modelPosition(), tsl.modelScale(), tsl.modelDirection(), tsl.modelRadius(), tsl.modelViewPosition(),
+        tsl.modelWorldMatrixInverse(), tsl.highpModelNormalViewMatrix(),
+        tsl.materialRefractionRatio(), tsl.materialEnvIntensity(), tsl.materialEnvRotation(),
+        tsl.materialAlphaTest(), tsl.materialColor(), tsl.materialShininess(), tsl.materialEmissive(), tsl.materialOpacity(),
+        tsl.materialSpecular(), tsl.materialSpecularIntensity(), tsl.materialSpecularColor(), tsl.materialReflectivity(),
+        tsl.materialRoughness(), tsl.materialDiffuseRoughness(), tsl.materialMetalness(), tsl.materialClearcoat(),
+        tsl.materialClearcoatRoughness(), tsl.materialRotation(), tsl.materialSheen(), tsl.materialSheenRoughness(),
+        tsl.materialAnisotropyVector(), tsl.materialIridescence(), tsl.materialIridescenceIOR(), tsl.materialIridescenceThickness(),
+        tsl.materialTransmission(), tsl.materialThickness(), tsl.materialIOR(), tsl.materialAttenuationDistance(),
+        tsl.materialAttenuationColor(), tsl.materialLineScale(), tsl.materialLineDashSize(), tsl.materialLineGapSize(),
+        tsl.materialLineWidth(), tsl.materialLineDashOffset(), tsl.materialPointSize(), tsl.materialDispersion(),
+        tsl.materialRetroreflectivity()
+    ]
+    let at: u64 = 0
+    for node in nodes {
+        let v = node.value()
+        let count = tsl.type_length(v.type).to_u64()
+        for i: u64 in 0..count { v.data[i] = data[at + i] }
+        at += count
+        node.setValue(v)
+    }
+}
+@export("uniforms")
+pub fn uniforms(key: u32, group: u32, slots: [u32], mut out: [u32]) { tsl.write_uniforms(key, group, slots, mut out) }

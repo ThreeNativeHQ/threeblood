@@ -22,7 +22,7 @@ export async function compare(cwd, name, overlap) {
     for (const [time, width, height] of shots) {
       await size(page, width, height)
       const calls = await page.evaluate(time => window.show(time), time)
-      if (name === 'transparent') assert.equal(draws[reference.length], calls, 'Draw calls differ from r188')
+      if (name === 'transparent') assert.equal(draws[reference.length], calls - 1, 'Draw calls differ from r188') // r188 has one more draw for its output pass
       reference.push(await capture(page, width, height, name + '-r188-' + reference.length))
     }
     for (let i = 0; i < shots.length; i++) {

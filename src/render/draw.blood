@@ -97,7 +97,11 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
     // An empty geometry draws nothing.
     if geometry.id == 0 { return }
-    let material = override ?? std.web.load<Material>(page+MATERIAL+i*8)
+    let material = std.web.load<Material>(page+MATERIAL+i*8)
+    if !material.visible() { return }
+    // r188 sorts with the material of the mesh and draws with the override.
+    let transparent = material.transparent()
+    if override is .Some(other) && material.allowOverride() { material = other }
     let g = c.geometry(geometry)
     let variant = (if state & RECEIVE_SHADOW != 0 && material.isMeshStandardMaterial() { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
     let alone = state & (INSTANCED | HOOKED) != 0
@@ -108,16 +112,17 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
-    if memo.epoch != c.epoch || memo.material != material.at || memo.geometry != geometry.id || memo.variant != variant {
-        let number = if state & HOOKED != 0 { c.ownMaterial(nodeAt(index)) } else { c.material(material) }
+    if memo.epoch != c.epoch || memo.material != material || memo.geometry != geometry.id || memo.variant != variant {
+        let number = if state & HOOKED != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
         let key = BatchKey { geometry: geometry.id, material: number, variant, node: if alone { index+1 } else { 0 } }
         let batch = c.batches.len().to_u32()
         if c.numbers.get_cloned(key) is .Some(known) { batch = known }
         else {
-            c.batches.push(Batch { key, geometry, material: if state & HOOKED != 0 { Material { at: c.materials[number.to_u64()].at } } else { material } })
+            c.batches.push(Batch { key, geometry, material: c.materials[number.to_u64()].material })
             c.numbers.insert(key, batch)
         }
-        c.memos[k] = Memo { material: material.at, geometry: geometry.id, variant, epoch: c.epoch, batch }
+        c.batches[batch.to_u64()].material = c.materials[number.to_u64()].material
+        c.memos[k] = Memo { material, geometry: geometry.id, variant, epoch: c.epoch, batch }
         memo.batch = batch
     }
     let m = std.web.load<M16>(page+WORLD+i*128).e
@@ -143,18 +148,24 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.items.push(Item {
         index, batch: memo.batch, bone: scope.bone
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if state & CAST_SHADOW != 0 { I_CASTS } else { 0 })
-            | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if material.transparent() { I_TRANSPARENT } else { 0 })
+            | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if transparent { I_TRANSPARENT } else { 0 })
         x: m[0]*x+m[4]*y+m[8]*z+m[12], y: m[1]*x+m[5]*y+m[9]*z+m[13], z: m[2]*x+m[6]*y+m[10]*z+m[14]
         r: radius*std.f64.sqrt(largest), groupOrder: scope.order, renderOrder
     })
 }
 // A callback changes the material for its own draw only, so its mesh draws with a copy.
-fn GpuCache.ownMaterial(mut c: GpuCache, node: Object3D) -> u32 {
+fn GpuCache.ownMaterial(mut c: GpuCache, node: Object3D, material: Material) -> u32 {
     let own = extra(node).edit { e => e.own }
-    if own != 0 { return own-1 }
-    let at = std.web.cells<u64>(8)
-    copyWords(node.material().at, at, 16)
-    own = c.openMaterial(at, true)
+    if own != 0 {
+        // The number stays: items of this frame hold batches, so this cannot close the material.
+        let old = c.materials[(own-1).to_u64()].material
+        if matKindOf(old) != matKindOf(material) {
+            c.materials[(own-1).to_u64()].material = material.duplicate()
+            freeMaterial(old)
+        }
+        return own-1
+    }
+    own = c.openMaterial(material.duplicate(), true)
     extra(node).edit { e => e.own = own+1 }
     own
 }
