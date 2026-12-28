@@ -1176,6 +1176,10 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let oldShape = geomEdit(g) { s => s.shapeParameters.clone() }
     let sameType = g.type() == source.type()
     let sourceShape = geomEdit(source) { s => s.shapeParameters.clone() }
+    let keepShape = false
+    if sameType && sourceShape is .Some(sh) {
+        if !retainedSourceReaches(sh, g.ptr) { keepShape = true }
+    }
     if newIndex is .Some(a) { attrRetain(a) }
     retainAttrMap(newAttrs)
     retainMorphMap(newMorphs)
@@ -1200,10 +1204,20 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         }
         if sameType {
             match sourceShape {
-                .Some(sh) => { s.shapeParameters = .Some(shapeParametersCopy(sh)) }
-                .None => { s.shapeParameters = .None }
+                .Some(sh) => {
+                    if keepShape {
+                        s.shapeParameters = .Some(shapeParametersCopy(sh))
+                        s.parameters = paramsCopy(sourceParams)
+                    } else {
+                        s.shapeParameters = .None
+                        s.parameters = .None
+                    }
+                }
+                .None => {
+                    s.shapeParameters = .None
+                    s.parameters = paramsCopy(sourceParams)
+                }
             }
-            s.parameters = paramsCopy(sourceParams)
         } else {
             s.shapeParameters = .None
             s.parameters = .None
@@ -1212,7 +1226,7 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     if oldIndex is .Some(a) { attrReleaseRef(a, true) }
     releaseAttrMap(oldAttrs)
     releaseMorphMap(oldMorphs)
-    if sameType && sourceShape is .Some(sh) { shapeParametersRetain(sh) }
+    if keepShape && sourceShape is .Some(sh) { shapeParametersRetain(sh) }
     if oldShape is .Some(os) { shapeParametersRelease(os) }
     g
 }
@@ -1224,6 +1238,10 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     let sourceType = g.type()
     let sourceParams = geomEdit(g) { s => paramsCopy(s.parameters) }
     let sourceShape = geomEdit(g) { s => s.shapeParameters.clone() }
+    let keepShape = false
+    if sourceShape is .Some(sh) {
+        if !retainedSourceReaches(sh, copy.ptr) { keepShape = true }
+    }
     let sourceInstanced = geomEdit(g) { s => s.isInstanced }
     let sourceCount = geomEdit(g) { s => s.instanceCount }
     geomEdit(copy) { s =>
@@ -1231,10 +1249,35 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
         s.isInstanced = sourceInstanced
         if sourceInstanced { s.instanceCount = sourceCount }
         if sourceParams is .Some(_) { s.parameters = paramsCopy(sourceParams) }
-        if sourceShape is .Some(sh) { s.shapeParameters = .Some(shapeParametersCopy(sh)) }
+        if keepShape && sourceShape is .Some(sh) { s.shapeParameters = .Some(shapeParametersCopy(sh)) }
     }
-    if sourceShape is .Some(sh) { shapeParametersRetain(sh) }
+    if keepShape && sourceShape is .Some(sh) { shapeParametersRetain(sh) }
     copy
+}
+
+priv fn retainedSource(sp: ShapeParameters) -> BufferGeometry {
+    match sp {
+        .Edges(p) => p.held
+        .Wireframe(p) => p.held
+        _ => BufferGeometry {},
+    }
+}
+
+// True when an outline's retained source chain reaches the state at ptr, which a copy would cycle.
+priv fn retainedSourceReaches(sp: ShapeParameters, ptr: u64) -> bool {
+    let at = retainedSource(sp)
+    let steps: u64 = 0
+    while at.ptr != 0 && steps < 4096 {
+        if at.ptr == ptr { return true }
+        let next: Option<ShapeParameters> = geomEdit(at) { s => s.shapeParameters.clone() }
+        if next is .Some(nsp) {
+            at = retainedSource(nsp)
+        } else {
+            return false
+        }
+        steps += 1
+    }
+    false
 }
 
 // A copied Tube keeps its own copy of the default path that the constructor made.

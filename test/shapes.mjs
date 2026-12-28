@@ -632,6 +632,22 @@ for (const [name, kind] of [['Edges', 0], ['Wireframe', 1]]) {
   const engine = await freshEngine()
   assert.throws(() => engine.savedParamsTrap(kind), /ThreeBlood: the app used a disposed object/, name + ' parameters() returns the public source handle, which traps after disposal; the outline still serializes')
 }
+for (const [name, kind] of [['Edges', 0], ['Wireframe', 1]]) {
+  run(name + ' outline copy cycle exports baked buffers and frees memory', () => {
+    const n = e.outlineCycle(kind, outPtr, OUT)
+    assert(n >= 0, name + ' outlineCycle overflow or live geometry bytes leaked')
+    const parsed = JSON.parse(readText(n))
+    const base = kind === 0 ? new THREE.SphereGeometry(1, 4, 2) : new THREE.SphereGeometry(1, 4, 3)
+    const a = kind === 0 ? new THREE.EdgesGeometry(base, 30) : new THREE.WireframeGeometry(base)
+    const b = kind === 0 ? new THREE.EdgesGeometry(a, 30) : new THREE.WireframeGeometry(a)
+    const ref = new THREE.BufferGeometry().copy(b)
+    assert.equal(parsed.type, 'BufferGeometry', name + ' outline cycle type')
+    assert.ok(parsed.data, name + ' outline cycle data')
+    compareJSON(normalizeJSON(parsed), normalizeJSON(JSON.parse(JSON.stringify(ref.toJSON()))), name + ' outline cycle JSON')
+    const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
+    compareLoaded(name + ' outline cycle loaded', loaded, ref)
+  })
+}
 run('derived source dispose releases GPU buffers', () => {
   const frameCap = 4096
   const framePtr = e.blood_alloc(frameCap * 4, 16)
