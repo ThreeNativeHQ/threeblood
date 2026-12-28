@@ -75,7 +75,15 @@ pub struct Graph {
     // The first mistake that no node can carry. The next build reports it.
     mistake: str = ""
     cache: Cache = Cache {}
+    // The scene inputs of ../library/scene/math.blood by their index.
+    marks: Vec<u32> = []
+    // The textures of tsl.texture(), each with the uniform for its matrix. A source number starts at APP_TEXTURE.
+    textures: Vec<three.Texture> = []
+    matrices: Vec<Node> = []
 }
+// The numbers of texture sources: the ones of the renderer, then the maps of a material, then the textures of the app.
+pub const MAP_TEXTURE: u32 = 16
+pub const APP_TEXTURE: u32 = 64
 
 pub fn edit<R>(apply: (mut Graph) -> R from { apply }) -> R {
     let ptr = std.web.root(4)
@@ -127,6 +135,14 @@ pub const DOUBLE_SIDE: u32 = 3
 pub const ORTHOGRAPHIC: u32 = 4
 // A fragment shader behind a custom vertex position (Shader.vertex).
 pub const MOVED_FRAGMENT: u32 = 5
+// The material has the map with the number Row.d. CHANNEL: Row.d is that number times 4 plus the uv channel of the map.
+// FLAT: material.flatShading. The answer is the same in both stages, so only one branch joins the shape: see Graph.pick.
+pub const HAS_MAP: u32 = 16
+pub const CHANNEL: u32 = 17
+pub const FLAT: u32 = 18
+pub fn whenMap(condition: u32, detail: u32, thenNode: Node, elseNode: Node) -> Node {
+    push(Row { op: .When, a: condition, b: thenNode.id, c: elseNode.id, d: detail })
+}
 // One of two nodes, chosen at build time. Only the chosen branch is generated in each stage, as r188 does.
 pub fn when(condition: u32, thenNode: Node, elseNode: Node, name: str = "") -> Node {
     edit { g => g.push(Row { op: .When, a: condition, b: thenNode.id, c: elseNode.id, d: g.name(name) }) }
@@ -255,6 +271,20 @@ impl IntoNode for three.Vector4 {
 impl IntoNode for three.Color {
     fn node(v: three.Color) -> Node { constant(triple(VEC3, v.r, v.g, v.b)) }
     fn value(v: three.Color) -> Value { triple(VEC3, v.r, v.g, v.b) }
+}
+impl IntoNode for three.Texture {
+    fn node(value: three.Texture) -> Node {
+        edit { g =>
+            for i: u64 in 0..g.textures.len() { if g.textures[i] == value { return g.push(Row { op: .Texture, a: APP_TEXTURE + i.to_u32() }) } }
+            let v = Value { type: MAT3 }
+            for i: u64 in 0..3 { v.data[i * 4] = 1.0 }
+            let matrix = g.uniform(v, MATERIAL)
+            g.textures.push(value)
+            g.matrices.push(matrix)
+            g.push(Row { op: .Texture, a: APP_TEXTURE + (g.textures.len() - 1).to_u32() })
+        }
+    }
+    fn value(value: three.Texture) -> Value { Value {} }
 }
 impl IntoNode for three.Matrix4 {
     fn node(v: three.Matrix4) -> Node { constant(Value { type: MAT4, data: v.elements }) }

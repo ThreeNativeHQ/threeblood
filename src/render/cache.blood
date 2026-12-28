@@ -83,6 +83,8 @@ fn Retained.free(mut r: Retained) {
     ranged: u32 = 0
     // A small geometry is in the pool: its first vertex word, its first index word and its length.
     pooled: bool = false
+    layout: u32 = 0
+    extras: Vec<AttributeGpu> = []
     vertexAt: u32 = 0
     indexAt: u32 = 0
     words: u32 = 0
@@ -92,7 +94,7 @@ fn Retained.free(mut r: Retained) {
 priv const POOLED: u32 = 128
 
 // `own` is true for the private copy of a mesh with render callbacks. `held` has the values of `version`.
-priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, held: [f64; 14] = [0.0; 14], version: u32 = 0 }
+priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, held: [f64; 22] = [0.0; 22], version: u32 = 0 }
 
 // A pipeline with the layouts of its groups. Group 2 is the same for all pipelines, see rowsLayout.
 priv struct Pipe {
@@ -112,9 +114,27 @@ priv struct Pipe {
     synced: u32 = 0
     sourced: u32 = 0
     group: gpu.BindGroup = gpu.BindGroup {}
+    // The materials have their own group 1, see GpuCache.ownBinding. `reads` has the uniforms of the material accessors.
+    single: bool = false
+    reads: Vec<u32> = []
+    // The attributes with a buffer of their own, in the order of the vertex buffers.
+    extras: Vec<OwnBuffer> = []
+    look: u32 = 0
+    // Group 3 of a material that reads storage buffers of the app: binding, storage key, size. Empty: the lights alone.
+    storages: Vec<[u32; 3]> = []
+    third: gpu.BindGroupLayout = gpu.BindGroupLayout {}
 }
+struct OwnBuffer { name: str, size: u32 }
+@derive(Copy, std.Eq, std.Hash) priv struct PipeKey { key: u64, look: u32, layout: u32 }
+// Group 1 of a pipeline for one material.
+priv struct Bound { pipe: u32, material: u32, uniforms: Retained = Retained {}, ids: Vec<u32> = [], group: gpu.BindGroup = gpu.BindGroup {} }
+// An attribute of a geometry in a buffer of its own.
+priv struct AttributeGpu { name: str, size: u32, buffer: gpu.Buffer, attribute: BufferAttribute, version: u32 = 0 }
 // The uniforms of group 0 for one pass of one pipeline.
 priv struct View { pipe: u32, pass: u32, clip: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
+
+// Group 3 of such a pipeline in a render call.
+priv struct StorageView { pipe: u32, call: u32, ids: Vec<u32> = [], group: gpu.BindGroup = gpu.BindGroup {} }
 
 // What tsl.textureSource(number) reads. PRD-015 adds the textures of the app.
 @derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {} }
@@ -123,15 +143,15 @@ priv const SOURCE_MOMENTS: u32 = 2
 
 // Meshes with the same geometry and variant are one draw. `geometry` is the index count of a pooled geometry, with
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
-// draws alone: an instanced mesh and a mesh with render callbacks. `side` is material.side of a caster, or material.shadowSide
+// draws alone. `own` is the number plus one of a material with its own bind group. A node with a number is an instanced mesh and a mesh with render callbacks. `side` is material.side of a caster, or material.shadowSide
 // with SHADOW_SIDE.
-@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32, side: u32 }
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32, side: u32, look: u32 = 0, own: u32 = 0 }
 priv const POOL_BIT: u32 = 0x80000000
 priv const SHADOW_SIDE: u32 = 4
 // A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {}, wires: gpu.Buffer = gpu.Buffer {} }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0, stamp: u32 = 0, look: u32 = 0 }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -166,7 +186,14 @@ struct GpuCache {
     pipes: Vec<Pipe> = []
     // The formats of the render targets, see V_OUTPUT.
     outputs: Vec<Output> = []
-    shapes: Map<u64, u32> = Map.new<u64, u32>()
+    shapes: Map<PipeKey, u32> = Map.new<PipeKey, u32>()
+    looks: Vec<Look> = []
+    // The looks for the back faces and the front faces of a look with LOOK_TWO_PASS.
+    halves: Vec<[u32; 2]> = []
+    // The attributes of the geometries, by GeometryGpu.layout minus one.
+    layouts: Vec<Vec<tsl.AttributeType>> = []
+    bounds: Vec<Bound> = []
+    boundOf: Map<u64, u32> = Map.new<u64, u32>()
     // The number of the next geometry.
     geometryId: u32 = 1
     // Render calls in progress. Releases wait for the end of the last one.
@@ -181,6 +208,10 @@ struct GpuCache {
     passes: u32 = 0
     renders: u64 = 0
     views: Vec<View> = []
+    storageViews: Vec<StorageView> = []
+    // Group 3 of this render call, and its buffer.
+    lights: gpu.BindGroup = gpu.BindGroup {}
+    lightRows: gpu.Buffer = gpu.Buffer {}
     batches: Vec<Batch> = []
     numbers: Map<BatchKey, u32> = Map.new<BatchKey, u32>()
     memos: Vec<Memo> = []
@@ -304,6 +335,7 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
                 g.skinned = d.skinned
                 g.stride = if d.skinned { 11 } else { 6 }
                 g.count = d.indices.len().to_u32()
+                g.layout = c.layoutOf([tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3")])
                 if g.count <= POOLED && !g.skinned { c.pour(mut g, d.vertices.view_of(), d.indices.view_of()) }
             }
         } else {
@@ -335,6 +367,12 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
                 g.extraVersions[k] = now[0]
                 g.extraCounts[k] = now[3]
             }
+            let types: Vec<tsl.AttributeType> = []
+            for name in geometry.attributes().keys() {
+                let size = if geometry.getAttribute(name) is .Some(a) { a.itemSize().to_u64() } else { 0u64 }
+                if size >= 1 && size <= 4 && !g.wide { types.push(tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])) }
+            }
+            g.layout = c.layoutOf(types)
             let indices = geometry.indexWords(0, std.u64.MAX)
             g.count = indices.len().to_u32()
             if g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
@@ -441,7 +479,7 @@ fn GpuCache.renew(mut c: GpuCache, at: u64) {
 fn GpuCache.dropRetired(mut c: GpuCache) {
     if c.retired.len() == 0 { return }
     let old = std.mem.take(mut c.retired)
-    for i: u64 in 0..old.len() { c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
+    for i: u64 in 0..old.len() { for e in old[i].extras { e.buffer.destroy() }; c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
     c.forgetBatches()
 }
 fn GpuCache.scrap(mut c: GpuCache, buffers: [gpu.Buffer; 4], pooled: bool, part: [u32; 2]) {
@@ -515,6 +553,38 @@ fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: b
     let buffer = c.fill(gpu.BufferUsage.VERTEX, vertices.view_of())
     if skinned { c.geometries[at].skins = buffer } else { c.geometries[at].vertices = buffer }
 }
+// The number of a list of attributes, or 0 for an empty one.
+fn GpuCache.layoutOf(mut c: GpuCache, types: Vec<tsl.AttributeType>) -> u32 {
+    if types.len() == 0 { return 0 }
+    for i: u64 in 0..c.layouts.len() {
+        if c.layouts[i].len() != types.len() { continue }
+        let same = true
+        for k: u64 in 0..types.len() { if c.layouts[i][k].name != types[k].name || c.layouts[i][k].type != types[k].type { same = false } }
+        if same { return i.to_u32()+1 }
+    }
+    c.layouts.push(types.clone())
+    c.layouts.len().to_u32()
+}
+// The buffer of one attribute, with its present values.
+fn GpuCache.attributeBuffer(mut c: GpuCache, at: u64, extra: OwnBuffer) -> gpu.Buffer {
+    let found = c.geometries[at].extras.len()
+    for i: u64 in 0..found { if c.geometries[at].extras[i].name == extra.name && c.geometries[at].extras[i].size == extra.size { found = i; break } }
+    let known = found < c.geometries[at].extras.len()
+    let attribute = c.geometries[at].geometry.getAttribute(extra.name) ?? BufferAttribute {}
+    let version = attributeWatch(attribute)[0]
+    if known && c.geometries[at].extras[found].version == version && c.geometries[at].extras[found].attribute == attribute { return c.geometries[at].extras[found].buffer }
+    let words: Vec<u32> = []
+    for i: u64 in 0..attribute.count().to_u64() { for k: u32 in 0..extra.size { words.push(attribute.getComponent(i.to_f64(), k.to_f64()).to_f32().to_bits()) } }
+    if known {
+        c.geometries[at].extras[found].version = version
+        c.geometries[at].extras[found].attribute = attribute
+        c.writeWords(c.geometries[at].extras[found].buffer, 0, words.view_of())
+    } else {
+        let buffer = c.fill(gpu.BufferUsage.VERTEX, words.view_of())
+        c.geometries[at].extras.push(AttributeGpu { name: extra.name.clone(), size: extra.size, buffer, attribute, version })
+    }
+    c.geometries[at].extras[found].buffer
+}
 fn GpuCache.fill(mut c: GpuCache, usage: u32, data: [u32]) -> gpu.Buffer {
     // WebGPU has no empty vertex buffer.
     let buffer = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(data.len(), 1)*4).to_u32(), usage: usage | gpu.BufferUsage.COPY_DST })
@@ -578,6 +648,7 @@ fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
     if at >= c.geometries.len() || !c.geometries[at].known { return }
     c.held -= 1
     let old = std.mem.take(mut c.geometries[at])
+    for e in old.extras { e.buffer.destroy() }
     c.scrap([old.vertices, old.skins, old.indices, old.wires], old.pooled, [old.vertexAt, old.words])
     c.forgetBatches()
 }
@@ -607,6 +678,7 @@ fn GpuCache.closeMaterial(mut c: GpuCache, index: u32) {
     let i = index.to_u64()
     if c.materials[i].own { freeMaterial(c.materials[i].material) }
     c.materials[i] = MaterialGpu {}
+    c.dropBounds(.Some(index))
     c.spare.push(index)
     c.forgetBatches()
 }
@@ -727,14 +799,19 @@ fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
         p.pipeline.destroy()
         p.module.destroy()
         for layout in p.layouts { layout.destroy() }
+        if p.third.id != 0 { p.third.destroy() }
     }
     c.pipes.clear()
     c.shapes.clear()
+    c.dropBounds(.None)
     for i: u64 in 0..c.views.len() {
         c.views[i].uniforms.free()
         c.views[i].group.destroy()
     }
     c.views.clear()
+    for v in c.storageViews.view_of() { v.group.destroy() }
+    c.storageViews.clear()
+    c.lights = gpu.BindGroup {}
     c.dropRowGroups()
     for i: u64 in 0..2 {
         if c.rowsLayouts[i].id != 0 { c.rowsLayouts[i].destroy() }
@@ -755,7 +832,7 @@ fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
     }
     c.dropShadows()
     c.forgetBatches()
-    dropMipPasses()
+    dropSharedGpu()
     if owner == 0 { return }
     c.dropCompute(owner)
     c.dropQueries(owner)

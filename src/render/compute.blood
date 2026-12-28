@@ -175,6 +175,29 @@ fn GpuCache.prepareKernel(mut c: GpuCache, at: u64) {
         c.kernels[at].groups[group] = gpu.createBindGroup(c.kernels[at].layouts[group], entries.view_of())
     }
 }
+priv fn isKernel(node: tsl.Node) -> bool { tsl.edit { g => g.rows[node.id.to_u64()] }.op == tsl.Op.Compute }
+fn GpuCache.runKernels<N: ComputeNodes>(mut c: GpuCache, computeNodes: N, dispatchSize: Vec<u32>) {
+    let count = computeNodes.nodeCount()
+    for i: u64 in 0..count { let at = c.kernel(computeNodes.nodeOf(i)); c.prepareKernel(at) }
+    gpu.beginComputePass(c.stamps())
+    for i: u64 in 0..count {
+        let at = c.kernel(computeNodes.nodeOf(i))
+        gpu.setPipeline(c.kernels[at].pipeline)
+        for group: u64 in 0..c.kernels[at].groups.len() { gpu.setBindGroup(group.to_u32(), c.kernels[at].groups[group]) }
+        let program = tsl.program(c.kernels[at].key)
+        // r188: a node that has a count takes no dispatch size.
+        assert dispatchSize.len() == 0 || tsl.edit { g => g.rows[c.kernels[at].node.to_u64()].c == tsl.ONCE }
+        if program.indirect {
+            let last = c.kernels[at].slots[c.kernels[at].slots.len()-1]
+            gpu.dispatchWorkgroupsIndirect(c.storageBuffer(last, 0))
+            continue
+        }
+        let d = program.dispatch
+        for k: u64 in 0..dispatchSize.len() { d[k] = dispatchSize[k] }
+        gpu.dispatchWorkgroups(d[0], d[1], d[2])
+    }
+    gpu.endPass()
+}
 // dispatchSize: 1 to 3 numbers of workgroups, only for a node of computeKernel().
 pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNodes: N, dispatchSize: Vec<u32> = []) {
     let count = computeNodes.nodeCount()
@@ -185,25 +208,7 @@ pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNod
     let owner = r.own()
     cacheRef().edit { c =>
         c.owner = owner
-        for i: u64 in 0..count { let at = c.kernel(computeNodes.nodeOf(i)); c.prepareKernel(at) }
-        gpu.beginComputePass(c.stamps())
-        for i: u64 in 0..count {
-            let at = c.kernel(computeNodes.nodeOf(i))
-            gpu.setPipeline(c.kernels[at].pipeline)
-            for group: u64 in 0..c.kernels[at].groups.len() { gpu.setBindGroup(group.to_u32(), c.kernels[at].groups[group]) }
-            let program = tsl.program(c.kernels[at].key)
-            // r188: a node that has a count takes no dispatch size.
-            assert dispatchSize.len() == 0 || tsl.edit { g => g.rows[c.kernels[at].node.to_u64()].c == tsl.ONCE }
-            if program.indirect {
-                let last = c.kernels[at].slots[c.kernels[at].slots.len()-1]
-                gpu.dispatchWorkgroupsIndirect(c.storageBuffer(last, 0))
-                continue
-            }
-            let d = program.dispatch
-            for k: u64 in 0..dispatchSize.len() { d[k] = dispatchSize[k] }
-            gpu.dispatchWorkgroups(d[0], d[1], d[2])
-        }
-        gpu.endPass()
+        c.runKernels(computeNodes, dispatchSize)
     }
 }
 // The host waits for a new pipeline before the picture, so there is no promise.

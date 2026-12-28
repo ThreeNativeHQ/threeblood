@@ -12,17 +12,32 @@ priv fn applyFog(n: ShaderNodes, color: tsl.Node, key: u64) -> tsl.Node {
     tsl.mix(color, n.fogColor, factor)
 }
 // r188 SpriteNodeMaterial.setupPositionView. The third column of the row carries 0.5 - center, see spriteRow().
-priv fn spriteClip(n: ShaderNodes, key: u64) -> tsl.Node {
+priv fn spriteClip(n: ShaderNodes, key: u64, look: Look) -> tsl.Node {
     let p = tsl.positionGeometry
     let scale = tsl.vec2(
         tsl.length(tsl.modelWorldMatrix.element(0u64).xyz()),
         tsl.length(tsl.modelWorldMatrix.element(1u64).xyz()))
-    let mv = tsl.modelViewMatrix.mul(tsl.vec4(tsl.vec3(0.0f64, tsl.float(0.0f64), tsl.float(0.0f64)), tsl.float(1.0f64)))
+    if look.node(N_SCALE) != tsl.NONE { scale = scale.mul(look.node(N_SCALE).toVec2()) }
+    // The row holds the center in its third column, so a place keeps its x and y only.
+    let place = if look.node(N_POSITION) != tsl.NONE { look.node(N_POSITION).toVec3() } else { tsl.vec3(0.0f64) }
+    let mv = tsl.modelViewMatrix.mul(tsl.vec4(place, tsl.float(1.0f64)))
     let sized = if key & V_NO_ATTEN != 0 && key & V_ORTHO == 0 { scale.mul(mv.z().mul(-1.0f64)) } else { scale }
     let aligned = p.xy().add(tsl.modelWorldMatrix.element(2u64).xy()).mul(sized)
     let rotated = tsl.rotate(aligned, n.rotation)
     let viewPos = tsl.vec4(mv.xy().add(rotated), mv.z(), mv.w())
     tsl.cameraProjectionMatrix.mul(viewPos)
+}
+
+// r188 PointsNodeMaterial.setupVertexSprite: a quad with a size in pixels.
+priv fn pointClip(n: ShaderNodes, key: u64, look: Look) -> tsl.Node {
+    let clip = tsl.cameraProjectionMatrix.mul(tsl.modelViewMatrix).mul(tsl.vec4(tsl.positionLocal, tsl.float(1.0f64))).toVar()
+    let size = (if look.node(N_SIZE) != tsl.NONE { look.node(N_SIZE).toVec2() } else { tsl.vec2(n.pointSize) }).mul(tsl.screenDPR())
+    if key & (V_ORTHO | V_NO_ATTEN) == 0 { size = size.mul(n.halfHeight.div(tsl.positionView.z().mul(-1.0f64))) }
+    if look.node(N_SCALE) != tsl.NONE { size = size.mul(look.node(N_SCALE).toVec2()) }
+    let offset = tsl.positionGeometry.xy()
+    if look.node(N_ROTATION) != tsl.NONE { offset = tsl.rotate(offset, look.node(N_ROTATION).toFloat()) }
+    offset = offset.mul(size).div(tsl.vec2(tsl.viewport().z(), tsl.viewport().w()).mul(0.5f64)).mul(clip.w())
+    clip.add(tsl.vec4(offset, tsl.float(0.0f64), tsl.float(0.0f64)))
 }
 
 priv struct WideVertex {

@@ -94,9 +94,21 @@ pub fn property(type: str, name: str = "", placeholderNode: Node = NONE) -> Node
 }
 // A 2D texture with float samples. PRD-015 gives its Texture handle an IntoNode that returns this node.
 pub fn textureSource(id: u32) -> Node { push(Row { op: .Texture, a: id }) }
+// r188 TextureNode.getDefaultUV with the matrix of the texture.
+priv fn defaultUV(source: Node) -> Node {
+    // The place of the texture plus one.
+    let place: u64 = edit { g =>
+        let row = g.rows[source.id.to_u64()]
+        if row.op == Op.Texture && row.a >= APP_TEXTURE && (row.a - APP_TEXTURE).to_u64() < g.textures.len() { (row.a - APP_TEXTURE).to_u64() + 1 } else { 0 }
+    }
+    if place == 0 { return uv() }
+    let channel = edit { g => g.textures[place - 1] }.channel()
+    let matrix = edit { g => g.matrices[place - 1] }
+    matrix.mul(vec3(uv(channel), float(1f64))).xy()
+}
 pub fn texture<T: IntoNode>(value: T, uvNode: Node = NONE, levelNode: Node = NONE, biasNode: Node = NONE) -> Node {
     let source = value.node()
-    let at = if uvNode == NONE { uv() } else { uvNode }
+    let at = if uvNode == NONE { defaultUV(source) } else { uvNode }
     edit { g =>
         let row = g.rows[source.id.to_u64()]
         if row.op != Op.Texture { return g.fail("TSL: texture(): the value is not a texture") }

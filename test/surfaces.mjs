@@ -1,0 +1,253 @@
+// PRD-018: the maps, the state and the nodes of the materials, against r188 on one adapter.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { browser } from './reference/browser.mjs'
+
+const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metalnessMap', 'emissiveMap', 'normalMap', 'normalMap, flat, two sides', 'bumpMap', 'aoMap, lightMap', 'basic aoMap, lightMap', 'alphaTest',
+  'alphaHash', 'displacementMap', 'back side', 'two sides, transparent', 'flatShading', 'additive', 'multiply, premultiplied', 'custom blending', 'no depthTest', 'depthFunc greater', 'stencil', 'no colorWrite',
+  'lambert', 'lambert with maps', 'phong', 'phong with maps', 'toon', 'toon gradientMap', 'normal', 'matcap', 'matcap without map', 'colorNode, uniform', 'positionNode', 'normal, roughness, metalness, emissive nodes',
+  'fragmentNode', 'outputNode', 'texture nodes', 'vertex colors with alpha', 'sprite map', '', 'instanced map', 'phong values change', 'uv1 and texture matrix', 'texture matrix', 'shadow with alphaTest', 'maskNode', 'map and fog',
+  'vertexNode', 'object space normalMap', 'tangents', 'another map', 'map goes away', 'mirrored', 'mirrored back side with shadow',
+  'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
+  'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode']
+const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
+try {
+  execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
+  symlinkSync(resolve('host'), join(root, 'host'))
+  symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
+  await browser(root, async page => {
+    const build = '/node_modules/three/build/three.webgpu.js'
+    await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
+    const failures = [], only = process.env.KIND?.split(',').map(Number)
+    for (const [kind, name] of NAMES.entries()) {
+      if (!name || only && !only.includes(kind)) continue
+      const { share, live, colors, errors, png } = await page.evaluate(compare, kind).catch(error => ({ share: 0, live: 0, colors: 9, errors: [error.message], png: ',' }))
+      console.log(`${String(kind).padStart(2)} ${name.padEnd(44)} ${(share * 100).toFixed(2)}%`)
+      if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, `${kind}.png`), Buffer.from(png.split(',')[1], 'base64')) }
+      if (errors.length) failures.push(`${name}: ${errors.slice(0, 2).join('\n').slice(0, 1500)}`)
+      if (share < 0.995) failures.push(`${name}: ${share}`)
+      if (colors < (kind === 21 ? 1 : 2)) failures.push(`${name}: the picture has ${colors} colors`)
+      if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
+    }
+    assert.deepEqual(failures, [])
+  })
+} finally { rmSync(root, { recursive: true, force: true }) }
+
+// Runs in the page. The share of the values that are the same within two levels of 255 after three pictures.
+async function compare(kind) {
+  const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
+  const { Line2 } = await import('/node_modules/three/examples/jsm/lines/webgpu/Line2.js'), { LineGeometry } = await import('/node_modules/three/examples/jsm/lines/LineGeometry.js')
+  const { executor } = await import('/host/web/gpu/exec.js')
+  const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
+  e.__wasm_call_ctors()
+  const LIMIT = 262144, out = e.blood_alloc(LIMIT * 4, 16), errors = []
+  const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+  device.onuncapturederror = event => errors.push(event.error.message)
+
+  async function ours() {
+    let records = []
+    const exec = executor(device, document.createElement('canvas'), e.memory, (code, payload) => records.push([code, payload.length + 2, ...payload]), text => errors.push(text))
+    const app = e.make(kind)
+    async function draw(...read) {
+      const input = records.flat()
+      records = []
+      if (input.length) new Uint32Array(e.memory.buffer, out).set([0x4e494254, input.length + 2, ...input])
+      if (e.draw(app, ...read, out, LIMIT) !== 16) throw Error('The frame does not fit')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    }
+    await draw(0, 0, 0, 0, 0)
+    await draw(0, 0, 0, 0, 0)
+    await draw(1, 0, 0, 96, 64)
+    let count = 0
+    for (let n = 0; n < 200 && !count; n++) {
+      await device.queue.onSubmittedWorkDone()
+      await new Promise(done => setTimeout(done, 5))
+      await draw(0xffff, 0, 0, 0, 0)
+      count = e.words(app, out, LIMIT)
+    }
+    if (!count) throw Error('No pixels: ' + errors.slice(0, 2).join('\n'))
+    const pixels = new Uint8Array(e.memory.buffer.slice(out, out + count * 4))
+    e.finish(app, out, LIMIT)
+    await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    const live = exec.live()
+    exec.dispose()
+    return { pixels, live }
+  }
+  function texture(kind) {
+    const bytes = []
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      const odd = (x + y) % 2
+      bytes.push(...kind === 0 ? [x * 32, y * 32, odd * 200, odd ? 255 : 90] : kind === 9 ? [x * 29 % 120 + 68, y * 41 % 120 + 68, 220, 255]
+        : [(x * 37 + y * 91 + kind * 53) % 256, (x * 71 + y * 13 + kind * 29) % 256, (x * 17 + y * 57 + kind * 83) % 256, 255])
+    }
+    const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8)
+    t.magFilter = t.minFilter = THREE.LinearFilter
+    t.wrapS = t.wrapT = THREE.RepeatWrapping
+    if (kind === 0) t.colorSpace = THREE.SRGBColorSpace
+    t.needsUpdate = true
+    return t
+  }
+  const uniform = T.uniform(0.5)
+  function transformed() {
+    const map = texture(0)
+    if (kind === 42) map.channel = 1
+    map.repeat.set(2, 1.5)
+    map.offset.set(0.1, 0.2)
+    map.rotation = 0.4
+    return map
+  }
+  function nodes(material, values) { return Object.assign(new THREE[material](), values()) }
+  const { Mesh, DoubleSide } = THREE
+  const basic = p => new THREE.MeshBasicMaterial(p), standard = p => new THREE.MeshStandardMaterial(p), physical = p => new THREE.MeshPhysicalMaterial(p), t = texture
+  const materials = {
+    0: () => basic({ map: t(0) }), 1: () => basic({ map: t(0), alphaMap: t(1), transparent: true, opacity: 0.8, color: 0xffcc88 }),
+    2: () => standard({ map: t(0), roughnessMap: t(1), metalnessMap: t(2), metalness: 0.8, roughness: 0.9 }), 3: () => standard({ color: 0x804020, emissive: 0x4080ff, emissiveIntensity: 0.7, emissiveMap: t(0) }),
+    4: () => standard({ normalMap: t(9), normalScale: new THREE.Vector2(0.8, 1.2), roughness: 0.4 }), 5: () => standard({ normalMap: t(9), flatShading: true, side: DoubleSide }),
+    6: () => standard({ bumpMap: t(3), bumpScale: 2, color: 0xc0a080 }), 7: () => standard({ aoMap: t(1), aoMapIntensity: 0.7, lightMap: t(2), lightMapIntensity: 1.5 }),
+    8: () => basic({ aoMap: t(1), aoMapIntensity: 0.7, lightMap: t(2), lightMapIntensity: 2, color: 0x88ccff }), 9: () => standard({ map: t(0), alphaTest: 0.6, side: DoubleSide }),
+    10: () => basic({ color: 0xff8040, opacity: 0.5, alphaHash: true }), 11: () => standard({ displacementMap: t(4), displacementScale: 0.4, displacementBias: -0.1 }),
+    12: () => standard({ color: 0x60ff60, side: THREE.BackSide }), 13: () => standard({ color: 0x60a0ff, side: DoubleSide, transparent: true, opacity: 0.5 }), 14: () => standard({ color: 0x60a0ff, flatShading: true }),
+    15: () => basic({ color: 0x604020, blending: THREE.AdditiveBlending, depthWrite: false }), 16: () => basic({ color: 0x80a0c0, blending: THREE.MultiplyBlending, premultipliedAlpha: true }),
+    17: () => basic({ color: 0x80a0c0, blending: THREE.CustomBlending, blendEquation: THREE.ReverseSubtractEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, transparent: true, opacity: 0.6 }),
+    18: () => standard({ color: 0xffff00, depthTest: false }), 19: () => standard({ color: 0xffff00, depthFunc: THREE.GreaterDepth }),
+    20: () => basic({ color: 0xff00ff, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc, stencilZPass: THREE.ReplaceStencilOp }), 21: () => basic({ colorWrite: false }),
+    22: () => new THREE.MeshLambertMaterial({ color: 0x60a0ff, emissive: 0x201000 }), 23: () => new THREE.MeshLambertMaterial({ map: t(0), normalMap: t(9), aoMap: t(1), lightMap: t(2) }),
+    24: () => new THREE.MeshPhongMaterial({ color: 0x60a0ff, specular: 0x888888, shininess: 40 }), 25: () => new THREE.MeshPhongMaterial({ map: t(0), specularMap: t(3), bumpMap: t(3), specular: 0xffffff }),
+    26: () => new THREE.MeshToonMaterial({ color: 0x60a0ff }), 27: () => new THREE.MeshToonMaterial({ color: 0x60a0ff, gradientMap: t(5) }), 28: () => new THREE.MeshNormalMaterial(),
+    29: () => new THREE.MeshMatcapMaterial({ matcap: t(0), color: 0xffe0c0 }), 30: () => new THREE.MeshMatcapMaterial({ color: 0xffe0c0 }),
+    31: () => nodes('MeshBasicNodeMaterial', () => ({ colorNode: T.vec4(T.uv(), 0.5, 1).mul(uniform) })),
+    32: () => nodes('MeshStandardNodeMaterial', () => ({ positionNode: T.positionLocal.add(T.normalLocal.mul(T.sin(T.positionLocal.y.mul(9)).mul(0.1))) })),
+    33: () => nodes('MeshStandardNodeMaterial', () => ({ normalNode: T.normalView.add(T.vec3(0.3, 0, 0)).normalize(), roughnessNode: T.uv().x, metalnessNode: T.uv().y, emissiveNode: T.vec3(T.uv().y, 0, 0.2).mul(0.4) })),
+    34: () => nodes('MeshBasicNodeMaterial', () => ({ fragmentNode: T.vec4(T.normalView.mul(0.5).add(0.5), 1) })),
+    35: () => nodes('MeshStandardNodeMaterial', () => ({ outputNode: T.vec4(T.output.xyz.mul(0.5).add(T.vec3(T.uv(), 0).mul(0.5)), 1) })),
+    36: () => nodes('MeshBasicNodeMaterial', () => ({ colorNode: T.texture(t(0)).mul(T.texture(t(1), T.uv().mul(3))) })),
+    37: () => basic({ vertexColors: true, transparent: true, map: t(1) }), 38: () => new THREE.MeshStandardNodeMaterial(), 40: () => standard({ map: t(0) }), 41: () => new THREE.MeshPhongMaterial({ map: t(0) }),
+    42: () => basic({ map: transformed() }), 43: () => basic({ map: transformed() }), 44: () => standard({ map: t(0), alphaTest: 0.6, side: DoubleSide }),
+    45: () => nodes('MeshBasicNodeMaterial', () => ({ maskNode: T.uv().x.greaterThan(0.4) })), 46: () => standard({ map: t(0) }),
+    47: () => nodes('MeshStandardNodeMaterial', () => ({ vertexNode: T.cameraProjectionMatrix.mul(T.modelViewMatrix).mul(T.vec4(T.positionLocal.mul(0.7), 1)) })),
+    48: () => standard({ normalMap: t(9), normalMapType: THREE.ObjectSpaceNormalMap }), 49: () => standard({ normalMap: t(9), roughness: 0.4 }), 50: () => basic({ map: t(0) }), 51: () => basic({ map: t(0) }),
+    52: () => standard({ color: 0x60a0ff }), 53: () => standard({ color: 0x60a0ff, side: THREE.BackSide }),
+    54: () => physical({ color: 0x60a0ff, ior: 1.8, specularIntensity: 0.6, specularColor: 0xff8040, metalness: 0.3, roughness: 0.4 }), 55: () => physical({ color: 0x802010, clearcoat: 0.8, clearcoatRoughness: 0.2, clearcoatNormalMap: t(9), roughness: 0.7 }),
+    56: () => physical({ color: 0x203060, sheen: 1, sheenColor: 0xffa060, sheenRoughness: 0.4 }), 57: () => physical({ color: 0xa0a0a0, iridescence: 1, iridescenceIOR: 1.4, iridescenceThicknessRange: [100, 380], metalness: 0.5, roughness: 0.3 }),
+    58: () => physical({ color: 0xffc080, anisotropy: 0.7, anisotropyRotation: 0.5, metalness: 1, roughness: 0.3 }), 59: () => physical({ color: 0x60a0ff, retroreflectivity: 0.8, roughness: 0.4, metalness: 0.4 }),
+    60: () => physical({ color: 0xc08040, diffuseRoughness: 0.9 }),
+    61: () => physical({ color: 0xc0a080, normalMap: t(9), aoMap: t(1), clearcoat: 0.6, clearcoatRoughness: 0.3, sheen: 0.7, sheenColor: 0x80ff80, iridescence: 0.6, anisotropy: 0.4, retroreflectivity: 0.3, diffuseRoughness: 0.5, metalness: 0.4, roughness: 0.4 }),
+    62: () => nodes('MeshPhysicalNodeMaterial', () => ({ clearcoatNode: T.uv().x, clearcoatRoughnessNode: T.float(0.3), clearcoatNormalNode: T.normalView, sheenNode: T.vec3(0.2, T.uv().y, 0.4), sheenRoughnessNode: T.uv().x.mul(0.5).add(0.3), iridescenceNode: T.uv().y, iridescenceIORNode: T.float(1.5),
+      iridescenceThicknessNode: T.uv().x.mul(300).add(100), iorNode: T.float(1.7), specularIntensityNode: T.float(0.8), specularColorNode: T.vec3(1, 0.7, 0.5), anisotropyNode: T.vec2(0.5, 0.2), diffuseRoughnessNode: T.uv().x, retroreflectivityNode: T.float(0.3), roughnessNode: T.float(0.4) })),
+    63: () => standard({ color: 0x808080 }), 64: () => standard({ color: 0x808080 }), 65: () => standard({ color: 0x808080 }), 66: () => standard({ color: 0x808080 }), 73: () => standard({ color: 0x808080 }),
+    67: () => nodes('MeshStandardNodeMaterial', () => ({ depthNode: T.uv().x.mul(0.2).add(0.8) })),
+    68: () => nodes('MeshStandardNodeMaterial', () => ({ receivedShadowPositionNode: T.positionWorld.add(T.vec3(0.3, 0.2, 0)) })),
+    69: () => nodes('MeshStandardNodeMaterial', () => ({ backdropNode: T.vec3(T.uv(), 0.3), backdropAlphaNode: T.uv().x, roughnessNode: T.float(0.4) })),
+    70: () => nodes('MeshStandardNodeMaterial', () => ({ lights: false, colorNode: T.vec3(T.uv(), 0.3), emissiveNode: T.vec3(0.1, 0, 0.1) })),
+    71: () => nodes('MeshStandardNodeMaterial', () => ({ aoNode: T.uv().x, lightMapNode: T.vec3(T.uv(), 0.3), opacityNode: T.uv().y, alphaTestNode: T.float(0.3) })),
+    72: () => nodes('MeshStandardNodeMaterial', () => ({ geometryNode: T.Fn(() => { T.positionLocal.addAssign(T.vec3(0.3, 0.2, 0)) })() })),
+    76: () => nodes('MeshPhongNodeMaterial', () => ({ specularNode: T.vec3(T.uv(), 0.8), shininessNode: T.uv().x.mul(60).add(5), emissiveNode: T.vec3(0, 0.1, 0) })),
+    77: () => nodes('MeshStandardNodeMaterial', () => ({ alphaTest: 0.5, castShadowNode: T.vec4(0, 0, 0, T.uv().x) })),
+    75: () => nodes('MeshStandardNodeMaterial', () => {
+      const list = T.instancedArray(4, 'vec4')
+      return {
+        geometryNode: T.Fn(() => { list.element(T.instanceIndex).assign(T.vec4(T.instanceIndex.toFloat().div(4), 0.4, 0.2, 1)) })().compute(4),
+        positionNode: T.positionLocal.add(list.element(1).xyz.mul(0.5)), colorNode: list.element(3).xyz
+      }
+    }),
+    74: () => nodes('MeshStandardNodeMaterial', () => ({ castShadowPositionNode: T.positionLocal.mul(0.6), maskShadowNode: T.uv().x.greaterThan(0.3), side: DoubleSide }))
+  }
+  async function theirs() {
+    const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
+    await renderer.init()
+    renderer.setSize(32, 32)
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1.5, 0.1, 20)
+    camera.position.z = 4.5
+    const sun = new THREE.DirectionalLight(0xffffff, 2), lamp = new THREE.PointLight(0xffc080, 12)
+    sun.position.set(2, 3, 4)
+    lamp.position.set(-2, 1, 2)
+    scene.add(sun, lamp, new THREE.AmbientLight(0x8090a0, 0.6))
+    if (kind >= 54) { const sky = new THREE.HemisphereLight(0x80a0ff, 0x604020, 1.5); sky.position.set(0.3, 1, 0.2); scene.add(sky) }
+    const material = materials[kind]()
+    const list = [new THREE.SphereGeometry(0.8, 24, 16), new THREE.BoxGeometry(1, 1, 1), new THREE.PlaneGeometry(1.6, 1.6)].map((geometry, i) => {
+      const { position: p, uv } = geometry.attributes, each = f => Array.from({ length: p.count }, (_, k) => f(k)).flat()
+      if (kind === 42) geometry.setAttribute('uv1', new THREE.Float32BufferAttribute(each(k => [uv.getY(k), uv.getX(k)]), 2))
+      if (kind === 37) geometry.setAttribute('color', new THREE.Float32BufferAttribute(each(k => [p.getX(k) + 0.5, p.getY(k) + 0.5, 0.5, p.getY(k) * 0.5 + 0.5]), 4))
+      if (kind === 49) geometry.computeTangents()
+      const node = kind === 40 ? new THREE.InstancedMesh(geometry, material, 2) : new Mesh(geometry, material)
+      if (kind === 40) {
+        for (let k = 0; k < 2; k++) node.setMatrixAt(k, new THREE.Matrix4().makeTranslation(0, k * 0.8 - 0.4, 0))
+        node.scale.setScalar(0.6)
+      }
+      node.position.set(i * 1.3 - 1.3, i * 0.2 - 0.2, i * -0.5)
+      scene.add(node)
+      return node
+    })
+    if (kind === 38) {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: t(0), color: 0xffe0c0, rotation: 0.3 }))
+      sprite.position.set(0, 0, 1.5)
+      sprite.scale.set(1.5, 1, 1)
+      scene.add(sprite)
+    }
+    if (kind === 52 || kind === 53) for (const node of list) node.scale.x = -1
+    if (kind === 63 || kind === 64) {
+      const m = kind === 63 ? new THREE.SpriteNodeMaterial() : new THREE.PointsNodeMaterial({ size: 0.8, color: 0xffaa40 })
+      m.rotationNode = T.float(0.4)
+      m.scaleNode = T.vec2(1.2, 0.8)
+      if (kind === 63) { m.positionNode = T.vec3(0.2, 0.1, 0); m.colorNode = T.vec4(T.uv(), 0.2, 1) } else m.sizeNode = T.float(0.9)
+      const sprite = new THREE.Sprite(m)
+      sprite.position.set(0, 0, 1.5)
+      scene.add(sprite)
+    }
+    if (kind === 65) {
+      const m = Object.assign(new THREE.LineDashedNodeMaterial({ color: 0xff8040 }), { dashScaleNode: T.float(2), dashSizeNode: T.float(0.3), gapSizeNode: T.float(0.2), offsetNode: T.float(0.1) })
+      const line = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-2, -1, 1, 2, 1, 1, 0, 1.2, 1], 3)), m)
+      line.computeLineDistances()
+      scene.add(line)
+    }
+    if (kind === 73) {
+      const m = Object.assign(new THREE.Line2NodeMaterial({ linewidth: 5, dashed: true }), { lineColorNode: T.vec3(1, 0.5, 0.2), dashScaleNode: T.float(2), dashSizeNode: T.float(0.5), gapSizeNode: T.float(0.3), offsetNode: T.float(0.1) })
+      const line = new Line2(new LineGeometry().setPositions([-2, -1, 1, 2, 1, 1, 0, 1.2, 1]), m)
+      line.computeLineDistances()
+      scene.add(line)
+    }
+    if (kind === 44 || kind === 53 || kind === 66 || kind === 68 || kind === 74 || kind === 77) {
+      renderer.shadowMap.enabled = sun.castShadow = true
+      for (const node of list) node.castShadow = node.receiveShadow = true
+      const floor = new Mesh(new THREE.PlaneGeometry(6, 6), kind === 66 ? new THREE.ShadowMaterial({ color: 0xff2040, opacity: 0.7 }) : standard({ color: 0xcccccc }))
+      floor.position.z = -1.6
+      floor.receiveShadow = true
+      scene.add(floor)
+    }
+    if (kind === 19) { const front = new Mesh(new THREE.PlaneGeometry(2, 1), basic({ color: 0x404040 })); front.position.z = 1.5; scene.add(front) }
+    if (kind === 46) scene.fog = new THREE.Fog(0x4080c0, 3, 7)
+    renderer.setClearColor(0x204060, 1)
+    const target = new THREE.RenderTarget(96, 64, { stencilBuffer: kind === 20 })
+    for (let frame = 1; frame <= 3; frame++) {
+      list.forEach((node, i) => node.rotation.set(0.3 + 0.05 * frame, 0.6 * i - 0.3, 0.1))
+      if (frame === 2) {
+        if (kind === 31) uniform.value = 1
+        if (kind === 50) { material.map = t(3); material.color.set(0x80ff80) }
+        if (kind === 51) { material.map = null; material.side = THREE.BackSide; material.needsUpdate = true }
+        if (kind === 41) { material.shininess = 90; material.specular.set(0xffffff); material.emissive.set(0x200020) }
+      }
+      // r188 draws a shadow map once for each animation frame.
+      await new Promise(requestAnimationFrame)
+      renderer.setRenderTarget(target)
+      renderer.render(scene, camera)
+      renderer.setRenderTarget(null)
+    }
+    const pixels = await renderer.readRenderTargetPixelsAsync(target, 0, 0, 96, 64)
+    target.dispose()
+    await renderer.dispose()
+    return new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength)
+  }
+  const mine = await ours(), other = await theirs()
+  device.destroy()
+  // Ours, r188 and the difference, side by side.
+  const canvas = Object.assign(document.createElement('canvas'), { width: 288, height: 64 }), context = canvas.getContext('2d'), opaque = f => { const list = new Uint8ClampedArray(96 * 64 * 4).map((_, i) => i % 4 === 3 ? 255 : f(i)); return new ImageData(list, 96, 64) }
+  context.putImageData(opaque(i => mine.pixels[i]), 0, 0)
+  context.putImageData(opaque(i => other[i]), 96, 0)
+  context.putImageData(opaque(i => Math.abs(mine.pixels[i] - other[i]) * 8), 192, 0)
+  const seen = new Set()
+  for (let n = 0; n < other.length; n += 4) seen.add(other.slice(n, n + 3).join())
+  return { share: other.length === mine.pixels.length ? other.filter((v, n) => Math.abs(v - mine.pixels[n]) <= 2).length / other.length : 0, live: mine.live, errors, colors: seen.size, png: canvas.toDataURL() }
+}

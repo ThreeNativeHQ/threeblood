@@ -1013,6 +1013,34 @@ for (const [name, program] of Object.entries(programs)) {
   assert.equal(length, expected.length, name)
   total += length
 }
+// The node properties. A classic class has no such field in r188 until the app sets it, and its copy() does not take it.
+const NODE_PROPERTIES = 'colorNode opacityNode alphaTestNode maskNode normalNode positionNode vertexNode fragmentNode outputNode aoNode lightMapNode depthNode backdropNode backdropAlphaNode envNode geometryNode castShadowNode castShadowPositionNode maskShadowNode receivedShadowPositionNode emissiveNode metalnessNode roughnessNode shininessNode specularNode clearcoatNode clearcoatRoughnessNode clearcoatNormalNode sheenNode sheenRoughnessNode iridescenceNode iridescenceIORNode iridescenceThicknessNode specularIntensityNode specularColorNode iorNode transmissionNode thicknessNode attenuationDistanceNode attenuationColorNode dispersionNode anisotropyNode diffuseRoughnessNode retroreflectivityNode thicknessColorNode thicknessDistortionNode thicknessAmbientNode thicknessAttenuationNode thicknessPowerNode thicknessScaleNode offsetNode scatteringNode scatteringEmissiveNode scatteringAnisotropyNode rotationNode scaleNode sizeNode dashScaleNode dashSizeNode gapSizeNode lineColorNode'.split(' ')
+const NODE_KINDS = [...KINDS, 'SpriteMaterial', 'SpriteNodeMaterial', 'PointsMaterial', 'PointsNodeMaterial', 'LineBasicMaterial', 'LineBasicNodeMaterial', 'LineDashedMaterial', 'LineDashedNodeMaterial', 'Line2NodeMaterial']
+for (const [kind, name] of NODE_KINDS.entries()) {
+  const make = () => new THREE[name](), node = THREE.TSL.float(0.5), isNode = make().isNodeMaterial === true
+  if (name === 'Material' || name === 'MeshDepthMaterial') continue
+  for (const [index, property] of NODE_PROPERTIES.entries()) {
+    const m = make()
+    if (isNode && !(property in m)) continue
+    let bits = (m[property] ?? null) === null ? 1 : 0
+    m[property] = node
+    if (m[property] === node) bits |= 2
+    bits |= make().copy(m)[property] === node ? 4 : 8
+    const alone = NODE_PROPERTIES.every(other => other === property || (m[other] ?? null) === null || [other, property].sort().join() === 'colorNode,lineColorNode')
+    m[property] = null
+    if (m[property] === null) bits |= 16
+    if (alone) bits |= 32
+    assert.equal(e.nodeMember(kind, index), bits, `${name}.${property}`)
+    total++
+  }
+  const pendant = isNode ? name : name.replace('Material', 'NodeMaterial'), m = new THREE[pendant]()
+  let bits = m.lights ? 1 : 0
+  m.lights = !m.lights
+  if (m.lights) bits |= 2
+  if ((isNode ? new THREE[name]().copy(m) : new THREE[pendant]()).lights) bits |= 4
+  assert.equal(e.nodeLights(kind), bits, `${name}.lights`)
+  total++
+}
 // The first material of a fresh runtime has row 0: the scene override slot must not read it as empty.
 const fresh = (await WebAssembly.instantiate(wasmModule)).exports
 fresh.__wasm_call_ctors()

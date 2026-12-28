@@ -23,6 +23,8 @@ pub struct Shader {
     fragment: Node = NONE
     // The colors of the attachments after the first one, for a render target with several colors.
     more: Vec<Node> = []
+    // r188 material.depthNode: the depth of the pixel.
+    depth: Node = NONE
     // A vec4 for each invocation, in place of the two stages.
     compute: Node = NONE
     // Blending, depth, target formats and so on. The renderer chooses the bits.
@@ -34,6 +36,10 @@ pub struct Shader {
     side: u32 = 0
     // True for an orthographic camera. r188 reads it while it builds `positionViewDirection`.
     orthographic: bool = false
+    // The maps of the material by their number, two bits for the uv channel of each one, and material.flatShading.
+    maps: u64 = 0
+    channels: u64 = 0
+    flat: bool = false
     // Empty: each attribute has the type that the graph names.
     attributes: Vec<AttributeType> = []
     // PULLED: the words of one vertex.
@@ -81,6 +87,9 @@ pub struct Cache {
     // The side of the material and the camera kind of the shader this walk builds (Shader.side, .orthographic).
     side: u32 = 0
     orthographic: bool = false
+    maps: u64 = 0
+    channels: u64 = 0
+    flat: bool = false
     // The shader has its own clip position (Shader.vertex). The shape has it through the number of that node.
     moved: bool = false
     shapes: Vec<u32> = []
@@ -102,6 +111,15 @@ pub fn Graph.has_attribute(g: Graph, name: u32) -> bool {
     false
 }
 
+// The branch of a choice that depends on the material only, so the other branch has no part in the shader.
+pub fn Graph.pick(g: Graph, row: Row) -> Option<u32> {
+    if row.op != Op.When || row.a < HAS_MAP { return .None }
+    let yes = if row.a == HAS_MAP { (g.cache.maps >> row.d.to_u64()) & 1 == 1 }
+        else if row.a == CHANNEL { (g.cache.channels >> ((row.d >> 2) * 2).to_u64()) & 3 == (row.d & 3).to_u64() }
+        else { g.cache.flat }
+    .Some(if yes { row.b } else { row.c })
+}
+
 priv fn append(mut list: Vec<u32>, words: [u32]) { for w in words { list.push(w) } }
 priv fn slot(mut list: Vec<u32>, id: u32) -> u32 {
     for i: u64 in 0..list.len() { if list[i] == id { return i.to_u32() } }
@@ -120,6 +138,7 @@ priv fn Graph.sees(mut g: Graph, root: u32) {
         let row = g.rows[next.to_u64()]
         let reads = row.reads()
         g.cache.stack.push(next | LEAVE)
+        if g.pick(row) is .Some(only) { if only != 0 { g.cache.stack.push(only) }; continue }
         // The last child goes in first. A block reads its statements, a function its code.
         let start = g.cache.stack.len()
         if reads & 1 != 0 || row.op == Op.Function { g.cache.stack.push(row.a) }
@@ -236,6 +255,7 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
         .Function => for i: u32 in 1..row.d + 1 { g.cache.shape.push(g.rows[(id + i).to_u64()].type) }
         _ => {}
     }
+    if g.pick(row) is .Some(only) { g.refer(only); return }
     if reads & 1 != 0 || row.op == Op.Function { g.refer(row.a) }
     if reads & 2 != 0 || row.op == Op.Function { g.refer(row.b) }
     if reads & 4 != 0 { g.refer(row.c) }
@@ -286,11 +306,14 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     g.cache.side = shader.side
     g.cache.orthographic = shader.orthographic
     g.cache.moved = shader.vertex != NONE
+    g.cache.maps = shader.maps
+    g.cache.channels = shader.channels
+    g.cache.flat = shader.flat
     g.cache.named.clear()
     for a in shader.attributes { g.cache.attributes.push(a) }
 
     let compute = shader.compute != NONE
-    let outputs = [shader.position.id, shader.vertex.id, shader.fragment.id, shader.compute.id]
+    let outputs = [shader.position.id, shader.vertex.id, shader.fragment.id, shader.compute.id, shader.depth.id]
     for id in outputs { g.sees(id) }
     for node in shader.more { g.sees(node.id) }
     if !compute {

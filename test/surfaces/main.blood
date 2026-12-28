@@ -1,0 +1,308 @@
+// The material cases of test/surfaces.mjs. Each one draws a sphere, a box and a plane with one material into a target.
+namespace surfaces_test
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, kind: u32, scene: three.Object3D, camera: three.Object3D, nodes: Vec<three.Object3D>, material: three.Material, target: three.RenderTarget, uniform: tsl.Node, made: Vec<three.Texture>, read: Option<three.ReadbackBuffer> = .None, frames: u32 = 0 }
+
+fn texture(mut made: Vec<three.Texture>, kind: u32) -> three.Texture {
+    let bytes: Vec<u8> = []
+    for y: u32 in 0..8 { for x: u32 in 0..8 {
+        let odd = (x+y)%2
+        let texel: [u32; 4] = if kind == 0 { [x*32, y*32, odd*200, if odd == 1 { 255 } else { 90 }] }
+            else if kind == 9 { [x*29%120+68, y*41%120+68, 220, 255] }
+            else { [(x*37+y*91+kind*53)%256, (x*71+y*13+kind*29)%256, (x*17+y*57+kind*83)%256, 255] }
+        for v in texel { bytes.push(v.to_u8()) }
+    } }
+    let t = three.DataTexture.new(.Some(bytes.view_of()), 8, 8)
+    t.magFilter = three.LinearFilter
+    t.minFilter = three.LinearFilter
+    t.wrapS = three.RepeatWrapping
+    t.wrapT = three.RepeatWrapping
+    if kind == 0 { t.colorSpace = three.SRGBColorSpace }
+    t.needsUpdate = true
+    made.push(t)
+    t
+}
+fn materialOf(mut made: Vec<three.Texture>, kind: u32, uniform: tsl.Node) -> three.Material {
+    if kind == 0 { return three.MeshBasicMaterial.new(.{ map: texture(mut made, 0) }) }
+    if kind == 1 { return three.MeshBasicMaterial.new(.{ map: texture(mut made, 0), alphaMap: texture(mut made, 1), transparent: true, opacity: 0.8, color: 0xffcc88 }) }
+    if kind == 2 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0), roughnessMap: texture(mut made, 1), metalnessMap: texture(mut made, 2), metalness: 0.8, roughness: 0.9 }) }
+    if kind == 3 { return three.MeshStandardMaterial.new(.{ color: 0x804020, emissive: 0x4080ff, emissiveIntensity: 0.7, emissiveMap: texture(mut made, 0) }) }
+    if kind == 4 { return three.MeshStandardMaterial.new(.{ normalMap: texture(mut made, 9), normalScale: three.Vector2 { x: 0.8, y: 1.2 }, roughness: 0.4 }) }
+    if kind == 5 { return three.MeshStandardMaterial.new(.{ normalMap: texture(mut made, 9), flatShading: true, side: three.DoubleSide }) }
+    if kind == 6 { return three.MeshStandardMaterial.new(.{ bumpMap: texture(mut made, 3), bumpScale: 2.0, color: 0xc0a080 }) }
+    if kind == 7 { return three.MeshStandardMaterial.new(.{ aoMap: texture(mut made, 1), aoMapIntensity: 0.7, lightMap: texture(mut made, 2), lightMapIntensity: 1.5 }) }
+    if kind == 8 { return three.MeshBasicMaterial.new(.{ aoMap: texture(mut made, 1), aoMapIntensity: 0.7, lightMap: texture(mut made, 2), lightMapIntensity: 2.0, color: 0x88ccff }) }
+    if kind == 9 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0), alphaTest: 0.6, side: three.DoubleSide }) }
+    if kind == 10 { return three.MeshBasicMaterial.new(.{ color: 0xff8040, opacity: 0.5, alphaHash: true }) }
+    if kind == 11 { return three.MeshStandardMaterial.new(.{ displacementMap: texture(mut made, 4), displacementScale: 0.4, displacementBias: -0.1 }) }
+    if kind == 12 { return three.MeshStandardMaterial.new(.{ color: 0x60ff60, side: three.BackSide }) }
+    if kind == 13 { return three.MeshStandardMaterial.new(.{ color: 0x60a0ff, side: three.DoubleSide, transparent: true, opacity: 0.5 }) }
+    if kind == 14 { return three.MeshStandardMaterial.new(.{ color: 0x60a0ff, flatShading: true }) }
+    if kind == 15 { return three.MeshBasicMaterial.new(.{ color: 0x604020, blending: three.AdditiveBlending, depthWrite: false }) }
+    if kind == 16 { return three.MeshBasicMaterial.new(.{ color: 0x80a0c0, blending: three.MultiplyBlending, premultipliedAlpha: true }) }
+    if kind == 17 { return three.MeshBasicMaterial.new(.{ color: 0x80a0c0, blending: three.CustomBlending, blendEquation: three.ReverseSubtractEquation, blendSrc: three.SrcAlphaFactor, blendDst: three.OneFactor, transparent: true, opacity: 0.6 }) }
+    if kind == 18 { return three.MeshStandardMaterial.new(.{ color: 0xffff00, depthTest: false }) }
+    if kind == 19 { return three.MeshStandardMaterial.new(.{ color: 0xffff00, depthFunc: three.GreaterDepth }) }
+    if kind == 20 { return three.MeshBasicMaterial.new(.{ color: 0xff00ff, stencilWrite: true, stencilRef: 1, stencilFunc: three.NotEqualStencilFunc, stencilZPass: three.ReplaceStencilOp }) }
+    if kind == 21 { return three.MeshBasicMaterial.new(.{ colorWrite: false }) }
+    if kind == 22 { return three.MeshLambertMaterial.new(.{ color: 0x60a0ff, emissive: 0x201000 }) }
+    if kind == 23 { return three.MeshLambertMaterial.new(.{ map: texture(mut made, 0), normalMap: texture(mut made, 9), aoMap: texture(mut made, 1), lightMap: texture(mut made, 2) }) }
+    if kind == 24 { return three.MeshPhongMaterial.new(.{ color: 0x60a0ff, specular: 0x888888, shininess: 40.0 }) }
+    if kind == 25 { return three.MeshPhongMaterial.new(.{ map: texture(mut made, 0), specularMap: texture(mut made, 3), bumpMap: texture(mut made, 3), specular: 0xffffff }) }
+    if kind == 26 { return three.MeshToonMaterial.new(.{ color: 0x60a0ff }) }
+    if kind == 27 { return three.MeshToonMaterial.new(.{ color: 0x60a0ff, gradientMap: texture(mut made, 5) }) }
+    if kind == 28 { return three.MeshNormalMaterial.new() }
+    if kind == 29 { return three.MeshMatcapMaterial.new(.{ matcap: texture(mut made, 0), color: 0xffe0c0 }) }
+    if kind == 30 { return three.MeshMatcapMaterial.new(.{ color: 0xffe0c0 }) }
+    if kind == 41 { return three.MeshPhongMaterial.new(.{ map: texture(mut made, 0) }) }
+    if kind == 42 || kind == 43 {
+        let map = texture(mut made, 0)
+        if kind == 42 { map.channel = 1 }
+        map.repeat.set(2.0, 1.5)
+        map.offset.set(0.1, 0.2)
+        map.rotation = 0.4
+        return three.MeshBasicMaterial.new(.{ map })
+    }
+    if kind == 44 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0), alphaTest: 0.6, side: three.DoubleSide }) }
+    if kind == 46 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0) }) }
+    if kind == 48 { return three.MeshStandardMaterial.new(.{ normalMap: texture(mut made, 9), normalMapType: three.ObjectSpaceNormalMap }) }
+    if kind == 49 { return three.MeshStandardMaterial.new(.{ normalMap: texture(mut made, 9), roughness: 0.4 }) }
+    if kind == 37 { return three.MeshBasicMaterial.new(.{ vertexColors: true, transparent: true, map: texture(mut made, 1) }) }
+    if kind == 40 { return three.MeshStandardMaterial.new(.{ map: texture(mut made, 0) }) }
+    if kind == 50 || kind == 51 { return three.MeshBasicMaterial.new(.{ map: texture(mut made, 0) }) }
+    if kind == 52 { return three.MeshStandardMaterial.new(.{ color: 0x60a0ff }) }
+    if kind == 53 { return three.MeshStandardMaterial.new(.{ color: 0x60a0ff, side: three.BackSide }) }
+    if kind == 54 { return three.MeshPhysicalMaterial.new(.{ color: 0x60a0ff, ior: 1.8, specularIntensity: 0.6, specularColor: 0xff8040, metalness: 0.3, roughness: 0.4 }) }
+    if kind == 55 { return three.MeshPhysicalMaterial.new(.{ color: 0x802010, clearcoat: 0.8, clearcoatRoughness: 0.2, clearcoatNormalMap: texture(mut made, 9), roughness: 0.7 }) }
+    if kind == 56 { return three.MeshPhysicalMaterial.new(.{ color: 0x203060, sheen: 1.0, sheenColor: 0xffa060, sheenRoughness: 0.4 }) }
+    if kind == 57 { return three.MeshPhysicalMaterial.new(.{ color: 0xa0a0a0, iridescence: 1.0, iridescenceIOR: 1.4, iridescenceThicknessRange: [100.0, 380.0], metalness: 0.5, roughness: 0.3 }) }
+    if kind == 58 { return three.MeshPhysicalMaterial.new(.{ color: 0xffc080, anisotropy: 0.7, anisotropyRotation: 0.5, metalness: 1.0, roughness: 0.3 }) }
+    if kind == 59 { return three.MeshPhysicalMaterial.new(.{ color: 0x60a0ff, retroreflectivity: 0.8, roughness: 0.4, metalness: 0.4 }) }
+    if kind == 60 { return three.MeshPhysicalMaterial.new(.{ color: 0xc08040, diffuseRoughness: 0.9 }) }
+    if kind == 61 {
+        return three.MeshPhysicalMaterial.new(.{ color: 0xc0a080, normalMap: texture(mut made, 9), aoMap: texture(mut made, 1), clearcoat: 0.6, clearcoatRoughness: 0.3, sheen: 0.7, sheenColor: 0x80ff80
+            iridescence: 0.6, anisotropy: 0.4, retroreflectivity: 0.3, diffuseRoughness: 0.5, metalness: 0.4, roughness: 0.4 })
+    }
+    if kind == 62 {
+        let p = three.MeshPhysicalNodeMaterial.new()
+        p.clearcoatNode = tsl.uv().x()
+        p.clearcoatRoughnessNode = tsl.float(0.3f64)
+        p.clearcoatNormalNode = tsl.normalView
+        p.sheenNode = tsl.vec3(0.2f64, tsl.uv().y(), tsl.float(0.4f64))
+        p.sheenRoughnessNode = tsl.uv().x().mul(0.5f64).add(0.3f64)
+        p.iridescenceNode = tsl.uv().y()
+        p.iridescenceIORNode = tsl.float(1.5f64)
+        p.iridescenceThicknessNode = tsl.uv().x().mul(300f64).add(100f64)
+        p.iorNode = tsl.float(1.7f64)
+        p.specularIntensityNode = tsl.float(0.8f64)
+        p.specularColorNode = tsl.vec3(1f64, tsl.float(0.7f64), tsl.float(0.5f64))
+        p.anisotropyNode = tsl.vec2(0.5f64, tsl.float(0.2f64))
+        p.diffuseRoughnessNode = tsl.uv().x()
+        p.retroreflectivityNode = tsl.float(0.3f64)
+        p.roughnessNode = tsl.float(0.4f64)
+        return p
+    }
+    if kind == 63 || kind == 64 || kind == 65 || kind == 66 || kind == 73 { return three.MeshStandardMaterial.new(.{ color: 0x808080 }) }
+    if kind == 76 {
+        return three.MeshPhongNodeMaterial.new(.{
+            specularNode: tsl.vec3(tsl.uv(), tsl.float(0.8f64)), shininessNode: tsl.uv().x().mul(60f64).add(5f64),
+            emissiveNode: tsl.vec3(0f64, tsl.float(0.1f64), tsl.float(0f64))
+        })
+    }
+    if kind == 77 {
+        let m = three.MeshStandardNodeMaterial.new()
+        m.alphaTest = 0.5
+        m.castShadowNode = tsl.vec4(0f64, tsl.float(0f64), tsl.float(0f64), tsl.uv().x())
+        return m
+    }
+    let m = if kind == 31 || kind == 36 || kind == 34 || kind == 45 { three.MeshBasicNodeMaterial.new() } else { three.MeshStandardNodeMaterial.new() }
+    if kind == 31 { m.colorNode = tsl.vec4(tsl.uv(), tsl.float(0.5f64), tsl.float(1f64)).mul(uniform) }
+    if kind == 32 { m.positionNode = tsl.positionLocal.add(tsl.normalLocal.mul(tsl.sin(tsl.positionLocal.y().mul(9f64)).mul(0.1f64))) }
+    if kind == 33 {
+        m.normalNode = tsl.normalView.add(tsl.vec3(0.3f64, tsl.float(0f64), tsl.float(0f64))).normalize()
+        m.roughnessNode = tsl.uv().x()
+        m.metalnessNode = tsl.uv().y()
+        m.emissiveNode = tsl.vec3(tsl.uv().y(), tsl.float(0f64), tsl.float(0.2f64)).mul(0.4f64)
+    }
+    if kind == 34 { m.fragmentNode = tsl.vec4(tsl.normalView.mul(0.5f64).add(0.5f64), tsl.float(1f64)) }
+    if kind == 35 { m.outputNode = tsl.vec4(tsl.output.xyz().mul(0.5f64).add(tsl.vec3(tsl.uv(), tsl.float(0f64)).mul(0.5f64)), tsl.float(1f64)) }
+    if kind == 36 { m.colorNode = tsl.texture(texture(mut made, 0)).mul(tsl.texture(texture(mut made, 1), tsl.uv().mul(3f64))) }
+    if kind == 67 { m.depthNode = tsl.uv().x().mul(0.2f64).add(0.8f64) }
+    if kind == 68 { m.receivedShadowPositionNode = tsl.positionWorld.add(tsl.vec3(0.3f64, tsl.float(0.2f64), tsl.float(0f64))) }
+    if kind == 69 {
+        m.backdropNode = tsl.vec3(tsl.uv(), tsl.float(0.3f64))
+        m.backdropAlphaNode = tsl.uv().x()
+        m.roughnessNode = tsl.float(0.4f64)
+    }
+    if kind == 70 {
+        m.lights = false
+        m.colorNode = tsl.vec3(tsl.uv(), tsl.float(0.3f64))
+        m.emissiveNode = tsl.vec3(0.1f64, tsl.float(0f64), tsl.float(0.1f64))
+    }
+    if kind == 71 {
+        m.aoNode = tsl.uv().x()
+        m.lightMapNode = tsl.vec3(tsl.uv(), tsl.float(0.3f64))
+        m.opacityNode = tsl.uv().y()
+        m.alphaTestNode = tsl.float(0.3f64)
+    }
+    if kind == 72 { m.geometryNode = tsl.Fn({ _ => { tsl.positionLocal.addAssign(tsl.vec3(0.3f64, tsl.float(0.2f64), tsl.float(0f64))) } }).call() }
+    if kind == 75 {
+        let list = tsl.instancedArray(4u32, "vec4")
+        let i = tsl.instanceIndex
+        m.geometryNode = tsl.Fn({ _ => { let _ = list.element(i).assign(tsl.vec4(i.toFloat().div(4f64), tsl.float(0.4f64), tsl.float(0.2f64), tsl.float(1f64))) } }).call().compute(4u32)
+        m.positionNode = tsl.positionLocal.add(list.element(1u32).xyz().mul(0.5f64))
+        m.colorNode = list.element(3u32).xyz()
+    }
+    if kind == 74 {
+        m.castShadowPositionNode = tsl.positionLocal.mul(0.6f64)
+        m.maskShadowNode = tsl.uv().x().greaterThan(0.3f64)
+        m.side = three.DoubleSide
+    }
+    if kind == 45 { m.maskNode = tsl.uv().x().greaterThan(0.4f64) }
+    if kind == 47 { m.vertexNode = tsl.cameraProjectionMatrix.mul(tsl.modelViewMatrix).mul(tsl.vec4(tsl.positionLocal.mul(0.7f64), tsl.float(1f64))) }
+    m
+}
+@export("make")
+pub fn make(kind: u32) -> u64 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(32.0, 32.0)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 1.5, 0.1, 20.0)
+    camera.position.z = 4.5
+    let sun = three.DirectionalLight.new(0xffffff, 2.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    let lamp = three.PointLight.new(0xffc080, 12.0)
+    lamp.position.set(-2.0, 1.0, 2.0)
+    scene.add(sun)
+    scene.add(lamp)
+    scene.add(three.AmbientLight.new(0x8090a0, 0.6))
+    if kind >= 54 {
+        let sky = three.HemisphereLight.new(0x80a0ff, 0x604020, 1.5)
+        sky.position.set(0.3, 1.0, 0.2)
+        scene.add(sky)
+    }
+    let uniform = tsl.uniform(0.5f64)
+    let made: Vec<three.Texture> = []
+    let material = materialOf(mut made, kind, uniform)
+    let shapes = [three.SphereGeometry.new(0.8, 24.0, 16.0), three.BoxGeometry.new(1.0, 1.0, 1.0), three.PlaneGeometry.new(1.6, 1.6)]
+    let nodes: Vec<three.Object3D> = []
+    for i: u64 in 0..3 {
+        let geometry = shapes[i]
+        if kind == 42 && geometry.getAttribute("uv") is .Some(uv) {
+            let values: Vec<f32> = []
+            for k: u32 in 0..uv.count.to_u32() { values.push(uv.getY(k.to_f64()).to_f32()); values.push(uv.getX(k.to_f64()).to_f32()) }
+            geometry.setAttribute("uv1", three.Float32BufferAttribute.new(values, 2.0))
+        }
+        if kind == 37 && geometry.getAttribute("position") is .Some(p) {
+            let values: Vec<f32> = []
+            for k: u32 in 0..p.count.to_u32() { for v in [p.getX(k.to_f64())+0.5, p.getY(k.to_f64())+0.5, 0.5, p.getY(k.to_f64())*0.5+0.5] { values.push(v.to_f32()) } }
+            geometry.setAttribute("color", three.Float32BufferAttribute.new(values, 4.0))
+        }
+        if kind == 49 { geometry.computeTangents() }
+        let node = if kind == 40 { three.InstancedMesh.new(geometry, material, 2) } else { three.Mesh.new(geometry, material) }
+        if kind == 40 {
+            for k: u32 in 0..2 { node.setMatrixAt(k, three.Matrix4.new().makeTranslation(0.0, k.to_f64()*0.8-0.4, 0.0)) }
+            node.scale.setScalar(0.6)
+        }
+        node.position.set(i.to_f64()*1.3-1.3, i.to_f64()*0.2-0.2, i.to_f64()*-0.5)
+        scene.add(node)
+        nodes.push(node)
+    }
+    if kind == 38 {
+        let sprite = three.Sprite.new(three.SpriteMaterial.new(.{ map: texture(mut made, 0), color: 0xffe0c0, rotation: 0.3 }))
+        sprite.position.set(0.0, 0.0, 1.5)
+        sprite.scale.set(1.5, 1.0, 1.0)
+        scene.add(sprite)
+    }
+    if kind == 52 || kind == 53 { for node in nodes { node.scale.x = -1.0 } }
+    if kind == 63 || kind == 64 {
+        let m = if kind == 63 { three.SpriteNodeMaterial.new() } else { three.PointsNodeMaterial.new(.{ size: 0.8, color: 0xffaa40 }) }
+        m.rotationNode = tsl.float(0.4f64)
+        m.scaleNode = tsl.vec2(1.2f64, tsl.float(0.8f64))
+        if kind == 63 {
+            m.positionNode = tsl.vec3(0.2f64, tsl.float(0.1f64), tsl.float(0f64))
+            m.colorNode = tsl.vec4(tsl.uv(), tsl.float(0.2f64), tsl.float(1f64))
+        } else { m.sizeNode = tsl.float(0.9f64) }
+        let sprite = three.Sprite.new(m)
+        sprite.position.set(0.0, 0.0, 1.5)
+        scene.add(sprite)
+    }
+    if kind == 65 || kind == 73 {
+        let m = if kind == 65 { three.LineDashedNodeMaterial.new(.{ color: 0xff8040 }) } else { three.Line2NodeMaterial.new(.{ linewidth: 5.0, dashed: true }) }
+        m.dashScaleNode = tsl.float(2f64)
+        m.dashSizeNode = tsl.float(if kind == 65 { 0.3f64 } else { 0.5 })
+        m.gapSizeNode = tsl.float(if kind == 65 { 0.2f64 } else { 0.3 })
+        m.offsetNode = tsl.float(0.1f64)
+        let points: Vec<f32> = [-2.0, -1.0, 1.0, 2.0, 1.0, 1.0, 0.0, 1.2, 1.0]
+        let line = if kind == 65 {
+            three.Line.new(three.BufferGeometry.new().setAttribute("position", three.Float32BufferAttribute.new(points, 3.0)), m)
+        } else {
+            m.lineColorNode = tsl.vec3(1f64, tsl.float(0.5f64), tsl.float(0.2f64))
+            three.Line2.new(three.LineGeometry.new().setPositions(points), m)
+        }
+        line.computeLineDistances()
+        scene.add(line)
+    }
+    if kind == 44 || kind == 53 || kind == 66 || kind == 68 || kind == 74 || kind == 77 {
+        renderer.shadowMap.enabled = true
+        sun.castShadow = true
+        for node in nodes { node.castShadow = true; node.receiveShadow = true }
+        let floor = three.Mesh.new(three.PlaneGeometry.new(6.0, 6.0), if kind == 66 { three.ShadowMaterial.new(.{ color: 0xff2040, opacity: 0.7 }) } else { three.MeshStandardMaterial.new(.{ color: 0xcccccc }) })
+        floor.position.z = -1.6
+        floor.receiveShadow = true
+        scene.add(floor)
+    }
+    if kind == 19 {
+        let front = three.Mesh.new(three.PlaneGeometry.new(2.0, 1.0), three.MeshBasicMaterial.new(.{ color: 0x404040 }))
+        front.position.z = 1.5
+        scene.add(front)
+    }
+    if kind == 46 { scene.fog = three.Fog.new(0x4080c0, 3.0, 7.0) }
+    renderer.setClearColor(0x204060, 1.0)
+    let target = three.RenderTarget.new(96, 64, .{ stencilBuffer: kind == 20 })
+    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, scene, camera, nodes, material, target, uniform, made }))
+}
+fn picture(mut a: App) {
+    a.frames += 1
+    for i: u64 in 0..3 { a.nodes[i].rotation.set(0.3+0.05*a.frames.to_f64(), 0.6*i.to_f64()-0.3, 0.1) }
+    // Changes after the first picture.
+    if a.frames == 2 {
+        if a.kind == 31 { a.uniform.value = 1f64 }
+        if a.kind == 50 { a.material.map = texture(mut a.made, 3); a.material.color.set(0x80ff80) }
+        if a.kind == 51 { a.material.map = null; a.material.side = three.BackSide; a.material.needsUpdate = true }
+        if a.kind == 41 { a.material.shininess = 90.0; a.material.specular.set(0xffffff); a.material.emissive.set(0x200020) }
+    }
+    a.renderer.setRenderTarget(a.target)
+    a.renderer.render(a.scene, a.camera)
+    a.renderer.setRenderTarget(null)
+}
+@export("draw")
+pub fn draw(app: u64, read: u32, x: u32, y: u32, width: u32, height: u32, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        if read != 0xffff { picture(mut a) }
+        if read != 0 && read != 0xffff { a.read = .Some(a.renderer.readRenderTargetPixelsAsync(a.target, x, y, width, height, (read & 255)-1, read >> 8)) }
+        a.renderer.flush(mut out)
+    } }
+}
+@export("words")
+pub fn words(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let read = a.read ?? return 0
+        let got = read.buffer() ?? return 0
+        for i: u64 in 0..got.len() { out[i] = got[i] }
+        read.dispose()
+        a.read = .None
+        got.len().to_u32()
+    } }
+}
+@export("finish")
+pub fn finish(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        for t in a.made { t.dispose() }
+        a.target.dispose()
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
+}

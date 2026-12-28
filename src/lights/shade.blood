@@ -11,7 +11,9 @@ priv const S_VSM: u32 = 3
 
 priv const PER_PI: f64 = 0.3183098861837907
 
-priv fn lightRow(at: tsl.Node, offset: u32 = 0) -> tsl.Node { tsl.storageRow(tsl.VEC4, 0).element(if offset == 0 { at } else { at.add(tsl.uint(offset)) }) }
+// The storage key of the light rows, which no buffer of an app has.
+priv const LIGHT_STORAGE: u32 = 0xffffffff
+priv fn lightRow(at: tsl.Node, offset: u32 = 0) -> tsl.Node { tsl.storageRow(tsl.VEC4, LIGHT_STORAGE).element(if offset == 0 { at } else { at.add(tsl.uint(offset)) }) }
 priv fn number(value: u32) -> tsl.Node { tsl.uint(value) }
 priv fn toWorld(direction: tsl.Node) -> tsl.Node { tsl.normalize(tsl.vec4(direction, tsl.float(0f64)).mul(tsl.cameraViewMatrix).xyz()) }
 priv fn length3(v: tsl.Node) -> tsl.Node { tsl.math("length", tsl.FLOATS, tsl.FLOAT, v) }
@@ -20,7 +22,7 @@ priv fn step3(low: tsl.Node, high: tsl.Node, x: tsl.Node) -> tsl.Node { tsl.math
 priv fn upTo(start: tsl.Node, end: tsl.Node) -> tsl.LoopRange { tsl.LoopRange { start, end, type: "uint", condition: "<" } }
 
 // The surface values that all lights use.
-priv struct Surface { normal: tsl.Node, view: tsl.Node, roughness: tsl.Node, dotNV: tsl.Node, diffuse: tsl.Node, specular: tsl.Node, compensation: tsl.Node }
+priv struct Surface { normal: tsl.Node, view: tsl.Node, roughness: tsl.Node, dotNV: tsl.Node, diffuse: tsl.Node, specular: tsl.Node, f90: tsl.Node }
 
 // ---------- shadows ----------
 // What the shadow code of one shader shares: the header rows, and the angle of the filter.
@@ -183,23 +185,120 @@ priv fn rectTable(table: tsl.Node, uv: tsl.Node) -> tsl.Node {
 }
 
 // ---------- the light loop ----------
-priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32) -> tsl.Node { tsl.Fn({ _ => lightLoop(n, color, mode) }).call() }
-priv fn lightLoop(n: ShaderNodes, base: tsl.Node, mode: u32) -> tsl.Node {
-    let color = base.toVar()
-    let normal = tsl.normalView.toVar()
-    let slope = dpdx(normal).abs().max(dpdy(normal).abs()).toVar()
-    let roughness = n.roughness.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64).toVar()
-    let f90 = tsl.float(1f64)
-    let dielectric = tsl.vec3(0.04f64)
-    let specular = tsl.mix(dielectric, color, n.metalness).toVar()
-    let diffuse = color.mul(oneMinus(n.metalness)).toVar()
+// What a light model reads. `smooth` is the normal of the geometry. NONE stands for no occlusion and no light map.
+struct Lit {
+    model: u32 = 1, color: tsl.Node, normal: tsl.Node, smooth: tsl.Node = tsl.NONE, occlusion: tsl.Node = tsl.NONE, baked: tsl.Node = tsl.NONE
+    roughness: tsl.Node = tsl.NONE, metalness: tsl.Node = tsl.NONE
+    specular: tsl.Node = tsl.NONE, shininess: tsl.Node = tsl.NONE, strength: tsl.Node = tsl.NONE
+    // MeshPhysicalMaterial: the LOOK_ flags of its layers, the reflectance of the dielectric, and the normal of the clearcoat.
+    features: u32 = 0, f0: tsl.Node = tsl.NONE, f90: tsl.Node = tsl.NONE, coat: tsl.Node = tsl.NONE
+    // receivedShadowPositionNode, and backdropNode with backdropAlphaNode, which take the place of the diffuse light.
+    place: tsl.Node = tsl.NONE, backdrop: tsl.Node = tsl.NONE, backdropAlpha: tsl.Node = tsl.NONE
+}
+priv fn backed(l: Lit, light: tsl.Node) -> tsl.Node {
+    if l.backdrop == tsl.NONE { light } else if l.backdropAlpha == tsl.NONE { l.backdrop.toVec3() } else { tsl.mix(light, l.backdrop.toVec3(), l.backdropAlpha.toFloat()) }
+}
+priv fn shadowScope(mode: u32, position: tsl.Node, normalWorld: tsl.Node) -> ShadowScope {
+    let counts = lightRow(number(1)).toVar()
+    let pixel = tsl.edit { g => { let a = g.name("frag_coord"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC4 }) } }
+    // r188 interleavedGradientNoise.
+    let phi = if mode == S_NONE { tsl.float(0f64) } else { fract(fract(tsl.dot(pixel.xy(), tsl.vec2(0.06711056f64, tsl.float(0.00583715f64)))).mul(52.9829189f64)).mul(6.28318530718f64).toVar() }
+    ShadowScope { mode, first: tsl.uint(counts.y()).toVar(), half: counts.z(), scale: lightRow(number(2)).x(), phi, place: position, normal: normalWorld }
+}
+// r188 ShadowMaskModel: the shadows of all lights, also of those behind the surface.
+priv fn shadowMask(normal: tsl.Node, place: tsl.Node, mode: u32) -> tsl.Node {
+    let mask = tsl.float(1f64).toVar()
+    if mode == S_NONE { return mask }
+    let scope = shadowScope(mode, place.toVar(), toWorld(normal).toVar())
+    tsl.Loop(upTo(tsl.uint(lightRow(number(0)).w()), tsl.uint(lightRow(number(1)).x()))) { i =>
+        let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
+        let kind = tsl.uint(lightRow(row).w()).toVar()
+        let record = lightRow(row, 1).w().toVar()
+        // A projector light always has a record, and it is a shadow only when the light casts one.
+        tsl.If(kind.equal(number(K_PROJECTOR)).and(lightRow(row, 3).w().equal(0f64))) { => record.assign(-1f64) }
+        tsl.If(record.greaterThanEqual(0f64)) { => mask.mulAssign(shadowOf(scope, kind, row, record)) }
+    }
+    mask
+}
+// r188 getRoughness.
+priv fn realRoughness(roughness: tsl.Node, slope: tsl.Node) -> tsl.Node { roughness.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64) }
+// How a surface reflects the sky: the direction in the world, its change over a pixel, and the width of the lobe.
+priv struct Mirror { along: tsl.Node, dx: tsl.Node, dy: tsl.Node, lobe: tsl.Node }
+priv fn mirrorAt(from: tsl.Node, normal: tsl.Node, alpha: tsl.Node) -> Mirror {
+    let along = toWorld(tsl.normalize(tsl.mix(from, normal, alpha.mul(alpha)))).toVar()
+    Mirror { along, dx: dpdx(along).toVar(), dy: dpdy(along).toVar(), lobe: alpha.mul(2f64).div(alpha.add(1f64)).toVar() }
+}
+priv fn reflected(view: tsl.Node, normal: tsl.Node) -> tsl.Node { tsl.math("reflect", tsl.FLOATS, 0, view.mul(-1f64), normal) }
+// The light of a hemisphere light along a mirror.
+priv fn skyAlong(m: Mirror, up: tsl.Node, sky: tsl.Node, ground: tsl.Node) -> tsl.Node {
+    let dotRL = tsl.dot(m.along, up).toVar()
+    let pixel = length3(tsl.vec2(tsl.dot(m.dx, up), tsl.dot(m.dy, up))).mul(0.5f64).toVar()
+    let width = m.lobe.mul(m.lobe).mul(oneMinus(dotRL.mul(dotRL))).toVar()
+    let high = dotRL.add(pixel).toVar()
+    let low = dotRL.sub(pixel).toVar()
+    let weight = dotRL.div(high.mul(high).add(width).sqrt().add(low.mul(low).add(width).sqrt()).max(2e-4f64)).add(0.5f64).clamp()
+    tsl.mix(ground, sky, weight).mul(PER_PI)
+}
+// r188 computeSpecularOcclusion.
+priv fn occludedMirror(occlusion: tsl.Node, dotNV: tsl.Node, roughness: tsl.Node) -> tsl.Node {
+    let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
+    occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
+}
+priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32) -> tsl.Node {
+    tsl.Fn({ _ => lightLoop(Lit { color, normal: tsl.normalView, roughness: n.roughness, metalness: n.metalness }, mode).add(n.emissive) }).call()
+}
+// r188 getGradientIrradiance.
+priv fn gradient(normal: tsl.Node, toward: tsl.Node) -> tsl.Node {
+    let x = tsl.dot(normal, toward).mul(0.5f64).add(0.5f64).toVar()
+    let wide = tsl.fwidth(x).mul(0.5f64)
+    let steps = scene.mapTexture(M_GRADIENT_MAP, scene.mapMatrix(M_GRADIENT_MAP, tsl.vec2(x, tsl.float(0f64))), tsl.float(0f64)).x()
+    scene.withMap(M_GRADIENT_MAP, steps, tsl.mix(tsl.float(0.7f64), tsl.float(1f64), step3(tsl.sub(0.7f64, wide), wide.add(0.7f64), x)))
+}
+priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
+    let physical = l.model == L_PHYSICAL
+    let color = l.color.toVar()
+    let normal = l.normal.toVar()
+    let smooth = if l.smooth == tsl.NONE { normal } else { l.smooth.toVar() }
+    let slope = if physical { dpdx(smooth).abs().max(dpdy(smooth).abs()).toVar() } else { normal }
+    let roughness = if physical { realRoughness(l.roughness, slope).toVar() } else { tsl.float(1f64) }
+    let features = l.features
+    let f90 = if l.f90 == tsl.NONE { tsl.float(1f64) } else { l.f90 }
+    let dielectric = if l.f0 == tsl.NONE { tsl.vec3(0.04f64) } else { l.f0 }
+    let specular = if physical { tsl.mix(dielectric, color, l.metalness).toVar() } else { l.specular }
+    let diffuse = if physical { color.mul(oneMinus(l.metalness)).toVar() } else { color }
     let place = tsl.positionView.toVar()
     let view = tsl.normalize(tsl.varying(tsl.positionView.mul(-1f64))).toVar()
     let dotNV = normal.dot(view).clamp().toVar()
-    let dfg = tsl.DFGLUT(tsl.DFGLUTArgs { roughness, dotNV }).toVar()
-    let compensation = specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64).toVar()
+    let dfg = if physical { tsl.DFGLUT(tsl.DFGLUTArgs { roughness, dotNV }).toVar() } else { tsl.NONE }
+    let compensation = if physical { specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64).toVar() } else { tsl.NONE }
     let alpha = roughness.mul(roughness).toVar()
-    let surface = Surface { normal, view, roughness, dotNV, diffuse, specular, compensation }
+    // The layers of r188 PhysicalLightingModel.start.
+    let film = tsl.NONE
+    let dielectricF0 = dielectric
+    let metallicF0 = color
+    if features & LOOK_IRIDESCENCE != 0 {
+        let first = thinFilm(dotNV, dielectric).toVar()
+        let second = thinFilm(dotNV, color).toVar()
+        film = tsl.mix(first, second, l.metalness).toVar()
+        dielectricF0 = tsl.mix(dielectric, unschlick(first, dotNV), tsl.iridescence()).toVar()
+        metallicF0 = tsl.mix(color, unschlick(second, dotNV), tsl.iridescence()).toVar()
+    }
+    let sheenLight = tsl.NONE
+    let viewAlbedo = tsl.NONE
+    if features & LOOK_SHEEN != 0 {
+        sheenLight = tsl.vec3(0f64).toVar()
+        viewAlbedo = sheenAlbedo(dotNV).toVar()
+    }
+    let coated = features & LOOK_CLEARCOAT != 0
+    let coat = if coated { l.coat.toVar() } else { normal }
+    let coatRoughness = if coated { realRoughness(tsl.clearcoatRoughness(), slope).toVar() } else { roughness }
+    let coatAlpha = if coated { coatRoughness.mul(coatRoughness).toVar() } else { alpha }
+    let coatNV = if coated { coat.dot(view).clamp().toVar() } else { dotNV }
+    let coatLight = if coated { tsl.vec3(0f64).toVar() } else { tsl.NONE }
+    let coatSurface = Surface { normal: coat, view, roughness: coatRoughness, dotNV: coatNV, diffuse: tsl.NONE, specular: tsl.vec3(0.04f64), f90: tsl.float(1f64) }
+    let retro = if features & LOOK_RETRO != 0 { tsl.retroreflectivity().clamp().toVar() } else { tsl.NONE }
+    let back = if features & LOOK_RETRO != 0 { reflected(view, normal).toVar() } else { tsl.NONE }
+    let surface = Surface { normal, view, roughness, dotNV, diffuse, specular, f90 }
 
     let ambient = lightRow(number(0)).toVar()
     let counts = lightRow(number(1)).toVar()
@@ -207,35 +306,32 @@ priv fn lightLoop(n: ShaderNodes, base: tsl.Node, mode: u32) -> tsl.Node {
     let hemispheres = tsl.uint(ambient.w()).toVar()
     let irradiance = ambient.xyz().toVar()
     let radiance = irradiance.mul(PER_PI).toVar()
+    let coatRadiance = if coated { radiance.toVar() } else { radiance }
     let position = tsl.positionWorld.toVar()
     let normalWorld = toWorld(normal).toVar()
     let result = tsl.vec3(0f64).toVar()
 
     tsl.If(hemispheres.greaterThan(number(0))) { =>
-        let along = toWorld(tsl.normalize(tsl.mix(tsl.math("reflect", tsl.FLOATS, 0, view.mul(-1f64), normal), normal, alpha.mul(alpha)))).toVar()
-        let dx = dpdx(along).toVar()
-        let dy = dpdy(along).toVar()
-        let lobe = alpha.mul(2f64).div(alpha.add(1f64)).toVar()
+        let bent = if features & LOOK_ANISOTROPY != 0 { bentNormal(normal, view, roughness).toVar() } else { normal }
+        let mirror = mirrorAt(reflected(view, bent), bent, alpha)
+        let returned = if retro != tsl.NONE { mirrorAt(view, bent, alpha) } else { mirror }
+        let coatMirror = if coated { mirrorAt(reflected(view, coat), coat, coatAlpha) } else { mirror }
         tsl.Loop(upTo(number(0), hemispheres)) { i =>
             let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
             let sky = lightRow(row).xyz().toVar()
             let up = lightRow(row, 1).xyz().toVar()
             let ground = lightRow(row, 2).xyz().toVar()
             irradiance.addAssign(tsl.mix(ground, sky, tsl.dot(normalWorld, up).mul(0.5f64).add(0.5f64)))
-            let dotRL = tsl.dot(along, up).toVar()
-            let pixel = length3(tsl.vec2(tsl.dot(dx, up), tsl.dot(dy, up))).mul(0.5f64).toVar()
-            let width = lobe.mul(lobe).mul(oneMinus(dotRL.mul(dotRL))).toVar()
-            let high = dotRL.add(pixel).toVar()
-            let low = dotRL.sub(pixel).toVar()
-            let weight = dotRL.div(high.mul(high).add(width).sqrt().add(low.mul(low).add(width).sqrt()).max(2e-4f64)).add(0.5f64).clamp()
-            radiance.addAssign(tsl.mix(ground, sky, weight).mul(PER_PI))
+            let seen = skyAlong(mirror, up, sky, ground)
+            if retro != tsl.NONE { seen = tsl.mix(seen, skyAlong(returned, up, sky, ground), retro) }
+            radiance.addAssign(seen)
+            if coated { coatRadiance.addAssign(skyAlong(coatMirror, up, sky, ground)) } else { radiance }
         }
     }
 
-    // r188 interleavedGradientNoise.
-    let pixel = tsl.edit { g => { let a = g.name("frag_coord"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC4 }) } }
-    let phi = if mode == S_NONE { tsl.float(0f64) } else { fract(fract(tsl.dot(pixel.xy(), tsl.vec2(0.06711056f64, tsl.float(0.00583715f64)))).mul(52.9829189f64)).mul(6.28318530718f64).toVar() }
-    let scope = ShadowScope { mode, first: tsl.uint(counts.y()).toVar(), half: counts.z(), scale: grid.x(), phi, place: position, normal: normalWorld }
+    let scope = shadowScope(mode, if l.place == tsl.NONE { position } else { l.place.toVec3().toVar() }, normalWorld)
+    // A backdrop takes the place of the diffuse light, so that light has its own sum.
+    let matteSum = if l.backdrop == tsl.NONE { result } else { tsl.vec3(0f64).toVar() }
     tsl.Loop(upTo(hemispheres, tsl.uint(counts.x()))) { i =>
         let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
         let first = lightRow(row).toVar()
@@ -248,7 +344,9 @@ priv fn lightLoop(n: ShaderNodes, base: tsl.Node, mode: u32) -> tsl.Node {
             let fourth = lightRow(row, 3).toVar()
             let away = third.xyz().sub(place).toVar()
             tsl.If(kind.equal(number(K_RECT))) { =>
-                rectLight(surface, light, away, fourth.xyz(), toward, tsl.uint(grid.y()), result)
+                // Only the physical model has a rectangle light in r188.
+                if physical { rectLight(surface, light, away, fourth.xyz(), toward, tsl.uint(grid.y()), result, matteSum) }
+                if coated { rectLight(coatSurface, light, away, fourth.xyz(), toward, tsl.uint(grid.y()), coatLight, coatLight) }
                 light.assign(tsl.vec3(0f64))
             }.Else { =>
                 let distance = length3(away).toVar()
@@ -274,37 +372,95 @@ priv fn lightLoop(n: ShaderNodes, base: tsl.Node, mode: u32) -> tsl.Node {
                 light.assign(light.mul(fall))
             }
         }
-        let dotNL = normal.dot(toward).clamp().toVar()
-        tsl.If(dotNL.greaterThan(0f64).and(tsl.dot(light.abs(), tsl.vec3(1f64)).greaterThan(0f64))) { =>
+        let dotNL = if l.model == L_TOON { gradient(normal, toward).toVar() } else { normal.dot(toward).clamp().toVar() }
+        // A clearcoat has a normal of its own, so it can have light where the surface below has none.
+        let reached = dotNL.greaterThan(0f64)
+        if coated { reached = reached.or(coat.dot(toward).greaterThan(0f64)) }
+        tsl.If(reached.and(tsl.dot(light.abs(), tsl.vec3(1f64)).greaterThan(0f64))) { =>
             if mode != S_NONE { tsl.If(second.w().greaterThanEqual(0f64)) { => light.assign(light.mul(shadowOf(scope, kind, row, second.w()))) } }
+            if !physical {
+                matteSum.addAssign(light.mul(dotNL).mul(diffuse.mul(PER_PI)))
+                if l.model == L_PHONG {
+                    let half = tsl.normalize(toward.add(view)).toVar()
+                    let power = l.shininess.mul(0.5f64).add(1f64).mul(PER_PI).mul(normal.dot(half).clamp().pow(l.shininess))
+                    result.addAssign(light.mul(dotNL).mul(schlick(specular, f90, view.dot(half).clamp())).mul(power.mul(0.25f64)).mul(l.strength))
+                } else { result }
+            } else {
             let half = tsl.normalize(toward.add(view)).toVar()
             let dotVH = view.dot(half).clamp().toVar()
-            let dotNH = normal.dot(half).clamp().toVar()
-            let lobe = schlick(specular, f90, dotVH).mul(visibility(alpha, dotNL, dotNV)).mul(distribution(alpha, dotNH))
-            let spread = diffuse.mul(PER_PI).mul(oneMinus(schlick(dielectric, f90, dotVH)))
-            result.addAssign(light.mul(dotNL).mul(spread.add(lobe.mul(compensation))))
+            let arriving = light.mul(dotNL).toVar()
+            if sheenLight != tsl.NONE {
+                sheenLight.addAssign(arriving.mul(sheenLobe(normal, half, dotNL, dotNV)))
+                arriving.mulAssign(belowSheen(viewAlbedo.max(sheenAlbedo(dotNL))))
+            }
+            if coated {
+                let coatNL = coat.dot(toward).clamp().toVar()
+                coatLight.addAssign(light.mul(coatNL).mul(schlick(tsl.vec3(0.04f64), tsl.float(1f64), dotVH)).mul(visibility(coatAlpha, coatNL, coatNV)).mul(distribution(coatAlpha, coat.dot(half).clamp())))
+            }
+            let fresnel = schlick(specular, f90, dotVH)
+            if film != tsl.NONE { fresnel = tsl.mix(fresnel, film, tsl.iridescence()) }
+            let lobe = fresnel.mul(lobeOf(features, alpha, normal, toward, view, half, dotNL, dotNV))
+            let kept = schlick(dielectric, f90, dotVH)
+            if retro != tsl.NONE {
+                let turned = tsl.normalize(toward.add(back)).toVar()
+                let dotBH = back.dot(turned).clamp().toVar()
+                let other = schlick(specular, f90, dotBH)
+                if film != tsl.NONE { other = tsl.mix(other, film, tsl.iridescence()) }
+                lobe = tsl.mix(lobe, other.mul(lobeOf(features, alpha, normal, toward, back, turned, dotNL, normal.dot(back).clamp().toVar())), retro)
+                kept = tsl.mix(kept, schlick(dielectric, f90, dotBH), retro)
+            }
+            let matte = if features & LOOK_ROUGH_DIFFUSE != 0 { roughDiffuse(color, toward, view, dotNL, dotNV).mul(oneMinus(l.metalness)) } else { diffuse.mul(PER_PI) }
+            if l.backdrop == tsl.NONE { result.addAssign(arriving.mul(matte.mul(oneMinus(kept)).add(lobe.mul(compensation)))) }
+            else {
+                matteSum.addAssign(arriving.mul(matte).mul(oneMinus(kept)))
+                result.addAssign(arriving.mul(lobe).mul(compensation))
+            }
+            }
         }
     }
 
-    let total = scattering(dielectric, f90, dfg).toVar()
-    let occlusion = tsl.float(1f64)
-    let indirectDiffuse = irradiance.mul(bounce(occlusion, diffuse)).mul(diffuse.mul(PER_PI)).mul(oneMinus(total))
-    let mixed = tsl.mix(total, scattering(color, f90, dfg), n.metalness)
-    let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
-    let specularOcclusion = occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
-    let indirectSpecular = radiance.mul(mixed).mul(bounce(specularOcclusion, specular))
-    result.add(indirectDiffuse).add(indirectSpecular).max(0f64)
+    if l.baked != tsl.NONE { irradiance.addAssign(l.baked.toVec3()) }
+    let occlusion = if l.occlusion == tsl.NONE { tsl.float(1f64) } else { l.occlusion }
+    if !physical {
+        let ambientPart = irradiance.mul(occlusion).mul(diffuse.mul(PER_PI))
+        return if l.backdrop == tsl.NONE { result.add(ambientPart) } else { result.add(backed(l, matteSum.add(ambientPart))) }
+    }
+    let total = scattering(dielectricF0, f90, dfg).toVar()
+    let matte = if features & LOOK_ROUGH_DIFFUSE != 0 { roughDiffuseAlbedo(color, dotNV).mul(oneMinus(l.metalness)) } else { diffuse }
+    let indirect = irradiance.mul(bounce(occlusion, diffuse)).mul(matte.mul(PER_PI)).mul(oneMinus(total))
+    let mixed = tsl.mix(total, scattering(metallicF0, f90, dfg), l.metalness)
+    // The sheen takes its part of both sums before the backdrop.
+    if l.backdrop != tsl.NONE {
+        if sheenLight != tsl.NONE { indirect = indirect.mul(belowSheen(viewAlbedo)) }
+        matteSum.addAssign(indirect)
+        indirect = tsl.vec3(0f64)
+    }
+    indirect = indirect.add(radiance.mul(mixed).mul(bounce(occludedMirror(occlusion, dotNV, roughness), specular)))
+    if sheenLight != tsl.NONE {
+        sheenLight.addAssign(irradiance.mul(occlusion).mul(tsl.sheen()).mul(viewAlbedo).mul(PER_PI))
+        indirect = indirect.mul(belowSheen(viewAlbedo))
+    }
+    let all = if l.backdrop == tsl.NONE { result.add(indirect) } else { result.add(indirect).add(backed(l, matteSum)) }
+    if coated {
+        let table = tsl.DFGLUT(tsl.DFGLUTArgs { roughness: coatRoughness, dotNV: coatNV }).toVar()
+        coatLight.addAssign(coatRadiance.mul(table.x().mul(0.04f64).add(table.y())).mul(occludedMirror(occlusion, coatNV, coatRoughness)))
+        let hidden = schlick(tsl.float(0.04f64), tsl.float(1f64), coatNV).mul(tsl.clearcoat())
+        all = all.mul(oneMinus(hidden)).add(coatLight.mul(tsl.clearcoat()))
+    }
+    if sheenLight != tsl.NONE { all = all.add(sheenLight) }
+    all.max(0f64)
 }
 // r188 PhysicalLightingModel.directRectArea. `away` goes from the place to the center.
-priv fn rectLight(s: Surface, light: tsl.Node, away: tsl.Node, halfWidth: tsl.Node, halfHeight: tsl.Node, table: tsl.Node, result: tsl.Node) {
+priv fn rectLight(s: Surface, light: tsl.Node, away: tsl.Node, halfWidth: tsl.Node, halfHeight: tsl.Node, table: tsl.Node, result: tsl.Node, matteSum: tsl.Node) {
     let corners = [away.add(halfWidth).sub(halfHeight).toVar(), away.sub(halfWidth).sub(halfHeight).toVar(), away.sub(halfWidth).add(halfHeight).toVar(), away.add(halfWidth).add(halfHeight).toVar()]
     // The light shines to one side only.
     let _ = tsl.If(tsl.dot(tsl.cross(halfWidth, halfHeight), away).greaterThanEqual(0f64)) { =>
         let uv = tsl.vec2(s.roughness, oneMinus(s.dotNV).sqrt()).mul(63f64).toVar()
         let t1 = rectTable(table, uv).toVar()
         let t2 = rectTable(table.add(number(RECT_TABLE)), uv).toVar()
-        let fresnel = s.specular.mul(t2.x()).add(oneMinus(s.specular).mul(t2.y()))
+        let fresnel = s.specular.mul(t2.x()).add(s.f90.sub(s.specular).mul(t2.y()))
         result.addAssign(light.mul(fresnel).mul(rectFactor(s, corners, .Some(t1))))
-        result.addAssign(light.mul(s.diffuse).mul(rectFactor(s, corners, .None)))
+        // A clearcoat has no diffuse part.
+        if s.diffuse != tsl.NONE { matteSum.addAssign(light.mul(s.diffuse).mul(rectFactor(s, corners, .None))) } else { result }
     }
 }

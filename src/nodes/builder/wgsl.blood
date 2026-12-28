@@ -402,6 +402,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
             0
         }
         .When => {
+            if g.pick(row) is .Some(only) { return g.type_of(b, only) }
             let yes = g.type_of(b, row.b)
             let no = g.type_of(b, row.c)
             if yes == 0 || yes != no { b.fail("when(): cannot choose between ${type_name(yes)} and ${type_name(no)}") }
@@ -637,6 +638,7 @@ priv fn Builder.group_text(mut b: Builder, group: u32, stage: u32) -> str {
 
 // The answer to Op.When: what r188 reads from its builder while it generates code.
 priv fn Graph.holds(g: Graph, stage: u32, row: Row) -> bool {
+    if g.pick(row) is .Some(only) { return only == row.b }
     if row.a == VERTEX_STAGE { return stage == VERTEX }
     if row.a == HAS_ATTRIBUTE { return g.has_attribute(row.d) }
     if row.a == BACK_SIDE { return g.cache.side == 1 }
@@ -1372,7 +1374,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if shader.fragment != NONE {
             g.prelude(mut b, mut s, [shader.fragment.id], 0)
             let value = g.expression(mut b, mut s, shader.fragment.id, VEC4)
-            if shader.more.len() == 0 { s.line("return $value;") }
+            if shader.more.len() == 0 && shader.depth == NONE { s.line("return $value;") }
             else {
                 // In order: a later color can read `output`, which the first one writes.
                 s.line("var colors : FragmentOutput;")
@@ -1384,13 +1386,19 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
                     let next = g.expression(mut b, mut s, id, VEC4)
                     s.line("colors.m${i+1} = $next;")
                 }
+                if shader.depth != NONE {
+                    g.prelude(mut b, mut s, [shader.depth.id], 0)
+                    let far = g.expression(mut b, mut s, shader.depth.id, FLOAT)
+                    s.line("colors.depth = $far;")
+                }
                 s.line("return colors;")
             }
         }
         let fragment_code = std.bytes.Bytes.new()
-        if shader.more.len() != 0 {
+        if shader.more.len() != 0 || shader.depth != NONE {
             fragment_code.push_str("struct FragmentOutput {\n")
             for i: u64 in 0..shader.more.len()+1 { fragment_code.push_str("\t@location($i) m$i : vec4<f32>,\n") }
+            if shader.depth != NONE { fragment_code.push_str("\t@builtin(frag_depth) depth : f32,\n") }
             fragment_code.push_str("};\n")
         }
         fragment_code.push_str("@fragment\nfn fragmentMain(")
@@ -1407,7 +1415,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if b.frag_coord { inputs.push("@builtin(position) fragCoord : vec4<f32>") }
         if b.front_facing { inputs.push("@builtin(front_facing) frontFacing : bool") }
         for i: u64 in 0..inputs.len() { if i > 0 { fragment_code.push_str(", ") }; fragment_code.push_str(inputs[i]) }
-        fragment_code.push_str(if shader.more.len() == 0 { ") -> @location(0) vec4<f32> {\n" } else { ") -> FragmentOutput {\n" })
+        fragment_code.push_str(if shader.more.len() == 0 && shader.depth == NONE { ") -> @location(0) vec4<f32> {\n" } else { ") -> FragmentOutput {\n" })
         if b.row_in_fragment { fragment_code.push_str("\trow = rowIn;\n") }
         if b.material_in_fragment { fragment_code.push_str("\tmaterial = materialIn;\n") }
         s.finish(mut fragment_code)

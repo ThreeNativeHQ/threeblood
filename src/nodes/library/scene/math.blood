@@ -67,13 +67,15 @@ pub fn m3identity() -> tsl.Value { let v = tsl.Value { type: tsl.MAT3 }; for i: 
 // scene input and bits 16 and up hold its index; Row.d stays the version that a write counts up. PRD-003
 // writes them; a test writes them the same way.
 priv fn scene_mark(index: u32) -> u32 { 16 | index << 16 }
+// The index of the input that a node is, or 0.
+pub fn inputOf(node: u32) -> u32 { tsl.edit { g => { let row = g.rows[node.to_u64()]; if row.op == tsl.Op.Uniform && row.flags & 16 != 0 { row.flags >> 16 } else { 0 } } } }
 pub fn shared(index: u32, v: tsl.Value, group: u32) -> tsl.Node {
     tsl.edit { g =>
-        for i: u64 in 0..g.rows.len() {
-            let row = g.rows[i]
-            if row.op == tsl.Op.Uniform && row.flags == scene_mark(index) { return tsl.Node.at(i.to_u32()) }
-        }
+        let at = index.to_u64()
+        while g.marks.len() <= at { g.marks.push(0) }
+        if g.marks[at] != 0 { return tsl.Node.at(g.marks[at]) }
         let node = g.uniform(v, group)
+        g.marks[at] = node.index()
         g.rows[node.index().to_u64()].flags = scene_mark(index)
         node
     }

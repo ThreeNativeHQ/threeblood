@@ -34,13 +34,13 @@ struct OptIntRow { name: str, get: fn(three.Material) -> Option<u32>, set: fn(th
 struct ColorRow { name: str, get: fn(three.Material) -> three.ColorRef, set: fn(three.Material, three.Color) -> () }
 struct Vec2Row { name: str, get: fn(three.Material) -> three.Vector2Ref, set: fn(three.Material, three.Vector2) -> () }
 struct EulerRow { name: str, get: fn(three.Material) -> three.RotationRef, set: fn(three.Material, three.Euler) -> () }
-struct MapRow { name: str, get: fn(three.Material) -> Option<three.TextureRef>, set: fn(three.Material, Option<three.TextureRef>) -> () }
+struct MapRow { name: str, get: fn(three.Material) -> Option<three.Texture>, set: fn(three.Material, Option<three.Texture>) -> () }
 struct TextRow { name: str, get: fn(three.Material) -> str, set: fn(three.Material, str) -> () }
 struct OptTextRow { name: str, get: fn(three.Material) -> Option<str>, set: fn(three.Material, Option<str>) -> () }
 struct JsonRow { name: str, get: fn(three.Material) -> std.json.Value, set: fn(three.Material, std.json.Value) -> () }
 struct OptJsonRow { name: str, get: fn(three.Material) -> Option<std.json.Value>, set: fn(three.Material, Option<std.json.Value>) -> () }
 struct PlanesRow { name: str, get: fn(three.Material) -> Option<Vec<three.ClipPlane>>, set: fn(three.Material, Option<Vec<three.ClipPlane>>) -> () }
-struct TupleRow { name: str, get: fn(three.Material) -> (f64, f64), set: fn(three.Material, (f64, f64)) -> () }
+struct TupleRow { name: str, get: fn(three.Material) -> [f64; 2], set: fn(three.Material, [f64; 2]) -> () }
 struct ComputedRow { name: str, get: fn(three.Material) -> f64 }
 priv fn computedId(m: three.Material) -> f64 { m.id().to_f64() }
 priv fn computedIsMaterial(m: three.Material) -> f64 { if m.isMaterial() { 1.0 } else { 0.0 } }
@@ -300,7 +300,8 @@ priv fn selectors(mut t: Trace, kind: u32, depth: u32) {
 }
 
 @export("openKind")
-pub fn openKind(kind: u32) {
+pub fn openKind(kind: u32) { openHeld(kind) }
+fn openHeld(kind: u32) {
     if kind == 0 { hold(three.Material.new()) } else
     if kind == 1 { hold(three.NodeMaterial.new()) } else
     if kind == 2 { hold(three.MeshBasicMaterial.new()) } else
@@ -461,7 +462,7 @@ pub fn readMember(group: u32, member: u32, mut out: [f64]) -> u64 {
     if group == 4 { let rows = colorRows(); let f = rows[member].get; let c = f(m); out[0] = c.r(); out[1] = c.g(); out[2] = c.b(); return 3 }
     if group == 5 { let rows = vec2Rows(); let f = rows[member].get; let v = f(m); out[0] = v.x(); out[1] = v.y(); return 2 }
     if group == 6 { let rows = eulerRows(); let f = rows[member].get; let e = f(m); out[0] = e.x(); out[1] = e.y(); out[2] = e.z(); out[3] = orderNumber(e.order()); return 4 }
-    if group == 7 { let rows = mapRows(); let f = rows[member].get; if f(m) is .Some(t) { out[0] = t.at().to_f64() } else { out[0] = 0.0 }; return 1 }
+    if group == 7 { let rows = mapRows(); let f = rows[member].get; out[0] = if f(m) is .Some(_) { 1.0 } else { 0.0 }; return 1 }
     if group == 12 { let rows = planesRows(); let f = rows[member].get;
         if f(m) is .Some(list) {
             out[0] = (list.len() + 1).to_f64()
@@ -476,7 +477,7 @@ pub fn readMember(group: u32, member: u32, mut out: [f64]) -> u64 {
         out[0] = 0.0
         return 1
     }
-    if group == 13 { let rows = tupleRows(); let f = rows[member].get; let pair = f(m); out[0] = pair.0; out[1] = pair.1; return 2 }
+    if group == 13 { let rows = tupleRows(); let f = rows[member].get; let pair = f(m); out[0] = pair[0]; out[1] = pair[1]; return 2 }
     if group == 14 { let rows = computedRows(); let f = rows[member].get; out[0] = f(m); return 1 }
     0
 }
@@ -492,7 +493,7 @@ pub fn writeMember(group: u32, member: u32, values: [f64]) {
     else if group == 5 { let rows = vec2Rows(); let f = rows[member].set; f(m, three.Vector2 { x: values[0], y: values[1] }) }
     else if group == 6 { let rows = eulerRows(); let f = rows[member].set; f(m, three.Euler { x: values[0], y: values[1], z: values[2], order: orderName(values[3].to_u32()) }) }
     else if group == 7 { let rows = mapRows(); let f = rows[member].set;
-        if values[0] == 0.0 { f(m, .None) } else { f(m, .Some(three.TextureRef.new(values[0].to_u64()))) }
+        if values[0] == 0.0 { f(m, .None) } else { f(m, .Some(three.Texture.new())) }
     }
     else if group == 12 { let rows = planesRows(); let f = rows[member].set
         if values[0] == 0.0 { f(m, .None) }
@@ -505,7 +506,7 @@ pub fn writeMember(group: u32, member: u32, values: [f64]) {
             f(m, .Some(planes))
         }
     }
-    else if group == 13 { let rows = tupleRows(); let f = rows[member].set; f(m, (values[0], values[1])) }
+    else if group == 13 { let rows = tupleRows(); let f = rows[member].set; f(m, [values[0], values[1]]) }
 }
 
 priv fn putText(mut out: [f64], status: f64, s: str) -> u64 {
@@ -566,7 +567,7 @@ pub fn newParams(mut out: [f64]) -> u64 {
     let planes: Vec<three.ClipPlane> = Vec.new()
     planes.push(three.ClipPlane { normalX: 0.0, normalY: 1.0, normalZ: 0.0, constant: 5.0 })
     let m = three.MeshStandardMaterial.new(.{
-        color: 0x336699, roughness: 0.35, metalness: 0.7, map: three.TextureRef.new(9),
+        color: 0x336699, roughness: 0.35, metalness: 0.7, map: three.Texture.new(),
         normalScale: three.Vector2 { x: 2.0, y: 3.0 },
         envMapRotation: three.Euler { x: 0.1, y: 0.2, z: 0.3, order: "YXZ" },
         opacity: 0.8, transparent: true, side: 2, alphaTest: 0.4, emissive: 0x112233,
@@ -683,7 +684,7 @@ pub fn copyAndClone(mut out: [f64]) -> u64 {
         iridescenceThicknessMinimum: 120.0, iridescenceThicknessMaximum: 350.0,
         normalScale: three.Vector2 { x: 1.5, y: 2.5 },
         envMapRotation: three.Euler { x: 0.1, y: 0.2, z: 0.6, order: "ZYX" },
-        map: three.TextureRef.new(4), name: "source", precision: "mediump", userData: ud,
+        map: three.Texture.new(), name: "source", precision: "mediump", userData: ud,
         clippingPlanes: planes, alphaTest: 0.3, opacity: 0.9, transparent: true, side: 2,
         flatShading: true, anisotropy: 0.25
     })
@@ -878,7 +879,7 @@ pub fn clearMaps(mut out: [f64]) -> u64 {
     planes.push(three.ClipPlane { normalX: 0.0, normalY: 1.0, normalZ: 0.0, constant: 5.0 })
     let df = parseJson("{\"X\":\"1\"}")
     let m = three.MeshStandardMaterial.new(.{
-        map: three.TextureRef.new(3), roughness: 0.5, opacity: 0.25, shadowSide: 2,
+        map: three.Texture.new(), roughness: 0.5, opacity: 0.25, shadowSide: 2,
         precision: "highp", clippingPlanes: planes, defines: df
     })
     m.setValues(.{ map: null, shadowSide: null, precision: null, clippingPlanes: null, defines: null })
@@ -888,13 +889,14 @@ pub fn clearMaps(mut out: [f64]) -> u64 {
     if m.clippingPlanes() is .Some(list) { number(mut t, list.len().to_f64()) } else { number(mut t, -1.0) }
     if m.defines() is .Some(_) { number(mut t, 1.0) } else { number(mut t, 0.0) }
     number(mut t, m.roughness()); number(mut t, m.opacity())
-    m.setValues(.{ map: three.TextureRef.new(4), shadowSide: 1, precision: "mediump" })
-    number(mut t, if m.map() is .Some(tex) { if tex.at() == 4 { 1.0 } else { 2.0 } } else { 0.0 })
+    let picture = three.Texture.new()
+    m.setValues(.{ map: picture, shadowSide: 1, precision: "mediump" })
+    number(mut t, if m.map() is .Some(tex) { if tex == picture { 1.0 } else { 2.0 } } else { 0.0 })
     if m.shadowSide() is .Some(v) { number(mut t, v.to_f64()) } else { number(mut t, -1.0) }
     if m.precision() is .Some(p) { text(mut t, p) } else { text(mut t, "") }
     // Blood's own .None means "not given": it leaves a populated field alone, unlike null.
     m.setValues(.{ map: .None, shadowSide: .None, precision: .None })
-    number(mut t, if m.map() is .Some(tex) { if tex.at() == 4 { 1.0 } else { 2.0 } } else { 0.0 })
+    number(mut t, if m.map() is .Some(tex) { if tex == picture { 1.0 } else { 2.0 } } else { 0.0 })
     if m.shadowSide() is .Some(v) { number(mut t, v.to_f64()) } else { number(mut t, -1.0) }
     if m.precision() is .Some(p) { text(mut t, p) } else { text(mut t, "") }
     // An explicit null in one field clears it and leaves the others.
@@ -961,4 +963,119 @@ pub fn crossCopy(mut out: [f64]) -> u64 {
     number(mut t, c3.r()); number(mut t, c3.g()); number(mut t, c3.b())
     number(mut t, toNode.roughness()); number(mut t, toNode.opacity())
     written(mut t, mut out)
+}
+
+// The node properties of a material. Bit 0: null at the start. 1: it holds the node. 2: copy() took it. 3: copy() did not
+// take it. 4: null again. 5: the other properties stay null.
+fn openNodes(kind: u32) -> three.Material {
+    if kind == 23 { return three.SpriteMaterial.new() }
+    if kind == 24 { return three.SpriteNodeMaterial.new() }
+    if kind == 25 { return three.PointsMaterial.new() }
+    if kind == 26 { return three.PointsNodeMaterial.new() }
+    if kind == 27 { return three.LineBasicMaterial.new() }
+    if kind == 28 { return three.LineBasicNodeMaterial.new() }
+    if kind == 29 { return three.LineDashedMaterial.new() }
+    if kind == 30 { return three.LineDashedNodeMaterial.new() }
+    if kind == 31 { return three.Line2NodeMaterial.new() }
+    openHeld(kind)
+    current()
+}
+struct NodeRow { name: str, get: fn(three.Material) -> Option<tsl.Node>, set: fn(three.Material, Option<tsl.Node>) -> () }
+fn nodeRows() -> Vec<NodeRow> {
+    let rows: Vec<NodeRow> = []
+    rows.push(NodeRow { name: "colorNode", get: three.Material.colorNode, set: three.Material.setColorNode })
+    rows.push(NodeRow { name: "opacityNode", get: three.Material.opacityNode, set: three.Material.setOpacityNode })
+    rows.push(NodeRow { name: "alphaTestNode", get: three.Material.alphaTestNode, set: three.Material.setAlphaTestNode })
+    rows.push(NodeRow { name: "maskNode", get: three.Material.maskNode, set: three.Material.setMaskNode })
+    rows.push(NodeRow { name: "normalNode", get: three.Material.normalNode, set: three.Material.setNormalNode })
+    rows.push(NodeRow { name: "positionNode", get: three.Material.positionNode, set: three.Material.setPositionNode })
+    rows.push(NodeRow { name: "vertexNode", get: three.Material.vertexNode, set: three.Material.setVertexNode })
+    rows.push(NodeRow { name: "fragmentNode", get: three.Material.fragmentNode, set: three.Material.setFragmentNode })
+    rows.push(NodeRow { name: "outputNode", get: three.Material.outputNode, set: three.Material.setOutputNode })
+    rows.push(NodeRow { name: "aoNode", get: three.Material.aoNode, set: three.Material.setAoNode })
+    rows.push(NodeRow { name: "lightMapNode", get: three.Material.lightMapNode, set: three.Material.setLightMapNode })
+    rows.push(NodeRow { name: "depthNode", get: three.Material.depthNode, set: three.Material.setDepthNode })
+    rows.push(NodeRow { name: "backdropNode", get: three.Material.backdropNode, set: three.Material.setBackdropNode })
+    rows.push(NodeRow { name: "backdropAlphaNode", get: three.Material.backdropAlphaNode, set: three.Material.setBackdropAlphaNode })
+    rows.push(NodeRow { name: "envNode", get: three.Material.envNode, set: three.Material.setEnvNode })
+    rows.push(NodeRow { name: "geometryNode", get: three.Material.geometryNode, set: three.Material.setGeometryNode })
+    rows.push(NodeRow { name: "castShadowNode", get: three.Material.castShadowNode, set: three.Material.setCastShadowNode })
+    rows.push(NodeRow { name: "castShadowPositionNode", get: three.Material.castShadowPositionNode, set: three.Material.setCastShadowPositionNode })
+    rows.push(NodeRow { name: "maskShadowNode", get: three.Material.maskShadowNode, set: three.Material.setMaskShadowNode })
+    rows.push(NodeRow { name: "receivedShadowPositionNode", get: three.Material.receivedShadowPositionNode, set: three.Material.setReceivedShadowPositionNode })
+    rows.push(NodeRow { name: "emissiveNode", get: three.Material.emissiveNode, set: three.Material.setEmissiveNode })
+    rows.push(NodeRow { name: "metalnessNode", get: three.Material.metalnessNode, set: three.Material.setMetalnessNode })
+    rows.push(NodeRow { name: "roughnessNode", get: three.Material.roughnessNode, set: three.Material.setRoughnessNode })
+    rows.push(NodeRow { name: "shininessNode", get: three.Material.shininessNode, set: three.Material.setShininessNode })
+    rows.push(NodeRow { name: "specularNode", get: three.Material.specularNode, set: three.Material.setSpecularNode })
+    rows.push(NodeRow { name: "clearcoatNode", get: three.Material.clearcoatNode, set: three.Material.setClearcoatNode })
+    rows.push(NodeRow { name: "clearcoatRoughnessNode", get: three.Material.clearcoatRoughnessNode, set: three.Material.setClearcoatRoughnessNode })
+    rows.push(NodeRow { name: "clearcoatNormalNode", get: three.Material.clearcoatNormalNode, set: three.Material.setClearcoatNormalNode })
+    rows.push(NodeRow { name: "sheenNode", get: three.Material.sheenNode, set: three.Material.setSheenNode })
+    rows.push(NodeRow { name: "sheenRoughnessNode", get: three.Material.sheenRoughnessNode, set: three.Material.setSheenRoughnessNode })
+    rows.push(NodeRow { name: "iridescenceNode", get: three.Material.iridescenceNode, set: three.Material.setIridescenceNode })
+    rows.push(NodeRow { name: "iridescenceIORNode", get: three.Material.iridescenceIORNode, set: three.Material.setIridescenceIORNode })
+    rows.push(NodeRow { name: "iridescenceThicknessNode", get: three.Material.iridescenceThicknessNode, set: three.Material.setIridescenceThicknessNode })
+    rows.push(NodeRow { name: "specularIntensityNode", get: three.Material.specularIntensityNode, set: three.Material.setSpecularIntensityNode })
+    rows.push(NodeRow { name: "specularColorNode", get: three.Material.specularColorNode, set: three.Material.setSpecularColorNode })
+    rows.push(NodeRow { name: "iorNode", get: three.Material.iorNode, set: three.Material.setIorNode })
+    rows.push(NodeRow { name: "transmissionNode", get: three.Material.transmissionNode, set: three.Material.setTransmissionNode })
+    rows.push(NodeRow { name: "thicknessNode", get: three.Material.thicknessNode, set: three.Material.setThicknessNode })
+    rows.push(NodeRow { name: "attenuationDistanceNode", get: three.Material.attenuationDistanceNode, set: three.Material.setAttenuationDistanceNode })
+    rows.push(NodeRow { name: "attenuationColorNode", get: three.Material.attenuationColorNode, set: three.Material.setAttenuationColorNode })
+    rows.push(NodeRow { name: "dispersionNode", get: three.Material.dispersionNode, set: three.Material.setDispersionNode })
+    rows.push(NodeRow { name: "anisotropyNode", get: three.Material.anisotropyNode, set: three.Material.setAnisotropyNode })
+    rows.push(NodeRow { name: "diffuseRoughnessNode", get: three.Material.diffuseRoughnessNode, set: three.Material.setDiffuseRoughnessNode })
+    rows.push(NodeRow { name: "retroreflectivityNode", get: three.Material.retroreflectivityNode, set: three.Material.setRetroreflectivityNode })
+    rows.push(NodeRow { name: "thicknessColorNode", get: three.Material.thicknessColorNode, set: three.Material.setThicknessColorNode })
+    rows.push(NodeRow { name: "thicknessDistortionNode", get: three.Material.thicknessDistortionNode, set: three.Material.setThicknessDistortionNode })
+    rows.push(NodeRow { name: "thicknessAmbientNode", get: three.Material.thicknessAmbientNode, set: three.Material.setThicknessAmbientNode })
+    rows.push(NodeRow { name: "thicknessAttenuationNode", get: three.Material.thicknessAttenuationNode, set: three.Material.setThicknessAttenuationNode })
+    rows.push(NodeRow { name: "thicknessPowerNode", get: three.Material.thicknessPowerNode, set: three.Material.setThicknessPowerNode })
+    rows.push(NodeRow { name: "thicknessScaleNode", get: three.Material.thicknessScaleNode, set: three.Material.setThicknessScaleNode })
+    rows.push(NodeRow { name: "offsetNode", get: three.Material.offsetNode, set: three.Material.setOffsetNode })
+    rows.push(NodeRow { name: "scatteringNode", get: three.Material.scatteringNode, set: three.Material.setScatteringNode })
+    rows.push(NodeRow { name: "scatteringEmissiveNode", get: three.Material.scatteringEmissiveNode, set: three.Material.setScatteringEmissiveNode })
+    rows.push(NodeRow { name: "scatteringAnisotropyNode", get: three.Material.scatteringAnisotropyNode, set: three.Material.setScatteringAnisotropyNode })
+    rows.push(NodeRow { name: "rotationNode", get: three.Material.rotationNode, set: three.Material.setRotationNode })
+    rows.push(NodeRow { name: "scaleNode", get: three.Material.scaleNode, set: three.Material.setScaleNode })
+    rows.push(NodeRow { name: "sizeNode", get: three.Material.sizeNode, set: three.Material.setSizeNode })
+    rows.push(NodeRow { name: "dashScaleNode", get: three.Material.dashScaleNode, set: three.Material.setDashScaleNode })
+    rows.push(NodeRow { name: "dashSizeNode", get: three.Material.dashSizeNode, set: three.Material.setDashSizeNode })
+    rows.push(NodeRow { name: "gapSizeNode", get: three.Material.gapSizeNode, set: three.Material.setGapSizeNode })
+    rows.push(NodeRow { name: "lineColorNode", get: three.Material.lineColorNode, set: three.Material.setLineColorNode })
+    rows
+}
+fn holds(value: Option<tsl.Node>, node: tsl.Node) -> bool { value is .Some(held) && held == node }
+@export("nodeMember")
+pub fn nodeMember(kind: u32, index: u32) -> u32 {
+    let rows = nodeRows()
+    let row = index.to_u64()
+    let get = rows[row].get
+    let set = rows[row].set
+    let m = openNodes(kind)
+    let node = tsl.float(0.5f64)
+    let bits: u32 = if get(m) is .None { 1 } else { 0 }
+    set(m, .Some(node))
+    if holds(get(m), node) { bits |= 2 }
+    let other = openNodes(kind)
+    other.copyFrom(m)
+    bits |= if holds(get(other), node) { 4 } else { 8 }
+    let alone = true
+    for i: u64 in 0..rows.len() { let read = rows[i].get; if read(m) is .Some(_) && i != row && !(rows[i].name == "lineColorNode" && rows[row].name == "colorNode") && !(rows[i].name == "colorNode" && rows[row].name == "lineColorNode") { alone = false } }
+    set(m, Option.None)
+    if get(m) is .None { bits |= 16 }
+    if alone { bits |= 32 }
+    bits
+}
+@export("nodeLights")
+pub fn nodeLights(kind: u32) -> u32 {
+    let m = openNodes(kind)
+    let bits: u32 = if m.lights() { 1 } else { 0 }
+    m.setLights(!m.lights())
+    if m.lights() { bits |= 2 }
+    let other = openNodes(kind)
+    other.copyFrom(m)
+    if other.lights() { bits |= 4 }
+    bits
 }
