@@ -58,6 +58,11 @@ export const cases = [
   // A disposed texture keeps its image and its levels: drawn again as it is, and after needsUpdate.
   { source: 'levels', sides: [256, 128, 64], seed: 11, disposed: true, colorSpace: 'srgb', state: { mag: 'linear' } },
   { source: 'levels', sides: [256, 128, 64], seed: 12, disposed: true, again: true, colorSpace: 'srgb', state: { mag: 'linear' } },
+  // A depth pass into a depth texture, then a comparison with it, and its plain values.
+  { source: 'slope', kind: 'compare', state: { mag: 'linear' } },
+  { source: 'slope', kind: 'compare', stencil: true, state: { mag: 'linear' } },
+  { source: 'slope', kind: 'depth', state: { mag: 'linear' } },
+  { source: 'levels', sides: [4], seed: 2, data: true, internalFormat: 'rgba8unorm-srgb', state: { mag: 'linear' } },
 ]
 
 const size = { width: 128, height: 128 }
@@ -250,6 +255,7 @@ function reference(page) {
         texture.mipmaps = images
         texture.flipY = !!spec.flipY
         texture.premultiplyAlpha = !!spec.glass
+        if (spec.internalFormat) texture.internalFormat = spec.internalFormat
         texture.needsUpdate = true
       } else if (spec.source === 'glassCube') {
         const all = window.glass(16, 96, 5)
@@ -304,6 +310,18 @@ function reference(page) {
           data[at++] = 255
         }
         texture = apply(new THREE.DataArrayTexture(data, 4, 4, 2)); texture.needsUpdate = true
+      } else if (spec.source === 'slope') {
+        texture = apply(new THREE.DepthTexture(16, 16, spec.stencil ? THREE.UnsignedInt248Type : THREE.UnsignedIntType))
+        if (spec.stencil) texture.format = THREE.DepthStencilFormat
+        texture.compareFunction = spec.stencil ? THREE.GreaterCompare : THREE.LessCompare
+        const target = new THREE.RenderTarget(16, 16, { depthTexture: texture, stencilBuffer: !!spec.stencil })
+        const slope = new THREE.MeshBasicNodeMaterial()
+        slope.depthNode = TSL.uv().x
+        const pass = new THREE.Scene()
+        pass.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), slope))
+        renderer.setRenderTarget(target)
+        renderer.render(pass, camera)
+        renderer.setRenderTarget(null)
       } else throw Error('Unknown source ' + spec.source)
       if (spec.disposed) {
         renderer.initTexture(texture)
@@ -324,6 +342,8 @@ function reference(page) {
           const texel = TSL.textureLoad(texture, TSL.ivec2(TSL.uv().mul(TSL.vec2(3, 5))))
           material.colorNode = TSL.vec3(texel.x.toFloat(), spec.channels === 2 ? texel.y.toFloat() : 0, 0).div(255)
         }
+        else if (spec.kind === 'compare') material.colorNode = TSL.vec3(TSL.texture(texture, TSL.uv()).compare(TSL.uv().y))
+        else if (spec.kind === 'depth') material.colorNode = TSL.vec3(TSL.texture(texture, TSL.uv()).x)
         else if (spec.kind === 'd3d') material.colorNode = TSL.texture3D(texture, TSL.vec3(TSL.uv(), spec.info)).level(0)
         else if (spec.kind === 'array') material.colorNode = TSL.texture(texture, TSL.uv()).depth(spec.info)
       }

@@ -28,7 +28,7 @@ priv struct GpuSlot { format: u32 = 0, texture: u32 = 0, view: u32 = 0 }
 @derive(Copy) priv struct Resolved { texture: u32 = 0, view: u32 = 0 }
 priv struct SamplerSlot {
     minFilter: u32 = 0, magFilter: u32 = 0, wrapS: u32 = 0, wrapT: u32 = 0, wrapR: u32 = 0
-    anisotropy: u32 = 0, depth: bool = false, sampler: u32 = 0
+    anisotropy: u32 = 0, depth: bool = false, compare: u32 = 0, sampler: u32 = 0
 }
 // The pipeline of one mip level pass, one for each render format.
 priv struct MipPass { format: u32 = 0, layout: u32 = 0, pipeline: u32 = 0, sampler: u32 = 0 }
@@ -122,6 +122,15 @@ priv fn viewDimension(s: Slot) -> str {
     else if s.flags & F_DATA3D != 0 { "3d" }
     else if s.flags & F_VIEW_ARRAY != 0 { "2d-array" }
     else { "2d" }
+}
+
+// A texture that a render pass or a copy fills. As in r188, it has its size on the GPU without an update by the app.
+priv fn isAttachment(s: Slot) -> bool { s.flags & (F_DEPTH | F_FRAMEBUFFER | F_RENDER_TARGET) != 0 }
+
+// The GPU format: internalFormat, or the one of format, type and colorSpace. Empty when WebGPU has none.
+priv fn ownFormat(t: Texture) -> str {
+    let s = getSlot(t)
+    t.internalFormat() ?? three.gpu.textureFormat(s.format, s.texType, t.colorSpace())
 }
 
 priv fn texelBytes(s: Slot) -> u32 {
@@ -297,11 +306,11 @@ priv fn upload(t: Texture) -> Resolved {
     let w = img.width()
     let h = img.height()
     let depth = img.depth()
-    let format = three.gpu.textureFormat(s.format, s.texType, t.colorSpace())
+    let format = ownFormat(t)
     if w == 0 || h == 0 || format == "" { return defaultSlot(t) }
     let layers = if depth == 0 { 1u32 } else { depth }
     let isCube = s.flags & F_CUBE != 0
-    let isDepth = s.flags & F_DEPTH != 0
+    let attachment = isAttachment(s)
     let mips = t.mipmaps()
     let compress = s.flags & F_COMPRESSED != 0
     let canMip = s.flags & F_GENERATE_MIPMAPS != 0 && mips.len() == 0 && renderable(s, format)
@@ -311,22 +320,20 @@ priv fn upload(t: Texture) -> Resolved {
         else if canMip { mipChain(w, h) }
         else { 1u32 }
     let hasPixels = img.id != 0 && img.byteLength() > 0
-    if !hasPixels && !isDepth && s.flags & F_FRAMEBUFFER == 0 && s.flags & F_RENDER_TARGET == 0 {
-        return defaultSlot(t)
-    }
+    if !hasPixels && !attachment { return defaultSlot(t) }
     let formatId = hashText(format) ^ (levels << 24)
-    if s.gpuTexture != 0 && (s.gpuWidth != w || s.gpuHeight != h || s.gpuDepth != layers || s.gpuFormat != formatId) {
+    if s.gpuTexture != 0 && (attachment || s.gpuWidth != w || s.gpuHeight != h || s.gpuDepth != layers || s.gpuFormat != formatId) {
         dropTextureGpu(t)
     }
     let usage = three.gpu.TextureUsage.TEXTURE_BINDING | three.gpu.TextureUsage.COPY_DST | three.gpu.TextureUsage.COPY_SRC |
-        (if canMip && !compress { three.gpu.TextureUsage.RENDER_ATTACHMENT } else { 0u32 })
+        (if attachment || (canMip && !compress) { three.gpu.TextureUsage.RENDER_ATTACHMENT } else { 0u32 })
     let texture: three.gpu.Texture = three.gpu.Texture { id: getSlot(t).gpuTexture }
     if texture.id == 0 {
         texture = three.gpu.createTexture(three.gpu.TextureDescriptor {
             width: w, height: h, depthOrArrayLayers: layers, mipLevelCount: levels, format: format.clone(),
             dimension: if s.flags & F_DATA3D != 0 { "3d" } else { "2d" }, usage
         })
-        let view = texture.createView(three.gpu.TextureViewDescriptor { dimension: viewDimension(s) })
+        let view = texture.createView(three.gpu.TextureViewDescriptor { dimension: viewDimension(s), aspect: if s.flags & F_DEPTH != 0 { "depth-only" } else { "all" } })
         let a = getSlot(t)
         a.gpuTexture = texture.id
         a.gpuView = view.id
@@ -391,7 +398,7 @@ priv fn upload(t: Texture) -> Resolved {
     updated.gpuVersion = done.version
     putSlot(t, updated)
     let callback = extraOf(t).edit { e => e.onUpdate }
-    if callback is .Some(call) { call(t) }
+    if callback is .Some(call) && !attachment { call(t) }
     Resolved { texture: texture.id, view: getSlot(t).gpuView }
 }
 
@@ -408,7 +415,7 @@ priv fn resolve(t: Texture) -> Resolved {
     }
     if s.flags & F_MATRIX_AUTO != 0 { t.updateMatrix() }
     if s.gpuTexture != 0 && s.gpuVersion == s.version { return Resolved { texture: s.gpuTexture, view: s.gpuView } }
-    if s.version == 0 { return defaultSlot(t) }
+    if s.version == 0 && !isAttachment(s) { return defaultSlot(t) }
     upload(t)
 }
 
@@ -454,18 +461,20 @@ priv fn copyTexture(src: Texture, dst: Texture, srcRegion: Option<CopyRegion>, d
         mipLevel: dstLevel, x: place.x.to_u32(), y: place.y.to_u32(), z: place.z.to_u32() }, size)
     if dstLevel == 0 && b.gpuLevels > 1 && b.flags & F_GENERATE_MIPMAPS != 0 && b.flags & F_MIPMAPS_AUTO != 0 && dst.mipmaps().len() == 0 {
         generateMipmaps(three.gpu.Texture { id: target.texture }, b.gpuWidth, b.gpuHeight, b.gpuDepth, b.gpuLevels,
-            three.gpu.textureFormat(b.format, b.texType, dst.colorSpace()), b.flags & F_CUBE != 0, Vec.new())
+            ownFormat(dst), b.flags & F_CUBE != 0, Vec.new())
     }
 }
 
-// The sampler of a texture, shared between textures of the same state as r188 shares it.
-pub fn Texture.sampler(t: Texture) -> three.gpu.Sampler {
+// The sampler of a texture, shared between textures of the same state as r188 shares it. A depth texture with a
+// compareFunction has a comparison sampler. sampleCompare false gives the plain one, for a shader that reads the depth.
+pub fn Texture.sampler(t: Texture, sampleCompare: bool = true) -> three.gpu.Sampler {
     let s = getSlot(t)
     let isDepth = s.flags & F_DEPTH != 0
     let root = openGpuStore()
     let table = std.web.load<std.web.Ref<Vec<SamplerSlot>>>(root + ST_SAMPLERS)
-    let minFilter = if isDepth { 1003u32 } else { s.minFilter }
-    let magFilter = if isDepth { 1003u32 } else { s.magFilter }
+    let compare = if isDepth && sampleCompare && s.compareFunction != 0xffffffff { s.compareFunction } else { 0u32 }
+    let minFilter = if isDepth && compare == 0 { 1003u32 } else { s.minFilter }
+    let magFilter = if isDepth && compare == 0 { 1003u32 } else { s.magFilter }
     let minMode = three.gpu.filterMode(minFilter)
     let magMode = three.gpu.filterMode(magFilter)
     let mipMode = three.gpu.mipmapFilterMode(minFilter)
@@ -475,20 +484,20 @@ pub fn Texture.sampler(t: Texture) -> three.gpu.Sampler {
         for entry in list {
             if entry.minFilter == minFilter && entry.magFilter == magFilter && entry.wrapS == s.wrapS &&
                entry.wrapT == s.wrapT && entry.wrapR == s.wrapR && entry.anisotropy == anisotropy &&
-               entry.depth == isDepth { hit = entry.sampler }
+               entry.depth == isDepth && entry.compare == compare { hit = entry.sampler }
         }
         hit
     } }
     if found != 0 { return three.gpu.Sampler { id: found } }
     let sampler = three.gpu.createSampler(three.gpu.SamplerDescriptor {
         addressModeU: three.gpu.addressMode(s.wrapS), addressModeV: three.gpu.addressMode(s.wrapT), addressModeW: three.gpu.addressMode(s.wrapR),
-        magFilter: magMode.clone(), minFilter: minMode.clone(), mipmapFilter: mipMode.clone(), maxAnisotropy: anisotropy,
+        magFilter: magMode.clone(), minFilter: minMode.clone(), mipmapFilter: mipMode.clone(), maxAnisotropy: anisotropy, compare: three.gpu.compare(compare),
         // r188 reads only level 0 when both filters are NearestFilter (WGSLNodeBuilder.isUnfilterable). An explicit
         // level of such a texture needs textureLoad.
         lodMaxClamp: if minFilter == 1003 && magFilter == 1003 { 0.0 } else { 32.0 }
     })
     table.edit { list => list.push(SamplerSlot { minFilter, magFilter, wrapS: s.wrapS, wrapT: s.wrapT, wrapR: s.wrapR,
-        anisotropy, depth: isDepth, sampler: sampler.id }) }
+        anisotropy, depth: isDepth, compare, sampler: sampler.id }) }
     sampler
 }
 

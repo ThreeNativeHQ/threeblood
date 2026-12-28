@@ -93,6 +93,36 @@ struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
   return vec4f(vec2f(texel.xy) / 255.0, 0.0, 1.0);
 }"#
 
+// Writes the depth x, from 0 at the left to 1 at the right.
+priv const SHADER_SLOPE: str = r#"
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return vec4f(corner * 2.0 - 1.0, corner.x, 1.0);
+}"#
+// Compares the depth with y.
+priv const SHADER_COMPARE: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+@group(0) @binding(0) var texSampler: sampler_comparison;
+@group(0) @binding(1) var tex: texture_depth_2d;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  return vec4f(vec3f(textureSampleCompare(tex, texSampler, in.uv, in.uv.y)), 1.0);
+}"#
+priv const SHADER_DEPTH: str = r#"
+struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f }
+@group(0) @binding(0) var texSampler: sampler;
+@group(0) @binding(1) var tex: texture_depth_2d;
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> Out {
+  let corner = vec2f(f32(index & 1u), f32(index >> 1u)) * 2.0;
+  return Out(vec4f(corner * 2.0 - 1.0, 0.0, 1.0), corner);
+}
+@fragment fn fragment(in: Out) -> @location(0) vec4f {
+  return vec4f(vec3f(textureSample(tex, texSampler, in.uv)), 1.0);
+}"#
+
 pub struct App {
     renderer: Frame = Frame { width: 128, height: 128 }
     built: bool = false
@@ -269,16 +299,43 @@ priv fn buildMore(mut app: App) {
         if seed == 12 { back.setNeedsUpdate(true) }
         app.more.push(back)
     }
+    // 44 to 46: a depth pass into a depth texture that the app never updates.
+    for i: u32 in 0..3 {
+        let stencil = i == 1
+        let t = three.DepthTexture.new(16, 16, if stencil { three.UnsignedInt248Type } else { three.UnsignedIntType }) ?? three.Texture.new()
+        if stencil { t.setFormat(three.DepthStencilFormat) }
+        three.DepthTexture.setCompareFunction(t, .Some(if stencil { three.GreaterCompare } else { three.LessCompare }))
+        slope(t, stencil)
+        app.more.push(t)
+    }
+    // 47: an internalFormat wins over the format that the other values give.
+    let own = three.DataTexture.new(.Some(pattern(4, 4, 2).view_of()), 4, 4)
+    own.setInternalFormat(.Some("rgba8unorm-srgb"))
+    own.setNeedsUpdate(true)
+    app.more.push(own)
+}
+priv fn slope(t: three.Texture, stencil: bool) {
+    let module = three.gpu.createShaderModule(SHADER_SLOPE)
+    let pipeline = three.gpu.createRenderPipeline([], [], [], [], three.gpu.RenderPipelineDescriptor { vertex: module, topology: "triangle-list", depthFormat: three.gpu.textureFormat(t.format(), t.type(), "") })
+    let target = t.upload()
+    assert t.version() == 0 && t.upload() == target
+    let view = target.createView()
+    three.gpu.beginRenderPass([], three.gpu.DepthStencilAttachment { view, stencil })
+    three.gpu.setPipeline(pipeline)
+    three.gpu.draw(3)
+    three.gpu.endPass()
+    view.destroy()
 }
 
 priv fn build(mut app: App) {
     let fragment = three.gpu.ShaderStage.FRAGMENT
-    let dimensions = ["2d", "3d", "2d-array", "cube", "2d", "2d"]
-    let sources = [SHADER_2D, SHADER_3D, SHADER_ARRAY, SHADER_CUBE, SHADER_RGB, SHADER_UINT]
-    for i: u64 in 0..6 {
+    let dimensions = ["2d", "3d", "2d-array", "cube", "2d", "2d", "2d", "2d"]
+    let numbers = ["float", "float", "float", "float", "float", "uint", "depth", "depth"]
+    let sources = [SHADER_2D, SHADER_3D, SHADER_ARRAY, SHADER_CUBE, SHADER_RGB, SHADER_UINT, SHADER_COMPARE, SHADER_DEPTH]
+    for i: u64 in 0..8 {
         let layout = three.gpu.createBindGroupLayout([
-            three.gpu.samplerEntry(0, fragment, "filtering"),
-            three.gpu.textureEntry(1, fragment, if i == 5 { "uint" } else { "float" }, dimensions[i], false),
+            three.gpu.samplerEntry(0, fragment, if i == 6 { "comparison" } else if i == 7 { "non-filtering" } else { "filtering" }),
+            three.gpu.textureEntry(1, fragment, numbers[i], dimensions[i], false),
             three.gpu.bufferEntry(2, fragment, "uniform"),
         ])
         let module = three.gpu.createShaderModule(sources[i])
@@ -413,7 +470,7 @@ priv fn drawQuad(mut app: App, texture: three.Texture, kind: u64, info: f64) {
     app.uniform.push(m[6].to_f32()); app.uniform.push(m[7].to_f32()); app.uniform.push(m[8].to_f32()); app.uniform.push(0.0)
     app.uniform.push(info.to_f32()); app.uniform.push(0.0); app.uniform.push(0.0); app.uniform.push(0.0)
     three.gpu.writeBuffer(app.params, 0u32, app.uniform.view_of())
-    let sampler = texture.sampler()
+    let sampler = texture.sampler(kind != 7)
     let view = texture.view()
     let group = three.gpu.createBindGroup(app.layouts[kind], [
         three.gpu.BindGroupEntry { binding: 0, resource: sampler.id },
@@ -602,7 +659,7 @@ priv fn drawCase(mut app: App, case: u32) {
         app.cubeMips.setMagFilter(three.NearestFilter)
         app.cubeMips.setMinFilter(three.NearestFilter)
         drawQuad(mut app, app.cubeMips, 3, 0.5)
-    } else if case >= 30 && case <= 43 {
+    } else if case >= 30 && case <= 47 {
         let t = app.more[(case - 30).to_u64()]
         reset(t)
         let near = case != 30 && case != 33 && case != 37 && case != 38 && case < 41
@@ -610,7 +667,7 @@ priv fn drawCase(mut app: App, case: u32) {
             t.setMagFilter(three.NearestFilter)
             t.setMinFilter(three.NearestFilter)
         }
-        let kind = if case == 34 { 3u64 } else if case == 35 || case == 36 { 5u64 } else if case == 37 || case == 38 { 2u64 } else { 4u64 }
+        let kind = if case == 46 { 7u64 } else if case == 44 || case == 45 { 6u64 } else if case == 34 { 3u64 } else if case == 35 || case == 36 { 5u64 } else if case == 37 || case == 38 { 2u64 } else { 4u64 }
         drawQuad(mut app, t, kind, if case == 38 { 1.0 } else if case == 34 { 0.2 } else { 0.0 })
     }
 }
