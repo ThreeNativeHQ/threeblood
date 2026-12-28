@@ -8,10 +8,16 @@ import { assets } from './assets/index.js'
 const capacity = 1 << 18
 const INPUT_MARK = 0x4e494254 // src/gpu/stream.blood
 
-async function start() {
+// tsl compute shaders use subgroups when the adapter has them, as in r188.
+async function openDevice() {
   const adapter = await navigator.gpu?.requestAdapter()
-  const device = await adapter?.requestDevice().catch(() => null)
+  const requiredFeatures = ['subgroups'].filter(name => adapter?.features.has(name))
+  const device = await adapter?.requestDevice({ requiredFeatures }).catch(() => null)
   if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
+  return device
+}
+async function start() {
+  const device = await openDevice()
   const canvas = document.querySelector('canvas')
   let stopped = false
   function fail(error) {
@@ -28,6 +34,9 @@ async function start() {
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
   const wasm = named((await WebAssembly.instantiate(module)).exports)
   wasm.__wasm_call_ctors()
+  const seed = new Uint32Array(4)
+  crypto.getRandomValues(seed)
+  wasm.seed_math(seed[0], seed[1], seed[2], seed[3])
   const output = wasm.blood_alloc(capacity * 4, 16) >>> 0
   if (!output) throw Error('Frame allocation failed')
   let app
@@ -139,9 +148,7 @@ async function start() {
   requestAnimationFrame(tick)
 }
 async function startThreads() {
-  const adapter = await navigator.gpu?.requestAdapter()
-  const device = await adapter?.requestDevice().catch(() => null)
-  if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
+  const device = await openDevice()
   const canvas = document.querySelector('canvas')
   let stopped = false
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })

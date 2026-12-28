@@ -100,6 +100,9 @@ async function init(message) {
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
   wasm = named((await WebAssembly.instantiate(module)).exports)
   wasm.__wasm_call_ctors()
+  const seed = new Uint32Array(4)
+  crypto.getRandomValues(seed)
+  wasm.seed_math(seed[0], seed[1], seed[2], seed[3])
   output = wasm.blood_alloc(capacity * 4, 16) >>> 0
   if (!output) throw Error('Frame allocation failed')
   if (typeof wasm.report === 'function') {

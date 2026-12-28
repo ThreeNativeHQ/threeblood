@@ -423,6 +423,9 @@ priv const BIND_QUAT_COMP: u64 = 6
 priv const BIND_BIT: u64 = 7
 priv const BIND_WORD_BOOL: u64 = 8
 priv const BIND_COMPOSITE: u64 = 11
+priv const BIND_MATERIAL_NUM: u64 = 12
+priv const BIND_MATERIAL_BOOL: u64 = 13
+priv const BIND_MATERIAL_COLOR: u64 = 14
 
 priv fn rawReset(raw: u64) {
     for i: u64 in 0..9 { std.web.store<u64>(raw + i * 8, 0) }
@@ -481,14 +484,26 @@ pub fn PropertyBinding.findNode<Root: BindingRootArg>(root: Root, nodeName: str)
 }
 
 priv fn resolveMaterial(raw: u64, material: Material, name: str) -> bool {
-    if name == "opacity" { rawSetNumeric(raw, material.at + 24, 1); true }
-    else if name == "roughness" { rawSetNumeric(raw, material.at + 32, 1); true }
-    else if name == "metalness" { rawSetNumeric(raw, material.at + 40, 1); true }
-    else if name == "color" { rawSetNumeric(raw, material.at, 3); true }
-    else if name == "transparent" {
+    if name == "opacity" || name == "roughness" || name == "metalness" {
+        let which: u64 = if name == "opacity" { 0 } else if name == "roughness" { 1 } else { 2 }
         rawReset(raw)
-        std.web.store<u64>(raw + BK_KIND, BIND_WORD_BOOL)
-        std.web.store<u64>(raw + BK_DATA, material.at + 48)
+        std.web.store<u64>(raw + BK_KIND, BIND_MATERIAL_NUM)
+        std.web.store<Material>(raw + BK_NODE, material)
+        std.web.store<u64>(raw + BK_COMP, which)
+        std.web.store<u64>(raw + BK_COUNT, 1)
+        std.web.store<u64>(raw + BK_BOUND, 1)
+        true
+    } else if name == "color" {
+        rawReset(raw)
+        std.web.store<u64>(raw + BK_KIND, BIND_MATERIAL_COLOR)
+        std.web.store<Material>(raw + BK_NODE, material)
+        std.web.store<u64>(raw + BK_COUNT, 3)
+        std.web.store<u64>(raw + BK_BOUND, 1)
+        true
+    } else if name == "transparent" {
+        rawReset(raw)
+        std.web.store<u64>(raw + BK_KIND, BIND_MATERIAL_BOOL)
+        std.web.store<Material>(raw + BK_NODE, material)
         std.web.store<u64>(raw + BK_COUNT, 1)
         std.web.store<u64>(raw + BK_BOUND, 1)
         true
@@ -773,6 +788,20 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     } else if kind == BIND_WORD_BOOL {
         let data = std.web.load<u64>(raw + BK_DATA)
         std.web.store<f64>(base, if std.web.load<u64>(data) != 0 { 1.0 } else { 0.0 })
+    } else if kind == BIND_MATERIAL_NUM {
+        let material = std.web.load<Material>(raw + BK_NODE)
+        let which = std.web.load<u64>(raw + BK_COMP)
+        let v = if which == 0 { Material.opacity(material) } else if which == 1 { Material.roughness(material) } else { Material.metalness(material) }
+        std.web.store<f64>(base, v)
+    } else if kind == BIND_MATERIAL_BOOL {
+        let material = std.web.load<Material>(raw + BK_NODE)
+        std.web.store<f64>(base, if Material.transparent(material) { 1.0 } else { 0.0 })
+    } else if kind == BIND_MATERIAL_COLOR {
+        let material = std.web.load<Material>(raw + BK_NODE)
+        let c = Material.color(material)
+        std.web.store<f64>(base, c.r())
+        std.web.store<f64>(base + 8, c.g())
+        std.web.store<f64>(base + 16, c.b())
     } else if kind == BIND_COMPOSITE {
         let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
@@ -870,6 +899,22 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64) {
     } else if kind == BIND_WORD_BOOL {
         let data = std.web.load<u64>(raw + BK_DATA)
         std.web.store<u64>(data, if std.web.load<f64>(base) != 0.0 { 1 } else { 0 })
+    } else if kind == BIND_MATERIAL_NUM {
+        let material = std.web.load<Material>(raw + BK_NODE)
+        let which = std.web.load<u64>(raw + BK_COMP)
+        let v = std.web.load<f64>(base)
+        if which == 0 { Material.setOpacity(material, v) }
+        else if which == 1 { Material.setRoughness(material, v) }
+        else { Material.setMetalness(material, v) }
+    } else if kind == BIND_MATERIAL_BOOL {
+        let material = std.web.load<Material>(raw + BK_NODE)
+        Material.setTransparent(material, std.web.load<f64>(base) != 0.0)
+    } else if kind == BIND_MATERIAL_COLOR {
+        let material = std.web.load<Material>(raw + BK_NODE)
+        let c = Material.color(material)
+        c.setR(std.web.load<f64>(base))
+        c.setG(std.web.load<f64>(base + 8))
+        c.setB(std.web.load<f64>(base + 16))
     } else if kind == BIND_COMPOSITE {
         let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
