@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as THREE from 'three'
 import { named } from '../host/web/gpu/trap.js'
+import { decode } from './reference/frame.mjs'
 const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, PerspectiveCamera, Vector3, Quaternion, Matrix4, Euler, EventDispatcher } = THREE
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-scene-'))
@@ -652,18 +653,6 @@ for (let use = 0; use < 16; use++) {
   assert.equal(Number(e.rendered(use, out, 8)), 6)
   const z = use & 4 ? 0 : 9
   assert.deepEqual([...new Float64Array(e.memory.buffer, out, 6)], [use & 2 ? 0 : 3, z, -z, z && !(use & 8) ? 1 : 0, use & 1 ? 3 : 2, use & 4 ? 0 : 2].map(x => x + 0), `render ${use}`)
-}
-
-// The new objects and the buffer writes of a frame, see src/gpu/stream.blood.
-function decode(e, out) {
-  const words = new Uint32Array(e.memory.buffer), header = words.slice(out / 4, out / 4 + 16)
-  assert.equal(header[0], 4)
-  const stream = at => words.slice(header[at] / 4, header[at] / 4 + header[at + 2]), created = [], writes = []
-  for (let list = stream(7), at = 0; at < list.length; at += list[at] >>> 8)
-    created.push({ code: list[at] & 255, id: list[at + 1], usage: list[at + 3] })
-  for (let list = stream(10), at = 0; at < list.length; at += list[at] >>> 8)
-    if ((list[at] & 255) === 16) writes.push({ id: list[at + 1], data: words.slice(list[at + 3] / 4, (list[at + 3] + list[at + 5]) / 4) })
-  return { created, writes }
 }
 
 // A light on a layer that the camera does not see gives the lit frame of a scene without lights.

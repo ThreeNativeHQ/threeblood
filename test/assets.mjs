@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { browser } from './reference/browser.mjs'
 import { createAssetQueue } from '../host/web/assets/queue.js'
+import {decode} from './reference/frame.mjs'
 
 const file = 'examples/arena/assets/warden.glb'
 const data = readFileSync(file)
@@ -83,12 +84,11 @@ for (const [name,bytes] of [['good file',data],['late error',late]]) {
   const bytes = change(d=>{ for (const m of d.materials) delete m.pbrMetallicRoughness.baseColorTexture })
   new Uint8Array(e.memory.buffer,input,bytes.length).set(bytes)
   const words = e.blood_alloc(65536,16)
-  const count = e.layer_swap(input,bytes.length,words,16384)
-  const list = new Uint32Array(e.memory.buffer,words,count)
-  const at = list.findIndex((w,i)=>w===11 && list[i+1]===1 && list[i+4]===128 && list[i+5]===0)
-  assert(at>=0,'The second mesh has no upload')
-  const objects = new Float32Array(e.memory.buffer,list[at+2],32)
-  assert.deepEqual([objects[3],objects[19]],[11,12],'Instance transforms after a change of layers')
+  assert.equal(e.layer_swap(input,bytes.length,words,16384),16)
+  const instances = decode(e,words).writes.filter(w=>w.data.length===32)
+  assert.equal(instances.length,1,'The second mesh has no upload')
+  const objects = new Float32Array(instances[0].data.buffer)
+  assert.deepEqual([objects[12],objects[28]],[11,12],'Instance transforms after a change of layers')
 }
 
 await browser('node_modules/three',async page=>{
