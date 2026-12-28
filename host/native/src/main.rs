@@ -854,6 +854,7 @@ impl MeasureApp {
             .create_surface(window.clone())
             .map_err(|error| format!("surface: {error}"))?;
         let inbox = self.inbox.clone();
+        input::window_created(size.width, size.height, window.scale_factor(), &inbox);
         let (adapter, device, queue) = request_device(&instance, Some(&surface), &inbox)?;
         if !self.running() && (!device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
             || !device

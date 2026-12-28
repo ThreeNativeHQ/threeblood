@@ -1228,6 +1228,40 @@ function firstPersonProps() {
   console.log('first person properties, lookAt, handleResize and disabled update match r188:', actual.length, 'values')
 }
 
+// --- FirstPersonControls autoForward follows a tilted look direction ---
+function firstPersonAuto() {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1.2, 6)
+  camera.lookAt(0, 8, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  scene.updateMatrixWorld(true)
+  const controls = new FirstPersonControls(camera, dom.element)
+  controls.movementSpeed = 2.5
+  controls.lookSpeed = 0.004
+  controls.dampingFactor = 0.2
+  controls.autoForward = true
+  controls.heightSpeed = false
+  controls.lookAt(0, 8, 0)
+  controls.update(0.1)
+  controls.update(0.1)
+  return [camera.position.x, camera.position.y, camera.position.z,
+    camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w]
+}
+{
+  const expectedAuto = firstPersonAuto()
+  const inputPtr = e.blood_alloc(64, 8)
+  const outPtr = e.blood_alloc(64, 8)
+  const n = Number(e.first_person_auto(inputPtr, 8, outPtr, 8))
+  const actualAuto = readFloats(outPtr, n)
+  e.blood_free(inputPtr, 64)
+  e.blood_free(outPtr, 64)
+  compareTrace('first person autoForward', expectedAuto, actualAuto)
+  assert(expectedAuto[1] > 1.2 && expectedAuto[2] < 6, 'autoForward looks up and forward')
+  console.log('first person autoForward follows a tilted look direction like r188:', n, 'values')
+}
+
 // --- TransformControls properties and direct pointer methods against r188 ---
 const eventIndex = new Map([
   ['change', 0], ['start', 1], ['end', 2], ['objectChange', 3], ['mouseDown', 4], ['mouseUp', 5],
@@ -1349,7 +1383,12 @@ function transformDirect() {
   const controls = new TransformControls(camera, dom.element)
   scene.add(controls.getHelper())
   const counts = new Array(32).fill(0)
-  const note = e => { const i = eventIndex.get(e.type); if (i !== undefined) counts[i]++ }
+  const dragValues = []
+  const note = e => {
+    const i = eventIndex.get(e.type)
+    if (i !== undefined) counts[i]++
+    if (e.type === 'dragging-changed') dragValues.push(e.value)
+  }
   for (const type of ['change', 'objectChange', 'mouseDown', 'mouseUp', 'dragging-changed', 'axis-changed']) controls.addEventListener(type, note)
   controls.attach(child)
   controls.mode = 'translate'; controls.space = 'world'; controls.axis = 'X'
@@ -1375,6 +1414,8 @@ function transformDirect() {
   controls.pointerUp({ x: 0.2, y: 0.1, button: 0 })
   flag(controls.dragging); flag(controls.axis !== null)
   number(counts[4]); number(counts[5]); number(counts[6]); number(counts[7]); number(counts[0])
+  number(dragValues.length)
+  for (const value of dragValues) number(value ? 1 : 0)
   controls.dispose()
   return out
 }
@@ -1387,6 +1428,7 @@ function transformDirect() {
   e.blood_free(inputPtr, 64)
   e.blood_free(outPtr, 4000 * 8)
   compareTrace('transform direct', expected, actual)
+  assert.deepEqual(expected.slice(-3), [2, 1, 0], 'r188 dragging-changed values')
   console.log('transform pointerDown/Move/Up, reset, getRaycaster and events match r188:', actual.length, 'values')
 }
 }

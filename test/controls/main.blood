@@ -318,10 +318,22 @@ priv fn putText(mut out: [f64], mut at: u64, value: str) -> u64 {
     at
 }
 priv const EVENT_SLOT: u64 = 50
+priv const DRAG_VALUES_SLOT: u64 = 51
 priv fn initEvents() {
     let at = std.web.cells<u32>(32)
     for i: u64 in 0..32u64 { std.web.store<u32>(at + i*4u64, 0u32) }
     std.web.setSpareWord(EVENT_SLOT, at)
+    let values = std.web.cells<u32>(8)
+    for i: u64 in 0..8u64 { std.web.store<u32>(values + i*4u64, 0u32) }
+    std.web.setSpareWord(DRAG_VALUES_SLOT, values)
+}
+priv fn pushDragValue(code: u32) {
+    let at = std.web.spareWord(DRAG_VALUES_SLOT)
+    let n = std.web.load<u32>(at)
+    if n < 7u32 {
+        std.web.store<u32>(at + 4u64 + n.to_u64()*4u64, code)
+        std.web.store<u32>(at, n + 1u32)
+    }
 }
 priv fn bumpEvent(index: u64) {
     if index >= 32u64 { return }
@@ -341,7 +353,12 @@ priv fn noteEvent(e: three.Event) {
     else if t == "objectChange" { bumpEvent(3u64) }
     else if t == "mouseDown" { bumpEvent(4u64) }
     else if t == "mouseUp" { bumpEvent(5u64) }
-    else if t == "dragging-changed" { bumpEvent(6u64) }
+    else if t == "dragging-changed" {
+        bumpEvent(6u64)
+        let code: u32 = 2u32
+        if e.value is .Flag { value } { code = if value { 1u32 } else { 0u32 } }
+        pushDragValue(code)
+    }
     else if t == "axis-changed" { bumpEvent(7u64) }
     else if t == "mode-changed" { bumpEvent(8u64) }
     else if t == "space-changed" { bumpEvent(9u64) }
@@ -924,6 +941,14 @@ pub fn transform_direct(input: [f64], mut out: [f64]) -> u64 {
     n = putNumber(mut out, n, eventCount(6u64))
     n = putNumber(mut out, n, eventCount(7u64))
     n = putNumber(mut out, n, eventCount(0u64))
+    let dragAt = std.web.spareWord(DRAG_VALUES_SLOT)
+    let dragCount = std.web.load<u32>(dragAt).to_u64()
+    n = putNumber(mut out, n, dragCount.to_f64())
+    let di: u64 = 0u64
+    while di < dragCount {
+        n = putNumber(mut out, n, std.web.load<u32>(dragAt + 4u64 + di*4u64).to_f64())
+        di += 1u64
+    }
     controls.disconnect()
     n
 }
@@ -986,4 +1011,41 @@ pub fn alloc_probe(input: [f64], mut out: [f64]) -> u64 {
     out[1] = (std.perf.buffer_copies() - copies).to_f64()
     controls.disconnect()
     2u64
+}
+
+
+// Explicit tilted-camera autoForward test: r188 advances along the look direction, not the
+// horizontal plane.
+@export("first_person_auto")
+pub fn first_person_auto(input: [f64], mut out: [f64]) -> u64 {
+    let _ = input
+    let camera = three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 1.2, 6.0)
+    let _ = camera.lookAt(three.Vector3.new(0.0, 8.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    let controls = three.FirstPersonControls.new(camera, renderer.domElement)
+    controls.movementSpeed = 2.5
+    controls.lookSpeed = 0.004
+    controls.dampingFactor = 0.2
+    controls.autoForward = true
+    controls.heightSpeed = false
+    let _ = controls.lookAt(0.0, 8.0, 0.0)
+    controls.update(0.1)
+    controls.update(0.1)
+    let p = camera.position.get()
+    let n: u64 = 0u64
+    let at = n
+    at = putNumber(mut out, at, p.x)
+    at = putNumber(mut out, at, p.y)
+    at = putNumber(mut out, at, p.z)
+    let q = camera.quaternion.get()
+    at = putNumber(mut out, at, q.x)
+    at = putNumber(mut out, at, q.y)
+    at = putNumber(mut out, at, q.z)
+    at = putNumber(mut out, at, q.w)
+    controls.disconnect()
+    at
 }

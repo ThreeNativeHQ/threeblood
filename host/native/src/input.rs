@@ -71,6 +71,18 @@ fn element_box(inbox: &Inbox, state: &State) {
     inbox.push(16, &payload);
 }
 
+/// Initializes the input state from the window before the first frame, so the first pointer or
+/// wheel event already has a scale and element box even if winit sends no resize event.
+pub fn window_created(width: u32, height: u32, scale_factor: f64, inbox: &Inbox) {
+    let scale = if scale_factor > 0.0 { scale_factor } else { 1.0 };
+    let mut state = STATE.with(|cell| cell.get());
+    state.scale = scale;
+    state.width = width as f64 / scale;
+    state.height = height as f64 / scale;
+    STATE.with(|cell| cell.set(state));
+    element_box(inbox, &state);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pointer(
     inbox: &Inbox,
@@ -262,7 +274,7 @@ pub fn window_event(event: &WindowEvent, inbox: &Inbox) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winit::dpi::{PhysicalPosition, PhysicalSize};
+    use winit::dpi::PhysicalPosition;
     use winit::event::{DeviceId, Touch, TouchPhase};
     use winit::keyboard::NamedKey;
 
@@ -312,12 +324,12 @@ mod tests {
     fn scripted_frames() {
         let inbox = Inbox::default();
         let mut frames: Vec<Vec<u32>> = Vec::new();
-        // Frame 0: element size.
-        window_event(&WindowEvent::Resized(PhysicalSize::new(800, 600)), &inbox);
+        // Frame 0: element size of a 2x HiDPI window initialized before any event.
+        window_created(1600, 1200, 2.0, &inbox);
         frames.push(take_frame(&inbox));
-        // Frame 1: mouse drag.
+        // Frame 1: mouse drag in physical pixels of the 2x window.
         window_event(
-            &WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position: PhysicalPosition::new(400.0, 300.0) },
+            &WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position: PhysicalPosition::new(800.0, 600.0) },
             &inbox,
         );
         window_event(
@@ -325,7 +337,7 @@ mod tests {
             &inbox,
         );
         window_event(
-            &WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position: PhysicalPosition::new(460.0, 340.0) },
+            &WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position: PhysicalPosition::new(920.0, 680.0) },
             &inbox,
         );
         window_event(
@@ -333,9 +345,9 @@ mod tests {
             &inbox,
         );
         frames.push(take_frame(&inbox));
-        // Frame 2: wheel at 500,250.
+        // Frame 2: wheel at CSS 500,250; pixel deltas are physical and scale to CSS pixels.
         window_event(
-            &WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position: PhysicalPosition::new(500.0, 250.0) },
+            &WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position: PhysicalPosition::new(1000.0, 500.0) },
             &inbox,
         );
         window_event(
@@ -349,7 +361,7 @@ mod tests {
         window_event(
             &WindowEvent::MouseWheel {
                 device_id: DeviceId::dummy(),
-                delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 1920.0)),
+                delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 3840.0)),
                 phase: TouchPhase::Moved,
             },
             &inbox,
@@ -362,13 +374,13 @@ mod tests {
         for _ in 0..6 {
             frames.push(take_frame(&inbox));
         }
-        // Two-finger touch: start, move both, end both.
-        window_event(&touch(TouchPhase::Started, 11, 300.0, 300.0), &inbox);
-        window_event(&touch(TouchPhase::Started, 12, 420.0, 300.0), &inbox);
-        window_event(&touch(TouchPhase::Moved, 12, 500.0, 320.0), &inbox);
-        window_event(&touch(TouchPhase::Moved, 11, 280.0, 280.0), &inbox);
-        window_event(&touch(TouchPhase::Ended, 12, 500.0, 320.0), &inbox);
-        window_event(&touch(TouchPhase::Ended, 11, 280.0, 280.0), &inbox);
+        // Two-finger touch in physical pixels of the 2x window: start, move both, end both.
+        window_event(&touch(TouchPhase::Started, 11, 600.0, 600.0), &inbox);
+        window_event(&touch(TouchPhase::Started, 12, 840.0, 600.0), &inbox);
+        window_event(&touch(TouchPhase::Moved, 12, 1000.0, 640.0), &inbox);
+        window_event(&touch(TouchPhase::Moved, 11, 560.0, 560.0), &inbox);
+        window_event(&touch(TouchPhase::Ended, 12, 1000.0, 640.0), &inbox);
+        window_event(&touch(TouchPhase::Ended, 11, 560.0, 560.0), &inbox);
         frames.push(take_frame(&inbox));
         for _ in 0..8 {
             frames.push(take_frame(&inbox));
