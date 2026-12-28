@@ -1,5 +1,6 @@
 // Draws the lit frame commands (10 geometry, 11 buffer writes, 12 passes).
 // Commands carry 64-bit addresses (low word then high word) into Wasm memory.
+import { dfg } from './dfg.js'
 
 const usage = [GPUBufferUsage.UNIFORM, GPUBufferUsage.STORAGE, GPUBufferUsage.STORAGE, GPUBufferUsage.STORAGE, GPUBufferUsage.VERTEX]
   .map(u => u | GPUBufferUsage.COPY_DST)
@@ -14,30 +15,18 @@ function premultiplied(c, alpha) {
 
 export async function lit(device, context, format) {
   const srgb = format + '-srgb'
-  const [code, dfg] = await Promise.all([
+  const [code, lut] = await Promise.all([
     fetch(new URL('./lit.wgsl', import.meta.url)).then(r => {
       if (!r.ok) throw Error('lit.wgsl ' + r.status)
       return r.text()
     }),
-    fetch(new URL('./dfg.bin', import.meta.url)).then(r => {
-      if (!r.ok) throw Error('dfg.bin ' + r.status)
-      return r.arrayBuffer()
-    })
+    dfg(device)
   ])
   const module = device.createShaderModule({ code, label: 'lit' })
   const problems = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
   if (problems.length) throw Error(problems.map(m => m.lineNum + ' ' + m.message).join('\n'))
 
-  const dfgTexture = device.createTexture({
-    size: [16, 16], format: 'rg16float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-  })
-  device.queue.writeTexture({ texture: dfgTexture }, dfg, { bytesPerRow: 16 * 4, rowsPerImage: 16 }, [16, 16])
-  const dfgView = dfgTexture.createView()
-  const dfgSampler = device.createSampler({
-    addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
-    magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'nearest'
-  })
+  const { texture: dfgTexture, view: dfgView, sampler: dfgSampler } = lut
   const shadowSampler = device.createSampler({
     addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
     magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'nearest',

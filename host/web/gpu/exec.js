@@ -1,6 +1,8 @@
 // Runs the command streams that src/gpu/ writes. The stream layout is in src/gpu/stream.blood and the
 // arguments of each code are in src/gpu/commands.blood. This file holds no scene, material or light logic.
+import { dfg } from './dfg.js'
 const decoder = new TextDecoder()
+const DFG_VIEW = 0xfffffffe, DFG_SAMPLER = 0xffffffff
 const SHADER = 1, VALIDATION = 2, LOST = 3, READ = 4
 const KIND = { [SHADER]: 'shader error', [VALIDATION]: 'validation error', [LOST]: 'device lost' }
 
@@ -15,6 +17,8 @@ export function executor(device, canvas, memory, push, show) {
   })
   // 0 is no object, 1 to 3 are the canvas texture, its view and its sRGB view.
   const objects = [undefined, undefined, undefined, undefined]
+  let dfgTexture, dfgView, dfgSampler
+  const lut = dfg(device).then(made => { dfgTexture = made.texture; dfgView = made.view; dfgSampler = made.sampler })
   const reported = new Set()
   let pending = [], reads = [], lost = false
   // The objects that the current frame destroys. The app can free the target of their reads at once.
@@ -52,9 +56,11 @@ export function executor(device, canvas, memory, push, show) {
     report(LOST, 0, info.message || info.reason)
   })
   const get = id => {
-    const object = objects[id]
     current = id
     needs?.push(id)
+    if (id === DFG_VIEW) return dfgView
+    if (id === DFG_SAMPLER) return dfgSampler
+    const object = objects[id]
     if (object === undefined) throw Error(`Unknown GPU object ${id}`)
     if (object === null) throw FAILED
     return object
@@ -288,7 +294,8 @@ export function executor(device, canvas, memory, push, show) {
   }
 
   // Runs one frame from its header. Returns a promise only when the frame creates objects.
-  function execute(header) {
+  async function execute(header) {
+    await lut
     if (lost) return
     if (bytes?.buffer !== memory.buffer) {
       bytes = new Uint8Array(memory.buffer)
@@ -329,6 +336,7 @@ export function executor(device, canvas, memory, push, show) {
     dispose() {
       lost = true
       for (const object of objects) object?.destroy?.()
+      dfgTexture?.destroy()
       objects.length = 0
       context.unconfigure()
     }
