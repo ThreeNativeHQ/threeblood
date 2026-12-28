@@ -53,11 +53,11 @@ fn Retained.free(mut r: Retained) {
     known: bool = false
     // The sphere is the one that the geometry has now.
     bounded: bool = false
-    // The geometry, and its position, normal and index with the version that the GPU has.
+    // The geometry, and its position, normal, index, skinIndex and skinWeight with the version that the GPU has.
     geometry: BufferGeometry = BufferGeometry {}
-    watched: [BufferAttribute; 3] = [BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
-    versions: [u32; 3] = [0, 0, 0]
-    counts: [u32; 3] = [0, 0, 0]
+    watched: [BufferAttribute; 5] = [BufferAttribute {}; 5]
+    versions: [u32; 5] = [0; 5]
+    counts: [u32; 5] = [0; 5]
     extraWatched: [BufferAttribute; 4] = [BufferAttribute {}, BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
     extraVersions: [u32; 4] = [0, 0, 0, 0]
     extraCounts: [u32; 4] = [0, 0, 0, 0]
@@ -69,6 +69,8 @@ fn Retained.free(mut r: Retained) {
     // For each joint of a skinned geometry: a sphere around its vertices. The radius is -1 for a joint without vertices.
     spheres: Vec<f64> = []
     vertices: gpu.Buffer = gpu.Buffer {}
+    // The vertices with their joints and weights, for a skinned mesh.
+    skins: gpu.Buffer = gpu.Buffer {}
     indices: gpu.Buffer = gpu.Buffer {}
     count: u32 = 0
     // The part of the indices that the draw range of the geometry leaves, and the range change that it has.
@@ -301,8 +303,14 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             g.stride = geometry.vertexStride().to_u32()
             g.colored = geometry.hasAttribute("color") || geometry.hasAttribute("instanceColorStart")
             g.hasDist = geometry.hasAttribute("lineDistance")
-            g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}]
-            for k: u64 in 0..3 {
+            g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
+            g.skinned = geometry.hasSkin()
+            if g.skinned {
+                g.watched[3] = geometry.getAttribute("skinIndex") ?? BufferAttribute {}
+                g.watched[4] = geometry.getAttribute("skinWeight") ?? BufferAttribute {}
+                g.spheres = jointSpheres(geometry.vertexWords(0, std.u64.MAX, true).view_of())
+            }
+            for k: u64 in 0..5 {
                 let now = attributeWatch(g.watched[k])
                 g.versions[k] = now[0]
                 g.counts[k] = now[3]
@@ -320,8 +328,8 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             }
             let indices = geometry.indexWords(0, std.u64.MAX)
             g.count = indices.len().to_u32()
-            if g.stride == 6 && !g.wide && g.count <= POOLED && g.count != 0 {
-                let vertices = geometry.vertexWords(0, std.u64.MAX)
+            if g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
+                let vertices = geometry.vertexWords(0, std.u64.MAX, false)
                 c.pour(mut g, vertices.view_of(), indices.view_of())
             }
         }
@@ -381,21 +389,24 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
         if now[1] == 1 { c.dynamic = true }
         if now[0] != c.geometries[at].extraVersions[k] { c.geometries[at].stale = true; return }
     }
-    for k: u64 in 0..3 { if attributeWatch(c.geometries[at].watched[k])[3] != c.geometries[at].counts[k] { c.geometries[at].stale = true; return } }
-    for k: u64 in 0..3 {
+    for k: u64 in 0..5 { if attributeWatch(c.geometries[at].watched[k])[3] != c.geometries[at].counts[k] { c.geometries[at].stale = true; return } }
+    let moved = false
+    for k: u64 in 0..5 {
         let attribute = c.geometries[at].watched[k]
         let now = attributeWatch(attribute)
         if now[1] == 1 { c.dynamic = true }
         else if now[0] == c.geometries[at].versions[k] { continue }
         c.geometries[at].versions[k] = now[0]
         done.push(attribute)
+        if k != 2 { moved = true }
         let step = if k == 2 { 1.0 } else { now[2].to_f64() }
         let ranges = attribute.updateRanges()
-        if ranges.len() == 0 { c.rewrite(at, k == 2, 0, std.u64.MAX) }
+        if ranges.len() == 0 { c.rewrite(at, k, 0, std.u64.MAX) }
         for range in ranges {
-            c.rewrite(at, k == 2, std.f64.floor(range.start/step).to_u64(), std.f64.ceil((range.start+range.count)/step).to_u64())
+            c.rewrite(at, k, std.f64.floor(range.start/step).to_u64(), std.f64.ceil((range.start+range.count)/step).to_u64())
         }
     }
+    if moved && c.geometries[at].skinned { c.geometries[at].spheres = jointSpheres(c.geometries[at].geometry.vertexWords(0, std.u64.MAX, true).view_of()) }
 }
 // The first draw of a geometry in a frame with render callbacks: a callback before it can have changed the attributes.
 fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -> u64 {
@@ -419,23 +430,26 @@ fn GpuCache.renew(mut c: GpuCache, at: u64) {
 fn GpuCache.dropRetired(mut c: GpuCache) {
     if c.retired.len() == 0 { return }
     let old = std.mem.take(mut c.retired)
-    for i: u64 in 0..old.len() { c.scrap(old[i].vertices, old[i].indices, old[i].pooled, [old[i].vertexAt, old[i].words]) }
+    for i: u64 in 0..old.len() { c.scrap([old[i].vertices, old[i].skins, old[i].indices], old[i].pooled, [old[i].vertexAt, old[i].words]) }
     c.forgetBatches()
 }
-fn GpuCache.scrap(mut c: GpuCache, vertices: gpu.Buffer, indices: gpu.Buffer, pooled: bool, part: [u32; 2]) {
-    if vertices.id != 0 { vertices.destroy(); indices.destroy() }
+fn GpuCache.scrap(mut c: GpuCache, buffers: [gpu.Buffer; 3], pooled: bool, part: [u32; 2]) {
+    for buffer in buffers { if buffer.id != 0 { buffer.destroy() } }
     if pooled { c.poolFree.push(part) }
 }
-// Writes a part of the vertices or of the indices again.
-fn GpuCache.rewrite(mut c: GpuCache, at: u64, index: bool, from: u64, end: u64) {
+// Writes a part of the vertices or of the indices again, after a change of the watched attribute `k`.
+fn GpuCache.rewrite(mut c: GpuCache, at: u64, k: u64, from: u64, end: u64) {
     let geometry = c.geometries[at].geometry
-    let words = if index { geometry.indexWords(from, end) } else { geometry.vertexWords(from, end) }
+    let index = k == 2
+    if !index && c.geometries[at].skins.id != 0 { c.writeWords(c.geometries[at].skins, from*11, geometry.vertexWords(from, end, true).view_of()) }
+    if k > 2 { return }
+    let words = if index { geometry.indexWords(from, end) } else { geometry.vertexWords(from, end, false) }
     let start = if index { from } else { from*c.geometries[at].stride.to_u64() }
     if c.geometries[at].pooled {
         let to = start+(if index { c.geometries[at].indexAt } else { c.geometries[at].vertexAt }).to_u64()
         for i: u64 in 0..words.len() { c.pool[to+i] = words[i] }
         c.poolChanged = true
-    } else if c.geometries[at].vertices.id != 0 {
+    } else if (if index { c.geometries[at].indices } else { c.geometries[at].vertices }).id != 0 {
         c.writeWords(if index { c.geometries[at].indices } else { c.geometries[at].vertices }, start, words.view_of())
     }
 }
@@ -493,33 +507,39 @@ fn GpuCache.uploadPool(mut c: GpuCache) {
     if c.sync(mut r, std.web.address(c.pool.view_of()), c.pool.len(), gpu.BufferUsage.STORAGE) { c.dropRowGroups() }
     c.poolBuffer = move r
 }
-fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry) {
+fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: bool) {
     let at = c.geometry(geometry)
-    if c.geometries[at].vertices.id != 0 { return }
-    let vertices: Vec<u32> = []
-    let indices: Vec<u32> = []
-    if loaded(geometry) is .Some(data) { data.edit { d => vertices = d.vertices.clone(); indices = d.indices.clone() } }
-    else { vertices = geometry.vertexWords(0, std.u64.MAX); indices = geometry.indexWords(0, std.u64.MAX) }
-    // WebGPU has no empty vertex buffer.
-    if vertices.len() == 0 { vertices.push(0) }
-    let make = [gpu.BufferUsage.VERTEX, gpu.BufferUsage.INDEX]
-    let buffers = [gpu.Buffer {}, gpu.Buffer {}]
-    for i: u64 in 0..2 {
-        let data = if i == 0 { vertices.view_of() } else { indices.view_of() }
-        buffers[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(data.len(), 1)*4).to_u32(), usage: make[i] | gpu.BufferUsage.COPY_DST })
-        c.writeWords(buffers[i], 0, data)
+    if c.geometries[at].indices.id == 0 {
+        let indices: Vec<u32> = if loaded(geometry) is .Some(data) { data.edit { d => d.indices.clone() } } else { geometry.indexWords(0, std.u64.MAX) }
+        c.geometries[at].indices = c.fill(gpu.BufferUsage.INDEX, indices.view_of())
     }
-    c.geometries[at].vertices = buffers[0]
-    c.geometries[at].indices = buffers[1]
+    if (if skinned { c.geometries[at].skins } else { c.geometries[at].vertices }).id != 0 { return }
+    let vertices: Vec<u32> = []
+    if loaded(geometry) is .Some(data) {
+        data.edit { d =>
+            if d.skinned == skinned { vertices = d.vertices.clone() }
+            // A plain mesh draws a skinned geometry without its bones.
+            else { for i: u64 in 0..d.vertices.len() { if i%11 < 6 { vertices.push(d.vertices[i]) } } }
+        }
+    } else { vertices = geometry.vertexWords(0, std.u64.MAX, skinned) }
+    let buffer = c.fill(gpu.BufferUsage.VERTEX, vertices.view_of())
+    if skinned { c.geometries[at].skins = buffer } else { c.geometries[at].vertices = buffer }
+}
+fn GpuCache.fill(mut c: GpuCache, usage: u32, data: [u32]) -> gpu.Buffer {
+    // WebGPU has no empty vertex buffer.
+    let buffer = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(data.len(), 1)*4).to_u32(), usage: usage | gpu.BufferUsage.COPY_DST })
+    c.writeWords(buffer, 0, data)
+    buffer
 }
 // Gives a batch its buffers.
 fn GpuCache.ready(mut c: GpuCache, batch: u32) {
     let n = batch.to_u64()
     let b = c.batches[n]
     if b.key.variant & V_POOLED != 0 || b.vertices.id != 0 { return }
-    c.uploadGeometry(b.geometry)
+    let skinned = b.key.variant & V_SKINNED != 0
+    c.uploadGeometry(b.geometry, skinned)
     let g = b.geometry.slot.to_u64()
-    c.batches[n].vertices = c.geometries[g].vertices
+    c.batches[n].vertices = if skinned { c.geometries[g].skins } else { c.geometries[g].vertices }
     c.batches[n].indices = c.geometries[g].indices
 }
 // A render callback can release an object that its frame draws, so the release waits for the end of the render call.
@@ -567,7 +587,7 @@ fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
     if at >= c.geometries.len() || !c.geometries[at].known { return }
     c.held -= 1
     let old = std.mem.take(mut c.geometries[at])
-    c.scrap(old.vertices, old.indices, old.pooled, [old.vertexAt, old.words])
+    c.scrap([old.vertices, old.skins, old.indices], old.pooled, [old.vertexAt, old.words])
     c.forgetBatches()
 }
 fn GpuCache.forgetBatches(mut c: GpuCache) {

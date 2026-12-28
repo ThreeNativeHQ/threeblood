@@ -23,8 +23,6 @@ priv struct Extra {
     joint: u32 = 0
     // The number plus one of the material copy that a mesh with render callbacks draws with.
     own: u32 = 0
-    // The skeleton rig that a skinned mesh keeps after it leaves its GLTF group.
-    rig: u64 = 0
     // The last viewport of a Line2 or LineSegments2, for its raycast.
     resX: f64 = 0.0
     resY: f64 = 0.0
@@ -44,16 +42,14 @@ priv fn dropRecords(o: Object3D) {
     if hasExtra(o) {
         let own = extra(o).edit { e => e.own }
         if own != 0 { release(OWN_GONE, (own-1).to_u64()) }
-        let rig = extra(o).edit { e => e.rig }
-        if rig != 0 { releaseRig(std.web.Ref.from_id<Rig>(rig)) }
         let helper = extra(o).edit { e => e.helper }
         if helper != 0 { helperDrop(helper) }
         extra(o).free()
     }
     let part = get64(cell(o, PART, 8))
     if part == 0 { return }
-    if hasState(o, SKELETON) { releaseRig(rigOf(o)) }
-    else if hasState(o, INSTANCED) { dropInstances(part) }
+    if hasState(o, INSTANCED) { dropInstances(part) }
+    else if hasState(o, SKINNED) { dropSkinned(part) }
     else if hasState(o, AMBIENT | DIRECTIONAL) { dropLight(part) }
     else if hasState(o, LEVELS) { dropLevels(part) }
     else if hasState(o, SCENE) { dropScene(part) }
@@ -603,6 +599,7 @@ pub fn Object3D.duplicate(object: Object3D, recursive: bool = true) -> Object3D 
 priv fn openPart(o: Object3D, kind: u32) {
     if kind & SCENE != 0 { openScene(o) }
     else if kind & INSTANCED != 0 { openInstances(o, 0) }
+    else if kind & SKINNED != 0 { openSkinned(o) }
     else if kind & CUBE != 0 { openCube(o) }
     else if kind & CAMERA != 0 { openCamera(o) }
     else if kind & (AMBIENT | DIRECTIONAL) != 0 { openLight(o) }
@@ -617,8 +614,6 @@ priv fn openPart(o: Object3D, kind: u32) {
     }
 }
 pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = true) -> Object3D {
-    let oldRig = if hasExtra(object) { extra(object).edit { e => e.rig } } else { 0 }
-    let newRig = if hasExtra(source) { extra(source).edit { e => e.rig } } else { 0 }
     if hasExtra(source) {
         let from = extra(source).edit { e => e.clone() }
         extra(object).edit { e =>
@@ -630,19 +625,13 @@ pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = t
             e.gltfMesh = from.gltfMesh
             e.gltfSkin = from.gltfSkin
             e.joint = from.joint
-            e.rig = from.rig
         }
     } else if hasExtra(object) {
         extra(object).edit { e =>
             e.name = ""
             e.animations.clear()
             e.userData = std.json.Value.Null
-            e.rig = 0
         }
-    }
-    if oldRig != newRig {
-        if oldRig != 0 { releaseRig(std.web.Ref.from_id<Rig>(oldRig)) }
-        if newRig != 0 { retainRig(std.web.Ref.from_id<Rig>(newRig)) }
     }
     object.up().put(source.up().get())
     object.position().put(source.position().get())
@@ -669,8 +658,6 @@ pub fn Object3D.copyFrom(object: Object3D, source: Object3D, recursive: bool = t
         for i: u32 in 0..childCount(source) { object.add(childAt(source, i).duplicate()) }
     }
     copyKind(object, source)
-    // The copy of a skinned model moves its own bones.
-    if recursive && hasState(source, SKELETON) { openRig(object, rigOf(source).edit { rig => rig.skeleton }) }
     object
 }
 priv fn copyKind(o: Object3D, source: Object3D) {
@@ -683,6 +670,7 @@ priv fn copyKind(o: Object3D, source: Object3D) {
         std.web.store<f64>(center, std.web.load<f64>(from))
         std.web.store<f64>(center+8, std.web.load<f64>(from+8))
     }
+    if hasState(o, SKINNED) && hasState(source, SKINNED) { copySkinned(o, source) }
     let to = get64(cell(o, PART, 8))
     let from = get64(cell(source, PART, 8))
     // A copy of an object to itself must not free what it reads.
