@@ -25,6 +25,10 @@ export function assets(push, memory) {
   }
   // Splits payload bytes into records. header(ticket, offset, count) names the fields before the bytes.
   function send(kind, ticket, bytes, header) {
+    if (bytes.length === 0) {
+      push(kind, new Uint32Array(header(0, 0)))
+      return
+    }
     for (let offset = 0; offset < bytes.length; offset += CHUNK) {
       const count = Math.min(CHUNK, bytes.length - offset)
       const fields = header(offset, count)

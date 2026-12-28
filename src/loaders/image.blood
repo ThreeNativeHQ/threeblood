@@ -83,6 +83,7 @@ priv fn beginImage(manager: LoadingManager, texture: Texture, generation: u32, u
     onError: Option<fn(str) -> ()>, face: u32, group: u32) -> u32 {
     if !validImageUrl(url) {
         failRequest(manager, url, onError)
+        if group != 0u32 { cubeRelease(group) }
         return 0
     }
     let ticket = nextTicket()
@@ -104,6 +105,22 @@ priv fn requestFile(manager: LoadingManager, url: str, onLoad: Option<fn(Vec<u8>
         epoch: LoadingManager.abortController(manager), url: url.clone(), fileLoad: onLoad, onError, onProgress }) }
     manager.itemStart(url)
     emitRequest(REQ_FILE, ticket, 0u32, 0u32, url)
+}
+
+priv fn pendingExists(ticket: u32) -> bool {
+    pendingTable().edit { t => {
+        let found = false
+        for i: u64 in 0..t.len() { if t[i].ticket == ticket { found = true } }
+        found
+    } }
+}
+
+priv fn dropChunk(ticket: u32) {
+    chunkTable().edit { t => {
+        for i: u64 in 0..t.len() {
+            if t[i].ticket == ticket { let _ = t.try_remove(i); return }
+        }
+    } }
 }
 
 priv fn takePending(ticket: u32) -> Option<LoadRequest> {
@@ -150,13 +167,16 @@ priv fn current(req: LoadRequest) -> bool {
 }
 
 priv fn imageArrived(record: three.gpu.Record) {
-    let chunk = collectChunk(true, record)
     let ticket = record.word(0)
+    if !pendingExists(ticket) { return }
+    let chunk = collectChunk(true, record)
+    if chunk is .None { return }
+    let full = chunk ?? return
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return
-    let full = chunk ?? return
     if !current(req) {
+        if req.group != 0u32 { cubeRelease(req.group) }
         req.manager.itemEnd(req.url)
         return
     }
@@ -176,6 +196,7 @@ priv fn imageArrived(record: three.gpu.Record) {
 
 priv fn imageFailed(record: three.gpu.Record) {
     let ticket = record.word(0)
+    dropChunk(ticket)
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return
@@ -192,12 +213,14 @@ priv fn imageFailed(record: three.gpu.Record) {
 }
 
 priv fn fileArrived(record: three.gpu.Record) {
-    let chunk = collectChunk(false, record)
     let ticket = record.word(0)
+    if !pendingExists(ticket) { return }
+    let chunk = collectChunk(false, record)
+    if chunk is .None { return }
+    let full = chunk ?? return
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return
-    let full = chunk ?? return
     if req.epoch != LoadingManager.abortController(req.manager) {
         req.manager.itemEnd(req.url)
         return
@@ -211,6 +234,7 @@ priv fn fileArrived(record: three.gpu.Record) {
 
 priv fn fileFailed(record: three.gpu.Record) {
     let ticket = record.word(0)
+    dropChunk(ticket)
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return

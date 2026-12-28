@@ -697,6 +697,8 @@ try {
   function imageRecord(ticket, w, h, rgba) { return [32, pack([ticket, w, h, rgba.length, 0], rgba)] }
   function imageErrorRecord(ticket, text) { const b = encode.encode(text); return [33, pack([ticket, b.length], b)] }
   function fileRecord(ticket, data) { return [34, pack([ticket, data.length, 0], data)] }
+  function imageRecordChunk(ticket, w, h, all, offset, slice) { return [32, pack([ticket, w, h, all.length, offset], slice)] }
+  function fileRecordChunk(ticket, all, offset, slice) { return [34, pack([ticket, all.length, offset], slice)] }
   function fileErrorRecord(ticket, text) { const b = encode.encode(text); return [35, pack([ticket, b.length], b)] }
   const pixel = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])
 
@@ -714,7 +716,13 @@ try {
     assert.equal(img.src, 'tex/a.png')
     img.width = 2; img.height = 2; img.data = pixel
     img.fire('load')
-    feed([imageRecord(1, 2, 2, pixel)])
+    feed([imageRecordChunk(1, 2, 2, pixel, 0, pixel.subarray(0, 8))])
+    const midway = flowReport()
+    assert.equal(midway[18], 0, 'image callback fired before the last chunk')
+    assert.equal(midway[22], 0, 'texture version changed before the last chunk')
+    assert.equal(midway[23], 0, 'texture width set before the last chunk')
+    assert.equal(midway[7], 0, 'manager load finished before the last chunk')
+    feed([imageRecordChunk(1, 2, 2, pixel, 8, pixel.subarray(8))])
     const after = flowReport()
     const textureLoaded = counts.loaded === tex
     const expected = [
@@ -805,7 +813,11 @@ try {
   {
     wasm.setup(ptr, 3)
     const data = new Uint8Array([1, 2, 3, 4, 5])
-    feed([fileRecord(15, data)])
+    feed([fileRecordChunk(15, data, 0, data.subarray(0, 4))])
+    const midFile = flowReport()
+    assert.equal(midFile[9], 0, 'file callback fired before the last chunk')
+    assert.equal(midFile[7], 0, 'manager load finished before the last chunk of the file')
+    feed([fileRecordChunk(15, data, 4, data.subarray(4))])
     const after = flowReport()
     const expected = new Array(37).fill(0)
     expected[0] = 0
@@ -905,6 +917,83 @@ try {
     r2expected.push(mesh.morphTexture === null ? 1 : 0, mesh.previousMorphTexture === p ? 1 : 0)
     const r2mine = call('morph', [], 6)
     compare('InstancedMesh morph textures', r2mine, r2expected)
+  }
+
+  // 7. Cube cleanup: a failed face releases the group, late faces only settle their manager items,
+  // and the next cube load gets a clean group.
+  {
+    wasm.setup(ptr, 4)
+    const big = new Uint8Array(64).fill(200)
+    feed([imageErrorRecord(22, 'bad face')])
+    feed([imageRecord(23, 4, 4, big), imageRecord(24, 4, 4, big), imageRecord(25, 4, 4, big),
+      imageRecord(26, 4, 4, big), imageRecord(27, 4, 4, big)])
+    const failed = flowReport()
+    assert.equal(failed[0], 1, 'one cube error reported')
+    assert.equal(failed[7], 1, 'all six items end after the failed face')
+    assert.equal(failed[18], 0)
+    assert.equal(failed[22], 0, 'failed cube stays unversioned')
+    assert.equal(failed[26], 0, 'late face pixels were not stored')
+    wasm.setup(ptr, 4)
+    feed([imageRecord(28, 2, 2, pixel), imageRecord(29, 2, 2, pixel), imageRecord(30, 2, 2, pixel),
+      imageRecord(31, 2, 2, pixel), imageRecord(32, 2, 2, pixel), imageRecord(33, 2, 2, pixel)])
+    const next = flowReport()
+    assert.equal(next[0], 0)
+    assert.equal(next[7], 1)
+    assert.equal(next[18], 1)
+    assert.equal(next[22], 1)
+    assert.equal(next[26], 96)
+    assert.equal(next[19], 0)
+    // faces of different sizes fail and release the group; the manager still finishes all items
+    wasm.setup(ptr, 4)
+    feed([imageRecord(34, 2, 2, pixel), imageRecord(35, 2, 2, pixel), imageRecord(36, 2, 2, pixel),
+      imageRecord(37, 2, 2, pixel), imageRecord(38, 2, 2, pixel), imageRecord(39, 4, 4, big)])
+    const mismatch = flowReport()
+    assert.equal(mismatch[0], 1)
+    assert.equal(textOf(37), 'Cube texture faces differ in size')
+    assert.equal(mismatch[7], 1)
+    assert.equal(mismatch[18], 0)
+    assert.equal(mismatch[22], 0)
+    console.log('ok cube cleanup')
+  }
+
+  // 8. Failed cube loads release their face buffers and reuse the group slot.
+  {
+    const before = wasm.memory.buffer.byteLength
+    const big = new Uint8Array(128 * 128 * 4).fill(9)
+    let ticket = 40
+    for (let round = 0; round < 20; round++) {
+      wasm.setup(ptr, 4)
+      const base = ticket
+      ticket += 6
+      feed([imageErrorRecord(base, 'bad face')])
+      for (let i = 1; i < 6; i++) feed([imageRecord(base + i, 128, 128, big)])
+    }
+    const grew = wasm.memory.buffer.byteLength - before
+    assert(grew < 2 * 1024 * 1024, `failed cube loads kept ${grew} bytes of face memory`)
+    console.log('ok cube memory released')
+  }
+
+  // ---------- host assets module ----------
+  {
+    const { assets } = await import('../../host/web/assets/index.js')
+    const realFetch = globalThis.fetch
+    try {
+      globalThis.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', arrayBuffer: async () => new ArrayBuffer(0) })
+      const requests = []
+      const push = (kind, payload) => requests.push([kind, Array.from(payload)])
+      const block = new ArrayBuffer(64)
+      new Uint32Array(block).set([2, 77, 0, 0, 1, 120])
+      assets(push, { buffer: block }).request(0, 6)
+      await new Promise(done => setTimeout(done, 10))
+      assert.deepEqual(requests, [[34, [77, 0, 0]]], 'empty file must send one record')
+      // A non-empty file is split into chunks that carry the whole length and each offset.
+      globalThis.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', arrayBuffer: async () => new Uint8Array(9000).fill(7).buffer })
+      const split = []
+      assets((kind, payload) => split.push([kind, payload.length, payload[0], payload[1], payload[2]]), { buffer: block }).request(0, 6)
+      await new Promise(done => setTimeout(done, 10))
+      assert.deepEqual(split, [[34, 1027, 77, 9000, 0], [34, 1027, 77, 9000, 4096], [34, 205, 77, 9000, 8192]])
+    } finally { globalThis.fetch = realFetch }
+    console.log('ok host assets records')
   }
 
   if (failures) { console.error(`${failures} check group(s) differ`); process.exitCode = 1 }

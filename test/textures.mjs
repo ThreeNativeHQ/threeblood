@@ -38,6 +38,7 @@ export const cases = [
   { source: 'array', kind: 'array', info: 0, state: { mag: 'linear', min: 'linear' } },
   { source: 'cube', colorSpace: 'srgb', kind: 'cube', info: 0, state: {} },
   { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', min: 'nearest-mipmap-nearest', repeat: [3, 3] } },
+  { source: 'dataMips', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [3, 3] } },
 ]
 
 const size = { width: 128, height: 128 }
@@ -180,6 +181,17 @@ function reference(page) {
         texture = apply(new THREE.DataTexture(window.pattern(8, 8, 2), 8, 8))
         texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter
         texture.generateMipmaps = true; texture.needsUpdate = true
+      } else if (spec.source === 'dataMips') {
+        const level0 = window.pattern(4, 4, 4)
+        const level1 = window.pattern(2, 2, 5)
+        texture = apply(new THREE.DataTexture(level0, 4, 4))
+        texture.mipmaps = [
+          { data: level0, width: 4, height: 4 },
+          { data: level1, width: 2, height: 2 }
+        ]
+        texture.magFilter = THREE.LinearFilter
+        texture.minFilter = THREE.LinearMipmapLinearFilter
+        texture.needsUpdate = true
       } else if (spec.source === 'canvas') {
         const image = new ImageData(new Uint8ClampedArray(window.pattern(8, 8, 3)), 8, 8)
         texture = apply(new THREE.CanvasTexture(image)); texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearFilter

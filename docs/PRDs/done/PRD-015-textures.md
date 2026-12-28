@@ -37,9 +37,11 @@ Textures are `Copy` handles on `std.web.root(3)`. Uploads go through the executo
 
 ## Integration Ledger
 
+Material-map rendering (`MeshBasicMaterial.map` and the node materials) is deferred to PRD-018; this PRD renders through the direct `Texture.view()`/`Texture.sampler()` bindings of the executor.
+
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
-| Textures | `TextureLoader.load` → material map → sampler | New | AC-2 |
+| Textures | `TextureLoader.load` → `Texture.view()` and `Texture.sampler()` → bind group in the test app and executor | New | AC-2 |
 
 ## Execution Phases
 

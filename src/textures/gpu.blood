@@ -164,29 +164,31 @@ priv fn generateMipmaps(texture: three.gpu.Texture, w: u32, h: u32, depth: u32, 
     for group in groups { group.destroy() }
 }
 
-// Copies the image into the texture's own scratch buffer with flipped rows and padded rows, ready for writeTexture.
+// Copies the image into a fresh staged block with flipped rows and padded rows, ready for writeTexture.
+// The blocks of one upload stay alive in the texture until its next upload, so queued writes keep their bytes.
 @overflow(wrap)
 priv fn stagedBytes(t: Texture, img: Image, h: u32, depth: u32, rowBytes: u32, paddedRow: u32, flip: bool) -> u64 {
-    let e = extraOf(t)
     let rows = h.to_u64()
     let slices = depth.to_u64()
     let row = rowBytes.to_u64()
     let padded = paddedRow.to_u64()
     let source = imageBytes(img)
-    e.edit { x => {
-        x.scratch.clear()
+    extraOf(t).edit { x => {
+        let out = Vec.with_capacity<u8>(slices * rows * padded)
         for slice in 0..slices {
             for y in 0..rows {
                 let from = if flip { rows - 1u64 - y } else { y }
                 let start = (slice * rows + from) * row
                 source.edit { b => {
-                    for i in 0..row { x.scratch.push(b[start + i]) }
-                    for _i in row..padded { x.scratch.push(0u8) }
+                    for i in 0..row { out.push(b[start + i]) }
+                    for _i in row..padded { out.push(0u8) }
                 } }
             }
         }
+        let address = std.web.address(out.view_of())
+        x.staged.push(out)
+        address
     } }
-    e.edit { x => std.web.address(x.scratch.view_of()) }
 }
 
 // The bytes of the image when no row needs padding or flipping, at the address kept by the image.
@@ -224,6 +226,7 @@ priv fn writeLevels(t: Texture, texture: three.gpu.Texture, w: u32, h: u32, dept
 
 @overflow(wrap)
 priv fn upload(t: Texture) -> Resolved {
+    extraOf(t).edit { x => x.staged.clear() }
     let s = getSlot(t)
     let img = t.image()
     let w = img.width()
