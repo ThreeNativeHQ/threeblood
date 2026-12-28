@@ -11,7 +11,7 @@ const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with expo
   'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
   'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
   'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
-  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region']
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures']
 const FRAMES = 4
 const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
@@ -91,7 +91,7 @@ async function match([png, url]) {
 // Runs in the page. The share of the pixels that are within four levels in each frame.
 async function compare([kind, FRAMES]) {
   const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
-  const effects = Object.assign({}, ...await Promise.all(['display/GaussianBlurNode', 'display/BloomNode', 'display/FXAANode', 'display/hashBlur', 'utils/Raymarching'].map(name => import(`/node_modules/three/examples/jsm/tsl/${name}.js`))))
+  const effects = Object.assign({}, ...await Promise.all(['display/GaussianBlurNode', 'display/BloomNode', 'display/FXAANode', 'display/hashBlur', 'display/Lut3DNode', 'utils/Raymarching'].map(name => import(`/node_modules/three/examples/jsm/tsl/${name}.js`))))
   const { executor } = await import('/host/web/gpu/exec.js')
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
   e.__wasm_call_ctors()
@@ -219,6 +219,78 @@ async function compare([kind, FRAMES]) {
     if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
     if (kind === 16) output = gray(pass.mul(3))
     if (kind === 17) pass.setResolutionScale(0.5)
+    if (kind === 52) {
+      pass.setMRT(T.mrt({ output: T.output, mask: T.float(0) }))
+      boxes[0].material = new THREE.MeshStandardNodeMaterial({ color: 0xffcc40, roughness: 0.5 })
+      boxes[0].material.mrtNode = T.mrt({ mask: T.output.add(0.2) })
+      boxes[1].material = new THREE.MeshBasicNodeMaterial({ color: 0x4060ff })
+      boxes[1].material.mrtNode = T.mrt({ mask: T.normalView.mul(0.5).add(0.5), output: T.vec4(T.uv(), 0, 1) })
+      output = T.select(T.screenUV.y.greaterThan(0.5), pass.getTextureNode('mask'), color)
+    }
+    if (kind === 55) {
+      const ping = new THREE.StorageTexture(32, 24), pong = new THREE.StorageTexture(8, 8), volume = new THREE.Storage3DTexture(8, 8, 8), i = T.instanceIndex
+      pong.type = THREE.HalfFloatType
+      pong.setSize(32, 24)
+      volume.generateMipmaps = false
+      // The Blood side asserts the same values.
+      const layers = new THREE.StorageArrayTexture(4, 4, 2)
+      layers.setSize(8, 4, 3)
+      volume.setSize(8, 8, 8)
+      const facts = [layers.isStorageTexture, layers.isArrayTexture, layers.image.depth === 3, layers.image.width === 8, volume.isStorageTexture, volume.is3DTexture, !volume.isData3DTexture, volume.wrapR === THREE.ClampToEdgeWrapping,
+        ping.isStorageTexture, !ping.is3DTexture, ping.minFilter === THREE.LinearFilter, ping.generateMipmaps]
+      if (facts.some(fact => fact !== true)) throw Error('storage textures: ' + facts)
+      const first = T.Fn(() => {
+        const x = i.mod(32), y = i.div(32)
+        T.textureStore(ping, T.uvec2(x, y), T.vec4(x.toFloat().div(32), y.toFloat().div(24), x.add(y).mod(4).toFloat().div(4), 1)).toWriteOnly()
+      })().compute(768)
+      const from = T.storageTexture(ping).setAccess(THREE.NodeAccess.READ_ONLY), to = T.storageTexture(pong).setAccess(THREE.NodeAccess.WRITE_ONLY)
+      const second = T.Fn(() => {
+        const at = T.ivec2(i.mod(32), i.div(32))
+        const sum = from.load(at.add(T.ivec2(-1, 1))).add(from.load(at)).add(from.load(at.add(T.ivec2(1, -1))))
+        T.textureStore(to, at, T.vec4(sum.rgb.div(2), 1))
+      })().compute(768)
+      const third = T.Fn(() => {
+        const at = T.uvec3(i.mod(8), i.div(8).mod(8), i.div(64))
+        T.textureStore(T.storageTexture3D(volume), at, T.vec4(T.vec3(at).div(8).add(T.texture(ping, T.vec2(0.5, 0.5)).level(0).b.mul(0.2)), 1))
+      })().compute(512)
+      renderer.compute(first)
+      renderer.compute([second, third])
+      const at = T.uv()
+      const top = T.select(at.x.greaterThan(0.5), T.texture(ping, at), T.texture(pong, at))
+      const low = T.select(at.x.greaterThan(0.5), T.texture3D(volume, T.vec3(at, 0.7)), T.texture(ping, at).level(3))
+      output = T.select(at.y.greaterThan(0.5), top, low)
+    }
+    if (kind === 53 || kind === 54) {
+      const make = more => {
+        const bytes = []
+        for (let z = 0; z < 4; z++) for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) bytes.push(255 - x * 80, 255 - Math.floor(y * y * 28 % 256 / more), (z * 85 + x * 30) % 256, 255)
+        const lut = new THREE.Data3DTexture(new Uint8Array(bytes), 4, 4, 4)
+        lut.minFilter = lut.magFilter = THREE.LinearFilter
+        lut.needsUpdate = true
+        return lut
+      }
+      const first = make(1), second = make(2)
+      if (kind === 53) {
+        const lut = output = effects.lut3D(color, T.texture3D(first), 2, T.uniform(0.3))
+        if (lut.inputNode === undefined) throw Error('inputNode')
+        lut.lutNode.value = second
+        lut.size.value = 4
+        lut.intensityNode.value = 0.8
+      } else {
+        const at = T.vec3(T.uv(), 0.4), volume = T.texture3D(first, at)
+        const left = T.select(T.uv().y.greaterThan(0.5), volume.rgb, T.texture3DLoad(first, T.ivec3(at.mul(4))).rgb)
+        const right = T.select(T.uv().y.greaterThan(0.5), T.texture3D(first).normal(at).mul(0.5).add(0.5), T.texture3DLevel(first, at.mul(0.9), T.float(0)).rgb)
+        output = T.vec4(T.select(T.uv().x.greaterThan(0.5), left, right), 1)
+      }
+    }
+    if (kind === 50 || kind === 51) {
+      const first = T.pass(scene, camera)
+      first.setMRT(T.mrt({ output: T.output, normal: T.normalView }))
+      const glow = T.builtinIndirectDiffuseContext(T.vec4(T.screenUV.mul(3), 1, 0.5))
+      output = first.getTextureNode().mul(0.2).add(color)
+      pass.contextNode = T.builtinAOContext(first.getTextureNode('normal').sample(T.screenUV).x.mul(0.5).add(0.5))
+      if (kind === 51) renderer.contextNode = glow
+    }
     if (kind === 18) { const half = T.rtt(color.mul(0.5)); output = half.add(T.convertToTexture(half).sample(T.uv().add(0.05))) }
     if (kind === 19) output = color.mul(0.5).add(pass.getPreviousTextureNode().mul(0.5))
     if (kind === 21) pass.overrideMaterial = new THREE.MeshNormalMaterial()

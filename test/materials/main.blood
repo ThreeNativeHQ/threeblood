@@ -997,6 +997,7 @@ fn nodeRows() -> Vec<NodeRow> {
     rows.push(NodeRow { name: "depthNode", get: three.Material.depthNode, set: three.Material.setDepthNode })
     rows.push(NodeRow { name: "backdropNode", get: three.Material.backdropNode, set: three.Material.setBackdropNode })
     rows.push(NodeRow { name: "backdropAlphaNode", get: three.Material.backdropAlphaNode, set: three.Material.setBackdropAlphaNode })
+    rows.push(NodeRow { name: "contextNode", get: three.Material.contextNode, set: three.Material.setContextNode })
     rows.push(NodeRow { name: "envNode", get: three.Material.envNode, set: three.Material.setEnvNode })
     rows.push(NodeRow { name: "geometryNode", get: three.Material.geometryNode, set: three.Material.setGeometryNode })
     rows.push(NodeRow { name: "castShadowNode", get: three.Material.castShadowNode, set: three.Material.setCastShadowNode })
@@ -1067,6 +1068,35 @@ pub fn nodeMember(kind: u32, index: u32) -> u32 {
     if get(m) is .None { bits |= 16 }
     if alone { bits |= 32 }
     bits
+}
+// The members that hold a function, an MRTNode or a LightsNode.
+priv fn objectBits<T: Copy + Eq>(kind: u32, value: T, get: fn(three.Material) -> Option<T>, set: fn(three.Material, Option<T>) -> ()) -> u32 {
+    let m = openNodes(kind)
+    let bits: u32 = if get(m) is .None { 1 } else { 0 }
+    set(m, .Some(value))
+    if get(m) is .Some(held) && held == value { bits |= 2 }
+    let other = openNodes(kind)
+    other.copyFrom(m)
+    let copied = if get(other) is .Some(held) { held == value } else { false }
+    bits |= if copied { 4 } else { 8 }
+    set(m, Option.None)
+    if get(m) is .None { bits |= 16 }
+    bits
+}
+@export("nodeObjects")
+pub fn nodeObjects(kind: u32, index: u32) -> u32 {
+    if index == 0 { return objectBits(kind, tsl.Fn({ p => p[0] }), three.Material.receivedShadowNode, three.Material.setReceivedShadowNode) }
+    if index == 1 { return objectBits(kind, tsl.mrt(.{ output: tsl.output }), three.Material.mrtNode, three.Material.setMrtNode) }
+    objectBits(kind, tsl.lights(), three.Material.lightsNode, three.Material.setLightsNode)
+}
+@export("lightList")
+pub fn lightList() -> u32 {
+    let list = tsl.lights()
+    let empty: u32 = if list.hasLights { 100 } else { 0 }
+    let light = three.PointLight.new()
+    let same = list.setLights([light, three.AmbientLight.new()])
+    let held = same.getLights()
+    empty + held.len().to_u32() + (if list.hasLights && held[0] == light { 10 } else { 0 })
 }
 @export("nodeLights")
 pub fn nodeLights(kind: u32) -> u32 {

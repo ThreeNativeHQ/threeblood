@@ -198,6 +198,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         if !node.hasSkeleton() { return }
         bone = f.palette(node)
     }
+    let vertexAt = if variant & V_MORPHED != 0 { f.weights(nodeAt(index), geometry, c.geometries[g].morph) } else { c.geometries[g].vertexAt }
     let m = std.web.load<M16>(page+WORLD+i*128).e
     let x = c.geometries[g].x
     let y = c.geometries[g].y
@@ -222,7 +223,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if casts && state & HOOKED != 0 { f.asks = true }
     let sphere = worldSphere(m, x, y, z, radius)
     f.items.push(Item {
-        index, batch: memo.batch, clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
+        index, batch: memo.batch, clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, vertexAt, c.indexAt(g), bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if !casts { 0 } else if state & HOOKED != 0 { I_HOOKS } else { I_CASTS })
             | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if variant & V_SPRITE != 0 { I_SPRITE } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
@@ -264,7 +265,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let g = c.lateGeometry(geometry, call)
     let memo = c.choose(node.page, node.slot.to_u64(), f.items[at].index, g, node.material(), override, f.items[at].clip, f.fogKind != 0)
     c.ready(memo.batch)
-    f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
+    f.items[at].info = [memo.number, if memo.variant & V_MORPHED != 0 { f.weights(node, geometry, c.geometries[g].morph) } else { c.geometries[g].vertexAt }, c.indexAt(g), f.items[at].info[3]]
     f.items[at].batch = memo.batch
     f.reshape(at, c.geometries[g].edit)
 }
@@ -282,11 +283,16 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let e = std.web.load<M16>(page+WORLD+i*128).e
     let mirrored = state & MESH != 0 && e[0]*(e[5]*e[10]-e[9]*e[6]) - e[4]*(e[1]*e[10]-e[9]*e[2]) + e[8]*(e[1]*e[6]-e[5]*e[2]) < 0.0
     let stamp = matStamp(material)*2+(if mirrored { 1 } else { 0 })
-    let look = if c.memos[k].material == material && c.memos[k].stamp == stamp { c.memos[k].look } else { c.look(lookOf(material, mirrored)) }
+    let look = if c.memos[k].material == material && c.memos[k].stamp == stamp && c.memos[k].around == c.context && c.memos[k].geometry == geometry.id { c.memos[k].look } else {
+        let wanted = lookOf(material, mirrored, c.context)
+        let now = c.geometries[g]
+        if now.colored && !now.wide && material.vertexColors() && (now.morph[0] != 0 || state & SKINNED != 0 && now.skinned || now.veiled && (blended || material.alphaTest() > 0.0)) { wanted.flags |= LOOK_TINTED }
+        c.look(wanted)
+    }
     let standard = material.isMeshStandardMaterial()
     let lit = standard || (look != 0 && (c.looks[look.to_u64()].model >= L_LAMBERT && c.looks[look.to_u64()].model <= L_TOON || c.looks[look.to_u64()].model == L_SHADOW))
     let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
-        | (if state & RECEIVE_SHADOW != 0 && lit { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
+        | (if state & RECEIVE_SHADOW != 0 && lit { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 }) | (if c.geometries[g].morph[0] != 0 { V_MORPHED } else { 0 })
     let own = state & HOOKED != 0 && paints(nodeAt(index))
     let alone = (if own { HOOKED } else { 0 }) | (state & OCCLUSION)
     // A shadow map uses the material of the mesh, also with an override. A variance map also draws the receivers.
@@ -329,7 +335,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
         c.batches.push(Batch { key, geometry })
         c.numbers.insert(key, batch)
     }
-    c.memos[k] = Memo { material, geometry: geometry.id, length: geom.length, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number, stamp, look }
+    c.memos[k] = Memo { material, geometry: geometry.id, length: geom.length, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number, stamp, look, around: c.context }
     c.memos[k]
 }
 // One palette for each skeleton: the meshes of a skeleton share its rows, but not a mesh with its own bind matrices.
@@ -594,7 +600,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
         variant |= (clip.union[pass].to_u64() << V_UNION) | (clip.inter[pass].to_u64() << V_INTERSECTION)
     }
     // A shadow map needs no color, and only a mesh that receives shadows reads them.
-    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_SKINNED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
+    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
     if key >> V_SKY & SKY_MODES != 0 && !c.takesSky(f.runs[run].look, variant) { key &= ~(SKY_MODES << V_SKY) }
@@ -719,7 +725,7 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         if call.pipe != pipeline {
             pipeline = call.pipe
             gpu.setPipeline(c.pipes[pipeline.to_u64()].pipeline)
-            gpu.setBindGroup(2, c.rowsGroup(b.key.variant))
+            if b.key.variant & V_MORPHED == 0 { gpu.setBindGroup(2, c.rowsGroup(b.key.variant)) }
             view = 0
             material = 0
             let now = if call.storages.id != 0 { call.storages.id } else { c.lights.id }
@@ -745,6 +751,7 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
             geometry = b.vertices.id
             gpu.setVertexBuffer(1, b.vertices)
         }
+        if b.key.variant & V_MORPHED != 0 { gpu.setBindGroup(2, c.morphGroup(b.geometry.slot.to_u64())) }
         let extras = c.pipes[pipeline.to_u64()].extras.len()
         let slot = if !instanced { 2u32 } else if b.key.variant & V_COLOR != 0 { 4 } else { 3 }
         for k: u64 in 0..extras { gpu.setVertexBuffer(slot+k.to_u32(), gpu.Buffer { id: f.attached[call.attached+k] }) }

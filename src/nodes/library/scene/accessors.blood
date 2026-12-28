@@ -60,23 +60,27 @@ pub fn highpModelNormalViewMatrix() -> tsl.Node { tsl.cameraViewMatrix.toMat3().
 // The clip space position that the vertex stage writes, which a custom Shader.vertex can move.
 pub fn clipSpace() -> tsl.Node { clipSpaceBuiltin() }
 // The position in the frame before, as r188 has it for a pass with velocity: a skinned mesh had another pose.
-// ponytail: an instance counts as still. Keep the instance matrices of the frame before when an app moves them.
+// ponytail: an instance counts as still, and a morph target too. Keep their values of the frame before when an app moves them fast.
 pub fn positionPrevious() -> tsl.Node {
     let instance = tsl.edit { g => { let a = g.name("instance_place"); g.push(tsl.Row { op: .Builtin, a, type: tsl.MAT4 }) } }
-    let point = tsl.vec4(tsl.positionGeometry, n(1.0))
-    tsl.whenMap(tsl.SKINNED_MESH, 0, tsl.pastPose(point), tsl.whenMap(tsl.INSTANCED_MESH, 0, instance.mul(point).xyz(), tsl.positionGeometry)).toVarying("positionPrevious")
+    let morphed = tsl.edit { g => { let a = g.name("morph_place"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC3 }) } }
+    let own = tsl.whenMap(tsl.MORPHED_MESH, 0, morphed, tsl.positionGeometry)
+    let point = tsl.vec4(own, n(1.0))
+    tsl.whenMap(tsl.SKINNED_MESH, 0, tsl.pastPose(point), tsl.whenMap(tsl.INSTANCED_MESH, 0, instance.mul(point).xyz(), own)).toVarying("positionPrevious")
 }
 pub fn positionWorldDirection() -> tsl.Node {
     transformDirection(tsl.positionLocal, tsl.modelWorldMatrix).toVarying("v_positionWorldDirection").normalize()
 }
-pub fn positionViewDirection() -> tsl.Node {
+pub fn positionViewDirection() -> tsl.Node { kept(K_VIEW_DIRECTION, viewDirection) }
+priv fn viewDirection() -> tsl.Node {
     // r188 Position.js: an orthographic camera looks along +z in view space.
     tsl.when(tsl.ORTHOGRAPHIC, vec3n(0.0, 0.0, 1.0), negate(tsl.positionView).toVarying("v_positionViewDirection").normalize())
 }
 
 // ---------- model view projection (r188 ModelViewProjectionNode.js) ----------
 // r188 makes a varying of cameraProjectionMatrix * positionView; that is the vertex clip position.
-pub fn modelViewProjection() -> tsl.Node { tsl.varying(tsl.CLIP, "v_modelViewProjection") }
+pub fn modelViewProjection() -> tsl.Node { kept(K_MODEL_VIEW_PROJECTION, clipVarying) }
+priv fn clipVarying() -> tsl.Node { tsl.varying(tsl.CLIP, "v_modelViewProjection") }
 
 // ---------- front facing (r188 FrontFacingNode.js) ----------
 pub fn frontFacing() -> tsl.Node { frontFacingBuiltin() }
@@ -96,7 +100,7 @@ pub fn directionToFaceDirection(vector: tsl.Node) -> tsl.Node { negateOnBackSide
 // A geometry without the normal attribute is flat shaded, as is a material with flatShading: r188 isFlatShading().
 // r188 normalLocal reads the missing normal as (0, 1, 0).
 priv fn normalLocalValue() -> tsl.Node {
-    tsl.when(tsl.HAS_ATTRIBUTE, tsl.normalGeometry, vec3n(0.0, 1.0, 0.0), "normal")
+    tsl.when(tsl.HAS_ATTRIBUTE, tsl.normalLocal, vec3n(0.0, 1.0, 0.0), "normal")
 }
 priv fn normalViewSmooth() -> tsl.Node {
     transformNormalToView(normalLocalValue()).toVarying("v_normalViewGeometry").normalize()
@@ -147,7 +151,13 @@ pub fn vertexColor(index: u32 = 0) -> tsl.Node {
 
 // ---------- tangent and bitangent (r188 Tangent.js, Bitangent.js, TangentUtils.js) ----------
 pub fn tangentGeometry() -> tsl.Node { tsl.attribute("tangent", "vec4") }
-pub fn tangentLocal() -> tsl.Node { tangentGeometry().xyz() }
+// The bones and the instance matrix turn it, as they turn normalLocal.
+pub fn tangentLocal() -> tsl.Node {
+    let turn = tsl.edit { g => { let a = g.name("place_turn"); g.push(tsl.Row { op: .Builtin, a, type: tsl.MAT3 }) } }
+    let own = tangentGeometry().xyz()
+    let turned = turn.mul(own).toVarying("v_tangentLocal")
+    tsl.whenMap(tsl.SKINNED_MESH, 0, turned, tsl.whenMap(tsl.INSTANCED_MESH, 0, turned, own))
+}
 // r188 Tangent.js: a vertex build or a geometry with a tangent attribute reads the attribute, any other
 // geometry builds the frame from derivatives.
 // `normal` is the normal that the frame stands on. NONE is normalView. r188 gives the mapped normal to the anisotropy.

@@ -47,11 +47,28 @@ pub fn Node.toAtomic(node: Node) -> Node {
 pub fn Node.toReadOnly(node: Node) -> Node {
     edit { g =>
         let row = g.rows[node.id.to_u64()]
-        if row.op != Op.Storage { let _ = g.fail("TSL: toReadOnly(): the node is not a storage buffer") }
+        if row.op == Op.Texture && row.flags & IMAGE != 0 { g.rows[node.id.to_u64()].flags = row.flags & ~IMAGE_BOTH | IMAGE_READS }
+        else if row.op != Op.Storage { let _ = g.fail("TSL: toReadOnly(): the node is not a storage buffer") }
         else if row.c & 1 != 0 { let _ = g.fail("TSL: toReadOnly(): an atomic storage buffer cannot be read-only") }
         else { g.rows[node.id.to_u64()].c |= 2 }
     }
     node
+}
+
+priv fn Node.opens(node: Node, name: str, both: bool) -> Node {
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op == Op.Texture && row.flags & IMAGE != 0 { g.rows[node.id.to_u64()].flags = row.flags & ~(IMAGE_READS | IMAGE_BOTH) | (if both { IMAGE_BOTH } else { 0 }) }
+        else if row.op == Op.Storage { g.rows[node.id.to_u64()].c &= ~2u32 }
+        else { let _ = g.fail("TSL: $name(): the node is not a storage buffer or a storage texture") }
+    }
+    node
+}
+pub fn Node.toReadWrite(node: Node) -> Node { node.opens("toReadWrite", true) }
+pub fn Node.toWriteOnly(node: Node) -> Node { node.opens("toWriteOnly", false) }
+// A value of three.NodeAccess.
+pub fn Node.setAccess(node: Node, value: str) -> Node {
+    if value == three.NodeAccess.READ_ONLY { node.toReadOnly() } else if value == three.NodeAccess.READ_WRITE { node.toReadWrite() } else { node.toWriteOnly() }
 }
 
 // r188 AtomicFunctionNode: a call with a pointer to an element of an atomic buffer or array.
@@ -97,6 +114,7 @@ impl DispatchSize for i64 {
         (COUNTED, v.to_u32())
     }
 }
+impl DispatchSize for f64 { fn dispatch(v: f64) -> (u32, u32) { v.to_i64().dispatch() } }
 impl DispatchSize for [u32; 1] { fn dispatch(v: [u32; 1]) -> (u32, u32) { groups(v[0], 1, 1) } }
 impl DispatchSize for [u32; 2] { fn dispatch(v: [u32; 2]) -> (u32, u32) { groups(v[0], v[1], 1) } }
 impl DispatchSize for [u32; 3] { fn dispatch(v: [u32; 3]) -> (u32, u32) { groups(v[0], v[1], v[2]) } }

@@ -81,6 +81,8 @@ priv struct Kernel {
     layouts: Vec<gpu.BindGroupLayout> = []
     groups: Vec<gpu.BindGroup> = []
     uniforms: Vec<Retained> = []
+    // The views and the samplers of the textures.
+    ids: Vec<u32> = []
     module: gpu.ShaderModule = gpu.ShaderModule {}
     pipeline: gpu.Pipeline = gpu.Pipeline {}
     epoch: u32 = 0
@@ -97,6 +99,13 @@ impl ComputeNodes for Vec<tsl.Node> {
     fn nodeCount(v: Vec<tsl.Node>) -> u64 { v.len() }
     fn nodeOf(v: Vec<tsl.Node>, index: u64) -> tsl.Node { v[index] }
 }
+// renderer.compute([a, b]).
+impl ComputeNodes for [tsl.Node; 2] { fn nodeCount(v: [tsl.Node; 2]) -> u64 { let _ = v; 2 }
+    fn nodeOf(v: [tsl.Node; 2], index: u64) -> tsl.Node { v[index] } }
+impl ComputeNodes for [tsl.Node; 3] { fn nodeCount(v: [tsl.Node; 3]) -> u64 { let _ = v; 3 }
+    fn nodeOf(v: [tsl.Node; 3], index: u64) -> tsl.Node { v[index] } }
+impl ComputeNodes for [tsl.Node; 4] { fn nodeCount(v: [tsl.Node; 4]) -> u64 { let _ = v; 4 }
+    fn nodeOf(v: [tsl.Node; 4], index: u64) -> tsl.Node { v[index] } }
 
 priv const HANDLE_BIT: u32 = 0x80000000
 // The buffer of a storage key in the current renderer, with its new content. `size` is the size of an instancedArray.
@@ -152,6 +161,18 @@ fn GpuCache.prepareKernel(mut c: GpuCache, at: u64) {
     c.kernels[at].epoch = c.storageEpoch
     let program = tsl.program(key)
     if program.indirect { let last = c.kernels[at].slots[c.kernels[at].slots.len()-1]; let _ = c.storageBuffer(last, 0) }
+    let ids: Vec<u32> = []
+    for b in program.bindings {
+        if b.kind == tsl.UNIFORM_BUFFER || b.kind == tsl.STORAGE_BUFFER || b.builtin != 0 { continue }
+        let source = c.kernels[at].slots[b.slot.to_u64()]
+        assert source >= tsl.APP_TEXTURE
+        let texture = tsl.edit { g => g.textures[(source-tsl.APP_TEXTURE).to_u64()] }
+        if b.kind == tsl.SAMPLER { ids.push(texture.sampler(false).id); continue }
+        tsl.edit { g => g.matrices[(source-tsl.APP_TEXTURE).to_u64()] }.setValue(textureMatrix(texture))
+        ids.push(if b.kind == tsl.TEXTURE_STORE { texture.storageView().id } else { texture.view().id })
+    }
+    if c.kernels[at].ids != ids { fresh = true; c.kernels[at].ids = move ids }
+    let next: u64 = 0
     for group: u64 in 0..c.kernels[at].layouts.len() {
         let entries: Vec<gpu.BindGroupEntry> = []
         let changed = fresh || c.kernels[at].groups[group].id == 0
@@ -168,7 +189,8 @@ fn GpuCache.prepareKernel(mut c: GpuCache, at: u64) {
             } else if b.kind == tsl.STORAGE_BUFFER {
                 let slot = c.kernels[at].slots[b.slot.to_u64()]
                 entries.push(gpu.BindGroupEntry { binding: b.binding, resource: c.storageBuffer(slot, b.size).id })
-            } else { entries.push(gpu.BindGroupEntry { binding: b.binding, resource: b.builtinResource() }) }
+            } else if b.builtin != 0 { entries.push(gpu.BindGroupEntry { binding: b.binding, resource: b.builtinResource() }) }
+            else { entries.push(gpu.BindGroupEntry { binding: b.binding, resource: c.kernels[at].ids[next] }); next += 1 }
         }
         if !changed { continue }
         if c.kernels[at].groups[group].id != 0 { c.kernels[at].groups[group].destroy() }
@@ -197,6 +219,10 @@ fn GpuCache.runKernels<N: ComputeNodes>(mut c: GpuCache, computeNodes: N, dispat
         gpu.dispatchWorkgroups(d[0], d[1], d[2])
     }
     gpu.endPass()
+    for i: u64 in 0..count {
+        let at = c.kernel(computeNodes.nodeOf(i))
+        for b in tsl.program(c.kernels[at].key).bindings { if b.writes() { let source = c.kernels[at].slots[b.slot.to_u64()]; tsl.edit { g => g.textures[(source-tsl.APP_TEXTURE).to_u64()] }.stored() } }
+    }
 }
 // dispatchSize: 1 to 3 numbers of workgroups, only for a node of computeKernel().
 pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNodes: N, dispatchSize: Vec<u32> = []) {
