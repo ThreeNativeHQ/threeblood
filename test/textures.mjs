@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { browser } from './reference/browser.mjs'
+import { difference } from './reference/capture.mjs'
+
+// One case: the texture and its state. The Blood app (test/textures/app) draws the same case from
+// test/textures.mjs's table; keep the two sides in step.
+//   source: png | pngNoColor | pngFlip | jpg | webp | data | dataMip | canvas | cube | d3d | array
+//   state: wrapS, wrapT, mag, min, repeat, offset, rotation, center, anisotropy
+//   kind: 2d (default) | cube | d3d | array, with info = the constant the shader passes (cube z, 3d w, array layer)
+export const cases = [
+  { source: 'png', colorSpace: 'srgb' },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [2.5, 1.5], offset: [0.25, 0.1] } },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'mirror', wrapT: 'mirror', repeat: [2, 2] } },
+  { source: 'png', colorSpace: 'srgb', state: { repeat: [1.5, 1.5], offset: [-0.25, -0.25] } },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', mag: 'nearest', min: 'nearest', repeat: [2, 2] } },
+  { source: 'png', colorSpace: 'srgb', state: { min: 'nearest', repeat: [3, 3] } },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', min: 'nearest-mipmap-linear', repeat: [3, 3] } },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', min: 'linear-mipmap-nearest', repeat: [3, 3] } },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [4, 4] } },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [1.5, 1.5], rotation: 0.6, center: [0.5, 0.5] } },
+  { source: 'pngFlip', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [2, 2] } },
+  { source: 'pngNoColor', colorSpace: 'none', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [2, 2] } },
+  { source: 'jpg', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [2, 2] } },
+  { source: 'webp', colorSpace: 'srgb', state: { offset: [0.3, 0.2], repeat: [1.5, 1.5] } },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [8, 1], anisotropy: 4 } },
+  { source: 'png', colorSpace: 'srgb', state: { repeat: [2, 2], offset: [0.1, 0.2], rotation: 1.1, center: [0.25, 0.75] } },
+  { source: 'data', colorSpace: 'srgb', state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'dataMip', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', repeat: [3, 3] } },
+  { source: 'canvas', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', mag: 'linear', min: 'linear', repeat: [2, 2] } },
+  { source: 'cube', colorSpace: 'srgb', kind: 'cube', info: 0.7, state: { mag: 'linear', min: 'linear' } },
+  { source: 'd3d', kind: 'd3d', info: 0.375, state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'd3d', kind: 'd3d', info: 1.375, state: { mag: 'linear', min: 'linear' } },
+  { source: 'array', kind: 'array', info: 1, state: { mag: 'nearest', min: 'nearest' } },
+  { source: 'array', kind: 'array', info: 0, state: { mag: 'linear', min: 'linear' } },
+  { source: 'cube', colorSpace: 'srgb', kind: 'cube', info: 0, state: {} },
+  { source: 'png', colorSpace: 'srgb', state: { wrapS: 'repeat', wrapT: 'repeat', min: 'nearest-mipmap-nearest', repeat: [3, 3] } },
+]
+
+const size = { width: 128, height: 128 }
+
+function build(folder) {
+  mkdirSync(folder, { recursive: true })
+  execFileSync(resolve('tools/web/build'), [resolve('test/textures/app')], { cwd: folder, stdio: 'inherit' })
+  cpSync('test/textures/app/assets/textures', folder + '/dist/textures', { recursive: true })
+}
+
+// hooks the app page: captures the frame callback and counts the bytes written to textures.
+function hook(page) {
+  return page.addInitScript(() => {
+    window.stats = { textureBytes: 0, bufferBytes: 0, createdTextures: 0 }
+    const raf = window.requestAnimationFrame
+    window.requestAnimationFrame = callback => {
+      if (callback.name === 'tick') { window.tick = callback; return 1 }
+      return raf.call(window, callback)
+    }
+    const instantiate = WebAssembly.instantiate
+    WebAssembly.instantiate = async (module, ...rest) => {
+      const instance = await instantiate(module, ...rest)
+      window.wasm = instance.exports
+      return instance
+    }
+    const request = GPUAdapter.prototype.requestDevice
+    GPUAdapter.prototype.requestDevice = async function (...args) { return window.device = await request.apply(this, args) }
+    const writeTexture = GPUQueue.prototype.writeTexture
+    GPUQueue.prototype.writeTexture = function (destination, data, ...rest) {
+      window.stats.textureBytes += data.byteLength
+      return writeTexture.call(this, destination, data, ...rest)
+    }
+    const writeBuffer = GPUQueue.prototype.writeBuffer
+    GPUQueue.prototype.writeBuffer = function (destination, offset, data, ...rest) {
+      window.stats.bufferBytes += data.byteLength
+      return writeBuffer.call(this, destination, offset, data, ...rest)
+    }
+    const createTexture = GPUDevice.prototype.createTexture
+    GPUDevice.prototype.createTexture = function (...args) { window.stats.createdTextures++; return createTexture.apply(this, args) }
+  })
+}
+
+async function openApp(page) {
+  await page.setViewportSize(size)
+  await page.waitForFunction(() => !!window.tick || document.querySelector('p').textContent, null, { polling: 50, timeout: 10000 })
+  assert.equal(await page.locator('p').textContent(), '')
+}
+
+async function tick(page, time) {
+  await page.evaluate(async time => {
+    await window.tick(time)
+    await window.device.queue.onSubmittedWorkDone()
+    await new Promise(done => setTimeout(done, 20))
+  }, time)
+}
+
+// Waits until the picture of the case is no longer the black clear color, then returns its PNG.
+async function waitPicture(page, time) {
+  let shot
+  for (let attempt = 0; attempt < 40; attempt++) {
+    await tick(page, time)
+    shot = (await page.locator('canvas').screenshot()).toString('base64')
+    const lit = await page.evaluate(async base64 => {
+      const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + base64)).blob())
+      const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+      ctx.drawImage(bitmap, 0, 0)
+      const data = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data
+      let lit = 0
+      for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] > 12) lit++
+      return lit / (data.length / 4)
+    }, shot)
+    if (lit > 0.5) return shot
+    await new Promise(done => setTimeout(done, 150))
+  }
+  return shot
+}
+
+function reference(page) {
+  return page.evaluate(() => {
+    window.pattern = (width, height, seed) => {
+      const out = new Uint8Array(width * height * 4)
+      let at = 0
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        out[at++] = (x * 53 + seed * 17 + 16) & 255
+        out[at++] = (y * 61 + seed * 9 + 32) & 255
+        out[at++] = ((x + y + seed) % 2 === 0) ? 210 : 40
+        out[at++] = 255
+      }
+      return out
+    }
+    window.setupReference = async width => {
+      const THREE = await import('/node_modules/three/build/three.webgpu.js')
+      const TSL = await import('/node_modules/three/build/three.tsl.js')
+      const canvas = document.createElement('canvas')
+      canvas.width = innerWidth; canvas.height = innerHeight
+      document.body.style.margin = '0'
+      document.body.append(canvas)
+      const renderer = new THREE.WebGPURenderer({ canvas })
+      await renderer.init()
+      if (!renderer.backend.isWebGPUBackend) throw Error('Reference fell back from WebGPU')
+      renderer.setPixelRatio(1)
+      renderer.setClearColor(0x000000, 1)
+      const scene = new THREE.Scene()
+      const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10)
+      camera.position.z = 1
+      window.ref = { THREE, TSL, renderer, scene, camera, mesh: null, textures: [] }
+    }
+    const filters = {
+      linear: 'LinearFilter', nearest: 'NearestFilter', 'nearest-mipmap-linear': 'NearestMipmapLinearFilter',
+      'linear-mipmap-nearest': 'LinearMipmapNearestFilter', 'nearest-mipmap-nearest': 'NearestMipmapNearestFilter'
+    }
+    const wraps = { repeat: 'RepeatWrapping', mirror: 'MirroredRepeatWrapping', clamp: 'ClampToEdgeWrapping' }
+    window.showReference = async (spec, base) => {
+      const { THREE, TSL, renderer, scene, camera } = window.ref
+      const state = spec.state ?? {}
+      const loader = new THREE.TextureLoader()
+      let texture
+      const url = name => base + '/' + name
+      const apply = t => {
+        if (state.wrapS) t.wrapS = THREE[wraps[state.wrapS]]
+        if (state.wrapT) t.wrapT = THREE[wraps[state.wrapT]]
+        if (state.mag) t.magFilter = THREE[filters[state.mag]]
+        if (state.min) t.minFilter = THREE[filters[state.min]]
+        if (state.repeat) t.repeat.set(...state.repeat)
+        if (state.offset) t.offset.set(...state.offset)
+        if (state.rotation !== undefined) t.rotation = state.rotation
+        if (state.center) t.center.set(...state.center)
+        if (state.anisotropy) t.anisotropy = state.anisotropy
+        t.colorSpace = spec.colorSpace === 'srgb' ? THREE.SRGBColorSpace : THREE.NoColorSpace
+        t.needsUpdate = true
+        return t
+      }
+      if (spec.source === 'png' || spec.source === 'pngNoColor') texture = apply(await loader.loadAsync(url('checker.png')))
+      else if (spec.source === 'pngFlip') { texture = await loader.loadAsync(url('checker.png')); texture.flipY = false; apply(texture) }
+      else if (spec.source === 'jpg') texture = apply(await loader.loadAsync(url('photo.jpg')))
+      else if (spec.source === 'webp') texture = apply(await loader.loadAsync(url('tiles.webp')))
+      else if (spec.source === 'data') {
+        texture = apply(new THREE.DataTexture(window.pattern(4, 4, 1), 4, 4)); texture.needsUpdate = true
+      } else if (spec.source === 'dataMip') {
+        texture = apply(new THREE.DataTexture(window.pattern(8, 8, 2), 8, 8))
+        texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter
+        texture.generateMipmaps = true; texture.needsUpdate = true
+      } else if (spec.source === 'canvas') {
+        const image = new ImageData(new Uint8ClampedArray(window.pattern(8, 8, 3)), 8, 8)
+        texture = apply(new THREE.CanvasTexture(image)); texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearFilter
+      } else if (spec.source === 'cube') {
+        const faces = ['px', 'nx', 'py', 'ny', 'pz', 'nz']
+        const images = await Promise.all(faces.map(face => new Promise((resolve, reject) => {
+          const image = new Image()
+          image.onload = () => resolve(image); image.onerror = reject
+          image.src = url('cube/' + face + '.png')
+        })))
+        texture = apply(new THREE.CubeTexture(images))
+        texture.needsUpdate = true
+      } else if (spec.source === 'd3d') {
+        const data = new Uint8Array(4 * 4 * 4 * 4)
+        let at = 0
+        for (let z = 0; z < 4; z++) for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+          data[at++] = x * 70 + z * 10 + 20
+          data[at++] = y * 70 + z * 10 + 20
+          data[at++] = ((x + y + z) % 2 === 0) ? 220 : 30
+          data[at++] = 255
+        }
+        texture = apply(new THREE.Data3DTexture(data, 4, 4, 4)); texture.needsUpdate = true
+      } else if (spec.source === 'array') {
+        const data = new Uint8Array(4 * 4 * 2 * 4)
+        let at = 0
+        for (let layer = 0; layer < 2; layer++) for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+          data[at++] = x * 80 + layer * 20 + 10
+          data[at++] = y * 80 + layer * 30 + 10
+          data[at++] = layer === 0 ? 200 : 60
+          data[at++] = 255
+        }
+        texture = apply(new THREE.DataArrayTexture(data, 4, 4, 2)); texture.needsUpdate = true
+      } else throw Error('Unknown source ' + spec.source)
+      window.ref.textures.push(texture)
+      if (window.ref.mesh) { scene.remove(window.ref.mesh); window.ref.mesh.geometry.dispose(); window.ref.mesh.material.dispose() }
+      const geometry = new THREE.PlaneGeometry(2, 2)
+      let material
+      if (!spec.kind || spec.kind === '2d') {
+        material = new THREE.MeshBasicMaterial({ map: texture })
+      } else {
+        material = new THREE.MeshBasicNodeMaterial()
+        // r188 CubeTextureNode.setupUV negates x on WebGPU; negate it here so r188 samples the same direction as the app.
+        if (spec.kind === 'cube') material.colorNode = TSL.cubeTexture(texture, TSL.vec3(TSL.uv().x.sub(0.5).mul(2.0).negate(), TSL.uv().y.sub(0.5).mul(2.0), spec.info))
+        else if (spec.kind === 'd3d') material.colorNode = TSL.texture3D(texture, TSL.vec3(TSL.uv(), spec.info)).level(0)
+        else if (spec.kind === 'array') material.colorNode = TSL.texture(texture, TSL.uv()).depth(spec.info)
+      }
+      const mesh = new THREE.Mesh(geometry, material)
+      scene.add(mesh)
+      window.ref.mesh = mesh
+      renderer.setSize(innerWidth, innerHeight)
+      renderer.render(scene, camera)
+      await renderer.backend.device.queue.onSubmittedWorkDone()
+    }
+  })
+}
+
+const dist = mkdtempSync(join(tmpdir(), 'textures-'))
+const shots = []
+try {
+  build(dist)
+  await browser(dist + '/dist', async page => {
+    await openApp(page)
+    // Frame 0 builds the app and starts the loads.
+    await tick(page, 0)
+    await new Promise(done => setTimeout(done, 300))
+    // A steady case first: the upload happens, the next frame of the same case uploads nothing.
+    await tick(page, 8000)
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await tick(page, 8000)
+      const stats = await page.evaluate(() => window.stats.textureBytes)
+      if (stats > 0) break
+      await new Promise(done => setTimeout(done, 100))
+    }
+    await page.evaluate(() => { window.stats.textureBytes = 0 })
+    await tick(page, 8000)
+    assert.equal(await page.evaluate(() => window.stats.textureBytes), 0, 'An unchanged texture uploaded bytes')
+    for (let i = 0; i < cases.length; i++) {
+      shots.push(await waitPicture(page, i * 1000))
+      writeFileSync('/tmp/our-' + i + '.png', Buffer.from(shots[shots.length - 1], 'base64'))
+      await page.evaluate(() => { window.stats.textureBytes = 0 })
+      await tick(page, i * 1000)
+      assert.equal(await page.evaluate(() => window.stats.textureBytes), 0, 'Case ' + i + ' uploaded on its second frame')
+    }
+    // AC-5: a late, failed or superseded (aborted) load does not touch a disposed texture. Their answers
+    // arrived during the frames above; each case draws its texture and must match the never-loaded one.
+    const specials = {}
+    for (const time of [30000, 31000, 32000, 33000]) {
+      await page.evaluate(() => { window.stats.textureBytes = 0 })
+      await tick(page, time)
+      specials[time] = (await page.locator('canvas').screenshot()).toString('base64')
+      assert.equal(await page.evaluate(() => window.stats.textureBytes), 0, 'Case ' + time + ' uploaded bytes')
+    }
+    for (const time of [30000, 31000, 32000]) {
+      const result = await page.evaluate(difference, [specials[time], specials[33000]])
+      assert.equal(result.differing, 0, 'Case ' + time + ' is not the blank default texture: ' + JSON.stringify(result))
+    }
+    console.log('late, failed and superseded loads left the disposed textures blank')
+    // AC-3: the native host gives the same pixels as the browser for every case.
+    execFileSync('tools/native/build', ['test/textures/app', dist + '/native'], { stdio: 'inherit', timeout: 600000 })
+    const captureNative = i => {
+      const out = dist + '/native-' + i + '.png'
+      const run = spawnSync(dist + '/native/threeblood-host', [dist + '/native/app.so', dist + '/native/assets'], {
+        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(i), STRESS_FRAMES: '3', STRESS_OUT: out },
+        encoding: 'utf8', timeout: 60000 })
+      assert.equal(run.status, 0, run.stderr || run.signal)
+      return readFileSync(out).toString('base64')
+    }
+    for (let i = 0; i < cases.length; i++) {
+      const result = await page.evaluate(difference, [shots[i], captureNative(i)])
+      assert(result.within >= 0.999, 'native case ' + i + ' differs from the browser: ' + JSON.stringify(result))
+    }
+    const blankNative = captureNative(33)
+    for (const i of [30, 31, 32]) {
+      const result = await page.evaluate(difference, [captureNative(i), blankNative])
+      assert.equal(result.differing, 0, 'native case ' + i + ' is not the blank default texture: ' + JSON.stringify(result))
+    }
+    console.log('native host matched the browser for all cases')
+  }, hook)
+  await browser('.', async page => {
+    await page.setViewportSize(size)
+    await reference(page)
+    await page.evaluate(() => window.setupReference())
+    for (let i = 0; i < cases.length; i++) {
+      await page.evaluate(async ({ spec, base }) => window.showReference(spec, base), { spec: cases[i], base: 'test/textures/app/assets/textures' })
+      const shot = (await page.locator('canvas').screenshot()).toString('base64')
+      const result = await page.evaluate(difference, [shots[i], shot])
+      console.log('case', i, cases[i].source, cases[i].kind ?? '2d', JSON.stringify(result), result.worst)
+      assert(result.covered > 0.5, 'case ' + i + ': reference frame is blank')
+      if (result.within < 0.999) writeFileSync('/tmp/ref-' + i + '.png', Buffer.from(shot, 'base64'))
+      assert(result.within >= 0.999, 'case ' + i + ' differs from r188: ' + JSON.stringify(result))
+    }
+  })
+  console.log('textured quads matched r188 for', cases.length, 'cases')
+} finally { rmSync(dist, { recursive: true, force: true }) }

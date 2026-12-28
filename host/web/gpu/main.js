@@ -97,7 +97,7 @@ async function start() {
     console.warn(text)
   }
   input(canvas, push)
-  assets(push)
+  const loader = assets(push, wasm.memory)
   addEventListener('resize', () => { resized = true })
 
   addEventListener('pagehide', event => {
@@ -122,7 +122,7 @@ async function start() {
       if (lost) { stopped = true; return }
       views()
       if (words[0] === 4 && count) {
-        exec ??= executor(device, canvas, wasm.memory, push, show)
+        exec ??= executor(device, canvas, wasm.memory, push, show, loader.request)
         const waiting = exec.execute(words.subarray(0, count))
         if (waiting) await waiting
         if (!stopped) requestAnimationFrame(tick)

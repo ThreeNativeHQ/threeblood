@@ -1,0 +1,1128 @@
+namespace threeblood_check
+pub fn root() {}
+
+// test/textures/check.mjs drives this app and compares every number with the same operation on r188.
+// The check app and r188 both run the same scripted operations; the numbers are indexed the same way.
+// Callback state lives in one pinned Check block at std.web.root(15). Callbacks reach it through
+// std.web.load/store, so they need no closures and no std.Unsafe.
+priv struct Check {
+    loads: u64 = 0
+    errors: u64 = 0
+    loadedWidth: u32 = 0
+    loadedImageBytes: u64 = 0
+    lastError: str = ""
+    fileCalls: u64 = 0
+    fileLength: u64 = 0
+    fileFirst: u32 = 0
+    fileLast: u32 = 0
+    progressCount: u64 = 0
+    lastProgress: u64 = 0
+    lastTotal: u64 = 0
+    mStart: u64 = 0
+    mStartLoaded: u64 = 0
+    mStartTotal: u64 = 0
+    mProgress: u64 = 0
+    mProgressLoaded: u64 = 0
+    mProgressTotal: u64 = 0
+    mLoad: u64 = 0
+    mError: u64 = 0
+    modifierCalls: u64 = 0
+    updates: u64 = 0
+    secondLoads: u64 = 0
+    texture: three.Texture = three.Texture {}
+    second: three.Texture = three.Texture {}
+    manager: three.LoadingManager = three.LoadingManager {}
+    loader: three.Loader = three.Loader {}
+    fileLoader: three.Loader = three.Loader {}
+}
+
+priv fn checkPtr() -> u64 { std.web.root(15) }
+
+priv fn f(v: bool) -> f64 { if v { 1.0 } else { 0.0 } }
+priv fn u(v: u32) -> f64 { v.to_f64() }
+
+priv fn cbLoad(t: three.Texture) {
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.loads += 1u64
+    s.texture = t
+    s.loadedWidth = t.width()
+    s.loadedImageBytes = t.image().byteLength()
+    std.web.store<Check>(at, move s)
+}
+priv fn cbSecond(t: three.Texture) {
+    let _ = t
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.secondLoads += 1u64
+    std.web.store<Check>(at, move s)
+}
+priv fn cbProgress(url: str, loaded: u64, total: u64) {
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.progressCount += 1u64
+    s.lastProgress = loaded
+    s.lastTotal = total
+    let _ = url
+    std.web.store<Check>(at, move s)
+}
+priv fn cbError(text: str) {
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.errors += 1u64
+    s.lastError = text.clone()
+    std.web.store<Check>(at, move s)
+}
+priv fn cbFile(bytes: Vec<u8>) {
+    let n = bytes.len()
+    let first = if n > 0u64 { bytes[0u64].to_u32() } else { 0u32 }
+    let last = if n > 0u64 { bytes[n - 1u64].to_u32() } else { 0u32 }
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.fileCalls += 1u64
+    s.fileLength = n
+    s.fileFirst = first
+    s.fileLast = last
+    std.web.store<Check>(at, move s)
+}
+priv fn cbManagerStart(url: str, loaded: u64, total: u64) {
+    let _ = url
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.mStart += 1u64
+    s.mStartLoaded = loaded
+    s.mStartTotal = total
+    std.web.store<Check>(at, move s)
+}
+priv fn cbManagerProgress(url: str, loaded: u64, total: u64) {
+    let _ = url
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.mProgress += 1u64
+    s.mProgressLoaded = loaded
+    s.mProgressTotal = total
+    std.web.store<Check>(at, move s)
+}
+priv fn cbManagerLoad() {
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.mLoad += 1u64
+    std.web.store<Check>(at, move s)
+}
+priv fn cbManagerError(url: str) {
+    let _ = url
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.mError += 1u64
+    std.web.store<Check>(at, move s)
+}
+priv fn cbModifier(url: str) -> str {
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.modifierCalls += 1u64
+    std.web.store<Check>(at, move s)
+    let out = "mod/"
+    out.push(url)
+    out
+}
+priv fn cbUpdate(t: three.Texture) {
+    let _ = t
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    s.updates += 1u64
+    std.web.store<Check>(at, move s)
+}
+
+@export("init")
+pub fn init() -> u32 {
+    let state = Check {}
+    let ptr = std.web.cells<Check>(1)
+    std.web.store<Check>(ptr, move state)
+    std.web.setRoot(15, ptr)
+    ptr.to_u32()
+}
+
+// The plan for `texture`, mirrored line by line in test/textures/check.mjs.
+// 0..51: base snapshot. 64..123: after every setter. 128..191: copy. 192..247: clone.
+// 256..264: matrix. 272..302: ranges, onUpdate, image, mipmaps, setValues.
+@export("texture")
+pub fn texture(mut out: [f64]) -> u32 {
+    let t = three.Texture.new()
+    snapshot(t, mut out, 0u64)
+    // defaults beyond the snapshot
+    out[56u64] = u(three.Texture.DEFAULT_MAPPING())
+    out[57u64] = u(three.Texture.DEFAULT_ANISOTROPY())
+    let defaultImage = three.Texture.DEFAULT_IMAGE()
+    out[58u64] = f(defaultImage.id == 0u32)
+    out[59u64] = f(t.id() > 0u32)
+    out[60u64] = f(t.offset().x() == 0.0 && t.offset().y() == 0.0)
+    out[61u64] = f(t.repeat().x() == 1.0 && t.repeat().y() == 1.0)
+    out[62u64] = f(t.center().x() == 0.0 && t.center().y() == 0.0)
+
+    // setters
+    t.setMapping(three.CubeRefractionMapping)
+    t.setChannel(2u32)
+    t.setWrapS(three.RepeatWrapping)
+    t.setWrapT(three.MirroredRepeatWrapping)
+    t.setMagFilter(three.NearestFilter)
+    t.setMinFilter(three.LinearMipmapNearestFilter)
+    t.setAnisotropy(8u32)
+    t.setFormat(three.RedFormat)
+    t.setInternalFormat(.Some("R8"))
+    t.setType(three.UnsignedShortType)
+    t.setRotation(0.35)
+    t.setMatrixAutoUpdate(false)
+    t.setGenerateMipmaps(false)
+    t.setMipmapsAutoUpdate(false)
+    t.setPremultiplyAlpha(true)
+    t.setFlipY(false)
+    t.setUnpackAlignment(2u32)
+    t.setColorSpace("srgb")
+    t.setNormalized(true)
+    t.setName("tex")
+    t.setUuid("my-uuid")
+    t.setRenderTarget(42u64)
+    t.setIsRenderTargetTexture(true)
+    t.setIsPMREMTexture(true)
+    t.setOffset(three.Vector2.new(0.1, 0.2))
+    t.setRepeat(three.Vector2.new(2.0, 3.0))
+    t.setCenter(three.Vector2.new(0.5, 0.25))
+    t.offset().setY(0.3)
+    t.repeat().setX(4.0)
+    t.center().put(three.Vector2.new(0.25, 0.75))
+    t.offset().copyFrom(three.Vector2.new(0.1, 0.2))
+    t.setNeedsUpdate(true)
+    t.setNeedsUpdate(true)
+    t.setNeedsPMREMUpdate(true)
+    snapshot(t, mut out, 64u64)
+    out[117u64] = t.offset().x()
+    out[118u64] = t.offset().y()
+    out[119u64] = t.repeat().x()
+    out[120u64] = t.repeat().y()
+    out[121u64] = t.center().x()
+    out[122u64] = t.center().y()
+    let pair = t.offset().get()
+    out[123u64] = pair.x
+    out[124u64] = pair.y
+    out[125u64] = f(t.name() == "tex")
+    out[126u64] = f(t.uuid() == "my-uuid")
+
+    // matrix with offset, repeat, rotation and center
+    t.setRotation(0.4)
+    t.setOffset(three.Vector2.new(0.1, 0.2))
+    t.setRepeat(three.Vector2.new(2.0, 3.0))
+    t.setCenter(three.Vector2.new(0.5, 0.5))
+    t.updateMatrix()
+    let m = t.matrix()
+    for i: u64 in 0..9u64 { out[256u64 + i] = m[i] }
+
+    // a fresh texture has the identity matrix
+    let fresh = three.Texture.new()
+    fresh.updateMatrix()
+    let fm = fresh.matrix()
+    for i: u64 in 0..9u64 { out[266u64 + i] = fm[i] }
+
+    // update ranges
+    t.addUpdateRange(2u32, 3u32)
+    t.addUpdateRange(5u32, 6u32)
+    let ranges = t.updateRanges()
+    out[272u64] = ranges.len().to_f64()
+    out[273u64] = u(ranges[0u64].start)
+    out[274u64] = u(ranges[0u64].count)
+    out[275u64] = u(ranges[1u64].start)
+    out[276u64] = u(ranges[1u64].count)
+    t.addUpdateRange(9u32, 1u32)
+    t.clearUpdateRanges()
+    out[277u64] = t.updateRanges().len().to_f64()
+    t.addUpdateRange(7u32, 2u32)
+    t.updateMatrix()
+    out[278u64] = t.updateRanges().len().to_f64()
+
+    // copy and clone
+    let dest = three.Texture.new()
+    let same = dest.copyFrom(t)
+    snapshot(dest, mut out, 128u64)
+    out[179u64] = f(same.id() == dest.id())
+    out[180u64] = f(dest.source().index == t.source().index)
+    let cloned = t.cloneOf()
+    snapshot(cloned, mut out, 192u64)
+    out[243u64] = f(cloned.id() != t.id())
+    out[244u64] = f(cloned.source().index == t.source().index)
+
+    // onUpdate callback and dispose
+    let before = cloned.version()
+    let call = cloned.onUpdate()
+    if call is .Some(callback) { callback(cloned) }
+    out[288u64] = f(cloned.onUpdate() is .Some(_))
+    out[289u64] = f(cloned.version() == before)
+    out[290u64] = f(updatedCount() == 1u64)
+    cloned.dispose()
+    out[291u64] = f(cloned.version() == before)
+
+    // image and mipmaps
+    let img = three.Image.new(Vec.new<u8>().view_of(), 2u32, 3u32, 4u32)
+    t.setImage(img)
+    out[292u64] = u(t.width())
+    out[293u64] = u(t.height())
+    out[294u64] = u(t.depth())
+    out[295u64] = t.image().byteLength().to_f64()
+    let mips = Vec.new<three.Mipmap>()
+    mips.push(three.Mipmap { data: img, width: 2u32, height: 3u32 })
+    mips.push(three.Mipmap { data: three.Image {}, width: 1u32, height: 1u32 })
+    t.setMipmaps(mips)
+    out[296u64] = t.mipmaps().len().to_f64()
+    out[297u64] = u(t.mipmaps()[0u64].width)
+    out[298u64] = u(t.mipmaps()[1u64].height)
+
+    // setValues
+    let values = three.TextureParameters { name: .Some("from-values"), anisotropy: .Some(16u32), flipY: .Some(true), rotation: .Some(0.5), wrapS: .Some(three.RepeatWrapping) }
+    t.setValues(values)
+    out[299u64] = u(t.anisotropy())
+    out[300u64] = f(t.flipY())
+    out[301u64] = t.rotation()
+    out[302u64] = u(t.wrapS())
+    303u32
+}
+
+priv fn updatedCount() -> u64 {
+    let at = checkPtr()
+    let s = std.web.load<Check>(at)
+    let count = s.updates
+    std.web.store<Check>(at, move s)
+    count
+}
+
+priv fn snapshot(t: three.Texture, mut out: [f64], base: u64) {
+    let isCube = t.isCubeTexture()
+    out[base + 0u64] = f(t.isTexture())
+    out[base + 1u64] = f(t.isArrayTexture())
+    out[base + 2u64] = f(t.isRenderTargetTexture())
+    out[base + 3u64] = f(t.isPMREMTexture())
+    out[base + 4u64] = u(t.mapping())
+    out[base + 5u64] = u(t.channel())
+    out[base + 6u64] = u(t.wrapS())
+    out[base + 7u64] = u(t.wrapT())
+    out[base + 8u64] = u(t.magFilter())
+    out[base + 9u64] = u(t.minFilter())
+    out[base + 10u64] = u(t.anisotropy())
+    out[base + 11u64] = u(t.format())
+    out[base + 12u64] = f(t.internalFormat() is .Some(_))
+    out[base + 13u64] = u(t.type())
+    out[base + 14u64] = t.rotation()
+    out[base + 15u64] = f(t.matrixAutoUpdate())
+    out[base + 16u64] = f(t.generateMipmaps())
+    out[base + 17u64] = f(t.mipmapsAutoUpdate())
+    out[base + 18u64] = f(t.premultiplyAlpha())
+    out[base + 19u64] = f(t.flipY())
+    out[base + 20u64] = u(t.unpackAlignment())
+    out[base + 21u64] = colorSpaceId(t.colorSpace())
+    out[base + 22u64] = f(t.normalized())
+    out[base + 23u64] = u(t.version())
+    out[base + 24u64] = u(t.pmremVersion())
+    out[base + 25u64] = u(t.width())
+    out[base + 26u64] = u(t.height())
+    out[base + 27u64] = u(t.depth())
+    let img = t.image()
+    out[base + 28u64] = f(img.id == 0u32)
+    out[base + 29u64] = if isCube { 0.0 } else { img.byteLength().to_f64() }
+    out[base + 30u64] = t.mipmaps().len().to_f64()
+    let src = t.source()
+    out[base + 31u64] = f(src.isTextureSource())
+    out[base + 32u64] = f(src.dataReady())
+    out[base + 33u64] = u(src.version())
+    out[base + 34u64] = t.updateRanges().len().to_f64()
+    let ud = t.userData()
+    out[base + 35u64] = f(std.json.Value.is_object(ud))
+    out[base + 36u64] = f(t.onUpdate() is .Some(_))
+    out[base + 37u64] = t.renderTarget().to_f64()
+    out[base + 38u64] = f(t.isCubeTexture())
+    out[base + 39u64] = f(three.DataTexture.isDataTexture(t))
+    out[base + 40u64] = f(three.Data3DTexture.isData3DTexture(t))
+    out[base + 41u64] = f(three.DataArrayTexture.isDataArrayTexture(t))
+    out[base + 42u64] = f(three.CanvasTexture.isCanvasTexture(t))
+    out[base + 43u64] = f(three.DepthTexture.isDepthTexture(t))
+    out[base + 44u64] = f(three.CompressedTexture.isCompressedTexture(t))
+    out[base + 45u64] = f(three.CompressedArrayTexture.isCompressedArrayTexture(t))
+    out[base + 46u64] = f(three.CompressedCubeTexture.isCompressedCubeTexture(t))
+    out[base + 47u64] = f(three.CubeDepthTexture.isCubeDepthTexture(t))
+    out[base + 48u64] = f(three.ExternalTexture.isExternalTexture(t))
+    out[base + 49u64] = f(three.FramebufferTexture.isFramebufferTexture(t))
+    out[base + 50u64] = match t.internalFormat() { .Some(v) => v.len.to_f64(), .None => -1.0 }
+    out[base + 51u64] = u(t.wrapR())
+}
+
+priv fn colorSpaceId(space: str) -> f64 {
+    if space == "" { return 0.0 }
+    if space == "srgb" { return 1.0 }
+    if space == "srgb-linear" { return 2.0 }
+    if space == "display-p3" { return 3.0 }
+    9.0
+}
+
+@export("uv")
+pub fn uv(wrap: u32, flip: bool, ux: f64, uy: f64, mut out: [f64]) -> u32 {
+    let t = three.Texture.new()
+    t.setOffset(three.Vector2.new(0.1, 0.2))
+    t.setRepeat(three.Vector2.new(2.0, 3.0))
+    t.setRotation(0.4)
+    t.setCenter(three.Vector2.new(0.5, 0.25))
+    if wrap == 0u32 { t.setWrapS(three.RepeatWrapping); t.setWrapT(three.RepeatWrapping) }
+    else if wrap == 1u32 { t.setWrapS(three.ClampToEdgeWrapping); t.setWrapT(three.ClampToEdgeWrapping) }
+    else { t.setWrapS(three.MirroredRepeatWrapping); t.setWrapT(three.MirroredRepeatWrapping) }
+    t.setFlipY(flip)
+    t.updateMatrix()
+    let uv = three.Vector2.new(ux, uy)
+    let moved = t.transformUv(mut uv)
+    out[0u64] = moved.x
+    out[1u64] = moved.y
+    out[2u64] = uv.x
+    out[3u64] = uv.y
+    // a texture with another mapping leaves the uv alone
+    let other = three.Texture.new()
+    other.setMapping(three.CubeReflectionMapping)
+    other.updateMatrix()
+    let keepUv = three.Vector2.new(ux, uy)
+    let keep = other.transformUv(mut keepUv)
+    out[4u64] = keep.x
+    out[5u64] = keep.y
+    // flipping swaps the sign of the matrix y row
+    out[6u64] = t.matrix()[3u64]
+    out[7u64] = t.matrix()[4u64]
+    out[8u64] = t.matrix()[5u64]
+    9u32
+}
+
+// TextureSource and Source tests.
+@export("source")
+pub fn source(mut out: [f64]) -> u32 {
+    let data = Vec.new<u8>()
+    data.push(1u8)
+    data.push(2u8)
+    data.push(3u8)
+    data.push(4u8)
+    let img = three.Image.new(data.view_of(), 4u32, 3u32, 2u32)
+    let s = three.TextureSource.new(img)
+    s.setUuid("source-1")
+    out[0u64] = f(s.isTextureSource())
+    out[1u64] = f(three.Source.isSource(s))
+    out[2u64] = f(s.id() > 0u32)
+    out[3u64] = u(s.version())
+    out[4u64] = f(s.dataReady())
+    s.setNeedsUpdate(true)
+    s.setNeedsUpdate(true)
+    out[5u64] = u(s.version())
+    s.setDataReady(false)
+    out[6u64] = f(s.dataReady())
+    let target = three.Vector3.new(0.0, 0.0, 0.0)
+    let size = s.getSize(mut target)
+    out[7u64] = size.x
+    out[8u64] = size.y
+    out[9u64] = size.z
+    out[10u64] = u(s.data().width())
+    out[11u64] = u(s.data().height())
+    out[12u64] = u(s.data().depth())
+    out[13u64] = s.data().byteLength().to_f64()
+    out[14u64] = f(s.uuid() == "source-1")
+    let none = three.TextureSource.new()
+    out[15u64] = f(none.isTextureSource())
+    out[16u64] = f(three.Source.isSource(none))
+    let noneTarget = three.Vector3.new(9.0, 9.0, 9.0)
+    let empty = none.getSize(mut noneTarget)
+    out[17u64] = empty.x
+    out[18u64] = empty.y
+    out[19u64] = empty.z
+    out[20u64] = f(none.dataReady())
+    out[21u64] = u(none.version())
+    out[22u64] = f(none.id() == 0u32)
+    out[23u64] = f(none.data().id == 0u32)
+    let shaped = three.TextureSource.new(three.Image.empty(5u32, 6u32, 0u32))
+    let shapedTarget = three.Vector3.new(0.0, 0.0, 0.0)
+    let shapedSize = shaped.getSize(mut shapedTarget)
+    out[24u64] = shapedSize.x
+    out[25u64] = shapedSize.y
+    out[26u64] = shapedSize.z
+    // Source.new marks a source
+    let src = three.Source.new(img)
+    out[27u64] = f(src.isTextureSource())
+    out[28u64] = f(three.Source.isSource(src))
+    // a texture swaps its source
+    let a = three.Texture.new()
+    a.setSource(s)
+    out[29u64] = f(a.source().index == s.index)
+    out[30u64] = a.width().to_f64()
+    out[31u64] = a.height().to_f64()
+    out[32u64] = a.depth().to_f64()
+    s.setData(three.Image.empty(7u32, 8u32, 0u32))
+    out[33u64] = a.width().to_f64()
+    out[34u64] = a.height().to_f64()
+    out[35u64] = a.depth().to_f64()
+    out[36u64] = f(s.dataReady())
+    37u32
+}
+
+// Subclass tests. `which` selects one constructor; the numbers are indexed like the r188 mirror.
+@export("subclass")
+pub fn subclass(which: u32, mut out: [f64]) -> u32 {
+    let bytes = Vec.new<u8>()
+    for i: u32 in 0..64u32 { bytes.push((i * 3u32 + 1u32).to_u8()) }
+    if which == 0u32 {
+        let t = three.DataTexture.new()
+        snapshot(t, mut out, 0u64)
+    } else if which == 1u32 {
+        let t = three.DataTexture.new(.Some(bytes.view_of()), 4u32, 4u32, three.RedFormat, three.UnsignedByteType, three.UVMapping, three.RepeatWrapping, three.MirroredRepeatWrapping, three.NearestFilter, three.NearestFilter, 4u32, "srgb")
+        snapshot(t, mut out, 0u64)
+    } else if which == 2u32 {
+        let t = three.Data3DTexture.new(.Some(bytes.view_of()), 4u32, 4u32, 2u32)
+        snapshot(t, mut out, 0u64)
+        out[56u64] = u(three.Data3DTexture.wrapR(t))
+        out[57u64] = f(three.Data3DTexture.isData3DTexture(t))
+    } else if which == 3u32 {
+        let t = three.DataArrayTexture.new(.Some(bytes.view_of()), 4u32, 4u32, 2u32)
+        snapshot(t, mut out, 0u64)
+        out[56u64] = u(three.DataArrayTexture.wrapR(t))
+        out[57u64] = f(three.DataArrayTexture.isDataArrayTexture(t))
+    } else if which == 4u32 {
+        let cubeData = Vec.new<u8>()
+        for i: u32 in 0..24u32 { cubeData.push(i.to_u8()) }
+        let faces = three.Image.new(cubeData.view_of(), 1u32, 1u32, 6u32)
+        let t = three.CubeTexture.new(faces, three.CubeReflectionMapping, three.RepeatWrapping, three.ClampToEdgeWrapping, three.NearestFilter, three.NearestFilter, three.RGBAFormat, three.UnsignedByteType, 2u32, "srgb")
+        snapshot(t, mut out, 0u64)
+        out[56u64] = f(three.CubeTexture.images(t).id == faces.id)
+        out[57u64] = f(three.CubeTexture.isCubeTexture(t))
+    } else if which == 5u32 {
+        let t = three.CanvasTexture.new(three.Image.new(bytes.view_of(), 4u32, 4u32))
+        snapshot(t, mut out, 0u64)
+    } else if which == 6u32 {
+        let t = three.DepthTexture.new(8u32, 4u32) ?? three.Texture.new()
+        snapshot(t, mut out, 0u64)
+        out[56u64] = f(three.DepthTexture.compareFunction(t) is .None)
+        three.DepthTexture.setCompareFunction(t, .Some(three.LessEqualCompare))
+        out[57u64] = match three.DepthTexture.compareFunction(t) { .Some(v) => u(v), .None => -1.0 }
+        let bad = three.DepthTexture.new(4u32, 4u32, three.UnsignedIntType, three.UVMapping, three.ClampToEdgeWrapping, three.ClampToEdgeWrapping, three.NearestFilter, three.NearestFilter, 1u32, three.RGBAFormat) catch { three.TextureError.Format => three.Texture.new() }
+        out[58u64] = f(bad.id() == 0u32)
+        let stencil = three.DepthTexture.new(4u32, 4u32, three.UnsignedInt248Type, three.UVMapping, three.ClampToEdgeWrapping, three.ClampToEdgeWrapping, three.NearestFilter, three.NearestFilter, 1u32, three.DepthStencilFormat) ?? three.Texture.new()
+        out[59u64] = u(stencil.format())
+    } else if which == 7u32 {
+        let t = three.DepthTexture.new(4u32, 4u32, three.UnsignedIntType, three.UVMapping, three.ClampToEdgeWrapping, three.ClampToEdgeWrapping, three.NearestFilter, three.NearestFilter, 1u32, three.DepthFormat, 3u32) ?? three.Texture.new()
+        snapshot(t, mut out, 0u64)
+        out[56u64] = u(t.depth())
+        out[57u64] = f(t.isArrayTexture())
+    } else if which == 8u32 {
+        let t = three.CubeDepthTexture.new(4u32) ?? three.Texture.new()
+        snapshot(t, mut out, 0u64)
+        let faces = three.CubeDepthTexture.images(t)
+        out[56u64] = u(faces.depth())
+        out[57u64] = u(faces.width())
+        out[58u64] = f(three.CubeDepthTexture.isCubeDepthTexture(t))
+        out[59u64] = f(three.CubeDepthTexture.isCubeTexture(t))
+    } else if which == 9u32 {
+        let mips = Vec.new<three.Mipmap>()
+        mips.push(three.Mipmap { data: three.Image.new(bytes.view_of(), 4u32, 4u32), width: 4u32, height: 4u32 })
+        mips.push(three.Mipmap { data: three.Image.new(bytes.view_of(), 2u32, 2u32), width: 2u32, height: 2u32 })
+        let t = three.CompressedTexture.new(mips, 4u32, 4u32, three.RGBAFormat, three.UnsignedByteType)
+        snapshot(t, mut out, 0u64)
+    } else if which == 10u32 {
+        let mips = Vec.new<three.Mipmap>()
+        mips.push(three.Mipmap { data: three.Image.new(bytes.view_of(), 4u32, 4u32, 2u32), width: 4u32, height: 4u32 })
+        let t = three.CompressedArrayTexture.new(mips, 4u32, 4u32, 2u32, three.RGBAFormat, three.UnsignedByteType)
+        snapshot(t, mut out, 0u64)
+        out[56u64] = u(three.CompressedArrayTexture.wrapR(t))
+        t.addLayerUpdate(1u32)
+        t.addLayerUpdate(0u32)
+        t.addLayerUpdate(1u32)
+        out[57u64] = t.layerUpdates().len().to_f64()
+        out[58u64] = u(t.layerUpdates()[0u64])
+        out[59u64] = u(t.layerUpdates()[1u64])
+        t.clearLayerUpdates()
+        out[60u64] = t.layerUpdates().len().to_f64()
+    } else if which == 11u32 {
+        let faces = three.Image.new(bytes.view_of(), 4u32, 4u32, 6u32)
+        let t = three.CompressedCubeTexture.new(faces, three.RGBAFormat, three.UnsignedByteType)
+        snapshot(t, mut out, 0u64)
+        out[56u64] = f(three.CompressedCubeTexture.isCompressedCubeTexture(t))
+        out[57u64] = f(three.CompressedCubeTexture.isCubeTexture(t))
+    } else if which == 12u32 {
+        let gpu = three.gpu.Texture { id: 7u32 }
+        let t = three.ExternalTexture.new(gpu)
+        snapshot(t, mut out, 0u64)
+        out[56u64] = u(three.ExternalTexture.sourceTexture(t).id)
+        out[57u64] = f(three.ExternalTexture.isExternalTexture(t))
+    } else if which == 13u32 {
+        let t = three.FramebufferTexture.new(6u32, 5u32)
+        snapshot(t, mut out, 0u64)
+        out[56u64] = f(three.FramebufferTexture.isFramebufferTexture(t))
+    } else if which == 14u32 {
+        let t = three.DataArrayTexture.new(.Some(bytes.view_of()), 4u32, 4u32, 2u32)
+        t.addLayerUpdate(1u32)
+        t.addLayerUpdate(0u32)
+        t.addLayerUpdate(1u32)
+        out[0u64] = t.layerUpdates().len().to_f64()
+        out[1u64] = u(t.layerUpdates()[0u64])
+        out[2u64] = u(t.layerUpdates()[1u64])
+        t.clearLayerUpdates()
+        out[3u64] = t.layerUpdates().len().to_f64()
+        out[4u64] = u(three.DataArrayTexture.wrapR(t))
+    }
+    64u32
+}
+
+// Loader tests. which: 0 Loader, 1 FileLoader, 2 ImageBitmapLoader, 3 Cache, 4 loader defaults.
+@export("static")
+pub fn static_(which: u32, mut out: [f64]) -> u32 {
+    if which == 0u32 {
+        let l = three.Loader.new()
+        out[0u64] = f(l.manager() == three.LoadingManager.DefaultLoadingManager())
+        out[1u64] = f(l.crossOrigin() == "anonymous")
+        out[2u64] = f(l.withCredentials())
+        out[3u64] = l.path().len.to_f64()
+        out[4u64] = l.resourcePath().len.to_f64()
+        out[5u64] = f(l.priority() == "auto")
+        out[6u64] = f(l.cache() == "default")
+        let h = l.requestHeader()
+        out[7u64] = f(std.json.Value.is_object(h))
+        let same1 = l.setCrossOrigin("use-credentials")
+        out[8u64] = f(same1 == l)
+        out[9u64] = f(l.crossOrigin() == "use-credentials")
+        let same2 = l.setWithCredentials(true)
+        out[10u64] = f(same2 == l)
+        out[11u64] = f(l.withCredentials())
+        let same3 = l.setPath("p/")
+        out[12u64] = f(same3 == l)
+        out[13u64] = f(l.path() == "p/")
+        let same4 = l.setResourcePath("r/")
+        out[14u64] = f(same4 == l)
+        out[15u64] = f(l.resourcePath() == "r/")
+        let header = std.json.object()
+        header.push("X-Test", std.json.Value.Str { value: "1" })
+        let same5 = l.setRequestHeader(header.finish())
+        out[16u64] = f(same5 == l)
+        out[17u64] = f(std.json.Value.is_object(l.requestHeader()))
+        let same6 = l.setPriority("high")
+        out[18u64] = f(same6 == l)
+        out[19u64] = f(l.priority() == "high")
+        let same7 = l.setCache("reload")
+        out[20u64] = f(same7 == l)
+        out[21u64] = f(l.cache() == "reload")
+        let same8 = l.abort()
+        out[22u64] = f(same8 == l)
+        out[23u64] = 1.0
+        24u32
+    } else if which == 1u32 {
+        let l = three.FileLoader.new()
+        out[0u64] = f(three.FileLoader.mimeType(l) == "")
+        out[1u64] = f(three.FileLoader.responseType(l) == "")
+        let same1 = three.FileLoader.setMimeType(l, "text/plain")
+        out[2u64] = f(same1 == l)
+        out[3u64] = f(three.FileLoader.mimeType(l) == "text/plain")
+        let same2 = three.FileLoader.setResponseType(l, "arraybuffer")
+        out[4u64] = f(same2 == l)
+        out[5u64] = f(three.FileLoader.responseType(l) == "arraybuffer")
+        out[6u64] = f(l.manager() == three.LoadingManager.DefaultLoadingManager())
+        7u32
+    } else if which == 2u32 {
+        let l = three.ImageBitmapLoader.new()
+        out[0u64] = f(three.ImageBitmapLoader.isImageBitmapLoader(l))
+        let plain = three.ImageLoader.new()
+        out[1u64] = f(three.ImageBitmapLoader.isImageBitmapLoader(plain))
+        out[2u64] = f(three.ImageBitmapLoader.isImageBitmapLoader(three.Loader.new()))
+        let options = three.ImageBitmapLoader.options(l)
+        out[3u64] = f(options.premultiplyAlpha == "default")
+        out[4u64] = f(options.colorSpaceConversion == "default")
+        out[5u64] = f(options.imageOrientation == "from-image")
+        let updates = three.ImageBitmapOptions { premultiplyAlpha: "premultiply", colorSpaceConversion: "none", imageOrientation: "flipY" }
+        let set = three.ImageBitmapLoader.setOptions(l, updates)
+        out[6u64] = f(set == l)
+        let after = three.ImageBitmapLoader.options(l)
+        out[7u64] = f(after.premultiplyAlpha == "premultiply")
+        out[8u64] = f(after.colorSpaceConversion == "none")
+        out[9u64] = f(after.imageOrientation == "flipY")
+        out[10u64] = f(l.manager() == three.LoadingManager.DefaultLoadingManager())
+        11u32
+    } else if which == 3u32 {
+        three.Cache.clear()
+        three.Cache.setEnabled(false)
+        let bytes = Vec.new<u8>()
+        bytes.push(9u8)
+        bytes.push(8u8)
+        three.Cache.add("k", bytes)
+        out[0u64] = f(three.Cache.enabled())
+        out[1u64] = f(three.Cache.get("k") is .None)
+        three.Cache.setEnabled(true)
+        out[2u64] = f(three.Cache.enabled())
+        three.Cache.add("k", bytes)
+        let got = three.Cache.get("k")
+        out[3u64] = match got { .Some(b) => b.len().to_f64(), .None => -1.0 }
+        out[4u64] = match got { .Some(b) => if b.len() > 0u64 { b[0u64].to_f64() } else { 0.0 }, .None => -1.0 }
+        three.Cache.add("blob:http://x/1", bytes)
+        out[5u64] = f(three.Cache.get("blob:http://x/1") is .None)
+        three.Cache.add("k2", bytes)
+        out[6u64] = three.Cache.size().to_f64()
+        three.Cache.remove("k")
+        out[7u64] = f(three.Cache.get("k") is .None)
+        three.Cache.clear()
+        out[8u64] = three.Cache.size().to_f64()
+        three.Cache.setEnabled(false)
+        out[9u64] = f(three.Cache.enabled())
+        10u32
+    } else if which == 4u32 {
+        let tl = three.TextureLoader.new()
+        let cl = three.CubeTextureLoader.new()
+        let il = three.ImageLoader.new()
+        let bl = three.ImageBitmapLoader.new()
+        let fl = three.FileLoader.new()
+        let def = three.LoadingManager.DefaultLoadingManager()
+        out[0u64] = f(tl.manager() == def)
+        out[1u64] = f(cl.manager() == def)
+        out[2u64] = f(il.manager() == def)
+        out[3u64] = f(bl.manager() == def)
+        out[4u64] = f(fl.manager() == def)
+        out[5u64] = f(three.ImageBitmapLoader.isImageBitmapLoader(bl))
+        out[6u64] = f(three.ImageBitmapLoader.isImageBitmapLoader(tl))
+        out[7u64] = f(three.ImageBitmapLoader.isImageBitmapLoader(three.Loader.new()))
+        out[8u64] = f(three.Loader.DEFAULT_MATERIAL_NAME() == "__DEFAULT")
+        let _u = three.LoaderUtils.new()
+        out[9u64] = 1.0
+        // a loader made with a manager keeps it
+        let m = three.LoadingManager.new()
+        let own = three.TextureLoader.new(.Some(m))
+        out[10u64] = f(own.manager() == m)
+        out[11u64] = f(own.manager() != def)
+        12u32
+    } else if which == 5u32 {
+        out[0u64] = 1.0
+        1u32
+    } else { 0u32 }
+}
+
+// LoadingManager tests. `ptr` is the pinned Check block.
+@export("mgr")
+pub fn mgr(ptr: u32, mut out: [f64]) -> u32 {
+    let m = three.LoadingManager.new()
+    let def = three.LoadingManager.DefaultLoadingManager()
+    out[0u64] = f(m.onStart() is .None)
+    out[1u64] = f(m.onLoad() is .None)
+    out[2u64] = f(m.onProgress() is .None)
+    out[3u64] = f(m.onError() is .None)
+    out[4u64] = f(m != def)
+    out[5u64] = f(def == three.DefaultLoadingManager())
+    out[6u64] = f(three.LoadingManager.new() != m)
+    out[7u64] = f(three.DefaultLoadingManager() == def)
+    m.setOnStart(.Some(cbManagerStart))
+    m.setOnLoad(.Some(cbManagerLoad))
+    m.setOnProgress(.Some(cbManagerProgress))
+    m.setOnError(.Some(cbManagerError))
+    out[8u64] = f(m.onStart() is .Some(_))
+    out[9u64] = f(m.onLoad() is .Some(_))
+    out[10u64] = f(m.onProgress() is .Some(_))
+    out[11u64] = f(m.onError() is .Some(_))
+    m.itemStart("a")
+    m.itemStart("b")
+    m.itemEnd("a")
+    let first = readCheck(ptr)
+    out[12u64] = first.mStart.to_f64()
+    out[13u64] = first.mStartLoaded.to_f64()
+    out[14u64] = first.mStartTotal.to_f64()
+    out[15u64] = first.mProgress.to_f64()
+    out[16u64] = first.mProgressLoaded.to_f64()
+    out[17u64] = first.mProgressTotal.to_f64()
+    out[18u64] = first.mLoad.to_f64()
+    m.itemEnd("b")
+    let second = readCheck(ptr)
+    out[19u64] = second.mProgress.to_f64()
+    out[20u64] = second.mProgressLoaded.to_f64()
+    out[21u64] = second.mProgressTotal.to_f64()
+    out[22u64] = second.mLoad.to_f64()
+    m.itemStart("c")
+    m.itemError("c")
+    m.itemEnd("c")
+    let third = readCheck(ptr)
+    out[23u64] = third.mError.to_f64()
+    out[24u64] = third.mStart.to_f64()
+    out[25u64] = third.mProgress.to_f64()
+    out[26u64] = third.mLoad.to_f64()
+    // url modifier
+    out[27u64] = f(m.resolveURL("x.png") == "x.png")
+    let same = m.setURLModifier(.Some(cbModifier))
+    out[28u64] = f(same == m)
+    out[29u64] = f(m.resolveURL("x.png") == "mod/x.png")
+    let mod = readCheck(ptr)
+    out[30u64] = mod.modifierCalls.to_f64()
+    out[31u64] = f(m.setURLModifier(.None) == m)
+    out[32u64] = f(m.resolveURL("x.png") == "x.png")
+    // handlers match suffixes, ignoring case
+    let h1 = three.TextureLoader.new()
+    let h2 = three.CubeTextureLoader.new()
+    out[33u64] = f(m.addHandler(".tga", h1) == m)
+    let got = m.getHandler("textures/a.TGA")
+    out[34u64] = match got { .Some(found) => f(found == h1), .None => 0.0 }
+    out[35u64] = f(m.getHandler("textures/a.png") is .None)
+    m.addHandler(".png", h2)
+    let png = m.getHandler("textures/a.png")
+    out[36u64] = match png { .Some(found) => f(found == h2), .None => 0.0 }
+    out[37u64] = f(m.removeHandler(".tga") == m)
+    out[38u64] = f(m.getHandler("textures/a.TGA") is .None)
+    // abort bumps the controller
+    let before = m.abortController()
+    out[39u64] = f(m.abort() == m)
+    out[40u64] = f(m.abortController() != before)
+    out[41u64] = f(def.onLoad() is .None)
+    42u32
+}
+
+priv struct CheckView {
+    errors: u64 = 0
+    fileCalls: u64 = 0
+    fileLength: u64 = 0
+    fileFirst: u32 = 0
+    fileLast: u32 = 0
+    progressCount: u64 = 0
+    lastProgress: u64 = 0
+    lastTotal: u64 = 0
+    mStart: u64 = 0
+    mStartLoaded: u64 = 0
+    mStartTotal: u64 = 0
+    mProgress: u64 = 0
+    mProgressLoaded: u64 = 0
+    mProgressTotal: u64 = 0
+    mLoad: u64 = 0
+    mError: u64 = 0
+    modifierCalls: u64 = 0
+    updates: u64 = 0
+    loads: u64 = 0
+    loadedWidth: u32 = 0
+    loadedImageBytes: u64 = 0
+    secondLoads: u64 = 0
+    lastError: str = ""
+}
+
+priv fn readCheck(ptr: u32) -> CheckView {
+    let at = ptr.to_u64()
+    let s = std.web.load<Check>(at)
+    let view = CheckView {
+        errors: s.errors,
+        fileCalls: s.fileCalls,
+        fileLength: s.fileLength,
+        fileFirst: s.fileFirst,
+        fileLast: s.fileLast,
+        progressCount: s.progressCount,
+        lastProgress: s.lastProgress,
+        lastTotal: s.lastTotal,
+        mStart: s.mStart,
+        mStartLoaded: s.mStartLoaded,
+        mStartTotal: s.mStartTotal,
+        mProgress: s.mProgress,
+        mProgressLoaded: s.mProgressLoaded,
+        mProgressTotal: s.mProgressTotal,
+        mLoad: s.mLoad,
+        mError: s.mError,
+        modifierCalls: s.modifierCalls,
+        updates: s.updates,
+        loads: s.loads,
+        loadedWidth: s.loadedWidth,
+        loadedImageBytes: s.loadedImageBytes,
+        secondLoads: s.secondLoads,
+        lastError: s.lastError.clone()
+    }
+    std.web.store<Check>(at, move s)
+    view
+}
+
+priv fn copyText(value: str, mut out: [u8]) -> u32 {
+    let bytes: [u8] = value
+    let limit = std.num.min(bytes.len, out.len)
+    for i: u64 in 0..limit { out[i] = bytes[i] }
+    limit.to_u32()
+}
+
+// Text results. The node test calls r188 for the same string.
+@export("text")
+pub fn text(which: u32, mut out: [u8]) -> u32 {
+    if which >= 8u32 && which <= 12u32 {
+        let urls = ["http://example.com/a/b.png", "file.png", "a/b/c", "/a", "a/b/"]
+        return copyText(three.LoaderUtils.extractUrlBase(urls[(which - 8u32).to_u64()]), mut out)
+    }
+    if which >= 18u32 && which <= 30u32 {
+        let urls = ["", "img.png", "http://x/y.png", "https://x/y.png", "//x/y.png", "data:image/png;base64,AAAA", "blob:http://x/1", "/img.png", "/img.png", "img.png", "sub/img.png", "HTTPS://x/y.png", "http://host/a/img.png"]
+        let paths = ["p/", "p/", "p/", "", "p/", "p/", "p/", "http://host/dir/", "p/", "", "a/b/", "p/", "p/"]
+        let i = (which - 18u32).to_u64()
+        return copyText(three.LoaderUtils.resolveURL(urls[i], paths[i]), mut out)
+    }
+    copyText(stringOf(which), mut out)
+}
+
+priv fn stringOf(which: u32) -> str {
+    if which == 0u32 { return three.Texture.new().uuid() }
+    if which == 1u32 { return three.Texture.new().uuid() }
+    if which == 2u32 { let t = three.Texture.new(); t.setName("a name"); return t.name() }
+    if which == 3u32 { return three.Texture.new().colorSpace() }
+    if which == 4u32 { let t = three.Texture.new(); t.setColorSpace("srgb"); return t.colorSpace() }
+    if which == 5u32 { return three.TextureSource.new().uuid() }
+    if which == 6u32 { let s = three.TextureSource.new(); s.setUuid("my-source"); return s.uuid() }
+    if which == 7u32 { return three.Loader.DEFAULT_MATERIAL_NAME() }
+    if which == 31u32 { return three.TextureSource.new().uuid() }
+    if which == 32u32 { let t = three.Texture.new(); t.setUuid(""); return t.uuid() }
+    if which == 33u32 { let t = three.Texture.new(); t.setUuid("custom"); return t.cloneOf().uuid() }
+    if which == 34u32 { return three.ImageBitmapLoader.options(three.ImageBitmapLoader.new()).premultiplyAlpha }
+    if which == 35u32 { return three.ImageBitmapLoader.options(three.ImageBitmapLoader.new()).colorSpaceConversion }
+    if which == 36u32 { return three.ImageBitmapLoader.options(three.ImageBitmapLoader.new()).imageOrientation }
+    if which == 37u32 {
+        let ptr = checkPtr()
+        let at = ptr
+        let s = std.web.load<Check>(at)
+        let text = s.lastError.clone()
+        std.web.store<Check>(at, move s)
+        return text
+    }
+    if which == 38u32 { return three.Texture.new().name() }
+    ""
+}
+
+// JSON results. Every texture in these cases has a fixed uuid so the JSON matches r188.
+@export("json")
+pub fn json(which: u32, mut out: [u8]) -> u32 {
+    if which == 0u32 {
+        let t = three.Texture.new()
+        t.setUuid("tex-0")
+        t.source().setUuid("src-0")
+        t.setName("json name")
+        t.setMapping(three.CubeRefractionMapping)
+        t.setChannel(1u32)
+        t.setWrapS(three.RepeatWrapping)
+        t.setWrapT(three.MirroredRepeatWrapping)
+        t.setMagFilter(three.NearestFilter)
+        t.setMinFilter(three.LinearMipmapNearestFilter)
+        t.setAnisotropy(4u32)
+        t.setFormat(three.RedFormat)
+        t.setInternalFormat(.Some("R8"))
+        t.setType(three.UnsignedShortType)
+        t.setNormalized(true)
+        t.setColorSpace("srgb")
+        t.setFlipY(false)
+        t.setGenerateMipmaps(false)
+        t.setMipmapsAutoUpdate(false)
+        t.setPremultiplyAlpha(true)
+        t.setUnpackAlignment(1u32)
+        t.setOffset(three.Vector2.new(0.1, 0.2))
+        t.setRepeat(three.Vector2.new(2.0, 3.0))
+        t.setCenter(three.Vector2.new(0.5, 0.5))
+        t.setRotation(0.25)
+        return copyText(std.json.encode(t.toJSON()), mut out)
+    }
+    if which == 1u32 {
+        let t = three.Texture.new()
+        t.setUuid("tex-1")
+        t.source().setUuid("src-1")
+        return copyText(std.json.encode(t.toJSON()), mut out)
+    }
+    if which == 2u32 {
+        let data = Vec.new<u8>()
+        data.push(1u8)
+        data.push(2u8)
+        data.push(3u8)
+        let s = three.TextureSource.new(three.Image.new(data.view_of(), 2u32, 2u32))
+        s.setUuid("src-2")
+        return copyText(std.json.encode(s.toJSON()), mut out)
+    }
+    if which == 3u32 {
+        let d = three.DepthTexture.new(4u32, 4u32) ?? three.Texture.new()
+        d.setUuid("tex-3")
+        d.source().setUuid("src-3")
+        return copyText(std.json.encode(d.toJSON()), mut out)
+    }
+    if which == 4u32 {
+        let s = three.TextureSource.new(three.Image.empty(2u32, 2u32))
+        s.setUuid("src-4")
+        return copyText(std.json.encode(s.toJSON()), mut out)
+    }
+    if which == 5u32 {
+        let t = three.Texture.new()
+        t.setUuid("tex-5")
+        t.source().setUuid("src-5")
+        let u = std.json.object()
+        u.push("k", std.json.Value.from_u64(7u64))
+        t.setUserData(u.finish())
+        return copyText(std.json.encode(t.toJSON()), mut out)
+    }
+    if which == 6u32 {
+        let faces = three.Image.empty(1u32, 1u32, 6u32)
+        let t = three.CubeTexture.new(faces)
+        t.setUuid("tex-6")
+        t.source().setUuid("src-6")
+        return copyText(std.json.encode(t.toJSON()), mut out)
+    }
+    copyText("", mut out)
+}
+
+// ---------- loading flow ----------
+priv fn resetCheck(ptr: u32) {
+    let at = ptr.to_u64()
+    let s = std.web.load<Check>(at)
+    s.loads = 0u64
+    s.errors = 0u64
+    s.loadedWidth = 0u32
+    s.loadedImageBytes = 0u64
+    s.lastError = ""
+    s.fileCalls = 0u64
+    s.fileLength = 0u64
+    s.fileFirst = 0u32
+    s.fileLast = 0u32
+    s.progressCount = 0u64
+    s.lastProgress = 0u64
+    s.lastTotal = 0u64
+    s.mStart = 0u64
+    s.mStartLoaded = 0u64
+    s.mStartTotal = 0u64
+    s.mProgress = 0u64
+    s.mProgressLoaded = 0u64
+    s.mProgressTotal = 0u64
+    s.mLoad = 0u64
+    s.mError = 0u64
+    s.modifierCalls = 0u64
+    s.updates = 0u64
+    s.secondLoads = 0u64
+    std.web.store<Check>(at, move s)
+}
+
+priv fn wireManager(m: three.LoadingManager) {
+    m.setOnStart(.Some(cbManagerStart))
+    m.setOnLoad(.Some(cbManagerLoad))
+    m.setOnProgress(.Some(cbManagerProgress))
+    m.setOnError(.Some(cbManagerError))
+}
+
+@export("setup")
+pub fn setup(ptr: u32, which: u32) -> u32 {
+    resetCheck(ptr)
+    let at = ptr.to_u64()
+    let s = std.web.load<Check>(at)
+    let m = three.LoadingManager.new()
+    wireManager(m)
+    s.manager = m
+    if which == 1u32 {
+        let l = three.TextureLoader.new(.Some(m))
+        s.loader = l
+        s.texture = l.load("tex/a.png", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+    } else if which == 2u32 {
+        let l = three.TextureLoader.new(.Some(m))
+        s.loader = l
+        s.texture = l.load("tex/missing.png", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+    } else if which == 3u32 {
+        three.Cache.clear()
+        three.Cache.setEnabled(true)
+        let l = three.FileLoader.new(.Some(m))
+        s.fileLoader = l
+        three.FileLoader.load(l, "data/x.bin", .Some(cbFile), .Some(cbProgress), .Some(cbError))
+    } else if which == 4u32 {
+        let l = three.CubeTextureLoader.new(.Some(m))
+        s.loader = l
+        let urls = ["tex/c/px.png", "tex/c/nx.png", "tex/c/py.png", "tex/c/ny.png", "tex/c/pz.png", "tex/c/nz.png"]
+        s.texture = three.CubeTextureLoader.load(l, urls, .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+    } else if which == 5u32 {
+        let l = three.TextureLoader.new(.Some(m))
+        s.loader = l
+        s.texture = l.load("tex/a.png", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+        s.texture.dispose()
+    } else if which == 6u32 {
+        let l = three.TextureLoader.new(.Some(m))
+        s.loader = l
+        s.texture = l.load("tex/missing.png", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+        s.texture.dispose()
+    } else if which == 7u32 {
+        let l = three.TextureLoader.new(.Some(m))
+        s.loader = l
+        s.texture = l.load("tex/a.png", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+        m.abort()
+        s.texture.dispose()
+    } else if which == 8u32 {
+        let l = three.TextureLoader.new(.Some(m))
+        s.loader = l
+        s.texture = l.load("tex/a.txt", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+    } else if which == 10u32 {
+        let l = three.ImageBitmapLoader.new(.Some(m))
+        let updates = three.ImageBitmapOptions { premultiplyAlpha: "premultiply", colorSpaceConversion: "none", imageOrientation: "flipY" }
+        let _ = three.ImageBitmapLoader.setOptions(l, updates)
+        s.loader = l
+        s.texture = l.load("tex/a.png", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+    } else if which == 11u32 {
+        let l = three.TextureLoader.new(.Some(m))
+        let _ = l.setPath("tex/")
+        s.loader = l
+        s.texture = l.load("a.png", .Some(cbLoad), .Some(cbProgress), .Some(cbError))
+    }
+    std.web.store<Check>(at, move s)
+    0u32
+}
+
+@export("input")
+pub fn input(ptr: u32, mut words: [u32]) -> u32 {
+    let _ = ptr
+    three.gpu.receive(mut words)
+    three.processAssets()
+    0u32
+}
+
+@export("cacheLoad")
+pub fn cacheLoad(ptr: u32) -> u32 {
+    let at = ptr.to_u64()
+    let s = std.web.load<Check>(at)
+    let loader = s.fileLoader
+    std.web.store<Check>(at, move s)
+    three.FileLoader.load(loader, "data/x.bin", .Some(cbFile), .Some(cbProgress), .Some(cbError))
+    0u32
+}
+
+@export("cache")
+pub fn cache(mut out: [f64]) -> u32 {
+    let got = three.Cache.get("file:data/x.bin")
+    out[0u64] = match got { .Some(b) => b.len().to_f64(), .None => -1.0 }
+    out[1u64] = match got { .Some(b) => if b.len() > 0u64 { b[0u64].to_f64() } else { 0.0 }, .None => -1.0 }
+    out[2u64] = three.Cache.size().to_f64()
+    out[3u64] = f(three.Cache.get("file:blob:http://x/1") is .None)
+    4u32
+}
+
+@export("report")
+pub fn report(ptr: u32, mut out: [f64]) -> u32 {
+    let v = readCheck(ptr)
+    out[0u64] = v.errors.to_f64()
+    out[1u64] = v.mStart.to_f64()
+    out[2u64] = v.mStartLoaded.to_f64()
+    out[3u64] = v.mStartTotal.to_f64()
+    out[4u64] = v.mProgress.to_f64()
+    out[5u64] = v.mProgressLoaded.to_f64()
+    out[6u64] = v.mProgressTotal.to_f64()
+    out[7u64] = v.mLoad.to_f64()
+    out[8u64] = v.mError.to_f64()
+    out[9u64] = v.fileCalls.to_f64()
+    out[10u64] = v.progressCount.to_f64()
+    out[11u64] = v.fileLength.to_f64()
+    out[12u64] = v.fileFirst.to_f64()
+    out[13u64] = v.fileLast.to_f64()
+    out[14u64] = v.lastProgress.to_f64()
+    out[15u64] = v.lastTotal.to_f64()
+    out[16u64] = v.updates.to_f64()
+    out[17u64] = v.modifierCalls.to_f64()
+    out[18u64] = v.loads.to_f64()
+    out[19u64] = v.loadedWidth.to_f64()
+    out[20u64] = v.loadedImageBytes.to_f64()
+    out[21u64] = v.secondLoads.to_f64()
+    let at = ptr.to_u64()
+    let s = std.web.load<Check>(at)
+    out[22u64] = s.texture.version().to_f64()
+    out[23u64] = s.texture.width().to_f64()
+    out[24u64] = s.texture.height().to_f64()
+    out[25u64] = s.texture.depth().to_f64()
+    out[26u64] = s.texture.image().byteLength().to_f64()
+    out[27u64] = s.texture.image().width().to_f64()
+    out[28u64] = s.texture.image().height().to_f64()
+    out[29u64] = s.texture.image().depth().to_f64()
+    out[30u64] = s.texture.mipmaps().len().to_f64()
+    out[31u64] = s.texture.source().version().to_f64()
+    out[32u64] = f(s.texture.isCubeTexture())
+    out[33u64] = f(s.texture.flipY())
+    out[34u64] = f(s.texture.generateMipmaps())
+    out[35u64] = f(s.texture.source().dataReady())
+    out[36u64] = s.texture.source().id().to_f64()
+    std.web.store<Check>(at, move s)
+    37u32
+}

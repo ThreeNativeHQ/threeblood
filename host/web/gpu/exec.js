@@ -6,7 +6,7 @@ const KIND = { [SHADER]: 'shader error', [VALIDATION]: 'validation error', [LOST
 
 // memory: the WebAssembly.Memory of the app. push(kind, words): adds a record to the next frame input.
 // show(text): tells the user about an error.
-export function executor(device, canvas, memory, push, show) {
+export function executor(device, canvas, memory, push, show, onRequest) {
   const context = canvas.getContext('webgpu')
   const format = navigator.gpu.getPreferredCanvasFormat()
   context.configure({
@@ -263,7 +263,8 @@ export function executor(device, canvas, memory, push, show) {
       const buffer = device.createBuffer({ label: '#' + id, size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       commands().copyBufferToBuffer(source, offset, buffer, 0, size)
       reads.push({ id, source, buffer, size, target })
-    }
+    },
+    40() { const source = address(), words = u(); if (onRequest) onRequest(source, words) }
   }
   const texels = () => ({ buffer: get(u()), offset: u(), bytesPerRow: maybe(u()), rowsPerImage: maybe(u()) })
 
