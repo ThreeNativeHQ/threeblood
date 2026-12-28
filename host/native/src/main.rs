@@ -740,11 +740,6 @@ impl MeasureApp {
                 times,
             } => (now, cpu_ms, frame_id, times),
         };
-        for (id, ms) in times {
-            if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
-                row.gpu_ms = Some(ms);
-            }
-        }
         match self.step {
             0 => {
                 if self.settle_start.unwrap().elapsed().as_secs_f64() >= self.env.settle {
@@ -786,6 +781,12 @@ impl MeasureApp {
                         self.step = 3;
                     }
                 }
+            }
+        }
+        // After the push: a fast GPU can answer for this very frame.
+        for (id, ms) in times {
+            if let Some(row) = self.rows.iter_mut().rev().find(|row| row.id == id) {
+                row.gpu_ms = Some(ms);
             }
         }
         self.prev_present = Some(now);

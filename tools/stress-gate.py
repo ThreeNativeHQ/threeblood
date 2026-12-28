@@ -77,6 +77,20 @@ def runnable(pid):
 gate.ROOT = ROOT
 gate.ROWS = os.path.join(ROOT, "docs/performance/rows")
 gate.runnable = runnable
+all_metrics = gate.metrics
+
+
+def metrics(frames):
+    """A frame without a GPU sample is unknown, not 0 ms. ThreeNative desktop samples about one frame in three."""
+    row = all_metrics(frames)
+    timed = [f for f in frames if f["GPUTime"] > 0]
+    if len(timed) < len(frames):
+        known = all_metrics(timed) if len(timed) >= gate.WINDOW else {"gpuP50": None, "gpuP95": None}
+        row.update(gpuP50=known["gpuP50"], gpuP95=known["gpuP95"], gpuSampled=round(len(timed) / len(frames), 3))
+    return row
+
+
+gate.metrics = metrics
 node, browser_arm = shutil.which("node") or "node", os.path.join(ROOT, "test/reference/arm.mjs")
 native, threenative = os.path.join(ROOT, "dist-stress-native"), os.path.join(ROOT, "rivals/threenative")
 for arm, command in {

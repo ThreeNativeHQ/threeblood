@@ -136,6 +136,7 @@ function instrument(cfg) {
   }
   const withTimestamps = descriptor => {
     const frame = state.current
+    if (frame) frame.drew = true
     if (!frame || !state.ring || !descriptor || descriptor.timestampWrites) return descriptor
     if (frame.gpuSlot === undefined) frame.gpuSlot = acquire()
     const slot = frame.gpuSlot
@@ -272,7 +273,7 @@ function instrument(cfg) {
       if (state.fatal) return
       const missingGpu = state.rows.filter(row => row.gpu === undefined).length
       state.result = {
-        missingGpu, full: state.full || 0,
+        missingGpu, full: state.full || 0, skips: state.skips || 0,
         rows: state.rows.map(row => ({
           FrameTime: row.frameTime, CpuTime: row.cpu, GPUTime: row.gpu ?? 0,
         })),
@@ -315,7 +316,16 @@ function instrument(cfg) {
             state.profileStart = end
           }
         } else if (state.phase === 'profile') {
-          state.rows.push(frame)
+          if (frame.drew) {
+            // An engine may skip drawing in a callback. That time belongs to the next frame on screen.
+            frame.frameTime += state.skipped?.frameTime ?? 0
+            frame.cpu += state.skipped?.cpu ?? 0
+            state.skipped = null
+            state.rows.push(frame)
+          } else {
+            state.skips = (state.skips ?? 0) + 1
+            state.skipped = { frameTime: frame.frameTime + (state.skipped?.frameTime ?? 0), cpu: frame.cpu + (state.skipped?.cpu ?? 0) }
+          }
           if (end - state.profileStart >= cfg.profile * 1000) {
             state.phase = 'done'
             finalizeMeasure()
@@ -395,7 +405,7 @@ async function run() {
 
     const result = await page.evaluate(() => window.__stress?.result)
     if (!result) throw new Error('stress: measurement result missing')
-    console.log(`stress: ${result.missingGpu} of ${result.rows.length} frames without GPU time, ${result.full} frames with too many passes to time`)
+    console.log(`stress: ${result.missingGpu} of ${result.rows.length} frames without GPU time, ${result.full} frames with too many passes to time, ${result.skips} callbacks drew nothing`)
 
     const info = result.adapter
     const adapter = String(info?.description || '').trim()
