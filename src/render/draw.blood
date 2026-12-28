@@ -19,11 +19,15 @@ priv const I_TRANSPARENT: u32 = 8
 priv const I_USED: u32 = 16
 // A caster that moves, in place of I_CASTS.
 priv const I_MOVES: u32 = 32
+// A caster with a callback, in place of I_CASTS. Each shadow map has its own state of it.
+priv const I_HOOKS: u32 = 64
 
 // One draw of a pass: an item, and what the sort needs.
 @derive(Copy) priv struct Draw { batch: u32, row: u32, tie: u32, groupOrder: f64, renderOrder: f64, z: f64 }
 // A draw of a frame with render callbacks: its place in items, and the material of the mesh before the callbacks.
 @derive(Copy) priv struct Late { item: u32, material: Material, batch: u32 = 0, range: [u32; 2] = [0, 0] }
+// A caster between its callbacks for one shadow camera. Its world matrix is in Frame.worlds.
+@derive(Copy) priv struct Shade { view: u64, batch: u32, range: [u32; 2], info: [u32; 4] }
 // One GPU draw: rows start to start+count of the order buffer, and the first index and the count of indices.
 @derive(Copy) priv struct Run { batch: u32, start: u32, count: u32, range: [u32; 2] }
 // The part of the tree below a group: until `end` in the order array, this group order applies.
@@ -52,6 +56,11 @@ priv const I_MOVES: u32 = 32
     // The end of each pass in runs. The shadow maps come first.
     ends: Vec<u64> = []
     hooked: bool = false
+    // True when a caster has a callback, and when its callbacks ran.
+    asks: bool = false
+    asked: bool = false
+    shades: Vec<Shade> = []
+    worlds: Vec<f64> = []
     // The bone rows of all rigs, and the first row of each rig.
     bones: Vec<f32> = []
     rigs: Map<u64, u32> = Map.new()
@@ -77,6 +86,10 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.runs.clear()
     f.ends.clear()
     f.hooked = false
+    f.asks = false
+    f.asked = false
+    f.shades.clear()
+    f.worlds.clear()
     f.late.clear()
     f.bones.clear()
     f.rigs.clear()
@@ -160,39 +173,58 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         z = sphere[2]
         radius = sphere[3]
     }
+    let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
+    let layers = get32(page+LAYERS+i*4)
+    if drawn && layers & f.lights.layers != 0 {
+        if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
+        if state & HOOKED != 0 && paints(nodeAt(index)) { f.hooked = true }
+        if state & OCCLUSION != 0 { f.tested += 1 }
+    }
+    if casts && state & HOOKED != 0 { f.asks = true }
+    let sphere = worldSphere(m, x, y, z, radius)
+    if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
+    f.items.push(Item {
+        index, batch: memo.batch, clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
+        flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if !casts { 0 } else if state & HOOKED != 0 { I_HOOKS } else { I_CASTS })
+            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
+        x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
+    })
+}
+@inline(always) @overflow(wrap) fn worldSphere(m: [f64; 16], x: f64, y: f64, z: f64, radius: f64) -> [f64; 4] {
     let sx = m[0]*m[0]+m[1]*m[1]+m[2]*m[2]
     let sy = m[4]*m[4]+m[5]*m[5]+m[6]*m[6]
     let sz = m[8]*m[8]+m[9]*m[9]+m[10]*m[10]
     let largest = if sx > sy { sx } else { sy }
     if sz > largest { largest = sz }
-    let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
-    let layers = get32(page+LAYERS+i*4)
-    if drawn && layers & f.lights.layers != 0 {
-        if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
-        if state & HOOKED != 0 { f.hooked = true }
-        if state & OCCLUSION != 0 { f.tested += 1 }
+    [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
+}
+// r188 culls again for each shadow map, so a caster with a callback gets the sphere of the geometry that it has now.
+fn Frame.cullHooks(mut f: Frame, mut c: GpuCache) {
+    for i: u64 in 0..f.items.len() {
+        if f.items[i].flags & I_HOOKS == 0 { continue }
+        let node = nodeAt(f.items[i].index)
+        let geometry = node.geometry()
+        if geometry.id == 0 || f.items[i].flags & I_SKINNED != 0 || hasState(node, INSTANCED) { continue }
+        let g = c.geometry(geometry)
+        let sphere = worldSphere(node.matrixWorld().get().elements, c.geometries[g].x, c.geometries[g].y, c.geometries[g].z, c.geometries[g].radius)
+        f.items[i].x = sphere[0]
+        f.items[i].y = sphere[1]
+        f.items[i].z = sphere[2]
+        f.items[i].r = sphere[3]
     }
-    let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
-    if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
-    f.items.push(Item {
-        index, batch: memo.batch, clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
-        flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if casts { I_CASTS } else { 0 })
-            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
-        x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
-    })
 }
 // The sphere of an item is the one of its first geometry, so a new geometry draws in all shadow maps of this call.
 fn Frame.reshape(mut f: Frame, at: u64, edit: u32) {
     if f.items[at].edit != edit { f.items[at].flags &= ~I_CULLED }
     f.items[at].edit = edit
 }
-// Takes the geometry that the callbacks left in a caster that the picture does not draw.
-fn Frame.renewCaster(mut f: Frame, mut c: GpuCache, at: u64, call: u32) {
+// Takes the geometry that the callbacks left in an item whose own callbacks did not run.
+fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: Option<Material>) {
     let node = nodeAt(f.items[at].index)
     let geometry = node.geometry()
-    if geometry.id == 0 { f.items[at].flags ^= I_CASTS; return }
+    if geometry.id == 0 { f.items[at].layers = 0; return }
     let g = c.lateGeometry(geometry, call)
-    let memo = c.choose(node.page, node.slot.to_u64(), f.items[at].index, g, node.material(), .None, f.items[at].clip)
+    let memo = c.choose(node.page, node.slot.to_u64(), f.items[at].index, g, node.material(), override, f.items[at].clip)
     c.ready(memo.batch)
     f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
     f.items[at].batch = memo.batch
@@ -209,7 +241,8 @@ fn Frame.renewCaster(mut f: Frame, mut c: GpuCache, at: u64, call: u32) {
     let standard = material.isMeshStandardMaterial()
     let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
         | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
-    let alone = state & (HOOKED | OCCLUSION)
+    let own = state & HOOKED != 0 && paints(nodeAt(index))
+    let alone = (if own { HOOKED } else { 0 }) | (state & OCCLUSION)
     // A shadow map uses the material of the mesh, also with an override. A variance map also draws the receivers.
     let side: u32 = if state & (CAST_SHADOW | RECEIVE_SHADOW) == 0 { 0 } else if source.shadowSide() is .Some(value) { value | SHADOW_SIDE } else { source.side() }
     if state & INSTANCED != 0 {
@@ -220,7 +253,7 @@ fn Frame.renewCaster(mut f: Frame, mut c: GpuCache, at: u64, call: u32) {
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
     if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == c.geometries[g].length && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side { return memo }
-    let number = if state & HOOKED != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
+    let number = if own { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
     let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || alone != 0 { index+1 } else { 0 }, clip, side }
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
@@ -359,7 +392,8 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
 // and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
 // With a render callback, the picture pass goes to `late` in the full order of r188, because a callback can change the
-// draws after it. `casters` has I_CASTS, I_MOVES or both for a shadow map, and 0 for the picture.
+// draws after it. `casters` has I_CASTS, I_MOVES or both for a shadow map, and 0 for the picture. I_HOOKS gives the casters
+// with a callback, in `late` too.
 // `mask` has the layers of the shadow camera.
 @overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, casters: u32, reversed: bool, callbacks: u64 = 0, outline: Outline = Outline {}, mask: u32 = 0) {
     let planes = frustumFor(clip)
@@ -367,7 +401,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
     let m = clip.elements
     let table = get64(nodeStore()+TABLE)
     let first = f.runs.len()
-    let exact = f.hooked && !shadow
+    let exact = if shadow { casters == I_HOOKS } else { f.hooked }
     for part: u32 in 0..2 {
         let wanted = if part == 0 { 0 } else { I_TRANSPARENT }
         let custom: Option<fn(RenderItem, RenderItem) -> f64> = if !f.rules.sorts || callbacks == 0 { Option.None } else { std.web.Ref.from_id<Callbacks>(callbacks).edit { h => if part == 0 { h.opaqueSort.clone() } else { h.transparentSort.clone() } } }
@@ -376,7 +410,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
             if item.layers & (if shadow { mask } else { f.lights.layers }) == 0 { continue }
-            if shadow { if part == 1 || item.flags & casters == 0 { continue } }
+            if shadow { if item.flags & casters == 0 || (if exact { item.flags & I_TRANSPARENT != wanted } else { part == 1 }) { continue } }
             else if item.flags & I_TRANSPARENT != wanted || f.rules.parts & (part+1) == 0 { continue }
             if item.flags & I_CULLED != 0 {
                 let inside = true
@@ -436,6 +470,17 @@ fn Frame.sortWith(mut f: Frame, list: Vec<Draw>, method: fn(RenderItem, RenderIt
     for item in keyed { sorted.push(list[item.at]) }
     sorted
 }
+// True when the picture has a mesh that reads the shadow maps. r188 draws the maps for the first one.
+@overflow(wrap) fn Frame.reads(f: Frame, c: GpuCache, clip: Matrix4) -> bool {
+    let planes = frustumFor(clip)
+    for item in f.items {
+        if item.layers & f.lights.layers == 0 || f.rules.parts & (if item.flags & I_TRANSPARENT != 0 { 2 } else { 1 }) == 0 || c.batches[item.batch.to_u64()].key.variant & V_RECEIVE == 0 { continue }
+        let inside = true
+        if item.flags & I_CULLED != 0 { for p in planes { if p[0]*item.x+p[1]*item.y+p[2]*item.z+p[3] < -item.r { inside = false; break } } }
+        if inside { return true }
+    }
+    false
+}
 fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
     let table = get64(nodeStore()+TABLE)
     for k: u64 in 0..f.items.len() {
@@ -445,7 +490,13 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
         let world = if flags & I_SKINNED != 0 { 0 } else { pageOf(table, index)+WORLD+(index & 1023).to_u64()*128 }
         c.syncRow(index, world, f.items[k].info)
     }
-    c.finishRows()
+    // The casters with a callback have rows after those of all nodes.
+    let first = get64(nodeStore()+USED)
+    for k: u64 in 0..f.shades.len() {
+        let skinned = c.batches[f.shades[k].batch.to_u64()].key.variant & V_SKINNED != 0
+        c.syncRow((first+k).to_u32(), if skinned { 0 } else { std.web.address(f.worlds.view_of())+k*128 }, f.shades[k].info)
+    }
+    c.finishRows(first+f.shades.len())
     if f.bones.len() != 0 {
         let bones = std.mem.take(mut c.bones)
         if c.sync(mut bones, std.web.address(f.bones.view_of()), f.bones.len(), gpu.BufferUsage.STORAGE) { c.dropRowGroups() }

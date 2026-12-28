@@ -25,8 +25,8 @@ priv const LIGHT_ROWS: u32 = 4
 priv const SHADOW_ROWS: u32 = 8
 
 // One shadow camera and its tile in the shadow maps. The faces of a point light share a layer when they fit.
-// `part` counts the cameras of one light, and `mask` has their layers. A kept one belongs to a shadow that does not update.
-@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, moment: u32 = 0, part: u32 = 0, mask: u32 = 0, kept: bool = false, outline: Outline = Outline {}, place: Anchor = Anchor {} }
+// `shift` is what a kept map adds to the depths of a cascade. `part` counts the cameras of one light, and `mask` has their layers. A kept one belongs to a shadow that does not update.
+@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, moment: u32 = 0, part: u32 = 0, mask: u32 = 0, kept: bool = false, outline: Outline = Outline {}, place: Anchor = Anchor {}, shift: f64 = 0.0 }
 
 @derive(std.Default) struct LightList {
     nodes: Vec<Object3D> = []
@@ -187,6 +187,44 @@ priv fn cameraClip(camera: Object3D) -> Matrix4 {
     clip.multiplyMatrices(camera.projectionMatrix().get(), camera.matrixWorldInverse().get())
     clip
 }
+// The camera that r188 draws a shadow map with. r188 has a light with a camera for each cascade, and here `spare` gets the
+// place of the cascade.
+fn cameraOf(v: ShadowView, spare: Object3D) -> Object3D {
+    let shadow = v.light.shadow()
+    let camera = shadow.getCamera(v.part)
+    if lightKind(v.light) == L_POINT { aimFace(camera, camera.position().get(), v.part.to_u64()) }
+    if !cascaded(v) { return camera }
+    // An orthographic projection without an offset scales the rows of the view matrix.
+    let m = v.clip.elements
+    m[14] -= v.shift
+    let half = [1.0/std.f64.sqrt(m[0]*m[0]+m[4]*m[4]+m[8]*m[8]), 1.0/std.f64.sqrt(m[1]*m[1]+m[5]*m[5]+m[9]*m[9])]
+    let depth = camera.far()-camera.near()
+    let view = Matrix4.new()
+    for k: u64 in 0..4 {
+        view.elements[k*4] = m[k*4]*half[0]
+        view.elements[k*4+1] = m[k*4+1]*half[1]
+        view.elements[k*4+2] = -m[k*4+2]*depth-(if k == 3 { camera.near() } else { 0.0 })
+    }
+    spare.setLeft(-half[0])
+    spare.setRight(half[0])
+    spare.setTop(half[1])
+    spare.setBottom(-half[1])
+    spare.setNear(camera.near())
+    spare.setFar(camera.far())
+    readyCamera(spare)
+    spare.updateProjectionMatrix()
+    spare.layers().put(camera.layers().get())
+    view.invert()
+    let place = Vector3 {}
+    let turn = Quaternion {}
+    let scale = Vector3 {}
+    let _ = view.decompose(mut place, mut turn, mut scale)
+    spare.position().put(place)
+    spare.quaternion().put(turn)
+    spare.updateMatrixWorld()
+    spare
+}
+fn cascaded(v: ShadowView) -> bool { lightKind(v.light) == L_DIRECTIONAL && get64(v.light.shadow().place()+144) != 0 }
 priv fn side(value: f64) -> u32 { std.num.max(value.to_u32(), 1) }
 // Writes a record. pack() fills the tile, and extra is row 6. The bias of a cascade is not the bias of its light.
 fn LightList.record(mut l: LightList, light: Object3D, shadow: LightShadow, matrix: Matrix4, clip: Matrix4, bias: f64, extra: [f64; 3], size: [u32; 2], drawn: bool) {
@@ -254,6 +292,15 @@ fn LightList.cascadeShadow(mut l: LightList, light: Object3D, shadow: LightShado
     l.cascades = move list
     [camera.near(), far]
 }
+// Turns the camera to one face of the cube. The faces are +x, -x, +y, -y, +z and -z.
+priv fn aimFace(camera: Object3D, place: Vector3, face: u64) {
+    let up: [[f64; 3]; 6] = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+    let way: [f64; 3] = [0.0, 0.0, 0.0]
+    way[face/2] = if face%2 == 0 { 1.0 } else { -1.0 }
+    camera.up().put(Vector3 { x: up[face][0], y: up[face][1], z: up[face][2] })
+    camera.lookAt(Vector3 { x: place.x+way[0], y: place.y+way[1], z: place.z+way[2] })
+    camera.updateMatrixWorld()
+}
 // r188 PointShadowNode.renderShadow. The six faces are six tiles, and the shader picks the face.
 fn LightList.pointShadow(mut l: LightList, c: GpuCache, light: Object3D, shadow: LightShadow, place: Vector3) {
     let camera = shadow.camera()
@@ -267,16 +314,8 @@ fn LightList.pointShadow(mut l: LightList, c: GpuCache, light: Object3D, shadow:
     }
     if !kept { camera.position().put(place) }
     let size = sizeOf(shadow)[0]
-    // The faces are +x, -x, +y, -y, +z and -z.
-    let up: [[f64; 3]; 6] = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
     for face: u64 in 0..6 {
-        let way: [f64; 3] = [0.0, 0.0, 0.0]
-        way[face/2] = if face%2 == 0 { 1.0 } else { -1.0 }
-        if !kept {
-            camera.up().put(Vector3 { x: up[face][0], y: up[face][1], z: up[face][2] })
-            camera.lookAt(Vector3 { x: place.x+way[0], y: place.y+way[1], z: place.z+way[2] })
-            camera.updateMatrixWorld()
-        }
+        if !kept { aimFace(camera, place, face) }
         let clip = cameraClip(camera)
         let matrix = Matrix4.new()
         matrix.multiplyMatrices(shadowBias(), clip)
@@ -348,6 +387,7 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
             let camera = v.light.shadow().camera()
             let shift = (kept.z-v.place.z)/(camera.far()-camera.near())
             l.views[i].clip.elements[14] += shift
+            l.views[i].shift = shift
             l.shadows[at+14] = l.views[i].clip.elements[14].to_f32()
             l.views[i].place.z = kept.z
         }

@@ -48,6 +48,8 @@ fn Retained.free(mut r: Retained) {
     stale: bool = false
     // The last render call that drew it. r188 uploads an attribute once for each call.
     drawn: u32 = 0
+    // GpuCache.outer when a draw between shadow callbacks has this copy. It then stays as it is, and a change opens a new one.
+    held: u32 = 0
     // Local bounding sphere.
     x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, radius: f64 = 0.0
     known: bool = false
@@ -160,6 +162,8 @@ struct GpuCache {
     geometryId: u32 = 1
     // Render calls in progress. Releases wait for the end of the last one.
     depth: u32 = 0
+    // The number of the outermost render call.
+    outer: u32 = 0
     waiting: Vec<Release> = []
     // Copies that a render callback replaced. The draws before it still use them.
     retired: Vec<GeometryGpu> = []
@@ -367,6 +371,7 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
         let now = attributeWatch(attribute)
         if now[1] == 1 { c.dynamic = true }
         else if now[0] == c.geometries[at].versions[k] { continue }
+        if c.geometries[at].held == c.outer { c.geometries[at].stale = true; done.push(attribute); continue }
         c.geometries[at].versions[k] = now[0]
         // A shadow map has no normals.
         if k != 1 { c.edits += 1; c.geometries[at].edit = c.edits }
@@ -382,7 +387,7 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
     if moved && c.geometries[at].skinned { c.geometries[at].spheres = jointSpheres(c.geometries[at].geometry.vertexWords(0, std.u64.MAX, true).view_of()) }
 }
 // The first draw of a geometry in a frame with render callbacks: a callback before it can have changed the attributes.
-fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -> u64 {
+fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32, holds: bool = false) -> u64 {
     let at = c.geometry(geometry)
     if c.geometries[at].drawn == call { return at }
     let done: Vec<BufferAttribute> = []
@@ -390,6 +395,7 @@ fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -
     for attribute in done { attribute.clearUpdateRanges() }
     if c.geometries[at].stale { c.geometry(geometry) }
     c.geometries[at].drawn = call
+    if holds { c.geometries[at].held = c.outer }
     at
 }
 // Sets the old copy aside until the render ends, and makes the next draw start a new batch.
@@ -667,12 +673,12 @@ fn GpuCache.flushRun(mut c: GpuCache) {
     c.runStart = 0
     c.runEnd = 0
 }
-fn GpuCache.finishRows(mut c: GpuCache) {
+fn GpuCache.finishRows(mut c: GpuCache, used: u64) {
     c.flushRun()
     if !c.rowsLost { return }
     c.rowsLost = false
     let from = c.rows
-    c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, get64(nodeStore()+USED))*20)
+    c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, used)*20)
 }
 fn GpuCache.rowsLayout(mut c: GpuCache, second: bool) -> gpu.BindGroupLayout {
     let i: u64 = if second { 1 } else { 0 }

@@ -12,7 +12,8 @@ const NESTED = 61
 // What the lists above do not have: settings that change alone, and mixes of maps.
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
-  79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance' }
+  79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
+  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -58,7 +59,7 @@ export async function pictures(page, root) {
   const failures = []
   for (const kind of kinds) {
     const name = MORE[kind] ?? (kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`)
-    const { shares, draws, live, errors, images, largest } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
+    const { shares, draws, live, errors, images, largest, logs } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
     // Within 2 levels for the lights, and within 8 levels for the shadows.
     // Case 72 differs by few pixels when the frozen map misses a caster.
     const limit = kind === 72 ? 0.9999 : kind < 20 || kind >= 60 ? 0.999 : 0.99
@@ -77,7 +78,10 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (![NESTED, ...FREEZES, 78, 79, 82, 84].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    // The callbacks of the shadow maps, with their arguments, in the order of r188. A frame has some without a frozen map.
+    logs.forEach(([ours, theirs], i) => { if (ours !== theirs) failures.push(`${name}: calls of frame ${i}:\n  ${ours}\n  r188 ${theirs}`) })
+    if (kind >= 87 && !logs[0][1]) failures.push(`${name}: r188 has no calls`)
     // Seven layers of 1024 texels, not of three faces side by side.
     if (kind === 81 && largest > 30e6) failures.push(`${name}: a texture with ${largest} bytes`)
     // The second frame with the same moving caster copies the casters that stay.
@@ -109,7 +113,7 @@ async function setup(freezes) {
   const { executor } = await import('/host/web/gpu/exec.js')
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
   e.__wasm_call_ctors()
-  const out = e.blood_alloc(1024, 16)
+  const out = e.blood_alloc(1024, 16), text = e.blood_alloc(1 << 18, 16)
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   let errors = []
   device.onuncapturederror = event => errors.push(event.error.message)
@@ -178,10 +182,12 @@ async function setup(freezes) {
       }
       if (kind === 80) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
       if (kind === 81) add(cast(point(), 1024))
+      if (kind === 87) add(cast(point(), 256))
+      if (kind === 89) { l = add(cast(at(new SunLight(0xffeedd, 2), 4, 7, 3), 512)); l.shadow.camera.far = 40; return add(cast(spot(0.3), 256)) }
       if (kind === 86) { l = add(cast(point(), 256)); l.distance = 5; return l }
       if (kind === 82) return add(cast(point(), 256))
       if (kind === 77) add(box(cast(at(new THREE.DirectionalLight(0xaaccff, 2), -4, 7, 2), 512), 8))
-      if (kind === 70 || kind === 72 || kind === 74 || kind === 83) {
+      if (kind === 70 || kind === 72 || kind === 74 || kind === 83 || kind === 88) {
         l = add(cast(directional(), kind === 83 ? 128 : 512))
         if (kind === 70) l.shadow.camera.layers.enable(1)
         l.shadow.shadowNode = new CSMShadowNode(l, { cascades: 3, maxFar: 30, mode: 'custom', lightMargin: 20, customSplitsCallback: (n, near, far, target) => target.push(0.15, 0.4, 1) })
@@ -271,7 +277,7 @@ async function setup(freezes) {
     if (kind === 75) renderer.outputColorSpace = THREE.LinearSRGBColorSpace
     renderer.lighting = new THREE.Lighting()
     renderer.lighting.enabled = kind !== 14
-    renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 || [62, 63, 65, 68, 77].includes(kind) ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
+    renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 || [62, 63, 65, 68, 77, 89].includes(kind) ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 60)
     camera.position.set(4, 4, 7)
     camera.lookAt(0, 0.5, 0)
@@ -289,15 +295,56 @@ async function setup(freezes) {
     put(ball(0.6), 0x3366cc, 0.4, 0, -0.2, 0.6, 1.6)
     const mover = put(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0x44aa66, 1, 0, 0.4, 1.4, 0)
     if (kind === 69 || kind === 70) mover.layers.set(1)
-    if (kind === 64 || kind === 65) { mover.geometry = new THREE.PlaneGeometry(1.6, 1.6); mover.material.side = THREE.DoubleSide }
+    if (kind === 64 || kind === 65 || kind === 88) { mover.geometry = new THREE.PlaneGeometry(1.6, 1.6); mover.material.side = THREE.DoubleSide }
     const light = lights(kind, scene)
     if (kind === 75) floor.material.transparent = true
     if (kind === 78) mover.position.set(3.2, 5.6, 2.4)
     if (kind === 84) mover.position.set(-16, 5.6, 2.4)
     if (kind === 80) { mover.layers.set(1); camera.layers.enable(1) }
     if (kind === 72) camera.lookAt(8, 0.5, 0)
+    if (kind >= 87) {
+      if (kind === 90) mover.position.y = 1.5
+      const spare = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.3, 0.5), new THREE.MeshStandardMaterial())
+      const whole = v => String(Math.round(v)).replace(/^-0$/, '0')
+      const other = new THREE.Scene()
+      other.background = new THREE.Color(0xff0000)
+      const place = ({ matrixWorld: { elements: e }, far }) => [e[8] * 9, e[9] * 9, e[10] * 9, e[12], e[13], e[14], far].map(v => ',' + whole(v)).join('')
+      if (kind === 87 || kind === 89) {
+        scene.children[3].onBeforeRender = (_renderer, _scene, camera, _geometry, material) => { scene.log += 'r' + material.name + place(camera) + ';' }
+        scene.children[3].onAfterRender = (_renderer, _scene, camera, _geometry, material) => { scene.log += 'q' + material.name + place(camera) + ';' }
+      }
+      if (kind === 89) scene.children[1].onBeforeRender = (_renderer, _scene, camera) => camera.far === 60 && renderer.render(other, new THREE.PerspectiveCamera())
+      const note = (what, object, same, camera, shadowCamera, geometry, material, group) => {
+        scene.log += what + object.name + (same === object ? 'o' : '-') + (camera === shadowCamera ? '=' : '#') + (geometry === object.geometry ? 'g' : '-') + material.name + (group === null ? 'n' : '-') + place(camera) + ';'
+      }
+      const change = (object, before) => {
+        if (object.name === 'M' && kind === 88) object.material.shadowSide = before ? THREE.BackSide : null
+        else if (object.name === 'M') [object.geometry, spare.geometry] = [spare.geometry, object.geometry]
+        if (object.name === 'S') object.matrixWorld.elements[13] += before ? 0.6 : -0.6
+        if (object.name === 'B') {
+          // ThreeBlood edits the vertices in place. r188 uploads an attribute one time for each number of info.render.calls, so
+          // its picture would keep the vertices of the last shadow map. Here it gets another attribute for the map.
+          object.userData.wide ??= object.geometry.attributes.position.clone()
+          if (!object.userData.own) {
+            object.userData.own = object.geometry.attributes.position
+            const { wide } = object.userData
+            for (let i = 0; i < wide.count; i++) wide.setX(i, wide.getX(i) * 2)
+          }
+          object.geometry.setAttribute('position', before ? object.userData.wide : object.userData.own)
+        }
+        if (object.name === 'W' && before && kind === 90) renderer.render(other, new THREE.PerspectiveCamera())
+      }
+      scene.children.slice(0, 5).forEach((node, i) => {
+        if (i === 0) return
+        node.name = 'FWSBM'[i]
+        node.onBeforeShadow = function (renderer, object, ...rest) { note('b', this, object, ...rest); change(this, true) }
+        node.onAfterShadow = function (renderer, object, ...rest) { note('a', this, object, ...rest); change(this, false) }
+      })
+    }
+    scene.log = ''
     let frames = 0
     return {
+      log: () => scene.log,
       canvas, renderer,
       step() {
         if (kind === 62) {
@@ -339,6 +386,16 @@ async function setup(freezes) {
             if (frames === 6) renderer.shadowMap.type = THREE.BasicShadowMap
             if (frames === 7) mover.position.x = 0.4
             if (frames === 8) renderer.shadowMap.type = THREE.VSMShadowMap
+          }
+          if (kind >= 87) {
+            scene.log = ''
+            if (frames === 2) mover.position.x = 1
+            if (frames === 7) { mover.position.x = 0.6; camera.position.x = 3 }
+            if (kind === 89 && frames === 3) light.shadow.autoUpdate = false
+            if (kind === 89 && frames === 5) light.shadow.needsUpdate = true
+            if (kind === 90 && frames === 4) camera.lookAt(4, 50, 7.5)
+            if (kind === 90 && frames === 5) camera.lookAt(0, 0.5, 0)
+            if (kind === 90 && (frames === 6 || frames === 7)) for (const node of scene.children.slice(1, 5)) node.castShadow = frames === 7
           }
           if (kind === 86) {
             if (frames === 2) light.shadow.autoUpdate = false
@@ -451,7 +508,7 @@ async function setup(freezes) {
     }
     const app = e.make(kind), theirs = await open(kind)
     kept = []
-    const shares = [], draws = [], images = keep ? [] : null
+    const shares = [], draws = [], logs = [], images = keep ? [] : null
     largest = 0
     let early = 0
     for (let i = 0; i < frames; i++) {
@@ -464,6 +521,7 @@ async function setup(freezes) {
       theirs.renderer._animation.updateFrame()
       theirs.step()
       const b = read(theirs.canvas, images)
+      if (kind >= 87) logs.push([String.fromCharCode(...new Uint32Array(e.memory.buffer, text, e.notes(app, text, 1 << 16))), theirs.log()])
       kept.push(b)
       let same = 0, colors = new Set()
       for (let p = 0; p < a.length; p += 4) {
@@ -471,13 +529,13 @@ async function setup(freezes) {
         if (delta <= (kind < 20 ? 2 : 8)) same++
         colors.add(b[p] << 16 | b[p + 1] << 8 | b[p + 2])
       }
-      if (colors.size < 50 && kind !== 14 && !(kind === 72 && i < 3)) errors.push(`r188 picture ${i} has only ${colors.size} colors`)
+      if (colors.size < 50 && kind !== 14 && !(kind === 72 && i < 3) && !(kind === 90 && i === 4)) errors.push(`r188 picture ${i} has only ${colors.size} colors`)
       shares.push(a.length === b.length ? same / (a.length / 4) : 0)
     }
     await send('finish', app)
     const live = exec.live()
     exec.dispose()
     await theirs.renderer.dispose()
-    return { shares, draws, live, errors, images, largest: early }
+    return { shares, draws, live, errors, images, largest: early, logs }
   }
 }

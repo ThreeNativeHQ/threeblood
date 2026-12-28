@@ -80,10 +80,16 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
         }
         if kind == 80 { let l = join(scene, cast(at(three.SunLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0), 512.0)); l.shadow.camera.far = 40.0; return l }
         if kind == 81 { let _ = join(scene, cast(point(), 1024.0)) }
+        if kind == 87 { let _ = join(scene, cast(point(), 256.0)) }
+        if kind == 89 {
+            let l = join(scene, cast(at(three.SunLight.new(0xffeedd, 2.0), 4.0, 7.0, 3.0), 512.0))
+            l.shadow.camera.far = 40.0
+            return join(scene, cast(spot(0.3), 256.0))
+        }
         if kind == 86 { let l = join(scene, cast(point(), 256.0)); l.distance = 5.0; return l }
         if kind == 82 { return join(scene, cast(point(), 256.0)) }
         if kind == 77 { let _ = join(scene, box(cast(at(three.DirectionalLight.new(0xaaccff, 2.0), -4.0, 7.0, 2.0), 512.0), 8.0)) }
-        if kind == 70 || kind == 72 || kind == 74 || kind == 83 {
+        if kind == 70 || kind == 72 || kind == 74 || kind == 83 || kind == 88 {
             let l = join(scene, cast(directional(), 512.0))
             l.shadow.shadowNode = three.CSMShadowNode { breaks: [0.15, 0.4, 1.0], maxFar: 30.0, lightMargin: 20.0 }
             if kind == 70 { l.shadow.camera.layers.enable(1) }
@@ -196,7 +202,7 @@ fn openPicture(kind: u32) -> App {
     if kind == 75 { renderer.outputColorSpace = three.LinearSRGBColorSpace }
     renderer.lighting = three.Lighting.new()
     renderer.lighting.enabled = kind != 14
-    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 || kind == 62 || kind == 63 || kind == 65 || kind == 68 || kind == 77 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
+    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 || kind == 62 || kind == 63 || kind == 65 || kind == 68 || kind == 77 || kind == 89 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
     let scene = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 60.0)
     camera.position.set(4.0, 4.0, 7.0)
@@ -207,7 +213,7 @@ fn openPicture(kind: u32) -> App {
     let _ = put(scene, ball(0.8), 0xddbb66, 0.25, 1.0, 1.6, 0.8, -0.8)
     let _ = put(scene, ball(0.6), 0x3366cc, 0.4, 0.0, -0.2, 0.6, 1.6)
     let mover = put(scene, three.BoxGeometry.new(0.8, 0.8, 0.8), 0x44aa66, 1.0, 0.0, 0.4, 1.4, 0.0)
-    if kind == 64 || kind == 65 {
+    if kind == 64 || kind == 65 || kind == 88 {
         // One plane that both sides show.
         mover.geometry = three.PlaneGeometry.new(1.6, 1.6)
         mover.material.side = three.DoubleSide
@@ -223,6 +229,25 @@ fn openPicture(kind: u32) -> App {
     if kind == 83 { light.shadow.mapSize.set(128.0, 128.0) }
     if kind == 72 { camera.lookAt(8.0, 0.5, 0.0) }
     if kind == 61 { floor.onBeforeRender = peek }
+    if kind >= 87 {
+        let names = ["F", "W", "S", "B", "M"]
+        for i: u64 in 1..5 {
+            let node: three.Object3D = scene.children[i]
+            node.name = names[i]
+            node.onBeforeShadow = beforeShadow
+            node.onAfterShadow = afterShadow
+        }
+        if kind == 90 { mover.position.y = 1.5 }
+        if kind == 87 || kind == 89 {
+            let node: three.Object3D = scene.children[3]
+            node.onBeforeRender = beforeRender
+            node.onAfterRender = afterRender
+        }
+        if kind == 89 { let node: three.Object3D = scene.children[1]; node.onBeforeRender = blank }
+        // The last child holds the geometry that the mover has in the shadow maps.
+        let spare = put(scene, three.BoxGeometry.new(2.4, 0.3, 0.5), 0xffffff, 1.0, 0.0, 0.0, 0.0, 0.0)
+        spare.visible = false
+    }
     App { renderer, scene, camera, light, mover, wall, kind }
 }
 // Case 60: each frame ends the light of the frame before it and draws a new one, of all shadow types in turn.
@@ -251,13 +276,78 @@ fn soften(mut app: App) {
     app.frames += 1
     app.renderer.render(app.scene, app.camera)
 }
+// Cases 87 to 90: the callbacks of the shadow maps. The name of the scene is the log of a frame.
+fn whole(v: f64) -> str { "${std.f64.round(v).to_i64()}" }
+fn place(camera: three.Object3D) -> str {
+    let e = camera.matrixWorld.get().elements
+    let text = ""
+    for v in [e[8]*9.0, e[9]*9.0, e[10]*9.0, e[12], e[13], e[14], camera.far] { text = "$text,${whole(v)}" }
+    text
+}
+// r188 also runs the render callbacks in a shadow map, with the camera of the map.
+fn beforeRender(mut _r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, _geometry: three.BufferGeometry, material: three.Material, _group: Option<three.GeometryGroup>) { scene.name = "${scene.name}r${material.name}${place(camera)};" }
+fn afterRender(mut _r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, _geometry: three.BufferGeometry, material: three.Material, _group: Option<three.GeometryGroup>) { scene.name = "${scene.name}q${material.name}${place(camera)};" }
+fn note(what: str, object: three.Object3D, same: three.Object3D, camera: three.Object3D, shadowCamera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    if object.parent is .Some(scene) {
+        let text = "$what${object.name}${if same == object { "o" } else { "-" }}${if camera == shadowCamera { "=" } else { "#" }}${if geometry.id == object.geometry.id { "g" } else { "-" }}${material.name}${if group is .None { "n" } else { "-" }}"
+        scene.name = "${scene.name}$text${place(camera)};"
+    }
+}
+fn empty(mut r: three.WebGPURenderer) {
+    let other = three.Scene.new()
+    other.background = .Some(three.Color.new(1.0, 0.0, 0.0))
+    let camera = three.PerspectiveCamera.new()
+    r.render(other, camera)
+    camera.dispose()
+    other.dispose()
+}
+// Case 89: a render call after the shadow maps, when the ball has its own vertices again. In a shadow map of a sun, r188 clears
+// both cascades for it.
+fn blank(mut r: three.WebGPURenderer, _scene: three.Object3D, camera: three.Object3D, _geometry: three.BufferGeometry, _material: three.Material, _group: Option<three.GeometryGroup>) { if camera.far == 60.0 { empty(mut r) } }
+fn disguise(mut r: three.WebGPURenderer, object: three.Object3D, before: bool) {
+    let scene: three.Object3D = object.parent ?? object
+    let mover: three.Object3D = scene.children[4]
+    let sided = mover.material.side == three.DoubleSide
+    if object.name == "M" && sided {
+        let side: Option<u32> = .None
+        if before { side = .Some(three.BackSide) }
+        object.material.shadowSide = side
+    }
+    else if object.name == "M" {
+        let spare: three.Object3D = scene.children[scene.children.length-1]
+        let own = object.geometry
+        object.geometry = spare.geometry
+        spare.geometry = own
+    }
+    if object.name == "S" {
+        let m = object.matrixWorld.get()
+        m.elements[13] += if before { 0.6 } else { -0.6 }
+        object.matrixWorld.put(m)
+    }
+    if object.name == "B" && object.geometry.getAttribute("position") is .Some(position) {
+        for i: u32 in 0..position.count.to_u32() { position.setX(i.to_f64(), position.getX(i.to_f64())*(if before { 2.0 } else { 0.5 })) }
+        position.needsUpdate = true
+    }
+    // In case 90 the wall draws another scene. r188 draws that into the shadow map and clears it.
+    if object.name == "W" && before && mover.position.y == 1.5 { empty(mut r) }
+}
+fn beforeShadow(mut r: three.WebGPURenderer, same: three.Object3D, camera: three.Object3D, shadowCamera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let object = same
+    note("b", object, same, camera, shadowCamera, geometry, material, group)
+    disguise(mut r, object, true)
+}
+fn afterShadow(mut r: three.WebGPURenderer, same: three.Object3D, camera: three.Object3D, shadowCamera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let object = same
+    note("a", object, same, camera, shadowCamera, geometry, material, group)
+    disguise(mut r, object, false)
+}
 // Gives the mesh that the camera does not see a new geometry.
 fn reshape(mut _r: three.WebGPURenderer, scene: three.Object3D, _camera: three.Object3D, _geometry: three.BufferGeometry, _material: three.Material, _group: Option<three.GeometryGroup>) {
     let mover: three.Object3D = scene.children[4]
     if mover.name == "" { mover.name = "new"; mover.geometry = three.BoxGeometry.new(2.4, 0.3, 0.3) }
     if mover.position.x == -16.0 && mover.name == "new" { mover.name = "far"; let _ = mover.geometry.translate(19.2, 0.0, 0.0) }
 }
-// Cases 73 to 86: one change at a time, that a kept map can miss.
+// Cases 73 to 90: one change at a time, that a kept map can miss.
 fn alter(mut app: App) {
     let scene: three.Object3D = app.scene
     let mover: three.Object3D = app.mover
@@ -303,6 +393,19 @@ fn alter(mut app: App) {
         if n == 6 { app.renderer.shadowMap.type = three.BasicShadowMap }
         if n == 7 { mover.position.x = 0.4 }
         if n == 8 { app.renderer.shadowMap.type = three.VSMShadowMap }
+    }
+    if app.kind >= 87 {
+        let camera: three.Object3D = app.camera
+        scene.name = ""
+        if n == 2 { mover.position.x = 1.0 }
+        if n == 7 { mover.position.x = 0.6; camera.position.x = 3.0 }
+        if app.kind == 89 && n == 3 { light.shadow.autoUpdate = false }
+        if app.kind == 89 && n == 5 { light.shadow.needsUpdate = true }
+        // Without a mesh that receives shadows r188 draws no shadow map.
+        if app.kind == 90 && n == 4 { camera.lookAt(4.0, 50.0, 7.5) }
+        if app.kind == 90 && n == 5 { camera.lookAt(0.0, 0.5, 0.0) }
+        // The map draws one time without them.
+        if app.kind == 90 && (n == 6 || n == 7) { for i: u64 in 1..5 { let node: three.Object3D = scene.children[i]; node.castShadow = n == 7 } }
     }
     // A frozen map keeps the range that it was drawn with.
     if app.kind == 86 {
@@ -412,6 +515,19 @@ pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(ki
 @export("step")
 pub fn stepApp(app: u64, mut out: [u32]) -> u32 {
     provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => if a.kind == 60 { churn(mut a) } else { step(mut a) }; a.renderer.flush(mut out) } }
+}
+// The log of the last frame, one character in each word.
+@export("notes")
+pub fn logOf(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(app).edit { a =>
+            let scene: three.Object3D = a.scene
+            let text = scene.name
+            let count = 0u32
+            for i: u64 in 0..text.len() { out[i] = text.byte(i).to_u32(); count += 1 }
+            count
+        }
+    }
 }
 @export("finish")
 pub fn closeApp(app: u64, mut out: [u32]) -> u32 {

@@ -24,6 +24,8 @@ priv const QUIET: u32 = 60
     // True when it has only the casters that the camera could see.
     cut: bool = false
     size: [u32; 2] = [0, 0]
+    // True when it has casters with a callback.
+    shaded: bool = false
     // True when a render call of this frame uses it.
     busy: bool = false
     records: Vec<f32> = []
@@ -317,20 +319,37 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
         let clip = f.lights.views[i].clip.clone()
         f.pass(c, clip, casters, false, 0, f.lights.views[i].outline, f.lights.views[i].mask)
         for k: u64 in start..f.order.len() { hash = blend(blend(hash, f.order[k].to_u64()), c.shadows.casters[f.order[k].to_u64()].sign) }
+        if target == P_MAP { f.addShades(c, i) }
         f.lights.passes.push(ShadowPass { view: i, target, first: i == from, last: i+1 == end, copies })
         hash = blend(hash, i-from)
     }
     hash
 }
+// The casters with a callback draw after the others of a map.
+priv fn Frame.addShades(mut f: Frame, c: GpuCache, view: u64) {
+    let first = get64(nodeStore()+USED)
+    let fresh = true
+    for k: u64 in 0..f.shades.len() {
+        let s = f.shades[k]
+        if s.view != view || s.range[1] == 0 { continue }
+        f.addRun(c, Draw { batch: s.batch, row: (first+k).to_u32(), tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, s.range, fresh)
+        fresh = false
+    }
+    let last = f.ends.len()-1
+    f.ends[last] = f.runs.len()
+}
 priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: u64 in from..end { f.lights.passes[i].target = target } }
 // The passes of all shadow maps that need a new picture. Call it before the pass of the picture.
-@overflow(wrap) fn Frame.castShadows(mut f: Frame, mut c: GpuCache) {
+// `idle` is true when the casters with a callback were not asked, because the picture reads no map. The maps then wait.
+@overflow(wrap) fn Frame.castShadows(mut f: Frame, mut c: GpuCache, idle: bool) {
     f.lights.passes.clear()
     if f.lights.views.len() == 0 { return }
     // After all callbacks, because a render call in a callback can also need moments.
     if f.lights.vsm { c.openBlur() }
     f.lights.fit(c)
-    let moving = false
+    if idle { return }
+    // The other casters stay in the second layer while a callback runs in each frame.
+    let moving = f.shades.len() != 0
     let scene = f.signCasters(mut c, mut moving)
     // A variance map draws other sides of the casters.
     let still: u64 = if f.lights.vsm { 2 } else { 1 }
@@ -349,6 +368,10 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
         while end < count && f.lights.views[end].layer == v.layer { end += 1 }
         let at = v.layer.to_u64()
         if v.kept { from = end; continue }
+        // A layer with such a caster draws in each render call, and one time more without it.
+        let shaded = false
+        for s in f.shades { if s.view >= from && s.view < end { shaded = true } }
+        let renews = shaded || c.shadows.layers[at].shaded
         let clip = blend(blend(v.light.shadow().at, v.light.shadow().generation), v.mask.to_u64() | f.lights.reading().to_u64() << 40)
         let still = blend(still, v.mask.to_u64())
         for i: u64 in from..end {
@@ -364,7 +387,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
             c.shadows.layers[at].soft = [shadow.radius(), shadow.blurSamples().to_f64()]
         }
         if v.light.shadow().needsUpdate() { v.light.shadow().setNeedsUpdate(false) }
-        if same && c.shadows.layers[at].scene == scene { from = end; continue }
+        if same && !renews && c.shadows.layers[at].scene == scene { from = end; continue }
         let runs = f.runs.len()
         let rows = f.order.len()
         let passes = f.lights.passes.len()
@@ -389,7 +412,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
             let drawn = f.runs.len()
             let moved = f.layerPasses(c, from, end, I_MOVES, P_MAP, true)
             all = blend(still, moved)
-            if all != c.shadows.layers[at].all {
+            if renews || all != c.shadows.layers[at].all {
                 if f.runs.len() == drawn {
                     // Nothing moves in this layer, so it needs no copy.
                     f.retarget(passes, middle, P_MAP)
@@ -410,7 +433,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
             }
             c.shadows.layers[at].still = 0
         }
-        if same && all == c.shadows.layers[at].all {
+        if same && !renews && all == c.shadows.layers[at].all {
             f.runs.truncate(runs)
             f.order.truncate(rows)
             f.ends.truncate(passes)
@@ -418,6 +441,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
         }
         c.shadows.layers[at].all = all
         c.shadows.layers[at].scene = scene
+        c.shadows.layers[at].shaded = shaded
         c.shadows.layers[at].clip = clip
         f.lights.keep(mut c.shadows.layers[at], from, end)
         from = end
