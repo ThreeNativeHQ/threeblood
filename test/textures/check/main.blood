@@ -1168,9 +1168,103 @@ pub fn own(ptr: u32, mut out: [f64]) -> u32 {
     s.texture.dispose()
     out[0u64] = s.loadedImage.byteLength().to_f64()
     s.loadedImage.dispose()
-    out[1u64] = s.loadedImage.byteLength().to_f64()
     std.web.store<Check>(at, move s)
-    2u32
+    1u32
+}
+
+priv fn pixel(value: u8) -> three.Image {
+    let bytes: [u8; 4] = [value, value, value, value]
+    three.Image.new(bytes, 1, 1)
+}
+priv fn uploaded(image: three.Image) -> three.Texture {
+    let t = three.DataTexture.new()
+    t.setImage(image)
+    t.setNeedsUpdate(true)
+    let _ = t.view()
+    t
+}
+priv fn endFrame() {
+    let words: [u32; 16] = [0u32; 16]
+    let _ = three.gpu.flush(mut words, 1, 1, 1, 1)
+}
+priv fn small() -> u32 {
+    three.gpu.createTexture(three.gpu.TextureDescriptor { width: 1, height: 1, format: "rgba8unorm", usage: three.gpu.TextureUsage.TEXTURE_BINDING }).id
+}
+
+// A new size replaces the GPU texture. Each ID that comes free is given out once.
+@export("ids")
+pub fn ids(mut out: [f64]) -> u32 {
+    let t = uploaded(pixel(1))
+    endFrame()
+    let bytes: [u8; 16] = [7; 16]
+    t.setImage(three.Image.new(bytes, 2, 2))
+    t.setNeedsUpdate(true)
+    let _ = t.view()
+    endFrame()
+    for i: u64 in 0..6 { out[i] = small().to_f64() }
+    6
+}
+
+// An upload on the way keeps the pixels and the place of its image after image.dispose().
+@export("hold")
+pub fn hold(mut out: [f64]) -> u32 {
+    let image = pixel(5)
+    let t = uploaded(image)
+    t.dispose()
+    image.dispose()
+    out[0] = image.byteLength().to_f64()
+    out[1] = if pixel(6).id == image.id { 1.0 } else { 0.0 }
+    three.clearFrameUploads()
+    out[2] = if pixel(7).id == image.id { 1.0 } else { 0.0 }
+    3
+}
+
+// A source that the app made, or keeps with retain(), outlives its textures.
+@export("sources")
+pub fn sources(mut out: [f64]) -> u32 {
+    let made = three.TextureSource.new(pixel(11))
+    let a = three.Texture.new()
+    a.setSource(made)
+    a.dispose()
+    let b = three.Texture.new(pixel(12))
+    let kept = b.source().retain()
+    b.dispose()
+    let c = three.Texture.new(pixel(13))
+    out[0] = made.data().data()[0].to_f64()
+    out[1] = kept.data().data()[0].to_f64()
+    let d = three.Texture.new()
+    d.setSource(made)
+    out[2] = d.image().data()[0].to_f64()
+    d.setSource(kept)
+    out[3] = d.image().data()[0].to_f64()
+    out[4] = c.image().data()[0].to_f64()
+    // The last holder frees a source that the app let go of.
+    kept.dispose()
+    out[5] = d.image().data()[0].to_f64()
+    6
+}
+
+// Each use of a disposed source or image stops the app, also when another one has its place.
+@export("stale")
+pub fn stale(which: u32) -> u32 {
+    if which == 0 {
+        let t = three.Texture.new(pixel(1))
+        let source = t.source()
+        t.dispose()
+        let _ = three.Texture.new(pixel(2))
+        return source.version()
+    }
+    if which == 1 {
+        let source = three.TextureSource.new(pixel(1))
+        source.dispose()
+        let _ = three.TextureSource.new(pixel(2))
+        three.Texture.new().setSource(source)
+        return 0
+    }
+    let image = pixel(1)
+    image.dispose()
+    if which == 3 { let _ = pixel(2) }
+    image.width()
 }
 
 @export("scene")

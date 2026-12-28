@@ -87,16 +87,21 @@ priv const KIND_MASK: u32 = 131071
 }
 
 // The picture of a texture: r188's image object, { data, width, height, depth }.
-@derive(Copy, Eq) pub struct Image { pub id: u32 = 0 }
+@derive(Copy, Eq) pub struct Image { pub id: u32 = 0, pub generation: u32 = 0 }
 
 priv struct ImageTable {
     widths: Vec<u32>
     heights: Vec<u32>
     depths: Vec<u32>
     bytes: Vec<std.web.Ref<Vec<u8>>>
-    // Live source holders of each image and the live/loader-made flags (1 live, 2 loader made).
+    // The place is in use. One more for each image that had it before, so an old handle does not reach a new image.
+    live: Vec<bool>
+    generations: Vec<u32>
+    // The app holds the image until Image.dispose().
+    held: Vec<bool>
+    // Sources and mipmap lists that hold the image, and uploads of its bytes that the host has not read yet.
     owners: Vec<u32>
-    flags: Vec<u8>
+    pins: Vec<u32>
     free: Vec<u32>
 }
 
@@ -115,8 +120,10 @@ priv struct SourceSlot {
     ready: bool = true
     // The data is a list of images (a cube texture), like an Array in r188.
     list: bool = false
-    // Live textures that point at this source.
+    // Live textures that point at this source, and one for the app until TextureSource.dispose().
     owners: u32 = 0
+    held: bool = false
+    generation: u32 = 1
 }
 
 // Values that a texture uses less often than its slot.
@@ -136,7 +143,7 @@ priv struct TextureExtra {
 }
 
 // The data definition of a texture. Two textures can share one source.
-@derive(Copy, Eq) pub struct TextureSource { pub index: u32 = 0 }
+@derive(Copy, Eq) pub struct TextureSource { pub index: u32 = 0, pub generation: u32 = 0 }
 
 // A texture. Two variables that hold one texture see the same change.
 @derive(Copy, Eq) pub struct Texture { pub page: u64 = 0, pub slot: u32 = 0, pub generation: u32 = 0 }
@@ -179,16 +186,14 @@ priv fn imageTable() -> std.web.Ref<ImageTable> {
     let s = store()
     if std.web.load<u64>(s + ST_IMAGES) == 0 {
         let table = std.web.Ref.new(ImageTable { widths: Vec.new(), heights: Vec.new(), depths: Vec.new(), bytes: Vec.new(),
-            owners: Vec.new(), flags: Vec.new(), free: Vec.new() })
+            live: Vec.new(), generations: Vec.new(), held: Vec.new(), owners: Vec.new(), pins: Vec.new(), free: Vec.new() })
         std.web.store<std.web.Ref<ImageTable>>(s + ST_IMAGES, table)
     }
     std.web.load<std.web.Ref<ImageTable>>(s + ST_IMAGES)
 }
 
-priv fn newImageSlot(pixels: std.web.Ref<Vec<u8>>, width: u32, height: u32, depth: u32, loaded: bool) -> Image {
-    let table = imageTable()
-    let flags: u8 = if loaded { 3u8 } else { 1u8 }
-    let id = table.edit { t => {
+priv fn newImageSlot(pixels: std.web.Ref<Vec<u8>>, width: u32, height: u32, depth: u32, held: bool) -> Image {
+    imageTable().edit { t => {
         if t.free.len() > 0u64 {
             let index = t.free.pop() ?? 0u32
             let i = index.to_u64()
@@ -197,20 +202,40 @@ priv fn newImageSlot(pixels: std.web.Ref<Vec<u8>>, width: u32, height: u32, dept
             t.heights[i] = height
             t.depths[i] = depth
             t.bytes[i] = pixels
-            t.owners[i] = 0u32
-            t.flags[i] = flags
-            index + 1u32
-        } else {
-            t.widths.push(width)
-            t.heights.push(height)
-            t.depths.push(depth)
-            t.bytes.push(pixels)
-            t.owners.push(0u32)
-            t.flags.push(flags)
-            t.widths.len().to_u32()
+            t.live[i] = true
+            t.held[i] = held
+            return Image { id: index + 1u32, generation: t.generations[i] }
         }
+        t.widths.push(width)
+        t.heights.push(height)
+        t.depths.push(depth)
+        t.bytes.push(pixels)
+        t.live.push(true)
+        t.generations.push(1u32)
+        t.held.push(held)
+        t.owners.push(0u32)
+        t.pins.push(0u32)
+        Image { id: t.widths.len().to_u32(), generation: 1u32 }
     } }
-    Image { id }
+}
+
+priv fn imageLive(img: Image) -> bool {
+    img.id != 0u32 && imageTable().edit { t => t.live[img.id.to_u64() - 1u64] && t.generations[img.id.to_u64() - 1u64] == img.generation }
+}
+// The place of an image. A disposed image stops the app.
+priv fn imageIndex(img: Image) -> u64 {
+    if !imageLive(img) { std.web.stale() }
+    img.id.to_u64() - 1u64
+}
+// Frees the pixels when the app, the sources and the uploads all let go of the image.
+@overflow(wrap) priv fn settleImage(i: u64) {
+    imageTable().edit { t => {
+        if t.held[i] || t.owners[i] != 0u32 || t.pins[i] != 0u32 { return }
+        t.bytes[i].edit { b => { b = Vec.new<u8>() } }
+        t.live[i] = false
+        t.generations[i] += 1u32
+        t.free.push(i.to_u32())
+    } }
 }
 
 // An image made by a loader. A managed one (TextureLoader and cube faces) frees its pixels when its
@@ -218,73 +243,56 @@ priv fn newImageSlot(pixels: std.web.Ref<Vec<u8>>, width: u32, height: u32, dept
 priv fn loaderImage(data: [u8], width: u32, height: u32, depth: u32 = 0, managed: bool = true) -> Image {
     let bytes = Vec.with_capacity<u8>(data.len())
     bytes.push_bytes(data)
-    newImageSlot(std.web.Ref.new(bytes), width, height, depth, managed)
+    newImageSlot(std.web.Ref.new(bytes), width, height, depth, !managed)
 }
 
 priv fn imageAcquire(img: Image) {
     if img.id == 0u32 { return }
-    imageTable().edit { t => {
-        let i = img.id.to_u64() - 1u64
-        if i < t.owners.len() && (t.flags[i] & 1u8) != 0u8 { t.owners[i] += 1u32 }
-    } }
+    let i = imageIndex(img)
+    imageTable().edit { t => t.owners[i] += 1u32 }
 }
 priv fn imageRelease(img: Image) {
     if img.id == 0u32 { return }
-    imageTable().edit { t => {
-        let i = img.id.to_u64() - 1u64
-        if i < t.owners.len() && (t.flags[i] & 1u8) != 0u8 {
-            if t.owners[i] > 0u32 { t.owners[i] -= 1u32 }
-            if t.owners[i] == 0u32 && (t.flags[i] & 2u8) != 0u8 {
-                t.bytes[i].edit { b => { b = Vec.new<u8>() } }
-                t.widths[i] = 0u32
-                t.heights[i] = 0u32
-                t.depths[i] = 0u32
-                t.flags[i] = 0u8
-                t.free.push(i.to_u32())
-            }
-        }
-    } }
+    let i = imageIndex(img)
+    imageTable().edit { t => t.owners[i] -= 1u32 }
+    settleImage(i)
 }
-// Blood extra: an image the app made lives until this call.
+// Keeps the bytes for an upload that the host reads after this frame.
+priv fn pinImage(img: Image) {
+    let i = imageIndex(img)
+    imageTable().edit { t => t.pins[i] += 1u32 }
+}
+priv fn unpinImage(img: Image) {
+    let i = imageIndex(img)
+    imageTable().edit { t => t.pins[i] -= 1u32 }
+    settleImage(i)
+}
+// Blood extra: the app lets go of an image that it made. A source that holds the image keeps it.
 pub fn Image.dispose(img: Image) {
-    if img.id == 0u32 { return }
-    imageTable().edit { t => {
-        let i = img.id.to_u64() - 1u64
-        if i < t.flags.len() && (t.flags[i] & 1u8) != 0u8 {
-            if (t.flags[i] & 2u8) != 0u8 && t.owners[i] > 0u32 { return }
-            t.bytes[i].edit { b => { b = Vec.new<u8>() } }
-            t.widths[i] = 0u32
-            t.heights[i] = 0u32
-            t.depths[i] = 0u32
-            t.owners[i] = 0u32
-            t.flags[i] = 0u8
-            t.free.push(i.to_u32())
-        }
-    } }
+    if !imageLive(img) { return }
+    let i = imageIndex(img)
+    imageTable().edit { t => t.held[i] = false }
+    settleImage(i)
 }
 
-priv fn imageAddress(img: Image) -> u64 {
-    assert img.id != 0
-    imageTable().edit { t => t.bytes[img.id.to_u64() - 1u64].edit { b => std.web.address(b.view_of()) } }
-}
 priv fn imageLength(img: Image) -> u64 {
-    assert img.id != 0
-    imageTable().edit { t => t.bytes[img.id.to_u64() - 1u64].edit { b => b.len() } }
+    let i = imageIndex(img)
+    imageTable().edit { t => t.bytes[i].edit { b => b.len() } }
 }
-priv fn imageWidth(img: Image) -> u32 { imageTable().edit { t => t.widths[img.id.to_u64() - 1u64] } }
-priv fn imageHeight(img: Image) -> u32 { imageTable().edit { t => t.heights[img.id.to_u64() - 1u64] } }
-priv fn imageDepth(img: Image) -> u32 { imageTable().edit { t => t.depths[img.id.to_u64() - 1u64] } }
+priv fn imageWidth(img: Image) -> u32 { let i = imageIndex(img); imageTable().edit { t => t.widths[i] } }
+priv fn imageHeight(img: Image) -> u32 { let i = imageIndex(img); imageTable().edit { t => t.heights[i] } }
+priv fn imageDepth(img: Image) -> u32 { let i = imageIndex(img); imageTable().edit { t => t.depths[i] } }
 // The owned bytes of an image, for uploads and copies. The address stays until the image is freed.
-priv fn imageBytes(img: Image) -> std.web.Ref<Vec<u8>> { imageTable().edit { t => t.bytes[img.id.to_u64() - 1u64].clone() } }
+priv fn imageBytes(img: Image) -> std.web.Ref<Vec<u8>> { let i = imageIndex(img); imageTable().edit { t => t.bytes[i].clone() } }
 
 pub fn Image.new(data: [u8], width: u32 = 1, height: u32 = 1, depth: u32 = 0) -> Image {
     let bytes = Vec.with_capacity<u8>(data.len())
     bytes.push_bytes(data)
-    newImageSlot(std.web.Ref.new(bytes), width, height, depth, false)
+    newImageSlot(std.web.Ref.new(bytes), width, height, depth, true)
 }
 // An image with a size and no bytes yet, such as the one a load fills later.
 pub fn Image.empty(width: u32 = 0, height: u32 = 0, depth: u32 = 0) -> Image {
-    newImageSlot(std.web.Ref.new(Vec.new<u8>()), width, height, depth, false)
+    newImageSlot(std.web.Ref.new(Vec.new<u8>()), width, height, depth, true)
 }
 
 pub fn Image.width(img: Image) -> u32 { if img.id == 0 { 0 } else { imageWidth(img) } }
@@ -310,9 +318,14 @@ priv fn sourceTable() -> std.web.Ref<Vec<std.web.Ref<SourceSlot>>> {
     std.web.load<std.web.Ref<Vec<std.web.Ref<SourceSlot>>>>(s + ST_SOURCES)
 }
 
+priv fn sourceAt(index: u32) -> std.web.Ref<SourceSlot> { sourceTable().edit { t => t[index.to_u64() - 1u64].clone() } }
+// A disposed source stops the app.
 priv fn sourceSlot(s: TextureSource) -> std.web.Ref<SourceSlot> {
     assert s.index != 0
-    sourceTable().edit { t => t[s.index.to_u64() - 1u64].clone() }
+    let slot = sourceAt(s.index)
+    let generation = slot.edit { v => v.generation }
+    if generation != s.generation { std.web.stale() }
+    slot
 }
 
 priv fn pushFreeSource(index: u32) {
@@ -322,60 +335,57 @@ priv fn pushFreeSource(index: u32) {
     std.web.store<Vec<u32>>(s + ST_SOURCE_FREE, move free)
 }
 
-priv fn retainSource(source: TextureSource) {
-    if source.index == 0u32 { return }
-    sourceSlot(source).edit { v => v.owners += 1u32 }
+// The textures hold their source by its index.
+priv fn retainSource(index: u32) {
+    if index != 0u32 { sourceAt(index).edit { v => v.owners += 1u32 } }
 }
-priv fn releaseSource(source: TextureSource) {
-    if source.index == 0u32 { return }
-    let slot = sourceSlot(source)
-    let owners = slot.edit { v => { if v.owners > 0u32 { v.owners -= 1u32 }; v.owners } }
-    if owners == 0u32 {
-        let image = slot.edit { v => v.image }
-        slot.edit { v => {
-            v.id = 0u32
-            v.version = 0u32
-            v.image = Image {}
-            v.uuid = ""
-            v.source = false
-            v.ready = true
-            v.list = false
-            v.owners = 0u32
-        } }
-        imageRelease(image)
-        pushFreeSource(source.index - 1u32)
-    }
+@overflow(wrap) priv fn releaseSource(index: u32) {
+    if index == 0u32 { return }
+    let slot = sourceAt(index)
+    let owners = slot.edit { v => { v.owners -= 1u32; v.owners } }
+    if owners != 0u32 { return }
+    let image = slot.edit { v => {
+        let image = v.image
+        v = SourceSlot { generation: v.generation + 1u32 }
+        image
+    } }
+    imageRelease(image)
+    pushFreeSource(index - 1u32)
 }
 
-pub fn TextureSource.new(data: Image = Image {}) -> TextureSource {
+priv fn newSource(data: Image, held: bool) -> TextureSource {
     let s = store()
     let id = std.web.load<u64>(s + ST_NEXT_SOURCE)
     std.web.store<u64>(s + ST_NEXT_SOURCE, id + 1u64)
     let free = std.web.load<Vec<u32>>(s + ST_SOURCE_FREE)
-    let index = if free.len() > 0u64 {
-        let at = free.pop() ?? 0u32
-        std.web.store<Vec<u32>>(s + ST_SOURCE_FREE, move free)
-        sourceTable().edit { t => {
-            t[at.to_u64()].edit { v => {
-                v.id = id.to_u32()
-                v.version = 0u32
-                v.image = data
-                v.uuid = ""
-                v.source = false
-                v.ready = true
-                v.list = false
-                v.owners = 0u32
-            } }
-        } }
-        at + 1u32
-    } else {
-        let slot = std.web.Ref.new(SourceSlot { id: id.to_u32(), image: data })
-        sourceTable().edit { t => { t.push(slot); t.len().to_u32() } }
+    let reused = if free.len() > 0u64 { (free.pop() ?? 0u32) + 1u32 } else { 0u32 }
+    std.web.store<Vec<u32>>(s + ST_SOURCE_FREE, move free)
+    let index = if reused != 0u32 { reused } else {
+        sourceTable().edit { t => { t.push(std.web.Ref.new(SourceSlot {})); t.len().to_u32() } }
     }
     imageAcquire(data)
-    TextureSource { index }
+    let generation = sourceAt(index).edit { v => {
+        v.id = id.to_u32()
+        v.image = data
+        v.held = held
+        v.owners = if held { 1u32 } else { 0u32 }
+        v.generation
+    } }
+    TextureSource { index, generation }
 }
+pub fn TextureSource.new(data: Image = Image {}) -> TextureSource { newSource(data, true) }
 
+// Blood extras: a source that the app made, or keeps with retain(), lives until dispose() and its last texture.
+pub fn TextureSource.retain(s: TextureSource) -> TextureSource {
+    let first = sourceSlot(s).edit { v => { let first = !v.held; v.held = true; first } }
+    if first { retainSource(s.index) }
+    s
+}
+pub fn TextureSource.dispose(s: TextureSource) {
+    if s.index == 0u32 { return }
+    let held = sourceSlot(s).edit { v => { let held = v.held; v.held = false; held } }
+    if held { releaseSource(s.index) }
+}
 pub fn TextureSource.data(s: TextureSource) -> Image { if s.index == 0 { Image {} } else { sourceSlot(s).edit { v => v.image } } }
 pub fn TextureSource.setData(s: TextureSource, data: Image) {
     if s.index == 0u32 { return }
@@ -478,8 +488,8 @@ priv fn openTexture(flags: u32) -> Texture {
     let id = std.web.load<u64>(s + ST_NEXT_ID)
     std.web.store<u64>(s + ST_NEXT_ID, id + 1u64)
     let t = Texture { page, slot, generation: 1 }
-    let source = TextureSource.new(Image {})
-    retainSource(source)
+    let source = newSource(Image {}, false)
+    retainSource(source.index)
     let born = flags | F_IS_TEXTURE
     let vec = std.web.cells<f64>(6)
     std.web.store<f64>(vec, 0.0)
@@ -507,7 +517,10 @@ priv fn extraOf(t: Texture) -> std.web.Ref<TextureExtra> {
     let index = getSlot(t).extra.to_u64() - 1u64
     extraTable().edit { t => t[index].clone() }
 }
-priv fn sourceOf(t: Texture) -> TextureSource { TextureSource { index: getSlot(t).source } }
+priv fn sourceOf(t: Texture) -> TextureSource {
+    let index = getSlot(t).source
+    if index == 0u32 { TextureSource {} } else { TextureSource { index, generation: sourceAt(index).edit { v => v.generation } } }
+}
 
 // ---------- properties ----------
 
@@ -553,11 +566,12 @@ pub fn Texture.source(t: Texture) -> TextureSource { sourceOf(t) }
 pub fn Texture.setSource(t: Texture, source: TextureSource) {
     let s = getSlot(t)
     let old = s.source
+    if source.index != 0u32 { let _ = sourceSlot(source) }
     if old == source.index { return }
     s.source = source.index
     putSlot(t, s)
-    releaseSource(TextureSource { index: old })
-    retainSource(source)
+    retainSource(source.index)
+    releaseSource(old)
 }
 // Marks the source data as a list of images, like the array of an r188 cube texture.
 priv fn markSourceList(t: Texture) { sourceSlot(t.source()).edit { mut v => v.list = true } }
@@ -700,7 +714,7 @@ pub fn Texture.height(t: Texture) -> u32 { sourceSize(t.source())[1] }
 pub fn Texture.depth(t: Texture) -> u32 { sourceSize(t.source())[2] }
 pub fn Texture.image(t: Texture) -> Image { t.source().data() }
 pub fn Texture.setImage(t: Texture, image: Image) {
-    if t.source().index == 0u32 { t.setSource(TextureSource.new(Image {})) }
+    if t.source().index == 0u32 { t.setSource(newSource(Image {}, false)) }
     t.source().setData(image)
 }
 
@@ -810,7 +824,7 @@ pub fn Texture.dispose(t: Texture) {
         for m in e.mipmaps { imageRelease(m.data) }
         e.mipmaps.clear()
     } }
-    releaseSource(TextureSource { index: oldSource })
+    releaseSource(oldSource)
 }
 priv fn nextGeneration(t: Texture) -> u32 { extraOf(t).edit { e => { e.loadTicket += 1u32; e.loadTicket } } }
 priv fn generationOf(t: Texture) -> u32 { extraOf(t).edit { e => e.loadTicket } }
@@ -846,8 +860,8 @@ pub fn Texture.copyFrom(t: Texture, source: Texture) -> Texture {
     a.source = b.source
     putSlot(t, a)
     if oldSource != b.source {
-        releaseSource(TextureSource { index: oldSource })
-        retainSource(TextureSource { index: b.source })
+        retainSource(b.source)
+        releaseSource(oldSource)
     }
     let from = extraOf(source)
     let to = extraOf(t)
@@ -873,7 +887,9 @@ pub fn Texture.copyFrom(t: Texture, source: Texture) -> Texture {
     // r188 DepthTexture.copy starts a source of its own, see #30540.
     if a.flags & F_DEPTH != 0 {
         let old = t.source().data()
-        t.setSource(TextureSource.new(Image.empty(old.width(), old.height(), old.depth())))
+        let own = Image.empty(old.width(), old.height(), old.depth())
+        t.setSource(newSource(own, false))
+        own.dispose()
     }
     t.setNeedsUpdate(true)
     t

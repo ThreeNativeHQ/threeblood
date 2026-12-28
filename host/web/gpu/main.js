@@ -70,12 +70,12 @@ async function startThreads() {
   const exec = executor(device, canvas, memory, push, show, (id, ticket, data) => worker.postMessage({ type: 'read', ticket, data }), loader.request)
   device.onuncapturederror = event => exec.fault(event.error)
 
-  let packets, ready = null, outstanding = false, busy = false, scheduled = false
+  let started = false, ready = null, outstanding = false, busy = false, scheduled = false
   let settle
   const waiting = new Promise((resolve, reject) => { settle = { resolve, reject } })
   worker.onmessage = ({ data: message }) => {
     if (message.type === 'ready') {
-      packets = message.packets
+      started = true
       if (message.stress) window.stress = message.stress
       settle.resolve()
     } else if (message.type === 'frame') {
@@ -86,7 +86,7 @@ async function startThreads() {
   }
   worker.onerror = event => {
     const error = Error(event.message || 'Worker error')
-    if (!packets) settle.reject(error)
+    if (!started) settle.reject(error)
     else if (!stopped) fail(error)
   }
   worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close })
@@ -117,11 +117,11 @@ async function startThreads() {
     try {
       if (exec.lost()) { stopped = true; return }
       if (ready) {
-        const { slot } = ready
+        const { slot, packet } = ready
         ready = null
         request(time)
-        memory.buffer = packets[slot]
-        const waiting = exec.execute(new Uint32Array(packets[slot], 0, 16))
+        memory.buffer = packet
+        const waiting = exec.execute(new Uint32Array(packet, 0, 16))
         if (waiting) await waiting
         worker.postMessage({ type: 'return', slot })
       } else if (!outstanding) request(time)

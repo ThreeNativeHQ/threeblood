@@ -1011,8 +1011,27 @@ try {
   {
     wasm.setup(ptr, 12)
     feed([imageRecord(234, 4, 4, new Uint8Array(64).fill(21))])
-    assert.deepEqual(call('own', [ptr], 2), [64, 0], 'ImageLoader image lived until Image.dispose')
+    assert.deepEqual(call('own', [ptr], 1), [64], 'ImageLoader image lived until Image.dispose')
     console.log('ok ImageLoader image ownership')
+  }
+
+  // 9c. GPU IDs after a resize, images with an upload on the way, and sources that the app keeps.
+  {
+    const same = (name, count, want) => {
+      let got
+      try { got = Array.from(call(name, [], count)) } catch (error) { got = error.message }
+      if (JSON.stringify(got) !== JSON.stringify(want)) { failures++; console.error(`${name}: ${got}, wanted ${want}`) }
+    }
+    const given = call('ids', [], 6)
+    if (new Set(given).size !== 6) { failures++; console.error(`ids: one GPU ID was given out twice: ${given}`) }
+    same('hold', 3, [4, 0, 1])
+    same('sources', 6, [11, 12, 11, 12, 13, 12])
+    for (const which of [0, 1, 2, 3]) {
+      let stopped = false
+      try { wasm.stale(which) } catch { stopped = true }
+      if (!stopped) { failures++; console.error(`stale ${which}: a disposed handle still worked`) }
+    }
+    console.log('ok GPU IDs, upload pins and source ownership')
   }
 
   // ---------- host assets module ----------

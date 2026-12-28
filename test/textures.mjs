@@ -364,6 +364,31 @@ try {
       assert(green(await corner(shot)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the browser')
       assert(green(await corner(native)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the native host')
       console.log('standard WebGPURenderer app fired TextureLoader onLoad in browser and native')
+
+      // The worker sends a 2048x2048 texture, 16 MiB in one frame, to the page.
+      const large = Buffer.from(await page.evaluate(async () => {
+        const canvas = new OffscreenCanvas(2048, 2048)
+        const ctx = canvas.getContext('2d')
+        ctx.fillStyle = '#ff8000'
+        ctx.fillRect(0, 0, 2048, 2048)
+        return Array.from(new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer()))
+      }))
+      await page.route('**/translucent.png', route => route.fulfill({ body: large, contentType: 'image/png' }))
+      await page.addInitScript(() => {
+        window.textureBytes = 0
+        const write = GPUQueue.prototype.writeTexture
+        GPUQueue.prototype.writeTexture = function (destination, data, ...rest) {
+          window.textureBytes += data.byteLength
+          return write.call(this, destination, data, ...rest)
+        }
+      })
+      await page.goto(page.url() + '?threads=2')
+      await page.waitForFunction(() => window.textureBytes >= 2048 * 2048 * 4 || document.querySelector('p').textContent, null, { timeout: 30000 })
+      assert.equal(await page.locator('p').textContent(), '')
+      await page.waitForTimeout(300)
+      assert(green(await corner((await page.locator('canvas').screenshot()).toString('base64'))), 'no frame after the large texture')
+      assert.equal(await page.locator('p').textContent(), '')
+      console.log('the worker sent a 2048x2048 texture')
     }, () => {})
   } finally { rmSync(folder, { recursive: true, force: true }) }
 }
