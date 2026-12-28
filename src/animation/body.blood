@@ -1,0 +1,217 @@
+namespace three
+
+@derive(Copy)
+pub enum ClipPath { Translation, Rotation, Scale }
+
+pub struct ClipTrack {
+    node: u64
+    path: ClipPath
+    times: Vec<f32>
+    values: Vec<f32>
+}
+
+pub struct AnimationClip {
+    pub name: str
+    pub duration: f64
+    pub tracks: std.web.Ref<Vec<ClipTrack>>
+}
+
+priv fn decodeFloats(asset: GLTF, accessor: GLBAccessor, components: u64) -> Vec<f32> {
+    let bin = asset.binary.view_of()
+    let base = start(asset.parser,accessor)
+    let stride = accessorStride(asset.parser,accessor,components*4)
+    let out = Vec.with_capacity<f32>(accessor.count*components)
+    for i: u64 in 0..accessor.count {
+        let at = base+i*stride
+        for k: u64 in 0..components {
+            out.push(std.f32.from_bits(std.bytes.load_u32_le(bin,at+k*4)))
+        }
+    }
+    out
+}
+
+pub fn AnimationClip.findByName(gltf: GLTF, name: str) -> Option<AnimationClip> {
+    for i: u64 in 0..gltf.animations.len() {
+        let clip = gltf.animations[i]
+        if clip.name != name { continue }
+        let tracks: Vec<ClipTrack> = Vec.with_capacity<ClipTrack>(clip.channels.len())
+        let duration = 0.0f64
+        for ch in clip.channels {
+            let sampler = clip.samplers[ch.sampler]
+            let path = if ch.target.path == "translation" { ClipPath.Translation }
+                else if ch.target.path == "rotation" { ClipPath.Rotation }
+                else { ClipPath.Scale }
+            let components = match path {
+                .Rotation => 4,
+                .Translation => 3,
+                .Scale => 3,
+            }
+            let times = decodeFloats(gltf,gltf.parser.accessors[sampler.input],1)
+            let values = decodeFloats(gltf,gltf.parser.accessors[sampler.output],components)
+            let last = times[times.len()-1].to_f64()
+            if last > duration { duration = last }
+            tracks.push(ClipTrack { node: ch.target.node, path, times, values })
+        }
+        return .Some(AnimationClip { name: clip.name.clone(), duration, tracks: std.web.Ref.new(tracks) })
+    }
+    .None
+}
+
+// three.js calls it AnimationMixer. Here the scene owns the body, so the mixer holds only its
+// pose. The arena mixer owns a GLTF.
+pub struct BodyMixer {
+    pose: std.web.Ref<BodyPose>
+    tracks: Option<std.web.Ref<Vec<ClipTrack>>> = .None
+    duration: f64 = 0.0
+    time: f64 = 0.0
+    last: Vec<u32>
+}
+
+pub fn BodyMixer.new(root: Object3D) -> BodyMixer {
+    let pose = root.pose ?? std.web.Ref.new(BodyPose { changed: false, nodes: Vec.new() })
+    BodyMixer { pose, tracks: .None, duration: 0.0, time: 0.0, last: Vec.new() }
+}
+
+priv fn wrapTime(seconds: f64, duration: f64) -> f64 {
+    if duration <= 0.0 || !std.f64.is_finite(seconds) { return 0.0 }
+    let wrapped = seconds - std.f64.floor(seconds/duration)*duration
+    if wrapped >= duration { 0.0 } else { wrapped }
+}
+
+pub fn BodyMixer.play(mut m: BodyMixer, clip: AnimationClip) {
+    m.tracks = .Some(clip.tracks.clone())
+    m.duration = clip.duration
+    m.time = 0.0
+    let count = clip.tracks.edit { tracks => tracks.len() }
+    m.last.clear()
+    for _i: u64 in 0..count { m.last.push(0u32) }
+}
+
+priv fn sampleInto(tracks: Vec<ClipTrack>, mut body: BodyPose, mut last: Vec<u32>, seconds: f64) {
+    for index: u64 in 0..tracks.len() {
+        let track = tracks[index]
+        let count = track.times.len()
+        if count == 0 || track.node >= body.nodes.len() { continue }
+        let lo: u64 = 0
+        let hi: u64 = 0
+        let weight = 0.0f64
+        if count > 1 {
+            let first = track.times[0].to_f64()
+            let end = track.times[count-1].to_f64()
+            if seconds <= first {
+                last[index] = 0
+            } else if seconds >= end {
+                last[index] = (count-1).to_u32()
+                lo = count-1
+                hi = count-1
+            } else {
+                let i = last[index].to_u64()
+                if i < 1 { i = 1 }
+                if i > count-1 { i = count-1 }
+                while i < count-1 && seconds >= track.times[i].to_f64() { i += 1 }
+                while i > 1 && seconds < track.times[i-1].to_f64() { i -= 1 }
+                last[index] = i.to_u32()
+                lo = i-1
+                hi = i
+                let t0 = track.times[lo].to_f64()
+                let t1 = track.times[hi].to_f64()
+                weight = (seconds-t0)/(t1-t0)
+            }
+            if lo == hi { weight = 0.0 }
+        }
+        if track.path is .Rotation {
+            let a = lo*4
+            let b = hi*4
+            let from = Quaternion {
+                x: track.values[a].to_f64(),
+                y: track.values[a+1].to_f64(),
+                z: track.values[a+2].to_f64(),
+                w: track.values[a+3].to_f64(),
+            }
+            let to = Quaternion {
+                x: track.values[b].to_f64(),
+                y: track.values[b+1].to_f64(),
+                z: track.values[b+2].to_f64(),
+                w: track.values[b+3].to_f64(),
+            }
+            body.nodes[track.node].quaternion = interpolate(from,to,weight)
+        } else {
+            let a = lo*3
+            let b = hi*3
+            let left = 1.0-weight
+            let x = left*track.values[a].to_f64()+weight*track.values[b].to_f64()
+            let y = left*track.values[a+1].to_f64()+weight*track.values[b+1].to_f64()
+            let z = left*track.values[a+2].to_f64()+weight*track.values[b+2].to_f64()
+            if track.path is .Translation {
+                body.nodes[track.node].position.set(x,y,z)
+            } else {
+                body.nodes[track.node].scale.set(x,y,z)
+            }
+        }
+    }
+    body.changed = true
+}
+
+priv fn sampleTracks(mut m: BodyMixer, seconds: f64) {
+    if m.tracks is .Some(tracks) {
+        let last = std.mem.take(mut m.last)
+        let time = seconds
+        tracks.edit { list =>
+            m.pose.edit { body =>
+                sampleInto(list,mut body,mut last,time)
+            }
+        }
+        m.last = move last
+    }
+}
+
+pub fn BodyMixer.setTime(mut m: BodyMixer, seconds: f64) {
+    m.time = wrapTime(seconds,m.duration)
+    sampleTracks(mut m,m.time)
+}
+
+pub fn BodyMixer.update(mut m: BodyMixer, delta: f64) {
+    m.time = wrapTime(m.time+delta,m.duration)
+    sampleTracks(mut m,m.time)
+}
+
+priv fn writeBoneNodes(node: Object3D, inverses: Vec<f64>, base: u64, mut out: Vec<f32>) {
+    if node.isBone {
+        let slot = node.joint.to_u64()
+        if slot*16+16 <= inverses.len() {
+            let inverse = Matrix4.new()
+            for j: u64 in 0..16 { inverse.elements[j] = inverses[slot*16+j] }
+            let result = Matrix4.new()
+            result.multiplyMatrices(node.matrixWorld,inverse)
+            let at = base+slot*12
+            out[at] = result.elements[0].to_f32()
+            out[at+1] = result.elements[4].to_f32()
+            out[at+2] = result.elements[8].to_f32()
+            out[at+3] = result.elements[12].to_f32()
+            out[at+4] = result.elements[1].to_f32()
+            out[at+5] = result.elements[5].to_f32()
+            out[at+6] = result.elements[9].to_f32()
+            out[at+7] = result.elements[13].to_f32()
+            out[at+8] = result.elements[2].to_f32()
+            out[at+9] = result.elements[6].to_f32()
+            out[at+10] = result.elements[10].to_f32()
+            out[at+11] = result.elements[14].to_f32()
+        }
+    }
+    for child in node.children { writeBoneNodes(child,inverses,base,mut out) }
+}
+
+priv fn writeBodyBones(root: Object3D, mut out: Vec<f32>) {
+    if root.skeleton is .Some(skeleton) {
+        skeleton.edit { skel =>
+            let joints = skel.inverses.len()/16
+            let base = out.len()
+            for _i: u64 in 0..joints*12 { out.push(0.0f32) }
+            writeBoneNodes(root,skel.inverses,base,mut out)
+        }
+    }
+}
+
+pub fn writeBoneRows(root: Object3D, mut out: Vec<f32>) {
+    writeBodyBones(root,mut out)
+}

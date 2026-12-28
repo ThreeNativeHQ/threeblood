@@ -1,0 +1,106 @@
+# PRD-010 — Run the threerust stress scene in ThreeBlood
+
+**Status:** PAUSED by João on 2026-12-28, during Phase 4. Results and advice: [findings](../performance/README.md).
+**Priority:** P1 — João wants the same workload measured on every engine.
+**Complexity:** 8 (HIGH)
+**Owner:** João
+**Depends on:** PRD-001 (done). Uses the renderer of PRD-003 and the loader of PRD-004.
+
+## Context
+
+`~/projects/threerust` measures one gate scene: 4,000 trees, 6,000 rocks, 120 houses, 600 props, 120 walking humanoids, one sun with four 2048² shadow cascades, 4× MSAA, 1280×720. Its oracle is unmodified r188 (`test/stress/stress.mjs`, copied). ThreeBlood has no lit material, light, shadow, loaded geometry or crowd in its public API yet.
+
+`test/stress/golden/` holds the r188 images and `frame-t10.json` (camera, cascade and bone matrices). Do not generate these files again to make a test pass.
+
+## Solution
+
+Write the scene in Blood with the public API. Add only the API that the scene needs: `MeshStandardMaterial`, loaded `BufferGeometry`, `AmbientLight`, `DirectionalLight`, `CSMShadowNode`, `SkeletonUtils.clone`, one mixer per cloned body, `lookAt` and `setHSL`.
+
+Run the arm through `tools/gate.py` of threerust, so each engine has the same window, quiet-machine rule, metrics and scene checks. Add r188 in the same browser as the matched control.
+
+**Two matched pairs.** João, 2026-12-27: "ThreeBlood should run natively. and on the browser. we should compare apples to apples".
+
+| Platform | ThreeBlood | Compare with |
+|---|---|---|
+| Native Linux, Vulkan, X11 | The app as a Linux library, drawn by a small `wgpu` host | threerust (also `wgpu`), Godot, ThreeNative desktop |
+| Chromium, WebGPU | The app as Wasm | Three.js r188, ThreeNative web |
+
+Both ThreeBlood arms use the same app source, the same frame commands and the same `lit.wgsl`. Browser CPU time counts only the page thread, not the Chromium GPU process, so compare CPU times only inside a pair. This is the first piece of PRD-007. The rest of that PRD stays open.
+
+### Frame contract
+
+Blood writes vectors in its own memory and sends their addresses. The host uploads them directly, from the Wasm view or from native memory. All words are u32. An address has two words, because native memory needs 64 bits. Floats are bits. The 7-word header of `renderer.blood` stays. New commands:
+
+| Command | Words |
+|---|---|
+| Geometry | `10, id, vertexAddress (low, high), vertexBytes, indexAddress (low, high), indexCount, skinned` |
+| Write | `11, buffer, address (low, high), bytes, offset, capacity`. Buffers: 0 frame, 1 objects, 2 materials, 3 bones, 4 instances. A new capacity replaces the buffer, and then the engine writes all of it again |
+| Lit frame | `12, samples, shadowSize, cascades, r, g, b, a`, then for each cascade pass and then the main pass: `drawCount` and `geometryId, instanceCount, firstInstance` per draw |
+
+- **Vertices:** static 24 bytes (position, normal). Skinned 44 bytes (position, normal, 4 joint bytes, 4 float weights). Indices are u32.
+- **Object, 64 bytes:** three rows of the world matrix, then `material, firstBone, receiveShadow, 0` as u32. A skinned object uses only its bones, which are already in world space.
+- **Material, 32 bytes:** color, roughness, emissive, metalness.
+- **Bone, 48 bytes:** three rows of `bone.matrixWorld × inverse bind matrix`.
+- **Instance, 4 bytes:** the object index, as a per-instance vertex attribute.
+- **Frame, 196 floats:** projection (0), view (16), ambient (32), sun color (36), sun direction in view space (40), `near, shadowFar, cascades, 0` (44), cascade start (48), cascade end (52), four world-to-shadow-texture matrices (56), normal bias (120), bias (124), texel size (128), four world-to-light-clip matrices (132). Matrices are column-major. Clip depth is 0 to 1.
+
+**ThreeNative.** João, 2026-12-27: "pull threenative data for the same exact test also". Its ledger (417 rows, checked 2026-12-27) has no row for this scene. The published rows (desktop 211 to 219 FPS, web 178 FPS, Godot 274 FPS) also have 300 physics bodies, fire, 16 local lights, sky and post effects. `rivals/threenative/` therefore runs `stress.mjs` on ThreeNative built from `origin/develop` at `8ad75395f6`, and only those rows go into the comparison.
+
+**Threads.** João, 2026-12-28: compare multithreaded engines with multithreaded engines. The `-mt`, `-1t` and `-redraw` arms of `tools/stress-gate.py` exist for this.
+
+## Non-Goals
+
+- Textures, point lights, transparency or basic materials in a lit scene.
+- Per-instance or occlusion culling. r188 draws whole instanced meshes too.
+- Matching threerust speed. This PRD measures the gap and names its cause.
+
+## Acceptance Criteria
+
+- [x] AC-1 [local] The Blood layout equals the r188 layout. — proof: `node test/layout.mjs` — Evidence: 2026-12-27: exit 0, 53,609 values matched, rerun on the merged branch.
+- [x] AC-2 [local] Bone matrices of walkers 0, 1 and 119 at t = 10 s match r188 within `1e-4`. — proof: `node test/crowd.mjs` — Evidence: 2026-12-28: exit 0 on the merged branch.
+- [x] AC-3 [local] Cascade cameras and matrices at t = 10 s match r188. — proof: `node test/shadow.mjs` — Evidence: 2026-12-27: exit 0, the golden capture and 20 more orbit times matched r188 `CSMFrustum`, 196 frame values each, rerun on the merged branch.
+- [x] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: 2026-12-28: exit 0, all five images 100.00%, and 81.39% without the crowd.
+- [x] AC-8 [local] The unchanged app draws the same images natively, at least 99% of pixels. — proof: `python3 tools/stress-gate.py same threeblood-native` and `node test/native.mjs` — Evidence: 2026-12-28: 100.00% on `crowd-t10`, `close-t10` and `close-t25`, with one and with two threads. `crowd-t00` and `crowd-t25` were not compared natively.
+- [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: paused. One valid row each for threenative-native, threeblood-native and godot.
+- [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: open. The [findings](../performance/README.md) have partial tables. Largest ThreeBlood cost so far: GPU, 3.16 ms.
+- [x] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: 2026-12-28: all passed on the final code. `test/stress.mjs` failed once in five runs with an uncaught error that was not captured, and passed the other four.
+
+## Integration Ledger
+
+| Capability | Consumer path | Disposition | Evidence |
+|---|---|---|---|
+| Lit scene | Blood app → `renderer.render` → frame commands → WebGPU | New, beside the basic path | AC-4 |
+| Crowd | `SkeletonUtils.clone` → `BodyMixer.update` → skinned draw | New, the arena mixer stays | AC-2, AC-4 |
+| Speed rows | `tools/stress-gate.py` → threerust `gate.py` → `docs/performance/rows/` | Reuse | AC-5, AC-6 |
+
+## Execution Phases
+
+#### Phase 1: Parts
+
+**Status:** DONE
+**Files:** `src/lights/`, `src/math/`, `src/animation/body.blood`, `src/loaders/`, `host/web/gpu/lit.*`, `examples/stress/layout.blood`, `tools/stress-gate.py`, tests
+**Implementation:** Five lanes with separate files. The coordinator reviews each diff and runs its check.
+
+- [x] Each part passes its own r188 check — covers AC-1, AC-2, AC-3.
+
+#### Phase 2: Scene and image
+
+**Status:** DONE
+**Files:** `src/render/lit.blood`, `src/render/renderer.blood`, `examples/stress/`, `tools/web/build`, `test/stress.mjs`
+
+- [x] The Blood scene matches the r188 images — covers AC-4, AC-7.
+
+#### Phase 3: Native host
+
+**Status:** DONE
+**Files:** `host/native/`, `tools/native/build`
+**Implementation:** A Rust binary loads the app library, replays the frame commands through `wgpu` and follows the arm contract of `gate.py`. No scene logic in the host.
+
+- [x] The native images match r188 — covers AC-8.
+
+#### Phase 4: Measure
+
+**Status:** PAUSED
+**Files:** `docs/performance/rows/`, this PRD
+
+- [ ] The comparison table is complete — covers AC-5, AC-6.

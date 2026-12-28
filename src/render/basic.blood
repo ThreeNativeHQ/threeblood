@@ -10,10 +10,54 @@ pub fn Color.setHex(mut color: Color, hex: u32) -> view Color from { color } {
     color.setRGB(linear(hex >> 16), linear(hex >> 8), linear(hex))
 }
 
+priv fn hue2rgb(p: f64, q: f64, t: f64) -> f64 {
+    let u = t
+    if u < 0.0 { u += 1.0 }
+    if u > 1.0 { u -= 1.0 }
+    if u < 1.0 / 6.0 { p + (q - p) * 6.0 * u }
+    else if u < 0.5 { q }
+    else if u < 2.0 / 3.0 { p + (q - p) * 6.0 * (2.0 / 3.0 - u) }
+    else { p }
+}
+
+// HSL in the working color space, like r188 Color.setHSL's default (no conversion).
+pub fn Color.setHSL(mut color: Color, h: f64, s: f64, l: f64) -> view Color from { color } {
+    let hue = h - std.f64.floor(h)
+    let sat = std.f64.clamp(s, 0.0, 1.0)
+    let lum = std.f64.clamp(l, 0.0, 1.0)
+    if sat == 0.0 {
+        color.r = lum
+        color.g = lum
+        color.b = lum
+    } else {
+        let p = if lum <= 0.5 { lum * (1.0 + sat) } else { lum + sat - lum * sat }
+        let q = 2.0 * lum - p
+        color.r = hue2rgb(q, p, hue + 1.0 / 3.0)
+        color.g = hue2rgb(q, p, hue)
+        color.b = hue2rgb(q, p, hue - 1.0 / 3.0)
+    }
+    color
+}
+
 pub struct MeshBasicMaterialParameters { color: u32 = 0xffffff, transparent: bool = false, opacity: f64 = 1.0 }
-pub struct MeshBasicMaterial { color: Color = Color {}, transparent: bool = false, opacity: f64 = 1.0 }
-pub fn MeshBasicMaterial.new(parameters: MeshBasicMaterialParameters) -> MeshBasicMaterial {
-    let material = MeshBasicMaterial { transparent: parameters.transparent, opacity: parameters.opacity }
+// One type holds every built-in material, as Object3D holds every node kind.
+pub struct Material {
+    color: Color = Color {}
+    transparent: bool = false
+    opacity: f64 = 1.0
+    isMeshStandardMaterial: bool = false
+    roughness: f64 = 1.0
+    metalness: f64 = 0.0
+}
+pub fn MeshBasicMaterial.new(parameters: MeshBasicMaterialParameters) -> Material {
+    let material = Material { transparent: parameters.transparent, opacity: parameters.opacity }
+    material.color.setHex(parameters.color)
+    material
+}
+
+pub struct MeshStandardMaterialParameters { color: u32 = 0xffffff, roughness: f64 = 1.0, metalness: f64 = 0.0 }
+pub fn MeshStandardMaterial.new(parameters: MeshStandardMaterialParameters) -> Material {
+    let material = Material { isMeshStandardMaterial: true, roughness: parameters.roughness, metalness: parameters.metalness }
     material.color.setHex(parameters.color)
     material
 }

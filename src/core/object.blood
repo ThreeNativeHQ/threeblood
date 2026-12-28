@@ -27,12 +27,22 @@ pub struct Object3D {
     frustumCulled: bool = true
     renderOrder: f64 = 0.0
     isScene: bool = false
+    background: Option<Color> = .None
     isMesh: bool = false
     isInstancedMesh: bool = false
     count: u32 = 0
     instanceMatrix: InstanceMatrix
-    geometry: BoxGeometry = BoxGeometry { width: 1.0, height: 1.0, depth: 1.0 }
-    material: MeshBasicMaterial = MeshBasicMaterial {}
+    geometry: BufferGeometry = BufferGeometry {}
+    material: Material = Material {}
+    castShadow: bool = false
+    receiveShadow: bool = false
+    isSkinnedMesh: bool = false
+    isBone: bool = false
+    priv joint: u32 = 0
+    // Set on the root of a skinned hierarchy. Its bones and skinned meshes are descendants.
+    priv skeleton: Option<std.web.Ref<Skeleton>> = .None
+    priv pose: Option<std.web.Ref<BodyPose>> = .None
+    light: Option<Box<Light>> = .None
     isGroup: bool = false
     isCamera: bool = false
     matrixWorldInverse: Matrix4
@@ -72,7 +82,30 @@ pub fn Object3D.updateMatrix(mut node: Object3D) {
     node.matrixWorldNeedsUpdate = true
 }
 
+priv fn applyBodyPose(mut node: Object3D, pose: BodyPose) {
+    if node.gltfNode is .Some(id) {
+        if id < pose.nodes.len() {
+            let source = pose.nodes[id]
+            node.position.set(source.position.x,source.position.y,source.position.z)
+            node.quaternion = source.quaternion.clone()
+            node.scale.set(source.scale.x,source.scale.y,source.scale.z)
+            // Euler rotation on bones stays stale until the app reads it from the quaternion.
+            if !node.isBone { fromQuaternion(node.quaternion,mut node.rotation) }
+        }
+    }
+    for child in mut node.children { applyBodyPose(mut child,pose) }
+}
+
 priv fn update(mut node: Object3D, parent: Matrix4, root: bool, force: bool) {
+    let pose = node.pose.clone()
+    if pose is .Some(handle) {
+        handle.edit { body =>
+            if body.changed {
+                applyBodyPose(mut node,body)
+                body.changed = false
+            }
+        }
+    }
     if node.matrixAutoUpdate { node.updateMatrix() }
     let changed = force || node.matrixWorldNeedsUpdate
     if changed {
@@ -82,9 +115,10 @@ priv fn update(mut node: Object3D, parent: Matrix4, root: bool, force: bool) {
         }
         node.matrixWorldNeedsUpdate = false
     }
-    for child in mut node.children {
-        child.parentWorld = .Some(node.matrixWorld.clone())
-        update(mut child, node.matrixWorld, false, changed)
+    for i: u64 in 0..node.children.len() {
+        let world = node.matrixWorld.clone()
+        node.children[i].parentWorld = .Some(world.clone())
+        update(mut node.children[i], world, false, changed)
     }
     if node.isCamera { node.updateView() }
 }

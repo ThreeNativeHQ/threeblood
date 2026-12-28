@@ -1,4 +1,5 @@
 // Replays the command words documented in src/render/renderer.blood.
+import { lit } from './lit.js'
 const stride = 80
 
 // The canvas compositor expects alpha premultiplication after encoding.
@@ -53,7 +54,16 @@ export async function replay(device, canvas) {
   }
   const [encoded,linear] = await Promise.all([pipelines(srgb),pipelines(format)])
   const geometries = new Map(), batches = new Map()
-  let depth, draws, group
+  let depth, draws, group, litDraw, litReady
+
+  function drawLit(words, floats, end) {
+    const next = draw => {
+      if (draw(words, floats, 7, end, words.buffer) !== end) throw Error('Invalid lit frame')
+    }
+    if (litDraw) { next(litDraw); return }
+    litReady ??= lit(device, context, format).then(draw => { litDraw = draw })
+    return litReady.then(() => next(litDraw))
+  }
 
   // One storage buffer holds every pass of a frame. Each pass draws from its own first instance.
   function reserve(bytes) {
@@ -80,6 +90,7 @@ export async function replay(device, canvas) {
       canvas.style.width = cssWidth + 'px'
       canvas.style.height = cssHeight + 'px'
     }
+    if (words[7] >= 10) return drawLit(words, floats, end)
     // A zero-size canvas has no texture, but its uploads must still land.
     const visible = width && height
     if (visible && (depth?.width !== width || depth?.height !== height)) {
@@ -192,6 +203,7 @@ export async function replay(device, canvas) {
     batches.clear()
     depth?.destroy()
     draws?.destroy()
+    litDraw?.dispose()
     context.unconfigure()
   }
   return draw

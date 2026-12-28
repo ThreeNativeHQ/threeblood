@@ -5,7 +5,7 @@ import { Object3D, REVISION } from 'three'
 import { cpus } from 'node:os'
 
 mkdirSync('dist',{recursive:true})
-execFileSync(process.env.BLOOD || '.tools/blood', ['build','scene_speed.root','--release','--emit','cdylib','--target','wasm32-unknown-unknown','-o','dist/bench.wasm'], {stdio:'inherit'})
+execFileSync('tools/runtime/build', ['bench','scene_speed.root','dist/bench.wasm'], {stdio:'inherit'})
 const {instance:{exports:e}} = await WebAssembly.instantiate(readFileSync('dist/bench.wasm'))
 e.__wasm_call_ctors()
 const words = 42

@@ -9,6 +9,9 @@ priv const HEADER: u64 = 7
 pub const LinearSRGBColorSpace: str = "srgb-linear"
 pub const SRGBColorSpace: str = "srgb"
 
+pub struct WebGPURendererParameters { antialias: bool = false }
+pub struct ShadowMap { pub enabled: bool = false }
+
 pub struct WebGPURenderer {
     outputColorSpace: str = "srgb"
     priv words: Vec<u32>
@@ -20,10 +23,13 @@ pub struct WebGPURenderer {
     priv pixelRatio: f64 = 1.0
     priv clear: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
     priv alpha: f64 = 0.0
+    priv antialias: bool = false
+    shadowMap: ShadowMap = ShadowMap {}
+    priv lit: LitState = LitState.new()
 }
 
-pub fn WebGPURenderer.new() -> WebGPURenderer {
-    let r = WebGPURenderer { words: Vec.new(), matrices: Vec.new(), items: Vec.new() }
+pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererParameters {}) -> WebGPURenderer {
+    let r = WebGPURenderer { words: Vec.new(), matrices: Vec.new(), items: Vec.new(), antialias: parameters.antialias }
     r.begin()
     r
 }
@@ -82,11 +88,27 @@ priv fn collect(mut r: WebGPURenderer, mut node: Object3D, layers: Layers, view:
     for child in mut node.children { collect(mut r,mut child,layers,view,order) }
 }
 
+priv fn hasLit(mut node: Object3D, parentVisible: bool) -> bool {
+    let visible = parentVisible && node.visible
+    if !visible { return false }
+    if node.isMesh && node.material.isMeshStandardMaterial { return true }
+    for child in mut node.children {
+        if hasLit(mut child, visible) { return true }
+    }
+    false
+}
+
 pub fn WebGPURenderer.render(mut r: WebGPURenderer, mut scene: Object3D, mut camera: Object3D) {
     scene.updateMatrixWorld(false)
     camera.updateMatrixWorld(false)
     let before = scene.onBeforeRender
     before(mut r, mut scene, mut camera)
+    if hasLit(mut scene, true) {
+        renderLit(mut r, mut scene, camera)
+        let after = scene.onAfterRender
+        after(mut r, mut scene, mut camera)
+        return
+    }
     let view = Matrix4.new()
     view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     // Map clip z from the -1..1 range of updateProjectionMatrix to WebGPU's 0..1 range.

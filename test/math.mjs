@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync } from 'node:fs'
 import { Vector3, Quaternion, Euler, Matrix4, Box3, Color } from 'three'
 
 mkdirSync('dist',{recursive:true})
-execFileSync(process.env.BLOOD || '.tools/blood', ['build','math_test.root','--release','--emit','cdylib','--target','wasm32-unknown-unknown','-o','dist/math.wasm'], {stdio:'inherit'})
+execFileSync('tools/runtime/build', ['test/math','math_test.root','dist/math.wasm'], {stdio:'inherit'})
 const {instance:{exports:e}} = await WebAssembly.instantiate(readFileSync('dist/math.wasm'))
 e.__wasm_call_ctors()
 const a = e.blood_alloc(56,16)
@@ -48,7 +48,9 @@ for (let i = 0; i < 256; i++) {
   expected.forEach((ref,j) => {
     const actual = output[j]
     const match = ref === 0 || !Number.isFinite(ref) ? Object.is(actual,ref) :
-      Math.abs(actual-ref) <= 1e-10 + 1e-10 * Math.abs(ref)
+      Math.abs(actual-ref) <= 1e-10 + 1e-10 * Math.abs(ref) ||
+      // At the gimbal pole one rounding step in the sine moves asin by 2e-8. Compare the sines there.
+      Math.abs(Math.abs(ref)-Math.PI/2) < 1e-6 && Math.abs(actual-ref) < 1e-7 && Math.abs(Math.sin(actual)-Math.sin(ref)) <= 1e-10
     assert(match, 'case ' + i + ' slot ' + j + ': ' + actual + ' vs ' + ref)
   })
 }

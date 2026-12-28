@@ -1,0 +1,160 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+
+const APP = dirname(fileURLToPath(import.meta.url));
+const BIN = resolve(APP, "dist-native/threenative/threenative");
+const mode = process.env.STRESS_MODE;
+if (mode !== "measure" && mode !== "capture") throw new Error(`stress: bad STRESS_MODE=${mode}`);
+const out = process.env.STRESS_OUT;
+if (!out) throw new Error("stress: STRESS_OUT is required");
+const settle = Number(process.env.STRESS_SETTLE ?? 60);
+const profile = Number(process.env.STRESS_PROFILE ?? 15);
+const freeze = Number(process.env.STRESS_FREEZE ?? 10);
+const view = process.env.STRESS_VIEW || "orbit";
+const uncapped = process.env.STRESS_UNCAPPED === "1" || (process.env.STRESS_UNCAPPED === undefined && mode === "measure");
+const crowd = process.env.STRESS_CROWD !== "0";
+const shadows = process.env.STRESS_SHADOWS !== "0";
+const antialias = process.env.STRESS_AA !== "0";
+const shadowCache = process.env.STRESS_SHADOW_CACHE !== "0";
+
+if (!existsSync(BIN)) throw new Error(`stress: ${BIN} is missing, build it first`);
+
+const output = resolve(out);
+await mkdir(dirname(output), { recursive: true });
+const mailbox = mode === "capture" ? mkdtempSync(join(tmpdir(), "tn-stress-mailbox-")) : undefined;
+const requestPath = mailbox ? join(mailbox, "tn-playtest-screenshot-request.txt") : undefined;
+const env = {
+  ...process.env,
+  WAYLAND_DISPLAY: "",
+  TN_PLAYER_WIDTH: "1280",
+  TN_PLAYER_HEIGHT: "720",
+  TN_PLAYER_VSYNC: uncapped ? "0" : "1",
+  TN_PLAYER_FULLSCREEN: "0",
+  TN_PLAYER_MAXIMIZED: "0",
+  TN_PLAYER_RESIZABLE: "0",
+  TN_PLAYER_TITLE: "threenative stress",
+  TN_DEBUG_STRESS_MODE: mode,
+  TN_DEBUG_STRESS_VIEW: view,
+  TN_DEBUG_STRESS_FREEZE: String(freeze),
+  TN_DEBUG_STRESS_CROWD: crowd ? "1" : "0",
+  TN_DEBUG_STRESS_SHADOWS: shadows ? "1" : "0",
+  TN_DEBUG_STRESS_AA: antialias ? "1" : "0",
+  TN_DEBUG_STRESS_SHADOW_CACHE: shadowCache ? "1" : "0",
+  TN_DEBUG_STRESS_SETTLE: String(settle),
+  TN_DEBUG_STRESS_PROFILE: String(profile),
+  TN_DEBUG_STRESS_UNCAPPED: uncapped ? "1" : "0",
+  ...(mailbox ? { TN_PLAYTEST_MAILBOX_ROOT: mailbox } : {}),
+};
+
+const child = spawn(BIN, [], { env, stdio: ["ignore", "pipe", "pipe"] });
+let logs = "";
+let buffer = "";
+let metaLine;
+let csvLines = [];
+let csvMode = false;
+let screenshotRequested = false;
+let done = false;
+let failure;
+const finish = (fn) => {
+  if (done) return;
+  done = true;
+  fn();
+};
+const timeoutMs = mode === "capture" ? 180000 : 180000 + (settle + profile) * 1000;
+const timer = setTimeout(() => {
+  failure = `stress: timed out after ${Math.round(timeoutMs / 1000)}s`;
+  child.kill("SIGTERM");
+}, timeoutMs);
+
+const onLine = (line) => {
+  logs += line + "\n";
+  if (line.startsWith("STRESS_SHADOW_REFUSED:") || line.startsWith("STRESS_SHADOW:")) console.log(line);
+  if (mode === "capture") {
+    if (line === "STRESS_CAPTURE_READY" && !screenshotRequested && requestPath) {
+      screenshotRequested = true;
+      void writeFile(requestPath, output).catch((error) => { failure = String(error); child.kill("SIGTERM"); });
+    }
+    return;
+  }
+  if (line === "STRESS_CSV_BEGIN") { csvMode = true; csvLines = []; return; }
+  if (line === "STRESS_CSV_END") { csvMode = false; return; }
+  if (csvMode) { csvLines.push(line); return; }
+  if (line.startsWith("STRESS_META:")) { metaLine = line.slice("STRESS_META:".length); return; }
+  if (line.startsWith("STRESS_MISSING_GPU:") || line.startsWith("STRESS_FINAL:")) console.log(line);
+};
+
+child.stdout.setEncoding("utf8");
+child.stdout.on("data", (chunk) => {
+  buffer += chunk;
+  let at;
+  while ((at = buffer.indexOf("\n")) >= 0) {
+    const line = buffer.slice(0, at).replace(/\r$/, "");
+    buffer = buffer.slice(at + 1);
+    onLine(line);
+  }
+});
+let stderr = "";
+child.stderr.setEncoding("utf8");
+child.stderr.on("data", (chunk) => { stderr += chunk; });
+
+let pollTimer;
+if (mode === "capture") {
+  pollTimer = setInterval(() => {
+    if (!existsSync(output)) return;
+    try {
+      if (statSync(output).size > 0) {
+        finish(() => {
+          clearInterval(pollTimer);
+          clearTimeout(timer);
+          console.log("stress: wrote", output);
+          child.kill("SIGTERM");
+        });
+      }
+    } catch {}
+  }, 50);
+}
+
+child.on("error", (error) => { failure = String(error); });
+child.on("exit", (code, signal) => {
+  clearTimeout(timer);
+  if (pollTimer) clearInterval(pollTimer);
+  if (failure) {
+    console.error(failure);
+    if (stderr || logs) console.error((stderr + logs).slice(-4000));
+    process.exitCode = 1;
+    return;
+  }
+  if (mode === "capture") {
+    if (existsSync(output) && statSync(output).size > 0) return;
+    console.error(`stress: native capture ended (code ${code}, signal ${signal}) without writing ${output}`);
+    console.error((stderr + logs).slice(-4000));
+    process.exitCode = 1;
+    return;
+  }
+  if (done) return;
+  if (!metaLine || csvLines.length === 0) {
+    console.error(`stress: native measure ended (code ${code}, signal ${signal}) without result markers`);
+    console.error((stderr + logs).slice(-4000));
+    process.exitCode = 1;
+    return;
+  }
+  done = true;
+  void (async () => {
+    const metaPath = output.slice(0, output.length - extname(output).length) + ".meta.json";
+    await writeFile(output, csvLines.join("\n") + "\n");
+    await writeFile(metaPath, metaLine + "\n");
+    console.log("stress: wrote", output, "and", metaPath);
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+});
+
+child.on("close", () => {
+  if (mailbox) rmSync(mailbox, { recursive: true, force: true });
+});
