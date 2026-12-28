@@ -13,16 +13,41 @@ priv struct GeometryData {
     radius: f64 = 0.0
 }
 
+priv fn loaded(geometry: BufferGeometry) -> Option<std.web.Ref<GeometryData>> {
+    if geometry.data == 0 { .None } else { .Some(std.web.Ref.from_id<GeometryData>(geometry.data)) }
+}
+
 pub fn BufferGeometry.refId(geometry: BufferGeometry) -> u64 {
-    if geometry.data is .Some(data) { std.web.Ref.id(data) } else { 0 }
+    geometry.data
 }
 
 pub fn BufferGeometry.vertexCount(geometry: BufferGeometry) -> u32 {
-    if geometry.data is .Some(data) {
+    if loaded(geometry) is .Some(data) {
         data.edit { value => (value.vertices.len() / if value.skinned { 11 } else { 6 }).to_u32() }
     } else { 0 }
 }
 
 pub fn BufferGeometry.indexCount(geometry: BufferGeometry) -> u32 {
-    if geometry.data is .Some(data) { data.edit { value => value.indices.len().to_u32() } } else { 0 }
+    if loaded(geometry) is .Some(data) { data.edit { value => value.indices.len().to_u32() } } else { 0 }
+}
+
+// Bounds of the vertices in local space.
+priv fn geometryBox(geometry: BufferGeometry) -> Box3 {
+    let box = Box3.new()
+    if loaded(geometry) is .Some(data) {
+        data.edit { value =>
+            let stride: u64 = if value.skinned { 11 } else { 6 }
+            let words = value.vertices.view_of()
+            for i: u64 in 0..words.len/stride {
+                let at = i*stride
+                box.expandByPoint(Vector3.new(std.f32.from_bits(words[at]).to_f64(), std.f32.from_bits(words[at+1]).to_f64(), std.f32.from_bits(words[at+2]).to_f64()))
+            }
+        }
+    } else {
+        let half = Vector3.new(geometry.width*0.5, geometry.height*0.5, geometry.depth*0.5)
+        box.expandByPoint(half)
+        half.multiplyScalar(-1.0)
+        box.expandByPoint(half)
+    }
+    box
 }

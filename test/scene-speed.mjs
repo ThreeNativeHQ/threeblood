@@ -15,10 +15,12 @@ async function prepare({count,depth,stride,wasm}) {
     if (!ptr) throw Error('Scene initialization failed')
     const words = count*32
     const output = e.blood_alloc(words*8,16)
-    const buffer = e.memory.buffer
+    let buffer
     step = frame => e.step(ptr,stride,frame)
     snapshot = () => {
       if (e.snapshot(ptr,output,words) !== words) throw Error('Incomplete snapshot')
+      // The first update allocates the order list. Later updates must not allocate.
+      buffer = e.memory.buffer
       return new Float64Array(buffer,output,words)
     }
     dispose = () => {
@@ -90,7 +92,13 @@ await browser('node_modules/three/build', async js => {
     for(const page of [js,candidate]) await page.evaluate(()=>window.release())
     const ratio = k=>pairs.map(p=>p[k]/p[k+2]).sort((a,b)=>a-b)[3]
     console.log(JSON.stringify({...cfg,p50:ratio(0),p95:ratio(1),pairs}))
-    if (count===10000 && stride===1 && ratio(0)<2) failed.push(cfg)
+    if (count===10000 && stride===1 && ratio(0)<2) failed.push({...cfg,ratio:ratio(0)})
+    // The median pair, as for the ratios.
+    const p95 = pairs.map(p=>p[3]).sort((a,b)=>a-b)[3]*1000
+    if (count===16) {
+      console.log(`  16-node control: ${p95.toFixed(3)} us at p95`)
+      if (p95>=1) failed.push({...cfg,p95})
+    }
   }
-  assert.deepEqual(failed,[], 'Missed 2x fully changing world-transform target')
+  assert.deepEqual(failed,[], 'Missed 2x at 10,000 changing nodes or 1 us at p95 for 16 nodes')
 })

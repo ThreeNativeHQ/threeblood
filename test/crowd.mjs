@@ -96,6 +96,8 @@ function update(dt) {
   return new Float32Array(e.memory.buffer, bonePtr, boneCount).slice()
 }
 
+// The first update allocates, so a view from before it is detached after it.
+const first = times[0]
 const posed = pose(timesPtr)
 let maxGolden = 0
 for (const entry of golden.bones) {
@@ -123,7 +125,7 @@ for (let i = 0; i < boneCount; i++) maxUpdate = Math.max(maxUpdate, Math.abs(adv
 assert(maxUpdate <= 1e-4, `update steps differ from setTime by ${maxUpdate}`)
 
 const before = pose(timesPtr)
-assert.equal(e.poseOne(app, 0, (times[0] + 0.5) % duration, bonePtr, boneCount), boneCount)
+assert.equal(e.poseOne(app, 0, (first + 0.5) % duration, bonePtr, boneCount), boneCount)
 const after = new Float32Array(e.memory.buffer, bonePtr, boneCount).slice()
 let clone1Moved = 0
 let clone0Moved = 0
@@ -146,3 +148,13 @@ assert.equal(e.memory.buffer, memory, 'Wasm memory grew over 600 frames')
 timesFrame.sort()
 console.log(`crowd: 3 walkers matched r188 (max ${maxGolden.toExponential(1)}), update 60 steps max ${maxUpdate.toExponential(1)}, clone isolation, ${seen.size} meshes, 0 memory growth`)
 console.log(`one frame of 120 bodies (update, matrices, bones): p50 ${timesFrame[300].toFixed(3)} ms`)
+
+for (const use of [0, 1, 2]) {
+  const { exports: e } = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync('dist/crowd.wasm')))
+  e.__wasm_call_ctors()
+  const at = e.blood_alloc(mannequin.length, 16)
+  new Uint8Array(e.memory.buffer, at, mannequin.length).set(mannequin)
+  if (use) assert.throws(() => e.loose_bone(at, mannequin.length, use), WebAssembly.RuntimeError)
+  else assert.equal(e.loose_bone(at, mannequin.length, use), 1, 'A bone that left the tree must keep its place in the skeleton')
+}
+console.log('a removed bone stays in the skeleton as in r188, and a disposed bone stops the app')

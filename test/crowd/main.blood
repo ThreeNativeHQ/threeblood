@@ -49,8 +49,8 @@ pub fn start(mannequinData: [u8], meshesData: [u8], walkers: [f64]) -> u32 {
         let holder = three.Group.new()
         holder.position.set(walkers[i*3], 0.0, walkers[i*3+1])
         holder.quaternion.setFromEuler(three.Euler { y: walkers[i*3+2] })
-        holder.add(move body)
-        scene.add(move holder)
+        holder.add(body)
+        scene.add(holder)
         mixers.push(move mixer)
     }
     let bones: Vec<f32> = Vec.with_capacity<f32>(120*65*12)
@@ -129,7 +129,7 @@ pub fn inspect(ptr: u32, mut out: [f64]) -> u32 {
             cursor += 1
             out[cursor] = firstGeometryId(crowd.scene.children[1].children[0]).to_f64()
             cursor += 1
-            out[cursor] = crowd.meshes.scene.children.len().to_f64()
+            out[cursor] = crowd.meshes.scene.children.length.to_f64()
             cursor += 1
             for child in crowd.meshes.scene.children {
                 putName(child.name,mut out,mut cursor)
@@ -143,4 +143,31 @@ pub fn inspect(ptr: u32, mut out: [f64]) -> u32 {
             cursor.to_u32()
         }
     }
+}
+
+// The skeleton keeps a bone that left the tree, as in r188. use: 0 the bone keeps its rows, 1 a draw after its dispose, 2 a pose after its dispose.
+@export("loose_bone")
+pub fn loose_bone(data: [u8], use: u32) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let model = loader.parseAsync(data,"") ?? return 0
+    let clip = three.AnimationClip.findByName(model,"Walk_Loop") ?? return 0
+    let body = three.SkeletonUtils.duplicate(model.scene)
+    let mixer = three.BodyMixer.new(body)
+    mixer.play(clip)
+    mixer.setTime(0.2)
+    body.updateMatrixWorld(false)
+    let before: Vec<f32> = Vec.new()
+    three.writeBoneRows(body, mut before)
+    let bones: Vec<three.Object3D> = Vec.new()
+    body.traverse { node => if node.isBone { bones.push(node) } }
+    let bone = bones[bones.len()-1]
+    bone.removeFromParent()
+    if use != 0 { bone.dispose() }
+    if use == 2 { mixer.setTime(0.4) }
+    body.updateMatrixWorld(false)
+    let after: Vec<f32> = Vec.new()
+    three.writeBoneRows(body, mut after)
+    if before.len() == 0 || before.len() != after.len() { return 0 }
+    for i: u64 in 0..before.len() { if before[i] != after[i] { return 0 } }
+    1
 }

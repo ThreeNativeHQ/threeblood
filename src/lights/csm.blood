@@ -15,7 +15,7 @@ priv fn shadowBias() -> Matrix4 {
 
 // Ports CSMFrustum and CSMShadowNode's _updateShadowBounds and updateBefore, fade off.
 // projection is the camera's projection with WebGPU clip depth 0..1.
-priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, sun: Light, node: CSMShadowNode, mut out: Vec<Cascade>) {
+priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, target: Vector3, mapTexels: u32, bias: f64, node: CSMShadowNode, mut out: Vec<Cascade>) {
     let inverse = projection.clone()
     inverse.invert()
     let corners: [[f64; 2]; 4] = [[1.0, 1.0], [1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0]]
@@ -33,15 +33,15 @@ priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3,
     let nearZ = near[0].z
     let farZ = far[0].z
     let up = Vector3.new(0.0, 1.0, 0.0)
-    let lightDirection = Vector3.new(sun.target.x - sunPosition.x, sun.target.y - sunPosition.y, sun.target.z - sunPosition.z)
+    let lightDirection = Vector3.new(target.x - sunPosition.x, target.y - sunPosition.y, target.z - sunPosition.z)
     lightDirection.normalize()
     let lightOrientation = Matrix4.new()
-    lightOrientation.lookAt(sunPosition, sun.target, up)
+    lightOrientation.lookAt(sunPosition, target, up)
     let lightOrientationInverse = lightOrientation.clone()
     lightOrientationInverse.invert()
     let cameraToLight = Matrix4.new()
-    cameraToLight.multiplyMatrices(lightOrientationInverse, camera.matrixWorld)
-    let mapSize = sun.shadow.mapSize.to_f64()
+    cameraToLight.multiplyMatrices(lightOrientationInverse, camera.matrixWorld().get())
+    let mapSize = mapTexels.to_f64()
     let biasMatrix = shadowBias()
     for i: u64 in 0..node.breaks.len() {
         let sliceNear: [Vector3; 4] = [Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}]
@@ -81,9 +81,9 @@ priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3,
         center.x = std.f64.floor(center.x / texelWidth) * texelWidth
         center.y = std.f64.floor(center.y / texelHeight) * texelHeight
         center.applyMatrix4(lightOrientation)
-        let target = Vector3.new(center.x + lightDirection.x, center.y + lightDirection.y, center.z + lightDirection.z)
+        let ahead = Vector3.new(center.x + lightDirection.x, center.y + lightDirection.y, center.z + lightDirection.z)
         let cameraWorld = Matrix4.new()
-        cameraWorld.lookAt(center, target, up)
+        cameraWorld.lookAt(center, ahead, up)
         cameraWorld.setPosition(center.x, center.y, center.z)
         let cameraView = cameraWorld.clone()
         cameraView.invert()
@@ -94,6 +94,6 @@ priv fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3,
         let matrix = Matrix4.new()
         matrix.multiplyMatrices(biasMatrix, clip)
         let start = if i == 0 { 0.0 } else { node.breaks[i-1] }
-        out.push(move Cascade { start, end: node.breaks[i], bias: sun.shadow.bias * (i + 1).to_f64(), matrix: move matrix, clip: move clip })
+        out.push(move Cascade { start, end: node.breaks[i], bias: bias * (i + 1).to_f64(), matrix: move matrix, clip: move clip })
     }
 }
