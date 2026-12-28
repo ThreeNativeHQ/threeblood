@@ -63,7 +63,7 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 - [x] AC-8 [local] The unchanged app draws the same images natively, at least 99% of pixels. — proof: `python3 tools/stress-gate.py same threeblood-native` and `node test/native.mjs` — Evidence: 2026-12-28: 100.00% on `crowd-t10`, `close-t10` and `close-t25`, with one and with two threads. `crowd-t00` and `crowd-t25` were not compared natively.
 - [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: paused. One valid row each for threenative-native, threeblood-native and godot.
 - [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: open. The [findings](../performance/README.md) have partial tables. Largest ThreeBlood cost so far: GPU, 3.16 ms.
-- [ ] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: 2026-12-28: all passed on the final code except `game`, which passed on `e8e1338` and was not rerun after the two-thread changes.
+- [x] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: 2026-12-28: all passed on the final code. `test/stress.mjs` failed once in five runs with an uncaught error that was not captured, and passed the other four.
 
 ## Integration Ledger
 
@@ -85,10 +85,10 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 
 #### Phase 2: Scene and image
 
-**Status:** IN PROGRESS, only the `game` rerun of AC-7 is open
+**Status:** DONE
 **Files:** `src/render/lit.blood`, `src/render/renderer.blood`, `examples/stress/`, `tools/web/build`, `test/stress.mjs`
 
-- [ ] The Blood scene matches the r188 images — covers AC-4, AC-7.
+- [x] The Blood scene matches the r188 images — covers AC-4, AC-7.
 
 #### Phase 3: Native host
 
