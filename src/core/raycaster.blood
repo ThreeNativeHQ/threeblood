@@ -4,11 +4,10 @@ namespace three
 pub struct Raycaster { ray: Ray, near: f64 = 0.0, far: f64, layers: Layers = Layers {} }
 pub struct Face { a: u32, b: u32, c: u32, normal: Vector3, materialIndex: u32 = 0 }
 
-// object borrows the picked node, so the scene stays read-only while a hit is alive.
 pub struct Intersection {
     distance: f64
     point: Vector3
-    object: view Object3D
+    object: Object3D
     faceIndex: u64
     face: Face
     barycoord: Vector3
@@ -43,10 +42,10 @@ priv fn rayBlend(a: Vector3, b: Vector3, c: Vector3, w: Vector3) -> Vector3 {
 
 // Reads camera.matrixWorld. Update the camera first, as in r188.
 pub fn Raycaster.setFromCamera(mut r: Raycaster, coords: Vector2, camera: Object3D) {
-    if !camera.isCamera { return }
-    let e = camera.matrixWorld.elements
+    if !camera.isCamera() { return }
+    let e = camera.matrixWorld().get().elements
     let origin = Vector3.new(e[12],e[13],e[14])
-    let far = rayPoint(camera.matrixWorld,rayPoint(camera.projectionMatrixInverse,Vector3.new(coords.x,coords.y,0.5)))
+    let far = rayPoint(camera.matrixWorld().get(),rayPoint(camera.projectionMatrixInverse().get(),Vector3.new(coords.x,coords.y,0.5)))
     let direction = rayDelta(far,origin)
     direction.normalize()
     r.ray = Ray { origin, direction }
@@ -110,16 +109,16 @@ priv fn rayBarycoord(point: Vector3, a: Vector3, b: Vector3, c: Vector3) -> Vect
 }
 
 priv fn rayBones(node: Object3D, skin: GLBSkin, inverses: [u8], mut bones: Vec<Matrix4>, mut found: u64) {
-    if node.gltfNode is .Some(id) {
+    if gltfId(node) is .Some(id) {
         for i: u64 in 0..skin.joints.len() {
             if skin.joints[i] != id { continue }
             let inverse = Matrix4.new()
             for j: u64 in 0..16 { inverse.elements[j] = scalar(inverses,64*i+4*j) }
-            bones[i].multiplyMatrices(node.matrixWorld,inverse)
+            bones[i].multiplyMatrices(node.matrixWorld().get(),inverse)
             found += 1
         }
     }
-    for child in node.children { rayBones(child,skin,inverses,mut bones,mut found) }
+    for child in node.children() { rayBones(child,skin,inverses,mut bones,mut found) }
 }
 
 priv fn rayVector(data: [u8], i: u64) -> Vector3 {
@@ -145,7 +144,7 @@ priv fn rayMesh(r: Raycaster, asset: GLTF, root: Object3D, node: Object3D, mut h
     let normals = asset.accessor(p.attributes.NORMAL)?
     let uvs = asset.accessor(p.attributes.TEXCOORD_0)?
     let indices = asset.accessor(p.indices)?
-    let inverse = node.matrixWorld.clone()
+    let inverse = node.matrixWorld().get()
     inverse.invert()
     let direction = rayTransform(inverse,r.ray.direction,0.0)
     direction.normalize()
@@ -156,7 +155,7 @@ priv fn rayMesh(r: Raycaster, asset: GLTF, root: Object3D, node: Object3D, mut h
     let bones: Vec<Matrix4> = Vec.new()
     let joints = position[0..0]
     let weights = position[0..0]
-    if node.gltfSkin is .Some(s) {
+    if (extra(node).edit { e => e.gltfSkin }) is .Some(s) {
         if s >= asset.parser.skins.len() { fail .Bounds }
         let skin = asset.parser.skins[s]
         joints = asset.accessor(p.attributes.JOINTS_0 ?? fail .InvalidGLB)?
@@ -179,7 +178,7 @@ priv fn rayMesh(r: Raycaster, asset: GLTF, root: Object3D, node: Object3D, mut h
         let at = local.direction.clone()
         at.multiplyScalar(t)
         at.add(local.origin)
-        let point = rayPoint(node.matrixWorld,at)
+        let point = rayPoint(node.matrixWorld().get(),at)
         let distance = rayDelta(point,r.ray.origin).length()
         if distance < r.near || distance > r.far { continue }
 
@@ -205,17 +204,17 @@ priv fn rayMesh(r: Raycaster, asset: GLTF, root: Object3D, node: Object3D, mut h
 }
 
 priv fn rayVisit(r: Raycaster, asset: GLTF, root: Object3D, node: Object3D, recursive: bool, mut hits: Vec<Intersection>) fails { AssetError } {
-    if node.gltfMesh is .Some(_) {
-        if node.layers.test(r.layers) { rayMesh(r,asset,root,node,mut hits)? }
+    if gltfMeshId(node) is .Some(_) {
+        if node.layers().get().test(r.layers) { rayMesh(r,asset,root,node,mut hits)? }
     }
     if recursive {
-        for i: u64 in 0..node.children.len() { rayVisit(r,asset,root,node.children[i],true,mut hits)? }
+        for child in node.children() { rayVisit(r,asset,root,child,true,mut hits)? }
     }
 }
 
 // r188 intersectObject for nodes loaded from asset, which owns their vertices.
 // The final argument supplies the GLTF backing storage and skeleton for this node.
-pub fn Raycaster.intersectObject(r: Raycaster, object: Object3D, recursive: bool, asset: GLTF) -> Vec<Intersection> from { object } fails { AssetError } {
+pub fn Raycaster.intersectObject(r: Raycaster, object: Object3D, recursive: bool, asset: GLTF) -> Vec<Intersection> fails { AssetError } {
     let hits: Vec<Intersection> = Vec.new()
     rayVisit(r,asset,asset.scene,object,recursive,mut hits)?
     std.slice.sort_by(mut hits, { (a: Intersection, b: Intersection) -> Ordering =>
