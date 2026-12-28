@@ -3,7 +3,7 @@
 namespace three
 
 // A fog record is 10 words: 0 kind (0 Fog, 1 FogExp2), 1-3 color rgb, 4 near, 5 far, 6 density, 7 name record
-// (0 when empty), 8 generation, 9 is 1 while the fog belongs to the scene clone that made it, and not to the app.
+// (0 when empty), 8 generation, 9 the scenes that hold a fog that scene.clone() made (0: the app owns the fog).
 // The color is a live ColorRef, as in a material: an assignment copies the values. Free records are linked by word 1
 // from std.web.root(15).
 priv struct FogName { value: str }
@@ -32,13 +32,19 @@ priv fn fogNewRecord(kind: u32, color: Color, near: f64, far: f64, density: f64)
     Fog { at, generation: get64(at+64) }
 }
 // Not in r188, where the garbage collector does it. A fog that scene.clone() made goes away
-// with that scene, unless the app reads it as scene.fog: then the app disposes it.
+// with the last scene that holds it, unless the app keeps it with retain().
 pub fn Fog.dispose(fog: Fog) {
     let at = fogAt(fog)
     if get64(at+56) != 0 { std.web.load<std.web.Ref<FogName>>(at+56).free() }
     put64(at+64, fog.generation+1)
     put64(at+8, std.web.root(15))
     std.web.setRoot(15, at)
+}
+
+// Not in r188. Keeps a fog that scene.clone() made after its scenes are gone, until the app disposes it.
+pub fn Fog.retain(fog: Fog) -> Fog {
+    put64(fogAt(fog)+72, 0)
+    fog
 }
 
 pub fn Fog.new(color: ColorInput, near: f64 = 1.0, far: f64 = 1000.0) -> Fog {
@@ -107,11 +113,15 @@ priv fn sceneFogAt(at: u64) -> Option<Fog> {
 priv fn holdFog(at: u64, fog: Option<Fog>) {
     let old = sceneFogAt(at)
     if fog is .Some(f) {
-        put64(at+128, fogAt(f))
+        if get64(fogAt(f)+72) != 0 { put64(f.at+72, get64(f.at+72)+1) }
+        put64(at+128, f.at)
         put64(at+136, f.generation)
     } else { put64(at+128, 0) }
     // The app can dispose a fog that a scene still holds.
-    if old is .Some(f) && get64(f.at+64) == f.generation && get64(f.at+72) == 1 { f.dispose() }
+    if old is .Some(f) && get64(f.at+64) == f.generation && get64(f.at+72) != 0 {
+        put64(f.at+72, get64(f.at+72)-1)
+        if get64(f.at+72) == 0 { f.dispose() }
+    }
 }
 // r188 clones the fog with the scene.
 priv fn cloneSceneFog(to: u64, from: u64) {
@@ -121,10 +131,5 @@ priv fn cloneSceneFog(to: u64, from: u64) {
         put64(made.at+72, 1)
     } else { holdFog(to, .None) }
 }
-// The app can keep what it reads here, so a cloned fog belongs to the app from now on.
-pub fn Object3D.fog(scene: Object3D) -> Option<Fog> {
-    let found = sceneFogAt(partOf(scene, SCENE))
-    if found is .Some(f) { put64(fogAt(f)+72, 0) }
-    found
-}
+pub fn Object3D.fog(scene: Object3D) -> Option<Fog> { sceneFogAt(partOf(scene, SCENE)) }
 pub fn Object3D.setFog(scene: Object3D, fog: Option<Fog>) { holdFog(partOf(scene, SCENE), fog) }
