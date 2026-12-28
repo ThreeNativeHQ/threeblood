@@ -1337,7 +1337,7 @@ pub fn warm_setup(count: f64, mut out: [u32]) -> u64 {
     let material = three.MeshBasicMaterial.new(.{ color: 0x44aa88 })
     let n = count.to_u64()
     for i: u64 in 0..n {
-        let geometry = three.BufferGeometry.new()
+        let geometry = three.BoxGeometry.new()
         let mesh = three.Mesh.new(geometry, material)
         let _ = scene.add(mesh)
     }
@@ -1352,6 +1352,51 @@ pub fn warm_frame(state: u64, mut out: [u32]) -> u32 {
     let r = std.web.Ref.from_id<WarmState>(state)
     r.edit { s => s.renderer.render(s.scene, s.camera) }
     r.edit { s => s.renderer.flush(mut out) }
+}
+
+// One app that makes, draws and disposes a small and a large geometry in each cycle.
+@export("churn")
+pub fn churn(state: u64, count: u32, mut out: [u32]) -> f64 {
+    let r = std.web.Ref.from_id<WarmState>(state)
+    r.edit { s =>
+        // One material for all: as in r188, dispose() keeps a material usable, so its row stays.
+        let shared = three.MeshBasicMaterial.new()
+        for i: u32 in 0..count {
+            let small = three.BoxGeometry.new()
+            let large = three.BoxGeometry.new(1.0, 1.0, 1.0, 3.0, 3.0, 3.0)
+            let a = three.Mesh.new(small, shared)
+            let b = three.Mesh.new(large, shared)
+            s.scene.add(a)
+            s.scene.add(b)
+            s.renderer.render(s.scene, s.camera)
+            let _ = s.renderer.flush(mut out)
+            s.scene.remove(a)
+            s.scene.remove(b)
+            a.dispose()
+            b.dispose()
+            small.dispose()
+            large.dispose()
+        }
+        s.renderer.render(s.scene, s.camera)
+        let _ = s.renderer.flush(mut out)
+    }
+    three.gpu.live().to_f64()
+}
+
+// The bits that a 16 bit float attribute keeps for each value, then its values.
+@export("half")
+pub fn half(mut data: [f64]) -> f64 {
+    let values: Vec<f32> = []
+    for value in data { values.push(value.to_f32()) }
+    let a = three.Float16BufferAttribute.new(values, 1.0)
+    let bytes = three.TypedArray.byteLength(a.array())
+    for i: u64 in 0..data.len {
+        let at = i.to_f64()
+        // The second half goes through setX with all bits of the double.
+        if i >= data.len / 2 { a.setX(at, data[i]) }
+        data[i] = a.getX(at)
+    }
+    bytes.to_f64()
 }
 
 @export("cache_lifecycle")

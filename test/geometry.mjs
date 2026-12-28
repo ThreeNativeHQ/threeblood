@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import * as THREE from 'three'
 import { browser } from './reference/browser.mjs'
+import { difference } from './reference/capture.mjs'
+import { hook, ready } from './reference/gpu.mjs'
 import { named } from '../host/web/gpu/trap.js'
 
 mkdirSync('dist', { recursive: true })
@@ -87,7 +89,8 @@ function emitCommon(E, attr) {
   E.bool(attr.isBufferAttribute === true)
   E.bool(attr.isInstancedBufferAttribute === true)
   E.bool(attr.isInterleavedBufferAttribute === true)
-  E.str(attr.array.constructor.name)
+  // Node 20 has no Float16Array. The browser part of this test checks the 16 bit values.
+  E.str(attr.isFloat16BufferAttribute ? 'Float16Array' : attr.array.constructor.name)
   emitArray(E, attr.array)
   E.num(attr.count)
   E.num(attr.itemSize)
@@ -556,7 +559,7 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   const jbtd = btd.toJSON(); jbtd.uuid = 'UUID'; E.json(jbtd)
   check('box', E)
 
-  // The PRD-003 render cache frees GPU buffers of disposed or replaced geometry, and a default mesh draws.
+  // The PRD-003 render cache frees GPU buffers of disposed or replaced geometry.
   {
     const gpu = await freshEngine()
     const frameCap = 128
@@ -570,15 +573,20 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
     assert.equal(header[0], 4, 'frame version')
     const mem = new Uint32Array(gpu.memory.buffer)
     const commandStart = header[10] >>> 2, commandWords = header[12]
-    let draws = 0, indexCount = 0
+    let draws = 0
     for (let at = 0; at < commandWords;) {
       const head = mem[commandStart + at], code = head & 255, words = head >>> 8
       assert(words > 0, 'valid frame command width')
-      if (code === 29 || code === 30) { draws++; indexCount = mem[commandStart + at + 1] }
+      if (code === 29 || code === 30) draws++
       at += words
     }
-    assert.equal(draws, 1, 'default Mesh.new() emits one draw')
-    assert.equal(indexCount, 36, 'default Mesh.new() draws the unit box')
+    assert.equal(draws, 0, 'a mesh with an empty geometry draws nothing, as in r188')
+
+    // A warmed app that keeps on making, drawing and disposing geometries keeps its memory and its GPU objects.
+    const warm = gpu.warm_setup(4, framePtr, frameCap)
+    const live = gpu.churn(warm, 300, framePtr, frameCap), bytes = gpu.memory.buffer.byteLength
+    assert.equal(gpu.churn(warm, 20000, framePtr, frameCap), live, 'geometry churn keeps GPU objects')
+    assert.equal(gpu.memory.buffer.byteLength, bytes, 'geometry churn grows the memory')
     gpu.blood_free(framePtr, frameCap * 4)
   }
 }
@@ -909,7 +917,7 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   assert.equal(restored.name, 'instanced')
   assert.deepEqual(Array.from(restored.getAttribute('position').array), [1, 2, 3, 4, 5, 6])
 }
-// The PRD-003 web executor draws a default mesh and frees geometry buffers on copy and dispose.
+// The PRD-003 web executor draws a mesh and frees geometry buffers on copy and dispose.
 {
   const cwd = mkdtempSync(tmpdir() + '/geometry-cache-')
   try {
@@ -926,7 +934,7 @@ pub fn start(width: f64, height: f64) -> App {
     let camera = three.PerspectiveCamera.new(75.0, width / height, 0.1, 1000.0)
     camera.position.z = 10.0
     let scene = three.Scene.new()
-    let small = three.Mesh.new()
+    let small = three.Mesh.new(three.BoxGeometry.new())
     scene.add(small)
     let geometry = three.BoxGeometry.new(4.0, 4.0, 4.0, 4.0, 4.0, 4.0)
     let big = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
@@ -995,14 +1003,160 @@ pub fn resize(mut app: App, width: f64, height: f64) {
         return { frames, errors }
       })
       assert.deepEqual(result.errors, [], 'geometry cache frames pass WebGPU validation')
-      assert(result.frames[0].draws >= 2, 'default Mesh.new() and the large box draw')
+      assert(result.frames[0].draws >= 2, 'the small and the large box draw')
       assert(result.frames[1].destroyed >= 2 && result.frames[1].created >= 2, 'copyFrom frees old buffers and uploads the replacement')
       assert(result.frames[2].destroyed >= 2 && result.frames[2].live < result.frames[1].live, 'dispose frees the replacement buffers')
-      assert.equal(result.frames[3].draws, 1, 'default Mesh.new() still draws after the large box leaves')
+      assert.equal(result.frames[3].draws, 1, 'the small box still draws after the large box leaves')
       assert.equal(result.frames[3].live, result.frames[2].live, 'a steady frame leaks no GPU buffers')
     })
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }
+}
+
+// Edits of drawn geometries, bounds that are not at the origin and 16 bit floats against r188 in the browser.
+{
+  const cwd = mkdtempSync(tmpdir() + '/geometry-edits-')
+  try {
+    mkdirSync(cwd + '/app')
+    writeFileSync(cwd + '/app/package.blood', readFileSync('examples/cube/package.blood', 'utf8').replaceAll('cube', 'geomedits'))
+    writeFileSync(cwd + '/app/main.blood', `namespace geomedits
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, a: three.BufferGeometry, b: three.BufferGeometry, c: three.BufferGeometry, d: three.BufferGeometry, buffer: three.InterleavedBuffer, step: u32 }
+fn mesh(scene: three.Object3D, geometry: three.BufferGeometry, color: u32, x: f64, y: f64) {
+    let mesh = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color }))
+    mesh.position.set(x, y, 0.0)
+    scene.add(mesh)
+}
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.PerspectiveCamera.new(60.0, width / height, 0.1, 100.0)
+    camera.position.z = 8.0
+    let scene = three.Scene.new()
+    let a = three.BoxGeometry.new()
+    let b = three.BoxGeometry.new(1.5, 1.5, 1.5, 4, 4, 4)
+    let values: Vec<f32> = [-1.0f32, -1.0f32, 0.0f32, 0.0f32, 1.0f32, -1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    let buffer = three.InterleavedBuffer.new(move values, 4)
+    let c = three.BufferGeometry.new()
+    c.setAttribute("position", three.InterleavedBufferAttribute.new(buffer, 3, 0))
+    let d = three.BoxGeometry.new()
+    d.translate(40.0, 0.0, 0.0)
+    mesh(scene, a, 0xcc3311, -3.0, 0.0)
+    mesh(scene, b, 0x33aa55, 0.0, 0.0)
+    mesh(scene, c, 0x3355cc, 3.0, 0.0)
+    mesh(scene, d, 0xddbb22, -40.0, -2.5)
+    App { renderer, scene, camera, a, b, c, d, buffer, step: 0 }
+}
+pub fn animate(mut app: App, time: f64) {
+    let step = time.to_u32()
+    if step != app.step {
+        app.step = step
+        let a: three.BufferAttribute = three.present(app.a.getAttribute("position"))
+        let b: three.BufferAttribute = three.present(app.b.getAttribute("position"))
+        if step == 1 {
+            for i: u32 in 0..24 { a.setY(i.to_f64(), a.getY(i.to_f64()) * 2.0) }
+            a.needsUpdate = true
+            for i: u32 in 0..b.count.to_u32() { b.setX(i.to_f64(), b.getX(i.to_f64()) * 1.4) }
+            b.addUpdateRange(0, 120)
+            b.addUpdateRange(240, 60)
+            b.needsUpdate = true
+            app.buffer.array.set(9.0, 2.0)
+            app.buffer.needsUpdate = true
+        }
+        if step == 2 {
+            app.a.translate(0.0, 1.0, 0.0)
+            let index: three.BufferAttribute = three.present(app.b.getIndex())
+            for i: u32 in 200..400 { index.setX(i.to_f64(), 0.0) }
+            index.needsUpdate = true
+            app.buffer.setUsage(three.DynamicDrawUsage.to_f64())
+        }
+        // No needsUpdate: r188 uploads a dynamic attribute when its mesh changes, and Blood at each render.
+        if step == 3 { app.buffer.array.set(8.0, 1.0); app.scene.children[2].position.x = 3.1 }
+        if step == 4 { app.d.boundingSphere = .Some(three.BoundingSphere.new(three.Vector3.new(0.0, 0.0, 0.0), 0.5)) }
+        if step == 5 { app.d.computeBoundingSphere() }
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd, stdio: 'inherit' })
+    const picture = async page => (await page.screenshot()).toString('base64')
+    const step = (page, i) => page.evaluate(async i => { await window.tick(i); await window.queue.onSubmittedWorkDone() }, i)
+    const queue = () => {
+      const request = GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice = async function (...args) { const device = await request.apply(this, args); window.queue = device.queue; return device }
+    }
+    await browser(cwd + '/dist', async page => {
+      await ready(page)
+      const shots = []
+      for (let i = 0; i < 6; i++) { await step(page, i); shots.push(await picture(page)) }
+      await browser('node_modules/three/build', async three => {
+        await three.setViewportSize(page.viewportSize())
+        await three.evaluate(queue)
+        await three.evaluate(async () => {
+          const T = await import('/three.webgpu.js')
+          window.T = T
+          document.body.style.margin = 0
+          const renderer = new T.WebGPURenderer()
+          renderer.setSize(innerWidth, innerHeight)
+          await renderer.init()
+          renderer.domElement.style.display = 'block'
+          document.body.append(renderer.domElement)
+          const scene = new T.Scene(), camera = new T.PerspectiveCamera(60, innerWidth / innerHeight, .1, 100)
+          camera.position.z = 8
+          const mesh = (geometry, color, x, y) => { const m = new T.Mesh(geometry, new T.MeshBasicMaterial({ color })); m.position.set(x, y, 0); scene.add(m) }
+          const a = new T.BoxGeometry(), b = new T.BoxGeometry(1.5, 1.5, 1.5, 4, 4, 4), c = new T.BufferGeometry(), d = new T.BoxGeometry()
+          const buffer = new T.InterleavedBuffer(new Float32Array([-1, -1, 0, 0, 1, -1, 0, 0, 0, 1, 0, 0]), 4)
+          c.setAttribute('position', new T.InterleavedBufferAttribute(buffer, 3, 0))
+          d.translate(40, 0, 0)
+          mesh(a, 0xcc3311, -3, 0); mesh(b, 0x33aa55, 0, 0); mesh(c, 0x3355cc, 3, 0); mesh(d, 0xddbb22, -40, -2.5)
+          window.tick = step => {
+            const p = a.attributes.position, q = b.attributes.position
+            if (step === 1) {
+              for (let i = 0; i < 24; i++) p.setY(i, p.getY(i) * 2)
+              p.needsUpdate = true
+              for (let i = 0; i < q.count; i++) q.setX(i, q.getX(i) * 1.4)
+              q.addUpdateRange(0, 120); q.addUpdateRange(240, 60); q.needsUpdate = true
+              buffer.array[9] = 2; buffer.needsUpdate = true
+            }
+            if (step === 2) {
+              a.translate(0, 1, 0)
+              for (let i = 200; i < 400; i++) b.index.setX(i, 0)
+              b.index.needsUpdate = true
+              buffer.setUsage(T.DynamicDrawUsage)
+            }
+            if (step === 3) { buffer.array[8] = 1; scene.children[2].position.x = 3.1 }
+            if (step === 4) d.boundingSphere = new T.Sphere(new T.Vector3(), .5)
+            if (step === 5) d.computeBoundingSphere()
+            renderer.render(scene, camera)
+          }
+        })
+        for (let i = 0; i < 6; i++) {
+          await step(three, i)
+          const result = await three.evaluate(difference, [shots[i], await picture(three)])
+          console.log('geometry edit step', i, JSON.stringify(result))
+          assert(result.within >= .99999 && result.covered > .02, 'geometry edit step ' + i + ' differs from r188')
+          if (i) assert(shots[i] !== shots[i - 1], 'geometry edit step ' + i + ' changed nothing')
+        }
+        // Node 20 has no Float16Array, so the browser gives the reference.
+        const values = [1.0003, 70000, 65519, 65520, -65504, 2 ** -24, 2 ** -25, 3 * 2 ** -25, 6.1e-5, -0, NaN, -Infinity]
+        values.push(...values, 1.00048828125 + 2 ** -40, 1.0014648437, .1, -.3333333333)
+        while (values.length % 2) values.push(0)
+        const half = values.length / 2
+        const want = await three.evaluate(([values, half]) => {
+          const a = new window.T.Float16BufferAttribute(values.map(Math.fround), 1)
+          const out = values.map((value, i) => { if (i >= half) a.setX(i, value); return String(Object.is(a.getX(i), -0) ? '-0' : a.getX(i)) })
+          return { out, bytes: a.array.byteLength, type: a.toJSON().type }
+        }, [values, half])
+        const engine = await freshEngine()
+        const at = engine.blood_alloc(values.length * 8, 16)
+        new Float64Array(engine.memory.buffer, at, values.length).set(values)
+        const bytes = engine.half(at, values.length)
+        const got = Array.from(new Float64Array(engine.memory.buffer, at, values.length), v => Object.is(v, -0) ? '-0' : String(v))
+        assert.deepEqual({ got, bytes, type: 'Float16Array' }, { got: want.out, bytes: want.bytes, type: want.type }, '16 bit floats')
+      })
+    }, async page => { await hook(page); await page.addInitScript(queue) })
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
 }
 console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing, copy/JSON, cache lifecycle and dispose cycles matched r188')

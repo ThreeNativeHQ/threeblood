@@ -40,15 +40,11 @@ priv struct GeometryState {
     parameters: Option<BoxGeometryParameters> = .None
     uuid: str
     retired: Vec<BufferAttribute>
-    width: f64 = 1.0
-    height: f64 = 1.0
-    depth: f64 = 1.0
     data: u64 = 0
     disposed: bool = false
 }
 
-// id is the r188 readonly id. Legacy width/height/depth and data live in the shared
-// state until PRD-003 replaces the renderer and loader bridges; uploads are per renderer.
+// id is the r188 readonly id. The slot is the place of its row in the renderer cache.
 @derive(Copy)
 pub struct BufferGeometry {
     priv ptr: u64 = 0
@@ -127,7 +123,12 @@ priv fn geomEdit<R>(g: BufferGeometry, apply: (mut GeometryState) -> R from { ap
 // progress defers the release until its last pass ends.
 priv fn geometryChanged(g: BufferGeometry) {
     if g.ptr == 0 || g.id == 0 { return }
-    release(GEOMETRY_GONE, g.id.to_u64())
+    release(GEOMETRY_GONE, g.slot.to_u64())
+}
+priv fn geometryLive(g: BufferGeometry) -> bool { g.ptr != 0 && geomRef(g.ptr).edit { s => s.generation } == g.generation }
+// The next draw reads the bounding sphere again.
+priv fn boundsChanged(g: BufferGeometry) {
+    if gpu.cache() != 0 { cacheRef().edit { c => if g.slot.to_u64() < c.geometries.len() { c.geometries[g.slot.to_u64()].bounded = false } } }
 }
 
 priv fn borrowIndex(g: BufferGeometry) -> Option<BufferAttribute> {
@@ -189,25 +190,6 @@ priv fn releaseMorphMap(m: Map<str, Vec<BufferAttribute>>) {
     }
 }
 
-priv fn geometryWidth(g: BufferGeometry) -> f64 {
-    if g.ptr == 0 { return 1.0 }
-    geomEdit(g) { s => s.width }
-}
-priv fn geometryHeight(g: BufferGeometry) -> f64 {
-    if g.ptr == 0 { return 1.0 }
-    geomEdit(g) { s => s.height }
-}
-priv fn geometryDepth(g: BufferGeometry) -> f64 {
-    if g.ptr == 0 { return 1.0 }
-    geomEdit(g) { s => s.depth }
-}
-priv fn geometrySetSize(g: BufferGeometry, width: f64, height: f64, depth: f64) {
-    if g.ptr != 0 { geomEdit(g) { s =>
-        s.width = width
-        s.height = height
-        s.depth = depth
-    } }
-}
 priv fn geometryData(g: BufferGeometry) -> u64 {
     if g.ptr == 0 { return 0 }
     geomEdit(g) { s => s.data }
@@ -407,6 +389,7 @@ pub fn BufferGeometry.setBoundingSphere(g: BufferGeometry, value: Option<Boundin
                 .Some(b) => .Some(copySphere(b)),
             }
         }
+        boundsChanged(g)
     }
     g
 }
@@ -598,6 +581,16 @@ pub fn BufferGeometry.computeBoundingBox(g: BufferGeometry) {
 
 pub fn BufferGeometry.computeBoundingSphere(g: BufferGeometry) {
     if g.ptr == 0 { return }
+    measureSphere(g)
+    boundsChanged(g)
+}
+// The sphere that r188 culls and sorts with: the one of the app, or the first one that the renderer computes.
+priv fn drawnSphere(g: BufferGeometry) -> BoundingSphere {
+    let known = geomEdit(g) { s => s.boundingSphere is .Some(_) }
+    if !known { measureSphere(g) }
+    g.boundingSphere() ?? BoundingSphere.new()
+}
+priv fn measureSphere(g: BufferGeometry) {
     let position = borrowAttribute(g, "position")
     let morphs = borrowMorphAttributes(g)
     let morphList = morphs.get_cloned_str("position") ?? Vec.new()
@@ -1166,7 +1159,6 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let data = source.userData()
     let transformed = geomEdit(source) { s => s.transformed }
     let sourceParams = geomEdit(source) { s => paramsCopy(s.parameters) }
-    let sourceSize: [f64; 3] = geomEdit(source) { src => [src.width, src.height, src.depth] }
     if newIndex is .Some(a) { attrRetain(a) }
     retainAttrMap(newAttrs)
     retainMorphMap(newMorphs)
@@ -1174,9 +1166,6 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let oldAttrs = borrowAttributes(g)
     let oldMorphs = borrowMorphAttributes(g)
     geomEdit(g) { s =>
-        s.width = sourceSize[0]
-        s.height = sourceSize[1]
-        s.depth = sourceSize[2]
         s.name = name.clone()
         s.index = newIndex.clone()
         s.attributes = newAttrs.clone()
@@ -1222,7 +1211,6 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
 // released too; handles and attributes shared elsewhere stay valid.
 pub fn BufferGeometry.dispose(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    geometryChanged(g)
     let slot = geomEdit(g) { s => s.slot }
     let index = borrowIndex(g)
     let indirect = borrowIndirect(g)
@@ -1234,7 +1222,9 @@ pub fn BufferGeometry.dispose(g: BufferGeometry) {
         s = newGeometryState()
         s.generation = next
     }
-    allocUnregisterGeometry(g.ptr, std.mem.size_of<GeometryState>(), slot)
+    allocUnregisterGeometry(g.ptr, std.mem.size_of<GeometryState>())
+    // A frame in progress can still draw the row of this slot, so the slot becomes free with the row.
+    if gpu.cache() == 0 { allocFreeGeometrySlot(slot) } else { release(GEOMETRY_FREED, slot.to_u64()) }
     if index is .Some(a) { attrReleaseRef(a, true) }
     if indirect is .Some(a) { attrReleaseRef(a, true) }
     releaseAttrMap(attrs)

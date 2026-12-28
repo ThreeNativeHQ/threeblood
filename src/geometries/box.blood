@@ -3,7 +3,6 @@ namespace three
 
 pub fn BoxGeometry.new(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0, widthSegments: f64 = 1.0, heightSegments: f64 = 1.0, depthSegments: f64 = 1.0) -> BufferGeometry {
     let geometry = BufferGeometry.new()
-    geometrySetSize(geometry, width, height, depth)
     let parameters = BoxGeometryParameters { width, height, depth, widthSegments, heightSegments, depthSegments }
     geomEdit(geometry) { s =>
         s.typeName = "BoxGeometry"
@@ -120,55 +119,27 @@ pub fn BoxGeometry.fromJSON(data: BoxGeometryParameters) -> BufferGeometry {
 
 priv fn push(mut out: Vec<u32>, value: f64) { out.push(value.to_f32().to_bits()) }
 
-// Writes interleaved position+normal vertex words and indices for the PRD-003 uploader.
-// Geometry with a position attribute uses its data; an empty geometry is the legacy unit box.
-fn BufferGeometry.record(box: BufferGeometry, mut vertices: Vec<u32>, mut indices: Vec<u32>) {
-    if box.getAttribute("position") is .Some(position) {
-        let count = position.count().to_u64()
-        let normal = box.getAttribute("normal")
-        for i: u64 in 0..count {
-            let idx = i.to_f64()
-            push(mut vertices, position.getX(idx))
-            push(mut vertices, position.getY(idx))
-            push(mut vertices, position.getZ(idx))
-            if normal is .Some(n) {
-                push(mut vertices, n.getX(idx))
-                push(mut vertices, n.getY(idx))
-                push(mut vertices, n.getZ(idx))
-            } else {
-                push(mut vertices, 0.0)
-                push(mut vertices, 0.0)
-                push(mut vertices, 1.0)
-            }
-        }
-        if box.getIndex() is .Some(index) {
-            let n = index.count().to_u64()
-            for i: u64 in 0..n { indices.push(index.getX(i.to_f64()).to_u32()) }
-        } else {
-            for i: u64 in 0..count { indices.push(i.to_u32()) }
-        }
-        return
-    }
-    let size: [f64; 3] = [geometryWidth(box) * 0.5, geometryHeight(box) * 0.5, geometryDepth(box) * 0.5]
-    // Each side lists its u, v and w axes, then the u, v and w directions.
-    let axes: [[u64; 3]; 6] = [[2,1,0], [2,1,0], [0,2,1], [0,2,1], [0,1,2], [0,1,2]]
-    let signs: [[f64; 3]; 6] = [
-        [-1.0,-1.0,1.0], [1.0,-1.0,-1.0], [1.0,1.0,1.0], [1.0,-1.0,-1.0], [1.0,-1.0,1.0], [-1.0,-1.0,-1.0]
-    ]
-    for side: u64 in 0..6 {
-        for corner: u64 in 0..4 {
-            let x = if corner % 2 == 0 { -1.0 } else { 1.0 }
-            let y = if corner < 2 { -1.0 } else { 1.0 }
-            let p: [f64; 3] = [0.0, 0.0, 0.0]
-            p[axes[side][0]] = x * signs[side][0]
-            p[axes[side][1]] = y * signs[side][1]
-            p[axes[side][2]] = signs[side][2]
-            for i: u64 in 0..3 { push(mut vertices, p[i] * size[i]) }
-            for i: u64 in 0..3 { push(mut vertices, if i == axes[side][2] { signs[side][2] } else { 0.0 }) }
+// What the renderer uploads: 6 words for each vertex from `from` to `end`, the position and the normal.
+fn BufferGeometry.vertexWords(geometry: BufferGeometry, from: u64, end: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if geometry.getAttribute("position") is .Some(position) {
+        let normal = geometry.getAttribute("normal")
+        for i: u64 in from..std.num.min(end, position.count().to_u64()) {
+            let at = i.to_f64()
+            for value in [position.getX(at), position.getY(at), position.getZ(at)] { push(mut out, value) }
+            if normal is .Some(n) { for value in [n.getX(at), n.getY(at), n.getZ(at)] { push(mut out, value) } }
+            else { for value in [0.0f64, 0.0, 1.0] { push(mut out, value) } }
         }
     }
-    let quad: [u32; 6] = [0, 2, 1, 2, 3, 1]
-    for side: u32 in 0..6 {
-        for i: u64 in 0..6 { indices.push(side * 4 + quad[i]) }
+    out
+}
+// The indices from `from` to `end`. A geometry without an index draws its vertices in order.
+fn BufferGeometry.indexWords(geometry: BufferGeometry, from: u64, end: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if geometry.getAttribute("position") is .Some(position) {
+        if geometry.getIndex() is .Some(index) {
+            for i: u64 in from..std.num.min(end, index.count().to_u64()) { out.push(index.getX(i.to_f64()).to_u32()) }
+        } else { for i: u64 in from..std.num.min(end, position.count().to_u64()) { out.push(i.to_u32()) } }
     }
+    out
 }
