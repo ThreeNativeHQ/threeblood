@@ -53,7 +53,7 @@ function measured() {
     if (!used.length) return row
     for (const [key] of metrics) row[key] = median(used.map(r => r[key]))
     const fps = used.map(r => r.fps)
-    row.source = (row.early ? 'Early, not final: ' : '') + (used.length > 1 ? `${used.length} runs, FPS ${Math.min(...fps)} to ${Math.max(...fps)}` : '1 run') + `, ${used.at(-1).date}`
+    row.source = (row.early ? 'Early, not final: ' : '') + (used.length > 1 ? `${used.length} runs, FPS ${Math.min(...fps)} to ${Math.max(...fps)}` : '1 run') + `, ${used.at(-1).date}` + (used.at(-1).note ? `, ${used.at(-1).note}` : '')
     return row
   }
 }
