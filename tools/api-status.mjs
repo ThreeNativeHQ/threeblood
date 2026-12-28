@@ -80,7 +80,7 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
   'sin cos abs max min pow sqrt clamp uv positionLocal positionGeometry positionWorld positionView normalLocal normalGeometry normalView normalWorld ' +
   'modelWorldMatrix modelViewMatrix cameraProjectionMatrix cameraViewMatrix cameraPosition instanceIndex vertexIndex time output nodeObject nodeProxy property').split(' '))
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
-const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
+const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|Line|LineSegments|LineLoop|Points|Sprite|\w+Helper|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
   [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
   [/^Renderer$/, 'WebGPURenderer'], [/^(Clipping|Bundle)Group$/, 'Object3D'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
@@ -89,7 +89,7 @@ const MOVED = {
   'Mesh.getVertexAttribute': '014', 'Mesh.getVertexPosition': '014', 'Mesh.updateMorphTargets': '014',
   'InstancedMesh.boundingSphere': '014', 'InstancedMesh.computeBoundingSphere': '014',
   'InstancedMesh.morphTexture': '015', 'InstancedMesh.previousMorphTexture': '015',
-  'Scene.environment': '022', 'Scene.environmentNode': '022', 'Scene.backgroundNode': '022', 'Scene.fog': '023', 'Scene.fogNode': '023',
+  'Scene.environment': '022', 'Scene.environmentNode': '022', 'Scene.backgroundNode': '022', 'Scene.fog': '023', 'Scene.fogNode': '018',
   // PRD-003 has the draw path. The targets, tone mapping and output of a frame are PRD-020.
   'Renderer.setRenderTarget': '020', 'Renderer.getRenderTarget': '020', 'Renderer.getActiveCubeFace': '020', 'Renderer.getActiveMipmapLevel': '020',
   'Renderer.setOutputRenderTarget': '020', 'Renderer.getOutputRenderTarget': '020', 'Renderer.initRenderTarget': '020',
@@ -106,6 +106,10 @@ const MOVED = {
   'Renderer.lighting': '019', 'Renderer.logarithmicDepthBuffer': '018', 'Renderer.highPrecision': '018', 'Renderer.contextNode': '018',
   'Renderer.getPMREMGenerator': '022', 'Renderer.getBackgroundBlurGenerator': '022'
 }
+
+// A node that replaces a part of a material goes into the shader with the other material nodes, in part b of PRD-018.
+const moved = (name, member) => MOVED[name + '.' + member] ??
+  (/^(Line|Points|Sprite)\w*Material$/.test(name) && /(Node|^lights)$/.test(member) && !/^is/.test(member) ? '018' : undefined)
 
 // ---------- inventory ----------
 function inventory(usage) {
@@ -182,7 +186,7 @@ function inventory(usage) {
     }
   }
   return [...groups.values()].flatMap(g => {
-    const members = [...new Set(g.members)].sort(), owner = m => MOVED[g.name + '.' + m] ?? g.prd
+    const members = [...new Set(g.members)].sort(), owner = m => moved(g.name, m) ?? g.prd
     return [...new Set([g.prd, ...members.map(owner)])].map(prd => ({ ...g, prd, members: members.filter(m => owner(m) === prd) }))
   })
 }

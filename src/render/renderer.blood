@@ -207,13 +207,13 @@ priv fn WebGPURenderer.dropTargets(mut r: WebGPURenderer) {
     }
 }
 // The bits of the pipelines that draw to this canvas.
-priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u32 {
+priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u64 {
     (if r.outputColorSpace == LinearSRGBColorSpace { V_LINEAR } else { 0 }) | (if r.samples >= 4 { V_MULTISAMPLE } else { 0 })
         | (if r.stencil { V_STENCIL } else { 0 }) | (if r.depth || r.stencil { 0 } else { V_FLAT })
 }
 priv fn WebGPURenderer.openTargets(mut r: WebGPURenderer, size: [u32; 2]) {
     let bits = r.bits()
-    let now = [size[0], size[1], r.samples, bits | 0x80000000]
+    let now = [size[0], size[1], r.samples, bits.to_u32() | 0x80000000]
     if r.held.targetFor == now { return }
     r.dropTargets()
     r.held.targetFor = now
@@ -354,7 +354,7 @@ priv fn askCasters(mut r: WebGPURenderer, mut f: Frame, scene: Object3D, overrid
                 let now = node.geometry()
                 if now.id != 0 {
                     let g = c.lateGeometry(now, call, true)
-                    let memo = c.choose(node.page, node.slot.to_u64(), item.index, g, material, override, item.clip)
+                    let memo = c.choose(node.page, node.slot.to_u64(), item.index, g, material, override, item.clip, f.fogKind != 0)
                     c.ready(memo.batch)
                     f.shades.push(Shade { view: at, batch: memo.batch, range: c.range(memo.batch), info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), item.info[3]] })
                     for e in node.matrixWorld().get().elements { f.worlds.push(e) }
@@ -389,6 +389,8 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     if !depthMapped(camera) { for col: u64 in 0..4 { projection.elements[col*4+2] = (projection.elements[col*4+2]+projection.elements[col*4+3])*0.5 } }
     let reversed = camera.reversedDepth()
     let view = camera.matrixWorldInverse().get()
+    let inverse = projection
+    let _ = inverse.invert()
     let clip = Matrix4.new()
     clip.multiplyMatrices(projection, view)
     let e = camera.matrixWorld().get().elements
@@ -402,7 +404,10 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         c.calls += 1
         call = c.calls
         f.call = call
+        tsl.cameraProjectionMatrixInverse().setValue(inverse)
+        tsl.cameraWorldMatrix().setValue(camera.matrixWorld().get())
         c.refresh()
+        f.viewport = [r.canvas.width, r.canvas.height]
         f.collect(mut c, scene, camera)
         if lights != scene { f.lightsOf(lights, camera) }
         // r188 draws a lit material black when lighting is off.
@@ -442,7 +447,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
             }
             cacheRef().edit { c =>
                 let g = c.lateGeometry(node.geometry(), call, f.asks && !f.asked)
-                let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override, f.items[at].clip)
+                let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override, f.items[at].clip, f.fogKind != 0)
                 c.ready(memo.batch)
                 f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
                 f.items[at].batch = memo.batch
@@ -472,7 +477,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
 
     if draw { drawPasses(mut r, move f, scene, camera, projection, view, position) }
     else {
-        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode << V_CASCADES)
+        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 })
         cacheRef().edit { c =>
             let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
             for i: u64 in 0..f.runs.len() { let _ = c.pipe(c.keyOf(f, i, if i < picture { f.lights.depthState() } else { state })) }
@@ -486,7 +491,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     let reversed = camera.reversedDepth()
     let size = r.pixels()
     let visible = size[0] != 0 && size[1] != 0
-    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode << V_CASCADES)
+    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 })
     let clear = [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha]
     let force = false
     if hasState(scene, SCENE) && scene.background() is .Some(color) { clear = [color.r(), color.g(), color.b(), 1.0]; force = true }
@@ -515,6 +520,13 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
         c.renders += 1
         if visible {
             if c.nodes is .None { c.nodes = .Some(openShaderNodes()) }
+            if c.nodes is .Some(n) {
+                n.fogColor.setValue(f.fogColor)
+                n.fogParams.setValue(vector4(f.fogParams[0], f.fogParams[1], f.fogParams[2], if f.fogKind == 2 { 1.0 } else { 0.0 }))
+            }
+            tsl.screenDPR().setValue(r.canvas.pixelRatio)
+            tsl.screenSize().setValue(Vector2.new(size[0].to_f64(), size[1].to_f64()))
+            tsl.viewport().setValue(Vector4.new(target.view[0], target.view[1], target.view[2], target.view[3]))
             let lights = c.lightGroup(f, c.renders-1)
             if f.tested != 0 { c.turn = [c.openSight(camera, r.nested, f.call), f.call] }
             let from = 0u64
@@ -532,6 +544,8 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.info.memory = cacheRef().edit { c => InfoMemory { geometries: c.held, programs: (c.pipes.len()*2).to_u32() } }
     r.info.render.drawCalls += f.rules.drawCalls
     r.info.render.triangles += f.rules.triangles
+    r.info.render.lines += f.rules.lines
+    r.info.render.points += f.rules.points
     r.frame = move f
     sceneHook(mut r, scene, camera, false)
 }

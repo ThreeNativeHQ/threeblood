@@ -121,17 +121,29 @@ priv fn push(mut out: Vec<u32>, value: f64) { out.push(value.to_f32().to_bits())
 
 // True when a skinned mesh can take its bones from the attributes.
 fn BufferGeometry.hasSkin(geometry: BufferGeometry) -> bool { geometry.getAttribute("skinIndex") is .Some(_) && geometry.getAttribute("skinWeight") is .Some(_) }
-// What the renderer uploads: 6 words for each vertex from `from` to `end`, the position and the normal. A skinned vertex
-// has 5 more: 4 joint bytes and 4 weights.
+// Words of one vertex: position xyz, normal xyz, then color rgb if the geometry has it, then lineDistance.
+fn BufferGeometry.vertexStride(geometry: BufferGeometry) -> u64 {
+    let t = geometry.type()
+    if t == "LineSegmentsGeometry" || t == "LineGeometry" { return geometry.wideVertexStride() }
+    6 + (if geometry.hasAttribute("color") { 3 } else { 0 }) + (if geometry.hasAttribute("lineDistance") { 1 } else { 0 })
+}
+// What the renderer uploads: the vertex words from `from` to `end`. A skinned vertex has the position, the normal, 4 joint
+// bytes and 4 weights.
 fn BufferGeometry.vertexWords(geometry: BufferGeometry, from: u64, end: u64, skinned: bool) -> Vec<u32> {
+    let t = geometry.type()
+    if t == "LineSegmentsGeometry" || t == "LineGeometry" { return wideLineVertexWords(geometry, from, end) }
     let out: Vec<u32> = []
     if geometry.getAttribute("position") is .Some(position) {
         let normal = geometry.getAttribute("normal")
+        let color = geometry.getAttribute("color")
+        let distance = geometry.getAttribute("lineDistance")
         for i: u64 in from..std.num.min(end, position.count().to_u64()) {
             let at = i.to_f64()
             for value in [position.getX(at), position.getY(at), position.getZ(at)] { push(mut out, value) }
             if normal is .Some(n) { for value in [n.getX(at), n.getY(at), n.getZ(at)] { push(mut out, value) } }
             else { for value in [0.0f64, 0.0, 1.0] { push(mut out, value) } }
+            if !skinned && color is .Some(c) { for value in [c.getX(at), c.getY(at), c.getZ(at)] { push(mut out, value) } }
+            if !skinned && distance is .Some(d) { push(mut out, d.getX(at)) }
             if skinned && geometry.getAttribute("skinIndex") is .Some(joints) && geometry.getAttribute("skinWeight") is .Some(weights) {
                 let word = 0u32
                 for k: u32 in 0..4 {
@@ -149,6 +161,8 @@ fn BufferGeometry.vertexWords(geometry: BufferGeometry, from: u64, end: u64, ski
 }
 // The indices from `from` to `end`. A geometry without an index draws its vertices in order.
 fn BufferGeometry.indexWords(geometry: BufferGeometry, from: u64, end: u64) -> Vec<u32> {
+    let t = geometry.type()
+    if t == "LineSegmentsGeometry" || t == "LineGeometry" { return wideLineIndexWords(geometry, from, end) }
     let out: Vec<u32> = []
     if geometry.getAttribute("position") is .Some(position) {
         if geometry.getIndex() is .Some(index) {

@@ -17,6 +17,7 @@ priv const I_CASTS: u32 = 2
 priv const I_SKINNED: u32 = 4
 priv const I_TRANSPARENT: u32 = 8
 priv const I_USED: u32 = 16
+priv const I_SPRITE: u32 = 64
 // A caster that moves, in place of I_CASTS.
 priv const I_MOVES: u32 = 32
 // A caster with a callback, in place of I_CASTS. Each shadow map has its own state of it.
@@ -42,6 +43,8 @@ priv const I_HOOKS: u32 = 64
     flat: bool = false
     drawCalls: u32 = 0
     triangles: f64 = 0.0
+    lines: f64 = 0.0
+    points: f64 = 0.0
 }
 @derive(std.Default) struct Frame {
     items: Vec<Item> = []
@@ -70,6 +73,12 @@ priv const I_HOOKS: u32 = 64
     tested: u32 = 0
     // The number of the render call.
     call: u32 = 0
+    // Scene fog: 0 none, 1 Fog, 2 FogExp2. The color and [near, far, density] apply to this frame.
+    fogKind: u32 = 0
+    fogColor: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
+    fogParams: [f64; 3] = [1.0, 1000.0, 0.00025]
+    // The logical viewport of this render call, for Line2 resolution.
+    viewport: [f64; 2] = [300.0, 150.0]
     // True when an item has a group order or a render order.
     ordered: bool = false
     rules: Rules = Rules {}
@@ -93,10 +102,20 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     f.bones.clear()
     f.rigs.clear()
     f.lights.clear()
+    f.fogKind = 0
+    if hasState(scene, SCENE) {
+        if scene.fog() is .Some(fog) {
+            f.fogKind = if fog.isFogExp2() { 2 } else { 1 }
+            f.fogColor = fog.color().get()
+            f.fogParams = [fog.near(), fog.far(), fog.density()]
+        }
+    }
     f.ordered = false
     f.tested = 0
     f.rules.drawCalls = 0
     f.rules.triangles = 0.0
+    f.rules.lines = 0.0
+    f.rules.points = 0.0
     let s = nodeStore()
     let root = rootOf(scene)
     if get32(root.page+VERSION+root.slot.to_u64()*4) != get64(s+ORDER_VERSION).to_u32() { orderTree(s, root) }
@@ -128,7 +147,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             f.scopes.push(scope)
             scope = inner
         }
-        if state & MESH != 0 && (shown || state & casters != 0) { f.mesh(mut c, page, i, index, state, scope, override) }
+        if state & (MESH | LINE | POINTS | SPRITE) != 0 && (shown || state & casters != 0) { f.mesh(mut c, page, i, index, state, scope, override) }
         at += 1
     }
 }
@@ -143,6 +162,8 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if geometry.id == 0 { return }
     let material = std.web.load<Material>(page+MATERIAL+i*8)
     if !material.visible() { return }
+    // r188 WebGPU rejects LineLoop; it stays pickable but draws nothing.
+    if state & LINE != 0 && get64(page+PART+i*8) == 2 { return }
     // r188 sorts with the material of the mesh and draws with the override.
     let transparent = material.transparent()
     // renderer.opaque and renderer.transparent do not change the shadow maps.
@@ -150,9 +171,10 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let drawn = f.rules.parts & (if transparent { 2 } else { 1 }) != 0
     if !drawn && !casts { return }
     let g = c.geometry(geometry)
+    if c.geometries[g].wide { extra(nodeAt(index)).edit { e => e.resX = f.viewport[0]; e.resY = f.viewport[1] } }
     // A render callback can fill it.
     if c.geometries[g].count == 0 && state & HOOKED == 0 { return }
-    let memo = c.choose(page, i, index, g, material, override, scope.clip)
+    let memo = c.choose(page, i, index, g, material, override, scope.clip, f.fogKind != 0)
     let variant = memo.variant
     let bone = 0u32
     if variant & V_SKINNED != 0 {
@@ -185,7 +207,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     f.items.push(Item {
         index, batch: memo.batch, clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if !casts { 0 } else if state & HOOKED != 0 { I_HOOKS } else { I_CASTS })
-            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
+            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if variant & V_SPRITE != 0 { I_SPRITE } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
 }
@@ -223,14 +245,14 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let geometry = node.geometry()
     if geometry.id == 0 { f.items[at].layers = 0; return }
     let g = c.lateGeometry(geometry, call)
-    let memo = c.choose(node.page, node.slot.to_u64(), f.items[at].index, g, node.material(), override, f.items[at].clip)
+    let memo = c.choose(node.page, node.slot.to_u64(), f.items[at].index, g, node.material(), override, f.items[at].clip, f.fogKind != 0)
     c.ready(memo.batch)
     f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
     f.items[at].batch = memo.batch
     f.reshape(at, c.geometries[g].edit)
 }
 // The batch and the material number of a mesh. `g` is the place of its geometry in the cache.
-@inline fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32) -> Memo {
+@inline fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32, fog: bool) -> Memo {
     let material = source
     let state = get32(page+STATE+i*4)
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
@@ -244,23 +266,47 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let alone = (if own { HOOKED } else { 0 }) | (state & OCCLUSION)
     // A shadow map uses the material of the mesh, also with an override. A variance map also draws the receivers.
     let side: u32 = if state & (CAST_SHADOW | RECEIVE_SHADOW) == 0 { 0 } else if source.shadowSide() is .Some(value) { value | SHADOW_SIDE } else { source.side() }
+    let geom = c.geometries[g]
+    let kind = matKindOf(material)
+    if state & LINE != 0 {
+        if get64(page+PART+i*8) == 1 { variant |= V_LINE_LIST } else { variant |= V_LINE_STRIP }
+    }
+    if state & POINTS != 0 { variant |= V_POINTS }
+    if state & MESH != 0 && !geom.wide && material.wireframe() { variant |= V_WIRE | V_LINE_LIST }
+    if state & SPRITE != 0 { variant |= V_SPRITE }
+    if geom.wide { variant |= V_WIDE }
+    if kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || ((kind == K_LINE2_NODE_MATERIAL || state & (LINE | MESH) != 0) && material.dashed()) {
+        if kind == K_LINE2_NODE_MATERIAL || state & LINE != 0 { variant |= V_DASH }
+    }
+    if (state & (POINTS | SPRITE) != 0) && !material.sizeAttenuation() { variant |= V_NO_ATTEN }
+    if geom.colored && material.vertexColors() { variant |= V_VERTEX_COLOR }
+    if geom.wide {
+        if geom.colored { variant |= V_WIDE_COLOR }
+        if material.alphaToCoverage() { variant |= V_A2C }
+        if material.worldUnits() { variant |= V_WIDE_WORLD }
+    } else {
+        if geom.colored { variant |= V_GEOM_COLOR }
+        if geom.hasDist { variant |= V_GEOM_DIST }
+    }
+    if fog && material.fog() { variant |= V_FOG }
+    if material.alphaTest() > 0.0 { variant |= V_ALPHA_TEST }
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
-    } else if c.geometries[g].pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
+    } else if geom.pooled && variant & (V_SKINNED | V_WIRE) == 0 { variant |= V_POOLED }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
-    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == c.geometries[g].length && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side { return memo }
+    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == geom.length && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side { return memo }
     let number = if own { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || alone != 0 { index+1 } else { 0 }, clip, side }
+    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | geom.length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || alone != 0 { index+1 } else { 0 }, clip, side }
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
     else {
         c.batches.push(Batch { key, geometry })
         c.numbers.insert(key, batch)
     }
-    c.memos[k] = Memo { material, geometry: geometry.id, length: c.geometries[g].length, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number }
+    c.memos[k] = Memo { material, geometry: geometry.id, length: geom.length, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number }
     c.memos[k]
 }
 // One palette for each skeleton: the meshes of a skeleton share its rows, but not a mesh with its own bind matrices.
@@ -425,13 +471,20 @@ fn Frame.sortWith(mut f: Frame, list: Vec<Draw>, method: fn(RenderItem, RenderIt
 }
 fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
     let table = get64(nodeStore()+TABLE)
+    let sprite = 0u64
     for k: u64 in 0..f.items.len() {
         let flags = f.items[k].flags
         if flags & I_USED == 0 { continue }
         let index = f.items[k].index
         let world = if flags & I_SKINNED != 0 { 0 } else { pageOf(table, index)+WORLD+(index & 1023).to_u64()*128 }
+        if flags & I_SPRITE != 0 {
+            if sprite == 0 { sprite = std.web.cells<f64>(16) }
+            spriteRow(world, nodeAt(index), sprite)
+            world = sprite
+        }
         c.syncRow(index, world, f.items[k].info)
     }
+    std.web.drop(sprite)
     // The casters with a callback have rows after those of all nodes.
     let first = get64(nodeStore()+USED)
     for k: u64 in 0..f.shades.len() {
@@ -465,27 +518,27 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
 @derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64 }
 
 // r188 draws the other side of a material in a shadow map, and the side of the material in a variance map.
-priv fn shadowFaces(side: u32, vsm: bool) -> u32 {
+priv fn shadowFaces(side: u32, vsm: bool) -> u64 {
     if side & 3 == three.DoubleSide { V_BOTH } else if (side & 3 == three.FrontSide) == (vsm || side & SHADOW_SIDE != 0) { V_FRONT } else { 0 }
 }
 // The pipeline key of a run.
-fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u32) -> u32 {
+fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
     let batch = c.batches[f.runs[run].batch.to_u64()].key
     let variant = batch.variant
     if batch.clip != 0 {
         let clip = f.clips[(batch.clip-1).to_u64()]
         let pass = if state & V_DEPTH != 0 { 1u64 } else { 0u64 }
-        variant |= (clip.union[pass] << V_UNION) | (clip.inter[pass] << V_INTERSECTION)
+        variant |= (clip.union[pass].to_u64() << V_UNION) | (clip.inter[pass].to_u64() << V_INTERSECTION)
     }
     // A shadow map needs no color, and only a mesh that receives shadows reads them.
     if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_SKINNED | V_POOLED | V_CLIPPED)) }
     let key = state | variant
-    if key & V_RECEIVE == 0 { key &= ~(7u32 << V_CASCADES) }
+    if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
     key
 }
 // Uploads what the runs of a pass need. All passes prepare before the first one draws: a write between two passes would
 // split the submit.
-fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u32) {
+fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u64) {
     let pass = c.passes
     c.passes += 1
     let last: u32 = 0xffffffff
@@ -512,7 +565,13 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
         // r188 counts one draw for each object.
         let count = if call.instances != 0 { nodeAt(b.key.node-1).count() } else { f.runs[i].count }
         f.rules.drawCalls += if call.instances != 0 { 1 } else { count }
-        f.rules.triangles += (f.runs[i].range[1]/3*count).to_f64()
+        let vertices = f.runs[i].range[1].to_f64()
+        let times = count.to_f64()
+        if key & V_WIRE != 0 { f.rules.triangles += vertices*2.0/3.0*times }
+        else if key & V_LINE_LIST != 0 { f.rules.lines += vertices/2.0*times }
+        else if key & V_LINE_STRIP != 0 { f.rules.lines += (vertices-1.0)*times }
+        else if key & V_POINTS != 0 { f.rules.points += vertices*times }
+        else { f.rules.triangles += std.f64.floor(vertices/3.0)*times }
     }
 }
 // All attachments keep their content, because a later render() without autoClear continues it.
@@ -551,6 +610,7 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
     let pipeline: u32 = 0xffffffff
     let view: u32 = 0
     let geometry: u32 = 0
+    let list: u32 = 0
     let ordered = false
     for i: u64 in from..end {
         let run = f.runs[i]
@@ -577,13 +637,17 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         if b.vertices.id != geometry {
             geometry = b.vertices.id
             gpu.setVertexBuffer(1, b.vertices)
-            gpu.setIndexBuffer(b.indices)
         }
+        // A triangle has three edges, so six indices.
+        let wire = colors && b.key.variant & V_WIRE != 0
+        let indices = if wire { b.wires } else { b.indices }
+        let times = if wire { 2u32 } else { 1u32 }
+        if indices.id != list { list = indices.id; gpu.setIndexBuffer(indices) }
         if instanced {
             gpu.setVertexBuffer(2, gpu.Buffer { id: (call.instances & 0xffffffff).to_u32() })
             if b.key.variant & V_COLOR != 0 && colors { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
-            gpu.drawIndexed(run.range[1], nodeAt(b.key.node-1).count(), run.range[0])
-        } else { gpu.drawIndexed(run.range[1], run.count, run.range[0], 0, run.start) }
+            gpu.drawIndexed(run.range[1]*times, nodeAt(b.key.node-1).count(), run.range[0]*times)
+        } else { gpu.drawIndexed(run.range[1]*times, run.count, run.range[0]*times, 0, run.start) }
         if asks is .Some(_) { gpu.endOcclusionQuery() }
     }
     end

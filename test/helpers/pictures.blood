@@ -1,0 +1,200 @@
+// The picture cases of test/helpers/pictures.mjs. Each case is one app with two frames.
+namespace helpers_test
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, mover: three.Object3D, helper: Option<three.Object3D> = .None, kind: u32, frames: u32 = 0, drawn: [f64; 3] = [0.0; 3] }
+
+fn wave(count: u32, lift: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i: u32 in 0..count {
+        let x = i.to_f64()/(count-1).to_f64()*2.0-1.0
+        out.push((x*2.5).to_f32())
+        out.push((std.f64.sin(x*6.0)*0.8+lift).to_f32())
+        out.push((std.f64.cos(x*4.0)*0.6).to_f32())
+    }
+    out
+}
+fn rainbow(count: u32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i: u32 in 0..count {
+        let x = i.to_f64()/(count-1).to_f64()
+        out.push(x.to_f32())
+        out.push((1.0-x).to_f32())
+        out.push(0.5f32)
+    }
+    out
+}
+fn shape(count: u32, lift: f64) -> three.BufferGeometry {
+    let g = three.BufferGeometry.new()
+    g.setAttribute("position", three.Float32BufferAttribute.new(wave(count, lift), 3))
+    g.setAttribute("color", three.Float32BufferAttribute.new(rainbow(count), 3))
+    g
+}
+fn wideLine(material: three.Material, lift: f64) -> three.Object3D {
+    let line = three.Line2.new(three.LineGeometry.new().setPositions(wave(24, lift)).setColors(rainbow(24)), material)
+    line.computeLineDistances()
+    line
+}
+fn sprite(material: three.Material, x: f64, y: f64, z: f64) -> three.Object3D {
+    let s = three.Sprite.new(material)
+    s.position.set(x, y, z)
+    s
+}
+fn fill(kind: u32, scene: three.Object3D, camera: three.Object3D) -> Option<three.Object3D> {
+    let box = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(.{ color: 0x335577 }))
+    box.position.set(0.3, -0.4, -0.8)
+    scene.add(box)
+    if kind == 0 {
+        scene.add(three.Line.new(shape(40, 0.6), three.LineBasicMaterial.new(.{ color: 0xffcc33 })))
+        scene.add(three.LineSegments.new(shape(40, 0.0), three.LineBasicMaterial.new(.{ vertexColors: true })))
+        scene.add(three.Line.new(shape(12, -0.7), three.LineBasicMaterial.new(.{ color: 0xff3366, transparent: true, opacity: 0.4 })))
+    } else if kind == 1 {
+        for i: u32 in 0..3 {
+            let material = three.LineDashedMaterial.new(.{ color: 0xffffff, dashSize: 0.2, gapSize: 0.1, scale: 1.0+i.to_f64(), vertexColors: i == 1 })
+            let line = if i == 2 { three.LineSegments.new(shape(40, -0.6), material) } else { three.Line.new(shape(40, 0.8-i.to_f64()*0.7), material) }
+            line.computeLineDistances()
+            scene.add(line)
+        }
+    } else if kind == 2 {
+        scene.add(wideLine(three.Line2NodeMaterial.new(.{ color: 0x33ccff, linewidth: 6 }), 0.7))
+        scene.add(wideLine(three.Line2NodeMaterial.new(.{ vertexColors: true, linewidth: 12 }), -0.4))
+    } else if kind == 3 {
+        scene.add(wideLine(three.Line2NodeMaterial.new(.{ color: 0x33ccff, linewidth: 0.15, worldUnits: true }), 0.7))
+        scene.add(wideLine(three.Line2NodeMaterial.new(.{ vertexColors: true, linewidth: 0.3, worldUnits: true }), -0.4))
+    } else if kind == 4 {
+        scene.add(wideLine(three.Line2NodeMaterial.new(.{ color: 0xffaa22, linewidth: 8, dashed: true, dashSize: 0.3, gapSize: 0.15 }), 0.7))
+        scene.add(wideLine(three.Line2NodeMaterial.new(.{ vertexColors: true, linewidth: 0.2, worldUnits: true, dashed: true, dashSize: 0.3, gapSize: 0.2, dashOffset: 0.1 }), -0.4))
+    } else if kind == 5 {
+        let pairs: Vec<f32> = [-2.0f32, 1.0, 0.0, 2.0, 1.2, -1.0, -2.0, -1.0, 0.0, 1.5, -0.6, 7.0, 0.0, -1.5, 0.5, 0.0, 1.5, 0.5]
+        scene.add(three.LineSegments2.new(three.LineSegmentsGeometry.new().setPositions(pairs), three.Line2NodeMaterial.new(.{ color: 0x88ff44, linewidth: 10 })))
+    } else if kind == 6 {
+        scene.add(three.Points.new(shape(200, 0.5), three.PointsMaterial.new(.{ color: 0xffffff })))
+        scene.add(three.Points.new(shape(300, -0.5), three.PointsMaterial.new(.{ vertexColors: true })))
+    } else if kind == 7 {
+        scene.add(sprite(three.SpriteMaterial.new(.{ color: 0xff5533 }), -1.2, 0.8, 0.0))
+        let turned = sprite(three.SpriteMaterial.new(.{ color: 0x55ff33, rotation: 0.6 }), 1.0, 0.6, -0.5)
+        turned.center.set(0.1, 0.8)
+        turned.scale.set(1.4, 0.7, 1)
+        scene.add(turned)
+        let fixed = sprite(three.SpriteMaterial.new(.{ color: 0x3355ff, sizeAttenuation: false, transparent: true, opacity: 0.5 }), 0.2, -0.9, 1.0)
+        fixed.scale.set(0.2, 0.3, 1)
+        scene.add(fixed)
+        // Three sprites with one material and three centers draw in one batch.
+        let shared = three.SpriteMaterial.new(.{ color: 0xeeee44 })
+        for i: u32 in 0..3 {
+            let s = sprite(shared, -1.5+i.to_f64()*0.3, -1.0, 0.0)
+            s.center.set(i.to_f64()*0.5, 1.0-i.to_f64()*0.5)
+            s.scale.setScalar(0.4)
+            scene.add(s)
+        }
+    } else if kind == 8 {
+        scene.add(three.GridHelper.new(6, 12), three.AxesHelper.new(2), three.PolarGridHelper.new(1.5, 8, 4, 32, 0xff8800, 0x0088ff))
+    } else if kind == 9 {
+        let to = three.Vector3.new(1, 1, 0.3)
+        to.normalize()
+        scene.add(three.ArrowHelper.new(to, three.Vector3.new(-1, -0.5, 0), 2, 0x00ffcc, 0.5, 0.3))
+        scene.add(three.Box3Helper.new(three.Box3.new(three.Vector3.new(-2, -1, -1), three.Vector3.new(-1, 1.5, 0)), 0xff00ff))
+        scene.add(three.PlaneHelper.new(three.Plane.new(to, 0.4), 2, 0xffff00))
+        let helper = three.BoxHelper.new(box)
+        scene.add(helper)
+        return .Some(helper)
+    } else if kind == 10 {
+        let sun = three.DirectionalLight.new(0xffeecc, 2)
+        let bulb = three.PointLight.new(0x88ff88)
+        let sky = three.HemisphereLight.new(0x3366ff, 0x884400)
+        let spot = three.SpotLight.new(0xff8800, 1, 2.5, 0.5)
+        sun.position.set(-1.5, 1.5, 0.5)
+        bulb.position.set(1.5, 1, 0)
+        sky.position.set(-1, -1, 0.5)
+        spot.position.set(1.5, -1.2, 1)
+        scene.add(sun, bulb, sky, spot)
+        scene.add(three.DirectionalLightHelper.new(sun, 0.4), three.PointLightHelper.new(bulb, 0.4), three.HemisphereLightHelper.new(sky, 0.5), three.SpotLightHelper.new(spot))
+    } else if kind == 11 {
+        let eye = three.PerspectiveCamera.new(40, 1.4, 0.5, 2.5)
+        eye.position.set(-1, 0.5, 1)
+        eye.lookAt(1, 0, -1)
+        scene.add(eye)
+        scene.add(three.CameraHelper.new(eye))
+        let hip = three.Bone.new()
+        let knee = three.Bone.new()
+        let foot = three.Bone.new()
+        hip.position.set(1.5, -1, 0)
+        knee.position.y = 1
+        foot.position.set(-0.4, 0.8, 0)
+        hip.add(knee)
+        knee.add(foot)
+        scene.add(hip)
+        scene.add(three.SkeletonHelper.new(hip))
+    } else if kind == 14 {
+        box.material.wireframe = true
+        let ball = three.Mesh.new(three.SphereGeometry.new(0.8, 12, 8), three.MeshBasicMaterial.new(.{ color: 0xffcc66, wireframe: true }))
+        ball.position.x = -1.2
+        ball.geometry.setDrawRange(30, 150)
+        let many = three.InstancedMesh.new(three.BoxGeometry.new(0.4, 0.4, 0.4), three.MeshBasicMaterial.new(.{ color: 0x66ff99, wireframe: true }), 3)
+        let place = three.Matrix4.new()
+        for i: u32 in 0..3 { many.setMatrixAt(i, place.makeTranslation(i.to_f64()*0.7-0.5, 1.1, 0)) }
+        scene.add(ball, many)
+    } else {
+        // Fog on each kind of object.
+        scene.fog = if kind == 12 { three.Fog.new(0x204060, 3, 7) } else { three.FogExp2.new(0x204060, 0.2) }
+        for i: u32 in 0..5 {
+            let far = three.Mesh.new(three.BoxGeometry.new(0.6, 0.6, 0.6), three.MeshBasicMaterial.new(.{ color: 0xff8844, fog: i != 2 }))
+            far.position.set(i.to_f64()*0.8-1.6, 0.9, 1.0-i.to_f64()*1.2)
+            scene.add(far)
+        }
+        scene.add(three.Line.new(shape(40, 0.0), three.LineBasicMaterial.new(.{ color: 0xffffff })))
+        scene.add(wideLine(three.Line2NodeMaterial.new(.{ color: 0x33ccff, linewidth: 8 }), -0.6))
+        scene.add(sprite(three.SpriteMaterial.new(.{ color: 0x55ff33 }), 1.4, -1.0, -1.0))
+        scene.add(three.Points.new(shape(200, -1.2), three.PointsMaterial.new(.{ color: 0xffffff })))
+        scene.add(three.GridHelper.new(8, 8))
+    }
+    .None
+}
+fn openPicture(kind: u32) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(256, 256)
+    renderer.setClearColor(0x101820, 1)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50, 1, 0.1, 60)
+    camera.position.set(1, 1.2, 4.5)
+    camera.lookAt(0, 0, 0)
+    let helper = fill(kind, scene, camera)
+    App { renderer, scene, camera, mover: scene.children[0], helper, kind }
+}
+fn step(mut app: App) {
+    if app.frames == 1 {
+        app.camera.position.set(-1.5, 0.6, 4)
+        app.camera.lookAt(0, 0, 0)
+        app.mover.position.y = 0.5
+        app.mover.rotation.y = 0.7
+        for node in app.scene.children { if node.isSprite || node.isLight || node.isBone { node.position.x += 0.3 } }
+        if app.helper is .Some(helper) { helper.update() }
+    }
+    app.frames += 1
+    app.renderer.render(app.scene, app.camera)
+}
+
+@export("make")
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
+@export("step")
+pub fn stepApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        step(mut a)
+        // The end of the frame resets the counts.
+        a.drawn = [a.renderer.info.render.triangles, a.renderer.info.render.lines, a.renderer.info.render.points]
+        a.renderer.flush(mut out)
+    } }
+}
+// The triangles, lines and points of the last frame.
+@export("drawn")
+pub fn drawnParts(app: u64, mut out: [f64]) {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => for i: u64 in 0..3 { out[i] = a.drawn[i] } } }
+}
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        let app = std.web.Ref.from_id<App>(app)
+        let count = app.edit { a => a.renderer.dispose(); a.renderer.flush(mut out) }
+        app.free()
+        count
+    }
+}

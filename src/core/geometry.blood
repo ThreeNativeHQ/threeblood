@@ -49,7 +49,7 @@ priv struct GeometryState {
 }
 
 // id is the r188 readonly id. The slot is the place of its row in the renderer cache.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct BufferGeometry {
     priv ptr: u64 = 0
     priv generation: u32 = 0
@@ -589,7 +589,13 @@ pub fn BufferGeometry.computeBoundingBox(g: BufferGeometry) {
     let morphList = morphs.get_cloned_str("position") ?? Vec.new()
     let relative = g.morphTargetsRelative()
     let box = Box3.new()
-    if position is .Some(pos) {
+    let kind = g.type()
+    if kind == "LineSegmentsGeometry" || kind == "LineGeometry" {
+        let start = g.getAttribute("instanceStart")
+        let finish = g.getAttribute("instanceEnd")
+        if start is .Some(a) { boxExpandAttribute(mut box, a) }
+        if finish is .Some(a) { boxExpandAttribute(mut box, a) }
+    } else if position is .Some(pos) {
         boxExpandAttribute(mut box, pos)
         expandByMorphs(mut box, morphList, relative)
     } else if geometryData(g) != 0 { box = loadedBox(g) }
@@ -617,7 +623,31 @@ priv fn measureSphere(g: BufferGeometry) {
         .Some(s) => copySphere(s),
         .None => BoundingSphere.new(),
     }
-    if position is .Some(pos) {
+    let sphereKind = g.type()
+    if sphereKind == "LineSegmentsGeometry" || sphereKind == "LineGeometry" {
+        let start = g.getAttribute("instanceStart")
+        let finish = g.getAttribute("instanceEnd")
+        let box = Box3.new()
+        if start is .Some(a) { boxExpandAttribute(mut box, a) }
+        if finish is .Some(a) { boxExpandAttribute(mut box, a) }
+        let center = boxCenter(box)
+        let maxRadiusSq = 0.0
+        for attr in [start, finish] {
+            if attr is .Some(a) {
+                let count = a.count().to_u64()
+                for i: u64 in 0..count {
+                    let idx = i.to_f64()
+                    let dx = a.getX(idx) - center.x
+                    let dy = a.getY(idx) - center.y
+                    let dz = a.getZ(idx) - center.z
+                    let d = dx*dx + dy*dy + dz*dz
+                    if d > maxRadiusSq { maxRadiusSq = d }
+                }
+            }
+        }
+        sphere.center = center
+        sphere.radius = std.f64.sqrt(maxRadiusSq)
+    } else if position is .Some(pos) {
         let box = Box3.new()
         boxExpandAttribute(mut box, pos)
         expandByMorphs(mut box, morphList, relative)
@@ -973,6 +1003,17 @@ priv fn makeRotationZ(theta: f64) -> Matrix4 {
 
 pub fn BufferGeometry.applyMatrix4(g: BufferGeometry, matrix: Matrix4) -> BufferGeometry {
     if g.ptr == 0 { return g }
+    let kind = g.type()
+    if kind == "LineSegmentsGeometry" || kind == "LineGeometry" {
+        for name in ["instanceStart", "instanceEnd"] {
+            let attr = borrowAttribute(g, name)
+            if attr is .Some(a) { let _ = a.applyMatrix4(matrix); let _ = a.setNeedsUpdate(true) }
+        }
+        if g.boundingBox() is .Some(_) { BufferGeometry.computeBoundingBox(g) }
+        if g.boundingSphere() is .Some(_) { BufferGeometry.computeBoundingSphere(g) }
+        geomEdit(g) { s => s.transformed = true }
+        return g
+    }
     let position = borrowAttribute(g, "position")
     if position is .Some(attr) {
         let _ = attr.applyMatrix4(matrix)
@@ -1045,6 +1086,17 @@ pub fn BufferGeometry.center(g: BufferGeometry) -> BufferGeometry {
 
 pub fn BufferGeometry.setFromPoints(g: BufferGeometry, points: [Vector3]) -> BufferGeometry {
     if g.ptr == 0 { return g }
+    if g.type() == "LineGeometry" {
+        if points.len < 2 { return g }
+        let pairs: Vec<f32> = Vec.with_capacity<f32>((points.len-1)*6)
+        for i: u64 in 0..points.len-1 {
+            let a = points[i]
+            let b = points[i+1]
+            pairs.push(a.x.to_f32()); pairs.push(a.y.to_f32()); pairs.push((if a.z != a.z { 0.0 } else { a.z }).to_f32())
+            pairs.push(b.x.to_f32()); pairs.push(b.y.to_f32()); pairs.push((if b.z != b.z { 0.0 } else { b.z }).to_f32())
+        }
+        return BufferGeometry.setPositions(g, move pairs)
+    }
     if borrowAttribute(g, "position") is .None {
         let values: Vec<f32> = Vec.with_capacity(points.len * 3)
         for p in points {
