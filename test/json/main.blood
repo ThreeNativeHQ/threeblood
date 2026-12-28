@@ -1,0 +1,882 @@
+// The JSON loaders and Material.toJSON / Material.fromJSON of PRD-006 part c, compared with r188
+// by test/json.mjs. Every answer leaves as JSON text in an f64 out array: [status, len, bytes...].
+namespace json_test
+pub fn root() {}
+
+priv fn bytesText(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+priv fn parseJson(s: str) -> std.json.Value { try { std.json.Value.parse(s)? } catch { _ => std.json.Value.Null } }
+priv fn putText(mut out: [f64], status: f64, s: str) -> u64 {
+    out[0] = status
+    out[1] = s.len().to_f64()
+    for i: u64 in 0..s.len { out[2+i] = s.byte(i).to_f64() }
+    2 + s.len
+}
+priv fn putValue(mut out: [f64], v: std.json.Value) -> u64 { putText(mut out, 1.0, std.json.Value.encode(v)) }
+priv fn putError(mut out: [f64], msg: str) -> u64 { putText(mut out, 0.0, msg) }
+
+priv fn openKind(kind: u32) -> three.Material {
+    if kind == 0 { return three.Material.new() }
+    if kind == 1 { return three.NodeMaterial.new() }
+    if kind == 2 { return three.MeshBasicMaterial.new() }
+    if kind == 3 { return three.MeshBasicNodeMaterial.new() }
+    if kind == 4 { return three.MeshStandardMaterial.new() }
+    if kind == 5 { return three.MeshStandardNodeMaterial.new() }
+    if kind == 6 { return three.MeshPhongMaterial.new() }
+    if kind == 7 { return three.MeshPhongNodeMaterial.new() }
+    if kind == 8 { return three.MeshPhysicalMaterial.new() }
+    if kind == 9 { return three.MeshPhysicalNodeMaterial.new() }
+    if kind == 10 { return three.MeshLambertMaterial.new() }
+    if kind == 11 { return three.MeshLambertNodeMaterial.new() }
+    if kind == 12 { return three.MeshToonMaterial.new() }
+    if kind == 13 { return three.MeshToonNodeMaterial.new() }
+    if kind == 14 { return three.MeshNormalMaterial.new() }
+    if kind == 15 { return three.MeshNormalNodeMaterial.new() }
+    if kind == 16 { return three.MeshMatcapMaterial.new() }
+    if kind == 17 { return three.MeshMatcapNodeMaterial.new() }
+    if kind == 18 { return three.MeshDepthMaterial.new() }
+    if kind == 19 { return three.ShadowMaterial.new() }
+    if kind == 20 { return three.ShadowNodeMaterial.new() }
+    if kind == 21 { return three.MeshSSSNodeMaterial.new() }
+    if kind == 22 { return three.VolumeNodeMaterial.new() }
+    if kind == 23 { return three.LineBasicMaterial.new() }
+    if kind == 24 { return three.LineDashedMaterial.new() }
+    if kind == 25 { return three.PointsMaterial.new() }
+    if kind == 26 { return three.SpriteMaterial.new() }
+    if kind == 27 { return three.LineBasicNodeMaterial.new() }
+    if kind == 28 { return three.LineDashedNodeMaterial.new() }
+    if kind == 29 { return three.PointsNodeMaterial.new() }
+    if kind == 30 { return three.SpriteNodeMaterial.new() }
+    if kind == 31 { return three.Line2NodeMaterial.new() }
+    three.Material.new()
+}
+
+// One texture per map field, uuid "<field>-tex".
+priv fn testTextures() -> Map<str, three.Texture> {
+    let map = Map.new<str, three.Texture>()
+    let names: Vec<str> = Vec.new()
+    names.push("map")
+    names.push("matcap")
+    names.push("alphaMap")
+    names.push("bumpMap")
+    names.push("normalMap")
+    names.push("displacementMap")
+    names.push("roughnessMap")
+    names.push("metalnessMap")
+    names.push("emissiveMap")
+    names.push("specularMap")
+    names.push("specularIntensityMap")
+    names.push("specularColorMap")
+    names.push("envMap")
+    names.push("lightMap")
+    names.push("aoMap")
+    names.push("gradientMap")
+    names.push("clearcoatMap")
+    names.push("clearcoatRoughnessMap")
+    names.push("clearcoatNormalMap")
+    names.push("diffuseRoughnessMap")
+    names.push("iridescenceMap")
+    names.push("iridescenceThicknessMap")
+    names.push("transmissionMap")
+    names.push("thicknessMap")
+    names.push("anisotropyMap")
+    names.push("sheenColorMap")
+    names.push("sheenRoughnessMap")
+    for i: u64 in 0..names.len() {
+        let name = names[i]
+        let id = name.concat("-tex")
+        let t = three.Texture.new()
+        t.setUuid(id)
+        t.source().setUuid(id.concat("-src"))
+        map.insert(name.clone(), t)
+    }
+    map
+}
+
+// mode 0: toJSON() of a fresh material; 1: fromJSON(input, textures) then toJSON();
+// 2: fromJSON(input, textures) then toJSON(meta) inside {data, meta}; 3: fromJSON then fromJSON
+// of nothing (the material keeps the loaded values when a second empty JSON is applied).
+@export("materialJSON")
+pub fn materialJSON(kind: u32, mode: u32, bytes: [u8], mut out: [f64]) -> u64 {
+    let m = openKind(kind)
+    if mode == 0 {
+        return putValue(mut out, m.toJSON())
+    }
+    let json = parseJson(bytesText(bytes))
+    m.fromJSON(json, testTextures())
+    if mode == 1 { return putValue(mut out, m.toJSON()) }
+    if mode == 3 {
+        let empty = std.json.object().finish()
+        m.fromJSON(empty, testTextures())
+        return putValue(mut out, m.toJSON())
+    }
+    let meta = std.json.object().finish()
+    putValue(mut out, m.toJSON(.Some(meta)))
+}
+
+@export("materialLoaderParse")
+pub fn materialLoaderParse(bytes: [u8], mut out: [f64]) -> u64 {
+    let loader = three.MaterialLoader.new()
+    three.MaterialLoader.setTextures(loader, testTextures())
+    let json = parseJson(bytesText(bytes))
+    let m = three.MaterialLoader.parse(loader, json)
+    putValue(mut out, m.toJSON())
+}
+
+@export("materialLoaderTextures")
+pub fn materialLoaderTextures(mut out: [f64]) -> u64 {
+    let loader = three.MaterialLoader.new()
+    out[0] = three.MaterialLoader.textures(loader).len().to_f64()
+    let same = three.MaterialLoader.setTextures(loader, testTextures())
+    out[1] = three.MaterialLoader.textures(loader).len().to_f64()
+    out[2] = if same.index == loader.index { 1.0 } else { 0.0 }
+    let replaced = Map.new<str, three.Texture>()
+    let t = three.Texture.new()
+    t.setUuid("only")
+    replaced.insert("only", t)
+    three.MaterialLoader.setTextures(loader, replaced)
+    out[3] = three.MaterialLoader.textures(loader).len().to_f64()
+    out[4] = if three.MaterialLoader.textures(loader).contains_str("only") { 1.0 } else { 0.0 }
+    // A map handed in later does not change the map already copied out of the loader.
+    let snapshot = three.MaterialLoader.textures(loader)
+    three.MaterialLoader.setTextures(loader, Map.new<str, three.Texture>())
+    out[5] = snapshot.len().to_f64()
+    6
+}
+
+@export("materialCreateFromType")
+pub fn materialCreateFromType(bytes: [u8], mut out: [f64]) -> u64 {
+    let m = three.MaterialLoader.createMaterialFromType(bytesText(bytes))
+    putText(mut out, 1.0, m.type())
+}
+
+fn customFactory() -> three.Material {
+    let m = three.MeshBasicMaterial.new()
+    m.setName("custom")
+    m
+}
+@export("materialRegister")
+pub fn materialRegister(mut out: [f64]) -> u64 {
+    three.MaterialLoader.registerMaterial("MyCustom", customFactory)
+    let made = three.MaterialLoader.createMaterialFromType("MyCustom")
+    out[0] = if made.name() == "custom" { 1.0 } else { 0.0 }
+    // A custom material parses through MaterialLoader too.
+    let loader = three.MaterialLoader.new()
+    let json = parseJson("{\"type\":\"MyCustom\",\"name\":\"parsed\"}")
+    let parsed = three.MaterialLoader.parse(loader, json)
+    out[1] = if parsed.name() == "parsed" { 1.0 } else { 0.0 }
+    out[2] = if parsed.type() == "MeshBasicMaterial" { 1.0 } else { 0.0 }
+    out[3] = if parsed.isMeshBasicMaterial() { 1.0 } else { 0.0 }
+    // Registering over a built-in type replaces it.
+    three.MaterialLoader.registerMaterial("SpriteMaterial", customFactory)
+    let replaced = three.MaterialLoader.createMaterialFromType("SpriteMaterial")
+    out[4] = if replaced.name() == "custom" { 1.0 } else { 0.0 }
+    out[5] = if replaced.isMeshBasicMaterial() { 1.0 } else { 0.0 }
+    three.MaterialLoader.registerMaterial("SpriteMaterial", restoreSpriteFactory)
+    6
+}
+priv fn restoreSpriteFactory() -> three.Material { three.SpriteMaterial.new() }
+
+@export("geometryParse")
+pub fn geometryParse(bytes: [u8], mut out: [f64]) -> u64 {
+    let loader = three.BufferGeometryLoader.new()
+    let json = parseJson(bytesText(bytes))
+    let geometry = three.BufferGeometryLoader.parse(loader, json)
+    putText(mut out, 1.0, geometry.toJSON())
+}
+
+// ---------- AnimationLoader ----------
+priv fn jText(v: str) -> std.json.Value { std.json.Value.Str { value: v.clone() } }
+priv fn jNum2(v: f64) -> std.json.Value { std.json.Value.from_f64(v) }
+priv fn jBool2(v: bool) -> std.json.Value { std.json.Value.Bool { value: v } }
+priv fn jNumList(values: Vec<f64>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for i: u64 in 0..values.len() { items.push(jNum2(values[i])) }
+    std.json.Value.List { items }
+}
+priv fn animationTrackValue(track: three.KeyframeTrackJSON) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", jText(track.name))
+    o.push("times", jNumList(track.times))
+    if track.strings.len() > 0 {
+        let items = std.buf.new<std.json.Value>()
+        for i: u64 in 0..track.strings.len() { items.push(jText(track.strings[i])) }
+        o.push("values", std.json.Value.List { items })
+    } else {
+        o.push("values", jNumList(track.values))
+    }
+    o.push("type", jText(track.type))
+    if track.interpolation is .Some(v) { o.push("interpolation", std.json.Value.from_u64(v.to_u64())) }
+    if track.settings is .Some(s) {
+        let so = std.json.object()
+        so.push("inTangents", jNumList(s.inTangents))
+        so.push("outTangents", jNumList(s.outTangents))
+        o.push("settings", so.finish())
+    }
+    o.finish()
+}
+priv fn animationClipValue(clip: three.AnimationClip) -> std.json.Value {
+    let json = clip.toJSON()
+    let o = std.json.object()
+    o.push("name", jText(json.name))
+    o.push("duration", jNum2(json.duration))
+    o.push("uuid", jText(json.uuid))
+    o.push("blendMode", std.json.Value.from_u64(json.blendMode.to_u64()))
+    o.push("userData", parseJson(json.userData))
+    let items = std.buf.new<std.json.Value>()
+    for i: u64 in 0..json.tracks.len() { items.push(animationTrackValue(json.tracks[i])) }
+    o.push("tracks", std.json.Value.List { items })
+    o.finish()
+}
+@export("animationParse")
+pub fn animationParse(bytes: [u8], mut out: [f64]) -> u64 {
+    let loader = three.AnimationLoader.new()
+    let json = parseJson(bytesText(bytes))
+    let clips = three.AnimationLoader.parse(loader, json)
+    let list = std.buf.new<std.json.Value>()
+    for i: u64 in 0..clips.len() { list.push(animationClipValue(clips[i])) }
+    putValue(mut out, std.json.Value.List { items: list })
+}
+
+// ---------- ObjectLoader ----------
+
+priv fn arr2(a: f64, b: f64) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.push(jNum2(a)); items.push(jNum2(b))
+    std.json.Value.List { items }
+}
+priv fn arrNums(values: Vec<f64>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for i: u64 in 0..values.len() { items.push(jNum2(values[i])) }
+    std.json.Value.List { items }
+}
+priv fn arr3(x: f64, y: f64, z: f64) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.push(jNum2(x)); items.push(jNum2(y)); items.push(jNum2(z))
+    std.json.Value.List { items }
+}
+priv fn arr4(a: f64, b: f64, c: f64, d: f64) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.push(jNum2(a)); items.push(jNum2(b)); items.push(jNum2(c)); items.push(jNum2(d))
+    std.json.Value.List { items }
+}
+priv fn vec3Json(v: three.Vector3) -> std.json.Value { arr3(v.x, v.y, v.z) }
+priv fn vec2Json(v: three.Vector2) -> std.json.Value { arr2(v.x, v.y) }
+priv fn eulerJson(e: three.Euler) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.push(jNum2(e.x)); items.push(jNum2(e.y)); items.push(jNum2(e.z)); items.push(jText(e.order))
+    std.json.Value.List { items }
+}
+priv fn quatJson(q: three.Quaternion) -> std.json.Value { arr4(q.x, q.y, q.z, q.w) }
+priv fn rgbJson(c: three.Color) -> std.json.Value { arr3(c.r, c.g, c.b) }
+priv fn colorJson(c: three.ColorRef) -> std.json.Value { rgbJson(c.get()) }
+priv fn matJson(m: three.Matrix4) -> std.json.Value {
+    let dst: [f64; 16] = [0.0; 16]
+    let _ = three.Matrix4.toArray(m, mut dst[0..16])
+    let items = std.buf.new<std.json.Value>()
+    for i: u64 in 0..16u64 { items.push(jNum2(dst[i])) }
+    std.json.Value.List { items }
+}
+priv fn jOptStr(v: Option<str>) -> std.json.Value {
+    if v is .Some(s) { jText(s) } else { std.json.Value.Null }
+}
+priv fn jOptU32(v: Option<u32>) -> std.json.Value {
+    if v is .Some(n) { std.json.Value.from_u64(n.to_u64()) } else { std.json.Value.Null }
+}
+priv fn fieldOf(json: std.json.Value, key: str) -> std.json.Value {
+    if std.json.Value.get_view(json, key) is .Some(v) { return v.to_owned() }
+    std.json.Value.Null
+}
+priv fn jsonItems(json: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    if std.json.Value.get_view(json, key) is .Some(list) {
+        let i: u64 = 0
+        while std.json.Value.at_view(list, i) is .Some(v) { out.push(v.to_owned()); i += 1u64 }
+    }
+    out
+}
+priv fn fieldUuid(item: std.json.Value) -> str {
+    if std.json.Value.get_view(item, "uuid") is .Some(v) {
+        if v.as_str() is .Some(s) { return s }
+    }
+    ""
+}
+
+priv fn textureSummary(t: three.Texture) -> std.json.Value {
+    let o = std.json.object()
+    o.push("uuid", jText(t.uuid()))
+    o.push("name", jText(t.name()))
+    o.push("isCube", jBool2(t.isCubeTexture()))
+    o.push("mapping", std.json.Value.from_u64(t.mapping().to_u64()))
+    o.push("channel", std.json.Value.from_u64(t.channel().to_u64()))
+    o.push("wrapS", std.json.Value.from_u64(t.wrapS().to_u64()))
+    o.push("wrapT", std.json.Value.from_u64(t.wrapT().to_u64()))
+    o.push("magFilter", std.json.Value.from_u64(t.magFilter().to_u64()))
+    o.push("minFilter", std.json.Value.from_u64(t.minFilter().to_u64()))
+    o.push("anisotropy", std.json.Value.from_u64(t.anisotropy().to_u64()))
+    o.push("format", std.json.Value.from_u64(t.format().to_u64()))
+    o.push("type", std.json.Value.from_u64(t.type().to_u64()))
+    o.push("internalFormat", jOptStr(t.internalFormat()))
+    o.push("colorSpace", jText(t.colorSpace()))
+    o.push("flipY", jBool2(t.flipY()))
+    o.push("generateMipmaps", jBool2(t.generateMipmaps()))
+    o.push("mipmapsAutoUpdate", jBool2(t.mipmapsAutoUpdate()))
+    o.push("premultiplyAlpha", jBool2(t.premultiplyAlpha()))
+    o.push("unpackAlignment", std.json.Value.from_u64(t.unpackAlignment().to_u64()))
+    o.push("compareFunction", jOptU32(t.compareFunction()))
+    o.push("normalized", jBool2(t.normalized()))
+    o.push("rotation", jNum2(t.rotation()))
+    let off = t.offset()
+    o.push("offset", arr2(off.x(), off.y()))
+    let rep = t.repeat()
+    o.push("repeat", arr2(rep.x(), rep.y()))
+    let cen = t.center()
+    o.push("center", arr2(cen.x(), cen.y()))
+    o.push("userData", t.userData())
+    o.push("versioned", jBool2(t.version() > 0u32))
+    let img = t.source().data()
+    let oi = std.json.object()
+    oi.push("width", std.json.Value.from_u64(img.width().to_u64()))
+    oi.push("height", std.json.Value.from_u64(img.height().to_u64()))
+    let depth = img.depth()
+    let count: u64 = if depth > 1u32 { depth.to_u64() } else { 1u64 }
+    oi.push("count", std.json.Value.from_u64(count))
+    let bytes = img.data()
+    let bi = std.buf.new<std.json.Value>()
+    for i: u64 in 0..bytes.len() { bi.push(std.json.Value.from_u64((bytes.get(i) ?? 0u8).to_u64())) }
+    oi.push("bytes", std.json.Value.List { items: bi })
+    o.push("image", oi.finish())
+    o.finish()
+}
+
+priv fn attributeSummary(a: three.BufferAttribute) -> std.json.Value {
+    let o = std.json.object()
+    o.push("itemSize", jNum2(a.itemSize()))
+    o.push("count", jNum2(a.count()))
+    o.push("normalized", jBool2(a.normalized()))
+    o.push("name", jText(a.name()))
+    let arr = a.array()
+    let items = std.buf.new<std.json.Value>()
+    let total = arr.len()
+    let n = if total < 24u64 { total } else { 24u64 }
+    for i: u64 in 0..n { items.push(jNum2(arr.get(i.to_f64()))) }
+    o.push("head", std.json.Value.List { items })
+    o.finish()
+}
+
+priv fn geometrySummary(g: three.BufferGeometry) -> std.json.Value {
+    let o = std.json.object()
+    o.push("uuid", jText(g.uuid()))
+    o.push("type", jText(g.type()))
+    o.push("name", jText(g.name()))
+    o.push("instanced", jBool2(g.isInstancedBufferGeometry()))
+    if g.isInstancedBufferGeometry() { o.push("instanceCount", jNum2(g.instanceCount())) }
+    let keys = g.attributes().keys()
+    let klist = std.buf.new<std.json.Value>()
+    let attrObj = std.json.object()
+    for i: u64 in 0..keys.len() {
+        klist.push(jText(keys[i]))
+        if g.getAttribute(keys[i]) is .Some(attr) { attrObj.push(keys[i], attributeSummary(attr)) }
+    }
+    o.push("attributeKeys", std.json.Value.List { items: klist })
+    o.push("attributes", attrObj.finish())
+    if g.index() is .Some(idx) { o.push("index", attributeSummary(idx)) }
+    let groups = g.groups()
+    let glist = std.buf.new<std.json.Value>()
+    for i: u64 in 0..groups.len() {
+        let gr = groups[i]
+        let gi = std.json.object()
+        gi.push("start", jNum2(gr.start)); gi.push("count", jNum2(gr.count)); gi.push("materialIndex", jNum2(gr.materialIndex))
+        glist.push(gi.finish())
+    }
+    o.push("groups", std.json.Value.List { items: glist })
+    o.finish()
+}
+
+priv fn materialSummary(m: three.Material) -> std.json.Value {
+    let o = std.json.object()
+    o.push("uuid", jText(m.uuid()))
+    o.push("type", jText(m.type()))
+    o.push("name", jText(m.name()))
+    o.push("color", rgbJson(m.color().get()))
+    o.finish()
+}
+
+priv fn shapeSummary(s: three.Shape) -> std.json.Value {
+    let o = std.json.object()
+    o.push("uuid", jText(s.uuid()))
+    o.push("type", jText(s.type()))
+    o.push("autoClose", jBool2(s.autoClose()))
+    o.push("arcLengthDivisions", jNum2(s.arcLengthDivisions()))
+    o.push("currentPoint", vec2Json(s.currentPoint()))
+    let curves = s.curves()
+    let clist = std.buf.new<std.json.Value>()
+    for i: u64 in 0..curves.length() { clist.push(jText(curves.at(i).type())) }
+    o.push("curves", std.json.Value.List { items: clist })
+    o.push("holes", std.json.Value.from_u64(s.holes().length()))
+    o.finish()
+}
+
+priv fn skeletonSummary(s: three.Skeleton) -> std.json.Value {
+    let o = std.json.object()
+    o.push("uuid", jText(s.uuid()))
+    let bones = s.bones()
+    let blist = std.buf.new<std.json.Value>()
+    for i: u64 in 0..bones.len() { blist.push(jText(bones[i].uuid())) }
+    o.push("bones", std.json.Value.List { items: blist })
+    let inverses = s.boneInverses()
+    let ilist = std.buf.new<std.json.Value>()
+    for i: u64 in 0..inverses.len() { ilist.push(matJson(inverses[i])) }
+    o.push("boneInverses", std.json.Value.List { items: ilist })
+    o.finish()
+}
+
+priv fn fogSummary(f: three.Fog) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", jText(if f.isFog() { "Fog" } else { "FogExp2" }))
+    o.push("name", jText(f.name()))
+    o.push("color", colorJson(f.color()))
+    if f.isFog() {
+        o.push("near", jNum2(f.near()))
+        o.push("far", jNum2(f.far()))
+    } else {
+        o.push("density", jNum2(f.density()))
+    }
+    o.finish()
+}
+
+priv fn shadowSummary(sh: three.LightShadow, spot: bool) -> std.json.Value {
+    let o = std.json.object()
+    o.push("intensity", jNum2(sh.intensity()))
+    o.push("bias", jNum2(sh.bias()))
+    o.push("normalBias", jNum2(sh.normalBias()))
+    o.push("radius", jNum2(sh.radius()))
+    o.push("autoUpdate", jBool2(sh.autoUpdate()))
+    o.push("blurSamples", std.json.Value.from_u64(sh.blurSamples().to_u64()))
+    if spot {
+        o.push("focus", jNum2(sh.focus()))
+        o.push("aspect", jNum2(sh.aspect()))
+    }
+    let ms = sh.mapSize()
+    o.push("mapSize", arr2(ms.x(), ms.y()))
+    o.push("mapType", std.json.Value.from_u64(sh.mapType().to_u64()))
+    o.push("camera", objectSummary(sh.camera()))
+    o.finish()
+}
+
+priv fn objectSummary(obj: three.Object3D) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", jText(obj.type()))
+    o.push("uuid", jText(obj.uuid()))
+    o.push("name", jText(obj.name()))
+    o.push("castShadow", jBool2(obj.castShadow()))
+    o.push("receiveShadow", jBool2(obj.receiveShadow()))
+    o.push("visible", jBool2(obj.visible()))
+    o.push("frustumCulled", jBool2(obj.frustumCulled()))
+    o.push("renderOrder", jNum2(obj.renderOrder()))
+    o.push("static", jBool2(obj.static()))
+    o.push("matrixAutoUpdate", jBool2(obj.matrixAutoUpdate()))
+    o.push("matrixWorldAutoUpdate", jBool2(obj.matrixWorldAutoUpdate()))
+    o.push("layers", std.json.Value.from_u64(obj.layers().mask().to_u64()))
+    o.push("matrix", matJson(obj.matrix().get()))
+    o.push("up", vec3Json(obj.up().get()))
+    if obj.pivot() is .Some(p) { o.push("pivot", vec3Json(p.get())) }
+    o.push("position", vec3Json(obj.position().get()))
+    o.push("quaternion", quatJson(obj.quaternion().get()))
+    o.push("scale", vec3Json(obj.scale().get()))
+    if obj.morphTargetDictionary() is .Some(d) {
+        let mo = std.json.object()
+        let keys = d.keys()
+        for i: u64 in 0..keys.len() { if d.get_cloned_str(keys[i]) is .Some(n) { mo.push(keys[i], std.json.Value.from_u64(n.to_u64())) } }
+        o.push("morphTargetDictionary", mo.finish())
+    }
+    if obj.morphTargetInfluences() is .Some(infl) { o.push("morphTargetInfluences", arrNums(infl)) }
+    let ud = obj.userData()
+    if ud is .Object { keys, values } {
+        if keys.len() > 0 || values.len() > 0 { o.push("userData", ud) }
+    }
+    let clips = obj.animations()
+    if clips.len() > 0u64 {
+        let list = std.buf.new<std.json.Value>()
+        for i: u64 in 0..clips.len() { list.push(jText(clips[i].uuid())) }
+        o.push("animations", std.json.Value.List { items: list })
+    }
+    if obj.isScene() {
+        if obj.background() is .Some(c) { o.push("background", colorJson(c)) }
+        if obj.backgroundTexture() is .Some(t) { o.push("backgroundTexture", jText(t.uuid())) }
+        if obj.environment() is .Some(t) { o.push("environment", jText(t.uuid())) }
+        if obj.fog() is .Some(f) { o.push("fog", fogSummary(f)) }
+        o.push("backgroundBlurriness", jNum2(obj.backgroundBlurriness()))
+        o.push("backgroundIntensity", jNum2(obj.backgroundIntensity()))
+        o.push("backgroundRotation", eulerJson(obj.backgroundRotation().get()))
+        o.push("environmentIntensity", jNum2(obj.environmentIntensity()))
+        o.push("environmentRotation", eulerJson(obj.environmentRotation().get()))
+    }
+    if obj.isCamera() {
+        if obj.isPerspectiveCamera() {
+            o.push("fov", jNum2(obj.fov()))
+            o.push("aspect", jNum2(obj.aspect()))
+            o.push("focus", jNum2(obj.focus()))
+            o.push("filmGauge", jNum2(obj.filmGauge()))
+            o.push("filmOffset", jNum2(obj.filmOffset()))
+        }
+        if obj.isOrthographicCamera() {
+            o.push("left", jNum2(obj.left()))
+            o.push("right", jNum2(obj.right()))
+            o.push("top", jNum2(obj.top()))
+            o.push("bottom", jNum2(obj.bottom()))
+        }
+        o.push("near", jNum2(obj.near()))
+        o.push("far", jNum2(obj.far()))
+        o.push("zoom", jNum2(obj.zoom()))
+        if obj.view() is .Some(v) {
+            let vo = std.json.object()
+            vo.push("enabled", jBool2(v.enabled))
+            vo.push("fullWidth", jNum2(v.fullWidth))
+            vo.push("fullHeight", jNum2(v.fullHeight))
+            vo.push("offsetX", jNum2(v.offsetX))
+            vo.push("offsetY", jNum2(v.offsetY))
+            vo.push("width", jNum2(v.width))
+            vo.push("height", jNum2(v.height))
+            o.push("view", vo.finish())
+        }
+    }
+    if obj.isLight() {
+        o.push("color", colorJson(obj.color()))
+        o.push("intensity", jNum2(obj.intensity()))
+        if obj.isHemisphereLight() { o.push("groundColor", colorJson(obj.groundColor())) }
+        if obj.isPointLight() || obj.isSpotLight() {
+            o.push("distance", jNum2(obj.distance()))
+            o.push("decay", jNum2(obj.decay()))
+        }
+        if obj.isSpotLight() {
+            o.push("angle", jNum2(obj.angle()))
+            o.push("penumbra", jNum2(obj.penumbra()))
+            o.push("map", jText(if obj.map() is .Some(t) { t.uuid() } else { "none" }))
+        }
+        if obj.isRectAreaLight() {
+            o.push("width", jNum2(obj.width()))
+            o.push("height", jNum2(obj.height()))
+        }
+        if obj.isDirectionalLight() || obj.isSpotLight() {
+            let targetUuid = obj.target().uuid()
+            if obj.getObjectByProperty("uuid", targetUuid) is .Some(_) { o.push("target", jText(targetUuid)) } else { o.push("target", jText("unresolved")) }
+        }
+        if obj.isDirectionalLight() || obj.isSpotLight() || obj.isPointLight() || obj.isSunLight() {
+            o.push("shadow", shadowSummary(obj.shadow(), obj.isSpotLight()))
+        }
+        if obj.isLightProbe() {
+            let sh = obj.sh()
+            let dst: [f64; 27] = [0.0; 27]
+            let _ = three.SphericalHarmonics3.toArray(sh, mut dst[0..27])
+            let items = std.buf.new<std.json.Value>()
+            for i: u64 in 0..27u64 { items.push(jNum2(dst[i])) }
+            o.push("sh", std.json.Value.List { items })
+        }
+    }
+    if obj.isMesh() {
+        o.push("geometry", geometrySummary(obj.geometry()))
+        o.push("material", materialSummary(obj.material()))
+        o.push("count", std.json.Value.from_u64(obj.count().to_u64()))
+        if obj.isInstancedMesh() {
+            let count = obj.count().to_u64()
+            let mats = std.buf.new<std.json.Value>()
+            let marr = obj.instanceMatrix().array()
+            for i: u64 in 0..count*16u64 { mats.push(jNum2(marr.at(i))) }
+            o.push("instanceMatrix", std.json.Value.List { items: mats })
+            if obj.instanceColor() is .Some(ic) {
+                let cols = std.buf.new<std.json.Value>()
+                let carr = ic.array()
+                for i: u64 in 0..count*3u64 { cols.push(jNum2(carr.at(i))) }
+                o.push("instanceColor", std.json.Value.List { items: cols })
+            }
+            if obj.morphTexture() is .Some(mt) { o.push("morphTexture", jText(mt.uuid())) }
+        }
+        if obj.isSkinnedMesh() {
+            o.push("bindMode", jText(obj.bindMode()))
+            o.push("bindMatrix", matJson(obj.bindMatrix().get()))
+            let sk = obj.skeleton()
+            o.push("skeleton", skeletonSummary(sk))
+        }
+    }
+    if obj.isLine() { o.push("geometry", geometrySummary(obj.geometry())) }
+    if obj.isPoints() { o.push("geometry", geometrySummary(obj.geometry())) }
+    if obj.isSprite() {
+        let c = obj.center()
+        o.push("center", arr2(c.x(), c.y()))
+    }
+    if obj.isLOD() {
+        o.push("autoUpdate", jBool2(obj.autoUpdate()))
+        o.push("transition", jBool2(obj.transition()))
+        let levels = obj.levels()
+        let ll = std.buf.new<std.json.Value>()
+        for i: u64 in 0..levels.len() {
+            let level = levels[i]
+            let lo = std.json.object()
+            lo.push("object", jText(level.object.uuid()))
+            lo.push("distance", jNum2(level.distance))
+            lo.push("hysteresis", jNum2(level.hysteresis))
+            ll.push(lo.finish())
+        }
+        o.push("levels", std.json.Value.List { items: ll })
+    }
+    let children = std.buf.new<std.json.Value>()
+    for child in obj.children() { children.push(objectSummary(child)) }
+    o.push("children", std.json.Value.List { items: children })
+    o.finish()
+}
+
+priv fn summaryListFromMap<T>(json: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let _ = json; let _ = key
+    Vec.new<std.json.Value>()
+}
+
+@export("objectParts")
+pub fn objectParts(bytes: [u8], mut out: [f64]) -> u64 {
+    let loader = three.ObjectLoader.new()
+    let json = parseJson(bytesText(bytes))
+    let animationsJson = fieldOf(json, "animations")
+    let shapesJson = fieldOf(json, "shapes")
+    let geometriesJson = fieldOf(json, "geometries")
+    let imagesJson = fieldOf(json, "images")
+    let texturesJson = fieldOf(json, "textures")
+    let materialsJson = fieldOf(json, "materials")
+    let skeletonsJson = fieldOf(json, "skeletons")
+    let objectJson = fieldOf(json, "object")
+    let animations = three.ObjectLoader.parseAnimations(loader, animationsJson)
+    let shapes = three.ObjectLoader.parseShapes(loader, shapesJson)
+    let geometries = three.ObjectLoader.parseGeometries(loader, geometriesJson, shapes)
+    let images = three.ObjectLoader.parseImages(loader, imagesJson, .None)
+    let textures = three.ObjectLoader.parseTextures(loader, texturesJson, images)
+    let materials = three.ObjectLoader.parseMaterials(loader, materialsJson, textures)
+    let object = three.ObjectLoader.parseObject(loader, objectJson, geometries, materials, textures, animations)
+    let skeletons = three.ObjectLoader.parseSkeletons(loader, skeletonsJson, object)
+    three.ObjectLoader.bindSkeletons(loader, object, skeletons)
+    three.ObjectLoader.bindLightTargets(loader, object)
+    let root = std.json.object()
+    root.push("object", objectSummary(object))
+    let shapeList = std.buf.new<std.json.Value>()
+    for item in jsonItems(json, "shapes") {
+        let uuid = fieldUuid(item)
+        if shapes.get_cloned_str(uuid) is .Some(shape) { shapeList.push(shapeSummary(shape)) }
+    }
+    root.push("shapes", std.json.Value.List { items: shapeList })
+    let geometryList = std.buf.new<std.json.Value>()
+    for item in jsonItems(json, "geometries") {
+        let uuid = fieldUuid(item)
+        if geometries.get_cloned_str(uuid) is .Some(g) { geometryList.push(geometrySummary(g)) }
+    }
+    root.push("geometries", std.json.Value.List { items: geometryList })
+    let textureList = std.buf.new<std.json.Value>()
+    for item in jsonItems(json, "textures") {
+        let uuid = fieldUuid(item)
+        if textures.get_cloned_str(uuid) is .Some(t) { textureList.push(textureSummary(t)) }
+    }
+    root.push("textures", std.json.Value.List { items: textureList })
+    let materialList = std.buf.new<std.json.Value>()
+    for item in jsonItems(json, "materials") {
+        let uuid = fieldUuid(item)
+        if materials.get_cloned_str(uuid) is .Some(m) { materialList.push(materialSummary(m)) }
+    }
+    root.push("materials", std.json.Value.List { items: materialList })
+    let animationList = std.buf.new<std.json.Value>()
+    for item in jsonItems(json, "animations") {
+        let uuid = fieldUuid(item)
+        if animations.get_cloned_str(uuid) is .Some(clip) {
+            let ao = std.json.object()
+            ao.push("uuid", jText(clip.uuid()))
+            ao.push("name", jText(clip.name()))
+            ao.push("duration", jNum2(clip.duration()))
+            animationList.push(ao.finish())
+        }
+    }
+    root.push("animations", std.json.Value.List { items: animationList })
+    let skeletonList = std.buf.new<std.json.Value>()
+    for item in jsonItems(json, "skeletons") {
+        let uuid = fieldUuid(item)
+        if skeletons.get_cloned_str(uuid) is .Some(sk) { skeletonList.push(skeletonSummary(sk)) }
+    }
+    root.push("skeletons", std.json.Value.List { items: skeletonList })
+    putValue(mut out, root.finish())
+}
+
+@export("objectParse")
+pub fn objectParse(bytes: [u8], mut out: [f64]) -> u64 {
+    let loader = three.ObjectLoader.new()
+    let json = parseJson(bytesText(bytes))
+    let object = three.ObjectLoader.parse(loader, json)
+    putValue(mut out, objectSummary(object))
+}
+
+priv fn myGenFactory(data: std.json.Value, shapes: Map<str, three.Shape>) -> three.BufferGeometry {
+    let _ = shapes
+    let extra: f64 = if std.json.Value.get_view(data, "extra") is .Some(v) { v.as_f64() ?? 1.0 } else { 1.0 }
+    three.BoxGeometry.new(extra, 1.0, 1.0)
+}
+
+@export("objectRegistered")
+pub fn objectRegistered(bytes: [u8], mut out: [f64]) -> u64 {
+    three.ObjectLoader.registerGeometry("MyGen", myGenFactory)
+    let loader = three.ObjectLoader.new()
+    let json = parseJson(bytesText(bytes))
+    let shapes = three.ObjectLoader.parseShapes(loader, fieldOf(json, "shapes"))
+    let geometries = three.ObjectLoader.parseGeometries(loader, fieldOf(json, "geometries"), shapes)
+    if geometries.get_cloned_str("g-my") is .Some(g) { return putValue(mut out, geometrySummary(g)) }
+    putValue(mut out, std.json.Value.Null)
+}
+
+// ---------- NodeLoader, NodeMaterialLoader, NodeObjectLoader ----------
+
+priv fn makeFiveNode() -> tsl.Node { tsl.uniform(5.0) }
+priv fn makeTwoNode() -> tsl.Node { tsl.uniform(2.0) }
+priv fn makeFloatNode() -> tsl.Node { tsl.float(2.0) }
+priv fn makeNodeMaterial() -> three.Material { three.MeshBasicNodeMaterial.new() }
+priv fn nodeScalar(n: tsl.Node) -> f64 { tsl.Node.value(n).data[0] }
+
+@export("nodeLoaderSummary")
+pub fn nodeLoaderSummary(mut out: [f64]) -> u64 {
+    let manager = three.LoadingManager.new()
+    let withManager = three.NodeLoader.new(.Some(manager))
+    let plain = three.NodeLoader.new()
+    let o = std.json.object()
+    o.push("customManager", jBool2(withManager.manager() == manager))
+    o.push("defaultManager", jBool2(plain.manager() == three.LoadingManager.DefaultLoadingManager()))
+    let textures: Map<str, three.Texture> = Map.new()
+    let tex = three.Texture.new()
+    tex.setUuid("tex-1")
+    textures.insert("t", tex)
+    o.push("setTexturesReturnsLoader", jBool2(three.NodeLoader.setTextures(plain, textures) == plain))
+    let got = three.NodeLoader.textures(plain)
+    let tu = std.json.object()
+    for key in got.keys() {
+        if got.get_cloned_str(key) is .Some(found) { tu.push(key, jText(found.uuid())) }
+    }
+    o.push("textureUuids", tu.finish())
+    let types: Map<str, fn() -> tsl.Node> = Map.new()
+    types.insert("MyNode", makeFiveNode)
+    types.insert("FloatNode", makeFloatNode)
+    o.push("setNodesReturnsLoader", jBool2(three.NodeLoader.setNodes(plain, types) == plain))
+    let reg = three.NodeLoader.nodes(plain)
+    let nk = std.json.object()
+    for key in reg.keys() { nk.push(key, jBool2(true)) }
+    o.push("nodeKeys", nk.finish())
+    let created = std.buf.new<std.json.Value>()
+    created.push(jNum2(nodeScalar(three.NodeLoader.createNodeFromType(plain, "MyNode"))))
+    created.push(jNum2(nodeScalar(three.NodeLoader.createNodeFromType(plain, "FloatNode"))))
+    created.push(jNum2(nodeScalar(three.NodeLoader.createNodeFromType(plain, "Missing"))))
+    o.push("createdValues", std.json.Value.List { items: created })
+    putValue(mut out, o.finish())
+}
+
+@export("nodeMaterialLoaderSummary")
+pub fn nodeMaterialLoaderSummary(mut out: [f64]) -> u64 {
+    let manager = three.LoadingManager.new()
+    let l = three.NodeMaterialLoader.new(.Some(manager))
+    let plain = three.NodeMaterialLoader.new()
+    let o = std.json.object()
+    o.push("customManager", jBool2(l.manager() == manager))
+    o.push("defaultManager", jBool2(plain.manager() == three.LoadingManager.DefaultLoadingManager()))
+    o.push("defaultNodeCount", std.json.Value.from_u64(three.NodeMaterialLoader.nodes(plain).len()))
+    o.push("defaultMaterialCount", std.json.Value.from_u64(three.NodeMaterialLoader.nodeMaterials(plain).len()))
+    let nodes: Map<str, tsl.Node> = Map.new()
+    nodes.insert("n1", tsl.uniform(5.0))
+    nodes.insert("n2", tsl.uniform(2.0))
+    o.push("setNodesReturnsLoader", jBool2(three.NodeMaterialLoader.setNodes(l, nodes) == l))
+    let got = three.NodeMaterialLoader.nodes(l)
+    let nk = std.json.object()
+    let nv = std.json.object()
+    for key in got.keys() {
+        nk.push(key, jBool2(true))
+        if got.get_cloned_str(key) is .Some(node) { nv.push(key, jNum2(nodeScalar(node))) }
+    }
+    o.push("nodeKeys", nk.finish())
+    o.push("nodeValues", nv.finish())
+    let mats: Map<str, fn() -> three.Material> = Map.new()
+    mats.insert("MyNodeMat", makeNodeMaterial)
+    o.push("setNodeMaterialsReturnsLoader", jBool2(three.NodeMaterialLoader.setNodeMaterials(l, mats) == l))
+    let mk = std.json.object()
+    for key in three.NodeMaterialLoader.nodeMaterials(l).keys() { mk.push(key, jBool2(true)) }
+    o.push("materialKeys", mk.finish())
+    let json = parseJson("{\"type\":\"MyNodeMat\",\"uuid\":\"mat-1\",\"name\":\"custom\",\"color\":3368601,\"inputNodes\":{\"colorNode\":\"n1\",\"opacityNode\":\"n2\"}}")
+    let material = three.NodeMaterialLoader.parse(l, json)
+    let mo = std.json.object()
+    mo.push("uuid", jText(material.uuid()))
+    mo.push("name", jText(material.name()))
+    mo.push("type", jText(material.type()))
+    mo.push("color", rgbJson(material.color().get()))
+    mo.push("colorNodeValue", jNum2(if material.colorNode() is .Some(n) { nodeScalar(n) } else { -1.0 }))
+    mo.push("opacityNodeValue", jNum2(if material.opacityNode() is .Some(n) { nodeScalar(n) } else { -1.0 }))
+    o.push("material", mo.finish())
+    let plainJson = parseJson("{\"type\":\"MeshBasicMaterial\",\"uuid\":\"m2\",\"color\":3368601}")
+    let plainMat = three.NodeMaterialLoader.parse(plain, plainJson)
+    let po = std.json.object()
+    po.push("uuid", jText(plainMat.uuid()))
+    po.push("type", jText(plainMat.type()))
+    po.push("color", rgbJson(plainMat.color().get()))
+    o.push("plain", po.finish())
+    putValue(mut out, o.finish())
+}
+
+@export("nodeObjectLoaderSummary")
+pub fn nodeObjectLoaderSummary(bytes: [u8], mut out: [f64]) -> u64 {
+    let manager = three.LoadingManager.new()
+    let l = three.NodeObjectLoader.new(.Some(manager))
+    let plain = three.NodeObjectLoader.new()
+    let o = std.json.object()
+    o.push("customManager", jBool2(l.manager() == manager))
+    o.push("defaultManager", jBool2(plain.manager() == three.LoadingManager.DefaultLoadingManager()))
+    o.push("defaultNodeCount", std.json.Value.from_u64(three.NodeObjectLoader.nodes(plain).len()))
+    o.push("defaultMaterialCount", std.json.Value.from_u64(three.NodeObjectLoader.nodeMaterials(plain).len()))
+    let types: Map<str, fn() -> tsl.Node> = Map.new()
+    types.insert("MyNode", makeFiveNode)
+    o.push("setNodesReturnsLoader", jBool2(three.NodeObjectLoader.setNodes(l, types) == l))
+    let nk = std.json.object()
+    for key in three.NodeObjectLoader.nodes(l).keys() { nk.push(key, jBool2(true)) }
+    o.push("nodeKeys", nk.finish())
+    let mats: Map<str, fn() -> three.Material> = Map.new()
+    mats.insert("MyNodeMat", makeNodeMaterial)
+    o.push("setNodeMaterialsReturnsLoader", jBool2(three.NodeObjectLoader.setNodeMaterials(l, mats) == l))
+    let mk = std.json.object()
+    for key in three.NodeObjectLoader.nodeMaterials(l).keys() { mk.push(key, jBool2(true)) }
+    o.push("materialKeys", mk.finish())
+    let json = parseJson(bytesText(bytes))
+    let root = three.NodeObjectLoader.parse(l, json)
+    let so = std.json.object()
+    so.push("type", jText(root.type()))
+    so.push("uuid", jText(root.uuid()))
+    so.push("name", jText(root.name()))
+    let kids = std.buf.new<std.json.Value>()
+    for child in root.children() {
+        let co = std.json.object()
+        co.push("type", jText(child.type()))
+        co.push("uuid", jText(child.uuid()))
+        co.push("name", jText(child.name()))
+        if child.isMesh() {
+            let m = child.material()
+            let mo = std.json.object()
+            mo.push("uuid", jText(m.uuid()))
+            mo.push("type", jText(m.type()))
+            mo.push("name", jText(m.name()))
+            mo.push("color", rgbJson(m.color().get()))
+            co.push("material", mo.finish())
+            co.push("geometryType", jText(child.geometry().type()))
+        }
+        kids.push(co.finish())
+    }
+    so.push("children", std.json.Value.List { items: kids })
+    o.push("parsed", so.finish())
+    putValue(mut out, o.finish())
+}
+
+@export("audioLoaderSummary")
+pub fn audioLoaderSummary(mut out: [f64]) -> u64 {
+    let manager = three.LoadingManager.new()
+    let l = three.AudioLoader.new(.Some(manager))
+    let plain = three.AudioLoader.new()
+    let o = std.json.object()
+    o.push("customManager", jBool2(l.manager() == manager))
+    o.push("defaultManager", jBool2(plain.manager() == three.LoadingManager.DefaultLoadingManager()))
+    o.push("setPathReturnsLoader", jBool2(l.setPath("textures/") == l))
+    o.push("path", jText(l.path()))
+    putValue(mut out, o.finish())
+}
+

@@ -71,6 +71,7 @@ const NODE_COUNT: u32 = 64
 
 fn matNode(material: Material, index: u32) -> tsl.Node {
     if !matHasExtra(material) { return tsl.NONE }
+    if material.nodeMaterial() is .Some(source) { return matNode(source, index) }
     matExtra(material).edit { e => if index.to_u64() < e.nodes.len() { e.nodes[index.to_u64()] } else { tsl.NONE } }
 }
 priv fn nodeOf(material: Material, index: u32) -> Option<tsl.Node> {
@@ -80,15 +81,26 @@ priv fn nodeOf(material: Material, index: u32) -> Option<tsl.Node> {
 priv fn setNode(material: Material, index: u32, value: Option<tsl.Node>) {
     let node = value ?? tsl.NONE
     if node == tsl.NONE && !matHasExtra(material) { return }
+    // The nodes of an instance have no setter in r188.
+    assert !material.isNodeMaterialInstance()
     matExtra(material).edit { e => {
         while e.nodes.len() <= index.to_u64() { e.nodes.push(tsl.NONE) }
         e.nodes[index.to_u64()] = node
     } }
     matTouch(material)
+    touchInstances(material)
 }
 // All nodes of a material, for its shader and for copy().
-fn matNodes(material: Material) -> Vec<tsl.Node> { if matHasExtra(material) { matExtra(material).edit { e => e.nodes.clone() } } else { [] } }
+fn matNodes(material: Material) -> Vec<tsl.Node> {
+    if material.nodeMaterial() is .Some(source) { return matNodes(source) }
+    if matHasExtra(material) { matExtra(material).edit { e => e.nodes.clone() } } else { [] }
+}
 fn copyNodes(material: Material, source: Material) {
+    if material.nodeMaterial() is .Some(mine) {
+        // An instance takes the node material of another instance, and no nodes of a node material.
+        if source.nodeMaterial() is .Some(other) { if other != mine { joinInstance(material, other) } }
+        return
+    }
     let nodes = matNodes(source)
     for i: u32 in 0..NODE_COUNT { setNode(material, i, if i.to_u64() < nodes.len() { .Some(nodes[i.to_u64()]) } else { .None }) }
 }
