@@ -1,0 +1,124 @@
+// The compute cases of test/compute.mjs. Each one runs the dispatches of a frame and reads one buffer back.
+namespace compute_test
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, kind: u32, nodes: Vec<tsl.Node>, speed: tsl.Node, target: three.ReadbackBuffer, data: three.StorageBufferAttribute, list: tsl.Node, other: three.WebGPURenderer, first: Vec<u32> = [], frames: u32 = 0 }
+
+fn numbers(count: u32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i: u32 in 0..count { out.push(i.to_f32()*0.5) }
+    out
+}
+@export("make")
+pub fn make(kind: u32) -> u64 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(8.0, 8.0)
+    let speed = tsl.uniform(0.25f64)
+    let nodes: Vec<tsl.Node> = []
+    let data = if kind == 1 { three.StorageBufferAttribute.new(numbers(192), 3) } else if kind == 5 { three.StorageInstancedBufferAttribute.new(16u32, 1) } else { three.StorageBufferAttribute.new(numbers(256), 4) }
+    let list = tsl.instancedArray(64u32, "uint")
+    let i = tsl.instanceIndex
+    if kind == 0 || kind == 4 || kind == 6 {
+        let place = tsl.storage(data, "vec4")
+        nodes.push(tsl.compute(tsl.Fn({ _ => place.element(i).assign(place.element(i).mul(1.01f64).add(speed)) }).call(), 64u32))
+    }
+    if kind == 1 {
+        let place = tsl.storage(data, "vec3")
+        nodes.push(tsl.compute(tsl.Fn({ _ => place.element(i).assign(place.element(i).add(speed)) }).call(), 64u32))
+    }
+    if kind == 2 {
+        // Two nodes in one pass: the second one reads what the first one wrote.
+        nodes.push(tsl.compute(tsl.Fn({ _ => list.element(i).assign(list.element(i).add(i).add(1u32)) }).call(), 64u32))
+        nodes.push(tsl.compute(tsl.Fn({ _ => list.element(i).assign(list.element(i).mul(3u32)) }).call(), 32u32))
+    }
+    if kind == 3 { nodes.push(tsl.computeKernel(tsl.Fn({ _ => list.element(i).assign(list.element(i).add(5u32)) }).call(), [8u32])) }
+    if kind == 5 {
+        let count = tsl.storage(data, "uint").toAtomic()
+        let grid: Vec<u32> = [3, 1, 1]
+        let indirect = three.IndirectStorageBufferAttribute.new(grid, 1)
+        nodes.push(tsl.compute(tsl.Fn({ _ => let _ = tsl.atomicAdd(count.element(i), 1u32) }).call(), indirect, [4u32]))
+    }
+    let target = three.ReadbackBuffer.new(1024)
+    target.setName("result")
+    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, nodes, speed, target, data, list, other: three.WebGPURenderer.new() }))
+}
+fn dispatch(mut app: App) {
+    app.frames += 1
+    app.speed.setValue(app.frames.to_f64()*0.125)
+    let nodes = app.nodes.clone()
+    if app.kind == 3 { app.renderer.compute(nodes[0], [2u32, 2u32]) }
+    else if app.kind == 4 {
+        // Two dispatches in a frame, and new content in the middle.
+        app.renderer.compileComputeAsync(nodes)
+        app.renderer.compute(nodes)
+        if app.frames == 3 { app.data.set(numbers(128)) }
+        app.renderer.computeAsync(nodes[0])
+    } else { app.renderer.compute(nodes) }
+    // A second renderer runs the same node on its own copy of the buffer, and goes away.
+    if app.kind == 6 && app.frames < 50 { app.other.compute(nodes) }
+    if app.kind == 6 && app.frames == 50 { app.other.dispose() }
+}
+// A frame with a dispatch. `read` starts a read: 1 for all bytes, 2 for a part. 3 is a frame without a dispatch. 4 waits for the
+// words, and starts the next read with the same readback buffer in the frame in which they arrive.
+@export("draw")
+pub fn draw(app: u64, read: u32, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let again = false
+        if read == 4 {
+            if a.target.buffer() is .Some(got) {
+                a.first = got
+                a.target.release()
+                again = true
+            }
+        }
+        if read < 3 || again { dispatch(mut a) }
+        if read == 1 || again { if a.kind == 2 || a.kind == 3 { a.renderer.getArrayBufferAsync(a.list, a.target) } else { a.renderer.getArrayBufferAsync(a.data, a.target) } }
+        if read == 2 { if a.kind == 2 || a.kind == 3 { a.renderer.getArrayBufferAsync(a.list, a.target, 16, 32) } else { a.renderer.getArrayBufferAsync(a.data, a.target, 16, 32) } }
+        a.renderer.flush(mut out)
+    } }
+}
+// The words of the readback buffer, 0 while they are not there. It releases them.
+@export("words")
+pub fn words(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let got = a.target.buffer() ?? return 0
+        for i: u64 in 0..got.len() { out[i] = got[i] }
+        a.target.release()
+        assert a.target.buffer() is .None
+        got.len().to_u32()
+    } }
+}
+// The words that frame 4 took, 0 before it.
+@export("first")
+pub fn first(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        for i: u64 in 0..a.first.len() { out[i] = a.first[i] }
+        a.first.len().to_u32()
+    } }
+}
+@export("facts")
+pub fn facts(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let grid = three.IndirectStorageBufferAttribute.new(3u32, 1)
+        let each = three.StorageInstancedBufferAttribute.new(3u32, 4)
+        let flat = three.StorageBufferAttribute.new(7u32, 2)
+        let target: three.ReadbackBuffer = a.target
+        let bits = [flat.isStorageBufferAttribute, grid.isStorageBufferAttribute, three.IndirectStorageBufferAttribute.isIndirectStorageBufferAttribute(grid)
+            three.StorageInstancedBufferAttribute.isStorageInstancedBufferAttribute(each), target.isReadbackBuffer, target.name == "result"]
+        for i: u64 in 0..6 { out[i] = if bits[i] { 1 } else { 0 } }
+        let more = [flat.count, flat.itemSize, each.count, each.itemSize, target.maxByteLength, a.renderer.info.calls, a.renderer.info.compute.calls]
+        for i: u64 in 0..7 { out[6+i] = more[i] }
+        for s in [grid, each, flat] { s.dispose() }
+        13
+    } }
+}
+@export("finish")
+pub fn finish(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        a.target.dispose()
+        a.data.dispose()
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
+}

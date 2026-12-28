@@ -440,6 +440,7 @@ try {
     cpSync('test/textures/app/assets/textures/translucent.png', folder + '/app/assets/translucent.png')
     writeFileSync(folder + '/app/assets/secret.bin', 'key')
     writeFileSync(folder + '/app/assets/slow.bin', 'slow')
+    writeFileSync(folder + '/app/assets/early.bin', 'early')
     execFileSync(resolve('tools/web/build'), [folder + '/app'], { cwd: folder, stdio: 'inherit' })
     execFileSync('tools/native/build', [folder + '/app', folder + '/native'], { stdio: 'inherit', timeout: 600000 })
     const out = folder + '/native.png'
@@ -468,7 +469,7 @@ try {
       assert(green(await corner(shot)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the browser')
       assert(green(await corner(native)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the native host')
       assert.deepEqual(asked, ['key 1'], 'secret.bin was not asked for one time with its header')
-      assert.deepEqual(stopped, ['net::ERR_ABORTED'], 'abort() did not stop the request of slow.bin')
+      assert.deepEqual(stopped, ['early.bin net::ERR_ABORTED', 'slow.bin net::ERR_ABORTED'], 'abort() did not stop the two requests')
       console.log('standard WebGPURenderer app fired TextureLoader onLoad in browser and native, sent its header and stopped a load')
 
       // The worker sends a 2048x2048 texture, 16 MiB in one frame, to the page.
@@ -496,9 +497,9 @@ try {
       assert.equal(await page.locator('p').textContent(), '')
       console.log('the worker sent a 2048x2048 texture')
     }, async page => {
-      // The server gives secret.bin only with its header, and does not answer for slow.bin.
-      page.on('requestfailed', request => { if (request.url().endsWith('/slow.bin')) stopped.push(request.failure().errorText) })
-      await page.route('**/slow.bin', () => {})
+      // The server gives secret.bin only with its header, and does not answer for slow.bin and early.bin.
+      page.on('requestfailed', request => { const name = request.url().split('/').pop(); if (/^(slow|early)\.bin$/.test(name)) stopped.push(name + ' ' + request.failure().errorText) })
+      await page.route(/\/(slow|early)\.bin$/, () => {})
       await page.route('**/secret.bin', route => {
         const key = route.request().headers()['x-key']
         asked.push(key)

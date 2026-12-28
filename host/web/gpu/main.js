@@ -20,7 +20,8 @@ function show(text) {
 async function openDevice() {
   const adapter = await navigator.gpu?.requestAdapter()
   // tsl compute shaders use subgroups when the adapter has them, as in r188.
-  const requiredFeatures = ['subgroups'].filter(name => adapter?.features.has(name))
+  // three.GPUTimer uses the timestamps.
+  const requiredFeatures = ['subgroups', 'timestamp-query'].filter(name => adapter?.features.has(name))
   device = await adapter?.requestDevice({ requiredFeatures }).catch(() => null)
   if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
   addEventListener('resize', () => { resized = true })
@@ -70,7 +71,7 @@ async function startThreads() {
   const exec = executor(device, canvas, memory, push, show, (id, ticket, data) => worker.postMessage({ type: 'read', ticket, data }), loader.request)
   device.onuncapturederror = event => exec.fault(event.error)
 
-  let started = false, ready = null, outstanding = false, busy = false, scheduled = false
+  let started = false, ready = null, outstanding = false, busy = false, scheduled = false, told = false
   let settle
   const waiting = new Promise((resolve, reject) => { settle = { resolve, reject } })
   worker.onmessage = ({ data: message }) => {
@@ -115,7 +116,16 @@ async function startThreads() {
     if (stopped) return
     busy = true
     try {
-      if (exec.lost()) { stopped = true; return }
+      if (exec.lost()) {
+        // The app sees the loss in one more frame. The page drops the GPU work of both frames.
+        if (told) { stopped = true; return }
+        told = true
+        if (ready) worker.postMessage({ type: 'return', slot: ready.slot })
+        ready = null
+        request(time)
+        busy = false
+        return
+      }
       if (ready) {
         const { slot, packet } = ready
         ready = null

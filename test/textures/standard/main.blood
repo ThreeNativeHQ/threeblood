@@ -2,16 +2,18 @@ namespace texture_standard
 pub fn root() {}
 
 // A standard WebGPURenderer app that loads one texture and two files. It stops the load of slow.bin in its first frame, and
-// asks for secret.bin with a header after the error of that load. The clear color turns green when the texture and secret.bin
-// are there and slow.bin gave one error.
+// asks for secret.bin with a header after the error of that load. The onStart callback of the manager stops early.bin. The clear
+// color turns green when the texture and secret.bin are there and the two stopped files gave one error each.
 pub struct App { scene: three.Object3D, camera: three.Object3D, cube: three.Object3D, renderer: three.WebGPURenderer, texture: three.Texture, files: three.Loader, frame: u32 = 0 }
 
 fn ready(t: three.Texture) { t.setName("ready") }
-// Word 50 of the root counts: 1 for each error, 100 for the secret, 10000 for a load that must not come.
+// Word 50 of the root counts: 1 for each error, 100 for the secret, 10000 for a load that must not come, 100000 for early.bin.
 fn count(n: u64) { std.web.setSpareWord(50, std.web.spareWord(50) + n) }
 fn secret(bytes: Vec<u8>) { count(if bytes.len() == 3 { 100u64 } else { 10000u64 }) }
 fn late(_bytes: Vec<u8>) { count(10000) }
 fn failed(_text: str) { count(1) }
+fn earlyFailed(_text: str) { count(100000) }
+fn started(url: str, _loaded: u64, _total: u64) { if url == "early.bin" { let _ = three.DefaultLoadingManager().abort() } }
 
 pub fn start(width: f64, height: f64) -> App {
     let renderer = three.WebGPURenderer.new()
@@ -22,6 +24,8 @@ pub fn start(width: f64, height: f64) -> App {
     let scene = three.Scene.new()
     let cube = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(.{ color: 0x44aa88 }))
     scene.add(cube)
+    three.DefaultLoadingManager().setOnStart(.Some(started))
+    three.FileLoader.load(three.FileLoader.new(), "early.bin", .Some(late), .None, .Some(earlyFailed))
     let loader = three.TextureLoader.new()
     let texture = loader.load("translucent.png", .Some(ready), .None, .None)
     let files = three.FileLoader.new()
@@ -32,13 +36,13 @@ pub fn start(width: f64, height: f64) -> App {
 pub fn animate(mut app: App, time: f64) {
     app.frame += 1
     if app.frame == 1 { let _ = app.files.abort() }
-    if std.web.spareWord(50) == 1 {
+    if std.web.spareWord(50) == 100001 {
         count(1000)
         let header = std.json.object()
         header.push("x-key", std.json.Value.Str { value: "key 1" })
         three.FileLoader.load(app.files.setRequestHeader(header.finish()), "secret.bin", .Some(secret), .None, .Some(failed))
     }
-    if app.texture.name() == "ready" && std.web.spareWord(50) == 1101 {
+    if app.texture.name() == "ready" && std.web.spareWord(50) == 101101 {
         app.renderer.setClearColor(0x00ff00, 1.0)
         let _ = app.texture.upload()
     }
