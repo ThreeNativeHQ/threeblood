@@ -1,5 +1,6 @@
 mod assets;
 mod basic;
+mod dfg;
 mod exec;
 mod frame;
 mod input;
