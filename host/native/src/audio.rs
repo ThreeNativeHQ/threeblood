@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use web_audio_api::AudioBuffer;
 use web_audio_api::context::{AudioContext, AudioContextOptions, BaseAudioContext};
@@ -120,6 +120,8 @@ pub struct Audio {
     filters: HashMap<u32, FilterRec>,
     closed_contexts: HashSet<u32>,
     event_seq: AtomicU32,
+    /// Sources that ended, as (sound, source). The end arrives on a thread of the audio library.
+    finished: Arc<Mutex<Vec<(u32, u32)>>>,
 }
 
 struct Args<'a> {
@@ -165,6 +167,7 @@ impl Audio {
             filters: HashMap::new(),
             closed_contexts: HashSet::new(),
             event_seq: AtomicU32::new(0),
+            finished: Arc::default(),
         }
     }
 
@@ -377,6 +380,7 @@ impl Audio {
     /// Samples every registered analyser after the commands of one frame. The records reach the app
     /// in the next frame input.
     pub fn sample(&mut self) {
+        self.retire_finished();
         let ids: Vec<u32> = self.analysers.keys().copied().collect();
         for id in ids {
             let Some(rec) = self.analysers.get_mut(&id) else { continue };
@@ -399,7 +403,17 @@ impl Audio {
         }
     }
 
+    fn retire_finished(&mut self) {
+        let finished = std::mem::take(&mut *self.finished.lock().unwrap());
+        for (id, source_id) in finished {
+            if self.audios.get(&id).is_some_and(|rec| rec.source_id == source_id) {
+                self.retire_source(id);
+            }
+        }
+    }
+
     pub fn run(&mut self, code: u32, words: &[u32]) -> Result<(), String> {
+        self.retire_finished();
         self.apply(code, words)?;
         if !self.closed_contexts.is_empty() || self.filters.values().any(|rec| rec.released) {
             self.sweep();
@@ -499,19 +513,22 @@ impl Audio {
                 let id = args.u()?;
                 let context_id = args.u()?;
                 let rate = args.f()?;
-                let length = args.u()?;
-                let mut samples = Vec::with_capacity(length as usize);
-                for _ in 0..length {
-                    samples.push(args.f()?);
-                }
+                let (length, from, count) = (args.u()? as usize, args.u()? as usize, args.u()? as usize);
                 let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
-                let mut buffer = context.create_buffer(1, (length as usize).max(1), rate);
-                if length > 0 {
-                    let data = buffer.get_channel_data_mut(0);
-                    let count = length as usize;
-                    data[..count].copy_from_slice(&samples[..count]);
+                if from == 0 {
+                    let buffer = context.create_buffer(1, length.max(1), rate);
+                    self.buffers.insert(id, BufferRec { buffer, released: false });
                 }
-                self.buffers.insert(id, BufferRec { buffer, released: false });
+                let Some(rec) = self.buffers.get_mut(&id) else { return Ok(()) };
+                let (Some(samples), Some(data)) = (
+                    words.get(6..6 + count),
+                    rec.buffer.get_channel_data_mut(0).get_mut(from..from + count),
+                ) else {
+                    return Err("Audio samples outside their buffer".to_string());
+                };
+                for (to, sample) in data.iter_mut().zip(samples) {
+                    *to = f32::from_bits(*sample);
+                }
             }
             FILTER => {
                 let (id, context_id, kind, frequency, q) =
@@ -571,7 +588,11 @@ impl Audio {
                 let start_offset = (progress + f64::from(offset)).max(0.0);
                 let seq = self.event_seq.fetch_add(1, Ordering::Relaxed) + 1;
                 let push = self.push.clone();
-                source.set_onended(move |_| push(ENDED_EVENT, &[seq, id]));
+                let finished = self.finished.clone();
+                source.set_onended(move |_| {
+                    finished.lock().unwrap().push((id, source_id));
+                    push(ENDED_EVENT, &[seq, id]);
+                });
                 if has_duration != 0 {
                     source.start_at_with_offset_and_duration(
                         start_at,
@@ -603,7 +624,7 @@ impl Audio {
             }
             PAUSE => {
                 let id = args.u()?;
-                let (source_id, source_buffer_id) = {
+                {
                     let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
                     if let Some(context) = self.contexts.get(&rec.context_id) {
                         let now = context.current_time();
@@ -615,33 +636,31 @@ impl Audio {
                             }
                         }
                     }
-                    let source_id = rec.source_id;
-                    let source_buffer_id = rec.source_buffer_id;
-                    rec.source_buffer_id = 0;
-                    (source_id, source_buffer_id)
-                };
-                if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
-                    source.clear_onended();
-                    source.stop();
+                    if !rec.owned_source {
+                        return Ok(());
+                    }
                 }
-                self.release_buffer(source_buffer_id);
+                // play() makes a new source, so this one and its samples can go.
+                self.retire_source(id);
             }
             STOP => {
                 let (id, delay) = (args.u()?, args.f()?);
-                let (source_id, context_id, source_buffer_id) = {
-                    let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
-                    rec.progress = 0.0;
-                    let source_buffer_id = rec.source_buffer_id;
-                    rec.source_buffer_id = 0;
-                    (rec.source_id, rec.context_id, source_buffer_id)
-                };
-                if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
-                    source.clear_onended();
-                    if let Some(context) = self.contexts.get(&context_id) {
-                        source.stop_at(context.current_time() + f64::from(delay));
-                    }
+                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                rec.progress = 0.0;
+                if !rec.owned_source {
+                    return Ok(());
                 }
-                self.release_buffer(source_buffer_id);
+                let (source_id, context_id) = (rec.source_id, rec.context_id);
+                if delay <= 0.0 {
+                    self.retire_source(id);
+                } else if let (Some(Node::Source(source)), Some(context)) =
+                    (self.nodes.get_mut(&source_id), self.contexts.get(&context_id))
+                {
+                    // r188 reports no end after stop().
+                    let finished = self.finished.clone();
+                    source.set_onended(move |_| finished.lock().unwrap().push((id, source_id)));
+                    source.stop_at(context.current_time() + f64::from(delay));
+                }
             }
             CONNECT => {
                 let id = args.u()?;
@@ -905,13 +924,9 @@ impl Audio {
             }
             ENDED => {
                 let id = args.u()?;
-                let mut source_buffer_id = 0;
                 if let Some(rec) = self.audios.get_mut(&id) {
                     rec.progress = 0.0;
-                    source_buffer_id = rec.source_buffer_id;
-                    rec.source_buffer_id = 0;
                 }
-                self.release_buffer(source_buffer_id);
             }
             _ => return Err(format!("Invalid audio command {code}")),
         }
@@ -922,7 +937,6 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     fn sink() -> (Push, Arc<Mutex<Vec<(u32, Vec<u32>)>>>) {
@@ -983,7 +997,7 @@ mod tests {
         }
         let mut buffer = words(&[1, 1]);
         buffer.push(rate.to_bits());
-        buffer.push(count);
+        buffer.extend([count, 0, count]);
         buffer.extend_from_slice(&samples);
         assert_eq!(audio.run(BUFFER, &buffer), Ok(()));
 
@@ -1101,7 +1115,7 @@ mod tests {
 
         let mut buffer = words(&[2, 1]);
         buffer.push(48000.0f32.to_bits());
-        buffer.push(480);
+        buffer.extend([480, 0, 480]);
         for _ in 0..480 {
             buffer.push(0.0f32.to_bits());
         }
@@ -1181,7 +1195,7 @@ mod tests {
             let gain_id = 300 + round;
             let analyser_id = 400 + round;
             let source_id = 500 + round;
-            let mut buffer = words(&[buffer_id, 1, 48000.0f32.to_bits(), 480]);
+            let mut buffer = words(&[buffer_id, 1, 48000.0f32.to_bits(), 480, 0, 480]);
             for _ in 0..480 {
                 buffer.push(0.0f32.to_bits());
             }
@@ -1254,7 +1268,7 @@ mod tests {
         let mut audio = Audio::silent(push);
         setup(&mut audio);
         for buffer_id in [1u32, 2u32] {
-            let mut buffer = words(&[buffer_id, 1, 48000.0f32.to_bits(), 480]);
+            let mut buffer = words(&[buffer_id, 1, 48000.0f32.to_bits(), 480, 0, 480]);
             for _ in 0..480 {
                 buffer.push(0.0f32.to_bits());
             }
@@ -1274,13 +1288,64 @@ mod tests {
     }
 
     #[test]
+    fn a_source_that_ended_lets_its_samples_go() {
+        let (push, records) = sink();
+        let mut audio = Audio::silent(push);
+        setup(&mut audio);
+        // A clip of 0.1 s in two parts.
+        for from in [0u32, 2400] {
+            let mut part = words(&[1, 1, 48000.0f32.to_bits(), 4800, from, 2400]);
+            part.extend((0..2400).map(|i| (((from + i) as f32) / 4800.0).to_bits()));
+            audio.run(BUFFER, &part).unwrap();
+        }
+        let data = audio.buffer(1).unwrap().get_channel_data(0).to_vec();
+        assert!(data.iter().enumerate().all(|(i, v)| *v == i as f32 / 4800.0));
+        assert!(audio.run(BUFFER, &words(&[1, 1, 48000.0f32.to_bits(), 4800, 4799, 2, 0, 0])).is_err());
+        let base = audio.nodes.len();
+
+        // It ends on its own.
+        audio.run(SET_BUFFER, &words(&[20, 1])).unwrap();
+        let mut play = words(&[20, 60, 1]);
+        play.extend(floats(&[0.0, 0.0]));
+        play.push(0);
+        play.extend(floats(&[0.0]));
+        play.push(0);
+        play.extend(floats(&[0.0, 0.0, 0.0, 1.0]));
+        audio.run(PLAY, &play).unwrap();
+        audio.run(CONNECT, &words(&[20])).unwrap();
+        audio.run(SET_BUFFER, &words(&[20, 0])).unwrap();
+        audio.run(DESTROY, &words(&[4, 1])).unwrap();
+        assert!(audio.buffers.contains_key(&1), "a playing source lost its samples");
+        assert_eq!(wait(&records, ENDED_EVENT).len(), 1);
+        audio.sample();
+        assert!(audio.buffers.is_empty() && audio.nodes.len() == base, "an ended source stays");
+
+        // A stop with a delay, then a pause.
+        audio.run(BUFFER, &words(&[2, 1, 48000.0f32.to_bits(), 1, 0, 1, 0])).unwrap();
+        audio.run(PLAY, &looping_play(20, 61, 2)).unwrap();
+        audio.run(CONNECT, &words(&[20])).unwrap();
+        audio.run(STOP, &[20, 0.1f32.to_bits()]).unwrap();
+        assert_eq!(audio.nodes.len(), base + 1, "the source goes before its stop time");
+        let start = Instant::now();
+        while audio.nodes.len() > base && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+            audio.sample();
+        }
+        assert_eq!(audio.nodes.len(), base, "a source with a late stop stays");
+        audio.run(PLAY, &looping_play(20, 62, 2)).unwrap();
+        audio.run(PAUSE, &words(&[20])).unwrap();
+        assert_eq!(audio.nodes.len(), base, "a paused source stays");
+        assert_eq!(wait(&records, ENDED_EVENT).len(), 1, "stop() and pause() report an end");
+    }
+
+    #[test]
     fn destroy_and_replay_release_host_resources() {
         let (push, _records) = sink();
         let mut audio = Audio::silent(push);
         setup(&mut audio);
         let mut buffer = words(&[1, 1]);
         buffer.push(48000.0f32.to_bits());
-        buffer.push(480);
+        buffer.extend([480, 0, 480]);
         for _ in 0..480 {
             buffer.push(0.0f32.to_bits());
         }

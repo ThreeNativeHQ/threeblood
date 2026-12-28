@@ -949,7 +949,7 @@ async function testPage() {
   bloodStep(13, [0])
   bloodStep(11, [0])
   const afterReplay = sound.live().nodes
-  check(afterFirstPlay === replayBefore && afterReplay === replayBefore, `replay leaked sources before=${replayBefore} first=${afterFirstPlay} replay=${afterReplay}`)
+  check(afterFirstPlay === replayBefore + 1 && afterReplay === replayBefore + 1, `replay leaked sources before=${replayBefore} first=${afterFirstPlay} replay=${afterReplay}`)
   bloodStep(13, [0])
   log.push('disposal stops looping sources, disconnects and releases host records; replay retires old sources')
   await sleep(30)
@@ -1004,5 +1004,54 @@ async function testPage() {
     check(JSON.stringify(sound.live()) === JSON.stringify(cycleBase), `filters and contexts ${JSON.stringify(sound.live())} base ${JSON.stringify(cycleBase)}`)
   }
   log.push('filters and replaced contexts return to baseline')
+
+  // ---------- a source that ended or stopped lets its samples go ----------
+  {
+    const events = [], host = makeAudio((kind, payload) => events.push([kind, payload]))
+    const send = (code, ...values) => {
+      // A number in a list is a float.
+      const words = new Uint32Array(values.length), floats = new Float32Array(words.buffer)
+      values.forEach((v, i) => { if (Array.isArray(v)) floats[i] = v[0]; else words[i] = v })
+      label = 'blood'
+      try { host.run(code, words, floats, 0) } finally { label = '' }
+    }
+    const play = (source, buffer, loop) => {
+      send(46, 20, source, buffer, [0], [0], 0, [0], loop, [0], [0], [0], [1])
+      send(49, 20)
+    }
+    send(40, 1)
+    send(41, 10, 1, 11)
+    send(42, 20, 10, 21, 0)
+    for (const from of [0, 2400]) send(43, 1, 1, [48000], 4800, from, 2400, ...Array.from({ length: 2400 }, (_, i) => [(from + i) / 4800]))
+    const { nodes } = host.live()
+    play(60, 1, 0)
+    const samples = tracked.sources.blood.at(-1)?.node.buffer?.getChannelData(0)
+    check(samples?.every((v, i) => Math.abs(v - i / 4800) < 1e-6), 'a clip in two parts')
+    send(45, 20, 0)
+    send(60, 4, 1)
+    check(host.live().buffers === 1, 'a playing source lost its samples')
+    await sleep(400)
+    check(events.filter(([kind]) => kind === 6).length === 1, 'the clip did not end')
+    check(host.live().buffers === 0 && host.live().nodes === nodes, `an ended source stays ${JSON.stringify(host.live())}`)
+    send(43, 2, 1, [48000], 1, 0, 1, [0])
+    play(61, 2, 1)
+    send(48, 20, [0.1])
+    check(host.live().nodes === nodes + 1, 'the source goes before its stop time')
+    await sleep(400)
+    check(host.live().nodes === nodes, 'a source with a late stop stays')
+    play(62, 2, 1)
+    send(47, 20)
+    check(host.live().nodes === nodes, 'a paused source stays')
+    check(events.filter(([kind]) => kind === 6).length === 1, 'stop() and pause() report an end')
+    send(60, 6, 1)
+    send(60, 2, 20)
+    send(60, 1, 10)
+    log.push('ended, stopped and paused sources let their samples go')
+  }
+
+  // ---------- the records of Blood stay at the live sounds ----------
+  const live = bloodStep(40, [1])[0]
+  check(bloodStep(40, [500])[0] === live, 'Blood keeps records of disposed sounds')
+  log.push('500 sounds and analysers leave no record')
   return log
 }

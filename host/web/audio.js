@@ -84,7 +84,7 @@ export function audio(push) {
     }
   }
 
-  function retireSource(rec) {
+  function retireSource(rec, ended = false) {
     if (!rec.source) {
       rec.sourceId = 0
       rec.ownedSource = false
@@ -95,7 +95,7 @@ export function audio(push) {
     if (rec.connected) chain(rec, false)
     if (rec.ownedSource) {
       rec.source.onended = null
-      try { rec.source.stop() } catch {}
+      if (!ended) try { rec.source.stop() } catch {}
       if (rec.sourceId) nodes.delete(rec.sourceId)
     }
     rec.source = null
@@ -238,14 +238,12 @@ export function audio(push) {
         break
       }
       case BUFFER: {
-        const id = u(), contextId = u(), rate = f(), length = u()
+        const id = u(), contextId = u(), rate = f(), length = u(), from = u(), count = u()
         const context = contexts.get(contextId)
         if (!context) break
-        const samples = new Float32Array(length)
-        for (let i = 0; i < length; i++) samples[i] = f()
-        const buffer = context.createBuffer(1, Math.max(length, 1), rate)
-        buffer.copyToChannel(samples, 0)
-        buffers.set(id, { buffer, released: false })
+        if (!from) buffers.set(id, { buffer: context.createBuffer(1, Math.max(length, 1), rate), released: false })
+        // slice, because Web Audio does not read shared memory.
+        buffers.get(id)?.buffer.copyToChannel(floats.slice(at, at + count), 0, from)
         break
       }
       case FILTER: {
@@ -292,7 +290,10 @@ export function audio(push) {
         source.detune.setTargetAtTime(detune, context.currentTime, 0.01)
         source.playbackRate.setTargetAtTime(rate, context.currentTime, 0.01)
         const seq = ++eventSeq
-        source.onended = () => push(6, [seq, id])
+        source.onended = () => {
+          retireSource(rec, true)
+          push(6, [seq, id])
+        }
         nodes.set(sourceId, source)
         rec.source = source
         rec.sourceId = sourceId
@@ -321,11 +322,8 @@ export function audio(push) {
           const total = rec.duration ?? rec.bufferDuration
           if (total > 0) rec.progress %= total
         }
-        if (rec.source) {
-          rec.source.onended = null
-          try { rec.source.stop() } catch {}
-        }
-        dropSourceBuffer(rec)
+        // play() makes a new source, so this one and its samples can go.
+        if (rec.ownedSource) retireSource(rec)
         break
       }
       case STOP: {
@@ -333,11 +331,12 @@ export function audio(push) {
         const rec = audios.get(id)
         if (!rec) break
         rec.progress = 0
-        if (rec.source) {
-          rec.source.onended = null
-          try { rec.source.stop(rec.context.currentTime + delay) } catch {}
-        }
-        dropSourceBuffer(rec)
+        if (!rec.ownedSource) break
+        if (delay > 0) {
+          // r188 reports no end after stop().
+          rec.source.onended = () => retireSource(rec, true)
+          rec.source.stop(rec.context.currentTime + delay)
+        } else retireSource(rec)
         break
       }
       case CONNECT: {
@@ -529,10 +528,7 @@ export function audio(push) {
       case ENDED: {
         const id = u()
         const rec = audios.get(id)
-        if (rec) {
-          rec.progress = 0
-          dropSourceBuffer(rec)
-        }
+        if (rec) rec.progress = 0
         break
       }
     }

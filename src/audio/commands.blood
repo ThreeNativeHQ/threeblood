@@ -27,15 +27,22 @@ pub fn audioCreate(audioId: u32, listenerId: u32, gainId: u32, pannerId: u32) {
     set(at, 4, pannerId)
 }
 
-// 43: buffer id, context id, sample rate (f32), length, samples (f32 each).
+// 43: buffer id, context id, sample rate (f32), length, first sample, count, samples (f32 each).
+// The first part makes the buffer. A command holds at most 2^24 words, so a long clip comes in more parts.
 pub fn audioBufferCreate(id: u32, contextId: u32, sampleRate: f64, samples: [f32]) {
-    let count = samples.len()
-    let at = command(43, 5 + count)
-    set(at, 1, id)
-    set(at, 2, contextId)
-    setFloat(at, 3, sampleRate)
-    set(at, 4, count.to_u32())
-    for i: u64 in 0..count { setFloat(at, 5 + i, samples[i].to_f64()) }
+    let from: u64 = 0
+    while from == 0 || from < samples.len() {
+        let count = std.num.min(samples.len() - from, 1048576)
+        let at = command(43, 7 + count)
+        set(at, 1, id)
+        set(at, 2, contextId)
+        setFloat(at, 3, sampleRate)
+        set(at, 4, samples.len().to_u32())
+        set(at, 5, from.to_u32())
+        set(at, 6, count.to_u32())
+        for i: u64 in 0..count { setFloat(at, 7 + i, samples[from + i].to_f64()) }
+        from += 1048576
+    }
 }
 
 // 44: filter id, context id, type code, frequency (f32), Q (f32).
