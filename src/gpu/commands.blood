@@ -339,13 +339,25 @@ pub fn writeTexture<T>(destination: TexelCopyTextureInfo, data: [T], dataLayout:
     let bytes = (data.len() * std.mem.size_of<T>()).to_u32()
     // An offset past the end leaves no data, and the host reports the write.
     let offset = if dataLayout.offset < bytes { dataLayout.offset } else { bytes }
+    writeTextureAt(destination, std.web.address(data) + offset.to_u64(), bytes - offset, dataLayout, size)
+}
+// 17 with an address instead of a slice. The app keeps the bytes in place until the frame call returns.
+pub fn writeTextureAt(destination: TexelCopyTextureInfo, address: u64, bytes: u32, dataLayout: TexelCopyBufferLayout, size: Extent3D) {
     let at = command(17, 14)
     setPlace(at, 1, destination)
     setSize(at, 6, size)
-    setAddress(at, 9, std.web.address(data) + offset.to_u64())
-    set(at, 11, bytes - offset)
+    setAddress(at, 9, address)
+    set(at, 11, bytes)
     set(at, 12, dataLayout.bytesPerRow)
     set(at, 13, dataLayout.rowsPerImage)
+}
+
+// 65: address (two words), words. A block of asset requests, see src/loaders/image.blood. The host's assets
+// module owns the block and answers with input records 32 to 47.
+pub fn requestAssets(address: u64, words: u32) {
+    let at = command(65, 4)
+    setAddress(at, 1, address)
+    set(at, 3, words)
 }
 
 // ---------- passes ----------
