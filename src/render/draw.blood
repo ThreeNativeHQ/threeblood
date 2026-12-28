@@ -17,7 +17,7 @@ priv const I_TRANSPARENT: u32 = 8
 priv const I_USED: u32 = 16
 
 // One draw of a pass: an item, and what the sort needs.
-@derive(Copy) priv struct Draw { batch: u32, row: u32, groupOrder: f64, renderOrder: f64, z: f64 }
+@derive(Copy) priv struct Draw { batch: u32, row: u32, tie: u32, groupOrder: f64, renderOrder: f64, z: f64 }
 // One GPU draw: rows start to start+count of the order buffer.
 @derive(Copy) priv struct Run { batch: u32, start: u32, count: u32 }
 // The part of the tree below a group: until `end` in the order array, this group order applies.
@@ -102,15 +102,18 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if geometry.id == 0 { return }
     let material = std.web.load<Material>(page+MATERIAL+i*8)
     if !material.visible() { return }
-    // r188 sorts with the material of the mesh and draws with the override.
+    // r188 sorts with the material of the mesh and draws with the override. It blends an override with its opacity, also
+    // when both materials are opaque.
     let transparent = material.transparent()
-    if override is .Some(other) && material.allowOverride() { material = other }
+    let blended = transparent
+    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 }
     let g = c.geometry(geometry)
     if c.geometries[g].count == 0 { return }
     let standard = material.isMeshStandardMaterial()
-    let variant = (if standard { V_STANDARD } else { 0 }) | (if material.transparent() { V_TRANSPARENT } else { 0 })
+    let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
         | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
-    let alone = state & (INSTANCED | HOOKED) != 0
+    let hooked = state & HOOKED
+    let alone = state & INSTANCED != 0 || hooked != 0
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
@@ -122,8 +125,8 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
-    if memo.epoch != c.epoch || memo.material != material || memo.geometry != geometry.id || memo.variant != variant {
-        let number = if state & HOOKED != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
+    if memo.epoch != c.epoch || memo.material != material || memo.geometry != geometry.id || memo.variant != variant || memo.hooked != hooked {
+        let number = if hooked != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
         let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].count } else { geometry.id }, variant, node: if alone { index+1 } else { 0 } }
         let batch = c.batches.len().to_u32()
         if c.numbers.get_cloned(key) is .Some(known) { batch = known }
@@ -131,7 +134,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             c.batches.push(Batch { key, geometry })
             c.numbers.insert(key, batch)
         }
-        c.memos[k] = Memo { material, geometry: geometry.id, variant, epoch: c.epoch, batch, number }
+        c.memos[k] = Memo { material, geometry: geometry.id, variant, hooked, epoch: c.epoch, batch, number }
         memo.batch = batch
         memo.number = number
     }
@@ -154,7 +157,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if sz > largest { largest = sz }
     let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
     if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
-    if state & HOOKED != 0 { f.hooked.push(f.items.len().to_u32()) }
+    if hooked != 0 { f.hooked.push(f.items.len().to_u32()) }
     let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
     if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
@@ -269,7 +272,7 @@ priv fn byOrder(a: Draw, b: Draw) -> Ordering {
     if a.groupOrder != b.groupOrder { return if a.groupOrder < b.groupOrder { Ordering.Less } else { Ordering.Greater } }
     if a.renderOrder != b.renderOrder { return if a.renderOrder < b.renderOrder { Ordering.Less } else { Ordering.Greater } }
     if a.z != b.z { return if a.z > b.z { Ordering.Less } else { Ordering.Greater } }
-    if a.batch < b.batch { Ordering.Less } else if a.batch > b.batch { Ordering.Greater } else { Ordering.Equal }
+    if a.tie < b.tie { Ordering.Less } else if a.tie > b.tie { Ordering.Greater } else { Ordering.Equal }
 }
 fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
     let last = f.runs.len()
@@ -282,6 +285,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
 @overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, shadow: bool, reversed: bool) {
     let planes = frustumFor(clip)
     let m = clip.elements
+    let table = get64(nodeStore()+TABLE)
     let first = f.runs.len()
     for part: u32 in 0..2 {
         let wanted = if part == 0 { 0 } else { I_TRANSPARENT }
@@ -296,7 +300,9 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, first: bool) {
                 if !inside { continue }
             }
             f.items[k].flags = item.flags | I_USED
-            f.draws.push(Draw { batch: item.batch, row: item.index, groupOrder: item.groupOrder, renderOrder: item.renderOrder
+            // Opaque meshes that are equal go batch by batch, and transparent ones by object id, as in r188.
+            let tie = if part == 0 { item.batch } else { get32(pageOf(table, item.index)+ID+(item.index & 1023).to_u64()*4) }
+            f.draws.push(Draw { batch: item.batch, row: item.index, tie, groupOrder: item.groupOrder, renderOrder: item.renderOrder
                 z: if part == 1 { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed { -1.0 } else { 1.0 }) } else { 0.0 } })
         }
         let list = std.mem.take(mut f.draws)

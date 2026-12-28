@@ -125,8 +125,13 @@ priv fn openInstances(o: Object3D, count: u64) {
     put64(at+8, count)
     put64(cell(o, PART, 8), at)
 }
-priv fn dropInstances(at: u64) {
+// Gives the GPU buffers back. The next draw makes them again.
+priv fn releaseInstances(at: u64) {
     if get64(at+16) != 0 { release(INSTANCES_GONE, get64(at+16)) }
+    put64(at+16, 0)
+}
+priv fn dropInstances(at: u64) {
+    releaseInstances(at)
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(at+i*8)) }
     std.web.drop(at)
 }
@@ -139,12 +144,9 @@ priv fn copyFloats(from: u64, count: u64) -> u64 {
 priv fn copyInstances(to: u64, from: u64) {
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(to+i*8)) }
     let count = get64(from+8)
-    let upload = get64(to+16)
     // GPU buffers have a fixed size.
-    if upload != 0 && get64(to+8) != count {
-        release(INSTANCES_GONE, upload)
-        upload = 0
-    }
+    if get64(to+8) != count { releaseInstances(to) }
+    let upload = get64(to+16)
     for i: u64 in 0..INSTANCE_WORDS { put64(to+i*8, get64(from+i*8)) }
     put64(to, copyFloats(get64(from), count*16))
     put64(to+32, copyFloats(get64(from+32), count*3))

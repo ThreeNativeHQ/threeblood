@@ -40,17 +40,22 @@ Apply the [r188 compatibility and measurement rules](README.md).
 - [x] AC-4 [local] Two timed captures and a resized frame match r188. — proof: `node test/cube.mjs` — Evidence: Zero differing pixels for 1s and 2.6s at 800x600 then 500x700, including the overlapping boxes control.
 - [x] AC-5 [local] After 100 load/dispose cycles live host resources return to the warmed baseline. — proof: `node test/render.mjs` — Evidence: All 100 two-pass app lifetimes released the depth texture, draw storage, vertex and index buffers. No WebGPU validation errors.
 - [ ] AC-6 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 003` — Evidence: pending.
-- [ ] AC-7 [local] The cube, the overlap scene, the instanced grid and the stress scene draw through the one path with the pictures of today, in the browser and natively, and the old path is gone. — proof: `for t in cube render instances stress native; do node test/$t.mjs; done` — Evidence: pending.
-- [ ] AC-8 [local] A static frame uploads only the camera bytes. 1% moving objects upload at most 2% of the object bytes. — proof: `node test/render-speed.mjs` — Evidence: pending.
-- [ ] AC-9 [local] CPU time for 10,000 separate meshes is at least 2 times better than r188 at p50, and the stress scene is not slower than on `main` before this PRD. — proof: `BENCH=1 node test/render-speed.mjs` — Evidence: pending.
-- [ ] AC-10 [local] `dispose()` of a drawn mesh, instanced mesh or geometry frees its GPU buffers after the last frame that draws them. After 100 create, draw and dispose cycles in one app the count of live GPU objects is the same as after the first cycle, in the browser and natively. — proof: `node test/render.mjs` — Evidence: pending. Moved here from the review of PRD-002, because `replay.js` and `basic.rs` keep each batch until the app stops and this PRD deletes them.
+- [x] AC-7 [local] The cube, the overlap scene, the instanced grid and the stress scene draw through the one path with the pictures of today, in the browser and natively, and the old path is gone. — proof: `for t in cube render instances stress native; do node test/$t.mjs; done` — Evidence: 2026-12-28: `cube`, `render`, `instances`, `stress` and `native` exit 0. The cube, overlap, transparent and manual scenes and both grids have zero pixels that differ from r188. The stress scene has 100% of the pixels of its golden pictures, in the browser and natively with 1 and 2 threads. `lists`, `lit`, `replay.js`, `lit.js`, `lit.wgsl`, `frame.rs` and `basic.rs` are deleted.
+- [x] AC-8 [local] A static frame uploads only the camera bytes. 1% moving objects upload at most 2% of the object bytes. — proof: `node test/render-speed.mjs` — Evidence: 2026-12-28, 10,000 meshes with 800,000 object bytes: a still frame uploads 0 bytes, a moved camera 4 bytes, 1% moving meshes 7,040 bytes (0.88%).
+- [x] AC-9 [local] CPU time for 10,000 separate meshes is at least 2 times better than r188 at p50, and the stress scene is not slower than on `main` before this PRD. — proof: `BENCH=1 node test/render-speed.mjs` — Evidence: 2026-12-28, medians of 7 alternate pairs with a machine load of about 8: r188 CPU time divided by Blood CPU time is 32.71 (still), 31.00 (camera moves), 30.64 (1% moves) and 26.46 (all move, 54.915 ms and 2.055 ms). Stress scene before and now: CPU 1.650 and 1.355 ms, GPU 1.848 and 1.784 ms.
+- [x] AC-10 [local] `dispose()` of a drawn mesh, instanced mesh or geometry frees its GPU buffers after the last frame that draws them. After 100 create, draw and dispose cycles in one app the count of live GPU objects is the same as after the first cycle, in the browser and natively. — proof: `node test/render.mjs` — Evidence: 2026-12-28: `render` exit 0, the count after 100 cycles is the count after the first cycle in both hosts. Moved here from the review of PRD-002, because `replay.js` and `basic.rs` keep each batch until the app stops and this PRD deletes them.
+- [x] AC-11 [local] A skinned mesh is culled with the pose of its bones, not with its rest pose. — proof: `node test/skinned.mjs` — Evidence: 2026-12-28: the mesh draws in the shadow pass and the main pass when only its node is away, and in neither when its bones are away.
+
+## Decisions
+
+- 2026-12-28 (coordinator): PRD-003 lands in two parts, because five PRDs wait for the draw path and not for the last API members. Part a is the draw path: AC-1 to AC-5 and AC-7 to AC-11. Part b is AC-6, the remaining members of the work list, in PR #18.
 
 ## Integration Ledger
 
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
 | First frame | Blood renderer.render → WebGPU canvas | examples/cube/ | AC-1, AC-4 |
-| Render correctness | Blood multipass scene → GPU resources | src/render/lists.blood | AC-2, AC-5 |
+| Render correctness | Blood multipass scene → GPU resources | src/render/draw.blood | AC-2, AC-5 |
 | Frame cost | browser tick → final submission | test/render-speed.mjs | AC-3, AC-8, AC-9 |
 | One render path | Material graph → executor | Replaces `lists`, `lit` and both host replays | AC-7 |
 
@@ -74,11 +79,11 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 3: Frame cost
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** `test/render-speed.mjs`
 **Implementation:** Retained uploads. Compare identical `InstancedMesh` work, separate meshes, a small cube and a fill-bound scene. Count draws, upload bytes, cache misses and host calls.
 
-- [ ] Frame cost meets the limits — proof: `node test/render-speed.mjs` — covers AC-3, AC-8, AC-9.
+- [x] Frame cost meets the limits — proof: `node test/render-speed.mjs` — covers AC-3, AC-8, AC-9.
 
 `node test/cube.mjs` passed on Chromium 161 with hardware WebGPU. Missing GPU, null adapter and rejected device requests each produced a visible error and zero draws. Cube GPU uploads were 80 bytes per measured frame. The probe now retains an Object3D with a child across frames. It needs four startup allocations including the two original protocol buffers, with zero additional allocations during the 600-frame tests. Verified with `node test/boundary.mjs` and `node test/consumer.mjs`. The PRD-002 speed gate is still open.
 
