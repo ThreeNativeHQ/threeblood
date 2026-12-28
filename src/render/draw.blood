@@ -102,40 +102,14 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if geometry.id == 0 { return }
     let material = std.web.load<Material>(page+MATERIAL+i*8)
     if !material.visible() { return }
-    // r188 sorts with the material of the mesh and draws with the override. It blends an override with its opacity, also
-    // when both materials are opaque.
+    // r188 sorts with the material of the mesh and draws with the override.
     let transparent = material.transparent()
-    let blended = transparent
-    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 }
     let g = c.geometry(geometry)
-    let standard = material.isMeshStandardMaterial()
-    let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
-        | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
-    let hooked = state & HOOKED
-    let alone = state & INSTANCED != 0 || hooked != 0
-    if state & INSTANCED != 0 {
-        variant |= V_INSTANCED
-        if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
-    } else if c.geometries[g].pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
+    let memo = c.choose(page, i, index, g, material, override)
+    let variant = memo.variant
     let bone = 0u32
     if variant & V_SKINNED != 0 {
         if nodeRig(nodeAt(index)) is .Some(rig) { bone = f.palette(rig) } else { return }
-    }
-    let k = index.to_u64()
-    while c.memos.len() <= k { c.memos.push(Memo {}) }
-    let memo = c.memos[k]
-    if memo.epoch != c.epoch || memo.material != material || memo.geometry != geometry.id || memo.variant != variant || memo.hooked != hooked {
-        let number = if hooked != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-        let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].count } else { geometry.id }, variant, node: if alone { index+1 } else { 0 } }
-        let batch = c.batches.len().to_u32()
-        if c.numbers.get_cloned(key) is .Some(known) { batch = known }
-        else {
-            c.batches.push(Batch { key, geometry })
-            c.numbers.insert(key, batch)
-        }
-        c.memos[k] = Memo { material, geometry: geometry.id, variant, hooked, epoch: c.epoch, batch, number }
-        memo.batch = batch
-        memo.number = number
     }
     let m = std.web.load<M16>(page+WORLD+i*128).e
     let x = c.geometries[g].x
@@ -156,7 +130,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     if sz > largest { largest = sz }
     let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
     if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
-    if hooked != 0 { f.hooked.push(f.items.len().to_u32()) }
+    if state & HOOKED != 0 { f.hooked.push(f.items.len().to_u32()) }
     let sphere = [m[0]*x+m[4]*y+m[8]*z+m[12], m[1]*x+m[5]*y+m[9]*z+m[13], m[2]*x+m[6]*y+m[10]*z+m[14], radius*std.f64.sqrt(largest)]
     if variant & V_SKINNED != 0 && state & CULLED != 0 { sphere = f.posedSphere(bone, c.geometries[g].spheres.view_of()) }
     f.items.push(Item {
@@ -165,6 +139,37 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
+}
+// The batch and the material number of a mesh. `g` is the place of its geometry in the cache.
+@inline fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>) -> Memo {
+    let material = source
+    let state = get32(page+STATE+i*4)
+    let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
+    // r188 blends an override with its opacity, also when both materials are opaque.
+    let blended = material.transparent()
+    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 }
+    let standard = material.isMeshStandardMaterial()
+    let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
+        | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
+    let hooked = state & HOOKED
+    if state & INSTANCED != 0 {
+        variant |= V_INSTANCED
+        if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
+    } else if c.geometries[g].pooled && variant & V_SKINNED == 0 { variant |= V_POOLED }
+    let k = index.to_u64()
+    while c.memos.len() <= k { c.memos.push(Memo {}) }
+    let memo = c.memos[k]
+    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.variant == variant && memo.hooked == hooked { return memo }
+    let number = if hooked != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
+    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].count } else { geometry.id }, variant, node: if state & INSTANCED != 0 || hooked != 0 { index+1 } else { 0 } }
+    let batch = c.batches.len().to_u32()
+    if c.numbers.get_cloned(key) is .Some(known) { batch = known }
+    else {
+        c.batches.push(Batch { key, geometry })
+        c.numbers.insert(key, batch)
+    }
+    c.memos[k] = Memo { material, geometry: geometry.id, variant, hooked, epoch: c.epoch, batch, number }
+    c.memos[k]
 }
 // One palette for each rig: the meshes of a rig share its rows.
 fn Frame.palette(mut f: Frame, rig: std.web.Ref<Rig>) -> u32 {
