@@ -6,8 +6,8 @@ pub fn root() {}
 
 // The material, fog and scene under test sit in one cell each.
 priv fn held() -> u64 {
-    let at = std.web.root(15)
-    if at == 0 { let fresh = std.web.cells<u64>(8); std.web.setRoot(15, fresh); fresh } else { at }
+    let at = std.web.spareWord(50)
+    if at == 0 { let fresh = std.web.cells<u64>(8); std.web.setSpareWord(50, fresh); fresh } else { at }
 }
 priv fn current() -> three.Material { std.web.load<three.Material>(held()) }
 priv fn hold(m: three.Material) { std.web.store<three.Material>(held(), m) }
@@ -703,7 +703,7 @@ pub fn sceneFog(mut out: [f64]) -> u64 {
     written(mut t, mut out)
 }
 
-// Repeated color assignments must not allocate; an old view stays on its original color.
+// Repeated color assignments must not allocate.
 @export("fogMemory")
 pub fn fogMemory(mut out: [f64]) -> u64 {
     let fog = three.Fog.new(0x102030, 5.0, 50.0)
@@ -722,4 +722,46 @@ pub fn fogMemory(mut out: [f64]) -> u64 {
     out[2] = old.r(); out[3] = old.g(); out[4] = old.b()
     out[5] = current.r(); out[6] = current.g(); out[7] = current.b()
     8
+}
+
+// Weather: each turn makes a fog, a scene clone with its own fog, and shares the cloned fog with a second clone.
+@export("fogLife")
+pub fn fogLife(count: u32) -> f64 {
+    let scene = three.Scene.new()
+    let sum = 0.0f64
+    for i: u32 in 0..count {
+        let old = scene.fog
+        scene.fog = if i % 2 == 0 { three.Fog.new(0x336699, 5.0, i.to_f64()) } else { three.FogExp2.new(0x336699, 0.5) }
+        scene.fog.name = "weather"
+        if old is .Some(gone) { gone.dispose() }
+        let first = scene.duplicate()
+        let second = scene.duplicate()
+        second.fog = first.fog
+        first.dispose()
+        // The second scene still holds the fog of the first one.
+        if second.fog is .Some(shared) { sum += shared.density() }
+        second.fog = second.fog
+        second.dispose()
+    }
+    if scene.fog is .Some(last) { last.dispose() }
+    scene.dispose()
+    sum
+}
+// Each use of a disposed fog stops the app. A new fog has the record.
+@export("fogStale")
+pub fn fogStale(what: u32) -> f64 {
+    let fog = three.Fog.new(0x336699, 5.0, 50.0)
+    let color = fog.color()
+    let scene = three.Scene.new()
+    scene.fog = fog
+    let copy = scene.duplicate()
+    let made = three.present(copy.fog())
+    fog.dispose()
+    let next = three.Fog.new(0x112233, 1.0, 2.0)
+    if what == 0 { fog.near = 3.0 }
+    if what == 1 { color.setHex(0xffffff) }
+    if what == 2 { let _ = three.present(scene.fog()).far() }
+    if what == 3 { fog.dispose() }
+    if what == 4 { copy.fog = null; let _ = made.near() }
+    next.near()
 }

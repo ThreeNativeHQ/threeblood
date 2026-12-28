@@ -698,4 +698,13 @@ for (const [name, program] of Object.entries(programs)) {
     `fogMemory color ${i}: r188 ${x}, Blood ${actual[2 + i]}`))
   total += length
 }
+// A disposed fog gives its record back, and an old handle or color view cannot reach the next fog.
+{
+  e.fogLife(100)
+  const bytes = e.memory.buffer.byteLength
+  assert(Math.abs(e.fogLife(200000) - 100000 * (0.5 + 0.00025)) < 1e-6, 'the second scene lost the shared fog')
+  assert.equal(e.memory.buffer.byteLength, bytes, 'fog changes grow the memory')
+  for (const use of [0, 1, 2, 3, 4]) assert.throws(() => e.fogStale(use), WebAssembly.RuntimeError, 'use of a disposed fog ' + use)
+  assert.equal(e.fogStale(5), 1)
+}
 console.log(`${total} line material and fog values matched r188: every part a member of ${KINDS.length} classes, new(parameters), setValues, copy, clone, dispose and property syntax`)
