@@ -256,6 +256,13 @@ const programs = {
   },
   copies() {
     const source = new Object3D(), child = new Object3D()
+    for (const order of ['XYZ', 'YZX', 'ZXY', 'XZY', 'YXZ', 'ZYX']) {
+      child.rotation.set(0.4, -0.7, 1.1, order)
+      turn(child.quaternion)
+      child.rotation.set(0, 0.5, 0, order)
+      turn(child.quaternion)
+    }
+    child.rotation.set(0, 0, 0, 'XYZ')
     source.add(child)
     child.position.x = 4
     source.name = 'source'
@@ -511,6 +518,65 @@ const programs = {
     mesh.onAfterShadow = (renderer, scene, camera, shadowCamera, geometry, depthMaterial, group) => { if (group === null) log(4) }
     draw()
     number(scene.renderOrder)
+  },
+  edits() {
+    for (let way = 0; way < 4; way++) {
+      const parent = new Object3D(), child = new Object3D(), below = new Object3D()
+      parent.add(child)
+      child.add(below)
+      parent.updateMatrixWorld()
+      parent.matrixWorld.elements[12] = 5
+      if (way === 0) child.updateMatrixWorld(true)
+      else if (way === 1) child.updateMatrixWorld()
+      else if (way === 2) child.updateWorldMatrix(false, true)
+      else { child.updateWorldMatrix(false, false); below.updateMatrixWorld() }
+      matrix(child.matrixWorld)
+      matrix(below.matrixWorld)
+      parent.updateMatrixWorld()
+      matrix(below.matrixWorld)
+    }
+  },
+  endings() {
+    const onNext = ({ target }) => { target.position.x = target.position.x * 10 + 3 }
+    const onLeave = ({ target }) => target.dispatchEvent({ type: 'dispose' })
+    const parent = new Object3D()
+    parent.addEventListener('childremoved', ({ target, child }) => { target.position.x = target.position.x * 10 + child.position.x })
+    for (let x = 1; x < 4; x++) {
+      const child = new Object3D()
+      child.position.x = x
+      child.addEventListener('removed', onLeave)
+      child.addEventListener('removed', onNext)
+      parent.add(child)
+    }
+    parent.remove(parent.children[1])
+    number(parent.position.x)
+    parent.clear()
+    number(parent.position.x)
+    number(parent.children.length)
+    const other = new Object3D(), moved = new Object3D()
+    moved.addEventListener('removed', onLeave)
+    parent.add(moved)
+    other.add(moved)
+    number(other.children.length)
+    moved.position.x = 7
+    number(other.children[0].position.x)
+    const root = new Object3D()
+    for (let i = 0; i < 3; i++) root.add(new Object3D().add(new Object3D()))
+    const group = new Object3D(), first = new Object3D(), second = new Object3D(), above = new Object3D()
+    group.add(first)
+    group.updateMatrixWorld()
+    above.add(group)
+    group.remove(first)
+    group.add(second)
+    group.removeFromParent()
+    second.position.x = 4
+    group.position.y = 2
+    group.updateMatrixWorld()
+    matrix(second.matrixWorld)
+    matrix(first.matrixWorld)
+    let visited = 0
+    root.traverse(() => { visited++ })
+    number(visited)
   }
 }
 
@@ -527,9 +593,122 @@ for (const [part, [name, program]] of Object.entries(programs).entries()) {
   total += length
 }
 
+// Seeded random operations on one tree. Every matrix of every node must match after each step.
+let seed = 188
+const random = () => (seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0) >>> 0
+let steps = 0
+for (let round = 0; round < 400; round++) {
+  const nodes = Array.from({ length: 12 }, (_, i) => i % 4 === 3 ? new PerspectiveCamera() : new Object3D())
+  const ops = [], expected = []
+  for (let step = 0; step < 100; step++) {
+    const kind = random() % 21, i = random() % 12, j = random() % 12, v = (random() % 41 - 20) / 8, on = random() % 2
+    const a = nodes[i], b = nodes[j]
+    // A cycle overflows the stack in r188. A copy of a node to itself is not compared: r188 normalizes its quaternion.
+    let above = a
+    while (above && above !== b) above = above.parent
+    if ((kind === 0 || kind === 2) && above || kind === 19 && (a === b || a.isCamera !== b.isCamera)) continue
+    ops.push(kind, i, j, v, on)
+    if (kind === 0) a.add(b)
+    else if (kind === 1) a.removeFromParent()
+    else if (kind === 2) a.attach(b)
+    else if (kind === 3) a.position.x = v
+    else if (kind === 4) a.rotation.y = v
+    else if (kind === 5) a.quaternion.set(0.6, 0, 0.8, 0)
+    else if (kind === 6) a.scale.z = 1 + v * v
+    else if (kind === 7) a.matrixAutoUpdate = !!on
+    else if (kind === 8) a.matrixWorldAutoUpdate = !!on
+    else if (kind === 9) a.matrixWorldNeedsUpdate = !!on
+    else if (kind === 10) a.matrix.elements[12] = v
+    else if (kind === 11) a.matrixWorld.elements[13] = v
+    else if (kind === 12) a.updateMatrix()
+    else if (kind === 13) a.updateMatrixWorld(!!on)
+    else if (kind === 14) a.updateWorldMatrix(!!on, v > 0)
+    else if (kind === 15) a.updateWorldMatrix(!!on, v > 0, true)
+    else if (kind === 16) a.lookAt(v, 1, 2)
+    else if (kind === 17) a.position.y = a.position.z = v
+    else if (kind === 18) { a.removeFromParent().clear(); nodes[i] = new Object3D() }
+    else if (kind === 19) a.copy(b, false)
+    else a.pivot = on ? new Vector3(v, 1, 0) : null
+    for (const n of nodes) expected.push(...n.matrix.elements, ...n.matrixWorld.elements, n.quaternion.y, n.rotation.y, n.position.x, n.isCamera ? n.matrixWorldInverse.elements[12] : 0)
+  }
+  const e = await engine(), input = e.blood_alloc(ops.length * 8, 16), out = e.blood_alloc(expected.length * 8, 16)
+  new Float64Array(e.memory.buffer, input, ops.length).set(ops)
+  assert.equal(Number(e.shuffle(input, ops.length, out, expected.length)), expected.length)
+  const actual = new Float64Array(e.memory.buffer, out, expected.length)
+  for (let i = 0; i < expected.length; i++) {
+    const x = expected[i], y = actual[i]
+    if (Object.is(x, y) || Math.abs(x - y) <= 1e-7 * (1 + Math.abs(x)) || Number.isNaN(x) && Number.isNaN(y)) continue
+    const step = Math.floor(i / 432)
+    assert.fail(`round ${round}, step ${step} (${ops.slice(step * 5, step * 5 + 5)}), node ${Math.floor(i % 432 / 36)}, value ${i % 36}: r188 ${x}, Blood ${y}`)
+  }
+  steps += ops.length / 5
+}
+console.log(steps, 'random tree operations matched r188 in every matrix')
+
+// What render() of r188 updates: the scene and the camera by their flags, and a LOD that the camera sees.
+// The last value is a child of the camera.
+for (let use = 0; use < 16; use++) {
+  const e = await engine(), out = e.blood_alloc(64, 16)
+  assert.equal(Number(e.rendered(use, out, 8)), 6)
+  const z = use & 4 ? 0 : 9
+  assert.deepEqual([...new Float64Array(e.memory.buffer, out, 6)], [use & 2 ? 0 : 3, z, -z, z && !(use & 8) ? 1 : 0, use & 1 ? 3 : 2, use & 4 ? 0 : 2].map(x => x + 0), `render ${use}`)
+}
+
+// A light on a layer that the camera does not see gives the lit frame of a scene without lights.
+const litFrame = async lights => {
+  const e = await engine(), out = e.blood_alloc(65536, 16)
+  const n = e.lit_words(lights, out, 16384)
+  const words = [...new Uint32Array(e.memory.buffer, out, n)]
+  const at = words.findIndex((w, i) => w === 11 && words[i + 1] === 0 && words[i + 4] === 196 * 4)
+  assert(at >= 0, 'No frame buffer in the lit words')
+  return [...new Float32Array(e.memory.buffer, words[at + 2], 196)]
+}
+const [dark, seen, hidden] = [await litFrame(0), await litFrame(1), await litFrame(2)]
+assert.notDeepEqual(seen, dark)
+assert.deepEqual(hidden, dark)
+
+// A copy of an object to itself keeps its data. Small counts give matrices and colors blocks of one size.
+for (let count = 1; count <= 12; count++) {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), count), matrix = new THREE.Matrix4(), color = new THREE.Color(0)
+  mesh.setMatrixAt(count - 1, matrix.makeTranslation(7, 0, 0))
+  mesh.setColorAt(count - 1, new THREE.Color(0x00ff00))
+  mesh.copy(mesh, false)
+  mesh.getMatrixAt(count - 1, matrix)
+  mesh.getColorAt(count - 1, color)
+  const expected = [matrix.elements[12], color.g]
+  mesh.getMatrixAt(0, matrix)
+  mesh.getColorAt(0, color)
+  expected.push(...matrix.elements.slice(0, 4), color.r, color.g)
+  const sun = new THREE.DirectionalLight(0xffffff, 3)
+  sun.shadow.bias = 0.25
+  sun.copy(sun, false)
+  const e = await engine(), out = e.blood_alloc(256, 16), n = Number(e.self_copy(count, out, 32))
+  assert.deepEqual([...new Float64Array(e.memory.buffer, out, n)], [...expected, sun.shadow.bias, sun.intensity], `A copy of ${count} instances to themselves`)
+}
+
+// A copy into a drawn instanced mesh uploads new matrices into the same GPU batch.  The geometry has ID 1.
+{
+  const e = await engine(), out = e.blood_alloc(65536, 16), n = e.copied_batch(out, 16384)
+  const words = [...new Uint32Array(e.memory.buffer, out, n)], floats = new Float32Array(e.memory.buffer, out, n)
+  const at = words.findIndex((w, i) => w === 3 && words[i + 2] === 32)
+  assert(at >= 0, 'The copied matrices have no upload')
+  assert.equal(words[at + 1], 2, 'Each copy made a new GPU batch')
+  assert(floats.includes(0.75), 'The upload has old matrices')
+}
+
 // A use of a disposed object stops the app, as a use of null is a TypeError in r188. The web host names the cause.
 for (let use = 0; use < 6; use++) {
   const e = await engine()
   assert.throws(() => e.stale(use), /ThreeBlood: the app used a disposed object, or a property that is null/, `stale use ${use}`)
 }
-console.log(total, 'scene values matched r188, and 6 uses of a disposed or missing object stopped with a clear error')
+for (let use = 0; use < 25; use++) {
+  const e = await engine()
+  assert.throws(() => e.stale_view(use), /ThreeBlood: the app used a disposed object/, `saved property ${use}`)
+}
+{
+  const e = await engine()
+  const saved = e.save()
+  assert.throws(() => e.write_saved(saved), /ThreeBlood: the app used a disposed object/)
+  assert.equal(e.replacement(saved), 0, 'A saved property moved the new node')
+}
+console.log(total, 'scene values matched r188, and 32 uses of a disposed or missing object stopped with a clear error')

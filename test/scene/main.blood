@@ -279,6 +279,13 @@ priv fn trees(mut t: Trace) {
 priv fn copies(mut t: Trace) {
     let source = three.Object3D.new()
     let child = three.Object3D.new()
+    for order in ["XYZ", "YZX", "ZXY", "XZY", "YXZ", "ZYX"] {
+        child.rotation.set(0.4, -0.7, 1.1, order)
+        turn(mut t, child.quaternion)
+        child.rotation.set(0, 0.5, 0, order)
+        turn(mut t, child.quaternion)
+    }
+    child.rotation.set(0, 0, 0, "XYZ")
     source.add(child)
     child.position.x = 4
     source.name = "source"
@@ -570,6 +577,267 @@ priv fn hooks(mut t: Trace) {
     number(mut t, scene.renderOrder)
 }
 
+// A direct edit of a world matrix reaches a child that updates alone.
+priv fn edits(mut t: Trace) {
+    for way: u32 in 0..4 {
+        let parent = three.Object3D.new()
+        let child = three.Object3D.new()
+        let below = three.Object3D.new()
+        parent.add(child)
+        child.add(below)
+        parent.updateMatrixWorld()
+        parent.matrixWorld.elements[12] = 5
+        if way == 0 { child.updateMatrixWorld(true) }
+        else if way == 1 { child.updateMatrixWorld() }
+        else if way == 2 { child.updateWorldMatrix(false, true) }
+        else { child.updateWorldMatrix(false, false); below.updateMatrixWorld() }
+        matrix(mut t, child.matrixWorld)
+        matrix(mut t, below.matrixWorld)
+        parent.updateMatrixWorld()
+        matrix(mut t, below.matrixWorld)
+    }
+}
+
+priv fn onLeave(event: three.Event) { event.target.dispose() }
+priv fn onLost(event: three.Event) { event.target.position.x = event.target.position.x * 10 + event.child.position.x }
+// Listeners and tree walks that dispose the nodes they get.
+priv fn endings(mut t: Trace) {
+    let parent = three.Object3D.new()
+    parent.addEventListener("childremoved", onLost)
+    for x: u32 in 1..4 {
+        let child = three.Object3D.new()
+        child.position.x = x.to_f64()
+        child.addEventListener("removed", onLeave)
+        child.addEventListener("removed", onNext)
+        parent.add(child)
+    }
+    parent.remove(parent.children[1])
+    number(mut t, parent.position.x)
+    parent.clear()
+    number(mut t, parent.position.x)
+    number(mut t, parent.children.length.to_f64())
+    let other = three.Object3D.new()
+    let moved = three.Object3D.new()
+    moved.addEventListener("removed", onLeave)
+    parent.add(moved)
+    other.add(moved)
+    number(mut t, other.children.length.to_f64())
+    moved.position.x = 7
+    number(mut t, other.children[0].position.x)
+    let root = three.Object3D.new()
+    for _i: u32 in 0..3 {
+        let child = three.Object3D.new()
+        child.add(three.Object3D.new())
+        root.add(child)
+    }
+    // A group keeps its draw order from its time as a root. Its parent ends after the group got another child.
+    let group = three.Object3D.new()
+    let first = three.Object3D.new()
+    let second = three.Object3D.new()
+    group.add(first)
+    group.updateMatrixWorld()
+    let above = three.Object3D.new()
+    above.add(group)
+    group.remove(first)
+    group.add(second)
+    above.dispose()
+    second.position.x = 4
+    group.position.y = 2
+    group.updateMatrixWorld()
+    matrix(mut t, second.matrixWorld)
+    matrix(mut t, first.matrixWorld)
+    let visited = 0.0f64
+    root.traverse { node => visited += 1.0; node.dispose() }
+    number(mut t, visited)
+}
+
+// Random operations on a tree of 12 nodes, each with 5 numbers. Writes the state of all nodes after each one.
+@export("shuffle")
+pub fn shuffle(ops: [f64], mut out: [f64]) -> u64 {
+    let nodes: Vec<three.Object3D> = Vec.new()
+    for i: u32 in 0..12 { nodes.push(if i%4 == 3 { three.PerspectiveCamera.new() } else { three.Object3D.new() }) }
+    let at: u64 = 0
+    for step: u64 in 0..ops.len/5 {
+        let kind = ops[step*5].to_u32()
+        let a = nodes[ops[step*5+1].to_u64()]
+        let b = nodes[ops[step*5+2].to_u64()]
+        let v = ops[step*5+3]
+        let on = ops[step*5+4] == 1.0
+        if kind == 0 { a.add(b) }
+        else if kind == 1 { a.removeFromParent() }
+        else if kind == 2 { a.attach(b) }
+        else if kind == 3 { a.position.x = v }
+        else if kind == 4 { a.rotation.y = v }
+        else if kind == 5 { a.quaternion.set(0.6, 0, 0.8, 0) }
+        else if kind == 6 { a.scale.z = 1 + v * v }
+        else if kind == 7 { a.matrixAutoUpdate = on }
+        else if kind == 8 { a.matrixWorldAutoUpdate = on }
+        else if kind == 9 { a.matrixWorldNeedsUpdate = on }
+        else if kind == 10 { a.matrix.elements[12] = v }
+        else if kind == 11 { a.matrixWorld.elements[13] = v }
+        else if kind == 12 { a.updateMatrix() }
+        else if kind == 13 { a.updateMatrixWorld(on) }
+        else if kind == 14 { a.updateWorldMatrix(on, v > 0) }
+        else if kind == 15 { a.updateWorldMatrix(on, v > 0, true) }
+        else if kind == 16 { a.lookAt(v, 1, 2) }
+        else if kind == 17 { a.position.y = v; a.position.z = v }
+        else if kind == 18 {
+            // The new node takes the slot of the old one.
+            a.removeFromParent().dispose()
+            nodes[ops[step*5+1].to_u64()] = three.Object3D.new()
+        }
+        else if kind == 19 { a.copyFrom(b, false) }
+        else if on { a.pivot = three.Vector3.new(v, 1, 0) }
+        else { a.pivot = null }
+        for node in nodes {
+            for i: u64 in 0..16 { out[at+i] = node.matrix.elements[i]; out[at+16+i] = node.matrixWorld.elements[i] }
+            out[at+32] = node.quaternion.y
+            out[at+33] = node.rotation.y
+            out[at+34] = node.position.x
+            out[at+35] = if node.isCamera { node.matrixWorldInverse.elements[12] } else { 0 }
+            at += 36
+        }
+    }
+    at
+}
+
+fn leaveScene(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    let mesh = scene.children[0]
+    if mesh.isMesh {
+        scene.remove(mesh)
+        mesh.dispose()
+    }
+}
+// What a render changes in the scene. In a basic scene, the callbacks of two meshes remove and dispose them.
+// In a lit scene, the callback must not run, because the camera does not see the mesh. use: 1 a lit scene, 2 the scene does not update itself, 4 the camera does not,
+// 8 the camera does not see the LOD.
+@export("rendered")
+pub fn rendered(use: u32, mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let node = three.Object3D.new()
+    let lod = three.LOD.new()
+    lod.addLevel(three.Object3D.new(), 0).addLevel(three.Object3D.new(), 5)
+    if use & 1 != 0 {
+        // The lit path draws no box. The camera does not see this mesh, so it only selects the path.
+        let lit = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshStandardMaterial.new())
+        lit.layers.set(2)
+        lit.onBeforeRender = leaveScene
+        scene.add(lit)
+    } else {
+        for _i: u32 in 0..2 {
+            let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new())
+            mesh.onBeforeRender = leaveScene
+            scene.add(mesh)
+        }
+    }
+    scene.add(node)
+    scene.add(lod)
+    scene.updateMatrixWorld()
+    let held = three.Object3D.new()
+    camera.add(held)
+    camera.updateMatrixWorld()
+    held.position.x = 2
+    node.position.x = 3
+    camera.position.z = 9
+    if use & 2 != 0 { scene.matrixWorldAutoUpdate = false }
+    if use & 4 != 0 { camera.matrixWorldAutoUpdate = false }
+    if use & 8 != 0 { lod.layers.set(2) }
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    renderer.render(scene, camera)
+    number(mut t, node.matrixWorld.elements[12])
+    number(mut t, camera.matrixWorld.elements[14])
+    number(mut t, camera.matrixWorldInverse.elements[14])
+    number(mut t, lod.getCurrentLevel().to_f64())
+    number(mut t, scene.children.length.to_f64())
+    number(mut t, held.matrixWorld.elements[12])
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+// The words of a lit frame. lights: 0 none, 1 seen by the camera, 2 seen in one frame and on another layer in the next.
+@export("lit_words")
+pub fn lit_words(lights: u32, mut out: [u32]) -> u32 {
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let ambient = three.AmbientLight.new(0xff8040, 2)
+    let sun = three.DirectionalLight.new(0x4080ff, 3)
+    // Selects the lit path. The camera does not see it.
+    let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshStandardMaterial.new())
+    mesh.layers.set(2)
+    scene.add(mesh)
+    if lights != 0 { scene.add(ambient); scene.add(sun) }
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    renderer.render(scene, camera)
+    if lights == 2 {
+        ambient.layers.set(2)
+        sun.layers.set(2)
+    }
+    renderer.flush(mut out)
+    renderer.render(scene, camera)
+    renderer.flush(mut out)
+}
+
+// Copies through a second handle of the same object. Each value is one that the object had before.
+@export("self_copy")
+pub fn self_copy(count: u32, mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let mesh = three.InstancedMesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(), count)
+    let matrix = three.Matrix4.new()
+    matrix.elements[12] = 7
+    mesh.setMatrixAt(count - 1, matrix)
+    mesh.setColorAt(count - 1, three.Color { r: 0.0, g: 1.0, b: 0.0 })
+    let same = mesh
+    mesh.copy(same, false)
+    let sun = three.DirectionalLight.new(0xffffff, 3)
+    sun.shadow.shadowNode = three.CSMShadowNode { breaks: [0.5, 1.0], maxFar: 160.0, lightMargin: 200.0 }
+    sun.shadow.bias = 0.25
+    let light = sun
+    sun.copy(light, false)
+    // New memory takes the place of anything that the copies freed.
+    for _i: u32 in 0..4 { let _ = three.InstancedMesh.new(mesh.geometry, mesh.material, count); let _ = three.DirectionalLight.new() }
+    mesh.getMatrixAt(count - 1, matrix)
+    let color = three.Color { r: 0.0, g: 0.0, b: 0.0 }
+    mesh.getColorAt(count - 1, color)
+    number(mut t, matrix.elements[12])
+    number(mut t, color.g)
+    mesh.getMatrixAt(0, matrix)
+    mesh.getColorAt(0, color)
+    for k: u64 in 0..4 { number(mut t, matrix.elements[k]) }
+    number(mut t, color.r)
+    number(mut t, color.g)
+    number(mut t, sun.shadow.bias)
+    number(mut t, sun.intensity)
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+
+// The words of the last of four frames. Before each frame the drawn instanced mesh copies a source that changed.
+@export("copied_batch")
+pub fn copied_batch(mut out: [u32]) -> u32 {
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new()
+    let source = three.InstancedMesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(), 2)
+    let mesh = three.InstancedMesh.new(source.geometry, source.material, 2)
+    scene.add(mesh)
+    camera.position.z = 9
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64, 64)
+    let matrix = three.Matrix4.new()
+    let count = 0u32
+    for i: u32 in 0..4 {
+        matrix.elements[12] = 0.25 * i.to_f64()
+        source.setMatrixAt(1, matrix)
+        mesh.copy(source)
+        renderer.render(scene, camera)
+        count = renderer.flush(mut out)
+    }
+    count
+}
+
 @export("sample")
 pub fn sample(mut out: [f64], part: u32) -> u64 {
     let t = Trace { list: Vec.new() }
@@ -583,7 +851,9 @@ pub fn sample(mut out: [f64], part: u32) -> u64 {
     else if part == 7 { scenes(mut t) }
     else if part == 8 { meshes(mut t) }
     else if part == 9 { levels(mut t) }
-    else { hooks(mut t) }
+    else if part == 10 { hooks(mut t) }
+    else if part == 11 { edits(mut t) }
+    else { endings(mut t) }
     for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
     t.list.len()
 }
@@ -605,4 +875,74 @@ pub fn stale(use: u32) {
     else if use == 3 { cube.updateMatrixWorld() }
     else if use == 4 { next.parent.position.x = 1 }
     else { next.background = null }
+}
+
+// A property that the app saved before its node went away. The slot has a new node at the time of the use.
+struct Saved { view: three.Vector3Ref, next: three.Object3D }
+@export("save")
+pub fn save() -> u64 {
+    let cube = three.Object3D.new()
+    let view = cube.position
+    cube.dispose()
+    std.web.Ref.id(std.web.Ref.new(Saved { view, next: three.Object3D.new() }))
+}
+@export("write_saved")
+pub fn write_saved(saved: u64) { std.web.Ref.from_id<Saved>(saved).edit { s => s.view.setX(5.0) } }
+@export("replacement")
+pub fn replacement(saved: u64) -> f64 { std.web.Ref.from_id<Saved>(saved).edit { s => s.next.position().x() } }
+
+@export("stale_view")
+pub fn stale_view(use: u32) -> f64 {
+    let node = three.Object3D.new()
+    let position = node.position
+    let up = node.up
+    let rotation = node.rotation
+    let quaternion = node.quaternion
+    let matrix = node.matrix
+    let world = node.matrixWorld.elements
+    let view = node.modelViewMatrix
+    let normal = node.normalMatrix.elements
+    let layers = node.layers
+    let children = node.children
+    let camera = three.PerspectiveCamera.new()
+    let projection = camera.projectionMatrix
+    let light = three.DirectionalLight.new()
+    let color = light.color
+    let shadow = light.shadow
+    let scene = three.Scene.new()
+    scene.background = three.Color { r: 1.0 }
+    let background = scene.background
+    let turned = scene.backgroundRotation
+    let mesh = three.InstancedMesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshBasicMaterial.new(), 2)
+    mesh.setColorAt(0, three.Color { r: 1.0 })
+    let instances = mesh.instanceMatrix
+    let floats = mesh.instanceMatrix.array
+    let colors = mesh.instanceColor
+    for o in [node, camera, light, scene, mesh] { o.dispose() }
+    for _i: u32 in 0..5 { three.Object3D.new() }
+    if use == 0 { position.x }
+    else if use == 1 { position.set(1, 2, 3); 0.0 }
+    else if use == 2 { up.y = 2; 0.0 }
+    else if use == 3 { rotation.y }
+    else if use == 4 { rotation.y = 1; 0.0 }
+    else if use == 5 { rotation.set(1, 2, 3); 0.0 }
+    else if use == 6 { rotation.order.len.to_f64() }
+    else if use == 7 { quaternion.w }
+    else if use == 8 { quaternion.set(1, 0, 0, 0); 0.0 }
+    else if use == 9 { matrix.get().elements[0] }
+    else if use == 10 { matrix.elements[0] = 2; 0.0 }
+    else if use == 11 { world[0] }
+    else if use == 12 { world[0] = 2; 0.0 }
+    else if use == 13 { view.elements[0] }
+    else if use == 14 { normal[0] }
+    else if use == 15 { layers.mask = 2; 0.0 }
+    else if use == 16 { children.length.to_f64() }
+    else if use == 17 { projection.elements[0] }
+    else if use == 18 { color.r = 0.5; 0.0 }
+    else if use == 19 { shadow.bias = 1; 0.0 }
+    else if use == 20 { background.r }
+    else if use == 21 { turned.x = 1; 0.0 }
+    else if use == 22 { instances.needsUpdate = true; 0.0 }
+    else if use == 23 { floats[0] = 2; 0.0 }
+    else { colors.array[0] }
 }

@@ -5,7 +5,7 @@
 | PRD | Deliverable | Depends on |
 |---|---|---|
 | [001](done/PRD-001-contract.md) | Done · Blood and Wasm frame boundary | — |
-| [002](PRD-002-scene.md) | Scene handles and property syntax | 001, 011 |
+| [002](done/PRD-002-scene.md) | Done · Scene handles and property syntax | — |
 | [003](PRD-003-renderer.md) | WebGPURenderer on handles, nodes and the executor | 002, 005, 012 |
 | [004](PRD-004-content.md) | GLTFLoader and the arena on the public API | 003, 014–019 |
 | [005](done/PRD-005-webgpu.md) | Done · Node graph and WGSL builder | — |
@@ -14,7 +14,7 @@
 | [008](done/PRD-008-arena-gpu.md) | Done · vertex skinning experiment | — |
 | [010](PRD-010-stress-gate.md) | Stress scene speed gate · the 2-hour round is paused, see [findings](../performance/README.md) | 019 |
 | [011](done/PRD-011-inventory.md) | Done · API inventory and status chart | — |
-| [012](PRD-012-executor.md) | One GPU executor for each host | 011 |
+| [012](done/PRD-012-executor.md) | Done · one GPU executor for each host | 011 |
 | [013](PRD-013-math.md) | Math and curves | 011 |
 | [014](PRD-014-geometry.md) | Geometry and attributes | 011 |
 | [015](PRD-015-textures.md) | Textures and image loading | 012 |

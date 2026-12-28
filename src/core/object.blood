@@ -95,16 +95,18 @@ pub fn Object3D.setType(object: Object3D, type: str) { extra(object).edit { e =>
 
 @inline(always) @overflow(wrap) priv fn vectorAt(o: Object3D, column: u64, bits: u32) -> Vector3Ref {
     let at = cell(o, column, 24)
-    Vector3Ref { at, flags: o.page+FLAGS+o.slot.to_u64()*4, bits }
+    Vector3Ref { at, node: o, bits }
 }
 @inline(always) pub fn Object3D.position(object: Object3D) -> Vector3Ref { vectorAt(object, POSITION, SHIFTED) }
 @inline(always) pub fn Object3D.scale(object: Object3D) -> Vector3Ref { vectorAt(object, SCALE, MOVED) }
 pub fn Object3D.up(object: Object3D) -> Vector3Ref { vectorAt(object, UP, 0) }
 @inline pub fn Object3D.rotation(object: Object3D) -> EulerRef {
-    EulerRef { at: cell(object, EULER, 24), order: cell(object, ORDERS, 4), flags: cell(object, FLAGS, 4), quaternion: cell(object, QUATERNION, 32) }
+    check(object)
+    EulerRef { node: object, part: 0 }
 }
 @inline pub fn Object3D.quaternion(object: Object3D) -> QuaternionRef {
-    QuaternionRef { at: cell(object, QUATERNION, 32), flags: cell(object, FLAGS, 4), euler: cell(object, EULER, 24), order: cell(object, ORDERS, 4) }
+    check(object)
+    QuaternionRef { node: object }
 }
 pub fn Object3D.pivot(object: Object3D) -> Option<Vector3Ref> { if hasState(object, HAS_PIVOT) { .Some(vectorAt(object, PIVOT, MOVED)) } else { .None } }
 pub fn Object3D.setPivot(object: Object3D, pivot: Option<Vector3>) {
@@ -118,9 +120,9 @@ pub fn Object3D.setPivot(object: Object3D, pivot: Option<Vector3>) {
     }
 }
 
-@inline pub fn Object3D.matrix(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, LOCAL, 128), flags: cell(object, FLAGS, 4), bits: MOVED | STALE } }
+@inline pub fn Object3D.matrix(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, LOCAL, 128), node: object, bits: MOVED | STALE } }
 pub fn Object3D.setMatrix(object: Object3D, matrix: Matrix4) { object.matrix().put(matrix) }
-@inline pub fn Object3D.matrixWorld(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, WORLD, 128), flags: cell(object, FLAGS, 4), bits: STALE | WROTE } }
+@inline pub fn Object3D.matrixWorld(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, WORLD, 128), node: object, bits: STALE | WROTE } }
 pub fn Object3D.setMatrixWorld(object: Object3D, matrixWorld: Matrix4) { object.matrixWorld().put(matrixWorld) }
 pub fn Object3D.matrixAutoUpdate(object: Object3D) -> bool { hasFlag(object, AUTO) }
 pub fn Object3D.setMatrixAutoUpdate(object: Object3D, matrixAutoUpdate: bool) { setFlag(object, AUTO, matrixAutoUpdate) }
@@ -139,10 +141,10 @@ priv fn views(o: Object3D) -> u64 {
     }
     get64(at)
 }
-pub fn Object3D.modelViewMatrix(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: views(object), flags: 0, bits: 0 } }
-pub fn Object3D.normalMatrix(object: Object3D) -> Matrix3Ref { Matrix3Ref { at: views(object)+128 } }
+pub fn Object3D.modelViewMatrix(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: views(object), node: object, bits: 0 } }
+pub fn Object3D.normalMatrix(object: Object3D) -> Matrix3Ref { Matrix3Ref { at: views(object)+128, node: object } }
 
-pub fn Object3D.layers(object: Object3D) -> LayersRef { LayersRef { at: cell(object, LAYERS, 4) } }
+pub fn Object3D.layers(object: Object3D) -> LayersRef { check(object); LayersRef { node: object } }
 pub fn Object3D.visible(object: Object3D) -> bool { hasState(object, VISIBLE) }
 pub fn Object3D.setVisible(object: Object3D, visible: bool) { setState(object, VISIBLE, visible) }
 pub fn Object3D.castShadow(object: Object3D) -> bool { hasState(object, CAST_SHADOW) }
@@ -212,6 +214,8 @@ impl std.Iter<Object3D> for Children {
 pub fn Object3D.parent(object: Object3D) -> Option<Object3D> { parentOf(object) }
 
 priv fn link(object: Object3D, child: Object3D) {
+    // A listener of removed can add the child to another parent. The last parent wins.
+    if parentOf(child) is .Some(other) { take(other, child) }
     // r188 accepts a cycle and overflows the stack in the next update.
     let node = object
     while parentOf(node) is .Some(above) { node = above }
@@ -221,7 +225,7 @@ priv fn link(object: Object3D, child: Object3D) {
     pushChild(object, child)
     setFlags(child, STALE)
 }
-priv fn unlink(object: Object3D, child: Object3D) -> bool {
+priv fn take(object: Object3D, child: Object3D) -> bool {
     let index = object.children().indexOf(child)
     if index < 0 { return false }
     forgetOrder(object)
@@ -229,6 +233,10 @@ priv fn unlink(object: Object3D, child: Object3D) -> bool {
     put32(cell(child, VERSION, 4), 0)
     setFlags(child, STALE)
     dropChild(object, index.to_u32())
+    true
+}
+priv fn unlink(object: Object3D, child: Object3D) -> bool {
+    if !take(object, child) { return false }
     child.dispatchEvent(Event { type: "removed" })
     object.dispatchEvent(Event { type: "childremoved", child: .Some(child) })
     true
@@ -240,13 +248,18 @@ priv fn announce(object: Object3D, child: Object3D) {
 
 pub fn Object3D.add(parent: Object3D, object: Object3D) -> Object3D {
     if object == parent { return parent }
+    openWalk()
     if parentOf(object) is .Some(before) { unlink(before, object) }
     link(parent, object)
     announce(parent, object)
+    closeWalk()
     parent
 }
 pub fn Object3D.remove(parent: Object3D, object: Object3D) -> Object3D {
-    if unlink(parent, object) && hasState(object, DISPOSED) && parentOf(object) is .None { freeNode(object) }
+    openWalk()
+    let left = unlink(parent, object)
+    closeWalk()
+    if left { endNode(object) }
     parent
 }
 pub fn Object3D.removeFromParent(object: Object3D) -> Object3D {
@@ -256,7 +269,9 @@ pub fn Object3D.removeFromParent(object: Object3D) -> Object3D {
 pub fn Object3D.clear(object: Object3D) -> Object3D {
     let all: Vec<Object3D> = Vec.new()
     for child in object.children() { all.push(child) }
+    openWalk()
     for child in all { object.remove(child) }
+    closeWalk()
     object
 }
 pub fn Object3D.attach(parent: Object3D, object: Object3D) -> Object3D {
@@ -269,20 +284,27 @@ pub fn Object3D.attach(parent: Object3D, object: Object3D) -> Object3D {
         local.multiply(old.matrixWorld().get())
     }
     object.applyMatrix4(local)
+    openWalk()
     if before is .Some(old) { unlink(old, object) }
     link(parent, object)
     object.updateWorldMatrix(false, true)
     announce(parent, object)
+    closeWalk()
     parent
 }
 
-// Ends the object. Its slot is free at once, or when it leaves its parent. A later use of the handle is an error.
+// Ends the object. Its slot is free at once, or when it leaves its parent. In a listener, a tree walk or a render
+// callback, the slot is free when that ends. A later use of the handle is an error.
 pub fn Object3D.dispose(object: Object3D) {
+    openWalk()
     object.dispatchEvent(Event { type: "dispose" })
-    if parentOf(object) is .None { freeNode(object) } else { setState(object, DISPOSED, true) }
+    setState(object, DISPOSED, true)
+    closeWalk()
+    endNode(object)
 }
 
 pub fn Object3D.traverse(object: Object3D, callback: Object3D -> ()) {
+    openWalk()
     callback(object)
     let i: u32 = 0
     let count = childCount(object)
@@ -290,9 +312,11 @@ pub fn Object3D.traverse(object: Object3D, callback: Object3D -> ()) {
         childAt(object, i).traverse(callback)
         i += 1
     }
+    closeWalk()
 }
 pub fn Object3D.traverseVisible(object: Object3D, callback: Object3D -> ()) {
     if !object.visible() { return }
+    openWalk()
     callback(object)
     let i: u32 = 0
     let count = childCount(object)
@@ -300,13 +324,16 @@ pub fn Object3D.traverseVisible(object: Object3D, callback: Object3D -> ()) {
         childAt(object, i).traverseVisible(callback)
         i += 1
     }
+    closeWalk()
 }
 pub fn Object3D.traverseAncestors(object: Object3D, callback: Object3D -> ()) {
+    openWalk()
     let node = parentOf(object)
     while node is .Some(parent) {
         callback(parent)
         node = parentOf(parent)
     }
+    closeWalk()
 }
 
 // ---------- search ----------
@@ -585,7 +612,8 @@ priv fn copyKind(o: Object3D, source: Object3D) {
     if hasState(o, SKINNED) && hasState(source, SKINNED) { copySkinned(o, source) }
     let to = get64(cell(o, PART, 8))
     let from = get64(cell(source, PART, 8))
-    if to == 0 || from == 0 { return }
+    // A copy of an object to itself must not free what it reads.
+    if to == 0 || from == 0 || to == from { return }
     if hasState(o, SCENE) && hasState(source, SCENE) { copyScene(to, from) }
     else if hasState(o, INSTANCED) && hasState(source, INSTANCED) { copyInstances(to, from) }
     else if hasState(o, CAMERA) && hasState(source, CAMERA) { copyCamera(to, from) }
