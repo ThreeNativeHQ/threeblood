@@ -179,6 +179,8 @@ pub fn receive(mut input: [u32]) {
 
 // One input record. Payload word i is record.word(i).
 @derive(Copy) pub struct Record { pub kind: u32 = 0, pub words: u64 = 0, priv at: u64 = 0 }
+// The first record of the frame input. Walk with next() while kind is not 0.
+pub fn Record.new() -> Record { Record {} }
 pub fn Record.word(record: Record, index: u64) -> u32 {
     assert index < record.words
     std.web.load<u32>(record.at + 8 + index * 4)
@@ -217,7 +219,15 @@ pub fn errors() -> Vec<Error> {
     }
     found
 }
-// True in the one frame in which the bytes of a readBuffer call arrived.
+// A new read of a buffer starts: the record of its last read is not the answer to this one. No buffer has the id 0.
+priv fn forgetRead(buffer: Buffer) {
+    let record = next(Record {})
+    while record.kind != 0 {
+        if record.kind == 4 && record.word(0) == buffer.id { std.web.store<u32>(record.at + 8, 0) }
+        record = next(record)
+    }
+}
+// True in the one frame in which the bytes of a readBuffer call arrived, until the next read of the buffer.
 pub fn isRead(buffer: Buffer) -> bool {
     let record = next(Record {})
     while record.kind != 0 {

@@ -15,12 +15,14 @@ try {
     const cases = await page.evaluate(compare)
     for (const { kind, ours, theirs } of cases) {
       assert.deepEqual(ours.facts, theirs.facts, `case ${kind}: facts`)
-      for (const name of ['all', 'part']) {
+      assert.equal(ours.early, 0, `case ${kind}: the second read is ready before the GPU wrote it`)
+      for (const name of ['all', 'part', 'first', 'again']) {
         assert.equal(ours[name].length, theirs[name].length, `case ${kind}: length of ${name}`)
         ours[name].forEach((v, i) => assert(Math.abs(v - theirs[name][i]) <= 1e-5 * Math.max(1, Math.abs(v)), `case ${kind}: ${name}[${i}] is ${v}, r188 has ${theirs[name][i]}`))
       }
       assert(ours.all.some(v => v !== ours.all[0]), `case ${kind}: no content`)
       assert.notDeepEqual(ours.part, ours.all.slice(4, 12), `case ${kind}: the second read has the content of the first one`)
+      assert.notDeepEqual(ours.again, ours.first, `case ${kind}: the read in the frame of an arrival has the old content`)
       assert.equal(ours.live, 0, `case ${kind}: GPU objects after dispose()`)
     }
     console.log(`${cases.length} compute cases match r188 after 100 dispatches each`)
@@ -65,12 +67,22 @@ async function compare() {
     const all = await wait()
     await draw(2)
     const part = await wait()
+    await draw(1)
+    let first = []
+    for (let n = 0; n < 100 && !first.length; n++) {
+      await device.queue.onSubmittedWorkDone()
+      await new Promise(done => setTimeout(done, 5))
+      await draw(4)
+      first = typed(kind, e.memory.buffer.slice(out, out + e.first(app, out, LIMIT) * 4))
+    }
+    const early = e.words(app, out, LIMIT)
+    const again = early ? [] : await wait()
     const facts = [...new Uint32Array(e.memory.buffer, out, e.facts(app, out, LIMIT))]
     e.finish(app, out, LIMIT)
     await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     const live = exec.live()
     exec.dispose()
-    return { all, part, facts, live }
+    return { all, part, first, early, again, facts, live }
   }
   async function theirs(kind) {
     const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
@@ -80,7 +92,7 @@ async function compare() {
     const data = kind === 1 ? new THREE.StorageBufferAttribute(numbers(192), 3) : kind === 5 ? new THREE.StorageInstancedBufferAttribute(16, 1, Uint32Array) : new THREE.StorageBufferAttribute(numbers(256), 4)
     const list = T.instancedArray(64, 'uint')
     let target = kind === 2 || kind === 3 ? list.value : data
-    if (kind === 0 || kind === 4) {
+    if (kind === 0 || kind === 4 || kind === 6) {
       const place = T.storage(data, 'vec4', data.count)
       nodes.push(T.Fn(() => { place.element(i).assign(place.element(i).mul(1.01).add(speed)) })().compute(64))
     }
@@ -98,6 +110,8 @@ async function compare() {
       nodes.push(T.Fn(() => { T.atomicAdd(count.element(i), T.uint(1)) })().compute(new THREE.IndirectStorageBufferAttribute(Uint32Array.of(3, 1, 1), 1), [4]))
     }
     let frames = 0
+    const other = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
+    await other.init()
     async function draw() {
       frames++
       speed.value = frames * 0.125
@@ -108,6 +122,8 @@ async function compare() {
         if (frames === 3) { data.array.set(numbers(128)); data.needsUpdate = true }
         await renderer.computeAsync(nodes[0])
       } else renderer.compute(nodes)
+      if (kind === 6 && frames < 50) other.compute(nodes)
+      if (kind === 6 && frames === 50) await other.dispose()
     }
     const readback = new THREE.ReadbackBuffer(1024)
     readback.name = 'result'
@@ -119,15 +135,23 @@ async function compare() {
     await renderer.getArrayBufferAsync(target, readback, 16, 32)
     const part = typed(kind, readback.buffer.slice())
     readback.release()
+    const more = []
+    for (let n = 0; n < 2; n++) {
+      await draw()
+      await renderer.getArrayBufferAsync(target, readback)
+      more.push(typed(kind, readback.buffer.slice()))
+      readback.release()
+    }
     const grid = new THREE.IndirectStorageBufferAttribute(3, 1), each = new THREE.StorageInstancedBufferAttribute(3, 4), flat = new THREE.StorageBufferAttribute(7, 2)
     const facts = [flat.isStorageBufferAttribute, grid.isStorageBufferAttribute, grid.isIndirectStorageBufferAttribute, each.isStorageInstancedBufferAttribute, readback.isReadbackBuffer,
       readback.name === 'result', flat.count, flat.itemSize, each.count, each.itemSize, readback.maxByteLength, renderer.info.calls, renderer.info.compute.calls].map(Number)
     readback.dispose()
     await renderer.dispose()
-    return { all, part, facts }
+    if (kind !== 6) await other.dispose()
+    return { all, part, first: more[0], again: more[1], facts }
   }
   const cases = []
-  for (let kind = 0; kind < 6; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 7; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases

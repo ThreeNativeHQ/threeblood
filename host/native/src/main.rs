@@ -112,7 +112,16 @@ fn request_device(
 
 // --- app library ---
 
-type StartFn = unsafe extern "C" fn(f64, f64, f64) -> u64;
+type StartFn = unsafe extern "C" fn(f64, f64, f64, f64) -> u64;
+
+/// The canvas at the start of the app: its size in pixels, and the pixels of one logical pixel.
+#[derive(Clone, Copy)]
+struct Start {
+    width: f64,
+    height: f64,
+    scale: f64,
+}
+
 type StressStartFn = unsafe extern "C" fn(f64, f64, *const u8, u64, u32) -> u64;
 type ResizeFn = unsafe extern "C" fn(u64, f64, f64);
 type FrameFn = unsafe extern "C" fn(u64, f64, *mut u32, u64) -> u32;
@@ -160,7 +169,7 @@ fn files_blob(assets: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl AppSource {
-    fn load(app_path: &Path, assets: Option<&Path>, view: u32, clock_start: Instant) -> Result<Self, String> {
+    fn load(app_path: &Path, assets: Option<&Path>, view: u32, clock_start: Instant, at: Start) -> Result<Self, String> {
         let library = unsafe { libloading::Library::new(app_path) }
             .map_err(|error| format!("{}: {error}", app_path.display()))?;
         let frame_fn: FrameFn = unsafe {
@@ -190,11 +199,11 @@ impl AppSource {
         let app = if report_fn.is_some() {
             let files = files_blob(assets.ok_or("the stress scene needs <app.so> <assets dir>")?)?;
             let start = unsafe { library.get::<StressStartFn>(b"start\0").map_err(missing)? };
-            unsafe { start(1280.0, 720.0, files.as_ptr(), files.len() as u64, view) }
+            unsafe { start(at.width, at.height, files.as_ptr(), files.len() as u64, view) }
         } else {
             let start = unsafe { library.get::<StartFn>(b"start\0").map_err(missing)? };
             let time = clock_start.elapsed().as_secs_f64() * 1000.0;
-            unsafe { start(1280.0, 720.0, time) }
+            unsafe { start(at.width, at.height, time, at.scale) }
         };
         if app == 0 {
             return Err("start failed".into());
@@ -334,6 +343,7 @@ struct AppJob {
     frames: mpsc::SyncSender<Incoming>,
     recycle: Receiver<Packet>,
     inbox: Arc<Inbox>,
+    start: Start,
     size: Arc<Mutex<Option<(f64, f64)>>>,
     stop: Arc<AtomicBool>,
 }
@@ -341,7 +351,7 @@ struct AppJob {
 /// Returns the app, because its library must outlive this thread.
 fn app_loop(job: AppJob) -> Option<AppSource> {
     let clock_start = Instant::now();
-    let mut source = match AppSource::load(&job.app_path, job.assets.as_deref(), job.view, clock_start) {
+    let mut source = match AppSource::load(&job.app_path, job.assets.as_deref(), job.view, clock_start, job.start) {
         Ok(source) => source,
         Err(error) => {
             let _ = job.ready.send(Err(error));
@@ -438,6 +448,7 @@ impl AppThread {
         view: u32,
         frozen_ms: Option<f64>,
         inbox: Arc<Inbox>,
+        start: Start,
     ) -> Result<(Self, [u32; 6]), String> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let (frames_tx, frames_rx) = mpsc::sync_channel(0);
@@ -453,6 +464,7 @@ impl AppThread {
             frames: frames_tx,
             recycle: recycle_rx,
             inbox,
+            start,
             size: Arc::clone(&size),
             stop: Arc::clone(&stop),
         };
@@ -488,6 +500,12 @@ impl AppThread {
             Ok(Incoming::Error(error)) => Err(error),
             Err(_) => Err("app thread stopped".into()),
         }
+    }
+
+    /// The app thread waits with a frame from before the device loss. The app sees the loss in the frame after it.
+    fn recv_after_loss(&self) -> Result<Packet, String> {
+        self.recycle(self.recv()?);
+        self.recv()
     }
 
     fn recycle(&self, packet: Packet) {
@@ -546,7 +564,7 @@ impl Feed {
             }
             Feed::Threaded { app, packet } => {
                 painter.exec.collect(wait);
-                *packet = Some(app.recv()?);
+                *packet = Some(if painter.inbox.is_lost() { app.recv_after_loss()? } else { app.recv()? });
                 Ok(16)
             }
         }
@@ -699,6 +717,7 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
 }
 
 fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32, u32, Vec<u8>), String> {
+    // A new texture for each frame, as the canvas of a window has.
     let mut target: Option<wgpu::Texture> = None;
     for _ in 0..env.frames.max(1) {
         let count = feed.pull(env.freeze * 1000.0, painter, true)?;
@@ -707,23 +726,21 @@ fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32
         if width == 0 || height == 0 {
             return Err("frame has zero size".into());
         }
-        if target.as_ref().is_none_or(|t| t.width() != width || t.height() != height) {
-            target = Some(painter.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("capture"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-                texture_binding_view_dimension: None,
-            }));
-        }
+        target = Some(painter.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            texture_binding_view_dimension: None,
+        }));
         let result = painter.draw(words, target.as_ref().unwrap());
         feed.release();
         result?;
@@ -771,7 +788,9 @@ struct Row {
 }
 
 struct MeasureApp {
-    feed: Feed,
+    /// The app starts after the window, because it can use the window size at once.
+    feed: Option<Feed>,
+    args: Vec<String>,
     inbox: Arc<Inbox>,
     env: Env,
     report: [u32; 6],
@@ -854,6 +873,7 @@ impl MeasureApp {
             .create_surface(window.clone())
             .map_err(|error| format!("surface: {error}"))?;
         let inbox = self.inbox.clone();
+        input::window_created(size.width, size.height, window.scale_factor(), &inbox);
         let (adapter, device, queue) = request_device(&instance, Some(&surface), &inbox)?;
         if !self.running() && (!device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
             || !device
@@ -885,7 +905,7 @@ impl MeasureApp {
             wgpu::PresentMode::AutoVsync
         };
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC),
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST | (caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: config_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width,
@@ -902,8 +922,12 @@ impl MeasureApp {
         surface.configure(&device, &config);
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
+        let start = Start { width: width as f64, height: height as f64, scale: window.scale_factor() };
+        let (feed, report) = open(&self.env, &self.args, None, &inbox, self.clock_start, start)?;
         let mut renderer = Painter::new(device, queue, config_format.remove_srgb_suffix(), inbox);
-        renderer.exec.threaded = matches!(self.feed, Feed::Threaded { .. });
+        renderer.exec.threaded = matches!(feed, Feed::Threaded { .. });
+        self.feed = Some(feed);
+        self.report = report;
         if !self.running() {
             renderer.exec.measure();
         }
@@ -924,16 +948,17 @@ impl MeasureApp {
         let _ = self.settle_start.get_or_insert(begin);
         let time_ms = self.clock_start.elapsed().as_secs_f64() * 1000.0;
         let gpu = self.gpu.as_mut().unwrap();
+        let feed = self.feed.as_mut().unwrap();
         // The app sees the device loss in one more frame. It cannot draw again, so this frame needs no target.
         if gpu.renderer.inbox.is_lost() {
-            let _ = self.feed.pull(time_ms, &mut gpu.renderer, false);
+            let _ = feed.pull(time_ms, &mut gpu.renderer, false);
             self.fail("the GPU device was lost".into());
             event_loop.exit();
             return;
         }
         let acquired = acquire(gpu);
         let frame_start = Instant::now();
-        let (texture, count) = match with_target(acquired, || self.feed.pull(time_ms, &mut gpu.renderer, false)) {
+        let (texture, count) = match with_target(acquired, || feed.pull(time_ms, &mut gpu.renderer, false)) {
             Ok(Some(frame)) => frame,
             Ok(None) => return,
             Err(error) => {
@@ -943,8 +968,8 @@ impl MeasureApp {
             }
         };
         let frame_call_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
-        let app_ms = self.feed.app_ms();
-        let words = self.feed.words(count);
+        let app_ms = feed.app_ms();
+        let words = feed.words(count);
         let gpu = self.gpu.as_mut().unwrap();
         let draw_start = Instant::now();
         let result = gpu.renderer.draw(words, &texture.texture);
@@ -952,7 +977,7 @@ impl MeasureApp {
         gpu.renderer.queue.present(texture);
         let now = Instant::now();
         let (frame_id, times) = gpu.renderer.exec.gpu_times();
-        self.feed.release();
+        feed.release();
         if let Err(error) = result {
             self.fail(error);
             event_loop.exit();
@@ -1038,7 +1063,7 @@ impl MeasureApp {
             .as_ref()
             .map(|gpu| gpu.adapter_name.replace('"', "'"))
             .unwrap_or_default();
-        let threads = if matches!(&self.feed, Feed::Threaded { .. }) {
+        let threads = if matches!(&self.feed, Some(Feed::Threaded { .. })) {
             ", \"threads\": 2"
         } else {
             ""
@@ -1093,8 +1118,10 @@ impl ApplicationHandler for MeasureApp {
                     gpu.config.width = size.width;
                     gpu.config.height = size.height;
                     gpu.surface.configure(&gpu.renderer.device, &gpu.config);
-                    if self.env.mode.is_empty() {
-                        self.feed.resize(size.width as f64, size.height as f64);
+                    if self.env.mode.is_empty()
+                        && let Some(feed) = self.feed.as_mut()
+                    {
+                        feed.resize(size.width as f64, size.height as f64);
                     }
                 }
             }
@@ -1111,14 +1138,14 @@ impl ApplicationHandler for MeasureApp {
 }
 
 /// The app and its report, on this thread or on its own.
-fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>, clock_start: Instant) -> Result<(Feed, [u32; 6]), String> {
+fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>, clock_start: Instant, start: Start) -> Result<(Feed, [u32; 6]), String> {
     let path = args.first().ok_or("usage: threeblood-host <app.so> [assets dir]")?;
     let (assets, view) = (args.get(1).map(PathBuf::from), view_code(&env.view)?);
     if env.threads == 2 {
-        let (app, report) = AppThread::spawn(PathBuf::from(path), assets, view, frozen_ms, inbox.clone())?;
+        let (app, report) = AppThread::spawn(PathBuf::from(path), assets, view, frozen_ms, inbox.clone(), start)?;
         return Ok((Feed::threaded(app), report));
     }
-    let mut source = AppSource::load(Path::new(path), assets.as_deref(), view, clock_start)?;
+    let mut source = AppSource::load(Path::new(path), assets.as_deref(), view, clock_start, start)?;
     match source.report() {
         Ok(report) => Ok((Feed::direct(source), report)),
         Err(error) => {
@@ -1132,10 +1159,10 @@ fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>, 
 fn window(env: &Env, args: &[String]) -> Result<(), String> {
     let inbox = Arc::<Inbox>::default();
     let clock_start = Instant::now();
-    let (feed, report) = open(env, args, None, &inbox, clock_start)?;
     (|| {
         let mut app = MeasureApp {
-            feed,
+            feed: None,
+            args: args.to_vec(),
             inbox,
             env: Env {
                 mode: env.mode.clone(),
@@ -1148,7 +1175,7 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
                 threads: env.threads,
                 frames: env.frames,
             },
-            report,
+            report: [0; 6],
             window: None,
             gpu: None,
             rows: Vec::new(),
@@ -1165,7 +1192,9 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
         let run = event_loop
             .run_app(&mut app)
             .map_err(|error| format!("event loop: {error}"));
-        app.feed.dispose();
+        if let Some(feed) = app.feed.as_mut() {
+            feed.dispose();
+        }
         if let Some(error) = app.error {
             return Err(error);
         }
@@ -1185,7 +1214,7 @@ fn main() {
         match env.mode.as_str() {
             "capture" => {
                 let inbox = Arc::<Inbox>::default();
-                let (feed, _report) = open(&env, rest, Some(env.freeze * 1000.0), &inbox, Instant::now())?;
+                let (feed, _report) = open(&env, rest, Some(env.freeze * 1000.0), &inbox, Instant::now(), Start { width: 1280.0, height: 720.0, scale: 1.0 })?;
                 offscreen(&env, feed, inbox)
             }
             "measure" | "" => window(&env, rest),
@@ -1207,6 +1236,37 @@ mod tests {
         let mut packet = Packet { words: vec![0, 0, 0], app_ms: 0.0 };
         packet.move_in(0, 0);
         assert_eq!(packet.words, [3, 0, 0]);
+    }
+
+    #[test]
+    fn the_app_thread_sees_a_device_loss() {
+        let inbox = Arc::<Inbox>::default();
+        let (frames, received) = mpsc::sync_channel(0);
+        let (recycle, _packets) = mpsc::channel();
+        let (made, first) = mpsc::channel();
+        let input = inbox.clone();
+        let handle = std::thread::spawn(move || {
+            loop {
+                let mut words = vec![0; 64];
+                input.feed(&mut words);
+                let _ = made.send(());
+                if frames.send(Incoming::Frame(Packet { words, app_ms: 0.0 })).is_err() {
+                    return None;
+                }
+            }
+        });
+        let mut app = AppThread {
+            ready: None,
+            frames: Some(received),
+            recycle: Some(recycle),
+            size: Arc::default(),
+            stop: Arc::default(),
+            handle: Some(handle),
+        };
+        first.recv().unwrap();
+        inbox.device_lost("gone");
+        assert_ne!(app.recv_after_loss().unwrap().words[0], 0);
+        app.shutdown();
     }
 
     #[test]

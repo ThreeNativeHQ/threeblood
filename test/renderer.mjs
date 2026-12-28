@@ -22,6 +22,8 @@ try {
       assert.equal(wrong, 0, `case ${kind}: ${wrong} of ${ours.pixels.length} channels differ from r188`)
       assert(new Set(new Uint32Array(Uint8Array.from(ours.pixels).buffer)).size > 1, `case ${kind}: empty picture`)
       for (const name of Object.keys(theirs.values)) {
+        // r188 counts its output pass and its quad, which only sRGB has. Blood draws to the picture itself.
+        if (kind >= 33 && /calls|triangles|geometries/i.test(name)) continue
         assert(Math.abs(ours.values[name] - theirs.values[name]) < 1e-9, `case ${kind}: ${name} is ${ours.values[name]}, r188 has ${theirs.values[name]}`)
         values++
       }
@@ -63,6 +65,11 @@ async function compare() {
     'red', 'green', 'blue', 'calls', 'renderCalls', 'frameCalls', 'drawCalls', 'computeCalls', 'geometries', 'triangles', 'points', 'lines',
     'isClippingGroup', 'isBundleGroup', 'enabled', 'clipIntersection', 'clipShadows', 'planes', 'version']
 
+  // After this the canvas has a new texture.
+  const present = async canvas => {
+    document.body.append(canvas)
+    for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame)
+  }
   // The cases that draw after compile().
   const COMPILED = [0, 28, 32]
 
@@ -75,9 +82,11 @@ async function compare() {
     }
     const app = e.make(kind)
     await step('draw', app)
+    if (kind >= 33) await present(canvas)
     // A second frame starts from the state of the first one.
     await step('draw', app)
     const pixels = read(canvas)
+    canvas.remove()
     await step('finish', app)
     const second = e.make(kind)
     pipelines = 0
@@ -102,7 +111,7 @@ async function compare() {
       canvas.width = 300
       canvas.height = 150
       const renderer = new THREE.WebGPURenderer({ canvas, ...parameters })
-      renderer.outputColorSpace = THREE.LinearSRGBColorSpace
+      if (kind < 33) renderer.outputColorSpace = THREE.LinearSRGBColorSpace
       await renderer.init()
       renderer.setSize(64, 64)
       renderer.setClearColor(0x204060, kind === 6 ? 0.25 : 1)
@@ -233,6 +242,13 @@ async function compare() {
         renderer.render(other, camera)
         return
       }
+      if (kind >= 33) {
+        if (kind === 33) renderer.autoClearColor = app.frames < 2
+        else renderer.autoClear = false
+        if (kind === 34) renderer.transparent = false
+        if (kind === 35 && app.frames === 1) renderer.clear()
+        scene.position.x = app.frames * 1.2 - 1.8
+      }
       if (kind === 10) renderer.opaque = false
       if (kind === 11) renderer.transparent = false
       if (kind === 12 || kind === 29) renderer.sortObjects = false
@@ -258,8 +274,10 @@ async function compare() {
     }
     const app = await open()
     frame(app)
+    if (kind >= 33) await present(app.canvas)
     frame(app)
     const pixels = read(app.canvas)
+    app.canvas.remove()
     const second = await open()
     pipelines = 0
     await second.renderer.compile(second.scene, second.camera)
@@ -283,7 +301,7 @@ async function compare() {
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 33; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 36; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases
