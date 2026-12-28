@@ -667,6 +667,25 @@ const [dark, seen, hidden] = [await litFrame(0), await litFrame(1), await litFra
 assert.notDeepEqual(seen, dark)
 assert.deepEqual(hidden, dark)
 
+// A copy of an object to itself keeps its data. Small counts give matrices and colors blocks of one size.
+for (let count = 1; count <= 12; count++) {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), count), matrix = new THREE.Matrix4(), color = new THREE.Color(0)
+  mesh.setMatrixAt(count - 1, matrix.makeTranslation(7, 0, 0))
+  mesh.setColorAt(count - 1, new THREE.Color(0x00ff00))
+  mesh.copy(mesh, false)
+  mesh.getMatrixAt(count - 1, matrix)
+  mesh.getColorAt(count - 1, color)
+  const expected = [matrix.elements[12], color.g]
+  mesh.getMatrixAt(0, matrix)
+  mesh.getColorAt(0, color)
+  expected.push(...matrix.elements.slice(0, 4), color.r, color.g)
+  const sun = new THREE.DirectionalLight(0xffffff, 3)
+  sun.shadow.bias = 0.25
+  sun.copy(sun, false)
+  const e = await engine(), out = e.blood_alloc(256, 16), n = Number(e.self_copy(count, out, 32))
+  assert.deepEqual([...new Float64Array(e.memory.buffer, out, n)], [...expected, sun.shadow.bias, sun.intensity], `A copy of ${count} instances to themselves`)
+}
+
 // A copy into a drawn instanced mesh uploads new matrices into the same GPU batch.  The geometry has ID 1.
 {
   const e = await engine(), out = e.blood_alloc(65536, 16), n = e.copied_batch(out, 16384)
