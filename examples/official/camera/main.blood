@@ -1,0 +1,175 @@
+// r188 examples/webgpu_camera.html
+namespace camera
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, mesh: three.Object3D
+    cameraRig: three.Object3D, activeCamera: three.Object3D, activeHelper: three.Object3D
+    cameraPerspective: three.Object3D, cameraOrtho: three.Object3D
+    cameraPerspectiveHelper: three.Object3D, cameraOrthoHelper: three.Object3D
+    width: f64, height: f64
+}
+
+const frustumSize: f64 = 600.0
+
+pub fn start(width: f64, height: f64) -> App {
+    let aspect = width / height
+
+    let scene = three.Scene.new()
+
+    //
+
+    let camera = three.PerspectiveCamera.new(50, 0.5 * aspect, 1, 10000)
+    camera.position.z = 2500
+
+    let cameraPerspective = three.PerspectiveCamera.new(50, 0.5 * aspect, 150, 1000)
+
+    let cameraPerspectiveHelper = three.CameraHelper.new(cameraPerspective)
+    scene.add(cameraPerspectiveHelper)
+
+    //
+
+    let cameraOrtho = three.OrthographicCamera.new(0.5 * frustumSize * aspect / -2, 0.5 * frustumSize * aspect / 2, frustumSize / 2, frustumSize / -2, 150, 1000)
+
+    let cameraOrthoHelper = three.CameraHelper.new(cameraOrtho)
+    scene.add(cameraOrthoHelper)
+
+    //
+
+    let activeCamera = cameraPerspective
+    let activeHelper = cameraPerspectiveHelper
+
+    // counteract different front orientation of cameras vs rig
+
+    cameraOrtho.rotation.y = std.f64.PI
+    cameraPerspective.rotation.y = std.f64.PI
+
+    let cameraRig = three.Group.new()
+
+    cameraRig.add(cameraPerspective)
+    cameraRig.add(cameraOrtho)
+
+    scene.add(cameraRig)
+
+    //
+
+    let mesh = three.Mesh.new(
+        three.SphereGeometry.new(100, 16, 8),
+        three.MeshBasicMaterial.new(.{ color: 0xffffff, wireframe: true })
+    )
+    scene.add(mesh)
+
+    let mesh2 = three.Mesh.new(
+        three.SphereGeometry.new(50, 16, 8),
+        three.MeshBasicMaterial.new(.{ color: 0x00ff00, wireframe: true })
+    )
+    mesh2.position.y = 150
+    mesh.add(mesh2)
+
+    let mesh3 = three.Mesh.new(
+        three.SphereGeometry.new(5, 16, 8),
+        three.MeshBasicMaterial.new(.{ color: 0x0000ff, wireframe: true })
+    )
+    mesh3.position.z = 150
+    cameraRig.add(mesh3)
+
+    //
+
+    let geometry = three.BufferGeometry.new()
+    let vertices: Vec<f32> = []
+
+    for _i in 0..10000 {
+        vertices.push(three.MathUtils.randFloatSpread(2000).to_f32()) // x
+        vertices.push(three.MathUtils.randFloatSpread(2000).to_f32()) // y
+        vertices.push(three.MathUtils.randFloatSpread(2000).to_f32()) // z
+    }
+
+    let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new(move vertices, 3))
+
+    let particles = three.Points.new(geometry, three.PointsMaterial.new(.{ color: 0xffffff }))
+    scene.add(particles)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    renderer.setScissorTest(true)
+    renderer.setClearColor(0x000000, 1)
+
+    App { camera, scene, renderer, mesh, cameraRig, activeCamera, activeHelper, cameraPerspective, cameraOrtho, cameraPerspectiveHelper, cameraOrthoHelper, width, height }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.width = width
+    app.height = height
+    let aspect = width / height
+
+    app.renderer.setSize(width, height)
+
+    app.camera.aspect = 0.5 * aspect
+    app.camera.updateProjectionMatrix()
+
+    app.cameraPerspective.aspect = 0.5 * aspect
+    app.cameraPerspective.updateProjectionMatrix()
+
+    app.cameraOrtho.left = -0.5 * frustumSize * aspect / 2
+    app.cameraOrtho.right = 0.5 * frustumSize * aspect / 2
+    app.cameraOrtho.top = frustumSize / 2
+    app.cameraOrtho.bottom = -frustumSize / 2
+    app.cameraOrtho.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, time: f64) {
+    render(mut app, time)
+}
+
+priv fn render(mut app: App, time: f64) {
+    let r = time * 0.0005
+
+    app.mesh.position.x = 700 * std.f64.cos(r)
+    app.mesh.position.z = 700 * std.f64.sin(r)
+    app.mesh.position.y = 700 * std.f64.sin(r)
+
+    app.mesh.children[0].position.x = 70 * std.f64.cos(2 * r)
+    app.mesh.children[0].position.z = 70 * std.f64.sin(r)
+
+    if app.activeCamera == app.cameraPerspective {
+        app.cameraPerspective.fov = 35 + 30 * std.f64.sin(0.5 * r)
+        app.cameraPerspective.far = app.mesh.position.length()
+        app.cameraPerspective.updateProjectionMatrix()
+
+        app.cameraPerspectiveHelper.update()
+        app.cameraPerspectiveHelper.visible = true
+
+        app.cameraOrthoHelper.visible = false
+    } else {
+        app.cameraOrtho.far = app.mesh.position.length()
+        app.cameraOrtho.updateProjectionMatrix()
+
+        app.cameraOrthoHelper.update()
+        app.cameraOrthoHelper.visible = true
+
+        app.cameraPerspectiveHelper.visible = false
+    }
+
+    app.cameraRig.lookAt(app.mesh.position)
+
+    //
+
+    app.activeHelper.visible = false
+
+    app.renderer.setClearColor(0x000000, 1)
+    app.renderer.setScissor(0, 0, app.width / 2, app.height)
+    app.renderer.setViewport(0, 0, app.width / 2, app.height)
+    app.renderer.render(app.scene, app.activeCamera)
+
+    //
+
+    app.activeHelper.visible = true
+
+    app.renderer.setClearColor(0x111111, 1)
+    app.renderer.setScissor(app.width / 2, 0, app.width / 2, app.height)
+    app.renderer.setViewport(app.width / 2, 0, app.width / 2, app.height)
+    app.renderer.render(app.scene, app.camera)
+}
