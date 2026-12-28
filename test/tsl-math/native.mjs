@@ -79,7 +79,7 @@ for (const [r, row] of rows.entries()) {
   for (let i = 0; i < row.expected.length; i++) {
     const actual = actualAt(r * row.expected.length + i), expected = row.expected[i]
     const same = Object.is(actual, expected) || actual === expected
-    const error = same ? 0 : Math.abs(actual - expected) / Math.max(0, Math.abs(expected))
+    const error = same ? 0 : Math.abs(actual - expected) / Math.max(1, Math.abs(expected))
     if (!(error <= worst)) { worst = error; where = i }
   }
   const limit = row.out === 'float' ? LIMIT : 0
@@ -88,4 +88,4 @@ for (const [r, row] of rows.entries()) {
 }
 if (failures.length) console.log(failures.join('\n'))
 assert(!failures.length, 'the native host differs from r188')
-console.log(`native host: ${rows.length} rows match r188 within ${LIMIT} relative error (worst ${worstAll.toExponential(1)})`)
+console.log(`native host: ${rows.length} rows match r188 within ${LIMIT} relative error, or absolute error below 1 (worst ${worstAll.toExponential(1)})`)

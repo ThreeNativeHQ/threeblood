@@ -213,3 +213,398 @@ pub fn unpack4xI8<X: IntoNode>(value: X) -> Node { math("unpack4xI8", 0, vector(
 pub fn unpack4xU8<X: IntoNode>(value: X) -> Node { math("unpack4xU8", 0, vector(2, 4), value.node()) }
 
 priv fn n(x: f64) -> Node { x.node() }
+
+// ---------- r188 type conversion and overloading rows ----------
+priv fn type_node(t: u32) -> Node { constant(Value { type: t }) }
+priv fn convert_to(x: Node, t: u32) -> Node { push(Row { op: .Convert, type: t, a: x.id }) }
+priv fn overload(probe: Node, pairs: [Node], mode: u32) -> Node {
+    edit { g =>
+        let b = g.link(pairs)
+        g.push(Row { op: .Overload, a: probe.id, b, c: pairs.len().to_u32(), d: mode })
+    }
+}
+priv fn convert23(x: Node) -> Node {
+    let a = convert_to(x, VEC2)
+    let b = convert_to(x, VEC3)
+    overload(x, [a, a, b, b], 0)
+}
+priv fn pick2(a: Node, b: Node, probe: Node) -> Node {
+    overload(probe, [a, type_node(VEC2), b, type_node(VEC3)], 1)
+}
+
+// ---------- MaterialXNodes.js ----------
+pub fn mx_aastep<T: IntoNode, V: IntoNode>(threshold: T, value: V) -> Node {
+    let th = float(threshold)
+    let val = float(value)
+    let afwidth = length(vec2(dFdx(val), dFdy(val))).mul(n(0.70710678118654757))
+    smoothstep(th.sub(afwidth), th.add(afwidth), val)
+}
+pub fn mx_ramplr<L: IntoNode, R: IntoNode>(valuel: L, valuer: R, texcoord: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    mix(valuel.node(), valuer.node(), tc.x().clamp())
+}
+pub fn mx_ramptb<B: IntoNode, T: IntoNode>(valueb: B, valuet: T, texcoord: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    mix(valueb.node(), valuet.node(), tc.y().clamp())
+}
+pub fn mx_ramp4<TL: IntoNode, TR: IntoNode, BL: IntoNode, BR: IntoNode>(valuetl: TL, valuetr: TR, valuebl: BL, valuebr: BR, texcoord: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    let u = tc.x().clamp()
+    let v = tc.y().clamp()
+    let top = mix(valuetl.node(), valuetr.node(), u)
+    let bottom = mix(valuebl.node(), valuebr.node(), u)
+    mix(bottom, top, v)
+}
+pub fn mx_splitlr<L: IntoNode, R: IntoNode, C: IntoNode>(valuel: L, valuer: R, center: C, texcoord: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    mix(valuel.node(), valuer.node(), mx_aastep(center, tc.x()))
+}
+pub fn mx_splittb<B: IntoNode, T: IntoNode, C: IntoNode>(valueb: B, valuet: T, center: C, texcoord: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    mix(valueb.node(), valuet.node(), mx_aastep(center, tc.y()))
+}
+pub fn mx_transform_uv(uv_scale: Node = NONE, uv_offset: Node = NONE, uv_geo: Node = NONE) -> Node {
+    let scale = if uv_scale == NONE { n(1.0) } else { uv_scale }
+    let offset = if uv_offset == NONE { n(0.0) } else { uv_offset }
+    let geo = if uv_geo == NONE { uv() } else { uv_geo }
+    geo.mul(scale).add(offset)
+}
+pub fn mx_safepower<I: IntoNode>(in1: I, in2: Node = NONE) -> Node {
+    let a = float(in1)
+    let b = if in2 == NONE { n(1.0) } else { in2 }
+    a.abs().pow(b).mul(sign(a))
+}
+pub fn mx_contrast<I: IntoNode>(input: I, amount: Node = NONE, pivot: Node = NONE) -> Node {
+    let a = if amount == NONE { n(1.0) } else { amount }
+    let p = if pivot == NONE { n(0.5) } else { pivot }
+    float(input).sub(p).mul(a).add(p)
+}
+pub fn mx_noise_float(texcoord: Node = NONE, amplitude: Node = NONE, pivot: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    let a = if amplitude == NONE { n(1.0) } else { amplitude }
+    let p = if pivot == NONE { n(0.0) } else { pivot }
+    pick2(mathlib.perlin_float2(tc), mathlib.perlin_float3(tc), tc).mul(a).add(p)
+}
+pub fn mx_noise_vec3(texcoord: Node = NONE, amplitude: Node = NONE, pivot: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    let a = if amplitude == NONE { n(1.0) } else { amplitude }
+    let p = if pivot == NONE { n(0.0) } else { pivot }
+    pick2(mathlib.perlin_vec3_2(tc), mathlib.perlin_vec3_3(tc), tc).mul(a).add(p)
+}
+pub fn mx_noise_vec4(texcoord: Node = NONE, amplitude: Node = NONE, pivot: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    let a = if amplitude == NONE { n(1.0) } else { amplitude }
+    let p = if pivot == NONE { n(0.0) } else { pivot }
+    let p2 = vec4(mathlib.perlin_vec3_2(tc), mathlib.perlin_float2(tc.add(vec2(n(19.0), n(73.0)))))
+    let p3 = vec4(mathlib.perlin_vec3_3(tc), mathlib.perlin_float3(tc.add(vec3(n(19.0), n(73.0), n(29.0)))))
+    pick2(p2, p3, tc).mul(a).add(p)
+}
+pub fn mx_smoothstep<I: IntoNode>(inNode: I, low: Node = NONE, high: Node = NONE) -> Node {
+    let x = inNode.node()
+    let lo = if low == NONE { n(0.0) } else { low }
+    let hi = if high == NONE { n(1.0) } else { high }
+    let range = sub(hi, lo)
+    let safeRange = max(abs(range), float(EPSILON))
+    let t = clamp(div(sub(x, lo), safeRange), float(n(0.0)), float(n(1.0)))
+    let hermite = mul(mul(t, t), sub(float(n(3.0)), mul(float(n(2.0)), t)))
+    let fallback = step(hi, x)
+    let useFallback = step(hi, lo)
+    mix(hermite, fallback, useFallback)
+}
+pub fn mx_cell_noise_vec3(texcoord: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    pick2(mathlib.cell_vec3_2(tc), mathlib.cell_vec3_manual3(tc), tc)
+}
+pub fn mx_unifiednoise2d<T: IntoNode>(noiseType: T, texcoord: Node = NONE, freq: Node = NONE, offset: Node = NONE, jitter: Node = NONE, outmin: Node = NONE, outmax: Node = NONE, clampoutput: Node = NONE, octaves: Node = NONE, lacunarity: Node = NONE, diminish: Node = NONE, style: Node = NONE) -> Node {
+    let nt = noiseType.node()
+    let tc = convert_to(if texcoord == NONE { uv() } else { texcoord }, VEC2)
+    let fr = convert_to(if freq == NONE { vec2(n(1.0), n(1.0)) } else { freq }, VEC2)
+    let of = convert_to(if offset == NONE { vec2(n(0.0), n(0.0)) } else { offset }, VEC2)
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    let lo = if outmin == NONE { n(0.0) } else { outmin }
+    let hi = if outmax == NONE { n(1.0) } else { outmax }
+    let cl = float(if clampoutput == NONE { n(0.0) } else { clampoutput })
+    let oct = int(if octaves == NONE { n(1.0) } else { octaves })
+    let lac = if lacunarity == NONE { n(2.0) } else { lacunarity }
+    let dim = if diminish == NONE { n(0.5) } else { diminish }
+    let st = int(if style == NONE { n(0.0) } else { style })
+    mathlib.unified2d(nt, tc, fr, of, jit, lo, hi, cl, oct, lac, dim, st)
+}
+pub fn mx_unifiednoise3d<T: IntoNode>(noiseType: T, texcoord: Node = NONE, freq: Node = NONE, offset: Node = NONE, jitter: Node = NONE, outmin: Node = NONE, outmax: Node = NONE, clampoutput: Node = NONE, octaves: Node = NONE, lacunarity: Node = NONE, diminish: Node = NONE, style: Node = NONE) -> Node {
+    let nt = noiseType.node()
+    let tc = convert_to(if texcoord == NONE { uv() } else { texcoord }, VEC3)
+    let fr = convert_to(if freq == NONE { vec3(n(1.0), n(1.0), n(1.0)) } else { freq }, VEC3)
+    let of = convert_to(if offset == NONE { vec3(n(0.0), n(0.0), n(0.0)) } else { offset }, VEC3)
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    let lo = if outmin == NONE { n(0.0) } else { outmin }
+    let hi = if outmax == NONE { n(1.0) } else { outmax }
+    let cl = float(if clampoutput == NONE { n(0.0) } else { clampoutput })
+    let oct = int(if octaves == NONE { n(1.0) } else { octaves })
+    let lac = if lacunarity == NONE { n(2.0) } else { lacunarity }
+    let dim = if diminish == NONE { n(0.5) } else { diminish }
+    let st = int(if style == NONE { n(0.0) } else { style })
+    mathlib.unified3d(nt, tc, fr, of, jit, lo, hi, cl, oct, lac, dim, st)
+}
+pub fn mx_worley_noise_float(texcoord: Node = NONE, jitter: Node = NONE, style: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    let st = int(if style == NONE { n(0.0) } else { style })
+    mathlib.worley_float_3d(tc, jit, st)
+}
+pub fn mx_worley_noise_float_2d(texcoord: Node = NONE, jitter: Node = NONE, style: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    let st = int(if style == NONE { n(0.0) } else { style })
+    mathlib.worley_float_2d(tc, jit, st)
+}
+pub fn mx_worley_noise_float_3d(texcoord: Node = NONE, jitter: Node = NONE, style: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    let st = int(if style == NONE { n(0.0) } else { style })
+    mathlib.worley_float_3d(tc, jit, st)
+}
+pub fn mx_worley_noise_vec2(texcoord: Node = NONE, jitter: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    pick2(mathlib.worley_vec2_2d(tc, jit, int(n(1.0))), mathlib.worley_vec2_3d(tc, jit, int(n(1.0))), tc)
+}
+pub fn mx_worley_noise_vec3(texcoord: Node = NONE, jitter: Node = NONE, metric: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    let met = int(if metric == NONE { n(1.0) } else { metric })
+    pick2(mathlib.worley_vec3_2d(tc, jit, met), mathlib.worley_vec3_3d(tc, jit, met), tc)
+}
+pub fn mx_worley_noise_vec3_style(texcoord: Node = NONE, jitter: Node = NONE, style: Node = NONE, metric: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    let jit = if jitter == NONE { n(1.0) } else { jitter }
+    let st = int(if style == NONE { n(0.0) } else { style })
+    let met = int(if metric == NONE { n(0.0) } else { metric })
+    pick2(mathlib.worley_vec3_style_2d(tc, jit, st, met), mathlib.worley_vec3_style_3d(tc, jit, st, met), tc)
+}
+pub fn mx_cell_noise_float(texcoord: Node = NONE) -> Node {
+    let tc = convert23(if texcoord == NONE { uv() } else { texcoord })
+    pick2(mathlib.cell_float2(tc), mathlib.cell_float3(tc), tc)
+}
+pub fn mx_fractal_noise_float_2d(texcoord: Node = NONE, octaves: Node = NONE, lacunarity: Node = NONE, diminish: Node = NONE, amplitude: Node = NONE) -> Node {
+    let tc = if texcoord == NONE { uv() } else { texcoord }
+    let oct = int(if octaves == NONE { n(3.0) } else { octaves })
+    let lac = if lacunarity == NONE { n(2.0) } else { lacunarity }
+    let dim = if diminish == NONE { n(0.5) } else { diminish }
+    let amp = if amplitude == NONE { n(1.0) } else { amplitude }
+    mathlib.fractal_float_2d(tc, oct, lac, dim).mul(amp)
+}
+pub fn mx_fractal_noise_float(position: Node = NONE, octaves: Node = NONE, lacunarity: Node = NONE, diminish: Node = NONE, amplitude: Node = NONE) -> Node {
+    let p = if position == NONE { uv() } else { position }
+    let oct = int(if octaves == NONE { n(3.0) } else { octaves })
+    let lac = if lacunarity == NONE { n(2.0) } else { lacunarity }
+    let dim = if diminish == NONE { n(0.5) } else { diminish }
+    let amp = if amplitude == NONE { n(1.0) } else { amplitude }
+    mathlib.fractal_float_3d(p, oct, lac, dim).mul(amp)
+}
+pub fn mx_fractal_noise_vec2(position: Node = NONE, octaves: Node = NONE, lacunarity: Node = NONE, diminish: Node = NONE, amplitude: Node = NONE) -> Node {
+    let p = convert_to(if position == NONE { uv() } else { position }, VEC3)
+    let oct = int(if octaves == NONE { n(3.0) } else { octaves })
+    let lac = if lacunarity == NONE { n(2.0) } else { lacunarity }
+    let dim = if diminish == NONE { n(0.5) } else { diminish }
+    let amp = if amplitude == NONE { n(1.0) } else { amplitude }
+    let c = mathlib.fractal_float_3d(p, oct, lac, dim)
+    let f = mathlib.fractal_float_3d(p.add(vec3(n(19.0), n(193.0), n(17.0))), oct, lac, dim)
+    vec2(c, f).mul(amp)
+}
+pub fn mx_fractal_noise_vec3(position: Node = NONE, octaves: Node = NONE, lacunarity: Node = NONE, diminish: Node = NONE, amplitude: Node = NONE) -> Node {
+    let p = convert_to(if position == NONE { uv() } else { position }, VEC3)
+    let oct = int(if octaves == NONE { n(3.0) } else { octaves })
+    let lac = if lacunarity == NONE { n(2.0) } else { lacunarity }
+    let dim = if diminish == NONE { n(0.5) } else { diminish }
+    let amp = if amplitude == NONE { n(1.0) } else { amplitude }
+    mathlib.fractal_vec3_3d(p, oct, lac, dim).mul(amp)
+}
+pub fn mx_fractal_noise_vec4(position: Node = NONE, octaves: Node = NONE, lacunarity: Node = NONE, diminish: Node = NONE, amplitude: Node = NONE) -> Node {
+    let p = convert_to(if position == NONE { uv() } else { position }, VEC3)
+    let oct = int(if octaves == NONE { n(3.0) } else { octaves })
+    let lac = if lacunarity == NONE { n(2.0) } else { lacunarity }
+    let dim = if diminish == NONE { n(0.5) } else { diminish }
+    let amp = if amplitude == NONE { n(1.0) } else { amplitude }
+    let c = mathlib.fractal_vec3_3d(p, oct, lac, dim)
+    let f = mathlib.fractal_float_3d(p.add(vec3(n(19.0), n(193.0), n(17.0))), oct, lac, dim)
+    vec4(c, f).mul(amp)
+}
+pub fn mx_add<I: IntoNode>(in1: I, in2: Node = NONE) -> Node {
+    add(in1.node(), if in2 == NONE { n(0.0) } else { in2 })
+}
+pub fn mx_subtract<I: IntoNode>(in1: I, in2: Node = NONE) -> Node {
+    sub(in1.node(), if in2 == NONE { n(0.0) } else { in2 })
+}
+pub fn mx_multiply<I: IntoNode>(in1: I, in2: Node = NONE) -> Node {
+    mul(in1.node(), if in2 == NONE { n(1.0) } else { in2 })
+}
+pub fn mx_divide<I: IntoNode>(in1: I, in2: Node = NONE) -> Node {
+    div(in1.node(), if in2 == NONE { n(1.0) } else { in2 })
+}
+pub fn mx_modulo<I: IntoNode>(in1: I, in2: Node = NONE) -> Node {
+    let a = in1.node()
+    let b = if in2 == NONE { n(1.0) } else { in2 }
+    sub(a, mul(b, floor(div(a, b))))
+}
+pub fn mx_power<I: IntoNode>(in1: I, in2: Node = NONE) -> Node {
+    pow(in1.node(), if in2 == NONE { n(1.0) } else { in2 })
+}
+pub fn mx_atan2(in1: Node = NONE, in2: Node = NONE) -> Node {
+    atan(if in1 == NONE { n(0.0) } else { in1 }, if in2 == NONE { n(1.0) } else { in2 })
+}
+pub fn mx_timer() -> Node { time }
+pub fn mx_invert<I: IntoNode>(in1: I, amount: Node = NONE) -> Node {
+    sub(if amount == NONE { n(1.0) } else { amount }, in1.node())
+}
+pub fn mx_ifgreater<V1: IntoNode, V2: IntoNode, I1: IntoNode, I2: IntoNode>(value1: V1, value2: V2, in1: I1, in2: I2) -> Node {
+    mix(in2.node(), in1.node(), value1.node().greaterThan(value2))
+}
+pub fn mx_ifgreatereq<V1: IntoNode, V2: IntoNode, I1: IntoNode, I2: IntoNode>(value1: V1, value2: V2, in1: I1, in2: I2) -> Node {
+    mix(in2.node(), in1.node(), value1.node().greaterThanEqual(value2))
+}
+pub fn mx_ifequal<V1: IntoNode, V2: IntoNode, I1: IntoNode, I2: IntoNode>(value1: V1, value2: V2, in1: I1, in2: I2) -> Node {
+    mix(in2.node(), in1.node(), value1.node().equal(value2))
+}
+pub fn mx_separate<I: IntoNode>(in1: I, channelOrOut: str = "") -> Node {
+    let x = in1.node()
+    match channelOrOut {
+        "x" | "r" | "X" | "R" | "outx" | "outr" | "outX" | "outR" | "OUTX" | "OUTR" => x.element(n(0.0))
+        "y" | "g" | "Y" | "G" | "outy" | "outg" | "outY" | "outG" | "OUTY" | "OUTG" => x.element(n(1.0))
+        "z" | "b" | "Z" | "B" | "outz" | "outb" | "outZ" | "outB" | "OUTZ" | "OUTB" => x.element(n(2.0))
+        "w" | "a" | "W" | "A" | "outw" | "outa" | "outW" | "outA" | "OUTW" | "OUTA" => x.element(n(3.0))
+        _ => x
+    }
+}
+pub fn mx_place2d<T: IntoNode>(texcoord: T, pivot: Node = NONE, scale: Node = NONE, rotate: Node = NONE, offset: Node = NONE, operationorder: Node = NONE) -> Node {
+    let tc = texcoord.node()
+    let piv = if pivot == NONE { vec2(n(0.0)) } else { pivot }
+    let sc = if scale == NONE { vec2(n(1.0)) } else { scale }
+    let rot = if rotate == NONE { n(0.0) } else { rotate }
+    let off = if offset == NONE { vec2(n(0.0)) } else { offset }
+    let op = if operationorder == NONE { n(0.0) } else { operationorder }
+    let centered = tc.sub(piv)
+    let srt = add(sub(mathlib.rotate2d(div(centered, sc), rot), off), piv)
+    let trs = add(div(mathlib.rotate2d(sub(centered, off), rot), sc), piv)
+    let v = op.value()
+    let a = v.data[0]
+    if v.type != 0 {
+        // r188 returns the branch itself when operationorder is a number, and mixes when it is a node.
+        if a > 0.0000000000000002 || a < -0.0000000000000002 { trs } else { srt }
+    } else {
+        mix(srt, trs, step(0.5f64, float(op)))
+    }
+}
+pub fn mx_heighttonormal<I: IntoNode>(input: I, scale: Node = NONE, texcoord: Node = NONE) -> Node {
+    let height = float(input)
+    let sc = if scale == NONE { n(1.0) } else { scale }
+    let tc = convert_to(if texcoord == NONE { uv() } else { texcoord }, VEC2)
+    let dHdS = vec2(dFdx(height), dFdy(height)).mul(float(sc)).mul(n(0.0625))
+    let dUdS = vec2(dFdx(tc.x()), dFdy(tc.x()))
+    let dVdS = vec2(dFdx(tc.y()), dFdy(tc.y()))
+    let tangent = vec3(dUdS.x(), dVdS.x(), dHdS.x())
+    let bitangent = vec3(dUdS.y(), dVdS.y(), dHdS.y())
+    let n0 = cross(tangent, bitangent)
+    let invalid = dot(n0, n0).lessThan(n(1e-12))
+    let n1 = mix(n0, vec3(n(0.0), n(0.0), n(1.0)), invalid)
+    let mirrored = n1.z().lessThan(n(0.0))
+    let n2 = mix(n1, negate(n1), mirrored)
+    normalize(n2).mul(n(0.5)).add(n(0.5))
+}
+// MaterialXCore.js, MaterialXColor.js and MaterialXColorTransform.js
+pub fn mx_rotate2d<I: IntoNode>(input: I, amount: Node = NONE) -> Node {
+    mathlib.rotate2d(input.node(), if amount == NONE { n(0.0) } else { amount })
+}
+pub fn mx_rotate3d<I: IntoNode>(input: I, amount: Node = NONE, axis: Node = NONE) -> Node {
+    mathlib.rotate3d(input.node(), if amount == NONE { n(0.0) } else { amount }, if axis == NONE { vec3(n(0.0), n(1.0), n(0.0)) } else { axis })
+}
+pub fn mx_hsvtorgb<I: IntoNode>(hsv: I) -> Node { mathlib.hsvtorgb(hsv.node()) }
+pub fn mx_rgbtohsv<I: IntoNode>(c_immutable: I) -> Node { mathlib.rgbtohsv(c_immutable.node()) }
+pub fn mx_srgb_texture_to_lin_rec709<I: IntoNode>(color_immutable: I) -> Node { mathlib.srgb_texture_to_lin_rec709(color_immutable.node()) }
+
+// ---------- Shapes.js ----------
+pub fn shapeCircle(coord: Node = NONE) -> Node {
+    let c = if coord == NONE { uv() } else { coord }
+    let len2 = lengthSq(c.mul(2f64).sub(1f64))
+    select(len2.greaterThan(1f64), n(0.0), n(1.0))
+}
+
+// ---------- functions/BSDF and functions/material ----------
+pub struct F_SchlickArgs { f0: Node, f90: Node, dotVH: Node }
+pub struct D_GGXArgs { alpha: Node, dotNH: Node }
+pub struct D_GGX_AnisotropicArgs { alphaT: Node, alphaB: Node, dotNH: Node, dotTH: Node, dotBH: Node }
+pub struct V_GGX_SmithCorrelatedInputs { alpha: Node, dotNL: Node, dotNV: Node }
+pub struct V_GGX_SmithCorrelated_AnisotropicInputs {
+    alphaT: Node, alphaB: Node, dotTV: Node, dotBV: Node, dotTL: Node, dotBL: Node, dotNV: Node, dotNL: Node
+}
+pub struct BRDF_LambertArgs { diffuseColor: Node }
+pub struct BRDF_EONArgs { lightDirection: Node, diffuseColor: Node, roughness: Node, normalView: Node = NONE, viewDirection: Node = NONE }
+pub struct EON_DirectionalAlbedoArgs { diffuseColor: Node, roughness: Node, dotNV: Node }
+pub struct BRDF_GGXArgs {
+    lightDirection: Node, f0: Node, f90: Node, roughness: Node, f: Node = NONE,
+    normalView: Node = NONE, viewDirection: Node = NONE, USE_IRIDESCENCE: Node = NONE, USE_ANISOTROPY: Node = NONE
+}
+pub struct BRDF_SheenArgs { lightDirection: Node }
+pub struct DFGLUTArgs { roughness: Node, dotNV: Node }
+pub struct EnvironmentBRDFArgs { dotNV: Node, specularColor: Node, specularF90: Node, roughness: Node }
+pub struct EnvironmentBRDF_MultiScatteringArgs { specularColor: Node, specularF90: Node, dfg: Node }
+pub struct LTC_UvArgs { N: Node, V: Node, roughness: Node }
+pub struct LTC_EvaluateArgs { N: Node, V: Node, P: Node, mInv: Node, p0: Node, p1: Node, p2: Node, p3: Node }
+pub struct LTC_Evaluate_VolumeArgs { P: Node, p0: Node, p1: Node, p2: Node, p3: Node }
+pub struct getRoughnessArgs { roughness: Node }
+
+priv fn view_direction_default() -> Node { normalize(negate(positionView)) }
+
+pub fn F_Schlick(args: F_SchlickArgs) -> Node { mathlib.f_schlick(args.f0, args.f90, args.dotVH) }
+pub fn D_GGX(args: D_GGXArgs) -> Node { mathlib.d_ggx(args.alpha, args.dotNH) }
+pub fn D_GGX_Anisotropic(args: D_GGX_AnisotropicArgs) -> Node {
+    mathlib.d_ggx_anisotropic(args.alphaT, args.alphaB, args.dotNH, args.dotTH, args.dotBH)
+}
+pub fn V_GGX_SmithCorrelated(inputs: V_GGX_SmithCorrelatedInputs) -> Node {
+    mathlib.v_ggx(inputs.alpha, inputs.dotNL, inputs.dotNV)
+}
+pub fn V_GGX_SmithCorrelated_Anisotropic(inputs: V_GGX_SmithCorrelated_AnisotropicInputs) -> Node {
+    mathlib.v_ggx_aniso(inputs.alphaT, inputs.alphaB, inputs.dotTV, inputs.dotBV, inputs.dotTL, inputs.dotBL, inputs.dotNV, inputs.dotNL)
+}
+pub fn Schlick_to_F0(f: Node, f90: Node, dotVH: Node) -> Node { mathlib.schlick_to_f0(f, f90, dotVH) }
+pub fn BRDF_Lambert(args: BRDF_LambertArgs) -> Node { mathlib.brdf_lambert(args.diffuseColor) }
+pub fn BRDF_EON(args: BRDF_EONArgs) -> Node {
+    let normal = if args.normalView == NONE { normalView } else { args.normalView }
+    let view = if args.viewDirection == NONE { view_direction_default() } else { args.viewDirection }
+    mathlib.brdf_eon(args.lightDirection, args.diffuseColor, args.roughness, normal, view)
+}
+pub fn EON_DirectionalAlbedo(args: EON_DirectionalAlbedoArgs) -> Node {
+    mathlib.eon_directional_albedo(args.diffuseColor, args.roughness, args.dotNV)
+}
+pub fn BRDF_Sheen(args: BRDF_SheenArgs) -> Node {
+    let view = view_direction_default()
+    mathlib.brdf_sheen(args.lightDirection, normalView, view, property("vec3", "Sheen"), property("float", "SheenRoughness"))
+}
+pub fn BRDF_GGX(args: BRDF_GGXArgs) -> Node {
+    let normal = if args.normalView == NONE { normalView } else { args.normalView }
+    let view = if args.viewDirection == NONE { view_direction_default() } else { args.viewDirection }
+    let useIridescence = args.USE_IRIDESCENCE != NONE
+    let useAnisotropy = args.USE_ANISOTROPY != NONE
+    mathlib.brdf_ggx_f(args.lightDirection, args.f0, args.f90, args.roughness, args.f, normal, view, useIridescence, useAnisotropy)
+}
+pub fn DFGLUT(args: DFGLUTArgs) -> Node { mathlib.dfglut(args.roughness, args.dotNV) }
+pub fn EnvironmentBRDF(args: EnvironmentBRDFArgs) -> Node {
+    mathlib.environment_brdf(args.dotNV, args.specularColor, args.specularF90, args.roughness)
+}
+pub fn EnvironmentBRDF_MultiScattering(args: EnvironmentBRDF_MultiScatteringArgs) -> Node {
+    mathlib.environment_brdf_multi(args.specularColor, args.specularF90, args.dfg)
+}
+pub fn LTC_Uv(args: LTC_UvArgs) -> Node { mathlib.ltc_uv_impl(args.N, args.V, args.roughness) }
+pub fn LTC_Evaluate(args: LTC_EvaluateArgs) -> Node {
+    mathlib.ltc_evaluate_impl(args.N, args.V, args.P, args.mInv, args.p0, args.p1, args.p2, args.p3)
+}
+pub fn LTC_Evaluate_Volume(args: LTC_Evaluate_VolumeArgs) -> Node {
+    mathlib.ltc_evaluate_volume_impl(args.P, args.p0, args.p1, args.p2, args.p3)
+}
+pub fn getGeometryRoughness() -> Node { mathlib.get_geometry_roughness() }
+pub fn getRoughness(args: getRoughnessArgs) -> Node { mathlib.get_roughness(args.roughness) }
+pub fn getParallaxCorrectNormal(normal: Node, cubeSize: Node, cubePos: Node) -> Node {
+    mathlib.get_parallax_correct_normal(normal, cubeSize, cubePos)
+}
+pub fn getShIrradianceAt(normal: Node, shCoefficients: Node) -> Node {
+    mathlib.get_sh_irradiance_at(normal, shCoefficients)
+}

@@ -41,8 +41,8 @@ async function compare({ bytes }) {
   const failures = [], lines = [], code = {}, rows = []
   const LIMIT = 1e-5, COUNT = 64, SIZE = 32
   const text = (call, ...args) => {
-    const at = e.blood_alloc(1 << 16, 16)
-    const n = Number(call(...args, at, 1 << 16))
+    const at = e.blood_alloc(1 << 20, 16)
+    const n = Number(call(...args, at, 1 << 20))
     return new TextDecoder().decode(new Uint8Array(e.memory.buffer, at, n).slice())
   }
   const names = text(e.names).trim().split('\n')

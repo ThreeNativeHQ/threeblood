@@ -132,6 +132,88 @@ export const table = [
   { name: 'pack4xU8Clamp', kind: 'compute', input: 'uvec4', out: 'uint' },
   { name: 'unpack4xI8', kind: 'compute', input: 'uint', out: 'uint' },
   { name: 'unpack4xU8', kind: 'compute', input: 'uint', out: 'uint' },
+  // ---------- MaterialX core, colour, ramps and math ----------
+  { name: 'mx_rotate2d', kind: 'compute', input: 'vec2, degrees', out: 'float' },
+  { name: 'mx_rotate3d', kind: 'compute', input: 'vec3, degrees, axis', out: 'float' },
+  { name: 'mx_hsvtorgb', kind: 'compute', input: 'hsv vec3', out: 'float' },
+  { name: 'mx_hsvtorgb_gray', kind: 'compute', input: 's = 0', out: 'float' },
+  { name: 'mx_rgbtohsv_r', kind: 'compute', input: 'rgb, r max', out: 'float' },
+  { name: 'mx_rgbtohsv_g', kind: 'compute', input: 'rgb, g max', out: 'float' },
+  { name: 'mx_rgbtohsv_b', kind: 'compute', input: 'rgb, b max', out: 'float' },
+  { name: 'mx_rgbtohsv_gray', kind: 'compute', input: 'r = g = b', out: 'float' },
+  { name: 'mx_srgb_texture_to_lin_rec709', kind: 'compute', input: 'vec3 around 0.04045', out: 'float' },
+  { name: 'mx_add', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_add_default', kind: 'compute', input: 'one value', out: 'float' },
+  { name: 'mx_subtract', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_subtract_default', kind: 'compute', input: 'one value', out: 'float' },
+  { name: 'mx_multiply', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_multiply_default', kind: 'compute', input: 'one value', out: 'float' },
+  { name: 'mx_divide', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_divide_default', kind: 'compute', input: 'one value', out: 'float' },
+  { name: 'mx_modulo', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_modulo_default', kind: 'compute', input: 'one value', out: 'float' },
+  { name: 'mx_power', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_power_default', kind: 'compute', input: 'one value', out: 'float' },
+  { name: 'mx_atan2', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_atan2_default', kind: 'compute', input: 'no args', out: 'float' },
+  { name: 'mx_invert', kind: 'compute', input: 'pair', out: 'float' },
+  { name: 'mx_invert_default', kind: 'compute', input: 'one value', out: 'float' },
+  { name: 'mx_ifgreater', kind: 'compute', input: 'values crossing', out: 'float' },
+  { name: 'mx_ifgreatereq', kind: 'compute', input: 'values crossing', out: 'float' },
+  { name: 'mx_ifequal', kind: 'compute', input: 'values some equal', out: 'float' },
+  { name: 'mx_separate_x', kind: 'compute', input: 'vec4 channel x', out: 'float' },
+  { name: 'mx_separate_r', kind: 'compute', input: 'vec4 channel r', out: 'float' },
+  { name: 'mx_separate_out', kind: 'compute', input: 'vec4 channel outw', out: 'float' },
+  { name: 'mx_separate_all', kind: 'compute', input: 'vec4 whole', out: 'float' },
+  { name: 'mx_place2d_srt', kind: 'compute', input: 'operationorder 0', out: 'float' },
+  { name: 'mx_place2d_trs', kind: 'compute', input: 'operationorder 1', out: 'float' },
+  { name: 'mx_safepower', kind: 'compute', input: 'signed base, exponent', out: 'float' },
+  { name: 'mx_contrast', kind: 'compute', input: 'value, amount, pivot', out: 'float' },
+  { name: 'mx_smoothstep', kind: 'compute', input: 'low < high', out: 'float' },
+  { name: 'mx_smoothstep_rev', kind: 'compute', input: 'low > high', out: 'float' },
+  { name: 'mx_transform_uv', kind: 'compute', input: 'scale, offset, uv', out: 'float' },
+  { name: 'mx_ramplr', kind: 'compute', input: 'pair, texcoord crossing 0..1', out: 'float' },
+  { name: 'mx_ramptb', kind: 'compute', input: 'pair, texcoord crossing 0..1', out: 'float' },
+  { name: 'mx_ramp4', kind: 'compute', input: 'four corners, texcoord', out: 'float' },
+  // ---------- MaterialX noise ----------
+  { name: 'mx_noise_float_2d', kind: 'compute', input: 'vec2', out: 'float' },
+  { name: 'mx_noise_float_3d', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_noise_vec3_2d', kind: 'compute', input: 'vec2', out: 'float' },
+  { name: 'mx_noise_vec3_3d', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_noise_vec4_2d', kind: 'compute', input: 'vec2', out: 'float' },
+  { name: 'mx_noise_vec4_3d', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_cell_noise_float_2d', kind: 'compute', input: 'vec2', out: 'float' },
+  { name: 'mx_cell_noise_float_3d', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_cell_noise_vec3_2d', kind: 'compute', input: 'vec2', out: 'float' },
+  { name: 'mx_cell_noise_vec3_3d', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_fractal_noise_float_2d', kind: 'compute', input: 'vec2 defaults', out: 'float' },
+  { name: 'mx_fractal_noise_float', kind: 'compute', input: 'vec3, octaves, lacunarity, diminish, amplitude', out: 'float' },
+  { name: 'mx_fractal_noise_vec2', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_fractal_noise_vec3', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_fractal_noise_vec4', kind: 'compute', input: 'vec3', out: 'float' },
+  { name: 'mx_worley_noise_float_2d_0', kind: 'compute', input: 'vec2 style 0', out: 'float' },
+  { name: 'mx_worley_noise_float_2d_1', kind: 'compute', input: 'vec2 style 1', out: 'float' },
+  { name: 'mx_worley_noise_float_3d_0', kind: 'compute', input: 'vec3 style 0', out: 'float' },
+  { name: 'mx_worley_noise_float_3d_1', kind: 'compute', input: 'vec3 style 1', out: 'float' },
+  { name: 'mx_worley_noise_vec2_2d', kind: 'compute', input: 'vec2 metric 1', out: 'float' },
+  { name: 'mx_worley_noise_vec2_3d', kind: 'compute', input: 'vec3 metric 1', out: 'float' },
+  { name: 'mx_worley_noise_vec3_2d', kind: 'compute', input: 'vec2 metric 0', out: 'float' },
+  { name: 'mx_worley_noise_vec3_2d_m2', kind: 'compute', input: 'vec2 metric 2', out: 'float' },
+  { name: 'mx_worley_noise_vec3_3d', kind: 'compute', input: 'vec3 metric 1', out: 'float' },
+  { name: 'mx_worley_noise_vec3_style_2d', kind: 'compute', input: 'vec2 style 1 metric 0', out: 'float' },
+  { name: 'mx_worley_noise_vec3_style_3d', kind: 'compute', input: 'vec3 style 0 metric 1', out: 'float' },
+  { name: 'mx_unifiednoise2d', kind: 'compute', input: 'types 0..3, clamp 0', out: 'float' },
+  { name: 'mx_unifiednoise2d_clamp', kind: 'compute', input: 'types 0..3, clamp 1', out: 'float' },
+  { name: 'mx_unifiednoise2d_bool', kind: 'compute', input: 'types 0..3, clamp true', out: 'float' },
+  { name: 'mx_unifiednoise3d', kind: 'compute', input: 'types 0..3, clamp 0', out: 'float' },
+  { name: 'mx_unifiednoise3d_clamp', kind: 'compute', input: 'types 0..3, clamp 1', out: 'float' },
+  // ---------- MaterialX derivatives, Shapes and Timer in the fragment stage ----------
+  { name: 'mx_aastep', kind: 'render', input: 'uv', out: 'float' },
+  { name: 'mx_splitlr', kind: 'render', input: 'uv', out: 'float' },
+  { name: 'mx_splittb', kind: 'render', input: 'uv', out: 'float' },
+  { name: 'mx_heighttonormal', kind: 'render', input: 'uv height', out: 'float' },
+  { name: 'mx_timer', kind: 'render', input: 'render time', out: 'float' },
+  { name: 'shapeCircle_uv', kind: 'render', input: 'default uv', out: 'float' },
 ]
 
 export function cases(T, data) {
@@ -139,10 +221,11 @@ export function cases(T, data) {
   const idx = uint(T.instanceIndex)
   const x = float(T.instanceIndex)
   const f = x.mul(0.137).sub(4.1) // -4.1 .. 4.5
-  const p = x.mul(0.02).add(0.1) // 0.1 .. 1.36
-  const q = x.mul(0.015).add(0.05) // 0.05 .. 0.995
+  // Exact binary fractions, so the large offsets inside some functions keep the same fractional bits.
+  const p = x.mul(0.0234375).add(0.09375) // 0.094 .. 1.57
+  const q = x.mul(0.015625).add(0.0078125) // 0.008 .. 0.992
   const e = x.mul(0.01).sub(0.3) // -0.3 .. 0.33
-  const g = x.mul(0.001).add(2.0) // 2 .. 2.06
+  const g = x.mul(0.001953125).add(2.0) // 2 .. 2.123
   const i = int(T.instanceIndex).sub(20)
   const v = vec3(p, x.mul(0.015).add(0.2), x.mul(0.01).add(0.3))
   const w = vec3(x.mul(0.013).add(0.5), x.mul(0.011).add(0.7), x.mul(0.017).add(0.9))
@@ -324,7 +407,101 @@ export function cases(T, data) {
     pack4xU8Clamp: () => bits(T.pack4xU8Clamp(uvec4(idx.mul(10), idx.add(1), idx.mul(3), idx.add(200)))),
     unpack4xI8: () => vec4(T.unpack4xI8(idx.mul(747796405).add(12345))),
     unpack4xU8: () => vec4(T.unpack4xU8(idx.mul(747796405).add(12345))),
+    mx_rotate2d: () => vec4(T.mx_rotate2d(vec2(p, q), g.mul(45)), 0, 0),
+    mx_rotate3d: () => vec4(T.mx_rotate3d(v, g.mul(30), unit(w)), 0),
+    mx_hsvtorgb: () => vec4(T.mx_hsvtorgb(vec3(p, q, q.add(0.4))), 0),
+    mx_hsvtorgb_gray: () => vec4(T.mx_hsvtorgb(vec3(p, 0, q.add(0.4))), 0),
+    mx_rgbtohsv_r: () => vec4(T.mx_rgbtohsv(vec3(p, q, g.mul(0.25))), 0),
+    mx_rgbtohsv_g: () => vec4(T.mx_rgbtohsv(vec3(q, g.mul(0.25), p)), 0),
+    mx_rgbtohsv_b: () => vec4(T.mx_rgbtohsv(vec3(g.mul(0.25), p, q)), 0),
+    mx_rgbtohsv_gray: () => vec4(T.mx_rgbtohsv(vec3(p, p, p)), 0),
+    mx_srgb_texture_to_lin_rec709: () => vec4(T.mx_srgb_texture_to_lin_rec709(vec3(q.mul(0.1), p, q)), 0),
+    mx_add: () => num(T.mx_add(p, q)),
+    mx_add_default: () => num(T.mx_add(p)),
+    mx_subtract: () => num(T.mx_subtract(p, q)),
+    mx_subtract_default: () => num(T.mx_subtract(p)),
+    mx_multiply: () => num(T.mx_multiply(p, q)),
+    mx_multiply_default: () => num(T.mx_multiply(p)),
+    mx_divide: () => num(T.mx_divide(p, q)),
+    mx_divide_default: () => num(T.mx_divide(p)),
+    mx_modulo: () => num(T.mx_modulo(p, q)),
+    mx_modulo_default: () => num(T.mx_modulo(p)),
+    mx_power: () => num(T.mx_power(p, q)),
+    mx_power_default: () => num(T.mx_power(p)),
+    mx_atan2: () => num(T.mx_atan2(p, q)),
+    mx_atan2_default: () => num(T.mx_atan2().add(p)),
+    mx_invert: () => num(T.mx_invert(p, q)),
+    mx_invert_default: () => num(T.mx_invert(p)),
+    mx_ifgreater: () => num(T.mx_ifgreater(p, g.mul(0.3), f, q)),
+    mx_ifgreatereq: () => num(T.mx_ifgreatereq(p, g.mul(0.35), f, q)),
+    mx_ifequal: () => num(T.mx_ifequal(p.mul(8).floor(), p.mul(4).floor(), f, g)),
+    mx_separate_x: () => num(T.mx_separate(vec4(v, g), 'x')),
+    mx_separate_r: () => num(T.mx_separate(vec4(v, g), 'r')),
+    mx_separate_out: () => num(T.mx_separate(vec4(v, g), 'outw')),
+    mx_separate_all: () => vec4(T.mx_separate(vec4(v, g))),
+    mx_place2d_srt: () => vec4(T.mx_place2d(vec2(p, q), vec2(0.2, 0.3), vec2(0.5, 0.8), g.mul(20), vec2(0.05, 0.07), 0), 0, 0),
+    mx_place2d_trs: () => vec4(T.mx_place2d(vec2(p, q), vec2(0.2, 0.3), vec2(0.5, 0.8), g.mul(20), vec2(0.05, 0.07), 1), 0, 0),
+    mx_safepower: () => num(T.mx_safepower(f, q)),
+    mx_contrast: () => num(T.mx_contrast(f, q, 0.5)),
+    mx_smoothstep: () => num(T.mx_smoothstep(f, -1, 2)),
+    mx_smoothstep_rev: () => num(T.mx_smoothstep(f, 2, -1)),
+    mx_transform_uv: () => vec4(T.mx_transform_uv(q, vec2(p, q), vec2(p, q)), 0, 0),
+    mx_ramplr: () => num(T.mx_ramplr(f, p, vec2(p.mul(2).sub(1), q.mul(2).sub(1)))),
+    mx_ramptb: () => num(T.mx_ramptb(f, p, vec2(p.mul(2).sub(1), q.mul(2).sub(1)))),
+    mx_ramp4: () => num(T.mx_ramp4(f, p, q, g, vec2(p.mul(2).sub(1), q.mul(2).sub(1)))),
+    mx_noise_float_2d: () => num(T.mx_noise_float(vec2(p.mul(7), q.mul(5)), q, 0.25)),
+    mx_noise_float_3d: () => num(T.mx_noise_float(vec3(p.mul(6), q.mul(4), g.mul(0.7)), 1.3, 0.1)),
+    mx_noise_vec3_2d: () => vec4(T.mx_noise_vec3(vec2(p.mul(7), q.mul(5)), 0.8, 0.2), 0),
+    mx_noise_vec3_3d: () => vec4(T.mx_noise_vec3(vec3(p.mul(6), q.mul(4), g.mul(0.7)), q, 0.1), 0),
+    mx_noise_vec4_2d: () => vec4(T.mx_noise_vec4(vec2(p.mul(7), q.mul(5)), 0.9, 0.3)),
+    mx_noise_vec4_3d: () => vec4(T.mx_noise_vec4(vec3(p.mul(6), q.mul(4), g.mul(0.7)), 0.9, 0.3)),
+    mx_cell_noise_float_2d: () => num(T.mx_cell_noise_float(vec2(p.mul(7), q.mul(5)))),
+    mx_cell_noise_float_3d: () => num(T.mx_cell_noise_float(vec3(p.mul(6), q.mul(4), g.mul(0.7)))),
+    mx_cell_noise_vec3_2d: () => vec4(T.mx_cell_noise_vec3(vec2(p.mul(7), q.mul(5))), 0),
+    mx_cell_noise_vec3_3d: () => vec4(T.mx_cell_noise_vec3(vec3(p.mul(6), q.mul(4), g.mul(0.7))), 0),
+    mx_fractal_noise_float_2d: () => num(T.mx_fractal_noise_float_2d(vec2(p.mul(3), q.mul(2)))),
+    mx_fractal_noise_float: () => num(T.mx_fractal_noise_float(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 2, 2.5, 0.6, 0.7)),
+    mx_fractal_noise_vec2: () => vec4(T.mx_fractal_noise_vec2(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 3, 2, 0.5, 1), 0, 0),
+    mx_fractal_noise_vec3: () => vec4(T.mx_fractal_noise_vec3(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 2, 2, 0.5, 1), 0),
+    mx_fractal_noise_vec4: () => vec4(T.mx_fractal_noise_vec4(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 3, 2, 0.5, 0.9)),
+    mx_worley_noise_float_2d_0: () => num(T.mx_worley_noise_float_2d(vec2(p.mul(4), q.mul(3)), 0.8, 0)),
+    mx_worley_noise_float_2d_1: () => num(T.mx_worley_noise_float_2d(vec2(p.mul(4), q.mul(3)), 0.6, 1)),
+    mx_worley_noise_float_3d_0: () => num(T.mx_worley_noise_float_3d(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 0.9, 0)),
+    mx_worley_noise_float_3d_1: () => num(T.mx_worley_noise_float_3d(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 0.7, 1)),
+    mx_worley_noise_vec2_2d: () => vec4(T.mx_worley_noise_vec2(vec2(p.mul(4), q.mul(3)), 0.7), 0, 0),
+    mx_worley_noise_vec2_3d: () => vec4(T.mx_worley_noise_vec2(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 0.7), 0, 0),
+    mx_worley_noise_vec3_2d: () => vec4(T.mx_worley_noise_vec3(vec2(p.mul(4), q.mul(3)), 0.8, 0), 0),
+    mx_worley_noise_vec3_2d_m2: () => vec4(T.mx_worley_noise_vec3(vec2(p.mul(4), q.mul(3)), 0.8, 2), 0),
+    mx_worley_noise_vec3_3d: () => vec4(T.mx_worley_noise_vec3(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 0.8, 1), 0),
+    mx_worley_noise_vec3_style_2d: () => vec4(T.mx_worley_noise_vec3_style(vec2(p.mul(4), q.mul(3)), 0.7, 1, 0), 0),
+    mx_worley_noise_vec3_style_3d: () => vec4(T.mx_worley_noise_vec3_style(vec3(p.mul(3), q.mul(2), g.mul(0.5)), 0.7, 0, 1), 0),
+    mx_unifiednoise2d: () => num(T.mx_unifiednoise2d(int(idx.bitAnd(3)), vec2(p.mul(2), q.mul(2)), vec2(2, 2), vec2(0.1, 0.2), 0.8, 0.1, 0.9, 0, 3, 2, 0.5, 1)),
+    mx_unifiednoise2d_clamp: () => num(T.mx_unifiednoise2d(int(idx.bitAnd(3)), vec2(p.mul(2), q.mul(2)), vec2(2, 2), vec2(0.1, 0.2), 0.8, 0.1, 0.9, 1, 3, 2, 0.5, 1)),
+    mx_unifiednoise2d_bool: () => num(T.mx_unifiednoise2d(int(idx.bitAnd(3)), vec2(p.mul(2), q.mul(2)), vec2(2, 2), vec2(0.1, 0.2), 0.8, 0.1, 0.9, true, 3, 2, 0.5, 1)),
+    mx_unifiednoise3d: () => num(T.mx_unifiednoise3d(int(idx.bitAnd(3)), vec3(p.mul(2), q.mul(2), g.mul(0.5)), vec3(2, 2, 2), vec3(0.1, 0.2, 0.3), 0.8, 0.1, 0.9, 0, 2, 2, 0.5, 1)),
+    mx_unifiednoise3d_clamp: () => num(T.mx_unifiednoise3d(int(idx.bitAnd(3)), vec3(p.mul(2), q.mul(2), g.mul(0.5)), vec3(2, 2, 2), vec3(0.1, 0.2, 0.3), 0.8, 0.1, 0.9, 1, 2, 2, 0.5, 1)),
   }
-  const render = {}
+  const render = {
+    mx_aastep: () => {
+      const u = T.uv()
+      const value = u.x.mul(4).sub(1)
+      return { fragment: vec4(T.mx_aastep(u.y, value), 0, 0, 1) }
+    },
+    mx_splitlr: () => {
+      const u = T.uv()
+      return { fragment: vec4(T.mx_splitlr(0.2, 0.8, 0.5, u), 0, 0, 1) }
+    },
+    mx_splittb: () => {
+      const u = T.uv()
+      return { fragment: vec4(T.mx_splittb(0.1, 0.9, 0.5, u), 0, 0, 1) }
+    },
+    mx_heighttonormal: () => {
+      const u = T.uv()
+      const h = u.x.mul(0.6).add(u.y.mul(0.4)).sin().mul(0.5).add(0.5)
+      return { fragment: vec4(T.mx_heighttonormal(h, 2, u), 1) }
+    },
+    mx_timer: () => ({ fragment: vec4(T.vec3(T.mx_timer()), 1) }),
+    shapeCircle_uv: () => ({ fragment: vec4(T.shapeCircle(), 0, 0, 1) }),
+  }
   return { compute: calc, render }
 }
