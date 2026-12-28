@@ -1,0 +1,123 @@
+// Port of three r188 CurvePath. See LICENSE-three.
+namespace three
+
+pub struct CurvePath { autoClose: bool, curves: Vec<Curve> }
+
+pub fn CurvePath.new() -> Curve {
+    let c = newCurve()
+    c.type = "CurvePath"
+    c.kind = CURVE_KIND_CURVEPATH
+    c
+}
+
+pub fn Curve.add(mut c: Curve, move curve: Curve) {
+    CurvePath.add(mut c, move curve)
+}
+
+pub fn CurvePath.add(mut c: Curve, move curve: Curve) {
+    c.curves.push(move curve)
+}
+
+pub fn Curve.closePath(mut c: Curve) -> view Curve from { c } {
+    CurvePath.closePath(mut c)
+    c
+}
+
+pub fn CurvePath.closePath(mut c: Curve) -> view Curve from { c } {
+    if c.curves.len() == 0 { return c }
+    let startPoint = Curve.getPoint(mut c.curves[0], 0.0)
+    let lastIndex = c.curves.len() - 1
+    let endPoint = Curve.getPoint(mut c.curves[lastIndex], 1.0)
+    if !startPoint.equals(endPoint) {
+        let first = c.curves[0]
+        let is2d = !(first.isLineCurve3 || first.isCatmullRomCurve3 || first.isCubicBezierCurve3 || first.isQuadraticBezierCurve3)
+        if is2d {
+            let line = LineCurve.new(
+                Vector2.new(endPoint.x, endPoint.y),
+                Vector2.new(startPoint.x, startPoint.y))
+            c.curves.push(move line)
+        } else {
+            let line = LineCurve3.new(
+                Vector3.new(endPoint.x, endPoint.y, endPoint.z),
+                Vector3.new(startPoint.x, startPoint.y, startPoint.z))
+            c.curves.push(move line)
+        }
+    }
+    c
+}
+
+pub fn Curve.getCurveLengths(mut c: Curve) -> Vec<f64> {
+    CurvePath.getCurveLengths(mut c)
+}
+
+pub fn CurvePath.getCurveLengths(mut c: Curve) -> Vec<f64> {
+    if c.cacheLengths.len() == c.curves.len() {
+        return c.cacheLengths.clone()
+    }
+    let lengths: Vec<f64> = Vec.new()
+    let sums = 0.0
+    let i: u64 = 0
+    while i < c.curves.len() {
+        sums += Curve.getLength(mut c.curves[i])
+        lengths.push(sums)
+        i += 1
+    }
+    c.cacheLengths = lengths
+    c.cacheLengths.clone()
+}
+
+priv fn curvePathLengths(mut c: Curve) -> Vec<f64> {
+    CurvePath.getCurveLengths(mut c)
+}
+
+priv fn curvePathLength(mut c: Curve) -> f64 {
+    let lens = CurvePath.getCurveLengths(mut c)
+    if lens.len() == 0 { return 0.0 }
+    lens[lens.len() - 1]
+}
+
+priv fn curvePathPoint(mut c: Curve, t: f64, target: Vector3) -> Vector3 {
+    if c.curves.len() == 0 { return target }
+    let d = t * curvePathLength(mut c)
+    let curveLengths = CurvePath.getCurveLengths(mut c)
+    let i: u64 = 0
+    while i < curveLengths.len() {
+        if curveLengths[i] >= d {
+            let diff = curveLengths[i] - d
+            let segmentLength = Curve.getLength(mut c.curves[i])
+            let u = if segmentLength == 0.0 { 0.0 } else { 1.0 - diff / segmentLength }
+            return Curve.getPointAt(mut c.curves[i], u)
+        }
+        i += 1
+    }
+    target
+}
+
+priv fn curvePathPoints(mut c: Curve, divisions: f64) -> Vec<Vector3> {
+    let points: Vec<Vector3> = Vec.new()
+    let last = Vector3 {}
+    let hasLast = false
+    let i: u64 = 0
+    while i < c.curves.len() {
+        let resolution = if c.curves[i].isEllipseCurve { divisions * 2.0 }
+            else if c.curves[i].isLineCurve || c.curves[i].isLineCurve3 { 1.0 }
+            else if c.curves[i].isSplineCurve { divisions * c.curves[i].points.len().to_f64() }
+            else { divisions }
+        let pts = Curve.getPoints(mut c.curves[i], resolution)
+        let j: u64 = 0
+        while j < pts.len() {
+            let point = pts[j]
+            if !(hasLast && last.equals(point)) {
+                points.push(point)
+                last = point
+                hasLast = true
+            }
+            j += 1
+        }
+        i += 1
+    }
+    if c.autoClose && points.len() > 1 && !points[points.len() - 1].equals(points[0]) {
+        points.push(points[0])
+    }
+    points
+}

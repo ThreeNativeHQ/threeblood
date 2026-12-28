@@ -1,0 +1,149 @@
+// Port of three r188 Path. See LICENSE-three.
+namespace three
+
+pub struct Path { currentPoint: Vector2 }
+
+pub fn Path.new(points: Option<[Vector2]> = .None) -> Curve {
+    let c = newCurve()
+    c.type = "Path"
+    c.kind = CURVE_KIND_PATH
+    c.currentPoint = Vector2 {}
+    if points is .Some(list) {
+        if list.len() > 0 { Path.setFromPoints(mut c, list) }
+    }
+    c
+}
+
+pub fn Path.setFromPoints(mut p: Curve, points: [Vector2]) -> view Curve from { p } {
+    if points.len() == 0 { return p }
+    Path.moveTo(mut p, points[0].x, points[0].y)
+    let i: u64 = 1
+    while i < points.len() {
+        Path.lineTo(mut p, points[i].x, points[i].y)
+        i += 1
+    }
+    p
+}
+
+pub fn Path.moveTo(mut p: Curve, x: f64, y: f64) -> view Curve from { p } {
+    p.currentPoint.set(x, y)
+    p
+}
+
+pub fn Path.lineTo(mut p: Curve, x: f64, y: f64) -> view Curve from { p } {
+    let curve = LineCurve.new(p.currentPoint, Vector2.new(x, y))
+    p.curves.push(move curve)
+    p.currentPoint.set(x, y)
+    p
+}
+
+pub fn Path.quadraticCurveTo(mut p: Curve, aCPx: f64, aCPy: f64, aX: f64, aY: f64) -> view Curve from { p } {
+    let curve = QuadraticBezierCurve.new(p.currentPoint, Vector2.new(aCPx, aCPy), Vector2.new(aX, aY))
+    p.curves.push(move curve)
+    p.currentPoint.set(aX, aY)
+    p
+}
+
+pub fn Path.bezierCurveTo(mut p: Curve, aCP1x: f64, aCP1y: f64, aCP2x: f64, aCP2y: f64, aX: f64, aY: f64) -> view Curve from { p } {
+    let curve = CubicBezierCurve.new(p.currentPoint, Vector2.new(aCP1x, aCP1y), Vector2.new(aCP2x, aCP2y), Vector2.new(aX, aY))
+    p.curves.push(move curve)
+    p.currentPoint.set(aX, aY)
+    p
+}
+
+pub fn Path.splineThru(mut p: Curve, pts: [Vector2]) -> view Curve from { p } {
+    let npts: Vec<Vector2> = Vec.new()
+    npts.push(p.currentPoint)
+    for pt in pts { npts.push(pt) }
+    let curve = SplineCurve.new(.Some(npts.view_linear()))
+    p.curves.push(move curve)
+    if pts.len() > 0 {
+        let last = pts[pts.len() - 1]
+        p.currentPoint = last
+    }
+    p
+}
+
+pub fn Path.arc(mut p: Curve, aX: f64 = std.f64.NAN, aY: f64 = std.f64.NAN, aRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false) -> view Curve from { p } {
+    let x0 = p.currentPoint.x
+    let y0 = p.currentPoint.y
+    Path.absarc(mut p, aX + x0, aY + y0, aRadius, aStartAngle, aEndAngle, aClockwise)
+    p
+}
+
+pub fn Path.absarc(mut p: Curve, aX: f64 = 0.0, aY: f64 = 0.0, aRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false) -> view Curve from { p } {
+    Path.absellipse(mut p, aX, aY, aRadius, aRadius, aStartAngle, aEndAngle, aClockwise)
+    p
+}
+
+pub fn Path.ellipse(mut p: Curve, aX: f64 = std.f64.NAN, aY: f64 = std.f64.NAN, xRadius: f64 = 1.0, yRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false, aRotation: f64 = 0.0) -> view Curve from { p } {
+    let x0 = p.currentPoint.x
+    let y0 = p.currentPoint.y
+    Path.absellipse(mut p, aX + x0, aY + y0, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation)
+    p
+}
+
+pub fn Path.absellipse(mut p: Curve, aX: f64 = 0.0, aY: f64 = 0.0, xRadius: f64 = 1.0, yRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false, aRotation: f64 = 0.0) -> view Curve from { p } {
+    let curve = EllipseCurve.new(aX, aY, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation)
+    if p.curves.len() > 0 {
+        let firstPoint = Curve.getPoint(mut curve, 0.0)
+        if !firstPoint.equals(Vector3.new(p.currentPoint.x, p.currentPoint.y, 0.0)) {
+            Path.lineTo(mut p, firstPoint.x, firstPoint.y)
+        }
+    }
+    let lastPoint = Curve.getPoint(mut curve, 1.0)
+    p.curves.push(move curve)
+    p.currentPoint.set(lastPoint.x, lastPoint.y)
+    p
+}
+
+// Curve values carry Path's methods too, so dot calls resolve on the one Curve type.
+pub fn Curve.setFromPoints(mut c: Curve, points: [Vector2]) -> view Curve from { c } {
+    Path.setFromPoints(mut c, points)
+    c
+}
+
+pub fn Curve.moveTo(mut c: Curve, x: f64, y: f64) -> view Curve from { c } {
+    Path.moveTo(mut c, x, y)
+    c
+}
+
+pub fn Curve.lineTo(mut c: Curve, x: f64, y: f64) -> view Curve from { c } {
+    Path.lineTo(mut c, x, y)
+    c
+}
+
+pub fn Curve.quadraticCurveTo(mut c: Curve, aCPx: f64, aCPy: f64, aX: f64, aY: f64) -> view Curve from { c } {
+    Path.quadraticCurveTo(mut c, aCPx, aCPy, aX, aY)
+    c
+}
+
+pub fn Curve.bezierCurveTo(mut c: Curve, aCP1x: f64, aCP1y: f64, aCP2x: f64, aCP2y: f64, aX: f64, aY: f64) -> view Curve from { c } {
+    Path.bezierCurveTo(mut c, aCP1x, aCP1y, aCP2x, aCP2y, aX, aY)
+    c
+}
+
+pub fn Curve.splineThru(mut c: Curve, pts: [Vector2]) -> view Curve from { c } {
+    Path.splineThru(mut c, pts)
+    c
+}
+
+pub fn Curve.arc(mut c: Curve, aX: f64 = std.f64.NAN, aY: f64 = std.f64.NAN, aRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false) -> view Curve from { c } {
+    Path.arc(mut c, aX, aY, aRadius, aStartAngle, aEndAngle, aClockwise)
+    c
+}
+
+pub fn Curve.absarc(mut c: Curve, aX: f64 = 0.0, aY: f64 = 0.0, aRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false) -> view Curve from { c } {
+    Path.absarc(mut c, aX, aY, aRadius, aStartAngle, aEndAngle, aClockwise)
+    c
+}
+
+pub fn Curve.ellipse(mut c: Curve, aX: f64 = std.f64.NAN, aY: f64 = std.f64.NAN, xRadius: f64 = 1.0, yRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false, aRotation: f64 = 0.0) -> view Curve from { c } {
+    Path.ellipse(mut c, aX, aY, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation)
+    c
+}
+
+pub fn Curve.absellipse(mut c: Curve, aX: f64 = 0.0, aY: f64 = 0.0, xRadius: f64 = 1.0, yRadius: f64 = 1.0, aStartAngle: f64 = 0.0, aEndAngle: f64 = 6.283185307179586, aClockwise: bool = false, aRotation: f64 = 0.0) -> view Curve from { c } {
+    Path.absellipse(mut c, aX, aY, xRadius, yRadius, aStartAngle, aEndAngle, aClockwise, aRotation)
+    c
+}
