@@ -1,4 +1,5 @@
 mod assets;
+mod audio;
 mod dfg;
 mod exec;
 mod input;

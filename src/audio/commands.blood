@@ -1,0 +1,263 @@
+namespace three.gpu
+
+// Audio commands, codes 40 to 64, in the same stream as the GPU commands of src/gpu/stream.blood.
+// The hosts hold no scene logic: every argument is a number, and hosts emit ended and analyser
+// records through the frame input of src/gpu/stream.blood. No new Wasm import is needed.
+
+// 40: context id.
+pub fn audioContextCreate(id: u32) {
+    let at = command(40, 2)
+    set(at, 1, id)
+}
+
+// 41: listener id, context id, gain node id.
+pub fn audioListenerCreate(listenerId: u32, contextId: u32, gainId: u32) {
+    let at = command(41, 4)
+    set(at, 1, listenerId)
+    set(at, 2, contextId)
+    set(at, 3, gainId)
+}
+
+// 42: audio id, listener id, gain node id, panner node id (0 when not positional).
+pub fn audioCreate(audioId: u32, listenerId: u32, gainId: u32, pannerId: u32) {
+    let at = command(42, 5)
+    set(at, 1, audioId)
+    set(at, 2, listenerId)
+    set(at, 3, gainId)
+    set(at, 4, pannerId)
+}
+
+// 43: buffer id, context id, sample rate (f32), length, first sample, count, samples (f32 each).
+// The first part makes the buffer. A command holds at most 2^24 words, so a long clip comes in more parts.
+pub fn audioBufferCreate(id: u32, contextId: u32, sampleRate: f64, samples: [f32]) {
+    let from: u64 = 0
+    while from == 0 || from < samples.len() {
+        let count = std.num.min(samples.len() - from, 1048576)
+        let at = command(43, 7 + count)
+        set(at, 1, id)
+        set(at, 2, contextId)
+        setFloat(at, 3, sampleRate)
+        set(at, 4, samples.len().to_u32())
+        set(at, 5, from.to_u32())
+        set(at, 6, count.to_u32())
+        for i: u64 in 0..count { setFloat(at, 7 + i, samples[from + i].to_f64()) }
+        from += 1048576
+    }
+}
+
+// 44: filter id, context id, type code, frequency (f32), Q (f32).
+pub fn audioFilterCreate(id: u32, contextId: u32, kind: u32, frequency: f64, q: f64) {
+    let at = command(44, 6)
+    set(at, 1, id)
+    set(at, 2, contextId)
+    set(at, 3, kind)
+    setFloat(at, 4, frequency)
+    setFloat(at, 5, q)
+}
+
+// 45: audio id, buffer id.
+pub fn audioSetBuffer(audioId: u32, bufferId: u32) {
+    let at = command(45, 3)
+    set(at, 1, audioId)
+    set(at, 2, bufferId)
+}
+
+// 46: audio id, source id, buffer id, delay, offset, has duration, duration, loop,
+//     loop start, loop end, detune, playback rate.
+pub fn audioPlay(audioId: u32, sourceId: u32, bufferId: u32, delay: f64, offset: f64,
+    duration: Option<f64>, looping: bool, loopStart: f64, loopEnd: f64, detune: f64, playbackRate: f64) {
+    let at = command(46, 13)
+    set(at, 1, audioId)
+    set(at, 2, sourceId)
+    set(at, 3, bufferId)
+    setFloat(at, 4, delay)
+    setFloat(at, 5, offset)
+    if duration is .Some(value) {
+        set(at, 6, 1)
+        setFloat(at, 7, value)
+    } else {
+        set(at, 6, 0)
+        setFloat(at, 7, 0.0)
+    }
+    set(at, 8, if looping { 1u32 } else { 0u32 })
+    setFloat(at, 9, loopStart)
+    setFloat(at, 10, loopEnd)
+    setFloat(at, 11, detune)
+    setFloat(at, 12, playbackRate)
+}
+
+// 47: audio id.
+pub fn audioPause(audioId: u32) {
+    let at = command(47, 2)
+    set(at, 1, audioId)
+}
+
+// 48: audio id, delay (f32).
+pub fn audioStop(audioId: u32, delay: f64) {
+    let at = command(48, 3)
+    set(at, 1, audioId)
+    setFloat(at, 2, delay)
+}
+
+// 49: audio id.
+pub fn audioConnect(audioId: u32) {
+    let at = command(49, 2)
+    set(at, 1, audioId)
+}
+
+// 50: audio id, node id.
+pub fn audioSetNodeSource(audioId: u32, nodeId: u32) {
+    let at = command(50, 3)
+    set(at, 1, audioId)
+    set(at, 2, nodeId)
+}
+
+// 51: audio id.
+pub fn audioDisconnect(audioId: u32) {
+    let at = command(51, 2)
+    set(at, 1, audioId)
+}
+
+// 52: audio id, filter count, filter node ids.
+pub fn audioSetFilters(audioId: u32, filters: [u32]) {
+    let count = filters.len()
+    let at = command(52, 3 + count)
+    set(at, 1, audioId)
+    set(at, 2, count.to_u32())
+    for i: u64 in 0..count { set(at, 3 + i, filters[i]) }
+}
+
+// 53: audio id, loop flag.
+pub fn audioSetLoop(audioId: u32, value: bool) {
+    let at = command(53, 3)
+    set(at, 1, audioId)
+    set(at, 2, if value { 1u32 } else { 0u32 })
+}
+
+// 54: audio id, detune (f32).
+pub fn audioSetDetune(audioId: u32, value: f64) {
+    let at = command(54, 3)
+    set(at, 1, audioId)
+    setFloat(at, 2, value)
+}
+
+// 55: audio id, playback rate (f32).
+pub fn audioSetPlaybackRate(audioId: u32, value: f64) {
+    let at = command(55, 3)
+    set(at, 1, audioId)
+    setFloat(at, 2, value)
+}
+
+// 56: audio id, volume (f32).
+pub fn audioSetVolume(audioId: u32, value: f64) {
+    let at = command(56, 3)
+    set(at, 1, audioId)
+    setFloat(at, 2, value)
+}
+
+// 57: listener id, master volume (f32).
+pub fn audioSetMasterVolume(listenerId: u32, value: f64) {
+    let at = command(57, 3)
+    set(at, 1, listenerId)
+    setFloat(at, 2, value)
+}
+
+// 58: listener id, filter id (0 removes the filter).
+pub fn audioListenerFilter(listenerId: u32, filterId: u32) {
+    let at = command(58, 3)
+    set(at, 1, listenerId)
+    set(at, 2, filterId)
+}
+
+// 59: analyser id, audio id, FFT size.
+pub fn audioAnalyserCreate(analyserId: u32, audioId: u32, fftSize: u32) {
+    let at = command(59, 4)
+    set(at, 1, analyserId)
+    set(at, 2, audioId)
+    set(at, 3, fftSize)
+}
+
+// 60: kind (1 listener, 2 audio, 3 analyser, 4 buffer, 5 filter, 6 context), target id. Stops, disconnects and
+//     frees the host records. A buffer, a filter and a context stay until their last user is gone.
+pub fn audioDestroy(kind: u32, id: u32) {
+    let at = command(60, 3)
+    set(at, 1, kind)
+    set(at, 2, id)
+}
+
+// 61: listener id, position, forward, up (nine f32), time delta (f32).
+pub fn audioListenerTransform(listenerId: u32, px: f64, py: f64, pz: f64,
+    fx: f64, fy: f64, fz: f64, ux: f64, uy: f64, uz: f64, timeDelta: f64) {
+    let at = command(61, 12)
+    set(at, 1, listenerId)
+    setFloat(at, 2, px)
+    setFloat(at, 3, py)
+    setFloat(at, 4, pz)
+    setFloat(at, 5, fx)
+    setFloat(at, 6, fy)
+    setFloat(at, 7, fz)
+    setFloat(at, 8, ux)
+    setFloat(at, 9, uy)
+    setFloat(at, 10, uz)
+    setFloat(at, 11, timeDelta)
+}
+
+// 62: audio id, position, orientation (six f32), time delta (f32).
+pub fn audioPannerTransform(audioId: u32, px: f64, py: f64, pz: f64,
+    ox: f64, oy: f64, oz: f64, timeDelta: f64) {
+    let at = command(62, 9)
+    set(at, 1, audioId)
+    setFloat(at, 2, px)
+    setFloat(at, 3, py)
+    setFloat(at, 4, pz)
+    setFloat(at, 5, ox)
+    setFloat(at, 6, oy)
+    setFloat(at, 7, oz)
+    setFloat(at, 8, timeDelta)
+}
+
+// 63: audio id, panner field (0 refDistance, 1 maxDistance, 2 rolloffFactor, 3 distanceModel,
+//     4 coneInnerAngle, 5 coneOuterAngle, 6 coneOuterGain), value (f32 for fields 0..2 and 4..6,
+//     distance model enum for field 3).
+pub fn audioPannerSet(audioId: u32, field: u32, value: u32) {
+    let at = command(63, 4)
+    set(at, 1, audioId)
+    set(at, 2, field)
+    set(at, 3, value)
+}
+pub fn audioPannerSetFloat(audioId: u32, field: u32, value: f64) {
+    let at = command(63, 4)
+    set(at, 1, audioId)
+    set(at, 2, field)
+    setFloat(at, 3, value)
+}
+
+// 64: audio id. The app called onEnded, so the host resets the stored progress.
+pub fn audioOnEnded(audioId: u32) {
+    let at = command(64, 2)
+    set(at, 1, audioId)
+}
+
+// Host input records of the audio module: kind 5 holds analyser bytes, kind 6 an ended source.
+// Called at the start of every audio read or write.
+pub fn drainAudioInput() {
+    let record = next(Record {})
+    while record.kind != 0 {
+        if record.kind == 5 && record.words >= 3 {
+            let seq = record.word(0)
+            let id = record.word(1)
+            let count = record.word(2).to_u64()
+            let bytes = Vec.with_capacity<u8>(count)
+            let i: u64 = 0
+            while i < count {
+                let word = record.word(3 + i / 4)
+                bytes.push(((word >> ((i % 4) * 8).to_u32()) & 0xff).to_u8())
+                i += 1
+            }
+            three.audioInputAnalyser(seq, id, bytes)
+        } else if record.kind == 6 && record.words >= 2 {
+            three.audioInputEnded(record.word(0), record.word(1))
+        }
+        record = next(record)
+    }
+}

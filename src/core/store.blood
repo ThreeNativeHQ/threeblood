@@ -81,6 +81,9 @@ priv const POINTS: u32 = 1073741824
 priv const SPRITE: u32 = 2147483648
 priv const HELPER: u32 = 512         // a helper with a record in extra.helper
 priv const HOOKED: u32 = 16777216   // has a render or a shadow callback
+priv const AUDIO_LISTENER: u32 = 134217728
+priv const AUDIO_PLAYER: u32 = 268435456
+priv const AUDIO_STATE: u32 = AUDIO_LISTENER | AUDIO_PLAYER
 
 @derive(Copy, Eq) pub struct Object3D { priv page: u64 = 0, priv slot: u32 = 0, priv generation: u32 = 0 }
 
@@ -290,7 +293,7 @@ priv const HELPERS: u64 = 96
     }
     f = (f & ~WROTE) | ((f & WROTE) << 6)
     put32(at, f)
-    if f & HOOK != 0 && f & PASS_WORLD != 0 { afterWorld(page, i) }
+    if f & HOOK != 0 && (f & PASS_WORLD != 0 || get32(page+STATE+i*4) & AUDIO_STATE != 0) { afterWorld(page, i) }
 }
 
 @inline(always) @overflow(wrap) priv fn composeNode(page: u64, i: u64, f: u32) {
@@ -313,8 +316,10 @@ priv const HELPERS: u64 = 96
     }
 }
 @inline(never) priv fn afterWorld(page: u64, i: u64) {
-    if get32(page+STATE+i*4) & CAMERA != 0 { updateView(page+WORLD+i*128, get64(page+PART+i*8)) }
-    else if get32(page+STATE+i*4) & SKINNED != 0 { refreshBind(std.web.load<Matrix4>(page+WORLD+i*128), get64(page+PART+i*8)) }
+    let state = get32(page+STATE+i*4)
+    if state & CAMERA != 0 { updateView(page+WORLD+i*128, get64(page+PART+i*8)) }
+    else if state & SKINNED != 0 { refreshBind(std.web.load<Matrix4>(page+WORLD+i*128), get64(page+PART+i*8)) }
+    else if state & AUDIO_STATE != 0 { audioWorld(Object3D { page, slot: i.to_u32(), generation: get32(page+GENERATION+i*4) }) }
 }
 
 // Writes the subtree of root in r188 traverse order at the end of the order array. SIZE counts children during the walk.
