@@ -74,6 +74,17 @@ fn view_code(name: &str) -> Result<u32, String> {
     }
 }
 
+/// The names have the order of FEATURES in src/render/renderer.blood.
+const FEATURES: [Option<wgpu::Features>; 20] = [
+    Some(wgpu::Features::DEPTH_CLIP_CONTROL), Some(wgpu::Features::DEPTH32FLOAT_STENCIL8), Some(wgpu::Features::TEXTURE_COMPRESSION_BC), Some(wgpu::Features::TEXTURE_COMPRESSION_BC_SLICED_3D),
+    Some(wgpu::Features::TEXTURE_COMPRESSION_ETC2), Some(wgpu::Features::TEXTURE_COMPRESSION_ASTC), Some(wgpu::Features::TEXTURE_COMPRESSION_ASTC_SLICED_3D), Some(wgpu::Features::TIMESTAMP_QUERY),
+    Some(wgpu::Features::INDIRECT_FIRST_INSTANCE), Some(wgpu::Features::SHADER_F16), Some(wgpu::Features::RG11B10UFLOAT_RENDERABLE), Some(wgpu::Features::BGRA8UNORM_STORAGE),
+    Some(wgpu::Features::FLOAT32_FILTERABLE), Some(wgpu::Features::FLOAT32_BLENDABLE), Some(wgpu::Features::CLIP_DISTANCES), Some(wgpu::Features::DUAL_SOURCE_BLENDING), Some(wgpu::Features::SUBGROUP), None, None, None,
+];
+fn feature_bits(device: &wgpu::Device) -> u32 {
+    // Bit 17 is core-features-and-limits, which each native device has.
+    FEATURES.iter().enumerate().filter(|(_, one)| one.is_some_and(|one| device.features().contains(one))).fold(1 << 17, |bits, (i, _)| bits | 1 << i)
+}
 fn request_device(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
@@ -93,8 +104,8 @@ fn request_device(
         ));
     }
     let supported = adapter.features();
-    // tsl compute shaders use subgroups when the adapter has them, as in r188.
-    let mut required = supported & (wgpu::Features::SUBGROUP | wgpu::Features::FLOAT32_FILTERABLE);
+    // r188 also asks for all WebGPU features that the adapter has.
+    let mut required = FEATURES.iter().flatten().fold(wgpu::Features::empty(), |all, one| all | (supported & *one)) - wgpu::Features::TIMESTAMP_QUERY;
     if supported.contains(wgpu::Features::TIMESTAMP_QUERY)
         && supported.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
     {
@@ -124,6 +135,10 @@ struct Start {
     width: f64,
     height: f64,
     scale: f64,
+    /// feature_bits of the device.
+    features: u32,
+    /// The time of a capture. A window starts at the time of the process.
+    time: Option<f64>,
 }
 
 type StressStartFn = unsafe extern "C" fn(f64, f64, *const u8, u64, u32) -> u64;
@@ -195,6 +210,9 @@ impl AppSource {
         };
         let entropy = host_entropy()?;
         unsafe { seed_fn(entropy[0], entropy[1], entropy[2], entropy[3]) };
+        if let Ok(tell) = unsafe { library.get::<unsafe extern "C" fn(u32)>(b"device_features\0") } {
+            unsafe { tell(at.features) };
+        }
         let report_fn = unsafe { library.get::<ReportFn>(b"report\0").ok().map(|report| *report) };
         let resize_fn: ResizeFn = unsafe {
             *library
@@ -213,7 +231,7 @@ impl AppSource {
             unsafe { start(at.width, at.height, files.as_ptr(), files.len() as u64, view) }
         } else {
             let start = unsafe { library.get::<StartFn>(b"start\0").map_err(missing)? };
-            let time = clock_start.elapsed().as_secs_f64() * 1000.0;
+            let time = at.time.unwrap_or_else(|| clock_start.elapsed().as_secs_f64() * 1000.0);
             unsafe { start(at.width, at.height, time, at.scale) }
         };
         if app == 0 {
@@ -763,10 +781,12 @@ fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32
     Ok((width, height, pixels))
 }
 
-fn offscreen(env: &Env, mut feed: Feed, inbox: Arc<Inbox>) -> Result<(), String> {
+fn offscreen(env: &Env, args: &[String], inbox: Arc<Inbox>) -> Result<(), String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let (_adapter, device, queue) = request_device(&instance, None, &inbox)?;
+    let start = Start { width: 1280.0, height: 720.0, scale: 1.0, features: feature_bits(&device), time: Some(env.freeze * 1000.0) };
+    let (mut feed, _report) = open(env, args, Some(env.freeze * 1000.0), &inbox, Instant::now(), start)?;
     let result = (|| {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let (_adapter, device, queue) = request_device(&instance, None, &inbox)?;
         let mut painter = Painter::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox);
         painter.exec.threaded = matches!(feed, Feed::Threaded { .. });
         let (width, height, pixels) = draw_frames(&mut feed, env, &mut painter)?;
@@ -934,7 +954,7 @@ impl MeasureApp {
         surface.configure(&device, &config);
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
-        let start = Start { width: width as f64, height: height as f64, scale: window.scale_factor() };
+        let start = Start { width: width as f64, height: height as f64, scale: window.scale_factor(), features: feature_bits(&device), time: None };
         let (feed, report) = open(&self.env, &self.args, None, &inbox, self.clock_start, start)?;
         let mut renderer = Painter::new(device, queue, config_format.remove_srgb_suffix(), inbox);
         renderer.exec.threaded = matches!(feed, Feed::Threaded { .. });
@@ -1227,8 +1247,7 @@ fn main() {
         match env.mode.as_str() {
             "capture" => {
                 let inbox = Arc::<Inbox>::default();
-                let (feed, _report) = open(&env, rest, Some(env.freeze * 1000.0), &inbox, Instant::now(), Start { width: 1280.0, height: 720.0, scale: 1.0 })?;
-                offscreen(&env, feed, inbox)
+                offscreen(&env, rest, inbox)
             }
             "measure" | "" => window(&env, rest),
             other => Err(format!("STRESS_MODE={other} is not handled yet")),

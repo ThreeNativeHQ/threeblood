@@ -62,6 +62,14 @@ function control([start, step, seed, wanted]) {
   }
   addEventListener('error', event => window.problems.push(event.message))
   addEventListener('unhandledrejection', event => window.problems.push(String(event.reason?.stack ?? event.reason)))
+  const makeModule = GPUDevice.prototype.createShaderModule
+  GPUDevice.prototype.createShaderModule = function (descriptor) {
+    const module = makeModule.call(this, descriptor)
+    module.getCompilationInfo().then(({ messages }) => {
+      for (const m of messages) if (m.type === 'error') console.error(`${m.message}: ${descriptor.code.split('\n')[m.lineNum - 1]}`)
+    })
+    return module
+  }
   window.play = async count => {
     const end = Date.prototype.getTime.call(new Date()) + 60000
     while (frames < count) {
@@ -105,7 +113,6 @@ async function build(name) {
   try {
     await run(resolve('tools/web/build'), [resolve('examples/official', name)], { cwd, maxBuffer: 1 << 26 })
     if (!process.env.WEB) await run(resolve('tools/native/build'), [resolve('examples/official', name), join(cwd, 'native')], { maxBuffer: 1 << 26 })
-    symlinkSync(join(cwd, 'dist'), join(root, `${name}-web`))
     return true
   } catch (error) {
     failures.push(`${name}: ${(error.stdout + error.stderr).slice(0, 3000)}`)
