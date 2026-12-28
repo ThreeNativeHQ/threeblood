@@ -1,8 +1,12 @@
 import { replay } from './replay.js'
 import { named } from './trap.js'
+import { executor } from './exec.js'
+import { input } from './input.js'
+import { assets } from './assets/index.js'
 
 // ponytail: fixed 1 MiB frame, about 12,000 draws. Grow it when a scene needs more.
 const capacity = 1 << 18
+const INPUT_MARK = 0x4e494254 // src/gpu/stream.blood
 
 async function start() {
   const adapter = await navigator.gpu?.requestAdapter()
@@ -14,8 +18,10 @@ async function start() {
     stopped = true
     document.querySelector('p').textContent = error.message
   }
-  device.lost.then(info => { if (!stopped) fail(Error('WebGPU device lost. ' + info.message)) })
-  device.onuncapturederror = event => fail(event.error)
+  // Executor errors go to the app with the next frame input. The old path stops here.
+  let exec
+  device.lost.then(info => { if (!stopped && !exec) fail(Error('WebGPU device lost. ' + info.message)) })
+  device.onuncapturederror = event => exec ? exec.fault(event.error) : fail(event.error)
   const draw = await replay(device, canvas)
 
   const module = await WebAssembly.compileStreaming(fetch('./app.wasm'))
@@ -66,6 +72,33 @@ async function start() {
     app = wasm.start(innerWidth, innerHeight)
   }
   let words, floats, resized = false
+  function views() {
+    if (words?.buffer === wasm.memory.buffer) return
+    words = new Uint32Array(wasm.memory.buffer, output, capacity)
+    floats = new Float32Array(wasm.memory.buffer, output, capacity)
+  }
+  let records = []
+  const push = (kind, payload) => { records.push(Uint32Array.of(kind, payload.length + 2, ...payload)) }
+  // The output buffer carries the input into the frame call, so a frame stays one host call.
+  function feed() {
+    if (!records.length) return
+    views()
+    let at = 2, sent = 0
+    for (; sent < records.length && at + records[sent].length <= capacity; sent++) {
+      words.set(records[sent], at)
+      at += records[sent].length
+    }
+    words[0] = INPUT_MARK
+    words[1] = at
+    records = records.slice(sent)
+  }
+  function show(text) {
+    const line = document.querySelector('p')
+    line.textContent ||= text
+    console.warn(text)
+  }
+  input(canvas, push)
+  assets(push)
   addEventListener('resize', () => { resized = true })
 
   addEventListener('pagehide', event => {
@@ -74,6 +107,7 @@ async function start() {
     wasm.dispose(app)
     wasm.blood_free(output, capacity * 4)
     draw.dispose()
+    exec?.dispose()
     device.destroy()
   })
 
@@ -82,10 +116,18 @@ async function start() {
     try {
       if (resized) wasm.resize(app, innerWidth, innerHeight)
       resized = false
+      const lost = exec?.lost()
+      feed()
       const count = wasm.frame(app, time, output, capacity)
-      if (words?.buffer !== wasm.memory.buffer) {
-        words = new Uint32Array(wasm.memory.buffer, output, capacity)
-        floats = new Float32Array(wasm.memory.buffer, output, capacity)
+      // The app saw the device loss in this frame. It cannot draw again.
+      if (lost) { stopped = true; return }
+      views()
+      if (words[0] === 4 && count) {
+        exec ??= executor(device, canvas, wasm.memory, push, show)
+        const waiting = exec.execute(words.subarray(0, count))
+        if (waiting) await waiting
+        if (!stopped) requestAnimationFrame(tick)
+        return
       }
       // The first lit frame waits for its pipelines. Its uploads live in Wasm memory until then.
       await draw(words, floats, count)
