@@ -179,7 +179,7 @@ priv fn WebGPURenderer.dropTargets(mut r: WebGPURenderer) {
 }
 // The bits of the pipelines that draw to this canvas.
 priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u32 {
-    (if r.outputColorSpace == LinearSRGBColorSpace { V_LINEAR } else { 0 }) | (if r.samples > 1 { V_MULTISAMPLE } else { 0 })
+    (if r.outputColorSpace == LinearSRGBColorSpace { V_LINEAR } else { 0 }) | (if r.samples >= 4 { V_MULTISAMPLE } else { 0 })
         | (if r.stencil { V_STENCIL } else { 0 }) | (if r.depth || r.stencil { 0 } else { V_FLAT })
 }
 priv fn WebGPURenderer.openTargets(mut r: WebGPURenderer, size: [u32; 2]) {
@@ -188,7 +188,8 @@ priv fn WebGPURenderer.openTargets(mut r: WebGPURenderer, size: [u32; 2]) {
     if r.held.targetFor == now { return }
     r.dropTargets()
     r.held.targetFor = now
-    let samples: u32 = if r.samples > 1 { r.samples } else { 1 }
+    // The GPU has 1 or 4 samples, as in r188 getSampleCount.
+    let samples: u32 = if r.samples >= 4 { 4 } else { 1 }
     if bits & V_FLAT == 0 {
         r.held.depthTexture = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: depthFormat(bits), usage: gpu.TextureUsage.RENDER_ATTACHMENT)
         r.held.depthView = r.held.depthTexture.createView()
@@ -206,7 +207,7 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
     if !r.alpha { clear[3] = 1.0 }
     if clear[3] != 1.0 { for i: u64 in 0..3 { clear[i] = if linear { clear[i]*clear[3] } else { premultiplied(clear[i], clear[3]) } } }
     let screen = if linear { gpu.canvasView() } else { gpu.canvasSRGBView() }
-    let many = r.samples > 1
+    let many = r.samples >= 4
     // A new depth texture holds 0, so the first pass clears it, as in r188.
     let all = r.held.blank
     r.held.blank = false
@@ -280,7 +281,9 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     // A callback can render another scene, so this call owns its lists.
     let f = std.mem.take(mut r.frame)
     f.rules.parts = (if r.opaque { 1 } else { 0 }) | (if r.transparent { 2 } else { 0 })
-    f.rules.sorts = r.sortObjects
+    // r188 compiles in the order of the scene.
+    f.rules.sorts = r.sortObjects && draw
+    f.rules.flat = r.bits() & V_FLAT != 0
     let callbacks = r.callbacks
     let projection = camera.projectionMatrix().get()
     // The clip z of a WebGL projection is -1 to 1, and WebGPU has 0 to 1.
@@ -308,8 +311,6 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         }
         litFrame(mut f.values, camera, f.ambient, f.sun, casts, mut f.cascades)
         layers = std.num.min(f.cascades.len(), 4).to_u32()
-        // compile() runs no callbacks of the objects.
-        if !draw { f.hooked = false }
         if !f.hooked { for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) } }
         f.pass(c, clip, false, reversed, callbacks)
     }

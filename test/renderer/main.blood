@@ -77,7 +77,8 @@ fn open(kind: u32) -> App {
     let parameters = three.WebGPURendererParameters {}
     if kind == 5 { parameters.antialias = true }
     if kind == 6 { parameters.alpha = false }
-    if kind == 7 { parameters.depth = false }
+    if kind == 7 || kind == 29 || kind == 30 { parameters.depth = false }
+    if kind == 31 { parameters.samples = 8 }
     if kind == 8 || kind == 26 { parameters.stencil = true }
     if kind == 9 { parameters.reversedDepthBuffer = true }
     let renderer = three.WebGPURenderer.new(parameters)
@@ -98,6 +99,15 @@ fn open(kind: u32) -> App {
         if kind == 27 { for child in group.children { child.onBeforeRender = tint } }
         return App { renderer, group, scene, other, camera, kind }
     }
+    if kind == 29 || kind == 30 {
+        // Without a depth texture only the order decides. The instanced mesh is a draw of its own between the others.
+        let _ = mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, -0.5)
+        let many = three.InstancedMesh.new(three.BoxGeometry.new(1.5, 1.5, 0.1), three.MeshBasicMaterial.new(.{ color: 0x2222ff }), 1)
+        many.setMatrixAt(0, three.Matrix4.new())
+        scene.add(many)
+        let _ = mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, 0.5)
+        return App { renderer, scene, other, camera, kind, group: scene }
+    }
     // A near mesh first and a far one after it, so that the depth and the order show.
     let _ = mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
     let _ = mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
@@ -105,7 +115,13 @@ fn open(kind: u32) -> App {
     let _ = mesh(scene, 1.0, 0x2222ff, 0.4, -0.2, 0.8, 0.5)
     let _ = mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
     if kind == 28 { for child in scene.children { child.onBeforeRender = tint } }
+    if kind == 32 { for child in scene.children { child.onBeforeRender = swap } }
     App { renderer, scene, other, camera, kind, group: scene }
+}
+// Leaves the order of the calls in the scene, and gives the draws after the first one another material.
+fn swap(mut _r: three.WebGPURenderer, scene: three.Object3D, _camera: three.Object3D, _geometry: three.BufferGeometry, material: three.Material, _group: Option<three.GeometryGroup>) {
+    scene.renderOrder = scene.renderOrder*2.0+material.color.g
+    if material.color.r < 0.1 && scene.overrideMaterial is .None { scene.overrideMaterial = .Some(three.MeshStandardMaterial.new(.{ color: 0xffffff })) }
 }
 // A render callback makes the renderer draw in the full order of r188.
 fn tint(mut _r: three.WebGPURenderer, _scene: three.Object3D, _camera: three.Object3D, _geometry: three.BufferGeometry, material: three.Material, _group: Option<three.GeometryGroup>) { material.color.b = 0.75 }
@@ -151,7 +167,7 @@ fn frame(mut app: App) {
     }
     if kind == 10 { app.renderer.opaque = false }
     if kind == 11 { app.renderer.transparent = false }
-    if kind == 12 { app.renderer.sortObjects = false }
+    if kind == 12 || kind == 29 { app.renderer.sortObjects = false }
     if kind == 13 { app.renderer.setTransparentSort(.Some(near)) }
     if kind == 14 || kind == 28 {
         // Without a depth test only the order decides.
@@ -190,6 +206,8 @@ pub fn compiled(app: u64, mut out: [u32]) -> u32 {
         a.renderer.flush(mut out)
     } }
 }
+@export("trace")
+pub fn trace(app: u64) -> f64 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => let scene: three.Object3D = a.scene; scene.renderOrder } } }
 @export("finish")
 pub fn finish(app: u64, mut out: [u32]) -> u32 {
     provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.renderer.dispose(); a.renderer.flush(mut out) } }

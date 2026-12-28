@@ -30,6 +30,8 @@ priv const I_USED: u32 = 16
     // Bit 0 draws the opaque items, bit 1 the transparent ones.
     parts: u32 = 3
     sorts: bool = true
+    // The canvas has no depth, so the order of the opaque draws shows.
+    flat: bool = false
     drawCalls: u32 = 0
     triangles: f64 = 0.0
 }
@@ -334,7 +336,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
     for part: u32 in 0..2 {
         let wanted = if part == 0 { 0 } else { I_TRANSPARENT }
         let custom: Option<fn(RenderItem, RenderItem) -> f64> = if !f.rules.sorts || callbacks == 0 { Option.None } else { std.web.Ref.from_id<Callbacks>(callbacks).edit { h => if part == 0 { h.opaqueSort.clone() } else { h.transparentSort.clone() } } }
-        let deep = part == 1 || exact || custom is .Some(_)
+        let deep = part == 1 || exact || custom is .Some(_) || f.rules.flat && !shadow
         f.draws.clear()
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
@@ -356,8 +358,8 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
             if custom is .Some(method) { list = f.sortWith(list, method, reversed != (part == 0), true) }
             else if f.rules.sorts && list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
             for d in list { f.late.push(Late { item: d.row, material: nodeAt(f.items[d.row.to_u64()].index).material() }) }
-        } else if deep || f.ordered && f.rules.sorts {
-            // The sort is stable, so equal meshes keep the scene order.
+        } else if deep || f.ordered && f.rules.sorts || !f.rules.sorts && !shadow {
+            // The sort is stable, so equal meshes keep the scene order. Without a sort all meshes keep it.
             if custom is .Some(method) { list = f.sortWith(list, method, reversed != (part == 0), false) }
             else if f.rules.sorts && list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
             for d in list { let fresh = f.runs.len() == first; f.addRun(c, d, c.range(d.batch), fresh) }

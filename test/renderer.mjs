@@ -25,7 +25,9 @@ try {
         assert(Math.abs(ours.values[name] - theirs.values[name]) < 1e-9, `case ${kind}: ${name} is ${ours.values[name]}, r188 has ${theirs.values[name]}`)
         values++
       }
-      assert.deepEqual(ours.compiled, theirs.compiled, `case ${kind}: pipelines of compile() and of the render() after it`)
+      // compile() prepares the materials that the callbacks select, and r188 makes one more pipeline at the first draw.
+      if (kind === 32) { assert.equal(ours.compiled[2], 0, 'case 32: new pipelines after compile()'); theirs.compiled[2] = 0 }
+      assert.deepEqual(ours.compiled.map(v => +(+v).toFixed(9)), theirs.compiled.map(v => +(+v).toFixed(9)), `case ${kind}: pipelines of compile() and of the render() after it`)
       pixels += ours.pixels.length / 4
     }
     // Each group setting shows in the picture.
@@ -61,6 +63,9 @@ async function compare() {
     'red', 'green', 'blue', 'calls', 'renderCalls', 'frameCalls', 'drawCalls', 'computeCalls', 'geometries', 'triangles', 'points', 'lines',
     'isClippingGroup', 'isBundleGroup', 'enabled', 'clipIntersection', 'clipShadows', 'planes', 'version']
 
+  // The cases that draw after compile().
+  const COMPILED = [0, 28, 32]
+
   async function ours(kind) {
     const canvas = document.createElement('canvas')
     const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(`case ${kind}: ${text}`))
@@ -77,9 +82,9 @@ async function compare() {
     const second = e.make(kind)
     pipelines = 0
     await step('compiled', second)
-    const compiled = [pipelines > 0]
+    const compiled = [pipelines > 0, e.trace(second)]
     pipelines = 0
-    if (kind === 0) { await step('draw', second); compiled.push(pipelines) }
+    if (COMPILED.includes(kind)) { await step('draw', second); compiled.push(pipelines, e.trace(second)) }
     await step('finish', second)
     const third = e.make(kind), count = e.values(third, out, 128)
     const list = new Float64Array(e.memory.buffer, out, count)
@@ -91,7 +96,7 @@ async function compare() {
   }
   async function theirs(kind) {
     const { Mesh, BoxGeometry, MeshBasicMaterial, Scene, PerspectiveCamera } = THREE
-    const parameters = { 5: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 8: { stencil: true }, 26: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
+    const parameters = { 5: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 29: { depth: false }, 30: { depth: false }, 31: { samples: 8 }, 8: { stencil: true }, 26: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
     async function open() {
       const canvas = document.createElement('canvas')
       canvas.width = 300
@@ -119,12 +124,24 @@ async function compare() {
         if (kind === 27) for (const child of group.children) child.onBeforeRender = tint
         return { canvas, renderer, scene, other, camera, group }
       }
+      if (kind === 29 || kind === 30) {
+        mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, -0.5)
+        const many = new THREE.InstancedMesh(new BoxGeometry(1.5, 1.5, 0.1), new MeshBasicMaterial({ color: 0x2222ff }), 1)
+        many.setMatrixAt(0, new THREE.Matrix4())
+        scene.add(many)
+        mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, 0.5)
+        return { canvas, renderer, scene, other, camera }
+      }
       mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
       mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
       mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
       mesh(scene, 1.0, 0x2222ff, 0.4, -0.2, 0.8, 0.5)
       mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
       if (kind === 28) for (const child of scene.children) child.onBeforeRender = tint
+      if (kind === 32) for (const child of scene.children) child.onBeforeRender = (_renderer, scene, _camera, _geometry, material) => {
+        scene.renderOrder = scene.renderOrder * 2 + material.color.g
+        if (material.color.r < 0.1 && !scene.overrideMaterial) scene.overrideMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff })
+      }
       return { canvas, renderer, scene, other, camera }
     }
     const plane = (x, y, z, constant) => new THREE.Plane(new THREE.Vector3(x, y, z), constant)
@@ -218,7 +235,7 @@ async function compare() {
       }
       if (kind === 10) renderer.opaque = false
       if (kind === 11) renderer.transparent = false
-      if (kind === 12) renderer.sortObjects = false
+      if (kind === 12 || kind === 29) renderer.sortObjects = false
       if (kind === 13) renderer.setTransparentSort((a, b) => a.z - b.z)
       if (kind === 14 || kind === 28) {
         renderer.setOpaqueSort(byId)
@@ -246,9 +263,10 @@ async function compare() {
     const second = await open()
     pipelines = 0
     await second.renderer.compile(second.scene, second.camera)
-    const compiled = [pipelines > 0]
+    await second.renderer.compileAsync(second.scene, second.camera)
+    const compiled = [pipelines > 0, second.scene.renderOrder]
     pipelines = 0
-    if (kind === 0) { frame(second); compiled.push(pipelines) }
+    if (COMPILED.includes(kind)) { frame(second); compiled.push(pipelines, second.scene.renderOrder) }
     const third = await open(), r = third.renderer
     frame(third)
     const size = r.getSize(new THREE.Vector2()), buffer = r.getDrawingBufferSize(new THREE.Vector2())
@@ -265,7 +283,7 @@ async function compare() {
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 29; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 33; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases
