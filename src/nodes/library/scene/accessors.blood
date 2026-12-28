@@ -1,0 +1,244 @@
+// r188 src/nodes/accessors/* and src/nodes/display/FrontFacingNode.js: the inputs of a material.
+// Values that a renderer fills (camera, model, screen, material) are uniforms in a uniform group;
+// PRD-003 writes them each frame. See ../../core/LICENSE-three.
+namespace scene
+
+// ---------- screen (r188 ScreenNode.js) ----------
+pub fn screenDPR() -> tsl.Node { shared(U_SCREEN_DPR, f(1.0), tsl.RENDER) }
+pub fn screenSize() -> tsl.Node { shared(U_SCREEN_SIZE, v2(0.0, 0.0), tsl.RENDER) }
+pub fn screenCoordinate() -> tsl.Node { fragCoord().xy() }
+pub fn screenUV() -> tsl.Node { screenCoordinate().div(screenSize()) }
+pub fn viewport() -> tsl.Node { shared(U_VIEWPORT, v4(0.0, 0.0, 0.0, 0.0), tsl.RENDER) }
+pub fn viewportSize() -> tsl.Node { viewport().zw() }
+pub fn viewportCoordinate() -> tsl.Node { screenCoordinate().sub(viewport().xy()) }
+pub fn viewportUV() -> tsl.Node { viewportCoordinate().div(viewportSize()) }
+
+// ---------- camera (r188 Camera.js) ----------
+pub fn cameraIndex() -> tsl.Node { cameraIndexUniform().toVarying("v_cameraIndex") }
+// The uniform behind the varying, for the code that writes it.
+pub fn cameraIndexUniform() -> tsl.Node { shared(U_CAMERA_INDEX, tsl.Value { type: tsl.UINT }, tsl.RENDER) }
+pub fn cameraNear() -> tsl.Node { shared(U_CAMERA_NEAR, f(0.0), tsl.RENDER) }
+pub fn cameraFar() -> tsl.Node { shared(U_CAMERA_FAR, f(0.0), tsl.RENDER) }
+pub fn cameraWorldMatrix() -> tsl.Node { shared(U_CAMERA_WORLD, m4identity(), tsl.RENDER) }
+pub fn cameraNormalMatrix() -> tsl.Node { shared(U_CAMERA_NORMAL, m3identity(), tsl.RENDER) }
+pub fn cameraProjectionMatrixInverse() -> tsl.Node { tsl.PROJECTION_INVERSE }
+// r188: vec4( 0, 0, screenSize.x, screenSize.y ).
+pub fn cameraViewport() -> tsl.Node {
+    tsl.vec4(0.0f64, n(0.0), screenSize().x(), screenSize().y())
+}
+
+// ---------- model (r188 ModelNode.js, Object3DNode.js) ----------
+pub fn modelPosition() -> tsl.Node { shared(U_MODEL_POSITION, v3(0.0, 0.0, 0.0), tsl.OBJECT) }
+pub fn modelScale() -> tsl.Node { shared(U_MODEL_SCALE, v3(1.0, 1.0, 1.0), tsl.OBJECT) }
+pub fn modelDirection() -> tsl.Node { shared(U_MODEL_DIRECTION, v3(0.0, 0.0, 1.0), tsl.OBJECT) }
+pub fn modelRadius() -> tsl.Node { shared(U_MODEL_RADIUS, f(0.0), tsl.OBJECT) }
+pub fn modelViewPosition() -> tsl.Node { shared(U_MODEL_VIEW_POSITION, v3(0.0, 0.0, 0.0), tsl.OBJECT) }
+pub fn modelWorldMatrixInverse() -> tsl.Node { shared(U_MODEL_WORLD_INVERSE, m4identity(), tsl.OBJECT) }
+// GPU precision: cameraViewMatrix.mul( modelWorldMatrix ), as r188 mediumpModelViewMatrix.
+pub fn mediumpModelViewMatrix() -> tsl.Node { tsl.cameraViewMatrix.mul(tsl.modelWorldMatrix) }
+// CPU precision: the object's modelViewMatrix, which the core's modelViewMatrix uniform holds.
+pub fn highpModelViewMatrix() -> tsl.Node { tsl.modelViewMatrix }
+pub fn highpModelNormalViewMatrix() -> tsl.Node { shared(U_MODEL_NORMAL_VIEW, m3identity(), tsl.OBJECT) }
+
+// ---------- position (r188 Position.js) ----------
+// The clip space position that the vertex stage writes, which a custom Shader.vertex can move.
+pub fn clipSpace() -> tsl.Node { clipSpaceBuiltin() }
+pub fn positionPrevious() -> tsl.Node { tsl.positionGeometry.toVarying("positionPrevious") }
+pub fn positionWorldDirection() -> tsl.Node {
+    transformDirection(tsl.positionLocal, tsl.modelWorldMatrix).toVarying("v_positionWorldDirection").normalize()
+}
+pub fn positionViewDirection() -> tsl.Node {
+    // r188 Position.js: an orthographic camera looks along +z in view space.
+    tsl.when(tsl.ORTHOGRAPHIC, vec3n(0.0, 0.0, 1.0), negate(tsl.positionView).toVarying("v_positionViewDirection").normalize())
+}
+
+// ---------- model view projection (r188 ModelViewProjectionNode.js) ----------
+// r188 makes a varying of cameraProjectionMatrix * positionView; that is the vertex clip position.
+pub fn modelViewProjection() -> tsl.Node { tsl.varying(tsl.CLIP, "v_modelViewProjection") }
+
+// ---------- front facing (r188 FrontFacingNode.js) ----------
+pub fn frontFacing() -> tsl.Node { frontFacingBuiltin() }
+pub fn faceDirection() -> tsl.Node { tsl.float(frontFacingBuiltin()).mul(2.0f64).sub(1.0f64) }
+// r188 FrontFacingNode.js: FrontSide leaves the vector, BackSide negates it, DoubleSide scales it by faceDirection.
+pub fn negateOnBackSide(vector: tsl.Node) -> tsl.Node {
+    let v = vector.toVec3()
+    tsl.when(tsl.BACK_SIDE, negate(v), tsl.when(tsl.DOUBLE_SIDE, v.mul(faceDirection()), v))
+}
+// r188 isFlatShading(): a geometry without normals has face normals, and nothing flips on its back side.
+priv fn smoothOnBackSide(vector: tsl.Node) -> tsl.Node {
+    tsl.when(tsl.HAS_ATTRIBUTE, negateOnBackSide(vector), vector, "normal")
+}
+pub fn directionToFaceDirection(vector: tsl.Node) -> tsl.Node { negateOnBackSide(vector) }
+
+// ---------- normal (r188 Normal.js) ----------
+// A geometry without the normal attribute is flat shaded, as r188 isFlatShading() reads it (the material's
+// own flatShading flag is not modelled yet). r188 normalLocal reads the missing normal as (0, 1, 0).
+priv fn normalLocalValue() -> tsl.Node {
+    tsl.when(tsl.HAS_ATTRIBUTE, tsl.normalGeometry, vec3n(0.0, 1.0, 0.0), "normal")
+}
+priv fn normalViewSmooth() -> tsl.Node {
+    transformNormalToView(normalLocalValue()).toVarying("v_normalViewGeometry").normalize()
+}
+// r188 normalFlat: the face normal from the position derivatives. Only a fragment shader has them.
+pub fn normalFlat() -> tsl.Node {
+    dpdx(tsl.positionView).cross(dpdy(tsl.positionView)).normalize()
+}
+pub fn transformNormal(normal: tsl.Node, matrix: tsl.Node = tsl.NONE) -> tsl.Node {
+    let m = (if matrix == tsl.NONE { tsl.modelWorldMatrix } else { matrix }).toMat3()
+    // r188: mat3( matrix ).inverse().transpose().mul( normal ).normalize(). transpose( inverse( M ) )
+    // is the cofactor matrix over the determinant: its columns are the cross products of the columns.
+    let a = m.element(0f64)
+    let b = m.element(1f64)
+    let c = m.element(2f64)
+    let det = tsl.dot(a, b.cross(c))
+    let adjugate = tsl.mat3(b.cross(c), c.cross(a), a.cross(b))
+    adjugate.mul(tsl.div(1.0f64, det)).mul(normal.toVec3()).normalize()
+}
+pub fn transformNormalToView(normal: tsl.Node) -> tsl.Node {
+    transformNormalByViewMatrix(tsl.modelNormalMatrix.mul(normal.toVec3()), tsl.cameraViewMatrix)
+}
+pub fn normalViewGeometry() -> tsl.Node {
+    tsl.when(tsl.HAS_ATTRIBUTE, normalViewSmooth(), tsl.when(tsl.VERTEX_STAGE, normalViewSmooth(), normalFlat()), "normal")
+}
+pub fn normalWorldGeometry() -> tsl.Node {
+    let smooth = transformNormalByInverseViewMatrix(normalViewSmooth(), tsl.cameraViewMatrix).toVarying("v_normalWorldGeometry").normalize()
+    let flat = transformNormalByInverseViewMatrix(normalFlat(), tsl.cameraViewMatrix).normalize()
+    tsl.when(tsl.HAS_ATTRIBUTE, smooth, tsl.when(tsl.VERTEX_STAGE, smooth, flat), "normal")
+}
+// r188 Normal.js normalView of a NORMAL or VERTEX build: the geometry normal negated on the back side, or
+// the flat normal on a geometry without normals (r188 does not flip a flat normal).
+// The core tsl.normalView is the geometry normal of a front side only.
+pub fn normalView() -> tsl.Node {
+    smoothOnBackSide(normalViewGeometry())
+}
+pub fn normalWorld() -> tsl.Node { transformNormalByInverseViewMatrix(normalView(), tsl.cameraViewMatrix) }
+// No clearcoat normal map in Blood yet (PRD-018): r188 falls back to normalView.
+pub fn clearcoatNormalView() -> tsl.Node { normalView() }
+
+// ---------- vertex color (r188 VertexColorNode.js) ----------
+// The attribute color, color1, color2 and so on. White on a geometry that lacks it.
+pub fn vertexColor(index: u32 = 0) -> tsl.Node {
+    let name = if index > 0 { "color$index" } else { "color" }
+    tsl.when(tsl.HAS_ATTRIBUTE, tsl.attribute(name, "vec4"), tsl.vec4(1.0f64), name)
+}
+
+// ---------- tangent and bitangent (r188 Tangent.js, Bitangent.js, TangentUtils.js) ----------
+pub fn tangentGeometry() -> tsl.Node { tsl.attribute("tangent", "vec4") }
+pub fn tangentLocal() -> tsl.Node { tangentGeometry().xyz() }
+// r188 Tangent.js: a vertex build or a geometry with a tangent attribute reads the attribute, any other
+// geometry builds the frame from derivatives.
+pub fn tangentView() -> tsl.Node {
+    let attribute = tsl.modelViewMatrix.mul(tsl.vec4(tangentLocal(), n(0.0))).xyz().toVarying("v_tangentView").normalize()
+    let frame = tangentFrameVectors()
+    smoothOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[0], "tangent")))
+}
+pub fn tangentWorld() -> tsl.Node {
+    transformDirection(tangentView(), cameraWorldMatrix()).toVarying("v_tangentWorld").normalize()
+}
+pub fn bitangent(crossNormalTangent: tsl.Node) -> tsl.Node {
+    crossNormalTangent.mul(tangentGeometry().w()).xyz()
+}
+pub fn bitangentGeometry() -> tsl.Node {
+    bitangent(tsl.normalGeometry.cross(tangentGeometry().xyz())).normalize()
+}
+pub fn bitangentLocal() -> tsl.Node { bitangent(tsl.normalLocal.cross(tangentLocal())).normalize() }
+pub fn bitangentView() -> tsl.Node {
+    let attribute = bitangent(normalView().cross(tangentView())).normalize()
+    let frame = tangentFrameVectors()
+    smoothOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[1], "tangent")))
+}
+pub fn bitangentWorld() -> tsl.Node { bitangent(normalWorld().cross(tangentWorld())).normalize() }
+// Normal mapping without precomputed tangents, as r188 TangentUtils.js. The two frame vectors as raw
+// expressions: the standalone accessors name them with toVar, while the build-time choices pass them
+// unnamed, so no declaration is left in a Fn body for a branch that a stage does not build.
+priv fn tangentFrameVectors() -> [tsl.Node; 2] {
+    let q0 = dpdx(tsl.positionView)
+    let q1 = dpdy(tsl.positionView)
+    let st0 = dpdx(tsl.uv())
+    let st1 = dpdy(tsl.uv())
+    let n = normalView()
+    let q1perp = q1.cross(n)
+    let q0perp = n.cross(q0)
+    let t = q1perp.mul(st0.x()).add(q0perp.mul(st1.x()))
+    let b = q1perp.mul(st0.y()).add(q0perp.mul(st1.y()))
+    let det = t.dot(t).max(b.dot(b))
+    let scale = tsl.select(det.equal(0.0f64), tsl.float(0.0f64), inverseSqrt(det))
+    [t.mul(scale), b.mul(scale)]
+}
+pub fn tangentViewFrame() -> tsl.Node {
+    let frame = tangentFrameVectors()
+    frame[0].toVar("tangentViewFrame")
+}
+pub fn bitangentViewFrame() -> tsl.Node {
+    let frame = tangentFrameVectors()
+    frame[1].toVar("bitangentViewFrame")
+}
+
+// ---------- reflect and refract (r188 ReflectVector.js) ----------
+pub fn reflectView() -> tsl.Node { reflect(negate(positionViewDirection()), normalView()) }
+pub fn refractView() -> tsl.Node { refract(negate(positionViewDirection()), normalView(), materialRefractionRatio()) }
+pub fn reflectVector() -> tsl.Node { transformDirection(reflectView(), cameraWorldMatrix()) }
+pub fn refractVector() -> tsl.Node { transformDirection(refractView(), cameraWorldMatrix()) }
+
+// ---------- accessors utils (r188 AccessorsUtils.js) ----------
+pub fn TBNViewMatrix() -> tsl.Node { tsl.mat3(tangentView(), bitangentView(), normalView()) }
+pub fn parallaxDirection() -> tsl.Node { positionViewDirection().mul(TBNViewMatrix()) }
+// r188: uv.sub( parallaxDirection.mul( scale ) ), a vec3 because parallaxDirection is one.
+pub fn parallaxUV(uv: tsl.Node, scale: tsl.Node) -> tsl.Node {
+    uv.sub(parallaxDirection().mul(scale))
+}
+
+// ---------- material properties (r188 MaterialProperties.js) ----------
+pub fn materialRefractionRatio() -> tsl.Node { shared(U_REFRACTION_RATIO, f(0.0), tsl.MATERIAL) }
+pub fn materialEnvIntensity() -> tsl.Node { shared(U_ENV_INTENSITY, f(1.0), tsl.MATERIAL) }
+pub fn materialEnvRotation() -> tsl.Node { shared(U_ENV_ROTATION, m4identity(), tsl.MATERIAL) }
+
+// ---------- material (r188 MaterialNode.js) ----------
+// One uniform for each material field that a node reads. PRD-018 fills them from the material; the
+// maps and normal map branches of r188 need the texture and normal map nodes.
+pub fn material(slot: u32, v: tsl.Value) -> tsl.Node { shared(U_MATERIAL + slot, v, tsl.MATERIAL) }
+pub fn materialAlphaTest() -> tsl.Node { material(0, f(0.0)) }
+pub fn materialColor() -> tsl.Node { material(1, v3(1.0, 1.0, 1.0)) }
+pub fn materialShininess() -> tsl.Node { material(2, f(30.0)) }
+pub fn materialEmissive() -> tsl.Node { material(3, v3(0.0, 0.0, 0.0)) }
+pub fn materialOpacity() -> tsl.Node { material(4, f(1.0)) }
+pub fn materialSpecular() -> tsl.Node { material(5, v3(0.0, 0.0, 0.0)) }
+pub fn materialSpecularIntensity() -> tsl.Node { material(6, f(1.0)) }
+pub fn materialSpecularColor() -> tsl.Node { material(7, v3(1.0, 1.0, 1.0)) }
+// r188: the specular map's red channel, or 1 without a map.
+pub fn materialSpecularStrength() -> tsl.Node { tsl.float(1.0f64) }
+pub fn materialReflectivity() -> tsl.Node { material(8, f(1.0)) }
+pub fn materialRoughness() -> tsl.Node { material(9, f(1.0)) }
+pub fn materialDiffuseRoughness() -> tsl.Node { material(10, f(0.0)) }
+pub fn materialMetalness() -> tsl.Node { material(11, f(0.0)) }
+// r188: normalMap() or bumpMap() of the material, else normalView. Maps come with PRD-018.
+pub fn materialNormal() -> tsl.Node { normalView() }
+pub fn materialClearcoat() -> tsl.Node { material(12, f(0.0)) }
+pub fn materialClearcoatRoughness() -> tsl.Node { material(13, f(0.0)) }
+pub fn materialClearcoatNormal() -> tsl.Node { normalView() }
+pub fn materialRotation() -> tsl.Node { material(14, f(0.0)) }
+pub fn materialSheen() -> tsl.Node { material(15, v3(0.0, 0.0, 0.0)) }
+pub fn materialSheenRoughness() -> tsl.Node { material(16, f(1.0)) }
+// r188: the anisotropy vector without an anisotropy map.
+pub fn materialAnisotropy() -> tsl.Node { materialAnisotropyVector() }
+pub fn materialAnisotropyVector() -> tsl.Node { material(17, v2(0.0, 0.0)) }
+pub fn materialIridescence() -> tsl.Node { material(18, f(0.0)) }
+pub fn materialIridescenceIOR() -> tsl.Node { material(19, f(1.3)) }
+pub fn materialIridescenceThickness() -> tsl.Node { material(20, f(0.0)) }
+pub fn materialTransmission() -> tsl.Node { material(21, f(0.0)) }
+pub fn materialThickness() -> tsl.Node { material(22, f(0.0)) }
+pub fn materialIOR() -> tsl.Node { material(23, f(1.5)) }
+pub fn materialAttenuationDistance() -> tsl.Node { material(24, f(0.0)) }
+pub fn materialAttenuationColor() -> tsl.Node { material(25, v3(1.0, 1.0, 1.0)) }
+pub fn materialLineScale() -> tsl.Node { material(26, f(1.0)) }
+pub fn materialLineDashSize() -> tsl.Node { material(27, f(3.0)) }
+pub fn materialLineGapSize() -> tsl.Node { material(28, f(1.0)) }
+pub fn materialLineWidth() -> tsl.Node { material(29, f(1.0)) }
+pub fn materialLineDashOffset() -> tsl.Node { material(30, f(0.0)) }
+pub fn materialPointSize() -> tsl.Node { material(31, f(1.0)) }
+pub fn materialDispersion() -> tsl.Node { material(32, f(0.0)) }
+pub fn materialRetroreflectivity() -> tsl.Node { material(33, f(0.0)) }
+// r188: the light map texture's rgb times its intensity, or 0 without a map.
+pub fn materialLightMap() -> tsl.Node { tsl.vec3(0.0f64) }
+// r188: the ambient occlusion map's red channel, or 1 without a map.
+pub fn materialAO() -> tsl.Node { tsl.float(1.0f64) }
