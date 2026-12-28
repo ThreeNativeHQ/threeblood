@@ -119,14 +119,19 @@ priv fn appendMade(c: Curve, child: Curve) {
 }
 
 // Not in r188, where the garbage collector does it. Frees the curve. A path also frees the segments that
-// lineTo, arc and closePath made, unless another path holds them. Curves that the app added, or took
-// out of path.curves, stay until the app disposes them.
+// lineTo, arc and closePath made, unless another path holds them. Curves that the app added, or that it
+// keeps with retain(), stay until the app disposes them.
 pub fn Curve.dispose(c: Curve) {
     let value = std.web.load<CurveData>(dataOf(c))
     std.web.store<u64>(c.cell, c.generation + 1)
     std.web.store<u64>(c.cell + 8, std.web.load<u64>(std.web.root(11)))
     std.web.store<u64>(std.web.root(11), c.cell)
     releaseCurves(value.curves)
+}
+// Not in r188. Keeps a segment that a path made after path.dispose(), until the app disposes it.
+pub fn Curve.retain(c: Curve) -> Curve {
+    editCurve(c) { mut d => { d.made = false } }
+    c
 }
 priv fn releaseCurves(curves: [Curve]) {
     for child in curves {
@@ -184,16 +189,13 @@ pub fn Curve.setArcLengthDivisions(c: Curve, value: f64) { editCurve(c) { mut d 
 pub fn Curve.needsUpdate(c: Curve) -> bool { editCurve(c) { d => d.needsUpdate } }
 pub fn Curve.setNeedsUpdate(c: Curve, value: bool) { editCurve(c) { mut d => { d.needsUpdate = value } } }
 priv fn childrenOf(c: Curve) -> Vec<Curve> { editCurve(c) { d => d.curves.clone() } }
-// path.curves, a view as scene.children is. A segment that the app takes out of it belongs to the app from
-// then on, so dispose() of the path leaves it alone. length() takes nothing out.
+// path.curves, a view as scene.children is. Reading it changes no owner.
 @derive(Copy) pub struct CurveList { priv path: Curve, priv next: u64 }
 pub fn Curve.curves(c: Curve) -> CurveList { CurveList { path: c, next: 0 } }
 pub fn CurveList.length(list: CurveList) -> u64 { editCurve(list.path) { d => d.curves.len() } }
 pub fn CurveList.at(list: CurveList, index: u64) -> Curve {
     assert index < list.length()
-    let child = editCurve(list.path) { d => d.curves[index] }
-    editCurve(child) { mut d => { d.made = false } }
-    child
+    editCurve(list.path) { d => d.curves[index] }
 }
 impl std.Iter<Curve> for CurveList {
     fn next(mut s: Self) -> Option<Curve> {

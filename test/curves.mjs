@@ -437,10 +437,10 @@ function memoryPlateauCase() {
 }
 memoryPlateauCase()
 console.log('20,000 disposed paths need no new memory')
-for (let use = 0; use < 3; use++) assert.throws(() => e.stale(use), WebAssembly.RuntimeError, 'use of a disposed curve ' + use)
+for (const use of [0, 1, 2, 5]) assert.throws(() => e.stale(use), WebAssembly.RuntimeError, 'use of a disposed curve ' + use)
 e.stale(3)
 {
   const path = new Path().lineTo(2, 3)
-  assert.equal(e.stale(4), path.curves[0].getPointAt(0.5).y, 'a segment that the app holds, after path.dispose()')
+  assert.equal(e.stale(4), path.curves[0].getPointAt(0.5).y, 'a segment that the app keeps with retain(), after path.dispose()')
 }
 console.log('a use of a disposed curve stops the app')
