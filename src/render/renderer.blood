@@ -89,17 +89,18 @@ priv fn recordMesh(mut r: WebGPURenderer, node: Object3D, view: Matrix4, groupOr
     let ordinal = r.items.len()
     let z = clip.elements[14]/clip.elements[15]
     let material = node.material()
-    r.items.push(DrawItem { geometry: geometry.id, batch, instances, clip: move clip,
+    r.items.push(DrawItem { node, geometry: geometry.id, batch, instances, clip: move clip,
         color: material.color().get(), transparent: material.transparent(), opacity: material.opacity(),
         groupOrder, renderOrder: node.renderOrder(), z, ordinal })
 }
 
-priv fn collect(mut r: WebGPURenderer, node: Object3D, layers: Layers, view: Matrix4, parentOrder: f64) {
+priv fn collect(mut r: WebGPURenderer, node: Object3D, camera: Object3D, layers: Layers, view: Matrix4, parentOrder: f64) {
     if !node.visible() { return }
     let shown = layers.test(node.layers().get())
     let order = if node.isGroup() && shown { node.renderOrder() } else { parentOrder }
+    if node.isLOD() && shown && node.autoUpdate() { node.update(camera) }
     if node.isMesh() && shown { recordMesh(mut r,node,view,order) }
-    for child in node.children() { collect(mut r,child,layers,view,order) }
+    for child in node.children() { collect(mut r,child,camera,layers,view,order) }
 }
 
 priv fn hasLit(node: Object3D) -> bool {
@@ -134,9 +135,18 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Obj
     }
 
     r.items.clear()
-    collect(mut r,scene,camera.layers().get(),view,0.0)
+    collect(mut r,scene,camera,camera.layers().get(),view,0.0)
     let draws = r.items.len().to_u32()
     if draws > 1 { std.slice.sort_by(mut r.items,compareDraws) }
+    // A callback can change the material of its draw.
+    for i: u64 in 0..r.items.len() {
+        let node = r.items[i].node
+        if !hasExtra(node) { continue }
+        node.onBeforeRender(mut r, scene, camera, node.geometry(), node.material(), .None)
+        r.items[i].color = node.material().color().get()
+        r.items[i].opacity = node.material().opacity()
+        node.onAfterRender(mut r, scene, camera, node.geometry(), node.material(), .None)
+    }
     r.words.push(if r.outputColorSpace == LinearSRGBColorSpace { 4 } else { 2 })
     r.words.push(draws)
     push(mut r.words, r.clear.r)

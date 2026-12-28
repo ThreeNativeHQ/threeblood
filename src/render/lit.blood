@@ -201,8 +201,9 @@ priv fn writeInstanced(mut r: WebGPURenderer, node: Object3D, slotStart: u32, ma
     put64(partOf(node, INSTANCED) + 24, 0)
 }
 
-priv fn collectLit(mut r: WebGPURenderer, node: Object3D, inheritedBone: u32) {
+priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camera: Object3D, inheritedBone: u32) {
     if !node.visible() { return }
+    if node.isLOD() && node.autoUpdate() { node.update(camera) }
     let firstBone = if hasState(node, SKELETON) {
         let base = (r.lit.bones.len() / 12).to_u32()
         three.writeBoneRows(node, mut r.lit.bones)
@@ -215,6 +216,8 @@ priv fn collectLit(mut r: WebGPURenderer, node: Object3D, inheritedBone: u32) {
         r.lit.sun = .Some(node)
     }
     if node.isMesh() {
+        // ponytail: scene order, before culling. The sorted order needs the draw lists of PRD-003.
+        if hasExtra(node) { node.onBeforeRender(mut r, scene, camera, node.geometry(), node.material(), .None) }
         let material = node.material()
         assert material.isMeshStandardMaterial()
         let words = std.mem.take(mut r.words)
@@ -284,8 +287,9 @@ priv fn collectLit(mut r: WebGPURenderer, node: Object3D, inheritedBone: u32) {
                 mask: 0u32,
             })
         }
+        if hasExtra(node) { node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None) }
     }
-    for child in node.children() { collectLit(mut r, child, firstBone) }
+    for child in node.children() { collectLit(mut r, child, scene, camera, firstBone) }
 }
 
 priv fn frustumFor(clip: Matrix4) -> [[f64; 4]; 6] {
@@ -383,7 +387,7 @@ pub fn renderLit(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
         bgA = 1.0
     }
 
-    collectLit(mut r, scene, 0u32)
+    collectLit(mut r, scene, scene, camera, 0u32)
 
     let previousInstanced = r.lit.instanced.len()
     if r.lit.runInstanced != r.lit.prevInstancedLen { r.lit.layoutChanged = true }

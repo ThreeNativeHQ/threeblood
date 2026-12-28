@@ -96,6 +96,8 @@ function update(dt) {
   return new Float32Array(e.memory.buffer, bonePtr, boneCount).slice()
 }
 
+// The first update allocates, so a view from before it is detached after it.
+const first = times[0]
 const posed = pose(timesPtr)
 let maxGolden = 0
 for (const entry of golden.bones) {
@@ -123,7 +125,7 @@ for (let i = 0; i < boneCount; i++) maxUpdate = Math.max(maxUpdate, Math.abs(adv
 assert(maxUpdate <= 1e-4, `update steps differ from setTime by ${maxUpdate}`)
 
 const before = pose(timesPtr)
-assert.equal(e.poseOne(app, 0, (times[0] + 0.5) % duration, bonePtr, boneCount), boneCount)
+assert.equal(e.poseOne(app, 0, (first + 0.5) % duration, bonePtr, boneCount), boneCount)
 const after = new Float32Array(e.memory.buffer, bonePtr, boneCount).slice()
 let clone1Moved = 0
 let clone0Moved = 0
