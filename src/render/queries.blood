@@ -3,7 +3,7 @@
 namespace three
 
 // A query set, and the words of its results after a read. `marks` holds what each query measures.
-priv struct Queries<T> { set: gpu.QuerySet = gpu.QuerySet {}, resolve: gpu.Buffer = gpu.Buffer {}, words: Vec<u32> = [], marks: Vec<T> = [], used: u32 = 0, busy: bool = false, owner: u32 = 0 }
+priv struct Queries<T> { set: gpu.QuerySet = gpu.QuerySet {}, resolve: gpu.Buffer = gpu.Buffer {}, words: Vec<u32> = [], marks: Vec<T> = [], used: u32 = 0, busy: bool = false, owner: u32 = 0, turn: [u32; 2] = [0, 0] }
 priv fn openQueries<T>(kind: str, count: u32, owner: u32) -> Queries<T> {
     let q = Queries<T> { owner, set: gpu.createQuerySet(kind, count), resolve: gpu.createBuffer(gpu.BufferDescriptor { size: count*8, usage: gpu.BufferUsage.QUERY_RESOLVE | gpu.BufferUsage.COPY_SRC }) }
     for _i: u32 in 0..count*2 { q.words.push(0) }
@@ -19,9 +19,47 @@ fn Queries.ask<T>(mut q: Queries<T>) {
 fn Queries.stamp<T>(q: Queries<T>, index: u64) -> u64 { q.words[index*2].to_u64() | (q.words[index*2+1].to_u64() << 32) }
 
 // ---------- occlusion ----------
-// The state of a node after its last query.
-// ponytail: one answer for each node, not one for each camera. It stays while the node is out of view.
-priv const HIDDEN: u32 = 536870912
+// The answers of one view: a renderer, a camera and a depth of nested render calls, as a render context of r188.
+// `call` is the last render call with all answers. hidden[i] is for the node with the index i: the render call that
+// found it covered in the high half, and the generation of the node in the low half.
+priv struct Sight { owner: u32, camera: Object3D, depth: u32, born: u32, call: u32 = 0, hidden: Vec<u64> = [] }
+fn GpuCache.openSight(mut c: GpuCache, camera: Object3D, depth: u32, call: u32) -> u32 {
+    let free = c.sights.len()
+    for i: u64 in 0..c.sights.len() {
+        if c.sights[i].owner == c.owner && c.sights[i].camera == camera && c.sights[i].depth == depth { return i.to_u32() }
+        let old = c.sights[i].camera
+        // The renderer or the camera is gone.
+        if c.sights[i].owner == 0 || get32(old.page+GENERATION+old.slot.to_u64()*4) != old.generation { free = i }
+    }
+    let fresh = Sight { owner: c.owner, camera, depth, born: call }
+    if free == c.sights.len() { c.sights.push(fresh) } else { c.sights[free] = fresh }
+    free.to_u32()
+}
+fn GpuCache.isCovered(c: GpuCache, owner: u32, camera: Object3D, depth: u32, object: Object3D) -> bool {
+    let index = indexOf(object).to_u64()
+    for i: u64 in 0..c.sights.len() {
+        if c.sights[i].owner != owner || c.sights[i].camera != camera || c.sights[i].depth != depth { continue }
+        return c.sights[i].call != 0 && index < c.sights[i].hidden.len() && c.sights[i].hidden[index] == (c.sights[i].call.to_u64() << 32 | object.generation.to_u64())
+    }
+    false
+}
+// Keeps the answers of a query set. The view shows them when all sets of the render call are here.
+fn GpuCache.answer(mut c: GpuCache, set: u64) {
+    let turn = c.hides[set].turn
+    let s = turn[0].to_u64()
+    let call = turn[1]
+    // A later call was faster, or the view has another camera now.
+    if call < c.sights[s].call || call < c.sights[s].born { return }
+    for k: u64 in 0..c.hides[set].marks.len() {
+        if c.hides[set].stamp(k) != 0 { continue }
+        let node = c.hides[set].marks[k]
+        let index = indexOf(node).to_u64()
+        while c.sights[s].hidden.len() <= index { c.sights[s].hidden.push(0) }
+        c.sights[s].hidden[index] = call.to_u64() << 32 | node.generation.to_u64()
+    }
+    for i: u64 in 0..c.hides.len() { if i != set && c.hides[i].busy && c.hides[i].turn == turn { return } }
+    c.sights[s].call = call
+}
 // The most queries of one WebGPU query set.
 priv const QUERIES: u32 = 4096
 
@@ -33,17 +71,24 @@ fn GpuCache.openOcclusion(mut c: GpuCache, count: u32) -> u64 {
             c.hides[i].free()
             c.hides[i] = openQueries<Object3D>("occlusion", count, c.owner)
         }
+        c.hides[i].turn = c.turn
         return i
     }
     c.hides.push(openQueries<Object3D>("occlusion", count, c.owner))
-    c.hides.len()-1
+    let last = c.hides.len()-1
+    c.hides[last].turn = c.turn
+    last
 }
 fn GpuCache.closeOcclusion(mut c: GpuCache, at: u64) {
     c.hides[at].used = c.hides[at].marks.len().to_u32()
     if c.hides[at].used != 0 { c.hides[at].ask() }
 }
-// True when other objects covered the object in its last test. The answer comes some frames after the render, as in r188.
-pub fn WebGPURenderer.isOccluded(r: WebGPURenderer, object: Object3D) -> bool { let _ = r; hasState(object, HIDDEN) }
+// True when other objects covered the object in the last test of this view. In a callback the view is the one of the
+// render call, and outside it is the one of the last render call. The answer comes some frames after the render, as in r188.
+pub fn WebGPURenderer.isOccluded(r: WebGPURenderer, object: Object3D) -> bool {
+    if r.slot == 0 { return false }
+    if r.viewing is .Some(camera) { cacheRef().edit { c => c.isCovered(r.slot, camera, std.num.max(r.nested, 1), object) } } else { false }
+}
 
 // ---------- timer ----------
 // The GPU time of the passes between begin() and end(), in milliseconds.
@@ -118,12 +163,7 @@ fn GpuCache.stamps(mut c: GpuCache) -> gpu.TimestampWrites {
 fn GpuCache.pollQueries(mut c: GpuCache) {
     for i: u64 in 0..c.hides.len() {
         if !c.hides[i].busy || !gpu.isRead(c.hides[i].resolve) { continue }
-        for k: u64 in 0..c.hides[i].marks.len() {
-            let node = c.hides[i].marks[k]
-            // The app can dispose an object while its query is on the way.
-            if get32(cell(node, GENERATION, 4)) != node.generation { continue }
-            setState(node, HIDDEN, c.hides[i].stamp(k) == 0)
-        }
+        c.answer(i)
         c.hides[i].marks.clear()
         c.hides[i].used = 0
         c.hides[i].busy = false
@@ -150,6 +190,7 @@ fn GpuCache.pollQueries(mut c: GpuCache) {
     }
 }
 fn GpuCache.dropQueries(mut c: GpuCache, owner: u32) {
+    for k: u64 in 0..c.sights.len() { if c.sights[k].owner == owner { c.sights[k].owner = 0; c.sights[k].hidden = [] } }
     let i = c.hides.len()
     while i > 0 {
         i -= 1

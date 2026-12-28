@@ -83,6 +83,9 @@ pub struct WebGPURenderer {
     priv held: Targets = Targets {}
     // The number in GpuCache.slots, or 0 before the first GPU work.
     priv slot: u32 = 0
+    // The camera of the render call in progress or of the last one, and the depth of nested render calls.
+    priv viewing: Option<Object3D> = .None
+    priv nested: u32 = 0
 }
 
 pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererParameters {}) -> WebGPURenderer {
@@ -262,7 +265,12 @@ pub fn WebGPURenderer.compileAsync(mut r: WebGPURenderer, scene: Object3D, camer
 priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     openWalk()
     cacheRef().edit { c => c.depth += 1 }
+    let before = r.viewing
+    r.viewing = .Some(camera)
+    r.nested += 1
     renderScene(mut r, scene, camera, lights, draw)
+    r.nested -= 1
+    if r.nested != 0 { r.viewing = before }
     cacheRef().edit { c =>
         c.depth -= 1
         if c.depth == 0 {
@@ -310,6 +318,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     cacheRef().edit { c =>
         c.calls += 1
         call = c.calls
+        f.call = call
         c.refresh()
         f.collect(mut c, scene, camera)
         if lights != scene { f.lightsOf(lights, camera) }
@@ -416,6 +425,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
                     n.cascades[i].range.setValue(vector4(f.cascades[i].start, f.cascades[i].end, f.cascades[i].bias, 0.0))
                 }
             }
+            if f.tested != 0 { c.turn = [c.openSight(camera, r.nested, f.call), f.call] }
             let from = 0u64
             let last = layers.to_u64()
             for i: u64 in 0..last+1 {
