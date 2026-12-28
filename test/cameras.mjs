@@ -1,0 +1,761 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { named } from '../host/web/gpu/trap.js'
+
+const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, InstancedMesh, LOD, PerspectiveCamera, OrthographicCamera, ArrayCamera, CubeCamera, StereoCamera, Camera, Raycaster, Vector2, Vector3, Vector4, Quaternion, Euler, Matrix4, Frustum, Clock, Timer, WebGLCoordinateSystem, WebGPUCoordinateSystem } = THREE
+
+const temp = mkdtempSync(join(tmpdir(), 'threeblood-cameras-'))
+let module
+try {
+  const wasm = join(temp, 'cameras.wasm')
+  execFileSync('tools/runtime/build', ['test/cameras', 'cameras_test.root', wasm], { stdio: 'inherit' })
+  module = await WebAssembly.compile(readFileSync(wasm))
+} finally { rmSync(temp, { recursive: true }) }
+async function engine() {
+  const { exports } = await WebAssembly.instantiate(module)
+  exports.__wasm_call_ctors()
+  return named(exports)
+}
+
+let t
+const number = x => t.push(x)
+const flag = x => { assert.equal(typeof x, 'boolean'); t.push(+x) }
+const text = s => t.push(s.length, ...Buffer.from(s))
+const vector2 = v => t.push(v.x, v.y)
+const vector3 = v => t.push(v.x, v.y, v.z)
+const turn = q => t.push(q.x, q.y, q.z, q.w)
+const matrix = m => t.push(...m.elements)
+const coordinate = value => t.push(value === null ? -1 : value)
+const tick = () => {}
+
+// One extra pure mesh plus the loaded GLB, with the same transforms on both sides.
+function buildWorld(asset) {
+  const scene = new Scene()
+  scene.name = 'Stage'
+  const material = new MeshBasicMaterial()
+  const rig = new Group()
+  rig.position.set(0.35, 0.15, -0.1)
+  rig.rotation.set(-0.12, 0.08, 0.06)
+  rig.scale.set(0.95, 1.05, 1.0)
+  const box = new Mesh(new BoxGeometry(1.5, 2.25, 3.0), material)
+  box.name = 'Box'
+  box.position.set(0.25, -0.4, 0.75)
+  box.rotation.set(0.35, -0.6, 0.2)
+  box.scale.set(1.2, 0.8, 1.1)
+  rig.add(box)
+  scene.add(rig)
+  const instanced = new InstancedMesh(new BoxGeometry(0.8, 0.8, 0.8), material, 4)
+  instanced.name = 'Instances'
+  const m = new Matrix4(), q = new Quaternion(), e = new Euler(), p = new Vector3(), s = new Vector3()
+  const seeds = [-1.6, 0.3, 0.4, -0.5, -0.2, 0.5]
+  for (let i = 0; i < 4; i++) {
+    p.set(seeds[i] + 0.1, seeds[i] * 0.5 + 0.4, 0.2 - seeds[i] * 0.25)
+    e.set(0.2 * (i - 1), 0.45, -0.15 * i)
+    q.setFromEuler(e)
+    const scale = 0.75 + 0.15 * i
+    s.set(scale, 1.0 + 0.2 * i, scale * 0.9)
+    m.compose(p, q, s)
+    instanced.setMatrixAt(i, m)
+  }
+  instanced.position.set(-1.5, 0.2, 0.5)
+  instanced.rotation.set(0.1, 0.4, -0.2)
+  instanced.scale.set(0.9, 1.1, 1.0)
+  scene.add(instanced)
+  const lod = new LOD()
+  lod.name = 'Lod'
+  const lodNear = new Mesh(new BoxGeometry(0.5, 0.5, 0.5), material)
+  lodNear.name = 'LodNear'
+  lodNear.position.set(1.2, 0.9, -0.2)
+  const lodFar = new Mesh(new BoxGeometry(0.7, 0.7, 0.7), material)
+  lodFar.name = 'LodFar'
+  lodFar.position.set(1.2, 0.9, -0.2)
+  lod.addLevel(lodNear, 0)
+  lod.addLevel(lodFar, 8)
+  lod.position.set(0.4, 0.2, -0.3)
+  scene.add(lod)
+  asset.scene.position.set(-0.4, 0.3, -0.2)
+  asset.scene.rotation.set(0.15, -0.5, 0.25)
+  asset.scene.scale.set(1.25, 0.85, 1.1)
+  asset.scene.getObjectByName('BoneA').rotation.set(0.35, -0.25, 0.4)
+  const boneB = asset.scene.getObjectByName('BoneB')
+  boneB.position.set(0.25, 0.7, -0.15)
+  boneB.rotation.set(-0.2, 0.55, 0.3)
+  scene.add(asset.scene)
+  scene.updateMatrixWorld(true)
+  return scene
+}
+
+let stats = null
+function hitTrace(h) {
+  if (stats) {
+    stats.count++
+    stats.names.add(h.object.name)
+    if (h.instanceId !== undefined) stats.instance++
+  }
+  number(h.distance)
+  vector3(h.point)
+  vector3(h.normal)
+  vector3(h.face.normal)
+  vector3(h.barycoord)
+  vector2(h.uv)
+  number(h.faceIndex)
+  number(h.face.a)
+  number(h.face.b)
+  number(h.face.c)
+  number(h.face.materialIndex)
+  number(h.instanceId === undefined ? -1 : h.instanceId)
+  text(h.object.name)
+}
+function traceList(hits) {
+  number(hits.length)
+  for (const h of hits) hitTrace(h)
+}
+
+// A small GLB: an unskinned bent quad named Panel, a skinned quad named Skin on two bones, one material.
+function glbFixture() {
+  const chunks = []
+  let length = 0
+  const views = [], accessors = []
+  const view = bytes => {
+    while (length % 4) { chunks.push(Buffer.alloc(1)); length++ }
+    views.push({ buffer: 0, byteOffset: length, byteLength: bytes.length })
+    chunks.push(bytes)
+    length += bytes.length
+    return views.length - 1
+  }
+  const f32 = values => Buffer.from(new Float32Array(values).buffer)
+  const u16 = values => Buffer.from(new Uint16Array(values).buffer)
+  const accessor = (bytes, componentType, type, count) => {
+    accessors.push({ bufferView: view(bytes), componentType, count, type })
+    return accessors.length - 1
+  }
+  const unit = v => { const d = Math.hypot(v[0], v[1], v[2]); return [v[0] / d, v[1] / d, v[2] / d] }
+  const position = positions => {
+    const rounded = positions.map(Math.fround)
+    const id = accessor(f32(rounded), 5126, 'VEC3', 4)
+    const min = [], max = []
+    for (let k = 0; k < 3; k++) {
+      const values = rounded.filter((_, i) => i % 3 === k)
+      min.push(Math.min(...values)); max.push(Math.max(...values))
+    }
+    accessors[id].min = min; accessors[id].max = max
+    return id
+  }
+  const mesh = (positions, normals, uvs, indices, joints, weights) => {
+    const flatNormals = normals.flatMap(unit)
+    const attributes = {
+      POSITION: position(positions),
+      NORMAL: accessor(f32(flatNormals), 5126, 'VEC3', 4),
+      TEXCOORD_0: accessor(f32(uvs), 5126, 'VEC2', 4)
+    }
+    if (joints) {
+      attributes.JOINTS_0 = accessor(Buffer.from(joints), 5121, 'VEC4', 4)
+      attributes.WEIGHTS_0 = accessor(f32(weights), 5126, 'VEC4', 4)
+    }
+    return { attributes, indices: accessor(u16(indices), 5123, 'SCALAR', indices.length), material: 0, mode: 4 }
+  }
+  const panel = mesh(
+    [-0.8, -0.6, 0.05, 0.85, -0.55, -0.1, 0.75, 0.65, 0.15, -0.7, 0.7, 0.0],
+    [[0.2, 0.1, 0.96], [-0.15, 0.05, 0.98], [0.1, 0.2, 0.97], [-0.1, -0.15, 0.98]],
+    [0.125, 0.25, 0.9, 0.3, 0.85, 0.8, 0.1, 0.75],
+    [0, 1, 2, 0, 2, 3])
+  const skin = mesh(
+    [-0.6, 0.3, 0.1, 0.5, 0.25, -0.05, 0.55, 1.15, 0.12, -0.55, 1.2, 0.0],
+    [[0.1, 0.2, 0.97], [-0.2, 0.1, 0.97], [0.05, 0.1, 0.99], [-0.1, 0.15, 0.98]],
+    [0.2, 0.1, 0.8, 0.15, 0.75, 0.9, 0.15, 0.85],
+    [0, 1, 2, 0, 2, 3],
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+    [1, 0, 0, 0, 1, 0, 0, 0, 0.6, 0.4, 0, 0, 0.6, 0.4, 0, 0])
+  const inverses = accessor(f32([
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -0.7, 0, 1,
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1.3, 0, 1
+  ]), 5126, 'MAT4', 2)
+  const pad = (4 - length % 4) % 4
+  if (pad) { chunks.push(Buffer.alloc(pad)); length += pad }
+  const bin = Buffer.concat(chunks)
+  const json = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ name: 'Asset', nodes: [0, 1, 2] }],
+    nodes: [
+      { name: 'Panel', mesh: 0 },
+      { name: 'Skin', mesh: 1, skin: 0 },
+      { name: 'BoneA', translation: [0, 0.7, 0], children: [3] },
+      { name: 'BoneB', translation: [0, 0.6, 0] }
+    ],
+    meshes: [{ name: 'PanelMesh', primitives: [panel] }, { name: 'SkinMesh', primitives: [skin] }],
+    skins: [{ name: 'Rig', joints: [2, 3], inverseBindMatrices: inverses }],
+    materials: [{ name: 'Mat', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.5, 0.3, 1.0], metallicFactor: 0.0, roughnessFactor: 0.75 } }],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: views,
+    accessors
+  }
+  const jsonText = Buffer.from(JSON.stringify(json))
+  const jsonChunk = Buffer.concat([jsonText, Buffer.alloc((4 - jsonText.length % 4) % 4, 0x20)])
+  const out = Buffer.alloc(12 + 8 + jsonChunk.length + 8 + bin.length)
+  out.writeUInt32LE(0x46546c67, 0); out.writeUInt32LE(2, 4); out.writeUInt32LE(out.length, 8)
+  out.writeUInt32LE(jsonChunk.length, 12); out.writeUInt32LE(0x4e4f534a, 16); jsonChunk.copy(out, 20)
+  const binAt = 20 + jsonChunk.length
+  out.writeUInt32LE(bin.length, binAt); out.writeUInt32LE(0x004e4942, binAt + 4); bin.copy(out, binAt + 8)
+  return out
+}
+const glb = glbFixture()
+const glbBuffer = glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.length)
+
+// Seeded rays: origin xyz and target xyz, then a few explicit ones aimed at each kind of mesh.
+const pickRays = []
+{
+  let seed = 1234567
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296 }
+  for (let i = 0; i < 40; i++) {
+    const ox = -1.9 + rnd() * 3.8, oy = -1.3 + rnd() * 3.4, oz = 2.6 + rnd() * 1.6
+    pickRays.push(ox, oy, oz, ox * 0.25 + (rnd() - 0.5) * 0.7, 0.45 + (rnd() - 0.5) * 1.3, -0.3 + (rnd() - 0.5) * 0.5)
+  }
+  const aimed = [
+    [0.6, 0.3, 3.4, 0.1, -0.1, 0.6],      // the parented box
+    [1.6, 1.1, 2.5, 1.6, 1.1, -0.5],      // the LOD near level
+    [1.6, 1.1, 9.0, 1.6, 1.1, -0.5],      // the LOD far level
+    [-0.1, 0.6, 3.2, -0.1, 0.55, 0.0],    // the skinned quad
+    [0.1, 0.1, 3.0, 0.0, 0.0, 0.0],       // the loaded panel
+    [-1.6, 0.6, 3.0, -1.6, 0.5, 0.4]      // an instance
+  ]
+  for (const ray of aimed) pickRays.push(...ray)
+}
+
+const cameraInput = [
+  0.7, -1.1, 4.2, 0.35, -0.4, 0.15, 1.2, 0.85, 0.9,
+  62, 1.6, 0.3, 120, 1.35, 18, 35, 2.5,
+  1920, 1080, 120, 40, 960, 540,
+  -4, 6, 3.5, -3, 1.25,
+  0.1, 0.2, 0.3, 0.4, 7.5, 28
+]
+const rayInput = [0.9, -0.4, 2.6, -0.12, 0.2, -1.0, 0.5, 40, 0, 0, 1.25, 0.15, 30]
+
+const programs = {
+  async camera() {
+    const d = cameraInput
+    {
+      const camera = new PerspectiveCamera(d[9], d[10], d[11], d[12])
+      text(camera.type)
+      flag(Boolean(camera.isCamera))
+      flag(Boolean(camera.isPerspectiveCamera))
+      flag(Boolean(camera.isOrthographicCamera))
+      flag(Boolean(camera.isArrayCamera))
+      coordinate(camera.coordinateSystem)
+      flag(camera.reversedDepth)
+      camera.zoom = d[13]; camera.focus = d[14]; camera.filmGauge = d[15]; camera.filmOffset = d[16]
+      camera.updateProjectionMatrix()
+      number(camera.fov); number(camera.aspect); number(camera.near); number(camera.far)
+      number(camera.zoom); number(camera.focus); number(camera.filmGauge); number(camera.filmOffset)
+      matrix(camera.projectionMatrix)
+      matrix(camera.projectionMatrixInverse)
+      number(camera.getFilmWidth()); number(camera.getFilmHeight()); number(camera.getFocalLength()); number(camera.getEffectiveFOV())
+      flag(camera.view === null)
+      camera.setViewOffset(d[17], d[18], d[19], d[20], d[21], d[22])
+      number(camera.aspect)
+      flag(camera.view.enabled)
+      number(camera.view.fullWidth); number(camera.view.fullHeight); number(camera.view.offsetX)
+      number(camera.view.offsetY); number(camera.view.width); number(camera.view.height)
+      matrix(camera.projectionMatrix)
+      matrix(camera.projectionMatrixInverse)
+      const minTarget = new Vector2(), maxTarget = new Vector2()
+      camera.getViewBounds(d[32], minTarget, maxTarget)
+      vector2(minTarget); vector2(maxTarget)
+      const size = new Vector2()
+      camera.getViewSize(d[32], size)
+      vector2(size)
+      camera.clearViewOffset()
+      flag(camera.view === null)
+      flag(camera.view.enabled)
+      matrix(camera.projectionMatrix)
+      camera.setFocalLength(d[33])
+      number(camera.fov)
+      matrix(camera.projectionMatrix)
+      camera.viewport = new Vector4(d[28], d[29], d[30], d[31])
+      flag(camera.viewport == null)
+      number(camera.viewport.x); number(camera.viewport.y); number(camera.viewport.z); number(camera.viewport.w)
+      camera.viewport = null
+      flag(camera.viewport == null)
+      camera.coordinateSystem = WebGPUCoordinateSystem
+      camera.updateProjectionMatrix()
+      matrix(camera.projectionMatrix)
+      matrix(camera.projectionMatrixInverse)
+      camera.coordinateSystem = WebGLCoordinateSystem
+      camera.position.set(d[0], d[1], d[2])
+      camera.rotation.set(d[3], d[4], d[5])
+      camera.scale.set(d[6], d[7], d[8])
+      camera.updateMatrixWorld(true)
+      matrix(camera.matrixWorld)
+      matrix(camera.matrixWorldInverse)
+      camera.lookAt(d[0] + 1, d[1] - 0.5, d[2] - 2)
+      camera.updateMatrixWorld(true)
+      turn(camera.quaternion)
+      matrix(camera.matrixWorld)
+      const direction = new Vector3()
+      camera.getWorldDirection(direction)
+      vector3(direction)
+      const copy = camera.clone()
+      camera.fov = 30; camera.zoom = 2.5; camera.updateProjectionMatrix()
+      copy.updateProjectionMatrix()
+      text(copy.type)
+      number(copy.fov); number(copy.zoom); number(copy.focus); number(copy.filmGauge); number(copy.filmOffset)
+      number(copy.aspect); number(copy.near); number(copy.far)
+      matrix(copy.projectionMatrix)
+      coordinate(copy.coordinateSystem)
+      flag(copy.view === null)
+      matrix(copy.matrixWorldInverse)
+    }
+    {
+      const camera = new OrthographicCamera(d[23], d[24], d[25], d[26], d[11], d[12])
+      text(camera.type)
+      flag(Boolean(camera.isCamera))
+      flag(Boolean(camera.isOrthographicCamera))
+      flag(Boolean(camera.isPerspectiveCamera))
+      coordinate(camera.coordinateSystem)
+      flag(camera.reversedDepth)
+      camera.zoom = d[27]
+      camera.updateProjectionMatrix()
+      number(camera.left); number(camera.right); number(camera.top); number(camera.bottom)
+      number(camera.near); number(camera.far); number(camera.zoom)
+      matrix(camera.projectionMatrix)
+      matrix(camera.projectionMatrixInverse)
+      flag(camera.view === null)
+      camera.setViewOffset(d[17], d[18], d[19], d[20], d[21], d[22])
+      flag(camera.view.enabled)
+      number(camera.view.fullWidth); number(camera.view.fullHeight); number(camera.view.offsetX)
+      number(camera.view.offsetY); number(camera.view.width); number(camera.view.height)
+      matrix(camera.projectionMatrix)
+      matrix(camera.projectionMatrixInverse)
+      camera.clearViewOffset()
+      flag(camera.view.enabled)
+      matrix(camera.projectionMatrix)
+      camera.coordinateSystem = WebGPUCoordinateSystem
+      camera.updateProjectionMatrix()
+      matrix(camera.projectionMatrix)
+      camera.position.set(d[0], d[1], d[2])
+      camera.rotation.set(d[3], d[4], d[5])
+      camera.scale.set(d[6], d[7], d[8])
+      camera.updateMatrixWorld(true)
+      matrix(camera.matrixWorld)
+      matrix(camera.matrixWorldInverse)
+    }
+    {
+      const left = new PerspectiveCamera(d[9], d[10], d[11], d[12])
+      const right = new PerspectiveCamera(d[9] * 0.5 + 15, d[10] * 0.5, d[11], d[12])
+      const list = [left, right]
+      const camera = new ArrayCamera(list)
+      text(camera.type)
+      flag(Boolean(camera.isArrayCamera))
+      flag(Boolean(camera.isMultiViewCamera))
+      flag(Boolean(camera.isCamera))
+      flag(Boolean(camera.isPerspectiveCamera))
+      flag(Boolean(camera.perCameraFrustumCulled))
+      number(camera.cameras.length)
+      flag(camera.cameras[0] === left)
+      flag(camera.cameras[1] === right)
+      flag(camera.cameras[0] === right)
+      camera.perCameraFrustumCulled = true
+      flag(Boolean(camera.perCameraFrustumCulled))
+      number(camera.fov); number(camera.aspect)
+      coordinate(camera.coordinateSystem)
+      camera.position.set(d[0], d[1], d[2])
+      camera.rotation.set(d[3], d[4], d[5])
+      camera.updateMatrixWorld(true)
+      matrix(camera.matrixWorld)
+      matrix(left.matrixWorld)
+      matrix(right.matrixWorld)
+      flag(camera.getObjectByProperty('isArrayCamera', true) === camera)
+      const single = new PerspectiveCamera()
+      flag(single.getObjectByProperty('isArrayCamera', true) == null)
+      const empty = new ArrayCamera()
+      number(empty.cameras.length)
+      text(empty.type)
+    }
+    {
+      const camera = new CubeCamera(d[11], d[12], 1234)
+      text(camera.type)
+      flag(Boolean(camera.isCamera))
+      flag(Boolean(camera.isPerspectiveCamera))
+      coordinate(camera.coordinateSystem)
+      number(camera.renderTarget)
+      number(camera.activeMipmapLevel)
+      number(camera.children.length)
+      for (const child of camera.children) {
+        text(child.type)
+        number(child.fov); number(child.aspect); number(child.near); number(child.far)
+        number(child.layers.mask)
+        flag(child.matrixAutoUpdate)
+      }
+      camera.activeMipmapLevel = 2
+      number(camera.activeMipmapLevel)
+      camera.coordinateSystem = WebGLCoordinateSystem
+      camera.updateCoordinateSystem()
+      coordinate(camera.coordinateSystem)
+      for (const child of camera.children) {
+        number(child.layers.mask)
+        vector3(child.up)
+        turn(child.quaternion)
+        matrix(child.matrixWorld)
+      }
+      camera.layers.enable(2)
+      camera.coordinateSystem = WebGPUCoordinateSystem
+      camera.updateCoordinateSystem()
+      coordinate(camera.coordinateSystem)
+      for (const child of camera.children) {
+        number(child.layers.mask)
+        vector3(child.up)
+        turn(child.quaternion)
+        matrix(child.matrixWorld)
+      }
+    }
+    {
+      const camera = new PerspectiveCamera(d[9], d[10], d[11], d[12])
+      camera.zoom = d[13]; camera.focus = d[14]
+      camera.position.set(d[0], d[1], d[2])
+      camera.rotation.set(d[3], d[4], d[5])
+      camera.scale.set(d[6], d[7], d[8])
+      camera.updateMatrixWorld(true)
+      camera.updateProjectionMatrix()
+      const stereo = new StereoCamera()
+      text(stereo.type)
+      number(stereo.aspect)
+      number(stereo.eyeSep)
+      const left = stereo.cameraL, right = stereo.cameraR
+      for (const eye of [left, right]) {
+        text(eye.type)
+        number(eye.fov); number(eye.aspect); number(eye.near); number(eye.far); number(eye.zoom)
+        number(eye.layers.mask)
+        flag(eye.matrixAutoUpdate)
+      }
+      stereo.aspect = d[10]
+      stereo.eyeSep = d[13] * 0.1
+      stereo.update(camera)
+      matrix(left.projectionMatrix); matrix(right.projectionMatrix)
+      matrix(left.matrix); matrix(right.matrix)
+      flag(left.matrixWorldNeedsUpdate); flag(right.matrixWorldNeedsUpdate)
+      left.updateMatrixWorld(); right.updateMatrixWorld()
+      matrix(left.matrixWorld); matrix(right.matrixWorld)
+      camera.focus = d[14] * 1.5
+      stereo.update(camera)
+      matrix(left.projectionMatrix); matrix(right.projectionMatrix)
+      camera.updateMatrixWorld(true)
+      camera.zoom = d[13] * 1.25
+      stereo.eyeSep = d[13] * 0.2
+      stereo.update(camera)
+      matrix(left.projectionMatrix); matrix(right.projectionMatrix)
+      matrix(left.matrix); matrix(right.matrix)
+      vector3(new Vector3(left.matrixWorld.elements[12], left.matrixWorld.elements[13], left.matrixWorld.elements[14]))
+    }
+    {
+      const camera = new Camera()
+      text(camera.type)
+      flag(Boolean(camera.isCamera)); flag(Boolean(camera.isPerspectiveCamera)); flag(Boolean(camera.isOrthographicCamera))
+      coordinate(camera.coordinateSystem)
+      flag(camera.reversedDepth)
+      matrix(camera.projectionMatrix)
+      matrix(camera.projectionMatrixInverse)
+      matrix(camera.matrixWorldInverse)
+      flag(camera.viewport == null)
+      camera.viewport = new Vector4(1, 2, 3, 4)
+      number(camera.viewport.z)
+      camera.viewport = null
+      flag(camera.viewport == null)
+    }
+    return t
+  },
+
+  async ray() {
+    const d = rayInput
+    const bare = new Raycaster()
+    vector3(bare.ray.origin)
+    vector3(bare.ray.direction)
+    number(bare.near)
+    number(bare.far)
+    flag(bare.camera === null)
+    number(bare.layers.mask)
+    number(bare.params.Line.threshold)
+    number(bare.params.Points.threshold)
+    bare.params.Line.threshold = 2.5
+    number(bare.params.Line.threshold)
+    bare.layers.enable(3)
+    number(bare.layers.mask)
+
+    const origin = new Vector3(d[0], d[1], d[2])
+    const direction = new Vector3(d[3], d[4], d[5])
+    direction.normalize()
+    const caster = new Raycaster(origin, direction, d[6], d[7])
+    vector3(caster.ray.origin)
+    vector3(caster.ray.direction)
+    number(caster.near)
+    number(caster.far)
+    flag(caster.camera === null)
+    caster.set(origin, direction)
+    vector3(caster.ray.origin)
+    vector3(caster.ray.direction)
+
+    const camera = new PerspectiveCamera(50, d[10], d[11], d[12])
+    camera.position.set(d[0], d[1], d[2])
+    camera.rotation.set(d[3], d[4], d[5])
+    camera.updateMatrixWorld(true)
+    caster.setFromCamera(new Vector2(d[10], -d[10] * 0.5), camera)
+    vector3(caster.ray.origin)
+    vector3(caster.ray.direction)
+    flag(caster.camera === camera)
+    camera.coordinateSystem = WebGPUCoordinateSystem
+    camera.updateProjectionMatrix()
+    caster.setFromCamera(new Vector2(-0.7, 0.35), camera)
+    vector3(caster.ray.origin)
+    vector3(caster.ray.direction)
+    camera.coordinateSystem = WebGLCoordinateSystem
+    camera.updateProjectionMatrix()
+
+    const ortho = new OrthographicCamera(-2.0, 3.0, 1.5, -2.5, 0.25, 60.0)
+    ortho.position.set(d[0] * 0.5, d[1] * 0.5, d[2] * 0.5)
+    ortho.rotation.set(d[4] * 0.5, d[3] * 0.5, d[5] * 0.25)
+    ortho.updateMatrixWorld(true)
+    caster.setFromCamera(new Vector2(d[10] - 1.0, d[10] * 0.25), ortho)
+    vector3(caster.ray.origin)
+    vector3(caster.ray.direction)
+    flag(caster.camera === ortho)
+    ortho.coordinateSystem = WebGPUCoordinateSystem
+    ortho.updateProjectionMatrix()
+    caster.setFromCamera(new Vector2(0.3, -0.6), ortho)
+    vector3(caster.ray.origin)
+    vector3(caster.ray.direction)
+
+    const controller = new Group()
+    controller.position.set(d[0], d[1], d[2])
+    controller.rotation.set(d[3], d[4], d[5])
+    controller.updateMatrixWorld(true)
+    caster.setFromXRController(controller)
+    vector3(caster.ray.origin)
+    vector3(caster.ray.direction)
+    return t
+  },
+
+  async pick() {
+    const loader = new GLTFLoader()
+    const asset = await loader.parseAsync(glbBuffer, '')
+    const scene = buildWorld(asset)
+    const caster = new Raycaster()
+    stats = { count: 0, instance: 0, names: new Set(), misses: 0 }
+    for (let i = 0; i < pickRays.length / 6; i++) {
+      const o = i * 6
+      const origin = new Vector3(pickRays[o], pickRays[o + 1], pickRays[o + 2])
+      const direction = new Vector3(pickRays[o + 3] - pickRays[o], pickRays[o + 4] - pickRays[o + 1], pickRays[o + 5] - pickRays[o + 2])
+      direction.normalize()
+      caster.set(origin, direction)
+      const hits = caster.intersectObject(scene, true)
+      if (hits.length === 0) stats.misses++
+      traceList(hits)
+    }
+    for (const name of ['Box', 'Instances', 'Panel', 'Skin', 'LodNear', 'LodFar']) assert(stats.names.has(name), `no hit on ${name}: ${[...stats.names]}`)
+    assert(stats.instance > 0, 'no instanceId hit')
+    assert(stats.count > 30, `only ${stats.count} hits`)
+    assert(stats.misses > 0, 'no ray missed')
+    stats = null
+    const box = scene.getObjectByName('Box')
+    const dir = new Vector3(-0.1, -0.05, -1.0)
+    dir.normalize()
+    const directCaster = new Raycaster(new Vector3(0.6, 0.4, 3.0), dir)
+    const direct = []
+    box.raycast(directCaster, direct)
+    assert(direct.length > 0, 'direct Box.raycast found nothing')
+    traceList(direct)
+    traceList(caster.intersectObjects(scene.children))
+    const subset = [box, scene.getObjectByName('Instances')]
+    traceList(caster.intersectObjects(subset, false))
+
+    const rayDir = new Vector3(-0.15, 0.05, -1.0)
+    rayDir.normalize()
+    const layerCaster = new Raycaster(new Vector3(0.6, -0.2, 3.5), rayDir, 0.0, Infinity)
+    box.layers.mask = 2
+    traceList(layerCaster.intersectObject(box, false))
+    layerCaster.layers.set(2)
+    traceList(layerCaster.intersectObject(box, false))
+    layerCaster.layers.set(0)
+    box.layers.mask = 1
+    layerCaster.near = 2.0
+    layerCaster.far = 3.0
+    traceList(layerCaster.intersectObject(box, false))
+    layerCaster.near = 0.0
+    layerCaster.far = Infinity
+
+    const lod = scene.getObjectByName('Lod')
+    const down = new Vector3(0.0, 0.0, -1.0)
+    const lodCaster = new Raycaster(new Vector3(1.6, 1.1, 2.5), down, 0.0, Infinity)
+    traceList(lodCaster.intersectObject(lod, false))
+    lodCaster.set(new Vector3(1.6, 1.1, 9.0), down)
+    traceList(lodCaster.intersectObject(lod, false))
+    return t
+  },
+
+  async cull() {
+    const loader = new GLTFLoader()
+    const asset = await loader.parseAsync(glbBuffer, '')
+    const scene = buildWorld(asset)
+    const material = new MeshBasicMaterial()
+    const cube = new BoxGeometry(1.0, 1.0, 1.0)
+    const add = (name, position, parent = scene, scale = 1) => {
+      const mesh = new Mesh(cube, material)
+      mesh.name = name
+      mesh.position.set(...position)
+      mesh.scale.set(scale, scale, scale)
+      parent.add(mesh)
+      return mesh
+    }
+    add('Inside', [-0.5, 0.2, 0.5])
+    add('Behind', [0.0, 0.0, 12.0])
+    add('Right', [5.0, 0.3, 0.0])
+    add('High', [0.0, 4.0, 1.0])
+    add('Far', [0.0, 0.0, -39.0])
+    const nest = new Group()
+    nest.position.set(2.0, 1.0, -1.0)
+    scene.add(nest)
+    add('Nested', [-0.5, 0.2, 0.3], nest, 1.5)
+    scene.updateMatrixWorld(true)
+    const camera = new PerspectiveCamera(45.0, 1.5, 0.5, 30.0)
+    camera.position.set(0.5, 0.8, 5.0)
+    camera.rotation.set(-0.08, 0.05, 0.0)
+    camera.updateMatrixWorld(true)
+    const frustum = new Frustum()
+    const pv = new Matrix4()
+    const seen = []
+    const checkAll = () => {
+      for (const name of ['Stage', 'Box', 'Instances', 'Lod', 'LodNear', 'LodFar', 'Panel', 'Skin', 'Inside', 'Behind', 'Right', 'High', 'Far', 'Nested']) {
+        const node = scene.getObjectByName(name)
+        assert(node, name)
+        const value = node.intersectsFrustum(frustum)
+        seen.push([name, value])
+        flag(value)
+      }
+    }
+    pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    frustum.setFromProjectionMatrix(pv)
+    checkAll()
+    const first = Object.fromEntries(seen)
+    assert(first.Stage && first.Inside && !first.Behind && !first.Far, JSON.stringify(first))
+    assert(first.Box && first.Instances && first.Panel && first.Skin && first.Lod, JSON.stringify(first))
+    flag(camera.intersectsFrustum(frustum))
+    camera.position.set(-1.0, 0.5, 4.0)
+    camera.rotation.set(0.2, -0.35, 0.1)
+    camera.updateMatrixWorld(true)
+    pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    frustum.setFromProjectionMatrix(pv)
+    checkAll()
+    camera.coordinateSystem = WebGPUCoordinateSystem
+    camera.updateProjectionMatrix()
+    pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    frustum.setFromProjectionMatrix(pv, WebGPUCoordinateSystem)
+    checkAll()
+    return t
+  },
+
+  async time() {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'performance')
+    const now = { value: 0 }
+    Object.defineProperty(globalThis, 'performance', { value: { now: () => now.value }, configurable: true })
+    const warn = console.warn
+    console.warn = () => {}
+    try {
+      const setTime = value => { now.value = value }
+      setTime(1000)
+      const clock = new Clock()
+      flag(clock.autoStart)
+      number(clock.startTime); number(clock.oldTime); number(clock.elapsedTime); flag(clock.running)
+      setTime(1500)
+      number(clock.getDelta()); number(clock.startTime); number(clock.oldTime); number(clock.elapsedTime); flag(clock.running)
+      setTime(1620)
+      number(clock.getDelta()); number(clock.oldTime); number(clock.elapsedTime)
+      setTime(1750.5)
+      number(clock.getElapsedTime()); number(clock.elapsedTime); flag(clock.running)
+      setTime(1900)
+      clock.stop()
+      number(clock.elapsedTime); number(clock.oldTime); flag(clock.running); flag(clock.autoStart)
+      setTime(2500)
+      number(clock.getDelta()); number(clock.getElapsedTime())
+      clock.start()
+      number(clock.startTime); number(clock.elapsedTime); flag(clock.running)
+      setTime(2777)
+      number(clock.getDelta()); number(clock.elapsedTime)
+      const manual = new Clock(false)
+      flag(manual.autoStart)
+      setTime(6000)
+      number(manual.getDelta())
+      manual.start()
+      setTime(6100)
+      number(manual.getDelta())
+      clock.oldTime = 100
+      clock.elapsedTime = 2
+      setTime(50)
+      number(clock.getDelta()); number(clock.elapsedTime)
+
+      setTime(2000)
+      const timer = new Timer()
+      number(timer.getDelta()); number(timer.getElapsed()); number(timer.getTimescale())
+      setTime(2016)
+      timer.update()
+      number(timer.getDelta()); number(timer.getElapsed())
+      timer.update(2040)
+      number(timer.getDelta()); number(timer.getElapsed())
+      number(timer.getDelta()); number(timer.getElapsed())
+      timer.setTimescale(0.5)
+      number(timer.getTimescale())
+      timer.update(2080)
+      number(timer.getDelta()); number(timer.getElapsed())
+      setTime(2500)
+      timer.reset()
+      timer.update(2540)
+      number(timer.getDelta()); number(timer.getElapsed())
+      timer.dispose()
+      timer.update(2560)
+      number(timer.getDelta()); number(timer.getElapsed())
+      timer.setTimescale(-2)
+      timer.update(2600)
+      number(timer.getDelta()); number(timer.getElapsed())
+      setTime(500)
+      const second = new Timer()
+      second.update(520)
+      number(second.getDelta()); number(second.getElapsed())
+    } finally {
+      console.warn = warn
+      Object.defineProperty(globalThis, 'performance', descriptor)
+    }
+    return t
+  }
+}
+
+const e = await engine()
+let outPtr = e.blood_alloc(200000 * 8, 8)
+const glbPtr = e.blood_alloc(glb.length, 16)
+new Uint8Array(e.memory.buffer, glbPtr, glb.length).set(glb)
+const read = n => [...new Float64Array(e.memory.buffer, outPtr, n)]
+
+function callFloats(name, values, invoke) {
+  const inputPtr = e.blood_alloc(values.length * 8, 8)
+  new Float64Array(e.memory.buffer, inputPtr, values.length).set(values)
+  return read(Number(invoke(inputPtr, values.length, outPtr, 200000)))
+}
+const actual = {
+  camera: callFloats('camera', cameraInput, (a, b, c, d) => e.camera(a, b, c, d)),
+  ray: callFloats('ray', rayInput, (a, b, c, d) => e.ray(a, b, c, d)),
+  pick: callFloats('pick', pickRays, (a, b, c, d) => e.pick(glbPtr, glb.length, a, b, c, d)),
+  cull: read(Number(e.cull(glbPtr, glb.length, outPtr, 200000))),
+  time: read(Number(e.time(outPtr, 200000)))
+}
+
+let total = 0
+for (const [name, program] of Object.entries(programs)) {
+  t = []
+  const expected = await program()
+  const got = actual[name]
+  expected.forEach((x, i) => assert(Object.is(x, got[i]) || Math.abs(x - got[i]) <= 1e-10 * (1 + Math.abs(x)), `${name} ${i}: r188 ${x}, Blood ${got[i]}`))
+  assert.equal(got.length, expected.length, `${name} length`)
+  total += got.length
+}
+console.log(total, 'camera, raycast, frustum and time values matched r188')

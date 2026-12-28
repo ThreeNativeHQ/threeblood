@@ -4,7 +4,22 @@ import assert from 'node:assert/strict'
 import { browser } from './reference/browser.mjs'
 
 const file = 'examples/arena/assets/warden.glb'
-const data = readFileSync(file)
+// The loader builds geometry only for materials without a texture (PRD-015 owns textures);
+// the r188 side loads the original textured file, whose hits come from the same geometry.
+function untextured(glb) {
+  const jsonLength = glb.readUInt32LE(12)
+  const json = JSON.parse(glb.subarray(20, 20 + jsonLength).toString())
+  for (const m of json.materials) delete m.pbrMetallicRoughness.baseColorTexture
+  const text = Buffer.from(JSON.stringify(json))
+  const padded = Buffer.concat([text, Buffer.alloc((4 - text.length % 4) % 4, 0x20)])
+  const bin = glb.subarray(28 + jsonLength)
+  const out = Buffer.alloc(28 + padded.length + bin.length)
+  out.writeUInt32LE(0x46546c67, 0); out.writeUInt32LE(2, 4); out.writeUInt32LE(out.length, 8)
+  out.writeUInt32LE(padded.length, 12); out.writeUInt32LE(0x4e4f534a, 16); padded.copy(out, 20)
+  out.writeUInt32LE(bin.length, 20 + padded.length); out.writeUInt32LE(0x004e4942, 24 + padded.length); bin.copy(out, 28 + padded.length)
+  return out
+}
+const data = untextured(readFileSync(file))
 
 // Off-center coordinates keep rays away from shared edges, where rounding picks the face.
 const rays = []

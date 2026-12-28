@@ -1,0 +1,212 @@
+namespace cameras_test
+
+priv fn hit(mut t: Trace, h: three.Intersection) {
+    number(mut t, h.distance)
+    vector3(mut t, h.point)
+    vector3(mut t, h.normal)
+    vector3(mut t, h.face.normal)
+    vector3(mut t, h.barycoord)
+    vector2(mut t, h.uv)
+    number(mut t, h.faceIndex.to_f64())
+    number(mut t, h.face.a.to_f64())
+    number(mut t, h.face.b.to_f64())
+    number(mut t, h.face.c.to_f64())
+    number(mut t, h.face.materialIndex.to_f64())
+    if h.instanceId is .Some(id) { number(mut t, id.to_f64()) } else { number(mut t, -1.0) }
+    text(mut t, h.object.name)
+}
+priv fn traceHits(mut t: Trace, list: Vec<three.Intersection>) {
+    number(mut t, list.len().to_f64())
+    for h in list { hit(mut t, h) }
+}
+
+// Box under a parent, an InstancedMesh, a LOD with two boxes, and the loaded GLB with its posed bones.
+priv fn world(glb: [u8]) -> Option<three.Object3D> {
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(glb, "") ?? return .None
+    let scene = three.Scene.new()
+    scene.name = "Stage"
+    let material = three.MeshBasicMaterial.new()
+
+    let rig = three.Group.new()
+    rig.position.set(0.35, 0.15, -0.1)
+    rig.rotation.set(-0.12, 0.08, 0.06)
+    rig.scale.set(0.95, 1.05, 1.0)
+    let box = three.Mesh.new(three.BoxGeometry.new(1.5, 2.25, 3.0), material)
+    box.name = "Box"
+    box.position.set(0.25, -0.4, 0.75)
+    box.rotation.set(0.35, -0.6, 0.2)
+    box.scale.set(1.2, 0.8, 1.1)
+    rig.add(box)
+    scene.add(rig)
+
+    let instanced = three.InstancedMesh.new(three.BoxGeometry.new(0.8, 0.8, 0.8), material, 4)
+    instanced.name = "Instances"
+    let m = three.Matrix4.new()
+    let q = three.Quaternion.new()
+    let e = three.Euler.new()
+    let p = three.Vector3.new()
+    let s = three.Vector3.new()
+    let seeds: [f64; 6] = [-1.6, 0.3, 0.4, -0.5, -0.2, 0.5]
+    for i: u64 in 0..4 {
+        p.set(seeds[i] + 0.1, seeds[i] * 0.5 + 0.4, 0.2 - seeds[i] * 0.25)
+        e.set(0.2 * (i.to_f64() - 1.0), 0.45, -0.15 * i.to_f64())
+        q.setFromEuler(e)
+        let scale = 0.75 + 0.15 * i.to_f64()
+        s.set(scale, 1.0 + 0.2 * i.to_f64(), scale * 0.9)
+        let _ = m.compose(p, q, s)
+        instanced.setMatrixAt(i.to_u32(), m)
+    }
+    instanced.position.set(-1.5, 0.2, 0.5)
+    instanced.rotation.set(0.1, 0.4, -0.2)
+    instanced.scale.set(0.9, 1.1, 1.0)
+    scene.add(instanced)
+
+    let lod = three.LOD.new()
+    lod.name = "Lod"
+    let lodNear = three.Mesh.new(three.BoxGeometry.new(0.5, 0.5, 0.5), material)
+    lodNear.name = "LodNear"
+    lodNear.position.set(1.2, 0.9, -0.2)
+    let lodFar = three.Mesh.new(three.BoxGeometry.new(0.7, 0.7, 0.7), material)
+    lodFar.name = "LodFar"
+    lodFar.position.set(1.2, 0.9, -0.2)
+    lod.addLevel(lodNear, 0.0)
+    lod.addLevel(lodFar, 8.0)
+    lod.position.set(0.4, 0.2, -0.3)
+    scene.add(lod)
+
+    asset.scene.position.set(-0.4, 0.3, -0.2)
+    asset.scene.rotation.set(0.15, -0.5, 0.25)
+    asset.scene.scale.set(1.25, 0.85, 1.1)
+    if asset.scene.getObjectByName("BoneA") is .Some(bone) {
+        bone.rotation.set(0.35, -0.25, 0.4)
+    }
+    if asset.scene.getObjectByName("BoneB") is .Some(bone) {
+        bone.position.set(0.25, 0.7, -0.15)
+        bone.rotation.set(-0.2, 0.55, 0.3)
+    }
+    scene.add(asset.scene)
+    scene.updateMatrixWorld(true)
+    .Some(scene)
+}
+
+// rays holds six doubles per ray: origin xyz and a target xyz.
+@export("pick")
+pub fn pick(glb: [u8], rays: [f64], mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let scene = world(glb) ?? return 0
+    let caster = three.Raycaster.new()
+    for i: u64 in 0..rays.len/6 {
+        let o = i * 6
+        let origin = three.Vector3.new(rays[o], rays[o+1], rays[o+2])
+        let direction = three.Vector3.new(rays[o+3] - rays[o], rays[o+4] - rays[o+1], rays[o+5] - rays[o+2])
+        direction.normalize()
+        caster.set(origin, direction)
+        traceHits(mut t, caster.intersectObject(scene, true))
+    }
+    let box = scene.getObjectByName("Box") ?? return 0
+    let dir = three.Vector3.new(-0.1, -0.05, -1.0)
+    dir.normalize()
+    let directCaster = three.Raycaster.new(three.Vector3.new(0.6, 0.4, 3.0), dir)
+    let direct: Vec<three.Intersection> = Vec.new()
+    box.raycast(directCaster, direct)
+    traceHits(mut t, direct)
+    traceHits(mut t, caster.intersectObjects(scene.children))
+    let subset: Vec<three.Object3D> = Vec.new()
+    subset.push(box)
+    subset.push(scene.getObjectByName("Instances") ?? return 0)
+    traceHits(mut t, caster.intersectObjects(subset, false))
+
+    let rayDir = three.Vector3.new(-0.15, 0.05, -1.0)
+    rayDir.normalize()
+    let layerCaster = three.Raycaster.new(three.Vector3.new(0.6, -0.2, 3.5), rayDir, 0.0, std.f64.INFINITY)
+    box.layers.mask = 2
+    traceHits(mut t, layerCaster.intersectObject(box, false))
+    layerCaster.layers.set(2)
+    traceHits(mut t, layerCaster.intersectObject(box, false))
+    layerCaster.layers.set(0)
+    box.layers.mask = 1
+    layerCaster.near = 2.0
+    layerCaster.far = 3.0
+    traceHits(mut t, layerCaster.intersectObject(box, false))
+    layerCaster.near = 0.0
+    layerCaster.far = std.f64.INFINITY
+
+    let lod = scene.getObjectByName("Lod") ?? return 0
+    let down = three.Vector3.new(0.0, 0.0, -1.0)
+    let lodCaster = three.Raycaster.new(three.Vector3.new(1.6, 1.1, 2.5), down, 0.0, std.f64.INFINITY)
+    traceHits(mut t, lodCaster.intersectObject(lod, false))
+    lodCaster.set(three.Vector3.new(1.6, 1.1, 9.0), down)
+    traceHits(mut t, lodCaster.intersectObject(lod, false))
+    write(mut t, mut out)
+}
+
+priv fn check(mut t: Trace, scene: three.Object3D, frustum: three.Frustum, name: str) {
+    if scene.getObjectByName(name) is .Some(node) { flag(mut t, node.intersectsFrustum(frustum)) }
+    else { number(mut t, -2.0) }
+}
+priv fn checkAll(mut t: Trace, scene: three.Object3D, frustum: three.Frustum) {
+    for name in ["Stage", "Box", "Instances", "Lod", "LodNear", "LodFar", "Panel", "Skin", "Inside", "Behind", "Right", "High", "Far", "Nested"] {
+        check(mut t, scene, frustum, name)
+    }
+}
+
+@export("cull")
+pub fn cull(glb: [u8], mut out: [f64]) -> u64 {
+    let t = Trace { list: Vec.new() }
+    let scene = world(glb) ?? return 0
+    let material = three.MeshBasicMaterial.new()
+    let cube = three.BoxGeometry.new(1.0, 1.0, 1.0)
+    let inside = three.Mesh.new(cube, material)
+    inside.name = "Inside"
+    inside.position.set(-0.5, 0.2, 0.5)
+    scene.add(inside)
+    let behind = three.Mesh.new(cube, material)
+    behind.name = "Behind"
+    behind.position.set(0.0, 0.0, 12.0)
+    scene.add(behind)
+    let right = three.Mesh.new(cube, material)
+    right.name = "Right"
+    right.position.set(5.0, 0.3, 0.0)
+    scene.add(right)
+    let high = three.Mesh.new(cube, material)
+    high.name = "High"
+    high.position.set(0.0, 4.0, 1.0)
+    scene.add(high)
+    let far = three.Mesh.new(cube, material)
+    far.name = "Far"
+    far.position.set(0.0, 0.0, -39.0)
+    scene.add(far)
+    let nest = three.Group.new()
+    nest.position.set(2.0, 1.0, -1.0)
+    let nested = three.Mesh.new(cube, material)
+    nested.name = "Nested"
+    nested.position.set(-0.5, 0.2, 0.3)
+    nested.scale.set(1.5, 1.5, 1.5)
+    nest.add(nested)
+    scene.add(nest)
+    scene.updateMatrixWorld(true)
+
+    let camera = three.PerspectiveCamera.new(45.0, 1.5, 0.5, 30.0)
+    camera.position.set(0.5, 0.8, 5.0)
+    camera.rotation.set(-0.08, 0.05, 0.0)
+    camera.updateMatrixWorld(true)
+    let frustum = three.Frustum.new()
+    let pv = three.Matrix4.new()
+    let _ = pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    let _ = frustum.setFromProjectionMatrix(pv)
+    checkAll(mut t, scene, frustum)
+    flag(mut t, camera.intersectsFrustum(frustum))
+    camera.position.set(-1.0, 0.5, 4.0)
+    camera.rotation.set(0.2, -0.35, 0.1)
+    camera.updateMatrixWorld(true)
+    let _ = pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    let _ = frustum.setFromProjectionMatrix(pv)
+    checkAll(mut t, scene, frustum)
+    camera.coordinateSystem = three.WebGPUCoordinateSystem
+    camera.updateProjectionMatrix()
+    let _ = pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    let _ = frustum.setFromProjectionMatrix(pv, three.WebGPUCoordinateSystem)
+    checkAll(mut t, scene, frustum)
+    write(mut t, mut out)
+}

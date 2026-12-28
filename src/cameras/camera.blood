@@ -11,8 +11,8 @@ priv const PERSPECTIVE: u32 = 8388608
 // matrixWorldInverse at 37, 53 focus, 54 filmGauge, 55 filmOffset, 56 left, 57 right, 58 top,
 // 59 bottom, 60 coordinateSystem, 61 reversedDepth, 62 hasView, 63..69 view {enabled, fullWidth,
 // fullHeight, offsetX, offsetY, width, height}, 70 hasViewport, 71..74 viewport, 75 ArrayCamera
-// cameras list, 76 perCameraFrustumCulled, 77 CubeCamera renderTarget, 78 activeMipmapLevel.
-priv const CAMERA_WORDS: u64 = 79
+// cameras list, 76 perCameraFrustumCulled.
+priv const CAMERA_WORDS: u64 = 77
 
 // r188 camera.view: null, or this window into a larger frustum.
 pub struct CameraView {
@@ -73,9 +73,16 @@ priv fn openCamera(o: Object3D) {
     put64(cell(o, PART, 8), at)
     setFlags(o, HOOK)
 }
-priv fn copyCamera(to: u64, from: u64) { for i: u64 in 0..CAMERA_WORDS { put64(to+i*8, get64(from+i*8)) } }
+// r188 Camera.copy copies the matrices, coordinateSystem and (Perspective/Orthographic) view;
+// reversedDepth and viewport keep the defaults of a new camera.
+priv fn copyCamera(to: u64, from: u64) {
+    for i: u64 in 0..CAMERA_WORDS { put64(to+i*8, get64(from+i*8)) }
+    put64(to+61*8, 0)
+    put64(to+70*8, 0)
+    for i: u64 in 71..75 { put64(to+i*8, 0) }
+}
 
-pub fn Object3D.isCamera(object: Object3D) -> bool { hasState(object, CAMERA | CUBE) }
+pub fn Object3D.isCamera(object: Object3D) -> bool { hasState(object, CAMERA) }
 priv fn cameraAt(o: Object3D) -> u64 { partOf(o, CAMERA) }
 priv fn cameraValue(o: Object3D, word: u64) -> f64 { std.web.load<f64>(partOf(o, CAMERA)+word*8) }
 priv fn setCameraValue(o: Object3D, word: u64, value: f64) { std.web.store<f64>(partOf(o, CAMERA)+word*8, value) }
@@ -92,13 +99,15 @@ pub fn Object3D.projectionMatrix(camera: Object3D) -> Matrix4Ref { cameraMatrix(
 pub fn Object3D.projectionMatrixInverse(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 21) }
 pub fn Object3D.matrixWorldInverse(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 37) }
 
-// A viewport is null until it is set, as in r188; a CubeCamera's coordinateSystem starts null too.
+// A CubeCamera's coordinateSystem starts null in r188 and a Camera's is always a number; the shared
+// Object3D member tells them apart by the record, so null reads as .None.
 pub fn Object3D.coordinateSystem(camera: Object3D) -> Option<u32> {
-    let value = cameraValue(camera, 60)
+    let value = if hasState(camera, CUBE) { std.web.load<f64>(cubeAt(camera)+8) } else { cameraValue(camera, 60) }
     if value == 0.0 { .None } else { .Some(value.to_u32()) }
 }
 pub fn Object3D.setCoordinateSystem(camera: Object3D, coordinateSystem: Option<u32>) {
-    if coordinateSystem is .Some(value) { setCameraValue(camera, 60, value.to_f64()) } else { setCameraValue(camera, 60, 0.0) }
+    let raw = if coordinateSystem is .Some(value) { value.to_f64() } else { 0.0 }
+    if hasState(camera, CUBE) { std.web.store<f64>(cubeAt(camera)+8, raw) } else { setCameraValue(camera, 60, raw) }
 }
 pub fn Object3D.reversedDepth(camera: Object3D) -> bool { cameraValue(camera, 61) != 0.0 }
 
