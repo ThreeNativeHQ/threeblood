@@ -9,6 +9,8 @@ export const SHADOWS = ['directional', 'spot', 'point', 'cascades', 'sun', 'proj
 export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
 // Case 21 with a render call in a callback. r188 has the same picture without it.
 const NESTED = 61
+// The blur of a variance map in a scene that stays, a variance map beside a large point shadow, and the sides of a plane.
+const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides' }
 const FRAMES = 9
 
 // The same scenes as an app of the native host. The time of the frame selects the scene.
@@ -49,13 +51,13 @@ export async function pictures(page, root) {
   await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
   await page.evaluate(setup)
   const only = process.env.KIND?.split(',').map(Number)
-  const kinds = [...LIGHTS.keys(), ...TYPES.flatMap((_, t) => SHADOWS.map((_, i) => 20 + t * 10 + i)), NESTED].filter(kind => !only || only.includes(kind))
+  const kinds = [...LIGHTS.keys(), ...TYPES.flatMap((_, t) => SHADOWS.map((_, i) => 20 + t * 10 + i)), ...Object.keys(MORE).map(Number)].filter(kind => !only || only.includes(kind))
   const failures = []
   for (const kind of kinds) {
-    const name = kind === NESTED ? 'nested call' : kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`
+    const name = MORE[kind] ?? (kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`)
     const { shares, draws, live, errors, images } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
     // Within 2 levels for the lights, and within 8 levels for the shadows.
-    const limit = kind < 20 ? 0.999 : 0.99
+    const limit = kind < 20 || kind >= 60 ? 0.999 : 0.99
     const worst = Math.min(...shares)
     console.log(`${String(kind).padStart(2)} ${name.padEnd(24)} ${(worst * 100).toFixed(3)}%  shadow draws ${draws.join(' ')}`)
     if (images) {
@@ -73,10 +75,11 @@ export async function pictures(page, root) {
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
     else if (kind !== NESTED && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
     // The second frame with the same moving caster copies the casters that stay.
-    if (kind >= 20 && kind !== NESTED && kind % 10 !== 8 && draws[3] > draws[2] / 2) failures.push(`${name}: one moving caster draws ${draws[3]} casters`)
+    if (kind >= 20 && kind < 60 && kind % 10 !== 8 && draws[3] > draws[2] / 2) failures.push(`${name}: one moving caster draws ${draws[3]} casters`)
     if (kind === 23 && draws[8] <= 6) failures.push(`${name}: a new type of shadow map keeps the casters of the old one`)
+    if (kind === 62 && draws.slice(1).some(n => n !== 0)) failures.push(`${name}: a new blur draws the casters again: ${draws.join(' ')}`)
     // Three cascades and one caster that moved: at most one copy and one draw each.
-    if (kind >= 20 && kind % 10 === 3 && draws[7] > 6) failures.push(`${name}: a small move of the camera draws ${draws[7]} casters`)
+    if (kind >= 20 && kind < 60 && kind % 10 === 3 && draws[7] > 6) failures.push(`${name}: a small move of the camera draws ${draws[7]} casters`)
   }
   assert.deepEqual(failures, [])
   const { counts, grew, errors } = await page.evaluate(() => window.churn(600))
@@ -154,6 +157,8 @@ async function setup() {
     let l
     if (kind >= 20) {
       add(new THREE.AmbientLight(0xffffff, 0.3))
+      if (kind === 63) add(cast(point(), 2048))
+      if (kind >= 62) return add(box(cast(directional(), 512), 8))
       switch (kind % 10) {
         case 0: return add(box(cast(directional(), 512), 8))
         case 1: l = add(cast(spot(0.3), 512)); l.shadow.normalBias = 0.02; return l
@@ -232,7 +237,7 @@ async function setup() {
     renderer.shadowMap.enabled = kind >= 20
     renderer.lighting = new THREE.Lighting()
     renderer.lighting.enabled = kind !== 14
-    renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
+    renderer.shadowMap.type = kind < 30 ? THREE.PCFShadowMap : kind < 40 ? THREE.BasicShadowMap : kind < 50 || [62, 63, 65].includes(kind) ? THREE.VSMShadowMap : THREE.PCFSoftShadowMap
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 60)
     camera.position.set(4, 4, 7)
     camera.lookAt(0, 0.5, 0)
@@ -249,11 +254,24 @@ async function setup() {
     put(ball(0.8), 0xddbb66, 0.25, 1, 1.6, 0.8, -0.8)
     put(ball(0.6), 0x3366cc, 0.4, 0, -0.2, 0.6, 1.6)
     const mover = put(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0x44aa66, 1, 0, 0.4, 1.4, 0)
+    if (kind >= 64) { mover.geometry = new THREE.PlaneGeometry(1.6, 1.6); mover.material.side = THREE.DoubleSide }
     const light = lights(kind, scene)
     let frames = 0
     return {
       canvas, renderer,
       step() {
+        if (kind === 62) {
+          if (frames === 2) light.shadow.radius = 9
+          if (frames === 3) light.shadow.blurSamples = 3
+          if (frames === 4) Object.assign(light.shadow, { autoUpdate: false, radius: 1, blurSamples: 12 })
+          if (frames === 6) light.shadow.needsUpdate = true
+          frames++
+          return renderer.render(scene, camera)
+        }
+        if (kind >= 64) {
+          if (frames === 2 || frames === 8) mover.material.shadowSide = THREE.BackSide
+          if (frames === 7) mover.material.shadowSide = THREE.FrontSide
+        }
         if (frames === 2 || frames === 3) { mover.position.x = 0.4 + frames * 0.3; mover.rotation.y = frames * 0.2 }
         if (frames === 4) { wall.visible = false; if (kind % 10 === 8 && kind >= 20) light.shadow.needsUpdate = true }
         if (frames === 5) { light.position.x += 0.7; camera.position.x = 3 }

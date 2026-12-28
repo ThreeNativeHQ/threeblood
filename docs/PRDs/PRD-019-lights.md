@@ -28,9 +28,9 @@ Lights are scene handles with packed columns on `std.web.root(7)`. One light buf
 
 - [ ] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 019` — Evidence: 2026-12-28: open. 28 members are left, and all of them wait for another PRD or for a decision of the coordinator. See [Members that wait](#members-that-wait).
 - [x] AC-2 [local] Each light type matches the r188 picture on 99.9% of pixels within 2 levels. — proof: `node test/lights.mjs` — Evidence: 2026-12-28: exit 0. 16 light cases, 9 frames each: all 100.000% within 2 levels.
-- [x] AC-3 [local] Each shadow type matches r188 on 99% of pixels within 8 levels, with moving and with static casters. — proof: `node test/lights.mjs` — Evidence: 2026-12-28: exit 0. 41 shadow cases (PCF, basic, VSM and PCF soft, each with directional, spot, point, cascades, sun, projector, several lights, all settings and a nested render call), 9 frames each with moving and static casters: all 100.000% within 8 levels.
-- [x] AC-4 [local] The stress pictures stay at 99% or better, and frames in which nothing moves draw zero static casters into shadow maps. — proof: `node test/stress.mjs && node test/lights.mjs` — Evidence: 2026-12-28: both exit 0. The six stress pictures are 100.00%. In the two frames in which nothing changes, all 40 shadow cases without a callback draw 0 instances into shadow maps.
-- [x] AC-5 [local] The native host gives the same pictures. — proof: `node test/lights.mjs && node test/native.mjs` — Evidence: 2026-12-28: both exit 0. `test/lights.mjs` also draws all 57 cases on the native host: 100.000% in frames 4 and 9. `test/native.mjs` has the stress pictures at 100.00% with one and two threads.
+- [x] AC-3 [local] Each shadow type matches r188 on 99% of pixels within 8 levels, with moving and with static casters. — proof: `node test/lights.mjs` — Evidence: 2026-12-28: exit 0. 45 shadow cases (PCF, basic, VSM and PCF soft, each with directional, spot, point, cascades, sun, projector, several lights, all settings, a nested render call, new blur settings, a VSM map beside a large point shadow, and material sides), 9 frames each with moving and static casters: all 100.000% within 8 levels.
+- [x] AC-4 [local] The stress pictures stay at 99% or better, and frames in which nothing moves draw zero static casters into shadow maps. — proof: `node test/stress.mjs && node test/lights.mjs` — Evidence: 2026-12-28: both exit 0. The six stress pictures are 100.00%. In the two frames in which nothing changes, all 44 shadow cases without a callback draw 0 instances into shadow maps.
+- [x] AC-5 [local] The native host gives the same pictures. — proof: `node test/lights.mjs && node test/native.mjs` — Evidence: 2026-12-28: both exit 0. `test/lights.mjs` also draws all 61 cases on the native host: 100.000% in frames 4 and 9. `test/native.mjs` has the stress pictures at 100.00% with one and two threads.
 
 ## Integration Ledger
 
@@ -63,12 +63,12 @@ Lights are scene handles with packed columns on `std.web.root(7)`. One light buf
 
 ## Speed
 
-Native host, stress scene, RTX 2080, 1280 x 720, three alternated runs of 8 seconds, desktop load average 10. "Before" is `origin/main` at 228b6e2.
+Native host, stress scene, RTX 2080, 1280 x 720, three alternated runs of 8 seconds, desktop load average 18 (the close view: 10, and an earlier commit). "Before" is `origin/main` at 228b6e2.
 
 | View | Value (p50) | Before | Now |
 |---|---|---|---|
-| Orbit | GPU | 1.68 to 1.76 ms | 1.22 to 1.25 ms |
-| Orbit | Frame | 1.82 to 1.90 ms | 1.30 to 1.35 ms |
+| Orbit | GPU | 1.66 to 1.75 ms | 1.14 to 1.17 ms |
+| Orbit | Frame | 1.76 to 2.17 ms | 1.31 to 1.44 ms |
 | Close | GPU, one run | 0.74 ms | 0.36 ms |
 
 The GPU goal of the ROADMAP (at most 1.5 ms p50) passes here. PRD-010 owns the official row.
@@ -85,7 +85,8 @@ The GPU goal of the ROADMAP (at most 1.5 ms p50) passes here. PRD-010 owns the o
 8. **Rectangle light tables load with the first `RectAreaLight`.** r188 needs `RectAreaLightNode.setLTC`, which belongs to PRD-022.
 9. **`light.dispose()` ends its shadow and the shadow camera.** `light.target` is an object of the app.
 10. **No light selection for each cluster.** No measured scene needs it yet.
-11. **Dependency.** The branch contains PRD-003 part b (#18), because the shadow passes build on its render path.
+11. **Moments have their own array.** Only the maps that r188 blurs have a layer in it, and it has the size of the largest one of them. A large point shadow does not make it larger. New blur settings blur the kept depth again and draw no caster.
+12. **The sides of a caster.** A shadow map draws `material.shadowSide`, or the other side of `material.side`. A variance map draws `material.side`. The batch key has the side, and a depth pass uses two key bits that only a color pass needs. The picture itself still draws the front side only: PRD-018 part b owns that.
 
 ## Members that wait
 

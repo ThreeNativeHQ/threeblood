@@ -14,18 +14,18 @@ priv const K_RECT: u32 = 7
 
 // Rows of four floats. The buffer has the header, then the lights, the shadows and the tables of the rectangle lights.
 // Header: 0 ambient color and the count of hemisphere lights, 1 count of lights, first row of the shadows and half a texel of
-//   the shadow maps, 2 columns of the moments and first row of the tables.
+//   the shadow maps, 2 size of the shadow maps in moment maps and first row of the tables.
 // Light: 0 color and kind, 1 direction and first shadow (-1 for none), 2 position and cut-off distance, 3 the rest:
 //   point and spot: decay, cone cosine, penumbra cosine. Cascades: near, far, count. Hemisphere: ground color in row 2.
 //   rectangle: half of its height in row 1, half of its width in row 3.
 // Shadow: 0 to 3 matrix, 4 its tile in the map (offset and scale), 5 layer, bias, normalBias, intensity,
-//   6 range and fade start of a cascade, or the position of a point light, 7 filter radius in the tile, near, far.
+//   6 range and fade start of a cascade, or the position of a point light, and the layer of its moments, 7 filter radius in the tile, near, far.
 priv const HEADER_ROWS: u32 = 3
 priv const LIGHT_ROWS: u32 = 4
 priv const SHADOW_ROWS: u32 = 8
 
 // One shadow camera and its tile in the shadow maps. The faces of a point light share a layer. A frozen one keeps its picture.
-@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, frozen: bool = false, outline: Outline = Outline {}, place: Anchor = Anchor {} }
+@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, moment: u32 = 0, frozen: bool = false, outline: Outline = Outline {}, place: Anchor = Anchor {} }
 
 @derive(std.Default) struct LightList {
     nodes: Vec<Object3D> = []
@@ -284,7 +284,12 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
         l.views[i].layer = layers-1
         l.views[i].x = face%3*v.width
         l.views[i].y = face/3*v.height
-        l.views[i].blurs = l.vsm && !point && kind != L_SUN
+        if l.vsm && !point && kind != L_SUN {
+            l.views[i].blurs = true
+            l.views[i].moment = c.shadows.blur.used
+            c.shadows.blur.used += 1
+            c.shadows.blur.wanted = std.num.max(c.shadows.blur.wanted, std.num.max(v.width, v.height))
+        }
         size = std.num.max(size, if point { v.width*3 } else { std.num.max(v.width, v.height) })
     }
     c.openShadows(size, layers)
@@ -320,13 +325,14 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
 fn LightList.fit(mut l: LightList, c: GpuCache) {
     let full = c.shadows.size.to_f64()
     l.data[6] = (0.5/full).to_f32()
-    l.data[8] = std.num.max(c.shadows.blur.grid, 1).to_f32()
+    l.data[8] = (full/std.num.max(c.shadows.blur.size, 1).to_f64()).to_f32()
     for v in l.views {
         let at = (l.data[5].to_u64()+v.record.to_u64()*SHADOW_ROWS.to_u64()+4)*4
         l.data[at] = (v.x.to_f64()/full).to_f32()
         l.data[at+1] = (v.y.to_f64()/full).to_f32()
         l.data[at+2] = (v.width.to_f64()/full).to_f32()
         l.data[at+3] = (v.height.to_f64()/full).to_f32()
+        if v.blurs { l.data[at+11] = v.moment.to_f32() }
     }
 }
 // What a frozen shadow needs later: the matrix and row 6 of its records, and its clip matrices.

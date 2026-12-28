@@ -24,7 +24,7 @@ priv struct Surface { normal: tsl.Node, view: tsl.Node, roughness: tsl.Node, dot
 
 // ---------- shadows ----------
 // What the shadow code of one shader shares: the header rows, and the angle of the filter.
-priv struct ShadowScope { mode: u32, first: tsl.Node, half: tsl.Node, grid: tsl.Node, phi: tsl.Node, place: tsl.Node, normal: tsl.Node }
+priv struct ShadowScope { mode: u32, first: tsl.Node, half: tsl.Node, scale: tsl.Node, phi: tsl.Node, place: tsl.Node, normal: tsl.Node }
 
 priv fn worldMatrix(at: tsl.Node) -> tsl.Node { tsl.mat4(lightRow(at), lightRow(at, 1), lightRow(at, 2), lightRow(at, 3)) }
 // r188 vogelDiskSample(k, 5, phi).
@@ -47,10 +47,9 @@ priv fn flatShadow(s: ShadowScope, at: tsl.Node, coord: tsl.Node, blurred: bool)
     let filtered = tsl.float(0f64).toVar()
     if s.mode == S_VSM {
         tsl.If(blurred) { =>
-            // The moment maps are tiles of one texture, in the order of the layers.
-            let column = tsl.vec2(layer.sub(floor2(layer.div(s.grid)).mul(s.grid)), floor2(layer.div(s.grid)))
+            // The moments have their own size and layers. A texel is as large as in the shadow maps.
             let place = tile.xy().add(coord.xy().mul(tsl.vec2(tile.z(), tile.w()))).clamp(tile.xy().add(s.half), tile.xy().add(tsl.vec2(tile.z(), tile.w())).sub(s.half))
-            let moments = tsl.texture(tsl.textureSource(SOURCE_MOMENTS), column.add(place).div(s.grid), tsl.float(0f64)).toVar()
+            let moments = sampleLayer(SOURCE_MOMENTS, place.mul(s.scale), tsl.int(lightRow(at, 6).w())).toVar()
             let away = coord.z().sub(moments.x()).toVar()
             let variance = moments.y().mul(moments.y()).max(0.0000001f64).toVar()
             filtered.assign(variance.div(variance.add(away.mul(away))).sub(0.3f64).div(0.65f64).clamp())
@@ -236,7 +235,7 @@ priv fn lightLoop(n: ShaderNodes, base: tsl.Node, mode: u32) -> tsl.Node {
     // r188 interleavedGradientNoise.
     let pixel = tsl.edit { g => { let a = g.name("frag_coord"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC4 }) } }
     let phi = if mode == S_NONE { tsl.float(0f64) } else { fract(fract(tsl.dot(pixel.xy(), tsl.vec2(0.06711056f64, tsl.float(0.00583715f64)))).mul(52.9829189f64)).mul(6.28318530718f64).toVar() }
-    let scope = ShadowScope { mode, first: tsl.uint(counts.y()).toVar(), half: counts.z(), grid: grid.x(), phi, place: position, normal: normalWorld }
+    let scope = ShadowScope { mode, first: tsl.uint(counts.y()).toVar(), half: counts.z(), scale: grid.x(), phi, place: position, normal: normalWorld }
     tsl.Loop(upTo(hemispheres, tsl.uint(counts.x()))) { i =>
         let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
         let first = lightRow(row).toVar()

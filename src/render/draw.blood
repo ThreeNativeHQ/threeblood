@@ -180,6 +180,8 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
         | (if state & RECEIVE_SHADOW != 0 && standard { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 })
     let alone = state & (HOOKED | OCCLUSION)
+    // A shadow map uses the material of the mesh, also with an override. A variance map also draws the receivers.
+    let side: u32 = if state & (CAST_SHADOW | RECEIVE_SHADOW) == 0 { 0 } else if source.shadowSide() is .Some(value) { value | SHADOW_SIDE } else { source.side() }
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(get64(page+PART+i*8)+32) != 0 { variant |= V_COLOR }
@@ -187,16 +189,16 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     let memo = c.memos[k]
-    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == c.geometries[g].length && memo.variant == variant && memo.hooked == alone && memo.clip == clip { return memo }
+    if memo.epoch == c.epoch && memo.material == material && memo.geometry == geometry.id && memo.length == c.geometries[g].length && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side { return memo }
     let number = if state & HOOKED != 0 { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || alone != 0 { index+1 } else { 0 }, clip }
+    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | c.geometries[g].length } else { geometry.id }, variant, node: if state & INSTANCED != 0 || alone != 0 { index+1 } else { 0 }, clip, side }
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
     else {
         c.batches.push(Batch { key, geometry })
         c.numbers.insert(key, batch)
     }
-    c.memos[k] = Memo { material, geometry: geometry.id, length: c.geometries[g].length, variant, clip, hooked: alone, epoch: c.epoch, batch, number }
+    c.memos[k] = Memo { material, geometry: geometry.id, length: c.geometries[g].length, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number }
     c.memos[k]
 }
 // One palette for each rig: the meshes of a rig share its rows.
@@ -428,6 +430,10 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
 // The GPU objects of one run.
 @derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64 }
 
+// r188 draws the other side of a material in a shadow map, and the side of the material in a variance map.
+priv fn shadowFaces(side: u32, vsm: bool) -> u32 {
+    if side & 3 == three.DoubleSide { V_BOTH } else if (side & 3 == three.FrontSide) == (vsm || side & SHADOW_SIDE != 0) { V_FRONT } else { 0 }
+}
 // The pipeline key of a run.
 fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u32) -> u32 {
     let batch = c.batches[f.runs[run].batch.to_u64()].key
@@ -438,7 +444,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u32) -> u32 {
         variant |= (clip.union[pass] << V_UNION) | (clip.inter[pass] << V_INTERSECTION)
     }
     // A shadow map needs no color, and only a mesh that receives shadows reads them.
-    if state & V_DEPTH != 0 { return state | (variant & (V_INSTANCED | V_SKINNED | V_POOLED | V_CLIPPED)) }
+    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_SKINNED | V_POOLED | V_CLIPPED)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u32 << V_CASCADES) }
     key

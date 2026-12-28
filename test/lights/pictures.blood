@@ -65,6 +65,8 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
     // Shadows have the kinds from 20 on: ten lights for each of the four types.
     if kind >= 20 && kind != 60 {
         let fill = join(scene, three.AmbientLight.new(0xffffff, 0.3))
+        if kind == 63 { let _ = join(scene, cast(point(), 2048.0)) }
+        if kind >= 62 { return join(scene, box(cast(directional(), 512.0), 8.0)) }
         return match kind%10 {
             0 => join(scene, box(cast(directional(), 512.0), 8.0))
             1 => { let l = join(scene, cast(spot(0.3), 512.0)); l.shadow.normalBias = 0.02; l }
@@ -165,7 +167,7 @@ fn openPicture(kind: u32) -> App {
     renderer.shadowMap.enabled = kind >= 20
     renderer.lighting = three.Lighting.new()
     renderer.lighting.enabled = kind != 14
-    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
+    renderer.shadowMap.type = if kind < 30 { three.PCFShadowMap } else if kind < 40 { three.BasicShadowMap } else if kind < 50 || kind == 62 || kind == 63 || kind == 65 { three.VSMShadowMap } else { three.PCFSoftShadowMap }
     let scene = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 60.0)
     camera.position.set(4.0, 4.0, 7.0)
@@ -176,6 +178,11 @@ fn openPicture(kind: u32) -> App {
     let _ = put(scene, ball(0.8), 0xddbb66, 0.25, 1.0, 1.6, 0.8, -0.8)
     let _ = put(scene, ball(0.6), 0x3366cc, 0.4, 0.0, -0.2, 0.6, 1.6)
     let mover = put(scene, three.BoxGeometry.new(0.8, 0.8, 0.8), 0x44aa66, 1.0, 0.0, 0.4, 1.4, 0.0)
+    if kind == 64 || kind == 65 {
+        // One plane that both sides show.
+        mover.geometry = three.PlaneGeometry.new(1.6, 1.6)
+        mover.material.side = three.DoubleSide
+    }
     let light = lightsOf(kind, scene)
     if kind == 61 { floor.onBeforeRender = peek }
     App { renderer, scene, camera, light, mover, wall, kind }
@@ -196,10 +203,22 @@ fn churn(mut app: App) {
     app.frames += 1
     app.renderer.render(app.scene, app.camera)
 }
+// Case 62: only the blur of a variance map changes. From frame 4 on the map waits for needsUpdate.
+fn soften(mut app: App) {
+    let light: three.Object3D = app.light
+    if app.frames == 2 { light.shadow.radius = 9.0 }
+    if app.frames == 3 { light.shadow.blurSamples = 3 }
+    if app.frames == 4 { light.shadow.autoUpdate = false; light.shadow.radius = 1.0; light.shadow.blurSamples = 12 }
+    if app.frames == 6 { light.shadow.needsUpdate = true }
+    app.frames += 1
+    app.renderer.render(app.scene, app.camera)
+}
 // Frame 0: all new. 1: nothing changes. 2 and 3: one caster moves. 4: a caster that never moved goes away.
 // 5: the light and the camera move. 6: nothing changes. 7: the camera moves a little.
 // 8: it moves a little more, and case 23 changes the type of its shadow map.
+// Cases 64 and 65 also change the shadow side of the plane, in frames 7 and 8 without another change.
 fn step(mut app: App) {
+    if app.kind == 62 { return soften(mut app) }
     let mover: three.Object3D = app.mover
     let wall: three.Object3D = app.wall
     let light: three.Object3D = app.light
@@ -209,6 +228,11 @@ fn step(mut app: App) {
     if app.frames == 5 { light.position.x = light.position.x+0.7; camera.position.x = 3.0 }
     if app.frames == 7 { camera.position.x = 3.01 }
     if app.frames == 8 { camera.position.x = 3.02; if app.kind == 23 { app.renderer.shadowMap.type = three.VSMShadowMap } }
+    if app.kind >= 64 {
+        if app.frames == 2 { mover.material.shadowSide = .Some(three.BackSide) }
+        if app.frames == 7 { mover.material.shadowSide = .Some(three.FrontSide) }
+        if app.frames == 8 { mover.material.shadowSide = .Some(three.BackSide) }
+    }
     app.frames += 1
     app.renderer.render(app.scene, app.camera)
 }
