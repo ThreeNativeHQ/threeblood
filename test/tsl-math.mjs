@@ -11,10 +11,9 @@ try {
   execFileSync('tools/runtime/build', ['test/tsl-math', 'tsl_math_test.root', join(work, 'tsl-math.wasm')], { stdio: 'inherit' })
   const wasm = readFileSync(join(work, 'tsl-math.wasm'))
   await browser('.', async page => {
-    const { failures, lines, code, rows } = await page.evaluate(compare, { bytes: [...wasm], only: process.env.ONLY || '' })
+    const { failures, lines, code, rows } = await page.evaluate(compare, { bytes: [...wasm] })
     for (const line of lines) console.log(line)
     assert(!failures.length, '\n' + failures.join('\n'))
-    if (process.env.ONLY) return
 
     const files = Object.entries(code).map(([name, text]) => {
       writeFileSync(join(work, name + '.wgsl'), text)
@@ -34,7 +33,7 @@ try {
 }
 
 // Runs in the page. r188 and the Blood program use one GPU device.
-async function compare({ bytes, only }) {
+async function compare({ bytes }) {
   const THREE = await import('/node_modules/three/build/three.webgpu.js')
   const { table, cases } = await import('/test/tsl-math/cases.mjs')
   const { instance: { exports: e } } = await WebAssembly.instantiate(new Uint8Array(bytes))
@@ -161,7 +160,6 @@ async function compare({ bytes, only }) {
 
   for (const [index, round] of table.entries()) {
     const name = round.name
-    if (only && !name.includes(only)) continue
     try {
       if (round.kind === 'compute') {
         const values = THREE.TSL.instancedArray(COUNT, 'vec4')
@@ -184,9 +182,8 @@ async function compare({ bytes, only }) {
           pass.end()
           encoder.copyBufferToBuffer(result, 0, buffer, 0, COUNT * 16)
         }, COUNT * 16)
-        if (only) lines.push(name + ' actual ' + [...actual.slice(0, 8)] + '\nexpected ' + [...expected.slice(0, 8)] + '\n' + program.code)
         check(round, actual, expected)
-        rows.push({ name, code: program.code, bindings: program.bindings, slots: program.slots, expected: [...expected] })
+        rows.push({ name, out: round.out, code: program.code, bindings: program.bindings, slots: program.slots, expected: [...expected] })
       } else {
         const nodes = reference.render[name]()
         const material = mesh.material = nodes.material ?? new THREE.NodeMaterial()

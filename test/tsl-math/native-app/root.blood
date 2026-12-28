@@ -1,0 +1,102 @@
+// Runs every compute row of the TSL math table through the native host's wgpu executor and
+// draws the bits of each result float as one RGBA8 pixel. test/tsl-math/native.mjs reads them back.
+namespace tsl_math_native
+
+pub fn root() {}
+
+priv const DISPLAY: str = r#"
+struct Out { @builtin(position) position: vec4f }
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+@group(0) @binding(0) var<storage, read> values: array<f32>;
+@fragment fn fragment(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let index = u32(p.y) * 1024u + u32(p.x);
+  let bits = bitcast<u32>(values[index]);
+  return vec4f(f32(bits & 255u), f32((bits >> 8u) & 255u), f32((bits >> 16u) & 255u), f32((bits >> 24u) & 255u)) / 255.0;
+}"#
+
+// 64 invocations of 4 floats for every row.
+priv const WIDTH: u32 = 1024
+priv const ROW_FLOATS: u64 = 256
+priv fn height() -> u32 {
+    let pixels = tsl_math_test.COMPUTE.len() * ROW_FLOATS
+    ((pixels + WIDTH.to_u64() - 1) / WIDTH.to_u64()).to_u32()
+}
+
+struct Frame { width: u32, height: u32 }
+pub fn Frame.flush(mut frame: Frame, mut output: [u32]) -> u32 {
+    three.gpu.flush(mut output, frame.width, frame.height, frame.width, frame.height)
+}
+pub struct App {
+    renderer: Frame = Frame { width: WIDTH, height: height() }
+    started: bool = false
+}
+
+pub fn start(width: f64, height: f64) -> App { App {} }
+
+fn run() {
+    let rows = tsl_math_test.COMPUTE.len()
+    let bigSize = (WIDTH.to_u64() * height().to_u64() * 4).to_u32()
+    let storage = three.gpu.BufferUsage.STORAGE
+    let copySrc = three.gpu.BufferUsage.COPY_SRC
+    let copyDst = three.gpu.BufferUsage.COPY_DST
+    let compute = three.gpu.ShaderStage.COMPUTE
+    let emptyLayout = three.gpu.createBindGroupLayout([])
+    let emptyGroup = three.gpu.createBindGroup(emptyLayout, [])
+
+    let pipelines: Vec<three.gpu.Pipeline> = []
+    let groups: Vec<three.gpu.BindGroup> = []
+    let results: Vec<three.gpu.Buffer> = []
+    for name in tsl_math_test.COMPUTE {
+        let slots: Vec<u32> = []
+        let key = tsl.build(tsl.Shader { compute: tsl_math_test.compute(name) }, mut slots)
+        let p = tsl.program(key)
+        assert p.error == ""
+        assert p.bindings.len() == 1
+        let module = three.gpu.createShaderModule(p.code)
+        let result = three.gpu.createBuffer(size: 64 * 16, usage: storage | copySrc)
+        let layout = three.gpu.createBindGroupLayout([three.gpu.bufferEntry(0, compute, "storage")])
+        let group = three.gpu.createBindGroup(layout, [three.gpu.BindGroupEntry { binding: 0, resource: result.id }])
+        let pipeline = three.gpu.createComputePipeline([emptyLayout, emptyLayout, emptyLayout, layout], module)
+        pipelines.push(pipeline)
+        groups.push(group)
+        results.push(result)
+    }
+    let big = three.gpu.createBuffer(size: bigSize, usage: storage | copyDst)
+
+    three.gpu.beginComputePass()
+    for i: u64 in 0..rows {
+        three.gpu.setPipeline(pipelines[i])
+        three.gpu.setBindGroup(0, emptyGroup)
+        three.gpu.setBindGroup(1, emptyGroup)
+        three.gpu.setBindGroup(2, emptyGroup)
+        three.gpu.setBindGroup(3, groups[i])
+        three.gpu.dispatchWorkgroups(1)
+    }
+    three.gpu.endPass()
+    for i: u64 in 0..rows {
+        three.gpu.copyBufferToBuffer(results[i], 0, big, (i * 1024).to_u32(), 1024)
+    }
+
+    let module = three.gpu.createShaderModule(DISPLAY)
+    let fragment = three.gpu.ShaderStage.FRAGMENT
+    let layout = three.gpu.createBindGroupLayout([three.gpu.bufferEntry(0, fragment, "read-only-storage")])
+    let group = three.gpu.createBindGroup(layout, [three.gpu.BindGroupEntry { binding: 0, resource: big.id }])
+    let pipeline = three.gpu.createRenderPipeline([layout], [], [], [three.gpu.ColorTargetState { format: "canvas" }],
+        vertex: module, fragment: module)
+    three.gpu.beginRenderPass([three.gpu.ColorAttachment { view: three.gpu.canvasView(), clearValue: [0.0, 0.0, 0.0, 1.0] }])
+    three.gpu.setPipeline(pipeline)
+    three.gpu.setBindGroup(0, group)
+    three.gpu.draw(3)
+    three.gpu.endPass()
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if !app.started {
+        app.started = true
+        run()
+    }
+}
+pub fn resize(mut app: App, width: f64, height: f64) {}
