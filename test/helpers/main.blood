@@ -308,6 +308,100 @@ priv fn wide(mut t: Trace) {
     }
 }
 
+priv fn kinds(mut t: Trace, o: three.Object3D) {
+    flag(mut t, o.isLine())
+    flag(mut t, o.isLineSegments())
+    flag(mut t, o.isLineLoop())
+    flag(mut t, o.isPoints())
+    flag(mut t, o.isSprite())
+    flag(mut t, o.isSkeletonHelper())
+}
+priv fn morphed() -> three.BufferGeometry {
+    let g = zigzag(3)
+    let smile = three.Float32BufferAttribute.new(Vec.filled(9u64, 0.0f32), 3)
+    smile.name = "smile"
+    let targets = Map.new<str, Vec<three.BufferAttribute>>()
+    targets.insert("position", [smile, three.Float32BufferAttribute.new(Vec.filled(9u64, 1.0f32), 3)])
+    g.morphAttributes = targets
+    g
+}
+priv fn drawnColor(helper: three.Object3D) -> f64 {
+    let part = if helper.isMesh() { helper } else { helper.children()[0] }
+    part.material.color.getHex()
+}
+priv fn members(mut t: Trace) {
+    let geometry = zigzag(3)
+    let first = [three.Line.new(geometry), three.LineSegments.new(geometry), three.LineLoop.new(geometry), three.Points.new(geometry)]
+    let empty = [three.Line.new(), three.LineSegments.new(), three.LineLoop.new(), three.Points.new()]
+    for i: u64 in 0..4 {
+        let o = first[i]
+        kinds(mut t, o)
+        flag(mut t, o.geometry() == geometry)
+        number(mut t, o.material.color.getHex())
+        flag(mut t, o.morphTargetInfluences() is .None && o.morphTargetDictionary() is .None)
+        attribute(mut t, empty[i].geometry(), "position")
+        o.geometry = morphed()
+        flag(mut t, o.geometry() == geometry)
+        o.updateMorphTargets()
+        let influences = o.morphTargetInfluences() ?? Vec.new<f64>()
+        let names = o.morphTargetDictionary() ?? Map.new<str, u32>()
+        number(mut t, influences.len().to_f64())
+        number(mut t, influences[0])
+        number(mut t, (names.get_cloned_str("smile") ?? 9).to_f64())
+        number(mut t, (names.get_cloned_str("1") ?? 9).to_f64())
+        let next = if i == 3 { three.PointsMaterial.new(.{ color: 0x123456 }) } else { three.LineBasicMaterial.new(.{ color: 0x123456 }) }
+        o.material = next
+        flag(mut t, o.material() == next)
+        number(mut t, o.material.color.getHex())
+    }
+    let made = three.Line.new(morphed())
+    number(mut t, (made.morphTargetInfluences() ?? Vec.new<f64>()).len().to_f64())
+    let sprite = three.Sprite.new()
+    let look = three.SpriteMaterial.new(.{ color: 0x00ff00 })
+    kinds(mut t, sprite)
+    number(mut t, sprite.center.x)
+    number(mut t, sprite.center.y)
+    sprite.center.set(0.25, 1)
+    number(mut t, sprite.center.x)
+    number(mut t, sprite.center.y)
+    attribute(mut t, sprite.geometry(), "position")
+    attribute(mut t, sprite.geometry(), "uv")
+    flag(mut t, sprite.geometry() == three.Sprite.new().geometry())
+    number(mut t, sprite.material.color.getHex())
+    sprite.material = look
+    flag(mut t, sprite.material() == look)
+    let sun = three.DirectionalLight.new(0x111111)
+    let bulb = three.PointLight.new(0x222222)
+    let sky = three.HemisphereLight.new(0x333333)
+    let spot = three.SpotLight.new(0x444444)
+    let helpers = [three.DirectionalLightHelper.new(sun, 1, 0xff0000), three.PointLightHelper.new(bulb, 1, 0x00ff00), three.HemisphereLightHelper.new(sky, 1, 0x0000ff), three.SpotLightHelper.new(spot, 0xffff00)]
+    let lights = [sun, bulb, sky, spot]
+    for i: u64 in 0..4 {
+        let helper = helpers[i]
+        flag(mut t, helper.light() == lights[i])
+        number(mut t, helper.color.getHex())
+        number(mut t, drawnColor(helper))
+        helper.color = "teal"
+        helper.update()
+        number(mut t, drawnColor(helper))
+    }
+    flag(mut t, helpers[0].lightPlane() == helpers[0].children()[0] && helpers[0].targetLine() == helpers[0].children()[1])
+    flag(mut t, helpers[2].material() == helpers[2].children()[0].material())
+    flag(mut t, helpers[3].cone() == helpers[3].children()[0])
+    let eye = three.PerspectiveCamera.new()
+    let cube = three.Mesh.new(three.BoxGeometry.new(), three.MeshBasicMaterial.new())
+    flag(mut t, three.CameraHelper.new(eye).camera() == eye)
+    let box = three.BoxHelper.new(cube)
+    flag(mut t, if box.object() is .Some(o) { o == cube } else { false })
+    box.setFromObject(sprite)
+    flag(mut t, if box.object() is .Some(o) { o == sprite } else { false })
+    let plane = three.PlaneHelper.new(three.Plane.new(three.Vector3.new(0, 1, 0), 2), 3)
+    number(mut t, plane.size())
+    number(mut t, plane.plane().constant)
+    number(mut t, three.Box3Helper.new(three.Box3.new(three.Vector3.new(0, 1, 2), three.Vector3.new(3, 4, 5))).box().max.z)
+    kinds(mut t, three.SkeletonHelper.new(three.Bone.new()))
+}
+
 @export("sample")
 pub fn sample(mut out: [f64], part: u32) -> u64 {
     let t = Trace { list: Vec.new() }
@@ -318,7 +412,8 @@ pub fn sample(mut out: [f64], part: u32) -> u64 {
     else if part == 4 { lamps(mut t) }
     else if part == 5 { bones(mut t) }
     else if part == 6 { rays(mut t) }
-    else { wide(mut t) }
+    else if part == 7 { wide(mut t) }
+    else { members(mut t) }
     assert t.list.len() <= out.len
     for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
     t.list.len()

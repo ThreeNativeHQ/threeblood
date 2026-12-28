@@ -268,6 +268,70 @@ const programs = {
       for (const o of [segments, line]) hits(caster.intersectObject(o), true)
     }
     assert(found > 5, 'no ray hits a wide line')
+  },
+  members() {
+    const morphed = () => {
+      const g = zigzag(3), smile = new THREE.Float32BufferAttribute(new Array(9).fill(0), 3)
+      smile.name = 'smile'
+      g.morphAttributes.position = [smile, new THREE.Float32BufferAttribute(new Array(9).fill(1), 3)]
+      return g
+    }
+    const kinds = o => { for (const key of ['isLine', 'isLineSegments', 'isLineLoop', 'isPoints', 'isSprite', 'isSkeletonHelper']) flag(o[key]) }
+    const geometry = zigzag(3)
+    const first = [new THREE.Line(geometry), new THREE.LineSegments(geometry), new THREE.LineLoop(geometry), new THREE.Points(geometry)]
+    const empty = [new THREE.Line(), new THREE.LineSegments(), new THREE.LineLoop(), new THREE.Points()]
+    for (const [i, o] of first.entries()) {
+      kinds(o)
+      flag(o.geometry === geometry)
+      number(o.material.color.getHex())
+      flag(o.morphTargetInfluences === undefined && o.morphTargetDictionary === undefined)
+      attribute(empty[i].geometry, 'position')
+      o.geometry = morphed()
+      flag(o.geometry === geometry)
+      o.updateMorphTargets()
+      t.push(o.morphTargetInfluences.length, o.morphTargetInfluences[0], o.morphTargetDictionary.smile, o.morphTargetDictionary['1'])
+      const next = i === 3 ? new THREE.PointsMaterial({ color: 0x123456 }) : new THREE.LineBasicMaterial({ color: 0x123456 })
+      o.material = next
+      flag(o.material === next)
+      number(o.material.color.getHex())
+    }
+    const made = new THREE.Line(morphed())
+    number(made.morphTargetInfluences.length)
+    const sprite = new THREE.Sprite(), look = new THREE.SpriteMaterial({ color: 0x00ff00 })
+    kinds(sprite)
+    t.push(sprite.center.x, sprite.center.y)
+    sprite.center.set(0.25, 1)
+    t.push(sprite.center.x, sprite.center.y)
+    attribute(sprite.geometry, 'position')
+    attribute(sprite.geometry, 'uv')
+    flag(sprite.geometry === new THREE.Sprite().geometry)
+    number(sprite.material.color.getHex())
+    sprite.material = look
+    flag(sprite.material === look)
+    const sun = new THREE.DirectionalLight(0x111111), bulb = new THREE.PointLight(0x222222), sky = new THREE.HemisphereLight(0x333333), spot = new THREE.SpotLight(0x444444)
+    const helpers = [new THREE.DirectionalLightHelper(sun, 1, 0xff0000), new THREE.PointLightHelper(bulb, 1, 0x00ff00), new THREE.HemisphereLightHelper(sky, 1, 0x0000ff), new THREE.SpotLightHelper(spot, 0xffff00)]
+    const lights = [sun, bulb, sky, spot]
+    const drawn = helper => (helper.isMesh ? helper : helper.children[0]).material.color.getHex()
+    for (const [i, helper] of helpers.entries()) {
+      flag(helper.light === lights[i])
+      number(new THREE.Color(helper.color).getHex())
+      number(drawn(helper))
+      helper.color = 'teal'
+      helper.update()
+      number(drawn(helper))
+    }
+    flag(helpers[0].lightPlane === helpers[0].children[0] && helpers[0].targetLine === helpers[0].children[1])
+    flag(helpers[2].material === helpers[2].children[0].material)
+    flag(helpers[3].cone === helpers[3].children[0])
+    const eye = new THREE.PerspectiveCamera(), cube = new THREE.Mesh(new THREE.BoxGeometry())
+    flag(new THREE.CameraHelper(eye).camera === eye)
+    const box = new THREE.BoxHelper(cube)
+    flag(box.object === cube)
+    box.setFromObject(sprite)
+    flag(box.object === sprite)
+    const plane = new THREE.PlaneHelper(new THREE.Plane(V(0, 1, 0), 2), 3)
+    t.push(plane.size, plane.plane.constant, new THREE.Box3Helper(new THREE.Box3(V(0, 1, 2), V(3, 4, 5))).box.max.z)
+    kinds(new THREE.SkeletonHelper(new THREE.Bone()))
   }
 }
 
