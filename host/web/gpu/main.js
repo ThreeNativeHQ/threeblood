@@ -36,7 +36,7 @@ async function start() {
     device.destroy()
   })
 
-  function tick(time) {
+  async function tick(time) {
     if (stopped) return
     try {
       if (resized) wasm.resize(app, innerWidth, innerHeight)
@@ -46,11 +46,12 @@ async function start() {
         words = new Uint32Array(wasm.memory.buffer, output, capacity)
         floats = new Float32Array(wasm.memory.buffer, output, capacity)
       }
-      draw(words, floats, count)
+      // The first lit frame waits for its pipelines. Its uploads live in Wasm memory until then.
+      await draw(words, floats, count)
     } catch (error) {
-      return fail(error)
+      return stopped || fail(error)
     }
-    requestAnimationFrame(tick)
+    if (!stopped) requestAnimationFrame(tick)
   }
   requestAnimationFrame(tick)
 }
