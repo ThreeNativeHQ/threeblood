@@ -19,10 +19,10 @@ pub fn start() -> three.Object3D {
     scene.name = three.MathUtils.generateUUID()
     let second = three.Object3D.new()
     second.name = three.MathUtils.generateUUID()
-    scene.add(move second)
+    scene.add(second)
     let third = three.Object3D.new()
     third.name = three.MathUtils.generateUUID()
-    scene.add(move third)
+    scene.add(third)
     let _ = three.MathUtils.seededRandom(1234567.0)
     scene
 }
@@ -40,7 +40,7 @@ pub fn marker(mut scene: three.Object3D, x: f64) -> f64 {
     std.f64.floor(three.MathUtils.seededRandom() * 200.0)
 }
 `)
-  execFileSync(resolve('tools/web/build'), ['.'], { cwd: dir, stdio: 'ignore' })
+  execFileSync(resolve('tools/web/build'), ['.'], { cwd: dir, stdio: 'inherit' })
   const module = new WebAssembly.Module(readFileSync(join(dir, 'dist/app.wasm')))
   const open = () => bridge(module)
   const drawAt = (engine, x) => {
@@ -103,13 +103,13 @@ pub fn start(width: f64, height: f64) -> App {
     let scene = three.Scene.new()
     let geometry = three.BoxGeometry.new(1.0, 1.0, 1.0)
     let material = three.MeshBasicMaterial.new(color: 0xffffff)
-    scene.add(three.Mesh.new(move geometry, move material))
+    scene.add(three.Mesh.new(geometry, material))
     App { scene, camera, renderer }
 }
 
 pub fn animate(mut app: App, time: f64) {
     let _ = time
-    app.renderer.render(mut app.scene, mut app.camera)
+    app.renderer.render(app.scene, app.camera)
 }
 
 pub fn resize(mut app: App, width: f64, height: f64) {
@@ -119,7 +119,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {
 }
 `)
   const out = join(nativeDir, 'out')
-  execFileSync(resolve('tools/native/build'), [nativeDir, out], { stdio: 'ignore', timeout: 300000 })
+  execFileSync(resolve('tools/native/build'), [nativeDir, out], { stdio: 'inherit', timeout: 300000 })
   const pngs = []
   for (const n of [1, 2]) {
     const png = join(nativeDir, `run${n}.png`)
