@@ -35,6 +35,11 @@ pub struct Intersection {
     normal: Vector3
     // r188 leaves it undefined for a plain Mesh, so a plain Mesh leaves it .None.
     instanceId: Option<u32> = .None
+    // Points and lines carry the index of the hit; points carry the distance to the ray; fat lines
+    // carry the point on the segment as well as the point on the ray.
+    index: u64 = 0
+    distanceToRay: f64 = 0.0
+    pointOnLine: Vector3 = Vector3 {}
 }
 
 pub fn Raycaster.new(origin: Vector3 = Vector3 {}, direction: Vector3 = Vector3 { z: -1.0 }, near: f64 = 0.0, far: f64 = std.f64.INFINITY) -> Raycaster {
@@ -125,7 +130,16 @@ priv fn rayVisit(r: Raycaster, object: Object3D, recursive: bool, mut intersects
 // ---------- raycast of each object kind ----------
 // r188 Object3D.raycast does nothing; Mesh, InstancedMesh, SkinnedMesh and LOD override it.
 pub fn Object3D.raycast(object: Object3D, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
-    if hasState(object, MESH) {
+    if hasState(object, LINE) {
+        rayLine(object, raycaster, mut intersects)
+    } else if hasState(object, POINTS) {
+        rayPoints(object, raycaster, mut intersects)
+    } else if hasState(object, SPRITE) {
+        raySprite(object, raycaster, mut intersects)
+    } else if hasState(object, MESH) {
+        if object.isLineSegments2() {
+            rayWideLine(object, raycaster, mut intersects)
+        } else {
         let materialSide = object.material().side()
         if hasState(object, INSTANCED) {
             // r188 InstancedMesh.raycast raycasts a Mesh with matrixWorld * instanceMatrix per instance.
@@ -139,6 +153,7 @@ pub fn Object3D.raycast(object: Object3D, raycaster: Raycaster, mut intersects: 
                 for k: u64 in before..intersects.len() { intersects[k].instanceId = .Some(id.to_u32()) }
             }
         } else { rayGeometry(object, object.geometry(), object.matrixWorld().get(), raycaster, materialSide, mut intersects) }
+        }
     } else if hasState(object, LEVELS) {
         // r188 LOD.raycast uses the level for the distance from the ray origin to the LOD.
         let levels = object.levels()
@@ -401,4 +416,384 @@ priv fn rayCenterRadius(min: Vector3, max: Vector3, words: [u32], stride: u64, c
         if d > radiusSq { radiusSq = d }
     }
     Sphere { center, radius: std.f64.sqrt(radiusSq) }
+}
+
+
+// ---------- Line, Points, Sprite and fat line raycasts ----------
+priv fn rayEmptyHit(object: Object3D, distance: f64, point: Vector3) -> Intersection {
+    Intersection {
+        distance
+        point
+        object
+        faceIndex: 0
+        face: Face { a: 0, b: 0, c: 0, normal: Vector3 {} }
+        barycoord: Vector3 {}
+        uv: Vector2 {}
+        normal: Vector3 {}
+    }
+}
+
+priv fn rayPositionAt(attribute: BufferAttribute, i: u64) -> Vector3 {
+    let at = i.to_f64()
+    Vector3.new(attribute.getX(at), attribute.getY(at), attribute.getZ(at))
+}
+
+priv fn rayLineSegment(object: Object3D, raycaster: Raycaster, local: Ray, world: Matrix4, localThresholdSq: f64, a: u64, b: u64, index: u64, position: BufferAttribute, mut intersects: Vec<Intersection>) {
+    let start = rayPositionAt(position, a)
+    let end = rayPositionAt(position, b)
+    let pointOnRay = Vector3 {}
+    let pointOnSegment = Vector3 {}
+    let distSq = local.distanceSqToSegment(start, end, mut pointOnRay, mut pointOnSegment)
+    if distSq > localThresholdSq { return }
+    let _ = pointOnRay.applyMatrix4(world)
+    let distance = raycaster.ray.origin.distanceTo(pointOnRay)
+    if distance < raycaster.near || distance > raycaster.far { return }
+    let _ = pointOnSegment.applyMatrix4(world)
+    let hit = rayEmptyHit(object, distance, pointOnSegment)
+    intersects.push(Intersection {
+        distance: hit.distance
+        point: hit.point
+        object
+        faceIndex: 0
+        face: hit.face
+        barycoord: hit.barycoord
+        uv: hit.uv
+        normal: hit.normal
+        index
+        pointOnLine: pointOnSegment
+    })
+}
+
+// r188 Line.raycast: the bounding sphere with the threshold, then the segments of the draw range.
+// LineSegments steps by two, and LineLoop closes its ring with the last segment.
+priv fn rayLine(object: Object3D, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
+    let geometry = object.geometry()
+    let world = object.matrixWorld().get()
+    let threshold = raycaster.params.Line.threshold
+    let sphere = rayGeometrySphere(geometry, false, object)
+    let _ = sphere.applyMatrix4(world)
+    sphere.radius += threshold
+    if !raycaster.ray.intersectsSphere(sphere) { return }
+    let position = geometry.getAttribute("position") ?? return
+    let inverse = world
+    let _ = inverse.invert()
+    let local = raycaster.ray
+    let _ = local.applyMatrix4(inverse)
+    let localThreshold = threshold / world.getMaxScaleOnAxis()
+    let localThresholdSq = localThreshold * localThreshold
+    let step: u64 = if object.isLineSegments() { 2 } else { 1 }
+    let range = geometry.drawRange()
+    let index = geometry.getIndex()
+    let count = if index is .Some(list) { list.count() } else { position.count() }
+    let start = std.f64.max(0.0, range.start)
+    let end = std.f64.min(count, range.start + range.count)
+    let i = start
+    while i + 1.0 < end {
+        let a = if index is .Some(list) { list.getX(i).to_u64() } else { i.to_u64() }
+        let b = if index is .Some(list) { list.getX(i+1.0).to_u64() } else { (i+1.0).to_u64() }
+        rayLineSegment(object, raycaster, local, world, localThresholdSq, a, b, i.to_u64(), position, mut intersects)
+        i += step.to_f64()
+    }
+    if object.isLineLoop() && end > start {
+        let last = end - 1.0
+        let a = if index is .Some(list) { list.getX(last).to_u64() } else { last.to_u64() }
+        let b = if index is .Some(list) { list.getX(start).to_u64() } else { start.to_u64() }
+        rayLineSegment(object, raycaster, local, world, localThresholdSq, a, b, last.to_u64(), position, mut intersects)
+    }
+}
+
+// r188 Points.raycast: one test per point inside the threshold of the local ray.
+priv fn rayPoints(object: Object3D, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
+    let geometry = object.geometry()
+    let world = object.matrixWorld().get()
+    let threshold = raycaster.params.Points.threshold
+    let sphere = rayGeometrySphere(geometry, false, object)
+    let _ = sphere.applyMatrix4(world)
+    sphere.radius += threshold
+    if !raycaster.ray.intersectsSphere(sphere) { return }
+    let position = geometry.getAttribute("position") ?? return
+    let inverse = world
+    let _ = inverse.invert()
+    let local = raycaster.ray
+    let _ = local.applyMatrix4(inverse)
+    let localThreshold = threshold / world.getMaxScaleOnAxis()
+    let localThresholdSq = localThreshold * localThreshold
+    let range = geometry.drawRange()
+    let index = geometry.getIndex()
+    let count = if index is .Some(list) { list.count() } else { position.count() }
+    let start = std.f64.max(0.0, range.start)
+    let end = std.f64.min(count, range.start + range.count)
+    let i = start
+    while i < end {
+        let a = if index is .Some(list) { list.getX(i).to_u64() } else { i.to_u64() }
+        let point = rayPositionAt(position, a)
+        let distSq = local.distanceSqToPoint(point)
+        if distSq < localThresholdSq {
+            let closest = Vector3 {}
+            let _ = local.closestPointToPoint(point, mut closest)
+            let _ = closest.applyMatrix4(world)
+            let distance = raycaster.ray.origin.distanceTo(closest)
+            if distance >= raycaster.near && distance <= raycaster.far {
+                let hit = rayEmptyHit(object, distance, closest)
+                intersects.push(Intersection {
+                    distance: hit.distance
+                    point: hit.point
+                    object
+                    faceIndex: 0
+                    face: hit.face
+                    barycoord: hit.barycoord
+                    uv: hit.uv
+                    normal: hit.normal
+                    index: a
+                    distanceToRay: std.f64.sqrt(distSq)
+                })
+            }
+        }
+        i += 1.0
+    }
+}
+
+priv fn spriteVertex(vertex: Vector3, mvPosition: Vector3, center: Vector2, scale: Vector3, sin: f64, cos: f64, viewWorld: Matrix4, rotated: bool) -> Vector3 {
+    let ax = (vertex.x - center.x + 0.5) * scale.x
+    let ay = (vertex.y - center.y + 0.5) * scale.y
+    let rx = if rotated { cos * ax - sin * ay } else { ax }
+    let ry = if rotated { sin * ax + cos * ay } else { ay }
+    let out = Vector3.new(mvPosition.x + rx, mvPosition.y + ry, mvPosition.z)
+    let _ = out.applyMatrix4(viewWorld)
+    out
+}
+
+// r188 Sprite.raycast: the two triangles of the camera-facing quad in world space.
+priv fn raySprite(object: Object3D, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
+    let camera = raycaster.camera ?? return
+    let world = object.matrixWorld().get()
+    let worldScale = Vector3 {}
+    let _ = worldScale.setFromMatrixScale(world)
+    let viewWorld = camera.matrixWorld().get()
+    let modelView = Matrix4.new()
+    let _ = modelView.multiplyMatrices(camera.matrixWorldInverse().get(), world)
+    let mvPosition = Vector3 {}
+    let _ = mvPosition.setFromMatrixPosition(modelView)
+    let material = object.material()
+    if camera.isPerspectiveCamera() && !material.sizeAttenuation() {
+        let _ = worldScale.multiplyScalar(-mvPosition.z)
+    }
+    let rotation = material.rotation()
+    let sin = if rotation != 0.0 { std.f64.sin(rotation) } else { 0.0 }
+    let cos = if rotation != 0.0 { std.f64.cos(rotation) } else { 1.0 }
+    let centerRef = Object3D.center(object)
+    let center = Vector2.new(centerRef.x(), centerRef.y())
+    let a = spriteVertex(Vector3.new(-0.5, -0.5, 0.0), mvPosition, center, worldScale, sin, cos, viewWorld, rotation != 0.0)
+    let b = spriteVertex(Vector3.new(0.5, -0.5, 0.0), mvPosition, center, worldScale, sin, cos, viewWorld, rotation != 0.0)
+    let c = spriteVertex(Vector3.new(0.5, 0.5, 0.0), mvPosition, center, worldScale, sin, cos, viewWorld, rotation != 0.0)
+    let point = Vector3 {}
+    let first = raycaster.ray.intersectTriangle(a, b, c, false, mut point)
+    let uvA = Vector2.new(0.0, 0.0)
+    let uvB = Vector2.new(1.0, 0.0)
+    let uvC = Vector2.new(1.0, 1.0)
+    let hit = first is .Some(_)
+    if !hit {
+        let b2 = spriteVertex(Vector3.new(-0.5, 0.5, 0.0), mvPosition, center, worldScale, sin, cos, viewWorld, rotation != 0.0)
+        let second = raycaster.ray.intersectTriangle(a, c, b2, false, mut point)
+        if second is .None { return }
+        let bary = Vector3 {}
+        let _ = Triangle.getBarycoord(point, a, c, b2, mut bary)
+        let uv = Vector2.new(uvA.x*bary.x + uvC.x*bary.y + 0.0*bary.z, uvA.y*bary.x + uvC.y*bary.y + 1.0*bary.z)
+        let distance = raycaster.ray.origin.distanceTo(point)
+        if distance < raycaster.near || distance > raycaster.far { return }
+        let base = rayEmptyHit(object, distance, point)
+        intersects.push(Intersection {
+            distance
+            point
+            object
+            faceIndex: 0
+            face: base.face
+            barycoord: bary
+            uv
+            normal: base.normal
+            index: 1
+        })
+        return
+    }
+    let bary = Vector3 {}
+    let _ = Triangle.getBarycoord(point, a, b, c, mut bary)
+    let uv = Vector2.new(uvA.x*bary.x + uvB.x*bary.y + uvC.x*bary.z, uvA.y*bary.x + uvB.y*bary.y + uvC.y*bary.z)
+    let distance = raycaster.ray.origin.distanceTo(point)
+    if distance < raycaster.near || distance > raycaster.far { return }
+    let base = rayEmptyHit(object, distance, point)
+    intersects.push(Intersection {
+        distance
+        point
+        object
+        faceIndex: 0
+        face: base.face
+        barycoord: bary
+        uv
+        normal: base.normal
+        index: 0
+    })
+}
+
+// ---------- LineSegments2 / Line2 raycast (r188 WebGPU addon) ----------
+priv fn wideHalfWidth(camera: Object3D, distance: f64, resX: f64, resY: f64, lineWidth: f64) -> f64 {
+    let clip = Vector4.new(0.0, 0.0, -distance, 1.0)
+    let _ = clip.applyMatrix4(camera.projectionMatrix().get())
+    let _ = clip.multiplyScalar(1.0 / clip.w)
+    clip.x = lineWidth / resX
+    clip.y = lineWidth / resY
+    let _ = clip.applyMatrix4(camera.projectionMatrixInverse().get())
+    let _ = clip.multiplyScalar(1.0 / clip.w)
+    std.f64.abs(std.f64.max(clip.x, clip.y))
+}
+
+priv fn widePushHit(object: Object3D, raycaster: Raycaster, index: u64, point: Vector3, pointOnLine: Vector3, mut intersects: Vec<Intersection>) {
+    let distance = raycaster.ray.origin.distanceTo(point)
+    let hit = rayEmptyHit(object, distance, point)
+    intersects.push(Intersection {
+        distance
+        point
+        object
+        faceIndex: index
+        face: hit.face
+        barycoord: hit.barycoord
+        uv: hit.uv
+        normal: hit.normal
+        index
+        pointOnLine
+    })
+}
+
+priv fn wideRaycastWorldUnits(object: Object3D, geometry: BufferGeometry, raycaster: Raycaster, lineWidth: f64, mut intersects: Vec<Intersection>) {
+    let world = object.matrixWorld().get()
+    let start = geometry.getAttribute("instanceStart") ?? return
+    let finish = geometry.getAttribute("instanceEnd") ?? return
+    let count = std.f64.min(geometry.instanceCount(), start.count())
+    let countU = count.to_u64()
+    let i: u64 = 0
+    while i < countU {
+        let s = rayPositionAt(start, i)
+        let e = rayPositionAt(finish, i)
+        let _ = s.applyMatrix4(world)
+        let _ = e.applyMatrix4(world)
+        let point = Vector3 {}
+        let pointOnLine = Vector3 {}
+        let _ = raycaster.ray.distanceSqToSegment(s, e, mut point, mut pointOnLine)
+        if point.distanceTo(pointOnLine) < lineWidth * 0.5 {
+            widePushHit(object, raycaster, i, point, pointOnLine, mut intersects)
+        }
+        i += 1
+    }
+}
+
+priv fn wideRaycastScreenSpace(object: Object3D, geometry: BufferGeometry, camera: Object3D, raycaster: Raycaster, resX: f64, resY: f64, lineWidth: f64, mut intersects: Vec<Intersection>) {
+    let projection = camera.projectionMatrix().get()
+    let world = object.matrixWorld().get()
+    let startAttr = geometry.getAttribute("instanceStart") ?? return
+    let endAttr = geometry.getAttribute("instanceEnd") ?? return
+    let count = std.f64.min(geometry.instanceCount(), startAttr.count())
+    let countU = count.to_u64()
+    let near = -camera.near()
+    let ssOrigin = Vector4.new(raycaster.ray.origin.x + raycaster.ray.direction.x, raycaster.ray.origin.y + raycaster.ray.direction.y, raycaster.ray.origin.z + raycaster.ray.direction.z, 1.0)
+    let _ = ssOrigin.applyMatrix4(camera.matrixWorldInverse().get())
+    let _ = ssOrigin.applyMatrix4(projection)
+    let _ = ssOrigin.multiplyScalar(1.0 / ssOrigin.w)
+    ssOrigin.x *= resX / 2.0
+    ssOrigin.y *= resY / 2.0
+    ssOrigin.z = 0.0
+    let ssOrigin3 = Vector3.new(ssOrigin.x, ssOrigin.y, 0.0)
+    let mvMatrix = Matrix4.new()
+    let _ = mvMatrix.multiplyMatrices(camera.matrixWorldInverse().get(), world)
+    let i: u64 = 0
+    while i < countU {
+        let s3 = rayPositionAt(startAttr, i)
+        let e3 = rayPositionAt(endAttr, i)
+        let start4 = Vector4.new(s3.x, s3.y, s3.z, 1.0)
+        let end4 = Vector4.new(e3.x, e3.y, e3.z, 1.0)
+        let _ = start4.applyMatrix4(mvMatrix)
+        let _ = end4.applyMatrix4(mvMatrix)
+        if start4.z > near && end4.z > near {
+            i += 1
+            continue
+        }
+        if start4.z > near {
+            let t = (start4.z - near) / (start4.z - end4.z)
+            start4.x += (end4.x - start4.x) * t
+            start4.y += (end4.y - start4.y) * t
+            start4.z += (end4.z - start4.z) * t
+            start4.w += (end4.w - start4.w) * t
+        } else if end4.z > near {
+            let t = (end4.z - near) / (end4.z - start4.z)
+            end4.x += (start4.x - end4.x) * t
+            end4.y += (start4.y - end4.y) * t
+            end4.z += (start4.z - end4.z) * t
+            end4.w += (start4.w - end4.w) * t
+        }
+        let _ = start4.applyMatrix4(projection)
+        let _ = end4.applyMatrix4(projection)
+        let _ = start4.multiplyScalar(1.0 / start4.w)
+        let _ = end4.multiplyScalar(1.0 / end4.w)
+        start4.x *= resX / 2.0
+        start4.y *= resY / 2.0
+        end4.x *= resX / 2.0
+        end4.y *= resY / 2.0
+        let line = Line3.new(Vector3.new(start4.x, start4.y, 0.0), Vector3.new(end4.x, end4.y, 0.0))
+        let param = line.closestPointToPointParameter(ssOrigin3, true)
+        let closest = Vector3 {}
+        let _ = line.at(param, mut closest)
+        let zPos = start4.z + (end4.z - start4.z) * param
+        let inClip = zPos >= -1.0 && zPos <= 1.0
+        let inside = ssOrigin3.distanceTo(closest) < lineWidth * 0.5
+        if inClip && inside {
+            let s = rayPositionAt(startAttr, i)
+            let e = rayPositionAt(endAttr, i)
+            let _ = s.applyMatrix4(world)
+            let _ = e.applyMatrix4(world)
+            let point = Vector3 {}
+            let pointOnLine = Vector3 {}
+            let _ = raycaster.ray.distanceSqToSegment(s, e, mut point, mut pointOnLine)
+            widePushHit(object, raycaster, i, point, pointOnLine, mut intersects)
+        }
+        i += 1
+    }
+}
+
+// r188 LineSegments2.raycast: the bounds of the segments, widened by the line width in world or
+// screen space, then the segments themselves.
+priv fn rayWideLine(object: Object3D, raycaster: Raycaster, mut intersects: Vec<Intersection>) {
+    let geometry = object.geometry()
+    let material = object.material()
+    let worldUnits = material.worldUnits()
+    let cameraOpt = raycaster.camera
+    if !worldUnits && cameraOpt is .None { return }
+    let resX = extra(object).edit { e => e.resX }
+    let resY = extra(object).edit { e => e.resY }
+    if !worldUnits && (resX == 0.0 || resY == 0.0) { return }
+    let lineWidth = material.linewidth()
+    let world = object.matrixWorld().get()
+    let sphere = rayGeometrySphere(geometry, false, object)
+    let _ = sphere.applyMatrix4(world)
+    let margin = if worldUnits { lineWidth * 0.5 } else {
+        let camera = cameraOpt ?? return
+        let distance = std.f64.max(camera.near(), sphere.distanceToPoint(raycaster.ray.origin))
+        wideHalfWidth(camera, distance, resX, resY, lineWidth)
+    }
+    sphere.radius += margin
+    if !raycaster.ray.intersectsSphere(sphere) { return }
+    geometry.computeBoundingBox()
+    let localBox = geometry.boundingBox() ?? return
+    let box = localBox
+    let _ = box.applyMatrix4(world)
+    let boxMargin = if worldUnits { lineWidth * 0.5 } else {
+        let camera = cameraOpt ?? return
+        let distance = std.f64.max(camera.near(), box.distanceToPoint(raycaster.ray.origin))
+        wideHalfWidth(camera, distance, resX, resY, lineWidth)
+    }
+    let _ = box.expandByScalar(boxMargin)
+    if !raycaster.ray.intersectsBox(box) { return }
+    if worldUnits {
+        wideRaycastWorldUnits(object, geometry, raycaster, lineWidth, mut intersects)
+    } else {
+        let camera = cameraOpt ?? return
+        wideRaycastScreenSpace(object, geometry, camera, raycaster, resX, resY, lineWidth, mut intersects)
+    }
 }
