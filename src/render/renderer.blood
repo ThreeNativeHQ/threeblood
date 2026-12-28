@@ -490,6 +490,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     let back = backdropOf(scene)
     let call = 0u32
     let context = tsl.mergedContext(r.contextNode, r.passContext)
+    if hasState(scene, SCENE) { context = tsl.mergedContext(context, std.web.load<tsl.Node>(partOf(scene, SCENE)+200)) }
     let around = tsl.NONE
     cacheRef().edit { c =>
         around = c.useContext(context)
@@ -569,7 +570,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
 
     if draw { drawPasses(mut r, move f, scene, camera, projection, view, position) }
     else {
-        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
+        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | f.lights.bits() | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
         cacheRef().edit { c =>
             let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
             for i: u64 in 0..f.runs.len() { let _ = c.pipeOf(f, i, if i < picture { f.lights.depthState() } else { state }) }
@@ -584,7 +585,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     let reversed = camera.reversedDepth()
     let size = r.area()
     let visible = size[0] != 0 && size[1] != 0
-    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
+    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | f.lights.bits() | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
     runFeeds(mut r, f, state, scene, camera)
     bakeSkies(mut r)
     fillBackdrop(scene)
@@ -607,6 +608,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
         // A nested render has another environment.
         let _ = c.takeSky(scene)
         if state >> V_SKY & SKY_MODES == 1 { c.setSkySource(scene) }
+        c.setLightMaps(f.lights.maps)
         let inverse = projection
         let _ = inverse.invert()
         tsl.cameraProjectionMatrixInverse().setValue(inverse)

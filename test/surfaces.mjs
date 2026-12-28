@@ -13,7 +13,7 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
   'vertexNode', 'object space normalMap', 'tangents', 'another map', 'map goes away', 'mirrored', 'mirrored back side with shadow',
   'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
   'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode',
-  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels']
+  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels', 'MeshSSSNodeMaterial', 'MeshSSSNodeMaterial with a texture', 'volume', 'volume nodes, spot map, rectangle light', 'volume with shadows', 'volume with depthNode', 'fogNode', 'fogNode, transparent, fog off on a wall', 'instanceColor']
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -148,6 +148,17 @@ async function compare(kind) {
     78: () => physical({ transmission: 1, roughness: 0.25, thickness: 0.6 }), 79: () => physical({ transmission: 0.9, roughness: 0.1, ior: 1.3, thickness: 1.5, attenuationColor: 0xff8040, attenuationDistance: 0.8, transmissionMap: t(1), thicknessMap: t(3) }),
     80: () => physical({ transmission: 1, roughness: 0, thickness: 1, dispersion: 6, ior: 1.7 }), 81: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: DoubleSide }),
     85: () => standard({ map: t(20), roughnessMap: t(20), metalnessMap: t(21), aoMap: t(20), emissive: 0x203040, emissiveMap: t(20), metalness: 0.8, roughness: 0.9 }),
+    86: () => nodes('MeshSSSNodeMaterial', () => ({ color: new THREE.Color(0x885544), roughness: 0.4, clearcoat: 0.6, thicknessColorNode: T.vec3(1, 0.4, 0.2) })),
+    87: () => nodes('MeshSSSNodeMaterial', () => ({ map: t(0), roughness: 0.6, thicknessColorNode: T.texture(t(1), T.uv()).rgb, thicknessDistortionNode: T.float(0.3), thicknessAmbientNode: T.float(0.2), thicknessAttenuationNode: T.uv().x, thicknessPowerNode: T.float(3), thicknessScaleNode: T.float(4) })),
+    88: () => nodes('VolumeNodeMaterial', () => ({ scatteringNode: T.Fn(({ positionRay }) => positionRay.x.mul(12).sin().mul(60).add(90)) })),
+    89: () => nodes('VolumeNodeMaterial', () => ({
+      steps: 12, color: new THREE.Color(0xff0000), offsetNode: T.uv().x, scatteringAnisotropyNode: T.float(0.4),
+      scatteringNode: ({ positionRay }) => T.vec3(80, 40, positionRay.y.abs().mul(100)), scatteringEmissiveNode: ({ positionRay }) => T.vec3(8, 2, positionRay.z.mul(9).fract().mul(20))
+    })),
+    90: () => nodes('VolumeNodeMaterial', () => ({ steps: 40, scatteringNode: () => T.float(100) })),
+    91: () => nodes('VolumeNodeMaterial', () => ({ opacity: 0.6, scatteringNode: () => T.float(150), depthNode: T.float(0.982) })),
+    92: () => standard({ map: t(0) }), 93: () => standard({ color: 0xffcc88, transparent: true, opacity: 0.7 }),
+    94: () => nodes('MeshStandardNodeMaterial', () => ({ colorNode: T.instanceColor.mul(0.5).add(0.4) })),
     82: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: THREE.BackSide }), 84: () => physical({ color: 0xc0d0ff, transmission: 0.7, roughness: 0.3, thickness: 0.5, metalness: 0.3, transparent: true, opacity: 0.6, sheen: 0.5, sheenColor: 0xff8080 }),
     83: () => nodes('MeshPhysicalNodeMaterial', () => ({ transmissionNode: T.uv().x, thicknessNode: T.uv().y, attenuationDistanceNode: T.float(0.5), attenuationColorNode: T.vec3(0.4, 0.9, 0.6), dispersionNode: T.float(4), roughnessNode: T.float(0.15) })),
     76: () => nodes('MeshPhongNodeMaterial', () => ({ specularNode: T.vec3(T.uv(), 0.8), shininessNode: T.uv().x.mul(60).add(5), emissiveNode: T.vec3(0, 0.1, 0) })),
@@ -178,9 +189,10 @@ async function compare(kind) {
       if (kind === 42) geometry.setAttribute('uv1', new THREE.Float32BufferAttribute(each(k => [uv.getY(k), uv.getX(k)]), 2))
       if (kind === 37) geometry.setAttribute('color', new THREE.Float32BufferAttribute(each(k => [p.getX(k) + 0.5, p.getY(k) + 0.5, 0.5, p.getY(k) * 0.5 + 0.5]), 4))
       if (kind === 49) geometry.computeTangents()
-      const node = kind === 40 ? new THREE.InstancedMesh(geometry, material, 2) : new Mesh(geometry, material)
-      if (kind === 40) {
+      const node = (kind === 40 || kind === 94) ? new THREE.InstancedMesh(geometry, material, 2) : new Mesh(geometry, material)
+      if ((kind === 40 || kind === 94)) {
         for (let k = 0; k < 2; k++) node.setMatrixAt(k, new THREE.Matrix4().makeTranslation(0, k * 0.8 - 0.4, 0))
+        if (kind === 94) for (let k = 0; k < 2; k++) node.setColorAt(k, new THREE.Color().setRGB(k, 0.5, 1 - k))
         node.scale.setScalar(0.6)
       }
       node.position.set(i * 1.3 - 1.3, i * 0.2 - 0.2, i * -0.5)
@@ -223,6 +235,26 @@ async function compare(kind) {
       floor.receiveShadow = true
       scene.add(floor)
     }
+    if (kind >= 88 && kind < 92) {
+      const spot = new THREE.SpotLight(0x80ffc0, 60, 0, 0.5, 0.4), rect = new THREE.RectAreaLight(0xffffff, 6, 2, 1)
+      spot.position.set(1, 3, 3)
+      rect.position.set(1.5, 1, 2)
+      rect.lookAt(0.6, 0, 0)
+      if (kind === 89) {
+        const { RectAreaLightTexturesLib } = await import('/node_modules/three/examples/jsm/lights/RectAreaLightTexturesLib.js')
+        THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init())
+        spot.map = t(2)
+        scene.add(rect)
+      }
+      scene.add(spot, spot.target)
+      if (kind === 90) {
+        renderer.shadowMap.enabled = spot.castShadow = lamp.castShadow = true
+        spot.shadow.bias = lamp.shadow.bias = -0.002
+        for (const node of list) node.receiveShadow = true
+        const blocks = [[0.7, 1.4, 1.5], [-1.5, 0.6, 1.2]].map(place => { const block = new Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), basic({ color: 0x404040 })); block.position.set(...place); block.castShadow = true; return block })
+        scene.add(...blocks)
+      }
+    }
     if (kind >= 78) {
       const wall = new Mesh(new THREE.PlaneGeometry(7, 5), basic({ map: t(5) }))
       wall.position.z = -2
@@ -230,6 +262,7 @@ async function compare(kind) {
     }
     if (kind === 81) for (const node of list) node.position.x *= 0.5
     if (kind === 19) { const front = new Mesh(new THREE.PlaneGeometry(2, 1), basic({ color: 0x404040 })); front.position.z = 1.5; scene.add(front) }
+    if (kind === 92 || kind === 93) { scene.fogNode = T.fog(T.vec3(0.2, 0.5, T.uv().x), T.rangeFogFactor(3, 6)); if (kind === 93) scene.children.at(-1).material.fog = false }
     if (kind === 46) scene.fog = new THREE.Fog(0x4080c0, 3, 7)
     renderer.setClearColor(0x204060, 1)
     const target = new THREE.RenderTarget(96, 64, { stencilBuffer: kind === 20 })

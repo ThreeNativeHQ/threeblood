@@ -2,7 +2,7 @@
 namespace compute_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, kind: u32, nodes: Vec<tsl.Node>, speed: tsl.Node, target: three.ReadbackBuffer, data: three.StorageBufferAttribute, list: tsl.Node, other: three.WebGPURenderer, first: Vec<u32> = [], frames: u32 = 0 }
+pub struct App { renderer: three.WebGPURenderer, kind: u32, nodes: Vec<tsl.Node>, speed: tsl.Node, target: three.ReadbackBuffer, data: three.StorageBufferAttribute, list: tsl.Node, bones: Vec<three.Object3D>, other: three.WebGPURenderer, first: Vec<u32> = [], frames: u32 = 0 }
 
 fn numbers(count: u32) -> Vec<f32> {
     let out: Vec<f32> = []
@@ -38,14 +38,46 @@ pub fn make(kind: u32) -> u64 {
         let indirect = three.IndirectStorageBufferAttribute.new(grid, 1)
         nodes.push(tsl.compute(tsl.Fn({ _ => let _ = tsl.atomicAdd(count.element(i), 1u32) }).call(), indirect, [4u32]))
     }
+    let bones: Vec<three.Object3D> = []
+    if kind == 7 {
+        let geometry = three.BoxGeometry.new(1.0, 2.0, 1.0)
+        let joints: Vec<f32> = []
+        let weights: Vec<f32> = []
+        for k: u32 in 0..24 {
+            for j in [0.0f32, 1.0, 1.0, 0.0] { joints.push(j) }
+            let w = (k % 5).to_f32()/4.0
+            for x in [w*0.75, 1.0-w, w*0.25, 0.0f32] { weights.push(x) }
+        }
+        geometry.setAttribute("skinIndex", three.Float32BufferAttribute.new(joints, 4.0))
+        geometry.setAttribute("skinWeight", three.Float32BufferAttribute.new(weights, 4.0))
+        let mesh = three.SkinnedMesh.new(geometry, three.MeshBasicMaterial.new())
+        bones = [three.Bone.new(), three.Bone.new()]
+        bones[0].add(bones[1])
+        bones[1].position.y = 0.5
+        mesh.add(bones[0])
+        mesh.position.x = 2.0
+        mesh.updateMatrixWorld(true)
+        mesh.bind(three.Skeleton.new(bones))
+        let place = tsl.storage(data, "vec4")
+        nodes.push(tsl.compute(tsl.Fn({ _ => {
+            let moved = tsl.vec3(0f64).toVar()
+            let same = tsl.computeSkinning(mesh, moved)
+            let _ = place.element(i).assign(tsl.vec4(moved, same.x))
+        } }).call(), 24u32))
+    }
     let target = three.ReadbackBuffer.new(1024)
     target.setName("result")
-    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, nodes, speed, target, data, list, other: three.WebGPURenderer.new() }))
+    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, nodes, speed, target, data, list, bones, other: three.WebGPURenderer.new() }))
 }
 fn dispatch(mut app: App) {
     app.frames += 1
     app.speed.setValue(app.frames.to_f64()*0.125)
     let nodes = app.nodes.clone()
+    if app.kind == 7 {
+        app.bones[0].rotation.z = app.frames.to_f64()*0.01
+        app.bones[1].rotation.x = app.frames.to_f64()*0.02
+        app.bones[0].updateMatrixWorld(true)
+    }
     if app.kind == 3 { app.renderer.compute(nodes[0], [2u32, 2u32]) }
     else if app.kind == 4 {
         // Two dispatches in a frame, and new content in the middle.
