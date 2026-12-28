@@ -37,6 +37,8 @@ priv struct GeometryState {
     instanceCount: f64 = std.f64.INFINITY
     parameters: Option<BoxGeometryParameters> = .None
     shapeParameters: Option<ShapeParameters> = .None
+    geometryOwners: u64 = 1
+    disposed: bool = false
     uuid: str
 }
 
@@ -73,6 +75,8 @@ priv fn newGeometryState() -> GeometryState {
         instanceCount: std.f64.INFINITY,
         parameters: .None,
         shapeParameters: .None,
+        geometryOwners: 1,
+        disposed: false,
         uuid: makeUuid(3),
     }
 }
@@ -968,7 +972,7 @@ priv fn convertIndexedAttribute(attribute: BufferAttribute, index: BufferAttribu
             at += 1
         }
     }
-    let out = makeAttribute(outArray, itemSize, normalized, attribute.isFloat16BufferAttribute())
+    let out = makeAttribute(outArray, itemSize, normalized, attribute.isFloat16BufferAttribute(), false)
     out
 }
 
@@ -1023,15 +1027,18 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let sourceIndex = source.getIndex()
     let newIndex: Option<BufferAttribute> = match sourceIndex {
         .None => .None,
-        .Some(a) => .Some(a.duplicate()),
+        .Some(a) => .Some(ownedDuplicateAttribute(a)),
     }
+    if newIndex is .Some(a) { attrRetain(a) }
     let sourceAttrs = source.attributes()
     let newAttrs: Map<str, BufferAttribute> = Map.new()
     let attrNames = sourceAttrs.keys()
     for i: u64 in 0..attrNames.len() {
         let key = attrNames[i]
         let value = sourceAttrs.get_cloned_str(key) ?? continue
-        newAttrs.insert(key.clone(), value.duplicate())
+        let dupAttr = ownedDuplicateAttribute(value)
+        attrRetain(dupAttr)
+        newAttrs.insert(key.clone(), dupAttr)
     }
     let sourceMorphs = source.morphAttributes()
     let newMorphs: Map<str, Vec<BufferAttribute>> = Map.new()
@@ -1040,7 +1047,11 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         let key = morphNames[i]
         let list = sourceMorphs.get_cloned_str(key) ?? Vec.new()
         let copiedList: Vec<BufferAttribute> = Vec.with_capacity(list.len())
-        for j: u64 in 0..list.len() { copiedList.push(list[j].duplicate()) }
+        for j: u64 in 0..list.len() {
+            let morphAttr = ownedDuplicateAttribute(list[j])
+            attrRetain(morphAttr)
+            copiedList.push(morphAttr)
+        }
         newMorphs.insert(key.clone(), copiedList)
     }
     let morphRelative = source.morphTargetsRelative()
@@ -1059,6 +1070,8 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
     let oldAttrs = g.attributes()
     let oldIndex = g.getIndex()
     let oldMorphs = g.morphAttributes()
+    let oldShape = geomEdit(g) { s => s.shapeParameters.clone() }
+    let sameType = g.type() == source.type()
     let transformed = geomEdit(source) { s => s.transformed }
     let sourceParams = geomEdit(source) { s => paramsCopy(s.parameters) }
     let sourceShape = geomEdit(source) { s => s.shapeParameters.clone() }
@@ -1077,7 +1090,12 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         s.drawRange = DrawRange { start: range.start, count: range.count }
         s.userData = data.clone()
         s.transformed = transformed
-        s.shapeParameters = sourceShape.clone()
+        if sameType {
+            match sourceShape {
+                .Some(sh) => { s.shapeParameters = .Some(sh.clone()) }
+                .None => {}
+            }
+        }
         if s.isInstanced {
             s.instanceCount = geomEdit(source) { src => src.instanceCount }
         }
@@ -1095,6 +1113,10 @@ pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) ->
         let list = oldMorphs.get_cloned_str(oldMorphNames[i]) ?? Vec.new()
         for j: u64 in 0..list.len() { attrRelease(list[j]) }
     }
+    if sameType && sourceShape is .Some(sh) {
+        shapeParametersRetain(sh)
+        if oldShape is .Some(os) { shapeParametersRelease(os) }
+    }
     g
 }
 
@@ -1103,6 +1125,7 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     let copy = BufferGeometry.new()
     let sourceType = g.type()
     let sourceParams = geomEdit(g) { s => paramsCopy(s.parameters) }
+    let sourceShape = geomEdit(g) { s => s.shapeParameters.clone() }
     let _ = copy.copyFrom(g)
     let sourceInstanced = geomEdit(g) { s => s.isInstanced }
     let sourceCount = geomEdit(g) { s => s.instanceCount }
@@ -1111,7 +1134,9 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
         s.isInstanced = sourceInstanced
         if sourceInstanced { s.instanceCount = sourceCount }
         if sourceParams is .Some(_) { s.parameters = paramsCopy(sourceParams) }
+        if sourceShape is .Some(sh) { s.shapeParameters = .Some(sh.clone()) }
     }
+    if sourceShape is .Some(sh) { shapeParametersRetain(sh) }
     copy
 }
 
@@ -1134,11 +1159,46 @@ priv fn geometryAttributeSlots(g: BufferGeometry) -> Vec<BufferAttribute> {
     slots
 }
 
-pub fn BufferGeometry.dispose(g: BufferGeometry) {
+priv fn geometryRetain(g: BufferGeometry) {
+    if g.ptr != 0 { geomEdit(g) { s => s.geometryOwners += 1 } }
+}
+
+priv fn shapeParametersRetain(sp: ShapeParameters) {
+    match sp {
+        .Edges(p) => geometryRetain(p.geometry)
+        .Wireframe(p) => geometryRetain(p.geometry)
+        _ => {}
+    }
+}
+
+priv fn shapeParametersRelease(sp: ShapeParameters) {
+    match sp {
+        .Edges(p) => geometryRelease(p.geometry)
+        .Wireframe(p) => geometryRelease(p.geometry)
+        _ => {}
+    }
+}
+
+priv fn geometryRelease(g: BufferGeometry) {
     if g.ptr == 0 { return }
+    let free = geomEdit(g) { s => {
+        if s.geometryOwners > 0 { s.geometryOwners -= 1 }
+        s.geometryOwners == 0
+    } }
+    if !free { return }
     let slots = geometryAttributeSlots(g)
+    let shape = geomEdit(g) { s => s.shapeParameters.clone() }
     std.web.Ref.free(geomRef(g.ptr))
     for i: u64 in 0..slots.len() { attrRelease(slots[i]) }
+    if shape is .Some(sp) { shapeParametersRelease(sp) }
+}
+
+pub fn BufferGeometry.dispose(g: BufferGeometry) {
+    if g.ptr == 0 { return }
+    let already = geomEdit(g) { s => s.disposed }
+    if already { return }
+    geomEdit(g) { s => s.disposed = true }
+    geometryRelease(g)
 }
 
 // ---- JSON ----

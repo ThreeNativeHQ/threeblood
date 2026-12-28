@@ -525,4 +525,62 @@ run('shared attributes survive dispose', () => {
   assert.equal(out[4], idx.count, 'shared index count')
   assert.equal(out[5], idx.getX(2), 'shared index value')
 })
+
+// ---- round 2: external attribute disposal, plain copy, duplicate and derived source retention ----
+run('dispose generated attribute keeps geometry data', () => {
+  const n = e.disposeGeneratedAttribute(outPtr, OUT)
+  const out = new Float64Array(e.memory.buffer, outPtr, n)
+  const ref = new THREE.SphereGeometry(1, 4, 2)
+  const pos = ref.getAttribute('position'), idx = ref.getIndex()
+  assert.equal(out[0], pos.count, 'position count after dispose')
+  close(out[1], pos.getX(0), 'position x'); close(out[2], pos.getY(0), 'position y'); close(out[3], pos.getZ(0), 'position z')
+  assert.equal(out[4], idx.count, 'index count after dispose')
+  assert.equal(out[5], idx.getX(0), 'index[0] after dispose')
+  assert.equal(out[6], idx.getX(1), 'index[1] after dispose')
+  assert.equal(out[7], idx.getX(2), 'index[2] after dispose')
+})
+run('plain copy from plane JSON', () => {
+  const n = e.plainCopyJSON(outPtr, OUT)
+  assert(n >= 0, 'plainCopyJSON overflow')
+  const parsed = JSON.parse(readText(n))
+  const refBase = new THREE.PlaneGeometry(8, 4, 2, 3)
+  const refPlain = new THREE.BufferGeometry().copy(refBase)
+  const refJson = JSON.parse(JSON.stringify(refPlain.toJSON()))
+  assert.equal(parsed.type, 'BufferGeometry', 'plain copy type')
+  assert.equal(parsed.width, undefined, 'plain copy has no plane width')
+  assert.ok(parsed.data, 'plain copy data')
+  compareJSON(normalizeJSON(parsed), normalizeJSON(refJson), 'plain copy JSON')
+  const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
+  compareLoaded('plain copy JSON', loaded, refPlain)
+})
+for (const [name, id, args, make] of [
+  ['Plane duplicate JSON', 1, [2.5, 3.5, 4, 5], () => new THREE.PlaneGeometry(2.5, 3.5, 4, 5)],
+  ['Lathe duplicate JSON', 10, [3, 0, -0.5, 0.5, 0, 0, 0.5, 6, 0.2, 2], () => new THREE.LatheGeometry([new THREE.Vector2(0, -0.5), new THREE.Vector2(0.5, 0), new THREE.Vector2(0, 0.5)], 6, 0.2, 2)],
+  ['Tube duplicate JSON', 20, [1, 16, 0.5, 6, 0], () => new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0)), 16, 0.5, 6, false)],
+]) {
+  run(name, () => {
+    new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
+    const n = e.duplicateJSON(id, argPtr, args.length, outPtr, OUT)
+    assert(n >= 0, 'duplicateJSON overflow')
+    const parsed = JSON.parse(readText(n))
+    const ref = make().clone()
+    const refJson = JSON.parse(JSON.stringify(ref.toJSON()))
+    compareJSON(normalizeJSON(parsed), normalizeJSON(refJson), name)
+    const loaded = new THREE.ObjectLoader().parseGeometries([parsed], {})[parsed.uuid]
+    compareLoaded(name, loaded, ref)
+  })
+}
+for (const [name, kind, args, make] of [
+  ['Edges JSON after source dispose', 0, [1, 4, 2, 0, PI * 2, 0, PI], () => new THREE.EdgesGeometry(new THREE.SphereGeometry(1, 4, 2), 30)],
+  ['Wireframe JSON after source dispose', 1, [1, 4, 2, 0, PI * 2, 0, PI], () => new THREE.WireframeGeometry(new THREE.SphereGeometry(1, 4, 2))],
+]) {
+  run(name, () => {
+    new Float64Array(e.memory.buffer, argPtr, ARGS).set(args)
+    const n = e.derivedSourceDisposeJSON(kind, 2, argPtr, args.length, outPtr, OUT)
+    assert(n >= 0, 'derivedSourceDisposeJSON overflow')
+    const parsed = JSON.parse(readText(n))
+    const refJson = JSON.parse(JSON.stringify(make().toJSON()))
+    compareJSON(normalizeJSON(parsed), normalizeJSON(refJson), name)
+  })
+}
 console.log(count + ' shape checks passed (attributes against r188, JSON + loader round trips, dispose cycles, shared attributes)')
