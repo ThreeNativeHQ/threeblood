@@ -1006,10 +1006,10 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     }
     assert.equal((await freshModule()).short_values(6), 1, 'short_values with room')
     for (const churn of ['clip_churn', 'skeleton_churn', 'made_tracks', 'json_churn']) {
-      // The first loops can take one more block for the lists of free places.
-      assert.equal(f[churn](2000), 1, churn)
+      // The second call can take one more block. The calls after it do not.
+      for (let i = 0; i < 2; i++) assert.equal(f[churn](2000), 1, churn)
       const start = f.memory.buffer.byteLength
-      assert.equal(f[churn](2000), 1, churn)
+      assert.equal(f[churn](20000), 1, churn)
       assert.equal(f.memory.buffer.byteLength, start, churn + ' keeps memory')
     }
     assert.equal(f.asset_clip_dispose(put(f, mannequinBytes), mannequinBytes.length), 1)
