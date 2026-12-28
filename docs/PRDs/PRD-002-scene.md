@@ -1,32 +1,53 @@
-# PRD-002 — Mutable math and scene traversal in Blood
+# PRD-002 — Scene handles and property syntax
 
 **Status:** IN PROGRESS
-**Priority:** P1 — Scene updates are the first proposed CPU speed gain.  
+**Priority:** P1 — Apps cannot use a cube after `scene.add(cube)`, and five other PRDs wait for scene handles.
 **Complexity:** 9 (HIGH)  
-**Owner:** ThreeBlood engineering  
-**Depends on:** PRD-001
+**Owner:** ThreeBlood engineering
+**Depends on:** PRD-001, PRD-011
+**Lane:** opus. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../api/PRD-002.md)
 
 ## Context
 
 The r188 Object3D implementation exposes mutable objects, matrix flags and recursive calls. A cached transform can be wrong after a direct field write or overridden update.
 
+The present tree owns its nodes. `scene.add(move cube)` consumes the cube, so an app must write `app.scene.children[0].rotation.x`. This breaks [charter](../../CHARTER.md) rule 1. The same tree is only 0.94 to 1.15 times as fast as r188.
+
 ## Solution
 
-Keep one authoritative graph in Blood. Prototype dense storage for traversal with stable identities across growth and reparenting. Reuse traversal buffers. Detect direct mutations without requiring a setter. Compare full traversal against dirty propagation before committing to caching. Preserve double precision until GPU packing.
+Phases 1 and 2 are done on the owned tree. Phase 3 replaces the tree with handles. The [experiments](../../bench/handles/README.md) measured 2.2 to 3.0 times r188 with all nodes moving.
+
+1. **Store.** `Object3D` is a `Copy` handle over packed columns (position, quaternion, scale, local, world, parent, flags) in fixed pages that do not move, on `std.web.root(0)`. A generation number rejects a freed slot. Keep `f64` until GPU packing.
+2. **Order.** Update parents before children in one linear pass. Skip clean ranges. Nodes added in a different order need a cheap re-sort, not a recursive walk.
+3. **Setters.** Every write marks the node dirty. A rotation write updates the quaternion, and the reverse. A direct matrix edit follows `matrixAutoUpdate` as in r188.
+4. **Typed lowering in the build.** Replace `tools/rotation` with `tools/lower`. Run `blood check`, take each rejected place on an engine handle, rewrite it, and repeat:
+   - `cube.position.x = 2.0` → `cube.position().setX(2.0)`, and reads in the same way. Compound assignments evaluate the place once.
+   - The setter of property `name` is `setName`. The tool finds getters and setters in the source, so new types need no table.
+   - `BoxGeometry.new(1, 1, 1)` → float literals where the compiler asks for `f64`.
+   - `v.add(a).multiplyScalar(2)` on value structs → two statements in a block.
+   - `cube.clone()` on a handle → the r188 copy. If the tool cannot know the type, the build fails. It must not return the same handle silently.
+   - App structs with real fields keep their code. Errors keep the line and column of the source file.
+5. **Migration.** Move `src/scene.blood`, animation, cameras, lights, loaders, the renderer and the examples to handles. Keep their pictures the same.
 
 Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Non-Goals
 
 - Browser objects inside scene code and GPU submission.
+- New renderer, animation or camera features. This lane only moves present code to handles.
 
 ## Acceptance Criteria
 
 - [x] AC-1 [local] Seeded operations match the oracle including return identity and numerical tolerances. — proof: `node test/math.mjs` — Evidence: 256 seeded cases × 102 values, including all six Euler orders, receiver views and clone isolation. Direct SDK pair updates passed node test/rotation.mjs. Blood syntax limits are below.
 - [x] AC-2 [local] The scene trace matches r188 for every mutation case in phase 2, including direct matrix edits. — proof: `node test/scene.mjs` — Evidence: 175 values matched r188 for direct edits, forced updates, callback removal, reparenting, layers and nested camera projection and view inverses.
-- [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: see [scene retest](#scene-update-retest-on-2026-12-26).
+- [ ] AC-3 [local] The fully changing 10,000-node fixture reaches 2× throughput. — proof: `node test/scene-speed.mjs` — Evidence: the owned tree reached 1.15×, see [scene retest](#scene-update-retest-on-2026-12-26). Repeat on handles.
 - [x] AC-4 [local] Removed references cannot mutate a replacement. — proof: `node test/scene.mjs` — Evidence: node test/scene.mjs matched r188 when a removed child was mutated after a new insertion at index zero.
-- [ ] AC-5 [local] A 16-node control meets the p95 limit. — proof: `node test/scene-speed.mjs` — Evidence: see [scene retest](#scene-update-retest-on-2026-12-26).
+- [ ] AC-5 [local] A 16-node control updates in less than 1 microsecond at p95. — proof: `node test/scene-speed.mjs` — Evidence: pending on handles.
+- [ ] AC-6 [local] After `scene.add(cube)`, the app moves, rotates, reparents, removes and disposes that same cube through its own variable, and the scene trace matches r188. A stale handle gives a clear error. — proof: `node test/scene.mjs` — Evidence: pending.
+- [ ] AC-7 [local] The r188 property syntax compiles in an app for reads, writes, compound writes, struct fields, `Vec` elements and closures, and an app struct with a real `position` field keeps its meaning. — proof: `node test/lower.mjs` — Evidence: pending.
+- [ ] AC-8 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 002` — Evidence: pending.
+- [ ] AC-9 [local] The cube, render, stress and native pictures do not change. — proof: `for t in cube render instances stress playback crowd native; do node test/$t.mjs; done` — Evidence: pending.
 
 ## Integration Ledger
 
@@ -34,7 +55,9 @@ Apply the [r188 compatibility and measurement rules](README.md).
 |---|---|---|---|
 | Math compatibility | Blood Vector3 and Matrix4 calls | src/math/ | AC-1 |
 | Scene traversal | Scene.updateMatrixWorld → camera projection | src/core/ | AC-2, AC-4 |
-| Transform speed | Blood scene update loop | bench/scene.blood | AC-3, AC-5 |
+| Transform speed | Blood scene update loop | bench/live/ | AC-3, AC-5 |
+| Scene handles | App variable → store → renderer | Replaces the owned tree | AC-6, AC-9 |
+| Property syntax | App source → `tools/lower` → `blood build` | Replaces `tools/rotation` | AC-7 |
 
 ## Execution Phases
 
@@ -54,13 +77,15 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 - [x] Scene traversal passes through Scene.updateMatrixWorld → camera projection — proof: `node test/scene.mjs` — covers AC-2, AC-4.
 
-#### Phase 3: Transform speed
+#### Phase 3: Scene handles
 
 **Status:** IN PROGRESS
-**Files:** bench/scene.blood, test/scene-speed.mjs  
-**Implementation:** Run shallow and deep trees with 1%, 100% and zero mutations. Consume all outputs. Measure inside the frame harness with no object calls through the host.
+**Files this lane owns:** `src/core/object.blood`, `src/core/store.blood`, `src/core/events.blood`, `src/core/layers.blood`, `src/scene.blood`, `src/objects/lod.blood`, `tools/lower/`, `tools/rotation/` (delete), `tools/web/`, `tools/native/build`, `tools/runtime/`, `bench/live/`, `test/scene.mjs`, `test/scene/`, `test/scene-speed.mjs`, `test/lower.mjs`, `test/lower/`, `test/rotation.mjs`. The migration also edits `src/animation/`, `src/cameras/`, `src/core/raycaster.blood`, `src/lights/`, `src/loaders/gltf.blood`, `src/loaders/sample.blood`, `src/materials/`, `src/render/`, `examples/`, `test/crowd/`, `test/playback/` and `test/assets/main.blood`. The lanes that own those start after this PRD merges.
+**Implementation:** Store first, with its speed gate. Then lowering. Then migration. If the store misses 2× at 10,000 moving nodes, redesign once. If it misses again, stop and report `BLOCKED`.
 
-- [ ] Transform speed passes through Blood scene update loop — proof: `node test/scene-speed.mjs` — covers AC-3, AC-5.
+- [ ] The store is at least 2× r188 with 10,000 moving nodes and passes the scene trace — proof: `node test/scene-speed.mjs && node test/scene.mjs` — covers AC-3, AC-5, AC-6.
+- [ ] Apps compile with the r188 property syntax — proof: `node test/lower.mjs` — covers AC-7.
+- [ ] The engine and the examples use handles with the same pictures — proof: `node test/stress.mjs && node test/native.mjs` — covers AC-8, AC-9.
 
 ## Compiler constraints and progress
 
@@ -91,6 +116,8 @@ João chose immediate rotation consistency on 2026-12-26. With ordinary fields, 
 `node test/scene.mjs` passed hierarchy, forced world update, direct matrix edits, child removal and replacement, event snapshots, layers, nested camera projection and attach cases. Listener identity uses a name because Blood function pointers lack equality. The graph transfers ownership on removal. This leaves general JS alias behavior unverified.
 
 ### Transform prototype
+
+The files of this prototype are gone. `bench/handles/` replaces them.
 
 `node test/scene-speed.mjs` compared a dense Wasm transform array to r188 Object3D chains on the i5-7300U, Node 20.19.6, Blood 0.0.23, Clang/LLD 23.1.3. Seven alternating pairs of 120 warmup and 600 timed steps checked initial local and world matrices and per-run translation sums. Fully changing 10,000-node median paired p50 ratios (JS time divided by prototype time) were 9.61 at depth 2 and 7.90 at depth 64. Raw samples are on PR #2.
 

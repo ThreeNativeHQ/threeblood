@@ -1,14 +1,14 @@
-# PRD-007 — Post-v1 native hosts for the same Blood programs
+# PRD-007 — After v1: Windows, macOS, Android and iOS hosts
 
 **Status:** NOT STARTED  
-**Priority:** P2 — Portable applications are the next delivery target after web v1.  
+**Priority:** P3 — v1 covers the browser and Linux. This starts after v1.  
 **Complexity:** 9 (HIGH)  
 **Owner:** ThreeBlood engineering  
 **Depends on:** PRD-006
 
 ## Context
 
-Native is outside v1. The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/targets.md) distinguishes tested platforms, experimental Windows and cross-compiled systems. Compiler output alone does not establish rendering support.
+Linux works since PRD-010: a Rust `wgpu` host runs the same app and draws the same pictures. v1 keeps it equal to the browser. The other systems are after v1. The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/targets.md) distinguishes tested platforms, experimental Windows and cross-compiled systems. Compiler output alone does not establish rendering support.
 
 ## Solution
 
@@ -22,7 +22,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Both apps render natively, accept input and release resources without app edits. — proof: `node test/native-linux.mjs` — Evidence: pending.
+- [ ] AC-1 [local] The cube, arena and stress apps run on Linux, accept input and release resources without app edits. — proof: `node test/native-linux.mjs` — Evidence: the stress app draws the r188 pictures (PRD-010, AC-8). PRD-004 and PRD-017 add the arena and input.
 - [ ] AC-2 [shared · platform CI native-devices] Both unchanged examples pass lifecycle, state and image checks on each supported OS/architecture pair. — proof: `node test/native-devices.mjs` — Evidence: pending.
 - [ ] AC-3 [shared · platform CI native-matrix] Every target has a run verdict or named blocker. — proof: `node test/native-matrix.mjs` — Evidence: pending.
 - [ ] AC-4 [local] Record p50, p95 and peak memory versus same-machine web. — proof: `node test/native-linux.mjs` — Evidence: pending.
@@ -46,7 +46,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 **Status:** NOT STARTED  
 **Files:** host/native/, examples/cube/, test/native-linux.mjs  
-**Implementation:** Use Linux x64 first. Evaluate wgpu-native with Vulkan. Build the identical Blood cube and GLB app with a different target only. Compare state traces and visually review image differences against web.
+**Implementation:** The Linux x64 host uses `wgpu` with Vulkan. Build the identical Blood cube and GLB app with a different target only. Compare state traces and visually review image differences against web.
 
 - [ ] Linux reference passes through Blood app → Linux surface — proof: `node test/native-linux.mjs` — covers AC-1, AC-4.
 

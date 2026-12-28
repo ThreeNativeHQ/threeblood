@@ -26,9 +26,40 @@ pub fn release<T>(ptr: u32) needs { std.Unsafe } {
 // The address of a slice. The host reads it before the next engine call. 64 bits, for native hosts.
 pub fn address<T>(s: [T]) -> u64 = @intrinsic("rt_slice_ptr")
 
-// Shared mutable value behind a clonable handle, like a JavaScript object reference.
+// Raw store memory for handle types. An address stays valid until the host drops the app.
+pub fn cells<T>(count: u64) -> u64 {
+    let ptr = std.rt.cell_alloc_aligned(std.mem.size_of<T>() * count, 64)
+    assert ptr != 0
+    ptr
+}
+@inline(always) pub fn load<T>(ptr: u64) -> T { std.rt.cell_load_at<T>(ptr) }
+@inline(always) pub fn store<T>(ptr: u64, move value: T) { std.rt.cell_store_at<T>(ptr, move value) }
+
+// One root address for each engine store, so constructors need no context argument.
+// Slots: 0 objects, 1 geometry, 2 materials, 3 textures, 4 nodes, 5 gpu, 6 animation, 7 lights. 8 to 15 are free.
+// The table hangs off byte 480 of the thread block. No TLS_* constant of Blood 0.0.23 uses that byte.
+priv fn rt_tls_addr<T>() -> u64 = @intrinsic("rt_tls_addr");
+priv fn rt_load_u64(base: u64, off: u64) -> u64 = @intrinsic("rt_load_u64");
+priv fn rt_store_u64(base: u64, off: u64, value: u64) = @intrinsic("rt_store_u64");
+pub fn root(slot: u64) -> u64 {
+    let table = rt_load_u64(rt_tls_addr<std.rt.RtTls>(), 480)
+    if table == 0 { 0 } else { rt_load_u64(table, slot * 8) }
+}
+pub fn setRoot(slot: u64, ptr: u64) {
+    assert slot < 16
+    let tls = rt_tls_addr<std.rt.RtTls>()
+    let table = rt_load_u64(tls, 480)
+    if table == 0 {
+        table = cells<u64>(16)
+        for i: u64 in 0..16 { rt_store_u64(table, i * 8, 0) }
+        rt_store_u64(tls, 480, table)
+    }
+    rt_store_u64(table, slot * 8, ptr)
+}
+
+// Shared mutable value behind a Copy handle, like a JavaScript object reference.
 // It lives until free, so three.js dispose() rules apply. Do not nest edits of one value.
-pub struct Ref<T> { priv ptr: u64 = 0 }
+@derive(Copy) pub struct Ref<T> { priv ptr: u64 = 0 }
 pub fn Ref.new<T>(move value: T) -> Ref<T> {
     let ptr = std.rt.cell_alloc_aligned(std.mem.size_of<T>(), std.mem.align_of<T>())
     assert ptr != 0

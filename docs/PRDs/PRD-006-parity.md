@@ -1,67 +1,64 @@
-# PRD-006 — Expand WebGPU compatibility after v1
+# PRD-006 — Add-ons, audio and the v1 release check
 
-**Status:** NOT STARTED  
-**Priority:** P2 — A partial implementation must be distinguishable from applicable r188 WebGPU parity.  
-**Complexity:** 9 (HIGH)  
-**Owner:** ThreeBlood engineering  
-**Depends on:** PRD-004, PRD-005
+**Status:** NOT STARTED
+**Priority:** P2 — v1 ends when the whole work list and the release build pass.
+**Complexity:** 6 (MEDIUM)
+**Owner:** ThreeBlood engineering
+**Depends on:** PRD-004, PRD-010, PRD-016, PRD-017, PRD-018, PRD-019, PRD-020, PRD-021, PRD-022, PRD-023
+**Lane:** leanpi. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../api/PRD-006.md)
 
 ## Context
 
-The add-ons barrel does not cover every subpath. TTFLoader imports remote opentype.js in r188. JS prototype patches, DOM nodes and browser permissions have no automatic Blood equivalent.
+The other PRDs cover core classes and the most used add-ons. A few loaders, geometries, utilities and the audio classes are left. No check proves that a new user can build a project from a clean machine.
 
 ## Solution
 
-Finish remaining core and add-on coverage by behavior. Exclude WebGL-only APIs and alternate renderers. Provide Blood types for browser resources and event targets. Supply required browser interactions through the packaged host. Map callbacks and customization points to Blood functions or typed hooks. Treat syntax translations separately from missing functionality. No silent stubs, CDN runtime dependencies or requirement for application JS.
+- Port the add-ons of the work list from `node_modules/three/examples/jsm/`, most used first.
+- Audio goes through one more host module: the browser uses Web Audio, the native host uses one Rust audio crate.
+- The release check copies the SDK into an empty folder, builds the cube, the arena and the stress scene for the web and for Linux, and runs them.
+- `docs/api/differences.md` lists every signature difference and every skipped member with its reason. `tools/api-status.mjs` generates it.
 
-Apply the [r188 compatibility and measurement rules](README.md).
+**Files this lane owns:** `src/addons/`, `src/audio/`, `host/web/audio.js`, `host/native/src/audio.rs`, `test/addons.mjs`, `test/addons/`, `test/release.mjs`
 
 ## Non-Goals
 
-- Native release and automatic tracking of later Three.js revisions.
+- Add-ons that fewer than three WebGPU examples use.
+- Safari, Android and XR devices. PRD-007 has them.
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Each applicable path maps to a tested Blood consumer. — proof: `node test/addons.mjs` — Evidence: pending.
-- [ ] AC-2 [local] All non-device cases pass with zero missing behavior. — proof: `node test/release.mjs` — Evidence: pending.
-- [ ] AC-3 [shared · engineering CI web-devices] Every required case within the WebGPU scope matches the same-device reference. — proof: `node test/web-devices.mjs` — Evidence: pending.
-- [ ] AC-4 [local] OrbitControls receives queued input and a postprocessing chain matches the reference. — proof: `node test/addons.mjs` — Evidence: pending.
-- [ ] AC-5 [local] List every syntax translation. — proof: `node test/release.mjs` — Evidence: pending.
-
-## Blocked on
-
-- AC-3 requires Safari, Android and XR device access. Engineering supplies web-devices results in this PRD. Keep device qualification open while required cases lack proof.
+- [ ] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 006` — Evidence: pending.
+- [ ] AC-2 [local] Each add-on gives the r188 data or picture for its fixture. — proof: `node test/addons.mjs` — Evidence: pending.
+- [ ] AC-3 [local] Audio nodes get the same gain, position and play state as r188. — proof: `node test/addons.mjs` — Evidence: pending.
+- [ ] AC-4 [local] A clean folder builds and runs the three example apps for the web and for Linux. — proof: `node test/release.mjs` — Evidence: pending.
+- [ ] AC-5 [local] The status chart has no gray or amber cell in v1, and the differences page lists each exception. — proof: `node tools/api-status.mjs --check && node test/release.mjs` — Evidence: pending.
 
 ## Integration Ledger
 
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
-| Add-on parity | Blood add-on imports → browser output | src/addons/ | AC-1, AC-4 |
-| Release candidate | clean Blood project → static browser app | tools/web/ | AC-2, AC-5 |
-| Device coverage | installed browsers → Blood examples | test/platforms/ | AC-3 |
+| Release | Clean Blood project → web and Linux apps | New | AC-4 |
 
 ## Execution Phases
 
-#### Phase 1: Add-on parity
+#### Phase 1: Add-ons
 
-**Status:** NOT STARTED  
-**Files:** src/addons/, assets/, api/r188/, test/addons.mjs  
-**Implementation:** Missing aliases fail. Resolve the barrel and wildcards in a browser reference harness. Cover controls, loaders, exporters, WebGPU postprocessing and utilities. Reuse fixtures across aliases. Verify font assets, optional dependencies and licenses.
+**Status:** NOT STARTED
+**Implementation:** Loaders, geometries, utilities, pipelines.
 
-- [ ] Add-on parity passes through Blood add-on imports → browser output — proof: `node test/addons.mjs` — covers AC-1, AC-4.
+- [ ] Add-ons match r188 — proof: `node test/addons.mjs` — covers AC-1, AC-2.
 
-#### Phase 2: Release candidate
+#### Phase 2: Audio
 
-**Status:** NOT STARTED  
-**Files:** tools/web/, examples/, api/r188/, test/release.mjs  
-**Implementation:** A removed export or extra hot-loop crossing fails the release check. Compile examples in a fresh environment without Node. Audit distribution for runtime dependencies. Run the pinned suite from a static origin in Chrome and Firefox. Include synchronous readbacks, cold start and streaming exceptions in the cost report.
+**Status:** NOT STARTED
+**Implementation:** Listener, audio, positional audio, analyser.
 
-- [ ] Release candidate passes through clean Blood project → static browser app — proof: `node test/release.mjs` — covers AC-2, AC-5.
+- [ ] Audio state matches r188 — proof: `node test/addons.mjs` — covers AC-3.
 
-#### Phase 3: Device coverage
+#### Phase 3: Release
 
-**Status:** NOT STARTED  
-**Files:** test/platforms/, test/web-devices.mjs  
-**Implementation:** Record versioned visual and performance verdicts. Run Safari on macOS and iOS, Chrome on Android and an XR session on supported hardware. Include audio permission, touch, background resume and WebGPU availability. Record platform-specific limits against r188.
+**Status:** NOT STARTED
+**Implementation:** Clean builds and the final status.
 
-- [ ] Device coverage passes through installed browsers → Blood examples — proof: `node test/web-devices.mjs` — covers AC-3.
+- [ ] The release check passes — proof: `node test/release.mjs` — covers AC-4, AC-5.
