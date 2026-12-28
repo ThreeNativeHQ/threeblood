@@ -419,9 +419,13 @@ pub fn Texture.upload(t: Texture) -> three.gpu.Texture { three.gpu.Texture { id:
 // The view for texture_2d, texture_cube, texture_2d_array or texture_3d bindings.
 pub fn Texture.view(t: Texture) -> three.gpu.TextureView { three.gpu.TextureView { id: resolve(t).view } }
 
+// r188 copyTextureToTexture takes a Box2 or a Box3, and a Vector2 or a Vector3. The build step picks the variant.
+pub enum CopyRegion { Flat { box: Box2 }, Deep { box: Box3 } }
+pub enum CopyPosition { Flat { point: Vector2 }, Deep { point: Vector3 } }
+
 // r188 gives each texture its size through the upload, so the copy reads the GPU sizes. A texture that has no pixels yet has the
 // shared default texture on the GPU, and a copy leaves that one out.
-priv fn copyTexture(src: Texture, dst: Texture, srcRegion: Option<Box3>, dstPosition: Option<Vector3>, srcLevel: u32, dstLevel: u32) {
+priv fn copyTexture(src: Texture, dst: Texture, srcRegion: Option<CopyRegion>, dstPosition: Option<CopyPosition>, srcLevel: u32, dstLevel: u32) {
     let source = resolve(src)
     let target = resolve(dst)
     let a = getSlot(src)
@@ -430,13 +434,23 @@ priv fn copyTexture(src: Texture, dst: Texture, srcRegion: Option<Box3>, dstPosi
     if target.texture != b.gpuTexture && target.texture != b.externalTexture { return }
     let from = three.gpu.TexelCopyTextureInfo { texture: three.gpu.Texture { id: source.texture }, mipLevel: srcLevel }
     let size = three.gpu.Extent3D { width: src.image().width() >> srcLevel, height: src.image().height() >> srcLevel }
-    if srcRegion is .Some(r) {
+    if srcRegion is .Some(part) {
+        let r = match part {
+            .Flat { box } => Box3.new(Vector3.new(box.min.x, box.min.y, 0.0), Vector3.new(box.max.x, box.max.y, 1.0))
+            .Deep { box } => box
+        }
         from.x = r.min.x.to_u32(); from.y = r.min.y.to_u32(); from.z = r.min.z.to_u32()
         size.width = (r.max.x - r.min.x).to_u32()
         size.height = (r.max.y - r.min.y).to_u32()
         size.depthOrArrayLayers = (r.max.z - r.min.z).to_u32()
     }
-    let place = dstPosition ?? Vector3 {}
+    let place = Vector3 {}
+    if dstPosition is .Some(position) {
+        place = match position {
+            .Flat { point } => Vector3.new(point.x, point.y, 0.0)
+            .Deep { point } => point
+        }
+    }
     three.gpu.copyTextureToTexture(from, three.gpu.TexelCopyTextureInfo { texture: three.gpu.Texture { id: target.texture },
         mipLevel: dstLevel, x: place.x.to_u32(), y: place.y.to_u32(), z: place.z.to_u32() }, size)
     if dstLevel == 0 && b.gpuLevels > 1 && b.flags & F_GENERATE_MIPMAPS != 0 && b.flags & F_MIPMAPS_AUTO != 0 && dst.mipmaps().len() == 0 {

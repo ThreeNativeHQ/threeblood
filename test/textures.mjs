@@ -276,6 +276,7 @@ function reference(page) {
         const small = apply(new THREE.DataTexture(window.pattern(64, 64, 4), 64, 64))
         renderer.copyTextureToTexture(small, texture)
         renderer.copyTextureToTexture(small, texture, new THREE.Box3(new THREE.Vector3(8, 16, 0), new THREE.Vector3(56, 40, 1)), new THREE.Vector3(100, 150, 0))
+        renderer.copyTextureToTexture(small, texture, new THREE.Box2(new THREE.Vector2(4, 6), new THREE.Vector2(36, 30)), new THREE.Vector2(180, 40))
       } else if (spec.source === 'integer') {
         const data = Uint32Array.from({ length: 15 * spec.channels }, (_, i) => (i * 47 + 30) & 255)
         texture = apply(new THREE.DataTexture(data, 3, 5, spec.channels === 1 ? THREE.RedIntegerFormat : THREE.RGIntegerFormat, THREE.UnsignedIntType))
