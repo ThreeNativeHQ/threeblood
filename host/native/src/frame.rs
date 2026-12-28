@@ -35,7 +35,7 @@ fn usage(which: usize) -> wgpu::BufferUsages {
 }
 
 // The canvas compositor expects alpha premultiplication after encoding.
-fn premultiplied(c: f32, alpha: f32) -> f32 {
+pub fn premultiplied(c: f32, alpha: f32) -> f32 {
     let encoded = alpha
         * if c <= 0.0031308 {
             c * 12.92
@@ -426,14 +426,6 @@ impl LitRenderer {
             timestamp_receiver,
             gpu_times: Vec::new(),
         })
-    }
-
-    pub fn device(&self) -> &wgpu::Device {
-        &self.device
-    }
-
-    pub fn queue(&self) -> &wgpu::Queue {
-        &self.queue
     }
 
     pub fn frame_index(&self) -> u64 {

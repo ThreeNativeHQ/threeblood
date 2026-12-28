@@ -82,10 +82,23 @@ pub fn EulerRef.set(e: EulerRef, x: f64, y: f64, z: f64, order: str = "") -> Eul
 @inline(always) priv fn QuaternionRef.ready(q: QuaternionRef) {
     if get32(q.flags) & QUATERNION_OLD != 0 { readQuaternionOf(q) }
 }
+@inline(always) priv fn signed(value: f64, plus: u32) -> f64 { if plus != 0 { value } else { -value } }
 @inline(never) priv fn readQuaternionOf(q: QuaternionRef) {
-    let value = Quaternion {}
-    fromRotation(loadEuler(q.euler, q.order), mut value)
-    std.web.store<Quaternion>(q.at, value)
+    // Quaternion.setFromEuler of r188 without a comparison of the order name. The masks name the orders with a plus.
+    let half = std.web.load<f64>(q.euler) * 0.5
+    let cx = if half == 0.0 { 1.0 } else { std.f64.cos(half) }
+    let sx = if half == 0.0 { half } else { std.f64.sin(half) }
+    half = std.web.load<f64>(q.euler+8) * 0.5
+    let cy = if half == 0.0 { 1.0 } else { std.f64.cos(half) }
+    let sy = if half == 0.0 { half } else { std.f64.sin(half) }
+    half = std.web.load<f64>(q.euler+16) * 0.5
+    let cz = if half == 0.0 { 1.0 } else { std.f64.cos(half) }
+    let sz = if half == 0.0 { half } else { std.f64.sin(half) }
+    let order = 1u32 << get32(q.order)
+    put(q.at, sx*cy*cz + signed(cx*sy*sz, order & 19))
+    put(q.at+8, cx*sy*cz + signed(sx*cy*sz, order & 38))
+    put(q.at+16, cx*cy*sz + signed(sx*sy*cz, order & 13))
+    put(q.at+24, cx*cy*cz + signed(sx*sy*sz, order & 56))
     put32(q.flags, get32(q.flags) & ~QUATERNION_OLD)
 }
 @inline(always) @overflow(wrap) priv fn QuaternionRef.write(q: QuaternionRef, offset: u64, value: f64) {

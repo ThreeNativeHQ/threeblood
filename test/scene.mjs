@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as THREE from 'three'
 import { named } from '../host/web/gpu/trap.js'
-const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, PerspectiveCamera, Vector3, Quaternion, Matrix4, Euler } = THREE
+const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, PerspectiveCamera, Vector3, Quaternion, Matrix4, Euler, EventDispatcher } = THREE
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-scene-'))
 let module
@@ -157,6 +157,11 @@ const programs = {
     o.translateY(2).translateZ(3)
     vector(o.position)
     o.scale.set(1, 2, 0.5)
+    const flat = new Matrix4()
+    flat.elements[0] = 0
+    flat.decompose(turned.position, turned.quaternion, turned.scale)
+    turn(turned.quaternion)
+    vector(turned.scale)
     const v = new Vector3(1, 2, 3)
     o.localToWorld(v)
     vector(v)
@@ -251,6 +256,13 @@ const programs = {
   },
   copies() {
     const source = new Object3D(), child = new Object3D()
+    for (const order of ['XYZ', 'YZX', 'ZXY', 'XZY', 'YXZ', 'ZYX']) {
+      child.rotation.set(0.4, -0.7, 1.1, order)
+      turn(child.quaternion)
+      child.rotation.set(0, 0.5, 0, order)
+      turn(child.quaternion)
+    }
+    child.rotation.set(0, 0, 0, 'XYZ')
     source.add(child)
     child.position.x = 4
     source.name = 'source'
@@ -331,7 +343,7 @@ const programs = {
     parent.attach(child)
     child.dispose()
     number(child.renderOrder)
-    const dispatcher = new Object3D()
+    const dispatcher = Object.assign(new EventDispatcher(), { position: new Vector3() })
     flag(dispatcher.hasEventListener('start', onNext))
     dispatcher.addEventListener('start', onNext)
     flag(dispatcher.hasEventListener('start', onNext))
