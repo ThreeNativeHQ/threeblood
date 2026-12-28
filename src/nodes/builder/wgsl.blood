@@ -430,6 +430,14 @@ priv fn Graph.constant_text(g: Graph, mut b: Builder, row: Row, want: u32) -> st
         if !(std.f64.abs(g.values[at + i]) <= 3.4028234663852886e38) { b.fail("${type_name(row.type)}(): a constant is not a finite number"); return "0.0" }
     }
     let c = component(row.type)
+    let to = if n == 1 && want != 0 && shape(want) == 1 && c != 3 { component(want) } else { c }
+    for i: u64 in 0..n {
+        let x = std.f64.trunc(g.values[at + i])
+        if to == 1 && (x < -2147483648.0 || x > 2147483647.0) || to == 2 && x > 4294967295.0 {
+            b.fail("${type_name(vector(to, 1))}(): the constant $x is too large")
+            return "0"
+        }
+    }
     if n == 1 {
         let x = if c == 1 { std.f64.trunc(g.values[at]) } else if c == 2 { std.f64.max(std.f64.trunc(g.values[at]), 0.0) } else { g.values[at] }
         // A number goes out in the type that its reader wants.
@@ -446,6 +454,41 @@ priv fn Graph.constant_text(g: Graph, mut b: Builder, row: Row, want: u32) -> st
     format(text, row.type, want)
 }
 
+// True for an operation that has no `let` in these braces yet.
+priv fn Graph.waits(g: Graph, b: Builder, s: Scope, node: u32) -> bool {
+    let n = b.same[g.number(node)].to_u64()
+    let row = g.rows[b.ids[n].to_u64()]
+    row.op is .Operator | .Math | .Join | .Array | .Struct | .Convert | .Texture | .Select && row.flags & ASSIGNED == 0 && !s.has(n)
+}
+// Writes the operands of an operation in reading order with its own stack: a long chain would overflow the Wasm stack.
+priv fn Graph.settle(g: Graph, mut b: Builder, mut s: Scope, root: u32) {
+    let stack: Vec<u32> = [root]
+    while stack.len() > 0 {
+        let top = stack[stack.len() - 1]
+        let row = g.rows[b.ids[b.same[g.number(top)].to_u64()].to_u64()]
+        // A `select` always reads its condition, and then one branch.
+        let reads = if row.op == Op.Select { 1 } else { row.reads() }
+        let operands: Vec<u32> = []
+        if reads & 1 != 0 { operands.push(row.a) }
+        if reads & 2 != 0 { operands.push(row.b) }
+        if reads & 4 != 0 { operands.push(row.c) }
+        if reads & 8 != 0 { operands.push(row.d) }
+        if reads & 16 != 0 { for i: u32 in 0..row.c { operands.push(g.links[(row.b + i).to_u64()]) } }
+        let next: u32 = 0
+        for operand in operands {
+            let child = operand
+            while child != 0 && g.rows[child.to_u64()].op == Op.Split { child = g.rows[child.to_u64()].a }
+            if child == 0 { continue }
+            if g.waits(b, s, child) { next = child; break }
+            // Code of a call or a branch can change what the next operands read.
+            if g.rows[child.to_u64()].op is .Flow | .Call | .Varying | .Element | .Member { break }
+        }
+        if next != 0 { stack.push(next); continue }
+        let _ = stack.pop() ?? 0
+        if stack.len() > 0 { let _ = g.expression(mut b, mut s, top, 0) }
+    }
+}
+
 // The text of a node in the wanted type. Work goes to `s` as one `let` for each operation.
 priv fn Graph.expression(g: Graph, mut b: Builder, mut s: Scope, node: u32, want: u32) -> str {
     let n = b.same[g.number(node)].to_u64()
@@ -454,6 +497,7 @@ priv fn Graph.expression(g: Graph, mut b: Builder, mut s: Scope, node: u32, want
     let id = b.ids[n]
     let row = g.rows[id.to_u64()]
     if row.op == Op.Const && row.flags & ASSIGNED == 0 { return g.constant_text(mut b, row, want) }
+    if g.waits(b, s, node) { g.settle(mut b, mut s, node) }
     let text = if s.has(n) && row.op != Op.Flow { "t$n" } else if row.op == Op.Var || row.flags & ASSIGNED != 0 {
         if !s.ready[n] {
             if s.function != 0 { b.fail("a function with a layout reads a variable of its caller. Pass it as an input") }
@@ -795,32 +839,34 @@ priv fn Graph.statement_text(g: Graph, mut b: Builder, mut s: Scope, id: u32) {
 
 // ---------- functions and stages ----------
 // The variables outside of every Fn that `id` reads, in the order of their creation.
-priv fn Graph.roots(g: Graph, id: u32, stage: u32, mut seen: Vec<bool>, mut out: Vec<u32>) {
-    let n = g.number(id)
-    if n == 0 || seen[n] { return }
-    seen[n] = true
-    let row = g.rows[id.to_u64()]
-    // The vertex stage computes what is behind a varying.
-    if stage == FRAGMENT && row.op == Op.Varying { return }
-    let reads = row.reads()
-    if reads & 1 != 0 && row.op != Op.Call { g.roots(row.a, stage, mut seen, mut out) }
-    if reads & 2 != 0 { g.roots(row.b, stage, mut seen, mut out) }
-    if reads & 4 != 0 { g.roots(row.c, stage, mut seen, mut out) }
-    if reads & 8 != 0 { g.roots(row.d, stage, mut seen, mut out) }
-    if reads & 16 != 0 { for i: u32 in 0..row.c { g.roots(g.links[(row.b + i).to_u64()], stage, mut seen, mut out) } }
-    if row.op == Op.Block {
-        let s = row.a
-        while s != 0 { g.roots(s, stage, mut seen, mut out); s = g.rows[s.to_u64()].next }
+priv fn Graph.roots(g: Graph, root: u32, stage: u32, mut seen: Vec<bool>, mut out: Vec<u32>) {
+    let stack: Vec<u32> = [root]
+    while stack.len() > 0 {
+        let id = stack.pop() ?? 0
+        let n = g.number(id)
+        if n == 0 || seen[n] { continue }
+        seen[n] = true
+        let row = g.rows[id.to_u64()]
+        // The vertex stage computes what is behind a varying.
+        if stage == FRAGMENT && row.op == Op.Varying { continue }
+        let reads = row.reads()
+        if reads & 1 != 0 && row.op != Op.Call { stack.push(row.a) }
+        if reads & 2 != 0 { stack.push(row.b) }
+        if reads & 4 != 0 { stack.push(row.c) }
+        if reads & 8 != 0 { stack.push(row.d) }
+        if reads & 16 != 0 { for i: u32 in 0..row.c { stack.push(g.links[(row.b + i).to_u64()]) } }
+        if row.op == Op.Block {
+            let s = row.a
+            while s != 0 { stack.push(s); s = g.rows[s.to_u64()].next }
+        }
+        if row.op == Op.Assign {
+            let base = row.a
+            while g.rows[base.to_u64()].op is .Split | .Element | .Member { base = g.rows[base.to_u64()].a }
+            if g.rows[base.to_u64()].op is .Varying | .Property { out.push(base) }
+        }
+        if row.op == Op.Property && row.b != 0 { out.push(id) }
+        if row.block == 0 && (row.op == Op.Var || row.op != Op.Param && row.flags & ASSIGNED != 0) { out.push(id) }
     }
-    if row.op == Op.Assign {
-        let base = row.a
-        while g.rows[base.to_u64()].op is .Split | .Element | .Member { base = g.rows[base.to_u64()].a }
-        if g.rows[base.to_u64()].op == Op.Varying { out.push(base) }
-        if g.rows[base.to_u64()].op == Op.Property { out.push(base) }
-    }
-    if row.op == Op.Property && row.b != 0 { out.push(id) }
-    let holds = row.op == Op.Var || row.op != Op.Param && row.flags & ASSIGNED != 0
-    if row.block == 0 && holds { out.push(id) }
 }
 priv fn Graph.prelude(g: Graph, mut b: Builder, mut s: Scope, outputs: [u32], block: u32) {
     let seen = Vec.filled<bool>(b.ids.len(), false)
@@ -1027,8 +1073,8 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
 priv fn word(type: u32, x: f64) -> u32 {
     match component(type) {
         0 => x.to_f32().to_bits()
-        1 => x.to_i32().to_u32()
-        2 => x.to_u32()
+        // As a JavaScript typed array: a number outside of the range wraps.
+        1 | 2 => (x.to_i64().to_u64() & 0xffffffff).to_u32()
         _ => if x != 0.0 { 1 } else { 0 }
     }
 }

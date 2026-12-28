@@ -123,10 +123,11 @@ pub fn SwitchStack.Default<R>(s: SwitchStack, method: () -> R from { method }) {
 
 // The object form of a loop: Loop({ start, end, type, condition, update }) in r188.
 pub struct LoopRange {
-    start: Node = ZERO
+    // Without `start` the loop goes up from 0. Without `end` it goes down from start - 1 to 0.
+    start: Node = NONE
     end: Node = NONE
     type: str = "int"
-    // "<", "<=", ">" or ">=". r188 counts down when both limits are numbers and start is the larger one.
+    // "<", "<=", ">", ">=", "==" or "!=". Empty: down when both limits are constants and start is the larger one.
     condition: str = ""
     update: Node = NONE
 }
@@ -139,14 +140,46 @@ impl IntoLoop for i64 { fn range(v: i64) -> LoopRange { LoopRange { end: v.node(
 impl IntoLoop for u64 { fn range(v: u64) -> LoopRange { LoopRange { end: v.node() } } }
 impl IntoLoop for f64 { fn range(v: f64) -> LoopRange { LoopRange { end: v.node() } } }
 
+// A constant limit in the type of the loop. A uniform is no constant, because its value changes after the build.
+// r188 compares the WGSL text as numbers, and the text of a uint such as 7u is not one.
+priv fn limit(node: Node, type: u32) -> Option<f64> {
+    let row = edit { g => g.rows[node.id.to_u64()] }
+    if row.op == Op.Const && type != UINT && (row.flags & WEAK != 0 || row.type == type) { .Some(node.value().data[0]) } else { .None }
+}
+
+priv fn LoopRange.record_range(r: LoopRange, type: u32) -> Node {
+    let start = r.start
+    let end = r.end
+    let down = match limit(start, type) {
+        .Some(first) => match limit(end, type) { .Some(last) => first > last, .None => false }
+        .None => false
+    }
+    let condition = match r.condition {
+        "" => if down { GREATER_EQUAL } else { LESS }
+        "<" => LESS
+        "<=" => LESS_EQUAL
+        ">" => GREATER
+        ">=" => GREATER_EQUAL
+        "==" => EQUAL
+        "!=" => NOT_EQUAL
+        _ => { edit { g => g.fail("TSL: Loop(): \"${r.condition}\" is not a condition") }; LESS }
+    }
+    if start == NONE {
+        start = ZERO
+        condition = LESS
+    } else if end == NONE {
+        start = start.sub(1f64)
+        end = ZERO
+        condition = GREATER_EQUAL
+    }
+    push(Row { op: .Range, type, a: start.id, b: end.id, c: r.update.id, d: condition })
+}
+
 // A count, a bool node (then it is a while loop) or a LoopRange.
 pub fn Loop<I: IntoLoop, R>(i: I, func: Node -> R from { func }) -> Node {
     let r = i.range()
     let type = type_from_name(r.type)
-    let down = r.start.value().data[0] > r.end.value().data[0]
-    let condition = if r.condition == "" { if down { GREATER_EQUAL } else { LESS } } else if r.condition == "<" { LESS }
-        else if r.condition == "<=" { LESS_EQUAL } else if r.condition == ">" { GREATER } else { GREATER_EQUAL }
-    let range = push(Row { op: .Range, type, a: r.start.id, b: r.end.id, c: r.update.id, d: condition })
+    let range = r.record_range(type)
     let index = push(Row { op: .LoopIndex, type, a: range.id })
     let block = record({ => func(index) })
     statement("Loop()", Row { op: .Loop, a: range.id, b: block, c: index.id })
@@ -166,6 +199,7 @@ priv const PARAMETERS: u64 = 8
 // Runs `jsFunc` once. Its argument holds one node for each parameter: p[0], p[1] ...
 pub fn Fn<R: IntoNode>(jsFunc: [Node] -> R from { jsFunc }, layout: FnLayout = FnLayout {}) -> FnNode {
     let whole = layout.type != "" || layout.inputs.len() != 0
+    if layout.inputs.len() > PARAMETERS { edit { g => g.fail("TSL: Fn(): a layout has at most $PARAMETERS inputs") }; return FnNode {} }
     let (function, before) = edit { g =>
         let flags = if whole { LAYOUT } else { 0 }
         let function = g.push(Row { op: .Function, flags, type: type_from_name(layout.type), d: layout.inputs.len().to_u32() }).id
@@ -196,6 +230,7 @@ pub fn FnNode.call(f: FnNode, a: Node = NONE, b: Node = NONE, c: Node = NONE, d:
 
 priv fn Graph.call(mut g: Graph, function: u32, given: [Node]) -> Node {
     let f = g.rows[function.to_u64()]
+    if f.op != Op.Function { return g.fail("TSL: call(): the function has a mistake") }
     if f.flags & LAYOUT != 0 {
         let b = g.link(given[0..f.d.to_u64()])
         let call = g.push(Row { op: .Call, type: f.type, a: function, b, c: f.d })

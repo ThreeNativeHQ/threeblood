@@ -49,12 +49,20 @@ export function cases(T, data) {
     elements: () => vec4(v.element(1), v.element(uint(instanceIndex).mod(3)), vec4(v, w.x).element(i.abs().mod(4)), 0),
     uniforms: () => vec4(uniform(1.25).mul(f), uniform(new Vector3(1, 2, 3)).mul(v)).add(vec4(uniform(new Vector2(3, 4)), uniform(7, 'int'), uniform(9, 'uint')))
       .add(vec4(uniform(new Color(0.1, 0.2, 0.3)), uniform(2).add(uniform(true, 'bool')))),
+    // A number outside of the type wraps, as in a typed array.
+    uniformWraps: () => vec4(uniform(-1, 'uint').mod(1000), uniform(3000000000, 'int').div(1000), uniform(-7.5, 'int'), uniform(2.5, 'uint')).add(f),
     uniformMatrix: () => uniform(new Matrix4().set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)).mul(vec4(v, 1)),
     uniformArrays: () => vec4(uniformArray([1, 2, 3, 4], 'float').element(uint(instanceIndex).mod(4)), uniformArray([new Vector3(1, 2, 3), new Vector3(4, 5, 6)], 'vec3').element(uint(instanceIndex).mod(2))),
     arrays: () => {
       const list = array([f, float(2), v.x.mul(3)])
       return vec4(list.element(uint(instanceIndex).mod(3)), array([v, w]).element(1))
     },
+    writtenArray: () => Fn(() => {
+      const list = array([f, float(2), v.x.mul(3)]).toVar()
+      list.element(1).assign(f.mul(5))
+      list.element(uint(instanceIndex).mod(3)).addAssign(1)
+      return vec4(list.element(0), list.element(1), list.element(2), 0)
+    })(),
     structs: () => {
       const Light = struct({ direction: 'vec3', power: 'float' }, 'Light')
       const a = Light(v, f)
@@ -184,6 +192,29 @@ export function cases(T, data) {
       Loop(int(instanceIndex).mod(6), ({ i }) => { r.y.addAssign(i) })
       Loop({ start: 1, end: 10, type: 'float', condition: '<=', update: 1.5 }, ({ i }) => { r.z.addAssign(i) })
       Loop({ start: 7, end: 2 }, ({ i }) => { r.w.addAssign(i) })
+      return r
+    })(),
+    // A count always goes up from 0. The value of a uniform can change later, so it does not set the direction.
+    loopCounts: () => Fn(() => {
+      const r = vec4(f, 0, 0, 0).toVar()
+      const count = uniform(-2, 'int'), start = uniform(6, 'int')
+      Loop(-3, () => { r.x.addAssign(100) })
+      Loop(int(-3), () => { r.x.addAssign(1000) })
+      Loop(count, ({ i }) => { r.y.addAssign(i.add(1)) })
+      Loop({ start: 0, end: count }, ({ i }) => { r.z.addAssign(i.add(1)) })
+      Loop({ start, end: 2 }, () => { r.w.addAssign(1) })
+      count.value = 3
+      start.value = -1
+      return r
+    })(),
+    loopRanges: () => Fn(() => {
+      const r = vec4(f, 0, 0, 0).toVar()
+      Loop({ start: 5 }, ({ i }) => { r.x.addAssign(i.add(1)) })
+      Loop({ end: 4 }, ({ i }) => { r.y.addAssign(i.add(1)) })
+      Loop({ start: 7, end: 2, type: 'uint' }, () => { r.z.addAssign(1) })
+      Loop({ start: 3, end: 1, type: 'float' }, ({ i }) => { r.z.addAssign(i.mul(10)) })
+      Loop({ start: 3, end: 0, condition: '!=' }, ({ i }) => { r.w.addAssign(i) })
+      Loop({ start: 6, end: 2, condition: '>' }, ({ i }) => { r.w.addAssign(i.mul(10)) })
       return r
     })(),
     nestedLoops: () => Fn(() => {

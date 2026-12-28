@@ -33,6 +33,7 @@ pub struct Cache {
     local: Vec<u32> = []
     walk: u32 = 0
     count: u32 = 0
+    stack: Vec<u32> = []
     // Rows of this walk, children first.
     order: Vec<u32> = []
     // Variables outside of every Fn. Each stage that reads one sets it first.
@@ -59,41 +60,67 @@ pub fn Graph.attribute_type(g: Graph, row: Row) -> u32 {
 }
 
 priv fn append(mut list: Vec<u32>, words: [u32]) { for w in words { list.push(w) } }
-priv fn Graph.sees(mut g: Graph, id: u32) {
-    if id != 0 { g.visit(id) }
-}
 priv fn slot(mut list: Vec<u32>, id: u32) -> u32 {
     for i: u64 in 0..list.len() { if list[i] == id { return i.to_u32() } }
     list.push(id)
     (list.len() - 1).to_u32()
 }
 
-// Numbers the nodes and writes the shape. Only this function decides what a pipeline depends on.
-priv fn Graph.visit(mut g: Graph, id: u32) {
+// Visits `root` and all that it reads, children first, with its own stack: a long chain of nodes would overflow the Wasm stack.
+priv fn Graph.sees(mut g: Graph, root: u32) {
+    g.cache.stack.clear()
+    if root != 0 { g.cache.stack.push(root) }
+    while g.cache.stack.len() > 0 {
+        let next = g.cache.stack.pop() ?? 0
+        if next & LEAVE != 0 { g.leave(next ^ LEAVE); continue }
+        if !g.enter(next) { continue }
+        let row = g.rows[next.to_u64()]
+        let reads = row.reads()
+        g.cache.stack.push(next | LEAVE)
+        // The last child goes in first. A block reads its statements, a function its code.
+        let start = g.cache.stack.len()
+        if reads & 1 != 0 || row.op == Op.Function { g.cache.stack.push(row.a) }
+        if reads & 2 != 0 || row.op == Op.Function { g.cache.stack.push(row.b) }
+        if reads & 4 != 0 { g.cache.stack.push(row.c) }
+        if reads & 8 != 0 { g.cache.stack.push(row.d) }
+        if reads & 16 != 0 { for i: u32 in 0..row.c { g.cache.stack.push(g.links[(row.b + i).to_u64()]) } }
+        if row.op == Op.Block {
+            let s = row.a
+            while s != 0 { g.cache.stack.push(s); s = g.rows[s.to_u64()].next }
+        }
+        let end = g.cache.stack.len()
+        for i: u64 in 0..(end - start) / 2 {
+            let last = g.cache.stack[end - 1 - i]
+            g.cache.stack[end - 1 - i] = g.cache.stack[start + i]
+            g.cache.stack[start + i] = last
+        }
+    }
+}
+priv const LEAVE: u32 = 0x80000000
+
+// Numbers a node. False when this walk already has it.
+priv fn Graph.enter(mut g: Graph, id: u32) -> bool {
     let at = id.to_u64()
-    if g.cache.seen[at] == g.cache.walk { return }
+    if id == 0 || g.cache.seen[at] == g.cache.walk { return false }
     g.cache.seen[at] = g.cache.walk
     let row = g.rows[at]
     if row.op == Op.Varying && !g.names[row.b.to_u64()].is_empty() {
         for i: u64 in 0..g.cache.named.len() {
             let first = g.cache.named[i].to_u64()
-            if g.rows[first].b == row.b { g.cache.local[at] = g.cache.local[first]; return }
+            if g.rows[first].b == row.b { g.cache.local[at] = g.cache.local[first]; return false }
         }
         g.cache.named.push(id)
     }
     g.cache.count += 1
     g.cache.local[at] = g.cache.count
+    true
+}
+
+// Writes the shape of a node after its children. Only this function decides what a pipeline depends on.
+priv fn Graph.leave(mut g: Graph, id: u32) {
+    let at = id.to_u64()
+    let row = g.rows[at]
     let reads = row.reads()
-    // Children first. A block reads its statements, a function its code.
-    if reads & 1 != 0 || row.op == Op.Function { g.sees(row.a) }
-    if reads & 2 != 0 || row.op == Op.Function { g.sees(row.b) }
-    if reads & 4 != 0 { g.sees(row.c) }
-    if reads & 8 != 0 { g.sees(row.d) }
-    if reads & 16 != 0 { for i: u32 in 0..row.c { g.sees(g.links[(row.b + i).to_u64()]) } }
-    if row.op == Op.Block {
-        let s = row.a
-        while s != 0 { g.visit(s); s = g.rows[s.to_u64()].next }
-    }
     g.cache.order.push(id)
     if row.block == 0 && (row.op == Op.Var || row.flags & ASSIGNED != 0) { g.cache.roots.push(id) }
 

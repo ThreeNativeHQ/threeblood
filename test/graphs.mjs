@@ -51,6 +51,9 @@ async function checkBuilder(wasm) {
   }
   console.log(`type errors: ${mistakes.length - 1} name their operation, such as "${mistakes[1][1]}"`)
 
+  assert(Number(e.build_chain(1000)) > 100000)
+  console.log('chain of 1000 steps: built')
+
   for (let i = 0; i < 200; i++) e.build_standard(i)
   const times = Array.from({ length: 201 }, (_, i) => {
     const start = performance.now()

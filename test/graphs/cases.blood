@@ -4,11 +4,11 @@ namespace graphs_test
 // A number in the place of an optional node.
 priv fn n(x: f64) -> tsl.Node { x.node() }
 
-pub const COMPUTE: [str; 63] = ["operators", "operands", "remainder", "integers", "promotion", "bits", "comparisons", "logic", "math", "vectors", "mixing", "selects",
+pub const COMPUTE: [str; 67] = ["operators", "operands", "remainder", "integers", "promotion", "bits", "comparisons", "logic", "math", "vectors", "mixing", "selects",
     "vec2s", "vec3s", "vec4s", "ints", "uints", "bools", "conversions", "colors", "objects", "constants", "mat2s", "mat3s", "mat4s", "matrices", "swizzles", "elements",
-    "uniforms", "uniformMatrix", "uniformArrays", "arrays", "structs", "properties", "variables", "assignments", "branches", "scopes", "reused", "late", "repeated", "lazySelect", "independent", "members", "uniformShapes", "arrayShapes", "widths",
+    "uniforms", "uniformWraps", "uniformMatrix", "uniformArrays", "arrays", "writtenArray", "structs", "properties", "variables", "assignments", "branches", "scopes", "reused", "late", "repeated", "lazySelect", "independent", "members", "uniformShapes", "arrayShapes", "widths",
     "integerMath", "vectorConditions", "placeholder", "deep", "switches",
-    "loops", "nestedLoops", "whileLoop", "endless", "breaks", "returns", "functions", "parameters", "layouts", "clock", "textures"]
+    "loops", "loopCounts", "loopRanges", "nestedLoops", "whileLoop", "endless", "breaks", "returns", "functions", "parameters", "layouts", "clock", "textures"]
 pub const RENDER: [str; 26] = ["geometry", "normals", "positions", "directions", "coordinates", "moved", "varyings", "indices", "clip", "camera", "sampled",
     "defaultCoordinates", "displaced", "discarded", "outputs", "missing", "shared", "integerVarying", "writtenVarying", "namedVarying", "namedInitials", "discardedBranch",
     "attributeWidths", "writtenLocals", "bothStages", "standard"]
@@ -66,6 +66,8 @@ pub fn compute(name: str) -> tsl.Node {
         "uniforms" => tsl.vec4(tsl.uniform(1.25f64).mul(f), tsl.uniform(three.Vector3.new(1.0, 2.0, 3.0)).mul(v))
             .add(tsl.vec4(tsl.uniform(three.Vector2.new(3.0, 4.0)), tsl.uniform(7f64, "int"), tsl.uniform(9f64, "uint")))
             .add(tsl.vec4(tsl.uniform(three.Color { r: 0.1, g: 0.2, b: 0.3 }), tsl.uniform(2f64).add(tsl.uniform(true, "bool"))))
+        "uniformWraps" => tsl.vec4(tsl.uniform(-1f64, "uint").mod(1000f64), tsl.uniform(3000000000f64, "int").div(1000f64), tsl.uniform(-7.5f64, "int"),
+            tsl.uniform(2.5f64, "uint")).add(f)
         "uniformMatrix" => {
             let m = three.Matrix4.new()
             for k: u64 in 0..16 { m.elements[k % 4 * 4 + k / 4] = k.to_f64() + 1.0 }
@@ -77,6 +79,12 @@ pub fn compute(name: str) -> tsl.Node {
             let list = tsl.array([f, tsl.float(2f64), v.x().mul(3f64)])
             tsl.vec4(list.element(index.mod(3f64)), tsl.array([v, w]).element(1f64))
         }
+        "writtenArray" => tsl.Fn({ _ =>
+            let list = tsl.array([f, tsl.float(2f64), v.x().mul(3f64)]).toVar()
+            list.element(1f64).assign(f.mul(5f64))
+            list.element(index.mod(3f64)).addAssign(1f64)
+            tsl.vec4(list.element(0f64), list.element(1f64), list.element(2f64), n(0.0))
+        }).call()
         "structs" => {
             let Light = tsl.r#struct([tsl.StructMember { name: "direction", type: "vec3" }, tsl.StructMember { name: "power", type: "float" }], "Light")
             let a = Light.call([v, f])
@@ -217,6 +225,29 @@ pub fn compute(name: str) -> tsl.Node {
             tsl.Loop(tsl.int(tsl.instanceIndex).mod(6f64), { i => r.y().addAssign(i) })
             tsl.Loop(tsl.LoopRange { start: n(1.0), end: n(10.0), type: "float", condition: "<=", update: n(1.5) }, { i => r.z().addAssign(i) })
             tsl.Loop(tsl.LoopRange { start: n(7.0), end: n(2.0) }, { i => r.w().addAssign(i) })
+            r
+        }).call()
+        "loopCounts" => tsl.Fn({ _ =>
+            let r = tsl.vec4(f, n(0.0), n(0.0), n(0.0)).toVar()
+            let count = tsl.uniform(-2f64, "int")
+            let start = tsl.uniform(6f64, "int")
+            tsl.Loop(-3f64, { _ => r.x().addAssign(100f64) })
+            tsl.Loop(tsl.int(-3f64), { _ => r.x().addAssign(1000f64) })
+            tsl.Loop(count, { i => r.y().addAssign(i.add(1f64)) })
+            tsl.Loop(tsl.LoopRange { start: n(0.0), end: count }, { i => r.z().addAssign(i.add(1f64)) })
+            tsl.Loop(tsl.LoopRange { start, end: n(2.0) }, { _ => r.w().addAssign(1f64) })
+            count.setValue(3f64)
+            start.setValue(-1f64)
+            r
+        }).call()
+        "loopRanges" => tsl.Fn({ _ =>
+            let r = tsl.vec4(f, n(0.0), n(0.0), n(0.0)).toVar()
+            tsl.Loop(tsl.LoopRange { start: n(5.0) }, { i => r.x().addAssign(i.add(1f64)) })
+            tsl.Loop(tsl.LoopRange { end: n(4.0) }, { i => r.y().addAssign(i.add(1f64)) })
+            tsl.Loop(tsl.LoopRange { start: n(7.0), end: n(2.0), type: "uint" }, { _ => r.z().addAssign(1f64) })
+            tsl.Loop(tsl.LoopRange { start: n(3.0), end: n(1.0), type: "float" }, { i => r.z().addAssign(i.mul(10f64)) })
+            tsl.Loop(tsl.LoopRange { start: n(3.0), end: n(0.0), condition: "!=" }, { i => r.w().addAssign(i) })
+            tsl.Loop(tsl.LoopRange { start: n(6.0), end: n(2.0), condition: ">" }, { i => r.w().addAssign(i.mul(10f64)) })
             r
         }).call()
         "nestedLoops" => tsl.Fn({ _ =>

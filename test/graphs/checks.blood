@@ -71,15 +71,20 @@ priv fn mistake(name: str) -> tsl.Node {
         "uniformArray()" => tsl.uniformArray([1f64], "vec7").element(0f64)
         "property()" => tsl.property("vec7")
         "call()" => tsl.Fn({ p => p[1].mul(2f64) }).call(v)
+        "int()" => tsl.int(1e30f64).add(tsl.int(tsl.instanceIndex))
+        "Fn()" => {
+            let a = tsl.FnInput { name: "a", type: "float" }
+            tsl.Fn({ p => p[0] }, tsl.FnLayout { type: "float", inputs: [a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone(), a.clone()] }).call(v.x())
+        }
         "mix()" => tsl.mix(v, v, m)
         "and()" => v.lessThan(1f64).and(m)
         "constant" => tsl.vec2(0f64).add(tsl.vec2(1f64, n(1e300)))
         _ => v
     }
 }
-priv const MISTAKES: [str; 28] = ["add()", "mul()", "sin()", "cross()", "normalize()", "vec4()", "float()", "swizzle", "element()", "select()", "array()", "get()",
+priv const MISTAKES: [str; 30] = ["add()", "mul()", "sin()", "cross()", "normalize()", "vec4()", "float()", "swizzle", "element()", "select()", "array()", "get()",
     "struct()", "assign()", "If()", "Loop()", "Discard()", "Break()", "attribute()", "vertexIndex", "texture()", "uniform()", "uniformArray()", "property()", "call()",
-    "mix()", "and()", "constant"]
+    "int()", "Fn()", "mix()", "and()", "constant"]
 // Lines of "name|error". The last line is a correct graph after the wrong ones.
 @export("mistakes")
 pub fn mistakes(mut out: [u8]) -> u64 {
@@ -92,6 +97,13 @@ pub fn mistakes(mut out: [u8]) -> u64 {
 // Records the standard material and builds it. A new state each time, so the cache has no answer.
 @export("build_standard")
 pub fn build_standard(flags: u32) -> u32 { key(tsl.Shader { attributes: mesh(), state: flags.to_u64() + 1, ..standard() }) }
+// The length of the code of a long chain. The builder must not use the small Wasm stack for each node.
+@export("build_chain")
+pub fn build_chain(count: u32) -> u64 {
+    let x = tsl.float(tsl.instanceIndex)
+    for i: u32 in 0..count { x = tsl.select(x.lessThan(i), x.add(1f64).x(), tsl.float(i)).sin() }
+    tsl.program(key(tsl.Shader { compute: x })).code.len()
+}
 // Allocations of `count` lookups of a known material whose uniform changes each time.
 @export("lookup_standard")
 pub fn lookup_standard(count: u32) -> u64 {
