@@ -26,12 +26,29 @@ pub fn values(mut out: [f64]) -> u32 {
     flag(mut t, r.node() == other)
     flag(mut t, tsl.textureOf(r.textureNode()) == r.renderTarget().texture())
     r.dispose()
+    // SMAANode: the lookup tables that it decodes from the PNGs of r188 and the node it is the texture of.
+    let map = tsl.texture(three.Texture.new())
+    let smaa = three.SMAANode.new(map)
+    flag(mut t, smaa.textureNode() == map)
+    let area = smaa.getAreaTexture()
+    let search = smaa.getSearchTexture()
+    whole(mut t, area.len().to_u32())
+    whole(mut t, hashText(area))
+    whole(mut t, search.len().to_u32())
+    whole(mut t, hashText(search))
+    smaa.dispose()
     finishTrace(t, mut out)
+}
+// FNV-1a of the bytes of a string, 32 bits.
+@overflow(wrap) priv fn hashText(text: str) -> u32 {
+    let h: u32 = 2166136261u32
+    for i: u64 in 0..text.len() { h = (h ^ std.text.byte(text, i).to_u32()) * 16777619u32 }
+    h
 }
 
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, kind: u32, frames: u32 = 0
     pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], blooms: Vec<three.BloomNode> = []
-    reprojected: Vec<three.ReprojectedBeautyNode> = [] }
+    reprojected: Vec<three.ReprojectedBeautyNode> = [], smaa: Vec<three.SMAANode> = [], smaaTarget: Option<three.RenderTarget> = .None }
 
 // The high pass of the custom funtion of kind 0.
 priv fn highPassTest(input: tsl.Node, threshold: tsl.Node, smoothWidth: tsl.Node) -> tsl.Node {
@@ -86,6 +103,15 @@ fn compose(mut a: App) {
         a.pipeline = three.RenderPipeline.new(a.renderer, out)
         return
     }
+    if kind == 2 {
+        let target = three.RenderTarget.new(128, 96, .{ type: three.HalfFloatType })
+        a.smaaTarget = target
+        let effect = tsl.smaa(tsl.texture(target.texture))
+        effect.setSize(128, 96)
+        a.smaa.push(effect)
+        a.pipeline = three.RenderPipeline.new(a.renderer, effect.getTextureNode())
+        return
+    }
 }
 pub fn step(mut a: App) {
     a.frames += 1
@@ -95,6 +121,11 @@ pub fn step(mut a: App) {
         // The velocity of the pre-pass needs motion.
         a.camera.position.set(0.15*(t-1.0), 0.6, 5.0-0.05*(t-1.0))
         a.camera.lookAt(0.0, 0.0, 0.0)
+    }
+    if a.smaaTarget is .Some(target) {
+        a.renderer.setRenderTarget(target)
+        a.renderer.render(a.scene, a.camera)
+        a.renderer.setRenderTarget(null)
     }
     if a.pipeline is .Some(pipeline) { pipeline.render(mut a.renderer) }
     else { a.renderer.render(a.scene, a.camera) }
@@ -110,6 +141,8 @@ pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
         for pass in a.passes { pass.dispose() }
         for b in a.blooms { b.dispose() }
         for r in a.reprojected { r.dispose() }
+        for s in a.smaa { s.dispose() }
+        if a.smaaTarget is .Some(target) { target.dispose() }
         a.renderer.dispose()
         a.renderer.flush(mut out)
     } }

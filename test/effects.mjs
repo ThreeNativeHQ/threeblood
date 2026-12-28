@@ -8,10 +8,12 @@ import { join, resolve } from 'node:path'
 import * as THREE from 'three/webgpu'
 import * as T from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+import { smaa } from 'three/addons/tsl/display/SMAANode.js'
 import { browser } from './reference/browser.mjs'
 
-const NAMES = ['bloom highPassFn', 'reprojectedBeauty']
-const FRAMES = [4, 8]
+const NAMES = ['bloom highPassFn', 'reprojectedBeauty', 'smaa']
+const FRAMES = [4, 8, 3]
+const fnv = text => { let h = 2166136261; for (const b of Buffer.from(text, 'utf8')) h = Math.imul(h ^ b, 16777619) >>> 0; return h }
 
 const root = mkdtempSync(join(tmpdir(), 'effects-'))
 try {
@@ -37,6 +39,16 @@ try {
     r.node = other
     add('rtt node set', r.node === other)
     add('rtt texture', r.value === r.renderTarget.texture)
+    const map = new THREE.Texture()
+    const pictureNode = T.texture(map)
+    // r188's SMAANode makes an Image for its two tables, which Node does not have.
+    globalThis.Image ??= class { constructor() { this.src = ''; this.onload = null } }
+    const smaaNode = smaa(pictureNode)
+    add('smaa textureNode', smaaNode.textureNode === pictureNode)
+    add('smaa area length', smaaNode._getAreaTexture().length)
+    add('smaa area hash', fnv(smaaNode._getAreaTexture()))
+    add('smaa search length', smaaNode._getSearchTexture().length)
+    add('smaa search hash', fnv(smaaNode._getSearchTexture()))
     assert.equal(got.length, want.length, 'value count')
     for (let i = 0; i < want.length; i++) assert.equal(got[i], want[i], names[i])
     console.log(`values ${want.length} match r188: ${names.filter((_, i) => got[i] === want[i]).length} of ${names.length}`)
@@ -140,6 +152,24 @@ async function compare([kind, FRAMES]) {
     const beauty = effects.reprojectedBeauty(beautyPass, prePass)
     const pipeline = new THREE.RenderPipeline(renderer, beautyPass.getTextureNode('output').mul(0).add(beauty))
     draw = () => pipeline.render()
+  } else if (kind === 2) {
+    // r188's SMAANode resets the clear color of the renderer before it draws its own passes, so a pass node inside it
+    // renders with a black background there. The picture of the scene is drawn into a target first, as an app does
+    // when something else needs it, and the anti-aliasing of that picture is what the two sides compare.
+    const target = new THREE.RenderTarget(128, 96, { type: THREE.HalfFloatType })
+    const effect = effects.smaa(T.texture(target.texture))
+    effect.setSize(128, 96)
+    const pipeline = new THREE.RenderPipeline(renderer, effect)
+    draw = () => {
+      renderer.setRenderTarget(target)
+      renderer.render(scene, camera)
+      renderer.setRenderTarget(null)
+      pipeline.render()
+    }
+    // r188 decodes the PNGs of its two lookup tables in an Image, which arrives after the first frame: warm it up.
+    for (let n = 0; n < 200 && !(effect._areaTexture.version > 0 && effect._searchTexture.version > 0); n++) await new Promise(r => setTimeout(r, 5))
+    await new Promise(requestAnimationFrame)
+    draw()
   }
   const shares = []
   let colors = 0
