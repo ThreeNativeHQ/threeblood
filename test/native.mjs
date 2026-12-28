@@ -2,11 +2,9 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 
-const views = ['static-t10', 'crowd-t10', 'close-t10', 'close-t25']
-const binary = resolve('host/native/target/release/threeblood-host')
 const root = mkdtempSync(join(tmpdir(), 'native-'))
 
 function decodePng(path) {
@@ -77,65 +75,40 @@ function share(actual, golden) {
 }
 
 try {
-  execFileSync('cargo', ['build', '--release', '--manifest-path', 'host/native/Cargo.toml'], {
-    stdio: 'inherit',
-    env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8' },
-    timeout: 300000,
-  })
-  const dump = join(root, 'dump.bin')
-  execFileSync(process.execPath, ['test/lit.mjs'], {
-    env: { ...process.env, DUMP: dump },
-    stdio: 'inherit',
-    timeout: 240000,
-  })
-  for (const view of views) {
-    const out = join(root, view + '.png')
-    const run = spawnSync(binary, [dump], {
-      env: { ...process.env, STRESS_MODE: 'replay', STRESS_VIEW: view, STRESS_OUT: out },
-      encoding: 'utf8',
-      timeout: 60000,
-    })
-    assert.equal(run.status, 0, 'replay ' + view + ': ' + (run.stderr || run.signal))
-    const result = share(decodePng(out), decodePng(join('test/stress/golden', view + '.png')))
-    console.log(view, (result * 100).toFixed(2) + '%')
-    assert(result >= 0.99, view + ' differs from r188')
-  }
   const appDir = join(root, 'stress')
   execFileSync('tools/native/build', ['examples/stress', appDir], {
     stdio: 'inherit',
     env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8' },
     timeout: 300000,
   })
+  const host = (name, env) => {
+    const out = join(root, name)
+    const run = spawnSync(join(appDir, 'threeblood-host'), [join(appDir, 'app.so'), join(appDir, 'assets')], {
+      env: { ...process.env, ...env, STRESS_OUT: out }, encoding: 'utf8', timeout: 60000,
+    })
+    assert.equal(run.status, 0, name + ': ' + (run.stderr || run.signal))
+    assert.doesNotMatch(run.stderr, /error/i)
+    return out
+  }
   const captures = [
+    ['orbit', '0', 'crowd-t00'],
     ['orbit', '10', 'crowd-t10'],
+    ['orbit', '25', 'crowd-t25'],
     ['close', '10', 'close-t10'],
     ['close', '25', 'close-t25'],
   ]
-  for (const [view, time, golden] of captures) {
-    const out = join(root, `two-${view}-t${time}.png`)
-    const run = spawnSync(join(appDir, 'threeblood-host'), [join(appDir, 'app.so'), join(appDir, 'assets')], {
-      env: {
-        ...process.env, STRESS_MODE: 'capture', STRESS_VIEW: view, STRESS_FREEZE: time,
-        STRESS_THREADS: '2', STRESS_OUT: out,
-      },
-      encoding: 'utf8',
-      timeout: 60000,
-    })
-    assert.equal(run.status, 0, `threads2 ${view}-t${time}: ` + (run.stderr || run.signal))
-    const result = share(decodePng(out), decodePng(join('test/stress/golden', golden + '.png')))
-    console.log(`threads2 ${view}-t${time}`, (result * 100).toFixed(2) + '%')
-    assert(result >= 0.99, `threads2 ${view}-t${time} differs from r188`)
+  for (const threads of ['1', '2']) {
+    for (const [view, time, golden] of captures) {
+      const name = `threads${threads}-${golden}`
+      const out = host(name + '.png', { STRESS_MODE: 'capture', STRESS_VIEW: view, STRESS_FREEZE: time, STRESS_THREADS: threads })
+      const result = share(decodePng(out), decodePng(join('test/stress/golden', golden + '.png')))
+      console.log(name, (result * 100).toFixed(2) + '%')
+      assert(result >= 0.99, name + ' differs from r188')
+    }
   }
-  const csv = join(root, 'measure.csv')
-  const measured = spawnSync(binary, [dump], {
-    env: {
-      ...process.env, STRESS_MODE: 'measure', STRESS_VIEW: 'crowd-t10', STRESS_OUT: csv,
-      STRESS_SETTLE: '3', STRESS_PROFILE: '3', STRESS_UNCAPPED: '1', WAYLAND_DISPLAY: '',
-    },
-    encoding: 'utf8',
-    timeout: 60000,
+  const csv = host('measure.csv', {
+    STRESS_MODE: 'measure', STRESS_SETTLE: '3', STRESS_PROFILE: '3', STRESS_UNCAPPED: '1', WAYLAND_DISPLAY: '',
   })
-  assert.equal(measured.status, 0, 'measure: ' + (measured.stderr || measured.signal))
   const lines = readFileSync(csv, 'utf8').trim().split('\n')
   assert.equal(lines[0], 'FrameTime,CpuTime,GPUTime')
   const rows = lines.slice(1)

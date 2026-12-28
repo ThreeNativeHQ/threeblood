@@ -163,9 +163,10 @@ priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, 
     let skinned = hasState(object, SKINNED)
     let bones: Vec<Matrix4> = if skinned { rayRigBones(object) } else { Vec.new() }
     if loaded(geometry) is .Some(data) {
-        data.edit { g => rayLoaded(g, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
+        let range = geometry.drawRange()
+        data.edit { g => rayLoaded(g, range, skinned, bones, inverse, local, raycaster, world, object, materialSide, mut intersects) }
     } else {
-        rayBox(geometry, local, raycaster, world, object, materialSide, mut intersects)
+        rayAttributes(geometry, local, raycaster, world, object, materialSide, mut intersects)
     }
 }
 
@@ -213,7 +214,7 @@ priv fn rayRigBones(object: Object3D) -> Vec<Matrix4> {
     bones
 }
 
-priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: Matrix4, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
+priv fn rayLoaded(g: GeometryData, range: DrawRange, skinned: bool, bones: Vec<Matrix4>, inverse: Matrix4, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
     let words = g.vertices.view_of()
     let stride: u64 = if g.skinned { 11 } else { 6 }
     let skin = g.skinned && skinned
@@ -228,17 +229,21 @@ priv fn rayLoaded(g: GeometryData, skinned: bool, bones: Vec<Matrix4>, inverse: 
     }
     let uvWords = g.uvs.view_of()
     // ponytail: every triangle of the mesh, add bounds or a BVH if picking shows up in a profile.
-    for f: u64 in 0..g.indices.len()/3 {
-        let ia = g.indices[f*3].to_u64()
-        let ib = g.indices[f*3+1].to_u64()
-        let ic = g.indices[f*3+2].to_u64()
+    let i = std.f64.max(0.0, range.start)
+    let end = std.f64.min(g.indices.len().to_f64(), range.start+range.count)
+    while i+2.0 < end {
+        let at = i.to_u64()
+        i += 3.0
+        let ia = g.indices[at].to_u64()
+        let ib = g.indices[at+1].to_u64()
+        let ic = g.indices[at+2].to_u64()
         let vA = if skin { points[ia] } else { rayPosition(words,ia,stride) }
         let vB = if skin { points[ib] } else { rayPosition(words,ib,stride) }
         let vC = if skin { points[ic] } else { rayPosition(words,ic,stride) }
         let nA = if skin { normals[ia] } else { rayNormal(words,ia,stride) }
         let nB = if skin { normals[ib] } else { rayNormal(words,ib,stride) }
         let nC = if skin { normals[ic] } else { rayNormal(words,ic,stride) }
-        rayTriangleHit(object, world, raycaster, local, g.indices[f*3], g.indices[f*3+1], g.indices[f*3+2], f,
+        rayTriangleHit(object, world, raycaster, local, g.indices[at], g.indices[at+1], g.indices[at+2], at/3,
             vA, vB, vC, nA, nB, nC, rayUv(uvWords,ia), rayUv(uvWords,ib), rayUv(uvWords,ic), materialSide, mut intersects)
     }
 }
@@ -248,71 +253,48 @@ priv fn rayUv(words: [u32], i: u64) -> Vector2 {
     Vector2.new(rayFloat(words,i*2), rayFloat(words,i*2+1))
 }
 
-// ---------- BoxGeometry ----------
-// r188 BoxGeometry with one segment per side: the six buildPlane calls of BufferGeometry.record.
-priv const BOX_U: [u64; 6] = [2, 2, 0, 0, 0, 0]
-priv const BOX_V: [u64; 6] = [1, 1, 2, 2, 1, 1]
-priv const BOX_W: [u64; 6] = [0, 0, 1, 1, 2, 2]
-priv const BOX_UDIR: [f64; 6] = [-1.0, 1.0, 1.0, 1.0, 1.0, -1.0]
-priv const BOX_VDIR: [f64; 6] = [-1.0, -1.0, 1.0, -1.0, -1.0, -1.0]
-priv const BOX_QUAD: [u64; 6] = [0, 2, 1, 2, 3, 1]
-
-priv fn boxSize(geometry: BufferGeometry, side: u64) -> [f64; 3] {
-    let w = geometry.width
-    let h = geometry.height
-    let d = geometry.depth
-    if side == 0 { [d, h, w] }
-    else if side == 1 { [d, h, -w] }
-    else if side == 2 { [w, d, h] }
-    else if side == 3 { [w, d, -h] }
-    else if side == 4 { [w, h, d] }
-    else { [w, h, -d] }
+// ---------- attributes ----------
+priv fn rayCorner(attribute: Option<BufferAttribute>, i: u32) -> Vector3 {
+    let at = i.to_f64()
+    if attribute is .Some(a) { Vector3.new(a.getX(at), a.getY(at), a.getZ(at)) } else { Vector3 {} }
+}
+priv fn rayCornerUv(attribute: Option<BufferAttribute>, i: u32) -> Vector2 {
+    let at = i.to_f64()
+    if attribute is .Some(a) { Vector2.new(a.getX(at), a.getY(at)) } else { Vector2 {} }
 }
 
-priv fn boxCorner(geometry: BufferGeometry, side: u64, corner: u64) -> Vector3 {
-    let sizes = boxSize(geometry, side)
-    let ix = corner % 2
-    let iy = corner / 2
-    let x = ix.to_f64() * sizes[0] - sizes[0] * 0.5
-    let y = iy.to_f64() * sizes[1] - sizes[1] * 0.5
-    let p: [f64; 3] = [0.0, 0.0, 0.0]
-    p[BOX_U[side]] = x * BOX_UDIR[side]
-    p[BOX_V[side]] = y * BOX_VDIR[side]
-    p[BOX_W[side]] = sizes[2] * 0.5
-    Vector3.new(p[0].to_f32().to_f64(), p[1].to_f32().to_f64(), p[2].to_f32().to_f64())
-}
-
-// The 24 positions r188 BoxGeometry builds, rounded to Float32 as its attribute is.
-priv fn rayBoxPoints(geometry: BufferGeometry) -> [Vector3; 24] {
-    let points: [Vector3; 24] = [Vector3 {}; 24]
-    for side: u64 in 0..6 {
-        for corner: u64 in 0..4 { points[side*4+corner] = boxCorner(geometry, side, corner) }
+// r188 Mesh.raycast: the bounding sphere, the bounding box if the app computed it, then the triangles of the draw range.
+// A hit on a geometry without normals or uvs has zeros there, and undefined in r188.
+priv fn rayAttributes(geometry: BufferGeometry, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
+    let position = geometry.getAttribute("position")
+    if position is .None { return }
+    let sphere = rayGeometrySphere(geometry, false, object)
+    let _ = sphere.applyMatrix4(world)
+    let ray = raycaster.ray
+    let _ = ray.recast(raycaster.near)
+    if !sphere.containsPoint(ray.origin) {
+        let near = Vector3 {}
+        if ray.intersectSphere(sphere, mut near) is .None { return }
+        let reach = raycaster.far-raycaster.near
+        if ray.origin.distanceToSquared(near) > reach*reach { return }
     }
-    points
-}
-
-priv fn rayBox(geometry: BufferGeometry, local: Ray, raycaster: Raycaster, world: Matrix4, object: Object3D, materialSide: u32, mut intersects: Vec<Intersection>) {
-    let points = rayBoxPoints(geometry)
-    let normals: [Vector3; 24] = [Vector3 {}; 24]
-    let uvs: [Vector2; 24] = [Vector2 {}; 24]
-    for side: u64 in 0..6 {
-        let w = BOX_W[side]
-        let sign = if boxSize(geometry, side)[2] > 0.0 { 1.0 } else { -1.0 }
-        let normal = Vector3 {}
-        if w == 0 { normal.x = sign } else if w == 1 { normal.y = sign } else { normal.z = sign }
-        for corner: u64 in 0..4 {
-            normals[side*4+corner] = normal
-            uvs[side*4+corner] = Vector2.new((corner % 2).to_f64(), 1.0 - (corner / 2).to_f64())
-        }
-    }
-    for f: u64 in 0..12 {
-        let side = f / 2
-        let q = (f % 2) * 3
-        let a = side*4 + BOX_QUAD[q]
-        let b = side*4 + BOX_QUAD[q+1]
-        let c = side*4 + BOX_QUAD[q+2]
-        rayTriangleHit(object, world, raycaster, local, a.to_u32(), b.to_u32(), c.to_u32(), f,
-            points[a], points[b], points[c], normals[a], normals[b], normals[c], uvs[a], uvs[b], uvs[c], materialSide, mut intersects)
+    if geometry.boundingBox() is .Some(box) && !local.intersectsBox(box) { return }
+    let normal = geometry.getAttribute("normal")
+    let uv = geometry.getAttribute("uv")
+    let index = geometry.getIndex()
+    let range = geometry.drawRange()
+    let count = if index is .Some(list) { list.count() } else if position is .Some(points) { points.count() } else { 0.0 }
+    let i = std.f64.max(0.0, range.start)
+    let end = std.f64.min(count, range.start+range.count)
+    // ponytail: every triangle of the mesh, add a BVH if picking shows up in a profile.
+    while i+2.0 < end {
+        let c = [i.to_u32(), i.to_u32()+1, i.to_u32()+2]
+        if index is .Some(list) { for k: u64 in 0..3 { c[k] = list.getX(i+k.to_f64()).to_u32() } }
+        rayTriangleHit(object, world, raycaster, local, c[0], c[1], c[2], (i/3.0).to_u64(),
+            rayCorner(position, c[0]), rayCorner(position, c[1]), rayCorner(position, c[2]),
+            rayCorner(normal, c[0]), rayCorner(normal, c[1]), rayCorner(normal, c[2]),
+            rayCornerUv(uv, c[0]), rayCornerUv(uv, c[1]), rayCornerUv(uv, c[2]), materialSide, mut intersects)
+        i += 3.0
     }
 }
 
@@ -406,20 +388,8 @@ priv fn rayGeometrySphere(geometry: BufferGeometry, skinned: bool, object: Objec
             }
         }
     }
-    let points = rayBoxPoints(geometry)
-    let min = Vector3.new(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
-    let max = Vector3.new(-std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
-    for p in points {
-        min.x = std.f64.min(min.x, p.x); min.y = std.f64.min(min.y, p.y); min.z = std.f64.min(min.z, p.z)
-        max.x = std.f64.max(max.x, p.x); max.y = std.f64.max(max.y, p.y); max.z = std.f64.max(max.z, p.z)
-    }
-    let center = Vector3.new((min.x+max.x)*0.5, (min.y+max.y)*0.5, (min.z+max.z)*0.5)
-    let radiusSq = 0.0
-    for p in points {
-        let d = (p.x-center.x)*(p.x-center.x) + (p.y-center.y)*(p.y-center.y) + (p.z-center.z)*(p.z-center.z)
-        if d > radiusSq { radiusSq = d }
-    }
-    Sphere { center, radius: std.f64.sqrt(radiusSq) }
+    let sphere = drawnSphere(geometry)
+    Sphere { center: sphere.center, radius: sphere.radius }
 }
 
 priv fn rayCenterRadius(min: Vector3, max: Vector3, words: [u32], stride: u64, count: u64) -> Sphere {

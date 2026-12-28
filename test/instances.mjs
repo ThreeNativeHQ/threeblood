@@ -154,7 +154,7 @@ async function compare(side){
         adapter??=info
         assert.deepEqual(info,adapter)
         for(const [i,time] of [1000,2600].entries()){
-          await p.evaluate(async t=>{window.draw(t);await window.queue.onSubmittedWorkDone()},time)
+          await p.evaluate(async t=>{await window.draw(t);await window.queue.onSubmittedWorkDone()},time)
           const pic=await p.screenshot({path:folder && join(folder,'batch-'+count+'-'+engine+'-'+time+'.png')})
           images[i].push(pic.toString('base64'))
         }
