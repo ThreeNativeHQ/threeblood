@@ -131,6 +131,7 @@ const cases = [
   ['Sphere default', 2, [1, 32, 16, 0, PI * 2, 0, PI], () => new THREE.SphereGeometry()],
   ['Sphere args', 2, [2.25, 7, 5, 0.3, 4.2, 0.4, 2.1], () => new THREE.SphereGeometry(2.25, 7, 5, 0.3, 4.2, 0.4, 2.1)],
   ['Sphere clamped', 2, [1, 1, 1, 0, PI * 2, 0, PI], () => new THREE.SphereGeometry(1, 1, 1)],
+  ['Sphere large index', 2, [1, 256, 256, 0, PI * 2, 0, PI], () => new THREE.SphereGeometry(1, 256, 256)],
   ['Sphere south cut', 2, [1.5, 6, 4, 0, PI * 2, PI / 2, PI / 2], () => new THREE.SphereGeometry(1.5, 6, 4, 0, PI * 2, PI / 2, PI / 2)],
   ['Circle default', 3, [1, 32, 0, PI * 2], () => new THREE.CircleGeometry()],
   ['Circle clamped', 3, [1, -2, 0, PI * 2], () => new THREE.CircleGeometry(1, -2)],
