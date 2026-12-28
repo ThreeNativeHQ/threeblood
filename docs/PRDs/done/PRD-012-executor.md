@@ -77,7 +77,7 @@ Blood sends descriptors. The hosts only execute them, and hold no scene, materia
 - **WebGPU names travel as text.** Only the rare create commands contain them, so no host needs a table of formats or states. `wgpu` reads the same names with its `serde` feature.
 - **Frame input in the output buffer.** The host writes errors, finished reads and events into the output buffer before the frame call. A frame stays one host call. Kinds 16 to 31 belong to `input` and 32 to 47 to `assets`.
 - **A destroyed buffer cancels its read.** The app can then free the target of the read at once.
-- **A failed object does not stop the app.** The host reports the error once, with the object ID, and marks the object as failed. Commands that need it do nothing. Only an invalid stream stops the host.
+- **A failed object does not stop the app.** The host reports the error once, with the object ID, and marks the object as failed. Commands that need it do nothing. Only an invalid stream stops the host. In a frame that creates objects, the browser host waits for the answer of the GPU before it runs the commands. Other frames do not wait.
 - **The native window gets its canvas texture before it calls the app.** A frame that the app made contains new objects and writes, so the host must not drop it.
 - **Native pipelines compile in the frame that creates them.** `wgpu` 31 has no asynchronous compile call. Both hosts wait for the pipeline before the first draw with it. The browser does not block its main thread.
 - **`host/native/src/basic.rs` is temporary.** It draws the version 3 cube frames through the executor. PRD-003 deletes it with `replay.js`.

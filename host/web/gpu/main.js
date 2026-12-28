@@ -123,8 +123,8 @@ async function start() {
       views()
       if (words[0] === 4 && count) {
         exec ??= executor(device, canvas, wasm.memory, push, show)
-        const compiling = exec.execute(words.subarray(0, count))
-        if (compiling) await compiling
+        const waiting = exec.execute(words.subarray(0, count))
+        if (waiting) await waiting
         if (!stopped) requestAnimationFrame(tick)
         return
       }

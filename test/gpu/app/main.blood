@@ -4,7 +4,8 @@ pub fn root() {}
 // Uses each executor command once. test/gpu/page.js draws the same picture by hand.
 // The time selects the case: below 2000 the picture, 2000 new objects in each frame, 3000 a bad shader,
 // 4000 a write past the end of a buffer, 5000 a sampler with an unknown filter and a draw that needs it,
-// 6000 a texture write with too little data, 7000 a texture write with an offset past the end.
+// 6000 a texture write with too little data, 7000 a texture write with an offset past the end,
+// 8000 a buffer without a usage and a copy to it in each frame, 9000 a refused sampler and group that live for one frame.
 
 priv const QUADS: str = r#"
 struct Out { @builtin(position) position: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) alpha: f32 }
@@ -75,6 +76,7 @@ pub struct App {
     fresh: bool = true
     asked: bool = false
     broken: u32 = 0
+    refused: three.gpu.Buffer = three.gpu.Buffer {}
     group: three.gpu.BindGroup = three.gpu.BindGroup {}
     quad: Vec<f32>
     indices: Vec<u16>
@@ -263,12 +265,27 @@ pub fn animate(mut app: App, time: f64) {
         app.group = three.gpu.createBindGroup(o.layouts[0], [three.gpu.BindGroupEntry { binding: 0, resource: o.buffers[3].id },
             three.gpu.BindGroupEntry { binding: 1, resource: o.views[0].id }, three.gpu.BindGroupEntry { binding: 2, resource: sampler.id }])
     }
-    if app.broken == 0 && time >= 6000.0 {
+    if app.broken == 0 && (time == 6000.0 || time == 7000.0) {
         let texture = three.gpu.createTexture(width: 8, height: 8, format: "rgba8unorm", usage: three.gpu.TextureUsage.COPY_DST)
         app.broken = texture.id
         let offset: u32 = if time == 6000.0 { 4 } else { 70000 }
         three.gpu.writeTexture(three.gpu.TexelCopyTextureInfo { texture }, app.quad.view_of(),
             three.gpu.TexelCopyBufferLayout { offset, bytesPerRow: 32, rowsPerImage: 8 }, three.gpu.Extent3D { width: 8, height: 8 })
+    }
+
+    if app.broken == 0 && time == 8000.0 {
+        app.refused = three.gpu.createBuffer(size: 256, usage: 0)
+        app.broken = app.refused.id
+    }
+    if time == 9000.0 {
+        let before = three.gpu.live()
+        let sampler = three.gpu.createSampler(magFilter: "blurry")
+        let group = three.gpu.createBindGroup(o.layouts[0], [three.gpu.BindGroupEntry { binding: 0, resource: o.buffers[3].id },
+            three.gpu.BindGroupEntry { binding: 1, resource: o.views[0].id }, three.gpu.BindGroupEntry { binding: 2, resource: sampler.id }])
+        app.broken = sampler.id
+        group.destroy()
+        sampler.destroy()
+        assert three.gpu.live() == before
     }
 
     for i: u64 in 0..24 {
@@ -280,6 +297,8 @@ pub fn animate(mut app: App, time: f64) {
         app.places[i * 4 + 3] = (time / 1000.0 + i.to_f64() * 0.2).to_f32()
     }
     three.gpu.writeBuffer(o.buffers[2], 0, app.places.view_of())
+    // No write follows, so this copy and the draws are in one submit.
+    if time == 8000.0 { three.gpu.copyBufferToBuffer(o.buffers[7], 0, app.refused, 0, 256) }
 
     three.gpu.beginComputePass()
     three.gpu.setPipeline(o.pipelines[1])

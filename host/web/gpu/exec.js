@@ -23,6 +23,8 @@ export function executor(device, canvas, memory, push, show) {
   let current = 0
   // One bit for each failed pipeline, group, vertex buffer and index buffer in use. Draws wait until it is 0.
   let broken = 0
+  // The objects that the current create call uses.
+  let needs
   // A failed object is null. The app got its error, so commands that need it stop without a second one.
   const FAILED = Error('failed object')
 
@@ -50,21 +52,10 @@ export function executor(device, canvas, memory, push, show) {
   const get = id => {
     const object = objects[id]
     current = id
+    needs?.push(id)
     if (object === undefined) throw Error(`Unknown GPU object ${id}`)
     if (object === null) throw FAILED
     return object
-  }
-  // Runs one create call. A failure belongs to this ID. Wrong text values throw, other errors use the scope.
-  function checked(kind, id, make) {
-    device.pushErrorScope('validation')
-    try {
-      return make()
-    } catch (error) {
-      if (error !== FAILED) report(kind, id, error.message)
-      return null
-    } finally {
-      device.popErrorScope().then(error => { if (error) report(kind, id, error.message) }, () => {})
-    }
   }
 
   // ---------- arguments ----------
@@ -162,17 +153,30 @@ export function executor(device, canvas, memory, push, show) {
     while (at < end) {
       const head = words[at++], code = head & 255, next = at - 1 + (head >>> 8), id = u()
       if (!create[code] || next <= at) throw Error('Invalid create command ' + code)
+      const kind = code === 7 ? SHADER : VALIDATION
       for (let kind = SHADER; kind <= VALIDATION; kind++) reported.delete(kind + ' ' + id)
-      const object = checked(code === 7 ? SHADER : VALIDATION, id, () => create[code]('#' + id))
-      if (object && code >= 8) {
-        // The pipeline is null when it fails, and draws with it do nothing, as in r188.
-        objects[id] = null
-        pending.push(object.then(pipeline => { objects[id] = pipeline }, error => report(VALIDATION, id, error.message)))
-      } else {
-        objects[id] = object
-      }
+      needs = []
+      let object = null
+      device.pushErrorScope('validation')
+      // Wrong text values throw. Other errors go to the scope.
+      try { object = create[code]('#' + id) } catch (error) { if (error !== FAILED) report(kind, id, error.message) }
+      const scope = device.popErrorScope().catch(() => null)
       if (object && at !== next) throw Error('Invalid create command ' + code)
       at = next
+      objects[id] = object
+      // A pipeline is a promise here. It gives the pipeline or its error.
+      if (object) pending.push({ id, kind, needs, scope, made: code < 8 ? object : object.then(pipeline => pipeline, error => error) })
+    }
+    needs = undefined
+  }
+  // Waits for the answers of the GPU, so that no command uses an object that the GPU refused.
+  async function settle(creates) {
+    for (const { id, kind, needs, scope, made } of creates) {
+      const error = await scope, object = await made
+      const failure = error ?? (object instanceof Error ? object : null)
+      const blocked = needs.some(id => objects[id] === null)
+      if (failure && !blocked) report(kind, id, failure.message)
+      objects[id] = failure || blocked ? null : object
     }
   }
 
@@ -274,7 +278,7 @@ export function executor(device, canvas, memory, push, show) {
     submit()
   }
 
-  // Runs one frame from its header. Returns a promise only when a new pipeline must compile first.
+  // Runs one frame from its header. Returns a promise only when the frame creates objects.
   function execute(header) {
     if (lost) return
     if (bytes?.buffer !== memory.buffer) {
@@ -296,15 +300,16 @@ export function executor(device, canvas, memory, push, show) {
       runCommands(commandAt >>> 2, count)
       objects[1] = objects[2] = objects[3] = undefined
       for (let n = destroyAt >>> 2; n < (destroyAt >>> 2) + destroys; n++) {
-        const object = get(words[n]) // Null after a failed pipeline.
-        object?.destroy?.()
-        objects[words[n]] = undefined
+        const id = words[n], object = objects[id]
+        if (object === undefined) throw Error(`Unknown GPU object ${id}`)
+        object?.destroy?.() // null when the GPU refused it
+        objects[id] = undefined
       }
     }
     if (!pending.length) return finish()
-    const compiled = pending
+    const made = pending
     pending = []
-    return Promise.all(compiled).then(() => { if (!lost) finish() })
+    return settle(made).then(() => { if (!lost) finish() })
   }
   return {
     execute, fault,

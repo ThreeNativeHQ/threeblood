@@ -90,6 +90,12 @@ export const shown = (page, image) => page.evaluate(async image => {
     return r | g << 8 | b << 16
   })
 }, image)
+const pixel = (page, image, x, y) => page.evaluate(async ([image, x, y]) => {
+  const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + image)).blob())
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+  context.drawImage(bitmap, 0, 0)
+  return [...context.getImageData(x, y, 1, 1).data].slice(0, 3)
+}, [image, x, y])
 export function compare(page, a, b, name) {
   return page.evaluate(difference, [a, b]).then(result => {
     console.log(name, JSON.stringify(result))
@@ -135,7 +141,8 @@ export async function picture(dist) {
 }
 
 // The times at which the app breaks one object: error kind, its name, time. See test/gpu/app/main.blood.
-export const broken = [[1, 'shader', 3000], [2, 'validation', 4000], [2, 'validation', 5000], [2, 'validation', 6000], [2, 'validation', 7000]]
+export const broken = [[1, 'shader', 3000], [2, 'validation', 4000], [2, 'validation', 5000], [2, 'validation', 6000], [2, 'validation', 7000],
+  [2, 'validation', 8000], [2, 'validation', 9000]]
 
 // Phase 3: object counts and errors.
 export async function failures(dist) {
@@ -176,7 +183,10 @@ export async function failures(dist) {
   })
   for (const [kind, name, time] of broken) {
     await open(dist, async page => {
-      for (let i = 0; i < 4; i++) await frame(page, time)
+      await frame(page, time)
+      // The clear color of the picture. The frame with the error draws the rest of its work.
+      assert.deepEqual(await pixel(page, await shot(page), 640, 650), [39, 48, 63], 'The frame of the ' + name + ' error at ' + time)
+      for (let i = 0; i < 3; i++) await frame(page, time)
       const text = await alert(page), id = +text.match(new RegExp(name + ' error, object (\\d+)'))?.[1]
       assert(id > 3, 'No object ID in: ' + text)
       assert.equal((await shown(page, await shot(page)))[0], kind | id << 8, 'The app did not get the ' + name + ' error')
