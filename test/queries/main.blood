@@ -1,0 +1,93 @@
+// The occlusion queries, the GPU timer and the error callbacks of test/queries.mjs.
+namespace queries_test
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, wall: three.Object3D, behind: three.Object3D, beside: three.Object3D, work: tsl.Node, timer: three.GPUTimer, outer: three.GPUTimer, seen: std.web.Ref<Seen> }
+@derive(Copy) pub struct Seen { errors: u32 = 0, losses: u32 = 0 }
+
+fn box(scene: three.Object3D, size: f64, x: f64, z: f64) -> three.Object3D {
+    let node = three.Mesh.new(three.BoxGeometry.new(size, size, 0.1), three.MeshBasicMaterial.new(.{ color: 0xffffff }))
+    node.position.set(x, 0.0, z)
+    scene.add(node)
+    node
+}
+// A callback captures nothing, so it finds its counters in a free root slot.
+fn seen() -> std.web.Ref<Seen> { std.web.Ref.from_id<Seen>(std.web.root(15)) }
+fn onError(info: three.gpu.Error) { if info.kind != "lost" && info.message.len != 0 { seen().edit { s => s.errors += 1 } } }
+fn onLost(info: three.gpu.Error) { if info.kind == "lost" { seen().edit { s => s.losses += 1 } } }
+
+@export("make")
+pub fn make() -> u64 {
+    let counters = std.web.Ref.new(Seen {})
+    std.web.setRoot(15, counters.id())
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(64.0, 64.0)
+    renderer.setOnError(onError)
+    renderer.setOnDeviceLost(onLost)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
+    camera.position.z = 4.0
+    // The wall is in front of the small box, and draws first.
+    let wall = box(scene, 1.5, -0.8, 1.0)
+    let behind = box(scene, 0.4, -0.8, -1.0)
+    let beside = box(scene, 0.4, 0.9, 0.0)
+    behind.occlusionTest = true
+    beside.occlusionTest = true
+    let list = tsl.instancedArray(65536u32, "float")
+    let i = tsl.instanceIndex
+    let body = tsl.Fn({ _ =>
+        let v = i.toFloat().toVar()
+        for _k: u32 in 0..200 { v.assign(v.sin().add(v.mul(0.5f64))) }
+        list.element(i).assign(v)
+    })
+    let work = tsl.compute(body.call(), 65536u32)
+    let timer = three.GPUTimer.new(renderer)
+    let outer = three.GPUTimer.new(renderer)
+    std.web.Ref.id(std.web.Ref.new(App { renderer, scene, camera, wall, behind, beside, work, timer, outer, seen: counters }))
+}
+// what: 0 renders, 1 times a dispatch and a render, 2 times nothing, 3 moves the wall, 4 makes a broken shader.
+@export("draw")
+pub fn draw(app: u64, what: u32, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let scene: three.Object3D = a.scene
+        let camera: three.Object3D = a.camera
+        let wall: three.Object3D = a.wall
+        if what == 3 { wall.position.x = 0.9 }
+        if what == 4 { let _ = three.gpu.createShaderModule("not a shader") }
+        if what == 1 {
+            a.outer.begin()
+            a.renderer.compute(a.work)
+            a.timer.begin()
+            a.renderer.compute(a.work)
+            a.timer.end()
+            a.renderer.render(scene, camera)
+            a.outer.end()
+        } else if what == 2 { a.timer.begin(); a.timer.end() } else { a.renderer.render(scene, camera) }
+        a.renderer.flush(mut out)
+    } }
+}
+// behind, beside, wall, then for both timers: has a time, has a start, delta, end-start; then errors and losses.
+@export("answers")
+pub fn answers(app: u64, mut out: [f64]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let list: [three.Object3D; 3] = [a.behind, a.beside, a.wall]
+        for i: u64 in 0..3 { out[i] = if a.renderer.isOccluded(list[i]) { 1.0 } else { 0.0 } }
+        let timers = [a.timer, a.outer]
+        for i: u64 in 0..2 {
+            let at = 3+i*4
+            for k: u64 in 0..4 { out[at+k] = 0.0 }
+            if timers[i].result() is .Some(time) {
+                out[at] = 1.0
+                if time.start is .Some(start) { out[at+1] = 1.0; out[at+3] = (time.end ?? 0.0)-start }
+                out[at+2] = time.delta
+            }
+        }
+        let now = a.seen.edit { s => Seen { errors: s.errors, losses: s.losses } }
+        out[11] = now.errors.to_f64()
+        out[12] = now.losses.to_f64()
+        13
+    } }
+}
+@export("finish")
+pub fn finish(app: u64, mut out: [u32]) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.renderer.dispose(); a.renderer.flush(mut out) } } }

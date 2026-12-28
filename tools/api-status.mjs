@@ -47,13 +47,17 @@ const OWNERS = [
   [/^src\/(core|scenes)\//, '002'],
   [/^src\/objects\/(Group|Mesh|InstancedMesh|LOD)\.d/, '002'],
   [/^src\/objects\/(SkinnedMesh|Skeleton|Bone)\.d/, '016'],
-  [/^src\/objects\/(BatchedMesh|ClippingGroup)/, '003'],
+  [/^src\/objects\/BatchedMesh/, '014'],
+  [/^src\/objects\/ClippingGroup/, '003'],
   [/^src\/(objects|helpers)\//, '023'],
   [/^src\/lights\//, '019'],
   [/^src\/materials\/(Line|Points|Sprite)/, '023'],
   [/^src\/materials\/nodes\/(Line|Points|Sprite)/, '023'],
   [/^src\/materials\//, '018'],
   [/^src\/renderers\/common\/(RenderPipeline|PostProcessing|QuadMesh|CanvasTarget|RenderTarget)/, '020'],
+  [/^src\/renderers\/common\/(CubeRenderTarget|BlendMode)/, '020'],
+  [/^src\/renderers\/common\/Storage\w*Texture/, '015'],
+  [/^src\/renderers\/common\/Lighting/, '019'],
   [/^src\/renderers\//, '003'],
   [/^src\/nodes\//, '021'],
   [/^src\/constants/, '012'],
@@ -73,14 +77,26 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
   'modelWorldMatrix modelViewMatrix cameraProjectionMatrix cameraViewMatrix cameraPosition instanceIndex vertexIndex time output nodeObject nodeProxy property').split(' '))
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
 const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe)$/, 'Object3D'],
-  [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry']]
+  [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
+  [/^Renderer$/, 'WebGPURenderer'], [/^(Clipping|Bundle)Group$/, 'Object3D'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
 const MOVED = {
   'Object3D.intersectsFrustum': '017', 'Object3D.raycast': '017', 'Object3D.toJSON': '015',
   'Mesh.getVertexAttribute': '014', 'Mesh.getVertexPosition': '014', 'Mesh.updateMorphTargets': '014',
   'InstancedMesh.boundingSphere': '014', 'InstancedMesh.computeBoundingSphere': '014',
   'InstancedMesh.morphTexture': '015', 'InstancedMesh.previousMorphTexture': '015',
-  'Scene.environment': '022', 'Scene.environmentNode': '022', 'Scene.backgroundNode': '022', 'Scene.fog': '023', 'Scene.fogNode': '023'
+  'Scene.environment': '022', 'Scene.environmentNode': '022', 'Scene.backgroundNode': '022', 'Scene.fog': '023', 'Scene.fogNode': '023',
+  // PRD-003 has the draw path. The targets, tone mapping and output of a frame are PRD-020.
+  'Renderer.setRenderTarget': '020', 'Renderer.getRenderTarget': '020', 'Renderer.getActiveCubeFace': '020', 'Renderer.getActiveMipmapLevel': '020',
+  'Renderer.setOutputRenderTarget': '020', 'Renderer.getOutputRenderTarget': '020', 'Renderer.initRenderTarget': '020',
+  'Renderer.readRenderTargetPixelsAsync': '020', 'Renderer.setMRT': '020', 'Renderer.getMRT': '020', 'Renderer.setCanvasTarget': '020',
+  'Renderer.getCanvasTarget': '020', 'Renderer.toneMapping': '020', 'Renderer.toneMappingExposure': '020', 'Renderer.currentToneMapping': '020',
+  'Renderer.dithering': '020', 'Renderer.currentDithering': '020', 'Renderer.needsFrameBufferTarget': '020', 'Renderer.isOutputTarget': '020',
+  'Renderer.currentColorSpace': '020', 'Renderer.currentSamples': '020', 'Renderer.getOutputBufferType': '020',
+  'Renderer.initTexture': '015', 'Renderer.initTextureAsync': '015', 'Renderer.copyFramebufferToTexture': '015',
+  'Renderer.copyTextureToTexture': '015', 'Renderer.hasFeature': '015',
+  'Renderer.lighting': '019', 'Renderer.logarithmicDepthBuffer': '018', 'Renderer.highPrecision': '018', 'Renderer.contextNode': '018',
+  'Renderer.getPMREMGenerator': '022', 'Renderer.getBackgroundBlurGenerator': '022'
 }
 
 // ---------- inventory ----------

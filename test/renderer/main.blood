@@ -1,0 +1,254 @@
+// The renderer cases of test/renderer.mjs. Each case is one app that draws one or more frames.
+namespace renderer_test
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, other: three.Object3D, camera: three.Object3D, kind: u32, group: three.Object3D, frames: u32 = 0 }
+
+fn mesh(scene: three.Object3D, size: f64, color: u32, x: f64, y: f64, z: f64, opacity: f64 = 1.0) -> three.Object3D {
+    let node = three.Mesh.new(three.BoxGeometry.new(size, size, 0.1), three.MeshBasicMaterial.new(.{ color, opacity, transparent: opacity < 1.0 }))
+    node.position.set(x, y, z)
+    scene.add(node)
+    node
+}
+fn plane(x: f64, y: f64, z: f64, constant: f64) -> three.Plane { three.Plane.new(three.Vector3.new(x, y, z), constant) }
+// The scenes of the groups, from case 18 on.
+fn groups(scene: three.Object3D, kind: u32) -> three.Object3D {
+    let group = if kind == 25 { three.BundleGroup.new() } else { three.ClippingGroup.new() }
+    scene.add(group)
+    let _ = mesh(scene, 1.0, 0xffee00, -0.9, 0.9, -1.0)
+    let _ = mesh(group, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
+    let _ = mesh(group, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
+    let _ = mesh(group, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
+    if kind == 25 { group.needsUpdate = true; return group }
+    group.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.3), plane(0.0, -1.0, 0.0, 0.4)]
+    if kind == 19 { group.clipIntersection = true }
+    if kind == 20 {
+        group.clippingPlanes = [plane(-1.0, 0.0, 0.0, 0.5)]
+        let inner = three.ClippingGroup.new()
+        inner.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.11), plane(0.6, 0.8, 0.0, 0.213)]
+        inner.clipIntersection = true
+        group.add(inner)
+        let _ = mesh(inner, 2.0, 0x4488ff, 0.0, 0.0, 0.7)
+        let last = three.ClippingGroup.new()
+        last.clippingPlanes = [plane(0.0, 1.0, 0.0, 0.7)]
+        inner.add(last)
+        let _ = mesh(last, 1.8, 0xff88ff, -0.2, -0.2, 0.9)
+    }
+    if kind == 22 {
+        // Two groups with one material, and an instanced mesh.
+        let material = three.MeshBasicMaterial.new(.{ color: 0x8844cc })
+        for i: u32 in 0..2 {
+            let own = three.ClippingGroup.new()
+            own.clippingPlanes = [plane(0.0, 1.0, 0.0, if i == 0 { 0.2 } else { -0.3 })]
+            let node = three.Mesh.new(three.BoxGeometry.new(0.5, 1.6, 0.1), material)
+            node.position.set(i.to_f64()*0.7-0.3, 0.0, 1.2)
+            own.add(node)
+            let many = three.InstancedMesh.new(three.BoxGeometry.new(0.2, 1.2, 0.1), material, 2)
+            let m = three.Matrix4.new()
+            for k: u32 in 0..2 { m.makeTranslation(i.to_f64()*0.7-1.0+k.to_f64()*0.25, 0.1, 1.3); many.setMatrixAt(k, m) }
+            own.add(many)
+            scene.add(own)
+        }
+    }
+    group
+}
+fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadows: bool) -> three.Object3D {
+    renderer.shadowMap.enabled = true
+    let sun = three.DirectionalLight.new(0xffffff, 3.0)
+    sun.position.set(3.0, 6.0, 5.0)
+    sun.castShadow = true
+    sun.shadow.mapSize = 512
+    sun.shadow.shadowNode = three.CSMShadowNode { breaks: [0.4, 1.0], maxFar: 20.0, lightMargin: 20.0 }
+    scene.add(sun)
+    let floor = three.Mesh.new(three.BoxGeometry.new(6.0, 0.2, 6.0), three.MeshStandardMaterial.new(.{ color: 0xcccccc }))
+    floor.position.y = -1.2
+    floor.receiveShadow = true
+    scene.add(floor)
+    let group = three.ClippingGroup.new()
+    group.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.0)]
+    group.clipShadows = clipShadows
+    let caster = three.Mesh.new(three.BoxGeometry.new(1.6, 1.2, 0.4), three.MeshStandardMaterial.new(.{ color: 0xcc4422 }))
+    caster.castShadow = true
+    group.add(caster)
+    scene.add(group)
+    group
+}
+fn open(kind: u32) -> App {
+    let parameters = three.WebGPURendererParameters {}
+    if kind == 5 { parameters.antialias = true }
+    if kind == 6 { parameters.alpha = false }
+    if kind == 7 || kind == 29 || kind == 30 { parameters.depth = false }
+    if kind == 31 { parameters.samples = 8 }
+    if kind == 8 || kind == 26 { parameters.stencil = true }
+    if kind == 9 { parameters.reversedDepthBuffer = true }
+    let renderer = three.WebGPURenderer.new(parameters)
+    renderer.outputColorSpace = three.LinearSRGBColorSpace
+    renderer.setSize(64.0, 64.0)
+    renderer.setClearColor(0x204060, if kind == 6 { 0.25 } else { 1.0 })
+    let scene = three.Scene.new()
+    let other = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
+    camera.position.z = 4.0
+    if kind == 23 || kind == 24 {
+        camera.position.set(0.0, 2.0, 4.0)
+        camera.lookAt(0.0, -0.5, 0.0)
+        return App { group: shadows(scene, mut renderer, kind == 23), renderer, scene, other, camera, kind }
+    }
+    if kind >= 18 && kind < 26 || kind == 27 {
+        let group = groups(scene, kind)
+        if kind == 27 { for child in group.children { child.onBeforeRender = tint } }
+        return App { renderer, group, scene, other, camera, kind }
+    }
+    if kind == 29 || kind == 30 {
+        // Without a depth texture only the order decides. The instanced mesh is a draw of its own between the others.
+        let _ = mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, -0.5)
+        let many = three.InstancedMesh.new(three.BoxGeometry.new(1.5, 1.5, 0.1), three.MeshBasicMaterial.new(.{ color: 0x2222ff }), 1)
+        many.setMatrixAt(0, three.Matrix4.new())
+        scene.add(many)
+        let _ = mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, 0.5)
+        return App { renderer, scene, other, camera, kind, group: scene }
+    }
+    // A near mesh first and a far one after it, so that the depth and the order show.
+    let _ = mesh(scene, 1.4, 0xcc4422, -0.4, -0.3, 0.5)
+    let _ = mesh(scene, 1.6, 0x22cc44, 0.4, 0.3, -0.5)
+    let _ = mesh(scene, 1.0, 0xffffff, 0.2, -0.4, 1.0, 0.5)
+    let _ = mesh(scene, 1.0, 0x2222ff, 0.4, -0.2, 0.8, 0.5)
+    let _ = mesh(other, 1.2, 0xffee00, 0.5, 0.5, 0.0)
+    if kind == 28 { for child in scene.children { child.onBeforeRender = tint } }
+    if kind == 32 { for child in scene.children { child.onBeforeRender = swap } }
+    App { renderer, scene, other, camera, kind, group: scene }
+}
+// Leaves the order of the calls in the scene, and gives the draws after the first one another material.
+fn swap(mut _r: three.WebGPURenderer, scene: three.Object3D, _camera: three.Object3D, _geometry: three.BufferGeometry, material: three.Material, _group: Option<three.GeometryGroup>) {
+    scene.renderOrder = scene.renderOrder*2.0+material.color.g
+    if material.color.r < 0.1 && scene.overrideMaterial is .None { scene.overrideMaterial = .Some(three.MeshStandardMaterial.new(.{ color: 0xffffff })) }
+}
+// A render callback makes the renderer draw in the full order of r188.
+fn tint(mut _r: three.WebGPURenderer, _scene: three.Object3D, _camera: three.Object3D, _geometry: three.BufferGeometry, material: three.Material, _group: Option<three.GeometryGroup>) { material.color.b = 0.75 }
+fn byId(a: three.RenderItem, b: three.RenderItem) -> f64 { b.id.to_f64()-a.id.to_f64() }
+fn near(a: three.RenderItem, b: three.RenderItem) -> f64 { a.z-b.z }
+
+fn frame(mut app: App) {
+    let scene: three.Object3D = app.scene
+    let other: three.Object3D = app.other
+    let camera: three.Object3D = app.camera
+    let kind = app.kind
+    let group: three.Object3D = app.group
+    app.frames += 1
+    // The planes move, and the group is off in the first frame.
+    if kind == 21 { group.enabled = app.frames > 1; group.clippingPlanes = [plane(1.0, 0.0, 0.0, app.frames.to_f64()*0.2-0.4)] }
+    if kind == 1 {
+        app.renderer.setViewport(8.0, 4.0, 40.0, 50.0, 0.2, 0.9)
+        app.renderer.setScissor(12.0, 10.0, 90.0, 30.0)
+        app.renderer.setScissorTest(true)
+    }
+    if kind == 2 {
+        app.renderer.setPixelRatio(2.0)
+        app.renderer.setSize(32.0, 32.0)
+        app.renderer.setViewport(3.0, 5.0, 20.0, 24.0)
+    }
+    if kind == 3 || kind == 5 || kind == 9 {
+        // The second scene keeps the color and the depth of the first one.
+        app.renderer.autoClear = true
+        app.renderer.render(scene, camera)
+        app.renderer.autoClear = false
+        app.renderer.render(other, camera)
+        return
+    }
+    if kind == 4 {
+        // Only the depth goes, so the second scene covers the first one.
+        app.renderer.autoClear = false
+        app.renderer.setClearColor(0x664422, 1.0)
+        app.renderer.clear()
+        app.renderer.render(scene, camera)
+        app.renderer.clearDepth()
+        app.renderer.render(other, camera)
+        return
+    }
+    if kind == 10 { app.renderer.opaque = false }
+    if kind == 11 { app.renderer.transparent = false }
+    if kind == 12 || kind == 29 { app.renderer.sortObjects = false }
+    if kind == 13 { app.renderer.setTransparentSort(.Some(near)) }
+    if kind == 14 || kind == 28 {
+        // Without a depth test only the order decides.
+        app.renderer.setOpaqueSort(.Some(byId))
+        app.renderer.setTransparentSort(.Some(byId))
+    }
+    if kind == 15 { app.renderer.clearDepth(); app.renderer.autoClearDepth = false; app.renderer.render(other, camera) }
+    if kind == 26 {
+        app.renderer.setDrawingBufferSize(24.0, 30.0, 2.0)
+        app.renderer.autoClear = false
+        app.renderer.setClearColor(0x884422, 1.0)
+        app.renderer.setClearAlpha(0.5)
+        app.renderer.clearColor()
+        app.renderer.clearDepth()
+        app.renderer.clearStencil()
+        app.renderer.setClearAlpha(0.75)
+    }
+    if kind == 16 { app.renderer.setClearColor(0x884422, 0.5) }
+    if kind == 17 { app.renderer.setClearDepth(0.975) ; app.renderer.setClearStencil(3) }
+    app.renderer.render(scene, camera)
+}
+
+@export("make")
+pub fn make(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(open(kind))) }
+@export("draw")
+pub fn draw(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => frame(mut a); a.renderer.flush(mut out) } }
+}
+@export("compiled")
+pub fn compiled(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let scene: three.Object3D = a.scene
+        let camera: three.Object3D = a.camera
+        a.renderer.compile(scene, camera)
+        a.renderer.compileAsync(scene, camera)
+        a.renderer.flush(mut out)
+    } }
+}
+@export("trace")
+pub fn trace(app: u64) -> f64 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => let scene: three.Object3D = a.scene; scene.renderOrder } } }
+@export("finish")
+pub fn finish(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.renderer.dispose(); a.renderer.flush(mut out) } }
+}
+// The state of the renderer after one frame that no host saw, in the order of test/renderer.mjs.
+@export("values")
+pub fn values(app: u64, mut out: [f64]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        frame(mut a)
+        let r = a.renderer
+        let v: Vec<f64> = []
+        let bits = [r.isRenderer, r.isWebGPURenderer, r.alpha, r.depth, r.stencil, r.reversedDepthBuffer, r.autoClear, r.autoClearColor, r.autoClearDepth, r.autoClearStencil
+            r.sortObjects, r.opaque, r.transparent, r.initialized(), r.hasInitialized(), r.getScissorTest()]
+        for b in bits { v.push(if b { 1.0 } else { 0.0 }) }
+        for n in [r.samples, r.coordinateSystem(), r.getMaxAnisotropy(), r.getClearStencil()] { v.push(n.to_f64()) }
+        v.push(r.getPixelRatio())
+        v.push(r.getClearAlpha())
+        v.push(r.getClearDepth())
+        let two = three.Vector2 {}
+        let _ = r.getSize(mut two)
+        v.push(two.x); v.push(two.y)
+        let _ = r.getDrawingBufferSize(mut two)
+        v.push(two.x); v.push(two.y)
+        let four = three.Vector4 {}
+        let _ = r.getViewport(mut four)
+        for n in [four.x, four.y, four.z, four.w] { v.push(n) }
+        let _ = r.getScissor(mut four)
+        for n in [four.x, four.y, four.z, four.w] { v.push(n) }
+        let color = three.Color {}
+        let _ = r.getClearColor(mut color)
+        for n in [color.r, color.g, color.b] { v.push(n) }
+        for n in [r.info.calls, r.info.render.calls, r.info.render.frameCalls, r.info.render.drawCalls, r.info.compute.calls, r.info.memory.geometries] { v.push(n.to_f64()) }
+        for n in [r.info.render.triangles, r.info.render.points, r.info.render.lines] { v.push(n) }
+        let group: three.Object3D = a.group
+        let clips = group.isClippingGroup
+        let bundle = group.isBundleGroup
+        for b in [clips, bundle, clips && group.enabled, clips && group.clipIntersection, clips && group.clipShadows] { v.push(if b { 1.0 } else { 0.0 }) }
+        v.push(if clips { group.clippingPlanes.len().to_f64() } else { 0.0 })
+        v.push(if bundle { group.version.to_f64() } else { 0.0 })
+        for i: u64 in 0..v.len() { out[i] = v[i] }
+        a.renderer.init()
+        v.len().to_u32()
+    } }
+}
