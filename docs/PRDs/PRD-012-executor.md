@@ -1,6 +1,6 @@
 # PRD-012 — One generic GPU executor for each host
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Priority:** P1 — New materials, textures and passes need host changes today, so every render lane waits for this.
 **Complexity:** 9 (HIGH)
 **Owner:** ThreeBlood engineering
@@ -34,7 +34,7 @@ Blood sends descriptors. The hosts only execute them, and hold no scene, materia
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 012` — Evidence: pending.
+- [x] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 012` — Evidence: `PRD-012 is complete`, 208 of 208. `test/gpu/constants.mjs` compares 225 constant values and 3727 WebGPU values with the r188 sources.
 - [ ] AC-2 [local] One Blood program that uses a texture, a sampler, an instanced draw, an MSAA target and a compute dispatch gives the same pixels and the same readback bytes in Chromium and in the native Linux host. — proof: `node test/gpu.mjs` — Evidence: pending.
 - [ ] AC-3 [local] The matched hand-written WebGPU page of the test gives the same pixels. — proof: `node test/gpu.mjs` — Evidence: pending.
 - [ ] AC-4 [local] 600 warmed frames make 600 host calls, zero Wasm imports, zero new GPU objects and zero Wasm memory growth. — proof: `node test/gpu.mjs` — Evidence: pending.
