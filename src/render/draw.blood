@@ -191,8 +191,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     // A BatchedMesh draws with the instanced-mesh path. Its part record marks it, since every state bit is used.
     let batched = batchPart(get64(page+PART+i*8))
     // renderer.opaque and renderer.transparent do not change the shadow maps.
-    // ponytail: a batch does not cast shadow maps yet; the shadow pass signs casters as instanced meshes.
-    let casts = !batched && state & (if !f.lights.casts { 0 } else if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0
+    let casts = state & (if !f.lights.casts { 0 } else if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0
     let drawn = f.rules.parts & (if transparent { 2 } else { 1 }) != 0
     if !drawn && !casts { return }
     let g = c.geometry(geometry)
@@ -207,7 +206,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         if !node.hasSkeleton() { return }
         bone = f.palette(node)
     }
-    let vertexAt = if variant & V_MORPHED != 0 { f.weights(nodeAt(index), geometry, c.geometries[g].morph) } else { c.geometries[g].vertexAt }
+    let vertexAt = if variant & V_MORPHED != 0 { f.weights(nodeAt(index), geometry, c.geometries[g].morph) } else if batched { nodeAt(index).batchRevision() } else { c.geometries[g].vertexAt }
     let m = std.web.load<M16>(page+WORLD+i*128).e
     let x = c.geometries[g].x
     let y = c.geometries[g].y
@@ -252,7 +251,7 @@ fn Frame.cullHooks(mut f: Frame, mut c: GpuCache) {
         if f.items[i].flags & I_HOOKS == 0 { continue }
         let node = nodeAt(f.items[i].index)
         let geometry = node.geometry()
-        if geometry.id == 0 || f.items[i].flags & I_SKINNED != 0 || hasState(node, INSTANCED) { continue }
+        if geometry.id == 0 || f.items[i].flags & I_SKINNED != 0 || hasState(node, INSTANCED) || node.isBatchedMesh() { continue }
         let g = c.geometry(geometry)
         let sphere = worldSphere(node.matrixWorld().get().elements, c.geometries[g].x, c.geometries[g].y, c.geometries[g].z, c.geometries[g].radius)
         f.items[i].x = sphere[0]
@@ -274,7 +273,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let g = c.lateGeometry(geometry, call)
     let memo = c.choose(node.page, node.slot.to_u64(), f.items[at].index, g, node.material(), override, f.items[at].clip, f.fogKind != 0)
     c.ready(memo.batch)
-    f.items[at].info = [memo.number, if memo.variant & V_MORPHED != 0 { f.weights(node, geometry, c.geometries[g].morph) } else { c.geometries[g].vertexAt }, c.indexAt(g), f.items[at].info[3]]
+    f.items[at].info = [memo.number, if node.isBatchedMesh() { node.batchRevision() } else if memo.variant & V_MORPHED != 0 { f.weights(node, geometry, c.geometries[g].morph) } else { c.geometries[g].vertexAt }, c.indexAt(g), f.items[at].info[3]]
     f.items[at].batch = memo.batch
     f.reshape(at, c.geometries[g].edit)
 }
@@ -352,7 +351,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     } else if batched {
         // A batch draws through the instanced path, and its cases never share the pool.
         if geomPooled { c.leavePool(g); geomPooled = false }
-        variant |= V_INSTANCED
+        variant |= V_BATCHED
         if get64(part+BW_COLORS) != 0 { variant |= V_COLOR }
     } else if geomPooled && variant & (V_SKINNED | V_WIRE) == 0 && (look == 0 || !c.looks[look.to_u64()].single()) { variant |= V_POOLED }
     let memo = c.memos[k]
@@ -677,7 +676,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
         variant |= (clip.union[pass].to_u64() << V_UNION) | (clip.inter[pass].to_u64() << V_INTERSECTION)
     }
     // A shadow map needs no color, and only a mesh that receives shadows reads them.
-    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
+    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_BATCHED | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
     if key >> V_LIGHT_MAPS & 7 != 0 && !c.lit(f.runs[run].look, variant) { key &= ~(7u64 << V_LIGHT_MAPS) }
@@ -733,7 +732,7 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
             if c.pipes[pipe.to_u64()].storages.len() != 0 { call.storages = c.storageGroup(pipe) }
         }
         c.ready(f.runs[i].batch)
-        call.instances = if b.key.variant & V_INSTANCED != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 }
+        call.instances = if b.key.variant & (V_INSTANCED | V_BATCHED) != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 }
         call.attached = f.attached.len()
         for extra in c.pipes[pipe.to_u64()].extras.clone() { f.attached.push(c.attributeBuffer(b.geometry.slot.to_u64(), extra).id) }
         f.calls.push(call)
