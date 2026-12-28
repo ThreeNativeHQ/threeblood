@@ -149,6 +149,19 @@ export function cases(T, data) {
     frontFacingBack: () => vec4(float(frontFacing).add(1)),
     negateOnBackSideBack: () => vec4(negateOnBackSide(q()), 1),
     negateOnBackSideDouble: () => vec4(negateOnBackSide(q()), 1),
+
+    tangentViewFrameBackDouble: () => vec4(tangentViewFrame, 1),
+    bitangentViewFrameBackDouble: () => vec4(bitangentViewFrame, 1),
+    TBNViewMatrixBackDouble: () => vec4(TBNViewMatrix.mul(q()), 1),
+    tangentViewBackDouble: () => vec4(tangentView, 1),
+    bitangentViewBackDouble: () => vec4(bitangentView, 1),
+    TBNViewMatrixNoTangentBackDouble: () => vec4(TBNViewMatrix.mul(q()), 1),
+    bitangentViewNoTangentBackDouble: () => vec4(bitangentView, 1),
+    tangentViewFrameNoTangentBackDouble: () => vec4(tangentViewFrame, 1),
+    TBNViewMatrixBack: () => vec4(TBNViewMatrix.mul(q()), 1),
+    tangentViewBack: () => vec4(tangentView, 1),
+    clipSpaceMoved: () => clipSpace,
+    modelViewProjectionMoved: () => modelViewProjection,
     materialRefractionRatio: () => vec4(materialRefractionRatio),
     materialEnvIntensity: () => vec4(materialEnvIntensity),
     materialEnvRotation: () => materialEnvRotation.mul(p()),
@@ -202,4 +215,10 @@ export function cases(T, data) {
   function p() { return vec4(uv(), uv().x, 1) }
   function q() { return vec3(uv().yx, 0.5) }
   return { compute, render }
+}
+// The r188 vertex node of the moved rows: the default clip position plus the offset that the Blood
+// Shader.vertex adds, so both stages move the same way.
+export function movedVertex(T) {
+  const { cameraProjectionMatrix, modelViewMatrix, positionLocal, vec4 } = T
+  return cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(positionLocal, 1))).add(vec4(0.1, -0.05, 0, 0))
 }

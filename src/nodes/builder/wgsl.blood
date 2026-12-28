@@ -520,10 +520,7 @@ priv fn Graph.expression(g: Graph, mut b: Builder, mut s: Scope, node: u32, want
 // The answer to Op.When: what r188 reads from its builder while it generates code.
 priv fn Graph.holds(g: Graph, stage: u32, row: Row) -> bool {
     if row.a == VERTEX_STAGE { return stage == VERTEX }
-    if row.a == HAS_ATTRIBUTE {
-        for a in g.cache.attributes { if a.name == row.d { return true } }
-        return false
-    }
+    if row.a == HAS_ATTRIBUTE { return g.has_attribute(row.d) }
     if row.a == BACK_SIDE { return g.cache.side == 1 }
     if row.a == DOUBLE_SIDE { return g.cache.side == 2 }
     if row.a == ORTHOGRAPHIC { return g.cache.orthographic }
@@ -578,6 +575,12 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
                 if s.stage != FRAGMENT { b.fail("$word: only a fragment shader has it"); return "0" }
                 b.frag_coord = true
                 return "fragCoord"
+            }
+            if word == "clip_space" {
+                // r188 Position.js: the clip position of the vertex, and a zero vec4 outside the fragment stage.
+                if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
+                if s.stage != FRAGMENT { return "${wgsl(VEC4)}()" }
+                return b.carry(n)
             }
             if word == "front_facing" {
                 if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
@@ -1036,7 +1039,11 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let at = g.expression(mut b, mut v, clip, VEC4)
         v.line("out.position = $at;")
         for n in sent {
-            let value = g.expression(mut b, mut v, b.ids[n.to_u64()], 0)
+            let node = b.ids[n.to_u64()]
+            let row = g.rows[node.to_u64()]
+            // The fragment stage's clip position is the vertex position that this pipeline writes.
+            let value = if row.op == Op.Builtin && g.names[row.a.to_u64()] == "clip_space" { g.expression(mut b, mut v, clip, VEC4) }
+                else { g.expression(mut b, mut v, node, 0) }
             v.line("out.w$n = $value;")
         }
         v.line("return out;")

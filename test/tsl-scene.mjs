@@ -23,7 +23,7 @@ try {
 // Runs in the page. r188 and the Blood program use one GPU device.
 async function compare(bytes) {
   const THREE = await import('/node_modules/three/build/three.webgpu.js')
-  const { cases } = await import('/test/tsl-scene/cases.mjs')
+  const { cases, movedVertex } = await import('/test/tsl-scene/cases.mjs')
   const T = THREE.TSL
   const { instance: { exports: e } } = await WebAssembly.instantiate(new Uint8Array(bytes))
   e.__wasm_call_ctors()
@@ -215,18 +215,36 @@ async function compare(bytes) {
 
   const reference = cases(T, { three: THREE, texture: map })
   // The build-time choices of the vertex stage and of a double-sided material: valid WGSL with the r188 branch.
-  for (const [index, name, want, deny] of [[0, 'vertexFrontFacing', 'true', 'front_facing'], [1, 'vertexTangentView', 'in0', 'dpdx'],
-    [2, 'vertexNegateOnBackSide', 'in0', 'dpdx']]) {
+  const keys = []
+  const build = async (index, name, check) => {
     const all = text(e.contexts, index)
     const [head, error] = all.split('\n', 2)
     const program = { ...JSON.parse(head), error, code: all.slice(head.length + error.length + 2) }
+    keys[index] = program.key
     try {
       if (program.error) throw Error(program.error)
       await module(program)
-      if (!program.code.includes(want) || program.code.includes(deny)) throw Error(`wants ${want} and no ${deny}`)
-      lines.push(`${name}: built with ${want}`)
+      check(program)
+      lines.push(`${name}: built`)
     } catch (error) { failures.push(`${name}: ${error.message}`) }
   }
+  for (const [index, name, want, deny] of [[0, 'vertexFrontFacing', 'true', 'front_facing'], [1, 'vertexTangentView', 'in0', 'dpdx'],
+    [2, 'vertexNegateOnBackSide', 'in0', 'dpdx'], [7, 'vertexClipSpace', 'vec4<f32>()', '']]) {
+    await build(index, name, program => {
+      if (!program.code.includes(want) || (deny && program.code.includes(deny))) throw Error(`wants ${want} and no ${deny}`)
+    })
+  }
+  // The same tangent graph with the geometry attribute list that has tangent and with no list at all. The
+  // answer is part of the pipeline key, so both orders build their own program.
+  for (const [index, name, tangent, derivatives] of [[3, 'tangentWithAttributes', true, false], [4, 'tangentWithoutAttributeList', false, true],
+    [5, 'tangentWithoutAttributeListB', false, true], [6, 'tangentWithAttributesB', true, false]]) {
+    await build(index, name, program => {
+      if (program.attributes.some(([n]) => n === 'tangent') !== tangent) throw Error(`tangent input should be ${tangent}`)
+      if (program.code.includes('dpdx') !== derivatives) throw Error(`derivative frame should be ${derivatives}`)
+    })
+  }
+  if (keys[3] === keys[4]) failures.push('tangent attribute list: the graph with and without the list share a pipeline key')
+  if (keys[5] === keys[6]) failures.push('tangent attribute list: the graph built without the list first shares a pipeline key')
   for (const [index, [kind, name]] of names.entries()) {
     try {
       if (kind === 'compute') {
@@ -251,15 +269,17 @@ async function compare(bytes) {
         }, COUNT * 16)
         check(name, actual, expected)
       } else {
-        const orthoRow = name.endsWith('Ortho')
-        const side = name.endsWith('Back') ? THREE.BackSide : name.endsWith('Double') ? THREE.DoubleSide : THREE.FrontSide
-        const noTangent = name.endsWith('NoTangent')
-        const backFace = name.endsWith('Back') || name.endsWith('Double')
+        const options = Number(e.options(index))
+        const noTangent = options & 1
+        const orthoRow = options & 2
+        const side = options & 8 ? THREE.DoubleSide : options & 4 ? THREE.BackSide : THREE.FrontSide
+        const backFace = options & 12
         const activeMesh = noTangent ? meshNoTangent : backFace ? meshBack : mesh
         const activeScene = noTangent ? sceneNoTangent : backFace ? sceneBack : scene
         const activeCamera = orthoRow ? ortho : camera
         const material = Object.assign(new THREE.MeshPhysicalNodeMaterial(), fields)
         material.side = side
+        if (options & 16) material.vertexNode = movedVertex(T)
         material.fragmentNode = reference.render[name]()
         activeMesh.material = material
         renderer.setRenderTarget(target)

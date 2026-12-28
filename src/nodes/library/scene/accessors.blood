@@ -41,8 +41,8 @@ pub fn highpModelViewMatrix() -> tsl.Node { tsl.modelViewMatrix }
 pub fn highpModelNormalViewMatrix() -> tsl.Node { shared(U_MODEL_NORMAL_VIEW, m3identity(), tsl.OBJECT) }
 
 // ---------- position (r188 Position.js) ----------
-// The clip space position of the fragment, from the vertex stage.
-pub fn clipSpace() -> tsl.Node { tsl.varying(tsl.CLIP, "v_clipSpace") }
+// The clip space position that the vertex stage writes, which a custom Shader.vertex can move.
+pub fn clipSpace() -> tsl.Node { clipSpaceBuiltin() }
 pub fn positionPrevious() -> tsl.Node { tsl.positionGeometry.toVarying("positionPrevious") }
 pub fn positionWorldDirection() -> tsl.Node {
     transformDirection(tsl.positionLocal, tsl.modelWorldMatrix).toVarying("v_positionWorldDirection").normalize()
@@ -90,8 +90,12 @@ pub fn normalViewGeometry() -> tsl.Node {
 pub fn normalWorldGeometry() -> tsl.Node {
     transformNormalByInverseViewMatrix(normalViewGeometry(), tsl.cameraViewMatrix).toVarying("v_normalWorldGeometry").normalize()
 }
+// r188 Normal.js normalView of a NORMAL or VERTEX build: the geometry normal, negated on the back side.
+// The core tsl.normalView is the geometry normal of a front side only.
+pub fn normalView() -> tsl.Node { negateOnBackSide(normalViewGeometry()) }
+pub fn normalWorld() -> tsl.Node { transformNormalByInverseViewMatrix(normalView(), tsl.cameraViewMatrix) }
 // No clearcoat normal map in Blood yet (PRD-018): r188 falls back to normalView.
-pub fn clearcoatNormalView() -> tsl.Node { tsl.normalView }
+pub fn clearcoatNormalView() -> tsl.Node { normalView() }
 
 // ---------- tangent and bitangent (r188 Tangent.js, Bitangent.js, TangentUtils.js) ----------
 pub fn tangentGeometry() -> tsl.Node { tsl.attribute("tangent", "vec4") }
@@ -113,17 +117,17 @@ pub fn bitangentGeometry() -> tsl.Node {
 }
 pub fn bitangentLocal() -> tsl.Node { bitangent(tsl.normalLocal.cross(tangentLocal())).normalize() }
 pub fn bitangentView() -> tsl.Node {
-    let attribute = bitangent(tsl.normalView.cross(tangentView())).normalize()
+    let attribute = bitangent(normalView().cross(tangentView())).normalize()
     negateOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, bitangentViewFrame(), "tangent")))
 }
-pub fn bitangentWorld() -> tsl.Node { bitangent(tsl.normalWorld.cross(tangentWorld())).normalize() }
+pub fn bitangentWorld() -> tsl.Node { bitangent(normalWorld().cross(tangentWorld())).normalize() }
 // Normal mapping without precomputed tangents, as r188 TangentUtils.js.
 pub fn tangentFrame() -> tsl.Node {
     let q0 = dpdx(tsl.positionView)
     let q1 = dpdy(tsl.positionView)
     let st0 = dpdx(tsl.uv())
     let st1 = dpdy(tsl.uv())
-    let n = tsl.normalView
+    let n = normalView()
     let q1perp = q1.cross(n)
     let q0perp = n.cross(q0)
     let t = q1perp.mul(st0.x()).add(q0perp.mul(st1.x()))
@@ -139,7 +143,7 @@ pub fn bitangentViewFrame() -> tsl.Node {
     let q1 = dpdy(tsl.positionView)
     let st0 = dpdx(tsl.uv())
     let st1 = dpdy(tsl.uv())
-    let n = tsl.normalView
+    let n = normalView()
     let q1perp = q1.cross(n)
     let q0perp = n.cross(q0)
     let t = q1perp.mul(st0.x()).add(q0perp.mul(st1.x()))
@@ -150,13 +154,13 @@ pub fn bitangentViewFrame() -> tsl.Node {
 }
 
 // ---------- reflect and refract (r188 ReflectVector.js) ----------
-pub fn reflectView() -> tsl.Node { reflect(negate(positionViewDirection()), tsl.normalView) }
-pub fn refractView() -> tsl.Node { refract(negate(positionViewDirection()), tsl.normalView, materialRefractionRatio()) }
+pub fn reflectView() -> tsl.Node { reflect(negate(positionViewDirection()), normalView()) }
+pub fn refractView() -> tsl.Node { refract(negate(positionViewDirection()), normalView(), materialRefractionRatio()) }
 pub fn reflectVector() -> tsl.Node { transformDirection(reflectView(), cameraWorldMatrix()) }
 pub fn refractVector() -> tsl.Node { transformDirection(refractView(), cameraWorldMatrix()) }
 
 // ---------- accessors utils (r188 AccessorsUtils.js) ----------
-pub fn TBNViewMatrix() -> tsl.Node { tsl.mat3(tangentView(), bitangentView(), tsl.normalView) }
+pub fn TBNViewMatrix() -> tsl.Node { tsl.mat3(tangentView(), bitangentView(), normalView()) }
 pub fn parallaxDirection() -> tsl.Node { positionViewDirection().mul(TBNViewMatrix()) }
 // r188: uv.sub( parallaxDirection.mul( scale ) ), a vec3 because parallaxDirection is one.
 pub fn parallaxUV(uv: tsl.Node, scale: tsl.Node) -> tsl.Node {
@@ -187,10 +191,10 @@ pub fn materialRoughness() -> tsl.Node { material(9, f(1.0)) }
 pub fn materialDiffuseRoughness() -> tsl.Node { material(10, f(0.0)) }
 pub fn materialMetalness() -> tsl.Node { material(11, f(0.0)) }
 // r188: normalMap() or bumpMap() of the material, else normalView. Maps come with PRD-018.
-pub fn materialNormal() -> tsl.Node { tsl.normalView }
+pub fn materialNormal() -> tsl.Node { normalView() }
 pub fn materialClearcoat() -> tsl.Node { material(12, f(0.0)) }
 pub fn materialClearcoatRoughness() -> tsl.Node { material(13, f(0.0)) }
-pub fn materialClearcoatNormal() -> tsl.Node { tsl.normalView }
+pub fn materialClearcoatNormal() -> tsl.Node { normalView() }
 pub fn materialRotation() -> tsl.Node { material(14, f(0.0)) }
 pub fn materialSheen() -> tsl.Node { material(15, v3(0.0, 0.0, 0.0)) }
 pub fn materialSheenRoughness() -> tsl.Node { material(16, f(1.0)) }
