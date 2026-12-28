@@ -628,6 +628,10 @@ for (const [name, kind] of [['plane', 0], ['box', 1]]) {
   const engine = await freshEngine()
   assert.throws(() => engine.sourceDisposeHandle(), /ThreeBlood: the app used a disposed object/, 'a disposed source handle traps while its outline stays serializable')
 }
+for (const [name, kind] of [['Edges', 0], ['Wireframe', 1]]) {
+  const engine = await freshEngine()
+  assert.throws(() => engine.savedParamsTrap(kind), /ThreeBlood: the app used a disposed object/, name + ' parameters() returns the public source handle, which traps after disposal; the outline still serializes')
+}
 run('derived source dispose releases GPU buffers', () => {
   const frameCap = 4096
   const framePtr = e.blood_alloc(frameCap * 4, 16)
