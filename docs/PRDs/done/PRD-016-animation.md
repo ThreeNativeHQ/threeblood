@@ -1,0 +1,59 @@
+# PRD-016 — Animation on scene handles
+
+**Status:** DONE
+**Priority:** P2 — GLTF characters need the full mixer before PRD-004 can finish.
+**Complexity:** 6 (MEDIUM)
+**Owner:** ThreeBlood engineering
+**Depends on:** PRD-002, PRD-013
+**Lane:** leanpi. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../../api/PRD-016.md)
+
+## Context
+
+`AnimationMixer` takes ownership of a loaded file, and the stress scene uses a separate `BodyMixer`. Neither works on any scene object.
+
+## Solution
+
+One `AnimationMixer.new(root)` for every scene handle, with the r188 action rules.
+
+- Clips and tracks are handles. A bound track holds the store address of its property, so a sample writes a value without a name lookup.
+- Port loop modes, fades, cross-fades, warps, weights, additive blending, `clampWhenFinished` and the `finished` and `loop` events.
+- `Skeleton`, `Bone` and `SkinnedMesh` keep bone matrices in one packed array for the renderer. Replace `BodyMixer` and the stress scene use of it.
+- Copy `SkeletonUtils.clone` behavior: shared geometry and material, own bones.
+
+**Files this lane owns:** `src/animation/`, `src/objects/skinned.blood`, `test/animation.mjs`, `test/animation/`, `test/crowd.mjs`, `test/crowd/`, `test/playback/`. Leave `test/playback.mjs` as it is: João has uncommitted edits in it
+
+## Acceptance Criteria
+
+- [x] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 016` — Evidence: 2026-12-28: exit 0, "PRD-016 is complete"; 3 `differs` lines for explicit-receiver `bind`/`apply`.
+- [x] AC-2 [local] Action weights, times and sampled values match r188 over a seeded script of plays, fades, warps, stops and resets. — proof: `node test/animation.mjs` — Evidence: 2026-12-28: exit 0, "1049 seeded action steps matched r188"; `node test/animation/api.mjs` also matches tracks, clips, utils, bindings and skinned API.
+- [x] AC-3 [local] Bone matrices of the Warden and of walkers 0, 1 and 119 match r188 within 1e-4. — proof: `node test/playback.mjs && node test/crowd.mjs` — Evidence: 2026-12-28: exit 0; playback "22 poses, 4994 rays ... worst relative error 4.7e-13" includes Warden joint matrices; crowd "3 walkers matched r188 (max 0.0e+0), update 60 steps max 0.0e+0, clone isolation, 9 meshes, 0 memory growth".
+- [x] AC-4 [local] 120 mixers with one shared clip update at 2 times the r188 speed or better and allocate no memory for each frame. — proof: `node test/animation.mjs` — Evidence: 2026-12-28 under flock /tmp/threeblood-gpu.lock (loadavg 4.34 before, 8.76 after): "wasm 0.897 ms vs r188 3.911 ms (4.36x), 0 memory growth over 600 frames".
+
+## Decisions
+
+- 2026-12-28: `PropertyBinding.bind`, `PropertyMixer.apply` and `SkinnedMesh.bind` take their receiver as the first Blood argument (`differs` in `api/r188/checked/016.txt`); everything else follows the r188 names, order, defaults and property spelling.
+- 2026-12-28: `BodyMixer` and the owned GLTF mixer are removed; one `AnimationMixer.new(root)` drives scene handles, and skinned meshes keep packed bone rows for the existing renderer pipeline (GPU skinning itself is PRD-003).
+- 2026-12-28: the renderer reads 3×4 bone rows per joint while the public `Skeleton.boneMatrices` keeps 16 floats per joint as in r188.
+
+## Integration Ledger
+
+| Capability | Consumer path | Disposition | Evidence |
+|---|---|---|---|
+| Animation | `mixer.update(delta)` → scene store → bone array | Replaces `BodyMixer` and the GLTF-owned mixer | AC-3 |
+
+## Execution Phases
+
+#### Phase 1: Clips and mixer
+
+**Status:** DONE
+**Implementation:** Tracks, clips, actions, mixer, object groups, utilities.
+
+- [x] The seeded script matches r188 — proof: `node test/animation.mjs` (exit 0, 2026-12-28) — covers AC-1, AC-2.
+
+#### Phase 2: Skeletons
+
+**Status:** DONE
+**Implementation:** `Bone`, `Skeleton`, `SkinnedMesh`, `SkeletonUtils`. Remove `BodyMixer`.
+
+- [x] Bone matrices match r188 and the old mixer is gone — proof: `node test/crowd.mjs` (exit 0, 2026-12-28) — covers AC-3, AC-4.
