@@ -27,7 +27,7 @@ export function cases(T, data) {
     materialDispersion, materialRetroreflectivity, materialLightMap, materialAO,
     viewZToOrthographicDepth, viewZToReversedOrthographicDepth, viewZToPerspectiveDepth, viewZToReversedPerspectiveDepth,
     viewZToLogarithmicDepth, logarithmicDepthToViewZ,
-    uv, instanceIndex, positionLocal, positionView, normalLocal, abs, sin, cos, floor, textureLevel, uniform } = T
+    vertexColor, uv, instanceIndex, positionLocal, positionView, normalLocal, abs, sin, cos, floor, textureLevel, uniform } = T
   const f = float(instanceIndex).mul(0.37).sub(9.1)
   const v = vec3(f, f.mul(1.7).sin(), f.cos().add(0.25))
   const w = vec3(f.mul(0.5).cos(), 0.75, f)
@@ -179,6 +179,10 @@ export function cases(T, data) {
     tangentViewFrameMoved: () => vec4(tangentViewFrame, 1),
     densityFogFactorMoved: () => vec4(densityFogFactor(0.35)),
     positionViewDirectionMoved: () => vec4(positionViewDirection, 1),
+    // color has 3 numbers, color1 has 4, and the mesh has no color2.
+    vertexColor: () => vertexColor(),
+    vertexColorIndex: () => vertexColor(1),
+    vertexColorMissing: () => vertexColor(2),
     parallaxUVScale2: () => vec4(parallaxUV(uv(), vec2(0.05, 0.1)), 1),
     TBNViewMatrixNoNormalBackDouble: () => vec4(TBNViewMatrix.mul(q()), 1),
     tangentViewNoNormalBackDouble: () => vec4(tangentView, 1),

@@ -66,6 +66,8 @@ async function compare(bytes) {
   const geometry = new THREE.PlaneGeometry(2, 2, 3, 3)
   const vertices = geometry.attributes.position.count
   geometry.setAttribute('tangent', new THREE.BufferAttribute(new Float32Array(vertices * 4).map((_, i) => [1, 0, 0, 1][i % 4]), 4))
+  geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vertices * 3).map((_, i) => (i * 7 % 11) / 11), 3))
+  geometry.setAttribute('color1', new THREE.BufferAttribute(new Float32Array(vertices * 4).map((_, i) => (i * 5 % 13) / 13), 4))
   const mesh = new THREE.Mesh(geometry)
   mesh.position.set(0.1, -0.2, 0.3)
   mesh.rotation.set(-0.5, 0.4, 0.2)
@@ -80,7 +82,7 @@ async function compare(bytes) {
   // Normals of a round surface, so that light changes over the mesh.
   const { position, normal } = geometry.attributes
   for (let i = 0; i < vertices; i++) normal.setXYZ(i, ...new THREE.Vector3(position.getX(i), position.getY(i), 1.5).normalize())
-  const vertex = new Map(['position', 'normal', 'uv', 'tangent'].map(name => {
+  const vertex = new Map(['position', 'normal', 'uv', 'tangent', 'color', 'color1'].map(name => {
     const { array, itemSize } = geometry.attributes[name]
     const buffer = device.createBuffer({ size: array.byteLength, usage: 0x20 | 8 })
     device.queue.writeBuffer(buffer, 0, array)
