@@ -328,3 +328,42 @@ try {
     console.log('textured quads matched r188 for', compared, 'cases')
   })
 } finally { rmSync(dist, { recursive: true, force: true }) }
+
+// Finding 1: a standard WebGPURenderer app gets its texture request through the version 4 frame and its onLoad
+// callback fires in both hosts. The callback marks the texture, and the next frame turns the clear color green.
+{
+  const folder = mkdtempSync(join(tmpdir(), 'textures-standard-'))
+  try {
+    execFileSync(resolve('tools/web/build'), [resolve('test/textures/standard')], { cwd: folder, stdio: 'inherit' })
+    cpSync('test/textures/app/assets/textures/translucent.png', folder + '/dist/translucent.png')
+    execFileSync('tools/native/build', [resolve('test/textures/standard'), folder + '/native'], { stdio: 'inherit', timeout: 600000 })
+    mkdirSync(folder + '/native/assets', { recursive: true })
+    cpSync('test/textures/app/assets/textures/translucent.png', folder + '/native/assets/translucent.png')
+    const out = folder + '/native.png'
+    const run = spawnSync(folder + '/native/threeblood-host', [folder + '/native/app.so', folder + '/native/assets'], {
+      env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: '4', STRESS_OUT: out },
+      encoding: 'utf8', timeout: 60000 })
+    assert.equal(run.status, 0, run.stderr || run.signal)
+    const native = readFileSync(out).toString('base64')
+    await browser(folder + '/dist', async page => {
+      await page.setViewportSize({ width: 64, height: 64 })
+      const corner = base64 => page.evaluate(async base64 => {
+        const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + base64)).blob())
+        const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+        ctx.drawImage(bitmap, 0, 0)
+        return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+      }, base64)
+      const green = pixel => pixel[0] < 40 && pixel[1] > 200 && pixel[2] < 40
+      let shot
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await new Promise(done => setTimeout(done, 100))
+        shot = (await page.locator('canvas').screenshot()).toString('base64')
+        if (green(await corner(shot))) break
+      }
+      assert.equal(await page.locator('p').textContent(), '')
+      assert(green(await corner(shot)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the browser')
+      assert(green(await corner(native)), 'standard WebGPURenderer app did not fire TextureLoader onLoad in the native host')
+      console.log('standard WebGPURenderer app fired TextureLoader onLoad in browser and native')
+    }, () => {})
+  } finally { rmSync(folder, { recursive: true, force: true }) }
+}
