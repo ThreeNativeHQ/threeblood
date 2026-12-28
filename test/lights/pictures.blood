@@ -63,7 +63,7 @@ fn rect() -> three.Object3D {
 fn join(scene: three.Object3D, light: three.Object3D) -> three.Object3D { scene.add(light); light }
 fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
     // Shadows have the kinds from 20 on: ten lights for each of the four types.
-    if kind >= 20 {
+    if kind >= 20 && kind < 60 {
         let fill = join(scene, three.AmbientLight.new(0xffffff, 0.3))
         return match kind%10 {
             0 => join(scene, box(cast(directional(), 512.0), 8.0))
@@ -95,6 +95,7 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
             _ => { let l = join(scene, cast(point(), 256.0)); l.shadow.radius = 4.0; l.shadow.intensity = 0.5; l }
         }
     }
+    if kind == 60 { return join(scene, directional()) }
     match kind {
         0 => join(scene, three.AmbientLight.new(0x8899aa, 2.0))
         1 => join(scene, at(three.HemisphereLight.new(0x88aaff, 0x664422, 2.5), 0.3, 1.0, 0.2))
@@ -161,6 +162,22 @@ fn openPicture(kind: u32) -> App {
     let light = lightsOf(kind, scene)
     App { renderer, scene, camera, light, mover, wall, kind }
 }
+// Case 60: each frame ends the light of the frame before it and draws a new one, of all shadow types in turn.
+fn churn(mut app: App) {
+    let scene: three.Object3D = app.scene
+    let old: three.Object3D = app.light
+    scene.remove(old)
+    if old.isDirectionalLight || old.isSpotLight { old.target.dispose() }
+    old.dispose()
+    let n = app.frames%6
+    let light = if n == 0 { box(cast(directional(), 512.0), 8.0) } else if n == 1 { cast(spot(0.3), 256.0) } else if n == 2 { cast(point(), 128.0) }
+        else if n == 3 { cast(at(three.SunLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0), 512.0) } else if n == 4 { cast(projector(), 512.0) } else { rect() }
+    scene.add(light)
+    app.light = light
+    app.renderer.shadowMap.type = if app.frames/6%2 == 0 { three.PCFShadowMap } else { three.VSMShadowMap }
+    app.frames += 1
+    app.renderer.render(app.scene, app.camera)
+}
 // Frame 0: all new. 1: nothing changes. 2 and 3: one caster moves. 4: a caster that never moved goes away.
 // 5: the light and the camera move. 6: nothing changes.
 fn step(mut app: App) {
@@ -179,7 +196,7 @@ fn step(mut app: App) {
 pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
 @export("step")
 pub fn stepApp(app: u64, mut out: [u32]) -> u32 {
-    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } }
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => if a.kind == 60 { churn(mut a) } else { step(mut a) }; a.renderer.flush(mut out) } }
 }
 @export("finish")
 pub fn closeApp(app: u64, mut out: [u32]) -> u32 {

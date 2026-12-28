@@ -33,6 +33,11 @@ export async function pictures(page) {
     else if (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
   }
   assert.deepEqual(failures, [])
+  const { counts, grew, errors } = await page.evaluate(() => window.churn(600))
+  assert.deepEqual(errors, [])
+  assert.equal(grew, 0, 'lights with shadows grow the memory')
+  assert.deepEqual([...new Set(counts)], [counts[0]], 'lights with shadows leave GPU objects')
+  console.log(`600 frames with a new light and shadow each keep ${counts[0]} live GPU objects`)
   return kinds.length
 }
 
@@ -207,6 +212,22 @@ async function setup() {
     }
   }
 
+  window.churn = async frames => {
+    errors = []
+    const exec = executor(device, document.createElement('canvas'), e.memory, () => {}, text => errors.push(text)), app = e.make(60), counts = []
+    let bytes = 0
+    for (let i = 0; i < frames; i++) {
+      if (e.step(app, out, 16) !== 16) throw Error('The frame does not fit')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+      // After four rounds all pipelines and the largest maps exist. A round has 12 lights.
+      if (i === 47) bytes = e.memory.buffer.byteLength
+      if (i > 47 && i % 12 === 11) counts.push(exec.live())
+    }
+    const grew = e.memory.buffer.byteLength - bytes
+    e.finish(app, out, 16)
+    exec.dispose()
+    return { counts, grew, errors }
+  }
   window.run = async (kind, frames, keep) => {
     errors = []
     const canvas = document.createElement('canvas')

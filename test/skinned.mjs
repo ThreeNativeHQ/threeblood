@@ -51,7 +51,8 @@ try {
     console.log('draws of the shadow pass and the main pass', JSON.stringify(Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.passes]))), 'pixels', covered)
     assert(covered > 100, 'The mesh is not in the picture')
     assert.deepEqual(views.home.passes, [1, 1])
-    assert.deepEqual(views['node away'].passes, [1, 1], 'Culled with the place of the node')
+    // The bones did not move, so the shadow map keeps its picture.
+    assert.deepEqual(views['node away'].passes, [1], 'Culled with the place of the node')
     assert.deepEqual(views['node away'].pixels, views.home.pixels)
     assert.deepEqual(views['bones away'].passes, [0, 0], 'Drawn although the bones are out of view')
   })
