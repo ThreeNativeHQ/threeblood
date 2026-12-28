@@ -1,0 +1,473 @@
+// GPU objects that outlive a frame. One app has one device, so the renderers of an app share one record.
+// Owners free their objects here: dispose() of a geometry, a material and an instanced mesh, and WebGPURenderer.dispose.
+namespace three
+
+// Memory for the bytes of the writes of one frame. The host reads them after the frame call, and a later pass of the
+// frame can change the source, so each write has its own copy. The chunks stay for the next frame.
+priv struct Chunk { at: u64, words: u64 }
+struct Stage { chunks: Vec<Chunk> = [], chunk: u64 = 0, used: u64 = 0 }
+priv fn Stage.take(mut s: Stage, words: u64) -> u64 {
+    while s.chunk < s.chunks.len() {
+        let c = s.chunks[s.chunk]
+        if s.used+words <= c.words {
+            s.used += words
+            return c.at+(s.used-words)*4
+        }
+        s.chunk += 1
+        s.used = 0
+    }
+    let size = std.num.max(words, 16384)
+    let at = std.web.cells<u32>(size)
+    s.chunks.push(Chunk { at, words: size })
+    s.used = words
+    at
+}
+// The addresses can start at any word, so this is no simd copy: that needs 16 byte alignment in a native app.
+@overflow(wrap) priv fn copyWords(from: u64, to: u64, words: u64) {
+    let i: u64 = 0
+    while i+4 <= words {
+        std.web.store<[u32; 4]>(to+i*4, std.web.load<[u32; 4]>(from+i*4))
+        i += 4
+    }
+    while i < words { put32(to+i*4, get32(from+i*4)); i += 1 }
+}
+
+// A buffer with a copy of its content, so that only changed words go to the GPU.
+@derive(std.Default) struct Retained { buffer: gpu.Buffer = gpu.Buffer {}, words: u64 = 0, last: Vec<u32> = [] }
+priv fn Retained.free(mut r: Retained) {
+    if r.buffer.id != 0 { r.buffer.destroy() }
+    r.buffer = gpu.Buffer {}
+    r.words = 0
+    r.last.clear()
+}
+
+priv struct GeometryGpu {
+    // Local bounding sphere.
+    x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, radius: f64 = 0.0
+    known: bool = false
+    skinned: bool = false
+    vertices: gpu.Buffer = gpu.Buffer {}
+    indices: gpu.Buffer = gpu.Buffer {}
+    count: u32 = 0
+    // A small geometry is in the pool: its first vertex word, its first index word and its length.
+    pooled: bool = false
+    vertexAt: u32 = 0
+    indexAt: u32 = 0
+    words: u32 = 0
+}
+// Up to this index count, geometries share the pool and different ones draw together. The GPU shades each index of
+// them and not each vertex, so a large geometry has its own index buffer.
+priv const POOLED: u32 = 128
+
+// `own` is true for the private copy of a mesh with render callbacks. `held` has the values of `version`.
+priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, held: [f64; 6] = [0.0; 6], version: u32 = 0 }
+
+// A pipeline with the layouts of its groups. Group 2 is the same for all pipelines, see rowsLayout.
+priv struct Pipe {
+    key: u32
+    pipeline: gpu.Pipeline
+    module: gpu.ShaderModule
+    layouts: [gpu.BindGroupLayout; 2]
+    // Words of the uniform buffers of groups 0 and 1.
+    words: [u64; 2] = [0, 0]
+    // Uniform nodes, then texture sources, in the order of the program.
+    slots: Vec<u32> = []
+    // The texture and sampler entries of group 1: binding, source, 1 for a sampler.
+    textures: Vec<[u32; 3]> = []
+    // Group 1: the values of all materials, by material number, and the textures of `sourced`.
+    block: Vec<u32> = []
+    materials: Retained = Retained {}
+    synced: u32 = 0
+    sourced: u32 = 0
+    group: gpu.BindGroup = gpu.BindGroup {}
+}
+// The uniforms of group 0 for one pass of one pipeline.
+priv struct View { pipe: u32, pass: u32, uniforms: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
+
+// What tsl.textureSource(number) reads. PRD-015 adds the textures of the app.
+@derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {} }
+priv const SOURCE_SHADOW: u32 = 1
+
+// Meshes with the same geometry and variant are one draw. `geometry` is the index count of a pooled geometry, with
+// POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
+// draws alone: an instanced mesh and a mesh with render callbacks.
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u32, node: u32 }
+priv const POOL_BIT: u32 = 0x80000000
+@derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry }
+// The batch of a node in the last frame.
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, variant: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
+// An object that the app released while a frame was in progress.
+@derive(Copy) priv struct Release { kind: u32, id: u64 }
+priv const GEOMETRY_GONE: u32 = 0
+priv const MATERIAL_GONE: u32 = 1
+priv const OWN_GONE: u32 = 2
+priv const INSTANCES_GONE: u32 = 3
+priv const ALL_GONE: u32 = 4
+
+struct GpuCache {
+    stage: Stage = Stage {}
+    geometries: Vec<GeometryGpu> = []
+    materials: Vec<MaterialGpu> = []
+    // Index in materials by the material row.
+    owners: Map<u64, u32> = Map.new<u64, u32>()
+    spare: Vec<u32> = []
+    // Grows with each change of a material value.
+    changes: u32 = 0
+    // Vertices and indices of the small geometries, and the free parts: first word and length.
+    pool: Vec<u32> = []
+    poolFree: Vec<[u32; 2]> = []
+    poolBuffer: Retained = Retained {}
+    poolChanged: bool = false
+    pipes: Vec<Pipe> = []
+    shapes: Map<u64, u32> = Map.new<u64, u32>()
+    // The number of the next geometry.
+    geometryId: u32 = 1
+    // Render calls in progress. Releases wait for the end of the last one.
+    depth: u32 = 0
+    waiting: Vec<Release> = []
+    // Passes and render calls of this frame.
+    passes: u32 = 0
+    renders: u64 = 0
+    views: Vec<View> = []
+    batches: Vec<Batch> = []
+    numbers: Map<BatchKey, u32> = Map.new<BatchKey, u32>()
+    memos: Vec<Memo> = []
+    // Grows when a batch or a material number becomes free.
+    epoch: u32 = 1
+    // World matrices as f32 and four numbers, by the index of the node in the store, and their GPU copy.
+    rows: u64 = 0
+    rowRoom: u64 = 0
+    rowBuffer: gpu.Buffer = gpu.Buffer {}
+    rowsLost: bool = false
+    runStart: u64 = 0
+    runEnd: u64 = 0
+    bones: Retained = Retained {}
+    rowsLayouts: [gpu.BindGroupLayout; 2] = [gpu.BindGroupLayout {}, gpu.BindGroupLayout {}]
+    // Without a second buffer, with the bones, with the pool.
+    rowsGroups: [gpu.BindGroup; 3] = [gpu.BindGroup {}, gpu.BindGroup {}, gpu.BindGroup {}]
+    // The row numbers of all draws, for each render call of a frame.
+    orders: Vec<Retained> = []
+    sources: Vec<Source> = [Source {}, Source {}]
+    // Grows when a source changes.
+    sourced: u32 = 1
+    shadowMap: gpu.Texture = gpu.Texture {}
+    shadowViews: Vec<gpu.TextureView> = []
+    shadowSize: u32 = 0
+    nodes: Option<ShaderNodes> = .None
+    scratch: Vec<u32> = []
+}
+
+priv fn cacheRef() -> std.web.Ref<GpuCache> {
+    if gpu.cache() == 0 { gpu.setCache(std.web.Ref.new(GpuCache {}).id()) }
+    std.web.Ref.from_id<GpuCache>(gpu.cache())
+}
+
+// ---------- writes ----------
+fn GpuCache.write(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, from: u64, words: u64) {
+    if words == 0 { return }
+    let at = c.stage.take(words)
+    copyWords(from, at, words)
+    gpu.writeMemory(buffer, (offset*4).to_u32(), at, (words*4).to_u32())
+}
+// Uploads the words at `data` that differ from the last call. True when the buffer is a new one.
+@overflow(wrap) fn GpuCache.sync(mut c: GpuCache, mut r: Retained, data: u64, count: u64, usage: u32) -> bool {
+    let fresh = r.buffer.id == 0 || count > r.words
+    if fresh {
+        if r.buffer.id != 0 { r.buffer.destroy() }
+        // Uniform buffers keep one size. The others get room to grow.
+        r.words = if usage & gpu.BufferUsage.UNIFORM != 0 { std.num.max(count, 4) } else { std.num.max(count+count/2, 16)/4*4 }
+        r.buffer = gpu.createBuffer(gpu.BufferDescriptor { size: (r.words*4).to_u32(), usage: usage | gpu.BufferUsage.COPY_DST })
+        r.last.clear()
+    }
+    let start: u64 = 0
+    let shared = std.num.min(count, r.last.len())
+    while start < shared && r.last[start] == get32(data+start*4) { start += 1 }
+    let end = count
+    if count <= r.last.len() { while end > start && r.last[end-1] == get32(data+end*4-4) { end -= 1 } }
+    if end > start {
+        while r.last.len() < end { r.last.push(0) }
+        copyWords(data+start*4, std.web.address(r.last.view_of())+start*4, end-start)
+        c.write(r.buffer, start, data+start*4, end-start)
+    }
+    fresh
+}
+
+// ---------- geometry ----------
+fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
+    let at = geometry.id.to_u64()
+    while c.geometries.len() <= at { c.geometries.push(GeometryGpu {}) }
+    if !c.geometries[at].known {
+        let g = GeometryGpu { known: true }
+        if loaded(geometry) is .Some(data) {
+            data.edit { d =>
+                g.x = d.center.x
+                g.y = d.center.y
+                g.z = d.center.z
+                g.radius = d.radius
+                g.skinned = d.skinned
+                g.count = d.indices.len().to_u32()
+                if g.count <= POOLED && !g.skinned { c.pour(mut g, d.vertices.view_of(), d.indices.view_of()) }
+            }
+        } else {
+            let width = geometryWidth(geometry)
+            let height = geometryHeight(geometry)
+            let depth = geometryDepth(geometry)
+            g.radius = 0.5*std.f64.sqrt(width*width+height*height+depth*depth)
+            let vertices: Vec<u32> = []
+            let indices: Vec<u32> = []
+            geometry.record(mut vertices, mut indices)
+            g.count = indices.len().to_u32()
+            if g.count <= POOLED { c.pour(mut g, vertices.view_of(), indices.view_of()) }
+        }
+        c.geometries[at] = move g
+    }
+    at
+}
+// Puts a small geometry in the pool. The first free part with enough room takes it.
+// ponytail: free parts do not join. Join them when an app mixes many sizes.
+fn GpuCache.pour(mut c: GpuCache, mut g: GeometryGpu, vertices: [u32], indices: [u32]) {
+    let words = (vertices.len()+indices.len()).to_u32()
+    let at = c.pool.len().to_u32()
+    let found = c.poolFree.len()
+    for i: u64 in 0..c.poolFree.len() { if c.poolFree[i][1] >= words { found = i; break } }
+    if found < c.poolFree.len() {
+        let part = c.poolFree[found]
+        at = part[0]
+        if part[1] == words { let _ = c.poolFree.swap_remove(found) ?? part } else { c.poolFree[found] = [at+words, part[1]-words] }
+    } else { for _i: u32 in 0..words { c.pool.push(0) } }
+    let to = at.to_u64()
+    for i: u64 in 0..vertices.len() { c.pool[to+i] = vertices[i] }
+    for i: u64 in 0..indices.len() { c.pool[to+vertices.len()+i] = indices[i] }
+    c.poolChanged = true
+    g.pooled = true
+    g.vertexAt = at
+    g.indexAt = at+vertices.len().to_u32()
+    g.words = words
+}
+fn GpuCache.uploadPool(mut c: GpuCache) {
+    if !c.poolChanged { return }
+    c.poolChanged = false
+    let r = std.mem.take(mut c.poolBuffer)
+    if c.sync(mut r, std.web.address(c.pool.view_of()), c.pool.len(), gpu.BufferUsage.STORAGE) { c.dropRowGroups() }
+    c.poolBuffer = move r
+}
+fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry) {
+    let at = c.geometry(geometry)
+    if c.geometries[at].vertices.id != 0 { return }
+    let vertices: Vec<u32> = []
+    let indices: Vec<u32> = []
+    if loaded(geometry) is .Some(data) { data.edit { d => vertices = d.vertices.clone(); indices = d.indices.clone() } }
+    else if geometry.id != 0 { geometry.record(mut vertices, mut indices) }
+    // WebGPU has no empty vertex buffer.
+    if vertices.len() == 0 { vertices.push(0) }
+    let make = [gpu.BufferUsage.VERTEX, gpu.BufferUsage.INDEX]
+    let buffers = [gpu.Buffer {}, gpu.Buffer {}]
+    for i: u64 in 0..2 {
+        let data = if i == 0 { vertices.view_of() } else { indices.view_of() }
+        buffers[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(data.len(), 1)*4).to_u32(), usage: make[i] | gpu.BufferUsage.COPY_DST })
+        c.write(buffers[i], 0, std.web.address(data), data.len())
+    }
+    c.geometries[at].vertices = buffers[0]
+    c.geometries[at].indices = buffers[1]
+}
+// A render callback can release an object that its frame draws, so the release waits for the end of the render call.
+priv fn release(kind: u32, id: u64) {
+    if gpu.cache() == 0 { return }
+    cacheRef().edit { c => if c.depth > 0 { c.waiting.push(Release { kind, id }) } else { c.release(Release { kind, id }) } }
+}
+fn GpuCache.release(mut c: GpuCache, gone: Release) {
+    match gone.kind {
+        GEOMETRY_GONE => c.dropGeometry(gone.id)
+        MATERIAL_GONE => if c.owners.get_cloned(gone.id) is .Some(index) {
+            let _ = c.owners.remove(gone.id)
+            c.closeMaterial(index)
+        }
+        OWN_GONE => c.closeMaterial(gone.id.to_u32())
+        INSTANCES_GONE => {
+            // PART word 2 of an instanced mesh: the matrix buffer, and the color buffer in the high half.
+            for half in [gone.id & 0xffffffff, gone.id >> 32] { if half != 0 { gpu.Buffer { id: half.to_u32() }.destroy() } }
+            c.forgetBatches()
+        }
+        _ => c.releaseAll()
+    }
+}
+// r188 BufferGeometry.dispose frees the GPU copy. The geometry stays usable, and the next draw uploads it again.
+fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
+    if at >= c.geometries.len() { return }
+    if c.geometries[at].vertices.id != 0 {
+        c.geometries[at].vertices.destroy()
+        c.geometries[at].indices.destroy()
+    }
+    if c.geometries[at].pooled { c.poolFree.push([c.geometries[at].vertexAt, c.geometries[at].words]) }
+    c.geometries[at] = GeometryGpu {}
+    c.forgetBatches()
+}
+fn GpuCache.forgetBatches(mut c: GpuCache) {
+    c.batches.clear()
+    c.numbers.clear()
+    c.epoch += 1
+}
+
+// ---------- materials ----------
+fn GpuCache.openMaterial(mut c: GpuCache, material: Material, own: bool = false) -> u32 {
+    if c.spare.len() != 0 {
+        let index = c.spare.pop() ?? 0
+        c.materials[index.to_u64()] = MaterialGpu { material, own }
+        return index
+    }
+    c.materials.push(MaterialGpu { material, own })
+    (c.materials.len()-1).to_u32()
+}
+fn GpuCache.material(mut c: GpuCache, material: Material) -> u32 {
+    if c.owners.get_cloned(material.row) is .Some(index) { return index }
+    let index = c.openMaterial(material)
+    c.owners.insert(material.row, index)
+    index
+}
+fn GpuCache.closeMaterial(mut c: GpuCache, index: u32) {
+    let i = index.to_u64()
+    if c.materials[i].own { freeMaterial(c.materials[i].material) }
+    c.materials[i] = MaterialGpu {}
+    c.spare.push(index)
+    c.forgetBatches()
+}
+
+// ---------- instances ----------
+// The buffers of an instanced mesh, with the matrices and colors that changed.
+fn GpuCache.instances(mut c: GpuCache, node: Object3D) -> u64 {
+    let part = partOf(node, INSTANCED)
+    let count = get64(part+8)
+    let held = [get64(part+16) & 0xffffffff, get64(part+16) >> 32]
+    for i: u64 in 0..2 {
+        let from = get64(part+i*32)
+        if from == 0 { continue }
+        let words = count*(if i == 0 { 16u64 } else { 3 })
+        let fresh = held[i] == 0
+        if fresh {
+            held[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(words, 16)*4).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST }).id.to_u64()
+        }
+        if fresh || get64(part+24+i*16) != 0 {
+            c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, words)
+            put64(part+24+i*16, 0)
+        }
+    }
+    put64(part+16, held[0] | (held[1] << 32))
+    get64(part+16)
+}
+
+// ---------- rows ----------
+@cold fn GpuCache.growRows(mut c: GpuCache, index: u64) {
+    let room = std.num.max(std.num.max(index+1, get64(nodeStore()+USED)), c.rowRoom*2)
+    room = (room+63)/64*64
+    let rows = std.web.cells<u32>(room*20)
+    for i: u64 in 0..room*20 { put32(rows+i*4, if i < c.rowRoom*20 { get32(c.rows+i*4) } else { 0 }) }
+    std.web.drop(c.rows)
+    if c.rowBuffer.id != 0 { c.rowBuffer.destroy() }
+    c.rows = rows
+    c.rowRoom = room
+    c.rowBuffer = gpu.createBuffer(gpu.BufferDescriptor { size: (room*80).to_u32(), usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.COPY_DST })
+    c.rowsLost = true
+    c.dropRowGroups()
+}
+fn GpuCache.dropRowGroups(mut c: GpuCache) {
+    for i: u64 in 0..3 {
+        if c.rowsGroups[i].id != 0 { c.rowsGroups[i].destroy() }
+        c.rowsGroups[i] = gpu.BindGroup {}
+    }
+}
+// Puts the world matrix and the numbers of a node in its row. Only a change goes to the GPU. `world` is 0 for a skinned
+// mesh: its shader does not read the matrix.
+@inline(always) @overflow(wrap) fn GpuCache.syncRow(mut c: GpuCache, index: u32, world: u64, info: [u32; 4]) {
+    let i = index.to_u64()
+    if i >= c.rowRoom { c.growRows(i) }
+    let row = c.rows+i*80
+    let different: u32 = 0
+    if world != 0 { for k: u64 in 0..16 { different |= std.web.load<f64>(world+k*8).to_f32().to_bits() ^ get32(row+k*4) } }
+    for k: u64 in 0..4 { different |= info[k] ^ get32(row+64+k*4) }
+    if different == 0 { return }
+    if world != 0 { for k: u64 in 0..16 { std.web.store<f32>(row+k*4, std.web.load<f64>(world+k*8).to_f32()) } }
+    std.web.store<[u32; 4]>(row+64, info)
+    c.markRow(i)
+}
+// A short gap of rows that did not change goes with its neighbors: one write costs more than the copy of a few rows.
+priv const GAP: u64 = 8
+@inline fn GpuCache.markRow(mut c: GpuCache, i: u64) {
+    if i < c.runEnd || i > c.runEnd+GAP || c.runEnd == 0 {
+        c.flushRun()
+        c.runStart = i
+    }
+    c.runEnd = i+1
+}
+fn GpuCache.flushRun(mut c: GpuCache) {
+    if c.runEnd > c.runStart && !c.rowsLost {
+        let from = c.rows+c.runStart*80
+        c.write(c.rowBuffer, c.runStart*20, from, (c.runEnd-c.runStart)*20)
+    }
+    c.runStart = 0
+    c.runEnd = 0
+}
+fn GpuCache.finishRows(mut c: GpuCache) {
+    c.flushRun()
+    if !c.rowsLost { return }
+    c.rowsLost = false
+    let from = c.rows
+    c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, get64(nodeStore()+USED))*20)
+}
+fn GpuCache.rowsLayout(mut c: GpuCache, second: bool) -> gpu.BindGroupLayout {
+    let i: u64 = if second { 1 } else { 0 }
+    if c.rowsLayouts[i].id == 0 {
+        let entries: Vec<gpu.BindGroupLayoutEntry> = [gpu.bufferEntry(0, gpu.ShaderStage.VERTEX | gpu.ShaderStage.FRAGMENT, "read-only-storage")]
+        if second { entries.push(gpu.bufferEntry(1, gpu.ShaderStage.VERTEX, "read-only-storage")) }
+        c.rowsLayouts[i] = gpu.createBindGroupLayout(entries.view_of())
+    }
+    c.rowsLayouts[i]
+}
+fn GpuCache.rowsGroup(mut c: GpuCache, variant: u32) -> gpu.BindGroup {
+    let i: u64 = if variant & V_SKINNED != 0 { 1 } else if variant & V_POOLED != 0 { 2 } else { 0 }
+    if c.rowsGroups[i].id == 0 {
+        let entries: Vec<gpu.BindGroupEntry> = [gpu.BindGroupEntry { binding: 0, resource: c.rowBuffer.id }]
+        if i != 0 { entries.push(gpu.BindGroupEntry { binding: 1, resource: if i == 1 { c.bones.buffer.id } else { c.poolBuffer.buffer.id } }) }
+        let layout = c.rowsLayout(i != 0)
+        c.rowsGroups[i] = gpu.createBindGroup(layout, entries.view_of())
+    }
+    c.rowsGroups[i]
+}
+
+// ---------- the end ----------
+// r188 Renderer.dispose. Objects of the app stay usable with a new renderer.
+fn GpuCache.releaseAll(mut c: GpuCache) {
+    for at: u64 in 0..c.geometries.len() { c.dropGeometry(at) }
+    c.pool.clear()
+    c.poolFree.clear()
+    c.poolBuffer.free()
+    for i: u64 in 0..c.pipes.len() {
+        c.pipes[i].materials.free()
+        if c.pipes[i].group.id != 0 { c.pipes[i].group.destroy() }
+    }
+    for p in c.pipes {
+        p.pipeline.destroy()
+        p.module.destroy()
+        for layout in p.layouts { layout.destroy() }
+    }
+    c.pipes.clear()
+    c.shapes.clear()
+    for i: u64 in 0..c.views.len() {
+        c.views[i].uniforms.free()
+        c.views[i].group.destroy()
+    }
+    c.views.clear()
+    c.dropRowGroups()
+    for i: u64 in 0..2 {
+        if c.rowsLayouts[i].id != 0 { c.rowsLayouts[i].destroy() }
+        c.rowsLayouts[i] = gpu.BindGroupLayout {}
+    }
+    if c.rowBuffer.id != 0 { c.rowBuffer.destroy() }
+    std.web.drop(c.rows)
+    c.rows = 0
+    c.rowRoom = 0
+    c.rowBuffer = gpu.Buffer {}
+    c.bones.free()
+    for i: u64 in 0..c.orders.len() { c.orders[i].free() }
+    c.dropShadow()
+    c.forgetBatches()
+}

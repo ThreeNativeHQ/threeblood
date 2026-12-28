@@ -120,8 +120,35 @@ pub fn BoxGeometry.fromJSON(data: BoxGeometryParameters) -> BufferGeometry {
 
 priv fn push(mut out: Vec<u32>, value: f64) { out.push(value.to_f32().to_bits()) }
 
-// Writes 24 xyz positions, then 36 indices, for the current basic-material box upload path.
-fn BufferGeometry.record(box: BufferGeometry, mut out: Vec<u32>) {
+// Writes interleaved position+normal vertex words and indices for the PRD-003 uploader.
+// Geometry with a position attribute uses its data; an empty geometry is the legacy unit box.
+fn BufferGeometry.record(box: BufferGeometry, mut vertices: Vec<u32>, mut indices: Vec<u32>) {
+    if box.getAttribute("position") is .Some(position) {
+        let count = position.count().to_u64()
+        let normal = box.getAttribute("normal")
+        for i: u64 in 0..count {
+            let idx = i.to_f64()
+            push(mut vertices, position.getX(idx))
+            push(mut vertices, position.getY(idx))
+            push(mut vertices, position.getZ(idx))
+            if normal is .Some(n) {
+                push(mut vertices, n.getX(idx))
+                push(mut vertices, n.getY(idx))
+                push(mut vertices, n.getZ(idx))
+            } else {
+                push(mut vertices, 0.0)
+                push(mut vertices, 0.0)
+                push(mut vertices, 1.0)
+            }
+        }
+        if box.getIndex() is .Some(index) {
+            let n = index.count().to_u64()
+            for i: u64 in 0..n { indices.push(index.getX(i.to_f64()).to_u32()) }
+        } else {
+            for i: u64 in 0..count { indices.push(i.to_u32()) }
+        }
+        return
+    }
     let size: [f64; 3] = [geometryWidth(box) * 0.5, geometryHeight(box) * 0.5, geometryDepth(box) * 0.5]
     // Each side lists its u, v and w axes, then the u, v and w directions.
     let axes: [[u64; 3]; 6] = [[2,1,0], [2,1,0], [0,2,1], [0,2,1], [0,1,2], [0,1,2]]
@@ -136,11 +163,12 @@ fn BufferGeometry.record(box: BufferGeometry, mut out: Vec<u32>) {
             p[axes[side][0]] = x * signs[side][0]
             p[axes[side][1]] = y * signs[side][1]
             p[axes[side][2]] = signs[side][2]
-            for i: u64 in 0..3 { push(mut out, p[i] * size[i]) }
+            for i: u64 in 0..3 { push(mut vertices, p[i] * size[i]) }
+            for i: u64 in 0..3 { push(mut vertices, if i == axes[side][2] { signs[side][2] } else { 0.0 }) }
         }
     }
     let quad: [u32; 6] = [0, 2, 1, 2, 3, 1]
     for side: u32 in 0..6 {
-        for i: u64 in 0..6 { out.push(side * 4 + quad[i]) }
+        for i: u64 in 0..6 { indices.push(side * 4 + quad[i]) }
     }
 }

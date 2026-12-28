@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
 import * as THREE from 'three'
 import { browser } from './reference/browser.mjs'
 import { named } from '../host/web/gpu/trap.js'
@@ -555,163 +556,31 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   const jbtd = btd.toJSON(); jbtd.uuid = 'UUID'; E.json(jbtd)
   check('box', E)
 
-  // A duplicated non-unit box must upload its source dimensions through the renderer bridge.
-  const frameCap = 1024
-  const framePtr = e.blood_alloc(frameCap * 4, 16)
-  const originalWords = e.render_box(0, framePtr, frameCap)
-  const originalFrame = Array.from(new Uint32Array(e.memory.buffer, framePtr, originalWords))
-  const duplicateWords = e.render_box(1, framePtr, frameCap)
-  const duplicateFrame = Array.from(new Uint32Array(e.memory.buffer, framePtr, duplicateWords))
-  assert.equal(duplicateWords > 0, true)
-  assert.deepEqual(duplicateFrame, originalFrame, 'duplicated box uploads the same frame as the source')
-  assert.equal(originalFrame[7], 1, 'geometry upload command')
-  const vertexCount = originalFrame[9], indexCount = originalFrame[10]
-  assert.equal(vertexCount, 72); assert.equal(indexCount, 36)
-  const view = new DataView(new Uint32Array(originalFrame).buffer)
-  let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
-  for (let i = 0; i < vertexCount; i += 3) {
-    for (let axis = 0; axis < 3; axis++) {
-      const value = view.getFloat32((11 + i + axis) * 4, true)
-      min[axis] = Math.min(min[axis], value); max[axis] = Math.max(max[axis], value)
-    }
-  }
-  const refBox = new THREE.BoxGeometry(10, 20, 30); refBox.computeBoundingBox()
-  const rb = refBox.boundingBox
-  assert.deepEqual(min, [rb.min.x, rb.min.y, rb.min.z])
-  assert.deepEqual(max, [rb.max.x, rb.max.y, rb.max.z])
-}
+  // The PRD-003 render cache frees GPU buffers of disposed or replaced geometry, and a default mesh draws.
+  {
+    const gpu = await freshEngine()
+    const frameCap = 128
+    const framePtr = gpu.blood_alloc(frameCap * 4, 16)
+    assert.equal(gpu.cache_lifecycle(framePtr, frameCap), 63,
+      'cache grows on draw, frees buffers on dispose, replacement and redraw cycles')
 
-// Copying into or disposing a rendered box evicts the old upload; the next frame re-uploads.
-function parseFrameCommands(frame) {
-  let at = 7
-  const end = frame[6], evictions = [], uploads = [], draws = []
-  while (at < end) {
-    const kind = frame[at]
-    if (kind === 1) {
-      const id = frame[at + 1], vc = frame[at + 2], ic = frame[at + 3]
-      uploads.push({ id, vc, ic, start: at + 4 })
-      at += 4 + vc + ic
-    } else if (kind === 5) {
-      evictions.push(frame[at + 1])
-      at += 2
-    } else if (kind === 3) {
-      at += 3
-    } else if (kind === 2 || kind === 4) {
-      const size = frame[at + 1], ids = []
-      for (let i = 0; i < size; i++) {
-        ids.push({
-          geometry: frame[at + 6 + i * 3],
-          batch: frame[at + 7 + i * 3],
-          count: frame[at + 8 + i * 3]
-        })
-      }
-      draws.push({ kind, size, ids })
-      at += 6 + size * 23
-    } else {
-      throw new Error(`Unknown frame command ${kind} at ${at}`)
+    const count = gpu.render_default(framePtr, frameCap)
+    assert.equal(count, 16, 'render_default writes a frame header')
+    const header = new Uint32Array(gpu.memory.buffer, framePtr, count)
+    assert.equal(header[0], 4, 'frame version')
+    const mem = new Uint32Array(gpu.memory.buffer)
+    const commandStart = header[10] >>> 2, commandWords = header[12]
+    let draws = 0, indexCount = 0
+    for (let at = 0; at < commandWords;) {
+      const head = mem[commandStart + at], code = head & 255, words = head >>> 8
+      assert(words > 0, 'valid frame command width')
+      if (code === 29 || code === 30) { draws++; indexCount = mem[commandStart + at + 1] }
+      at += words
     }
+    assert.equal(draws, 1, 'default Mesh.new() emits one draw')
+    assert.equal(indexCount, 36, 'default Mesh.new() draws the unit box')
+    gpu.blood_free(framePtr, frameCap * 4)
   }
-  assert.equal(at, end, 'frame command end')
-  return { evictions, uploads, draws }
-}
-const lifecycleFrames = {}
-for (const mode of [2, 3]) {
-  const frameCap = 2048
-  const framePtr = e.blood_alloc(frameCap * 4, 16)
-  const total = e.render_lifecycle(mode, framePtr, frameCap)
-  const words = new Uint32Array(e.memory.buffer, framePtr, total)
-  const firstLen = words[0], secondLen = words[1], oldId = words[2]
-  assert.equal(total, 3 + firstLen + secondLen, `mode ${mode}: packed frame length`)
-  const first = Array.from(words.subarray(3, 3 + firstLen))
-  const second = Array.from(words.subarray(3 + firstLen, 3 + firstLen + secondLen))
-  lifecycleFrames[mode] = [first, second]
-  const firstParsed = parseFrameCommands(first)
-  assert.deepEqual(firstParsed.evictions, [], `mode ${mode}: first frame has no eviction`)
-  assert.equal(firstParsed.uploads.length, 1, `mode ${mode}: first frame uploads geometry`)
-  assert.equal(firstParsed.uploads[0].id, oldId, `mode ${mode}: old upload id`)
-  const parsed = parseFrameCommands(second)
-  assert.deepEqual(parsed.evictions, [oldId], `mode ${mode}: stale upload queued for eviction`)
-  if (mode === 2) {
-    assert.equal(parsed.uploads.length, 1, `mode ${mode}: second frame re-uploads the geometry`)
-    const upload = parsed.uploads[0]
-    assert.notEqual(upload.id, oldId, `mode ${mode}: fresh upload id`)
-    assert.equal(upload.vc, 72); assert.equal(upload.ic, 36)
-    const dv = new DataView(new Uint32Array(second).buffer)
-    const ext = [5, 10, 15]
-    for (let i = 0; i < upload.vc; i += 3) {
-      for (let axis = 0; axis < 3; axis++) {
-        const v = dv.getFloat32((upload.start + i + axis) * 4, true)
-        assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `mode ${mode}: ${v}`)
-      }
-    }
-  } else {
-    assert.equal(parsed.uploads.length, 0, 'mode 3: disposed geometry is not re-uploaded')
-    assert.equal(parsed.draws.length, 1, 'mode 3: empty pass still emits draw command')
-    assert.equal(parsed.draws[0].size, 0, 'mode 3: removed mesh leaves no draw')
-  }
-  e.blood_free(framePtr, frameCap * 4)
-}
-
-// ---------- two renderers sharing geometry keep per-renderer uploads/evictions ----------
-{
-  const frameCap = 2048
-  const framePtr = e.blood_alloc(frameCap * 4, 16)
-  const total = e.render_shared(framePtr, frameCap)
-  const all = Array.from(new Uint32Array(e.memory.buffer, framePtr, total))
-  assert.equal(all[0], 4, 'shared renderer export packs four frames')
-  const lens = all.slice(1, 5)
-  let offset = 5
-  const frames = lens.map(n => { const frame = all.slice(offset, offset + n); offset += n; return frame })
-  assert.equal(offset, all.length)
-  const parsed = frames.map(parseFrameCommands)
-  assert.equal(parsed[0].uploads.length, 1, 'renderer 1 uploads shared geometry')
-  assert.deepEqual(parsed[0].evictions, [])
-  assert.equal(parsed[1].uploads.length, 1, 'renderer 2 uploads shared geometry independently')
-  assert.deepEqual(parsed[1].evictions, [])
-  const id1 = parsed[0].uploads[0].id, id2 = parsed[1].uploads[0].id
-  assert.equal(parsed[0].draws.length, 1); assert.equal(parsed[1].draws.length, 1)
-  assert.equal(parsed[0].draws[0].ids[0].geometry, id1)
-  assert.equal(parsed[1].draws[0].ids[0].geometry, id2)
-  assert.deepEqual(parsed[2].evictions, [id1], 'dispose evicts renderer 1 own upload')
-  assert.equal(parsed[2].uploads.length, 0, 'disposed geometry is not re-uploaded by renderer 1')
-  assert.deepEqual(parsed[3].evictions, [id2], 'dispose evicts renderer 2 own upload')
-  assert.equal(parsed[3].uploads.length, 0, 'disposed geometry is not re-uploaded by renderer 2')
-  assert.equal(parsed[2].draws[0].size, 0, 'renderer 1 draws nothing after mesh removal')
-  assert.equal(parsed[3].draws[0].size, 0, 'renderer 2 draws nothing after mesh removal')
-  e.blood_free(framePtr, frameCap * 4)
-}
-
-// ---------- disposal and copy between two passes of one flush ----------
-const twoPassFrames = {}
-for (const mode of [2, 3]) {
-  const frameCap = 2048
-  const framePtr = e.blood_alloc(frameCap * 4, 16)
-  const total = e.render_two_pass(mode, framePtr, frameCap)
-  const frame = Array.from(new Uint32Array(e.memory.buffer, framePtr, total))
-  twoPassFrames[mode] = frame
-  const parsed = parseFrameCommands(frame)
-  assert.equal(parsed.draws.length, 2, `mode ${mode}: two passes in one flush`)
-  assert.equal(parsed.draws[0].ids[0].geometry, parsed.uploads[0].id)
-  const oldId = parsed.uploads[0].id
-  assert.deepEqual(parsed.evictions, [oldId], `mode ${mode}: eviction appears between passes`)
-  if (mode === 2) {
-    assert.equal(parsed.uploads.length, 2, `mode ${mode}: both passes upload`)
-    assert.notEqual(parsed.uploads[1].id, oldId)
-    assert.equal(parsed.draws[1].ids[0].geometry, parsed.uploads[1].id)
-    const upload = parsed.uploads[1]
-    const dv = new DataView(new Uint32Array(frame).buffer)
-    const ext = [5, 10, 15]
-    for (let i = 0; i < upload.vc; i += 3) {
-      for (let axis = 0; axis < 3; axis++) {
-        const v = dv.getFloat32((upload.start + i + axis) * 4, true)
-        assert(Math.abs(Math.abs(v) - ext[axis]) <= 1e-4, `two-pass mode ${mode}: ${v}`)
-      }
-    }
-  } else {
-    assert.equal(parsed.uploads.length, 1, 'mode 3: disposed geometry uploads only in the first pass')
-    assert.equal(parsed.draws[1].size, 0, 'mode 3: second pass draws nothing')
-  }
-  e.blood_free(framePtr, frameCap * 4)
 }
 
 // ---------- sharing and dispose cycles ----------
@@ -1040,72 +909,100 @@ for (const mode of [2, 3]) {
   assert.equal(restored.name, 'instanced')
   assert.deepEqual(Array.from(restored.getAttribute('position').array), [1, 2, 3, 4, 5, 6])
 }
-// The host replay destroys evicted upload buffers after submitting, keeping the cache flat.
+// The PRD-003 web executor draws a default mesh and frees geometry buffers on copy and dispose.
 {
-  const dir = mkdtempSync(tmpdir() + '/geometry-gpu-')
-  copyFileSync('host/web/gpu/replay.js', dir + '/replay.js')
-  copyFileSync('host/web/gpu/lit.js', dir + '/lit.js')
+  const cwd = mkdtempSync(tmpdir() + '/geometry-cache-')
   try {
-    await browser(dir, async page => {
-      const result = await page.evaluate(async scenarios => {
-        const { replay } = await import('/replay.js')
+    const appDir = cwd + '/app'
+    mkdirSync(appDir)
+    writeFileSync(appDir + '/package.blood', readFileSync('examples/cube/package.blood', 'utf8').replaceAll('cube', 'geomcache'))
+    writeFileSync(appDir + '/main.blood', `namespace geomcache
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, big: three.Object3D, geometry: three.BufferGeometry, count: u32 }
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, width / height, 0.1, 1000.0)
+    camera.position.z = 10.0
+    let scene = three.Scene.new()
+    let small = three.Mesh.new()
+    scene.add(small)
+    let geometry = three.BoxGeometry.new(4.0, 4.0, 4.0, 4.0, 4.0, 4.0)
+    let big = three.Mesh.new(geometry, three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
+    big.position.x = 3.0
+    scene.add(big)
+    App { renderer, scene, camera, big, geometry, count: 0 }
+}
+pub fn animate(mut app: App, time: f64) {
+    app.count += 1
+    if app.count == 2 {
+        let replacement = three.BoxGeometry.new(2.0, 2.0, 2.0, 4.0, 4.0, 4.0)
+        let _ = app.geometry.copyFrom(replacement)
+        replacement.dispose()
+    }
+    if app.count == 3 {
+        let _ = app.scene.remove(app.big)
+        app.geometry.dispose()
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd, stdio: 'inherit' })
+    await browser(cwd + '/dist', async page => {
+      const result = await page.evaluate(async () => {
+        const { open } = await import('./app.js'), { executor } = await import('./exec.js')
         const adapter = await navigator.gpu.requestAdapter()
-        if (!adapter) throw Error('WebGPU unavailable for geometry host eviction test')
+        if (!adapter) throw Error('WebGPU unavailable for geometry cache test')
         const device = await adapter.requestDevice()
-        const liveBuffers = new Set()
-        const stats = { created: 0, destroyed: 0 }
+        const canvas = document.createElement('canvas')
+        canvas.width = canvas.height = 64
+        const errors = []
+        const buffers = { live: 0, created: 0, destroyed: 0, draws: 0 }
+        device.onuncapturederror = event => errors.push(event.error.message)
         const createBuffer = device.createBuffer.bind(device)
         device.createBuffer = desc => {
           const buffer = createBuffer(desc)
-          stats.created++
-          liveBuffers.add(buffer)
+          buffers.live++; buffers.created++
           const destroy = buffer.destroy.bind(buffer)
-          buffer.destroy = () => {
-            if (liveBuffers.delete(buffer)) stats.destroyed++
-            destroy()
-          }
+          buffer.destroy = () => { buffers.live--; buffers.destroyed++; destroy() }
           return buffer
         }
-        const out = {}
-        for (const [name, frames] of Object.entries(scenarios)) {
-          const before = { created: stats.created, destroyed: stats.destroyed }
-          const canvas = document.createElement('canvas')
-          const draw = await replay(device, canvas)
-          device.pushErrorScope('validation')
-          for (const frame of frames) {
-            const words = Uint32Array.from(frame)
-            draw(words, new Float32Array(words.buffer), words.length)
-            await device.queue.onSubmittedWorkDone()
-          }
-          const during = {
-            live: liveBuffers.size,
-            created: stats.created - before.created,
-            destroyed: stats.destroyed - before.destroyed
-          }
-          const error = await device.popErrorScope()
-          draw.dispose()
-          await device.queue.onSubmittedWorkDone()
-          out[name] = { during, error: error?.message ?? null, liveAfterDispose: liveBuffers.size }
+        for (const name of ['draw', 'drawIndexed']) {
+          const make = GPURenderPassEncoder.prototype[name]
+          GPURenderPassEncoder.prototype[name] = function (...args) { buffers.draws++; return make.apply(this, args) }
         }
+        const app = await open(64, 64, 0)
+        const exec = executor(device, canvas, app.memory, app.push, text => errors.push(text))
+        const frames = []
+        for (let i = 0; i < 4; i++) {
+          const before = { ...buffers }
+          await exec.execute(app.frame(i * 16))
+          await device.queue.onSubmittedWorkDone()
+          frames.push({
+            draws: buffers.draws - before.draws, live: buffers.live,
+            created: buffers.created - before.created, destroyed: buffers.destroyed - before.destroyed
+          })
+        }
+        app.dispose(); exec.dispose()
+        await device.queue.onSubmittedWorkDone()
         device.destroy()
-        return out
-      }, {
-        disposeFrames: lifecycleFrames[3],
-        twoPassCopy: [twoPassFrames[2]],
-        twoPassDispose: [twoPassFrames[3]]
+        return { frames, errors }
       })
-      for (const name of ['disposeFrames', 'twoPassCopy', 'twoPassDispose']) {
-        const r = result[name]
-        assert.equal(r.error, null, `${name}: WebGPU validation passed`)
-        const uploadsAgain = name === 'twoPassCopy'
-        assert.equal(r.during.live, uploadsAgain ? 3 : 1, `${name}: live buffers after the frame`)
-        assert.equal(r.during.created, uploadsAgain ? 5 : 3, `${name}: buffers created by the frame`)
-        assert.equal(r.during.destroyed, 2, `${name}: evicted vertex and index buffers destroyed after submit`)
-        assert.equal(r.liveAfterDispose, 0, `${name}: host dispose leaves no buffers`)
-      }
+      assert.deepEqual(result.errors, [], 'geometry cache frames pass WebGPU validation')
+      assert(result.frames[0].draws >= 2, 'default Mesh.new() and the large box draw')
+      assert(result.frames[1].destroyed >= 2 && result.frames[1].created >= 2, 'copyFrom frees old buffers and uploads the replacement')
+      assert(result.frames[2].destroyed >= 2 && result.frames[2].live < result.frames[1].live, 'dispose frees the replacement buffers')
+      assert.equal(result.frames[3].draws, 1, 'default Mesh.new() still draws after the large box leaves')
+      assert.equal(result.frames[3].live, result.frames[2].live, 'a steady frame leaks no GPU buffers')
     })
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(cwd, { recursive: true, force: true })
   }
 }
-console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing, copy/JSON, dispose cycles and host eviction matched r188')
+console.log('geometry: attributes, interleaved, BufferGeometry, BoxGeometry, sharing, copy/JSON, cache lifecycle and dispose cycles matched r188')

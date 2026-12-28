@@ -1354,10 +1354,8 @@ pub fn warm_frame(state: u64, mut out: [u32]) -> u32 {
     r.edit { s => s.renderer.flush(mut out) }
 }
 
-@export("render_box")
-pub fn render_box(useDuplicate: f64, mut out: [u32]) -> u32 {
-    let original = three.BoxGeometry.new(10.0, 20.0, 30.0)
-    let geometry = if useDuplicate != 0.0 { original.duplicate() } else { original }
+@export("cache_lifecycle")
+pub fn cache_lifecycle(mut frame: [u32]) -> u32 {
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(400.0, 300.0)
     renderer.setClearColor(0x101820, 1.0)
@@ -1365,122 +1363,58 @@ pub fn render_box(useDuplicate: f64, mut out: [u32]) -> u32 {
     let _ = camera.position.set(0.0, 0.0, 50.0)
     let scene = three.Scene.new()
     let material = three.MeshBasicMaterial.new(.{ color: 0x44aa88 })
+    let geometry = three.BoxGeometry.new(4.0, 6.0, 8.0, 4.0, 4.0, 4.0)
     let mesh = three.Mesh.new(geometry, material)
     let _ = scene.add(mesh)
-    renderer.render(scene, camera)
-    renderer.flush(mut out)
-}
+    let flags: u32 = 0
 
-@export("render_lifecycle")
-pub fn render_lifecycle(mode: f64, mut out: [u32]) -> u32 {
-    let geometry = three.BoxGeometry.new()
-    let renderer = three.WebGPURenderer.new()
-    renderer.setSize(400.0, 300.0)
-    renderer.setClearColor(0x101820, 1.0)
-    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
-    let _ = camera.position.set(0.0, 0.0, 50.0)
-    let scene = three.Scene.new()
-    let material = three.MeshBasicMaterial.new(.{ color: 0x44aa88 })
-    let mesh = three.Mesh.new(geometry, material)
-    let _ = scene.add(mesh)
+    let beforeFirst = three.gpu.live()
     renderer.render(scene, camera)
-    let firstWords = renderer.flush(mut out)
-    let firstLen = firstWords.to_u64()
-    let oldId = if firstLen > 8 { out[8] } else { 0u32 }
-    let first: Vec<u32> = Vec.with_capacity(firstLen)
-    for i: u64 in 0..firstLen { first.push(out[i]) }
-    if mode == 2.0 {
-        let big = three.BoxGeometry.new(10.0, 20.0, 30.0)
-        let _ = geometry.copyFrom(big)
-    } else {
-        geometry.dispose()
-        let _ = scene.remove(mesh)
-    }
-    renderer.render(scene, camera)
-    let secondWords = renderer.flush(mut out)
-    let secondLen = secondWords.to_u64()
-    let second: Vec<u32> = Vec.with_capacity(secondLen)
-    for i: u64 in 0..secondLen { second.push(out[i]) }
-    let total = 3u64 + firstLen + secondLen
-    if total > out.len { return 0u32 }
-    out[0] = firstWords
-    out[1] = secondWords
-    out[2] = oldId
-    for i: u64 in 0..firstLen { out[3 + i] = first[i] }
-    for i: u64 in 0..secondLen { out[3 + firstLen + i] = second[i] }
-    total.to_u32()
-}
-
-@export("render_two_pass")
-pub fn render_two_pass(mode: f64, mut out: [u32]) -> u32 {
-    let geometry = three.BoxGeometry.new()
-    let renderer = three.WebGPURenderer.new()
-    renderer.setSize(400.0, 300.0)
-    renderer.setClearColor(0x101820, 1.0)
-    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
-    let _ = camera.position.set(0.0, 0.0, 50.0)
-    let scene = three.Scene.new()
-    let material = three.MeshBasicMaterial.new(.{ color: 0x44aa88 })
-    let mesh = three.Mesh.new(geometry, material)
-    let _ = scene.add(mesh)
-    renderer.render(scene, camera)
-    if mode == 2.0 {
-        let big = three.BoxGeometry.new(10.0, 20.0, 30.0)
-        let _ = geometry.copyFrom(big)
-    } else {
-        geometry.dispose()
-        let _ = scene.remove(mesh)
-    }
-    renderer.render(scene, camera)
-    renderer.flush(mut out)
-}
-
-@export("render_shared")
-pub fn render_shared(mut out: [u32]) -> u32 {
-    let geometry = three.BoxGeometry.new()
-    let renderer1 = three.WebGPURenderer.new()
-    renderer1.setSize(400.0, 300.0)
-    renderer1.setClearColor(0x101820, 1.0)
-    let camera1 = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
-    let _ = camera1.position.set(0.0, 0.0, 50.0)
-    let scene1 = three.Scene.new()
-    let material1 = three.MeshBasicMaterial.new(.{ color: 0x44aa88 })
-    let mesh1 = three.Mesh.new(geometry, material1)
-    let _ = scene1.add(mesh1)
-    let renderer2 = three.WebGPURenderer.new()
-    renderer2.setSize(400.0, 300.0)
-    renderer2.setClearColor(0x182010, 1.0)
-    let camera2 = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
-    let _ = camera2.position.set(0.0, 0.0, 50.0)
-    let scene2 = three.Scene.new()
-    let material2 = three.MeshBasicMaterial.new(.{ color: 0x88aa44 })
-    let mesh2 = three.Mesh.new(geometry, material2)
-    let _ = scene2.add(mesh2)
-    let packed: Vec<u32> = Vec.new()
-    renderer1.render(scene1, camera1)
-    let n1 = renderer1.flush(mut out)
-    for i: u64 in 0..n1.to_u64() { packed.push(out[i]) }
-    renderer2.render(scene2, camera2)
-    let n2 = renderer2.flush(mut out)
-    for i: u64 in 0..n2.to_u64() { packed.push(out[i]) }
+    let _ = renderer.flush(mut frame)
+    let afterFirst = three.gpu.live()
+    if afterFirst > beforeFirst { flags |= 1u32 }
+    let _ = scene.remove(mesh)
     geometry.dispose()
-    let _ = scene1.remove(mesh1)
-    let _ = scene2.remove(mesh2)
-    renderer1.render(scene1, camera1)
-    let n3 = renderer1.flush(mut out)
-    for i: u64 in 0..n3.to_u64() { packed.push(out[i]) }
-    renderer2.render(scene2, camera2)
-    let n4 = renderer2.flush(mut out)
-    for i: u64 in 0..n4.to_u64() { packed.push(out[i]) }
-    let total = 5u64 + packed.len()
-    if total > out.len { return 0u32 }
-    out[0] = 4u32
-    out[1] = n1
-    out[2] = n2
-    out[3] = n3
-    out[4] = n4
-    for i: u64 in 0..packed.len() { out[5 + i] = packed[i] }
-    total.to_u32()
+    let afterDispose = three.gpu.live()
+    if afterDispose + 2 == afterFirst { flags |= 2u32 }
+
+    let geometry2 = three.BoxGeometry.new(4.0, 6.0, 8.0, 4.0, 4.0, 4.0)
+    let mesh2 = three.Mesh.new(geometry2, material)
+    let _ = scene.add(mesh2)
+    let beforeSecond = three.gpu.live()
+    renderer.render(scene, camera)
+    let _ = renderer.flush(mut frame)
+    let afterSecond = three.gpu.live()
+    if afterSecond == beforeSecond + 2 { flags |= 4u32 }
+    let replacement = three.BoxGeometry.new(2.0, 3.0, 4.0, 4.0, 4.0, 4.0)
+    let _ = geometry2.copyFrom(replacement)
+    let afterReplace = three.gpu.live()
+    if afterReplace + 2 == afterSecond { flags |= 8u32 }
+    renderer.render(scene, camera)
+    let _ = renderer.flush(mut frame)
+    let afterRedraw = three.gpu.live()
+    if afterRedraw == afterSecond { flags |= 16u32 }
+    let _ = scene.remove(mesh2)
+    geometry2.dispose()
+    replacement.dispose()
+    let afterFinal = three.gpu.live()
+    if afterFinal + 2 == afterRedraw { flags |= 32u32 }
+    renderer.dispose()
+    flags
+}
+
+@export("render_default")
+pub fn render_default(mut out: [u32]) -> u32 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(400.0, 300.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(75.0, 400.0 / 300.0, 0.1, 1000.0)
+    let _ = camera.position.set(0.0, 0.0, 3.0)
+    let scene = three.Scene.new()
+    let mesh = three.Mesh.new()
+    let _ = scene.add(mesh)
+    renderer.render(scene, camera)
+    renderer.flush(mut out)
 }
 
 @export("interleaved_copy")

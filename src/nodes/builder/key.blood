@@ -2,7 +2,12 @@
 namespace tsl
 
 // A geometry attribute that the mesh has, with the type of its data.
-@derive(Copy) pub struct AttributeType { name: u32 = 0, type: u32 = 0 }
+@derive(Copy) pub struct AttributeType {
+    name: u32 = 0
+    type: u32 = 0
+    // PULLED: its place in a vertex, in words.
+    offset: u32 = 0
+}
 pub fn AttributeType.new(name: str, type: str) -> AttributeType {
     let t = type_from_name(type)
     assert t != 0
@@ -20,6 +25,8 @@ pub struct Shader {
     compute: Node = NONE
     // Blending, depth, target formats and so on. The renderer chooses the bits.
     state: u64 = 0
+    // How the vertex stage finds its object. 0: the uniforms modelWorldMatrix and modelNormalMatrix.
+    rows: u32 = 0
     // The side of the material: 0 front, 1 back, 2 double, as r188 material.side. r188 reads it while it builds
     // `frontFacing` and `negateOnBackSide`.
     side: u32 = 0
@@ -27,7 +34,22 @@ pub struct Shader {
     orthographic: bool = false
     // Empty: each attribute has the type that the graph names.
     attributes: Vec<AttributeType> = []
+    // PULLED: the words of one vertex.
+    stride: u32 = 0
 }
+
+// Shader.rows bits. ROWS: a storage buffer holds one row for each object: its world matrix, then four numbers: the
+// material, the first word of its vertices and of its indices, and its first bone. The first vertex input holds the
+// number of the row. SINGLE: the draw is one object, so instanceIndex counts its instances. INSTANCED: four more inputs
+// hold the instance matrix. SKINNED: two more inputs hold the joints and the weights. MATERIALS: the material group is
+// an array in a storage buffer. PULLED: the vertices and indices come from a storage buffer, so one draw without an
+// index buffer holds objects with different geometries.
+pub const ROWS: u32 = 1
+pub const SINGLE: u32 = 2
+pub const INSTANCED: u32 = 4
+pub const SKINNED: u32 = 8
+pub const MATERIALS: u32 = 16
+pub const PULLED: u32 = 32
 
 priv struct Entry { hash: u64, start: u64, length: u64 }
 
@@ -161,9 +183,10 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
             let type = g.attribute_type(row)
             append(mut g.cache.shape, [row.a, type])
         }
-        .Texture => {
+        .Texture | .Compare => {
+            // The program holds the id of a built-in texture, so the key does too. App textures differ only in the slot.
             let s = slot(mut g.cache.textures, row.a)
-            g.cache.shape.push(s)
+            append(mut g.cache.shape, [s, if row.a >= BUILTIN_TEXTURE_SOURCE { row.a } else { 0 }])
         }
         // A storage buffer is one binding for each buffer key, not for each node.
         // The shape holds the key, not the slot: the slot order depends on the other buffers of the graph.
@@ -202,7 +225,7 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
         .Builtin | .Property | .Error | .Struct => g.cache.shape.push(row.a)
         .When => append(mut g.cache.shape, [row.a, row.d, if row.a == HAS_ATTRIBUTE && g.has_attribute(row.d) { 1 } else { 0 }])
         .Split | .Member => g.cache.shape.push(row.b)
-        .Operator | .Math | .Range | .Rotate => g.cache.shape.push(row.d)
+        .Operator | .Math | .Range | .Rotate | .Overload => g.cache.shape.push(row.d)
         .Array | .Join => g.cache.shape.push(row.c)
         .Param => {
             let owner = if g.cache.seen[row.b.to_u64()] == g.cache.walk { g.cache.local[row.b.to_u64()] } else { 0 }
@@ -225,7 +248,7 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
 priv fn Graph.refer(mut g: Graph, id: u32) { g.cache.shape.push(if id == 0 { 0 } else { g.cache.local[id.to_u64()] }) }
 
 @overflow(wrap)
-priv fn hash(words: [u32]) -> u64 {
+priv fn shape_hash(words: [u32]) -> u64 {
     let h: u64 = 0xcbf29ce484222325
     for w in words {
         h = (h ^ w.to_u64()) * 0x9e3779b97f4a7c15
@@ -274,7 +297,11 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     for id in outputs { g.refer(id) }
     g.cache.roots.sort_unstable()
     for i: u64 in 0..g.cache.roots.len() { g.refer(g.cache.roots[i]) }
-    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.side, if shader.orthographic { 1 } else { 0 }])
+    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows, shader.side, if shader.orthographic { 1 } else { 0 }])
+    if shader.rows & PULLED != 0 {
+        g.cache.shape.push(shader.stride)
+        for a in shader.attributes { append(mut g.cache.shape, [a.name, a.offset]) }
+    }
 
     slots.clear()
     for id in g.cache.uniforms { slots.push(id) }
@@ -286,7 +313,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
         if row.op == Op.Compute && row.c == INDIRECT { slots.push(row.b) }
     }
 
-    let h = hash(g.cache.shape)
+    let h = shape_hash(g.cache.shape)
     let known = g.mistake.is_empty()
     if known && g.cache.table.len() != 0 {
         let mask = g.cache.table.len() - 1

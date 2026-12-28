@@ -39,7 +39,6 @@ priv struct GeometryState {
     instanceCount: f64 = std.f64.INFINITY
     parameters: Option<BoxGeometryParameters> = .None
     uuid: str
-    uploads: Vec<RendererUploadLink>
     retired: Vec<BufferAttribute>
     width: f64 = 1.0
     height: f64 = 1.0
@@ -78,7 +77,6 @@ priv fn newGeometryState() -> GeometryState {
         instanceCount: std.f64.INFINITY,
         parameters: .None,
         uuid: makeUuid(3),
-        uploads: Vec.new(),
         retired: Vec.new(),
     }
 }
@@ -125,33 +123,11 @@ priv fn geomEdit<R>(g: BufferGeometry, apply: (mut GeometryState) -> R from { ap
     geomRef(g.ptr).edit(apply)
 }
 
-priv fn geometryExistingUploadId(renderer: u64, geometry: BufferGeometry) -> u32 {
-    if geometry.ptr == 0 || renderer == 0 { return 0 }
-    let slot = geomEdit(geometry) { s => s.slot }
-    rendererUploadLookup(renderer, slot)
-}
-
-priv fn geometryUploadId(renderer: u64, geometry: BufferGeometry) -> u32 {
-    if geometry.ptr == 0 || renderer == 0 { return 0 }
-    let slot = geomEdit(geometry) { s => s.slot }
-    let existing = rendererUploadLookup(renderer, slot)
-    if existing != 0 { return existing }
-    let assigned = rendererUploadAssign(renderer, slot)
-    if assigned != 0 {
-        geomEdit(geometry) { s => s.uploads.push(RendererUploadLink { renderer, uploadId: assigned }) }
-    }
-    assigned
-}
-
-priv fn geometryInvalidateUploads(g: BufferGeometry) {
-    if g.ptr == 0 { return }
-    let slot = geomEdit(g) { s => s.slot }
-    let links = geomEdit(g) { s => s.uploads.clone() }
-    for i: u64 in 0..links.len() {
-        rendererClearUpload(links[i].renderer, slot, links[i].uploadId)
-        rendererQueueEviction(links[i].renderer, slot, links[i].uploadId)
-    }
-    geomEdit(g) { s => s.uploads.clear() }
+// Drops the cached GPU buffers of a geometry whose contents or lifetime changed. A frame in
+// progress defers the release until its last pass ends.
+priv fn geometryChanged(g: BufferGeometry) {
+    if g.ptr == 0 || g.id == 0 { return }
+    release(GEOMETRY_GONE, g.id.to_u64())
 }
 
 priv fn borrowIndex(g: BufferGeometry) -> Option<BufferAttribute> {
@@ -351,6 +327,7 @@ pub fn BufferGeometry.setAttributes(g: BufferGeometry, value: Map<str, BufferAtt
         retainAttrMap(value)
         geomEdit(g) { s => s.attributes = value.clone() }
         releaseAttrMap(old)
+        geometryChanged(g)
     }
     g
 }
@@ -364,6 +341,7 @@ pub fn BufferGeometry.setMorphAttributes(g: BufferGeometry, value: Map<str, Vec<
         retainMorphMap(value)
         geomEdit(g) { s => s.morphAttributes = value.clone() }
         releaseMorphMap(old)
+        geometryChanged(g)
     }
     g
 }
@@ -470,6 +448,7 @@ pub fn BufferGeometry.setAttribute(g: BufferGeometry, name: str, attribute: Buff
         attrRetain(attribute)
         geomEdit(g) { s => s.attributes.insert(name.clone(), attribute) }
         if old is .Some(a) { attrReleaseRef(a, true) }
+        geometryChanged(g)
     }
     g
 }
@@ -478,6 +457,7 @@ pub fn BufferGeometry.deleteAttribute(g: BufferGeometry, name: str) -> BufferGeo
     if g.ptr != 0 {
         let old = geomEdit(g) { s => s.attributes.shift_remove(name) }
         if old is .Some(a) { geomEdit(g) { s => s.retired.push(a) } }
+        geometryChanged(g)
     }
     g
 }
@@ -539,6 +519,7 @@ pub fn BufferGeometry.setIndex<T: BufferIndexSource>(g: BufferGeometry, move ind
         if newIndex is .Some(a) { attrRetain(a) }
         geomEdit(g) { s => s.index = newIndex.clone() }
         if old is .Some(a) { attrReleaseRef(a, true) }
+        geometryChanged(g)
     }
     g
 }
@@ -552,6 +533,7 @@ pub fn BufferGeometry.setIndirect(g: BufferGeometry, indirect: Option<BufferAttr
             s.indirectOffset = indirectOffset
         }
         if old is .Some(a) { attrReleaseRef(a, true) }
+        geometryChanged(g)
     }
     g
 }
@@ -1141,7 +1123,7 @@ priv fn paramsCopy(p: Option<BoxGeometryParameters>) -> Option<BoxGeometryParame
 
 pub fn BufferGeometry.copyFrom(mut g: BufferGeometry, source: BufferGeometry) -> BufferGeometry {
     if g.ptr == 0 || source.ptr == 0 || (g.ptr == source.ptr && g.generation == source.generation) { return g }
-    geometryInvalidateUploads(g)
+    geometryChanged(g)
     let name = source.name()
     let sourceIndex = borrowIndex(source)
     let newIndex: Option<BufferAttribute> = match sourceIndex {
@@ -1236,11 +1218,11 @@ pub fn BufferGeometry.duplicate(g: BufferGeometry) -> BufferGeometry {
     copy
 }
 
-// Frees the CPU geometry, its attributes and its retired attribute list. The renderer
-// queues old uploads for host eviction; handles and attributes shared elsewhere stay valid.
+// Frees the CPU geometry, its attributes and its retired attribute list. Its GPU buffers are
+// released too; handles and attributes shared elsewhere stay valid.
 pub fn BufferGeometry.dispose(g: BufferGeometry) {
     if g.ptr == 0 { return }
-    geometryInvalidateUploads(g)
+    geometryChanged(g)
     let slot = geomEdit(g) { s => s.slot }
     let index = borrowIndex(g)
     let indirect = borrowIndirect(g)
