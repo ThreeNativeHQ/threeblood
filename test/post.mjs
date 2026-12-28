@@ -11,7 +11,7 @@ const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with expo
   'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
   'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
   'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
-  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth', 'lighting of a pass', 'passTexture']
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth', 'lighting of a pass', 'passTexture', 'highPrecision far away']
 const FRAMES = 4
 const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
@@ -148,6 +148,15 @@ async function compare([kind, FRAMES]) {
     scene.add(node)
     return node
   })
+  if (kind === 65) {
+    const T = await import('three/tsl')
+    scene.position.set(1e7, 2e6, -3e6)
+    scene.add(camera)
+    renderer.highPrecision = true
+    if (!renderer.highPrecision) throw Error('highPrecision')
+    boxes[0].material = new THREE.MeshBasicNodeMaterial()
+    boxes[0].material.colorNode = T.highpModelViewMatrix.mul(T.vec4(T.positionLocal, 1)).xyz.mul(0.2).abs()
+  }
   const tone = [THREE.ACESFilmicToneMapping, THREE.ReinhardToneMapping, THREE.CineonToneMapping, THREE.AgXToneMapping, THREE.NeutralToneMapping, THREE.LinearToneMapping]
   if (kind <= 5) renderer.toneMapping = tone[kind]
   if ([7, 8, 9, 11, 15, 28, 29].includes(kind)) renderer.toneMapping = tone[0]
@@ -246,7 +255,7 @@ async function compare([kind, FRAMES]) {
     box.rotation.y = 0.6
     other.add(box)
     draw = () => renderer.render(other, camera)
-  } else if (kind >= 10 && kind !== 28) {
+  } else if (kind >= 10 && kind !== 28 && kind !== 65) {
     const pass = kind === 16 ? T.depthPass(scene, camera) : kind === 58 ? T.toonOutlinePass(scene, camera, new THREE.Color(0.2, 0, 0.6), 0.03) : kind === 59 ? T.toonOutlinePass(scene, camera, new THREE.Color(1, 1, 0), 0.05, 0.5) : T.pass(scene, camera), color = pass.getTextureNode()
     let output = color
     const gray = node => T.vec4(T.vec3(node), 1)
