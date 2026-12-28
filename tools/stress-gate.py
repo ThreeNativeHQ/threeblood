@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Run the shared stress gate for this repo's browser arms.
+"""Run the shared stress gate for this repo's arms: threeblood, r188, threenative-web in a browser,
+threeblood-native and threenative-native on the desktop.
 
-    python3 tools/stress-gate.py capture <threeblood|r188> <out.png> [--seconds 10] [--view close]
-    python3 tools/stress-gate.py measure <threeblood|r188> --run <n> [--now] [--settle 60] [--profile 15]
+    python3 tools/stress-gate.py capture <arm> <out.png> [--seconds 10] [--view close]
+    python3 tools/stress-gate.py measure <arm> --run <n> [--now] [--settle 60] [--profile 15]
+    python3 tools/stress-gate.py same <arm>
+
+`measure` runs `same` first: an arm whose scene is not the r188 scene gets no row.
 
 ROWS, commit root and assets come from this repo; gate.py comes from THREERUST (~/projects/threerust).
 """
@@ -28,13 +32,11 @@ def load_gate():
 gate = load_gate()
 
 
-def launcher(arm):
-    node = shutil.which("node") or "node"
-    arm_script = os.path.join(ROOT, "test/reference/arm.mjs")
+def launcher(arm, *command):
     directory = os.path.join(tempfile.gettempdir(), f"threeblood-stress-gate-{os.getuid()}")
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, arm)
-    text = f"#!/bin/sh\nexec {shlex.quote(node)} {shlex.quote(arm_script)} {arm} \"$@\"\n"
+    text = f"#!/bin/sh\nexec {shlex.join(command)} \"$@\"\n"
     current = open(path).read() if os.path.exists(path) else None
     if current != text:
         temp = f"{path}.{os.getpid()}"
@@ -73,9 +75,47 @@ def runnable(pid):
 
 gate.ROOT = ROOT
 gate.ROWS = os.path.join(ROOT, "docs/performance/rows")
-gate.ARMS["threeblood"] = launcher("threeblood")
-gate.ARMS["r188"] = launcher("r188")
 gate.runnable = runnable
+node, browser_arm = shutil.which("node") or "node", os.path.join(ROOT, "test/reference/arm.mjs")
+native, threenative = os.path.join(ROOT, "dist-stress-native"), os.path.join(ROOT, "rivals/threenative")
+for arm, command in {
+        "threeblood": [node, browser_arm, "threeblood"],
+        "r188": [node, browser_arm, "r188"],
+        "threeblood-native": [f"{native}/threeblood-host", f"{native}/app.so", f"{native}/assets"],
+        "threenative-web": [f"{threenative}/run-web"],
+        "threenative-native": [f"{threenative}/run-native"]}.items():
+    gate.ARMS[arm] = launcher(arm, *command)
+
+
+def same(arm):
+    """Stops unless the arm draws the r188 scene. In the far view the humanoids cover 591 of 921,600
+    pixels, so a picture without them still scores 99.9%. Those pixels get their own score."""
+    import numpy as np
+    from PIL import Image
+    load = lambda path: np.asarray(Image.open(path).convert("RGB")).astype(int)
+    golden = lambda name: load(os.path.join(ROOT, "test/stress/golden", name + ".png"))
+    near = lambda a, b: abs(a - b).max(2) <= 8
+    crowd = golden("crowd-t10")
+    people = ~near(crowd, golden("static-t10"))
+    with tempfile.TemporaryDirectory() as folder:
+        shots = {}
+        for view, seconds in (("orbit", 10), ("close", 10), ("close", 25)):
+            out = os.path.join(folder, f"{view}{seconds}.png")
+            gate.main(["capture", arm, out, "--seconds", str(seconds), "--view", view])
+            shots[view, seconds] = load(out)
+    far = near(shots["orbit", 10], crowd)
+    score = {"far": far.mean(), "people": far[people].mean(),
+             "close": near(shots["close", 10], golden("close-t10")).mean(),
+             "close, 15 s later": near(shots["close", 25], golden("close-t25")).mean()}
+    print(f"{arm} against r188:", ", ".join(f"{k} {100 * v:.2f}%" for k, v in score.items()))
+    # ponytail: 90% for people allows for edge pixels, a missing crowd scores 0%.
+    if min(score["far"], score["close"], score["close, 15 s later"]) < 0.99 or score["people"] < 0.9:
+        raise SystemExit(f"gate: {arm} does not draw the r188 scene, no row")
+
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["same"]:
+        sys.exit(same(sys.argv[2]))
+    if sys.argv[1:2] == ["measure"]:
+        same(sys.argv[2])
     sys.exit(gate.main(sys.argv[1:]))
