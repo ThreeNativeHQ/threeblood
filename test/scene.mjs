@@ -157,6 +157,11 @@ const programs = {
     o.translateY(2).translateZ(3)
     vector(o.position)
     o.scale.set(1, 2, 0.5)
+    const flat = new Matrix4()
+    flat.elements[0] = 0
+    flat.decompose(turned.position, turned.quaternion, turned.scale)
+    turn(turned.quaternion)
+    vector(turned.scale)
     const v = new Vector3(1, 2, 3)
     o.localToWorld(v)
     vector(v)
