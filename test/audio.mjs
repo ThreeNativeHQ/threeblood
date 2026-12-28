@@ -5,14 +5,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { chromium } from 'playwright'
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-audio-'))
-let server, browser
+const packDir = mkdtempSync(join(tmpdir(), 'threeblood-audio-web-'))
+let server, browser, packServer
 try {
   execFileSync('tools/runtime/build', ['test/audio', 'audio_test.root', join(temp, 'app.wasm')], { stdio: 'inherit' })
   copyFileSync('node_modules/three/build/three.module.js', join(temp, 'three.module.js'))
@@ -35,10 +36,140 @@ try {
   await page.goto('http://127.0.0.1:' + server.address().port + '/')
   const log = await page.evaluate(testPage)
   console.log(log.join('\n'))
+  await browser.close()
+  browser = undefined
+  server.close()
+  server = undefined
+
+  // The shipped web host under Chromium's default autoplay policy: a sound queued at startup stays
+  // silent while its context is suspended, then starts after a trusted pointer gesture.
+  const appDir = join(packDir, 'app')
+  mkdirSync(appDir, { recursive: true })
+  writeFileSync(join(appDir, 'package.blood'), `Package {
+    name: "audio_webapp"
+    src: "."
+    entry: "audio_webapp.root"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+  writeFileSync(join(appDir, 'main.blood'), `namespace audio_webapp
+pub fn root() {}
+
+pub struct Frame {
+    width: u32,
+    height: u32,
+}
+pub fn Frame.flush(mut frame: Frame, mut output: [u32]) -> u32 {
+    three.gpu.flush(mut output, frame.width, frame.height, frame.width, frame.height)
+}
+pub struct App {
+    renderer: Frame,
+    audio: three.Object3D,
+    analyser: three.AudioAnalyser,
+}
+priv fn samples() -> Vec<f32> {
+    let samples: Vec<f32> = Vec.with_capacity<f32>(4800)
+    let i: u64 = 0
+    while i < 4800 {
+        let phase = 2.0 * 3.141592653589793 * 440.0 * i.to_f64() / 48000.0
+        samples.push(std.f64.sin(phase).to_f32())
+        i += 1
+    }
+    samples
+}
+pub fn start(width: f64, height: f64) -> App {
+    let listener = three.AudioListener.new()
+    let audio = three.Audio.new(listener)
+    let data = samples()
+    let buffer = three.AudioBuffer.new(data.view_of(), 48000.0)
+    audio.setBuffer(buffer)
+    audio.setLoop(true)
+    let analyser = three.AudioAnalyser.new(audio, 512u32)
+    audio.play()
+    App { renderer: Frame { width: width.to_u32(), height: height.to_u32() }, audio, analyser }
+}
+pub fn animate(mut app: App, time: f64) {
+    let _ = app
+    let _ = time
+}
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.width = width.to_u32()
+    app.renderer.height = height.to_u32()
+}
+`)
+  execFileSync(resolve('tools/web/build'), [appDir], { cwd: packDir, stdio: 'inherit' })
+  const dist = join(packDir, 'dist')
+  packServer = createServer((req, res) => {
+    if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html>')
+    const file = resolve(dist, '.' + req.url)
+    if (!file.startsWith(resolve(dist) + sep)) return res.writeHead(404).end()
+    try {
+      const data = readFileSync(file)
+      const type = file.endsWith('.wasm') ? 'application/wasm' : file.endsWith('.html') ? 'text/html' :
+        file.endsWith('.json') ? 'application/json' : 'text/javascript'
+      res.writeHead(200, { 'Content-Type': type }).end(data)
+    } catch { res.writeHead(404).end() }
+  }).listen(0, '127.0.0.1')
+  await once(packServer, 'listening')
+  browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--mute-audio'] })
+  const packed = await browser.newPage()
+  packed.on('pageerror', error => console.error('packed pageerror:', error.message))
+  packed.on('console', message => { if (message.type() === 'error') console.error('packed console:', message.text()) })
+  // Do not evaluate script in the page before the queued audio context is created: Playwright's
+  // Runtime.evaluate grants user activation, which would hide the browser's autoplay policy.
+  const ready = { context: null, analyser: null }
+  let wake
+  const loaded = new Promise(done => { wake = done })
+  await packed.exposeBinding('__audioReady', (_source, kind) => {
+    ready[kind] = true
+    if (ready.context && ready.analyser) wake()
+  })
+  await packed.addInitScript(() => {
+    window.__audio = { contexts: [], analysers: [] }
+    const Native = window.AudioContext
+    const createAnalyser = Native.prototype.createAnalyser
+    Native.prototype.createAnalyser = function (...args) {
+      const node = createAnalyser.apply(this, args)
+      window.__audio.analysers.push(node)
+      if (window.__audioReady) window.__audioReady('analyser')
+      return node
+    }
+    window.AudioContext = class extends Native {
+      constructor(...args) {
+        super(...args)
+        window.__audio.contexts.push(this)
+        if (window.__audioReady) window.__audioReady('context')
+      }
+    }
+  })
+  await packed.goto('http://127.0.0.1:' + packServer.address().port + '/index.html')
+  await Promise.race([loaded, new Promise((_, reject) => setTimeout(() => reject(Error('packaged host did not create audio nodes')), 60000))])
+  const before = await packed.evaluate(() => {
+    const context = window.__audio.contexts[0], analyser = window.__audio.analysers[0]
+    const data = new Uint8Array(analyser.frequencyBinCount)
+    analyser.getByteFrequencyData(data)
+    return { error: document.querySelector('p')?.textContent ?? '', state: context.state, sum: data.reduce((a, b) => a + b, 0) }
+  })
+  assert.equal(before.error, '')
+  assert.equal(before.state, 'suspended', 'headless Chromium default autoplay policy did not suspend the context')
+  assert.equal(before.sum, 0, 'suspended context already produced analyser data')
+  await packed.mouse.click(20, 20)
+  await packed.waitForFunction(() => {
+    const context = window.__audio.contexts[0]
+    if (context.state !== 'running') return false
+    const analyser = window.__audio.analysers[0]
+    const data = new Uint8Array(analyser.frequencyBinCount)
+    analyser.getByteFrequencyData(data)
+    return data.some(value => value > 0)
+  }, null, { timeout: 15000 })
+  console.log('packaged host resumes queued playback from a trusted pointer gesture under the default autoplay policy')
 } finally {
   await browser?.close()
   server?.close()
+  packServer?.close()
   rmSync(temp, { recursive: true, force: true })
+  rmSync(packDir, { recursive: true, force: true })
 }
 
 async function testPage() {
@@ -535,6 +666,35 @@ async function testPage() {
         optional(t, audio.duration)
         number(t, audio.getPlaybackRate())
         number(t, audio.getDetune())
+      } else if (op === 33) {
+        const types = () => {
+          flag(t, !!listener.isObject3D)
+          flag(t, !!listener.isCamera)
+          flag(t, !!listener.isArrayCamera)
+          flag(t, !!listener.isOrthographicCamera)
+          text(t, listener.type)
+          flag(t, !!audio.isObject3D)
+          flag(t, !!audio.isCamera)
+          flag(t, !!audio.isArrayCamera)
+          flag(t, !!audio.isOrthographicCamera)
+          text(t, audio.type)
+        }
+        const array = new THREE.ArrayCamera()
+        const cube = new THREE.CubeCamera(0.1, 10, null)
+        const ortho = new THREE.OrthographicCamera()
+        types()
+        for (const camera of [array, cube, ortho]) {
+          flag(t, !!camera.isObject3D)
+          flag(t, !!camera.isCamera)
+          flag(t, !!camera.isArrayCamera)
+          flag(t, !!camera.isOrthographicCamera)
+        }
+        const kept = new THREE.OrthographicCamera()
+        new THREE.Audio(listener)
+        flag(t, !!kept.isObject3D)
+        flag(t, !!kept.isCamera)
+        flag(t, !!kept.isOrthographicCamera)
+        types()
       } else throw Error('unknown op ' + op)
     } finally { label = '' }
     return t
@@ -792,6 +952,36 @@ async function testPage() {
   check(afterFirstPlay === replayBefore && afterReplay === replayBefore, `replay leaked sources before=${replayBefore} first=${afterFirstPlay} replay=${afterReplay}`)
   bloodStep(13, [0])
   log.push('disposal stops looping sources, disconnects and releases host records; replay retires old sources')
+  await sleep(30)
+
+  // ---------- camera/audio type bits and repeated load/unload resource counts ----------
+  both(33)
+  log.push('camera disposal and audio type checks stay separate')
+  const cycleBase = sound.live()
+  for (let round = 0; round < 3; round++) {
+    const started = bloodStep(34)
+    check(started[0] === 1 && started[1] === 1024, `cycle load trace ${started}`)
+    const loaded = sound.live()
+    check(loaded.audios === cycleBase.audios + 1 && loaded.buffers === cycleBase.buffers + 1 && loaded.analysers === cycleBase.analysers + 1 && loaded.nodes === cycleBase.nodes + 3, `cycle load counts ${JSON.stringify(loaded)} base ${JSON.stringify(cycleBase)}`)
+    if (round % 2 === 0) {
+      const released = bloodStep(35)
+      check(released[0] === 1, 'cycle buffer release failed')
+      const held = sound.live()
+      check(held.buffers === cycleBase.buffers + 1, `buffer released while audio still owns it ${JSON.stringify(held)}`)
+      const disposed = bloodStep(36)
+      check(disposed[0] === 1 && disposed[1] === 0, `cycle audio dispose trace ${disposed}`)
+    } else {
+      const disposed = bloodStep(36)
+      check(disposed[0] === 1 && disposed[1] === 0, `cycle audio dispose trace ${disposed}`)
+      const held = sound.live()
+      check(held.buffers === cycleBase.buffers + 1 && held.audios === cycleBase.audios && held.analysers === cycleBase.analysers, `audio dispose freed a live buffer or left an analyser ${JSON.stringify(held)}`)
+      const released = bloodStep(35)
+      check(released[0] === 1, 'cycle buffer release failed')
+    }
+    const back = sound.live()
+    check(JSON.stringify(back) === JSON.stringify(cycleBase), `cycle counts ${JSON.stringify(back)} base ${JSON.stringify(cycleBase)}`)
+  }
+  log.push('repeated load and unload cycles release buffers and analyser records to baseline')
   await sleep(30)
   return log
 }

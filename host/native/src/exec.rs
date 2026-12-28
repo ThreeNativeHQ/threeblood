@@ -993,6 +993,27 @@ mod tests {
     }
 
     #[test]
+    fn audio_output_failure_does_not_stop_the_frame() {
+        let inbox = Arc::<Inbox>::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
+        let mut exec = Exec::new(device.clone(), queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
+        let sink = inbox.clone();
+        exec.audio = audio::Audio::with_options(
+            Arc::new(move |kind, payload| sink.push(kind, payload)),
+            "no-such-output-device".to_string(),
+            None,
+        );
+        inbox.streams.store(true, Ordering::Relaxed);
+        let commands = [(2u32 << 8) | 40, 1];
+        exec.execute(&[4 << 8 | 1, 4, 16, 64], &commands, &[], None).unwrap();
+        assert_eq!(exec.live(), 1, "the GPU object of the frame was created");
+        assert!(exec.audio.device_error().is_some());
+        assert_eq!(exec.audio.context_count(), 1);
+        device.destroy();
+    }
+
+    #[test]
     fn a_refused_read_keeps_the_data_of_the_app() {
         let inbox = Arc::<Inbox>::default();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());

@@ -98,6 +98,13 @@ pub fn AudioBuffer.new(samples: [f32], sampleRate: f64 = 48000.0) -> AudioBuffer
     bufferOfId(id)
 }
 
+// Releases this handle's claim on the decoded samples. The hosts keep the buffer while an audio
+// still references it or an owned playback source uses it, and free it when the last claim goes.
+pub fn AudioBuffer.dispose(buffer: AudioBuffer) {
+    syncAudio()
+    three.gpu.audioDestroy(4, bufferIdOf(buffer))
+}
+
 pub struct AudioFilter {}
 
 pub fn AudioFilter.new(kind: str = "lowpass", frequency: f64 = 350.0, q: f64 = 1.0) -> AudioNode {
@@ -591,16 +598,16 @@ pub fn AudioAnalyser.new(audio: Object3D, fftSize: u32 = 2048) -> AudioAnalyser 
     let ptr = std.web.Ref.id(rec)
     registerAnalyser(id, ptr)
     three.gpu.audioAnalyserCreate(id, audioHostId, fftSize)
-    AudioAnalyser { rec: ptr }
+    AudioAnalyser { id }
 }
 
 pub fn AudioAnalyser.analyser(analyser: AudioAnalyser) -> AudioNode {
-    nodeOfId(analyserRef(analyser).edit { s => s.hostId })
+    nodeOfId(analyser.id)
 }
 
 pub fn AudioAnalyser.data(analyser: AudioAnalyser) -> Vec<u8> {
     syncAudio()
-    analyserRef(analyser).edit { s => s.data.clone() }
+    readAnalyserData(analyser)
 }
 
 // The host samples every registered analyser after its commands of one frame and delivers the
@@ -608,7 +615,7 @@ pub fn AudioAnalyser.data(analyser: AudioAnalyser) -> Vec<u8> {
 // getByteFrequencyData, it is at most one frame old and never needs a priming read).
 pub fn AudioAnalyser.getFrequencyData(analyser: AudioAnalyser) -> Vec<u8> {
     syncAudio()
-    analyserRef(analyser).edit { s => s.data.clone() }
+    readAnalyserData(analyser)
 }
 
 pub fn AudioAnalyser.getAverageFrequency(analyser: AudioAnalyser) -> f64 {
@@ -670,8 +677,9 @@ priv fn dropAudio(o: Object3D) {
         std.web.Ref.from_id<ListenerState>(part).free()
     } else {
         let hostId = std.web.Ref.from_id<AudioState>(part).edit { s => s.hostId }
-        forgetAudio(hostId)
         three.gpu.audioDestroy(2, hostId)
+        forgetAudio(hostId)
+        dropAnalysersOf(hostId)
         std.web.Ref.from_id<AudioState>(part).free()
     }
 }

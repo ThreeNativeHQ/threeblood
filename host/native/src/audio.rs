@@ -80,6 +80,7 @@ struct AudioRec {
     connected: bool,
     source_id: u32,
     owned_source: bool,
+    source_buffer_id: u32,
     progress: f64,
     started_at: f64,
     playback_rate: f64,
@@ -87,6 +88,11 @@ struct AudioRec {
     duration: Option<f64>,
     buffer_id: u32,
     buffer_duration: f64,
+}
+
+struct BufferRec {
+    buffer: AudioBuffer,
+    released: bool,
 }
 
 struct AnalyserRec {
@@ -99,9 +105,10 @@ pub struct Audio {
     push: Push,
     sink_id: String,
     sample_rate: Option<f32>,
+    device_error: Option<String>,
     contexts: HashMap<u32, AudioContext>,
     nodes: HashMap<u32, Node>,
-    buffers: HashMap<u32, AudioBuffer>,
+    buffers: HashMap<u32, BufferRec>,
     listeners: HashMap<u32, ListenerRec>,
     audios: HashMap<u32, AudioRec>,
     analysers: HashMap<u32, AnalyserRec>,
@@ -136,11 +143,12 @@ impl Audio {
         Self::with_options(push, "none".to_string(), Some(48000.0))
     }
 
-    fn with_options(push: Push, sink_id: String, sample_rate: Option<f32>) -> Self {
+    pub(crate) fn with_options(push: Push, sink_id: String, sample_rate: Option<f32>) -> Self {
         Self {
             push,
             sink_id,
             sample_rate,
+            device_error: None,
             contexts: HashMap::new(),
             nodes: HashMap::new(),
             buffers: HashMap::new(),
@@ -151,8 +159,43 @@ impl Audio {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn device_error(&self) -> Option<&str> {
+        self.device_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn context_count(&self) -> usize {
+        self.contexts.len()
+    }
+
     fn node(&self, id: u32) -> Option<&dyn AudioNode> {
         self.nodes.get(&id).map(Node::audio)
+    }
+
+    fn buffer(&self, id: u32) -> Option<AudioBuffer> {
+        self.buffers.get(&id).map(|rec| rec.buffer.clone())
+    }
+
+    fn release_buffer(&mut self, id: u32) {
+        if id == 0 || !self.buffers.get(&id).is_some_and(|rec| rec.released) {
+            return;
+        }
+        if self
+            .audios
+            .values()
+            .any(|audio| audio.buffer_id == id || audio.source_buffer_id == id)
+        {
+            return;
+        }
+        self.buffers.remove(&id);
+    }
+
+    fn destroy_buffer(&mut self, id: u32) {
+        if let Some(rec) = self.buffers.get_mut(&id) {
+            rec.released = true;
+        }
+        self.release_buffer(id);
     }
 
     fn end_time(&self, context_id: u32, time_delta: f32) -> Option<f64> {
@@ -193,6 +236,7 @@ impl Audio {
         let Some(rec) = self.audios.get(&id) else { return };
         let source_id = rec.source_id;
         let owned = rec.owned_source;
+        let source_buffer_id = rec.source_buffer_id;
         if rec.connected && source_id != 0 {
             self.chain(rec, false);
         }
@@ -206,8 +250,10 @@ impl Audio {
         if let Some(rec) = self.audios.get_mut(&id) {
             rec.source_id = 0;
             rec.owned_source = false;
+            rec.source_buffer_id = 0;
             rec.connected = false;
         }
+        self.release_buffer(source_buffer_id);
     }
 
     fn destroy_analyser(&mut self, id: u32) {
@@ -239,6 +285,7 @@ impl Audio {
             self.destroy_analyser(analyser_id);
         }
         let Some(rec) = self.audios.remove(&id) else { return };
+        let buffer_id = rec.buffer_id;
         if rec.panner_id != 0 {
             if let Some(panner) = self.nodes.remove(&rec.panner_id) {
                 panner.audio().disconnect();
@@ -247,6 +294,7 @@ impl Audio {
         if let Some(gain) = self.nodes.remove(&rec.gain_id) {
             gain.audio().disconnect();
         }
+        self.release_buffer(buffer_id);
     }
 
     fn destroy_listener(&mut self, id: u32) {
@@ -313,7 +361,26 @@ impl Audio {
                     sink_id: self.sink_id.clone(),
                     ..AudioContextOptions::default()
                 };
-                let context = AudioContext::try_new(options).map_err(|error| error.to_string())?;
+                let context = match AudioContext::try_new(options) {
+                    Ok(context) => context,
+                    Err(error) if self.sink_id != "none" => {
+                        let message = error.to_string();
+                        eprintln!(
+                            "threeblood-host: audio output unavailable ({message}); using silent output"
+                        );
+                        self.device_error = Some(message);
+                        self.sink_id = "none".to_string();
+                        self.sample_rate = Some(self.sample_rate.unwrap_or(48000.0));
+                        let fallback = AudioContextOptions {
+                            sample_rate: self.sample_rate,
+                            sink_id: self.sink_id.clone(),
+                            ..AudioContextOptions::default()
+                        };
+                        AudioContext::try_new(fallback)
+                            .map_err(|error| format!("audio silent fallback failed: {error}"))?
+                    }
+                    Err(error) => return Err(error.to_string()),
+                };
                 context.resume_sync();
                 self.contexts.insert(id, context);
             }
@@ -361,6 +428,7 @@ impl Audio {
                         connected: false,
                         source_id: 0,
                         owned_source: false,
+                        source_buffer_id: 0,
                         progress: 0.0,
                         started_at: 0.0,
                         playback_rate: 1.0,
@@ -387,7 +455,7 @@ impl Audio {
                     let count = length as usize;
                     data[..count].copy_from_slice(&samples[..count]);
                 }
-                self.buffers.insert(id, buffer);
+                self.buffers.insert(id, BufferRec { buffer, released: false });
             }
             FILTER => {
                 let (id, context_id, kind, frequency, q) =
@@ -410,8 +478,11 @@ impl Audio {
             }
             SET_BUFFER => {
                 let (id, buffer_id) = (args.u()?, args.u()?);
-                if let Some(rec) = self.audios.get_mut(&id) {
-                    rec.buffer_id = buffer_id;
+                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                let old = rec.buffer_id;
+                rec.buffer_id = buffer_id;
+                if old != buffer_id {
+                    self.release_buffer(old);
                 }
             }
             PLAY => {
@@ -422,9 +493,9 @@ impl Audio {
                 let looping = args.u()? != 0;
                 let (loop_start, loop_end) = (args.f()?, args.f()?);
                 let (detune, rate) = (args.f()?, args.f()?);
-                if !self.audios.contains_key(&id) {
+                let Some(previous_buffer) = self.audios.get(&id).map(|rec| rec.buffer_id) else {
                     return Ok(());
-                }
+                };
                 self.retire_source(id);
                 let Some(rec) = self.audios.get(&id) else { return Ok(()) };
                 let context_id = rec.context_id;
@@ -432,8 +503,8 @@ impl Audio {
                 let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
                 let mut source = context.create_buffer_source();
                 let now = context.current_time();
-                let buffer = self.buffers.get(&buffer_id);
-                if let Some(buffer) = buffer {
+                let buffer = self.buffer(buffer_id);
+                if let Some(buffer) = &buffer {
                     source.set_buffer(buffer.clone());
                 }
                 source.set_loop(looping);
@@ -460,6 +531,7 @@ impl Audio {
                 if let Some(rec) = self.audios.get_mut(&id) {
                     rec.source_id = source_id;
                     rec.owned_source = true;
+                    rec.source_buffer_id = buffer_id;
                     rec.connected = false;
                     rec.started_at = start_at;
                     rec.playback_rate = f64::from(rate);
@@ -468,37 +540,51 @@ impl Audio {
                     rec.buffer_id = buffer_id;
                     rec.buffer_duration = buffer_duration;
                 }
+                if previous_buffer != buffer_id {
+                    self.release_buffer(previous_buffer);
+                }
             }
             PAUSE => {
                 let id = args.u()?;
-                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
-                if let Some(context) = self.contexts.get(&rec.context_id) {
-                    let now = context.current_time();
-                    rec.progress += (now - rec.started_at).max(0.0) * rec.playback_rate;
-                    if rec.looping {
-                        let total = rec.duration.unwrap_or(rec.buffer_duration);
-                        if total > 0.0 {
-                            rec.progress %= total;
+                let (source_id, source_buffer_id) = {
+                    let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                    if let Some(context) = self.contexts.get(&rec.context_id) {
+                        let now = context.current_time();
+                        rec.progress += (now - rec.started_at).max(0.0) * rec.playback_rate;
+                        if rec.looping {
+                            let total = rec.duration.unwrap_or(rec.buffer_duration);
+                            if total > 0.0 {
+                                rec.progress %= total;
+                            }
                         }
                     }
-                }
-                let source_id = rec.source_id;
+                    let source_id = rec.source_id;
+                    let source_buffer_id = rec.source_buffer_id;
+                    rec.source_buffer_id = 0;
+                    (source_id, source_buffer_id)
+                };
                 if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
                     source.clear_onended();
                     source.stop();
                 }
+                self.release_buffer(source_buffer_id);
             }
             STOP => {
                 let (id, delay) = (args.u()?, args.f()?);
-                let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
-                rec.progress = 0.0;
-                let (source_id, context_id) = (rec.source_id, rec.context_id);
+                let (source_id, context_id, source_buffer_id) = {
+                    let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
+                    rec.progress = 0.0;
+                    let source_buffer_id = rec.source_buffer_id;
+                    rec.source_buffer_id = 0;
+                    (rec.source_id, rec.context_id, source_buffer_id)
+                };
                 if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
                     source.clear_onended();
                     if let Some(context) = self.contexts.get(&context_id) {
                         source.stop_at(context.current_time() + f64::from(delay));
                     }
                 }
+                self.release_buffer(source_buffer_id);
             }
             CONNECT => {
                 let id = args.u()?;
@@ -659,6 +745,7 @@ impl Audio {
                     1 => self.destroy_listener(id),
                     2 => self.destroy_audio(id),
                     3 => self.destroy_analyser(id),
+                    4 => self.destroy_buffer(id),
                     _ => {}
                 }
             }
@@ -751,9 +838,13 @@ impl Audio {
             }
             ENDED => {
                 let id = args.u()?;
+                let mut source_buffer_id = 0;
                 if let Some(rec) = self.audios.get_mut(&id) {
                     rec.progress = 0.0;
+                    source_buffer_id = rec.source_buffer_id;
+                    rec.source_buffer_id = 0;
                 }
+                self.release_buffer(source_buffer_id);
             }
             _ => return Err(format!("Invalid audio command {code}")),
         }
@@ -992,6 +1083,92 @@ mod tests {
         let silent = Audio::silent(push);
         assert_eq!(silent.sink_id, "none");
         assert_eq!(silent.sample_rate, Some(48000.0));
+    }
+
+    #[test]
+    fn output_device_failure_falls_back_to_silent() {
+        let (push, _records) = sink();
+        let mut audio = Audio::with_options(push, "no-such-output-device".to_string(), None);
+        assert_eq!(audio.run(CONTEXT, &words(&[1])), Ok(()));
+        assert!(audio.device_error().is_some(), "the device failure was not recorded");
+        assert_eq!(audio.sink_id, "none");
+        assert_eq!(audio.contexts[&1].sample_rate(), 48000.0);
+        assert_eq!(audio.run(LISTENER, &words(&[10, 1, 11])), Ok(()));
+        assert_eq!(audio.run(AUDIO, &words(&[20, 10, 21, 0])), Ok(()));
+        assert_eq!(audio.run(CONTEXT, &words(&[2])), Ok(()));
+        assert_eq!(audio.context_count(), 2);
+    }
+
+    #[test]
+    fn repeated_load_and_unload_releases_buffers_and_analysers() {
+        let (push, _records) = sink();
+        let mut audio = Audio::silent(push);
+        setup(&mut audio);
+        let base_buffers = audio.buffers.len();
+        let base_audios = audio.audios.len();
+        let base_analysers = audio.analysers.len();
+        let base_nodes = audio.nodes.len();
+        for round in 0..3u32 {
+            let buffer_id = 100 + round;
+            let audio_id = 200 + round;
+            let gain_id = 300 + round;
+            let analyser_id = 400 + round;
+            let source_id = 500 + round;
+            let mut buffer = words(&[buffer_id, 1, 48000.0f32.to_bits(), 480]);
+            for _ in 0..480 {
+                buffer.push(0.0f32.to_bits());
+            }
+            audio.run(BUFFER, &buffer).unwrap();
+            audio.run(AUDIO, &words(&[audio_id, 10, gain_id, 0])).unwrap();
+            audio.run(ANALYSER, &words(&[analyser_id, audio_id, 512])).unwrap();
+            audio.run(SET_BUFFER, &words(&[audio_id, buffer_id])).unwrap();
+            audio.run(PLAY, &looping_play(audio_id, source_id, buffer_id)).unwrap();
+            audio.run(CONNECT, &words(&[audio_id])).unwrap();
+            assert_eq!(audio.audios.len(), base_audios + 1);
+            assert_eq!(audio.buffers.len(), base_buffers + 1);
+            assert_eq!(audio.analysers.len(), base_analysers + 1);
+            if round % 2 == 0 {
+                audio.run(DESTROY, &words(&[4, buffer_id])).unwrap();
+                assert_eq!(audio.buffers.len(), base_buffers + 1, "buffer released while audio owns it");
+                audio.run(DESTROY, &words(&[2, audio_id])).unwrap();
+            } else {
+                audio.run(DESTROY, &words(&[2, audio_id])).unwrap();
+                assert_eq!(audio.buffers.len(), base_buffers + 1, "audio dispose freed a live buffer handle");
+                audio.run(DESTROY, &words(&[4, buffer_id])).unwrap();
+            }
+            assert_eq!(audio.audios.len(), base_audios);
+            assert_eq!(audio.buffers.len(), base_buffers, "buffer released after audio");
+            assert_eq!(audio.analysers.len(), base_analysers);
+            assert_eq!(audio.nodes.len(), base_nodes, "nodes returned to baseline");
+            assert!(!audio.nodes.contains_key(&analyser_id));
+            assert!(!audio.nodes.contains_key(&source_id));
+            assert!(!audio.nodes.contains_key(&gain_id));
+        }
+    }
+
+    #[test]
+    fn buffer_release_waits_for_playback_ownership() {
+        let (push, _records) = sink();
+        let mut audio = Audio::silent(push);
+        setup(&mut audio);
+        for buffer_id in [1u32, 2u32] {
+            let mut buffer = words(&[buffer_id, 1, 48000.0f32.to_bits(), 480]);
+            for _ in 0..480 {
+                buffer.push(0.0f32.to_bits());
+            }
+            audio.run(BUFFER, &buffer).unwrap();
+        }
+        audio.run(SET_BUFFER, &words(&[20, 1])).unwrap();
+        audio.run(PLAY, &looping_play(20, 60, 1)).unwrap();
+        audio.run(CONNECT, &words(&[20])).unwrap();
+        audio.run(SET_BUFFER, &words(&[20, 2])).unwrap();
+        audio.run(DESTROY, &words(&[4, 1])).unwrap();
+        assert!(audio.buffers.contains_key(&1), "playing source lost its buffer");
+        let mut stop = words(&[20]);
+        stop.extend_from_slice(&floats(&[0.0]));
+        audio.run(STOP, &stop).unwrap();
+        assert!(!audio.buffers.contains_key(&1), "stopped source kept its buffer");
+        assert!(audio.buffers.contains_key(&2));
     }
 
     #[test]

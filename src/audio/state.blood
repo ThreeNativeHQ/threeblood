@@ -4,16 +4,12 @@ namespace three
 // Web Audio graph; these records mirror the r188 JS properties and write command 40..64 of
 // src/audio/commands.blood. See LICENSE-three.
 
-// Node state bits for the audio node kinds (bits 20, 21 and 22 are free in src/core/store.blood).
-priv const AUDIO_LISTENER: u32 = 1048576
-priv const AUDIO_PLAYER: u32 = 2097152
-priv const AUDIO_SPATIAL: u32 = 4194304
-priv const AUDIO_STATE: u32 = AUDIO_LISTENER | AUDIO_PLAYER
+// Audio kind bits live in src/core/store.blood (bits 24..26, after the camera kinds).
 
 @derive(Copy, Eq) pub struct AudioNode { priv id: u32 = 0 }
 @derive(Copy, Eq) pub struct AudioBuffer { priv id: u32 = 0 }
 @derive(Copy, Eq) pub struct AudioContext { priv id: u32 = 0 }
-@derive(Copy, Eq) pub struct AudioAnalyser { priv rec: u64 = 0 }
+@derive(Copy, Eq) pub struct AudioAnalyser { priv id: u32 = 0 }
 
 priv fn nodeOfId(id: u32) -> AudioNode { AudioNode { id } }
 priv fn bufferOfId(id: u32) -> AudioBuffer { AudioBuffer { id } }
@@ -124,10 +120,36 @@ priv fn registerAnalyser(id: u32, ptr: u64) {
         g.analysers[id.to_u64()] = ptr
     }
 }
+priv fn forgetAnalyser(id: u32) {
+    audioGlobal().edit { g =>
+        if id.to_u64() < g.analysers.len() { g.analysers[id.to_u64()] = 0 }
+    }
+}
 priv fn analyserSlot(id: u32) -> u64 {
     audioGlobal().edit { g =>
         if id.to_u64() < g.analysers.len() { g.analysers[id.to_u64()] } else { 0 }
     }
+}
+
+// Frees the Blood analyser records attached to an audio host id on audio teardown.
+priv fn dropAnalysersOf(audioId: u32) {
+    let count = audioGlobal().edit { g => g.analysers.len() }
+    for i: u64 in 0..count {
+        let id = i.to_u32()
+        let ptr = analyserSlot(id)
+        if ptr == 0 { continue }
+        let owner = std.web.Ref.from_id<AnalyserState>(ptr).edit { s => s.audioId }
+        if owner == audioId {
+            forgetAnalyser(id)
+            std.web.Ref.from_id<AnalyserState>(ptr).free()
+        }
+    }
+}
+
+priv fn readAnalyserData(analyser: AudioAnalyser) -> Vec<u8> {
+    let ptr = analyserSlot(analyser.id)
+    if ptr == 0 { return Vec.new() }
+    std.web.Ref.from_id<AnalyserState>(ptr).edit { s => s.data.clone() }
 }
 
 priv fn listenerRef(o: Object3D) -> std.web.Ref<ListenerState> {
@@ -135,9 +157,6 @@ priv fn listenerRef(o: Object3D) -> std.web.Ref<ListenerState> {
 }
 priv fn playerRef(o: Object3D) -> std.web.Ref<AudioState> {
     std.web.Ref.from_id<AudioState>(partOf(o, AUDIO_PLAYER))
-}
-priv fn analyserRef(a: AudioAnalyser) -> std.web.Ref<AnalyserState> {
-    std.web.Ref.from_id<AnalyserState>(a.rec)
 }
 
 // Read any host records before the app sees audio state.

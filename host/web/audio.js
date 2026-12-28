@@ -21,7 +21,45 @@ export function audio(push) {
   const analysers = new Map()
   let eventSeq = 0
 
+  // Browsers start contexts created during frame execution suspended until a trusted user gesture.
+  const resumeFromGesture = event => {
+    if (!event.isTrusted) return
+    for (const context of contexts.values()) {
+      if (context.state === 'suspended') context.resume().catch(() => {})
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    for (const name of ['pointerdown', 'pointerup', 'mousedown', 'touchstart', 'touchend', 'keydown']) {
+      window.addEventListener(name, resumeFromGesture, { capture: true, passive: true })
+    }
+  }
+
   function output(rec) { return rec.spatial ? rec.panner : rec.gain }
+
+  function bufferNode(id) { return buffers.get(id)?.buffer ?? null }
+
+  function releaseBuffer(id) {
+    const rec = buffers.get(id)
+    if (!rec || !rec.released) return
+    for (const audio of audios.values()) {
+      if (audio.bufferId === id || audio.sourceBufferId === id) return
+    }
+    buffers.delete(id)
+  }
+
+  function dropSourceBuffer(rec) {
+    const id = rec.sourceBufferId
+    if (!id) return
+    rec.sourceBufferId = 0
+    releaseBuffer(id)
+  }
+
+  function destroyBuffer(id) {
+    const rec = buffers.get(id)
+    if (!rec) return
+    rec.released = true
+    releaseBuffer(id)
+  }
 
   function chain(rec, connect) {
     const source = rec.source
@@ -49,6 +87,7 @@ export function audio(push) {
       rec.sourceId = 0
       rec.ownedSource = false
       rec.connected = false
+      dropSourceBuffer(rec)
       return
     }
     if (rec.connected) chain(rec, false)
@@ -61,6 +100,7 @@ export function audio(push) {
     rec.sourceId = 0
     rec.ownedSource = false
     rec.connected = false
+    dropSourceBuffer(rec)
   }
 
   function destroyAnalyser(id) {
@@ -85,7 +125,9 @@ export function audio(push) {
     }
     try { rec.gain.disconnect() } catch {}
     nodes.delete(rec.gainId)
+    const bufferId = rec.bufferId
     audios.delete(id)
+    releaseBuffer(bufferId)
   }
 
   function destroyListener(id) {
@@ -125,7 +167,11 @@ export function audio(push) {
       case CONTEXT: {
         const id = u()
         const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
-        contexts.set(id, new Ctor())
+        const context = new Ctor()
+        contexts.set(id, context)
+        if (context.state === 'suspended' && globalThis.navigator?.userActivation?.hasBeenActive) {
+          context.resume().catch(() => {})
+        }
         break
       }
       case LISTENER: {
@@ -163,8 +209,9 @@ export function audio(push) {
         audios.set(id, {
           context, gain, gainId, panner, pannerId, spatial: pannerId !== 0,
           listenerGainId: listener.gainId,
-          filters: [], connected: false, source: null, sourceId: 0, ownedSource: false,
-          progress: 0, startedAt: 0, playbackRate: 1, loop: false, duration: null, bufferDuration: 0
+          filters: [], connected: false, source: null, sourceId: 0, ownedSource: false, sourceBufferId: 0,
+          progress: 0, startedAt: 0, playbackRate: 1, loop: false, duration: null, bufferDuration: 0,
+          bufferId: 0
         })
         break
       }
@@ -176,7 +223,7 @@ export function audio(push) {
         for (let i = 0; i < length; i++) samples[i] = f()
         const buffer = context.createBuffer(1, Math.max(length, 1), rate)
         buffer.copyToChannel(samples, 0)
-        buffers.set(id, buffer)
+        buffers.set(id, { buffer, released: false })
         break
       }
       case FILTER: {
@@ -193,7 +240,10 @@ export function audio(push) {
       case SET_BUFFER: {
         const id = u(), bufferId = u()
         const rec = audios.get(id)
-        if (rec) rec.bufferId = bufferId
+        if (!rec) break
+        const old = rec.bufferId
+        rec.bufferId = bufferId
+        if (old !== bufferId) releaseBuffer(old)
         break
       }
       case PLAY: {
@@ -205,7 +255,7 @@ export function audio(push) {
         retireSource(rec)
         const context = rec.context
         const source = context.createBufferSource()
-        const buffer = buffers.get(bufferId)
+        const buffer = bufferNode(bufferId)
         if (buffer) source.buffer = buffer
         source.loop = loop
         source.loopStart = loopStart
@@ -231,6 +281,12 @@ export function audio(push) {
         rec.loop = loop
         rec.duration = hasDuration ? duration : null
         rec.bufferDuration = buffer ? buffer.duration : 0
+        if (rec.bufferId !== bufferId) {
+          const old = rec.bufferId
+          rec.bufferId = bufferId
+          releaseBuffer(old)
+        }
+        rec.sourceBufferId = bufferId
         break
       }
       case PAUSE: {
@@ -247,6 +303,7 @@ export function audio(push) {
           rec.source.onended = null
           try { rec.source.stop() } catch {}
         }
+        dropSourceBuffer(rec)
         break
       }
       case STOP: {
@@ -258,6 +315,7 @@ export function audio(push) {
           rec.source.onended = null
           try { rec.source.stop(rec.context.currentTime + delay) } catch {}
         }
+        dropSourceBuffer(rec)
         break
       }
       case CONNECT: {
@@ -382,6 +440,7 @@ export function audio(push) {
         if (kind === 1) destroyListener(id)
         else if (kind === 2) destroyAudio(id)
         else if (kind === 3) destroyAnalyser(id)
+        else if (kind === 4) destroyBuffer(id)
         break
       }
       case LISTENER_TRANSFORM: {
@@ -446,7 +505,10 @@ export function audio(push) {
       case ENDED: {
         const id = u()
         const rec = audios.get(id)
-        if (rec) rec.progress = 0
+        if (rec) {
+          rec.progress = 0
+          dropSourceBuffer(rec)
+        }
         break
       }
     }

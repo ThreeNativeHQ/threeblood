@@ -41,6 +41,12 @@ priv fn sineSamples() -> Vec<f32> {
     samples
 }
 
+struct CycleState {
+    audio: Option<three.Object3D>,
+    buffer: Option<three.AudioBuffer>,
+    analyser: Option<three.AudioAnalyser>,
+}
+
 struct State {
     listener: three.Object3D,
     audio: three.Object3D,
@@ -53,6 +59,7 @@ struct State {
     analyser: three.AudioAnalyser,
     smallAnalyser: three.AudioAnalyser,
     extra: three.Object3D,
+    cycle: std.web.Ref<CycleState>,
 }
 
 @export("setup")
@@ -74,7 +81,8 @@ pub fn setup() -> u32 {
     extra.setLoop(true)
     audio.setBuffer(buffer)
     positional.setBuffer(buffer)
-    let state = State { listener, audio, positional, nodeAudio, autoAudio, buffer, filter1, filter2, analyser, smallAnalyser, extra }
+    let cycle = std.web.Ref.new(CycleState { audio: .None, buffer: .None, analyser: .None })
+    let state = State { listener, audio, positional, nodeAudio, autoAudio, buffer, filter1, filter2, analyser, smallAnalyser, extra, cycle }
     provide { std.Unsafe } { std.web.pin(move state) }
 }
 
@@ -135,6 +143,10 @@ priv fn run(state: State, input: [f64], mut t: Trace) {
     else if op == 30 { rateSetup(state, mut t) }
     else if op == 31 { disposablePlay(state, mut t) }
     else if op == 32 { disposableDispose(state) }
+    else if op == 33 { typeChecks(state, mut t) }
+    else if op == 34 { cycleStart(state, mut t) }
+    else if op == 35 { cycleReleaseBuffer(state, mut t) }
+    else if op == 36 { cycleDisposeAudio(state, mut t) }
 }
 
 priv fn defaults(state: State, mut t: Trace) {
@@ -543,6 +555,106 @@ priv fn disposablePlay(state: State, mut t: Trace) {
 
 priv fn disposableDispose(state: State) {
     state.extra.dispose()
+}
+
+priv fn audioTypes(listener: three.Object3D, audio: three.Object3D, mut t: Trace) {
+    flag(mut t, listener.isObject3D())
+    flag(mut t, listener.isCamera())
+    flag(mut t, listener.isArrayCamera())
+    flag(mut t, listener.isOrthographicCamera())
+    text(mut t, listener.type)
+    flag(mut t, audio.isObject3D())
+    flag(mut t, audio.isCamera())
+    flag(mut t, audio.isArrayCamera())
+    flag(mut t, audio.isOrthographicCamera())
+    text(mut t, audio.type)
+}
+
+priv fn typeChecks(state: State, mut t: Trace) {
+    let listener = state.listener
+    let audio = state.audio
+    let array = three.ArrayCamera.new()
+    let cube = three.CubeCamera.new(0.1, 10.0, 0u64)
+    let ortho = three.OrthographicCamera.new()
+    audioTypes(listener, audio, mut t)
+    flag(mut t, array.isObject3D())
+    flag(mut t, array.isCamera())
+    flag(mut t, array.isArrayCamera())
+    flag(mut t, array.isOrthographicCamera())
+    flag(mut t, cube.isObject3D())
+    flag(mut t, cube.isCamera())
+    flag(mut t, cube.isArrayCamera())
+    flag(mut t, cube.isOrthographicCamera())
+    flag(mut t, ortho.isObject3D())
+    flag(mut t, ortho.isCamera())
+    flag(mut t, ortho.isArrayCamera())
+    flag(mut t, ortho.isOrthographicCamera())
+    // Camera kind bits and audio kind bits must be disjoint in both teardown directions.
+    array.dispose()
+    cube.dispose()
+    ortho.dispose()
+    let kept = three.OrthographicCamera.new()
+    let temp = three.Audio.new(listener)
+    temp.dispose()
+    flag(mut t, kept.isObject3D())
+    flag(mut t, kept.isCamera())
+    flag(mut t, kept.isOrthographicCamera())
+    kept.dispose()
+    audioTypes(listener, audio, mut t)
+}
+
+priv fn cycleSamples() -> Vec<f32> {
+    let samples: Vec<f32> = Vec.with_capacity<f32>(4800)
+    for i: u64 in 0..4800 {
+        let phase = 2.0 * 3.141592653589793 * 440.0 * i.to_f64() / 48000.0
+        samples.push(std.f64.sin(phase).to_f32())
+    }
+    samples
+}
+
+priv fn cycleStart(state: State, mut t: Trace) {
+    let audio = three.Audio.new(state.listener)
+    let samples = cycleSamples()
+    let buffer = three.AudioBuffer.new(samples.view_of(), 48000.0)
+    audio.setBuffer(buffer)
+    let analyser = three.AudioAnalyser.new(audio)
+    audio.play()
+    state.cycle.edit { c =>
+        c.audio = .Some(audio)
+        c.buffer = .Some(buffer)
+        c.analyser = .Some(analyser)
+    }
+    flag(mut t, audio.isPlaying)
+    number(mut t, analyser.data.len().to_f64())
+}
+
+priv fn cycleReleaseBuffer(state: State, mut t: Trace) {
+    let released = state.cycle.edit { c =>
+        if c.buffer is .Some(buffer) {
+            c.buffer = .None
+            buffer.dispose()
+            true
+        } else { false }
+    }
+    flag(mut t, released)
+}
+
+priv fn cycleDisposeAudio(state: State, mut t: Trace) {
+    let disposed = state.cycle.edit { c =>
+        if c.audio is .Some(audio) {
+            c.audio = .None
+            audio.dispose()
+            true
+        } else { false }
+    }
+    flag(mut t, disposed)
+    let remaining = state.cycle.edit { c =>
+        if c.analyser is .Some(analyser) {
+            c.analyser = .None
+            analyser.getFrequencyData().len().to_f64()
+        } else { 0.0 }
+    }
+    number(mut t, remaining)
 }
 
 priv fn rateSetup(state: State, mut t: Trace) {
