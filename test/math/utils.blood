@@ -333,6 +333,11 @@ pub fn utils(input: [f64], mut out: [f64]) {
         out[4] = std.text.byte(s, 18).to_f64()
         out[5] = std.text.byte(s, 19).to_f64()
         out[6] = std.text.byte(s, 23).to_f64()
+        let q: u64 = 0
+        while q < 36 && q + 8 < out.len() {
+            out[8 + q] = std.text.byte(s, q).to_f64()
+            q += 1
+        }
     }
 }
 
@@ -398,6 +403,7 @@ pub fn interp(input: [f64], mut out: [f64]) {
         out[m] = res.get(m)
         m += 1
     }
+    three.ResultBufferView.release(move res)
     three.Interpolant.release(move it)
 }
 
@@ -440,6 +446,7 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         out[2] = it.valueSize.to_f64()
         let rv = it.resultView()
         out[3] = rv.get(0)
+        three.ResultBufferView.release(move rv)
         out[4] = if it.settings is .Some(_) { 1.0 } else { 0.0 }
         three.Interpolant.release(move it)
         let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.None)
@@ -452,15 +459,19 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         let r0 = it.copySampleValue_(0)
         out[0] = r0.get(0)
         out[1] = r0.get(1)
+        three.ResultBufferView.release(move r0)
         let r1 = it.copySampleValue_(1)
         out[2] = r1.get(0)
         out[3] = r1.get(1)
+        three.ResultBufferView.release(move r1)
         let r2 = it.copySampleValue_(2)
         out[4] = r2.get(0)
         out[5] = r2.get(1)
+        three.ResultBufferView.release(move r2)
         let rv = it.resultView()
         out[6] = rv.get(0)
         out[7] = rv.get(1)
+        three.ResultBufferView.release(move rv)
         three.Interpolant.release(move it)
     } else if op == 2 {
         let c = three.CubicInterpolant.new(pp[0..4], sv[0..8], 2, Option.None)
@@ -476,35 +487,43 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         it.intervalChanged_(1, 0.0, 1.0)
         let rv = it.resultView()
         out[0] = rv.get(0)
+        three.ResultBufferView.release(move rv)
         let r = it.interpolate_(1, 0.0, 0.5, 1.0)
         out[1] = r.get(0)
         out[2] = r.get(1)
         out[3] = r.get(0)
         out[4] = r.get(1)
+        three.ResultBufferView.release(move r)
         three.Interpolant.release(move it)
     } else if op == 4 {
         let it = newBaseIt()
         let r = it.evaluate(input[1])
         out[0] = r.get(0)
         out[1] = r.get(1)
+        three.ResultBufferView.release(move r)
         three.Interpolant.release(move it)
     } else if op == 5 {
         let it = newBaseIt()
         let t0 = it.evaluate(input[1])
         out[0] = t0.get(0)
         out[1] = t0.get(1)
+        three.ResultBufferView.release(move t0)
         let t1 = it.evaluate(input[2])
         out[2] = t1.get(0)
         out[3] = t1.get(1)
+        three.ResultBufferView.release(move t1)
         let t2 = it.evaluate(input[3])
         out[4] = t2.get(0)
         out[5] = t2.get(1)
+        three.ResultBufferView.release(move t2)
         let t3 = it.evaluate(input[4])
         out[6] = t3.get(0)
         out[7] = t3.get(1)
+        three.ResultBufferView.release(move t3)
         let t4 = it.evaluate(input[5])
         out[8] = t4.get(0)
         out[9] = t4.get(1)
+        three.ResultBufferView.release(move t4)
         three.Interpolant.release(move it)
     } else if op == 6 {
         let pp2: [f64; 2] = [0.0, 1.0]
@@ -521,6 +540,7 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         out[5] = bufAt(first, 1)
         out[6] = if bufAddr(li.resultBuffer) == firstAddr { 1.0 } else { 0.0 }
         out[7] = res.len().to_f64()
+        three.ResultBufferView.release(move res)
         let second = sharedZero(2)
         let secondAddr = bufAddr(second)
         li.rebindResultBuffer(second.share())
@@ -534,6 +554,7 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         out[14] = if bufAddr(li.resultBuffer) == secondAddr { 1.0 } else { 0.0 }
         out[15] = bufAt(second, 0)
         out[16] = bufAt(second, 1)
+        three.ResultBufferView.release(move res2)
         three.Interpolant.release(move li)
         out[17] = first.strong_count().to_f64()
         out[18] = second.strong_count().to_f64()
@@ -549,12 +570,14 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         ]
         let qbuf = sharedZero(4)
         let qit = three.QuaternionLinearInterpolant.new(ppq[0..4], svq[0..16], 4, Option.Some(qbuf.share()))
-        let _ = qit.evaluate(1.25)
+        let warm = qit.evaluate(1.25)
+        three.ResultBufferView.release(move warm)
         let before = std.perf.heap_allocs()
         let copiesBefore = std.perf.buffer_copies()
         let k: u64 = 0
         while k < 1000 {
-            let _ = qit.evaluate(1.25)
+            let rv = qit.evaluate(1.25)
+            three.ResultBufferView.release(move rv)
             k += 1
         }
         let after = std.perf.heap_allocs()
@@ -567,6 +590,29 @@ pub fn interp_methods(input: [f64], mut out: [f64]) {
         out[5] = bufAt(qbuf, 3)
         three.Interpolant.release(move qit)
         std.sync.Shared.release_mutex<Vec<f64>>(move qbuf)
+    } else if op == 8 {
+        let pp2: [f64; 2] = [0.0, 1.0]
+        let sv2: [f64; 4] = [1.0, 3.0, 2.0, 4.0]
+        let li = three.LinearInterpolant.new(pp2[0..2], sv2[0..4], 2, Option.None)
+        let kept = li.evaluate(0.5)
+        out[0] = kept.get(0)
+        out[1] = kept.get(1)
+        out[2] = kept.len().to_f64()
+        let second = sharedZero(2)
+        li.rebindResultBuffer(second.share())
+        let r2 = li.evaluate(0.25)
+        out[3] = r2.get(0)
+        out[4] = r2.get(1)
+        three.ResultBufferView.release(move r2)
+        three.Interpolant.release(move li)
+        out[5] = bufAt(second, 0)
+        out[6] = bufAt(second, 1)
+        out[7] = kept.get(0)
+        out[8] = kept.get(1)
+        out[9] = kept.len().to_f64()
+        out[10] = kept.get(99)
+        three.ResultBufferView.release(move kept)
+        std.sync.Shared.release_mutex<Vec<f64>>(move second)
     }
 }
 
@@ -578,11 +624,13 @@ pub fn interp_lifecycle(input: [f64], mut out: [f64]) {
     let i: u64 = 0
     while i < iterations {
         let li = three.LinearInterpolant.new(pp2[0..2], sv2[0..4], 2, Option.None)
-        let _ = li.evaluate(0.5)
+        let warm = li.evaluate(0.5)
+        three.ResultBufferView.release(move warm)
         let next = sharedZero(2)
         li.rebindResultBuffer(next.share())
         let r = li.evaluate(0.25)
         out[0] = r.get(0)
+        three.ResultBufferView.release(move r)
         three.Interpolant.release(move li)
         std.sync.Shared.release_mutex<Vec<f64>>(move next)
         i += 1

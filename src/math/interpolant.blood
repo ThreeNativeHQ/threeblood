@@ -46,16 +46,21 @@ priv fn copyFloats(source: [f64]) -> Vec<f64> {
 }
 
 pub struct ResultBufferView {
-    priv ptr: u64 = 0
-    priv len: u64 = 0
+    priv buf: std.sync.Shared<std.sync.Mutex<Vec<f64>>>
 }
 
 pub fn ResultBufferView.len(buf: ResultBufferView) -> u64 {
-    buf.len
+    buf.buf.with_mutex(|mut values: Vec<f64>| -> u64 { values.len() })
 }
 
 pub fn ResultBufferView.get(buf: ResultBufferView, index: u64) -> f64 {
-    std.web.load<f64>(buf.ptr + index * 8u64)
+    buf.buf.with_mutex(|mut values: Vec<f64>| -> f64 {
+        if index < values.len() { values[index] } else { std.f64.NAN }
+    })
+}
+
+pub fn ResultBufferView.release(move buf: ResultBufferView) {
+    std.sync.Shared.release_mutex<Vec<f64>>(move buf.buf)
 }
 
 priv fn ownedResultBuffer(len: u64) -> std.sync.Shared<std.sync.Mutex<Vec<f64>>> {
@@ -108,10 +113,7 @@ pub fn BezierInterpolant.new(parameterPositions: [f64], sampleValues: [f64], sam
 }
 
 pub fn Interpolant.resultView(it: Interpolant) -> ResultBufferView {
-    let info = it.resultBuffer.with_mutex(|mut result: Vec<f64>| -> (u64, u64) {
-        (std.web.address(result.view_of()), result.len())
-    })
-    ResultBufferView { ptr: info.0, len: info.1 }
+    ResultBufferView { buf: it.resultBuffer.share() }
 }
 
 pub fn Interpolant.rebindResultBuffer(mut it: Interpolant, move resultBuffer: std.sync.Shared<std.sync.Mutex<Vec<f64>>>) {
@@ -125,11 +127,10 @@ pub fn Interpolant.release(move it: Interpolant) {
     std.sync.Shared.release_mutex<Vec<f64>>(move resultBuffer)
 }
 
-pub fn Interpolant.copySampleValue_(mut it: Interpolant, index: u64) -> ResultBufferView {
+priv fn writeSample(it: Interpolant, index: u64) {
     let stride = it.valueSize
     let offset = index * stride
     let samples = it.sampleValues.view_of()
-    let view = it.resultView()
     it.resultBuffer.with_mutex(|mut result: Vec<f64>| -> () {
         let i: u64 = 0
         while i < stride {
@@ -137,7 +138,11 @@ pub fn Interpolant.copySampleValue_(mut it: Interpolant, index: u64) -> ResultBu
             i += 1
         }
     })
-    view
+}
+
+pub fn Interpolant.copySampleValue_(mut it: Interpolant, index: u64) -> ResultBufferView {
+    writeSample(it, index)
+    it.resultView()
 }
 
 pub fn Interpolant.getSettings_(it: Interpolant) -> InterpolantSettings {
@@ -156,7 +161,7 @@ pub fn Interpolant.interpolate_(mut it: Interpolant, i1: u64, t0: f64, t: f64, t
     let _ = t0
     let _ = t
     let _ = t1
-    let _ = it.copySampleValue_(i1 - 1)
+    writeSample(it, i1 - 1)
     it.resultView()
 }
 
@@ -181,13 +186,13 @@ priv fn interpolantSeek(mut it: Interpolant, t: f64, kind: u64) {
     let first = it.parameterPositions[0]
     if t < first {
         it._cachedIndex = 0
-        let _ = it.copySampleValue_(0)
+        writeSample(it, 0)
         return
     }
     let last = it.parameterPositions[n - 1]
     if !(t < last) {
         it._cachedIndex = n
-        let _ = it.copySampleValue_(n - 1)
+        writeSample(it, n - 1)
         return
     }
     let lo: u64 = 1
@@ -334,7 +339,7 @@ priv fn interpolantInterpolate(mut it: Interpolant, kind: u64, i1: u64, t0: f64,
         return
     }
     // Discrete and the abstract base copy the previous sample.
-    let _ = it.copySampleValue_(i1 - 1)
+    writeSample(it, i1 - 1)
 }
 
 priv fn cubicBezier(s: f64, p0: f64, p1: f64, p2: f64, p3: f64) -> f64 {

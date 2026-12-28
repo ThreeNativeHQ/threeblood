@@ -386,6 +386,10 @@ export default function (THREE, add) {
     add('Interpolant.sharedResultBuffer', 'interp_methods', baseInput(6), out => nearArr(out, exp, 'sharedResultBuffer'), 19)
   }
   {
+    const exp = [1.5, 3.5, 2, 1.25, 3.25, 1.25, 3.25, 1.5, 3.5, 2, NaN]
+    add('Interpolant.retainedResult', 'interp_methods', baseInput(8), out => nearArr(out, exp, 'retainedResult'), 11)
+  }
+  {
     const ppq = new Float64Array([0, 1, 2, 3])
     const svq = new Float64Array([
       0, 0, 0, 1,
