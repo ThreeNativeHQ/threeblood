@@ -171,6 +171,42 @@ const groupedPositions = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
 const groupedIndices = [0, 1, 2, 0, 2, 3]
 const groupedCase = ['Wireframe grouped', 19, [4, 6, 2, ...groupedPositions, ...groupedIndices, 0, 3, 0, 3, 3, 1],
   () => { const g = rawGeometry(groupedPositions, groupedIndices); g.addGroup(0, 3, 0); g.addGroup(3, 3, 1); return new THREE.WireframeGeometry(g) }]
+// seeded non-default sweeps
+let seed = 188
+const rnd = () => { seed = (Math.imul(1664525, seed) + 1013904223) >>> 0; return seed / 2 ** 32 }
+const rf = (lo, hi) => lo + (hi - lo) * rnd()
+const ri = (lo, hi) => Math.floor(rf(lo, hi + 1))
+for (let k = 0; k < 6; k++) {
+  { const a = [rf(0.1, 5), rf(0.1, 5), ri(1, 6), ri(1, 6)]
+    cases.push(['Plane sweep ' + k, 1, a, () => new THREE.PlaneGeometry(...a)]) }
+  { const a = [rf(0.2, 3), ri(3, 12), ri(2, 8), rf(0, 1), rf(0.5, 6), rf(0, 1), rf(0.5, 3)]
+    cases.push(['Sphere sweep ' + k, 2, a, () => new THREE.SphereGeometry(...a)]) }
+  { const a = [rf(0.2, 4), ri(3, 20), rf(-1, 2), rf(0.3, 6.28)]
+    cases.push(['Circle sweep ' + k, 3, a, () => new THREE.CircleGeometry(...a)]) }
+  { const inner = rf(0.1, 1); const a = [inner, inner + rf(0.2, 2), ri(3, 20), ri(1, 4), rf(-1, 2), rf(0.3, 6.28)]
+    cases.push(['Ring sweep ' + k, 4, a, () => new THREE.RingGeometry(...a)]) }
+  { const a = [rf(0, 2), rf(0, 2), rf(0.3, 4), ri(3, 16), ri(1, 5), ri(0, 1), rf(-1, 2), rf(0.3, 6.28)]
+    cases.push(['Cylinder sweep ' + k, 5, a, () => new THREE.CylinderGeometry(a[0], a[1], a[2], a[3], a[4], a[5] !== 0, a[6], a[7])]) }
+  { const a = [rf(0.2, 3), rf(0.3, 4), ri(3, 16), ri(1, 5), ri(0, 1), rf(-1, 2), rf(0.3, 6.28)]
+    cases.push(['Cone sweep ' + k, 6, a, () => new THREE.ConeGeometry(a[0], a[1], a[2], a[3], a[4] !== 0, a[5], a[6])]) }
+  { const a = [rf(0.2, 2), rf(0, 4), ri(1, 8), ri(3, 14), ri(1, 4)]
+    cases.push(['Capsule sweep ' + k, 7, a, () => new THREE.CapsuleGeometry(...a)]) }
+  { const radius = rf(0.5, 3); const a = [radius, rf(0.05, radius * 0.8), ri(3, 14), ri(3, 24), rf(0.5, 6.28), rf(-1, 2), rf(0.5, 6.28)]
+    cases.push(['Torus sweep ' + k, 8, a, () => new THREE.TorusGeometry(...a)]) }
+  { const a = [rf(0.5, 3), rf(0.05, 0.8), ri(8, 30), ri(3, 12), ri(1, 5), ri(1, 6)]
+    cases.push(['TorusKnot sweep ' + k, 9, a, () => new THREE.TorusKnotGeometry(...a)]) }
+  { const n = ri(2, 5); const pts = []; for (let i = 0; i < n; i++) pts.push(new THREE.Vector2(rf(0.1, 2), rf(-2, 2)))
+    const a = [n, ...pts.flatMap(v => [v.x, v.y]), ri(1, 16), rf(-1, 2), rf(0.2, 6.28)]
+    cases.push(['Lathe sweep ' + k, 10, a, () => new THREE.LatheGeometry(pts, a[1 + 2 * n], a[2 + 2 * n], a[3 + 2 * n])]) }
+  for (const [name, id, make] of [['Tetrahedron', 12, THREE.TetrahedronGeometry], ['Octahedron', 13, THREE.OctahedronGeometry], ['Icosahedron', 14, THREE.IcosahedronGeometry], ['Dodecahedron', 15, THREE.DodecahedronGeometry]]) {
+    if (k > 0) continue
+    for (let d = 0; d < 3; d++) {
+      const a = [rf(0.2, 3), d]
+      cases.push([name + ' sweep ' + d, id, a, () => new make(...a)])
+    }
+  }
+}
+
 const defaultCases = [
   ['Plane', 1, () => new THREE.PlaneGeometry()],
   ['Sphere', 2, () => new THREE.SphereGeometry()],
