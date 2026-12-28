@@ -492,6 +492,8 @@ priv const BIND_WORD_BOOL: u64 = 8
 priv const BIND_COMPOSITE: u64 = 11
 priv const BIND_MATERIAL_NUM: u64 = 12
 priv const BIND_MATERIAL_BOOL: u64 = 13
+// BK_COMP holds the first weight. The list can change after the bind, so each read and write looks at its length.
+priv const BIND_INFLUENCES: u64 = 14
 priv const BIND_STRING: u64 = 15
 
 priv fn rawClear(raw: u64) { for i: u64 in 0..9 { std.web.store<u64>(raw + i * 8, 0) } }
@@ -504,7 +506,7 @@ priv fn rawReset(raw: u64) {
     std.web.store<u32>(raw + BK_FIT, fit)
 }
 priv fn checkRawNode(raw: u64, kind: u64) {
-    if (kind >= BIND_NUMERIC && kind <= BIND_WORD_BOOL) || kind == BIND_STRING {
+    if (kind >= BIND_NUMERIC && kind <= BIND_WORD_BOOL) || kind == BIND_INFLUENCES || kind == BIND_STRING {
         let node = std.web.load<Object3D>(raw + BK_NODE)
         check(node)
     }
@@ -727,6 +729,21 @@ priv fn resolveMaterial(raw: u64, material: Material, name: str, index: Option<s
     true
 }
 
+// One weight by its name or its number, or all of them.
+priv fn resolveInfluences(raw: u64, node: Object3D, index: Option<str>) -> bool {
+    let count = (node.morphTargetInfluences() ?? return false).len()
+    let first: u64 = 0
+    if index is .Some(name) {
+        let names = node.morphTargetDictionary() ?? return false
+        let number = if names.get_cloned_str(name) is .Some(at) { at.to_i64() }
+            else if name.len > 9 || (name.len > 1 && std.text.byte(name, 0) == 48) { -1 } else { parseU64(name) }
+        if number < 0 || number.to_u64() >= count { return false }
+        first = number.to_u64()
+        count = 1
+    }
+    rawSetObject(raw, BIND_INFLUENCES, node, first, 0, 0, 0, count)
+    true
+}
 priv fn resolveObjectProperty(raw: u64, node: Object3D, parsed: ParsedPath) -> bool {
     let name = parsed.propertyName
     let index = parsed.propertyIndex
@@ -742,6 +759,7 @@ priv fn resolveObjectProperty(raw: u64, node: Object3D, parsed: ParsedPath) -> b
         if index is .Some(prop) && node.isMesh() { return resolveMaterial(raw, node.material(), prop) }
         return false
     }
+    if name == "morphTargetInfluences" { return resolveInfluences(raw, node, index) }
     if name == "position" || name == "scale" || name == "up" {
         if index is .Some(ix) {
             let comp: u64 = if ix == "x" { 0 } else if ix == "y" { 1 } else if ix == "z" { 2 } else { return false }
@@ -1032,6 +1050,13 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64, cell: 
     } else if kind == BIND_MATERIAL_BOOL {
         let material = std.web.load<Material>(raw + BK_NODE)
         std.web.store<f64>(base, if matHasFlag(material, std.web.load<u64>(raw + BK_COMP)) { 1.0 } else { 0.0 })
+    } else if kind == BIND_INFLUENCES {
+        let node = std.web.load<Object3D>(raw + BK_NODE)
+        let first = std.web.load<u64>(raw + BK_COMP)
+        let list = node.morphTargetInfluences() ?? Vec.new()
+        for i: u64 in 0..std.web.load<u64>(raw + BK_COUNT) {
+            std.web.store<f64>(base + i * 8, if first + i < list.len() { list[first + i] } else { std.f64.NAN })
+        }
     } else if kind == BIND_COMPOSITE {
         let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }
@@ -1154,6 +1179,15 @@ priv fn bindingGetRaw(binding: PropertyBinding, buffer: u64, offset: u64, cell: 
         let flag = std.web.load<u64>(raw + BK_COMP)
         let on = std.web.load<f64>(base) != 0.0
         if matHasFlag(material, flag) != on { matSetFlag(material, flag, on); matBumpVersion(material) }
+    } else if kind == BIND_INFLUENCES {
+        let node = std.web.load<Object3D>(raw + BK_NODE)
+        let first = std.web.load<u64>(raw + BK_COMP)
+        let count = std.web.load<u64>(raw + BK_COUNT)
+        if hasExtra(node) { extra(node).edit { mut e => {
+            let list = std.mem.replace(mut e.morphTargetInfluences, .None) ?? return
+            for i: u64 in 0..count { if first + i < list.len() { list[first + i] = std.web.load<f64>(base + i * 8) } }
+            e.morphTargetInfluences = .Some(move list)
+        } } }
     } else if kind == BIND_COMPOSITE {
         let group = AnimationObjectGroup { id: std.web.load<u64>(raw + BK_DATA) }
         let list = GroupBindingList { id: std.web.load<u64>(raw + BK_FLAGS) }

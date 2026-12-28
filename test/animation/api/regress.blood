@@ -926,6 +926,52 @@ pub fn material_paths(mut out: [f64]) -> u32 {
     }
     cursor.to_u32()
 }
+// Morph weights by name, by number and as a list, then a generated clip and a clip of the whole list.
+@export("morph_paths")
+pub fn morph_paths(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let face = three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), three.MeshBasicMaterial.new())
+    three.Object3D.setName(face, "face")
+    three.Object3D.setMorphTargetInfluences(face, .Some(nums([0.125, 0.25, 0.375])))
+    let names: Map<str, u32> = Map.new()
+    names.insert("smile", 0)
+    names.insert("blink", 2)
+    three.Object3D.setMorphTargetDictionary(face, .Some(names))
+    let scene = three.Scene.new()
+    let _ = three.Object3D.add(scene, face)
+    for path in ["face.morphTargetInfluences[blink]", "face.morphTargetInfluences[1]", "face.morphTargetInfluences", "face.morphTargetInfluences[3]",
+        "face.morphTargetInfluences[01]", "face.morphTargetInfluences[frown]"] {
+        let binding = three.PropertyBinding.create(scene, path)
+        let values = nums([-1.0, -1.0, -1.0, -1.0])
+        three.PropertyBinding.getValue(binding, mut values, 1)
+        for v in values { put(mut out, mut cursor, v) }
+        let next = nums([-1.0, 0.5, 0.625, 0.75])
+        three.PropertyBinding.setValue(binding, mut next, 1)
+        for v in three.Object3D.morphTargetInfluences(face) ?? return 0 { put(mut out, mut cursor, v) }
+    }
+    let clip = three.AnimationClip.CreateFromMorphTargetSequence("talk", ["smile", "blink"], 2.0, true)
+    let mixer = three.AnimationMixer.new(face)
+    let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(action)
+    for _i in 0..3 {
+        let _ = three.AnimationMixer.update(mixer, 0.25)
+        for v in three.Object3D.morphTargetInfluences(face) ?? return 0 { put(mut out, mut cursor, v) }
+    }
+    let _ = three.AnimationAction.stop(action)
+    let list = three.NumberKeyframeTrack.new("face.morphTargetInfluences", nums([0.0, 1.0]), nums([0.0, 0.5, 1.0, 1.0, 0.0, 0.5]))
+    let whole = three.AnimationMixer.new(scene)
+    let second = three.AnimationMixer.clipAction(whole, three.AnimationClip.new("list", -1.0, [list]), .None, .None) ?? return 0
+    let _ = three.AnimationAction.play(second)
+    let _ = three.AnimationMixer.update(whole, 0.25)
+    for v in three.Object3D.morphTargetInfluences(face) ?? return 0 { put(mut out, mut cursor, v) }
+    // The app makes the list shorter, then takes it away. The mixer goes on.
+    three.Object3D.setMorphTargetInfluences(face, .Some(nums([9.0])))
+    let _ = three.AnimationMixer.update(whole, 0.25)
+    for v in three.Object3D.morphTargetInfluences(face) ?? return 0 { put(mut out, mut cursor, v) }
+    three.Object3D.setMorphTargetInfluences(face, .None)
+    let _ = three.AnimationMixer.update(whole, 0.25)
+    cursor.to_u32()
+}
 // A list that has no room for the three numbers of a position. 0 to 3: read and write of one object, then of a group.
 // 4 and 5: an offset past the end. 6: enough room.
 @export("short_values")

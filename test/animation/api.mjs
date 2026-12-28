@@ -945,6 +945,36 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
       }
       compare([...new Float64Array(g.memory.buffer, at, n)], want.map(Number), 'material_paths')
     }
+    {
+      const g = await freshModule(), at = g.blood_alloc(4096 * 8, 16), want = [], n = g.morph_paths(at, 4096)
+      const face = new Mesh(new BoxGeometry(), new MeshBasicMaterial()), scene = new Scene()
+      face.name = 'face'
+      face.morphTargetInfluences = [.125, .25, .375]
+      face.morphTargetDictionary = { smile: 0, blink: 2 }
+      scene.add(face)
+      const { error } = console
+      console.error = () => {}
+      for (const path of ['[blink]', '[1]', '', '[3]', '[01]', '[frown]']) {
+        const binding = PropertyBinding.create(scene, 'face.morphTargetInfluences' + path), values = [-1, -1, -1, -1]
+        binding.getValue(values, 1)
+        want.push(...values)
+        binding.setValue([-1, .5, .625, .75], 1)
+        want.push(...face.morphTargetInfluences)
+      }
+      console.error = error
+      const mixer = new AnimationMixer(face)
+      const action = mixer.clipAction(AnimationClip.CreateFromMorphTargetSequence('talk', [{ name: 'smile', vertices: [] }, { name: 'blink', vertices: [] }], 2, true)).play()
+      for (let i = 0; i < 3; i++) { mixer.update(.25); want.push(...face.morphTargetInfluences) }
+      action.stop()
+      const whole = new AnimationMixer(scene)
+      whole.clipAction(new AnimationClip('list', -1, [new NumberKeyframeTrack('face.morphTargetInfluences', [0, 1], [0, .5, 1, 1, 0, .5])])).play()
+      whole.update(.25)
+      want.push(...face.morphTargetInfluences)
+      // r188 writes to the list that it found first. Blood writes to the list of the mesh.
+      whole.update(.25)
+      want.push(face.morphTargetInfluences[0])
+      compare([...new Float64Array(g.memory.buffer, at, n)], want, 'morph_paths')
+    }
     for (const which of [0, 1, 2, 3, 4, 5]) {
       const g = await freshModule()
       assert.throws(() => g.short_values(which), WebAssembly.RuntimeError, 'short_values ' + which)
