@@ -25,6 +25,8 @@ priv struct LitMesh {
 }
 
 priv struct InstancedState {
+    // The camera can see another mesh in this place in the next frame.
+    node: Object3D
     start: u32 = 0
     count: u32 = 0
     handle: u64 = 0
@@ -203,19 +205,20 @@ priv fn writeInstanced(mut r: WebGPURenderer, node: Object3D, slotStart: u32, ma
 
 priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camera: Object3D, inheritedBone: u32) {
     if !node.visible() { return }
-    if node.isLOD() && node.autoUpdate() { node.update(camera) }
+    let shown = camera.layers().get().test(node.layers().get())
+    if node.isLOD() && shown && node.autoUpdate() { node.update(camera) }
     let firstBone = if hasState(node, SKELETON) {
         let base = (r.lit.bones.len() / 12).to_u32()
         three.writeBoneRows(node, mut r.lit.bones)
         base
     } else { inheritedBone }
-    if node.isAmbientLight() {
+    if shown && node.isAmbientLight() {
         let color = node.color()
         r.lit.ambient = Color { r: color.r() * node.intensity(), g: color.g() * node.intensity(), b: color.b() * node.intensity() }
-    } else if node.isDirectionalLight() {
+    } else if shown && node.isDirectionalLight() {
         r.lit.sun = .Some(node)
     }
-    if node.isMesh() {
+    if shown && node.isMesh() {
         // ponytail: scene order, before culling. The sorted order needs the draw lists of PRD-003.
         if hasExtra(node) { node.onBeforeRender(mut r, scene, camera, node.geometry(), node.material(), .None) }
         let material = node.material()
@@ -239,7 +242,7 @@ priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camer
                     r.lit.layoutChanged = true
                     dirty = true
                 }
-                if old.handle != r.lit.batches[batch].handle { dirty = true }
+                if old.node != node || old.handle != r.lit.batches[batch].handle { dirty = true }
                 if old.receiveShadow != node.receiveShadow() { dirty = true }
                 let e = node.matrixWorld().get().elements
                 for j: u64 in 0..16 {
@@ -255,6 +258,7 @@ priv fn collectLit(mut r: WebGPURenderer, node: Object3D, scene: Object3D, camer
                 r.lit.staticObjectsDirty = true
             }
             let state = InstancedState {
+                node,
                 start,
                 count,
                 handle: r.lit.batches[batch].handle,
@@ -364,6 +368,7 @@ pub fn LitState.new() -> LitState {
 
 pub fn renderLit(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     r.lit.sun = .None
+    r.lit.ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
     r.words.reserve(4096)
     r.lit.meshes.clear()
     r.lit.bones.clear()

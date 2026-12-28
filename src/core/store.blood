@@ -82,7 +82,8 @@ priv const LEVELS: u32 = 524288     // LOD
 @derive(Copy) @repr(C) priv struct Xyzw { x: f64, y: f64, z: f64, w: f64 }
 @derive(Copy) @repr(C) priv struct M16 { e: [f64; 16] }
 
-// The store header: page table, pages, slots used, first free slot, next id, order array, its room, its end, its version.
+// The store header: page table, pages, slots used, first free slot, next id, order array, its room, its end, its version,
+// running walks, and the list of nodes that wait for the end of the walks.
 priv const TABLE: u64 = 0
 priv const PAGES: u64 = 8
 priv const USED: u64 = 16
@@ -92,6 +93,8 @@ priv const ORDER: u64 = 40
 priv const ORDER_ROOM: u64 = 48
 priv const ORDER_END: u64 = 56
 priv const ORDER_VERSION: u64 = 64
+priv const WALKS: u64 = 72
+priv const WAITING: u64 = 80
 
 @inline(always) priv fn get32(at: u64) -> u32 { std.web.load<u32>(at) }
 @inline(always) priv fn put32(at: u64, value: u32) { std.web.store<u32>(at, value) }
@@ -371,8 +374,16 @@ priv fn forgetOrder(o: Object3D) {
 @overflow(wrap) priv fn updateOne(o: Object3D, force: bool) -> bool {
     let at = cell(o, FLAGS, 4)
     let parent = get32(o.page+PARENT+o.slot.to_u64()*4)
-    let above = if parent == NONE { 0u64 } else { pageOf(get64(nodeStore()+TABLE), parent)+WORLD+(parent & 1023).to_u64()*128 }
-    updateNode(o.page, o.slot.to_u64(), if force { PASS_CHANGED } else { 0u32 }, above)
+    let above = 0u64
+    let pass = if force { PASS_CHANGED } else { 0u32 }
+    if parent != NONE {
+        let page = pageOf(get64(nodeStore()+TABLE), parent)
+        let i = (parent & 1023).to_u64()
+        above = page+WORLD+i*128
+        // The app wrote the world matrix of the parent, and no pass took it to the children yet.
+        pass = pass | ((get32(page+FLAGS+i*4) & WROTE) << 6)
+    }
+    updateNode(o.page, o.slot.to_u64(), pass, above)
     get32(at) & PASS_CHANGED != 0
 }
 
@@ -436,6 +447,31 @@ priv fn forgetOrder(o: Object3D) {
     if parent == NONE { .None } else { .Some(nodeAt(parent)) }
 }
 
+// App code runs in listeners, tree walks and render callbacks, and it can dispose a node that its caller still uses.
+// So a node that ends between openWalk and closeWalk keeps its slot until the last walk closes.
+priv fn openWalk() {
+    let s = nodeStore()
+    put64(s+WALKS, get64(s+WALKS)+1)
+}
+priv fn closeWalk() {
+    let s = nodeStore()
+    put64(s+WALKS, get64(s+WALKS)-1)
+    if get64(s+WALKS) != 0 || get64(s+WAITING) == 0 { return }
+    let list = std.web.Ref.from_id<Vec<Object3D>>(get64(s+WAITING))
+    put64(s+WAITING, 0)
+    let nodes = list.edit { l => l.clone() }
+    list.free()
+    for o in nodes { endNode(o) }
+}
+// Frees a disposed node that has no parent. The node can be free already, or have a parent again.
+priv fn endNode(o: Object3D) {
+    if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { return }
+    if !hasState(o, DISPOSED) || parentOf(o) is .Some(_) { return }
+    let s = nodeStore()
+    if get64(s+WALKS) == 0 { freeNode(o); return }
+    if get64(s+WAITING) == 0 { put64(s+WAITING, std.web.Ref.new(Vec.new<Object3D>()).id()) }
+    std.web.Ref.from_id<Vec<Object3D>>(get64(s+WAITING)).edit { l => l.push(o) }
+}
 // Every later use of this handle, or of a copy, is a stale handle.
 @overflow(wrap) priv fn freeNode(o: Object3D) {
     forgetOrder(o)
@@ -444,6 +480,7 @@ priv fn forgetOrder(o: Object3D) {
         i -= 1
         let child = childAt(o, i)
         put32(cell(child, PARENT, 4), NONE)
+        put32(cell(child, VERSION, 4), 0)
         setFlags(child, STALE)
         if get32(cell(child, STATE, 4)) & DISPOSED != 0 { freeNode(child) }
     }

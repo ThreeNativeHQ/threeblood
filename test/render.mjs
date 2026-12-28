@@ -139,3 +139,27 @@ if(import.meta.filename===process.argv[1]) {
     await compare(cwd,'transparent',false)
   } finally {rmSync(cwd,{recursive:true,force:true})}
 }
+
+// The app updates the matrices itself, so the renderer must not take the later position of the camera and the box.
+if(import.meta.filename===process.argv[1]) {
+  const cwd=mkdtempSync(tmpdir()+'/manual-')
+  try {
+    cpSync('examples/cube',cwd+'/cube',{recursive:true})
+    const file=cwd+'/cube/main.blood'
+    const render='app.renderer.render(app.scene, app.camera)'
+    const source=readFileSync(file,'utf8').replace('    App { scene,',`    let other = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 0.75), three.MeshBasicMaterial.new(.{ color: 0xcc3311 }))
+    other.position.set(0.4, 0.3, 0.2)
+    scene.add(other)
+    scene.updateMatrixWorld()
+    camera.updateMatrixWorld()
+    scene.matrixWorldAutoUpdate = false
+    camera.matrixWorldAutoUpdate = false
+    other.position.x = 5
+    camera.position.x = 1
+    App { scene,`).replace(render,`app.scene.children[0].updateMatrixWorld()
+    ${render}`)
+    writeFileSync(file,source)
+    execFileSync(resolve('tools/web/build'),['cube'],{cwd,stdio:'inherit'})
+    await compare(cwd,'manual',false)
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+}
