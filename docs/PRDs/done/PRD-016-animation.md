@@ -32,6 +32,8 @@ One `AnimationMixer.new(root)` for every scene handle, with the r188 action rule
 
 ## Decisions
 
+- 2026-12-28 (coordinator): **`AnimationMixer.dispose()` is an addition to r188.** Blood has no garbage collector, so the app ends a mixer. `dispose()` frees the mixer and all its actions, also the uncached ones, and lets its clips and tracks go.
+- 2026-12-28 (coordinator): **A skeleton has 256 bones at most**, because a vertex holds its joints in four bytes. The glTF loader already had this limit. A larger joint number stops the app.
 - 2026-12-28 (coordinator): **A clip, a track or a skeleton that the loader or `SkeletonUtils.duplicate` makes goes away with its last user.** The last users are the GLTF, an action and a mesh. A clip, a track or a skeleton that the app makes stays until the app disposes it.
 - 2026-12-28 (coordinator): **A quaternion track whose width is not 4 mixes as plain numbers** and does not bind to a quaternion property.
 - 2026-12-28 (coordinator): **Life of a clip.** `GLTF.dispose()` releases the clips and tracks that the loader made. An action holds its clip and its tracks, so they stay while a mixer still samples them. After that, an old handle stops with `use_after_free`. r188 has no `dispose()` there. Clips that an app makes stay until the app ends.

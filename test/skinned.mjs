@@ -52,6 +52,14 @@ try {
         context.drawImage(canvas, 0, 0)
         views[(bound ? 'bound ' : 'reference ') + mode] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
       }
+      for (let kind = 0; kind < 5; kind++) {
+        const other = e.built(kind)
+        if (e.show(other, out, 16) !== 16) throw Error('The frame does not fit')
+        await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+        const context = new OffscreenCanvas(128, 128).getContext('2d')
+        context.drawImage(canvas, 0, 0)
+        views['built ' + kind] = { passes: [], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
+      }
       exec.dispose()
       device.destroy()
       if (errors.length) throw Error(errors.join('\n'))
@@ -70,6 +78,10 @@ try {
       assert(seen.filter((p, i) => p !== views.home.pixels[i]).length > 100, 'The bind matrix changed nothing')
       assert(other <= 2, 'Bind mode ' + mode + ' draws in another place')
     }
+    const differ = (a, b) => views['built ' + a].pixels.filter((p, i) => p !== views['built ' + b].pixels[i]).length
+    console.log('a skinned mesh from attributes: pixels that differ from the posed positions', differ(0, 1), 'from the rest pose', differ(0, 3), 'after new weights', differ(4, 0), 'and a plain mesh with its geometry', differ(2, 3))
+    assert(differ(0, 3) > 100, 'The bones do not move the mesh')
+    assert(differ(0, 1) <= 2 && differ(4, 0) === 0 && differ(2, 3) === 0)
     assert.deepEqual(views['bones away'].passes, [0, 0], 'Drawn although the bones are out of view')
   })
 } finally { rmSync(root, { recursive: true, force: true }) }

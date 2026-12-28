@@ -171,6 +171,14 @@ pub fn Object3D.normalizeSkinWeights(mesh: Object3D) {
             }
             }
         }
+    } else if mesh.geometry().getAttribute("skinWeight") is .Some(weights) {
+        for i: u64 in 0..weights.count().to_u64() {
+            let at = i.to_f64()
+            let w = Vector4.new(weights.getComponent(at, 0.0), weights.getComponent(at, 1.0), weights.getComponent(at, 2.0), weights.getComponent(at, 3.0))
+            let scale = 1.0 / w.manhattanLength()
+            if scale != std.f64.INFINITY { w.multiplyScalar(scale) } else { w = Vector4.new(1.0, 0.0, 0.0, 0.0) }
+            let _ = weights.setXYZW(at, w.x, w.y, w.z, w.w)
+        }
     }
 }
 
@@ -198,7 +206,17 @@ priv fn readSkinSample(mesh: Object3D, index: u64) -> Option<SkinSample> {
                 .Some(sample)
             }
         }
-    } else { .None }
+    } else {
+        let joints = geometry.getAttribute("skinIndex") ?? return .None
+        let weights = geometry.getAttribute("skinWeight") ?? return .None
+        let at = index.to_f64()
+        let sample = SkinSample {}
+        for k: u64 in 0..4 {
+            sample.joints[k] = joints.getComponent(at, k.to_f64()).to_u64()
+            sample.weights[k] = weights.getComponent(at, k.to_f64())
+        }
+        .Some(sample)
+    }
 }
 
 pub fn Object3D.applyBoneTransform(mesh: Object3D, index: u64, mut target: Vector4) -> Vector4 {
@@ -237,7 +255,7 @@ priv fn vertexCount(mesh: Object3D) -> u64 {
     let geometry = mesh.geometry()
     if loaded(geometry) is .Some(data) {
         data.edit { g => g.vertices.len() / if g.skinned { 11 } else { 6 } }
-    } else { 0 }
+    } else if geometry.getAttribute("position") is .Some(position) { position.count().to_u64() } else { 0 }
 }
 priv fn vertexAt(mesh: Object3D, index: u64) -> Vector4 {
     let geometry = mesh.geometry()
@@ -254,6 +272,9 @@ priv fn vertexAt(mesh: Object3D, index: u64) -> Vector4 {
                 )
             } else { Vector4.new(0.0, 0.0, 0.0, 1.0) }
         }
+    } else if geometry.getAttribute("position") is .Some(position) {
+        let at = index.to_f64()
+        Vector4.new(position.getX(at), position.getY(at), position.getZ(at), 1.0)
     } else { Vector4.new(0.0, 0.0, 0.0, 1.0) }
 }
 

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, mkdirSync } from 'node:fs'
 import {
-  AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
+  Float32BufferAttribute, MeshBasicMaterial,
+  BufferGeometry, AnimationClip, AnimationMixer, AnimationObjectGroup, AnimationUtils, Bone, Box3, KeyframeTrack, NumberKeyframeTrack, VectorKeyframeTrack,
   ColorKeyframeTrack, QuaternionKeyframeTrack, BooleanKeyframeTrack, StringKeyframeTrack,
   Object3D, Matrix4, Raycaster, PropertyBinding, PropertyMixer, Skeleton, SkinnedMesh, Vector3, Vector4, InterpolateLinear, InterpolateSmooth, InterpolateBezier,
   NormalAnimationBlendMode, AdditiveAnimationBlendMode, LoopOnce
@@ -776,6 +777,64 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     }
     assert(total > 20, 'only ' + total + ' hits')
     compare([...new Float64Array(f.memory.buffer, out, n)], expected, 'bound_picks')
+  }
+  {
+    const f = await freshModule(), out = f.blood_alloc(4096 * 8, 16)
+    const n = f.built_skin(out, 4096)
+    const geometry = new BufferGeometry(), positions = [], joints = [], weights = [], index = []
+    for (let row = 0; row < 9; row++) {
+      for (const x of [-.5, .5]) {
+        positions.push(x, row * .25, 0)
+        joints.push(0, 1, 0, 0)
+        weights.push(...row === 8 ? [0, 0] : [2 - row / 4, row / 4], 0, 0)
+      }
+      if (row < 8) index.push(...[0, 1, 2, 2, 1, 3].map(k => row * 2 + k))
+    }
+    geometry.setAttribute('position', new Float32BufferAttribute(positions, 3))
+    geometry.setAttribute('skinIndex', new Float32BufferAttribute(joints, 4))
+    geometry.setAttribute('skinWeight', new Float32BufferAttribute(weights, 4))
+    geometry.setIndex(index)
+    const mesh = new SkinnedMesh(geometry, new MeshBasicMaterial()), low = new Bone(), high = new Bone()
+    low.add(high)
+    high.position.y = 1
+    mesh.add(low)
+    mesh.bind(new Skeleton([low, high]))
+    high.rotation.z = .7
+    low.rotation.z = -.2
+    mesh.position.x = .3
+    mesh.updateMatrixWorld(true)
+    const expected = []
+    for (const turn of [0, 1]) {
+      if (turn) mesh.normalizeSkinWeights()
+      for (let i = 0; i < 18; i++) {
+        const v = mesh.applyBoneTransform(i, new Vector4(...positions.slice(i * 3, i * 3 + 3), 1))
+        expected.push(v.x, v.y, v.z, ...geometry.attributes.skinWeight.array.slice(i * 4, i * 4 + 4))
+      }
+    }
+    mesh.computeBoundingSphere()
+    mesh.computeBoundingBox()
+    expected.push(...mesh.boundingSphere.center, mesh.boundingSphere.radius, ...mesh.boundingBox.min, ...mesh.boundingBox.max)
+    const caster = new Raycaster()
+    let total = 0
+    for (let i = 0; i < 120; i++) {
+      caster.set(new Vector3(i % 12 * .2 - 1, Math.floor(i / 12) * .23 + .05, 5), new Vector3(0, 0, -1))
+      const hits = caster.intersectObject(mesh, false)
+      total += hits.length
+      expected.push(hits.length, ...hits.flatMap(hit => [hit.distance, hit.faceIndex]))
+    }
+    assert(total > 20, 'only ' + total + ' hits on the built mesh')
+    compare([...new Float64Array(f.memory.buffer, out, n)], expected, 'built_skin')
+    assert.equal(f.mixer_churn(200), 1, 'mixer churn')
+    const start = f.memory.buffer.byteLength
+    assert.equal(f.mixer_churn(5000), 1, 'mixer churn repeat')
+    assert.equal(f.memory.buffer.byteLength, start, 'disposed mixers keep memory')
+  }
+  {
+    const f = await freshModule(), at = put(f, mannequinBytes), out = f.blood_alloc(48 * 8, 16)
+    assert.equal(f.reordered_sample(out, 48, at, mannequinBytes.length), 48, 'reordered sample')
+    const seen = [...new Float64Array(f.memory.buffer, out, 48)]
+    assert.notDeepEqual(seen.slice(0, 16), seen.slice(16, 32), 'the first and the last clip have the same pose')
+    assert.deepEqual(seen.slice(32), seen.slice(16, 32), 'sample(0) plays the clip that was first before')
   }
   const f = await freshModule()
   assert.equal(f.load_shared(put(f, mannequinBytes), mannequinBytes.length), 0, 'an action keeps its clip')

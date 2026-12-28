@@ -31,6 +31,8 @@ priv struct MixerData {
     poolAt: u64 = 0
     actionsByClip: Vec<ClipActions> = Vec.new()
     bindingsByRoot: Vec<RootBindings> = Vec.new()
+    // All actions of this mixer. An action that the app uncached can still play.
+    made: Vec<AnimationAction> = Vec.new()
     eventsId: u64 = 0
 }
 
@@ -116,14 +118,11 @@ priv fn poolSwapRemoveBinding(pool: u64, index: u64) -> PropertyMixer {
 }
 
 
-priv fn releaseMixer(mixer: AnimationMixer) {
+// Frees the mixer, its actions and its bindings, and lets its clips and tracks go. The objects keep their pose. r188 has
+// no such method, because its garbage collector does this. A later use of the mixer or of an action is an error.
+pub fn AnimationMixer.dispose(mixer: AnimationMixer) {
     let eventsId = mixerRef(mixer).edit { m => m.eventsId }
-    let actions: Vec<AnimationAction> = Vec.new()
-    mixerRef(mixer).edit { m =>
-        for ca in m.actionsByClip {
-            for a in ca.knownActions { actions.push(a) }
-        }
-    }
+    let actions = mixerRef(mixer).edit { m => std.mem.take(mut m.made) }
     let seenBindings: Vec<u64> = Vec.new()
     let ai = 0
     while ai < actions.len() {

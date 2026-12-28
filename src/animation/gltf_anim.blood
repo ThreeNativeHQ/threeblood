@@ -26,20 +26,14 @@ priv fn assetSampler(mut asset: GLTF) -> AnimationMixer {
     }
 }
 
-priv fn samplerAction(asset: GLTF, clipIndex: u64, clip: AnimationClip) -> Option<AnimationAction> {
-    let slot = asset.samplerAt
-    let cached = std.web.Ref.from_id<SamplerData>(slot).edit { s =>
-        while s.actions.len() <= clipIndex { s.actions.push(AnimationAction {}) }
-        s.actions[clipIndex]
+// The app can replace or reorder the animations, so the clip selects the action.
+priv fn samplerAction(asset: GLTF, clip: AnimationClip) -> Option<AnimationAction> {
+    std.web.Ref.from_id<SamplerData>(asset.samplerAt).edit { s =>
+        for a in s.actions { if a.getClip() == clip { return .Some(a) } }
+        let made = s.mixer.clipAction(clip)
+        if made is .Some(a) { s.actions.push(a) }
+        made
     }
-    if cached.id != 0 { return .Some(cached) }
-    let mixer = std.web.Ref.from_id<SamplerData>(slot).edit { s => s.mixer }
-    let created = mixer.clipAction(clip,.None,.None)
-    if created is .Some(action) {
-        std.web.Ref.from_id<SamplerData>(slot).edit { s => s.actions[clipIndex] = action }
-        return .Some(action)
-    }
-    .None
 }
 
 priv fn configureSamplerAction(a: AnimationAction, weight: f64) -> AnimationAction {
@@ -59,12 +53,12 @@ pub fn GLTF.blend(mut asset: GLTF, first: u64, second: u64, seconds: f64, weight
     let clipA = asset.animations[first]
     let clipB = asset.animations[second]
     if clipA == clipB {
-        let a = samplerAction(asset, first, clipA) ?? fail .Bounds
+        let a = samplerAction(asset, clipA) ?? fail .Bounds
         let _ = configureSamplerAction(a, 1.0)
         let _ = mixer.setTime(seconds)
     } else {
-        let a = samplerAction(asset, first, clipA) ?? fail .Bounds
-        let b = samplerAction(asset, second, clipB) ?? fail .Bounds
+        let a = samplerAction(asset, clipA) ?? fail .Bounds
+        let b = samplerAction(asset, clipB) ?? fail .Bounds
         let _ = configureSamplerAction(a, 1.0 - weight)
         let _ = configureSamplerAction(b, weight)
         let _ = mixer.setTime(seconds)
@@ -83,7 +77,7 @@ pub fn GLTF.dispose(mut asset: GLTF) {
         let mixer = ref.edit { s => s.mixer }
         ref.free()
         asset.samplerAt = 0
-        releaseMixer(mixer)
+        mixer.dispose()
     }
     // An action of another mixer keeps its clip and tracks until that mixer releases it.
     if asset.madeClips.len() != 0 {

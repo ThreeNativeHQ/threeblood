@@ -580,3 +580,113 @@ pub fn bound_picks(mut out: [f64], bytes: [u8]) -> u32 {
     }
     cursor.to_u32()
 }
+
+// A strip of 9 rows that the app builds: the lower rows follow the first bone, the upper rows the second one.
+@export("built_skin")
+pub fn built_skin(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let positions: Vec<f32> = Vec.new()
+    let joints: Vec<f32> = Vec.new()
+    let weights: Vec<f32> = Vec.new()
+    let index: Vec<u32> = Vec.new()
+    for row: u32 in 0..9 {
+        let y = row.to_f64() * 0.25
+        for x in [-0.5f64, 0.5] {
+            for v in [x, y, 0.0] { positions.push(v.to_f32()) }
+            for v in [0.0f32, 1.0, 0.0, 0.0] { joints.push(v) }
+            // The sum is 2, so normalizeSkinWeights has work. The last row has no weight.
+            let upper = if row == 8 { 0.0 } else { row.to_f64() / 4.0 }
+            for v in [if row == 8 { 0.0 } else { 2.0 - upper }, upper, 0.0, 0.0] { weights.push(v.to_f32()) }
+        }
+        if row < 8 { for k in [0u32, 1, 2, 2, 1, 3] { index.push(row * 2 + k) } }
+    }
+    let geometry = three.BufferGeometry.new()
+    let _ = three.BufferGeometry.setAttribute(geometry, "position", three.Float32BufferAttribute.new(positions.clone(), 3.0, false))
+    let _ = three.BufferGeometry.setAttribute(geometry, "skinIndex", three.Float32BufferAttribute.new(joints, 4.0, false))
+    let _ = three.BufferGeometry.setAttribute(geometry, "skinWeight", three.Float32BufferAttribute.new(weights, 4.0, false))
+    let _ = three.BufferGeometry.setIndex(geometry, index)
+    let mesh = three.SkinnedMesh.new(geometry, .Some(three.MeshBasicMaterial.new()))
+    let low = three.Bone.new()
+    let high = three.Bone.new()
+    let _ = three.Object3D.add(low, high)
+    three.Vector3Ref.setY(three.Object3D.position(high), 1.0)
+    let _ = three.Object3D.add(mesh, low)
+    let bones: Vec<three.Object3D> = Vec.new()
+    bones.push(low)
+    bones.push(high)
+    three.Object3D.bind(mesh, three.Skeleton.new(bones), .None)
+    three.EulerRef.setZ(three.Object3D.rotation(high), 0.7)
+    three.EulerRef.setZ(three.Object3D.rotation(low), -0.2)
+    three.Vector3Ref.setX(three.Object3D.position(mesh), 0.3)
+    three.Object3D.updateMatrixWorld(mesh, true)
+    for turn: u32 in 0..2 {
+        if turn == 1 { three.Object3D.normalizeSkinWeights(mesh) }
+        for i: u64 in 0..18 {
+            let at = i.to_f64()
+            let start = three.Vector4.new(positions[i * 3].to_f64(), positions[i * 3 + 1].to_f64(), positions[i * 3 + 2].to_f64(), 1.0)
+            let moved = three.Object3D.applyBoneTransform(mesh, i, mut start)
+            for v in [moved.x, moved.y, moved.z] { put(mut out, mut cursor, v) }
+            if three.BufferGeometry.getAttribute(geometry, "skinWeight") is .Some(w) {
+                for k: u64 in 0..4 { put(mut out, mut cursor, three.BufferAttribute.getComponent(w, at, k.to_f64())) }
+            }
+        }
+    }
+    three.Object3D.computeBoundingSphere(mesh)
+    if three.Object3D.boundingSphere(mesh) is .Some(s) { for v in [s.center.x, s.center.y, s.center.z, s.radius] { put(mut out, mut cursor, v) } }
+    three.Object3D.computeBoundingBox(mesh)
+    if three.Object3D.boundingBox(mesh) is .Some(b) { for v in [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z] { put(mut out, mut cursor, v) } }
+    let caster = three.Raycaster.new()
+    for i: u32 in 0..120 {
+        let origin = three.Vector3.new((i % 12).to_f64() * 0.2 - 1.0, (i / 12).to_f64() * 0.23 + 0.05, 5.0)
+        three.Raycaster.set(caster, origin, three.Vector3.new(0.0, 0.0, -1.0))
+        let hits = three.Raycaster.intersectObject(caster, mesh, false)
+        put(mut out, mut cursor, hits.len().to_f64())
+        for hit in hits { put(mut out, mut cursor, hit.distance); put(mut out, mut cursor, hit.faceIndex.to_f64()) }
+    }
+    cursor.to_u32()
+}
+
+// A character that comes and goes: its mixer plays, forgets a clip, plays it again and ends.
+@export("mixer_churn")
+pub fn mixer_churn(count: u32) -> u32 {
+    let clip = clipWithTrack("walk", three.NumberKeyframeTrack.new(".position[x]", nums([0.0, 1.0]), nums([0.0, 10.0]), 0))
+    let good = true
+    for _i: u32 in 0..count {
+        let root = three.Object3D.new()
+        let mixer = three.AnimationMixer.new(root)
+        let action = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+        let _ = three.AnimationAction.play(action)
+        let _ = three.AnimationMixer.update(mixer, 0.5)
+        three.AnimationMixer.uncacheClip(mixer, clip)
+        // The old action still plays, and the clip gets a new one.
+        let _ = three.AnimationAction.play(action)
+        let _ = three.AnimationMixer.update(mixer, 0.1)
+        if std.f64.abs(three.Vector3Ref.x(three.Object3D.position(root)) - 6.0) > 1e-9 { good = false }
+        three.AnimationMixer.uncacheRoot(mixer, root)
+        let _ = three.AnimationMixer.clipAction(mixer, clip, .None, .None) ?? return 0
+        three.AnimationMixer.dispose(mixer)
+        three.Object3D.dispose(root)
+    }
+    if good && three.AnimationClip.duration(clip) == 1.0 { 1 } else { 0 }
+}
+
+// asset.sample(0) after the app reversed asset.animations plays the clip that is first now.
+@export("reordered_sample")
+pub fn reordered_sample(mut out: [f64], bytes: [u8]) -> u32 {
+    let cursor: u64 = 0
+    let loader = three.GLTFLoader.new()
+    let asset = three.GLTFLoader.parseAsync(loader, bytes, "") ?? return 0
+    let last = asset.animations.len() - 1
+    let bone = three.Object3D.new()
+    three.Object3D.traverse(asset.scene) { node => if three.Object3D.isBone(node) { bone = node } }
+    for turn: u32 in 0..3 {
+        if turn == 2 {
+            let list: Vec<three.AnimationClip> = Vec.new()
+            for i: u64 in 0..last + 1 { list.push(asset.animations[last - i]) }
+            asset.animations = list
+        }
+        three.GLTF.sample(mut asset, if turn == 1 { last } else { 0 }, 0.3) ?? return 0
+        for v in three.Matrix4Ref.get(three.Object3D.matrixWorld(bone)).elements { put(mut out, mut cursor, v) }
+    }
+    cursor.to_u32()
+}
