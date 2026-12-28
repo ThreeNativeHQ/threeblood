@@ -18,7 +18,6 @@ try {
   const words = wasm.blood_alloc(65536, 16) >>> 0
   assert(floats && bytes && words, 'allocation failed')
   const out = n => new Float64Array(wasm.memory.buffer, floats, n)
-  const readText = fn => { const n = fn(); return new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, bytes, n).slice()) }
   const ptr = wasm.init()
   let failures = 0
   function near(a, b) { return a === b || Math.abs(a - b) <= 1e-12 }
@@ -36,6 +35,7 @@ try {
     } else console.log(`ok ${name}`)
   }
   function call(name, args, count) {
+    out(512).fill(0)
     const n = wasm[name](...args, floats, count)
     return Array.from(out(n))
   }
@@ -92,6 +92,13 @@ try {
     ]
   }
 
+  function snap64(t, extras = []) {
+    const a = new Array(64).fill(0)
+    snapshot(t).forEach((v, i) => { a[i] = v })
+    extras.forEach((v, i) => { a[56 + i] = v })
+    return a
+  }
+
   // ---------- Texture ----------
   {
     const t = new THREE.Texture()
@@ -99,7 +106,7 @@ try {
     const expected = new Array(303).fill(0)
     expected.splice(0, 52, ...snapshot(t))
     // defaults beyond the snapshot
-    const defaults = [THREE.Texture.DEFAULT_MAPPING, THREE.Texture.DEFAULT_ANISOTROPY, THREE.Texture.DEFAULT_IMAGE === null ? 1 : 0, t.id > 0 ? 1 : 0,
+    const defaults = [THREE.Texture.DEFAULT_MAPPING, THREE.Texture.DEFAULT_ANISOTROPY, THREE.Texture.DEFAULT_IMAGE === null ? 1 : 0, new THREE.Texture().id !== t.id ? 1 : 0,
       t.offset.x === 0 && t.offset.y === 0 ? 1 : 0, t.repeat.x === 1 && t.repeat.y === 1 ? 1 : 0, t.center.x === 0 && t.center.y === 0 ? 1 : 0]
     expected.splice(56, defaults.length, ...defaults)
     // setters
@@ -271,84 +278,97 @@ try {
     for (let i = 0; i < 64; i++) bytes[i] = (i * 3 + 1) & 255
     const image4 = { data: bytes, width: 4, height: 4 }
     const cases = []
-    { const t = new THREE.DataTexture(); cases.push([0, snapshot(t)]) }
-    { const t = new THREE.DataTexture(bytes, 4, 4, THREE.RedFormat, THREE.UnsignedByteType, THREE.UVMapping, THREE.RepeatWrapping, THREE.MirroredRepeatWrapping, THREE.NearestFilter, THREE.NearestFilter, 4, 'srgb'); cases.push([1, snapshot(t)]) }
-    { const t = new THREE.Data3DTexture(bytes, 4, 4, 2); cases.push([2, [...snapshot(t), ...Array(8).fill(0), t.wrapR, 1]]) }
-    { const t = new THREE.DataArrayTexture(bytes, 4, 4, 2); cases.push([3, [...snapshot(t), ...Array(8).fill(0), t.wrapR, 1]]) }
+    { const t = new THREE.DataTexture(); cases.push([0, snap64(t)]) }
+    { const t = new THREE.DataTexture(bytes, 4, 4, THREE.RedFormat, THREE.UnsignedByteType, THREE.UVMapping, THREE.RepeatWrapping, THREE.MirroredRepeatWrapping, THREE.NearestFilter, THREE.NearestFilter, 4, 'srgb'); cases.push([1, snap64(t)]) }
+    { const t = new THREE.Data3DTexture(bytes, 4, 4, 2); cases.push([2, snap64(t, [t.wrapR, 1])]) }
+    { const t = new THREE.DataArrayTexture(bytes, 4, 4, 2); cases.push([3, snap64(t, [t.wrapR, 1])]) }
     {
       const faces = [{ width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }]
       const t = new THREE.CubeTexture(faces, THREE.CubeReflectionMapping, THREE.RepeatWrapping, THREE.ClampToEdgeWrapping, THREE.NearestFilter, THREE.NearestFilter, THREE.RGBAFormat, THREE.UnsignedByteType, 2, 'srgb')
-      const s = snapshot(t)
-      // CubeTexture reports the face list (depth 6); the snapshot image fields describe the list
-      s[28] = 0
-      cases.push([4, [...s, ...Array(8).fill(0), t.images === faces ? 1 : 0, 1]])
+      cases.push([4, snap64(t, [t.images === faces ? 1 : 0, 1])])
     }
-    { const t = new THREE.CanvasTexture(image4); cases.push([5, snapshot(t)]) }
+    { const t = new THREE.CanvasTexture(image4); cases.push([5, snap64(t)]) }
     {
       const t = new THREE.DepthTexture(8, 4)
-      const s = snapshot(t)
       const cf = t.compareFunction === null ? 1 : 0
       t.compareFunction = THREE.LessEqualCompare
       let bad = 0
       try { new THREE.DepthTexture(4, 4, THREE.UnsignedIntType, THREE.UVMapping, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, THREE.NearestFilter, THREE.NearestFilter, 1, THREE.RGBAFormat) } catch { bad = 1 }
       const stencil = new THREE.DepthTexture(4, 4, THREE.UnsignedInt248Type, THREE.UVMapping, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, THREE.NearestFilter, THREE.NearestFilter, 1, THREE.DepthStencilFormat)
-      cases.push([6, [...s, ...Array(8).fill(0), cf, t.compareFunction, bad, stencil.format]])
+      cases.push([6, snap64(t, [cf, t.compareFunction, bad, stencil.format])])
     }
     {
       const t = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType, THREE.UVMapping, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, THREE.NearestFilter, THREE.NearestFilter, 1, THREE.DepthFormat, 3)
-      cases.push([7, [...snapshot(t), ...Array(8).fill(0), t.depth ?? 0, t.isArrayTexture ? 1 : 0]])
+      cases.push([7, snap64(t, [t.depth ?? 0, t.isArrayTexture ? 1 : 0])])
     }
     {
       const t = new THREE.CubeDepthTexture(4)
       const faces = t.images
-      cases.push([8, [...snapshot(t), ...Array(8).fill(0), faces.length, faces[0].width, 1, 1]])
+      cases.push([8, snap64(t, [faces.length, faces[0].width, 1, 1])])
     }
     {
       const mips = [{ data: bytes, width: 4, height: 4 }, { data: bytes, width: 2, height: 2 }]
       const t = new THREE.CompressedTexture(mips, 4, 4, THREE.RGBAFormat, THREE.UnsignedByteType)
-      cases.push([9, snapshot(t)])
+      cases.push([9, snap64(t)])
     }
     {
       const mips = [{ data: bytes, width: 4, height: 4 }]
       const t = new THREE.CompressedArrayTexture(mips, 4, 4, 2, THREE.RGBAFormat, THREE.UnsignedByteType)
-      const s = snapshot(t)
+      const extras = [t.wrapR]
       t.addLayerUpdate(1); t.addLayerUpdate(0); t.addLayerUpdate(1)
       const layers = [...t.layerUpdates]
-      s[56] = s[56]
-      const tail = [t.wrapR, 0, 0, 0, 0, 0, 0, 0, t.layerUpdates.size, layers[0], layers[1]]
+      extras.push(t.layerUpdates.size, layers[0], layers[1])
       t.clearLayerUpdates()
-      tail.push(t.layerUpdates.size)
-      // slots 0..51 snapshot, 56..60 in the app: wrapR, layer count, first, second, cleared count
-      cases.push([10, [...s.slice(0, 56), t.wrapR, 9, 0, 0, 0, 0, 0, 0, t.layerUpdates.size]])
+      extras.push(t.layerUpdates.size)
+      cases.push([10, snap64(t, extras)])
     }
     {
       const faces = [{ width: 4, height: 4 }, { width: 4, height: 4 }, { width: 4, height: 4 }, { width: 4, height: 4 }, { width: 4, height: 4 }, { width: 4, height: 4 }]
       const t = new THREE.CompressedCubeTexture(faces, THREE.RGBAFormat, THREE.UnsignedByteType)
-      const s = snapshot(t)
-      s[28] = 0
-      cases.push([11, [...s, ...Array(8).fill(0), 1, 1]])
+      cases.push([11, snap64(t, [1, 1])])
     }
     {
       const source = { id: 7 }
       const t = new THREE.ExternalTexture(source)
-      cases.push([12, [...snapshot(t), ...Array(8).fill(0), t.sourceTexture === source ? 7 : -1, 1]])
+      cases.push([12, snap64(t, [t.sourceTexture === source ? 7 : -1, 1])])
     }
-    { const t = new THREE.FramebufferTexture(6, 5); cases.push([13, [...snapshot(t), ...Array(8).fill(0), 1]]) }
+    { const t = new THREE.FramebufferTexture(6, 5); cases.push([13, snap64(t, [1])]) }
     {
       const t = new THREE.DataArrayTexture(bytes, 4, 4, 2)
       t.addLayerUpdate(1); t.addLayerUpdate(0); t.addLayerUpdate(1)
       const layers = [...t.layerUpdates]
-      const tail = [t.layerUpdates.size, layers[0], layers[1]]
+      const size = t.layerUpdates.size
       t.clearLayerUpdates()
-      tail.push(t.layerUpdates.size, t.wrapR)
-      cases.push([14, [...tail]])
+      const expected = new Array(64).fill(0)
+      ;[size, layers[0], layers[1], t.layerUpdates.size, t.wrapR].forEach((v, i) => { expected[i] = v })
+      cases.push([14, expected])
     }
-    for (const [which, expected] of cases) {
-      const mine = call('subclass', [which], 64)
-      // the app writes snapshot at 0..51 and extras from 56
+    {
+      const t = new THREE.VideoTexture({ readyState: 2, HAVE_CURRENT_DATA: 2, width: 4, height: 4 })
+      const before = t.version
+      const initial = snapshot(t)
+      t.update()
       const want = new Array(64).fill(0)
-      expected.forEach((v, i) => { want[i] = v })
-      compare(`subclass ${which}`, mine, want, [51, 52, 53, 54, 55])
+      initial.forEach((v, i) => { want[i] = v })
+      ;[t.isVideoTexture ? 1 : 0, before, t.version, t.source.version].forEach((v, i) => { want[56 + i] = v })
+      cases.push([15, want])
+    }
+    {
+      const t = new THREE.VideoFrameTexture()
+      const initial = snap64(t, [t.isVideoFrameTexture ? 1 : 0, t.isVideoTexture ? 1 : 0, t.width ?? 0, t.version])
+      // the second image arrives after setFrame; checked below through a second call
+      t.setFrame({ data: bytes, width: 2, height: 2 })
+      const after = [t.width, t.height, t.version, t.image.data.byteLength]
+      cases.push([16, initial, after])
+    }
+    {
+      const t = new THREE.HTMLTexture({ width: 4, height: 4, parentNode: null })
+      cases.push([17, snap64(t, [t.isHTMLTexture ? 1 : 0, t.version])])
+    }
+    for (const [which, expected, tail] of cases) {
+      const mine = call('subclass', [which], 64)
+      if (tail) tail.forEach((v, i) => { expected[60 + i] = v })
+      compare(`subclass ${which}`, mine, expected, [51])
     }
   }
 
@@ -401,9 +421,9 @@ try {
     bexpected[1] = new THREE.ImageLoader().isImageBitmapLoader === true ? 1 : 0
     bexpected[2] = new THREE.Loader().isImageBitmapLoader === true ? 1 : 0
     const options = b.options
-    bexpected[3] = options.premultiplyAlpha === 'default' ? 1 : 0
-    bexpected[4] = options.colorSpaceConversion === 'default' ? 1 : 0
-    bexpected[5] = options.imageOrientation === 'from-image' ? 1 : 0
+    bexpected[3] = options.premultiplyAlpha === 'none' ? 1 : 0
+    bexpected[4] = options.colorSpaceConversion === undefined ? 1 : 0
+    bexpected[5] = options.imageOrientation === undefined ? 1 : 0
     bexpected[6] = b.setOptions({ premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none', imageOrientation: 'flipY' }) === b ? 1 : 0
     bexpected[7] = b.options.premultiplyAlpha === 'premultiply' ? 1 : 0
     bexpected[8] = b.options.colorSpaceConversion === 'none' ? 1 : 0
@@ -429,11 +449,11 @@ try {
     c.add('blob:http://x/1', bytes2)
     cexpected[5] = c.get('blob:http://x/1') === undefined ? 1 : 0
     c.add('k2', bytes2)
-    cexpected[6] = c.size()
+    cexpected[6] = c.get('k2') !== undefined ? 1 : 0
     c.remove('k')
     cexpected[7] = c.get('k') === undefined ? 1 : 0
     c.clear()
-    cexpected[8] = c.size()
+    cexpected[8] = c.get('k2') === undefined ? 1 : 0
     c.enabled = false
     cexpected[9] = c.enabled ? 1 : 0
     compare('Cache', call('static', [3], 10), cexpected)
@@ -518,18 +538,338 @@ try {
     // handlers
     const h1 = new THREE.TextureLoader()
     const h2 = new THREE.CubeTextureLoader()
-    expected[33] = m.addHandler('.tga', h1) === m ? 1 : 0
+    const tga = /\.tga$/i
+    const png = /\.png$/i
+    expected[33] = m.addHandler(tga, h1) === m ? 1 : 0
     expected[34] = m.getHandler('textures/a.TGA') === h1 ? 1 : 0
-    expected[35] = m.getHandler('textures/a.png') === undefined ? 1 : 0
-    m.addHandler('.png', h2)
+    expected[35] = m.getHandler('textures/a.png') === null ? 1 : 0
+    m.addHandler(png, h2)
     expected[36] = m.getHandler('textures/a.png') === h2 ? 1 : 0
-    expected[37] = m.removeHandler('.tga') === m ? 1 : 0
-    expected[38] = m.getHandler('textures/a.TGA') === undefined ? 1 : 0
+    expected[37] = m.removeHandler(tga) === m ? 1 : 0
+    expected[38] = m.getHandler('textures/a.TGA') === null ? 1 : 0
     const before = m.abortController
     expected[39] = m.abort() === m ? 1 : 0
     expected[40] = m.abortController !== before ? 1 : 0
     expected[41] = def.onLoad === undefined ? 1 : 0
     compare('LoadingManager', call('mgr', [ptr], 42), expected)
+  }
+
+
+  const encode = new TextEncoder()
+  const readBytes = n => new Uint8Array(wasm.memory.buffer, bytes, n).slice()
+  function readText(which) {
+    const n = wasm.text(which, bytes, 65536)
+    return new TextDecoder().decode(readBytes(n))
+  }
+  function readJson(which) {
+    const n = wasm.json(which, bytes, 65536)
+    return new TextDecoder().decode(readBytes(n))
+  }
+  function textOf(n) { const k = wasm.text(n, bytes, 65536); return new TextDecoder().decode(readBytes(k)) }
+
+  // ---------- text: uuids, names, LoaderUtils, ImageBitmap options ----------
+  {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    const r0 = new THREE.Texture().uuid
+    assert.match(r0, uuid)
+    const t0 = readText(0), t1 = readText(1)
+    assert.match(t0, uuid, 'Texture uuid format')
+    assert.match(t1, uuid, 'Texture uuid format')
+    assert.notEqual(t0, t1)
+    const t = new THREE.Texture(); t.name = 'a name'
+    assert.equal(readText(2), t.name)
+    assert.equal(readText(3), new THREE.Texture().colorSpace)
+    const ts = new THREE.Texture(); ts.colorSpace = 'srgb'
+    assert.equal(readText(4), ts.colorSpace)
+    const ts0 = new THREE.TextureSource().uuid
+    assert.match(ts0, uuid)
+    assert.match(readText(5), uuid, 'TextureSource uuid format')
+    assert.equal(readText(6), 'my-source')
+    assert.equal(readText(7), THREE.Loader.DEFAULT_MATERIAL_NAME)
+    const bases = ['http://example.com/a/b.png', 'file.png', 'a/b/c', '/a', 'a/b/']
+    bases.forEach((u, i) => assert.equal(readText(8 + i), THREE.LoaderUtils.extractUrlBase(u), `extractUrlBase(${u})`))
+    const pairs = [
+      ['', 'p/'], ['img.png', 'p/'], ['http://x/y.png', 'p/'], ['https://x/y.png', ''], ['//x/y.png', 'p/'],
+      ['data:image/png;base64,AAAA', 'p/'], ['blob:http://x/1', 'p/'], ['/img.png', 'http://host/dir/'], ['/img.png', 'p/'],
+      ['img.png', ''], ['sub/img.png', 'a/b/'], ['HTTPS://x/y.png', 'p/'], ['http://host/a/img.png', 'p/']
+    ]
+    pairs.forEach(([url, path], i) => {
+      const expected = THREE.LoaderUtils.resolveURL(url, path)
+      const mine = readText(18 + i)
+      assert.equal(mine, expected, `resolveURL(${url}, ${path})`)
+    })
+    assert.match(readText(31), uuid, 'default TextureSource uuid format')
+    assert.match(readText(32), uuid, 'setUuid("") makes a uuid')
+    const clonedUuid = readText(33)
+    assert.match(clonedUuid, uuid, 'clone uuid format')
+    assert.notEqual(clonedUuid, 'custom')
+    assert.equal(readText(34), new THREE.ImageBitmapLoader().options.premultiplyAlpha)
+    assert.equal(readText(35), '')
+    assert.equal(readText(36), '')
+    assert.equal(readText(38), '')
+    console.log('ok text')
+  }
+
+  // ---------- json: toJSON matches r188 ----------
+  {
+    const jsonCheck = (which, expected) => {
+      const ours = JSON.parse(readJson(which))
+      assert.deepEqual(ours, expected, `toJSON case ${which}`)
+    }
+    {
+      const t = new THREE.Texture()
+      t.uuid = 'tex-0'; t.source.uuid = 'src-0'
+      t.name = 'json name'; t.mapping = THREE.CubeRefractionMapping; t.channel = 1
+      t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.MirroredRepeatWrapping
+      t.magFilter = THREE.NearestFilter; t.minFilter = THREE.LinearMipmapNearestFilter
+      t.anisotropy = 4; t.format = THREE.RedFormat; t.internalFormat = 'R8'; t.type = THREE.UnsignedShortType
+      t.normalized = true; t.colorSpace = 'srgb'
+      t.flipY = false; t.generateMipmaps = false; t.mipmapsAutoUpdate = false
+      t.premultiplyAlpha = true; t.unpackAlignment = 1
+      t.offset.set(0.1, 0.2); t.repeat.set(2, 3); t.center.set(0.5, 0.5); t.rotation = 0.25
+      jsonCheck(0, t.toJSON())
+    }
+    {
+      const t = new THREE.Texture(); t.uuid = 'tex-1'; t.source.uuid = 'src-1'
+      jsonCheck(1, t.toJSON())
+    }
+    {
+      const s = new THREE.TextureSource({ data: new Uint8Array([1, 2, 3]), width: 2, height: 2 }); s.uuid = 'src-2'
+      jsonCheck(2, s.toJSON())
+    }
+    {
+      const d = new THREE.DepthTexture(4, 4); d.uuid = 'tex-3'; d.source.uuid = 'src-3'
+      jsonCheck(3, d.toJSON())
+    }
+    {
+      const s = new THREE.TextureSource({ width: 2, height: 2 }); s.uuid = 'src-4'
+      jsonCheck(4, s.toJSON())
+    }
+    {
+      const t = new THREE.Texture(); t.uuid = 'tex-5'; t.source.uuid = 'src-5'; t.userData = { k: 7 }
+      jsonCheck(5, t.toJSON())
+    }
+    {
+      const faces = [{ width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }]
+      const t = new THREE.CubeTexture(faces); t.uuid = 'tex-6'; t.source.uuid = 'src-6'
+      jsonCheck(6, t.toJSON())
+    }
+    console.log('ok json')
+  }
+
+  // ---------- loading flow: r188 fake image elements ----------
+  const created = []
+  function fakeImage() {
+    const listeners = {}
+    return {
+      width: 0, height: 0, data: null,
+      addEventListener(type, fn) { listeners[type] = fn },
+      removeEventListener(type, fn) { if (listeners[type] === fn) delete listeners[type] },
+      fire(type) { const fn = listeners[type]; if (fn) fn.call(this, { type, target: this }) }
+    }
+  }
+  globalThis.document = { createElementNS(ns, tag) { const img = fakeImage(); created.push(img); return img } }
+  function managerCounts() {
+    const counts = { start: [], progress: [], load: 0, error: 0, order: [] }
+    const manager = new THREE.LoadingManager(
+      () => { counts.load++; counts.order.push('load') },
+      (url, loaded, total) => { counts.progress.push([loaded, total]); counts.order.push('progress') },
+      () => { counts.error++; counts.order.push('error') }
+    )
+    manager.onStart = (url, loaded, total) => { counts.start.push([loaded, total]); counts.order.push('start') }
+    return { manager, counts }
+  }
+  function flowReport() { out(512).fill(0); wasm.report(ptr, floats, 37); return Array.from(out(37)) }
+  function feed(records) {
+    const flat = [0x4e494254, 0]
+    for (const [kind, payload] of records) flat.push(kind, payload.length + 2, ...payload)
+    flat[1] = flat.length
+    new Uint32Array(wasm.memory.buffer, words, flat.length).set(flat)
+    wasm.input(ptr, words, flat.length)
+  }
+  function pack(head, payloadBytes) {
+    const dataWords = Math.ceil(payloadBytes.length / 4)
+    const buffer = new ArrayBuffer((head.length + dataWords) * 4)
+    new Uint32Array(buffer).set(head)
+    new Uint8Array(buffer, head.length * 4).set(payloadBytes)
+    return Array.from(new Uint32Array(buffer))
+  }
+  function imageRecord(ticket, w, h, rgba) { return [32, pack([ticket, w, h, rgba.length, 0], rgba)] }
+  function imageErrorRecord(ticket, text) { const b = encode.encode(text); return [33, pack([ticket, b.length], b)] }
+  function fileRecord(ticket, data) { return [34, pack([ticket, data.length, 0], data)] }
+  function fileErrorRecord(ticket, text) { const b = encode.encode(text); return [35, pack([ticket, b.length], b)] }
+  const pixel = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])
+
+  // 1. TextureLoader.load: before and after the image arrives.
+  {
+    wasm.setup(ptr, 1)
+    const before = flowReport()
+    const { manager, counts } = managerCounts()
+    const tex = new THREE.TextureLoader(manager).load('tex/a.png', t => { counts.loaded = t }, undefined, undefined)
+    assert.equal(before[0], 0); assert.equal(before[1], 1); assert.equal(before[2], 0); assert.equal(before[3], 1)
+    assert.equal(before[4], 0); assert.equal(before[7], 0); assert.equal(before[18], 0); assert.equal(before[22], 0)
+    assert.equal(before[23], tex.width); assert.equal(before[24], tex.height); assert.equal(before[26], 0)
+    assert.equal(counts.start.length, 1); assert.equal(counts.progress.length, 0); assert.equal(counts.load, 0)
+    const img = created.at(-1)
+    assert.equal(img.src, 'tex/a.png')
+    img.width = 2; img.height = 2; img.data = pixel
+    img.fire('load')
+    feed([imageRecord(1, 2, 2, pixel)])
+    const after = flowReport()
+    const textureLoaded = counts.loaded === tex
+    const expected = [
+      counts.error, counts.start.length, counts.start[0][0], counts.start[0][1],
+      counts.progress.length, counts.progress[0][0], counts.progress[0][1], counts.load,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      textureLoaded ? 1 : 0, tex.width, tex.image.data.byteLength,
+      0, tex.version, tex.width, tex.height, tex.depth ?? 0, tex.image.data.byteLength,
+      tex.image.width, tex.image.height, 0, tex.mipmaps.length, tex.source.version,
+      0, tex.flipY ? 1 : 0, tex.generateMipmaps ? 1 : 0, tex.source.dataReady ? 1 : 0, 0
+    ]
+    compare('TextureLoader.load', after, expected, [36])
+  }
+
+  // 2. TextureLoader.load failure.
+  {
+    wasm.setup(ptr, 2)
+    const { manager, counts } = managerCounts()
+    let errorsSeen = 0
+    const tex = new THREE.TextureLoader(manager).load('tex/missing.png', () => { counts.loaded = true }, undefined, () => { errorsSeen++ })
+    const img = created.at(-1)
+    assert.equal(img.src, 'tex/missing.png')
+    img.fire('error')
+    feed([imageErrorRecord(2, 'boom')])
+    const after = flowReport()
+    const expected = new Array(37).fill(0)
+    expected[0] = 1 // our app's onError count
+    expected[1] = counts.start.length; expected[2] = counts.start[0][0]; expected[3] = counts.start[0][1]
+    expected[4] = counts.progress.length; expected[5] = counts.progress[0][0]; expected[6] = counts.progress[0][1]
+    expected[7] = counts.load; expected[8] = counts.error
+    expected[18] = 0; expected[19] = tex.width; expected[20] = 0
+    expected[22] = tex.version; expected[23] = tex.width; expected[24] = tex.height; expected[25] = tex.depth ?? 0
+    expected[26] = 0; expected[27] = 0; expected[28] = 0; expected[29] = 0; expected[30] = tex.mipmaps.length
+    expected[31] = tex.source.version
+    expected[32] = 0; expected[33] = tex.flipY ? 1 : 0; expected[34] = tex.generateMipmaps ? 1 : 0; expected[35] = tex.source.dataReady ? 1 : 0
+    assert.equal(errorsSeen, 1)
+    assert.equal(textOf(37), 'boom')
+    compare('TextureLoader failure', after, expected, [36])
+  }
+
+  // 3. CubeTextureLoader.load: six faces, then an error on one face.
+  {
+    wasm.setup(ptr, 4)
+    const urls = ['tex/c/px.png', 'tex/c/nx.png', 'tex/c/py.png', 'tex/c/ny.png', 'tex/c/pz.png', 'tex/c/nz.png']
+    const { manager, counts } = managerCounts()
+    const tex = new THREE.CubeTextureLoader(manager).load(urls, t => { counts.loaded = t }, undefined, undefined)
+    const faces = created.slice(-6)
+    assert.deepEqual(faces.map(f => f.src), urls)
+    feed(urls.map((_, i) => imageRecord(3 + i, 2, 2, pixel)))
+    for (const face of faces) { face.width = 2; face.height = 2; face.data = pixel; face.fire('load') }
+    const after = flowReport()
+    const faceBytes = faces.reduce((sum, f) => sum + f.data.byteLength, 0)
+    const expected = new Array(37).fill(0)
+    expected[0] = counts.error
+    expected[1] = counts.start.length; expected[2] = counts.start[0][0]; expected[3] = counts.start[0][1]
+    expected[4] = counts.progress.length; expected[5] = counts.progress.at(-1)[0]; expected[6] = counts.progress.at(-1)[1]
+    expected[7] = counts.load; expected[8] = 0
+    expected[18] = counts.loaded === tex ? 1 : 0
+    expected[19] = tex.width; expected[20] = faceBytes
+    expected[22] = tex.version; expected[23] = tex.width; expected[24] = tex.height; expected[25] = tex.depth ?? 0
+    expected[26] = faceBytes; expected[27] = faces[0].width; expected[28] = faces[0].height; expected[29] = faces.length
+    expected[30] = tex.mipmaps.length; expected[31] = tex.source.version
+    expected[32] = 1; expected[33] = tex.flipY ? 1 : 0; expected[34] = tex.generateMipmaps ? 1 : 0; expected[35] = tex.source.dataReady ? 1 : 0
+    compare('CubeTextureLoader.load', after, expected, [36])
+
+    // one face fails: the others arrive, the cube never loads
+    wasm.setup(ptr, 4)
+    const again = managerCounts()
+    let cubeErrors = 0
+    const cube = new THREE.CubeTextureLoader(again.manager).load(urls, () => { again.counts.loaded = true }, undefined, () => { cubeErrors++ })
+    const second = created.slice(-6)
+    second[0].fire('error')
+    feed([imageErrorRecord(9, 'missing face')])
+    globalThis.document = { createElementNS(ns, tag) { const img = fakeImage(); created.push(img); return img } }
+    for (let i = 1; i < 6; i++) { const face = second[i]; face.width = 2; face.height = 2; face.data = pixel; face.fire('load') }
+    feed([imageRecord(10, 2, 2, pixel), imageRecord(11, 2, 2, pixel), imageRecord(12, 2, 2, pixel), imageRecord(13, 2, 2, pixel), imageRecord(14, 2, 2, pixel)])
+    const failed = flowReport()
+    assert.equal(cubeErrors, 1)
+    assert.equal(again.counts.loaded, undefined)
+    assert.equal(failed[0], 1) // our onError count
+    assert.equal(failed[7], again.counts.load, 'manager onLoad after every item ended')
+    assert.equal(failed[8], again.counts.error)
+    assert.equal(failed[18], 0, 'cube onLoad must not fire with a missing face')
+    assert.equal(failed[22], 0, 'a failed cube stays unversioned')
+  }
+
+  // 4. FileLoader.load, the cache, and a cached second load.
+  {
+    wasm.setup(ptr, 3)
+    const data = new Uint8Array([1, 2, 3, 4, 5])
+    feed([fileRecord(15, data)])
+    const after = flowReport()
+    const expected = new Array(37).fill(0)
+    expected[0] = 0
+    expected[1] = 1; expected[2] = 0; expected[3] = 1
+    expected[4] = 1; expected[5] = 1; expected[6] = 1; expected[7] = 1; expected[8] = 0
+    expected[9] = 1; expected[10] = 1; expected[11] = 5; expected[12] = 1; expected[13] = 5
+    expected[14] = 1; expected[15] = 1
+    expected[18] = 0
+    compare('FileLoader.load', after, expected, [16, 17, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36])
+    wasm.cacheLoad(ptr)
+    const cached = flowReport()
+    assert.equal(cached[9], 2, 'cached load called onLoad')
+    assert.equal(cached[11], 5)
+    assert.equal(cached[7], 2, 'cached load ends its manager item')
+    out(512).fill(0); wasm.cache(floats, 4)
+    const cache = Array.from(out(4))
+    assert.deepEqual(cache, [5, 1, 1, 1])
+    // a failed file reports the error text
+    wasm.setup(ptr, 3)
+    feed([fileErrorRecord(16, 'no file')])
+    const failed = flowReport()
+    assert.equal(failed[0], 1); assert.equal(failed[8], 1); assert.equal(failed[9], 0)
+    assert.equal(textOf(37), 'no file')
+    globalThis.document = { createElementNS() { return null } } // r188 mirror done
+  }
+
+  // 5. Disposed, aborted and invalid loads never change the texture.
+  {
+    const expectBlank = (which, ticket, record) => {
+      wasm.setup(ptr, which)
+      if (record) feed([record])
+      const r = flowReport()
+      assert.equal(r[18], 0, `case ${which} must not call onLoad`)
+      assert.equal(r[22], 0, `case ${which} must not bump the texture version`)
+      assert.equal(r[23], 0, `case ${which} must not set the width`)
+      assert.equal(r[26], 0, `case ${which} must not set image bytes`)
+      return r
+    }
+    const late = expectBlank(5, 17, imageRecord(17, 2, 2, pixel))
+    assert.equal(late[7], 1, 'manager still ends the late item')
+    const lateFail = expectBlank(6, 18, imageErrorRecord(18, 'gone'))
+    assert.equal(lateFail[7], 1)
+    const aborted = expectBlank(7, 19, imageRecord(19, 2, 2, pixel))
+    assert.equal(aborted[7], 1)
+    const invalid = expectBlank(8, 0, null)
+    assert.equal(invalid[0], 1)
+    assert.equal(invalid[8], 1)
+    assert.equal(invalid[7], 1)
+    assert.equal(textOf(37), 'Cannot load tex/a.txt')
+    console.log('ok loading special cases')
+  }
+
+  // 6. ImageBitmapLoader and path resolution.
+  {
+    wasm.setup(ptr, 10)
+    feed([imageRecord(20, 2, 2, pixel)])
+    const bitmap = flowReport()
+    assert.equal(bitmap[18], 1); assert.equal(bitmap[22], 1); assert.equal(bitmap[23], 2); assert.equal(bitmap[26], 16)
+    assert.equal(bitmap[7], 1); assert.equal(bitmap[19], 2); assert.equal(bitmap[20], 16)
+    wasm.setup(ptr, 11)
+    feed([imageRecord(21, 2, 2, pixel)])
+    const patted = flowReport()
+    assert.equal(patted[18], 1); assert.equal(patted[22], 1); assert.equal(patted[23], 2); assert.equal(patted[26], 16)
+    console.log('ok ImageBitmapLoader and path')
   }
 
   if (failures) { console.error(`${failures} check group(s) differ`); process.exitCode = 1 }

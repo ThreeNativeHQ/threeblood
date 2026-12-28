@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
@@ -258,7 +258,6 @@ try {
     assert.equal(await page.evaluate(() => window.stats.textureBytes), 0, 'An unchanged texture uploaded bytes')
     for (let i = 0; i < cases.length; i++) {
       shots.push(await waitPicture(page, i * 1000))
-      writeFileSync('/tmp/our-' + i + '.png', Buffer.from(shots[shots.length - 1], 'base64'))
       await page.evaluate(() => { window.stats.textureBytes = 0 })
       await tick(page, i * 1000)
       assert.equal(await page.evaluate(() => window.stats.textureBytes), 0, 'Case ' + i + ' uploaded on its second frame')
@@ -308,7 +307,6 @@ try {
       const result = await page.evaluate(difference, [shots[i], shot])
       console.log('case', i, cases[i].source, cases[i].kind ?? '2d', JSON.stringify(result), result.worst)
       assert(result.covered > 0.5, 'case ' + i + ': reference frame is blank')
-      if (result.within < 0.999) writeFileSync('/tmp/ref-' + i + '.png', Buffer.from(shot, 'base64'))
       assert(result.within >= 0.999, 'case ' + i + ' differs from r188: ' + JSON.stringify(result))
     }
   })

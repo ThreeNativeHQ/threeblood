@@ -22,6 +22,9 @@ pub fn CubeDepthTexture.isCubeDepthTexture(t: Texture) -> bool { getSlot(t).flag
 pub fn CubeDepthTexture.isCubeTexture(t: Texture) -> bool { getSlot(t).flags & F_CUBE != 0 }
 pub fn ExternalTexture.isExternalTexture(t: Texture) -> bool { getSlot(t).flags & F_EXTERNAL != 0 }
 pub fn FramebufferTexture.isFramebufferTexture(t: Texture) -> bool { getSlot(t).flags & F_FRAMEBUFFER != 0 }
+pub fn VideoTexture.isVideoTexture(t: Texture) -> bool { getSlot(t).flags & F_VIDEO != 0 }
+pub fn VideoFrameTexture.isVideoFrameTexture(t: Texture) -> bool { getSlot(t).flags & F_VIDEO_FRAME != 0 }
+pub fn HTMLTexture.isHTMLTexture(t: Texture) -> bool { getSlot(t).flags & F_HTML != 0 }
 
 // ---------- constructors ----------
 
@@ -49,7 +52,7 @@ pub fn DataTexture.new(data: Option<[u8]> = .None, width: u32 = 1, height: u32 =
 
 pub fn Data3DTexture.new(data: Option<[u8]> = .None, width: u32 = 1, height: u32 = 1, depth: u32 = 1) -> Texture {
     let image = match data { .Some(bytes) => Image.new(bytes, width, height, depth), .None => Image.empty(width, height, depth) }
-    let t = subclass(F_DATA3D | F_ARRAY_TEXTURE | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, image)
+    let t = subclass(F_DATA3D | F_VIEW_ARRAY | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, image)
     t.setMagFilter(1003u32)
     t.setMinFilter(1003u32)
     t.setWrapR(1001u32)
@@ -61,7 +64,7 @@ pub fn Data3DTexture.new(data: Option<[u8]> = .None, width: u32 = 1, height: u32
 
 pub fn DataArrayTexture.new(data: Option<[u8]> = .None, width: u32 = 1, height: u32 = 1, depth: u32 = 1) -> Texture {
     let image = match data { .Some(bytes) => Image.new(bytes, width, height, depth), .None => Image.empty(width, height, depth) }
-    let t = subclass(F_DATA_ARRAY | F_ARRAY_TEXTURE | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, image)
+    let t = subclass(F_DATA_ARRAY | F_VIEW_ARRAY | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, image)
     t.setMagFilter(1003u32)
     t.setMinFilter(1003u32)
     t.setWrapR(1001u32)
@@ -132,6 +135,7 @@ pub fn DepthTexture.new(width: u32 = 1, height: u32 = 1, type: u32 = 1014, mappi
     t.setAnisotropy(anisotropy)
     t.setFlipY(false)
     t.setGenerateMipmaps(false)
+    if depth > 1u32 { setFlag(t, F_VIEW_ARRAY | F_ARRAY_TEXTURE, true) }
     t
 }
 
@@ -170,7 +174,7 @@ pub fn CompressedTexture.new(mipmaps: Vec<Mipmap> = [], width: u32 = 1, height: 
 
 pub fn CompressedArrayTexture.new(mipmaps: Vec<Mipmap> = [], width: u32 = 1, height: u32 = 1, depth: u32 = 1,
     format: u32 = 1023, type: u32 = 1009) -> Texture {
-    let t = subclass(F_COMPRESSED_ARRAY | F_COMPRESSED | F_ARRAY_TEXTURE | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO,
+    let t = subclass(F_COMPRESSED_ARRAY | F_COMPRESSED | F_VIEW_ARRAY | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO,
         Image.empty(width, height, depth))
     t.setFormat(format)
     t.setType(type)
@@ -209,6 +213,61 @@ pub fn FramebufferTexture.new(width: u32 = 1, height: u32 = 1) -> Texture {
     let t = subclass(F_FRAMEBUFFER | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, Image.empty(width, height))
     t.setMagFilter(1003u32)
     t.setMinFilter(1003u32)
+    t.setGenerateMipmaps(false)
+    t.setNeedsUpdate(true)
+    t
+}
+
+// r188 VideoTexture, VideoFrameTexture and HTMLTexture wrap an HTML media element. Blood has no DOM
+// elements: the element is an Image and update() marks the texture when it holds data.
+pub fn VideoTexture.new(video: Image = Image {}, mapping: u32 = 300, wrapS: u32 = 1001, wrapT: u32 = 1001,
+    magFilter: u32 = 1006, minFilter: u32 = 1006, format: u32 = 1023, type: u32 = 1009, anisotropy: u32 = 1) -> Texture {
+    let t = subclass(F_VIDEO | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, video)
+    t.setMapping(mapping)
+    t.setWrapS(wrapS)
+    t.setWrapT(wrapT)
+    t.setMagFilter(magFilter)
+    t.setMinFilter(minFilter)
+    t.setFormat(format)
+    t.setType(type)
+    t.setAnisotropy(anisotropy)
+    t.setGenerateMipmaps(false)
+    t
+}
+pub fn VideoTexture.update(t: Texture) {
+    if t.image().id != 0u32 { t.setNeedsUpdate(true) }
+}
+
+pub fn VideoFrameTexture.new(mapping: u32 = 300, wrapS: u32 = 1001, wrapT: u32 = 1001, magFilter: u32 = 1006,
+    minFilter: u32 = 1006, format: u32 = 1023, type: u32 = 1009, anisotropy: u32 = 1) -> Texture {
+    let t = subclass(F_VIDEO_FRAME | F_VIDEO | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, Image.empty(0u32, 0u32))
+    t.setMapping(mapping)
+    t.setWrapS(wrapS)
+    t.setWrapT(wrapT)
+    t.setMagFilter(magFilter)
+    t.setMinFilter(minFilter)
+    t.setFormat(format)
+    t.setType(type)
+    t.setAnisotropy(anisotropy)
+    t.setGenerateMipmaps(false)
+    t
+}
+pub fn VideoFrameTexture.setFrame(t: Texture, frame: Image) {
+    t.setImage(frame)
+    t.setNeedsUpdate(true)
+}
+
+pub fn HTMLTexture.new(element: Image = Image {}, mapping: u32 = 300, wrapS: u32 = 1001, wrapT: u32 = 1001,
+    magFilter: u32 = 1006, minFilter: u32 = 1008, format: u32 = 1023, type: u32 = 1009, anisotropy: u32 = 1) -> Texture {
+    let t = subclass(F_HTML | F_GENERATE_MIPMAPS | F_MIPMAPS_AUTO | F_FLIP_Y | F_MATRIX_AUTO, element)
+    t.setMapping(mapping)
+    t.setWrapS(wrapS)
+    t.setWrapT(wrapT)
+    t.setMagFilter(magFilter)
+    t.setMinFilter(minFilter)
+    t.setFormat(format)
+    t.setType(type)
+    t.setAnisotropy(anisotropy)
     t.setGenerateMipmaps(false)
     t.setNeedsUpdate(true)
     t

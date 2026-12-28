@@ -34,7 +34,7 @@ priv const F_FRAMEBUFFER: u32 = 8192
 priv const F_HTML: u32 = 16384
 priv const F_VIDEO: u32 = 32768
 priv const F_VIDEO_FRAME: u32 = 65536
-priv const F_ARRAY_TEXTURE: u32 = 131072
+priv const F_VIEW_ARRAY: u32 = 131072
 priv const F_RENDER_TARGET: u32 = 262144
 priv const F_PMREM: u32 = 524288
 priv const F_GENERATE_MIPMAPS: u32 = 1 << 20
@@ -44,6 +44,7 @@ priv const F_FLIP_Y: u32 = 1 << 23
 priv const F_MATRIX_AUTO: u32 = 1 << 24
 priv const F_NORMALIZED: u32 = 1 << 25
 priv const F_DISPOSED: u32 = 1 << 26
+priv const F_ARRAY_TEXTURE: u32 = 1 << 27
 // The class bits of a slot. The other kind bits (array, render target, PMREM) are copied by copyFrom.
 priv const CLASS_MASK: u32 = 1 | 2 | 4 | 8 | 32 | 64 | 128 | 256 | 1024 | 2048 | 4096 | 8192 | 16384 | 32768 | 65536
 priv const KIND_MASK: u32 = 131071
@@ -533,7 +534,12 @@ priv fn setFlag(t: Texture, flag: u32, value: bool) {
 priv fn textureDisposed(t: Texture) -> bool { t.page == 0 || getSlot(t).flags & F_DISPOSED != 0 }
 // The class of a texture, for the renderer.
 priv fn textureKind(t: Texture) -> u32 { getSlot(t).flags }
-pub fn Texture.addLayerUpdate(t: Texture, layerIndex: u32) { extraOf(t).edit { e => e.layerUpdates.push(layerIndex) } }
+pub fn Texture.addLayerUpdate(t: Texture, layerIndex: u32) {
+    extraOf(t).edit { e => {
+        for existing in e.layerUpdates { if existing == layerIndex { return } }
+        e.layerUpdates.push(layerIndex)
+    } }
+}
 pub fn Texture.clearLayerUpdates(t: Texture) { extraOf(t).edit { e => e.layerUpdates.clear() } }
 pub fn Texture.layerUpdates(t: Texture) -> Vec<u32> { extraOf(t).edit { e => e.layerUpdates.clone() } }
 pub fn Texture.setLayerUpdates(t: Texture, layers: Vec<u32>) { extraOf(t).edit { e => { e.layerUpdates.clear(); for l in layers { e.layerUpdates.push(l) } } } }
@@ -587,7 +593,7 @@ pub fn Texture.new(image: Image = Image {}, mapping: u32 = 300, wrapS: u32 = 100
     s.format = format
     s.texType = type
     s.anisotropy = anisotropy
-    if image.depth() > 1u32 { s.flags = s.flags | F_ARRAY_TEXTURE }
+    if image.depth() > 1u32 { s.flags = s.flags | F_VIEW_ARRAY | F_ARRAY_TEXTURE }
     putSlot(t, s)
     t.source().setData(image)
     extraOf(t).edit { e => e.colorSpace = colorSpace.clone() }
@@ -614,7 +620,6 @@ pub fn Texture.updateMatrix(t: Texture) {
     let n23 = -sy * (-sn * cx + c * cy) + cy + ty
     s.matrix = [n11, n21, 0.0, n12, n22, 0.0, n13, n23, 1.0]
     putSlot(t, s)
-    extraOf(t).edit { e => e.updateRanges.clear() }
 }
 
 pub fn Texture.addUpdateRange(t: Texture, start: u32, count: u32) {
