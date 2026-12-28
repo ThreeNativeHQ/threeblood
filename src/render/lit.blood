@@ -61,9 +61,7 @@ pub struct LitState {
     instanced: Vec<InstancedState> = Vec.new()
     slots: Map<u64, u32> = Map.new()
     ambient: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
-    sunPosition: Vector3 = Vector3 {}
-    sunCastShadow: bool = false
-    sunLight: Option<Box<Light>> = .None
+    sun: Option<Object3D> = .None
     uploaded: u32 = 0
     shadowSize: u32 = 512
     prevSlots: u32 = 0
@@ -76,7 +74,6 @@ pub struct LitState {
     staticObjectsDirty: bool = false
     staticInstancesDirty: bool = false
     capacities: [u32; 5] = [0, 0, 0, 0, 0]
-    initialized: bool = false
 }
 
 priv fn bits(value: f64) -> u32 { value.to_f32().to_bits() }
@@ -124,7 +121,7 @@ priv fn putMaterial(mut materials: Vec<u32>, slot: u64, color: Color, roughness:
 }
 
 priv fn geometryInfo(geometry: BufferGeometry, proposed: u32) -> GeoInfo {
-    if geometry.data is .Some(data) {
+    if loaded(geometry) is .Some(data) {
         data.edit { g =>
             let fresh = g.id == 0
             if fresh { g.id = proposed }
@@ -152,7 +149,7 @@ priv fn geometryInfo(geometry: BufferGeometry, proposed: u32) -> GeoInfo {
 }
 
 priv fn batchFor(mut r: WebGPURenderer, geometry: BufferGeometry, mut words: Vec<u32>) -> u32 {
-    if geometry.data is .Some(data) {
+    if loaded(geometry) is .Some(data) {
         let handle = std.web.Ref.id(data)
         match std.Map.get_cloned(r.lit.slots, handle) {
             .Some(slot) => return slot,
@@ -190,89 +187,46 @@ priv fn batchFor(mut r: WebGPURenderer, geometry: BufferGeometry, mut words: Vec
     }
 }
 
-priv fn copySun(mut r: WebGPURenderer, node: Object3D, light: Light) {
-    r.lit.shadowSize = light.shadow.mapSize
-    r.lit.sunPosition.set(node.position.x, node.position.y, node.position.z)
-    r.lit.sunCastShadow = node.castShadow && r.shadowMap.enabled
-    let oldLight = std.mem.take(mut r.lit.sunLight)
-    match oldLight {
-        .Some(box) => {
-            let parts = box.view_of_mut()
-            parts[0].color.r = light.color.r
-            parts[0].color.g = light.color.g
-            parts[0].color.b = light.color.b
-            parts[0].intensity = light.intensity
-            parts[0].target.set(light.target.x, light.target.y, light.target.z)
-            parts[0].shadow.mapSize = light.shadow.mapSize
-            parts[0].shadow.bias = light.shadow.bias
-            parts[0].shadow.normalBias = light.shadow.normalBias
-            if light.shadow.shadowNode is .Some(source) {
-                let old = std.mem.take(mut parts[0].shadow.shadowNode)
-                let dest = match old {
-                    .Some(existing) => existing,
-                    .None => CSMShadowNode { breaks: Vec.new(), maxFar: 0.0, lightMargin: 0.0 },
-                }
-                dest.breaks.clear()
-                for value in source.breaks { dest.breaks.push(value) }
-                dest.maxFar = source.maxFar
-                dest.lightMargin = source.lightMargin
-                parts[0].shadow.shadowNode = .Some(move dest)
-            } else {
-                parts[0].shadow.shadowNode = .None
-            }
-            r.lit.sunLight = .Some(move box)
-        }
-        .None => { r.lit.sunLight = .None }
-    }
-}
-
-priv fn writeInstanced(mut r: WebGPURenderer, mut node: Object3D, slotStart: u32, materialIndex: u32) {
-    let count = node.count.to_u64()
+priv fn writeInstanced(mut r: WebGPURenderer, node: Object3D, slotStart: u32, materialIndex: u32) {
+    let count = node.count().to_u64()
     ensureLen(mut r.lit.objects, (slotStart.to_u64() + count) * 16)
     let local = Matrix4.new()
     let world = Matrix4.new()
-    let array = node.instanceMatrix.array.view_of()
-    for i: u64 in 0..count {
-        let base = i * 16
-        for j: u64 in 0..16 { local.elements[j] = array[base + j].to_f64() }
-        world.multiplyMatrices(node.matrixWorld, local)
-        putObject(mut r.lit.objects, slotStart.to_u64() + i, world, materialIndex, 0u32, node.receiveShadow)
+    let above = node.matrixWorld().get()
+    for i: u32 in 0..node.count() {
+        node.getMatrixAt(i, mut local)
+        world.multiplyMatrices(above, local)
+        putObject(mut r.lit.objects, (slotStart + i).to_u64(), world, materialIndex, 0u32, node.receiveShadow())
     }
-    node.instanceMatrix.needsUpdate = false
+    put64(partOf(node, INSTANCED) + 24, 0)
 }
 
-priv fn collectLit(mut r: WebGPURenderer, mut node: Object3D, parentVisible: bool, inheritedBone: u32) {
-    let visible = parentVisible && node.visible
-    if !visible { return }
-    let firstBone = if node.skeleton is .Some(_) {
+priv fn collectLit(mut r: WebGPURenderer, node: Object3D, inheritedBone: u32) {
+    if !node.visible() { return }
+    let firstBone = if hasState(node, SKELETON) {
         let base = (r.lit.bones.len() / 12).to_u32()
         three.writeBoneRows(node, mut r.lit.bones)
         base
-    } else if inheritedBone != 0u32 { inheritedBone } else { 0u32 }
-    if node.light is .Some(box) {
-        let light = box.view()
-        if light.isAmbientLight {
-            r.lit.ambient = Color {
-                r: light.color.r * light.intensity,
-                g: light.color.g * light.intensity,
-                b: light.color.b * light.intensity,
-            }
-        } else if light.isDirectionalLight {
-            copySun(mut r, node, light)
-        }
+    } else { inheritedBone }
+    if node.isAmbientLight() {
+        let color = node.color()
+        r.lit.ambient = Color { r: color.r() * node.intensity(), g: color.g() * node.intensity(), b: color.b() * node.intensity() }
+    } else if node.isDirectionalLight() {
+        r.lit.sun = .Some(node)
     }
-    if node.isMesh {
-        assert node.material.isMeshStandardMaterial
+    if node.isMesh() {
+        let material = node.material()
+        assert material.isMeshStandardMaterial()
         let words = std.mem.take(mut r.words)
-        let batch = batchFor(mut r, node.geometry, mut words)
+        let batch = batchFor(mut r, node.geometry(), mut words)
         r.words = move words
-        if node.isInstancedMesh {
+        if node.isInstancedMesh() {
             let k = r.lit.runInstanced
             let start = r.lit.runSlots
-            let count = node.count
+            let count = node.count()
             let materialIndex = k.to_u32()
             ensureLen(mut r.lit.materials, (k + 1) * 8)
-            putMaterial(mut r.lit.materials, k, node.material.color, node.material.roughness, node.material.metalness)
+            putMaterial(mut r.lit.materials, k, material.color().get(), material.roughness(), material.metalness())
             let oldLen = r.lit.instanced.len()
             let existed = k < oldLen
             let dirty = !existed
@@ -283,18 +237,18 @@ priv fn collectLit(mut r: WebGPURenderer, mut node: Object3D, parentVisible: boo
                     dirty = true
                 }
                 if old.handle != r.lit.batches[batch].handle { dirty = true }
-                if old.receiveShadow != node.receiveShadow { dirty = true }
-                let e = node.matrixWorld.elements
+                if old.receiveShadow != node.receiveShadow() { dirty = true }
+                let e = node.matrixWorld().get().elements
                 for j: u64 in 0..16 {
                     if old.matrix[j] != e[j] { dirty = true }
                 }
             } else {
                 r.lit.layoutChanged = true
             }
-            if node.instanceMatrix.needsUpdate { dirty = true }
+            if get64(partOf(node, INSTANCED) + 24) != 0 { dirty = true }
             let instanceStart = r.lit.runInstances
             if dirty {
-                writeInstanced(mut r, mut node, start, materialIndex)
+                writeInstanced(mut r, node, start, materialIndex)
                 r.lit.staticObjectsDirty = true
             }
             let state = InstancedState {
@@ -303,9 +257,9 @@ priv fn collectLit(mut r: WebGPURenderer, mut node: Object3D, parentVisible: boo
                 handle: r.lit.batches[batch].handle,
                 geometry: r.lit.batches[batch].geometry,
                 instanceStart,
-                castShadow: node.castShadow,
-                receiveShadow: node.receiveShadow,
-                matrix: node.matrixWorld.elements.clone(),
+                castShadow: node.castShadow(),
+                receiveShadow: node.receiveShadow(),
+                matrix: node.matrixWorld().get().elements,
             }
             if existed {
                 r.lit.instanced[k] = state
@@ -316,24 +270,22 @@ priv fn collectLit(mut r: WebGPURenderer, mut node: Object3D, parentVisible: boo
             r.lit.runInstances += count
             r.lit.runInstanced += 1
         } else {
-            let meshBone: u32 = if node.isSkinnedMesh { firstBone } else { 0u32 }
+            let meshBone: u32 = if node.isSkinnedMesh() { firstBone } else { 0u32 }
             r.lit.meshes.push(LitMesh {
                 batch,
-                matrix: node.matrixWorld.clone(),
-                color: node.material.color.clone(),
-                roughness: node.material.roughness,
-                metalness: node.material.metalness,
+                matrix: node.matrixWorld().get(),
+                color: material.color().get(),
+                roughness: material.roughness(),
+                metalness: material.metalness(),
                 firstBone: meshBone,
-                receiveShadow: node.receiveShadow,
-                castShadow: node.castShadow,
-                frustumCulled: node.frustumCulled,
+                receiveShadow: node.receiveShadow(),
+                castShadow: node.castShadow(),
+                frustumCulled: node.frustumCulled(),
                 mask: 0u32,
             })
         }
     }
-    for child in mut node.children {
-        collectLit(mut r, mut child, visible, firstBone)
-    }
+    for child in node.children() { collectLit(mut r, child, firstBone) }
 }
 
 priv fn frustumFor(clip: Matrix4) -> [[f64; 4]; 6] {
@@ -406,11 +358,8 @@ pub fn LitState.new() -> LitState {
     }
 }
 
-pub fn renderLit(mut r: WebGPURenderer, mut scene: Object3D, camera: Object3D) {
-    if !r.lit.initialized {
-        r.lit.sunLight = .Some(Box.new(Light { intensity: 0.0 }))
-        r.lit.initialized = true
-    }
+pub fn renderLit(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
+    r.lit.sun = .None
     r.words.reserve(4096)
     r.lit.meshes.clear()
     r.lit.bones.clear()
@@ -427,14 +376,14 @@ pub fn renderLit(mut r: WebGPURenderer, mut scene: Object3D, camera: Object3D) {
     let bgG = r.clear.g
     let bgB = r.clear.b
     let bgA = r.alpha
-    if scene.background is .Some(color) {
-        bgR = color.r
-        bgG = color.g
-        bgB = color.b
+    if hasState(scene, SCENE) && scene.background() is .Some(color) {
+        bgR = color.r()
+        bgG = color.g()
+        bgB = color.b()
         bgA = 1.0
     }
 
-    collectLit(mut r, mut scene, true, 0u32)
+    collectLit(mut r, scene, 0u32)
 
     let previousInstanced = r.lit.instanced.len()
     if r.lit.runInstanced != r.lit.prevInstancedLen { r.lit.layoutChanged = true }
@@ -477,19 +426,12 @@ pub fn renderLit(mut r: WebGPURenderer, mut scene: Object3D, camera: Object3D) {
         r.lit.objects.truncate(totalSlots * 16)
     }
 
-    let sun = Object3D.new()
-    sun.position.set(r.lit.sunPosition.x, r.lit.sunPosition.y, r.lit.sunPosition.z)
-    sun.castShadow = r.lit.sunCastShadow
-    let sunBox = match move r.lit.sunLight {
-        .Some(box) => box,
-        .None => Box.new(Light { intensity: 0.0 }),
+    let castShadow = false
+    if r.lit.sun is .Some(sun) {
+        r.lit.shadowSize = sun.shadow().mapSize()
+        castShadow = sun.castShadow() && r.shadowMap.enabled
     }
-    sun.light = .Some(move sunBox)
-    three.litFrame(mut r.lit.frame, camera, r.lit.ambient, sun, mut r.lit.cascades)
-    match move sun.light {
-        .Some(box) => { r.lit.sunLight = .Some(move box) }
-        .None => { r.lit.sunLight = .None }
-    }
+    three.litFrame(mut r.lit.frame, camera, r.lit.ambient, r.lit.sun, castShadow, mut r.lit.cascades)
     let cascadeCount = r.lit.cascades.len()
     if cascadeCount > 4 { cascadeCount = 4 }
     let passes = cascadeCount + 1
@@ -501,7 +443,7 @@ pub fn renderLit(mut r: WebGPURenderer, mut scene: Object3D, camera: Object3D) {
         r.lit.meshes[i].mask = 0u32
     }
     let mainClip = Matrix4.new()
-    mainClip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    mainClip.multiplyMatrices(camera.projectionMatrix().get(), camera.matrixWorldInverse().get())
     for col: u64 in 0..4 {
         mainClip.elements[col * 4 + 2] = (mainClip.elements[col * 4 + 2] + mainClip.elements[col * 4 + 3]) * 0.5
     }

@@ -3,36 +3,39 @@ namespace three
 // The 196 floats of the PRD-010 lit frame contract.
 const FRAME_FLOATS: u64 = 196
 
-// ambient is already color x intensity. Without castShadow or a shadowNode the cascade count is 0.
-pub fn litFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sun: Object3D, mut cascades: Vec<Cascade>) {
-    if sun.light is .Some(box) {
-        writeFrame(mut out, camera, ambient, sun.position, box.view(), sun.castShadow, mut cascades)
-    } else {
-        writeFrame(mut out, camera, ambient, sun.position, Light { intensity: 0.0 }, false, mut cascades)
-    }
-}
-
-priv fn writeFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sunPosition: Vector3, sun: Light, castShadow: bool, mut cascades: Vec<Cascade>) {
+// ambient is already color x intensity. Without sun, castShadow or a shadowNode the cascade count is 0.
+pub fn litFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sun: Option<Object3D>, castShadow: bool, mut cascades: Vec<Cascade>) {
     out.clear()
     for i: u64 in 0..FRAME_FLOATS { out.push(0.0) }
-    let projection = camera.projectionMatrix.clone()
+    let projection = camera.projectionMatrix().get()
     // WebGL clip z (-1..1) to WebGPU 0..1, as WebGPURenderer.render converts its view-projection.
     for col: u64 in 0..4 {
         projection.elements[col*4+2] = (projection.elements[col*4+2] + projection.elements[col*4+3]) * 0.5
     }
+    let view = camera.matrixWorldInverse().get().elements
     for i: u64 in 0..16 {
         out[i] = projection.elements[i].to_f32()
-        out[16+i] = camera.matrixWorldInverse.elements[i].to_f32()
+        out[16+i] = view[i].to_f32()
     }
     out[32] = ambient.r.to_f32()
     out[33] = ambient.g.to_f32()
     out[34] = ambient.b.to_f32()
-    out[36] = (sun.color.r * sun.intensity).to_f32()
-    out[37] = (sun.color.g * sun.intensity).to_f32()
-    out[38] = (sun.color.b * sun.intensity).to_f32()
-    let direction = Vector3.new(sunPosition.x - sun.target.x, sunPosition.y - sun.target.y, sunPosition.z - sun.target.z)
+    let sunPosition = Vector3 {}
+    let target = Vector3 {}
+    let mapSize: u32 = 512
+    let normalBias = 0.0f64
+    if sun is .Some(light) {
+        sunPosition = light.position().get()
+        target = light.target().position().get()
+        mapSize = light.shadow().mapSize()
+        normalBias = light.shadow().normalBias()
+        let color = light.color()
+        out[36] = (color.r() * light.intensity()).to_f32()
+        out[37] = (color.g() * light.intensity()).to_f32()
+        out[38] = (color.b() * light.intensity()).to_f32()
+    }
+    let direction = Vector3.new(sunPosition.x - target.x, sunPosition.y - target.y, sunPosition.z - target.z)
     direction.normalize()
-    let view = camera.matrixWorldInverse.elements
     let directionView = Vector3.new(
         view[0]*direction.x + view[4]*direction.y + view[8]*direction.z,
         view[1]*direction.x + view[5]*direction.y + view[9]*direction.z,
@@ -47,18 +50,22 @@ priv fn writeFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sunPosit
         out[52+i] = -1.0
     }
     cascades.clear()
-    let shadowFar = camera.far
+    let shadowFar = camera.far()
     if castShadow {
-        if sun.shadow.shadowNode is .Some(node) {
-            shadowFar = std.f64.minimum(camera.far, node.maxFar)
-            csmCascades(camera, projection, sunPosition, sun, node, mut cascades)
+        if sun is .Some(light) {
+            if get64(light.shadow().at+72) != 0 {
+                shadowNodeAt(light.shadow().at).edit { node =>
+                    shadowFar = std.f64.minimum(camera.far(), node.maxFar)
+                    csmCascades(camera, projection, sunPosition, target, mapSize, light.shadow().bias(), node, mut cascades)
+                }
+            }
         }
     }
-    out[44] = camera.near.to_f32()
+    out[44] = camera.near().to_f32()
     out[45] = shadowFar.to_f32()
     let count = cascades.len()
     out[46] = (if count > 4u64 { 4u64 } else { count }).to_f64().to_f32()
-    let texel = if sun.shadow.mapSize > 0 { 1.0 / sun.shadow.mapSize.to_f64() } else { 0.0 }
+    let texel = if mapSize > 0 { 1.0 / mapSize.to_f64() } else { 0.0 }
     for i: u64 in 0..count {
         if i >= 4 { break }
         out[48+i] = cascades[i].start.to_f32()
@@ -67,7 +74,7 @@ priv fn writeFrame(mut out: Vec<f32>, camera: Object3D, ambient: Color, sunPosit
             out[56+i*16+j] = cascades[i].matrix.elements[j].to_f32()
             out[132+i*16+j] = cascades[i].clip.elements[j].to_f32()
         }
-        out[120+i] = sun.shadow.normalBias.to_f32()
+        out[120+i] = normalBias.to_f32()
         out[124+i] = cascades[i].bias.to_f32()
         out[128+i] = texel.to_f32()
     }

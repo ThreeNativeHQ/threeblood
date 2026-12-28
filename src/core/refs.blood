@@ -1,0 +1,150 @@
+// Properties that r188 gives as live objects. A Ref is a Copy handle to values in a store, so
+// cube.position().setX(2.0) moves the cube. get copies the value out, and put writes it back.
+namespace three
+
+priv fn mark(flags: u64, bits: u32) { if flags != 0 { put32(flags, get32(flags) | bits) } }
+
+@derive(Copy, Eq) pub struct Vector3Ref { priv at: u64, priv flags: u64, priv bits: u32 }
+@inline(always) @overflow(wrap) priv fn Vector3Ref.write(v: Vector3Ref, offset: u64, value: f64) {
+    std.web.store<f64>(v.at+offset, value)
+    put32(v.flags, get32(v.flags) | v.bits)
+}
+@inline(always) pub fn Vector3Ref.x(v: Vector3Ref) -> f64 { std.web.load<f64>(v.at) }
+@inline(always) pub fn Vector3Ref.y(v: Vector3Ref) -> f64 { std.web.load<f64>(v.at+8) }
+@inline(always) pub fn Vector3Ref.z(v: Vector3Ref) -> f64 { std.web.load<f64>(v.at+16) }
+@inline(always) pub fn Vector3Ref.setX(v: Vector3Ref, x: f64) { v.write(0, x) }
+@inline(always) pub fn Vector3Ref.setY(v: Vector3Ref, y: f64) { v.write(8, y) }
+@inline(always) pub fn Vector3Ref.setZ(v: Vector3Ref, z: f64) { v.write(16, z) }
+@inline(always) pub fn Vector3Ref.get(v: Vector3Ref) -> Vector3 { std.web.load<Vector3>(v.at) }
+@inline(always) pub fn Vector3Ref.put(v: Vector3Ref, value: Vector3) { let _ = v.set(value.x, value.y, value.z) }
+@inline(always) pub fn Vector3Ref.set(v: Vector3Ref, x: f64, y: f64, z: f64) -> Vector3Ref {
+    v.write(0, x)
+    v.write(8, y)
+    v.write(16, z)
+    v
+}
+
+// A rotation and a quaternion of one node wait for a read before they follow each other.
+// flags is 0 for a rotation without a quaternion, for example scene.backgroundRotation.
+@derive(Copy, Eq) pub struct EulerRef { priv at: u64, priv order: u64, priv flags: u64, priv quaternion: u64 }
+@derive(Copy, Eq) pub struct QuaternionRef { priv at: u64, priv flags: u64, priv euler: u64, priv order: u64 }
+
+priv fn orderName(index: u32) -> str {
+    match index { 0 => "XYZ", 1 => "YZX", 2 => "ZXY", 3 => "XZY", 4 => "YXZ", _ => "ZYX" }
+}
+priv fn orderIndex(order: str) -> Option<u32> {
+    for i: u32 in 0..6 { if orderName(i) == order { return .Some(i) } }
+    .None
+}
+priv fn loadEuler(at: u64, order: u64) -> Euler {
+    Euler { x: std.web.load<f64>(at), y: std.web.load<f64>(at+8), z: std.web.load<f64>(at+16), order: orderName(get32(order)) }
+}
+priv fn storeEuler(at: u64, e: Euler) { std.web.store<Xyz>(at, Xyz { x: e.x, y: e.y, z: e.z }) }
+
+@inline(always) priv fn EulerRef.ready(e: EulerRef) {
+    if e.flags != 0 && get32(e.flags) & EULER_OLD != 0 { readEuler(e) }
+}
+@inline(never) priv fn readEuler(e: EulerRef) {
+    let value = loadEuler(e.at, e.order)
+    fromQuaternion(std.web.load<Quaternion>(e.quaternion), mut value)
+    storeEuler(e.at, value)
+    put32(e.flags, get32(e.flags) & ~EULER_OLD)
+}
+@inline(always) @overflow(wrap) priv fn EulerRef.write(e: EulerRef, offset: u64, value: f64) {
+    e.ready()
+    std.web.store<f64>(e.at+offset, value)
+    mark(e.flags, MOVED | QUATERNION_OLD)
+}
+pub fn EulerRef.x(e: EulerRef) -> f64 { e.ready(); std.web.load<f64>(e.at) }
+pub fn EulerRef.y(e: EulerRef) -> f64 { e.ready(); std.web.load<f64>(e.at+8) }
+pub fn EulerRef.z(e: EulerRef) -> f64 { e.ready(); std.web.load<f64>(e.at+16) }
+pub fn EulerRef.order(e: EulerRef) -> str { orderName(get32(e.order)) }
+pub fn EulerRef.setX(e: EulerRef, x: f64) { e.write(0, x) }
+pub fn EulerRef.setY(e: EulerRef, y: f64) { e.write(8, y) }
+pub fn EulerRef.setZ(e: EulerRef, z: f64) { e.write(16, z) }
+pub fn EulerRef.setOrder(e: EulerRef, order: str) {
+    e.ready()
+    // r188 warns about an unknown order and keeps the quaternion.
+    if orderIndex(order) is .Some(index) {
+        put32(e.order, index)
+        mark(e.flags, MOVED | QUATERNION_OLD)
+    }
+}
+pub fn EulerRef.get(e: EulerRef) -> Euler { e.ready(); loadEuler(e.at, e.order) }
+pub fn EulerRef.put(e: EulerRef, value: Euler) { let _ = e.set(value.x, value.y, value.z, value.order) }
+pub fn EulerRef.set(e: EulerRef, x: f64, y: f64, z: f64, order: str = "") -> EulerRef {
+    if order.len != 0 { if orderIndex(order) is .Some(index) { put32(e.order, index) } }
+    std.web.store<Xyz>(e.at, Xyz { x, y, z })
+    if e.flags != 0 { put32(e.flags, (get32(e.flags) & ~EULER_OLD) | MOVED | QUATERNION_OLD) }
+    e
+}
+
+@inline(always) priv fn QuaternionRef.ready(q: QuaternionRef) {
+    if get32(q.flags) & QUATERNION_OLD != 0 { readQuaternionOf(q) }
+}
+@inline(never) priv fn readQuaternionOf(q: QuaternionRef) {
+    let value = Quaternion {}
+    fromRotation(loadEuler(q.euler, q.order), mut value)
+    std.web.store<Quaternion>(q.at, value)
+    put32(q.flags, get32(q.flags) & ~QUATERNION_OLD)
+}
+@inline(always) @overflow(wrap) priv fn QuaternionRef.write(q: QuaternionRef, offset: u64, value: f64) {
+    q.ready()
+    std.web.store<f64>(q.at+offset, value)
+    mark(q.flags, MOVED | EULER_OLD)
+}
+pub fn QuaternionRef.x(q: QuaternionRef) -> f64 { q.ready(); std.web.load<f64>(q.at) }
+pub fn QuaternionRef.y(q: QuaternionRef) -> f64 { q.ready(); std.web.load<f64>(q.at+8) }
+pub fn QuaternionRef.z(q: QuaternionRef) -> f64 { q.ready(); std.web.load<f64>(q.at+16) }
+pub fn QuaternionRef.w(q: QuaternionRef) -> f64 { q.ready(); std.web.load<f64>(q.at+24) }
+pub fn QuaternionRef.setX(q: QuaternionRef, x: f64) { q.write(0, x) }
+pub fn QuaternionRef.setY(q: QuaternionRef, y: f64) { q.write(8, y) }
+pub fn QuaternionRef.setZ(q: QuaternionRef, z: f64) { q.write(16, z) }
+pub fn QuaternionRef.setW(q: QuaternionRef, w: f64) { q.write(24, w) }
+pub fn QuaternionRef.get(q: QuaternionRef) -> Quaternion { q.ready(); std.web.load<Quaternion>(q.at) }
+pub fn QuaternionRef.put(q: QuaternionRef, value: Quaternion) { let _ = q.set(value.x, value.y, value.z, value.w) }
+@inline pub fn QuaternionRef.set(q: QuaternionRef, x: f64, y: f64, z: f64, w: f64) -> QuaternionRef {
+    std.web.store<Xyzw>(q.at, Xyzw { x, y, z, w })
+    put32(q.flags, (get32(q.flags) & ~QUATERNION_OLD) | MOVED | EULER_OLD)
+    q
+}
+
+// bits says what a write makes stale.
+@derive(Copy, Eq) pub struct Matrix4Ref { priv at: u64, priv flags: u64, priv bits: u32 }
+@derive(Copy, Eq) pub struct Elements { priv at: u64, priv flags: u64, priv bits: u32 }
+pub fn Matrix4Ref.elements(m: Matrix4Ref) -> Elements { Elements { at: m.at, flags: m.flags, bits: m.bits } }
+pub fn Matrix4Ref.get(m: Matrix4Ref) -> Matrix4 { std.web.load<Matrix4>(m.at) }
+pub fn Matrix4Ref.put(m: Matrix4Ref, value: Matrix4) {
+    std.web.store<M16>(m.at, M16 { e: value.elements })
+    mark(m.flags, m.bits)
+}
+@inline(always) pub fn Elements.at(e: Elements, index: u64) -> f64 { assert index < 16; std.web.load<f64>(e.at+index*8) }
+pub fn Elements.setAt(e: Elements, index: u64, value: f64) {
+    assert index < 16
+    std.web.store<f64>(e.at+index*8, value)
+    mark(e.flags, e.bits)
+}
+pub fn Elements.length(e: Elements) -> u64 { 16 }
+
+@derive(Copy, Eq) pub struct ColorRef { priv at: u64 }
+pub fn ColorRef.r(c: ColorRef) -> f64 { std.web.load<f64>(c.at) }
+pub fn ColorRef.g(c: ColorRef) -> f64 { std.web.load<f64>(c.at+8) }
+pub fn ColorRef.b(c: ColorRef) -> f64 { std.web.load<f64>(c.at+16) }
+pub fn ColorRef.setR(c: ColorRef, r: f64) { std.web.store<f64>(c.at, r) }
+pub fn ColorRef.setG(c: ColorRef, g: f64) { std.web.store<f64>(c.at+8, g) }
+pub fn ColorRef.setB(c: ColorRef, b: f64) { std.web.store<f64>(c.at+16, b) }
+pub fn ColorRef.get(c: ColorRef) -> Color { Color { r: c.r(), g: c.g(), b: c.b() } }
+pub fn ColorRef.put(c: ColorRef, value: Color) {
+    std.web.store<Xyz>(c.at, Xyz { x: value.r, y: value.g, z: value.b })
+}
+
+// The value of an r188 property that can be null. Null here is the trap use_after_free, as a TypeError is in r188.
+pub fn present<T>(move value: Option<T>) -> T {
+    match move value {
+        .Some(found) => found,
+        .None => {
+            std.web.stale()
+            present<T>(.None)
+        }
+    }
+}

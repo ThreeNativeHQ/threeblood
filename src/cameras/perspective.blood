@@ -1,52 +1,69 @@
 namespace three
 
-pub fn PerspectiveCamera.new(fov: f64, aspect: f64, near: f64, far: f64) -> Object3D {
-    let camera = Object3D.new()
-    camera.isCamera = true
-    camera.fov = fov
-    camera.aspect = aspect
-    camera.near = near
-    camera.far = far
+// PART words: fov, zoom, aspect, near, far, projectionMatrix at 5, its inverse at 21, matrixWorldInverse at 37.
+priv const CAMERA_WORDS: u64 = 53
+
+pub fn PerspectiveCamera.new(fov: f64 = 50.0, aspect: f64 = 1.0, near: f64 = 0.1, far: f64 = 2000.0) -> Object3D {
+    let camera = openNode(CAMERA)
+    openCamera(camera)
+    camera.setFov(fov)
+    camera.setAspect(aspect)
+    camera.setNear(near)
+    camera.setFar(far)
     camera.updateProjectionMatrix()
     camera
 }
+priv fn openCamera(o: Object3D) {
+    let at = std.web.cells<f64>(CAMERA_WORDS)
+    for i: u64 in 0..CAMERA_WORDS { std.web.store<f64>(at+i*8, if i >= 5 && (i-5)%16%5 == 0 { 1.0 } else { 0.0 }) }
+    std.web.store<f64>(at+8, 1.0)
+    put64(cell(o, PART, 8), at)
+    setFlags(o, HOOK)
+}
+priv fn copyCamera(to: u64, from: u64) { for i: u64 in 0..CAMERA_WORDS { put64(to+i*8, get64(from+i*8)) } }
 
-pub fn Object3D.updateProjectionMatrix(mut camera: Object3D) {
-    let n = camera.near
-    let f = camera.far
-    let top = n * std.f64.tan(camera.fov * 0.008726646259971648) / camera.zoom
+pub fn Object3D.isCamera(object: Object3D) -> bool { hasState(object, CAMERA) }
+priv fn cameraValue(o: Object3D, word: u64) -> f64 { std.web.load<f64>(partOf(o, CAMERA)+word*8) }
+priv fn setCameraValue(o: Object3D, word: u64, value: f64) { std.web.store<f64>(partOf(o, CAMERA)+word*8, value) }
+pub fn Object3D.fov(camera: Object3D) -> f64 { cameraValue(camera, 0) }
+pub fn Object3D.setFov(camera: Object3D, fov: f64) { setCameraValue(camera, 0, fov) }
+pub fn Object3D.zoom(camera: Object3D) -> f64 { cameraValue(camera, 1) }
+pub fn Object3D.setZoom(camera: Object3D, zoom: f64) { setCameraValue(camera, 1, zoom) }
+pub fn Object3D.aspect(camera: Object3D) -> f64 { cameraValue(camera, 2) }
+pub fn Object3D.setAspect(camera: Object3D, aspect: f64) { setCameraValue(camera, 2, aspect) }
+pub fn Object3D.near(camera: Object3D) -> f64 { cameraValue(camera, 3) }
+pub fn Object3D.setNear(camera: Object3D, near: f64) { setCameraValue(camera, 3, near) }
+pub fn Object3D.far(camera: Object3D) -> f64 { cameraValue(camera, 4) }
+pub fn Object3D.setFar(camera: Object3D, far: f64) { setCameraValue(camera, 4, far) }
+priv fn cameraMatrix(o: Object3D, word: u64) -> Matrix4Ref { Matrix4Ref { at: partOf(o, CAMERA)+word*8, flags: 0, bits: 0 } }
+pub fn Object3D.projectionMatrix(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 5) }
+pub fn Object3D.projectionMatrixInverse(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 21) }
+pub fn Object3D.matrixWorldInverse(camera: Object3D) -> Matrix4Ref { cameraMatrix(camera, 37) }
+
+pub fn Object3D.updateProjectionMatrix(camera: Object3D) {
+    let n = camera.near()
+    let f = camera.far()
+    let top = n * std.f64.tan(camera.fov() * 0.008726646259971648) / camera.zoom()
     let depth = f - n
-    camera.projectionMatrix.elements = [
-        n / (top * camera.aspect),0.0,0.0,0.0,
+    let m = Matrix4 { elements: [
+        n / (top * camera.aspect()),0.0,0.0,0.0,
         0.0,n / top,0.0,0.0,
         0.0,0.0,-(f + n) / depth,-1.0,
         0.0,0.0,-2.0 * f * n / depth,0.0
-    ]
-    camera.projectionMatrixInverse = camera.projectionMatrix.clone()
-    let _ = camera.projectionMatrixInverse.invert()
+    ] }
+    camera.projectionMatrix().put(m)
+    m.invert()
+    camera.projectionMatrixInverse().put(m)
 }
 
-pub fn Object3D.updateView(mut camera: Object3D) {
+// The world update calls this for each camera. world and part are addresses in the store.
+priv fn updateView(world: u64, part: u64) {
+    let m = std.web.load<Matrix4>(world)
     let position = Vector3 {}
     let quaternion = Quaternion {}
     let scale = Vector3 {}
-    camera.matrixWorld.decompose(mut position, mut quaternion, mut scale)
-    if scale.x == 1.0 && scale.y == 1.0 && scale.z == 1.0 {
-        camera.matrixWorldInverse = camera.matrixWorld.clone()
-    } else {
-        camera.matrixWorldInverse.compose(position, quaternion, Vector3.new(1.0, 1.0, 1.0))
-    }
-    let _ = camera.matrixWorldInverse.invert()
-}
-
-// Cameras and lights look down -z, other objects +z, as in r188. Assumes the parent has no
-// rotation: the node's position is taken as its world position.
-pub fn Object3D.lookAt(mut node: Object3D, x: f64, y: f64, z: f64) {
-    let target = Vector3.new(x, y, z)
-    let up = Vector3.new(0.0, 1.0, 0.0)
-    let m = Matrix4.new()
-    if node.isCamera || node.light is .Some(_) { m.lookAt(node.position, target, up) }
-    else { m.lookAt(target, node.position, up) }
-    node.quaternion.setFromRotationMatrix(m)
-    let _ = node.rotation.setFromQuaternion(node.quaternion)
+    m.decompose(mut position, mut quaternion, mut scale)
+    if scale.x != 1.0 || scale.y != 1.0 || scale.z != 1.0 { m.compose(position, quaternion, Vector3.new(1.0, 1.0, 1.0)) }
+    m.invert()
+    std.web.store<M16>(part+37*8, M16 { e: m.elements })
 }

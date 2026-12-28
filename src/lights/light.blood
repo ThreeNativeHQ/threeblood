@@ -1,40 +1,65 @@
 namespace three
 
-pub struct Light {
-    color: Color = Color {}
-    intensity: f64 = 1.0
-    isAmbientLight: bool = false
-    isDirectionalLight: bool = false
-    // World position the light looks at. three.js uses an Object3D here.
-    target: Vector3 = Vector3 {}
-    shadow: LightShadow = LightShadow {}
-}
-
-pub struct LightShadow {
-    mapSize: u32 = 512
-    bias: f64 = 0.0
-    normalBias: f64 = 0.0
-    shadowNode: Option<CSMShadowNode> = .None
-}
+// PART words: 0 color, 3 intensity, 4 target, 6 mapSize, 7 bias, 8 normalBias, 9 shadowNode.
+priv const LIGHT_WORDS: u64 = 10
 
 // Cascaded shadow maps with custom splits. breaks holds each far edge as a fraction of maxFar.
 pub struct CSMShadowNode { breaks: Vec<f64>, maxFar: f64 = 100000.0, lightMargin: f64 = 200.0 }
 
-pub fn AmbientLight.new(color: u32, intensity: f64) -> Object3D {
-    let object = Object3D.new()
-    let light = Light { intensity, isAmbientLight: true }
-    light.color.setHex(color)
-    object.light = .Some(Box.new(light))
-    object
+pub fn AmbientLight.new(color: u32 = 0xffffff, intensity: f64 = 1.0) -> Object3D { newLight(AMBIENT, color, intensity) }
+pub fn DirectionalLight.new(color: u32 = 0xffffff, intensity: f64 = 1.0) -> Object3D {
+    let light = newLight(DIRECTIONAL, color, intensity)
+    // r188 DirectionalLight starts at Object3D.DEFAULT_UP.
+    light.position().set(0.0, 1.0, 0.0)
+    light.updateMatrix()
+    light.setTarget(Object3D.new())
+    light
+}
+priv fn newLight(kind: u32, color: u32, intensity: f64) -> Object3D {
+    let light = openNode(kind)
+    openLight(light)
+    let value = Color {}
+    value.setHex(color)
+    light.color().put(value)
+    light.setIntensity(intensity)
+    light
+}
+priv fn openLight(o: Object3D) {
+    let at = std.web.cells<u64>(LIGHT_WORDS)
+    for i: u64 in 0..LIGHT_WORDS { put64(at+i*8, 0) }
+    put64(at+48, 512)
+    put64(cell(o, PART, 8), at)
+}
+priv fn shadowNodeAt(part: u64) -> std.web.Ref<CSMShadowNode> { std.web.Ref.from_id<CSMShadowNode>(get64(part+72)) }
+priv fn dropLight(part: u64) {
+    if get64(part+72) != 0 { shadowNodeAt(part).free() }
+    std.web.drop(part)
+}
+priv fn copyLight(to: u64, from: u64) {
+    if get64(to+72) != 0 { shadowNodeAt(to).free() }
+    for i: u64 in 0..LIGHT_WORDS { put64(to+i*8, get64(from+i*8)) }
+    if get64(from+32) != 0 { std.web.store<Object3D>(to+32, std.web.load<Object3D>(from+32).duplicate()) }
+    if get64(from+72) != 0 { put64(to+72, std.web.Ref.new(shadowNodeAt(from).edit { node => node.clone() }).id()) }
 }
 
-pub fn DirectionalLight.new(color: u32, intensity: f64) -> Object3D {
-    let object = Object3D.new()
-    let light = Light { intensity, isDirectionalLight: true }
-    light.color.setHex(color)
-    object.light = .Some(Box.new(light))
-    // r188 DirectionalLight starts at Object3D.DEFAULT_UP.
-    object.position.set(0.0, 1.0, 0.0)
-    object.updateMatrix()
-    object
+pub fn Object3D.isLight(object: Object3D) -> bool { hasState(object, AMBIENT | DIRECTIONAL) }
+pub fn Object3D.isAmbientLight(object: Object3D) -> bool { hasState(object, AMBIENT) }
+pub fn Object3D.isDirectionalLight(object: Object3D) -> bool { hasState(object, DIRECTIONAL) }
+pub fn Object3D.color(light: Object3D) -> ColorRef { ColorRef { at: partOf(light, AMBIENT | DIRECTIONAL) } }
+pub fn Object3D.intensity(light: Object3D) -> f64 { std.web.load<f64>(partOf(light, AMBIENT | DIRECTIONAL)+24) }
+pub fn Object3D.setIntensity(light: Object3D, intensity: f64) { std.web.store<f64>(partOf(light, AMBIENT | DIRECTIONAL)+24, intensity) }
+pub fn Object3D.target(light: Object3D) -> Object3D { std.web.load<Object3D>(partOf(light, DIRECTIONAL)+32) }
+pub fn Object3D.setTarget(light: Object3D, target: Object3D) { std.web.store<Object3D>(partOf(light, DIRECTIONAL)+32, target) }
+
+@derive(Copy, Eq) pub struct LightShadow { priv at: u64 }
+pub fn Object3D.shadow(light: Object3D) -> LightShadow { LightShadow { at: partOf(light, DIRECTIONAL) } }
+pub fn LightShadow.mapSize(shadow: LightShadow) -> u32 { get64(shadow.at+48).to_u32() }
+pub fn LightShadow.setMapSize(shadow: LightShadow, mapSize: u32) { put64(shadow.at+48, mapSize.to_u64()) }
+pub fn LightShadow.bias(shadow: LightShadow) -> f64 { std.web.load<f64>(shadow.at+56) }
+pub fn LightShadow.setBias(shadow: LightShadow, bias: f64) { std.web.store<f64>(shadow.at+56, bias) }
+pub fn LightShadow.normalBias(shadow: LightShadow) -> f64 { std.web.load<f64>(shadow.at+64) }
+pub fn LightShadow.setNormalBias(shadow: LightShadow, normalBias: f64) { std.web.store<f64>(shadow.at+64, normalBias) }
+pub fn LightShadow.setShadowNode(shadow: LightShadow, shadowNode: Option<CSMShadowNode>) {
+    if get64(shadow.at+72) != 0 { shadowNodeAt(shadow.at).free() }
+    put64(shadow.at+72, if shadowNode is .Some(node) { std.web.Ref.new(node.clone()).id() } else { 0u64 })
 }
