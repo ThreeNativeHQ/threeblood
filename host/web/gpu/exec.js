@@ -284,9 +284,9 @@ export function executor(device, canvas, memory, push, show,
       commands().copyBufferToBuffer(source, offset, buffer, 0, size)
       reads.push({ id, source, buffer, size, target })
     },
-    40() { if (!skip) pass.beginOcclusionQuery(u()) },
-    41() { if (!skip) pass.endOcclusionQuery() },
-    42() {
+    66() { if (!skip) pass.beginOcclusionQuery(u()) },
+    67() { if (!skip) pass.endOcclusionQuery() },
+    68() {
       const set = get(u()), first = u(), count = u(), buffer = get(u()), offset = u()
       if (set instanceof GPUQuerySet) commands().resolveQuerySet(set, first, count, buffer, offset)
     }

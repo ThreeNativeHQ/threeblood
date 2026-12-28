@@ -849,7 +849,7 @@ impl Exec {
         let mut at = 0;
         while at < words.len() {
             let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
-            if !(16..=42).contains(&code) || next == at || next > words.len() {
+            if !matches!(code, 16..=39 | 66..=68) || next == at || next > words.len() {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let w = &mut Words { words: &words[..next], at: at + 1 };
@@ -937,8 +937,8 @@ impl Exec {
                 })?;
             }
             20 => *pass = Pass::None,
-            21..=34 | 40 | 41 => self.in_pass(code, w, pass, *broken)?,
-            42 => {
+            21..=34 | 66 | 67 => self.in_pass(code, w, pass, *broken)?,
+            68 => {
                 let (set, first, count, to, offset) = (w.u()?, w.u()?, w.u()?, w.u()?, w.u()? as u64);
                 let stamps = self.record(|exec, encoder| {
                     let Some(set) = exec.queries(set)? else { return Ok(false) };
@@ -994,8 +994,8 @@ impl Exec {
             }
             (Pass::Render(pass), 31) => pass.draw_indirect(self.buffer(w.u()?)?, w.u()? as u64),
             (Pass::Render(pass), 32) => pass.draw_indexed_indirect(self.buffer(w.u()?)?, w.u()? as u64),
-            (Pass::Render(pass), 40) => pass.begin_occlusion_query(w.u()?),
-            (Pass::Render(pass), 41) => pass.end_occlusion_query(),
+            (Pass::Render(pass), 66) => pass.begin_occlusion_query(w.u()?),
+            (Pass::Render(pass), 67) => pass.end_occlusion_query(),
             (Pass::Compute(pass), 33) => pass.dispatch_workgroups_indirect(self.buffer(w.u()?)?, w.u()? as u64),
             (Pass::Compute(pass), 34) => pass.dispatch_workgroups(w.u()?, w.u()?, w.u()?),
             _ => return Err(format!("GPU command {code} is not valid here").into()),
@@ -1192,8 +1192,8 @@ mod tests {
         }
         let commands = [
             18 << 8 | 18, 0, 0, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 5, 4, 0, // a pass with both sets
-            2 << 8 | 40, 0, 1 << 8 | 41, 1 << 8 | 20, // an empty query
-            6 << 8 | 42, 4, 0, 2, 6, 0, 6 << 8 | 42, 5, 0, 1, 6, 256, // resolve
+            2 << 8 | 66, 0, 1 << 8 | 67, 1 << 8 | 20, // an empty query
+            6 << 8 | 68, 4, 0, 2, 6, 0, 6 << 8 | 68, 5, 0, 1, 6, 256, // resolve
             6 << 8 | 39, 6, 0, 16, to as u32, (to >> 32) as u32, // read
             6 << 8 | 39, 6, 256, 8, (to + 16) as u32, ((to + 16) >> 32) as u32,
         ];
