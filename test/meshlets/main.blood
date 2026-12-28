@@ -1,0 +1,126 @@
+// The scene and the API values of test/meshlets.mjs: many instances of one material drawn by
+// MeshletDrawingPipeline, and the values of both pipelines. The r188 side is in that file.
+namespace meshlets_test
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, pipeline: three.MeshletDrawingPipeline, frames: u32 = 0 }
+
+fn openScene() -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(64.0, 48.0)
+    renderer.setClearColor(0x204060, 1.0)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 64.0/48.0, 0.1, 60.0)
+    camera.position.set(0.0, 1.5, 9.0)
+    camera.lookAt(0.0, 0.0, 0.0)
+    let sun = three.DirectionalLight.new(0xffffff, 3.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    scene.add(sun)
+    scene.add(three.AmbientLight.new(0x8090a0, 0.6))
+    let material = three.MeshStandardMaterial.new(.{ color: 0xff8040, roughness: 0.5, side: three.DoubleSide })
+    let geometry = three.SphereGeometry.new(0.55, 6.0, 4.0)
+    for i: u64 in 0..96 {
+        let mesh = three.Mesh.new(geometry, material)
+        let ix = (i % 12).to_f64()
+        let iy = ((i / 12) % 8).to_f64()
+        mesh.position.set((ix-5.5)*1.3, (iy-3.5)*1.3, -(i / 96).to_f64()*2.0-(ix % 2.0)*0.5)
+        mesh.rotation.set(0.3, i.to_f64()*0.31, 0.2)
+        scene.add(mesh)
+    }
+    let pipeline = three.MeshletDrawingPipeline.new(.{ lodThreshold: 0.0, occlusionCulling: false })
+    renderer.setDrawingPipeline(pipeline)
+    App { renderer, scene, camera, pipeline }
+}
+pub fn step(mut a: App) {
+    a.frames += 1
+    a.renderer.render(a.scene, a.camera)
+}
+@export("make")
+pub fn openApp(kind: u32) -> u64 { let _ = kind; std.web.Ref.id(std.web.Ref.new(openScene())) }
+@export("step")
+pub fn stepApp(app: u64, mut out: [u32]) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } } }
+// The five numbers of pipeline.info: the clusters, the triangles, the transition clusters, the impostors and the bits
+// of the f32 lod bias.
+@export("info")
+pub fn infoApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => {
+        let i = a.pipeline.info()
+        out[0] = i.clusters
+        out[1] = i.triangles
+        out[2] = i.transitionClusters
+        out[3] = i.impostors
+        out[4] = i.lodBias.to_f32().to_bits()
+        5
+    } } }
+}
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => {
+        let _ = a
+        out[0] = 0
+        0
+    } } }
+}
+// The values of both pipelines, one f64 each: the defaults, a parameters struct, the setters and the visibility
+// buffer pipeline. The r188 side reads the same list from its own classes.
+@export("api")
+pub fn apiApp(outPtr: u64, cap: u32) -> u32 {
+    let _ = cap
+    provide { std.Unsafe } {
+        let at = outPtr
+        let n: u32 = 0
+        let d = three.MeshletDrawingPipeline.new()
+        std.web.store<f64>(at+n.to_u64()*8, if d.isMeshletDrawingPipeline() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.lodThreshold()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.lodTransition()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.transitionScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.shadowLodThreshold()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.minScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.coarseScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if d.debug() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if d.occlusionCulling() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if d.depthPrepass() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.impostorTransition()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if d.dag() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, d.maxInstances().to_f64()); n = n+1
+        let i = d.info()
+        std.web.store<f64>(at+n.to_u64()*8, i.clusters.to_f64()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, i.triangles.to_f64()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, i.transitionClusters.to_f64()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, i.impostors.to_f64()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, i.lodBias); n = n+1
+        let c = three.MeshletDrawingPipeline.new(.{ lodThreshold: 2.5, lodTransition: 0.4, transitionScreenRadius: 12.0, shadowLodThreshold: 3.0,
+            minScreenRadius: 1.5, coarseScreenRadius: 4.0, debug: true, occlusionCulling: false, depthPrepass: true, impostorTransition: 0.5, dag: true })
+        std.web.store<f64>(at+n.to_u64()*8, c.lodThreshold()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.lodTransition()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.transitionScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.shadowLodThreshold()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.minScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.coarseScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.debug() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.occlusionCulling() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.depthPrepass() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.impostorTransition()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.dag() { 1.0 } else { 0.0 }); n = n+1
+        c.setLodThreshold(7.5); c.setLodTransition(0.2); c.setTransitionScreenRadius(6.0); c.setShadowLodThreshold(1.5)
+        c.setMinScreenRadius(0.5); c.setCoarseScreenRadius(2.0); c.setDebug(false); c.setOcclusionCulling(true)
+        c.setDepthPrepass(false); c.setImpostorTransition(0.75); c.setDag(false)
+        std.web.store<f64>(at+n.to_u64()*8, c.lodThreshold()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.lodTransition()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.transitionScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.shadowLodThreshold()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.minScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.coarseScreenRadius()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.debug() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.occlusionCulling() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.depthPrepass() { 1.0 } else { 0.0 }); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, c.impostorTransition()); n = n+1
+        std.web.store<f64>(at+n.to_u64()*8, if c.dag() { 1.0 } else { 0.0 }); n = n+1
+        let v = three.VisibilityBufferDrawingPipeline.new()
+        std.web.store<f64>(at+n.to_u64()*8, v.maxRasterSize()); n = n+1
+        let w = three.VisibilityBufferDrawingPipeline.new(.{ lodThreshold: 2.0, lodTransition: 0.3, transitionScreenRadius: 9.0, shadowLodThreshold: 2.5, maxRasterSize: 4.0, debug: true, occlusionCulling: false, dag: true })
+        std.web.store<f64>(at+n.to_u64()*8, w.maxRasterSize()); n = n+1
+        w.setMaxRasterSize(16.0)
+        std.web.store<f64>(at+n.to_u64()*8, w.maxRasterSize()); n = n+1
+        n
+    }
+}
