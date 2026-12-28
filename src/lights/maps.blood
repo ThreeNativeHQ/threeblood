@@ -19,7 +19,8 @@ priv const QUIET: u32 = 60
     // The shadow that drew it, and the records of its cameras. They stay when that shadow stops to update.
     shadow: LightShadow = LightShadow { at: 0, generation: 0 }
     part: u32 = 0
-    vsm: bool = false
+    // How the shaders read it.
+    mode: u32 = 0
     // True when it has only the casters that the camera could see.
     cut: bool = false
     size: [u32; 2] = [0, 0]
@@ -174,13 +175,18 @@ priv fn ShadowMaps.layerOf(m: ShadowMaps, shadow: LightShadow, part: u32) -> u64
     at
 }
 // True when the shadow draws nothing: it does not update, and its map has a picture.
-fn ShadowMaps.keeps(m: ShadowMaps, shadow: LightShadow, part: u32, vsm: bool) -> bool {
+fn ShadowMaps.keeps(m: ShadowMaps, shadow: LightShadow, part: u32, mode: u32) -> bool {
     if shadow.autoUpdate() || shadow.needsUpdate() { return false }
     let at = m.layerOf(shadow, part)
-    at < m.layers.len() && m.layers[at].vsm == vsm && !m.layers[at].cut
+    at < m.layers.len() && m.layers[at].mode == mode && !m.layers[at].cut
 }
 // The layer of a shadow camera: the one that it holds, or the first free one.
 fn ShadowMaps.takeLayer(mut m: ShadowMaps, shadow: LightShadow, part: u32) -> u32 {
+    // After a dispose() the maps are new.
+    if get64(shadow.at+8) == 2 {
+        for i: u64 in 0..m.layers.len() { if m.layers[i].shadow == shadow { m.layers[i].clips.clear() } }
+        put64(shadow.at+8, 1)
+    }
     let at = m.layerOf(shadow, part)
     if at == m.layers.len() {
         at = 0
@@ -189,6 +195,13 @@ fn ShadowMaps.takeLayer(mut m: ShadowMaps, shadow: LightShadow, part: u32) -> u3
     if at == m.layers.len() { m.layers.push(ShadowLayer {}) }
     m.layers[at].busy = true
     at.to_u32()
+}
+// Each render call of a frame has its own layers, so the maps stay for the next frame. After this many the calls share them.
+priv const SHARED_LAYERS: u64 = 32
+fn GpuCache.shareShadows(mut c: GpuCache) {
+    if c.shadows.layers.len() < SHARED_LAYERS { return }
+    for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i].busy = false }
+    c.shadows.blur.used = 0
 }
 // ponytail: the maps grow and keep the largest size and layer count of the app. Shrink them when an app needs the memory.
 fn GpuCache.openShadows(mut c: GpuCache, size: u32) {

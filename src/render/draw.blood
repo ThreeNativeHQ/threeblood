@@ -123,7 +123,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
 // renderer.compile(scene, camera, targetScene) uses the lights of the target scene too.
 fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let layers = camera.layers().get()
-    scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 && hasState(node, AMBIENT | DIRECTIONAL) { f.lights.nodes.push(node) } }
+    scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 && hasState(node, AMBIENT | DIRECTIONAL) && !f.lights.nodes.contains(node) { f.lights.nodes.push(node) } }
 }
 @overflow(wrap) fn Frame.mesh(mut f: Frame, mut c: GpuCache, page: u64, i: u64, index: u32, state: u32, scope: Scope, override: Option<Material>) {
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
@@ -181,6 +181,11 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
 }
+// The sphere of an item is the one of its first geometry, so a new geometry draws in all shadow maps of this call.
+fn Frame.reshape(mut f: Frame, at: u64, edit: u32) {
+    if f.items[at].edit != edit { f.items[at].flags &= ~I_CULLED }
+    f.items[at].edit = edit
+}
 // Takes the geometry that the callbacks left in a caster that the picture does not draw.
 fn Frame.renewCaster(mut f: Frame, mut c: GpuCache, at: u64, call: u32) {
     let node = nodeAt(f.items[at].index)
@@ -191,7 +196,7 @@ fn Frame.renewCaster(mut f: Frame, mut c: GpuCache, at: u64, call: u32) {
     c.ready(memo.batch)
     f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
     f.items[at].batch = memo.batch
-    f.items[at].edit = c.geometries[g].edit
+    f.reshape(at, c.geometries[g].edit)
 }
 // The batch and the material number of a mesh. `g` is the place of its geometry in the cache.
 @inline fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32) -> Memo {

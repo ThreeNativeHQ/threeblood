@@ -11,7 +11,8 @@ export const TYPES = ['pcf', 'basic', 'vsm', 'pcf soft']
 const NESTED = 61
 // What the lists above do not have: settings that change alone, and mixes of maps.
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
-  73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback' }
+  73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
+  79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -57,7 +58,7 @@ export async function pictures(page, root) {
   const failures = []
   for (const kind of kinds) {
     const name = MORE[kind] ?? (kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`)
-    const { shares, draws, live, errors, images } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
+    const { shares, draws, live, errors, images, largest } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
     // Within 2 levels for the lights, and within 8 levels for the shadows.
     // Case 72 differs by few pixels when the frozen map misses a caster.
     const limit = kind === 72 ? 0.9999 : kind < 20 || kind >= 60 ? 0.999 : 0.99
@@ -76,7 +77,9 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (![NESTED, ...FREEZES, 78].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (![NESTED, ...FREEZES, 78, 79, 84].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    // Seven layers of 1024 texels, not of three faces side by side.
+    if (kind === 81 && largest > 30e6) failures.push(`${name}: a texture with ${largest} bytes`)
     // The second frame with the same moving caster copies the casters that stay.
     if (kind >= 20 && kind < 60 && kind % 10 !== 8 && draws[3] > draws[2] / 2) failures.push(`${name}: one moving caster draws ${draws[3]} casters`)
     if (kind === 23 && draws[8] <= 6) failures.push(`${name}: a new type of shadow map keeps the casters of the old one`)
@@ -110,6 +113,10 @@ async function setup(freezes) {
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   let errors = []
   device.onuncapturederror = event => errors.push(event.error.message)
+  // The bytes of the largest depth texture.
+  let largest = 0
+  const create = device.createTexture
+  device.createTexture = function (d) { const [w, h = 1, n = 1] = d.size.width ? [d.size.width, d.size.height, d.size.depthOrArrayLayers] : d.size; if (d.format === 'depth32float') largest = Math.max(largest, w * h * n * 4); return create.call(this, d) }
   // Counts what goes into the passes without a color.
   let drawn = 0
   const depth = new WeakSet(), begin = GPUCommandEncoder.prototype.beginRenderPass
@@ -169,9 +176,12 @@ async function setup(freezes) {
         many.castShadow = true
         many.frustumCulled = false
       }
+      if (kind === 80) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
+      if (kind === 81) add(cast(point(), 1024))
+      if (kind === 82) return add(cast(point(), 256))
       if (kind === 77) add(box(cast(at(new THREE.DirectionalLight(0xaaccff, 2), -4, 7, 2), 512), 8))
-      if (kind === 70 || kind === 72 || kind === 74) {
-        l = add(cast(directional(), 512))
+      if (kind === 70 || kind === 72 || kind === 74 || kind === 83) {
+        l = add(cast(directional(), kind === 83 ? 128 : 512))
         if (kind === 70) l.shadow.camera.layers.enable(1)
         l.shadow.shadowNode = new CSMShadowNode(l, { cascades: 3, maxFar: 30, mode: 'custom', lightMargin: 20, customSplitsCallback: (n, near, far, target) => target.push(0.15, 0.4, 1) })
         return l
@@ -282,6 +292,8 @@ async function setup(freezes) {
     const light = lights(kind, scene)
     if (kind === 75) floor.material.transparent = true
     if (kind === 78) mover.position.set(3.2, 5.6, 2.4)
+    if (kind === 84) mover.position.set(-16, 5.6, 2.4)
+    if (kind === 80) { mover.layers.set(1); camera.layers.enable(1) }
     if (kind === 72) camera.lookAt(8, 0.5, 0)
     let frames = 0
     return {
@@ -318,8 +330,24 @@ async function setup(freezes) {
             if (frames === 4) { mover.position.x = 1.4; light.shadow.needsUpdate = true }
             if (frames === 5) added.castShadow = true
           }
-          if (kind === 78 && frames === 2) for (const node of scene.children) if (node.isMesh) node.onBeforeRender = () => {
-            if (mover.name === '') { mover.name = 'new'; mover.geometry = new THREE.BoxGeometry(2.4, 0.3, 0.3) }
+          if (kind === 79) {
+            if (frames === 2) light.shadow.autoUpdate = false
+            if (frames === 3) light.castShadow = false
+            if (frames === 4) { light.castShadow = true; mover.position.x = 1.4 }
+            if (frames === 5) mover.position.x = 2
+            if (frames === 6) renderer.shadowMap.type = THREE.BasicShadowMap
+            if (frames === 7) mover.position.x = 0.4
+            if (frames === 8) renderer.shadowMap.type = THREE.VSMShadowMap
+          }
+          if (kind === 80 && frames === 4) for (const i of [0, 1]) light.shadow.getCamera(i).layers.enable(1)
+          if (kind === 81) {
+            if (frames === 2) { added.shadow.autoUpdate = false; mover.position.x = 1.4 }
+            if (frames === 4) scene.add(cast(at(new THREE.SpotLight(0xffffff, 40, 20, 0.4, 0.2), 5, 6, 0), 3072))
+            if (frames === 5) added.shadow.needsUpdate = true
+          }
+          if (kind === 82 && frames === 2) light.shadow.autoUpdate = false
+          if ((kind === 78 || kind === 84) && frames === 2) for (const node of scene.children) if (node.isMesh) node.onBeforeRender = () => {
+            if (mover.name === '') { mover.name = 'new'; mover.geometry = new THREE.BoxGeometry(2.4, 0.3, 0.3); if (kind === 84) mover.geometry.translate(19.2, 0, 0) }
           }
           frames++
           return renderer.render(scene, camera)
@@ -413,10 +441,13 @@ async function setup(freezes) {
     const app = e.make(kind), theirs = await open(kind)
     kept = []
     const shares = [], draws = [], images = keep ? [] : null
+    largest = 0
+    let early = 0
     for (let i = 0; i < frames; i++) {
       drawn = 0
       await send('step', app)
       draws.push(drawn)
+      if (i === 3) early = largest
       const a = read(canvas, images)
       // r188 updates a shadow one time for each animation frame, and its own loop counts them.
       theirs.renderer._animation.updateFrame()
@@ -436,6 +467,6 @@ async function setup(freezes) {
     const live = exec.live()
     exec.dispose()
     await theirs.renderer.dispose()
-    return { shares, draws, live, errors, images }
+    return { shares, draws, live, errors, images, largest: early }
   }
 }
