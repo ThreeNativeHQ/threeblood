@@ -116,7 +116,7 @@ function traceList(hits) {
   for (const h of hits) hitTrace(h)
 }
 
-// A small GLB: an unskinned bent quad named Panel, a skinned quad named Skin on two bones, one material.
+// A small GLB: an unskinned bent quad named Panel, a skinned quad named Skin on two bones, and a double-sided material on Panel.
 function glbFixture() {
   const chunks = []
   let length = 0
@@ -164,6 +164,7 @@ function glbFixture() {
     [[0.2, 0.1, 0.96], [-0.15, 0.05, 0.98], [0.1, 0.2, 0.97], [-0.1, -0.15, 0.98]],
     [0.125, 0.25, 0.9, 0.3, 0.85, 0.8, 0.1, 0.75],
     [0, 1, 2, 0, 2, 3])
+  panel.material = 1
   const skin = mesh(
     [-0.6, 0.3, 0.1, 0.5, 0.25, -0.05, 0.55, 1.15, 0.12, -0.55, 1.2, 0.0],
     [[0.1, 0.2, 0.97], [-0.2, 0.1, 0.97], [0.05, 0.1, 0.99], [-0.1, 0.15, 0.98]],
@@ -190,7 +191,8 @@ function glbFixture() {
     ],
     meshes: [{ name: 'PanelMesh', primitives: [panel] }, { name: 'SkinMesh', primitives: [skin] }],
     skins: [{ name: 'Rig', joints: [2, 3], inverseBindMatrices: inverses }],
-    materials: [{ name: 'Mat', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.5, 0.3, 1.0], metallicFactor: 0.0, roughnessFactor: 0.75 } }],
+    materials: [{ name: 'Mat', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.5, 0.3, 1.0], metallicFactor: 0.0, roughnessFactor: 0.75 } },
+      { name: 'Both', doubleSided: true }],
     buffers: [{ byteLength: bin.length }],
     bufferViews: views,
     accessors
@@ -375,6 +377,23 @@ const programs = {
       const empty = new ArrayCamera()
       number(empty.cameras.length)
       text(empty.type)
+      // A clone has its own empty list. copy() leaves the list, the flag, the viewport and reversed depth alone.
+      const clone = camera.clone()
+      number(clone.cameras.length)
+      flag(clone.isArrayCamera)
+      flag(clone.perCameraFrustumCulled)
+      clone.cameras = [right]
+      number(camera.cameras.length)
+      const kept = new ArrayCamera([right])
+      kept.viewport = new Vector4(1, 2, 3, 4)
+      kept.perCameraFrustumCulled = true
+      kept.copy(empty)
+      number(kept.cameras.length)
+      flag(kept.cameras[0] === right)
+      flag(kept.perCameraFrustumCulled)
+      number(kept.viewport.z)
+      kept.cameras = [left, right]
+      number(empty.cameras.length)
     }
     {
       const camera = new CubeCamera(d[11], d[12], 1234)
@@ -681,6 +700,8 @@ const programs = {
         panelOrigins[j * 3 + 2] = new Vector3(0.2666667, -0.1666667, j === 0 ? 2.0 : -2.0).applyMatrix4(panelWorld).z
       }
       const panelExpected = [[1, 0], [0, 1], [1, 1]]
+      // First the side that the loader set.
+      castSide(panel, panelMaterial, panelOrigins, panelTargets, 2, panelMaterial.side, 'loaded', [1, 1])
       for (let i = 0; i < 3; i++) castSide(panel, panelMaterial, panelOrigins, panelTargets, 2, sides[i], 'panel', panelExpected[i])
 
       const instanceMaterial = new MeshBasicMaterial()
@@ -1166,5 +1187,10 @@ pub fn resize(mut app: App, width: f64, height: f64) {
     assert(Math.abs(clockDelta - 0.08) < 1e-6, `Clock started at startup advanced by ${clockDelta}`)
   } finally { rmSync(gameDir, { recursive: true, force: true }) }
 }
+
+e.cycle(100n)
+const warmed = e.memory.buffer.byteLength
+e.cycle(20000n)
+assert.equal(e.memory.buffer.byteLength, warmed, 'Memory after 20,000 disposed array cameras')
 
 console.log(total, 'camera, raycast, frustum, frame and time values matched r188')
