@@ -4,7 +4,7 @@ namespace three
 
 // ---------- store ----------
 // std.web.root(2) is the material store: 0 page table (1024 pointers), 8 rows used, 16 next id.
-// A page holds 32 rows in columns: kind, id, version, flags, one matExtra record and the values.
+// A page holds 32 rows in columns: kind, id, version, flags, one side record and the values.
 // A material is never freed: r188 dispose() leaves it usable, so a handle stays valid for its life.
 priv const MAT_PAGE: u64 = 32
 priv const MAT_SHIFT: u32 = 5
@@ -199,6 +199,7 @@ pub fn Material.none() -> Material { Material { row: MAT_NO_ROW } }
     page + column + (m.row & (MAT_PAGE - 1)) * size
 }
 @inline(always) @overflow(wrap) priv fn matKindOf(m: Material) -> u32 { get32(matCell(m, MAT_KIND, 4)) }
+@inline(always) @overflow(wrap) priv fn matRowOf(m: Material) -> u64 { m.row }
 @inline(always) @overflow(wrap) priv fn matBumpVersion(m: Material) {
     let at = matCell(m, MAT_VERSION, 4)
     put32(at, get32(at) + 1)
@@ -263,13 +264,14 @@ priv fn matKindName(kind: u32) -> str {
     if kind == K_MATERIAL { return "Material" }
     "Material"
 }
-priv fn matIsNode(kind: u32) -> bool { kind >= K_NODE_MATERIAL }
+priv fn matIsNode(kind: u32) -> bool { kind == K_NODE_MATERIAL || kind == K_MESH_BASIC_NODE_MATERIAL || kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHONG_NODE_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_LAMBERT_NODE_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL || kind == K_SHADOW_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL || kind == K_VOLUME_NODE_MATERIAL }
 priv fn matIsPhysical(kind: u32) -> bool { kind == K_MESH_PHYSICAL_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL }
 
 // r188 Material's boolean defaults, with the classes that differ.
 priv fn matDefaultFlags(kind: u32) -> u64 {
 
-    if kind == K_MATERIAL || kind == K_NODE_MATERIAL || kind == K_MESH_BASIC_MATERIAL || kind == K_MESH_BASIC_NODE_MATERIAL || kind == K_MESH_STANDARD_MATERIAL || kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHONG_MATERIAL || kind == K_MESH_PHONG_NODE_MATERIAL || kind == K_MESH_PHYSICAL_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_LAMBERT_MATERIAL || kind == K_MESH_LAMBERT_NODE_MATERIAL || kind == K_MESH_TOON_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL || kind == K_MESH_NORMAL_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL || kind == K_MESH_MATCAP_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL || kind == K_MESH_DEPTH_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_DEPTH_TEST | FLAG_DEPTH_WRITE | FLAG_FOG | FLAG_TONE_MAPPED | FLAG_VISIBLE }
+    if kind == K_MATERIAL || kind == K_MESH_NORMAL_MATERIAL || kind == K_MESH_DEPTH_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_DEPTH_TEST | FLAG_DEPTH_WRITE | FLAG_TONE_MAPPED | FLAG_VISIBLE }
+    if kind == K_NODE_MATERIAL || kind == K_MESH_BASIC_MATERIAL || kind == K_MESH_BASIC_NODE_MATERIAL || kind == K_MESH_STANDARD_MATERIAL || kind == K_MESH_STANDARD_NODE_MATERIAL || kind == K_MESH_PHONG_MATERIAL || kind == K_MESH_PHONG_NODE_MATERIAL || kind == K_MESH_PHYSICAL_MATERIAL || kind == K_MESH_PHYSICAL_NODE_MATERIAL || kind == K_MESH_LAMBERT_MATERIAL || kind == K_MESH_LAMBERT_NODE_MATERIAL || kind == K_MESH_TOON_MATERIAL || kind == K_MESH_TOON_NODE_MATERIAL || kind == K_MESH_NORMAL_NODE_MATERIAL || kind == K_MESH_MATCAP_MATERIAL || kind == K_MESH_MATCAP_NODE_MATERIAL || kind == K_MESH_SSS_NODE_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_DEPTH_TEST | FLAG_DEPTH_WRITE | FLAG_FOG | FLAG_TONE_MAPPED | FLAG_VISIBLE }
     if kind == K_SHADOW_MATERIAL || kind == K_SHADOW_NODE_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_DEPTH_TEST | FLAG_DEPTH_WRITE | FLAG_FOG | FLAG_TONE_MAPPED | FLAG_TRANSPARENT | FLAG_VISIBLE }
     if kind == K_VOLUME_NODE_MATERIAL { return 0u64 | FLAG_ALLOW_OVERRIDE | FLAG_COLOR_WRITE | FLAG_FOG | FLAG_PREMULTIPLIED_ALPHA | FLAG_TONE_MAPPED | FLAG_TRANSPARENT | FLAG_VISIBLE }
     0
@@ -280,44 +282,73 @@ priv fn matDefaultFlags(kind: u32) -> u64 {
 priv fn matWriteDefaults(m: Material, kind: u32) {
     put64(matCell(m, MAT_FLAGS, 8), matDefaultFlags(kind))
 
+    std.web.store<f64>(matCell(m, C_ALPHA_TEST, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_ANISOTROPY, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_ANISOTROPY_ROTATION, 8), 0.0)
     std.web.store<f64>(matCell(m, C_AO_MAP_INTENSITY, 8), 1.0)
     std.web.store<f64>(matCell(m, C_ATTENUATION_DISTANCE, 8), std.f64.INFINITY)
+    std.web.store<f64>(matCell(m, C_BLEND_ALPHA, 8), 0.0)
     std.web.store<f64>(matCell(m, C_BUMP_SCALE, 8), 1.0)
+    std.web.store<f64>(matCell(m, C_CLEARCOAT, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_CLEARCOAT_ROUGHNESS, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_DIFFUSE_ROUGHNESS, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_DISPERSION, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_DISPLACEMENT_BIAS, 8), 0.0)
     std.web.store<f64>(matCell(m, C_DISPLACEMENT_SCALE, 8), 1.0)
     std.web.store<f64>(matCell(m, C_EMISSIVE_INTENSITY, 8), 1.0)
     std.web.store<f64>(matCell(m, C_ENV_MAP_INTENSITY, 8), 1.0)
     std.web.store<f64>(matCell(m, C_IOR, 8), 1.5)
+    std.web.store<f64>(matCell(m, C_IRIDESCENCE, 8), 0.0)
     std.web.store<f64>(matCell(m, C_IRIDESCENCE_IOR, 8), 1.3)
     std.web.store<f64>(matCell(m, C_IRIDESCENCE_THICKNESS_MAXIMUM, 8), 400.0)
     std.web.store<f64>(matCell(m, C_IRIDESCENCE_THICKNESS_MINIMUM, 8), 100.0)
     std.web.store<f64>(matCell(m, C_LIGHT_MAP_INTENSITY, 8), 1.0)
+    std.web.store<f64>(matCell(m, C_METALNESS, 8), 0.0)
     std.web.store<f64>(matCell(m, C_OPACITY, 8), 1.0)
+    std.web.store<f64>(matCell(m, C_POLYGON_OFFSET_FACTOR, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_POLYGON_OFFSET_UNITS, 8), 0.0)
     std.web.store<f64>(matCell(m, C_REFLECTIVITY, 8), 1.0)
     std.web.store<f64>(matCell(m, C_REFRACTION_RATIO, 8), 0.98)
+    std.web.store<f64>(matCell(m, C_RETROREFLECTIVITY, 8), 0.0)
     std.web.store<f64>(matCell(m, C_ROUGHNESS, 8), 1.0)
+    std.web.store<f64>(matCell(m, C_SHEEN, 8), 0.0)
     std.web.store<f64>(matCell(m, C_SHEEN_ROUGHNESS, 8), 1.0)
     std.web.store<f64>(matCell(m, C_SHININESS, 8), 30.0)
     std.web.store<f64>(matCell(m, C_SPECULAR_INTENSITY, 8), 1.0)
     std.web.store<f64>(matCell(m, C_STEPS, 8), 25.0)
+    std.web.store<f64>(matCell(m, C_THICKNESS, 8), 0.0)
+    std.web.store<f64>(matCell(m, C_TRANSMISSION, 8), 0.0)
     std.web.store<f64>(matCell(m, C_WIREFRAME_LINEWIDTH, 8), 1.0)
     put32(matCell(m, C_BLEND_DST, 4), 205u32)
     put32(matCell(m, C_BLEND_EQUATION, 4), 100u32)
     put32(matCell(m, C_BLENDING, 4), 1u32)
     put32(matCell(m, C_BLEND_SRC, 4), 204u32)
+    put32(matCell(m, C_COMBINE, 4), 0u32)
     put32(matCell(m, C_DEPTH_FUNC, 4), 3u32)
     put32(matCell(m, C_DEPTH_PACKING, 4), 3200u32)
+    put32(matCell(m, C_NORMAL_MAP_TYPE, 4), 0u32)
+    put32(matCell(m, C_SIDE, 4), 0u32)
     put32(matCell(m, C_STENCIL_FAIL, 4), 7680u32)
     put32(matCell(m, C_STENCIL_FUNC, 4), 519u32)
     put32(matCell(m, C_STENCIL_FUNC_MASK, 4), 255u32)
+    put32(matCell(m, C_STENCIL_REF, 4), 0u32)
     put32(matCell(m, C_STENCIL_WRITE_MASK, 4), 255u32)
     put32(matCell(m, C_STENCIL_Z_FAIL, 4), 7680u32)
     put32(matCell(m, C_STENCIL_Z_PASS, 4), 7680u32)
     matColor3(m, C_ATTENUATION_COLOR, 1.0, 1.0, 1.0)
+    matColor3(m, C_BLEND_COLOR, 0.0, 0.0, 0.0)
     matColor3(m, C_COLOR, 1.0, 1.0, 1.0)
+    matColor3(m, C_EMISSIVE, 0.0, 0.0, 0.0)
+    matColor3(m, C_SHEEN_COLOR, 0.0, 0.0, 0.0)
     matColor3(m, C_SPECULAR, 0.005605391621829107, 0.005605391621829107, 0.005605391621829107)
     matColor3(m, C_SPECULAR_COLOR, 1.0, 1.0, 1.0)
     matVec2(m, C_CLEARCOAT_NORMAL_SCALE, 1.0, 1.0)
     matVec2(m, C_NORMAL_SCALE, 1.0, 1.0)
+    matEuler(m, C_ENV_MAP_ROTATION, 0.0, 0.0, 0.0, "XYZ")
+    // Classes that differ from the base Material.
+    if kind == K_SHADOW_MATERIAL || kind == K_SHADOW_NODE_MATERIAL {
+    matColor3(m, C_COLOR, 0.0, 0.0, 0.0)
+    }
     // Classes that differ from the base Material.
     if kind == K_VOLUME_NODE_MATERIAL {
     put32(matCell(m, C_SIDE, 4), 1u32)
@@ -375,6 +406,9 @@ priv fn matDefinesOf(kind: u32) -> Option<std.json.Value> {
     .None
 }
 
+priv fn matResetDefines(m: Material) {
+    if matHasExtra(m) { matExtra(m).edit { e => e.defines = matDefinesOf(matKindOf(m)) } }
+}
 priv fn matMakeExtra(kind: u32) -> MaterialExtra {
     MaterialExtra { name: "", uuid: "", type: .None, linecap: "round", linejoin: "round", precision: .None,
         userData: matEmptyObject(), defines: matDefinesOf(kind), planes: .None }
@@ -522,7 +556,7 @@ pub fn Material.allowOverride(material: Material) -> bool { matHasFlag(material,
 pub fn Material.setAllowOverride(material: Material, allowOverride: bool) { matSetFlag(material, FLAG_ALLOW_OVERRIDE, allowOverride) }
 pub fn Material.alphaHash(material: Material) -> bool { matHasFlag(material, FLAG_ALPHA_HASH) }
 pub fn Material.setAlphaHash(material: Material, alphaHash: bool) { matSetFlag(material, FLAG_ALPHA_HASH, alphaHash) }
-pub fn Material.alphaMap(material: Material) -> Option<TextureRef> {
+pub fn Material.alphaMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_ALPHA_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -545,7 +579,7 @@ pub fn Material.setAnisotropy(material: Material, anisotropy: f64) {
     if (std.web.load<f64>(at) > 0.0 != anisotropy > 0.0) { matBumpVersion(material) }
     std.web.store<f64>(at, anisotropy)
 }
-pub fn Material.anisotropyMap(material: Material) -> Option<TextureRef> {
+pub fn Material.anisotropyMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_ANISOTROPY_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -554,7 +588,7 @@ pub fn Material.setAnisotropyMap(material: Material, anisotropyMap: Option<Textu
 }
 pub fn Material.anisotropyRotation(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_ANISOTROPY_ROTATION, 8)) }
 pub fn Material.setAnisotropyRotation(material: Material, anisotropyRotation: f64) { std.web.store<f64>(matCell(material, C_ANISOTROPY_ROTATION, 8), anisotropyRotation) }
-pub fn Material.aoMap(material: Material) -> Option<TextureRef> {
+pub fn Material.aoMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_AO_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -563,13 +597,13 @@ pub fn Material.setAoMap(material: Material, aoMap: Option<TextureRef>) {
 }
 pub fn Material.aoMapIntensity(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_AO_MAP_INTENSITY, 8)) }
 pub fn Material.setAoMapIntensity(material: Material, aoMapIntensity: f64) { std.web.store<f64>(matCell(material, C_AO_MAP_INTENSITY, 8), aoMapIntensity) }
-pub fn Material.attenuationColor(material: Material) -> ColorRef { ColorRef { at: matCell(material, C_ATTENUATION_COLOR, 24) } }
+pub fn Material.attenuationColor(material: Material) -> three.ColorRef { ColorRef { at: matCell(material, C_ATTENUATION_COLOR, 24) } }
 pub fn Material.setAttenuationColor(material: Material, attenuationColor: Color) { material.attenuationColor().put(attenuationColor) }
 pub fn Material.attenuationDistance(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_ATTENUATION_DISTANCE, 8)) }
 pub fn Material.setAttenuationDistance(material: Material, attenuationDistance: f64) { std.web.store<f64>(matCell(material, C_ATTENUATION_DISTANCE, 8), attenuationDistance) }
 pub fn Material.blendAlpha(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_BLEND_ALPHA, 8)) }
 pub fn Material.setBlendAlpha(material: Material, blendAlpha: f64) { std.web.store<f64>(matCell(material, C_BLEND_ALPHA, 8), blendAlpha) }
-pub fn Material.blendColor(material: Material) -> ColorRef { ColorRef { at: matCell(material, C_BLEND_COLOR, 24) } }
+pub fn Material.blendColor(material: Material) -> three.ColorRef { ColorRef { at: matCell(material, C_BLEND_COLOR, 24) } }
 pub fn Material.setBlendColor(material: Material, blendColor: Color) { material.blendColor().put(blendColor) }
 pub fn Material.blendDst(material: Material) -> u32 { get32(matCell(material, C_BLEND_DST, 4)) }
 pub fn Material.setBlendDst(material: Material, blendDst: u32) { put32(matCell(material, C_BLEND_DST, 4), blendDst) }
@@ -606,7 +640,7 @@ pub fn Material.setBlendSrcAlpha(material: Material, blendSrcAlpha: Option<u32>)
         matSetFlag(material, OPT_BLEND_SRC_ALPHA, true)
     } else { matSetFlag(material, OPT_BLEND_SRC_ALPHA, false) }
 }
-pub fn Material.bumpMap(material: Material) -> Option<TextureRef> {
+pub fn Material.bumpMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_BUMP_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -622,25 +656,25 @@ pub fn Material.setClearcoat(material: Material, clearcoat: f64) {
     if (std.web.load<f64>(at) > 0.0 != clearcoat > 0.0) { matBumpVersion(material) }
     std.web.store<f64>(at, clearcoat)
 }
-pub fn Material.clearcoatMap(material: Material) -> Option<TextureRef> {
+pub fn Material.clearcoatMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_CLEARCOAT_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
 pub fn Material.setClearcoatMap(material: Material, clearcoatMap: Option<TextureRef>) {
     put64(matCell(material, C_CLEARCOAT_MAP, 8), if clearcoatMap is .Some(value) { value.at } else { 0 })
 }
-pub fn Material.clearcoatNormalMap(material: Material) -> Option<TextureRef> {
+pub fn Material.clearcoatNormalMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_CLEARCOAT_NORMAL_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
 pub fn Material.setClearcoatNormalMap(material: Material, clearcoatNormalMap: Option<TextureRef>) {
     put64(matCell(material, C_CLEARCOAT_NORMAL_MAP, 8), if clearcoatNormalMap is .Some(value) { value.at } else { 0 })
 }
-pub fn Material.clearcoatNormalScale(material: Material) -> Vector2Ref { Vector2Ref { at: matCell(material, C_CLEARCOAT_NORMAL_SCALE, 16) } }
+pub fn Material.clearcoatNormalScale(material: Material) -> three.Vector2Ref { Vector2Ref { at: matCell(material, C_CLEARCOAT_NORMAL_SCALE, 16) } }
 pub fn Material.setClearcoatNormalScale(material: Material, clearcoatNormalScale: Vector2) { material.clearcoatNormalScale().put(clearcoatNormalScale) }
 pub fn Material.clearcoatRoughness(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_CLEARCOAT_ROUGHNESS, 8)) }
 pub fn Material.setClearcoatRoughness(material: Material, clearcoatRoughness: f64) { std.web.store<f64>(matCell(material, C_CLEARCOAT_ROUGHNESS, 8), clearcoatRoughness) }
-pub fn Material.clearcoatRoughnessMap(material: Material) -> Option<TextureRef> {
+pub fn Material.clearcoatRoughnessMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_CLEARCOAT_ROUGHNESS_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -651,7 +685,7 @@ pub fn Material.clipIntersection(material: Material) -> bool { matHasFlag(materi
 pub fn Material.setClipIntersection(material: Material, clipIntersection: bool) { matSetFlag(material, FLAG_CLIP_INTERSECTION, clipIntersection) }
 pub fn Material.clipShadows(material: Material) -> bool { matHasFlag(material, FLAG_CLIP_SHADOWS) }
 pub fn Material.setClipShadows(material: Material, clipShadows: bool) { matSetFlag(material, FLAG_CLIP_SHADOWS, clipShadows) }
-pub fn Material.color(material: Material) -> ColorRef { ColorRef { at: matCell(material, C_COLOR, 24) } }
+pub fn Material.color(material: Material) -> three.ColorRef { ColorRef { at: matCell(material, C_COLOR, 24) } }
 pub fn Material.setColor(material: Material, color: Color) { material.color().put(color) }
 pub fn Material.colorWrite(material: Material) -> bool { matHasFlag(material, FLAG_COLOR_WRITE) }
 pub fn Material.setColorWrite(material: Material, colorWrite: bool) { matSetFlag(material, FLAG_COLOR_WRITE, colorWrite) }
@@ -672,7 +706,7 @@ pub fn Material.setDiffuseRoughness(material: Material, diffuseRoughness: f64) {
     if (std.web.load<f64>(at) > 0.0 != diffuseRoughness > 0.0) { matBumpVersion(material) }
     std.web.store<f64>(at, diffuseRoughness)
 }
-pub fn Material.diffuseRoughnessMap(material: Material) -> Option<TextureRef> {
+pub fn Material.diffuseRoughnessMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_DIFFUSE_ROUGHNESS_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -688,7 +722,7 @@ pub fn Material.setDispersion(material: Material, dispersion: f64) {
 }
 pub fn Material.displacementBias(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_DISPLACEMENT_BIAS, 8)) }
 pub fn Material.setDisplacementBias(material: Material, displacementBias: f64) { std.web.store<f64>(matCell(material, C_DISPLACEMENT_BIAS, 8), displacementBias) }
-pub fn Material.displacementMap(material: Material) -> Option<TextureRef> {
+pub fn Material.displacementMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_DISPLACEMENT_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -699,18 +733,18 @@ pub fn Material.displacementScale(material: Material) -> f64 { std.web.load<f64>
 pub fn Material.setDisplacementScale(material: Material, displacementScale: f64) { std.web.store<f64>(matCell(material, C_DISPLACEMENT_SCALE, 8), displacementScale) }
 pub fn Material.dithering(material: Material) -> bool { matHasFlag(material, FLAG_DITHERING) }
 pub fn Material.setDithering(material: Material, dithering: bool) { matSetFlag(material, FLAG_DITHERING, dithering) }
-pub fn Material.emissive(material: Material) -> ColorRef { ColorRef { at: matCell(material, C_EMISSIVE, 24) } }
+pub fn Material.emissive(material: Material) -> three.ColorRef { ColorRef { at: matCell(material, C_EMISSIVE, 24) } }
 pub fn Material.setEmissive(material: Material, emissive: Color) { material.emissive().put(emissive) }
 pub fn Material.emissiveIntensity(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_EMISSIVE_INTENSITY, 8)) }
 pub fn Material.setEmissiveIntensity(material: Material, emissiveIntensity: f64) { std.web.store<f64>(matCell(material, C_EMISSIVE_INTENSITY, 8), emissiveIntensity) }
-pub fn Material.emissiveMap(material: Material) -> Option<TextureRef> {
+pub fn Material.emissiveMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_EMISSIVE_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
 pub fn Material.setEmissiveMap(material: Material, emissiveMap: Option<TextureRef>) {
     put64(matCell(material, C_EMISSIVE_MAP, 8), if emissiveMap is .Some(value) { value.at } else { 0 })
 }
-pub fn Material.envMap(material: Material) -> Option<TextureRef> {
+pub fn Material.envMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_ENV_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -719,7 +753,7 @@ pub fn Material.setEnvMap(material: Material, envMap: Option<TextureRef>) {
 }
 pub fn Material.envMapIntensity(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_ENV_MAP_INTENSITY, 8)) }
 pub fn Material.setEnvMapIntensity(material: Material, envMapIntensity: f64) { std.web.store<f64>(matCell(material, C_ENV_MAP_INTENSITY, 8), envMapIntensity) }
-pub fn Material.envMapRotation(material: Material) -> EulerRef {
+pub fn Material.envMapRotation(material: Material) -> three.EulerRef {
     EulerRef { at: matCell(material, C_ENV_MAP_ROTATION, 32), order: matCell(material, C_ENV_MAP_ROTATION + 24, 32), flags: 0, quaternion: 0 }
 }
 pub fn Material.setEnvMapRotation(material: Material, envMapRotation: Euler) { material.envMapRotation().put(envMapRotation) }
@@ -729,7 +763,7 @@ pub fn Material.fog(material: Material) -> bool { matHasFlag(material, FLAG_FOG)
 pub fn Material.setFog(material: Material, fog: bool) { matSetFlag(material, FLAG_FOG, fog) }
 pub fn Material.forceSinglePass(material: Material) -> bool { matHasFlag(material, FLAG_FORCE_SINGLE_PASS) }
 pub fn Material.setForceSinglePass(material: Material, forceSinglePass: bool) { matSetFlag(material, FLAG_FORCE_SINGLE_PASS, forceSinglePass) }
-pub fn Material.gradientMap(material: Material) -> Option<TextureRef> {
+pub fn Material.gradientMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_GRADIENT_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -747,14 +781,14 @@ pub fn Material.setIridescence(material: Material, iridescence: f64) {
 }
 pub fn Material.iridescenceIOR(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_IRIDESCENCE_IOR, 8)) }
 pub fn Material.setIridescenceIOR(material: Material, iridescenceIOR: f64) { std.web.store<f64>(matCell(material, C_IRIDESCENCE_IOR, 8), iridescenceIOR) }
-pub fn Material.iridescenceMap(material: Material) -> Option<TextureRef> {
+pub fn Material.iridescenceMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_IRIDESCENCE_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
 pub fn Material.setIridescenceMap(material: Material, iridescenceMap: Option<TextureRef>) {
     put64(matCell(material, C_IRIDESCENCE_MAP, 8), if iridescenceMap is .Some(value) { value.at } else { 0 })
 }
-pub fn Material.iridescenceThicknessMap(material: Material) -> Option<TextureRef> {
+pub fn Material.iridescenceThicknessMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_IRIDESCENCE_THICKNESS_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -765,7 +799,7 @@ pub fn Material.iridescenceThicknessMaximum(material: Material) -> f64 { std.web
 pub fn Material.setIridescenceThicknessMaximum(material: Material, iridescenceThicknessMaximum: f64) { std.web.store<f64>(matCell(material, C_IRIDESCENCE_THICKNESS_MAXIMUM, 8), iridescenceThicknessMaximum) }
 pub fn Material.iridescenceThicknessMinimum(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_IRIDESCENCE_THICKNESS_MINIMUM, 8)) }
 pub fn Material.setIridescenceThicknessMinimum(material: Material, iridescenceThicknessMinimum: f64) { std.web.store<f64>(matCell(material, C_IRIDESCENCE_THICKNESS_MINIMUM, 8), iridescenceThicknessMinimum) }
-pub fn Material.lightMap(material: Material) -> Option<TextureRef> {
+pub fn Material.lightMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_LIGHT_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -774,14 +808,14 @@ pub fn Material.setLightMap(material: Material, lightMap: Option<TextureRef>) {
 }
 pub fn Material.lightMapIntensity(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_LIGHT_MAP_INTENSITY, 8)) }
 pub fn Material.setLightMapIntensity(material: Material, lightMapIntensity: f64) { std.web.store<f64>(matCell(material, C_LIGHT_MAP_INTENSITY, 8), lightMapIntensity) }
-pub fn Material.map(material: Material) -> Option<TextureRef> {
+pub fn Material.map(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
 pub fn Material.setMap(material: Material, map: Option<TextureRef>) {
     put64(matCell(material, C_MAP, 8), if map is .Some(value) { value.at } else { 0 })
 }
-pub fn Material.matcap(material: Material) -> Option<TextureRef> {
+pub fn Material.matcap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_MATCAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -790,14 +824,14 @@ pub fn Material.setMatcap(material: Material, matcap: Option<TextureRef>) {
 }
 pub fn Material.metalness(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_METALNESS, 8)) }
 pub fn Material.setMetalness(material: Material, metalness: f64) { std.web.store<f64>(matCell(material, C_METALNESS, 8), metalness) }
-pub fn Material.metalnessMap(material: Material) -> Option<TextureRef> {
+pub fn Material.metalnessMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_METALNESS_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
 pub fn Material.setMetalnessMap(material: Material, metalnessMap: Option<TextureRef>) {
     put64(matCell(material, C_METALNESS_MAP, 8), if metalnessMap is .Some(value) { value.at } else { 0 })
 }
-pub fn Material.normalMap(material: Material) -> Option<TextureRef> {
+pub fn Material.normalMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_NORMAL_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -806,7 +840,7 @@ pub fn Material.setNormalMap(material: Material, normalMap: Option<TextureRef>) 
 }
 pub fn Material.normalMapType(material: Material) -> u32 { get32(matCell(material, C_NORMAL_MAP_TYPE, 4)) }
 pub fn Material.setNormalMapType(material: Material, normalMapType: u32) { put32(matCell(material, C_NORMAL_MAP_TYPE, 4), normalMapType) }
-pub fn Material.normalScale(material: Material) -> Vector2Ref { Vector2Ref { at: matCell(material, C_NORMAL_SCALE, 16) } }
+pub fn Material.normalScale(material: Material) -> three.Vector2Ref { Vector2Ref { at: matCell(material, C_NORMAL_SCALE, 16) } }
 pub fn Material.setNormalScale(material: Material, normalScale: Vector2) { material.normalScale().put(normalScale) }
 pub fn Material.opacity(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_OPACITY, 8)) }
 pub fn Material.setOpacity(material: Material, opacity: f64) { std.web.store<f64>(matCell(material, C_OPACITY, 8), opacity) }
@@ -829,7 +863,7 @@ pub fn Material.setRetroreflectivity(material: Material, retroreflectivity: f64)
 }
 pub fn Material.roughness(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_ROUGHNESS, 8)) }
 pub fn Material.setRoughness(material: Material, roughness: f64) { std.web.store<f64>(matCell(material, C_ROUGHNESS, 8), roughness) }
-pub fn Material.roughnessMap(material: Material) -> Option<TextureRef> {
+pub fn Material.roughnessMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_ROUGHNESS_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -852,9 +886,9 @@ pub fn Material.setSheen(material: Material, sheen: f64) {
     if (std.web.load<f64>(at) > 0.0 != sheen > 0.0) { matBumpVersion(material) }
     std.web.store<f64>(at, sheen)
 }
-pub fn Material.sheenColor(material: Material) -> ColorRef { ColorRef { at: matCell(material, C_SHEEN_COLOR, 24) } }
+pub fn Material.sheenColor(material: Material) -> three.ColorRef { ColorRef { at: matCell(material, C_SHEEN_COLOR, 24) } }
 pub fn Material.setSheenColor(material: Material, sheenColor: Color) { material.sheenColor().put(sheenColor) }
-pub fn Material.sheenColorMap(material: Material) -> Option<TextureRef> {
+pub fn Material.sheenColorMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_SHEEN_COLOR_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -863,7 +897,7 @@ pub fn Material.setSheenColorMap(material: Material, sheenColorMap: Option<Textu
 }
 pub fn Material.sheenRoughness(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_SHEEN_ROUGHNESS, 8)) }
 pub fn Material.setSheenRoughness(material: Material, sheenRoughness: f64) { std.web.store<f64>(matCell(material, C_SHEEN_ROUGHNESS, 8), sheenRoughness) }
-pub fn Material.sheenRoughnessMap(material: Material) -> Option<TextureRef> {
+pub fn Material.sheenRoughnessMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_SHEEN_ROUGHNESS_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -874,11 +908,11 @@ pub fn Material.shininess(material: Material) -> f64 { std.web.load<f64>(matCell
 pub fn Material.setShininess(material: Material, shininess: f64) { std.web.store<f64>(matCell(material, C_SHININESS, 8), shininess) }
 pub fn Material.side(material: Material) -> u32 { get32(matCell(material, C_SIDE, 4)) }
 pub fn Material.setSide(material: Material, side: u32) { put32(matCell(material, C_SIDE, 4), side) }
-pub fn Material.specular(material: Material) -> ColorRef { ColorRef { at: matCell(material, C_SPECULAR, 24) } }
+pub fn Material.specular(material: Material) -> three.ColorRef { ColorRef { at: matCell(material, C_SPECULAR, 24) } }
 pub fn Material.setSpecular(material: Material, specular: Color) { material.specular().put(specular) }
-pub fn Material.specularColor(material: Material) -> ColorRef { ColorRef { at: matCell(material, C_SPECULAR_COLOR, 24) } }
+pub fn Material.specularColor(material: Material) -> three.ColorRef { ColorRef { at: matCell(material, C_SPECULAR_COLOR, 24) } }
 pub fn Material.setSpecularColor(material: Material, specularColor: Color) { material.specularColor().put(specularColor) }
-pub fn Material.specularColorMap(material: Material) -> Option<TextureRef> {
+pub fn Material.specularColorMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_SPECULAR_COLOR_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -887,14 +921,14 @@ pub fn Material.setSpecularColorMap(material: Material, specularColorMap: Option
 }
 pub fn Material.specularIntensity(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_SPECULAR_INTENSITY, 8)) }
 pub fn Material.setSpecularIntensity(material: Material, specularIntensity: f64) { std.web.store<f64>(matCell(material, C_SPECULAR_INTENSITY, 8), specularIntensity) }
-pub fn Material.specularIntensityMap(material: Material) -> Option<TextureRef> {
+pub fn Material.specularIntensityMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_SPECULAR_INTENSITY_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
 pub fn Material.setSpecularIntensityMap(material: Material, specularIntensityMap: Option<TextureRef>) {
     put64(matCell(material, C_SPECULAR_INTENSITY_MAP, 8), if specularIntensityMap is .Some(value) { value.at } else { 0 })
 }
-pub fn Material.specularMap(material: Material) -> Option<TextureRef> {
+pub fn Material.specularMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_SPECULAR_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -921,7 +955,7 @@ pub fn Material.steps(material: Material) -> f64 { std.web.load<f64>(matCell(mat
 pub fn Material.setSteps(material: Material, steps: f64) { std.web.store<f64>(matCell(material, C_STEPS, 8), steps) }
 pub fn Material.thickness(material: Material) -> f64 { std.web.load<f64>(matCell(material, C_THICKNESS, 8)) }
 pub fn Material.setThickness(material: Material, thickness: f64) { std.web.store<f64>(matCell(material, C_THICKNESS, 8), thickness) }
-pub fn Material.thicknessMap(material: Material) -> Option<TextureRef> {
+pub fn Material.thicknessMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_THICKNESS_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -937,7 +971,7 @@ pub fn Material.setTransmission(material: Material, transmission: f64) {
     if (std.web.load<f64>(at) > 0.0 != transmission > 0.0) { matBumpVersion(material) }
     std.web.store<f64>(at, transmission)
 }
-pub fn Material.transmissionMap(material: Material) -> Option<TextureRef> {
+pub fn Material.transmissionMap(material: Material) -> Option<three.TextureRef> {
     let at = get64(matCell(material, C_TRANSMISSION_MAP, 8))
     if at == 0 { .None } else { .Some(TextureRef { at }) }
 }
@@ -968,7 +1002,7 @@ pub fn Vector2Ref.x(v: Vector2Ref) -> f64 { std.web.load<f64>(v.at) }
 pub fn Vector2Ref.y(v: Vector2Ref) -> f64 { std.web.load<f64>(v.at+8) }
 pub fn Vector2Ref.setX(v: Vector2Ref, x: f64) { std.web.store<f64>(v.at, x) }
 pub fn Vector2Ref.setY(v: Vector2Ref, y: f64) { std.web.store<f64>(v.at+8, y) }
-pub fn Vector2Ref.set(v: Vector2Ref, x: f64, y: f64) -> Vector2Ref {
+pub fn Vector2Ref.set(v: Vector2Ref, x: f64, y: f64) -> three.Vector2Ref {
     std.web.store<f64>(v.at, x)
     std.web.store<f64>(v.at+8, y)
     v
@@ -980,6 +1014,7 @@ pub fn Vector2Ref.put(v: Vector2Ref, value: Vector2) { let _ = v.set(value.x, va
 // lane's class; until it lands a material keeps the handle's address, 0 for null.
 @derive(Copy, Eq) pub struct TextureRef { priv at: u64 }
 pub fn TextureRef.at(t: TextureRef) -> u64 { t.at }
+pub fn TextureRef.new(at: u64) -> TextureRef { TextureRef { at } }
 
 pub fn Material.name(material: Material) -> str { if matHasExtra(material) { matExtra(material).edit { e => e.name.clone() } } else { "" } }
 pub fn Material.setName(material: Material, name: str) { matExtra(material).edit { e => e.name = name.clone() } }
@@ -1091,7 +1126,7 @@ pub fn Material.useClearcoat(material: Material) -> bool { material.clearcoat() 
 pub fn Material.useDiffuseRoughness(material: Material) -> bool { material.diffuseRoughness() > 0.0 }
 pub fn Material.useDispersion(material: Material) -> bool { material.dispersion() > 0.0 }
 pub fn Material.useIridescence(material: Material) -> bool { material.iridescence() > 0.0 }
-pub fn Material.useRetroreflection(material: Material) -> bool { material.retroreflection() > 0.0 }
+pub fn Material.useRetroreflection(material: Material) -> bool { material.retroreflectivity() > 0.0 }
 pub fn Material.useSheen(material: Material) -> bool { material.sheen() > 0.0 }
 pub fn Material.useTransmission(material: Material) -> bool { material.transmission() > 0.0 }
 // r188 MeshSSSNodeMaterial.useSSS is thicknessColorNode != null, and that node is null by default.
@@ -1278,7 +1313,6 @@ pub fn Material.copyFrom(material: Material, source: Material) -> Material {
     material.setClearcoatRoughness(source.clearcoatRoughness())
     material.setClearcoatRoughnessMap(source.clearcoatRoughnessMap())
     material.setClipIntersection(source.clipIntersection())
-    material.setClippingPlanes(source.clippingPlanes())
     material.setClipShadows(source.clipShadows())
     material.setColor(source.color().get())
     material.setColorWrite(source.colorWrite())
@@ -1361,20 +1395,33 @@ pub fn Material.copyFrom(material: Material, source: Material) -> Material {
     material.setTransmission(source.transmission())
     material.setTransmissionMap(source.transmissionMap())
     material.setTransparent(source.transparent())
-    material.setUserData(source.userData())
     material.setVertexColors(source.vertexColors())
     material.setVisible(source.visible())
     material.setWireframe(source.wireframe())
     material.setWireframeLinecap(source.wireframeLinecap())
     material.setWireframeLinejoin(source.wireframeLinejoin())
     material.setWireframeLinewidth(source.wireframeLinewidth())
-    if !matIsPhysical(matKindOf(material)) { material.setReflectivity(source.reflectivity()) }
+    let kind = matKindOf(material)
+    material.setUserData(source.userData())
+    material.setClippingPlanes(source.clippingPlanes())
+    if matIsNode(kind) {
+        // r188 NodeMaterial.copy copies every own property, defines among them.
+        material.setDefines(source.defines())
+    } else if kind == K_MESH_STANDARD_MATERIAL || kind == K_MESH_MATCAP_MATERIAL || kind == K_MESH_PHYSICAL_MATERIAL {
+        // These classes reset defines to their class defaults in copy; the others have none.
+        matResetDefines(material)
+    }
+    if !matIsPhysical(kind) { material.setReflectivity(source.reflectivity()) }
     material
 }
 
-// r188 dispose only fires the dispose event and leaves the material usable, so its row stays.
-// EventDispatcher holds Object3D in this port, so a material has no listener list yet.
+// r188 dispose fires a dispose event and leaves the material usable, so its row stays. A material
+// has no listener list: Material.addEventListener is not in the work list of this part.
 pub fn Material.dispose(material: Material) { let _ = material }
+
+// r188 customProgramCacheKey returns the source text of onBeforeCompile. Blood has no shader text
+// callback, so the key is the text of the r188 default hook.
+pub fn Material.customProgramCacheKey(material: Material) -> str { "onBeforeCompile( /* shaderobject, renderer */ ) {}" }
 
 // r188 Material.onBeforeRender is an empty hook; the WebGPU renderer calls object.onBeforeRender.
 pub fn Material.onBeforeRender(material: Material, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, object: Object3D, group: Option<GeometryGroup>) { let _ = material }
