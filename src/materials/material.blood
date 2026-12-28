@@ -12,6 +12,8 @@ priv const MAT_NO_ROW: u64 = 0xffffffffffffffff
 priv const MAT_TABLE: u64 = 0
 priv const MAT_USED: u64 = 8
 priv const MAT_NEXT_ID: u64 = 16
+priv const MAT_FREE: u64 = 24
+priv const MAT_NONE: u32 = 0xffffffff
 priv const MAT_PAGE_BYTES: u64 = 27328
 priv const MAT_KIND: u64 = 0
 priv const MAT_ID: u64 = 128
@@ -179,6 +181,7 @@ priv const K_VOLUME_NODE_MATERIAL: u32 = 22
     put64(s+MAT_TABLE, std.web.cells<u64>(1024))
     put64(s+MAT_USED, 0)
     put64(s+MAT_NEXT_ID, 0)
+    put64(s+MAT_FREE, MAT_NONE.to_u64())
     std.web.setRoot(2, s)
     s
 }
@@ -357,15 +360,22 @@ priv fn matWriteDefaults(m: Material, kind: u32) {
 
 priv fn openMaterial(kind: u32) -> Material {
     let s = matStore()
-    let row = get64(s+MAT_USED)
-    put64(s+MAT_USED, row + 1)
-    if row & (MAT_PAGE - 1) == 0 {
-        // ponytail: the table holds 1,024 pages, so 32,768 materials. Grow it when an app needs more.
-        let number = row >> MAT_SHIFT
-        assert number < 1024
-        let page = std.web.cells<u8>(MAT_PAGE_BYTES)
-        for i: u64 in 0..MAT_PAGE_BYTES/8 { put64(page+i*8, 0) }
-        put64(get64(s+MAT_TABLE) + number*8, page)
+    let free = get64(s+MAT_FREE).to_u32()
+    let row: u64 = 0
+    if free != MAT_NONE {
+        row = free.to_u64()
+        put64(s+MAT_FREE, get32(matCell(Material { row }, MAT_KIND, 4)).to_u64())
+    } else {
+        row = get64(s+MAT_USED)
+        put64(s+MAT_USED, row + 1)
+        if row & (MAT_PAGE - 1) == 0 {
+            // ponytail: the table holds 1,024 pages, so 32,768 materials. Grow it when an app needs more.
+            let number = row >> MAT_SHIFT
+            assert number < 1024
+            let page = std.web.cells<u8>(MAT_PAGE_BYTES)
+            for i: u64 in 0..MAT_PAGE_BYTES/8 { put64(page+i*8, 0) }
+            put64(get64(s+MAT_TABLE) + number*8, page)
+        }
     }
     let m = Material { row }
     put32(matCell(m, MAT_KIND, 4), kind)
@@ -1441,6 +1451,15 @@ pub fn Material.copyFrom(material: Material, source: Material) -> Material {
 // r188 dispose fires a dispose event and leaves the material usable, so its row stays. A material
 // has no listener list: Material.addEventListener is not in the work list of this part.
 pub fn Material.dispose(material: Material) { let _ = material }
+
+// A material made for work that failed, such as a model load that returns an error, goes back to
+// the store and its row is given to the next new material. Nobody may hold it.
+pub fn Material.free(material: Material) {
+    let s = matStore()
+    if matHasExtra(material) { matExtra(material).free() }
+    put32(matCell(material, MAT_KIND, 4), get64(s+MAT_FREE).to_u32())
+    put64(s+MAT_FREE, material.row)
+}
 
 // r188 customProgramCacheKey returns the source text of onBeforeCompile. Blood has no shader text
 // callback, so the key is the text of the r188 default hook.
