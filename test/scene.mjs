@@ -562,6 +562,18 @@ const programs = {
     number(other.children[0].position.x)
     const root = new Object3D()
     for (let i = 0; i < 3; i++) root.add(new Object3D().add(new Object3D()))
+    const group = new Object3D(), first = new Object3D(), second = new Object3D(), above = new Object3D()
+    group.add(first)
+    group.updateMatrixWorld()
+    above.add(group)
+    group.remove(first)
+    group.add(second)
+    group.removeFromParent()
+    second.position.x = 4
+    group.position.y = 2
+    group.updateMatrixWorld()
+    matrix(second.matrixWorld)
+    matrix(first.matrixWorld)
     let visited = 0
     root.traverse(() => { visited++ })
     number(visited)
@@ -594,7 +606,7 @@ for (let round = 0; round < 400; round++) {
     // A cycle overflows the stack in r188. A copy of a node to itself is not compared: r188 normalizes its quaternion.
     let above = a
     while (above && above !== b) above = above.parent
-    if ((kind === 0 || kind === 2) && above || kind === 18 && a.children.length || kind === 19 && (a === b || a.isCamera !== b.isCamera)) continue
+    if ((kind === 0 || kind === 2) && above || kind === 19 && (a === b || a.isCamera !== b.isCamera)) continue
     ops.push(kind, i, j, v, on)
     if (kind === 0) a.add(b)
     else if (kind === 1) a.removeFromParent()
@@ -614,7 +626,7 @@ for (let round = 0; round < 400; round++) {
     else if (kind === 15) a.updateWorldMatrix(!!on, v > 0, true)
     else if (kind === 16) a.lookAt(v, 1, 2)
     else if (kind === 17) a.position.y = a.position.z = v
-    else if (kind === 18) { a.removeFromParent(); nodes[i] = new Object3D() }
+    else if (kind === 18) { a.removeFromParent().clear(); nodes[i] = new Object3D() }
     else if (kind === 19) a.copy(b, false)
     else a.pivot = on ? new Vector3(v, 1, 0) : null
     for (const n of nodes) expected.push(...n.matrix.elements, ...n.matrixWorld.elements, n.quaternion.y, n.rotation.y, n.position.x, n.isCamera ? n.matrixWorldInverse.elements[12] : 0)
