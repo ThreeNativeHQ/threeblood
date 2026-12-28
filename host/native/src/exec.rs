@@ -7,6 +7,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+use crate::audio;
 use crate::dfg;
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
@@ -227,6 +228,7 @@ pub struct Exec {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     inbox: Arc<Inbox>,
+    audio: audio::Audio,
     dfg: dfg::Dfg,
     objects: Vec<Object>,
     encoder: Option<wgpu::CommandEncoder>,
@@ -360,7 +362,10 @@ impl Exec {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat, inbox: Arc<Inbox>) -> Self {
         let objects = (0..FIRST).map(|_| Object::None).collect();
         let dfg = dfg::new(&device, &queue);
-        Self { device, queue, format, inbox, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None }
+        let sink = inbox.clone();
+        let push: audio::Push = Arc::new(move |kind, payload| sink.push(kind, payload));
+        let audio = audio::Audio::new(push);
+        Self { device, queue, format, inbox, audio, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None }
     }
 
     /// Objects that exist now, without the canvas.
@@ -849,7 +854,15 @@ impl Exec {
         let mut at = 0;
         while at < words.len() {
             let (code, next) = (words[at] & 255, at + (words[at] >> 8) as usize);
-            if !matches!(code, 16..=39 | 65..=68) || next == at || next > words.len() {
+            if next == at || next > words.len() {
+                return Err(format!("Invalid GPU command {code}"));
+            }
+            if (40..=64).contains(&code) {
+                self.audio.run(code, &words[at + 1..next])?;
+                at = next;
+                continue;
+            }
+            if !matches!(code, 16..=39 | 65..=68) {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let w = &mut Words { words: &words[..next], at: at + 1 };
@@ -1094,6 +1107,7 @@ impl Exec {
                 Some(_) => {}
             }
         }
+        self.audio.sample();
         Ok(())
     }
 }
@@ -1147,6 +1161,26 @@ mod tests {
         inbox.feed(&mut out);
         assert_eq!(out[2..5], [READ, 3, 4]);
         assert_eq!((out[5], out[7]), (VALIDATION, 0));
+    }
+
+    #[test]
+    fn audio_output_failure_does_not_stop_the_frame() {
+        let inbox = Arc::<Inbox>::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_adapter, device, queue) = crate::request_device(&instance, None, &inbox).unwrap();
+        let mut exec = Exec::new(device.clone(), queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
+        let sink = inbox.clone();
+        exec.audio = audio::Audio::with_options(
+            Arc::new(move |kind, payload| sink.push(kind, payload)),
+            "no-such-output-device".to_string(),
+            None,
+        );
+        let commands = [(2u32 << 8) | 40, 1];
+        exec.execute(&[4 << 8 | 1, 4, 16, 64], &commands, &[], None).unwrap();
+        assert_eq!(exec.live(), 1, "the GPU object of the frame was created");
+        assert!(exec.audio.device_error().is_some());
+        assert_eq!(exec.audio.context_count(), 1);
+        device.destroy();
     }
 
     #[test]

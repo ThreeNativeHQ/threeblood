@@ -823,6 +823,31 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
       expected.push(hits.length, ...hits.flatMap(hit => [hit.distance, hit.faceIndex]))
     }
     assert(total > 20, 'only ' + total + ' hits on the built mesh')
+    geometry.morphAttributes.position = [new Float32BufferAttribute(positions.map((v, i) => v + (i % 3 ? 0 : 3)), 3)]
+    const rows = f => new Float32BufferAttribute(Array.from({ length: 18 }, (_, i) => f(i)).flat(), f(0).length)
+    geometry.setAttribute('normal', rows(() => [0, 0, 1]))
+    geometry.setAttribute('uv', rows(i => [i * .05, 1 - i * .03]))
+    geometry.morphAttributes.normal = [rows(i => [1, i * .1, .5])]
+    geometry.morphAttributes.uv = [rows(i => [1 - i * .02, i * .04])]
+    geometry.computeBoundingSphere()
+    const places = []
+    for (const part of [mesh, new Mesh(geometry, new MeshBasicMaterial())]) for (const influence of [0, .5, 1]) {
+      part.morphTargetInfluences = [influence]
+      if (part === mesh) {
+        mesh.computeBoundingSphere()
+        mesh.computeBoundingBox()
+        expected.push(...mesh.boundingSphere.center, mesh.boundingSphere.radius, ...mesh.boundingBox.min, ...mesh.boundingBox.max)
+      }
+      const seen = new Set()
+      for (let i = 0; i < 100; i++) {
+        caster.set(new Vector3(i % 25 * .2 - 1, Math.floor(i / 25) * .4 + .15, 5), new Vector3(0, 0, -1))
+        const hits = caster.intersectObject(part, false)
+        if (hits.length) seen.add(i)
+        expected.push(hits.length, ...hits.flatMap(hit => [hit.distance, hit.faceIndex, ...hit.normal, ...hit.uv]))
+      }
+      places.push(seen)
+    }
+    for (const k of [0, 3]) assert(places[k].size > 3 && places[k + 2].size > 3 && ![...places[k]].some(i => places[k + 2].has(i)), 'the morph target does not move the hits')
     compare([...new Float64Array(f.memory.buffer, out, n)], expected, 'built_skin')
     assert.equal(f.mixer_churn(200), 1, 'mixer churn')
     const start = f.memory.buffer.byteLength

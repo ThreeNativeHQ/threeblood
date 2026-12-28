@@ -19,7 +19,7 @@ The other PRDs cover core classes and the most used add-ons. A few loaders, geom
 - The release check copies the SDK into an empty folder, builds the cube, the arena and the stress scene for the web and for Linux, and runs them.
 - `docs/api/differences.md` lists every signature difference and every skipped member with its reason. `tools/api-status.mjs` generates it.
 
-**Files this lane owns:** `src/addons/`, `src/audio/`, `host/web/audio.js`, `host/native/src/audio.rs`, `test/addons.mjs`, `test/addons/`, `test/release.mjs`
+**Files this lane owns:** `src/addons/`, `src/audio/`, `host/web/gpu/audio.js`, `host/native/src/audio.rs`, `test/addons.mjs`, `test/addons/`, `test/release.mjs`
 
 ## Non-Goals
 
@@ -39,6 +39,11 @@ The other PRDs cover core classes and the most used add-ons. A few loaders, geom
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
 | Release | Clean Blood project → web and Linux apps | New | AC-4 |
+
+## Decisions
+
+- 2026-12-28 (coordinator): **Audio lifetime.** `AudioContext.close()` and `AudioNode.dispose()` free the host objects after the last sound, listener or filter that uses them. The sounds of a disposed listener stop and detach. r188 leaves this to its garbage collector.
+- 2026-12-28 (coordinator): **Long clips.** Samples go to the host in parts of 1,048,576, because one GPU stream command holds 2^24 words at most.
 
 ## Execution Phases
 

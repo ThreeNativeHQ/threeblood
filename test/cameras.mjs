@@ -9,7 +9,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js'
 import { named } from '../host/web/gpu/trap.js'
 import { decode, gpu } from './reference/frame.mjs'
 
-const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, InstancedMesh, LOD, PerspectiveCamera, OrthographicCamera, ArrayCamera, CubeCamera, StereoCamera, Camera, Raycaster, Vector2, Vector3, Vector4, Quaternion, Euler, Matrix4, Frustum, Clock, Timer, WebGLCoordinateSystem, WebGPUCoordinateSystem } = THREE
+const { Object3D, Group, Scene, Mesh, BoxGeometry, MeshBasicMaterial, InstancedMesh, LOD, PerspectiveCamera, OrthographicCamera, ArrayCamera, CubeCamera, StereoCamera, Camera, Raycaster, Vector2, Vector3, Vector4, Quaternion, Euler, Matrix4, Frustum, Clock, Timer, WebGLCoordinateSystem, WebGPUCoordinateSystem, Sphere, Box3 } = THREE
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-cameras-'))
 let module
@@ -836,6 +836,74 @@ const programs = {
     const twinInside = twin.getObjectByName('Skin').intersectsFrustum(frustum)
     assert(twinInside, 'duplicated skinned mesh should be inside the frustum')
     flag(twinInside)
+    const panel = scene.getObjectByName('Panel')
+    const geometry = panel.geometry
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass === 1) { geometry.computeBoundingBox(); geometry.computeBoundingSphere() }
+      const { boundingBox: box, boundingSphere: sphere } = geometry
+      vector3(box.min); vector3(box.max); vector3(sphere.center); number(sphere.radius)
+    }
+    const copies = new InstancedMesh(geometry, material, 2)
+    const m = new Matrix4()
+    const inside = []
+    for (const far of [0, 60]) {
+      copies.setMatrixAt(0, m.makeTranslation(far, 0.5, -1))
+      copies.setMatrixAt(1, m.makeTranslation(far + 1.5, 0.25, -2))
+      copies.updateMatrixWorld(true)
+      copies.computeBoundingSphere()
+      vector3(copies.boundingSphere.center); number(copies.boundingSphere.radius)
+      inside.push(copies.intersectsFrustum(frustum))
+      flag(inside.at(-1))
+    }
+    assert.deepEqual(inside, [true, false], 'the instances of the glTF geometry')
+    for (const i of [0, 3, 4]) {
+      // Blood has no undefined number, so a vertex that is not there gives NaN.
+      const known = v => { for (const k of Object.keys(v)) v[k] ??= NaN; return v }
+      vector3(known(panel.getVertexPosition(i, new Vector3())))
+      if (i < 4) {
+        vector3(skin.getVertexPosition(i, new Vector3()))
+        vector3(skin.getVertexAttribute('normal', i, new Vector3()))
+        vector2(skin.getVertexAttribute('uv', i, new Vector2()))
+      }
+      vector3(known(copies.getVertexAttribute('normal', i, new Vector3())))
+      vector2(known(panel.getVertexAttribute('uv', i, new Vector2())))
+    }
+    const away = new Sphere(new Vector3(500, 0, 0), 1), farBox = new Box3(new Vector3(500, 0, 0), new Vector3(501, 1, 1))
+    const fresh = new InstancedMesh(geometry, material, 1)
+    fresh.setMatrixAt(0, m.makeTranslation(0, 0, 0))
+    const picks = []
+    for (let step = 0; step < 12; step++) {
+      if (step === 1) fresh.setMatrixAt(0, m.makeTranslation(40, 0, 0))
+      if (step === 2) fresh.computeBoundingSphere()
+      if (step === 3) fresh.boundingSphere = away
+      if (step === 4) fresh.boundingSphere = null
+      if (step === 5) geometry.boundingSphere = away
+      if (step === 6) geometry.boundingSphere = null
+      if (step === 7) geometry.boundingBox = farBox
+      if (step === 8) { geometry.boundingBox = null; scene.getObjectByName('BoneA').position.x += 30 }
+      if (step === 9) skin.computeBoundingSphere()
+      if (step === 10) skin.boundingBox = farBox
+      if (step === 11) { skin.boundingBox = null; skin.boundingSphere = away }
+      scene.updateMatrixWorld(true)
+      fresh.updateMatrixWorld(true)
+      picks.push([fresh, panel, skin].map(node => {
+        let hits = 0
+        for (const dx of [0, 30, 40]) {
+          const at = new Vector3(0.1, -0.1, 0)
+          if (node === skin) {
+            at.set(0, 0, 0)
+            for (const i of [0, 1, 2]) at.add(node.getVertexPosition(i, new Vector3()))
+            at.multiplyScalar(1 / 3)
+          } else at.x += dx
+          at.applyMatrix4(node.matrixWorld)
+          hits += new Raycaster(at.clone().add(new Vector3(0, 0, 5)), new Vector3(0, 0, -1)).intersectObject(node, false).length
+        }
+        number(hits)
+        return hits
+      }))
+    }
+    console.log('picks of the instances, the panel and the skinned mesh for each change of the bounds', JSON.stringify(picks))
+    for (const k of [0, 1, 2]) assert(new Set(picks.map(p => p[k])).size > 1, 'no change of the bounds matters for mesh ' + k)
     return t
   },
 

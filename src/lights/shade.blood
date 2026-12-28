@@ -1,0 +1,310 @@
+// The light and shadow part of the shaders: one loop over the packed lights of ./list.blood. The formulas are those of
+// the r188 light nodes in src/nodes/lighting, src/nodes/functions/BSDF/LTC.js and SunShadowNode.js.
+// See ../core/LICENSE-three.
+namespace three
+
+// How a shader reads shadows. The pass has it in the bits of V_CASCADES.
+priv const S_NONE: u32 = 0
+priv const S_PCF: u32 = 1
+priv const S_BASIC: u32 = 2
+priv const S_VSM: u32 = 3
+
+priv const PER_PI: f64 = 0.3183098861837907
+
+priv fn lightRow(at: tsl.Node, offset: u32 = 0) -> tsl.Node { tsl.storageRow(tsl.VEC4, 0).element(if offset == 0 { at } else { at.add(tsl.uint(offset)) }) }
+priv fn number(value: u32) -> tsl.Node { tsl.uint(value) }
+priv fn toWorld(direction: tsl.Node) -> tsl.Node { tsl.normalize(tsl.vec4(direction, tsl.float(0f64)).mul(tsl.cameraViewMatrix).xyz()) }
+priv fn length3(v: tsl.Node) -> tsl.Node { tsl.math("length", tsl.FLOATS, tsl.FLOAT, v) }
+priv fn floor2(v: tsl.Node) -> tsl.Node { tsl.math("floor", tsl.FLOATS, 0, v) }
+priv fn step3(low: tsl.Node, high: tsl.Node, x: tsl.Node) -> tsl.Node { tsl.math("smoothstep", tsl.FLOATS, 0, low, high, x) }
+priv fn upTo(start: tsl.Node, end: tsl.Node) -> tsl.LoopRange { tsl.LoopRange { start, end, type: "uint", condition: "<" } }
+
+// The surface values that all lights use.
+priv struct Surface { normal: tsl.Node, view: tsl.Node, roughness: tsl.Node, dotNV: tsl.Node, diffuse: tsl.Node, specular: tsl.Node, compensation: tsl.Node }
+
+// ---------- shadows ----------
+// What the shadow code of one shader shares: the header rows, and the angle of the filter.
+priv struct ShadowScope { mode: u32, first: tsl.Node, half: tsl.Node, scale: tsl.Node, phi: tsl.Node, place: tsl.Node, normal: tsl.Node }
+
+priv fn worldMatrix(at: tsl.Node) -> tsl.Node { tsl.mat4(lightRow(at), lightRow(at, 1), lightRow(at, 2), lightRow(at, 3)) }
+// r188 vogelDiskSample(k, 5, phi).
+priv fn vogel(k: tsl.Node, phi: tsl.Node) -> tsl.Node {
+    let angle = k.mul(2.399963229728653f64).add(phi)
+    tsl.vec2(angle.cos(), angle.sin()).mul(k.add(0.5f64).div(5f64).sqrt())
+}
+// `uv` is 0 to 1 in the tile, and the filter stays half a texel inside it, as the clamped sampler of a map of its own.
+priv fn tileTest(s: ShadowScope, tile: tsl.Node, layer: tsl.Node, uv: tsl.Node, depth: tsl.Node, exact: bool) -> tsl.Node {
+    let at = tile.xy().add(uv.mul(tsl.vec2(tile.z(), tile.w()))).clamp(tile.xy().add(s.half), tile.xy().add(tsl.vec2(tile.z(), tile.w())).sub(s.half))
+    // The nearest filter: the center of the texel.
+    if exact { at = floor2(at.div(s.half.mul(2f64))).add(0.5f64).mul(s.half.mul(2f64)) }
+    compareDepth(SOURCE_SHADOW, at, tsl.int(layer), depth)
+}
+// The filter of a light with a flat map. `coord` has the depth with its bias.
+priv fn flatShadow(s: ShadowScope, at: tsl.Node, coord: tsl.Node, blurred: bool) -> tsl.Node {
+    let tile = lightRow(at, 4).toVar()
+    let layer = lightRow(at, 5).x()
+    if s.mode == S_BASIC { return tileTest(s, tile, layer, coord.xy(), coord.z(), true) }
+    let filtered = tsl.float(0f64).toVar()
+    if s.mode == S_VSM {
+        tsl.If(blurred) { =>
+            // The moments have their own size and layers. A texel is as large as in the shadow maps.
+            let place = tile.xy().add(coord.xy().mul(tsl.vec2(tile.z(), tile.w()))).clamp(tile.xy().add(s.half), tile.xy().add(tsl.vec2(tile.z(), tile.w())).sub(s.half))
+            let moments = sampleLayer(SOURCE_MOMENTS, place.mul(s.scale), tsl.int(lightRow(at, 6).w())).toVar()
+            let away = coord.z().sub(moments.x()).toVar()
+            let variance = moments.y().mul(moments.y()).max(0.0000001f64).toVar()
+            filtered.assign(variance.div(variance.add(away.mul(away))).sub(0.3f64).div(0.65f64).clamp())
+            tsl.If(away.lessThanEqual(0f64)) { => filtered.assign(1f64) }
+        }.Else { => filtered.assign(softShadow(s, at, tile, layer, coord)) }
+        return filtered
+    }
+    softShadow(s, at, tile, layer, coord)
+}
+priv fn softShadow(s: ShadowScope, at: tsl.Node, tile: tsl.Node, layer: tsl.Node, coord: tsl.Node) -> tsl.Node {
+    let radius = lightRow(at, 7).xy().toVar()
+    let sum = tsl.float(0f64)
+    for k: u32 in 0..5 { sum = sum.add(tileTest(s, tile, layer, coord.xy().add(vogel(tsl.float(k.to_f64()), s.phi).mul(radius)), coord.z(), false)) }
+    sum.mul(0.2f64)
+}
+// r188 ShadowNode: 1 outside the map.
+priv fn oneShadow(s: ShadowScope, at: tsl.Node, blurred: bool) -> tsl.Node {
+    let bias = lightRow(at, 5).toVar()
+    let value = tsl.float(1f64).toVar()
+    let p = worldMatrix(at).mul(tsl.vec4(s.place.add(s.normal.mul(bias.z())), tsl.float(1f64))).toVar()
+    let c = p.xyz().div(p.w()).toVar()
+    let coord = tsl.vec3(c.x(), oneMinus(c.y()), c.z().add(bias.y())).toVar()
+    let inside = coord.x().greaterThanEqual(0f64).and(coord.x().lessThanEqual(1f64)).and(coord.y().greaterThanEqual(0f64)).and(coord.y().lessThanEqual(1f64)).and(coord.z().lessThanEqual(1f64))
+    tsl.If(inside) { => value.assign(flatShadow(s, at, coord, blurred)) }
+    value
+}
+priv fn withIntensity(at: tsl.Node, value: tsl.Node) -> tsl.Node { tsl.mix(tsl.float(1f64), value, lightRow(at, 5).w()) }
+// r188 PointShadowNode: only the PCF type has a linear filter here. The six faces are six records, and `way` goes from the light to the place.
+priv fn faceTest(s: ShadowScope, first: tsl.Node, way: tsl.Node, light: tsl.Node, bias: tsl.Node) -> tsl.Node {
+    let a = way.abs().toVar()
+    let face = way.x().greaterThan(0f64).select(number(0), number(1)).toVar()
+    tsl.If(a.y().greaterThan(a.x()).and(a.y().greaterThanEqual(a.z()))) { => face.assign(way.y().greaterThan(0f64).select(number(2), number(3))) }.ElseIf(a.z().greaterThan(a.x())) { => face.assign(way.z().greaterThan(0f64).select(number(4), number(5))) }
+    let at = first.add(face.mul(number(SHADOW_ROWS))).toVar()
+    let p = worldMatrix(at).mul(tsl.vec4(light.add(way), tsl.float(1f64))).toVar()
+    let c = p.xyz().div(p.w()).toVar()
+    tileTest(s, lightRow(at, 4).toVar(), lightRow(at, 5).x(), tsl.vec2(c.x(), oneMinus(c.y())), c.z().add(bias), s.mode != S_PCF)
+}
+priv fn pointShadow(s: ShadowScope, at: tsl.Node) -> tsl.Node {
+    let bias = lightRow(at, 5).toVar()
+    let light = lightRow(at, 6).xyz().toVar()
+    let range = lightRow(at, 7).toVar()
+    let value = tsl.float(1f64).toVar()
+    let way = s.place.add(s.normal.mul(bias.z())).sub(light).toVar()
+    let a = way.abs().toVar()
+    let depth = a.x().max(a.y()).max(a.z()).toVar()
+    tsl.If(depth.lessThanEqual(range.w()).and(depth.greaterThanEqual(range.z()))) { =>
+        if s.mode == S_BASIC { value.assign(faceTest(s, at, way, light, bias.y())) }
+        else {
+            // r188 moves the unit direction by the radius in texels of a face.
+            let far = length3(way).toVar()
+            let unit = way.div(far).toVar()
+            let side = tsl.normalize(tsl.cross(unit, a.x().greaterThan(a.z()).select(tsl.vec3(0f64, tsl.float(1f64), tsl.float(0f64)), tsl.vec3(1f64, tsl.float(0f64), tsl.float(0f64))))).toVar()
+            let other = tsl.cross(unit, side).toVar()
+            value.assign(0f64)
+            tsl.Loop(upTo(number(0), number(5))) { k =>
+                let offset = vogel(tsl.float(k), s.phi).mul(range.x()).toVar()
+                value.addAssign(faceTest(s, at, way.add(side.mul(offset.x()).add(other.mul(offset.y())).mul(far)).toVar(), light, bias.y()))
+            }
+            value.assign(value.mul(0.2f64))
+        }
+    }
+    value
+}
+// r188 SunShadowNode: from the last cascade to the first, and each one fades into the one behind it.
+priv fn sunShadow(s: ShadowScope, first: tsl.Node) -> tsl.Node {
+    let depth = tsl.positionView.z().mul(-1f64).toVar()
+    let value = tsl.float(1f64).toVar()
+    tsl.Loop(upTo(number(0), number(2))) { i =>
+        let at = first.add(oneMinusUint(i).mul(number(SHADOW_ROWS))).toVar()
+        let range = lightRow(at, 6).toVar()
+        tsl.If(depth.greaterThanEqual(range.x()).and(depth.lessThan(range.y()))) { =>
+            value.assign(tsl.mix(oneShadow(s, at, false), value, step3(range.z(), range.y(), depth)))
+        }
+    }
+    value
+}
+priv fn oneMinusUint(i: tsl.Node) -> tsl.Node { number(1).sub(i) }
+// r188 CSMShadowNode without fade: the last cascade that covers the depth wins.
+priv fn cascadeRecord(first: tsl.Node, range: tsl.Node) -> tsl.Node {
+    let depth = tsl.positionView.z().add(range.x()).div(range.x().sub(range.y())).toVar()
+    let found = number(0xffffffff).toVar()
+    tsl.Loop(upTo(number(0), tsl.uint(range.z()))) { i =>
+        let at = first.add(i.mul(number(SHADOW_ROWS))).toVar()
+        let part = lightRow(at, 6).toVar()
+        tsl.If(depth.greaterThanEqual(part.x()).and(depth.lessThanEqual(part.y()))) { => found.assign(at) }
+    }
+    found
+}
+// `row` is the first row of the light, and `record` the number of its first shadow.
+priv fn shadowOf(s: ShadowScope, kind: tsl.Node, row: tsl.Node, record: tsl.Node) -> tsl.Node {
+    let value = tsl.float(1f64).toVar()
+    let at = s.first.add(tsl.uint(record).mul(number(SHADOW_ROWS))).toVar()
+    let single = tsl.bool(true).toVar()
+    tsl.If(kind.equal(number(K_POINT))) { => value.assign(pointShadow(s, at)); single.assign(false) }.ElseIf(kind.equal(number(K_SUN))) { => value.assign(sunShadow(s, at)); single.assign(false) }.ElseIf(kind.equal(number(K_CASCADES))) { =>
+            let found = cascadeRecord(at, lightRow(row, 3).toVar())
+            single.assign(found.notEqual(number(0xffffffff)))
+            tsl.If(single) { => at.assign(found) }
+        }
+    tsl.If(single) { => value.assign(oneShadow(s, at, true)) }
+    withIntensity(at, value)
+}
+
+// ---------- rectangles ----------
+priv fn edgeFactor(a: tsl.Node, b: tsl.Node) -> tsl.Node {
+    let x = tsl.dot(a, b).toVar()
+    let y = x.abs().toVar()
+    let v = y.mul(0.0145206f64).add(0.4965155f64).mul(y).add(0.8543985f64).div(y.add(4.1616724f64).mul(y).add(3.4175940f64)).toVar()
+    let low = tsl.math("inverseSqrt", tsl.FLOATS, 0, oneMinus(x.mul(x)).max(1e-7f64)).mul(0.5f64).sub(v)
+    tsl.cross(a, b).mul(x.greaterThan(0f64).select(v, low))
+}
+// r188 LTC_Evaluate. The rows of `turn` make the space of the normal, and `skew` has x, y, z and w of the first table.
+priv fn rectFactor(s: Surface, corners: [tsl.Node; 4], skew: Option<tsl.Node>) -> tsl.Node {
+    let t1 = tsl.normalize(s.view.sub(s.normal.mul(tsl.dot(s.view, s.normal)))).toVar()
+    let t2 = tsl.cross(s.normal, t1).mul(-1f64).toVar()
+    let c: Vec<tsl.Node> = []
+    for p in corners {
+        let v = tsl.vec3(tsl.dot(t1, p), tsl.dot(t2, p), tsl.dot(s.normal, p)).toVar()
+        if skew is .Some(t) { v = tsl.vec3(t.x().mul(v.x()).add(t.z().mul(v.z())), v.y(), t.y().mul(v.x()).add(t.w().mul(v.z()))) }
+        c.push(tsl.normalize(v).toVar())
+    }
+    let f = edgeFactor(c[0], c[1]).add(edgeFactor(c[1], c[2])).add(edgeFactor(c[2], c[3])).add(edgeFactor(c[3], c[0])).toVar()
+    let l = length3(f).toVar()
+    l.mul(l).add(f.z()).div(l.add(1f64)).max(0f64)
+}
+// A linear filter over one of the two 64 x 64 tables.
+priv fn rectTable(table: tsl.Node, uv: tsl.Node) -> tsl.Node {
+    let low = floor2(uv).toVar()
+    let part = uv.sub(low).toVar()
+    let at = table.add(tsl.uint(low.y()).mul(number(64))).add(tsl.uint(low.x())).toVar()
+    tsl.mix(tsl.mix(lightRow(at), lightRow(at, 1), part.x()), tsl.mix(lightRow(at, 64), lightRow(at, 65), part.x()), part.y())
+}
+
+// ---------- the light loop ----------
+priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32) -> tsl.Node { tsl.Fn({ _ => lightLoop(n, color, mode) }).call() }
+priv fn lightLoop(n: ShaderNodes, base: tsl.Node, mode: u32) -> tsl.Node {
+    let color = base.toVar()
+    let normal = tsl.normalView.toVar()
+    let slope = dpdx(normal).abs().max(dpdy(normal).abs()).toVar()
+    let roughness = n.roughness.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64).toVar()
+    let f90 = tsl.float(1f64)
+    let dielectric = tsl.vec3(0.04f64)
+    let specular = tsl.mix(dielectric, color, n.metalness).toVar()
+    let diffuse = color.mul(oneMinus(n.metalness)).toVar()
+    let place = tsl.positionView.toVar()
+    let view = tsl.normalize(tsl.varying(tsl.positionView.mul(-1f64))).toVar()
+    let dotNV = normal.dot(view).clamp().toVar()
+    let dfg = tsl.DFGLUT(tsl.DFGLUTArgs { roughness, dotNV }).toVar()
+    let compensation = specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64).toVar()
+    let alpha = roughness.mul(roughness).toVar()
+    let surface = Surface { normal, view, roughness, dotNV, diffuse, specular, compensation }
+
+    let ambient = lightRow(number(0)).toVar()
+    let counts = lightRow(number(1)).toVar()
+    let grid = lightRow(number(2)).toVar()
+    let hemispheres = tsl.uint(ambient.w()).toVar()
+    let irradiance = ambient.xyz().toVar()
+    let radiance = irradiance.mul(PER_PI).toVar()
+    let position = tsl.positionWorld.toVar()
+    let normalWorld = toWorld(normal).toVar()
+    let result = tsl.vec3(0f64).toVar()
+
+    tsl.If(hemispheres.greaterThan(number(0))) { =>
+        let along = toWorld(tsl.normalize(tsl.mix(tsl.math("reflect", tsl.FLOATS, 0, view.mul(-1f64), normal), normal, alpha.mul(alpha)))).toVar()
+        let dx = dpdx(along).toVar()
+        let dy = dpdy(along).toVar()
+        let lobe = alpha.mul(2f64).div(alpha.add(1f64)).toVar()
+        tsl.Loop(upTo(number(0), hemispheres)) { i =>
+            let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
+            let sky = lightRow(row).xyz().toVar()
+            let up = lightRow(row, 1).xyz().toVar()
+            let ground = lightRow(row, 2).xyz().toVar()
+            irradiance.addAssign(tsl.mix(ground, sky, tsl.dot(normalWorld, up).mul(0.5f64).add(0.5f64)))
+            let dotRL = tsl.dot(along, up).toVar()
+            let pixel = length3(tsl.vec2(tsl.dot(dx, up), tsl.dot(dy, up))).mul(0.5f64).toVar()
+            let width = lobe.mul(lobe).mul(oneMinus(dotRL.mul(dotRL))).toVar()
+            let high = dotRL.add(pixel).toVar()
+            let low = dotRL.sub(pixel).toVar()
+            let weight = dotRL.div(high.mul(high).add(width).sqrt().add(low.mul(low).add(width).sqrt()).max(2e-4f64)).add(0.5f64).clamp()
+            radiance.addAssign(tsl.mix(ground, sky, weight).mul(PER_PI))
+        }
+    }
+
+    // r188 interleavedGradientNoise.
+    let pixel = tsl.edit { g => { let a = g.name("frag_coord"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC4 }) } }
+    let phi = if mode == S_NONE { tsl.float(0f64) } else { fract(fract(tsl.dot(pixel.xy(), tsl.vec2(0.06711056f64, tsl.float(0.00583715f64)))).mul(52.9829189f64)).mul(6.28318530718f64).toVar() }
+    let scope = ShadowScope { mode, first: tsl.uint(counts.y()).toVar(), half: counts.z(), scale: grid.x(), phi, place: position, normal: normalWorld }
+    tsl.Loop(upTo(hemispheres, tsl.uint(counts.x()))) { i =>
+        let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
+        let first = lightRow(row).toVar()
+        let kind = tsl.uint(first.w()).toVar()
+        let light = first.xyz().toVar()
+        let second = lightRow(row, 1).toVar()
+        let toward = second.xyz().toVar()
+        tsl.If(kind.greaterThanEqual(number(K_POINT))) { =>
+            let third = lightRow(row, 2).toVar()
+            let fourth = lightRow(row, 3).toVar()
+            let away = third.xyz().sub(place).toVar()
+            tsl.If(kind.equal(number(K_RECT))) { =>
+                rectLight(surface, light, away, fourth.xyz(), toward, tsl.uint(grid.y()), result)
+                light.assign(tsl.vec3(0f64))
+            }.Else { =>
+                let distance = length3(away).toVar()
+                let direct = tsl.normalize(away).toVar()
+                let fall = tsl.div(1f64, distance.pow(fourth.x()).max(0.01f64)).toVar()
+                tsl.If(third.w().greaterThan(0f64)) { =>
+                    let part = distance.div(third.w()).toVar()
+                    let square = part.mul(part).toVar()
+                    let window = oneMinus(square.mul(square)).clamp().toVar()
+                    fall.assign(fall.mul(window).mul(window))
+                }
+                tsl.If(kind.equal(number(K_SPOT))) { => fall.assign(fall.mul(step3(fourth.y(), fourth.z(), tsl.dot(direct, toward)))) }.ElseIf(kind.equal(number(K_PROJECTOR))) { =>
+                        let at = scope.first.add(tsl.uint(second.w()).mul(number(SHADOW_ROWS))).toVar()
+                        let p = worldMatrix(at).mul(tsl.vec4(position, tsl.float(1f64))).toVar()
+                        let d = p.xy().div(p.w()).sub(0.5f64).abs().sub(0.5f64).toVar()
+                        let box = length3(d.max(0f64)).add(d.x().max(d.y()).min(0f64))
+                        let edge = box.mul(-2f64).div(tsl.math("acos", tsl.FLOATS, 0, fourth.z())).clamp()
+                        fall.assign(fall.mul(p.w().greaterThan(0f64).select(edge, tsl.float(0f64))))
+                        // A projector light always has a record, and it is a shadow only when the light casts one.
+                        tsl.If(fourth.w().equal(0f64)) { => second.assign(tsl.vec4(-1f64)) }
+                    }
+                toward.assign(direct)
+                light.assign(light.mul(fall))
+            }
+        }
+        let dotNL = normal.dot(toward).clamp().toVar()
+        tsl.If(dotNL.greaterThan(0f64).and(tsl.dot(light.abs(), tsl.vec3(1f64)).greaterThan(0f64))) { =>
+            if mode != S_NONE { tsl.If(second.w().greaterThanEqual(0f64)) { => light.assign(light.mul(shadowOf(scope, kind, row, second.w()))) } }
+            let half = tsl.normalize(toward.add(view)).toVar()
+            let dotVH = view.dot(half).clamp().toVar()
+            let dotNH = normal.dot(half).clamp().toVar()
+            let lobe = schlick(specular, f90, dotVH).mul(visibility(alpha, dotNL, dotNV)).mul(distribution(alpha, dotNH))
+            let spread = diffuse.mul(PER_PI).mul(oneMinus(schlick(dielectric, f90, dotVH)))
+            result.addAssign(light.mul(dotNL).mul(spread.add(lobe.mul(compensation))))
+        }
+    }
+
+    let total = scattering(dielectric, f90, dfg).toVar()
+    let occlusion = tsl.float(1f64)
+    let indirectDiffuse = irradiance.mul(bounce(occlusion, diffuse)).mul(diffuse.mul(PER_PI)).mul(oneMinus(total))
+    let mixed = tsl.mix(total, scattering(color, f90, dfg), n.metalness)
+    let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
+    let specularOcclusion = occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
+    let indirectSpecular = radiance.mul(mixed).mul(bounce(specularOcclusion, specular))
+    result.add(indirectDiffuse).add(indirectSpecular).max(0f64)
+}
+// r188 PhysicalLightingModel.directRectArea. `away` goes from the place to the center.
+priv fn rectLight(s: Surface, light: tsl.Node, away: tsl.Node, halfWidth: tsl.Node, halfHeight: tsl.Node, table: tsl.Node, result: tsl.Node) {
+    let corners = [away.add(halfWidth).sub(halfHeight).toVar(), away.sub(halfWidth).sub(halfHeight).toVar(), away.sub(halfWidth).add(halfHeight).toVar(), away.add(halfWidth).add(halfHeight).toVar()]
+    // The light shines to one side only.
+    let _ = tsl.If(tsl.dot(tsl.cross(halfWidth, halfHeight), away).greaterThanEqual(0f64)) { =>
+        let uv = tsl.vec2(s.roughness, oneMinus(s.dotNV).sqrt()).mul(63f64).toVar()
+        let t1 = rectTable(table, uv).toVar()
+        let t2 = rectTable(table.add(number(RECT_TABLE)), uv).toVar()
+        let fresnel = s.specular.mul(t2.x()).add(oneMinus(s.specular).mul(t2.y()))
+        result.addAssign(light.mul(fresnel).mul(rectFactor(s, corners, .Some(t1))))
+        result.addAssign(light.mul(s.diffuse).mul(rectFactor(s, corners, .None)))
+    }
+}

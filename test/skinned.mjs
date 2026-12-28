@@ -1,24 +1,51 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { browser } from './reference/browser.mjs'
 
-// PRD-003 AC-11. The bones place a skinned mesh, so they also decide whether a pass draws it. The place of its node does
-// not: r188 binds the mesh to the world of its bones.
+// PRD-003 AC-11. The public bounding sphere of a skinned mesh decides whether a pass draws it and whether a ray tests it. As in
+// r188 the first use computes the sphere, and it follows the node but not the bones until the app computes it again.
+const STEPS = [['home', 0, 0, false], ['node away', 1000, 0, false], ['bones away', 0, 1000, false], ['bones away, new sphere', 0, 1000, true],
+  ['home, old sphere', 0, 0, false], ['home, new sphere', 0, 0, true]]
+async function reference() {
+  globalThis.self ??= globalThis
+  const file = readFileSync('examples/arena/assets/warden.glb')
+  const { scene } = await new GLTFLoader().parseAsync(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '')
+  const mesh = scene.getObjectByName('Armor'), hips = scene.getObjectByName('Hips'), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 50)
+  camera.position.set(0, 1, 6)
+  camera.updateMatrixWorld()
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse))
+  return STEPS.map(([, node, bone, again]) => {
+    mesh.position.x = node
+    hips.position.x = bone
+    scene.updateMatrixWorld()
+    if (again) mesh.computeBoundingSphere()
+    const drawn = +frustum.intersectsObject(mesh), caster = new THREE.Raycaster()
+    let hits = 0
+    for (let i = 0; i < 80; i++) {
+      caster.set(new THREE.Vector3(bone + i % 8 * 0.15 - 0.525, Math.floor(i / 8) * 0.2 + 0.05, 6), new THREE.Vector3(0, 0, -1))
+      hits += caster.intersectObject(mesh, false).length
+    }
+    return { passes: [drawn, drawn], hits }
+  })
+}
 const root = mkdtempSync(join(tmpdir(), 'skinned-'))
 try {
   execFileSync('tools/runtime/build', ['test/skinned', 'skinned_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
   copyFileSync('examples/arena/assets/warden.glb', join(root, 'warden.glb'))
   symlinkSync(resolve('host'), join(root, 'host'))
   await browser(root, async page => {
-    const views = await page.evaluate(async () => {
+    const views = await page.evaluate(async steps => {
       const { executor } = await import('/host/web/gpu/exec.js')
       const device = await (await navigator.gpu.requestAdapter()).requestDevice()
       const errors = [], draws = []
       device.onuncapturederror = event => errors.push(event.error.message)
-      for (const name of ['draw', 'drawIndexed']) {
+      // The copy of a shadow layer is a draw without an index, and it draws no caster.
+      for (const name of ['drawIndexed']) {
         const run = GPURenderPassEncoder.prototype[name]
         GPURenderPassEncoder.prototype[name] = function (...args) { draws[draws.length - 1] += args[1]; return run.apply(this, args) }
       }
@@ -34,13 +61,14 @@ try {
       const canvas = document.createElement('canvas')
       const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
       const views = {}
-      for (const [name, node, bone] of [['home', 0, 0], ['node away', 1000, 0], ['bones away', 0, 1000]]) {
+      for (const [name, node, bone, again] of steps) {
+        if (again) e.bound(app)
         draws.length = 0
         if (e.draw(app, node, bone, out, 16) !== 16) throw Error('The frame does not fit')
         await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
         const context = new OffscreenCanvas(128, 128).getContext('2d')
         context.drawImage(canvas, 0, 0)
-        views[name] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
+        views[name] = { passes: [...draws], hits: e.hits(app, bone), pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
       }
       for (const mode of [1, 2]) for (const bound of [0, 1]) {
         const other = e.make(data, file.length)
@@ -64,13 +92,21 @@ try {
       device.destroy()
       if (errors.length) throw Error(errors.join('\n'))
       return views
-    })
+    }, STEPS)
     const covered = views.home.pixels.filter(p => p !== views.home.pixels[0]).length
-    console.log('draws of the shadow pass and the main pass', JSON.stringify(Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.passes]))), 'pixels', covered)
+    console.log('draws of the shadow passes and the main pass', JSON.stringify(Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.passes]))), 'pixels', covered)
     assert(covered > 100, 'The mesh is not in the picture')
-    assert.deepEqual(views.home.passes, [1, 1])
-    assert.deepEqual(views['node away'].passes, [1, 1], 'Culled with the place of the node')
-    assert.deepEqual(views['node away'].pixels, views.home.pixels)
+    const wanted = await reference()
+    console.log('hits of 80 rays', wanted.map(({ hits }) => hits).join(' '))
+    assert(wanted[0].hits > 0 && wanted[3].hits > 0 && wanted[2].hits === 0, 'The steps do not show the old sphere')
+    // The last pass is the picture. Without a pass before it the shadow map did not change.
+    let shadow
+    for (const [i, [name]] of STEPS.entries()) {
+      const { passes, hits } = views[name]
+      if (passes.length > 1) shadow = Math.max(...passes.slice(0, -1))
+      assert.deepEqual({ passes: [shadow, passes.at(-1)], hits }, wanted[i], name)
+    }
+    assert.deepEqual(views['home, new sphere'].pixels, views.home.pixels)
     for (const mode of [1, 2]) {
       const seen = views['bound ' + mode].pixels, wanted = views['reference ' + mode].pixels
       const other = seen.filter((p, i) => p !== wanted[i]).length
@@ -82,6 +118,5 @@ try {
     console.log('a skinned mesh from attributes: pixels that differ from the posed positions', differ(0, 1), 'from the rest pose', differ(0, 3), 'after new weights', differ(4, 0), 'and a plain mesh with its geometry', differ(2, 3))
     assert(differ(0, 3) > 100, 'The bones do not move the mesh')
     assert(differ(0, 1) <= 2 && differ(4, 0) === 0 && differ(2, 3) === 0)
-    assert.deepEqual(views['bones away'].passes, [0, 0], 'Drawn although the bones are out of view')
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
