@@ -5,9 +5,13 @@ pub struct GLTFLoader {}
 pub fn GLTFLoader.new() -> GLTFLoader { GLTFLoader {} }
 pub struct GLTF {
     scene: Object3D
-    animations: Vec<GLBClip>
+    animations: Vec<AnimationClip>
     parser: GLB
     binary: std.bytes.Bytes
+    samplerAt: u64 = 0
+    // What the loader made, so dispose() releases it, also after the app changed the lists.
+    madeClips: Vec<AnimationClip> = []
+    madeTracks: Vec<KeyframeTrack> = []
 }
 
 priv struct NameCache { names: Vec<str>, counts: Vec<u64> }
@@ -64,13 +68,15 @@ priv fn jointSlot(doc: GLB, id: u64) -> Option<u32> {
     .None
 }
 
-priv fn readInverses(doc: GLB, bin: [u8], skin: GLBSkin) -> Vec<f64> fails { AssetError } {
+priv fn readInverses(doc: GLB, bin: [u8], skin: GLBSkin) -> Vec<Matrix4> fails { AssetError } {
     let accessor = checkedAccessor(doc,skin.inverseBindMatrices,"MAT4",5126)?
     let base = start(doc,accessor)
     let stride = accessorStride(doc,accessor,64)
-    let inverses = Vec.with_capacity<f64>(skin.joints.len()*16)
+    let inverses = Vec.with_capacity<Matrix4>(skin.joints.len())
     for i: u64 in 0..skin.joints.len() {
-        for j: u64 in 0..16 { inverses.push(scalar(bin,base+i*stride+j*4)) }
+        let inv = Matrix4.new()
+        for j: u64 in 0..16 { inv.elements[j] = scalar(bin,base+i*stride+j*4) }
+        inverses.push(inv)
     }
     inverses
 }
@@ -181,7 +187,8 @@ priv fn buildPrimitive(doc: GLB, bin: [u8], p: GLBPrimitive, skinned: bool) -> O
     material.setRoughness(pbr.roughnessFactor)
     material.setMetalness(pbr.metallicFactor)
     if materialDef.doubleSided { material.setSide(DoubleSide) }
-    openMesh(if skinned { MESH | SKINNED } else { MESH },geometry,material)
+    if skinned { return SkinnedMesh.new(geometry, .Some(material)) }
+    openMesh(MESH,geometry,material)
 }
 
 pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails { AssetError } {
@@ -203,10 +210,19 @@ pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF 
     let built = try buildScene(doc,bin,mut made)
     if built is .Err(_) { for node in made { dropLoaded(node) } }
     let scene = built?
+    let nodeById = Vec.filled(doc.nodes.len(),emptyObject())
+    scene.traverse { node => if gltfId(node) is .Some(id) { nodeById[id] = node } }
+    let animations = buildClips(doc,bin,nodeById)
+    let madeTracks: Vec<KeyframeTrack> = []
+    // The asset holds them, so an app can dispose a clip or a track of its own accord.
+    for clip in animations {
+        holdClip(clip)
+        for track in clip.tracks() { holdTrack(track); madeTracks.push(track) }
+    }
+    let madeClips = animations.clone()
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(bin)
-    let animations = std.mem.take(mut doc.animations)
-    GLTF { scene, animations, parser: move doc, binary: move bytes }
+    GLTF { scene, animations, parser: move doc, binary: move bytes, samplerAt: 0, madeClips: move madeClips, madeTracks: move madeTracks }
 }
 
 // A failed load has no user, so its geometry and material go with the node.
@@ -232,12 +248,66 @@ priv fn buildScene(doc: GLB, bin: [u8], mut made: Vec<Object3D>) -> Object3D fai
         scene.add(node)
     }
     for present in seen { if !present { fail .Unsupported } }
-    if doc.skins.len() > 0 {
-        let inverses = readInverses(doc,bin,doc.skins[0])?
-        openRig(scene,std.web.Ref.new(Skeleton { inverses }))
+    scene.updateMatrixWorld(true)
+    let nodeById = Vec.filled(doc.nodes.len(),emptyObject())
+    scene.traverse { node => if gltfId(node) is .Some(id) { nodeById[id] = node } }
+    // All reads that can fail come before the first skeleton.
+    let inverses: Vec<Vec<Matrix4>> = []
+    for skin in doc.skins { inverses.push(readInverses(doc,bin,skin)?) }
+    let skeletons: Vec<Skeleton> = Vec.with_capacity<Skeleton>(doc.skins.len())
+    for s: u64 in 0..doc.skins.len() {
+        let skin = doc.skins[s]
+        let bones: Vec<Object3D> = Vec.with_capacity<Object3D>(skin.joints.len())
+        for joint in skin.joints { bones.push(nodeById[joint]) }
+        skeletons.push(Skeleton.new(bones,inverses[s]))
     }
+    scene.traverse { node =>
+        if node.isSkinnedMesh() {
+            let skinIndex: Option<u64> = if hasExtra(node) { extra(node).edit { e => e.gltfSkin } } else { .None }
+            if skinIndex is .Some(index) && index < skeletons.len() {
+                Object3D.bind(node,skeletons[index],.Some(Matrix4.new()))
+                Object3D.normalizeSkinWeights(node)
+            }
+        }
+    }
+    for skeleton in skeletons { releaseSkeleton(skeleton) }
     scene.updateMatrixWorld(true)
     scene
+}
+
+priv fn buildClips(doc: GLB, bin: [u8], nodeById: Vec<Object3D>) -> Vec<AnimationClip> {
+    let out: Vec<AnimationClip> = Vec.with_capacity<AnimationClip>(doc.animations.len())
+    for clip in doc.animations {
+        let tracks: Vec<KeyframeTrack> = Vec.with_capacity<KeyframeTrack>(clip.channels.len())
+        for ch in clip.channels {
+            let sampler = clip.samplers[ch.sampler]
+            let path = ch.target.path
+            let node = nodeById[ch.target.node]
+            let base = node.name()
+            let nodeName = if base.len != 0 { base } else { node.uuid() }
+            let suffix = if path == "rotation" { "quaternion" } else if path == "translation" { "position" } else { "scale" }
+            let trackName = nodeName.clone()
+            trackName.push(".")
+            trackName.push(suffix)
+            let timeAcc = doc.accessors[sampler.input]
+            let timeBase = start(doc,timeAcc)
+            let timeStride = accessorStride(doc,timeAcc,4)
+            let times: Vec<f64> = Vec.with_capacity<f64>(timeAcc.count)
+            for i: u64 in 0..timeAcc.count { times.push(scalar(bin,timeBase+i*timeStride)) }
+            let valAcc = doc.accessors[sampler.output]
+            let valBase = start(doc,valAcc)
+            let stride = accessorStride(doc,valAcc,if path == "rotation" { 16 } else { 12 })
+            let components: u64 = if path == "rotation" { 4 } else { 3 }
+            let values: Vec<f64> = Vec.with_capacity<f64>(valAcc.count*components)
+            for i: u64 in 0..valAcc.count {
+                for k: u64 in 0..components { values.push(scalar(bin,valBase+i*stride+k*4)) }
+            }
+            if path == "rotation" { tracks.push(QuaternionKeyframeTrack.new(trackName,times,values)) }
+            else { tracks.push(VectorKeyframeTrack.new(trackName,times,values)) }
+        }
+        out.push(AnimationClip.new(clip.name,-1.0,tracks))
+    }
+    out
 }
 
 priv fn readNode(doc: GLB, bin: [u8], id: u64, mut seen: Vec<bool>, mut cache: NameCache, mut made: Vec<Object3D>, depth: u64) -> Object3D fails { AssetError } {

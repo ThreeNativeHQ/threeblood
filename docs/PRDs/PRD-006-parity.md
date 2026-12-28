@@ -19,7 +19,7 @@ The other PRDs cover core classes and the most used add-ons. A few loaders, geom
 - The release check copies the SDK into an empty folder, builds the cube, the arena and the stress scene for the web and for Linux, and runs them.
 - `docs/api/differences.md` lists every signature difference and every skipped member with its reason. `tools/api-status.mjs` generates it.
 
-**Files this lane owns:** `src/addons/`, `src/audio/`, `host/web/audio.js`, `host/native/src/audio.rs`, `test/addons.mjs`, `test/addons/`, `test/release.mjs`
+**Files this lane owns:** `src/addons/`, `src/audio/`, `host/web/gpu/audio.js`, `host/native/src/audio.rs`, `test/addons.mjs`, `test/addons/`, `test/release.mjs`
 
 ## Non-Goals
 

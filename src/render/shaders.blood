@@ -1,38 +1,63 @@
 // The shaders of the built-in materials as node graphs, and their pipelines. The light model is r188
-// PhysicalLightingModel.js with one ambient light, one directional light and its cascades. See ../core/LICENSE-three.
+// PhysicalLightingModel.js, and ../lights/shade.blood has its lights. See ../core/LICENSE-three.
 // PRD-018 owns the materials, PRD-019 the lights and shadows.
 namespace three
 
 // Pipe key bits. The low bits are the variant of a mesh, the high bits come from the pass.
-priv const V_RECEIVE: u32 = 1
-priv const V_INSTANCED: u32 = 2
-priv const V_SKINNED: u32 = 4
-priv const V_COLOR: u32 = 8
-priv const V_STANDARD: u32 = 16
-priv const V_TRANSPARENT: u32 = 32
-priv const V_DEPTH: u32 = 64
+priv const V_RECEIVE: u64 = 1
+priv const V_INSTANCED: u64 = 2
+priv const V_SKINNED: u64 = 4
+priv const V_COLOR: u64 = 8
+priv const V_STANDARD: u64 = 16
+priv const V_TRANSPARENT: u64 = 32
+priv const V_DEPTH: u64 = 64
 // The canvas without the sRGB encoding.
-priv const V_LINEAR: u32 = 128
-priv const V_MULTISAMPLE: u32 = 256
-priv const V_POOLED: u32 = 512
-priv const V_REVERSED: u32 = 1024
-// The count of cascades starts here.
-priv const V_CASCADES: u32 = 12
+priv const V_LINEAR: u64 = 128
+priv const V_MULTISAMPLE: u64 = 256
+priv const V_POOLED: u64 = 512
+priv const V_REVERSED: u64 = 1024
+priv const V_STENCIL: u64 = 2048
+// A canvas without a depth buffer.
+priv const V_FLAT: u64 = 4096
+// How a shader reads shadows has 3 bits, see S_PCF. A depth pass has V_FRONT or V_BOTH for the faces that it draws, and none of them for the back faces. The counts of the clip planes have 4 bits each.
+priv const V_CASCADES: u64 = 13
+priv const V_FRONT: u64 = V_LINEAR
+priv const V_BOTH: u64 = V_MULTISAMPLE
+priv const V_UNION: u64 = 16
+priv const V_INTERSECTION: u64 = 20
+priv const V_CLIPPED: u64 = 0xff0000
+// The shader variants of lines, points, sprites, vertex colors and fog.
+priv const V_LINE_STRIP: u64 = 1 << 24
+priv const V_LINE_LIST: u64 = 1 << 25
+priv const V_POINTS: u64 = 1 << 26
+priv const V_SPRITE: u64 = 1 << 27
+priv const V_WIDE: u64 = 1 << 28
+priv const V_DASH: u64 = 1 << 29
+priv const V_NO_ATTEN: u64 = 1 << 30
+priv const V_VERTEX_COLOR: u64 = 1 << 31
+priv const V_FOG: u64 = 1 << 32
+priv const V_GEOM_COLOR: u64 = 1 << 33
+priv const V_GEOM_DIST: u64 = 1 << 34
+priv const V_ORTHO: u64 = 1 << 35
+priv const V_A2C: u64 = 1 << 36
+priv const V_WIDE_COLOR: u64 = 1 << 37
+priv const V_ALPHA_TEST: u64 = 1 << 38
+priv const V_WIDE_WORLD: u64 = 1 << 39
+// The edges of the triangles. A shadow map draws the triangles, as in r188.
+priv const V_WIRE: u64 = 1 << 40
 
-priv struct CascadeNodes { matrix: tsl.Node, range: tsl.Node }
+priv fn depthFormat(key: u64) -> str { if key & V_FLAT != 0 { "" } else if key & V_STENCIL != 0 { "depth24plus-stencil8" } else { "depth24plus" } }
+priv fn canvasFormat(key: u64) -> str { if key & V_LINEAR != 0 { "canvas" } else { "canvas-srgb" } }
+
 priv struct ShaderNodes {
     // Material values.
     color: tsl.Node, opacity: tsl.Node, roughness: tsl.Node, metalness: tsl.Node
-    // Light values. `direction` is in view space. `shadow`: near, far, normal bias, texel size.
-    ambient: tsl.Node, sun: tsl.Node, direction: tsl.Node, shadow: tsl.Node
-    // range: start, end, bias.
-    cascades: Vec<CascadeNodes>
+    lineWidth: tsl.Node, lineScale: tsl.Node, dashSize: tsl.Node, gapSize: tsl.Node, dashOffset: tsl.Node
+    rotation: tsl.Node, pointSize: tsl.Node, alphaTest: tsl.Node
+    // Scene fog: color, then near, far, density and 1 for FogExp2.
+    fogColor: tsl.Node, fogParams: tsl.Node
 }
 
-priv fn renderUniform<V: tsl.IntoNode>(value: V) -> tsl.Node {
-    let v = value.value()
-    tsl.edit { g => g.uniform(v, tsl.RENDER) }
-}
 priv fn vector4(x: f64, y: f64, z: f64, w: f64) -> tsl.Value {
     let v = tsl.Value { type: tsl.VEC4 }
     v.data[0] = x
@@ -41,15 +66,16 @@ priv fn vector4(x: f64, y: f64, z: f64, w: f64) -> tsl.Value {
     v.data[3] = w
     v
 }
+priv fn renderUniform<V: tsl.IntoNode>(value: V) -> tsl.Node {
+    let v = value.value()
+    tsl.edit { g => g.uniform(v, tsl.RENDER) }
+}
 priv fn openShaderNodes() -> ShaderNodes {
-    let nothing = vector4(0.0, 0.0, 0.0, 0.0)
-    let cascades: Vec<CascadeNodes> = []
-    for _i: u64 in 0..4 { cascades.push(CascadeNodes { matrix: renderUniform(Matrix4.new()), range: tsl.edit { g => g.uniform(nothing, tsl.RENDER) } }) }
     ShaderNodes {
         color: tsl.uniform(Color {}), opacity: tsl.uniform(1f64), roughness: tsl.uniform(1f64), metalness: tsl.uniform(0f64)
-        ambient: renderUniform(Color {}), sun: renderUniform(Color {}), direction: renderUniform(Vector3 {})
-        shadow: tsl.edit { g => g.uniform(nothing, tsl.RENDER) }
-        cascades
+        lineWidth: tsl.uniform(1f64), lineScale: tsl.uniform(1f64), dashSize: tsl.uniform(3f64), gapSize: tsl.uniform(1f64), dashOffset: tsl.uniform(0f64)
+        rotation: tsl.uniform(0f64), pointSize: tsl.uniform(1f64), alphaTest: tsl.uniform(0f64)
+        fogColor: renderUniform(Color {}), fogParams: tsl.edit { g => g.uniform(vector4(0.0, 0.0, 0.0, 0.0), tsl.RENDER) }
     }
 }
 
@@ -89,74 +115,13 @@ priv fn compareDepth(source: u32, at: tsl.Node, layer: tsl.Node, depth: tsl.Node
     tsl.push(tsl.Row { op: .Compare, a: source, b: at.id, c: layer.id, d: depth.id })
 }
 
-// r188 PCFShadowFilter for each cascade. The last cascade that covers the depth wins.
-priv fn shadowTerm(n: ShaderNodes, count: u32, normal: tsl.Node) -> tsl.Node {
-    let near = n.shadow.x()
-    let depth = tsl.positionView.z().add(near).div(near.sub(n.shadow.y()))
-    let normalWorld = tsl.normalize(tsl.vec4(normal, tsl.float(0f64)).mul(tsl.cameraViewMatrix).xyz())
-    let place = tsl.positionWorld.add(normalWorld.mul(n.shadow.z())).toVar()
-    let pixel = tsl.edit { g => { let a = g.name("frag_coord"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC4 }) } }
-    let phi = fract(fract(tsl.dot(pixel.xy(), tsl.vec2(0.06711056f64, tsl.float(0.00583715f64)))).mul(52.9829189f64)).mul(6.28318530718f64).toVar()
-    let value = tsl.float(1f64).toVar()
-    for i: u64 in 0..count.to_u64() {
-        let c = n.cascades[i]
-        tsl.If(depth.greaterThanEqual(c.range.x()).and(depth.lessThanEqual(c.range.y()))) { =>
-            let shadow = c.matrix.mul(tsl.vec4(place, tsl.float(1f64)))
-            let uv = tsl.vec2(shadow.x(), oneMinus(shadow.y())).toVar()
-            let z = shadow.z().add(c.range.z()).toVar()
-            let inside = uv.x().greaterThanEqual(0f64).and(uv.x().lessThanEqual(1f64)).and(uv.y().greaterThanEqual(0f64)).and(uv.y().lessThanEqual(1f64)).and(z.lessThanEqual(1f64))
-            value.assign(1f64)
-            tsl.If(inside) { =>
-                let sum = tsl.float(0f64)
-                for k: u64 in 0..5 {
-                    let angle = phi.add(k.to_f64()*2.399963229728653)
-                    let away = std.f64.sqrt((k.to_f64()+0.5)/5.0)
-                    let offset = tsl.vec2(angle.cos(), angle.sin()).mul(n.shadow.w()).mul(away)
-                    sum = sum.add(compareDepth(SOURCE_SHADOW, uv.add(offset), tsl.int(i.to_i32()), z.clamp()))
-                }
-                value.assign(sum.mul(0.2f64))
-            }
-        }
-    }
-    value
+// The first level of a layer of a color array.
+priv fn sampleLayer(source: u32, at: tsl.Node, layer: tsl.Node) -> tsl.Node { tsl.push(tsl.Row { op: .Compare, a: source, b: at.id, c: layer.id }) }
+
+priv fn clippedColor(key: u64, planes: Vec<tsl.Node>, color: tsl.Node) -> tsl.Node {
+    tsl.Fn({ _ => { discardClipped(planes, (key >> V_UNION) & 15, (key >> V_INTERSECTION) & 15); color } }).call()
 }
-
-priv fn standardColor(n: ShaderNodes, color: tsl.Node, cascades: u32) -> tsl.Node {
-    let normal = tsl.normalView
-    let slope = dpdx(normal).abs().max(dpdy(normal).abs())
-    let roughness = n.roughness.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64)
-    let f90 = tsl.float(1f64)
-    let dielectric = tsl.vec3(0.04f64)
-    let specular = tsl.mix(dielectric, color, n.metalness)
-    let diffuse = color.mul(oneMinus(n.metalness))
-    let view = tsl.normalize(tsl.varying(tsl.positionView.mul(-1f64)))
-    let dotNV = normal.dot(view).clamp()
-    let dfg = tsl.DFGLUT(tsl.DFGLUTArgs { roughness, dotNV })
-    let compensation = specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64)
-    let total = scattering(dielectric, f90, dfg)
-
-    let light = tsl.normalize(n.direction)
-    let half = tsl.normalize(light.add(view))
-    let dotNL = normal.dot(light).clamp()
-    let dotVH = view.dot(half).clamp()
-    let dotNH = normal.dot(half).clamp()
-    let alpha = roughness.mul(roughness)
-    let irradiance = n.sun.mul(dotNL)
-    if cascades > 0 { irradiance = irradiance.mul(tsl.Fn({ _ => shadowTerm(n, cascades, normal) }).call()) }
-    let directDiffuse = irradiance.mul(diffuse.mul(0.3183098861837907f64)).mul(oneMinus(schlick(dielectric, f90, dotVH)))
-    let lobe = schlick(specular, f90, dotVH).mul(visibility(alpha, dotNL, dotNV)).mul(distribution(alpha, dotNH))
-    let directSpecular = irradiance.mul(lobe).mul(compensation)
-
-    let occlusion = tsl.float(1f64)
-    let indirectDiffuse = n.ambient.mul(bounce(occlusion, diffuse)).mul(diffuse.mul(0.3183098861837907f64)).mul(oneMinus(total))
-    let mixed = tsl.mix(total, scattering(color, f90, dfg), n.metalness)
-    let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
-    let specularOcclusion = occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
-    let indirectSpecular = n.ambient.mul(0.3183098861837907f64).mul(mixed).mul(bounce(specularOcclusion, specular))
-    directDiffuse.add(indirectDiffuse).add(directSpecular.add(indirectSpecular)).max(0f64)
-}
-
-priv fn shaderFor(n: ShaderNodes, key: u32) -> tsl.Shader {
+priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>) -> tsl.Shader {
     let rows = tsl.ROWS
     let attributes: Vec<tsl.AttributeType> = []
     let stride = 0u32
@@ -168,26 +133,71 @@ priv fn shaderFor(n: ShaderNodes, key: u32) -> tsl.Shader {
     }
     if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
-    if key & V_DEPTH != 0 { return tsl.Shader { state: key.to_u64(), rows, attributes, stride } }
+    let clipped = key & V_CLIPPED != 0
+    if key & V_DEPTH != 0 {
+        // Only a fragment that discards needs a fragment shader here.
+        if !clipped { return tsl.Shader { state: key, rows, attributes, stride } }
+        return tsl.Shader { fragment: clippedColor(key, planes, tsl.vec4(0f64)), state: key, rows, attributes, stride }
+    }
     rows |= tsl.MATERIALS
     let color = n.color
     if key & V_COLOR != 0 { color = color.mul(tsl.varying(tsl.attribute("instanceColor", "vec3"))) }
-    if key & V_STANDARD != 0 { color = standardColor(n, color, key >> V_CASCADES) }
     // r188 NodeMaterial.setupDiffuseColor: an opaque material has alpha 1.
     let alpha = if key & V_TRANSPARENT != 0 { n.opacity } else { tsl.float(1f64) }
-    tsl.Shader { fragment: tsl.vec4(color, alpha), state: key.to_u64(), rows, attributes, stride }
+    if key & V_VERTEX_COLOR != 0 {
+        if key & V_WIDE != 0 {
+            let startColor = tsl.attribute("instanceColorStart", "vec3")
+            let endColor = tsl.attribute("instanceColorEnd", "vec3")
+            let picked = tsl.select(tsl.varying(tsl.positionGeometry.y()).lessThan(0.5f64), tsl.varying(startColor), tsl.varying(endColor))
+            color = color.mul(picked)
+        } else {
+            color = color.mul(tsl.varying(tsl.attribute("color", "vec3")))
+        }
+    }
+    if key & V_STANDARD != 0 { color = litColor(n, color, ((key >> V_CASCADES) & 7).to_u32()) }
+    color = applyFog(n, color, key)
+    let wv = if key & V_WIDE != 0 { wideVertexValue(n, key) } else { WideVertex { clip: tsl.NONE, start: tsl.NONE, finish: tsl.NONE, worldPos: tsl.NONE, lineDistance: tsl.NONE, uv: tsl.NONE } }
+    let result = if key & V_WIDE != 0 {
+        tsl.Fn({ _ => wideFragmentBody(n, key, wv, color, alpha) }).call()
+    } else if key & V_DASH != 0 {
+        tsl.Fn({ _ =>
+            let d = tsl.varying(tsl.attribute("lineDistance", "float").mul(n.lineScale)).add(n.dashOffset)
+            tsl.Discard(d.mod(n.dashSize.add(n.gapSize)).greaterThan(n.dashSize))
+            tsl.vec4(color, alpha)
+        }).call()
+    } else if key & V_ALPHA_TEST != 0 {
+        tsl.Fn({ _ =>
+            tsl.Discard(alpha.lessThan(n.alphaTest))
+            tsl.vec4(color, alpha)
+        }).call()
+    } else { tsl.vec4(color, alpha) }
+    let vertex = if key & V_WIDE != 0 { wv.clip } else if key & V_SPRITE != 0 { spriteClip(n, key) } else { tsl.NONE }
+    if clipped { result = clippedColor(key, planes, result) }
+    tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride }
 }
 
 // The pipeline of a key. A graph or a pipeline is made once.
-fn GpuCache.pipe(mut c: GpuCache, key: u32) -> u32 {
-    if c.shapes.get_cloned(key.to_u64()) is .Some(known) { return known }
+fn GpuCache.pipe(mut c: GpuCache, key: u64) -> u32 {
+    if c.shapes.get_cloned(key) is .Some(known) { return known }
     if c.nodes is .None { c.nodes = .Some(openShaderNodes()) }
     let index = c.pipes.len().to_u32()
-    if c.nodes is .Some(nodes) { let pipe = c.openPipe(key, shaderFor(nodes, key)); c.pipes.push(move pipe) }
-    c.shapes.insert(key.to_u64(), index)
+    while c.planes.len() < ((key >> V_UNION) & 15)+((key >> V_INTERSECTION) & 15) { c.planes.push(tsl.edit { g => g.uniform(vector4(0.0, 0.0, 0.0, 0.0), tsl.RENDER) }) }
+    if c.nodes is .Some(nodes) { let pipe = c.openPipe(key, shaderFor(nodes, key, c.planes)); c.pipes.push(move pipe) }
+    c.shapes.insert(key, index)
     index
 }
-fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
+priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry {
+    match b.kind {
+        tsl.STORAGE_BUFFER => gpu.bufferEntry(b.binding, b.visibility, if readOnly { "read-only-storage" } else { "storage" })
+        tsl.UNIFORM_BUFFER => gpu.bufferEntry(b.binding, b.visibility)
+        tsl.TEXTURE_2D => gpu.textureEntry(b.binding, b.visibility)
+        tsl.DEPTH_ARRAY => gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array")
+        tsl.TEXTURE_ARRAY => gpu.textureEntry(b.binding, b.visibility, "float", "2d-array")
+        tsl.COMPARISON => gpu.samplerEntry(b.binding, b.visibility, "comparison")
+        _ => gpu.samplerEntry(b.binding, b.visibility)
+    }
+}
+fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader) -> Pipe {
     let slots: Vec<u32> = []
     let number = tsl.build(shader, mut slots)
     let program = tsl.program(number)
@@ -200,15 +210,9 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
         let entries: Vec<gpu.BindGroupLayoutEntry> = []
         for b in program.bindings {
             if b.group != group { continue }
-            match b.kind {
-                tsl.STORAGE_BUFFER => { words[group.to_u64()] = (b.size/4).to_u64(); entries.push(gpu.bufferEntry(b.binding, b.visibility, "read-only-storage")) }
-                tsl.UNIFORM_BUFFER => { words[group.to_u64()] = (b.size/4).to_u64(); entries.push(gpu.bufferEntry(b.binding, b.visibility)) }
-                tsl.TEXTURE_2D => entries.push(gpu.textureEntry(b.binding, b.visibility))
-                tsl.DEPTH_ARRAY => entries.push(gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array"))
-                tsl.COMPARISON => entries.push(gpu.samplerEntry(b.binding, b.visibility, "comparison"))
-                _ => entries.push(gpu.samplerEntry(b.binding, b.visibility))
-            }
-            if b.kind != tsl.UNIFORM_BUFFER && b.kind != tsl.STORAGE_BUFFER {
+            entries.push(layoutEntry(b, true))
+            if b.kind == tsl.UNIFORM_BUFFER || b.kind == tsl.STORAGE_BUFFER { words[group.to_u64()] = (b.size/4).to_u64() }
+            else {
                 textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.SAMPLER || b.kind == tsl.COMPARISON { 1 } else { 0 }])
             }
         }
@@ -220,11 +224,34 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
     let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
     let location: u32 = 1
     if key & V_POOLED == 0 {
-        buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24 } })
-        for a in program.attributes {
-            let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
-            attributes.push(gpu.VertexAttribute { buffer: if name == "instanceColor" { 3 } else { 1 }, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
-            location += 1
+        if key & V_WIDE != 0 {
+            buffers.push(gpu.VertexBufferLayout { arrayStride: if key & V_WIDE_COLOR != 0 { 76 } else { 52 } })
+            for a in program.attributes {
+                let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
+                let offset = if name == "position" { 0 } else if name == "uv" { 12 } else if name == "instanceStart" { 20 }
+                    else if name == "instanceEnd" { 32 } else if name == "instanceDistanceStart" { 44 }
+                    else if name == "instanceDistanceEnd" { 48 } else if name == "instanceColorStart" { 52 }
+                    else if name == "instanceColorEnd" { 64 } else { 0 }
+                let format = if name == "uv" { "float32x2" } else if name == "instanceDistanceStart" || name == "instanceDistanceEnd" { "float32" } else { "float32x3" }
+                attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset, format })
+                location += 1
+            }
+        } else {
+            let colorBits = (if key & V_GEOM_COLOR != 0 { 12 } else { 0 }) + (if key & V_GEOM_DIST != 0 { 4 } else { 0 })
+            buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24+colorBits } })
+            for a in program.attributes {
+                let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
+                if name == "instanceColor" {
+                    attributes.push(gpu.VertexAttribute { buffer: 3, shaderLocation: location, offset: 0, format: "float32x3" })
+                } else if name == "color" {
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: 24, format: "float32x3" })
+                } else if name == "lineDistance" {
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: if key & V_GEOM_COLOR != 0 { 36 } else { 24 }, format: "float32" })
+                } else {
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
+                }
+                location += 1
+            }
         }
     }
     if key & V_INSTANCED != 0 {
@@ -237,24 +264,30 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u32, shader: tsl.Shader) -> Pipe {
         attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location+1, offset: 28, format: "float32x4" })
     }
     let rows = c.rowsLayout(key & (V_SKINNED | V_POOLED) != 0)
-    let all = [layouts[0], layouts[1], rows]
+    let all: Vec<gpu.BindGroupLayout> = [layouts[0], layouts[1], rows]
+    for b in program.bindings { if b.group == 3 { all.push(c.lightLayout()) } }
     let pipeline = if key & V_DEPTH != 0 {
-        // r188 draws the back faces of a FrontSide material in a shadow map.
-        gpu.createRenderPipeline(all, buffers.view_of(), attributes.view_of(), [], vertex: module, cullMode: "front", depthFormat: "depth32float")
+        gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), [], vertex: module, fragment: if key & V_CLIPPED != 0 { module } else { gpu.ShaderModule {} }, cullMode: if key & V_BOTH != 0 { "none" } else if key & V_FRONT != 0 { "back" } else { "front" }, depthFormat: "depth32float")
     } else {
-        let format = if key & V_LINEAR != 0 { "canvas" } else { "canvas-srgb" }
+        let format = canvasFormat(key)
         let blend: Option<gpu.BlendState> = if key & V_TRANSPARENT != 0 { gpu.blending(NormalBlending, false) } else { Option.None }
-        gpu.createRenderPipeline(all, buffers.view_of(), attributes.view_of(), [gpu.ColorTargetState { format, blend }],
-            vertex: module, fragment: module, cullMode: "back", depthFormat: "depth24plus", depthCompare: if key & V_REVERSED != 0 { "greater-equal" } else { "less-equal" }, sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
+        let topology = if key & V_POINTS != 0 { "point-list" } else if key & V_LINE_STRIP != 0 { "line-strip" }
+            else if key & V_LINE_LIST != 0 { "line-list" } else { "triangle-list" }
+        let strip = if key & V_LINE_STRIP != 0 && key & V_POOLED == 0 { "uint32" } else { "" }
+        let cull = if key & (V_LINE_STRIP | V_LINE_LIST | V_POINTS | V_SPRITE | V_WIDE) != 0 { "none" } else { "back" }
+        gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), [gpu.ColorTargetState { format, blend }],
+            vertex: module, fragment: module, cullMode: cull, topology: topology, stripIndexFormat: strip,
+            alphaToCoverageEnabled: key & V_A2C != 0 && key & V_MULTISAMPLE != 0,
+            depthFormat: depthFormat(key), depthCompare: if key & V_REVERSED != 0 { "greater-equal" } else { "less-equal" }, sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
     }
     Pipe { key: number, pipeline, module, layouts, words, slots, textures }
 }
 
 // Group 0 of a pipeline in a pass. The caller put the values of the pass in the nodes.
-fn GpuCache.view(mut c: GpuCache, pipe: u32, pass: u32) -> gpu.BindGroup {
+fn GpuCache.view(mut c: GpuCache, pipe: u32, pass: u32, clip: u32) -> gpu.BindGroup {
     let at = c.views.len()
-    for i: u64 in 0..c.views.len() { if c.views[i].pipe == pipe && c.views[i].pass == pass { at = i; break } }
-    if at == c.views.len() { c.views.push(View { pipe, pass }) }
+    for i: u64 in 0..c.views.len() { if c.views[i].pipe == pipe && c.views[i].pass == pass && c.views[i].clip == clip { at = i; break } }
+    if at == c.views.len() { c.views.push(View { pipe, pass, clip }) }
     let p = pipe.to_u64()
     let words = c.pipes[p].words[0]
     c.scratch.clear()
@@ -271,14 +304,19 @@ fn GpuCache.view(mut c: GpuCache, pipe: u32, pass: u32) -> gpu.BindGroup {
 }
 
 // Finds the materials that changed since the last render call. All pipelines read the result.
+priv fn materialSnapshot(material: Material) -> [f64; 14] {
+    let color = material.color().get()
+    [color.r, color.g, color.b, material.opacity(), material.roughness(), material.metalness(),
+     material.linewidth(), material.scale(), material.dashSize(), material.gapSize(), material.dashOffset(),
+     material.rotation(), material.size(), material.alphaTest()]
+}
 fn GpuCache.checkMaterials(mut c: GpuCache) {
     for i: u64 in 0..c.materials.len() {
         let material = c.materials[i].material
         if material == Material.none() { continue }
-        let color = material.color().get()
-        let now = [color.r, color.g, color.b, material.opacity(), material.roughness(), material.metalness()]
+        let now = materialSnapshot(material)
         let same = c.materials[i].version != 0
-        for k: u64 in 0..6 { if c.materials[i].held[k] != now[k] { same = false } }
+        for k: u64 in 0..14 { if c.materials[i].held[k] != now[k] { same = false } }
         if same { continue }
         c.changes += 1
         c.materials[i].held = now
@@ -300,6 +338,14 @@ fn GpuCache.binding(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
                 n.opacity.setValue(now[3])
                 n.roughness.setValue(now[4])
                 n.metalness.setValue(now[5])
+                n.lineWidth.setValue(now[6])
+                n.lineScale.setValue(now[7])
+                n.dashSize.setValue(now[8])
+                n.gapSize.setValue(now[9])
+                n.dashOffset.setValue(now[10])
+                n.rotation.setValue(now[11])
+                n.pointSize.setValue(now[12])
+                n.alphaTest.setValue(now[13])
             }
             c.scratch.clear()
             for _i: u64 in 0..words { c.scratch.push(0) }
@@ -325,26 +371,4 @@ fn GpuCache.binding(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
         c.pipes[p].sourced = c.sourced
     }
     c.pipes[p].group
-}
-
-// ---------- textures of the renderer ----------
-fn GpuCache.dropShadow(mut c: GpuCache) {
-    if c.shadowMap.id == 0 { return }
-    for view in c.shadowViews { view.destroy() }
-    c.shadowViews.clear()
-    c.sources[SOURCE_SHADOW.to_u64()].view.destroy()
-    c.sources[SOURCE_SHADOW.to_u64()].sampler.destroy()
-    c.shadowMap.destroy()
-    c.shadowMap = gpu.Texture {}
-}
-fn GpuCache.openShadow(mut c: GpuCache, size: u32, count: u32) {
-    if c.shadowMap.id != 0 && c.shadowSize == size && c.shadowViews.len() == count.to_u64() { return }
-    c.dropShadow()
-    let map = gpu.createTexture(width: size, height: size, depthOrArrayLayers: count, format: "depth32float", usage: gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.RENDER_ATTACHMENT)
-    for layer: u32 in 0..count { c.shadowViews.push(map.createView(dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1)) }
-    if c.sources.len() == 0 { c.sources = [Source {}, Source {}] }
-    c.sources[SOURCE_SHADOW.to_u64()] = Source { view: map.createView(dimension: "2d-array"), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear", compare: "less-equal") }
-    c.shadowMap = map
-    c.shadowSize = size
-    c.sourced += 1
 }

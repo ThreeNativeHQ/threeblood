@@ -6,7 +6,7 @@
 |---|---|---|
 | [001](done/PRD-001-contract.md) | Done · Blood and Wasm frame boundary | — |
 | [002](done/PRD-002-scene.md) | Done · Scene handles and property syntax | — |
-| [003](PRD-003-renderer.md) | WebGPURenderer on handles, nodes and the executor | 002, 005, 012 |
+| [003](done/PRD-003-renderer.md) | Done · WebGPURenderer on handles, nodes and the executor | 002, 005, 012 |
 | [004](PRD-004-content.md) | GLTFLoader and the arena on the public API | 003, 014–019 |
 | [005](done/PRD-005-webgpu.md) | Done · Node graph and WGSL builder | — |
 | [006](PRD-006-parity.md) | Add-ons, audio and the v1 release check | all of v1 |
@@ -17,8 +17,8 @@
 | [012](done/PRD-012-executor.md) | Done · one GPU executor for each host | 011 |
 | [013](done/PRD-013-math.md) | Done · Math and curves | 011 |
 | [014](PRD-014-geometry.md) | Geometry and attributes | 011 |
-| [015](PRD-015-textures.md) | Textures and image loading | 012 |
-| [016](PRD-016-animation.md) | Animation | 002, 013 |
+| [015](done/PRD-015-textures.md) | Done · Textures and image loading | 012 |
+| [016](done/PRD-016-animation.md) | Done · Animation | 002, 013 |
 | [017](PRD-017-input.md) | Cameras, picking and controls | 002, 012, 013 |
 | [018](PRD-018-materials.md) | Materials | 003, 015 |
 | [019](PRD-019-lights.md) | Lights, shadows, static shadow cache | 003 |

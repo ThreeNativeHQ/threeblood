@@ -49,7 +49,7 @@ priv const STALE: u32 = 96         // SLID, and the other columns of world do no
 priv const WROTE: u32 = 384        // the app wrote matrixWorld, so the children are stale
 priv const EULER_OLD: u32 = 512    // rotation waits for a read of the last quaternion write
 priv const QUATERNION_OLD: u32 = 1024
-priv const HOOK: u32 = 2048        // cameras and nodes with a pivot leave the fast path
+priv const HOOK: u32 = 2048        // cameras, skinned meshes and nodes with a pivot leave the fast path
 // Written for each node of a pass before its children read them. PASS_SLID and PASS_WORLD are SLID and STALE of a child, shifted.
 priv const PASS_CHANGED: u32 = 4096
 priv const PASS_SLID: u32 = 8192
@@ -73,15 +73,19 @@ priv const SKINNED: u32 = 16384
 priv const BONE: u32 = 32768
 priv const CAMERA: u32 = 65536
 priv const AMBIENT: u32 = 131072
-priv const DIRECTIONAL: u32 = 262144
+priv const DIRECTIONAL: u32 = 262144 // every light but an ambient one: the kind is in the light record
 priv const LEVELS: u32 = 524288     // LOD
-priv const HOOKED: u32 = 16777216   // has a render callback, so it draws alone
-// 25 and 26 are for ClippingGroup and BundleGroup (PRD-003 part b).
+// PRD-023 objects beyond meshes. The chain of a line is in PART: 0 Line, 1 LineSegments, 2 LineLoop.
+priv const LINE: u32 = 536870912
+priv const POINTS: u32 = 1073741824
+priv const SPRITE: u32 = 2147483648
+priv const HELPER: u32 = 512         // a helper with a record in extra.helper
+priv const HOOKED: u32 = 16777216   // has a render or a shadow callback
 priv const AUDIO_LISTENER: u32 = 134217728
 priv const AUDIO_PLAYER: u32 = 268435456
 priv const AUDIO_STATE: u32 = AUDIO_LISTENER | AUDIO_PLAYER
 
-@derive(Copy, Eq) pub struct Object3D { priv page: u64, priv slot: u32, priv generation: u32 }
+@derive(Copy, Eq) pub struct Object3D { priv page: u64 = 0, priv slot: u32 = 0, priv generation: u32 = 0 }
 
 @derive(Copy) @repr(C) priv struct Xyz { x: f64, y: f64, z: f64 }
 @derive(Copy) @repr(C) priv struct Xyzw { x: f64, y: f64, z: f64, w: f64 }
@@ -100,6 +104,10 @@ priv const ORDER_END: u64 = 56
 priv const ORDER_VERSION: u64 = 64
 priv const WALKS: u64 = 72
 priv const WAITING: u64 = 80
+// The address of the geometry that the sprites share.
+priv const SPRITE_SHAPE: u64 = 88
+// How many helpers live. Without one, the matrix pass does not look for them.
+priv const HELPERS: u64 = 96
 
 @inline(always) priv fn get32(at: u64) -> u32 { std.web.load<u32>(at) }
 @inline(always) priv fn put32(at: u64, value: u32) { std.web.store<u32>(at, value) }
@@ -310,6 +318,7 @@ priv const WAITING: u64 = 80
 @inline(never) priv fn afterWorld(page: u64, i: u64) {
     let state = get32(page+STATE+i*4)
     if state & CAMERA != 0 { updateView(page+WORLD+i*128, get64(page+PART+i*8)) }
+    else if state & SKINNED != 0 { refreshBind(std.web.load<Matrix4>(page+WORLD+i*128), get64(page+PART+i*8)) }
     else if state & AUDIO_STATE != 0 { audioWorld(Object3D { page, slot: i.to_u32(), generation: get32(page+GENERATION+i*4) }) }
 }
 
@@ -405,10 +414,12 @@ priv fn forgetOrder(o: Object3D) {
     let at = get64(s+ORDER)+get32(o.page+PLACE+slot*4).to_u64()*4
     let end = at+get32(o.page+SIZE+slot*4).to_u64()*4
     at += 4
+    let watch = get64(s+HELPERS) != 0
     while at < end {
         let index = get32(at)
         let page = pageOf(table, index)
         let k = (index & 1023).to_u64()
+        if watch && get32(page+STATE+k*4) & HELPER != 0 { helperBeforeMatrixWorld(nodeAt(index)) }
         let up = get32(page+PARENT+k*4)
         let upPage = pageOf(table, up)
         let u = (up & 1023).to_u64()
@@ -492,6 +503,8 @@ priv fn endNode(o: Object3D) {
         if get32(cell(child, STATE, 4)) & DISPOSED != 0 { freeNode(child) }
     }
     dropRecords(o)
+    // GpuCache.releaseAll walks all slots.
+    put64(cell(o, PART, 8), 0)
     std.web.drop(get64(cell(o, CHILDREN, 8)))
     std.web.drop(get64(cell(o, VIEWS, 8)))
     let s = nodeStore()

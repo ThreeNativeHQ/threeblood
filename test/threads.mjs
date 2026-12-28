@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
@@ -131,8 +131,50 @@ async function runPage(root, run, before) {
   }
 }
 
+// The callback of a device loss runs in the worker, and no GPU work follows the loss.
+async function losesDevice(work) {
+  cpSync('test/threads', join(work, 'loss/app'), { recursive: true })
+  build(join(work, 'loss'), 'app')
+  await runPage(join(work, 'loss/dist'), async page => {
+    await page.waitForFunction(() => window.__loss.frames.length > 5, null, { timeout: 60000 })
+    const { before, widths, encoders } = await page.evaluate(async () => {
+      const loss = window.__loss, wait = () => new Promise(done => setTimeout(done, 300))
+      loss.device.destroy()
+      await loss.device.lost
+      const encoders = loss.encoders, before = loss.frames.at(-1)
+      await wait()
+      // The page has stopped. One more frame of the app shows what the callback counted.
+      const count = loss.frames.length
+      loss.worker.postMessage({ type: 'frame', time: performance.now() })
+      await wait()
+      return { before, widths: loss.frames.slice(count), encoders: loss.encoders - encoders }
+    })
+    assert.equal(before, 100)
+    assert.deepEqual(widths, [101], 'the callback of the device loss runs once before the page stops')
+    assert.equal(encoders, 0, 'GPU work after the device loss')
+    console.log('the app in the worker sees the device loss once')
+  }, page => page.addInitScript(() => {
+    const loss = window.__loss = { frames: [], encoders: 0 }
+    const requestDevice = GPUAdapter.prototype.requestDevice
+    GPUAdapter.prototype.requestDevice = async function (...args) { return loss.device = await requestDevice.apply(this, args) }
+    const createCommandEncoder = GPUDevice.prototype.createCommandEncoder
+    GPUDevice.prototype.createCommandEncoder = function (...args) { loss.encoders++; return createCommandEncoder.apply(this, args) }
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args)
+        loss.worker = this
+        this.addEventListener('message', ({ data }) => {
+          if (data.type === 'frame') loss.frames.push(new Uint32Array(data.packet)[4])
+        })
+      }
+    }
+  }))
+}
+
 const work = mkdtempSync(join(tmpdir(), 'threads-'))
 try {
+  mkdirSync(join(work, 'loss'))
+  await losesDevice(work)
   cpSync('examples/stress', join(work, 'app'), { recursive: true })
   build(work, 'app')
   const dist = join(work, 'dist')

@@ -44,3 +44,144 @@ pub fn draw(app: u64, node: f64, bone: f64, mut out: [u32]) -> u32 {
         }
     }
 }
+
+// The hits of a grid of rays in front of the mesh, with its first bone at `bone`.
+@export("hits")
+pub fn hits(app: u64, bone: f64) -> u32 {
+    let count = 0u32
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(app).edit { a =>
+            let mesh: three.Object3D = a.mesh
+            let caster = three.Raycaster.new()
+            for i: u32 in 0..80 {
+                caster.set(three.Vector3.new(bone+(i % 8).to_f64()*0.15-0.525, (i/8).to_f64()*0.2+0.05, 6.0), three.Vector3.new(0.0, 0.0, -1.0))
+                count += caster.intersectObject(mesh, false).len().to_u32()
+            }
+        }
+    }
+    count
+}
+@export("bound")
+pub fn bound(app: u64) {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => let mesh: three.Object3D = a.mesh; mesh.computeBoundingSphere() } }
+}
+
+// The same model with a bind matrix, in both modes, or with the r188 formula worked into the bones: mode 1 has it in the
+// inverse bind matrices, and mode 2 also in a group above the bones. bound = false is the reference.
+@export("bind")
+pub fn bind(app: u64, mode: u32, bound: bool) {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(app).edit { a =>
+            let mesh: three.Object3D = a.mesh
+            let hips: three.Object3D = a.hips
+            let scene: three.Object3D = a.scene
+            mesh.position.x = 0.4
+            scene.updateMatrixWorld(true)
+            let shift = three.Matrix4.new()
+            shift.makeRotationZ(0.5)
+            shift.setPosition(0.3, -0.2, 0.1)
+            let skeleton: three.Skeleton = mesh.skeleton
+            if bound {
+                mesh.bind(skeleton, .Some(shift))
+                mesh.bindMode = if mode == 2 { "detached" } else { "attached" }
+            } else {
+                let inverses: Vec<three.Matrix4> = Vec.new()
+                for m in skeleton.boneInverses { let n = three.Matrix4.new(); n.multiplyMatrices(m, shift); inverses.push(n) }
+                skeleton.boneInverses = inverses
+                if mode == 2 {
+                    let above: three.Object3D = hips.parent() ?? return
+                    let back = shift
+                    back.invert()
+                    let lift = three.Matrix4.new()
+                    lift.multiplyMatrices(mesh.matrixWorld.get(), back)
+                    let all = three.Matrix4.new()
+                    all.multiplyMatrices(lift, above.matrixWorld.get())
+                    let group = three.Group.new()
+                    group.matrixAutoUpdate = false
+                    group.matrix.copy(all)
+                    let _ = scene.add(group)
+                    let _ = group.add(hips)
+                }
+            }
+        }
+    }
+}
+
+// A strip with two bones that the app builds from attributes. The kinds are: 0 a skinned mesh, 1 a plain mesh with the
+// posed positions, 2 a plain mesh that shares the geometry of kind 0, 3 a plain mesh without the skin attributes, and
+// 4 a skinned mesh whose weights come after its first draw.
+@export("built")
+pub fn built(kind: u32) -> u64 {
+    let positions: Vec<f32> = []
+    let joints: Vec<f32> = []
+    let weights: Vec<f32> = []
+    let index: Vec<u32> = []
+    for row: u32 in 0..9 {
+        let upper = std.f32.min(row.to_f32() / 8.0, 1.0)
+        for x in [-0.5f32, 0.5] {
+            for v in [x, row.to_f32() * 0.25, 0.0] { positions.push(v) }
+            for v in [0.0f32, 1.0, 0.0, 0.0] { joints.push(v) }
+            for v in [1.0f32 - upper, upper, 0.0, 0.0] { weights.push(v) }
+        }
+        if row < 8 { for k in [0u32, 1, 2, 2, 1, 3] { index.push(row * 2 + k) } }
+    }
+    let first: Vec<f32> = []
+    for i: u64 in 0..weights.len() { first.push(if kind == 4 { if i % 4 == 0 { 1.0f32 } else { 0.0f32 } } else { weights[i] }) }
+    let geometry = three.BufferGeometry.new()
+    geometry.setAttribute("position", three.Float32BufferAttribute.new(positions.clone(), 3.0))
+    geometry.setIndex(index.clone())
+    let skin = three.Float32BufferAttribute.new(first, 4.0)
+    if kind != 3 {
+        geometry.setAttribute("skinIndex", three.Float32BufferAttribute.new(joints, 4.0))
+        geometry.setAttribute("skinWeight", skin)
+    }
+    let material = three.MeshBasicMaterial.new()
+    material.color.setHex(0x40c080)
+    let mesh = three.SkinnedMesh.new(geometry, material)
+    let low = three.Bone.new()
+    let high = three.Bone.new()
+    low.add(high)
+    high.position.y = 1.0
+    mesh.add(low)
+    let bones: Vec<three.Object3D> = [low, high]
+    mesh.bind(three.Skeleton.new(bones))
+    if kind < 2 || kind == 4 { high.rotation.z = 0.7 }
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 50.0)
+    camera.position.set(0.0, 1.0, 4.0)
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(128.0, 128.0)
+    renderer.setClearColor(0x102030, 1.0)
+    let shown: three.Object3D = mesh
+    if kind == 1 {
+        mesh.updateMatrixWorld(true)
+        let posed: Vec<f32> = []
+        for i: u64 in 0..18 {
+            let start = three.Vector4.new(positions[i*3].to_f64(), positions[i*3+1].to_f64(), positions[i*3+2].to_f64(), 1.0)
+            let v = mesh.applyBoneTransform(i, mut start)
+            for c in [v.x, v.y, v.z] { posed.push(c.to_f32()) }
+        }
+        let plain = three.BufferGeometry.new()
+        plain.setAttribute("position", three.Float32BufferAttribute.new(posed, 3.0))
+        plain.setIndex(index)
+        shown = three.Mesh.new(plain, material)
+    }
+    if kind == 2 || kind == 3 { shown = three.Mesh.new(geometry, material) }
+    scene.add(shown)
+    if kind == 2 {
+        // The skinned mesh draws too, out of the picture, so the geometry has both forms on the GPU.
+        mesh.position.x = 100.0
+        mesh.frustumCulled = false
+        scene.add(mesh)
+    }
+    if kind == 4 {
+        renderer.render(scene, camera)
+        for i: u64 in 0..18 { skin.setXYZW(i.to_f64(), weights[i*4].to_f64(), weights[i*4+1].to_f64(), 0.0, 0.0) }
+        skin.needsUpdate = true
+    }
+    std.web.Ref.id(std.web.Ref.new(App { renderer, scene, camera, mesh: shown, hips: low }))
+}
+@export("show")
+pub fn show(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.renderer.render(a.scene, a.camera); a.renderer.flush(mut out) } }
+}

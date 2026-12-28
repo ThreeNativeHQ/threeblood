@@ -7,7 +7,8 @@
 // api/r188/checked/<prd>.txt names the r188 test that covers it. That file has three kinds of lines:
 //   test/math.mjs: Vector3.add Vector3.sub      the test compares these members with r188
 //   differs Vector3.foo: reason                 allowed signature difference, with the Blood spelling
-//   skip Vector3.bar: reason                    leaves the count and stays visible in the chart
+//   skip Vector3.bar: reason                    leaves the count and stays visible in the chart.
+//                                              A reason that names another PRD waits for it: the member stays open
 import ts from 'typescript'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -42,18 +43,25 @@ const OWNERS = [
   [/^src\/(geometries|extras\/)|^src\/core\/(BufferGeometry|BufferAttribute|Instanced|Interleaved|GLBuffer)/, '014'],
   [/^src\/cameras\/|^src\/core\/(Raycaster|Clock|Timer)/, '017'],
   [/^src\/core\/RenderTarget/, '020'],
+  [/^src\/loaders\/(Audio|BufferGeometry|Object|Material|Animation|nodes\/\w+)Loader/, '006'],
+  [/^src\/loaders\/CompressedTextureLoader/, '004'],
+  [/^src\/loaders\/DataTextureLoader/, '022'],
   [/^src\/(textures|loaders)\//, '015'],
   [/^src\/scenes\/Fog/, '023'],
   [/^src\/(core|scenes)\//, '002'],
   [/^src\/objects\/(Group|Mesh|InstancedMesh|LOD)\.d/, '002'],
   [/^src\/objects\/(SkinnedMesh|Skeleton|Bone)\.d/, '016'],
-  [/^src\/objects\/(BatchedMesh|ClippingGroup)/, '003'],
+  [/^src\/objects\/BatchedMesh/, '014'],
+  [/^src\/objects\/ClippingGroup/, '003'],
   [/^src\/(objects|helpers)\//, '023'],
   [/^src\/lights\//, '019'],
   [/^src\/materials\/(Line|Points|Sprite)/, '023'],
   [/^src\/materials\/nodes\/(Line|Points|Sprite)/, '023'],
   [/^src\/materials\//, '018'],
   [/^src\/renderers\/common\/(RenderPipeline|PostProcessing|QuadMesh|CanvasTarget|RenderTarget)/, '020'],
+  [/^src\/renderers\/common\/(CubeRenderTarget|BlendMode)/, '020'],
+  [/^src\/renderers\/common\/Storage\w*Texture/, '015'],
+  [/^src\/renderers\/common\/Lighting/, '019'],
   [/^src\/renderers\//, '003'],
   [/^src\/nodes\//, '021'],
   [/^src\/constants/, '012'],
@@ -72,16 +80,36 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
   'sin cos abs max min pow sqrt clamp uv positionLocal positionGeometry positionWorld positionView normalLocal normalGeometry normalView normalWorld ' +
   'modelWorldMatrix modelViewMatrix cameraProjectionMatrix cameraViewMatrix cameraPosition instanceIndex vertexIndex time output nodeObject nodeProxy property').split(' '))
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
-const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|(Ambient|Directional)?Light|Audio|AudioListener|PositionalAudio)$/, 'Object3D'],
-  [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry']]
+const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|Line|LineSegments|LineLoop|Points|Sprite|Audio|AudioListener|PositionalAudio|\w+Helper|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
+  [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
+  [/^Renderer$/, 'WebGPURenderer'], [/^(Clipping|Bundle)Group$/, 'Object3D'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
 const MOVED = {
   'Object3D.intersectsFrustum': '017', 'Object3D.raycast': '017', 'Object3D.toJSON': '015',
   'Mesh.getVertexAttribute': '014', 'Mesh.getVertexPosition': '014', 'Mesh.updateMorphTargets': '014',
   'InstancedMesh.boundingSphere': '014', 'InstancedMesh.computeBoundingSphere': '014',
   'InstancedMesh.morphTexture': '015', 'InstancedMesh.previousMorphTexture': '015',
-  'Scene.environment': '022', 'Scene.environmentNode': '022', 'Scene.backgroundNode': '022', 'Scene.fog': '023', 'Scene.fogNode': '023'
+  'Scene.environment': '022', 'Scene.environmentNode': '022', 'Scene.backgroundNode': '022', 'Scene.fog': '023', 'Scene.fogNode': '018',
+  // PRD-003 has the draw path. The targets, tone mapping and output of a frame are PRD-020.
+  'Renderer.setRenderTarget': '020', 'Renderer.getRenderTarget': '020', 'Renderer.getActiveCubeFace': '020', 'Renderer.getActiveMipmapLevel': '020',
+  'Renderer.setOutputRenderTarget': '020', 'Renderer.getOutputRenderTarget': '020', 'Renderer.initRenderTarget': '020',
+  'Renderer.readRenderTargetPixelsAsync': '020', 'Renderer.setMRT': '020', 'Renderer.getMRT': '020', 'Renderer.setCanvasTarget': '020',
+  'Renderer.getCanvasTarget': '020', 'Renderer.toneMapping': '020', 'Renderer.toneMappingExposure': '020', 'Renderer.currentToneMapping': '020',
+  'Renderer.dithering': '020', 'Renderer.currentDithering': '020', 'Renderer.needsFrameBufferTarget': '020', 'Renderer.isOutputTarget': '020',
+  'Renderer.currentColorSpace': '020', 'Renderer.currentSamples': '020', 'Renderer.getOutputBufferType': '020',
+  'Renderer.initTexture': '015', 'Renderer.initTextureAsync': '015', 'Renderer.copyTextureToTexture': '015',
+  // A copy of the frame needs the targets of PRD-020. KTX2Loader is the user of the device features.
+  'Renderer.copyFramebufferToTexture': '020', 'Renderer.hasFeature': '004',
+  // A storage texture has no use before the nodes that write it.
+  'StorageTexture.new': '021', 'StorageTexture.setSize': '021', 'Storage3DTexture.new': '021', 'Storage3DTexture.setSize': '021', 'Storage3DTexture.wrapR': '021',
+  'Storage3DTexture.is3DTexture': '021', 'Storage3DTexture.isStorageTexture': '021', 'StorageArrayTexture.new': '021', 'StorageArrayTexture.setSize': '021', 'StorageArrayTexture.isStorageTexture': '021',
+  'Renderer.lighting': '019', 'Renderer.logarithmicDepthBuffer': '018', 'Renderer.highPrecision': '018', 'Renderer.contextNode': '018',
+  'Renderer.getPMREMGenerator': '022', 'Renderer.getBackgroundBlurGenerator': '022'
 }
+
+// A node that replaces a part of a material goes into the shader with the other material nodes, in part b of PRD-018.
+const moved = (name, member) => MOVED[name + '.' + member] ??
+  (/^(Line|Points|Sprite)\w*Material$/.test(name) && /(Node|^lights)$/.test(member) && !/^is/.test(member) ? '018' : undefined)
 
 // ---------- inventory ----------
 function inventory(usage) {
@@ -128,6 +156,8 @@ function inventory(usage) {
       }
       if (ts.isClassDeclaration(decl)) {
         const g = group(name, rel, prd, 'class')
+        // A class in a v1 PRD stays a class even when its file also exports constants under its label.
+        if (g.kind !== 'class' && !prd.startsWith('!') && prd !== 'later') { g.kind = 'class'; g.prd = prd }
         g.uses = count
         const type = checker.getDeclaredTypeOfSymbol(symbol)
         const base = decl.heritageClauses?.find(h => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]
@@ -156,7 +186,7 @@ function inventory(usage) {
     }
   }
   return [...groups.values()].flatMap(g => {
-    const members = [...new Set(g.members)].sort(), owner = m => MOVED[g.name + '.' + m] ?? g.prd
+    const members = [...new Set(g.members)].sort(), owner = m => moved(g.name, m) ?? g.prd
     return [...new Set([g.prd, ...members.map(owner)])].map(prd => ({ ...g, prd, members: members.filter(m => owner(m) === prd) }))
   })
 }
@@ -225,6 +255,14 @@ function states(groups, has) {
     if (!known.has(m[2])) problems.push(`${f}: r188 has no ${m[2]}`)
     else (m[1] === 'skip' ? skipped : different).set(m[2], m[3])
   }
+  // A skip that names another PRD waits for it, so the member stays open. "as name" repeats the reason of a neighbor.
+  const reason = (id, depth = 0) => {
+    const text = skipped.get(id) ?? '', name = text.match(/^as (\w+)\b/)?.[1]
+    const next = name && [id.split('.')[0] + '.' + name, name].find(n => n !== id && skipped.has(n))
+    return next && depth < 5 ? reason(next, depth + 1) : text
+  }
+  const waiting = [...skipped.keys()].filter(id => /PRD-0\d\d/.test(reason(id)) && !/^PRD-0\d\d non-goal/.test(reason(id)))
+  for (const id of waiting) { different.set(id, 'waits: ' + reason(id)); skipped.delete(id) }
   for (const [f, lines] of files) for (const line of lines) {
     if (/^(differs|skip) /.test(line)) { if (!/:\s+\S/.test(line)) problems.push(`${f}: no reason in "${line}"`); continue }
     const [test, rest] = line.split(/:\s+/)

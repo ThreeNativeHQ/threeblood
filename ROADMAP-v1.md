@@ -43,9 +43,9 @@ graph LR
 | 1 | [005 Node graph and WGSL builder](docs/PRDs/done/PRD-005-webgpu.md) | done | opus | `src/nodes/core/`, `src/nodes/builder/` |
 | 1 | [013 Math and curves](docs/PRDs/done/PRD-013-math.md) | done | leanpi | `src/math/`, `src/extras/curves/` |
 | 1 | [014 Geometry](docs/PRDs/PRD-014-geometry.md) | done | leanpi | `src/geometries/`, `src/extras/shapes/` |
-| 2 | [003 Renderer](docs/PRDs/PRD-003-renderer.md) | 002, 005, 012 | opus | `src/render/`, `host/web/gpu/` |
+| 2 | [003 Renderer](docs/PRDs/done/PRD-003-renderer.md) | done | opus | `src/render/`, `host/web/gpu/` |
 | 2 | [015 Textures](docs/PRDs/PRD-015-textures.md) | 012 | leanpi | `src/textures/`, `host/web/assets/` |
-| 2 | [016 Animation](docs/PRDs/PRD-016-animation.md) | 002, 013 | leanpi | `src/animation/` |
+| 2 | [016 Animation](docs/PRDs/done/PRD-016-animation.md) | done | leanpi | `src/animation/` |
 | 2 | [017 Cameras, picking, controls](docs/PRDs/PRD-017-input.md) | 002, 012, 013 | leanpi | `src/cameras/`, `src/controls/` |
 | 2 | [021 TSL library and compute](docs/PRDs/PRD-021-tsl.md) | 005 | leanpi | `src/nodes/library/`, `src/nodes/compute/` |
 | 3 | [019 Lights and shadows](docs/PRDs/PRD-019-lights.md) | 003 | opus | `src/lights/` |

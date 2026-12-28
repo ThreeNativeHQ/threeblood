@@ -1,5 +1,5 @@
 //! Runs the audio commands 40..64 of src/audio/commands.blood with web-audio-api.
-//! host/web/audio.js is the same for the browser. The engine holds the audio state; this module only
+//! host/web/gpu/audio.js is the same for the browser. The engine holds the audio state; this module only
 //! builds the audio graph, schedules playback and reports ended events and analyser bytes in the
 //! next frame input of src/gpu/stream.blood.
 

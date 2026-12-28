@@ -1,6 +1,6 @@
 // Compares every audio member of PRD-006 part a with three r188 in a muted Chromium page:
 // AudioContext, AudioListener, Audio, PositionalAudio and AudioAnalyser. The Blood program is a
-// Wasm module talking through the command stream; the host module is host/web/audio.js. No sound
+// Wasm module talking through the command stream; the host module is host/web/gpu/audio.js. No sound
 // card is needed: the browser launches with --mute-audio and the contexts render silently.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -18,7 +18,7 @@ try {
   execFileSync('tools/runtime/build', ['test/audio', 'audio_test.root', join(temp, 'app.wasm')], { stdio: 'inherit' })
   copyFileSync('node_modules/three/build/three.module.js', join(temp, 'three.module.js'))
   copyFileSync('node_modules/three/build/three.core.js', join(temp, 'three.core.js'))
-  copyFileSync('host/web/audio.js', join(temp, 'audio.js'))
+  copyFileSync('host/web/gpu/audio.js', join(temp, 'audio.js'))
   server = createServer((req, res) => {
     if (req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html>')
     const file = resolve(temp, '.' + req.url)

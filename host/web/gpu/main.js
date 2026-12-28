@@ -20,7 +20,8 @@ function show(text) {
 async function openDevice() {
   const adapter = await navigator.gpu?.requestAdapter()
   // tsl compute shaders use subgroups when the adapter has them, as in r188.
-  const requiredFeatures = ['subgroups'].filter(name => adapter?.features.has(name))
+  // three.GPUTimer uses the timestamps.
+  const requiredFeatures = ['subgroups', 'timestamp-query'].filter(name => adapter?.features.has(name))
   device = await adapter?.requestDevice({ requiredFeatures }).catch(() => null)
   if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
   addEventListener('resize', () => { resized = true })
@@ -30,10 +31,10 @@ async function start() {
   await openDevice()
   const app = await open(innerWidth, innerHeight, close, performance.now())
   if (app.stress) window.stress = app.stress
-  const exec = executor(device, canvas, app.memory, app.push, show)
+  const loader = assets(app.push, app.memory, device)
+  const exec = executor(device, canvas, app.memory, app.push, show, undefined, loader.request)
   device.onuncapturederror = event => exec.fault(event.error)
   input(canvas, app.push)
-  assets(app.push)
   addEventListener('pagehide', event => {
     if (event.persisted) return
     stopped = true
@@ -66,15 +67,16 @@ async function startThreads() {
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
   const memory = { buffer: undefined }
   const push = (kind, payload) => worker.postMessage({ type: 'record', kind, payload: [...payload] })
-  const exec = executor(device, canvas, memory, push, show, (id, ticket, data) => worker.postMessage({ type: 'read', ticket, data }))
+  const loader = assets(push, memory, device)
+  const exec = executor(device, canvas, memory, push, show, (id, ticket, data) => worker.postMessage({ type: 'read', ticket, data }), loader.request)
   device.onuncapturederror = event => exec.fault(event.error)
 
-  let packets, ready = null, outstanding = false, busy = false, scheduled = false
+  let started = false, ready = null, outstanding = false, busy = false, scheduled = false, told = false
   let settle
   const waiting = new Promise((resolve, reject) => { settle = { resolve, reject } })
   worker.onmessage = ({ data: message }) => {
     if (message.type === 'ready') {
-      packets = message.packets
+      started = true
       if (message.stress) window.stress = message.stress
       settle.resolve()
     } else if (message.type === 'frame') {
@@ -85,13 +87,12 @@ async function startThreads() {
   }
   worker.onerror = event => {
     const error = Error(event.message || 'Worker error')
-    if (!packets) settle.reject(error)
+    if (!started) settle.reject(error)
     else if (!stopped) fail(error)
   }
   worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close, time: performance.now() })
   await waiting
   input(canvas, push)
-  assets(push)
   addEventListener('pagehide', event => {
     if (event.persisted) return
     stopped = true
@@ -115,13 +116,22 @@ async function startThreads() {
     if (stopped) return
     busy = true
     try {
-      if (exec.lost()) { stopped = true; return }
-      if (ready) {
-        const { slot } = ready
+      if (exec.lost()) {
+        // The app sees the loss in one more frame. The page drops the GPU work of both frames.
+        if (told) { stopped = true; return }
+        told = true
+        if (ready) worker.postMessage({ type: 'return', slot: ready.slot })
         ready = null
         request(time)
-        memory.buffer = packets[slot]
-        const waiting = exec.execute(new Uint32Array(packets[slot], 0, 16))
+        busy = false
+        return
+      }
+      if (ready) {
+        const { slot, packet } = ready
+        ready = null
+        request(time)
+        memory.buffer = packet
+        const waiting = exec.execute(new Uint32Array(packet, 0, 16))
         if (waiting) await waiting
         worker.postMessage({ type: 'return', slot })
       } else if (!outstanding) request(time)

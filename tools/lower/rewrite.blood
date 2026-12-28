@@ -126,6 +126,19 @@ fn Work.fit(w: Work, move out: Out, want: str) -> Out {
             return Out { pieces, ty: want.clone() }
         }
     }
+    // A texture copy takes a Box2 or a Box3, and a Vector2 or a Vector3.
+    if want == "three.CopyRegion" || want == "three.CopyPosition" {
+        let value = w.table.valueOf(o.ty)
+        let ty = if value != "" { value.clone() } else { o.ty.clone() }
+        let flat = ty == "three.Box2" || ty == "three.Vector2"
+        if flat || ty == "three.Box3" || ty == "three.Vector3" {
+            if value != "" { o.pieces.push(text(".get()")) }
+            let pieces: Vec<Piece> = [text(if flat { ".Flat { " } else { ".Deep { " }), text(if want == "three.CopyRegion" { "box: " } else { "point: " })]
+            append(mut pieces, o.pieces)
+            pieces.push(text("}"))
+            return Out { pieces, ty: want.clone() }
+        }
+    }
     // A property that can be null in the place of a value: null is an error there, as in r188.
     let held = option(o.ty)
     if held != "" && (held == want || w.table.valueOf(held) == want) {
@@ -717,6 +730,13 @@ fn Work.finish(mut w: Work, move pieces: Vec<Piece>, t: blood.Surface, from: u64
         let generic = false
         for g in f.generics { if g == p.ty { generic = true } }
         let v = w.value(t, id, if p.edits { "" } else if generic { "*" } else { p.ty })
+        if generic && f.whole && (v.ty == "int" || v.ty == "Vec<int>") {
+            let number = w.fresh("number")
+            let pieces: Vec<Piece> = [text(if v.ty == "int" { "{ let $number: u32 = " } else { "{ let $number: Vec<u32> = " })]
+            append(mut pieces, v.pieces)
+            pieces.push(text("; $number }"))
+            v = Out { pieces, ty: if v.ty == "int" { "u32" } else { "Vec<u32>" } }
+        }
         let written = std.text.trim(sub(w.src, at, lo(t, id)))
         let marked = written.ends_with("mut")
         if p.edits && w.table.valueOf(v.ty) == p.ty && p.ty != "" {
