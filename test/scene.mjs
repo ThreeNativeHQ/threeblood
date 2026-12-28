@@ -667,6 +667,16 @@ const [dark, seen, hidden] = [await litFrame(0), await litFrame(1), await litFra
 assert.notDeepEqual(seen, dark)
 assert.deepEqual(hidden, dark)
 
+// A copy into a drawn instanced mesh uploads new matrices into the same GPU batch.  The geometry has ID 1.
+{
+  const e = await engine(), out = e.blood_alloc(65536, 16), n = e.copied_batch(out, 16384)
+  const words = [...new Uint32Array(e.memory.buffer, out, n)], floats = new Float32Array(e.memory.buffer, out, n)
+  const at = words.findIndex((w, i) => w === 3 && words[i + 2] === 32)
+  assert(at >= 0, 'The copied matrices have no upload')
+  assert.equal(words[at + 1], 2, 'Each copy made a new GPU batch')
+  assert(floats.includes(0.75), 'The upload has old matrices')
+}
+
 // A use of a disposed object stops the app, as a use of null is a TypeError in r188. The web host names the cause.
 for (let use = 0; use < 6; use++) {
   const e = await engine()
