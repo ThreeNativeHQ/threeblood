@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'lit-'))
+const dumpPath = process.env.DUMP
 const shots = [['static-t10', 10, { crowd: false }], ['crowd-t10', 10, {}], ['close-t10', 10, { view: 'close' }], ['close-t25', 25, { view: 'close' }]]
 
 const html = `<!doctype html><meta charset="utf-8">
@@ -256,7 +257,14 @@ function compare(actual, golden) {
   })
 }
 
-window.runLitTest = async (shots) => {
+function base64(buffer) {
+  const bytes = new Uint8Array(buffer)
+  let text = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(text)
+}
+
+window.runLitTest = async (shots, dump) => {
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice()
   device.addEventListener('uncapturederror', e => console.error('GPU ' + e.error.message))
@@ -282,7 +290,7 @@ window.runLitTest = async (shots) => {
     if (gpuError) throw Error(gpuError.message)
     const golden = await (await fetch('/golden/' + name + '.png')).blob()
     const result = await compare(actual, golden)
-    results.push({ name, ...result })
+    results.push({ name, ...result, ...(dump ? { words: Array.from(frame.words), memory: base64(frame.memory) } : {}) })
   }
   draw.dispose()
   device.destroy()
@@ -301,7 +309,22 @@ try {
   writeFileSync(join(root, 'page.mjs'), pageScript)
   await browser(root, async page => {
     await page.waitForFunction(() => !!window.runLitTest, null, { timeout: 60000 })
-    const results = await page.evaluate(shots => window.runLitTest(shots), shots)
+    const results = await page.evaluate(([shots, dump]) => window.runLitTest(shots, dump), [shots, !!dumpPath])
+    if (dumpPath) {
+      const parts = [Buffer.from('TBLITD1\0', 'ascii'), Buffer.alloc(4)]
+      parts[1].writeUInt32LE(results.length)
+      for (const r of results) {
+        const name = Buffer.from(r.name, 'ascii'), nl = Buffer.alloc(4)
+        nl.writeUInt32LE(name.length)
+        const words = Buffer.alloc(4 + r.words.length * 4)
+        words.writeUInt32LE(r.words.length)
+        r.words.forEach((w, i) => words.writeUInt32LE(w >>> 0, 4 + i * 4))
+        const memory = Buffer.from(r.memory, 'base64'), ml = Buffer.alloc(8)
+        ml.writeBigUInt64LE(BigInt(memory.length))
+        parts.push(nl, name, words, ml, memory)
+      }
+      writeFileSync(dumpPath, Buffer.concat(parts))
+    }
     for (const result of results) {
       console.log(result.name, (result.within * 100).toFixed(2) + '%')
       assert(result.within >= 0.99, result.name + ' differs from r188')
