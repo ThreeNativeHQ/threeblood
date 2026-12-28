@@ -15,6 +15,10 @@ priv const HK_POINT: u32 = 11
 priv const HK_HEMISPHERE: u32 = 12
 priv const HK_SPOT: u32 = 13
 priv const HK_SKELETON: u32 = 14
+// PRD-017 part b: the TransformControls root, gizmo and plane.
+priv const HK_TC_ROOT: u32 = 15
+priv const HK_TC_GIZMO: u32 = 16
+priv const HK_TC_PLANE: u32 = 17
 
 priv const H_KIND: u64 = 0
 priv const H_LIGHT: u64 = 16
@@ -33,7 +37,9 @@ priv const H_ROOT: u64 = 256
 priv const H_HAS_OBJECT: u64 = 272
 // The bones of a SkeletonHelper: a Vec in a Ref, or 0.
 priv const H_BONES: u64 = 280
-priv const H_WORDS: u64 = 36
+// The cell of a TransformControls node: its controls cell for the root, its data cell for the gizmo and plane.
+priv const H_TC: u64 = 288
+priv const H_WORDS: u64 = 37
 
 // An omitted optional color in r188. Tools/lower turns the color forms into ColorInput.
 priv const COLOR_OMITTED: ColorInput = .Hex { value: 0x1000000 }
@@ -82,11 +88,15 @@ priv fn hsetColor(h: u64, input: ColorInput) {
 }
 priv fn helperDrop(at: u64) {
     if get64(at+H_BONES) != 0 { std.web.Ref.from_id<Vec<Object3D>>(get64(at+H_BONES)).free() }
+    if get64(at+H_KIND).to_u32() != HK_TC_ROOT {
+        if get64(at+H_TC) != 0 { std.web.drop(get64(at+H_TC)) }
+    }
     std.web.drop(at)
     put64(nodeStore()+HELPERS, get64(nodeStore()+HELPERS)-1)
 }
 // r188 disposes the geometries and the materials that a helper made. The helper also ends the nodes that it made for them.
 priv fn helperEnd(o: Object3D) {
+    if hkind(o) == HK_TC_ROOT { tcRootDispose(o); return }
     if hasState(o, MESH | LINE) { drawableEnd(o) }
     let i = childCount(o)
     while i > 0 {
@@ -779,7 +789,11 @@ priv fn helperBeforeMatrixWorld(o: Object3D) {
         let _ = o.translateZ(-plane.constant)
     } else if kind == HK_SKELETON { followBones(o, hdata(o))
     } else if kind == HK_CAMERA { follow(o, hget(hdata(o), H_CAMERA))
-    } else if kind == HK_DIRECTIONAL || kind == HK_POINT || kind == HK_HEMISPHERE { follow(o, hget(hdata(o), H_LIGHT)) }
+    } else if kind == HK_DIRECTIONAL || kind == HK_POINT || kind == HK_HEMISPHERE { follow(o, hget(hdata(o), H_LIGHT))
+    } else if kind == HK_TC_ROOT { tcRootBeforeMatrixWorld(o)
+    } else if kind == HK_TC_GIZMO { tcGizmoUpdate(o)
+    } else if kind == HK_TC_PLANE { tcPlaneBeforeMatrixWorld(o)
+    }
 }
 // A helper stays where it is when the app disposed its target.
 priv fn targetLives(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.to_u64()*4) == o.generation }

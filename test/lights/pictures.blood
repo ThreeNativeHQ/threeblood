@@ -53,6 +53,27 @@ fn box(light: three.Object3D, size: f64) -> three.Object3D {
 fn directional() -> three.Object3D { at(three.DirectionalLight.new(0xffeedd, 3.0), 4.0, 7.0, 3.0) }
 fn point() -> three.Object3D { at(three.PointLight.new(0xffddaa, 40.0, 12.0), 1.0, 3.5, 1.5) }
 fn spot(penumbra: f64) -> three.Object3D { at(three.SpotLight.new(0xddeeff, 120.0, 20.0, 0.5, penumbra), -3.0, 6.0, 3.0) }
+fn picture() -> three.Texture {
+    let bytes: Vec<u8> = []
+    for y: u32 in 0..16 { for x: u32 in 0..16 { bytes.push((x*16).to_u8()); bytes.push((y*16).to_u8()); bytes.push(if (x/4+y/4)%2 == 1 { 255 } else { 40 }); bytes.push(255) } }
+    let t = three.DataTexture.new(.Some(bytes.view_of()), 16, 16)
+    t.minFilter = three.LinearMipmapLinearFilter
+    t.magFilter = three.LinearFilter
+    t.generateMipmaps = true
+    t.colorSpace = three.SRGBColorSpace
+    t.needsUpdate = true
+    t
+}
+fn profile() -> three.Texture {
+    let bytes: Vec<u8> = []
+    for y: u32 in 0..36 { for x: u32 in 0..90 { bytes.push(if x < 24 { (255-x*6-(if y%9 < 4 { 80u32 } else { 0u32 })).to_u8() } else { 0 }) } }
+    let t = three.DataTexture.new(.Some(bytes.view_of()), 90, 36, three.RedFormat)
+    t.minFilter = three.LinearFilter
+    t.magFilter = three.LinearFilter
+    t.unpackAlignment = 1
+    t.needsUpdate = true
+    t
+}
 fn projector() -> three.Object3D { at(three.ProjectorLight.new(0xddffee, 120.0, 20.0, 0.5, 0.4), -3.0, 6.0, 3.0) }
 fn rect() -> three.Object3D {
     three.RectAreaLightNode.setLTC(three.RectAreaLightTexturesLib.init())
@@ -88,6 +109,7 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
             return join(scene, cast(spot(0.3), 256.0))
         }
         if kind == 86 { let l = join(scene, cast(point(), 256.0)); l.distance = 5.0; return l }
+        if kind == 91 { let l = join(scene, cast(spot(0.3), 512.0)); l.map = picture(); return l }
         if kind == 82 { return join(scene, cast(point(), 256.0)) }
         if kind == 77 { let _ = join(scene, box(cast(at(three.DirectionalLight.new(0xaaccff, 2.0), -4.0, 7.0, 2.0), 512.0), 8.0)) }
         if kind == 70 || kind == 72 || kind == 74 || kind == 83 || kind == 88 {
@@ -155,6 +177,23 @@ fn lightsOf(kind: u32, scene: three.Object3D) -> three.Object3D {
             let _ = join(scene, spot(0.5))
             let _ = join(scene, three.AmbientLight.new(0x221100, 1.0))
             join(scene, directional())
+        }
+        16 => { let l = join(scene, spot(0.3)); l.map = picture(); l }
+        17 => {
+            let l = join(scene, at(three.IESSpotLight.new(0xddeeff, 120.0, 20.0, 0.5, 0.3), -3.0, 6.0, 3.0))
+            l.iesMap = profile()
+            let plain = join(scene, at(three.IESSpotLight.new(0xff8844, 60.0, 20.0, 0.4, 0.3), 3.0, 6.0, 3.0))
+            plain.map = picture()
+            l
+        }
+        18 => {
+            let p = join(scene, projector())
+            p.map = picture()
+            let _ = join(scene, point())
+            let l = join(scene, at(three.SpotLight.new(0xffddaa, 90.0, 20.0, 0.45, 0.5), 3.0, 6.0, 2.0))
+            l.map = picture()
+            let _ = join(scene, at(three.SpotLight.new(0x88ff88, 40.0, 20.0, 0.3, 0.5), 0.0, 6.0, 4.0))
+            l
         }
         // A light in a group that moves, with a target in the scene.
         12 => {
@@ -230,7 +269,7 @@ fn openPicture(kind: u32) -> App {
     if kind == 83 { light.shadow.mapSize.set(128.0, 128.0) }
     if kind == 72 { camera.lookAt(8.0, 0.5, 0.0) }
     if kind == 61 { floor.onBeforeRender = peek }
-    if kind >= 87 {
+    if kind >= 87 && kind < 91 {
         let names = ["F", "W", "S", "B", "M"]
         for i: u64 in 1..5 {
             let node: three.Object3D = scene.children[i]
@@ -395,7 +434,7 @@ fn alter(mut app: App) {
         if n == 7 { mover.position.x = 0.4 }
         if n == 8 { app.renderer.shadowMap.type = three.VSMShadowMap }
     }
-    if app.kind >= 87 {
+    if app.kind >= 87 && app.kind < 91 {
         let camera: three.Object3D = app.camera
         scene.name = ""
         if n == 2 { mover.position.x = 1.0 }
@@ -536,7 +575,12 @@ pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
         let app = std.web.Ref.from_id<App>(app)
         let count = app.edit { a =>
             let scene: three.Object3D = a.scene
-            for node in scene.children { if node.isMesh { node.geometry.dispose(); node.material.dispose() } }
+            for node in scene.children {
+                if node.isMesh { node.geometry.dispose(); node.material.dispose() }
+                if node.isSpotLight { if node.map is .Some(map) { map.dispose() } }
+            }
+            let first: three.Object3D = a.light
+            if a.kind == 17 { if first.iesMap is .Some(map) { map.dispose() } }
             a.renderer.dispose()
             a.renderer.flush(mut out)
         }
