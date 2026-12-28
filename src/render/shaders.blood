@@ -45,8 +45,25 @@ priv const V_ALPHA_TEST: u64 = 1 << 38
 priv const V_WIDE_WORLD: u64 = 1 << 39
 // The edges of the triangles. A shadow map draws the triangles, as in r188.
 priv const V_WIRE: u64 = 1 << 40
+// The formats of a render target: the place plus one in GpuCache.outputs, or 0 for the canvas.
+priv const V_OUTPUT: u64 = 41
 
 priv fn depthFormat(key: u64) -> str { if key & V_FLAT != 0 { "" } else if key & V_STENCIL != 0 { "depth24plus-stencil8" } else { "depth24plus" } }
+// The formats of the attachments of a render target.
+// `nodes` has the node of each color: tsl.output for the color of the material, or NONE for black. `blends` has the r188 blend mode of
+// each color.
+priv struct Output { colors: Vec<str>, depth: str, nodes: Vec<tsl.Node>, blends: Vec<BlendMode> }
+fn GpuCache.output(mut c: GpuCache, colors: Vec<str>, depth: str, nodes: Vec<tsl.Node>, blends: Vec<BlendMode>) -> u64 {
+    for i: u64 in 0..c.outputs.len() {
+        let known = c.outputs[i].clone()
+        if known.depth != depth || known.colors != colors || known.nodes != nodes { continue }
+        let same = true
+        for k: u64 in 0..blends.len() { if !sameBlend(known.blends[k], blends[k]) { same = false } }
+        if same { return (i+1) << V_OUTPUT }
+    }
+    c.outputs.push(Output { colors: colors.clone(), depth: depth.clone(), nodes: nodes.clone(), blends: blends.clone() })
+    c.outputs.len() << V_OUTPUT
+}
 priv fn canvasFormat(key: u64) -> str { if key & V_LINEAR != 0 { "canvas" } else { "canvas-srgb" } }
 
 priv struct ShaderNodes {
@@ -176,13 +193,43 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>) -> tsl.Shader
     tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride }
 }
 
+// The colors of a render target, as r188 NodeMaterial.setup with an MRTNode.
+fn GpuCache.outputs(c: GpuCache, n: ShaderNodes, key: u64, move shader: tsl.Shader) -> tsl.Shader {
+    let s = move shader
+    let place = key >> V_OUTPUT
+    if place == 0 || key & V_DEPTH != 0 { return s }
+    let nodes = c.outputs[place-1].nodes.clone()
+    let own = s.fragment
+    let reads = false
+    for node in nodes { if node != tsl.NONE && node != tsl.output { reads = true } }
+    // The nodes of the app read what the material has.
+    if reads {
+        own = tsl.Fn({ _ =>
+            tsl.roughness().assign(n.roughness)
+            tsl.metalness().assign(n.metalness)
+            tsl.diffuseColor().assign(tsl.vec4(n.color, if key & V_TRANSPARENT != 0 { n.opacity } else { tsl.float(1f64) }))
+            tsl.output.assign(s.fragment)
+            tsl.output
+        }).call()
+    }
+    let all: Vec<tsl.Node> = []
+    for node in nodes { all.push(if node == tsl.output { own } else { node }) }
+    if reads && nodes[0] != tsl.output && nodes[0] != tsl.NONE {
+        let first = all[0]
+        all[0] = tsl.Fn({ _ => { tsl.output.assign(own); first } }).call()
+    }
+    s.fragment = if nodes[0] == tsl.NONE { tsl.vec4(0f64) } else { all[0] }
+    for i: u64 in 1..all.len() { s.more.push(all[i]) }
+    s
+}
+
 // The pipeline of a key. A graph or a pipeline is made once.
 fn GpuCache.pipe(mut c: GpuCache, key: u64) -> u32 {
     if c.shapes.get_cloned(key) is .Some(known) { return known }
     if c.nodes is .None { c.nodes = .Some(openShaderNodes()) }
     let index = c.pipes.len().to_u32()
     while c.planes.len() < ((key >> V_UNION) & 15)+((key >> V_INTERSECTION) & 15) { c.planes.push(tsl.edit { g => g.uniform(vector4(0.0, 0.0, 0.0, 0.0), tsl.RENDER) }) }
-    if c.nodes is .Some(nodes) { let pipe = c.openPipe(key, shaderFor(nodes, key, c.planes)); c.pipes.push(move pipe) }
+    if c.nodes is .Some(nodes) { let pipe = c.openPipe(key, c.outputs(nodes, key, shaderFor(nodes, key, c.planes))); c.pipes.push(move pipe) }
     c.shapes.insert(key, index)
     index
 }
@@ -269,16 +316,25 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader) -> Pipe {
     let pipeline = if key & V_DEPTH != 0 {
         gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), [], vertex: module, fragment: if key & V_CLIPPED != 0 { module } else { gpu.ShaderModule {} }, cullMode: if key & V_BOTH != 0 { "none" } else if key & V_FRONT != 0 { "back" } else { "front" }, depthFormat: "depth32float")
     } else {
-        let format = canvasFormat(key)
         let blend: Option<gpu.BlendState> = if key & V_TRANSPARENT != 0 { gpu.blending(NormalBlending, false) } else { Option.None }
         let topology = if key & V_POINTS != 0 { "point-list" } else if key & V_LINE_STRIP != 0 { "line-strip" }
             else if key & V_LINE_LIST != 0 { "line-list" } else { "triangle-list" }
         let strip = if key & V_LINE_STRIP != 0 && key & V_POOLED == 0 { "uint32" } else { "" }
         let cull = if key & (V_LINE_STRIP | V_LINE_LIST | V_POINTS | V_SPRITE | V_WIDE) != 0 { "none" } else { "back" }
-        gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), [gpu.ColorTargetState { format, blend }],
+        let place = key >> V_OUTPUT
+        let colors: Vec<gpu.ColorTargetState> = []
+        if place == 0 { colors.push(gpu.ColorTargetState { format: canvasFormat(key), blend: blend.clone() }) }
+        else {
+            let o = c.outputs[place-1].clone()
+            for i: u64 in 0..o.colors.len() {
+                colors.push(gpu.ColorTargetState { format: o.colors[i].clone(), blend: if o.blends[i].blending == MaterialBlending { blend.clone() } else { blendState(o.blends[i]) } })
+            }
+        }
+        let depthName = if place == 0 { depthFormat(key) } else { c.outputs[place-1].depth.clone() }
+        gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), colors.view_of(),
             vertex: module, fragment: module, cullMode: cull, topology: topology, stripIndexFormat: strip,
             alphaToCoverageEnabled: key & V_A2C != 0 && key & V_MULTISAMPLE != 0,
-            depthFormat: depthFormat(key), depthCompare: if key & V_REVERSED != 0 { "greater-equal" } else { "less-equal" }, sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
+            depthFormat: depthName, depthCompare: if key & V_REVERSED != 0 { "greater-equal" } else { "less-equal" }, sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })
     }
     Pipe { key: number, pipeline, module, layouts, words, slots, textures }
 }

@@ -1372,9 +1372,27 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if shader.fragment != NONE {
             g.prelude(mut b, mut s, [shader.fragment.id], 0)
             let value = g.expression(mut b, mut s, shader.fragment.id, VEC4)
-            s.line("return $value;")
+            if shader.more.len() == 0 { s.line("return $value;") }
+            else {
+                // In order: a later color can read `output`, which the first one writes.
+                s.line("var colors : FragmentOutput;")
+                s.line("colors.m0 = $value;")
+                for i: u64 in 0..shader.more.len() {
+                    let id = shader.more[i].id
+                    if id == 0 { s.line("colors.m${i+1} = vec4<f32>(0.0);"); continue }
+                    g.prelude(mut b, mut s, [id], 0)
+                    let next = g.expression(mut b, mut s, id, VEC4)
+                    s.line("colors.m${i+1} = $next;")
+                }
+                s.line("return colors;")
+            }
         }
         let fragment_code = std.bytes.Bytes.new()
+        if shader.more.len() != 0 {
+            fragment_code.push_str("struct FragmentOutput {\n")
+            for i: u64 in 0..shader.more.len()+1 { fragment_code.push_str("\t@location($i) m$i : vec4<f32>,\n") }
+            fragment_code.push_str("};\n")
+        }
         fragment_code.push_str("@fragment\nfn fragmentMain(")
         for i: u64 in 0..b.varyings.len() {
             if i > 0 { fragment_code.push_str(", ") }
@@ -1389,7 +1407,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if b.frag_coord { inputs.push("@builtin(position) fragCoord : vec4<f32>") }
         if b.front_facing { inputs.push("@builtin(front_facing) frontFacing : bool") }
         for i: u64 in 0..inputs.len() { if i > 0 { fragment_code.push_str(", ") }; fragment_code.push_str(inputs[i]) }
-        fragment_code.push_str(") -> @location(0) vec4<f32> {\n")
+        fragment_code.push_str(if shader.more.len() == 0 { ") -> @location(0) vec4<f32> {\n" } else { ") -> FragmentOutput {\n" })
         if b.row_in_fragment { fragment_code.push_str("\trow = rowIn;\n") }
         if b.material_in_fragment { fragment_code.push_str("\tmaterial = materialIn;\n") }
         s.finish(mut fragment_code)

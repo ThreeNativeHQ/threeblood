@@ -215,7 +215,7 @@ function blood() {
 const RENAMED = { copy: 'copyFrom', clone: 'duplicate' }
 // The name of the Blood function or field, or undefined.
 function find(g, member, has) {
-  if (g.kind !== 'class') return [member, 'MathUtils.' + member].find(n => has.has(n))
+  if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member].find(n => has.has(n))
   const holders = HOLDER.filter(([p]) => p.test(g.name)).map(([, t]) => t)
   if (member === 'new') return has.has(g.name + '.new') ? g.name + '.new' : has.has(g.name) && !holders.length ? g.name : undefined
   return [g.name, ...holders].flatMap(t => [t + '.' + member, t + '.' + RENAMED[member]]).find(n => has.has(n))
@@ -226,7 +226,8 @@ function drift(g, member, has) {
   const wanted = (g.calls[member] ?? []).filter(c => !c.some(p => p.startsWith('...')))
   const name = find(g, member, has), mine = has.get(name)
   if (!wanted.length || !mine) return null
-  const own = g.kind === 'class' && member !== 'new' && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine
+  const method = g.kind !== 'class' && name === g.name + '.' + member
+  const own = method || g.kind === 'class' && member !== 'new' && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine
   const plain = wanted.map(c => c.map(p => p.replace('?', '')))
   if (plain.some(c => c.join() === own.join())) return null
   return `${name}(${own.join(', ')}) is ${wanted.map(c => `(${c.join(', ')})`).join(' or ')} in r188`

@@ -85,6 +85,11 @@ pub struct WebGPURenderer {
     // The address of its Callbacks, or 0.
     priv callbacks: u64 = 0
     priv held: Targets = Targets {}
+    // What setRenderTarget() chose.
+    priv into: Option<RenderTarget> = .None
+    priv face: u32 = 0
+    priv level: u32 = 0
+    priv mrt: Option<MRTNode> = .None
     // The number in GpuCache.slots, or 0 before the first GPU work.
     priv slot: u32 = 0
     // The camera of the render call in progress or of the last one, and the depth of nested render calls.
@@ -206,13 +211,16 @@ priv fn WebGPURenderer.dropTargets(mut r: WebGPURenderer) {
         r.held.colorTexture = gpu.Texture {}
     }
 }
-// The bits of the pipelines that draw to this canvas.
-priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u64 {
+// The size of the canvas or of the render target.
+priv fn WebGPURenderer.area(r: WebGPURenderer) -> [u32; 2] { if r.into is .Some(t) { t.pixels(r.level) } else { r.pixels() } }
+// The bits of the pipelines that draw to the render target or to the canvas.
+priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u64 { if r.into is .Some(t) { cacheRef().edit { c => t.bits(mut c, r.mrt) } } else { r.canvasBits() } }
+priv fn WebGPURenderer.canvasBits(r: WebGPURenderer) -> u64 {
     (if r.outputColorSpace == LinearSRGBColorSpace { V_LINEAR } else { 0 }) | (if r.samples >= 4 { V_MULTISAMPLE } else { 0 })
         | (if r.stencil { V_STENCIL } else { 0 }) | (if r.depth || r.stencil { 0 } else { V_FLAT })
 }
 priv fn WebGPURenderer.openTargets(mut r: WebGPURenderer, size: [u32; 2]) {
-    let bits = r.bits()
+    let bits = r.canvasBits()
     let now = [size[0], size[1], r.samples, bits.to_u32() | 0x80000000]
     if r.held.targetFor == now { return }
     r.dropTargets()
@@ -226,9 +234,21 @@ priv fn WebGPURenderer.openTargets(mut r: WebGPURenderer, size: [u32; 2]) {
     r.held.colorTexture = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: canvasFormat(bits), usage: if samples > 1 { gpu.TextureUsage.RENDER_ATTACHMENT } else { gpu.TextureUsage.RENDER_ATTACHMENT | gpu.TextureUsage.COPY_SRC })
     r.held.colorView = r.held.colorTexture.createView()
 }
-// The pass to the canvas. `color`, `depth` and `stencil` clear, the others keep what the canvas has.
+// The pass to the canvas or to the render target. `color`, `depth` and `stencil` clear, the others keep what the canvas has.
 priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64; 4], color: bool, depth: bool, stencil: bool) -> Target {
     let clear = back
+    if r.into is .Some(t) {
+        // r188 multiplies with the alpha of the clear color when the renderer has alpha.
+        if r.alpha { for i: u64 in 0..3 { clear[i] = clear[i]*clear[3] } }
+        let owner = r.own()
+        let into = cacheRef().edit { c => c.owner = owner; t.open(mut c, r.face, r.level, r.mrt) }
+        let fresh = t.begin()
+        into.clear = clear
+        into.keep = (if color { 0 } else { 1 }) | (if depth || fresh { 0 } else { 2 }) | (if stencil || fresh { 0 } else { 4 })
+        into.far = r.getClearDepth()
+        into.stencilClear = r.canvas.clearStencilValue
+        return into
+    }
     r.openTargets(size)
     let linear = r.outputColorSpace == LinearSRGBColorSpace
     if !r.alpha { clear[3] = 1.0 }
@@ -249,7 +269,7 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
 }
 
 pub fn WebGPURenderer.clear(mut r: WebGPURenderer, color: bool = true, depth: bool = true, stencil: bool = true) {
-    let size = r.pixels()
+    let size = r.area()
     if size[0] == 0 || size[1] == 0 || r.shading { return }
     let target = r.target(size, [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha], color, depth, stencil)
     cacheRef().edit { c => c.beginTarget(target) }
@@ -489,7 +509,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
 priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, camera: Object3D, projection: Matrix4, view: Matrix4, position: Vector3) {
     let f = move frame
     let reversed = camera.reversedDepth()
-    let size = r.pixels()
+    let size = r.area()
     let visible = size[0] != 0 && size[1] != 0
     let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 })
     let clear = [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha]
@@ -539,6 +559,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
             }
             c.drawShadows(f, rows)
             c.drawPass(f, if last == 0 { 0 } else { f.ends[last-1] }, f.ends[last], rows, target, f.tested != 0, lights)
+            if r.into is .Some(t) { t.finish() }
         } else { c.forgetShadows(f) }
     }
     r.info.memory = cacheRef().edit { c => InfoMemory { geometries: c.held, programs: (c.pipes.len()*2).to_u32() } }
@@ -549,14 +570,29 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.frame = move f
     sceneHook(mut r, scene, camera, false)
 }
-// The viewport and the scissor of the canvas in pixels, as r188 Renderer.js.
+// The viewport and the scissor of the canvas or of the render target in pixels, as r188 Renderer.js.
 priv fn WebGPURenderer.place(r: WebGPURenderer, mut target: Target, size: [u32; 2]) {
-    for i: u64 in 0..4 { target.view[i] = std.f64.floor(r.canvas.view[i]*r.canvas.pixelRatio) }
-    target.view[4] = r.canvas.view[4]
-    target.view[5] = r.canvas.view[5]
+    let view = r.canvas.view
+    let cut = r.canvas.cut
+    let cuts = r.canvas.cutTest
+    let ratio = r.canvas.pixelRatio
+    if r.into is .Some(t) {
+        let v = t.viewport().get()
+        let s = t.scissor().get()
+        view = [v.x, v.y, v.z, v.w, 0.0, 1.0]
+        cut = [s.x, s.y, s.z, s.w]
+        cuts = t.scissorTest()
+        ratio = 1.0
+    }
+    for i: u64 in 0..4 { target.view[i] = std.f64.floor(view[i]*ratio) }
+    // As in r188, the level makes the size of the viewport smaller, not its place.
+    for i: u64 in 2..4 { target.view[i] = (target.view[i].to_u32() >> r.level).to_f64() }
+    target.view[4] = view[4]
+    target.view[5] = view[5]
     target.placed = target.view != [0.0, 0.0, size[0].to_f64(), size[1].to_f64(), 0.0, 1.0]
-    if !r.canvas.cutTest { return }
-    for i: u64 in 0..4 { target.cut[i] = std.f64.max(std.f64.floor(r.canvas.cut[i]*r.canvas.pixelRatio), 0.0).to_u32() }
+    if !cuts { return }
+    for i: u64 in 0..4 { target.cut[i] = std.f64.max(std.f64.floor(cut[i]*ratio), 0.0).to_u32() }
+    for i: u64 in 2..4 { target.cut[i] = target.cut[i] >> r.level }
     for i: u64 in 0..2 {
         target.cut[i] = std.num.min(target.cut[i], size[i])
         target.cut[i+2] = std.num.min(target.cut[i+2], size[i]-target.cut[i])

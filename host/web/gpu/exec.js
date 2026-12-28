@@ -247,7 +247,7 @@ export function executor(device, canvas, memory, push, show,
         if (!visible && ((color > 0 && color < 4) || (resolve > 0 && resolve < 4))) { skip = true; continue }
         if (skip) continue
         colorAttachments.push({
-          view: view(color), resolveTarget: view(resolve), loadOp: load(ops), storeOp: store(ops),
+          view: view(color), depthSlice: ops >>> 8 ? (ops >>> 8) - 1 : undefined, resolveTarget: view(resolve), loadOp: load(ops), storeOp: store(ops),
           clearValue: { r: floats[at + 3], g: floats[at + 4], b: floats[at + 5], a: floats[at + 6] }
         })
       }

@@ -237,7 +237,9 @@ fn Reading.free(mut r: Reading) {
     r = Reading {}
 }
 
-priv struct ReadbackData { name: str = "", maxByteLength: u32 = 0, reading: Reading = Reading {} }
+priv struct ReadbackData { name: str = "", maxByteLength: u32 = 0, reading: Reading = Reading {}
+    // The words of a row of pixels, without and with its padding.
+    row: [u32; 2] = [0, 0] }
 @derive(Copy, Eq) pub struct ReadbackBuffer { priv at: u64 }
 priv fn ReadbackBuffer.data(b: ReadbackBuffer) -> std.web.Ref<ReadbackData> { std.web.Ref.from_id<ReadbackData>(b.at) }
 pub fn ReadbackBuffer.new(maxByteLength: u32) -> ReadbackBuffer {
@@ -250,7 +252,17 @@ pub fn ReadbackBuffer.setName(b: ReadbackBuffer, name: str) { b.data().edit { d 
 pub fn ReadbackBuffer.maxByteLength(b: ReadbackBuffer) -> u32 { b.data().edit { d => d.maxByteLength } }
 // The words of the last getArrayBufferAsync, or .None until they arrive. f32.from_bits() reads a float.
 pub fn ReadbackBuffer.buffer(b: ReadbackBuffer) -> Option<Vec<u32>> {
-    b.data().edit { d => if d.reading.poll() { .Some(d.reading.words[0..d.reading.count].to_vec()) } else { Option.None } }
+    b.data().edit { d =>
+        if !d.reading.poll() { return .None }
+        if d.row[0] == d.row[1] { return .Some(d.reading.words[0..d.reading.count].to_vec()) }
+        let words: Vec<u32> = []
+        for i: u64 in 0..d.reading.count { if (i % d.row[1].to_u64()) < d.row[0].to_u64() { words.push(d.reading.words[i]) } }
+        .Some(words)
+    }
+}
+// Starts the read of the rows of an image. `row` has the words of a row without and with its padding.
+fn ReadbackBuffer.readRows(b: ReadbackBuffer, source: gpu.Buffer, row: [u32; 2], rows: u32) {
+    b.data().edit { d => d.row = row; d.reading.start(source, 0, row[1]*rows*4, d.maxByteLength) }
 }
 // The buffer is free for the next read.
 pub fn ReadbackBuffer.release(b: ReadbackBuffer) { b.data().edit { d => d.reading.ready = false } }

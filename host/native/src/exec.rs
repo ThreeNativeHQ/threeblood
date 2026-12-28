@@ -815,7 +815,7 @@ impl Exec {
             let [r, g, b, a] = [c[3], c[4], c[5], c[6]].map(|bits| f32::from_bits(bits) as f64);
             attachments.push(Some(wgpu::RenderPassColorAttachment {
                 view: self.view(c[0], canvas)?,
-                depth_slice: None,
+                depth_slice: (c[2] >> 8).checked_sub(1),
                 resolve_target: if c[1] == 0 { None } else { Some(self.view(c[1], canvas)?) },
                 ops: load(c[2], wgpu::Color { r, g, b, a }),
             }));

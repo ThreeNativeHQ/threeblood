@@ -1,0 +1,169 @@
+// The render target cases of test/targets.mjs. Each one draws three frames into a target and reads its pixels.
+namespace targets_test
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, kind: u32, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, target: three.RenderTarget, read: Option<three.ReadbackBuffer> = .None, frames: u32 = 0 }
+
+fn targetOf(kind: u32) -> three.RenderTarget {
+    if kind == 1 { return three.RenderTarget.new(70, 48, .{ samples: 4 }) }
+    if kind == 2 { return three.RenderTarget.new(70, 48, .{ type: three.HalfFloatType }) }
+    if kind == 3 { return three.RenderTarget.new(70, 48, .{ type: three.FloatType }) }
+    if kind == 4 { return three.RenderTarget.new(70, 48, .{ colorSpace: three.SRGBColorSpace, samples: 4 }) }
+    if kind == 5 { return three.RenderTarget.new(70, 48, .{ depthBuffer: false }) }
+    if kind == 6 { return three.RenderTarget.new(70, 48, .{ depthTexture: three.DepthTexture.new(70, 48) ?? three.Texture.new() }) }
+    if kind == 7 { return three.RenderTarget.new(70, 48, .{ stencilBuffer: true }) }
+    if kind == 8 || kind == 9 { return three.RenderTarget.new(70, 48, .{ count: 2, samples: if kind == 9 { 4 } else { 0 } }) }
+    if kind == 12 || kind == 13 { return three.CubeRenderTarget.new(48) }
+    if kind == 14 { return three.RenderTarget3D.new(70, 48, 4) }
+    if kind == 15 { return three.RenderTarget.new(70, 48, .{ depth: 3, samples: 4 }) }
+    if kind == 16 { return three.RenderTarget.new(70, 48, .{ generateMipmaps: true, minFilter: three.LinearMipmapLinearFilter }) }
+    if kind >= 20 { return three.RenderTarget.new(70, 48, .{ count: 3, samples: if kind == 21 { 4 } else { 0 } }) }
+    three.RenderTarget.new(70, 48)
+}
+@export("make")
+pub fn make(kind: u32) -> u64 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(32.0, 32.0)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 70.0/48.0, 0.1, 20.0)
+    camera.position.z = 5.0
+    let sun = three.DirectionalLight.new(0xffffff, 2.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    scene.add(sun)
+    let boxes: Vec<three.Object3D> = []
+    let colors = [0xff8040u32, 0x40a0ff, 0x60ff60]
+    for i: u64 in 0..3 {
+        let node = three.Mesh.new(three.BoxGeometry.new(1.4, 1.4, 1.4), three.MeshStandardMaterial.new(.{ color: colors[i] }))
+        node.position.set(i.to_f64()*1.1-1.1, i.to_f64()*0.3-0.3, i.to_f64()*-0.8)
+        scene.add(node)
+        boxes.push(node)
+    }
+    renderer.setClearColor(0x204060, 0.5)
+    let target: three.RenderTarget = targetOf(kind)
+    if kind >= 20 {
+        for i: u64 in 0..3 {
+            let texture: three.Texture = target.textures[i]
+            texture.name = ["output", "normal", "other"][i]
+        }
+        // The third color has no node, so it is black.
+        if kind == 20 { renderer.setMRT(tsl.mrt(.{ output: tsl.output, normal: tsl.normalView }).setClearColor("normal", 0x8080ff, 0.5)) }
+        if kind == 21 { renderer.setMRT(tsl.mrt(.{ output: tsl.vec4(tsl.normalView.mul(0.5f64).add(0.5f64), tsl.float(1f64)), normal: tsl.output.mul(0.5f64) }).set("other", tsl.vec4(tsl.positionView.mul(-0.1f64), tsl.float(1f64)))) }
+        if kind == 22 { renderer.setMRT(tsl.mrt(.{ output: tsl.output, normal: tsl.diffuseColor() }).set("other", tsl.vec4(tsl.metalness().add(0.25f64), tsl.roughness().mul(0.5f64), tsl.float(0f64), tsl.float(1f64))).setBlendMode("normal", three.BlendMode.new(three.AdditiveBlending))) }
+    }
+    if kind == 10 { target.viewport.set(8.0, 4.0, 40.0, 30.0) }
+    if kind == 11 {
+        target.scissor.set(10.0, 6.0, 33.0, 20.0)
+        target.scissorTest = true
+    }
+    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, scene, camera, boxes, target }))
+}
+fn picture(mut a: App) {
+    a.frames += 1
+    for i: u64 in 0..3 { a.boxes[i].rotation.set(0.3*a.frames.to_f64(), 0.5*i.to_f64(), 0.0) }
+    let kind = a.kind
+    let face = if kind == 12 { 4u32 } else if kind == 14 { 2u32 } else if kind == 15 { 1u32 } else { 0u32 }
+    if kind == 18 && a.frames == 2 { a.target.setSize(100, 60) }
+    if kind == 13 {
+        // Another picture in each face.
+        for side: u32 in 0..6 {
+            a.boxes[0].rotation.z = side.to_f64()*0.2
+            a.renderer.setRenderTarget(a.target, side)
+            a.renderer.render(a.scene, a.camera)
+        }
+    } else if kind == 17 {
+        // The second call keeps the picture and the depth of the first one.
+        a.renderer.setRenderTarget(a.target)
+        a.renderer.autoClear = false
+        a.renderer.clear()
+        a.boxes[2].visible = false
+        a.renderer.render(a.scene, a.camera)
+        a.boxes[2].visible = true
+        a.boxes[0].visible = false
+        a.renderer.render(a.scene, a.camera)
+        a.boxes[0].visible = true
+        a.renderer.autoClear = true
+    } else {
+        a.renderer.setRenderTarget(a.target, face)
+        a.renderer.render(a.scene, a.camera)
+    }
+    if kind == 19 {
+        a.renderer.setClearColor(0xff0000, 0.25)
+        a.renderer.clear()
+        a.renderer.setClearColor(0x204060, 0.5)
+    }
+    a.renderer.setRenderTarget(null)
+    let mrt = a.renderer.getMRT()
+    a.renderer.setMRT(null)
+    assert a.renderer.getRenderTarget() is .None && a.renderer.getActiveCubeFace() == 0
+    a.renderer.render(a.scene, a.camera)
+    a.renderer.setMRT(mrt)
+}
+// `read` is 1 plus the number of the attachment, or 0. A layer is in the bits from 8.
+@export("draw")
+pub fn draw(app: u64, read: u32, x: u32, y: u32, width: u32, height: u32, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        if read != 0xffff { picture(mut a) }
+        if read != 0 && read != 0xffff { a.read = .Some(a.renderer.readRenderTargetPixelsAsync(a.target, x, y, width, height, (read & 255)-1, read >> 8)) }
+        a.renderer.flush(mut out)
+    } }
+}
+@export("words")
+pub fn words(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let read = a.read ?? return 0
+        let got = read.buffer() ?? return 0
+        for i: u64 in 0..got.len() { out[i] = got[i] }
+        read.dispose()
+        a.read = .None
+        got.len().to_u32()
+    } }
+}
+// The getters of the renderer and of MRTNode, as numbers.
+@export("facts")
+pub fn facts(mut out: [f64]) -> u32 {
+    provide { std.Unsafe } {
+        let all: Vec<f64> = []
+        let renderer = three.WebGPURenderer.new()
+        let target = three.CubeRenderTarget.new(16)
+        renderer.initRenderTarget(target)
+        for on in [renderer.getRenderTarget() is .None, renderer.getMRT() is .None] { all.push(if on { 1.0 } else { 0.0 }) }
+        renderer.setRenderTarget(target, 3, 2)
+        all.push(renderer.getActiveCubeFace().to_f64())
+        all.push(renderer.getActiveMipmapLevel().to_f64())
+        all.push(if renderer.getRenderTarget() == .Some(target) { 1.0 } else { 0.0 })
+        renderer.setRenderTarget(target)
+        all.push(renderer.getActiveCubeFace().to_f64())
+        all.push(renderer.getActiveMipmapLevel().to_f64())
+        let a = three.MRTNode.new(.{ output: tsl.output, normal: tsl.normalView })
+        let b = tsl.mrt(.{ normal: tsl.normalWorld, emissive: tsl.positionView })
+        let _ = a.setBlendMode("normal", three.BlendMode.new(three.AdditiveBlending)).setClearColor("normal", 0x804020, 0.5).setClearColor("output", 0x102030)
+        let _ = b.setClearColor("normal", 0xffffff).setBlendMode("emissive", three.BlendMode.new(three.MultiplyBlending))
+        let c = a.merge(b)
+        renderer.setMRT(a)
+        all.push(if renderer.getMRT() == .Some(a) && a.isMRTNode { 1.0 } else { 0.0 })
+        for m in [a, b, c] {
+            for name in ["output", "normal", "emissive", "mask"] {
+                all.push(if m.has(name) { 1.0 } else { 0.0 })
+                let node = m.get(name)
+                all.push(if node == .Some(tsl.output) { 1.0 } else if node == .Some(tsl.normalView) { 2.0 } else if node == .Some(tsl.normalWorld) { 3.0 } else if node == .Some(tsl.positionView) { 4.0 } else { 0.0 })
+                all.push(m.getBlendMode(name).blending.to_f64())
+                if m.getClearColor(name) is .Some(v) { for x in v { all.push(x) } } else { all.push(-1.0) }
+            }
+        }
+        renderer.setMRT(null)
+        for m in [a, b, c] { m.dispose() }
+        target.dispose()
+        renderer.dispose()
+        for i: u64 in 0..all.len() { out[i] = all[i] }
+        all.len().to_u32()
+    }
+}
+@export("finish")
+pub fn finish(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        a.target.dispose()
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
+}

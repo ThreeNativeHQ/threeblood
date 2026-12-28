@@ -513,6 +513,14 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
     // The viewport with its depth range, and the scissor, when they are not the full target.
     view: [f64; 6] = [0.0; 6], placed: bool = false
     cut: [u32; 4] = [0; 4], cropped: bool = false
+    // The other colors of a render target with their resolve views, and how many colors it has.
+    more: [[u32; 2]; 7] = [[0, 0]; 7], colors: u64 = 1
+    // The clear colors of an MRTNode, and a bit for each color that has one.
+    clears: [[f64; 4]; 8] = [[0.0; 4]; 8], named: u32 = 0
+    // The slice of a 3D render target, or -1.
+    slice: i32 = -1
+    // The render target, or 0 for the canvas.
+    of: u64 = 0
 }
 // The GPU objects of one run.
 @derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64 }
@@ -578,8 +586,14 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
 priv fn loadOf(target: Target, bit: u32) -> str { if target.keep & bit != 0 { "load" } else { "clear" } }
 fn GpuCache.beginTarget(mut c: GpuCache, target: Target, queries: gpu.QuerySet = gpu.QuerySet {}) {
     let times = c.stamps()
-    if target.color.id == 0 { gpu.beginRenderPass([], gpu.DepthStencilAttachment { view: target.depth, depthLoadOp: loadOf(target, 2) }, gpu.QuerySet {}, times); return }
-    gpu.beginRenderPass([gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: target.clear, loadOp: loadOf(target, 1) }],
+    if target.color.id == 0 && target.of == 0 { gpu.beginRenderPass([], gpu.DepthStencilAttachment { view: target.depth, depthLoadOp: loadOf(target, 2) }, gpu.QuerySet {}, times); return }
+    let colors: Vec<gpu.ColorAttachment> = []
+    // r188 clears the other colors to black.
+    for i: u64 in 0..target.colors {
+        colors.push(if i == 0 { gpu.ColorAttachment { view: target.color, resolveTarget: target.resolve, clearValue: if target.named & 1 != 0 { target.clears[0] } else { target.clear }, loadOp: loadOf(target, 1), depthSlice: target.slice } }
+            else { gpu.ColorAttachment { view: gpu.TextureView { id: target.more[i-1][0] }, resolveTarget: gpu.TextureView { id: target.more[i-1][1] }, clearValue: if target.named & (1u32 << i.to_u32()) != 0 { target.clears[i] } else { [0.0, 0.0, 0.0, 1.0] }, loadOp: loadOf(target, 1), depthSlice: target.slice } })
+    }
+    gpu.beginRenderPass(colors.view_of(),
         gpu.DepthStencilAttachment { view: target.depth, depthLoadOp: loadOf(target, 2), depthClearValue: target.far, stencil: target.stencil, stencilLoadOp: loadOf(target, 4), stencilClearValue: target.stencilClear }, queries, times)
 }
 // The node of a draw that needs an occlusion query.

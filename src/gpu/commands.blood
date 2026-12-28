@@ -366,6 +366,8 @@ pub fn requestAssets(address: u64, words: u32) {
 pub struct ColorAttachment {
     view: TextureView, resolveTarget: TextureView = TextureView {}, loadOp: str = "clear", storeOp: str = "store"
     clearValue: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    // The slice of a 3D texture, or -1.
+    depthSlice: i32 = -1
 }
 pub struct DepthStencilAttachment {
     view: TextureView = TextureView {}, depthLoadOp: str = "clear", depthStoreOp: str = "store", depthClearValue: f64 = 1.0
@@ -375,7 +377,7 @@ pub struct DepthStencilAttachment {
     (if load == "load" { 1u32 } else { 0u32 }) | (if store == "discard" { 2u32 } else { 0u32 })
 }
 // 18: depth view, depth ops, depth clear, has stencil, stencil ops, stencil clear, color count, then for each
-// color: view, resolve view, ops, clear RGBA. Ops: 1 load, 2 discard. Then the occlusion query set, and the timestamp query
+// color: view, resolve view, ops, clear RGBA. Ops: 1 load, 2 discard, and the 3D slice plus one from bit 8. Then the occlusion query set, and the timestamp query
 // set with the index of its first query. The end of the pass takes the next index.
 pub fn beginRenderPass(colorAttachments: [ColorAttachment], depth: DepthStencilAttachment = DepthStencilAttachment {}, occlusionQuerySet: QuerySet = QuerySet {}, timestampWrites: TimestampWrites = TimestampWrites {}) {
     let count = colorAttachments.len()
@@ -391,7 +393,7 @@ pub fn beginRenderPass(colorAttachments: [ColorAttachment], depth: DepthStencilA
     for color in colorAttachments {
         set(at, index, color.view.id)
         set(at, index + 1, color.resolveTarget.id)
-        set(at, index + 2, ops(color.loadOp, color.storeOp))
+        set(at, index + 2, ops(color.loadOp, color.storeOp) | ((color.depthSlice+1).to_u32() << 8))
         for i: u64 in 0..4 { setFloat(at, index + 3 + i, color.clearValue[i]) }
         index += 7
     }

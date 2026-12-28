@@ -31,7 +31,7 @@ priv struct SamplerSlot {
     anisotropy: u32 = 0, depth: bool = false, compare: u32 = 0, sampler: u32 = 0
 }
 // The pipeline of one mip level pass, one for each render format.
-priv struct MipPass { format: u32 = 0, layout: u32 = 0, pipeline: u32 = 0, sampler: u32 = 0 }
+priv struct MipPass { format: u32 = 0, layout: u32 = 0, pipeline: u32 = 0, sampler: u32 = 0, module: u32 = 0 }
 
 @overflow(wrap)
 priv fn hashText(text: str) -> u32 {
@@ -133,6 +133,12 @@ priv fn ownFormat(t: Texture) -> str {
     t.internalFormat() ?? three.gpu.textureFormat(s.format, s.texType, t.colorSpace())
 }
 
+// The depth texture of a render target has the samples of the target. Its colors have one sample and resolve.
+priv fn depthSamples(t: Texture, s: Slot) -> u32 {
+    if s.flags & F_DEPTH == 0 { return 1 }
+    if t.renderTarget() is .Some(target) { if target.samples() >= 4 { 4 } else { 1 } } else { 1 }
+}
+
 priv fn texelBytes(s: Slot) -> u32 {
     // RGB has only packed types, with one unit for a texel.
     let channels = if s.format == RedFormat || s.format == RedIntegerFormat || s.format == RGBFormat || s.flags & F_DEPTH != 0 { 1u32 }
@@ -157,6 +163,19 @@ priv fn renderable(s: Slot, format: str) -> bool {
     format != ""
 }
 
+// The next mipmap pass makes its pipeline again.
+fn dropMipPasses() {
+    let s = openGpuStore()
+    std.web.load<std.web.Ref<Vec<MipPass>>>(s + ST_MIP).edit { t =>
+        for pass in t {
+            three.gpu.Pipeline { id: pass.pipeline }.destroy()
+            three.gpu.ShaderModule { id: pass.module }.destroy()
+            three.gpu.BindGroupLayout { id: pass.layout }.destroy()
+            three.gpu.Sampler { id: pass.sampler }.destroy()
+        }
+        t.clear()
+    }
+}
 priv fn mipPass(format: str) -> MipPass {
     let s = openGpuStore()
     let id = hashText(format)
@@ -179,7 +198,7 @@ priv fn mipPass(format: str) -> MipPass {
     })
     let pipeline = three.gpu.createRenderPipeline([layout], [], [], [three.gpu.ColorTargetState { format: format.clone() }],
         three.gpu.RenderPipelineDescriptor { vertex: module, fragment: module, topology: "triangle-list" })
-    let pass = MipPass { format: id, layout: layout.id, pipeline: pipeline.id, sampler: sampler.id }
+    let pass = MipPass { format: id, layout: layout.id, pipeline: pipeline.id, sampler: sampler.id, module: module.id }
     table.edit { t => t.push(pass.clone()) }
     pass
 }
@@ -308,8 +327,9 @@ priv fn upload(t: Texture) -> Resolved {
     let depth = img.depth()
     let format = ownFormat(t)
     if w == 0 || h == 0 || format == "" { return defaultSlot(t) }
-    let layers = if depth == 0 { 1u32 } else { depth }
     let isCube = s.flags & F_CUBE != 0
+    // As in r188, the image of a cube target has depth 1.
+    let layers = if isCube { 6u32 } else if depth == 0 { 1u32 } else { depth }
     let attachment = isAttachment(s)
     let mips = t.mipmaps()
     let compress = s.flags & F_COMPRESSED != 0
@@ -331,7 +351,7 @@ priv fn upload(t: Texture) -> Resolved {
     if texture.id == 0 {
         texture = three.gpu.createTexture(three.gpu.TextureDescriptor {
             width: w, height: h, depthOrArrayLayers: layers, mipLevelCount: levels, format: format.clone(),
-            dimension: if s.flags & F_DATA3D != 0 { "3d" } else { "2d" }, usage
+            dimension: if s.flags & F_DATA3D != 0 { "3d" } else { "2d" }, usage, sampleCount: depthSamples(t, s)
         })
         let view = texture.createView(three.gpu.TextureViewDescriptor { dimension: viewDimension(s), aspect: if s.flags & F_DEPTH != 0 { "depth-only" } else { "all" } })
         let a = getSlot(t)
