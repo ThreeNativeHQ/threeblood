@@ -43,7 +43,7 @@ priv fn dropRecords(o: Object3D) {
     if part == 0 { return }
     if hasState(o, INSTANCED) { dropInstances(part) }
     else if hasState(o, SKINNED) { dropSkinned(part) }
-    else if hasState(o, DIRECTIONAL) { dropLight(part) }
+    else if hasState(o, AMBIENT | DIRECTIONAL) { dropLight(part) }
     else if hasState(o, LEVELS) { dropLevels(part) }
     else if hasState(o, SCENE) { dropScene(part) }
     else if hasState(o, CAMERA) { dropCamera(part) }
@@ -101,7 +101,7 @@ pub fn Object3D.type(object: Object3D) -> str {
         if state & ORTHO != 0 { "OrthographicCamera" }
         else if state & PERSPECTIVE != 0 { "PerspectiveCamera" } else { "Camera" }
     }
-    else if state & AMBIENT != 0 { "AmbientLight" } else if state & DIRECTIONAL != 0 { "DirectionalLight" }
+    else if state & (AMBIENT | DIRECTIONAL) != 0 { lightType(object) }
     else if state & LEVELS != 0 { "LOD" } else { "Object3D" }
 }
 pub fn Object3D.setType(object: Object3D, type: str) { extra(object).edit { e => e.type = type.clone() } }
@@ -191,8 +191,16 @@ pub fn Object3D.setOnAfterRender(object: Object3D, callback: fn(mut WebGPURender
     setState(object, HOOKED, true)
     extra(object).edit { e => e.afterRender = .Some(callback) }
 }
-pub fn Object3D.setOnBeforeShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.beforeShadow = .Some(callback) } }
-pub fn Object3D.setOnAfterShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) { extra(object).edit { e => e.afterShadow = .Some(callback) } }
+pub fn Object3D.setOnBeforeShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.beforeShadow = .Some(callback) }
+}
+pub fn Object3D.setOnAfterShadow(object: Object3D, callback: fn(mut WebGPURenderer, Object3D, Object3D, Object3D, BufferGeometry, Material, Option<GeometryGroup>) -> ()) {
+    setState(object, HOOKED, true)
+    extra(object).edit { e => e.afterShadow = .Some(callback) }
+}
+// True for a HOOKED object with a render callback. One with only shadow callbacks draws in the picture as all others.
+priv fn paints(object: Object3D) -> bool { hasExtra(object) && extra(object).edit { e => e.beforeRender is .Some(_) || e.afterRender is .Some(_) } }
 pub fn Object3D.onBeforeRender(object: Object3D, mut renderer: WebGPURenderer, scene: Object3D, camera: Object3D, geometry: BufferGeometry, material: Material, group: Option<GeometryGroup>) {
     if !hasExtra(object) { return }
     if (extra(object).edit { e => e.beforeRender }) is .Some(call) { call(mut renderer, scene, camera, geometry, material, group) }
@@ -384,7 +392,7 @@ priv fn property(o: Object3D, name: str) -> Property {
         else if name == "isSkinnedMesh" { SKINNED } else if name == "isBone" { BONE } else if name == "isCamera" { CAMERA }
         else if name == "isArrayCamera" { ARRAY } else if name == "isPerspectiveCamera" { PERSPECTIVE }
         else if name == "isOrthographicCamera" { ORTHO }
-        else if name == "isLight" { AMBIENT | DIRECTIONAL } else if name == "isLOD" { LEVELS } else if name == "isClippingGroup" { CLIPPING } else if name == "isBundleGroup" { BUNDLE } else { 0u32 }
+        else if name == "isLight" || lightNamed(o, name) { AMBIENT | DIRECTIONAL } else if name == "isLOD" { LEVELS } else if name == "isClippingGroup" { CLIPPING } else if name == "isBundleGroup" { BUNDLE } else { 0u32 }
     if kind != 0 && hasState(o, kind) { .Switch { value: true } } else { .Absent }
 }
 pub fn Object3D.getObjectById(object: Object3D, id: u32) -> Option<Object3D> { object.getObjectByProperty("id", id) }

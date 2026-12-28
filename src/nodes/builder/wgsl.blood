@@ -8,6 +8,7 @@ pub const SAMPLER: u32 = 2
 pub const STORAGE_BUFFER: u32 = 3
 pub const DEPTH_ARRAY: u32 = 4
 pub const COMPARISON: u32 = 5
+pub const TEXTURE_ARRAY: u32 = 6
 // Texture sources at or above this id are built into the engine, not app textures.
 pub const BUILTIN_TEXTURE_SOURCE: u32 = 0x80000000
 // Stage bits of GPUShaderStage.
@@ -135,6 +136,8 @@ priv struct Builder {
     texture_stages: Vec<u32> = []
     // Texture slots that hold a depth array and a comparison sampler.
     depths: Vec<u32> = []
+    // Texture slots that hold an array of 2D textures.
+    arrays: Vec<u32> = []
     // Shader.rows, and whether the fragment stage reads the row and the material number.
     rows: u32 = 0
     row_in_fragment: bool = false
@@ -279,7 +282,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
     match row.op {
         .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
         .Texture => VEC4
-        .Compare => FLOAT
+        .Compare => if row.d == 0 { VEC4 } else { FLOAT }
         .UniformArray => row.type | row.b << 16
         .Attribute => {
             let have = g.attribute_type(row)
@@ -992,9 +995,12 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let slot = g.texture_slot(row.a)
             while b.texture_stages.len() <= slot.to_u64() { b.texture_stages.push(0) }
             b.texture_stages[slot.to_u64()] |= s.stage
-            if !b.depths.contains(slot) { b.depths.push(slot) }
+            // Without a depth to compare, it reads a layer of a color array.
+            let color = row.d == 0
+            if color { if !b.arrays.contains(slot) { b.arrays.push(slot) } } else if !b.depths.contains(slot) { b.depths.push(slot) }
             let at = g.expression(mut b, mut s, row.b, VEC2)
             let layer = g.expression(mut b, mut s, row.c, INT)
+            if color { return "textureSampleLevel(x$slot, y$slot, $at, $layer, 0.0)" }
             "textureSampleCompareLevel(x$slot, y$slot, $at, $layer, ${g.expression(mut b, mut s, row.d, FLOAT)})"
         }
         .Call => {
@@ -1622,11 +1628,12 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         let visibility = b.texture_stages[i.to_u64()]
         if visibility == 0 { continue }
         let depth = b.depths.contains(i)
-        code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else { "texture_2d<f32>" }};\n")
+        let array = b.arrays.contains(i)
+        code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else if array { "texture_2d_array<f32>" } else { "texture_2d<f32>" }};\n")
         code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : ${if depth { "sampler_comparison" } else { "sampler" }};\n")
         let source = g.cache.textures[i.to_u64()]
         let builtin = if source >= BUILTIN_TEXTURE_SOURCE { source } else { 0 }
-        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if depth { DEPTH_ARRAY } else { TEXTURE_2D }, visibility, slot: first + i, builtin })
+        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if depth { DEPTH_ARRAY } else if array { TEXTURE_ARRAY } else { TEXTURE_2D }, visibility, slot: first + i, builtin })
         program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: if depth { COMPARISON } else { SAMPLER }, visibility, slot: first + i, builtin })
     }
     // Storage buffers: group 3, one binding for each buffer. As in r188, a vertex or fragment shader only reads them,

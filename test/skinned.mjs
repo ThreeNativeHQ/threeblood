@@ -44,7 +44,8 @@ try {
       const device = await (await navigator.gpu.requestAdapter()).requestDevice()
       const errors = [], draws = []
       device.onuncapturederror = event => errors.push(event.error.message)
-      for (const name of ['draw', 'drawIndexed']) {
+      // The copy of a shadow layer is a draw without an index, and it draws no caster.
+      for (const name of ['drawIndexed']) {
         const run = GPURenderPassEncoder.prototype[name]
         GPURenderPassEncoder.prototype[name] = function (...args) { draws[draws.length - 1] += args[1]; return run.apply(this, args) }
       }
@@ -93,12 +94,18 @@ try {
       return views
     }, STEPS)
     const covered = views.home.pixels.filter(p => p !== views.home.pixels[0]).length
-    console.log('draws of the shadow pass and the main pass', JSON.stringify(Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.passes]))), 'pixels', covered)
+    console.log('draws of the shadow passes and the main pass', JSON.stringify(Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.passes]))), 'pixels', covered)
     assert(covered > 100, 'The mesh is not in the picture')
     const wanted = await reference()
     console.log('hits of 80 rays', wanted.map(({ hits }) => hits).join(' '))
     assert(wanted[0].hits > 0 && wanted[3].hits > 0 && wanted[2].hits === 0, 'The steps do not show the old sphere')
-    for (const [i, [name]] of STEPS.entries()) assert.deepEqual({ passes: views[name].passes, hits: views[name].hits }, wanted[i], name)
+    // The last pass is the picture. Without a pass before it the shadow map did not change.
+    let shadow
+    for (const [i, [name]] of STEPS.entries()) {
+      const { passes, hits } = views[name]
+      if (passes.length > 1) shadow = Math.max(...passes.slice(0, -1))
+      assert.deepEqual({ passes: [shadow, passes.at(-1)], hits }, wanted[i], name)
+    }
     assert.deepEqual(views['home, new sphere'].pixels, views.home.pixels)
     for (const mode of [1, 2]) {
       const seen = views['bound ' + mode].pixels, wanted = views['reference ' + mode].pixels

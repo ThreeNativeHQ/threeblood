@@ -48,6 +48,8 @@ fn Retained.free(mut r: Retained) {
     stale: bool = false
     // The last render call that drew it. r188 uploads an attribute once for each call.
     drawn: u32 = 0
+    // GpuCache.outer when a draw between shadow callbacks has this copy. It then stays as it is, and a change opens a new one.
+    held: u32 = 0
     // Local bounding sphere.
     x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, radius: f64 = 0.0
     known: bool = false
@@ -58,6 +60,8 @@ fn Retained.free(mut r: Retained) {
     watched: [BufferAttribute; 5] = [BufferAttribute {}; 5]
     versions: [u32; 5] = [0; 5]
     counts: [u32; 5] = [0; 5]
+    // The number of its last upload of positions, indices or skin attributes, out of GpuCache.edits.
+    edit: u32 = 0
     skinned: bool = false
     vertices: gpu.Buffer = gpu.Buffer {}
     // The vertices with their joints and weights, for a skinned mesh.
@@ -106,16 +110,19 @@ priv struct View { pipe: u32, pass: u32, clip: u32, uniforms: Retained = Retaine
 // What tsl.textureSource(number) reads. PRD-015 adds the textures of the app.
 @derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {} }
 priv const SOURCE_SHADOW: u32 = 1
+priv const SOURCE_MOMENTS: u32 = 2
 
 // Meshes with the same geometry and variant are one draw. `geometry` is the index count of a pooled geometry, with
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
-// draws alone: an instanced mesh and a mesh with render callbacks.
-@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u32, node: u32, clip: u32 }
+// draws alone: an instanced mesh and a mesh with render callbacks. `side` is material.side of a caster, or material.shadowSide
+// with SHADOW_SIDE.
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u32, node: u32, clip: u32, side: u32 }
 priv const POOL_BIT: u32 = 0x80000000
+priv const SHADOW_SIDE: u32 = 4
 // A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {} }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u32 = 0, clip: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u32 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0 }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -153,6 +160,8 @@ struct GpuCache {
     geometryId: u32 = 1
     // Render calls in progress. Releases wait for the end of the last one.
     depth: u32 = 0
+    // The number of the outermost render call.
+    outer: u32 = 0
     waiting: Vec<Release> = []
     // Copies that a render callback replaced. The draws before it still use them.
     retired: Vec<GeometryGpu> = []
@@ -168,6 +177,7 @@ struct GpuCache {
     planes: Vec<tsl.Node> = []
     // Grows when a batch or a material number becomes free.
     epoch: u32 = 1
+    edits: u32 = 0
     // World matrices as f32 and four numbers, by the index of the node in the store, and their GPU copy.
     rows: u64 = 0
     rowRoom: u64 = 0
@@ -184,9 +194,9 @@ struct GpuCache {
     sources: Vec<Source> = []
     // Grows when a source changes.
     sourced: u32 = 1
-    shadowMap: gpu.Texture = gpu.Texture {}
-    shadowViews: Vec<gpu.TextureView> = []
-    shadowSize: u32 = 0
+    shadows: ShadowMaps = ShadowMaps {}
+    // The tables of the rectangle lights, see ../lights/ltc.blood.
+    tables: Vec<f32> = []
     nodes: Option<ShaderNodes> = .None
     // For each renderer with GPU work, by its number minus one: true while the number is in use.
     slots: Vec<bool> = []
@@ -271,7 +281,8 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
     if c.geometries[at].known && c.geometries[at].id != geometry.id { std.web.stale() }
     if c.geometries[at].stale { c.renew(at) }
     if !c.geometries[at].known {
-        let g = GeometryGpu { known: true, id: geometry.id }
+        c.edits += 1
+        let g = GeometryGpu { known: true, id: geometry.id, edit: c.edits }
         c.held += 1
         if loaded(geometry) is .Some(data) {
             data.edit { d =>
@@ -355,7 +366,10 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
         let now = attributeWatch(attribute)
         if now[1] == 1 { c.dynamic = true }
         else if now[0] == c.geometries[at].versions[k] { continue }
+        if c.geometries[at].held == c.outer { c.geometries[at].stale = true; done.push(attribute); continue }
         c.geometries[at].versions[k] = now[0]
+        // A shadow map has no normals.
+        if k != 1 { c.edits += 1; c.geometries[at].edit = c.edits }
         done.push(attribute)
         let step = if k == 2 { 1.0 } else { now[2].to_f64() }
         let ranges = attribute.updateRanges()
@@ -366,7 +380,7 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
     }
 }
 // The first draw of a geometry in a frame with render callbacks: a callback before it can have changed the attributes.
-fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -> u64 {
+fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32, holds: bool = false) -> u64 {
     let at = c.geometry(geometry)
     if c.geometries[at].drawn == call { return at }
     let done: Vec<BufferAttribute> = []
@@ -374,6 +388,7 @@ fn GpuCache.lateGeometry(mut c: GpuCache, geometry: BufferGeometry, call: u32) -
     for attribute in done { attribute.clearUpdateRanges() }
     if c.geometries[at].stale { c.geometry(geometry) }
     c.geometries[at].drawn = call
+    if holds { c.geometries[at].held = c.outer }
     at
 }
 // Sets the old copy aside until the render ends, and makes the next draw start a new batch.
@@ -625,12 +640,12 @@ fn GpuCache.flushRun(mut c: GpuCache) {
     c.runStart = 0
     c.runEnd = 0
 }
-fn GpuCache.finishRows(mut c: GpuCache) {
+fn GpuCache.finishRows(mut c: GpuCache, used: u64) {
     c.flushRun()
     if !c.rowsLost { return }
     c.rowsLost = false
     let from = c.rows
-    c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, get64(nodeStore()+USED))*20)
+    c.write(c.rowBuffer, 0, from, std.num.min(c.rowRoom, used)*20)
 }
 fn GpuCache.rowsLayout(mut c: GpuCache, second: bool) -> gpu.BindGroupLayout {
     let i: u64 = if second { 1 } else { 0 }
@@ -693,7 +708,7 @@ fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
         c.release(Release { kind: INSTANCES_GONE, id: get64(part+16) })
         put64(part+16, 0)
     }
-    c.dropShadow()
+    c.dropShadows()
     c.forgetBatches()
     if owner == 0 { return }
     c.dropCompute(owner)
