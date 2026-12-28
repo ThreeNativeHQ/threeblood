@@ -37,6 +37,27 @@ pub fn values(mut out: [f64]) -> u32 {
     whole(mut t, search.len().to_u32())
     whole(mut t, hashText(search))
     smaa.dispose()
+    // TRAANode: the members that no picture shows.
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.5, 20.0)
+    let tr = three.TRAANode.new(map, map, map, camera)
+    flag(mut t, tr.isTRAANode())
+    flag(mut t, tr.beautyNode() == map)
+    flag(mut t, tr.depthNode() == map)
+    flag(mut t, tr.velocityNode() == map)
+    flag(mut t, tr.camera() == camera)
+    add(mut t, tr.depthThreshold())
+    add(mut t, tr.edgeDepthDiff())
+    add(mut t, tr.maxVelocityLength())
+    flag(mut t, tr.useSubpixelCorrection())
+    tr.setDepthThreshold(0.002)
+    tr.setEdgeDepthDiff(0.003)
+    tr.setMaxVelocityLength(64.0)
+    tr.setUseSubpixelCorrection(false)
+    add(mut t, tr.depthThreshold())
+    add(mut t, tr.edgeDepthDiff())
+    add(mut t, tr.maxVelocityLength())
+    flag(mut t, tr.useSubpixelCorrection())
+    tr.dispose()
     finishTrace(t, mut out)
 }
 // FNV-1a of the bytes of a string, 32 bits.
@@ -48,7 +69,7 @@ pub fn values(mut out: [f64]) -> u32 {
 
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, kind: u32, frames: u32 = 0
     pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], blooms: Vec<three.BloomNode> = []
-    reprojected: Vec<three.ReprojectedBeautyNode> = [], smaa: Vec<three.SMAANode> = [], smaaTarget: Option<three.RenderTarget> = .None }
+    reprojected: Vec<three.ReprojectedBeautyNode> = [], smaa: Vec<three.SMAANode> = [], traa: Vec<three.TRAANode> = [], smaaTarget: Option<three.RenderTarget> = .None }
 
 // The high pass of the custom funtion of kind 0.
 priv fn highPassTest(input: tsl.Node, threshold: tsl.Node, smoothWidth: tsl.Node) -> tsl.Node {
@@ -112,12 +133,23 @@ fn compose(mut a: App) {
         a.pipeline = three.RenderPipeline.new(a.renderer, effect.getTextureNode())
         return
     }
+    if kind == 3 {
+        let prePass = tsl.pass(a.scene, a.camera)
+        prePass.setMRT(tsl.mrt(.{ output: tsl.output, normal: tsl.normalView, velocity: tsl.vec3(tsl.velocity(), tsl.velocityViewZ()) }))
+        let beautyPass = tsl.pass(a.scene, a.camera)
+        a.passes.push(prePass)
+        a.passes.push(beautyPass)
+        let effect = tsl.traa(beautyPass.getTextureNode(), prePass.getTextureNode("depth"), prePass.getTextureNode("velocity"), a.camera)
+        a.traa.push(effect)
+        a.pipeline = three.RenderPipeline.new(a.renderer, effect)
+        return
+    }
 }
 pub fn step(mut a: App) {
     a.frames += 1
     let t = a.frames.to_f64()
     for i: u64 in 0..a.boxes.len() { a.boxes[i].rotation.set(0.2*t, 0.4*i.to_f64(), 0.0) }
-    if a.kind == 1 {
+    if a.kind == 1 || a.kind == 3 {
         // The velocity of the pre-pass needs motion.
         a.camera.position.set(0.15*(t-1.0), 0.6, 5.0-0.05*(t-1.0))
         a.camera.lookAt(0.0, 0.0, 0.0)
@@ -142,6 +174,7 @@ pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
         for b in a.blooms { b.dispose() }
         for r in a.reprojected { r.dispose() }
         for s in a.smaa { s.dispose() }
+        for tr in a.traa { tr.dispose() }
         if a.smaaTarget is .Some(target) { target.dispose() }
         a.renderer.dispose()
         a.renderer.flush(mut out)

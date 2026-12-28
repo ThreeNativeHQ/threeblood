@@ -9,10 +9,11 @@ import * as THREE from 'three/webgpu'
 import * as T from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { smaa } from 'three/addons/tsl/display/SMAANode.js'
+import { traa } from 'three/addons/tsl/display/TRAANode.js'
 import { browser } from './reference/browser.mjs'
 
-const NAMES = ['bloom highPassFn', 'reprojectedBeauty', 'smaa']
-const FRAMES = [4, 8, 3]
+const NAMES = ['bloom highPassFn', 'reprojectedBeauty', 'smaa', 'traa']
+const FRAMES = [4, 8, 3, 8]
 const fnv = text => { let h = 2166136261; for (const b of Buffer.from(text, 'utf8')) h = Math.imul(h ^ b, 16777619) >>> 0; return h }
 
 const root = mkdtempSync(join(tmpdir(), 'effects-'))
@@ -49,6 +50,27 @@ try {
     add('smaa area hash', fnv(smaaNode._getAreaTexture()))
     add('smaa search length', smaaNode._getSearchTexture().length)
     add('smaa search hash', fnv(smaaNode._getSearchTexture()))
+    const cam = new THREE.PerspectiveCamera(50, 1, 0.5, 20)
+    const nodeMap = T.texture(new THREE.Texture())
+    const tr = traa(nodeMap, nodeMap, nodeMap, cam)
+    add('traa isTRAANode', tr.isTRAANode === true)
+    add('traa beautyNode', tr.beautyNode === nodeMap)
+    add('traa depthNode', tr.depthNode === nodeMap)
+    add('traa velocityNode', tr.velocityNode === nodeMap)
+    add('traa camera', tr.camera === cam)
+    add('traa depthThreshold', tr.depthThreshold)
+    add('traa edgeDepthDiff', tr.edgeDepthDiff)
+    add('traa maxVelocityLength', tr.maxVelocityLength)
+    add('traa useSubpixelCorrection', tr.useSubpixelCorrection)
+    tr.depthThreshold = 0.002
+    tr.edgeDepthDiff = 0.003
+    tr.maxVelocityLength = 64
+    tr.useSubpixelCorrection = false
+    add('traa depthThreshold set', tr.depthThreshold)
+    add('traa edgeDepthDiff set', tr.edgeDepthDiff)
+    add('traa maxVelocityLength set', tr.maxVelocityLength)
+    add('traa useSubpixelCorrection set', tr.useSubpixelCorrection)
+    tr.dispose()
     assert.equal(got.length, want.length, 'value count')
     for (let i = 0; i < want.length; i++) assert.equal(got[i], want[i], names[i])
     console.log(`values ${want.length} match r188: ${names.filter((_, i) => got[i] === want[i]).length} of ${names.length}`)
@@ -170,6 +192,13 @@ async function compare([kind, FRAMES]) {
     for (let n = 0; n < 200 && !(effect._areaTexture.version > 0 && effect._searchTexture.version > 0); n++) await new Promise(r => setTimeout(r, 5))
     await new Promise(requestAnimationFrame)
     draw()
+  } else if (kind === 3) {
+    const prePass = T.pass(scene, camera)
+    prePass.setMRT(T.mrt({ output: T.output, normal: T.normalView, velocity: T.vec3(T.velocity, T.velocityViewZ) }))
+    const beautyPass = T.pass(scene, camera)
+    const effect = effects.traa(beautyPass.getTextureNode(), prePass.getTextureNode('depth'), prePass.getTextureNode('velocity'), camera)
+    const pipeline = new THREE.RenderPipeline(renderer, effect)
+    draw = () => pipeline.render()
   }
   const shares = []
   let colors = 0
@@ -177,7 +206,7 @@ async function compare([kind, FRAMES]) {
     await new Promise(requestAnimationFrame)
     const t = i + 1
     boxes.forEach((box, k) => box.rotation.set(0.2 * t, 0.4 * k, 0))
-    if (kind === 1) {
+    if (kind === 1 || kind === 3) {
       camera.position.set(0.15 * (t - 1), 0.6, 5 - 0.05 * (t - 1))
       camera.lookAt(0, 0, 0)
     }
