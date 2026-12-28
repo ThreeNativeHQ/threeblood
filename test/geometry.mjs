@@ -949,6 +949,492 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   assert.equal(restored.name, 'instanced')
   assert.deepEqual(Array.from(restored.getAttribute('position').array), [1, 2, 3, 4, 5, 6])
 }
+// ---------- PRD-014 part c: DataUtils, Shape, ShapePath, ShapeUtils, ShapeGeometry, ExtrudeGeometry, mesh queries ----------
+const coord = (E, pts) => { E.num(pts.length); for (const p of pts) { E.num(p.x); E.num(p.y) } }
+const emitFlatAttr = (E, g, name) => {
+  const a = g.getAttribute(name)
+  E.bool(!!a)
+  if (a) emitAttr(E, a)
+}
+const emitFlatGeometry = (E, g) => {
+  E.str(g.type)
+  E.num(g.groups.length)
+  for (const grp of g.groups) { E.num(grp.start); E.num(grp.count); E.num(grp.materialIndex) }
+  emitFlatAttr(E, g, 'position')
+  emitFlatAttr(E, g, 'normal')
+  emitFlatAttr(E, g, 'uv')
+  const idx = g.getIndex()
+  E.bool(!!idx)
+  if (idx) emitAttr(E, idx)
+}
+const squareInto = (s, closed, clockwise) => {
+  if (clockwise) {
+    s.moveTo(-1, -1); s.lineTo(-1, 1); s.lineTo(1, 1); s.lineTo(1, -1)
+    if (closed) s.lineTo(-1, -1)
+  } else {
+    s.moveTo(-1, -1); s.lineTo(1, -1); s.lineTo(1, 1); s.lineTo(-1, 1)
+    if (closed) s.lineTo(-1, -1)
+  }
+}
+const squareShape = (closed, clockwise) => { const s = new THREE.Shape(); squareInto(s, closed, clockwise); return s }
+const triangleShape = () => { const s = new THREE.Shape(); s.moveTo(0, 0); s.lineTo(2.5, 0); s.lineTo(0.75, 1.8); return s }
+const addRectHole = (s, x0, y0, x1, y1, clockwise) => {
+  const h = new THREE.Path()
+  if (clockwise) { h.moveTo(x0, y0); h.lineTo(x0, y1); h.lineTo(x1, y1); h.lineTo(x1, y0); h.lineTo(x0, y0) }
+  else { h.moveTo(x0, y0); h.lineTo(x1, y0); h.lineTo(x1, y1); h.lineTo(x0, y1); h.lineTo(x0, y0) }
+  s.holes.push(h)
+}
+const circleShape = () => { const s = new THREE.Shape(); s.moveTo(2, 0); s.absarc(0, 0, 2, 0, Math.PI * 2, false); return s }
+const curvyShape = () => {
+  const s = new THREE.Shape()
+  s.moveTo(0, 0); s.lineTo(2, 0); s.quadraticCurveTo(2.5, 1, 2, 1.5); s.bezierCurveTo(1.5, 2, 0.8, 2.2, 0.6, 1.8)
+  s.splineThru([new THREE.Vector2(0.3, 1.5), new THREE.Vector2(0, 1)])
+  return s
+}
+const bowtieShape = () => { const s = new THREE.Shape(); s.moveTo(0, 0); s.lineTo(1, 1); s.lineTo(1, 0); s.lineTo(0, 1); return s }
+const touchingShape = () => {
+  const s = new THREE.Shape()
+  s.moveTo(0, 0); s.lineTo(2, 0); s.lineTo(1, 1); s.lineTo(2, 2); s.lineTo(0, 2); s.lineTo(1, 1)
+  return s
+}
+const squareWithHole = clockwiseHole => { const s = squareShape(false, false); addRectHole(s, -0.5, -0.5, 0.5, 0.5, clockwiseHole); return s }
+
+// DataUtils half floats
+{
+  const E = new Expected()
+  const vals = [0, -0, 1, -1, 0.5, 0.25, 65504, 65505, -65505, 1e10, -1e10, Infinity, -Infinity, NaN,
+    6.103515625e-05, 6.097555160522461e-05, 5.960464477539063e-08, 1e-8, -1e-8, Math.PI, Math.E, 1234.5678, -0.000123456, 32768]
+  E.num(vals.length)
+  for (const v of vals) E.num(THREE.DataUtils.toHalfFloat(v))
+  const bits = [0, 1, 2, 1023, 1024, 15360, 48128, 31743, 31744, 64512, 32256, 32768, 32769, 1023, 1024, 65535]
+  E.num(bits.length)
+  for (const b of bits) E.num(THREE.DataUtils.fromHalfFloat(b))
+  let sum = 0, nans = 0, negZero = 0
+  for (let i = 0; i < 65536; i++) {
+    const v = THREE.DataUtils.fromHalfFloat(i)
+    if (v !== v) nans++
+    else { sum += v; if (v === 0 && 1 / v < 0) negZero++ }
+  }
+  E.num(sum); E.num(nans); E.num(negZero)
+  const fbuf = new Float32Array(1), ubuf = new Uint32Array(fbuf.buffer)
+  let halfSum = 0
+  for (let i = 0; i < 4096; i++) {
+    ubuf[0] = ((i << 20) | (i * 65537) | 0x3f800000) >>> 0
+    halfSum += THREE.DataUtils.toHalfFloat(fbuf[0])
+  }
+  E.num(halfSum)
+  check('half_utils', E)
+}
+
+// Shape, ShapePath.toShapes and ShapeUtils
+{
+  const E = new Expected()
+  const s = new THREE.Shape()
+  E.str(s.type)
+  E.bool(s.uuid.length === 36)
+  E.bool(s.uuid === s.uuid)
+  E.num(s.holes.length)
+  const pts = [[0, 0], [2, 0], [2, 1], [0, 1]].map(([x, y]) => new THREE.Vector2(x, y))
+  const s2 = new THREE.Shape(pts)
+  E.str(s2.type)
+  E.bool(s2.uuid !== s.uuid)
+  coord(E, s2.getPoints(12))
+  const s3 = squareWithHole(true)
+  addRectHole(s3, 0.7, 0.7, 0.9, 0.9, false)
+  const ex = s3.extractPoints(6)
+  coord(E, ex.shape)
+  E.num(ex.holes.length)
+  for (const h of ex.holes) coord(E, h)
+  const hp = s3.getPointsHoles(4)
+  E.num(hp.length)
+  for (const h of hp) coord(E, h)
+  const dup = s3.clone()
+  E.bool(dup.uuid !== s3.uuid)
+  E.num(dup.holes.length)
+  coord(E, dup.getPoints(12))
+  const dst = new THREE.Shape()
+  dst.copy(s3)
+  E.bool(dst.uuid !== s3.uuid)
+  E.num(dst.holes.length)
+  const sc = curvyShape()
+  coord(E, sc.getPoints(8))
+  const circle = circleShape()
+  coord(E, circle.getPoints(6))
+
+  const sq = [[0, 0], [2, 0], [2, 2], [0, 2]].map(([x, y]) => new THREE.Vector2(x, y))
+  E.num(THREE.ShapeUtils.area(sq)); E.bool(THREE.ShapeUtils.isClockWise(sq))
+  const cw = [[0, 0], [0, 2], [2, 2], [2, 0]].map(([x, y]) => new THREE.Vector2(x, y))
+  E.num(THREE.ShapeUtils.area(cw)); E.bool(THREE.ShapeUtils.isClockWise(cw))
+  E.num(THREE.ShapeUtils.area([])); E.bool(THREE.ShapeUtils.isClockWise([]))
+  const v2s = list => list.map(([x, y]) => new THREE.Vector2(x, y))
+  const faces = (contour, holes = []) => {
+    const result = THREE.ShapeUtils.triangulateShape(contour.map(p => p.clone()), holes.map(h => h.map(p => p.clone())))
+    E.num(result.length)
+    for (const f of result) { E.num(f[0]); E.num(f[1]); E.num(f[2]) }
+  }
+  faces(v2s([[0, 0], [2, 0], [2, 2], [0, 2]]))
+  faces(v2s([[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]]))
+  faces(v2s([[0, 0], [4, 0], [4, 4], [0, 4]]), [v2s([[1, 1], [1, 3], [3, 3], [3, 1]])])
+  faces(v2s([[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]))
+  faces(v2s([[0, 0], [1, 1], [1, 0], [0, 1]]))
+  faces(v2s([[0, 0], [2, 0], [1, 1], [2, 2], [0, 2], [1, 1]]))
+  faces([])
+
+  const sp = new THREE.ShapePath()
+  E.str(sp.type)
+  E.num(sp.color.r); E.num(sp.color.g); E.num(sp.color.b)
+  E.bool(sp.currentPath === null)
+  E.num(sp.subPaths.length)
+  E.str(JSON.stringify(sp.userData))
+  sp.moveTo(0, 0); sp.lineTo(1, 0); sp.quadraticCurveTo(1.5, 0.5, 1, 1); sp.bezierCurveTo(0.5, 1.5, 0, 1, 0, 0)
+  sp.splineThru([new THREE.Vector2(-0.5, 0.5), new THREE.Vector2(-1, 0)])
+  E.num(sp.subPaths.length)
+  E.bool(sp.currentPath !== null)
+  coord(E, sp.currentPath.getPoints(5))
+  sp.color = new THREE.Color(0.25, 0.5, 0.75)
+  E.num(sp.color.r); E.num(sp.color.g); E.num(sp.color.b)
+  sp.userData = { style: { fillRule: 'evenodd' } }
+  E.str(JSON.stringify(sp.userData))
+  for (let i = 0; i < sp.subPaths.length; i++) coord(E, sp.subPaths[i].getPoints(3))
+
+  const putShapes = shapes => {
+    E.num(shapes.length)
+    for (const shape of shapes) {
+      E.str(shape.type)
+      E.num(shape.holes.length)
+      coord(E, shape.getPoints(12))
+      for (const h of shape.holes) coord(E, h.getPoints(12))
+    }
+  }
+  const shapePathCase = caseId => {
+    const path = new THREE.ShapePath()
+    if (caseId === 0) {
+      path.moveTo(0, 0); path.lineTo(2, 0); path.lineTo(0, 2)
+    } else if (caseId === 1 || caseId === 2 || caseId === 3) {
+      path.moveTo(-2, -2); path.lineTo(2, -2); path.lineTo(2, 2); path.lineTo(-2, 2); path.lineTo(-2, -2)
+      if (caseId === 1) { path.moveTo(-1, -1); path.lineTo(-1, 1); path.lineTo(1, 1); path.lineTo(1, -1); path.lineTo(-1, -1) }
+      else { path.moveTo(-1, -1); path.lineTo(1, -1); path.lineTo(1, 1); path.lineTo(-1, 1); path.lineTo(-1, -1) }
+      if (caseId === 3) path.userData = { style: { fillRule: 'evenodd' } }
+    } else if (caseId === 4) {
+      path.moveTo(-3, -3); path.lineTo(3, -3); path.lineTo(3, 3); path.lineTo(-3, 3); path.lineTo(-3, -3)
+      path.moveTo(-2, -2); path.lineTo(-2, 2); path.lineTo(2, 2); path.lineTo(2, -2); path.lineTo(-2, -2)
+      path.moveTo(-1, -1); path.lineTo(1, -1); path.lineTo(1, 1); path.lineTo(-1, 1); path.lineTo(-1, -1)
+    } else if (caseId === 5) {
+      path.moveTo(-4, -1); path.lineTo(-2, -1); path.lineTo(-2, 1); path.lineTo(-4, 1); path.lineTo(-4, -1)
+      path.moveTo(2, -1); path.lineTo(4, -1); path.lineTo(4, 1); path.lineTo(2, 1); path.lineTo(2, -1)
+    } else if (caseId === 6) {
+      path.moveTo(0, 0); path.lineTo(1, 0)
+      path.moveTo(0, 0); path.lineTo(1, 0); path.lineTo(2, 0)
+      path.moveTo(-3, -3); path.lineTo(3, -3); path.lineTo(0, 3)
+    } else if (caseId === 7) {
+      path.moveTo(2, 0)
+      path.bezierCurveTo(2, 1.2, 1.2, 2, 0, 2)
+      path.bezierCurveTo(-1.2, 2, -2, 1.2, -2, 0)
+      path.bezierCurveTo(-2, -1.2, -1.2, -2, 0, -2)
+      path.bezierCurveTo(1.2, -2, 2, -1.2, 2, 0)
+      path.moveTo(1, 0)
+      path.quadraticCurveTo(0, -1, -1, 0)
+      path.quadraticCurveTo(0, 1, 1, 0)
+    }
+    putShapes(path.toShapes())
+  }
+  for (let c = 0; c < 8; c++) shapePathCase(c)
+  check('shape_data', E)
+}
+
+// ShapeGeometry
+{
+  const E = new Expected()
+  const emitShapeParams = g => {
+    const p = g.parameters
+    E.bool(!!p)
+    if (!p) return
+    E.num(p.curveSegments)
+    const list = Array.isArray(p.shapes) ? p.shapes : [p.shapes]
+    E.num(list.length)
+    if (list.length > 0) coord(E, list[0].getPoints(12))
+  }
+  const emitShapeCase = g => { emitFlatGeometry(E, g); emitShapeParams(g) }
+  emitShapeCase(new THREE.ShapeGeometry())
+  { const tri = triangleShape(); emitShapeCase(new THREE.ShapeGeometry(tri)) }
+  { const s = new THREE.Shape(); s.moveTo(0, 0); s.lineTo(2, 0); s.lineTo(0, 2); s.lineTo(0, 0); emitShapeCase(new THREE.ShapeGeometry(s, 8)) }
+  { const c = circleShape(); emitShapeCase(new THREE.ShapeGeometry(c, 5)) }
+  emitShapeCase(new THREE.ShapeGeometry(squareWithHole(true)))
+  emitShapeCase(new THREE.ShapeGeometry(squareWithHole(false), 12))
+  emitShapeCase(new THREE.ShapeGeometry([triangleShape(), squareWithHole(true)], 8))
+  emitShapeCase(new THREE.ShapeGeometry([], 12))
+  emitShapeCase(new THREE.ShapeGeometry(new THREE.Shape()))
+  { const one = new THREE.Shape(); one.moveTo(1, 2); emitShapeCase(new THREE.ShapeGeometry(one)) }
+  emitShapeCase(new THREE.ShapeGeometry(bowtieShape()))
+  emitShapeCase(new THREE.ShapeGeometry(touchingShape()))
+  { const cp = new THREE.ShapeGeometry().clone(); emitShapeCase(cp) }
+  { const src = new THREE.ShapeGeometry(squareShape(false, false), 4); const dst = new THREE.ShapeGeometry(); dst.copy(src); emitShapeCase(dst) }
+  { const shape = triangleShape(); emitShapeCase(THREE.ShapeGeometry.fromJSON({ shapes: [shape.uuid], curveSegments: 7 }, { [shape.uuid]: shape })) }
+  check('shape_geometry', E)
+}
+
+// ExtrudeGeometry and custom UV generators
+const customTopUV = (geometry, vertices, a, b, c) => {
+  const tag = geometry.parameters ? 0 : 50
+  const uv = i => new THREE.Vector2(vertices[i * 3] * 2 + tag, vertices[i * 3 + 1] - 0.5)
+  return [uv(a), uv(b), uv(c)]
+}
+const customSideWallUV = (geometry, vertices, a, b, c, d) => {
+  const tag = geometry.parameters ? 1 : 60
+  const uv = i => new THREE.Vector2(vertices[i * 3 + 2] * 0.5 + tag, vertices[i * 3] + vertices[i * 3 + 1])
+  return [uv(a), uv(b), uv(c), uv(d)]
+}
+const flatQuadraticPath = () => new THREE.QuadraticBezierCurve3(new THREE.Vector3(-1, -1, 0), new THREE.Vector3(-1, 1, 0), new THREE.Vector3(1, 1, 0))
+const flatCatmullPath = () => new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-10, 0, 10), new THREE.Vector3(-5, 5, 5), new THREE.Vector3(0, 0, 0), new THREE.Vector3(5, -5, 5),
+], true)
+{
+  const E = new Expected()
+  const emitExtrudeParams = g => {
+    const p = g.parameters
+    E.bool(!!p)
+    if (!p) return
+    const list = Array.isArray(p.shapes) ? p.shapes : [p.shapes]
+    E.num(list.length)
+    if (list.length > 0) coord(E, list[0].getPoints(12))
+    const o = p.options
+    const has = k => Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined
+    E.bool(has('curveSegments')); if (has('curveSegments')) E.num(o.curveSegments)
+    E.bool(has('steps')); if (has('steps')) E.num(o.steps)
+    E.bool(has('depth')); if (has('depth')) E.num(o.depth)
+    E.bool(has('bevelEnabled')); if (has('bevelEnabled')) E.bool(o.bevelEnabled)
+    E.bool(has('bevelThickness')); if (has('bevelThickness')) E.num(o.bevelThickness)
+    E.bool(has('bevelSize')); if (has('bevelSize')) E.num(o.bevelSize)
+    E.bool(has('bevelOffset')); if (has('bevelOffset')) E.num(o.bevelOffset)
+    E.bool(has('bevelSegments')); if (has('bevelSegments')) E.num(o.bevelSegments)
+    E.bool(has('extrudePath')); if (has('extrudePath')) E.str(o.extrudePath.type)
+    E.bool(has('UVGenerator'))
+  }
+  const emitExtrudeCase = g => { emitFlatGeometry(E, g); emitExtrudeParams(g) }
+  emitExtrudeCase(new THREE.ExtrudeGeometry())
+  emitExtrudeCase(new THREE.ExtrudeGeometry(squareShape(true, false)))
+  emitExtrudeCase(new THREE.ExtrudeGeometry(squareWithHole(true), {
+    curveSegments: 4, steps: 2, depth: 2.5, bevelEnabled: true, bevelThickness: 0.4, bevelSize: 0.25, bevelOffset: 0.1, bevelSegments: 2,
+  }))
+  emitExtrudeCase(new THREE.ExtrudeGeometry(squareShape(true, false), { steps: 3, depth: 1.7, bevelEnabled: false }))
+  emitExtrudeCase(new THREE.ExtrudeGeometry(squareWithHole(true), { bevelSegments: 0, bevelSize: 0.3, bevelOffset: 0.05 }))
+  emitExtrudeCase(new THREE.ExtrudeGeometry([squareShape(true, false), triangleShape()], { depth: 0.5, bevelEnabled: false }))
+  {
+    const curve = flatQuadraticPath()
+    emitExtrudeCase(new THREE.ExtrudeGeometry(squareShape(false, true), { extrudePath: curve, steps: 4, depth: 1 }))
+  }
+  {
+    const cat = flatCatmullPath()
+    emitExtrudeCase(new THREE.ExtrudeGeometry(triangleShape(), { extrudePath: cat, steps: 3 }))
+  }
+  {
+    const gen = { generateTopUV: customTopUV, generateSideWallUV: customSideWallUV }
+    emitExtrudeCase(new THREE.ExtrudeGeometry(squareShape(true, false), {
+      curveSegments: 3, steps: 2, bevelEnabled: true, bevelSegments: 2, UVGenerator: gen,
+    }))
+  }
+  emitExtrudeCase(new THREE.ExtrudeGeometry(new THREE.Shape()))
+  emitExtrudeCase(new THREE.ExtrudeGeometry([]))
+  emitExtrudeCase(new THREE.ExtrudeGeometry(bowtieShape(), { bevelEnabled: false }))
+  emitExtrudeCase(new THREE.ExtrudeGeometry(touchingShape(), { bevelEnabled: false }))
+  { const cp = new THREE.ExtrudeGeometry().clone(); emitExtrudeCase(cp) }
+  {
+    const shape = squareShape(false, false)
+    emitExtrudeCase(THREE.ExtrudeGeometry.fromJSON({ shapes: [shape.uuid], options: { depth: 1.5, bevelEnabled: false } }, { [shape.uuid]: shape }))
+    const curve = flatQuadraticPath()
+    emitExtrudeCase(THREE.ExtrudeGeometry.fromJSON({ shapes: [shape.uuid], options: { steps: 3, extrudePath: curve.toJSON() } }, { [shape.uuid]: shape }))
+  }
+  check('extrude_geometry', E)
+}
+
+// Shape and Extrude JSON
+{
+  const normalizeFlatJson = input => {
+    const obj = JSON.parse(JSON.stringify(input))
+    const walk = v => {
+      if (Array.isArray(v)) return v.map(walk)
+      if (v && typeof v === 'object') {
+        const out = {}
+        for (const k of Object.keys(v)) {
+          if (k === 'uuid') out[k] = 'UUID'
+          else if (k === 'shapes' && Array.isArray(v[k])) out[k] = v[k].map(() => 'SHAPE')
+          else out[k] = walk(v[k])
+        }
+        return out
+      }
+      return v
+    }
+    return walk(obj)
+  }
+  const readStrings = name => {
+    const t = run(name)
+    const out = []
+    const n = name === 'shape_geometry_json' ? 3 : 5
+    for (let i = 0; i < n; i++) out.push(t.str())
+    assert.equal(t.i, t.view.length)
+    return out
+  }
+  {
+    const got = readStrings('shape_geometry_json')
+    const expected = []
+    expected.push(new THREE.ShapeGeometry().toJSON())
+    {
+      const g = new THREE.ShapeGeometry(squareWithHole(true), 6)
+      g.name = 'géométrie-図-∆'
+      g.userData = { 'étiquette': 'valeur-✓' }
+      expected.push(g.toJSON())
+    }
+    expected.push(new THREE.ShapeGeometry([triangleShape(), squareShape(false, true)], 9).toJSON())
+    for (let i = 0; i < expected.length; i++) {
+      compareJson(normalizeFlatJson(JSON.parse(got[i])), normalizeFlatJson(expected[i]), `shape geometry json ${i}`)
+    }
+  }
+  {
+    const got = readStrings('extrude_geometry_json')
+    const expected = []
+    expected.push(new THREE.ExtrudeGeometry().toJSON())
+    {
+      const g = new THREE.ExtrudeGeometry(squareWithHole(true), {
+        curveSegments: 4, steps: 2, depth: 2.5, bevelEnabled: false, bevelThickness: 0.4, bevelSize: 0.25, bevelOffset: 0.1, bevelSegments: 2,
+      })
+      g.name = 'extrusion-日本-✓'
+      g.userData = { 'ünité': 'cm-℃' }
+      expected.push(g.toJSON())
+    }
+    expected.push(new THREE.ExtrudeGeometry(triangleShape(), { steps: 3, extrudePath: flatQuadraticPath() }).toJSON())
+    expected.push(new THREE.ExtrudeGeometry(squareShape(true, false), {
+      bevelEnabled: false, UVGenerator: { generateTopUV: customTopUV, generateSideWallUV: customSideWallUV },
+    }).toJSON())
+    expected.push(new THREE.ExtrudeGeometry([triangleShape(), squareShape(false, true)]).toJSON())
+    for (let i = 0; i < expected.length; i++) {
+      compareJson(normalizeFlatJson(JSON.parse(got[i])), normalizeFlatJson(expected[i]), `extrude geometry json ${i}`)
+    }
+  }
+}
+
+// Mesh vertex queries and InstancedMesh bounding sphere
+{
+  const E = new Expected()
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 2, 3, -1, 0.5, 4, 2, -3, 0.25], 3))
+  g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 0, 1, 0, 0, 0.6, 0.8, 0], 3))
+  g.setAttribute('uv', new THREE.Float32BufferAttribute([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], 2))
+  g.setAttribute('weights', new THREE.Float32BufferAttribute([1, 2, 3, 4, 5, 6, 7, 8], 4))
+  const material = new THREE.MeshBasicMaterial()
+  const mesh = new THREE.Mesh(g, material)
+  for (let i = 0; i < 4; i++) {
+    const p = mesh.getVertexPosition(i, new THREE.Vector3(9, 9, 9))
+    E.num(p.x); E.num(p.y); E.num(p.z)
+  }
+  const n = mesh.getVertexAttribute('normal', 2, new THREE.Vector3(0, 0, 0))
+  E.num(n.x); E.num(n.y); E.num(n.z)
+  const uv = mesh.getVertexAttribute('uv', 3, new THREE.Vector2(0, 0))
+  E.num(uv.x); E.num(uv.y)
+  const w = mesh.getVertexAttribute('weights', 1, new THREE.Vector4(0, 0, 0, 0))
+  E.num(w.x); E.num(w.y); E.num(w.z); E.num(w.w)
+  const p2 = mesh.getVertexAttribute('position', 3, new THREE.Vector2(0, 0))
+  E.num(p2.x); E.num(p2.y)
+
+  const mg = new THREE.BufferGeometry()
+  mg.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 2, 3, -1, 0.5, 4, 2, -3, 0.25], 3))
+  const morph1 = new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0.5, 0, 0], 3)
+  const morph2 = new THREE.Float32BufferAttribute([0, 0, 1, 1, 1, 1, 0, 1, 0, -1, 0, 0], 3)
+  morph2.name = 'smile'
+  mg.morphAttributes = { position: [morph1, morph2] }
+  const mesh2 = new THREE.Mesh(mg, material)
+  const emitMorph = m => {
+    if (m.morphTargetInfluences === undefined) E.bool(false)
+    else { E.bool(true); E.num(m.morphTargetInfluences.length); for (const v of m.morphTargetInfluences) E.num(v) }
+    if (m.morphTargetDictionary === undefined) E.bool(false)
+    else {
+      E.bool(true)
+      const d = m.morphTargetDictionary
+      E.num(Object.keys(d).length)
+      for (const k of ['0', 'smile']) { if (k in d) { E.bool(true); E.num(d[k]) } else E.bool(false) }
+    }
+  }
+  emitMorph(mesh2)
+  mesh2.morphTargetInfluences = [0.25, 0.75]
+  for (let i = 0; i < 4; i++) {
+    const p = mesh2.getVertexPosition(i, new THREE.Vector3(0, 0, 0))
+    E.num(p.x); E.num(p.y); E.num(p.z)
+  }
+  mg.morphTargetsRelative = true
+  for (let i = 0; i < 4; i++) {
+    const p = mesh2.getVertexPosition(i, new THREE.Vector3(0, 0, 0))
+    E.num(p.x); E.num(p.y); E.num(p.z)
+  }
+  mg.morphAttributes = { position: [morph1] }
+  mesh2.updateMorphTargets()
+  emitMorph(mesh2)
+  const im2 = new THREE.InstancedMesh(mg, material, 2)
+  E.bool(im2.morphTargetInfluences === undefined)
+  im2.updateMorphTargets()
+  E.bool(im2.morphTargetInfluences === undefined)
+
+  const box = new THREE.BoxGeometry(2, 2, 2)
+  E.bool(box.boundingSphere === null)
+  const im = new THREE.InstancedMesh(box, material, 3)
+  E.bool(im.boundingSphere === null)
+  im.setMatrixAt(1, new THREE.Matrix4().makeTranslation(5, 0, 0))
+  const composed = new THREE.Matrix4().makeRotationZ(0.7)
+  composed.multiply(new THREE.Matrix4().makeScale(1.5, 0.5, 2.0))
+  composed.elements[12] = -3; composed.elements[13] = 1; composed.elements[14] = 2
+  im.setMatrixAt(2, composed)
+  im.computeBoundingSphere()
+  const emitSphere = () => {
+    if (im.boundingSphere === null) E.bool(false)
+    else {
+      E.bool(true)
+      E.num(im.boundingSphere.center.x); E.num(im.boundingSphere.center.y); E.num(im.boundingSphere.center.z); E.num(im.boundingSphere.radius)
+    }
+  }
+  emitSphere()
+  E.bool(box.boundingSphere !== null)
+  im.setMatrixAt(0, new THREE.Matrix4().makeTranslation(-2, 3, 1))
+  im.computeBoundingSphere()
+  emitSphere()
+  im.count = 1
+  im.computeBoundingSphere()
+  emitSphere()
+  im.count = 0
+  im.computeBoundingSphere()
+  emitSphere()
+  check('mesh_queries', E)
+}
+
+// Flat handles trap after dispose and churn keeps memory flat
+{
+  const trapEngine = await freshEngine()
+  assert.throws(() => trapEngine.shape_disposed(), /ThreeBlood: the app used a disposed object/, 'a disposed Shape traps')
+  const ownerEngine = await freshEngine()
+  assert.throws(() => ownerEngine.owned_shape_disposed(), /ThreeBlood: the app used a disposed object/, 'the default Shape of a disposed ShapeGeometry traps')
+  const extrudeEngine = await freshEngine()
+  assert.throws(() => extrudeEngine.owned_extrude_disposed(), /ThreeBlood: the app used a disposed object/, 'the default Shape of a disposed ExtrudeGeometry traps')
+
+  const engine = await freshEngine()
+  const cap = 64
+  const out = engine.blood_alloc(cap * 8, 8)
+  const runChurn = n => {
+    const count = engine.flat_churn(n, out, cap)
+    const t = new Trace(new Float64Array(engine.memory.buffer, out, count))
+    const good = t.bool(), flat = t.bool(), live = t.num()
+    assert.equal(t.i, t.view.length)
+    return { good, flat, live }
+  }
+  let r = runChurn(20)
+  assert.equal(r.good, true, 'flat churn steps stay consistent')
+  assert.equal(r.flat, true, 'flat churn returns live bytes to baseline')
+  assert.equal(r.live, 0, 'flat churn starts from no live geometry bytes')
+  const bytes = engine.memory.buffer.byteLength
+  r = runChurn(2000)
+  assert.equal(r.good, true, '2000 flat churn cycles stay consistent')
+  assert.equal(r.flat, true, '2000 flat churn cycles return live bytes to baseline')
+  assert.equal(r.live, 0, '2000 flat churn cycles leave no live geometry bytes')
+  assert.equal(engine.memory.buffer.byteLength, bytes, '2000 flat churn cycles keep memory flat')
+  engine.blood_free(out, cap * 8)
+}
+
 // The PRD-003 web executor draws a mesh and frees geometry buffers on copy and dispose.
 {
   const cwd = mkdtempSync(tmpdir() + '/geometry-cache-')
