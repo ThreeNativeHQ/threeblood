@@ -46,6 +46,9 @@ pub struct Cache {
     // Ids of uniforms and textures in the order of the layout.
     uniforms: Vec<u32> = []
     textures: Vec<u32> = []
+    // The first node of each storage buffer and of each workgroup array, in the order of the layout.
+    storages: Vec<u32> = []
+    workgroups: Vec<u32> = []
     attributes: Vec<AttributeType> = []
     // The first varying of each name. The others are the same varying, as in r188.
     named: Vec<u32> = []
@@ -162,10 +165,44 @@ priv fn Graph.leave(mut g: Graph, id: u32) {
             let s = slot(mut g.cache.textures, row.a)
             g.cache.shape.push(s)
         }
+        // A storage buffer is one binding for each buffer key, not for each node.
+        // The shape holds the key, not the slot: the slot order depends on the other buffers of the graph.
+        // Slots follow the buffer key, so the host binds them in the order the app created them.
+        .Storage => {
+            let s: u64 = 0
+            while s < g.cache.storages.len() && g.rows[g.cache.storages[s].to_u64()].a != row.a { s += 1 }
+            if s == g.cache.storages.len() {
+                let at = g.cache.storages.len()
+                g.cache.storages.push(id)
+                let i = at
+                while i > 0 && g.rows[g.cache.storages[i - 1].to_u64()].a > row.a {
+                    let swap = g.cache.storages[i]
+                    g.cache.storages[i] = g.cache.storages[i - 1]
+                    g.cache.storages[i - 1] = swap
+                    i -= 1
+                }
+            }
+            append(mut g.cache.shape, [row.a, row.b, row.c])
+        }
+        .Workgroup => {
+            let s: u32 = 0
+            while s.to_u64() < g.cache.workgroups.len() && g.rows[g.cache.workgroups[s.to_u64()].to_u64()].a != row.a { s += 1 }
+            if s.to_u64() == g.cache.workgroups.len() { g.cache.workgroups.push(id) }
+            append(mut g.cache.shape, [s, row.b, row.c])
+        }
+        .Atomic | .Subgroup => g.cache.shape.push(row.d)
+        // A dispatch: its kind, the workgroup size, and the numbers. An indirect buffer is a slot, not a part of the key.
+        .Compute => {
+            append(mut g.cache.shape, [row.c, row.d])
+            let at = row.b.to_u64()
+            if row.c == GROUPS { for i: u64 in 0..3 { g.cache.shape.push(g.values[at + i].to_u32()) } }
+            else if row.c != INDIRECT { g.cache.shape.push(row.b) }
+        }
+        .Barrier => g.cache.shape.push(row.a)
         .Builtin | .Property | .Error | .Struct => g.cache.shape.push(row.a)
         .When => append(mut g.cache.shape, [row.a, row.d, if row.a == HAS_ATTRIBUTE && g.has_attribute(row.d) { 1 } else { 0 }])
         .Split | .Member => g.cache.shape.push(row.b)
-        .Operator | .Math | .Range => g.cache.shape.push(row.d)
+        .Operator | .Math | .Range | .Rotate => g.cache.shape.push(row.d)
         .Array | .Join => g.cache.shape.push(row.c)
         .Param => {
             let owner = if g.cache.seen[row.b.to_u64()] == g.cache.walk { g.cache.local[row.b.to_u64()] } else { 0 }
@@ -217,6 +254,8 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     g.cache.roots.clear()
     g.cache.uniforms.clear()
     g.cache.textures.clear()
+    g.cache.storages.clear()
+    g.cache.workgroups.clear()
     g.cache.shape.clear()
     g.cache.attributes.clear()
     g.cache.side = shader.side
@@ -240,6 +279,12 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     slots.clear()
     for id in g.cache.uniforms { slots.push(id) }
     for id in g.cache.textures { slots.push(id) }
+    // A storage buffer slot maps to the buffer key that the app gave to storage() or instancedArray().
+    for id in g.cache.storages { slots.push(g.rows[id.to_u64()].a) }
+    if compute {
+        let row = g.rows[shader.compute.id.to_u64()]
+        if row.op == Op.Compute && row.c == INDIRECT { slots.push(row.b) }
+    }
 
     let h = hash(g.cache.shape)
     let known = g.mistake.is_empty()
