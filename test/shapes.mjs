@@ -16,16 +16,31 @@ assert(argPtr && outPtr)
 const PI = Math.PI
 
 function readShape(n) {
-  const out = new Float64Array(e.memory.buffer, outPtr, n)
-  const [p, nm, t, ix, g] = out
-  let at = 5
-  const positions = Float32Array.from(out.slice(at, at + p)); at += p
-  const normals = Float32Array.from(out.slice(at, at + nm)); at += nm
-  const uvs = Float32Array.from(out.slice(at, at + t)); at += t
-  const indices = Array.from(out.slice(at, at + ix)); at += ix
+  const meta = new Float64Array(e.memory.buffer, outPtr, n)
+  const typeNames = ['Float32Array', 'Uint16Array', 'Uint32Array']
+  const attr = at => {
+    const code = meta[at + 3]
+    if (code === -1) return null
+    const addr = meta[at], len = meta[at + 1], itemSize = meta[at + 2]
+    const buf = e.memory.buffer
+    const view = code === 0 ? new Float32Array(buf, addr, len)
+      : code === 1 ? new Uint16Array(buf, addr, len)
+      : new Uint32Array(buf, addr, len)
+    return { view, itemSize, typeName: typeNames[code] }
+  }
+  const position = attr(0), normal = attr(4), uv = attr(8)
+  let index = null
+  if (meta[12] === 1) {
+    const code = meta[15]
+    const view = code === 1 ? new Uint16Array(e.memory.buffer, meta[13], meta[14]) : new Uint32Array(e.memory.buffer, meta[13], meta[14])
+    index = { view, itemSize: 1, typeName: typeNames[code] }
+  }
+  const g = meta[16]
+  let at = 17
   const groups = []
-  for (let k = 0; k < g; k++) groups.push({ start: out[at + k * 3], count: out[at + k * 3 + 1], materialIndex: out[at + k * 3 + 2] })
-  return { positions, normals, uvs, indices, groups }
+  for (let k = 0; k < g; k++) groups.push({ start: meta[at + k * 3], count: meta[at + k * 3 + 1], materialIndex: meta[at + k * 3 + 2] })
+  at += g * 3
+  return { position, normal, uv, index, groups, type: meta[at] }
 }
 
 function dump(id, args) {
@@ -62,31 +77,30 @@ function close(actual, ref, label) {
   assert.ok(Math.abs(actual - ref) <= 1e-5 + 1e-5 * Math.abs(ref), `${label}: ${actual} vs ${ref}`)
 }
 
+function compareAttr(label, got, ref) {
+  if (!ref) { assert.equal(got, null, label + ' unexpected'); return }
+  assert.ok(got, label + ' missing')
+  assert.equal(got.typeName, ref.array.constructor.name, label + ' type')
+  assert.equal(got.itemSize, ref.itemSize, label + ' itemSize')
+  assert.equal(got.view.length, ref.array.length, label + ' length')
+  for (let i = 0; i < got.view.length; i++) close(got.view[i], ref.array[i], `${label}[${i}]`)
+}
+
+const typeIds = { BufferGeometry: 0, PlaneGeometry: 1, SphereGeometry: 2, CircleGeometry: 3, RingGeometry: 4, CylinderGeometry: 5, ConeGeometry: 6, CapsuleGeometry: 7, TorusGeometry: 8, TorusKnotGeometry: 9, LatheGeometry: 10, PolyhedronGeometry: 11, TetrahedronGeometry: 12, OctahedronGeometry: 13, IcosahedronGeometry: 14, DodecahedronGeometry: 15, EdgesGeometry: 16, WireframeGeometry: 17, TubeGeometry: 18 }
+
 function compare(name, got, geometry) {
-  const position = geometry.getAttribute('position')
-  const normal = geometry.getAttribute('normal')
-  const uv = geometry.getAttribute('uv')
+  assert.equal(got.type, typeIds[geometry.type], name + ' type ' + geometry.type)
+  compareAttr(name + ' position', got.position, geometry.getAttribute('position') ?? null)
+  compareAttr(name + ' normal', got.normal, geometry.getAttribute('normal') ?? null)
+  compareAttr(name + ' uv', got.uv, geometry.getAttribute('uv') ?? null)
   const index = geometry.getIndex()
-  if (position) {
-    assert.equal(got.positions.length, position.count * 3, name + ' position count')
-    for (let i = 0; i < got.positions.length; i++) close(got.positions[i], position.array[i], `${name} position[${i}]`)
-  } else {
-    assert.equal(got.positions.length, 0, name + ' has no position')
+  if (!index) assert.equal(got.index, null, name + ' has no index')
+  else {
+    assert.ok(got.index, name + ' index missing')
+    assert.equal(got.index.typeName, index.array.constructor.name, name + ' index type')
+    assert.equal(got.index.itemSize, index.itemSize, name + ' index itemSize')
+    assert.deepEqual(Array.from(got.index.view), Array.from(index.array), name + ' indices')
   }
-  if (normal) {
-    assert.equal(got.normals.length, normal.count * 3, name + ' normal count')
-    for (let i = 0; i < got.normals.length; i++) close(got.normals[i], normal.array[i], `${name} normal[${i}]`)
-  } else {
-    assert.equal(got.normals.length, 0, name + ' has no normal')
-  }
-  if (uv) {
-    assert.equal(got.uvs.length, uv.count * 2, name + ' uv count')
-    for (let i = 0; i < got.uvs.length; i++) close(got.uvs[i], uv.array[i], `${name} uv[${i}]`)
-  } else {
-    assert.equal(got.uvs.length, 0, name + ' has no uv')
-  }
-  const expectedIndices = index ? Array.from(index.array) : []
-  assert.deepEqual(got.indices, expectedIndices, name + ' indices')
   assert.equal(got.groups.length, geometry.groups.length, name + ' group count')
   for (let i = 0; i < got.groups.length; i++) {
     assert.equal(got.groups[i].start, geometry.groups[i].start, `${name} group[${i}].start`)
@@ -223,6 +237,8 @@ const defaultCases = [
   ['Octahedron', 13, () => new THREE.OctahedronGeometry()],
   ['Icosahedron', 14, () => new THREE.IcosahedronGeometry()],
   ['Dodecahedron', 15, () => new THREE.DodecahedronGeometry()],
+  ['Edges', 16, () => new THREE.EdgesGeometry()],
+  ['Wireframe', 17, () => new THREE.WireframeGeometry()],
 ]
 
 const fromJsonCases = [

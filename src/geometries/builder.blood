@@ -14,10 +14,33 @@ pub struct ShapeData {
     uvs: Vec<f32>
     indices: Vec<u32>
     groups: Vec<ShapeGroup>
+    // bit 0: normal and uv attributes, bit 1: index attribute
+    flags: u32 = 0
 }
 
 pub fn ShapeData.new() -> ShapeData {
     ShapeData { positions: Vec.new(), normals: Vec.new(), uvs: Vec.new(), indices: Vec.new(), groups: Vec.new() }
+}
+
+priv fn shapeWithNormals(mut d: ShapeData) { d.flags = d.flags | 1u32 }
+priv fn shapeWithIndex(mut d: ShapeData) { d.flags = d.flags | 2u32 }
+
+// Turns the raw buffers into a BufferGeometry handle with r188 attributes and groups.
+priv fn shapeToGeometry(move data: ShapeData, typeName: str) -> BufferGeometry {
+    let g = BufferGeometry.new()
+    let _ = g.setAttribute("position", Float32BufferAttribute.new(data.positions, 3.0, false))
+    if data.flags & 1u32 != 0u32 {
+        let _ = g.setAttribute("normal", Float32BufferAttribute.new(data.normals, 3.0, false))
+        let _ = g.setAttribute("uv", Float32BufferAttribute.new(data.uvs, 2.0, false))
+    }
+    if data.flags & 2u32 != 0u32 {
+        let _ = g.setIndex(data.indices)
+    }
+    for grp in data.groups {
+        g.addGroup(grp.start.to_f64(), grp.count.to_f64(), grp.materialIndex.to_f64())
+    }
+    geomEdit(g) { s => s.typeName = typeName.clone() }
+    g
 }
 
 priv fn shapeVertex(mut out: ShapeData, x: f64, y: f64, z: f64) {
@@ -62,3 +85,27 @@ priv fn unit(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     }
 }
 
+
+// Copies the position, index and groups of an existing geometry into builder buffers.
+priv fn shapeFromGeometry(g: BufferGeometry) -> ShapeData {
+    let data = ShapeData.new()
+    if g.getAttribute("position") is .Some(attr) {
+        let count = attr.count().to_u64()
+        for i in 0..count {
+            let at = i.to_f64()
+            data.positions.push(attr.getX(at).to_f32())
+            data.positions.push(attr.getY(at).to_f32())
+            data.positions.push(attr.getZ(at).to_f32())
+        }
+    }
+    if g.getIndex() is .Some(index) {
+        let count = index.count().to_u64()
+        for i in 0..count {
+            data.indices.push(index.getX(i.to_f64()).to_u32())
+        }
+    }
+    for grp in g.groups() {
+        data.groups.push(ShapeGroup { start: grp.start.to_u32(), count: grp.count.to_u32(), materialIndex: grp.materialIndex.to_u32() })
+    }
+    data
+}

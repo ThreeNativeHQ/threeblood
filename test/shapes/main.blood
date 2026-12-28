@@ -2,38 +2,85 @@ namespace shapes_test
 
 pub fn root() {}
 
-priv fn writeShape(d: three.ShapeData, mut out: [f64]) -> f64 {
-    let p = d.positions.len()
-    let n = d.normals.len()
-    let t = d.uvs.len()
-    let i = d.indices.len()
-    let g = d.groups.len()
-    let total = 5 + p + n + t + i + g * 3
-    if total > out.len() { return -1.0 }
-    out[0] = p.to_f64()
-    out[1] = n.to_f64()
-    out[2] = t.to_f64()
-    out[3] = i.to_f64()
-    out[4] = g.to_f64()
-    let at: u64 = 5
-    for k in 0..p { out[at + k] = d.positions[k].to_f64() }
-    at += p
-    for k in 0..n { out[at + k] = d.normals[k].to_f64() }
-    at += n
-    for k in 0..t { out[at + k] = d.uvs[k].to_f64() }
-    at += t
-    for k in 0..i { out[at + k] = d.indices[k].to_f64() }
-    at += i
-    for k in 0..g {
-        out[at + k * 3] = d.groups[k].start.to_f64()
-        out[at + k * 3 + 1] = d.groups[k].count.to_f64()
-        out[at + k * 3 + 2] = d.groups[k].materialIndex.to_f64()
+priv fn typeCode(name: str) -> f64 {
+    if name == "Float32Array" { return 0.0 }
+    if name == "Uint16Array" { return 1.0 }
+    if name == "Uint32Array" { return 2.0 }
+    -1.0
+}
+
+priv fn typeId(name: str) -> f64 {
+    if name == "BufferGeometry" { return 0.0 }
+    if name == "PlaneGeometry" { return 1.0 }
+    if name == "SphereGeometry" { return 2.0 }
+    if name == "CircleGeometry" { return 3.0 }
+    if name == "RingGeometry" { return 4.0 }
+    if name == "CylinderGeometry" { return 5.0 }
+    if name == "ConeGeometry" { return 6.0 }
+    if name == "CapsuleGeometry" { return 7.0 }
+    if name == "TorusGeometry" { return 8.0 }
+    if name == "TorusKnotGeometry" { return 9.0 }
+    if name == "LatheGeometry" { return 10.0 }
+    if name == "PolyhedronGeometry" { return 11.0 }
+    if name == "TetrahedronGeometry" { return 12.0 }
+    if name == "OctahedronGeometry" { return 13.0 }
+    if name == "IcosahedronGeometry" { return 14.0 }
+    if name == "DodecahedronGeometry" { return 15.0 }
+    if name == "EdgesGeometry" { return 16.0 }
+    if name == "WireframeGeometry" { return 17.0 }
+    if name == "TubeGeometry" { return 18.0 }
+    -1.0
+}
+
+priv fn writeAttr(g: three.BufferGeometry, name: str, mut meta: [f64], at: u64) -> u64 {
+    if g.getAttribute(name) is .Some(attr) {
+        let arr = attr.array()
+        meta[at] = three.TypedArray.address(arr).to_f64()
+        meta[at + 1] = three.TypedArray.len(arr).to_f64()
+        meta[at + 2] = attr.itemSize()
+        meta[at + 3] = typeCode(three.TypedArray.typeName(arr))
+    } else {
+        meta[at] = 0.0
+        meta[at + 1] = 0.0
+        meta[at + 2] = 0.0
+        meta[at + 3] = -1.0
     }
-    at += g * 3
+    at + 4
+}
+
+priv fn writeGeometry(g: three.BufferGeometry, mut meta: [f64]) -> f64 {
+    let at: u64 = 0
+    at = writeAttr(g, "position", mut meta, at)
+    at = writeAttr(g, "normal", mut meta, at)
+    at = writeAttr(g, "uv", mut meta, at)
+    if g.getIndex() is .Some(idx) {
+        meta[at] = 1.0
+        let arr = idx.array()
+        meta[at + 1] = three.TypedArray.address(arr).to_f64()
+        meta[at + 2] = three.TypedArray.len(arr).to_f64()
+        meta[at + 3] = typeCode(three.TypedArray.typeName(arr))
+    } else {
+        meta[at] = 0.0
+        meta[at + 1] = 0.0
+        meta[at + 2] = 0.0
+        meta[at + 3] = -1.0
+    }
+    at += 4
+    let groups = g.groups()
+    meta[at] = groups.len().to_f64()
+    at += 1
+    for grp in groups {
+        meta[at] = grp.start
+        meta[at + 1] = grp.count
+        meta[at + 2] = grp.materialIndex
+        at += 3
+    }
+    meta[at] = typeId(g.type())
+    at += 1
     at.to_f64()
 }
 
-priv fn build(shape: u32, args: [f64]) -> three.ShapeData {
+priv fn build(shape: u32, args: [f64]) -> three.BufferGeometry {
     if shape == 1 { return three.PlaneGeometry.new(args[0], args[1], args[2], args[3]) }
     if shape == 2 { return three.SphereGeometry.new(args[0], args[1], args[2], args[3], args[4], args[5], args[6]) }
     if shape == 3 { return three.CircleGeometry.new(args[0], args[1], args[2], args[3]) }
@@ -79,8 +126,10 @@ priv fn build(shape: u32, args: [f64]) -> three.ShapeData {
         for i in 0..vc * 3 { positions.push(args[3 + i].to_f32()) }
         let indices = Vec.new<u32>()
         for i in 0..ic { indices.push(args[3 + vc * 3 + i].to_u32()) }
-        let data = three.ShapeData { positions, normals: Vec.new(), uvs: Vec.new(), indices, groups: Vec.new() }
-        return three.EdgesGeometry.new(data, args[0])
+        let raw = three.BufferGeometry.new()
+        let _ = raw.setAttribute("position", three.Float32BufferAttribute.new(positions, 3.0, false))
+        let _ = raw.setIndex(indices)
+        return three.EdgesGeometry.new(raw, args[0])
     }
     if shape == 19 {
         let vc = args[0].to_u64()
@@ -93,20 +142,21 @@ priv fn build(shape: u32, args: [f64]) -> three.ShapeData {
         let indices = Vec.new<u32>()
         for i in 0..ic { indices.push(args[at + i].to_u32()) }
         at += ic
-        let groups = Vec.new<three.ShapeGroup>()
+        let raw = three.BufferGeometry.new()
+        let _ = raw.setAttribute("position", three.Float32BufferAttribute.new(positions, 3.0, false))
+        let _ = raw.setIndex(indices)
         for i in 0..gc {
-            groups.push(three.ShapeGroup { start: args[at + i * 3].to_u32(), count: args[at + i * 3 + 1].to_u32(), materialIndex: args[at + i * 3 + 2].to_u32() })
+            raw.addGroup(args[at + i * 3], args[at + i * 3 + 1], args[at + i * 3 + 2])
         }
-        let data = three.ShapeData { positions, normals: Vec.new(), uvs: Vec.new(), indices, groups }
-        return three.WireframeGeometry.new(data)
+        return three.WireframeGeometry.new(raw)
     }
-    three.ShapeData.new()
+    three.BufferGeometry.new()
 }
 
 @export("dump")
 pub fn dump(shape: u32, args: [f64], mut out: [f64]) -> f64 {
-    let data = build(shape, args)
-    writeShape(data, mut out)
+    let g = build(shape, args)
+    writeGeometry(g, mut out)
 }
 
 @export("defaults")
@@ -126,8 +176,10 @@ pub fn defaults(shape: u32, mut out: [f64]) -> f64 {
         else if shape == 13 { three.OctahedronGeometry.new() }
         else if shape == 14 { three.IcosahedronGeometry.new() }
         else if shape == 15 { three.DodecahedronGeometry.new() }
-        else { three.ShapeData.new() }
-    writeShape(data, mut out)
+        else if shape == 16 { three.EdgesGeometry.new() }
+        else if shape == 17 { three.WireframeGeometry.new() }
+        else { three.BufferGeometry.new() }
+    writeGeometry(data, mut out)
 }
 
 // Fixed non-default inputs shared by the fromJSON and parameters checks.
@@ -175,9 +227,9 @@ pub fn fromJson(shape: u32, mut out: [f64]) -> f64 {
     } else if shape == 15 {
         three.DodecahedronGeometry.fromJSON(three.DodecahedronGeometryParameters { radius: 1.4, detail: 1.0 })
     } else {
-        three.ShapeData.new()
+        three.BufferGeometry.new()
     }
-    writeShape(data, mut out)
+    writeGeometry(data, mut out)
 }
 
 @export("params")
@@ -266,6 +318,7 @@ pub fn params(shape: u32, mut out: [f64]) -> f64 {
 
 @export("buildSphere")
 pub fn buildSphere(widthSegments: f64, heightSegments: f64) -> f64 {
-    let data = three.SphereGeometry.new(1.0, widthSegments, heightSegments)
-    data.positions.len().to_f64()
+    let g = three.SphereGeometry.new(1.0, widthSegments, heightSegments)
+    if g.getAttribute("position") is .Some(attr) { return attr.count() }
+    0.0
 }
