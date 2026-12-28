@@ -858,6 +858,11 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
       compare([...new Float64Array(f.memory.buffer, at, 10)], want, 'text_clips')
       assert(want.includes(1) && want.includes(2), 'the names never changed')
     }
+    for (const step of [0, 1, 2]) {
+      const short = await freshModule()
+      assert.throws(() => short.short_text(step), WebAssembly.RuntimeError, 'a string track with too few strings, step ' + step)
+    }
+    assert.equal(f.short_text(3), 1)
     for (const churn of ['clip_churn', 'skeleton_churn', 'made_tracks']) {
       assert.equal(f[churn](50), 1, churn)
       const start = f.memory.buffer.byteLength
