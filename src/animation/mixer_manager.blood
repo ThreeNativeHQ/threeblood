@@ -181,42 +181,28 @@ pub fn AnimationMixer.clipAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Cli
     let clipHandle = clipObject ?? AnimationClip {}
     let clipUuid = clipRef(clipHandle).edit { c => c.uuid.clone() }
     let rootUuid = root.uuid()
-    let result: Option<AnimationAction> = mixerRef(mixer).edit { mut m =>
+    let wanted = if blendMode is .Some(b) { b } else { clipRef(clipHandle).edit { c => c.blendMode } }
+    let existing: Option<AnimationAction> = mixerRef(mixer).edit { m =>
         let ci = clipSlotIndex(m, clipUuid)
-        if ci >= 0 {
+        if ci < 0 { .None } else {
             let ca = m.actionsByClip[ci.to_u64()]
             let rai = rootActionSlot(ca, rootUuid)
-            if rai >= 0 {
-                let existing = ca.actionByRoot[rai.to_u64()].action
-                let existingMode = actionRef(existing).edit { d => d.blendMode }
-                let wanted = if blendMode is .Some(b) { b } else { clipRef(clipHandle).edit { c => c.blendMode } }
-                if existingMode == wanted {
-                    let same = .Some(existing)
-                    same
-                } else {
-                    let action = AnimationAction.new(mixer, clipHandle, optionalRoot, blendMode)
-                    bindAction(mut m, action)
-                    let rootUuid2 = actionRootUuid(m, action)
-                    addInactiveAction(mut m, action, clipUuid, rootUuid2)
-                    .Some(action)
-                }
-            } else {
-                let action = AnimationAction.new(mixer, clipHandle, optionalRoot, blendMode)
-                bindAction(mut m, action)
-                let rootUuid2 = actionRootUuid(m, action)
-                addInactiveAction(mut m, action, clipUuid, rootUuid2)
-                .Some(action)
+            if rai < 0 { .None } else {
+                let found = ca.actionByRoot[rai.to_u64()].action
+                let mode = actionRef(found).edit { d => d.blendMode }
+                if mode == wanted { .Some(found) } else { .None }
             }
-        } else {
-            let action = AnimationAction.new(mixer, clipHandle, optionalRoot, blendMode)
-            bindAction(mut m, action)
-            let rootUuid2 = actionRootUuid(m, action)
-            addInactiveAction(mut m, action, clipUuid, rootUuid2)
-            .Some(action)
         }
     }
+    if existing is .Some(found) { return .Some(found) }
+    let action = AnimationAction.new(mixer, clipHandle, optionalRoot, blendMode)
+    mixerRef(mixer).edit { mut m =>
+        bindAction(mut m, action)
+        let rootUuid2 = actionRootUuid(m, action)
+        addInactiveAction(mut m, action, clipUuid, rootUuid2)
+    }
     let _ = rootUuid
-    result
+    .Some(action)
 }
 
 pub fn AnimationMixer.existingAction<Clip: ClipArg>(mixer: AnimationMixer, clip: Clip, optionalRoot: Option<Object3D> = .None) -> Option<AnimationAction> {
@@ -270,7 +256,10 @@ pub fn AnimationMixer.uncacheClip(mixer: AnimationMixer, clip: AnimationClip) {
         if ci >= 0 {
             let idx = ci.to_u64()
             let last = m.actionsByClip.len() - 1
-            m.actionsByClip[idx] = m.actionsByClip[last]
+            if idx != last {
+                let movedClip = m.actionsByClip[last].clone()
+                m.actionsByClip[idx] = movedClip
+            }
             m.actionsByClip.truncate(last)
         }
     }

@@ -1,0 +1,259 @@
+namespace anim_test
+pub fn root() {}
+
+priv struct AnimApp {
+    root: three.Object3D
+    child: three.Object3D
+    mixer: three.AnimationMixer
+    actions: Vec<three.AnimationAction>
+    clips: Vec<three.AnimationClip>
+    listener: fn(three.AnimationEvent) -> ()
+}
+
+priv struct Bench {
+    scene: three.Object3D
+    mixers: Vec<three.AnimationMixer>
+}
+
+priv fn nums(values: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity<f64>(values.len)
+    for value in values { out.push(value) }
+    out
+}
+
+priv fn put(mut out: [f64], mut cursor: u64, value: f64) {
+    out[cursor] = value
+    cursor += 1
+}
+
+priv fn putBool(mut out: [f64], mut cursor: u64, value: bool) {
+    out[cursor] = if value { 1.0 } else { 0.0 }
+    cursor += 1
+}
+
+priv fn clipIndex(name: str) -> u64 {
+    if name == "walk" { 0 } else if name == "run" { 1 } else if name == "add" { 2 } else { 3 }
+}
+
+priv fn animListener(ev: three.AnimationEvent) {
+    let cell = std.web.root(15)
+    if cell == 0 { return }
+    let count = std.web.load<u64>(cell)
+    if count >= 64 { return }
+    let base = cell + 8 + count * 32
+    let kind: u64 = if ev.type == "loop" { 1 } else { 2 }
+    std.web.store<u64>(base, kind)
+    std.web.store<f64>(base + 8, ev.loopDelta)
+    std.web.store<i32>(base + 16, ev.direction)
+    let clip = three.AnimationAction.getClip(ev.action)
+    let name = three.AnimationClip.name(clip)
+    std.web.store<u64>(base + 24, clipIndex(name))
+    std.web.store<u64>(cell, count + 1)
+}
+
+priv fn buildClips() -> Vec<three.AnimationClip> {
+    let clips: Vec<three.AnimationClip> = Vec.with_capacity<three.AnimationClip>(3)
+
+    let walkTracks: Vec<three.KeyframeTrack> = Vec.with_capacity<three.KeyframeTrack>(4)
+    walkTracks.push(three.VectorKeyframeTrack.new("child.position", nums([0.0,0.25,0.5,1.0]), nums([0.0,0.0,0.0, 1.0,0.5,0.0, 0.2,1.0,0.5, 0.0,0.0,0.0])))
+    walkTracks.push(three.QuaternionKeyframeTrack.new("child.quaternion", nums([0.0,0.5,1.0]), nums([0.0,0.0,0.0,1.0, 0.0,0.38268343,0.0,0.92387953, 0.0,0.0,0.0,1.0])))
+    walkTracks.push(three.VectorKeyframeTrack.new("root.scale", nums([0.0,1.0]), nums([1.0,1.0,1.0, 2.0,2.0,2.0])))
+    walkTracks.push(three.NumberKeyframeTrack.new("root.position[x]", nums([0.0,0.4,1.0]), nums([0.0,1.0,0.0])))
+    clips.push(three.AnimationClip.new("walk",1.0,walkTracks))
+
+    let runTracks: Vec<three.KeyframeTrack> = Vec.with_capacity<three.KeyframeTrack>(5)
+    runTracks.push(three.VectorKeyframeTrack.new("child.position", nums([0.0,0.4,0.8]), nums([0.5,0.0,0.0, 0.0,2.0,0.0, 0.5,0.0,0.0])))
+    runTracks.push(three.QuaternionKeyframeTrack.new("child.quaternion", nums([0.0,0.8]), nums([0.0,0.0,0.0,1.0, 0.0,0.70710678,0.0,0.70710678])))
+    runTracks.push(three.VectorKeyframeTrack.new("root.position", nums([0.0,0.8]), nums([0.0,0.0,0.0, 3.0,0.0,0.0])))
+    runTracks.push(three.BooleanKeyframeTrack.new("child.visible", nums([0.0,0.5,0.8]), nums([1.0,0.0,1.0])))
+    runTracks.push(three.NumberKeyframeTrack.new("child.position[y]", nums([0.0,0.8]), nums([0.0,1.0])))
+    clips.push(three.AnimationClip.new("run",0.8,runTracks))
+
+    let addTracks: Vec<three.KeyframeTrack> = Vec.with_capacity<three.KeyframeTrack>(2)
+    addTracks.push(three.VectorKeyframeTrack.new("child.position", nums([0.0,0.5,1.0]), nums([0.0,0.0,0.0, 0.0,0.5,0.0, 0.0,0.0,0.0])))
+    addTracks.push(three.QuaternionKeyframeTrack.new("child.quaternion", nums([0.0,1.0]), nums([0.0,0.0,0.0,1.0, 0.0,0.13052619,0.0,0.99144486])))
+    clips.push(three.AnimationClip.new("add",1.0,addTracks,three.AdditiveAnimationBlendMode))
+    clips
+}
+
+@export("start")
+pub fn start() -> u32 {
+    let root = three.Object3D.new()
+    root.setName("root")
+    let child = three.Object3D.new()
+    child.setName("child")
+    child.position().set(0.1,-0.2,0.3)
+    root.add(child)
+    let clips = buildClips()
+    let mixer = three.AnimationMixer.new(root)
+    let actions: Vec<three.AnimationAction> = Vec.with_capacity<three.AnimationAction>(3)
+    let i: u64 = 0
+    while i < 3 {
+        let action = mixer.clipAction(clips[i],.None,.None) ?? return 0
+        actions.push(action)
+        i += 1
+    }
+    let events = std.web.cells<u64>(1 + 64 * 4)
+    std.web.store<u64>(events, 0)
+    std.web.setRoot(15, events)
+    let listener: fn(three.AnimationEvent) -> () = animListener
+    mixer.addEventListener("loop", listener)
+    mixer.addEventListener("finished", listener)
+    let app = AnimApp { root, child, mixer, actions, clips, listener }
+    provide { std.Unsafe } { std.web.pin(move app) }
+}
+
+priv fn nodeState(node: three.Object3D, mut out: [f64], mut cursor: u64) {
+    let p = node.position()
+    put(mut out, mut cursor, p.x())
+    put(mut out, mut cursor, p.y())
+    put(mut out, mut cursor, p.z())
+    let q = node.quaternion()
+    put(mut out, mut cursor, q.x())
+    put(mut out, mut cursor, q.y())
+    put(mut out, mut cursor, q.z())
+    put(mut out, mut cursor, q.w())
+    let r = node.rotation()
+    put(mut out, mut cursor, r.x())
+    put(mut out, mut cursor, r.y())
+    put(mut out, mut cursor, r.z())
+    let s = node.scale()
+    put(mut out, mut cursor, s.x())
+    put(mut out, mut cursor, s.y())
+    put(mut out, mut cursor, s.z())
+    putBool(mut out, mut cursor, node.visible())
+}
+
+priv fn writeSnapshot(app: AnimApp, mut out: [f64]) -> u32 {
+    let cell = std.web.root(15)
+    let eventCount = std.web.load<u64>(cell)
+    out[0] = eventCount.to_f64()
+    let cursor: u64 = 1
+    let e: u64 = 0
+    while e < eventCount {
+        let base = cell + 8 + e * 32
+        put(mut out, mut cursor, std.web.load<u64>(base).to_f64())
+        put(mut out, mut cursor, std.web.load<f64>(base + 8))
+        put(mut out, mut cursor, std.web.load<i32>(base + 16).to_f64())
+        put(mut out, mut cursor, std.web.load<u64>(base + 24).to_f64())
+        e += 1
+    }
+    std.web.store<u64>(cell, 0)
+    putBool(mut out, mut cursor, three.AnimationMixer.hasEventListener(app.mixer, "loop", app.listener))
+    putBool(mut out, mut cursor, three.AnimationMixer.hasEventListener(app.mixer, "finished", app.listener))
+    let i: u64 = 0
+    while i < 3 {
+        let a = app.actions[i]
+        put(mut out, mut cursor, three.AnimationAction.time(a))
+        put(mut out, mut cursor, three.AnimationAction.timeScale(a))
+        put(mut out, mut cursor, three.AnimationAction.weight(a))
+        put(mut out, mut cursor, three.AnimationAction.getEffectiveWeight(a))
+        put(mut out, mut cursor, three.AnimationAction.getEffectiveTimeScale(a))
+        putBool(mut out, mut cursor, three.AnimationAction.paused(a))
+        putBool(mut out, mut cursor, three.AnimationAction.enabled(a))
+        put(mut out, mut cursor, three.AnimationAction.loop(a).to_f64())
+        put(mut out, mut cursor, three.AnimationAction.repetitions(a))
+        putBool(mut out, mut cursor, three.AnimationAction.clampWhenFinished(a))
+        putBool(mut out, mut cursor, three.AnimationAction.zeroSlopeAtStart(a))
+        putBool(mut out, mut cursor, three.AnimationAction.zeroSlopeAtEnd(a))
+        putBool(mut out, mut cursor, three.AnimationAction.isRunning(a))
+        putBool(mut out, mut cursor, three.AnimationAction.isScheduled(a))
+        i += 1
+    }
+    nodeState(app.root, mut out, mut cursor)
+    nodeState(app.child, mut out, mut cursor)
+    cursor.to_u32()
+}
+
+@export("op")
+pub fn op(ptr: u32, code: u32, a: u32, b: u32, c: f64, d: f64, e: f64, f: f64, mut out: [f64]) -> u32 {
+    let _ = f
+    if a >= 3 || ptr == 0 { return 0 }
+    provide { std.Unsafe } {
+        std.web.step<AnimApp,u32>(ptr) { app =>
+            let action = app.actions[a.to_u64()]
+            let mixer = app.mixer
+            if code == 0 { let _ = three.AnimationAction.play(action) }
+            else if code == 1 { let _ = three.AnimationAction.stop(action) }
+            else if code == 2 { let _ = three.AnimationAction.reset(action) }
+            else if code == 3 { let _ = three.AnimationMixer.update(mixer, c) }
+            else if code == 4 { let _ = three.AnimationAction.fadeIn(action, c) }
+            else if code == 5 { let _ = three.AnimationAction.fadeOut(action, c) }
+            else if code == 6 {
+                let other = app.actions[b.to_u64()]
+                let _ = three.AnimationAction.crossFadeFrom(action, other, c, d != 0.0)
+            } else if code == 7 {
+                let other = app.actions[b.to_u64()]
+                let _ = three.AnimationAction.crossFadeTo(action, other, c, d != 0.0)
+            } else if code == 8 { let _ = three.AnimationAction.warp(action, c, d, e) }
+            else if code == 9 { let _ = three.AnimationAction.halt(action, c) }
+            else if code == 10 { let _ = three.AnimationAction.setLoop(action, b, c) }
+            else if code == 11 { let _ = three.AnimationAction.setEffectiveWeight(action, c) }
+            else if code == 12 { let _ = three.AnimationAction.setEffectiveTimeScale(action, c) }
+            else if code == 13 { let _ = three.AnimationAction.setDuration(action, c) }
+            else if code == 14 {
+                let other = app.actions[b.to_u64()]
+                let _ = three.AnimationAction.syncWith(action, other)
+            } else if code == 15 { let _ = three.AnimationAction.startAt(action, c) }
+            else if code == 16 { let _ = three.AnimationMixer.setTime(mixer, c) }
+            else if code == 17 { let _ = three.AnimationMixer.stopAllAction(mixer) }
+            else if code == 18 { three.AnimationMixer.uncacheAction(mixer, app.clips[a.to_u64()], .None) }
+            else if code == 19 { three.AnimationMixer.uncacheClip(mixer, app.clips[a.to_u64()]) }
+            else if code == 20 { three.AnimationMixer.uncacheRoot(mixer, app.root) }
+            else if code == 21 { three.AnimationAction.setTime(action, c) }
+            else if code == 22 { three.AnimationAction.setWeight(action, c) }
+            else if code == 23 { three.AnimationAction.setTimeScale(action, c) }
+            else if code == 24 { three.AnimationAction.setPaused(action, c != 0.0) }
+            else if code == 25 { three.AnimationAction.setEnabled(action, c != 0.0) }
+            else if code == 26 { three.AnimationAction.setClampWhenFinished(action, c != 0.0) }
+            else if code == 27 { three.AnimationAction.setZeroSlopeAtStart(action, c != 0.0) }
+            else if code == 28 { three.AnimationAction.setZeroSlopeAtEnd(action, c != 0.0) }
+            else if code == 29 { three.AnimationAction.setRepetitions(action, c) }
+            else if code == 30 { three.AnimationAction.setBlendMode(action, b) }
+            else if code == 31 { let _ = three.AnimationAction.stopFading(action) }
+            else if code == 32 { let _ = three.AnimationAction.stopWarping(action) }
+            else { return 0 }
+            writeSnapshot(app, mut out)
+        }
+    }
+}
+
+// 120 mixers sharing one Walk_Loop clip, used for the AC-4 speed and allocation check.
+@export("bench_start")
+pub fn bench_start(mannequinData: [u8]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let mannequin = loader.parseAsync(mannequinData,"") ?? return 0
+    let clip = three.AnimationClip.findByName(mannequin,"Walk_Loop") ?? return 0
+    let scene = three.Scene.new()
+    let mixers: Vec<three.AnimationMixer> = Vec.with_capacity<three.AnimationMixer>(120)
+    let i: u64 = 0
+    while i < 120 {
+        let body = three.SkeletonUtils.duplicate(mannequin.scene)
+        let mixer = three.AnimationMixer.new(body)
+        let action = mixer.clipAction(clip,.None,.None) ?? return 0
+        let _ = action.play()
+        let holder = three.Group.new()
+        holder.position().set(i.to_f64() * 0.3,0.0,0.0)
+        holder.add(body)
+        scene.add(holder)
+        mixers.push(mixer)
+        i += 1
+    }
+    let bench = Bench { scene, mixers }
+    provide { std.Unsafe } { std.web.pin(move bench) }
+}
+
+@export("bench_update")
+pub fn bench_update(ptr: u32, dt: f64) -> u32 {
+    if ptr == 0 { return 0 }
+    provide { std.Unsafe } {
+        std.web.step<Bench,u32>(ptr) { bench =>
+            let i: u64 = 0
+            while i < 120 {
+                let _ = three.AnimationMixer.update(bench.mixers[i], dt)
+                i += 1
+            }
+            1
+        }
+    }
+}
