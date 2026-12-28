@@ -1,0 +1,79 @@
+// The shader of an r188 MeshStandardMaterial with one ambient and one directional light, as host/web/gpu/lit.wgsl
+// has it, without shadows. It measures the builder. PRD-018 owns the real material.
+namespace graphs_test
+
+priv fn exp2(x: tsl.Node) -> tsl.Node { tsl.math("exp2", tsl.FLOATS, 0, x) }
+priv fn dpdx(x: tsl.Node) -> tsl.Node { tsl.math("dpdx", tsl.FLOATS, 0, x) }
+priv fn dpdy(x: tsl.Node) -> tsl.Node { tsl.math("dpdy", tsl.FLOATS, 0, x) }
+priv fn oneMinus(x: tsl.Node) -> tsl.Node { tsl.sub(1f64, x) }
+
+priv fn schlick(f0: tsl.Node, f90: tsl.Node, dotVH: tsl.Node) -> tsl.Node {
+    let fresnel = exp2(dotVH.mul(-5.55473f64).sub(6.98316f64).mul(dotVH))
+    f0.mul(oneMinus(fresnel)).add(f90.mul(fresnel))
+}
+priv fn visibility(alpha: tsl.Node, dotNL: tsl.Node, dotNV: tsl.Node) -> tsl.Node {
+    let a = alpha.mul(alpha)
+    let l = dotNL.mul(a.add(oneMinus(a).mul(dotNV.mul(dotNV))).sqrt())
+    let v = dotNV.mul(a.add(oneMinus(a).mul(dotNL.mul(dotNL))).sqrt())
+    tsl.div(0.5f64, l.add(v).max(1e-6f64))
+}
+priv fn distribution(alpha: tsl.Node, dotNH: tsl.Node) -> tsl.Node {
+    let a = alpha.mul(alpha)
+    let d = oneMinus(dotNH.mul(dotNH).mul(oneMinus(a)))
+    a.div(d.mul(d)).mul(0.3183098861837907f64)
+}
+priv fn scattering(specular: tsl.Node, f90: tsl.Node, dfg: tsl.Node) -> tsl.Node {
+    let single = specular.mul(dfg.x()).add(f90.mul(dfg.y()))
+    let average = specular.add(oneMinus(specular).mul(0.047619f64))
+    let rest = oneMinus(dfg.x().add(dfg.y()))
+    single.add(single.mul(average).div(oneMinus(rest.mul(average))).mul(rest))
+}
+priv fn bounce(occlusion: tsl.Node, albedo: tsl.Node) -> tsl.Node {
+    let a = albedo.mul(2.0404f64).sub(0.3324f64)
+    let b = albedo.mul(-4.7951f64).add(0.6417f64)
+    let c = albedo.mul(2.7552f64).add(0.6903f64)
+    occlusion.max(occlusion.mul(a).add(b).mul(occlusion).add(c).mul(occlusion))
+}
+
+pub fn standard() -> tsl.Shader {
+    let color = tsl.uniform(three.Color { r: 0.8, g: 0.3, b: 0.1 })
+    let roughnessValue = tsl.uniform(0.35f64)
+    let metalness = tsl.uniform(0.4f64)
+    let emissive = tsl.uniform(three.Color { r: 0.02, g: 0.01, b: 0.05 })
+    let ambient = tsl.uniform(three.Color { r: 0.4, g: 0.4, b: 0.4 })
+    let sun = tsl.uniform(three.Color { r: 3.0, g: 3.0, b: 3.0 })
+    let direction = tsl.uniform(three.Vector3.new(1.0, 2.0, 3.0))
+
+    let normal = tsl.normalView
+    let slope = dpdx(normal).abs().max(dpdy(normal).abs())
+    let roughness = roughnessValue.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64)
+    let f90 = tsl.float(1f64)
+    let dielectric = tsl.vec3(0.04f64)
+    let specular = tsl.mix(dielectric, color, metalness)
+    let diffuse = color.mul(oneMinus(metalness))
+    let view = tsl.normalize(tsl.varying(tsl.positionView.mul(-1f64)))
+    let dotNV = normal.dot(view).clamp()
+    let dfg = tsl.texture(tsl.textureSource(2), tsl.vec2(roughness, dotNV), n(0.0)).rg()
+    let compensation = specular.mul(tsl.div(1f64, dfg.x().add(dfg.y())).sub(1f64)).add(1f64)
+    let total = scattering(dielectric, f90, dfg)
+
+    let light = tsl.normalize(tsl.cameraViewMatrix.mul(tsl.vec4(direction, n(0.0))).xyz())
+    let half = tsl.normalize(light.add(view))
+    let dotNL = normal.dot(light).clamp()
+    let dotVH = view.dot(half).clamp()
+    let dotNH = normal.dot(half).clamp()
+    let alpha = roughness.mul(roughness)
+    let irradiance = sun.mul(dotNL)
+    let directDiffuse = irradiance.mul(diffuse.mul(0.3183098861837907f64)).mul(oneMinus(schlick(dielectric, f90, dotVH)))
+    let lobe = schlick(specular, f90, dotVH).mul(visibility(alpha, dotNL, dotNV)).mul(distribution(alpha, dotNH))
+    let directSpecular = irradiance.mul(lobe).mul(compensation)
+
+    let occlusion = tsl.float(1f64)
+    let indirectDiffuse = ambient.mul(bounce(occlusion, diffuse)).mul(diffuse.mul(0.3183098861837907f64)).mul(oneMinus(total))
+    let mixed = tsl.mix(total, scattering(color, f90, dfg), metalness)
+    let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
+    let specularOcclusion = occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
+    let indirectSpecular = ambient.mul(0.3183098861837907f64).mul(mixed).mul(bounce(specularOcclusion, specular))
+    let outgoing = directDiffuse.add(indirectDiffuse).add(directSpecular.add(indirectSpecular)).add(emissive)
+    tsl.Shader { fragment: tsl.vec4(outgoing.max(0f64), n(1.0)) }
+}
