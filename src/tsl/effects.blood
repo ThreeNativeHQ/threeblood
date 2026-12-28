@@ -1,0 +1,166 @@
+// The effect functions of three r188 examples/jsm/tsl. See ../core/LICENSE-three.
+namespace tsl
+
+pub fn gaussianBlur<N: IntoNode>(node: N, directionNode: Node = NONE, sigma: f64 = 4.0, options: three.GaussianBlurOptions = three.GaussianBlurOptions {}) -> three.GaussianBlurNode {
+    three.GaussianBlurNode.new(convertToTexture(node), directionNode, sigma, options)
+}
+pub fn premultipliedGaussianBlur<N: IntoNode>(node: N, directionNode: Node = NONE, sigma: f64 = 4.0) -> three.GaussianBlurNode {
+    gaussianBlur(node, directionNode, sigma, three.GaussianBlurOptions { premultipliedAlpha: true })
+}
+pub fn bloom<N: IntoNode>(node: N, strength: f64 = 1.0, radius: f64 = 0.0, threshold: f64 = 0.0) -> three.BloomNode { three.BloomNode.new(node, strength, radius, threshold) }
+impl IntoNode for three.GaussianBlurNode {
+    fn node(v: three.GaussianBlurNode) -> Node { v.getTextureNode() }
+    fn value(v: three.GaussianBlurNode) -> Value { let _ = v; Value {} }
+}
+impl IntoNode for three.BloomNode {
+    fn node(v: three.BloomNode) -> Node { v.getTextureNode() }
+    fn value(v: three.BloomNode) -> Value { let _ = v; Value {} }
+}
+
+// ---------- hashBlur.js ----------
+pub struct HashBlurOptions { repeats: Node = NONE, premultipliedAlpha: bool = false }
+pub fn hashBlur<N: IntoNode>(textureNode: N, bluramount: Node = NONE, options: HashBlurOptions = HashBlurOptions {}) -> Node {
+    let source = convertToTexture(textureNode)
+    let amount = if bluramount == NONE { float(0.1f64) } else { bluramount }
+    let repeats = if options.repeats == NONE { float(45f64) } else { options.repeats }
+    let premultiplied = options.premultipliedAlpha
+    Fn({ _ =>
+        let at = uvOf(source)
+        let sum = vec4(0f64).toVar()
+        Loop(LoopRange { start: float(0f64), end: repeats, type: "float" }) { i =>
+            let angle = i.div(repeats).mul(6.283185307179586f64).toVar()
+            let q = vec2(angle.cos(), angle.sin()).mul(rand(vec2(i, at.x().add(at.y()))).add(amount))
+            let tap = source.sample(at.add(q.mul(amount)))
+            sum.addAssign(if premultiplied { premultiplyAlpha(tap) } else { tap })
+        }
+        sum.divAssign(repeats)
+        if premultiplied { unpremultiplyAlpha(sum) } else { sum }
+    }).call()
+}
+
+// ---------- Raymarching.js ----------
+// callback gets positionRay and stepSize. Call it in a Fn, as in r188.
+pub fn RaymarchingBox<S: IntoNode, R>(steps: S, callback: (Node, Node) -> R from { callback }) {
+    let count = steps.node()
+    let origin = varying(modelWorldMatrixInverse().mul(vec4(cameraPosition, float(1f64))).xyz())
+    let way = varying(positionGeometry.sub(origin)).normalize().toVar()
+    let low = vec3(-0.5f64).sub(origin).div(way)
+    let high = vec3(0.5f64).sub(origin).div(way)
+    let near = low.min(high)
+    let far = low.max(high)
+    let bounds = vec2(near.x().max(near.y()).max(near.z()), far.x().min(far.y()).min(far.z())).toVar()
+    Discard(bounds.x().greaterThan(bounds.y()))
+    bounds.assign(vec2(bounds.x().max(0f64), bounds.y()))
+    let inc = vec3(1f64).div(way.abs()).toVar()
+    let stepSize = inc.x().min(inc.y()).min(inc.z()).div(count).toVar()
+    let positionRay = origin.add(bounds.x().mul(way)).toVar()
+    let _ = Loop(LoopRange { start: bounds.x(), end: bounds.y(), type: "float", update: stepSize }) { _ =>
+        callback(positionRay, stepSize)
+        positionRay.addAssign(way.mul(stepSize))
+    }
+}
+
+// ---------- FXAANode.js ----------
+priv const EDGE_STEPS: [f64; 6] = [1.0, 1.5, 2.0, 2.0, 2.0, 4.0]
+// Level 0: the texture has no other one, and a sample can be in a branch.
+priv fn fxaaLight(source: Node, place: Node) -> Node { dot(source.sample(place).level(0f64).xyz(), vec3(0.3f64, float(0.59f64), float(0.11f64))) }
+priv fn fxaaNear(source: Node, at: Node, size: Node, x: f64, y: f64) -> Node { fxaaLight(source, at.add(size.mul(vec2(x, float(y))))).toVar() }
+priv fn fxaaBend(a: Node, b: Node, c: Node) -> Node { a.add(b).sub(c.mul(2f64)).abs() }
+// The end of the edge in one direction, and the change of light there.
+priv fn fxaaWalk(source: Node, start: Node, edgeStep: Node, edgeLuminance: Node, limit: Node, way: f64) -> (Node, Node) {
+    let place = start.add(edgeStep.mul(way*EDGE_STEPS[0])).toVar()
+    let delta = fxaaLight(source, place).sub(edgeLuminance).toVar()
+    let ended = delta.abs().greaterThanEqual(limit).toVar()
+    for i: u64 in 1..6 {
+        If(ended.not()) { =>
+            place.addAssign(edgeStep.mul(way*EDGE_STEPS[i]))
+            delta.assign(fxaaLight(source, place).sub(edgeLuminance))
+            ended.assign(delta.abs().greaterThanEqual(limit))
+        }
+    }
+    If(ended.not()) { => place.addAssign(edgeStep.mul(way*8.0)) }
+    (place, delta)
+}
+pub fn fxaa<N: IntoNode>(node: N) -> Node {
+    let source = convertToTexture(node)
+    Fn({ _ =>
+        let at = uvOf(source).toVar()
+        let size = vec2(1f64).div(vec2(textureSize(source))).toVar()
+        // Level 0: the texture has no other one, and a sample can be in a branch.
+        let m = fxaaLight(source, at).toVar()
+        let n = fxaaNear(source, at, size, 0.0, -1.0)
+        let e = fxaaNear(source, at, size, 1.0, 0.0)
+        let s = fxaaNear(source, at, size, 0.0, 1.0)
+        let w = fxaaNear(source, at, size, -1.0, 0.0)
+        let highest = s.max(e).max(n).max(w).max(m).toVar()
+        let contrast = highest.sub(s.min(e).min(n).min(w).min(m)).toVar()
+        let finalUv = at.toVar()
+        If(contrast.greaterThanEqual(max(0.0312f64, highest.mul(0.063f64)))) { =>
+            let ne = fxaaNear(source, at, size, 1.0, -1.0)
+            let nw = fxaaNear(source, at, size, -1.0, -1.0)
+            let se = fxaaNear(source, at, size, 1.0, 1.0)
+            let sw = fxaaNear(source, at, size, -1.0, 1.0)
+            let f = s.add(e).add(n).add(w).mul(2f64).add(se.add(sw).add(ne).add(nw)).mul(1f64/12f64).sub(m).abs()
+            let smooth = smoothstep(0f64, 1f64, f.div(contrast.max(0f64)).clamp()).toVar()
+            let pixelBlend = smooth.mul(smooth)
+            // The edge.
+            let flat = fxaaBend(s, n, m).mul(2f64).add(fxaaBend(se, ne, e)).add(fxaaBend(sw, nw, w))
+            let steep = fxaaBend(e, w, m).mul(2f64).add(fxaaBend(se, sw, s)).add(fxaaBend(ne, nw, n))
+            let isHorizontal = flat.greaterThanEqual(steep).toVar()
+            let pLuminance = select(isHorizontal, s, e).toVar()
+            let nLuminance = select(isHorizontal, n, w).toVar()
+            let pGradient = pLuminance.sub(m).abs().toVar()
+            let nGradient = nLuminance.sub(m).abs().toVar()
+            let isLower = pGradient.lessThan(nGradient).toVar()
+            let pixelStep = select(isHorizontal, size.y(), size.x()).mul(select(isLower, float(-1f64), float(1f64))).toVar()
+            let opposite = select(isLower, nLuminance, pLuminance)
+            let gradient = select(isLower, nGradient, pGradient)
+            // Along the edge, in both directions.
+            let uvEdge = at.add(select(isHorizontal, vec2(0f64, pixelStep.mul(0.5f64)), vec2(pixelStep.mul(0.5f64), float(0f64)))).toVar()
+            let edgeStep = select(isHorizontal, vec2(size.x(), float(0f64)), vec2(0f64, size.y())).toVar()
+            let edgeLuminance = m.add(opposite).mul(0.5f64).toVar()
+            let limit = gradient.mul(0.25f64).toVar()
+            let p = fxaaWalk(source, uvEdge, edgeStep, edgeLuminance, limit, 1.0)
+            let q = fxaaWalk(source, uvEdge, edgeStep, edgeLuminance, limit, -1.0)
+            let pDistance = select(isHorizontal, p.0.x().sub(at.x()), p.0.y().sub(at.y())).toVar()
+            let nDistance = select(isHorizontal, at.x().sub(q.0.x()), at.y().sub(q.0.y())).toVar()
+            let first = pDistance.lessThanEqual(nDistance).toVar()
+            let shortest = select(first, pDistance, nDistance)
+            let deltaSign = select(first, p.1, q.1).greaterThanEqual(0f64)
+            let edgeBlend = select(deltaSign.equal(m.sub(edgeLuminance).greaterThanEqual(0f64)), float(0f64), float(0.5f64).sub(shortest.div(pDistance.add(nDistance))))
+            let away = pixelStep.mul(pixelBlend.max(edgeBlend))
+            finalUv.addAssign(select(isHorizontal, vec2(0f64, away), vec2(away, float(0f64))))
+        }
+        source.sample(finalUv).level(0f64)
+    }).call()
+}
+
+// ---------- TextureBicubic.js ----------
+pub fn maxMipLevel(textureNode: Node) -> Node { let size = vec2(textureSize(textureNode)); math("log2", FLOATS, SAME, size.x().max(size.y())) }
+priv fn bicubicSample(source: Node, p0: Node, p3: Node, g0: Node, g1: Node, lod: Node) -> Node {
+    let a = g0.x().mul(source.sample(p0).level(lod)).add(g1.x().mul(source.sample(vec2(p3.x(), p0.y())).level(lod)))
+    let b = g0.x().mul(source.sample(vec2(p0.x(), p3.y())).level(lod)).add(g1.x().mul(source.sample(p3).level(lod)))
+    g0.y().mul(a).add(g1.y().mul(b))
+}
+// The mipped bicubic filter by N8, https://www.shadertoy.com/view/Dl2SDW
+pub fn textureBicubicLevel(textureNode: Node, lodNode: Node) -> Node {
+    let source = textureNode
+    let lod = lodNode.toFloat().toVar()
+    let size = vec4(vec2(textureSize(source, lod.toInt())), vec2(textureSize(source, lod.add(1f64).toInt()))).toVar()
+    let place = uvOf(source).xyxy().mul(size).add(0.5f64).toVar()
+    let whole = math("floor", FLOATS, SAME, place).toVar()
+    let a = math("fract", FLOATS, SAME, place).toVar()
+    let sixth = 1f64/6f64
+    let w0 = a.mul(a.mul(a.mul(-1f64).add(3f64)).sub(3f64)).add(1f64).mul(sixth).toVar()
+    let w1 = a.mul(a.mul(a.mul(3f64).sub(6f64))).add(4f64).mul(sixth).toVar()
+    let w2 = a.mul(a.mul(a.mul(-3f64).add(3f64)).add(3f64)).add(1f64).mul(sixth).toVar()
+    let w3 = a.mul(a).mul(a).mul(sixth).toVar()
+    let g0 = w0.add(w1).toVar()
+    let g1 = w2.add(w3).toVar()
+    let p0 = whole.add(w1.div(g0).sub(1f64)).sub(0.5f64).div(size).toVar()
+    let p3 = whole.add(w3.div(g1).add(1f64)).sub(0.5f64).div(size).toVar()
+    let near = bicubicSample(source, p0.xy(), p3.xy(), g0.xy(), g1.xy(), math("floor", FLOATS, SAME, lod))
+    let far = bicubicSample(source, p0.zw(), p3.zw(), g0.zw(), g1.zw(), math("ceil", FLOATS, SAME, lod))
+    math("fract", FLOATS, SAME, lod).mix(near, far)
+}
+pub fn textureBicubic(textureNode: Node, strength: Node) -> Node { textureBicubicLevel(textureNode, strength.mul(maxMipLevel(textureNode))) }

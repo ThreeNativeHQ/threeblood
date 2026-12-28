@@ -9,6 +9,9 @@ pub const STORAGE_BUFFER: u32 = 3
 pub const DEPTH_ARRAY: u32 = 4
 pub const COMPARISON: u32 = 5
 pub const TEXTURE_ARRAY: u32 = 6
+// A depth texture of the app. The shader loads its texels, so it has no sampler.
+pub const DEPTH_2D: u32 = 7
+pub const DEPTH_SAMPLES: u32 = 8
 // Texture sources at or above this id are built into the engine, not app textures.
 pub const BUILTIN_TEXTURE_SOURCE: u32 = 0x80000000
 // Stage bits of GPUShaderStage.
@@ -281,7 +284,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
     }
     match row.op {
         .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
-        .Texture => VEC4
+        .Texture => if row.type != 0 { row.type } else if g.depthSource(row.a) != 0 { FLOAT } else { VEC4 }
         .Compare => if row.d == 0 { VEC4 } else { FLOAT }
         .UniformArray => row.type | row.b << 16
         .Attribute => {
@@ -986,8 +989,16 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let slot = g.texture_slot(row.a)
             while b.texture_stages.len() <= slot.to_u64() { b.texture_stages.push(0) }
             b.texture_stages[slot.to_u64()] |= s.stage
+            if row.type != 0 { return if g.depthSource(row.a) == 2 { "textureDimensions(x$slot)" } else { "textureDimensions(x$slot, ${if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})" } }
             if row.b == 0 { b.fail("texture(): needs coordinates") }
             let at = g.expression(mut b, mut s, row.b, VEC2)
+            let deep = g.depthSource(row.a)
+            if deep != 0 {
+                // The nearest texel, with the wrapping of ClampToEdgeWrapping.
+                if deep == 2 { return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot))), 0)" }
+                let level = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
+                return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot, $level))), $level)"
+            }
             if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)})" }
             if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0)" }
             if row.d != 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
@@ -1065,6 +1076,14 @@ priv fn Graph.workgroup_slot(g: Graph, row: Row) -> u32 {
 priv fn Graph.uniform_slot(g: Graph, id: u32) -> u64 {
     for i: u64 in 0..g.cache.uniforms.len() { if g.cache.uniforms[i] == id { return i } }
     0
+}
+// 1 for a depth texture of the app, 2 for one with samples and 0 for another source.
+priv fn Graph.depthSource(g: Graph, id: u32) -> u32 {
+    if id < APP_TEXTURE || (id - APP_TEXTURE).to_u64() >= g.textures.len() { return 0 }
+    let texture = g.textures[(id - APP_TEXTURE).to_u64()]
+    if !three.DepthTexture.isDepthTexture(texture) { return 0 }
+    if texture.renderTarget() is .Some(target) { if target.samples() >= 4 { return 2 } }
+    1
 }
 priv fn Graph.texture_slot(g: Graph, id: u32) -> u32 {
     for i: u64 in 0..g.cache.textures.len() { if g.cache.textures[i] == id { return i.to_u32() } }
@@ -1655,6 +1674,12 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         if visibility == 0 { continue }
         let depth = b.depths.contains(i)
         let array = b.arrays.contains(i)
+        let deep = g.depthSource(g.cache.textures[i.to_u64()])
+        if deep != 0 {
+            code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if deep == 2 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" }};\n")
+            program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if deep == 2 { DEPTH_SAMPLES } else { DEPTH_2D }, visibility, slot: first + i })
+            continue
+        }
         code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else if array { "texture_2d_array<f32>" } else { "texture_2d<f32>" }};\n")
         code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : ${if depth { "sampler_comparison" } else { "sampler" }};\n")
         let source = g.cache.textures[i.to_u64()]

@@ -6,6 +6,7 @@ pub const SRGBColorSpace: str = "srgb"
 
 pub struct WebGPURendererParameters {
     alpha: bool = true, depth: bool = true, stencil: bool = false, antialias: bool = false, samples: u32 = 0, reversedDepthBuffer: bool = false
+    outputBufferType: u32 = 1016
 }
 pub struct ShadowMap { pub enabled: bool = false, pub type: u32 = PCFShadowMap }
 // r188 Lighting.js without its light nodes, which a Blood app does not hold.
@@ -78,6 +79,9 @@ pub struct WebGPURenderer {
     opaque: bool = true
     transparent: bool = true
     outputColorSpace: str = "srgb"
+    toneMapping: u32 = NoToneMapping
+    toneMappingExposure: f64 = 1.0
+    dithering: bool = false
     shadowMap: ShadowMap = ShadowMap {}
     lighting: Lighting = Lighting {}
     info: Info = Info {}
@@ -90,6 +94,18 @@ pub struct WebGPURenderer {
     priv face: u32 = 0
     priv level: u32 = 0
     priv mrt: Option<MRTNode> = .None
+    // See output.blood: the target that setOutputRenderTarget() chose, the half float target with its quad, and true while the
+    // colors of a quad are encoded already.
+    priv outputTarget: Option<RenderTarget> = .None
+    priv outputBufferType: u32 = 1016
+    priv staging: Option<RenderTarget> = .None
+    priv stagingQuad: Option<Object3D> = .None
+    priv stagingFor: OutputState = OutputState {}
+    priv plain: bool = false
+    // What renderOutput() nodes without arguments read.
+    priv context: OutputState = OutputState {}
+    // True until something else than a quad draws to the canvas. A quad needs no more than one sample.
+    priv quadsOnly: bool = true
     // The number in GpuCache.slots, or 0 before the first GPU work.
     priv slot: u32 = 0
     // The camera of the render call in progress or of the last one, and the depth of nested render calls.
@@ -107,6 +123,7 @@ pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererP
     WebGPURenderer {
         alpha: p.alpha, depth: p.depth, stencil: p.stencil, reversedDepthBuffer: p.reversedDepthBuffer
         samples: if p.samples != 0 { p.samples } else if p.antialias { 4 } else { 0 }
+        outputBufferType: p.outputBufferType
         canvas: Canvas { backAlpha: if p.alpha { 0.0 } else { 1.0 } }
     }
 }
@@ -176,7 +193,7 @@ pub fn WebGPURenderer.setOnError(mut r: WebGPURenderer, callback: fn(gpu.Error) 
 pub fn WebGPURenderer.onDeviceLost(mut r: WebGPURenderer, info: gpu.Error) { if (r.hooks().edit { h => h.deviceLost.clone() }) is .Some(tell) { tell(info) } }
 pub fn WebGPURenderer.onError(mut r: WebGPURenderer, info: gpu.Error) { if (r.hooks().edit { h => h.error.clone() }) is .Some(tell) { tell(info) } }
 
-priv fn WebGPURenderer.pixels(r: WebGPURenderer) -> [u32; 2] {
+fn WebGPURenderer.pixels(r: WebGPURenderer) -> [u32; 2] {
     [std.f64.floor(r.canvas.width*r.canvas.pixelRatio).to_u32(), std.f64.floor(r.canvas.height*r.canvas.pixelRatio).to_u32()]
 }
 // Frees the GPU objects. The objects of the app stay usable with another renderer.
@@ -186,6 +203,8 @@ pub fn WebGPURenderer.dispose(mut r: WebGPURenderer) {
     r.depthMaterial = .None
     r.cascadeCamera = .None
     r.dropTargets()
+    r.dropOutput()
+    dropHiddenFeeds(r.slot)
     release(ALL_GONE, r.slot.to_u64())
     r.slot = 0
     r.info.reset()
@@ -215,8 +234,11 @@ priv fn WebGPURenderer.dropTargets(mut r: WebGPURenderer) {
 priv fn WebGPURenderer.area(r: WebGPURenderer) -> [u32; 2] { if r.into is .Some(t) { t.pixels(r.level) } else { r.pixels() } }
 // The bits of the pipelines that draw to the render target or to the canvas.
 priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u64 { if r.into is .Some(t) { cacheRef().edit { c => t.bits(mut c, r.mrt) } } else { r.canvasBits() } }
+// True when the canvas gets the colors as they are.
+fn WebGPURenderer.linear(r: WebGPURenderer) -> bool { r.plain || r.outputColorSpace == LinearSRGBColorSpace }
+priv fn WebGPURenderer.wide(r: WebGPURenderer) -> bool { r.samples >= 4 && !r.quadsOnly }
 priv fn WebGPURenderer.canvasBits(r: WebGPURenderer) -> u64 {
-    (if r.outputColorSpace == LinearSRGBColorSpace { V_LINEAR } else { 0 }) | (if r.samples >= 4 { V_MULTISAMPLE } else { 0 })
+    (if r.linear() { V_LINEAR } else { 0 }) | (if r.wide() { V_MULTISAMPLE } else { 0 })
         | (if r.stencil { V_STENCIL } else { 0 }) | (if r.depth || r.stencil { 0 } else { V_FLAT })
 }
 priv fn WebGPURenderer.openTargets(mut r: WebGPURenderer, size: [u32; 2]) {
@@ -226,7 +248,7 @@ priv fn WebGPURenderer.openTargets(mut r: WebGPURenderer, size: [u32; 2]) {
     r.dropTargets()
     r.held.targetFor = now
     // The GPU has 1 or 4 samples, as in r188 getSampleCount.
-    let samples: u32 = if r.samples >= 4 { 4 } else { 1 }
+    let samples: u32 = if r.wide() { 4 } else { 1 }
     if bits & V_FLAT == 0 {
         r.held.depthTexture = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: depthFormat(bits), usage: gpu.TextureUsage.RENDER_ATTACHMENT)
         r.held.depthView = r.held.depthTexture.createView()
@@ -250,11 +272,11 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
         return into
     }
     r.openTargets(size)
-    let linear = r.outputColorSpace == LinearSRGBColorSpace
+    let linear = r.linear()
     if !r.alpha { clear[3] = 1.0 }
     if clear[3] != 1.0 { for i: u64 in 0..3 { clear[i] = if linear { clear[i]*clear[3] } else { premultiplied(clear[i], clear[3]) } } }
     let screen = if linear { gpu.canvasView() } else { gpu.canvasSRGBView() }
-    let many = r.samples >= 4
+    let many = r.wide()
     let picture = if many { gpu.Texture {} } else { r.held.colorTexture }
     let owner = r.own()
     cacheRef().edit { c => c.owner = owner; c.shown = picture; c.shownSize = size }
@@ -269,8 +291,24 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
 }
 
 pub fn WebGPURenderer.clear(mut r: WebGPURenderer, color: bool = true, depth: bool = true, stencil: bool = true) {
+    if r.shading { return }
+    if r.staged() {
+        let into = r.into
+        let t = r.frameBuffer()
+        r.into = .Some(t)
+        r.clear(color, depth, stencil)
+        r.into = into
+        r.renderOutput(t)
+        return
+    }
+    let into = r.into
+    if into is .None { r.into = r.outputTarget }
+    r.clearTarget(color, depth, stencil)
+    r.into = into
+}
+priv fn WebGPURenderer.clearTarget(mut r: WebGPURenderer, color: bool, depth: bool, stencil: bool) {
     let size = r.area()
-    if size[0] == 0 || size[1] == 0 || r.shading { return }
+    if size[0] == 0 || size[1] == 0 { return }
     let target = r.target(size, [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha], color, depth, stencil)
     cacheRef().edit { c => c.beginTarget(target) }
     gpu.endPass()
@@ -304,6 +342,26 @@ pub fn WebGPURenderer.compileAsync(mut r: WebGPURenderer, scene: Object3D, camer
 priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     // r188 draws a call in a shadow callback into the shadow map, so it shows in no picture.
     if r.shading { return }
+    let quad = scene.isQuadMesh()
+    let into = r.into
+    if !quad && r.staged() {
+        let t = r.frameBuffer()
+        r.into = .Some(t)
+        drawInto(mut r, scene, camera, lights, draw)
+        r.into = into
+        if draw { r.renderOutput(t) }
+        return
+    }
+    if into is .None {
+        r.into = r.outputTarget
+        if !quad && r.into is .None { r.quadsOnly = false }
+    }
+    drawInto(mut r, scene, camera, lights, draw)
+    r.into = into
+}
+priv fn drawInto(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
+    setupFeeds(mut r)
+    if r.into is .Some(target) { sizeScreens(target) }
     openWalk()
     cacheRef().edit { c => if c.depth == 0 { c.shareShadows(); c.outer += 1 }; c.depth += 1 }
     let before = r.viewing
@@ -409,8 +467,6 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     if !depthMapped(camera) { for col: u64 in 0..4 { projection.elements[col*4+2] = (projection.elements[col*4+2]+projection.elements[col*4+3])*0.5 } }
     let reversed = camera.reversedDepth()
     let view = camera.matrixWorldInverse().get()
-    let inverse = projection
-    let _ = inverse.invert()
     let clip = Matrix4.new()
     clip.multiplyMatrices(projection, view)
     let e = camera.matrixWorld().get().elements
@@ -424,8 +480,6 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         c.calls += 1
         call = c.calls
         f.call = call
-        tsl.cameraProjectionMatrixInverse().setValue(inverse)
-        tsl.cameraWorldMatrix().setValue(camera.matrixWorld().get())
         c.refresh()
         f.viewport = [r.canvas.width, r.canvas.height]
         f.collect(mut c, scene, camera)
@@ -489,7 +543,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
             for i: u64 in 0..f.late.len() {
                 let d = f.late[i]
                 let fresh = f.runs.len() == start
-                f.addRun(c, Draw { batch: d.batch, row: f.items[d.item.to_u64()].index, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, d.range, fresh)
+                f.addRun(c, Draw { batch: d.batch, row: f.items[d.item.to_u64()].index, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, d.range, fresh, d.half)
             }
         }
         f.ends.push(f.runs.len())
@@ -512,6 +566,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     let size = r.area()
     let visible = size[0] != 0 && size[1] != 0
     let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 })
+    runFeeds(mut r, f, state)
     let clear = [r.canvas.back.r, r.canvas.back.g, r.canvas.back.b, r.canvas.backAlpha]
     let force = false
     if hasState(scene, SCENE) && scene.background() is .Some(color) { clear = [color.r(), color.g(), color.b(), 1.0]; force = true }
@@ -526,6 +581,14 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.info.render.frameCalls += 1+layers
 
     cacheRef().edit { c =>
+        let inverse = projection
+        let _ = inverse.invert()
+        tsl.cameraProjectionMatrixInverse().setValue(inverse)
+        tsl.cameraWorldMatrix().setValue(camera.matrixWorld().get())
+        tsl.cameraNear().setValue(camera.near())
+        tsl.cameraFar().setValue(camera.far())
+        tsl.toneMappingExposure().setValue(r.toneMappingExposure)
+        tsl.outputMode().setValue(vector4(r.context.toneMapping.to_f64(), if r.context.srgb { 1.0 } else { 0.0 }, if r.context.dithering { 1.0 } else { 0.0 }, if r.reversedDepthBuffer { 1.0 } else { 0.0 }))
         c.checkMaterials()
         c.uploadPool()
         f.syncRows(mut c)
@@ -552,6 +615,9 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
             if f.tested != 0 { c.turn = [c.openSight(camera, r.nested, f.call), f.call] }
             let from = 0u64
             let last = f.lights.passes.len()
+            let start = if last == 0 { 0 } else { f.ends[last-1] }
+            let copies: Vec<ScreenCopy> = []
+            if r.into is .Some(t) { copies = c.findCopies(f, start, f.ends[last], state, t, r.level) }
             for i: u64 in 0..last+1 {
                 let end = f.ends[i]
                 if i < last { c.setPassNodes(f.lights.views[f.lights.passes[i].view].clip, Matrix4.new(), position) } else { c.setPassNodes(projection, view, position) }
@@ -559,7 +625,13 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
                 from = end
             }
             c.drawShadows(f, rows)
-            c.drawPass(f, if last == 0 { 0 } else { f.ends[last-1] }, f.ends[last], rows, target, f.tested != 0)
+            for copy in copies {
+                c.drawPass(f, start, copy.run, rows, target, f.tested != 0)
+                if r.into is .Some(t) { c.copyScreen(copy.screen, t, r.level) }
+                start = copy.run
+                target.keep = 7
+            }
+            c.drawPass(f, start, f.ends[last], rows, target, f.tested != 0)
             if r.into is .Some(t) { t.finish() }
         } else { c.forgetShadows(f) }
     }

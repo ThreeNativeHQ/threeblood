@@ -39,6 +39,13 @@ priv const LOOK_ROUGH_DIFFUSE: u32 = 131072
 priv const LOOK_UNLIT: u32 = 262144
 // PointsMaterial, which gives a sprite or a mesh a size in pixels.
 priv const LOOK_POINTS: u32 = 524288
+// MeshPhysicalMaterial that shows the picture behind it, and one that splits the colors.
+priv const LOOK_TRANSMISSION: u32 = 1048576
+priv const LOOK_DISPERSION: u32 = 2097152
+// The runs of a draw: both sides one after the other, or only the back or the front.
+priv const BOTH_HALVES: u32 = 0
+priv const BACK_HALF: u32 = 1
+priv const FRONT_HALF: u32 = 2
 
 @derive(std.Default) struct Look {
     model: u32 = 0
@@ -74,6 +81,8 @@ priv fn modelOf(material: Material) -> u32 {
 }
 // A layer is on when its amount is above zero or a node gives the amount.
 priv fn layered(material: Material, amount: f64, node: u32) -> bool { amount > 0.0 || matNode(material, node) != tsl.NONE }
+// r188 RenderList.push: these go to the transparent list, because they read the picture behind them.
+priv fn seesThrough(material: Material) -> bool { material.transmission() > 0.0 || matNode(material, N_TRANSMISSION) != tsl.NONE || matNode(material, N_BACKDROP) != tsl.NONE }
 priv fn lookOf(material: Material, mirrored: bool) -> Look {
     let look = Look { model: modelOf(material), side: material.side(), blending: material.blending(), depthFunc: material.depthFunc() }
     // ponytail: the environment map waits for cube textures in the shader builder, see PRD-022.
@@ -108,7 +117,8 @@ priv fn lookOf(material: Material, mirrored: bool) -> Look {
     if look.model == L_PHYSICAL && (matKindOf(material) == K_MESH_PHYSICAL_MATERIAL || matKindOf(material) == K_MESH_PHYSICAL_NODE_MATERIAL) {
         look.flags |= LOOK_PHYSICAL | (if layered(material, material.clearcoat(), N_CLEARCOAT) { LOOK_CLEARCOAT } else { 0 }) | (if layered(material, material.sheen(), N_SHEEN) { LOOK_SHEEN } else { 0 })
             | (if layered(material, material.iridescence(), N_IRIDESCENCE) { LOOK_IRIDESCENCE } else { 0 }) | (if layered(material, material.anisotropy(), N_ANISOTROPY) { LOOK_ANISOTROPY } else { 0 })
-            | (if layered(material, material.retroreflectivity(), N_RETROREFLECTIVITY) { LOOK_RETRO } else { 0 }) | (if layered(material, material.diffuseRoughness(), N_DIFFUSE_ROUGHNESS) { LOOK_ROUGH_DIFFUSE } else { 0 })
+            | (if layered(material, material.retroreflectivity(), N_RETROREFLECTIVITY) { LOOK_RETRO } else { 0 }) | (if layered(material, material.transmission(), N_TRANSMISSION) { LOOK_TRANSMISSION | (if layered(material, material.dispersion(), N_DISPERSION) { LOOK_DISPERSION } else { 0 }) | (if look.side == DoubleSide && !material.forceSinglePass() { LOOK_TWO_PASS } else { 0 }) } else { 0 })
+            | (if layered(material, material.diffuseRoughness(), N_DIFFUSE_ROUGHNESS) { LOOK_ROUGH_DIFFUSE } else { 0 })
     }
     // Without the empty places at the end.
     let nodes = matNodes(material)

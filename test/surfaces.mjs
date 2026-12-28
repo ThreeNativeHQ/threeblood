@@ -12,7 +12,8 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
   'fragmentNode', 'outputNode', 'texture nodes', 'vertex colors with alpha', 'sprite map', '', 'instanced map', 'phong values change', 'uv1 and texture matrix', 'texture matrix', 'shadow with alphaTest', 'maskNode', 'map and fog',
   'vertexNode', 'object space normalMap', 'tangents', 'another map', 'map goes away', 'mirrored', 'mirrored back side with shadow',
   'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
-  'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode']
+  'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode',
+  'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen']
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -144,6 +145,10 @@ async function compare(kind) {
     70: () => nodes('MeshStandardNodeMaterial', () => ({ lights: false, colorNode: T.vec3(T.uv(), 0.3), emissiveNode: T.vec3(0.1, 0, 0.1) })),
     71: () => nodes('MeshStandardNodeMaterial', () => ({ aoNode: T.uv().x, lightMapNode: T.vec3(T.uv(), 0.3), opacityNode: T.uv().y, alphaTestNode: T.float(0.3) })),
     72: () => nodes('MeshStandardNodeMaterial', () => ({ geometryNode: T.Fn(() => { T.positionLocal.addAssign(T.vec3(0.3, 0.2, 0)) })() })),
+    78: () => physical({ transmission: 1, roughness: 0.25, thickness: 0.6 }), 79: () => physical({ transmission: 0.9, roughness: 0.1, ior: 1.3, thickness: 1.5, attenuationColor: 0xff8040, attenuationDistance: 0.8, transmissionMap: t(1), thicknessMap: t(3) }),
+    80: () => physical({ transmission: 1, roughness: 0, thickness: 1, dispersion: 6, ior: 1.7 }), 81: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: DoubleSide }),
+    82: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: THREE.BackSide }), 84: () => physical({ color: 0xc0d0ff, transmission: 0.7, roughness: 0.3, thickness: 0.5, metalness: 0.3, transparent: true, opacity: 0.6, sheen: 0.5, sheenColor: 0xff8080 }),
+    83: () => nodes('MeshPhysicalNodeMaterial', () => ({ transmissionNode: T.uv().x, thicknessNode: T.uv().y, attenuationDistanceNode: T.float(0.5), attenuationColorNode: T.vec3(0.4, 0.9, 0.6), dispersionNode: T.float(4), roughnessNode: T.float(0.15) })),
     76: () => nodes('MeshPhongNodeMaterial', () => ({ specularNode: T.vec3(T.uv(), 0.8), shininessNode: T.uv().x.mul(60).add(5), emissiveNode: T.vec3(0, 0.1, 0) })),
     77: () => nodes('MeshStandardNodeMaterial', () => ({ alphaTest: 0.5, castShadowNode: T.vec4(0, 0, 0, T.uv().x) })),
     75: () => nodes('MeshStandardNodeMaterial', () => {
@@ -217,6 +222,12 @@ async function compare(kind) {
       floor.receiveShadow = true
       scene.add(floor)
     }
+    if (kind >= 78) {
+      const wall = new Mesh(new THREE.PlaneGeometry(7, 5), basic({ map: t(5) }))
+      wall.position.z = -2
+      scene.add(wall)
+    }
+    if (kind === 81) for (const node of list) node.position.x *= 0.5
     if (kind === 19) { const front = new Mesh(new THREE.PlaneGeometry(2, 1), basic({ color: 0x404040 })); front.position.z = 1.5; scene.add(front) }
     if (kind === 46) scene.fog = new THREE.Fog(0x4080c0, 3, 7)
     renderer.setClearColor(0x204060, 1)

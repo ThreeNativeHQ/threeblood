@@ -26,7 +26,7 @@ priv const I_HOOKS: u32 = 64
 // One draw of a pass: an item, and what the sort needs.
 @derive(Copy) priv struct Draw { batch: u32, row: u32, tie: u32, groupOrder: f64, renderOrder: f64, z: f64 }
 // A draw of a frame with render callbacks: its place in items, and the material of the mesh before the callbacks.
-@derive(Copy) priv struct Late { item: u32, material: Material, batch: u32 = 0, range: [u32; 2] = [0, 0] }
+@derive(Copy) priv struct Late { item: u32, material: Material, batch: u32 = 0, range: [u32; 2] = [0, 0], half: u32 = 0 }
 // A caster between its callbacks for one shadow camera. Its world matrix is in Frame.worlds.
 @derive(Copy) priv struct Shade { view: u64, batch: u32, range: [u32; 2], info: [u32; 4] }
 // One GPU draw: rows start to start+count of the order buffer, and the first index and the count of indices.
@@ -171,7 +171,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     // r188 WebGPU rejects LineLoop; it stays pickable but draws nothing.
     if state & LINE != 0 && get64(page+PART+i*8) == 2 { return }
     // r188 sorts with the material of the mesh and draws with the override.
-    let transparent = material.transparent()
+    let transparent = material.transparent() || c.keeps && seesThrough(material)
     // renderer.opaque and renderer.transparent do not change the shadow maps.
     let casts = state & (if !f.lights.casts { 0 } else if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0
     let drawn = f.rules.parts & (if transparent { 2 } else { 1 }) != 0
@@ -265,7 +265,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
     // r188 blends an override with its opacity, also when both materials are opaque.
     let blended = material.transparent()
-    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 }
+    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     // The stamp grows with each change that can give the material another look.
@@ -383,13 +383,18 @@ priv fn byOrder(a: Draw, b: Draw) -> Ordering {
     if a.z != b.z { return if a.z > b.z { Ordering.Less } else { Ordering.Greater } }
     if a.tie < b.tie { Ordering.Less } else if a.tie > b.tie { Ordering.Greater } else { Ordering.Equal }
 }
-fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool) {
+fn GpuCache.showsBack(c: GpuCache, batch: u32) -> bool {
+    let look = c.batches[batch.to_u64()].key.look.to_u64()
+    look != 0 && c.looks[look].flags & (LOOK_TWO_PASS | LOOK_TRANSMISSION) == LOOK_TWO_PASS | LOOK_TRANSMISSION
+}
+fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool, half: u32 = BOTH_HALVES) {
     if range[1] == 0 { return }
     let last = f.runs.len()
     let look = c.batches[d.batch.to_u64()].key.look
     if look != 0 && c.halves[look.to_u64()][0] != 0 {
-        for half in c.halves[look.to_u64()] {
-            f.runs.push(Run { batch: d.batch, start: f.order.len().to_u32(), count: 1, range, look: half })
+        for k: u64 in 0..2 {
+            if half != BOTH_HALVES && half.to_u64() != k+1 { continue }
+            f.runs.push(Run { batch: d.batch, start: f.order.len().to_u32(), count: 1, range, look: c.halves[look.to_u64()][k] })
             f.order.push(d.row)
         }
         return
@@ -437,12 +442,16 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
         if exact {
             if custom is .Some(method) { list = f.sortWith(list, method, reversed != (part == 0), true) }
             else if f.rules.sorts && list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
-            for d in list { f.late.push(Late { item: d.row, material: nodeAt(f.items[d.row.to_u64()].index).material() }) }
+            if part == 1 && c.keeps { for d in list { if c.showsBack(f.items[d.row.to_u64()].batch) { f.late.push(Late { item: d.row, material: nodeAt(f.items[d.row.to_u64()].index).material(), half: BACK_HALF }) } } }
+            for d in list { f.late.push(Late { item: d.row, material: nodeAt(f.items[d.row.to_u64()].index).material(), half: if part == 1 && c.keeps && c.showsBack(f.items[d.row.to_u64()].batch) { FRONT_HALF } else { BOTH_HALVES } }) }
         } else if deep || f.ordered && f.rules.sorts || !f.rules.sorts && !shadow {
             // The sort is stable, so equal meshes keep the scene order. Without a sort all meshes keep it.
             if custom is .Some(method) { list = f.sortWith(list, method, reversed != (part == 0), false) }
             else if f.rules.sorts && list.len() > 1 { std.slice.sort_by(mut list, byOrder) }
-            for d in list { let fresh = f.runs.len() == first; f.addRun(c, d, c.range(d.batch), fresh) }
+            // r188 draws the back of all transmissive meshes with two sides before the first transparent mesh.
+            let backs = part == 1 && c.keeps && !shadow
+            if backs { for d in list { if c.showsBack(d.batch) { let fresh = f.runs.len() == first; f.addRun(c, d, c.range(d.batch), fresh, BACK_HALF) } } }
+            for d in list { let fresh = f.runs.len() == first; f.addRun(c, d, c.range(d.batch), fresh, if backs && c.showsBack(d.batch) { FRONT_HALF } else { BOTH_HALVES }) }
         } else if list.len() > 0 {
             f.counts.clear()
             for _i: u64 in 0..c.batches.len()+1 { f.counts.push(0) }

@@ -90,6 +90,10 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64) -> tsl.Node {
             lit.roughness = tsl.roughness()
             lit.metalness = tsl.metalness()
             if look.flags & LOOK_PHYSICAL != 0 { physicalLayers(look, normal, mut lit) }
+            if look.flags & LOOK_TRANSMISSION != 0 {
+                transmitted(look, mut lit)
+                diffuse.assign(alphaOf(diffuse, diffuse.w().mul(tsl.mix(1f64, lit.backdrop.w(), lit.backdropAlpha))))
+            }
         }
         if model == L_PHONG {
             tsl.shininess().assign(look.own(N_SHININESS, scene.materialShininess()).toFloat().max(0.0001f64))
@@ -164,6 +168,64 @@ priv fn physicalLayers(look: Look, normal: tsl.Node, mut lit: Lit) {
         tsl.anisotropyT().assign(t.mul(way.x()).add(b.mul(way.y())))
         let _ = tsl.anisotropyB().assign(b.mul(way.x()).sub(t.mul(way.y())))
     }
+}
+// ---------- transmission (r188 PhysicalLightingModel.js) ----------
+// r188 getVolumeTransmissionRay. The thickness is in the space of the object.
+priv fn refractedRay(normal: tsl.Node, view: tsl.Node, ior: tsl.Node) -> tsl.Node {
+    tsl.normalize(tsl.refract(view.mul(-1f64), tsl.normalize(normal), tsl.div(1f64, ior))).mul(scene.modelScale().mul(tsl.thickness()))
+}
+// The picture where the ray leaves the object. A rough surface reads a smaller mip level.
+priv fn pictureBehind(look: Look, from: tsl.Node, ray: tsl.Node, roughness: tsl.Node, ior: tsl.Node) -> tsl.Node {
+    let clip = tsl.cameraProjectionMatrix.mul(tsl.cameraViewMatrix.mul(tsl.vec4(from.add(ray), tsl.float(1f64)))).toVar()
+    let at = clip.xy().div(clip.w()).add(1f64).div(2f64).toVar()
+    let picture = if look.side == BackSide { tsl.viewportBackSide() } else { tsl.viewportOpaqueMipTexture() }
+    let level = tsl.log2(tsl.screenSize().x()).mul(roughness.mul(ior.mul(2f64).sub(2f64).clamp()))
+    tsl.textureBicubicLevel(picture.sample(tsl.vec2(at.x(), oneMinus(at.y()))), level)
+}
+// r188 volumeAttenuation.
+priv fn attenuated(distance: tsl.Node) -> tsl.Node {
+    let far = tsl.attenuationDistance()
+    let rate = tsl.math("log", tsl.FLOATS, 0, tsl.attenuationColor()).div(far)
+    far.notEqual(0f64).select(tsl.math("exp", tsl.FLOATS, 0, rate.mul(distance)), tsl.vec3(1f64))
+}
+// r188 getIBLVolumeRefraction. The result takes the place of the diffuse light.
+priv fn transmitted(look: Look, mut lit: Lit) {
+    tsl.transmission().assign(look.own(N_TRANSMISSION, scene.materialTransmission()).toFloat())
+    tsl.thickness().assign(look.own(N_THICKNESS, scene.materialThickness()).toFloat())
+    tsl.attenuationDistance().assign(look.own(N_ATTENUATION_DISTANCE, scene.materialAttenuationDistance()).toFloat())
+    tsl.attenuationColor().assign(look.own(N_ATTENUATION_COLOR, scene.materialAttenuationColor()).toVec3())
+    let position = tsl.positionWorld.toVar()
+    let view = tsl.normalize(tsl.cameraPosition.sub(position)).toVar()
+    let normal = toWorld(lit.normal).toVar()
+    let roughness = realRoughness(lit.roughness, dpdx(lit.smooth).abs().max(dpdy(lit.smooth).abs()).toVar()).toVar()
+    let matte = lit.color.mul(oneMinus(lit.metalness)).toVar()
+    let specular = tsl.mix(lit.f0, lit.color, lit.metalness)
+    let ior = tsl.ior()
+    let behind = tsl.vec4(0f64).toVar()
+    let passed = tsl.vec3(0f64).toVar()
+    if look.flags & LOOK_DISPERSION != 0 {
+        tsl.dispersion().assign(look.own(N_DISPERSION, scene.materialDispersion()).toFloat())
+        let half = ior.sub(1f64).mul(tsl.dispersion().mul(0.025f64)).toVar()
+        let parts: Vec<[tsl.Node; 3]> = []
+        for i: u64 in 0..3 {
+            let own = ior.add(half.mul(i.to_f64()-1.0)).toVar()
+            let ray = refractedRay(normal, view, own).toVar()
+            let seen = pictureBehind(look, position, ray, roughness, own).toVar()
+            let light = matte.mul(attenuated(length3(ray))).toVar()
+            parts.push(if i == 0 { [seen.x(), light.x(), seen.w()] } else if i == 1 { [seen.y(), light.y(), seen.w()] } else { [seen.z(), light.z(), seen.w()] })
+        }
+        behind.assign(tsl.vec4(parts[0][0], parts[1][0], parts[2][0], parts[0][2].add(parts[1][2]).add(parts[2][2]).div(3f64)))
+        passed.assign(tsl.vec3(parts[0][1], parts[1][1], parts[2][1]))
+    } else {
+        let ray = refractedRay(normal, view, ior).toVar()
+        behind.assign(pictureBehind(look, position, ray, roughness, ior))
+        passed.assign(matte.mul(attenuated(length3(ray))))
+    }
+    let fab = tsl.DFGLUT(tsl.DFGLUTArgs { roughness, dotNV: normal.dot(view).clamp() }).toVar()
+    let mirror = specular.mul(fab.x()).add(lit.f90.mul(fab.y()))
+    let factor = passed.x().add(passed.y()).add(passed.z()).div(3f64)
+    lit.backdrop = tsl.vec4(oneMinus(mirror).mul(passed.mul(behind.xyz())), oneMinus(oneMinus(behind.w()).mul(factor))).toVar()
+    lit.backdropAlpha = tsl.transmission()
 }
 // r188 NodeMaterial.setupOutput, then outputNode.
 priv fn finished(n: ShaderNodes, look: Look, key: u64, color: tsl.Node) -> tsl.Node {

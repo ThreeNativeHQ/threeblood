@@ -208,18 +208,15 @@ priv fn mipPass(format: str) -> MipPass {
     pass
 }
 
-// Runs one render pass for each level and layer of the mip chain into the texture that was just created.
-// `only` names the layers that changed. An empty list means all of them.
-priv fn generateMipmaps(texture: three.gpu.Texture, w: u32, h: u32, depth: u32, levels: u32, format: str, cube: bool, only: Vec<u32>) {
+// The passes that fill the mip levels of a texture, one for each level and layer. `only` names the layers that changed. An
+// empty list means all of them.
+@derive(std.Default) priv struct MipChain { texture: u32 = 0, pipeline: u32 = 0, views: Vec<three.gpu.TextureView> = [], groups: Vec<three.gpu.BindGroup> = [] }
+priv fn openChain(texture: three.gpu.Texture, layers: u32, levels: u32, format: str, only: Vec<u32>) -> MipChain {
     let pass = mipPass(format)
     let layout = three.gpu.BindGroupLayout { id: pass.layout }
-    let pipeline = three.gpu.Pipeline { id: pass.pipeline }
     let sampler = three.gpu.Sampler { id: pass.sampler }
-    let views: Vec<three.gpu.TextureView> = Vec.new()
-    let groups: Vec<three.gpu.BindGroup> = Vec.new()
-    let layers = if cube { 6u32 } else { depth }
-    let level: u32 = 1
-    while level < levels {
+    let chain = MipChain { texture: texture.id, pipeline: pass.pipeline }
+    for level: u32 in 1..levels {
         for layer: u32 in 0..layers {
             if only.len() > 0 && !only.contains(layer) { continue }
             let source = texture.createView(three.gpu.TextureViewDescriptor {
@@ -228,23 +225,34 @@ priv fn generateMipmaps(texture: three.gpu.Texture, w: u32, h: u32, depth: u32, 
             let destination = texture.createView(three.gpu.TextureViewDescriptor {
                 baseMipLevel: level, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1, dimension: "2d"
             })
-            let group = three.gpu.createBindGroup(layout, [
+            chain.views.push(source)
+            chain.views.push(destination)
+            chain.groups.push(three.gpu.createBindGroup(layout, [
                 three.gpu.BindGroupEntry { binding: 0, resource: sampler.id },
                 three.gpu.BindGroupEntry { binding: 1, resource: source.id },
-            ])
-            views.push(source)
-            views.push(destination)
-            groups.push(group)
-            three.gpu.beginRenderPass([three.gpu.ColorAttachment { view: destination, loadOp: "clear", storeOp: "store" }])
-            three.gpu.setPipeline(pipeline)
-            three.gpu.setBindGroup(0, group)
-            three.gpu.draw(3)
-            three.gpu.endPass()
+            ]))
         }
-        level += 1u32
     }
-    for view in views { view.destroy() }
-    for group in groups { group.destroy() }
+    chain
+}
+priv fn runChain(chain: MipChain) {
+    for i: u64 in 0..chain.groups.len() {
+        three.gpu.beginRenderPass([three.gpu.ColorAttachment { view: chain.views[i*2+1], loadOp: "clear", storeOp: "store" }])
+        three.gpu.setPipeline(three.gpu.Pipeline { id: chain.pipeline })
+        three.gpu.setBindGroup(0, chain.groups[i])
+        three.gpu.draw(3)
+        three.gpu.endPass()
+    }
+}
+priv fn dropChain(chain: MipChain) {
+    for view in chain.views { view.destroy() }
+    for group in chain.groups { group.destroy() }
+}
+priv fn generateMipmaps(texture: three.gpu.Texture, w: u32, h: u32, depth: u32, levels: u32, format: str, cube: bool, only: Vec<u32>) {
+    let _ = w+h
+    let chain = openChain(texture, if cube { 6 } else { depth }, levels, format, only)
+    runChain(chain)
+    dropChain(chain)
 }
 
 // Copies the image into a fresh staged block with padded rows, ready for writeTexture. It flips the rows and multiplies

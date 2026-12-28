@@ -22,7 +22,7 @@ priv const TARGET_3D: u32 = 1
 // texture that resolves to it.
 priv struct TargetView { face: u32, level: u32, colors: Vec<[u32; 2]>, depth: u32 }
 // The depth textures that the engine makes, by mipmap level.
-@derive(Copy) priv struct TargetDepth { level: u32, view: u32 }
+@derive(Copy) priv struct TargetDepth { level: u32, view: u32, texture: u32 = 0 }
 @derive(std.Default) priv struct TargetGpu {
     views: Vec<TargetView> = []
     depths: Vec<TargetDepth> = []
@@ -61,6 +61,7 @@ priv struct TargetData {
     multiview: bool = false
     useArrayDepthTexture: bool = false
     gpu: TargetGpu = TargetGpu {}
+    spare: TargetGpu = TargetGpu {}
 }
 @inline(always) priv fn targetData(t: RenderTarget) -> std.web.Ref<TargetData> { std.web.Ref.from_id<TargetData>(t.id) }
 
@@ -86,7 +87,7 @@ priv fn openTarget(kind: u32, width: u32, height: u32, depth: u32, options: Rend
     t.setDepthTexture(o.depthTexture)
     t
 }
-priv fn RenderTarget.adopt(t: RenderTarget, texture: Texture) {
+fn RenderTarget.adopt(t: RenderTarget, texture: Texture) {
     texture.setIsRenderTargetTexture(true)
     texture.setRenderTarget(.Some(t))
 }
@@ -240,7 +241,12 @@ pub fn RenderTarget.dispose(t: RenderTarget) {
     for texture in t.textures() { dropTextureGpu(texture) }
     if t.depthTexture() is .Some(depth) { dropTextureGpu(depth) }
 }
-priv fn RenderTarget.dropViews(t: RenderTarget) {
+priv fn RenderTarget.dropViews(t: RenderTarget, all: bool = true) {
+    if all {
+        targetData(t).edit { d => std.mem.swap(mut d.gpu, mut d.spare) }
+        t.dropViews(false)
+        targetData(t).edit { d => std.mem.swap(mut d.gpu, mut d.spare) }
+    }
     let old = targetData(t).edit { d => { let old = std.mem.take(mut d.gpu); old } }
     for view in old.ownViews { view.destroy() }
     for texture in old.ownTextures { texture.destroy() }
@@ -278,7 +284,7 @@ fn RenderTarget.bits(t: RenderTarget, mut c: GpuCache, mrt: Option<MRTNode>) -> 
     }
     known | (if t.many() { V_MULTISAMPLE } else { 0 }) | (if t.stencilBuffer() && t.depthBuffer() { V_STENCIL } else { 0 }) | (if t.depthBuffer() { 0 } else { V_FLAT })
 }
-priv fn RenderTarget.depthName(t: RenderTarget) -> str {
+fn RenderTarget.depthName(t: RenderTarget) -> str {
     if !t.depthBuffer() { return "" }
     if t.depthTexture() is .Some(own) { return ownFormat(own) }
     if t.stencilBuffer() { "depth24plus-stencil8" } else { "depth24plus" }
@@ -301,9 +307,13 @@ fn RenderTarget.open(t: RenderTarget, mut c: GpuCache, face: u32, level: u32, mr
     for texture in textures { now.push(texture.upload().id) }
     if user is .Some(own) { now.push(own.upload().id) }
     if (targetData(t).edit { d => d.gpu.made != now }) {
-        t.dropViews()
-        // New textures have no depth.
-        targetData(t).edit { d => d.gpu.made = now.clone(); d.gpu.samples = samples; d.gpu.drawn = false }
+        // A pass with a history gives the target its textures in turns, so the views before these ones stay.
+        targetData(t).edit { d => std.mem.swap(mut d.gpu, mut d.spare) }
+        if (targetData(t).edit { d => d.gpu.made != now }) {
+            t.dropViews(false)
+            // New textures have no depth.
+            targetData(t).edit { d => d.gpu.made = now.clone(); d.gpu.samples = samples; d.gpu.drawn = false }
+        }
     }
     let output = t.bits(mut c, mrt) >> V_OUTPUT << V_OUTPUT
     let volume = t.isRenderTarget3D()
@@ -330,11 +340,11 @@ fn RenderTarget.open(t: RenderTarget, mut c: GpuCache, face: u32, level: u32, mr
             } else {
                 for k in d.gpu.depths { if k.level == level { view.depth = k.view } }
                 if view.depth == 0 {
-                    let deep = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: c.outputs[(output >> V_OUTPUT)-1].depth.clone(), usage: gpu.TextureUsage.RENDER_ATTACHMENT)
+                    let deep = gpu.createTexture(width: size[0], height: size[1], sampleCount: samples, format: c.outputs[(output >> V_OUTPUT)-1].depth.clone(), usage: gpu.TextureUsage.RENDER_ATTACHMENT | gpu.TextureUsage.COPY_SRC)
                     let whole = deep.createView()
                     d.gpu.ownTextures.push(deep)
                     d.gpu.ownViews.push(whole)
-                    d.gpu.depths.push(TargetDepth { level, view: whole.id })
+                    d.gpu.depths.push(TargetDepth { level, view: whole.id, texture: deep.id })
                     view.depth = whole.id
                 }
             }
@@ -376,8 +386,6 @@ pub fn WebGPURenderer.setRenderTarget(mut r: WebGPURenderer, renderTarget: Optio
 pub fn WebGPURenderer.getRenderTarget(r: WebGPURenderer) -> Option<RenderTarget> { r.into }
 pub fn WebGPURenderer.getActiveCubeFace(r: WebGPURenderer) -> u32 { r.face }
 pub fn WebGPURenderer.getActiveMipmapLevel(r: WebGPURenderer) -> u32 { r.level }
-pub fn WebGPURenderer.isOutputTarget(r: WebGPURenderer) -> bool { r.into is .None }
-pub fn WebGPURenderer.currentColorSpace(r: WebGPURenderer) -> str { if r.isOutputTarget() { r.outputColorSpace.clone() } else { LinearSRGBColorSpace.clone() } }
 // Makes the GPU textures of a target before its first pass.
 pub fn WebGPURenderer.initRenderTarget(mut r: WebGPURenderer, renderTarget: RenderTarget) {
     let owner = r.own()

@@ -79,10 +79,12 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
   'vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2 bvec3 bvec4 mat2 mat3 mat4 array struct add sub mul div mod dot cross normalize mix ' +
   'sin cos abs max min pow sqrt clamp uv positionLocal positionGeometry positionWorld positionView normalLocal normalGeometry normalView normalWorld ' +
   'modelWorldMatrix modelViewMatrix cameraProjectionMatrix cameraViewMatrix cameraPosition instanceIndex vertexIndex time output nodeObject nodeProxy property').split(' '))
+// An app holds the result of pass() and rtt(), and calls its methods.
+const HELD = new Set(['PassNode', 'RTTNode'])
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
 const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|Line|LineSegments|LineLoop|Points|Sprite|Audio|AudioListener|PositionalAudio|\w+Helper|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
   [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
-  [/^Renderer$/, 'WebGPURenderer'], [/^(Clipping|Bundle)Group$/, 'Object3D'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
+  [/^Renderer$/, 'WebGPURenderer'], [/^((Clipping|Bundle)Group|QuadMesh)$/, 'Object3D'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
 const MOVED = {
   'Object3D.intersectsFrustum': '017', 'Object3D.raycast': '017', 'Object3D.toJSON': '015',
@@ -151,7 +153,7 @@ function inventory(usage) {
       const count = addon ? usage.addons[rel.slice(13).replace('.d.ts', '')] ?? [0, 0] : usage.names[name] ?? [0, 0]
       if (!prd.startsWith('!')) {
         // Node classes are internals of the node graph unless an example uses one by name.
-        if (rel.startsWith('src/nodes/') && ts.isClassDeclaration(decl) && !count[1]) prd = 'later'
+        if (rel.startsWith('src/nodes/') && ts.isClassDeclaration(decl) && !count[1]) prd = HELD.has(name) ? '020' : 'later'
         if (addon && count[1] < 3) prd = 'later'
       }
       if (ts.isClassDeclaration(decl)) {
@@ -172,6 +174,8 @@ function inventory(usage) {
         const g = group(rel.split('/').at(-1).replace('.d.ts', ''), rel, prd, 'functions')
         g.uses = count
         g.members.push(name)
+        ;(g.free ??= new Set).add(name)
+        g.calls[name] = callsOf(symbol, decl)
       } else {
         const constant = rel === 'src/constants.d.ts'
         const isTsl = rel.startsWith('src/nodes/') || (name in tsl && !(name in three))
@@ -180,7 +184,7 @@ function inventory(usage) {
         const g = group(label + (owner === '005' ? ' (core)' : ''), rel, owner, constant ? 'constants' : 'functions')
         g.uses = [Math.max(g.uses?.[0] ?? 0, count[0]), Math.max(g.uses?.[1] ?? 0, count[1])]
         if (name === 'MathUtils') g.members.push(...Object.keys(three.MathUtils))
-        else g.members.push(name)
+        else { g.members.push(name); (g.free ??= new Set).add(name) }
         if (!constant && name !== 'MathUtils') g.calls[name] = callsOf(symbol, decl)
       }
     }
@@ -215,6 +219,8 @@ function blood() {
 const RENAMED = { copy: 'copyFrom', clone: 'duplicate' }
 // The name of the Blood function or field, or undefined.
 function find(g, member, has) {
+  // A function that the file of a class exports, such as bloom() of BloomNode.js.
+  if (g.kind === 'class' && g.free?.has(member)) return has.has(member) ? member : undefined
   if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member].find(n => has.has(n))
   const holders = HOLDER.filter(([p]) => p.test(g.name)).map(([, t]) => t)
   if (member === 'new') return has.has(g.name + '.new') ? g.name + '.new' : has.has(g.name) && !holders.length ? g.name : undefined
@@ -227,7 +233,7 @@ function drift(g, member, has) {
   const name = find(g, member, has), mine = has.get(name)
   if (!wanted.length || !mine) return null
   const method = g.kind !== 'class' && name === g.name + '.' + member
-  const own = method || g.kind === 'class' && member !== 'new' && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine
+  const own = method || g.kind === 'class' && member !== 'new' && !g.free?.has(member) && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine
   const plain = wanted.map(c => c.map(p => p.replace('?', '')))
   if (plain.some(c => c.join() === own.join())) return null
   return `${name}(${own.join(', ')}) is ${wanted.map(c => `(${c.join(', ')})`).join(' or ')} in r188`

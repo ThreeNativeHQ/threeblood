@@ -28,17 +28,28 @@ pub fn cameraViewport() -> tsl.Node {
 }
 
 // ---------- model (r188 ModelNode.js, Object3DNode.js) ----------
-pub fn modelPosition() -> tsl.Node { shared(U_MODEL_POSITION, v3(0.0, 0.0, 0.0), tsl.OBJECT) }
-pub fn modelScale() -> tsl.Node { shared(U_MODEL_SCALE, v3(1.0, 1.0, 1.0), tsl.OBJECT) }
-pub fn modelDirection() -> tsl.Node { shared(U_MODEL_DIRECTION, v3(0.0, 0.0, 1.0), tsl.OBJECT) }
+// r188 has a uniform for each of these. Blood reads the world matrix of the row, so they also work in a batch.
+priv fn axis(index: f64) -> tsl.Node { tsl.modelWorldMatrix.element(index.node().toInt()).xyz() }
+pub fn modelPosition() -> tsl.Node { axis(3.0) }
+pub fn modelScale() -> tsl.Node { tsl.vec3(length(axis(0.0)), length(axis(1.0)), length(axis(2.0))) }
+pub fn modelDirection() -> tsl.Node { axis(2.0).normalize() }
 pub fn modelRadius() -> tsl.Node { shared(U_MODEL_RADIUS, f(0.0), tsl.OBJECT) }
-pub fn modelViewPosition() -> tsl.Node { shared(U_MODEL_VIEW_POSITION, v3(0.0, 0.0, 0.0), tsl.OBJECT) }
-pub fn modelWorldMatrixInverse() -> tsl.Node { shared(U_MODEL_WORLD_INVERSE, m4identity(), tsl.OBJECT) }
+pub fn modelViewPosition() -> tsl.Node { tsl.cameraViewMatrix.mul(tsl.vec4(modelPosition(), n(1.0))).xyz() }
+pub fn modelWorldMatrixInverse() -> tsl.Node {
+    let a = axis(0.0)
+    let b = axis(1.0)
+    let c = axis(2.0)
+    let bc = b.cross(c)
+    let size = a.dot(bc)
+    let rows = [bc.div(size), c.cross(a).div(size), a.cross(b).div(size)]
+    let p = modelPosition()
+    tsl.math("transpose", 0, tsl.SAME, tsl.mat4(tsl.vec4(rows[0], negate(rows[0].dot(p))), tsl.vec4(rows[1], negate(rows[1].dot(p))), tsl.vec4(rows[2], negate(rows[2].dot(p))), tsl.vec4(0f64, n(0.0), n(0.0), n(1.0))))
+}
 // GPU precision: cameraViewMatrix.mul( modelWorldMatrix ), as r188 mediumpModelViewMatrix.
 pub fn mediumpModelViewMatrix() -> tsl.Node { tsl.cameraViewMatrix.mul(tsl.modelWorldMatrix) }
 // CPU precision: the object's modelViewMatrix, which the core's modelViewMatrix uniform holds.
 pub fn highpModelViewMatrix() -> tsl.Node { tsl.modelViewMatrix }
-pub fn highpModelNormalViewMatrix() -> tsl.Node { shared(U_MODEL_NORMAL_VIEW, m3identity(), tsl.OBJECT) }
+pub fn highpModelNormalViewMatrix() -> tsl.Node { tsl.cameraViewMatrix.toMat3().mul(tsl.modelNormalMatrix) }
 
 // ---------- position (r188 Position.js) ----------
 // The clip space position that the vertex stage writes, which a custom Shader.vertex can move.

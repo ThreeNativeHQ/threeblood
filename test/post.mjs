@@ -1,106 +1,281 @@
-// Render targets against r188. Run: node test/post.mjs
+// PRD-020: tone mapping, RenderPipeline, passes and effects against r188 on one adapter, and the same pictures in the native host.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import * as THREE from 'three/webgpu'
+import { join, resolve } from 'node:path'
+import { browser } from './reference/browser.mjs'
 
-const folder = mkdtempSync(join(tmpdir(), 'threeblood-post-'))
+const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with exposure', 'dithering', 'clear alpha', 'viewport and scissor', 'tone mapping with samples',
+  'pass', 'pass with ACES', 'pass with MRT', 'linear depth', 'view z', 'renderOutput() in the graph', 'depthPass', 'resolution scale', 'rtt', 'previous texture', 'pass with samples',
+  'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
+  'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
+  'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region']
+const FRAMES = 4
+const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
-  execFileSync('tools/runtime/build', ['test/post', 'threeblood_post.root', join(folder, 'post.wasm')], { stdio: 'inherit' })
-  const { instance: { exports: wasm } } = await WebAssembly.instantiate(readFileSync(join(folder, 'post.wasm')))
-  wasm.__wasm_call_ctors()
-  const at = wasm.blood_alloc(8192 * 8, 16) >>> 0
-  const count = wasm.targets(at, 8192)
-  const got = [...new Float64Array(wasm.memory.buffer, at, count)]
-
-  const want = [], names = []
-  let part = ''
-  const add = (name, v) => { want.push(typeof v === 'boolean' ? +v : v); names.push(part + ' ' + name) }
-  const picture = (x, owner) => {
-    const image = Array.isArray(x.image) ? x.image[0] : x.image
-    add('image.width', image.width); add('image.height', image.height); add('image.depth', image.depth ?? 0)
-    for (const k of ['mapping', 'wrapS', 'wrapT', 'magFilter', 'minFilter', 'anisotropy', 'format', 'type']) add(k, x[k])
-    add('internalFormat', x.internalFormat !== null); add('colorSpace', x.colorSpace === 'srgb')
-    for (const k of ['generateMipmaps', 'mipmapsAutoUpdate', 'flipY', 'isRenderTargetTexture', 'isArrayTexture', 'isCubeTexture', 'isData3DTexture']) add(k, !!x[k])
-    add('renderTarget', x.renderTarget === owner)
+  const app = join(root, 'app')
+  mkdirSync(app)
+  const source = readFileSync('test/post/main.blood', 'utf8')
+  execFileSync('tools/runtime/build', ['test/post', 'post_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
+  if (!process.env.WEB) {
+    writeFileSync(join(app, 'package.blood'), 'Package {\n    name: "pictures"\n    src: "."\n    entry: "pictures.start"\n    deps: [Dep { name: "threeblood", caps: [] }]\n    caps: []\n}\n')
+    writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export(')).replace('namespace post_test', 'namespace pictures') + `
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openPicture(0) }
+pub fn resize(mut app: App, width: f64, height: f64) { let _ = width+height; app.renderer.setSize(128.0, 96.0) }
+pub fn animate(mut app: App, time: f64) {
+    let kind = (time/1000.0).to_u32()
+    if app.frames == 0 && kind != app.kind { app = openPicture(kind) }
+    step(mut app)
+}
+`)
+    execFileSync('tools/native/build', [app, join(root, 'native')], { stdio: 'inherit', timeout: 600000 })
   }
-  const target = (name, a) => {
-    part = name
-    for (const k of ['width', 'height', 'depth', 'samples']) add(k, a[k])
-    for (const k of ['isRenderTarget', 'isRenderTarget3D', 'isCubeRenderTarget', 'scissorTest', 'depthBuffer', 'stencilBuffer', 'resolveColorBuffer', 'resolveDepthBuffer', 'resolveStencilBuffer',
-      'storeMultisampledColorBuffer', 'storeMultisampledDepthBuffer', 'storeMultisampledStencilBuffer', 'multiview', 'useArrayDepthTexture']) add(k, !!a[k])
-    for (const k of ['viewport', 'scissor']) for (const n of a[k]) add(k, n)
-    add('textures.length', a.textures.length)
-    for (const x of a.textures) picture(x, a)
-    if (a.textures.length) add('texture', a.texture === a.textures[0])
-    if (a.depthTexture) { picture(a.depthTexture, a); add('isDepthTexture', a.depthTexture.isDepthTexture) } else add('depthTexture', -1)
-  }
-  const blend = (name, b) => {
-    part = name
-    for (const k of ['blending', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha']) add(k, b[k] ?? 9999)
-    add('premultiplyAlpha', b.premultiplyAlpha)
-  }
-
-  const plain = new THREE.RenderTarget()
-  target('plain', plain)
-  const full = new THREE.RenderTarget(64, 32, {
-    generateMipmaps: true, internalFormat: 'RGBA8', minFilter: THREE.LinearMipmapLinearFilter, depthBuffer: false, stencilBuffer: true,
-    resolveColorBuffer: false, resolveDepthBuffer: false, resolveStencilBuffer: false,
-    storeMultisampledColorBuffer: false, storeMultisampledDepthBuffer: false, storeMultisampledStencilBuffer: false,
-    depthTexture: new THREE.DepthTexture(64, 32), samples: 4, count: 3, depth: 5, multiview: true, useArrayDepthTexture: true,
-    mapping: THREE.EquirectangularReflectionMapping, wrapS: THREE.RepeatWrapping, wrapT: THREE.MirroredRepeatWrapping,
-    magFilter: THREE.NearestFilter, format: THREE.RedFormat, type: THREE.HalfFloatType, anisotropy: 4,
-    colorSpace: THREE.SRGBColorSpace, flipY: true, mipmapsAutoUpdate: false
+  symlinkSync(resolve('host'), join(root, 'host'))
+  symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
+  await browser(root, async page => {
+    const build = '/node_modules/three/build/three.webgpu.js'
+    await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
+    const failures = [], only = process.env.KIND?.split(',').map(Number)
+    // r188 keeps the reversed depth in the camera of all its quads, so that case is the last one.
+    for (const [kind, name] of [...NAMES.entries()].sort(([a], [b]) => (a === 26) - (b === 26))) {
+      if (only && !only.includes(kind)) continue
+      const { shares, live, made, colors, errors, images } = await page.evaluate(compare, [kind, FRAMES]).catch(error => ({ shares: [0], live: 0, made: 0, colors: 9, errors: [error.message], images: [] }))
+      let native = ''
+      if (!process.env.WEB && images.length) {
+        const out = join(root, 'native', 'out.png')
+        const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+          env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(FRAMES), STRESS_OUT: out } })
+        if (run.status !== 0 || /error/i.test(run.stderr)) failures.push(`${name}: native ${run.stderr.slice(0, 1500) || run.signal}`)
+        else {
+          if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, `${kind}-native.png`), readFileSync(out)) }
+          const share = await page.evaluate(match, [readFileSync(out).toString('base64'), images[0]])
+          native = `  native ${(share * 100).toFixed(2)}%`
+          if (share < 0.995) failures.push(`${name}: native ${share}`)
+        }
+      }
+      console.log(`${String(kind).padStart(2)} ${name.padEnd(30)} ${shares.map(s => (s * 100).toFixed(2) + '%').join(' ')}${native}`)
+      if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); images.forEach((url, i) => writeFileSync(join(process.env.SHOTS, `${kind}-${i ? 'r188' : 'blood'}.png`), Buffer.from(url.split(',')[1], 'base64'))) }
+      if (errors.length) failures.push(`${name}: ${errors.slice(0, 2).join('\n').slice(0, 1500)}`)
+      if (Math.min(...shares) < 0.99) failures.push(`${name}: ${shares.join(' ')}`)
+      // The light is not in the layer of case 22.
+      if (colors < (kind === 22 ? 2 : 8)) failures.push(`${name}: the picture has ${colors} colors`)
+      if (made !== 0) failures.push(`${name}: the last frame makes ${made} GPU objects`)
+      if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
+    }
+    assert.deepEqual(failures, [])
   })
-  target('full', full)
-  full.viewport.set(1, 2, 3, 4); full.scissor.set(5, 6, 7, 8); full.scissorTest = true
-  target('full boxes', full)
-  const twin = full.clone()
-  target('clone', twin)
-  add('own texture', twin.texture !== full.texture); add('own depth', twin.depthTexture !== full.depthTexture)
-  full.setSize(64, 32, 5); target('same size', full)
-  full.setSize(20, 10); target('new size', full)
-  target('clone later', twin)
-  plain.setSize(8, 9, 3); target('plain size', plain)
-  target('copy', plain.copy(full))
+} finally { rmSync(root, { recursive: true, force: true }) }
 
-  const volume = new THREE.RenderTarget3D(7, 6, 5, { format: THREE.RGFormat, wrapR: THREE.RepeatWrapping })
-  target('3D', volume); add('wrapR', volume.texture.wrapR)
-  volume.setSize(3, 4, 2); target('3D size', volume)
-  target('cube', new THREE.CubeRenderTarget(16, { type: THREE.HalfFloatType }))
+// Runs in the page. The share of the pixels of the native picture that are within four levels.
+async function match([png, url]) {
+  const pixels = async source => {
+    const image = new Image()
+    image.src = source
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = 128
+    canvas.height = 96
+    const context = canvas.getContext('2d')
+    context.drawImage(image, 0, 0)
+    return context.getImageData(0, 0, 128, 96).data
+  }
+  const a = await pixels('data:image/png;base64,' + png), b = await pixels(url)
+  // The window shows premultiplied colors.
+  let same = 0
+  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].every(k => Math.abs(a[i + k] - b[i + k] * b[i + 3] / 255) <= 4)) same++
+  return same * 4 / a.length
+}
 
-  const depth = new THREE.DepthTexture(12, 13)
-  const first = new THREE.RenderTarget(12, 13, { depthTexture: depth, count: 0 }), second = new THREE.RenderTarget(12, 13)
-  second.depthTexture = depth
-  target('depth only', first); target('shared depth', second)
-  add('clone keeps the shared depth', second.clone().depthTexture === depth)
-  second.setSize(40, 41); target('shared depth size', second)
-  first.setSize(20, 21); target('depth only size', first)
-  first.depthTexture = null; target('no depth', first); add('depth.renderTarget', depth.renderTarget === null)
+// Runs in the page. The share of the pixels that are within four levels in each frame.
+async function compare([kind, FRAMES]) {
+  const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
+  const effects = Object.assign({}, ...await Promise.all(['display/GaussianBlurNode', 'display/BloomNode', 'display/FXAANode', 'display/hashBlur', 'utils/Raymarching'].map(name => import(`/node_modules/three/examples/jsm/tsl/${name}.js`))))
+  const { executor } = await import('/host/web/gpu/exec.js')
+  const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
+  e.__wasm_call_ctors()
+  const errors = [], out = e.blood_alloc(4096, 16)
+  const adapter = await navigator.gpu.requestAdapter()
+  const device = await adapter.requestDevice({ requiredFeatures: ['float32-filterable'].filter(name => adapter.features.has(name)) })
+  device.onuncapturederror = event => errors.push(event.error.message)
+  let created = 0
+  for (const name of ['createTexture', 'createBuffer', 'createBindGroup', 'createRenderPipeline', 'createShaderModule', 'createSampler']) {
+    const make = device[name]
+    device[name] = function (...args) { created++; return make.apply(this, args) }
+  }
+  const images = []
+  const read = (canvas, keep) => {
+    const copy = document.createElement('canvas')
+    copy.width = 128
+    copy.height = 96
+    const context = copy.getContext('2d', { willReadFrequently: true })
+    context.drawImage(canvas, 0, 0)
+    if (keep) images.push(copy.toDataURL())
+    return context.getImageData(0, 0, 128, 96).data
+  }
+  const canvas = document.createElement('canvas'), pictures = []
+  let records = [], made = 0
+  const exec = executor(device, canvas, e.memory, (code, payload) => records.push([code, payload.length + 2, ...payload]), text => errors.push(text))
+  const app = e.make(kind)
+  for (let i = 0; i < FRAMES; i++) {
+    const before = created
+    if (e.step(app, out, 4096) !== 16) throw Error('The frame does not fit')
+    await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    pictures.push(read(canvas, i === FRAMES - 1))
+    made = created - before
+    await device.queue.onSubmittedWorkDone()
+  }
+  e.finish(app, out, 4096)
+  await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+  const live = exec.live()
+  exec.dispose()
+  device.destroy()
 
-  const set = new THREE.RenderTarget(2, 2)
-  Object.assign(set, { width: 5, height: 6, depth: 7, samples: 4, depthBuffer: false, stencilBuffer: true, resolveColorBuffer: false, resolveDepthBuffer: false, resolveStencilBuffer: false,
-    storeMultisampledColorBuffer: false, storeMultisampledDepthBuffer: false, storeMultisampledStencilBuffer: false, multiview: true, useArrayDepthTexture: true,
-    viewport: new THREE.Vector4(1, 2, 3, 4), scissor: new THREE.Vector4(5, 6, 7, 8) })
-  const empty = () => Object.assign(new THREE.Texture(), { image: { width: 0, height: 0, depth: 0 } })
-  const other = empty()
-  set.texture = other
-  target('set', set)
-  set.textures = [other, empty()]
-  target('set textures', set)
-
-  const b = new THREE.BlendMode()
-  blend('blend', b); blend('additive', new THREE.BlendMode(THREE.AdditiveBlending))
-  Object.assign(b, { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.ZeroFactor, blendEquation: THREE.MaxEquation, blendSrcAlpha: THREE.OneFactor,
-    blendDstAlpha: THREE.ZeroFactor, blendEquationAlpha: THREE.MinEquation, premultiplyAlpha: true })
-  const c = b.clone()
-  b.blending = THREE.NoBlending
-  blend('blend clone', c); blend('blend copy', c.copy(b))
-
-  const bad = want.flatMap((v, i) => got[i] === v ? [] : [`${names[i]}: ${got[i]}, r188 ${v}`])
-  assert.deepEqual(bad.slice(0, 20), [], bad.length + ' values differ')
-  assert.equal(got.length, want.length)
-  console.log(`render targets: ${want.length} values match r188`)
-} finally { rmSync(folder, { recursive: true, force: true }) }
+  const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas'), antialias: [9, 20, 30, 45, 46].includes(kind), reversedDepthBuffer: kind === 26 })
+  await renderer.init()
+  renderer.setSize(128, 96)
+  renderer.setClearColor(0x204060, kind === 7 ? 0.5 : 1)
+  const scene = new THREE.Scene(), camera = kind === 25 ? new THREE.OrthographicCamera(-3, 3, 2.25, -2.25, 0.5, 20) : new THREE.PerspectiveCamera(50, 128 / 96, 0.5, 20)
+  camera.position.set(0, 0.6, 5)
+  const sun = new THREE.DirectionalLight(0xffffff, 6)
+  sun.position.set(2, 3, 4)
+  scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.8))
+  const boxes = [0xff8040, 0x40a0ff, 0x60ff60, 0xffffff].map((color, i) => {
+    const node = new THREE.Mesh(i % 2 ? new THREE.SphereGeometry(0.7, 24, 16) : new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshStandardMaterial({ color, roughness: 0.5 }))
+    node.position.set(i * 1.2 - 1.8, i % 2 * 0.8 - 0.4, i * -0.9)
+    if (i === 2) node.layers.enable(3)
+    scene.add(node)
+    return node
+  })
+  const tone = [THREE.ACESFilmicToneMapping, THREE.ReinhardToneMapping, THREE.CineonToneMapping, THREE.AgXToneMapping, THREE.NeutralToneMapping, THREE.LinearToneMapping]
+  if (kind <= 5) renderer.toneMapping = tone[kind]
+  if ([7, 8, 9, 11, 15, 28, 29].includes(kind)) renderer.toneMapping = tone[0]
+  if (kind === 5) renderer.toneMappingExposure = 0.6
+  if (kind === 6 || kind === 15) renderer.dithering = true
+  if (kind === 8) { renderer.setViewport(10, 6, 90, 70); renderer.setScissor(20, 12, 60, 50); renderer.setScissorTest(true) }
+  let draw = () => renderer.render(scene, camera)
+  if (kind === 24) {
+    const material = new THREE.NodeMaterial()
+    material.fragmentNode = T.vec4(T.uv(), T.screenUV.x, 1)
+    const quad = new THREE.QuadMesh(material)
+    draw = () => quad.render(renderer)
+  } else if (kind >= 40 && kind <= 47) {
+    for (let i = 0; i < 2; i++) {
+      const material = new THREE.MeshBasicNodeMaterial({ transparent: true }), away = T.screenUV.add(T.vec2(0.05, 0.02))
+      if (kind === 40 || kind === 45) material.colorNode = T.viewportTexture(away).rgb.mul(T.vec3(0.6, 1, 0.8))
+      if (kind === 41) material.colorNode = T.viewportMipTexture(away, 2).rgb
+      if (kind === 42) material.colorNode = T.viewportSharedTexture(away).rgb.mul(0.7)
+      if (kind === 43 || kind === 46) material.colorNode = T.vec3(T.viewportLinearDepth.mul(3), T.linearDepth().mul(3), T.depth)
+      if (kind === 44) material.colorNode = T.viewportSharedTexture(T.viewportSafeUV(away)).rgb.mul(T.vec3(1, 0.7, 1))
+      if (kind === 47) material.colorNode = T.viewportOpaqueMipTexture(away).level(1.5).rgb.mul(0.8)
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.6), material)
+      glass.position.set(i - 0.4, i * 0.4 - 0.2, 0.9 - i * 1.6)
+      scene.add(glass)
+    }
+  } else if (kind === 48 || kind === 49) {
+    const map = new THREE.FramebufferTexture(48, 40), wall = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.4), new THREE.MeshBasicMaterial({ map }))
+    // r188 refuses its own copy from the canvas, and after a draw that reads the texture before the first copy: the formats differ.
+    const target = new THREE.RenderTarget(128, 96, { type: THREE.HalfFloatType })
+    wall.position.set(-0.6, 0.6, 1.5)
+    scene.add(wall)
+    draw = () => {
+      wall.visible = false
+      renderer.setRenderTarget(target)
+      renderer.render(scene, camera)
+      renderer.copyFramebufferToTexture(map, kind === 48 ? new THREE.Vector2(30, 20) : new THREE.Vector4(50, 24, 30, 20))
+      renderer.setRenderTarget(null)
+      wall.visible = true
+      renderer.render(scene, camera)
+    }
+  } else if (kind === 39) {
+    const nodes = [T.modelScale.mul(0.4), T.modelPosition.mul(0.3).add(0.5), T.modelDirection.mul(0.5).add(0.5), T.modelWorldMatrixInverse.mul(T.vec4(T.cameraPosition, 1)).xyz.mul(0.1).add(0.5)]
+    boxes.forEach((box, i) => {
+      box.material = new THREE.MeshBasicNodeMaterial()
+      const edge = T.vec3(T.modelViewPosition.z.mul(-0.1), T.cameraNear, T.cameraFar.mul(0.03))
+      box.material.colorNode = T.select(T.positionLocal.y.greaterThan(0.2), edge, T.select(T.positionLocal.y.lessThan(-0.2), T.highpModelNormalViewMatrix.mul(T.normalLocal).abs(), nodes[i]))
+      box.scale.set(1, 0.8 + 0.1 * i, 1.3)
+    })
+  } else if (kind === 36) {
+    const material = new THREE.NodeMaterial(), other = new THREE.Scene()
+    material.side = THREE.BackSide
+    material.fragmentNode = T.Fn(() => {
+      const sum = T.vec3(0).toVar()
+      effects.RaymarchingBox(16, ({ positionRay, stepSize }) => sum.addAssign(positionRay.add(0.5).mul(stepSize)))
+      return T.vec4(sum, 1)
+    })()
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material)
+    box.scale.set(3, 2, 2)
+    box.rotation.y = 0.6
+    other.add(box)
+    draw = () => renderer.render(other, camera)
+  } else if (kind >= 10 && kind !== 28) {
+    const pass = kind === 16 ? T.depthPass(scene, camera) : T.pass(scene, camera), color = pass.getTextureNode()
+    let output = color
+    const gray = node => T.vec4(T.vec3(node), 1)
+    if (kind === 12) { pass.setMRT(T.mrt({ output: T.output, normal: T.normalView })); output = T.select(T.screenUV.x.greaterThan(0.5), T.vec4(pass.getTextureNode('normal').xyz.mul(0.5).add(0.5), 1), color) }
+    if ([13, 25, 26, 30].includes(kind)) output = gray(pass.getLinearDepthNode().mul(3))
+    if (kind === 14) output = gray(pass.getViewZNode().mul(-0.1))
+    if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
+    if (kind === 16) output = gray(pass.mul(3))
+    if (kind === 17) pass.setResolutionScale(0.5)
+    if (kind === 18) { const half = T.rtt(color.mul(0.5)); output = half.add(T.convertToTexture(half).sample(T.uv().add(0.05))) }
+    if (kind === 19) output = color.mul(0.5).add(pass.getPreviousTextureNode().mul(0.5))
+    if (kind === 21) pass.overrideMaterial = new THREE.MeshNormalMaterial()
+    if (kind === 22) { const layers = new THREE.Layers(); layers.set(3); pass.setLayers(layers) }
+    if (kind === 29) pass.setScissor(20, 10, 70, 60)
+    if (kind === 31) output = effects.gaussianBlur(color)
+    if (kind === 32) output = effects.gaussianBlur(color, T.vec2(1.5, 0.5), 3, { resolutionScale: 0.5, premultipliedAlpha: true })
+    if (kind === 33) output = color.add(effects.bloom(color, 0.9, 0.4, 0.2))
+    if (kind === 34) output = effects.fxaa(color)
+    if (kind === 35) output = effects.hashBlur(color, T.float(0.03), { repeats: T.float(20) })
+    if (kind === 37) output = T.vec4(T.vec2(T.textureSize(color)).div(200), color.level(0).x, 1)
+    if (kind === 38) output = effects.fxaa(T.renderOutput(color.add(effects.bloom(color, 0.9, 0.4, 0.2))))
+    const target = new THREE.RenderTarget(80, 60)
+    if (kind === 23) output = T.texture(target.texture)
+    if (kind === 27) {
+      const other = new THREE.Scene(), material = new THREE.MeshBasicNodeMaterial()
+      material.colorNode = color
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(4, 3), material)
+      wall.rotation.y = 0.5
+      other.add(wall)
+      draw = () => renderer.render(other, camera)
+    } else {
+      const pipeline = new THREE.RenderPipeline(renderer, output)
+      if (kind === 15 || kind === 38) pipeline.outputColorTransform = false
+      draw = () => {
+        if (kind === 23) {
+          renderer.setOutputRenderTarget(target)
+          renderer.toneMapping = tone[0]
+          renderer.render(scene, camera)
+          renderer.toneMapping = THREE.NoToneMapping
+          renderer.setOutputRenderTarget(null)
+          // r188 leaves the output target as the render target.
+          renderer.setRenderTarget(null)
+        }
+        pipeline.render()
+      }
+    }
+  }
+  const shares = []
+  let colors = 0
+  for (let i = 0; i < FRAMES; i++) {
+    await new Promise(requestAnimationFrame)
+    boxes.forEach((box, k) => box.rotation.set(0.2 * (i + 1), 0.4 * k, 0))
+    if (kind === 28 && i === 2) renderer.toneMapping = THREE.AgXToneMapping
+    draw()
+    const theirs = read(renderer.domElement, i === FRAMES - 1), ours = pictures[i]
+    let same = 0
+    const seen = new Set()
+    for (let k = 0; k < ours.length; k += 4) {
+      if ([0, 1, 2, 3].every(c => Math.abs(ours[k + c] - theirs[k + c]) <= 4)) same++
+      seen.add(theirs[k] << 16 | theirs[k + 1] << 8 | theirs[k + 2])
+    }
+    colors = seen.size
+    shares.push(same * 4 / ours.length)
+  }
+  const used = renderer.backend.device
+  await renderer.dispose()
+  used.destroy()
+  return { shares, live, made, colors, errors, images }
+}

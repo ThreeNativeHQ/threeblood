@@ -1,140 +1,209 @@
-// The render target objects, compared with r188 by test/post.mjs.
-namespace threeblood_post.root
+// The scenes of test/post.mjs: tone mapping, RenderPipeline, passes and effects. The r188 side is in that file.
+namespace post_test
+pub fn root() {}
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, kind: u32, frames: u32 = 0
+    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], quad: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, extra: Vec<three.RTTNode> = [], blurs: Vec<three.GaussianBlurNode> = [], blooms: Vec<three.BloomNode> = [], copy: Option<three.Texture> = .None }
 
-priv struct Trace { out: Vec<f64> }
-priv fn add(mut t: Trace, value: f64) { t.out.push(value) }
-priv fn flag(mut t: Trace, value: bool) { t.out.push(if value { 1.0 } else { 0.0 }) }
-priv fn whole(mut t: Trace, value: u32) { t.out.push(value.to_f64()) }
-
-priv fn picture(mut t: Trace, x: three.Texture, owner: three.RenderTarget) {
-    whole(mut t, x.image.width)
-    whole(mut t, x.image.height)
-    whole(mut t, x.image.depth)
-    for v in [x.mapping, x.wrapS, x.wrapT, x.magFilter, x.minFilter, x.anisotropy, x.format, x.type] { whole(mut t, v) }
-    flag(mut t, x.internalFormat is .Some(_))
-    flag(mut t, x.colorSpace == "srgb")
-    for v in [x.generateMipmaps, x.mipmapsAutoUpdate, x.flipY, x.isRenderTargetTexture, x.isArrayTexture, x.isCubeTexture, three.Data3DTexture.isData3DTexture(x)] { flag(mut t, v) }
-    flag(mut t, x.renderTarget == .Some(owner))
+fn openPicture(kind: u32) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: kind == 9 || kind == 20 || kind == 30 || kind == 45 || kind == 46, reversedDepthBuffer: kind == 26 })
+    renderer.setSize(128.0, 96.0)
+    renderer.setClearColor(0x204060, if kind == 7 { 0.5 } else { 1.0 })
+    let scene = three.Scene.new()
+    let camera = if kind == 25 { three.OrthographicCamera.new(-3.0, 3.0, 2.25, -2.25, 0.5, 20.0) } else { three.PerspectiveCamera.new(50.0, 128.0/96.0, 0.5, 20.0) }
+    camera.position.set(0.0, 0.6, 5.0)
+    let sun = three.DirectionalLight.new(0xffffff, 6.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    scene.add(sun)
+    scene.add(three.AmbientLight.new(0x8090a0, 0.8))
+    let boxes: Vec<three.Object3D> = []
+    let colors = [0xff8040u32, 0x40a0ff, 0x60ff60, 0xffffff]
+    for i: u64 in 0..4 {
+        let node = three.Mesh.new(if i % 2 == 0 { three.BoxGeometry.new(1.2, 1.2, 1.2) } else { three.SphereGeometry.new(0.7, 24, 16) }, three.MeshStandardMaterial.new(.{ color: colors[i], roughness: 0.5 }))
+        node.position.set(i.to_f64()*1.2-1.8, (i % 2).to_f64()*0.8-0.4, i.to_f64()*-0.9)
+        if i == 2 { node.layers.enable(3) }
+        scene.add(node)
+        boxes.push(node)
+    }
+    let a = App { renderer, scene, camera, boxes, kind }
+    if kind <= 5 || kind >= 7 && kind <= 9 || kind == 28 { a.renderer.toneMapping = [three.ACESFilmicToneMapping, three.ReinhardToneMapping, three.CineonToneMapping, three.AgXToneMapping, three.NeutralToneMapping, three.LinearToneMapping][if kind > 5 { 0 } else { kind.to_u64() }] }
+    if kind == 5 { a.renderer.toneMappingExposure = 0.6 }
+    if kind == 6 { a.renderer.dithering = true }
+    if kind == 8 {
+        a.renderer.setViewport(10.0, 6.0, 90.0, 70.0)
+        a.renderer.setScissor(20.0, 12.0, 60.0, 50.0)
+        a.renderer.setScissorTest(true)
+    }
+    if kind >= 10 && kind != 28 { compose(mut a) }
+    a
 }
-priv fn target(mut t: Trace, a: three.RenderTarget) {
-    whole(mut t, a.width)
-    whole(mut t, a.height)
-    whole(mut t, a.depth)
-    whole(mut t, a.samples)
-    for v in [a.isRenderTarget, a.isRenderTarget3D, a.isCubeRenderTarget, a.scissorTest, a.depthBuffer, a.stencilBuffer, a.resolveColorBuffer, a.resolveDepthBuffer, a.resolveStencilBuffer, a.storeMultisampledColorBuffer, a.storeMultisampledDepthBuffer, a.storeMultisampledStencilBuffer, a.multiview, a.useArrayDepthTexture] { flag(mut t, v) }
-    for v in [a.viewport.get(), a.scissor.get()] { for n in [v.x, v.y, v.z, v.w] { add(mut t, n) } }
-    whole(mut t, a.textures.len().to_u32())
-    for x in a.textures { picture(mut t, x, a) }
-    if a.textures.len() > 0 { flag(mut t, a.texture.id == a.textures[0].id) }
-    if a.depthTexture is .Some(d) { picture(mut t, d, a); flag(mut t, three.DepthTexture.isDepthTexture(d)) } else { add(mut t, -1.0) }
+fn compose(mut a: App) {
+    let kind = a.kind
+    if kind == 24 {
+        let material = three.NodeMaterial.new()
+        material.fragmentNode = tsl.vec4(tsl.uv(), tsl.screenUV().x, tsl.float(1f64))
+        a.quad = three.QuadMesh.new(material)
+        return
+    }
+    if kind >= 40 && kind <= 47 {
+        // A glass in front of the boxes, and a second one behind it.
+        for i: u64 in 0..2 {
+            let material = three.MeshBasicNodeMaterial.new()
+            material.transparent = true
+            let away = tsl.screenUV().add(tsl.vec2(0.05f64, tsl.float(0.02f64)))
+            if kind == 40 || kind == 45 { material.colorNode = tsl.viewportTexture(away).rgb.mul(tsl.vec3(0.6f64, tsl.float(1f64), tsl.float(0.8f64))) }
+            if kind == 41 { material.colorNode = tsl.viewportMipTexture(away, tsl.float(2f64)).rgb }
+            if kind == 42 { material.colorNode = tsl.viewportSharedTexture(away).rgb.mul(0.7f64) }
+            if kind == 43 || kind == 46 { material.colorNode = tsl.vec3(tsl.viewportLinearDepth().mul(3f64), tsl.linearDepth().mul(3f64), tsl.depth()) }
+            if kind == 44 { material.colorNode = tsl.viewportSharedTexture(tsl.viewportSafeUV(away)).rgb.mul(tsl.vec3(1f64, tsl.float(0.7f64), tsl.float(1f64))) }
+            if kind == 47 { material.colorNode = tsl.viewportOpaqueMipTexture(away).level(1.5f64).rgb.mul(0.8f64) }
+            let glass = three.Mesh.new(three.PlaneGeometry.new(2.2, 1.6), material)
+            glass.position.set(i.to_f64()*1.0-0.4, i.to_f64()*0.4-0.2, 0.9-i.to_f64()*1.6)
+            a.scene.add(glass)
+        }
+        return
+    }
+    if kind == 48 || kind == 49 {
+        let texture = three.FramebufferTexture.new(48, 40)
+        a.target = three.RenderTarget.new(128, 96, .{ type: three.HalfFloatType })
+        a.copy = texture
+        let material = three.MeshBasicMaterial.new()
+        material.map = texture
+        let wall = three.Mesh.new(three.PlaneGeometry.new(1.8, 1.4), material)
+        wall.position.set(-0.6, 0.6, 1.5)
+        a.scene.add(wall)
+        a.quad = wall
+        return
+    }
+    if kind == 39 {
+        let nodes = [tsl.modelScale().mul(0.4f64), tsl.modelPosition().mul(0.3f64).add(0.5f64), tsl.modelDirection().mul(0.5f64).add(0.5f64), tsl.modelWorldMatrixInverse().mul(tsl.vec4(tsl.cameraPosition, tsl.float(1f64))).xyz.mul(0.1f64).add(0.5f64)]
+        for i: u64 in 0..4 {
+            let material = three.MeshBasicNodeMaterial.new()
+            let edge = tsl.vec3(tsl.modelViewPosition().z.mul(-0.1f64), tsl.cameraNear(), tsl.cameraFar().mul(0.03f64))
+            material.colorNode = tsl.select(tsl.positionLocal.y.greaterThan(0.2f64), edge, tsl.select(tsl.positionLocal.y.lessThan(-0.2f64), tsl.highpModelNormalViewMatrix().mul(tsl.normalLocal).abs(), nodes[i]))
+            a.boxes[i].material = material
+            a.boxes[i].scale.set(1.0, 0.8+0.1*i.to_f64(), 1.3)
+        }
+        return
+    }
+    if kind == 36 {
+        let material = three.NodeMaterial.new()
+        material.side = three.BackSide
+        material.fragmentNode = tsl.Fn({ _ =>
+            let sum = tsl.vec3(0f64).toVar()
+            tsl.RaymarchingBox(16f64) { positionRay, stepSize => sum.addAssign(positionRay.add(0.5f64).mul(stepSize)) }
+            tsl.vec4(sum, tsl.float(1f64))
+        }).call()
+        let box = three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), material)
+        box.scale.set(3.0, 2.0, 2.0)
+        box.rotation.y = 0.6
+        let other = three.Scene.new()
+        other.add(box)
+        a.quad = other
+        return
+    }
+    if kind == 11 || kind == 15 || kind == 29 { a.renderer.toneMapping = three.ACESFilmicToneMapping }
+    if kind == 15 { a.renderer.dithering = true }
+    let pass = if kind == 16 { tsl.depthPass(a.scene, a.camera) } else { tsl.pass(a.scene, a.camera) }
+    a.passes.push(pass)
+    let color = pass.getTextureNode()
+    let out = color
+    if kind == 12 {
+        pass.setMRT(tsl.mrt(.{ output: tsl.output, normal: tsl.normalView }))
+        out = tsl.select(tsl.screenUV().x.greaterThan(0.5f64), tsl.vec4(pass.getTextureNode("normal").xyz.mul(0.5f64).add(0.5f64), tsl.float(1f64)), color)
+    }
+    if kind == 13 || kind == 25 || kind == 26 || kind == 30 { out = tsl.vec4(tsl.vec3(pass.getLinearDepthNode().mul(3f64)), tsl.float(1f64)) }
+    if kind == 14 { out = tsl.vec4(tsl.vec3(pass.getViewZNode().mul(-0.1f64)), tsl.float(1f64)) }
+    if kind == 15 { out = tsl.renderOutput(color).mul(tsl.vec4(1f64, tsl.float(0.8f64), tsl.float(1f64), tsl.float(1f64))) }
+    if kind == 16 { out = tsl.vec4(tsl.vec3(pass.outputNode().mul(3f64)), tsl.float(1f64)) }
+    if kind == 17 { pass.setResolutionScale(0.5) }
+    if kind == 18 {
+        let half = tsl.rtt(color.mul(0.5f64))
+        a.extra.push(half)
+        out = half.textureNode().add(tsl.convertToTexture(half).sample(tsl.uv().add(0.05f64)))
+    }
+    if kind == 19 { out = color.mul(0.5f64).add(pass.getPreviousTextureNode().mul(0.5f64)) }
+    if kind == 21 { pass.overrideMaterial = three.MeshNormalMaterial.new() }
+    if kind == 22 {
+        let layers = three.Layers.new()
+        layers.set(3)
+        pass.setLayers(layers)
+    }
+    if kind == 29 { pass.setScissor(20.0, 10.0, 70.0, 60.0) }
+    if kind == 27 {
+        let other = three.Scene.new()
+        let material = three.MeshBasicNodeMaterial.new()
+        material.colorNode = color
+        let wall = three.Mesh.new(three.PlaneGeometry.new(4.0, 3.0), material)
+        wall.rotation.y = 0.5
+        other.add(wall)
+        a.quad = other
+        return
+    }
+    if kind == 31 || kind == 32 {
+        let blur = if kind == 31 { tsl.gaussianBlur(color) } else { tsl.gaussianBlur(color, tsl.vec2(1.5f64, tsl.float(0.5f64)), 3.0, .{ resolutionScale: 0.5, premultipliedAlpha: true }) }
+        a.blurs.push(blur)
+        out = blur.getTextureNode()
+    }
+    if kind == 33 || kind == 38 {
+        let bloom = tsl.bloom(color, 0.9, 0.4, 0.2)
+        a.blooms.push(bloom)
+        out = color.add(bloom)
+        if kind == 38 { out = tsl.fxaa(tsl.renderOutput(out)) }
+    }
+    if kind == 34 { out = tsl.fxaa(color) }
+    if kind == 35 { out = tsl.hashBlur(color, tsl.float(0.03f64), .{ repeats: tsl.float(20f64) }) }
+    if kind == 37 { out = tsl.vec4(tsl.vec2(tsl.textureSize(color)).div(200f64), color.level(0f64).x, tsl.float(1f64)) }
+    if kind == 23 {
+        let target = three.RenderTarget.new(80, 60)
+        a.target = target
+        out = tsl.texture(target.texture)
+    }
+    let pipeline = three.RenderPipeline.new(a.renderer, out)
+    if kind == 15 || kind == 38 { pipeline.outputColorTransform = false }
+    a.pipeline = pipeline
 }
-priv fn depthOf(width: u32, height: u32) -> three.Texture { three.DepthTexture.new(width, height) ?? three.Texture.new() }
-priv fn blend(mut t: Trace, b: three.BlendMode) {
-    for v in [b.blending, b.blendSrc, b.blendDst, b.blendEquation, b.blendSrcAlpha ?? 9999, b.blendDstAlpha ?? 9999, b.blendEquationAlpha ?? 9999] { whole(mut t, v) }
-    flag(mut t, b.premultiplyAlpha)
+pub fn step(mut a: App) {
+    a.frames += 1
+    for i: u64 in 0..a.boxes.len() { a.boxes[i].rotation.set(0.2*a.frames.to_f64(), 0.4*i.to_f64(), 0.0) }
+    if a.kind == 28 && a.frames == 3 { a.renderer.toneMapping = three.AgXToneMapping }
+    if a.copy is .Some(texture) {
+        let wall = a.quad ?? a.scene
+        wall.visible = false
+        a.renderer.setRenderTarget(a.target)
+        a.renderer.render(a.scene, a.camera)
+        if a.kind == 48 { a.renderer.copyFramebufferToTexture(texture, three.Vector2.new(30.0, 20.0)) }
+        else { a.renderer.copyFramebufferToTexture(texture, three.Vector4.new(50.0, 24.0, 30.0, 20.0)) }
+        a.renderer.setRenderTarget(null)
+        wall.visible = true
+        a.renderer.render(a.scene, a.camera)
+        return
+    }
+    if a.kind == 23 {
+        a.renderer.setOutputRenderTarget(a.target)
+        a.renderer.toneMapping = three.ACESFilmicToneMapping
+        a.renderer.render(a.scene, a.camera)
+        a.renderer.toneMapping = three.NoToneMapping
+        a.renderer.setOutputRenderTarget(null)
+    }
+    if a.pipeline is .Some(pipeline) { if a.kind == 3 { pipeline.renderAsync(mut a.renderer) } else { pipeline.render(mut a.renderer) } }
+    else if a.quad is .Some(quad) { if a.kind == 24 { if a.frames == 1 { quad.renderAsync(mut a.renderer) } else { quad.render(mut a.renderer) } } else { a.renderer.render(quad, a.camera) } }
+    else { a.renderer.render(a.scene, a.camera) }
 }
-
-@export("targets")
-pub fn targets(mut out: [f64]) -> u32 {
-    let t = Trace { out: Vec.new<f64>() }
-    let plain = three.RenderTarget.new()
-    target(mut t, plain)
-    let full = three.RenderTarget.new(64, 32, three.RenderTargetOptions {
-        generateMipmaps: true, internalFormat: .Some("RGBA8"), minFilter: three.LinearMipmapLinearFilter, depthBuffer: false, stencilBuffer: true
-        resolveColorBuffer: false, resolveDepthBuffer: false, resolveStencilBuffer: false
-        storeMultisampledColorBuffer: false, storeMultisampledDepthBuffer: false, storeMultisampledStencilBuffer: false
-        depthTexture: .Some(depthOf(64, 32)), samples: 4, count: 3, depth: 5, multiview: true, useArrayDepthTexture: true
-        mapping: .Some(three.EquirectangularReflectionMapping), wrapS: .Some(three.RepeatWrapping), wrapT: .Some(three.MirroredRepeatWrapping)
-        magFilter: .Some(three.NearestFilter), format: .Some(three.RedFormat), type: .Some(three.HalfFloatType), anisotropy: .Some(4)
-        colorSpace: .Some(three.SRGBColorSpace), flipY: true, mipmapsAutoUpdate: .Some(false)
-    })
-    target(mut t, full)
-    // The same size resets the boxes and nothing else.
-    let _ = full.viewport.set(1.0, 2.0, 3.0, 4.0)
-    let _ = full.scissor.set(5.0, 6.0, 7.0, 8.0)
-    full.scissorTest = true
-    target(mut t, full)
-    let twin = full.duplicate()
-    target(mut t, twin)
-    flag(mut t, twin.texture.id != full.texture.id)
-    flag(mut t, twin.depthTexture != full.depthTexture)
-    full.setSize(64, 32, 5)
-    target(mut t, full)
-    full.setSize(20, 10)
-    target(mut t, full)
-    // The copy has images of its own.
-    target(mut t, twin)
-    plain.setSize(8, 9, 3)
-    target(mut t, plain)
-    target(mut t, plain.copyFrom(full))
-
-    let volume = three.RenderTarget3D.new(7, 6, 5, three.RenderTargetOptions { format: .Some(three.RGFormat), wrapR: .Some(three.RepeatWrapping) })
-    target(mut t, volume)
-    whole(mut t, volume.texture.wrapR)
-    volume.setSize(3, 4, 2)
-    target(mut t, volume)
-    let cube = three.CubeRenderTarget.new(16, three.RenderTargetOptions { type: .Some(three.HalfFloatType) })
-    target(mut t, cube)
-
-    // A shared depth texture stays with its first target, and a target with depth only has the size of its depth texture.
-    let depth = depthOf(12, 13)
-    let first = three.RenderTarget.new(12, 13, three.RenderTargetOptions { depthTexture: .Some(depth), count: 0 })
-    let second = three.RenderTarget.new(12, 13)
-    second.depthTexture = .Some(depth)
-    target(mut t, first)
-    target(mut t, second)
-    let shared = second.duplicate()
-    flag(mut t, shared.depthTexture == .Some(depth))
-    second.setSize(40, 41)
-    target(mut t, second)
-    first.setSize(20, 21)
-    target(mut t, first)
-    first.depthTexture = .None
-    target(mut t, first)
-    flag(mut t, depth.renderTarget is .None)
-
-    // Each value that an app can set after the constructor.
-    let set = three.RenderTarget.new(2, 2)
-    set.width = 5
-    set.height = 6
-    set.depth = 7
-    set.samples = 4
-    set.depthBuffer = false
-    set.stencilBuffer = true
-    set.resolveColorBuffer = false
-    set.resolveDepthBuffer = false
-    set.resolveStencilBuffer = false
-    set.storeMultisampledColorBuffer = false
-    set.storeMultisampledDepthBuffer = false
-    set.storeMultisampledStencilBuffer = false
-    set.multiview = true
-    set.useArrayDepthTexture = true
-    set.viewport = three.Vector4.new(1.0, 2.0, 3.0, 4.0)
-    set.scissor = three.Vector4.new(5.0, 6.0, 7.0, 8.0)
-    let other = three.Texture.new()
-    set.texture = other
-    target(mut t, set)
-    set.textures = [other, three.Texture.new()]
-    target(mut t, set)
-
-    let b = three.BlendMode.new()
-    blend(mut t, b)
-    blend(mut t, three.BlendMode.new(three.AdditiveBlending))
-    b.blending = three.CustomBlending
-    b.blendSrc = three.OneFactor
-    b.blendDst = three.ZeroFactor
-    b.blendEquation = three.MaxEquation
-    b.blendSrcAlpha = .Some(three.OneFactor)
-    b.blendDstAlpha = .Some(three.ZeroFactor)
-    b.blendEquationAlpha = .Some(three.MinEquation)
-    b.premultiplyAlpha = true
-    let c = b.duplicate()
-    b.blending = three.NoBlending
-    blend(mut t, c)
-    let _ = c.copyFrom(b)
-    blend(mut t, c)
-
-    if t.out.len() > out.len { return 0 }
-    for i: u64 in 0..t.out.len() { out[i] = t.out[i] }
-    t.out.len().to_u32()
+@export("make")
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
+@export("step")
+pub fn stepApp(app: u64, mut out: [u32]) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } } }
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        if a.pipeline is .Some(pipeline) { pipeline.dispose() }
+        for pass in a.passes { pass.dispose() }
+        for t in a.extra { t.dispose() }
+        if a.copy is .Some(texture) { texture.dispose() }
+        for t in a.blurs { t.dispose() }
+        for t in a.blooms { t.dispose() }
+        if a.target is .Some(target) { target.dispose() }
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
 }

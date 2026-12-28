@@ -1,0 +1,320 @@
+// The render target objects, compared with r188 by test/target-values.mjs.
+namespace target_values.root
+
+priv struct Trace { out: Vec<f64> }
+priv fn add(mut t: Trace, value: f64) { t.out.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.out.push(if value { 1.0 } else { 0.0 }) }
+priv fn whole(mut t: Trace, value: u32) { t.out.push(value.to_f64()) }
+
+priv fn picture(mut t: Trace, x: three.Texture, owner: three.RenderTarget) {
+    whole(mut t, x.image.width)
+    whole(mut t, x.image.height)
+    whole(mut t, x.image.depth)
+    for v in [x.mapping, x.wrapS, x.wrapT, x.magFilter, x.minFilter, x.anisotropy, x.format, x.type] { whole(mut t, v) }
+    flag(mut t, x.internalFormat is .Some(_))
+    flag(mut t, x.colorSpace == "srgb")
+    for v in [x.generateMipmaps, x.mipmapsAutoUpdate, x.flipY, x.isRenderTargetTexture, x.isArrayTexture, x.isCubeTexture, three.Data3DTexture.isData3DTexture(x)] { flag(mut t, v) }
+    flag(mut t, x.renderTarget == .Some(owner))
+}
+priv fn target(mut t: Trace, a: three.RenderTarget) {
+    whole(mut t, a.width)
+    whole(mut t, a.height)
+    whole(mut t, a.depth)
+    whole(mut t, a.samples)
+    for v in [a.isRenderTarget, a.isRenderTarget3D, a.isCubeRenderTarget, a.scissorTest, a.depthBuffer, a.stencilBuffer, a.resolveColorBuffer, a.resolveDepthBuffer, a.resolveStencilBuffer, a.storeMultisampledColorBuffer, a.storeMultisampledDepthBuffer, a.storeMultisampledStencilBuffer, a.multiview, a.useArrayDepthTexture] { flag(mut t, v) }
+    for v in [a.viewport.get(), a.scissor.get()] { for n in [v.x, v.y, v.z, v.w] { add(mut t, n) } }
+    whole(mut t, a.textures.len().to_u32())
+    for x in a.textures { picture(mut t, x, a) }
+    if a.textures.len() > 0 { flag(mut t, a.texture.id == a.textures[0].id) }
+    if a.depthTexture is .Some(d) { picture(mut t, d, a); flag(mut t, three.DepthTexture.isDepthTexture(d)) } else { add(mut t, -1.0) }
+}
+priv fn depthOf(width: u32, height: u32) -> three.Texture { three.DepthTexture.new(width, height) ?? three.Texture.new() }
+priv fn blend(mut t: Trace, b: three.BlendMode) {
+    for v in [b.blending, b.blendSrc, b.blendDst, b.blendEquation, b.blendSrcAlpha ?? 9999, b.blendDstAlpha ?? 9999, b.blendEquationAlpha ?? 9999] { whole(mut t, v) }
+    flag(mut t, b.premultiplyAlpha)
+}
+
+@export("targets")
+pub fn targets(mut out: [f64]) -> u32 {
+    let t = Trace { out: Vec.new<f64>() }
+    let plain = three.RenderTarget.new()
+    target(mut t, plain)
+    let full = three.RenderTarget.new(64, 32, three.RenderTargetOptions {
+        generateMipmaps: true, internalFormat: .Some("RGBA8"), minFilter: three.LinearMipmapLinearFilter, depthBuffer: false, stencilBuffer: true
+        resolveColorBuffer: false, resolveDepthBuffer: false, resolveStencilBuffer: false
+        storeMultisampledColorBuffer: false, storeMultisampledDepthBuffer: false, storeMultisampledStencilBuffer: false
+        depthTexture: .Some(depthOf(64, 32)), samples: 4, count: 3, depth: 5, multiview: true, useArrayDepthTexture: true
+        mapping: .Some(three.EquirectangularReflectionMapping), wrapS: .Some(three.RepeatWrapping), wrapT: .Some(three.MirroredRepeatWrapping)
+        magFilter: .Some(three.NearestFilter), format: .Some(three.RedFormat), type: .Some(three.HalfFloatType), anisotropy: .Some(4)
+        colorSpace: .Some(three.SRGBColorSpace), flipY: true, mipmapsAutoUpdate: .Some(false)
+    })
+    target(mut t, full)
+    // The same size resets the boxes and nothing else.
+    let _ = full.viewport.set(1.0, 2.0, 3.0, 4.0)
+    let _ = full.scissor.set(5.0, 6.0, 7.0, 8.0)
+    full.scissorTest = true
+    target(mut t, full)
+    let twin = full.duplicate()
+    target(mut t, twin)
+    flag(mut t, twin.texture.id != full.texture.id)
+    flag(mut t, twin.depthTexture != full.depthTexture)
+    full.setSize(64, 32, 5)
+    target(mut t, full)
+    full.setSize(20, 10)
+    target(mut t, full)
+    // The copy has images of its own.
+    target(mut t, twin)
+    plain.setSize(8, 9, 3)
+    target(mut t, plain)
+    target(mut t, plain.copyFrom(full))
+
+    let volume = three.RenderTarget3D.new(7, 6, 5, three.RenderTargetOptions { format: .Some(three.RGFormat), wrapR: .Some(three.RepeatWrapping) })
+    target(mut t, volume)
+    whole(mut t, volume.texture.wrapR)
+    volume.setSize(3, 4, 2)
+    target(mut t, volume)
+    let cube = three.CubeRenderTarget.new(16, three.RenderTargetOptions { type: .Some(three.HalfFloatType) })
+    target(mut t, cube)
+
+    // A shared depth texture stays with its first target, and a target with depth only has the size of its depth texture.
+    let depth = depthOf(12, 13)
+    let first = three.RenderTarget.new(12, 13, three.RenderTargetOptions { depthTexture: .Some(depth), count: 0 })
+    let second = three.RenderTarget.new(12, 13)
+    second.depthTexture = .Some(depth)
+    target(mut t, first)
+    target(mut t, second)
+    let shared = second.duplicate()
+    flag(mut t, shared.depthTexture == .Some(depth))
+    second.setSize(40, 41)
+    target(mut t, second)
+    first.setSize(20, 21)
+    target(mut t, first)
+    first.depthTexture = .None
+    target(mut t, first)
+    flag(mut t, depth.renderTarget is .None)
+
+    // Each value that an app can set after the constructor.
+    let set = three.RenderTarget.new(2, 2)
+    set.width = 5
+    set.height = 6
+    set.depth = 7
+    set.samples = 4
+    set.depthBuffer = false
+    set.stencilBuffer = true
+    set.resolveColorBuffer = false
+    set.resolveDepthBuffer = false
+    set.resolveStencilBuffer = false
+    set.storeMultisampledColorBuffer = false
+    set.storeMultisampledDepthBuffer = false
+    set.storeMultisampledStencilBuffer = false
+    set.multiview = true
+    set.useArrayDepthTexture = true
+    set.viewport = three.Vector4.new(1.0, 2.0, 3.0, 4.0)
+    set.scissor = three.Vector4.new(5.0, 6.0, 7.0, 8.0)
+    let other = three.Texture.new()
+    set.texture = other
+    target(mut t, set)
+    set.textures = [other, three.Texture.new()]
+    target(mut t, set)
+
+    let b = three.BlendMode.new()
+    blend(mut t, b)
+    blend(mut t, three.BlendMode.new(three.AdditiveBlending))
+    b.blending = three.CustomBlending
+    b.blendSrc = three.OneFactor
+    b.blendDst = three.ZeroFactor
+    b.blendEquation = three.MaxEquation
+    b.blendSrcAlpha = .Some(three.OneFactor)
+    b.blendDstAlpha = .Some(three.ZeroFactor)
+    b.blendEquationAlpha = .Some(three.MinEquation)
+    b.premultiplyAlpha = true
+    let c = b.duplicate()
+    b.blending = three.NoBlending
+    blend(mut t, c)
+    let _ = c.copyFrom(b)
+    blend(mut t, c)
+
+    if t.out.len() > out.len { return 0 }
+    for i: u64 in 0..t.out.len() { out[i] = t.out[i] }
+    t.out.len().to_u32()
+}
+
+priv fn finish(t: Trace, mut out: [f64]) -> u32 {
+    if t.out.len() > out.len { return 0 }
+    for i: u64 in 0..t.out.len() { out[i] = t.out[i] }
+    t.out.len().to_u32()
+}
+priv fn passOf(mut t: Trace, p: three.PassNode) {
+    flag(mut t, p.isPassNode)
+    flag(mut t, p.scope == three.PassNode.COLOR())
+    flag(mut t, p.scope == three.PassNode.DEPTH())
+    for v in [p.transparent, p.opaque, p.autoClear, p.autoClearColor, p.autoClearDepth, p.autoClearStencil] { flag(mut t, v) }
+    add(mut t, p.getResolutionScale())
+    flag(mut t, p.overrideMaterial is .Some(_))
+    flag(mut t, p.getMRT() is .Some(_))
+    if p.getLayers() is .Some(layers) { whole(mut t, layers.mask) } else { add(mut t, -1.0) }
+    target(mut t, p.renderTarget)
+}
+priv fn rttOf(mut t: Trace, r: three.RTTNode) {
+    flag(mut t, r.isRTTNode)
+    add(mut t, if r.width is .Some(v) { v.to_f64() } else { -1.0 })
+    add(mut t, if r.height is .Some(v) { v.to_f64() } else { -1.0 })
+    for v in [r.autoResize, r.autoUpdate, r.textureNeedsUpdate, r.value == r.renderTarget.texture] { flag(mut t, v) }
+    add(mut t, r.getResolutionScale())
+    target(mut t, r.renderTarget)
+}
+priv fn blurOf(mut t: Trace, b: three.GaussianBlurNode) {
+    flag(mut t, b.isGaussianBlurNode)
+    add(mut t, b.sigma)
+    add(mut t, b.resolutionScale)
+    add(mut t, b.resolution.x)
+    add(mut t, b.resolution.y)
+    flag(mut t, b.premultipliedAlpha)
+    flag(mut t, b.directionNode == tsl.NONE)
+    let output = tsl.textureOf(b.getTextureNode())
+    whole(mut t, output.image.width)
+    whole(mut t, output.image.height)
+    flag(mut t, output.name == "Gaussian Blur / Vertical")
+}
+priv fn bloomOf(mut t: Trace, b: three.BloomNode) {
+    for n in [b.strength, b.radius, b.threshold, b.smoothWidth] { add(mut t, n.value().data[0]) }
+    for c in b.bloomTintColors { for v in [c.x, c.y, c.z] { add(mut t, v) } }
+    add(mut t, b.getResolutionScale())
+    let output = tsl.textureOf(b.getTextureNode())
+    flag(mut t, output.name == "Unreal Bloom / Horizontal 0")
+    whole(mut t, output.type)
+}
+
+priv fn outputOf(mut t: Trace, r: three.WebGPURenderer) {
+    for v in [r.isOutputTarget, r.currentDithering, r.needsFrameBufferTarget, r.currentColorSpace == three.SRGBColorSpace, r.getOutputRenderTarget() is .Some(_)] { flag(mut t, v) }
+    for v in [r.currentToneMapping, r.currentSamples, r.getOutputBufferType(), r.samples] { whole(mut t, v) }
+}
+
+@export("effects")
+pub fn effects(mut out: [f64]) -> u32 {
+    let t = Trace { out: Vec.new<f64>() }
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 1.5, 0.1, 20.0)
+    let p = tsl.pass(scene, camera)
+    passOf(mut t, p)
+    flag(mut t, p.scene == scene)
+    flag(mut t, p.camera == camera)
+    flag(mut t, p.getTexture("output") == p.renderTarget.texture)
+    if p.renderTarget.depthTexture is .Some(depth) { flag(mut t, p.getTexture("depth") == depth) }
+    let layers = three.Layers.new()
+    layers.enable(3)
+    p.setLayers(layers)
+    p.setResolution(0.75)
+    add(mut t, p.getResolution())
+    p.setResolutionScale(0.5)
+    p.setScissor(3.0, 5.0, 21.0, 11.0)
+    p.setViewport(1.0, 2.0, 31.0, 15.0)
+    p.setMRT(tsl.mrt(.{ output: tsl.output }))
+    p.overrideMaterial = three.MeshBasicMaterial.new()
+    p.transparent = false
+    p.opaque = false
+    p.autoClear = false
+    p.autoClearColor = false
+    p.autoClearDepth = false
+    p.autoClearStencil = false
+    p.setSize(65, 33)
+    passOf(mut t, p)
+    let normal = p.getTexture("normal")
+    flag(mut t, normal.name == "normal")
+    let before = p.getPreviousTexture("normal")
+    flag(mut t, before == normal)
+    p.getTextureNode("normal")
+    p.getPreviousTextureNode("normal")
+    flag(mut t, tsl.textureOf(p.getTextureNode("normal")) == normal)
+    flag(mut t, tsl.textureOf(p.getPreviousTextureNode("normal")) == before)
+    p.toggleTexture("normal")
+    flag(mut t, p.getTexture("normal") == before)
+    flag(mut t, p.getPreviousTexture("normal") == normal)
+    flag(mut t, tsl.textureOf(p.getTextureNode("normal")) == before)
+    flag(mut t, tsl.textureOf(p.getPreviousTextureNode("normal")) == normal)
+    flag(mut t, p.getViewZNode() == p.getViewZNode())
+    flag(mut t, p.getLinearDepthNode() == p.getLinearDepthNode())
+    whole(mut t, p.renderTarget.textures.len().to_u32())
+    let other = three.Scene.new()
+    p.scene = other
+    p.camera = three.OrthographicCamera.new()
+    flag(mut t, p.scene == other)
+    flag(mut t, p.camera.isOrthographicCamera)
+    let d = tsl.depthPass(scene, camera, three.PassOptions { samples: .Some(4), type: .Some(three.FloatType), stencilBuffer: true, magFilter: .Some(three.NearestFilter), autoClear: false, autoClearStencil: false })
+    d.setSize(16, 8)
+    passOf(mut t, d)
+
+    let free = tsl.rtt(tsl.uv())
+    rttOf(mut t, free)
+    free.setResolutionScale(0.5)
+    rttOf(mut t, free)
+    let fixed = tsl.rtt(tsl.uv(), .Some(33), .Some(17), three.RTTOptions { autoUpdate: false, type: .Some(three.UnsignedByteType), depthBuffer: false })
+    fixed.textureNeedsUpdate = false
+    rttOf(mut t, fixed)
+    fixed.setResolutionScale(0.5)
+    rttOf(mut t, fixed)
+    fixed.autoUpdate = true
+    fixed.setSize(12, 10)
+    rttOf(mut t, fixed)
+
+    let source = tsl.texture(three.Texture.new())
+    let b = tsl.gaussianBlur(source)
+    blurOf(mut t, b)
+    flag(mut t, b.textureNode == source)
+    b.sigma = 7.0
+    b.resolutionScale = 0.5
+    b.premultipliedAlpha = true
+    b.directionNode = tsl.vec2(1f64, tsl.float(0f64))
+    b.setSize(33, 1)
+    blurOf(mut t, b)
+    blurOf(mut t, tsl.gaussianBlur(source, tsl.float(2f64), 3.0, three.GaussianBlurOptions { resolutionScale: 0.25, premultipliedAlpha: true }))
+    blurOf(mut t, tsl.premultipliedGaussianBlur(source, tsl.float(2f64), 5.0))
+
+    let glow = tsl.bloom(source)
+    bloomOf(mut t, glow)
+    flag(mut t, glow.inputNode == source)
+    glow.setResolutionScale(0.25)
+    glow.strength.setValue(2f64)
+    glow.radius = tsl.uniform(0.75f64)
+    glow.threshold = tsl.uniform(0.5f64)
+    glow.smoothWidth.setValue(0.25f64)
+    glow.bloomTintColors = [three.Vector3.new(1.0, 0.5, 0.25), three.Vector3.new(0.0, 0.5, 1.0)]
+    bloomOf(mut t, glow)
+    bloomOf(mut t, tsl.bloom(source, 0.5, 0.25, 0.125))
+
+    let renderer = three.WebGPURenderer.new()
+    let pipeline = three.RenderPipeline.new(renderer, source)
+    for v in [pipeline.isRenderPipeline, pipeline.outputColorTransform, pipeline.needsUpdate, pipeline.outputNode == source] { flag(mut t, v) }
+    pipeline.outputColorTransform = false
+    pipeline.needsUpdate = false
+    pipeline.outputNode = tsl.uv()
+    for v in [pipeline.isRenderPipeline, pipeline.outputColorTransform, pipeline.needsUpdate, pipeline.outputNode == source] { flag(mut t, v) }
+
+    flag(mut t, three.PostProcessing.new(renderer, source).isRenderPipeline)
+
+    let material = three.MeshBasicMaterial.new()
+    let quad = three.QuadMesh.new(material)
+    flag(mut t, quad.isQuadMesh)
+    flag(mut t, quad.material == material)
+    let box = quad.camera
+    flag(mut t, box.isOrthographicCamera)
+    for v in [box.left, box.right, box.top, box.bottom, box.near, box.far] { add(mut t, v) }
+
+    let r = three.WebGPURenderer.new(.{ antialias: true })
+    outputOf(mut t, r)
+    r.toneMapping = three.ACESFilmicToneMapping
+    r.dithering = true
+    outputOf(mut t, r)
+    let into = three.RenderTarget.new(4, 4, .{ samples: 0 })
+    r.setRenderTarget(into)
+    outputOf(mut t, r)
+    r.setOutputRenderTarget(into)
+    outputOf(mut t, r)
+    r.setRenderTarget(null)
+    outputOf(mut t, r)
+    r.toneMapping = three.NoToneMapping
+    r.outputColorSpace = three.LinearSRGBColorSpace
+    r.dithering = false
+    outputOf(mut t, r)
+    finish(t, mut out)
+}

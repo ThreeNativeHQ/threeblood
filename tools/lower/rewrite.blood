@@ -139,6 +139,18 @@ fn Work.fit(w: Work, move out: Out, want: str) -> Out {
             return Out { pieces, ty: want.clone() }
         }
     }
+    // copyFramebufferToTexture takes a Vector2 or a Vector4.
+    if want == "three.CopyRectangle" {
+        let value = w.table.valueOf(o.ty)
+        let ty = if value != "" { value.clone() } else { o.ty.clone() }
+        if ty == "three.Vector2" || ty == "three.Vector4" {
+            if value != "" { o.pieces.push(text(".get()")) }
+            let pieces: Vec<Piece> = [text(if ty == "three.Vector2" { ".Place { point: " } else { ".Region { box: " })]
+            append(mut pieces, o.pieces)
+            pieces.push(text("}"))
+            return Out { pieces, ty: want.clone() }
+        }
+    }
     // A property that can be null in the place of a value: null is an error there, as in r188.
     let held = option(o.ty)
     if held != "" && (held == want || w.table.valueOf(held) == want) {
@@ -260,7 +272,9 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
                 let known = w.table.values.get_cloned(path) ?? w.table.values.get_cloned("${w.ns}.$path") ?? functionType(w.fun(path))
                 // A constant struct: CONFIG.camera.fov.
                 if known == "" { if w.fieldOfConstant(t, base, name) is .Some(ty) { known = ty } }
-                return w.reference(from, to, path, known)
+                // A property of a constant handle: tsl.positionLocal.y.
+                let owner = if known == "" { w.constant(t, base) } else { "" }
+                if owner == "" || w.table.method(owner, name) is .None { return w.reference(from, to, path, known) }
             }
             let b = w.emit(t, base, "", false)
             let start = lo(t, base)
@@ -859,7 +873,11 @@ fn Work.constant(w: Work, t: blood.Surface, id: blood.SurfaceExprId) -> str {
     let path = w.path(t, id)
     let ty = w.table.values.get_cloned(path) ?? w.table.values.get_cloned("${w.ns}.$path") ?? ""
     if ty != "" { return ty }
-    if t.exprs[id.index()].kind is .Field { base, name } { return w.fieldOfConstant(t, base, name) ?? "" }
+    if t.exprs[id.index()].kind is .Field { base, name } {
+        if w.fieldOfConstant(t, base, name) is .Some(field) { return field }
+        let owner = w.constant(t, base)
+        if owner != "" { if w.table.method(owner, name) is .Some(f) { return f.ret.clone() } }
+    }
     ""
 }
 fn Work.named(mut w: Work, r: Out, dot: Vec<Piece>, name: str, end: u64, to: u64, t: blood.Surface, args: Vec<blood.SurfaceArg>, stmt: bool) -> Out {

@@ -128,9 +128,6 @@ async function compare(bytes) {
     useCamera.updateMatrixWorld()
     useMesh.updateMatrixWorld()
     const modelNormalMatrix = new THREE.Matrix3().getNormalMatrix(useMesh.matrixWorld)
-    const modelView = new THREE.Matrix4().multiplyMatrices(useCamera.matrixWorldInverse, useMesh.matrixWorld)
-    const modelNormalView = new THREE.Matrix3().getNormalMatrix(modelView)
-    const modelInverse = new THREE.Matrix4().copy(useMesh.matrixWorld).invert()
     const sphere = new THREE.Sphere().copy(geometry.boundingSphere ?? new THREE.Sphere()).applyMatrix4(useMesh.matrixWorld)
     const numbers = [
       T.time.value, ...useCamera.projectionMatrix.elements, ...useCamera.matrixWorldInverse.elements,
@@ -138,12 +135,7 @@ async function compare(bytes) {
       renderer.getPixelRatio(), SIZE, SIZE, ...target.viewport.toArray(), 0,
       useCamera.near, useCamera.far, ...useCamera.matrixWorld.elements, ...useCamera.normalMatrix.elements,
       ...useCamera.projectionMatrixInverse.elements,
-      ...new THREE.Vector3().setFromMatrixPosition(useMesh.matrixWorld),
-      ...new THREE.Vector3().setFromMatrixScale(useMesh.matrixWorld),
-      ...useMesh.getWorldDirection(new THREE.Vector3()),
       sphere.radius,
-      ...new THREE.Vector3().setFromMatrixPosition(useMesh.matrixWorld).applyMatrix4(useCamera.matrixWorldInverse),
-      ...modelInverse.elements, ...modelNormalView.elements,
       material.refractionRatio, scene.environmentIntensity, ...euler.elements,
       material.alphaTest, material.color.r, material.color.g, material.color.b, material.shininess,
       material.emissive.r, material.emissive.g, material.emissive.b, material.opacity,

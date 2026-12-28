@@ -1,0 +1,366 @@
+// Port of three r188 RenderPipeline.js, PassNode.js and RTTNode.js. See ../core/LICENSE-three.
+namespace three
+
+// ---------- RenderPipeline ----------
+priv struct PipelineData {
+    outputNode: tsl.Node, outputColorTransform: bool = true, needsUpdate: bool = true
+    state: OutputState, space: str, quad: Object3D
+}
+@derive(Copy, Eq) pub struct RenderPipeline { priv id: u64 }
+priv fn pipelineData(p: RenderPipeline) -> std.web.Ref<PipelineData> { std.web.Ref.from_id<PipelineData>(p.id) }
+priv fn WebGPURenderer.outputState(r: WebGPURenderer) -> OutputState { OutputState { toneMapping: r.toneMapping, srgb: r.outputColorSpace == SRGBColorSpace, dithering: r.dithering } }
+
+// The app owns the renderer, so render() takes it. new() keeps the r188 arguments.
+pub fn RenderPipeline.new<N: tsl.IntoNode>(renderer: WebGPURenderer, outputNode: N) -> RenderPipeline {
+    let material = NodeMaterial.new()
+    material.setName("RenderPipeline")
+    let quad = QuadMesh.new(.Some(material))
+    quad.setName("Render Pipeline")
+    RenderPipeline { id: std.web.Ref.new(PipelineData { outputNode: outputNode.node(), state: renderer.outputState(), space: renderer.outputColorSpace.clone(), quad }).id() }
+}
+pub fn RenderPipeline.isRenderPipeline(p: RenderPipeline) -> bool { p.id != 0 }
+pub fn RenderPipeline.outputNode(p: RenderPipeline) -> tsl.Node { pipelineData(p).edit { d => d.outputNode } }
+pub fn RenderPipeline.setOutputNode<N: tsl.IntoNode>(p: RenderPipeline, outputNode: N) { let node = outputNode.node(); pipelineData(p).edit { d => d.outputNode = node } }
+pub fn RenderPipeline.outputColorTransform(p: RenderPipeline) -> bool { pipelineData(p).edit { d => d.outputColorTransform } }
+pub fn RenderPipeline.setOutputColorTransform(p: RenderPipeline, value: bool) { pipelineData(p).edit { d => d.outputColorTransform = value } }
+pub fn RenderPipeline.needsUpdate(p: RenderPipeline) -> bool { pipelineData(p).edit { d => d.needsUpdate } }
+pub fn RenderPipeline.setNeedsUpdate(p: RenderPipeline, value: bool) { pipelineData(p).edit { d => d.needsUpdate = value } }
+pub fn RenderPipeline.render(p: RenderPipeline, mut renderer: WebGPURenderer) {
+    let now = renderer.outputState()
+    let space = renderer.outputColorSpace.clone()
+    let quad = pipelineData(p).edit { d => d.quad }
+    let stale = pipelineData(p).edit { d => {
+        let stale = d.needsUpdate || d.state != now || d.space != space
+        d.needsUpdate = false
+        d.state = now
+        d.space = space.clone()
+        stale
+    } }
+    let whole = p.outputColorTransform()
+    if stale {
+        let node = p.outputNode()
+        let material = quad.material()
+        material.setFragmentNode(.Some(if whole { tsl.renderOutput(node, .Some(now.toneMapping), .Some(space.clone()), .Some(now.dithering)) } else { node }))
+        material.setNeedsUpdate(true)
+    }
+    let context = renderer.context
+    let plain = renderer.plain
+    renderer.context = if whole { OutputState {} } else { now }
+    renderer.toneMapping = NoToneMapping
+    renderer.dithering = false
+    renderer.plain = true
+    quad.render(mut renderer)
+    renderer.plain = plain
+    renderer.context = context
+    renderer.toneMapping = now.toneMapping
+    renderer.dithering = now.dithering
+}
+pub fn RenderPipeline.renderAsync(p: RenderPipeline, mut renderer: WebGPURenderer) { p.render(mut renderer) }
+pub fn RenderPipeline.dispose(p: RenderPipeline) { pipelineData(p).edit { d => d.quad }.material().dispose() }
+
+// Deprecated since r183: the old name of RenderPipeline.
+pub struct PostProcessing {}
+pub fn PostProcessing.new<N: tsl.IntoNode>(renderer: WebGPURenderer, outputNode: N) -> RenderPipeline { RenderPipeline.new(renderer, outputNode) }
+
+// ---------- PassNode ----------
+// The options of a render target, and what the pass clears.
+pub struct PassOptions {
+    samples: Option<u32> = .None, type: Option<u32> = .None, format: Option<u32> = .None, colorSpace: Option<str> = .None
+    minFilter: u32 = 1006, magFilter: Option<u32> = .None, generateMipmaps: bool = false
+    depthBuffer: bool = true, stencilBuffer: bool = false, depthTexture: Option<Texture> = .None, count: u32 = 1
+    autoClear: bool = true, autoClearColor: bool = true, autoClearDepth: bool = true, autoClearStencil: bool = true
+}
+// A texture of the pass by its name, with the places of its two texture nodes in the graph plus one.
+priv struct PassTexture { name: str, now: Texture, before: Option<Texture> = .None, node: tsl.Node = tsl.NONE, place: u32 = 0, beforeNode: tsl.Node = tsl.NONE, beforePlace: u32 = 0
+    viewZ: tsl.Node = tsl.NONE, linear: tsl.Node = tsl.NONE }
+priv struct PassData {
+    scope: str, scene: Object3D, camera: Object3D, target: RenderTarget, options: PassOptions, feed: u32 = 0
+    textures: Vec<PassTexture> = [], near: tsl.Node, far: tsl.Node
+    overrideMaterial: Option<Material> = .None, transparent: bool = true, opaque: bool = true, mrt: Option<MRTNode> = .None
+    autoClear: [bool; 4], layers: Option<u32> = .None, scale: f64 = 1.0, name: str = ""
+    viewport: Option<Vector4> = .None, scissor: Option<Vector4> = .None
+}
+@derive(Copy, Eq) pub struct PassNode { priv id: u64 }
+priv fn passData(p: PassNode) -> std.web.Ref<PassData> { std.web.Ref.from_id<PassData>(p.id) }
+
+pub fn PassNode.new(scope: str, scene: Object3D, camera: Object3D, options: PassOptions = PassOptions {}) -> PassNode {
+    let o = options
+    let target = RenderTarget.new(1, 1, RenderTargetOptions { type: .Some(o.type ?? HalfFloatType), format: o.format, colorSpace: o.colorSpace.clone(), samples: o.samples ?? 0, count: o.count
+        minFilter: o.minFilter, magFilter: o.magFilter, generateMipmaps: o.generateMipmaps, depthBuffer: o.depthBuffer || scope == "depth", stencilBuffer: o.stencilBuffer })
+    target.texture().setName("output")
+    let textures: Vec<PassTexture> = [PassTexture { name: "output", now: target.texture() }]
+    if target.depthBuffer() {
+        let depth = o.depthTexture ?? (DepthTexture.new(1, 1) catch { _ => Texture.new() })
+        if o.depthTexture is .None && o.stencilBuffer {
+            depth.setFormat(DepthStencilFormat)
+            depth.setType(UnsignedInt248Type)
+        }
+        depth.setIsRenderTargetTexture(true)
+        depth.setName("Pass / Depth")
+        target.setDepthTexture(.Some(depth))
+        textures.push(PassTexture { name: "depth", now: depth })
+    }
+    let id = std.web.Ref.new(PassData { scope: scope.clone(), scene, camera, target, options: o.clone(), textures, near: tsl.uniform(0f64), far: tsl.uniform(0f64)
+        autoClear: [o.autoClear, o.autoClearColor, o.autoClearDepth, o.autoClearStencil] }).id()
+    let pass = PassNode { id }
+    let feed = openFeed(id, updatePass)
+    passData(pass).edit { d => d.feed = feed }
+    pass
+}
+pub fn PassNode.isPassNode(p: PassNode) -> bool { p.id != 0 }
+pub fn PassNode.COLOR() -> str { "color" }
+pub fn PassNode.DEPTH() -> str { "depth" }
+pub fn PassNode.scope(p: PassNode) -> str { passData(p).edit { d => d.scope.clone() } }
+pub fn PassNode.scene(p: PassNode) -> Object3D { passData(p).edit { d => d.scene } }
+pub fn PassNode.setScene(p: PassNode, scene: Object3D) { passData(p).edit { d => d.scene = scene } }
+pub fn PassNode.camera(p: PassNode) -> Object3D { passData(p).edit { d => d.camera } }
+pub fn PassNode.setCamera(p: PassNode, camera: Object3D) { passData(p).edit { d => d.camera = camera } }
+pub fn PassNode.renderTarget(p: PassNode) -> RenderTarget { passData(p).edit { d => d.target } }
+pub fn PassNode.overrideMaterial(p: PassNode) -> Option<Material> { passData(p).edit { d => d.overrideMaterial } }
+pub fn PassNode.setOverrideMaterial(p: PassNode, overrideMaterial: Option<Material>) { passData(p).edit { d => d.overrideMaterial = overrideMaterial } }
+pub fn PassNode.transparent(p: PassNode) -> bool { passData(p).edit { d => d.transparent } }
+pub fn PassNode.setTransparent(p: PassNode, value: bool) { passData(p).edit { d => d.transparent = value } }
+pub fn PassNode.opaque(p: PassNode) -> bool { passData(p).edit { d => d.opaque } }
+pub fn PassNode.setOpaque(p: PassNode, value: bool) { passData(p).edit { d => d.opaque = value } }
+pub fn PassNode.autoClear(p: PassNode) -> bool { passData(p).edit { d => d.autoClear[0] } }
+pub fn PassNode.setAutoClear(p: PassNode, value: bool) { passData(p).edit { d => d.autoClear[0] = value } }
+pub fn PassNode.autoClearColor(p: PassNode) -> bool { passData(p).edit { d => d.autoClear[1] } }
+pub fn PassNode.setAutoClearColor(p: PassNode, value: bool) { passData(p).edit { d => d.autoClear[1] = value } }
+pub fn PassNode.autoClearDepth(p: PassNode) -> bool { passData(p).edit { d => d.autoClear[2] } }
+pub fn PassNode.setAutoClearDepth(p: PassNode, value: bool) { passData(p).edit { d => d.autoClear[2] = value } }
+pub fn PassNode.autoClearStencil(p: PassNode) -> bool { passData(p).edit { d => d.autoClear[3] } }
+pub fn PassNode.setAutoClearStencil(p: PassNode, value: bool) { passData(p).edit { d => d.autoClear[3] = value } }
+pub fn PassNode.name(p: PassNode) -> str { passData(p).edit { d => d.name.clone() } }
+pub fn PassNode.setName(p: PassNode, name: str) { passData(p).edit { d => d.name = name.clone() } }
+pub fn PassNode.setMRT(p: PassNode, mrt: Option<MRTNode>) -> PassNode { passData(p).edit { d => d.mrt = mrt }; p }
+pub fn PassNode.getMRT(p: PassNode) -> Option<MRTNode> { passData(p).edit { d => d.mrt } }
+pub fn PassNode.setLayers(p: PassNode, layers: Layers) -> PassNode { passData(p).edit { d => d.layers = .Some(layers.mask) }; p }
+pub fn PassNode.getLayers(p: PassNode) -> Option<Layers> { if (passData(p).edit { d => d.layers }) is .Some(mask) { .Some(Layers { mask }) } else { Option.None } }
+pub fn PassNode.setResolutionScale(p: PassNode, resolutionScale: f64) -> PassNode { passData(p).edit { d => d.scale = resolutionScale }; p }
+pub fn PassNode.getResolutionScale(p: PassNode) -> f64 { passData(p).edit { d => d.scale } }
+// Deprecated since r181.
+pub fn PassNode.setResolution(p: PassNode, resolution: f64) -> PassNode { p.setResolutionScale(resolution) }
+pub fn PassNode.getResolution(p: PassNode) -> f64 { p.getResolutionScale() }
+pub fn PassNode.setScissor(p: PassNode, x: f64, y: f64, width: f64, height: f64) { passData(p).edit { d => d.scissor = .Some(Vector4.new(x, y, width, height)) } }
+pub fn PassNode.setViewport(p: PassNode, x: f64, y: f64, width: f64, height: f64) { passData(p).edit { d => d.viewport = .Some(Vector4.new(x, y, width, height)) } }
+
+// The place of a texture in the list. A new name adds a color to the target.
+priv fn PassNode.placeOf(p: PassNode, name: str) -> u64 {
+    let found = passData(p).edit { d => { for i: u64 in 0..d.textures.len() { if d.textures[i].name == name { return i+1 } }; 0u64 } }
+    if found != 0 { return found-1 }
+    // r188: the depth texture is not available for this pass.
+    assert name != "depth"
+    let target = p.renderTarget()
+    let texture = ownCopy(target.texture())
+    texture.setName(name)
+    let all = target.textures()
+    all.push(texture)
+    target.setTextures(all)
+    target.adopt(texture)
+    passData(p).edit { d => { d.textures.push(PassTexture { name: name.clone(), now: texture }); d.textures.len()-1 } }
+}
+// A clone with an image of its own size.
+priv fn ownCopy(texture: Texture) -> Texture {
+    let copy = texture.cloneOf()
+    let old = texture.image()
+    let image = Image.empty(old.width(), old.height(), old.depth())
+    copy.setSource(newSource(image, false))
+    image.dispose()
+    copy
+}
+pub fn PassNode.getTexture(p: PassNode, name: str) -> Texture { let at = p.placeOf(name); passData(p).edit { d => d.textures[at].now } }
+pub fn PassNode.getPreviousTexture(p: PassNode, name: str) -> Texture {
+    let at = p.placeOf(name)
+    if (passData(p).edit { d => d.textures[at].before }) is .Some(known) { return known }
+    let now = p.getTexture(name)
+    let before = ownCopy(now)
+    if now.renderTarget() is .Some(target) { before.setRenderTarget(.Some(target)); before.setIsRenderTargetTexture(true) }
+    passData(p).edit { d => d.textures[at].before = .Some(before) }
+    before
+}
+pub fn PassNode.toggleTexture(p: PassNode, name: str) {
+    let at = p.placeOf(name)
+    let pair = passData(p).edit { d => (d.textures[at].now, d.textures[at].before) }
+    if pair.1 is .Some(before) {
+        let now = pair.0
+        let target = p.renderTarget()
+        if target.depthTexture() == .Some(now) { target.setDepthTexture(.Some(before)) }
+        else { target.setTextures([if t == now { before } else { t } for t in target.textures()]) }
+        let places = passData(p).edit { d => { d.textures[at].now = before; d.textures[at].before = .Some(now); [d.textures[at].place, d.textures[at].beforePlace] } }
+        if places[0] != 0 { tsl.setTextureSlot(places[0]-1, before) }
+        if places[1] != 0 { tsl.setTextureSlot(places[1]-1, now) }
+    }
+}
+pub fn PassNode.getTextureNode(p: PassNode, name: str = "output") -> tsl.Node {
+    let at = p.placeOf(name)
+    let known = passData(p).edit { d => d.textures[at].node }
+    if known != tsl.NONE { return known }
+    let made = feedSlot(passData(p).edit { d => d.feed }, p.getTexture(name))
+    passData(p).edit { d => d.textures[at].node = made.0; d.textures[at].place = made.1+1 }
+    made.0
+}
+pub fn PassNode.getPreviousTextureNode(p: PassNode, name: str = "output") -> tsl.Node {
+    let at = p.placeOf(name)
+    let known = passData(p).edit { d => d.textures[at].beforeNode }
+    if known != tsl.NONE { return known }
+    let _ = p.getTextureNode(name)
+    let made = feedSlot(passData(p).edit { d => d.feed }, p.getPreviousTexture(name))
+    passData(p).edit { d => d.textures[at].beforeNode = made.0; d.textures[at].beforePlace = made.1+1 }
+    made.0
+}
+pub fn PassNode.getViewZNode(p: PassNode, name: str = "depth") -> tsl.Node {
+    let at = p.placeOf(name)
+    let known = passData(p).edit { d => d.textures[at].viewZ }
+    if known != tsl.NONE { return known }
+    let made = tsl.depthToViewZ(p.getTextureNode(name), passData(p).edit { d => d.near }, passData(p).edit { d => d.far }, p.camera())
+    passData(p).edit { d => d.textures[at].viewZ = made }
+    made
+}
+pub fn PassNode.getLinearDepthNode(p: PassNode, name: str = "depth") -> tsl.Node {
+    let at = p.placeOf(name)
+    let known = passData(p).edit { d => d.textures[at].linear }
+    if known != tsl.NONE { return known }
+    let made = tsl.viewZToOrthographicDepth(p.getViewZNode(name), passData(p).edit { d => d.near }, passData(p).edit { d => d.far })
+    passData(p).edit { d => d.textures[at].linear = made }
+    made
+}
+// What the pass is as a node.
+pub fn PassNode.outputNode(p: PassNode) -> tsl.Node { if p.scope() == "color" { p.getTextureNode() } else { p.getLinearDepthNode() } }
+pub fn PassNode.setSize(p: PassNode, width: u32, height: u32) {
+    let scale = p.getResolutionScale()
+    let target = p.renderTarget()
+    let old = [target.width(), target.height()]
+    target.setSize(std.f64.floor(width.to_f64()*scale).to_u32(), std.f64.floor(height.to_f64()*scale).to_u32())
+    let scissor = passData(p).edit { d => d.scissor }
+    target.setScissorTest(scissor is .Some(_))
+    if scissor is .Some(s) { let _ = target.scissor().set(std.f64.floor(s.x*scale), std.f64.floor(s.y*scale), std.f64.floor(s.z*scale), std.f64.floor(s.w*scale)) }
+    if (passData(p).edit { d => d.viewport }) is .Some(v) { let _ = target.viewport().set(std.f64.floor(v.x*scale), std.f64.floor(v.y*scale), std.f64.floor(v.z*scale), std.f64.floor(v.w*scale)) }
+    if old[0] == target.width() && old[1] == target.height() { return }
+    // The textures of the last frame have the size of the target.
+    let others: Vec<Texture> = passData(p).edit { d => { let all: Vec<Texture> = []; for t in d.textures { if t.before is .Some(b) { all.push(b) } }; all } }
+    for t in others { resizeImage(t.image(), target.width(), target.height(), 1); dropTextureGpu(t) }
+}
+priv fn updatePass(mut r: WebGPURenderer, id: u64, setup: bool) {
+    let p = PassNode { id }
+    let target = p.renderTarget()
+    if setup {
+        let o = passData(p).edit { d => d.options.clone() }
+        target.setSamples(o.samples ?? r.samples)
+        for t in target.textures() { if o.type is .None { t.setType(r.outputBufferType) } }
+        if r.reversedDepthBuffer { if target.depthTexture() is .Some(depth) { depth.setType(FloatType) } }
+        return
+    }
+    let size = r.outputSize()
+    p.setSize(size[0], size[1])
+    let scene = p.scene()
+    let camera = p.camera()
+    let mask = camera.layers().mask()
+    let state = r.takeState()
+    passData(p).edit { d => d.near }.setValue(camera.near())
+    passData(p).edit { d => d.far }.setValue(camera.far())
+    if p.getLayers() is .Some(layers) { camera.layers().setMask(layers.mask) }
+    let names: Vec<str> = passData(p).edit { d => { let all: Vec<str> = []; for t in d.textures { if t.before is .Some(_) { all.push(t.name.clone()) } }; all } }
+    for name in names { p.toggleTexture(name) }
+    let holds = hasState(scene, SCENE)
+    let before: Option<Material> = if holds { scene.overrideMaterial() } else { Option.None }
+    let over = p.overrideMaterial()
+    if holds { if over is .Some(_) { scene.setOverrideMaterial(over) } }
+    let clears = passData(p).edit { d => d.autoClear }
+    r.setRenderTarget(.Some(target))
+    r.mrt = p.getMRT()
+    r.autoClear = clears[0]
+    r.autoClearColor = clears[1]
+    r.autoClearDepth = clears[2]
+    r.autoClearStencil = clears[3]
+    r.transparent = p.transparent()
+    r.opaque = p.opaque()
+    r.render(scene, camera)
+    if holds { if over is .Some(_) { scene.setOverrideMaterial(before) } }
+    r.putState(state)
+    camera.layers().setMask(mask)
+}
+// The first frame needs no other time here: the host makes the pipelines before it draws.
+pub fn PassNode.compileAsync(p: PassNode, mut renderer: WebGPURenderer) {
+    let state = renderer.takeState()
+    updatePass(mut renderer, p.id, true)
+    let size = renderer.outputSize()
+    p.setSize(size[0], size[1])
+    renderer.setRenderTarget(.Some(p.renderTarget()))
+    renderer.mrt = p.getMRT()
+    renderer.compile(p.scene(), p.camera())
+    renderer.putState(state)
+}
+pub fn PassNode.dispose(p: PassNode) {
+    closeFeed(passData(p).edit { d => d.feed })
+    p.renderTarget().dispose()
+    let others: Vec<Texture> = passData(p).edit { d => { let all: Vec<Texture> = []; for t in d.textures { if t.before is .Some(b) { all.push(b) } }; all } }
+    for t in others { dropTextureGpu(t) }
+}
+
+// ---------- RTTNode ----------
+pub struct RTTOptions {
+    autoUpdate: bool = true, resolutionScale: f64 = 1.0, type: Option<u32> = .None, format: Option<u32> = .None, colorSpace: Option<str> = .None
+    minFilter: u32 = 1006, magFilter: Option<u32> = .None, generateMipmaps: bool = false, depthBuffer: bool = true, samples: u32 = 0
+}
+priv struct RTTData { node: tsl.Node, width: Option<u32>, height: Option<u32>, target: RenderTarget, autoUpdate: bool, scale: f64, needsUpdate: bool = true, quad: Object3D, feed: u32 = 0, texture: tsl.Node = tsl.NONE }
+@derive(Copy, Eq) pub struct RTTNode { priv id: u64 }
+priv fn rttData(t: RTTNode) -> std.web.Ref<RTTData> { std.web.Ref.from_id<RTTData>(t.id) }
+pub fn RTTNode.new(node: Option<tsl.Node> = .None, width: Option<u32> = .None, height: Option<u32> = .None, options: RTTOptions = RTTOptions {}) -> RTTNode {
+    let o = options
+    let target = RenderTarget.new(width ?? 1, height ?? 1, RenderTargetOptions { type: .Some(o.type ?? HalfFloatType), format: o.format, colorSpace: o.colorSpace.clone(), minFilter: o.minFilter, magFilter: o.magFilter
+        generateMipmaps: o.generateMipmaps, depthBuffer: o.depthBuffer, samples: o.samples })
+    let material = NodeMaterial.new()
+    material.setName("RTT")
+    material.setFragmentNode(node)
+    let id = std.web.Ref.new(RTTData { node: node ?? tsl.NONE, width, height, target, autoUpdate: o.autoUpdate, scale: o.resolutionScale, quad: QuadMesh.new(.Some(material)) }).id()
+    let feed = openFeed(id, updateRTT)
+    let made = feedSlot(feed, target.texture())
+    let t = RTTNode { id }
+    rttData(t).edit { d => d.feed = feed; d.texture = made.0 }
+    t
+}
+pub fn RTTNode.hidden(t: RTTNode) -> tsl.Node { hideFeed(rttData(t).edit { d => d.feed }); t.textureNode() }
+pub fn RTTNode.isRTTNode(t: RTTNode) -> bool { t.id != 0 }
+pub fn RTTNode.textureNode(t: RTTNode) -> tsl.Node { rttData(t).edit { d => d.texture } }
+pub fn RTTNode.node(t: RTTNode) -> tsl.Node { rttData(t).edit { d => d.texture } }
+pub fn RTTNode.value(t: RTTNode) -> Texture { t.renderTarget().texture() }
+pub fn RTTNode.renderTarget(t: RTTNode) -> RenderTarget { rttData(t).edit { d => d.target } }
+pub fn RTTNode.width(t: RTTNode) -> Option<u32> { rttData(t).edit { d => d.width } }
+pub fn RTTNode.height(t: RTTNode) -> Option<u32> { rttData(t).edit { d => d.height } }
+pub fn RTTNode.autoResize(t: RTTNode) -> bool { t.width() is .None }
+pub fn RTTNode.autoUpdate(t: RTTNode) -> bool { rttData(t).edit { d => d.autoUpdate } }
+pub fn RTTNode.setAutoUpdate(t: RTTNode, value: bool) { rttData(t).edit { d => d.autoUpdate = value } }
+pub fn RTTNode.textureNeedsUpdate(t: RTTNode) -> bool { rttData(t).edit { d => d.needsUpdate } }
+pub fn RTTNode.setTextureNeedsUpdate(t: RTTNode, value: bool) { rttData(t).edit { d => d.needsUpdate = value } }
+pub fn RTTNode.setSize(t: RTTNode, width: u32, height: u32) {
+    let scale = t.getResolutionScale()
+    t.renderTarget().setSize(std.f64.floor(width.to_f64()*scale).to_u32(), std.f64.floor(height.to_f64()*scale).to_u32())
+    t.setTextureNeedsUpdate(true)
+}
+pub fn RTTNode.setResolutionScale(t: RTTNode, resolutionScale: f64) -> RTTNode {
+    rttData(t).edit { d => d.scale = resolutionScale }
+    if !t.autoResize() { t.setSize(t.width() ?? 1, t.height() ?? 1) }
+    t
+}
+pub fn RTTNode.getResolutionScale(t: RTTNode) -> f64 { rttData(t).edit { d => d.scale } }
+priv fn updateRTT(mut r: WebGPURenderer, id: u64, setup: bool) {
+    let t = RTTNode { id }
+    if setup || !t.textureNeedsUpdate() && !t.autoUpdate() { return }
+    t.setTextureNeedsUpdate(false)
+    if t.autoResize() {
+        let size = r.outputSize()
+        let scale = t.getResolutionScale()
+        let now = [std.f64.floor(size[0].to_f64()*scale).to_u32(), std.f64.floor(size[1].to_f64()*scale).to_u32()]
+        let target = t.renderTarget()
+        if now != [target.width(), target.height()] { target.setSize(now[0], now[1]); t.setTextureNeedsUpdate(true) }
+    }
+    let state = r.takeState()
+    r.setRenderTarget(.Some(t.renderTarget()))
+    rttData(t).edit { d => d.quad }.render(mut r)
+    r.putState(state)
+}
+pub fn RTTNode.dispose(t: RTTNode) {
+    closeFeed(rttData(t).edit { d => d.feed })
+    t.renderTarget().dispose()
+    rttData(t).edit { d => d.quad }.material().dispose()
+}

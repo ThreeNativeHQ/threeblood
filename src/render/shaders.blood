@@ -254,6 +254,8 @@ priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry 
         tsl.STORAGE_BUFFER => gpu.bufferEntry(b.binding, b.visibility, if readOnly { "read-only-storage" } else { "storage" })
         tsl.UNIFORM_BUFFER => gpu.bufferEntry(b.binding, b.visibility)
         tsl.TEXTURE_2D => gpu.textureEntry(b.binding, b.visibility)
+        tsl.DEPTH_2D => gpu.textureEntry(b.binding, b.visibility, "depth")
+        tsl.DEPTH_SAMPLES => gpu.textureEntry(b.binding, b.visibility, "depth", "2d", true)
         tsl.DEPTH_ARRAY => gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array")
         tsl.TEXTURE_ARRAY => gpu.textureEntry(b.binding, b.visibility, "float", "2d-array")
         tsl.COMPARISON => gpu.samplerEntry(b.binding, b.visibility, "comparison")
@@ -424,6 +426,10 @@ fn GpuCache.view(mut c: GpuCache, pipe: u32, pass: u32, clip: u32) -> gpu.BindGr
     if at == c.views.len() { c.views.push(View { pipe, pass, clip }) }
     let p = pipe.to_u64()
     let words = c.pipes[p].words[0]
+    if words == 0 {
+        if c.views[at].group.id == 0 { c.views[at].group = gpu.createBindGroup(c.pipes[p].layouts[0], []) }
+        return c.views[at].group
+    }
     c.scratch.clear()
     for _i: u64 in 0..words { c.scratch.push(0) }
     tsl.write_uniforms(c.pipes[p].key, tsl.RENDER, c.pipes[p].slots.view_of(), mut c.scratch)
@@ -543,13 +549,25 @@ fn GpuCache.ownBinding(mut c: GpuCache, pipe: u32, number: u32) -> gpu.BindGroup
         ids.push(if sampler { texture.sampler(false).id } else { texture.view().id })
     }
     let words = c.pipes[p].words[1]
+    // The textures of a pass with a history change places in each frame, so a material keeps the group before this one.
+    if c.bounds[at].ids != ids {
+        let other = std.mem.take(mut c.bounds[at].spareIds)
+        let group = c.bounds[at].spare
+        c.bounds[at].spareIds = std.mem.take(mut c.bounds[at].ids)
+        c.bounds[at].spare = c.bounds[at].group
+        c.bounds[at].ids = move other
+        c.bounds[at].group = group
+    }
     let fresh = c.bounds[at].group.id == 0 || c.bounds[at].ids != ids
     if words != 0 {
         c.scratch.clear()
         for _i: u64 in 0..words { c.scratch.push(0) }
         tsl.write_uniforms(c.pipes[p].key, tsl.MATERIAL, c.pipes[p].slots.view_of(), mut c.scratch)
         let uniforms = std.mem.take(mut c.bounds[at].uniforms)
-        if c.sync(mut uniforms, std.web.address(c.scratch.view_of()), words, gpu.BufferUsage.UNIFORM) { fresh = true }
+        if c.sync(mut uniforms, std.web.address(c.scratch.view_of()), words, gpu.BufferUsage.UNIFORM) {
+            fresh = true
+            if c.bounds[at].spare.id != 0 { c.bounds[at].spare.destroy(); c.bounds[at].spare = gpu.BindGroup {}; c.bounds[at].spareIds.clear() }
+        }
         c.bounds[at].uniforms = move uniforms
     }
     if fresh {
@@ -575,6 +593,7 @@ fn GpuCache.dropBounds(mut c: GpuCache, number: Option<u32>) {
         }
         if b.uniforms.buffer.id != 0 { b.uniforms.buffer.destroy() }
         if b.group.id != 0 { b.group.destroy() }
+        if b.spare.id != 0 { b.spare.destroy() }
     }
     c.bounds = move kept
 }
