@@ -175,7 +175,8 @@ Decisions of 2026-12-28:
 6. `compile()` runs the callbacks of the meshes in the order of the scene, as r188 does, and prepares the materials that they select. `samples` of 4 or more use 4 GPU samples, and all others use 1.
 7. The query commands have the codes 66 to 68. Audio has 40 to 64, and the asset requests have 65.
 8. The color of the canvas stays in a texture, and one copy for each frame puts it on the canvas. A canvas has a new texture in each frame, so without this a render with `autoClearColor = false` loses the picture. The copy takes 0.033 to 0.036 ms of GPU time at 1920×1080 on the RTX 2080 (p50 of three runs with 120 samples). With 4 samples the color texture resolves to the canvas, and there is no copy.
-9. Each renderer owns its compute kernels, storage buffers and queries. The geometries, materials and pipelines stay shared, because they hold no GPU state: after a `dispose()` the other renderers make them again at their next draw.
-10. The error and sort callbacks are in a record of their own. Blood 0.0.23 refuses to put a moved field back in a struct that also holds an `Option<fn>`.
+9. Each renderer owns its compute kernels, storage buffers and queries. The geometries, materials and pipelines stay shared, because the GPU does not write to them: after a `dispose()` the other renderers make them again at their next draw.
+10. `isOccluded()` answers for one view: the renderer, its camera and the depth of nested render calls. So a mesh that one view covers stays visible in another view.
+11. The error and sort callbacks are in a record of their own. Blood 0.0.23 refuses to put a moved field back in a struct that also holds an `Option<fn>`.
 
 Open, for PRD-020: a transparent mesh on a canvas with a clear alpha below 1 differs from r188. The output pass of r188 removes the alpha premultiplication, encodes to sRGB and premultiplies again (`RenderOutputNode`). Blood draws to the sRGB view of the canvas, which encodes the premultiplied color. Part b has no output pass, so the output pass of PRD-020 has to do this step.
