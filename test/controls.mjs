@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as THREE from 'three'
@@ -808,11 +808,11 @@ pub fn resize(mut app: App, width: f64, height: f64) {
         const text = execFileSync(magick, [shot, '-crop', '1x1+20+20', 'txt:-'], { encoding: 'utf8', timeout: 5000 })
         return text.split('\n').find(line => line.includes('0,0:')) || text
       }
-      const waitPixel = async (pick, label) => {
+      const waitPixel = async (pick, label, ended = false) => {
         const limit = Date.now() + 10000
         let value = null
         while (Date.now() < limit) {
-          if (host.exitCode !== null) assert.fail('native host exited: ' + hostError)
+          if (!ended && host.exitCode !== null) assert.fail('native host exited: ' + hostError)
           value = pixel()
           if (pick(value)) return value
           await delay(50)
@@ -824,6 +824,44 @@ pub fn resize(mut app: App, width: f64, height: f64) {
       const after = await waitPixel(value => value !== before, 'camera move')
       assert.notEqual(after, before, 'native host camera did not move')
       console.log('shipped native host window moves a normal app camera with X11 mouse drag')
+      host.kill('SIGTERM')
+      // A pan in start() on a display with two pixels for each logical pixel: the clear color shows the camera.
+      const scaledDir = join(normalDir, 'scaled')
+      cpSync(panAppDir, scaledDir, { recursive: true })
+      const source = readFileSync(join(scaledDir, 'main.blood'), 'utf8')
+      const from = source.indexOf('    if app.step == 0 {'), to = source.indexOf('    three.Object3D.setBackground')
+      assert(from > 0 && to > from)
+      writeFileSync(join(scaledDir, 'main.blood'), source.slice(0, from) + `    let p = three.Object3D.position(app.camera)
+    let _ = color.setRGB(p.x() * 0.1 + 0.5, p.y() * 0.1 + 0.5, p.z() * 0.1 + 0.2)
+` + source.slice(to))
+      const scaledOut = join(normalDir, 'scaled-native')
+      execFileSync(resolve('tools/native/build'), [scaledDir, scaledOut], {
+        stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8' },
+      })
+      const scaledCamera = new THREE.PerspectiveCamera(50, 1280 / 720, 0.1, 200)
+      scaledCamera.position.set(0, 1, 6)
+      scaledCamera.lookAt(0, 0, 0)
+      const scaledElement = makeDom().element
+      scaledElement.clientWidth = 640
+      scaledElement.clientHeight = 360
+      const scaledControls = new OrbitControls(scaledCamera, scaledElement)
+      scaledControls.enableDamping = false
+      scaledControls.pan(120, 80)
+      const { x, y, z } = scaledCamera.position
+      const wanted = [x * .1 + .5, y * .1 + .5, z * .1 + .2].map(v => Math.round(255 * new THREE.Color(v, v, v).convertLinearToSRGB().r))
+      for (const threads of ['1', '2']) {
+        host = spawn(join(scaledOut, 'threeblood-host'), [join(scaledOut, 'app.so')], {
+          env: { ...env, WINIT_X11_SCALE_FACTOR: '2', STRESS_THREADS: threads }, stdio: ['ignore', 'ignore', 'pipe'],
+        })
+        hostError = ''
+        host.stderr.on('data', chunk => { hostError += chunk })
+        const shown = await waitPixel(value => !value.includes('#000000') && !value.includes('black'), 'scaled first frame')
+        const color = shown.match(/#([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})/i).slice(1).map(v => parseInt(v, 16))
+        assert(color.every((v, i) => Math.abs(v - wanted[i]) <= 1), `2x startup pan, threads ${threads}: r188 ${wanted} blood ${color}`)
+        host.kill('SIGTERM')
+        await waitPixel(value => value.includes('#000000') || value.includes('black'), 'end of the scaled window', true)
+      }
+      console.log('shipped native host at 2x scale: a pan in start matches r188, with one and two threads:', wanted)
     } finally {
       if (host) host.kill('SIGTERM')
       xvfb.kill('SIGTERM')
