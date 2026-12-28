@@ -4,6 +4,7 @@ mod exec;
 mod frame;
 mod input;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -265,6 +266,20 @@ type ResizeFn = unsafe extern "C" fn(u64, f64, f64);
 type FrameFn = unsafe extern "C" fn(u64, f64, *mut u32, u64) -> u32;
 type ReportFn = unsafe extern "C" fn(u64, *mut u32, u64) -> u32;
 type DisposeFn = unsafe extern "C" fn(u64);
+type SeedFn = unsafe extern "C" fn(u32, u32, u32, u32);
+
+fn host_entropy() -> Result<[u32; 4], String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| format!("host entropy: {error}"))?;
+    Ok([
+        u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+        u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
+    ])
+}
 
 struct AppSource {
     _library: libloading::Library,
@@ -301,6 +316,13 @@ impl AppSource {
                 .get::<FrameFn>(b"frame\0")
                 .map_err(|error| format!("missing frame: {error}"))?
         };
+        let seed_fn: SeedFn = unsafe {
+            *library
+                .get::<SeedFn>(b"seed_math\0")
+                .map_err(|error| format!("missing seed_math: {error}"))?
+        };
+        let entropy = host_entropy()?;
+        unsafe { seed_fn(entropy[0], entropy[1], entropy[2], entropy[3]) };
         let report_fn = unsafe { library.get::<ReportFn>(b"report\0").ok().map(|report| *report) };
         let resize_fn: ResizeFn = unsafe {
             *library
