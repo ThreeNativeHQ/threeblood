@@ -1007,6 +1007,14 @@ try {
     console.log('ok texture memory plateau')
   }
 
+  // 9b. An image got from ImageLoader lives until Image.dispose, while a TextureLoader image frees with its texture.
+  {
+    wasm.setup(ptr, 12)
+    feed([imageRecord(234, 4, 4, new Uint8Array(64).fill(21))])
+    assert.deepEqual(call('own', [ptr], 2), [64, 0], 'ImageLoader image lived until Image.dispose')
+    console.log('ok ImageLoader image ownership')
+  }
+
   // ---------- host assets module ----------
   {
     const { assets } = await import('../../host/web/assets/index.js')
