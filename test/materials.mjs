@@ -757,6 +757,14 @@ const programs = {
     textOut(m.defines ? JSON.stringify(m.defines) : '')
     number(m.clippingPlanes.length)
     for (const p of m.clippingPlanes) { number(p.normal.x); number(p.normal.y); number(p.normal.z); number(p.constant) }
+    // r188 colour representations.
+    const named = new THREE.MeshStandardMaterial({ color: 'red' })
+    for (const color of ['red', 'STEELBLUE', '#0f0', '#336699', 'rgb(10, 20, 30)', 'rgba(255, 128, 0, 0.5)',
+      'rgb(100%, 0%, 50%)', 'hsl(120, 50%, 50%)', 'hsla(-120, 50%, 50%, 0.25)', 0x123456,
+      new THREE.Color(0.25, 0.5, 0.75), named.color, 'notacolor']) {
+      const material = new THREE.MeshStandardMaterial({ color })
+      number(material.color.r); number(material.color.g); number(material.color.b)
+    }
   },
   setValues() {
     const m = new THREE.MeshPhongMaterial()
@@ -776,6 +784,16 @@ const programs = {
     flag(m.premultipliedAlpha)
     number(m.blendColor.r); number(m.blendColor.g); number(m.blendColor.b)
     number(m.blendAlpha); flag(m.stencilWrite); flag(m.clipIntersection)
+    number(m.version)
+    m.setValues({ color: 'hsl(240, 100%, 50%)' })
+    number(m.color.r); number(m.color.g); number(m.color.b)
+    m.setValues({ color: new THREE.Color(0.1, 0.2, 0.3) })
+    number(m.color.r); number(m.color.g); number(m.color.b)
+    const ref = new THREE.MeshStandardMaterial({ color: 'coral' })
+    m.setValues({ color: ref.color })
+    number(m.color.r); number(m.color.g); number(m.color.b)
+    m.setValues({ color: 0x123456 })
+    number(m.color.r); number(m.color.g); number(m.color.b)
     number(m.version)
   },
   copyAndClone() {
@@ -939,6 +957,14 @@ const programs = {
     number(m.map ? 1 : 0)
     number(m.shadowSide === null ? -1 : m.shadowSide)
     textOut(m.precision ?? '')
+    // Blood's own .None means "not given": the r188 form is an undefined key, which is skipped.
+    m.setValues({ map: undefined, shadowSide: undefined, precision: undefined })
+    number(m.map ? 1 : 0)
+    number(m.shadowSide === null ? -1 : m.shadowSide)
+    textOut(m.precision ?? '')
+    m.setValues({ map: null })
+    number(m.map ? 1 : 0)
+    number(m.shadowSide === null ? -1 : m.shadowSide)
     const n = new THREE.MeshBasicMaterial({ map: null, fog: false })
     number(n.fog)
     number(n.map ? 1 : 0)
