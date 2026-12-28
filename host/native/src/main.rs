@@ -781,6 +781,13 @@ fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32
     Ok((width, height, pixels))
 }
 
+/// The path of the picture of an extra canvas: out.png gives out-2.png.
+fn sibling_path(path: &Path, id: u32) -> PathBuf {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("capture");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("png");
+    path.with_file_name(format!("{stem}-{id}.{ext}"))
+}
+
 fn offscreen(env: &Env, args: &[String], inbox: Arc<Inbox>) -> Result<(), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let (_adapter, device, queue) = request_device(&instance, None, &inbox)?;
@@ -795,6 +802,15 @@ fn offscreen(env: &Env, args: &[String], inbox: Arc<Inbox>) -> Result<(), String
             .clone()
             .unwrap_or_else(|| PathBuf::from("shots/capture.png"));
         write_png(&path, width, height, &pixels)?;
+        // A canvas target other than the page canvas gets a picture of its own.
+        let surfaces = painter.exec.extra_surfaces();
+        for (id, texture) in surfaces {
+            let (wide, tall) = (texture.width(), texture.height());
+            let pixels = read_pixels(&painter.device, &painter.queue, texture, wide, tall)?;
+            let extra = sibling_path(&path, id);
+            write_png(&extra, wide, tall, &pixels)?;
+            eprintln!("wrote {}", extra.display());
+        }
         eprintln!("wrote {}, {} live GPU objects", path.display(), painter.exec.live());
         Ok(())
     })();
