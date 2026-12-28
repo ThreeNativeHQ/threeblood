@@ -77,7 +77,7 @@ priv const I_HOOKS: u32 = 64
     tested: u32 = 0
     // The number of the render call.
     call: u32 = 0
-    // Scene fog: 0 none, 1 Fog, 2 FogExp2. The color and [near, far, density] apply to this frame.
+    // Scene fog: 0 none, 1 Fog, 2 FogExp2, 3 scene.fogNode. The color and [near, far, density] apply to this frame.
     fogKind: u32 = 0
     fogColor: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
     fogParams: [f64; 3] = [1.0, 1000.0, 0.00025]
@@ -117,6 +117,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             f.fogColor = fog.color().get()
             f.fogParams = [fog.near(), fog.far(), fog.density()]
         }
+        if scene.fogNode() is .Some(_) { f.fogKind = 3 }
     }
     f.ordered = false
     f.layered = false
@@ -287,10 +288,17 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
         let wanted = lookOf(material, mirrored, c.context)
         let now = c.geometries[g]
         if now.colored && !now.wide && material.vertexColors() && (now.morph[0] != 0 || state & SKINNED != 0 && now.skinned || now.veiled && (blended || material.alphaTest() > 0.0)) { wanted.flags |= LOOK_TINTED }
+        if wanted.model == L_VOLUME {
+            let mesh = nodeAt(index)
+            let own = state & (INSTANCED | SKINNED) != 0
+            if own { if mesh.boundingBox() is .None { mesh.computeBoundingBox() } } else if geometry.boundingBox() is .None { geometry.computeBoundingBox() }
+            let box = (if own { mesh.boundingBox() } else { geometry.boundingBox() }) ?? Box3.new()
+            wanted.box = [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z, material.steps()]
+        }
         c.look(wanted)
     }
     let standard = material.isMeshStandardMaterial()
-    let lit = standard || (look != 0 && (c.looks[look.to_u64()].model >= L_LAMBERT && c.looks[look.to_u64()].model <= L_TOON || c.looks[look.to_u64()].model == L_SHADOW))
+    let lit = standard || (look != 0 && (c.looks[look.to_u64()].model >= L_LAMBERT && c.looks[look.to_u64()].model <= L_TOON || c.looks[look.to_u64()].model == L_SHADOW || c.looks[look.to_u64()].model == L_VOLUME))
     let variant = (if standard { V_STANDARD } else { 0 }) | (if blended { V_TRANSPARENT } else { 0 })
         | (if state & RECEIVE_SHADOW != 0 && lit { V_RECEIVE } else { 0 }) | (if state & SKINNED != 0 && c.geometries[g].skinned { V_SKINNED } else { 0 }) | (if c.geometries[g].morph[0] != 0 { V_MORPHED } else { 0 })
     let own = state & HOOKED != 0 && paints(nodeAt(index))
@@ -590,6 +598,12 @@ priv fn GpuCache.takesSky(c: GpuCache, look: u32, variant: u64) -> bool {
     let k = look.to_u64()
     c.looks[k].model == L_PHYSICAL && c.looks[k].flags & LOOK_UNLIT == 0 && !c.looks[k].has(M_ENV_MAP) && c.looks[k].node(N_ENV) == tsl.NONE
 }
+// True when the light loop runs for a material.
+priv fn GpuCache.lit(c: GpuCache, look: u32, variant: u64) -> bool {
+    if look == 0 { return variant & V_STANDARD != 0 }
+    let model = c.looks[look.to_u64()].model
+    (model == L_PHYSICAL || model == L_LAMBERT || model == L_PHONG || model == L_TOON || model == L_VOLUME) && c.looks[look.to_u64()].flags & LOOK_UNLIT == 0
+}
 // The pipeline key of a run.
 fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
     let batch = c.batches[f.runs[run].batch.to_u64()].key
@@ -603,6 +617,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
     if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
+    if key >> V_LIGHT_MAPS & 7 != 0 && !c.lit(f.runs[run].look, variant) { key &= ~(7u64 << V_LIGHT_MAPS) }
     if key >> V_SKY & SKY_MODES != 0 && !c.takesSky(f.runs[run].look, variant) { key &= ~(SKY_MODES << V_SKY) }
     key
 }

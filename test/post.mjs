@@ -11,7 +11,7 @@ const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with expo
   'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
   'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
   'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
-  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth']
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth']
 const FRAMES = 4
 const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
@@ -132,7 +132,7 @@ async function compare([kind, FRAMES]) {
   exec.dispose()
   device.destroy()
 
-  const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas'), antialias: [9, 20, 30, 45, 46].includes(kind), reversedDepthBuffer: kind === 26 })
+  const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas'), antialias: [9, 20, 30, 45, 46].includes(kind), reversedDepthBuffer: kind === 26, logarithmicDepthBuffer: kind === 61 || kind === 62 })
   await renderer.init()
   renderer.setSize(128, 96)
   renderer.setClearColor(0x204060, kind === 7 ? 0.5 : 1)
@@ -160,13 +160,14 @@ async function compare([kind, FRAMES]) {
     material.fragmentNode = T.vec4(T.uv(), T.screenUV.x, 1)
     const quad = new THREE.QuadMesh(material)
     draw = () => quad.render(renderer)
-  } else if (kind >= 40 && kind <= 47) {
+  } else if (kind >= 40 && kind <= 47 || kind === 60 || kind === 62) {
     for (let i = 0; i < 2; i++) {
       const material = new THREE.MeshBasicNodeMaterial({ transparent: true }), away = T.screenUV.add(T.vec2(0.05, 0.02))
       if (kind === 40 || kind === 45) material.colorNode = T.viewportTexture(away).rgb.mul(T.vec3(0.6, 1, 0.8))
       if (kind === 41) material.colorNode = T.viewportMipTexture(away, 2).rgb
       if (kind === 42) material.colorNode = T.viewportSharedTexture(away).rgb.mul(0.7)
-      if (kind === 43 || kind === 46) material.colorNode = T.vec3(T.viewportLinearDepth.mul(3), T.linearDepth().mul(3), T.depth)
+      if (kind === 43 || kind === 46 || kind === 62) material.colorNode = T.vec3(T.viewportLinearDepth.mul(3), T.linearDepth().mul(3), T.depth)
+      if (kind === 60) material.colorNode = T.vec3(T.viewportDepthTexture(away).r.oneMinus().mul(9), T.viewportDepthTexture().r.oneMinus().mul(9), 0.2)
       if (kind === 44) material.colorNode = T.viewportSharedTexture(T.viewportSafeUV(away)).rgb.mul(T.vec3(1, 0.7, 1))
       if (kind === 47) material.colorNode = T.viewportOpaqueMipTexture(away).level(1.5).rgb.mul(0.8)
       const glass = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.6), material)
@@ -246,11 +247,11 @@ async function compare([kind, FRAMES]) {
     other.add(box)
     draw = () => renderer.render(other, camera)
   } else if (kind >= 10 && kind !== 28) {
-    const pass = kind === 16 ? T.depthPass(scene, camera) : T.pass(scene, camera), color = pass.getTextureNode()
+    const pass = kind === 16 ? T.depthPass(scene, camera) : kind === 58 ? T.toonOutlinePass(scene, camera, new THREE.Color(0.2, 0, 0.6), 0.03) : kind === 59 ? T.toonOutlinePass(scene, camera, new THREE.Color(1, 1, 0), 0.05, 0.5) : T.pass(scene, camera), color = pass.getTextureNode()
     let output = color
     const gray = node => T.vec4(T.vec3(node), 1)
     if (kind === 12) { pass.setMRT(T.mrt({ output: T.output, normal: T.normalView })); output = T.select(T.screenUV.x.greaterThan(0.5), T.vec4(pass.getTextureNode('normal').xyz.mul(0.5).add(0.5), 1), color) }
-    if ([13, 25, 26, 30].includes(kind)) output = gray(pass.getLinearDepthNode().mul(3))
+    if ([13, 25, 26, 30, 61].includes(kind)) output = gray(pass.getLinearDepthNode().mul(3))
     if (kind === 14) output = gray(pass.getViewZNode().mul(-0.1))
     if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
     if (kind === 16) output = gray(pass.mul(3))
@@ -340,6 +341,13 @@ async function compare([kind, FRAMES]) {
     if (kind === 19) output = color.mul(0.5).add(pass.getPreviousTextureNode().mul(0.5))
     if (kind === 21) pass.overrideMaterial = new THREE.MeshNormalMaterial()
     if (kind === 22) { const layers = new THREE.Layers(); layers.set(3); pass.setLayers(layers) }
+    if (kind === 58 || kind === 59) {
+      scene.background = new THREE.Color(0x305030)
+      boxes[0].material = new THREE.MeshToonMaterial({ color: 0xff8040 })
+      boxes[1].material = new THREE.MeshToonNodeMaterial({ color: 0x40a0ff })
+      boxes[1].material.positionNode = T.positionLocal.mul(T.vec3(1.2, 0.8, 1))
+      boxes[3].material = new THREE.MeshToonMaterial({ color: 0x80ff80 })
+    }
     if (kind === 29) pass.setScissor(20, 10, 70, 60)
     if (kind === 31) output = effects.gaussianBlur(color)
     if (kind === 32) output = effects.gaussianBlur(color, T.vec2(1.5, 0.5), 3, { resolutionScale: 0.5, premultipliedAlpha: true })
