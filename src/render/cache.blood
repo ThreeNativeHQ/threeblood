@@ -113,6 +113,7 @@ priv const INSTANCES_GONE: u32 = 3
 priv const ALL_GONE: u32 = 4
 // The app disposed the geometry, so its slot is free for another one.
 priv const GEOMETRY_FREED: u32 = 5
+priv const INSTANCES_ENDED: u32 = 6
 
 struct GpuCache {
     stage: Stage = Stage {}
@@ -382,6 +383,12 @@ fn GpuCache.release(mut c: GpuCache, gone: Release) {
             // PART word 2 of an instanced mesh: the matrix buffer, and the color buffer in the high half.
             for half in [gone.id & 0xffffffff, gone.id >> 32] { if half != 0 { gpu.Buffer { id: half.to_u32() }.destroy() } }
             c.forgetBatches()
+        }
+        // The mesh stays, so its PART word 2 has the buffers. In a frame that draws it, they are complete only now.
+        INSTANCES_ENDED => {
+            let held = get64(gone.id+16)
+            put64(gone.id+16, 0)
+            if held != 0 { c.release(Release { kind: INSTANCES_GONE, id: held }) }
         }
         _ => c.releaseAll()
     }

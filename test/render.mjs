@@ -53,13 +53,17 @@ if(import.meta.filename===process.argv[1]) await withTwoPassCube(cwd=>browser(cw
 const CYCLE=`
 struct Set { nodes: Vec<three.Object3D> = [], geometries: Vec<three.BufferGeometry> = [], materials: Vec<three.Material> = [] }
 fn tint(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { material.color.setHex(0xcc3311) }
-fn make(scene: three.Object3D) -> Set {
+// The mesh ends itself in its own callback and stays in the scene.
+fn leave(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {
+    for node in scene.children() { if node.name() == "leaves" && node.visible() { node.visible = false; node.dispose() } }
+}
+fn make(scene: three.Object3D, leaves: bool) -> Set {
     let set = Set {}
-    for i: u32 in 0..4 {
+    for i: u32 in 0..5 {
         let geometry = three.BoxGeometry.new(0.5, 0.5, 0.5)
         let material = if i == 3 { three.MeshStandardMaterial.new(.{ color: 0x44aa88 }) } else { three.MeshBasicMaterial.new(.{ color: 0x8844aa }) }
-        let node = if i == 1 { three.InstancedMesh.new(geometry, material, 3) } else { three.Mesh.new(geometry, material) }
-        if i == 1 {
+        let node = if i == 1 || i == 4 { three.InstancedMesh.new(geometry, material, 3) } else { three.Mesh.new(geometry, material) }
+        if i == 1 || i == 4 {
             for k: u32 in 0..3 {
                 let matrix = three.Matrix4.new()
                 matrix.elements[12] = k.to_f64()*0.2
@@ -70,6 +74,7 @@ fn make(scene: three.Object3D) -> Set {
             }
         }
         if i == 2 { node.onBeforeRender = tint }
+        if i == 4 && leaves { node.name = "leaves"; node.onAfterRender = leave }
         scene.add(node)
         set.nodes.push(node)
         set.geometries.push(geometry)
@@ -80,6 +85,7 @@ fn make(scene: three.Object3D) -> Set {
 // An instanced mesh that stays in the scene also gives its buffers back.
 fn drop(scene: three.Object3D, set: Set, stay: bool) {
     for node in set.nodes {
+        if node.name() == "leaves" { assert !node.visible(); continue }
         if stay && node.isInstancedMesh() { node.visible = false } else { scene.remove(node) }
         node.dispose()
     }
@@ -96,8 +102,8 @@ if(import.meta.filename===process.argv[1]) {
     const source=readFileSync(file,'utf8').replace('renderer: three.WebGPURenderer }','renderer: three.WebGPURenderer, kept: Set }')
       .replace('App { scene, camera, cube, renderer }','App { scene, camera, cube, renderer, kept: Set {} }')
       .replace(render,`drop(app.scene, app.kept, false)
-    app.kept = make(app.scene)
-    let now = make(app.scene)
+    app.kept = make(app.scene, false)
+    let now = make(app.scene, true)
     ${render}
     drop(app.scene, now, true)`)
     writeFileSync(file,source+CYCLE)
@@ -217,7 +223,8 @@ if(import.meta.filename===process.argv[1]) {
   } finally {rmSync(cwd,{recursive:true,force:true})}
 }
 
-// One scene in steps: 0 as made, 1 a mesh of a drawn batch gets a callback, 2 an override, 3 no override. The three
+// One scene in steps: 0 as made, 1 a mesh of a drawn batch gets a callback, 2 an override, 3 no override, 4 the callback
+// of a mesh installs the override. The three
 // transparent panels have the same depth, and two of them share a batch.
 if(import.meta.filename===process.argv[1]) {
   const cwd=mkdtempSync(tmpdir()+'/steps-')
@@ -229,6 +236,8 @@ pub fn root() {}
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, second: three.Object3D, step: u32 }
 fn tint(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { material.color.setHex(0xcc3311) }
 fn restore(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { if material.color.r > 0.5 { material.color.setHex(0x33aa55) } }
+fn cover(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { scene.overrideMaterial = three.MeshBasicMaterial.new(.{ color: 0xddbb22, opacity: 0.5 }) }
+fn uncover(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { scene.overrideMaterial = null }
 pub fn start(width: f64, height: f64) -> App {
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(width, height)
@@ -266,6 +275,7 @@ pub fn animate(mut app: App, time: f64) {
         if step == 1 { app.second.onBeforeRender = tint; app.second.onAfterRender = restore }
         if step == 2 { app.scene.overrideMaterial = three.MeshBasicMaterial.new(.{ color: 0x3355cc, opacity: 0.5 }) }
         if step == 3 { app.scene.overrideMaterial = null }
+        if step == 4 { app.second.onBeforeRender = cover; app.second.onAfterRender = uncover }
     }
     app.renderer.render(app.scene, app.camera)
 }
@@ -281,7 +291,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
     await browser(cwd+'/dist',async page=>{
       await ready(page)
       const shots=[]
-      for(let i=0;i<4;i++){await step(page,i); shots.push(await picture(page))}
+      for(let i=0;i<5;i++){await step(page,i); shots.push(await picture(page))}
       await browser('node_modules/three/build',async three=>{
         await three.setViewportSize(page.viewportSize())
         await three.evaluate(queue)
@@ -310,11 +320,15 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
             }
             if(step===2) scene.overrideMaterial=new T.MeshBasicMaterial({color:0x3355cc,opacity:.5})
             if(step===3) scene.overrideMaterial=null
+            if(step===4){
+              second.onBeforeRender=()=>{scene.overrideMaterial=new T.MeshBasicMaterial({color:0xddbb22,opacity:.5})}
+              second.onAfterRender=()=>{scene.overrideMaterial=null}
+            }
             renderer.render(scene,camera)
           }
         })
         const failed=[]
-        for(let i=0;i<4;i++){
+        for(let i=0;i<5;i++){
           await step(three,i)
           const result=await three.evaluate(difference,[shots[i],await picture(three)])
           console.log('render step',i,JSON.stringify(result))
