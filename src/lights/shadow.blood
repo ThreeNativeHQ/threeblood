@@ -13,8 +13,6 @@ priv const SUN_WORDS: u64 = 42
 
 @derive(Copy, Eq) pub struct LightShadow { priv at: u64, priv generation: u64 }
 
-// Cascaded shadow maps with custom splits. breaks holds each far edge as a fraction of maxFar.
-pub struct CSMShadowNode { breaks: Vec<f64>, maxFar: f64 = 100000.0, lightMargin: f64 = 200.0 }
 
 // The kind of shadow of a kind of light is the kind of the light.
 priv fn shadowKind(kind: u32) -> Option<u32> {
@@ -72,7 +70,8 @@ pub fn LightShadow.dispose(shadow: LightShadow) {
     let at = shadow.place()
     if get64(at+8) != 0 { put64(at+8, 2); return }
     shadow.dropCamera()
-    shadow.setShadowNode(.None)
+    // Without a garbage collector, the cascades end with their shadow.
+    if shadow.shadowNode() is .Some(node) { shadow.setShadowNode(.None); node.end() }
     shadow.holdNode(136, tsl.NONE)
     shadow.holdNode(137, tsl.NONE)
     if shadow.kind() == L_SUN { for i: u32 in 0..2 { shadow.getCamera(i).dispose() } }
@@ -136,14 +135,12 @@ pub fn MapSizeRef.setScalar(v: MapSizeRef, scalar: f64) -> MapSizeRef { v.set(sc
 pub fn MapSizeRef.get(v: MapSizeRef) -> Vector2 { Vector2 { x: v.x(), y: v.y() } }
 pub fn MapSizeRef.put(v: MapSizeRef, value: Vector2) { let _ = v.set(value.x, value.y) }
 
-priv fn shadowNodeAt(at: u64) -> std.web.Ref<CSMShadowNode> { std.web.Ref.from_id<CSMShadowNode>(get64(at+144)) }
 pub fn LightShadow.shadowNode(shadow: LightShadow) -> Option<CSMShadowNode> {
-    if get64(shadow.place()+144) == 0 { .None } else { .Some(shadowNodeAt(shadow.at).edit { node => node.clone() }) }
+    let id = get64(shadow.place()+144)
+    if id == 0 { .None } else { .Some(CSMShadowNode { id }) }
 }
 pub fn LightShadow.setShadowNode(shadow: LightShadow, shadowNode: Option<CSMShadowNode>) {
-    let at = shadow.place()
-    if get64(at+144) != 0 { shadowNodeAt(at).free() }
-    put64(at+144, if shadowNode is .Some(node) { std.web.Ref.new(node.clone()).id() } else { 0u64 })
+    put64(shadow.place()+144, if shadowNode is .Some(node) { node.id } else { 0u64 })
 }
 
 // ---------- viewports and matrices ----------
