@@ -19,7 +19,7 @@ priv const I_USED: u32 = 16
 // One draw of a pass: an item, and what the sort needs.
 @derive(Copy) priv struct Draw { batch: u32, row: u32, tie: u32, groupOrder: f64, renderOrder: f64, z: f64 }
 // A draw of a frame with render callbacks: its place in items, and the material of the mesh before the callbacks.
-@derive(Copy) priv struct Late { item: u32, material: Material }
+@derive(Copy) priv struct Late { item: u32, material: Material, batch: u32 = 0 }
 // One GPU draw: rows start to start+count of the order buffer.
 @derive(Copy) priv struct Run { batch: u32, start: u32, count: u32 }
 // The part of the tree below a group: until `end` in the order array, this group order applies.
@@ -108,6 +108,8 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     // r188 sorts with the material of the mesh and draws with the override.
     let transparent = material.transparent()
     let g = c.geometry(geometry)
+    // A render callback can fill it.
+    if c.geometries[g].count == 0 && state & HOOKED == 0 { return }
     let memo = c.choose(page, i, index, g, material, override)
     let variant = memo.variant
     let bone = 0u32
@@ -390,7 +392,7 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
             last = pipe
             call = Call { pipe, view: c.view(pipe, pass), material: c.binding(pipe), instances: 0 }
         }
-        if b.key.variant & V_POOLED == 0 { c.uploadGeometry(b.geometry) }
+        c.ready(f.runs[i].batch)
         call.instances = if b.key.variant & V_INSTANCED != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 }
         f.calls.push(call)
     }
@@ -408,7 +410,6 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         let run = f.runs[i]
         let call = f.calls[i]
         let b = c.batches[run.batch.to_u64()]
-        let g = b.geometry.id.to_u64()
         if call.pipe != pipeline {
             pipeline = call.pipe
             gpu.setPipeline(c.pipes[pipeline.to_u64()].pipeline)
@@ -420,16 +421,16 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         if instanced || !ordered { gpu.setVertexBuffer(0, order, if instanced { run.start*4 } else { 0 }) }
         ordered = !instanced
         if b.key.variant & V_POOLED != 0 { gpu.draw(b.key.geometry & ~POOL_BIT, run.count, 0, run.start); continue }
-        if b.geometry.id != geometry {
-            geometry = b.geometry.id
-            gpu.setVertexBuffer(1, c.geometries[g].vertices)
-            gpu.setIndexBuffer(c.geometries[g].indices)
+        if b.vertices.id != geometry {
+            geometry = b.vertices.id
+            gpu.setVertexBuffer(1, b.vertices)
+            gpu.setIndexBuffer(b.indices)
         }
         if instanced {
             gpu.setVertexBuffer(2, gpu.Buffer { id: (call.instances & 0xffffffff).to_u32() })
             if b.key.variant & V_COLOR != 0 && target.color.id != 0 { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
-            gpu.drawIndexed(c.geometries[g].count, nodeAt(b.key.node-1).count())
-        } else { gpu.drawIndexed(c.geometries[g].count, run.count, 0, 0, run.start) }
+            gpu.drawIndexed(b.count, nodeAt(b.key.node-1).count())
+        } else { gpu.drawIndexed(b.count, run.count, 0, 0, run.start) }
     }
     gpu.endPass()
 }

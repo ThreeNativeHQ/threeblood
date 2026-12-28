@@ -94,7 +94,12 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Obj
     cacheRef().edit { c =>
         c.depth -= 1
         if c.depth == 0 {
-            for i: u64 in 0..c.waiting.len() { let gone = c.waiting[i]; c.release(gone) }
+            c.dropRetired()
+            for i: u64 in 0..c.waiting.len() {
+                let gone = c.waiting[i]
+                // A draw after the change has already made the new copy.
+                if gone.kind != GEOMETRY_GONE || c.geometries[gone.id].stale { c.release(gone) }
+            }
             c.waiting.clear()
         }
     }
@@ -119,7 +124,11 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     let position = Vector3.new(e[12], e[13], e[14])
     let layers = 0u32
     let mapSize = 512u32
+    let call = 0u32
     cacheRef().edit { c =>
+        c.calls += 1
+        call = c.calls
+        c.refresh()
         f.collect(mut c, scene, camera)
         let casts = false
         if f.sun is .Some(sun) {
@@ -128,13 +137,12 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
         }
         litFrame(mut f.values, camera, f.ambient, f.sun, casts, mut f.cascades)
         layers = std.num.min(f.cascades.len(), 4).to_u32()
-        for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) }
+        if !f.hooked { for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) } }
         f.pass(c, clip, false, reversed)
     }
     // All callbacks run before the passes of this call, in draw order, so a nested render draws first. Each draw uses what
     // the callbacks before it leave, as in r188.
     if f.hooked {
-        let start = f.runs.len()
         for i: u64 in 0..f.late.len() {
             let at = f.late[i].item.to_u64()
             let row = f.items[at].index
@@ -145,17 +153,29 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
             if hooked { node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None) }
             let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
             cacheRef().edit { c =>
-                let g = c.geometry(node.geometry())
+                let g = c.lateGeometry(node.geometry(), call)
                 let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override)
-                f.items[at].info[0] = memo.number
+                c.ready(memo.batch)
+                f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.geometries[g].indexAt, f.items[at].info[3]]
+                f.items[at].batch = memo.batch
+                f.late[i].batch = memo.batch
                 if override is .Some(other) && material.allowOverride() { material = other }
-                if hooked { c.materials[memo.number.to_u64()].material.copyFrom(material) }
-                let fresh = f.runs.len() == start
-                f.addRun(c, Draw { batch: memo.batch, row, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, fresh)
+                if hooked { let _ = c.materials[memo.number.to_u64()].material.copyFrom(material) }
             }
             if hooked { node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None) }
         }
-        f.ends[layers.to_u64()] = f.runs.len()
+        // The shadow passes come first, with the geometries that the callbacks left.
+        f.ends.clear()
+        cacheRef().edit { c =>
+            for i: u64 in 0..layers.to_u64() { let shadowClip = f.cascades[i].clip.clone(); f.pass(c, shadowClip, true, false) }
+            let start = f.runs.len()
+            for i: u64 in 0..f.late.len() {
+                let d = f.late[i]
+                let fresh = f.runs.len() == start
+                f.addRun(c, Draw { batch: d.batch, row: f.items[d.item.to_u64()].index, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, fresh)
+            }
+        }
+        f.ends.push(f.runs.len())
     }
 
     let linear = r.outputColorSpace == LinearSRGBColorSpace
