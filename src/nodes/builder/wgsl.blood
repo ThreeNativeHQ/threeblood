@@ -712,6 +712,12 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
                 if s.stage != FRAGMENT { return "${wgsl(VEC4)}()" }
                 return b.carry(n)
             }
+            if word == "object_id" {
+                if s.function != 0 { b.fail("range(): a function with a layout cannot read it. Pass it as an input") }
+                if s.stage == COMPUTE { return "0u" }
+                if s.stage == FRAGMENT { b.row_in_fragment = true }
+                return "row"
+            }
             if word == "front_facing" {
                 if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
                 // r188 FrontFacingNode.generate: a vertex or compute stage has front faces, a BackSide material
@@ -720,6 +726,11 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
                 if g.cache.side == 1 { return "false" }
                 b.front_facing = true
                 return "frontFacing"
+            }
+            // The vertex inputs of place_instance.
+            if word is "skin_joints" | "skin_weights" | "instance_place" {
+                if s.stage != VERTEX || s.function != 0 { b.fail("$word: only the vertex shader of a mesh has it"); return "0" }
+                return if word == "skin_joints" { "joints" } else if word == "skin_weights" { "weights" } else { "mat4x4<f32>(instance0, instance1, instance2, instance3)" }
             }
             let name = g.names[row.a.to_u64()].clone()
             if s.function != 0 { b.fail("$name: a function with a layout cannot read it. Pass it as an input") }
@@ -992,6 +1003,11 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             b.texture_stages[slot.to_u64()] |= s.stage
             if row.type != 0 { return if g.depthSource(row.a) == 2 { "textureDimensions(x$slot)" } else { "textureDimensions(x$slot, ${if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})" } }
             if row.b == 0 { b.fail("texture(): needs coordinates") }
+            if row.flags & LOAD != 0 {
+                if g.cubeSource(row.a) { b.fail("textureLoad(): a cube texture has no texels by number") }
+                let texel = g.expression(mut b, mut s, row.b, vector(1, 2))
+                return "textureLoad(x$slot, $texel, ${if row.c != 0 && g.depthSource(row.a) != 2 { g.expression(mut b, mut s, row.c, INT) } else { "0" }})"
+            }
             let cube = g.cubeSource(row.a)
             let at = g.expression(mut b, mut s, row.b, if cube { VEC3 } else { VEC2 })
             // r188 CubeTextureNode.setupUV: a cube texture has a left-handed space.

@@ -4,6 +4,11 @@
 namespace scene
 
 // ---------- screen (r188 ScreenNode.js) ----------
+pub fn deltaTime() -> tsl.Node { shared(U_DELTA_TIME, f(0.0), tsl.RENDER) }
+pub fn frameId() -> tsl.Node { shared(U_FRAME_ID, tsl.Value { type: tsl.UINT }, tsl.RENDER) }
+pub fn backgroundBlurriness() -> tsl.Node { shared(U_BACKGROUND_BLURRINESS, f(0.0), tsl.RENDER) }
+pub fn backgroundIntensity() -> tsl.Node { shared(U_BACKGROUND_INTENSITY, f(1.0), tsl.RENDER) }
+pub fn backgroundRotation() -> tsl.Node { shared(U_BACKGROUND_ROTATION, m4identity(), tsl.RENDER) }
 pub fn screenDPR() -> tsl.Node { shared(U_SCREEN_DPR, f(1.0), tsl.RENDER) }
 pub fn screenSize() -> tsl.Node { shared(U_SCREEN_SIZE, v2(0.0, 0.0), tsl.RENDER) }
 pub fn screenCoordinate() -> tsl.Node { fragCoord().xy() }
@@ -54,7 +59,13 @@ pub fn highpModelNormalViewMatrix() -> tsl.Node { tsl.cameraViewMatrix.toMat3().
 // ---------- position (r188 Position.js) ----------
 // The clip space position that the vertex stage writes, which a custom Shader.vertex can move.
 pub fn clipSpace() -> tsl.Node { clipSpaceBuiltin() }
-pub fn positionPrevious() -> tsl.Node { tsl.positionGeometry.toVarying("positionPrevious") }
+// The position in the frame before, as r188 has it for a pass with velocity: a skinned mesh had another pose.
+// ponytail: an instance counts as still. Keep the instance matrices of the frame before when an app moves them.
+pub fn positionPrevious() -> tsl.Node {
+    let instance = tsl.edit { g => { let a = g.name("instance_place"); g.push(tsl.Row { op: .Builtin, a, type: tsl.MAT4 }) } }
+    let point = tsl.vec4(tsl.positionGeometry, n(1.0))
+    tsl.whenMap(tsl.SKINNED_MESH, 0, tsl.pastPose(point), tsl.whenMap(tsl.INSTANCED_MESH, 0, instance.mul(point).xyz(), tsl.positionGeometry)).toVarying("positionPrevious")
+}
 pub fn positionWorldDirection() -> tsl.Node {
     transformDirection(tsl.positionLocal, tsl.modelWorldMatrix).toVarying("v_positionWorldDirection").normalize()
 }

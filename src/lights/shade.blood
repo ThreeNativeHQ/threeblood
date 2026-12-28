@@ -221,8 +221,9 @@ priv fn shadowMask(normal: tsl.Node, place: tsl.Node, mode: u32) -> tsl.Node {
     }
     mask
 }
-// r188 getRoughness.
-priv fn realRoughness(roughness: tsl.Node, slope: tsl.Node) -> tsl.Node { roughness.max(0.045f64).add(slope.x().max(slope.y()).max(slope.z())).min(1f64) }
+// r188 getGeometryRoughness and getRoughness.
+priv fn geometrySlope(smooth: tsl.Node) -> tsl.Node { let d = dpdx(smooth).abs().max(dpdy(smooth).abs()).toVar(); d.x().max(d.y()).max(d.z()).toVar() }
+priv fn realRoughness(roughness: tsl.Node, slope: tsl.Node) -> tsl.Node { roughness.max(0.045f64).add(slope).min(1f64) }
 // How a surface reflects the sky: the direction in the world, its change over a pixel, and the width of the lobe.
 priv struct Mirror { along: tsl.Node, dx: tsl.Node, dy: tsl.Node, lobe: tsl.Node }
 priv fn mirrorAlong(from: tsl.Node, normal: tsl.Node, alpha: tsl.Node) -> tsl.Node { toWorld(tsl.normalize(tsl.mix(from, normal, alpha.mul(alpha)))).toVar() }
@@ -247,7 +248,7 @@ priv fn occludedMirror(occlusion: tsl.Node, dotNV: tsl.Node, roughness: tsl.Node
     occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
 }
 priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32, sky: SkyInput) -> tsl.Node {
-    tsl.Fn({ _ => lightLoop(Lit { sky, color, normal: tsl.normalView, roughness: n.roughness, metalness: n.metalness }, mode).add(n.emissive) }).call()
+    tsl.Fn({ _ => lightLoop(Lit { sky, color, normal: tsl.normalView, roughness: realRoughness(n.roughness, geometrySlope(tsl.normalView)), metalness: n.metalness }, mode).add(n.emissive) }).call()
 }
 // r188 getGradientIrradiance.
 priv fn gradient(normal: tsl.Node, toward: tsl.Node) -> tsl.Node {
@@ -260,9 +261,7 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
     let physical = l.model == L_PHYSICAL
     let color = l.color.toVar()
     let normal = l.normal.toVar()
-    let smooth = if l.smooth == tsl.NONE { normal } else { l.smooth.toVar() }
-    let slope = if physical { dpdx(smooth).abs().max(dpdy(smooth).abs()).toVar() } else { normal }
-    let roughness = if physical { realRoughness(l.roughness, slope).toVar() } else { tsl.float(1f64) }
+    let roughness = if physical { l.roughness.toVar() } else { tsl.float(1f64) }
     let features = l.features
     let f90 = if l.f90 == tsl.NONE { tsl.float(1f64) } else { l.f90 }
     let dielectric = if l.f0 == tsl.NONE { tsl.vec3(0.04f64) } else { l.f0 }
@@ -293,7 +292,7 @@ priv fn lightLoop(l: Lit, mode: u32) -> tsl.Node {
     }
     let coated = features & LOOK_CLEARCOAT != 0
     let coat = if coated { l.coat.toVar() } else { normal }
-    let coatRoughness = if coated { realRoughness(tsl.clearcoatRoughness(), slope).toVar() } else { roughness }
+    let coatRoughness = if coated { tsl.clearcoatRoughness().toVar() } else { roughness }
     let coatAlpha = if coated { coatRoughness.mul(coatRoughness).toVar() } else { alpha }
     let coatNV = if coated { coat.dot(view).clamp().toVar() } else { dotNV }
     let coatLight = if coated { tsl.vec3(0f64).toVar() } else { tsl.NONE }

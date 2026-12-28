@@ -212,7 +212,7 @@ fn GpuCache.outputs(c: GpuCache, n: ShaderNodes, key: u64, move shader: tsl.Shad
     // The nodes of the app read what the material has.
     if reads && !surface {
         own = tsl.Fn({ _ =>
-            tsl.roughness().assign(n.roughness)
+            tsl.roughness().assign(realRoughness(n.roughness, geometrySlope(tsl.normalView)))
             tsl.metalness().assign(n.metalness)
             tsl.diffuseColor().assign(tsl.vec4(n.color, if key & V_TRANSPARENT != 0 { n.opacity } else { tsl.float(1f64) }))
             tsl.output.assign(s.fragment)
@@ -411,7 +411,7 @@ fn GpuCache.storageGroup(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
     let p = pipe.to_u64()
     let call = c.renders.to_u32()
     let ids: Vec<u32> = []
-    for s in c.pipes[p].storages.clone() { ids.push(if s[1] == LIGHT_STORAGE { c.lightRows.id } else { c.storageBuffer(s[1], s[2]).id }) }
+    for s in c.pipes[p].storages.clone() { ids.push(if s[1] == LIGHT_STORAGE { c.lightRows.id } else if s[1] == tsl.PAST_WORLDS { c.past.worldGpu.buffer.id } else if s[1] == tsl.PAST_BONES { c.past.boneGpu.buffer.id } else { c.storageBuffer(s[1], s[2]).id }) }
     let at = c.storageViews.len()
     for i: u64 in 0..at { if c.storageViews[i].pipe == pipe && c.storageViews[i].call == call { at = i; break } }
     if at == c.storageViews.len() { c.storageViews.push(StorageView { pipe, call }) }
@@ -528,7 +528,7 @@ priv fn materialValue(m: Material, slot: u32) -> tsl.Value {
         _ => scene.f(0.0)
     }
 }
-priv fn textureMatrix(texture: Texture) -> tsl.Value {
+fn textureMatrix(texture: Texture) -> tsl.Value {
     if texture.matrixAutoUpdate() { texture.updateMatrix() }
     let v = tsl.Value { type: tsl.MAT3 }
     let m = texture.matrix()

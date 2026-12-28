@@ -86,10 +86,11 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
         let light = diffuse.xyz()
         if model == L_PHYSICAL {
             tsl.metalness().assign(look.own(N_METALNESS, scene.materialMetalness()).toFloat())
-            tsl.roughness().assign(look.own(N_ROUGHNESS, scene.materialRoughness()).toFloat())
+            let slope = geometrySlope(lit.smooth)
+            tsl.roughness().assign(realRoughness(look.own(N_ROUGHNESS, scene.materialRoughness()).toFloat(), slope))
             lit.roughness = tsl.roughness()
             lit.metalness = tsl.metalness()
-            if look.flags & LOOK_PHYSICAL != 0 { physicalLayers(look, normal, mut lit) }
+            if look.flags & LOOK_PHYSICAL != 0 { physicalLayers(look, normal, slope, mut lit) }
             if look.flags & LOOK_TRANSMISSION != 0 {
                 transmitted(look, mut lit)
                 diffuse.assign(alphaOf(diffuse, diffuse.w().mul(tsl.mix(1f64, lit.backdrop.w(), lit.backdropAlpha))))
@@ -129,7 +130,7 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
     }).call()
 }
 // r188 MeshPhysicalNodeMaterial.setupSpecular and setupVariants.
-priv fn physicalLayers(look: Look, normal: tsl.Node, mut lit: Lit) {
+priv fn physicalLayers(look: Look, normal: tsl.Node, slope: tsl.Node, mut lit: Lit) {
     let strength = look.own(N_SPECULAR_INTENSITY, scene.materialSpecularIntensity()).toFloat().toVar()
     tsl.ior().assign(look.own(N_IOR, scene.materialIOR()).toFloat())
     let ratio = tsl.ior().sub(1f64).div(tsl.ior().add(1f64)).toVar()
@@ -141,7 +142,7 @@ priv fn physicalLayers(look: Look, normal: tsl.Node, mut lit: Lit) {
     if look.flags & LOOK_ROUGH_DIFFUSE != 0 { tsl.diffuseRoughness().assign(look.own(N_DIFFUSE_ROUGHNESS, scene.materialDiffuseRoughness()).toFloat().clamp()) }
     if look.flags & LOOK_CLEARCOAT != 0 {
         tsl.clearcoat().assign(look.own(N_CLEARCOAT, scene.materialClearcoat()).toFloat())
-        tsl.clearcoatRoughness().assign(look.own(N_CLEARCOAT_ROUGHNESS, scene.materialClearcoatRoughness()).toFloat())
+        tsl.clearcoatRoughness().assign(realRoughness(look.own(N_CLEARCOAT_ROUGHNESS, scene.materialClearcoatRoughness()).toFloat(), slope))
         lit.coat = look.own(N_CLEARCOAT_NORMAL, scene.materialClearcoatNormal()).toVec3()
     }
     if look.flags & LOOK_SHEEN != 0 {
@@ -162,8 +163,7 @@ priv fn physicalLayers(look: Look, normal: tsl.Node, mut lit: Lit) {
             tsl.anisotropy().assign(tsl.anisotropy().clamp())
         }
         // The tangent roughness increases with the anisotropy, and the other one stays.
-        let real = realRoughness(lit.roughness, dpdx(lit.smooth).abs().max(dpdy(lit.smooth).abs()).toVar()).toVar()
-        tsl.alphaT().assign(tsl.mix(real.mul(real), tsl.float(1f64), tsl.anisotropy().mul(tsl.anisotropy())))
+        tsl.alphaT().assign(tsl.mix(lit.roughness.mul(lit.roughness), tsl.float(1f64), tsl.anisotropy().mul(tsl.anisotropy())))
         let t = scene.tangentView(normal).toVar()
         let b = scene.bitangentView(normal).toVar()
         tsl.anisotropyT().assign(t.mul(way.x()).add(b.mul(way.y())))
@@ -198,7 +198,7 @@ priv fn transmitted(look: Look, mut lit: Lit) {
     let position = tsl.positionWorld.toVar()
     let view = tsl.normalize(tsl.cameraPosition.sub(position)).toVar()
     let normal = toWorld(lit.normal).toVar()
-    let roughness = realRoughness(lit.roughness, dpdx(lit.smooth).abs().max(dpdy(lit.smooth).abs()).toVar()).toVar()
+    let roughness = lit.roughness
     let matte = lit.color.mul(oneMinus(lit.metalness)).toVar()
     let specular = tsl.mix(lit.f0, lit.color, lit.metalness)
     let ior = tsl.ior()
