@@ -15,7 +15,7 @@ priv fn describe(key: u32, slots: [u32]) -> str {
     for i: u64 in 0..p.bindings.len() {
         let b = p.bindings[i]
         if i > 0 { text.push(",") }
-        text.push("[${b.group},${b.binding},${b.kind},${b.visibility},${b.slot},${b.size}]")
+        text.push("[${b.group},${b.binding},${b.kind},${b.visibility},${b.slot},${b.size},${b.builtin}]")
     }
     text.push("],\"attributes\":[")
     for i: u64 in 0..p.attributes.len() {
@@ -29,8 +29,6 @@ priv fn mesh() -> Vec<tsl.AttributeType> {
     [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3"), tsl.AttributeType.new("uv", "vec2")]
 }
 
-@export("dfg_resource")
-pub fn dfg_resource() -> u32 { mathlib.DFG_RESOURCE }
 @export("names")
 pub fn names(mut out: [u8]) -> u64 {
     let text = ""
@@ -38,11 +36,24 @@ pub fn names(mut out: [u8]) -> u64 {
     for name in RENDER { text.push("render $name\n") }
     write(text, mut out)
 }
+// 2 orthographic camera, 4 back-side material; see test/tsl-math.mjs.
+priv fn row_options(name: str) -> u32 {
+    if name == "brdf_eon_ortho_back" || name == "brdf_sheen_ortho_back" || name == "brdf_ggx_ortho_back" { 6 } else { 0 }
+}
+@export("options")
+pub fn options(index: u32) -> u32 {
+    if index.to_u64() < COMPUTE.len() { 0 } else { row_options(RENDER[index.to_u64() - COMPUTE.len()]) }
+}
 @export("graph")
 pub fn graph(index: u32, mut out: [u8]) -> u64 {
     let at = index.to_u64()
     let shader = if at < COMPUTE.len() { tsl.Shader { compute: compute(COMPUTE[at]) } }
-        else { tsl.Shader { attributes: mesh(), ..render(RENDER[at - COMPUTE.len()]) } }
+        else {
+            let name = RENDER[at - COMPUTE.len()]
+            let o = row_options(name)
+            let side: u32 = if o & 4 != 0 { 1 } else if o & 8 != 0 { 2 } else { 0 }
+            tsl.Shader { attributes: mesh(), orthographic: o & 2 != 0, side: side, ..render(name) }
+        }
     let slots: Vec<u32> = []
     let key = tsl.build(shader, mut slots)
     write(describe(key, slots), mut out)

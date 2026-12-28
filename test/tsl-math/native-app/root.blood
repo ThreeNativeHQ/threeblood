@@ -58,8 +58,6 @@ fn run(pixels: [u8]) {
         magFilter: "linear", minFilter: "linear", mipmapFilter: "nearest")
     three.gpu.writeTexture(three.gpu.TexelCopyTextureInfo { texture: userTexture }, pixels,
         three.gpu.TexelCopyBufferLayout { bytesPerRow: 32, rowsPerImage: 8 }, three.gpu.Extent3D { width: 8, height: 8 })
-    let dfgView = three.gpu.dfgView()
-    let dfgSampler = three.gpu.dfgSampler()
 
     let pipelines: Vec<three.gpu.Pipeline> = []
     let groups: Vec<three.gpu.BindGroup> = []
@@ -70,20 +68,26 @@ fn run(pixels: [u8]) {
         let key = tsl.build(tsl.Shader { compute: tsl_math_test.compute(name) }, mut slots)
         let p = tsl.program(key)
         assert p.error == ""
-        let textures: u64 = if p.bindings.len() > 1 { (p.bindings.len() - 1) / 2 } else { 0 }
-        assert textures == 0 || textures == 2
-        let textureLayout = if textures == 2 {
-            three.gpu.createBindGroupLayout([three.gpu.textureEntry(1, compute), three.gpu.samplerEntry(2, compute),
-                three.gpu.textureEntry(3, compute), three.gpu.samplerEntry(4, compute)])
+        let textureLayouts: Vec<three.gpu.BindGroupLayoutEntry> = Vec.new()
+        let textureEntries: Vec<three.gpu.BindGroupEntry> = Vec.new()
+        for j: u64 in 0..p.bindings.len() {
+            let b = p.bindings[j]
+            if b.group != tsl.MATERIAL { continue }
+            if b.kind == tsl.TEXTURE_2D {
+                textureLayouts.push(three.gpu.textureEntry(b.binding, b.visibility))
+                let resource = if b.builtin != 0 { b.builtinResource() } else { userView.id }
+                textureEntries.push(three.gpu.BindGroupEntry { binding: b.binding, resource })
+            } else if b.kind == tsl.SAMPLER {
+                textureLayouts.push(three.gpu.samplerEntry(b.binding, b.visibility))
+                let resource = if b.builtin != 0 { b.builtinResource() } else { userSampler.id }
+                textureEntries.push(three.gpu.BindGroupEntry { binding: b.binding, resource })
+            }
+        }
+        let textureLayout = if textureEntries.len() > 0 {
+            three.gpu.createBindGroupLayout(textureLayouts.view_of())
         } else { emptyLayout }
-        let textureGroup = if textures == 2 {
-            let first = slots[0] == mathlib.DFG_RESOURCE
-            let second = slots[1] == mathlib.DFG_RESOURCE
-            three.gpu.createBindGroup(textureLayout, [
-                three.gpu.BindGroupEntry { binding: 1, resource: if first { dfgView.id } else { userView.id } },
-                three.gpu.BindGroupEntry { binding: 2, resource: if first { dfgSampler.id } else { userSampler.id } },
-                three.gpu.BindGroupEntry { binding: 3, resource: if second { dfgView.id } else { userView.id } },
-                three.gpu.BindGroupEntry { binding: 4, resource: if second { dfgSampler.id } else { userSampler.id } }])
+        let textureGroup = if textureEntries.len() > 0 {
+            three.gpu.createBindGroup(textureLayout, textureEntries.view_of())
         } else { emptyGroup }
         let module = three.gpu.createShaderModule(p.code)
         let result = three.gpu.createBuffer(size: 64 * 16, usage: storage | copySrc)

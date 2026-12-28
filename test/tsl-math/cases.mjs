@@ -243,6 +243,9 @@ export const table = [
   { name: 'roughness', kind: 'render', input: 'uv roughness', out: 'float' },
   { name: 'parallax', kind: 'render', input: 'uv normal, box', out: 'float' },
   { name: 'brdf_sheen', kind: 'render', input: 'uv light, properties', out: 'float' },
+  { name: 'brdf_eon_ortho_back', kind: 'render', input: 'defaults, ortho back', out: 'float' },
+  { name: 'brdf_sheen_ortho_back', kind: 'render', input: 'sheen, ortho back', out: 'float' },
+  { name: 'brdf_ggx_ortho_back', kind: 'render', input: 'defaults, ortho back', out: 'float' },
   { name: 'dFdx', kind: 'render', input: 'uv.x', out: 'float' },
   { name: 'dFdy', kind: 'render', input: 'uv.y', out: 'float' },
   { name: 'fwidth', kind: 'render', input: 'uv.x', out: 'float' },
@@ -597,6 +600,27 @@ export function cases(T, data) {
         T.sheenRoughness.assign(u.x.max(0.05))
         return T.BRDF_Sheen({ lightDirection: T.normalize(vec3(u.x.mul(2).sub(1), u.y.mul(2).sub(1), 0.8)) })
       }, 'vec3')()
+      return { fragment: vec4(node, 1) }
+    },
+    brdf_eon_ortho_back: () => {
+      const u = T.uv()
+      const node = T.BRDF_EON({ lightDirection: T.normalize(vec3(u.x.mul(2).sub(1), u.y.mul(2).sub(1), 0.8)),
+        diffuseColor: vec3(u.x, u.y, 0.5), roughness: u.x.max(0.05) })
+      return { fragment: vec4(node, 1) }
+    },
+    brdf_sheen_ortho_back: () => {
+      const u = T.uv()
+      const node = T.Fn(() => {
+        T.sheen.assign(vec3(u.x, u.y, 0.5))
+        T.sheenRoughness.assign(u.x.max(0.05))
+        return T.BRDF_Sheen({ lightDirection: T.normalize(vec3(u.x.mul(2).sub(1), u.y.mul(2).sub(1), 0.8)) })
+      }, 'vec3')()
+      return { fragment: vec4(node, 1) }
+    },
+    brdf_ggx_ortho_back: () => {
+      const u = T.uv()
+      const node = T.BRDF_GGX({ lightDirection: T.normalize(vec3(u.x.mul(2).sub(1), u.y.mul(2).sub(1), 0.8)),
+        f0: vec3(u.x, u.y, 0.5), f90: u.y, roughness: u.x.max(0.05) })
       return { fragment: vec4(node, 1) }
     },
     parallax: () => {

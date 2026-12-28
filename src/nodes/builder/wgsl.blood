@@ -6,12 +6,21 @@ pub const UNIFORM_BUFFER: u32 = 0
 pub const TEXTURE_2D: u32 = 1
 pub const SAMPLER: u32 = 2
 pub const STORAGE_BUFFER: u32 = 3
+// Texture sources at or above this id are built into the engine, not app textures.
+pub const BUILTIN_TEXTURE_SOURCE: u32 = 0x80000000
 // Stage bits of GPUShaderStage.
 pub const VERTEX: u32 = 1
 pub const FRAGMENT: u32 = 2
 pub const COMPUTE: u32 = 4
 
-@derive(Copy) pub struct Binding { group: u32, binding: u32, kind: u32, visibility: u32, slot: u32 = 0, size: u32 = 0, read_only: bool = false }
+@derive(Copy) pub struct Binding { group: u32, binding: u32, kind: u32, visibility: u32, slot: u32 = 0, size: u32 = 0, read_only: bool = false, builtin: u32 = 0 }
+// The engine resource of a built-in texture binding, or 0 when an app texture fills the slot.
+pub fn Binding.builtinResource(binding: Binding) -> u32 {
+    if binding.builtin != BUILTIN_TEXTURE_SOURCE { 0 }
+    else if binding.kind == TEXTURE_2D { three.gpu.dfgView().id }
+    else if binding.kind == SAMPLER { three.gpu.dfgSampler().id }
+    else { 0 }
+}
 // One uniform in the buffer of its group. `count` is 0 for a single value.
 @derive(Copy) pub struct Member { group: u32, slot: u32, offset: u32, type: u32, count: u32 }
 
@@ -1502,8 +1511,10 @@ priv fn Graph.layout(g: Graph, b: Builder, mut program: Program, mut code: std.b
         let visibility = b.texture_stages[i.to_u64()]
         if visibility == 0 { continue }
         code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : texture_2d<f32>;\n@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : sampler;\n")
-        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: TEXTURE_2D, visibility, slot: first + i })
-        program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: SAMPLER, visibility, slot: first + i })
+        let source = g.cache.textures[i.to_u64()]
+        let builtin = if source >= BUILTIN_TEXTURE_SOURCE { source } else { 0 }
+        program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: TEXTURE_2D, visibility, slot: first + i, builtin })
+        program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: SAMPLER, visibility, slot: first + i, builtin })
     }
     // Storage buffers: group 3, one binding for each buffer. As in r188, a vertex or fragment shader only reads them,
     // except the atomic buffers of a fragment shader.

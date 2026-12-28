@@ -16,3 +16,8 @@ export async function dfg(device) {
   })
   return { texture, view, sampler }
 }
+// The WebGPU resource of a TSL built-in binding (kind 1 texture, 2 sampler), or null for an app resource.
+export function builtinBinding(lut, builtin, kind) {
+  if (builtin === 0) return null
+  return kind === 1 ? lut.view : kind === 2 ? lut.sampler : null
+}
