@@ -32,6 +32,8 @@ One `AnimationMixer.new(root)` for every scene handle, with the r188 action rule
 
 ## Decisions
 
+- 2026-12-28 (coordinator): **A clip, a track or a skeleton that the loader or `SkeletonUtils.duplicate` makes goes away with its last user.** The last users are the GLTF, an action and a mesh. A clip, a track or a skeleton that the app makes stays until the app disposes it.
+- 2026-12-28 (coordinator): **A quaternion track whose width is not 4 mixes as plain numbers** and does not bind to a quaternion property.
 - 2026-12-28 (coordinator): **Life of a clip.** `GLTF.dispose()` releases the clips and tracks that the loader made. An action holds its clip and its tracks, so they stay while a mixer still samples them. After that, an old handle stops with `use_after_free`. r188 has no `dispose()` there. Clips that an app makes stay until the app ends.
 - 2026-12-28 (coordinator): **An action keeps the arrays, name and width of its tracks from its creation.** r188 also keeps the arrays, but it reads the width again after `uncacheAction()`, and a wider track then gives wrong values.
 - 2026-12-28: `PropertyBinding.bind`, `PropertyMixer.apply` and `SkinnedMesh.bind` take their receiver as the first Blood argument (`differs` in `api/r188/checked/016.txt`); everything else follows the r188 names, order, defaults and property spelling.
