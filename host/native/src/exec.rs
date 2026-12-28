@@ -934,6 +934,7 @@ impl Exec {
                 Some(_) => {}
             }
         }
+        self.audio.sample();
         Ok(())
     }
 }

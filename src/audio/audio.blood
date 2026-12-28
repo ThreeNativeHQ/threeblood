@@ -586,7 +586,7 @@ pub fn AudioAnalyser.new(audio: Object3D, fftSize: u32 = 2048) -> AudioAnalyser 
     let bins = (fftSize / 2).to_u64()
     let data = Vec.with_capacity<u8>(bins)
     for i: u64 in 0..bins { data.push(0u8) }
-    let state = AnalyserState { hostId: id, audioId: audioHostId, fftSize, lastSeq: 0, requestSeq: 0, data }
+    let state = AnalyserState { hostId: id, audioId: audioHostId, fftSize, lastSeq: 0, data }
     let rec = std.web.Ref.new(state)
     let ptr = std.web.Ref.id(rec)
     registerAnalyser(id, ptr)
@@ -603,11 +603,12 @@ pub fn AudioAnalyser.data(analyser: AudioAnalyser) -> Vec<u8> {
     analyserRef(analyser).edit { s => s.data.clone() }
 }
 
+// The host samples every registered analyser after its commands of one frame and delivers the
+// snapshot in the next frame input; this returns that snapshot (unlike r188's synchronous
+// getByteFrequencyData, it is at most one frame old and never needs a priming read).
 pub fn AudioAnalyser.getFrequencyData(analyser: AudioAnalyser) -> Vec<u8> {
     syncAudio()
-    let (hostId, data) = analyserRef(analyser).edit { s => (s.hostId, s.data.clone()) }
-    three.gpu.audioAnalyserRequest(hostId)
-    data
+    analyserRef(analyser).edit { s => s.data.clone() }
 }
 
 pub fn AudioAnalyser.getAverageFrequency(analyser: AudioAnalyser) -> f64 {
@@ -664,10 +665,13 @@ priv fn dropAudio(o: Object3D) {
     let part = get64(cell(o, PART, 8))
     if part == 0 { return }
     if hasState(o, AUDIO_LISTENER) {
+        let hostId = std.web.Ref.from_id<ListenerState>(part).edit { s => s.hostId }
+        three.gpu.audioDestroy(1, hostId)
         std.web.Ref.from_id<ListenerState>(part).free()
     } else {
         let hostId = std.web.Ref.from_id<AudioState>(part).edit { s => s.hostId }
         forgetAudio(hostId)
+        three.gpu.audioDestroy(2, hostId)
         std.web.Ref.from_id<AudioState>(part).free()
     }
 }

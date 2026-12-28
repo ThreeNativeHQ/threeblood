@@ -44,7 +44,16 @@ try {
 async function testPage() {
   const log = []
   const check = (ok, message) => { if (!ok) throw Error(message) }
-  const sleep = ms => new Promise(done => setTimeout(done, ms))
+  const rawSleep = ms => new Promise(done => setTimeout(done, ms))
+  let frameHook = () => {}
+  const sleep = async ms => {
+    while (ms > 0) {
+      const slice = Math.min(ms, 16)
+      await rawSleep(slice)
+      ms -= slice
+      frameHook()
+    }
+  }
   const THREE = await import('/three.module.js')
   const { audio: makeAudio } = await import('/audio.js')
   const module = await WebAssembly.compile(await (await fetch('/app.wasm')).arrayBuffer())
@@ -161,6 +170,10 @@ async function testPage() {
   }
 
   function bloodStep(op, values = []) {
+    // The host samples registered analysers before delivering the next frame input.
+    sound.sample()
+    // Keep the r188 reference analysers on the same per-frame sampling cadence.
+    for (const node of tracked.analysers.ref) node.getByteFrequencyData(new Uint8Array(node.frequencyBinCount))
     deliverHost()
     fakeNow = time
     const input = [op, time, ...values]
@@ -205,9 +218,16 @@ async function testPage() {
     if (context.state !== 'running') await context.resume()
     check(context.sampleRate === 48000, which + ' sample rate ' + context.sampleRate)
   }
-  check(tracked.gains.blood.length === tracked.gains.ref.length && tracked.gains.blood.length === 5, 'gain node counts')
+  check(tracked.gains.blood.length === 6 && tracked.gains.ref.length === 5, 'gain node counts')
   check(tracked.panners.blood.length === 1 && tracked.panners.ref.length === 1, 'panner node counts')
   check(tracked.analysers.blood.length === 2 && tracked.analysers.ref.length === 2, 'analyser node counts')
+  frameHook = () => {
+    if (!tracked.analysers.blood.length) return
+    const before = pending.length
+    sound.sample()
+    pending.splice(before)
+    for (const node of tracked.analysers.ref) node.getByteFrequencyData(new Uint8Array(node.frequencyBinCount))
+  }
 
   function refOp(op, values = []) {
     fakeNow = time
@@ -711,12 +731,11 @@ async function testPage() {
   both(28)
   both(11, [0])
   await sleep(450)
-  // Two calls because the host answers an analyser request with the next frame input.
-  bloodStep(20); refOp(20)
   const binsBlood = bloodStep(20)
   const binsRef = refOp(20)
   check(binsBlood.length === binsRef.length, 'analyser trace length')
   const nBins = binsBlood[0]
+  const avgIndex = 1 + nBins
   check(nBins === 1024 && binsRef[0] === 1024, 'analyser bin count')
   let maxBinDiff = 0, totalDiff = 0, peakBlood = 0, peakRef = 0
   for (let i = 0; i < nBins; i++) {
@@ -731,29 +750,48 @@ async function testPage() {
   check(peakBlood === peakRef, `analyser peak bin blood=${peakBlood} ref=${peakRef}`)
   check(Math.abs(peakBlood - 19) <= 1, 'analyser peak is not 440 Hz')
   check(meanBinDiff < 6, `analyser mean bin diff ${meanBinDiff}`)
-  const avgIndex = 1 + nBins
   check(Math.abs(binsBlood[avgIndex] - binsRef[avgIndex]) < 6, `average frequency blood=${binsBlood[avgIndex]} ref=${binsRef[avgIndex]}`)
   check(binsBlood[avgIndex] > 0.5, `analyser saw silence blood avg=${binsBlood[avgIndex]} ref avg=${binsRef[avgIndex]}`)
   check(binsBlood[avgIndex + 1] === 1024 && binsRef[avgIndex + 1] === 1024, 'analyser data length')
   log.push(`analyser bins match r188 (peak ${peakBlood}, mean diff ${meanBinDiff.toFixed(2)}, max ${maxBinDiff})`)
-  bloodStep(27); refOp(27)
   const smallA = bloodStep(27), smallB = refOp(27)
   check(smallA[0] === 256 && smallB[0] === 256, 'small analyser bin count')
   check(Math.abs(smallA[1] - smallB[1]) < 256 * 8, `small analyser sum blood=${smallA[1]} ref=${smallB[1]}`)
   check(smallA[2] === 1 && smallB[2] === 1, 'analyser node identity')
 
   both(19)
-  await sleep(250)
-  bloodStep(20); refOp(20)
+  await sleep(1500)
   const muteA = bloodStep(20), muteB = refOp(20)
   check(muteA[avgIndex] < 3 && muteB[avgIndex] < 3, `disconnected analyser was not silent ${muteA[avgIndex]} ${muteB[avgIndex]}`)
   both(18)
   await sleep(450)
-  bloodStep(20); refOp(20)
   const backA = bloodStep(20), backB = refOp(20)
   check(Math.abs(backA[avgIndex] - backB[avgIndex]) < 8 && backA[avgIndex] > 0.5, `reconnected analyser blood=${backA[avgIndex]} ref=${backB[avgIndex]}`)
   both(13, [0])
   log.push('connect, disconnect and the analyser reflect the audio graph')
-  await sleep(50)
+
+  // ---------- disposal and replay release host records ----------
+  await sleep(30)
+  const base = sound.live()
+  const playedTrace = bloodStep(31)
+  check(playedTrace[0] === 1, 'disposable audio did not start')
+  const played = tracked.sources.blood.at(-1)
+  const withSource = sound.live()
+  check(withSource.nodes === base.nodes + 1 && withSource.audios === base.audios, `disposable play nodes=${withSource.nodes} base=${base.nodes}`)
+  bloodStep(32)
+  const disposed = sound.live()
+  check(disposed.nodes === base.nodes - 1, `disposed nodes=${disposed.nodes} base=${base.nodes}`)
+  check(disposed.audios === base.audios - 1, `disposed audios=${disposed.audios} base=${base.audios}`)
+  check(played.stops.length >= 1, 'disposed looping source was not stopped')
+  const replayBefore = sound.live().nodes
+  bloodStep(11, [0])
+  const afterFirstPlay = sound.live().nodes
+  bloodStep(13, [0])
+  bloodStep(11, [0])
+  const afterReplay = sound.live().nodes
+  check(afterFirstPlay === replayBefore && afterReplay === replayBefore, `replay leaked sources before=${replayBefore} first=${afterFirstPlay} replay=${afterReplay}`)
+  bloodStep(13, [0])
+  log.push('disposal stops looping sources, disconnects and releases host records; replay retires old sources')
+  await sleep(30)
   return log
 }

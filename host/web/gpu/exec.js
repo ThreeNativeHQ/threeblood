@@ -331,6 +331,7 @@ export function executor(device, canvas, memory, push, show) {
         object?.destroy?.() // null when the GPU refused it
         objects[id] = undefined
       }
+      sound.sample()
     }
     if (!pending.length) return finish()
     const made = pending

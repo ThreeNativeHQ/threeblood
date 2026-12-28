@@ -1,11 +1,12 @@
 // Runs the audio commands 40..64 of src/audio/commands.blood with Web Audio.
-// The engine holds the audio state; this host only builds the Web Audio nodes, schedules playback and
-// reports ended events and analyser bytes in the next frame input of src/gpu/stream.blood.
+// The engine holds the audio state; this host only builds the Web Audio nodes, schedules playback,
+// samples registered analysers after each frame and reports ended events and analyser bytes in the
+// next frame input of src/gpu/stream.blood.
 
 const CONTEXT = 40, LISTENER = 41, AUDIO = 42, BUFFER = 43, FILTER = 44, SET_BUFFER = 45
 const PLAY = 46, PAUSE = 47, STOP = 48, CONNECT = 49, SET_NODE_SOURCE = 50, DISCONNECT = 51
 const SET_FILTERS = 52, SET_LOOP = 53, SET_DETUNE = 54, SET_RATE = 55, SET_VOLUME = 56
-const MASTER_VOLUME = 57, LISTENER_FILTER = 58, ANALYSER = 59, ANALYSE = 60
+const MASTER_VOLUME = 57, LISTENER_FILTER = 58, ANALYSER = 59, DESTROY = 60
 const LISTENER_TRANSFORM = 61, PANNER_TRANSFORM = 62, PANNER_SET = 63, ENDED = 64
 
 const FILTER_TYPES = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass']
@@ -40,6 +41,79 @@ export function audio(push) {
       try { rec.filters[rec.filters.length - 1].disconnect(out) } catch {}
     } else {
       try { source.disconnect(out) } catch {}
+    }
+  }
+
+  function retireSource(rec) {
+    if (!rec.source) {
+      rec.sourceId = 0
+      rec.ownedSource = false
+      rec.connected = false
+      return
+    }
+    if (rec.connected) chain(rec, false)
+    if (rec.ownedSource) {
+      rec.source.onended = null
+      try { rec.source.stop() } catch {}
+      if (rec.sourceId) nodes.delete(rec.sourceId)
+    }
+    rec.source = null
+    rec.sourceId = 0
+    rec.ownedSource = false
+    rec.connected = false
+  }
+
+  function destroyAnalyser(id) {
+    const rec = analysers.get(id)
+    if (!rec) return
+    try { rec.source.disconnect(rec.node) } catch {}
+    try { rec.node.disconnect() } catch {}
+    nodes.delete(id)
+    analysers.delete(id)
+  }
+
+  function destroyAudio(id) {
+    const rec = audios.get(id)
+    if (!rec) return
+    retireSource(rec)
+    const attached = []
+    for (const [analyserId, analyser] of analysers) if (analyser.audioId === id) attached.push(analyserId)
+    for (const analyserId of attached) destroyAnalyser(analyserId)
+    if (rec.panner) {
+      try { rec.panner.disconnect() } catch {}
+      nodes.delete(rec.pannerId)
+    }
+    try { rec.gain.disconnect() } catch {}
+    nodes.delete(rec.gainId)
+    audios.delete(id)
+  }
+
+  function destroyListener(id) {
+    const rec = listeners.get(id)
+    if (!rec) return
+    const destination = rec.context.destination
+    if (rec.filter) {
+      try { rec.filter.disconnect(destination) } catch {}
+    }
+    for (const audio of audios.values()) {
+      if (audio.listenerGainId === rec.gainId) {
+        try { audio.gain.disconnect(rec.gain) } catch {}
+      }
+    }
+    try { rec.gain.disconnect() } catch {}
+    nodes.delete(rec.gainId)
+    listeners.delete(id)
+  }
+
+  function sample() {
+    for (const [id, rec] of analysers) {
+      const bytes = new Uint8Array(rec.node.frequencyBinCount)
+      rec.node.getByteFrequencyData(bytes)
+      const payload = [++rec.seq, id, bytes.length]
+      for (let i = 0; i < bytes.length; i += 4) {
+        payload.push((bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8) | ((bytes[i + 2] ?? 0) << 16) | ((bytes[i + 3] ?? 0) << 24))
+      }
+      push(5, payload)
     }
   }
 
@@ -88,7 +162,8 @@ export function audio(push) {
         }
         audios.set(id, {
           context, gain, gainId, panner, pannerId, spatial: pannerId !== 0,
-          filters: [], connected: false, source: null, sourceId: 0,
+          listenerGainId: listener.gainId,
+          filters: [], connected: false, source: null, sourceId: 0, ownedSource: false,
           progress: 0, startedAt: 0, playbackRate: 1, loop: false, duration: null, bufferDuration: 0
         })
         break
@@ -127,6 +202,7 @@ export function audio(push) {
         const detune = f(), rate = f()
         const rec = audios.get(id)
         if (!rec) break
+        retireSource(rec)
         const context = rec.context
         const source = context.createBufferSource()
         const buffer = buffers.get(bufferId)
@@ -148,6 +224,7 @@ export function audio(push) {
         nodes.set(sourceId, source)
         rec.source = source
         rec.sourceId = sourceId
+        rec.ownedSource = true
         rec.connected = false // a new source still needs the connect command of play
         rec.startedAt = startAt
         rec.playbackRate = rate
@@ -195,8 +272,10 @@ export function audio(push) {
         const id = u(), nodeId = u()
         const rec = audios.get(id)
         if (!rec) break
+        if (rec.ownedSource) retireSource(rec)
         rec.sourceId = nodeId
         rec.source = nodes.get(nodeId) ?? null
+        rec.ownedSource = false
         rec.connected = false
         break
       }
@@ -293,21 +372,16 @@ export function audio(push) {
         const analyser = rec.context.createAnalyser()
         analyser.fftSize = fftSize
         nodes.set(id, analyser)
-        output(rec).connect(analyser)
-        analysers.set(id, { node: analyser, seq: 0 })
+        const source = output(rec)
+        source.connect(analyser)
+        analysers.set(id, { node: analyser, seq: 0, audioId, source })
         break
       }
-      case ANALYSE: {
-        const id = u()
-        const rec = analysers.get(id)
-        if (!rec) break
-        const bytes = new Uint8Array(rec.node.frequencyBinCount)
-        rec.node.getByteFrequencyData(bytes)
-        const payload = [++rec.seq, id, bytes.length]
-        for (let i = 0; i < bytes.length; i += 4) {
-          payload.push((bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8) | ((bytes[i + 2] ?? 0) << 16) | ((bytes[i + 3] ?? 0) << 24))
-        }
-        push(5, payload)
+      case DESTROY: {
+        const kind = u(), id = u()
+        if (kind === 1) destroyListener(id)
+        else if (kind === 2) destroyAudio(id)
+        else if (kind === 3) destroyAnalyser(id)
         break
       }
       case LISTENER_TRANSFORM: {
@@ -377,5 +451,11 @@ export function audio(push) {
       }
     }
   }
-  return { run }
+  return {
+    run, sample,
+    live: () => ({
+      contexts: contexts.size, buffers: buffers.size, nodes: nodes.size,
+      listeners: listeners.size, audios: audios.size, analysers: analysers.size
+    })
+  }
 }
