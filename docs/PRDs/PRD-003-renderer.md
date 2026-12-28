@@ -48,6 +48,7 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Decisions
 
+- 2026-12-28 (coordinator): **What a render callback can change.** All callbacks of a render call run before its passes, in the draw order of r188. A callback changes its own draw through the material of its mesh, and it changes each later draw through `scene.overrideMaterial`. Meshes without a callback that share a material draw with its last value of the call. r188 compares a shared material once in each render call, so a value that a callback changes there does not show in every mesh either. A frame without callbacks keeps the draw order by batch.
 - 2026-12-28 (coordinator): PRD-003 lands in two parts, because five PRDs wait for the draw path and not for the last API members. Part a is the draw path: AC-1 to AC-5 and AC-7 to AC-11. Part b is AC-6, the remaining members of the work list, in PR #18.
 
 ## Integration Ledger

@@ -224,7 +224,7 @@ if(import.meta.filename===process.argv[1]) {
 }
 
 // One scene in steps: 0 as made, 1 a mesh of a drawn batch gets a callback, 2 an override, 3 no override, 4 the callback
-// of a mesh installs the override. The three
+// of a mesh installs the override, 5 the override stays for the later draws. The three
 // transparent panels have the same depth, and two of them share a batch.
 if(import.meta.filename===process.argv[1]) {
   const cwd=mkdtempSync(tmpdir()+'/steps-')
@@ -238,6 +238,7 @@ fn tint(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object
 fn restore(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { if material.color.r > 0.5 { material.color.setHex(0x33aa55) } }
 fn cover(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { scene.overrideMaterial = three.MeshBasicMaterial.new(.{ color: 0xddbb22, opacity: 0.5 }) }
 fn uncover(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) { scene.overrideMaterial = null }
+fn keep(mut r: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, geometry: three.BufferGeometry, material: three.Material, group: Option<three.GeometryGroup>) {}
 pub fn start(width: f64, height: f64) -> App {
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(width, height)
@@ -253,6 +254,10 @@ pub fn start(width: f64, height: f64) -> App {
     second.position.set(1, 1, 0)
     scene.add(first)
     scene.add(second)
+    // In the batch of the first mesh, but behind the second one.
+    let behind = three.Mesh.new(box, green)
+    behind.position.set(0, 1.5, -3)
+    scene.add(behind)
     let wide = three.BoxGeometry.new(1.5, 0.8, 0.1)
     let tall = three.BoxGeometry.new(0.8, 1.5, 0.1)
     let red = three.MeshBasicMaterial.new(.{ color: 0xee4433, transparent: true, opacity: 0.5 })
@@ -276,6 +281,7 @@ pub fn animate(mut app: App, time: f64) {
         if step == 2 { app.scene.overrideMaterial = three.MeshBasicMaterial.new(.{ color: 0x3355cc, opacity: 0.5 }) }
         if step == 3 { app.scene.overrideMaterial = null }
         if step == 4 { app.second.onBeforeRender = cover; app.second.onAfterRender = uncover }
+        if step == 5 { app.second.onAfterRender = keep }
     }
     app.renderer.render(app.scene, app.camera)
 }
@@ -291,7 +297,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
     await browser(cwd+'/dist',async page=>{
       await ready(page)
       const shots=[]
-      for(let i=0;i<5;i++){await step(page,i); shots.push(await picture(page))}
+      for(let i=0;i<6;i++){await step(page,i); shots.push(await picture(page))}
       await browser('node_modules/three/build',async three=>{
         await three.setViewportSize(page.viewportSize())
         await three.evaluate(queue)
@@ -310,6 +316,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
           const box=new T.BoxGeometry(),green=new T.MeshBasicMaterial({color:0x33aa55})
           mesh(box,green,-1,1)
           const second=mesh(box,new T.MeshBasicMaterial({color:0x33aa55}),1,1)
+          mesh(box,green,0,1.5).position.z=-3
           const wide=new T.BoxGeometry(1.5,.8,.1),tall=new T.BoxGeometry(.8,1.5,.1)
           const red=new T.MeshBasicMaterial({color:0xee4433,transparent:true,opacity:.5}),blue=new T.MeshBasicMaterial({color:0x3366ee,transparent:true,opacity:.6})
           mesh(wide,red,-.5,-1); mesh(tall,blue,0,-1); mesh(wide,red,.5,-1)
@@ -324,11 +331,12 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
               second.onBeforeRender=()=>{scene.overrideMaterial=new T.MeshBasicMaterial({color:0xddbb22,opacity:.5})}
               second.onAfterRender=()=>{scene.overrideMaterial=null}
             }
+            if(step===5) second.onAfterRender=()=>{}
             renderer.render(scene,camera)
           }
         })
         const failed=[]
-        for(let i=0;i<5;i++){
+        for(let i=0;i<6;i++){
           await step(three,i)
           const result=await three.evaluate(difference,[shots[i],await picture(three)])
           console.log('render step',i,JSON.stringify(result))
