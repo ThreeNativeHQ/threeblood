@@ -325,10 +325,25 @@ priv fn rayAttributes(geometry: BufferGeometry, skinned: bool, local: Ray, rayca
         if index is .Some(list) { for k: u64 in 0..3 { c[k] = list.getX(i+k.to_f64()).to_u32() } }
         let p = [rayCorner(position, c[0]), rayCorner(position, c[1]), rayCorner(position, c[2])]
         if posed { for k: u64 in 0..3 { p[k] = rayPosed(object, c[k].to_u64()) } }
+        let before = intersects.len()
         rayTriangleHit(object, world, raycaster, local, c[0], c[1], c[2], (i/3.0).to_u64(), p[0], p[1], p[2],
-            rayCorner(normal, c[0]), rayCorner(normal, c[1]), rayCorner(normal, c[2]),
-            rayCornerUv(uv, c[0]), rayCornerUv(uv, c[1]), rayCornerUv(uv, c[2]), materialSide, mut intersects)
+            Vector3 {}, Vector3 {}, Vector3 {}, Vector2 {}, Vector2 {}, Vector2 {}, materialSide, mut intersects)
         i += 3.0
+        if intersects.len() == before { continue }
+        // Only a hit reads its normal and its uv.
+        let bary = intersects[before].barycoord
+        let weights = [bary.x, bary.y, bary.z]
+        if normal is .Some(_) {
+            let sum = Vector3 {}
+            for k: u64 in 0..3 { let _ = sum.addScaledVector(if posed { object.getVertexAttribute("normal", c[k].to_f64(), Vector3 {}) } else { rayCorner(normal, c[k]) }, weights[k]) }
+            if sum.dot(local.direction) > 0.0 { let _ = sum.multiplyScalar(-1.0) }
+            intersects[before].normal = sum
+        }
+        if uv is .Some(_) {
+            let sum = Vector2 {}
+            for k: u64 in 0..3 { let _ = sum.addScaledVector(if posed { object.getVertexAttribute("uv", c[k].to_f64(), Vector2 {}) } else { rayCornerUv(uv, c[k]) }, weights[k]) }
+            intersects[before].uv = sum
+        }
     }
 }
 

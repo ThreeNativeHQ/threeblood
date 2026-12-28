@@ -824,6 +824,11 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
     }
     assert(total > 20, 'only ' + total + ' hits on the built mesh')
     geometry.morphAttributes.position = [new Float32BufferAttribute(positions.map((v, i) => v + (i % 3 ? 0 : 3)), 3)]
+    const rows = f => new Float32BufferAttribute(Array.from({ length: 18 }, (_, i) => f(i)).flat(), f(0).length)
+    geometry.setAttribute('normal', rows(() => [0, 0, 1]))
+    geometry.setAttribute('uv', rows(i => [i * .05, 1 - i * .03]))
+    geometry.morphAttributes.normal = [rows(i => [1, i * .1, .5])]
+    geometry.morphAttributes.uv = [rows(i => [1 - i * .02, i * .04])]
     geometry.computeBoundingSphere()
     const places = []
     for (const part of [mesh, new Mesh(geometry, new MeshBasicMaterial())]) for (const influence of [0, .5, 1]) {
@@ -838,7 +843,7 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
         caster.set(new Vector3(i % 25 * .2 - 1, Math.floor(i / 25) * .4 + .15, 5), new Vector3(0, 0, -1))
         const hits = caster.intersectObject(part, false)
         if (hits.length) seen.add(i)
-        expected.push(hits.length, ...hits.flatMap(hit => [hit.distance, hit.faceIndex]))
+        expected.push(hits.length, ...hits.flatMap(hit => [hit.distance, hit.faceIndex, ...hit.normal, ...hit.uv]))
       }
       places.push(seen)
     }
