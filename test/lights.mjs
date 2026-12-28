@@ -69,6 +69,7 @@ function lights() {
     new THREE.PointLight(), new THREE.PointLight(0xff8800, 20, 12, 1.5),
     new THREE.SpotLight(), new THREE.SpotLight(0x00ff88, 30, 40, 0.6, 0.25, 1),
     new THREE.ProjectorLight(), new THREE.ProjectorLight(0x8800ff, 5, 9, 0.4, 0.5, 1.25),
+    new THREE.IESSpotLight(), new THREE.IESSpotLight(0x2288ff, 6, 8, 0.3, 0.2, 1.5),
     new THREE.RectAreaLight(), new THREE.RectAreaLight(0x112233, 4, 3, 2),
     new SunLight(), new SunLight(0xfff0e0, 2.5),
     new THREE.LightProbe(), new THREE.LightProbe(sh, 0.75)
@@ -125,6 +126,17 @@ const programs = {
     rect.height = 5
     rect.power = 100
     describe(rect)
+    const lamp = new THREE.IESSpotLight()
+    flag(lamp.map === null)
+    flag(lamp.iesMap === null)
+    lamp.map = new THREE.Texture()
+    lamp.iesMap = new THREE.Texture()
+    const twin = lamp.clone()
+    flag(twin.map === lamp.map)
+    flag(twin.iesMap === lamp.iesMap)
+    flag(twin.map === twin.iesMap)
+    lamp.map = null
+    flag(lamp.map === null)
     const projector = new THREE.ProjectorLight()
     flag(projector.aspect === null)
     projector.aspect = 1.5

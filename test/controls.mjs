@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { FirstPersonControls } from 'three/examples/jsm/controls/FirstPersonControls.js'
-import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import { TransformControls, TransformControlsGizmo, TransformControlsPlane } from 'three/examples/jsm/controls/TransformControls.js'
 import { input as hostInput } from '../host/web/input.js'
 import { browser } from './reference/browser.mjs'
 import { decode } from './reference/frame.mjs'
+import { CASES as GIZMO_CASES, nativeApp as gizmoNativeApp, pictures as gizmoPictures } from './controls/pictures.mjs'
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-controls-'))
 let module
@@ -660,6 +661,91 @@ pub fn resize(mut app: App, width: f64, height: f64) {
     assert(Math.abs(nativeMoved - nativeBase) > 1e-3, `native input did not move the normal app camera: ${nativeBase} -> ${nativeMoved}`)
     assert(Math.abs(webMoved - nativeMoved) < 1e-4, `web and native camera paths differ: ${webMoved} ${nativeMoved}`)
     console.log('shipped entry moves a normal app camera for web and native input records')
+    // TransformControls in a normal app: a pointer drag from each host path moves the attached object.
+    const tcRootDir = join(normalDir, 'tc')
+    const tcAppDir = join(tcRootDir, 'app')
+    mkdirSync(tcAppDir, { recursive: true })
+    writeFileSync(join(tcAppDir, 'package.blood'), `Package {
+    name: "tcapp"
+    src: "."
+    entry: "tcapp.root"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+    writeFileSync(join(tcAppDir, 'main.blood'), `namespace tcapp
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, child: three.Object3D, controls: three.TransformControls }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.PerspectiveCamera.new(45.0, width / height, 0.1, 200.0)
+    camera.position.set(0.0, 0.0, 5.0)
+    let _ = camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let child = three.Object3D.new()
+    scene.add(child)
+    let controls = three.TransformControls.new(camera, renderer.domElement)
+    scene.add(controls.getHelper())
+    let _ = controls.attach(child)
+    controls.mode = "translate"
+    controls.space = "world"
+    scene.updateMatrixWorld(true)
+    App { renderer, scene, camera, child, controls }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let _ = time
+    let p = app.child.position.get()
+    let m = p.x + p.y + p.z
+    let r = std.f64.clamp(m * 60.0 + 128.0, 0.0, 255.0).to_u32()
+    app.renderer.setClearColor((r << 16u32) | (r << 8u32) | r, 1.0)
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+`)
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd: tcRootDir, stdio: 'inherit' })
+    const tcWasm = readFileSync(join(tcRootDir, 'dist', 'app.wasm'))
+    async function launchTC() {
+      const { exports: game } = await WebAssembly.instantiate(await WebAssembly.compile(tcWasm))
+      game.__wasm_call_ctors()
+      const capacity = 1 << 16, output = game.blood_alloc(capacity * 4, 16)
+      const app = game.start(800, 600, 1000)
+      assert(app !== 0, 'TransformControls app did not start')
+      let time = 1000
+      return records => {
+        time += 16
+        const view = new Uint32Array(game.memory.buffer, output, capacity)
+        if (records && records.length) {
+          let at = 2
+          for (const record of records) { view.set(record, at); at += record.length }
+          view[0] = 0x4e494254
+          view[1] = at
+        }
+        const count = game.frame(app, time, output, capacity)
+        assert.equal(count, 16, 'TransformControls app frame header')
+        const { commands } = decode(game, output)
+        const clear = commands.find(([code]) => code === 18)
+        assert(clear, 'TransformControls app clear pass missing')
+        return new Float32Array(new Uint32Array([clear[11]]).buffer)[0]
+      }
+    }
+    const tcWeb = await launchTC()
+    const tcWebBase = tcWeb(webRecordFrames[0]), tcWebMoved = tcWeb(webRecordFrames[1])
+    assert(Math.abs(tcWebMoved - tcWebBase) > 1e-3, `web input did not move the TransformControls object: ${tcWebBase} -> ${tcWebMoved}`)
+    const tcNative = await launchTC()
+    const tcNativeBase = tcNative(nativeRecordFrames[0]), tcNativeMoved = tcNative(nativeRecordFrames[1])
+    assert(Math.abs(tcNativeMoved - tcNativeBase) > 1e-3, `native input did not move the TransformControls object: ${tcNativeBase} -> ${tcNativeMoved}`)
+    assert(Math.abs(tcWebMoved - tcNativeMoved) < 1e-4, `web and native TransformControls drags differ: ${tcWebMoved} ${tcNativeMoved}`)
+    console.log('shipped entry moves a normal app TransformControls object for web and native input records')
     // OrbitControls.pan during GAME.start must already see the host canvas dimensions.
     const panRoot = join(normalDir, 'pan')
     const panAppDir = join(panRoot, 'app')
@@ -1062,7 +1148,6 @@ function transformTrace(settings, frames) {
   parent.add(child)
   scene.updateMatrixWorld(true)
   const controls = new TransformControls(camera, dom.element)
-  controls.pointerHover = () => {}
   let ups = 0
   controls.addEventListener('mouseUp', () => ups++)
   scene.add(controls.getHelper())
@@ -1104,6 +1189,64 @@ function compareTrace(label, expected, actual) {
   }
   return worst
 }
+// The pointer position (NDC) that hovers a named handle in the transform scene, found by
+// projecting a triangle centroid of its picker mesh as r188 pointerHover does the ray test.
+function transformHandlePoint(settings, axisName) {
+  const flags = settings.flags ?? 0
+  const camera = (flags & 16) ? new THREE.OrthographicCamera(-4, 4, 3, -3, 0.1, 200) : new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 200)
+  camera.position.set(3, 2.5, 5)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  const parent = new THREE.Group()
+  parent.position.set(0.4, -0.2, 0.1)
+  parent.rotation.set(0.1, 0.2, -0.15)
+  parent.scale.set(1.1, 0.9, 1.25)
+  scene.add(parent)
+  const child = new THREE.Object3D()
+  child.position.set(0.3, 0.1, -0.2)
+  child.rotation.set(0.2, -0.3, 0.25)
+  child.scale.set(1.0, 1.2, 0.8)
+  parent.add(child)
+  scene.updateMatrixWorld(true)
+  const dom = makeDom()
+  const controls = new TransformControls(camera, dom.element)
+  scene.add(controls.getHelper())
+  controls.attach(child)
+  controls.mode = ['translate', 'rotate', 'scale'][settings.mode]
+  controls.space = settings.local ? 'local' : 'world'
+  scene.updateMatrixWorld(true)
+  const picker = controls._gizmo.picker[controls.mode]
+  const point = new THREE.Vector3()
+  for (const handle of picker.children) {
+    if (handle.name !== axisName) continue
+    const geometry = handle.geometry, position = geometry.getAttribute('position'), index = geometry.getIndex()
+    const triangles = index ? index.count / 3 : position.count / 3
+    const steps = Math.min(triangles, 300)
+    for (let k = 0; k < steps; k++) {
+      const t = Math.floor(k * triangles / steps)
+      const a = index ? index.getX(t * 3) : t * 3, b = index ? index.getX(t * 3 + 1) : t * 3 + 1, c = index ? index.getX(t * 3 + 2) : t * 3 + 2
+      const va = new THREE.Vector3().fromBufferAttribute(position, a), vb = new THREE.Vector3().fromBufferAttribute(position, b), vc = new THREE.Vector3().fromBufferAttribute(position, c)
+      point.copy(va).add(vb).add(vc).multiplyScalar(1 / 3).applyMatrix4(handle.matrixWorld).project(camera)
+      controls.pointerHover({ x: point.x, y: point.y, button: -1 })
+      if (controls.axis === axisName) {
+        controls.dispose()
+        return { x: point.x, y: point.y }
+      }
+    }
+  }
+  controls.dispose()
+  throw Error(`no hover point for ${axisName} in mode ${settings.mode} ${settings.local ? 'local' : 'world'}`)
+}
+function transformClientPoint(settings, ndc) {
+  const flags = settings.flags ?? 0
+  let originX = 0, originY = 0, width = 800, height = 600
+  if (flags & 8) {
+    const viewport = settings.viewport
+    originX = viewport[0]; originY = 600 - viewport[1] - viewport[3]; width = viewport[2]; height = viewport[3]
+  }
+  return { clientX: (ndc.x + 1) / 2 * width + originX, clientY: (1 - ndc.y) / 2 * height + originY }
+}
 for (const flags of [0, 1, 2, 4, 8, 12, 15]) {
   const actual = bloodCall('first_person_script', fpInput(fpFrames, flags), fpFrames.length * 8 + 8)
   const expected = fpTrace(fpFrames, flags)
@@ -1112,31 +1255,36 @@ for (const flags of [0, 1, 2, 4, 8, 12, 15]) {
 console.log('first person paths match r188 for', 7, 'flag sets')
 
 const mouse = (kind, x, y, extra = {}) => ({ kind, id: 1, pointerType: 'mouse', button: kind === 18 ? -1 : 0, clientX: x, clientY: y, pageX: x, pageY: y, modifiers: 0, ...extra })
-function transformFrames() {
+function transformFramesAt(hover) {
   return [
     [box],
-    [mouse(17, 420, 280)],
-    [mouse(18, 480, 320)],
-    [mouse(18, 440, 360)],
-    [mouse(19, 440, 360)],
+    [mouse(17, hover.clientX, hover.clientY)],
+    [mouse(18, hover.clientX + 60, hover.clientY + 40)],
+    [mouse(18, hover.clientX + 20, hover.clientY + 80)],
+    [mouse(19, hover.clientX + 20, hover.clientY + 80)],
     [],
   ]
 }
 let transformRuns = 0
 for (const mode of [0, 1, 2]) {
-  const axes = mode === 1 ? [0, 1, 2, 6, 7, 8] : [0, 1, 2, 3, 4, 5, 6]
+  const axes = mode === 1 ? [0, 1, 2, 7, 8] : [0, 1, 2, 3, 4, 5, 6]
   for (const axis of axes) {
     for (const local of [false, true]) {
       const settings = { mode, axis, local }
-      const frames = transformFrames()
+      const hover = transformClientPoint(settings, transformHandlePoint(settings, AXIS_NAMES[axis]))
+      const frames = transformFramesAt(hover)
       const actual = bloodCall('transform_script', transformInput(settings, frames), frames.length * 13 + 8)
       const expected = transformTrace(settings, frames)
       compareTrace(`transform mode ${mode} axis ${AXIS_NAMES[axis]} ${local ? 'local' : 'world'}`, expected, actual)
+      const down = expected.slice(13, 26), moved = expected.slice(26, 39)
+      assert.equal(down[10], 1, `mode ${mode} ${AXIS_NAMES[axis]}: pointerHover picks an axis and pointerDown starts a drag`)
+      assert.equal(moved[10], 1, `mode ${mode} ${AXIS_NAMES[axis]}: the drag goes on during the move`)
+      assert([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].some(k => Math.abs(moved[k] - down[k]) > 1e-9), `mode ${mode} ${AXIS_NAMES[axis]}: the drag changes the object`)
       transformRuns++
     }
   }
 }
-console.log('transform drag paths match r188 for', transformRuns, 'mode/axis/space runs')
+console.log('transform hover and drag paths match r188 for', transformRuns, 'mode/axis/space runs')
 
 // A drag that lost its pointer ends as an r188 drag does with an up at that place.
 for (const drag of takenDrags) {
@@ -1151,7 +1299,11 @@ for (const drag of takenDrags) {
   const last = walked.slice(-8), before = walked.slice(-16, -8)
   assert(Math.hypot(...[0, 1, 2].map(i => last[i] - before[i])) < 1e-6, 'the camera still moves after its drag was taken')
   if (events[0].button !== 0) continue
-  const settings = { mode: 0, axis: 0, local: false }, frames = [[box], ...events.map(event => [event])]
+  const settings = { mode: 0, axis: 0, local: false }
+  const hover = transformClientPoint(settings, transformHandlePoint(settings, 'X'))
+  const dx = hover.clientX - events[0].clientX, dy = hover.clientY - events[0].clientY
+  const shifted = events.map(event => ({ ...event, clientX: event.clientX + dx, clientY: event.clientY + dy, pageX: event.pageX + dx, pageY: event.pageY + dy }))
+  const frames = [[box], ...shifted.map(event => [event])]
   const moved = bloodCall('transform_script', transformInput(settings, frames), frames.length * 13 + 8)
   // r188 ends its move listener with the up, so the last move changes nothing there too.
   compareTrace('transform drag that lost its pointer', transformTrace(settings, frames.map(list => list.map(asUp))), moved)
@@ -1179,18 +1331,233 @@ const extraRuns = [
   { settings: { mode: 0, axis: 2, local: false, minX: -0.15, maxX: 0.55, minY: -0.3, maxY: 0.2, minZ: -0.1, maxZ: 0.4 }, events: [[420, 300], [50, 300]] },
 ]
 for (const run of extraRuns) {
+  let hover
+  if (run.settings.axis === 9) hover = { clientX: 780, clientY: 30 }
+  else hover = transformClientPoint(run.settings, transformHandlePoint(run.settings, AXIS_NAMES[run.settings.axis]))
+  const dx = run.events[1][0] - run.events[0][0], dy = run.events[1][1] - run.events[0][1]
   const frames = [
     [box],
-    [mouse(17, ...run.events[0])],
-    [mouse(18, ...run.events[1])],
-    [mouse(19, ...run.events[1])],
+    [mouse(17, hover.clientX, hover.clientY)],
+    [mouse(18, hover.clientX + dx, hover.clientY + dy)],
+    [mouse(19, hover.clientX + dx, hover.clientY + dy)],
     [],
   ]
   const actual = bloodCall('transform_script', transformInput(run.settings, frames), frames.length * 13 + 8)
   const expected = transformTrace(run.settings, frames)
   compareTrace(`transform extra ${JSON.stringify(run.settings)}`, expected, actual)
+  if (run.settings.axis === 9) {
+    assert.equal(expected[4 * 13 + 10], 0, 'a pointer off the gizmo starts no drag')
+    assert.equal(expected[4 * 13 + 11], 0, 'a pointer off the gizmo leaves no axis')
+    assert.equal(expected[4 * 13 + 12], 0, 'a pointer off the gizmo fires no mouseUp')
+  } else {
+    assert.equal(expected[2 * 13 + 10], 1, 'the extra drag is active after the move')
+    const down = expected.slice(13, 26), moved = expected.slice(26, 39)
+    assert([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].some(k => Math.abs(moved[k] - down[k]) > 1e-9), 'the extra drag changes the object')
+  }
 }
 console.log('transform snaps, viewport, ortho and no-axis runs match r188:', extraRuns.length)
+
+// --- transform drags on web and native host records against r188 ---
+{
+  const settings = { mode: 0, axis: 0, local: false }
+  const hover = transformClientPoint(settings, transformHandlePoint(settings, 'X'))
+  const decode = records => {
+    const events = []
+    for (const record of records) {
+      const kind = record[0]
+      if (kind === 16) {
+        const float = at => new Float64Array(Uint32Array.from(record.slice(at, at + 2)).buffer)[0]
+        events.push({ kind, left: float(3), top: float(5), width: float(7), height: float(9), clientWidth: float(11), clientHeight: float(13) })
+      } else if (kind >= 17 && kind <= 20) {
+        const [clientX, clientY, pageX, pageY] = new Float64Array(Uint32Array.from(record.slice(6)).buffer)
+        events.push({ kind, id: record[2], pointerType: ['mouse', 'pen', 'touch'][record[3]] ?? 'mouse', button: record[4] | 0, modifiers: record[5], clientX, clientY, pageX, pageY })
+      }
+    }
+    return events
+  }
+  const shift = (recordFrames, dx, dy) => recordFrames.map(records => records.map(record => {
+    if (record[0] < 17 || record[0] > 20) return record
+    const copy = record.slice()
+    const values = new Float64Array(Uint32Array.from(record.slice(6)).buffer)
+    values[0] += dx; values[1] += dy; values[2] += dx; values[3] += dy
+    copy.splice(6, 8, ...new Uint32Array(values.buffer))
+    return copy
+  }))
+  const inputWords = (settings, recordFrames) => {
+    const values = transformInput(settings, []).slice(0, -1)
+    values.push(recordFrames.length)
+    for (const records of recordFrames) {
+      const flat = records.flat()
+      values.push(flat.length)
+      for (const word of flat) values.push(word >>> 0)
+    }
+    return values
+  }
+  for (const [host, hostFrames] of [['web', webRecordFrames], ['native', nativeRecordFrames]]) {
+    const records = hostFrames.slice(0, 2)
+    const down = decode(records[1])[0]
+    const dx = hover.clientX - down.clientX, dy = hover.clientY - down.clientY
+    const shifted = shift(records, dx, dy)
+    const frames = shifted.map(decode)
+    const actual = bloodCall('transform_script', inputWords(settings, shifted), frames.length * 13 + 8)
+    const expected = transformTrace(settings, frames)
+    compareTrace(`transform ${host} host records`, expected, actual)
+    const last = expected.slice(-13)
+    assert(Math.abs(last[0] - 0.3) > 1e-9 || Math.abs(last[1] - 0.1) > 1e-9 || Math.abs(last[2] + 0.2) > 1e-9, `${host} transform drag moved the object`)
+    assert.equal(last[10], 0, `${host} transform drag is over after the up`)
+    assert.equal(last[12], 1, `${host} transform drag fires one mouseUp`)
+  }
+  console.log('transform drags from host/web/input.js and host/native/src/input.rs records match r188')
+}
+
+// --- TransformControlsGizmo handles, TransformControlsPlane and setColors against r188 ---
+function makeDumper() {
+  const out = [], matIds = new Map()
+  const number = v => out.push(v)
+  const flag = v => out.push(v ? 1 : 0)
+  const text = v => { const bytes = Buffer.from(v ?? ''); out.push(bytes.length, ...bytes) }
+  const materialId = m => { if (!matIds.has(m)) matIds.set(m, matIds.size); return matIds.get(m) }
+  const attribute = (g, name) => {
+    const a = g.getAttribute(name)
+    if (!a) { number(0); return }
+    number(1)
+    const count = a.count, item = a.itemSize
+    number(count); number(item)
+    const sums = [0, 0, 0, 0]
+    for (let i = 0; i < count; i++) for (let k = 0; k < item && k < 4; k++) sums[k] += a.getComponent(i, k)
+    for (let k = 0; k < 4; k++) number(sums[k])
+    const sample = [0, Math.floor(count / 2), count > 0 ? count - 1 : 0]
+    for (const idx of sample) for (let k = 0; k < 4; k++) number(k < item && idx < count ? a.getComponent(idx, k) : 0)
+  }
+  const dumpObject = o => {
+    text(o.type); text(o.name); flag(o.visible); flag(o.isMesh); flag(o.isLine); flag(o.isTransformControlsGizmo); flag(o.isTransformControlsPlane)
+    number(o.renderOrder)
+    number(o.position.x); number(o.position.y); number(o.position.z)
+    number(o.quaternion.x); number(o.quaternion.y); number(o.quaternion.z); number(o.quaternion.w)
+    number(o.scale.x); number(o.scale.y); number(o.scale.z)
+    for (const x of o.matrixWorld.elements) number(x)
+    if (o.isMesh || o.isLine) {
+      const m = o.material
+      number(materialId(m)); number(m.color.getHex()); number(m.opacity)
+      flag(m.transparent); flag(m.depthTest); flag(m.depthWrite); flag(m.fog); flag(m.toneMapped); flag(m.wireframe); flag(m.vertexColors); flag(m.visible)
+      number(m.side); number(m.blending)
+      const g = o.geometry
+      attribute(g, 'position'); attribute(g, 'normal'); attribute(g, 'uv')
+      if (g.getIndex()) {
+        number(1)
+        const index = g.getIndex(), count = index.count
+        number(count)
+        for (const idx of [0, Math.floor(count / 2), count > 0 ? count - 1 : 0]) number(idx < count ? index.getX(idx) : 0)
+      } else number(0)
+    }
+    const children = o.children
+    number(children.length)
+    for (const child of children) dumpObject(child)
+  }
+  return { out, number, flag, text, dumpObject }
+}
+function gizmoDumpTrace() {
+  const db = makeDumper()
+  const camera = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 200)
+  camera.position.set(3, 2.5, 5)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  const parent = new THREE.Group()
+  parent.position.set(0.4, -0.2, 0.1)
+  parent.rotation.set(0.1, 0.2, -0.15)
+  parent.scale.set(1.1, 0.9, 1.25)
+  scene.add(parent)
+  const child = new THREE.Object3D()
+  child.position.set(0.3, 0.1, -0.2)
+  child.rotation.set(0.2, -0.3, 0.25)
+  child.scale.set(1.0, 1.2, 0.8)
+  parent.add(child)
+  scene.updateMatrixWorld(true)
+  const dom = makeDom()
+  const controls = new TransformControls(camera, dom.element)
+  const helper = controls.getHelper()
+  scene.add(helper)
+  controls.attach(child)
+  scene.updateMatrixWorld(true)
+  db.dumpObject(helper)
+  controls.mode = 'rotate'; controls.space = 'local'; controls.axis = 'E'; scene.updateMatrixWorld(true); db.dumpObject(helper)
+  controls.mode = 'scale'; controls.space = 'world'; controls.axis = 'XY'; controls.size = 2.5
+  controls.showX = false; controls.showE = false; controls.showXYZE = false
+  scene.updateMatrixWorld(true); db.dumpObject(helper)
+  controls.mode = 'translate'; controls.space = 'world'; controls.axis = 'X'; controls.size = 1.0
+  controls.showX = true; controls.showE = true; controls.showXYZE = true
+  scene.updateMatrixWorld(true)
+  controls.pointerDown({ x: 0.1, y: 0.1, button: 0 }); controls.pointerMove({ x: 0.25, y: 0.2, button: -1 })
+  scene.updateMatrixWorld(true); db.dumpObject(helper)
+  controls.pointerUp({ x: 0.25, y: 0.2, button: 0 })
+  scene.updateMatrixWorld(true); db.dumpObject(helper)
+  controls.setColors(0x112233, 'red', 0x445566, 0x778899); controls.axis = 'Y'
+  scene.updateMatrixWorld(true); db.dumpObject(helper)
+  controls.setColors('blue', 0x00ff00, 'teal', '#ff00ff'); controls.mode = 'scale'; controls.space = 'local'; controls.axis = 'XYZ'
+  scene.updateMatrixWorld(true); db.dumpObject(helper)
+  const ortho = new THREE.OrthographicCamera(-4, 4, 3, -3, 0.1, 200)
+  ortho.position.set(3, 2.5, 5); ortho.lookAt(0, 0, 0); scene.add(ortho)
+  controls.camera = ortho; controls.mode = 'translate'; controls.space = 'world'; controls.axis = 'Y'; controls.size = 1.0
+  scene.updateMatrixWorld(true); db.dumpObject(helper)
+  const holder = new THREE.Group()
+  holder.position.set(0.5, 0.2, -0.3); holder.rotation.set(0.2, 0.3, -0.1); holder.scale.set(1.2, 0.8, 0.9)
+  scene.add(holder); scene.remove(helper); holder.add(helper)
+  scene.updateMatrixWorld(true); db.dumpObject(helper)
+  controls.dispose()
+  return db.out
+}
+function gizmoClassesTrace() {
+  const db = makeDumper()
+  const gizmo = new TransformControlsGizmo()
+  db.flag(gizmo.isTransformControlsGizmo)
+  db.text(gizmo.type)
+  const children = gizmo.children
+  db.flag(gizmo.gizmo.translate === children[0]); db.flag(gizmo.gizmo.rotate === children[1]); db.flag(gizmo.gizmo.scale === children[2])
+  db.flag(gizmo.picker.translate === children[3]); db.flag(gizmo.picker.rotate === children[4]); db.flag(gizmo.picker.scale === children[5])
+  db.flag(gizmo.helper.translate === children[6]); db.flag(gizmo.helper.rotate === children[7]); db.flag(gizmo.helper.scale === children[8])
+  db.dumpObject(gizmo)
+  const plane = new TransformControlsPlane()
+  db.flag(plane.isTransformControlsPlane)
+  db.text(plane.type)
+  db.dumpObject(plane)
+  const cases = [
+    ['translate', 'world', 'X'], ['translate', 'local', 'Y'], ['scale', 'world', 'XY'], ['translate', 'world', 'Z'],
+    ['translate', 'world', 'YZ'], ['translate', 'world', 'XZ'], ['translate', 'world', 'XYZ'], ['translate', 'world', 'E'], ['rotate', 'local', 'E'],
+  ]
+  for (const [mode, space, axis] of cases) {
+    plane.mode = mode; plane.space = space; plane.axis = axis
+    plane.eye = new THREE.Vector3(0.3, 0.4, 0.5); plane.worldPosition = new THREE.Vector3(1, 2, 3)
+    plane.worldQuaternion = new THREE.Quaternion(0.1, 0.2, 0.3, 0.9); plane.cameraQuaternion = new THREE.Quaternion(-0.2, 0.1, 0.4, 0.8)
+    plane.updateMatrixWorld(true)
+    db.text(plane.mode); db.text(plane.space); db.flag(Boolean(plane.axis)); if (plane.axis) db.text(plane.axis)
+    db.number(plane.eye.x); db.number(plane.eye.y); db.number(plane.eye.z)
+    db.number(plane.worldPosition.x); db.number(plane.worldPosition.y); db.number(plane.worldPosition.z)
+    db.number(plane.worldQuaternion.x); db.number(plane.worldQuaternion.y); db.number(plane.worldQuaternion.z); db.number(plane.worldQuaternion.w)
+    db.number(plane.position.x); db.number(plane.position.y); db.number(plane.position.z)
+    db.number(plane.quaternion.x); db.number(plane.quaternion.y); db.number(plane.quaternion.z); db.number(plane.quaternion.w)
+  }
+  return db.out
+}
+function compareDump(label, expected, actual) {
+  assert.equal(actual.length, expected.length, `${label} length: r188 ${expected.length} blood ${actual.length}`)
+  let worst = 0
+  for (let i = 0; i < expected.length; i++) {
+    if (Object.is(actual[i], expected[i])) continue
+    const d = Math.abs(actual[i] - expected[i])
+    assert(Number.isFinite(d) && d <= 1e-6 * (1 + Math.abs(expected[i])), `${label} value ${i}: r188 ${expected[i]} blood ${actual[i]}`)
+    worst = Math.max(worst, d)
+  }
+  return worst
+}
+{
+  const expected = gizmoDumpTrace(), actual = bloodCall('gizmo_dump', [0], 80000)
+  compareDump('gizmo dump', expected, actual)
+  const classesExpected = gizmoClassesTrace(), classesActual = bloodCall('gizmo_classes', [0], 16000)
+  compareDump('gizmo classes', classesExpected, classesActual)
+  assert(classesActual.length > 0, 'gizmo class dump is not empty')
+  console.log('TransformControlsGizmo handles, materials, visibility and TransformControlsPlane match r188 in', 9, 'states')
+}
 
 // --- OrbitControls properties and events against r188 ---
 function orbitProps() {
@@ -1610,4 +1977,17 @@ function transformDirect() {
   assert.deepEqual(expected.slice(-3), [2, 1, 0], 'r188 dragging-changed values')
   console.log('transform pointerDown/Move/Up, reset, getRaycaster and events match r188:', actual.length, 'values')
 }
+}
+
+// --- gizmo pictures against r188 in the browser and on the native host ---
+{
+  const root = mkdtempSync(join(tmpdir(), 'threeblood-controls-pictures-'))
+  try {
+    symlinkSync(resolve('host'), join(root, 'host'))
+    symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
+    writeFileSync(join(root, 'app.wasm'), wasmBytes)
+    gizmoNativeApp(root)
+    await browser(root, page => gizmoPictures(page, root))
+    console.log(`${GIZMO_CASES.length} pictures of the TransformControls gizmo and plane match r188 in the browser and on the native host`)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 }

@@ -5,7 +5,7 @@ pub const LinearSRGBColorSpace: str = "srgb-linear"
 pub const SRGBColorSpace: str = "srgb"
 
 pub struct WebGPURendererParameters {
-    alpha: bool = true, depth: bool = true, stencil: bool = false, antialias: bool = false, samples: u32 = 0, reversedDepthBuffer: bool = false
+    alpha: bool = true, depth: bool = true, stencil: bool = false, antialias: bool = false, samples: u32 = 0, reversedDepthBuffer: bool = false, logarithmicDepthBuffer: bool = false
     outputBufferType: u32 = 1016
 }
 pub struct ShadowMap { pub enabled: bool = false, pub type: u32 = PCFShadowMap }
@@ -52,6 +52,7 @@ pub struct WebGPURenderer {
     stencil: bool = false
     samples: u32 = 0
     reversedDepthBuffer: bool = false
+    logarithmicDepthBuffer: bool = false
     autoClear: bool = true
     autoClearColor: bool = true
     autoClearDepth: bool = true
@@ -117,6 +118,8 @@ pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererP
     let home = CanvasTarget.new(Element.canvas())
     WebGPURenderer {
         alpha: p.alpha, depth: p.depth, stencil: p.stencil, reversedDepthBuffer: p.reversedDepthBuffer
+        // As in r188, a reversed depth buffer wins.
+        logarithmicDepthBuffer: p.logarithmicDepthBuffer && !p.reversedDepthBuffer
         samples: if p.samples != 0 { p.samples } else if p.antialias { 4 } else { 0 }
         outputBufferType: p.outputBufferType
         canvas: home, home
@@ -207,7 +210,7 @@ priv fn WebGPURenderer.dropTargets(mut r: WebGPURenderer) {
 // The size of the canvas or of the render target.
 priv fn WebGPURenderer.area(r: WebGPURenderer) -> [u32; 2] { if r.into is .Some(t) { t.pixels(r.level) } else { r.pixels() } }
 // The bits of the pipelines that draw to the render target or to the canvas.
-priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u64 { if r.into is .Some(t) { cacheRef().edit { c => t.bits(mut c, r.mrt) } } else { r.canvasBits() } }
+priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u64 { (if r.into is .Some(t) { cacheRef().edit { c => t.bits(mut c, r.mrt) } } else { r.canvasBits() }) | (if r.logarithmicDepthBuffer { V_LOG_DEPTH } else { 0 }) }
 // True when the canvas gets the colors as they are.
 fn WebGPURenderer.linear(r: WebGPURenderer) -> bool { r.plain || r.outputColorSpace == LinearSRGBColorSpace }
 priv fn WebGPURenderer.wide(r: WebGPURenderer) -> bool { r.samples >= 4 && !r.quadsOnly }
@@ -448,6 +451,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     let back = backdropOf(scene)
     let call = 0u32
     let context = tsl.mergedContext(r.contextNode, r.passContext)
+    if hasState(scene, SCENE) { context = tsl.mergedContext(context, std.web.load<tsl.Node>(partOf(scene, SCENE)+200)) }
     let around = tsl.NONE
     cacheRef().edit { c =>
         around = c.useContext(context)
@@ -528,7 +532,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
 
     if draw { drawPasses(mut r, move f, scene, camera, projection, view, position) }
     else {
-        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
+        let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | f.lights.bits() | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
         cacheRef().edit { c =>
             let picture = if f.lights.passes.len() == 0 { 0u64 } else { f.ends[f.lights.passes.len()-1] }
             for i: u64 in 0..f.runs.len() { let _ = c.pipeOf(f, i, if i < picture { f.lights.depthState() } else { state }) }
@@ -544,7 +548,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     let size = r.area()
     let logical = canvasLogical(r.canvas)
     let visible = size[0] != 0 && size[1] != 0
-    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
+    let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | f.lights.bits() | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
     runFeeds(mut r, f, state, scene, camera)
     bakeSkies(mut r)
     fillBackdrop(scene)
@@ -567,6 +571,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
         // A nested render has another environment.
         let _ = c.takeSky(scene)
         if state >> V_SKY & SKY_MODES == 1 { c.setSkySource(scene) }
+        c.setLightMaps(f.lights.maps)
         let inverse = projection
         let _ = inverse.invert()
         tsl.cameraProjectionMatrixInverse().setValue(inverse)

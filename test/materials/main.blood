@@ -1035,8 +1035,6 @@ fn nodeRows() -> Vec<NodeRow> {
     rows.push(NodeRow { name: "thicknessPowerNode", get: three.Material.thicknessPowerNode, set: three.Material.setThicknessPowerNode })
     rows.push(NodeRow { name: "thicknessScaleNode", get: three.Material.thicknessScaleNode, set: three.Material.setThicknessScaleNode })
     rows.push(NodeRow { name: "offsetNode", get: three.Material.offsetNode, set: three.Material.setOffsetNode })
-    rows.push(NodeRow { name: "scatteringNode", get: three.Material.scatteringNode, set: three.Material.setScatteringNode })
-    rows.push(NodeRow { name: "scatteringEmissiveNode", get: three.Material.scatteringEmissiveNode, set: three.Material.setScatteringEmissiveNode })
     rows.push(NodeRow { name: "scatteringAnisotropyNode", get: three.Material.scatteringAnisotropyNode, set: three.Material.setScatteringAnisotropyNode })
     rows.push(NodeRow { name: "rotationNode", get: three.Material.rotationNode, set: three.Material.setRotationNode })
     rows.push(NodeRow { name: "scaleNode", get: three.Material.scaleNode, set: three.Material.setScaleNode })
@@ -1087,7 +1085,9 @@ priv fn objectBits<T: Copy + Eq>(kind: u32, value: T, get: fn(three.Material) ->
 pub fn nodeObjects(kind: u32, index: u32) -> u32 {
     if index == 0 { return objectBits(kind, tsl.Fn({ p => p[0] }), three.Material.receivedShadowNode, three.Material.setReceivedShadowNode) }
     if index == 1 { return objectBits(kind, tsl.mrt(.{ output: tsl.output }), three.Material.mrtNode, three.Material.setMrtNode) }
-    objectBits(kind, tsl.lights(), three.Material.lightsNode, three.Material.setLightsNode)
+    if index == 2 { return objectBits(kind, tsl.lights(), three.Material.lightsNode, three.Material.setLightsNode) }
+    if index == 3 { return objectBits(kind, tsl.Fn({ p => p[0] }), three.Material.scatteringNode, three.Material.setScatteringNode) }
+    objectBits(kind, tsl.Fn({ p => p[0] }), three.Material.scatteringEmissiveNode, three.Material.setScatteringEmissiveNode)
 }
 @export("lightList")
 pub fn lightList() -> u32 {
@@ -1108,4 +1108,41 @@ pub fn nodeLights(kind: u32) -> u32 {
     other.copyFrom(m)
     if other.lights() { bits |= 4 }
     bits
+}
+fn bit(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+@export("instanceFacts")
+pub fn instanceFacts(mut out: [f64]) -> u32 {
+    let source = three.MeshStandardNodeMaterial.new(.{ color: 0x336699, roughness: 0.3, name: "source" })
+    let node = tsl.vec3(1f64)
+    source.colorNode = node
+    let m = three.NodeMaterialInstance.new(source)
+    let facts: Vec<f64> = []
+    for b in [m.isNodeMaterialInstance, m.isNodeMaterial, m.isMeshStandardNodeMaterial, m.nodeMaterial == .Some(source), m.type == "NodeMaterialInstance", m.name == "source", m.uuid == source.uuid] { facts.push(bit(b)) }
+    facts.push(m.color.getHex())
+    facts.push(m.roughness*100.0)
+    facts.push(bit(m.colorNode == .Some(node)))
+    m.color.setHex(0xff0000)
+    m.roughness = 0.75
+    facts.push(source.color.getHex())
+    facts.push(source.roughness*100.0)
+    source.needsUpdate = true
+    for v in [m.version, source.version] { facts.push(v.to_f64()) }
+    m.needsUpdate = true
+    m.version = 9
+    for v in [m.version, source.version] { facts.push(v.to_f64()) }
+    source.colorNode = null
+    source.emissiveNode = node
+    for b in [m.colorNode is .None, m.emissiveNode == .Some(node), m.customProgramCacheKey() == "${source.uuid},${source.version}"] { facts.push(bit(b)) }
+    let copy = m.clone()
+    for b in [copy.isNodeMaterialInstance, copy.nodeMaterial == .Some(source)] { facts.push(bit(b)) }
+    facts.push(copy.color.getHex())
+    facts.push(copy.roughness*100.0)
+    facts.push(bit(copy == m))
+    let other = three.NodeMaterialInstance.new(three.MeshStandardNodeMaterial.new())
+    other.copy(m)
+    facts.push(bit(other.nodeMaterial == .Some(source)))
+    facts.push(other.color.getHex())
+    for b in [other.emissiveNode == .Some(node), source.isNodeMaterialInstance] { facts.push(bit(b)) }
+    for i: u64 in 0..facts.len() { out[i] = facts[i] }
+    facts.len().to_u32()
 }
