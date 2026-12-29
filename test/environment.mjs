@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const NAMES = ['environment', 'environment intensity and rotation', 'fromScene()', 'envMap of a standard material', 'envMap reflection', 'envMap refraction, mix, add', 'physical layers', 'envNode', 'environmentNode texture',
-  'background', 'background blur', 'background intensity, rotation', 'background 2D', 'background cube target', 'backgroundNode', 'background orthographic', 'background and environment', 'new environment', 'environmentNode graph', 'fromEquirectangular()', 'background wide blur', 'background PMREM', 'normals of back faces', 'HDRLoader', 'HDRCubeTextureLoader', 'RoomEnvironment', 'SkyMesh', 'SkyMesh uniforms', 'sky()', 'UltraHDRLoader', 'fromCubemap() and fromEquirectangularAsync()']
+  'background', 'background blur', 'background intensity, rotation', 'background 2D', 'background cube target', 'backgroundNode', 'background orthographic', 'background and environment', 'new environment', 'environmentNode graph', 'fromEquirectangular()', 'background wide blur', 'background PMREM', 'normals of back faces', 'HDRLoader', 'HDRCubeTextureLoader', 'RoomEnvironment', 'SkyMesh', 'SkyMesh uniforms', 'sky()', 'UltraHDRLoader', 'fromCubemap() and fromEquirectangularAsync()', 'CubeCamera.update()']
 const FRAMES = 4
 
 // ---------- .hdr files ----------
@@ -168,7 +168,8 @@ pub fn animate(mut app: App, time: f64) {
       if (Math.min(...shares) < 0.99) failures.push(`${name}: ${shares.join(' ')}`)
       if (colors < 8) failures.push(`${name}: the picture has ${colors} colors`)
       // The scene and the output. A filter has a pass for each face and level.
-      if (passes < 1 || passes > 2) failures.push(`${name}: the last frame has ${passes} render passes, so it filters again`)
+      // CubeCamera: six faces with six smaller mipmaps each, the scene and the output.
+      if (kind === 31 ? passes !== 44 : passes < 1 || passes > 2) failures.push(`${name}: the last frame has ${passes} render passes, so it filters again`)
       if (made !== 0) failures.push(`${name}: the last frame makes ${made} GPU objects`)
       if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     }
@@ -349,6 +350,15 @@ async function compare([kind, FRAMES]) {
   if (kind === 11) { scene.backgroundIntensity = 0.5; scene.backgroundRotation.set(0.2, 0.9, 0.1) }
   if (kind === 12) { scene.background = skyMap(0.5); scene.background.mapping = THREE.UVMapping }
   if (kind === 13) scene.background = new THREE.CubeRenderTarget(32).fromEquirectangularTexture(renderer, map).texture
+  let eye
+  if (kind === 31) {
+    scene.background = map
+    const cube = new THREE.CubeRenderTarget(64, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter })
+    eye = new THREE.CubeCamera(0.1, 50, cube)
+    eye.position.copy(balls[1].position)
+    scene.add(eye)
+    balls[1].material = new THREE.MeshBasicMaterial({ envMap: cube.texture })
+  }
   if (kind === 14) scene.backgroundNode = T.vec4(T.normalWorld.xyz.mul(0.5).add(0.5), 1)
   if (kind === 29) {
     const { UltraHDRLoader } = await import('/node_modules/three/examples/jsm/loaders/UltraHDRLoader.js')
@@ -392,6 +402,11 @@ async function compare([kind, FRAMES]) {
     for (const ball of balls) ball.rotation.x = 0.2 * (i + 1)
     if (kind === 18 && i === 1) scene.environmentNode = T.pmremTexture(map).mul(T.vec3(1, 0.5, 0.3)).mul(T.uniform(0.8))
     if (kind === 17 && i === 2) scene.environment = skyMap(0.2)
+    if (eye) {
+      balls[1].visible = false
+      eye.update(renderer, scene)
+      balls[1].visible = true
+    }
     renderer.render(scene, camera)
     const theirs = read(renderer.domElement, i === FRAMES - 1), ours = pictures[i]
     let same = 0

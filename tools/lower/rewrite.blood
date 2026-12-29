@@ -67,6 +67,17 @@ fn Work.fun(w: Work, path: str) -> Option<Fun> {
 priv fn isInteger(s: str) -> bool {
     let i: u64 = if s.starts_with("-") { 1 } else { 0 }
     if i == s.len { return false }
+    // A hexadecimal literal is an integer too, as 0xffdfc1 in tsl.color(0xffdfc1).
+    if s.len > i + 2 && s.byte(i) == '0' && s.byte(i+1) == 'x' {
+        i += 2
+        while i < s.len {
+            let b = s.byte(i)
+            let hex = std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+            if !hex && b != '_' { return false }
+            i += 1
+        }
+        return true
+    }
     while i < s.len {
         if !std.text.is_ascii_digit(s.byte(i)) && s.byte(i) != '_' { return false }
         i += 1
@@ -228,6 +239,13 @@ fn Work.value(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str)
 fn Work.open(w: Work, move base: Out, name: str) -> Out {
     let o = move base
     let inner = option(o.ty)
+    // An effect such as SSRNode is a node in r188, so effect.rgb and effect.mul(2) are those of its node.
+    if inner == "" && o.ty.starts_with("three.") && o.ty.ends_with("Node") && w.table.field(o.ty, name) is .None && !w.table.has(o.ty, name) && w.table.has("tsl.Node", name) {
+        let pieces: Vec<Piece> = [text("tsl.nodeObject(")]
+        append(mut pieces, o.pieces)
+        pieces.push(text(")"))
+        return Out { pieces, ty: "tsl.Node" }
+    }
     if inner == "" { return o }
     let list = head(inner) == "Vec" || head(inner) == "Map"
     if name == "" && !list && !w.table.has(inner, "at") { return o }
@@ -308,13 +326,13 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             let ty = literalType(spelling)
             let written = sub(w.src, from, to)
             if ty == "int" && isInteger(spelling) && (want == "f64" || want == "f32" || want == "*") {
+                // A decimal literal takes .0, a hexadecimal one a u32 suffix first.
+                if spelling.starts_with("0x") {
+                    return Out { pieces: [piece(from, to), text(if want == "*" { "u32.to_f64()" } else { "u32.to_$want()" })], ty: if want == "*" { "f64" } else { want.clone() }, plain: true }
+                }
                 return Out { pieces: [piece(from, to), text(if want == "*" { ".0f64" } else { ".0" })], ty: if want == "*" { "f64" } else { want.clone() }, plain: true }
             }
-            // A hex number is a u64 in Blood, and float math in r188 converts it.
-            if ty == "int" && !isInteger(spelling) && (want == "f64" || want == "f32") { return Out { pieces: [piece(from, to), text("u32.to_$want()")], ty: want.clone(), plain: true } }
-            if want == "*" && ty == "f64" && !written.ends_with("f64") { return Out { pieces: [piece(from, to), text("f64")], ty, plain: true } }
-            // A float literal in a tsl.Node slot goes into tsl.nodeObject(), whose parameter is generic: it needs its suffix.
-            if want == "tsl.Node" && ty == "f64" && !written.ends_with("f64") { return Out { pieces: [piece(from, to), text("f64")], ty, plain: true } }
+            if (want == "*" || want == "tsl.Node") && ty == "f64" && !written.ends_with("f64") { return Out { pieces: [piece(from, to), text("f64")], ty, plain: true } }
             Out { pieces: [piece(from, to)], ty: if ty == "f64" && want == "f32" { "f32" } else { ty }, plain: true }
         }
         .Path { name } => {
@@ -898,6 +916,8 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
         }
         return Out { pieces: joined(joined(r.pieces, dot), [piece(end-member.len, to)]), ty: r.ty.clone() }
     }
+    // Object3D.update(camera) is of LOD. The one of CubeCamera has two arguments.
+    if member == "update" && args.len() == 2 && r.ty == "three.Object3D" { return w.named(r, dot, "updateCube", end, to, t, args, stmt) }
     if member == "copy" && args.len() >= 1 {
         if w.table.has(r.ty, "copyFrom") { return w.named(r, dot, "copyFrom", end, to, t, args, stmt) }
         let value = w.table.valueOf(r.ty)
