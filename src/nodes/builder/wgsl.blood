@@ -1526,7 +1526,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         fragment_code.push_str("@fragment\nfn fragmentMain(")
         for i: u64 in 0..b.varyings.len() {
             if i > 0 { fragment_code.push_str(", ") }
-            fragment_code.push_str(b.interstage(i))
+            fragment_code.push_str(b.interstage(g, i))
         }
         let inputs: Vec<str> = []
         if b.varyings.len() > 0 { inputs.push("") }
@@ -1570,7 +1570,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if b.material_in_fragment { v.line("out.materialIn = objects[row].info.x;") }
         v.line("return out;")
         main.push_str("struct VertexOutput {\n\t@builtin(position) position : vec4<f32>,\n")
-        for i: u64 in 0..sent.len() { main.push_str("\t${b.interstage(i)},\n") }
+        for i: u64 in 0..sent.len() { main.push_str("\t${b.interstage(g, i)},\n") }
         if b.row_in_fragment { main.push_str("\t$row_varying,\n") }
         if b.material_in_fragment { main.push_str("\t$material_varying,\n") }
         main.push_str("};\n@vertex\nfn vertexMain(")
@@ -1753,11 +1753,17 @@ priv fn math_helpers(used: u32, mut code: std.bytes.Bytes) {
     }
 }
 
-priv fn Builder.interstage(mut b: Builder, i: u64) -> str {
+priv fn Builder.interstage(mut b: Builder, g: Graph, i: u64) -> str {
     let n = b.varyings[i].to_u64()
     let type = b.types[n]
     if !is_plain(type) || component(type) == 3 { b.fail("varying(): cannot send ${type_name(type)}") }
-    "@location($i) ${if component(type) == 0 { "" } else { "@interpolate(flat, either) " }}w$n : ${wgsl(type)}"
+    // r188 WGSLNodeBuilder: the type and sampling of setInterpolation, or flat for any other type than a float.
+    let row = g.rows[b.ids[n].to_u64()]
+    let kind = if row.op == Op.Varying && row.c != 0 { g.names[row.c.to_u64()].clone() } else { "" }
+    let sampling = if row.op == Op.Varying && row.d != 0 { g.names[row.d.to_u64()].clone() } else { "" }
+    let marks = if kind != "" { if sampling != "" { " @interpolate($kind, $sampling)" } else { " @interpolate($kind)" } }
+        else if component(type) == 0 { "" } else { " @interpolate(flat, either)" }
+    "@location($i)$marks w$n : ${wgsl(type)}"
 }
 
 // One buffer for each uniform group, then the textures of the material.
