@@ -435,15 +435,17 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let counted = state & INSTANCED == 0 && !batched && state & (MESH | SPRITE) != 0 && nodeAt(index).count() > 1
     // r188 blends an override with its opacity, also when both materials are opaque.
     let blended = material.transparent()
-    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
+    let overridden = false
+    if override is .Some(other) && material.allowOverride() { overridden = true; material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     // The stamp grows with each change that can give the material another look.
     let e = std.web.load<M16>(page+WORLD+i*128).e
     let mirrored = state & MESH != 0 && e[0]*(e[5]*e[10]-e[9]*e[6]) - e[4]*(e[1]*e[10]-e[9]*e[2]) + e[8]*(e[1]*e[6]-e[5]*e[2]) < 0.0
-    let stamp = matStamp(material)*2+(if mirrored { 1 } else { 0 })
+    let stamp = matStamp(material)*4+(if overridden { 2 } else { 0 })+(if mirrored { 1 } else { 0 })
     let look = if c.memos[k].material == material && c.memos[k].stamp == stamp && c.memos[k].around == c.context && c.memos[k].geometry == geometry.id { c.memos[k].look } else {
         let wanted = lookOf(material, mirrored, c.context)
+        if overridden { wanted.flags |= LOOK_OVERRIDE }
         let now = c.geometries[g]
         if now.colored && !now.wide && material.vertexColors() && (now.morph[0] != 0 || state & SKINNED != 0 && now.skinned || now.veiled && (blended || material.alphaTest() > 0.0)) { wanted.flags |= LOOK_TINTED }
         if wanted.model == L_VOLUME {
@@ -529,13 +531,15 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let part = get64(page+PART+i*8)
     let batched = batchPart(part)
     let blended = material.transparent()
-    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
+    let overridden = false
+    if override is .Some(other) && material.allowOverride() { overridden = true; material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
     while c.groupMemos.len() <= memoAt { c.groupMemos.push(Memo {}) }
     let e = std.web.load<M16>(page+WORLD+i*128).e
     let mirrored = state & MESH != 0 && e[0]*(e[5]*e[10]-e[9]*e[6]) - e[4]*(e[1]*e[10]-e[9]*e[2]) + e[8]*(e[1]*e[6]-e[5]*e[2]) < 0.0
-    let stamp = matStamp(material)*2+(if mirrored { 1 } else { 0 })
+    let stamp = matStamp(material)*4+(if overridden { 2 } else { 0 })+(if mirrored { 1 } else { 0 })
     let look = if c.groupMemos[memoAt].material == material && c.groupMemos[memoAt].stamp == stamp && c.groupMemos[memoAt].around == c.context && c.groupMemos[memoAt].geometry == geometry.id { c.groupMemos[memoAt].look } else {
         let wanted = lookOf(material, mirrored, c.context)
+        if overridden { wanted.flags |= LOOK_OVERRIDE }
         let now = c.geometries[g]
         if now.colored && !now.wide && material.vertexColors() && (now.morph[0] != 0 || state & SKINNED != 0 && now.skinned || now.veiled && (blended || material.alphaTest() > 0.0)) { wanted.flags |= LOOK_TINTED }
         if wanted.model == L_VOLUME {
