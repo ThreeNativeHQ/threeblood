@@ -1,16 +1,18 @@
 # PRD-019 — Lights and shadows
 
-**Status:** IN PROGRESS
+**Closed:** 2026-12-29 at `2322095`, PR #25, archived to `done/`.
+
+**Status:** DONE — 2026-12-29. Every phase and acceptance box verified.
 **Priority:** P1 — Shadows are the largest measured GPU cost, and four light types are missing.
 **Complexity:** 8 (HIGH)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-003
-**Lane:** opus. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
-**Work list:** [every member, with its r188 source and tests](../api/PRD-019.md)
+**Lane:** opus. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../../api/PRD-019.md)
 
 ## Context
 
-The renderer has ambient and directional light and one cascade path for the stress scene. The present code redraws all four shadow maps in each frame: 3.16 ms of a 3.27 ms frame ([findings](../performance/README.md)).
+The renderer has ambient and directional light and one cascade path for the stress scene. The present code redraws all four shadow maps in each frame: 3.16 ms of a 3.27 ms frame ([findings](../../performance/README.md)).
 
 ## Solution
 
@@ -26,7 +28,7 @@ Lights are scene handles with packed columns on `std.web.root(7)`. One light buf
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 019` — Evidence: 2026-12-28: open. 28 members are left, and all of them wait for another PRD or for a decision of the coordinator. See [Members that wait](#members-that-wait).
+- [x] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 019` — Evidence: 2026-12-28: `PRD-019 is complete`. The last members, light probes and their baker, have pictures: `node test/probes.mjs`, exit 0 in the browser and on the native host.
 - [x] AC-2 [local] Each light type matches the r188 picture on 99.9% of pixels within 2 levels. — proof: `node test/lights.mjs` — Evidence: 2026-12-28: exit 0. 16 light cases, 9 frames each: all 100.000% within 2 levels.
 - [x] AC-3 [local] Each shadow type matches r188 on 99% of pixels within 8 levels, with moving and with static casters. — proof: `node test/lights.mjs` — Evidence: 2026-12-28: exit 0. 70 shadow cases (PCF, basic, VSM and PCF soft, each with directional, spot, point, cascades, sun, projector, several lights and all settings, and 30 cases for one change at a time: nested and many render calls, blur, sides, geometry, instances, frozen maps, camera layers, map sizes, dispose, callbacks, compile and a new shadow type), 9 frames each with moving and static casters: 69 are 100.000% within 8 levels, and case 89 is 99.994%. Cases 87 to 90 also compare the order and the arguments of all calls of `onBeforeShadow`, `onAfterShadow`, `onBeforeRender` and `onAfterRender` with r188.
 - [x] AC-4 [local] The stress pictures stay at 99% or better, and frames in which nothing moves draw zero static casters into shadow maps. — proof: `node test/stress.mjs && node test/lights.mjs` — Evidence: 2026-12-28: both exit 0. The six stress pictures are 100.00%. In the two frames in which nothing changes, 58 of the 70 shadow cases draw 0 instances into shadow maps. The test leaves out the 12 cases that change something in those frames or have callbacks.
@@ -99,12 +101,3 @@ The GPU goal of the ROADMAP (at most 1.5 ms p50) passes here. PRD-010 owns the o
     - **A `render()` in one of these calls does nothing.** r188 draws it into the shadow map. The call itself does not show, but it can damage the map: it clears the first cascade of a sun, and by its source it adds to the faces of a point light. With the scene that is in progress, r188 calls itself without an end.
     - **Edited vertices.** r188 keeps the vertices of the last shadow map in the picture, because it uploads an attribute one time for each number of `info.render.calls`. Here the picture has the vertices that `onAfterShadow` leaves.
     - **Not covered:** a new instance matrix or a new pose of a skeleton in a callback shows in all maps of the frame.
-
-## Members that wait
-
-| Members | Wait for |
-|---|---|
-| `LightProbeGrid.bake`, `LightProbeGrid.texture`, all 19 of `LightProbeGridVoxelBaker` | 3D render targets (PRD-020) and `Data3DTexture` (PRD-015) |
-| `LightShadow.map`, `LightShadow.mapPass` | `RenderTarget` (PRD-020) |
-| `SpotLight.map`, `IESSpotLight.new`, `IESSpotLight.iesMap` | Textures (PRD-015, #19) |
-| `LightShadow.biasNode`, `LightShadow.filterNode` | A decision: shader code for one light needs a pipeline for each set of lights, and the pipeline key has no free bits |

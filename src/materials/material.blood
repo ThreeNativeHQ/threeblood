@@ -200,6 +200,9 @@ priv const K_LINE_DASHED_NODE_MATERIAL: u32 = 28
 priv const K_POINTS_NODE_MATERIAL: u32 = 29
 priv const K_SPRITE_NODE_MATERIAL: u32 = 30
 priv const K_LINE2_NODE_MATERIAL: u32 = 31
+// r188 accepts an array of materials for the groups of a geometry. It is a Material handle whose
+// extra record holds the entries, so Object3D.material() keeps its type.
+priv const K_MATERIAL_LIST: u32 = 32
 
 @cold priv fn matOpenStore() -> u64 {
     let s = std.web.cells<u64>(8)
@@ -328,6 +331,7 @@ priv fn matOrderName(index: u32) -> str {
 priv fn matKindName(kind: u32) -> str {
 
     if kind == K_VOLUME_NODE_MATERIAL { return "VolumeNodeMaterial" }
+    if kind == K_MATERIAL_LIST { return "MaterialList" }
     if kind == K_LINE2_NODE_MATERIAL { return "Line2NodeMaterial" }
     if kind == K_SPRITE_NODE_MATERIAL { return "SpriteNodeMaterial" }
     if kind == K_POINTS_NODE_MATERIAL { return "PointsNodeMaterial" }
@@ -517,6 +521,8 @@ priv struct MaterialExtra {
     planes: Option<Vec<ClipPlane>>
     // The node of each property of ./nodes.blood, or no entry.
     nodes: Vec<tsl.Node>
+    // K_MATERIAL_LIST: the materials of the groups. A missing entry of a loaded list is .none().
+    list: Vec<Material> = []
 }
 priv fn matEmptyObject() -> std.json.Value { try { std.json.Value.parse("{}")? } catch { _ => std.json.Value.Null } }
 priv fn matJsonOf(text: str) -> Option<std.json.Value> { try { .Some(std.json.Value.parse(text)?) } catch { _ => .None } }
@@ -537,7 +543,7 @@ priv fn matResetDefines(m: Material) {
 }
 priv fn matMakeExtra(kind: u32) -> MaterialExtra {
     MaterialExtra { name: "", uuid: "", type: .None, linecap: "round", linejoin: "round", precision: .None,
-        userData: matEmptyObject(), defines: matDefinesOf(kind), planes: .None, nodes: [] }
+        userData: matEmptyObject(), defines: matDefinesOf(kind), planes: .None, nodes: [], list: [] }
 }
 priv fn matHasExtra(m: Material) -> bool { get64(matCell(m, MAT_EXTRA, 8)) != 0 }
 priv fn matExtra(m: Material) -> std.web.Ref<MaterialExtra> {
@@ -1322,6 +1328,44 @@ pub fn Material.setNeedsUpdate(material: Material, needsUpdate: bool) { if needs
 pub fn Material.new() -> Material { openMaterial(K_MATERIAL) }
 pub fn NodeMaterial.new() -> Material { openMaterial(K_NODE_MATERIAL) }
 
+// A material list: the material of a mesh with several geometry groups. The entries stay the
+// app's handles; disposing the list leaves them usable, as an array in r188 has no dispose.
+pub fn Material.list(items: Vec<Material>) -> Material {
+    let m = openMaterial(K_MATERIAL_LIST)
+    matExtra(m).edit { e => e.list = items.clone() }
+    m
+}
+pub fn Material.isMaterialList(material: Material) -> bool { material.row != MAT_NO_ROW && matKindOf(material) == K_MATERIAL_LIST }
+pub fn Material.length(material: Material) -> u64 {
+    if material.row == MAT_NO_ROW || matKindOf(material) != K_MATERIAL_LIST { return 0 }
+    matExtra(material).edit { e => e.list.len() }
+}
+pub fn Material.at(material: Material, index: u64) -> Material {
+    if material.row == MAT_NO_ROW || matKindOf(material) != K_MATERIAL_LIST { std.web.stale() }
+    let list = matExtra(material).edit { e => e.list.clone() }
+    if index >= list.len() { std.web.stale() }
+    list[index]
+}
+// r188 accepts a Material or an array of materials for mesh.material and the constructors.
+pub trait IntoMaterial {
+    fn toMaterial(v: Self) -> Material
+}
+impl IntoMaterial for Material {
+    fn toMaterial(v: Material) -> Material { v }
+}
+impl IntoMaterial for Vec<Material> {
+    fn toMaterial(v: Vec<Material>) -> Material { Material.list(v) }
+}
+// Fixed-size literals such as [a, b] and [a, b, c, d, e, f] reach a generic parameter as an array.
+impl IntoMaterial for [Material; 1] { fn toMaterial(v: [Material; 1]) -> Material { Material.list([v[0]]) } }
+impl IntoMaterial for [Material; 2] { fn toMaterial(v: [Material; 2]) -> Material { Material.list([v[0], v[1]]) } }
+impl IntoMaterial for [Material; 3] { fn toMaterial(v: [Material; 3]) -> Material { Material.list([v[0], v[1], v[2]]) } }
+impl IntoMaterial for [Material; 4] { fn toMaterial(v: [Material; 4]) -> Material { Material.list([v[0], v[1], v[2], v[3]]) } }
+impl IntoMaterial for [Material; 5] { fn toMaterial(v: [Material; 5]) -> Material { Material.list([v[0], v[1], v[2], v[3], v[4]]) } }
+impl IntoMaterial for [Material; 6] { fn toMaterial(v: [Material; 6]) -> Material { Material.list([v[0], v[1], v[2], v[3], v[4], v[5]]) } }
+impl IntoMaterial for [Material; 7] { fn toMaterial(v: [Material; 7]) -> Material { Material.list([v[0], v[1], v[2], v[3], v[4], v[5], v[6]]) } }
+impl IntoMaterial for [Material; 8] { fn toMaterial(v: [Material; 8]) -> Material { Material.list([v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]]) } }
+
 // ---------- NodeMaterialInstance ----------
 // A material with the nodes and the shader of `nodeMaterial`, and with values of its own. Its nodes are read-only.
 // In r188 the instance has the same Color objects as its node material until the app sets new ones. Here it has its own from the start.
@@ -1551,6 +1595,7 @@ pub fn Material.setValues(material: Material, values: MaterialParameters = Mater
 // r188 Material.clone. Blood reserves that name, so it is duplicate here; the build step accepts
 // both spellings.
 pub fn Material.duplicate(material: Material) -> Material {
+    if matKindOf(material) == K_MATERIAL_LIST { return Material.list(matExtra(material).edit { e => e.list.clone() }) }
     if material.nodeMaterial() is .Some(source) { return NodeMaterialInstance.new(source).copyFrom(material) }
     let copy = openMaterial(matKindOf(material))
     copy.copyFrom(material)
@@ -1754,7 +1799,12 @@ pub fn Material.copyFrom(material: Material, source: Material) -> Material {
 
 // r188 dispose fires a dispose event and leaves the material usable, so its row stays. A material
 // has no listener list: Material.addEventListener is not in the work list of this part.
-pub fn Material.dispose(material: Material) { release(MATERIAL_GONE, material.row) }
+pub fn Material.dispose(material: Material) {
+    if material.row == MAT_NO_ROW { return }
+    // Disposing a list frees the list itself and leaves its materials; r188 arrays have no dispose.
+    if matKindOf(material) == K_MATERIAL_LIST { freeMaterial(material); return }
+    release(MATERIAL_GONE, material.row)
+}
 
 // A material made for work that failed, such as a model load that returns an error, goes back to
 // the store and its row is given to the next new material. The model loader is its only caller,

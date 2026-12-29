@@ -112,7 +112,8 @@ function r188() {
   out.push(...cube.matrixWorld.elements)
   scene.background = null
   out.push(+(scene.background === null))
+  const bare = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 1))
   const hex = new THREE.Color(0x336699), named = new THREE.Color('tomato')
-  out.push(hex.g, named.r, named.b, 50 + 2, 1)
+  out.push(hex.g, named.r, named.b, 50 + 2, 1, +bare.material.isMeshBasicMaterial, 1)
   return out
 }

@@ -14,7 +14,7 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
   'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
   'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode',
   'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels', 'MeshSSSNodeMaterial', 'MeshSSSNodeMaterial with a texture', 'volume', 'volume nodes, spot map, rectangle light', 'volume with shadows', 'volume with depthNode', 'fogNode', 'fogNode, transparent, fog off on a wall', 'instanceColor', 'NodeMaterialInstance',
-  'LightingModel on a MeshBasicNodeMaterial', 'PhysicalLightingModel with more light', 'LightingModel of an app', 'lights() without lights']
+  'LightingModel on a MeshBasicNodeMaterial', 'PhysicalLightingModel with more light', 'LightingModel of an app', 'lights() without lights', 'glTF model: colors, morph target, edited vertex']
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -47,6 +47,7 @@ pub fn animate(mut app: App, time: f64) {
   await browser(root, async page => {
     const build = '/node_modules/three/build/three.webgpu.js'
     await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
+    await page.evaluate(model => { window.MODEL = model }, readFileSync('test/surfaces/main.blood', 'utf8').match(/MODEL: str = r#"(.*)"#/)[1])
     const failures = [], only = process.env.KIND?.split(',').map(Number)
     for (const [kind, name] of NAMES.entries()) {
       if (!name || only && !only.includes(kind)) continue
@@ -297,7 +298,7 @@ async function compare(kind) {
       const { RectAreaLightTexturesLib } = await import('/node_modules/three/examples/jsm/lights/RectAreaLightTexturesLib.js')
       THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init())
     }
-    const material = materials[kind](sun, lamp, scene)
+    const material = (materials[kind] ?? (() => new THREE.MeshStandardNodeMaterial({ color: 0xff8040 })))(sun, lamp, scene)
     const list = [new THREE.SphereGeometry(0.8, 24, 16), new THREE.BoxGeometry(1, 1, 1), new THREE.PlaneGeometry(1.6, 1.6)].map((geometry, i) => {
       const { position: p, uv } = geometry.attributes, each = f => Array.from({ length: p.count }, (_, k) => f(k)).flat()
       if (kind === 42) geometry.setAttribute('uv1', new THREE.Float32BufferAttribute(each(k => [uv.getY(k), uv.getX(k)]), 2))
@@ -376,6 +377,10 @@ async function compare(kind) {
     if (kind === 81) for (const node of list) node.position.x *= 0.5
     if (kind === 19) { const front = new Mesh(new THREE.PlaneGeometry(2, 1), basic({ color: 0x404040 })); front.position.z = 1.5; scene.add(front) }
     if (kind === 92 || kind === 93) { scene.fogNode = T.fog(T.vec3(0.2, 0.5, T.uv().x), T.rangeFogFactor(3, 6)); if (kind === 93) scene.children.at(-1).material.fog = false }
+    if (kind === 100) {
+      const { GLTFLoader } = await import('/node_modules/three/examples/jsm/loaders/GLTFLoader.js')
+      scene.add((await new GLTFLoader().parseAsync(window.MODEL, '')).scene)
+    }
     if (kind === 46) scene.fog = new THREE.Fog(0x4080c0, 3, 7)
     renderer.setClearColor(0x204060, 1)
     const target = new THREE.RenderTarget(96, 64, { stencilBuffer: kind === 20 })
@@ -383,6 +388,12 @@ async function compare(kind) {
       list.forEach((node, i) => node.rotation.set(0.3 + 0.05 * frame, 0.6 * i - 0.3, 0.1))
       if (frame === 2) {
         if (kind === 31) uniform.value = 1
+        if (kind === 100) {
+          const model = scene.getObjectByName('Model'), place = model.geometry.attributes.position
+          model.morphTargetInfluences[0] = 1
+          place.setXYZ(0, -0.9, -0.2, 0.1)
+          place.needsUpdate = true
+        }
         if (kind === 50) { material.map = t(3); material.color.set(0x80ff80) }
         if (kind === 51) { material.map = null; material.side = THREE.BackSide; material.needsUpdate = true }
         if (kind === 41) { material.shininess = 90; material.specular.set(0xffffff); material.emissive.set(0x200020) }
