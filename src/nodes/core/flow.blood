@@ -262,6 +262,23 @@ priv fn Graph.call(mut g: Graph, function: u32, given: [Node]) -> Node {
         if reads & 4 != 0 { row.c = g.moved(row.c, function, low, high, shift, given) }
         if reads & 8 != 0 { row.d = g.moved(row.d, function, low, high, shift, given) }
         row.next = g.moved(row.next, function, low, high, shift, given)
+        // r188 builds a Fn body with the call's nodes, so textureLoad(readTex) sees a storage texture. Resolve the
+        // source parameter when the call copies its rows: a texture node gives its slot, another parameter waits.
+        if row.op == Op.Texture && row.flags & PARAM_SOURCE != 0 {
+            let source = g.rows[row.next.to_u64()]
+            if source.op == Op.Texture {
+                if row.flags & IMAGE != 0 && (source.a < APP_TEXTURE || !g.textures[(source.a - APP_TEXTURE).to_u64()].isStorageTexture()) {
+                    let _ = g.fail("TSL: storageTexture(): the value is not a storage texture")
+                }
+                row.a = source.a
+                row.flags = (row.flags | source.flags & (LOAD | IMAGE | IMAGE_READS | IMAGE_BOTH)) & ~PARAM_SOURCE
+                row.next = 0
+            } else if source.op != Op.Param {
+                let _ = g.fail(if row.flags & IMAGE != 0 { "TSL: storageTexture(): the value is not a storage texture" } else { "TSL: textureLoad(): the value is not a texture" })
+                row.flags = row.flags & ~PARAM_SOURCE
+                row.next = 0
+            }
+        }
         row.block = g.moved(row.block, function, low, high, shift, given)
         if row.op == Op.Assign { assigned.push(id + shift) }
         g.rows.push(row)
