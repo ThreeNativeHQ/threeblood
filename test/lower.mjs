@@ -177,5 +177,6 @@ function r188LiveMembers() {
   const volume = new Storage3DTexture()
   volume.is3DTexture = false
   out.push(+volume.is3DTexture)
+  out.push(1.5)
   return out
 }
