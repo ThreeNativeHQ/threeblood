@@ -1734,7 +1734,10 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
     for i: u64 in 0..g.structs.len() {
         if !b.types.contains(STRUCT + i.to_u32()) { continue }
         code.push_str("struct S$i {\n")
-        for m: u64 in 0..g.structs[i].types.len() { code.push_str("\tm$m : ${wgsl(g.structs[i].types[m])},\n") }
+        for m: u64 in 0..g.structs[i].types.len() {
+            let member = g.structs[i].types[m]
+            code.push_str("\tm$m : ${if g.structs[i].atomics[m] { "atomic<${wgsl(member)}>" } else { wgsl(member) }},\n")
+        }
         code.push_str("};\n")
     }
     if b.rows & ROWS != 0 {
@@ -1827,13 +1830,15 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
                 if other.c & 2 == 0 && (compute || other.c & 1 != 0) { writable = true }
             }
         }
+        let struct_buffer = row.flags & STRUCT_BUFFER != 0
         let element = if atomic_element { "atomic<${wgsl(row.type)}>" } else { wgsl(row.type) }
         let access = if writable { "read_write" } else { "read" }
-        code.push_str("@group(3) @binding($i) var<storage, $access> s$i : array<$element>;\n")
+        if struct_buffer { code.push_str("@group(3) @binding($i) var<storage, $access> s$i : ${wgsl(row.type)};\n") }
+        else { code.push_str("@group(3) @binding($i) var<storage, $access> s$i : array<$element>;\n") }
         let stride = (size_of(row.type) + align_of(row.type) - 1) / align_of(row.type) * align_of(row.type)
         // A storage slot points into the slots list of build(): after the uniforms and the textures.
         let slot = g.cache.uniforms.len().to_u32() + g.cache.textures.len().to_u32() + i.to_u32()
-        program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility, slot, size: row.b * stride, read_only: !writable })
+        program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility, slot, size: if struct_buffer { 0 } else { row.b * stride }, read_only: !writable })
         program.storage_types.push(row.type)
     }
     if compute {
