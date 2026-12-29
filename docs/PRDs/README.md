@@ -20,7 +20,7 @@
 | [015](done/PRD-015-textures.md) | Done · Textures and image loading | 012 |
 | [016](done/PRD-016-animation.md) | Done · Animation | 002, 013 |
 | [017](done/PRD-017-input.md) | Done · Cameras, picking and controls | 002, 012, 013 |
-| [018](PRD-018-materials.md) | Materials | 003, 015 |
+| [018](done/PRD-018-materials.md) | Done · Materials | 003, 015 |
 | [019](PRD-019-lights.md) | Lights, shadows, static shadow cache | 003 |
 | [020](done/PRD-020-post.md) | Done · Render targets and post effects | 003, 021 |
 | [021](PRD-021-tsl.md) | TSL library and compute | 005 |
