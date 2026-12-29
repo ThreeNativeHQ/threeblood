@@ -1,0 +1,366 @@
+// The scenes of test/impostor.mjs: the ImpostorAtlas members, the bakes and the pictures. The r188 side is in that file.
+namespace impostor_test
+pub fn root() {}
+
+priv fn put(mut out: [f64], mut cursor: u64, value: f64) { out[cursor] = value; cursor += 1u64 }
+priv fn putBool(value: bool, mut out: [f64], mut cursor: u64) { put(mut out, mut cursor, if value { 1.0 } else { 0.0 }) }
+priv fn putStr(s: str, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, s.len.to_f64())
+    for j: u64 in 0..s.len { out[cursor] = std.text.byte(s, j).to_f64(); cursor += 1u64 }
+}
+priv fn isHex(c: u8) -> bool { (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) }
+// The shape of the UUID of r188: 8-4-4-4-12 lowercase hex, version 4, variant 10xx.
+priv fn uuidOk(s: str) -> bool {
+    if s.len != 36u64 { return false }
+    for i: u64 in 0..36u64 {
+        let c = std.text.byte(s, i)
+        if i == 8u64 || i == 13u64 || i == 18u64 || i == 23u64 { if c != 45u8 { return false } }
+        else if !isHex(c) { return false }
+    }
+    let version = std.text.byte(s, 14u64)
+    let variant = std.text.byte(s, 19u64)
+    version == 52u8 && ((variant >= 56u8 && variant <= 57u8) || (variant >= 97u8 && variant <= 98u8))
+}
+priv fn putVec2(v: three.Vector2, mut out: [f64], mut cursor: u64) { put(mut out, mut cursor, v.x); put(mut out, mut cursor, v.y) }
+priv fn putVec3(v: three.Vector3, mut out: [f64], mut cursor: u64) { put(mut out, mut cursor, v.x); put(mut out, mut cursor, v.y); put(mut out, mut cursor, v.z) }
+priv fn putSphere(s: three.Sphere, mut out: [f64], mut cursor: u64) { putVec3(s.center, mut out, mut cursor); put(mut out, mut cursor, s.radius) }
+
+// The object that both sides bake: a box and a ball, the ball turned.
+priv fn makeObject() -> three.Object3D {
+    let group = three.Group.new()
+    let box = three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), .Some(three.MeshStandardMaterial.new(.{ color: 0xff8040, roughness: 0.6 })))
+    box.position.set(0.0, 0.5, 0.0)
+    group.add(box)
+    let ball = three.Mesh.new(three.SphereGeometry.new(0.4, 16.0, 12.0), .Some(three.MeshStandardMaterial.new(.{ color: 0x40a0ff, roughness: 0.3 })))
+    ball.position.set(0.45, 0.35, 0.2)
+    ball.rotation.y = 0.5
+    group.add(ball)
+    group
+}
+
+// A blend for the impostorBlendNode member: the nearest view only.
+priv fn nearestBlend(atlas: three.ImpostorAtlas, name: str, row: tsl.Node, blend: tsl.Node) -> tsl.Node {
+    let _ = row
+    let _ = blend
+    let sample = three.ImpostorAtlas.sampleRow(atlas, name, tsl.float(0.0f64))
+    if name == "albedo" { tsl.vec4(sample.valueA.rgb(), sample.alphaA) } else { sample.valueA }
+}
+
+// ---------- the pictures ----------
+pub struct App {
+    renderer: three.WebGPURenderer
+    scene: three.Object3D
+    camera: three.Object3D
+    atlas: three.ImpostorAtlas
+    object: three.Object3D
+    cards: Vec<three.Object3D>
+    kind: u32
+    frames: u32 = 0
+    read: Option<three.ReadbackBuffer> = .None
+}
+
+// The card of an impostor: two triangles, the position node of the atlas places them.
+priv fn cardMesh(atlas: three.ImpostorAtlas) -> three.Object3D {
+    let geometry = three.BufferGeometry.new()
+    let xs = [-1.0f64, 1.0, 1.0, -1.0, 1.0, -1.0]
+    let ys = [0.0f64, 0.0, 1.0, 0.0, 1.0, 1.0]
+    let positions: Vec<f32> = []
+    let normals: Vec<f32> = []
+    let uvs: Vec<f32> = []
+    for i: u64 in 0..6 {
+        positions.push(xs[i].to_f32()); positions.push(ys[i].to_f32()); positions.push(0.0f32)
+        normals.push(0.0f32); normals.push(0.0f32); normals.push(1.0f32)
+        uvs.push((xs[i] * 0.5 + 0.5).to_f32()); uvs.push(ys[i].to_f32())
+    }
+    let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new(positions, 3.0, false))
+    let _ = geometry.setAttribute("normal", three.Float32BufferAttribute.new(normals, 3.0, false))
+    let _ = geometry.setAttribute("uv", three.Float32BufferAttribute.new(uvs, 2.0, false))
+    let mesh = three.Mesh.new(geometry, .Some(atlas.material()))
+    mesh.setFrustumCulled(false)
+    mesh
+}
+
+fn openPicture(kind: u32) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(128.0, 96.0)
+    // r188's bake does not put the clear color back (it reads it into a Vector4), so the picture is black before it.
+    renderer.setClearColor(0x000000, 1.0)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 128.0 / 96.0, 0.5, 20.0)
+    camera.position.set(2.2, 1.8, 3.4)
+    camera.lookAt(0.0, 0.5, 0.0)
+    let sun = three.DirectionalLight.new(0xffffff, 3.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    scene.add(sun)
+    scene.add(three.AmbientLight.new(0x8090a0, 0.6))
+    let ground = three.Mesh.new(three.PlaneGeometry.new(8.0, 8.0), three.MeshStandardMaterial.new(.{ color: 0x303030, roughness: 1.0 }))
+    ground.rotation.x = -three.MathUtils.degToRad(90.0)
+    scene.add(ground)
+    let object = makeObject()
+    let atlas = three.ImpostorAtlas.new(object)
+    atlas.setAzimuths(6.0)
+    atlas.setElevations(3.0)
+    atlas.setTileWidth(48.0)
+
+    if kind == 1 {
+        // the normal views of the first row, through sampleRow()
+        let material = three.MeshBasicNodeMaterial.new()
+        let row = atlas.sampleRow("normal", tsl.float(0.0f64))
+        material.colorNode = tsl.vec4(row.valueA.rgb(), row.alphaA)
+        material.alphaTest = 0.5
+        atlas.setMaterial(.Some(material))
+    }
+    if kind == 2 { atlas.setImpostorBlendNode(nearestBlend) }
+    if kind == 3 {
+        // a custom output of the bake, sampled by a custom material
+        let outputs = Map.new<str, tsl.Node>()
+        outputs.insert("mask", tsl.vec4(tsl.positionLocal.y().mul(0.5f64).add(0.5f64), tsl.positionLocal.x().mul(0.5f64).add(0.5f64), tsl.float(0.2f64), tsl.float(1.0f64)))
+        atlas.setOutputs(outputs)
+        let material = three.MeshBasicNodeMaterial.new()
+        material.colorNode = atlas.sample("mask")
+        material.alphaTest = 0.5
+        atlas.setMaterial(.Some(material))
+    }
+    if kind == 0 || kind == 2 {
+        // The canvas premultiplication of partial alpha differs from r188 (its output quad; see the test), so the cards
+        // cut their edges with the alpha test alone. The default material keeps alphaToCoverage, checked in values().
+        let material = atlas.material()
+        three.Material.setAlphaToCoverage(material, false)
+    }
+
+    let cards: Vec<three.Object3D> = []
+    let spots = [-1.3f64, 0.0, 0.2, 1.4, 0.1, 0.0, -0.9, 1.7, 1.4, 0.0, 0.4, 1.1]
+    let turns = [0.0f64, 0.6, -0.4]
+    for i: u64 in 0..3 {
+        let card = cardMesh(atlas)
+        card.position.set(spots[i*4u64], spots[i*4u64 + 1u64], spots[i*4u64 + 2u64])
+        let s = spots[i*4u64 + 3u64]
+        card.scale.set(s, s, s)
+        card.rotation.y = turns[i]
+        scene.add(card)
+        cards.push(card)
+    }
+    App { renderer, scene, camera, atlas, object, cards, kind }
+}
+
+pub fn step(mut a: App) {
+    a.frames += 1
+    if a.frames == 1 { a.atlas.bake(mut a.renderer) }
+    a.renderer.render(a.scene, a.camera)
+}
+
+// The facts of the bake and the atlases of the outputs, read after the first frame.
+@export("baked")
+pub fn baked(app: u64, mut out: [f64]) -> u32 {
+    provide { std.Unsafe } {
+        let appRef = std.web.Ref.from_id<App>(app)
+        let cursor = 0u64
+        appRef.edit { a => {
+            putVec3(a.atlas.center(), mut out, mut cursor)
+            put(mut out, mut cursor, a.atlas.halfWidth())
+            let heights = a.atlas.halfHeights()
+            put(mut out, mut cursor, heights.len().to_f64())
+            for h in heights { put(mut out, mut cursor, h) }
+            putVec2(a.atlas.tileSize(), mut out, mut cursor)
+            putSphere(a.atlas.boundingSphere(), mut out, mut cursor)
+            putBool(a.atlas.needsUpdate(), mut out, mut cursor)
+            match a.atlas.textures() {
+                .None => putBool(false, mut out, mut cursor)
+                .Some(map) => {
+                    putBool(true, mut out, mut cursor)
+                    put(mut out, mut cursor, map.len().to_f64())
+                    for name in map.keys() {
+                        putStr(name, mut out, mut cursor)
+                        if map.get_cloned_str(name) is .Some(texture) {
+                            putStr(texture.name(), mut out, mut cursor)
+                            put(mut out, mut cursor, texture.image().width().to_f64())
+                            put(mut out, mut cursor, texture.image().height().to_f64())
+                            putStr(texture.colorSpace(), mut out, mut cursor)
+                            put(mut out, mut cursor, texture.anisotropy().to_f64())
+                            put(mut out, mut cursor, texture.minFilter().to_f64())
+                            put(mut out, mut cursor, texture.magFilter().to_f64())
+                            putBool(texture.generateMipmaps(), mut out, mut cursor)
+                        }
+                    }
+                }
+            }
+        } }
+        cursor.to_u32()
+    }
+}
+
+@export("make")
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
+
+// draw 0 only flushes, for the frames that wait for a read.
+@export("step")
+pub fn stepApp(app: u64, draw: u32, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        if draw != 0 { step(mut a) }
+        a.renderer.flush(mut out)
+    } }
+}
+
+// Starts the read of one atlas: name 0 albedo, 1 normal, 2 mask.
+@export("readAtlas")
+pub fn readAtlas(app: u64, which: u32, x: u32, y: u32, width: u32, height: u32, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let names = ["albedo", "normal", "mask"]
+        let wanted = names[which.to_u64()].clone()
+        if a.atlas.textures() is .Some(map) {
+            if map.get_cloned_str(wanted) is .Some(texture) {
+                if texture.renderTarget() is .Some(target) {
+                    a.read = .Some(a.renderer.readRenderTargetPixelsAsync(target, x, y, width, height, 0u32, 0u32))
+                }
+            }
+        }
+        a.renderer.flush(mut out)
+    } }
+}
+
+@export("words")
+pub fn words(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let read = a.read ?? return 0
+        let got = read.buffer() ?? return 0
+        for i: u64 in 0..got.len() { out[i] = got[i] }
+        read.dispose()
+        a.read = .None
+        got.len().to_u32()
+    } }
+}
+
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        if a.read is .Some(read) { read.dispose(); a.read = .None }
+        a.atlas.dispose()
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
+}
+
+// Every member value of the atlas, before any bake: the defaults, the setters, the material, the nodes and dispose().
+@export("values")
+pub fn values(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let object = makeObject()
+    let atlas = three.ImpostorAtlas.new(object)
+
+    putBool(atlas.isImpostorAtlas(), mut out, mut cursor)
+    putBool(atlas.object() == object, mut out, mut cursor)
+    put(mut out, mut cursor, atlas.azimuths())
+    put(mut out, mut cursor, atlas.elevations())
+    put(mut out, mut cursor, atlas.maxElevation())
+    put(mut out, mut cursor, atlas.tileWidth())
+    put(mut out, mut cursor, atlas.samples())
+    put(mut out, mut cursor, atlas.screenRadius())
+    put(mut out, mut cursor, atlas.shadowScreenRadius())
+    put(mut out, mut cursor, atlas.alphaTest())
+    putBool(atlas.needsUpdate(), mut out, mut cursor)
+    putVec3(atlas.center(), mut out, mut cursor)
+    put(mut out, mut cursor, atlas.halfWidth())
+    put(mut out, mut cursor, atlas.halfHeights().len().to_f64())
+    putVec2(atlas.tileSize(), mut out, mut cursor)
+    putSphere(atlas.boundingSphere(), mut out, mut cursor)
+    putBool(atlas.textures() is .None, mut out, mut cursor)
+    let uuid = atlas.uuid()
+    put(mut out, mut cursor, uuid.len.to_f64())
+    putBool(uuidOk(uuid), mut out, mut cursor)
+    put(mut out, mut cursor, atlas.outputs().len().to_f64())
+
+    // the setters and their reads
+    atlas.setAzimuths(5.0)
+    atlas.setElevations(4.0)
+    atlas.setMaxElevation(0.6)
+    atlas.setTileWidth(64.0)
+    atlas.setSamples(2.0)
+    atlas.setNeedsUpdate(false)
+    atlas.setScreenRadius(30.0)
+    atlas.setShadowScreenRadius(8.0)
+    atlas.setAlphaTest(0.3)
+    let other = three.Group.new()
+    atlas.setObject(other)
+    let outputs = Map.new<str, tsl.Node>()
+    outputs.insert("mask", tsl.vec4(tsl.float(0.5f64)))
+    outputs.insert("extra", tsl.vec4(tsl.float(1.0f64), tsl.float(0.0f64), tsl.float(0.0f64), tsl.float(1.0f64)))
+    atlas.setOutputs(outputs)
+    put(mut out, mut cursor, atlas.azimuths())
+    put(mut out, mut cursor, atlas.elevations())
+    put(mut out, mut cursor, atlas.maxElevation())
+    put(mut out, mut cursor, atlas.tileWidth())
+    put(mut out, mut cursor, atlas.samples())
+    putBool(atlas.needsUpdate(), mut out, mut cursor)
+    put(mut out, mut cursor, atlas.screenRadius())
+    put(mut out, mut cursor, atlas.shadowScreenRadius())
+    put(mut out, mut cursor, atlas.alphaTest())
+    putBool(atlas.object() == other, mut out, mut cursor)
+    let saved = atlas.outputs()
+    put(mut out, mut cursor, saved.len().to_f64())
+    for name in saved.keys() {
+        putStr(name, mut out, mut cursor)
+        putBool(saved.get_cloned_str(name) is .Some(_), mut out, mut cursor)
+    }
+
+    // the blend function
+    let blend = atlas.impostorBlendNode()
+    let blended = blend(atlas, "albedo", tsl.float(0.0f64), tsl.float(0.0f64))
+    putBool(blended != tsl.NONE, mut out, mut cursor)
+    atlas.setImpostorBlendNode(nearestBlend)
+    let changed = atlas.impostorBlendNode()
+    let changedNode = changed(atlas, "albedo", tsl.float(0.0f64), tsl.float(0.0f64))
+    putBool(changedNode != tsl.NONE, mut out, mut cursor)
+
+    // the nodes of sample() and sampleRow()
+    putBool(atlas.sample() != tsl.NONE, mut out, mut cursor)
+    putBool(atlas.sample("normal") != tsl.NONE, mut out, mut cursor)
+    putBool(atlas.sample("mask") != tsl.NONE, mut out, mut cursor)
+    let row = atlas.sampleRow("albedo", tsl.float(0.0f64))
+    putBool(row.valueA != tsl.NONE, mut out, mut cursor)
+    putBool(row.valueB != tsl.NONE, mut out, mut cursor)
+    putBool(row.alphaA != tsl.NONE, mut out, mut cursor)
+    putBool(row.alphaB != tsl.NONE, mut out, mut cursor)
+
+    // the default material: made on the first read, with the position node and the shadow side of the card
+    let material = atlas.material()
+    putStr(material.type(), mut out, mut cursor)
+    putBool(three.Material.isNodeMaterial(material), mut out, mut cursor)
+    put(mut out, mut cursor, material.roughness())
+    put(mut out, mut cursor, material.metalness())
+    put(mut out, mut cursor, material.alphaTest())
+    putBool(material.alphaToCoverage(), mut out, mut cursor)
+    putBool(material.shadowSide() is .Some(three.DoubleSide), mut out, mut cursor)
+    putBool(three.Material.colorNode(material) is .Some(_), mut out, mut cursor)
+    putBool(three.Material.normalNode(material) is .Some(_), mut out, mut cursor)
+    putBool(three.Material.positionNode(material) is .Some(_), mut out, mut cursor)
+
+    // a plain node material gets the card position node and the two sides of the shadow
+    let custom = three.NodeMaterial.new()
+    atlas.setMaterial(.Some(custom))
+    putBool(atlas.material() == custom, mut out, mut cursor)
+    putBool(three.Material.positionNode(custom) is .Some(_), mut out, mut cursor)
+    putBool(three.Material.shadowSide(custom) is .Some(three.DoubleSide), mut out, mut cursor)
+
+    // a material that has a position node keeps it
+    let own = three.NodeMaterial.new()
+    three.Material.setPositionNode(own, .Some(tsl.positionLocal))
+    atlas.setMaterial(.Some(own))
+    let kept = match three.Material.positionNode(own) { .Some(node) => node == tsl.positionLocal, .None => false }
+    putBool(kept, mut out, mut cursor)
+    putBool(three.Material.shadowSide(own) is .Some(three.DoubleSide), mut out, mut cursor)
+
+    // a null material makes the default one again
+    atlas.setMaterial(.None)
+    let again = atlas.material()
+    putStr(again.type(), mut out, mut cursor)
+    putBool(again == material, mut out, mut cursor)
+
+    // dispose() before a bake keeps the atlas closed and needing an update
+    atlas.dispose()
+    putBool(atlas.textures() is .None, mut out, mut cursor)
+    putBool(atlas.needsUpdate(), mut out, mut cursor)
+    cursor.to_u32()
+}

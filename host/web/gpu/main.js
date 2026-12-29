@@ -1,4 +1,4 @@
-import { open } from './app.js'
+import { FEATURES, featureBits, open } from './app.js'
 import { executor } from './exec.js'
 import { input } from './input.js'
 import { assets } from './assets/index.js'
@@ -19,9 +19,8 @@ function show(text) {
 }
 async function openDevice() {
   const adapter = await navigator.gpu?.requestAdapter()
-  // tsl compute shaders use subgroups when the adapter has them, as in r188.
-  // three.GPUTimer uses the timestamps.
-  const requiredFeatures = ['subgroups', 'timestamp-query', 'float32-filterable'].filter(name => adapter?.features.has(name))
+  // r188 also asks for all features that the adapter has.
+  const requiredFeatures = FEATURES.filter(name => adapter?.features.has(name))
   device = await adapter?.requestDevice({ requiredFeatures }).catch(() => null)
   if (!device) throw Error('WebGPU unavailable. Enable hardware acceleration in a WebGPU browser.')
   addEventListener('resize', () => { resized = true })
@@ -29,7 +28,7 @@ async function openDevice() {
 
 async function start() {
   await openDevice()
-  const app = await open(innerWidth, innerHeight, close, performance.now())
+  const app = await open(innerWidth, innerHeight, close, performance.now(), featureBits(device))
   if (app.stress) window.stress = app.stress
   const loader = assets(app.push, app.memory, device)
   const exec = executor(device, canvas, app.memory, app.push, show, undefined, loader.request)
@@ -90,7 +89,7 @@ async function startThreads() {
     if (!started) settle.reject(error)
     else if (!stopped) fail(error)
   }
-  worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close, time: performance.now() })
+  worker.postMessage({ type: 'init', width: innerWidth, height: innerHeight, close, time: performance.now(), features: featureBits(device) })
   await waiting
   input(canvas, push)
   addEventListener('pagehide', event => {

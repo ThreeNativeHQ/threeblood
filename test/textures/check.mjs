@@ -1058,6 +1058,11 @@ try {
   // 10. abort() of a FileLoader, of an ImageBitmapLoader and of a manager. r188 runs with a fetch that only an abort ends.
   // In Blood the bytes are on the way already, so the late answer must not call onLoad. The next load works.
   {
+    const { instance: { exports: fresh } } = await WebAssembly.instantiate(readFileSync(join(folder, 'check.wasm')))
+    fresh.__wasm_call_ctors()
+    assert.throws(() => fresh.badDepthFormat(), WebAssembly.RuntimeError)
+  }
+  {
     const realFetch = globalThis.fetch, realRequest = globalThis.Request
     globalThis.Request = class { constructor(url, init) { Object.assign(this, init, { url }) } }
     globalThis.fetch = (request, init = request) => new Promise((_, stop) => init.signal.addEventListener('abort', () => stop(init.signal.reason)))

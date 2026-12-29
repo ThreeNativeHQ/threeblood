@@ -52,10 +52,36 @@ pub fn WebGPURenderer.getOutputBufferType(r: WebGPURenderer) -> u32 { r.outputBu
 pub fn WebGPURenderer.setOutputRenderTarget(mut r: WebGPURenderer, renderTarget: Option<RenderTarget>) { r.outputTarget = renderTarget }
 pub fn WebGPURenderer.getOutputRenderTarget(r: WebGPURenderer) -> Option<RenderTarget> { r.outputTarget }
 
+// True when the viewport or the scissor of the canvas leaves a part of the canvas without a draw. r188 puts a picture on the
+// canvas with a quad over the viewport, clipped by the scissor, and the canvas texture of each frame starts clear.
+priv fn WebGPURenderer.partial(r: WebGPURenderer) -> bool {
+    let boxes = canvasBoxes(r.canvas)
+    let size = r.pixels()
+    let w = size[0].to_f64()
+    let h = size[1].to_f64()
+    let ratio = boxes.ratio
+    let v = boxes.view
+    let x = std.f64.floor(v[0]*ratio)
+    let y = std.f64.floor(v[1]*ratio)
+    let vw = std.f64.floor(v[2]*ratio)
+    let vh = std.f64.floor(v[3]*ratio)
+    if x > 0.0 || y > 0.0 || x+vw < w || y+vh < h { return true }
+    if !boxes.cutTest { return false }
+    let c = boxes.cut
+    let cx = std.f64.max(std.f64.floor(c[0]*ratio), 0.0)
+    let cy = std.f64.max(std.f64.floor(c[1]*ratio), 0.0)
+    let cw = std.f64.min(std.f64.floor(c[2]*ratio), std.f64.max(w-cx, 0.0))
+    let ch = std.f64.min(std.f64.floor(c[3]*ratio), std.f64.max(h-cy, 0.0))
+    cx != 0.0 || cy != 0.0 || cw != w || ch != h
+}
 // True when a picture for the output has to go through the half float target.
 fn WebGPURenderer.staged(r: WebGPURenderer) -> bool {
     if !r.isOutputTarget() || r.shading { return false }
-    if r.outputTarget is .Some(_) { r.needsFrameBufferTarget() } else { r.toneMapping != NoToneMapping || r.dithering || keepsPictures() }
+    if r.outputTarget is .Some(_) { r.needsFrameBufferTarget() } else {
+        // The sRGB view of the canvas does the color space conversion, but r188 keeps the picture in a quad over the viewport
+        // and the scissor. When the viewport or the scissor leaves a part of the canvas uncovered, that quad keeps the pixels clear.
+        r.toneMapping != NoToneMapping || r.dithering || keepsPictures() || (r.currentColorSpace() != ColorManagement.workingColorSpace() && r.partial())
+    }
 }
 // The half float target, with the size, the viewport and the scissor of the output.
 fn WebGPURenderer.frameBuffer(mut r: WebGPURenderer) -> RenderTarget {
@@ -63,11 +89,12 @@ fn WebGPURenderer.frameBuffer(mut r: WebGPURenderer) -> RenderTarget {
     r.staging = .Some(t)
     t.setDepthBuffer(r.depth)
     t.setStencilBuffer(r.stencil)
-    let view = [r.canvas.view[0], r.canvas.view[1], r.canvas.view[2], r.canvas.view[3]]
-    let cut = r.canvas.cut
-    let ratio = r.canvas.pixelRatio
+    let boxes = canvasBoxes(r.canvas)
+    let view = [boxes.view[0], boxes.view[1], boxes.view[2], boxes.view[3]]
+    let cut = boxes.cut
+    let ratio = boxes.ratio
     let size = r.pixels()
-    t.setScissorTest(r.canvas.cutTest)
+    t.setScissorTest(boxes.cutTest)
     if r.outputTarget is .Some(o) {
         let v = o.viewport().get()
         let s = o.scissor().get()
