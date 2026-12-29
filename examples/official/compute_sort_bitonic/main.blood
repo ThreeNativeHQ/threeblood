@@ -1,0 +1,302 @@
+// r188 examples/webgpu_compute_sort_bitonic.html
+namespace compute_sort_bitonic
+pub fn root() {}
+
+fn randomizeDataArray(mut array: Vec<u32>) {
+    let currentIndex = array.len()
+    while currentIndex != 0 {
+        let randomIndex = std.f64.floor(three.MathUtils.randFloat(0, 1) * currentIndex.to_f64()).to_u64()
+        currentIndex -= 1
+        let previous = array[currentIndex]
+        array[currentIndex] = array[randomIndex]
+        array[randomIndex] = previous
+    }
+}
+
+fn getBitonicFlipIndices(index: tsl.Node, blockHeight: tsl.Node) -> tsl.Node {
+    let blockOffset = index.mul(2).div(blockHeight).mul(blockHeight)
+    let halfHeight = blockHeight.div(2)
+    let idx = tsl.uvec2(index.mod(halfHeight), blockHeight.sub(index.mod(halfHeight)).sub(1)).toVar()
+    idx.x.addAssign(blockOffset)
+    idx.y.addAssign(blockOffset)
+    idx
+}
+
+fn getBitonicDisperseIndices(index: tsl.Node, swapSpan: tsl.Node) -> tsl.Node {
+    let blockOffset = index.mul(2).div(swapSpan).mul(swapSpan)
+    let halfHeight = swapSpan.div(2)
+    let idx = tsl.uvec2(index.mod(halfHeight), index.mod(halfHeight).add(halfHeight)).toVar()
+    idx.x.addAssign(blockOffset)
+    idx.y.addAssign(blockOffset)
+    idx
+}
+
+fn createDisplayMesh(elementsStorage: tsl.Node, algo: tsl.Node, blockHeight: tsl.Node, local: bool) -> three.Object3D {
+    let getElementIndex = tsl.Fn({ p =>
+        let uvNode = p[0]
+        let gridWidth = p[1]
+        let gridHeight = p[2]
+        let newUV = uvNode.mul(tsl.vec2(gridWidth, gridHeight))
+        let pixel = tsl.uvec2(tsl.uint(tsl.floor(newUV.x)), tsl.uint(tsl.floor(newUV.y)))
+        let elementIndex = tsl.uint(gridWidth).mul(pixel.y).add(pixel.x)
+        elementIndex
+    })
+
+    let getColor = tsl.Fn({ p =>
+        let colorChanger = tsl.float(p[0])
+        let gridWidth = tsl.float(p[1])
+        let gridHeight = tsl.float(p[2])
+        let subtracter = colorChanger.div(gridWidth.mul(gridHeight))
+        tsl.vec3(subtracter.oneMinus()).toVar()
+    })
+
+    let gridDim = std.f64.sqrt(16384.0)
+    let gridWidth = tsl.uniform(gridDim)
+    let gridHeight = tsl.uniform(gridDim)
+    let highlight = tsl.uniform(1)
+    let material = three.MeshBasicNodeMaterial.new(.{ color: 0x00ff00 })
+    let display = tsl.Fn({ _ =>
+        let elementIndex = getElementIndex.call(tsl.uv(), gridWidth, gridHeight)
+        let color = getColor.call(elementsStorage.element(elementIndex), gridWidth, gridHeight).toVar()
+        let skip = if local { 1u32 } else { 0u32 }
+        tsl.If(highlight.equal(1).and(tsl.not(algo.equal(skip)))) { =>
+            let boolCheck = tsl.int(elementIndex.mod(blockHeight).lessThan(blockHeight.div(2)))
+            color.z.assign(algo.lessThanEqual(2))
+            color.x.mulAssign(boolCheck)
+            color.y.mulAssign(tsl.abs(boolCheck.sub(1)))
+        }
+        color
+    })
+    material.colorNode = display.call()
+    three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    localScene: three.Object3D, localRenderer: three.WebGPURenderer, bitonicSortModule: three.BitonicSort
+    computeReset: tsl.Node, localStep: u32, localLast: f64
+    computeBitonicStep: tsl.Node, computeAlignCurrent: tsl.Node, computeSetAlgo: tsl.Node
+    computeResetBuffers: tsl.Node, computeResetAlgo: tsl.Node, currentStep: u32, last: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let size: u32 = 16384
+    let aspect = (width / 2) / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect, 1, -1, 0, 2)
+    camera.position.z = 1
+    let scene = three.Scene.new()
+
+    // initBitonicSort
+    let localArray: Vec<u32> = []
+    for i: u32 in 0..size { localArray.push(i) }
+    randomizeDataArray(mut localArray)
+    let localBuffer = three.StorageInstancedBufferAttribute.new(localArray, 1)
+    let localStorage = tsl.storage(localBuffer, "uint").setPBO(true).setName("Elements")
+    let localRenderer = three.WebGPURenderer.new(.{ antialias: false })
+    localRenderer.setPixelRatio(1.0)
+    localRenderer.setSize(width / 2, height)
+    let localScene = three.Scene.new()
+    localScene.background = three.Color.new(0x313131)
+    let bitonicSortModule = three.BitonicSort.new(localStorage, .{ workgroupSize: 64 })
+    let localInfo = bitonicSortModule.infoStorage
+    localScene.add(createDisplayMesh(localStorage, localInfo.element(0), localInfo.element(1), true))
+    let localRandomized = tsl.storage(three.StorageInstancedBufferAttribute.new(size, 1), "uint")
+    let localInit = tsl.Fn({ _ =>
+        localRandomized.element(tsl.instanceIndex).assign(localStorage.element(tsl.instanceIndex))
+    }).call().compute(size).setName("Bitonic Sort / Initialize")
+    let computeReset = tsl.Fn({ _ =>
+        localStorage.element(tsl.instanceIndex).assign(localRandomized.element(tsl.instanceIndex))
+    }).call().compute(size).setName("Bitonic Sort / Reset Buffers")
+    localRenderer.compute(localInit)
+    bitonicSortModule.computeStep(mut localRenderer)
+
+    // Global Swaps Only
+    let infoArray: Vec<u32> = [3, 2, 2]
+    let infoBuffer = three.StorageInstancedBufferAttribute.new(infoArray, 1)
+    let infoStorage = tsl.storage(infoBuffer, "uint").setPBO(true).setName("TheInfo")
+
+    let nextBlockHeightBuffer = three.StorageInstancedBufferAttribute.new(Vec.filled<u32>(1, 2u32), 1)
+    let nextBlockHeightStorage = tsl.storage(nextBlockHeightBuffer, "uint").setPBO(true).setName("NextBlockHeight")
+    let nextBlockHeightRead = tsl.storage(nextBlockHeightBuffer, "uint").setPBO(true).setName("NextBlockHeight").toReadOnly()
+
+    let array: Vec<u32> = []
+    for i: u32 in 0..size { array.push(i) }
+    randomizeDataArray(mut array)
+    let currentElementsBuffer = three.StorageInstancedBufferAttribute.new(array, 1)
+    let currentElementsStorage = tsl.storage(currentElementsBuffer, "uint").setPBO(true).setName("Elements")
+    let tempBuffer = three.StorageInstancedBufferAttribute.new(array, 1)
+    let tempStorage = tsl.storage(tempBuffer, "uint").setPBO(true).setName("Temp")
+    let randomizedElementsBuffer = three.StorageInstancedBufferAttribute.new(size, 1)
+    let randomizedElementsStorage = tsl.storage(randomizedElementsBuffer, "uint").setPBO(true).setName("RandomizedElements")
+
+    // Swap the elements in local tsl.storage
+    let globalCompareAndSwap = tsl.Fn({ p =>
+        let idxBefore = p[0]
+        let idxAfter = p[1]
+
+        // If the later element is less than the current element
+        tsl.If(currentElementsStorage.element(idxAfter).lessThan(currentElementsStorage.element(idxBefore))) { =>
+
+            // Apply the swapped values to temporary tsl.storage.
+            tempStorage.element(idxBefore).assign(currentElementsStorage.element(idxAfter))
+            tempStorage.element(idxAfter).assign(currentElementsStorage.element(idxBefore))
+
+        }.Else { =>
+
+            // Otherwise apply the existing values to temporary tsl.storage.
+            tempStorage.element(idxBefore).assign(currentElementsStorage.element(idxBefore))
+            tempStorage.element(idxAfter).assign(currentElementsStorage.element(idxAfter))
+
+        }
+
+    })
+
+    let computeInitFn = tsl.Fn({ _ =>
+
+        randomizedElementsStorage.element(tsl.instanceIndex).assign(currentElementsStorage.element(tsl.instanceIndex))
+
+    })
+
+    let computeBitonicStepFn = tsl.Fn({ _ =>
+
+        let nextBlockHeight = nextBlockHeightStorage.element(0).toVar()
+        let nextAlgo = infoStorage.element(0).toVar()
+
+        // TODO: Convert to switch block.
+        let _ = tsl.If(nextAlgo.equal(tsl.uint(3u32))) { =>
+
+            let idx = getBitonicFlipIndices(tsl.instanceIndex, nextBlockHeight)
+            globalCompareAndSwap.call(idx.x, idx.y)
+
+        }.ElseIf(nextAlgo.equal(tsl.uint(4u32))) { =>
+
+            let idx = getBitonicDisperseIndices(tsl.instanceIndex, nextBlockHeight)
+            globalCompareAndSwap.call(idx.x, idx.y)
+
+        }
+
+        // Since this algorithm is global only, we execute an additional compute step to sync the current buffer with the output buffer.
+
+    })
+
+    let computeSetAlgoFn = tsl.Fn({ _ =>
+
+        let nextBlockHeight = nextBlockHeightStorage.element(0).toVar()
+        let nextAlgo = infoStorage.element(0)
+        let highestBlockHeight = infoStorage.element(2).toVar()
+
+        nextBlockHeight.divAssign(2)
+
+        tsl.If(nextBlockHeight.equal(1)) { =>
+
+            highestBlockHeight.mulAssign(2)
+
+            tsl.If(highestBlockHeight.equal(size * 2)) { =>
+
+                nextAlgo.assign(0u32)
+                nextBlockHeight.assign(0)
+
+            }.Else { =>
+
+                nextAlgo.assign(3u32)
+                nextBlockHeight.assign(highestBlockHeight)
+
+            }
+
+
+        }.Else { =>
+
+            nextAlgo.assign(4u32)
+
+        }
+
+        nextBlockHeightStorage.element(0).assign(nextBlockHeight)
+        infoStorage.element(2).assign(highestBlockHeight)
+
+    })
+
+    let computeAlignCurrentFn = tsl.Fn({ _ =>
+
+        currentElementsStorage.element(tsl.instanceIndex).assign(tempStorage.element(tsl.instanceIndex))
+
+    })
+
+    let computeResetBuffersFn = tsl.Fn({ _ =>
+
+        currentElementsStorage.element(tsl.instanceIndex).assign(randomizedElementsStorage.element(tsl.instanceIndex))
+
+    })
+
+    let computeResetAlgoFn = tsl.Fn({ _ =>
+
+        infoStorage.element(0).assign(3u32)
+        nextBlockHeightStorage.element(0).assign(2)
+        infoStorage.element(2).assign(2)
+
+    })
+
+    // Initialize each value in the elements buffer.
+    let computeInit = computeInitFn.call().compute(size).setName("Bitonic Sort / Initialize")
+    // Swap a pair of elements in the elements buffer.
+    let computeBitonicStep = computeBitonicStepFn.call().compute(size / 2).setName("Bitonic Sort / Compare and Swap")
+    // Set the conditions for the next swap.
+    let computeSetAlgo = computeSetAlgoFn.call().compute(1).setName("Bitonic Sort / Advance Step")
+    // Align the current buffer with the temp buffer if the previous sort was executed in a global scope.
+    let computeAlignCurrent = computeAlignCurrentFn.call().compute(size).setName("Bitonic Sort / Copy Buffer")
+    // Reset the buffers and algorithm information after a full bitonic sort has been completed.
+    let computeResetBuffers = computeResetBuffersFn.call().compute(size).setName("Bitonic Sort / Reset Buffers")
+    let computeResetAlgo = computeResetAlgoFn.call().compute(1).setName("Bitonic Sort / Reset Step")
+
+    scene.add(createDisplayMesh(currentElementsStorage, infoStorage.element(0), nextBlockHeightRead.element(0), false))
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width / 2, height)
+    scene.background = three.Color.new(0x212121)
+    renderer.compute(computeInit)
+    renderer.compute(computeBitonicStep)
+    renderer.compute(computeAlignCurrent)
+    renderer.compute(computeSetAlgo)
+
+    App { camera, scene, renderer, localScene, localRenderer, bitonicSortModule, computeReset, localStep: 1, localLast: three.time(), computeBitonicStep, computeAlignCurrent, computeSetAlgo, computeResetBuffers, computeResetAlgo, currentStep: 1, last: three.time() }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width / 2, height)
+    let aspect = (width / 2) / height
+    let frustumHeight = app.camera.top - app.camera.bottom
+    app.camera.left = -frustumHeight * aspect / 2
+    app.camera.right = frustumHeight * aspect / 2
+    app.camera.updateProjectionMatrix()
+    app.renderer.render(app.scene, app.camera)
+    app.localRenderer.setSize(width / 2, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let now = three.time()
+    if now - app.localLast >= (if app.localStep == app.bitonicSortModule.stepCount { 1000.0 } else { 100.0 }) {
+        if app.localStep < app.bitonicSortModule.stepCount {
+            app.bitonicSortModule.computeStep(mut app.localRenderer)
+            app.localStep += 1
+        } else {
+            app.localRenderer.compute(app.computeReset)
+            app.localStep = 0
+        }
+        app.localLast = now
+    }
+    let MAX_STEPS: u32 = (14 * (14 + 1)) / 2
+    if now - app.last >= (if app.currentStep == MAX_STEPS { 1000.0 } else { 100.0 }) {
+        if app.currentStep != MAX_STEPS {
+            app.renderer.compute(app.computeBitonicStep)
+            app.renderer.compute(app.computeAlignCurrent)
+            app.renderer.compute(app.computeSetAlgo)
+            app.currentStep += 1
+        } else {
+            app.renderer.compute(app.computeResetBuffers)
+            app.renderer.compute(app.computeResetAlgo)
+            app.currentStep = 0
+        }
+        app.last = now
+    }
+    app.localRenderer.render(app.localScene, app.camera)
+    app.renderer.render(app.scene, app.camera)
+}
