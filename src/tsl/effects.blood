@@ -7,7 +7,7 @@ pub fn gaussianBlur<N: IntoNode>(node: N, directionNode: Node = NONE, sigma: f64
 pub fn premultipliedGaussianBlur<N: IntoNode>(node: N, directionNode: Node = NONE, sigma: f64 = 4.0) -> three.GaussianBlurNode {
     gaussianBlur(node, directionNode, sigma, three.GaussianBlurOptions { premultipliedAlpha: true })
 }
-pub fn bloom<N: IntoNode>(node: N, strength: f64 = 1.0, radius: f64 = 0.0, threshold: f64 = 0.0) -> three.BloomNode { three.BloomNode.new(node, strength, radius, threshold) }
+pub fn bloom<N: IntoNode>(node: N, strength: Node = NONE, radius: Node = NONE, threshold: Node = NONE) -> three.BloomNode { three.BloomNode.new(node, strength, radius, threshold) }
 impl IntoNode for three.GaussianBlurNode {
     fn node(v: three.GaussianBlurNode) -> Node { v.getTextureNode() }
     fn value(v: three.GaussianBlurNode) -> Value { let _ = v; Value {} }
@@ -173,6 +173,38 @@ pub fn rgbShift<N: IntoNode>(node: N, amount: Node = NONE, angle: Node = NONE) -
         let cga = textureNode.sample(uvNode)
         let cb = textureNode.sample(uvNode.sub(offset))
         vec4(cr.r(), cga.g(), cb.b(), cga.a())
+    }).call()
+}
+
+// ---------- radialBlur.js ----------
+pub struct RadialBlurOptions { center: Node = NONE, weight: Node = NONE, decay: Node = NONE, count: Node = NONE, exposure: Node = NONE, premultipliedAlpha: bool = false }
+pub fn radialBlur<N: IntoNode>(textureNode: N, options: RadialBlurOptions = RadialBlurOptions {}) -> Node {
+    let source = convertToTexture(textureNode)
+    let center = if options.center == NONE { vec2(0.5f64, float(0.5f64)) } else { options.center }
+    let weight = if options.weight == NONE { float(0.9f64) } else { options.weight }
+    let decay = if options.decay == NONE { float(0.95f64) } else { options.decay }
+    let count = if options.count == NONE { int(32f64) } else { options.count }
+    let exposure = if options.exposure == NONE { float(5f64) } else { options.exposure }
+    let premultiplied = options.premultipliedAlpha
+    Fn({ _ =>
+        let sampleUv = vec2(uvOf(source)).toVar()
+        let base = (if premultiplied { premultiplyAlpha(source.sample(sampleUv)) } else { source.sample(sampleUv) }).toConst()
+        let blur = vec4(0f64).toVar()
+        let offset = center.sub(sampleUv).div(count).toConst()
+        let w = float(weight).toVar()
+        let noise = interleavedGradientNoise(screenCoordinate())
+        // mitigate banding
+        sampleUv.addAssign(offset.mul(noise))
+        Loop(LoopRange { start: int(0f64), end: count, type: "int", condition: "<" }) { _i =>
+            sampleUv.addAssign(offset)
+            let sample = if premultiplied { premultiplyAlpha(source.sample(sampleUv)) } else { source.sample(sampleUv) }
+            blur.addAssign(sample.mul(w))
+            w.mulAssign(decay)
+        }
+        blur.divAssign(count)
+        blur.mulAssign(exposure)
+        let color = mix(blur, base.mul(2f64), 0.5f64)
+        if premultiplied { unpremultiplyAlpha(color) } else { color }
     }).call()
 }
 
