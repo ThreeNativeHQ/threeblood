@@ -1,0 +1,95 @@
+// r188 examples/webgpu_backdrop.html
+namespace backdrop
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, portals: three.Object3D, mixer: Option<three.AnimationMixer>, timer: three.Timer, model: three.GLTFRequest }
+
+fn addBackdropSphere(portals: three.Object3D, geometry: three.BufferGeometry, backdropNode: tsl.Node, backdropAlphaNode: tsl.Node = tsl.NONE) {
+    let distance: f64 = 1
+    let id = portals.children.length
+    let rotation = three.MathUtils.degToRad(id.to_f64() * 45)
+
+    let material = three.MeshStandardNodeMaterial.new(.{ color: 0x0066ff })
+    material.roughnessNode = tsl.float(0.2)
+    material.metalnessNode = tsl.float(0)
+    material.backdropNode = backdropNode
+    material.backdropAlphaNode = backdropAlphaNode
+    material.transparent = true
+
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.position.set(std.f64.cos(rotation) * distance, 1, std.f64.sin(rotation) * distance)
+    portals.add(mesh)
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.01, 100)
+    camera.position.set(1, 2, 3)
+
+    let scene = three.Scene.new()
+    scene.backgroundNode = tsl.screenUV.y.mix(tsl.color(0x66bbff), tsl.color(0x4466ff))
+    camera.lookAt(0, 1, 0)
+
+    let timer = three.Timer.new()
+
+    // lights
+    let light = three.SpotLight.new(0xffffff, 1)
+    light.power = 2000
+    camera.add(light)
+    scene.add(camera)
+
+    let loader = three.GLTFLoader.new()
+    let model = loader.loadAsync("models/gltf/Michelle.glb")
+
+    // portals
+    let geometry = three.SphereGeometry.new(0.3, 32, 16)
+    let portals = three.Group.new()
+    scene.add(portals)
+
+    addBackdropSphere(portals, geometry, tsl.hue(tsl.viewportSharedTexture().bgr, tsl.oscSine().mul(std.f64.PI)))
+    addBackdropSphere(portals, geometry, tsl.viewportSharedTexture().rgb.oneMinus())
+    addBackdropSphere(portals, geometry, tsl.grayscale(tsl.viewportSharedTexture().rgb))
+    addBackdropSphere(portals, geometry, tsl.saturation(tsl.viewportSharedTexture().rgb, tsl.float(10)), tsl.oscSine())
+    addBackdropSphere(portals, geometry, tsl.blendOverlay(tsl.viewportSharedTexture().rgb, tsl.checker(tsl.uv().mul(10))))
+    addBackdropSphere(portals, geometry, tsl.viewportSharedTexture(tsl.viewportSafeUV(tsl.screenUV.mul(40).floor().div(40))))
+    addBackdropSphere(portals, geometry, tsl.viewportSharedTexture(tsl.viewportSafeUV(tsl.screenUV.mul(80).floor().div(80))).add(tsl.color(0x0033ff)))
+    addBackdropSphere(portals, geometry, tsl.vec3(0, 0, tsl.viewportSharedTexture().b))
+
+    // renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.toneMappingExposure = 0.3
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 1, 0)
+    controls.update()
+
+    App { camera, scene, renderer, controls, portals, mixer: null, timer, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let object = gltf.scene
+        let mixer = three.AnimationMixer.new(object)
+
+        let mesh = object.children[0].children[0]
+        let material = mesh.material
+        material.outputNode = tsl.oscSine(tsl.time.mul(0.1)).mix(tsl.output, tsl.posterize(tsl.output.add(0.1), 4).mul(2))
+
+        let action = mixer.clipAction(gltf.animations[0])
+        action.play()
+        app.mixer = mixer
+        app.scene.add(object)
+    }
+    app.timer.update(time)
+    let delta = app.timer.getDelta()
+    if app.mixer is .Some(mixer) { mixer.update(delta) }
+    app.portals.rotation.y += delta * 0.5
+    app.renderer.render(app.scene, app.camera)
+}

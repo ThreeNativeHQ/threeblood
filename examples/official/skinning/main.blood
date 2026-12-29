@@ -1,0 +1,57 @@
+// r188 examples/webgpu_skinning.html
+namespace skinning
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, mixer: Option<three.AnimationMixer>, timer: three.Timer, model: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.01, 100)
+    camera.position.set(1, 2, 3)
+
+    let scene = three.Scene.new()
+    scene.backgroundNode = tsl.screenUV.y.mix(tsl.color(0x66bbff), tsl.color(0x4466ff))
+    camera.lookAt(0, 1, 0)
+
+    let timer = three.Timer.new()
+
+    // lights
+    let light = three.PointLight.new(0xffffff, 1, 100)
+    light.power = 2500
+    camera.add(light)
+    scene.add(camera)
+
+    let ambient = three.AmbientLight.new(0x4466ff, 1)
+    scene.add(ambient)
+
+    let loader = three.GLTFLoader.new()
+    let model = loader.loadAsync("models/gltf/Michelle.glb")
+
+    // renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.LinearToneMapping
+    renderer.toneMappingExposure = 0.4
+
+    App { camera, scene, renderer, mixer: null, timer, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let object = gltf.scene
+        let mixer = three.AnimationMixer.new(object)
+        let action = mixer.clipAction(gltf.animations[0])
+        action.play()
+        app.mixer = mixer
+        app.scene.add(object)
+    }
+    app.timer.update(time)
+    let delta = app.timer.getDelta()
+    if app.mixer is .Some(mixer) { mixer.update(delta) }
+    app.renderer.render(app.scene, app.camera)
+}
