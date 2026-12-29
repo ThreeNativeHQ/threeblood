@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -195,6 +195,8 @@ async function compare({ FRAMES, kind, speed }) {
   if (kind === 9) GPURenderPassEncoder.prototype.drawIndirect = function (...args) { draws++; return indirect.apply(this, args) }
   const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
   const app = e.make(kind)
+  const dag = kind >= 12 && kind <= 14
+  if (dag) kind -= 11
   let ours = null
   for (let i = 0; i < FRAMES; i++) {
     if (e.step(app, out, 4096) !== 16) throw Error('The frame does not fit')
@@ -249,7 +251,7 @@ async function compare({ FRAMES, kind, speed }) {
     if (kind === 5) mesh.position.set(0, 0, -4)
     scene.add(mesh)
   }
-  const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
+  const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false, dag })
   if (heavy) {
     camera.position.set(0, 0, kind === 1 || kind >= 7 && kind !== 10 ? 12 : kind === 2 ? 32 : 56)
     camera.lookAt(0, 0, 0)
