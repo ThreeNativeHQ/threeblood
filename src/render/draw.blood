@@ -598,6 +598,7 @@ fn Frame.sortWith(mut f: Frame, list: Vec<Draw>, method: fn(RenderItem, RenderIt
     false
 }
 fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
+    let inputs = tsl.edit { g => g.objectInputs != tsl.NONE }
     let table = get64(nodeStore()+TABLE)
     let sprite = 0u64
     for k: u64 in 0..f.items.len() {
@@ -610,6 +611,11 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
             spriteRow(world, nodeAt(index), sprite)
             world = sprite
         }
+        if inputs {
+            let at = index.to_u64()
+            while c.objectWords.len() <= at { c.objectWords.push(0) }
+            c.objectWords[at] = f.items[k].r.to_f32().to_bits()
+        }
         c.syncRow(index, world, f.items[k].info)
     }
     std.web.drop(sprite)
@@ -620,6 +626,11 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
         c.syncRow((first+k).to_u32(), if skinned { 0 } else { std.web.address(f.worlds.view_of())+k*128 }, f.shades[k].info)
     }
     c.finishRows(first+f.shades.len())
+    if inputs && c.objectWords.len() > 0 {
+        let held = std.mem.take(mut c.objectInputs)
+        let _ = c.sync(mut held, std.web.address(c.objectWords.view_of()), c.objectWords.len(), gpu.BufferUsage.STORAGE)
+        c.objectInputs = move held
+    }
     if f.bones.len() != 0 {
         let bones = std.mem.take(mut c.bones)
         if c.sync(mut bones, std.web.address(f.bones.view_of()), f.bones.len(), gpu.BufferUsage.STORAGE) { c.dropRowGroups() }

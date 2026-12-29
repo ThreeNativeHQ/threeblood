@@ -10,7 +10,7 @@ import { browser } from './reference/browser.mjs'
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
   'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
-  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap']
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap', 'color spaces, bicubic, modelRadius']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -205,6 +205,7 @@ async function compare([kind, FRAMES]) {
     return map
   }
   const maps = [3, 5, 7].map(picture), changing = []
+  if (kind === 16) { maps[0].generateMipmaps = true; maps[0].minFilter = THREE.LinearMipmapLinearFilter }
   scene.backgroundBlurriness = 0.3
   scene.backgroundIntensity = 0.8
   scene.backgroundRotation.set(0.3, 0.9, 0.2)
@@ -293,6 +294,19 @@ async function compare([kind, FRAMES]) {
         () => T.bumpMap(tex, T.float(0.45)),
         () => T.bumpMap(tex, T.float(1.5), T.normalViewGeometry)
       ][i]().mul(0.5).add(0.5)
+      return made
+    }
+    if (kind === 16) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const tex = T.texture(maps[0], T.uv())
+      made.colorNode = [
+        () => T.convertColorSpace(tex, THREE.SRGBColorSpace, THREE.LinearSRGBColorSpace),
+        () => T.colorSpaceToWorking(tex, THREE.SRGBColorSpace),
+        () => T.workingToColorSpace(tex, THREE.SRGBColorSpace),
+        () => T.textureBicubic(tex, T.float(0.15)),
+        () => T.textureBicubicLevel(tex, T.float(1.25)),
+        () => T.vec3(T.modelRadius)
+      ][i]()
       return made
     }
     if (kind === 14) {
