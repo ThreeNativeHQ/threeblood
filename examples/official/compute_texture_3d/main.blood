@@ -1,0 +1,161 @@
+// r188 examples/webgpu_compute_texture_3d.html
+namespace compute_texture_3d
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, controls: three.OrbitControls, renderer: three.WebGPURenderer
+    computeNode: tsl.Node, storageTexture: three.Texture
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+
+    let scene = three.Scene.new()
+
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.set(0, 1, 1.5)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+
+    // Sky
+
+    // The 1 x 32 canvas gradient #014a84 -> #0561a0 -> #437ab6, as RGBA bytes.
+    let skyBytes = Vec.with_capacity<u8>(32 * 4)
+    for y: u32 in 0..32 {
+        let k = (y.to_f64() + 0.5) / 32.0 * 2.0
+        let (r, g, b) = if k <= 1.0 {
+            (1.0 + 4.0 * k, 74.0 + 23.0 * k, 132.0 + 28.0 * k)
+        } else {
+            let m = k - 1.0
+            (5.0 + 62.0 * m, 97.0 + 25.0 * m, 160.0 + 22.0 * m)
+        }
+        skyBytes.push(std.f64.round(r).to_u32().to_u8())
+        skyBytes.push(std.f64.round(g).to_u32().to_u8())
+        skyBytes.push(std.f64.round(b).to_u32().to_u8())
+        skyBytes.push(255u8)
+    }
+    let canvas = three.Image.new(skyBytes.view_of(), 1, 32)
+    let skyMap = three.CanvasTexture.new(canvas)
+    skyMap.setColorSpace(three.SRGBColorSpace)
+
+    let sky = three.Mesh.new(
+        three.SphereGeometry.new(10),
+        three.MeshBasicNodeMaterial.new(.{ map: skyMap, side: three.BackSide })
+    )
+    scene.add(sky)
+
+    // Texture
+
+    let size: u32 = 200
+
+    let computeCloud = tsl.Fn({ p =>
+        let storageTexture = p[0]
+
+        let scale = tsl.float(0.05)
+        let id = tsl.instanceIndex
+
+        let x = id.mod(size)
+        let y = id.div(size).mod(size)
+        let z = id.div(size * size)
+
+        let coord3d = tsl.vec3(x, y, z)
+        let centered = coord3d.sub(size / 2).div(size)
+        let d = tsl.float(1.0).sub(centered.length())
+
+        let noiseCoord = coord3d.mul(scale.div(1.5)).add(tsl.time)
+
+        let noise = tsl.mx_noise_vec3(noiseCoord).toConst("noise")
+
+        let data = noise.mul(d).mul(d).toConst("data")
+
+        tsl.textureStore(storageTexture, tsl.vec3(x, y, z), tsl.vec4(tsl.vec3(data.x()), 1.0))
+    })
+
+    let storageTexture = three.Storage3DTexture.new(size, size, size)
+    storageTexture.generateMipmaps = false
+    storageTexture.name = "Cloud"
+
+    let storageNode = tsl.storageTexture(storageTexture)
+    let computeNode = computeCloud.call(storageNode).compute(size * size * size).setName("Cloud / Generate")
+
+    // Shader
+
+    let transparentRaymarchingTexture = tsl.Fn({ p =>
+        let texture = p[0]
+        let range = p[1]
+        let threshold = p[2]
+        let opacity = p[3]
+        let steps = p[4]
+
+        let finalColor = tsl.vec4(0f64).toVar()
+
+        tsl.RaymarchingBox(steps) { positionRay, stepSize =>
+            let mapValue = tsl.float(texture.sample(positionRay.add(0.5)).r()).toVar()
+
+            mapValue.assign(tsl.smoothstep(threshold.sub(range), threshold.add(range), mapValue).mul(opacity))
+
+            let shading = texture.sample(positionRay.add(tsl.vec3(-0.01))).r().sub(texture.sample(positionRay.add(tsl.vec3(0.01))).r())
+
+            let col = shading.mul(4.0).add(positionRay.x().add(positionRay.y()).mul(0.5)).add(0.3)
+
+            finalColor.rgb().addAssign(finalColor.a().oneMinus().mul(mapValue).mul(col))
+
+            finalColor.a().addAssign(finalColor.a().oneMinus().mul(mapValue))
+
+            tsl.If(finalColor.a().greaterThanEqual(0.95)) { =>
+                tsl.Break()
+            }
+        }
+
+        finalColor
+    })
+
+    // Material
+
+    let baseColor = tsl.uniform(three.Color.new(0x798aa0))
+    let range = tsl.uniform(0.1)
+    let threshold = tsl.uniform(0.08)
+    let opacity = tsl.uniform(0.08)
+    let steps = tsl.uniform(100)
+
+    let cloud3d = transparentRaymarchingTexture.call(
+        tsl.texture3D(storageTexture, tsl.NONE, tsl.float(0f64)),
+        range,
+        threshold,
+        opacity,
+        steps
+    )
+
+    let finalCloud = cloud3d.setRGB(cloud3d.rgb().add(baseColor))
+
+    let material = three.NodeMaterial.new()
+    material.colorNode = finalCloud
+    material.side = three.BackSide
+    material.transparent = true
+    material.name = "transparentRaymarchingMaterial"
+
+    let mesh = three.Mesh.new(three.BoxGeometry.new(10, 10, 10), material)
+    scene.add(mesh)
+
+    mesh.rotation.y = std.f64.PI / 2.0
+
+    //
+
+    renderer.compute(computeNode)
+
+    App { camera, scene, controls, renderer, computeNode, storageTexture }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.compute(app.computeNode)
+    app.renderer.render(app.scene, app.camera)
+}
