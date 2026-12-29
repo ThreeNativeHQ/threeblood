@@ -447,4 +447,11 @@ export default function (THREE, add) {
     THREE.SphericalHarmonics3.getBasisAt(V3(i, 1), basis)
     return basis
   }, 9)
+  run('toJSON and fromJSON', 226, i => {
+    const v = i.slice(1, 9).map(x => Number.isFinite(x) ? x : 0.5)
+    const box = B3(v, 0), sphere = new THREE.Sphere(V3(v, 0), v[6]), plane = new THREE.Plane(V3(v, 3), v[7])
+    const all = [box, sphere, plane, new THREE.Color().setRGB(v[0], v[1], v[2]), new THREE.Quaternion(v[0], v[1], v[2], v[3]),
+      new THREE.Box3().fromJSON(box.toJSON()), new THREE.Sphere().fromJSON(sphere.toJSON()), new THREE.Plane().fromJSON(plane.toJSON())]
+    return all.flatMap(x => [...JSON.stringify(x) + '\n'].map(c => c.charCodeAt(0)))
+  }, 2048)
 }
