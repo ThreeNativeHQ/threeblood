@@ -1,0 +1,239 @@
+// r188 examples/webgpu_postprocessing_ca.html
+namespace postprocessing_ca
+pub fn root() {}
+
+// The start values of the GUI.
+const PARAMS_ENABLED: bool = true
+const PARAMS_ANIMATED: bool = true
+const PARAMS_STRENGTH: f64 = 1.5
+const PARAMS_CENTER_X: f64 = 0.5
+const PARAMS_CENTER_Y: f64 = 0.5
+const PARAMS_SCALE: f64 = 1.2
+const PARAMS_AUTO_ROTATE: bool = true
+const PARAMS_CAMERA_DISTANCE: f64 = 40.0
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, timer: three.Timer
+    mainGroup: three.Object3D, controls: three.OrbitControls, renderPipeline: three.RenderPipeline
+}
+
+fn createShapes(mainGroup: three.Object3D) {
+    let shapes: Vec<three.Object3D> = []
+    let materials: Vec<three.Material> = []
+
+    // Define colors for different materials
+    let colors = [
+        0xff0000u32, // Red
+        0x00ff00, // Green
+        0x0000ff, // Blue
+        0xffff00, // Yellow
+        0xff00ff, // Magenta
+        0x00ffff, // Cyan
+        0xffffff, // White
+        0xff8800 // Orange
+    ]
+
+    // Create materials
+    for color in colors {
+        materials.push(three.MeshStandardMaterial.new(.{ color: color, roughness: 0.2, metalness: 0.8 }))
+    }
+
+    // Create geometries
+    let geometries = [
+        three.BoxGeometry.new(3, 3, 3),
+        three.SphereGeometry.new(2, 32, 16),
+        three.ConeGeometry.new(2, 4, 8),
+        three.CylinderGeometry.new(1.5, 1.5, 4, 8),
+        three.TorusGeometry.new(2, 0.8, 8, 16),
+        three.OctahedronGeometry.new(2.5),
+        three.IcosahedronGeometry.new(2.5),
+        three.TorusKnotGeometry.new(1.5, 0.5, 64, 8)
+    ]
+
+    // Create central showcase
+    let centralGroup = three.Group.new()
+
+    // Large central torus
+    let centralTorus = three.Mesh.new(
+        three.TorusGeometry.new(5, 1.5, 16, 32),
+        three.MeshStandardMaterial.new(.{ color: 0xffffff, roughness: 0.1, metalness: 1, emissive: 0x222222 })
+    )
+    centralGroup.add(centralTorus)
+
+    // Inner rotating shapes
+    for i: u64 in 0..6 {
+        let angle = (i.to_f64() / 6.0) * std.f64.PI * 2.0
+        let radius: f64 = 3.0
+
+        let mesh = three.Mesh.new(
+            geometries[i % geometries.len()],
+            materials[i % materials.len()]
+        )
+
+        mesh.position.set(
+            std.f64.cos(angle) * radius,
+            0.0,
+            std.f64.sin(angle) * radius
+        )
+
+        mesh.scale.setScalar(0.5)
+        centralGroup.add(mesh)
+        shapes.push(mesh)
+    }
+
+    mainGroup.add(centralGroup)
+    shapes.push(centralGroup)
+
+    // Create outer ring of shapes
+    let numShapes: u64 = 12
+    let outerRadius: f64 = 15.0
+
+    for i: u64 in 0..numShapes {
+        let angle = (i.to_f64() / numShapes.to_f64()) * std.f64.PI * 2.0
+        let shapesGroup = three.Group.new()
+
+        let geometry = geometries[i % geometries.len()]
+        let material = materials[i % materials.len()]
+
+        let mesh = three.Mesh.new(geometry, material)
+        mesh.castShadow = true
+        mesh.receiveShadow = true
+
+        shapesGroup.add(mesh)
+        shapesGroup.position.set(
+            std.f64.cos(angle) * outerRadius,
+            std.f64.sin(i.to_f64() * 0.5) * 2.0,
+            std.f64.sin(angle) * outerRadius
+        )
+
+        mainGroup.add(shapesGroup)
+        shapes.push(shapesGroup)
+    }
+
+    // Add floating particles
+    let particlesGeometry = three.BufferGeometry.new()
+    let particlesCount: u64 = 200
+    let positions: Vec<f32> = []
+
+    let i: u64 = 0
+    while i < particlesCount * 3 {
+        let radius = 25.0 + three.MathUtils.randFloat(0, 1) * 10.0
+        let theta = three.MathUtils.randFloat(0, 1) * std.f64.PI * 2.0
+        let phi = three.MathUtils.randFloat(0, 1) * std.f64.PI
+
+        positions.push((radius * std.f64.sin(phi) * std.f64.cos(theta)).to_f32())
+        positions.push((radius * std.f64.cos(phi)).to_f32())
+        positions.push((radius * std.f64.sin(phi) * std.f64.sin(theta)).to_f32())
+
+        i += 3
+    }
+
+    let _ = particlesGeometry.setAttribute("position", three.BufferAttribute.new(move positions, 3.0))
+
+    let particlesMaterial = three.PointsMaterial.new(.{ color: 0xffffff, size: 0.5, sizeAttenuation: true })
+
+    let particles = three.Points.new(particlesGeometry, particlesMaterial)
+    mainGroup.add(particles)
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    renderer.init()
+
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.1, 200)
+    camera.position.set(0, 15, PARAMS_CAMERA_DISTANCE)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.dampingFactor = 0.1
+    controls.autoRotate = true
+    controls.autoRotateSpeed = -0.1
+    controls.target.set(0, 0.5, 0)
+    controls.update()
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x0a0a0a)
+
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+    scene.environment = pmremGenerator.fromScene(mut renderer, three.RoomEnvironment.new(), 0.04).texture()
+
+    let timer = three.Timer.new()
+
+    // Create main group
+    let mainGroup = three.Group.new()
+    scene.add(mainGroup)
+
+    // Create shapes
+    createShapes(mainGroup)
+
+    // Add a grid for reference
+    let gridHelper = three.GridHelper.new(40, 20, 0x444444, 0x222222)
+    gridHelper.position.y = -10
+    scene.add(gridHelper)
+
+    // post processing
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputColorTransform = false
+
+    // scene pass
+    let scenePass = tsl.pass(scene, camera)
+    let outputPass = tsl.renderOutput(scenePass)
+
+    // Create uniform nodes for the static version that can be updated
+    let staticStrength = tsl.uniform(PARAMS_STRENGTH)
+    let staticCenter = tsl.uniform(three.Vector2.new(PARAMS_CENTER_X, PARAMS_CENTER_Y))
+    let staticScale = tsl.uniform(PARAMS_SCALE)
+
+    // With static values (using uniform nodes)
+    let caPass = tsl.chromaticAberration(outputPass, staticStrength, staticCenter, staticScale)
+
+    // Set initial output based on params
+    renderPipeline.outputNode = if PARAMS_ENABLED { caPass } else { outputPass }
+
+    // GUI: enabled on, Strength 1.5, Center X 0.5, Center Y 0.5, Scale 1.2, animated on, autoRotate on.
+
+    App { camera, scene, renderer, timer, mainGroup, controls, renderPipeline }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.timer.update()
+
+    let time = app.timer.getElapsed()
+
+    app.controls.update()
+
+    if PARAMS_ANIMATED {
+        // Animate individual shapes
+        let index: u64 = 0
+        for child in app.mainGroup.children() {
+            if child.children().length() > 0 {
+                // Central group
+                child.rotation.y = time * 0.5
+                let subIndex: u64 = 0
+                for subChild in child.children() {
+                    if subChild.isMesh() {
+                        subChild.rotation.x = time * (1.0 + subIndex.to_f64() * 0.1)
+                        subChild.rotation.z = time * (1.0 - subIndex.to_f64() * 0.1)
+                    }
+                    subIndex += 1
+                }
+            } else if child.type() == "Group" {
+                // Outer shapes
+                child.rotation.x = time * 0.5 + index.to_f64()
+                child.rotation.y = time * 0.3 + index.to_f64()
+                child.position.y = std.f64.sin(time + index.to_f64()) * 2.0
+            }
+            index += 1
+        }
+    }
+
+    app.renderPipeline.render(mut app.renderer)
+}
