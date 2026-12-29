@@ -1,0 +1,350 @@
+// r188 examples/webgpu_compute_birds.html
+namespace compute_birds
+pub fn root() {}
+
+// Custom Geometry - using 3 triangles each. No normals currently.
+fn BirdGeometry() -> three.BufferGeometry {
+    let geometry = three.BufferGeometry.new()
+    let wingsSpan: f32 = 20
+    let vertices: Vec<f32> = [
+        // Body
+        0, 0, -20, 0, -8, 10, 0, 0, 30,
+        // Left Wing
+        0, 0, -15, -wingsSpan, 0, 5, 0, 0, 15,
+        // Right Wing
+        0, 0, 15, wingsSpan, 0, 5, 0, 0, -15
+    ]
+    geometry.setAttribute("position", three.BufferAttribute.new(move vertices, 3))
+    geometry.scale(0.2, 0.2, 0.2)
+    geometry
+}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    computeVelocity: tsl.Node, computePosition: tsl.Node, last: f64
+    now: tsl.Node, deltaTime: tsl.Node, rayOrigin: tsl.Node, rayDirection: tsl.Node
+    raycaster: three.Raycaster, pointer: three.Vector2
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let last = three.time()
+    let BIRDS: u32 = 8192
+    let SPEED_LIMIT = 9.0
+    let BOUNDS = 800.0
+    let BOUNDS_HALF = BOUNDS / 2
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 1, 5000)
+    camera.position.z = 1000
+
+    let scene = three.Scene.new()
+    scene.fog = three.Fog.new(0xffffff, 700, 3000)
+
+    // Pointer
+
+    let pointer = three.Vector2.new()
+    let raycaster = three.Raycaster.new()
+
+    // Sky
+
+    let geometry = three.IcosahedronGeometry.new(1, 6)
+    let material = three.MeshBasicNodeMaterial.new(.{
+        // Use vertex positions to create atmosphere colors
+        colorNode: tsl.varying(
+            tsl.vec4(
+                tsl.sub(0.25, tsl.positionLocal.y),
+                tsl.sub(-0.25, tsl.positionLocal.y),
+                tsl.add(1.5, tsl.positionLocal.y),
+                1.0
+           )
+       ),
+        side: three.BackSide
+    })
+
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.rotation.z = 0.75
+    mesh.scale.setScalar(1200)
+    scene.add(mesh)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true, forceWebGL: false, requiredLimits: .{ maxStorageBuffersInVertexStage: 3 } })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+    let controls = three.OrbitControls.new(camera)
+    controls.connect(renderer.domElement)
+
+    // Initialize position, velocity, and phase values
+    let positionArray = Vec.filled<f32>(BIRDS.to_u64() * 3, 0.0f32)
+    let velocityArray = Vec.filled<f32>(BIRDS.to_u64() * 3, 0.0f32)
+    let phaseArray = Vec.filled<f32>(BIRDS.to_u64(), 0.0f32)
+
+    for i: u64 in 0..BIRDS.to_u64() {
+        let posX = three.MathUtils.randFloat(0, 1) * BOUNDS - BOUNDS_HALF
+        let posY = three.MathUtils.randFloat(0, 1) * BOUNDS - BOUNDS_HALF
+        let posZ = three.MathUtils.randFloat(0, 1) * BOUNDS - BOUNDS_HALF
+
+        positionArray[i * 3 + 0] = posX.to_f32()
+        positionArray[i * 3 + 1] = posY.to_f32()
+        positionArray[i * 3 + 2] = posZ.to_f32()
+
+        let velX = three.MathUtils.randFloat(0, 1) - 0.5
+        let velY = three.MathUtils.randFloat(0, 1) - 0.5
+        let velZ = three.MathUtils.randFloat(0, 1) - 0.5
+
+        velocityArray[i * 3 + 0] = (velX * 10).to_f32()
+        velocityArray[i * 3 + 1] = (velY * 10).to_f32()
+        velocityArray[i * 3 + 2] = (velZ * 10).to_f32()
+        phaseArray[i] = 1
+    }
+
+    // Labels applied to storage nodes and uniform nodes are reflected within the shader output,
+    // and are useful for debugging purposes.
+
+    let positionStorage = tsl.instancedArray(positionArray, "vec3").setName("positionStorage")
+    let velocityStorage = tsl.instancedArray(velocityArray, "vec3").setName("velocityStorage")
+    let phaseStorage = tsl.instancedArray(phaseArray, "float").setName("phaseStorage")
+
+    // The Pixel Buffer Object (PBO) is required to get the GPU computed data in the WebGL2 fallback.
+
+    positionStorage.setPBO(true)
+    velocityStorage.setPBO(true)
+    phaseStorage.setPBO(true)
+
+    // Define Uniforms. Uniforms only need to be defined once rather than per shader.
+
+    let separation = tsl.uniform(15.0).setName("separation")
+    let alignment = tsl.uniform(20.0).setName("alignment")
+    let cohesion = tsl.uniform(20.0).setName("cohesion")
+    let freedom = tsl.uniform(0.75).setName("freedom")
+    let now = tsl.uniform(0.0)
+    let deltaTime = tsl.uniform(0.0).setName("deltaTime")
+    let rayOrigin = tsl.uniform(three.Vector3.new()).setName("rayOrigin")
+    let rayDirection = tsl.uniform(three.Vector3.new()).setName("rayDirection")
+
+    // Create geometry
+
+    let birdGeometry = BirdGeometry()
+    let birdMaterial = three.NodeMaterial.new()
+
+    // Animate bird mesh within vertex shader, then apply position offset to vertices.
+
+    let birdVertexTSL = tsl.Fn({ _ =>
+
+        let position = tsl.positionLocal.toVar()
+        let newPhase = phaseStorage.element(tsl.instanceIndex).toVar()
+        let newVelocity = tsl.normalize(velocityStorage.element(tsl.instanceIndex)).toVar()
+
+        tsl.If(tsl.vertexIndex.equal(4).or(tsl.vertexIndex.equal(7))) { =>
+
+            // flap wings
+            position.y = tsl.sin(newPhase).mul(5.0)
+
+        }
+
+        let newPosition = tsl.modelWorldMatrix.mul(position)
+
+        newVelocity.z.mulAssign(-1.0)
+        let xz = tsl.length(newVelocity.xz)
+        let xyz = tsl.float(1.0)
+        let x = tsl.sqrt((newVelocity.y.mul(newVelocity.y)).oneMinus())
+
+        let cosry = newVelocity.x.div(xz).toVar()
+        let sinry = newVelocity.z.div(xz).toVar()
+
+        let cosrz = x.div(xyz)
+        let sinrz = newVelocity.y.div(xyz).toVar()
+
+        // Nodes must be negated with tsl.negate(). Using "-", their values will resolve to NaN.
+        let maty = tsl.mat3(
+            cosry, 0, tsl.negate(sinry),
+            0, 1, 0,
+            sinry, 0, cosry
+       )
+
+        let matz = tsl.mat3(
+            cosrz, sinrz, 0,
+            tsl.negate(sinrz), cosrz, 0,
+            0, 0, 1
+       )
+
+        let finalVert = maty.mul(matz).mul(newPosition)
+        finalVert.addAssign(positionStorage.element(tsl.instanceIndex))
+
+        tsl.cameraProjectionMatrix.mul(tsl.cameraViewMatrix).mul(finalVert)
+
+    })
+
+    birdMaterial.vertexNode = birdVertexTSL.call()
+    birdMaterial.side = three.DoubleSide
+
+    let birdMesh = three.InstancedMesh.new(birdGeometry, birdMaterial, BIRDS)
+    birdMesh.rotation.y = std.f64.PI / 2
+    birdMesh.matrixAutoUpdate = false
+    birdMesh.frustumCulled = false
+    birdMesh.updateMatrix()
+
+    // Define GPU Compute shaders.
+    // Shaders are computationally identical to their GLSL counterparts outside of texture destructuring.
+
+    let computeVelocity = tsl.Fn({ _ =>
+
+        // Define consts
+        let PI = tsl.float(3.141592653589793)
+        let PI_2 = PI.mul(2.0)
+        let limit = tsl.float(SPEED_LIMIT).toVar("limit")
+        let zoneRadius = separation.add(alignment).add(cohesion).toConst()
+        let separationThresh = separation.div(zoneRadius).toConst()
+        let alignmentThresh = (separation.add(alignment)).div(zoneRadius).toConst()
+        let zoneRadiusSq = zoneRadius.mul(zoneRadius).toConst()
+
+        // Cache current bird"s position and velocity outside the loop
+        let birdIndex = tsl.instanceIndex.toConst("birdIndex")
+        let position = positionStorage.element(birdIndex).toVar()
+        let velocity = velocityStorage.element(birdIndex).toVar()
+
+        // Add influence of pointer position to velocity using cached position
+        let directionToRay = rayOrigin.sub(position).toConst()
+        let projectionLength = tsl.dot(directionToRay, rayDirection).toConst()
+        let closestPoint = rayOrigin.sub(rayDirection.mul(projectionLength)).toConst()
+        let directionToClosestPoint = closestPoint.sub(position).toConst()
+        let distanceToClosestPoint = tsl.length(directionToClosestPoint).toConst()
+        let distanceToClosestPointSq = distanceToClosestPoint.mul(distanceToClosestPoint).toConst()
+
+        let rayRadius = tsl.float(150.0).toConst()
+        let rayRadiusSq = rayRadius.mul(rayRadius).toConst()
+
+        tsl.If(distanceToClosestPointSq.lessThan(rayRadiusSq)) { =>
+
+            let velocityAdjust = (distanceToClosestPointSq.div(rayRadiusSq).sub(1.0)).mul(deltaTime).mul(100.0)
+            velocity.addAssign(tsl.normalize(directionToClosestPoint).mul(velocityAdjust))
+            limit.addAssign(5.0)
+
+        }
+
+        // Attract flocks to center
+        let dirToCenter = position.toVar()
+        dirToCenter.y.mulAssign(2.5)
+        velocity.subAssign(tsl.normalize(dirToCenter).mul(deltaTime).mul(5.0))
+
+        tsl.Loop(tsl.LoopRange { start: tsl.uint(0), end: tsl.uint(BIRDS), type: "uint", condition: "<" }) { i =>
+
+            tsl.If(i.equal(birdIndex)) { =>
+
+                tsl.Continue()
+
+            }
+
+            // Cache bird"s position and velocity
+
+            let birdPosition = positionStorage.element(i)
+            let dirToBird = birdPosition.sub(position)
+            let distToBird = tsl.length(dirToBird)
+
+            tsl.If(distToBird.lessThan(0.0001)) { =>
+
+                tsl.Continue()
+
+            }
+
+            let distToBirdSq = distToBird.mul(distToBird)
+
+            // Don"t apply any changes to velocity if changes if the bird is outsize the zone"s radius.
+            tsl.If(distToBirdSq.greaterThan(zoneRadiusSq)) { =>
+
+                tsl.Continue()
+
+            }
+
+            // Determine which threshold the bird is flying within and adjust its velocity accordingly
+
+            let percent = distToBirdSq.div(zoneRadiusSq)
+
+            tsl.If(percent.lessThan(separationThresh)) { =>
+
+                // Separation -Move apart for comfort
+                let velocityAdjust = (separationThresh.div(percent).sub(1.0)).mul(deltaTime)
+                velocity.subAssign(tsl.normalize(dirToBird).mul(velocityAdjust))
+
+            }.ElseIf(percent.lessThan(alignmentThresh)) { =>
+
+                // Alignment -fly the same direction
+                let threshDelta = alignmentThresh.sub(separationThresh)
+                let adjustedPercent = (percent.sub(separationThresh)).div(threshDelta)
+                let birdVelocity = velocityStorage.element(i)
+
+                let cosRange = tsl.cos(adjustedPercent.mul(PI_2))
+                let cosRangeAdjust = tsl.float(0.5).sub(cosRange.mul(0.5)).add(0.5)
+                let velocityAdjust = cosRangeAdjust.mul(deltaTime)
+                velocity.addAssign(tsl.normalize(birdVelocity).mul(velocityAdjust))
+
+            }.Else { =>
+
+                // Attraction / Cohesion -move closer
+                let threshDelta = alignmentThresh.oneMinus()
+                let adjustedPercent = threshDelta.equal(0.0).select(1.0, (percent.sub(alignmentThresh)).div(threshDelta))
+
+                let cosRange = tsl.cos(adjustedPercent.mul(PI_2))
+                let adj1 = cosRange.mul(-0.5)
+                let adj2 = adj1.add(0.5)
+                let adj3 = tsl.float(0.5).sub(adj2)
+
+                let velocityAdjust = adj3.mul(deltaTime)
+                velocity.addAssign(tsl.normalize(dirToBird).mul(velocityAdjust))
+
+            }
+
+        }
+
+        tsl.If(tsl.length(velocity).greaterThan(limit)) { =>
+
+            velocity.assign(tsl.normalize(velocity).mul(limit))
+
+        }
+
+        // Write back the final velocity to storage
+        velocityStorage.element(birdIndex).assign(velocity)
+
+    }).call().compute(BIRDS).setName("Birds Velocity")
+
+    let computePosition = tsl.Fn({ _ =>
+        positionStorage.element(tsl.instanceIndex).addAssign(velocityStorage.element(tsl.instanceIndex).mul(deltaTime).mul(15.0))
+
+        let velocity = velocityStorage.element(tsl.instanceIndex)
+        let phase = phaseStorage.element(tsl.instanceIndex)
+
+        let modValue = phase.add(deltaTime).add(tsl.length(velocity.xz).mul(deltaTime).mul(3.0)).add(tsl.max(velocity.y, 0.0).mul(deltaTime).mul(6.0))
+        phaseStorage.element(tsl.instanceIndex).assign(modValue.mod(62.83))
+
+    }).call().compute(BIRDS).setName("Birds Position")
+
+    scene.add(birdMesh)
+
+    App { camera, scene, renderer, controls, computeVelocity, computePosition, last, now, deltaTime, rayOrigin, rayDirection, raycaster, pointer }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let now = three.time()
+    let deltaTime = (now - app.last) / 1000
+    if deltaTime > 1 { deltaTime = 1 } // safety cap on large deltas
+    app.last = now
+
+    app.raycaster.setFromCamera(app.pointer, app.camera)
+    app.now.value = now
+    app.deltaTime.value = deltaTime
+    app.rayOrigin.value = app.raycaster.ray.origin
+    app.rayDirection.value = app.raycaster.ray.direction
+
+    app.renderer.compute(app.computeVelocity)
+    app.renderer.compute(app.computePosition)
+    app.renderer.render(app.scene, app.camera)
+
+    // Move pointer away so we only affect birds when moving the mouse
+    app.pointer.y = 10
+}
