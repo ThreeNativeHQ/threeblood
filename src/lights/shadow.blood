@@ -5,15 +5,14 @@ namespace three
 // 9 radius, 10 blurSamples, 11 mapSize, 13 mapType, 14 autoUpdate, 15 needsUpdate, 16 focus, 17 aspect, 18 cascade node,
 // 19 matrix, 35 the clip matrix of the frustum, 51 has a frustum, 52 two cascades of a sun.
 // Free records are linked from std.web.root(7).
-priv const SHADOW_WORDS: u64 = 136
+// Words 136 to 138: filterNode, biasNode, and the place of the light in the light list of the render.
+priv const SHADOW_WORDS: u64 = 139
 // Words of a cascade: 0 camera, 2 matrix, 18 clip matrix, 34 begin, end and fade start, 38 viewport.
 priv const SUN_CASCADE: u64 = 52
 priv const SUN_WORDS: u64 = 42
 
 @derive(Copy, Eq) pub struct LightShadow { priv at: u64, priv generation: u64 }
 
-// Cascaded shadow maps with custom splits. breaks holds each far edge as a fraction of maxFar.
-pub struct CSMShadowNode { breaks: Vec<f64>, maxFar: f64 = 100000.0, lightMargin: f64 = 200.0 }
 
 // The kind of shadow of a kind of light is the kind of the light.
 priv fn shadowKind(kind: u32) -> Option<u32> {
@@ -71,7 +70,10 @@ pub fn LightShadow.dispose(shadow: LightShadow) {
     let at = shadow.place()
     if get64(at+8) != 0 { put64(at+8, 2); return }
     shadow.dropCamera()
-    shadow.setShadowNode(.None)
+    // Without a garbage collector, the cascades end with their shadow.
+    if shadow.shadowNode() is .Some(node) { shadow.setShadowNode(.None); node.end() }
+    shadow.holdNode(136, tsl.NONE)
+    shadow.holdNode(137, tsl.NONE)
     if shadow.kind() == L_SUN { for i: u32 in 0..2 { shadow.getCamera(i).dispose() } }
     put64(at, shadow.generation+1)
     put64(at+8, std.web.root(7))
@@ -133,14 +135,12 @@ pub fn MapSizeRef.setScalar(v: MapSizeRef, scalar: f64) -> MapSizeRef { v.set(sc
 pub fn MapSizeRef.get(v: MapSizeRef) -> Vector2 { Vector2 { x: v.x(), y: v.y() } }
 pub fn MapSizeRef.put(v: MapSizeRef, value: Vector2) { let _ = v.set(value.x, value.y) }
 
-priv fn shadowNodeAt(at: u64) -> std.web.Ref<CSMShadowNode> { std.web.Ref.from_id<CSMShadowNode>(get64(at+144)) }
 pub fn LightShadow.shadowNode(shadow: LightShadow) -> Option<CSMShadowNode> {
-    if get64(shadow.place()+144) == 0 { .None } else { .Some(shadowNodeAt(shadow.at).edit { node => node.clone() }) }
+    let id = get64(shadow.place()+144)
+    if id == 0 { .None } else { .Some(CSMShadowNode { id }) }
 }
 pub fn LightShadow.setShadowNode(shadow: LightShadow, shadowNode: Option<CSMShadowNode>) {
-    let at = shadow.place()
-    if get64(at+144) != 0 { shadowNodeAt(at).free() }
-    put64(at+144, if shadowNode is .Some(node) { std.web.Ref.new(node.clone()).id() } else { 0u64 })
+    put64(shadow.place()+144, if shadowNode is .Some(node) { node.id } else { 0u64 })
 }
 
 // ---------- viewports and matrices ----------
@@ -313,6 +313,7 @@ pub fn LightShadow.copyFrom(shadow: LightShadow, source: LightShadow) -> LightSh
     std.web.store<Object3D>(to+24, camera)
     put64(to+40, 1)
     for i: u64 in 6..16 { put64(to+i*8, get64(from+i*8)) }
+    for word: u64 in 136..138 { shadow.holdNode(word, source.heldNode(word)) }
     if shadow.isSpotLightShadow() && source.isSpotLightShadow() { for i: u64 in 16..18 { put64(to+i*8, get64(from+i*8)) } }
     shadow
 }

@@ -33,6 +33,8 @@ priv const V_POINTS: u64 = 1 << 26
 priv const V_SPRITE: u64 = 1 << 27
 priv const V_WIDE: u64 = 1 << 28
 priv const V_DASH: u64 = 1 << 29
+// A mesh with a SpriteNodeMaterial: a sprite without a center, and its row keeps the third column.
+priv const V_SPRITE_MESH: u64 = V_SPRITE | V_DASH
 priv const V_NO_ATTEN: u64 = 1 << 30
 priv const V_VERTEX_COLOR: u64 = 1 << 31
 priv const V_FOG: u64 = 1 << 32
@@ -197,7 +199,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
     let wv = if key & V_WIDE != 0 { wideVertexValue(n, key) } else { WideVertex { clip: tsl.NONE, start: tsl.NONE, finish: tsl.NONE, worldPos: tsl.NONE, lineDistance: tsl.NONE, uv: tsl.NONE } }
     let result = if key & V_WIDE != 0 {
         tsl.Fn({ _ => wideFragmentBody(n, key, wv, color, alpha) }).call()
-    } else if key & V_DASH != 0 {
+    } else if key & (V_DASH | V_SPRITE) == V_DASH {
         tsl.Fn({ _ =>
             let d = tsl.varying(tsl.attribute("lineDistance", "float").mul(n.lineScale)).add(n.dashOffset)
             tsl.Discard(d.mod(n.dashSize.add(n.gapSize)).greaterThan(n.dashSize))
@@ -264,7 +266,9 @@ fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0) -> u
         let mine = own.replaces(nodes)
         let sky = c.skyInput(own, key)
         let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes, sky) } else { shaderFor(mine, key, c.planes, surface, sky) }
-        let pipe = c.openPipe(key, c.outputs(nodes, key, shader, surface, mrt), own, surface)
+        let made = c.outputs(nodes, key, shader, surface, mrt)
+        if outputPlace(key) == 0 && key & V_DEPTH == 0 && own.multiplies(key, surface) { made.fragment = scene.premultiplyAlpha(tsl.Fn({ _ => made.fragment.toVar() }).call()) }
+        let pipe = c.openPipe(key, made, own, surface)
         tsl.restoreRows(swapped)
         pipe.look = look
         c.pipes.push(move pipe)
@@ -400,7 +404,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         let cull = if key & (V_LINE_STRIP | V_LINE_LIST | V_POINTS | V_SPRITE | V_WIDE) != 0 { "none" } else { gpu.cullMode(look.side) }
         let place = outputPlace(key)
         let colors: Vec<gpu.ColorTargetState> = []
-        if place == 0 { colors.push(gpu.ColorTargetState { format: canvasFormat(key), blend: blend.clone(), writeMask: mask }) }
+        if place == 0 { colors.push(gpu.ColorTargetState { format: canvasFormat(key), blend: if look.multiplies(key, surface) { gpu.blending(look.blending, true) } else { blend.clone() }, writeMask: mask }) }
         else {
             let o = c.outputs[place-1].clone()
             for i: u64 in 0..o.colors.len() {

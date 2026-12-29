@@ -79,6 +79,8 @@ priv struct PassData {
     overrideMaterial: Option<Material> = .None, transparent: bool = true, opaque: bool = true, mrt: Option<MRTNode> = .None, contextNode: Option<tsl.Node> = .None
     autoClear: [bool; 4], layers: Option<u32> = .None, scale: f64 = 1.0, name: str = ""
     viewport: Option<Vector4> = .None, scissor: Option<Vector4> = .None, outline: Option<ToonOutline> = .None
+    // What r188 reads from a Lighting here: its `enabled`.
+    lighting: Option<bool> = .None
 }
 // r188 ToonOutlinePassNode.js: the nodes of the outlines, their material, and a copy for each material that moves its vertices.
 // ponytail: a copy lives as long as the pass, also when the app disposes its material.
@@ -149,7 +151,7 @@ pub fn PassNode.new(scope: str, scene: Object3D, camera: Object3D, options: Pass
     target.texture().setName("output")
     let textures: Vec<PassTexture> = [PassTexture { name: "output", now: target.texture() }]
     if target.depthBuffer() {
-        let depth = o.depthTexture ?? (DepthTexture.new(1, 1) catch { _ => Texture.new() })
+        let depth = o.depthTexture ?? DepthTexture.new(1, 1)
         if o.depthTexture is .None && o.stencilBuffer {
             depth.setFormat(DepthStencilFormat)
             depth.setType(UnsignedInt248Type)
@@ -194,6 +196,9 @@ pub fn PassNode.setName(p: PassNode, name: str) { passData(p).edit { d => d.name
 pub fn PassNode.setMRT(p: PassNode, mrt: Option<MRTNode>) -> PassNode { passData(p).edit { d => d.mrt = mrt }; p }
 pub fn PassNode.contextNode(p: PassNode) -> Option<tsl.Node> { passData(p).edit { d => d.contextNode } }
 pub fn PassNode.setContextNode(p: PassNode, contextNode: Option<tsl.Node>) { passData(p).edit { d => d.contextNode = contextNode } }
+// The lighting of the pass, or that of the renderer without one.
+pub fn PassNode.lighting(p: PassNode) -> Option<Lighting> { if (passData(p).edit { d => d.lighting }) is .Some(enabled) { .Some(Lighting { enabled }) } else { Option.None } }
+pub fn PassNode.setLighting(p: PassNode, lighting: Option<Lighting>) { let value: Option<bool> = if lighting is .Some(l) { .Some(l.enabled) } else { .None }; passData(p).edit { d => d.lighting = value } }
 pub fn PassNode.getMRT(p: PassNode) -> Option<MRTNode> { passData(p).edit { d => d.mrt } }
 pub fn PassNode.setLayers(p: PassNode, layers: Layers) -> PassNode { passData(p).edit { d => d.layers = .Some(layers.mask) }; p }
 pub fn PassNode.getLayers(p: PassNode) -> Option<Layers> { if (passData(p).edit { d => d.layers }) is .Some(mask) { .Some(Layers { mask }) } else { Option.None } }
@@ -260,6 +265,8 @@ pub fn PassNode.getTextureNode(p: PassNode, name: str = "output") -> tsl.Node {
     passData(p).edit { d => d.textures[at].node = made.0; d.textures[at].place = made.1+1 }
     made.0
 }
+// tsl.passTexture(pass, texture).
+fn passTextureNode(p: PassNode, texture: Texture) -> tsl.Node { feedSlot(passData(p).edit { d => d.feed }, texture).0 }
 pub fn PassNode.getPreviousTextureNode(p: PassNode, name: str = "output") -> tsl.Node {
     let at = p.placeOf(name)
     let known = passData(p).edit { d => d.textures[at].beforeNode }
@@ -336,6 +343,8 @@ priv fn updatePass(mut r: WebGPURenderer, id: u64, setup: bool) {
     r.transparent = p.transparent()
     r.opaque = p.opaque()
     r.passContext = p.contextNode() ?? tsl.NONE
+    let lit = r.lighting.enabled
+    if (passData(p).edit { d => d.lighting }) is .Some(enabled) { r.lighting.enabled = enabled }
     if (passData(p).edit { d => d.outline is .Some(_) }) {
         drawOutlines(mut r, p, scene, camera)
         // The outlines have the background and the clear values, so the scene keeps the picture.
@@ -348,6 +357,7 @@ priv fn updatePass(mut r: WebGPURenderer, id: u64, setup: bool) {
         if holds { put64(at+24, kind); std.web.store<tsl.Node>(at+184, node) }
     } else { r.render(scene, camera) }
     if holds { if over is .Some(_) { scene.setOverrideMaterial(before) } }
+    r.lighting.enabled = lit
     r.putState(state)
     camera.layers().setMask(mask)
 }

@@ -104,6 +104,9 @@ pub struct Graph {
     samples: Vec<(Node, FnNode)> = []
     // The nodes of context(), see ../../tsl/context.blood.
     contexts: Vec<ContextData> = []
+    // LightShadow.filterNode and biasNode of all lights, and the context that has them. See three.shadowKey().
+    shadowNodes: Vec<(Node, Node)> = []
+    shadowContext: Node = NONE
     // Nodes that stand for an object: an MRTNode or a LightsNode of a material. Then all LightsNodes.
     stands: Vec<(Node, u64)> = []
     light_lists: Vec<u64> = []
@@ -277,13 +280,22 @@ impl IntoNode for bool {
     fn node(v: bool) -> Node { constant(scalar(BOOL, if v { 1.0 } else { 0.0 })) }
     fn value(v: bool) -> Value { scalar(BOOL, if v { 1.0 } else { 0.0 }) }
 }
-// A type name stands for its zero, as in uniform("vec3").
+// A type name stands for its zero, as in uniform("vec3"). Other text is a CSS color.
 impl IntoNode for str {
     fn node(v: str) -> Node {
-        let type = type_from_name(v)
-        if type == 0 { edit { g => g.fail("TSL: \"$v\" is not a type") } } else { constant(Value { type }) }
+        let known = v.value()
+        if known.type == 0 { edit { g => g.fail("TSL: \"$v\" is not a type or a color") } } else { constant(known) }
     }
-    fn value(v: str) -> Value { Value { type: type_from_name(v) } }
+    fn value(v: str) -> Value {
+        let type = type_from_name(v)
+        if type != 0 { return Value { type } }
+        // color("#ffa575"): setStyle keeps the old color when it cannot read the text, so two different old colors tell.
+        let a = three.Color { r: 0.0, g: 0.0, b: 0.0 }
+        let b = three.Color {}
+        let _ = a.setStyle(v)
+        let _ = b.setStyle(v)
+        if a.r == b.r && a.g == b.g && a.b == b.b { triple(VEC3, a.r, a.g, a.b) } else { Value {} }
+    }
 }
 // A function without a result.
 impl IntoNode for () {

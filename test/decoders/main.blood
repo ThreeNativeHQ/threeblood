@@ -1,0 +1,404 @@
+// The Blood side of test/decoders.mjs: KTX2Loader and DRACOLoader decode files in Blood and hand the
+// resulting texture or geometry back as numbers and bytes, for comparison with the r188 decoders.
+namespace decoders_test
+
+// A free word of the runtime thread block for the callback results of this test.
+priv const RESULT_WORD: u64 = 58
+
+priv struct TestResult {
+    texture: Option<three.Texture> = .None
+    geometry: Option<three.BufferGeometry> = .None
+    errors: Vec<str> = Vec.new()
+}
+
+priv fn resultCell() -> std.web.Ref<TestResult> {
+    let at = std.web.spareWord(RESULT_WORD)
+    if at != 0 { return std.web.Ref.from_id<TestResult>(at) }
+    let cell = std.web.Ref.new(TestResult {})
+    std.web.setSpareWord(RESULT_WORD, cell.id())
+    cell
+}
+priv fn onTexture(t: three.Texture) { resultCell().edit { r => r.texture = .Some(t) } }
+priv fn onGeometry(g: three.BufferGeometry) { resultCell().edit { r => r.geometry = .Some(g) } }
+priv fn onError(message: str) { resultCell().edit { r => r.errors.push(message.clone()) } }
+
+priv fn f(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+priv fn colorSpaceId(space: str) -> f64 {
+    if space == three.SRGBColorSpace { return 1.0 }
+    if space == three.LinearSRGBColorSpace { return 2.0 }
+    if space == "display-p3" { return 3.0 }
+    if space == "display-p3-linear" { return 4.0 }
+    0.0
+}
+
+// Copies data into the byte buffer and returns the new cursor.
+priv fn writeBytes(mut bytes: [u8], at: u64, data: [u8]) -> u64 {
+    let n = std.num.min(bytes.len() - at, data.len())
+    for i: u64 in 0..n { bytes[at + i] = data[i] }
+    at + n
+}
+priv fn writeText(mut bytes: [u8], at: u64, text: str) -> u64 {
+    let n = std.num.min(bytes.len() - at, text.len)
+    for i: u64 in 0..n { bytes[at + i] = std.text.byte(text, i) }
+    at + n
+}
+
+priv fn errorText(error: three.LoadError) -> str {
+    match error { .Failed { message } => message.clone() }
+}
+
+// The settings and texel bytes of a decoded texture. out[0] is 1 when a texture is here, -1 for an
+// error (text in bytes) and 0 when the call itself failed (text in bytes).
+// Fields from out[1]: isTexture, isCompressedTexture, isCompressedCubeTexture, isCompressedArrayTexture,
+// isDataTexture, isData3DTexture, isCubeTexture, format, type, minFilter, magFilter, mapping, wrapS,
+// wrapT, generateMipmaps, flipY, normalized, premultiplyAlpha, colorSpace, image width, height, depth,
+// image byte length, mip count, version, then for each mip: width, height, byte length.
+// The texel bytes follow in bytes: image data, then each mip in order.
+@export("ktx2")
+pub fn ktx2(file: [u8], mut out: [f64], mut bytes: [u8]) -> u32 {
+    let result = resultCell()
+    result.edit { r => { r.texture = .None; r.geometry = .None; r.errors.clear() } }
+    let loader = three.KTX2Loader.new()
+    let renderer = three.WebGPURenderer.new()
+    three.KTX2Loader.detectSupport(loader, renderer)
+    let call = try three.KTX2Loader.parse(loader, file, .Some(onTexture), .Some(onError))
+    let failed = match call {
+        .Ok(_) => false,
+        .Err(error) => { out[0] = 0.0; let text = errorText(error); out[1] = text.len.to_f64(); let _ = writeText(mut bytes, 0u64, text); true }
+    }
+    if failed { return 2u32 }
+    let errors = result.edit { r => r.errors.len() }
+    if errors > 0u64 {
+        out[0] = -1.0
+        let text = result.edit { r => r.errors[0u64].clone() }
+        out[1] = text.len.to_f64()
+        writeText(mut bytes, 0u64, text)
+        return 2u32
+    }
+    let t = result.edit { r => r.texture } ?? three.Texture.new()
+    out[0] = 1.0
+    out[1] = f(t.isTexture())
+    out[2] = f(three.CompressedTexture.isCompressedTexture(t))
+    out[3] = f(three.CompressedCubeTexture.isCompressedCubeTexture(t))
+    out[4] = f(three.CompressedArrayTexture.isCompressedArrayTexture(t))
+    out[5] = f(three.DataTexture.isDataTexture(t))
+    out[6] = f(three.Data3DTexture.isData3DTexture(t))
+    out[7] = f(t.isCubeTexture())
+    out[8] = t.format().to_f64()
+    out[9] = t.type().to_f64()
+    out[10] = t.minFilter().to_f64()
+    out[11] = t.magFilter().to_f64()
+    out[12] = t.mapping().to_f64()
+    out[13] = t.wrapS().to_f64()
+    out[14] = t.wrapT().to_f64()
+    out[15] = f(t.generateMipmaps())
+    out[16] = f(t.flipY())
+    out[17] = f(t.normalized())
+    out[18] = f(t.premultiplyAlpha())
+    out[19] = colorSpaceId(t.colorSpace())
+    let img = t.image()
+    out[20] = img.width().to_f64()
+    out[21] = img.height().to_f64()
+    out[22] = img.depth().to_f64()
+    let base = three.Image.data(img)
+    out[23] = base.len().to_f64()
+    let mips = t.mipmaps()
+    out[24] = mips.len().to_f64()
+    out[25] = t.version().to_f64()
+    let at = writeBytes(mut bytes, 0u64, base.view_of())
+    for i: u64 in 0..mips.len() {
+        let m = mips[i]
+        out[26u64 + i * 3u64] = m.width.to_f64()
+        out[27u64 + i * 3u64] = m.height.to_f64()
+        let data = three.Image.data(m.data)
+        out[28u64 + i * 3u64] = data.len().to_f64()
+        at = writeBytes(mut bytes, at, data.view_of())
+    }
+    (26u64 + mips.len() * 3u64).to_u32()
+}
+
+// A parse without detectSupport is an error of the call in Blood: out[0] is the text length and bytes.
+@export("ktx2NoInit")
+pub fn ktx2NoInit(file: [u8], mut out: [f64], mut bytes: [u8]) -> u32 {
+    let loader = three.KTX2Loader.new()
+    let call = try three.KTX2Loader.parse(loader, file)
+    match call {
+        .Ok(_) => { out[0] = 0.0 }
+        .Err(error) => {
+            let text = errorText(error)
+            out[0] = text.len.to_f64()
+            writeText(mut bytes, 0u64, text)
+        }
+    }
+    1u32
+}
+
+// The state of a KTX2Loader after the setters. out[0] isKTX2Loader, out[1] chaining, out[2] path length,
+// out[3..3+len] path bytes, then at = 3 + len: workerLimit default, workerLimit after set,
+// workerConfig was None, workerConfig set after detectSupport, the seven flags in struct order,
+// still set after detectSupportAsync, still set after dispose, transcoderPath kept, fields empty,
+// not a KTX2Loader loader kind for the other loader classes.
+@export("ktx2Config")
+pub fn ktx2Config(mut out: [f64]) -> u32 {
+    let loader = three.KTX2Loader.new()
+    let renderer = three.WebGPURenderer.new()
+    out[0] = f(three.KTX2Loader.isKTX2Loader(loader))
+    let chained = three.KTX2Loader.setTranscoderPath(loader, "libs/basis/")
+    out[1] = f(chained.index == loader.index)
+    let path = three.KTX2Loader.transcoderPath(loader)
+    out[2] = path.len.to_f64()
+    for i: u64 in 0..path.len { out[3u64 + i] = std.text.byte(path, i).to_f64() }
+    let at = 3u64 + path.len
+    out[at] = three.KTX2Loader.workerLimit(loader)
+    three.KTX2Loader.setWorkerLimit(loader, 2.0)
+    out[at + 1u64] = three.KTX2Loader.workerLimit(loader)
+    out[at + 2u64] = f(three.KTX2Loader.workerConfig(loader) is .None)
+    three.KTX2Loader.detectSupport(loader, renderer)
+    let config = three.KTX2Loader.workerConfig(loader) ?? three.KTX2LoaderWorkerConfig {}
+    out[at + 3u64] = 1.0
+    out[at + 4u64] = f(config.astcSupported)
+    out[at + 5u64] = f(config.astcHDRSupported)
+    out[at + 6u64] = f(config.etc1Supported)
+    out[at + 7u64] = f(config.etc2Supported)
+    out[at + 8u64] = f(config.dxtSupported)
+    out[at + 9u64] = f(config.bptcSupported)
+    out[at + 10u64] = f(config.pvrtcSupported)
+    three.KTX2Loader.detectSupportAsync(loader, renderer)
+    out[at + 11u64] = f(three.KTX2Loader.workerConfig(loader) is .Some(_))
+    three.KTX2Loader.init(loader)
+    three.KTX2Loader.dispose(loader)
+    out[at + 12u64] = f(three.KTX2Loader.workerConfig(loader) is .Some(_))
+    out[at + 13u64] = f(three.KTX2Loader.transcoderPath(loader) == "libs/basis/")
+    out[at + 14u64] = f(three.KTX2Loader.transcoderBinary(loader) == 0u64)
+    out[at + 15u64] = f(!three.KTX2Loader.transcoderPending(loader))
+    out[at + 16u64] = f(three.KTX2Loader.workerPool(loader) == 0u32)
+    out[at + 17u64] = f(three.KTX2Loader.workerSourceURL(loader).len == 0u64)
+    out[at + 18u64] = f(three.KTX2Loader.isKTX2Loader(three.CompressedTextureLoader.new()))
+    out[at + 19u64] = f(three.KTX2Loader.isKTX2Loader(three.DRACOLoader.new()))
+    (at + 20u64).to_u32()
+}
+
+// The DRACOLoader state after the r188 setters. out[0] is a loader, out[1] is not a KTX2Loader,
+// out[2] setDecoderPath chaining, out[3..5] lengths of js, wasm, dep_js, then their bytes in bytes,
+// out[6] setDecoderConfig chaining, out[7] kind length, kind bytes, out[8] workerLimit default,
+// out[9] setWorkerLimit chaining, out[10] workerLimit set, out[11] preload chaining, out[12] dispose
+// chaining, out[13] decoderPath kept, out[14] workerLimit kept, out[15] DRACO_GLTF_CONFIG paths.
+@export("dracoConfig")
+pub fn dracoConfig(mut out: [f64], mut bytes: [u8]) -> u32 {
+    let loader = three.DRACOLoader.new()
+    out[0] = f(loader.index != 0u32)
+    out[1] = f(!three.KTX2Loader.isKTX2Loader(loader))
+    let chained = three.DRACOLoader.setDecoderPath(loader, "libs/draco/")
+    out[2] = f(chained.index == loader.index)
+    let paths = three.DRACOLoader.decoderPaths(loader)
+    out[3] = paths.js.len.to_f64()
+    out[4] = paths.wasm.len.to_f64()
+    out[5] = paths.dep_js.len.to_f64()
+    let at = writeBytes(mut bytes, 0u64, paths.js)
+    at = writeBytes(mut bytes, at, paths.wasm)
+    at = writeBytes(mut bytes, at, paths.dep_js)
+    let configured = three.DRACOLoader.setDecoderConfig(loader, three.DRACODecoderConfig { kind: "wasm" })
+    out[6] = f(configured.index == loader.index)
+    let kind = three.DRACOLoader.decoderConfig(loader).kind
+    out[7] = kind.len.to_f64()
+    at = writeBytes(mut bytes, at, kind)
+    out[8] = three.DRACOLoader.workerLimit(loader)
+    let limited = three.DRACOLoader.setWorkerLimit(loader, 2.0)
+    out[9] = f(limited.index == loader.index)
+    out[10] = three.DRACOLoader.workerLimit(loader)
+    out[11] = f(three.DRACOLoader.preload(loader).index == loader.index)
+    out[12] = f(three.DRACOLoader.dispose(loader).index == loader.index)
+    out[13] = f(three.DRACOLoader.decoderPaths(loader).js == "libs/draco/draco_wasm_wrapper.js")
+    out[14] = f(three.DRACOLoader.workerLimit(loader) == 2.0)
+    out[15] = f(three.DRACO_GLTF_CONFIG.js == "examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js")
+    out[16] = f(three.DRACO_GLTF_CONFIG.wasm == "examples/jsm/libs/draco/gltf/draco_decoder.wasm")
+    out[17] = f(three.DRACO_GLTF_CONFIG.dep_js.len == 0u64)
+    18u32
+}
+
+// The geometry of a Draco file: out[0] = 1 for a geometry, -1 for an error (text in bytes).
+// Then index count (0 when no index), attribute count, and for each attribute: name length, name
+// bytes as numbers, itemSize, count, normalized (0/1), the values; then the index values.
+// Array values are written as f64 in the order of TypedArray.get, exact for f32, u32, i32, u16, i16, u8, i8.
+priv fn arrayKind(attribute: three.BufferAttribute) -> f64 {
+    let name = three.TypedArray.typeName(attribute.array())
+    if name == "Float32Array" { return 0.0 }
+    if name == "Uint8Array" { return 1.0 }
+    if name == "Uint16Array" { return 2.0 }
+    if name == "Uint32Array" { return 3.0 }
+    if name == "Int8Array" { return 4.0 }
+    if name == "Int16Array" { return 5.0 }
+    if name == "Int32Array" { return 6.0 }
+    7.0
+}
+
+priv fn writeGeometry(g: three.BufferGeometry, mut out: [f64], mut bytes: [u8]) -> u32 {
+    let _ = bytes
+    let limit = out.len
+    if limit < 3u64 { return 1u32 }
+    out[0] = 1.0
+    let cursor: u64 = 1
+    let index = g.index()
+    if index is .Some(indices) {
+        out[cursor] = indices.count()
+        out[cursor + 1u64] = arrayKind(indices)
+    } else {
+        out[cursor] = 0.0
+        out[cursor + 1u64] = 0.0
+    }
+    cursor += 2u64
+    let attrs = g.attributes()
+    let names = attrs.keys()
+    if cursor >= limit { return cursor.to_u32() }
+    out[cursor] = names.len().to_f64()
+    cursor += 1u64
+    for i: u64 in 0..names.len() {
+        if cursor + 5u64 >= limit { return cursor.to_u32() }
+        let name = names[i]
+        out[cursor] = name.len.to_f64()
+        cursor += 1u64
+        for j: u64 in 0..name.len {
+            if cursor >= limit { return cursor.to_u32() }
+            out[cursor] = std.text.byte(name, j).to_f64()
+            cursor += 1u64
+        }
+        let attribute = match attrs.get(name) { .Some(a) => a, .None => three.BufferAttribute.new(Vec.new<f32>(), 1.0) }
+        if cursor + 4u64 >= limit { return cursor.to_u32() }
+        out[cursor] = attribute.itemSize()
+        out[cursor + 1u64] = attribute.count()
+        out[cursor + 2u64] = f(attribute.normalized())
+        out[cursor + 3u64] = arrayKind(attribute)
+        cursor += 4u64
+        let array = attribute.array()
+        let n = three.TypedArray.len(array)
+        if cursor >= limit { return cursor.to_u32() }
+        out[cursor] = n.to_f64()
+        cursor += 1u64
+        let take = std.num.min(n, limit - cursor)
+        for j: u64 in 0..take {
+            out[cursor] = three.TypedArray.get(array, j.to_f64())
+            cursor += 1u64
+        }
+        if take < n { return cursor.to_u32() }
+    }
+    if index is .Some(indices) {
+        let array = indices.array()
+        let n = three.TypedArray.len(array)
+        let take = std.num.min(n, limit - cursor)
+        for j: u64 in 0..take {
+            out[cursor] = three.TypedArray.get(array, j.to_f64())
+            cursor += 1u64
+        }
+    }
+    cursor.to_u32()
+}
+
+@export("draco")
+pub fn draco(file: [u8], mut out: [f64], mut bytes: [u8]) -> u32 {
+    let result = resultCell()
+    result.edit { r => { r.texture = .None; r.geometry = .None; r.errors.clear() } }
+    let loader = three.DRACOLoader.new()
+    three.DRACOLoader.parse(loader, file, .Some(onGeometry), .Some(onError))
+    let errors = result.edit { r => r.errors.len() }
+    if errors > 0u64 {
+        out[0] = -1.0
+        let text = result.edit { r => r.errors[0u64].clone() }
+        out[1] = text.len.to_f64()
+        writeText(mut bytes, 0u64, text)
+        return 2u32
+    }
+    let held = result.edit { r => r.geometry }
+    if held is .None {
+        out[0] = -2.0
+        return 1u32
+    }
+    let g = match held { .Some(geometry) => geometry, .None => three.BufferGeometry.new() }
+    writeGeometry(g, mut out, mut bytes)
+}
+
+// The glTF hook of DRACOLoader: unique ids in bitstream order, color as the accessor component type
+// (5121 u8 or 5126 f32), and the color space of vertex colors (1 sRGB, 2 linear-srgb). A missing
+// id asks for an attribute that is not in the file.
+@export("dracoGltf")
+pub fn dracoGltf(file: [u8], colorType: u32, colorSpace: u32, mut out: [f64], mut bytes: [u8]) -> u32 {
+    let attrs = Vec.with_capacity<three.DRACOAttribute>(5u64)
+    attrs.push(three.DRACOAttribute { name: "position", id: .Some(0u64), componentType: 5126u32 })
+    attrs.push(three.DRACOAttribute { name: "normal", id: .Some(1u64), componentType: 5126u32 })
+    attrs.push(three.DRACOAttribute { name: "uv", id: .Some(2u64), componentType: 5126u32 })
+    attrs.push(three.DRACOAttribute { name: "color", id: .Some(3u64), componentType: colorType })
+    attrs.push(three.DRACOAttribute { name: "tangent", id: .Some(99u64), componentType: 5126u32 })
+    let space = if colorSpace == 1u32 { three.SRGBColorSpace } else { three.LinearSRGBColorSpace }
+    let loader = three.DRACOLoader.new()
+    let call = try three.DRACOLoader.decodeDracoFile(loader, file, attrs, true, space)
+    match call {
+        .Ok(geometry) => writeGeometry(geometry, mut out, mut bytes)
+        .Err(error) => {
+            out[0] = -1.0
+            let text = errorText(error)
+            out[1] = text.len.to_f64()
+            writeText(mut bytes, 0u64, text)
+            2u32
+        }
+    }
+}
+
+// The load() path of the three loaders with a url that cannot be loaded, and the settings of the
+// CompressedTexture that CompressedTextureLoader.load returns. out[0] CompressedTextureLoader.parse
+// error length, out[1] onError length, out[2] isCompressedTexture, then the texture settings,
+// out[11] is not a KTX2Loader, out[12] DRACOLoader.load onError length, out[13] KTX2Loader.load
+// onError length. The three messages follow in bytes, one after another.
+@export("loaderErrors")
+pub fn loaderErrors(mut out: [f64], mut bytes: [u8]) -> u32 {
+    let result = resultCell()
+    result.edit { r => { r.errors.clear() } }
+    let call = try three.CompressedTextureLoader.parse(three.CompressedTextureLoader.new(), [], true)
+    match call {
+        .Ok(_) => { out[0] = 0.0 }
+        .Err(error) => {
+            let msg = errorText(error)
+            out[0] = msg.len.to_f64()
+            let _ = writeText(mut bytes, 0u64, msg)
+        }
+    }
+    let texture = three.CompressedTextureLoader.load(three.CompressedTextureLoader.new(), "../bad.ktx", .None, .None, .Some(onError))
+    out[1] = result.edit { r => if r.errors.len() > 0u64 { r.errors[0u64].len.to_f64() } else { 0.0 } }
+    if (result.edit { r => r.errors.len() }) > 0u64 {
+        let msg = result.edit { r => r.errors[0u64].clone() }
+        let _ = writeText(mut bytes, out[0].to_u64(), msg)
+    }
+    out[2] = f(three.CompressedTexture.isCompressedTexture(texture))
+    out[3] = texture.format().to_f64()
+    out[4] = texture.type().to_f64()
+    out[5] = texture.minFilter().to_f64()
+    out[6] = texture.magFilter().to_f64()
+    out[7] = texture.mapping().to_f64()
+    out[8] = texture.wrapS().to_f64()
+    out[9] = texture.wrapT().to_f64()
+    out[10] = f(texture.generateMipmaps())
+    out[11] = f(texture.flipY())
+    out[12] = f(three.KTX2Loader.isKTX2Loader(three.CompressedTextureLoader.new()))
+    let at1 = out[0].to_u64() + out[1].to_u64()
+    result.edit { r => r.errors.clear() }
+    three.DRACOLoader.load(three.DRACOLoader.new(), "../bad.drc", .None, .None, .Some(onError))
+    out[13] = result.edit { r => if r.errors.len() > 0u64 { r.errors[0u64].len.to_f64() } else { 0.0 } }
+    if (result.edit { r => r.errors.len() }) > 0u64 {
+        let msg = result.edit { r => r.errors[0u64].clone() }
+        let _ = writeText(mut bytes, at1, msg)
+    }
+    let at2 = at1 + out[13].to_u64()
+    let kloader = three.KTX2Loader.new()
+    three.KTX2Loader.detectSupport(kloader, three.WebGPURenderer.new())
+    result.edit { r => r.errors.clear() }
+    let kcall = try three.KTX2Loader.load(kloader, "../bad.ktx2", .None, .None, .Some(onError))
+    let _ = kcall
+    out[14] = result.edit { r => if r.errors.len() > 0u64 { r.errors[0u64].len.to_f64() } else { 0.0 } }
+    if (result.edit { r => r.errors.len() }) > 0u64 {
+        let msg = result.edit { r => r.errors[0u64].clone() }
+        let _ = writeText(mut bytes, at2, msg)
+    }
+    15u32
+}
+
+pub fn root() {}
+

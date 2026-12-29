@@ -1,0 +1,73 @@
+// r188 examples/webgpu_depth_texture.html
+namespace depth_texture
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, controls: three.OrbitControls, renderer: three.WebGPURenderer
+    quad: three.Object3D, renderTarget: three.RenderTarget
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(70, width / height, 1, 20)
+    camera.position.z = 4
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x222222)
+    scene.overrideMaterial = three.MeshBasicNodeMaterial.new()
+
+    let geometry = three.TorusKnotGeometry.new(1, 0.3, 128, 64)
+
+    let count: u32 = 50
+    let scale = 5.0
+
+    for _i in 0..count {
+        let r = three.MathUtils.randFloat(0, 1) * 2.0 * std.f64.PI
+        let z = (three.MathUtils.randFloat(0, 1) * 2.0) - 1.0
+        let zScale = std.f64.sqrt(1.0 - z * z) * scale
+
+        let mesh = three.Mesh.new(geometry)
+        mesh.position.set(
+            std.f64.cos(r) * zScale,
+            std.f64.sin(r) * zScale,
+            z * scale
+        )
+        mesh.rotation.set(three.MathUtils.randFloat(0, 1), three.MathUtils.randFloat(0, 1), three.MathUtils.randFloat(0, 1))
+        scene.add(mesh)
+    }
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let depthTexture = three.DepthTexture.new()
+    depthTexture.type = three.FloatType
+
+    let renderTarget = three.RenderTarget.new(width, height)
+    renderTarget.depthTexture = depthTexture
+
+    // FX
+    let materialFX = three.MeshBasicNodeMaterial.new()
+    materialFX.colorNode = tsl.texture(depthTexture)
+
+    let quad = three.QuadMesh.new(materialFX)
+    quad.name = "Depth / Visualize"
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+
+    App { camera, scene, controls, renderer, quad, renderTarget }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+    app.renderTarget.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.setRenderTarget(app.renderTarget)
+    app.renderer.render(app.scene, app.camera)
+
+    app.renderer.setRenderTarget(null)
+    app.quad.render(app.renderer)
+}

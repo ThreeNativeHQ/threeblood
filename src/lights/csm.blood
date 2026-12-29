@@ -1,5 +1,61 @@
 namespace three
 
+// r188 CSMShadowNode. breaks holds the far edge of each cascade as a fraction of the far plane.
+// ponytail: `fade` is not here. It needs a second loop in the shader, when an app asks for it.
+priv struct CSMData {
+    light: Object3D, cascades: u32, maxFar: f64, mode: str, lightMargin: f64, customSplitsCallback: Option<fn(u32, f64, f64, mut Vec<f64>) -> ()>
+    breaks: Vec<f64> = [], range: [f64; 2] = [0.0; 2]
+}
+pub struct CSMOptions {
+    cascades: u32 = 3, maxFar: f64 = 100000.0, mode: str = "practical", lightMargin: f64 = 200.0
+    customSplitsCallback: Option<fn(u32, f64, f64, mut Vec<f64>) -> ()> = .None
+}
+@derive(Copy, Eq) pub struct CSMShadowNode { priv id: u64 }
+priv fn csmData(node: CSMShadowNode) -> std.web.Ref<CSMData> { std.web.Ref.from_id<CSMData>(node.id) }
+pub fn CSMShadowNode.new(light: Object3D, data: CSMOptions = CSMOptions {}) -> CSMShadowNode {
+    // r188: a custom split needs its callback.
+    assert data.mode != "custom" || data.customSplitsCallback is .Some(_)
+    CSMShadowNode { id: std.web.Ref.new(CSMData { light, cascades: data.cascades, maxFar: data.maxFar, mode: data.mode.clone(), lightMargin: data.lightMargin, customSplitsCallback: data.customSplitsCallback }).id() }
+}
+pub fn CSMShadowNode.light(node: CSMShadowNode) -> Object3D { csmData(node).edit { d => d.light } }
+pub fn CSMShadowNode.cascades(node: CSMShadowNode) -> u32 { csmData(node).edit { d => d.cascades } }
+pub fn CSMShadowNode.setCascades(node: CSMShadowNode, cascades: u32) { csmData(node).edit { d => d.cascades = cascades } }
+pub fn CSMShadowNode.maxFar(node: CSMShadowNode) -> f64 { csmData(node).edit { d => d.maxFar } }
+pub fn CSMShadowNode.setMaxFar(node: CSMShadowNode, maxFar: f64) { csmData(node).edit { d => d.maxFar = maxFar } }
+pub fn CSMShadowNode.mode(node: CSMShadowNode) -> str { csmData(node).edit { d => d.mode.clone() } }
+pub fn CSMShadowNode.setMode(node: CSMShadowNode, mode: str) { csmData(node).edit { d => d.mode = mode.clone() } }
+pub fn CSMShadowNode.lightMargin(node: CSMShadowNode) -> f64 { csmData(node).edit { d => d.lightMargin } }
+pub fn CSMShadowNode.setLightMargin(node: CSMShadowNode, lightMargin: f64) { csmData(node).edit { d => d.lightMargin = lightMargin } }
+pub fn CSMShadowNode.setCustomSplitsCallback(node: CSMShadowNode, callback: fn(u32, f64, f64, mut Vec<f64>) -> ()) { csmData(node).edit { d => d.customSplitsCallback = .Some(callback) } }
+pub fn CSMShadowNode.breaks(node: CSMShadowNode) -> Vec<f64> { csmData(node).edit { d => d.breaks.clone() } }
+// The next render divides the camera again, also after a change of its near or far plane.
+pub fn CSMShadowNode.updateFrustums(node: CSMShadowNode) { csmData(node).edit { d => d.range = [0.0; 2] } }
+pub fn CSMShadowNode.dispose(node: CSMShadowNode) {
+    let shadow = node.light().shadow()
+    if shadow.shadowNode() == .Some(node) { shadow.setShadowNode(.None) }
+    node.end()
+}
+fn CSMShadowNode.end(node: CSMShadowNode) { csmData(node).free() }
+priv fn splitUniform(i: f64, amount: f64, near: f64, far: f64) -> f64 { (near+(far-near)*i/amount)/far }
+priv fn splitLogarithmic(i: f64, amount: f64, near: f64, far: f64) -> f64 { near*std.f64.pow(far/near, i/amount)/far }
+priv fn CSMData.divide(mut d: CSMData, near: f64, far: f64) {
+    if d.range[0] == near && d.range[1] == far { return }
+    d.range = [near, far]
+    d.breaks.clear()
+    if d.mode == "custom" {
+        if d.customSplitsCallback is .Some(split) { split(d.cascades, near, far, mut d.breaks) }
+        return
+    }
+    let amount = d.cascades.to_f64()
+    for n: u32 in 1..d.cascades {
+        let i = n.to_f64()
+        let even = splitUniform(i, amount, near, far)
+        let log = splitLogarithmic(i, amount, near, far)
+        d.breaks.push(if d.mode == "uniform" { even } else if d.mode == "logarithmic" { log } else { even+(log-even)*0.5 })
+    }
+    d.breaks.push(1.0)
+}
+
 // One cascade of the sun: its depth range as fractions of shadowFar, the bias r188 scales by
 // cascade index, and its world-to-shadow-texture and world-to-light-clip matrices.
 // The outline holds all that the camera sees in this range.
@@ -32,6 +88,7 @@ priv fn outlineOf(points: [Vector3; 8], space: Matrix4, margin: f64) -> Outline 
     out
 }
 
+priv struct CSMSplit { breaks: Vec<f64>, maxFar: f64, lightMargin: f64 }
 // WebGPU clip z is 0..1, so the bias keeps z instead of scaling it.
 priv fn shadowBias() -> Matrix4 {
     Matrix4 { elements: [0.5,0.0,0.0,0.0, 0.0,0.5,0.0,0.0, 0.0,0.0,1.0,0.0, 0.5,0.5,0.0,1.0] }
@@ -39,7 +96,8 @@ priv fn shadowBias() -> Matrix4 {
 
 // Ports CSMFrustum and CSMShadowNode's _updateShadowBounds and updateBefore, fade off.
 // projection is the camera's projection with WebGPU clip depth 0..1.
-pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, target: Vector3, mapTexels: u32, shadow: LightShadow, node: CSMShadowNode, mut out: Vec<Cascade>) {
+pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, target: Vector3, mapTexels: u32, shadow: LightShadow, csm: CSMShadowNode, mut out: Vec<Cascade>) {
+    let node = csmData(csm).edit { d => { d.divide(camera.near(), std.f64.minimum(camera.far(), d.maxFar)); CSMSplit { breaks: d.breaks.clone(), maxFar: d.maxFar, lightMargin: d.lightMargin } } }
     let inverse = projection.clone()
     inverse.invert()
     let corners: [[f64; 2]; 4] = [[1.0, 1.0], [1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0]]
