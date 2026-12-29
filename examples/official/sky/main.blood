@@ -1,0 +1,78 @@
+// r188 examples/webgpu_sky.html
+namespace sky
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    sphere: three.Object3D, cubeCamera: three.Object3D
+}
+
+priv fn initSky(scene: three.Object3D, mut renderer: three.WebGPURenderer) {
+    // Add Sky
+    let sky = three.SkyMesh.new()
+    sky.scale.setScalar(450000)
+    scene.add(sky)
+    let sun = three.Vector3.new()
+
+    // Earth is the base, the other planets override it
+    sky.rayleigh.value = 3f64
+    sky.mieCoefficient.value = 0.025
+    sky.mieDirectionalG.value = 0.7
+    sky.mieDirectionalGSpread.value = 0f64
+    sky.mieColor.value.copy(three.Color.new(0.451084, 0.681483, 1.0))
+    sky.mieAlbedo.value.copy(three.Color.new(1, 1, 1))
+    sky.absorptionScale.value = 1f64
+    sky.absorptionColor.value.copy(three.Color.new(0.3125, 1.0, 0.04375))
+    sky.cloudCoverage.value = 0.4
+    sky.cloudDensity.value = 0.4
+    sky.cloudElevation.value = 0.5
+    sky.showSunDisc.value = true
+
+    let phi = three.MathUtils.degToRad(90 - 3)
+    let theta = three.MathUtils.degToRad(-150)
+    sun.setFromSphericalCoords(1, phi, theta)
+    sky.sunPosition.value.copy(sun)
+    sky.sunSize.value = 1f64
+    renderer.toneMappingExposure = 0.05
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(60, width / height, 100, 2000000)
+    camera.position.set(0, 100, 2000)
+    let scene = three.Scene.new()
+
+    let cubeRenderTarget = three.CubeRenderTarget.new(256, .{ type: three.HalfFloatType })
+    let cubeCamera = three.CubeCamera.new(1, 1000, cubeRenderTarget)
+    let sphere = three.Mesh.new(
+        three.SphereGeometry.new(400, 64, 32),
+        three.MeshBasicNodeMaterial.new(.{ envMap: cubeRenderTarget.texture })
+    )
+    scene.add(sphere)
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setPixelRatio(1)
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 0.5
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    //controls.maxPolarAngle = Math.PI / 2;
+    controls.enableZoom = false
+    controls.enablePan = false
+    initSky(scene, mut renderer)
+    App { camera, scene, renderer, sphere, cubeCamera }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.sphere.visible = false
+    app.cubeCamera.update(app.renderer, app.scene)
+    app.sphere.visible = true
+    app.renderer.render(app.scene, app.camera)
+}
