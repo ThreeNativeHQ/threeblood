@@ -401,6 +401,14 @@ async function compare([kind, FRAMES]) {
     lod.addLevel(balls[3], 0)
     lod.addLevel(balls[4], 6, 0.6)
     scene.add(lod)
+    const paint = new THREE.MeshBasicNodeMaterial()
+    paint.outputNode = T.vec4(T.batchColor.rgb.mul(T.uv().y), 1)
+    const batch = new THREE.BatchedMesh(3, 4, 6, paint), plane = batch.addGeometry(new THREE.PlaneGeometry(0.5, 0.4))
+    for (let k = 0; k < 3; k++) {
+      batch.setMatrixAt(batch.addInstance(plane), new THREE.Matrix4().makeTranslation(k * 0.6 - 0.6, 1.5, 0.2))
+      batch.setColorAt(k, new THREE.Color(0.2 + 0.3 * k, 0.9 - 0.4 * k, 0.5))
+    }
+    scene.add(batch)
   }
   const bones = []
   if (kind === 8 || kind === 13) for (const mesh of balls.slice(4)) {
