@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -235,22 +235,23 @@ async function compare({ FRAMES, kind, speed }) {
   sun.position.set(2, 3, 4)
   scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.6))
   const material = new THREE.MeshStandardMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide })
-  const heavy = (kind >= 1 && kind <= 4) || kind >= 7
+  const heavy = (kind >= 1 && kind <= 4) || kind >= 7 && kind !== 10
   const geometry = heavy ? new THREE.PlaneGeometry(1.1, 1.1, 100, 100) : new THREE.SphereGeometry(0.55, 6, 4)
-  for (let i = 0; i < (kind >= 7 ? 1 : heavy ? 1000 : kind === 5 ? 1 : kind === 6 ? 2 : 96); i++) {
+  for (let i = 0; i < (kind === 10 ? 2 : kind >= 7 ? 1 : heavy ? 1000 : kind === 5 ? 1 : kind === 6 ? 2 : 96); i++) {
     const mesh = new THREE.Mesh(geometry, material)
     const ix = i % 12, iy = Math.floor(i / 12) % 8
     mesh.position.set((ix - 5.5) * 1.3, (iy - 3.5) * 1.3, -Math.floor(i / 96) * 2 - ix % 2 * 0.5)
     if (heavy) mesh.position.set((i % 40 - 19.5) * 1.3, (Math.floor(i / 40) - 12) * 1.3, 0)
     mesh.rotation.set(0.3, i * 0.31, 0.2)
-    if (kind >= 7) mesh.position.set(0, 0, 0)
+    if (kind >= 7 && kind !== 10) mesh.position.set(0, 0, 0)
     if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, 14]))
+    if (kind === 10) mesh.position.set(i * 2 - 1, 0, 0)
     if (kind === 5) mesh.position.set(0, 0, -4)
     scene.add(mesh)
   }
   const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
   if (heavy) {
-    camera.position.set(0, 0, kind === 1 || kind >= 7 ? 12 : kind === 2 ? 32 : 56)
+    camera.position.set(0, 0, kind === 1 || kind >= 7 && kind !== 10 ? 12 : kind === 2 ? 32 : 56)
     camera.lookAt(0, 0, 0)
     if (kind < 7) pipeline.lodThreshold = 1
     if (kind === 8) pipeline.coarseScreenRadius = 20
@@ -267,6 +268,7 @@ async function compare({ FRAMES, kind, speed }) {
     scene.add(new THREE.Mesh(new THREE.PlaneGeometry(7, 7), material))
     pipeline.occlusionCulling = true
   }
+  if (kind === 10) pipeline.debug = true
   if (kind === 9) pipeline.depthPrepass = true
   renderer.drawingPipeline = pipeline
   await new Promise(requestAnimationFrame)

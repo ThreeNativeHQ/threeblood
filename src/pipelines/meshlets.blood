@@ -726,6 +726,7 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
         d.view.clear()
         for plane in frustumFor(clip) { for v in plane { d.view.push(v.to_f32().to_bits()) } }
         for v in [camPos.x, camPos.y, camPos.z, lodScale, d.params.lodThreshold, d.params.minScreenRadius, d.params.coarseScreenRadius, if state & V_ORTHO != 0 { 1.0 } else { 0.0 }] { d.view.push(v.to_f32().to_bits()) }
+        let firstRow = 0u32
         let lastBatch = std.u32.MAX
         let lastMaterial = Material.none()
         let pipe = 0u32
@@ -747,6 +748,10 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
                 gi = match buildGeom(mut d, geometry) { .Some(v) => v.to_u64(), .None => continue }
                 let key = state | batch.key.variant | V_MESHLET
                 if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
+                if d.params.debug {
+                    firstRow = (d.rows.len()/20).to_u32()
+                    key |= V_NO_ATTEN
+                }
                 if d.params.depthPrepass {
                     depth = c.pipe(key | V_PREPASS, batch.key.look)
                     key |= V_AFTER_PREPASS
@@ -763,7 +768,7 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             }
             let m = std.web.load<M16>(page+WORLD+i*128).e
             for v in m { d.rows.push(v.to_f32().to_bits()) }
-            d.rows.push(item.info[0]); d.rows.push(g.vertexBase); d.rows.push(g.table); d.rows.push(d.args.len().to_u32()-5)
+            d.rows.push(if d.params.debug { (d.rows.len()/20).to_u32()-firstRow } else { item.info[0] }); d.rows.push(g.vertexBase); d.rows.push(g.table); d.rows.push(d.args.len().to_u32()-5)
             d.needed += g.capacity
             f.items[k].layers = 0
         }
