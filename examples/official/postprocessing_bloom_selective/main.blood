@@ -1,0 +1,81 @@
+// r188 examples/webgpu_postprocessing_bloom_selective.html
+namespace postprocessing_bloom_selective
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, renderPipeline: three.RenderPipeline }
+
+pub fn start(width: f64, height: f64) -> App {
+    // scene
+
+    let scene = three.Scene.new()
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 1, 200)
+    camera.position.set(0, 0, 20)
+    camera.lookAt(0, 0, 0)
+
+    let geometry = three.IcosahedronGeometry.new(1, 15)
+
+    for _i: u64 in 0..50 {
+        let color = three.Color.new()
+        let _ = color.setHSL(three.MathUtils.randFloat(0, 1), 0.7, three.MathUtils.randFloat(0, 1) * 0.2 + 0.05)
+
+        let bloomIntensity: f64 = if three.MathUtils.randFloat(0, 1) > 0.5 { 1 } else { 0 }
+
+        let material = three.MeshBasicNodeMaterial.new(.{ color: color })
+        material.mrtNode = tsl.mrt(.{ bloomIntensity: tsl.uniform(bloomIntensity) })
+
+        let sphere = three.Mesh.new(geometry, material)
+        sphere.position.x = three.MathUtils.randFloat(0, 1) * 10 - 5
+        sphere.position.y = three.MathUtils.randFloat(0, 1) * 10 - 5
+        sphere.position.z = three.MathUtils.randFloat(0, 1) * 10 - 5
+        sphere.position.normalize().multiplyScalar(three.MathUtils.randFloat(0, 1) * 4.0 + 2.0)
+        sphere.scale.setScalar(three.MathUtils.randFloat(0, 1) * three.MathUtils.randFloat(0, 1) + 0.5)
+        scene.add(sphere)
+    }
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+
+    // post processing
+
+    let scenePass = tsl.pass(scene, camera)
+    scenePass.setMRT(tsl.mrt(.{ output: tsl.output, bloomIntensity: tsl.float(0) }))
+
+    let outputPass = scenePass.getTextureNode().toInspector("Color")
+    let bloomIntensityPass = scenePass.getTextureNode("bloomIntensity").toInspector("Bloom Intensity")
+
+    let bloomPass = tsl.bloom(outputPass.mul(bloomIntensityPass))
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputColorTransform = false
+    renderPipeline.outputNode = outputPass.add(bloomPass).renderOutput()
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.maxPolarAngle = std.f64.PI * 0.5
+    controls.minDistance = 1
+    controls.maxDistance = 100
+
+    // raycaster
+    // r188 listens to pointerdown on window, picks the sphere under the pointer and toggles the bloomIntensity
+    // uniform of its material. A Blood app has no window listener, so the pointer selection is left out.
+
+    // GUI: bloom threshold 0, strength 1, radius 0; exposure 1.
+
+    App { camera, scene, renderer, controls, renderPipeline }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderPipeline.render(mut app.renderer)
+}
