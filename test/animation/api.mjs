@@ -691,6 +691,25 @@ const checks = [
   ['clip_nums', expectedClipNums],
   ['utils_nums', expectedUtilsNums],
   ['binding_nums', expectedBindingNums],
+  ['plan_nums', () => {
+    const bone = new Bone()
+    const mixer = new AnimationMixer(bone)
+    const action = mixer.clipAction(new AnimationClip('pose', 1, [
+      new VectorKeyframeTrack('.position', [0, 1], [2, 0, 0, 2, 0, 0]),
+      new QuaternionKeyframeTrack('.quaternion', [0, .5, 1], [0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1]),
+      new VectorKeyframeTrack('.scale', [0, .5, 1], [1, 1, 1, 2, 1, 1, 3, 2, 1])
+    ])).play()
+    const pose = []
+    for (let frame = 0; frame < 7; frame++) {
+      if (frame === 3) bone.position.x = 9
+      if (frame === 4) action.setEffectiveWeight(.5)
+      if (frame === 5) action.setEffectiveWeight(1)
+      mixer.update(.125)
+      bone.updateMatrixWorld(true)
+      pose.push(...bone.matrixWorld.elements)
+    }
+    return [...pose, ...pose]
+  }],
   ['shared_nums', expectedSharedNums],
   ['trim_nums', expectedTrimNums],
   ['group_nums', expectedGroupNums],

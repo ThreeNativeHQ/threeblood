@@ -40,6 +40,10 @@ data.walkers.forEach((walker, i) => {
 const app = e.start(mannequinPtr, mannequin.length, meshesPtr, meshes.length, walkersPtr, 120 * 3)
 assert(app, 'start failed')
 
+const rowError = e.palette_error(app)
+console.log('palette vs public rows max absolute difference', rowError)
+assert(rowError >= 0 && rowError <= 1e-4)
+
 const inspectCount = e.inspect(app, inspectPtr, 8192)
 assert(inspectCount > 0, 'inspect failed')
 const info = new Float64Array(e.memory.buffer, inspectPtr, inspectCount)

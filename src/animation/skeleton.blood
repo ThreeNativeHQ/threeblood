@@ -31,11 +31,13 @@ pub struct SkeletonJSON {
 }
 
 priv struct SkeletonData {
+    rig: Rig = Rig {}
     life: Life = Life {}
     uuid: str = ""
     bones: Vec<Object3D> = Vec.new()
     boneInverses: Vec<Matrix4> = Vec.new()
     boneMatrices: Vec<f32> = Vec.new()
+    packedCount: u64 = 0
     previousBoneMatrices: Option<Vec<f32>> = .None
     boneTexture: Option<SkeletonTexture> = .None
     previousBoneTexture: Option<SkeletonTexture> = .None
@@ -46,6 +48,12 @@ priv struct SkeletonData {
 }
 
 priv fn skeletonRef(s: Skeleton) -> std.web.Ref<SkeletonData> {
+    let ref = rawSkeleton(s)
+    let owner = ref.edit { d => if d.rig.targets != 0 { s.id } else { d.rig.source.id } }
+    if owner != 0 { finishRig(owner) }
+    ref
+}
+priv fn rawSkeleton(s: Skeleton) -> std.web.Ref<SkeletonData> {
     if s.id == 0 { std.web.stale() }
     let ref = std.web.Ref.from_id<SkeletonData>(s.id)
     let now = ref.edit { d => d.life.generation }
@@ -63,6 +71,7 @@ priv fn releaseSkeleton(s: Skeleton) {
     if last { freeSkeleton(s) }
 }
 priv fn freeSkeleton(s: Skeleton) {
+    invalidateRigs()
     freeSkeletonTextures(s)
     let made = skeletonRef(s).edit { d => std.mem.take(mut d.made) }
     // A bone that the app disposed is gone, and one that it put in a tree belongs to the app.
@@ -126,6 +135,7 @@ priv fn skeletonInit(s: Skeleton) {
     let i = 0
     while i < count * 16 { matrices.push(0.0f32); i += 1 }
     skeletonRef(s).edit { d =>
+        d.packedCount = 0
         d.boneMatrices = matrices.clone()
     }
     let inverseCount = skeletonRef(s).edit { d => d.boneInverses.len() }
@@ -164,8 +174,8 @@ pub fn Skeleton.bones(s: Skeleton) -> Vec<Object3D> { skeletonRef(s).edit { d =>
 pub fn Skeleton.setBones(s: Skeleton, bones: Vec<Object3D>) { skeletonRef(s).edit { d => d.bones = copyBones(bones) } }
 pub fn Skeleton.boneInverses(s: Skeleton) -> Vec<Matrix4> { skeletonRef(s).edit { d => copyMatrixList(d.boneInverses) } }
 pub fn Skeleton.setBoneInverses(s: Skeleton, inverses: Vec<Matrix4>) { skeletonRef(s).edit { d => d.boneInverses = copyMatrixList(inverses) } }
-pub fn Skeleton.boneMatrices(s: Skeleton) -> Vec<f32> { skeletonRef(s).edit { d => copyF32List(d.boneMatrices) } }
-pub fn Skeleton.setBoneMatrices(s: Skeleton, values: Vec<f32>) { skeletonRef(s).edit { d => d.boneMatrices = copyF32List(values) } }
+pub fn Skeleton.boneMatrices(s: Skeleton) -> Vec<f32> { skeletonRef(s).edit { d => unpackPose(mut d); copyF32List(d.boneMatrices) } }
+pub fn Skeleton.setBoneMatrices(s: Skeleton, values: Vec<f32>) { skeletonRef(s).edit { d => d.packedCount = 0; d.boneMatrices = copyF32List(values) } }
 pub fn Skeleton.previousBoneMatrices(s: Skeleton) -> Option<Vec<f32>> {
     skeletonRef(s).edit { d =>
         if d.previousBoneMatrices is .Some(values) { .Some(copyF32List(values)) } else { .None }
@@ -229,12 +239,45 @@ pub fn Skeleton.pose(s: Skeleton) {
     }
 }
 
-pub fn Skeleton.update(s: Skeleton) {
+// The renderer needs three contiguous rows per bone. Keep the fourth rows at the
+// end of the same allocation until an API read needs column-major matrices.
+priv fn unpackPose(mut d: SkeletonData) {
+    let count = d.packedCount
+    if count == 0 { return }
+    let columns: Vec<f32> = Vec.with_capacity<f32>(count*16)
+    for i: u64 in 0..count {
+        for c: u64 in 0..4 {
+            for r: u64 in 0..3 { columns.push(d.boneMatrices[i*12+r*4+c]) }
+            columns.push(d.boneMatrices[count*12+i*4+c])
+        }
+    }
+    d.boneMatrices = move columns
+    d.packedCount = 0
+}
+
+pub fn Skeleton.update(s: Skeleton) { updateSkeleton(s, false) }
+priv fn updateSkeleton(s: Skeleton, pack: bool) {
     let hasTexture = skeletonRef(s).edit { d =>
+        let count = d.bones.len()
+        let rows = pack && d.previousBoneMatrices is .None && count > 0 && d.boneMatrices.len() == count*16 && d.boneInverses.len() == count
+        if rows {
+            for bone in d.bones { if bone.generation == 0 { rows = false; break } }
+        }
+        if !rows { unpackPose(mut d) }
         let offset = Matrix4.new()
         let i = 0
         while i < d.bones.len() {
             let bone = d.bones[i]
+            // Write complete matrices straight into the Float32Array. Keep identity and partial writes below.
+            if bone.generation != 0 && i < d.boneInverses.len() && i < d.boneMatrices.len()/16 {
+                let inverseAt = std.web.address(d.boneInverses.view_of())+i*128
+                let base = std.web.address(d.boneMatrices.view_of())
+                let world = cell(bone, WORLD, 128)
+                if rows { multiplyAt(world, inverseAt, base+i*48, true, base+count*48+i*16) }
+                else { multiplyAt(world, inverseAt, base+i*64, true) }
+                i += 1
+                continue
+            }
             let world = if bone.generation != 0 { bone.matrixWorld().get() } else { Matrix4.new() }
             let inverse = if i < d.boneInverses.len() { d.boneInverses[i] } else { Matrix4.new() }
             offset.multiplyMatrices(world, inverse)
@@ -246,6 +289,7 @@ pub fn Skeleton.update(s: Skeleton) {
             }
             i += 1
         }
+        if rows { d.packedCount = count }
         d.boneTexture
     }
     if hasTexture is .Some(texture) {
@@ -255,26 +299,41 @@ pub fn Skeleton.update(s: Skeleton) {
 
 // The renderer calls this once for each skeleton in a render, as the r188 skinning node does.
 priv fn poseSkeleton(s: Skeleton) {
+    if (rawSkeleton(s).edit { d =>
+        if d.rig.source.id == 0 { return drawRig(mut d) }
+        rawSkeleton(d.rig.source).edit { source =>
+            if source.rig.drawn.generation == 0 || source.rig.drawn.generation != source.rig.scene.generation { return false }
+            d.rig.drawn = source.rig.drawn
+            true
+        }
+    }) { return }
     skeletonRef(s).edit { d =>
         let held = std.mem.take(mut d.previousBoneMatrices)
         if held is .Some(values) {
+            unpackPose(mut d)
             let i: u64 = 0
             while i < values.len() && i < d.boneMatrices.len() { values[i] = d.boneMatrices[i]; i += 1 }
             d.previousBoneMatrices = .Some(values)
             if d.previousBoneTexture is .Some(texture) { textureRef(texture).edit { t => t.needsUpdate = true } }
         }
     }
-    Skeleton.update(s)
+    updateSkeleton(s, true)
 }
 // The first three rows of each bone matrix, for the shader.
-fn Skeleton.boneCount(s: Skeleton) -> u64 { skeletonRef(s).edit { d => d.bones.len() } }
+fn Skeleton.boneCount(s: Skeleton) -> u64 { rawSkeleton(s).edit { d => d.bones.len() } }
 priv fn writePosedRows(s: Skeleton, mut out: Vec<f32>) {
-    skeletonRef(s).edit { d =>
-        for slot: u64 in 0..d.bones.len() {
-            let at = slot * 16
-            let whole = at + 16 <= d.boneMatrices.len()
-            for row: u64 in 0..3 {
-                for column: u64 in 0..4 { out.push(if whole { d.boneMatrices[at + column * 4 + row] } else { 0.0f32 }) }
+    let source = rawSkeleton(s).edit { d => if d.rig.source.id == 0 { s } else { d.rig.source } }
+    rawSkeleton(source).edit { d =>
+        if d.packedCount != 0 {
+            out.append_copy(d.boneMatrices)
+            out.truncate(out.len()-d.packedCount*4)
+        } else {
+            for slot: u64 in 0..d.bones.len() {
+                let at = slot * 16
+                let whole = at + 16 <= d.boneMatrices.len()
+                for row: u64 in 0..3 {
+                    for column: u64 in 0..4 { out.push(if whole { d.boneMatrices[at + column * 4 + row] } else { 0.0f32 }) }
+                }
             }
         }
     }
@@ -312,6 +371,7 @@ pub fn Skeleton.computeBoneTexture(s: Skeleton) -> Skeleton {
     let i = 0
     while i < len { data.push(0.0f32); i += 1 }
     skeletonRef(s).edit { d =>
+        unpackPose(mut d)
         let j = 0
         while j < d.boneMatrices.len() {
             if j < len { data[j] = d.boneMatrices[j] }

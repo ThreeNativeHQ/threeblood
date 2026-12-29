@@ -46,11 +46,11 @@ priv fn copyTracks(source: Vec<KeyframeTrack>) -> Vec<KeyframeTrack> {
     out
 }
 
-// std.web.root(6): the uuid count, the first free track, the first free clip and the first free skeleton.
+// std.web.root(6): the uuid count, the first free track, the first free clip, the first free skeleton and the pose revision.
 priv fn animRoot() -> u64 {
     if std.web.root(6) == 0 {
-        let p = std.web.cells<u64>(4)
-        for i: u64 in 0..4 { std.web.store<u64>(p + i * 8, 0) }
+        let p = std.web.cells<u64>(5)
+        for i: u64 in 0..5 { std.web.store<u64>(p + i * 8, 0) }
         std.web.setRoot(6, p)
     }
     std.web.root(6)
@@ -316,6 +316,7 @@ pub fn KeyframeTrack.times(track: KeyframeTrack) -> TrackArray {
     }
 }
 pub fn KeyframeTrack.setTimes(track: KeyframeTrack, times: Vec<f64>) {
+    invalidatePose()
     trackRef(track).edit { t =>
         let next = plainVec(times.clone())
         let old = std.mem.replace(mut t.times, move next)
@@ -330,6 +331,7 @@ pub fn KeyframeTrack.values(track: KeyframeTrack) -> TrackArray {
     }
 }
 pub fn KeyframeTrack.setValues(track: KeyframeTrack, values: Vec<f64>) {
+    invalidatePose()
     trackRef(track).edit { t =>
         let next = plainVec(values.clone())
         let old = std.mem.replace(mut t.values, move next)
@@ -343,6 +345,7 @@ pub fn KeyframeTrack.getValueSize(track: KeyframeTrack) -> u64 {
 }
 pub fn KeyframeTrack.getInterpolation(track: KeyframeTrack) -> u32 { trackRef(track).edit { t => t.interpolation } }
 pub fn KeyframeTrack.setInterpolation(track: KeyframeTrack, interpolation: u32) -> KeyframeTrack {
+    invalidatePose()
     trackRef(track).edit { t =>
         if interpolationAllowed(t.kind, interpolation) { t.interpolation = interpolation }
     }
@@ -427,6 +430,7 @@ pub fn KeyframeTrack.createInterpolant(track: KeyframeTrack) -> Interpolant {
 }
 
 pub fn KeyframeTrack.shift(track: KeyframeTrack, timeOffset: f64) -> KeyframeTrack {
+    invalidatePose()
     if timeOffset != 0.0 {
         trackRef(track).edit { t =>
             for i: u64 in 0..t.times.len() {
@@ -449,6 +453,7 @@ pub fn KeyframeTrack.shift(track: KeyframeTrack, timeOffset: f64) -> KeyframeTra
     track
 }
 pub fn KeyframeTrack.scale(track: KeyframeTrack, timeScale: f64) -> KeyframeTrack {
+    invalidatePose()
     if timeScale != 1.0 {
         trackRef(track).edit { t =>
             for i: u64 in 0..t.times.len() {
@@ -471,6 +476,7 @@ pub fn KeyframeTrack.scale(track: KeyframeTrack, timeScale: f64) -> KeyframeTrac
     track
 }
 pub fn KeyframeTrack.trim(track: KeyframeTrack, startTime: f64, endTime: f64) -> KeyframeTrack {
+    invalidatePose()
     trackRef(track).edit { t =>
         let nKeys = t.times.len()
         let from: u64 = 0
@@ -533,6 +539,7 @@ pub fn KeyframeTrack.validate(track: KeyframeTrack) -> bool {
     }
 }
 pub fn KeyframeTrack.optimize(track: KeyframeTrack) -> KeyframeTrack {
+    invalidatePose()
     trackRef(track).edit { t =>
         if t.kind == TRACK_STRING {
             let times: Vec<f32> = copyF32(t.times)
@@ -716,6 +723,8 @@ pub fn KeyframeTrack.toJSON(track: KeyframeTrack) -> KeyframeTrackJSON {
 
 // ---------- AnimationClip ----------
 priv struct ClipData {
+    pose: Vec<PoseKey> = Vec.new()
+    poseRevision: u64 = 0
     life: Life = Life {}
     name: str
     duration: f64
@@ -805,11 +814,13 @@ pub fn TrackList.at(list: TrackList, index: u64) -> KeyframeTrack {
     }
 }
 pub fn TrackList.setAt(list: TrackList, index: u64, track: KeyframeTrack) {
+    invalidatePose()
     holdTrack(track)
     let old = clipRef(list.clip).edit { c => assert index < c.tracks.len(); let was = c.tracks[index]; c.tracks[index] = track; was }
     dropTrack(old)
 }
 pub fn TrackList.push(list: TrackList, track: KeyframeTrack) {
+    invalidatePose()
     holdTrack(track)
     clipRef(list.clip).edit { c => c.tracks.push(track) }
 }
@@ -823,6 +834,7 @@ impl std.Iter<KeyframeTrack> for TrackList {
     }
 }
 pub fn AnimationClip.setTracks(clip: AnimationClip, tracks: Vec<KeyframeTrack>) {
+    invalidatePose()
     for i: u64 in 0..tracks.len() { holdTrack(tracks[i]) }
     let old = clipRef(clip).edit { c => std.mem.take(mut c.tracks) }
     clipRef(clip).edit { c => c.tracks = copyTracks(tracks) }
@@ -1260,6 +1272,7 @@ pub fn AnimationUtils.makeClipAdditive(targetClip: AnimationClip, referenceFrame
 }
 
 priv fn patchTrackAdditive(track: KeyframeTrack, referenceValue: Vec<f64>, stride: u64, quaternion: bool) {
+    invalidatePose()
     trackRef(track).edit { t =>
         let numTimes = t.times.len()
         if quaternion {

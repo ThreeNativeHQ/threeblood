@@ -248,7 +248,7 @@ priv fn actionUpdateStartData(mut d: ActionData, time: f64, deltaIn: f64, timeDi
 }
 
 priv fn actionUpdateStart(a: AnimationAction, time: f64, deltaIn: f64, timeDirection: f64) -> ActionUpdateStart {
-    actionRef(a).edit { d => actionUpdateStartData(mut d, time, deltaIn, timeDirection) }
+    actionRef(a).edit { d => resetPose(mut d); actionUpdateStartData(mut d, time, deltaIn, timeDirection) }
 }
 
 priv fn actionUpdateTracksRaw(mut d: ActionData, weight: f64, clipTime: f64, accuIndex: u64) {
@@ -354,6 +354,7 @@ priv fn dispatchActionEvent(mixer: AnimationMixer, a: AnimationAction, eventKind
 priv fn actionUpdateSingle(mixer: AnimationMixer, a: AnimationAction, time: f64, deltaTime: f64, timeDirection: f64, accuIndex: u64, activeBindings: u64) -> bool {
     let st = actionRef(a).edit { d =>
         let start = actionUpdateStartData(mut d, time, deltaTime, timeDirection)
+        if start.skip || start.eventKind != 0 { resetPose(mut d) }
         if start.skip {
             SingleUpdate { skip: true, eventKind: 0, loopDelta: 0.0, direction: 0, fast: false, eventOnly: false, clipTime: 0.0 }
         } else if start.eventKind != 0 {
@@ -361,9 +362,12 @@ priv fn actionUpdateSingle(mixer: AnimationMixer, a: AnimationAction, time: f64,
         } else {
             let weight = actionUpdateWeight(mut d, time)
             if d.enabled && d.blendMode == 2500 && weight == 1.0 && d.trackCount == activeBindings {
-                actionTracksDirect(mut d, start.clipTime, accuIndex)
+                if !samplePose(mut d, start.clipTime, accuIndex) {
+                    actionTracksDirect(mut d, start.clipTime, accuIndex)
+                }
                 SingleUpdate { skip: false, eventKind: 0, loopDelta: 0.0, direction: 0, fast: true, eventOnly: false, clipTime: start.clipTime }
             } else {
+                resetPose(mut d)
                 actionUpdateTracksRaw(mut d, weight, start.clipTime, accuIndex)
                 SingleUpdate { skip: false, eventKind: 0, loopDelta: 0.0, direction: 0, fast: false, eventOnly: false, clipTime: start.clipTime }
             }

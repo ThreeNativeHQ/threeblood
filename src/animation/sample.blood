@@ -281,6 +281,13 @@ priv fn sampleCubicChangedRaw(cold: u64, timesAt: u64, n: u64, size: u64, i1: u6
     if atp == 0 || i >= len { 0.0 } else { loadF32(atp + i * 4) }
 }
 
+@inline(always) priv fn linear3(at: u64, dst: u64, weight: f64) {
+    let left = 1.0-weight
+    std.web.store<f64>(dst, loadF32(at)*left + loadF32(at+12)*weight)
+    std.web.store<f64>(dst+8, loadF32(at+4)*left + loadF32(at+16)*weight)
+    std.web.store<f64>(dst+16, loadF32(at+8)*left + loadF32(at+20)*weight)
+}
+
 @inline(always) priv fn sampleActionTrackRaw(tr: u64, cold: u64, dst: u64, t: f64, endingStart: u32, endingEnd: u32) {
     let n = hotAt(tr, W_TIMES_LEN)
     if n == 0 { return }
@@ -305,6 +312,11 @@ priv fn sampleCubicChangedRaw(cold: u64, timesAt: u64, n: u64, size: u64, i1: u6
     if n < 2 {
         std.web.store<u64>(tr + W_CACHED * 8, 0)
         copyValueRaw(dst, valuesAt, 0, size, kind)
+        return
+    }
+    // Two linear vector keys have only one interval. The endpoint tests above already found it.
+    if n == 2 && interp == 2301 && size == 3 {
+        linear3(valuesAt, dst, (t-first)/(last-first))
         return
     }
     let cached = hotAt(tr, W_CACHED)
@@ -392,9 +404,7 @@ priv fn sampleCubicChangedRaw(cold: u64, timesAt: u64, n: u64, size: u64, i1: u6
         let weight1 = (t - t0) / (t1 - t0)
         let weight0 = 1.0 - weight1
         if size == 3 {
-            std.web.store<f64>(dst, trackValueAddr(valuesAt, o0) * weight0 + trackValueAddr(valuesAt, o1) * weight1)
-            std.web.store<f64>(dst + 8, trackValueAddr(valuesAt, o0 + 1) * weight0 + trackValueAddr(valuesAt, o1 + 1) * weight1)
-            std.web.store<f64>(dst + 16, trackValueAddr(valuesAt, o0 + 2) * weight0 + trackValueAddr(valuesAt, o1 + 2) * weight1)
+            linear3(valuesAt+o0*4, dst, weight1)
         } else if size == 4 {
             std.web.store<f64>(dst, trackValueAddr(valuesAt, o0) * weight0 + trackValueAddr(valuesAt, o1) * weight1)
             std.web.store<f64>(dst + 8, trackValueAddr(valuesAt, o0 + 1) * weight0 + trackValueAddr(valuesAt, o1 + 1) * weight1)

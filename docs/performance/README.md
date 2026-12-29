@@ -14,6 +14,42 @@ Machine: RTX 2080, Ryzen 9 5900X, 1280×720, 4× MSAA. Scene: 4,000 trees, 6,000
 This table mixes threaded and one-thread engines. The planned one-thread ThreeNative and two-thread ThreeBlood rows do not exist yet.
 threerust has one early run of an older build: 169.0 FPS, p95 10.05 ms.
 
+## Public API speed check, 2026-12-28
+
+**AC-10 passed. Native CPU time increased under comparable conditions.** On the RTX 2080, the [quiet quick run](rows/threeblood-native-quick.json) at `8209883` took 0.959 ms GPU p50 and 0.989 ms p95. CPU p50 was 1.484 ms at 629.05 FPS. The 1.949 ms historical CPU result came from a busier machine. Comparing only those two rows would hide the slowdown.
+
+We rebuilt the official revision `bacf07e` and alternated it with `8209883` three times under one GPU lock. Median CPU p50 rose from 1.182 to 1.444 ms (+22%). The new build took longer in two of three pairs, including both lowest-load pairs. The first pair reversed direction. GPU p50 fell from 2.068 to 0.981 ms across the medians. Both builds ran the full scene on one thread with 60 s warm-up and 15 s sampling. The comparison covers all intervening changes, so it cannot isolate the API port.
+
+| Run | Other load avg / peak | GPU MHz | CPU p50 ms | GPU p50 / p95 ms | FPS |
+|---|---:|---:|---:|---:|---:|
+| Quick | 1.7 / 2.1 | 1950 | 1.484 | 0.959 / 0.989 | 629.05 |
+| Old 1 | 4.4 / 6.3 | 1920 | 2.159 | 1.966 / 2.209 | 433.38 |
+| New 1 | 5.8 / 7.2 | 1905 | 1.434 | 0.962 / 0.989 | 654.58 |
+| Old 2 | 2.6 / 4.0 | 1860 | 1.151 | 2.068 / 2.290 | 463.40 |
+| New 2 | 1.5 / 1.9 | 1890 | 1.444 | 0.983 / 1.020 | 649.43 |
+| Old 3 | 1.6 / 2.0 | 1800 | 1.182 | 2.091 / 2.367 | 460.46 |
+| New 3 | 1.3 / 1.7 | 1920 | 1.656 | 0.981 / 1.014 | 563.32 |
+
+Only Quick passed the quiet gate. The six comparisons used `--now` for back-to-back runs and are void for official scoring. MHz is the median of the last 15 one-second graphics clock samples. Every run matched all four r188 image scores at 100%. The existing static shadow cache already clears 1.5 ms. We kept it and made no GPU changes. CPU time now exceeds GPU time in the quick run.
+
+### Browser checks at 10,000 moving objects
+
+- Scene updates passed 2× at both depths. A quiet run passed at load 8.33 to 7.55. A busy repeat measured 2.22× at depth 2 and 3.84× at depth 64, versus 2.85× and 3.71× in PRD-002.
+- Rendering passed 2× in all four modes. The paired ratios were 16.41× still, 16.12× camera, 16.10× with 1% moving and 17.95× with all moving (52.120 / 2.915 ms). PRD-003 recorded 32.71×, 31.00×, 30.64× and 26.46×. Load rose during this run, so the ratios alone cannot establish a regression.
+- **The separate browser stress CPU check failed.** Repeating the stress portion of `BENCH=1 node test/render-speed.mjs` under Xvfb gave 1.395 ms on `03d8da8` and 2.680 ms now, with GPU 1.814 and 1.270 ms. Load fell from 28.16 to 6.0 over seven alternating pairs. PRD-003 recorded CPU 1.650 and 1.355 ms.
+
+## CPU regression after the animation port (D79)
+
+The largest step was PRD-016 (`7d33a37`). It replaced BodyMixer with AnimationMixer and began writing the publicly readable skeleton matrices before packing shader rows. `7d33a37` declares GroupData twice. The first buildable revision, `5834b5c`, only renames that private type in the engine. The browser baseline `03d8da8` is on the branch squashed into `d397881`.
+
+To isolate engine CPU time, Chromium 161 on CachyOS ran the stress Wasm frame with the original assets, 180 warm-up frames and 100 batches of five frames. This excludes WebGPU submission. The median ms per frame along the bisect were 2.10 (`03d8da8`), 2.04 (`5c96369`), 2.06 (`769de3a`), 3.88 (`5834b5c`), 3.66 (`5e87393`), 3.80 (`4e4d06c`) and 3.84 (`8209883`). Repeating the boundary gave 2.08 and 3.88 ms.
+
+V8 sampling of the release Wasm with symbols at `5834b5c` attributed 27.8% of samples to direct animation tracks, 25.6% to Skeleton.update and 7.6% to packing rows. At `769de3a` the old combined bone writer accounted for 14.6%. The new code uses the scene's SIMD matrix product to write full bone matrices directly as floats. Two-key linear vectors skip the interval search. Both changes keep the r188 arithmetic order.
+
+**The CPU regression remains open.** In three alternating pairs on quiet CachyOS, median engine time fell from 3.84 to 3.14 ms (18%). In a separate comparison against `03d8da8`, the old build took 2.12 ms and the repair took 3.16 ms. The browser stress limit is unchanged.
+
+With the GPU lock held exclusively on the desktop, three alternating pairs against `8209883` gave browser CPU medians of 2.575 and 2.080 ms (4 s warm-up, 6 s sample). Native medians were 1.502 and 1.469 ms (12 s warm-up, 10 s sample). Load varied and one pair reversed in each set. The native gain is inconclusive. All five stress poses produced byte-identical PNGs before and after the repair in both hosts.
+
 ## Short tests (5 to 6 s, busy machine, only a direction)
 
 | Browser, WebGPU | FPS |
@@ -33,7 +69,7 @@ The same build changed by up to 1.8 times between these tests. Do not name a bro
 
 ## Findings
 
-1. **ThreeBlood appears limited by the GPU.** 3.16 ms of its 3.27 ms median frame is GPU time. It redraws all four shadow maps in each frame. A second CPU thread did not help natively in the short test.
+1. **The pre-cache official build appeared limited by the GPU.** 3.16 ms of its 3.27 ms median frame is GPU time. It redrew all four shadow maps in each frame. A second CPU thread did not help natively in the short test.
 2. **ThreeNative does less shadow work.** It keeps the shadows of static objects and redraws what changed. The picture stays the same. The `-redraw` arms turn this off.
 3. **Godot is effectively one-threaded by default.** One thread used 94% of a core, the other 37 were almost idle. `--render-thread separate` works, then crashes on exit after it saved its files.
 4. **ThreeBlood is 2 days old and has few features.** Part of its speed can come from that.
@@ -50,9 +86,9 @@ The same build changed by up to 1.8 times between these tests. Do not name a bro
 
 ThreeBlood and r188 match on 100% of pixels. ThreeNative matches on 98.6% to 99.4%, because it refuses `CSMShadowNode` and its own shadow edges differ. Godot matches on 83.8%: same objects and poses, other lighting.
 
-## Advice
+## Decision
 
-Continue ThreeBlood only as a short experiment, and keep ThreeNative as the main engine. First step: keep static shadows between frames. Goal: GPU p50 at or below 1.5 ms with the same pictures. Build the full Three.js API only if ThreeBlood then wins natively and in the browser. João has not decided this yet.
+João chose to build the full Three.js API. The static shadow cache met the native GPU goal. The remaining performance work focuses on the CPU cost of the public API.
 
 ## Resume
 

@@ -64,9 +64,9 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 - [x] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: 2026-12-28: exit 0, all five images 100.00%, and 81.39% without the crowd.
 - [x] AC-8 [local] The unchanged app draws the same images natively, at least 99% of pixels. — proof: `python3 tools/stress-gate.py same threeblood-native` and `node test/native.mjs` — Evidence: 2026-12-28: 100.00% on `crowd-t10`, `close-t10` and `close-t25`, with one and with two threads. `crowd-t00` and `crowd-t25` were not compared natively.
 - [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: paused. One valid row each for threenative-native, threeblood-native and godot.
-- [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: open. The [findings](../performance/README.md) have partial tables. Largest ThreeBlood cost so far: GPU, 3.16 ms.
+- [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: open. The [findings](../performance/README.md) have partial tables. The pre-cache official run spent 3.16 ms on the GPU.
 - [x] AC-9 [local] The stress scene uses only public r188 names, in the browser and natively, with the pictures at 99% or better. — proof: `node test/stress.mjs && node test/native.mjs` — Evidence: the scene has no name outside r188 (`gltf.scene.getObjectByName("Ground").geometry`). 7 browser pictures at 99.99% or better, 10 native pictures with one and two threads at 100.00%.
-- [ ] AC-10 [local] The native GPU time is at most 1.5 ms at p50 with the same pictures. — proof: `python3 tools/stress-gate.py measure threeblood-native --run quick` on a quiet machine — Evidence: 3.16 ms before the static shadow cache.
+- [x] AC-10 [local] The native GPU time is at most 1.5 ms at p50 with the same pictures. — proof: `python3 tools/stress-gate.py measure threeblood-native --run quick` on a quiet machine — Evidence: 2026-12-28, `8209883`, [valid quick run](../performance/rows/threeblood-native-quick.json) at load 1.7 average, 2.1 peak. GPU p50/p95 0.959/0.989 ms, CPU p50 1.484 ms, 629.05 FPS. Native images 100%, browser ≥99.99%. The existing static shadow cache sufficed. [Three alternating pairs](../performance/README.md#public-api-speed-check-2026-12-28) showed a native CPU slowdown from 1.182 to 1.444 ms across median p50s. The browser passed 2× at 10,000 moving nodes but failed the separate stress CPU check.
 - [x] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: 2026-12-28: all passed on the final code. `test/stress.mjs` failed once in five runs with an uncaught error that was not captured, and passed the other four.
 
 ## Integration Ledger
@@ -111,11 +111,11 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 
 #### Phase 5: Speed gate on the public API
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Files this lane owns:** `examples/stress/`, `docs/performance/`, `tools/stress*`, and the code that the profile names after a check with the coordinator
 **Implementation:** Remove every private name from the stress app. Measure short runs. Profile the largest GPU and CPU cost, fix it, and measure again. Record each closed lever in the findings.
 
-- [ ] The stress scene meets the GPU limit on the public API with the same pictures — covers AC-9, AC-10.
+- [x] The stress scene meets the GPU limit on the public API with the same pictures — covers AC-9, AC-10.
 
 ## Blocked on
 

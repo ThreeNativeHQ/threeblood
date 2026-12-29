@@ -36,7 +36,8 @@ priv const QUATERNION: u64 = 225280
 priv const GEOMETRY: u64 = 258048
 priv const LOCAL: u64 = 323584
 priv const WORLD: u64 = 454656
-priv const BYTES: u64 = 585728
+priv const RIG: u64 = 585728
+priv const BYTES: u64 = 593920
 
 // FLAGS bits. The first group drives updateMatrixWorld.
 priv const AUTO: u32 = 1            // matrixAutoUpdate
@@ -132,6 +133,7 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
 // The address of a node's entry in a column.
 @inline(always) @overflow(wrap) priv fn cell(o: Object3D, column: u64, size: u64) -> u64 {
     if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { std.web.stale() }
+    if column == FLAGS || column == POSITION || column == SCALE || column == QUATERNION || column == LOCAL || column == WORLD || column == EULER { observeRig(o) }
     o.page+column+o.slot.to_u64()*size
 }
 @inline(always) @overflow(wrap) priv fn indexOf(o: Object3D) -> u32 { get32(o.page+BYTES)+o.slot }
@@ -171,6 +173,7 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
         }
     }
     let o = nodeAt(index)
+    put64(o.page+RIG+o.slot.to_u64()*8, 0)
     put32(cell(o, FLAGS, 4), AUTO | WORLD_AUTO)
     put32(cell(o, PARENT, 4), NONE)
     put32(cell(o, VERSION, 4), 0)
@@ -237,7 +240,7 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
 }
 @inline(always) @overflow(wrap) priv fn pair(at: u64) -> simd<f64, 2> { std.web.load<simd<f64, 2>>(at) }
 // Writes a times b to out, in the r188 order of additions. out can be b.
-@inline(always) @overflow(wrap) priv fn multiplyAt(a: u64, b: u64, out: u64) {
+@inline(always) @overflow(wrap) priv fn multiplyAt(a: u64, b: u64, out: u64, float32: bool = false, fourthRow: u64 = 0) {
     let top = [pair(a), pair(a+32), pair(a+64), pair(a+96)]
     let low = [pair(a+16), pair(a+48), pair(a+80), pair(a+112)]
     for c: u64 in 0..4 {
@@ -246,8 +249,23 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
         let y = std.simd.f64x2.splat(std.web.load<f64>(b+at+8))
         let z = std.simd.f64x2.splat(std.web.load<f64>(b+at+16))
         let w = std.simd.f64x2.splat(std.web.load<f64>(b+at+24))
-        std.web.store<simd<f64, 2>>(out+at, top[0]*x+top[1]*y+top[2]*z+top[3]*w)
-        std.web.store<simd<f64, 2>>(out+at+16, low[0]*x+low[1]*y+low[2]*z+low[3]*w)
+        let ab = top[0]*x+top[1]*y+top[2]*z+top[3]*w
+        let cd = low[0]*x+low[1]*y+low[2]*z+low[3]*w
+        if float32 {
+            let hi = std.simd.f64x2.to_array(ab)
+            let lo = std.simd.f64x2.to_array(cd)
+            if fourthRow != 0 {
+                std.web.store<f32>(out+c*4, hi[0].to_f32())
+                std.web.store<f32>(out+16+c*4, hi[1].to_f32())
+                std.web.store<f32>(out+32+c*4, lo[0].to_f32())
+                std.web.store<f32>(fourthRow+c*4, lo[1].to_f32())
+            } else {
+                std.web.store<[f32; 4]>(out+c*16, [hi[0].to_f32(), hi[1].to_f32(), lo[0].to_f32(), lo[1].to_f32()])
+            }
+        } else {
+            std.web.store<simd<f64, 2>>(out+at, ab)
+            std.web.store<simd<f64, 2>>(out+at+16, cd)
+        }
     }
 }
 
@@ -383,6 +401,7 @@ priv fn rootOf(o: Object3D) -> Object3D {
     node
 }
 priv fn forgetOrder(o: Object3D) {
+    invalidateRigs()
     let root = rootOf(o)
     put32(root.page+VERSION+root.slot.to_u64()*4, 0)
 }
@@ -424,6 +443,11 @@ priv fn forgetOrder(o: Object3D) {
         let up = get32(page+PARENT+k*4)
         let upPage = pageOf(table, up)
         let u = (up & 1023).to_u64()
+        let rig = get64(page+RIG+k*8)
+        if rig != 0 {
+            if !watch { at += 4*stageRig(rig,upPage+WORLD+u*128); continue }
+            finishRig(rig)
+        }
         updateNode(page, k, get32(upPage+FLAGS+u*4), upPage+WORLD+u*128)
         at += 4
     }
