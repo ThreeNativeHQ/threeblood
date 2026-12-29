@@ -118,9 +118,14 @@ async function match([png, url]) {
     return context.getImageData(0, 0, 256, 192).data
   }
   const a = await pixels('data:image/png;base64,' + png), b = await pixels(url)
-  // The window shows premultiplied colors.
+  // Native capture stores the premultiplied canvas bytes. The browser PNG
+  // stores straight RGB, clamped to 255. Compare the same representable range.
   let same = 0
-  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2, 3].every(k => Math.abs(a[i + k] - b[i + k] * b[i + 3] / 255) <= 4)) same++
+  for (let i = 0; i < a.length; i += 4) {
+    const alpha = a[i + 3], referenceAlpha = b[i + 3]
+    if (Math.abs(alpha - referenceAlpha) <= 4 && [0, 1, 2].every(k =>
+      Math.abs(Math.min(a[i + k], alpha) - b[i + k] * referenceAlpha / 255) <= 4)) same++
+  }
   return same * 4 / a.length
 }
 
@@ -259,7 +264,7 @@ async function compare({ FRAMES, kind, speed }) {
     mesh.rotation.set(0.3, i * 0.31, 0.2)
     if (kind >= 7 && kind !== 10) mesh.position.set(0, 0, 0)
     if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, fadeCard ? 11.5 : 14]))
-    if (kind === 10) mesh.position.set(i * 2 - 1, 0, 0)
+    if (kind === 10) mesh.position.set(i ? 12 : -1, 0, 0)
     if (kind === 5) mesh.position.set(0, 0, -4)
     if (kind === 18) mesh.castShadow = true
     scene.add(mesh)
@@ -302,6 +307,7 @@ async function compare({ FRAMES, kind, speed }) {
   await new Promise(requestAnimationFrame)
   renderer.render(scene, camera)
   for (let i = 1; i < FRAMES; i++) {
+    if (kind === 10 && i === 2) scene.children.at(-1).position.x = 1
     if (kind === 18 && i === 2) pipeline.shadowLodThreshold = 100
     if (kind === 4 && i === 2) pipeline.minScreenRadius = 4
     await new Promise(requestAnimationFrame)
