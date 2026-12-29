@@ -30,6 +30,7 @@ async function engine() {
   return exports
 }
 const e = await engine()
+e.many_controls()
 
 // --- fake DOM for r188 controls in Node ---
 function makeDom() {
