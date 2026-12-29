@@ -1737,12 +1737,31 @@ priv fn Builder.interstage(mut b: Builder, i: u64) -> str {
     "@location($i) ${if component(type) == 0 { "" } else { "@interpolate(flat, either) " }}w$n : ${wgslType(type)}"
 }
 
+priv fn Graph.storageStride(g: Graph, type: u32) -> u32 {
+    let size = size_of(type)
+    let align = align_of(type)
+    if is_struct(type) {
+        size = 0
+        align = 1
+        for t in g.structs[(type - STRUCT).to_u64()].types {
+            let a = align_of(t)
+            if a > align { align = a }
+            size = (size + a - 1) / a * a + size_of(t)
+        }
+    }
+    (size + align - 1) / align * align
+}
+
 // One buffer for each uniform group, then the textures of the material.
 priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: std.bytes.Bytes, compute: bool, kernel: bool) {
     for i: u64 in 0..g.structs.len() {
         if !b.types.contains(STRUCT + i.to_u32()) { continue }
         code.push_str("struct S$i {\n")
-        for m: u64 in 0..g.structs[i].types.len() { code.push_str("\tm$m : ${wgslType(g.structs[i].types[m])},\n") }
+        for m: u64 in 0..g.structs[i].types.len() {
+            let t = wgslType(g.structs[i].types[m])
+            let field = if g.structs[i].atomic[m] { "atomic<$t>" } else { t.clone() }
+            code.push_str("\tm$m : $field,\n")
+        }
         code.push_str("};\n")
     }
     if b.rows & ROWS != 0 {
@@ -1838,7 +1857,7 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
         let element = if atomic_element { "atomic<${wgslType(row.type)}>" } else { wgslType(row.type) }
         let access = if writable { "read_write" } else { "read" }
         code.push_str("@group(3) @binding($i) var<storage, $access> s$i : array<$element>;\n")
-        let stride = (size_of(row.type) + align_of(row.type) - 1) / align_of(row.type) * align_of(row.type)
+        let stride = g.storageStride(row.type)
         // A storage slot points into the slots list of build(): after the uniforms and the textures.
         let slot = g.cache.uniforms.len().to_u32() + g.cache.textures.len().to_u32() + i.to_u32()
         program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility, slot, size: row.b * stride, read_only: !writable })

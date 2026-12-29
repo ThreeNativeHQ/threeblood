@@ -3,7 +3,7 @@ namespace tsl_compute_test
 
 // kind, name, output type, dispatches. `value` writes the vec4 result of a compute shader.
 // `storage` writes storage buffers, whose element types follow in the layout.
-pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\nvalue attenuation vec4 1\nvalue propertiesFloat vec4 1\nvalue propertiesColor vec4 1\nvalue controlFlow vec4 1\nstorage storageOrder vec4 1\nstorage storageReadOnly vec4 1\nstorage storageWrappers uint 1\nstorage storagePadded uint 1\nhandles handlesOrder vec4 1\nvalue rotate2D vec4 1\nvalue valueBuiltins vec4 1\nvalue valueSubgroup vec4 1\nstorage storageMatrix mat4 1\nstorage dispatchGroups vec4 1\nindirect dispatchIndirect vec4 1\nvalue rawWGSL vec4 1\n"
+pub const NAMES: str = "storage particleStep vec4 100\nstorage atomicCounter uint 100\nvalue oscillators vec4 1\nvalue packRGB vec4 1\nvalue packNormals vec4 1\nvalue unpackOctahedral vec4 1\nvalue remap vec4 1\nvalue rotate vec4 1\nvalue rotateOrders vec4 1\nvalue uvUtils vec4 1\nvalue equirect vec4 1\nvalue spriteSheet vec4 1\nvalue screen vec4 1\nvalue screenDepth vec4 1\nvalue depthUtils vec4 1\nvalue halfFloat vec4 1\nvalue vogel vec4 1\nvalue coreVars vec4 1\nstorage storageWrite vec4 1\nstorage storageRead vec4 1\nstorage atomicOps uint 1\nstorage workgroupBarrier uint 1\nstorage barriers uint 1\nstorage builtins uvec4 1\nstorage indexBuiltins uvec4 1\nstorage subgroupArith vec4 1\nstorage subgroupMore vec4 1\nstorage subgroupBit uvec4 1\nstorage subgroupBallot uvec4 1\nstorage subgroupBool vec4 1\nstorage subgroupShuffle vec4 1\nstorage subgroupShuffle2 vec4 1\nstorage subgroupQuad vec4 1\nstorage computeKernel vec4 1\nvalue attenuation vec4 1\nvalue propertiesFloat vec4 1\nvalue propertiesColor vec4 1\nvalue controlFlow vec4 1\nstorage storageOrder vec4 1\nstorage storageReadOnly vec4 1\nstorage storageWrappers uint 1\nstorage storagePadded uint 1\nhandles handlesOrder vec4 1\nvalue rotate2D vec4 1\nvalue valueBuiltins vec4 1\nvalue valueSubgroup vec4 1\nstorage storageMatrix mat4 1\nstorage dispatchGroups vec4 1\nindirect dispatchIndirect vec4 1\nvalue rawWGSL vec4 1\nstorage drawStruct uint 100\nstorage cellStruct uint 1\n"
 
 pub fn shader(index: u32) -> tsl.Shader {
     match index {
@@ -55,6 +55,8 @@ pub fn shader(index: u32) -> tsl.Shader {
         45 => tsl.Shader { compute: valueSubgroup() }
         46 => tsl.Shader { compute: storageMatrix() }
         47 => tsl.Shader { compute: dispatchGroups() }
+        51 => tsl.Shader { compute: cellStruct() }
+        50 => tsl.Shader { compute: drawStruct() }
         49 => tsl.Shader { compute: rawWGSL() }
         _ => tsl.Shader { compute: dispatchIndirect() }
     }
@@ -286,7 +288,7 @@ priv fn atomicCounter() -> tsl.Node {
     tsl.compute(body, 64u32, [64u32])
 }
 priv fn storageWrite() -> tsl.Node {
-    let out = tsl.instancedArray(64u32, "vec4")
+    let out = tsl.attributeArray(64u32, "vec4")
     let body = tsl.Fn({ _ =>
         let i = tsl.instanceIndex
         let f = tsl.float(i).mul(0.25f64)
@@ -486,4 +488,24 @@ priv fn rawWGSL() -> tsl.Node {
     let f = tsl.wgslFn("fn pair188(x: f32, y: f32) -> vec2<f32> { return vec2f(adjust188(x), x - y); }", [helper])
     let y = tsl.expression("0.75", "float")
     tsl.vec4(f.call(seed(), y), f.callNamed([("y", seed()), ("x", y)]))
+}
+
+priv fn drawStruct() -> tsl.Node {
+    let layout = tsl.r#struct([tsl.StructMember { name: "vertices", type: "uint" }, tsl.StructMember { name: "instances", type: "uint", atomic: true }])
+    let draw = tsl.storageStruct(19u32, layout)
+    tsl.Fn({ _ =>
+        draw.get("vertices").assign(tsl.uint(3u32))
+        tsl.atomicAdd(draw.get("instances"), tsl.uint(1u32))
+    }).call().compute(1u32)
+}
+
+priv fn cellStruct() -> tsl.Node {
+    let layout = tsl.r#struct([tsl.StructMember { name: "mass", type: "int", atomic: true }, tsl.StructMember { name: "x", type: "int", atomic: true }])
+    let cells = tsl.instancedArray(64, layout)
+    let out = tsl.attributeArray(64)
+    tsl.Fn({ _ =>
+        let cell = cells.element(tsl.instanceIndex)
+        tsl.atomicAdd(cell.get("mass"), tsl.int(3f64))
+        out.element(tsl.instanceIndex).assign(tsl.float(tsl.atomicLoad(cell.get("mass"))))
+    }).call().compute(64u32)
 }

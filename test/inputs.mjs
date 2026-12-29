@@ -10,7 +10,7 @@ import { browser } from './reference/browser.mjs'
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
   'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
-  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets']
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -282,6 +282,11 @@ async function compare([kind, FRAMES]) {
     () => T.cubeTextureBase(cube, T.normalWorld).xyz.mul(0.5).add(T.uniformCubeTexture(cube).xyz.mul(0.5))
   ]
   const contextual = (at, i) => {
+    if (kind === 14) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      made.colorNode = T.buffer(new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]), 'vec4', 2).element(i % 2).xyz.mul(T.uv().x)
+      return made
+    }
     if (kind === 13) {
       const made = new THREE.MeshStandardNodeMaterial({ color: 0xddccbb, roughness: 0.6, vertexColors: i === 3 || i === 5 })
       if (i === 1 || i === 4) made.outputNode = T.vec4(T.tangentView.mul(0.5).add(0.5), 1)

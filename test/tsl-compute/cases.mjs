@@ -224,8 +224,27 @@ export function cases(T, data) {
       const compute = Fn(() => { atomicAdd(counter.element(0), 1) })().compute(64, [64])
       return { buffers: [{ node: counter, type: 'uint' }], compute }
     },
+    cellStruct: () => {
+      const layout = T.struct({ mass: { type: 'int', atomic: true }, x: { type: 'int', atomic: true } })
+      const cells = instancedArray(64, layout), out = T.attributeArray(64)
+      const compute = Fn(() => {
+        const cell = cells.element(instanceIndex)
+        atomicAdd(cell.get('mass'), int(3))
+        out.element(instanceIndex).assign(float(atomicLoad(cell.get('mass'))))
+      })().compute(64)
+      return { buffers: [{ node: cells, type: 'struct' }, { node: out, type: 'float' }], compute }
+    },
+    drawStruct: () => {
+      const layout = T.struct({ vertices: 'uint', instances: { type: 'uint', atomic: true } })
+      const draw = T.storageStruct(new THREE.IndirectStorageBufferAttribute(2, 1), layout)
+      const compute = Fn(() => {
+        draw.get('vertices').assign(uint(3))
+        atomicAdd(draw.get('instances'), uint(1))
+      })().compute(1)
+      return { buffers: [{ node: draw, type: 'uint' }], compute }
+    },
     storageWrite: () => {
-      const out = instancedArray(64, 'vec4')
+      const out = T.attributeArray(64, 'vec4')
       const compute = Fn(() => {
         const i = instanceIndex
         const f = float(i).mul(0.25)

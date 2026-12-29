@@ -9,7 +9,23 @@ pub fn storage<V: StorageValue>(value: V, type: str = "float") -> Node { storage
 pub trait StorageValue { fn storageId(v: Self) -> u32 }
 impl StorageValue for u32 { fn storageId(v: u32) -> u32 { v } }
 // r188 instancedArray(count, type): the host allocates `count` elements.
-pub fn instancedArray(count: u32, type: str = "float") -> Node { arrayRow(buffer_type("instancedArray", type), count) }
+pub trait ArrayType { fn elementType(t: Self) -> u32 }
+impl ArrayType for str { fn elementType(t: str) -> u32 { buffer_type("array", t) } }
+impl ArrayType for StructTypeNode { fn elementType(t: StructTypeNode) -> u32 { STRUCT + t.id } }
+pub fn instancedArray<T: ArrayType>(count: u32, type: T) -> Node { arrayRow(type.elementType(), count) }
+pub fn attributeArray<T: ArrayType>(count: u32, type: T) -> Node { arrayRow(type.elementType(), count) }
+pub fn storageStruct<V: StorageValue>(value: V, structType: StructTypeNode) -> Node {
+    storageRow(structType.elementType(), value.storageId()).element(uint(0u32))
+}
+pub fn buffer(value: [f32], type: str, count: u32) -> Node {
+    let t = buffer_type("buffer", type)
+    edit { g =>
+        if count == 0 || value.len() != count.to_u64() * type_length(t).to_u64() { return g.fail("TSL: buffer(): wrong number of components") }
+        let a = g.values.len().to_u32()
+        for x in value { g.values.push(x.to_f64()) }
+        g.push(Row { op: .UniformArray, type: t, a, b: count, c: MATERIAL })
+    }
+}
 
 // ---------- workgroup memory ----------
 // r188 workgroupArray(type, count): an array in workgroup memory. Write it, then workgroupBarrier().
