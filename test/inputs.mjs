@@ -336,6 +336,11 @@ async function compare([kind, FRAMES]) {
     }
     if (kind === 14) {
       const made = new THREE.MeshBasicNodeMaterial()
+      if (i === 5) {
+        const values = T.buffer(new Uint32Array([1, 4, 8, 10]), 'uvec4', 1)
+        made.colorNode = T.vec3(values.element(0).xyz).mul(0.1).mul(T.uv().y)
+        return made
+      }
       made.colorNode = T.buffer(new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]), 'vec4', 2).element(i % 2).xyz.mul(T.uv().x)
       return made
     }
