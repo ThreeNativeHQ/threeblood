@@ -6,6 +6,7 @@ namespace tsl
 // A storage buffer or a workgroup array has a key: two nodes with one key are one buffer.
 // A handle that the host binds has the top bit set, so it never meets a node id.
 const HANDLE: u32 = 0x80000000
+priv const INSTANCED_STORAGE: u32 = 512
 
 // 0 when the name is not an element type of a buffer.
 pub fn buffer_type(name: str, type: str) -> u32 {
@@ -21,11 +22,17 @@ pub fn storageStruct<V: StorageValue>(value: V, structType: StructTypeNode) -> N
     edit { g => g.push(Row { op: .Storage, type: STRUCT + structType.typeId(), a: value.storageId() | HANDLE, flags: STRUCT_BUFFER }) }
 }
 // r188 instancedArray(count, type): the host allocates `count` elements of `type`.
-pub fn arrayRow(type: u32, count: u32) -> Node {
+pub fn arrayRow(type: u32, count: u32, instanced: bool = true) -> Node {
     edit { g =>
         let key = g.rows.len().to_u32()
-        g.push(Row { op: .Storage, type, a: key, b: count })
+        g.push(Row { op: .Storage, type, a: key, b: count, flags: if instanced { INSTANCED_STORAGE } else { 0 } })
     }
+}
+// BufferAttributeNode.toAttribute reads the same storage in the vertex stage.
+pub fn Node.toAttribute(node: Node) -> Node {
+    let row = edit { g => g.rows[node.id.to_u64()] }
+    let instanced = if row.a & HANDLE != 0 { three.storageIsInstanced(row.a & ~HANDLE) } else { row.flags & INSTANCED_STORAGE != 0 }
+    node.element(if instanced { instanceIndex } else { vertexIndex })
 }
 // r188 workgroupArray(type, count): a `count` array in workgroup memory.
 pub fn workgroupRow(type: u32, count: u32) -> Node {
