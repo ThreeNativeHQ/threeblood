@@ -77,7 +77,7 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     if (timings) {
       for (const [name, samples] of Object.entries(timings)) {
         const median = index => samples.map(pair => pair[index]).sort((a, b) => a - b)[samples.length >> 1]
-        console.log(name, 'CPU/GPU ms', JSON.stringify(samples), 'median', median(0), median(1))
+        console.log(name, 'CPU/GPU/completion ms', JSON.stringify(samples), 'median', median(0), median(1), median(2))
       }
     }
     assert.equal(colors >= (kind === 4 ? 1 : kind ? 2 : 8), true, `the picture has ${colors} colors`)
@@ -148,6 +148,8 @@ async function compare({ FRAMES, kind, speed }) {
         const start = performance.now()
         await draw()
         const cpu = performance.now() - start
+        await device.queue.onSubmittedWorkDone()
+        const completion = performance.now() - start
         if (!count || count > 128) throw Error('unexpected pass count ' + count)
         const encoder = device.createCommandEncoder()
         encoder.resolveQuerySet(querySet, 0, count, resolve, 0)
@@ -158,7 +160,7 @@ async function compare({ FRAMES, kind, speed }) {
         let gpu = 0
         for (let k = 0; k < count; k += 2) gpu += Number(ticks[k + 1] - ticks[k]) / 1e6
         read.unmap()
-        if (i >= 5) samples.push([+cpu.toFixed(3), +gpu.toFixed(3)])
+        if (i >= 5) samples.push([+cpu.toFixed(3), +gpu.toFixed(3), +completion.toFixed(3)])
       }
     } finally {
       Object.assign(proto, originals)
@@ -245,7 +247,7 @@ async function compare({ FRAMES, kind, speed }) {
     camera.lookAt(0, 0, 0)
     if (kind < 7) pipeline.lodThreshold = 1
     if (kind === 8) pipeline.coarseScreenRadius = 20
-    if (kind === 4) pipeline.minScreenRadius = 4
+    if (kind === 4) pipeline.minScreenRadius = 0.01
   }
   if (kind === 6) {
     const { ImpostorAtlas } = await import('/node_modules/three/examples/jsm/utils/ImpostorAtlas.js')
@@ -261,7 +263,11 @@ async function compare({ FRAMES, kind, speed }) {
   renderer.drawingPipeline = pipeline
   await new Promise(requestAnimationFrame)
   renderer.render(scene, camera)
-  for (let i = 1; i < FRAMES; i++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
+  for (let i = 1; i < FRAMES; i++) {
+    if (kind === 4 && i === 2) pipeline.minScreenRadius = 4
+    await new Promise(requestAnimationFrame)
+    renderer.render(scene, camera)
+  }
   // The counters of the culling come back some frames later.
   for (let n = 0; n < 120 && kind !== 4 && pipeline.info.clusters + pipeline.info.impostors === 0; n++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
   // Wait for the counter read of the final projection, including the second-frame depth pass.

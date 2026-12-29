@@ -769,70 +769,77 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
     }
 }
 
+// Without occlusion history, identical rows and view produce the same indirect
+// commands. Retain both the visible list and its counters until an input changes.
+priv fn meshletCull(mut d: MeshletData, mut c: GpuCache) {
+    if !d.params.occlusionCulling && d.previousCount == d.rows.len() && d.view == d.paramsGpu.last && d.rows == d.objects.last { return }
+    // Reject old cluster indices when a row changes geometry or batch.
+    let history = d.previousCount == d.rows.len()
+    if history && d.params.occlusionCulling {
+        for i: u64 in 0..d.rows.len()/20 {
+            let at = i*20+18
+            if d.rows[at] != d.objects.last[at] || d.rows[at+1] != d.objects.last[at+1] { history = false; break }
+        }
+    }
+    d.previousCount = d.rows.len()
+    let fresh = c.sync(mut d.objects, std.web.address(d.rows.view_of()), d.rows.len(), gpu.BufferUsage.STORAGE)
+    let _ = c.sync(mut d.paramsGpu, std.web.address(d.view.view_of()), d.view.len(), gpu.BufferUsage.UNIFORM)
+    if d.poolCap.to_u64() < d.pool.len() {
+        if d.poolGpu.id != 0 { d.poolGpu.destroy() }
+        d.poolCap = d.pool.len().to_u32()
+        d.poolGpu = gpu.createBuffer(gpu.BufferDescriptor { size: d.poolCap*4, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.COPY_DST })
+        c.writeWords(d.poolGpu, 0, d.pool.view_of())
+        fresh = true
+    }
+    if d.capacity < d.needed {
+        if d.visible.id != 0 { d.visible.destroy() }
+        d.capacity = d.needed
+        d.visible = gpu.createBuffer(gpu.BufferDescriptor { size: d.capacity*8, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.VERTEX })
+        fresh = true
+    }
+    if d.argsCap < d.args.len() {
+        if d.indirect.id != 0 { d.indirect.destroy() }
+        d.argsCap = d.args.len()
+        d.indirect = gpu.createBuffer(gpu.BufferDescriptor { size: d.argsCap.to_u32()*4, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.INDIRECT | gpu.BufferUsage.COPY_DST | gpu.BufferUsage.COPY_SRC })
+        fresh = true
+    }
+    if resizeMeshletDepth(mut d.hzb, mut c, if d.params.occlusionCulling { d.view[52] } else { 0 }, if d.params.occlusionCulling { d.view[53] } else { 0 }) { fresh = true }
+    if d.compute.id == 0 {
+        let stage = gpu.ShaderStage.COMPUTE
+        let bindings: Vec<gpu.BindGroupLayoutEntry> = [gpu.bufferEntry(0, stage, "read-only-storage"), gpu.bufferEntry(1, stage, "read-only-storage"), gpu.bufferEntry(2, stage), gpu.bufferEntry(3, stage, "storage"), gpu.bufferEntry(4, stage, "storage"), gpu.bufferEntry(5, stage, "read-only-storage")]
+        d.layout = gpu.createBindGroupLayout(bindings.view_of())
+        let module = gpu.createShaderModule(MESHLET_CULL)
+        d.compute = gpu.createComputePipeline([d.layout], module)
+        module.destroy()
+    }
+    if fresh {
+        if d.group.id != 0 { d.group.destroy(); d.rowsGroup.destroy() }
+        let entries: Vec<gpu.BindGroupEntry> = []
+        for id in [d.objects.buffer.id, d.poolGpu.id, d.paramsGpu.buffer.id, d.visible.id, d.indirect.id, d.hzb.levels.id] {
+            entries.push(gpu.BindGroupEntry { binding: entries.len().to_u32(), resource: id })
+        }
+        if d.hzb.drawGroup.id != 0 { d.hzb.drawGroup.destroy(); d.hzb.drawGroup = gpu.BindGroup {} }
+        if d.hzb.width != 0 { d.hzb.drawGroup = gpu.createBindGroup(d.hzb.drawLayout, entries[0..3]) }
+        d.rowsGroup = gpu.createBindGroup(c.rowsLayout(1), entries[0..2])
+        d.group = gpu.createBindGroup(d.layout, entries.view_of())
+    }
+    if d.hzb.width != 0 { meshletDepthPass(d, mut c, history && !fresh) }
+    c.writeWords(d.indirect, 0, d.args.view_of())
+    gpu.beginComputePass(c.stamps())
+    gpu.setPipeline(d.compute)
+    gpu.setBindGroup(0, d.group)
+    let count = (d.rows.len()/20).to_u32()
+    gpu.dispatchWorkgroups(std.num.min(count, 65535), (count+65534)/65535)
+    gpu.endPass()
+    gpu.readBuffer(d.indirect, 0, mut d.counters[0..1])
+}
+
 priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Target) {
     meshletData(p).edit { d =>
         if d.batches.len() == 0 { return }
-        // Reject old cluster indices when a row changes geometry or batch.
-        let history = d.previousCount == d.rows.len()
-        if history && d.params.occlusionCulling {
-            for i: u64 in 0..d.rows.len()/20 {
-                let at = i*20+18
-                if d.rows[at] != d.objects.last[at] || d.rows[at+1] != d.objects.last[at+1] { history = false; break }
-            }
-        }
-        d.previousCount = d.rows.len()
-        let fresh = c.sync(mut d.objects, std.web.address(d.rows.view_of()), d.rows.len(), gpu.BufferUsage.STORAGE)
-        let _ = c.sync(mut d.paramsGpu, std.web.address(d.view.view_of()), d.view.len(), gpu.BufferUsage.UNIFORM)
-        if d.poolCap.to_u64() < d.pool.len() {
-            if d.poolGpu.id != 0 { d.poolGpu.destroy() }
-            d.poolCap = d.pool.len().to_u32()
-            d.poolGpu = gpu.createBuffer(gpu.BufferDescriptor { size: d.poolCap*4, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.COPY_DST })
-            c.writeWords(d.poolGpu, 0, d.pool.view_of())
-            fresh = true
-        }
-        if d.capacity < d.needed {
-            if d.visible.id != 0 { d.visible.destroy() }
-            d.capacity = d.needed
-            d.visible = gpu.createBuffer(gpu.BufferDescriptor { size: d.capacity*8, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.VERTEX })
-            fresh = true
-        }
-        if d.argsCap < d.args.len() {
-            if d.indirect.id != 0 { d.indirect.destroy() }
-            d.argsCap = d.args.len()
-            d.indirect = gpu.createBuffer(gpu.BufferDescriptor { size: d.argsCap.to_u32()*4, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.INDIRECT | gpu.BufferUsage.COPY_DST | gpu.BufferUsage.COPY_SRC })
-            fresh = true
-        }
-        if resizeMeshletDepth(mut d.hzb, mut c, if d.params.occlusionCulling { d.view[52] } else { 0 }, if d.params.occlusionCulling { d.view[53] } else { 0 }) { fresh = true }
-        if d.compute.id == 0 {
-            let stage = gpu.ShaderStage.COMPUTE
-            let bindings: Vec<gpu.BindGroupLayoutEntry> = [gpu.bufferEntry(0, stage, "read-only-storage"), gpu.bufferEntry(1, stage, "read-only-storage"), gpu.bufferEntry(2, stage), gpu.bufferEntry(3, stage, "storage"), gpu.bufferEntry(4, stage, "storage"), gpu.bufferEntry(5, stage, "read-only-storage")]
-            d.layout = gpu.createBindGroupLayout(bindings.view_of())
-            let module = gpu.createShaderModule(MESHLET_CULL)
-            d.compute = gpu.createComputePipeline([d.layout], module)
-            module.destroy()
-        }
-        if fresh {
-            if d.group.id != 0 { d.group.destroy(); d.rowsGroup.destroy() }
-            let entries: Vec<gpu.BindGroupEntry> = []
-            for id in [d.objects.buffer.id, d.poolGpu.id, d.paramsGpu.buffer.id, d.visible.id, d.indirect.id, d.hzb.levels.id] {
-                entries.push(gpu.BindGroupEntry { binding: entries.len().to_u32(), resource: id })
-            }
-            if d.hzb.drawGroup.id != 0 { d.hzb.drawGroup.destroy(); d.hzb.drawGroup = gpu.BindGroup {} }
-            if d.hzb.width != 0 { d.hzb.drawGroup = gpu.createBindGroup(d.hzb.drawLayout, entries[0..3]) }
-            d.rowsGroup = gpu.createBindGroup(c.rowsLayout(1), entries[0..2])
-            d.group = gpu.createBindGroup(d.layout, entries.view_of())
-        }
-        if d.hzb.width != 0 { meshletDepthPass(d, mut c, history && !fresh) }
-        c.writeWords(d.indirect, 0, d.args.view_of())
-        gpu.beginComputePass(c.stamps())
-        gpu.setPipeline(d.compute)
-        gpu.setBindGroup(0, d.group)
-        let count = (d.rows.len()/20).to_u32()
-        gpu.dispatchWorkgroups(std.num.min(count, 65535), (count+65534)/65535)
-        gpu.endPass()
+        meshletCull(mut d, mut c)
         d.info.clusters = d.counters[0]
         d.info.triangles = d.info.clusters*64
-        gpu.readBuffer(d.indirect, 0, mut d.counters[0..1])
         c.passes = c.passes+1
         let pass = c.passes
         // The bind groups before the pass: a write between two passes would split the submit.
