@@ -68,12 +68,39 @@ fn Frame.clip(mut f: Frame, group: Object3D, parent: u32) -> u32 {
     f.clips.push(clip)
     f.clips.len().to_u32()
 }
-priv fn outside(plane: tsl.Node) -> tsl.Node { tsl.positionWorld.dot(plane.xyz()).add(plane.w()).lessThan(0f64) }
-// r188 ClippingNode.setupDefault with the planes in world space.
-priv fn discardClipped(planes: Vec<tsl.Node>, union: u64, inter: u64) {
-    for i: u64 in 0..union { let _ = tsl.Discard(outside(planes[i])) }
+priv fn planeDistance(plane: tsl.Node) -> tsl.Node { tsl.positionWorld.dot(plane.xyz()).add(plane.w()) }
+priv fn outside(plane: tsl.Node) -> tsl.Node { planeDistance(plane).lessThan(0f64) }
+// r188 ClippingNode.setupDefault with the planes in world space. The hardware clips the union planes when it can.
+priv fn discardClipped(planes: Vec<tsl.Node>, union: u64, inter: u64, hardware: bool) {
+    if !hardware { for i: u64 in 0..union { let _ = tsl.Discard(outside(planes[i])) } }
     if inter == 0 { return }
     let all = outside(planes[union])
     for i: u64 in union+1..union+inter { all = all.and(outside(planes[i])) }
     let _ = tsl.Discard(all)
+}
+// r188 ClippingNode.setupAlphaToCoverage: the clipped edge fades in the width of a pixel.
+priv fn clipAlpha(planes: Vec<tsl.Node>, union: u64, inter: u64, hardware: bool, color: tsl.Node) -> tsl.Node {
+    tsl.Fn({ _ =>
+        let out = color.toVar()
+        let clipOpacity = tsl.float(1f64).toVar()
+        if !hardware {
+            for i: u64 in 0..union {
+                let distance = planeDistance(planes[i])
+                let gradient = tsl.fwidth(distance).div(2.0f64)
+                clipOpacity.mulAssign(tsl.smoothstep(gradient.negate(), gradient, distance))
+            }
+        }
+        if inter > 0 {
+            let interOpacity = tsl.float(1f64).toVar()
+            for i: u64 in union..union+inter {
+                let distance = planeDistance(planes[i])
+                let gradient = tsl.fwidth(distance).div(2.0f64)
+                interOpacity.mulAssign(tsl.smoothstep(gradient.negate(), gradient, distance).oneMinus())
+            }
+            clipOpacity.mulAssign(interOpacity.oneMinus())
+        }
+        out.w().mulAssign(clipOpacity)
+        let _ = tsl.Discard(out.w().equal(0.0f64))
+        out
+    }).call()
 }

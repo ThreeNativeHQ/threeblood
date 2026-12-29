@@ -1516,7 +1516,6 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let clip = if shader.vertex != NONE { shader.vertex.id } else { CLIP.id }
         let outputs: Vec<u32> = [shader.position.id, clip]
         for n in sent { outputs.push(b.ids[n.to_u64()]) }
-        g.prelude(mut b, mut v, outputs, 0)
         g.place_morph(mut b, mut v)
         g.place_instance(mut b, mut v)
         if shader.position != NONE {
@@ -1524,9 +1523,15 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
             let value = g.expression(mut b, mut v, shader.position.id, VEC3)
             v.line("$place = $value;")
         }
+        // After the position node, so a vertex node such as a sprite reads the moved position.
+        g.prelude(mut b, mut v, outputs, 0)
         v.line("var out : VertexOutput;")
         let at = g.expression(mut b, mut v, clip, VEC4)
         v.line("out.position = $at;")
+        for i: u64 in 0..shader.clips.len() {
+            let value = g.expression(mut b, mut v, shader.clips[i].id, FLOAT)
+            v.line("out.clipDistances[${i}] = $value;")
+        }
         for n in sent {
             let node = b.ids[n.to_u64()]
             let row = g.rows[node.to_u64()]
@@ -1539,6 +1544,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if b.material_in_fragment { v.line("out.materialIn = objects[row].info.x;") }
         v.line("return out;")
         main.push_str("struct VertexOutput {\n\t@builtin(position) position : vec4<f32>,\n")
+        if shader.clips.len() != 0 { main.push_str("\t@builtin(clip_distances) clipDistances : array<f32, ${shader.clips.len()}>,\n") }
         for i: u64 in 0..sent.len() { main.push_str("\t${b.interstage(i)},\n") }
         if b.row_in_fragment { main.push_str("\t$row_varying,\n") }
         if b.material_in_fragment { main.push_str("\t$material_varying,\n") }
@@ -1576,6 +1582,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
     let code = std.bytes.Bytes.new()
     code.push_str("diagnostic(off, derivative_uniformity);\n")
     if b.subgroups { code.push_str("enable subgroups;\n") }
+    if shader.clips.len() != 0 { code.push_str("enable clip_distances;\n") }
     g.layout(mut b, mut program, mut code, shader.compute != NONE, kernel)
     code.push_bytes(b.globals.view_of())
     code.push_bytes(b.functions.view_of())

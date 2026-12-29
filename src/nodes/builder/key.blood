@@ -25,6 +25,8 @@ pub struct Shader {
     more: Vec<Node> = []
     // r188 material.depthNode: the depth of the pixel.
     depth: Node = NONE
+    // r188 ClippingNode.setupHardwareClipping: the signed distances of the union planes, clipped by the device.
+    clips: Vec<Node> = []
     // A vec4 for each invocation, in place of the two stages.
     compute: Node = NONE
     // Blending, depth, target formats and so on. The renderer chooses the bits.
@@ -43,6 +45,8 @@ pub struct Shader {
     // Two bits for each map: the components that its format has not.
     thin: u64 = 0
     flat: bool = false
+    // r188 Shape.js shapeCircle: material.alphaToCoverage and a renderer with samples.
+    coverage: bool = false
     // Empty: each attribute has the type that the graph names.
     attributes: Vec<AttributeType> = []
     // PULLED: the words of one vertex.
@@ -98,6 +102,7 @@ pub struct Cache {
     // Two bits for each map: the components that its format has not.
     thin: u64 = 0
     flat: bool = false
+    coverage: bool = false
     // Shader.rows.
     kind: u32 = 0
     // The shader has its own clip position (Shader.vertex). The shape has it through the number of that node.
@@ -129,6 +134,7 @@ pub fn Graph.pick(g: Graph, row: Row) -> Option<u32> {
         else if row.a == SKINNED_MESH { g.cache.kind & SKINNED != 0 }
         else if row.a == MORPHED_MESH { g.cache.kind & MORPHED != 0 }
         else if row.a == INSTANCED_MESH { g.cache.kind & INSTANCED != 0 }
+        else if row.a == COVERAGE { g.cache.coverage }
         else { g.cache.flat }
     .Some(if yes { row.b } else { row.c })
 }
@@ -324,6 +330,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     g.cache.channels = shader.channels
     g.cache.thin = shader.thin
     g.cache.flat = shader.flat
+    g.cache.coverage = shader.coverage
     g.cache.kind = shader.rows
     g.cache.named.clear()
     for a in shader.attributes { g.cache.attributes.push(a) }
@@ -332,6 +339,7 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     let outputs = [shader.position.id, shader.vertex.id, shader.fragment.id, shader.compute.id, shader.depth.id]
     for id in outputs { g.sees(id) }
     for node in shader.more { g.sees(node.id) }
+    for node in shader.clips { g.sees(node.id) }
     if !compute {
         g.sees(positionLocal.id)
         if shader.rows & MORPHED != 0 { g.sees(vertexIndex.id); g.sees(instanceIndex.id) }
@@ -339,10 +347,11 @@ priv fn Graph.find(mut g: Graph, shader: Shader, mut slots: Vec<u32>) -> u32 {
     }
     for id in outputs { g.refer(id) }
     for node in shader.more { g.refer(node.id) }
+    for node in shader.clips { g.refer(node.id) }
     if shader.more.len() != 0 { g.cache.shape.push(shader.more.len().to_u32()) }
     g.cache.roots.sort_unstable()
     for i: u64 in 0..g.cache.roots.len() { g.refer(g.cache.roots[i]) }
-    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows, shader.side, (if shader.orthographic { 1 } else { 0 }) + (if shader.logarithmic { 2 } else { 0 })])
+    append(mut g.cache.shape, [shader.state.to_u32(), (shader.state >> 32).to_u32(), shader.rows, shader.side, (if shader.orthographic { 1 } else { 0 }) + (if shader.logarithmic { 2 } else { 0 }) + (if shader.coverage { 4 } else { 0 })])
     if shader.rows & PULLED != 0 {
         g.cache.shape.push(shader.stride)
         for a in shader.attributes { append(mut g.cache.shape, [a.name, a.offset]) }

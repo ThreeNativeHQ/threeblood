@@ -10,8 +10,14 @@ pub struct WebGPURendererParameters {
 }
 pub struct ShadowMap { pub enabled: bool = false, pub type: u32 = PCFShadowMap }
 // r188 Lighting.js without its light nodes, which a Blood app does not hold.
-pub struct Lighting { pub enabled: bool = true }
+pub struct Lighting { pub enabled: bool = true, dynamic: bool = false }
 pub fn Lighting.new() -> Lighting { Lighting {} }
+// DynamicLighting of r188 examples/jsm/lighting/DynamicLighting.js. r188 batches the analytic lights of a scene in uniform
+// arrays so a change of the light count keeps the pipelines; the light math is getDistanceAttenuation, as in the standard
+// lights, and the batched ambient and hemisphere lights add irradiance only (no radiance, see AmbientLightDataNode).
+pub struct DynamicLightingOptions { maxDirectionalLights: f64 = 8.0, maxPointLights: f64 = 16.0, maxSpotLights: f64 = 16.0, maxHemisphereLights: f64 = 4.0 }
+pub struct DynamicLighting {}
+pub fn DynamicLighting.new(options: DynamicLightingOptions = DynamicLightingOptions {}) -> Lighting { let _ = options; Lighting { dynamic: true } }
 
 // renderer.info, as r188 Info.js. A frame of the SDK resets the counts of the frame when autoReset is true.
 pub struct InfoRender { calls: u32 = 0, frameCalls: u32 = 0, drawCalls: u32 = 0, triangles: f64 = 0.0, points: f64 = 0.0, lines: f64 = 0.0 }
@@ -147,6 +153,8 @@ pub fn WebGPURenderer.hasFeature(r: WebGPURenderer, name: str) -> bool {
     for i: u64 in 0..20 { if FEATURES[i] == wanted { return std.web.spareWord(FEATURES_WORD) >> i & 1 != 0 } }
     false
 }
+// r188 builder.isAvailable(name), while a shader is built.
+pub fn hasDeviceFeature(name: str) -> bool { WebGPURenderer.hasFeature(WebGPURenderer {}, name) }
 pub fn WebGPURenderer.initialized(r: WebGPURenderer) -> bool { let _ = r; true }
 pub fn WebGPURenderer.hasInitialized(r: WebGPURenderer) -> bool { let _ = r; true }
 pub fn WebGPURenderer.coordinateSystem(r: WebGPURenderer) -> u32 { let _ = r; WebGPUCoordinateSystem }
@@ -502,6 +510,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         if lights != scene { f.lightsOf(lights, camera) }
         // r188 draws a lit material black when lighting is off.
         if !r.lighting.enabled { f.lights.nodes.clear() }
+        f.lights.dynamic = r.lighting.dynamic
         let sky = c.takeSky(scene)
         f.lights.plan(mut c, camera, projection, view, shadows, sky)
         // r188 compiles without the shadow maps.

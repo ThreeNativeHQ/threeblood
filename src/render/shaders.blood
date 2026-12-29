@@ -52,7 +52,9 @@ priv const V_WIRE: u64 = 1 << 40
 priv const V_SKY: u64 = 41
 priv const SKY_MODES: u64 = 63
 // The formats of a render target: the place plus one in GpuCache.outputs, or 0 for the canvas.
-priv const V_OUTPUT: u64 = 50
+priv const V_OUTPUT: u64 = 54
+// A Mesh or a Sprite with object.count instances and no InstancedMesh: the instance matrices are the identity.
+priv const V_COUNTED: u64 = 1 << 53
 // The renderer has a logarithmic depth buffer.
 priv const V_LOG_DEPTH: u64 = 1 << 63
 // The place of the render target formats in the list, plus one.
@@ -157,8 +159,23 @@ priv fn compareDepth(source: u32, at: tsl.Node, layer: tsl.Node, depth: tsl.Node
 // The first level of a layer of a color array.
 priv fn sampleLayer(source: u32, at: tsl.Node, layer: tsl.Node) -> tsl.Node { tsl.push(tsl.Row { op: .Compare, a: source, b: at.id, c: layer.id }) }
 
-priv fn clippedColor(key: u64, planes: Vec<tsl.Node>, color: tsl.Node) -> tsl.Node {
-    tsl.Fn({ _ => { discardClipped(planes, (key >> V_UNION) & 15, (key >> V_INTERSECTION) & 15); color } }).call()
+// r188 ClippingNode.setupHardwareClipping: the union planes of the vertex stage, in the count that the device clips.
+priv fn hardwareClip(key: u64) -> u32 {
+    let union = (key >> V_UNION) & 15
+    if key & V_CLIPPED == 0 || union == 0 || union > 8 || !hasDeviceFeature("clip-distances") { return 0u32 }
+    union.to_u32()
+}
+priv fn clipDistanceNodes(key: u64, planes: Vec<tsl.Node>) -> Vec<tsl.Node> {
+    let out: Vec<tsl.Node> = []
+    for i: u64 in 0..hardwareClip(key).to_u64() { out.push(planeDistance(planes[i])) }
+    out
+}
+priv fn clippedColor(key: u64, planes: Vec<tsl.Node>, color: tsl.Node, coverage: bool) -> tsl.Node {
+    let union = (key >> V_UNION) & 15
+    let inter = (key >> V_INTERSECTION) & 15
+    let hardware = hardwareClip(key) != 0
+    if coverage { return clipAlpha(planes, union, inter, hardware, color) }
+    tsl.Fn({ _ => { discardClipped(planes, union, inter, hardware); color } }).call()
 }
 priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool, sky: SkyInput) -> tsl.Shader {
     let rows = tsl.ROWS
@@ -171,13 +188,16 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
         stride = 6
     }
     if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
+    if key & V_COUNTED != 0 { rows |= tsl.SINGLE }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
     if key & V_MORPHED != 0 { rows |= tsl.MORPHED }
     let clipped = key & V_CLIPPED != 0
+    let clips = clipDistanceNodes(key, planes)
+    let coverage = key & V_A2C != 0 && key & V_MULTISAMPLE != 0
     if key & V_DEPTH != 0 {
         // Only a fragment that discards needs a fragment shader here.
-        if !clipped { return tsl.Shader { state: key, rows, attributes, stride } }
-        return tsl.Shader { fragment: clippedColor(key, planes, tsl.vec4(0f64)), state: key, rows, attributes, stride }
+        if !clipped { return tsl.Shader { state: key, rows, attributes, stride, clips } }
+        return tsl.Shader { fragment: clippedColor(key, planes, tsl.vec4(0f64), coverage), state: key, rows, attributes, stride, clips }
     }
     if !single { rows |= tsl.MATERIALS }
     let color = n.color
@@ -212,8 +232,8 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
         }).call()
     } else { tsl.vec4(color, alpha) }
     let vertex = if key & V_WIDE != 0 { wv.clip } else if key & V_SPRITE != 0 { spriteClip(n, key, Look {}) } else { tsl.NONE }
-    if clipped { result = clippedColor(key, planes, result) }
-    tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride, orthographic: key & V_ORTHO != 0, logarithmic: key & V_LOG_DEPTH != 0, depth: bufferDepth(key) }
+    if clipped { result = clippedColor(key, planes, result, coverage) }
+    tsl.Shader { fragment: result, vertex, state: key, rows, attributes, stride, orthographic: key & V_ORTHO != 0, logarithmic: key & V_LOG_DEPTH != 0, depth: bufferDepth(key), clips }
 }
 
 // The colors of a render target, as r188 NodeMaterial.setup with an MRTNode.
@@ -315,7 +335,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
     }
     let skinned = key & V_SKINNED != 0
     // The row numbers, then the geometry, the instance matrices and the instance colors.
-    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 { 0 } else { 4 }, instanced: true }]
+    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & (V_INSTANCED | V_COUNTED) != 0 { 0 } else { 4 }, instanced: true }]
     let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
     let location: u32 = 1
     let extras: Vec<OwnBuffer> = []

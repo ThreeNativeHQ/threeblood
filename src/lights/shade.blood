@@ -477,7 +477,9 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
     let list = tsl.standsFor(l.lights)
     let chosen = if list == 0 { [tsl.NONE, tsl.NONE] } else { lightsData(LightsNode { id: list }).edit { d => [d.mask, d.ambient] } }
     let irradiance = (if list == 0 { ambient.xyz() } else { chosen[1] }).toVar()
-    let radiance = irradiance.mul(PER_PI).toVar()
+    // r188 DynamicLighting batches ambient and hemisphere lights into data nodes that add irradiance only, no radiance.
+    let noRadiance = oneMinus(grid.z())
+    let radiance = irradiance.mul(PER_PI).mul(noRadiance).toVar()
     let coatRadiance = if coated { radiance.toVar() } else { radiance }
     let position = tsl.positionWorld.toVar()
     let normalWorld = toWorld(normal).toVar()
@@ -497,8 +499,8 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
             irradiance.addAssign(tsl.mix(ground, sky, tsl.dot(normalWorld, up).mul(0.5f64).add(0.5f64)))
             let seen = skyAlong(mirror, up, sky, ground)
             if retro != tsl.NONE { seen = tsl.mix(seen, skyAlong(returned, up, sky, ground), retro) }
-            radiance.addAssign(seen)
-            if coated { coatRadiance.addAssign(skyAlong(coatMirror, up, sky, ground)) } else { radiance }
+            radiance.addAssign(seen.mul(noRadiance))
+            if coated { coatRadiance.addAssign(skyAlong(coatMirror, up, sky, ground).mul(noRadiance)) } else { radiance }
         }
     }
 
