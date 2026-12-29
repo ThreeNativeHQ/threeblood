@@ -1,0 +1,96 @@
+// r188 examples/webgpu_compute_points.html
+namespace compute_points
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, computeNode: tsl.Node }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.OrthographicCamera.new(-1.0, 1.0, 1.0, -1.0, 0, 1)
+    camera.position.z = 1
+
+    let scene = three.Scene.new()
+
+    // initialize particles
+
+    let particlesCount: u32 = 300000
+
+    let particleArray = tsl.instancedArray(particlesCount, "vec2")
+    let velocityArray = tsl.instancedArray(particlesCount, "vec2")
+
+    // r188 module constants: the pointer starts out of bounds and the GUI starts at 1, 1.
+    let pointerVector = three.Vector2.new(-10.0, -10.0)
+    let scaleVector = three.Vector2.new(1.0, 1.0)
+
+    // create function
+
+    let computeShaderFn = tsl.Fn({ _ =>
+        let particle = particleArray.element(tsl.instanceIndex)
+        let velocity = velocityArray.element(tsl.instanceIndex)
+
+        let pointer = tsl.uniform(pointerVector)
+        let limit = tsl.uniform(scaleVector)
+
+        let position = particle.add(velocity).toVar()
+
+        velocity.x = position.x.abs().greaterThanEqual(limit.x).select(velocity.x.negate(), velocity.x)
+        velocity.y = position.y.abs().greaterThanEqual(limit.y).select(velocity.y.negate(), velocity.y)
+
+        position.assign(position.min(limit).max(limit.negate()))
+
+        let pointerSize = 0.1
+        let distanceFromPointer = pointer.sub(position).length()
+
+        particle.assign(distanceFromPointer.lessThanEqual(pointerSize).select(tsl.vec2(), position))
+    })
+
+    // compute
+
+    let computeNode = computeShaderFn.call().compute(particlesCount).setName("Points / Update")
+
+    // use a compute shader to animate the point cloud's vertex data.
+
+    let pointsGeometry = three.BufferGeometry.new()
+    pointsGeometry.setAttribute("position", three.BufferAttribute.new(Vec.filled<f32>(3, 0.0f32), 3)) // single vertex ( not triangle )
+    pointsGeometry.setDrawRange(0.0, 1.0) // force render points as instances ( not triangle )
+
+    let pointsMaterial = three.PointsNodeMaterial.new()
+    pointsMaterial.colorNode = particleArray.element(tsl.instanceIndex).add(tsl.color(0xFFFFFF))
+    pointsMaterial.positionNode = particleArray.element(tsl.instanceIndex)
+
+    let mesh = three.Points.new(pointsGeometry, pointsMaterial)
+    mesh.count = particlesCount
+    scene.add(mesh)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true, requiredLimits: .{ maxStorageBuffersInVertexStage: 1 } })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+
+    // r188: computeNode.onInit() runs this once, on the first renderer.compute( computeNode ); the host has no lazy init.
+    let precomputeShaderNode = tsl.Fn({ _ =>
+        let particleIndex = tsl.float(tsl.instanceIndex)
+
+        let randomAngle = particleIndex.mul(0.005).mul(std.f64.PI * 2.0)
+        let randomSpeed = particleIndex.mul(0.00000001).add(0.0000001)
+
+        let velX = randomAngle.sin().mul(randomSpeed)
+        let velY = randomAngle.cos().mul(randomSpeed)
+
+        let velocity = velocityArray.element(tsl.instanceIndex)
+
+        velocity.xy = tsl.vec2(velX, velY)
+    })
+    renderer.compute(precomputeShaderNode.call().compute(particlesCount).setName("Points / Initialize Positions"))
+
+    App { camera, scene, renderer, computeNode }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.compute(app.computeNode)
+    app.renderer.render(app.scene, app.camera)
+}
