@@ -133,7 +133,7 @@ pub fn GaussianBlurNode.dispose(b: GaussianBlurNode) {
 priv const BLOOM_MIPS: u64 = 5
 priv struct BloomData {
     inputNode: tsl.Node, strength: tsl.Node, radius: tsl.Node, threshold: tsl.Node, smoothWidth: tsl.Node, tints: Vec<Vector3>, tintNodes: Vec<tsl.Node>, scale: f64 = 0.5
-    highPassFn: Option<tsl.FnNode> = .None
+    highPassFn: Option<tsl.Node> = .None
     bright: RenderTarget, horizontal: Vec<RenderTarget>, vertical: Vec<RenderTarget>, sizes: Vec<tsl.Node>, quads: Vec<Object3D> = [], feed: u32 = 0, output: tsl.Node = tsl.NONE
 }
 @derive(Copy, Eq) pub struct BloomNode { priv id: u64 }
@@ -180,10 +180,10 @@ pub fn BloomNode.smoothWidth(b: BloomNode) -> tsl.Node { bloomData(b).edit { d =
 pub fn BloomNode.setSmoothWidth(b: BloomNode, node: tsl.Node) { bloomData(b).edit { d => d.smoothWidth = node } }
 pub fn BloomNode.bloomTintColors(b: BloomNode) -> Vec<Vector3> { bloomData(b).edit { d => d.tints.clone() } }
 pub fn BloomNode.setBloomTintColors(b: BloomNode, colors: Vec<Vector3>) { bloomData(b).edit { d => d.tints = colors.clone() } }
-// The function gets the input, the threshold and the smooth width. r188 assigns a Fn here, so the app can keep values
-// in its closure.
-pub fn BloomNode.highPassFn(b: BloomNode) -> tsl.FnNode { bloomData(b).edit { d => d.highPassFn.clone() } ?? luminosityHighPass() }
-pub fn BloomNode.setHighPassFn(b: BloomNode, value: tsl.FnNode) { bloomData(b).edit { d => d.highPassFn = .Some(value) } }
+// The high pass makes the bright pass of the bloom. r188 stores a Fn(input, threshold, smoothWidth) here; a stored
+// closure in Blood cannot capture values, so the app builds the node and gives it the nodes of the bloom.
+pub fn BloomNode.highPassFn(b: BloomNode) -> tsl.Node { bloomData(b).edit { d => d.highPassFn.clone() } ?? luminosityHighPass(b.inputNode(), b.threshold(), b.smoothWidth()) }
+pub fn BloomNode.setHighPassFn(b: BloomNode, value: tsl.Node) { bloomData(b).edit { d => d.highPassFn = .Some(value) } }
 pub fn BloomNode.getTextureNode(b: BloomNode) -> tsl.Node { bloomData(b).edit { d => d.output } }
 pub fn BloomNode.getTexture(b: BloomNode) -> tsl.Node { b.getTextureNode() }
 pub fn BloomNode.setResolutionScale(b: BloomNode, resolutionScale: f64) -> BloomNode { bloomData(b).edit { d => d.scale = resolutionScale }; b }
@@ -201,13 +201,11 @@ pub fn BloomNode.setSize(b: BloomNode, width: u32, height: u32) {
         h = h/2
     }
 }
-priv fn luminosityHighPass() -> tsl.FnNode {
-    tsl.Fn({ p =>
-        let color = tsl.safeHalfFloat(p[0]).toConst()
-        let v = tsl.luminance(color.rgb()).toConst()
-        let alpha = tsl.smoothstep(p[1], p[1].add(p[2]), v).toConst()
-        tsl.mix(tsl.vec4(0f64), color, alpha)
-    })
+fn luminosityHighPass(input: tsl.Node, threshold: tsl.Node, smoothWidth: tsl.Node) -> tsl.Node {
+    let color = tsl.safeHalfFloat(input).toConst()
+    let v = tsl.luminance(color.rgb()).toConst()
+    let alpha = tsl.smoothstep(threshold, threshold.add(smoothWidth), v).toConst()
+    tsl.mix(tsl.vec4(0f64), color, alpha)
 }
 priv fn bloomWeight(i: u64, radius: u64) -> f64 {
     let sigma = radius.to_f64()/3.0
@@ -230,9 +228,8 @@ priv fn bloomBlur(from: Texture, radius: u64, invSize: tsl.Node, x: f64, y: f64)
 }
 priv fn BloomNode.open(b: BloomNode) {
     let kernels = [6u64, 10, 14, 18, 22]
-    let pass = b.highPassFn()
     let input = b.inputNode()
-    let bright = tsl.Fn({ _ => pass.call(input, b.threshold(), b.smoothWidth()) }).call()
+    let bright = tsl.Fn({ _ => b.highPassFn() }).call()
     let quads: Vec<Object3D> = [quadOf("Bloom_highPass", bright)]
     let from = bloomData(b).edit { d => d.bright }.texture()
     for i: u64 in 0..BLOOM_MIPS {
