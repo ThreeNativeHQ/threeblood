@@ -966,10 +966,10 @@ pub fn start(width: f64, height: f64) -> App {
     let scene = three.Scene.new()
     let batch = three.BatchedMesh.new(10000.0, 24.0, 36.0)
     batch.setMaterial(three.MeshBasicMaterial.new(.{ color: 0x8ad5c1 }))
-    let _ = three.BatchedMesh.addGeometry(batch, three.BoxGeometry.new(0.6, 0.8, 1.0))
+    let _ = batch.addGeometry(three.BoxGeometry.new(0.6, 0.8, 1.0))
     for i: u32 in 0..10000u32 {
-        let _ = three.BatchedMesh.addInstance(batch, 0.0)
-        let _ = three.BatchedMesh.setMatrixAt(batch, i.to_f64(), matFor(i, 0.0))
+        let _ = batch.addInstance(0u32)
+        let _ = batch.setMatrixAt(i, matFor(i, 0.0))
     }
     scene.add(batch)
     App { scene, camera, renderer, batch }
@@ -980,9 +980,9 @@ pub fn animate(mut app: App, time: f64) {
     if mode == 1.0 { app.camera.position.x = clock * 0.01 }
     if mode == 2.0 { for i: u32 in 0..100u32 {
         let k = (i * 7919u32 + clock.to_u32()) % 10000u32
-        let _ = three.BatchedMesh.setMatrixAt(app.batch, k.to_f64(), matFor(k, clock * 0.001))
+        let _ = app.batch.setMatrixAt(k, matFor(k, clock * 0.001))
     } }
-    if mode == 3.0 { for i: u32 in 0..10000u32 { let _ = three.BatchedMesh.setMatrixAt(app.batch, i.to_f64(), matFor(i, clock * 0.001)) } }
+    if mode == 3.0 { for i: u32 in 0..10000u32 { let _ = app.batch.setMatrixAt(i, matFor(i, clock * 0.001)) } }
     if mode == 4.0 { app.batch.sortObjects = false; app.batch.perObjectFrustumCulled = false }
     app.renderer.render(app.scene, app.camera)
 }
