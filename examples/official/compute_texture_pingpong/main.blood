@@ -1,0 +1,154 @@
+// r188 examples/webgpu_compute_texture_pingpong.html
+namespace compute_texture_pingpong
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    computeInitNode: tsl.Node, computeToPing: tsl.Node, computeToPong: tsl.Node
+    pingTexture: three.Texture, pongTexture: three.Texture, material: three.Material, seed: tsl.Node
+    phase: bool, lastUpdate: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.OrthographicCamera.new(-(width / height), width / height, 1, -1, 0, 2)
+    camera.position.z = 1
+
+    let scene = three.Scene.new()
+
+    // texture
+
+    let textureWidth: u32 = 512
+    let textureHeight: u32 = 512
+
+    let hdr = true
+
+    let pingTexture = three.StorageTexture.new(textureWidth, textureHeight)
+    let pongTexture = three.StorageTexture.new(textureWidth, textureHeight)
+
+    if hdr {
+        pingTexture.type = three.HalfFloatType
+        pongTexture.type = three.HalfFloatType
+    }
+
+    let seed = tsl.uniform(three.Vector2.new())
+
+    let rand2 = tsl.Fn({ p =>
+        let n = p[0]
+
+        n.dot(tsl.vec2(12.9898, 4.1414)).sin().mul(43758.5453).fract()
+    })
+
+    // Create storage texture nodes with proper access
+    let writePing = tsl.storageTexture(pingTexture).setAccess(three.NodeAccess.WRITE_ONLY)
+    let readPing = tsl.storageTexture(pingTexture).setAccess(three.NodeAccess.READ_ONLY)
+    let writePong = tsl.storageTexture(pongTexture).setAccess(three.NodeAccess.WRITE_ONLY)
+    let readPong = tsl.storageTexture(pongTexture).setAccess(three.NodeAccess.READ_ONLY)
+
+    let computeInit = tsl.Fn({ _ =>
+        let posX = tsl.instanceIndex.mod(textureWidth)
+        let posY = tsl.instanceIndex.div(textureWidth)
+        let indexUV = tsl.uvec2(posX, posY)
+        let uv = tsl.vec2(tsl.float(posX).div(textureWidth), tsl.float(posY).div(textureHeight))
+
+        let r = rand2.call(uv.add(seed.mul(100.0))).sub(rand2.call(uv.add(seed.mul(300.0))))
+        let g = rand2.call(uv.add(seed.mul(200.0))).sub(rand2.call(uv.add(seed.mul(300.0))))
+        let b = rand2.call(uv.add(seed.mul(200.0))).sub(rand2.call(uv.add(seed.mul(100.0))))
+
+        tsl.textureStore(writePing, indexUV, tsl.vec4(r, g, b, 1.0)).toWriteOnly()
+    })
+
+    let computeInitNode = computeInit.call().compute(textureWidth * textureHeight).setName("Ping-Pong Texture / Initialize")
+
+    // compute ping-pong: blur function using .load() for textureLoad
+    let blur = tsl.Fn({ p =>
+        let readTex = p[0]
+        let uv = p[1]
+
+        let c0 = readTex.load(uv.add(tsl.ivec2(-1, 1)))
+        let c1 = readTex.load(uv.add(tsl.ivec2(-1, -1)))
+        let c2 = readTex.load(uv.add(tsl.ivec2(0, 0)))
+        let c3 = readTex.load(uv.add(tsl.ivec2(1, -1)))
+        let c4 = readTex.load(uv.add(tsl.ivec2(1, 1)))
+
+        c0.add(c1).add(c2).add(c3).add(c4).div(5.0)
+    })
+
+    // compute loop: read from one texture, blur, write to another
+    let computePingPong = tsl.Fn({ p =>
+        let readTex = p[0]
+        let writeTex = p[1]
+
+        let posX = tsl.instanceIndex.mod(textureWidth)
+        let posY = tsl.instanceIndex.div(textureWidth)
+        let indexUV = tsl.ivec2(tsl.int(posX), tsl.int(posY))
+
+        let color = blur.call(readTex, indexUV)
+
+        tsl.textureStore(writeTex, indexUV, tsl.vec4(color.rgb.mul(1.05), 1.0)).toWriteOnly()
+    })
+
+    let computeToPong = computePingPong.call(readPing, writePong).compute(textureWidth * textureHeight).setName("Ping-Pong Texture / Update, Ping to Pong")
+    let computeToPing = computePingPong.call(readPong, writePing).compute(textureWidth * textureHeight).setName("Ping-Pong Texture / Update, Pong to Ping")
+
+    //
+
+    let material = three.MeshBasicMaterial.new(.{ color: 0xffffff, map: pongTexture })
+
+    let plane = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(plane)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+
+    // compute init
+
+    renderer.compute(computeInitNode)
+
+    App {
+        camera, scene, renderer, computeInitNode, computeToPing, computeToPong
+        pingTexture, pongTexture, material, seed, phase: true, lastUpdate: -1.0
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+
+    let aspect = width / height
+
+    let frustumHeight = app.camera.top - app.camera.bottom
+
+    app.camera.left = -frustumHeight * aspect / 2
+    app.camera.right = frustumHeight * aspect / 2
+
+    app.camera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let time = three.time()
+    let seconds = std.f64.floor(time / 1000.0)
+
+    // reset every second
+
+    if app.phase && seconds != app.lastUpdate {
+        app.seed.value = tsl.vec2(three.MathUtils.randFloat(0.0, 1.0), three.MathUtils.randFloat(0.0, 1.0))
+
+        app.renderer.compute(app.computeInitNode)
+
+        app.lastUpdate = seconds
+    }
+
+    // compute step
+
+    app.renderer.compute(if app.phase { app.computeToPong } else { app.computeToPing })
+
+    app.material.map = if app.phase { app.pongTexture } else { app.pingTexture }
+
+    app.phase = !app.phase
+
+    // render step
+
+    // update material texture node
+
+    app.renderer.render(app.scene, app.camera)
+}
