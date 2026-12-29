@@ -143,7 +143,7 @@ async function pictures(chrome, url) {
     return { shots: new Map(), errors: [error.message, ...errors] }
   } finally { await page.close() }
 }
-// The share of pixels within LEVELS, the largest difference, and the number of colors of the first picture.
+// The share of pixels within LEVELS, the largest difference, the number of colors of the first picture, and how many pixels differ from its first pixel.
 async function match([a, b, levels]) {
   const read = async url => {
     const image = new Image()
@@ -154,16 +154,19 @@ async function match([a, b, levels]) {
     return c.getImageData(0, 0, image.width, image.height)
   }
   const [x, y] = [await read(a), await read(b)]
-  if (x.width !== y.width || x.height !== y.height) return { share: 0, most: 255, colors: 0, size: [x.width, x.height, y.width, y.height] }
-  let good = 0, most = 0
+  if (x.width !== y.width || x.height !== y.height) return { share: 0, most: 255, colors: 0, changed: 0, size: [x.width, x.height, y.width, y.height] }
+  let good = 0, most = 0, changed = 0, first = -1
   const colors = new Set()
   for (let i = 0; i < x.data.length; i += 4) {
     const d = Math.max(Math.abs(x.data[i] - y.data[i]), Math.abs(x.data[i + 1] - y.data[i + 1]), Math.abs(x.data[i + 2] - y.data[i + 2]))
     if (d <= levels) good++
     if (d > most) most = d
-    if (colors.size < 1000) colors.add(x.data[i] << 16 | x.data[i + 1] << 8 | x.data[i + 2])
+    const c = x.data[i] << 16 | x.data[i + 1] << 8 | x.data[i + 2]
+    if (first < 0) first = c
+    else if (c !== first) changed++
+    if (colors.size < 1000) colors.add(c)
   }
-  return { share: good * 4 / x.data.length, most, colors: colors.size }
+  return { share: good * 4 / x.data.length, most, colors: colors.size, changed }
 }
 const save = (name, url) => { if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, name + '.png'), Buffer.from(url.split(',')[1], 'base64')) } }
 
@@ -185,10 +188,11 @@ try {
       if (a) save(`${name}-${frame}-r188`, a)
       if (b) save(`${name}-${frame}-blood`, b)
       if (!a || !b) { failures.push(`${name}: frame ${frame} has no picture of ${a ? 'Blood' : 'r188'}`); continue }
-      const { share, most, colors, size } = await judge.evaluate(match, [a, b, LEVELS])
+      const { share, most, colors, changed, size } = await judge.evaluate(match, [a, b, LEVELS])
       line.push(`${(share * 100).toFixed(2)}% (${most})`)
       if (share < limit) failures.push(`${name}: frame ${frame}: ${(share * 100).toFixed(3)}%${size ? ` sizes ${size}` : ''}`)
-      if (colors < 8 && !LIMITS[name]?.flat) failures.push(`${name}: frame ${frame} of r188 has only ${colors} colors`)
+      // A sparse scene has few colors but still draws: compute_points frame 1 has 7 colors in 20 pixels.
+      if (colors < 8 && changed < 16 && !LIMITS[name]?.flat) failures.push(`${name}: frame ${frame} of r188 has only ${colors} colors and ${changed} pixels differ from its first pixel`)
     }
     if (!process.env.WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
