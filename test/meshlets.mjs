@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -193,6 +193,12 @@ async function compare({ FRAMES, kind, speed }) {
     return context.getImageData(0, 0, 256, 192).data
   }
   const canvas = document.createElement('canvas')
+  const shadowCounts = []
+  const indexed = GPURenderPassEncoder.prototype.drawIndexed
+  if (kind === 18) GPURenderPassEncoder.prototype.drawIndexed = function (...args) {
+    shadowCounts.push(args[0])
+    return indexed.apply(this, args)
+  }
   let draws = 0
   const indirect = GPURenderPassEncoder.prototype.drawIndirect
   if (kind === 9) GPURenderPassEncoder.prototype.drawIndirect = function (...args) { draws++; return indirect.apply(this, args) }
@@ -213,6 +219,7 @@ async function compare({ FRAMES, kind, speed }) {
     GPURenderPassEncoder.prototype.drawIndirect = indirect
     if (draws !== FRAMES * 2) throw Error(`expected depth and color draws, got ${draws}`)
   }
+  if (kind === 18) GPURenderPassEncoder.prototype.drawIndexed = indexed
   if (e.info(app, out, 64) !== 5) throw Error('info failed')
   const words = new Uint32Array(e.memory.buffer, out, 5).slice()
   const mine = [words[0], words[1], words[2], words[3], new Float32Array(Uint32Array.of(words[4]).buffer)[0]]
@@ -254,6 +261,7 @@ async function compare({ FRAMES, kind, speed }) {
     if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, fadeCard ? 11.5 : 14]))
     if (kind === 10) mesh.position.set(i * 2 - 1, 0, 0)
     if (kind === 5) mesh.position.set(0, 0, -4)
+    if (kind === 18) mesh.castShadow = true
     scene.add(mesh)
   }
   const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false, dag })
@@ -280,10 +288,21 @@ async function compare({ FRAMES, kind, speed }) {
   if (kind === 15 || kind === 16) { pipeline.lodThreshold = 0.018; pipeline.lodTransition = 0.5 }
   if (kind === 10) pipeline.debug = true
   if (kind === 9) pipeline.depthPrepass = true
+  if (kind === 18) {
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.BasicShadowMap
+    sun.castShadow = true
+    const wall = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), material)
+    wall.position.z = -1
+    wall.receiveShadow = true
+    scene.add(wall)
+    pipeline.shadowLodThreshold = 0
+  }
   renderer.drawingPipeline = pipeline
   await new Promise(requestAnimationFrame)
   renderer.render(scene, camera)
   for (let i = 1; i < FRAMES; i++) {
+    if (kind === 18 && i === 2) pipeline.shadowLodThreshold = 100
     if (kind === 4 && i === 2) pipeline.minScreenRadius = 4
     await new Promise(requestAnimationFrame)
     renderer.render(scene, camera)
@@ -314,6 +333,12 @@ async function compare({ FRAMES, kind, speed }) {
       if (changed) throw Error(`maxRasterSize ${size} changed ${changed} channels`)
       if (!pixels.some((v, i) => i % 4 === 0 && v > 64)) throw Error('empty visibility image')
     }
+  }
+  if (kind === 18) {
+    const { createMeshlets } = await import('/node_modules/three/examples/jsm/utils/MeshletGeometryUtils.js')
+    const levels = createMeshlets(geometry).lodOffsetValues
+    const expected = [levels[0].y * 3, levels.at(-1).y * 3]
+    if (!expected.every(count => shadowCounts.includes(count))) throw Error(`shadow indices ${shadowCounts}, expected ${expected}`)
   }
   const used = renderer.backend.device
   await measure(used, 'r188 pipeline', () => renderer.render(scene, camera))

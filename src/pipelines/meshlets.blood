@@ -42,6 +42,7 @@ priv struct MeshletData {
     capacity: u32 = 0
     needed: u32 = 0
     impostors: Map<u32, ImpostorAtlas> = Map.new<u32, ImpostorAtlas>()
+    shadowLevels: Map<u64, BufferGeometry> = Map.new<u64, BufferGeometry>()
     masks: Map<u64, Material> = Map.new<u64, Material>()
     card: Option<BufferGeometry> = .None
     hzb: MeshletDepth = MeshletDepth {}
@@ -644,8 +645,8 @@ priv fn hierarchy(mut d: MeshletData, table: u64, pos: Vec<f32>, normalized: Vec
     (links.len()/2).to_u32()
 }
 
-priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
-    for gi: u64 in 0..d.geoms.len() { if d.geoms[gi].dag == d.params.dag && d.geoms[gi].id == geometry.id && d.geoms[gi].slot == geometry.slot { return .Some(gi.to_u32()) } }
+priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry, dag: bool) -> Option<u32> {
+    for gi: u64 in 0..d.geoms.len() { if d.geoms[gi].dag == dag && d.geoms[gi].id == geometry.id && d.geoms[gi].slot == geometry.slot { return .Some(gi.to_u32()) } }
     let pos = match geometry.getAttribute("position") { .Some(a) => a, .None => return .None }
     let hasNor = geometry.getAttribute("normal") is .Some(_)
     let nor = geometry.getAttribute("normal") ?? BufferAttribute {}
@@ -714,7 +715,7 @@ priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
         let t = remap[i.to_u64()]
         current.push(t)
     }
-    if d.params.dag { capacity = hierarchy(mut d, tableBase.to_u64(), wpos, npos, current, scale) }
+    if dag { capacity = hierarchy(mut d, tableBase.to_u64(), wpos, npos, current, scale) }
     let levels = if capacity == 0 { 6u64 } else { 0u64 }
     let prevError: f64 = 0.0
     for l: u64 in 0..levels {
@@ -736,7 +737,7 @@ priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
         d.pool[at+2] = prevError.to_f32().to_bits()
         capacity = std.num.max(capacity, r.1)
     }
-    d.geoms.push(MeshletGeom { dag: d.params.dag, slot: geometry.slot, id: geometry.id, vertexBase, table: tableBase, capacity })
+    d.geoms.push(MeshletGeom { dag, slot: geometry.slot, id: geometry.id, vertexBase, table: tableBase, capacity })
     .Some((d.geoms.len()-1).to_u32())
 }
 
@@ -863,7 +864,7 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
         let gi = 0u64
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
-            if item.layers & f.lights.layers == 0 || item.flags & (I_TRANSPARENT | I_BACKDROP | I_SKINNED) != 0 { continue }
+            if item.group != NO_GROUP || item.layers & f.lights.layers == 0 || item.flags & (I_TRANSPARENT | I_BACKDROP | I_SKINNED) != 0 { continue }
             let batch = c.batches[item.batch.to_u64()]
             if batch.key.variant & (V_INSTANCED | V_MORPHED | V_WIRE | V_WIDE) != 0 || batch.key.node != 0 { continue }
             let page = pageOf(table, item.index)
@@ -875,7 +876,7 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
             if item.batch != lastBatch || material != lastMaterial || geometry.id != d.geoms[gi].id {
                 if !meshletMaterial(material) { continue }
-                gi = match buildGeom(mut d, geometry) { .Some(v) => v.to_u64(), .None => continue }
+                gi = match buildGeom(mut d, geometry, d.params.dag) { .Some(v) => v.to_u64(), .None => continue }
                 let key = state | batch.key.variant | V_MESHLET
                 if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
                 key &= ~V_GEOM_DIST
@@ -1017,5 +1018,61 @@ priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Targ
             }
         }
         gpu.endPass()
+    }
+}
+
+// Shadow runs share the renderer's object rows. Keep a separate indexed batch
+// per selected level so the main view and different shadow views stay independent.
+priv fn meshletShadowBatches(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame, view: ShadowView, casters: u32) {
+    let m = view.clip.elements
+    let perspective = m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0
+    let pixels = std.f64.sqrt(m[1]*m[1]+m[5]*m[5]+m[9]*m[9])*view.height.to_f64()*0.5
+    let eye = Vector3 {}
+    if perspective { let _ = eye.setFromMatrixPosition(view.light.matrixWorld().get()) }
+    meshletData(p).edit { d =>
+        for item in f.items {
+            f.shadowBatches.push(item.batch)
+            if item.flags & casters == 0 || item.group != NO_GROUP || item.flags & (I_TRANSPARENT | I_SKINNED) != 0 { continue }
+            let key = c.batches[item.batch.to_u64()].key
+            if key.node != 0 || key.variant & (V_INSTANCED | V_MORPHED | V_WIRE | V_WIDE) != 0 { continue }
+            let node = nodeAt(item.index)
+            if !meshletMaterial(node.material()) { continue }
+            let gi = match buildGeom(mut d, node.geometry(), false) { .Some(v) => v.to_u64(), .None => continue }
+            let geom = d.geoms[gi]
+            let distance = if perspective { std.f64.max(0.01, eye.distanceTo(Vector3 { x: item.x, y: item.y, z: item.z })-item.r) } else { 1.0 }
+            let factor = pixels*node.matrixWorld().get().getMaxScaleOnAxis()/distance
+            let level = geom.table.to_u64()+4
+            for l: u64 in 1..6 {
+                let at = geom.table.to_u64()+4+l*3
+                if std.f32.from_bits(d.pool[at+2]).to_f64()*factor <= d.params.shadowLodThreshold { level = at }
+            }
+            let geometry = d.shadowLevels.get_cloned(level) ?? BufferGeometry {}
+            if geometry.id == 0 {
+                geometry = BufferGeometry.new()
+                let vertices: Vec<f32> = []
+                let indices: Vec<u32> = []
+                for v: u64 in 0..(geom.table-geom.vertexBase).to_u64()/6 {
+                    for j: u64 in 0..3 { vertices.push(std.f32.from_bits(d.pool[geom.vertexBase.to_u64()+v*6+j])) }
+                }
+                for i: u64 in 0..d.pool[level+1].to_u64() {
+                    let at = d.pool[level].to_u64()+i*196+4
+                    for j: u64 in 0..192 { indices.push(d.pool[at+j]) }
+                }
+                let _ = geometry.setAttribute("position", Float32BufferAttribute.new(move vertices, 3.0))
+                let _ = geometry.setIndex(move indices)
+                d.shadowLevels.insert(level, geometry)
+            }
+            let slot = c.lateGeometry(geometry, f.call)
+            c.leavePool(slot)
+            key.geometry = geometry.id
+            key.variant &= ~V_POOLED
+            let batch = c.numbers.get_cloned(key) ?? c.batches.len().to_u32()
+            if batch.to_u64() == c.batches.len() {
+                c.batches.push(Batch { key, geometry })
+                c.numbers.insert(key, batch)
+            }
+            c.ready(batch)
+            f.shadowBatches[f.shadowBatches.len()-1] = batch
+        }
     }
 }
