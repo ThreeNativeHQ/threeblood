@@ -105,6 +105,8 @@ pub struct WebGPURenderer {
     priv nested: u32 = 0
     // The part of an ArrayCamera that draws now: its place in the list, its viewport and the pixel ratio of that viewport.
     priv part: u64 = 0
+    // The picture of the canvas can have transparent pixels since its last clear.
+    priv veiled: bool = true
     priv eye: Option<Vector4> = .None
     priv eyeRatio: f64 = 1.0
     // True while a caster has its callbacks.
@@ -284,6 +286,7 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
 
 pub fn WebGPURenderer.clear(mut r: WebGPURenderer, color: bool = true, depth: bool = true, stencil: bool = true) {
     if r.shading { return }
+    if color && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 }
     if r.staged() {
         let into = r.into
         let t = r.frameBuffer()
@@ -331,13 +334,21 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Obj
 // next picture, so an app has nothing to wait for.
 pub fn WebGPURenderer.compile(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, targetScene: Option<Object3D> = .None) { drawScene(mut r, scene, camera, targetScene ?? scene, false) }
 pub fn WebGPURenderer.compileAsync(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, targetScene: Option<Object3D> = .None) { r.compile(scene, camera, targetScene) }
+// True when the background of a scene leaves no transparent pixel.
+priv fn coversAll(scene: Object3D) -> bool {
+    hasState(scene, SCENE) && (scene.background() is .Some(_) || scene.backgroundTexture() is .Some(_) || scene.backgroundNode() is .Some(_))
+}
 priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     // r188 draws a call in a shadow callback into the shadow map, so it shows in no picture.
     if r.shading { return }
     let quad = scene.isQuadMesh()
     let into = r.into
     r.eyeRatio = if into is .None && r.outputTarget is .None { r.getPixelRatio() } else { 1.0 }
-    if !quad && r.staged() {
+    let veiled = r.veiled
+    if !quad && r.autoClear && r.autoClearColor && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 && !coversAll(scene) }
+    let staged = !quad && r.staged()
+    if !draw { r.veiled = veiled }
+    if staged {
         let t = r.frameBuffer()
         r.into = .Some(t)
         drawInto(mut r, scene, camera, lights, draw)
