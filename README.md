@@ -54,6 +54,10 @@ node test/stress.mjs
 node test/native.mjs
 ```
 
+## License
+
+[MIT](LICENSE). Code ported from Three.js keeps its [MIT notice](src/core/LICENSE-three). Example assets have their own license files.
+
 ## ThreeNative repositories
 
 | Repository | What it does |
