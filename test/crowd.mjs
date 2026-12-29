@@ -234,3 +234,23 @@ console.log('a removed bone stays in the skeleton as in r188, and a disposed bon
   assert.deepEqual(failed, [])
   console.log('12 changes between two drawn frames of a deferred rig match r188')
 }
+
+// A clip that loops must not cost the other characters their retained pose. Same work, same process: with equal clocks a
+// loop is rare, with the stress offsets it happens in most frames. The bone reads above ended the retained poses, so the
+// warm-up also proves that a rig comes back at its next loop.
+const frames = () => {
+  assert.equal(e.setTime(app, timesPtr, 120, otherPtr, boneCount), boneCount)
+  const list = []
+  for (let i = 0; i < 240; i++) {
+    const start = performance.now()
+    e.advance(app, 1 / 60)
+    if (i >= 120) list.push(performance.now() - start)
+  }
+  return list.sort((a, b) => a - b)[60]
+}
+times.fill(0.1)
+const together = frames()
+data.walkers.forEach((walker, i) => { times[i] = walker.clipOffset * duration })
+const apart = frames()
+console.log('crowd clock ms, equal clocks and stress offsets', together, apart)
+assert(apart < Math.max(together * 3, 0.5), 'a loop resets the poses of the whole crowd')

@@ -60,6 +60,12 @@ priv fn mixerEventsHas(eventsId: u64, kind: str, listener: fn(AnimationEvent) ->
         found
     }
 }
+priv fn mixerEventsHeard(eventsId: u64, type: str) -> bool {
+    mixerEventsRef(eventsId).edit { e =>
+        for entry in e.listeners { if entry.type == type { return true } }
+        false
+    }
+}
 priv fn mixerEventsDispatch(eventsId: u64, mixer: AnimationMixer, event: AnimationEvent) {
     let calls: Vec<fn(AnimationEvent) -> ()> = Vec.new()
     mixerEventsRef(eventsId).edit { e =>
@@ -354,6 +360,11 @@ priv fn dispatchActionEvent(mixer: AnimationMixer, a: AnimationAction, eventKind
 priv fn actionUpdateSingle(mixer: AnimationMixer, a: AnimationAction, time: f64, deltaTime: f64, timeDirection: f64, accuIndex: u64, activeBindings: u64) -> bool {
     let st = actionRef(a).edit { d =>
         let start = actionUpdateStartData(mut d, time, deltaTime, timeDirection)
+        // Without a listener a loop is a frame like any other, and the crowd keeps its retained poses.
+        if start.eventKind == 1 && !mixerEventsHeard(d.eventsId, "loop") {
+            start.eventKind = 0
+            retryRig(mut d)
+        }
         if start.skip || start.eventKind != 0 { resetPose(mut d) }
         if start.skip {
             SingleUpdate { skip: true, eventKind: 0, loopDelta: 0.0, direction: 0, fast: false, eventOnly: false, clipTime: 0.0 }
