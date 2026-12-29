@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as THREE from 'three'
+import { Storage3DTexture } from 'three/webgpu'
 import { DRACOLoader as ReferenceDRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { KTX2Loader as ReferenceKTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 
@@ -149,5 +150,8 @@ function r188LiveMembers() {
   out.push(file.mimeType === 'text/plain' ? 1 : 0, file.responseType === 'arraybuffer' ? 1 : 0)
   const tube = new THREE.TubeGeometry()
   out.push(tube.tangents[0].x, tube.normals[0].x, tube.binormals[0].x)
+  const volume = new Storage3DTexture()
+  volume.is3DTexture = false
+  out.push(+volume.is3DTexture)
   return out
 }
