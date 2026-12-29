@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -42,7 +42,15 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     const w = new VisibilityBufferDrawingPipeline({ lodThreshold: 2, lodTransition: 0.3, transitionScreenRadius: 9, shadowLodThreshold: 2.5, maxRasterSize: 4, debug: true, occlusionCulling: false, dag: true })
     const wBefore = w.maxRasterSize
     w.maxRasterSize = 16
+    const { Mesh, PlaneGeometry } = await import('three/webgpu')
+    const { ImpostorAtlas } = await import('three/addons/utils/ImpostorAtlas.js')
+    const mesh = new Mesh(new PlaneGeometry())
+    const atlas = new ImpostorAtlas(mesh)
+    d.setImpostor(mesh, atlas)
+    const linked = d.getImpostor(mesh) === atlas
+    d.setImpostor(mesh, null)
     const r188 = [
+      num(linked), num(d.getImpostor(mesh) === null),
       num(d.isMeshletDrawingPipeline), d.lodThreshold, d.lodTransition, d.transitionScreenRadius, d.shadowLodThreshold, d.minScreenRadius, d.coarseScreenRadius,
       num(d.debug), num(d.occlusionCulling), num(d.depthPrepass), d.impostorTransition, num(d.dag), d.maxInstances,
       d.info.clusters, d.info.triangles, d.info.transitionClusters, d.info.impostors, d.info.lodBias,
@@ -75,7 +83,9 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     assert.equal(colors >= (kind === 4 ? 1 : kind ? 2 : 8), true, `the picture has ${colors} colors`)
     assert.equal(mine.length, theirs.length)
     for (let i = 0; i < mine.length; i++) assert.ok(Math.abs(mine[i] - theirs[i]) <= (kind && i < 2 ? theirs[i] * 0.05 : 0), `info[${i}] blood ${mine[i]} r188 ${theirs[i]}`)
-    assert.ok(kind === 4 ? mine[0] === 0 : mine[0] > 0, 'unexpected cluster count')
+    assert.ok(kind === 6 ? mine[0] === 1 && mine[3] === 1 : kind === 4 ? mine[0] === 0 : mine[0] > 0, 'unexpected cluster count')
+    if (kind === 7) assert.ok(mine[1] >= 20000)
+    if (kind === 8) assert.ok(mine[1] <= 384)
     if (kind === 5) assert.equal(mine[0], 1, "only the wall remains visible")
     assert.ok(share >= 0.999, `the picture matches ${share}`)
     if (!process.env.WEB) {
@@ -208,31 +218,41 @@ async function compare({ FRAMES, kind, speed }) {
   const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas'), antialias: false })
   await renderer.init()
   renderer.setSize(256, 192)
-  renderer.setClearColor(0x204060, 1)
+  renderer.setClearColor(kind === 6 ? 0 : 0x204060, 1)
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 64 / 48, 0.1, 60)
-  camera.position.set(0, 1.5, 9)
+  camera.position.set(0, 1.5, kind === 6 ? 18 : 9)
   camera.lookAt(0, 0, 0)
   const sun = new THREE.DirectionalLight(0xffffff, 3)
   sun.position.set(2, 3, 4)
   scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.6))
   const material = new THREE.MeshStandardMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide })
-  const heavy = kind >= 1 && kind <= 4
+  const heavy = (kind >= 1 && kind <= 4) || kind >= 7
   const geometry = heavy ? new THREE.PlaneGeometry(1.1, 1.1, 100, 100) : new THREE.SphereGeometry(0.55, 6, 4)
-  for (let i = 0; i < (heavy ? 1000 : kind === 5 ? 1 : 96); i++) {
+  for (let i = 0; i < (kind >= 7 ? 1 : heavy ? 1000 : kind === 5 ? 1 : kind === 6 ? 2 : 96); i++) {
     const mesh = new THREE.Mesh(geometry, material)
     const ix = i % 12, iy = Math.floor(i / 12) % 8
     mesh.position.set((ix - 5.5) * 1.3, (iy - 3.5) * 1.3, -Math.floor(i / 96) * 2 - ix % 2 * 0.5)
     if (heavy) mesh.position.set((i % 40 - 19.5) * 1.3, (Math.floor(i / 40) - 12) * 1.3, 0)
     mesh.rotation.set(0.3, i * 0.31, 0.2)
+    if (kind >= 7) mesh.position.set(0, 0, 0)
+    if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, 14]))
     if (kind === 5) mesh.position.set(0, 0, -4)
     scene.add(mesh)
   }
   const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
   if (heavy) {
-    camera.position.set(0, 0, kind === 1 ? 12 : kind === 2 ? 32 : 56)
+    camera.position.set(0, 0, kind === 1 || kind >= 7 ? 12 : kind === 2 ? 32 : 56)
     camera.lookAt(0, 0, 0)
-    pipeline.lodThreshold = 1
+    if (kind < 7) pipeline.lodThreshold = 1
+    if (kind === 8) pipeline.coarseScreenRadius = 20
     if (kind === 4) pipeline.minScreenRadius = 4
+  }
+  if (kind === 6) {
+    const { ImpostorAtlas } = await import('/node_modules/three/examples/jsm/utils/ImpostorAtlas.js')
+    const atlas = new ImpostorAtlas(new THREE.Mesh(geometry, material))
+    atlas.tileWidth = 48
+    atlas.azimuths = 6
+    for (const mesh of scene.children) if (mesh.isMesh) pipeline.setImpostor(mesh, atlas)
   }
   if (kind === 5) {
     scene.add(new THREE.Mesh(new THREE.PlaneGeometry(7, 7), material))
@@ -243,7 +263,15 @@ async function compare({ FRAMES, kind, speed }) {
   renderer.render(scene, camera)
   for (let i = 1; i < FRAMES; i++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
   // The counters of the culling come back some frames later.
-  for (let n = 0; n < 120 && kind !== 4 && pipeline.info.clusters === 0; n++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
+  for (let n = 0; n < 120 && kind !== 4 && pipeline.info.clusters + pipeline.info.impostors === 0; n++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
+  // Wait for the counter read of the final projection, including the second-frame depth pass.
+  await renderer.backend.device.queue.onSubmittedWorkDone()
+  await new Promise(requestAnimationFrame)
+  if (kind === 5) {
+    renderer.render(scene, camera)
+    await renderer.backend.device.queue.onSubmittedWorkDone()
+    await new Promise(requestAnimationFrame)
+  }
   const theirs = read(renderer.domElement, true)
   const used = renderer.backend.device
   await measure(used, 'r188 pipeline', () => renderer.render(scene, camera))

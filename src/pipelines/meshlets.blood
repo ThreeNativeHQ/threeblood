@@ -41,6 +41,8 @@ priv struct MeshletData {
     visible: gpu.Buffer = gpu.Buffer {}
     capacity: u32 = 0
     needed: u32 = 0
+    impostors: Map<u32, ImpostorAtlas> = Map.new<u32, ImpostorAtlas>()
+    card: Option<BufferGeometry> = .None
     hzb: MeshletDepth = MeshletDepth {}
     previousCount: u64 = 0
     counters: Vec<u32> = [0]
@@ -715,6 +717,7 @@ fn main(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane:
 priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame, clip: Matrix4, state: u64, camPos: Vector3, lodScale: f64, size: [u32; 2]) {
     let table = get64(nodeStore()+TABLE)
     meshletData(p).edit { d =>
+        d.info = MeshletInfo {}
         d.batches.clear()
         d.rows.clear()
         d.args.clear()
@@ -736,6 +739,7 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             let i = (item.index & 1023).to_u64()
             if get32(page+STATE+i*4) & MESH == 0 { continue }
             let material = std.web.load<Material>(page+MATERIAL+i*8)
+            if d.impostors.len() != 0 && meshletCard(mut d, mut c, mut f, k, camPos, lodScale, state & V_ORTHO != 0, clip) { continue }
             let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
             if item.batch != lastBatch || material != lastMaterial || geometry.id != d.geoms[gi].id {
                 if !meshletMaterial(material) { continue }
@@ -761,7 +765,7 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
         for v in clip.elements { d.view.push(v.to_f32().to_bits()) }
         d.view.push(size[0]); d.view.push(size[1]); d.view.push(if state & V_REVERSED != 0 { 1 } else { 0 })
         d.view.push(if d.params.occlusionCulling { 1 } else { 0 })
-        if d.batches.len() == 0 { d.info = MeshletInfo {}; d.previousCount = 0 }
+        if d.batches.len() == 0 { d.previousCount = 0 }
     }
 }
 

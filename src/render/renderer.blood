@@ -325,6 +325,7 @@ priv fn sceneHook(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, befo
 
 pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     three.processAssets()
+    if r.nested == 0 && r.pipeline is .Some(p) { bakeMeshletAtlases(mut r, p) }
     // A render callback can release a node, a geometry or a material of this frame.
     drawScene(mut r, scene, camera, scene, true)
 }
@@ -337,12 +338,19 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
     if r.shading { return }
     let quad = scene.isQuadMesh()
     let into = r.into
-    if !quad && r.staged() {
+    // Atlas coverage resolves in linear color before the output transform.
+    let cards = if r.pipeline is .Some(p) { r.isOutputTarget() && meshletData(p).edit { d => d.impostors.len() != 0 } } else { false }
+    if !quad && (r.staged() || cards) {
         let t = r.frameBuffer()
         r.into = .Some(t)
         drawInto(mut r, scene, camera, lights, draw)
         r.into = into
-        if draw { r.renderOutput(t) }
+        if draw {
+            let pipeline = r.pipeline
+            r.pipeline = .None
+            r.renderOutput(t)
+            r.pipeline = pipeline
+        }
         return
     }
     if into is .None {
