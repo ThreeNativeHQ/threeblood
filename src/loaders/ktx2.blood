@@ -23,6 +23,12 @@ priv struct KTX2State {
     transcoderPath: str = ""
     workerLimit: f64 = 4.0
     workerConfig: Option<KTX2LoaderWorkerConfig> = .None
+    // The fields of r188 that hold the loaded transcoder and its workers. Blood decodes in process and
+    // loads nothing, so they stay empty unless an app sets them.
+    transcoderBinary: u64 = 0
+    transcoderPending: bool = false
+    workerPool: u32 = 0
+    workerSourceURL: str = ""
 }
 
 priv fn ktx2Table() -> std.web.Ref<Vec<std.web.Ref<KTX2State>>> {
@@ -51,19 +57,14 @@ priv fn ktx2State(l: Loader) -> std.web.Ref<KTX2State> {
 // ---------- the public API of r188 KTX2Loader ----------
 
 pub fn KTX2Loader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_KTX2, manager) }
-pub fn KTX2Loader.isKTX2Loader(l: Loader) -> bool { l.index != 0 && loaderKind(l) == LOADER_KTX2 }
-pub fn KTX2Loader.transcoderPath(l: Loader) -> str { ktx2State(l).edit { s => s.transcoderPath.clone() } }
-pub fn KTX2Loader.setTranscoderPath(l: Loader, path: str) -> Loader {
+pub fn Loader.isKTX2Loader(l: Loader) -> bool { l.index != 0 && loaderKind(l) == LOADER_KTX2 }
+pub fn Loader.transcoderPath(l: Loader) -> str { ktx2State(l).edit { s => s.transcoderPath.clone() } }
+pub fn Loader.setTranscoderPath(l: Loader, path: str) -> Loader {
     ktx2State(l).edit { s => s.transcoderPath = path.clone() }
     l
 }
-pub fn KTX2Loader.setWorkerLimit(l: Loader, limit: f64) -> Loader {
-    ktx2State(l).edit { s => s.workerLimit = limit }
-    l
-}
-pub fn KTX2Loader.workerLimit(l: Loader) -> f64 { ktx2State(l).edit { s => s.workerLimit } }
-pub fn KTX2Loader.workerConfig(l: Loader) -> Option<KTX2LoaderWorkerConfig> { ktx2State(l).edit { s => s.workerConfig } }
-pub fn KTX2Loader.setWorkerConfig(l: Loader, value: Option<KTX2LoaderWorkerConfig>) {
+pub fn Loader.workerConfig(l: Loader) -> Option<KTX2LoaderWorkerConfig> { ktx2State(l).edit { s => s.workerConfig } }
+pub fn Loader.setWorkerConfig(l: Loader, value: Option<KTX2LoaderWorkerConfig>) {
     ktx2State(l).edit { s => s.workerConfig = value }
 }
 
@@ -89,17 +90,28 @@ pub fn Loader.detectSupportAsync(l: Loader, renderer: WebGPURenderer) -> Loader 
 }
 
 // r188 fetches basis_transcoder.js and .wasm here. Blood decodes in process and has nothing to load.
-pub fn KTX2Loader.init(l: Loader) { let _ = l }
+pub fn Loader.init(l: Loader) { let _ = l }
 
-// r188 frees the worker pool here; Blood has none. The config and path stay, as they do in r188.
-pub fn KTX2Loader.dispose(l: Loader) { let _ = l }
-
-// The fields of r188 that hold the loaded transcoder and its workers. Blood decodes in process and
-// loads nothing, so they are empty.
-pub fn KTX2Loader.transcoderBinary(l: Loader) -> u64 { let _ = l; 0u64 }
-pub fn KTX2Loader.transcoderPending(l: Loader) -> bool { let _ = l; false }
-pub fn KTX2Loader.workerPool(l: Loader) -> u32 { let _ = l; 0u32 }
-pub fn KTX2Loader.workerSourceURL(l: Loader) -> str { let _ = l; "" }
+pub fn Loader.transcoderBinary(l: Loader) -> u64 { ktx2State(l).edit { s => s.transcoderBinary } }
+pub fn Loader.setTranscoderBinary(l: Loader, value: u64) -> Loader {
+    ktx2State(l).edit { s => s.transcoderBinary = value }
+    l
+}
+pub fn Loader.transcoderPending(l: Loader) -> bool { ktx2State(l).edit { s => s.transcoderPending } }
+pub fn Loader.setTranscoderPending(l: Loader, value: bool) -> Loader {
+    ktx2State(l).edit { s => s.transcoderPending = value }
+    l
+}
+pub fn Loader.workerPool(l: Loader) -> u32 { ktx2State(l).edit { s => s.workerPool } }
+pub fn Loader.setWorkerPool(l: Loader, value: u32) -> Loader {
+    ktx2State(l).edit { s => s.workerPool = value }
+    l
+}
+pub fn Loader.workerSourceURL(l: Loader) -> str { ktx2State(l).edit { s => s.workerSourceURL.clone() } }
+pub fn Loader.setWorkerSourceURL(l: Loader, value: str) -> Loader {
+    ktx2State(l).edit { s => s.workerSourceURL = value.clone() }
+    l
+}
 
 priv fn ktx2Error(message: str) -> LoadError { LoadError.Failed { message: "THREE.KTX2Loader: ".concat(message) } }
 
@@ -114,7 +126,7 @@ priv fn requireSupport(l: Loader) fails { LoadError } {
 // without onError the failure of the call is the error, as r188 leaves its promise unhandled.
 pub fn KTX2Loader.parse(l: Loader, buffer: [u8], onLoad: Option<fn(Texture) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) fails { LoadError } {
     requireSupport(l)?
-    match try KTX2Loader.decode(l, buffer) {
+    match try l.decode(buffer) {
         .Ok(texture) => { if onLoad is .Some(done) { done(texture) } }
         .Err(error) => {
             let message = match error { .Failed { message } => message }
@@ -130,7 +142,7 @@ pub fn KTX2Loader.load(l: Loader, url: str, onLoad: Option<fn(Texture) -> ()> = 
 }
 
 priv fn ktx2Arrived(req: LoadRequest, buffer: [u8]) {
-    match try KTX2Loader.decode(req.loader, buffer) {
+    match try req.loader.decode(buffer) {
         .Ok(texture) => { if req.onLoad is .Some(done) { done(texture) } }
         .Err(error) => {
             let message = match error { .Failed { message } => message }
@@ -368,7 +380,7 @@ priv fn rawLevelBytes(c: KTX2Container, data: [u8], i: u64) -> Vec<u8> fails { L
 }
 
 // The whole decode of r188 KTX2Loader._createTexture for the files that need no Basis transcoder.
-pub fn KTX2Loader.decode(l: Loader, data: [u8]) -> Texture fails { LoadError } {
+pub fn Loader.decode(l: Loader, data: [u8]) -> Texture fails { LoadError } {
     let config = ktx2State(l).edit { s => s.workerConfig }
     let c = readKTX2(data)?
     // r188 Basis UASTC HDR is a subset of ASTC; it needs the transcoder unless the device supports ASTC HDR.

@@ -947,22 +947,13 @@ pub fn BufferAttribute.isInstancedBufferAttribute(a: BufferAttribute) -> bool {
     if a.ptr == 0 { return false }
     editAttr(a) { s => s.isInstanced }
 }
-pub fn InstancedBufferAttribute.isInstancedBufferAttribute(a: BufferAttribute) -> bool {
-    BufferAttribute.isInstancedBufferAttribute(a)
-}
 pub fn BufferAttribute.isFloat16BufferAttribute(a: BufferAttribute) -> bool {
     if a.ptr == 0 { return false }
     editAttr(a) { s => s.isFloat16 }
 }
-pub fn Float16BufferAttribute.isFloat16BufferAttribute(a: BufferAttribute) -> bool {
-    BufferAttribute.isFloat16BufferAttribute(a)
-}
 pub fn BufferAttribute.isInterleavedBufferAttribute(a: BufferAttribute) -> bool {
     if a.ptr == 0 { return false }
     editAttr(a) { s => s.isInterleaved }
-}
-pub fn InterleavedBufferAttribute.isInterleavedBufferAttribute(a: BufferAttribute) -> bool {
-    BufferAttribute.isInterleavedBufferAttribute(a)
 }
 
 priv fn borrowAttributeData(a: BufferAttribute) -> InterleavedBuffer {
@@ -973,10 +964,22 @@ priv fn borrowAttributeData(a: BufferAttribute) -> InterleavedBuffer {
 pub fn BufferAttribute.data(a: BufferAttribute) -> InterleavedBuffer {
     borrowAttributeData(a)
 }
+pub fn BufferAttribute.setData(a: BufferAttribute, value: InterleavedBuffer) -> BufferAttribute {
+    if a.ptr != 0 {
+        let old = editAttr(a) { s => { let old = s.interleaved; s.interleaved = value; old } }
+        if value.ptr != 0 { ibRetain(value) }
+        if old.ptr != 0 { ibReleaseRef(old) }
+    }
+    a
+}
 
 pub fn BufferAttribute.offset(a: BufferAttribute) -> f64 {
     if a.ptr == 0 { return 0.0 }
     editAttr(a) { s => s.offset }
+}
+pub fn BufferAttribute.setOffset(a: BufferAttribute, value: f64) -> BufferAttribute {
+    if a.ptr != 0 { editAttr(a) { s => s.offset = value } }
+    a
 }
 
 pub fn BufferAttribute.id(a: BufferAttribute) -> f64 {
@@ -1194,31 +1197,6 @@ pub fn BufferAttribute.setComponent(a: BufferAttribute, index: f64, component: f
     attrSet(a, index, component, value)
 }
 
-// InterleavedBufferAttribute component wrappers share the same implementation.
-pub fn InterleavedBufferAttribute.getX(a: BufferAttribute, index: f64) -> f64 { BufferAttribute.getX(a, index) }
-pub fn InterleavedBufferAttribute.getY(a: BufferAttribute, index: f64) -> f64 { BufferAttribute.getY(a, index) }
-pub fn InterleavedBufferAttribute.getZ(a: BufferAttribute, index: f64) -> f64 { BufferAttribute.getZ(a, index) }
-pub fn InterleavedBufferAttribute.getW(a: BufferAttribute, index: f64) -> f64 { BufferAttribute.getW(a, index) }
-pub fn InterleavedBufferAttribute.getComponent(a: BufferAttribute, index: f64, component: f64) -> f64 {
-    BufferAttribute.getComponent(a, index, component)
-}
-pub fn InterleavedBufferAttribute.setX(a: BufferAttribute, index: f64, x: f64) -> BufferAttribute { BufferAttribute.setX(a, index, x) }
-pub fn InterleavedBufferAttribute.setY(a: BufferAttribute, index: f64, y: f64) -> BufferAttribute { BufferAttribute.setY(a, index, y) }
-pub fn InterleavedBufferAttribute.setZ(a: BufferAttribute, index: f64, z: f64) -> BufferAttribute { BufferAttribute.setZ(a, index, z) }
-pub fn InterleavedBufferAttribute.setW(a: BufferAttribute, index: f64, w: f64) -> BufferAttribute { BufferAttribute.setW(a, index, w) }
-pub fn InterleavedBufferAttribute.setXY(a: BufferAttribute, index: f64, x: f64, y: f64) -> BufferAttribute {
-    BufferAttribute.setXY(a, index, x, y)
-}
-pub fn InterleavedBufferAttribute.setXYZ(a: BufferAttribute, index: f64, x: f64, y: f64, z: f64) -> BufferAttribute {
-    BufferAttribute.setXYZ(a, index, x, y, z)
-}
-pub fn InterleavedBufferAttribute.setXYZW(a: BufferAttribute, index: f64, x: f64, y: f64, z: f64, w: f64) -> BufferAttribute {
-    BufferAttribute.setXYZW(a, index, x, y, z, w)
-}
-pub fn InterleavedBufferAttribute.setComponent(a: BufferAttribute, index: f64, component: f64, value: f64) -> BufferAttribute {
-    BufferAttribute.setComponent(a, index, component, value)
-}
-
 // ---- BufferAttribute matrices ----
 
 pub fn BufferAttribute.applyMatrix3(a: BufferAttribute, m: Matrix3) -> BufferAttribute {
@@ -1305,16 +1283,6 @@ pub fn BufferAttribute.transformDirection(a: BufferAttribute, m: Matrix4) -> Buf
     a
 }
 
-pub fn InterleavedBufferAttribute.applyMatrix4(a: BufferAttribute, m: Matrix4) -> BufferAttribute {
-    BufferAttribute.applyMatrix4(a, m)
-}
-pub fn InterleavedBufferAttribute.applyNormalMatrix(a: BufferAttribute, m: Matrix3) -> BufferAttribute {
-    BufferAttribute.applyNormalMatrix(a, m)
-}
-pub fn InterleavedBufferAttribute.transformDirection(a: BufferAttribute, m: Matrix4) -> BufferAttribute {
-    BufferAttribute.transformDirection(a, m)
-}
-
 // ---- BufferAttribute array copies ----
 
 pub fn BufferAttribute.copyAt(a: BufferAttribute, index1: f64, attribute: BufferAttribute, index2: f64) -> BufferAttribute {
@@ -1378,7 +1346,7 @@ pub fn BufferAttribute.copyFrom(a: BufferAttribute, source: BufferAttribute) -> 
 pub fn BufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {
     if a.ptr == 0 { return BufferAttribute {} }
     if a.isInterleavedBufferAttribute() {
-        return InterleavedBufferAttribute.duplicate(a)
+        return duplicateInterleaved(a)
     }
     let sourceArray = borrowAttributeArray(a)
     let copied = cloneTyped(sourceArray)
@@ -1406,7 +1374,7 @@ pub fn BufferAttribute.dispose(a: BufferAttribute) {
     if freeNow { freeAttributeState(a) }
 }
 
-pub fn InterleavedBufferAttribute.duplicate(a: BufferAttribute) -> BufferAttribute {
+priv fn duplicateInterleaved(a: BufferAttribute) -> BufferAttribute {
     if a.ptr == 0 { return BufferAttribute {} }
     // Without a shared pool an interleaved clone de-interleaves, as r188 clone() does.
     let itemSize = a.itemSize()
@@ -1576,7 +1544,7 @@ priv fn serializationArrayBuffersJson(data: SerializationData) -> str {
 }
 
 pub fn BufferAttribute.toJSON(a: BufferAttribute, data: Option<SerializationData> = .None) -> str {
-    if a.isInterleavedBufferAttribute() { return InterleavedBufferAttribute.toJSON(a, data) }
+    if a.isInterleavedBufferAttribute() { return interleavedAttributeToJSON(a, data) }
     let out = ""
     out.push("{\"itemSize\":")
     pushNumber(mut out, a.itemSize())
@@ -1792,41 +1760,9 @@ pub fn InterleavedBuffer.toJSON(b: InterleavedBuffer, data: Option<Serialization
     interleavedBufferJson(b)
 }
 
-// ---- InterleavedBufferAttribute properties ----
+// ---- InterleavedBufferAttribute JSON ----
 
-pub fn InterleavedBufferAttribute.array(a: BufferAttribute) -> TypedArray { BufferAttribute.array(a) }
-pub fn InterleavedBufferAttribute.count(a: BufferAttribute) -> f64 { BufferAttribute.count(a) }
-pub fn InterleavedBufferAttribute.itemSize(a: BufferAttribute) -> f64 { BufferAttribute.itemSize(a) }
-pub fn InterleavedBufferAttribute.setItemSize(a: BufferAttribute, value: f64) -> BufferAttribute {
-    BufferAttribute.setItemSize(a, value)
-}
-pub fn InterleavedBufferAttribute.normalized(a: BufferAttribute) -> bool { BufferAttribute.normalized(a) }
-pub fn InterleavedBufferAttribute.setNormalized(a: BufferAttribute, value: bool) -> BufferAttribute {
-    BufferAttribute.setNormalized(a, value)
-}
-pub fn InterleavedBufferAttribute.name(a: BufferAttribute) -> str { BufferAttribute.name(a) }
-pub fn InterleavedBufferAttribute.setName(a: BufferAttribute, value: str) -> BufferAttribute {
-    BufferAttribute.setName(a, value)
-}
-pub fn InterleavedBufferAttribute.needsUpdate(a: BufferAttribute) -> bool { BufferAttribute.needsUpdate(a) }
-pub fn InterleavedBufferAttribute.setNeedsUpdate(a: BufferAttribute, value: bool) -> BufferAttribute {
-    BufferAttribute.setNeedsUpdate(a, value)
-}
-
-pub fn InterleavedBufferAttribute.data(a: BufferAttribute) -> InterleavedBuffer {
-    BufferAttribute.data(a)
-}
-
-pub fn InterleavedBufferAttribute.offset(a: BufferAttribute) -> f64 {
-    if a.ptr == 0 { return 0.0 }
-    editAttr(a) { s => s.offset }
-}
-pub fn InterleavedBufferAttribute.setOffset(a: BufferAttribute, value: f64) -> BufferAttribute {
-    if a.ptr != 0 { editAttr(a) { s => s.offset = value } }
-    a
-}
-
-pub fn InterleavedBufferAttribute.toJSON(a: BufferAttribute, data: Option<SerializationData> = .None) -> str {
+priv fn interleavedAttributeToJSON(a: BufferAttribute, data: Option<SerializationData> = .None) -> str {
     if a.ptr == 0 { return "{}" }
     let interleaved = a.isInterleavedBufferAttribute()
     if data is .None || !interleaved {

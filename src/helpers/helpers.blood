@@ -88,6 +88,7 @@ priv fn hsetColor(h: u64, input: ColorInput) {
 }
 priv fn helperDrop(at: u64) {
     if get64(at+H_BONES) != 0 { std.web.Ref.from_id<Vec<Object3D>>(get64(at+H_BONES)).free() }
+    if get64(at+H_KIND) == HK_CAMERA.to_u64() && get64(at+H_LINE) != 0 { std.web.Ref.from_id<Map<str, Vec<u32>>>(get64(at+H_LINE)).free() }
     if get64(at+H_KIND).to_u32() == HK_PROBE_GRID { releaseProbeGridHelper(get64(at+H_OBJECT)) }
     if get64(at+H_KIND).to_u32() != HK_TC_ROOT {
         if get64(at+H_TC) != 0 { std.web.drop(get64(at+H_TC)) }
@@ -216,7 +217,7 @@ pub fn AxesHelper.new(size: f64 = 1.0) -> Object3D {
     let _ = helperAttach(axes, HK_LINES)
     axes
 }
-pub fn AxesHelper.setColors(helper: Object3D, xAxisColor: ColorInput, yAxisColor: ColorInput, zAxisColor: ColorInput) -> Object3D {
+priv fn axesSetColors(helper: Object3D, xAxisColor: ColorInput, yAxisColor: ColorInput, zAxisColor: ColorInput) -> Object3D {
     let geometry = helper.geometry()
     let color = geometry.getAttribute("color") ?? return helper
     let c = colorValue(xAxisColor)
@@ -289,7 +290,9 @@ pub fn ArrowHelper.setColor(helper: Object3D, color: ColorInput) {
 pub fn Object3D.setDirection(helper: Object3D, dir: Vector3) { ArrowHelper.setDirection(helper, dir) }
 pub fn Object3D.setLength(helper: Object3D, length: f64, headLength: f64 = std.f64.NAN, headWidth: f64 = std.f64.NAN) { ArrowHelper.setLength(helper, length, headLength, headWidth) }
 pub fn Object3D.line(helper: Object3D) -> Object3D { hget(hdata(helper), H_LINE) }
+pub fn Object3D.setLine(helper: Object3D, value: Object3D) { hput(hdata(helper), H_LINE, value) }
 pub fn Object3D.cone(helper: Object3D) -> Object3D { hget(hdata(helper), H_CONE) }
+pub fn Object3D.setCone(helper: Object3D, value: Object3D) { hput(hdata(helper), H_CONE, value) }
 
 // ---------- Box3Helper ----------
 pub fn Box3Helper.new(box: Box3, color: ColorInput = .Hex { value: 0xffff00 }) -> Object3D {
@@ -323,7 +326,7 @@ pub fn BoxHelper.new(object: Option<Object3D> = .None, color: ColorInput = .Hex 
     let h = helperAttach(helper, HK_BOX)
     if object is .Some(target) { hput(h, H_OBJECT, target); put64(h+H_HAS_OBJECT, 1) }
     helper.setMatrixAutoUpdate(false)
-    BoxHelper.update(helper)
+    boxHelperUpdate(helper)
     helper
 }
 pub fn BoxHelper.object(helper: Object3D) -> Option<Object3D> {
@@ -336,7 +339,7 @@ pub fn Object3D.setObject(helper: Object3D, object: Option<Object3D>) {
     if object is .Some(target) { hput(h, H_OBJECT, target); put64(h+H_HAS_OBJECT, 1) }
     else { put64(h+H_HAS_OBJECT, 0) }
 }
-pub fn BoxHelper.update(helper: Object3D) {
+priv fn boxHelperUpdate(helper: Object3D) {
     let h = hdata(helper)
     let box = Box3.new()
     if get64(h+H_HAS_OBJECT) != 0 {
@@ -360,7 +363,7 @@ pub fn BoxHelper.setFromObject(helper: Object3D, object: Object3D) -> Object3D {
     let h = hdata(helper)
     hput(h, H_OBJECT, object)
     put64(h+H_HAS_OBJECT, 1)
-    BoxHelper.update(helper)
+    boxHelperUpdate(helper)
     helper
 }
 pub fn Object3D.setFromObject(helper: Object3D, object: Object3D) -> Object3D { BoxHelper.setFromObject(helper, object) }
@@ -380,22 +383,30 @@ pub fn CameraHelper.new(camera: Object3D) -> Object3D {
     hput(h, H_CAMERA, camera)
     if camera.isCamera() { camera.updateProjectionMatrix() }
     helper.setMatrixAutoUpdate(false)
-    CameraHelper.update(helper)
+    cameraHelperUpdate(helper)
     let frustum = Color.fromSource(0xffaa00u32)
     let cone = Color.fromSource(0xff0000u32)
     let up = Color.fromSource(0x00aaffu32)
     let target = Color.fromSource(0xffffffffu32)
     let cross = Color.fromSource(0x333333u32)
-    CameraHelper.setColors(helper, .Value { color: frustum }, .Value { color: cone }, .Value { color: up }, .Value { color: target }, .Value { color: cross })
+    cameraHelperSetColors(helper, .Value { color: frustum }, .Value { color: cone }, .Value { color: up }, .Value { color: target }, .Value { color: cross })
     helper
 }
-pub fn CameraHelper.camera(helper: Object3D) -> Object3D { hget(hdata(helper), H_CAMERA) }
-pub fn Object3D.camera(object: Object3D) -> Object3D { if object.isQuadMesh() { QuadMesh.camera(object) } else { CameraHelper.camera(object) } }
-pub fn CameraHelper.pointMap(helper: Object3D) -> Map<str, Vec<u32>> {
-    let _ = helper
+pub fn Object3D.camera(object: Object3D) -> Object3D { if object.isQuadMesh() { quadMeshCamera() } else { hget(hdata(object), H_CAMERA) } }
+pub fn Object3D.setCamera(object: Object3D, value: Object3D) {
+    if object.isQuadMesh() { setQuadMeshCamera(value) } else { hput(hdata(object), H_CAMERA, value) }
+}
+priv fn cameraPointMapOf(helper: Object3D) -> Map<str, Vec<u32>> {
+    let h = hdata(helper)
+    if get64(h+H_LINE) != 0 { return std.web.Ref.from_id<Map<str, Vec<u32>>>(get64(h+H_LINE)).edit { m => m.clone() } }
     cameraPointMap()
 }
-pub fn Object3D.pointMap(helper: Object3D) -> Map<str, Vec<u32>> { CameraHelper.pointMap(helper) }
+pub fn Object3D.pointMap(helper: Object3D) -> Map<str, Vec<u32>> { cameraPointMapOf(helper) }
+pub fn Object3D.setPointMap(helper: Object3D, value: Map<str, Vec<u32>>) {
+    let h = hdata(helper)
+    if get64(h+H_LINE) != 0 { std.web.Ref.from_id<Map<str, Vec<u32>>>(get64(h+H_LINE)).free() }
+    put64(h+H_LINE, std.web.Ref.new(value).id())
+}
 priv fn mapAdd(mut map: Map<str, Vec<u32>>, key: str, index: u32) {
     let list = map.get_cloned(key) ?? Vec.new<u32>()
     list.push(index)
@@ -417,7 +428,7 @@ priv fn cameraPointMap() -> Map<str, Vec<u32>> {
     }
     map
 }
-pub fn CameraHelper.setColors(helper: Object3D, frustum: ColorInput, cone: ColorInput, up: ColorInput, target: ColorInput, cross: ColorInput) -> Object3D {
+priv fn cameraHelperSetColors(helper: Object3D, frustum: ColorInput, cone: ColorInput, up: ColorInput, target: ColorInput, cross: ColorInput) -> Object3D {
     let geometry = helper.geometry()
     let color = geometry.getAttribute("color") ?? return helper
     let f = colorValue(frustum)
@@ -434,9 +445,9 @@ pub fn CameraHelper.setColors(helper: Object3D, frustum: ColorInput, cone: Color
     helper
 }
 pub fn Object3D.setColors(helper: Object3D, a: ColorInput = .Hex { value: 0 }, b: ColorInput = .Hex { value: 0 }, c: ColorInput = .Hex { value: 0 }, d: ColorInput = .Hex { value: 0 }, e: ColorInput = .Hex { value: 0 }) -> Object3D {
-    if helper.type() == "AxesHelper" { return AxesHelper.setColors(helper, a, b, c) }
-    if hkind(helper) == HK_SKELETON { return SkeletonHelper.setColors(helper, a, b) }
-    if helper.type() == "CameraHelper" { return CameraHelper.setColors(helper, a, b, c, d, e) }
+    if helper.type() == "AxesHelper" { return axesSetColors(helper, a, b, c) }
+    if hkind(helper) == HK_SKELETON { return skeletonHelperSetColors(helper, a, b) }
+    if helper.type() == "CameraHelper" { return cameraHelperSetColors(helper, a, b, c, d, e) }
     helper
 }
 priv fn cameraSetPoint(key: str, map: Map<str, Vec<u32>>, position: BufferAttribute, tmp: Object3D, x: f64, y: f64, z: f64) {
@@ -447,7 +458,7 @@ priv fn cameraSetPoint(key: str, map: Map<str, Vec<u32>>, position: BufferAttrib
         let _ = position.setXYZ(indices[i].to_f64(), v.x, v.y, v.z)
     }
 }
-pub fn CameraHelper.update(helper: Object3D) {
+priv fn cameraHelperUpdate(helper: Object3D) {
     let h = hdata(helper)
     let camera = hget(h, H_CAMERA)
     let tmp = Camera.new()
@@ -507,13 +518,16 @@ pub fn DirectionalLightHelper.new(light: Object3D, size: f64 = 1.0, color: Color
     helper.add(targetLine)
     hput(h, H_LINE_PLANE, lightPlane)
     hput(h, H_TARGET_LINE, targetLine)
-    DirectionalLightHelper.update(helper)
+    directionalLightHelperUpdate(helper)
     helper
 }
 pub fn Object3D.lightPlane(helper: Object3D) -> Object3D { hget(hdata(helper), H_LINE_PLANE) }
+pub fn Object3D.setLightPlane(helper: Object3D, value: Object3D) { hput(hdata(helper), H_LINE_PLANE, value) }
 pub fn Object3D.targetLine(helper: Object3D) -> Object3D { hget(hdata(helper), H_TARGET_LINE) }
+pub fn Object3D.setTargetLine(helper: Object3D, value: Object3D) { hput(hdata(helper), H_TARGET_LINE, value) }
 pub fn Object3D.light(helper: Object3D) -> Object3D { hget(hdata(helper), H_LIGHT) }
-pub fn DirectionalLightHelper.update(helper: Object3D) {
+pub fn Object3D.setLight(helper: Object3D, value: Object3D) { hput(hdata(helper), H_LIGHT, value) }
+priv fn directionalLightHelperUpdate(helper: Object3D) {
     let h = hdata(helper)
     let light = hget(h, H_LIGHT)
     let target = light.target()
@@ -577,10 +591,10 @@ pub fn PointLightHelper.new(light: Object3D, sphereSize: f64 = 1.0, color: Color
     hput(h, H_LIGHT, light)
     if colorGiven(color) { hsetColor(h, color) }
     helper.setMatrixAutoUpdate(false)
-    PointLightHelper.update(helper)
+    pointHelperUpdate(helper)
     helper
 }
-pub fn PointLightHelper.update(helper: Object3D) {
+priv fn pointHelperUpdate(helper: Object3D) {
     let h = hdata(helper)
     let light = hget(h, H_LIGHT)
     helper.setMatrixWorldNeedsUpdate(true)
@@ -606,10 +620,10 @@ pub fn HemisphereLightHelper.new(light: Object3D, size: f64 = 1.0, color: ColorI
     let count = (geometry.getAttribute("position") ?? BufferAttribute {}).count().to_u64()
     let _ = geometry.setAttribute("color", attr3(Vec.filled(count*3, 0.0f32), 3.0))
     helper.add(Mesh.new(geometry, .Some(material)))
-    HemisphereLightHelper.update(helper)
+    hemisphereLightHelperUpdate(helper)
     helper
 }
-pub fn HemisphereLightHelper.update(helper: Object3D) {
+priv fn hemisphereLightHelperUpdate(helper: Object3D) {
     let h = hdata(helper)
     let light = hget(h, H_LIGHT)
     let mesh = childAt(helper, 0)
@@ -657,10 +671,10 @@ pub fn SpotLightHelper.new(light: Object3D, color: ColorInput = COLOR_OMITTED) -
     let cone = LineSegments.new(geometry, .Some(LineBasicMaterial.new(.{ fog: .Some(false), toneMapped: .Some(false) })))
     hput(h, H_CONE, cone)
     helper.add(cone)
-    SpotLightHelper.update(helper)
+    spotHelperUpdate(helper)
     helper
 }
-pub fn SpotLightHelper.update(helper: Object3D) {
+priv fn spotHelperUpdate(helper: Object3D) {
     let h = hdata(helper)
     let light = hget(h, H_LIGHT)
     let target = light.target()
@@ -710,9 +724,9 @@ pub fn SkeletonHelper.new(object: Object3D) -> Object3D {
     put64(h+H_BONES, std.web.Ref.new(bones).id())
     helper.setMatrixAutoUpdate(false)
     let _ = helper.matrix().put(object.matrixWorld().get())
-    SkeletonHelper.setColors(helper, .Hex { value: 0x0000ff }, .Hex { value: 0x00ff00 })
+    skeletonHelperSetColors(helper, .Hex { value: 0x0000ff }, .Hex { value: 0x00ff00 })
 }
-pub fn SkeletonHelper.setColors(helper: Object3D, color1: ColorInput, color2: ColorInput) -> Object3D {
+priv fn skeletonHelperSetColors(helper: Object3D, color1: ColorInput, color2: ColorInput) -> Object3D {
     let color = helper.geometry().getAttribute("color") ?? return helper
     let a = colorValue(color1)
     let b = colorValue(color2)
@@ -725,7 +739,13 @@ pub fn SkeletonHelper.setColors(helper: Object3D, color1: ColorInput, color2: Co
 }
 pub fn Object3D.isSkeletonHelper(object: Object3D) -> bool { hkind(object) == HK_SKELETON }
 pub fn Object3D.root(helper: Object3D) -> Object3D { hget(hdata(helper), H_ROOT) }
+pub fn Object3D.setRoot(helper: Object3D, value: Object3D) { hput(hdata(helper), H_ROOT, value) }
 pub fn Object3D.bones(helper: Object3D) -> Vec<Object3D> { std.web.Ref.from_id<Vec<Object3D>>(get64(hdata(helper)+H_BONES)).edit { b => b.clone() } }
+pub fn Object3D.setBones(helper: Object3D, value: Vec<Object3D>) {
+    let h = hdata(helper)
+    if get64(h+H_BONES) != 0 { std.web.Ref.from_id<Vec<Object3D>>(get64(h+H_BONES)).free() }
+    put64(h+H_BONES, std.web.Ref.new(value).id())
+}
 priv fn followBones(helper: Object3D, h: u64) {
     let root = hget(h, H_ROOT)
     if !targetLives(root) { return }
@@ -802,19 +822,6 @@ priv fn follow(o: Object3D, target: Object3D) {
     if !targetLives(target) { return }
     let _ = o.matrix().put(target.matrixWorld().get())
     o.setMatrixWorldNeedsUpdate(true)
-}
-
-// The helper members that share a method name with LOD.update or with a light color dispatch here.
-priv fn helperUpdate(o: Object3D) -> bool {
-    let kind = hkind(o)
-    if kind == HK_BOX { BoxHelper.update(o); return true }
-    if kind == HK_CAMERA { CameraHelper.update(o); return true }
-    if kind == HK_DIRECTIONAL { DirectionalLightHelper.update(o); return true }
-    if kind == HK_POINT { PointLightHelper.update(o); return true }
-    if kind == HK_HEMISPHERE { HemisphereLightHelper.update(o); return true }
-    if kind == HK_SPOT { SpotLightHelper.update(o); return true }
-    if kind == HK_PROBE_GRID { LightProbeGridHelper.update(o); return true }
-    false
 }
 
 // Box3.expandByObject needs the bounds of an Object3D. As in r188 a skinned and an instanced mesh have their own box,
