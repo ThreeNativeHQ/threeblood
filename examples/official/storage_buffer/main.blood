@@ -1,0 +1,139 @@
+// r188 examples/webgpu_storage_buffer.html
+namespace storage_buffer
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    computeNode: tsl.Node, lastSecond: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // WebGPU Backend (the left half of the r188 page)
+    let aspect = (width / 2.0) / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect, 1, -1, 0, 2)
+    camera.position.z = 1
+
+    let scene = three.Scene.new()
+
+    // texture
+
+    let size: u32 = 32 // non power of two buffer size is not well supported in WebGPU
+    let barCount: u32 = 32
+
+    let types = ["float", "vec2", "vec3", "vec4"]
+
+    let arrayBufferNodes: Vec<tsl.Node> = []
+
+    for i: u64 in 0..4 {
+        let typeSize = (i + 1).to_u32()
+        let array = Vec.filled<f32>((size * typeSize).to_u64(), 0.0f32)
+
+        let arrayBuffer = three.StorageInstancedBufferAttribute.new(array, typeSize)
+
+        arrayBufferNodes.push(tsl.storage(arrayBuffer, types[i]).setPBO(true))
+    }
+
+    let computeInitOrder = tsl.Fn({ _ =>
+        for i: u64 in 0..4 {
+            arrayBufferNodes[i].element(tsl.instanceIndex).assign(tsl.instanceIndex)
+        }
+    })
+
+    let computeInvertOrder = tsl.Fn({ _ =>
+        for i: u64 in 0..4 {
+            let invertIndex = arrayBufferNodes[i].element(tsl.uint(size - 1).sub(tsl.instanceIndex)).toVar()
+            let _ = tsl.workgroupBarrier()
+            arrayBufferNodes[i].element(tsl.instanceIndex).assign(invertIndex)
+        }
+    })
+
+    // compute
+
+    let computeInit = computeInitOrder.call().compute(size).setName("Buffer Order / Initialize")
+
+    let computeNode = computeInvertOrder.call().compute(size).setName("Buffer Order / Reverse")
+
+    let material = three.MeshBasicNodeMaterial.new(.{ color: 0x00ff00 })
+
+    material.colorNode = tsl.Fn({ _ =>
+        let index = tsl.uint(tsl.uv().x().mul(size).floor()).toVar()
+
+        tsl.If(index.greaterThanEqual(size)) { =>
+            index.assign(tsl.uint(size).sub(1))
+        }
+
+        let color = tsl.vec3(0.0, 0.0, 0.0).toVar()
+
+        tsl.If(tsl.uv().y().greaterThan(0.0)) { =>
+            let indexValue = arrayBufferNodes[0].element(index).toVar()
+            let value = tsl.float(indexValue).div(tsl.float(size)).mul(barCount).floor().div(barCount)
+
+            color.assign(tsl.vec3(value, 0.0, 0.0))
+        }
+
+        tsl.If(tsl.uv().y().greaterThan(0.25)) { =>
+            let indexValue = arrayBufferNodes[1].element(index).toVar()
+            let value = tsl.float(indexValue).div(tsl.float(size)).mul(barCount).floor().div(barCount)
+
+            color.assign(tsl.vec3(0.0, value, 0.0))
+        }
+
+        tsl.If(tsl.uv().y().greaterThan(0.5)) { =>
+            let indexValue = arrayBufferNodes[2].element(index).toVar()
+            let value = tsl.float(indexValue).div(tsl.float(size)).mul(barCount).floor().div(barCount)
+
+            color.assign(tsl.vec3(0.0, 0.0, value))
+        }
+
+        tsl.If(tsl.uv().y().greaterThan(0.75)) { =>
+            let indexValue = arrayBufferNodes[3].element(index).toVar()
+            let value = tsl.float(indexValue).div(tsl.float(size)).mul(barCount).floor().div(barCount)
+
+            color.assign(tsl.vec3(value, value, value))
+        }
+
+        color
+    }).call()
+
+    //
+
+    let plane = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(plane)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: false, forceWebGL: false })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width / 2.0, height)
+
+    scene.background = three.Color.new(0x313131)
+
+    renderer.compute(computeInit)
+
+    // The r188 page steps this animation every second: invert once, then render the inverted buffers.
+    renderer.compute(computeNode)
+
+    App { camera, scene, renderer, computeNode, lastSecond: std.f64.floor(three.time() / 1000.0) }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width / 2.0, height)
+
+    let aspect = (width / 2.0) / height
+
+    let frustumHeight = app.camera.top - app.camera.bottom
+
+    app.camera.left = -frustumHeight * aspect / 2
+    app.camera.right = frustumHeight * aspect / 2
+
+    app.camera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let second = std.f64.floor(three.time() / 1000.0)
+
+    if second != app.lastSecond {
+        app.renderer.compute(app.computeNode)
+        app.lastSecond = second
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}
