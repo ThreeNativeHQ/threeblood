@@ -116,6 +116,7 @@ fn openPicture(kind: u32) -> App {
     for i: u32 in 0..6 {
         let geometry = three.SphereGeometry.new(0.62, 32.0, 24.0)
         if kind == 13 { morphs(geometry, i) }
+        if kind == 16 && i == 0 { a.maps[0].generateMipmaps = true; a.maps[0].minFilter = three.LinearMipmapLinearFilter }
         let material = surface(mut a, i, geometry)
         let many = kind == 3 && i < 2 || kind == 5 && (i == 1 || i == 3) || (kind == 8 || kind == 13) && (i == 1 || i == 3)
         let bent = (kind == 8 || kind == 13) && i > 3
@@ -127,6 +128,13 @@ fn openPicture(kind: u32) -> App {
         ball.receiveShadow = true
         scene.add(ball)
         a.balls.push(ball)
+    }
+    if kind == 18 {
+        let lod = three.LOD.new()
+        lod.transition = true
+        lod.addLevel(a.balls[3], 0.0)
+        lod.addLevel(a.balls[4], 6.0, 0.6)
+        scene.add(lod)
     }
     if kind == 8 {
         // As a pass for motion blur has it. Only then r188 keeps the pose of the frame before.
@@ -199,6 +207,69 @@ fn contextual(a: App, i: u32) -> three.Material {
     made
 }
 fn surface(mut a: App, i: u32, geometry: three.BufferGeometry) -> three.Material {
+    if a.kind == 15 {
+        let made = three.MeshBasicNodeMaterial.new()
+        let tex = tsl.texture(a.maps[(i % 3).to_u64()], tsl.uv())
+        let v = match i {
+            0 => tsl.normalMap(tex)
+            1 => tsl.normalMap(tex, tsl.vec2(0.4f64, tsl.float(0.8f64)))
+            2 => tsl.normalMap(tex.xyz.mul(0.8f64))
+            3 => tsl.bumpMap(tex)
+            4 => tsl.bumpMap(tex, tsl.float(0.45f64))
+            _ => tsl.bumpMap(tex, tsl.float(1.5f64), tsl.normalViewGeometry())
+        }
+        made.colorNode = fit(v, 0.5)
+        return made
+    }
+    if a.kind == 16 {
+        let made = three.MeshBasicNodeMaterial.new()
+        let tex = tsl.texture(a.maps[0], tsl.uv())
+        made.colorNode = match i {
+            0 => tsl.convertColorSpace(tex, three.SRGBColorSpace, three.LinearSRGBColorSpace)
+            1 => tsl.colorSpaceToWorking(tex, three.SRGBColorSpace)
+            2 => tsl.workingToColorSpace(tex, three.SRGBColorSpace)
+            3 => tsl.textureBicubic(tex, tsl.float(0.15f64))
+            4 => tsl.textureBicubicLevel(tex, tsl.float(1.25f64))
+            _ => tsl.vec3(tsl.modelRadius())
+        }
+        return made
+    }
+    if a.kind == 17 {
+        let made = three.MeshBasicNodeMaterial.new()
+        let group = match i {
+            0 => tsl.uniformGroup("tint")
+            1 => tsl.sharedUniformGroup("world")
+            2 => tsl.renderGroup
+            3 => tsl.objectGroup
+            4 => tsl.frameGroup
+            _ => tsl.uniformGroup("late", 2, "object")
+        }
+        made.colorNode = tsl.vec3(tsl.uniform((i.to_f64()+1.0)/7.0).setGroup(group), tsl.uv())
+        return made
+    }
+    if a.kind == 18 {
+        let made = three.MeshBasicNodeMaterial.new()
+        let tex = tsl.texture(a.maps[0])
+        if i == 0 { made.colorNode = tsl.vec3(tsl.builtin("0.375"), tsl.float(tsl.mx_frame()).div(8f64), tsl.uv().x) }
+        if i == 1 { made.colorNode = tsl.replaceDefaultUV(tsl.uv().flipX(), tex) }
+        if i == 2 { made.colorNode = tex; made.contextNode = tsl.replaceDefaultUV({ _ => tsl.uv().flipY() }) }
+        if i >= 3 {
+            let mask = if i == 5 { tsl.lodDither() } else { tsl.lodDither(tsl.uv().x) }
+            let color = tsl.vec3(fit(tsl.lodTransitionState(), 0.5), tsl.lodTransition(), mask.select(tsl.float(1f64), tsl.float(0f64)))
+            made.colorNode = if i == 5 { tsl.overrideNode(tsl.lodTransitionState(), tsl.float(-0.35f64), color) } else { color }
+        }
+        return made
+    }
+    if a.kind == 14 {
+        let made = three.MeshBasicNodeMaterial.new()
+        if i == 5 {
+            let values = tsl.buffer([1u32, 4u32, 8u32, 10u32], "uvec4", 1)
+            made.colorNode = tsl.vec3(values.element(tsl.uint(0u32)).xyz).mul(0.1f64).mul(tsl.uv().y)
+            return made
+        }
+        made.colorNode = tsl.buffer([0.1f32, 0.2f32, 0.3f32, 0.4f32, 0.5f32, 0.6f32, 0.7f32, 0.8f32], "vec4", 2).element(tsl.uint(i % 2)).xyz.mul(tsl.uv().x)
+        return made
+    }
     if a.kind > 9 { return contextual(a, i) }
     let made = three.MeshBasicNodeMaterial.new()
     let map = tsl.texture(a.maps[0])
@@ -332,4 +403,21 @@ pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
         a.renderer.dispose()
         a.renderer.flush(mut out)
     } }
+}
+
+@export("physicalFlags")
+pub fn physicalFlags(bits: u32) -> u32 {
+    let model = if bits == 256 { three.PhysicalLightingModel.new() } else {
+        three.PhysicalLightingModel.new(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0, bits & 16 != 0, bits & 32 != 0, bits & 64 != 0, bits & 128 != 0)
+    }
+    let result: u32 = 0
+    if model.clearcoat { result |= 1 }
+    if model.sheen { result |= 2 }
+    if model.iridescence { result |= 4 }
+    if model.anisotropy { result |= 8 }
+    if model.transmission { result |= 16 }
+    if model.dispersion { result |= 32 }
+    if model.retroreflection { result |= 64 }
+    if model.diffuseRoughness { result |= 128 }
+    result
 }
