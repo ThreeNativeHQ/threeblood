@@ -357,6 +357,29 @@ priv fn writeLevels(t: Texture, texture: three.gpu.Texture, first: u32, w: u32, 
     }
 }
 
+// The width, the height and the bytes of one block of a format. r188 _getBlockData.
+priv fn blockOf(format: str, texel: u32) -> [u32; 3] {
+    if format.starts_with("bc1") || format.starts_with("bc4") || format.starts_with("etc2-rgb8") || format.starts_with("eac-r11") { return [4, 4, 8] }
+    if format.starts_with("bc") || format.starts_with("etc2") || format.starts_with("eac") { return [4, 4, 16] }
+    if format.starts_with("astc-") {
+        let sides = format.split("-")[1].split("x")
+        return [(std.text.parse_u64(sides[0]) catch { _ => 1u64 }).to_u32(), (std.text.parse_u64(sides[1]) catch { _ => 1u64 }).to_u32(), 16]
+    }
+    [1, 1, texel]
+}
+
+// One level of a compressed texture, with all its layers or faces. r188 _copyCompressedBufferToTexture.
+// ponytail: chosen layers (addLayerUpdate) upload the whole level. Send only these when a large array changes often.
+priv fn writeBlocks(texture: three.gpu.Texture, level: u32, data: Image, width: u32, height: u32, layers: u32, block: [u32; 3]) {
+    let columns = (width + block[0] - 1) / block[0]
+    let rows = (height + block[1] - 1) / block[1]
+    if columns * block[2] * rows * layers > data.byteLength().to_u32() { return }
+    holdUploadImage(data)
+    three.gpu.writeTextureAt(three.gpu.TexelCopyTextureInfo { texture, mipLevel: level }, directBytes(data), data.byteLength().to_u32(),
+        three.gpu.TexelCopyBufferLayout { bytesPerRow: columns * block[2], rowsPerImage: rows },
+        three.gpu.Extent3D { width: columns * block[0], height: rows * block[1], depthOrArrayLayers: layers })
+}
+
 @overflow(wrap)
 priv fn upload(t: Texture) -> Resolved {
     let s = getSlot(t)
@@ -373,12 +396,13 @@ priv fn upload(t: Texture) -> Resolved {
     let mips = t.mipmaps()
     let compress = s.flags & F_COMPRESSED != 0
     let canMip = s.flags & F_GENERATE_MIPMAPS != 0 && mips.len() == 0 && renderable(s, format)
-    let levels = if compress { std.num.max(mips.len().to_u32(), 1u32) }
+    let levels = if compress && !isCube { std.num.max(mips.len().to_u32(), 1u32) }
         else if isCube && mips.len() > 0 { mips.len().to_u32() + 1u32 }
         else if mips.len() > 0 { mips.len().to_u32() }
         else if canMip { mipChain(w, h) }
         else { 1u32 }
-    let hasPixels = img.id != 0 && img.byteLength() > 0
+    // A compressed texture has its pixels in the mipmaps, and a compressed cube has its first level in the image.
+    let hasPixels = if compress && !isCube { mips.len() > 0 && mips[0u64].data.byteLength() > 0 } else { img.id != 0 && img.byteLength() > 0 }
     if !hasPixels && !attachment { return defaultSlot(t) }
     let formatId = hashText(format) ^ (levels << 24)
     if s.gpuTexture != 0 && (attachment || s.gpuWidth != w || s.gpuHeight != h || s.gpuDepth != layers || s.gpuFormat != formatId) {
@@ -411,7 +435,14 @@ priv fn upload(t: Texture) -> Resolved {
     if !ready {
         // The texture keeps its pixels.
     } else if compress {
-        // Compressed mip arrays are loaded by the format's loader (KTX2 is PRD-004).
+        let block = blockOf(format, bpp)
+        if isCube { writeBlocks(texture, 0, img, w, h, layers, block) }
+        let level: u32 = if isCube { 1 } else { 0 }
+        for mip in mips {
+            writeBlocks(texture, level, mip.data, mip.width, mip.height, layers, block)
+            level += 1
+        }
+        if s.flags & F_COMPRESSED_ARRAY != 0 { t.clearLayerUpdates() }
     } else if !isCube && mips.len() > 0 && mips[0u64].data.id != 0 {
         writeLevels(t, texture, 0, w, h, layers, bpp)
     } else if hasPixels && changed.len() > 0 {

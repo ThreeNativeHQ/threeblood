@@ -12,7 +12,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright'
 
-const WIDTH = 1280, HEIGHT = 720, FRAMES = [1, 2, 20], STEP = 16, START = 1000, SEED = 7, LEVELS = 2, SHARE = 0.999
+const HOLD = 20, WIDTH = 1280, HEIGHT = 720, FRAMES = [1, 2, 20], STEP = 16, START = 1000, SEED = 7, LEVELS = 2, SHARE = 0.999
 // Why a port has another limit. A name without an entry has the limit above.
 const LIMITS = JSON.parse(readFileSync('test/official/limits.json', 'utf8'))
 // The models and pictures that a page loads. They come from the r188 tag of three.js and stay out of git.
@@ -47,15 +47,32 @@ function control([start, step, seed, wanted, files]) {
   Math.random = () => { hi = hi + 0x9E3779B97F4A7C15n & M; lo = lo + 0xBF58476D1CE4E5B9n & M; return Number((mix(hi) ^ mix(lo)) >> 11n) / 2 ** 53 }
   const take = GPUCanvasContext.prototype.getCurrentTexture, submit = GPUQueue.prototype.submit
   GPUCanvasContext.prototype.getCurrentTexture = function () { taken = this.canvas; return take.call(this) }
-  // A page with files draws with the clock stopped until all of them are there.
-  let busy = 0, still = 0
+  // A page with files draws its first HOLD frames with the clock stopped, and only while no file is on its way.
+  let busy = 0
   const waits = make => function (...args) { busy++; const answer = make.apply(this, args); answer.then(() => busy--, () => busy--); return answer }
   if (files) {
     window.fetch = waits(window.fetch)
     window.createImageBitmap = waits(window.createImageBitmap)
+    const { set, get } = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')
+    Object.defineProperty(HTMLImageElement.prototype, 'src', { get, set(url) {
+      const done = () => { busy--; this.removeEventListener('load', done); this.removeEventListener('error', done) }
+      busy++
+      this.addEventListener('load', done)
+      this.addEventListener('error', done)
+      set.call(this, url)
+    } })
+    // The workers of DRACOLoader and KTX2Loader answer these messages, and no others.
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (['decode', 'transcode'].includes(message?.type)) {
+        const done = () => { busy--; this.removeEventListener('message', done) }
+        busy++
+        this.addEventListener('message', done)
+      }
+      post.call(this, message, ...rest)
+    }
     for (const name of ['arrayBuffer', 'blob', 'json', 'text']) Response.prototype[name] = waits(Response.prototype[name])
   }
-  const loading = () => { still = busy ? 0 : still + 1; files = still < 20; return files }
   window.shots = {}
   window.problems = []
   GPUQueue.prototype.submit = function (list) {
@@ -89,7 +106,7 @@ function control([start, step, seed, wanted, files]) {
     while (frames < count) {
       if (window.problems.length) throw Error(window.problems[0])
       if (new Date().getTime() > end) throw Error(`only ${frames} frames in 60 s: ${document.querySelector('p')?.textContent ?? ''}`)
-      if (!queue.length) { await new Promise(done => setTimeout(done, 1)); continue }
+      if (!queue.length || files && busy) { await new Promise(done => setTimeout(done, 1)); continue }
       const list = queue
       queue = []
       taken = null
@@ -99,7 +116,7 @@ function control([start, step, seed, wanted, files]) {
       // The answers of the GPU to this frame, such as an occlusion query, arrive before the next one.
       await work?.onSubmittedWorkDone()
       await new Promise(done => setTimeout(done, 1))
-      if (files && loading()) continue
+      if (files) { files--; continue }
       // A page without an animation loop (a single render) keeps showing its last picture in the frames after it.
       if (taken) { frames++; now += step }
       else if (last) { frames++; now += step; if (wanted.includes(frames) && !window.shots[frames]) window.shots[frames] = last }
@@ -154,7 +171,7 @@ async function build(name) {
 async function pictures(chrome, url, files) {
   const page = await chrome.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), errors = []
   page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()) })
-  await page.addInitScript(control, [START, STEP, SEED, FRAMES, files])
+  await page.addInitScript(control, [START, STEP, SEED, FRAMES, files ? HOLD : 0])
   try {
     await page.goto(url)
     const shots = await page.evaluate(count => window.play(count), FRAMES.at(-1))
@@ -215,7 +232,7 @@ try {
     if (!process.env.WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
       const host = spawnSync(join(at, 'threeblood-host'), [join(at, 'app.so'), ...(existsSync(join(at, 'assets')) ? [join(at, 'assets')] : [])], { encoding: 'utf8', timeout: 120000,
-        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: name in FILES ? '60' : '0', STRESS_OUT: out } })
+        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: String(name in FILES ? HOLD : 0), STRESS_OUT: out } })
       if (host.status !== 0 || /error/i.test(host.stderr)) failures.push(`${name}: native: ${(host.stderr || String(host.signal)).slice(0, 1500)}`)
       else {
         const url = 'data:image/png;base64,' + readFileSync(out).toString('base64')
