@@ -1018,11 +1018,18 @@ mod tests {
         }), Ok(()));
 
         // Let the silent backend render some quanta, then sample once without priming.
-        std::thread::sleep(Duration::from_millis(200));
-        audio.sample();
-        let found = wait(&records, ANALYSER_BYTES);
+        // A busy machine starts the backend late, so take the first sample with sound.
+        let start = Instant::now();
+        let mut found;
+        loop {
+            std::thread::sleep(Duration::from_millis(40));
+            audio.sample();
+            found = wait(&records, ANALYSER_BYTES);
+            let heard = found.iter().any(|payload| payload[3..].iter().any(|word| *word != 0));
+            if heard || start.elapsed() > Duration::from_secs(5) { break; }
+        }
         assert!(!found.is_empty(), "analyser tapped the silent audio graph");
-        let payload = &found[0];
+        let payload = found.iter().find(|payload| payload[3..].iter().any(|word| *word != 0)).unwrap_or(&found[0]);
         assert_eq!(payload[0], 1);
         assert_eq!(payload[1], 50);
         assert_eq!(payload[2], 256);

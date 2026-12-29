@@ -32,13 +32,19 @@ async function pack(wasm) {
 }
 
 // `time` is now on the clock of the frame times.
-export async function open(width, height, close, time) {
+// The names have the order of FEATURES in src/render/renderer.blood.
+export const FEATURES = ['depth-clip-control', 'depth32float-stencil8', 'texture-compression-bc', 'texture-compression-bc-sliced-3d', 'texture-compression-etc2',
+  'texture-compression-astc', 'texture-compression-astc-sliced-3d', 'timestamp-query', 'indirect-first-instance', 'shader-f16', 'rg11b10ufloat-renderable', 'bgra8unorm-storage',
+  'float32-filterable', 'float32-blendable', 'clip-distances', 'dual-source-blending', 'subgroups', 'core-features-and-limits', 'texture-formats-tier1', 'texture-formats-tier2']
+export const featureBits = device => FEATURES.reduce((bits, name, i) => device.features.has(name) ? bits | 1 << i : bits, 0)
+export async function open(width, height, close, time, features = 0) {
   const module = await WebAssembly.compileStreaming(fetch('./app.wasm'))
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
   const wasm = named((await WebAssembly.instantiate(module)).exports)
   wasm.__wasm_call_ctors()
   const seed = crypto.getRandomValues(new Uint32Array(4))
   wasm.seed_math(seed[0], seed[1], seed[2], seed[3])
+  wasm.device_features?.(features)
   const output = wasm.blood_alloc(capacity * 4, 16) >>> 0
   if (!output) throw Error('Frame allocation failed')
   let app, stress

@@ -302,6 +302,15 @@ async function compare() {
   }
   const cases = []
   for (let kind = 0; kind < 36; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  // hasFeature: the names of WebGPU, the two WebGL names that r188 knows, and an unknown one.
+  const { FEATURES, featureBits } = await import('/host/web/gpu/app.js')
+  const r = new THREE.WebGPURenderer()
+  await r.init()
+  e.features(featureBits(r.backend.device), out, 23)
+  const flags = [...new Uint32Array(e.memory.buffer, Number(out), 23)].map(Boolean)
+  const wanted = [...FEATURES, 'texture-compression-s3tc', 'texture-compression-etc1', 'no-such-feature'].map(name => r.hasFeature(name))
+  if (!wanted.includes(true) || !wanted.includes(false) || flags.join() !== wanted.join()) errors.push(`hasFeature: ${flags}, r188 has ${wanted}`)
+  await r.dispose()
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
   return cases
