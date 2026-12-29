@@ -455,22 +455,26 @@ priv fn askCasters(mut r: WebGPURenderer, mut f: Frame, scene: Object3D, overrid
         for i: u64 in 0..f.late.len() {
             let item = f.items[f.late[i].item.to_u64()]
             let material = f.late[i].material
+            let group = f.itemGroupOption(item)
             let node = nodeAt(item.index)
             let geometry = node.geometry()
-            node.onBeforeShadow(mut r, node, camera, main, geometry, depth, .None)
-            node.onBeforeRender(mut r, scene, camera, geometry, material, .None)
+            node.onBeforeShadow(mut r, node, camera, main, geometry, depth, group)
+            node.onBeforeRender(mut r, scene, camera, geometry, material, group)
             cacheRef().edit { c =>
                 let now = node.geometry()
                 if now.id != 0 {
                     let g = c.lateGeometry(now, call, true)
-                    let memo = c.choose(node.page, node.slot.to_u64(), item.index, g, material, override, item.clip, f.fogKind != 0)
+                    let memo = if item.group != NO_GROUP {
+                        let gd = f.groups[item.group.to_u64()]
+                        c.chooseListed(node.page, node.slot.to_u64(), item.index, g, material, override, item.clip, f.fogKind != 0, gd.index, gd.memo.to_u64())
+                    } else { c.choose(node.page, node.slot.to_u64(), item.index, g, material, override, item.clip, f.fogKind != 0) }
                     c.ready(memo.batch)
-                    f.shades.push(Shade { view: at, batch: memo.batch, range: c.range(memo.batch), info: [memo.number, c.geometries[g].vertexAt, c.indexAt(g), item.info[3]] })
+                    f.shades.push(Shade { view: at, batch: memo.batch, range: c.range(memo.batch), info: [memo.number, if node.isBatchedMesh() { node.batchRevision() } else { c.geometries[g].vertexAt }, c.indexAt(g), item.info[3]] })
                     for e in node.matrixWorld().get().elements { f.worlds.push(e) }
                 }
             }
-            node.onAfterRender(mut r, scene, camera, geometry, depth, .None)
-            node.onAfterShadow(mut r, node, camera, main, geometry, depth, .None)
+            node.onAfterRender(mut r, scene, camera, geometry, depth, group)
+            node.onAfterShadow(mut r, node, camera, main, geometry, depth, group)
         }
     }
     r.shading = false
@@ -518,6 +522,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     context = tsl.mergedContext(context, tsl.shadowContext())
     let around = tsl.NONE
     cacheRef().edit { c =>
+        if r.lighting.enabled && c.grids.len() > 0 { context = tsl.mergedContext(context, c.gridContext(lights, camera)) }
         around = c.useContext(context)
         c.calls += 1
         call = c.calls
@@ -534,7 +539,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         f.lights.plan(mut c, camera, projection, view, shadows, sky)
         // r188 compiles without the shadow maps.
         if !draw || f.lights.views.len() == 0 { f.asks = false }
-        if !f.hooked && !f.asks { f.castShadows(mut c, false) }
+        if !f.hooked && !f.asks { c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len()); f.castShadows(mut c, false); f.flushGroupShades() }
         if f.hooked || !f.asks {
             meshletPass(r, mut c, mut f, scene, camera, clip, projection, reversed, position)
             f.pass(c, clip, 0, reversed, callbacks)
@@ -546,7 +551,9 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         if reads { askCasters(mut r, mut f, scene, override, callbacks) }
         cacheRef().edit { c =>
             if reads { for i: u64 in 0..f.items.len() { f.renewItem(mut c, i, call, override) } }
+            c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len())
             f.castShadows(mut c, !reads)
+            f.flushGroupShades()
             meshletPass(r, mut c, mut f, scene, camera, clip, projection, reversed, position)
             f.pass(c, clip, 0, reversed, callbacks)
         }
@@ -556,12 +563,14 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     if f.hooked {
         for i: u64 in 0..f.late.len() {
             let at = f.late[i].item.to_u64()
-            let row = f.items[at].index
+            let it = f.items[at]
+            let row = it.index
             let node = nodeAt(row)
             let hooked = paints(node)
             let material = f.late[i].material
+            let group = f.itemGroupOption(it)
             // The first callback gets the material of the mesh, and the last one gets the material of the draw.
-            if hooked { node.onBeforeRender(mut r, scene, camera, node.geometry(), material, .None) }
+            if hooked { node.onBeforeRender(mut r, scene, camera, node.geometry(), material, group) }
             let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
             // r188 draws the shadow maps for the first mesh that reads them.
             if f.asks && !f.asked {
@@ -570,9 +579,18 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
             }
             cacheRef().edit { c =>
                 let g = c.lateGeometry(node.geometry(), call, f.asks && !f.asked)
-                let memo = c.choose(node.page, node.slot.to_u64(), row, g, material, override, f.items[at].clip, f.fogKind != 0)
+                let memo = if it.group != NO_GROUP {
+                    let gd = f.groups[it.group.to_u64()]
+                    c.chooseListed(node.page, node.slot.to_u64(), row, g, material, override, it.clip, f.fogKind != 0, gd.index, gd.memo.to_u64())
+                } else { c.choose(node.page, node.slot.to_u64(), row, g, material, override, it.clip, f.fogKind != 0) }
                 c.ready(memo.batch)
-                f.items[at].info = [memo.number, c.geometries[g].vertexAt, c.indexAt(g), f.items[at].info[3]]
+                let info = [memo.number, if node.isBatchedMesh() { node.batchRevision() } else { c.geometries[g].vertexAt }, c.indexAt(g), it.info[3]]
+                if it.group != NO_GROUP {
+                    f.groups[it.group.to_u64()].shade.batch = memo.batch
+                    f.groups[it.group.to_u64()].shade.range = c.range(memo.batch)
+                    f.groups[it.group.to_u64()].shade.info = info
+                    f.items[at].info = [info[0], info[1], it.info[2], info[3]]
+                } else { f.items[at].info = info }
                 f.items[at].batch = memo.batch
                 f.reshape(at, c.geometries[g].edit)
                 f.late[i].batch = memo.batch
@@ -580,19 +598,22 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
                 if override is .Some(other) && material.allowOverride() { material = other }
                 if hooked { let _ = c.materials[memo.number.to_u64()].material.copyFrom(material) }
             }
-            if hooked { node.onAfterRender(mut r, scene, camera, node.geometry(), material, .None) }
+            if hooked { node.onAfterRender(mut r, scene, camera, node.geometry(), material, group) }
         }
         // The shadow passes come first, with the geometries that the callbacks left.
         f.ends.clear()
         cacheRef().edit { c =>
             // Also a caster that the picture does not show can have a new geometry.
             for i: u64 in 0..f.items.len() { if f.items[i].flags & (I_CASTS | I_USED) == I_CASTS { f.renewItem(mut c, i, call, .None) } }
+            c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len())
             f.castShadows(mut c, f.asks && !f.asked)
+            f.flushGroupShades()
             let start = f.runs.len()
             for i: u64 in 0..f.late.len() {
                 let d = f.late[i]
                 let fresh = f.runs.len() == start
-                f.addRun(c, Draw { batch: d.batch, row: f.items[d.item.to_u64()].index, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, d.range, fresh, d.half)
+                let row = f.itemRow(f.items[d.item.to_u64()])
+                f.addRun(c, Draw { batch: d.batch, row, tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0 }, d.range, fresh, d.half)
             }
         }
         f.ends.push(f.runs.len())

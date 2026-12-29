@@ -343,6 +343,7 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
         }
         .Field { base, name } => {
             let path = w.path(t, id)
+            if w.isNodeValue(path) { return Out { pieces: [piece(from, to), text("()")], ty: "tsl.Node" } }
             if path != "" {
                 let known = w.table.values.get_cloned(path) ?? w.table.values.get_cloned("${w.ns}.$path") ?? functionType(w.fun(path))
                 // A constant struct: CONFIG.camera.fov.
@@ -892,6 +893,10 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
             out.push(text(", \"float\")"))
             return Out { pieces: out, ty: "tsl.Node" }
         }
+        // Without a material, nothing gives the type of the material parameter.
+        if (path == "three.Mesh" || path == "three.SkinnedMesh") && member == "new" && types.len() == 0 && (args.len() < 2 || w.path(t, args[1].value) == "null") {
+            return w.finish([piece(from, end), text("<three.Material>")], t, end, to, f, 0, args, stmt)
+        }
         // new Color(style) and new Color(color).
         if path == "three.Color" && member == "new" && args.len() == 1 {
             let ty = w.emit(t, args[0].value, "", false).ty
@@ -968,10 +973,17 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
     }
     w.finish(joined(joined(r.pieces, dot), [piece(end-member.len, end)]), t, end, to, f, 1, args, stmt)
 }
+// r188 has nodes such as screenUV and cameraNear as values. In Blood they are functions without parameters.
+fn Work.isNodeValue(w: Work, path: str) -> bool {
+    if !path.starts_with("tsl.") { return false }
+    if w.table.funs.get_cloned(path) is .Some(f) { return f.params.len() == 0 && f.ret == "tsl.Node" }
+    false
+}
 fn Work.constant(w: Work, t: blood.Surface, id: blood.SurfaceExprId) -> str {
     let path = w.path(t, id)
     let ty = w.table.values.get_cloned(path) ?? w.table.values.get_cloned("${w.ns}.$path") ?? ""
     if ty != "" { return ty }
+    if w.isNodeValue(path) { return "tsl.Node" }
     if t.exprs[id.index()].kind is .Field { base, name } {
         if w.fieldOfConstant(t, base, name) is .Some(field) { return field }
         let owner = w.constant(t, base)
