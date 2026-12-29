@@ -1,0 +1,175 @@
+// r188 examples/webgpu_lights_dynamic.html
+namespace lights_dynamic
+pub fn root() {}
+
+// r188 keeps angle, radius, speed and baseY in light.userData.
+priv struct LightMotion { angle: f64, radius: f64, speed: f64, baseY: f64 }
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    timer: three.Timer, pointLights: Vec<three.Object3D>, motions: Vec<LightMotion>
+}
+
+priv fn addLight(mut scene: three.Object3D, mut pointLights: Vec<three.Object3D>, mut motions: Vec<LightMotion>) {
+    let color = three.Color.new()
+    let _ = color.setHSL(three.MathUtils.randFloat(0, 1), 0.8, 0.5)
+    let light = three.PointLight.new(color, 1000)
+
+    let angle = three.MathUtils.randFloat(0, 1) * std.f64.PI * 2
+    let radius = 5 + three.MathUtils.randFloat(0, 1) * 20
+    light.position.set(
+        std.f64.cos(angle) * radius,
+        1 + three.MathUtils.randFloat(0, 1) * 6,
+        std.f64.sin(angle) * radius
+    )
+
+    motions.push(LightMotion {
+        angle: angle,
+        radius: radius,
+        speed: 0.2 + three.MathUtils.randFloat(0, 1) * 0.8,
+        baseY: light.position.y
+    })
+
+    // Visual indicator
+    let sphere = three.Mesh.new(
+        three.SphereGeometry.new(0.15, 8, 8),
+        three.MeshBasicMaterial.new(.{ color: color })
+    )
+    light.add(sphere)
+
+    scene.add(light)
+    pointLights.push(light)
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 200)
+    camera.position.set(0, 15, 30)
+
+    let scene = three.Scene.new()
+
+    let timer = three.Timer.new()
+
+    // Floor
+
+    let floorGeometry = three.PlaneGeometry.new(120, 120)
+    let floorMaterial = three.MeshStandardMaterial.new(.{ color: 0x444444, roughness: 0.8 })
+    let floor = three.Mesh.new(floorGeometry, floorMaterial)
+    floor.rotation.x = -std.f64.PI / 2
+    scene.add(floor)
+
+    // Shared geometries
+
+    let sphereGeometry = three.SphereGeometry.new(0.8, 128, 128)
+    let boxGeometry = three.BoxGeometry.new(1.2, 1.2, 1.2, 64, 64, 64)
+    let torusGeometry = three.TorusGeometry.new(0.6, 0.25, 128, 128)
+    let cylinderGeometry = three.CylinderGeometry.new(0.5, 0.5, 1.4, 128, 64)
+    let coneGeometry = three.ConeGeometry.new(0.6, 1.4, 128, 64)
+
+    let geometries: Vec<three.BufferGeometry> = [sphereGeometry, boxGeometry, torusGeometry, cylinderGeometry, coneGeometry]
+
+    // 100 meshes — first 50 with unique PBR materials, remaining 50 reuse them
+
+    let uniqueMaterials: Vec<three.Material> = []
+
+    for i in 0..50 {
+        let color = three.Color.new()
+        let _ = color.setHSL(i.to_f64() / 50.0, 0.6 + three.MathUtils.randFloat(0, 1) * 0.4, 0.35 + three.MathUtils.randFloat(0, 1) * 0.3)
+        let material = three.MeshStandardMaterial.new(.{
+            color: color,
+            roughness: three.MathUtils.randFloat(0, 1),
+            metalness: three.MathUtils.randFloat(0, 1)
+        })
+        material.name = "Standard_$i"
+
+        uniqueMaterials.push(material)
+    }
+
+    let meshesPerRing: u64 = 10
+
+    for i in 0..100 {
+        let material = if i < 50 { uniqueMaterials[i] } else { uniqueMaterials[i - 50] }
+        let geometry = geometries[i % geometries.len()]
+        let mesh = three.Mesh.new(geometry, material)
+
+        let ring = std.f64.floor(i.to_f64() / meshesPerRing.to_f64())
+        let indexInRing = i % meshesPerRing
+        let angle = (indexInRing.to_f64() / 10.0) * std.f64.PI * 2.0 + ring * 0.3
+        let radius = 6.0 + ring * 4.0
+
+        mesh.position.set(
+            std.f64.cos(angle) * radius,
+            0.7 + three.MathUtils.randFloat(0, 1) * 2,
+            std.f64.sin(angle) * radius
+        )
+
+        mesh.rotation.set(
+            three.MathUtils.randFloat(0, 1) * std.f64.PI,
+            three.MathUtils.randFloat(0, 1) * std.f64.PI,
+            0
+        )
+
+        scene.add(mesh)
+    }
+
+    // Center sphere
+
+    let centerMaterial = three.MeshStandardMaterial.new(.{ color: 0xffffff, roughness: 0.1, metalness: 0.9 })
+    let centerSphere = three.Mesh.new(three.SphereGeometry.new(2, 128, 128), centerMaterial)
+    centerSphere.position.y = 2
+    scene.add(centerSphere)
+
+    // Ambient light
+
+    scene.add(three.AmbientLight.new(0x404040, 0.5))
+
+    // Start with a couple point lights
+
+    let pointLights: Vec<three.Object3D> = []
+    let motions: Vec<LightMotion> = []
+    addLight(mut scene, mut pointLights, mut motions)
+    addLight(mut scene, mut pointLights, mut motions)
+
+    // Renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // params.dynamic is true
+    renderer.lighting = three.DynamicLighting.new()
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.target.set(0, 2, 0)
+    controls.update()
+
+    App { camera, scene, renderer, controls, timer, pointLights, motions }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let _ = app.timer.update()
+
+    let time = app.timer.getElapsed()
+
+    app.controls.update()
+
+    // Animate lights
+
+    for i in 0..app.pointLights.len() {
+        let light = app.pointLights[i]
+        let d = app.motions[i]
+        let t = time * d.speed + d.angle
+
+        light.position.x = std.f64.cos(t) * d.radius
+        light.position.z = std.f64.sin(t) * d.radius
+        light.position.y = d.baseY + std.f64.sin(t * 2) * 0.5
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}
