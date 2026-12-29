@@ -1,0 +1,111 @@
+// r188 examples/webgpu_texturegather.html
+namespace texturegather
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D
+    scene: three.Object3D
+    renderer: three.WebGPURenderer
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let aspect = (width / 2.0) / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect)
+    camera.position.z = 2.0
+
+    let scene = three.Scene.new()
+
+    // texture
+
+    let depthTexture = three.DepthTexture.new()
+    depthTexture.compareFunction = three.LessEqualCompare
+    let rt = three.RenderTarget.new(100, 100, three.RenderTargetOptions {
+        depthTexture: .Some(depthTexture)
+        generateMipmaps: true
+        minFilter: three.LinearMipmapLinearFilter
+    })
+    // r188 makes colorNode and depthNode with texture() and sets their value to the textures of rt. A texture node of
+    // Blood reads the texture of its place, and two empty textures share one place, so they start on rt's textures.
+    let colorNode = tsl.texture(rt.texture())
+    let depthNode = tsl.texture(rt.depthTexture() ?? three.Texture {})
+    let rtTexture = rt.texture()
+    rtTexture.wrapS = three.RepeatWrapping
+    rtTexture.wrapT = three.RepeatWrapping
+
+    let material = three.MeshBasicNodeMaterial.new(.{ color: 0xffffff })
+
+    material.colorNode = tsl.Fn({ _ =>
+        let color = tsl.vec4(1f64).toVar()
+
+        let vuv = tsl.uv().toVar()
+
+        tsl.If(vuv.y().greaterThan(0.5f64), { =>
+            color.assign(
+                colorNode.sample(vuv.mul(10f64)).offset(tsl.ivec2(0f64, 7f64)).gather(0f64)
+            )
+        }).Else({ =>
+            color.assign(
+                depthNode.sample(vuv).offset(tsl.ivec2(0f64, 7f64)).gather(0f64).compare(1f64)
+            )
+        })
+
+        color
+    }).call()
+
+    //
+
+    let plane = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(plane)
+
+    // r188 also makes a WebGL renderer on another canvas; Blood has the WebGPU renderer on the page's canvas.
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(width / 2.0, height)
+
+    scene.background = three.Color.new(0x313131)
+
+    //
+
+    let cameraZ = 2.5
+    let rtScene = three.Scene.new()
+    rtScene.name = "Texture Gather / Source"
+    rtScene.background = three.Color.new(0x808080)
+    let rtCamera = three.PerspectiveCamera.new(50, 1, cameraZ - 0.5 * std.f64.sqrt(3.0), cameraZ + 0.5 * std.f64.sqrt(3.0))
+    rtCamera.position.z = cameraZ
+
+    let dirLight = three.DirectionalLight.new()
+    dirLight.position.set(1.0, 1.0, 0.0)
+    rtScene.add(dirLight)
+    rtScene.add(three.AmbientLight.new(0xffffff, 0.1))
+
+    let box = three.Mesh.new(
+        three.BoxGeometry.new(),
+        three.MeshStandardNodeMaterial.new(.{ color: 0xff0000 })
+    )
+    box.rotation.set(std.f64.PI / 4.0, std.f64.PI / 4.0, 0.0)
+    rtScene.add(box)
+
+    renderer.setRenderTarget(rt)
+    renderer.render(rtScene, rtCamera)
+    renderer.setRenderTarget(null)
+
+    App { camera, scene, renderer }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width / 2.0, height)
+
+    let aspect = (width / 2.0) / height
+
+    let frustumHeight = app.camera.top - app.camera.bottom
+
+    app.camera.left = -frustumHeight * aspect / 2.0
+    app.camera.right = frustumHeight * aspect / 2.0
+
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}
