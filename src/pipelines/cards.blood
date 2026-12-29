@@ -1,0 +1,59 @@
+// An atlas is shared by all meshes that reference it. Its position node expands
+// the unit card into the baked view in the main material pass.
+namespace three
+
+pub fn MeshletDrawingPipeline.setImpostor(p: MeshletDrawingPipeline, mesh: Object3D, atlas: Option<ImpostorAtlas>) {
+    meshletData(p).edit { d =>
+        if atlas is .Some(a) { d.impostors.insert(mesh.id(), a) }
+        else { let _ = d.impostors.remove(mesh.id()) }
+    }
+}
+pub fn MeshletDrawingPipeline.getImpostor(p: MeshletDrawingPipeline, mesh: Object3D) -> Option<ImpostorAtlas> {
+    meshletData(p).edit { d => d.impostors.get_cloned(mesh.id()) }
+}
+
+priv fn bakeMeshletAtlases(mut r: WebGPURenderer, p: MeshletDrawingPipeline) {
+    meshletData(p).edit { d =>
+        for key in d.impostors.keys() {
+            let atlas = match d.impostors.get_cloned(key) { .Some(a) => a, .None => continue }
+            if atlas.needsUpdate() {
+                r.pipeline = .None
+                let _ = atlas.bake(mut r)
+                r.pipeline = .Some(p)
+            }
+        }
+    }
+}
+
+priv fn meshletCard(mut d: MeshletData, mut c: GpuCache, mut f: Frame, k: u64, eye: Vector3, scale: f64, ortho: bool, clip: Matrix4) -> bool {
+    let mesh = nodeAt(f.items[k].index)
+    let atlas = match d.impostors.get_cloned(mesh.id()) { .Some(a) => a, .None => return false }
+    let sphere = atlas.boundingSphere()
+    let _ = sphere.applyMatrix4(mesh.matrixWorld().get())
+    let distance = if ortho { 1.0 } else { std.f64.max(0.01, sphere.center.distanceTo(eye)) }
+    let radius = sphere.radius*scale/distance
+    let threshold = atlas.screenRadius()*(if d.params.lodTransition > 0.0 { 1.0+d.params.impostorTransition*0.5 } else { 1.0 })
+    if radius > threshold { return false }
+    let center = sphere.center
+    let hidden = radius < d.params.minScreenRadius
+    for plane in frustumFor(clip) {
+        if plane[0]*center.x+plane[1]*center.y+plane[2]*center.z+plane[3] < -sphere.radius { hidden = true }
+    }
+    if hidden { f.items[k].layers = 0; return true }
+    // ImpostorAtlas computes corners from vertexIndex % 6. An indexed quad only supplies 0..3.
+    if d.card is .None {
+        let plane = PlaneGeometry.new(2.0, 1.0).translate(0.0, 0.5, 0.0)
+        d.card = .Some(plane.toNonIndexed())
+        plane.dispose()
+    }
+    let geometry = mesh.geometry()
+    let material = mesh.material()
+    mesh.setGeometry(d.card ?? BufferGeometry {})
+    mesh.setMaterial(atlas.material())
+    let call = f.call
+    f.renewItem(mut c, k, call, .None)
+    mesh.setGeometry(geometry)
+    mesh.setMaterial(material)
+    d.info.impostors += 1
+    true
+}

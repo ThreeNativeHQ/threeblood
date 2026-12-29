@@ -73,6 +73,8 @@ pub struct WebGPURenderer {
     shadowMap: ShadowMap = ShadowMap {}
     lighting: Lighting = Lighting {}
     info: Info = Info {}
+    // r188 drawingPipeline: the meshlet pipeline, or .None for the standard drawing.
+    priv pipeline: Option<MeshletDrawingPipeline> = .None
     // The canvas target that the renderer draws into, and the page canvas target that new() made.
     priv canvas: CanvasTarget = CanvasTarget {}
     priv home: CanvasTarget = CanvasTarget {}
@@ -134,6 +136,9 @@ pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererP
         clear: Clear { backAlpha: if p.alpha { 0.0 } else { 1.0 } }
     }
 }
+// r188 renderer.drawingPipeline: the pipeline projects and draws the scene, .None is the standard drawing.
+pub fn WebGPURenderer.drawingPipeline(r: WebGPURenderer) -> Option<MeshletDrawingPipeline> { r.pipeline }
+pub fn WebGPURenderer.setDrawingPipeline(mut r: WebGPURenderer, pipeline: MeshletDrawingPipeline) { r.pipeline = .Some(pipeline) }
 // The host waits for the device before it starts the app, so a renderer is ready at once.
 pub fn WebGPURenderer.init(r: WebGPURenderer) { let _ = r }
 // The features of the WebGPU device, one bit for each name. Each host has the same list and calls setDeviceFeatures before the app starts.
@@ -327,6 +332,7 @@ priv fn sceneHook(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, befo
 
 pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
     three.processAssets()
+    if r.nested == 0 && r.pipeline is .Some(p) { bakeMeshletAtlases(mut r, p) }
     // A render callback can release a node, a geometry or a material of this frame.
     drawScene(mut r, scene, camera, scene, true)
 }
@@ -343,17 +349,24 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
     if r.shading { return }
     let quad = scene.isQuadMesh()
     let into = r.into
+    // Atlas coverage resolves in linear color before the output transform.
+    let cards = if r.pipeline is .Some(p) { r.isOutputTarget() && meshletData(p).edit { d => d.impostors.len() != 0 } } else { false }
     r.eyeRatio = if into is .None && r.outputTarget is .None { r.getPixelRatio() } else { 1.0 }
     let veiled = r.veiled
     if !quad && r.autoClear && r.autoClearColor && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 && !coversAll(scene) }
-    let staged = !quad && r.staged()
+    let staged = !quad && (r.staged() || cards)
     if !draw { r.veiled = veiled }
     if staged {
         let t = r.frameBuffer()
         r.into = .Some(t)
         drawInto(mut r, scene, camera, lights, draw)
         r.into = into
-        if draw { r.renderOutput(t) }
+        if draw {
+            let pipeline = r.pipeline
+            r.pipeline = .None
+            r.renderOutput(t)
+            r.pipeline = pipeline
+        }
         return
     }
     if into is .None {
@@ -463,6 +476,10 @@ priv fn askCasters(mut r: WebGPURenderer, mut f: Frame, scene: Object3D, overrid
     r.shading = false
     f.late = move late
 }
+// r188 drawingPipeline: the pipeline takes over the meshes it can draw before the picture pass.
+priv fn meshletPass(r: WebGPURenderer, mut c: GpuCache, mut f: Frame, scene: Object3D, camera: Object3D, clip: Matrix4, projection: Matrix4, reversed: bool, position: Vector3) {
+    if r.pipeline is .Some(p) { meshletProject(p, mut c, mut f, clip, r.bits() | (if reversed { V_REVERSED } else { 0 }) | (f.lights.mode.to_u64() << V_CASCADES) | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 }), position, projection.elements[5]*r.area()[1].to_f64()*0.5, r.area()) }
+}
 priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     if scene.matrixWorldAutoUpdate() { scene.updateMatrixWorld() }
     if r.reversedDepthBuffer && !camera.reversedDepth() {
@@ -519,7 +536,10 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         // r188 compiles without the shadow maps.
         if !draw || f.lights.views.len() == 0 { f.asks = false }
         if !f.hooked && !f.asks { f.castShadows(mut c, false) }
-        if f.hooked || !f.asks { f.pass(c, clip, 0, reversed, callbacks) }
+        if f.hooked || !f.asks {
+            meshletPass(r, mut c, mut f, scene, camera, clip, projection, reversed, position)
+            f.pass(c, clip, 0, reversed, callbacks)
+        }
     }
     let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
     if f.asks && !f.hooked {
@@ -528,6 +548,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         cacheRef().edit { c =>
             if reads { for i: u64 in 0..f.items.len() { f.renewItem(mut c, i, call, override) } }
             f.castShadows(mut c, !reads)
+            meshletPass(r, mut c, mut f, scene, camera, clip, projection, reversed, position)
             f.pass(c, clip, 0, reversed, callbacks)
         }
     }
@@ -676,6 +697,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
                 target.keep = 7
             }
             c.drawPass(f, start, f.ends[last], rows, target, f.tested != 0)
+            if r.pipeline is .Some(p) { meshletDraw(p, mut c, mut target) }
             if r.into is .Some(t) { t.finish() }
         } else { c.forgetShadows(f) }
     }
