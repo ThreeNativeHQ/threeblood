@@ -14,6 +14,12 @@ execFileSync('tools/runtime/build', ['test/animation', 'anim_test.root', 'dist/a
 const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/animation.wasm'))
 e.__wasm_call_ctors()
 
+// Control points (0,0) (0,0) (0,1) (1,1): x = s^3 and y = 3s^2 - 2s^3. r188 stops after 8 Newton steps, up to 0.005 away.
+for (const action of [0, 1]) for (const s of [0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.9, 1]) {
+  const got = e.bezier(s ** 3, action), want = 3 * s * s - 2 * s ** 3
+  assert(Math.abs(got - want) < 1e-6, `Bezier at s ${s}, ${action ? 'action' : 'interpolant'}: ${got}, not ${want}`)
+}
+
 // ---------- r188 mirror of test/animation/main.blood ----------
 const clips188 = (() => {
   const walk = new AnimationClip('walk', 1.0, [
