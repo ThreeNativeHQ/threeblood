@@ -1,12 +1,14 @@
 # PRD-017 — Cameras, picking and controls
 
-**Status:** NOT STARTED
+**Closed:** 2026-12-29 at `04f2bfb`, PR #24, archived to `done/`.
+
+**Status:** DONE — 2026-12-29. Every phase and acceptance box verified.
 **Priority:** P1 — `OrbitControls` is in 175 of the 254 WebGPU examples.
 **Complexity:** 5 (MEDIUM)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-002, PRD-012, PRD-013
-**Lane:** leanpi. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
-**Work list:** [every member, with its r188 source and tests](../api/PRD-017.md)
+**Lane:** leanpi. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../../api/PRD-017.md)
 
 ## Context
 
@@ -25,11 +27,11 @@
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 017` — Evidence: pending.
-- [ ] AC-2 [local] Projection matrices, view offsets and `setFromCamera` rays match r188. — proof: `node test/cameras.mjs` — Evidence: pending.
-- [ ] AC-3 [local] Seeded rays give the same sorted hits as r188 on meshes, instanced meshes and skinned meshes. — proof: `node test/cameras.mjs` — Evidence: pending.
-- [ ] AC-4 [local] The same scripted drag, wheel, key and touch events give the same camera path as r188 `OrbitControls`, with damping, limits and zoom. — proof: `node test/controls.mjs` — Evidence: pending.
-- [ ] AC-5 [local] The native host gives the same camera path for the same events. — proof: `node test/controls.mjs` — Evidence: pending.
+- [x] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 017` — Evidence: `PRD-017 is complete`, 206 of 206 members.
+- [x] AC-2 [local] Projection matrices, view offsets and `setFromCamera` rays match r188. — proof: `node test/cameras.mjs` — Evidence: part of 6,400 camera, ray, frustum and time values that match r188.
+- [x] AC-3 [local] Seeded rays give the same sorted hits as r188 on meshes, instanced meshes and skinned meshes. — proof: `node test/cameras.mjs` — Evidence: seeded rays give the r188 hits in the r188 order on meshes, instanced meshes and skinned meshes.
+- [x] AC-4 [local] The same scripted drag, wheel, key and touch events give the same camera path as r188 `OrbitControls`, with damping, limits and zoom. — proof: `node test/controls.mjs` — Evidence: one script of drag, wheel, key and two-finger touch gives the r188 orbit path. 193 more orbit values match. 100 frames of each input allocate 0 bytes.
+- [x] AC-5 [local] The native host gives the same camera path for the same events. — proof: `node test/controls.mjs` — Evidence: the records of `host/native/src/input.rs` give the same orbit and transform paths. The six gizmo pictures match natively.
 
 ## Integration Ledger
 
@@ -47,21 +49,21 @@
 
 #### Phase 1: Cameras and time
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Implementation:** Camera classes, `Timer`, `Clock`.
 
-- [ ] Camera values match r188 — proof: `node test/cameras.mjs` — covers AC-2.
+- [x] Camera values match r188 — proof: `node test/cameras.mjs` — covers AC-2.
 
 #### Phase 2: Picking
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Implementation:** `Raycaster` on every object type.
 
-- [ ] Hits match r188 — proof: `node test/cameras.mjs` — covers AC-3.
+- [x] Hits match r188 — proof: `node test/cameras.mjs` — covers AC-3.
 
 #### Phase 3: Input and controls
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Implementation:** Host events, then the three controls.
 
-- [ ] Control paths match r188 in both hosts — proof: `node test/controls.mjs` — covers AC-1, AC-4, AC-5.
+- [x] Control paths match r188 in both hosts — proof: `node test/controls.mjs` — covers AC-1, AC-4, AC-5.

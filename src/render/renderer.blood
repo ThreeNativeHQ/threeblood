@@ -105,6 +105,12 @@ pub struct WebGPURenderer {
     // The camera of the render call in progress or of the last one, and the depth of nested render calls.
     priv viewing: Option<Object3D> = .None
     priv nested: u32 = 0
+    // The part of an ArrayCamera that draws now: its place in the list, its viewport and the pixel ratio of that viewport.
+    priv part: u64 = 0
+    // The picture of the canvas can have transparent pixels since its last clear.
+    priv veiled: bool = true
+    priv eye: Option<Vector4> = .None
+    priv eyeRatio: f64 = 1.0
     // True while a caster has its callbacks.
     priv shading: bool = false
     // The arguments of the shadow callbacks: the material of the shadow maps, and the camera of a cascade.
@@ -285,6 +291,7 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
 
 pub fn WebGPURenderer.clear(mut r: WebGPURenderer, color: bool = true, depth: bool = true, stencil: bool = true) {
     if r.shading { return }
+    if color && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 }
     if r.staged() {
         let into = r.into
         let t = r.frameBuffer()
@@ -333,6 +340,10 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Obj
 // next picture, so an app has nothing to wait for.
 pub fn WebGPURenderer.compile(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, targetScene: Option<Object3D> = .None) { drawScene(mut r, scene, camera, targetScene ?? scene, false) }
 pub fn WebGPURenderer.compileAsync(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, targetScene: Option<Object3D> = .None) { r.compile(scene, camera, targetScene) }
+// True when the background of a scene leaves no transparent pixel.
+priv fn coversAll(scene: Object3D) -> bool {
+    hasState(scene, SCENE) && (scene.background() is .Some(_) || scene.backgroundTexture() is .Some(_) || scene.backgroundNode() is .Some(_))
+}
 priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     // r188 draws a call in a shadow callback into the shadow map, so it shows in no picture.
     if r.shading { return }
@@ -340,7 +351,12 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
     let into = r.into
     // Atlas coverage resolves in linear color before the output transform.
     let cards = if r.pipeline is .Some(p) { r.isOutputTarget() && meshletData(p).edit { d => d.impostors.len() != 0 } } else { false }
-    if !quad && (r.staged() || cards) {
+    r.eyeRatio = if into is .None && r.outputTarget is .None { r.getPixelRatio() } else { 1.0 }
+    let veiled = r.veiled
+    if !quad && r.autoClear && r.autoClearColor && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 && !coversAll(scene) }
+    let staged = !quad && (r.staged() || cards)
+    if !draw { r.veiled = veiled }
+    if staged {
         let t = r.frameBuffer()
         r.into = .Some(t)
         drawInto(mut r, scene, camera, lights, draw)
@@ -360,6 +376,7 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
     drawInto(mut r, scene, camera, lights, draw)
     r.into = into
 }
+priv fn setCameraIndex(index: u32) { scene.cameraIndexUniform().setValue(index) }
 priv fn drawInto(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     setupFeeds(mut r)
     if r.into is .Some(target) { sizeScreens(target) }
@@ -368,7 +385,20 @@ priv fn drawInto(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, light
     let before = r.viewing
     r.viewing = .Some(camera)
     r.nested += 1
-    renderScene(mut r, scene, camera, lights, draw)
+    // ponytail: one pass and one round of callbacks for each camera of an ArrayCamera. r188 changes the viewport in one pass.
+    let eyes = if camera.isArrayCamera() { camera.cameras() } else { [] }
+    if eyes.len() == 0 { renderScene(mut r, scene, camera, lights, draw) }
+    else {
+        for i: u64 in 0..eyes.len() {
+            r.part = i
+            r.eye = if eyes[i].viewport() is .Some(v) { .Some(v.get()) } else { .None }
+            setCameraIndex(i.to_u32())
+            renderScene(mut r, scene, eyes[i], lights, draw)
+        }
+        r.part = 0
+        r.eye = .None
+        setCameraIndex(0)
+    }
     r.nested -= 1
     if r.nested != 0 || !draw { r.viewing = before }
     cacheRef().edit { c =>
@@ -593,15 +623,16 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     let clear = [r.clear.back.r, r.clear.back.g, r.clear.back.b, r.clear.backAlpha]
     let force = false
     if hasState(scene, SCENE) && scene.background() is .Some(color) { clear = [color.r(), color.g(), color.b(), 1.0]; force = true }
-    let wipe = r.autoClear || force
+    let wipe = (r.autoClear || force) && r.part == 0
     let target = if visible { r.target(size, clear, wipe && r.autoClearColor, wipe && r.autoClearDepth, wipe && r.autoClearStencil) } else { Target {} }
     // A camera can have reversed depth of its own, without the parameter of the renderer.
     if reversed { target.far = 1.0-r.clear.depth }
     r.place(mut target, size)
     let layers = f.lights.drawn()
-    r.info.calls += 1+layers
-    r.info.render.calls += 1+layers
-    r.info.render.frameCalls += 1+layers
+    let passes = layers + if r.part == 0 { 1 } else { 0 }
+    r.info.calls += passes
+    r.info.render.calls += passes
+    r.info.render.frameCalls += passes
     r.refreshInputs(scene, view)
     tsl.placeContexts(f.lights.order())
     placeShadowNodes(f.lights.order())
@@ -692,7 +723,9 @@ priv fn WebGPURenderer.place(r: WebGPURenderer, mut target: Target, size: [u32; 
         cuts = t.scissorTest()
         ratio = 1.0
     }
-    for i: u64 in 0..4 { target.view[i] = std.f64.floor(view[i]*ratio) }
+    let scale = ratio
+    if r.eye is .Some(v) { view = [v.x, v.y, v.z, v.w, view[4], view[5]]; scale = r.eyeRatio }
+    for i: u64 in 0..4 { target.view[i] = std.f64.floor(view[i]*scale) }
     // As in r188, the level makes the size of the viewport smaller, not its place.
     for i: u64 in 2..4 { target.view[i] = (target.view[i].to_u32() >> r.level).to_f64() }
     target.view[4] = view[4]

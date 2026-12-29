@@ -16,13 +16,13 @@
 | [011](done/PRD-011-inventory.md) | Done · API inventory and status chart | — |
 | [012](done/PRD-012-executor.md) | Done · one GPU executor for each host | 011 |
 | [013](done/PRD-013-math.md) | Done · Math and curves | 011 |
-| [014](PRD-014-geometry.md) | Geometry and attributes | 011 |
+| [014](done/PRD-014-geometry.md) | Done · Geometry and attributes | 011 |
 | [015](done/PRD-015-textures.md) | Done · Textures and image loading | 012 |
 | [016](done/PRD-016-animation.md) | Done · Animation | 002, 013 |
-| [017](PRD-017-input.md) | Cameras, picking and controls | 002, 012, 013 |
+| [017](done/PRD-017-input.md) | Done · Cameras, picking and controls | 002, 012, 013 |
 | [018](PRD-018-materials.md) | Materials | 003, 015 |
 | [019](PRD-019-lights.md) | Lights, shadows, static shadow cache | 003 |
-| [020](PRD-020-post.md) | Render targets and post effects | 003, 021 |
+| [020](done/PRD-020-post.md) | Done · Render targets and post effects | 003, 021 |
 | [021](PRD-021-tsl.md) | TSL library and compute | 005 |
 | [022](done/PRD-022-environment.md) | Done · Environment maps and sky | 015, 018 |
 | [023](done/PRD-023-helpers.md) | Done · Lines, points, sprites, fog, helpers | 003, 014 |

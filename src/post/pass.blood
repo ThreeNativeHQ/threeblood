@@ -10,13 +10,15 @@ priv struct PipelineData {
 priv fn pipelineData(p: RenderPipeline) -> std.web.Ref<PipelineData> { std.web.Ref.from_id<PipelineData>(p.id) }
 priv fn WebGPURenderer.outputState(r: WebGPURenderer) -> OutputState { OutputState { toneMapping: r.toneMapping, srgb: r.outputColorSpace == SRGBColorSpace, dithering: r.dithering } }
 
-// The app owns the renderer, so render() takes it. new() keeps the r188 arguments.
-pub fn RenderPipeline.new<N: tsl.IntoNode>(renderer: WebGPURenderer, outputNode: N) -> RenderPipeline {
+// The app owns the renderer, so render() takes it. new() keeps the r188 arguments: without an output node the
+// pipeline shows the r188 default, an opaque blue.
+pub fn RenderPipeline.new(renderer: WebGPURenderer, outputNode: tsl.Node = tsl.NONE) -> RenderPipeline {
     let material = NodeMaterial.new()
     material.setName("RenderPipeline")
     let quad = QuadMesh.new(.Some(material))
     quad.setName("Render Pipeline")
-    RenderPipeline { id: std.web.Ref.new(PipelineData { outputNode: outputNode.node(), state: renderer.outputState(), space: renderer.outputColorSpace.clone(), quad }).id() }
+    let node = if outputNode == tsl.NONE { tsl.vec4(0f64, tsl.float(0f64), tsl.float(1f64), tsl.float(1f64)) } else { outputNode }
+    RenderPipeline { id: std.web.Ref.new(PipelineData { outputNode: node, state: renderer.outputState(), space: renderer.outputColorSpace.clone(), quad }).id() }
 }
 pub fn RenderPipeline.isRenderPipeline(p: RenderPipeline) -> bool { p.id != 0 }
 pub fn RenderPipeline.outputNode(p: RenderPipeline) -> tsl.Node { pipelineData(p).edit { d => d.outputNode } }
@@ -60,7 +62,7 @@ pub fn RenderPipeline.dispose(p: RenderPipeline) { pipelineData(p).edit { d => d
 
 // Deprecated since r183: the old name of RenderPipeline.
 pub struct PostProcessing {}
-pub fn PostProcessing.new<N: tsl.IntoNode>(renderer: WebGPURenderer, outputNode: N) -> RenderPipeline { RenderPipeline.new(renderer, outputNode) }
+pub fn PostProcessing.new(renderer: WebGPURenderer, outputNode: tsl.Node = tsl.NONE) -> RenderPipeline { RenderPipeline.new(renderer, outputNode) }
 
 // ---------- PassNode ----------
 // The options of a render target, and what the pass clears.
@@ -409,7 +411,13 @@ pub fn RTTNode.new(node: Option<tsl.Node> = .None, width: Option<u32> = .None, h
 pub fn RTTNode.hidden(t: RTTNode) -> tsl.Node { hideFeed(rttData(t).edit { d => d.feed }); t.textureNode() }
 pub fn RTTNode.isRTTNode(t: RTTNode) -> bool { t.id != 0 }
 pub fn RTTNode.textureNode(t: RTTNode) -> tsl.Node { rttData(t).edit { d => d.texture } }
-pub fn RTTNode.node(t: RTTNode) -> tsl.Node { rttData(t).edit { d => d.texture } }
+// r188 RTTNode.node is the node that the texture renders, not its texture node: that one is the node itself.
+pub fn RTTNode.node(t: RTTNode) -> tsl.Node { rttData(t).edit { d => d.node } }
+pub fn RTTNode.setNode(t: RTTNode, node: tsl.Node) {
+    let material = rttData(t).edit { d => { d.node = node; d.quad.material() } }
+    material.setFragmentNode(.Some(node))
+    material.setNeedsUpdate(true)
+}
 pub fn RTTNode.value(t: RTTNode) -> Texture { t.renderTarget().texture() }
 pub fn RTTNode.renderTarget(t: RTTNode) -> RenderTarget { rttData(t).edit { d => d.target } }
 pub fn RTTNode.width(t: RTTNode) -> Option<u32> { rttData(t).edit { d => d.width } }
