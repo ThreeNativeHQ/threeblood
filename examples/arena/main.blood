@@ -1,0 +1,481 @@
+namespace arena
+
+pub fn root() {}
+
+// Sunspire: the third-person arena on the public three.js API. A Warden hero fights eight
+// Wardens with WASD/arrows, Space to swing and R to restart. The lookups, clips and picking
+// all go through the public handles of threeblood.blood.
+
+// Spare words of std.web for the Warden that the GLTFLoader delivers: a cell holding the
+// loaded GLTF and the state of the load (see tools/runtime/state.blood, words 44 to 63).
+const WARDEN_CELL: u64 = 44
+const WARDEN_STATE: u64 = 45
+const LOADING: u64 = 0
+const LOADED: u64 = 1
+const FAILED: u64 = 2
+const TAKEN: u64 = 3
+
+const SKY: u32 = 0x8f9cc4
+const FOG_COLOR: u32 = 0xc9b49b
+const FOG_NEAR: f64 = 30.0
+const FOG_FAR: f64 = 88.0
+const SUN_COLOR: u32 = 0xffe0b8
+const SUN_INTENSITY: f64 = 2.7
+const SUN_X: f64 = -14.0
+const SUN_Y: f64 = 19.0
+const SUN_Z: f64 = -10.0
+const SKY_LIGHT: u32 = 0xbcd2ff
+const GROUND_LIGHT: u32 = 0x6b5644
+const HEMI_INTENSITY: f64 = 1.35
+const CAMERA_FOV: f64 = 52.0
+const CAMERA_BACK: f64 = 5.9
+const CAMERA_HEIGHT: f64 = 3.6
+const CAMERA_LOOK: f64 = 2.0
+const SHADOW_EXTENT: f64 = 21.0
+const SHADOW_MAP: f64 = 2048.0
+
+const BANNER_PLAY: u32 = 0x4f80d0
+const BANNER_WIN: u32 = 0xffc94a
+const BANNER_LOSE: u32 = 0xd9433a
+const BAR_BACK: u32 = 0x141c2e
+const HERO_BAR: u32 = 0x55e6c4
+const HERO_HURT: u32 = 0xffffff
+const ENEMY_BAR: u32 = 0xf06a3c
+const PIP_DARK: u32 = 0x263350
+const PIP_GOLD: u32 = 0xffc94a
+const RING_HERO: u32 = 0x55e6c4
+const RING_ENEMY: u32 = 0xf06a3c
+
+const HUD_DISTANCE: f64 = 0.5
+const HERO_BAR_WIDTH: f64 = 0.58
+const HERO_BAR_HEIGHT: f64 = 0.028
+const HERO_BAR_Y: f64 = -0.205
+const ENEMY_BAR_WIDTH: f64 = 0.9
+const ENEMY_BAR_HEIGHT: f64 = 0.075
+const ENEMY_BAR_Y: f64 = 2.62
+
+pub struct App {
+    scene: three.Object3D
+    camera: three.Object3D
+    renderer: three.WebGPURenderer
+    timer: three.Timer
+    game: Game
+    raycaster: three.Raycaster
+    asset: three.GLTF
+    ready: bool
+    // Fighters: index 0 is the hero, 1 to 8 are the enemies.
+    holders: Vec<three.Object3D>
+    mixers: Vec<three.AnimationMixer>
+    idles: Vec<three.AnimationAction>
+    runs: Vec<three.AnimationAction>
+    attacks: Vec<three.AnimationAction>
+    clips: [i32; 9]
+    enemyGroup: three.Object3D
+    // Small keyboard HUD made of planes: the banner, the hero bar, the kill pips and one bar each enemy.
+    banner: three.Object3D
+    bannerMats: [three.Material; 3]
+    heroFill: three.Object3D
+    heroMat: three.Material
+    pips: Vec<three.Object3D>
+    pipOn: three.Material
+    pipOff: three.Material
+    barPivots: Vec<three.Object3D>
+    barFills: Vec<three.Object3D>
+    ringGeo: three.BufferGeometry
+    ringHero: three.Material
+    ringEnemy: three.Material
+    held: u32
+    pending: bool
+    target: i32
+    shownStatus: i32
+    shownKills: u32
+    shownHurt: bool
+}
+
+fn wardenLoaded(gltf: three.GLTF) {
+    let at = std.web.spareWord(WARDEN_CELL)
+    if at == 0 {
+        at = std.web.cells<three.GLTF>(1)
+        std.web.setSpareWord(WARDEN_CELL, at)
+    }
+    std.web.store<three.GLTF>(at, gltf.clone())
+    std.web.setSpareWord(WARDEN_STATE, LOADED)
+}
+
+fn wardenFailed(message: str) {
+    let _ = message
+    std.web.setSpareWord(WARDEN_STATE, FAILED)
+}
+
+priv fn quad(parent: three.Object3D, geometry: three.BufferGeometry, material: three.Material,
+             width: f64, height: f64, x: f64, y: f64, z: f64, order: f64) -> three.Object3D {
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.scale.set(width, height, 1.0)
+    mesh.position.set(x, y, z)
+    mesh.renderOrder = order
+    parent.add(mesh)
+    mesh
+}
+
+priv fn hudMaterial(color: u32) -> three.Material {
+    three.MeshBasicMaterial.new(.{ color, depthTest: false, depthWrite: false, fog: false, toneMapped: false })
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(SKY)
+    scene.fog = three.Fog.new(FOG_COLOR, FOG_NEAR, FOG_FAR)
+    scene.add(court.build())
+
+    scene.add(three.HemisphereLight.new(SKY_LIGHT, GROUND_LIGHT, HEMI_INTENSITY))
+    let sun = three.DirectionalLight.new(SUN_COLOR, SUN_INTENSITY)
+    sun.position.set(SUN_X, SUN_Y, SUN_Z)
+    sun.castShadow = true
+    sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP)
+    sun.shadow.camera.left = 0.0 - SHADOW_EXTENT
+    sun.shadow.camera.right = SHADOW_EXTENT
+    sun.shadow.camera.top = SHADOW_EXTENT
+    sun.shadow.camera.bottom = 0.0 - SHADOW_EXTENT
+    sun.shadow.camera.near = 1.0
+    sun.shadow.camera.far = 60.0
+    sun.shadow.camera.updateProjectionMatrix()
+    sun.shadow.bias = -0.0004
+    sun.shadow.normalBias = 0.03
+    scene.add(sun)
+
+    let camera = three.PerspectiveCamera.new(CAMERA_FOV, width / height, 0.1, 140.0)
+    scene.add(camera)
+
+    // HUD: planes in front of the camera, plus health bars above the enemies.
+    let hud = three.Group.new()
+    camera.add(hud)
+    let quadGeo = three.PlaneGeometry.new(1.0, 1.0)
+    let barBack = hudMaterial(BAR_BACK)
+    let heroMat = hudMaterial(HERO_BAR)
+    let enemyMat = hudMaterial(ENEMY_BAR)
+    let pipOn = hudMaterial(PIP_GOLD)
+    let pipOff = hudMaterial(PIP_DARK)
+    let playMat = hudMaterial(BANNER_PLAY)
+    let winMat = hudMaterial(BANNER_WIN)
+    let loseMat = hudMaterial(BANNER_LOSE)
+    let _ = quad(hud, quadGeo, barBack, HERO_BAR_WIDTH + 0.04, 0.05, 0.0, HERO_BAR_Y, 0.0 - HUD_DISTANCE, 10.0)
+    let heroFill = quad(hud, quadGeo, heroMat, HERO_BAR_WIDTH, HERO_BAR_HEIGHT, 0.0, HERO_BAR_Y, 0.0 - HUD_DISTANCE + 0.001, 11.0)
+    let banner = quad(hud, quadGeo, playMat, 0.25, 0.038, -0.265, 0.196, 0.0 - HUD_DISTANCE + 0.001, 12.0)
+    let pips: Vec<three.Object3D> = Vec.new()
+    for i: u64 in 0..8 {
+        let x = (i.to_f64() - 3.5) * 0.032
+        pips.push(quad(hud, quadGeo, pipOff, 0.022, 0.022, x, -0.17, 0.0 - HUD_DISTANCE + 0.001, 11.0))
+    }
+    let barPivots: Vec<three.Object3D> = Vec.new()
+    let barFills: Vec<three.Object3D> = Vec.new()
+    for _ in 0..8 {
+        let pivot = three.Group.new()
+        let _ = quad(pivot, quadGeo, barBack, ENEMY_BAR_WIDTH + 0.07, 0.14, 0.0, 0.0, 0.0, 8.0)
+        let fill = quad(pivot, quadGeo, enemyMat, ENEMY_BAR_WIDTH, ENEMY_BAR_HEIGHT, 0.0, 0.0, 0.001, 9.0)
+        scene.add(pivot)
+        barPivots.push(pivot)
+        barFills.push(fill)
+    }
+
+    // A glow ring under each fighter shows the two sides: teal for the hero, orange for the enemies.
+    let ringGeo = three.RingGeometry.new(0.7, 0.86, 24)
+    let ringHero = three.MeshBasicMaterial.new(.{ color: RING_HERO, fog: false, toneMapped: false })
+    let ringEnemy = three.MeshBasicMaterial.new(.{ color: RING_ENEMY, fog: false, toneMapped: false })
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+
+    let loader = three.GLTFLoader.new()
+    let _ = loader.load("warden.glb", .Some(wardenLoaded), .None, .Some(wardenFailed))
+
+    let enemyGroup = three.Group.new()
+    scene.add(enemyGroup)
+    let game = Game.new()
+    placeCamera(game.yaw, game.hero.position.x, game.hero.position.z, camera)
+    App {
+        scene, camera, renderer, timer: three.Timer.new(), game, raycaster: three.Raycaster.new(),
+        asset: three.GLTF {}, ready: false,
+        holders: Vec.new(), mixers: Vec.new(), idles: Vec.new(), runs: Vec.new(), attacks: Vec.new(),
+        clips: [-1, -1, -1, -1, -1, -1, -1, -1, -1], enemyGroup,
+        banner, bannerMats: [playMat, winMat, loseMat], heroFill, heroMat, pips, pipOn, pipOff,
+        barPivots, barFills, ringGeo, ringHero, ringEnemy,
+        held: 0, pending: false, target: -1,
+        shownStatus: -1, shownKills: 999, shownHurt: false
+    }
+}
+
+// The fighters are built once, when the loader delivers the Warden on the asset queue.
+priv fn spawnFighters(mut app: App, asset: three.GLTF) {
+    let idleClip = match three.AnimationClip.findByName(asset.clone(), "Idle") {
+        .Some(clip) => clip
+        .None => return
+    }
+    let runClip = match three.AnimationClip.findByName(asset.clone(), "Run") {
+        .Some(clip) => clip
+        .None => return
+    }
+    let attackClip = match three.AnimationClip.findByName(asset.clone(), "Attack") {
+        .Some(clip) => clip
+        .None => return
+    }
+    let count: u64 = 0
+    let armor = three.Material.new()
+    let enemyArmor = three.Material.new()
+    let armored = false
+    while count < 9 {
+        let holder = three.Group.new()
+        let ring = three.Mesh.new(app.ringGeo, if count == 0 { app.ringHero } else { app.ringEnemy })
+        ring.rotation.x = 0.0 - std.f64.HALF_PI
+        ring.position.y = 0.04
+        holder.add(ring)
+        let body = three.SkeletonUtils.clone(asset.scene)
+        body.traverse { o => if o.isMesh { o.castShadow = true; o.receiveShadow = true } }
+        if !armored {
+            if body.getObjectByName("Armor") is .Some(node) {
+                armor = node.material
+                // The dark enamel gets a faint glow so it reads in the court light. The hero glows
+                // blue, the enemies warm orange.
+                armor.emissive.setHex(0x16264a)
+                armor.emissiveIntensity = 1.0
+                enemyArmor = armor.clone()
+                enemyArmor.color.setHex(0xffc2a8)
+                enemyArmor.emissive.setHex(0x3a1a10)
+                enemyArmor.emissiveIntensity = 1.0
+                armored = true
+            }
+        } else {
+            body.traverse { o => if o.isMesh { o.material = enemyArmor } }
+        }
+        let mixer = three.AnimationMixer.new(body)
+        let idle = match mixer.clipAction(idleClip) {
+            .Some(action) => action
+            .None => return
+        }
+        let run = match mixer.clipAction(runClip) {
+            .Some(action) => action
+            .None => return
+        }
+        let attack = match mixer.clipAction(attackClip) {
+            .Some(action) => action
+            .None => return
+        }
+        holder.add(body)
+        if count == 0 { app.scene.add(holder) } else { app.enemyGroup.add(holder) }
+        app.holders.push(holder)
+        app.mixers.push(mixer)
+        app.idles.push(idle)
+        app.runs.push(run)
+        app.attacks.push(attack)
+        count += 1
+    }
+    // The hero's poses have to be current before the first frame asks the Raycaster for a target.
+    app.ready = true
+}
+
+priv fn codeIs(r: three.gpu.Record, code: str) -> bool {
+    let count = r.word(2).to_u64()
+    if count != code.len { return false }
+    let i: u64 = 0
+    while i < count {
+        let word = r.word(3u64 + i / 4u64).to_u64()
+        let shift = (i % 4u64) * 8u64
+        if ((word >> shift) & 255u64).to_u32() != std.text.byte(code, i).to_u32() { return false }
+        i += 1u64
+    }
+    true
+}
+
+// One bit for each held key: W, ArrowUp, S, ArrowDown, A, D, Space, R, ArrowLeft, ArrowRight.
+priv fn keyBit(r: three.gpu.Record) -> u32 {
+    if codeIs(r, "KeyW") { return 1 }
+    if codeIs(r, "ArrowUp") { return 2 }
+    if codeIs(r, "KeyS") { return 4 }
+    if codeIs(r, "ArrowDown") { return 8 }
+    if codeIs(r, "KeyA") { return 16 }
+    if codeIs(r, "KeyD") { return 32 }
+    if codeIs(r, "Space") { return 64 }
+    if codeIs(r, "KeyR") { return 128 }
+    if codeIs(r, "ArrowLeft") { return 256 }
+    if codeIs(r, "ArrowRight") { return 512 }
+    0
+}
+
+priv fn readKeys(mut app: App) {
+    let r = three.gpu.records()
+    while r.kind != 0u32 {
+        if r.kind == 22u32 || r.kind == 23u32 {
+            let bit = keyBit(r)
+            if bit != 0 {
+                if r.kind == 22u32 { app.held = app.held | bit } else { app.held = app.held & (0xffff_ffffu32 ^ bit) }
+            }
+        }
+        r = three.gpu.next(r)
+    }
+}
+
+priv fn inputMask(app: App) -> u32 {
+    let h = app.held
+    let keys: u32 = 0
+    if h & 3u32 != 0u32 { keys = keys | 1u32 }
+    if h & 12u32 != 0u32 { keys = keys | 2u32 }
+    if h & 16u32 != 0u32 { keys = keys | 4u32 }
+    if h & 32u32 != 0u32 { keys = keys | 8u32 }
+    if h & 64u32 != 0u32 { keys = keys | 16u32 }
+    if h & 128u32 != 0u32 { keys = keys | 32u32 }
+    if h & 256u32 != 0u32 { keys = keys | 64u32 }
+    if h & 512u32 != 0u32 { keys = keys | 128u32 }
+    keys
+}
+
+// The sword ray: from the hero's chest along the facing, as far as the old reach.
+priv fn rayTarget(mut app: App) -> i32 {
+    let yaw = app.game.hero.yaw
+    let px = app.game.hero.position.x
+    let pz = app.game.hero.position.z
+    let s = std.f64.sin(yaw)
+    let c = std.f64.cos(yaw)
+    app.raycaster.set(three.Vector3.new(px, 0.95, pz), three.Vector3.new(s, 0.0, c))
+    app.raycaster.near = 0.0
+    app.raycaster.far = REACH
+    let hits = app.raycaster.intersectObject(app.enemyGroup, true)
+    if hits.len() == 0 { return -1 }
+    let node = hits[0].object
+    let found = false
+    while !found {
+        for i: u64 in 0..8 {
+            if app.holders[i + 1u64] == node { return i.to_i32() }
+        }
+        if node.parent is .Some(above) { node = above } else { found = true }
+    }
+    -1
+}
+
+priv fn placeCamera(yaw: f64, hx: f64, hz: f64, camera: three.Object3D) {
+    let s = std.f64.sin(yaw)
+    let c = std.f64.cos(yaw)
+    camera.position.set(hx - s * CAMERA_BACK, CAMERA_HEIGHT, hz + c * CAMERA_BACK)
+    camera.lookAt(hx, CAMERA_LOOK, hz)
+}
+
+// One fighter's pose and clip. The mixer of the fighter plays the clip, and setTime puts the
+// clip at the same moment as the rules state has it.
+priv fn poseOne(mut app: App, index: u64, x: f64, z: f64, yaw: f64, clip: u32, time: f64, show: bool) {
+    let holder = app.holders[index]
+    holder.position.set(x, 0.0, z)
+    holder.rotation.y = yaw
+    holder.visible = show
+    if !show { return }
+    let clipIndex = clip.to_i32()
+    let playing = app.clips[index]
+    let action = if clip == 0 { app.idles[index] } else if clip == 1 { app.runs[index] } else { app.attacks[index] }
+    if playing != clipIndex {
+        if playing >= 0 {
+            let before = if playing == 0 { app.idles[index] } else if playing == 1 { app.runs[index] } else { app.attacks[index] }
+            let _ = before.stop()
+        }
+        let _ = action.reset()
+        let _ = action.play()
+        app.clips[index] = clipIndex
+    }
+    let _ = app.mixers[index].setTime(time)
+}
+
+priv fn stretch(bar: three.Object3D, left: f64, width: f64, fraction: f64) {
+    let w = width * fraction
+    bar.scale.x = std.f64.max(w, 0.0001)
+    bar.position.x = left + w * 0.5
+}
+
+priv fn updateHud(mut app: App) {
+    let hp = app.game.hero.hp
+    stretch(app.heroFill, 0.0 - HERO_BAR_WIDTH * 0.5, HERO_BAR_WIDTH, std.f64.clamp(hp / 100.0, 0.0, 1.0))
+    let hurt = app.game.hero.hurt > 0.0
+    if hurt != app.shownHurt {
+        app.shownHurt = hurt
+        let mat = app.heroMat
+        mat.color.setHex(if hurt { HERO_HURT } else { HERO_BAR })
+    }
+    let status = app.game.status.to_i32()
+    if status != app.shownStatus {
+        app.shownStatus = status
+        let banner = app.banner
+        banner.material = app.bannerMats[if status == 1 { 1u64 } else if status == 2 { 2u64 } else { 0u64 }]
+    }
+    let kills = app.game.kills
+    if kills != app.shownKills {
+        app.shownKills = kills
+        for i: u64 in 0..8 {
+            let pip = app.pips[i]
+            pip.material = if i < kills.to_u64() { app.pipOn } else { app.pipOff }
+        }
+    }
+    let yaw = app.game.yaw
+    for i: u64 in 0..8 {
+        let ex = app.game.enemies[i].position.x
+        let ez = app.game.enemies[i].position.z
+        let ehp = app.game.enemies[i].hp
+        let pivot = app.barPivots[i]
+        let alive = ehp > 0.0
+        pivot.visible = alive
+        if alive {
+            pivot.position.set(ex, ENEMY_BAR_Y, ez)
+            pivot.rotation.y = 0.0 - yaw
+            stretch(app.barFills[i], 0.0 - ENEMY_BAR_WIDTH * 0.5, ENEMY_BAR_WIDTH, std.f64.clamp(ehp / 100.0, 0.0, 1.0))
+        }
+    }
+}
+
+priv fn poseHeroAndEnemies(mut app: App) {
+    let hx = app.game.hero.position.x
+    let hz = app.game.hero.position.z
+    let hyaw = app.game.hero.yaw
+    let hclip = app.game.hero.clip
+    let htime = app.game.hero.time
+    poseOne(mut app, 0, hx, hz, hyaw, hclip, htime, true)
+    for i: u64 in 0..8 {
+        let ex = app.game.enemies[i].position.x
+        let ez = app.game.enemies[i].position.z
+        let eyaw = app.game.enemies[i].yaw
+        let eclip = app.game.enemies[i].clip
+        let etime = app.game.enemies[i].time
+        let ehp = app.game.enemies[i].hp
+        poseOne(mut app, i + 1u64, ex, ez, eyaw, eclip, etime, ehp > 0.0)
+    }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    readKeys(mut app)
+    if !app.ready && std.web.spareWord(WARDEN_STATE) == LOADED {
+        let at = std.web.spareWord(WARDEN_CELL)
+        let asset = std.web.load<three.GLTF>(at)
+        std.web.store<three.GLTF>(at, three.GLTF {})
+        std.web.setSpareWord(WARDEN_STATE, TAKEN)
+        app.asset = asset
+        spawnFighters(mut app, app.asset.clone())
+    }
+    app.timer.update(time)
+    let dt = app.timer.getDelta()
+    let step = std.f64.min(std.f64.max(dt, 0.0), 0.1)
+    if app.ready {
+        let keys = inputMask(app)
+        // The Raycaster names the enemy of the swing before the step that lands it.
+        if !app.pending && app.game.strikeDue(step) {
+            app.target = rayTarget(mut app)
+            app.pending = true
+        }
+        let landed = app.game.advance(step, keys, if app.pending { app.target } else { -1 })
+        if landed || app.game.hero.clip != 2 { app.pending = false; app.target = -1 }
+        poseHeroAndEnemies(mut app)
+        updateHud(mut app)
+    }
+    placeCamera(app.game.yaw, app.game.hero.position.x, app.game.hero.position.z, app.camera)
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
