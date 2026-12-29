@@ -10,7 +10,7 @@ import { browser } from './reference/browser.mjs'
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
   'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
-  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap', 'color spaces, bicubic, modelRadius']
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap', 'color spaces, bicubic, modelRadius', 'uniform groups']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -307,6 +307,12 @@ async function compare([kind, FRAMES]) {
         () => T.textureBicubicLevel(tex, T.float(1.25)),
         () => T.vec3(T.modelRadius)
       ][i]()
+      return made
+    }
+    if (kind === 17) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const group = [T.uniformGroup('tint'), T.sharedUniformGroup('world'), T.renderGroup, T.objectGroup, T.frameGroup, T.uniformGroup('late', 2, 'object')][i]
+      made.colorNode = T.vec3(T.uniform((i + 1) / 7).setGroup(group), T.uv())
       return made
     }
     if (kind === 14) {
