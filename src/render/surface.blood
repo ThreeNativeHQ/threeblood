@@ -55,8 +55,23 @@ priv fn shadowCut(look: Look, key: u64) -> tsl.Node {
         else { tsl.vec4(look.own(N_CAST_SHADOW, tsl.vec3(0f64)).toVec4().xyz(), alpha) }
     }).call()
 }
+// r188 normalView has the normal map, the bump map or the normalNode of the material, also in the nodes of the app.
+// Only a normalNode itself reads the normal of the geometry. The shader keeps the value in this variable.
+priv fn shadingNormal() -> tsl.Node { tsl.property("vec3", "ShadingNormal") }
+priv fn Look.bends(look: Look) -> bool { (look.node(N_NORMAL) != tsl.NONE || look.has(M_NORMAL_MAP) || look.has(M_BUMP_MAP)) && look.override(tsl.normalView) == tsl.NONE }
+// The nodes that a shader of the look replaces.
+fn Look.swaps(look: Look) -> Vec<tsl.Node> {
+    let pairs = look.overrides()
+    if look.bends() {
+        let front = tsl.edit { g => { let row = g.rows[tsl.normalView.index().to_u64()]; g.push(row) } }
+        pairs.push(tsl.normalView)
+        pairs.push(tsl.when(tsl.VERTEX_STAGE, front, shadingNormal()))
+    }
+    pairs
+}
 priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl.Node {
     tsl.Fn({ _ =>
+        if look.bends() { shadingNormal().assign(scene.normalView()) }
         dashed(n, key)
         discardMask(look, false)
         let diffuse = tsl.diffuseColor()
@@ -64,6 +79,7 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
         let normal = (if model == L_BASIC { look.own(N_NORMAL, scene.negateOnBackSide(scene.normalViewGeometry())) } else { look.own(N_NORMAL, scene.materialNormal()) }).toVec3().toVar()
         // The light reads normalView in r188.
         if look.override(tsl.normalView) != tsl.NONE { normal = look.override(tsl.normalView).toVec3().toVar() }
+        if look.bends() { shadingNormal().assign(normal) }
         let opacity = look.own(N_OPACITY, scene.materialOpacity()).toFloat()
         if model == L_NORMAL {
             // A normal in a color is in sRGB.

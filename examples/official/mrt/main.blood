@@ -1,0 +1,82 @@
+// r188 examples/webgpu_mrt.html
+namespace mrt
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, model: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    // scene
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.25, 20)
+    camera.position.set(-1.8, 0.6, 2.7)
+
+    let scene = three.Scene.new()
+
+    let texture = three.UltraHDRLoader.new()
+        .setPath("textures/equirectangular/")
+        .load("royal_esplanade_2k.hdr.jpg")
+    texture.mapping = three.EquirectangularReflectionMapping
+    scene.background = texture
+    scene.environment = texture
+
+    // model
+    let loader = three.GLTFLoader.new().setPath("models/gltf/DamagedHelmet/glTF/")
+    let model = loader.loadAsync("DamagedHelmet.gltf")
+
+    // renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    // post processing
+    let scenePass = tsl.pass(scene, camera, .{ minFilter: three.NearestFilter, magFilter: three.NearestFilter })
+    scenePass.setMRT(tsl.mrt(.{
+        output: tsl.output,
+        normal: tsl.packNormalToRGB(tsl.normalView),
+        diffuse: tsl.diffuseColor,
+        emissive: tsl.emissive
+    }))
+
+    // optimize textures
+    let normalTexture = scenePass.getTexture("normal")
+    let diffuseTexture = scenePass.getTexture("diffuse")
+    let emissiveTexture = scenePass.getTexture("emissive")
+    normalTexture.type = three.UnsignedByteType
+    diffuseTexture.type = three.UnsignedByteType
+    emissiveTexture.type = three.UnsignedByteType
+
+    // post processing - mrt
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputColorTransform = false
+    renderPipeline.outputNode = tsl.Fn({ _ =>
+        let output = scenePass.getTextureNode("output") // output name is optional here
+        let normal = scenePass.getTextureNode("normal")
+        let diffuse = scenePass.getTextureNode("diffuse")
+        let emissive = scenePass.getTextureNode("emissive")
+
+        let out = tsl.mix(output.renderOutput(), output, tsl.step(0.2, tsl.screenUV.x))
+        let nor = tsl.mix(out, normal, tsl.step(0.4, tsl.screenUV.x))
+        let emi = tsl.mix(nor, emissive, tsl.step(0.6, tsl.screenUV.x))
+        let dif = tsl.mix(emi, diffuse, tsl.step(0.8, tsl.screenUV.x))
+        dif
+    }).call()
+
+    // controls
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 10
+    controls.target.set(0, 0, -0.2)
+    controls.update()
+
+    App { camera, scene, renderer, renderPipeline, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(gltf) { app.scene.add(gltf.scene) }
+    app.renderPipeline.render(mut app.renderer)
+}

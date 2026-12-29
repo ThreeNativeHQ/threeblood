@@ -119,9 +119,26 @@ priv fn cubeFailed(req: LoadRequest, text: str) {
 pub fn TextureLoader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_TEXTURE, manager) }
 pub fn CubeTextureLoader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_CUBE, manager) }
 
+// What load() takes: one url, or the six urls of a cube.
+pub trait LoaderUrl {
+    fn load(url: Self, l: Loader, onLoad: Option<fn(Texture) -> ()>, onProgress: Option<fn(str, u64, u64) -> ()>, onError: Option<fn(str) -> ()>) -> Texture
+}
+impl LoaderUrl for str {
+    fn load(url: str, l: Loader, onLoad: Option<fn(Texture) -> ()>, onProgress: Option<fn(str, u64, u64) -> ()>, onError: Option<fn(str) -> ()>) -> Texture { loadOne(l, url, onLoad, onProgress, onError) }
+}
+impl LoaderUrl for [str; 6] {
+    fn load(urls: [str; 6], l: Loader, onLoad: Option<fn(Texture) -> ()>, onProgress: Option<fn(str, u64, u64) -> ()>, onError: Option<fn(str) -> ()>) -> Texture {
+        let kind = loaderKind(l)
+        if kind == LOADER_HDR_CUBE { HDRCubeTextureLoader.load(l, urls, onLoad, onProgress, onError) }
+        else if kind == LOADER_CUBE { CubeTextureLoader.load(l, urls, onLoad, onProgress, onError) }
+        else { Texture {} }
+    }
+}
+pub fn Loader.load<U: LoaderUrl>(l: Loader, url: U, onLoad: Option<fn(Texture) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) -> Texture { url.load(l, onLoad, onProgress, onError) }
+
 // Loader.load of r188, which TextureLoader overrides. The other kinds have no single url to load:
 // CubeTextureLoader.load takes six, FileLoader.load gives bytes, and the base Loader does nothing.
-pub fn Loader.load(l: Loader, url: str, onLoad: Option<fn(Texture) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) -> Texture {
+priv fn loadOne(l: Loader, url: str, onLoad: Option<fn(Texture) -> ()>, onProgress: Option<fn(str, u64, u64) -> ()>, onError: Option<fn(str) -> ()>) -> Texture {
     let kind = loaderKind(l)
     if kind == LOADER_BASE || kind == LOADER_CUBE || kind == LOADER_FILE || kind == LOADER_HDR_CUBE || kind >= LOADER_DRACO { return Texture {} }
     if kind >= LOADER_DATA { return loadData(l, url, onLoad, onProgress, onError) }

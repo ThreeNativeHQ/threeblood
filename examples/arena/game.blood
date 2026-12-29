@@ -1,0 +1,393 @@
+namespace arena
+
+const RADIUS: f64 = 14.0
+const BODY: f64 = 0.55
+const HERO_SPEED: f64 = 5.2
+const LOOK_SPEED: f64 = 2.4
+const REACH: f64 = 2.5
+const ENEMY_REACH: f64 = 2.0
+const DAMAGE: f64 = 34.0
+const ENEMY_DAMAGE: f64 = 16.0
+// Attack clip seconds. The sword is raised at WINDUP, lands at STRIKE and is back at DURATION.
+const WINDUP: f64 = 0.15
+const STRIKE: f64 = 0.25
+const DURATION: f64 = 0.6
+// Enemies play the windup at this rate, so the raised sword warns the player for 0.6 seconds.
+const TELEGRAPH: f64 = 0.25
+
+pub struct Fighter {
+    position: three.Vector3
+    yaw: f64
+    hp: f64 = 100.0
+    clip: u32 = 0
+    time: f64 = 0.0
+    hurt: f64 = 0.0
+    priv struck: bool = false
+    priv awake: bool = false
+    priv cooldown: f64 = 0.0
+    priv stagger: f64 = 0.0
+    priv pushX: f64 = 0.0
+    priv pushZ: f64 = 0.0
+}
+
+pub struct Game {
+    hero: Fighter
+    enemies: [Fighter; 8]
+    yaw: f64 = 0.0
+    status: u32 = 0
+    kills: u32 = 0
+    priv held: u32 = 0
+    priv elapsed: f64 = 0.0
+    priv buffer: f64 = 0.0
+    priv lunge: f64 = 0.0
+    priv freeze: f64 = 0.0
+}
+
+priv fn spawn(angle: f64, distance: f64) -> Fighter {
+    let x = distance * std.f64.sin(angle)
+    let z = 0.0 - distance * std.f64.cos(angle)
+    Fighter { position: three.Vector3.new(x, 0.0, z), yaw: std.f64.atan2(0.0 - x, 7.0 - z) }
+}
+
+pub fn Game.new() -> Game {
+    Game {
+        hero: Fighter { position: three.Vector3.new(0.0, 0.0, 7.0), yaw: std.f64.PI }
+        enemies: [spawn(0.0, 5.0), spawn(-0.5, 8.0), spawn(0.5, 8.0), spawn(-0.185, 11.5),
+            spawn(-1.0, 11.0), spawn(1.0, 11.0), spawn(-1.5, 12.0), spawn(1.5, 12.0)]
+    }
+}
+
+// step advances the arena by dt seconds. Long pauses advance at most 0.25 seconds.
+pub fn Game.step(mut g: Game, dt: f64, keys: u32) {
+    let _ = advanceTicks(mut g, dt, keys, false, -1)
+}
+
+// advance is step for the arena app. Its swing of this frame hits the enemy that the
+// Raycaster found, or none when target is negative. Returns true when the hero's swing
+// reached STRIKE in this call.
+pub fn Game.advance(mut g: Game, dt: f64, keys: u32, target: i32) -> bool {
+    advanceTicks(mut g, dt, keys, true, target)
+}
+
+// strikeDue reports whether the next advance of dt seconds lands the hero's swing, so the app
+// can cast its ray at the framed pose before the step.
+pub fn Game.strikeDue(g: Game, dt: f64) -> bool {
+    if g.status != 0 || g.hero.clip != 2 || g.hero.struck || !(dt > 0.0) { return false }
+    let span = std.f64.min(dt, 0.25)
+    let count = std.f64.max(std.f64.ceil(span * 120.0 - 0.001), 1.0)
+    let h = span / count
+    let frozen = if g.freeze > 0.0 { std.f64.ceil(g.freeze / h) * h } else { 0.0 }
+    let moved = span - frozen
+    moved > 0.0 && g.hero.time + moved >= STRIKE
+}
+
+priv fn advanceTicks(mut g: Game, dt: f64, keys: u32, ray: bool, target: i32) -> bool {
+    let pressed = keys & (g.held ^ 0xffff_ffff)
+    g.held = keys
+    if pressed & 32 != 0 {
+        g = Game.new()
+        g.held = keys
+        return false
+    }
+    if pressed & 16 != 0 { g.buffer = 0.3 }
+    if !(dt > 0.0) { return false }
+    let span = std.f64.min(dt, 0.25)
+    let count = std.f64.max(std.f64.ceil(span * 120.0 - 0.001), 1.0)
+    let landed = false
+    for _ in 0..count.to_u64() {
+        if tick(mut g, span / count, keys, ray, target) { landed = true }
+    }
+    landed
+}
+
+priv fn axis(keys: u32, plus: u32, minus: u32) -> f64 {
+    let n: f64 = 0.0
+    if keys & plus != 0 { n += 1.0 }
+    if keys & minus != 0 { n -= 1.0 }
+    n
+}
+
+priv fn wrap(angle: f64) -> f64 { std.f64.rem_euclid(angle + std.f64.PI, std.f64.TAU) - std.f64.PI }
+
+priv fn turn(mut f: Fighter, target: f64, limit: f64) {
+    f.yaw = wrap(f.yaw + std.f64.clamp(wrap(target - f.yaw), 0.0 - limit, limit))
+}
+
+priv fn play(mut f: Fighter, clip: u32) {
+    if f.clip != clip {
+        f.clip = clip
+        f.time = 0.0
+    }
+}
+
+priv fn swing(mut f: Fighter) {
+    f.clip = 2
+    f.time = 0.0
+    f.struck = false
+}
+
+priv fn settle(mut f: Fighter, h: f64) {
+    f.hurt = std.f64.max(f.hurt - h, 0.0)
+    f.cooldown = std.f64.max(f.cooldown - h, 0.0)
+    f.stagger = std.f64.max(f.stagger - h, 0.0)
+    f.position.x += f.pushX * h
+    f.position.z += f.pushZ * h
+    let drag = std.f64.exp(-9.0 * h)
+    f.pushX *= drag
+    f.pushZ *= drag
+}
+
+priv fn tick(mut g: Game, h: f64, keys: u32, ray: bool, target: i32) -> bool {
+    g.yaw += axis(keys, 128, 64) * LOOK_SPEED * h
+    g.buffer = std.f64.max(g.buffer - h, 0.0)
+    // A short freeze gives each landed hit weight.
+    if g.freeze > 0.0 {
+        g.freeze -= h
+        return false
+    }
+    g.elapsed += h
+    settle(mut g.hero, h)
+    for enemy in mut g.enemies { settle(mut enemy, h) }
+    let landed = false
+    if g.status == 0 { landed = control(mut g, h, keys, ray, target) } else { rest(mut g.hero, h) }
+    for i: u64 in 0..8 {
+        if g.status == 0 && g.enemies[i].hp > 0.0 { pursue(mut g, i, h) } else { rest(mut g.enemies[i], h) }
+    }
+    separate(mut g)
+    landed
+}
+
+priv fn rest(mut f: Fighter, h: f64) {
+    f.time += h
+    if f.clip != 2 || f.time >= DURATION || f.hp <= 0.0 { play(mut f, 0) }
+}
+
+priv fn control(mut g: Game, h: f64, keys: u32, ray: bool, target: i32) -> bool {
+    let forward = axis(keys, 1, 2)
+    let side = axis(keys, 8, 4)
+    let s = std.f64.sin(g.yaw)
+    let c = std.f64.cos(g.yaw)
+    let x = forward * s + side * c
+    let z = side * s - forward * c
+    let length = std.f64.hypot(x, z)
+    if length > 0.0 {
+        x /= length
+        z /= length
+    }
+    let landed = false
+    g.hero.time += h
+    if g.hero.clip == 2 {
+        if !g.hero.struck && g.hero.time >= STRIKE {
+            g.hero.struck = true
+            landed = true
+            if ray {
+                if target >= 0 { hit(mut g, target.to_u64()) }
+            } else {
+                strike(mut g)
+            }
+        }
+        // Movement cancels the recovery, so hit and run is possible.
+        if g.hero.time >= DURATION || (g.hero.struck && length > 0.0 && g.hero.time > STRIKE + 0.08) {
+            play(mut g.hero, 0)
+        }
+    }
+    if g.hero.clip != 2 && (g.buffer > 0.0 || keys & 16 != 0) {
+        g.buffer = 0.0
+        g.lunge = 0.0
+        if length > 0.0 { g.hero.yaw = std.f64.atan2(x, z) }
+        aim(mut g)
+        swing(mut g.hero)
+    }
+    let speed: f64 = HERO_SPEED
+    if g.hero.clip == 2 {
+        speed = 2.0
+        if !g.hero.struck {
+            g.hero.position.x += std.f64.sin(g.hero.yaw) * g.lunge * h
+            g.hero.position.z += std.f64.cos(g.hero.yaw) * g.lunge * h
+        }
+    } else if length > 0.0 {
+        turn(mut g.hero, std.f64.atan2(x, z), 16.0 * h)
+        play(mut g.hero, 1)
+    } else {
+        play(mut g.hero, 0)
+    }
+    g.hero.position.x += x * speed * h
+    g.hero.position.z += z * speed * h
+    landed
+}
+
+// aim turns a swing to the nearest enemy, so keyboard players need no pointer.
+priv fn aim(mut g: Game) {
+    let best: f64 = 3.6
+    let yaw = g.hero.yaw
+    for enemy in g.enemies {
+        let x = enemy.position.x - g.hero.position.x
+        let z = enemy.position.z - g.hero.position.z
+        let distance = std.f64.hypot(x, z)
+        if enemy.hp > 0.0 && distance < best {
+            best = distance
+            yaw = std.f64.atan2(x, z)
+            g.lunge = std.f64.clamp((distance - 1.5) / STRIKE, 0.0, 5.0)
+        }
+    }
+    g.hero.yaw = yaw
+}
+
+priv fn strike(mut g: Game) {
+    let s = std.f64.sin(g.hero.yaw)
+    let c = std.f64.cos(g.hero.yaw)
+    let best: i32 = -1
+    let near: f64 = REACH
+    for i: u64 in 0..8 {
+        let enemy = g.enemies[i]
+        if enemy.hp <= 0.0 { continue }
+        let x = enemy.position.x - g.hero.position.x
+        let z = enemy.position.z - g.hero.position.z
+        let distance = std.f64.max(std.f64.hypot(x, z), 0.001)
+        if distance > REACH || x * s + z * c < 0.3 * distance { continue }
+        if best < 0 || distance < near {
+            best = i.to_i32()
+            near = distance
+        }
+    }
+    if best >= 0 { hit(mut g, best.to_u64()) }
+}
+
+// hit lands one sword blow on an enemy with the reach and facing of the old rules.
+priv fn hit(mut g: Game, index: u64) {
+    if index >= 8 { return }
+    let s = std.f64.sin(g.hero.yaw)
+    let c = std.f64.cos(g.hero.yaw)
+    let x = g.enemies[index].position.x - g.hero.position.x
+    let z = g.enemies[index].position.z - g.hero.position.z
+    let distance = std.f64.max(std.f64.hypot(x, z), 0.001)
+    if g.enemies[index].hp <= 0.0 || distance > REACH || x * s + z * c < 0.3 * distance { return }
+    g.enemies[index].hp = std.f64.max(g.enemies[index].hp - DAMAGE, 0.0)
+    g.enemies[index].hurt = 0.3
+    g.enemies[index].awake = true
+    g.freeze = 0.05
+    // An early hit interrupts a windup. A raised sword commits, so mashing alone costs health.
+    if g.enemies[index].clip != 2 || g.enemies[index].time < WINDUP * 0.4 || g.enemies[index].hp <= 0.0 {
+        g.enemies[index].stagger = 0.4
+        g.enemies[index].pushX = x / distance * 7.0
+        g.enemies[index].pushZ = z / distance * 7.0
+        play(mut g.enemies[index], 0)
+    }
+    if g.enemies[index].hp <= 0.0 { g.kills += 1 }
+    if g.kills == 8 { g.status = 1 }
+}
+
+priv fn pursue(mut g: Game, i: u64, h: f64) {
+    let x = g.hero.position.x - g.enemies[i].position.x
+    let z = g.hero.position.z - g.enemies[i].position.z
+    let distance = std.f64.max(std.f64.hypot(x, z), 0.001)
+    let facing = std.f64.atan2(x, z)
+    if distance < 6.0 || g.elapsed > i.to_f64() * 1.5 { g.enemies[i].awake = true }
+    if g.enemies[i].clip == 2 {
+        attack(mut g, i, h, x / distance, z / distance, distance)
+        return
+    }
+    g.enemies[i].time += h
+    if !g.enemies[i].awake || g.enemies[i].stagger > 0.0 {
+        play(mut g.enemies[i], 0)
+        return
+    }
+    turn(mut g.enemies[i], facing, 8.0 * h)
+    // Three enemies press and two swing at once. The others circle, so the player can read the fight.
+    let closer: u32 = 0
+    let attackers: u32 = 0
+    for other in g.enemies {
+        if other.hp <= 0.0 { continue }
+        if other.clip == 2 { attackers += 1 }
+        if std.f64.hypot(g.hero.position.x - other.position.x, g.hero.position.z - other.position.z) < distance {
+            closer += 1
+        }
+    }
+    let ready = closer < 3 && g.enemies[i].cooldown <= 0.0
+    if ready && attackers < 2 && distance < ENEMY_REACH - 0.2 && std.f64.abs(wrap(facing - g.enemies[i].yaw)) < 0.4 {
+        swing(mut g.enemies[i])
+        return
+    }
+    let want: f64 = 3.8
+    if ready { want = 1.6 }
+    let ahead: f64 = 0.0
+    let around: f64 = 0.0
+    if distance > want + 0.2 { ahead = 3.0 + i.to_f64() * 0.08 }
+    else if !ready {
+        if distance < want - 0.4 { ahead = -1.8 }
+        around = 1.2
+        if i % 2 == 0 { around = -1.2 }
+    }
+    if ahead == 0.0 && around == 0.0 { play(mut g.enemies[i], 0) } else { play(mut g.enemies[i], 1) }
+    g.enemies[i].position.x += (x * ahead - z * around) / distance * h
+    g.enemies[i].position.z += (z * ahead + x * around) / distance * h
+}
+
+priv fn attack(mut g: Game, i: u64, h: f64, x: f64, z: f64, distance: f64) {
+    if g.enemies[i].time < WINDUP {
+        g.enemies[i].time += h * TELEGRAPH
+        // The late windup locks direction, so a sidestep works.
+        if g.enemies[i].time < WINDUP * 0.6 { turn(mut g.enemies[i], std.f64.atan2(x, z), 4.0 * h) }
+    } else {
+        g.enemies[i].time += h
+    }
+    let toward = x * std.f64.sin(g.enemies[i].yaw) + z * std.f64.cos(g.enemies[i].yaw)
+    if !g.enemies[i].struck && g.enemies[i].time >= STRIKE {
+        g.enemies[i].struck = true
+        // The hero cooldown is the grace period after a hit.
+        if distance < ENEMY_REACH && toward > 0.6 && g.hero.cooldown <= 0.0 {
+            g.hero.hp = std.f64.max(g.hero.hp - ENEMY_DAMAGE, 0.0)
+            g.hero.hurt = 0.35
+            g.hero.cooldown = 0.7
+            g.hero.pushX = x * 5.0
+            g.hero.pushZ = z * 5.0
+            g.freeze = 0.05
+            if g.hero.hp <= 0.0 { g.status = 2 }
+        }
+    }
+    if g.enemies[i].time >= DURATION {
+        g.enemies[i].cooldown = 1.3
+        play(mut g.enemies[i], 0)
+    }
+}
+
+priv fn contain(mut f: Fighter) {
+    let distance = std.f64.hypot(f.position.x, f.position.z)
+    if distance > RADIUS - BODY {
+        f.position.x *= (RADIUS - BODY) / distance
+        f.position.z *= (RADIUS - BODY) / distance
+    }
+}
+
+// overlap returns the ground vector that moves b clear of a.
+priv fn overlap(a: Fighter, b: Fighter) -> three.Vector3 {
+    let x = b.position.x - a.position.x
+    let z = b.position.z - a.position.z
+    let distance = std.f64.hypot(x, z)
+    let depth = BODY * 2.0 - distance
+    if a.hp <= 0.0 || b.hp <= 0.0 || depth <= 0.0 { return three.Vector3.new(0.0, 0.0, 0.0) }
+    if distance == 0.0 { return three.Vector3.new(depth, 0.0, 0.0) }
+    three.Vector3.new(x / distance * depth, 0.0, z / distance * depth)
+}
+
+priv fn separate(mut g: Game) {
+    for _ in 0..12 {
+        for i: u64 in 0..8 {
+            // The hero shoulders through a crowd, so a corner is not a trap.
+            let push = overlap(g.hero, g.enemies[i])
+            g.hero.position.x -= push.x * 0.2
+            g.hero.position.z -= push.z * 0.2
+            g.enemies[i].position.x += push.x * 0.8
+            g.enemies[i].position.z += push.z * 0.8
+            for j: u64 in i+1..8 {
+                let shove = overlap(g.enemies[i], g.enemies[j])
+                g.enemies[i].position.x -= shove.x * 0.5
+                g.enemies[i].position.z -= shove.z * 0.5
+                g.enemies[j].position.x += shove.x * 0.5
+                g.enemies[j].position.z += shove.z * 0.5
+            }
+        }
+        contain(mut g.hero)
+        for enemy in mut g.enemies { contain(mut enemy) }
+    }
+}
