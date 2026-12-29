@@ -22,7 +22,31 @@ try {
   refuses('cube.position.x += 1; cube.children = Vec.new()', /`children` is read-only[^\n]* at app\/main\.blood:4:27\n/)
   refuses('cube.position.x += 1; cube.position.x = "one"', /type_mismatch[^\n]* at app\/main\.blood:4:4\d\b[\s\S]*4 \|     cube\.position\.x \+= 1; cube\.position\.x = "one"/)
   refuses('cube.position.x += 1; cube.positon.x = 1', /positon[^\n]* at app\/main\.blood:4:\d+/)
-  console.log(`${expected.length} property values matched r188, and 4 errors named the source position`)
+  // three.SkeletonUtils.clone is SkeletonUtils.duplicate in Blood: the static call lowers like the handle clone.
+  {
+    const app = join(temp, 'static-clone')
+    mkdirSync(app, { recursive: true })
+    cpSync('test/lower/package.blood', join(app, 'package.blood'))
+    writeFileSync(join(app, 'main.blood'), `namespace lower_test
+pub fn root() {}
+@export("sample")
+pub fn sample(mut out: [f64]) -> u32 {
+    let source = three.Object3D.new()
+    let copy = three.SkeletonUtils.clone(source)
+    out[0] = if copy == source { 0.0 } else { 1.0 }
+    out[1] = if copy.parent is .None { 1.0 } else { 0.0 }
+    2u32
+}
+`)
+    const outWasm = join(temp, 'static-clone.wasm')
+    execFileSync('tools/runtime/build', [app, 'lower_test.root', outWasm], { stdio: 'inherit' })
+    const { instance: { exports: c } } = await WebAssembly.instantiate(readFileSync(outWasm))
+    c.__wasm_call_ctors()
+    const at = c.blood_alloc(16, 16)
+    assert.equal(c.sample(at, 2), 2)
+    assert.deepEqual([...new Float64Array(c.memory.buffer, at, 2)], [1, 1], 'three.SkeletonUtils.clone makes a new object with no parent')
+  }
+  console.log(`${expected.length} property values matched r188, 4 errors named the source position, and three.SkeletonUtils.clone lowers to duplicate`)
 } finally { rmSync(temp, { recursive: true }) }
 
 function refuses(code, message) {
