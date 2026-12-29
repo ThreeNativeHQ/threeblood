@@ -1,0 +1,158 @@
+// r188 examples/webgpu_lights_sunlight.html
+namespace lights_sunlight
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    controls: three.FirstPersonControls, timer: three.Timer, sunLight: three.Object3D
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // The GUI start values.
+    let far = 1000.0
+    let resolution = 2048.0
+    let azimuth = 135.0
+    let elevation = 10.0
+
+    let _sunDay = three.Color.new(0xfff2e3)
+    let _sunDusk = three.Color.new(0xff8a3d)
+    let _fogDay = three.Color.new(0xd8e2ea)
+    let _fogDusk = three.Color.new(0xd9a273)
+
+    // tintCascades() is the GUI of showCascades, which starts false.
+
+    let scene = three.Scene.new()
+    scene.fog = three.Fog.new(0x000000, 500, 4000)
+    scene.environmentIntensity = 0.5
+
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.5, 5000)
+    camera.position.set(60, 8, 0)
+    camera.lookAt(-60, 8, 0)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    // SunLight.registerNode( SunLightNode ): Blood's SunLight has the sun shadow node already.
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 0.6
+
+    let controls = three.FirstPersonControls.new(camera, renderer.domElement)
+    controls.movementSpeed = 40
+    controls.lookSpeed = 0.2
+
+    let timer = three.Timer.new()
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+    let sceneEnv = three.Scene.new()
+
+    // sky and sun
+
+    let sky = three.SkyMesh.new()
+    sky.scale.setScalar(9000)
+    scene.add(sky)
+
+    sky.mieCoefficient.value = 0.0075f64
+    sky.rayleigh.value = 2f64
+    sky.cloudSpeed.value = 0f64 // keep the clouds static, like the WebGL version
+    sky.showSunDisc.value = false // the sun is represented by the light
+
+    let sunLight = three.SunLight.new()
+    sunLight.castShadow = true
+    sunLight.shadow.camera.far = far // maximum shadow distance
+    sunLight.shadow.mapSize.setScalar(resolution)
+    sunLight.shadow.normalBias = 0.05
+    scene.add(sunLight)
+
+    renderer.init()
+
+    // updateSun()
+
+    sunLight.position.setFromSphericalCoords(1, three.MathUtils.degToRad(90 - elevation), three.MathUtils.degToRad(azimuth))
+
+    // the sun light warms up and fades towards the horizon
+
+    let daylight = std.f64.min(1, elevation / 30)
+
+    sunLight.color.lerpColors(_sunDusk, _sunDay, daylight)
+    sunLight.intensity = 3 + daylight * 2
+
+    scene.fog.color.lerpColors(_fogDusk, _fogDay, daylight)
+
+    sky.sunPosition.value = sunLight.position.get()
+
+    // light the scene with the sky itself
+
+    sceneEnv.add(sky)
+    let renderTarget = pmremGenerator.fromScene(mut renderer, sceneEnv)
+    scene.add(sky)
+    scene.environment = renderTarget.texture
+
+    // ground
+
+    let ground = three.Mesh.new(three.PlaneGeometry.new(10000, 10000), three.MeshStandardMaterial.new(.{ color: 0xa39f8e }))
+    ground.rotation.x = -std.f64.PI / 2
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    let dummy = three.Object3D.new()
+
+    // an avenue of thin posts shows the shadow resolution from up close
+    // all the way down to the shadow distance
+
+    let posts = three.InstancedMesh.new(three.BoxGeometry.new(1, 10, 1), three.MeshStandardMaterial.new(.{ color: 0x475161 }), 120)
+    posts.castShadow = true
+    posts.receiveShadow = true
+    scene.add(posts)
+
+    for i in 0..60 {
+        for side: u64 in 0..2 {
+            let s = if side == 0 { -1.0 } else { 1.0 }
+            dummy.position.set(30 - i.to_f64() * 17, 5, s * 13)
+            dummy.updateMatrix()
+            let _ = posts.setMatrixAt((i * 2 + side).to_u32(), dummy.matrix)
+        }
+    }
+
+    // towers for large shadows in the distance
+
+    let towers = three.InstancedMesh.new(three.BoxGeometry.new(10, 1, 10), three.MeshStandardMaterial.new(), 60)
+    towers.castShadow = true
+    towers.receiveShadow = true
+    scene.add(towers)
+
+    let towerColors: Vec<three.Color> = [three.Color.new(0x08d9d6), three.Color.new(0xff2e63)]
+
+    let _ = three.MathUtils.seededRandom(6)
+
+    for i in 0..30 {
+        for side: u64 in 0..2 {
+            let s = if side == 0 { -1.0 } else { 1.0 }
+
+            let height = 20 + three.MathUtils.seededRandom() * 40
+
+            dummy.position.set(-40 - i.to_f64() * 32 - three.MathUtils.seededRandom() * 10, height / 2, s * (38 + three.MathUtils.seededRandom() * 55))
+            dummy.scale.y = height
+            dummy.updateMatrix()
+
+            let index = i * 2 + side
+            let _ = towers.setMatrixAt(index.to_u32(), dummy.matrix)
+            let _ = towers.setColorAt(index.to_u32(), towerColors[(i + side) % 2])
+        }
+    }
+
+    App { camera, scene, renderer, controls, timer, sunLight }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let _ = app.timer.update()
+
+    app.controls.update(app.timer.getDelta())
+
+    app.renderer.render(app.scene, app.camera)
+}
