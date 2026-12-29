@@ -1,0 +1,110 @@
+// r188 examples/webgpu_lights_custom.html
+namespace lights_custom
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    light1: three.Object3D, light2: three.Object3D, light3: three.Object3D
+}
+
+priv fn addLight(mut scene: three.Object3D, sphereGeometry: three.BufferGeometry, hexColor: u32) -> three.Object3D {
+    let material = three.NodeMaterial.new()
+    material.colorNode = tsl.color(hexColor)
+    material.lightsNode = tsl.lights() // ignore scene lights
+
+    let mesh = three.Mesh.new(sphereGeometry, material)
+
+    let light = three.PointLight.new(hexColor, 0.1, 1)
+    light.add(mesh)
+
+    scene.add(light)
+
+    light
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.1, 10)
+    camera.position.z = 1.5
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+
+    // lights
+
+    let sphereGeometry = three.SphereGeometry.new(0.02, 16, 8)
+
+    let light1 = addLight(scene, sphereGeometry, 0xffaa00)
+    let light2 = addLight(scene, sphereGeometry, 0x0040ff)
+    let light3 = addLight(scene, sphereGeometry, 0x80ff80)
+
+    // light nodes ( selective lights )
+
+    let allLightsNode = tsl.lights([light1, light2, light3])
+
+    // points
+
+    let points: Vec<three.Vector3> = []
+
+    for _i in 0..500000 {
+        let point = three.Vector3.new().random().subScalar(0.5).multiplyScalar(3)
+        points.push(point)
+    }
+
+    let geometryPoints = three.BufferGeometry.new().setFromPoints(points)
+    let materialPoints = three.PointsNodeMaterial.new()
+
+    // custom lighting model
+
+    // r188: class CustomLightingModel extends THREE.LightingModel { direct({ lightColor, reflectedLight }) { reflectedLight.directDiffuse.addAssign(lightColor) } }
+    let lightingModel = three.LightingModel.new()
+    lightingModel.direct = { light, _ => light.reflectedLight.directDiffuse.addAssign(light.lightColor) }
+    let lightingModelContext = allLightsNode.context(.{ lightingModel })
+
+    materialPoints.lightsNode = lightingModelContext
+
+    //
+
+    let pointCloud = three.Points.new(geometryPoints, materialPoints)
+    scene.add(pointCloud)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 0
+    controls.maxDistance = 4
+
+    App { camera, scene, renderer, controls, light1, light2, light3 }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let seconds = time * 0.001
+    let scale = 0.5
+
+    app.light1.position.x = std.f64.sin(seconds * 0.7) * scale
+    app.light1.position.y = std.f64.cos(seconds * 0.5) * scale
+    app.light1.position.z = std.f64.cos(seconds * 0.3) * scale
+
+    app.light2.position.x = std.f64.cos(seconds * 0.3) * scale
+    app.light2.position.y = std.f64.sin(seconds * 0.5) * scale
+    app.light2.position.z = std.f64.sin(seconds * 0.7) * scale
+
+    app.light3.position.x = std.f64.sin(seconds * 0.7) * scale
+    app.light3.position.y = std.f64.cos(seconds * 0.3) * scale
+    app.light3.position.z = std.f64.sin(seconds * 0.5) * scale
+
+    app.scene.rotation.y = seconds * 0.1
+
+    app.renderer.render(app.scene, app.camera)
+}
