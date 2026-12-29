@@ -615,7 +615,11 @@ pub fn ObjectLoader.parseObject(l: Loader, data: std.json.Value, geometries: Map
     } else if type == "Mesh" {
         Mesh.new(geometry, material)
     } else if type == "InstancedMesh" {
+        // The draw count can be smaller than the stored instance buffers.
         let count = jU32(data, "count") ?? 0u32
+        if std.json.Value.get_view(data, "instanceMatrix") is .Some(m) {
+            if std.json.Value.get_view(m, "array") is .Some(a) { count = (jsonListLen(a) / 16u64).to_u32() }
+        }
         let mesh = InstancedMesh.new(geometry, material ?? MeshBasicMaterial.new(), count)
         if std.json.Value.get_view(data, "instanceMatrix") is .Some(m) {
             let values = jsonList(m, "array")
@@ -636,6 +640,13 @@ pub fn ObjectLoader.parseObject(l: Loader, data: std.json.Value, geometries: Map
         if std.json.Value.get_view(data, "morphTexture") is .Some(mt) {
             if jStr(mt, "uuid") is .Some(uuid) { if textures.get_cloned_str(uuid) is .Some(t) { mesh.setMorphTexture(.Some(t)) } }
         }
+        mesh
+    } else if type == "BatchedMesh" {
+        let mesh = BatchedMesh.new(jNumOr(data, "maxInstanceCount", 0.0), jNumOr(data, "maxVertexCount", 0.0), jNumOr(data, "maxIndexCount", -1.0), material)
+        let previous = mesh.geometry()
+        let _ = mesh.setGeometry(geometry)
+        if previous.ptr != 0 { previous.dispose() }
+        olRestoreBatchedMesh(mesh, data, textures)
         mesh
     } else if type == "LOD" {
         LOD.new()
@@ -765,6 +776,105 @@ priv fn olMaterialAt(data: std.json.Value, materials: Map<str, Material>) -> Opt
         }
     }
     .None
+}
+
+priv fn olRestoreBatchedMesh(mesh: Object3D, data: std.json.Value, textures: Map<str, Texture>) {
+    let part = batchOf(mesh)
+    put64(part+BW_CULL, if jBool(data, "perObjectFrustumCulled") ?? true { 1u64 } else { 0u64 })
+    put64(part+BW_SORT, if jBool(data, "sortObjects") ?? true { 1u64 } else { 0u64 })
+    let infos = jsonList(data, "geometryInfo")
+    batchGrowGeometries(part, infos.len())
+    for i: u64 in 0..infos.len() {
+        let entry = infos[i]
+        let info = BGeometry {
+            vertexStart: jNum(entry, "vertexStart") ?? -1.0
+            vertexCount: jNum(entry, "vertexCount") ?? -1.0
+            reservedVertexCount: jNum(entry, "reservedVertexCount") ?? -1.0
+            indexStart: jNum(entry, "indexStart") ?? -1.0
+            indexCount: jNum(entry, "indexCount") ?? -1.0
+            reservedIndexCount: jNum(entry, "reservedIndexCount") ?? -1.0
+            start: jNum(entry, "start") ?? -1.0
+            count: jNum(entry, "count") ?? -1.0
+            active: if jBool(entry, "active") ?? false { 1u64 } else { 0u64 }
+        }
+        if std.json.Value.get_view(entry, "boundingBox") is .Some(b) {
+            let box = Box3.new()
+            let _ = Box3.fromJSON(mut box, b.to_owned())
+            info.box = box
+            info.hasBox = 1
+        }
+        if std.json.Value.get_view(entry, "boundingSphere") is .Some(s) {
+            let sphere = Sphere.new()
+            let _ = Sphere.fromJSON(mut sphere, s.to_owned())
+            info.sphere = sphere
+            info.hasSphere = 1
+        }
+        batchGeoPut(part, i, info)
+    }
+    put64(part+BW_GEOMETRY_COUNT, infos.len())
+    let insts = jsonList(data, "instanceInfo")
+    batchGrowInstances(part, insts.len())
+    for i: u64 in 0..insts.len() {
+        let entry = insts[i]
+        let info = BInstance {
+            visible: if jBool(entry, "visible") ?? true { 1u64 } else { 0u64 }
+            active: if jBool(entry, "active") ?? true { 1u64 } else { 0u64 }
+            geometry: (jNum(entry, "geometryIndex") ?? 0.0).to_u64()
+        }
+        batchInstPut(part, i, info)
+    }
+    put64(part+BW_INSTANCE_LEN, insts.len())
+    batchAux(part).edit { a =>
+        let instances: Vec<u32> = Vec.new()
+        for item in jsonList(data, "availableInstanceIds") { instances.push((item.as_f64() ?? 0.0).to_u32()) }
+        std.slice.sort(mut instances)
+        a.freeInstances = instances
+        let geometries: Vec<u32> = Vec.new()
+        for item in jsonList(data, "availableGeometryIds") { geometries.push((item.as_f64() ?? 0.0).to_u32()) }
+        std.slice.sort(mut geometries)
+        a.freeGeometries = geometries
+    }
+    std.web.store<i64>(part+BW_NEXT_INDEX, (jNum(data, "nextIndexStart") ?? 0.0).to_i64())
+    std.web.store<i64>(part+BW_NEXT_VERTEX, (jNum(data, "nextVertexStart") ?? 0.0).to_i64())
+    put64(part+BW_INITIALIZED, if jBool(data, "geometryInitialized") ?? false { 1u64 } else { 0u64 })
+    let maxInst = get64(part+BW_MAX_INSTANCE)
+    let room = if maxInst == 0 { 1u64 } else { maxInst }
+    for key in ["matricesTexture", "indirectTexture", "colorsTexture"] {
+        if std.json.Value.get_view(data, key) is .Some(tv) {
+            let uuid = jStr(tv, "uuid") ?? ""
+            if textures.get_cloned_str(uuid) is .Some(t) {
+                batchAux(part).edit { a =>
+                    a.jsonIds.push(uuid.clone())
+                    a.jsonIds.push(jStr(tv, "image") ?? t.source().uuid())
+                }
+                let bytes = t.source().data().data()
+                let dst = get64(part+BW_MATRICES)
+                let capacity = room*64u64
+                if key == "colorsTexture" {
+                    dst = std.web.cells<f32>(room*4u64)
+                    for i: u64 in 0..room*4u64 { std.web.store<f32>(dst+i*4u64, 1.0f32) }
+                    put64(part+BW_COLORS, dst)
+                    capacity = room*16u64
+                } else if key == "indirectTexture" {
+                    dst = get64(part+BW_ORDER)
+                    capacity = maxInst*4u64
+                    put64(part+BW_ORDER_LEN, if bytes.len() < capacity { bytes.len()/4u64 } else { maxInst })
+                }
+                let n = if bytes.len() < capacity { bytes.len() } else { capacity }
+                for i: u64 in 0..n { std.web.store<u8>(dst+i, bytes[i]) }
+            }
+        }
+    }
+    if std.json.Value.get_view(data, "boundingSphere") is .Some(v) {
+        let sphere = Sphere.new()
+        let _ = Sphere.fromJSON(mut sphere, v.to_owned())
+        batchSetSphere(mesh, .Some(sphere))
+    }
+    if std.json.Value.get_view(data, "boundingBox") is .Some(v) {
+        let box = Box3.new()
+        let _ = Box3.fromJSON(mut box, v.to_owned())
+        batchSetBox(mesh, .Some(box))
+    }
 }
 
 priv fn olScene(data: std.json.Value, textures: Map<str, Texture>) -> Object3D {
