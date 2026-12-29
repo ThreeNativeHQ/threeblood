@@ -23,8 +23,8 @@ priv fn shapeComponents(shape: str) -> u64 fails { AssetError } {
     fail .Unsupported
 }
 
-priv const MAX_ACCESSOR_BYTES: u64 = 67108864
-priv const MAX_COUNT: u64 = 16777216
+const MAX_ACCESSOR_BYTES: u64 = 67108864
+const MAX_COUNT: u64 = 16777216
 
 priv fn bufferLength(buffers: Vec<Option<Vec<u8>>>, index: u64) -> u64 {
     if index >= buffers.len() { return 0 }
@@ -61,11 +61,6 @@ priv fn checkAccessor(doc: GLB, buffers: Vec<Option<Vec<u8>>>, index: u64) fails
         if offset > span[1] { fail .Bounds }
         let used = if a.count == 0u64 { 0u64 } else { (a.count - 1u64) * stride + item }
         if used > span[1] - offset { fail .Bounds }
-    } else if a.count != 0u64 && a.sparse is .None {
-        // r188 makes a zero-filled array of count*item elements.
-        fail .Bounds
-    } else {
-        let _ = offset
     }
     if a.sparse is .Some(sparse) {
         let indices = sparse.indices
@@ -215,8 +210,9 @@ pub fn validateDocument(doc: GLB, buffers: Vec<Option<Vec<u8>>>) fails { AssetEr
         if declared > MAX_ACCESSOR_BYTES { fail .Bounds }
         if buffers[i] is .Some(bytes) {
             if bytes.len() < declared { fail .Bounds }
-            // A GLB body may be padded to four bytes; a data uri must hold the declared length.
-            if bytes.len() > declared + 3u64 { fail .Bounds }
+            // A GLB body may be padded to four bytes; a data uri must hold the declared length. A file of its own can be longer.
+            let inside = if doc.buffers[i].uri is .Some(uri) { uri.starts_with("data:") } else { true }
+            if inside && bytes.len() > declared + 3u64 { fail .Bounds }
         }
     }
     for i: u64 in 0..doc.bufferViews.len() {

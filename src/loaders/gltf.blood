@@ -1,9 +1,7 @@
 // GLTFLoader and GLTFParser of r188 (examples/jsm/loaders/GLTFLoader.js). See ../core/LICENSE-three.
 // glTF 2.0 core, KHR_lights_punctual, KHR_texture_transform, KHR_mesh_quantization, the
-// KHR_materials_* and EXT_materials_bump material extensions, EXT_texture_webp, EXT_texture_avif and
-// EXT_mesh_gpu_instancing. The three codecs are hooks: KHR_draco_mesh_compression, KHR_texture_basisu
-// and the meshopt bufferViews call the decoder that PRD-004 part b registers (registerDracoDecoder,
-// registerKTX2Decoder, registerMeshoptDecoder below).
+// KHR_materials_* and EXT_materials_bump material extensions, EXT_texture_webp, EXT_texture_avif,
+// EXT_mesh_gpu_instancing, and with their loaders KHR_draco_mesh_compression, KHR_texture_basisu and meshopt.
 namespace three
 
 pub enum AssetError { InvalidGLB, Bounds, Unsupported, Stale, Message { message: str } }
@@ -84,7 +82,7 @@ pub struct GLTFOptions {
     pub requestHeader: std.json.Value = std.json.Value.Null
     pub manager: LoadingManager = LoadingManager {}
     pub ktx2Loader: Option<Loader> = .None
-    pub meshoptDecoder: Option<Loader> = .None
+    pub meshoptDecoder: Option<MeshoptModule> = .None
 }
 
 // One row of GLTFParser.associations: what a node, material or texture came from.
@@ -175,10 +173,15 @@ priv struct ModelLoad {
     url: str = ""
     resourcePath: str = ""
     onLoad: Option<fn(GLTF) -> ()> = .None
+    onError: Option<fn(str) -> ()> = .None
     manager: LoadingManager = LoadingManager {}
     loader: GLTFLoader = GLTFLoader {}
     request: u64 = 0
+    // A model that waits for its other files, and which of them this request brings.
+    parts: Option<std.web.Ref<ModelParts>> = .None
+    part: str = ""
 }
+priv struct ModelParts { decoded: Decoded = Decoded {}, files: Map<str, Vec<u8>> = Map.new(), left: u64 = 0, failed: bool = false }
 priv struct ModelAnswer { request: u64 = 0, gltf: Option<GLTF> = .None, error: str = "" }
 
 priv struct GLTFStore {
@@ -186,9 +189,6 @@ priv struct GLTFStore {
     freeParsers: Vec<u32> = []
     requests: u64 = 0
     answers: Vec<ModelAnswer> = []
-    dracoDecoder: Option<fn(GLTFParser, GLBPrimitive) -> Option<BufferGeometry>> = .None
-    ktx2Decoder: Option<fn(GLTFParser, u64, u64, Loader) -> Option<Texture>> = .None
-    meshoptDecoder: Option<fn(Vec<u8>, u64, u64, u32, u32) -> Option<Vec<u8>>> = .None
 }
 
 priv fn gltfStore() -> std.web.Ref<GLTFStore> {
@@ -197,22 +197,6 @@ priv fn gltfStore() -> std.web.Ref<GLTFStore> {
         std.web.store<std.web.Ref<GLTFStore>>(at, std.web.Ref.new(GLTFStore {}))
     }
     std.web.load<std.web.Ref<GLTFStore>>(at)
-}
-
-// ---------- hooks for PRD-004 part b ----------
-
-// KHR_draco_mesh_compression: gets the parser and the primitive, returns the decoded geometry or .None.
-pub fn registerDracoDecoder(decoder: fn(GLTFParser, GLBPrimitive) -> Option<BufferGeometry>) {
-    gltfStore().edit { s => s.dracoDecoder = .Some(decoder) }
-}
-// KHR_texture_basisu: gets the parser, the texture index and the image index, returns the texture or .None.
-pub fn registerKTX2Decoder(decoder: fn(GLTFParser, u64, u64, Loader) -> Option<Texture>) {
-    gltfStore().edit { s => s.ktx2Decoder = .Some(decoder) }
-}
-// EXT_meshopt_compression and KHR_meshopt_compression: gets the source bytes, count, stride, mode and
-// filter names, returns the decoded bytes or .None.
-pub fn registerMeshoptDecoder(decoder: fn(Vec<u8>, u64, u64, u32, u32) -> Option<Vec<u8>>) {
-    gltfStore().edit { s => s.meshoptDecoder = .Some(decoder) }
 }
 
 // ---------- state ----------
@@ -245,6 +229,7 @@ priv struct ParserState {
     plugins: Vec<GLTFLoaderPlugin> = []
     dracoLoader: Option<Loader> = .None
     buffers: Vec<Option<Vec<u8>>> = []
+    files: Map<str, Vec<u8>> = Map.new()
     views: Vec<Option<Vec<u8>>> = []
     binary: Vec<u8> = []
     associations: Vec<Association> = []
@@ -578,7 +563,7 @@ pub struct GLTFLoader {
     priv cacheName: str = "default"
     priv dracoInstance: Option<Loader> = .None
     priv ktx2Instance: Option<Loader> = .None
-    priv meshoptInstance: Option<Loader> = .None
+    priv meshoptInstance: Option<MeshoptModule> = .None
     priv pluginList: Vec<GLTFLoaderPlugin> = []
 }
 
@@ -614,8 +599,8 @@ pub fn GLTFLoader.setKTX2Loader(mut loader: GLTFLoader, ktx2Loader: Option<Loade
     loader.ktx2Instance = ktx2Loader
     loader.clone()
 }
-pub fn GLTFLoader.meshoptDecoder(loader: GLTFLoader) -> Option<Loader> { loader.meshoptInstance }
-pub fn GLTFLoader.setMeshoptDecoder(mut loader: GLTFLoader, meshoptDecoder: Option<Loader>) -> GLTFLoader {
+pub fn GLTFLoader.meshoptDecoder(loader: GLTFLoader) -> Option<MeshoptModule> { loader.meshoptInstance }
+pub fn GLTFLoader.setMeshoptDecoder(mut loader: GLTFLoader, meshoptDecoder: Option<MeshoptModule>) -> GLTFLoader {
     loader.meshoptInstance = meshoptDecoder
     loader.clone()
 }
@@ -655,20 +640,66 @@ pub fn GLTFRequest.error(request: GLTFRequest) -> str {
         ""
     }
 }
+// The buffers and KTX2 pictures of a model that are files of their own. Other pictures come after the model, as in r188.
+priv fn outsideFiles(doc: GLB) -> Vec<str> {
+    let out: Vec<str> = []
+    for buffer in doc.buffers { if buffer.uri is .Some(uri) { if !uri.starts_with("data:") && !out.contains(uri) { out.push(uri.clone()) } } }
+    for image in doc.images { if image.uri is .Some(uri) { if uri.ends_with(".ktx2") && !out.contains(uri) { out.push(uri.clone()) } } }
+    out
+}
 priv fn modelArrived(req: LoadRequest, bytes: [u8]) {
     let load = req.model ?? return
-    let made = try parseDocument(load.loader.clone(), bytes, load.resourcePath)
+    let read = try decodeGLB(bytes)
+    match move read {
+        .Err(error) => modelFailed(load, assetErrorText(error))
+        .Ok(decoded) => {
+            let names = outsideFiles(decoded.json)
+            if names.len() == 0 { finishModel(load, decoded, Map.new()); return }
+            let parts = std.web.Ref.new(ModelParts { decoded: decoded.clone(), left: names.len() })
+            for name in names {
+                let model = load.clone()
+                model.parts = .Some(parts)
+                model.part = name.clone()
+                let from = newLoader(LOADER_GLTF, .Some(load.manager))
+                let _ = from.setCrossOrigin(load.loader.crossOrigin())
+                let _ = from.setWithCredentials(load.loader.withCredentials())
+                let _ = from.setRequestHeader(load.loader.requestHeader())
+                requestFile(from, LoaderUtils.resolveURL(name, load.resourcePath), LoadRequest { model: .Some(move model), bytesLoad: .Some(partArrived) })
+            }
+        }
+    }
+}
+priv fn partArrived(req: LoadRequest, bytes: [u8]) {
+    let load = req.model ?? return
+    let parts = load.parts ?? return
+    let ready = parts.edit { p =>
+        let copy: Vec<u8> = Vec.with_capacity(bytes.len())
+        copy.push_bytes(bytes)
+        p.files.insert(load.part.clone(), copy)
+        p.left -= 1
+        p.left == 0 && !p.failed
+    }
+    if ready { finishModel(load, parts.edit { p => p.decoded.clone() }, parts.edit { p => p.files.clone() }) }
+}
+priv fn finishModel(load: ModelLoad, decoded: Decoded, files: Map<str, Vec<u8>>) {
+    let made = try parseDocument(load.loader.clone(), decoded, load.resourcePath, files)
     if made is .Ok(gltf) {
         if load.request != 0 { gltfStore().edit { s => s.answers.push(ModelAnswer { request: load.request, gltf: .Some(gltf.clone()) }) } }
         else if load.onLoad is .Some(done) { done(gltf) }
         load.manager.itemEnd(load.url)
-    } else if made is .Err(error) {
-        let text = assetErrorText(error)
-        if req.onError is .Some(report) { report(text) }
-        modelFailed(load, text)
-    }
+    } else if made is .Err(error) { modelFailed(load, assetErrorText(error)) }
 }
 priv fn modelFailed(load: ModelLoad, text: str) {
+    // One failed file ends the model, and the app hears it one time.
+    if load.parts is .Some(parts) {
+        let before = parts.edit { p =>
+            let was = p.failed
+            p.failed = true
+            was
+        }
+        if before { return }
+    }
+    if load.onError is .Some(report) { report(text) }
     if load.request != 0 { gltfStore().edit { s => s.answers.push(ModelAnswer { request: load.request, error: text.clone() }) } }
     load.manager.itemError(load.url)
     load.manager.itemEnd(load.url)
@@ -703,18 +734,18 @@ priv fn openModel(loader: GLTFLoader, url: str, onLoad: Option<fn(GLTF) -> ()>, 
     let _ = reqLoader.setRequestHeader(loader.requestHeader())
     let _ = reqLoader.setPriority(loader.priority())
     let _ = reqLoader.setCache(loader.cache())
-    let model = ModelLoad { url: url.clone(), resourcePath: resourcePath.clone(), onLoad, manager, loader: loader.clone(), request }
-    requestFile(reqLoader, url, LoadRequest { onProgress, onError, model: .Some(move model), bytesLoad: .Some(modelArrived) })
+    let model = ModelLoad { url: url.clone(), resourcePath: resourcePath.clone(), onLoad, onError, manager, loader: loader.clone(), request }
+    requestFile(reqLoader, url, LoadRequest { onProgress, model: .Some(move model), bytesLoad: .Some(modelArrived) })
 }
 
 // Blood has no promises. parseAsync returns the GLTF now; the pictures of its textures arrive later,
 // through the host's assets module, as for the TextureLoader of this engine.
 pub fn GLTFLoader.parseAsync(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails { AssetError } {
-    parseDocument(loader, data, path)?
+    parseDocument(loader, decodeGLB(data)?, path, Map.new())?
 }
 
 pub fn GLTFLoader.parse(loader: GLTFLoader, data: [u8], path: str, onLoad: fn(GLTF) -> (), onError: Option<fn(str) -> ()> = .None) {
-    let made = try parseDocument(loader, data, path)
+    let made = try GLTFLoader.parseAsync(loader, data, path)
     if made is .Ok(gltf) { onLoad(gltf) }
     else if made is .Err(error) { if onError is .Some(report) { report(assetErrorText(error)) } }
 }
@@ -782,8 +813,8 @@ priv fn pluginByName(parser: GLTFParser, name: str) -> Option<GLTFLoaderPlugin> 
     .None
 }
 
-priv fn parseDocument(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails { AssetError } {
-    let decoded = decodeGLB(data)?
+// files: what outsideFiles names.
+priv fn parseDocument(loader: GLTFLoader, decoded: Decoded, path: str, files: Map<str, Vec<u8>>) -> GLTF fails { AssetError } {
     let hasBinary = decoded.hasBinary
     let doc = decoded.json.clone()
     if doc.asset.version.len == 0 || std.text.byte(doc.asset.version, 0) < 50u8 {
@@ -799,9 +830,10 @@ priv fn parseDocument(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails {
     for i: u64 in 0..doc.buffers.len() {
         if i == 0u64 && hasBinary { continue }
         let def = doc.buffers[i]
-        let bytes: Option<Vec<u8>> = if def.uri is .Some(uri) { dataURIBytes(uri) } else { .None }
+        let bytes: Option<Vec<u8>> = if def.uri is .Some(uri) { if uri.starts_with("data:") { dataURIBytes(uri) } else { files.get_cloned_str(uri) } } else { .None }
         buffers.push(bytes)
     }
+    decodeMeshoptViews(doc, mut buffers, loader.meshoptDecoder())?
     validateDocument(doc, buffers)?
     let options = GLTFOptions {
         path: if path.len != 0 { path.clone() } else if loader.resourcePath().len != 0 { loader.resourcePath() } else { "" }
@@ -814,7 +846,7 @@ priv fn parseDocument(loader: GLTFLoader, data: [u8], path: str) -> GLTF fails {
         ktx2Loader: loader.ktx2Loader()
         meshoptDecoder: loader.meshoptDecoder()
     }
-    let parser = newParser(move ParserState { json: doc.clone(), options: options.clone(), buffers })
+    let parser = newParser(move ParserState { json: doc.clone(), options: options.clone(), buffers, files: files.clone() })
     setupParserLoaders(parser)
     if hasBinary { addParserExtension(parser, "KHR_binary_glTF") }
     let _ = parser.fileLoader().setRequestHeader(loader.requestHeader())
@@ -1681,6 +1713,19 @@ priv fn imageLabel(sourceIndex: u64) -> str {
     label
 }
 
+// A KTX2 picture. Its bytes are in the model or came before it.
+priv fn basisTexture(parser: GLTFParser, image: GLBImage, loader: Loader) -> Texture fails { AssetError } {
+    let bytes: Vec<u8> = if image.bufferView is .Some(view) { depBufferView(parser, view)? } else {
+        let uri = image.uri.clone() ?? fail gltfMessage("THREE.GLTFLoader: Image is missing URI and bufferView")
+        let found = if uri.starts_with("data:") { dataURIBytes(uri) } else { editParser(parser) { s => s.files.get_cloned_str(uri) } }
+        found ?? fail gltfMessage("THREE.GLTFLoader: Couldn't load texture ${uri}")
+    }
+    match try loader.decode(bytes.view_of()) {
+        .Ok(texture) => texture,
+        .Err(.Failed { message }) => fail gltfMessage(message),
+    }
+}
+
 priv fn loadImageSourceIndex(parser: GLTFParser, sourceIndex: u64, loader: Loader) -> Texture fails { AssetError } {
     let doc = parser.json()
     if sourceIndex >= doc.images.len() { fail .Bounds }
@@ -1690,9 +1735,11 @@ priv fn loadImageSourceIndex(parser: GLTFParser, sourceIndex: u64, loader: Loade
     let sourceDef = doc.images[sourceIndex]
     let options = parser.options()
     let manager = options.manager
-    let texture = Texture.new()
+    let basis = loader.isKTX2Loader()
+    let texture = if basis { basisTexture(parser, sourceDef, loader)? } else { Texture.new() }
     let generation = nextGeneration(texture)
-    if sourceDef.bufferView is .Some(viewIndex) {
+    if basis {
+    } else if sourceDef.bufferView is .Some(viewIndex) {
         let bytes = depBufferView(parser, viewIndex)?
         requestEmbeddedImage(texture, generation, bytes.view_of(), manager, imageLabel(sourceIndex))
     } else if sourceDef.uri is .Some(uri) {
@@ -1756,7 +1803,7 @@ priv fn loadTextureImageIndex(parser: GLTFParser, textureIndex: u64, sourceIndex
     texture.setMinFilter(gltfFilter(minFilter, LinearMipmapLinearFilter))
     texture.setWrapS(gltfWrap(wrapS, RepeatWrapping))
     texture.setWrapT(gltfWrap(wrapT, RepeatWrapping))
-    texture.setGenerateMipmaps(texture.minFilter() != NearestFilter && texture.minFilter() != LinearFilter)
+    texture.setGenerateMipmaps(getSlot(texture).flags & F_COMPRESSED == 0 && texture.minFilter() != NearestFilter && texture.minFilter() != LinearFilter)
     assocPutTexture(parser, texture, GLTFReference { textures: .Some(textureIndex) })
     cachePut(parser, key, Cached.Texture { texture })
     texture
@@ -1788,13 +1835,7 @@ priv fn loadTextureIndex(parser: GLTFParser, textureIndex: u64) -> Texture fails
                 if required { fail gltfMessage("THREE.GLTFLoader: setKTX2Loader must be called before loading KTX2 textures") }
             } else {
                 let ktx2 = options.ktx2Loader ?? fail gltfMessage("THREE.GLTFLoader: setKTX2Loader must be called before loading KTX2 textures")
-                let hooks = gltfStore().edit { s => s.ktx2Decoder.clone() }
-                if hooks is .Some(decode) {
-                    let got: Option<Texture> = decode(parser, textureIndex, source, ktx2)
-                    if got is .Some(texture) { return texture }
-                    fail gltfMessage("THREE.GLTFLoader: KTX2 decode failed")
-                }
-                fail gltfMessage("THREE.GLTFLoader: No KTX2 decoder registered")
+                return loadTextureImageIndex(parser, textureIndex, source, ktx2)?
             }
         }
     }
@@ -2395,15 +2436,34 @@ priv fn addPrimitiveAttributes(parser: GLTFParser, geometry: BufferGeometry, pri
     geometry
 }
 
-priv fn callDracoHook(parser: GLTFParser, primitive: GLBPrimitive) -> Option<BufferGeometry> {
-    let hooks: Option<fn(GLTFParser, GLBPrimitive) -> Option<BufferGeometry>> = gltfStore().edit { s => s.dracoDecoder.clone() }
-    if hooks is .Some(decode) {
-        let decoded: Option<BufferGeometry> = decode(parser, primitive)
-        return decoded
+// r188 GLTFDracoMeshCompressionExtension.decodePrimitive.
+priv fn decodeDracoPrimitive(parser: GLTFParser, primitive: GLBPrimitive, loader: Loader) -> BufferGeometry fails { AssetError } {
+    let doc = parser.json()
+    let ext = jSub(primitive.extensions, EXT_KHR_DRACO) ?? fail .InvalidGLB
+    let ids = jSub(.Some(ext.clone()), "attributes") ?? fail .InvalidGLB
+    let bytes = depBufferView(parser, jU64(.Some(ext.clone()), "bufferView") ?? fail .InvalidGLB)?
+    let wanted: Vec<DRACOAttribute> = []
+    let normalized: Vec<bool> = []
+    for name in primitive.attributes.keys() {
+        let accessorIndex = primitive.attributes.get_cloned_str(name) ?? continue
+        let id = jU64(.Some(ids.clone()), name)
+        if id is .None { continue }
+        if accessorIndex >= doc.accessors.len() { fail .Bounds }
+        let accessor = doc.accessors[accessorIndex].clone()
+        wanted.push(DRACOAttribute { name: attributeName(name), id, componentType: accessor.componentType.to_u32() })
+        normalized.push(accessor.normalized)
     }
-    .None
+    let made = try loader.decodeDracoFile(bytes.view_of(), wanted.clone(), true, LinearSRGBColorSpace)
+    match made {
+        .Err(.Failed { message }) => fail gltfMessage(message)
+        .Ok(geometry) => {
+            for i: u64 in 0..wanted.len() {
+                if geometry.getAttribute(wanted[i].name) is .Some(attribute) { attribute.setNormalized(normalized[i]) }
+            }
+            geometry
+        }
+    }
 }
-
 
 // r188 GLTFParser.loadGeometries: one BufferGeometry per primitive, shared through the primitive key.
 pub fn GLTFParser.loadGeometries(parser: GLTFParser, primitives: Vec<GLBPrimitive>) -> Vec<BufferGeometry> fails { AssetError } {
@@ -2422,9 +2482,8 @@ pub fn GLTFParser.loadGeometries(parser: GLTFParser, primitives: Vec<GLBPrimitiv
         let dracoExt = jSub(primitive.extensions.clone(), EXT_KHR_DRACO)
         let geometry = if dracoExt is .Some(_) {
             let dracoLoader = editParser(parser) { s => s.dracoLoader.clone() }
-            if dracoLoader is .None { fail gltfMessage("THREE.GLTFLoader: No DRACOLoader instance provided.") }
-            let decodedGeometry: BufferGeometry = callDracoHook(parser, primitive.clone()) ?? fail gltfMessage("THREE.GLTFLoader: DRACO decode failed")
-            addPrimitiveAttributes(parser, decodedGeometry, primitive)?
+            let draco = dracoLoader ?? fail gltfMessage("THREE.GLTFLoader: No DRACOLoader instance provided.")
+            addPrimitiveAttributes(parser, decodeDracoPrimitive(parser, primitive, draco)?, primitive)?
         } else {
             let fresh = BufferGeometry.new()
             addPrimitiveAttributes(parser, fresh, primitive)?
@@ -3113,42 +3172,39 @@ fn gltfTextureExtension(parser: GLTFParser, textureIndex: u64) -> Option<Texture
     .None
 }
 
-// EXT_meshopt_compression and KHR_meshopt_compression loadBufferView.
-fn gltfMeshoptBufferView(parser: GLTFParser, index: u64) -> Option<Vec<u8>> {
-    let doc = GLTFParser.json(parser)
-    if index >= doc.bufferViews.len() { return .None }
-    let def = doc.bufferViews[index]
-    let extensionName = if jSub(def.extensions, EXT_MESHOPT_COMPRESSION) is .Some(_) { EXT_MESHOPT_COMPRESSION }
-        else if jSub(def.extensions, EXT_KHR_MESHOPT_COMPRESSION) is .Some(_) { EXT_KHR_MESHOPT_COMPRESSION }
-        else { return .None }
-    let ext = jSub(def.extensions, extensionName) ?? return .None
-    let options = GLTFParser.options(parser)
-    if options.meshoptDecoder is .None {
-        let required = false
-        for i: u64 in 0..doc.extensionsRequired.len() { if doc.extensionsRequired[i] == extensionName { required = true } }
-        if required { return .None }
-        return .None
+// EXT_meshopt_compression and KHR_meshopt_compression: decodes each compressed bufferView into the place that its uncompressed
+// data has in the buffer. It runs before the checks, so they see the real values. Without a decoder the fallback data stays.
+fn decodeMeshoptViews(doc: GLB, mut buffers: Vec<Option<Vec<u8>>>, decoder: Option<MeshoptModule>) fails { AssetError } {
+    // The buffers that get decoded data.
+    let filled: Vec<Vec<u8>> = []
+    for _ in buffers { filled.push([]) }
+    for def in doc.bufferViews {
+        let ext = jSub(def.extensions, EXT_MESHOPT_COMPRESSION) ?? jSub(def.extensions, EXT_KHR_MESHOPT_COMPRESSION) ?? continue
+        let module = decoder ?? {
+            if !doc.extensionsRequired.contains(EXT_MESHOPT_COMPRESSION) && !doc.extensionsRequired.contains(EXT_KHR_MESHOPT_COMPRESSION) { return }
+            fail gltfMessage("THREE.GLTFLoader: setMeshoptDecoder must be called before loading compressed files")
+        }
+        let from = jU64(.Some(ext.clone()), "buffer") ?? 0u64
+        let byteOffset = jU64(.Some(ext.clone()), "byteOffset") ?? 0u64
+        let byteLength = jU64(.Some(ext.clone()), "byteLength") ?? 0u64
+        let count = jU64(.Some(ext.clone()), "count") ?? 0u64
+        let stride = jU64(.Some(ext.clone()), "byteStride") ?? 0u64
+        let at = def.byteOffset ?? 0u64
+        if from >= buffers.len() || def.buffer >= buffers.len() || stride == 0 || stride > 256 || count > MAX_COUNT { fail .Bounds }
+        let size = count * stride
+        let whole = doc.buffers[def.buffer].byteLength
+        if size > def.byteLength || whole > MAX_ACCESSOR_BYTES || at > whole || size > whole - at { fail .Bounds }
+        let source = buffers[from].clone() ?? fail .Bounds
+        if byteOffset > source.len() || byteLength > source.len() - byteOffset { fail .Bounds }
+        let out: Vec<u8> = Vec.filled(size, 0u8)
+        let done = try module.decodeGltfBuffer(mut out, count, stride, source[byteOffset..byteOffset + byteLength],
+            gltfStrField(.Some(ext.clone()), "mode") ?? "", gltfStrField(.Some(ext.clone()), "filter") ?? "NONE")
+        if done is .Err(.Failed { message }) { fail gltfMessage(message) }
+        if filled[def.buffer].len() == 0 { filled[def.buffer] = buffers[def.buffer].clone() ?? Vec.filled(whole, 0u8) }
+        if at + size > filled[def.buffer].len() { fail .Bounds }
+        for i: u64 in 0..size { filled[def.buffer][at + i] = out[i] }
     }
-    let bufferIndex = jU64(.Some(ext.clone()), "buffer") ?? return .None
-    let buffer = try { depBuffer(parser, bufferIndex)? } catch { _ => return .None }
-    let byteOffset = jU64(.Some(ext.clone()), "byteOffset") ?? 0u64
-    let byteLength = jU64(.Some(ext.clone()), "byteLength") ?? 0u64
-    if byteOffset + byteLength > buffer.len() { return .None }
-    let source: Vec<u8> = Vec.with_capacity(byteLength)
-    source.push_bytes(buffer[byteOffset..byteOffset + byteLength])
-    let count = jU64(.Some(ext.clone()), "count") ?? 0u64
-    let stride = jU64(.Some(ext.clone()), "byteStride") ?? 0u64
-    let modeText = gltfStrField(.Some(ext.clone()), "mode") ?? "ATTRIBUTES"
-    let filterText = gltfStrField(.Some(ext.clone()), "filter") ?? "NONE"
-    // 0 ATTRIBUTES, 1 TRIANGLES, 2 INDICES; 0 NONE, 1 OCTAHEDRAL, 2 QUATERNION, 3 EXPONENTIAL
-    let mode: u32 = if modeText == "TRIANGLES" { 1u32 } else if modeText == "INDICES" { 2u32 } else { 0u32 }
-    let filter: u32 = if filterText == "OCTAHEDRAL" { 1u32 } else if filterText == "QUATERNION" { 2u32 } else if filterText == "EXPONENTIAL" { 3u32 } else { 0u32 }
-    let hooks = gltfStore().edit { s => s.meshoptDecoder.clone() }
-    if hooks is .Some(decode) {
-        let got: Option<Vec<u8>> = decode(source.clone(), count, stride, mode, filter)
-        if got is .Some(bytes) { let out: Vec<u8> = bytes.clone(); return .Some(out) }
-    }
-    .None
+    for i: u64 in 0..filled.len() { if filled[i].len() != 0 { buffers[i] = .Some(filled[i].clone()) } }
 }
 
 // ===END===

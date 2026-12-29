@@ -1,0 +1,65 @@
+// r188 examples/webgpu_loader_gltf_diffuse_roughness.html
+namespace loader_gltf_diffuse_roughness
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, model: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+
+    let scene = three.Scene.new()
+    scene.backgroundBlurriness = 0.5
+
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+    let envMap = pmremGenerator.fromScene(mut renderer, three.RoomEnvironment.new(), 0.04).texture
+    scene.background = envMap
+    scene.environment = envMap
+
+    let camera = three.PerspectiveCamera.new(35, width / height, 0.1, 100)
+    camera.position.set(0, 0, 10)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+
+    let model = three.GLTFLoader.new()
+        .setPath("models/gltf/")
+        .loadAsync("DiffuseRoughnessParameterSweep.glb")
+
+    App { camera, scene, renderer, controls, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+// The draft sample asset currently uses clockwise triangle winding.
+fn turn(object: three.Object3D, mut geometries: Vec<three.BufferGeometry>) {
+    if object.isMesh && !geometries.contains(object.geometry) {
+        let geometry = object.geometry
+        if geometry.index is .Some(index) {
+            for triangle: u64 in 0..(index.count / 3.0).to_u64() {
+                let i = triangle.to_f64() * 3.0
+                let second = index.getX(i + 1)
+                index.setX(i + 1, index.getX(i + 2))
+                index.setX(i + 2, second)
+            }
+            index.needsUpdate = true
+        }
+        geometries.push(geometry)
+    }
+    for child in object.children { turn(child, mut geometries) }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let geometries: Vec<three.BufferGeometry> = []
+        turn(gltf.scene, mut geometries)
+        app.scene.add(gltf.scene)
+    }
+    app.controls.update()
+    app.renderer.render(app.scene, app.camera)
+}

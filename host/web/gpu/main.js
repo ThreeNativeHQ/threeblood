@@ -65,7 +65,7 @@ async function startThreads() {
   await openDevice()
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
   const memory = { buffer: undefined }
-  const push = (kind, payload) => worker.postMessage({ type: 'record', kind, payload: [...payload] })
+  const push = (kind, payload, bytes) => worker.postMessage({ type: 'record', kind, payload: [...payload], bytes }, bytes ? [bytes.buffer] : [])
   const loader = assets(push, memory, device)
   const exec = executor(device, canvas, memory, push, show, (id, ticket, data) => worker.postMessage({ type: 'read', ticket, data }), loader.request)
   device.onuncapturederror = event => exec.fault(event.error)
