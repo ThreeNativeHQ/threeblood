@@ -2,6 +2,8 @@
 import { named } from './trap.js'
 
 const capacity = 1 << 18
+// The bytes of files and pictures that go into one frame.
+const FILES = 1 << 26
 const INPUT_MARK = 0x4e494254 // src/gpu/stream.blood
 
 // The files of the stress scene: a count, then the length and the bytes of each file, in steps of 4 bytes.
@@ -68,23 +70,38 @@ export async function open(width, height, close, time, features = 0) {
   }
   return {
     memory: wasm.memory, stress,
-    push(kind, payload) { records.push(Uint32Array.of(kind, payload.length + 2, ...payload)) },
+    // bytes: a file or a picture of src/loaders/image.blood. The record gets its address.
+    push(kind, payload, bytes) { records.push({ words: Uint32Array.of(kind, payload.length + (bytes ? 4 : 2), ...payload), bytes }) },
     resize(width, height) { wasm.resize(app, width, height) },
     // Runs the app and returns the frame header. The output buffer carries the input into the frame call, so a frame
     // stays one host call.
     frame(time) {
+      const given = []
       if (records.length) {
-        const input = views()
-        let at = 2, sent = 0
-        for (; sent < records.length && at + records[sent].length <= capacity; sent++) {
-          input.set(records[sent], at)
-          at += records[sent].length
+        let at = 2, sent = 0, size = 0
+        for (; sent < records.length; sent++) {
+          const { words, bytes } = records[sent]
+          size += bytes?.length ?? 0
+          if (at + words[1] > capacity || given.length && size > FILES) break
+          let pointer = 0
+          if (bytes?.length) {
+            pointer = wasm.blood_alloc(bytes.length, 16) >>> 0
+            if (!pointer) throw Error('File allocation failed')
+            new Uint8Array(wasm.memory.buffer).set(bytes, pointer)
+            given.push([pointer, bytes.length])
+          }
+          const input = views()
+          input.set(words, at)
+          if (bytes) input.set([pointer, 0], at + words.length)
+          at += words[1]
         }
+        const input = views()
         input[0] = INPUT_MARK
         input[1] = at
         records = records.slice(sent)
       }
       const count = wasm.frame(app, time, output, capacity)
+      for (const [pointer, length] of given) wasm.blood_free(pointer, length)
       const header = views().subarray(0, count)
       if (count !== 16 || header[0] !== 4) throw Error('Invalid frame')
       return header
