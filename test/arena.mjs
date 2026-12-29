@@ -404,7 +404,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
   const launch = () => chromium.launch({ args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan'] })
 
   const near = (got, want, tol = 8) => got.every((v, i) => Math.abs(v - want[i]) <= tol)
-  const expectColor = (label, got, want, tol) =>
+  const expectColor = (label, got, want, tol = 8) =>
     assert(near(got, want, tol), `${label}: (${got}) is not (${want}) within ${tol}`)
 
   if (BENCH) {
@@ -786,8 +786,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
           expectColor('native ' + label + ' hero bar', got[3], COLORS[bar])
         }
         // Hero drawn once the Warden asset is loaded: the torso covers the tan floor at (640, 430).
-        await waitFor(got => Math.abs(got[4][0] - 147) + Math.abs(got[4][1] - 119) + Math.abs(got[4][2] - 90) > 40, 'hero loaded', 15000)
-        const boot = probe()
+        const boot = await waitFor(got => near(got[0], COLORS.play) && near(got[4], [112, 69, 88], 25), 'hero loaded', 15000)
         expectHud('spawn', boot, { banner: 'play', pip0: 'pipOff', bar: 'teal' })
         scripted.push('native spawn')
         execFileSync('xdotool', ['keydown', 'w', 'keydown', 'space'], { env, stdio: 'ignore', timeout: 5000 })
