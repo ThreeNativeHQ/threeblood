@@ -1,0 +1,100 @@
+// r188 examples/webgpu_volume_perlin.html
+namespace volume_perlin
+pub fn root() {}
+
+const REFINEMENT_STEPS: u64 = 4
+pub struct App { camera: three.Object3D, renderer: three.WebGPURenderer, scene: three.Object3D, mesh: three.Object3D }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1)
+    renderer.setSize(width, height)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.set(0, 0, 2)
+    let _controls = three.OrbitControls.new(camera, renderer.domElement)
+
+    // Texture
+    let size: u32 = 128
+    let data = Vec.with_capacity<u8>((size * size * size).to_u64())
+    let perlin = three.ImprovedNoise.new()
+    let vector = three.Vector3.new()
+    for z in 0..size {
+        for y in 0..size {
+            for x in 0..size {
+                vector.set(x.to_f64(), y.to_f64(), z.to_f64()).divideScalar(size.to_f64())
+                let d = perlin.noise(vector.x * 6.5, vector.y * 6.5, vector.z * 6.5)
+                data.push((d * 128 + 128).to_i32().to_u8())
+            }
+        }
+    }
+
+    let texture = three.Data3DTexture.new(data.view_of(), size, size, size)
+    texture.format = three.RedFormat
+    texture.minFilter = three.LinearFilter
+    texture.magFilter = three.LinearFilter
+    texture.unpackAlignment = 1
+    texture.needsUpdate = true
+
+    // Shader
+    let opaqueRaymarchingTexture = tsl.Fn({ args =>
+        let texture = args[0]
+        let steps = args[1]
+        let threshold = args[2]
+        let refine = args[3]
+        let finalColor = tsl.vec4(0).toVar()
+        let positionPrev = tsl.vec3(0).toVar()
+        let hasPrev = tsl.bool(false).toVar()
+
+        tsl.RaymarchingBox(steps) { positionRay, _stepSize =>
+            let mapValue = texture.sample(positionRay.add(0.5)).r.toVar()
+            tsl.If(mapValue.greaterThan(threshold)) {
+                let surfacePos = positionRay.toVar()
+                tsl.If(refine.and(hasPrev)) {
+                    // The surface lies between the previous sample (below the threshold)
+                    // and the current one (above it). Bisect that interval to localize
+                    // the crossing precisely.
+                    let p0 = positionPrev.toVar()
+                    let p1 = positionRay.toVar()
+                    tsl.Loop(REFINEMENT_STEPS) { _ =>
+                        let pm = p0.add(p1).mul(0.5).toConst()
+                        let dm = texture.sample(pm.add(0.5)).r.toConst()
+                        let isGreater = dm.greaterThan(threshold)
+                        p1.assign(tsl.select(isGreater, pm, p1).uniformFlow())
+                        p0.assign(tsl.select(isGreater, p0, pm).uniformFlow())
+                    }
+                    surfacePos.assign(p1)
+                }
+                let p = tsl.vec3(surfacePos).add(0.5)
+                finalColor.rgb.assign(texture.normal(p).mul(0.5).add(surfacePos.mul(1.5).add(0.25)))
+                finalColor.a.assign(1)
+                tsl.Break()
+            }
+            positionPrev.assign(positionRay)
+            hasPrev.assign(true)
+        }
+        finalColor
+    })
+
+    let threshold = tsl.uniform(0.6)
+    let steps = tsl.uniform(200)
+    let refine = tsl.uniform(true)
+    let material = three.NodeMaterial.new()
+    material.colorNode = opaqueRaymarchingTexture.call(tsl.texture3D(texture, null, 0), steps, threshold, refine)
+    material.side = three.BackSide
+    material.transparent = true
+    let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), material)
+    scene.add(mesh)
+    App { camera, renderer, scene, mesh }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}
