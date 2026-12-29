@@ -1,0 +1,125 @@
+// r188 examples/webgpu_multisampled_renderbuffers.html
+namespace multisampled_renderbuffers
+pub fn root() {}
+
+// The start values of the GUI.
+const PARAMS_ANIMATED: bool = true
+const PARAMS_MULTISAMPLING: bool = true
+
+const dpr: f64 = 1.0
+
+const count: u32 = 50
+const fullRadius: f64 = 20.0 // Radius of the sphere
+const halfRadius: f64 = 10.0 // Radius of the sphere
+
+pub struct App {
+    camera: three.Object3D
+    scene: three.Object3D
+    renderer: three.WebGPURenderer
+    renderTarget: three.RenderTarget
+    quadMesh: three.Object3D
+    box: three.Object3D
+    box2: three.Object3D
+}
+
+priv fn sphericalPositions() -> Vec<three.Vector3> {
+    let positions: Vec<three.Vector3> = Vec.new()
+    for i: u32 in 0..count {
+        let radius = if i % 2 == 0 { fullRadius } else { halfRadius }
+
+        let phi = std.f64.acos(2.0 * three.MathUtils.randFloat(0.0, 1.0) - 1.0) - std.f64.PI / 2.0 // phi: latitude, range -π/2 to π/2
+        let theta = 2.0 * std.f64.PI * three.MathUtils.randFloat(0.0, 1.0) // theta: longitude, range 0 to 2π
+
+        positions.push(three.Vector3.new(
+            radius * std.f64.cos(phi) * std.f64.cos(theta), // x
+            radius * std.f64.sin(phi), // y
+            radius * std.f64.cos(phi) * std.f64.sin(theta) // z
+        ))
+    }
+    positions
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let positions = sphericalPositions()
+    let mat4 = three.Matrix4.new()
+
+    let camera = three.PerspectiveCamera.new(70.0, width / height, 0.1, 50.0)
+    camera.position.z = 3.0
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x111111)
+
+    // textured mesh
+
+    let geometryBox = three.BoxGeometry.new(7.0, 7.0, 7.0, 12.0, 12.0, 12.0)
+    let materialBox = three.MeshBasicNodeMaterial.new()
+    let materialBoxInner = three.MeshBasicNodeMaterial.new(.{ color: 0xff0000 })
+
+    materialBox.wireframe = true
+
+    //
+
+    let box = three.InstancedMesh.new(geometryBox, materialBox, count)
+    let box2 = three.InstancedMesh.new(geometryBox, materialBoxInner, count)
+
+    for i: u32 in 0..count {
+        let _ = box.setMatrixAt(i, mat4.identity().setPosition(positions[i.to_u64()]))
+        let _ = box2.setMatrixAt(i, mat4.multiplyScalar(0.996).setPosition(positions[i.to_u64()]))
+    }
+
+    scene.add(box)
+    scene.add(box2)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let renderTarget = three.RenderTarget.new((width * dpr).to_u32(), (height * dpr).to_u32(), three.RenderTargetOptions {
+        samples: if PARAMS_MULTISAMPLING { 4u32 } else { 1u32 },
+        depthBuffer: true,
+    })
+
+    // FX
+
+    // modulate the final color based on the mouse position
+
+    let materialFX = three.MeshBasicNodeMaterial.new()
+    materialFX.colorNode = tsl.texture(renderTarget.texture()).rgb()
+
+    let quadMesh = three.QuadMesh.new(materialFX)
+    quadMesh.name = "MSAA / Display Buffers"
+
+    let app = App { camera, scene, renderer, renderTarget, quadMesh, box, box2 }
+    onWindowResize(mut app, width, height)
+    app
+}
+
+priv fn onWindowResize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+    app.renderTarget.setSize((width * dpr).to_u32(), (height * dpr).to_u32())
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    onWindowResize(mut app, width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if PARAMS_ANIMATED {
+        app.box.rotation.x += 0.001
+        app.box.rotation.y += 0.002
+        app.box2.rotation.x += 0.001
+        app.box2.rotation.y += 0.002
+    }
+
+    app.renderTarget.samples = if PARAMS_MULTISAMPLING { 4u32 } else { 1u32 }
+
+    app.renderer.setRenderTarget(app.renderTarget)
+    app.renderer.render(app.scene, app.camera)
+
+    app.renderer.setRenderTarget(null)
+    app.quadMesh.render(app.renderer)
+}
