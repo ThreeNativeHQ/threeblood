@@ -1,0 +1,127 @@
+// r188 examples/webgpu_postprocessing_ssaa.html
+namespace postprocessing_ssaa
+pub fn root() {}
+
+// The start values of the GUI.
+const PARAMS_SAMPLE_LEVEL: u32 = 3
+const PARAMS_CLEAR_COLOR: str = "black"
+const PARAMS_CLEAR_ALPHA: f64 = 1.0
+const PARAMS_VIEW_OFFSET_X: f64 = 0.0
+const PARAMS_AUTO_ROTATE: bool = true
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, mesh: three.Object3D, renderer: three.WebGPURenderer
+    renderPipeline: three.RenderPipeline, ssaaRenderPass: three.SSAAPassNode, timer: three.Timer
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    let timer = three.Timer.new()
+
+    let camera = three.PerspectiveCamera.new(65, width / height, 3, 10)
+    camera.position.z = 7
+    camera.setViewOffset(width, height, PARAMS_VIEW_OFFSET_X, 0, width, height)
+
+    let scene = three.Scene.new()
+
+    let group = three.Group.new()
+    scene.add(group)
+
+    let light = three.PointLight.new(0xefffef, 500)
+    light.position.z = 10
+    light.position.y = -10
+    light.position.x = -10
+    scene.add(light)
+
+    let light2 = three.PointLight.new(0xffefef, 500)
+    light2.position.z = 10
+    light2.position.x = -10
+    light2.position.y = 10
+    scene.add(light2)
+
+    let light3 = three.PointLight.new(0xefefff, 500)
+    light3.position.z = 10
+    light3.position.x = 10
+    light3.position.y = -10
+    scene.add(light3)
+
+    let light4 = three.AmbientLight.new(0xffffff, 0.2)
+    scene.add(light4)
+
+    let geometry = three.SphereGeometry.new(3, 48, 24)
+    let material = three.MeshStandardMaterial.new()
+
+    let mesh = three.InstancedMesh.new(geometry, material, 120)
+
+    let dummy = three.Mesh.new()
+    let color = three.Color.new()
+
+    for i: u32 in 0..mesh.count {
+        dummy.position.x = three.MathUtils.randFloat(0, 1) * 4 - 2
+        dummy.position.y = three.MathUtils.randFloat(0, 1) * 4 - 2
+        dummy.position.z = three.MathUtils.randFloat(0, 1) * 4 - 2
+        dummy.rotation.x = three.MathUtils.randFloat(0, 1)
+        dummy.rotation.y = three.MathUtils.randFloat(0, 1)
+        dummy.rotation.z = three.MathUtils.randFloat(0, 1)
+        dummy.scale.setScalar(three.MathUtils.randFloat(0, 1) * 0.2 + 0.05)
+
+        dummy.updateMatrix()
+
+        let _ = color.setHSL(three.MathUtils.randFloat(0, 1), 1.0, 0.3)
+
+        mesh.setMatrixAt(i, dummy.matrix)
+        mesh.setColorAt(i, color)
+    }
+
+    scene.add(mesh)
+
+    // postprocessing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    let ssaaRenderPass = tsl.ssaaPass(scene, camera)
+    let scenePassColor = ssaaRenderPass.getTextureNode()
+
+    renderPipeline.outputNode = scenePassColor
+
+    // GUI: sampleLevel 3 (Level 3: 8 Samples), clearColor 'black', clearAlpha 1, viewOffsetX 0, autoRotate on.
+
+    App { camera, scene, mesh, renderer, renderPipeline, ssaaRenderPass, timer }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.setViewOffset(width, height, PARAMS_VIEW_OFFSET_X, 0, width, height)
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.timer.update()
+
+    if PARAMS_AUTO_ROTATE {
+        let delta = app.timer.getDelta()
+
+        app.mesh.rotation.x += delta * 0.25
+        app.mesh.rotation.y += delta * 0.5
+    }
+
+    let newColor: u32 = if PARAMS_CLEAR_COLOR == "blue" { 0x0000ff } else if PARAMS_CLEAR_COLOR == "red" { 0xff0000 }
+        else if PARAMS_CLEAR_COLOR == "green" { 0x00ff00 } else if PARAMS_CLEAR_COLOR == "white" { 0xffffff }
+        else if PARAMS_CLEAR_COLOR == "black" { 0x000000 } else { 0x000000 }
+
+    app.renderer.setClearColor(newColor, PARAMS_CLEAR_ALPHA)
+
+    app.ssaaRenderPass.sampleLevel = PARAMS_SAMPLE_LEVEL
+
+    // r188: camera.view.offsetX = params.viewOffsetX. The view of a Blood camera is a copy of its fields, so the
+    // offset goes through the r188 method that sets it.
+    if app.camera.view() is .Some(view) {
+        app.camera.setViewOffset(view.fullWidth, view.fullHeight, PARAMS_VIEW_OFFSET_X, view.offsetY, view.width, view.height)
+    }
+
+    app.renderPipeline.render(mut app.renderer)
+}
