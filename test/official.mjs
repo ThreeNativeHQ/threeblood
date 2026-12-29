@@ -31,7 +31,7 @@ const STUBS = {
 
 // Runs before the scripts of a page. A frame of the page is one animation frame that takes a canvas texture.
 function control([start, step, seed, wanted]) {
-  let now = start, queue = [], id = 0, frames = 0, taken = null, last = null
+  let now = start, queue = [], id = 0, frames = 0, taken = null, last = null, work = null
   performance.now = () => now
   Date.now = () => now
   window.requestAnimationFrame = f => { queue.push([++id, f]); return id }
@@ -49,6 +49,7 @@ function control([start, step, seed, wanted]) {
   window.problems = []
   GPUQueue.prototype.submit = function (list) {
     submit.call(this, list)
+    work = this
     if (!taken) return
     // The texture of a canvas is gone after the task, so each submit of the frame makes the picture again.
     const copy = document.createElement('canvas')
@@ -84,6 +85,9 @@ function control([start, step, seed, wanted]) {
       for (const [, f] of list) f(now)
       // A Blood frame can wait for the GPU before it asks for the next one.
       while (!queue.length && !window.problems.length && new Date().getTime() < end) await new Promise(done => setTimeout(done, 1))
+      // The answers of the GPU to this frame, such as an occlusion query, arrive before the next one.
+      await work?.onSubmittedWorkDone()
+      await new Promise(done => setTimeout(done, 1))
       // A page without an animation loop (a single render) keeps showing its last picture in the frames after it.
       if (taken) { frames++; now += step }
       else if (last) { frames++; now += step; if (wanted.includes(frames) && !window.shots[frames]) window.shots[frames] = last }
