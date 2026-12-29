@@ -536,7 +536,7 @@ function shapeClip(clip) {
   const baseLight = new THREE.Light(0x102030, 0.4)
   baseLight.name = 'bare'
   scene.add(baseLight)
-  scene.add(new SunLight(), new LightProbeGrid())
+  scene.add(new LightProbeGrid())
 
   const ambient = new THREE.AmbientLight(0x101010, 0.5)
   ambient.name = 'amb'
@@ -764,6 +764,13 @@ function shapeClip(clip) {
 
   // Object3D.toJSON: a scene built the same way in Blood writes what r188 writes, and both
   // ObjectLoaders read it back to the same JSON.
+  // The add-on SunLight has no r188 loader case. Its shadow makes the generic fallback throw.
+  const sun = JSON.parse(JSON.stringify(new SunLight().toJSON()))
+  const bloodSun = bloodJson(decode(Number(e.sunJSON(OUTPUT, OUT_LEN))))
+  assert.deepEqual(normalizeUuids(bloodSun), normalizeUuids(sun))
+  assert.deepEqual(keyOrderPaths(bloodSun), keyOrderPaths(sun))
+  for (const input of [sun, bloodSun]) assert.throws(() => new THREE.ObjectLoader().parse(input), TypeError)
+
   const bloodToJSON = bloodJson(decode(Number(e.sceneJSON(OUTPUT, OUT_LEN))))
   assert.deepEqual(normalizeUuids(bloodToJSON), normalizeUuids(json), 'Object3D.toJSON scene')
   assert.deepEqual(keyOrderPaths(bloodToJSON), keyOrderPaths(json), 'Object3D.toJSON scene key order')
