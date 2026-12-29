@@ -193,25 +193,7 @@ renderer.setSize(WIDTH, HEIGHT)
 renderer.shadowMap.enabled = true
 document.body.append(renderer.domElement)
 
-let deviceQueue = null, taken = null, shot = null
-const requestDevice = GPUAdapter.prototype.requestDevice
-GPUAdapter.prototype.requestDevice = async function (...args) {
-  const device = await requestDevice.apply(this, args)
-  deviceQueue = device.queue
-  return device
-}
-const getCurrentTexture = GPUCanvasContext.prototype.getCurrentTexture
-GPUCanvasContext.prototype.getCurrentTexture = function () { taken = this.canvas; return getCurrentTexture.call(this) }
-const submit = GPUQueue.prototype.submit
-GPUQueue.prototype.submit = function (list) {
-  submit.call(this, list)
-  if (!taken) return
-  const copy = document.createElement('canvas')
-  copy.width = taken.width; copy.height = taken.height
-  const c = copy.getContext('2d', { willReadFrequently: true })
-  c.drawImage(taken, 0, 0)
-  shot = copy
-}
+let shot
 
 const gltf = await new GLTFLoader().loadAsync('/examples/arena/assets/warden.glb')
 const idleClip = THREE.AnimationClip.findByName(gltf.animations, 'Idle')
@@ -289,11 +271,12 @@ window.apply = async poses => {
   camera.lookAt(hx, CAMERA_LOOK, hz)
   await renderer.init()
   renderer.render(scene, camera)
-  await deviceQueue.onSubmittedWorkDone()
+  // Capture only fixed poses. Timed renderOnce calls must not read back the canvas.
+  shot = renderer.domElement.toDataURL('image/png')
+  await renderer.backend.device.queue.onSubmittedWorkDone()
 }
 
-window.shoot = () => shot ? shot.toDataURL('image/png') : ''
+window.shoot = () => shot
 window.renderOnce = () => { renderer.render(scene, camera) }
-window.probe = (x, y) => [...shot.getContext('2d').getImageData(x, y, 1, 1).data]
 window.ready = true
 </script>
