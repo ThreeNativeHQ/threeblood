@@ -67,6 +67,17 @@ fn Work.fun(w: Work, path: str) -> Option<Fun> {
 priv fn isInteger(s: str) -> bool {
     let i: u64 = if s.starts_with("-") { 1 } else { 0 }
     if i == s.len { return false }
+    // A hexadecimal literal is an integer too, as 0xffdfc1 in tsl.color(0xffdfc1).
+    if s.len > i + 2 && s.byte(i) == '0' && s.byte(i+1) == 'x' {
+        i += 2
+        while i < s.len {
+            let b = s.byte(i)
+            let hex = std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+            if !hex && b != '_' { return false }
+            i += 1
+        }
+        return true
+    }
     while i < s.len {
         if !std.text.is_ascii_digit(s.byte(i)) && s.byte(i) != '_' { return false }
         i += 1
@@ -301,6 +312,10 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             let ty = literalType(spelling)
             let written = sub(w.src, from, to)
             if ty == "int" && isInteger(spelling) && (want == "f64" || want == "f32" || want == "*") {
+                // A decimal literal takes .0, a hexadecimal one a u32 suffix first.
+                if spelling.starts_with("0x") {
+                    return Out { pieces: [piece(from, to), text(if want == "*" { "u32.to_f64()" } else { "u32.to_$want()" })], ty: if want == "*" { "f64" } else { want.clone() }, plain: true }
+                }
                 return Out { pieces: [piece(from, to), text(if want == "*" { ".0f64" } else { ".0" })], ty: if want == "*" { "f64" } else { want.clone() }, plain: true }
             }
             if want == "*" && ty == "f64" && !written.ends_with("f64") { return Out { pieces: [piece(from, to), text("f64")], ty, plain: true } }
