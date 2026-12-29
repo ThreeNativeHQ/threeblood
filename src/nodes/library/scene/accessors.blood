@@ -243,8 +243,8 @@ pub const PACKED_NORMALS: u32 = 33
 pub fn withMap(map: u32, yes: tsl.Node, no: tsl.Node) -> tsl.Node { tsl.whenMap(tsl.HAS_MAP, map, yes, no) }
 pub fn mapMatrix(map: u32, at: tsl.Node) -> tsl.Node { shared(U_MATERIAL + SLOT_MATRIX + map, m3identity(), tsl.MATERIAL).mul(tsl.vec3(at, tsl.float(1.0f64))).xy() }
 pub fn mapUV(map: u32) -> tsl.Node {
-    let at = tsl.uv(3)
-    for k: u32 in 0..3 { let channel = 2 - k; at = tsl.whenMap(tsl.CHANNEL, map * 4 + channel, tsl.uv(channel), at) }
+    let at = tsl.defaultCoordinate(3)
+    for k: u32 in 0..3 { let channel = 2 - k; at = tsl.whenMap(tsl.CHANNEL, map * 4 + channel, tsl.defaultCoordinate(channel), at) }
     mapMatrix(map, at)
 }
 pub fn mapTexture(map: u32, uvNode: tsl.Node = tsl.NONE, levelNode: tsl.Node = tsl.NONE) -> tsl.Node {
@@ -255,19 +255,18 @@ priv fn mappedNormal(map: u32, scaleSlot: u32) -> tsl.Node {
     let xy = texel.xy()
     let full = withMap(PACKED_NORMALS, tsl.vec3(xy, tsl.sub(1.0f64, tsl.dot(xy, xy)).clamp().sqrt()), texel)
     let amount = material(scaleSlot, v2(1.0, 1.0))
-    let scale = tsl.whenMap(tsl.FLAT, 0, negateOnBackSide(tsl.vec3(amount, tsl.float(0.0f64))).xy(), amount)
-    let inTangents = tsl.vec3(full.xy().mul(scale), full.z())
-    let normal = normalView()
-    let turned = tsl.mat3(tangentView(), bitangentView(), normal).mul(inTangents).normalize()
-    withMap(OBJECT_NORMALS, transformNormalToView(negateOnBackSide(full)), turned)
+    withMap(OBJECT_NORMALS, transformNormalToView(negateOnBackSide(full)), tangentNormal(full, amount))
 }
-priv fn height(at: tsl.Node) -> tsl.Node { mapTexture(three.M_BUMP_MAP, mapMatrix(three.M_BUMP_MAP, at)).x() }
+pub fn tangentNormal(full: tsl.Node, amount: tsl.Node) -> tsl.Node {
+    let scale = if amount == tsl.NONE { tsl.float(1f64) } else { tsl.whenMap(tsl.FLAT, 0, negateOnBackSide(tsl.vec3(tsl.vec2(amount), tsl.float(0.0f64))).xy(), amount) }
+    let inTangents = tsl.vec3(full.xy().mul(scale), full.z())
+    TBNViewMatrix().mul(inTangents).normalize()
+}
 priv fn bumpedNormal() -> tsl.Node {
-    let normal = normalView()
-    // As in r188, the bump map always has the first uv channel.
-    let at = tsl.uv()
+    bumpNormal(material(35, f(1.0)), normalView(), tsl.uv(), { at => mapTexture(three.M_BUMP_MAP, mapMatrix(three.M_BUMP_MAP, at)).x() })
+}
+pub fn bumpNormal(scale: tsl.Node, normal: tsl.Node, at: tsl.Node, height: tsl.Node -> tsl.Node from { height }) -> tsl.Node {
     let here = height(at)
-    let scale = material(35, f(1.0))
     let dx = height(at.add(dpdx(at))).sub(here).mul(scale)
     let dy = height(at.add(dpdy(at))).sub(here).mul(scale)
     let sx = dpdx(tsl.positionView).normalize()

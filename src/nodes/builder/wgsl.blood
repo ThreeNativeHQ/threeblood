@@ -60,8 +60,8 @@ pub struct Program {
 priv const WGSL_TYPES: [str; 28] = ["f32", "i32", "u32", "bool", "vec2<f32>", "vec2<i32>", "vec2<u32>", "vec2<bool>",
     "vec3<f32>", "vec3<i32>", "vec3<u32>", "vec3<bool>", "vec4<f32>", "vec4<i32>", "vec4<u32>", "vec4<bool>",
     "mat2x2<f32>", "", "", "", "mat3x3<f32>", "", "", "", "mat4x4<f32>", "", "", ""]
-priv fn wgsl(t: u32) -> str {
-    if is_array(t) { return "array<${wgsl(t & 0xffff)}, ${t >> 16}>" }
+priv fn wgslType(t: u32) -> str {
+    if is_array(t) { return "array<${wgslType(t & 0xffff)}, ${t >> 16}>" }
     if is_struct(t) { return "S${t - STRUCT}" }
     if t < 4 { return "void" }
     WGSL_TYPES[(t - 4).to_u64()].clone()
@@ -81,7 +81,7 @@ priv fn stored(t: u32) -> u32 { if is_plain(t) && component(t) == 3 { with_compo
 // r188 NodeBuilder.format: every conversion between types.
 priv fn format(text: str, from: u32, to: u32) -> str {
     if from == to || to == 0 || from >= STRUCT || to >= STRUCT { return text.clone() }
-    let name = wgsl(to)
+    let name = wgslType(to)
     if from == MAT4 && to == MAT3 { return "$name($text[0].xyz, $text[1].xyz, $text[2].xyz)" }
     if from == MAT3 && to == MAT2 { return "$name($text[0].xy, $text[1].xy)" }
     if is_matrix(from) || is_matrix(to) { return text.clone() }
@@ -94,7 +94,7 @@ priv fn format(text: str, from: u32, to: u32) -> str {
         let part = if b == 1 { "x" } else if b == 2 { "xy" } else { "xyz" }
         return format("$text.$part", vector(component(from), b), to)
     }
-    if a == 1 { return if component(from) == c { "$name($text)" } else { "$name(${wgsl(vector(c, 1))}($text))" } }
+    if a == 1 { return if component(from) == c { "$name($text)" } else { "$name(${wgslType(vector(c, 1))}($text))" } }
     // A missing z is 0 and a missing w is 1.
     let zero = match c { 0 => "0.0", 1 => "0", 2 => "0u", _ => "false" }
     let one = match c { 0 => "1.0", 1 => "1", 2 => "1u", _ => "true" }
@@ -291,7 +291,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
         return if row.type != 0 { row.type } else { FLOAT }
     }
     match row.op {
-        .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
+        .Raw | .Snippet | .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
         .Texture => if row.type != 0 { row.type } else if g.depthSource(row.a) != 0 { FLOAT } else { vector(0, g.sourceWidth(row.a)) }
         .Compare => if row.d == 0 { VEC4 } else { FLOAT }
         .UniformArray => row.type | row.b << 16
@@ -549,7 +549,7 @@ priv fn Scope.keep(mut s: Scope, n: u64, word: str, text: str) -> str {
     "t$n"
 }
 priv fn Scope.set(mut s: Scope, n: u64, type: u32, value: str) {
-    if !s.declared[n] { s.variables.push_str("\tvar v$n : ${wgsl(type)};\n") }
+    if !s.declared[n] { s.variables.push_str("\tvar v$n : ${wgslType(type)};\n") }
     s.declared[n] = true
     s.line("v$n = $value;")
 }
@@ -576,7 +576,7 @@ priv fn Graph.constant_text(g: Graph, mut b: Builder, row: Row, want: u32) -> st
         if want != 0 && shape(want) == 1 && c != 3 && component(want) != 3 { return number(component(want), x) }
         return format(number(c, x), row.type, want)
     }
-    let text = wgsl(row.type)
+    let text = wgslType(row.type)
     text.push("(")
     for i: u64 in 0..n {
         if i > 0 { text.push(", ") }
@@ -680,7 +680,7 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
         .Uniform => {
             if b.rows & ROWS != 0 && (id == modelWorldMatrix.id || id == modelNormalMatrix.id) {
                 if s.stage == FRAGMENT { b.row_in_fragment = true }
-                return if b.rows & SKINNED != 0 { "${wgsl(type)}(${if type == MAT4 { "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1" } else { "1,0,0,0,1,0,0,0,1" }})" }
+                return if b.rows & SKINNED != 0 { "${wgslType(type)}(${if type == MAT4 { "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1" } else { "1,0,0,0,1,0,0,0,1" }})" }
                     else if type == MAT4 { "objects[row].matrix" } else { "normalMatrix(objects[row].matrix)" }
             }
             let slot = g.uniform_slot(id)
@@ -721,7 +721,7 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             if word == "clip_space" {
                 // r188 Position.js: the clip position of the vertex, and a zero vec4 outside the fragment stage.
                 if s.function != 0 { b.fail("$word: a function with a layout cannot read it. Pass it as an input") }
-                if s.stage != FRAGMENT { return "${wgsl(VEC4)}()" }
+                if s.stage != FRAGMENT { return "${wgslType(VEC4)}()" }
                 return b.carry(n)
             }
             if word == "object_id" {
@@ -787,7 +787,7 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             let key = if row.a == 0 { n.to_u32() } else { row.a | 0x80000000 }
             if !b.properties.contains(key) {
                 b.properties.push(key)
-                b.globals.push_str("var<private> $name : ${wgsl(type)};\n")
+                b.globals.push_str("var<private> $name : ${wgslType(type)};\n")
             }
             name
         }
@@ -863,6 +863,7 @@ priv fn axis_text(order: str, at: u64, x: str, y: str, z: str) -> str {
 priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type: u32) -> str {
     let a = g.type_of(b, row.a)
     match row.op {
+        .Snippet => g.names[row.d.to_u64()].clone()
         .Operator => {
             let second = g.type_of(b, row.b)
             let op = row.d
@@ -887,14 +888,14 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let method = g.names[row.d.to_u64()].clone()
             if method == "bitcast" {
                 let input = g.type_of(b, row.a)
-                return "bitcast<${wgsl(type)}>(${g.expression(mut b, mut s, row.a, input)})"
+                return "bitcast<${wgslType(type)}>(${g.expression(mut b, mut s, row.a, input)})"
             }
             if method == "floatBitsToInt" || method == "floatBitsToUint" || method == "intBitsToFloat" || method == "uintBitsToFloat" {
                 let comp: u32 = if method == "intBitsToFloat" || method == "uintBitsToFloat" { 0 }
                     else if method == "floatBitsToInt" { 1 } else { 2 }
                 let input: u32 = if method == "uintBitsToFloat" { 2 } else if method == "intBitsToFloat" { 1 } else { 0 }
                 let from = g.type_of(b, row.a)
-                return "bitcast<${wgsl(type)}>(${g.expression(mut b, mut s, row.a, with_component(from, input))})"
+                return "bitcast<${wgslType(type)}>(${g.expression(mut b, mut s, row.a, with_component(from, input))})"
             }
             if method == "inverse" {
                 let helper = if type == MAT2 { b.inverses |= 1; "tsl_inverse_mat2" }
@@ -966,7 +967,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             g.expression(mut b, mut s, row.a, type)
         }
         .Join | .Array | .Struct => {
-            let text = "${wgsl(type)}("
+            let text = "${wgslType(type)}("
             for i: u32 in 0..row.c {
                 let part = g.links[(row.b + i).to_u64()]
                 let want = if is_array(type) { type & 0xffff } else if is_struct(type) { g.structs[row.a.to_u64()].types[i.to_u64()] }
@@ -978,7 +979,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
                 let types = g.structs[row.a.to_u64()].types.clone()
                 for i: u64 in row.c.to_u64()..types.len() {
                     if i > 0 { text.push(", ") }
-                    text.push("${wgsl(types[i])}()")
+                    text.push("${wgslType(types[i])}()")
                 }
             }
             text.push(")")
@@ -988,7 +989,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
         .Select => {
             if shape(a) > 1 {
                 // Each component has its own condition, so both values are necessary.
-                let no = if row.c == 0 { "${wgsl(type)}()" } else { g.expression(mut b, mut s, row.c, type) }
+                let no = if row.c == 0 { "${wgslType(type)}()" } else { g.expression(mut b, mut s, row.c, type) }
                 let chosen = g.expression(mut b, mut s, row.a, with_component(type, 3))
                 let yes = g.expression(mut b, mut s, row.b, type)
                 return "select($no, $yes, $chosen)"
@@ -997,7 +998,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let chosen = g.expression(mut b, mut s, row.a, BOOL)
             s.braces += 1
             let name = "c${s.braces}"
-            s.line("var $name : ${wgsl(type)};")
+            s.line("var $name : ${wgslType(type)};")
             s.enter("if ($chosen) {")
             let yes = g.expression(mut b, mut s, row.b, type)
             s.line("$name = $yes;")
@@ -1030,7 +1031,8 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
         }
         .Call => {
             g.function(mut b, row.a, s.stage)
-            let text = "fn${g.number(row.a)}${suffix(s.stage)}("
+            let f = g.rows[row.a.to_u64()]
+            let text = if f.op == Op.Raw { "${g.names[f.a.to_u64()]}(" } else { "fn${g.number(row.a)}${suffix(s.stage)}(" }
             for i: u32 in 0..row.c {
                 if i > 0 { text.push(", ") }
                 text.push(g.expression(mut b, mut s, g.links[(row.b + i).to_u64()], g.rows[(row.a + 1 + i).to_u64()].type))
@@ -1247,7 +1249,7 @@ priv fn Graph.statement_text(g: Graph, mut b: Builder, mut s: Scope, id: u32) {
             let range = g.rows[row.a.to_u64()]
             let i = "n${g.number(row.c)}"
             let waits = g.type_of(b, range.b) == BOOL
-            if !waits { s.line("var $i : ${wgsl(range.type)} = ${g.expression(mut b, mut s, range.a, range.type)};") }
+            if !waits { s.line("var $i : ${wgslType(range.type)} = ${g.expression(mut b, mut s, range.a, range.type)};") }
             s.enter("loop {")
             // The limit is read before each turn, because the body can change it.
             let end = g.expression(mut b, mut s, range.b, if waits { BOOL } else { range.type })
@@ -1376,6 +1378,12 @@ priv fn Graph.function(g: Graph, mut b: Builder, id: u32, stage: u32) {
     b.written[n] = true
     let row = g.rows[id.to_u64()]
     let type = b.types[n]
+    if row.op == Op.Raw {
+        for i: u32 in 0..row.c { g.function(mut b, g.links[(row.b + i).to_u64()], stage) }
+        b.functions.push_str(g.names[row.d.to_u64()])
+        b.functions.push_str("\n")
+        return
+    }
     let s = b.scope(stage, id)
     for i: u32 in 0..row.d {
         let p = id + 1 + i
@@ -1392,9 +1400,9 @@ priv fn Graph.function(g: Graph, mut b: Builder, id: u32, stage: u32) {
         if i > 0 { head.push(", ") }
         let t = g.rows[(id + 1 + i).to_u64()].type
         if t == 0 { b.fail("Fn(): input $i of the layout has no type") }
-        head.push("a$i : ${wgsl(t)}")
+        head.push("a$i : ${wgslType(t)}")
     }
-    head.push(if type == 0 { ") {\n" } else { ") -> ${wgsl(type)} {\n" })
+    head.push(if type == 0 { ") {\n" } else { ") -> ${wgslType(type)} {\n" })
     let text = std.bytes.Bytes.new()
     text.push_str(head)
     s.finish(mut text)
@@ -1550,7 +1558,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         else { for i: u64 in 0..b.inputs.len() {
             if !first { main.push_str(", ") }
             first = false
-            main.push_str("@location(${at + i}) in$i : ${wgsl(b.inputs[i].type)}")
+            main.push_str("@location(${at + i}) in$i : ${wgslType(b.inputs[i].type)}")
         } }
         if b.rows & ROWS != 0 {
             let at = b.inputs.len()
@@ -1597,7 +1605,7 @@ priv fn Graph.pulled_inputs(g: Graph, mut b: Builder, shader: Shader) -> str {
             found = true
             let words = ""
             for k: u32 in 0..type_length(type) { words.push("${if k > 0 { ", " } else { "" }}geometry[start + ${a.offset + k}u]") }
-            text.push("\tlet in$i = bitcast<${wgsl(type)}>(${if type_length(type) == 1 { words } else { "vec${type_length(type)}<u32>($words)" }});\n")
+            text.push("\tlet in$i = bitcast<${wgslType(type)}>(${if type_length(type) == 1 { words } else { "vec${type_length(type)}<u32>($words)" }});\n")
         }
         if !found { b.fail("attribute(): the geometry has no ${g.names[b.inputs[i].name.to_u64()]}") }
     }
@@ -1726,7 +1734,22 @@ priv fn Builder.interstage(mut b: Builder, i: u64) -> str {
     let n = b.varyings[i].to_u64()
     let type = b.types[n]
     if !is_plain(type) || component(type) == 3 { b.fail("varying(): cannot send ${type_name(type)}") }
-    "@location($i) ${if component(type) == 0 { "" } else { "@interpolate(flat, either) " }}w$n : ${wgsl(type)}"
+    "@location($i) ${if component(type) == 0 { "" } else { "@interpolate(flat, either) " }}w$n : ${wgslType(type)}"
+}
+
+priv fn Graph.storageStride(g: Graph, type: u32) -> u32 {
+    let size = size_of(type)
+    let align = align_of(type)
+    if is_struct(type) {
+        size = 0
+        align = 1
+        for t in g.structs[(type - STRUCT).to_u64()].types {
+            let a = align_of(t)
+            if a > align { align = a }
+            size = (size + a - 1) / a * a + size_of(t)
+        }
+    }
+    (size + align - 1) / align * align
 }
 
 // One buffer for each uniform group, then the textures of the material.
@@ -1734,7 +1757,11 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
     for i: u64 in 0..g.structs.len() {
         if !b.types.contains(STRUCT + i.to_u32()) { continue }
         code.push_str("struct S$i {\n")
-        for m: u64 in 0..g.structs[i].types.len() { code.push_str("\tm$m : ${wgsl(g.structs[i].types[m])},\n") }
+        for m: u64 in 0..g.structs[i].types.len() {
+            let t = wgslType(g.structs[i].types[m])
+            let field = if g.structs[i].atomic[m] { "atomic<$t>" } else { t.clone() }
+            code.push_str("\tm$m : $field,\n")
+        }
         code.push_str("};\n")
     }
     if b.rows & ROWS != 0 {
@@ -1770,7 +1797,7 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
             let offset = (end + align - 1) / align * align
             end = offset + size_of(element) * std.num.max(row.b, 1)
             program.members.push(Member { group, slot: slot.to_u32(), offset, type: row.type, count: row.b })
-            code.push_str("\t${if row.op == Op.UniformArray || (list && offset == 0) { "@align(16) " } else { "" }}m$slot : ${wgsl(if row.b == 0 { element } else { element | row.b << 16 })},\n")
+            code.push_str("\t${if row.op == Op.UniformArray || (list && offset == 0) { "@align(16) " } else { "" }}m$slot : ${wgslType(if row.b == 0 { element } else { element | row.b << 16 })},\n")
         }
         let binding: u32 = if group == OBJECT && b.rows & ROWS != 0 { 2 } else { 0 }
         // The first member of a list has 16 byte alignment, so the size below is also the step of the array.
@@ -1827,10 +1854,10 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
                 if other.c & 2 == 0 && (compute || other.c & 1 != 0) { writable = true }
             }
         }
-        let element = if atomic_element { "atomic<${wgsl(row.type)}>" } else { wgsl(row.type) }
+        let element = if atomic_element { "atomic<${wgslType(row.type)}>" } else { wgslType(row.type) }
         let access = if writable { "read_write" } else { "read" }
         code.push_str("@group(3) @binding($i) var<storage, $access> s$i : array<$element>;\n")
-        let stride = (size_of(row.type) + align_of(row.type) - 1) / align_of(row.type) * align_of(row.type)
+        let stride = g.storageStride(row.type)
         // A storage slot points into the slots list of build(): after the uniforms and the textures.
         let slot = g.cache.uniforms.len().to_u32() + g.cache.textures.len().to_u32() + i.to_u32()
         program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility, slot, size: row.b * stride, read_only: !writable })
@@ -1844,7 +1871,7 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
                 let other = g.rows[id.to_u64()]
                 if other.op == Op.Workgroup && other.a == row.a && other.c & 1 != 0 { atomic_element = true }
             }
-            let element = if atomic_element { "atomic<${wgsl(row.type)}>" } else { wgsl(row.type) }
+            let element = if atomic_element { "atomic<${wgslType(row.type)}>" } else { wgslType(row.type) }
             code.push_str("var<workgroup> w$i : array<$element, ${row.b}>;\n")
         }
         if !kernel {

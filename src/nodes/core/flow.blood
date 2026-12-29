@@ -289,24 +289,27 @@ priv fn Graph.moved(mut g: Graph, id: u32, function: u32, low: u32, high: u32, s
 }
 
 // ---------- structs ----------
-pub struct StructMember { name: str = "", type: str = "" }
+pub struct StructMember { name: str = "", type: str = "", atomic: bool = false }
 @derive(Copy) pub struct StructTypeNode { priv id: u32 = 0 }
 pub fn r#struct(membersLayout: [StructMember], name: str = "") -> StructTypeNode {
     edit { g =>
         let names: Vec<u32> = []
         let types: Vec<u32> = []
+        let atomic: Vec<bool> = []
         for m in membersLayout {
             let type = type_from_name(m.type)
             if type == 0 { g.fail("TSL: struct(): \"${m.type}\" is not a type") }
+            if m.atomic && type != INT && type != UINT { g.fail("TSL: atomic members require int or uint") }
+            atomic.push(m.atomic)
             names.push(g.name(m.name))
             types.push(type)
         }
         // Two structs with the same members are one type.
         for i: u64 in 0..g.structs.len() {
-            if g.structs[i].names == names && g.structs[i].types == types { return StructTypeNode { id: i.to_u32() } }
+            if g.structs[i].names == names && g.structs[i].types == types && g.structs[i].atomic == atomic { return StructTypeNode { id: i.to_u32() } }
         }
         let id = g.structs.len().to_u32()
-        g.structs.push(StructType { names: move names, types: move types })
+        g.structs.push(StructType { names: move names, types: move types, atomic: move atomic })
         StructTypeNode { id }
     }
 }
@@ -315,5 +318,95 @@ pub fn StructTypeNode.call(s: StructTypeNode, values: [Node]) -> Node {
     edit { g =>
         let b = g.link(values)
         g.push(Row { op: .Struct, type: STRUCT + s.id, a: s.id, b, c: values.len().to_u32() })
+    }
+}
+
+// CodeNode, FunctionNode and ExpressionNode (r188). Includes are ordinary graph edges.
+pub fn code(code: str, includes: Vec<Node> = [], language: str = "") -> Node {
+    edit { g =>
+        if language != "" && language != "wgsl" { return g.fail("TSL: code(): expected WGSL") }
+        g.raw(code, includes, "", 0, 0)
+    }
+}
+pub fn wgsl(src: str, includes: Vec<Node> = []) -> Node { code(src, includes, "wgsl") }
+priv fn Graph.raw(mut g: Graph, src: str, includes: [Node], name: str, type: u32, count: u32) -> Node {
+    for inc in includes { if g.rows[inc.id.to_u64()].op != Op.Raw { return g.fail("TSL: expected a code include") } }
+    let b = g.link(includes)
+    g.push(Row { op: .Raw, type, flags: count << 8, a: g.name(name), b, c: includes.len().to_u32(), d: g.name(src) })
+}
+
+priv fn nativeType(text: str) -> u32 {
+    let t = std.text.replace(text.trim(), " ", "")
+    if t == "bool" { return BOOL }
+    for i: u32 in 4..29 {
+        let full = wgslType(i)
+        if full == "" { continue }
+        if t == full { return i }
+        let short = std.text.replace(std.text.replace(std.text.replace(full, "<f32>", "f"), "<u32>", "u"), "<i32>", "i")
+        if t == short { return i }
+    }
+    0
+}
+pub fn wgslFn(code: str, includes: Vec<Node> = []) -> Node {
+    edit { g =>
+        let bad = "TSL: wgslFn(): invalid function signature"
+        let header = std.text.split_once(code, "{") ?? return g.fail(bad)
+        let start = std.text.strip_prefix(header.before.trim(), "fn") ?? return g.fail(bad)
+        let name = std.text.split_once(start, "(") ?? return g.fail(bad)
+        let params = std.text.split_once(name.after, ")") ?? return g.fail(bad)
+        let type: u32 = 0
+        if !params.after.trim().is_empty() {
+            let result = std.text.strip_prefix(params.after.trim(), "->") ?? return g.fail(bad)
+            type = nativeType(result)
+            if type == 0 { return g.fail(bad) }
+        }
+        let inputs: Vec<Row> = []
+        for part in std.text.split(params.before, ",") {
+            if part.trim().is_empty() { continue }
+            let pair = std.text.split_once(part, ":") ?? return g.fail(bad)
+            let t = nativeType(pair.after)
+            if t == 0 || pair.before.trim().is_empty() { return g.fail(bad) }
+            inputs.push(Row { op: .Param, type: t, d: g.name(pair.before.trim()) })
+        }
+        if name.before.trim().is_empty() { return g.fail(bad) }
+        let f = g.raw(code, includes, name.before.trim(), type, inputs.len().to_u32())
+        for input in inputs { g.push(input) }
+        f
+    }
+}
+pub fn Node.call(f: Node, a: Node = NONE, b: Node = NONE, c: Node = NONE, d: Node = NONE, e: Node = NONE, g: Node = NONE, h: Node = NONE, i: Node = NONE) -> Node {
+    let args = [a, b, c, d, e, g, h, i]
+    edit { graph => graph.rawCall(f, args) }
+}
+pub fn Node.callNamed(f: Node, args: Vec<(str, Node)>) -> Node {
+    edit { g =>
+        let values: Vec<Node> = []
+        let row = g.rows[f.id.to_u64()]
+        if row.op != Op.Raw { return g.fail("TSL: expected wgslFn") }
+        for i: u32 in 0..(row.flags >> 8) {
+            let name = g.rows[(f.id + 1 + i).to_u64()].d
+            let value = NONE
+            for arg in args { if arg.0 == g.names[name.to_u64()] { value = arg.1 } }
+            values.push(value)
+        }
+        g.rawCall(f, values)
+    }
+}
+priv fn Graph.rawCall(mut g: Graph, f: Node, args: [Node]) -> Node {
+    let row = g.rows[f.id.to_u64()]
+    let count = row.flags >> 8
+    if row.op != Op.Raw || row.a == 0 || count.to_u64() > args.len() { return g.fail("TSL: invalid wgslFn call") }
+    let b = g.link(args[0..count.to_u64()])
+    let call = g.push(Row { op: .Call, type: row.type, a: f.id, b, c: count })
+    if row.type == 0 && g.block != 0 { g.statement("call()", Row { op: .Run, a: call.id }) }
+    call
+}
+pub fn expression(snipped: str, nodeType: str = "void") -> Node {
+    edit { g =>
+        let type = type_from_name(nodeType)
+        if type == 0 && nodeType != "void" { return g.fail("TSL: expression(): unknown type") }
+        let node = g.push(Row { op: .Snippet, type, d: g.name(snipped) })
+        if type == 0 && g.block != 0 { g.statement("expression()", Row { op: .Run, a: node.id }) }
+        node
     }
 }
