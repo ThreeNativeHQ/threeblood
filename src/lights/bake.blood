@@ -1,0 +1,229 @@
+// Ports of three r188 LightProbeGrid.bake/texture and LightProbeGridVoxelBaker. See ../core/LICENSE-three.
+namespace three
+
+// The atlas of a grid has seven sub-volumes stacked along Z, each with one padding slice at both ends.
+priv const ATLAS_PADDING: u32 = 1
+// The probes record has one more cell after its eleven: the RenderTarget of the grid atlas, or 0 before it is made.
+priv const GRID_TARGET: u64 = 88
+
+priv fn gridTarget(grid: Object3D) -> RenderTarget {
+    let at = probesAt(grid)
+    let known = std.web.load<RenderTarget>(at+GRID_TARGET)
+    if RenderTarget.isRenderTarget(known) { return known }
+    let res = grid.resolution().get()
+    let nx = std.f64.max(res.x, 1.0).to_u32()
+    let ny = std.f64.max(res.y, 1.0).to_u32()
+    let nz = std.f64.max(res.z, 1.0).to_u32()
+    let depth = 7u32*(nz+2u32*ATLAS_PADDING)
+    let target = RenderTarget3D.new(nx, ny, depth, RenderTargetOptions {
+        type: .Some(HalfFloatType), format: .Some(RGBAFormat), minFilter: LinearFilter, magFilter: .Some(LinearFilter)
+        generateMipmaps: false, depthBuffer: false
+    })
+    std.web.store<RenderTarget>(at+GRID_TARGET, target)
+    target
+}
+// r188 LightProbeGrid#_ensureTextures: the RGBA half float atlas, or the one already made.
+pub fn LightProbeGrid.texture(grid: Object3D) -> Texture { gridTarget(grid).texture() }
+// Called when a grid ends: its atlas stops holding GPU memory. The texture handle stays usable, as in r188.
+priv fn releaseGridTarget(at: u64) {
+    let target = std.web.load<RenderTarget>(at+GRID_TARGET)
+    if RenderTarget.isRenderTarget(target) { target.dispose() }
+    put64(at+GRID_TARGET, 0)
+}
+
+// ---------- LightProbeGridVoxelBaker ----------
+pub struct LightProbeGridVoxelBakerOptions {
+    voxelSize: Option<f64> = .None
+    rays: Option<f64> = .None
+    bounces: Option<f64> = .None
+    layersPerFrame: Option<f64> = .None
+    seeds: Option<Vec<Vec<f64>>> = .None
+}
+@derive(Copy, Eq) pub struct VoxelBakerStats { pub voxels: f64, pub probes: f64, pub validProbes: f64, pub triangles: f64 }
+// The RGBA8 voxel buffer of a baker, as a live view: edits go into the baker's voxels.
+@derive(Copy, Eq) pub struct VoxelBytes { priv baker: u64 }
+
+priv const VB_IDLE: u32 = 0
+priv const VB_BAKING: u32 = 1
+priv const VB_DONE: u32 = 2
+
+@derive(Copy, Eq) pub struct LightProbeGridVoxelBaker { priv id: u64 }
+priv struct VoxelBakerData {
+    grid: Object3D
+    voxelSize: f64
+    rays: f64
+    bounces: f64
+    layersPerFrame: f64
+    seeds: Option<Vec<Vec<f64>>> = .None
+    vx: u32
+    vy: u32
+    vz: u32
+    px: u32
+    py: u32
+    pz: u32
+    shAtlasW: u32
+    shAtlasH: u32
+    spacingX: f64
+    spacingY: f64
+    spacingZ: f64
+    pMin: Vector3 = Vector3 {}
+    pMax: Vector3 = Vector3 {}
+    vMin: Vector3 = Vector3 {}
+    voxels: Vec<u8>
+    voxelTexture: Texture
+    emptyEmissive: Texture
+    validRGBA: Vec<u8>
+    validTexture: Texture
+    emissive: Option<Vec<u16>> = .None
+    emissiveTexture: Option<Texture> = .None
+    state: u32 = VB_IDLE
+    pass: u32 = 0
+    layer: u32 = 0
+    stats: VoxelBakerStats = VoxelBakerStats { voxels: 0.0, probes: 0.0, validProbes: 0.0, triangles: 0.0 }
+    disposed: bool = false
+}
+priv fn voxelData(b: LightProbeGridVoxelBaker) -> std.web.Ref<VoxelBakerData> { std.web.Ref.from_id(b.id) }
+priv fn voxelsData(b: VoxelBytes) -> std.web.Ref<VoxelBakerData> { std.web.Ref.from_id(b.baker) }
+
+priv fn makeVoxelTexture(data: [u8], width: u32, height: u32, depth: u32, kind: u32) -> Texture {
+    let tex = Data3DTexture.new(.Some(data), width, height, depth)
+    tex.setFormat(RGBAFormat)
+    tex.setType(kind)
+    tex.setMinFilter(NearestFilter)
+    tex.setMagFilter(NearestFilter)
+    tex.setWrapS(ClampToEdgeWrapping)
+    tex.setWrapT(ClampToEdgeWrapping)
+    tex.setWrapR(ClampToEdgeWrapping)
+    tex.setUnpackAlignment(1)
+    tex
+}
+
+pub fn LightProbeGridVoxelBaker.new(grid: Object3D, options: LightProbeGridVoxelBakerOptions = LightProbeGridVoxelBakerOptions {}) -> LightProbeGridVoxelBaker {
+    grid.updateBoundingBox()
+    let _ = LightProbeGrid.texture(grid)
+    let width = grid.width()
+    let height = grid.height()
+    let depth = grid.depth()
+    let res = grid.resolution().get()
+    let px = res.x.to_u32()
+    let py = res.y.to_u32()
+    let pz = res.z.to_u32()
+    let maxSpan = std.f64.max(std.f64.max(width, height), depth)
+    let voxelSize = options.voxelSize ?? maxSpan/128.0
+    let rays = options.rays ?? 128.0
+    let bounces = options.bounces ?? 2.0
+    let layersPerFrame = options.layersPerFrame ?? 8.0
+    let vx = std.f64.ceil(width/voxelSize).to_u32()+2u32
+    let vy = std.f64.ceil(height/voxelSize).to_u32()+2u32
+    let vz = std.f64.ceil(depth/voxelSize).to_u32()+2u32
+    let voxelCount = vx.to_u64()*vy.to_u64()*vz.to_u64()
+    let totalProbes = px.to_u64()*py.to_u64()*pz.to_u64()
+    let shAtlasW = 7u32*px
+    let shAtlasH = py*pz
+    let spacingX = width/px.to_f64()
+    let spacingY = height/py.to_f64()
+    let spacingZ = depth/pz.to_f64()
+    let voxels = Vec.filled<u8>(voxelCount*4u64, 0u8)
+    let voxelTexture = makeVoxelTexture(voxels.view_of(), vx, vy, vz, UnsignedByteType)
+    let emptyBytes = Vec.filled<u8>(8u64, 0u8)
+    let emptyEmissive = makeVoxelTexture(emptyBytes.view_of(), 1u32, 1u32, 1u32, HalfFloatType)
+    emptyEmissive.setNeedsUpdate(true)
+    let validRGBA = Vec.filled<u8>(totalProbes*4u64, 0u8)
+    let validTexture = DataTexture.new(.Some(validRGBA.view_of()), px, shAtlasH, RGBAFormat, UnsignedByteType)
+    validTexture.setMinFilter(NearestFilter)
+    validTexture.setMagFilter(NearestFilter)
+    validTexture.setWrapS(ClampToEdgeWrapping)
+    validTexture.setWrapT(ClampToEdgeWrapping)
+    validTexture.setGenerateMipmaps(false)
+    validTexture.setUnpackAlignment(1)
+    let data = VoxelBakerData {
+        grid, voxelSize, rays, bounces, layersPerFrame, seeds: options.seeds.clone(), vx, vy, vz, px, py, pz, shAtlasW, shAtlasH
+        spacingX, spacingY, spacingZ, voxels, voxelTexture, emptyEmissive, validRGBA, validTexture
+        stats: VoxelBakerStats { voxels: voxelCount.to_f64(), probes: totalProbes.to_f64(), validProbes: 0.0, triangles: 0.0 }
+    }
+    let b = LightProbeGridVoxelBaker { id: std.web.Ref.new(data).id() }
+    b.updateBounds()
+    b
+}
+
+pub fn LightProbeGridVoxelBaker.grid(b: LightProbeGridVoxelBaker) -> Object3D { voxelData(b).edit { d => d.grid } }
+pub fn LightProbeGridVoxelBaker.voxelSize(b: LightProbeGridVoxelBaker) -> f64 { voxelData(b).edit { d => d.voxelSize } }
+pub fn LightProbeGridVoxelBaker.rays(b: LightProbeGridVoxelBaker) -> f64 { voxelData(b).edit { d => d.rays } }
+pub fn LightProbeGridVoxelBaker.bounces(b: LightProbeGridVoxelBaker) -> f64 { voxelData(b).edit { d => d.bounces } }
+pub fn LightProbeGridVoxelBaker.setBounces(b: LightProbeGridVoxelBaker, bounces: f64) { voxelData(b).edit { d => d.bounces = bounces } }
+pub fn LightProbeGridVoxelBaker.layersPerFrame(b: LightProbeGridVoxelBaker) -> f64 { voxelData(b).edit { d => d.layersPerFrame } }
+pub fn LightProbeGridVoxelBaker.setLayersPerFrame(b: LightProbeGridVoxelBaker, layersPerFrame: f64) {
+    voxelData(b).edit { d => d.layersPerFrame = layersPerFrame }
+}
+pub fn LightProbeGridVoxelBaker.seeds(b: LightProbeGridVoxelBaker) -> Option<Vec<Vec<f64>>> { voxelData(b).edit { d => d.seeds.clone() } }
+pub fn LightProbeGridVoxelBaker.setSeeds(b: LightProbeGridVoxelBaker, seeds: Option<Vec<Vec<f64>>>) {
+    voxelData(b).edit { d => d.seeds = seeds.clone() }
+}
+pub fn LightProbeGridVoxelBaker.voxels(b: LightProbeGridVoxelBaker) -> VoxelBytes { VoxelBytes { baker: b.id } }
+pub fn LightProbeGridVoxelBaker.voxelTexture(b: LightProbeGridVoxelBaker) -> Texture { voxelData(b).edit { d => d.voxelTexture } }
+pub fn LightProbeGridVoxelBaker.state(b: LightProbeGridVoxelBaker) -> str {
+    let state = voxelData(b).edit { d => d.state }
+    if state == VB_IDLE { "idle" } else if state == VB_BAKING { "baking" } else { "done" }
+}
+pub fn LightProbeGridVoxelBaker.stats(b: LightProbeGridVoxelBaker) -> VoxelBakerStats { voxelData(b).edit { d => d.stats } }
+pub fn LightProbeGridVoxelBaker.progress(b: LightProbeGridVoxelBaker) -> f64 {
+    voxelData(b).edit { d =>
+        if d.state == VB_IDLE { return 0.0 }
+        if d.state == VB_DONE { return 1.0 }
+        let layers = d.py.to_f64()
+        let passes = std.f64.max(0.0, std.f64.round(d.bounces))+1.0
+        std.f64.min(1.0, (d.pass.to_f64()*layers+d.layer.to_f64())/(passes*layers))
+    }
+}
+
+pub fn VoxelBytes.length(b: VoxelBytes) -> u64 { voxelsData(b).edit { d => d.voxels.len() } }
+pub fn VoxelBytes.at(b: VoxelBytes, index: u64) -> u8 {
+    voxelsData(b).edit { d => if index < d.voxels.len() { d.voxels[index] } else { 0u8 } }
+}
+pub fn VoxelBytes.setAt(b: VoxelBytes, index: u64, value: f64) {
+    let v = (value.to_u64() & 255u64).to_u8()
+    voxelsData(b).edit { d => if index < d.voxels.len() { d.voxels[index] = v } }
+    // The texture uploads the bytes that the image holds. Keep the image in step with an edit of the array.
+    let tex = voxelsData(b).edit { d => d.voxelTexture }
+    let img = tex.image()
+    if index < img.byteLength() {
+        let bytes = imageBytes(img)
+        bytes.edit { list => if index < list.len() { list[index] = v } }
+    }
+}
+pub fn VoxelBytes.fill(b: VoxelBytes, value: f64) {
+    let v = (value.to_u64() & 255u64).to_u8()
+    voxelsData(b).edit { d => for i: u64 in 0..d.voxels.len() { d.voxels[i] = v } }
+    let tex = voxelsData(b).edit { d => d.voxelTexture }
+    let img = tex.image()
+    let bytes = imageBytes(img)
+    bytes.edit { list => for i: u64 in 0..list.len() { list[i] = v } }
+}
+
+pub fn LightProbeGridVoxelBaker.updateBounds(b: LightProbeGridVoxelBaker) {
+    let grid = b.grid()
+    grid.updateBoundingBox()
+    let box = present(grid.boundingBox())
+    voxelData(b).edit { d =>
+        d.pMin = box.min
+        d.pMax = box.max
+        d.vMin = Vector3 { x: box.min.x-d.voxelSize, y: box.min.y-d.voxelSize, z: box.min.z-d.voxelSize }
+    }
+}
+
+pub fn LightProbeGridVoxelBaker.dispose(b: LightProbeGridVoxelBaker) {
+    let gone = voxelData(b).edit { d => {
+        if d.disposed { return true }
+        d.disposed = true
+        false
+    } }
+    if gone { return }
+    let voxelTexture = voxelData(b).edit { d => d.voxelTexture }
+    let emptyEmissive = voxelData(b).edit { d => d.emptyEmissive }
+    let validTexture = voxelData(b).edit { d => d.validTexture }
+    let emissive = voxelData(b).edit { d => d.emissiveTexture }
+    voxelTexture.dispose()
+    emptyEmissive.dispose()
+    validTexture.dispose()
+    if emissive is .Some(tex) { tex.dispose() }
+}
