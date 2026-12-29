@@ -288,6 +288,19 @@ pub fn validateDocument(doc: GLB, buffers: Vec<Option<Vec<u8>>>) fails { AssetEr
     for i: u64 in 0..doc.scenes.len() {
         for node in doc.scenes[i].nodes { if node >= doc.nodes.len() { fail .Bounds } }
     }
+    // Animation targets must live in a scene: the old loader refused files with a loose animated node.
+    let inScene: Vec<bool> = Vec.filled(doc.nodes.len(), false)
+    let pendingNodes: Vec<u64> = Vec.new()
+    for i: u64 in 0..doc.scenes.len() {
+        for node in doc.scenes[i].nodes { pendingNodes.push(node) }
+    }
+    while pendingNodes.len() > 0 {
+        let at = pendingNodes.pop() ?? 0u64
+        if !inScene[at] {
+            inScene[at] = true
+            for child in doc.nodes[at].children { pendingNodes.push(child) }
+        }
+    }
     for i: u64 in 0..doc.skins.len() {
         let skin = doc.skins[i]
         if skin.joints.len() == 0 { fail .InvalidGLB }
@@ -335,7 +348,10 @@ pub fn validateDocument(doc: GLB, buffers: Vec<Option<Vec<u8>>>) fails { AssetEr
         if animation.channels.len() == 0 { fail .InvalidGLB }
         for ch in animation.channels {
             if ch.sampler >= animation.samplers.len() { fail .Bounds }
-            if ch.target.node is .Some(node) { if node >= doc.nodes.len() { fail .Bounds } }
+            if ch.target.node is .Some(node) {
+                if node >= doc.nodes.len() { fail .Bounds }
+                if !inScene[node] { fail .Unsupported }
+            }
             let path = ch.target.path
             if path != "translation" && path != "rotation" && path != "scale" && path != "weights" { fail .Unsupported }
         }

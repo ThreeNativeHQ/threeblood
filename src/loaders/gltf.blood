@@ -243,6 +243,7 @@ priv struct ParserState {
     plugins: Vec<GLTFLoaderPlugin> = []
     dracoLoader: Option<Loader> = .None
     buffers: Vec<Option<Vec<u8>>> = []
+    views: Vec<Option<Vec<u8>>> = []
     binary: Vec<u8> = []
     associations: Vec<Association> = []
     cache: Vec<ParserCacheEntry> = []
@@ -942,8 +943,10 @@ priv fn buildGLTF(parser: GLTFParser) -> GLTF fails { AssetError } {
     }
     for i: u64 in 0..scenes.len() { scenes[i].updateMatrixWorld(false) }
     let allTracks: Vec<KeyframeTrack> = Vec.new()
+    // The asset holds its clips and tracks, so an app can dispose one and the asset still plays the rest.
     for i: u64 in 0..animations.len() {
-        for track in animations[i].tracks() { allTracks.push(track) }
+        holdClip(animations[i])
+        for track in animations[i].tracks() { holdTrack(track); allTracks.push(track) }
     }
     result.madeClips = animations.clone()
     result.madeTracks = allTracks
@@ -1275,16 +1278,46 @@ priv fn depBuffer(parser: GLTFParser, index: u64) -> Vec<u8> fails { AssetError 
     return buffer
 }
 
-priv fn depBufferView(parser: GLTFParser, index: u64) -> Vec<u8> fails { AssetError } {
-    let key = indexKey("bufferView", index)
-        let plugins = editParser(parser) { s => s.plugins.clone() }
+priv fn ensureBufferViewCached(parser: GLTFParser, index: u64) -> () fails { AssetError } {
+    let doc = parser.json()
+    if index >= doc.bufferViews.len() { fail .Bounds }
+    let have = editParser(parser) { s =>
+        while index >= s.views.len() { s.views.push(.None) }
+        if s.views[index] is .Some(_) { true } else { false }
+    }
+    if have { return }
+    let plugins = editParser(parser) { s => s.plugins.clone() }
+    let loaded: Option<Vec<u8>> = .None
     for i: u64 in 0..plugins.len() {
         if plugins[i].loadBufferView is .Some(hook) {
-            let got: Option<Vec<u8>> = hook(parser, index)
-            if got is .Some(view) { return view.clone() }
+            if loaded is .None { loaded = hook(parser, index) }
         }
     }
-    loadBufferViewIndex(parser, index)?
+    let bytes: Vec<u8> = if loaded is .Some(view) { view.clone() } else { loadBufferViewIndex(parser, index)? }
+    editParser(parser) { s =>
+        while index >= s.views.len() { s.views.push(.None) }
+        s.views[index] = .Some(bytes.clone())
+    }
+}
+
+priv fn depBufferView(parser: GLTFParser, index: u64) -> Vec<u8> fails { AssetError } {
+    ensureBufferViewCached(parser, index)?
+    editParser(parser) { s =>
+        if s.views[index] is .Some(bytes) { bytes.clone() } else { Vec.new<u8>() }
+    }
+}
+
+priv fn viewRange(parser: GLTFParser, viewIndex: u64, offset: u64, length: u64) -> Vec<u8> fails { AssetError } {
+    ensureBufferViewCached(parser, viewIndex)?
+    let out: Vec<u8> = editParser(parser) { s =>
+        let result: Vec<u8> = Vec.with_capacity(length)
+        if s.views[viewIndex] is .Some(view) {
+            if offset + length <= view.len() { result.push_bytes(view[offset..offset + length]) }
+        }
+        result
+    }
+    if out.len() != length { fail .Bounds }
+    out
 }
 
 priv fn depSkin(parser: GLTFParser, index: u64) -> Skeleton fails { AssetError } {
@@ -2878,6 +2911,65 @@ priv fn attributeValues(attr: BufferAttribute) -> Vec<f64> {
     out
 }
 
+// Reads one accessor into plain numbers without creating a BufferAttribute: animation input and output
+// accessors go straight to the tracks, so a dispose leaves no attribute cells behind.
+priv fn accessorValues(parser: GLTFParser, accessorIndex: u64) -> Vec<f64> fails { AssetError } {
+    let doc = parser.json()
+    if accessorIndex >= doc.accessors.len() { fail .Bounds }
+    let def = doc.accessors[accessorIndex]
+    let components = shapeCount(def.shape)?
+    let kind = def.componentType
+    let size = componentSize(kind)?
+    let itemBytes = size * components
+    let count = def.count
+    let raw: Vec<u8> = Vec.with_capacity(count * itemBytes)
+    if def.bufferView is .None && def.sparse is .None {
+        for _i: u64 in 0..count * itemBytes { raw.push(0u8) }
+    } else {
+        let stride: u64 = if def.bufferView is .Some(viewIndex) { doc.bufferViews[viewIndex].byteStride ?? 0u64 } else { 0u64 }
+        if def.bufferView is .Some(viewIndex) {
+            let viewStride = if stride != 0u64 { stride } else { itemBytes }
+            let offset = def.byteOffset ?? 0u64
+            if viewStride == itemBytes {
+                let block = viewRange(parser, viewIndex, offset, count * itemBytes)?
+                raw.push_bytes(block.view_of())
+            } else {
+                for i: u64 in 0..count {
+                    let chunk = viewRange(parser, viewIndex, offset + i * viewStride, itemBytes)?
+                    raw.push_bytes(chunk.view_of())
+                }
+            }
+        } else {
+            for _i: u64 in 0..count * itemBytes { raw.push(0u8) }
+        }
+        let sparse = def.sparse
+        if sparse is .Some(found) {
+            let indexKind = found.indices.componentType
+            let indexSize = componentSize(indexKind)?
+            let indexOffset = found.indices.byteOffset ?? 0u64
+            let valueOffset = found.values.byteOffset ?? 0u64
+            let sparseCount = found.count
+            for i: u64 in 0..sparseCount {
+                let indexBytes = viewRange(parser, found.indices.bufferView, indexOffset + i * indexSize, indexSize)?
+                let target = readComponent(indexBytes.view_of(), 0, indexKind).to_u64()
+                if target >= count { fail .Bounds }
+                let valueBytes = viewRange(parser, found.values.bufferView, valueOffset + i * itemBytes, itemBytes)?
+                let at = target * itemBytes
+                for j: u64 in 0..itemBytes { raw[at + j] = valueBytes[j] }
+            }
+        }
+    }
+    let scaleNeeded = def.normalized && kind != 5126 && kind != 5125
+    let scale = if scaleNeeded { normalizedScale(kind)? } else { 1.0 }
+    let out: Vec<f64> = Vec.with_capacity(count * components)
+    let bytes = raw.view_of()
+    for i: u64 in 0..count * components {
+        let v = readComponent(bytes, i * size, kind)
+        out.push(if scaleNeeded { std.f64.max(v * scale, -1.0) } else { v })
+    }
+    out
+}
+
 priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f64>, components: u64) -> KeyframeTrack {
     let n = times.len()
     let values: Vec<f64> = Vec.with_capacity(n * components)
@@ -2910,7 +3002,7 @@ priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f
 }
 
 // kind 0 vector, 1 number, 2 quaternion
-priv fn createAnimationTracks(parser: GLTFParser, node: Object3D, inputAccessor: BufferAttribute, outputAccessor: BufferAttribute, sampler: GLBAnimSampler, target: GLBTarget) -> Vec<KeyframeTrack> {
+priv fn createAnimationTracks(parser: GLTFParser, node: Object3D, move rawTimes: Vec<f64>, move rawOutput: Vec<f64>, components: u64, sampler: GLBAnimSampler, target: GLBTarget) -> Vec<KeyframeTrack> {
     let _ = parser
     let tracks: Vec<KeyframeTrack> = Vec.new()
     let targetName = if node.name().len != 0 { node.name() } else { node.uuid() }
@@ -2928,28 +3020,21 @@ priv fn createAnimationTracks(parser: GLTFParser, node: Object3D, inputAccessor:
     } else {
         targetNames.push(targetName)
     }
-    let components = outputAccessor.itemSize().to_u64()
     let kind: u32 = if property == "morphTargetInfluences" { 1u32 } else if property == "quaternion" { 2u32 } else if property == "position" || property == "scale" { 0u32 } else if components == 1u64 { 1u32 } else { 0u32 }
     let interpolationName = sampler.interpolation ?? "LINEAR"
     let cubic = interpolationName == "CUBICSPLINE"
     let interpolation: u32 = if interpolationName == "STEP" { InterpolateDiscrete } else { InterpolateLinear }
-    let rawTimes = attributeValues(inputAccessor)
-    let rawOutput = attributeValues(outputAccessor)
-    let times = if cubic {
-        // The input accessor has one time per keyframe.
-        rawTimes
-    } else {
-        rawTimes
-    }
+    let times = rawTimes
+    let rawOutputValues = rawOutput
     for j: u64 in 0..targetNames.len() {
         let name = targetNames[j].clone()
         name.push(".")
         name.push(property)
         let track = if cubic {
-            createCubicSplineTrack(kind, name, times.clone(), rawOutput.clone(), components)
-        } else if kind == 2u32 { QuaternionKeyframeTrack.new(name, times.clone(), rawOutput.clone(), interpolation) }
-        else if kind == 1u32 { NumberKeyframeTrack.new(name, times.clone(), rawOutput.clone(), interpolation) }
-        else { VectorKeyframeTrack.new(name, times.clone(), rawOutput.clone(), interpolation) }
+            createCubicSplineTrack(kind, name, times.clone(), rawOutputValues.clone(), components)
+        } else if kind == 2u32 { QuaternionKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
+        else if kind == 1u32 { NumberKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
+        else { VectorKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
         tracks.push(track)
     }
     tracks
@@ -2968,10 +3053,12 @@ priv fn loadAnimationIndex(parser: GLTFParser, animationIndex: u64) -> Animation
         if channel.sampler >= animationDef.samplers.len() { fail .Bounds }
         let sampler = animationDef.samplers[channel.sampler]
         let node = loadDependencyNode(parser, nodeIndex)?
-        let inputAccessor = depAccessor(parser, sampler.input)?
-        let outputAccessor = depAccessor(parser, sampler.output)?
+        if sampler.input >= doc.accessors.len() || sampler.output >= doc.accessors.len() { fail .Bounds }
+        let components = shapeCount(doc.accessors[sampler.output].shape)?
+        let rawTimes = accessorValues(parser, sampler.input)?
+        let rawOutput = accessorValues(parser, sampler.output)?
         node.updateMatrix()
-        let made = createAnimationTracks(parser, node, inputAccessor, outputAccessor, sampler, channel.target)
+        let made = createAnimationTracks(parser, node, move rawTimes, move rawOutput, components, sampler, channel.target)
         for j: u64 in 0..made.len() { tracks.push(made[j]) }
     }
     let clip = AnimationClip.new(animationName, -1.0, tracks)
