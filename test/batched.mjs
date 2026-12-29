@@ -569,6 +569,100 @@ function compareTrace(name, expected, trace) {
   }
 }
 
+// --- Shadows of a BatchedMesh against r188 in the browser and the native host ---
+{
+  const STEPS = 8
+  const cwd = mkdtempSync(join(tmpdir(), 'batched-shadows-'))
+  try {
+    const app = join(cwd, 'app')
+    mkdirSync(app)
+    writeFileSync(join(app, 'package.blood'), `Package {
+    name: "batched_shadows"
+    src: "."
+    entry: "batched_shadows.root"
+    deps: [Dep { name: "threeblood", caps: [] }]
+    caps: []
+}
+`)
+    writeFileSync(join(app, 'main.blood'), readFileSync('test/batched/shadows.blood', 'utf8'))
+    execFileSync(resolve('tools/web/build'), ['app'], { cwd, stdio: 'inherit' })
+    const queue = () => {
+      const request = GPUAdapter.prototype.requestDevice
+      GPUAdapter.prototype.requestDevice = async function (...args) { const device = await request.apply(this, args); window.queue = device.queue; return device }
+    }
+    const count = () => {
+      window.__draws = 0
+      window.__triangles = 0
+      const indexed = GPURenderPassEncoder.prototype.drawIndexed
+      GPURenderPassEncoder.prototype.drawIndexed = function (count, instances, ...rest) {
+        window.__draws++
+        window.__triangles += count / 3 * (instances ?? 1)
+        return indexed.call(this, count, instances, ...rest)
+      }
+      const plain = GPURenderPassEncoder.prototype.draw
+      GPURenderPassEncoder.prototype.draw = function (count, instances, ...rest) {
+        window.__draws++
+        window.__triangles += count / 3 * (instances ?? 1)
+        return plain.call(this, count, instances, ...rest)
+      }
+    }
+    const blood = []
+    await browser(cwd + '/dist', async page => {
+      await ready(page)
+      await page.evaluate(count)
+      for (let i = 0; i < STEPS; i++) {
+        await page.evaluate(() => { window.__draws = 0; window.__triangles = 0 })
+        await page.evaluate(time => window.tick(time), i * 1000)
+        await page.evaluate(() => window.queue.onSubmittedWorkDone())
+        assert.equal(await page.locator('p').textContent(), '', `the shadow picture step ${i} reported no error`)
+        const stats = await page.evaluate(() => ({ draws: window.__draws, triangles: window.__triangles }))
+        blood.push({ shot: (await page.locator('canvas').screenshot()).toString('base64'), ...stats })
+      }
+    }, page => { hook(page); return page.addInitScript(queue) })
+    assert(blood[0].triangles > 0, 'the directional shadow frame draws')
+
+    const reference = []
+    await browser('node_modules/three/build', async page => {
+      await page.setViewportSize({ width: 1280, height: 720 })
+      await page.evaluate(async () => { window.T = await import('/three.webgpu.js') })
+      await page.evaluate(setupBatchedShadowMirror)
+      for (let i = 0; i < STEPS; i++) {
+        await page.evaluate(time => window.show(time), i * 1000)
+        const shot = (await page.locator('canvas').screenshot()).toString('base64')
+        const result = await page.evaluate(difference, [blood[i].shot, shot])
+        assert(result.within >= 0.999 && result.covered > 0.02, `BatchedMesh shadow picture step ${i} differs from r188: ${JSON.stringify(result)}`)
+        reference.push(shot)
+      }
+      // The light kinds, the hidden instance, the deleted instance and the receiving batch change the picture.
+      for (let i = 1; i <= 6; i++) {
+        const moved = await page.evaluate(difference, [blood[i - 1].shot, blood[i].shot])
+        assert(moved.within < 0.999, `shadow steps ${i - 1} and ${i} have different pictures`)
+      }
+      const still = await page.evaluate(difference, [blood[6].shot, blood[7].shot])
+      assert(still.within >= 0.999, 'perObjectFrustumCulled changes no picture')
+      // perObjectFrustumCulled against the shadow camera: step 7 draws the instance that the ortho box cuts off.
+      assert.equal(blood[7].triangles - blood[6].triangles, 12, 'perObjectFrustumCulled culls an instance of the shadow camera')
+
+      if (!process.env.WEB) {
+        const native = join(cwd, 'native')
+        execFileSync('tools/native/build', [app, native], { stdio: 'inherit', timeout: 600000 })
+        for (let i = 0; i < STEPS; i++) {
+          const out = join(native, `step${i}.png`)
+          const run = spawnSync(join(native, 'threeblood-host'), [join(native, 'app.so')], { encoding: 'utf8', timeout: 120000,
+            env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(i), STRESS_FRAMES: '1', STRESS_OUT: out } })
+          assert(run.status === 0 && !/error/i.test(run.stderr), `native shadow step ${i}: ${run.stderr.slice(0, 1500) || run.signal}`)
+          const share = await page.evaluate(matchPicture, [readFileSync(out).toString('base64'), 'data:image/png;base64,' + reference[i]])
+          console.log('BatchedMesh shadow native step', i, `matches r188: ${(share * 100).toFixed(2)}%`)
+          assert(share >= 0.999, `native shadow picture step ${i} differs from r188: ${share}`)
+        }
+      }
+      console.log('BatchedMesh shadow pictures match r188 in the browser' + (process.env.WEB ? '' : ' and natively') + `: ${STEPS} steps`)
+    })
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}
+
 // Runs in the r188 page: the share of the pixels of the native picture that are within four levels.
 async function matchPicture([png, url]) {
   const pixels = async source => {
@@ -733,6 +827,117 @@ async function setupBatchedMirror() {
     const before = { draws: window.__draws, triangles: window.__triangles }
     renderer.render(scene, camera)
     const stats = { draws: window.__draws - before.draws, triangles: window.__triangles - before.triangles }
+    await renderer.backend.device.queue.onSubmittedWorkDone()
+    return stats
+  }
+}
+
+// Runs in the r188 page: the shadow scene of test/batched/shadows.blood with the same steps.
+async function setupBatchedShadowMirror() {
+  const T = window.T
+  document.body.style.margin = 0
+  const renderer = new T.WebGPURenderer({ antialias: false })
+  renderer.setSize(innerWidth, innerHeight)
+  renderer.setClearColor(0x101820, 1)
+  renderer.outputColorSpace = T.LinearSRGBColorSpace
+  renderer.shadowMap.enabled = true
+  renderer.shadowMap.type = T.PCFShadowMap
+  await renderer.init()
+  renderer.domElement.style.display = 'block'
+  document.body.append(renderer.domElement)
+  const camera = new T.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 60)
+  camera.position.set(4, 4, 7)
+  camera.lookAt(0, 0.5, 0)
+  const scene = new T.Scene()
+
+  const floor = new T.Mesh(new T.BoxGeometry(14, 0.2, 14), new T.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.8 }))
+  floor.position.set(0, -0.1, 0)
+  floor.receiveShadow = true
+  scene.add(floor)
+
+  const place = (x, y, z, rotY) => {
+    const m = new T.Matrix4().makeRotationY(rotY)
+    m.elements[12] = x; m.elements[13] = y; m.elements[14] = z
+    return m
+  }
+  const batch = new T.BatchedMesh(8, 48, 72)
+  batch.material = new T.MeshStandardMaterial({ color: 0xdd6a44, roughness: 0.7 })
+  batch.addGeometry(new T.BoxGeometry(0.8, 0.8, 0.8))
+  batch.addGeometry(new T.BoxGeometry(0.45, 1.6, 0.45))
+  for (let i = 0; i < 5; i++) batch.addInstance(i === 2 || i === 4 ? 1 : 0)
+  batch.setMatrixAt(0, place(-1.7, 0.42, -0.4, 0))
+  batch.setMatrixAt(1, place(-0.4, 0.42, 0.5, 0.4))
+  batch.setMatrixAt(2, place(0.7, 0.82, -0.5, 0.2))
+  batch.setMatrixAt(3, place(1.8, 0.42, 0.6, 0.7))
+  batch.setMatrixAt(4, place(-0.9, 0.82, 1.0, -0.3))
+  batch.castShadow = true
+  scene.add(batch)
+
+  const lit = new T.BatchedMesh(4, 24, 36)
+  lit.material = new T.MeshStandardMaterial({ color: 0x88aacc, roughness: 0.8 })
+  lit.addGeometry(new T.BoxGeometry(2.4, 0.02, 3.0))
+  lit.addInstance(0); lit.addInstance(0)
+  lit.setMatrixAt(0, place(-0.6, 0.01, -0.1, 0))
+  lit.setMatrixAt(1, place(1.4, 0.01, -0.1, 0))
+  lit.receiveShadow = true
+  lit.visible = false
+  scene.add(lit)
+
+  scene.add(new T.AmbientLight(0xffffff, 0.3))
+  const cast = (light, size) => { light.castShadow = true; light.shadow.mapSize.set(size, size); light.shadow.bias = -0.002; return light }
+  const box = (light, size) => {
+    const c = light.shadow.camera
+    c.left = -size; c.right = size; c.top = size; c.bottom = -size; c.near = 1; c.far = 30
+    c.updateProjectionMatrix()
+    return light
+  }
+  const at = (light, x, y, z) => { light.position.set(x, y, z); return light }
+  const directional = cast(box(at(new T.DirectionalLight(0xffeedd, 3), 4, 7, 3), 8), 512)
+  scene.add(directional)
+  const spot = cast(box(at(new T.SpotLight(0xddeeff, 120, 20, 0.5, 0.3), -3, 6, 3), 8), 512)
+  spot.visible = false
+  scene.add(spot)
+  const point = cast(at(new T.PointLight(0xffddaa, 40, 12), 1, 3.5, 1.5), 256)
+  point.visible = false
+  scene.add(point)
+
+  window.__draws = 0
+  window.__triangles = 0
+  const indexed = GPURenderPassEncoder.prototype.drawIndexed
+  GPURenderPassEncoder.prototype.drawIndexed = function (count, instances, ...rest) {
+    window.__draws++
+    window.__triangles += count / 3 * (instances ?? 1)
+    return indexed.call(this, count, instances, ...rest)
+  }
+  const plain = GPURenderPassEncoder.prototype.draw
+  GPURenderPassEncoder.prototype.draw = function (count, instances, ...rest) {
+    window.__draws++
+    window.__triangles += count / 3 * (instances ?? 1)
+    return plain.call(this, count, instances, ...rest)
+  }
+
+  let applied = 0
+  const mutate = step => {
+    if (step === 1) { directional.visible = false; spot.visible = true }
+    else if (step === 2) { spot.visible = false; point.visible = true }
+    else if (step === 3) { point.visible = false; directional.visible = true; batch.setVisibleAt(2, false) }
+    else if (step === 4) batch.deleteInstance(1)
+    else if (step === 5) lit.visible = true
+    else if (step === 6) {
+      lit.visible = false
+      directional.position.set(0.5, 8, 1)
+      const c = directional.shadow.camera
+      c.left = -4; c.right = 0.2; c.top = 3; c.bottom = -3; c.near = 1; c.far = 30
+      c.updateProjectionMatrix()
+    } else if (step === 7) batch.perObjectFrustumCulled = false
+  }
+  window.show = async time => {
+    const step = Math.floor(time / 1000)
+    while (applied < step) { applied++; mutate(applied) }
+    window.__draws = 0
+    window.__triangles = 0
+    renderer.render(scene, camera)
+    const stats = { draws: window.__draws, triangles: window.__triangles }
     await renderer.backend.device.queue.onSubmittedWorkDone()
     return stats
   }

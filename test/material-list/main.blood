@@ -1,0 +1,160 @@
+// PRD-014 part d, round 3: a mesh with several materials. API, dispose, toJSON, JSON and OBJ
+// loaders, and raycast values, compared with r188 in test/material-list.mjs.
+namespace material_list_test
+pub fn root() {}
+
+priv fn put(mut out: [f64], mut cursor: u64, value: f64) {
+    out[cursor] = value
+    cursor += 1
+}
+priv fn putBool(value: bool, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, if value { 1.0 } else { 0.0 })
+}
+priv fn putStr(s: str, mut out: [f64], mut cursor: u64) {
+    put(mut out, mut cursor, s.len.to_f64())
+    for j: u64 in 0..s.len { put(mut out, mut cursor, std.text.byte(s, j).to_f64()) }
+}
+
+@export("material_list")
+pub fn material_list(mut out: [f64]) -> u32 {
+    let cursor = 0u64
+
+    // ---------- the list handle and constructors ----------
+    let a = three.MeshBasicMaterial.new(.{ color: 0x112233 })
+    a.setName("a")
+    let b = three.MeshStandardMaterial.new(.{ color: 0x445566, roughness: 0.4, transparent: true })
+    b.setName("b")
+    let c = three.MeshBasicMaterial.new(.{ color: 0x778899, side: three.BackSide })
+    c.setName("c")
+    let geo = three.BoxGeometry.new(1.0, 1.0, 1.0)
+
+    let list = three.Material.list([a, b])
+    putBool(list.isMaterialList(), mut out, mut cursor)
+    put(mut out, mut cursor, list.length().to_f64())
+    putBool(list.at(0u64) == a, mut out, mut cursor)
+    putBool(list.at(1u64) == b, mut out, mut cursor)
+
+    let mesh = three.Mesh.new(geo, [a, b])
+    let mat = mesh.material
+    putBool(mat.isMaterialList(), mut out, mut cursor)
+    put(mut out, mut cursor, mat.length.to_f64())
+    putBool(mat[0u64] == a, mut out, mut cursor)
+    putBool(mat[1u64] == b, mut out, mut cursor)
+    putBool(mesh.material.at(0u64) == a, mut out, mut cursor)
+
+    mesh.material = [c, a]
+    put(mut out, mut cursor, mesh.material.length.to_f64())
+    putBool(mesh.material[0u64] == c, mut out, mut cursor)
+    putBool(mesh.material[1u64] == a, mut out, mut cursor)
+
+    mesh.material = c
+    putBool(mesh.material.isMaterialList(), mut out, mut cursor)
+    putBool(mesh.material == c, mut out, mut cursor)
+    mesh.material = [a, b]
+
+    let dup = mesh.material.duplicate()
+    putBool(dup.isMaterialList(), mut out, mut cursor)
+    put(mut out, mut cursor, dup.length().to_f64())
+    putBool(dup.at(0u64) == a, mut out, mut cursor)
+    putBool(dup != mesh.material, mut out, mut cursor)
+
+    // The other constructors accept a list too.
+    let inst = three.InstancedMesh.new(geo, [a, b], 2u32)
+    putBool(inst.material.isMaterialList(), mut out, mut cursor)
+    put(mut out, mut cursor, inst.material.length().to_f64())
+    let skin = three.SkinnedMesh.new(geo, [b, c])
+    putBool(skin.material.isMaterialList(), mut out, mut cursor)
+    put(mut out, mut cursor, skin.material.length().to_f64())
+    putBool(skin.material.at(0u64) == b, mut out, mut cursor)
+
+    // Disposing a list leaves its materials alive and usable.
+    let temp = three.Material.list([a, b])
+    temp.dispose()
+    putBool(a.name() == "a", mut out, mut cursor)
+    putBool(b.name() == "b", mut out, mut cursor)
+    putBool(b.transparent(), mut out, mut cursor)
+    putBool(c.side() == three.BackSide, mut out, mut cursor)
+    let after = three.Material.list([b, c])
+    putBool(after.isMaterialList(), mut out, mut cursor)
+    putBool(after.at(0u64) == b, mut out, mut cursor)
+
+    // ---------- Object3D.toJSON keeps every material ----------
+    let m0 = three.MeshBasicMaterial.new(.{ color: 0xff0000 })
+    m0.setName("red")
+    m0.setUuid("mat-0")
+    let m1 = three.MeshStandardMaterial.new(.{ color: 0x0000ff, roughness: 0.75 })
+    m1.setName("blue")
+    m1.setUuid("mat-1")
+    let jsonMesh = three.Mesh.new(three.BufferGeometry.new(), [m0, m1])
+    let jsonText = std.json.Value.encode(jsonMesh.toJSON())
+    putStr(jsonText, mut out, mut cursor)
+
+    // ---------- ObjectLoader keeps the material array ----------
+    let loader = three.ObjectLoader.new()
+    let parsed = three.ObjectLoader.parse(loader, std.json.Value.parse("{\"materials\":[{\"uuid\":\"mat-0\",\"type\":\"MeshBasicMaterial\",\"color\":16711680,\"name\":\"red\"},{\"uuid\":\"mat-1\",\"type\":\"MeshStandardMaterial\",\"color\":255,\"name\":\"blue\",\"roughness\":0.75}],\"object\":{\"uuid\":\"obj-0\",\"type\":\"Mesh\",\"name\":\"loaded\",\"material\":[\"mat-0\",\"mat-1\"]}}") catch { _ => std.json.Value.Null })
+    putBool(parsed.material.isMaterialList(), mut out, mut cursor)
+    put(mut out, mut cursor, parsed.material.length().to_f64())
+    putStr(parsed.material.at(0u64).name(), mut out, mut cursor)
+    putStr(parsed.material.at(1u64).name(), mut out, mut cursor)
+
+    // ---------- OBJ loader keeps all materials and their groups ----------
+    let obj = three.OBJLoader.new()
+    let container = three.OBJLoader.parse(obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nusemtl red\nf 1 2 3\nusemtl blue\nf 2 3 4\n")
+    put(mut out, mut cursor, container.children().length().to_f64())
+    let child = container.children().at(0u64)
+    putBool(child.material.isMaterialList(), mut out, mut cursor)
+    put(mut out, mut cursor, child.material.length().to_f64())
+    putStr(child.material.at(0u64).name(), mut out, mut cursor)
+    putStr(child.material.at(1u64).name(), mut out, mut cursor)
+    let groups = child.geometry().groups()
+    put(mut out, mut cursor, groups.len().to_f64())
+    for g in groups {
+        put(mut out, mut cursor, g.start)
+        put(mut out, mut cursor, g.count)
+        put(mut out, mut cursor, g.materialIndex)
+    }
+
+    // ---------- raycast: side of the group material and face.materialIndex ----------
+    let positions: Vec<f32> = []
+    // Three triangles facing +Z and one facing -Z (swapped corners).
+    let tri: [f32; 9] = [-0.5f32, -0.5, 0.0, 0.5, -0.5, 0.0, 0.0, 0.5, 0.0]
+    for z: f32 in [0.0f32, -0.5, -1.0] {
+        for i: u64 in 0..9 { positions.push(if i % 3 == 2 { z + tri[i] } else { tri[i] }) }
+    }
+    // The fourth triangle has the opposite winding.
+    let rev: [f32; 9] = [-0.5f32, -0.5, -1.5, 0.0, 0.5, -1.5, 0.5, -0.5, -1.5]
+    for v in rev { positions.push(v) }
+    let rayGeo = three.BufferGeometry.new()
+    let _ = rayGeo.setAttribute("position", three.Float32BufferAttribute.new(positions, 3.0))
+    let _ = rayGeo.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    rayGeo.addGroup(0.0, 3.0, 0.0)
+    rayGeo.addGroup(3.0, 3.0, 1.0)
+    rayGeo.addGroup(6.0, 3.0, 2.0)
+    rayGeo.addGroup(9.0, 3.0, 3.0)
+    let side0 = three.MeshBasicMaterial.new(.{ color: 0xff0000, side: three.FrontSide })
+    let side1 = three.MeshBasicMaterial.new(.{ color: 0x00ff00, side: three.BackSide })
+    let side2 = three.MeshBasicMaterial.new(.{ color: 0x0000ff, side: three.DoubleSide })
+    let side3 = three.MeshBasicMaterial.new(.{ color: 0xffff00, side: three.BackSide })
+    let rayMesh = three.Mesh.new(rayGeo, [side0, side1, side2, side3])
+    let ray = three.Raycaster.new(three.Vector3.new(0.0, -0.1, 5.0), three.Vector3.new(0.0, 0.0, -1.0))
+    let hits = three.Raycaster.intersectObject(ray, rayMesh)
+    put(mut out, mut cursor, hits.len().to_f64())
+    for hit in hits {
+        let face = hit.face
+        put(mut out, mut cursor, hit.distance)
+        put(mut out, mut cursor, hit.faceIndex.to_f64())
+        put(mut out, mut cursor, face.materialIndex.to_f64())
+    }
+    rayGeo.setDrawRange(0.0, 9.0)
+    let ranged = three.Raycaster.intersectObject(ray, rayMesh)
+    put(mut out, mut cursor, ranged.len().to_f64())
+    for hit in ranged {
+        let face = hit.face
+        put(mut out, mut cursor, hit.distance)
+        put(mut out, mut cursor, hit.faceIndex.to_f64())
+        put(mut out, mut cursor, face.materialIndex.to_f64())
+    }
+
+    put(mut out, mut cursor, 9.0)
+    cursor.to_u32()
+}

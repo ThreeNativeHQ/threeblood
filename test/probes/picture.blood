@@ -1,0 +1,57 @@
+namespace probes_test
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, grid: three.Object3D, ready: bool = false }
+pub fn start(width: f64, height: f64) -> App {
+    let _ = width+height
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(128.0, 96.0)
+    let camera = three.PerspectiveCamera.new(50.0, 128.0/96.0, 0.1, 20.0)
+    camera.position.z = 5.0
+    let grid = three.LightProbeGrid.new(4.0, 4.0, 4.0, 2.0, 2.0, 2.0)
+    let scene = three.Scene.new()
+    scene.add(grid)
+    App { renderer, scene, camera, grid }
+}
+pub fn resize(mut app: App, width: f64, height: f64) { let _ = width+height; app.renderer.setSize(128.0, 96.0) }
+pub fn animate(mut app: App, time: f64) {
+    let _ = time
+    if !app.ready {
+        let texture = app.grid.texture
+        app.renderer.setClearColor(0x4070b0, 1.0)
+        if time >= 2000.0 {
+            let wall = three.Mesh.new(three.BoxGeometry.new(4.0, 3.0, 0.25), three.MeshBasicMaterial.new(.{ color: 0xe04830 }))
+            wall.position.set(0.5, 0.25, 2.5)
+            app.scene.add(wall)
+            app.grid.bake(mut app.renderer, app.scene, .{ count: .Some(3) })
+            app.grid.bake(mut app.renderer, app.scene, .{ start: 3 })
+            app.scene.remove(wall)
+        } else if time < 1000.0 {
+            app.grid.bake(mut app.renderer, app.scene, .{ bounces: 1 })
+        } else {
+            let baker = three.LightProbeGridVoxelBaker.new(app.grid, .{ voxelSize: .Some(0.5), rays: .Some(32.0), layersPerFrame: .Some(1.0), bounces: .Some(1.0) })
+            baker.voxelizeBoxes([three.VoxelBox { x: 0.0, y: -1.9, z: 0.0, w: 5.0, h: 0.2, d: 5.0, color: three.Color.new(0x906050), emissive: .Some(three.Color.new(0x309050)) }])
+            let sun = three.DirectionalLight.new(0xffffff, 2.0)
+            app.scene.add(sun)
+            baker.startBake(mut app.renderer, app.scene)
+            assert baker.state == "baking"
+            for i: u32 in 0..4 {
+                baker.step(mut app.renderer)
+                assert baker.progress == (i+1).to_f64()/4.0
+            }
+            assert baker.state == "done"
+            baker.dispose()
+            app.scene.remove(sun)
+        }
+        assert app.grid.texture == texture
+        app.renderer.setClearColor(0x101010, 1.0)
+        app.scene.add(three.Mesh.new(three.SphereGeometry.new(1.25, 32, 24), three.MeshStandardMaterial.new()))
+        app.ready = true
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+@export("picture")
+pub fn picture(kind: u32, mut out: [u32]) -> u32 {
+    let app = start(128.0, 96.0)
+    animate(mut app, kind.to_f64()*1000.0)
+    app.renderer.flush(mut out)
+}
