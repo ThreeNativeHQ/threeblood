@@ -12,8 +12,12 @@ pub fn make(data: [u8]) -> u64 {
     let hips = asset.scene.getObjectByName("Hips") ?? return 0
     for name in ["RightSigil", "LeftSigil"] { if asset.scene.getObjectByName(name) is .Some(part) { part.visible = false } }
     mesh.castShadow = true
+    std.web.Ref.id(std.web.Ref.new(lit(asset.scene, mesh, hips, 6.0)))
+}
+
+priv fn lit(body: three.Object3D, mesh: three.Object3D, hips: three.Object3D, distance: f64) -> App {
     let scene = three.Scene.new()
-    scene.add(asset.scene)
+    scene.add(body)
     scene.add(three.AmbientLight.new(0xffffff, 1.0))
     let sun = three.DirectionalLight.new(0xffffff, 3.0)
     sun.position.set(1.0, 2.0, 3.0)
@@ -21,12 +25,12 @@ pub fn make(data: [u8]) -> u64 {
     sun.shadow.shadowNode = three.CSMShadowNode.new(sun, .{ cascades: 1, maxFar: 20.0, mode: "uniform", lightMargin: 20.0 })
     scene.add(sun)
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 50.0)
-    camera.position.set(0.0, 1.0, 6.0)
+    camera.position.set(0.0, 1.0, distance)
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(128.0, 128.0)
     renderer.setClearColor(0x102030, 1.0)
     renderer.shadowMap.enabled = true
-    std.web.Ref.id(std.web.Ref.new(App { renderer, scene, camera, mesh, hips }))
+    App { renderer, scene, camera, mesh, hips }
 }
 
 // Draws with the node of the mesh and its first bone at these places on x.
@@ -183,4 +187,35 @@ pub fn built(kind: u32) -> u64 {
 @export("show")
 pub fn show(app: u64, mut out: [u32]) -> u32 {
     provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.renderer.render(a.scene, a.camera); a.renderer.flush(mut out) } }
+}
+
+// A deferred pose and the public mesh sphere change independently between retained draws.
+priv struct Walker { app: App, mixer: three.AnimationMixer }
+@export("walker")
+pub fn walker(data: [u8]) -> u64 {
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(data, "") ?? return 0
+    let clip = three.AnimationClip.findByName(asset, "Walk_Loop") ?? return 0
+    let body = three.SkeletonUtils.duplicate(asset.scene)
+    let meshes = body.getObjectByName("Mannequin") ?? return 0
+    let hips = body.getObjectByName("pelvis") ?? return 0
+    for mesh in meshes.children { mesh.castShadow = true }
+    let app = lit(body, meshes, hips, 4.0)
+    let mixer = three.AnimationMixer.new(body)
+    let action = mixer.clipAction(clip, .None, .None) ?? return 0
+    let _ = action.play()
+    std.web.Ref.id(std.web.Ref.new(Walker { app, mixer }))
+}
+@export("walk")
+pub fn walk(id: u64, step: u32, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<Walker>(id).edit { w =>
+        let group: three.Object3D = w.app.mesh
+        let x = if step == 1 { 1000.0 } else { 0.0 }
+        for mesh in group.children { mesh.setBoundingSphere(.Some(three.Sphere.new(three.Vector3.new(x, 1.0, 0.0), 3.0))) }
+        let _ = w.mixer.setTime(if step == 0 { 0.0 } else { 0.23 })
+        w.app.renderer.render(w.app.scene, w.app.camera)
+        // Force the deferred rig to finish after a culled draw. The next draw uses the same sample.
+        if step == 1 { let hips: three.Object3D = w.app.hips; let _ = hips.matrixWorld.get() }
+        w.app.renderer.flush(mut out)
+    } }
 }

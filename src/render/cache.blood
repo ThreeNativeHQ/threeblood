@@ -5,7 +5,13 @@ namespace three
 // Memory for the bytes of the writes of one frame. The host reads them after the frame call, and a later pass of the
 // frame can change the source, so each write has its own copy. The chunks stay for the next frame.
 priv struct Chunk { at: u64, words: u64 }
-struct Stage { chunks: Vec<Chunk> = [], chunk: u64 = 0, used: u64 = 0 }
+// One large transfer per flush can keep its comparison copy here, where it survives disposal.
+struct Stage {
+    snapshot: Vec<u32> = []
+    serial: u64 = 0
+    submitted: u32 = 0
+    chunks: Vec<Chunk> = [], chunk: u64 = 0, used: u64 = 0
+}
 priv fn Stage.take(mut s: Stage, words: u64) -> u64 {
     while s.chunk < s.chunks.len() {
         let c = s.chunks[s.chunk]
@@ -33,7 +39,7 @@ priv fn Stage.take(mut s: Stage, words: u64) -> u64 {
 }
 
 // A buffer with a copy of its content, so that only changed words go to the GPU.
-@derive(std.Default) struct Retained { buffer: gpu.Buffer = gpu.Buffer {}, words: u64 = 0, last: Vec<u32> = [] }
+@derive(std.Default) struct Retained { serial: u64 = 0, buffer: gpu.Buffer = gpu.Buffer {}, words: u64 = 0, last: Vec<u32> = [] }
 fn Retained.free(mut r: Retained) {
     if r.buffer.id != 0 { r.buffer.destroy() }
     r.buffer = gpu.Buffer {}
@@ -344,6 +350,13 @@ fn GpuCache.writeWords(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, words: 
         r.buffer = gpu.createBuffer(gpu.BufferDescriptor { size: (r.words*4).to_u32(), usage: usage | gpu.BufferUsage.COPY_DST })
         r.last.clear()
     }
+    if r.serial != 0 {
+        // A second write before the host flush must leave the queued bytes intact.
+        if !fresh && r.serial == c.stage.serial {
+            r.last = if c.stage.submitted == c.frame { c.stage.snapshot.clone() } else { std.mem.take(mut c.stage.snapshot) }
+        }
+        r.serial = 0
+    }
     let start: u64 = 0
     let shared = std.num.min(count, r.last.len())
     while start < shared && r.last[start] == get32(data+start*4) { start += 1 }
@@ -352,7 +365,17 @@ fn GpuCache.writeWords(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, words: 
     if end > start {
         while r.last.len() < end { r.last.push(0) }
         copyWords(data+start*4, std.web.address(r.last.view_of())+start*4, end-start)
-        c.write(r.buffer, start, data+start*4, end-start)
+        // Only lend a full chunk on rewrites. Reserve the next flush for its owner.
+        // If the owner stops drawing, its empty last vector forces a full write on return.
+        if !fresh && end-start >= 16384 && c.stage.submitted != c.frame
+            && (c.stage.snapshot.len() == 0 || c.frame-c.stage.submitted > 1) {
+            c.stage.serial += 1
+            c.stage.submitted = c.frame
+            r.serial = c.stage.serial
+            c.stage.snapshot = std.mem.take(mut r.last)
+            let at = std.web.address(c.stage.snapshot.view_of())+start*4
+            gpu.writeMemory(r.buffer, (start*4).to_u32(), at, ((end-start)*4).to_u32())
+        } else { c.write(r.buffer, start, data+start*4, end-start) }
     }
     fresh
 }

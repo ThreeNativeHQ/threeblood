@@ -38,6 +38,8 @@ The ThreeNative frames take longer than their CPU and GPU p50 explain. The cause
 
 **Browser stress CPU check** (`BENCH=1 node test/render-speed.mjs`, 73d0108, load 3.7): CPU p50 1.045 ms, GPU 1.258 ms. The commit before PRD-003 takes 1.365 and 1.804 ms in the same run. The same check gave 2.680 ms at `8209883` on 2026-12-28, with more load.
 
+After the round, two upload and shadow changes ([D92 section](#d92-retained-draw-records) and below) lowered it to CPU p50 0.940 ms, GPU 1.256 ms (load 4.2, control 1.360 and 1.803 ms). The tables above do not contain this gain.
+
 ## Public API speed check, 2026-12-28
 
 **AC-10 passed. Native CPU time increased under comparable conditions.** On the RTX 2080, the [quiet quick run](rows/threeblood-native-quick.json) at `8209883` took 0.959 ms GPU p50 and 0.989 ms p95. CPU p50 was 1.484 ms at 629.05 FPS. The 1.949 ms historical CPU result came from a busier machine. Comparing only those two rows would hide the slowdown.
@@ -165,3 +167,26 @@ Measured on the same CachyOS Chromium 161 engine-only stress bench. Each column 
 The final measured median fell from 2.74 to 2.46 ms (0.28 ms, 10.2%). Each build spanned 0.02 ms. Measured p95 pairs were 2.86/2.48, 2.78/2.48 and 2.78/3.06 ms. The last sample regressed. An optional follow-up could not secure the quiet slot within five minutes. No tail latency claim. Measured Wasm memory rose from 55,967,744 to 56,164,352 bytes. Starting load was 0.01 on four threads at 45 °C.
 
 The renderer retains an ordinary opaque list only across consecutive calls for the same scene with matching layers and shadow settings. A shared generation invalidates it even for edits in another scene. A callback, LOD, material list, sprite or unsupported variant sends the whole list through the existing collector. The desktop ran picture and native checks only. The desktop CPU target and GPU timing remain unverified.
+
+## Retained draws with deferred rigs
+
+Measured on CachyOS Chromium 161 with the same stress assets, 180 warm-up frames and 100 groups of five frames. Times are engine-only milliseconds per frame, excluding WebGPU submission. All columns of timings below are measured in alternating pair order.
+
+| Change | Baseline p50 | Candidate p50 | Decision |
+|---|---|---|---|
+| Combine mixer-plan 0a0a556 and retained draws, against b73cac9 | 3.94, 3.90, 3.94 | 1.58, 1.58, 1.56 | Keep. The draw generation and active rigs need separate slots. |
+| Use three independent accumulators for the shadow caster signature | 1.58, 1.58, 1.58 | 1.48, 1.48, 1.48 | Keep. All pairs saved 0.10 ms. Measured p95 went from 1.62 in all three runs to 1.52, 1.52, 2.14. |
+
+The combination used a measured 57,409,536 bytes of Wasm memory versus 55,902,208 for b73cac9. The signature change held memory constant. Measured starting load and CPU temperature were 3.18 and 68 °C for the combination comparison, 4.36 and 69 °C for signatures. The last p95 spike prevents a tail latency claim.
+
+## Upload probes after merging 73d0108
+
+Measured p50 milliseconds on the same CachyOS engine bench against 116ed90. Each row starts from that baseline. The minimum gain was 0.05 ms and had to exceed the spread of both builds.
+
+| Change | Baseline | Candidate | Decision |
+|---|---|---|---|
+| Write both destinations in one loop | 1.50, 1.46, 1.48 | 1.48, 1.48, 1.48 | Drop. Median tied. |
+| Give the first large upload of each frame the comparison copy | 1.94, 2.00, 2.06 | 1.82, 1.90, 1.72 | Drop. Gain tied candidate spread at 0.18 ms. Another buffer could displace the copy on the following frame. |
+| Reserve the comparison copy for repeated writes across flushes | 1.48, 1.52, 1.48 | 1.38, 1.36, 1.34 | Keep. Measured median gain 0.12 ms (8.1%), spreads 0.04 ms each. |
+
+For the last row, measured p95 pairs were 1.58/1.56, 1.98/1.40 and 1.50/1.38 ms. Both used 57,409,536 bytes of Wasm memory. Starting load and temperature were 1.85 and 62 °C. The desktop was reserved. Native and GPU effects remain unverified.

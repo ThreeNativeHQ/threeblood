@@ -37,6 +37,7 @@ const root = mkdtempSync(join(tmpdir(), 'skinned-'))
 try {
   execFileSync('tools/runtime/build', ['test/skinned', 'skinned_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
   copyFileSync('examples/arena/assets/warden.glb', join(root, 'warden.glb'))
+  copyFileSync('examples/stress/assets/mannequin.glb', join(root, 'mannequin.glb'))
   symlinkSync(resolve('host'), join(root, 'host'))
   await browser(root, async page => {
     const views = await page.evaluate(async steps => {
@@ -88,11 +89,31 @@ try {
         context.drawImage(canvas, 0, 0)
         views['built ' + kind] = { passes: [], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
       }
+      const model = new Uint8Array(await (await fetch('/mannequin.glb')).arrayBuffer())
+      const ptr = e.blood_alloc(model.length, 16)
+      new Uint8Array(e.memory.buffer, ptr, model.length).set(model)
+      const walker = e.walker(ptr, model.length)
+      if (!walker) throw Error('The walker did not open')
+      for (let i = 0; i < 3; i++) {
+        draws.length = 0
+        if (e.walk(walker, i, out, 16) !== 16) throw Error('The walker frame does not fit')
+        await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+        const context = new OffscreenCanvas(128, 128).getContext('2d')
+        context.drawImage(canvas, 0, 0)
+        views['walk ' + i] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
+      }
       exec.dispose()
       device.destroy()
       if (errors.length) throw Error(errors.join('\n'))
       return views
     }, STEPS)
+    for (const i of [0, 1, 2]) {
+      const { passes } = views['walk ' + i]
+      const expected = i === 1 ? 0 : 2
+      assert.equal(passes.at(-1), expected, 'walker picture ' + i)
+      assert.equal(Math.max(...passes.slice(0, -1)), expected, 'walker shadow ' + i)
+    }
+    assert.notDeepEqual(views['walk 0'].pixels, views['walk 2'].pixels, 'the pose stayed frozen')
     const covered = views.home.pixels.filter(p => p !== views.home.pixels[0]).length
     console.log('draws of the shadow passes and the main pass', JSON.stringify(Object.fromEntries(Object.entries(views).map(([k, v]) => [k, v.passes]))), 'pixels', covered)
     assert(covered > 100, 'The mesh is not in the picture')

@@ -559,6 +559,13 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
   const jbtd = btd.toJSON(); jbtd.uuid = 'UUID'; E.json(jbtd)
   check('box', E)
 
+  {
+    const gpu = await freshEngine()
+    const ptr = gpu.blood_alloc(64, 16)
+    const n = gpu.queued_writes(ptr, 16)
+    assert.deepEqual([...new Uint32Array(gpu.memory.buffer, ptr, n)], [0, 4, 4, 1, 2, 2, 3], 'queued storage writes survive disposal')
+  }
+
   // The PRD-003 render cache frees GPU buffers of disposed or replaced geometry.
   {
     const gpu = await freshEngine()

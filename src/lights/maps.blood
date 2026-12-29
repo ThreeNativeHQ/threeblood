@@ -282,9 +282,20 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32, transmitted: bool) {
         let from = item.info[3].to_u64()*12
         let mesh = nodeAt(item.index)
         let bones = if mesh.hasSkeleton() { mesh.skeleton().boneCount() } else { 0u64 }
-        // Two floats at a time.
+        // Independent accumulators let the CPU overlap the six blends of each caster matrix.
         let start = std.web.address(f.bones.view_of())+from*4
-        for i: u64 in 0..bones*6 { hash = blend(hash, get64(start+i*8)) }
+        let middle = 1u64
+        let last = 2u64
+        for i: u64 in 0..bones {
+            let at = start+i*48
+            hash = blend(hash, get64(at))
+            middle = blend(middle, get64(at+8))
+            last = blend(last, get64(at+16))
+            hash = blend(hash, get64(at+24))
+            middle = blend(middle, get64(at+32))
+            last = blend(last, get64(at+40))
+        }
+        hash = blend(blend(hash, middle), last)
     } else {
         let world = pageOf(table, item.index)+WORLD+(item.index & 1023).to_u64()*128
         for i: u64 in 0..16 { hash = blend(hash, get64(world+i*8)) }

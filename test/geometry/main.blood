@@ -1658,3 +1658,46 @@ pub fn picks(mut out: [f64]) -> u32 {
     pick(flat, 0.1, 0.0, mut out, mut cursor)
     cursor.to_u32()
 }
+
+// A second pass can change and release a storage buffer before the host reads either write.
+@export("queued_writes")
+pub fn queued_writes(mut out: [u32]) -> u32 {
+    let c = three.GpuCache {}
+    let r = three.Retained {}
+    let data: Vec<u32> = []
+    for i: u64 in 0..16384 { data.push(0) }
+    let usage = three.gpu.BufferUsage.STORAGE
+    let _ = c.sync(mut r, std.web.address(data.view_of()), data.len(), usage)
+    let _ = three.gpu.flush(mut out, 1, 1, 1, 1)
+    c.frame += 1
+    c.stage.used = 0
+    for i: u64 in 0..data.len() { data[i] = 1 }
+    let _ = c.sync(mut r, std.web.address(data.view_of()), data.len(), usage)
+    let _ = three.gpu.flush(mut out, 1, 1, 1, 1)
+    c.frame += 1
+    c.stage.used = 0
+    // Reclaim the comparison copy after the flush. Equal data must emit no write.
+    let _ = c.sync(mut r, std.web.address(data.view_of()), data.len(), usage)
+    data[0] = 3
+    data[16383] = 3
+    let _ = c.sync(mut r, std.web.address(data.view_of()), data.len(), usage)
+    let staged = c.stage.used.to_u32()
+    data[1] = 2
+    let _ = c.sync(mut r, std.web.address(data.view_of()), data.len(), usage)
+    r.free()
+    let _ = three.gpu.flush(mut out, 1, 1, 1, 1)
+    // Two writeMemory commands. The second changes only the word at offset four.
+    if out[12] != 12 { return 0 }
+    let commands = out[10].to_u64()
+    let first = std.web.load<u32>(commands+12).to_u64()
+    let next = std.web.load<u32>(commands+36).to_u64()
+    out[0] = staged
+    out[1] = std.web.load<u32>(commands+32)
+    out[2] = std.web.load<u32>(commands+44)
+    out[3] = std.web.load<u32>(first+4)
+    out[4] = std.web.load<u32>(next)
+    // Keep both the source and the queued writes alive until readback.
+    out[5] = data[1]
+    out[6] = c.frame
+    7
+}
