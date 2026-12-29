@@ -135,7 +135,9 @@ const server = createServer((request, response) => {
   response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp')
   const send = (type, data) => response.writeHead(200, { 'Content-Type': type }).end(data)
   if (path === '/') return send('text/html', '<!doctype html>')
-  if (STUBS[path]) return send('text/javascript', STUBS[path])
+  // Color Grading uses the Inspector extension to generate the LUT used in the picture.
+  const grading = path.endsWith('/Inspector.js') && request.headers.referer?.endsWith('/webgpu_color_grading.html')
+  if (STUBS[path] && !grading) return send('text/javascript', STUBS[path])
   const page = path.match(/^\/examples\/webgpu_(\w+)\.html$/)
   const file = page ? resolve(`test/official/${page[1]}.html`) : path === '/node/src/renderers/common/InspectorBase.js' ? join(three, path.slice(5))
     : path.startsWith('/build/') || path.startsWith('/examples/jsm/') || path.startsWith('/node/') ? join(three, path.replace('/node/', '/')) : path.startsWith('/blood/') ? join(root, path.slice(7)) : [join(resolve('test/official/files'), path), join(CACHE, path.replace('/examples/', ''))].find(existsSync) ?? ''
