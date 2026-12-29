@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 4
+const kind = Number(process.env.KIND ?? 0)
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -18,7 +19,7 @@ try {
   if (!process.env.WEB) {
     writeFileSync(join(app, 'package.blood'), 'Package {\n    name: "pictures"\n    src: "."\n    entry: "pictures.start"\n    deps: [Dep { name: "threeblood", caps: [] }]\n    caps: []\n}\n')
     writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export(')).replace('namespace meshlets_test', 'namespace pictures') + `
-pub fn start(width: f64, height: f64) -> App { let _ = width+height; openScene() }
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openScene(${kind}) }
 pub fn resize(mut app: App, width: f64, height: f64) { let _ = app; let _ = width+height }
 pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
 `)
@@ -61,14 +62,14 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
   await browser(root, async page => {
     const build = '/node_modules/three/build/three.webgpu.js'
     await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
-    const { share, mine, theirs, errors, colors, image } = await page.evaluate(compare, FRAMES)
+    const { share, mine, theirs, errors, colors, image } = await page.evaluate(compare, { FRAMES, kind })
       .catch(error => ({ share: 0, mine: [], theirs: [], errors: [error.message], colors: 0, image: '' }))
     console.log(`picture ${(share * 100).toFixed(2)}% of the pixels match r188; info blood ${JSON.stringify(mine)} r188 ${JSON.stringify(theirs)}`)
     assert.deepEqual(errors, [])
-    assert.equal(colors >= 8, true, `the picture has ${colors} colors`)
+    assert.equal(colors >= (kind === 4 ? 1 : kind ? 2 : 8), true, `the picture has ${colors} colors`)
     assert.equal(mine.length, theirs.length)
     for (let i = 0; i < mine.length; i++) assert.equal(mine[i], theirs[i], `info[${i}] blood ${mine[i]} r188 ${theirs[i]}`)
-    assert.ok(mine[0] > 0, 'no cluster was drawn')
+    assert.ok(kind === 4 ? mine[0] === 0 : mine[0] > 0, 'no cluster was drawn')
     assert.ok(share >= 0.999, `the picture matches ${share}`)
     if (!process.env.WEB) {
       const out = join(root, 'native', 'out.png')
@@ -105,7 +106,7 @@ async function match([png, url]) {
 
 // Runs in the page. The Blood app and r188 draw the same scene, and the share of the pixels within four levels, the
 // numbers of info and the last r188 picture are returned.
-async function compare(FRAMES) {
+async function compare({ FRAMES, kind }) {
   const THREE = await import('/node_modules/three/build/three.webgpu.js')
   const { MeshletDrawingPipeline } = await import('/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js')
   const { ready } = await import('/node_modules/three/examples/jsm/utils/MeshletGeometryUtils.js')
@@ -128,7 +129,7 @@ async function compare(FRAMES) {
   }
   const canvas = document.createElement('canvas')
   const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
-  const app = e.make(0)
+  const app = e.make(kind)
   let ours = null
   for (let i = 0; i < FRAMES; i++) {
     if (e.step(app, out, 4096) !== 16) throw Error('The frame does not fit')
@@ -154,21 +155,28 @@ async function compare(FRAMES) {
   sun.position.set(2, 3, 4)
   scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.6))
   const material = new THREE.MeshStandardMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide })
-  const geometry = new THREE.SphereGeometry(0.55, 6, 4)
-  for (let i = 0; i < 96; i++) {
+  const geometry = kind ? new THREE.PlaneGeometry(1.1, 1.1, 100, 100) : new THREE.SphereGeometry(0.55, 6, 4)
+  for (let i = 0; i < (kind ? 1000 : 96); i++) {
     const mesh = new THREE.Mesh(geometry, material)
     const ix = i % 12, iy = Math.floor(i / 12) % 8
     mesh.position.set((ix - 5.5) * 1.3, (iy - 3.5) * 1.3, -Math.floor(i / 96) * 2 - ix % 2 * 0.5)
+    if (kind) mesh.position.set((i % 40 - 19.5) * 1.3, (Math.floor(i / 40) - 12) * 1.3, 0)
     mesh.rotation.set(0.3, i * 0.31, 0.2)
     scene.add(mesh)
   }
   const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
+  if (kind) {
+    camera.position.set(0, 0, kind === 1 ? 12 : kind === 2 ? 32 : 56)
+    camera.lookAt(0, 0, 0)
+    pipeline.lodThreshold = 0.1
+    if (kind === 4) pipeline.minScreenRadius = 2
+  }
   renderer.drawingPipeline = pipeline
   await new Promise(requestAnimationFrame)
   renderer.render(scene, camera)
   for (let i = 1; i < FRAMES; i++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
   // The counters of the culling come back some frames later.
-  for (let n = 0; n < 120 && pipeline.info.clusters === 0; n++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
+  for (let n = 0; n < 120 && kind !== 4 && pipeline.info.clusters === 0; n++) { await new Promise(requestAnimationFrame); renderer.render(scene, camera) }
   const theirs = read(renderer.domElement, true)
   const used = renderer.backend.device
   await renderer.dispose()

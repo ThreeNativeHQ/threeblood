@@ -4,7 +4,7 @@ namespace meshlets_test
 pub fn root() {}
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, pipeline: three.MeshletDrawingPipeline, frames: u32 = 0 }
 
-fn openScene() -> App {
+fn openScene(kind: u32) -> App {
     let renderer = three.WebGPURenderer.new(.{ antialias: false })
     renderer.setSize(64.0, 48.0)
     renderer.setClearColor(0x204060, 1.0)
@@ -17,17 +17,26 @@ fn openScene() -> App {
     scene.add(sun)
     scene.add(three.AmbientLight.new(0x8090a0, 0.6))
     let material = three.MeshStandardMaterial.new(.{ color: 0xff8040, roughness: 0.5, side: three.DoubleSide })
-    let geometry = three.SphereGeometry.new(0.55, 6.0, 4.0)
-    for i: u64 in 0..96 {
+    let heavy = kind != 0
+    let geometry = if heavy { three.PlaneGeometry.new(1.1, 1.1, 100.0, 100.0) } else { three.SphereGeometry.new(0.55, 6.0, 4.0) }
+    let count = if heavy { 1000u64 } else { 96u64 }
+    for i: u64 in 0..count {
         let mesh = three.Mesh.new(geometry, material)
         let ix = (i % 12).to_f64()
         let iy = ((i / 12) % 8).to_f64()
         mesh.position.set((ix-5.5)*1.3, (iy-3.5)*1.3, -(i / 96).to_f64()*2.0-(ix % 2.0)*0.5)
+        if heavy { mesh.position.set(((i%40).to_f64()-19.5)*1.3, ((i/40).to_f64()-12.0)*1.3, 0.0) }
         mesh.rotation.set(0.3, i.to_f64()*0.31, 0.2)
         scene.add(mesh)
     }
     let pipeline = three.MeshletDrawingPipeline.new(.{ lodThreshold: 0.0, occlusionCulling: false })
-    renderer.setDrawingPipeline(pipeline)
+    if heavy {
+        camera.position.set(0.0, 0.0, if kind == 1 { 12.0 } else if kind == 2 { 32.0 } else { 56.0 })
+        camera.lookAt(0.0, 0.0, 0.0)
+        pipeline.setLodThreshold(0.1)
+        if kind == 4 { pipeline.setMinScreenRadius(2.0) }
+    }
+    if kind < 5 { renderer.setDrawingPipeline(pipeline) }
     App { renderer, scene, camera, pipeline }
 }
 pub fn step(mut a: App) {
@@ -35,7 +44,7 @@ pub fn step(mut a: App) {
     a.renderer.render(a.scene, a.camera)
 }
 @export("make")
-pub fn openApp(kind: u32) -> u64 { let _ = kind; std.web.Ref.id(std.web.Ref.new(openScene())) }
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openScene(kind))) }
 @export("step")
 pub fn stepApp(app: u64, mut out: [u32]) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } } }
 // The five numbers of pipeline.info: the clusters, the triangles, the transition clusters, the impostors and the bits

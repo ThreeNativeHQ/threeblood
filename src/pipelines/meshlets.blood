@@ -221,7 +221,8 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
     if ntri == 0 { return ([], 0.0) }
     let tris: Vec<u32> = []
     for x in trisIn { tris.push(x) }
-    let alive = Vec.filled<u8>(ntri, 1u8)
+    let faces = Vec.filled<u8>(ntri, 1u8)
+    let alive = Vec.filled<u8>(nv, 1u8)
     let q = Vec.filled<f64>(nv*10, 0.0)
     let w = Vec.filled<f64>(nv, 0.0)
     let faceLen = Vec.filled<f64>(ntri, 0.0)
@@ -308,7 +309,7 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
     }
     if reg > 0.0 {
         for v: u64 in 0..nv {
-            if locallyAlive(alive, v) && w[v] > 0.0 {
+            if alive[v] != 0 && w[v] > 0.0 {
                 let wt = w[v]*reg
                 qAddPoint(mut q, mut w, v, pos[v*3], pos[v*3+1], pos[v*3+2], wt)
             }
@@ -357,7 +358,7 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
         while node0 >= 0 {
             let t = (node0.to_u64()/3)
             let nextNode = nxt[node0.to_u64()]
-            if alive[t] != 0 {
+            if faces[t] != 0 {
                 let v0 = tris[t*3]; let v1 = tris[t*3+1]; let v2 = tris[t*3+2]
                 if v0 != v1 && v0 != v2 && v1 != v2 {
                     let k32 = item.keep
@@ -373,7 +374,7 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
         while node1 >= 0 {
             let t = (node1.to_u64()/3)
             let nextNode = nxt[node1.to_u64()]
-            if alive[t] != 0 && !sharedTris.contains(t) {
+            if faces[t] != 0 && !sharedTris.contains(t) {
                 let v0 = tris[t*3].to_u64(); let v1 = tris[t*3+1].to_u64(); let v2 = tris[t*3+2].to_u64()
                 let x0 = pos[v0*3]; let y0 = pos[v0*3+1]; let z0 = pos[v0*3+2]
                 let x1 = pos[v1*3]-x0; let y1 = pos[v1*3+1]-y0; let z1 = pos[v1*3+2]-z0
@@ -401,14 +402,14 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
         if bad { continue }
         // apply the collapse gone -> keep (endpoint collapse, keep position unchanged)
         for killT in sharedTris {
-            alive[killT] = 0
+            faces[killT] = 0
             curTris = curTris-1
         }
         let node2 = head[di]
         while node2 >= 0 {
             let t = (node2.to_u64()/3)
             let nextNode = nxt[node2.to_u64()]
-            if alive[t] != 0 {
+            if faces[t] != 0 {
                 for k: u64 in 0..3 {
                     if tris[t*3+k] == item.gone { tris[t*3+k] = item.keep }
                 }
@@ -417,7 +418,7 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
                 head[ki] = node2
                 let v0 = tris[t*3]; let v1 = tris[t*3+1]; let v2 = tris[t*3+2]
                 if v0 == v1 || v0 == v2 || v1 == v2 {
-                    alive[t] = 0
+                    faces[t] = 0
                     curTris = curTris-1
                 }
             }
@@ -436,7 +437,7 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
         while node3 >= 0 {
             let t = (node3.to_u64()/3)
             let nextNode = nxt[node3.to_u64()]
-            if alive[t] != 0 {
+            if faces[t] != 0 {
                 for k: u64 in 0..3 {
                     let v = tris[t*3+k]
                     if v != item.keep && !nb.contains(v) { nb.push(v) }
@@ -452,14 +453,14 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
     }
     let out: Vec<u32> = []
     for t: u64 in 0..ntri {
-        if alive[t] == 0 { continue }
+        if faces[t] == 0 { continue }
         let v0 = tris[t*3]; let v1 = tris[t*3+1]; let v2 = tris[t*3+2]
         if v0 == v1 || v0 == v2 || v1 == v2 { continue }
         out.push(v0); out.push(v1); out.push(v2)
     }
     (out, std.f64.sqrt(maxErr))
 }
-priv fn locallyAlive(alive: Vec<u8>, v: u64) -> bool { alive[v] != 0 }
+
 // Clusters the triangles of a level: connected clusters of up to 64 triangles (padded with degenerate triangles),
 // each with its bounding sphere. The index words go to the end of the pool.
 priv fn clusterLevel(mut d: MeshletData, wpos: Vec<f32>, tris: Vec<u32>, nv: u64) -> (u32, u32) {
@@ -670,13 +671,14 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             let dy = cy-camPos.y
             let dz = cz-camPos.z
             let dist = std.f64.max(0.01, std.f64.sqrt(dx*dx+dy*dy+dz*dz))
-            let screenRadius = scale*g.br*lodScale/dist
+            let screenRadius = scale*g.br*lodScale/(if state & V_ORTHO != 0 { 1.0 } else { dist })
             if screenRadius < d.params.minScreenRadius { inside = false }
+            f.items[k].layers = 0
             if !inside { continue }
             // the r188 LOD selection: projected error of the level against the threshold, coarse level by screen radius
-            let nearDist = std.f64.max(0.01, dist-radius)
+            let nearDist = if state & V_ORTHO != 0 { 1.0 } else { std.f64.max(0.01, dist-radius) }
             let pixelFactor = lodScale / nearDist
-            let lodCount = (d.levels.len().to_u32()-g.levelStart).to_u64()
+            let lodCount = 6u64
             let lv: u64 = 0
             for j: u64 in 1..lodCount {
                 let err = d.levels[g.levelStart.to_u64()+j].error
@@ -709,7 +711,6 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             }
             if drawn == 0 { continue }
             total = total+drawn
-            f.items[k].layers = 0
             let last = d.batches.len()
             if last > 0 && d.batches[last-1].pipe == pipe && d.batches[last-1].first+d.batches[last-1].count == firstRow { d.batches[last-1].count = d.batches[last-1].count+drawn }
             else { d.batches.push(MeshletBatch { pipe, first: firstRow, count: drawn }) }
