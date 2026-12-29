@@ -1,10 +1,8 @@
 // Files and images for the next frame input. This module owns input kinds 32 to 35, see src/gpu/stream.blood
 // and src/loaders/image.blood for the request block that comes with command 65.
-// An image is delivered in chunks so that a large picture never becomes one huge record:
-//   32 [ticket, width, height, total bytes, offset, ...bytes]   34 [ticket, total bytes, offset, ...bytes]
-//   33 [ticket, text length, ...text]                           35 [ticket, text length, ...text]
-const CHUNK = 4096
-
+//   32 [ticket, width, height, bytes]   34 [ticket, bytes]   bytes: the count, the address and its high word
+//   33 [ticket, text length, ...text]   35 [ticket, text length, ...text]
+// push(kind, words, bytes): bytes is the whole file or picture. The app gets its address after the other words.
 export function assets(push, memory, device) {
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
@@ -19,26 +17,6 @@ export function assets(push, memory, device) {
     record[1] = bytes.length
     new Uint8Array(record.buffer, 8).set(bytes)
     push(kind, record)
-  }
-  function pack(bytes, from, count) {
-    const words = new Uint32Array(Math.ceil(count / 4))
-    for (let i = 0; i < count; i++) words[i >> 2] |= bytes[from + i] << ((i & 3) << 3)
-    return words
-  }
-  // Splits payload bytes into records. header(ticket, offset, count) names the fields before the bytes.
-  function send(kind, ticket, bytes, header) {
-    if (bytes.length === 0) {
-      push(kind, new Uint32Array(header(0, 0)))
-      return
-    }
-    for (let offset = 0; offset < bytes.length; offset += CHUNK) {
-      const count = Math.min(CHUNK, bytes.length - offset)
-      const fields = header(offset, count)
-      const payload = new Uint32Array(fields.length + Math.ceil(count / 4))
-      payload.set(fields)
-      payload.set(pack(bytes, offset, count), fields.length)
-      push(kind, payload)
-    }
   }
   function premultiply(bytes) {
     for (let i = 0; i < bytes.length; i += 4) {
@@ -97,7 +75,7 @@ export function assets(push, memory, device) {
       })
       const { width, height, bytes } = await decodeStraight(bitmap)
       if (premultiplyNames[premultiplyCode] === 'premultiply') premultiply(bytes)
-      send(32, ticket, bytes, (offset, count) => [ticket, width, height, bytes.length, offset])
+      push(32, [ticket, width, height, bytes.length], bytes)
     } catch (error) {
       fail(33, ticket, error?.message ?? String(error))
     } finally { running.delete(ticket) }
@@ -107,7 +85,7 @@ export function assets(push, memory, device) {
       const response = await get(ticket, url, options)
       if (!response.ok) throw Error(`${response.status} ${response.statusText}`)
       const bytes = new Uint8Array(await response.arrayBuffer())
-      send(34, ticket, bytes, (offset, count) => [ticket, bytes.length, offset])
+      push(34, [ticket, bytes.length], bytes)
     } catch (error) {
       fail(35, ticket, error?.message ?? String(error))
     } finally { running.delete(ticket) }
