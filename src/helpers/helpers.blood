@@ -19,6 +19,7 @@ priv const HK_SKELETON: u32 = 14
 priv const HK_TC_ROOT: u32 = 15
 priv const HK_TC_GIZMO: u32 = 16
 priv const HK_TC_PLANE: u32 = 17
+priv const HK_RECT: u32 = 18
 
 priv const H_KIND: u64 = 0
 priv const H_LIGHT: u64 = 16
@@ -684,6 +685,63 @@ pub fn SpotLightHelper.update(helper: Object3D) {
     cone.material().color().put(if get64(h+H_HAS_COLOR) != 0 { hcolor(h).get() } else { light.color().get() })
 }
 
+// ---------- RectAreaLightHelper ----------
+// r188 examples/jsm/helpers/RectAreaLightHelper.js: a line loop and a back face quad, both in the frame of the light.
+pub fn RectAreaLightHelper.new(light: Object3D, color: ColorInput = COLOR_OMITTED) -> Object3D {
+    let positions: Vec<f32> = [1.0f32, 1.0, 0.0, -1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0]
+    let geometry = BufferGeometry.new()
+    let _ = geometry.setAttribute("position", attr3(positions, 3.0))
+    geometry.computeBoundingSphere()
+    let helper = Line.new(geometry, .Some(LineBasicMaterial.new(.{ fog: .Some(false) })))
+    helper.setType("RectAreaLightHelper")
+    let h = helperAttach(helper, HK_RECT)
+    hput(h, H_LIGHT, light)
+    if colorGiven(color) { hsetColor(h, color) }
+    let positions2: Vec<f32> = [1.0f32, 1.0, 0.0, -1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, -1.0, 0.0]
+    let geometry2 = BufferGeometry.new()
+    let _ = geometry2.setAttribute("position", attr3(positions2, 3.0))
+    geometry2.computeBoundingSphere()
+    helper.add(Mesh.new(geometry2, .Some(MeshBasicMaterial.new(.{ side: .Some(BackSide), fog: .Some(false) }))))
+    RectAreaLightHelper.update(helper)
+    helper
+}
+// r188 updateMatrixWorld(): scale from the light size, color from the light, and the frame of the light whatever the parent is.
+pub fn RectAreaLightHelper.update(helper: Object3D) {
+    let h = hdata(helper)
+    let light = hget(h, H_LIGHT)
+    if !targetLives(light) { return }
+    let mesh = childAt(helper, 0)
+    let color = if get64(h+H_HAS_COLOR) != 0 { hcolor(h).get() } else {
+        let c = light.color().get()
+        let _ = c.multiplyScalar(light.intensity())
+        let top = std.f64.max(c.r, std.f64.max(c.g, c.b))
+        if top > 1.0 { let _ = c.multiplyScalar(1.0/top) }
+        c
+    }
+    helper.material().color().put(color)
+    mesh.material().color().put(color)
+    let _ = light.updateWorldMatrix(true, false)
+    let frame = Matrix4.new()
+    let _ = frame.extractRotation(light.matrixWorld().get())
+    let _ = frame.scale(Vector3.new(0.5*light.width(), 0.5*light.height(), 1.0))
+    let _ = frame.copyPosition(light.matrixWorld().get())
+    let local = frame
+    if helper.parent() is .Some(parent) {
+        let _ = parent.updateWorldMatrix(true, false)
+        let above = parent.matrixWorld().get()
+        let _ = above.invert()
+        let _ = above.multiply(frame)
+        local = above
+    }
+    let place = Vector3 {}
+    let turn = Quaternion {}
+    let size = Vector3 {}
+    local.decompose(mut place, mut turn, mut size)
+    helper.position().put(place)
+    helper.quaternion().put(turn)
+    helper.scale().put(size)
+}
+
 // ---------- SkeletonHelper ----------
 priv fn boneList(object: Object3D, mut out: Vec<Object3D>) {
     if object.isBone() { out.push(object) }
@@ -793,6 +851,7 @@ priv fn helperBeforeMatrixWorld(o: Object3D) {
     } else if kind == HK_TC_ROOT { tcRootBeforeMatrixWorld(o)
     } else if kind == HK_TC_GIZMO { tcGizmoUpdate(o)
     } else if kind == HK_TC_PLANE { tcPlaneBeforeMatrixWorld(o)
+    } else if kind == HK_RECT { RectAreaLightHelper.update(o)
     }
 }
 // A helper stays where it is when the app disposed its target.
