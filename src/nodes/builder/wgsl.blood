@@ -747,6 +747,17 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             let name = g.names[row.a.to_u64()].clone()
             if s.function != 0 { b.fail("$name: a function with a layout cannot read it. Pass it as an input") }
             if s.stage == FRAGMENT { return b.carry(n) }
+            if name == "meshlet_fade" {
+                s.line("let coverage = f32((rowIn >> 20u) & 63u) / 63.0;")
+                return "select(select(coverage - 1.0, coverage, (rowIn & 67108864u) != 0u), 1.0, coverage == 0.0)"
+            }
+            if name == "meshlet_color" {
+                s.line("let cluster = (indexBase - geometry[objects[row].info.z + 4u]) / 196u;")
+                s.line("var h = (cluster + objects[row].info.x * 7919u) * 747796405u + 289559509u;")
+                s.line("h = ((h >> 16u) ^ h) * 277803737u;")
+                s.line("h = (h >> 16u) ^ h;")
+                return "(vec3f(vec3u(h, h >> 8u, h >> 16u) & vec3u(255u)) / 255.0 * 0.8 + 0.2)"
+            }
             // Meshes of one batch are instances for the GPU only.
             if b.rows & (ROWS | SINGLE) == ROWS && name == "instance_index" { return "0u" }
             if b.rows & PULLED != 0 && name == "vertex_index" { return "vertex" }
@@ -1573,7 +1584,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
             main.push_str("@builtin($word) $word : u32")
         }
         main.push_str(") -> VertexOutput {\n")
-        if b.rows & ROWS != 0 { main.push_str("\trow = rowIn;\n") }
+        if b.rows & ROWS != 0 { main.push_str(if b.rows & MESHLET != 0 { "\trow = rowIn & 1048575u;\n" } else { "\trow = rowIn;\n" }) }
         if b.rows & MATERIALS != 0 { main.push_str("\tmaterial = objects[row].info.x;\n") }
         if b.rows & PULLED != 0 { main.push_str(g.pulled_inputs(mut b, shader)) }
         v.finish(mut main)

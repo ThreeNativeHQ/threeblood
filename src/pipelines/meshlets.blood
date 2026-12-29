@@ -21,8 +21,11 @@ pub struct VisibilityBufferDrawingPipelineParameters {
 @derive(Copy, Eq) pub struct MeshletDrawingPipeline { priv id: u64 }
 @derive(Copy, Eq) pub struct VisibilityBufferDrawingPipeline { priv id: u64 }
 
-@derive(Copy) priv struct MeshletGeom { slot: u32, id: u32, vertexBase: u32, table: u32, capacity: u32 }
-@derive(Copy) priv struct MeshletBatch { pipe: u32, first: u32 }
+@derive(Copy) priv struct MeshletGeom { dag: bool, slot: u32, id: u32, vertexBase: u32, table: u32, capacity: u32 }
+@derive(Copy) priv struct MeshletBatch {
+    pipe: u32, depth: u32, first: u32
+    view: gpu.BindGroup = gpu.BindGroup {}, material: gpu.BindGroup = gpu.BindGroup {}, third: u32 = 0
+}
 priv struct MeshletData {
     params: MeshletDrawingPipelineParameters = MeshletDrawingPipelineParameters {}
     maxRasterSize: f64 = 8.0
@@ -42,10 +45,12 @@ priv struct MeshletData {
     capacity: u32 = 0
     needed: u32 = 0
     impostors: Map<u32, ImpostorAtlas> = Map.new<u32, ImpostorAtlas>()
+    shadowLevels: Map<u64, BufferGeometry> = Map.new<u64, BufferGeometry>()
+    masks: Map<u64, Material> = Map.new<u64, Material>()
     card: Option<BufferGeometry> = .None
     hzb: MeshletDepth = MeshletDepth {}
     previousCount: u64 = 0
-    counters: Vec<u32> = [0]
+    counters: Vec<u32> = [0, 0]
     layout: gpu.BindGroupLayout = gpu.BindGroupLayout {}
     compute: gpu.Pipeline = gpu.Pipeline {}
     group: gpu.BindGroup = gpu.BindGroup {}
@@ -209,7 +214,7 @@ priv fn qPushEdge(mut heap: Vec<QemItem>, q: Vec<f64>, w: Vec<f64>, pos: Vec<f64
 // Simplifies a triangle list with quadric edge collapses like meshopt_simplifyWithAttributes: face and border
 // quadrics, point regularization, endpoint collapses with the flip test, target index count and error limit.
 // The positions are normalized to [0, 1] and the returned error is in those units.
-priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, cap: f64) -> (Vec<u32>, f64) {
+priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, cap: f64, locked: Vec<u8>) -> (Vec<u32>, f64) {
     let nv = pos.len()/3
     let ntri = trisIn.len()/3
     if ntri == 0 { return ([], 0.0) }
@@ -342,6 +347,7 @@ priv fn simplifyQem(pos: Vec<f64>, trisIn: Vec<u32>, targetIdx: u64, reg: f64, c
         if item.cost > cap2 { break }
         let di = item.gone.to_u64()
         let ki = item.keep.to_u64()
+        if locked.len() != 0 && locked[di] != 0 { continue }
         if alive[di] == 0 || alive[ki] == 0 { continue }
         if ver[di] != item.vg || ver[ki] != item.vk { continue }
         // shared triangles of the edge
@@ -538,8 +544,112 @@ priv fn clusterLevel(mut d: MeshletData, wpos: Vec<f32>, tris: Vec<u32>, nv: u64
     }
     (first, (d.pool.len().to_u32()-first)/196)
 }
-priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
-    for gi: u64 in 0..d.geoms.len() { if d.geoms[gi].id == geometry.id && d.geoms[gi].slot == geometry.slot { return .Some(gi.to_u32()) } }
+// Each cluster references its group's error sphere and the replacing group's.
+// Shared positions stay fixed on both sides until the groups merge.
+priv fn hierarchy(mut d: MeshletData, table: u64, pos: Vec<f32>, normalized: Vec<f64>, indices: Vec<u32>, scale: f64) -> u32 {
+    let nv = pos.len()/3
+    let ids: Vec<u32> = []
+    let positions = Map.new<u64, u32>()
+    for i: u64 in 0..nv {
+        let h = hash8(pos[i*3].to_bits(), pos[i*3+1].to_bits(), pos[i*3+2].to_bits(), 0, 0, 0, 0, 0)
+        let id = positions.get_cloned(h) ?? i.to_u32()
+        positions.insert(h, id)
+        ids.push(id)
+    }
+    let edges: Vec<u64> = []
+    for t: u64 in 0..indices.len()/3 {
+        for k: u64 in 0..3 { edges.push(edgeKey(ids[indices[t*3+k].to_u64()], ids[indices[t*3+(k+1)%3].to_u64()])) }
+    }
+    std.slice.sort(mut edges)
+    let unique = 0u64
+    let boundary = 0u64
+    for i: u64 in 0..edges.len() {
+        if i != 0 && edges[i-1] == edges[i] { continue }
+        unique += 1
+        if i+1 == edges.len() || edges[i+1] != edges[i] { boundary += 1 }
+    }
+    if boundary*5 > unique*2 { return 0 }
+    let base = clusterLevel(mut d, pos, indices, nv)
+    let links = Vec.filled<u32>(base.1.to_u64()*2, 0u32)
+    let groups: Vec<f32> = [0f32,0f32,0f32,0f32,0f32]
+    let active: Vec<u32> = []
+    for i: u32 in 0..base.1 { active.push(i) }
+    for level: u64 in 0..24 {
+        if active.len() <= 1 { break }
+        let owner = Vec.filled<u64>(nv, std.u64.MAX)
+        let locked = Vec.filled<u8>(nv, 0u8)
+        for i: u64 in 0..active.len() {
+            let at = base.0.to_u64()+active[i].to_u64()*196+4
+            for j: u64 in 0..192 {
+                let id = ids[d.pool[at+j].to_u64()].to_u64()
+                if owner[id] != std.u64.MAX && owner[id] != i/16 { locked[id] = 1 }
+                owner[id] = i/16
+            }
+        }
+        let next: Vec<u32> = []
+        let changed = false
+        for g: u64 in 0..(active.len()+15)/16 {
+            let end = std.num.min(active.len(), g*16+16)
+            let tris: Vec<u32> = []
+            let error = 0.0
+            let low: [f64; 3] = [1e30,1e30,1e30]
+            let high: [f64; 3] = [-1e30,-1e30,-1e30]
+            for i: u64 in g*16..end {
+                let id = active[i].to_u64()
+                let at = base.0.to_u64()+id*196+4
+                error = std.f64.max(error, groups[links[id*2].to_u64()+4].to_f64())
+                for t: u64 in 0..64 {
+                    let a = at+t*3
+                    if t > 0 && d.pool[a] == d.pool[at] && d.pool[a+1] == d.pool[at+1] && d.pool[a+2] == d.pool[at+2] { break }
+                    for k: u64 in 0..3 {
+                        let v = d.pool[a+k]
+                        tris.push(v)
+                        for axis: u64 in 0..3 {
+                            let x = pos[v.to_u64()*3+axis].to_f64()
+                            low[axis] = std.f64.min(low[axis], x)
+                            high[axis] = std.f64.max(high[axis], x)
+                        }
+                    }
+                }
+            }
+            let localLocks = Vec.filled<u8>(nv, 0u8)
+            for v in tris { localLocks[v.to_u64()] = locked[ids[v.to_u64()].to_u64()] }
+            let res = simplifyQem(normalized, tris, std.num.max(3, tris.len()/6*3), 0.0, 1e10, localLocks)
+            if res.0.len() == 0 || res.0.len() >= tris.len() {
+                for i: u64 in g*16..end { next.push(active[i]) }
+                continue
+            }
+            changed = true
+            let group = groups.len().to_u32()
+            let r2 = 0.0
+            for axis: u64 in 0..3 {
+                groups.push(((low[axis]+high[axis])*0.5).to_f32())
+                let delta = high[axis]-low[axis]
+                r2 += delta*delta
+            }
+            groups.push((std.f64.sqrt(r2)*0.5).to_f32())
+            groups.push((error+std.f64.max(res.1, 1e-7)*scale).to_f32())
+            for i: u64 in g*16..end { links[active[i].to_u64()*2+1] = group }
+            let result = clusterLevel(mut d, pos, res.0, nv)
+            for k: u32 in 0..result.1 {
+                next.push((links.len()/2).to_u32())
+                links.push(group); links.push(0)
+            }
+        }
+        if !changed { break }
+        active = move next
+    }
+    let metadata = d.pool.len().to_u32()
+    for x in groups { d.pool.push(x.to_bits()) }
+    d.pool[table+4] = base.0
+    d.pool[table+5] = (links.len()/2).to_u32()
+    d.pool[table+6] = d.pool.len().to_u32()
+    for x in links { d.pool.push(if x == 0 { 0 } else { metadata+x }) }
+    (links.len()/2).to_u32()
+}
+
+priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry, dag: bool) -> Option<u32> {
+    for gi: u64 in 0..d.geoms.len() { if d.geoms[gi].dag == dag && d.geoms[gi].id == geometry.id && d.geoms[gi].slot == geometry.slot { return .Some(gi.to_u32()) } }
     let pos = match geometry.getAttribute("position") { .Some(a) => a, .None => return .None }
     let hasNor = geometry.getAttribute("normal") is .Some(_)
     let nor = geometry.getAttribute("normal") ?? BufferAttribute {}
@@ -608,11 +718,13 @@ priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
         let t = remap[i.to_u64()]
         current.push(t)
     }
+    if dag { capacity = hierarchy(mut d, tableBase.to_u64(), wpos, npos, current, scale) }
+    let levels = if capacity == 0 { 6u64 } else { 0u64 }
     let prevError: f64 = 0.0
-    for l: u64 in 0..6 {
+    for l: u64 in 0..levels {
         if l > 0 {
             let targetIdx = std.num.max(3, (std.f64.floor((indices.len().to_f64()*ratios[l])/3.0)*3.0).to_u64())
-            let res = simplifyQem(npos, current, targetIdx, regs[l], caps[l])
+            let res = simplifyQem(npos, current, targetIdx, regs[l], caps[l], [])
             let next = res.0
             let err = res.1
             if next.len() >= 3 {
@@ -628,12 +740,11 @@ priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
         d.pool[at+2] = prevError.to_f32().to_bits()
         capacity = std.num.max(capacity, r.1)
     }
-    d.geoms.push(MeshletGeom { slot: geometry.slot, id: geometry.id, vertexBase, table: tableBase, capacity })
+    d.geoms.push(MeshletGeom { dag, slot: geometry.slot, id: geometry.id, vertexBase, table: tableBase, capacity })
     .Some((d.geoms.len()-1).to_u32())
 }
 
-// One workgroup per object, one lane per cluster in a chunk. The first counter
-// precedes the draw records so readback stays four bytes for any batch count.
+// The total and transition counters precede the indirect draw records.
 priv const MESHLET_CULL: str = r#"
 struct ObjectRow { model: mat4x4f, info: vec4u }
 struct View { planes: array<vec4f, 6>, eye: vec4f, limits: vec4f, count: vec4u, clip: mat4x4f, screen: vec4u }
@@ -677,6 +788,10 @@ fn sphere(at: u32, model: mat4x4f, scale: f32) -> vec4f {
     let s = bitcast<vec4f>(vec4u(pool[at],pool[at+1],pool[at+2],pool[at+3]));
     return vec4f((model * vec4f(s.xyz,1)).xyz, s.w * scale);
 }
+fn projected(at: u32, m: mat4x4f, scale: f32, ortho: bool) -> f32 {
+    let s = sphere(at,m,scale);
+    return bitcast<f32>(pool[at+4])*scale*view.eye.w/select(max(0.01,distance(view.eye.xyz,s.xyz)-s.w),1.0,ortho);
+}
 fn inside(s: vec4f) -> bool {
     for (var i = 0u; i < 6; i++) {
         if (dot(view.planes[i],vec4f(s.xyz,1)) < -s.w) { return false; }
@@ -698,16 +813,34 @@ fn main(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane:
     if (radius < view.limits.y) { return; }
     let factor = scale * view.eye.w / select(max(0.01,dist-s.w),1.0,ortho);
     var level = row.info.z + 4;
-    for (var i = 1u; i < 6; i++) {
+    let links = pool[level+2];
+    for (var i = 1u; i < 6 && links == 0u; i++) {
         let next = row.info.z + 4 + i*3;
         if (radius < view.limits.z || bitcast<f32>(pool[next+2])*factor <= view.limits.x) { level = next; }
     }
-    let batch = row.info.w;
-    for (var i = lane; i < pool[level+1]; i += 64) {
+    let batch = row.info.w & 0xffffffu;
+    let fine = pool[level+1];
+    var count = fine;
+    var coverage = row.info.w >> 24u;
+    if (coverage == 0u && links == 0u && view.count.y != 0u && level < row.info.z+19 && radius >= max(view.limits.z,bitcast<f32>(view.count.z))) {
+        let next = bitcast<f32>(pool[level+5])*factor;
+        let gap = next-bitcast<f32>(pool[level+2])*factor;
+        let band = max(1e-6,min(view.limits.x*bitcast<f32>(view.count.y),gap*0.5));
+        coverage = u32(clamp(1.0-(next-view.limits.x)/band,0.0,1.0)*63.0);
+        if (coverage != 0u) { count += pool[level+4]; }
+    }
+    for (var i = lane; i < count; i += 64) {
         let at = pool[level]+i*196;
+        if (links != 0u) {
+            let own = pool[links+i*2];
+            let parent = pool[links+i*2+1];
+            if (own != 0u && projected(own,m,scale,ortho) > view.limits.x) { continue; }
+            if (parent != 0u && projected(parent,m,scale,ortho) <= view.limits.x) { continue; }
+        }
         if (inside(sphere(at,m,scale))) {
             let slot = atomicAdd(&args[batch+1],1u);
-            visible[atomicLoad(&args[batch+4])+slot] = vec2u(obj,at+4);
+            visible[atomicLoad(&args[batch+4])+slot] = vec2u(obj | (coverage << 20u) | select(0u,1u << 26u,i >= fine),at+4);
+            if (coverage != 0u) { atomicAdd(&args[1],1u); }
             atomicAdd(&args[0],1u);
         }
     }
@@ -719,49 +852,74 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
     meshletData(p).edit { d =>
         d.info = MeshletInfo {}
         d.batches.clear()
-        d.rows.clear()
+        let rowCount = 0u32
         d.args.clear()
-        d.args.push(0)
+        d.args.push(0); d.args.push(0)
         d.needed = 0
         d.view.clear()
         for plane in frustumFor(clip) { for v in plane { d.view.push(v.to_f32().to_bits()) } }
         for v in [camPos.x, camPos.y, camPos.z, lodScale, d.params.lodThreshold, d.params.minScreenRadius, d.params.coarseScreenRadius, if state & V_ORTHO != 0 { 1.0 } else { 0.0 }] { d.view.push(v.to_f32().to_bits()) }
+        let firstRow = 0u32
         let lastBatch = std.u32.MAX
         let lastMaterial = Material.none()
         let pipe = 0u32
+        let depth = 0u32
         let gi = 0u64
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
-            if item.layers & f.lights.layers == 0 || item.flags & (I_TRANSPARENT | I_BACKDROP | I_SKINNED) != 0 { continue }
+            if item.group != NO_GROUP || item.layers & f.lights.layers == 0 || item.flags & (I_TRANSPARENT | I_BACKDROP | I_SKINNED) != 0 { continue }
             let batch = c.batches[item.batch.to_u64()]
             if batch.key.variant & (V_INSTANCED | V_MORPHED | V_WIRE | V_WIDE) != 0 || batch.key.node != 0 { continue }
             let page = pageOf(table, item.index)
             let i = (item.index & 1023).to_u64()
             if get32(page+STATE+i*4) & MESH == 0 { continue }
             let material = std.web.load<Material>(page+MATERIAL+i*8)
-            if d.impostors.len() != 0 && meshletCard(mut d, mut c, mut f, k, camPos, lodScale, state & V_ORTHO != 0, clip) { continue }
+            let coverage = if d.impostors.len() != 0 { meshletCard(mut d, mut c, mut f, k, camPos, lodScale, state & V_ORTHO != 0, clip) } else { 0u32 }
+            if coverage == 64 { continue }
             let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
             if item.batch != lastBatch || material != lastMaterial || geometry.id != d.geoms[gi].id {
                 if !meshletMaterial(material) { continue }
-                gi = match buildGeom(mut d, geometry) { .Some(v) => v.to_u64(), .None => continue }
+                gi = match buildGeom(mut d, geometry, d.params.dag) { .Some(v) => v.to_u64(), .None => continue }
                 let key = state | batch.key.variant | V_MESHLET
-                pipe = c.pipe(if key & V_RECEIVE == 0 { key & ~(7u64 << V_CASCADES) } else { key }, batch.key.look, 0)
+                if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
+                key &= ~V_GEOM_DIST
+                if d.params.lodTransition > 0.0 { key |= V_GEOM_DIST }
+                if d.params.debug {
+                    firstRow = rowCount
+                    key |= V_NO_ATTEN
+                }
+                if d.params.depthPrepass {
+                    depth = c.pipe(key | V_PREPASS, batch.key.look)
+                    key |= V_AFTER_PREPASS
+                }
+                pipe = c.pipe(key, batch.key.look)
                 lastBatch = item.batch
                 lastMaterial = material
             }
             let g = d.geoms[gi]
-            if d.needed+g.capacity > 16777216 || d.rows.len()/20 >= p.maxInstances().to_u64() { continue }
+            let capacity = if d.params.lodTransition > 0.0 { g.capacity*2 } else { g.capacity }
+            if d.needed+capacity > 16777216 || rowCount >= p.maxInstances() { continue }
             if d.batches.len() == 0 || d.batches[d.batches.len()-1].pipe != pipe {
-                d.batches.push(MeshletBatch { pipe, first: d.needed })
+                d.batches.push(MeshletBatch { pipe, depth, first: d.needed })
                 d.args.push(192); d.args.push(0); d.args.push(0); d.args.push(0); d.args.push(d.needed)
             }
-            let m = std.web.load<M16>(page+WORLD+i*128).e
-            for v in m { d.rows.push(v.to_f32().to_bits()) }
-            d.rows.push(item.info[0]); d.rows.push(g.vertexBase); d.rows.push(g.table); d.rows.push(d.args.len().to_u32()-5)
-            d.needed += g.capacity
-            f.items[k].layers = 0
+            // Reuse the packed row across frames instead of growing it a word at a time.
+            let offset = rowCount.to_u64()*20
+            while d.rows.len() < offset+20 { d.rows.push(0) }
+            let row = std.web.address(d.rows.view_of())+offset*4
+            let world = page+WORLD+i*128
+            for j: u64 in 0..16 { std.web.store<f32>(row+j*4, std.web.load<f64>(world+j*8).to_f32()) }
+            let local = if d.params.debug { rowCount-firstRow } else { item.info[0] }
+            std.web.store<[u32; 4]>(row+64, [local, g.vertexBase, g.table, (d.args.len().to_u32()-5) | (coverage << 24)])
+            rowCount += 1
+            d.needed += capacity
+            if coverage == 0 { f.items[k].layers = 0 }
         }
-        d.view.push((d.rows.len()/20).to_u32()); d.view.push(0); d.view.push(0); d.view.push(0)
+        d.rows.truncate(rowCount.to_u64()*20)
+        d.view.push(rowCount)
+        d.view.push(std.f64.max(0.0, d.params.lodTransition).to_f32().to_bits())
+        d.view.push(d.params.transitionScreenRadius.to_f32().to_bits())
+        d.view.push(0)
         for v in clip.elements { d.view.push(v.to_f32().to_bits()) }
         d.view.push(size[0]); d.view.push(size[1]); d.view.push(if state & V_REVERSED != 0 { 1 } else { 0 })
         d.view.push(if d.params.occlusionCulling { 1 } else { 0 })
@@ -831,7 +989,7 @@ priv fn meshletCull(mut d: MeshletData, mut c: GpuCache) {
     let count = (d.rows.len()/20).to_u32()
     gpu.dispatchWorkgroups(std.num.min(count, 65535), (count+65534)/65535)
     gpu.endPass()
-    gpu.readBuffer(d.indirect, 0, mut d.counters[0..1])
+    gpu.readBuffer(d.indirect, 0, mut d.counters[0..2])
 }
 
 priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Target) {
@@ -839,35 +997,90 @@ priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Targ
         if d.batches.len() == 0 { return }
         meshletCull(mut d, mut c)
         d.info.clusters = d.counters[0]
+        d.info.transitionClusters = d.counters[1]
         d.info.triangles = d.info.clusters*64
         c.passes = c.passes+1
         let pass = c.passes
         // The bind groups before the pass: a write between two passes would split the submit.
-        let views: Vec<gpu.BindGroup> = []
-        let mats: Vec<gpu.BindGroup> = []
-        let thirds: Vec<u32> = []
-        for b in d.batches {
-            let pipe = b.pipe
-            let view = c.view(pipe, pass, 0)
-            let material = c.binding(pipe)
-            views.push(view)
-            mats.push(material)
-            thirds.push(if c.pipes[pipe.to_u64()].storages.len() != 0 { c.storageGroup(pipe).id } else { c.lights.id })
+        for k: u64 in 0..d.batches.len() {
+            let pipe = d.batches[k].pipe
+            d.batches[k].view = c.view(pipe, pass, 0)
+            d.batches[k].material = c.binding(pipe)
+            d.batches[k].third = if c.pipes[pipe.to_u64()].storages.len() != 0 { c.storageGroup(pipe).id } else { c.lights.id }
         }
         target.keep = 7
         c.beginTarget(target)
         if target.placed { let v = target.view; gpu.setViewport(v[0], v[1], v[2], v[3], v[4], v[5]) }
         if target.cropped { gpu.setScissorRect(target.cut[0], target.cut[1], target.cut[2], target.cut[3]) }
-        for k: u64 in 0..d.batches.len() {
-            let b = d.batches[k]
-            gpu.setPipeline(c.pipes[b.pipe.to_u64()].pipeline)
-            gpu.setBindGroup(0, views[k])
-            gpu.setBindGroup(1, mats[k])
-            gpu.setBindGroup(2, d.rowsGroup)
-            if thirds[k] != 0 { gpu.setBindGroup(3, gpu.BindGroup { id: thirds[k] }) }
-            gpu.setVertexBuffer(0, d.visible, b.first*8)
-            gpu.drawIndirect(d.indirect, 4+k.to_u32()*20)
+        let phases = if d.params.depthPrepass { 2u32 } else { 1u32 }
+        for phase: u32 in 0..phases {
+            for k: u64 in 0..d.batches.len() {
+                let b = d.batches[k]
+                gpu.setPipeline(c.pipes[(if phase+1 == phases { b.pipe } else { b.depth }).to_u64()].pipeline)
+                gpu.setBindGroup(0, b.view)
+                gpu.setBindGroup(1, b.material)
+                gpu.setBindGroup(2, d.rowsGroup)
+                if b.third != 0 { gpu.setBindGroup(3, gpu.BindGroup { id: b.third }) }
+                gpu.setVertexBuffer(0, d.visible, b.first*8)
+                gpu.drawIndirect(d.indirect, 8+k.to_u32()*20)
+            }
         }
         gpu.endPass()
+    }
+}
+
+// Shadow runs share the renderer's object rows. Keep a separate indexed batch
+// per selected level so the main view and different shadow views stay independent.
+priv fn meshletShadowBatches(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame, view: ShadowView, casters: u32) {
+    let m = view.clip.elements
+    let perspective = m[3] != 0.0 || m[7] != 0.0 || m[11] != 0.0
+    let pixels = std.f64.sqrt(m[1]*m[1]+m[5]*m[5]+m[9]*m[9])*view.height.to_f64()*0.5
+    let eye = Vector3 {}
+    if perspective { let _ = eye.setFromMatrixPosition(view.light.matrixWorld().get()) }
+    meshletData(p).edit { d =>
+        for item in f.items {
+            f.shadowBatches.push(item.batch)
+            if item.flags & casters == 0 || item.group != NO_GROUP || item.flags & (I_TRANSPARENT | I_SKINNED) != 0 { continue }
+            let key = c.batches[item.batch.to_u64()].key
+            if key.node != 0 || key.variant & (V_INSTANCED | V_MORPHED | V_WIRE | V_WIDE) != 0 { continue }
+            let node = nodeAt(item.index)
+            if !meshletMaterial(node.material()) { continue }
+            let gi = match buildGeom(mut d, node.geometry(), false) { .Some(v) => v.to_u64(), .None => continue }
+            let geom = d.geoms[gi]
+            let distance = if perspective { std.f64.max(0.01, eye.distanceTo(Vector3 { x: item.x, y: item.y, z: item.z })-item.r) } else { 1.0 }
+            let factor = pixels*node.matrixWorld().get().getMaxScaleOnAxis()/distance
+            let level = geom.table.to_u64()+4
+            for l: u64 in 1..6 {
+                let at = geom.table.to_u64()+4+l*3
+                if std.f32.from_bits(d.pool[at+2]).to_f64()*factor <= d.params.shadowLodThreshold { level = at }
+            }
+            let geometry = d.shadowLevels.get_cloned(level) ?? BufferGeometry {}
+            if geometry.id == 0 {
+                geometry = BufferGeometry.new()
+                let vertices: Vec<f32> = []
+                let indices: Vec<u32> = []
+                for v: u64 in 0..(geom.table-geom.vertexBase).to_u64()/6 {
+                    for j: u64 in 0..3 { vertices.push(std.f32.from_bits(d.pool[geom.vertexBase.to_u64()+v*6+j])) }
+                }
+                for i: u64 in 0..d.pool[level+1].to_u64() {
+                    let at = d.pool[level].to_u64()+i*196+4
+                    for j: u64 in 0..192 { indices.push(d.pool[at+j]) }
+                }
+                let _ = geometry.setAttribute("position", Float32BufferAttribute.new(move vertices, 3.0))
+                let _ = geometry.setIndex(move indices)
+                d.shadowLevels.insert(level, geometry)
+            }
+            let slot = c.lateGeometry(geometry, f.call)
+            c.leavePool(slot)
+            key.geometry = geometry.id
+            key.variant &= ~V_POOLED
+            let batch = c.numbers.get_cloned(key) ?? c.batches.len().to_u32()
+            if batch.to_u64() == c.batches.len() {
+                c.batches.push(Batch { key, geometry })
+                c.numbers.insert(key, batch)
+            }
+            c.ready(batch)
+            f.shadowBatches[f.shadowBatches.len()-1] = batch
+        }
     }
 }

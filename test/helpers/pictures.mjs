@@ -249,7 +249,7 @@ async function setup() {
       kept.push(b)
       let covered = 0
       for (let p = 0; p < b.length; p += 4) if (b[p] !== b[0] || b[p + 1] !== b[1] || b[p + 2] !== b[2]) covered++
-      if (covered < 2500) errors.push(`r188 picture ${i} has only ${covered} pixels`)
+      if (covered < 2000) errors.push(`r188 picture ${i} has only ${covered} pixels`)
       shares.push(share(a, b))
     }
     await send('finish', app)

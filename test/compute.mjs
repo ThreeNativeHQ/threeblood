@@ -1,7 +1,7 @@
 // PRD-003 AC-6: renderer.compute(), the storage attributes and the readback, against r188 on one adapter.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
@@ -26,10 +26,40 @@ try {
       assert.equal(ours.live, 0, `case ${kind}: GPU objects after dispose()`)
     }
     console.log(`${cases.length} compute cases match r188 after 100 dispatches each`)
+    // The native host: the picture of test/compute/native has one gray pixel for each byte of the buffers.
+    const out = join(root, 'native'), png = join(out, 'out.png')
+    execFileSync('tools/native/build', ['test/compute/native', out], { stdio: ['ignore', 'ignore', 'inherit'], timeout: 600000 })
+    const run = spawnSync(join(out, 'threeblood-host'), [join(out, 'app.so')], { encoding: 'utf8', timeout: 60000,
+      env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: '102', STRESS_OUT: png } })
+    assert.equal(run.status, 0, run.stderr || run.signal)
+    assert.doesNotMatch(run.stderr, /error/i)
+    const { width, bytes } = await page.evaluate(gray, readFileSync(png).toString('base64'))
+    let worst = 0
+    for (const [kind, row, count] of [[0, 0, 256], [1, 16, 256], [2, 32, 64], [5, 36, 16]]) {
+      const theirs = cases[kind].theirs.all
+      for (let i = 0; i < count; i++) {
+        const word = Uint8Array.from({ length: 4 }, (_, k) => bytes[(row + (i >> 4)) * width + (i % 16) * 4 + k]), view = new DataView(word.buffer)
+        // r188 pads a vec3 to four words. The picture has 0 in the fourth one.
+        if (kind === 1 && i % 4 === 3) continue
+        const native = kind < 2 ? view.getFloat32(0, true) : view.getUint32(0, true)
+        const expected = theirs[kind === 1 && theirs.length === 192 ? (i >> 2) * 3 + i % 4 : i]
+        const error = Math.abs(native - expected) / Math.max(1, Math.abs(expected))
+        assert(error <= (kind < 2 ? 1e-5 : 0), `native case ${kind}: word ${i} is ${native}, r188 has ${expected}`)
+        worst = Math.max(worst, error)
+      }
+    }
+    console.log(`4 of them give the same words in the native host (worst relative error ${worst.toExponential(1)})`)
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
 
 // Runs in the page.
+async function gray(png) {
+  const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + png)).blob(), { colorSpaceConversion: 'none' })
+  const context = new OffscreenCanvas(image.width, image.height).getContext('2d')
+  context.drawImage(image, 0, 0)
+  const { data } = context.getImageData(0, 0, image.width, image.height)
+  return { width: image.width, bytes: Array.from({ length: data.length / 4 }, (_, i) => data[i * 4]) }
+}
 async function compare() {
   const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
   const { executor } = await import('/host/web/gpu/exec.js')
