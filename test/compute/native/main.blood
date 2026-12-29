@@ -1,0 +1,60 @@
+// Four compute cases of test/compute.mjs in the native host: a dispatch in each of 100 frames. The picture has one gray pixel for each byte.
+namespace compute_native
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, nodes: Vec<tsl.Node>, speed: tsl.Node, frames: u32 = 0 }
+
+fn numbers(count: u32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i: u32 in 0..count { out.push(i.to_f32()*0.5) }
+    out
+}
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.outputColorSpace = three.LinearSRGBColorSpace
+    let speed = tsl.uniform(0.25f64)
+    let i = tsl.instanceIndex
+    let grow = tsl.storage(three.StorageBufferAttribute.new(numbers(256), 4), "vec4")
+    let move3 = tsl.storage(three.StorageBufferAttribute.new(numbers(192), 3), "vec3")
+    let list = tsl.instancedArray(64u32, "uint")
+    let hits = three.StorageInstancedBufferAttribute.new(16u32, 1)
+    let count = tsl.storage(hits, "uint").toAtomic()
+    let grid: Vec<u32> = [3, 1, 1]
+    let nodes: Vec<tsl.Node> = [
+        tsl.compute(tsl.Fn({ _ => grow.element(i).assign(grow.element(i).mul(1.01f64).add(speed)) }).call(), 64u32)
+        tsl.compute(tsl.Fn({ _ => move3.element(i).assign(move3.element(i).add(speed)) }).call(), 64u32)
+        tsl.compute(tsl.Fn({ _ => list.element(i).assign(list.element(i).add(i).add(1u32)) }).call(), 64u32)
+        tsl.compute(tsl.Fn({ _ => list.element(i).assign(list.element(i).mul(3u32)) }).call(), 32u32)
+        tsl.compute(tsl.Fn({ _ => let _ = tsl.atomicAdd(count.element(i), 1u32) }).call(), three.IndirectStorageBufferAttribute.new(grid, 1), [4u32])
+    ]
+
+    // Row y of the picture has the words 16 y to 16 y + 15. Rows 0 to 15: vec4, 16 to 31: vec3, 32 to 35: the list, 36: the counters.
+    let x = tsl.uint(tsl.screenCoordinate.x)
+    let y = tsl.uint(tsl.screenCoordinate.y)
+    let word = y.mod(16u32).mul(16u32).add(x.div(4u32))
+    let row = word.div(4u32)
+    let part = word.mod(4u32)
+    let a = tsl.floatBitsToUint(grow.element(row.mod(64u32)).element(part))
+    let b = tsl.floatBitsToUint(tsl.vec4(move3.element(row.mod(64u32)), 0f64).element(part))
+    let c = list.element(word.mod(64u32))
+    let d = tsl.uint(tsl.atomicLoad(count.element(word.mod(16u32))))
+    let bits = tsl.select(y.lessThan(16u32), a, tsl.select(y.lessThan(32u32), b, tsl.select(y.lessThan(36u32), c, d)))
+    let byte = bits.shiftRight(x.mod(4u32).mul(8u32)).bitAnd(255u32)
+    let material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.vec3(tsl.float(byte).div(255f64))
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+    scene.add(three.Mesh.new(three.PlaneGeometry.new(2, 2), material))
+    let camera = three.OrthographicCamera.new(-1, 1, 1, -1, 0, 1)
+    App { renderer, scene, camera, nodes, speed }
+}
+pub fn animate(mut app: App, time: f64) {
+    if app.frames < 100 {
+        app.frames += 1
+        app.speed.value = app.frames.to_f64()*0.125
+        app.renderer.compute(app.nodes)
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {}
