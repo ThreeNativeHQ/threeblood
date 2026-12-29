@@ -90,6 +90,39 @@ function r188Rich(Cls, extra = {}) {
 function withFixedUuid(json) { return { ...json, uuid: 'fixed-uuid' } }
 
 let total = 0
+// Two toJSON() answers differ only in their random or generated uuids: map them by first
+// appearance on each side, then compare the whole value.
+function normalizeUuids(v) {
+  const ids = new Map()
+  const walk = x => {
+    if (typeof x === 'string') {
+      if (!ids.has(x)) ids.set(x, `<id-${ids.size}>`)
+      return ids.get(x)
+    }
+    if (Array.isArray(x)) return x.map(walk)
+    if (x && typeof x === 'object') {
+      const out = {}
+      for (const k of Object.keys(x)) out[k] = walk(x[k])
+      return out
+    }
+    return x
+  }
+  return walk(v)
+}
+// Every object key path in document order, to catch a key order that differs from r188.
+function keyOrderPaths(v, path = '') {
+  if (Array.isArray(v)) return v.flatMap((x, i) => keyOrderPaths(x, `${path}[${i}]`))
+  if (v && typeof v === 'object') {
+    const out = []
+    for (const k of Object.keys(v)) {
+      const at = `${path}.${k}`
+      out.push(at)
+      out.push(...keyOrderPaths(v[k], at))
+    }
+    return out
+  }
+  return []
+}
 function same(label, blood, r188) {
   // Blood answers as JSON text, where Infinity is null and undefined keys are gone.
   assert.deepStrictEqual(blood, JSON.parse(JSON.stringify(r188)), label)
@@ -496,6 +529,10 @@ function shapeClip(clip) {
   ortho.layers.mask = 5
   scene.add(ortho)
 
+  const baseLight = new THREE.Light(0x102030, 0.4)
+  baseLight.name = 'bare'
+  scene.add(baseLight)
+
   const ambient = new THREE.AmbientLight(0x101010, 0.5)
   ambient.name = 'amb'
   scene.add(ambient)
@@ -575,8 +612,13 @@ function shapeClip(clip) {
   box.static = true
   box.layers.mask = 9
   box.pivot = new THREE.Vector3(0.5, 0.5, 0)
+  box.morphTargetDictionary = { open: 0, shut: 1 }
+  box.morphTargetInfluences = [0.25, 0.75]
   box.updateMatrix()
   scene.add(box)
+  const twin = new THREE.Mesh(box.geometry, stdMat)
+  twin.name = 'twin'
+  scene.add(twin)
 
   const freeMat = new THREE.MeshBasicMaterial({ color: 0x445566 })
   const instGeo = new THREE.SphereGeometry(0.5, 4, 3)
@@ -664,7 +706,8 @@ function shapeClip(clip) {
   shapeMesh.name = 'shape-mesh'
   scene.add(shapeMesh)
 
-  const extrudeGeo = new THREE.ExtrudeGeometry(shape, { depth: 2, bevelEnabled: false, curveSegments: 3 })
+  // The key order of the options object is r188's output order; match Blood's fixed order.
+  const extrudeGeo = new THREE.ExtrudeGeometry(shape, { curveSegments: 3, depth: 2, bevelEnabled: false })
   const extrudeMesh = new THREE.Mesh(extrudeGeo, new THREE.MeshBasicMaterial({ color: 0x778888 }))
   extrudeMesh.name = 'extrude-mesh'
   scene.add(extrudeMesh)
@@ -685,11 +728,42 @@ function shapeClip(clip) {
   customMesh.name = 'custom-mesh'
   scene.add(customMesh)
 
+  const batchMat = new THREE.MeshBasicMaterial({ color: 0x123456 })
+  const batch = new THREE.BatchedMesh(6, 72, 108, batchMat)
+  batch.name = 'batch'
+  batch.perObjectFrustumCulled = false
+  batch.sortObjects = false
+  const bg0 = batch.addGeometry(new THREE.BoxGeometry(1, 1, 1, 1, 1, 1))
+  const bg1 = batch.addGeometry(new THREE.BoxGeometry(2, 1, 1, 1, 1, 1))
+  const bi0 = batch.addInstance(bg0)
+  const bi1 = batch.addInstance(bg0)
+  const bi2 = batch.addInstance(bg1)
+  batch.setMatrixAt(bi0, new THREE.Matrix4().makeTranslation(1, 0, 0))
+  batch.setMatrixAt(bi1, new THREE.Matrix4().makeTranslation(2, 0, 0))
+  batch.setMatrixAt(bi2, new THREE.Matrix4().makeScale(2, 1, 1))
+  batch.setColorAt(bi0, new THREE.Color(0xff0000))
+  batch.setColorAt(bi1, new THREE.Color(0x00ff00))
+  batch.setColorAt(bi2, new THREE.Color(0x0000ff))
+  batch.setVisibleAt(bi1, false)
+  batch.computeBoundingBox()
+  batch.computeBoundingSphere()
+  scene.add(batch)
+
   const clip = new THREE.AnimationClip('move', 1, [new THREE.VectorKeyframeTrack('box.position', [0, 1], [0, 0, 0, 1, 2, 3])])
   clip.uuid = 'clip-anim-1'
   box.animations = [clip]
 
   const json = JSON.parse(JSON.stringify(scene.toJSON()))
+
+  // Object3D.toJSON: a scene built the same way in Blood writes what r188 writes, and both
+  // ObjectLoaders read it back to the same JSON.
+  const bloodToJSON = bloodJson(decode(Number(e.sceneJSON(OUTPUT, OUT_LEN))))
+  assert.deepEqual(normalizeUuids(bloodToJSON), normalizeUuids(json), 'Object3D.toJSON scene')
+  assert.deepEqual(keyOrderPaths(bloodToJSON), keyOrderPaths(json), 'Object3D.toJSON scene key order')
+  const bloodRoundTrip = bloodJson(callText('objectRoundTrip', [], JSON.stringify(bloodToJSON)))
+  assert.deepEqual(normalizeUuids(bloodRoundTrip), normalizeUuids(bloodToJSON), 'Blood ObjectLoader round trip')
+  const r188FromBlood = JSON.parse(JSON.stringify(new THREE.ObjectLoader().parse(structuredClone(bloodToJSON)).toJSON()))
+  assert.deepEqual(normalizeUuids(r188FromBlood), normalizeUuids(json), 'r188 ObjectLoader reads Blood JSON')
 
   const vec = v => [v.x, v.y, v.z]
   const rgb = c => [c.r, c.g, c.b]
@@ -948,6 +1022,33 @@ function shapeClip(clip) {
   const r188Cube = partsSummary(parseWith(new THREE.ObjectLoader(), structuredClone(cubeJson)), cubeJson)
   const bloodCube = bloodJson(callText('objectParts', [], JSON.stringify(cubeJson)))
   sameRounded('ObjectLoader cube texture and FogExp2', bloodCube, r188Cube)
+}
+
+// ---------- Object3D.toJSON: background texture, shared texture and FogExp2 ----------
+{
+  const scene = new THREE.Scene()
+  scene.name = 'bgtex'
+  const bgTex = new THREE.DataTexture(new Uint8Array([1, 2, 3, 4]), 1, 1)
+  bgTex.name = 'bg'
+  scene.background = bgTex
+  scene.environment = bgTex
+  const fog = new THREE.FogExp2(0x112233, 0.25)
+  fog.name = 'exp2'
+  scene.fog = fog
+  const mat = new THREE.MeshBasicMaterial({ color: 0x445566 })
+  mat.name = 'm2'
+  mat.map = bgTex
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1, 1, 1, 1), mat)
+  mesh.name = 'b2'
+  scene.add(mesh)
+  const json = JSON.parse(JSON.stringify(scene.toJSON()))
+  const blood = bloodJson(decode(Number(e.scene2JSON(OUTPUT, OUT_LEN))))
+  assert.deepEqual(normalizeUuids(blood), normalizeUuids(json), 'Object3D.toJSON texture scene')
+  assert.deepEqual(keyOrderPaths(blood), keyOrderPaths(json), 'Object3D.toJSON texture scene key order')
+  const bloodRoundTrip = bloodJson(callText('objectRoundTrip', [], JSON.stringify(blood)))
+  assert.deepEqual(normalizeUuids(bloodRoundTrip), normalizeUuids(blood), 'Blood ObjectLoader texture round trip')
+  const r188FromBlood = JSON.parse(JSON.stringify(new THREE.ObjectLoader().parse(structuredClone(blood)).toJSON()))
+  assert.deepEqual(normalizeUuids(r188FromBlood), normalizeUuids(json), 'r188 ObjectLoader texture scene from Blood JSON')
 }
 
 
