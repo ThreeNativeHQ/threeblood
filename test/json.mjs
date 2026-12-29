@@ -95,7 +95,7 @@ let total = 0
 function normalizeUuids(v) {
   const ids = new Map()
   const walk = x => {
-    if (typeof x === 'string') {
+    if (typeof x === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(x)) {
       if (!ids.has(x)) ids.set(x, `<id-${ids.size}>`)
       return ids.get(x)
     }
@@ -528,6 +528,8 @@ function shapeClip(clip) {
   ortho.position.set(4, 5, 6)
   ortho.layers.mask = 5
   scene.add(ortho)
+  scene.add(new THREE.Camera(), new THREE.ArrayCamera(), new THREE.CubeCamera(0.1, 10, new THREE.CubeRenderTarget(1)))
+  for (const light of [new THREE.IESSpotLight(), new THREE.ProjectorLight()]) scene.add(light.target, light)
 
   const baseLight = new THREE.Light(0x102030, 0.4)
   baseLight.name = 'bare'
@@ -629,6 +631,7 @@ function shapeClip(clip) {
   inst.setColorAt(0, new THREE.Color(0xff0000))
   inst.setColorAt(1, new THREE.Color(0x00ff00))
   inst.morphTexture = envTex
+  inst.count = 1
   scene.add(inst)
 
   const bone0 = new THREE.Bone()
@@ -761,9 +764,11 @@ function shapeClip(clip) {
   assert.deepEqual(normalizeUuids(bloodToJSON), normalizeUuids(json), 'Object3D.toJSON scene')
   assert.deepEqual(keyOrderPaths(bloodToJSON), keyOrderPaths(json), 'Object3D.toJSON scene key order')
   const bloodRoundTrip = bloodJson(callText('objectRoundTrip', [], JSON.stringify(bloodToJSON)))
-  assert.deepEqual(normalizeUuids(bloodRoundTrip), normalizeUuids(bloodToJSON), 'Blood ObjectLoader round trip')
   const r188FromBlood = JSON.parse(JSON.stringify(new THREE.ObjectLoader().parse(structuredClone(bloodToJSON)).toJSON()))
-  assert.deepEqual(normalizeUuids(r188FromBlood), normalizeUuids(json), 'r188 ObjectLoader reads Blood JSON')
+  // r188 loads Camera, CubeCamera and bare Light as Object3D. Compare against its own loader on the reference scene.
+  const r188RoundTrip = JSON.parse(JSON.stringify(new THREE.ObjectLoader().parse(structuredClone(json)).toJSON()))
+  assert.deepEqual(normalizeUuids(bloodRoundTrip), normalizeUuids(r188RoundTrip), 'Blood ObjectLoader round trip')
+  assert.deepEqual(normalizeUuids(r188FromBlood), normalizeUuids(r188RoundTrip), 'r188 ObjectLoader reads Blood JSON')
 
   const vec = v => [v.x, v.y, v.z]
   const rgb = c => [c.r, c.g, c.b]
