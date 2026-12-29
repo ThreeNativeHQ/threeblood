@@ -45,7 +45,6 @@ const COLORS = {
   play: [79, 128, 208], win: [255, 201, 74], lose: [217, 67, 58],
   pipOn: [255, 201, 74], pipOff: [38, 51, 80],
   teal: [85, 230, 196], back: [20, 28, 46],
-  floor: [147, 119, 90],
 }
 
 if (BENCH && !process.env.BENCH_LOCKED) {
@@ -430,9 +429,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
       addEventListener('error', event => window.errors.push(event.message))
       addEventListener('unhandledrejection', event => window.errors.push(String(event.reason?.stack ?? event.reason)))
       const raf = window.requestAnimationFrame.bind(window)
-      window.benchRaf = raf
       window.tickFn = null
-      window.provideTick = false
       window.requestAnimationFrame = cb => {
         if (cb.name === 'tick') { window.tickFn = cb; return 1 }
         return raf(cb)
