@@ -1,7 +1,7 @@
 // PRD-020 part b: the effects against r188 on one adapter. ReprojectedBeauty, TRAA, SMAA and SSR are compared pixel by
-// pixel, and the members that no picture shows are compared as values in Node.
+// pixel, and the members that no picture shows are compared as values in Node. The native host draws the last frame again.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -24,6 +24,20 @@ try {
   mkdirSync(app)
   execFileSync('tools/runtime/build', ['test/effects', 'effects_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
   const bytes = readFileSync(join(root, 'app.wasm'))
+  if (!process.env.WEB) {
+    const source = readFileSync('test/effects/main.blood', 'utf8')
+    writeFileSync(join(app, 'package.blood'), 'Package {\n    name: "pictures"\n    src: "."\n    entry: "pictures.start"\n    deps: [Dep { name: "threeblood", caps: [] }]\n    caps: []\n}\n')
+    writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export("make")')).replace('@export("values")\n', '').replace('namespace effects_test', 'namespace pictures') + `
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openPicture(0) }
+pub fn resize(mut app: App, width: f64, height: f64) { let _ = width+height; app.renderer.setSize(128.0, 96.0) }
+pub fn animate(mut app: App, time: f64) {
+    let kind = (time/1000.0).to_u32()
+    if app.frames == 0 && kind != app.kind { app = openPicture(kind) }
+    step(mut app)
+}
+`)
+    execFileSync('tools/native/build', [app, join(root, 'native')], { stdio: 'inherit', timeout: 600000 })
+  }
 
   // The values of the members that no picture shows.
   {
@@ -156,8 +170,18 @@ try {
     const failures = [], only = process.env.KIND?.split(',').map(Number)
     for (const [kind, name] of NAMES.entries()) {
       if (only && !only.includes(kind)) continue
-      const { shares, live, made, colors, errors, facts } = await page.evaluate(compare, [kind, FRAMES[kind]]).catch(error => ({ shares: [0], live: 0, made: 0, colors: 9, errors: [error.message], facts: [] }))
-      console.log(`${String(kind).padStart(2)} ${name.padEnd(30)} ${shares.map(s => (s * 100).toFixed(2) + '%').join(' ')}`)
+      const { shares, live, made, colors, errors, facts, image } = await page.evaluate(compare, [kind, FRAMES[kind]]).catch(error => ({ shares: [0], live: 0, made: 0, colors: 9, errors: [error.message], facts: [] }))
+      let native = ''
+      if (!process.env.WEB && image) {
+        const png = join(root, 'native', 'out.png')
+        const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+          env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(FRAMES[kind]), STRESS_OUT: png } })
+        const share = run.status === 0 && !/error/i.test(run.stderr) ? await page.evaluate(match, [readFileSync(png).toString('base64'), image]) : 0
+        native = `  native ${(share * 100).toFixed(2)}%`
+        if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, `${kind}-native.png`), readFileSync(png)); writeFileSync(join(process.env.SHOTS, `${kind}-blood.png`), Buffer.from(image.split(',')[1], 'base64')) }
+        if (share < 0.995) failures.push(`${name}: native ${share} ${run.stderr.slice(0, 1500)}`)
+      }
+      console.log(`${String(kind).padStart(2)} ${name.padEnd(30)} ${shares.map(s => (s * 100).toFixed(2) + '%').join(' ')}${native}`)
       for (const [what, blood, r188] of facts) {
         console.log(`   ${what.padEnd(32)} blood ${blood}  r188 ${r188}`)
         if (blood !== r188) failures.push(`${name}: ${what}: blood ${blood}, r188 ${r188}`)
@@ -172,6 +196,24 @@ try {
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
 
+// Runs in the page. The share of pixels of the native picture that are within four levels.
+async function match([png, url]) {
+  const pixels = async source => {
+    const image = new Image()
+    image.src = source
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = 128
+    canvas.height = 96
+    const context = canvas.getContext('2d')
+    context.drawImage(image, 0, 0)
+    return context.getImageData(0, 0, 128, 96).data
+  }
+  const a = await pixels('data:image/png;base64,' + png), b = await pixels(url)
+  let near = 0
+  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2, 3].every(k => Math.abs(a[i + k] - b[i + k]) <= 4)) near++
+  return near / (a.length / 4)
+}
 // Runs in the page. The share of pixels of each frame that are within four levels.
 async function compare([kind, FRAMES]) {
   const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
@@ -184,7 +226,7 @@ async function compare([kind, FRAMES]) {
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice({ requiredFeatures: ['float32-filterable'].filter(name => adapter.features.has(name)) })
   device.onuncapturederror = event => errors.push(event.error.message)
-  let created = 0
+  let created = 0, image = ''
   for (const name of ['createTexture', 'createBuffer', 'createBindGroup', 'createRenderPipeline', 'createShaderModule', 'createSampler']) {
     const make = device[name]
     device[name] = function (...args) { created++; return make.apply(this, args) }
@@ -195,6 +237,7 @@ async function compare([kind, FRAMES]) {
     copy.height = 96
     const context = copy.getContext('2d', { willReadFrequently: true })
     context.drawImage(canvas, 0, 0)
+    image = copy.toDataURL()
     return context.getImageData(0, 0, 128, 96).data
   }
   const canvas = document.createElement('canvas'), pictures = []
@@ -212,7 +255,7 @@ async function compare([kind, FRAMES]) {
   const probe = kind === 0 ? [e.sizeProbe(app, 100, 60, 0.5), e.sizeProbe(app, 33, 17, 1)] : []
   e.finish(app, out, 4096)
   await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
-  const facts = []
+  const facts = [], last = image
   const live = exec.live()
   exec.dispose()
   device.destroy()
@@ -245,7 +288,7 @@ async function compare([kind, FRAMES]) {
     prePass.setMRT(T.mrt({ output: T.output, normal: T.normalView, velocity: T.vec3(T.velocity, T.velocityViewZ) }))
     const beautyPass = T.pass(scene, camera)
     const beauty = effects.reprojectedBeauty(beautyPass, prePass)
-    const pipeline = new THREE.RenderPipeline(renderer, beautyPass.getTextureNode('output').mul(0).add(beauty))
+    const pipeline = new THREE.RenderPipeline(renderer, T.vec4(beautyPass.getTextureNode('output').rgb.mul(0).add(beauty.rgb).add(beauty.a).mul(0.5), 1))
     draw = () => pipeline.render()
   } else if (kind === 2) {
     // r188's SMAANode resets the clear color of the renderer before it draws its own passes, so a pass node inside it
@@ -328,5 +371,5 @@ async function compare([kind, FRAMES]) {
   const used = renderer.backend.device
   await renderer.dispose()
   used.destroy()
-  return { shares, live, made, colors, errors, facts }
+  return { shares, live, made, colors, errors, facts, image: last }
 }
