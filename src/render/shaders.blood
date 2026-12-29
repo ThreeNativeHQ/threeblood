@@ -268,7 +268,7 @@ fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0, coun
         let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes, sky, counted) } else { shaderFor(mine, key, c.planes, surface, sky, counted) }
         let made = c.outputs(nodes, key, shader, surface, mrt)
         if outputPlace(key) == 0 && key & V_DEPTH == 0 && own.multiplies(key, surface) { made.fragment = scene.premultiplyAlpha(tsl.Fn({ _ => made.fragment.toVar() }).call()) }
-        let pipe = c.openPipe(key, made, own, surface, counted)
+        let pipe = c.openPipe(key, made, own, surface, counted, layout)
         tsl.restoreRows(swapped)
         pipe.look = look
         c.pipes.push(move pipe)
@@ -292,7 +292,7 @@ priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry 
         _ => gpu.samplerEntry(b.binding, b.visibility)
     }
 }
-fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, surface: bool, counted: bool) -> Pipe {
+fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, surface: bool, counted: bool, layout: u32) -> Pipe {
     let slots: Vec<u32> = []
     let number = tsl.build(shader, mut slots)
     let program = tsl.program(number)
@@ -319,6 +319,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
     let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
     let location: u32 = 1
     let extras: Vec<OwnBuffer> = []
+    let attrList: Vec<tsl.AttributeType> = if layout > 0 { c.layouts[(layout-1).to_u64()].clone() } else { [] }
     if key & V_POOLED == 0 {
         if surface && key & V_WIDE == 0 {
             let colorBits = (if key & V_GEOM_COLOR != 0 { 12 } else { 0 }) + (if key & V_GEOM_DIST != 0 { 4 } else { 0 })
@@ -331,8 +332,13 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
                 else if name == "instanceColor" { attributes.push(gpu.VertexAttribute { buffer: 3, shaderLocation: location, offset: 0, format: "float32x3" }) }
                 else {
                     let size = tsl.type_length(a.type)
+                    let inst = false
+                    for at in attrList.clone() {
+                        let attrName = tsl.edit { g => g.names[at.name.to_u64()].clone() }
+                        if attrName == name && at.instanced { inst = true }
+                    }
                     attributes.push(gpu.VertexAttribute { buffer: next, shaderLocation: location, offset: 0, format: if size == 1 { "float32" } else { "float32x$size" } })
-                    extras.push(OwnBuffer { name: name.clone(), size })
+                    extras.push(OwnBuffer { name: name.clone(), size, instanced: inst })
                     next += 1
                 }
                 location += 1
@@ -372,7 +378,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         if key & V_COLOR != 0 { buffers.push(gpu.VertexBufferLayout { arrayStride: 12, instanced: true }) }
         for i: u32 in 0..4 { attributes.push(gpu.VertexAttribute { buffer: 2, shaderLocation: location+i, offset: i*16, format: "float32x4" }) }
     }
-    for e in extras.clone() { buffers.push(gpu.VertexBufferLayout { arrayStride: e.size*4 }) }
+    for e in extras.clone() { buffers.push(gpu.VertexBufferLayout { arrayStride: e.size*4, instanced: e.instanced }) }
     if skinned {
         attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: 24, format: "uint8x4" })
         attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location+1, offset: 28, format: "float32x4" })

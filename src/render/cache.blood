@@ -57,6 +57,8 @@ fn Retained.free(mut r: Retained) {
     known: bool = false
     // The sphere is the one that the geometry has now.
     bounded: bool = false
+    // r188 InstancedBufferGeometry: its own attributes step for each instance.
+    instanced: bool = false
     // The geometry, and its position, normal, index, skinIndex and skinWeight with the version that the GPU has.
     geometry: BufferGeometry = BufferGeometry {}
     watched: [BufferAttribute; 5] = [BufferAttribute {}; 5]
@@ -132,7 +134,7 @@ priv struct Pipe {
     storages: Vec<[u32; 3]> = []
     third: gpu.BindGroupLayout = gpu.BindGroupLayout {}
 }
-struct OwnBuffer { name: str, size: u32 }
+struct OwnBuffer { name: str, size: u32, instanced: bool = false }
 @derive(Copy, std.Eq, std.Hash) priv struct PipeKey { key: u64, look: u32, layout: u32, counted: bool = false }
 // Group 1 of a pipeline for one material.
 priv struct Bound { pipe: u32, material: u32, uniforms: Retained = Retained {}, ids: Vec<u32> = [], group: gpu.BindGroup = gpu.BindGroup {}, spareIds: Vec<u32> = [], spare: gpu.BindGroup = gpu.BindGroup {} }
@@ -371,11 +373,14 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             }
         } else {
             g.geometry = geometry
+            g.instanced = geometry.isInstancedBufferGeometry()
             let kind = geometry.type()
             g.wide = kind == "LineSegmentsGeometry" || kind == "LineGeometry"
             g.stride = geometry.vertexStride().to_u32()
             if !g.wide { g.morph = morphShape(geometry) }
-            g.colored = geometry.hasAttribute("color") || geometry.hasAttribute("instanceColorStart")
+            let perVertexColor = false
+            if geometry.getAttribute("color") is .Some(c) { if !c.isInstancedBufferAttribute() { perVertexColor = true } }
+            g.colored = perVertexColor || geometry.hasAttribute("instanceColorStart")
             g.veiled = if geometry.getAttribute("color") is .Some(color) { color.itemSize() == 4.0 } else { false }
             g.hasDist = geometry.hasAttribute("lineDistance")
             g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
@@ -402,13 +407,17 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             }
             let types: Vec<tsl.AttributeType> = []
             for name in geometry.attributes().keys() {
-                let size = if geometry.getAttribute(name) is .Some(a) { a.itemSize().to_u64() } else { 0u64 }
-                if size >= 1 && size <= 4 && !g.wide { types.push(tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])) }
+                let attribute = geometry.getAttribute(name) ?? BufferAttribute {}
+                let size = if attribute.ptr != 0 { attribute.itemSize().to_u64() } else { 0u64 }
+                if size >= 1 && size <= 4 && !g.wide {
+                    let at = tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])
+                    types.push(tsl.AttributeType.setInstanced(at, attribute.isInstancedBufferAttribute()))
+                }
             }
             g.layout = c.layoutOf(types)
             let indices = geometry.indexWords(0, std.u64.MAX)
             g.count = indices.len().to_u32()
-            if g.morph[0] == 0 && g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
+            if g.morph[0] == 0 && g.stride == 6 && !g.wide && !g.skinned && !g.instanced && geometry.storageIndirect() is .None && g.count <= POOLED && g.count != 0 {
                 let vertices = geometry.vertexWords(0, std.u64.MAX, false)
                 c.pour(mut g, vertices.view_of(), indices.view_of())
             }
@@ -596,7 +605,7 @@ fn GpuCache.layoutOf(mut c: GpuCache, types: Vec<tsl.AttributeType>) -> u32 {
     for i: u64 in 0..c.layouts.len() {
         if c.layouts[i].len() != types.len() { continue }
         let same = true
-        for k: u64 in 0..types.len() { if c.layouts[i][k].name != types[k].name || c.layouts[i][k].type != types[k].type { same = false } }
+        for k: u64 in 0..types.len() { if c.layouts[i][k].name != types[k].name || c.layouts[i][k].type != types[k].type || c.layouts[i][k].instanced != types[k].instanced { same = false } }
         if same { return i.to_u32()+1 }
     }
     c.layouts.push(types.clone())
