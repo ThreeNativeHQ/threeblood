@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -190,6 +190,9 @@ async function compare({ FRAMES, kind, speed }) {
     return context.getImageData(0, 0, 256, 192).data
   }
   const canvas = document.createElement('canvas')
+  let draws = 0
+  const indirect = GPURenderPassEncoder.prototype.drawIndirect
+  if (kind === 9) GPURenderPassEncoder.prototype.drawIndirect = function (...args) { draws++; return indirect.apply(this, args) }
   const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
   const app = e.make(kind)
   let ours = null
@@ -198,6 +201,10 @@ async function compare({ FRAMES, kind, speed }) {
     await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     ours = read(canvas, false)
     await device.queue.onSubmittedWorkDone()
+  }
+  if (kind === 9) {
+    GPURenderPassEncoder.prototype.drawIndirect = indirect
+    if (draws !== FRAMES * 2) throw Error(`expected depth and color draws, got ${draws}`)
   }
   if (e.info(app, out, 64) !== 5) throw Error('info failed')
   const words = new Uint32Array(e.memory.buffer, out, 5).slice()
@@ -208,7 +215,7 @@ async function compare({ FRAMES, kind, speed }) {
       return exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     }
     await measure(device, 'Blood pipeline', () => draw(app))
-    const normal = e.make(kind + 10)
+    const normal = e.make(kind + 100)
     await draw(normal)
     await device.queue.onSubmittedWorkDone()
     await measure(device, 'Blood normal', () => draw(normal))
@@ -260,6 +267,7 @@ async function compare({ FRAMES, kind, speed }) {
     scene.add(new THREE.Mesh(new THREE.PlaneGeometry(7, 7), material))
     pipeline.occlusionCulling = true
   }
+  if (kind === 9) pipeline.depthPrepass = true
   renderer.drawingPipeline = pipeline
   await new Promise(requestAnimationFrame)
   renderer.render(scene, camera)

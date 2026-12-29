@@ -22,7 +22,7 @@ pub struct VisibilityBufferDrawingPipelineParameters {
 @derive(Copy, Eq) pub struct VisibilityBufferDrawingPipeline { priv id: u64 }
 
 @derive(Copy) priv struct MeshletGeom { slot: u32, id: u32, vertexBase: u32, table: u32, capacity: u32 }
-@derive(Copy) priv struct MeshletBatch { pipe: u32, first: u32 }
+@derive(Copy) priv struct MeshletBatch { pipe: u32, depth: u32, first: u32 }
 priv struct MeshletData {
     params: MeshletDrawingPipelineParameters = MeshletDrawingPipelineParameters {}
     maxRasterSize: f64 = 8.0
@@ -729,6 +729,7 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
         let lastBatch = std.u32.MAX
         let lastMaterial = Material.none()
         let pipe = 0u32
+        let depth = 0u32
         let gi = 0u64
         for k: u64 in 0..f.items.len() {
             let item = f.items[k]
@@ -745,14 +746,19 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
                 if !meshletMaterial(material) { continue }
                 gi = match buildGeom(mut d, geometry) { .Some(v) => v.to_u64(), .None => continue }
                 let key = state | batch.key.variant | V_MESHLET
-                pipe = c.pipe(if key & V_RECEIVE == 0 { key & ~(7u64 << V_CASCADES) } else { key }, batch.key.look, 0)
+                if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
+                if d.params.depthPrepass {
+                    depth = c.pipe(key | V_PREPASS, batch.key.look)
+                    key |= V_AFTER_PREPASS
+                }
+                pipe = c.pipe(key, batch.key.look)
                 lastBatch = item.batch
                 lastMaterial = material
             }
             let g = d.geoms[gi]
             if d.needed+g.capacity > 16777216 || d.rows.len()/20 >= p.maxInstances().to_u64() { continue }
             if d.batches.len() == 0 || d.batches[d.batches.len()-1].pipe != pipe {
-                d.batches.push(MeshletBatch { pipe, first: d.needed })
+                d.batches.push(MeshletBatch { pipe, depth, first: d.needed })
                 d.args.push(192); d.args.push(0); d.args.push(0); d.args.push(0); d.args.push(d.needed)
             }
             let m = std.web.load<M16>(page+WORLD+i*128).e
@@ -858,15 +864,18 @@ priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Targ
         c.beginTarget(target)
         if target.placed { let v = target.view; gpu.setViewport(v[0], v[1], v[2], v[3], v[4], v[5]) }
         if target.cropped { gpu.setScissorRect(target.cut[0], target.cut[1], target.cut[2], target.cut[3]) }
-        for k: u64 in 0..d.batches.len() {
-            let b = d.batches[k]
-            gpu.setPipeline(c.pipes[b.pipe.to_u64()].pipeline)
-            gpu.setBindGroup(0, views[k])
-            gpu.setBindGroup(1, mats[k])
-            gpu.setBindGroup(2, d.rowsGroup)
-            if thirds[k] != 0 { gpu.setBindGroup(3, gpu.BindGroup { id: thirds[k] }) }
-            gpu.setVertexBuffer(0, d.visible, b.first*8)
-            gpu.drawIndirect(d.indirect, 4+k.to_u32()*20)
+        let phases = if d.params.depthPrepass { 2u32 } else { 1u32 }
+        for phase: u32 in 0..phases {
+            for k: u64 in 0..d.batches.len() {
+                let b = d.batches[k]
+                gpu.setPipeline(c.pipes[(if phase+1 == phases { b.pipe } else { b.depth }).to_u64()].pipeline)
+                gpu.setBindGroup(0, views[k])
+                gpu.setBindGroup(1, mats[k])
+                gpu.setBindGroup(2, d.rowsGroup)
+                if thirds[k] != 0 { gpu.setBindGroup(3, gpu.BindGroup { id: thirds[k] }) }
+                gpu.setVertexBuffer(0, d.visible, b.first*8)
+                gpu.drawIndirect(d.indirect, 4+k.to_u32()*20)
+            }
         }
         gpu.endPass()
     }
