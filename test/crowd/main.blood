@@ -236,7 +236,8 @@ pub fn palette_error(ptr: u32) -> f64 {
 
 // Ten drawn frames of two bodies, with one change at frame 5. The rig waits for the draw from frame 3 on.
 // use: 0 a child goes on a bone, 1 the app writes a bone between update() and the draw, 2 stopAllAction(), 3 a crossfade to a
-// second action, 4 a body leaves the scene and comes back, 5 time runs backwards, 6 the app reads a bone after the draw.
+// second action, 4 a body leaves the scene and comes back, 5 time runs backwards, 6 the app reads a bone after the draw, 7 the
+// second body and its skeleton go during play, 8 a Raycaster hits the skinned mesh after the draw.
 @export("rig_edit")
 pub fn rig_edit(data: [u8], use: u32, mut out: [f64]) -> u32 {
     let loader = three.GLTFLoader.new()
@@ -267,9 +268,15 @@ pub fn rig_edit(data: [u8], use: u32, mut out: [f64]) -> u32 {
         meshes.push(group.children[0])
         meshes.push(group.children[1])
     }
+    // 9 a child goes on a bone and off again, 10 a second mixer on one body, 11 that mixer updates once.
+    let extra = three.AnimationMixer.new(first)
+    let layered = extra.clipAction(next,.None,.None) ?? return 0
     let cursor: u64 = 0
     for frame: u64 in 0..10 {
         marker.position.x = frame.to_f64()
+        if use == 9 && frame == 3 { hand.add(tip) }
+        if use == 9 && frame == 6 { hand.remove(tip) }
+        if use >= 10 && frame == 5 { let _ = layered.play() }
         if frame == 5 {
             if use == 0 { hand.add(tip) }
             if use == 2 { mixer.stopAllAction() }
@@ -280,10 +287,16 @@ pub fn rig_edit(data: [u8], use: u32, mut out: [f64]) -> u32 {
             }
             if use == 4 { scene.remove(first) }
             if use == 5 { mixer.timeScale = -1.0 }
+            if use == 7 {
+                other.stopAllAction()
+                scene.remove(second)
+                meshes[2].skeleton.dispose()
+            }
         }
         if use == 4 && frame == 7 { scene.add(first) }
         let _ = mixer.update(1.0/30.0)
         let _ = other.update(1.0/30.0)
+        if use == 10 && frame >= 5 || use == 11 && frame == 5 { let _ = extra.update(1.0/30.0) }
         if use == 1 && frame >= 5 { arm.rotation.x = frame.to_f64()*0.2 }
         scene.updateMatrixWorld(false)
         let drawn = three.Frame {}
@@ -293,6 +306,14 @@ pub fn rig_edit(data: [u8], use: u32, mut out: [f64]) -> u32 {
             let p = arm.quaternion.get()
             out[cursor] = p.x; out[cursor+1] = p.y; out[cursor+2] = p.z; out[cursor+3] = p.w
             cursor += 4
+        }
+        if use == 8 && frame >= 5 {
+            let caster = three.Raycaster.new()
+            caster.set(three.Vector3.new(0.0, 1.0, 5.0), three.Vector3.new(0.0, 0.0, -1.0))
+            let hits = three.Raycaster.intersectObject(caster, meshes[0], false)
+            out[cursor] = hits.len().to_f64()
+            out[cursor+1] = if hits.len() > 0 { hits[0].distance } else { -1.0 }
+            cursor += 2
         }
         for node in [tip, marker] {
             for k: u64 in 0..16 { out[cursor] = node.matrixWorld.elements[k]; cursor += 1 }

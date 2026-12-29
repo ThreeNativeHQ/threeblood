@@ -181,19 +181,25 @@ console.log('a removed bone stays in the skeleton as in r188, and a disposed bon
     other.clipAction(find('Walk_Loop')).play()
     const hand = first.getObjectByName('hand_r'), arm = first.getObjectByName('upperarm_l')
     const meshes = [first, second].flatMap(body => body.getObjectByName('Mannequin').children.slice(0, 2))
+    const extra = new THREE.AnimationMixer(first), layered = extra.clipAction(find('Idle_Loop'))
     const out = []
     for (let frame = 0; frame < 10; frame++) {
       marker.position.x = frame
+      if (use === 9 && frame === 3) hand.add(tip)
+      if (use === 9 && frame === 6) hand.remove(tip)
+      if (use >= 10 && frame === 5) layered.play()
       if (frame === 5) {
         if (use === 0) hand.add(tip)
         if (use === 2) mixer.stopAllAction()
         if (use === 3) action.crossFadeTo(mixer.clipAction(find('Idle_Loop')).play(), 0.2, false)
         if (use === 4) scene.remove(first)
         if (use === 5) mixer.timeScale = -1
+        if (use === 7) { other.stopAllAction(); scene.remove(second); meshes[2].skeleton.dispose() }
       }
       if (use === 4 && frame === 7) scene.add(first)
       mixer.update(1 / 30)
       other.update(1 / 30)
+      if (use === 10 && frame >= 5 || use === 11 && frame === 5) extra.update(1 / 30)
       if (use === 1 && frame >= 5) arm.rotation.x = frame * 0.2
       scene.updateMatrixWorld()
       for (const mesh of meshes) {
@@ -201,12 +207,16 @@ console.log('a removed bone stays in the skeleton as in r188, and a disposed bon
         for (let joint = 0; joint < BONES; joint++) for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) out.push(mesh.skeleton.boneMatrices[joint * 16 + col * 4 + row])
       }
       if (use === 6 && frame >= 5) out.push(...arm.quaternion.toArray())
+      if (use === 8 && frame >= 5) {
+        const hits = new THREE.Raycaster(new THREE.Vector3(0, 1, 5), new THREE.Vector3(0, 0, -1)).intersectObject(meshes[0], false)
+        out.push(hits.length, hits[0]?.distance ?? -1)
+      }
       out.push(...tip.matrixWorld.elements, ...marker.matrixWorld.elements)
     }
     return out
   }
   const failed = []
-  for (let use = 0; use < 7; use++) {
+  for (let use = 0; use < 12; use++) {
     const { exports: e } = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync('dist/crowd.wasm')))
     e.__wasm_call_ctors()
     const at = e.blood_alloc(mannequin.length, 16), out = e.blood_alloc(40000 * 8, 16)
@@ -222,5 +232,5 @@ console.log('a removed bone stays in the skeleton as in r188, and a disposed bon
     } catch (error) { failed.push(`rig case ${use}: ${error.message.split('\n')[0]}`) }
   }
   assert.deepEqual(failed, [])
-  console.log('7 changes between two drawn frames of a deferred rig match r188')
+  console.log('12 changes between two drawn frames of a deferred rig match r188')
 }
