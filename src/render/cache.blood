@@ -157,13 +157,13 @@ priv const SOURCE_LIGHT_MAP: u32 = 4
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
 // draws alone. `own` is the number plus one of a material with its own bind group. A node with a number is an instanced mesh and a mesh with render callbacks. `side` is material.side of a caster, or material.shadowSide
 // with SHADOW_SIDE.
-@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32, side: u32, look: u32 = 0, own: u32 = 0 }
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32, side: u32, look: u32 = 0, own: u32 = 0, group: u32 = 0 }
 priv const POOL_BIT: u32 = 0x80000000
 priv const SHADOW_SIDE: u32 = 4
 // A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
 @derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {}, wires: gpu.Buffer = gpu.Buffer {} }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0, stamp: u32 = 0, look: u32 = 0, around: tsl.Node = tsl.NONE }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0, stamp: u32 = 0, look: u32 = 0, around: tsl.Node = tsl.NONE, group: u32 = 0 }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -236,6 +236,9 @@ struct GpuCache {
     batches: Vec<Batch> = []
     numbers: Map<BatchKey, u32> = Map.new<BatchKey, u32>()
     memos: Vec<Memo> = []
+    // The memos of the groups of material-list meshes. groupMemoNext counts the groups of the frame.
+    groupMemos: Vec<Memo> = []
+    groupMemoNext: u32 = 0
     // The context of the draws, and the memos of the passes with the other kind of context. See context.blood.
     context: tsl.Node = tsl.NONE
     contextMemos: Vec<Memo> = []
@@ -437,7 +440,20 @@ fn GpuCache.range(c: GpuCache, batch: u32) -> [u32; 2] {
     let b = c.batches[batch.to_u64()]
     if b.key.variant & V_POOLED != 0 { return [0, b.key.geometry & ~POOL_BIT] }
     let at = b.geometry.slot.to_u64()
-    [c.geometries[at].from, c.geometries[at].length]
+    let from = c.geometries[at].from
+    let length = c.geometries[at].length
+    if b.key.group == 0 { return [from, length] }
+    // As in r188 RenderObject.getDrawParameters: the group and the draw range meet inside the geometry.
+    let groups = b.geometry.groups()
+    let gi = (b.key.group-1).to_u64()
+    if gi >= groups.len() { return [0, 0] }
+    let group = groups[gi]
+    let total = c.geometries[at].count.to_f64()
+    let first = std.f64.max(std.f64.max(from.to_f64(), group.start), 0.0)
+    let last = std.f64.min(std.f64.min((from+length).to_f64(), group.start+group.count), total)
+    let count = last-first
+    if count <= 0.0 { return [0, 0] }
+    [first.to_u32(), count.to_u32()]
 }
 // The first index word of a geometry in the pool.
 fn GpuCache.indexAt(c: GpuCache, at: u64) -> u32 { if c.geometries[at].pooled { c.geometries[at].indexAt+c.geometries[at].from } else { 0 } }
@@ -801,6 +817,12 @@ fn GpuCache.leavePool(mut c: GpuCache, at: u64) {
     c.geometries[at].vertexAt = 0
     c.geometries[at].indexAt = 0
     c.geometries[at].words = 0
+}
+
+// A group row of a material-list caster is hashed as a zero caster, like the callback rows that the
+// maps add after their hash. Keep room for it before the passes read the array.
+fn GpuCache.reserveCasters(mut c: GpuCache, rows: u64) {
+    while c.shadows.casters.len() < rows { c.shadows.casters.push(Caster {}) }
 }
 
 // ---------- rows ----------
