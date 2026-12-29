@@ -1,0 +1,74 @@
+// r188 examples/webgpu_hdr.html
+namespace hdr
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline
+    brushMesh: three.Object3D, height: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let intensity = tsl.uniform(4.0, "float").setName("intensity")
+    let hardness = tsl.uniform(0.4, "float").setName("hardness")
+    let radius = tsl.uniform(0.5, "float").setName("radius")
+    let afterImageDecay = tsl.uniform(0.985, "float").setName("afterImageDecay")
+
+    // Enable Extended sRGB output color space for HDR presentation
+    three.ColorManagement.define(.{ ExtendedSRGBColorSpace: three.ExtendedSRGBColorSpaceImpl })
+
+    // Renderer (HalfFloat output + Extended sRGB)
+    let renderer = three.WebGPURenderer.new(.{ antialias: true, outputType: three.HalfFloatType })
+    renderer.outputColorSpace = three.ExtendedSRGBColorSpace
+    renderer.setPixelRatio(1)
+    renderer.setSize(width, height)
+    let camera = three.OrthographicCamera.new(0, width, height, 0, 1, 2)
+    camera.position.z = 1
+
+    // Brush scene (rendered into drawTarget)
+    let brushScene = three.Scene.new()
+    brushScene.background = three.Color.new(0xffffff)
+    let brushMat = three.MeshBasicNodeMaterial.new()
+    brushMat.transparent = true
+    brushMat.depthTest = false
+    brushMat.depthWrite = false
+    brushMat.blending = three.AdditiveBlending // additive to build HDR energy
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    let brushPass = tsl.pass(brushScene, camera, .{ type: three.HalfFloatType })
+    brushPass.renderTarget.texture.colorSpace = three.ExtendedSRGBColorSpace
+    renderPipeline.outputNode = tsl.afterImage(brushPass, afterImageDecay)
+
+    // HDR brush uniforms
+    let uColor = intensity
+    let uHard = hardness
+    let uRadius = radius
+
+    // Radial falloff in TSL
+    let d = tsl.uv().sub(0.5).length()
+    let t = d.div(uRadius)
+    let a = t.clamp().oneMinus().pow(uHard.mul(8.0).add(1.0))
+    brushMat.colorNode = uColor.mul(a)
+    brushMat.opacityNode = a // premultiplied style with additive blending
+
+    let brushMesh = three.Mesh.new(three.PlaneGeometry.new(1, 1), brushMat)
+    brushMesh.scale.set(300, 300, 1) // ~300px default brush size
+    brushScene.add(brushMesh)
+    App { camera, renderer, renderPipeline, brushMesh, height }
+}
+
+pub fn onPointerMove(mut app: App, x: f64, y: f64) {
+    // camera has origin at bottom-left (0,0)
+    app.brushMesh.position.set(x, app.height - y, 0)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.height = height
+    app.renderer.setSize(width, height)
+    app.camera.right = width
+    app.camera.top = height
+    app.camera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderPipeline.render(mut app.renderer)
+}
