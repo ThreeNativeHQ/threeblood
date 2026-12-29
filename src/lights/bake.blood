@@ -20,14 +20,25 @@ priv fn gridTarget(grid: Object3D) -> RenderTarget {
         generateMipmaps: false, depthBuffer: false
     })
     std.web.store<RenderTarget>(at+GRID_TARGET, target)
+    cacheRef().edit { c => c.grids.push(GridLight { at, grid }) }
     target
 }
 // r188 LightProbeGrid#_ensureTextures: the RGBA half float atlas, or the one already made.
-pub fn LightProbeGrid.texture(grid: Object3D) -> Texture { gridTarget(grid).texture() }
+pub fn LightProbeGrid.texture(grid: Object3D) -> Option<Texture> { grid.texture() }
+pub fn Object3D.texture(grid: Object3D) -> Option<Texture> {
+    let t = std.web.load<RenderTarget>(probesAt(grid)+GRID_TARGET)
+    if RenderTarget.isRenderTarget(t) { .Some(t.texture()) } else { .None }
+}
 // Called when a grid ends: its atlas stops holding GPU memory. The texture handle stays usable, as in r188.
 priv fn releaseGridTarget(at: u64) {
     let target = std.web.load<RenderTarget>(at+GRID_TARGET)
     if RenderTarget.isRenderTarget(target) { target.dispose() }
+    let bounce: Option<Object3D> = .None
+    cacheRef().edit { c =>
+        for g in c.grids { if g.at == at { bounce = g.bounce } }
+        c.grids = [g for g in c.grids if g.at != at]
+    }
+    if bounce is .Some(other) { other.dispose() }
     put64(at+GRID_TARGET, 0)
 }
 
@@ -100,7 +111,7 @@ priv fn makeVoxelTexture(data: [u8], width: u32, height: u32, depth: u32, kind: 
 
 pub fn LightProbeGridVoxelBaker.new(grid: Object3D, options: LightProbeGridVoxelBakerOptions = LightProbeGridVoxelBakerOptions {}) -> LightProbeGridVoxelBaker {
     grid.updateBoundingBox()
-    let _ = LightProbeGrid.texture(grid)
+    let _ = gridTarget(grid)
     let width = grid.width()
     let height = grid.height()
     let depth = grid.depth()
@@ -226,4 +237,276 @@ pub fn LightProbeGridVoxelBaker.dispose(b: LightProbeGridVoxelBaker) {
     emptyEmissive.dispose()
     validTexture.dispose()
     if emissive is .Some(tex) { tex.dispose() }
+}
+
+pub struct LightProbeGridBakeOptions {
+    cubemapSize: u32 = 8
+    near: f64 = 0.1
+    far: f64 = 100.0
+    bounces: u32 = 0
+    start: u32 = 0
+    count: Option<u32> = .None
+    pass: u32 = 0
+}
+
+priv fn probeArea(x: tsl.Node, y: tsl.Node) -> tsl.Node {
+    x.mul(y).div(x.mul(x).add(y.mul(y)).add(1f64).sqrt()).atan()
+}
+priv fn probeBasis(d: tsl.Node, index: tsl.Node) -> tsl.Node {
+    let x = d.x()
+    let y = d.y()
+    let z = d.z()
+    tsl.array([tsl.float(0.282095f64), y.mul(0.488603f64), z.mul(0.488603f64), x.mul(0.488603f64),
+        x.mul(y).mul(1.092548f64), y.mul(z).mul(1.092548f64), z.mul(z).mul(3f64).sub(1f64).mul(0.315392f64),
+        x.mul(z).mul(1.092548f64), x.mul(x).sub(y.mul(y)).mul(0.546274f64)]).element(index)
+}
+priv fn probeQuad(node: tsl.Node) -> Object3D {
+    let material = NodeMaterial.new()
+    material.setFragmentNode(.Some(node))
+    material.setDepthTest(false)
+    material.setDepthWrite(false)
+    material.setBlending(NoBlending)
+    QuadMesh.new(.Some(material))
+}
+priv fn probeForward(face: u32) -> Vector3 {
+    let sign = if face%2 == 0 { 1.0 } else { -1.0 }
+    if face < 2 { Vector3 { x: sign } } else if face < 4 { Vector3 { y: sign } } else { Vector3 { z: sign } }
+}
+priv fn probeUp(face: u32) -> Vector3 {
+    if face == 2 { Vector3 { z: -1.0 } } else if face == 3 { Vector3 { z: 1.0 } } else { Vector3 { y: 1.0 } }
+}
+priv fn projectFaces(texture: Texture, size: u32) -> Object3D {
+    let faces = tsl.texture(texture)
+    let step = 2.0/size.to_f64()
+    probeQuad(tsl.Fn({ _ =>
+        let index = tsl.int(tsl.screenCoordinate().x()).toVar()
+        let sum = tsl.vec3(0f64).toVar()
+        let forwards: Vec<tsl.Node> = []
+        let ups: Vec<tsl.Node> = []
+        for i: u32 in 0..6 { forwards.push(tsl.vec3(probeForward(i))); ups.push(tsl.vec3(probeUp(i))) }
+        let forward = tsl.array(forwards)
+        let up = tsl.array(ups)
+        tsl.Loop(range(tsl.int(0u32), tsl.int(6u32))) { face =>
+            let f = forward.element(face).toVar()
+            let u = up.element(face).toVar()
+            let right = tsl.cross(f, u).toVar()
+            tsl.Loop(range(tsl.int(0u32), tsl.int(size))) { i =>
+                tsl.Loop(range(tsl.int(0u32), tsl.int(size))) { j =>
+                    let x = tsl.float(i).mul(step).sub(1f64).toVar()
+                    let y = tsl.float(j).mul(step).oneMinus().toVar()
+                    let x1 = x.add(step)
+                    let y1 = y.sub(step)
+                    let solid = probeArea(x, y).sub(probeArea(x, y1)).sub(probeArea(x1, y)).add(probeArea(x1, y1)).abs()
+                    let dir = f.add(right.mul(x.add(step*0.5))).add(u.mul(y.sub(step*0.5))).normalize().toVar()
+                    let rgb = faces.load(tsl.ivec2(face.mul(tsl.int(size)).add(i), j)).xyz()
+                    sum.addAssign(rgb.mul(probeBasis(dir, index).mul(solid)))
+                }
+            }
+        }
+        tsl.vec4(sum, tsl.float(1f64))
+    }).call())
+}
+priv fn packSH(map: tsl.Node, row: tsl.Node, band: tsl.Node) -> tsl.Node {
+    let c: Vec<tsl.Node> = []
+    for i: u32 in 0..9 { c.push(map.load(tsl.ivec2(tsl.int(i), row)).xyz().toVar()) }
+    tsl.array([tsl.vec4(c[0], c[1].x()), tsl.vec4(c[1].yz(), c[2].xy()), tsl.vec4(c[2].z(), c[3]),
+        tsl.vec4(c[4], c[5].x()), tsl.vec4(c[5].yz(), c[6].xy()), tsl.vec4(c[6].z(), c[7]), tsl.vec4(c[8], tsl.float(0f64))]).element(tsl.int(band))
+}
+pub fn LightProbeGrid.bake(grid: Object3D, mut renderer: WebGPURenderer, scene: Object3D, options: LightProbeGridBakeOptions = LightProbeGridBakeOptions {}) {
+    grid.bake(mut renderer, scene, options)
+}
+pub fn Object3D.bake(grid: Object3D, mut renderer: WebGPURenderer, scene: Object3D, options: LightProbeGridBakeOptions = LightProbeGridBakeOptions {}) {
+    let res = grid.resolution().get()
+    let nx = res.x.to_u32()
+    let nz = res.z.to_u32()
+    let total = nx*nz*res.y.to_u32()
+    let start = options.start
+    assert start <= total
+    let count = options.count ?? (total-start)
+    assert count <= total-start && (options.bounces == 0 || count == total)
+    if count == 0 { return }
+    grid.updateBoundingBox()
+    let atlas = gridTarget(grid)
+    let before = renderer.getRenderTarget()
+    let face = renderer.getActiveCubeFace()
+    let level = renderer.getActiveMipmapLevel()
+    let clear = renderer.autoClear
+    let visible = grid.visible()
+    grid.setVisible(false)
+    let auto = scene.matrixWorldAutoUpdate()
+    if auto { scene.updateMatrixWorld(true); scene.setMatrixWorldAutoUpdate(false) }
+    let shadows: Vec<(LightShadow, bool)> = []
+    scene.traverse { o =>
+        if o.isLight() && o.castShadow() {
+            if heldShadow(lightAt(o)) is .Some(shadow) {
+                shadows.push((shadow, shadow.autoUpdate()))
+                shadow.setAutoUpdate(false)
+                shadow.setNeedsUpdate(true)
+            }
+        }
+    }
+    let n = options.cubemapSize
+    let faces = RenderTarget.new(n*6, n, RenderTargetOptions { type: .Some(HalfFloatType), minFilter: NearestFilter, magFilter: .Some(NearestFilter) })
+    let batch = RenderTarget.new(9, total, RenderTargetOptions { type: .Some(FloatType), minFilter: NearestFilter, magFilter: .Some(NearestFilter), depthBuffer: false })
+    let camera = PerspectiveCamera.new(90.0, 1.0, options.near, options.far)
+    let project = projectFaces(faces.texture(), n)
+    let band = tsl.uniform(0f64)
+    let slice = tsl.uniform(0f64)
+    let map = tsl.texture(batch.texture())
+    let pack = probeQuad(tsl.Fn({ _ =>
+        let coord = tsl.ivec2(tsl.screenCoordinate())
+        let row = coord.y().mul(tsl.int(nx*nz)).add(tsl.int(slice).mul(tsl.int(nx))).add(coord.x())
+        packSH(map, row, band)
+    }).call())
+    let viewport = atlas.viewport().get()
+    for pass: u32 in options.pass..options.pass+options.bounces+1 {
+        let bounce = bounceLight(grid, mut renderer, pass, start)
+        if bounce is .Some(other) { let _ = scene.add(other) }
+        for k: u32 in start..start+count {
+            let p = Vector3 {}
+            let _ = grid.getProbePosition((k%nx).to_f64(), (k/nx/nz).to_f64(), (k/nx%nz).to_f64(), mut p)
+            camera.position().put(p)
+            for f: u32 in 0..6 {
+                camera.up().put(probeUp(f))
+                let target = probeForward(f)
+                camera.lookAt(target.add(p))
+                faces.setViewport(Vector4.new((f*n).to_f64(), 0.0, n.to_f64(), n.to_f64()))
+                renderer.autoClear = f == 0
+                renderer.setRenderTarget(.Some(faces))
+                renderer.render(scene, camera)
+            }
+            renderer.autoClear = false
+            batch.setViewport(Vector4.new(0.0, k.to_f64(), 9.0, 1.0))
+            renderer.setRenderTarget(.Some(batch))
+            project.render(mut renderer)
+        }
+        if bounce is .Some(other) { let _ = other.removeFromParent() }
+        for z: u32 in 0..nz {
+            slice.setValue(z.to_f64())
+            let i = sliceOffset(start, z, nx, nz)
+            let end = sliceOffset(start+count, z, nx, nz)
+            while i < end {
+                let w = std.num.min(nx-i%nx, end-i)
+                let h = if w == nx { (end-i)/nx } else { 1u32 }
+                atlas.setViewport(Vector4.new((i%nx).to_f64(), (i/nx).to_f64(), w.to_f64(), h.to_f64()))
+                packSlice(mut renderer, atlas, pack, band, z, nz)
+                i += w*h
+            }
+        }
+    }
+    atlas.setViewport(viewport)
+    renderer.setRenderTarget(before, face, level)
+    renderer.autoClear = clear
+    grid.setVisible(visible)
+    scene.setMatrixWorldAutoUpdate(auto)
+    for pair in shadows { pair.0.setAutoUpdate(pair.1) }
+    camera.dispose()
+    dropQuad(project)
+    dropQuad(pack)
+    batch.dispose()
+    faces.dispose()
+}
+
+// The renderer already keys a material by its context. Each visible combination of
+// grids supplies one irradiance expression. Moving a grid only changes uniforms.
+priv const GRID_PLACE: u64 = 0xfffffffffffffffe
+@derive(Copy) struct GridLight {
+    at: u64, grid: Object3D, bounce: Option<Object3D> = .None, pass: u32 = 0
+    low: tsl.Node = tsl.NONE, high: tsl.Node = tsl.NONE, scale: tsl.Node = tsl.NONE
+    previous: tsl.Node = tsl.NONE, value: tsl.Node = tsl.NONE, context: tsl.Node = tsl.NONE
+}
+priv fn inGridScene(grid: Object3D, scene: Object3D, camera: Object3D) -> bool {
+    if grid.layers().mask() & camera.layers().mask() == 0 { return false }
+    let o = grid
+    while o.visible() {
+        if o == scene { return true }
+        if o.parent() is .Some(p) { o = p } else { return false }
+    }
+    false
+}
+fn GpuCache.gridContext(mut c: GpuCache, scene: Object3D, camera: Object3D) -> tsl.Node {
+    let previous = tsl.NONE
+    let context = tsl.NONE
+    for i: u64 in 0..c.grids.len() {
+        let g = c.grids[i]
+        if !inGridScene(g.grid, scene, camera) { continue }
+        let box = gridBox(g.grid)
+        if g.low == tsl.NONE {
+            g.low = tsl.uniform(box.min)
+            g.high = tsl.uniform(box.max)
+            g.scale = tsl.uniform(Vector2 {})
+        }
+        g.low.setValue(box.min)
+        g.high.setValue(box.max)
+        g.scale.setValue(Vector2.new(g.grid.intensity(), g.grid.priority()))
+        if g.value == tsl.NONE || g.previous != previous {
+            let atlas = tsl.texture3D(gridTarget(g.grid).texture())
+            let res = tsl.vec3(g.grid.resolution().get())
+            let prior = previous
+            g.previous = prior
+            g.value = tsl.Fn({ _ =>
+                let size = g.high.sub(g.low).toVar()
+                let spacing = size.div(res).toVar()
+                let bias = tsl.normalWorld.mul(spacing).mul(0.5f64).toVar()
+                let pos = tsl.positionWorld.add(bias.mul(tsl.step(1.5f64, res))).toVar()
+                let margin = spacing.mul(0.01f64)
+                let inside = pos.greaterThanEqual(g.low.sub(margin)).all().and(pos.lessThanEqual(g.high.add(margin)).all())
+                let halfTexel = tsl.vec3(0.5f64).div(res)
+                let uvw = tsl.positionWorld.add(bias).sub(g.low).div(size).clamp(halfTexel, halfTexel.oneMinus()).toVar()
+                let light = gridIrradiance(atlas, res, uvw, tsl.normalWorld).mul(g.scale.x())
+                let other = if prior == tsl.NONE { tsl.vec4(tsl.vec3(0f64), tsl.float(-1e30f64)) } else { prior.toVar() }
+                tsl.select(inside.and(g.scale.y().greaterThanEqual(other.w())), tsl.vec4(light, g.scale.y()), other)
+            }).call()
+            g.context = tsl.context(tsl.NONE, tsl.ContextValue { overrideNodes: [(tsl.standIn(GRID_PLACE), g.value.xyz())] })
+            c.grids[i] = g
+        }
+        previous = g.value
+        context = g.context
+    }
+    context
+}
+
+// Keep one snapshot through all ranges of a bounce, even as the destination changes.
+priv fn bounceLight(grid: Object3D, mut renderer: WebGPURenderer, pass: u32, start: u32) -> Option<Object3D> {
+    let at = probesAt(grid)
+    let index = cacheRef().edit { c => {
+        for i: u64 in 0..c.grids.len() { if c.grids[i].at == at { return i } }
+        c.grids.len()
+    } }
+    let g = cacheRef().edit { c => c.grids[index] }
+    if start == 0 { cacheRef().edit { c => c.grids[index].pass = pass } }
+    if pass == 0 { return .None }
+    assert start == 0 || g.pass == pass
+    let res = grid.resolution().get()
+    if g.bounce is .None {
+        g.bounce = .Some(LightProbeGrid.new(grid.width(), grid.height(), grid.depth(), .Some(res.x), .Some(res.y), .Some(res.z)))
+        cacheRef().edit { c => c.grids[index].bounce = g.bounce }
+    }
+    let other = present(g.bounce)
+    other.position().put(grid.position().get())
+    other.updateBoundingBox()
+    other.setIntensity(grid.intensity())
+    other.setPriority(grid.priority())
+    if start == 0 {
+        let target = gridTarget(other)
+        renderer.initRenderTarget(target)
+        let box = Box3.new(Vector3 {}, Vector3.new(res.x, res.y, 7.0*(res.z+2.0)))
+        renderer.copyTextureToTexture(gridTarget(grid).texture(), target.texture(), .Some(.Deep { box }))
+    }
+    g.bounce
+}
+
+priv fn sliceOffset(i: u32, z: u32, nx: u32, nz: u32) -> u32 {
+    let offset = i%(nx*nz)
+    i/(nx*nz)*nx+std.num.min(nx, std.num.max(offset, z*nx)-z*nx)
+}
+priv fn packSlice(mut renderer: WebGPURenderer, atlas: RenderTarget, pack: Object3D, band: tsl.Node, z: u32, nz: u32) {
+    for t: u32 in 0..7 {
+        band.setValue(t.to_f64())
+        let layer = t*(nz+2)+z+1
+        renderer.setRenderTarget(.Some(atlas), layer)
+        pack.render(mut renderer)
+        if z == 0 { renderer.setRenderTarget(.Some(atlas), layer-1); pack.render(mut renderer) }
+        if z+1 == nz { renderer.setRenderTarget(.Some(atlas), layer+1); pack.render(mut renderer) }
+    }
 }

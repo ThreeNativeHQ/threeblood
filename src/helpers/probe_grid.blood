@@ -18,31 +18,33 @@ priv fn probeGridSlice(atlas: tsl.Node, uvw: tsl.Node, base: tsl.Node, padded: t
 priv fn probeGridColorNode(atlas: tsl.Node, resolution: tsl.Node) -> tsl.Node {
     tsl.Fn({ _ =>
         let uvw = tsl.attribute("instanceUVW", "vec3").toVar()
-        let nz = resolution.z().toVar()
-        let padded = nz.add(2f64).toVar()
-        let depth = padded.mul(7f64).toVar()
-        let base = uvw.z().mul(nz).add(1f64).toVar()
-        let s0 = probeGridSlice(atlas, uvw, base, padded, depth, 0.0).toVar()
-        let s1 = probeGridSlice(atlas, uvw, base, padded, depth, 1.0).toVar()
-        let s2 = probeGridSlice(atlas, uvw, base, padded, depth, 2.0).toVar()
-        let s3 = probeGridSlice(atlas, uvw, base, padded, depth, 3.0).toVar()
-        let s4 = probeGridSlice(atlas, uvw, base, padded, depth, 4.0).toVar()
-        let s5 = probeGridSlice(atlas, uvw, base, padded, depth, 5.0).toVar()
-        let s6 = probeGridSlice(atlas, uvw, base, padded, depth, 6.0).toVar()
-        let sh = tsl.array([
-            s0.xyz(),
-            tsl.vec3(s0.w(), s1.x(), s1.y()),
-            tsl.vec3(s1.z(), s1.w(), s2.x()),
-            s2.yzw(),
-            s3.xyz(),
-            tsl.vec3(s3.w(), s4.x(), s4.y()),
-            tsl.vec3(s4.z(), s4.w(), s5.x()),
-            s5.yzw(),
-            s6.xyz()
-        ])
-        let irradiance = tsl.getShIrradianceAt(tsl.normalWorld, sh).max(tsl.vec3(0f64))
-        tsl.vec4(irradiance, tsl.float(1f64))
+        tsl.vec4(gridIrradiance(atlas, resolution, uvw, tsl.normalWorld), tsl.float(1f64))
     }).call()
+}
+priv fn gridIrradiance(atlas: tsl.Node, resolution: tsl.Node, uvw: tsl.Node, normal: tsl.Node) -> tsl.Node {
+    let nz = resolution.z().toVar()
+    let padded = nz.add(2f64).toVar()
+    let depth = padded.mul(7f64).toVar()
+    let base = uvw.z().mul(nz).add(1f64).toVar()
+    let s0 = probeGridSlice(atlas, uvw, base, padded, depth, 0.0).toVar()
+    let s1 = probeGridSlice(atlas, uvw, base, padded, depth, 1.0).toVar()
+    let s2 = probeGridSlice(atlas, uvw, base, padded, depth, 2.0).toVar()
+    let s3 = probeGridSlice(atlas, uvw, base, padded, depth, 3.0).toVar()
+    let s4 = probeGridSlice(atlas, uvw, base, padded, depth, 4.0).toVar()
+    let s5 = probeGridSlice(atlas, uvw, base, padded, depth, 5.0).toVar()
+    let s6 = probeGridSlice(atlas, uvw, base, padded, depth, 6.0).toVar()
+    let sh = tsl.array([
+        s0.xyz(),
+        tsl.vec3(s0.w(), s1.x(), s1.y()),
+        tsl.vec3(s1.z(), s1.w(), s2.x()),
+        s2.yzw(),
+        s3.xyz(),
+        tsl.vec3(s3.w(), s4.x(), s4.y()),
+        tsl.vec3(s4.z(), s4.w(), s5.x()),
+        s5.yzw(),
+        s6.xyz()
+    ])
+    tsl.getShIrradianceAt(normal, sh).max(tsl.vec3(0f64))
 }
 
 pub fn LightProbeGridHelper.new(probes: Object3D, sphereSize: f64 = 0.12) -> Object3D {
@@ -54,7 +56,7 @@ pub fn LightProbeGridHelper.new(probes: Object3D, sphereSize: f64 = 0.12) -> Obj
     let h = helperAttach(helper, HK_PROBE_GRID)
     helper.setType("LightProbeGridHelper")
     let resolution = tsl.uniform(Vector3 {})
-    let slot = tsl.textureSlot(LightProbeGrid.texture(probes))
+    let slot = tsl.textureSlot(gridTarget(probes).texture())
     let atlas = tsl.texture3D(slot.0)
     material.setColorNode(.Some(probeGridColorNode(atlas, resolution)))
     put64(h+H_OBJECT, std.web.Ref.new(ProbeGridHelperData { probes, resolution, place: slot.1 }).id())
@@ -113,7 +115,7 @@ pub fn LightProbeGridHelper.update(helper: Object3D) {
     helper.instanceMatrix().setNeedsUpdate(true)
     let _ = helper.geometry().setAttribute("instanceUVW", InstancedBufferAttribute.new(uvw, 3.0, false, 1.0))
     probeGridData(helper).edit { d =>
-        tsl.setTextureSlot(d.place, LightProbeGrid.texture(probes))
+        tsl.setTextureSlot(d.place, gridTarget(probes).texture())
         d.resolution.setValue(res)
     }
 }
