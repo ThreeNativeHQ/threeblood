@@ -162,3 +162,65 @@ for (const use of [0, 1, 2]) {
   else assert.equal(e.loose_bone(at, mannequin.length, use), 1, 'A bone that left the tree must keep its place in the skeleton')
 }
 console.log('a removed bone stays in the skeleton as in r188, and a disposed bone stops the app')
+
+// One change between two drawn frames of a deferred rig, against r188.
+{
+  const THREE = await import('three')
+  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js')
+  const { clone } = await import('three/addons/utils/SkeletonUtils.js')
+  globalThis.self ??= globalThis
+  async function r188(use) {
+    const model = await new GLTFLoader().parseAsync(mannequin.buffer.slice(mannequin.byteOffset, mannequin.byteOffset + mannequin.byteLength), '')
+    const find = name => THREE.AnimationClip.findByName(model.animations, name)
+    const scene = new THREE.Scene(), first = clone(model.scene), second = clone(model.scene), marker = new THREE.Group(), tip = new THREE.Group()
+    second.position.x = 1
+    scene.add(first, second, marker)
+    tip.position.set(0, 0.2, 0)
+    const mixer = new THREE.AnimationMixer(first), other = new THREE.AnimationMixer(second)
+    const action = mixer.clipAction(find('Walk_Loop')).play()
+    other.clipAction(find('Walk_Loop')).play()
+    const hand = first.getObjectByName('hand_r'), arm = first.getObjectByName('upperarm_l')
+    const meshes = [first, second].flatMap(body => body.getObjectByName('Mannequin').children.slice(0, 2))
+    const out = []
+    for (let frame = 0; frame < 10; frame++) {
+      marker.position.x = frame
+      if (frame === 5) {
+        if (use === 0) hand.add(tip)
+        if (use === 2) mixer.stopAllAction()
+        if (use === 3) action.crossFadeTo(mixer.clipAction(find('Idle_Loop')).play(), 0.2, false)
+        if (use === 4) scene.remove(first)
+        if (use === 5) mixer.timeScale = -1
+      }
+      if (use === 4 && frame === 7) scene.add(first)
+      mixer.update(1 / 30)
+      other.update(1 / 30)
+      if (use === 1 && frame >= 5) arm.rotation.x = frame * 0.2
+      scene.updateMatrixWorld()
+      for (const mesh of meshes) {
+        mesh.skeleton.update()
+        for (let joint = 0; joint < BONES; joint++) for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) out.push(mesh.skeleton.boneMatrices[joint * 16 + col * 4 + row])
+      }
+      if (use === 6 && frame >= 5) out.push(...arm.quaternion.toArray())
+      out.push(...tip.matrixWorld.elements, ...marker.matrixWorld.elements)
+    }
+    return out
+  }
+  const failed = []
+  for (let use = 0; use < 7; use++) {
+    const { exports: e } = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync('dist/crowd.wasm')))
+    e.__wasm_call_ctors()
+    const at = e.blood_alloc(mannequin.length, 16), out = e.blood_alloc(40000 * 8, 16)
+    new Uint8Array(e.memory.buffer, at, mannequin.length).set(mannequin)
+    const want = await r188(use)
+    try {
+      const n = e.rig_edit(at, mannequin.length, use, out, 40000)
+      assert.equal(n, want.length, 'length')
+      const got = new Float64Array(e.memory.buffer, out, n)
+      const wrong = want.findIndex((v, i) => !(Math.abs(got[i] - v) <= 1e-4))
+      const size = want.length / 10
+      assert(wrong < 0, `frame ${Math.floor(wrong / size)} value ${wrong % size}: got ${got[wrong]}, r188 has ${want[wrong]}`)
+    } catch (error) { failed.push(`rig case ${use}: ${error.message.split('\n')[0]}`) }
+  }
+  assert.deepEqual(failed, [])
+  console.log('7 changes between two drawn frames of a deferred rig match r188')
+}

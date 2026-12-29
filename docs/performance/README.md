@@ -95,3 +95,49 @@ João chose to build the full Three.js API. The static shadow cache met the nati
 1. Build: `tools/native/build examples/stress dist-stress-native`. For the browser, run `tools/web/build` and copy `dist/` to `dist-stress/`. ThreeNative: see `rivals/threenative/README.md`.
 2. Run `tools/stress-round.sh` on a quiet machine. It skips existing runs. The remaining 39 need about 2 hours.
 3. Write the page: `node tools/stress-report.mjs <out.html>`.
+
+## Render CPU probes on 149e840 (D80)
+
+CachyOS, Chromium 161, one quiet offload job at a time. Each build ran the stress Wasm for 180 warm-up frames and 100 groups of five frames. Values are median milliseconds per frame, with each baseline followed by its candidate. These runs include command generation and exclude GPU submission. Two initial baseline runs both measured 3.94 ms. The timer resolves 0.02 ms per frame in this setup.
+
+| Change | Baseline | Candidate | Decision |
+|---|---|---|---|
+| Skip the empty transparent scan for shadow passes without callbacks | 3.94, 3.94, 3.94 | 3.92, 3.92, 3.90 | Dropped. The 0.02 ms median gain equalled the candidate spread. |
+| Return early on unchanged default world flags | 4.02, 3.94, 3.94 | 3.94, 3.94, 3.94 | Dropped. Median unchanged. |
+
+## Renderer comparison with mixer-plan (00342d6)
+
+The same CachyOS bench measured 03d8da8 at 2.12, 2.10, 2.10 ms and 00342d6 at 2.78, 2.78, 2.80 ms. Node V8 self samples over 2,000 frames (30,496 old and 40,192 new) give the following estimates when scaled by each Chromium median. Inlining changes where time appears.
+
+| Work | 03d8da8 | 00342d6 |
+|---|---:|---:|
+| Pose sampling | sampleInto + interpolate 0.499 ms | runPose 0.654 ms |
+| Skinning | writeBoneRows + multiplyMatrices 0.390 ms | updateSkeleton + poseSkeleton 0.492 ms |
+| World update | updateBelow 0.262 ms | updateBelow 0.265 ms |
+| Collection and selection | collectLit 0.580 ms | collect, mesh, choose, geometry and isInstancedBufferGeometry 0.363 ms |
+| Passes, shadows and uploads | renderLit + sphereVisible 0.276 ms | pass 0.103, castShadows 0.235, sync 0.177 ms |
+
+The old renderer emitted addresses into its own arrays. The current renderer stages writes for later submission and tracks retained data for changed ranges. The old collector also did some work now spread across other functions. The table cannot assign the entire residual to one function.
+
+| Change | Baseline | Candidate | Decision |
+|---|---|---|---|
+| Use the runtime bulk copy for staged and retained writes | 2.80, 2.80, 2.80 | 2.80, 2.80, 2.82 | Dropped. Median unchanged. |
+| Inline the geometry cache hit and keep setup on the slow path | 2.80, 2.80, 2.78 | 2.74, 2.74, 2.76 | Repeated below. |
+| Same build, second set | 2.80, 2.78, 2.78 | 2.76, 2.76, 2.76 | All six pairs faster. Combined median 2.79 → 2.76 ms, each build spread 0.02 ms. |
+
+The second set alone tied its baseline spread. Across both sets the median gain was 0.03 ms (1.1%). The benchmark used 55,967,744 bytes of Wasm memory for both builds. Starting one-minute loads were 1.33 and 1.59 on four threads, with CPU temperatures of 59 and 62 °C. This measures the engine on the laptop. Desktop browser, native and GPU effects remain unverified.
+
+## D92 retained draw records
+
+Measured on the same CachyOS Chromium 161 engine-only stress bench. Each column lists p50 milliseconds in pair order. Baseline source matches 98c1e5a, including the geometry hit change. The 0.30 ms feasibility gate applied to the first prototype.
+
+| Change | Baseline | Candidate | Decision |
+|---|---|---|---|
+| Retain a fixed list and packed spheres | 2.74, 2.74, 2.74 | 2.40, 2.42, 2.40 | Proceed. Measured 0.34 ms gain. Discard the unsafe prototype. |
+| Guard with the generation, prepare dynamic meshes again | 2.74, 2.76, 2.74 | 2.50, 2.52, 2.52 | Superseded. Repeating material and geometry selection consumed part of the gain. |
+| Refresh the pose and sphere directly | 2.74, 2.76, 2.76 | 2.42, 2.44, 2.44 | Extend the same approach to rigid motion and instances. |
+| Retain geometry slots and refresh moving bounds, with r188 empty draw accounting | 2.74, 2.74, 2.72 | 2.44, 2.46, 2.46 | Keep. The median gain exceeded both spreads. |
+
+The final measured median fell from 2.74 to 2.46 ms (0.28 ms, 10.2%). Each build spanned 0.02 ms. Measured p95 pairs were 2.86/2.48, 2.78/2.48 and 2.78/3.06 ms. The last sample regressed. An optional follow-up could not secure the quiet slot within five minutes. No tail latency claim. Measured Wasm memory rose from 55,967,744 to 56,164,352 bytes. Starting load was 0.01 on four threads at 45 °C.
+
+The renderer retains an ordinary opaque list only across consecutive calls for the same scene with matching layers and shadow settings. A shared generation invalidates it even for edits in another scene. A callback, LOD, material list, sprite or unsupported variant sends the whole list through the existing collector. The desktop ran picture and native checks only. The desktop CPU target and GPU timing remain unverified.

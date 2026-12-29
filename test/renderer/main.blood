@@ -2,7 +2,7 @@
 namespace renderer_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, other: three.Object3D, camera: three.Object3D, kind: u32, group: three.Object3D, frames: u32 = 0 }
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, other: three.Object3D, camera: three.Object3D, kind: u32, group: three.Object3D, frames: u32 = 0, draws: u32 = 0 }
 
 fn mesh(scene: three.Object3D, size: f64, color: u32, x: f64, y: f64, z: f64, opacity: f64 = 1.0) -> three.Object3D {
     let node = three.Mesh.new(three.BoxGeometry.new(size, size, 0.1), three.MeshBasicMaterial.new(.{ color, opacity, transparent: opacity < 1.0 }))
@@ -52,7 +52,7 @@ fn groups(scene: three.Object3D, kind: u32) -> three.Object3D {
     }
     group
 }
-fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadows: bool) -> three.Object3D {
+fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadows: bool, plain: bool) -> three.Object3D {
     renderer.shadowMap.enabled = true
     let sun = three.DirectionalLight.new(0xffffff, 3.0)
     sun.position.set(3.0, 6.0, 5.0)
@@ -64,9 +64,11 @@ fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadow
     floor.position.y = -1.2
     floor.receiveShadow = true
     scene.add(floor)
-    let group = three.ClippingGroup.new()
-    group.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.0)]
-    group.clipShadows = clipShadows
+    let group = if plain { three.Group.new() } else { three.ClippingGroup.new() }
+    if !plain {
+        group.clippingPlanes = [plane(1.0, 0.0, 0.0, 0.0)]
+        group.clipShadows = clipShadows
+    }
     let caster = three.Mesh.new(three.BoxGeometry.new(1.6, 1.2, 0.4), three.MeshStandardMaterial.new(.{ color: 0xcc4422 }))
     caster.castShadow = true
     group.add(caster)
@@ -82,17 +84,34 @@ fn open(kind: u32) -> App {
     if kind == 8 || kind == 26 { parameters.stencil = true }
     if kind == 9 { parameters.reversedDepthBuffer = true }
     let renderer = three.WebGPURenderer.new(parameters)
-    if kind < 33 { renderer.outputColorSpace = three.LinearSRGBColorSpace }
+    if kind < 33 || kind >= 36 { renderer.outputColorSpace = three.LinearSRGBColorSpace }
     renderer.setSize(64.0, 64.0)
     renderer.setClearColor(0x204060, if kind == 6 { 0.25 } else { 1.0 })
     let scene = three.Scene.new()
     let other = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
     camera.position.z = 4.0
-    if kind == 23 || kind == 24 {
+    if kind == 23 || kind == 24 || kind == 46 || kind == 47 || kind >= 66 && kind < 70 {
         camera.position.set(0.0, 2.0, 4.0)
         camera.lookAt(0.0, -0.5, 0.0)
-        return App { group: shadows(scene, mut renderer, kind == 23), renderer, scene, other, camera, kind }
+        return App { group: shadows(scene, mut renderer, kind == 23, kind >= 36), renderer, scene, other, camera, kind }
+    }
+    if kind >= 36 {
+        let _ = mesh(scene, 0.7, 0xffcc00, -0.9, 0.0, 0.0)
+        let node = mesh(scene, 1.0, 0x33aa55, 0.5, 0.0, 0.0)
+        if kind == 45 {
+            node.material = [node.material, three.MeshBasicMaterial.new(.{ color: 0x3366ee })]
+            node.geometry.clearGroups()
+            node.geometry.addGroup(0, 36, 0)
+        }
+        if kind >= 70 {
+            let many = three.InstancedMesh.new(three.BoxGeometry.new(0.4, 0.4, 0.1), three.MeshBasicMaterial.new(.{ color: 0xffffff }), 2)
+            let m = three.Matrix4.new()
+            for k: u32 in 0..2 { m.makeTranslation(k.to_f64()-0.5, -0.9, 0.0); many.setMatrixAt(k, m) }
+            if kind == 72 { for k: u32 in 0..2 { many.setColorAt(k, three.Color.new(0x2222ff)) } }
+            scene.add(many)
+        }
+        return App { renderer, scene, other, camera, kind, group: scene }
     }
     if kind >= 18 && kind < 26 || kind == 27 {
         let group = groups(scene, kind)
@@ -165,7 +184,48 @@ fn frame(mut app: App) {
         app.renderer.render(other, camera)
         return
     }
-    if kind >= 33 {
+    // The second frame changes nothing, so the third one starts from a retained list.
+    if kind >= 36 && app.frames == 3 {
+        let node: three.Object3D = scene.children[1]
+        if kind == 36 { let _ = mesh(scene, 0.5, 0x3366ee, 0.0, 1.0, 0.0) }
+        if kind == 37 { scene.remove(node) }
+        if kind == 38 { node.visible = false }
+        if kind == 39 { node.layers.mask = 2 }
+        if kind == 40 { node.material = three.MeshBasicMaterial.new(.{ color: 0x3366ee }) }
+        if kind == 41 { node.geometry = three.BoxGeometry.new(0.5, 1.6, 0.1) }
+        if kind == 42 { node.material.needsUpdate = true }
+        if kind == 43 { node.geometry.setDrawRange(0, 0) }
+        if kind == 44 { node.onBeforeRender = tint }
+        if kind == 45 { node.geometry.clearGroups(); node.geometry.addGroup(0, 36, 1) }
+        if kind == 46 { group.children[0].castShadow = false }
+        if kind == 47 { node.receiveShadow = false }
+        if kind == 48 { node.position.x = 10.0 }
+        if kind == 49 { node.material.visible = false }
+        if kind == 50 { node.material.color.setHex(0xdd3311) }
+        if kind == 51 { node.material.transparent = true; node.material.opacity = 0.4; node.material.needsUpdate = true }
+        if kind == 52 { node.matrixWorldAutoUpdate = false; node.matrixWorld.elements[13] = 0.8 }
+        if kind == 53 { scene.overrideMaterial = .Some(three.MeshBasicMaterial.new(.{ color: 0x8844cc })) }
+        if kind == 54 { scene.fog = three.Fog.new(0xff0000, 3.0, 6.0) }
+        if kind == 55 { let p = node.geometry.attributes.position; for i: u64 in 0..24 { p.setY(i.to_f64(), p.getY(i.to_f64())*2.0) }; p.needsUpdate = true }
+        if kind == 56 { node.geometry.setAttribute("position", three.BoxGeometry.new(0.4, 1.6, 0.1).attributes.position) }
+        if kind == 57 { node.copyFrom(scene.children[0]) }
+        if kind == 58 { let _ = node.material.copyFrom(three.MeshBasicMaterial.new(.{ color: 0x3366ee, transparent: true, opacity: 0.5 })); node.material.needsUpdate = true }
+        if kind == 59 { scene.remove(node); node.geometry.dispose(); let _ = mesh(scene, 0.5, 0x3366ee, 0.0, 1.0, 0.0) }
+        if kind == 60 { node.material.dispose(); node.position.y = 0.5 }
+        if kind == 61 { node.scale.x = -2.0 }
+        if kind == 62 { node.geometry.translate(0.0, 0.7, 0.0) }
+        if kind == 63 { node.geometry.boundingSphere = .Some(three.BoundingSphere.new(three.Vector3.new(100.0, 0.0, 0.0), 0.1)) }
+        if kind == 64 { scene.background = three.Color.new(0x664422) }
+        if kind == 65 { camera.position.x = 1.5 }
+        if kind == 66 { group.children[0].position.x = 1.0 }
+        if kind == 67 { scene.children[0].intensity = 1.0 }
+        if kind == 68 { scene.children[0].position.set(-3.0, 6.0, 2.0) }
+        if kind == 69 { scene.children[0].visible = false }
+        if kind == 70 { let many = scene.children[2]; let m = three.Matrix4.new(); m.makeTranslation(0.5, 0.9, 0.0); many.setMatrixAt(1, m); many.instanceMatrix.needsUpdate = true }
+        if kind == 71 { scene.children[2].count = 1 }
+        if kind == 72 { let many = scene.children[2]; many.setColorAt(1, three.Color.new(0xff2222)); if many.instanceColor is .Some(colors) { colors.needsUpdate = true } }
+    }
+    if kind >= 33 && kind < 36 {
         // Each frame draws at another place. Without a color clear the picture of the first frame stays.
         // Case 34 has no clear at all, so it leaves out the transparent meshes: their blending over alpha 0 is open for PRD-020.
         if kind == 33 { app.renderer.autoClearColor = app.frames < 2 } else { app.renderer.autoClear = false }
@@ -202,8 +262,10 @@ fn frame(mut app: App) {
 pub fn make(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(open(kind))) }
 @export("draw")
 pub fn draw(app: u64, mut out: [u32]) -> u32 {
-    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => frame(mut a); a.renderer.flush(mut out) } }
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => frame(mut a); a.draws = a.renderer.info.render.drawCalls; a.renderer.flush(mut out) } }
 }
+@export("draws")
+pub fn draws(app: u64) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => a.draws } } }
 @export("compiled")
 pub fn compiled(app: u64, mut out: [u32]) -> u32 {
     provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>

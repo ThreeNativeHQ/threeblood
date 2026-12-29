@@ -55,6 +55,8 @@ priv const HOOK: u32 = 2048        // cameras, skinned meshes and nodes with a p
 priv const PASS_CHANGED: u32 = 4096
 priv const PASS_SLID: u32 = 8192
 priv const PASS_WORLD: u32 = 24576
+// Unlike PASS_WORLD this survives another matrix update before the next render.
+priv const DRAW_MOVED: u32 = 32768
 
 // STATE bits: the plain switches, then the node kind.
 priv const VISIBLE: u32 = 1
@@ -109,6 +111,12 @@ priv const WAITING: u64 = 80
 priv const SPRITE_SHAPE: u64 = 88
 // How many helpers live. Without one, the matrix pass does not look for them.
 priv const HELPERS: u64 = 96
+// Shared materials and geometries can affect any list. One counter avoids per-resource subscriber lists.
+priv const DRAW_VERSION: u64 = ACTIVE_RIGS+8
+@overflow(wrap) priv fn drawsChanged() {
+    let s = std.web.root(0)
+    if s != 0 { put64(s+DRAW_VERSION, get64(s+DRAW_VERSION)+1) }
+}
 
 @inline(always) priv fn get32(at: u64) -> u32 { std.web.load<u32>(at) }
 @inline(always) priv fn put32(at: u64, value: u32) { std.web.store<u32>(at, value) }
@@ -307,7 +315,7 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
                 } else { slideAt(parentWorld, local, world) }
             } else if parentWorld == 0 { copyMatrix(local, world) }
             else { multiplyAt(parentWorld, local, world) }
-            f = (f & ~STALE) | ((f & STALE) << 8)
+            f = (f & ~STALE) | ((f & STALE) << 8) | DRAW_MOVED
         }
     }
     f = (f & ~WROTE) | ((f & WROTE) << 6)

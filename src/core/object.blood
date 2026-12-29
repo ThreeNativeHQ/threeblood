@@ -68,6 +68,7 @@ priv fn dropRecords(o: Object3D) {
 @inline(always) priv fn hasState(o: Object3D, bit: u32) -> bool { get32(cell(o, STATE, 4)) & bit != 0 }
 @inline(always) priv fn setState(o: Object3D, bit: u32, on: bool) {
     let at = cell(o, STATE, 4)
+    if (get32(at) & bit != 0) != on { drawsChanged() }
     put32(at, if on { get32(at) | bit } else { get32(at) & ~bit })
 }
 
@@ -155,7 +156,7 @@ pub fn Object3D.setPivot(object: Object3D, pivot: Option<Vector3>) {
 
 @inline pub fn Object3D.matrix(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, LOCAL, 128), node: object, bits: MOVED | STALE } }
 pub fn Object3D.setMatrix(object: Object3D, matrix: Matrix4) { object.matrix().put(matrix) }
-@inline pub fn Object3D.matrixWorld(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, WORLD, 128), node: object, bits: STALE | WROTE } }
+@inline pub fn Object3D.matrixWorld(object: Object3D) -> Matrix4Ref { Matrix4Ref { at: cell(object, WORLD, 128), node: object, bits: STALE | WROTE | DRAW_MOVED } }
 pub fn Object3D.setMatrixWorld(object: Object3D, matrixWorld: Matrix4) { object.matrixWorld().put(matrixWorld) }
 pub fn Object3D.matrixAutoUpdate(object: Object3D) -> bool { hasFlag(object, AUTO) }
 pub fn Object3D.setMatrixAutoUpdate(object: Object3D, matrixAutoUpdate: bool) { setFlag(object, AUTO, matrixAutoUpdate) }
@@ -191,7 +192,7 @@ pub fn Object3D.setStatic(object: Object3D, static: bool) { setState(object, STA
 pub fn Object3D.occlusionTest(object: Object3D) -> bool { hasState(object, OCCLUSION) }
 pub fn Object3D.setOcclusionTest(object: Object3D, occlusionTest: bool) { setState(object, OCCLUSION, occlusionTest) }
 pub fn Object3D.renderOrder(object: Object3D) -> f64 { std.web.load<f64>(cell(object, RENDER_ORDER, 8)) }
-pub fn Object3D.setRenderOrder(object: Object3D, renderOrder: f64) { std.web.store<f64>(cell(object, RENDER_ORDER, 8), renderOrder) }
+pub fn Object3D.setRenderOrder(object: Object3D, renderOrder: f64) { drawsChanged(); std.web.store<f64>(cell(object, RENDER_ORDER, 8), renderOrder) }
 
 pub fn Object3D.animations(object: Object3D) -> Vec<AnimationClip> { if hasExtra(object) { extra(object).edit { e => e.animations.clone() } } else { Vec.new() } }
 pub fn Object3D.setAnimations(object: Object3D, animations: Vec<AnimationClip>) { extra(object).edit { e => e.animations = animations.clone() } }
@@ -267,8 +268,11 @@ priv fn link(object: Object3D, child: Object3D) {
     let node = object
     while parentOf(node) is .Some(above) { node = above }
     assert node != child
+    // A deferred rig holds bones only. A child on one of them ends it, before the tree changes.
+    observeRig(object)
     put32(node.page+VERSION+node.slot.to_u64()*4, 0)
     put32(cell(child, PARENT, 4), indexOf(object))
+    drawsChanged()
     pushChild(object, child)
     setFlags(child, STALE)
 }
@@ -279,6 +283,7 @@ priv fn take(object: Object3D, child: Object3D) -> bool {
     put32(cell(child, PARENT, 4), NONE)
     put32(cell(child, VERSION, 4), 0)
     setFlags(child, STALE)
+    drawsChanged()
     dropChild(object, index.to_u32())
     true
 }

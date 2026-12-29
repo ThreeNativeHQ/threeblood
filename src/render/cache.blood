@@ -358,7 +358,15 @@ fn GpuCache.writeWords(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, words: 
 }
 
 // ---------- geometry ----------
-fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
+@inline(always) fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
+    let at = geometry.slot.to_u64()
+    if at < c.geometries.len() {
+        let g = c.geometries[at]
+        if g.known && g.id == geometry.id && !g.stale && g.bounded && g.ranged == rangeChanges() { return at }
+    }
+    c.prepareGeometry(geometry)
+}
+priv fn GpuCache.prepareGeometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
     let at = geometry.slot.to_u64()
     while c.geometries.len() <= at { c.geometries.push(GeometryGpu {}) }
     // The slot of a disposed geometry can belong to another one.
@@ -475,6 +483,7 @@ fn GpuCache.indexAt(c: GpuCache, at: u64) -> u32 { if c.geometries[at].pooled { 
 fn GpuCache.refresh(mut c: GpuCache) {
     let changes = attributeChanges()
     if changes == c.changesSeen && !c.dynamic { return }
+    drawsChanged()
     c.changesSeen = changes
     c.dynamic = false
     let done: Vec<BufferAttribute> = []
@@ -663,6 +672,7 @@ fn GpuCache.ready(mut c: GpuCache, batch: u32) {
 }
 // A render callback can release an object that its frame draws, so the release waits for the end of the render call.
 priv fn release(kind: u32, id: u64) {
+    drawsChanged()
     if gpu.cache() == 0 { return }
     cacheRef().edit { c =>
         if c.depth == 0 { c.release(Release { kind, id }) }
@@ -823,6 +833,7 @@ fn GpuCache.batchInstances(mut c: GpuCache, node: Object3D) -> u64 {
 fn GpuCache.leavePool(mut c: GpuCache, at: u64) {
     if !c.geometries[at].pooled { return }
     c.poolFree.push([c.geometries[at].vertexAt, c.geometries[at].words])
+    drawsChanged()
     c.geometries[at].pooled = false
     c.geometries[at].vertexAt = 0
     c.geometries[at].indexAt = 0

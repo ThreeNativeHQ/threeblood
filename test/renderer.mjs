@@ -83,6 +83,9 @@ async function compare() {
     if (kind >= 33) await present(canvas)
     // A second frame starts from the state of the first one.
     await step('draw', app)
+    // Without a present between them the cascades of r188 do not advance.
+    if (kind >= 36) { await present(canvas); await step('draw', app) }
+    const draws = e.draws(app)
     const pixels = read(canvas)
     canvas.remove()
     await step('finish', app)
@@ -96,6 +99,8 @@ async function compare() {
     const third = e.make(kind), count = e.values(third, out, 128)
     const list = new Float64Array(e.memory.buffer, out, count)
     const values = Object.fromEntries(NAMES.map((name, i) => [name, list[i]]))
+    // Case 67 changes no caster: Blood keeps its shadow map and r188 draws it again, so only the picture counts.
+    if (kind >= 36 && kind !== 67) values.secondDraws = draws
     await step('finish', third)
     if (exec.live() !== 0) errors.push(`case ${kind}: ${exec.live()} objects after dispose()`)
     exec.dispose()
@@ -109,7 +114,7 @@ async function compare() {
       canvas.width = 300
       canvas.height = 150
       const renderer = new THREE.WebGPURenderer({ canvas, ...parameters })
-      if (kind < 33) renderer.outputColorSpace = THREE.LinearSRGBColorSpace
+      if (kind < 33 || kind >= 36) renderer.outputColorSpace = THREE.LinearSRGBColorSpace
       await renderer.init()
       renderer.setSize(64, 64)
       renderer.setClearColor(0x204060, kind === 6 ? 0.25 : 1)
@@ -120,12 +125,29 @@ async function compare() {
         node.position.set(x, y, z)
         scene.add(node)
       }
-      if (kind === 23 || kind === 24) {
+      if (kind === 23 || kind === 24 || kind === 46 || kind === 47 || kind >= 66 && kind < 70) {
         camera.position.set(0, 2, 4)
         camera.lookAt(0, -0.5, 0)
         return { canvas, renderer, scene, other, camera, group: shadows(scene, renderer, camera) }
       }
       const tint = (_renderer, _scene, _camera, _geometry, material) => { material.color.b = 0.75 }
+      if (kind >= 36) {
+        mesh(scene, 0.7, 0xffcc00, -0.9, 0, 0)
+        mesh(scene, 1, 0x33aa55, 0.5, 0, 0)
+        const node = scene.children[1]
+        if (kind === 45) {
+          node.material = [node.material, new MeshBasicMaterial({ color: 0x3366ee })]
+          node.geometry.clearGroups()
+          node.geometry.addGroup(0, 36, 0)
+        }
+        if (kind >= 70) {
+          const many = new THREE.InstancedMesh(new BoxGeometry(0.4, 0.4, 0.1), new MeshBasicMaterial({ color: 0xffffff }), 2), m = new THREE.Matrix4()
+          for (let k = 0; k < 2; k++) many.setMatrixAt(k, m.makeTranslation(k - 0.5, -0.9, 0))
+          if (kind === 72) for (let k = 0; k < 2; k++) many.setColorAt(k, new THREE.Color(0x2222ff))
+          scene.add(many)
+        }
+        return { canvas, renderer, scene, other, camera }
+      }
       if (kind >= 18 && kind < 26 || kind === 27) {
         const group = groups(scene, mesh)
         if (kind === 27) for (const child of group.children) child.onBeforeRender = tint
@@ -200,9 +222,11 @@ async function compare() {
       floor.position.y = -1.2
       floor.receiveShadow = true
       scene.add(floor)
-      const group = new THREE.ClippingGroup()
-      group.clippingPlanes = [plane(1, 0, 0, 0)]
-      group.clipShadows = kind === 23
+      const group = kind >= 36 ? new THREE.Group() : new THREE.ClippingGroup()
+      if (kind < 36) {
+        group.clippingPlanes = [plane(1, 0, 0, 0)]
+        group.clipShadows = kind === 23
+      }
       const caster = new Mesh(new BoxGeometry(1.6, 1.2, 0.4), new THREE.MeshStandardMaterial({ color: 0xcc4422 }))
       caster.castShadow = true
       group.add(caster)
@@ -213,6 +237,51 @@ async function compare() {
     function frame(app) {
       const { renderer, scene, other, camera, group } = app
       app.frames = (app.frames ?? 0) + 1
+      // Each case edits a warmed scene once, before the second picture.
+      if (kind >= 36 && app.frames === 3) {
+        const node = scene.children[1]
+        if (kind === 36) {
+          const added = new Mesh(new BoxGeometry(0.5, 0.5, 0.1), new MeshBasicMaterial({ color: 0x3366ee }))
+          added.position.y = 1
+          scene.add(added)
+        }
+        if (kind === 37) scene.remove(node)
+        if (kind === 38) node.visible = false
+        if (kind === 39) node.layers.mask = 2
+        if (kind === 40) node.material = new MeshBasicMaterial({ color: 0x3366ee })
+        if (kind === 41) node.geometry = new BoxGeometry(0.5, 1.6, 0.1)
+        if (kind === 42) node.material.needsUpdate = true
+        if (kind === 43) node.geometry.setDrawRange(0, 0)
+        if (kind === 44) node.onBeforeRender = (_r, _s, _c, _g, material) => { material.color.b = 0.75 }
+        if (kind === 45) { node.geometry.clearGroups(); node.geometry.addGroup(0, 36, 1) }
+        if (kind === 46) group.children[0].castShadow = false
+        if (kind === 47) node.receiveShadow = false
+        if (kind === 48) node.position.x = 10
+        if (kind === 49) node.material.visible = false
+        if (kind === 50) node.material.color.setHex(0xdd3311)
+        if (kind === 51) { node.material.transparent = true; node.material.opacity = 0.4; node.material.needsUpdate = true }
+        if (kind === 52) { node.matrixWorldAutoUpdate = false; node.matrixWorld.elements[13] = 0.8 }
+        if (kind === 53) scene.overrideMaterial = new MeshBasicMaterial({ color: 0x8844cc })
+        if (kind === 54) scene.fog = new THREE.Fog(0xff0000, 3, 6)
+        if (kind === 55) { const p = node.geometry.attributes.position; for (let i = 0; i < 24; i++) p.setY(i, p.getY(i) * 2); p.needsUpdate = true }
+        if (kind === 56) node.geometry.setAttribute('position', new BoxGeometry(0.4, 1.6, 0.1).attributes.position)
+        if (kind === 57) node.copy(scene.children[0])
+        if (kind === 58) { node.material.copy(new MeshBasicMaterial({ color: 0x3366ee, transparent: true, opacity: 0.5 })); node.material.needsUpdate = true }
+        if (kind === 59) { scene.remove(node); node.geometry.dispose(); const added = new Mesh(new BoxGeometry(0.5, 0.5, 0.1), new MeshBasicMaterial({ color: 0x3366ee })); added.position.y = 1; scene.add(added) }
+        if (kind === 60) { node.material.dispose(); node.position.y = 0.5 }
+        if (kind === 61) node.scale.x = -2
+        if (kind === 62) node.geometry.translate(0, 0.7, 0)
+        if (kind === 63) node.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(100, 0, 0), 0.1)
+        if (kind === 64) scene.background = new THREE.Color(0x664422)
+        if (kind === 65) camera.position.x = 1.5
+        if (kind === 66) group.children[0].position.x = 1
+        if (kind === 67) scene.children[0].intensity = 1
+        if (kind === 68) scene.children[0].position.set(-3, 6, 2)
+        if (kind === 69) scene.children[0].visible = false
+        if (kind === 70) { const many = scene.children[2]; many.setMatrixAt(1, new THREE.Matrix4().makeTranslation(0.5, 0.9, 0)); many.instanceMatrix.needsUpdate = true }
+        if (kind === 71) scene.children[2].count = 1
+        if (kind === 72) { const many = scene.children[2]; many.setColorAt(1, new THREE.Color(0xff2222)); many.instanceColor.needsUpdate = true }
+      }
       if (kind === 21) { group.enabled = app.frames > 1; group.clippingPlanes = [plane(1, 0, 0, app.frames * 0.2 - 0.4)] }
       if (kind === 1) {
         renderer.setViewport(8, 4, 40, 50, 0.2, 0.9)
@@ -240,7 +309,7 @@ async function compare() {
         renderer.render(other, camera)
         return
       }
-      if (kind >= 33) {
+      if (kind >= 33 && kind < 36) {
         if (kind === 33) renderer.autoClearColor = app.frames < 2
         else renderer.autoClear = false
         if (kind === 34) renderer.transparent = false
@@ -273,7 +342,9 @@ async function compare() {
     const app = await open()
     frame(app)
     if (kind >= 33) await present(app.canvas)
+    if (kind >= 36) { frame(app); await present(app.canvas); app.renderer.info.reset() }
     frame(app)
+    const draws = app.renderer.info.render.drawCalls
     const pixels = read(app.canvas)
     app.canvas.remove()
     const second = await open()
@@ -295,11 +366,14 @@ async function compare() {
       info.render.triangles, info.render.points, info.render.lines,
       ...['isClippingGroup', 'isBundleGroup', 'enabled', 'clipIntersection', 'clipShadows'].map(name => third.group?.[name] ?? false), third.group?.clippingPlanes?.length ?? 0, third.group?.version ?? 0]
     const values = Object.fromEntries(NAMES.map((name, i) => [name, Number(list[i])]))
+    if (kind >= 36 && kind !== 67) values.secondDraws = draws
     for (const { renderer } of [app, second, third]) await renderer.dispose()
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 36; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  for (let kind = 0; kind < 73; kind++) {
+    try { cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) }) } catch (error) { throw Error(`case ${kind}: ${error.message.split("\n")[0]}`) }
+  }
   // hasFeature: the names of WebGPU, the two WebGL names that r188 knows, and an unknown one.
   const { FEATURES, featureBits } = await import('/host/web/gpu/app.js')
   const r = new THREE.WebGPURenderer()
