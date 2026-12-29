@@ -491,8 +491,12 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
     if (benchOpened.errors.length) throw new Error('bench Blood page: ' + benchOpened.errors[0])
     let errors = benchOpened.errors
     const frozen = await guard(page.evaluate(async ([frames, step]) => {
-      const last = await window.runSteps(frames + 1, step)
-      return last
+      // Freeze time at frame 0 while the Warden asset arrives, so the fight starts on the first step.
+      for (let n = 0; n < 20; n++) {
+        await window.tickFn(0)
+        await window.device.queue.onSubmittedWorkDone()
+      }
+      return await window.runSteps(frames + 1, step)
     }, [frozenFrame, STEP]), 'bench Blood steps')
     const bloodTimes = await guard(page.evaluate(([frozen, warm, count]) => window.measureFrames({ frozen, warm, count }), [frozen, BENCH_WARM, BENCH_FRAMES]), 'bench Blood frames')
     const bloodInfo = await page.evaluate(() => ({ adapter: window.adapter, viewport: `${innerWidth}x${innerHeight}`, scale: devicePixelRatio, errors: window.errors }))
