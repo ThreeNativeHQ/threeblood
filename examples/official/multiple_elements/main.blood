@@ -1,0 +1,98 @@
+// r188 examples/webgpu_multiple_elements.html
+namespace multiple_elements
+pub fn root() {}
+
+pub struct Item {
+    scene: three.Object3D, camera: three.Object3D, controls: three.OrbitControls
+    element: three.Element
+}
+
+pub struct App { renderer: three.WebGPURenderer, scenes: Vec<Item> }
+
+pub fn start(width: f64, height: f64) -> App {
+    let scenes: Vec<Item> = []
+    let geometries: Vec<three.BufferGeometry> = [
+        three.BoxGeometry.new(1, 1, 1),
+        three.SphereGeometry.new(0.5, 12, 8),
+        three.DodecahedronGeometry.new(0.5),
+        three.CylinderGeometry.new(0.5, 0.5, 1, 12)
+    ]
+
+    for i: u32 in 0..40 {
+        let scene = three.Scene.new()
+        scene.backgroundNode = tsl.color(0xeeeeee)
+
+        // make a list item
+        let sceneElement = three.Element.canvasOf(i + 2)
+
+        let camera = three.PerspectiveCamera.new(50, 1, 1, 10)
+        camera.position.z = 2
+
+        let controls = three.OrbitControls.new(camera, sceneElement)
+        controls.minDistance = 2
+        controls.maxDistance = 5
+        controls.enablePan = false
+        controls.enableZoom = false
+
+        // add one random mesh to each scene
+        let geometry = geometries[(geometries.len().to_f64() * three.MathUtils.randFloat(0, 1)).to_u64()]
+        let color = three.Color.new()
+        let _ = color.setHSL(three.MathUtils.randFloat(0, 1), 1, 0.75, three.SRGBColorSpace)
+        let material = three.MeshStandardMaterial.new(.{
+            color: color,
+            roughness: 0.5,
+            metalness: 0,
+            flatShading: true
+        })
+
+        scene.add(three.Mesh.new(geometry, material))
+        scene.add(three.HemisphereLight.new(0xaaaaaa, 0x444444, 3))
+
+        let light = three.DirectionalLight.new(0xffffff, 1.5)
+        light.position.set(1, 1, 1)
+        scene.add(light)
+
+        scenes.push(Item { scene, camera, controls, element: sceneElement })
+    }
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setClearColor(0xffffff, 1)
+    renderer.setSize(width, height, false)
+
+    App { renderer, scenes }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height, false)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.renderer.setClearColor(0xffffff)
+    app.renderer.setScissorTest(false)
+    app.renderer.clear()
+    app.renderer.setScissorTest(true)
+
+    for item in app.scenes {
+        // so something moves
+        item.scene.children[0].rotation.y = time * 0.001
+
+        // get its position relative to the page's viewport
+        let rect = item.element.getBoundingClientRect()
+
+        // check if it's not fully in view. If so skip it
+        if rect.top < 0 || rect.bottom > app.renderer.domElement.clientHeight ||
+            rect.left < 0 || rect.right > app.renderer.domElement.clientWidth {
+            continue
+        }
+
+        // set the viewport
+        let width = rect.right - rect.left
+        let height = rect.bottom - rect.top
+        let left = rect.left
+        let top = rect.top
+
+        app.renderer.setViewport(left, top, width, height)
+        app.renderer.setScissor(left, top, width, height)
+        app.renderer.render(item.scene, item.camera)
+    }
+}
