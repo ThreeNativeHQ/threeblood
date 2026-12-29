@@ -37,6 +37,13 @@ export function cases(T, data) {
   const inverse = () => mat4(0.7, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, -5, 0, 0, -1, 5)
 
   const rows = {
+    rawWGSL: () => {
+      const bias = T.code("const bias188 = 0.125;", [], "wgsl")
+      const helper = T.wgsl("fn adjust188(x: f32) -> f32 { return x + bias188; }", [bias])
+      const f = T.wgslFn("fn pair188(x: f32, y: f32) -> vec2<f32> { return vec2f(adjust188(x), x - y); }", [helper])
+      const y = T.expression("0.75", "float")
+      return vec4(f(seed(), y), f({ y: seed(), x: y }))
+    },
     oscillators: () => {
       const f = seed()
       return vec4(oscSine(f), oscTriangle(f), oscSawtooth(f), oscSquare(f))
