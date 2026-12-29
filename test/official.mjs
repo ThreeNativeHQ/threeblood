@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
 import { cpus, tmpdir } from 'node:os'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -15,6 +15,8 @@ import { chromium } from 'playwright'
 const WIDTH = 1280, HEIGHT = 720, FRAMES = [1, 2, 20], STEP = 16, START = 1000, SEED = 7, LEVELS = 2, SHARE = 0.999
 // Why a port has another limit. A name without an entry has the limit above.
 const LIMITS = JSON.parse(readFileSync('test/official/limits.json', 'utf8'))
+// The models and pictures that a page loads. They come from the r188 tag of three.js and stay out of git.
+const FILES = JSON.parse(readFileSync('test/official/files.json', 'utf8')), CACHE = resolve('.tools/official-r188')
 const only = process.env.ONLY?.split(',')
 const names = readdirSync('examples/official').filter(name => !only || only.includes(name))
 for (const name of names) assert(existsSync(`test/official/${name}.html`), `${name} has no r188 page`)
@@ -30,7 +32,7 @@ const STUBS = {
 }
 
 // Runs before the scripts of a page. A frame of the page is one animation frame that takes a canvas texture.
-function control([start, step, seed, wanted]) {
+function control([start, step, seed, wanted, files]) {
   let now = start, queue = [], id = 0, frames = 0, taken = null, last = null, work = null
   performance.now = () => now
   Date.now = () => now
@@ -45,6 +47,15 @@ function control([start, step, seed, wanted]) {
   Math.random = () => { hi = hi + 0x9E3779B97F4A7C15n & M; lo = lo + 0xBF58476D1CE4E5B9n & M; return Number((mix(hi) ^ mix(lo)) >> 11n) / 2 ** 53 }
   const take = GPUCanvasContext.prototype.getCurrentTexture, submit = GPUQueue.prototype.submit
   GPUCanvasContext.prototype.getCurrentTexture = function () { taken = this.canvas; return take.call(this) }
+  // A page with files draws with the clock stopped until all of them are there.
+  let busy = 0, still = 0
+  const waits = make => function (...args) { busy++; const answer = make.apply(this, args); answer.then(() => busy--, () => busy--); return answer }
+  if (files) {
+    window.fetch = waits(window.fetch)
+    window.createImageBitmap = waits(window.createImageBitmap)
+    for (const name of ['arrayBuffer', 'blob', 'json', 'text']) Response.prototype[name] = waits(Response.prototype[name])
+  }
+  const loading = () => { still = busy ? 0 : still + 1; files = still < 20; return files }
   window.shots = {}
   window.problems = []
   GPUQueue.prototype.submit = function (list) {
@@ -88,6 +99,7 @@ function control([start, step, seed, wanted]) {
       // The answers of the GPU to this frame, such as an occlusion query, arrive before the next one.
       await work?.onSubmittedWorkDone()
       await new Promise(done => setTimeout(done, 1))
+      if (files && loading()) continue
       // A page without an animation loop (a single render) keeps showing its last picture in the frames after it.
       if (taken) { frames++; now += step }
       else if (last) { frames++; now += step; if (wanted.includes(frames) && !window.shots[frames]) window.shots[frames] = last }
@@ -105,7 +117,7 @@ const server = createServer((request, response) => {
   if (STUBS[path]) return send('text/javascript', STUBS[path])
   const page = path.match(/^\/examples\/webgpu_(\w+)\.html$/)
   const file = page ? resolve(`test/official/${page[1]}.html`) : path === '/node/src/renderers/common/InspectorBase.js' ? join(three, path.slice(5))
-    : path.startsWith('/build/') || path.startsWith('/examples/jsm/') || path.startsWith('/node/') ? join(three, path.replace('/node/', '/')) : path.startsWith('/blood/') ? join(root, path.slice(7)) : join(resolve('test/official/files'), path)
+    : path.startsWith('/build/') || path.startsWith('/examples/jsm/') || path.startsWith('/node/') ? join(three, path.replace('/node/', '/')) : path.startsWith('/blood/') ? join(root, path.slice(7)) : [join(resolve('test/official/files'), path), join(CACHE, path.replace('/examples/', ''))].find(existsSync) ?? ''
   if (!existsSync(file)) return response.writeHead(404).end()
   let data = readFileSync(file)
   // The ids of r188 objects also use Math.random. Blood makes them only when an app reads them.
@@ -117,22 +129,32 @@ const server = createServer((request, response) => {
 await once(server, 'listening')
 const origin = `http://127.0.0.1:${server.address().port}`
 
+for (const path of new Set(names.flatMap(name => FILES[name] ?? []))) {
+  if (existsSync(join(CACHE, path))) continue
+  const answer = await fetch(`https://raw.githubusercontent.com/mrdoob/three.js/r188/examples/${path}`)
+  if (!answer.ok) throw Error(`${path}: ${answer.status}`)
+  mkdirSync(join(CACHE, path, '..'), { recursive: true })
+  writeFileSync(join(CACHE, path), Buffer.from(await answer.arrayBuffer()))
+}
 async function build(name) {
   const cwd = join(root, name)
   mkdirSync(cwd, { recursive: true })
+  const app = join(cwd, 'app')
+  cpSync(resolve('examples/official', name), app, { recursive: true })
+  for (const path of FILES[name] ?? []) cpSync(join(CACHE, path), join(app, 'assets', path))
   try {
-    await run(resolve('tools/web/build'), [resolve('examples/official', name)], { cwd, maxBuffer: 1 << 26 })
-    if (!process.env.WEB) await run(resolve('tools/native/build'), [resolve('examples/official', name), join(cwd, 'native')], { maxBuffer: 1 << 26 })
+    await run(resolve('tools/web/build'), [app], { cwd, maxBuffer: 1 << 26 })
+    if (!process.env.WEB) await run(resolve('tools/native/build'), [app, join(cwd, 'native')], { maxBuffer: 1 << 26 })
     return true
   } catch (error) {
     failures.push(`${name}: ${(error.stdout + error.stderr).slice(0, 3000)}`)
     return false
   }
 }
-async function pictures(chrome, url) {
+async function pictures(chrome, url, files) {
   const page = await chrome.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), errors = []
   page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()) })
-  await page.addInitScript(control, [START, STEP, SEED, FRAMES])
+  await page.addInitScript(control, [START, STEP, SEED, FRAMES, files])
   try {
     await page.goto(url)
     const shots = await page.evaluate(count => window.play(count), FRAMES.at(-1))
@@ -175,8 +197,8 @@ try {
   await judge.goto(origin)
   for (const name of names.filter(name => built.has(name))) {
     const { share: limit = SHARE } = LIMITS[name] ?? {}
-    const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`)
-    const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html`)
+    const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, name in FILES)
+    const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html`, name in FILES)
     for (const error of theirs.errors) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
     for (const error of ours.errors) failures.push(`${name}: Blood: ${error.slice(0, 1500)}`)
     const line = []
@@ -193,7 +215,7 @@ try {
     if (!process.env.WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
       const host = spawnSync(join(at, 'threeblood-host'), [join(at, 'app.so'), ...(existsSync(join(at, 'assets')) ? [join(at, 'assets')] : [])], { encoding: 'utf8', timeout: 120000,
-        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_OUT: out } })
+        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: name in FILES ? '60' : '0', STRESS_OUT: out } })
       if (host.status !== 0 || /error/i.test(host.stderr)) failures.push(`${name}: native: ${(host.stderr || String(host.signal)).slice(0, 1500)}`)
       else {
         const url = 'data:image/png;base64,' + readFileSync(out).toString('base64')

@@ -320,11 +320,13 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
     scene
 }
 // Adds the passes of one layer and returns a hash of the casters in them.
-@overflow(wrap) fn Frame.layerPasses(mut f: Frame, c: GpuCache, from: u64, end: u64, casters: u32, target: u32, copies: bool) -> u64 {
+@overflow(wrap) fn Frame.layerPasses(mut f: Frame, mut c: GpuCache, from: u64, end: u64, casters: u32, target: u32, copies: bool) -> u64 {
     let hash: u64 = 7
     for i: u64 in from..end {
         let start = f.order.len()
         let clip = f.lights.views[i].clip.clone()
+        f.shadowBatches.clear()
+        if f.meshlets is .Some(p) { meshletShadowBatches(p, mut c, mut f, f.lights.views[i], casters) }
         f.pass(c, clip, casters, false, 0, f.lights.views[i].outline, f.lights.views[i].mask)
         for k: u64 in start..f.order.len() { hash = blend(blend(hash, f.order[k].to_u64()), c.shadows.casters[f.order[k].to_u64()].sign) }
         if target == P_MAP { f.addShades(c, i) }
@@ -381,7 +383,9 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
         for s in f.shades { if s.view >= from && s.view < end { shaded = true } }
         let renews = shaded || c.shadows.layers[at].shaded
         let clip = blend(blend(v.light.shadow().at, v.light.shadow().generation), v.mask.to_u64() | f.lights.reading().to_u64() << 40)
+        if f.meshlets is .Some(p) { clip = blend(clip, p.shadowLodThreshold().to_bits()) }
         let still = blend(still, v.mask.to_u64())
+        if f.meshlets is .Some(p) { still = blend(still, p.shadowLodThreshold().to_bits()) }
         for i: u64 in from..end {
             for e in f.lights.views[i].clip.elements { clip = blend(clip, e.to_bits()) }
             let outline = f.lights.views[i].outline
@@ -410,15 +414,15 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
                 let clip = v.clip.clone()
                 for k: u64 in 0..4 { clip.elements[k*4] *= shrink; clip.elements[k*4+1] *= shrink }
                 f.lights.views.push(ShadowView { clip, light: v.light, width: size.to_u32(), height: size.to_u32(), layer: v.layer, mask: v.mask })
-                let _ = f.layerPasses(c, f.lights.views.len()-1, f.lights.views.len(), I_CASTS, P_STILL, false)
+                let _ = f.layerPasses(mut c, f.lights.views.len()-1, f.lights.views.len(), I_CASTS, P_STILL, false)
             }
             // A frame that draws the casters that stay also draws the map.
-            all = blend(blend(still, f.layerPasses(c, from, end, I_MOVES, P_MAP, true)), if fresh { scene } else { 0 })
+            all = blend(blend(still, f.layerPasses(mut c, from, end, I_MOVES, P_MAP, true)), if fresh { scene } else { 0 })
         } else if same && moving {
-            let still = f.layerPasses(c, from, end, I_CASTS, P_STILL, false)
+            let still = f.layerPasses(mut c, from, end, I_CASTS, P_STILL, false)
             let middle = f.lights.passes.len()
             let drawn = f.runs.len()
-            let moved = f.layerPasses(c, from, end, I_MOVES, P_MAP, true)
+            let moved = f.layerPasses(mut c, from, end, I_MOVES, P_MAP, true)
             all = blend(still, moved)
             if renews || all != c.shadows.layers[at].all {
                 if f.runs.len() == drawn {
@@ -432,7 +436,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
                 else { c.shadows.layers[at].still = still }
             }
         } else {
-            all = f.layerPasses(c, from, end, I_CASTS | I_MOVES, P_MAP, false)
+            all = f.layerPasses(mut c, from, end, I_CASTS | I_MOVES, P_MAP, false)
             // The same value as above for a layer without moving casters.
             if !moving {
                 let none: u64 = 7

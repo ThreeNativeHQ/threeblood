@@ -40,7 +40,8 @@ priv const BW_ORDER_MODE: u64 = 312 // 1 when the GPU matrices are in sorted slo
 priv const BW_ORDER_DIRTY: u64 = 320
 priv const BW_SLOT_MATRICES: u64 = 328 // cells<f32>, matrices in sorted slot order (made on first use)
 priv const BW_SLOT_COLORS: u64 = 336
-priv const BW_WORDS: u64 = 344
+priv const BW_REVISION: u64 = 344 // changes when the draw plan or the instance data of a shadow map changes
+priv const BW_WORDS: u64 = 352
 
 // A global sort list, so a draw of a batch allocates nothing.
 priv const BATCH_SCRATCH_WORD: u64 = 59
@@ -113,6 +114,13 @@ priv fn batchOf(mesh: Object3D) -> u64 {
     let part = get64(cell(mesh, PART, 8))
     if !batchPart(part) { std.web.stale() }
     part
+}
+// Changes whenever a shadow map of this batch can differ: matrices, visibility, geometry or flags.
+priv fn batchChanged(part: u64) { put64(part+BW_REVISION, get64(part+BW_REVISION)+1u64) }
+pub fn Object3D.batchRevision(mesh: Object3D) -> u32 {
+    let part = get64(cell(mesh, PART, 8))
+    if !batchPart(part) { return 0u32 }
+    (get64(part+BW_REVISION) & 0xffffffffu64).to_u32()
 }
 pub fn Object3D.isBatchedMesh(object: Object3D) -> bool { isBatchNode(object) }
 
@@ -428,9 +436,9 @@ pub fn BatchedMesh.unusedIndexCount(mesh: Object3D) -> f64 {
     (get64(part+BW_MAX_INDEX).to_i64() - std.web.load<i64>(part+BW_NEXT_INDEX)).to_f64()
 }
 pub fn Object3D.sortObjects(mesh: Object3D) -> bool { let part = batchOf(mesh); get64(part+BW_SORT) != 0 }
-pub fn Object3D.setSortObjects(mesh: Object3D, value: bool) { let part = batchOf(mesh); put64(part+BW_SORT, if value { 1u64 } else { 0u64 }) }
+pub fn Object3D.setSortObjects(mesh: Object3D, value: bool) { let part = batchOf(mesh); put64(part+BW_SORT, if value { 1u64 } else { 0u64 }); put64(part+BW_VISIBILITY, 1); put64(part+BW_PLANNED, 0); batchChanged(part) }
 pub fn Object3D.perObjectFrustumCulled(mesh: Object3D) -> bool { let part = batchOf(mesh); get64(part+BW_CULL) != 0 }
-pub fn Object3D.setPerObjectFrustumCulled(mesh: Object3D, value: bool) { let part = batchOf(mesh); put64(part+BW_CULL, if value { 1u64 } else { 0u64 }) }
+pub fn Object3D.setPerObjectFrustumCulled(mesh: Object3D, value: bool) { let part = batchOf(mesh); put64(part+BW_CULL, if value { 1u64 } else { 0u64 }); put64(part+BW_VISIBILITY, 1); put64(part+BW_PLANNED, 0); batchChanged(part) }
 
 pub fn Object3D.customSort(mesh: Object3D) -> Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()> {
     let part = batchOf(mesh)
@@ -439,6 +447,9 @@ pub fn Object3D.customSort(mesh: Object3D) -> Option<fn(mut Vec<BatchSortItem>, 
 pub fn BatchedMesh.setCustomSort(mesh: Object3D, func: Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()>) -> Object3D {
     let part = batchOf(mesh)
     batchAux(part).edit { a => a.sort = func.clone() }
+    put64(part+BW_VISIBILITY, 1)
+    put64(part+BW_PLANNED, 0)
+    batchChanged(part)
     mesh
 }
 pub fn Object3D.setCustomSort(mesh: Object3D, func: Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()>) -> Object3D {
@@ -646,6 +657,7 @@ pub fn BatchedMesh.setGeometryAt(mesh: Object3D, geometryId: f64, geometry: Buff
     }
     batchGeoPut(part, id, info)
     put64(part+BW_VISIBILITY, 1)
+    batchChanged(part)
     geometryId
 }
 
@@ -667,6 +679,7 @@ pub fn BatchedMesh.deleteGeometry(mesh: Object3D, geometryId: f64) -> Object3D {
     batchGeoPut(part, id, info)
     batchAux(part).edit { a => batchHeapPush(mut a.freeGeometries, id.to_u32()) }
     put64(part+BW_VISIBILITY, 1)
+    batchChanged(part)
     mesh
 }
 
@@ -777,6 +790,7 @@ pub fn BatchedMesh.optimize(mesh: Object3D) -> Object3D {
     std.web.store<i64>(part+BW_NEXT_INDEX, nextIndex.to_i64())
     std.web.store<i64>(part+BW_NEXT_VERTEX, nextVertex.to_i64())
     put64(part+BW_VISIBILITY, 1)
+    batchChanged(part)
     mesh
 }
 
@@ -813,6 +827,7 @@ pub fn BatchedMesh.setGeometrySize(mesh: Object3D, maxVertexCount: f64, maxIndex
         oldGeometry.dispose()
     }
     put64(part+BW_VISIBILITY, 1)
+    batchChanged(part)
 }
 
 // ---------- instances ----------
@@ -848,6 +863,7 @@ pub fn BatchedMesh.addInstance(mesh: Object3D, geometryId: f64) -> f64 {
     }
     put64(part+BW_VISIBILITY, 1)
     put64(part+BW_PLANNED, 0)
+    batchChanged(part)
     drawId.to_f64()
 }
 
@@ -861,6 +877,7 @@ pub fn BatchedMesh.deleteInstance(mesh: Object3D, instanceId: f64) -> Object3D {
     batchAux(part).edit { a => batchHeapPush(mut a.freeInstances, id.to_u32()) }
     put64(part+BW_VISIBILITY, 1)
     put64(part+BW_PLANNED, 0)
+    batchChanged(part)
     mesh
 }
 
@@ -877,6 +894,7 @@ pub fn BatchedMesh.setMatrixAt(mesh: Object3D, instanceId: f64, matrix: Matrix4)
     let to = get64(part+BW_MATRICES) + instanceId.to_u64()*64u64
     for j: u64 in 0..16u64 { std.web.store<f32>(to + j*4u64, matrix.elements[j].to_f32()) }
     put64(part+BW_MATRIX_DIRTY, 1)
+    batchChanged(part)
     mesh
 }
 
@@ -901,6 +919,7 @@ pub fn BatchedMesh.setColorAt(mesh: Object3D, instanceId: f64, color: Color) -> 
     std.web.store<f32>(to+4u64, color.g.to_f32())
     std.web.store<f32>(to+8u64, color.b.to_f32())
     put64(part+BW_COLOR_DIRTY, 1)
+    batchChanged(part)
     mesh
 }
 
@@ -930,6 +949,7 @@ pub fn BatchedMesh.setVisibleAt(mesh: Object3D, instanceId: f64, visible: bool) 
     batchInstPut(part, id, info)
     put64(part+BW_VISIBILITY, 1)
     put64(part+BW_PLANNED, 0)
+    batchChanged(part)
     mesh
 }
 pub fn BatchedMesh.getVisibleAt(mesh: Object3D, instanceId: f64) -> bool {
@@ -947,6 +967,7 @@ pub fn BatchedMesh.setGeometryIdAt(mesh: Object3D, instanceId: f64, geometryId: 
     batchInstPut(part, id, info)
     put64(part+BW_VISIBILITY, 1)
     put64(part+BW_PLANNED, 0)
+    batchChanged(part)
     mesh
 }
 pub fn BatchedMesh.getGeometryIdAt(mesh: Object3D, instanceId: f64) -> f64 {
@@ -1043,6 +1064,7 @@ pub fn BatchedMesh.setInstanceCount(mesh: Object3D, maxInstanceCount: f64) {
         put64(part+BW_GPU, 0)
     }
     put64(part+BW_PLANNED, 0)
+    batchChanged(part)
 }
 
 // ---------- the draw plan of one pass ----------
@@ -1102,31 +1124,19 @@ priv fn batchPlanItems(mut items: Vec<BatchSortItem>, mesh: Object3D, part: u64,
         if inst.active != 0 && inst.visible != 0 {
             let geometryId = inst.geometry
             let info = batchGeoAt(part, geometryId)
-            let culled = false
-            if cull {
-                // The instance matrix and the geometry sphere, as r188's sort path does.
-                let sphere = batchGeoSphereOf(mesh, part, geometryId)
+            let z: f64 = 0.0
+            if sort {
                 let from = matrices + i*64u64
                 let m = matrix
                 for j: u64 in 0..16u64 { m.elements[j] = std.web.load<f32>(from + j*4u64).to_f64() }
+                let sphere = batchGeoSphereOf(mesh, part, geometryId)
                 let _ = sphere.applyMatrix4(m)
-                for p in planes { if p[0]*sphere.center.x+p[1]*sphere.center.y+p[2]*sphere.center.z+p[3] < -sphere.radius { culled = true; break } }
+                let dx = sphere.center.x - camPos.x
+                let dy = sphere.center.y - camPos.y
+                let dz = sphere.center.z - camPos.z
+                z = dx*forward.x + dy*forward.y + dz*forward.z
             }
-            if !culled {
-                let z: f64 = 0.0
-                if sort {
-                    let from = matrices + i*64u64
-                    let m = matrix
-                    for j: u64 in 0..16u64 { m.elements[j] = std.web.load<f32>(from + j*4u64).to_f64() }
-                    let sphere = batchGeoSphereOf(mesh, part, geometryId)
-                    let _ = sphere.applyMatrix4(m)
-                    let dx = sphere.center.x - camPos.x
-                    let dy = sphere.center.y - camPos.y
-                    let dz = sphere.center.z - camPos.z
-                    z = dx*forward.x + dy*forward.y + dz*forward.z
-                }
-                items.push(BatchSortItem { start: info.start, count: info.count, z, index: i.to_f64() })
-            }
+            items.push(BatchSortItem { start: info.start, count: info.count, z, index: i.to_f64() })
         }
         i += 1u64
     }
@@ -1141,41 +1151,57 @@ priv fn batchPlanItems(mut items: Vec<BatchSortItem>, mesh: Object3D, part: u64,
             })
         }
     }
-    let runs = get64(part+BW_RUNS)
     let order = get64(part+BW_ORDER)
+    let runs = get64(part+BW_RUNS)
+    let orderChanged = get64(part+BW_ORDER_MODE) != 1
+    let total = items.len()
+    // The sort order is the same for all passes of a frame, so the GPU instance buffers are uploaded once.
+    let slot: u64 = 0
+    while slot < total {
+        let id = items[slot].index.to_u64()
+        if get32(order + slot*4u64) != id.to_u32() { orderChanged = true }
+        put32(order + slot*4u64, id.to_u32())
+        slot += 1u64
+    }
+    // The runs of this pass skip the instances that its camera frustum culls, as r188's merged draw does.
     let runCount: u64 = 0
     let first: u64 = 0
     let instances: u64 = 0
     let lastStart: u32 = 0
     let lastCount: u32 = 0
-    let orderChanged = get64(part+BW_ORDER_MODE) != 1
-    let slot: u64 = 0
-    let total = items.len()
     let k: u64 = 0
     while k < total {
         let item = items[k]
-        let id = item.index.to_u64()
-        if get32(order + slot*4u64) != id.to_u32() { orderChanged = true }
-        put32(order + slot*4u64, id.to_u32())
-        let start = item.start.to_u32()
-        let count = item.count.to_u32()
-        // A run merges with the last one when the range is the same and the instances are adjacent.
-        if runCount > 0 && lastStart == start && lastCount == count && first + instances == slot {
-            instances += 1u64
-        } else {
-            if runCount > 0 {
-                put32(runs + (runCount-1u64)*16u64, lastStart)
-                put32(runs + (runCount-1u64)*16u64 + 4u64, lastCount)
-                put32(runs + (runCount-1u64)*16u64 + 8u64, first.to_u32())
-                put32(runs + (runCount-1u64)*16u64 + 12u64, instances.to_u32())
-            }
-            first = slot
-            instances = 1u64
-            lastStart = start
-            lastCount = count
-            runCount += 1u64
+        let visible = true
+        if cull {
+            let geometryId = batchInstAt(part, item.index.to_u64()).geometry
+            let sphere = batchGeoSphereOf(mesh, part, geometryId)
+            let from = matrices + item.index.to_u64()*64u64
+            let m = matrix
+            for j: u64 in 0..16u64 { m.elements[j] = std.web.load<f32>(from + j*4u64).to_f64() }
+            let _ = sphere.applyMatrix4(m)
+            for p in planes { if p[0]*sphere.center.x+p[1]*sphere.center.y+p[2]*sphere.center.z+p[3] < -sphere.radius { visible = false; break } }
         }
-        slot += 1u64
+        if visible {
+            let start = item.start.to_u32()
+            let count = item.count.to_u32()
+            // A run merges with the last one when the range is the same and the instances are adjacent.
+            if runCount > 0 && lastStart == start && lastCount == count && first + instances == k {
+                instances += 1u64
+            } else {
+                if runCount > 0 {
+                    put32(runs + (runCount-1u64)*16u64, lastStart)
+                    put32(runs + (runCount-1u64)*16u64 + 4u64, lastCount)
+                    put32(runs + (runCount-1u64)*16u64 + 8u64, first.to_u32())
+                    put32(runs + (runCount-1u64)*16u64 + 12u64, instances.to_u32())
+                }
+                first = k
+                instances = 1u64
+                lastStart = start
+                lastCount = count
+                runCount += 1u64
+            }
+        }
         k += 1u64
     }
     if runCount > 0 {

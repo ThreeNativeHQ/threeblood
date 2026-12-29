@@ -3,7 +3,9 @@ namespace tsl
 
 // ---------- TextureNode.js, CubeTextureNode.js ----------
 // Reads one texel. The coordinates are whole numbers, and nothing filters.
-pub fn textureLoad<T: IntoNode>(value: T, uvNode: Node = NONE, levelNode: Node = NONE) -> Node {
+pub fn textureLoad<T: IntoNode>(value: T, uvNode: Node = NONE, levelNode: Node = NONE, biasNode: Node = NONE) -> Node {
+    // TextureNode.generateSnippet gives bias precedence over the unfiltered load.
+    if biasNode != NONE { return texture(value, uvNode, NONE, biasNode) }
     let source = value.node()
     edit { g =>
         let row = g.rows[source.id.to_u64()]
@@ -90,6 +92,8 @@ fn standsFor(node: Node) -> u64 { edit { g => { for s in g.stands { if s.0 == no
 
 // The color of the instance, in a mesh with instanceColor.
 pub fn instanceColor() -> Node { varying(attribute("instanceColor", "vec3")) }
+// r188 batchColor: the color of a batch is its instance color.
+pub fn batchColor() -> Node { instanceColor() }
 
 // ---------- PropertyNode.js ----------
 // A value that the vertex shader writes and the fragment shader reads. Two with one name are one variable.
@@ -283,3 +287,15 @@ pub fn bayerDither<C: IntoNode>(color: C, steps: Node = NONE) -> Node {
     let bayer = mod(x.mul(y).mul(17f64), 16f64).div(16f64).sub(0.5f64)
     color.node().xyz().add(bayer.div(if steps == NONE { float(32f64) } else { steps }))
 }
+
+// UniformGroupNode.js. The renderer chooses the binding from the source of each value.
+pub struct UniformGroup { name: str, shared: bool, order: u32, updateType: str }
+pub fn uniformGroup(name: str, order: u32 = 1, updateType: str = "") -> UniformGroup {
+    UniformGroup { name: name.clone(), shared: false, order, updateType: updateType.clone() }
+}
+pub fn sharedUniformGroup(name: str, order: u32 = 0, updateType: str = "") -> UniformGroup {
+    UniformGroup { name: name.clone(), shared: true, order, updateType: updateType.clone() }
+}
+pub const frameGroup: UniformGroup = UniformGroup { name: "frame", shared: true, order: 0, updateType: "frame" }
+pub const renderGroup: UniformGroup = UniformGroup { name: "render", shared: true, order: 0, updateType: "render" }
+pub const objectGroup: UniformGroup = UniformGroup { name: "object", shared: false, order: 1, updateType: "object" }
