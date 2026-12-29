@@ -1,0 +1,306 @@
+// The scenes of test/effects.mjs: the effects of PRD-020 part b against r188. The r188 side is in that file.
+namespace effects_test
+
+pub fn root() {}
+
+priv struct Trace { out: Vec<f64> }
+priv fn add(mut t: Trace, value: f64) { t.out.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.out.push(if value { 1.0 } else { 0.0 }) }
+priv fn whole(mut t: Trace, value: u32) { t.out.push(value.to_f64()) }
+priv fn finishTrace(t: Trace, mut out: [f64]) -> u32 {
+    if t.out.len() > out.len { return 0 }
+    for i: u64 in 0..t.out.len() { out[i] = t.out[i] }
+    t.out.len().to_u32()
+}
+
+// The values of the members that no picture shows. test/effects.mjs compares each with r188.
+@export("values")
+pub fn values(mut out: [f64]) -> u32 {
+    let t = Trace { out: Vec.new<f64>() }
+    // RTTNode.node: the node that the RTT renders, not its texture.
+    let source = tsl.vec4(1.0, tsl.float(2.0), tsl.float(3.0), tsl.float(4.0))
+    let r = tsl.rtt(source)
+    flag(mut t, r.node() == source)
+    let other = tsl.vec4(0.25, tsl.float(0.5), tsl.float(0.75), tsl.float(1.0))
+    r.node = other
+    flag(mut t, r.node() == other)
+    flag(mut t, tsl.textureOf(r.textureNode()) == r.renderTarget().texture())
+    r.dispose()
+    // SMAANode: the lookup tables that it decodes from the PNGs of r188 and the node it is the texture of.
+    let map = tsl.texture(three.Texture.new())
+    let smaa = three.SMAANode.new(map)
+    flag(mut t, smaa.textureNode() == map)
+    let area = smaa.getAreaTexture()
+    let search = smaa.getSearchTexture()
+    whole(mut t, area.len().to_u32())
+    whole(mut t, hashText(area))
+    whole(mut t, search.len().to_u32())
+    whole(mut t, hashText(search))
+    smaa.dispose()
+    // TRAANode: the members that no picture shows.
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.5, 20.0)
+    let tr = three.TRAANode.new(map, map, map, camera)
+    flag(mut t, tr.isTRAANode())
+    flag(mut t, tr.beautyNode() == map)
+    flag(mut t, tr.depthNode() == map)
+    flag(mut t, tr.velocityNode() == map)
+    flag(mut t, tr.camera() == camera)
+    add(mut t, tr.depthThreshold())
+    add(mut t, tr.edgeDepthDiff())
+    add(mut t, tr.maxVelocityLength())
+    flag(mut t, tr.useSubpixelCorrection())
+    tr.setDepthThreshold(0.002)
+    tr.setEdgeDepthDiff(0.003)
+    tr.setMaxVelocityLength(64.0)
+    tr.setUseSubpixelCorrection(false)
+    add(mut t, tr.depthThreshold())
+    add(mut t, tr.edgeDepthDiff())
+    add(mut t, tr.maxVelocityLength())
+    flag(mut t, tr.useSubpixelCorrection())
+    tr.dispose()
+    // ReprojectedBeautyNode: the members that no picture shows.
+    let rbScene = three.Scene.new()
+    let rbCam = three.PerspectiveCamera.new(50.0, 1.0, 0.5, 20.0)
+    let rbPass = three.PassNode.new("color", rbScene, rbCam)
+    let rb = three.ReprojectedBeautyNode.new(rbPass, rbPass)
+    flag(mut t, rb.isReprojectedBeautyNode())
+    flag(mut t, rb.beautyPass() == rbPass)
+    flag(mut t, rb.prePass() == rbPass)
+    rb.dispose()
+    rbPass.dispose()
+    // SSRNode: the members that no picture shows.
+    let ssrCam = three.PerspectiveCamera.new(50.0, 1.0, 0.5, 20.0)
+    let map2 = tsl.texture(three.Texture.new())
+    let rough = tsl.float(0.35)
+    let plain = three.SSRNode.new(map2, map2, map2, three.SSRNodeOptions { camera: .Some(ssrCam) })
+    flag(mut t, plain.stochastic())
+    flag(mut t, plain.colorNode() == map2)
+    flag(mut t, plain.depthNode() == map2)
+    flag(mut t, plain.normalNode() == map2)
+    flag(mut t, plain.metalnessNode() == tsl.NONE)
+    flag(mut t, plain.roughnessNode() == tsl.NONE)
+    flag(mut t, plain.reflectNonMetals())
+    add(mut t, plain.resolutionScale())
+    add(mut t, plain.maxDistance().value().data[0])
+    add(mut t, plain.thickness().value().data[0])
+    add(mut t, plain.intensity().value().data[0])
+    add(mut t, plain.screenEdgeFade().value().data[0])
+    add(mut t, plain.maxLuminance().value().data[0])
+    add(mut t, plain.quality().value().data[0])
+    add(mut t, plain.mirrorBias().value().data[0])
+    add(mut t, plain.blurQuality())
+    add(mut t, plain.stepExponent())
+    flag(mut t, plain.binaryRefine())
+    flag(mut t, plain.camera() == ssrCam)
+    whole(mut t, plain.getRenderTarget().textures().len().to_u32())
+    flag(mut t, tsl.textureOf(plain.getTextureNode()) == plain.getRenderTarget().texture())
+    flag(mut t, plain.getHitDistanceNode() == tsl.NONE)
+    plain.setReflectNonMetals(true)
+    plain.setBinaryRefine(true)
+    plain.setStepExponent(3.0)
+    plain.setBlurQuality(1.0)
+    plain.setResolutionScale(0.5)
+    flag(mut t, plain.reflectNonMetals())
+    flag(mut t, plain.binaryRefine())
+    add(mut t, plain.stepExponent())
+    add(mut t, plain.blurQuality())
+    add(mut t, plain.resolutionScale())
+    plain.maxDistance().setValue(2.0)
+    add(mut t, plain.maxDistance().value().data[0])
+    plain.setSize(64, 48)
+    whole(mut t, plain.getRenderTarget().width())
+    whole(mut t, plain.getRenderTarget().height())
+    plain.dispose()
+    // The camera that the options leave out comes from the pass of the color node.
+    let scene = three.Scene.new()
+    let passCam = three.PerspectiveCamera.new(50.0, 1.0, 0.5, 20.0)
+    let pass = three.PassNode.new("SSR", scene, passCam)
+    let inferred = three.SSRNode.new(pass.getTextureNode(), map2, map2, three.SSRNodeOptions {})
+    flag(mut t, inferred.camera() == passCam)
+    inferred.dispose()
+    pass.dispose()
+    // The stochastic node has the second output.
+    let wide = three.SSRNode.new(map2, map2, map2, three.SSRNodeOptions { stochastic: true, camera: .Some(ssrCam), roughnessNode: rough })
+    flag(mut t, wide.stochastic())
+    whole(mut t, wide.getRenderTarget().textures().len().to_u32())
+    flag(mut t, wide.getHitDistanceNode() != tsl.NONE)
+    flag(mut t, tsl.textureOf(wide.getHitDistanceNode()) == wide.getRenderTarget().textures()[1])
+    flag(mut t, tsl.textureOf(wide.getTextureNode()) == wide.getRenderTarget().texture())
+    wide.dispose()
+    // The mirror path with a roughness samples the blurred target.
+    let soft = three.SSRNode.new(map2, map2, map2, three.SSRNodeOptions { camera: .Some(ssrCam), roughnessNode: rough })
+    flag(mut t, tsl.textureOf(soft.getTextureNode()) != soft.getRenderTarget().texture())
+    soft.setSize(64, 48)
+    let blurred = tsl.textureOf(soft.getTextureNode())
+    whole(mut t, blurred.image().width())
+    whole(mut t, blurred.image().height())
+    flag(mut t, tsl.textureOf(soft.getBlurredTextureNode(rough)) == tsl.textureOf(soft.getTextureNode()))
+    soft.dispose()
+    finishTrace(t, mut out)
+}
+// FNV-1a of the bytes of a string, 32 bits.
+@overflow(wrap) priv fn hashText(text: str) -> u32 {
+    let h: u32 = 2166136261u32
+    for i: u64 in 0..text.len() { h = (h ^ std.text.byte(text, i).to_u32()) * 16777619u32 }
+    h
+}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, kind: u32, frames: u32 = 0
+    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], blooms: Vec<three.BloomNode> = []
+    reprojected: Vec<three.ReprojectedBeautyNode> = [], smaa: Vec<three.SMAANode> = [], traa: Vec<three.TRAANode> = [], ssr: Vec<three.SSRNode> = [], smaaTarget: Option<three.RenderTarget> = .None }
+
+// The high pass of the custom funtion of kind 0.
+priv fn highPassTest(input: tsl.Node, threshold: tsl.Node, smoothWidth: tsl.Node) -> tsl.Node {
+    input.mul(threshold).add(smoothWidth)
+}
+
+fn openPicture(kind: u32) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(128.0, 96.0)
+    renderer.setClearColor(0x204060, 1.0)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 128.0/96.0, 0.5, 20.0)
+    camera.position.set(0.0, 0.6, 5.0)
+    camera.lookAt(0.0, 0.0, 0.0)
+    let sun = three.DirectionalLight.new(0xffffff, 6.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    scene.add(sun)
+    scene.add(three.AmbientLight.new(0x8090a0, 0.8))
+    let boxes: Vec<three.Object3D> = []
+    let colors = [0xff8040u32, 0x40a0ff, 0x60ff60, 0xffffff]
+    for i: u64 in 0..4 {
+        let node = three.Mesh.new(if i % 2 == 0 { three.BoxGeometry.new(1.2, 1.2, 1.2) } else { three.SphereGeometry.new(0.7, 24, 16) }, three.MeshStandardMaterial.new(.{ color: colors[i], roughness: 0.5 }))
+        node.position.set(i.to_f64()*1.2-1.8, (i % 2).to_f64()*0.8-0.4, i.to_f64()*-0.9)
+        scene.add(node)
+        boxes.push(node)
+    }
+    let a = App { renderer, scene, camera, boxes, kind }
+    compose(mut a)
+    a
+}
+fn compose(mut a: App) {
+    let kind = a.kind
+    if kind == 0 {
+        let pass = tsl.pass(a.scene, a.camera)
+        a.passes.push(pass)
+        let color = pass.getTextureNode()
+        let glow = tsl.bloom(color, 0.9, 0.4, 0.2)
+        glow.setHighPassFn(highPassTest)
+        a.blooms.push(glow)
+        a.pipeline = three.RenderPipeline.new(a.renderer, color.add(glow))
+        return
+    }
+    if kind == 1 {
+        let prePass = tsl.pass(a.scene, a.camera)
+        prePass.setMRT(tsl.mrt(.{ output: tsl.output, normal: tsl.normalView, velocity: tsl.vec3(tsl.velocity(), tsl.velocityViewZ()) }))
+        let beautyPass = tsl.pass(a.scene, a.camera)
+        a.passes.push(prePass)
+        a.passes.push(beautyPass)
+        let beauty = tsl.reprojectedBeauty(beautyPass, prePass)
+        a.reprojected.push(beauty)
+        let out = beautyPass.getTextureNode("output").mul(0.0).add(beauty)
+        a.pipeline = three.RenderPipeline.new(a.renderer, out)
+        return
+    }
+    if kind == 2 {
+        let target = three.RenderTarget.new(128, 96, .{ type: three.HalfFloatType })
+        a.smaaTarget = target
+        let effect = tsl.smaa(tsl.texture(target.texture))
+        effect.setSize(128, 96)
+        a.smaa.push(effect)
+        a.pipeline = three.RenderPipeline.new(a.renderer, effect.getTextureNode())
+        return
+    }
+    if kind == 3 {
+        let prePass = tsl.pass(a.scene, a.camera)
+        prePass.setMRT(tsl.mrt(.{ output: tsl.output, normal: tsl.normalView, velocity: tsl.vec3(tsl.velocity(), tsl.velocityViewZ()) }))
+        let beautyPass = tsl.pass(a.scene, a.camera)
+        a.passes.push(prePass)
+        a.passes.push(beautyPass)
+        let effect = tsl.traa(beautyPass.getTextureNode(), prePass.getTextureNode("depth"), prePass.getTextureNode("velocity"), a.camera)
+        a.traa.push(effect)
+        a.pipeline = three.RenderPipeline.new(a.renderer, effect)
+        return
+    }
+    if kind == 4 || kind == 5 || kind == 6 {
+        let pass = tsl.pass(a.scene, a.camera)
+        pass.setMRT(tsl.mrt(.{ output: tsl.output, normal: tsl.normalView }))
+        a.passes.push(pass)
+        let beauty = pass.getTextureNode("output")
+        let effect = if kind == 4 {
+            tsl.ssr(beauty, pass.getTextureNode("depth"), pass.getTextureNode("normal"), three.SSRNodeOptions { roughnessNode: tsl.float(0.35), metalnessNode: tsl.float(0.0) })
+        } else if kind == 5 {
+            tsl.ssr(beauty, pass.getTextureNode("depth"), pass.getTextureNode("normal"), three.SSRNodeOptions { stochastic: true, roughnessNode: tsl.float(0.35), camera: .Some(a.camera) })
+        } else {
+            tsl.ssr(beauty, pass.getTextureNode("depth"), pass.getTextureNode("normal"), three.SSRNodeOptions { stochastic: true, camera: .Some(a.camera) })
+        }
+        a.ssr.push(effect)
+        let out = if kind == 6 {
+            let hit = effect.getHitDistanceNode()
+            tsl.vec4(hit.r(), tsl.float(0.0f64), tsl.float(0.0f64), tsl.float(1.0f64))
+        } else {
+            let reflection = effect.getTextureNode()
+            tsl.vec4(beauty.rgb().mul(reflection.a().oneMinus()).add(reflection.rgb()), tsl.float(1.0f64))
+        }
+        a.pipeline = three.RenderPipeline.new(a.renderer, out)
+        return
+    }
+}
+pub fn step(mut a: App) {
+    a.frames += 1
+    let t = a.frames.to_f64()
+    for i: u64 in 0..a.boxes.len() { a.boxes[i].rotation.set(0.2*t, 0.4*i.to_f64(), 0.0) }
+    if a.kind == 1 || a.kind == 3 {
+        // The velocity of the pre-pass needs motion.
+        a.camera.position.set(0.15*(t-1.0), 0.6, 5.0-0.05*(t-1.0))
+        a.camera.lookAt(0.0, 0.0, 0.0)
+    }
+    if a.smaaTarget is .Some(target) {
+        a.renderer.setRenderTarget(target)
+        a.renderer.render(a.scene, a.camera)
+        a.renderer.setRenderTarget(null)
+    }
+    if a.ssr.len() > 0 {
+        let effect = a.ssr[0]
+        if a.kind == 4 {
+            // The compile-time members rebuild the trace and the blur: reflect the dielectrics after the first frame.
+            if a.frames == 2 { effect.setReflectNonMetals(true) }
+            if a.frames == 3 { effect.setBinaryRefine(true); effect.setBlurQuality(1.0) }
+        } else if a.kind == 5 {
+            if a.frames == 2 { effect.setStepExponent(3.0) }
+            if a.frames == 3 { effect.mirrorBias().setValue(0.5); effect.intensity().setValue(1.5) }
+        }
+    }
+    if a.pipeline is .Some(pipeline) { pipeline.render(mut a.renderer) }
+    else { a.renderer.render(a.scene, a.camera) }
+}
+@export("make")
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
+@export("step")
+pub fn stepApp(app: u64, mut out: [u32]) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } } }
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        if a.pipeline is .Some(pipeline) { pipeline.dispose() }
+        for pass in a.passes { pass.dispose() }
+        for b in a.blooms { b.dispose() }
+        for r in a.reprojected { r.dispose() }
+        for s in a.smaa { s.dispose() }
+        for tr in a.traa { tr.dispose() }
+        for effect in a.ssr { effect.dispose() }
+        if a.smaaTarget is .Some(target) { target.dispose() }
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
+}
+// BloomNode.setSize after the first picture: the width and height of the first mip, packed.
+@export("sizeProbe")
+pub fn sizeProbe(app: u64, width: u32, height: u32, scale: f64) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        let glow = a.blooms[0]
+        let _ = glow.setResolutionScale(scale)
+        glow.setSize(width, height)
+        let picture = tsl.textureOf(glow.getTextureNode())
+        picture.image().width()*65536u32 + picture.image().height()
+    } }
+}
