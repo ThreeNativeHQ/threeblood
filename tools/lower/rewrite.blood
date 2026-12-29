@@ -705,6 +705,17 @@ fn Work.swap(w: Work, from: u64, to: u64, mark: str, by: str) -> Vec<Piece> {
     [piece(from, to)]
 }
 
+// xyzw, rgba and stpq: the properties of a node that r188 sets with this.x.assign(value).
+fn isSwizzle(name: str) -> bool {
+    if name.len == 0 || name.len > 4 { return false }
+    for i: u64 in 0..name.len {
+        let c = name.byte(i)
+        let ok = c == 120 || c == 121 || c == 122 || c == 119 || c == 114 || c == 103 || c == 98 || c == 97 || c == 115 || c == 116 || c == 112 || c == 113
+        if !ok { return false }
+    }
+    true
+}
+
 fn Work.assign(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, place: blood.SurfaceExprId, value: blood.SurfaceExprId) -> Out {
     let from = lo(t, id)
     let to = hi(t, id)
@@ -727,6 +738,15 @@ fn Work.assign(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, place: bl
                     let ty = if f.params.len() > 1 { f.params[1].ty.clone() } else { "" }
                     let v = w.value(t, right, ty)
                     return w.store(o, ".$setter(", if compound { ".$name() $sign " } else { "" }, v, Vec.new(), simple(t, right))
+                }
+                // velocity.x = value of r188 sets the swizzle: velocity.x.assign(value).
+                if o.ty == "tsl.Node" && isSwizzle(name) {
+                    if w.table.method(o.ty, name) is .Some(m) {
+                        if m.params.len() == 1 {
+                            let v = w.value(t, right, "tsl.Node")
+                            return w.store(o, ".$name().assign(", if compound { ".$name() $sign " } else { "" }, v, Vec.new(), simple(t, right))
+                        }
+                    }
                 }
                 if w.table.has(o.ty, name) {
                     w.fail(lo(t, place), "`$name` is read-only, as in r188. Change it with a method, for example `$name.copy(value)`.")
