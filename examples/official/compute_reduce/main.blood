@@ -1,0 +1,215 @@
+// r188 examples/webgpu_compute_reduce.html
+namespace compute_reduce
+pub fn root() {}
+
+// REDUCE 4
+// b0nes164 inspired implementation with vec4
+fn createReduce4Fn(size: u32, inputBuffer: tsl.Node, intermediateBuffer: tsl.Node, workgroupSize: u32, workPerThread: u32) -> tsl.Node {
+    let partitionSize = workgroupSize * workPerThread * 4
+    let vecSize = (size + 3) / 4
+    let numWorkgroups = (size + partitionSize - 1) / partitionSize
+    let numInvocations = numWorkgroups * workgroupSize
+    tsl.Fn({ _ =>
+        let perSubgroupReductionArray = tsl.workgroupArray("uint", workgroupSize / 4)
+        let subgroupMetaRank = tsl.invocationLocalIndex.div(tsl.subgroupSize)
+        let subgroupOffset = subgroupMetaRank.mul(tsl.subgroupSize).mul(workPerThread).toVar()
+        subgroupOffset.addAssign(tsl.invocationSubgroupIndex)
+        let workgroupOffset = tsl.workgroupId.x.mul(tsl.uint(workgroupSize).mul(workPerThread))
+        let startThread = subgroupOffset.add(workgroupOffset).toVar()
+        let subgroupReduction = tsl.uint(0).toVar()
+
+        // Each thread accumulates values across workPerThread subgroups.
+        tsl.Loop(tsl.uint(workPerThread)) { _ =>
+            let val = tsl.select(startThread.lessThan(tsl.uint(vecSize)), inputBuffer.element(startThread), tsl.uvec4(0))
+            subgroupReduction.addAssign(tsl.dot(val, tsl.uvec4(1)))
+            startThread.addAssign(tsl.subgroupSize)
+        }
+        subgroupReduction.assign(tsl.subgroupAdd(subgroupReduction))
+        tsl.If(tsl.invocationSubgroupIndex.equal(0)) { =>
+            perSubgroupReductionArray.element(subgroupMetaRank).assign(subgroupReduction)
+        }
+        tsl.workgroupBarrier()
+
+        // WORKGROUP LEVEL REDUCE
+        let subgroupSizeLog = tsl.countTrailingZeros(tsl.subgroupSize).toVar("subgroupSizeLog")
+        let spineSize = tsl.uint(workgroupSize).shiftRight(subgroupSizeLog)
+        let spineSizeLog = tsl.countTrailingZeros(spineSize).toVar("spineSizeLog")
+        let squaredSubgroupLog = spineSizeLog.add(subgroupSizeLog).sub(1).toVar()
+        squaredSubgroupLog.divAssign(subgroupSizeLog)
+        squaredSubgroupLog.mulAssign(subgroupSizeLog)
+        let alignedSize = tsl.uint(1).shiftLeft(squaredSubgroupLog).toVar("alignedSize")
+        let offset = tsl.uint(0).toVar()
+        let j = tsl.subgroupSize.toVar()
+        tsl.Loop(j.lessThanEqual(alignedSize)) { _ =>
+            let subgroupIndex = tsl.invocationLocalIndex.add(1).shiftLeft(offset).sub(1)
+            let isValidSubgroupIndex = subgroupIndex.lessThan(spineSize).toVar("isValidSubgroupIndex")
+            let t = tsl.subgroupAdd(tsl.select(isValidSubgroupIndex, perSubgroupReductionArray.element(subgroupIndex), 0)).toVar("t")
+            tsl.If(isValidSubgroupIndex) { =>
+                perSubgroupReductionArray.element(subgroupIndex).assign(t)
+            }
+            tsl.workgroupBarrier()
+            offset.addAssign(subgroupSizeLog)
+            j.assign(j.shiftLeft(subgroupSizeLog))
+        }
+        let _ = tsl.If(tsl.invocationLocalIndex.equal(0)) { =>
+            let reducedWorkgroupSum = perSubgroupReductionArray.element(spineSize.sub(1))
+            intermediateBuffer.element(tsl.workgroupId.x).assign(reducedWorkgroupSum)
+        }
+    }).call().compute(numInvocations, [workgroupSize]).setName("Reduction / Vectorized Subgroup")
+}
+
+fn createReduce3Fn(inputBuffer: tsl.Node, intermediateBuffer: tsl.Node) -> tsl.Node {
+    tsl.Fn({ _ =>
+        let total = tsl.uint(0).toVar("total")
+        let sums = tsl.workgroupArray("uint", 32)
+        tsl.Loop(4u64) { i =>
+            total.addAssign(inputBuffer.element(tsl.invocationLocalIndex.add(i.mul(32))))
+        }
+        sums.element(tsl.invocationLocalIndex).assign(total)
+        tsl.workgroupBarrier()
+        let step: u32 = 16
+        while step > 0 {
+            tsl.If(tsl.invocationLocalIndex.lessThan(step)) { =>
+                sums.element(tsl.invocationLocalIndex).addAssign(sums.element(tsl.invocationLocalIndex.add(step)))
+            }
+            tsl.workgroupBarrier()
+            step /= 2
+        }
+        let _ = tsl.If(tsl.invocationLocalIndex.equal(0)) { =>
+            intermediateBuffer.element(tsl.workgroupId.x).assign(sums.element(0))
+        }
+    }).call().compute(32u32, [32u32]).setName("Reduction / Reduce Workgroup Sums")
+}
+
+fn init(leftSideDisplay: bool, width: f64, height: f64, mut renderer: three.WebGPURenderer) -> Display {
+    let size: u32 = 262144
+    let gridDim = std.f64.sqrt(size.to_f64())
+    let maxWorkgroupSize: u32 = 64
+    let gridElementWidth = tsl.uniform(gridDim)
+    let gridElementHeight = tsl.uniform(gridDim)
+    let highlight = tsl.uniform(0)
+    let numThreadsDispatched = tsl.uniform(size / 2)
+    let aspect = (width / 2) / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect, 1, -1, 0, 2)
+    camera.position.z = 1
+    let scene = three.Scene.new()
+    let array = Vec.filled<u32>(size.to_u64(), 1u32)
+    let inputStorage = tsl.instancedArray(array, "uint").setPBO(true)
+    let inputVec4BufferAttribute = three.StorageInstancedBufferAttribute.new(array, 4)
+    let inputVectorizedStorage = tsl.storage(inputVec4BufferAttribute, "uvec4").setPBO(true)
+    let workPerThread: u32 = 4
+    let numRows = workPerThread * 32
+    let workgroupSumsArray = Vec.filled<u32>(numRows.to_u64(), 0u32)
+    let workgroupSumsStorage = tsl.instancedArray(workgroupSumsArray, "uint").setPBO(true)
+    let computeResetBuffer = tsl.Fn({ _ =>
+        inputStorage.element(tsl.instanceIndex).assign(1)
+    }).call().compute(size).setName("Reduction / Reset Buffer")
+    let computeResetWorkgroupSums = tsl.Fn({ _ =>
+        workgroupSumsStorage.element(tsl.instanceIndex).assign(0)
+    }).call().compute(256u32).setName("Reduction / Reset Workgroup Sums")
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width / 2, height)
+    renderer.compute(computeResetBuffer)
+
+    let calls: Vec<tsl.Node> = []
+    if leftSideDisplay {
+        let computeReduce0Fn = tsl.Fn({ _ =>
+            inputStorage.element(tsl.instanceIndex).addAssign(inputStorage.element(tsl.instanceIndex.add(numThreadsDispatched)))
+        }).call()
+        let i = size / 2
+        while i >= 1 {
+            calls.push(computeReduce0Fn.compute(i, [maxWorkgroupSize]).setName("Reduction / Pairwise"))
+            i /= 2
+        }
+    } else {
+        calls.push(createReduce4Fn(size, inputVectorizedStorage, workgroupSumsStorage, maxWorkgroupSize, workPerThread))
+        calls.push(createReduce3Fn(workgroupSumsStorage, inputStorage))
+    }
+
+    let material = three.MeshBasicNodeMaterial.new(.{ color: 0x00ff00 })
+    material.colorNode = tsl.Fn({ _ =>
+        let colorChanger = tsl.uint(0).toVar()
+        if leftSideDisplay {
+            // Input Log2
+            let newUV = tsl.uv().mul(tsl.vec2(std.f64.log2(size.to_f64())), 1)
+            let _ = colorChanger.assign(inputStorage.element(tsl.uint(1).shiftLeft(newUV.x)))
+        } else {
+            // Input Element 0
+            let _ = colorChanger.assign(tsl.clamp(inputStorage.element(0), 0, size / 2))
+        }
+        let subtracter = tsl.float(colorChanger).div(gridElementWidth.mul(gridElementHeight))
+        let color = tsl.vec3(subtracter.oneMinus()).toVar()
+        tsl.If(highlight.equal(1)) { =>
+            tsl.If(inputStorage.element(0).equal(size)) { =>
+                color.assign(tsl.vec3(0.0, subtracter.oneMinus(), 0.0))
+            }.Else { =>
+                color.assign(tsl.vec3(subtracter.oneMinus(), 0.0, 0.0))
+            }
+        }
+        color
+    }).call()
+    material.needsUpdate = true
+    let plane = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(plane)
+    scene.background = if leftSideDisplay { three.Color.new(0x313131) } else { three.Color.new(0x212121) }
+    Display { camera, scene, calls, computeResetBuffer, computeResetWorkgroupSums, highlight, numThreadsDispatched }
+}
+
+struct Display {
+    camera: three.Object3D, scene: three.Object3D
+    calls: Vec<tsl.Node>, computeResetBuffer: tsl.Node, computeResetWorkgroupSums: tsl.Node
+    highlight: tsl.Node, numThreadsDispatched: tsl.Node
+}
+
+fn stepAnimation(mut display: Display, mut renderer: three.WebGPURenderer, state: u32) {
+    if state == 2 {
+        renderer.compute(display.computeResetBuffer)
+        renderer.compute(display.computeResetWorkgroupSums)
+    } else if state == 0 {
+        let m: u32 = 262144 / 2
+        for call in display.calls {
+            display.numThreadsDispatched.value = m
+            renderer.compute(call)
+            m /= 2
+        }
+    }
+    renderer.render(display.scene, display.camera)
+    display.highlight.value = if state == 0 { 1.0f64 } else { 0.0f64 }
+}
+
+
+pub struct App { left: Display, right: Display, leftRenderer: three.WebGPURenderer, renderer: three.WebGPURenderer, last: f64, state: u32 }
+
+pub fn start(width: f64, height: f64) -> App {
+    let leftRenderer = three.WebGPURenderer.new(.{ antialias: false })
+    let left = init(true, width, height, mut leftRenderer)
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    let right = init(false, width, height, mut renderer)
+    App { left, right, leftRenderer, renderer, last: three.time(), state: 0 }
+}
+
+fn resizeDisplay(mut display: Display, mut renderer: three.WebGPURenderer, width: f64, height: f64) {
+    renderer.setSize(width / 2, height)
+    let aspect = (width / 2) / height
+    let frustumHeight = display.camera.top - display.camera.bottom
+    display.camera.left = -frustumHeight * aspect / 2
+    display.camera.right = frustumHeight * aspect / 2
+    display.camera.updateProjectionMatrix()
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    resizeDisplay(mut app.left, mut app.leftRenderer, width, height)
+    resizeDisplay(mut app.right, mut app.renderer, width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let now = three.time()
+    if now - app.last >= 1000 {
+        stepAnimation(mut app.left, mut app.leftRenderer, app.state)
+        stepAnimation(mut app.right, mut app.renderer, app.state)
+        app.state = (app.state + 1) % 3
+        app.last = now
+    }
+    app.leftRenderer.render(app.left.scene, app.left.camera)
+    app.renderer.render(app.right.scene, app.right.camera)
+}
