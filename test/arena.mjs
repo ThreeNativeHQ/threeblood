@@ -456,7 +456,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
       }
       window.measureFrames = ({ frozen, warm, count }) => new Promise((resolve, reject) => {
         const samples = []
-        let prev = null, seen = 0
+        let prev = null, first = null, seen = 0
         if (window.errors.length) return reject(Error(window.errors[0]))
         const frame = ts => {
           try {
@@ -466,7 +466,9 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
               seen++
             }
             prev = ts
-            window.tickFn(frozen)
+            // The fight goes on in real time: a frozen clock would let the shadow cache skip the animated enemies.
+            if (first === null) first = ts
+            window.tickFn(frozen + ts - first)
             if (samples.length >= count) return resolve(samples)
             raf(frame)
           } catch (error) { reject(error) }
@@ -480,7 +482,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
       return { p50: pick(0.5), p95: pick(0.95), min: sorted[0], max: sorted[sorted.length - 1] }
     }
 
-    // Blood: step to the middle of the fight, freeze the clock, measure the presented frames.
+    // Blood: step to the middle of the fight, then measure the presented frames while it goes on.
     let context = await chrome.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
     let page = await context.newPage()
     await page.addInitScript(benchHook, [STEP])
@@ -504,7 +506,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
     if (errors.length) throw new Error('bench Blood page: ' + errors[0])
     await context.close()
 
-    // r188: the same poses, the same uncapped rAF loop around renderer.render.
+    // r188: the same start poses and animation time, the same uncapped rAF loop around renderer.render.
     context = await chrome.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
     page = await context.newPage()
     const pageErrors = []
@@ -525,8 +527,9 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
             if (seen >= warm) samples.push(ts - prev)
             seen++
           }
+          const step = prev === null ? 0 : (ts - prev) / 1000
           prev = ts
-          window.renderOnce()
+          window.renderOnce(step)
           if (samples.length >= count) return resolve(samples)
           raf(frame)
         } catch (error) { reject(error) }

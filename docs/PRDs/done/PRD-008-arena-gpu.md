@@ -10,7 +10,7 @@
 
 Should the arena animate each vertex once per frame and reuse its position for shadows and color? In [court.wgsl](https://github.com/ThreeNativeHQ/threeblood/blob/b8b8770/host/web/arena/court.wgsl), both `castRig` and `knight` call `skin`. The [host](https://github.com/ThreeNativeHQ/threeblood/blob/b8b8770/host/web/arena/main.js) already draws all nine actors in one indexed draw per pass. A compute pass could save arithmetic but add more memory traffic than it saves. The [box benchmark](PRD-003-renderer.md#instanced-boxes) exercises neither bones nor shadows.
 
-This experiment uses the working [004](../PRD-004-content.md) arena fixture. It can run before 004 closes and adds no release requirement. Retain the current renderer if the benefit is unclear.
+This experiment uses the working [004](PRD-004-content.md) arena fixture. It can run before 004 closes and adds no release requirement. Retain the current renderer if the benefit is unclear.
 
 ## Solution
 
