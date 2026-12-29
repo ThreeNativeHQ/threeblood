@@ -42,6 +42,7 @@ priv struct MeshletData {
     capacity: u32 = 0
     needed: u32 = 0
     impostors: Map<u32, ImpostorAtlas> = Map.new<u32, ImpostorAtlas>()
+    masks: Map<u64, Material> = Map.new<u64, Material>()
     card: Option<BufferGeometry> = .None
     hzb: MeshletDepth = MeshletDepth {}
     previousCount: u64 = 0
@@ -813,11 +814,11 @@ fn main(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane:
         let next = row.info.z + 4 + i*3;
         if (radius < view.limits.z || bitcast<f32>(pool[next+2])*factor <= view.limits.x) { level = next; }
     }
-    let batch = row.info.w;
+    let batch = row.info.w & 0xffffffu;
     let fine = pool[level+1];
     var count = fine;
-    var coverage = 0u;
-    if (links == 0u && view.count.y != 0u && level < row.info.z+19 && radius >= max(view.limits.z,bitcast<f32>(view.count.z))) {
+    var coverage = row.info.w >> 24u;
+    if (coverage == 0u && links == 0u && view.count.y != 0u && level < row.info.z+19 && radius >= max(view.limits.z,bitcast<f32>(view.count.z))) {
         let next = bitcast<f32>(pool[level+5])*factor;
         let gap = next-bitcast<f32>(pool[level+2])*factor;
         let band = max(1e-6,min(view.limits.x*bitcast<f32>(view.count.y),gap*0.5));
@@ -869,7 +870,8 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             let i = (item.index & 1023).to_u64()
             if get32(page+STATE+i*4) & MESH == 0 { continue }
             let material = std.web.load<Material>(page+MATERIAL+i*8)
-            if d.impostors.len() != 0 && meshletCard(mut d, mut c, mut f, k, camPos, lodScale, state & V_ORTHO != 0, clip) { continue }
+            let coverage = if d.impostors.len() != 0 { meshletCard(mut d, mut c, mut f, k, camPos, lodScale, state & V_ORTHO != 0, clip) } else { 0u32 }
+            if coverage == 64 { continue }
             let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
             if item.batch != lastBatch || material != lastMaterial || geometry.id != d.geoms[gi].id {
                 if !meshletMaterial(material) { continue }
@@ -899,9 +901,9 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             }
             let m = std.web.load<M16>(page+WORLD+i*128).e
             for v in m { d.rows.push(v.to_f32().to_bits()) }
-            d.rows.push(if d.params.debug { (d.rows.len()/20).to_u32()-firstRow } else { item.info[0] }); d.rows.push(g.vertexBase); d.rows.push(g.table); d.rows.push(d.args.len().to_u32()-5)
+            d.rows.push(if d.params.debug { (d.rows.len()/20).to_u32()-firstRow } else { item.info[0] }); d.rows.push(g.vertexBase); d.rows.push(g.table); d.rows.push((d.args.len().to_u32()-5) | (coverage << 24))
             d.needed += capacity
-            f.items[k].layers = 0
+            if coverage == 0 { f.items[k].layers = 0 }
         }
         d.view.push((d.rows.len()/20).to_u32()); d.view.push(std.f64.max(0.0, d.params.lodTransition).to_f32().to_bits()); d.view.push(d.params.transitionScreenRadius.to_f32().to_bits()); d.view.push(0)
         for v in clip.elements { d.view.push(v.to_f32().to_bits()) }

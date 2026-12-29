@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -88,6 +88,7 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     if (kind === 8) assert.ok(mine[1] <= 384)
     if (kind === 15) assert.ok(mine[2] > 0, "both levels crossfade")
     if (kind === 16) assert.equal(mine[2], 0)
+    if (kind === 17) assert.ok(mine[2] === 1 && mine[3] === 2)
     if (kind === 5) assert.equal(mine[0], 1, "only the wall remains visible")
     assert.ok(share >= 0.999, `the picture matches ${share}`)
     if (!process.env.WEB) {
@@ -197,6 +198,8 @@ async function compare({ FRAMES, kind, speed }) {
   if (kind === 9) GPURenderPassEncoder.prototype.drawIndirect = function (...args) { draws++; return indirect.apply(this, args) }
   const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
   const app = e.make(kind)
+  const fadeCard = kind === 17
+  if (fadeCard) kind = 6
   const dag = kind >= 12 && kind <= 14
   if (dag) kind -= 11
   let ours = null
@@ -248,7 +251,7 @@ async function compare({ FRAMES, kind, speed }) {
     if (heavy) mesh.position.set((i % 40 - 19.5) * 1.3, (Math.floor(i / 40) - 12) * 1.3, 0)
     mesh.rotation.set(0.3, i * 0.31, 0.2)
     if (kind >= 7 && kind !== 10) mesh.position.set(0, 0, 0)
-    if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, 14]))
+    if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, fadeCard ? 11.5 : 14]))
     if (kind === 10) mesh.position.set(i * 2 - 1, 0, 0)
     if (kind === 5) mesh.position.set(0, 0, -4)
     scene.add(mesh)
@@ -272,6 +275,7 @@ async function compare({ FRAMES, kind, speed }) {
     scene.add(new THREE.Mesh(new THREE.PlaneGeometry(7, 7), material))
     pipeline.occlusionCulling = true
   }
+  if (fadeCard) { pipeline.lodTransition = 0.5; pipeline.impostorTransition = 1 }
   if (kind === 16) pipeline.transitionScreenRadius = 16
   if (kind === 15 || kind === 16) { pipeline.lodThreshold = 0.018; pipeline.lodTransition = 0.5 }
   if (kind === 10) pipeline.debug = true
