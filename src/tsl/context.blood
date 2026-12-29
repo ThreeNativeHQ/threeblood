@@ -9,6 +9,9 @@ pub struct ContextValue {
     overrideNodes: Vec<(Node, Node)> = []
     // The place of shadowLight in the light list of the render.
     place: Node = NONE
+    // r188 DirectRenderPipeline getOutput: the node that every material's output goes through. It reads tsl.output as the
+    // color of the material.
+    output: Node = NONE
 }
 struct ContextData { node: Node, outer: Node = NONE, inner: Node = NONE, value: ContextValue }
 
@@ -34,6 +37,7 @@ priv fn ContextValue.under(outer: ContextValue, inner: ContextValue) -> ContextV
         v.overrideNodes = [p for p in v.overrideNodes if p.0 != pair.0]
         v.overrideNodes.push(pair)
     }
+    if inner.output != NONE { v.output = inner.output }
     v
 }
 // The context of two holders, for example a renderer and a pass. Equal arguments give one node.
@@ -53,8 +57,12 @@ pub fn context(node: Node = NONE, value: ContextValue = ContextValue {}) -> Node
     if contextOf(node) is .Some(inner) { return contextNode(value.under(inner)) }
     let out = node
     for pair in value.overrideNodes { if pair.1 != NONE { out = edit { g => Node.at(g.replaced(out.index(), pair.0.index(), pair.1.index(), mut Map.new<u32, u32>())) } } }
+    // A context node keeps the other values, such as the output node of DirectRenderPipeline.
+    if value.output != NONE { return contextNode(contextValue(out).under(value)) }
     out
 }
+// r188 DirectRenderPipeline: the node that every material's output goes through, around `node`.
+pub fn outputContext(outputNode: Node, node: Node = NONE) -> Node { context(node, ContextValue { output: outputNode }) }
 // scene.fogNode is a value in the context of the scene. No other node equals this place.
 const FOG_PLACE: u64 = 0xffffffffffffffff
 fn fogContext(node: Node) -> Node { context(NONE, ContextValue { overrideNodes: [(standIn(FOG_PLACE), node)] }) }
@@ -155,4 +163,26 @@ fn placeContexts(lights: Vec<three.Object3D>) {
         for i: u64 in 0..lights.len() { if lights[i] == pair.1 { place = i.to_f64() } }
         pair.0.setValue(place)
     }
+}
+
+// A default coordinate has its own identity, so an explicit texture(map, uv()) stays intact.
+fn defaultCoordinate(channel: u32) -> Node {
+    match channel {
+        0 => scene.kept(3, default0)
+        1 => scene.kept(4, default1)
+        2 => scene.kept(5, default2)
+        _ => scene.kept(6, default3)
+    }
+}
+priv fn default0() -> Node { uv() }
+priv fn default1() -> Node { uv(1) }
+priv fn default2() -> Node { uv(2) }
+priv fn default3() -> Node { uv(3) }
+pub fn replaceDefaultUV(callback: Node, node: Node = NONE) -> Node {
+    let pairs: Vec<(Node, Node)> = []
+    for channel: u32 in 0..4 { pairs.push((defaultCoordinate(channel), callback)) }
+    context(node, ContextValue { overrideNodes: pairs })
+}
+pub fn replaceDefaultUVWith(callback: Node -> Node from { callback }, node: Node = NONE) -> Node {
+    replaceDefaultUV(callback(node), node)
 }

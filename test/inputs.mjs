@@ -10,7 +10,7 @@ import { browser } from './reference/browser.mjs'
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
   'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
-  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets']
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap', 'color spaces, bicubic, modelRadius', 'uniform groups', 'builtin, mx_frame, replaceDefaultUV, lodTransitionState, lodTransition, lodDither']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -97,6 +97,12 @@ async function compare([kind, FRAMES]) {
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
   e.__wasm_call_ctors()
   const errors = [], out = e.blood_alloc(4096, 16)
+  const flags = ['clearcoat', 'sheen', 'iridescence', 'anisotropy', 'transmission', 'dispersion', 'retroreflection', 'diffuseRoughness']
+  for (let bits = 0; bits <= 256; bits++) {
+    const model = bits === 256 ? new THREE.PhysicalLightingModel() : new THREE.PhysicalLightingModel(...flags.map((_, i) => Boolean(bits & (1 << i))))
+    const expected = flags.reduce((mask, name, i) => mask | (Number(model[name]) << i), 0)
+    if (e.physicalFlags(bits) !== expected) throw Error(`PhysicalLightingModel flags differ for ${bits}`)
+  }
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice()
   device.onuncapturederror = event => errors.push(event.error.message)
@@ -205,6 +211,7 @@ async function compare([kind, FRAMES]) {
     return map
   }
   const maps = [3, 5, 7].map(picture), changing = []
+  if (kind === 16) { maps[0].generateMipmaps = true; maps[0].minFilter = THREE.LinearMipmapLinearFilter }
   scene.backgroundBlurriness = 0.3
   scene.backgroundIntensity = 0.8
   scene.backgroundRotation.set(0.3, 0.9, 0.2)
@@ -282,6 +289,61 @@ async function compare([kind, FRAMES]) {
     () => T.cubeTextureBase(cube, T.normalWorld).xyz.mul(0.5).add(T.uniformCubeTexture(cube).xyz.mul(0.5))
   ]
   const contextual = (at, i) => {
+    if (kind === 15) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const tex = T.texture(maps[i % 3], T.uv())
+      made.colorNode = [
+        () => T.normalMap(tex),
+        () => T.normalMap(tex, T.vec2(0.4, 0.8)),
+        () => T.normalMap(tex.xyz.mul(0.8)),
+        () => T.bumpMap(tex),
+        () => T.bumpMap(tex, T.float(0.45)),
+        () => T.bumpMap(tex, T.float(1.5), T.normalViewGeometry)
+      ][i]().mul(0.5).add(0.5)
+      return made
+    }
+    if (kind === 16) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const tex = T.texture(maps[0], T.uv())
+      made.colorNode = [
+        () => T.convertColorSpace(tex, THREE.SRGBColorSpace, THREE.LinearSRGBColorSpace),
+        () => T.colorSpaceToWorking(tex, THREE.SRGBColorSpace),
+        () => T.workingToColorSpace(tex, THREE.SRGBColorSpace),
+        () => T.textureBicubic(tex, T.float(0.15)),
+        () => T.textureBicubicLevel(tex, T.float(1.25)),
+        () => T.vec3(T.modelRadius)
+      ][i]()
+      return made
+    }
+    if (kind === 17) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const group = [T.uniformGroup('tint'), T.sharedUniformGroup('world'), T.renderGroup, T.objectGroup, T.frameGroup, T.uniformGroup('late', 2, 'object')][i]
+      made.colorNode = T.vec3(T.uniform((i + 1) / 7).setGroup(group), T.uv())
+      return made
+    }
+    if (kind === 18) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const tex = T.texture(maps[0])
+      if (i === 0) made.colorNode = T.vec3(T.builtin('0.375'), T.float(T.mx_frame()).div(8), T.uv().x)
+      if (i === 1) made.colorNode = T.replaceDefaultUV(T.uv().flipX(), tex)
+      if (i === 2) { made.colorNode = tex; made.contextNode = T.replaceDefaultUV(() => T.uv().flipY()) }
+      if (i >= 3) {
+        const mask = i === 5 ? T.lodDither() : T.lodDither(T.uv().x)
+        const color = T.vec3(T.lodTransitionState.mul(0.5).add(0.5), T.lodTransition, mask.select(1, 0))
+        made.colorNode = i === 5 ? T.overrideNode(T.lodTransitionState, T.float(-0.35), color) : color
+      }
+      return made
+    }
+    if (kind === 14) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      if (i === 5) {
+        const values = T.buffer(new Uint32Array([1, 4, 8, 10]), 'uvec4', 1)
+        made.colorNode = T.vec3(values.element(0).xyz).mul(0.1).mul(T.uv().y)
+        return made
+      }
+      made.colorNode = T.buffer(new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]), 'vec4', 2).element(i % 2).xyz.mul(T.uv().x)
+      return made
+    }
     if (kind === 13) {
       const made = new THREE.MeshStandardNodeMaterial({ color: 0xddccbb, roughness: 0.6, vertexColors: i === 3 || i === 5 })
       if (i === 1 || i === 4) made.outputNode = T.vec4(T.tangentView.mul(0.5).add(0.5), 1)
@@ -333,6 +395,13 @@ async function compare([kind, FRAMES]) {
     ball.rotation.set(0.3, 0.2 * i, 0)
     scene.add(ball)
   })
+  if (kind === 18) {
+    const lod = new THREE.LOD()
+    lod.transition = true
+    lod.addLevel(balls[3], 0)
+    lod.addLevel(balls[4], 6, 0.6)
+    scene.add(lod)
+  }
   const bones = []
   if (kind === 8 || kind === 13) for (const mesh of balls.slice(4)) {
     const position = mesh.geometry.attributes.position, index = [], weight = []

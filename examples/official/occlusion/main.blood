@@ -1,0 +1,80 @@
+// r188 examples/webgpu_occlusion.html
+namespace occlusion
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    testObject: three.Object3D, instanceUniform: tsl.Node
+    normalColor: three.Color, occludedColor: three.Color
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.01, 100)
+    camera.position.z = 7
+
+    let scene = three.Scene.new()
+
+    // lights
+
+    let ambientLight = three.AmbientLight.new(0xb0b0b0)
+
+    let light = three.DirectionalLight.new(0xFFFFFF, 1.0)
+    light.position.set(0.32, 0.39, 0.7)
+
+    scene.add(ambientLight)
+    scene.add(light)
+
+    // models
+
+    let planeGeometry = three.PlaneGeometry.new(2, 2)
+    let sphereGeometry = three.SphereGeometry.new(0.5)
+
+    let plane = three.Mesh.new(planeGeometry, three.MeshPhongNodeMaterial.new(.{ color: 0x00ff00, side: three.DoubleSide }))
+    let sphere = three.Mesh.new(sphereGeometry, three.MeshPhongNodeMaterial.new(.{ color: 0xffff00 }))
+
+    // r188 defines OcclusionNode extends THREE.Node here: a node of updateType OBJECT with a uniform that
+    // setup() returns and update() sets to the color that renderer.isOccluded(testObject) picks.
+    // Blood nodes are graph values built by tsl functions, so animate() sets the same uniform.
+    let normalColor = three.Color.new(0x0000ff)
+    let occludedColor = three.Color.new(0x00ff00)
+    let instanceUniform = tsl.uniform(three.Color.new())
+
+    plane.material.colorNode = instanceUniform
+
+    sphere.position.z = -1
+    sphere.occlusionTest = true
+
+    scene.add(plane)
+    scene.add(sphere)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 3
+    controls.maxDistance = 25
+
+    App { camera, scene, renderer, controls, testObject: sphere, instanceUniform, normalColor, occludedColor }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    // OcclusionNode.update: frame.renderer.isOccluded(this.testObject) picks the color.
+    app.instanceUniform.value = if app.renderer.isOccluded(app.testObject) { app.occludedColor } else { app.normalColor }
+
+    render(mut app)
+}
+
+priv fn render(mut app: App) {
+    app.renderer.render(app.scene, app.camera)
+}

@@ -42,15 +42,15 @@ graph LR
 | 1 | [012 GPU executor](docs/PRDs/done/PRD-012-executor.md) | done | opus | `src/gpu/`, `host/` |
 | 1 | [005 Node graph and WGSL builder](docs/PRDs/done/PRD-005-webgpu.md) | done | opus | `src/nodes/core/`, `src/nodes/builder/` |
 | 1 | [013 Math and curves](docs/PRDs/done/PRD-013-math.md) | done | leanpi | `src/math/`, `src/extras/curves/` |
-| 1 | [014 Geometry](docs/PRDs/PRD-014-geometry.md) | done | leanpi | `src/geometries/`, `src/extras/shapes/` |
+| 1 | [014 Geometry](docs/PRDs/done/PRD-014-geometry.md) | done | leanpi | `src/geometries/`, `src/extras/shapes/` |
 | 2 | [003 Renderer](docs/PRDs/done/PRD-003-renderer.md) | done | opus | `src/render/`, `host/web/gpu/` |
 | 2 | [015 Textures](docs/PRDs/done/PRD-015-textures.md) | 012 | leanpi | `src/textures/`, `host/web/assets/` |
 | 2 | [016 Animation](docs/PRDs/done/PRD-016-animation.md) | done | leanpi | `src/animation/` |
-| 2 | [017 Cameras, picking, controls](docs/PRDs/PRD-017-input.md) | 002, 012, 013 | leanpi | `src/cameras/`, `src/controls/` |
+| 2 | [017 Cameras, picking, controls](docs/PRDs/done/PRD-017-input.md) | 002, 012, 013 | leanpi | `src/cameras/`, `src/controls/` |
 | 2 | [021 TSL library and compute](docs/PRDs/PRD-021-tsl.md) | 005 | leanpi | `src/nodes/library/`, `src/nodes/compute/` |
 | 3 | [019 Lights and shadows](docs/PRDs/PRD-019-lights.md) | 003 | opus | `src/lights/` |
-| 3 | [018 Materials](docs/PRDs/PRD-018-materials.md) | 003, 015 | leanpi | `src/materials/`, `src/nodes/lighting/` |
-| 3 | [020 Targets and post effects](docs/PRDs/PRD-020-post.md) | 003, 021 | leanpi | `src/post/` |
+| 3 | [018 Materials](docs/PRDs/done/PRD-018-materials.md) | 003, 015 | leanpi | `src/materials/`, `src/nodes/lighting/` |
+| 3 | [020 Targets and post effects](docs/PRDs/done/PRD-020-post.md) | 003, 021 | leanpi | `src/post/` |
 | 3 | [023 Lines, points, helpers](docs/PRDs/done/PRD-023-helpers.md) | done | leanpi | `src/helpers/`, `src/objects/` |
 | 4 | [010 Speed gate](docs/PRDs/PRD-010-stress-gate.md) | 019 | opus | `examples/stress/` |
 | 4 | [022 Environment](docs/PRDs/done/PRD-022-environment.md) | done | leanpi | `src/environment/` |

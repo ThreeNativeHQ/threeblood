@@ -1,7 +1,7 @@
 // PRD-018: the maps, the state and the nodes of the materials, against r188 on one adapter.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
@@ -18,6 +18,30 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
+  if (!process.env.WEB) {
+    const app = join(root, 'app'), source = readFileSync('test/surfaces/main.blood', 'utf8')
+    mkdirSync(app)
+    writeFileSync(join(app, 'package.blood'), 'Package {\n    name: "pictures"\n    src: "."\n    entry: "pictures.start"\n    deps: [Dep { name: "threeblood", caps: [] }]\n    caps: []\n}\n')
+    // The window encodes its colors, so the shader decodes the values of the target first.
+    writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export(')).replace('namespace surfaces_test', 'namespace pictures') + `
+fn openWindow(kind: u32) -> App {
+    let app = openSurface(kind)
+    let shown = three.MeshBasicNodeMaterial.new()
+    shown.fragmentNode = tsl.vec4(tsl.sRGBTransferEOTF(tsl.texture(app.target.texture).rgb), 1f64)
+    app.screen = .Some(three.QuadMesh.new(shown))
+    app
+}
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openWindow(0) }
+pub fn resize(mut app: App, width: f64, height: f64) { let _ = width+height; app.renderer.setSize(96.0, 64.0) }
+pub fn animate(mut app: App, time: f64) {
+    let kind = (time/1000.0).to_u32()
+    if app.frames == 0 && kind != app.kind { app = openWindow(kind) }
+    picture(mut app)
+    if app.screen is .Some(quad) { quad.render(mut app.renderer) }
+}
+`)
+    execFileSync('tools/native/build', [app, join(root, 'native')], { stdio: 'inherit', timeout: 600000 })
+  }
   symlinkSync(resolve('host'), join(root, 'host'))
   symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
   await browser(root, async page => {
@@ -26,8 +50,27 @@ try {
     const failures = [], only = process.env.KIND?.split(',').map(Number)
     for (const [kind, name] of NAMES.entries()) {
       if (!name || only && !only.includes(kind)) continue
-      const { share, live, colors, errors, png } = await page.evaluate(compare, kind).catch(error => ({ share: 0, live: 0, colors: 9, errors: [error.message], png: ',' }))
-      console.log(`${String(kind).padStart(2)} ${name.padEnd(44)} ${(share * 100).toFixed(2)}%`)
+      const { share, live, colors, errors, png, pixels, changes } = await page.evaluate(compare, kind).catch(error => ({ share: 0, live: 0, colors: 9, errors: [error.message], png: ',' }))
+      let native = ''
+      if (!process.env.WEB && pixels) {
+        const out = join(root, 'native', 'out.png')
+        const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+          env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: '3', STRESS_OUT: out } })
+        if (run.status !== 0 || /error/i.test(run.stderr)) failures.push(`${name}: native ${run.stderr.slice(0, 1500) || run.signal}`)
+        else {
+          const same = await page.evaluate(match, [readFileSync(out).toString('base64'), pixels])
+          native = `  native ${(same * 100).toFixed(2)}%`
+          if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, `${kind}-native.png`), readFileSync(out)) }
+          if (same < 0.995) failures.push(`${name}: native ${same}`)
+        }
+      }
+      console.log(`${String(kind).padStart(2)} ${name.padEnd(44)} ${(share * 100).toFixed(2)}%${native}`)
+      if (changes) {
+        const [still, color, number] = changes
+        console.log(`   a new color uploads ${color.bytes - still.bytes} bytes, a new roughness ${number.bytes - still.bytes}, new pipelines ${color.made + number.made}`)
+        if (color.made + number.made !== 0) failures.push(`${name}: a changed value makes ${color.made + number.made} pipelines or shaders`)
+        for (const step of [color, number]) if (step.bytes <= still.bytes || step.bytes - still.bytes > 256) failures.push(`${name}: a changed value uploads ${step.bytes - still.bytes} bytes`)
+      }
       if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, `${kind}.png`), Buffer.from(png.split(',')[1], 'base64')) }
       if (errors.length) failures.push(`${name}: ${errors.slice(0, 2).join('\n').slice(0, 1500)}`)
       if (share < 0.995) failures.push(`${name}: ${share}`)
@@ -37,6 +80,16 @@ try {
     assert.deepEqual(failures, [])
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
+
+// Runs in the page. The share of the pixels of the native picture that are within two levels of the values of the browser.
+async function match([png, pixels]) {
+  const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + png)).blob()), context = new OffscreenCanvas(96, 64).getContext('2d')
+  context.drawImage(bitmap, 0, 0)
+  const a = context.getImageData(0, 0, 96, 64).data
+  let same = 0
+  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].every(k => Math.abs(a[i + k] - pixels[i + k]) <= 2)) same++
+  return same * 4 / a.length
+}
 
 // Runs in the page. The share of the values that are the same within two levels of 255 after three pictures.
 async function compare(kind) {
@@ -72,11 +125,30 @@ async function compare(kind) {
     }
     if (!count) throw Error('No pixels: ' + errors.slice(0, 2).join('\n'))
     const pixels = new Uint8Array(e.memory.buffer.slice(out, out + count * 4))
+    let changes = null
+    if (kind === 2) {
+      let bytes = 0, made = 0
+      const { writeBuffer } = device.queue
+      device.queue.writeBuffer = function (...args) { bytes += args[4] ?? args[2].byteLength; return writeBuffer.apply(this, args) }
+      for (const name of ['createShaderModule', 'createRenderPipeline', 'createRenderPipelineAsync']) {
+        const make = device[name]
+        device[name] = function (...args) { made++; return make.apply(this, args) }
+      }
+      changes = []
+      // The first two repeats leave the pictures before behind.
+      for (const change of [0, 0, 0, 1, 2]) {
+        bytes = made = 0
+        if (e.again(app, change, out, LIMIT) !== 16) throw Error('The frame does not fit')
+        await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+        changes.push({ bytes, made })
+      }
+      changes = changes.slice(2)
+    }
     e.finish(app, out, LIMIT)
     await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     const live = exec.live()
     exec.dispose()
-    return { pixels, live }
+    return { pixels, live, changes }
   }
   function texture(kind) {
     const bytes = [], width = kind === 20 ? 1 : kind === 21 ? 2 : 4
@@ -213,7 +285,7 @@ async function compare(kind) {
   async function theirs() {
     const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
     await renderer.init()
-    renderer.setSize(32, 32)
+    renderer.setSize(96, 64)
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1.5, 0.1, 20)
     camera.position.z = 4.5
     const sun = new THREE.DirectionalLight(0xffffff, 2), lamp = new THREE.PointLight(0xffc080, 12)
@@ -335,5 +407,5 @@ async function compare(kind) {
   context.putImageData(opaque(i => Math.abs(mine.pixels[i] - other[i]) * 8), 192, 0)
   const seen = new Set()
   for (let n = 0; n < other.length; n += 4) seen.add(other.slice(n, n + 3).join())
-  return { share: other.length === mine.pixels.length ? other.filter((v, n) => Math.abs(v - mine.pixels[n]) <= 2).length / other.length : 0, live: mine.live, errors, colors: seen.size, png: canvas.toDataURL() }
+  return { share: other.length === mine.pixels.length ? other.filter((v, n) => Math.abs(v - mine.pixels[n]) <= 2).length / other.length : 0, live: mine.live, changes: mine.changes, pixels: Array.from(mine.pixels), errors, colors: seen.size, png: canvas.toDataURL() }
 }

@@ -72,7 +72,7 @@ async function compare(bytes) {
   }
   // Words in a buffer element and whether they are integers.
   function typeInfo(type) {
-    const integer = type === 'int' || type === 'uint' || type.startsWith('ivec') || type.startsWith('uvec')
+    const integer = type === 'struct' || type === 'int' || type === 'uint' || type.startsWith('ivec') || type.startsWith('uvec')
     const length = type.endsWith('2') ? 2 : type.endsWith('3') ? 3 : type.endsWith('4') ? 4 : 1
     return { integer, length }
   }
@@ -210,7 +210,7 @@ async function compare(bytes) {
         const buffs = buffersOf(layout, 0, index => salts[index], index => r188.buffers[salts[index]].node.value.array.byteLength)
         r188.buffers.forEach(({ node }, index) => {
           const array = node.value.array
-          array.set(typeInfo(layout.storage[index]).integer ? seedWords(array.length, index) : new Float32Array(seedWords(array.length, index).buffer))
+          new Uint32Array(array.buffer, array.byteOffset, array.length).set(seedWords(array.length, index))
         })
         const actual = await run(layout, shader, buffs, row.dispatches, r188.indirect)
         if (r188.prepare) await renderer.computeAsync(r188.prepare)
