@@ -183,6 +183,7 @@ try {
     for (const error of theirs.errors) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
     for (const error of ours.errors) failures.push(`${name}: Blood: ${error.slice(0, 1500)}`)
     const line = []
+    let sparse = { colors: 0, changed: 0, frame: 0 }
     for (const frame of FRAMES) {
       const [a, b] = [theirs.shots.get(frame), ours.shots.get(frame)]
       if (a) save(`${name}-${frame}-r188`, a)
@@ -191,9 +192,11 @@ try {
       const { share, most, colors, changed, size } = await judge.evaluate(match, [a, b, LEVELS])
       line.push(`${(share * 100).toFixed(2)}% (${most})`)
       if (share < limit) failures.push(`${name}: frame ${frame}: ${(share * 100).toFixed(3)}%${size ? ` sizes ${size}` : ''}`)
-      // A sparse scene has few colors but still draws: compute_points frame 1 has 7 colors in 20 pixels.
-      if (colors < 8 && changed < 16 && !LIMITS[name]?.flat) failures.push(`${name}: frame ${frame} of r188 has only ${colors} colors and ${changed} pixels differ from its first pixel`)
+      if (colors > sparse.colors || changed > sparse.changed) sparse = { colors, changed, frame }
     }
+    // A sparse scene has few colors but still draws: compute_points frame 1 has 7 colors in 20 pixels. A first frame can
+    // be the plain background before an animation fills it, so only a page that stays blank in every frame is refused.
+    if (sparse.colors < 8 && sparse.changed < 16 && !LIMITS[name]?.flat) failures.push(`${name}: frame ${sparse.frame} of r188 has only ${sparse.colors} colors and ${sparse.changed} pixels differ from its first pixel`)
     if (!process.env.WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
       const host = spawnSync(join(at, 'threeblood-host'), [join(at, 'app.so'), ...(existsSync(join(at, 'assets')) ? [join(at, 'assets')] : [])], { encoding: 'utf8', timeout: 120000,
