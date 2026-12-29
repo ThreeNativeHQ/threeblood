@@ -85,7 +85,15 @@ pub fn cameraViewport() -> Node { scene.cameraViewport() }
 pub fn modelPosition() -> Node { scene.modelPosition() }
 pub fn modelScale() -> Node { scene.modelScale() }
 pub fn modelDirection() -> Node { scene.modelDirection() }
-pub fn modelRadius() -> Node { scene.modelRadius() }
+const OBJECT_INPUTS: u32 = 0xfffffffb
+priv fn objectInputs() -> Node {
+    let known = edit { g => g.objectInputs }
+    if known != NONE { return known }
+    let made = storageRow(VEC2, OBJECT_INPUTS).element(objectId())
+    edit { g => g.objectInputs = made }
+    made
+}
+pub fn modelRadius() -> Node { whenMap(OBJECT_ROWS, 0, objectInputs().x(), scene.modelRadius()) }
 pub fn modelViewPosition() -> Node { scene.modelViewPosition() }
 pub fn modelWorldMatrixInverse() -> Node { scene.modelWorldMatrixInverse() }
 pub fn mediumpModelViewMatrix() -> Node { scene.mediumpModelViewMatrix() }
@@ -210,4 +218,25 @@ pub fn logarithmicDepthToViewZ<D: IntoNode, N: IntoNode, F: IntoNode>(depth: D, 
 // r188: texture( value, uv ).level( level ). Blood's texture() takes the level node itself.
 pub fn textureLevel<T: IntoNode, U: IntoNode, L: IntoNode>(value: T, uv: U, level: L) -> Node {
     texture(value, uv.node(), level.node())
+}
+
+// NormalMapNode.js and BumpMapNode.js share the material perturbation math.
+pub fn normalMap(node: Node, scaleNode: Node = NONE) -> Node {
+    scene.tangentNormal(node.xyz().mul(2f64).sub(1f64), scaleNode)
+}
+pub fn bumpMap(textureNode: Node, scaleNode: Node = NONE, normalNode: Node = NONE) -> Node {
+    let scale = if scaleNode == NONE { float(1f64) } else { scaleNode }
+    let normal = if normalNode == NONE { scene.normalView() } else { normalNode }
+    scene.bumpNormal(scale, normal, textureNode.uvNode(), { at => textureNode.sample(at).x() })
+}
+
+pub fn builtin(name: str) -> Node { expression(name, "float") }
+pub fn mx_frame() -> Node { frameId() }
+priv fn transitionWeight() -> Node { objectInputs().y() }
+pub fn lodTransitionState() -> Node { scene.kept(2, transitionWeight) }
+pub fn lodTransition() -> Node { lodTransitionState().abs() }
+pub fn lodDither(noise: Node = NONE) -> Node {
+    let n = if noise == NONE { interleavedGradientNoise(screenCoordinate().xy()) } else { noise }
+    let state = lodTransitionState()
+    state.greaterThanEqual(0f64).select(n.lessThan(state), n.greaterThanEqual(state.add(1f64)))
 }

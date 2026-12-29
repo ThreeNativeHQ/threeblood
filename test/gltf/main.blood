@@ -1,0 +1,987 @@
+namespace gltf_test
+pub fn root() {}
+
+// ---------- sink helpers ----------
+
+priv fn put(value: f64, mut out: [f64], mut cursor: u64) {
+    out[cursor] = value
+    cursor += 1
+}
+
+priv fn putStr(s: str, mut out: [f64], mut cursor: u64) {
+    out[cursor] = s.len.to_f64()
+    cursor += 1
+    for i: u64 in 0..s.len {
+        out[cursor] = std.text.byte(s, i).to_f64()
+        cursor += 1
+    }
+}
+
+priv fn putBool(value: bool, mut out: [f64], mut cursor: u64) {
+    put(if value { 1.0 } else { 0.0 }, mut out, mut cursor)
+}
+
+priv fn textLess(a: str, b: str) -> bool {
+    let n = std.num.min(a.len, b.len)
+    let i: u64 = 0
+    while i < n {
+        let ca = std.text.byte(a, i)
+        let cb = std.text.byte(b, i)
+        if ca != cb { return ca < cb }
+        i += 1u64
+    }
+    a.len < b.len
+}
+
+priv fn sortTexts(mut list: Vec<str>) -> Vec<str> {
+    let i: u64 = 1
+    while i < list.len() {
+        let value = list[i].clone()
+        let j = i
+        while j > 0u64 && textLess(value, list[j - 1u64]) {
+            list[j] = list[j - 1u64].clone()
+            j -= 1u64
+        }
+        list[j] = value
+        i += 1u64
+    }
+    list.clone()
+}
+
+priv fn putMatrix(m: three.Matrix4, mut out: [f64], mut cursor: u64) {
+    for i: u64 in 0..16 { put(m.elements[i], mut out, mut cursor) }
+}
+
+priv fn putMatrixWorld(n: three.Object3D, mut out: [f64], mut cursor: u64) {
+    putMatrix(three.Object3D.matrixWorld(n).get(), mut out, mut cursor)
+}
+
+// ---------- attributes and geometry ----------
+
+priv fn putAttribute(a: three.BufferAttribute, mut out: [f64], mut cursor: u64) {
+    let itemSize = three.BufferAttribute.itemSize(a).to_u64()
+    let count = three.BufferAttribute.count(a).to_u64()
+    put(itemSize.to_f64(), mut out, mut cursor)
+    put(if three.BufferAttribute.normalized(a) { 1.0 } else { 0.0 }, mut out, mut cursor)
+    put(count.to_f64(), mut out, mut cursor)
+    for i: u64 in 0..count {
+        for k: u64 in 0..itemSize {
+            put(three.BufferAttribute.getComponent(a, i.to_f64(), k.to_f64()), mut out, mut cursor)
+        }
+    }
+}
+
+priv fn putGeometry(g: three.BufferGeometry, mut out: [f64], mut cursor: u64) {
+    putBool(three.BufferGeometry.morphTargetsRelative(g), mut out, mut cursor)
+    let attributes = three.BufferGeometry.attributes(g)
+    let rawNames = attributes.keys()
+    let names = sortTexts(mut rawNames)
+    put(names.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..names.len() {
+        putStr(names[i], mut out, mut cursor)
+        if attributes.get(names[i]) is .Some(attr) { putAttribute(attr, mut out, mut cursor) }
+    }
+    if three.BufferGeometry.getIndex(g) is .Some(index) {
+        put(1.0, mut out, mut cursor)
+        putAttribute(index, mut out, mut cursor)
+    } else {
+        put(0.0, mut out, mut cursor)
+    }
+    let morphs = three.BufferGeometry.morphAttributes(g)
+    let rawMorphNames = morphs.keys()
+    let morphNames = sortTexts(mut rawMorphNames)
+    put(morphNames.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..morphNames.len() {
+        putStr(morphNames[i], mut out, mut cursor)
+        if morphs.get_cloned_str(morphNames[i]) is .Some(targets) {
+            put(targets.len().to_f64(), mut out, mut cursor)
+            for j: u64 in 0..targets.len() { putAttribute(targets[j], mut out, mut cursor) }
+        } else { put(0.0, mut out, mut cursor) }
+    }
+}
+
+// ---------- textures and materials ----------
+
+priv fn putTexture(t: three.Texture, mut out: [f64], mut cursor: u64) {
+    putStr(three.Texture.name(t), mut out, mut cursor)
+    put(three.Texture.wrapS(t).to_f64(), mut out, mut cursor)
+    put(three.Texture.wrapT(t).to_f64(), mut out, mut cursor)
+    put(three.Texture.magFilter(t).to_f64(), mut out, mut cursor)
+    put(three.Texture.minFilter(t).to_f64(), mut out, mut cursor)
+    put(three.Texture.anisotropy(t).to_f64(), mut out, mut cursor)
+    put(three.Texture.mapping(t).to_f64(), mut out, mut cursor)
+    put(three.Texture.channel(t).to_f64(), mut out, mut cursor)
+    putBool(three.Texture.flipY(t), mut out, mut cursor)
+    putBool(three.Texture.generateMipmaps(t), mut out, mut cursor)
+    putStr(three.Texture.colorSpace(t), mut out, mut cursor)
+    put(three.Texture.rotation(t), mut out, mut cursor)
+    let offset = three.Texture.offset(t)
+    put(offset.x(), mut out, mut cursor)
+    put(offset.y(), mut out, mut cursor)
+    let repeat = three.Texture.repeat(t)
+    put(repeat.x(), mut out, mut cursor)
+    put(repeat.y(), mut out, mut cursor)
+    let center = three.Texture.center(t)
+    put(center.x(), mut out, mut cursor)
+    put(center.y(), mut out, mut cursor)
+    let matrix = three.Texture.matrix(t)
+    for i: u64 in 0..9u64 { put(matrix[i], mut out, mut cursor) }
+}
+
+priv fn putMapOpt(map: Option<three.Texture>, mut out: [f64], mut cursor: u64) {
+    if map is .Some(texture) {
+        put(1.0, mut out, mut cursor)
+        putTexture(texture, mut out, mut cursor)
+    } else { put(0.0, mut out, mut cursor) }
+}
+
+priv fn putColor(c: three.ColorRef, mut out: [f64], mut cursor: u64) {
+    put(c.r(), mut out, mut cursor)
+    put(c.g(), mut out, mut cursor)
+    put(c.b(), mut out, mut cursor)
+}
+
+priv fn putMaterial(m: three.Material, mut out: [f64], mut cursor: u64) {
+    putStr(three.Material.type(m), mut out, mut cursor)
+    putStr(three.Material.name(m), mut out, mut cursor)
+    putColor(three.Material.color(m), mut out, mut cursor)
+    put(three.Material.opacity(m), mut out, mut cursor)
+    putBool(three.Material.transparent(m), mut out, mut cursor)
+    put(three.Material.alphaTest(m), mut out, mut cursor)
+    putBool(three.Material.depthWrite(m), mut out, mut cursor)
+    put(three.Material.side(m).to_f64(), mut out, mut cursor)
+    putBool(three.Material.vertexColors(m), mut out, mut cursor)
+    let standard = three.Material.isMeshStandardMaterial(m)
+    let physical = three.Material.isMeshPhysicalMaterial(m)
+    putMapOpt(three.Material.map(m), mut out, mut cursor)
+    if standard || three.Material.isMeshBasicMaterial(m) {
+        putMapOpt(three.Material.alphaMap(m), mut out, mut cursor)
+        putMapOpt(three.Material.aoMap(m), mut out, mut cursor)
+        put(three.Material.aoMapIntensity(m), mut out, mut cursor)
+    }
+    putBool(standard, mut out, mut cursor)
+    putBool(physical, mut out, mut cursor)
+    if standard {
+        put(three.Material.metalness(m), mut out, mut cursor)
+        putMapOpt(three.Material.metalnessMap(m), mut out, mut cursor)
+        put(three.Material.roughness(m), mut out, mut cursor)
+        putMapOpt(three.Material.roughnessMap(m), mut out, mut cursor)
+        putColor(three.Material.emissive(m), mut out, mut cursor)
+        put(three.Material.emissiveIntensity(m), mut out, mut cursor)
+        putMapOpt(three.Material.emissiveMap(m), mut out, mut cursor)
+        putBool(three.Material.flatShading(m), mut out, mut cursor)
+        putMapOpt(three.Material.normalMap(m), mut out, mut cursor)
+        let ns = three.Material.normalScale(m)
+        put(ns.x(), mut out, mut cursor)
+        put(ns.y(), mut out, mut cursor)
+        putMapOpt(three.Material.bumpMap(m), mut out, mut cursor)
+        put(three.Material.bumpScale(m), mut out, mut cursor)
+    }
+    if physical {
+        put(three.Material.clearcoat(m), mut out, mut cursor)
+        putMapOpt(three.Material.clearcoatMap(m), mut out, mut cursor)
+        put(three.Material.clearcoatRoughness(m), mut out, mut cursor)
+        putMapOpt(three.Material.clearcoatRoughnessMap(m), mut out, mut cursor)
+        putMapOpt(three.Material.clearcoatNormalMap(m), mut out, mut cursor)
+        let cns = three.Material.clearcoatNormalScale(m)
+        put(cns.x(), mut out, mut cursor)
+        put(cns.y(), mut out, mut cursor)
+        put(three.Material.sheen(m), mut out, mut cursor)
+        putColor(three.Material.sheenColor(m), mut out, mut cursor)
+        putMapOpt(three.Material.sheenColorMap(m), mut out, mut cursor)
+        put(three.Material.sheenRoughness(m), mut out, mut cursor)
+        putMapOpt(three.Material.sheenRoughnessMap(m), mut out, mut cursor)
+        put(three.Material.transmission(m), mut out, mut cursor)
+        putMapOpt(three.Material.transmissionMap(m), mut out, mut cursor)
+        put(three.Material.thickness(m), mut out, mut cursor)
+        putMapOpt(three.Material.thicknessMap(m), mut out, mut cursor)
+        put(three.Material.attenuationDistance(m), mut out, mut cursor)
+        putColor(three.Material.attenuationColor(m), mut out, mut cursor)
+        put(three.Material.ior(m), mut out, mut cursor)
+        put(three.Material.specularIntensity(m), mut out, mut cursor)
+        putMapOpt(three.Material.specularIntensityMap(m), mut out, mut cursor)
+        putColor(three.Material.specularColor(m), mut out, mut cursor)
+        putMapOpt(three.Material.specularColorMap(m), mut out, mut cursor)
+        put(three.Material.iridescence(m), mut out, mut cursor)
+        put(three.Material.iridescenceIOR(m), mut out, mut cursor)
+        put(three.Material.iridescenceThicknessMinimum(m), mut out, mut cursor)
+        put(three.Material.iridescenceThicknessMaximum(m), mut out, mut cursor)
+        putMapOpt(three.Material.iridescenceMap(m), mut out, mut cursor)
+        putMapOpt(three.Material.iridescenceThicknessMap(m), mut out, mut cursor)
+        put(three.Material.anisotropy(m), mut out, mut cursor)
+        put(three.Material.anisotropyRotation(m), mut out, mut cursor)
+        putMapOpt(three.Material.anisotropyMap(m), mut out, mut cursor)
+        put(three.Material.dispersion(m), mut out, mut cursor)
+        put(three.Material.diffuseRoughness(m), mut out, mut cursor)
+        putMapOpt(three.Material.diffuseRoughnessMap(m), mut out, mut cursor)
+    }
+}
+
+// ---------- nodes, cameras, lights, skins ----------
+
+priv fn putSkeleton(mesh: three.Object3D, mut out: [f64], mut cursor: u64) {
+    let skeleton = three.Object3D.skeleton(mesh)
+    let bones = three.Skeleton.bones(skeleton)
+    let inverses = three.Skeleton.boneInverses(skeleton)
+    put(bones.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..bones.len() { putStr(three.Object3D.name(bones[i]), mut out, mut cursor) }
+    put(inverses.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..inverses.len() { putMatrix(inverses[i], mut out, mut cursor) }
+    putMatrix(three.Object3D.bindMatrix(mesh).get(), mut out, mut cursor)
+    putStr(three.Object3D.bindMode(mesh), mut out, mut cursor)
+    three.Skeleton.update(skeleton)
+    let matrices = three.Skeleton.boneMatrices(skeleton)
+    put(matrices.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..matrices.len() { put(matrices[i].to_f64(), mut out, mut cursor) }
+}
+
+priv fn putNode(n: three.Object3D, mut out: [f64], mut cursor: u64) {
+    putStr(three.Object3D.type(n), mut out, mut cursor)
+    putStr(three.Object3D.name(n), mut out, mut cursor)
+    putMatrixWorld(n, mut out, mut cursor)
+    let kids = three.Object3D.children(n)
+    put(kids.length().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..kids.length() { putNode(kids.at(i), mut out, mut cursor) }
+    if n.isMesh() || n.isPoints() || n.isLine() {
+        putGeometry(three.Object3D.geometry(n), mut out, mut cursor)
+        putMaterial(three.Object3D.material(n), mut out, mut cursor)
+        if three.Object3D.morphTargetInfluences(n) is .Some(influences) {
+            put(1.0, mut out, mut cursor)
+            put(influences.length().to_f64(), mut out, mut cursor)
+            for v in influences { put(v, mut out, mut cursor) }
+        } else { put(0.0, mut out, mut cursor) }
+        if three.Object3D.morphTargetDictionary(n) is .Some(dictionary) {
+            let rawKeys = dictionary.keys()
+            let keys = sortTexts(mut rawKeys)
+            put(1.0, mut out, mut cursor)
+            put(keys.len().to_f64(), mut out, mut cursor)
+            for k in keys {
+                putStr(k, mut out, mut cursor)
+                put((dictionary.get_cloned_str(k) ?? 0u32).to_f64(), mut out, mut cursor)
+            }
+        } else { put(0.0, mut out, mut cursor) }
+        if n.isSkinnedMesh() && three.Object3D.hasSkeleton(n) {
+            put(1.0, mut out, mut cursor)
+            putSkeleton(n, mut out, mut cursor)
+        } else { put(0.0, mut out, mut cursor) }
+    } else {
+        put(0.0, mut out, mut cursor)
+    }
+    if n.isInstancedMesh() {
+        put(1.0, mut out, mut cursor)
+        let count = three.Object3D.count(n).to_u64()
+        put(count.to_f64(), mut out, mut cursor)
+        for i: u64 in 0..count {
+            let m = three.Matrix4.new()
+            let _ = three.Object3D.getMatrixAt(n, i.to_u32(), mut m)
+            putMatrix(m, mut out, mut cursor)
+        }
+    } else { put(0.0, mut out, mut cursor) }
+    if three.Object3D.isCamera(n) {
+        put(1.0, mut out, mut cursor)
+        if three.Object3D.isPerspectiveCamera(n) {
+            put(1.0, mut out, mut cursor)
+            put(three.Object3D.fov(n), mut out, mut cursor)
+            put(three.Object3D.aspect(n), mut out, mut cursor)
+            put(three.Object3D.near(n), mut out, mut cursor)
+            put(three.Object3D.far(n), mut out, mut cursor)
+        } else if n.isOrthographicCamera() {
+            put(2.0, mut out, mut cursor)
+            put(three.Object3D.left(n), mut out, mut cursor)
+            put(three.Object3D.right(n), mut out, mut cursor)
+            put(three.Object3D.top(n), mut out, mut cursor)
+            put(three.Object3D.bottom(n), mut out, mut cursor)
+            put(three.Object3D.near(n), mut out, mut cursor)
+            put(three.Object3D.far(n), mut out, mut cursor)
+        } else { put(0.0, mut out, mut cursor) }
+    } else { put(0.0, mut out, mut cursor) }
+    if n.isLight() {
+        put(1.0, mut out, mut cursor)
+        putColor(three.Object3D.color(n), mut out, mut cursor)
+        put(three.Object3D.intensity(n), mut out, mut cursor)
+        if n.isPointLight() || n.isSpotLight() {
+            put(three.Object3D.distance(n), mut out, mut cursor)
+            put(three.Object3D.decay(n), mut out, mut cursor)
+        }
+        if n.isSpotLight() {
+            put(three.Object3D.angle(n), mut out, mut cursor)
+            put(three.Object3D.penumbra(n), mut out, mut cursor)
+        }
+        if three.Object3D.isDirectionalLight(n) || n.isSpotLight() {
+            putMatrixWorld(three.Object3D.target(n), mut out, mut cursor)
+        }
+    } else { put(0.0, mut out, mut cursor) }
+}
+
+priv fn isHexDigit(c: u8) -> bool { (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8) }
+
+priv fn matchesUuidAt(s: str, at: u64) -> bool {
+    let k: u64 = 0
+    while k < 36u64 {
+        let c = std.text.byte(s, at + k)
+        if k == 8u64 || k == 13u64 || k == 18u64 || k == 23u64 {
+            if c != 45u8 { return false }
+        } else if !isHexDigit(c) { return false }
+        k += 1u64
+    }
+    true
+}
+
+// An animation of an unnamed node targets the node uuid, which differs between loads.
+priv fn normalizedTrackName(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i + 36u64 <= s.len {
+        if isHexDigit(std.text.byte(s, i)) && matchesUuidAt(s, i) {
+            if i > start { out.push(s[start..i]) }
+            out.push("<uuid>")
+            i += 36u64
+            start = i
+        } else { i += 1u64 }
+    }
+    if start < s.len { out.push(s[start..s.len]) }
+    out
+}
+
+priv fn putClip(c: three.AnimationClip, mut out: [f64], mut cursor: u64) {
+    putStr(three.AnimationClip.name(c), mut out, mut cursor)
+    put(three.AnimationClip.duration(c), mut out, mut cursor)
+    let tracks = three.AnimationClip.tracks(c)
+    let list: Vec<three.KeyframeTrack> = Vec.new()
+    for track in tracks { list.push(track) }
+    put(list.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..list.len() {
+        putStr(normalizedTrackName(three.KeyframeTrack.name(list[i])), mut out, mut cursor)
+        let interpolation = three.KeyframeTrack.getInterpolation(list[i])
+        put(interpolation.to_f64(), mut out, mut cursor)
+        if interpolation != 2303u32 {
+            put(three.KeyframeTrack.getValueSize(list[i]).to_f64(), mut out, mut cursor)
+            let times = three.KeyframeTrack.times(list[i])
+            put(times.length().to_f64(), mut out, mut cursor)
+            for k: u64 in 0..times.length() { put(times.at(k), mut out, mut cursor) }
+            let values = three.KeyframeTrack.values(list[i])
+            put(values.length().to_f64(), mut out, mut cursor)
+            for k: u64 in 0..values.length() { put(values.at(k), mut out, mut cursor) }
+        } else {
+            put(0.0, mut out, mut cursor)
+            put(0.0, mut out, mut cursor)
+        }
+    }
+}
+
+// Dump the structure of a parsed model: scenes, nodes, attributes, morphs, materials, skins,
+// instances, cameras, lights and clip metadata.
+@export("dump")
+pub fn dump(data: [u8], mut out: [f64]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let made = try three.GLTFLoader.parseAsync(loader, data, "")
+    match move made {
+        .Err(_) => return 0,
+        .Ok(asset) => {
+    let mutCursor: u64 = 0
+    let scenes: Vec<three.Object3D> = asset.scenes
+    three.Object3D.updateMatrixWorld(asset.scene, true)
+    putStr(asset.asset.version, mut out, mutCursor)
+    put(scenes.len().to_f64(), mut out, mutCursor)
+    for i: u64 in 0..scenes.len() {
+        three.Object3D.updateMatrixWorld(scenes[i], true)
+        putNode(scenes[i], mut out, mutCursor)
+    }
+    let cameras = asset.cameras
+    put(cameras.len().to_f64(), mut out, mutCursor)
+    for i: u64 in 0..cameras.len() {
+        putStr(three.Object3D.name(cameras[i]), mut out, mutCursor)
+        putMatrixWorld(cameras[i], mut out, mutCursor)
+    }
+    let animations = asset.animations
+    put(animations.len().to_f64(), mut out, mutCursor)
+    for i: u64 in 0..animations.len() { putClip(animations[i], mut out, mutCursor) }
+    mutCursor.to_u32()
+        }
+    }
+}
+
+// Sample a clip at time seconds and dump node matrices, morph influences and skeleton matrices.
+@export("pose")
+pub fn pose(data: [u8], clipIndex: u32, seconds: f64, mut out: [f64]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let made = try three.GLTFLoader.parseAsync(loader, data, "")
+    match move made {
+        .Err(_) => return 0,
+        .Ok(asset) => {
+    let root = asset.scene
+    let mixer = three.AnimationMixer.new(root)
+    let clips = asset.animations
+    if clipIndex.to_u64() < clips.len() {
+        let action = mixer.clipAction(clips[clipIndex.to_u64()], .None, .None) ?? return 0
+        let _ = action.play()
+        let _ = mixer.setTime(seconds)
+    }
+    three.Object3D.updateMatrixWorld(root, true)
+    let mutCursor: u64 = 0
+    let nodes: Vec<three.Object3D> = Vec.new()
+    root.traverse { node => nodes.push(node) }
+    put(nodes.len().to_f64(), mut out, mutCursor)
+    for i: u64 in 0..nodes.len() {
+        let node = nodes[i]
+        putStr(three.Object3D.name(node), mut out, mutCursor)
+        putMatrixWorld(node, mut out, mutCursor)
+        if node.isMesh() {
+            if three.Object3D.morphTargetInfluences(node) is .Some(influences) {
+                put(1.0, mut out, mutCursor)
+                put(influences.length().to_f64(), mut out, mutCursor)
+                for v in influences { put(v, mut out, mutCursor) }
+            } else { put(0.0, mut out, mutCursor) }
+            if node.isSkinnedMesh() && three.Object3D.hasSkeleton(node) {
+                let skeleton = three.Object3D.skeleton(node)
+                three.Skeleton.update(skeleton)
+                let matrices = three.Skeleton.boneMatrices(skeleton)
+                put(matrices.len().to_f64(), mut out, mutCursor)
+                for k: u64 in 0..matrices.len() { put(matrices[k].to_f64(), mut out, mutCursor) }
+            } else { put(0.0, mut out, mutCursor) }
+        } else {
+            put(0.0, mut out, mutCursor)
+            put(0.0, mut out, mutCursor)
+        }
+    }
+    mutCursor.to_u32()
+        }
+    }
+}
+
+
+// ---------- public API probes ----------
+
+priv fn optRefText(v: Option<u64>) -> str {
+    if v is .Some(n) { let s = ""; s.push_u64(n); return s }
+    "-"
+}
+
+priv fn assocSortKey(e: three.AssocEntry) -> str {
+    let key = e.kind.clone()
+    key.push("|")
+    key.push(e.name.clone())
+    key.push("|")
+    key.push(optRefText(e.reference.materials))
+    key.push("|")
+    key.push(optRefText(e.reference.nodes))
+    key.push("|")
+    key.push(optRefText(e.reference.textures))
+    key.push("|")
+    key.push(optRefText(e.reference.meshes))
+    key.push("|")
+    key.push(optRefText(e.reference.primitives))
+    key
+}
+
+// Parser fields, options, loaders, associations and getDependencies counts.
+@export("probeParser")
+pub fn probeParser(data: [u8], mut out: [f64]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let made = try three.GLTFLoader.parseAsync(loader, data, "glb/base/")
+    match move made {
+        .Err(_) => return 0,
+        .Ok(gltf) => {
+            let cursor: u64 = 0
+            let parser = gltf.parser
+            let options = three.GLTFParser.options(parser)
+            putStr(options.path, mut out, mut cursor)
+            putStr(options.crossOrigin, mut out, mut cursor)
+            putStr(options.priority, mut out, mut cursor)
+            putStr(options.cache, mut out, mut cursor)
+            putBool(options.withCredentials, mut out, mut cursor)
+            let json = three.GLTFParser.json(parser)
+            putStr(json.asset.version, mut out, mut cursor)
+            put(json.scenes.len().to_f64(), mut out, mut cursor)
+            put(json.nodes.len().to_f64(), mut out, mut cursor)
+            put(json.meshes.len().to_f64(), mut out, mut cursor)
+            put(json.materials.len().to_f64(), mut out, mut cursor)
+            put(json.accessors.len().to_f64(), mut out, mut cursor)
+            put(json.buffers.len().to_f64(), mut out, mut cursor)
+            put(json.bufferViews.len().to_f64(), mut out, mut cursor)
+            put(json.images.len().to_f64(), mut out, mut cursor)
+            put(json.textures.len().to_f64(), mut out, mut cursor)
+            put(json.samplers.len().to_f64(), mut out, mut cursor)
+            put(json.skins.len().to_f64(), mut out, mut cursor)
+            put(json.cameras.len().to_f64(), mut out, mut cursor)
+            put(json.animations.len().to_f64(), mut out, mut cursor)
+            let extensions = sortTexts(mut three.GLTFParser.extensions(parser))
+            put(extensions.len().to_f64(), mut out, mut cursor)
+            for i: u64 in 0..extensions.len() { putStr(extensions[i].clone(), mut out, mut cursor) }
+            let fileLoader = three.GLTFParser.fileLoader(parser)
+            putStr(three.FileLoader.responseType(fileLoader), mut out, mut cursor)
+            putStr(three.Loader.priority(fileLoader), mut out, mut cursor)
+            putStr(three.Loader.cache(fileLoader), mut out, mut cursor)
+            putBool(three.Loader.withCredentials(fileLoader), mut out, mut cursor)
+            putStr(three.Loader.crossOrigin(fileLoader), mut out, mut cursor)
+            let textureLoader = three.GLTFParser.textureLoader(parser)
+            putBool(three.ImageBitmapLoader.isImageBitmapLoader(textureLoader), mut out, mut cursor)
+            putStr(three.Loader.priority(textureLoader), mut out, mut cursor)
+            putStr(three.Loader.cache(textureLoader), mut out, mut cursor)
+            putStr(three.Loader.crossOrigin(textureLoader), mut out, mut cursor)
+            putBool(three.Loader.withCredentials(textureLoader), mut out, mut cursor)
+            let associations = three.GLTFParser.associations(parser)
+            put(three.GLTFAssociations.size(associations).to_f64(), mut out, mut cursor)
+            let rawEntries = three.GLTFAssociations.entries(associations)
+            let keys: Vec<str> = Vec.new()
+            for i: u64 in 0..rawEntries.len() { keys.push(assocSortKey(rawEntries[i])) }
+            let sorted = sortTexts(mut keys)
+            put(sorted.len().to_f64(), mut out, mut cursor)
+            for i: u64 in 0..sorted.len() { putStr(sorted[i].clone(), mut out, mut cursor) }
+            let typeNames: Vec<str> = ["scene", "node", "mesh", "material", "texture", "accessor", "buffer", "bufferView", "skin", "animation", "camera"]
+            for t: u64 in 0..typeNames.len() {
+                let deps = try three.GLTFParser.getDependencies(parser, typeNames[t].clone())
+                match move deps {
+                    .Err(_) => return 0,
+                    .Ok(list) => put(list.len().to_f64(), mut out, mut cursor),
+                }
+            }
+            cursor.to_u32()
+        }
+    }
+}
+
+priv fn putBytesSummary(bytes: [u8], mut out: [f64], mut cursor: u64) {
+    let n = bytes.len
+    put(n.to_f64(), mut out, mut cursor)
+    let sum: u64 = 0
+    for i: u64 in 0..n { sum += bytes[i].to_u64() }
+    put(sum.to_f64(), mut out, mut cursor)
+    if n != 0u64 {
+        put(bytes[0].to_f64(), mut out, mut cursor)
+        put(bytes[n - 1u64].to_f64(), mut out, mut cursor)
+    } else {
+        put(-1.0, mut out, mut cursor)
+        put(-1.0, mut out, mut cursor)
+    }
+}
+
+priv fn putObjectTree(obj: three.Object3D, mut out: [f64], mut cursor: u64) {
+    three.Object3D.updateMatrixWorld(obj, true)
+    putNode(obj, mut out, mut cursor)
+}
+
+priv fn putSkeletonOnly(sk: three.Skeleton, mut out: [f64], mut cursor: u64) {
+    let bones = three.Skeleton.bones(sk)
+    put(bones.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..bones.len() { putStr(three.Object3D.name(bones[i]), mut out, mut cursor) }
+    let inverses = three.Skeleton.boneInverses(sk)
+    put(inverses.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..inverses.len() { putMatrix(inverses[i], mut out, mut cursor) }
+    for i: u64 in 0..bones.len() { three.Object3D.updateMatrixWorld(bones[i], true) }
+    three.Skeleton.update(sk)
+    let matrices = three.Skeleton.boneMatrices(sk)
+    put(matrices.len().to_f64(), mut out, mut cursor)
+    for i: u64 in 0..matrices.len() { put(matrices[i].to_f64(), mut out, mut cursor) }
+}
+
+priv fn putDependency(dep: three.GLTFDependency, mut out: [f64], mut cursor: u64) {
+    match dep {
+        .Scene { scene } => { put(1.0, mut out, mut cursor); putObjectTree(scene, mut out, mut cursor) }
+        .Node { node } => { put(2.0, mut out, mut cursor); putObjectTree(node, mut out, mut cursor) }
+        .Mesh { mesh } => { put(3.0, mut out, mut cursor); putObjectTree(mesh, mut out, mut cursor) }
+        .Material { material } => { put(4.0, mut out, mut cursor); putMaterial(material, mut out, mut cursor) }
+        .Texture { texture } => { put(5.0, mut out, mut cursor); putTexture(texture, mut out, mut cursor) }
+        .Animation { animation } => { put(6.0, mut out, mut cursor); putClip(animation, mut out, mut cursor) }
+        .Camera { camera } => { put(7.0, mut out, mut cursor); putObjectTree(camera, mut out, mut cursor) }
+        .Skin { skeleton } => { put(8.0, mut out, mut cursor); putSkeletonOnly(skeleton, mut out, mut cursor) }
+        .Accessor { attribute } => { put(9.0, mut out, mut cursor); putAttribute(attribute, mut out, mut cursor) }
+        .Buffer { buffer } => { put(10.0, mut out, mut cursor); putBytesSummary(buffer.view_of(), mut out, mut cursor) }
+        .BufferView { view } => { put(11.0, mut out, mut cursor); putBytesSummary(view.view_of(), mut out, mut cursor) }
+        .Light { light } => { put(12.0, mut out, mut cursor); putObjectTree(light, mut out, mut cursor) }
+    }
+}
+
+priv fn docHasLights(doc: three.GLB) -> bool {
+    if doc.extensions is .Some(ext) {
+        if std.json.Value.get_view(ext, "KHR_lights_punctual") is .Some(lightsExt) {
+            if std.json.Value.get_view(lightsExt, "lights") is .Some(list) {
+                match list {
+                    .List { items } => return items.len() != 0u64,
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+// getDependency and getDependencies of each type, plus the unknown-type error.
+@export("probeDeps")
+pub fn probeDeps(data: [u8], mut out: [f64]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let made = try three.GLTFLoader.parseAsync(loader, data, "")
+    match move made {
+        .Err(_) => return 0,
+        .Ok(gltf) => {
+            let cursor: u64 = 0
+            let parser = gltf.parser
+            let typeNames: Vec<str> = ["scene", "node", "mesh", "material", "texture", "accessor", "buffer", "bufferView", "skin", "animation", "camera"]
+            for t: u64 in 0..typeNames.len() {
+                let typeName = typeNames[t].clone()
+                let deps = try three.GLTFParser.getDependencies(parser, typeName.clone())
+                match move deps {
+                    .Err(_) => return 0,
+                    .Ok(list) => put(list.len().to_f64(), mut out, mut cursor),
+                }
+                let depsAgain = try three.GLTFParser.getDependencies(parser, typeName.clone())
+                match move depsAgain {
+                    .Err(_) => return 0,
+                    .Ok(list) => {
+                        if list.len() != 0u64 {
+                            let one = try three.GLTFParser.getDependency(parser, typeName.clone(), 0u64)
+                            match move one {
+                                .Err(_) => return 0,
+                                .Ok(dep) => putDependency(dep, mut out, mut cursor),
+                            }
+                        }
+                    }
+                }
+            }
+            if docHasLights(three.GLTFParser.json(parser)) {
+                let light = try three.GLTFParser.getDependency(parser, "light", 0u64)
+                match move light {
+                    .Err(_) => return 0,
+                    .Ok(dep) => putDependency(dep, mut out, mut cursor),
+                }
+            }
+            let bogusDeps = try three.GLTFParser.getDependencies(parser, "bogus")
+            match move bogusDeps {
+                .Err(_) => return 0,
+                .Ok(list) => put(list.len().to_f64(), mut out, mut cursor),
+            }
+            let bogus = try three.GLTFParser.getDependency(parser, "bogus", 0u64)
+            match move bogus {
+                .Err(_) => put(1.0, mut out, mut cursor),
+                .Ok(_) => put(0.0, mut out, mut cursor),
+            }
+            cursor.to_u32()
+        }
+    }
+}
+
+// Individual GLTFParser load methods on one model.
+@export("probeLoaders")
+pub fn probeLoaders(data: [u8], mut out: [f64]) -> u32 {
+    let loader = three.GLTFLoader.new()
+    let made = try three.GLTFLoader.parseAsync(loader, data, "")
+    match move made {
+        .Err(_) => return 0,
+        .Ok(gltf) => {
+            let cursor: u64 = 0
+            let parser = gltf.parser
+            let doc = three.GLTFParser.json(parser)
+            // loadBuffer, loadBufferView, loadAccessor
+            let buffer = try three.GLTFParser.loadBuffer(parser, 0u64)
+            match move buffer { .Err(_) => return 0, .Ok(bytes) => putBytesSummary(bytes.view_of(), mut out, mut cursor) }
+            let view = try three.GLTFParser.loadBufferView(parser, 0u64)
+            match move view { .Err(_) => return 0, .Ok(bytes) => putBytesSummary(bytes.view_of(), mut out, mut cursor) }
+            let accessor = try three.GLTFParser.loadAccessor(parser, 0u64)
+            match move accessor { .Err(_) => return 0, .Ok(attr) => putAttribute(attr, mut out, mut cursor) }
+            // loadMaterial, loadMesh, createNodeMesh
+            let material = try three.GLTFParser.loadMaterial(parser, 0u64)
+            match move material { .Err(_) => return 0, .Ok(m) => putMaterial(m, mut out, mut cursor) }
+            let mesh = try three.GLTFParser.loadMesh(parser, 0u64)
+            match move mesh { .Err(_) => return 0, .Ok(m) => putObjectTree(m, mut out, mut cursor) }
+            let nodeMesh = try three.GLTFParser.createNodeMesh(parser, 0u64)
+            match move nodeMesh {
+                .Err(_) => return 0,
+                .Ok(opt) => match opt {
+                    .Some(m) => { put(1.0, mut out, mut cursor); putObjectTree(m, mut out, mut cursor) }
+                    .None => put(0.0, mut out, mut cursor)
+                }
+            }
+            // loadNode, loadScene
+            let node = try three.GLTFParser.loadNode(parser, 0u64)
+            match move node { .Err(_) => return 0, .Ok(n) => putObjectTree(n, mut out, mut cursor) }
+            let scene = try three.GLTFParser.loadScene(parser, 0u64)
+            match move scene { .Err(_) => return 0, .Ok(s) => putObjectTree(s, mut out, mut cursor) }
+            // Optional resource kinds
+            if doc.cameras.len() != 0u64 {
+                let camera = try three.GLTFParser.loadCamera(parser, 0u64)
+                match move camera { .Err(_) => return 0, .Ok(c) => putObjectTree(c, mut out, mut cursor) }
+            } else { put(0.0, mut out, mut cursor) }
+            if doc.skins.len() != 0u64 {
+                let skin = try three.GLTFParser.loadSkin(parser, 0u64)
+                match move skin { .Err(_) => return 0, .Ok(s) => putSkeletonOnly(s, mut out, mut cursor) }
+            } else { put(0.0, mut out, mut cursor) }
+            if doc.animations.len() != 0u64 {
+                let animation = try three.GLTFParser.loadAnimation(parser, 0u64)
+                match move animation { .Err(_) => return 0, .Ok(a) => putClip(a, mut out, mut cursor) }
+            } else { put(0.0, mut out, mut cursor) }
+            // loadGeometries of the first mesh
+            if doc.meshes.len() != 0u64 {
+                let primitives = doc.meshes[0u64].primitives.clone()
+                let geoms = try three.GLTFParser.loadGeometries(parser, primitives)
+                match move geoms {
+                    .Err(_) => return 0,
+                    .Ok(list) => {
+                        put(list.len().to_f64(), mut out, mut cursor)
+                        for i: u64 in 0..list.len() { putGeometry(list[i], mut out, mut cursor) }
+                    }
+                }
+            } else { put(0.0, mut out, mut cursor) }
+            // createUniqueName
+            let dupNames: Vec<str> = ["dup", "dup", "a.b c", "a.b c", "unique"]
+            for i: u64 in 0..dupNames.len() {
+                putStr(three.GLTFParser.createUniqueName(parser, dupNames[i].clone()), mut out, mut cursor)
+            }
+            // getMaterialType
+            put(doc.materials.len().to_f64(), mut out, mut cursor)
+            for i: u64 in 0..doc.materials.len() {
+                putStr(three.GLTFParser.getMaterialType(parser, i), mut out, mut cursor)
+            }
+            // loadTexture / loadTextureImage / loadImageSource
+            if doc.textures.len() != 0u64 {
+                let texture = try three.GLTFParser.loadTexture(parser, 0u64)
+                match move texture { .Err(_) => return 0, .Ok(t) => putTexture(t, mut out, mut cursor) }
+                let sourceIndex = doc.textures[0u64].source ?? 0u64
+                let tl = three.GLTFParser.textureLoader(parser)
+                let texImage = try three.GLTFParser.loadTextureImage(parser, 0u64, sourceIndex, tl)
+                match move texImage { .Err(_) => return 0, .Ok(t) => putTexture(t, mut out, mut cursor) }
+                let imageSource = try three.GLTFParser.loadImageSource(parser, sourceIndex, tl)
+                match move imageSource { .Err(_) => return 0, .Ok(t) => putTexture(t, mut out, mut cursor) }
+                // assignTexture through a MaterialParameters value: the returned texture and the material map.
+                let mapParams = three.MaterialParameters {}
+                let mapDef = three.GLTFMapDef { index: 0u64 }
+                let assigned = try three.GLTFParser.assignTexture(parser, mut mapParams, "map", mapDef, three.SRGBColorSpace)
+                match move assigned {
+                    .Err(_) => return 0,
+                    .Ok(opt) => match opt {
+                        .Some(tex) => { put(1.0, mut out, mut cursor); putTexture(tex, mut out, mut cursor) }
+                        .None => put(0.0, mut out, mut cursor),
+                    }
+                }
+                let assignedMaterial = three.MeshStandardMaterial.new(mapParams)
+                putMaterial(assignedMaterial, mut out, mut cursor)
+            } else { put(0.0, mut out, mut cursor) }
+            // assignFinalMaterial on a fresh mesh using the first geometry and material
+            if doc.meshes.len() != 0u64 && doc.materials.len() != 0u64 {
+                let primitives = doc.meshes[0u64].primitives.clone()
+                let geoms = try three.GLTFParser.loadGeometries(parser, primitives)
+                match move geoms {
+                    .Err(_) => return 0,
+                    .Ok(list) => {
+                        let material = try three.GLTFParser.loadMaterial(parser, 0u64)
+                        match move material {
+                            .Err(_) => return 0,
+                            .Ok(m) => {
+                                let mesh = three.Mesh.new(list[0u64], .Some(m))
+                                three.GLTFParser.assignFinalMaterial(parser, mesh)
+                                putMaterial(three.Object3D.material(mesh), mut out, mut cursor)
+                            }
+                        }
+                    }
+                }
+            } else { put(0.0, mut out, mut cursor) }
+            cursor.to_u32()
+        }
+    }
+}
+
+// ---------- plugins, loader setters, parse callbacks, parser config ----------
+
+priv fn cacheText(text: str, key: str) {
+    let bytes: Vec<u8> = Vec.new()
+    for i: u64 in 0..text.len { bytes.push(std.text.byte(text, i)) }
+    three.Cache.add(key, bytes)
+}
+
+priv fn readCacheText(key: str, mut out: [f64], mut cursor: u64) {
+    if three.Cache.get(key) is .Some(bytes) {
+        put(bytes.len().to_f64(), mut out, mut cursor)
+        for i: u64 in 0..bytes.len() { put(bytes[i].to_f64(), mut out, mut cursor) }
+    } else { put(-1.0, mut out, mut cursor) }
+}
+
+fn captureParseOnLoad(gltf: three.GLTF) { cacheText(three.Object3D.name(gltf.scene), "gltf-parse-onload") }
+fn captureParseOnError(message: str) { cacheText(message, "gltf-parse-onerror") }
+fn captureParserOnLoad(gltf: three.GLTF) { cacheText(three.Object3D.name(gltf.scene), "gltf-parser-onload") }
+
+// The afterRoot hook of a test plugin: marks the scene name.
+fn testPluginAfterRoot(parser: three.GLTFParser, gltf: three.GLTF) {
+    let _ = parser
+    let scene = gltf.scene
+    let name = three.Object3D.name(scene)
+    name.push("!")
+    three.Object3D.setName(scene, name)
+}
+
+priv fn hasText(list: Vec<str>, value: str) -> bool {
+    for i: u64 in 0..list.len() { if list[i] == value { return true } }
+    false
+}
+
+// GLTFLoader.new, loader setters and getters, register/unregister, parse and parseAsync.
+@export("probeLoaderApi")
+pub fn probeLoaderApi(data: [u8], mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    three.Cache.setEnabled(true)
+    three.Cache.remove("gltf-parse-onload")
+    // new with and without a manager
+    let defaultLoader = three.GLTFLoader.new()
+    putBool(three.GLTFLoader.manager(defaultLoader) == three.LoadingManager.DefaultLoadingManager(), mut out, mut cursor)
+    let customManager = three.LoadingManager.new()
+    let managedLoader = three.GLTFLoader.new(.Some(customManager))
+    putBool(three.GLTFLoader.manager(managedLoader) == customManager, mut out, mut cursor)
+    // dracoLoader, ktx2Loader, meshoptDecoder getters and setters
+    let loader = three.GLTFLoader.new()
+    putBool(three.GLTFLoader.dracoLoader(loader) is .None, mut out, mut cursor)
+    putBool(three.GLTFLoader.ktx2Loader(loader) is .None, mut out, mut cursor)
+    putBool(three.GLTFLoader.meshoptDecoder(loader) is .None, mut out, mut cursor)
+    let dracoDummy = three.Loader.new()
+    let afterDraco = loader.setDRACOLoader(.Some(dracoDummy))
+    putBool(three.GLTFLoader.dracoLoader(loader) is .Some(_), mut out, mut cursor)
+    if three.GLTFLoader.dracoLoader(loader) is .Some(found) { putBool(found == dracoDummy, mut out, mut cursor) } else { putBool(false, mut out, mut cursor) }
+    if three.GLTFLoader.dracoLoader(afterDraco) is .Some(found) { putBool(found == dracoDummy, mut out, mut cursor) } else { putBool(false, mut out, mut cursor) }
+    let ktx2Dummy = three.Loader.new()
+    let afterKtx2 = loader.setKTX2Loader(.Some(ktx2Dummy))
+    if three.GLTFLoader.ktx2Loader(afterKtx2) is .Some(found) { putBool(found == ktx2Dummy, mut out, mut cursor) } else { putBool(false, mut out, mut cursor) }
+    let meshoptDummy = three.Loader.new()
+    let afterMeshopt = loader.setMeshoptDecoder(.Some(meshoptDummy))
+    if three.GLTFLoader.meshoptDecoder(afterMeshopt) is .Some(found) { putBool(found == meshoptDummy, mut out, mut cursor) } else { putBool(false, mut out, mut cursor) }
+    let _ = loader.setDRACOLoader(.None)
+    putBool(three.GLTFLoader.dracoLoader(loader) is .None, mut out, mut cursor)
+    let _ = loader.setKTX2Loader(.None)
+    putBool(three.GLTFLoader.ktx2Loader(loader) is .None, mut out, mut cursor)
+    let _ = loader.setMeshoptDecoder(.None)
+    putBool(three.GLTFLoader.meshoptDecoder(loader) is .None, mut out, mut cursor)
+    // register / unregister with an afterRoot plugin
+    let plugin = three.GLTFLoaderPlugin { name: "TestPlugin", afterRoot: .Some(testPluginAfterRoot) }
+    let registered = three.GLTFLoader.new()
+    let _ = registered.register(plugin.clone())
+    let made = try registered.parseAsync(data, "")
+    match move made {
+        .Err(_) => return 0,
+        .Ok(gltf) => {
+            putStr(three.Object3D.name(gltf.scene), mut out, mut cursor)
+            let parser = gltf.parser
+            let extensions = three.GLTFParser.extensions(parser)
+            put(extensions.len().to_f64(), mut out, mut cursor)
+            putBool(hasText(extensions, "TestPlugin"), mut out, mut cursor)
+            let plugins = three.GLTFParser.plugins(parser)
+            put(plugins.len().to_f64(), mut out, mut cursor)
+            if plugins.len() != 0u64 { putStr(plugins[0].name, mut out, mut cursor) } else { putStr("", mut out, mut cursor) }
+            // setExtensions and setPlugins on this parser
+            three.GLTFParser.setExtensions(parser, ["Foo", "Bar"])
+            let setExts = sortTexts(mut three.GLTFParser.extensions(parser))
+            put(setExts.len().to_f64(), mut out, mut cursor)
+            for i: u64 in 0..setExts.len() { putStr(setExts[i].clone(), mut out, mut cursor) }
+            let setPlugin = three.GLTFLoaderPlugin { name: "SetPlugin" }
+            three.GLTFParser.setPlugins(parser, [setPlugin])
+            let setPlugins = three.GLTFParser.plugins(parser)
+            put(setPlugins.len().to_f64(), mut out, mut cursor)
+            if setPlugins.len() != 0u64 { putStr(setPlugins[0].name, mut out, mut cursor) } else { putStr("", mut out, mut cursor) }
+            // GLTFParser.parse with onLoad
+            three.Cache.remove("gltf-parser-onload")
+            let reparsed = three.GLTFParser.parse(parser, .Some(captureParserOnLoad), .None)
+            readCacheText("gltf-parser-onload", mut out, mut cursor)
+            putStr(three.Object3D.name(reparsed.scene), mut out, mut cursor)
+            put(reparsed.scenes.len().to_f64(), mut out, mut cursor)
+            put(reparsed.animations.len().to_f64(), mut out, mut cursor)
+            put(reparsed.cameras.len().to_f64(), mut out, mut cursor)
+            putStr(reparsed.asset.version, mut out, mut cursor)
+        }
+    }
+    // unregister stops the plugin on the next parse
+    let _ = registered.unregister(plugin.clone())
+    let made2 = try registered.parseAsync(data, "")
+    match move made2 {
+        .Err(_) => return 0,
+        .Ok(gltf2) => {
+            putStr(three.Object3D.name(gltf2.scene), mut out, mut cursor)
+            let extensions = three.GLTFParser.extensions(gltf2.parser)
+            put(extensions.len().to_f64(), mut out, mut cursor)
+            putBool(hasText(extensions, "TestPlugin"), mut out, mut cursor)
+            put(three.GLTFParser.plugins(gltf2.parser).len().to_f64(), mut out, mut cursor)
+        }
+    }
+    // GLTFLoader.parse onLoad and onError
+    three.Cache.remove("gltf-parse-onload")
+    three.Cache.remove("gltf-parse-onerror")
+    let parsedLoader = three.GLTFLoader.new()
+    three.GLTFLoader.parse(parsedLoader, data, "glb/", captureParseOnLoad, .Some(captureParseOnError))
+    readCacheText("gltf-parse-onload", mut out, mut cursor)
+    readCacheText("gltf-parse-onerror", mut out, mut cursor)
+    // GLTFLoader.parseAsync error text
+    let bad = try three.GLTFLoader.parseAsync(three.GLTFLoader.new(), data, "glb/")
+    match move bad {
+        .Err(_) => putStr("ERR", mut out, mut cursor),
+        .Ok(gltf) => putStr(three.Object3D.name(gltf.scene), mut out, mut cursor),
+    }
+    three.Cache.setEnabled(false)
+    cursor.to_u32()
+}
+
+// GLTFParser.new with options, plus parseAsync and parse error paths on unsupported data.
+@export("probeNewParser")
+pub fn probeNewParser(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    let json = three.GLB { asset: three.GLBAsset { version: "2.0" } }
+    let options = three.GLTFOptions {
+        path: "base/"
+        crossOrigin: "use-credentials"
+        priority: "low"
+        cache: "no-store"
+        withCredentials: true
+    }
+    let parser = three.GLTFParser.new(json, options)
+    let opts = three.GLTFParser.options(parser)
+    putStr(opts.path, mut out, mut cursor)
+    putStr(opts.crossOrigin, mut out, mut cursor)
+    putStr(opts.priority, mut out, mut cursor)
+    putStr(opts.cache, mut out, mut cursor)
+    putBool(opts.withCredentials, mut out, mut cursor)
+    putStr(three.GLTFParser.json(parser).asset.version, mut out, mut cursor)
+    let fileLoader = three.GLTFParser.fileLoader(parser)
+    putStr(three.FileLoader.responseType(fileLoader), mut out, mut cursor)
+    putStr(three.Loader.priority(fileLoader), mut out, mut cursor)
+    putStr(three.Loader.cache(fileLoader), mut out, mut cursor)
+    putBool(three.Loader.withCredentials(fileLoader), mut out, mut cursor)
+    putStr(three.Loader.crossOrigin(fileLoader), mut out, mut cursor)
+    putBool(three.Loader.manager(fileLoader) == three.LoadingManager.DefaultLoadingManager(), mut out, mut cursor)
+    let textureLoader = three.GLTFParser.textureLoader(parser)
+    putBool(three.ImageBitmapLoader.isImageBitmapLoader(textureLoader), mut out, mut cursor)
+    putStr(three.Loader.priority(textureLoader), mut out, mut cursor)
+    putStr(three.Loader.cache(textureLoader), mut out, mut cursor)
+    putStr(three.Loader.crossOrigin(textureLoader), mut out, mut cursor)
+    putBool(three.Loader.withCredentials(textureLoader), mut out, mut cursor)
+    putBool(three.Loader.manager(textureLoader) == three.LoadingManager.DefaultLoadingManager(), mut out, mut cursor)
+    cursor.to_u32()
+}
+
+// Error paths of GLTFLoader.parse and parseAsync and GLTFParser.parse on an unsupported version.
+@export("probeErrors")
+pub fn probeErrors(data: [u8], mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    three.Cache.setEnabled(true)
+    three.Cache.remove("gltf-parse-onerror")
+    three.Cache.remove("gltf-parse-onload")
+    let loader = three.GLTFLoader.new()
+    three.GLTFLoader.parse(loader, data, "", captureParseOnLoad, .Some(captureParseOnError))
+    readCacheText("gltf-parse-onerror", mut out, mut cursor)
+    let bad = try three.GLTFLoader.parseAsync(three.GLTFLoader.new(), data, "")
+    match move bad {
+        .Err(error) => putStr(three.assetErrorText(error), mut out, mut cursor),
+        .Ok(gltf) => putStr(three.Object3D.name(gltf.scene), mut out, mut cursor),
+    }
+    three.Cache.setEnabled(false)
+    cursor.to_u32()
+}
+
+// GLTFLoader.load rejects unsafe or non-GLB paths synchronously through onError.
+@export("probeLoadPaths")
+pub fn probeLoadPaths(mut out: [f64]) -> u32 {
+    let cursor: u64 = 0
+    three.Cache.setEnabled(true)
+    let paths: Vec<str> = ["../warden.glb", "a/../warden.glb", "//server/x.glb", "https://x/a.glb", "a%2fb.glb", "a\\b.glb", "/a.glb", "a.png"]
+    for i: u64 in 0..paths.len() {
+        three.Cache.remove("gltf-parse-onerror")
+        let loader = three.GLTFLoader.new()
+        three.GLTFLoader.load(loader, paths[i].clone(), .None, .None, .Some(captureParseOnError))
+        readCacheText("gltf-parse-onerror", mut out, mut cursor)
+    }
+    three.Cache.setEnabled(false)
+    cursor.to_u32()
+}

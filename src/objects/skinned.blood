@@ -66,9 +66,10 @@ priv fn copySkinned(to: Object3D, source: Object3D) {
     mark(to, STALE)
 }
 
-pub fn SkinnedMesh.new(geometry: BufferGeometry = BufferGeometry {}, material: Option<Material> = .None) -> Object3D {
+pub fn SkinnedMesh.new<M: IntoMaterial>(geometry: BufferGeometry = BufferGeometry {}, material: Option<M> = .None) -> Object3D {
     let actual = if geometry.ptr == 0 { BufferGeometry.new() } else { geometry }
-    let mesh = openMesh(MESH | SKINNED, actual, material ?? MeshBasicMaterial.new())
+    let chosen: Material = if material is .Some(value) { value.toMaterial() } else { MeshBasicMaterial.new() }
+    let mesh = openMesh(MESH | SKINNED, actual, chosen)
     openSkinned(mesh)
     mesh
 }
@@ -142,36 +143,7 @@ pub fn Object3D.pose(mesh: Object3D) {
 }
 
 pub fn Object3D.normalizeSkinWeights(mesh: Object3D) {
-    if loaded(mesh.geometry()) is .Some(data) {
-        data.edit { g =>
-            if g.skinned {
-            let stride: u64 = 11
-            let count = g.vertices.len() / stride
-            let i = 0
-            while i < count {
-                let at = i * stride
-                let w0 = std.f32.from_bits(g.vertices[at + 7]).to_f64()
-                let w1 = std.f32.from_bits(g.vertices[at + 8]).to_f64()
-                let w2 = std.f32.from_bits(g.vertices[at + 9]).to_f64()
-                let w3 = std.f32.from_bits(g.vertices[at + 10]).to_f64()
-                let sum = std.f64.abs(w0) + std.f64.abs(w1) + std.f64.abs(w2) + std.f64.abs(w3)
-                let scale = if sum != 0.0 { 1.0 / sum } else { 0.0 }
-                if sum != 0.0 && scale != std.f64.INFINITY {
-                    g.vertices[at + 7] = (w0 * scale).to_f32().to_bits()
-                    g.vertices[at + 8] = (w1 * scale).to_f32().to_bits()
-                    g.vertices[at + 9] = (w2 * scale).to_f32().to_bits()
-                    g.vertices[at + 10] = (w3 * scale).to_f32().to_bits()
-                } else {
-                    g.vertices[at + 7] = 1.0f32.to_bits()
-                    g.vertices[at + 8] = 0.0f32.to_bits()
-                    g.vertices[at + 9] = 0.0f32.to_bits()
-                    g.vertices[at + 10] = 0.0f32.to_bits()
-                }
-                i += 1
-            }
-            }
-        }
-    } else if mesh.geometry().getAttribute("skinWeight") is .Some(weights) {
+    if mesh.geometry().getAttribute("skinWeight") is .Some(weights) {
         for i: u64 in 0..weights.count().to_u64() {
             let at = i.to_f64()
             let w = Vector4.new(weights.getComponent(at, 0.0), weights.getComponent(at, 1.0), weights.getComponent(at, 2.0), weights.getComponent(at, 3.0))
@@ -188,35 +160,15 @@ pub fn Object3D.normalizeSkinWeights(mesh: Object3D) {
 }
 priv fn readSkinSample(mesh: Object3D, index: u64) -> Option<SkinSample> {
     let geometry = mesh.geometry()
-    if loaded(geometry) is .Some(data) {
-        data.edit { g =>
-            let stride: u64 = 11
-            if !g.skinned || index >= g.vertices.len() / stride { .None } else {
-                let at = index * stride
-                let word = g.vertices[at + 6]
-                let sample = SkinSample {
-                    joints: [(word & 0xff).to_u64(), ((word >> 8) & 0xff).to_u64(), ((word >> 16) & 0xff).to_u64(), ((word >> 24) & 0xff).to_u64()],
-                    weights: [
-                        std.f32.from_bits(g.vertices[at + 7]).to_f64(),
-                        std.f32.from_bits(g.vertices[at + 8]).to_f64(),
-                        std.f32.from_bits(g.vertices[at + 9]).to_f64(),
-                        std.f32.from_bits(g.vertices[at + 10]).to_f64(),
-                    ],
-                }
-                .Some(sample)
-            }
-        }
-    } else {
-        let joints = geometry.getAttribute("skinIndex") ?? return .None
-        let weights = geometry.getAttribute("skinWeight") ?? return .None
-        let at = index.to_f64()
-        let sample = SkinSample {}
-        for k: u64 in 0..4 {
-            sample.joints[k] = joints.getComponent(at, k.to_f64()).to_u64()
-            sample.weights[k] = weights.getComponent(at, k.to_f64())
-        }
-        .Some(sample)
+    let joints = geometry.getAttribute("skinIndex") ?? return .None
+    let weights = geometry.getAttribute("skinWeight") ?? return .None
+    let at = index.to_f64()
+    let sample = SkinSample {}
+    for k: u64 in 0..4 {
+        sample.joints[k] = joints.getComponent(at, k.to_f64()).to_u64()
+        sample.weights[k] = weights.getComponent(at, k.to_f64())
     }
+    .Some(sample)
 }
 
 pub fn Object3D.applyBoneTransform(mesh: Object3D, index: u64, mut target: Vector4) -> Vector4 {
@@ -253,28 +205,13 @@ pub fn Object3D.applyBoneTransform(mesh: Object3D, index: u64, mut target: Vecto
 
 priv fn vertexCount(mesh: Object3D) -> u64 {
     let geometry = mesh.geometry()
-    if loaded(geometry) is .Some(data) {
-        data.edit { g => g.vertices.len() / if g.skinned { 11 } else { 6 } }
-    } else if geometry.getAttribute("position") is .Some(position) { position.count().to_u64() } else { 0 }
+    if geometry.getAttribute("position") is .Some(position) { position.count().to_u64() } else { 0 }
 }
 priv fn isMorphed(mesh: Object3D) -> bool { hasExtra(mesh) && extra(mesh).edit { e => e.morphTargetInfluences is .Some(_) } }
 // A vertex with its morph targets, before the bones move it.
 priv fn vertexAt(mesh: Object3D, index: u64) -> Vector4 {
     let geometry = mesh.geometry()
-    if loaded(geometry) is .Some(data) {
-        data.edit { g =>
-            let stride: u64 = if g.skinned { 11 } else { 6 }
-            let at = index * stride
-            if at + 2 < g.vertices.len() {
-                Vector4.new(
-                    std.f32.from_bits(g.vertices[at]).to_f64(),
-                    std.f32.from_bits(g.vertices[at + 1]).to_f64(),
-                    std.f32.from_bits(g.vertices[at + 2]).to_f64(),
-                    1.0,
-                )
-            } else { Vector4.new(0.0, 0.0, 0.0, 1.0) }
-        }
-    } else if geometry.getAttribute("position") is .Some(position) {
+    if geometry.getAttribute("position") is .Some(position) {
         let at = index.to_f64()
         if isMorphed(mesh) { let v = morphedVertex(mesh, "position", at, Vector3 {}); return Vector4.new(v.x, v.y, v.z, 1.0) }
         Vector4.new(position.getX(at), position.getY(at), position.getZ(at), 1.0)

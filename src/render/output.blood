@@ -80,9 +80,10 @@ fn WebGPURenderer.staged(r: WebGPURenderer) -> bool {
     if r.outputTarget is .Some(_) { r.needsFrameBufferTarget() } else {
         // The sRGB view of the canvas does the color space conversion, but r188 keeps the picture in a quad over the viewport
         // and the scissor. When the viewport or the scissor leaves a part of the canvas uncovered, that quad keeps the pixels clear.
+        // That view multiplies by alpha before the conversion and r188 after it, which is the same for an opaque picture only.
         // r188 also resolves the 4 samples in the half float target: a canvas sample holds at most 1, so a picture that resolves
         // there loses the bright samples before the average.
-        r.toneMapping != NoToneMapping || r.dithering || keepsPictures() || (r.currentColorSpace() != ColorManagement.workingColorSpace() && (r.partial() || r.samples >= 4))
+        r.toneMapping != NoToneMapping || r.dithering || keepsPictures() || (r.currentColorSpace() != ColorManagement.workingColorSpace() && (r.veiled || r.partial() || r.samples >= 4))
     }
 }
 // The half float target, with the size, the viewport and the scissor of the output.
@@ -126,11 +127,14 @@ fn WebGPURenderer.renderOutput(mut r: WebGPURenderer, from: RenderTarget) {
         let clears = r.autoClear
         let space = r.outputColorSpace.clone()
         let mrt = r.mrt
+        // isOccluded() asks the camera of the app.
+        let viewing = r.viewing
         // The shader has encoded the color.
         r.plain = true
         r.autoClear = false
         r.mrt = .None
         quad.render(mut r)
+        r.viewing = viewing
         r.mrt = mrt
         r.autoClear = clears
         r.plain = false
