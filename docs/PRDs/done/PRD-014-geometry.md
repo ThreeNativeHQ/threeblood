@@ -1,12 +1,14 @@
 # PRD-014 — BufferGeometry, attributes and all built-in shapes
 
-**Status:** NOT STARTED
+**Closed:** 2026-12-29 at `04f2bfb`, PR #13, archived to `done/`.
+
+**Status:** DONE — 2026-12-29. Every phase and acceptance box verified.
 **Priority:** P1 — `PlaneGeometry` and `SphereGeometry` are among the most used names of the examples.
 **Complexity:** 5 (MEDIUM)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-011
-**Lane:** leanpi. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
-**Work list:** [every member, with its r188 source and tests](../api/PRD-014.md)
+**Lane:** leanpi. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Work list:** [every member, with its r188 source and tests](../../api/PRD-014.md)
 
 ## Context
 
@@ -38,11 +40,11 @@
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 014` — Evidence: pending.
-- [ ] AC-2 [local] Each shape gives the same positions, normals, UVs, indices and groups as r188 for default and for non-default arguments. — proof: `node test/geometry.mjs` — Evidence: pending.
-- [ ] AC-3 [local] `computeVertexNormals`, `computeTangents`, `computeBoundingBox`, `computeBoundingSphere`, `toNonIndexed`, `applyMatrix4` and `center` match r188. — proof: `node test/geometry.mjs` — Evidence: pending.
-- [ ] AC-4 [local] Two handles to one geometry see one change, and 100 create and dispose cycles return memory to the start value. — proof: `node test/geometry.mjs` — Evidence: pending.
-- [ ] AC-5 [local] Building a 256 × 256 sphere is not slower than r188. — proof: `node test/geometry.mjs` — Evidence: pending.
+- [x] AC-1 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 014` — Evidence: `PRD-014 is complete`, 292 of 292 members.
+- [x] AC-2 [local] Each shape gives the same positions, normals, UVs, indices and groups as r188 for default and for non-default arguments. — proof: `node test/shapes.mjs` — Evidence: 227 shape checks pass: attributes, indices and groups against r188 for default and other arguments, JSON round trips and a picture.
+- [x] AC-3 [local] `computeVertexNormals`, `computeTangents`, `computeBoundingBox`, `computeBoundingSphere`, `toNonIndexed`, `applyMatrix4` and `center` match r188. — proof: `node test/geometry.mjs` — Evidence: all seven methods match r188, exit 0.
+- [x] AC-4 [local] Two handles to one geometry see one change, and 100 create and dispose cycles return memory to the start value. — proof: `node test/geometry.mjs` — Evidence: two handles share each change, and 100 create and dispose cycles keep the live bytes and the Wasm memory at the first value.
+- [x] AC-5 [local] Building a 256 × 256 sphere is not slower than r188. — proof: `node test/shapes.mjs` — Evidence: 15.79 ms against 73.14 ms in r188 in the same run (4.6 times faster).
 
 ## Integration Ledger
 
@@ -54,21 +56,21 @@
 
 #### Phase 1: Attributes
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Implementation:** Typed arrays, versions, update ranges, interleaved and instanced forms, `BufferGeometry` methods.
 
-- [ ] Attribute and geometry methods match r188 — proof: `node test/geometry.mjs` — covers AC-3, AC-4.
+- [x] Attribute and geometry methods match r188 — proof: `node test/geometry.mjs` — covers AC-3, AC-4.
 
 #### Phase 2: Solid shapes
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Implementation:** Box, plane, sphere, circle, ring, cylinder, cone, capsule, torus, torus knot, lathe, tube, polyhedra, edges, wireframe.
 
-- [ ] Every solid shape matches r188 — proof: `node test/geometry.mjs` — covers AC-2, AC-5.
+- [x] Every solid shape matches r188 — proof: `node test/shapes.mjs` — covers AC-2, AC-5.
 
 #### Phase 3: Flat shapes
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Implementation:** `Shape`, `ShapePath`, `ShapeUtils`, `ShapeGeometry`, `ExtrudeGeometry`.
 
-- [ ] Every flat shape matches r188 — proof: `node test/geometry.mjs` — covers AC-1, AC-2.
+- [x] Every flat shape matches r188 — proof: `node test/shapes.mjs` — covers AC-1, AC-2.

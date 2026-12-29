@@ -1,0 +1,98 @@
+// r188 examples/webgpu_camera_array.html
+namespace camera_array
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, mesh: three.Object3D
+    width: f64, height: f64
+}
+
+const AMOUNT: u64 = 6
+
+pub fn start(width: f64, height: f64) -> App {
+    let subCameras: Vec<three.Object3D> = []
+
+    for _i in 0..AMOUNT * AMOUNT {
+        let subCamera = three.PerspectiveCamera.new(40, 1, 0.1, 10)
+        subCamera.viewport = three.Vector4.new()
+
+        subCameras.push(subCamera)
+    }
+
+    let camera = three.ArrayCamera.new(subCameras)
+    camera.position.z = 3
+
+    updateCameras(camera, width, height)
+
+    let scene = three.Scene.new()
+
+    scene.add(three.AmbientLight.new(0x999999))
+
+    let light = three.DirectionalLight.new(0xffffff, 3)
+    light.position.set(0.5, 0.5, 1)
+    light.castShadow = true
+    light.shadow.camera.zoom = 4 // tighter shadow map
+    scene.add(light)
+
+    let geometryBackground = three.PlaneGeometry.new(100, 100)
+    let materialBackground = three.MeshPhongMaterial.new(.{ color: 0x000066 })
+
+    let background = three.Mesh.new(geometryBackground, materialBackground)
+    background.receiveShadow = true
+    background.position.set(0, 0, -1)
+    scene.add(background)
+
+    let geometryCylinder = three.CylinderGeometry.new(0.5, 0.5, 1, 32)
+    let materialCylinder = three.MeshPhongMaterial.new(.{ color: 0xff0000 })
+
+    let mesh = three.Mesh.new(geometryCylinder, materialCylinder)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    scene.add(mesh)
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+
+    App { camera, scene, renderer, mesh, width, height }
+}
+
+priv fn updateCameras(mut camera: three.Object3D, width: f64, height: f64) {
+    let ASPECT_RATIO = width / height
+    let WIDTH = width / AMOUNT.to_f64()
+    let HEIGHT = height / AMOUNT.to_f64()
+
+    camera.aspect = ASPECT_RATIO
+    camera.updateProjectionMatrix()
+
+    for y: u64 in 0..AMOUNT {
+        for x: u64 in 0..AMOUNT {
+            let subcamera = camera.cameras[AMOUNT * y + x]
+            subcamera.copy(camera) // copy fov, aspect ratio, near, far from the root camera
+
+            subcamera.viewport.set(std.f64.floor(x.to_f64() * WIDTH), std.f64.floor(y.to_f64() * HEIGHT), std.f64.ceil(WIDTH), std.f64.ceil(HEIGHT))
+            subcamera.updateProjectionMatrix()
+
+            subcamera.position.x = (x.to_f64() / AMOUNT.to_f64()) - 0.5
+            subcamera.position.y = 0.5 - (y.to_f64() / AMOUNT.to_f64())
+            subcamera.position.z = 1.5 + ((x.to_f64() + y.to_f64()) * 0.5)
+            subcamera.position.multiplyScalar(2)
+
+            subcamera.lookAt(0, 0, 0)
+            subcamera.updateMatrixWorld()
+        }
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    updateCameras(app.camera, width, height)
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.mesh.rotation.x += 0.005
+    app.mesh.rotation.z += 0.01
+
+    app.renderer.render(app.scene, app.camera)
+}

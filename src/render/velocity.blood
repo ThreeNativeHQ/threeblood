@@ -19,6 +19,8 @@ namespace three
     worldGpu: Retained = Retained {}
     boneGpu: Retained = Retained {}
     eyes: Vec<PastEye> = []
+    // r188 VelocityNode.setProjectionMatrix: the projection the velocity uses instead of the one of the camera.
+    projection: Option<Matrix4> = .None
 }
 priv const IDENTITY_WORDS: [u32; 16] = [0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0, 0, 0x3f800000]
 
@@ -27,6 +29,10 @@ fn GpuCache.syncPast(mut c: GpuCache, f: Frame, camera: Object3D, projection: Ma
     let made = tsl.edit { g => g.past }
     let nodes = made ?? return
     let p = std.mem.take(mut c.past)
+    let projection = match p.projection {
+        .Some(known) => known
+        .None => projection
+    }
     if p.frame != frame { p.bones.clear(); p.frame = frame }
     let eye = PastEye { camera, frame, projection, view, lastProjection: projection, lastView: view }
     let i = p.eyes.len()
@@ -96,4 +102,15 @@ fn GpuCache.dropPast(mut c: GpuCache) {
     for i: u64 in 0..c.precise.len() { c.precise[i].free() }
     c.past.worldGpu.free()
     c.past.boneGpu.free()
+}
+// r188 VelocityNode.setProjectionMatrix: a temporal effect jitters the camera of the frame, and the velocity is between the
+// projections without the jitter. .None gives the camera's own projection back.
+pub fn setVelocityProjectionMatrix(matrix: Option<Matrix4>) {
+    if gpu.cache() == 0 { return }
+    let c = std.web.Ref.from_id<GpuCache>(gpu.cache())
+    c.edit { c =>
+        let p = std.mem.take(mut c.past)
+        p.projection = matrix
+        c.past = move p
+    }
 }
