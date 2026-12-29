@@ -13,7 +13,7 @@ const NESTED = 61
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
   79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
-  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic' }
+  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic', 97: 'transmitted point', 98: 'transmitted spot', 99: 'transmitted sun' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -71,8 +71,8 @@ export async function pictures(page, root) {
     }
     // Moving casters over the casters that stay, then the last frame.
     const native = []
-    for (const frames of [4, FRAMES]) native.push(await page.evaluate(([png, frame, levels]) => window.compare(png, frame, levels), [nativePicture(root, kind, frames), frames - 1, kind < 20 ? 2 : 8]))
-    console.log(`   native ${native.map(s => (s * 100).toFixed(3) + '%').join(' ')}`)
+    if (!process.env.WEB) for (const frames of [4, FRAMES]) native.push(await page.evaluate(([png, frame, levels]) => window.compare(png, frame, levels), [nativePicture(root, kind, frames), frames - 1, kind < 20 ? 2 : 8]))
+    if (native.length) console.log(`   native ${native.map(s => (s * 100).toFixed(3) + '%').join(' ')}`)
     if (Math.min(...native) < limit) failures.push(`${name}: native ${native.join(' ')}`)
     if (errors.length) failures.push(`${name}: ${errors.slice(0, 3).join('\n')}`)
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
@@ -121,10 +121,16 @@ async function setup(freezes) {
   let largest = 0
   const create = device.createTexture
   device.createTexture = function (d) { const [w, h = 1, n = 1] = d.size.width ? [d.size.width, d.size.height, d.size.depthOrArrayLayers] : d.size; if (d.format === 'depth32float') largest = Math.max(largest, w * h * n * 4); return create.call(this, d) }
-  // Counts what goes into the passes without a color.
+  // Transmitted shadows attach color too. Identify the shadow passes by their depth format.
+  const shadowViews = new WeakSet(), view = GPUTexture.prototype.createView
+  GPUTexture.prototype.createView = function (...args) {
+    const result = view.apply(this, args)
+    if (this.format === 'depth32float') shadowViews.add(result)
+    return result
+  }
   let drawn = 0
   const depth = new WeakSet(), begin = GPUCommandEncoder.prototype.beginRenderPass
-  GPUCommandEncoder.prototype.beginRenderPass = function (d) { const pass = begin.call(this, d); if (![...d.colorAttachments].length) depth.add(pass); return pass }
+  GPUCommandEncoder.prototype.beginRenderPass = function (d) { const pass = begin.call(this, d); if (shadowViews.has(d.depthStencilAttachment?.view)) depth.add(pass); return pass }
   for (const name of ['draw', 'drawIndexed']) {
     const draw = GPURenderPassEncoder.prototype[name]
     GPURenderPassEncoder.prototype[name] = function (...args) { if (depth.has(this)) drawn += args[1] ?? 1; return draw.apply(this, args) }
@@ -224,6 +230,9 @@ async function setup(freezes) {
         })
         return l
       }
+      if (kind === 97) return add(cast(point(), 256))
+      if (kind === 98) return add(cast(spot(0.3), 512))
+      if (kind === 99) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
       if (kind >= 94) { l = add(cast(directional(), 512)); l.shadow.shadowNode = new CSMShadowNode(l, kind === 94 ? { maxFar: 40 } : { cascades: 4, maxFar: 40, mode: kind === 95 ? 'uniform' : 'logarithmic' }); return l }
       if (kind === 91) { l = add(cast(spot(0.3), 512)); l.map = picture(); return l }
       if (kind === 89) { l = add(cast(at(new SunLight(0xffeedd, 2), 4, 7, 3), 512)); l.shadow.camera.far = 40; return add(cast(spot(0.3), 256)) }
@@ -340,6 +349,12 @@ async function setup(freezes) {
     put(ball(0.8), 0xddbb66, 0.25, 1, 1.6, 0.8, -0.8)
     put(ball(0.6), 0x3366cc, 0.4, 0, -0.2, 0.6, 1.6)
     const mover = put(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0x44aa66, 1, 0, 0.4, 1.4, 0)
+    if (kind >= 97) {
+      renderer.shadowMap.transmitted = true
+      renderer.shadowMap.type = THREE.PCFShadowMap
+      mover.material.castShadowNode = THREE.TSL.vec4(1, 0.1, 0, 0.65)
+      wall.material.castShadowNode = THREE.TSL.vec4(0, 1, 0.3, 1)
+    }
     if (kind === 69 || kind === 70) mover.layers.set(1)
     if (kind === 64 || kind === 65 || kind === 88) { mover.geometry = new THREE.PlaneGeometry(1.6, 1.6); mover.material.side = THREE.DoubleSide }
     const light = lights(kind, scene)
@@ -401,7 +416,7 @@ async function setup(freezes) {
           frames++
           return renderer.render(scene, camera)
         }
-        if (kind >= 73) {
+        if (kind >= 73 && kind < 97) {
           const added = scene.children[6]
           if (kind === 73 && frames === 2) {
             light.castShadow = false

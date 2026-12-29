@@ -8,6 +8,7 @@ priv const S_NONE: u32 = 0
 priv const S_PCF: u32 = 1
 priv const S_BASIC: u32 = 2
 priv const S_VSM: u32 = 3
+priv const S_TRANSMITTED: u32 = 4
 
 priv const PER_PI: f64 = 0.3183098861837907
 
@@ -27,7 +28,7 @@ priv struct Surface { normal: tsl.Node, view: tsl.Node, roughness: tsl.Node, dot
 // ---------- shadows ----------
 // What the shadow code of one shader shares: the header rows, and the angle of the filter.
 // `filters` and `biases`: the lights with nodes of their own.
-priv struct ShadowScope { filters: Vec<(tsl.Node, tsl.Node)> = [], biases: Vec<(tsl.Node, tsl.Node)> = [], single: bool = false, mode: u32, first: tsl.Node, half: tsl.Node, scale: tsl.Node, phi: tsl.Node, place: tsl.Node, normal: tsl.Node }
+priv struct ShadowScope { transmitted: bool, filters: Vec<(tsl.Node, tsl.Node)> = [], biases: Vec<(tsl.Node, tsl.Node)> = [], single: bool = false, mode: u32, first: tsl.Node, half: tsl.Node, scale: tsl.Node, phi: tsl.Node, place: tsl.Node, normal: tsl.Node }
 
 priv fn worldMatrix(at: tsl.Node) -> tsl.Node { tsl.mat4(lightRow(at), lightRow(at, 1), lightRow(at, 2), lightRow(at, 3)) }
 // r188 vogelDiskSample(k, 5, phi).
@@ -86,10 +87,20 @@ priv fn softShadow(s: ShadowScope, at: tsl.Node, tile: tsl.Node, layer: tsl.Node
     for k: u32 in 0..5 { sum = sum.add(tileTest(s, tile, layer, coord.xy().add(vogel(tsl.float(k.to_f64()), s.phi).mul(radius)), coord.z(), false)) }
     sum.mul(0.2f64)
 }
-// r188 ShadowNode: 1 outside the map.
-priv fn oneShadow(s: ShadowScope, at: tsl.Node, blurred: bool) -> tsl.Node {
+priv fn unshadowed(transmitted: bool) -> tsl.Node { if transmitted { tsl.vec3(1f64) } else { tsl.float(1f64) } }
+// r188 samples color once at the center, independent of the depth filter.
+priv fn transmittedShadow(s: ShadowScope, at: tsl.Node, uv: tsl.Node, visibility: tsl.Node) -> tsl.Node {
+    let tile = lightRow(at, 4).toVar()
     let bias = lightRow(at, 5).toVar()
-    let value = tsl.float(1f64).toVar()
+    let size = tsl.vec2(tile.z(), tile.w())
+    let place = tile.xy().add(uv.mul(size)).clamp(tile.xy().add(s.half), tile.xy().add(size).sub(s.half))
+    let color = sampleLayer(SOURCE_TRANSMITTED, place, tsl.int(bias.x())).toVar()
+    tsl.mix(tsl.vec3(1f64), tsl.mix(color.xyz(), tsl.vec3(1f64), visibility), bias.w().mul(color.w()))
+}
+// r188 ShadowNode: 1 outside the map.
+priv fn oneShadow(s: ShadowScope, at: tsl.Node, blurred: bool, transmitted: bool) -> tsl.Node {
+    let bias = lightRow(at, 5).toVar()
+    let value = unshadowed(transmitted).toVar()
     let p = worldMatrix(at).mul(tsl.vec4(s.place.add(s.normal.mul(bias.z())), tsl.float(1f64))).toVar()
     let c = p.xyz().div(p.w()).toVar()
     let shift = bias.y()
@@ -99,19 +110,24 @@ priv fn oneShadow(s: ShadowScope, at: tsl.Node, blurred: bool) -> tsl.Node {
     }
     let coord = tsl.vec3(c.x(), oneMinus(c.y()), c.z().add(shift)).toVar()
     let inside = coord.x().greaterThanEqual(0f64).and(coord.x().lessThanEqual(1f64)).and(coord.y().greaterThanEqual(0f64)).and(coord.y().lessThanEqual(1f64)).and(coord.z().lessThanEqual(1f64))
-    tsl.If(inside) { => value.assign(flatShadow(s, at, coord, blurred)) }
+    tsl.If(inside) { =>
+        let visible = flatShadow(s, at, coord, blurred)
+        value.assign(if transmitted { transmittedShadow(s, at, coord.xy(), visible) } else { visible })
+    }
     value
 }
 priv fn withIntensity(at: tsl.Node, value: tsl.Node) -> tsl.Node { tsl.mix(tsl.float(1f64), value, lightRow(at, 5).w()) }
 // r188 PointShadowNode: only the PCF type has a linear filter here. The six faces are six records, and `way` goes from the light to the place.
-priv fn faceTest(s: ShadowScope, first: tsl.Node, way: tsl.Node, light: tsl.Node, bias: tsl.Node) -> tsl.Node {
+priv fn faceTest(s: ShadowScope, first: tsl.Node, way: tsl.Node, light: tsl.Node, bias: tsl.Node, visibility: tsl.Node = tsl.NONE) -> tsl.Node {
     let a = way.abs().toVar()
     let face = way.x().greaterThan(0f64).select(number(0), number(1)).toVar()
     tsl.If(a.y().greaterThan(a.x()).and(a.y().greaterThanEqual(a.z()))) { => face.assign(way.y().greaterThan(0f64).select(number(2), number(3))) }.ElseIf(a.z().greaterThan(a.x())) { => face.assign(way.z().greaterThan(0f64).select(number(4), number(5))) }
     let at = first.add(face.mul(number(SHADOW_ROWS))).toVar()
     let p = worldMatrix(at).mul(tsl.vec4(light.add(way), tsl.float(1f64))).toVar()
     let c = p.xyz().div(p.w()).toVar()
-    tileTest(s, lightRow(at, 4).toVar(), lightRow(at, 5).x(), tsl.vec2(c.x(), oneMinus(c.y())), c.z().add(bias), s.mode != S_PCF)
+    let uv = tsl.vec2(c.x(), oneMinus(c.y()))
+    if visibility != tsl.NONE { return transmittedShadow(s, at, uv, visibility) }
+    tileTest(s, lightRow(at, 4).toVar(), lightRow(at, 5).x(), uv, c.z().add(bias), s.mode != S_PCF)
 }
 priv fn pointShadow(s: ShadowScope, at: tsl.Node) -> tsl.Node {
     let bias = lightRow(at, 5).toVar()
@@ -137,20 +153,21 @@ priv fn pointShadow(s: ShadowScope, at: tsl.Node) -> tsl.Node {
             value.assign(value.mul(0.2f64))
         }
     }
-    value
+    if s.transmitted { faceTest(s, at, way, light, bias.y(), value) } else { value }
 }
 // r188 SunShadowNode: from the last cascade to the first, and each one fades into the one behind it.
 priv fn sunShadow(s: ShadowScope, first: tsl.Node) -> tsl.Node {
     let depth = tsl.positionView.z().mul(-1f64).toVar()
+    // r188 SunShadowNode creates a depth-only atlas even when transmission is enabled.
     let value = tsl.float(1f64).toVar()
     tsl.Loop(upTo(number(0), number(2))) { i =>
         let at = first.add(oneMinusUint(i).mul(number(SHADOW_ROWS))).toVar()
         let range = lightRow(at, 6).toVar()
         tsl.If(depth.greaterThanEqual(range.x()).and(depth.lessThan(range.y()))) { =>
-            value.assign(tsl.mix(oneShadow(s, at, false), value, step3(range.z(), range.y(), depth)))
+            value.assign(tsl.mix(oneShadow(s, at, false, false), value, step3(range.z(), range.y(), depth)))
         }
     }
-    value
+    if s.transmitted { withIntensity(first, value).toVec3() } else { value }
 }
 priv fn oneMinusUint(i: tsl.Node) -> tsl.Node { number(1).sub(i) }
 // r188 CSMShadowNode without fade: the last cascade that covers the depth wins.
@@ -166,7 +183,7 @@ priv fn cascadeRecord(first: tsl.Node, range: tsl.Node) -> tsl.Node {
 }
 // `row` is the first row of the light, and `record` the number of its first shadow.
 priv fn shadowOf(s: ShadowScope, kind: tsl.Node, row: tsl.Node, record: tsl.Node) -> tsl.Node {
-    let value = tsl.float(1f64).toVar()
+    let value = unshadowed(s.transmitted).toVar()
     let at = s.first.add(tsl.uint(record).mul(number(SHADOW_ROWS))).toVar()
     let single = tsl.bool(true).toVar()
     tsl.If(kind.equal(number(K_POINT))) { => value.assign(pointShadow(s, at)); single.assign(false) }.ElseIf(kind.equal(number(K_SUN))) { => value.assign(sunShadow(s, at)); single.assign(false) }.ElseIf(kind.equal(number(K_CASCADES))) { =>
@@ -174,8 +191,8 @@ priv fn shadowOf(s: ShadowScope, kind: tsl.Node, row: tsl.Node, record: tsl.Node
             single.assign(found.notEqual(number(0xffffffff)))
             tsl.If(single) { => at.assign(found) }
         }
-    tsl.If(single) { => value.assign(oneShadow(s, at, true)) }
-    withIntensity(at, value)
+    tsl.If(single) { => value.assign(oneShadow(s, at, true, s.transmitted)) }
+    if s.transmitted { value } else { withIntensity(at, value) }
 }
 
 // ---------- rectangles ----------
@@ -237,7 +254,7 @@ priv fn shadowScope(mode: u32, position: tsl.Node, normalWorld: tsl.Node) -> Sha
     let pixel = tsl.edit { g => { let a = g.name("frag_coord"); g.push(tsl.Row { op: .Builtin, a, type: tsl.VEC4 }) } }
     // r188 interleavedGradientNoise.
     let phi = if mode == S_NONE { tsl.float(0f64) } else { fract(fract(tsl.dot(pixel.xy(), tsl.vec2(0.06711056f64, tsl.float(0.00583715f64)))).mul(52.9829189f64)).mul(6.28318530718f64).toVar() }
-    ShadowScope { mode, first: tsl.uint(counts.y()).toVar(), half: counts.z(), scale: lightRow(number(2)).x(), phi, place: position, normal: normalWorld }
+    ShadowScope { transmitted: mode & S_TRANSMITTED != 0, mode: mode & ~S_TRANSMITTED, first: tsl.uint(counts.y()).toVar(), half: counts.z(), scale: lightRow(number(2)).x(), phi, place: position, normal: normalWorld }
 }
 // r188 ShadowMaskModel: the shadows of all lights, also of those behind the surface.
 priv fn shadowMask(normal: tsl.Node, place: tsl.Node, mode: u32, pairs: Vec<tsl.Node>) -> tsl.Node {

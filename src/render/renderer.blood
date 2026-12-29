@@ -8,7 +8,7 @@ pub struct WebGPURendererParameters {
     alpha: bool = true, depth: bool = true, stencil: bool = false, antialias: bool = false, samples: u32 = 0, reversedDepthBuffer: bool = false, logarithmicDepthBuffer: bool = false
     outputBufferType: u32 = 1016
 }
-pub struct ShadowMap { pub enabled: bool = false, pub type: u32 = PCFShadowMap }
+pub struct ShadowMap { pub enabled: bool = false, pub transmitted: bool = false, pub type: u32 = PCFShadowMap }
 // r188 Lighting.js without its light nodes, which a Blood app does not hold.
 pub struct Lighting { pub enabled: bool = true }
 pub fn Lighting.new() -> Lighting { Lighting {} }
@@ -513,6 +513,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     f.meshlets = r.pipeline
     let shadows = r.shadowMap.enabled
     f.lights.casts = shadows
+    f.lights.transmitted = shadows && r.shadowMap.transmitted
     f.lights.vsm = shadows && r.shadowMap.type == VSMShadowMap
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let back = backdropOf(scene)
@@ -540,7 +541,13 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         f.lights.plan(mut c, camera, projection, view, shadows, sky)
         // r188 compiles without the shadow maps.
         if !draw || f.lights.views.len() == 0 { f.asks = false }
-        if !f.hooked && !f.asks { c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len()); f.castShadows(mut c, false); f.flushGroupShades() }
+        if !f.hooked && !f.asks {
+            c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len())
+            // A frozen map must wait for the first receiver while a model loads.
+            let idle = f.lights.transmitted && !f.reads(c, clip)
+            f.castShadows(mut c, idle)
+            f.flushGroupShades()
+        }
         if f.hooked || !f.asks {
             meshletPass(r, mut c, mut f, scene, camera, clip, projection, reversed, position)
             f.pass(c, clip, 0, reversed, callbacks)
