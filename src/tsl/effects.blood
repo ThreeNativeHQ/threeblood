@@ -286,3 +286,43 @@ pub fn chromaticAberration<N: IntoNode>(node: N, strength: Node = NONE, center: 
         vec4(r, g, b, a)
     }).call()
 }
+
+// ---------- HierarchicalHashedWeyl.js ----------
+// The addon examples/jsm/tsl/utils/HierarchicalHashedWeyl.js: texture-free noise in [0, 1).
+pub fn pixelHash(hashUint: FnNode, x: Node, y: Node, seed: Node) -> Node {
+    hashUint.call(x.mul(uint(2654435761f64)).bitXor(y.mul(uint(2246822519f64))).bitXor(seed))
+}
+pub fn hierarchicalHashedWeyl<C: IntoNode, I: IntoNode>(coordinate: C, index: I, seed: f64, step: f64 = 2654435769f64) -> Node {
+    // hashUint of the addon: one Fn, called where the noise asks for a hash.
+    let hashUint = Fn({ p =>
+        let value = uint(p[0]).toVar()
+        value.assign(value.bitXor(value.shiftRight(uint(16f64))).mul(uint(569420461f64)))
+        value.assign(value.bitXor(value.shiftRight(uint(15f64))).mul(uint(1935289751f64)))
+        value.bitXor(value.shiftRight(uint(15f64)))
+    })
+    let body = Fn({ _ =>
+        let c = coordinate.node()
+        let i = index.node()
+        let x = uint(c.x())
+        let y = uint(c.y())
+        let s = uint(seed)
+        let rank = uint(0f64).toVar()
+        // The three levels of the rank pattern, as the loop of the addon unrolls them.
+        let level = 0u64
+        while level < 3 {
+            let l = level.to_f64()
+            // Math.imul( level + 1, 0x632be5ab ) >>> 0
+            let imul: f64 = if level == 0 { 1663821227.0 } else if level == 1 { 3327642454.0 } else { 696496385.0 }
+            let scramble = pixelHash(hashUint, x.shiftRight(uint(l + 1.0)), y.shiftRight(uint(l + 1.0)), s.bitXor(uint(imul)))
+            let a = x.shiftRight(uint(l)).bitAnd(uint(1f64))
+            let b = y.shiftRight(uint(l)).bitAnd(uint(1f64))
+            let low = scramble.bitAnd(uint(4f64)).notEqual(uint(0f64)).select(a, b)
+            let child = a.bitXor(b).shiftLeft(uint(1f64)).bitOr(low)
+            rank.assign(rank.bitOr(child.bitXor(scramble.bitAnd(uint(3f64))).shiftLeft(uint(30.0 - 2.0*l))))
+            level += 1
+        }
+        let phase = pixelHash(hashUint, x.shiftRight(uint(3f64)), y.shiftRight(uint(3f64)), s.bitXor(uint(48610963f64)))
+        rank.add(phase).add(uint(i).mul(uint(step))).shiftRight(uint(8f64)).toFloat().div(16777216f64)
+    })
+    body.call()
+}

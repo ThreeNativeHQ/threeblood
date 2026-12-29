@@ -1,0 +1,150 @@
+// r188 examples/webgpu_tsl_noise_smoothing.html
+namespace tsl_noise_smoothing
+pub fn root() {}
+
+// The start values of the GUI.
+// modes: Sphere 0, Uniform 1
+const PARAMS_MODE: str = "Sphere"
+const PARAMS_NOISE: str = "Hierarchical Hashed Weyl"
+const PARAMS_PIXEL_SIZE: f64 = 2.0
+const PARAMS_TEMPORAL_BLUR: bool = true
+const PARAMS_SPATIAL_BLUR: bool = true
+const PARAMS_ANIMATE: bool = true
+
+pub struct App {
+    renderer: three.WebGPURenderer
+    computeQuad: three.Object3D
+    displayQuad: three.Object3D
+    targets: Vec<three.RenderTarget>
+    history: tsl.Node
+    current: tsl.Node
+    display: tsl.Node
+    blurredDisplay: tsl.Node
+    mode: tsl.Node
+    index: tsl.Node
+    blend: tsl.Node
+    samples: u32
+}
+
+// the same shaded sphere over a gradient in each half
+priv fn image() -> tsl.Node {
+    let p = tsl.vec2(
+        tsl.screenUV().x().mul(2f64).fract().sub(0.5f64).mul(tsl.screenSize().x().div(tsl.screenSize().y()).mul(0.5f64)),
+        tsl.screenUV().y().sub(0.5f64)
+    )
+    let r = tsl.float(0.3f64)
+    let z = r.mul(r).sub(p.dot(p))
+    let normal = tsl.vec3(p.x(), p.y().negate(), z.max(0f64).sqrt()).div(r)
+    let shading = normal.dot(tsl.vec3(-0.5f64, 0.6f64, 0.6f64).normalize()).max(0f64).mul(0.9f64).add(0.03f64)
+    z.greaterThan(0f64).select(shading, tsl.screenUV().x().mul(2f64).fract().mul(0.5f64))
+}
+
+// 1 sample per frame, accumulated with a running average
+priv fn createComputeNode(history: tsl.Node, mode: tsl.Node, index: tsl.Node, blend: tsl.Node, picture: tsl.Node) -> tsl.Node {
+    let coordinate = tsl.screenCoordinate()
+    let left = tsl.screenUV().x().lessThan(0.5f64)
+    let white = tsl.hash(
+        tsl.uint(coordinate.x())
+            .add(tsl.uint(coordinate.y()).mul(tsl.uint(4096f64)))
+            .add(index.mul(tsl.uint(16777259f64)))
+    )
+
+    // interleaved gradient noise scrolls diagonally per frame, wrapping the index to keep float precision
+    let hhw = tsl.hierarchicalHashedWeyl(coordinate, index, 1f64)
+    let ign = tsl.interleavedGradientNoise(coordinate.add(tsl.float(index.mod(tsl.uint(256f64))).mul(5.588238f64)))
+    let structured = if PARAMS_NOISE == "Hierarchical Hashed Weyl" { hhw } else { ign }
+    let noise = left.select(white, structured)
+    let sample = mode.equal(0f64).select(noise.lessThan(picture).select(1f64, 0f64), noise)
+    let accumulated = tsl.mix(history.sample(tsl.screenUV()).r(), sample, blend)
+    tsl.vec4(accumulated, 0f64, 0f64, 1f64)
+}
+
+priv fn output(divider: tsl.Node, channel: tsl.Node) -> tsl.Node {
+    divider.select(tsl.vec4(1f64, 0.3f64, 0.1f64, 1f64), tsl.vec4(tsl.vec3(channel), 1f64))
+}
+
+priv fn newTarget() -> three.RenderTarget {
+    three.RenderTarget.new(1, 1, three.RenderTargetOptions { type: .Some(three.FloatType), minFilter: three.NearestFilter, magFilter: .Some(three.NearestFilter), depthBuffer: false })
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    // the ping-pong targets of the running average
+    let targets: Vec<three.RenderTarget> = [newTarget(), newTarget()]
+    let history = tsl.texture(targets[1].texture())
+    let current = tsl.texture(targets[0].texture())
+
+    // uniforms
+    let modeValue: f64 = if PARAMS_MODE == "Uniform" { 1.0 } else { 0.0 }
+    let mode = tsl.uniform(modeValue)
+    let index = tsl.uniform(0f64, "uint")
+    let blend = tsl.uniform(1f64)
+
+    let picture = image()
+
+    // noise
+
+    let computeMaterial = three.NodeMaterial.new()
+    computeMaterial.fragmentNode = createComputeNode(history, mode, index, blend, picture)
+    let computeQuad = three.QuadMesh.new(computeMaterial)
+    computeQuad.name = "Noise / Generate"
+
+    // sigma = 0 selects a sigma = 1 Gaussian with kernel radius 3
+
+    let divider = tsl.screenCoordinate().x().sub(tsl.screenSize().x().mul(0.5f64)).abs().lessThan(1f64)
+    let display = output(divider, current.sample(tsl.screenUV()).r())
+    let blurredDisplay = output(divider, tsl.gaussianBlur(current, tsl.NONE, 0f64).r())
+
+    let displayMaterial = three.NodeMaterial.new()
+    displayMaterial.fragmentNode = if PARAMS_SPATIAL_BLUR { blurredDisplay } else { display }
+    let displayQuad = three.QuadMesh.new(displayMaterial)
+    displayQuad.name = "Noise / Display"
+
+    // GUI: mode 'Sphere', noise 'Hierarchical Hashed Weyl', pixel size 2, temporal blur on, spatial blur on, animate on.
+
+    let app = App { renderer, computeQuad, displayQuad, targets, history, current, display, blurredDisplay, mode, index, blend, samples: 0 }
+    onWindowResize(mut app, width, height)
+    app
+}
+
+priv fn onWindowResize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+
+    let size = three.Vector2.new()
+    let _ = app.renderer.getDrawingBufferSize(mut size)
+    let _ = size.divideScalar(PARAMS_PIXEL_SIZE)
+    let _ = size.ceil()
+    for i: u64 in 0..app.targets.len() {
+        app.targets[i].setSize(size.x.to_u32(), size.y.to_u32())
+    }
+    app.samples = 0
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    onWindowResize(mut app, width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.samples == 0 {
+        app.index.setValue(0f64)
+    } else if PARAMS_ANIMATE {
+        let v = app.index.value()
+        app.index.setValue(v.data[0] + 1.0)
+    }
+
+    // temporal blur is a running average of every sample since the last reset
+
+    app.samples += 1
+    app.blend.setValue(if PARAMS_TEMPORAL_BLUR { 1.0 / app.samples.to_f64() } else { 1.0 })
+
+    app.renderer.setRenderTarget(app.targets[0])
+    app.computeQuad.render(app.renderer)
+    app.renderer.setRenderTarget(null)
+    app.displayQuad.render(app.renderer)
+
+    app.targets.reverse()
+    app.history.setValue(app.targets[1].texture())
+    app.current.setValue(app.targets[0].texture())
+}
