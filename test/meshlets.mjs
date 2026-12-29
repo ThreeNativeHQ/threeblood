@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -289,6 +289,22 @@ async function compare({ FRAMES, kind, speed }) {
     await new Promise(requestAnimationFrame)
   }
   const theirs = read(renderer.domElement, true)
+  if (kind === 11) {
+    const { VisibilityBufferDrawingPipeline } = await import('/node_modules/three/examples/jsm/pipelines/VisibilityBufferDrawingPipeline.js')
+    const visibility = new VisibilityBufferDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
+    renderer.drawingPipeline = visibility
+    let hardware
+    for (const size of [0, 8, 64]) {
+      visibility.maxRasterSize = size
+      await new Promise(requestAnimationFrame)
+      renderer.render(scene, camera)
+      const pixels = read(renderer.domElement, false)
+      hardware ??= pixels
+      const changed = pixels.reduce((n, value, i) => n + (value !== hardware[i]), 0)
+      if (changed) throw Error(`maxRasterSize ${size} changed ${changed} channels`)
+      if (!pixels.some((v, i) => i % 4 === 0 && v > 64)) throw Error('empty visibility image')
+    }
+  }
   const used = renderer.backend.device
   await measure(used, 'r188 pipeline', () => renderer.render(scene, camera))
   await renderer.dispose()
