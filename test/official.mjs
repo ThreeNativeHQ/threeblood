@@ -46,7 +46,11 @@ function control([start, step, seed, wanted, files]) {
   const mix = z => { const a = (z ^ z >> 30n) * 0xBF58476D1CE4E5B9n & M, b = (a ^ a >> 27n) * 0x94D049BB133111EBn & M; return b ^ b >> 31n }
   Math.random = () => { hi = hi + 0x9E3779B97F4A7C15n & M; lo = lo + 0xBF58476D1CE4E5B9n & M; return Number((mix(hi) ^ mix(lo)) >> 11n) / 2 ** 53 }
   const take = GPUCanvasContext.prototype.getCurrentTexture, submit = GPUQueue.prototype.submit
-  GPUCanvasContext.prototype.getCurrentTexture = function () { taken = this.canvas; return take.call(this) }
+  GPUCanvasContext.prototype.getCurrentTexture = function () {
+    // The centroid page initializes two devices asynchronously. Compare the antialiased canvas on every frame.
+    if (location.pathname !== '/examples/webgpu_centroid_sampling.html' || this.canvas.parentElement?.id === 'antialiasing-enabled') taken = this.canvas
+    return take.call(this)
+  }
   // A page with files draws its first HOLD frames with the clock stopped, and only while no file is on its way.
   let busy = 0
   const waits = make => function (...args) { busy++; const answer = make.apply(this, args); answer.then(() => busy--, () => busy--); return answer }
