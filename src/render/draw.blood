@@ -276,7 +276,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     f.items.push(Item {
         index, batch: memo.batch, clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, vertexAt, c.indexAt(g), bone]
         flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if !casts { 0 } else if state & HOOKED != 0 { I_HOOKS } else { I_CASTS })
-            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if variant & V_SPRITE != 0 { I_SPRITE } else { 0 })
+            | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if variant & V_SPRITE_MESH == V_SPRITE { I_SPRITE } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
 }
@@ -473,12 +473,14 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     }
     if state & POINTS != 0 { variant |= V_POINTS }
     if state & MESH != 0 && !geomWide && material.wireframe() { variant |= V_WIRE | V_LINE_LIST }
-    if state & SPRITE != 0 { variant |= V_SPRITE }
+    // r188 draws a billboard for each SpriteNodeMaterial, also on a mesh.
+    let billboard = state & MESH != 0 && !geomWide && (kind == K_SPRITE_MATERIAL || kind == K_SPRITE_NODE_MATERIAL)
+    if state & SPRITE != 0 { variant |= V_SPRITE } else if billboard { variant |= V_SPRITE_MESH }
     if geomWide { variant |= V_WIDE }
     if kind == K_LINE_DASHED_MATERIAL || kind == K_LINE_DASHED_NODE_MATERIAL || ((kind == K_LINE2_NODE_MATERIAL || state & (LINE | MESH) != 0) && material.dashed()) {
         if kind == K_LINE2_NODE_MATERIAL || state & LINE != 0 { variant |= V_DASH }
     }
-    if (state & (POINTS | SPRITE) != 0 || look != 0 && c.looks[look.to_u64()].flags & LOOK_POINTS != 0) && !material.sizeAttenuation() { variant |= V_NO_ATTEN }
+    if (state & (POINTS | SPRITE) != 0 || billboard || look != 0 && c.looks[look.to_u64()].flags & LOOK_POINTS != 0) && !material.sizeAttenuation() { variant |= V_NO_ATTEN }
     if geomColored && material.vertexColors() { variant |= V_VERTEX_COLOR }
     if geomWide {
         if geomColored { variant |= V_WIDE_COLOR }

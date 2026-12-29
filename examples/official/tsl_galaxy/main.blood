@@ -1,0 +1,62 @@
+// r188 examples/webgpu_tsl_galaxy.html
+namespace tsl_galaxy
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 100)
+    camera.position.set(4, 2, 5)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x201919)
+
+    // galaxy
+    let material = three.SpriteNodeMaterial.new(.{ depthWrite: false, blending: three.AdditiveBlending })
+
+    let size = tsl.uniform(0.08)
+    material.scaleNode = tsl.range(0, 1).mul(size)
+
+    let radiusRatio = tsl.range(0, 1)
+    let radius = radiusRatio.pow(1.5).mul(5).toVar()
+
+    let branches: f64 = 3
+    let branchAngle = tsl.range(0, branches).floor().mul(tsl.TWO_PI.div(branches))
+    let angle = branchAngle.add(tsl.time.mul(radiusRatio.oneMinus()))
+
+    let position = tsl.vec3(tsl.cos(angle), 0, tsl.sin(angle)).mul(radius)
+
+    let randomOffset = tsl.range(tsl.vec3(-1), tsl.vec3(1)).pow3().mul(radiusRatio).add(0.2)
+
+    material.positionNode = position.add(randomOffset)
+
+    let colorInside = tsl.uniform(tsl.color("#ffa575"))
+    let colorOutside = tsl.uniform(tsl.color("#311599"))
+    let colorFinal = tsl.mix(colorInside, colorOutside, radiusRatio.oneMinus().pow(2).oneMinus())
+    let alpha = tsl.float(0.1).div(tsl.uv().sub(0.5).length()).sub(0.2)
+    material.colorNode = tsl.vec4(colorFinal, alpha)
+
+    let mesh = three.InstancedMesh.new(three.PlaneGeometry.new(1, 1), material, 20000)
+    scene.add(mesh)
+
+    // renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 0.1
+    controls.maxDistance = 50
+    App { camera, scene, renderer, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+    app.renderer.render(app.scene, app.camera)
+}
