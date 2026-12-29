@@ -5,7 +5,7 @@ namespace lower
 struct Piece { lo: u64 = 0, hi: u64 = 0, text: str = "" }
 // place: the expression names memory, so a method can change it. plain: a second evaluation is free.
 struct Out { pieces: Vec<Piece>, ty: str = "", place: bool = false, plain: bool = false }
-struct Var { name: str, ty: str }
+struct Var { name: str, ty: str, renderer: str = "" }
 struct Work { table: Table, src: str, ns: str = "", ret: str = "", vars: Vec<Var>, errors: Vec<(u64, str)>, names: u32 = 0 }
 
 fn text(s: str) -> Piece { Piece { text: s.clone() } }
@@ -475,6 +475,16 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             if declared == "" && v.ty == "f64" && t.exprs[value.index()].kind is .Lit { .. } && !sub(w.src, lo(t, value), hi(t, value)).ends_with("f64") { v.pieces.push(text("f64")) }
             let kept = w.vars.len()
             w.bind(name, if declared != "" { declared } else { v.ty })
+            // A local PMREMGenerator borrows its renderer only during a draw.
+            if v.ty == "three.PMREMGenerator" {
+                if t.exprs[value.index()].kind is .DotCall { recv, member, args, .. } {
+                    if member == "new" && w.path(t, recv) == v.ty && args.len() == 1 {
+                        if t.exprs[args[0].value.index()].kind is .Path { name: renderer } {
+                            w.vars[kept].renderer = renderer.clone()
+                        }
+                    }
+                }
+            }
             let rest = w.last(t, body, want, stmt)
             w.vars.truncate(kept)
             if name.starts_with("__idx") { return Out { pieces: joined(joined([text("{ let $name = ")], v.pieces), joined([text("; ")], joined(rest.pieces, [text(" }")]))), ty: rest.ty } }
@@ -951,6 +961,24 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
             w.fail(from, "`clone` on a value of unknown type. A handle would give the same object, not a copy. Give the variable a type, for example `let mesh: three.Object3D = ...`.")
         }
         return Out { pieces: joined(joined(r.pieces, dot), [piece(end-member.len, to)]), ty: r.ty.clone() }
+    }
+    if r.ty == "three.PMREMGenerator" && (member == "fromScene" || member == "fromSceneAsync") && args.len() > 0 {
+        if t.exprs[recv.index()].kind is .Path { name } {
+            let i = w.vars.len()
+            while i > 0 {
+                i -= 1
+                if w.vars[i].name != name { continue }
+                let renderer = w.vars[i].renderer.clone()
+                if renderer != "" && w.emit(t, args[0].value, "", false).ty == "three.Object3D" {
+                    if w.table.method(r.ty, member) is .Some(f) {
+                        let start = lo(t, args[0].value)
+                        let out = joined(r.pieces, [piece(hi(t, recv), start), text("mut $renderer, ")])
+                        return w.finish(move out, t, start, to, f, 2, args, stmt)
+                    }
+                }
+                break
+            }
+        }
     }
     // Object3D.update(camera) is of LOD. The one of CubeCamera has two arguments.
     if member == "update" && args.len() == 2 && r.ty == "three.Object3D" { return w.named(r, dot, "updateCube", end, to, t, args, stmt) }
