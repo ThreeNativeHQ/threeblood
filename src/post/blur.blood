@@ -133,12 +133,20 @@ pub fn GaussianBlurNode.dispose(b: GaussianBlurNode) {
 priv const BLOOM_MIPS: u64 = 5
 priv struct BloomData {
     inputNode: tsl.Node, strength: tsl.Node, radius: tsl.Node, threshold: tsl.Node, smoothWidth: tsl.Node, tints: Vec<Vector3>, tintNodes: Vec<tsl.Node>, scale: f64 = 0.5
-    highPassFn: Option<fn(tsl.Node, tsl.Node, tsl.Node) -> tsl.Node> = .None
+    highPassFn: Option<tsl.FnNode> = .None
     bright: RenderTarget, horizontal: Vec<RenderTarget>, vertical: Vec<RenderTarget>, sizes: Vec<tsl.Node>, quads: Vec<Object3D> = [], feed: u32 = 0, output: tsl.Node = tsl.NONE
 }
 @derive(Copy, Eq) pub struct BloomNode { priv id: u64 }
 priv fn bloomData(b: BloomNode) -> std.web.Ref<BloomData> { std.web.Ref.from_id<BloomData>(b.id) }
-pub fn BloomNode.new<N: tsl.IntoNode>(inputNode: N, strength: f64 = 1.0, radius: f64 = 0.0, threshold: f64 = 0.0) -> BloomNode {
+// r188 BloomNode takes a number or a node for its three amounts: a number becomes a uniform. A literal that
+// tools/lower turns into tsl.nodeObject(0.9) is a weak constant node.
+priv fn bloomParam(node: tsl.Node, fallback: f64) -> tsl.Node {
+    if node == tsl.NONE { return tsl.uniform(fallback) }
+    let weak = tsl.edit { g => { let row = g.rows[node.id.to_u64()]; row.op == tsl.Op.Const && row.flags & tsl.WEAK != 0 } }
+    if weak { return tsl.uniform(node.value().data[0]) }
+    node
+}
+pub fn BloomNode.new<N: tsl.IntoNode>(inputNode: N, strength: tsl.Node = tsl.NONE, radius: tsl.Node = tsl.NONE, threshold: tsl.Node = tsl.NONE) -> BloomNode {
     let horizontal: Vec<RenderTarget> = []
     let vertical: Vec<RenderTarget> = []
     let sizes: Vec<tsl.Node> = []
@@ -152,7 +160,7 @@ pub fn BloomNode.new<N: tsl.IntoNode>(inputNode: N, strength: f64 = 1.0, radius:
         tintNodes.push(tsl.uniform(Vector3.new(1.0, 1.0, 1.0)))
     }
     let texture = horizontal[0].texture()
-    let id = std.web.Ref.new(BloomData { inputNode: inputNode.node(), strength: tsl.uniform(strength), radius: tsl.uniform(radius), threshold: tsl.uniform(threshold), smoothWidth: tsl.uniform(0.01f64)
+    let id = std.web.Ref.new(BloomData { inputNode: inputNode.node(), strength: bloomParam(strength, 1.0), radius: bloomParam(radius, 0.0), threshold: bloomParam(threshold, 0.0), smoothWidth: tsl.uniform(0.01f64)
         tints, tintNodes, bright: effectTarget("Unreal Bloom / Bright"), horizontal, vertical, sizes }).id()
     let feed = openFeed(id, updateBloom)
     let output = feedSlot(feed, texture).0
@@ -172,9 +180,10 @@ pub fn BloomNode.smoothWidth(b: BloomNode) -> tsl.Node { bloomData(b).edit { d =
 pub fn BloomNode.setSmoothWidth(b: BloomNode, node: tsl.Node) { bloomData(b).edit { d => d.smoothWidth = node } }
 pub fn BloomNode.bloomTintColors(b: BloomNode) -> Vec<Vector3> { bloomData(b).edit { d => d.tints.clone() } }
 pub fn BloomNode.setBloomTintColors(b: BloomNode, colors: Vec<Vector3>) { bloomData(b).edit { d => d.tints = colors.clone() } }
-// The function gets the input, the threshold and the smooth width.
-pub fn BloomNode.highPassFn(b: BloomNode) -> fn(tsl.Node, tsl.Node, tsl.Node) -> tsl.Node { bloomData(b).edit { d => d.highPassFn.clone() } ?? luminosityHighPass }
-pub fn BloomNode.setHighPassFn(b: BloomNode, value: fn(tsl.Node, tsl.Node, tsl.Node) -> tsl.Node) { bloomData(b).edit { d => d.highPassFn = .Some(value.clone()) } }
+// The function gets the input, the threshold and the smooth width. r188 assigns a Fn here, so the app can keep values
+// in its closure.
+pub fn BloomNode.highPassFn(b: BloomNode) -> tsl.FnNode { bloomData(b).edit { d => d.highPassFn.clone() } ?? luminosityHighPass() }
+pub fn BloomNode.setHighPassFn(b: BloomNode, value: tsl.FnNode) { bloomData(b).edit { d => d.highPassFn = .Some(value) } }
 pub fn BloomNode.getTextureNode(b: BloomNode) -> tsl.Node { bloomData(b).edit { d => d.output } }
 pub fn BloomNode.getTexture(b: BloomNode) -> tsl.Node { b.getTextureNode() }
 pub fn BloomNode.setResolutionScale(b: BloomNode, resolutionScale: f64) -> BloomNode { bloomData(b).edit { d => d.scale = resolutionScale }; b }
@@ -192,10 +201,13 @@ pub fn BloomNode.setSize(b: BloomNode, width: u32, height: u32) {
         h = h/2
     }
 }
-fn luminosityHighPass(input: tsl.Node, threshold: tsl.Node, smoothWidth: tsl.Node) -> tsl.Node {
-    let color = tsl.safeHalfFloat(input).toVar()
-    let alpha = tsl.smoothstep(threshold, threshold.add(smoothWidth), tsl.luminance(color.xyz()))
-    tsl.mix(tsl.vec4(0f64), color, alpha)
+priv fn luminosityHighPass() -> tsl.FnNode {
+    tsl.Fn({ p =>
+        let color = tsl.safeHalfFloat(p[0]).toConst()
+        let v = tsl.luminance(color.rgb()).toConst()
+        let alpha = tsl.smoothstep(p[1], p[1].add(p[2]), v).toConst()
+        tsl.mix(tsl.vec4(0f64), color, alpha)
+    })
 }
 priv fn bloomWeight(i: u64, radius: u64) -> f64 {
     let sigma = radius.to_f64()/3.0
@@ -220,7 +232,7 @@ priv fn BloomNode.open(b: BloomNode) {
     let kernels = [6u64, 10, 14, 18, 22]
     let pass = b.highPassFn()
     let input = b.inputNode()
-    let bright = tsl.Fn({ _ => pass(input, b.threshold(), b.smoothWidth()) }).call()
+    let bright = tsl.Fn({ _ => pass.call(input, b.threshold(), b.smoothWidth()) }).call()
     let quads: Vec<Object3D> = [quadOf("Bloom_highPass", bright)]
     let from = bloomData(b).edit { d => d.bright }.texture()
     for i: u64 in 0..BLOOM_MIPS {
