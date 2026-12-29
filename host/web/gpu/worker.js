@@ -54,7 +54,7 @@ self.onmessage = async ({ data: message }) => {
       app = await open(message.width, message.height, message.close, message.time, message.features)
       postMessage({ type: 'ready', stress: app.stress })
     } else if (message.type === 'return') free.push(message.slot)
-    else if (message.type === 'record') app.push(message.kind, message.payload)
+    else if (message.type === 'record') app.push(message.kind, message.payload, message.bytes)
     else if (message.type === 'read') {
       const [id, target] = reads.get(message.ticket) ?? []
       if (!reads.delete(message.ticket)) return

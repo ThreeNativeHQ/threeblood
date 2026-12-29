@@ -30,7 +30,10 @@ const SLOTS: usize = 8;
 /// Records for the next frame input. The GPU callbacks and the event modules share it.
 #[derive(Default)]
 pub struct Inbox {
-    records: Mutex<Vec<Vec<u32>>>,
+    /// Each record with the file or the picture that it points at.
+    records: Mutex<Vec<(Vec<u32>, Vec<u8>)>>,
+    /// The files of the last frame input. The app can read them until the next one.
+    given: Mutex<Vec<Vec<u8>>>,
     reported: Mutex<HashSet<(u32, u32)>>,
     /// The object of the write that runs now, or 0. wgpu does not name it in each message.
     current: AtomicU32,
@@ -43,7 +46,16 @@ impl Inbox {
     pub fn push(&self, kind: u32, payload: &[u32]) {
         let mut record = vec![kind, payload.len() as u32 + 2];
         record.extend_from_slice(payload);
-        self.records.lock().unwrap().push(record);
+        self.records.lock().unwrap().push((record, Vec::new()));
+    }
+
+    /// A record whose last words are the address of bytes.
+    pub fn give(&self, kind: u32, payload: &[u32], bytes: Vec<u8>) {
+        let address = if bytes.is_empty() { 0 } else { bytes.as_ptr() as u64 };
+        let mut record = vec![kind, payload.len() as u32 + 4];
+        record.extend_from_slice(payload);
+        record.extend([address as u32, (address >> 32) as u32]);
+        self.records.lock().unwrap().push((record, bytes));
     }
 
     fn report(&self, kind: u32, id: u32, message: &str) {
@@ -89,18 +101,20 @@ impl Inbox {
     /// The output buffer carries the input into the frame call, so a frame stays one host call.
     pub fn feed(&self, out: &mut [u32]) {
         let mut records = self.records.lock().unwrap();
+        let mut given = self.given.lock().unwrap();
+        given.clear();
         if records.is_empty() {
             return;
         }
         let (mut at, mut sent) = (2, 0);
-        while sent < records.len() && at + records[sent].len() <= out.len() {
-            out[at..at + records[sent].len()].copy_from_slice(&records[sent]);
-            at += records[sent].len();
+        while sent < records.len() && at + records[sent].0.len() <= out.len() {
+            out[at..at + records[sent].0.len()].copy_from_slice(&records[sent].0);
+            at += records[sent].0.len();
             sent += 1;
         }
         out[0] = INPUT_MARK;
         out[1] = at as u32;
-        records.drain(..sent);
+        given.extend(records.drain(..sent).map(|(_, bytes)| bytes).filter(|bytes| !bytes.is_empty()));
     }
 }
 
@@ -1279,7 +1293,7 @@ mod tests {
             exec.execute(&[], &commands, &[], None).unwrap();
             exec.collect(true);
             assert_eq!(unsafe { std::ptr::read_volatile(&target) }, [1; 4], "A refused read changed the data of the app");
-            let kinds: Vec<u32> = inbox.records.lock().unwrap().drain(..).map(|record| record[0]).collect();
+            let kinds: Vec<u32> = inbox.records.lock().unwrap().drain(..).map(|(record, _)| record[0]).collect();
             assert_eq!(kinds, [VALIDATION], "A refused read gives one error and no data");
             inbox.reported.lock().unwrap().clear();
         }
@@ -1321,7 +1335,7 @@ mod tests {
         let [begin, end, passed] = unsafe { std::ptr::read_volatile(&target) };
         assert_eq!(passed, 0, "No sample passed");
         assert!(end >= begin && (begin > 0) == timed, "{begin} {end}");
-        let kinds: Vec<u32> = inbox.records.lock().unwrap().iter().map(|record| record[0]).collect();
+        let kinds: Vec<u32> = inbox.records.lock().unwrap().iter().map(|(record, _)| record[0]).collect();
         assert_eq!(kinds, [READ, READ]);
     }
 }
