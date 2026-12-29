@@ -83,6 +83,8 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
 const HELD = new Set(['PassNode', 'RTTNode'])
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
 const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|BatchedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|Line|LineSegments|LineLoop|Points|Sprite|Audio|AudioListener|PositionalAudio|\w+Helper|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
+  [/^(?!GLTFLoader$)\w+Loader$/, 'Loader'], [/^(?!Texture$)\w*Texture$/, 'Texture'], [/^TubeGeometry$|^InstancedBufferGeometry$/, 'BufferGeometry'],
+  [/^(Float16|Instanced|Interleaved)BufferAttribute$/, 'BufferAttribute'], [/^InstancedInterleavedBuffer$/, 'InterleavedBuffer'],
   [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial|NodeMaterialInstance)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
   [/^PhysicalLightingModel$/, 'LightingModel'], [/^Renderer$/, 'WebGPURenderer'], [/^((Clipping|Bundle)Group|QuadMesh|SkyMesh|RoomEnvironment)$/, 'Object3D'], [/^CubeRenderTarget$/, 'RenderTarget'], [/^((Data|HDRCube)Texture|HDR|UltraHDR)Loader$/, 'Loader'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
@@ -168,6 +170,10 @@ function inventory(usage) {
         const statics = checker.getPropertiesOfType(checker.getTypeOfSymbolAtLocation(symbol, decl))
           .filter(p => p.name !== 'prototype' && !hidden(p) && p.declarations?.some(fromThree) && p.parent === symbol)
         g.members.push('new', ...new Set([...own, ...statics].map(p => p.name)))
+        // Static members keep their class spelling. A writable property needs a setter on the holder.
+        g.statics = new Set(statics.map(p => p.name))
+        g.writable = new Set([...own, ...statics].filter(p => !(p.flags & ts.SymbolFlags.Method) && ((p.declarations ?? []).some(d => ts.isSetAccessor(d)) ||
+          !(p.flags & ts.SymbolFlags.Accessor) && !(p.declarations ?? []).some(d => ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Readonly))).map(p => p.name))
         g.calls.new = calls(checker.getTypeOfSymbolAtLocation(symbol, decl).getConstructSignatures())
         for (const p of [...own, ...statics]) if (p.flags & ts.SymbolFlags.Method) g.calls[p.name] = callsOf(p, decl)
       } else if (prd.startsWith('!') || prd === 'later' || addon) {
@@ -225,7 +231,19 @@ function find(g, member, has) {
   if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member, 'Node.' + member].find(n => has.has(n))
   const holders = HOLDER.filter(([p]) => p.test(g.name)).map(([, t]) => t)
   if (member === 'new') return has.has(g.name + '.new') ? g.name + '.new' : has.has(g.name) && !holders.length ? g.name : undefined
-  return [g.name, ...holders].flatMap(t => [t + '.' + member, t + '.' + RENAMED[member]]).find(n => has.has(n))
+  const names = t => [t + '.' + member, t + '.' + RENAMED[member]]
+  // An r188 static member stays as it is, as does a class with no holder.
+  if (g.statics?.has(member)) return [g.name, ...holders].flatMap(names).find(n => has.has(n))
+  if (!holders.length) return names(g.name).find(n => has.has(n))
+  // A member of a class with a holder counts only when the holder has it as a method,
+  // and for a writable property also its setter. A holder field is writable itself.
+  const setter = t => t + '.set' + member[0].toUpperCase() + member.slice(1)
+  for (const t of holders) {
+    const name = names(t).find(n => has.has(n))
+    if (!name) continue
+    if (!g.writable?.has(member) || has.get(name) === null || has.has(setter(t))) return name
+  }
+  return undefined
 }
 const present = (g, member, has) => find(g, member, has) !== undefined
 // Null when the Blood parameters equal one r188 overload by name and order. Blood keeps the receiver first.
