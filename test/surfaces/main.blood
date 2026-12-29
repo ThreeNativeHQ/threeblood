@@ -273,8 +273,7 @@ fn materialOf(mut made: Vec<three.Texture>, kind: u32, uniform: tsl.Node) -> thr
     if kind == 47 { m.vertexNode = tsl.cameraProjectionMatrix.mul(tsl.modelViewMatrix).mul(tsl.vec4(tsl.positionLocal.mul(0.7f64), tsl.float(1f64))) }
     m
 }
-@export("make")
-pub fn make(kind: u32) -> u64 {
+fn openSurface(kind: u32) -> App {
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(32.0, 32.0)
     let scene = three.Scene.new()
@@ -421,7 +420,7 @@ pub fn make(kind: u32) -> u64 {
     if kind == 46 { scene.fog = three.Fog.new(0x4080c0, 3.0, 7.0) }
     renderer.setClearColor(0x204060, 1.0)
     let target = three.RenderTarget.new(96, 64, .{ stencilBuffer: kind == 20 })
-    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, scene, camera, nodes, material, target, uniform, made }))
+    App { renderer, kind, scene, camera, nodes, material, target, uniform, made }
 }
 fn picture(mut a: App) {
     a.frames += 1
@@ -436,6 +435,24 @@ fn picture(mut a: App) {
     a.renderer.setRenderTarget(a.target)
     a.renderer.render(a.scene, a.camera)
     a.renderer.setRenderTarget(null)
+}
+@export("make")
+pub fn make(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openSurface(kind))) }
+// Draws the last picture again: 0 without a change, 1 with another color, 2 with another number.
+fn repeatPicture(mut a: App, change: u32) {
+    if change == 1 { a.material.color.set(0x3060c0) }
+    if change == 2 { a.material.roughness = 0.35 }
+    a.renderer.setRenderTarget(a.target)
+    a.renderer.render(a.scene, a.camera)
+    a.renderer.setRenderTarget(null)
+}
+@export("again")
+pub fn again(app: u64, change: u32, mut out: [u32]) -> u32 {
+    three.gpu.receive(mut out)
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        repeatPicture(mut a, change)
+        a.renderer.flush(mut out)
+    } }
 }
 @export("draw")
 pub fn draw(app: u64, read: u32, x: u32, y: u32, width: u32, height: u32, mut out: [u32]) -> u32 {

@@ -1,0 +1,71 @@
+// r188 examples/webgpu_postprocessing.html
+namespace postprocessing
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, object: three.Object3D }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    //
+
+    let camera = three.PerspectiveCamera.new(70, width / height, 1, 1000)
+    camera.position.z = 400
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+    scene.fog = three.Fog.new(0x000000, 1, 1000)
+
+    let object = three.Object3D.new()
+    scene.add(object)
+
+    let geometry = three.SphereGeometry.new(1, 4, 4)
+    let material = three.MeshPhongMaterial.new(.{ color: 0xffffff, flatShading: true })
+
+    for _i in 0..100 {
+        let mesh = three.Mesh.new(geometry, material)
+        mesh.position.set(three.MathUtils.randFloat(0, 1) - 0.5, three.MathUtils.randFloat(0, 1) - 0.5, three.MathUtils.randFloat(0, 1) - 0.5).normalize()
+        mesh.position.multiplyScalar(three.MathUtils.randFloat(0, 1) * 400)
+        mesh.rotation.set(three.MathUtils.randFloat(0, 1) * 2, three.MathUtils.randFloat(0, 1) * 2, three.MathUtils.randFloat(0, 1) * 2)
+        let scale = three.MathUtils.randFloat(0, 1) * 50
+        mesh.scale.x = scale
+        mesh.scale.y = scale
+        mesh.scale.z = scale
+        object.add(mesh)
+    }
+
+    scene.add(three.AmbientLight.new(0xcccccc))
+
+    let light = three.DirectionalLight.new(0xffffff, 3)
+    light.position.set(1, 1, 1)
+    scene.add(light)
+
+    // postprocessing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    let scenePass = tsl.pass(scene, camera)
+    let scenePassColor = scenePass.getTextureNode().toInspector("Scene Color")
+
+    let dotScreenPass = tsl.dotScreen(scenePassColor, 1.57, 0.3)
+    let rgbShiftPass = tsl.rgbShift(dotScreenPass, 0.001)
+
+    renderPipeline.outputNode = rgbShiftPass
+
+    App { camera, renderer, renderPipeline, object }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.object.rotation.x += 0.005
+    app.object.rotation.y += 0.01
+
+    app.renderPipeline.render(mut app.renderer)
+}
