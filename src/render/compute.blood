@@ -5,7 +5,7 @@ namespace three
 
 // ---------- storage attributes ----------
 // The content of a storage buffer. `size` counts bytes on the GPU, where a vec3 takes 16 bytes.
-priv struct StorageGpu { words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, kind: u32 = 0, gone: bool = false }
+priv struct StorageGpu { cpu: BufferAttribute = BufferAttribute {}, seen: u32 = 0, words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, kind: u32 = 0, gone: bool = false }
 // The buffer of one renderer, and the version of the content that it has.
 @derive(Copy) priv struct StorageCopy { buffer: gpu.Buffer = gpu.Buffer {}, sent: u32 = 0 }
 priv const S_INSTANCED: u32 = 1
@@ -17,6 +17,7 @@ pub struct IndirectStorageBufferAttribute {}
 
 // r188 takes a number of items or a typed array.
 pub trait StorageArray { fn storageWords(v: Self) -> (Vec<u32>, u32) }
+impl StorageArray for f64 { fn storageWords(v: f64) -> (Vec<u32>, u32) { assert v == v.to_u32().to_f64(); ([], v.to_u32()) } }
 impl StorageArray for u32 { fn storageWords(v: u32) -> (Vec<u32>, u32) { ([], v) } }
 impl StorageArray for Vec<f32> { fn storageWords(v: Vec<f32>) -> (Vec<u32>, u32) { let out: Vec<u32> = Vec.with_capacity(v.len()); for x in v { out.push(x.to_bits()) }; (out, 0) } }
 impl StorageArray for Vec<u32> { fn storageWords(v: Vec<u32>) -> (Vec<u32>, u32) { (v.clone(), 0) } }
@@ -42,15 +43,77 @@ pub fn StorageInstancedBufferAttribute.new<C: StorageArray>(array: C, itemSize: 
 pub fn IndirectStorageBufferAttribute.new<C: StorageArray>(array: C, itemSize: u32) -> StorageBufferAttribute { openStorage(array.storageWords(), itemSize, S_INDIRECT) }
 priv fn storageKind(a: StorageBufferAttribute) -> u32 { cacheRef().edit { c => c.storages[a.id.to_u64()].kind } }
 pub fn StorageBufferAttribute.isStorageBufferAttribute(a: StorageBufferAttribute) -> bool { storageKind(a) & S_INSTANCED == 0 }
-pub fn StorageInstancedBufferAttribute.isStorageInstancedBufferAttribute(a: StorageBufferAttribute) -> bool { storageKind(a) & S_INSTANCED != 0 }
-pub fn IndirectStorageBufferAttribute.isIndirectStorageBufferAttribute(a: StorageBufferAttribute) -> bool { storageKind(a) & S_INDIRECT != 0 }
+pub fn StorageBufferAttribute.isStorageInstancedBufferAttribute(a: StorageBufferAttribute) -> bool { storageKind(a) & S_INSTANCED != 0 }
+pub fn StorageBufferAttribute.isIndirectStorageBufferAttribute(a: StorageBufferAttribute) -> bool { storageKind(a) & S_INDIRECT != 0 }
 pub fn StorageBufferAttribute.count(a: StorageBufferAttribute) -> u32 { cacheRef().edit { c => c.storages[a.id.to_u64()].count } }
 pub fn StorageBufferAttribute.itemSize(a: StorageBufferAttribute) -> u32 { cacheRef().edit { c => c.storages[a.id.to_u64()].itemSize } }
+pub fn storageIsInstanced(id: u32) -> bool { storageKind(StorageBufferAttribute { id }) & S_INSTANCED != 0 }
+pub fn storageCount(id: u32) -> u32 { StorageBufferAttribute { id }.count() }
+pub fn StorageBufferAttribute.gpuKey(a: StorageBufferAttribute) -> u32 { a.id | HANDLE_BIT }
+// An array can have been dispatched already. Keep its key and all per-renderer copies.
+pub fn arrayAttribute(key: u32, count: u32, itemSize: u32, instanced: bool) -> StorageBufferAttribute {
+    if key & HANDLE_BIT != 0 { return StorageBufferAttribute { id: key & ~HANDLE_BIT } }
+    cacheRef().edit { c =>
+        let i = c.storageIndex(key, count*(if itemSize == 3 { 4 } else { itemSize })*4)
+        c.storages[i].count = count
+        c.storages[i].itemSize = itemSize
+        c.storages[i].kind = if instanced { S_INSTANCED } else { 0 }
+        StorageBufferAttribute { id: i.to_u32() }
+    }
+}
+impl GeometryAttribute for tsl.Node {
+    fn vertexAttribute(a: tsl.Node) -> BufferAttribute { tsl.storageAttribute(a).vertexAttribute() }
+}
+impl GeometryAttribute for tsl.Value {
+    fn vertexAttribute(a: tsl.Value) -> BufferAttribute { a.storage.vertexAttribute() }
+}
+
+// Only materialize the CPU view when the app reads it or attaches it to a geometry.
+// The storage handle retains it across replacement and disposal of a geometry.
+impl GeometryAttribute for StorageBufferAttribute {
+    fn vertexAttribute(a: StorageBufferAttribute) -> BufferAttribute {
+        cacheRef().edit { c =>
+            let i = a.id.to_u64()
+            let s = c.storages[i]
+            assert !s.gone
+            if s.cpu.ptr != 0 { return s.cpu }
+            let n = s.itemSize.to_u64()
+            let length = s.count.to_u64()*n
+            let attr = if s.kind & S_INDIRECT != 0 {
+                Uint32BufferAttribute.new(Vec.filled<u32>(length, 0), n.to_f64())
+            } else {
+                Float32BufferAttribute.new(Vec.filled<f32>(length, 0f32), n.to_f64())
+            }
+            if s.words.len() != 0 {
+                let address = attr.array().address()
+                for k: u64 in 0..length { put32(address+k*4, s.words[if n == 3 { k+k/3 } else { k }]) }
+            }
+            editAttr(attr) { state =>
+                state.storageKey = a.gpuKey()
+                state.isInstanced = s.kind & S_INSTANCED != 0
+            }
+            attrRetain(attr)
+            c.storages[i].cpu = attr
+            attr
+        }
+    }
+}
+pub fn StorageBufferAttribute.array(a: StorageBufferAttribute) -> TypedArray { a.vertexAttribute().array() }
+pub fn StorageBufferAttribute.setNeedsUpdate(a: StorageBufferAttribute, value: bool) { let _ = a.vertexAttribute().setNeedsUpdate(value) }
+pub fn StorageBufferAttribute.version(a: StorageBufferAttribute) -> f64 { a.vertexAttribute().version() }
+
 // New content from the first item on. The next dispatch uploads it.
 pub fn StorageBufferAttribute.set<C: StorageArray>(a: StorageBufferAttribute, array: C) {
     let (words, _count) = array.storageWords()
     cacheRef().edit { c =>
         let i = a.id.to_u64()
+        let cpu = c.storages[i].cpu
+        if cpu.ptr != 0 {
+            assert words.len() <= cpu.array().len()
+            copyWords(std.web.address(words.view_of()), cpu.array().address(), words.len())
+            let _ = cpu.setNeedsUpdate(true)
+            return
+        }
         let now = padded(words, c.storages[i].itemSize)
         assert now.len() <= (c.storages[i].size/4).to_u64()
         // As array.set() and needsUpdate = true in r188: the rest of the array goes to the GPU again too.
@@ -63,14 +126,18 @@ pub fn StorageBufferAttribute.set<C: StorageArray>(a: StorageBufferAttribute, ar
 pub fn StorageBufferAttribute.dispose(a: StorageBufferAttribute) {
     cacheRef().edit { c =>
         let i = a.id.to_u64()
-        for k: u64 in 0..c.copies.len() {
-            if i >= c.copies[k].len() { continue }
-            if c.copies[k][i].buffer.id != 0 { c.copies[k][i].buffer.destroy() }
-            c.copies[k][i] = StorageCopy {}
-        }
+        c.dropStorage(i)
+        attrReleaseRef(c.storages[i].cpu, true)
         c.storages[i] = StorageGpu { gone: true }
-        c.storageEpoch += 1
     }
+}
+fn GpuCache.dropStorage(mut c: GpuCache, i: u64) {
+    for k: u64 in 0..c.copies.len() {
+        if i >= c.copies[k].len() { continue }
+        if c.copies[k][i].buffer.id != 0 { c.copies[k][i].buffer.destroy() }
+        c.copies[k][i] = StorageCopy {}
+    }
+    c.storageEpoch += 1
 }
 
 // ---------- kernels ----------
@@ -108,19 +175,33 @@ impl ComputeNodes for [tsl.Node; 4] { fn nodeCount(v: [tsl.Node; 4]) -> u64 { le
     fn nodeOf(v: [tsl.Node; 4], index: u64) -> tsl.Node { v[index] } }
 
 priv const HANDLE_BIT: u32 = 0x80000000
+priv fn GpuCache.storageIndex(mut c: GpuCache, key: u32, size: u32) -> u64 {
+    if key & HANDLE_BIT != 0 { return (key & ~HANDLE_BIT).to_u64() }
+    if c.arrays.get_cloned(key) is .Some(known) { return known.to_u64() }
+    assert size > 0
+    let i = c.storages.len()
+    c.storages.push(StorageGpu { size })
+    c.arrays.insert(key, i.to_u32())
+    i
+}
 // The buffer of a storage key in the current renderer, with its new content. `size` is the size of an instancedArray.
 fn GpuCache.storageBuffer(mut c: GpuCache, key: u32, size: u32) -> gpu.Buffer {
-    let i = (key & ~HANDLE_BIT).to_u64()
-    if key & HANDLE_BIT == 0 {
-        if c.arrays.get_cloned(key) is .Some(known) { i = known.to_u64() }
-        else {
-            assert size > 0
-            i = c.storages.len()
-            c.storages.push(StorageGpu { size })
-            c.arrays.insert(key, i.to_u32())
+    let i = c.storageIndex(key, size)
+    assert !c.storages[i].gone
+    let cpu = c.storages[i].cpu
+    if cpu.ptr != 0 && cpu.version().to_u32() != c.storages[i].seen {
+        c.storages[i].seen = cpu.version().to_u32()
+        c.storages[i].version += 1
+        let array = cpu.array()
+        let address = array.address()
+        let vec3 = c.storages[i].itemSize == 3
+        let length = array.len()
+        let capacity = (c.storages[i].size/4).to_u64()
+        if c.storages[i].words.len() == 0 { c.storages[i].words = Vec.filled<u32>(capacity, 0) }
+        for k: u64 in 0..length {
+            c.storages[i].words[if vec3 { k+k/3 } else { k }] = get32(address+k*4)
         }
     }
-    assert !c.storages[i].gone
     let own = (c.owner-1).to_u64()
     while c.copies[own].len() <= i { c.copies[own].push(StorageCopy {}) }
     let copy = c.copies[own][i]
@@ -259,6 +340,7 @@ priv fn sendSkins() {
     }
 }
 pub fn WebGPURenderer.compute<N: ComputeNodes>(mut r: WebGPURenderer, computeNodes: N, dispatchSize: Vec<u32> = []) {
+    r.startFrameLoop()
     let count = computeNodes.nodeCount()
     assert count > 0 && dispatchSize.len() < 4
     r.info.calls += 1
@@ -340,8 +422,9 @@ pub fn ReadbackBuffer.dispose(b: ReadbackBuffer) {
 
 pub trait StorageKey { fn storageKey(v: Self) -> u32 }
 impl StorageKey for StorageBufferAttribute { fn storageKey(v: StorageBufferAttribute) -> u32 { v.id | HANDLE_BIT } }
-// The node of tsl.instancedArray(). r188 has the attribute in node.value.
-impl StorageKey for tsl.Node { fn storageKey(v: tsl.Node) -> u32 { v.id } }
+// Storage rows hold either an array key or the handle of an existing attribute.
+impl StorageKey for tsl.Node { fn storageKey(v: tsl.Node) -> u32 { tsl.edit { g => g.rows[v.id.to_u64()].a } } }
+impl StorageKey for tsl.Value { fn storageKey(v: tsl.Value) -> u32 { tsl.storageAttribute(v.storage).gpuKey() } }
 // Starts a read of `count` bytes, or of all bytes. r188 returns a promise. Here target.buffer is .Some in a later frame.
 pub fn WebGPURenderer.getArrayBufferAsync<S: StorageKey>(mut r: WebGPURenderer, attribute: S, target: ReadbackBuffer, offset: u32 = 0, count: i32 = -1) {
     let owner = r.own()

@@ -67,6 +67,7 @@ priv const I_HOOKS: u32 = 64
     counts: Vec<u32> = []
     order: Vec<u32> = []
     runs: Vec<Run> = []
+    stageOutput: bool = false
     // The end of each pass in runs. The shadow maps come first.
     ends: Vec<u64> = []
     hooked: bool = false
@@ -239,6 +240,8 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let casts = state & (if !f.lights.casts { 0 } else if f.lights.vsm { CAST_SHADOW | RECEIVE_SHADOW } else { CAST_SHADOW }) != 0
     let drawn = f.rules.parts & (if transparent { 2 } else { 1 }) != 0
     if !drawn && !casts { return }
+    // r188 getDrawParameters returns no draw when instanceCount is 0.
+    if state & INSTANCED == 0 && !batched && (nodeAt(index).count() == 0 || geometry.isInstancedBufferGeometry() && geometry.instanceCount() == 0.0) { return }
     let g = c.geometry(geometry)
     if c.geometries[g].wide { extra(nodeAt(index)).edit { e => e.resX = f.viewport[0]; e.resY = f.viewport[1] } }
     // A render callback can fill it.
@@ -431,17 +434,22 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
     let part = get64(page+PART+i*8)
     let batched = batchPart(part)
+    // r188 getDrawParameters: a non-instanced object with object.count, or an InstancedBufferGeometry,
+    // draws as many instances as its count says.
+    let counted = state & INSTANCED == 0 && !batched && (nodeAt(index).count() != 1 || c.geometries[g].instanced)
     // r188 blends an override with its opacity, also when both materials are opaque.
     let blended = material.transparent()
-    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
+    let overridden = false
+    if override is .Some(other) && material.allowOverride() { overridden = true; material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     // The stamp grows with each change that can give the material another look.
     let e = std.web.load<M16>(page+WORLD+i*128).e
     let mirrored = state & MESH != 0 && e[0]*(e[5]*e[10]-e[9]*e[6]) - e[4]*(e[1]*e[10]-e[9]*e[2]) + e[8]*(e[1]*e[6]-e[5]*e[2]) < 0.0
-    let stamp = matStamp(material)*2+(if mirrored { 1 } else { 0 })
+    let stamp = matStamp(material)*4+(if overridden { 2 } else { 0 })+(if mirrored { 1 } else { 0 })
     let look = if c.memos[k].material == material && c.memos[k].stamp == stamp && c.memos[k].around == c.context && c.memos[k].geometry == geometry.id { c.memos[k].look } else {
         let wanted = lookOf(material, mirrored, c.context)
+        if overridden { wanted.flags |= LOOK_OVERRIDE }
         let now = c.geometries[g]
         if now.colored && !now.wide && material.vertexColors() && (now.morph[0] != 0 || state & SKINNED != 0 && now.skinned || now.veiled && (blended || material.alphaTest() > 0.0)) { wanted.flags |= LOOK_TINTED }
         if wanted.model == L_VOLUME {
@@ -502,18 +510,21 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
         if geomPooled { c.leavePool(g); geomPooled = false }
         variant |= V_BATCHED
         if get64(part+BW_COLORS) != 0 { variant |= V_COLOR }
+    } else if counted {
+        // A counted object draws its own geometry once for each instance.
+        if geomPooled { c.leavePool(g); geomPooled = false }
     } else if geomPooled && variant & (V_SKINNED | V_WIRE) == 0 && (look == 0 || !c.looks[look.to_u64()].single()) { variant |= V_POOLED }
     let memo = c.memos[k]
-    if memo.epoch == c.epoch && memo.material == material && memo.look == look && memo.geometry == geometry.id && memo.length == geomLength && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side { return memo }
+    if memo.epoch == c.epoch && memo.material == material && memo.look == look && memo.geometry == geometry.id && memo.length == geomLength && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side && memo.counted == counted { return memo }
     let number = if own { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
-    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | geomLength } else { geometry.id }, variant, node: if state & INSTANCED != 0 || batched || alone != 0 { index+1 } else { 0 }, clip, side, look, own: if look != 0 && c.looks[look.to_u64()].single() { number+1 } else { 0 } }
+    let key = BatchKey { geometry: if variant & V_POOLED != 0 { POOL_BIT | geomLength } else { geometry.id }, variant, node: if state & INSTANCED != 0 || counted || batched || alone != 0 { index+1 } else { 0 }, clip, side, look, own: if look != 0 && c.looks[look.to_u64()].single() { number+1 } else { 0 }, counted }
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
     else {
-        c.batches.push(Batch { key, geometry })
+        c.batches.push(Batch { key, stageOutput: batchOutput(key, c), geometry, storageLayout: c.geometries[g].storageLayout })
         c.numbers.insert(key, batch)
     }
-    c.memos[k] = Memo { material, geometry: geometry.id, length: geomLength, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number, stamp, look, around: c.context }
+    c.memos[k] = Memo { material, geometry: geometry.id, length: geomLength, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number, stamp, look, around: c.context, counted }
     c.memos[k]
 }
 // The same choose for a group of a material-list mesh. Its memo lives in the second vector, and its
@@ -525,13 +536,15 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let part = get64(page+PART+i*8)
     let batched = batchPart(part)
     let blended = material.transparent()
-    if override is .Some(other) && material.allowOverride() { material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
+    let overridden = false
+    if override is .Some(other) && material.allowOverride() { overridden = true; material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
     while c.groupMemos.len() <= memoAt { c.groupMemos.push(Memo {}) }
     let e = std.web.load<M16>(page+WORLD+i*128).e
     let mirrored = state & MESH != 0 && e[0]*(e[5]*e[10]-e[9]*e[6]) - e[4]*(e[1]*e[10]-e[9]*e[2]) + e[8]*(e[1]*e[6]-e[5]*e[2]) < 0.0
-    let stamp = matStamp(material)*2+(if mirrored { 1 } else { 0 })
+    let stamp = matStamp(material)*4+(if overridden { 2 } else { 0 })+(if mirrored { 1 } else { 0 })
     let look = if c.groupMemos[memoAt].material == material && c.groupMemos[memoAt].stamp == stamp && c.groupMemos[memoAt].around == c.context && c.groupMemos[memoAt].geometry == geometry.id { c.groupMemos[memoAt].look } else {
         let wanted = lookOf(material, mirrored, c.context)
+        if overridden { wanted.flags |= LOOK_OVERRIDE }
         let now = c.geometries[g]
         if now.colored && !now.wide && material.vertexColors() && (now.morph[0] != 0 || state & SKINNED != 0 && now.skinned || now.veiled && (blended || material.alphaTest() > 0.0)) { wanted.flags |= LOOK_TINTED }
         if wanted.model == L_VOLUME {
@@ -599,7 +612,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let batch = c.batches.len().to_u32()
     if c.numbers.get_cloned(key) is .Some(known) { batch = known }
     else {
-        c.batches.push(Batch { key, geometry })
+        c.batches.push(Batch { key, stageOutput: batchOutput(key, c), geometry, storageLayout: c.geometries[g].storageLayout })
         c.numbers.insert(key, batch)
     }
     c.groupMemos[memoAt] = Memo { material, geometry: geometry.id, length: geomLength, variant, clip, side, hooked: alone, epoch: c.epoch, batch, number, stamp, look, around: c.context, group: groupIndex+1 }
@@ -688,8 +701,18 @@ fn GpuCache.showsBack(c: GpuCache, batch: u32) -> bool {
     let look = c.batches[batch.to_u64()].key.look.to_u64()
     look != 0 && c.looks[look].flags & (LOOK_TWO_PASS | LOOK_TRANSMISSION) == LOOK_TWO_PASS | LOOK_TRANSMISSION
 }
+// Classify once when the batch is built. Only runs that survive culling contribute to the picture.
+priv fn batchOutput(key: BatchKey, c: GpuCache) -> bool {
+    // Thin primitives lose bright samples if the sRGB attachment clamps them before the resolve.
+    if key.variant & (V_TRANSPARENT | V_POINTS | V_SPRITE | V_LINE_LIST | V_LINE_STRIP | V_WIDE) != 0 { return true }
+    if key.look == 0 { return false }
+    let look = c.looks[key.look.to_u64()]
+    look.blending != NormalBlending && look.blending != NoBlending
+        || look.flags & (LOOK_COVERAGE | LOOK_PREMULTIPLIED | LOOK_TRANSMISSION) != 0 || look.node(N_BACKDROP) != tsl.NONE
+}
 // One run with its own row in the order buffer: a draw of a batch, or one half of a two-pass look.
-fn Frame.pushRun(mut f: Frame, batch: u32, row: u32, range: [u32; 2], look: u32, first: u32 = 0, insts: u32 = 0) {
+fn Frame.pushRun(mut f: Frame, c: GpuCache, batch: u32, row: u32, range: [u32; 2], look: u32, first: u32 = 0, insts: u32 = 0) {
+    f.stageOutput = f.stageOutput || c.batches[batch.to_u64()].stageOutput
     f.runs.push(Run { batch, start: f.order.len().to_u32(), count: 1, range, look, first, insts })
     f.order.push(row)
 }
@@ -707,9 +730,9 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
             if batchLook != 0 && c.halves[batchLook.to_u64()][0] != 0 {
                 for k2: u64 in 0..2 {
                     if half != BOTH_HALVES && half.to_u64() != k2+1 { continue }
-                    f.pushRun(d.batch, d.row, rr, c.halves[batchLook.to_u64()][k2], one[2], one[3])
+                    f.pushRun(c, d.batch, d.row, rr, c.halves[batchLook.to_u64()][k2], one[2], one[3])
                 }
-            } else { f.pushRun(d.batch, d.row, rr, batchLook, one[2], one[3]) }
+            } else { f.pushRun(c, d.batch, d.row, rr, batchLook, one[2], one[3]) }
         }
         return
     }
@@ -719,12 +742,12 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
     if look != 0 && c.halves[look.to_u64()][0] != 0 {
         for k: u64 in 0..2 {
             if half != BOTH_HALVES && half.to_u64() != k+1 { continue }
-            f.pushRun(d.batch, d.row, range, c.halves[look.to_u64()][k])
+            f.pushRun(c, d.batch, d.row, range, c.halves[look.to_u64()][k])
         }
         return
     }
     if !first && f.runs[last-1].batch == d.batch && f.runs[last-1].range == range && c.batches[d.batch.to_u64()].key.node == 0 { f.runs[last-1].count += 1; f.order.push(d.row) }
-    else { f.pushRun(d.batch, d.row, range, look) }
+    else { f.pushRun(c, d.batch, d.row, range, look) }
 }
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
 // and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
@@ -734,6 +757,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
 // `mask` has the layers of the shadow camera.
 @overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, casters: u32, reversed: bool, callbacks: u64 = 0, outline: Outline = Outline {}, mask: u32 = 0) {
     let planes = frustumFor(clip)
+    f.stageOutput = false
     let shadow = casters != 0
     let m = clip.elements
     let table = get64(nodeStore()+TABLE)
@@ -803,7 +827,10 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
             for b: u64 in 0..c.batches.len() {
                 if f.counts[b+1] > 0 {
                     let range = c.range(b.to_u32())
-                    if range[1] != 0 { f.runs.push(Run { batch: b.to_u32(), start: base+f.counts[b], count: f.counts[b+1], range, look: c.batches[b].key.look }) }
+                    if range[1] != 0 {
+                        f.stageOutput = f.stageOutput || c.batches[b].stageOutput
+                        f.runs.push(Run { batch: b.to_u32(), start: base+f.counts[b], count: f.counts[b+1], range, look: c.batches[b].key.look })
+                    }
                 }
                 f.counts[b+1] += f.counts[b]
             }
@@ -822,7 +849,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
                 let n = batchRunCount(mesh)
                 for k: u64 in 0..n {
                     let one = batchRunAt(mesh, k)
-                    if one[1] != 0 { f.pushRun(d.batch, d.row, [one[0], one[1]], look, one[2], one[3]) }
+                    if one[1] != 0 { f.pushRun(c, d.batch, d.row, [one[0], one[1]], look, one[2], one[3]) }
                 }
             }
         }
@@ -925,7 +952,7 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
     of: u64 = 0
 }
 // The GPU objects of one run.
-@derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64, attached: u64 = 0, storages: gpu.BindGroup = gpu.BindGroup {} }
+@derive(Copy) priv struct Call { pipe: u32, view: gpu.BindGroup, material: gpu.BindGroup, instances: u64, attached: u64 = 0, storages: gpu.BindGroup = gpu.BindGroup {}, counted: bool = false }
 
 // r188 draws the other side of a material in a shadow map, and the side of the material in a variance map.
 priv fn shadowFaces(side: u32, vsm: bool) -> u64 {
@@ -964,15 +991,16 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
 fn GpuCache.pipeOf(mut c: GpuCache, f: Frame, run: u64, state: u64) -> (u32, u64) {
     let key = c.keyOf(f, run, state)
     let look = f.runs[run].look
-    if look == 0 { return (c.pipe(key), key) }
     let batch = c.batches[f.runs[run].batch.to_u64()]
+    let counted = batch.key.counted
+    if look == 0 { return (c.pipe(key, 0, batch.storageLayout, counted), key) }
     if key & V_DEPTH != 0 {
         let tested = batch.key.variant & V_ALPHA_TEST
-        if !c.looks[look.to_u64()].cuts(tested != 0) { return (c.pipe(key), key) }
+        if !c.looks[look.to_u64()].cuts(tested != 0 || key & V_TRANSMITTED != 0) { return (c.pipe(key, 0, batch.storageLayout, counted), key) }
         key |= tested
     }
     let layout = if key & (V_POOLED | V_WIDE) != 0 { 0 } else { c.geometries[batch.geometry.slot.to_u64()].layout }
-    (c.pipe(key, look, layout), key)
+    (c.pipe(key, look, layout, counted), key)
 }
 // Uploads what the runs of a pass need. All passes prepare before the first one draws: a write between two passes would
 // split the submit.
@@ -1009,13 +1037,16 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
             if c.pipes[pipe.to_u64()].storages.len() != 0 { call.storages = c.storageGroup(pipe) }
         }
         c.ready(f.runs[i].batch)
+        let geom = c.geometries[b.geometry.slot.to_u64()].geometry
+        if geom.storageIndirect() is .Some(attr) { let _ = c.storageBuffer(attr.gpuKey(), 0) }
         call.instances = if b.key.variant & (V_INSTANCED | V_BATCHED) != 0 { c.instances(nodeAt(b.key.node-1)) } else { 0 }
+        call.counted = b.key.counted
         call.attached = f.attached.len()
         for extra in c.pipes[pipe.to_u64()].extras.clone() { f.attached.push(c.attributeBuffer(b.geometry.slot.to_u64(), extra).id) }
         f.calls.push(call)
         // r188 counts one draw for each object.
-        let count = if f.runs[i].insts != 0 { f.runs[i].insts } else if call.instances != 0 { nodeAt(b.key.node-1).count() } else { f.runs[i].count }
-        f.rules.drawCalls += if call.instances != 0 { 1 } else { count }
+        let count = if f.runs[i].insts != 0 { f.runs[i].insts } else if call.instances != 0 { nodeAt(b.key.node-1).count() } else if call.counted { c.runCount(b) } else { f.runs[i].count }
+        f.rules.drawCalls += if call.instances != 0 || call.counted { 1 } else { count }
         let vertices = f.runs[i].range[1].to_f64()
         let times = count.to_f64()
         if key & V_WIRE != 0 { f.rules.triangles += vertices*2.0/3.0*times }
@@ -1040,6 +1071,16 @@ fn GpuCache.beginTarget(mut c: GpuCache, target: Target, queries: gpu.QuerySet =
         gpu.DepthStencilAttachment { view: target.depth, depthLoadOp: loadOf(target, 2), depthClearValue: target.far, stencil: target.stencil, stencilLoadOp: loadOf(target, 4), stencilClearValue: target.stencilClear }, queries, times)
 }
 // The node of a draw that needs an occlusion query.
+// The number of instances of a counted draw: geometry.instanceCount of an InstancedBufferGeometry, else object.count.
+fn GpuCache.runCount(c: GpuCache, b: Batch) -> u32 {
+    let g = c.geometries[b.geometry.slot.to_u64()].geometry
+    if g.isInstancedBufferGeometry() {
+        let n = g.instanceCount()
+        if n == std.f64.INFINITY || n <= 0.0 { return if n == std.f64.INFINITY { 1 } else { 0 } }
+        return n.to_u32()
+    }
+    nodeAt(b.key.node-1).count()
+}
 fn GpuCache.askedBy(c: GpuCache, run: Run) -> Option<Object3D> {
     let node = c.batches[run.batch.to_u64()].key.node
     if node != 0 && hasState(nodeAt(node-1), OCCLUSION) { .Some(nodeAt(node-1)) } else { Option.None }
@@ -1098,8 +1139,9 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
             c.hides[queries].marks.push(node)
         }
         let instanced = call.instances != 0
-        if instanced || !ordered { gpu.setVertexBuffer(0, order, if instanced { run.start*4 } else { 0 }) }
-        ordered = !instanced
+        let singleRow = instanced || call.counted
+        if singleRow || !ordered { gpu.setVertexBuffer(0, order, if singleRow { run.start*4 } else { 0 }) }
+        ordered = !singleRow
         if b.key.variant & V_POOLED != 0 { gpu.draw(run.range[1], run.count, 0, run.start); if asks is .Some(_) { gpu.endOcclusionQuery() }; continue }
         if b.vertices.id != geometry {
             geometry = b.vertices.id
@@ -1114,11 +1156,21 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         let indices = if wire { b.wires } else { b.indices }
         let times = if wire { 2u32 } else { 1u32 }
         if indices.id != list { list = indices.id; gpu.setIndexBuffer(indices) }
-        if instanced {
+        let geom = c.geometries[b.geometry.slot.to_u64()].geometry
+        let indirect = geom.storageIndirect()
+        if indirect is .Some(attr) {
+            let buffer = c.storageBuffer(attr.gpuKey(), 0)
+            let offset = geom.indirectOffset().to_u32()
+            if wire || geom.getIndex() is .Some(_) { gpu.drawIndexedIndirect(buffer, offset) }
+            else { gpu.drawIndirect(buffer, offset) }
+        } else if instanced {
             gpu.setVertexBuffer(2, gpu.Buffer { id: (call.instances & 0xffffffff).to_u32() })
             if b.key.variant & V_COLOR != 0 && colors { gpu.setVertexBuffer(3, gpu.Buffer { id: (call.instances >> 32).to_u32() }) }
             let many = if run.insts != 0 { run.insts } else { nodeAt(b.key.node-1).count() }
             gpu.drawIndexed(run.range[1]*times, many, run.range[0]*times, 0, run.first)
+        } else if call.counted {
+            let many = c.runCount(b)
+            gpu.drawIndexed(run.range[1]*times, many, run.range[0]*times, 0, 0)
         } else { gpu.drawIndexed(run.range[1]*times, run.count, run.range[0]*times, 0, run.start) }
         if asks is .Some(_) { gpu.endOcclusionQuery() }
     }

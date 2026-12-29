@@ -1,7 +1,6 @@
 // PRD-006 part d: ImpostorAtlas against r188 on one adapter: the member values, the baked atlases and the pictures,
 // and the same pictures in the native host.
-// The pictures cut their edges with the alpha test alone: r188 turns partial canvas alpha into premultiplied sRGB in
-// its output quad, while Blood draws to the sRGB canvas without that step, so alphaToCoverage edges differ a little.
+// The picture fixtures use alpha testing alone at the edges.
 // The default material still sets alphaToCoverage (checked in values()). r188 bakes with a black clear color because
 // its restore fails (it reads the clear color into a Vector4), so the picture scenes clear to black.
 import assert from 'node:assert/strict'

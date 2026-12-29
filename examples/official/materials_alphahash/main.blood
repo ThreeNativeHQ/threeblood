@@ -1,0 +1,83 @@
+// r188 examples/webgpu_materials_alphahash.html
+namespace materials_alphahash
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    renderPipeline: three.RenderPipeline
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let amount: u32 = 3
+    let count = amount * amount * amount
+    let color = three.Color.new()
+
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.set(amount.to_f64(), amount.to_f64(), amount.to_f64())
+    camera.lookAt(0, 0, 0)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+
+    let geometry = three.IcosahedronGeometry.new(0.5, 3)
+    let material = three.MeshStandardMaterial.new(.{
+        color: 0xffffff,
+        alphaHash: true,
+        opacity: 0.5
+    })
+
+    let mesh = three.InstancedMesh.new(geometry, material, count)
+    let i: u32 = 0
+    let offset = (amount.to_f64() - 1) / 2
+    let matrix = three.Matrix4.new()
+
+    for x: u32 in 0..amount {
+        for y: u32 in 0..amount {
+            for z: u32 in 0..amount {
+                let _ = matrix.setPosition(offset - x.to_f64(), offset - y.to_f64(), offset - z.to_f64())
+                mesh.setMatrixAt(i, matrix)
+                let _ = color.setHex((three.MathUtils.randFloat(0, 1) * 16777215).to_u32())
+                mesh.setColorAt(i, color)
+                i += 1
+            }
+        }
+    }
+    scene.add(mesh)
+
+    //
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.init()
+
+    //
+
+    let environment = three.RoomEnvironment.new()
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+    scene.environment = pmremGenerator.fromScene(mut renderer, environment, 0.04).texture
+    environment.dispose()
+
+    // postprocessing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    let scenePass = tsl.ssaaPass(scene, camera)
+    scenePass.sampleLevel = 3
+    renderPipeline.outputNode = scenePass
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableZoom = false
+    controls.enablePan = false
+
+    App { camera, scene, renderer, renderPipeline }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderPipeline.render(mut app.renderer)
+}

@@ -244,8 +244,7 @@ async function setup() {
       const b = read(theirs.canvas, images)
       e.drawn(app, out, 3)
       const parts = [...new Float64Array(e.memory.buffer, out, 3)], { triangles, lines, points } = theirs.renderer.info.render
-      // r188 draws one more triangle for its output pass.
-      if (parts.some((n, k) => Math.abs(n - [triangles - 1, lines, points][k]) > 0.01)) errors.push(`frame ${i} draws ${parts} triangles, lines and points, and r188 ${[triangles - 1, lines, points]}`)
+      if (parts.some((n, k) => Math.abs(n - [triangles, lines, points][k]) > 0.01)) errors.push(`frame ${i} draws ${parts} triangles, lines and points, and r188 ${[triangles, lines, points]}`)
       kept.push(b)
       let covered = 0
       for (let p = 0; p < b.length; p += 4) if (b[p] !== b[0] || b[p + 1] !== b[1] || b[p + 2] !== b[2]) covered++

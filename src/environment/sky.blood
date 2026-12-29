@@ -60,7 +60,7 @@ fn useSkyNodes() {
 priv fn hasSkies() -> bool { tsl.edit { g => g.skies != 0 } }
 
 // ---------- baked textures ----------
-priv fn needsBake(source: Texture, kind: u32) -> bool { source != (Texture {}) && (kind == SKY_BLUR || !(if kind == SKY_PMREM { source.isPMREMTexture() } else { CubeTexture.isCubeTexture(source) })) }
+priv fn needsBake(source: Texture, kind: u32) -> bool { source != (Texture {}) && (kind == SKY_BLUR || !(if kind == SKY_PMREM { source.isPMREMTexture() } else { source.isCubeTexture() })) }
 fn wantSky(source: Texture, kind: u32) {
     if !needsBake(source, kind) { return }
     openSkies().edit { s =>
@@ -130,7 +130,7 @@ priv fn bakeSkies(mut r: WebGPURenderer) {
         let version = if b.kind != SKY_CUBE { b.source.pmremVersion()+1 } else { 1 }
         if b.version == version && b.blurred == b.blur || b.source.image().width() == 0 || b.source.image().height() == 0 { continue }
         // The empty DataTexture that a loader fills later.
-        if b.source.version() == 0 && DataTexture.isDataTexture(b.source) && b.source.image().byteLength() == 0 { continue }
+        if b.source.version() == 0 && b.source.isDataTexture() && b.source.image().byteLength() == 0 { continue }
         let state = r.takeState()
         let target = if b.kind == SKY_PMREM { r.getPMREMGenerator().fromTexture(mut r, b.source, b.target) }
             else if b.kind == SKY_BLUR { r.getBackgroundBlurGenerator().fromTexture(mut r, b.source, b.blur, b.target) }
@@ -275,7 +275,7 @@ fn backdropOf(scene: Object3D) -> Option<Object3D> {
     let map = scene.backgroundTexture() ?? Texture {}
     if node == tsl.NONE && map == (Texture {}) { return .None }
     let mapping = if map == (Texture {}) { UVMapping } else { map.mapping() }
-    let round = map != (Texture {}) && (CubeTexture.isCubeTexture(map) || mapping == EquirectangularReflectionMapping || mapping == EquirectangularRefractionMapping)
+    let round = map != (Texture {}) && (map.isCubeTexture() || mapping == EquirectangularReflectionMapping || mapping == EquirectangularRefractionMapping)
     let blurred = scene.backgroundBlurriness() > 0.0
     let kind = if node != tsl.NONE { BACK_NODE } else if !round { BACK_FLAT } else if map.isPMREMTexture() { BACK_PMREM } else if blurred { BACK_BLUR } else { BACK_CUBE }
     let store = openSkies()
@@ -300,7 +300,7 @@ priv fn openBackdrop(kind: u32, node: tsl.Node) -> Backdrop {
     let place = 0u32
     let color = node
     if kind == BACK_NODE {
-        if tsl.isTextureNode(node) && CubeTexture.isCubeTexture(tsl.textureOf(node)) { color = node.sample(along) }
+        if tsl.isTextureNode(node) && tsl.textureOf(node).isCubeTexture() { color = node.sample(along) }
         else { color = tsl.Fn({ _ => s[3].assign(along); s[4].assign(s[2]); node.toVec4() }).call() }
     } else {
         let made = tsl.textureSlot(if kind == BACK_FLAT { Texture.new() } else { CubeTexture.new() })
@@ -341,7 +341,7 @@ priv fn fillBackdrop(scene: Object3D) {
     if scene.backgroundTexture() is .Some(map) {
         let backs = openSkies().edit { s => s.backs.clone() }
         for b in backs {
-            if b.kind == BACK_FLAT && !CubeTexture.isCubeTexture(map) { tsl.setTextureSlot(b.place, map) }
+            if b.kind == BACK_FLAT && !map.isCubeTexture() { tsl.setTextureSlot(b.place, map) }
             else if b.kind == BACK_CUBE { tsl.setTextureSlot(b.place, skyTexture(map, SKY_CUBE)) }
             else if b.kind == BACK_PMREM && map.isPMREMTexture() { tsl.setTextureSlot(b.place, map) }
             else if b.kind == BACK_BLUR && scene.backgroundBlurriness() > 0.0 { tsl.setTextureSlot(b.place, skyTexture(map, SKY_BLUR)) }

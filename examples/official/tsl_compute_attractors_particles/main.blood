@@ -1,0 +1,241 @@
+// r188 examples/webgpu_tsl_compute_attractors_particles.html
+namespace tsl_compute_attractors_particles
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    updateCompute: tsl.Node
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(25, width / height, 0.1, 100)
+    camera.position.set(3, 5, 8)
+
+    let scene = three.Scene.new()
+
+    // ambient light
+
+    let ambientLight = three.AmbientLight.new("#ffffff", 0.5)
+    scene.add(ambientLight)
+
+    // directional light
+
+    let directionalLight = three.DirectionalLight.new("#ffffff", 1.5)
+    directionalLight.position.set(4, 2, 0)
+    scene.add(directionalLight)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+    renderer.setClearColor("#000000")
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 0.1
+    controls.maxDistance = 50
+
+    // attractors
+    let positions: Vec<three.Vector3> = [
+        three.Vector3.new(-1, 0, 0),
+        three.Vector3.new(1, 0, -0.5),
+        three.Vector3.new(0, 0.5, 1)
+    ]
+    let axis = three.Vector3.new(1, 0, -0.5)
+    axis.normalize()
+    let axes: Vec<three.Vector3> = [
+        three.Vector3.new(0, 1, 0),
+        three.Vector3.new(0, 1, 0),
+        axis
+    ]
+    let attractorsPositions = tsl.uniformArray(positions)
+    let attractorsRotationAxes = tsl.uniformArray(axes)
+    let attractorsLength = tsl.uniform(positions.len().to_u32(), "uint")
+    let helpersRingGeometry = three.RingGeometry.new(1, 1.02, 32, 1, 0, std.f64.PI * 1.5)
+    let helpersArrowGeometry = three.ConeGeometry.new(0.1, 0.4, 12, 1, false)
+    let helpersMaterial = three.MeshBasicMaterial.new(.{ side: three.DoubleSide })
+
+    for i: u64 in 0..positions.len() {
+        let position = positions[i]
+        let orientation = axes[i]
+        let reference = three.Object3D.new()
+        reference.position.copy(position)
+        reference.quaternion.setFromUnitVectors(three.Vector3.new(0, 1, 0), orientation)
+        scene.add(reference)
+
+        let helper = three.Group.new()
+        helper.scale.setScalar(0.325)
+        reference.add(helper)
+
+        let ring = three.Mesh.new(helpersRingGeometry, helpersMaterial)
+        ring.rotation.x = -std.f64.PI * 0.5
+        helper.add(ring)
+
+        let arrow = three.Mesh.new(helpersArrowGeometry, helpersMaterial)
+        arrow.position.x = 1
+        arrow.position.z = 0.2
+        arrow.rotation.x = std.f64.PI * 0.5
+        helper.add(arrow)
+
+        let transformControls = three.TransformControls.new(camera, renderer.domElement)
+        transformControls.mode = "rotate"
+        transformControls.size = 0.5
+        transformControls.attach(reference)
+        transformControls.enabled = true
+        scene.add(transformControls.getHelper())
+    }
+
+    // particles
+    let count: u32 = 1u32 << 18
+    let material = three.SpriteNodeMaterial.new(.{ blending: three.AdditiveBlending, depthWrite: false })
+    let attractorMass = tsl.uniform(10000000.0)
+    let particleGlobalMass = tsl.uniform(10000.0)
+    let timeScale = tsl.uniform(1)
+    let spinningStrength = tsl.uniform(2.75)
+    let maxSpeed = tsl.uniform(8)
+    let gravityConstant = 6.67e-11
+    let velocityDamping = tsl.uniform(0.1)
+    let scale = tsl.uniform(0.008)
+    let boundHalfExtent = tsl.uniform(8)
+    let colorA = tsl.uniform(tsl.color("#5900ff"))
+    let colorB = tsl.uniform(tsl.color("#ffa575"))
+
+    let positionBuffer = tsl.instancedArray(count, "vec3")
+    let velocityBuffer = tsl.instancedArray(count, "vec3")
+
+    let sphericalToVec3 = tsl.Fn({ p =>
+        let phi = p[0]
+        let theta = p[1]
+
+        let sinPhiRadius = tsl.sin(phi)
+
+        tsl.vec3(
+            sinPhiRadius.mul(tsl.sin(theta)),
+            tsl.cos(phi),
+            sinPhiRadius.mul(tsl.cos(theta))
+       )
+
+    })
+
+    // init compute
+
+    let init = tsl.Fn({ _ =>
+
+        let position = positionBuffer.element(tsl.instanceIndex)
+        let velocity = velocityBuffer.element(tsl.instanceIndex)
+
+        let basePosition = tsl.vec3(
+            tsl.hash(tsl.instanceIndex.add(tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0))),
+            tsl.hash(tsl.instanceIndex.add(tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0))),
+            tsl.hash(tsl.instanceIndex.add(tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0)))
+       ).sub(0.5).mul(tsl.vec3(5, 0.2, 5))
+        position.assign(basePosition)
+
+        let phi = tsl.hash(tsl.instanceIndex.add(tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0))).mul(tsl.PI).mul(2)
+        let theta = tsl.hash(tsl.instanceIndex.add(tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0))).mul(tsl.PI)
+        let baseVelocity = sphericalToVec3.call(phi, theta).mul(0.05)
+        velocity.assign(baseVelocity)
+
+    })
+
+    let initCompute = init.call().compute(count).setName("Attractor Particles / Initialize")
+
+    renderer.compute(initCompute)
+
+    // update compute
+
+    let particleMassMultiplier = tsl.hash(tsl.instanceIndex.add(tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0))).remap(0.25, 1).toVar()
+    let particleMass = particleMassMultiplier.mul(particleGlobalMass).toVar()
+
+    let update = tsl.Fn({ _ =>
+
+        // let delta = timerDelta().mul(timeScale).min(1 / 30).toVar()
+        let delta = tsl.float(1.0f64 / 60.0).mul(timeScale).toVar() // uses fixed delta to consistent result
+        let position = positionBuffer.element(tsl.instanceIndex)
+        let velocity = velocityBuffer.element(tsl.instanceIndex)
+
+        // force
+
+        let force = tsl.vec3(0).toVar()
+
+        tsl.Loop(attractorsLength) { i =>
+
+            let attractorPosition = attractorsPositions.element(i)
+            let attractorRotationAxis = attractorsRotationAxes.element(i)
+            let toAttractor = attractorPosition.sub(position)
+            let distance = toAttractor.length()
+            let direction = toAttractor.normalize()
+
+            // gravity
+            let gravityStrength = attractorMass.mul(particleMass).mul(gravityConstant).div(distance.pow(2)).toVar()
+            let gravityForce = direction.mul(gravityStrength)
+            force.addAssign(gravityForce)
+
+            // spinning
+            let spinningForce = attractorRotationAxis.mul(gravityStrength).mul(spinningStrength)
+            let spinningVelocity = spinningForce.cross(toAttractor)
+            force.addAssign(spinningVelocity)
+
+        }
+
+        // velocity
+
+        velocity.addAssign(force.mul(delta))
+        let speed = velocity.length()
+        tsl.If(speed.greaterThan(maxSpeed)) { =>
+
+            velocity.assign(velocity.normalize().mul(maxSpeed))
+
+        }
+        velocity.mulAssign(velocityDamping.oneMinus())
+
+        // position
+
+        position.addAssign(velocity.mul(delta))
+
+        // box loop
+
+        let halfHalfExtent = boundHalfExtent.div(2).toVar()
+        position.assign(tsl.mod(position.add(halfHalfExtent), boundHalfExtent).sub(halfHalfExtent))
+
+    })
+    let updateCompute = update.call().compute(count).setName("Attractor Particles / Update")
+
+    // nodes
+
+    material.positionNode = positionBuffer.toAttribute()
+
+    material.colorNode = tsl.Fn({ _ =>
+
+        let velocity = velocityBuffer.toAttribute()
+        let speed = velocity.length()
+        let colorMix = speed.div(maxSpeed).smoothstep(0, 0.5)
+        let finalColor = tsl.mix(colorA, colorB, colorMix)
+
+        tsl.vec4(finalColor, 1)
+
+    }).call()
+
+    material.scaleNode = particleMassMultiplier.mul(scale)
+
+    // mesh
+
+    let geometry = three.PlaneGeometry.new(1, 1)
+    let mesh = three.InstancedMesh.new(geometry, material, count)
+    scene.add(mesh)
+
+    App { camera, scene, renderer, controls, updateCompute }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+    app.renderer.compute(app.updateCompute)
+    app.renderer.render(app.scene, app.camera)
+}

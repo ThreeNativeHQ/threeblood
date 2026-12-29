@@ -1,0 +1,191 @@
+// r188 examples/webgpu_clipping_stencil.html
+namespace clipping_stencil
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, timer: three.Timer
+    object: three.Object3D, planes: Vec<three.Plane>, planeObjects: Vec<three.Object3D>
+}
+
+priv fn createPlaneStencilGroup(geometry: three.BufferGeometry, plane: three.Plane, stencilBit: u32, renderOrder: f64) -> three.Object3D {
+    let group = three.ClippingGroup.new()
+    group.clippingPlanes = [plane]
+
+    let material = three.MeshBasicNodeMaterial.new()
+    material.side = three.DoubleSide
+    material.depthWrite = false
+    material.depthTest = false
+    material.colorWrite = false
+    material.stencilWrite = true
+    material.stencilWriteMask = stencilBit
+    material.stencilFunc = three.AlwaysStencilFunc
+    material.stencilFail = three.InvertStencilOp
+    material.stencilZFail = three.InvertStencilOp
+    material.stencilZPass = three.InvertStencilOp
+
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.renderOrder = renderOrder
+    group.add(mesh)
+
+    group
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let timer = three.Timer.new()
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x263238)
+
+    let camera = three.PerspectiveCamera.new(36, width / height, 1, 100)
+    camera.position.set(2, 2, 2)
+
+    scene.add(three.AmbientLight.new(0xffffff, 1.5))
+
+    let dirLight = three.DirectionalLight.new(0xffffff, 3)
+    dirLight.position.set(5, 10, 7.5)
+    dirLight.castShadow = true
+    dirLight.shadow.camera.right = 2
+    dirLight.shadow.camera.left = -2
+    dirLight.shadow.camera.top = 2
+    dirLight.shadow.camera.bottom = -2
+
+    dirLight.shadow.mapSize.width = 1024
+    dirLight.shadow.mapSize.height = 1024
+    scene.add(dirLight)
+
+    let planes: Vec<three.Plane> = [
+        three.Plane.new(three.Vector3.new(-1, 0, 0), 0),
+        three.Plane.new(three.Vector3.new(0, -1, 0), 0),
+        three.Plane.new(three.Vector3.new(0, 0, -1), 0)
+    ]
+
+    let planeHelpers: Vec<three.Object3D> = Vec.new()
+    for p in planes { planeHelpers.push(three.PlaneHelper.new(p, 2, 0xffffff)) }
+    for ph in planeHelpers {
+        ph.visible = false
+        scene.add(ph)
+    }
+
+    let geometry = three.TorusKnotGeometry.new(0.4, 0.15, 220, 60)
+    let object = three.Group.new()
+    scene.add(object)
+
+    // Set up clip plane rendering
+
+    let planeObjects: Vec<three.Object3D> = Vec.new()
+    let planeGeom = three.PlaneGeometry.new(4, 4)
+
+    for i: u64 in 0..3 {
+        let plane = planes[i]
+        let stencilBit: u32 = 1u32 << i.to_u32()
+
+        let stencilGroup = createPlaneStencilGroup(geometry, plane, stencilBit, (i + 1).to_f64())
+        object.add(stencilGroup)
+
+        // the cap is only rendered where the stencil bit of its plane is set
+        // and is clipped by the other clipping planes
+
+        let planeMat = three.MeshStandardNodeMaterial.new(.{
+            color: 0xE91E63,
+            metalness: 0.1,
+            roughness: 0.75,
+
+            stencilWrite: true,
+            stencilRef: 0,
+            stencilFuncMask: stencilBit,
+            stencilWriteMask: stencilBit,
+            stencilFunc: three.NotEqualStencilFunc,
+            stencilFail: three.ReplaceStencilOp,
+            stencilZFail: three.ReplaceStencilOp,
+            stencilZPass: three.ReplaceStencilOp
+        })
+        let po = three.Mesh.new(planeGeom, planeMat)
+        po.renderOrder = (i + 1).to_f64() + 0.1
+
+        let poGroup = three.ClippingGroup.new()
+        let others: Vec<three.Plane> = Vec.new()
+        for j: u64 in 0..3 { if j != i { others.push(planes[j]) } }
+        poGroup.clippingPlanes = others
+        poGroup.add(po)
+
+        planeObjects.push(po)
+        scene.add(poGroup)
+    }
+
+    let clippingGroup = three.ClippingGroup.new()
+    clippingGroup.clippingPlanes = planes
+    clippingGroup.clipShadows = true
+    object.add(clippingGroup)
+
+    let material = three.MeshStandardNodeMaterial.new(.{
+        color: 0xFFC107,
+        metalness: 0.1,
+        roughness: 0.75,
+        shadowSide: three.DoubleSide
+    })
+
+    // add the color
+
+    let clippedColorFront = three.Mesh.new(geometry, material)
+    clippedColorFront.castShadow = true
+    clippedColorFront.renderOrder = 6
+    clippingGroup.add(clippedColorFront)
+
+    let ground = three.Mesh.new(
+        three.PlaneGeometry.new(9, 9, 1, 1),
+        three.ShadowNodeMaterial.new(.{ color: 0x000000, opacity: 0.25, side: three.DoubleSide })
+    )
+
+    ground.rotation.x = -std.f64.PI / 2 // rotates X/Y to X/Z
+    ground.position.y = -1
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    // Renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true, stencil: true })
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+
+    // Controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 20
+    controls.update()
+
+    App { camera, scene, renderer, timer, object, planes, planeObjects }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let _ = app.timer.update()
+
+    let delta = app.timer.getDelta()
+
+    // params.animate is true
+
+    app.object.rotation.x += delta * 0.5
+    app.object.rotation.y += delta * 0.2
+
+    for i: u64 in 0..app.planeObjects.len() {
+        let plane = app.planes[i]
+        let po = app.planeObjects[i]
+        let point = three.Vector3.new()
+        let _ = plane.coplanarPoint(point)
+        po.position.copy(point)
+        po.lookAt(
+            po.position.x - plane.normal.x,
+            po.position.y - plane.normal.y,
+            po.position.z - plane.normal.z
+        )
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

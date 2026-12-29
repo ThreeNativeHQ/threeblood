@@ -719,7 +719,8 @@ assert.equal(e.late_width(), 1, 'a binding that resolves late writes past the mi
 }
 {
   assert.equal(e.quaternion_width(), 1, 'a quaternion mixer for one number stays in its buffer')
-  assert.equal(e.string_churn(200), 1, 'string churn')
+  // Warm the fixture twice so the measurement starts after the first reuse of its handles.
+  for (let i = 0; i < 2; i++) assert.equal(e.string_churn(200), 1, 'string churn warmup')
   const before = e.memory.buffer.byteLength
   assert.equal(e.string_churn(20000), 1, 'string churn repeat')
   assert.equal(e.memory.buffer.byteLength, before, 'play and stop of a string track grow the memory')

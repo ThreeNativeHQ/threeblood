@@ -1,0 +1,181 @@
+// r188 examples/webgpu_struct_drawindirect.html
+namespace struct_drawindirect
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, controls: three.OrbitControls, renderer: three.WebGPURenderer
+    computeInitDrawBuffer: tsl.Node, computeDrawBuffer: tsl.Node
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.outputColorSpace = three.SRGBColorSpace
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x000000)
+    renderer.setClearAlpha(0.0)
+
+    let aspect = width / height
+
+    let camera = three.PerspectiveCamera.new(50.0, aspect, 0.1, 10000)
+    let scene = three.Scene.new()
+
+    scene.background = three.Color.new(0x00001f)
+    camera.position.set(1, 1, 1)
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+
+    // geometry
+
+    let vector = three.Vector4.new()
+
+    let instances: u32 = 100000
+
+    let positions = Vec.with_capacity<f32>(9)
+    let offsets = Vec.with_capacity<f32>((instances * 3).to_u64())
+    let colors = Vec.with_capacity<f32>((instances * 4).to_u64())
+    let orientationsStart = Vec.with_capacity<f32>((instances * 4).to_u64())
+    let orientationsEnd = Vec.with_capacity<f32>((instances * 4).to_u64())
+
+    positions.push(0.025f32); positions.push(-0.025f32); positions.push(0.0f32)
+    positions.push(-0.025f32); positions.push(0.025f32); positions.push(0.0f32)
+    positions.push(0.0f32); positions.push(0.0f32); positions.push(0.025f32)
+
+    // instanced attributes
+
+    for _i: u32 in 0..instances {
+        // offsets
+
+        let ox = three.MathUtils.randFloat(0.0, 1.0)
+        let oy = three.MathUtils.randFloat(0.0, 1.0)
+        let oz = three.MathUtils.randFloat(0.0, 1.0)
+        offsets.push((ox - 0.5).to_f32()); offsets.push((oy - 0.5).to_f32()); offsets.push((oz - 0.5).to_f32())
+
+        // colors
+
+        let cr = three.MathUtils.randFloat(0.0, 1.0)
+        let cg = three.MathUtils.randFloat(0.0, 1.0)
+        let cb = three.MathUtils.randFloat(0.0, 1.0)
+        let ca = three.MathUtils.randFloat(0.0, 1.0)
+        colors.push(cr.to_f32()); colors.push(cg.to_f32()); colors.push(cb.to_f32()); colors.push(ca.to_f32())
+
+        // orientation start
+
+        let sx = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        let sy = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        let sz = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        let sw = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        vector.set(sx, sy, sz, sw)
+        vector.normalize()
+
+        orientationsStart.push(vector.x.to_f32()); orientationsStart.push(vector.y.to_f32()); orientationsStart.push(vector.z.to_f32()); orientationsStart.push(vector.w.to_f32())
+
+        // orientation end
+
+        let ex = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        let ey = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        let ez = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        let ew = three.MathUtils.randFloat(0.0, 1.0) * 2.0 - 1.0
+        vector.set(ex, ey, ez, ew)
+        vector.normalize()
+
+        orientationsEnd.push(vector.x.to_f32()); orientationsEnd.push(vector.y.to_f32()); orientationsEnd.push(vector.z.to_f32()); orientationsEnd.push(vector.w.to_f32())
+    }
+
+    let geometry = three.InstancedBufferGeometry.new()
+    geometry.instanceCount = instances.to_f64()
+
+    let _ = geometry.setAttribute("position", three.Float32BufferAttribute.new(move positions, 3.0))
+    let _ = geometry.setAttribute("offset", three.InstancedBufferAttribute.new(move offsets, 3.0))
+    let _ = geometry.setAttribute("color", three.InstancedBufferAttribute.new(move colors, 4.0))
+    let _ = geometry.setAttribute("orientationStart", three.InstancedBufferAttribute.new(move orientationsStart, 4.0))
+    let _ = geometry.setAttribute("orientationEnd", three.InstancedBufferAttribute.new(move orientationsEnd, 4.0))
+
+    let drawBuffer = three.IndirectStorageBufferAttribute.new(Vec.filled<u32>(5, 0u32), 5)
+    let _ = geometry.setIndirectStorage(.Some(drawBuffer))
+
+    let drawBufferStruct = tsl.r#struct([
+        tsl.StructMember { name: "vertexCount", type: "uint" },
+        tsl.StructMember { name: "instanceCount", type: "uint", atomic: true },
+        tsl.StructMember { name: "firstVertex", type: "uint" },
+        tsl.StructMember { name: "firstInstance", type: "uint" },
+        tsl.StructMember { name: "offset", type: "uint" },
+    ], "DrawBuffer")
+
+    let drawStorage = tsl.storageStruct(drawBuffer, drawBufferStruct)
+
+    let computeDrawBuffer = tsl.Fn({ _ =>
+        let halfTime = tsl.sin(tsl.time.mul(0.5))
+
+        let instanceCount = tsl.max((tsl.pow(halfTime.add(1.0), 4.0)).mul(instances.to_f64()), 100.0).toVar("instanceCount")
+        let _ = tsl.atomicStore(drawStorage.get("instanceCount"), instanceCount)
+
+    }).call().compute(instances).setName("Indirect Draw / Update Instance Count")
+
+    let computeInitDrawBuffer = tsl.Fn({ _ =>
+        drawStorage.get("vertexCount").assign(3)
+        tsl.atomicStore(drawStorage.get("instanceCount"), tsl.uint(0))
+        drawStorage.get("firstVertex").assign(0)
+        drawStorage.get("firstInstance").assign(0)
+        drawStorage.get("offset").assign(0)
+
+    }).call().compute(1u32).setName("Indirect Draw / Reset Arguments")
+
+    let vPosition = tsl.varyingProperty("vec3", "vPosition")
+    let vColor = tsl.varyingProperty("vec4", "vColor")
+
+    let position = tsl.attribute("position")
+    let offset = tsl.attribute("offset")
+    let color = tsl.attribute("color")
+    let orientationStart = tsl.attribute("orientationStart")
+    let orientationEnd = tsl.attribute("orientationEnd")
+    let time = tsl.time
+
+    let positionFn = tsl.Fn({ _ =>
+        let halfTime = tsl.sin(time.mul(0.5))
+
+        // Convert slowed sign range of (-1 to 1) to range of (1 -> 0 / 0.5 -> 3)
+        let oscilationRange = tsl.max(tsl.abs(halfTime.mul(2.0).add(1.0)), 0.5)
+
+        let sphereOscilation = offset.mul(oscilationRange).add(position).toVar()
+
+        let orientation = tsl.normalize(tsl.mix(orientationStart, orientationEnd, halfTime))
+        let vcV = tsl.cross(orientation.xyz, sphereOscilation)
+        let crossvcV = tsl.cross(orientation.xyz, vcV)
+
+        vPosition.assign(vcV.mul(orientation.w.mul(2.0)).add(crossvcV.mul(2.0).add(sphereOscilation)))
+        vColor.assign(color)
+
+        vPosition
+    }).call()
+
+    let fragmentFn = tsl.Fn({ _ =>
+        let color = tsl.vec4(vColor).toVar()
+
+        color.r.addAssign(tsl.sin(vPosition.x.mul(10.0).add(time)).mul(0.5))
+
+        color
+    }).call()
+
+    let material = three.MeshBasicNodeMaterial.new(.{ side: three.DoubleSide, forceSinglePass: true, transparent: true })
+
+    material.positionNode = positionFn
+    material.fragmentNode = fragmentFn
+
+    let mesh = three.Mesh.new(geometry, material)
+    scene.add(mesh)
+
+    App { camera, scene, controls, renderer, computeInitDrawBuffer, computeDrawBuffer }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+    app.renderer.render(app.scene, app.camera)
+    app.renderer.compute(app.computeInitDrawBuffer)
+    app.renderer.compute(app.computeDrawBuffer)
+}

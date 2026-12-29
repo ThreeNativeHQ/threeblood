@@ -57,6 +57,8 @@ fn Retained.free(mut r: Retained) {
     known: bool = false
     // The sphere is the one that the geometry has now.
     bounded: bool = false
+    // r188 InstancedBufferGeometry: its own attributes step for each instance.
+    instanced: bool = false
     // The geometry, and its position, normal, index, skinIndex and skinWeight with the version that the GPU has.
     geometry: BufferGeometry = BufferGeometry {}
     watched: [BufferAttribute; 5] = [BufferAttribute {}; 5]
@@ -92,6 +94,7 @@ fn Retained.free(mut r: Retained) {
     // A small geometry is in the pool: its first vertex word, its first index word and its length.
     pooled: bool = false
     layout: u32 = 0
+    storageLayout: u32 = 0
     extras: Vec<AttributeGpu> = []
     vertexAt: u32 = 0
     indexAt: u32 = 0
@@ -132,8 +135,8 @@ priv struct Pipe {
     storages: Vec<[u32; 3]> = []
     third: gpu.BindGroupLayout = gpu.BindGroupLayout {}
 }
-struct OwnBuffer { name: str, size: u32 }
-@derive(Copy, std.Eq, std.Hash) priv struct PipeKey { key: u64, look: u32, layout: u32 }
+struct OwnBuffer { name: str, size: u32, storageStride: u32 = 0, instanced: bool = false }
+@derive(Copy, std.Eq, std.Hash) priv struct PipeKey { key: u64, look: u32, layout: u32, counted: bool = false }
 // Group 1 of a pipeline for one material.
 priv struct Bound { pipe: u32, material: u32, uniforms: Retained = Retained {}, ids: Vec<u32> = [], group: gpu.BindGroup = gpu.BindGroup {}, spareIds: Vec<u32> = [], spare: gpu.BindGroup = gpu.BindGroup {} }
 // An attribute of a geometry in a buffer of its own.
@@ -157,13 +160,13 @@ priv const SOURCE_LIGHT_MAP: u32 = 4
 // POOL_BIT, so different ones share a draw. `node` is 0, or the number plus one of a node that
 // draws alone. `own` is the number plus one of a material with its own bind group. A node with a number is an instanced mesh and a mesh with render callbacks. `side` is material.side of a caster, or material.shadowSide
 // with SHADOW_SIDE.
-@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32, side: u32, look: u32 = 0, own: u32 = 0, group: u32 = 0 }
+@derive(Copy, std.Eq, std.Hash) priv struct BatchKey { geometry: u32, variant: u64, node: u32, clip: u32, side: u32, look: u32 = 0, own: u32 = 0, group: u32 = 0, counted: bool = false }
 priv const POOL_BIT: u32 = 0x80000000
 priv const SHADOW_SIDE: u32 = 4
 // A batch keeps the buffers of its first draw, also when a render callback changes the geometry after it.
-@derive(Copy) priv struct Batch { key: BatchKey, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {}, wires: gpu.Buffer = gpu.Buffer {} }
+@derive(Copy) priv struct Batch { key: BatchKey, stageOutput: bool = false, storageLayout: u32 = 0, geometry: BufferGeometry, vertices: gpu.Buffer = gpu.Buffer {}, indices: gpu.Buffer = gpu.Buffer {}, wires: gpu.Buffer = gpu.Buffer {} }
 // The batch of a node in the last frame.
-@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0, stamp: u32 = 0, look: u32 = 0, around: tsl.Node = tsl.NONE, group: u32 = 0 }
+@derive(Copy) priv struct Memo { material: Material = Material.none(), geometry: u32 = 0, length: u32 = 0, variant: u64 = 0, clip: u32 = 0, side: u32 = 0, hooked: u32 = 0, epoch: u32 = 0, batch: u32 = 0, number: u32 = 0, stamp: u32 = 0, look: u32 = 0, around: tsl.Node = tsl.NONE, group: u32 = 0, counted: bool = false }
 // An object that the app released while a frame was in progress.
 @derive(Copy) priv struct Release { kind: u32, id: u64 }
 priv const GEOMETRY_GONE: u32 = 0
@@ -174,6 +177,7 @@ priv const ALL_GONE: u32 = 4
 // The app disposed the geometry, so its slot is free for another one.
 priv const GEOMETRY_FREED: u32 = 5
 priv const INSTANCES_ENDED: u32 = 6
+priv const STORAGE_GONE: u32 = 7
 
 // The picture of a canvas target that goes to its canvas at the end of a frame.
 @derive(Copy) priv struct Shown { target: CanvasTarget, texture: gpu.Texture, size: [u32; 2] }
@@ -228,6 +232,7 @@ struct GpuCache {
     retired: Vec<GeometryGpu> = []
     calls: u32 = 0
     // Passes and render calls of this frame.
+    frame: u32 = 1
     passes: u32 = 0
     renders: u64 = 0
     views: Vec<View> = []
@@ -368,7 +373,11 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
         g.wide = kind == "LineSegmentsGeometry" || kind == "LineGeometry"
         g.stride = geometry.vertexStride().to_u32()
         if !g.wide { g.morph = morphShape(geometry) }
-        g.colored = geometry.hasAttribute("color") || geometry.hasAttribute("instanceColorStart")
+        // wideLineVertexWords already expands every segment into the packed geometry.
+        g.instanced = !g.wide && geometry.isInstancedBufferGeometry()
+        let perVertexColor = false
+        if geometry.getAttribute("color") is .Some(c) { if !c.isInstancedBufferAttribute() { perVertexColor = true } }
+        g.colored = perVertexColor || geometry.hasAttribute("instanceColorStart")
         g.veiled = if geometry.getAttribute("color") is .Some(color) { color.itemSize() == 4.0 } else { false }
         g.hasDist = geometry.hasAttribute("lineDistance")
         g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
@@ -394,14 +403,24 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
             g.extraCounts[k] = now[3]
         }
         let types: Vec<tsl.AttributeType> = []
+        let storage = false
         for name in geometry.attributes().keys() {
-            let size = if geometry.getAttribute(name) is .Some(a) { a.itemSize().to_u64() } else { 0u64 }
-            if size >= 1 && size <= 4 && !g.wide { types.push(tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])) }
+            let attribute = geometry.getAttribute(name) ?? BufferAttribute {}
+            let size = if attribute.ptr != 0 { attribute.itemSize().to_u64() } else { 0u64 }
+            if size >= 1 && size <= 4 && !g.wide {
+                let at = tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])
+                if (editAttr(attribute) { s => s.storageKey }) != 0 {
+                    storage = true
+                    at.storageStride = if size == 3 { 4 } else { size.to_u32() }
+                }
+                types.push(tsl.AttributeType.setInstanced(at, attribute.isInstancedBufferAttribute()))
+            }
         }
         g.layout = c.layoutOf(types)
+        if storage { g.storageLayout = g.layout }
         let indices = geometry.indexWords(0, std.u64.MAX)
         g.count = indices.len().to_u32()
-        if g.morph[0] == 0 && g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
+        if !storage && g.morph[0] == 0 && g.stride == 6 && !g.wide && !g.skinned && !g.instanced && geometry.storageIndirect() is .None && g.count <= POOLED && g.count != 0 {
             let vertices = geometry.vertexWords(0, std.u64.MAX, false)
             c.pour(mut g, vertices.view_of(), indices.view_of())
         }
@@ -469,6 +488,7 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
     for k: u64 in 0..4 {
         let extra = c.geometries[at].extraWatched[k]
         if extra.ptr == 0 { continue }
+        if c.geometries[at].storageLayout != 0 && (editAttr(extra) { s => s.storageKey }) != 0 { continue }
         let now = attributeWatch(extra)
         if now[3] != c.geometries[at].extraCounts[k] { c.geometries[at].stale = true; return }
         if now[1] == 1 { c.dynamic = true }
@@ -533,7 +553,7 @@ fn GpuCache.rewrite(mut c: GpuCache, at: u64, k: u64, from: u64, end: u64) {
     let geometry = c.geometries[at].geometry
     let index = k == 2
     if !index && c.geometries[at].skins.id != 0 { c.writeWords(c.geometries[at].skins, from*11, geometry.vertexWords(from, end, true).view_of()) }
-    if k > 2 { return }
+    if k > 2 || !index && c.geometries[at].storageLayout != 0 { return }
     let words = if index { geometry.indexWords(from, end) } else { geometry.vertexWords(from, end, false) }
     let start = if index { from } else { from*c.geometries[at].stride.to_u64() }
     if c.geometries[at].pooled {
@@ -584,7 +604,8 @@ fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: b
         }
     }
     if (if skinned { c.geometries[at].skins } else { c.geometries[at].vertices }).id != 0 { return }
-    let vertices = geometry.vertexWords(0, std.u64.MAX, skinned)
+    // Separate vertex streams need only the constant fallback normal in slot 1.
+    let vertices: Vec<u32> = if !skinned && c.geometries[at].storageLayout != 0 { [0, 0, 1f32.to_bits()] } else { geometry.vertexWords(0, std.u64.MAX, skinned) }
     let buffer = c.fill(gpu.BufferUsage.VERTEX, vertices.view_of())
     if skinned { c.geometries[at].skins = buffer } else { c.geometries[at].vertices = buffer }
 }
@@ -594,7 +615,7 @@ fn GpuCache.layoutOf(mut c: GpuCache, types: Vec<tsl.AttributeType>) -> u32 {
     for i: u64 in 0..c.layouts.len() {
         if c.layouts[i].len() != types.len() { continue }
         let same = true
-        for k: u64 in 0..types.len() { if c.layouts[i][k].name != types[k].name || c.layouts[i][k].type != types[k].type { same = false } }
+        for k: u64 in 0..types.len() { if c.layouts[i][k].name != types[k].name || c.layouts[i][k].type != types[k].type || c.layouts[i][k].instanced != types[k].instanced || c.layouts[i][k].storageStride != types[k].storageStride { same = false } }
         if same { return i.to_u32()+1 }
     }
     c.layouts.push(types.clone())
@@ -606,6 +627,7 @@ fn GpuCache.attributeBuffer(mut c: GpuCache, at: u64, extra: OwnBuffer) -> gpu.B
     for i: u64 in 0..found { if c.geometries[at].extras[i].name == extra.name && c.geometries[at].extras[i].size == extra.size { found = i; break } }
     let known = found < c.geometries[at].extras.len()
     let attribute = c.geometries[at].geometry.getAttribute(extra.name) ?? BufferAttribute {}
+    if extra.storageStride != 0 { return c.storageBuffer(editAttr(attribute) { s => s.storageKey }, 0) }
     let version = attributeWatch(attribute)[0]
     if known && c.geometries[at].extras[found].version == version && c.geometries[at].extras[found].attribute == attribute { return c.geometries[at].extras[found].buffer }
     let words: Vec<u32> = []
@@ -657,6 +679,7 @@ priv fn release(kind: u32, id: u64) {
 }
 fn GpuCache.release(mut c: GpuCache, gone: Release) {
     match gone.kind {
+        STORAGE_GONE => c.dropStorage(gone.id)
         GEOMETRY_GONE => c.dropGeometry(gone.id)
         GEOMETRY_FREED => { c.dropGeometry(gone.id); allocFreeGeometrySlot(gone.id.to_u32()) }
         MATERIAL_GONE => if c.owners.get_cloned(gone.id) is .Some(index) {

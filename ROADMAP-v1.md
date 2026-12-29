@@ -3,7 +3,18 @@
 **v1 is the Three.js r188 public API in Blood, on WebGPU, in the browser and on Linux, with the same pictures and faster than r188.** [Status chart](README.md#port-status) · [work lists](docs/api/) · [charter](CHARTER.md) · [PRD index](docs/PRDs/README.md)
 
 **In v1:** core `three` and `three/webgpu` without WebGL and WebXR, all TSL functions, and each add-on that three or more of the 254 official WebGPU examples use: 5,040 members.
-**After v1:** the other add-ons and node classes (2,079 members), Windows, macOS, Android and iOS ([007](docs/PRDs/PRD-007-native.md)).
+
+## After v1
+
+- The remaining add-ons and node classes (2,079 members).
+- Windows, macOS, Android and iOS ([007](docs/PRDs/PRD-007-native.md)).
+- `hdr` needs extended HDR canvas output and `AfterImageNode` (D76).
+- `oit` needs `OITPassNode` for order-independent transparency (D76).
+- `lights_ies_spotlight` needs `IESLoader` to read photometric profiles (D85).
+- `shadowmap_csm` needs `CSMHelper` to display cascade frustums (D85).
+- `shadowmap_array` needs `TileShadowNode` and its helper for tiled shadows (D85).
+- `materials_node_instance` needs `materialReference` to look up JavaScript properties by name (D85).
+- `multiple_elements` needs DOM layout rectangles for each element (D85).
 
 ## Order
 
@@ -55,7 +66,7 @@ graph LR
 | 4 | [010 Speed gate](docs/PRDs/PRD-010-stress-gate.md) | 019 | opus | `examples/stress/` |
 | 4 | [022 Environment](docs/PRDs/done/PRD-022-environment.md) | done | leanpi | `src/environment/` |
 | 4 | [004 glTF and arena](docs/PRDs/PRD-004-content.md) | 003, 014 to 019 | leanpi | `src/loaders/gltf.blood`, `examples/arena/` |
-| 5 | [006 Add-ons, audio, release](docs/PRDs/PRD-006-parity.md) | all above | leanpi | `src/addons/`, `src/audio/` |
+| 5 | [006 Add-ons, audio, release](docs/PRDs/done/PRD-006-parity.md) | all above | leanpi | `src/addons/`, `src/audio/` |
 
 Each PRD has the full list of files that its lane owns. On 2026-12-28 a script found no path that two concurrent lanes own.
 

@@ -27,6 +27,7 @@ priv struct GeometryState {
     typeName: str = "BufferGeometry"
     index: Option<BufferAttribute> = .None
     indirect: Option<BufferAttribute> = .None
+    storageIndirect: Option<StorageBufferAttribute> = .None
     indirectOffset: f64 = 0.0
     attributes: Map<str, BufferAttribute>
     morphAttributes: Map<str, Vec<BufferAttribute>>
@@ -64,6 +65,7 @@ priv fn newGeometryState() -> GeometryState {
         typeName: "BufferGeometry",
         index: .None,
         indirect: .None,
+        storageIndirect: .None,
         indirectOffset: 0.0,
         attributes: Map.new(),
         morphAttributes: Map.new(),
@@ -425,11 +427,15 @@ pub fn BufferGeometry.getAttribute(g: BufferGeometry, name: str) -> Option<Buffe
     borrowAttribute(g, name)
 }
 
-pub fn BufferGeometry.setAttribute(g: BufferGeometry, name: str, attribute: BufferAttribute) -> BufferGeometry {
+pub trait GeometryAttribute { fn vertexAttribute(a: Self) -> BufferAttribute }
+impl GeometryAttribute for BufferAttribute { fn vertexAttribute(a: BufferAttribute) -> BufferAttribute { a } }
+
+pub fn BufferGeometry.setAttribute<A: GeometryAttribute>(g: BufferGeometry, name: str, attribute: A) -> BufferGeometry {
+    let vertex = attribute.vertexAttribute()
     if g.ptr != 0 {
         let old = geomEdit(g) { s => s.attributes.get_cloned_str(name) }
-        attrRetain(attribute)
-        geomEdit(g) { s => s.attributes.insert(name.clone(), attribute) }
+        attrRetain(vertex)
+        geomEdit(g) { s => s.attributes.insert(name.clone(), vertex) }
         if old is .Some(a) { attrReleaseRef(a, true) }
         geometryChanged(g)
     }
@@ -513,6 +519,7 @@ pub fn BufferGeometry.setIndirect(g: BufferGeometry, indirect: Option<BufferAttr
         let old = borrowIndirect(g)
         if indirect is .Some(a) { attrRetain(a) }
         geomEdit(g) { s =>
+            s.storageIndirect = .None
             s.indirect = match indirect { .None => .None, .Some(a) => .Some(a) }
             s.indirectOffset = indirectOffset
         }
@@ -520,6 +527,20 @@ pub fn BufferGeometry.setIndirect(g: BufferGeometry, indirect: Option<BufferAttr
         geometryChanged(g)
     }
     g
+}
+// r188 also takes an IndirectStorageBufferAttribute, the buffer that a compute shader fills.
+pub fn BufferGeometry.setIndirectStorage(g: BufferGeometry, indirect: Option<StorageBufferAttribute>, indirectOffset: f64 = 0.0) -> BufferGeometry {
+    if indirect is .Some(a) { return g.setIndirectAttribute(a, indirectOffset) }
+    g.setIndirect(.None, indirectOffset)
+}
+pub fn BufferGeometry.setIndirectAttribute(g: BufferGeometry, indirect: StorageBufferAttribute, indirectOffset: f64 = 0.0) -> BufferGeometry {
+    let _ = g.setIndirect(.Some(indirect.vertexAttribute()), indirectOffset)
+    if g.ptr != 0 { geomEdit(g) { s => s.storageIndirect = .Some(indirect) } }
+    g
+}
+pub fn BufferGeometry.storageIndirect(g: BufferGeometry) -> Option<StorageBufferAttribute> {
+    if g.ptr == 0 { return .None }
+    geomEdit(g) { s => match s.storageIndirect { .None => .None, .Some(a) => .Some(a) } }
 }
 
 // ---- bounds ----
@@ -1434,6 +1455,11 @@ pub fn BufferGeometry.dispose(g: BufferGeometry) {
     let already = geomEdit(g) { s => s.disposed }
     if already { return }
     let (slot, owners, retainGen) = geomEdit(g) { s =>
+        for attr in s.attributes.values_view() {
+            if attr.ptr == 0 { continue }
+            let key = editAttr(attr) { state => state.storageKey }
+            if key != 0 { release(STORAGE_GONE, (key & ~HANDLE_BIT).to_u64()) }
+        }
         s.disposed = true
         s.generation = s.generation + 1u32
         if s.geometryOwners > 0 { s.geometryOwners -= 1 }
@@ -1501,10 +1527,14 @@ priv fn pushVecJson(mut out: str, v: Vector3, two: bool) {
     out.push("]")
 }
 
-// Curve.toJSON for the built-in curve kinds TubeGeometry serializes.
+// Curve.toJSON for the built-in curve kinds TubeGeometry and Shape serialize.
 priv fn pushCurveJson(mut out: str, c: Curve) {
-    let kind = Curve.type(c)
     out.push("{\"metadata\":{\"version\":4.7,\"type\":\"Curve\",\"generator\":\"Curve.toJSON\"}")
+    pushCurveFields(mut out, c)
+    out.push("}")
+}
+priv fn pushCurveFields(mut out: str, c: Curve) {
+    let kind = Curve.type(c)
     pushFieldNum(mut out, "arcLengthDivisions", Curve.arcLengthDivisions(c))
     pushFieldName(mut out, "type")
     out.push(std.json.encode(kind))
@@ -1554,12 +1584,8 @@ priv fn pushCurveJson(mut out: str, c: Curve) {
         pushFieldNum(mut out, "aEndAngle", Curve.aEndAngle(c))
         pushFieldBool(mut out, "aClockwise", Curve.aClockwise(c))
         pushFieldNum(mut out, "aRotation", Curve.aRotation(c))
-    } else if kind == "CurvePath" || kind == "Path" {
+    } else if kind == "CurvePath" || kind == "Path" || kind == "Shape" {
         pushFieldBool(mut out, "autoClose", Curve.autoClose(c))
-        if kind == "Path" {
-            let at = Curve.currentPoint(c)
-            pushFieldName(mut out, "currentPoint"); pushVecJson(mut out, Vector3.new(at.x, at.y, 0.0), true)
-        }
         let cs = Curve.curves(c)
         let count = cs.length()
         pushFieldName(mut out, "curves")
@@ -1569,8 +1595,11 @@ priv fn pushCurveJson(mut out: str, c: Curve) {
             pushCurveJson(mut out, cs.at(i))
         }
         out.push("]")
+        if kind == "Path" || kind == "Shape" {
+            let at = Curve.currentPoint(c)
+            pushFieldName(mut out, "currentPoint"); pushVecJson(mut out, Vector3.new(at.x, at.y, 0.0), true)
+        }
     }
-    out.push("}")
 }
 
 priv fn pushShapeParameters(mut out: str, sp: ShapeParameters) {

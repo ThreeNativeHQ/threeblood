@@ -72,6 +72,7 @@ priv const BATCH_SCRATCH_WORD: u64 = 59
 
 // The fields of a batch that are not plain words.
 priv struct BatchAux {
+    jsonIds: Vec<str> = Vec.new()
     freeInstances: Vec<u32> = Vec.new()
     freeGeometries: Vec<u32> = Vec.new()
     sort: Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()> = .None
@@ -308,12 +309,12 @@ priv fn batchValidateGeometry(mesh: Object3D, geometry: BufferGeometry) {
     }
 }
 
-priv fn batchValidateInstance(part: u64, instanceId: f64) {
-    if !(instanceId >= 0.0) || instanceId >= get64(part+BW_INSTANCE_LEN).to_f64() { std.web.stale() }
+priv fn batchValidateInstance(part: u64, instanceId: u32) {
+    if instanceId.to_u64() >= get64(part+BW_INSTANCE_LEN) { std.web.stale() }
     if batchInstAt(part, instanceId.to_u64()).active == 0 { std.web.stale() }
 }
-priv fn batchValidateGeometryId(part: u64, geometryId: f64) {
-    if !(geometryId >= 0.0) || geometryId >= get64(part+BW_GEOMETRY_COUNT).to_f64() { std.web.stale() }
+priv fn batchValidateGeometryId(part: u64, geometryId: u32) {
+    if geometryId.to_u64() >= get64(part+BW_GEOMETRY_COUNT) { std.web.stale() }
     if batchGeoAt(part, geometryId.to_u64()).active == 0 { std.web.stale() }
 }
 
@@ -418,22 +419,22 @@ priv fn batchDrop(mesh: Object3D, part: u64) {
 }
 
 // ---------- properties ----------
-pub fn BatchedMesh.maxInstanceCount(mesh: Object3D) -> f64 {
+pub fn Object3D.maxInstanceCount(mesh: Object3D) -> u32 {
     let part = batchOf(mesh)
-    get64(part+BW_MAX_INSTANCE).to_f64()
+    get64(part+BW_MAX_INSTANCE).to_u32()
 }
-pub fn BatchedMesh.instanceCount(mesh: Object3D) -> f64 {
+pub fn Object3D.instanceCount(mesh: Object3D) -> u32 {
     let part = batchOf(mesh)
     let free = batchAux(part).edit { a => a.freeInstances.len() }
-    (get64(part+BW_INSTANCE_LEN) - free).to_f64()
+    (get64(part+BW_INSTANCE_LEN) - free).to_u32()
 }
-pub fn BatchedMesh.unusedVertexCount(mesh: Object3D) -> f64 {
+pub fn Object3D.unusedVertexCount(mesh: Object3D) -> u32 {
     let part = batchOf(mesh)
-    (get64(part+BW_MAX_VERTEX).to_i64() - std.web.load<i64>(part+BW_NEXT_VERTEX)).to_f64()
+    (get64(part+BW_MAX_VERTEX).to_i64() - std.web.load<i64>(part+BW_NEXT_VERTEX)).to_u32()
 }
-pub fn BatchedMesh.unusedIndexCount(mesh: Object3D) -> f64 {
+pub fn Object3D.unusedIndexCount(mesh: Object3D) -> u32 {
     let part = batchOf(mesh)
-    (get64(part+BW_MAX_INDEX).to_i64() - std.web.load<i64>(part+BW_NEXT_INDEX)).to_f64()
+    (get64(part+BW_MAX_INDEX).to_i64() - std.web.load<i64>(part+BW_NEXT_INDEX)).to_u32()
 }
 pub fn Object3D.sortObjects(mesh: Object3D) -> bool { let part = batchOf(mesh); get64(part+BW_SORT) != 0 }
 pub fn Object3D.setSortObjects(mesh: Object3D, value: bool) { let part = batchOf(mesh); put64(part+BW_SORT, if value { 1u64 } else { 0u64 }); put64(part+BW_VISIBILITY, 1); put64(part+BW_PLANNED, 0); batchChanged(part) }
@@ -444,16 +445,13 @@ pub fn Object3D.customSort(mesh: Object3D) -> Option<fn(mut Vec<BatchSortItem>, 
     let part = batchOf(mesh)
     batchAux(part).edit { a => a.sort.clone() }
 }
-pub fn BatchedMesh.setCustomSort(mesh: Object3D, func: Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()>) -> Object3D {
+pub fn Object3D.setCustomSort(mesh: Object3D, func: Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()>) -> Object3D {
     let part = batchOf(mesh)
     batchAux(part).edit { a => a.sort = func.clone() }
     put64(part+BW_VISIBILITY, 1)
     put64(part+BW_PLANNED, 0)
     batchChanged(part)
     mesh
-}
-pub fn Object3D.setCustomSort(mesh: Object3D, func: Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()>) -> Object3D {
-    BatchedMesh.setCustomSort(mesh, func)
 }
 
 // The bounds that Object3D.boundingBox and Object3D.boundingSphere give for a batch.
@@ -535,14 +533,16 @@ priv fn batchComputeSphere(mesh: Object3D) {
 }
 
 // ---------- geometry ids ----------
-pub fn BatchedMesh.validateInstanceId(mesh: Object3D, instanceId: f64) {
+pub fn Object3D.validateInstanceId(mesh: Object3D, instanceId: u32) {
     batchValidateInstance(batchOf(mesh), instanceId)
 }
-pub fn BatchedMesh.validateGeometryId(mesh: Object3D, geometryId: f64) {
+pub fn Object3D.validateGeometryId(mesh: Object3D, geometryId: u32) {
     batchValidateGeometryId(batchOf(mesh), geometryId)
 }
 
-pub fn BatchedMesh.addGeometry(mesh: Object3D, geometry: BufferGeometry, reservedVertexCount: f64 = -1.0, reservedIndexCount: f64 = -1.0) -> f64 {
+// An unset reserved count is r188's -1; u32 has no -1, so 0xffffffff stands for it.
+priv const BATCH_UNSET: u32 = 0xffffffffu32
+pub fn Object3D.addGeometry(mesh: Object3D, geometry: BufferGeometry, reservedVertexCount: u32 = BATCH_UNSET, reservedIndexCount: u32 = BATCH_UNSET) -> u32 {
     let part = batchOf(mesh)
     batchInitializeGeometry(mesh, part, geometry)
     batchValidateGeometry(mesh, geometry)
@@ -551,14 +551,14 @@ pub fn BatchedMesh.addGeometry(mesh: Object3D, geometry: BufferGeometry, reserve
     let info = BGeometry { active: 1 }
     info.vertexStart = nextVertex.to_f64()
     if geometry.getAttribute("position") is .Some(position) {
-        info.reservedVertexCount = if reservedVertexCount == -1.0 { position.count() } else { reservedVertexCount }
+        info.reservedVertexCount = if reservedVertexCount == BATCH_UNSET { position.count() } else { reservedVertexCount.to_f64() }
     } else { std.web.stale() }
     let index = geometry.getIndex()
     let hasIndex = index is .Some(_)
     if hasIndex {
         info.indexStart = nextIndex.to_f64()
         if index is .Some(idx) {
-            info.reservedIndexCount = if reservedIndexCount == -1.0 { idx.count() } else { reservedIndexCount }
+            info.reservedIndexCount = if reservedIndexCount == BATCH_UNSET { idx.count() } else { reservedIndexCount.to_f64() }
         }
     }
     let maxIndex = get64(part+BW_MAX_INDEX).to_f64()
@@ -580,15 +580,15 @@ pub fn BatchedMesh.addGeometry(mesh: Object3D, geometry: BufferGeometry, reserve
         put64(part+BW_GEOMETRY_COUNT, count+1u64)
         batchGeoPut(part, geometryId, info)
     }
-    let _ = BatchedMesh.setGeometryAt(mesh, geometryId.to_f64(), geometry)
+    let _ = Object3D.setGeometryAt(mesh, geometryId.to_u32(), geometry)
     std.web.store<i64>(part+BW_NEXT_INDEX, (info.indexStart + info.reservedIndexCount).to_i64())
     std.web.store<i64>(part+BW_NEXT_VERTEX, (info.vertexStart + info.reservedVertexCount).to_i64())
-    geometryId.to_f64()
+    geometryId.to_u32()
 }
 
-pub fn BatchedMesh.setGeometryAt(mesh: Object3D, geometryId: f64, geometry: BufferGeometry) -> f64 {
+pub fn Object3D.setGeometryAt(mesh: Object3D, geometryId: u32, geometry: BufferGeometry) -> u32 {
     let part = batchOf(mesh)
-    if !(geometryId >= 0.0) || geometryId >= get64(part+BW_GEOMETRY_COUNT).to_f64() { std.web.stale() }
+    if geometryId.to_u64() >= get64(part+BW_GEOMETRY_COUNT) { std.web.stale() }
     batchValidateGeometry(mesh, geometry)
     let batchGeometry = mesh.geometry()
     let hasIndex = batchGeometry.getIndex() is .Some(_)
@@ -661,10 +661,9 @@ pub fn BatchedMesh.setGeometryAt(mesh: Object3D, geometryId: f64, geometry: Buff
     geometryId
 }
 
-pub fn BatchedMesh.deleteGeometry(mesh: Object3D, geometryId: f64) -> Object3D {
+pub fn Object3D.deleteGeometry(mesh: Object3D, geometryId: u32) -> Object3D {
     let part = batchOf(mesh)
-    if !(geometryId >= 0.0) { std.web.stale() }
-    if geometryId >= get64(part+BW_GEOMETRY_COUNT).to_f64() { return mesh }
+    if geometryId.to_u64() >= get64(part+BW_GEOMETRY_COUNT) { return mesh }
     let id = geometryId.to_u64()
     let info = batchGeoAt(part, id)
     if info.active == 0 { return mesh }
@@ -672,7 +671,7 @@ pub fn BatchedMesh.deleteGeometry(mesh: Object3D, geometryId: f64) -> Object3D {
     let i: u64 = 0
     while i < len {
         let inst = batchInstAt(part, i)
-        if inst.active != 0 && inst.geometry == id { let _ = BatchedMesh.deleteInstance(mesh, i.to_f64()) }
+        if inst.active != 0 && inst.geometry == id { let _ = Object3D.deleteInstance(mesh, i.to_u32()) }
         i += 1u64
     }
     info.active = 0
@@ -683,7 +682,7 @@ pub fn BatchedMesh.deleteGeometry(mesh: Object3D, geometryId: f64) -> Object3D {
     mesh
 }
 
-pub fn BatchedMesh.getGeometryRangeAt(mesh: Object3D, geometryId: f64, target: BatchedMeshGeometryRange = BatchedMeshGeometryRange {}) -> BatchedMeshGeometryRange {
+pub fn Object3D.getGeometryRangeAt(mesh: Object3D, geometryId: u32, target: BatchedMeshGeometryRange = BatchedMeshGeometryRange {}) -> BatchedMeshGeometryRange {
     let part = batchOf(mesh)
     batchValidateGeometryId(part, geometryId)
     let info = batchGeoAt(part, geometryId.to_u64())
@@ -699,7 +698,7 @@ pub fn BatchedMesh.getGeometryRangeAt(mesh: Object3D, geometryId: f64, target: B
     out
 }
 
-pub fn BatchedMesh.optimize(mesh: Object3D) -> Object3D {
+pub fn Object3D.optimize(mesh: Object3D) -> Object3D {
     let part = batchOf(mesh)
     let count = get64(part+BW_GEOMETRY_COUNT)
     let indices: Vec<u32> = Vec.with_capacity(count)
@@ -794,7 +793,7 @@ pub fn BatchedMesh.optimize(mesh: Object3D) -> Object3D {
     mesh
 }
 
-pub fn BatchedMesh.setGeometrySize(mesh: Object3D, maxVertexCount: f64, maxIndexCount: f64) {
+pub fn Object3D.setGeometrySize(mesh: Object3D, maxVertexCount: u32, maxIndexCount: u32) {
     let part = batchOf(mesh)
     let count = get64(part+BW_GEOMETRY_COUNT)
     let requiredVertex = -std.f64.INFINITY
@@ -805,11 +804,11 @@ pub fn BatchedMesh.setGeometrySize(mesh: Object3D, maxVertexCount: f64, maxIndex
         requiredVertex = std.f64.max(requiredVertex, info.vertexStart + info.reservedVertexCount)
         requiredIndex = std.f64.max(requiredIndex, info.indexStart + info.reservedIndexCount)
     }
-    if requiredVertex > maxVertexCount { std.web.stale() }
+    if requiredVertex > maxVertexCount.to_f64() { std.web.stale() }
     let oldGeometry = mesh.geometry()
-    if oldGeometry.getIndex() is .Some(_) && requiredIndex > maxIndexCount { std.web.stale() }
-    put64(part+BW_MAX_VERTEX, if maxVertexCount > 0.0 { maxVertexCount.to_u64() } else { 0u64 })
-    put64(part+BW_MAX_INDEX, if maxIndexCount > 0.0 { maxIndexCount.to_u64() } else { 0u64 })
+    if oldGeometry.getIndex() is .Some(_) && requiredIndex > maxIndexCount.to_f64() { std.web.stale() }
+    put64(part+BW_MAX_VERTEX, maxVertexCount.to_u64())
+    put64(part+BW_MAX_INDEX, maxIndexCount.to_u64())
     if get64(part+BW_INITIALIZED) != 0 {
         let geometry = BufferGeometry.new()
         batchInitGeometry(part, geometry, oldGeometry)
@@ -831,7 +830,7 @@ pub fn BatchedMesh.setGeometrySize(mesh: Object3D, maxVertexCount: f64, maxIndex
 }
 
 // ---------- instances ----------
-pub fn BatchedMesh.addInstance(mesh: Object3D, geometryId: f64) -> f64 {
+pub fn Object3D.addInstance(mesh: Object3D, geometryId: u32) -> u32 {
     let part = batchOf(mesh)
     let len = get64(part+BW_INSTANCE_LEN)
     let max = get64(part+BW_MAX_INSTANCE)
@@ -864,10 +863,10 @@ pub fn BatchedMesh.addInstance(mesh: Object3D, geometryId: f64) -> f64 {
     put64(part+BW_VISIBILITY, 1)
     put64(part+BW_PLANNED, 0)
     batchChanged(part)
-    drawId.to_f64()
+    drawId.to_u32()
 }
 
-pub fn BatchedMesh.deleteInstance(mesh: Object3D, instanceId: f64) -> Object3D {
+pub fn Object3D.deleteInstance(mesh: Object3D, instanceId: u32) -> Object3D {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     let id = instanceId.to_u64()
@@ -888,23 +887,22 @@ priv fn batchMatrixAt(part: u64, id: u64, mut matrix: Matrix4) -> view Matrix4 f
     matrix
 }
 
-pub fn BatchedMesh.setMatrixAt(mesh: Object3D, instanceId: f64, matrix: Matrix4) -> Object3D {
+// The batch side of Object3D.setMatrixAt, getMatrixAt, setColorAt and getColorAt. The one Object3D method
+// serves InstancedMesh and BatchedMesh, chosen by the kind of the object.
+priv fn batchSetMatrixAt(mesh: Object3D, instanceId: u32, matrix: Matrix4) {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     let to = get64(part+BW_MATRICES) + instanceId.to_u64()*64u64
     for j: u64 in 0..16u64 { std.web.store<f32>(to + j*4u64, matrix.elements[j].to_f32()) }
     put64(part+BW_MATRIX_DIRTY, 1)
     batchChanged(part)
-    mesh
 }
-
-pub fn BatchedMesh.getMatrixAt(mesh: Object3D, instanceId: f64, mut matrix: Matrix4) -> view Matrix4 from { matrix } {
+priv fn batchGetMatrixAt(mesh: Object3D, instanceId: u32, mut matrix: Matrix4) -> view Matrix4 from { matrix } {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     batchMatrixAt(part, instanceId.to_u64(), mut matrix)
 }
-
-pub fn BatchedMesh.setColorAt(mesh: Object3D, instanceId: f64, color: Color) -> Object3D {
+priv fn batchSetColorAt(mesh: Object3D, instanceId: u32, color: Color) {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     let colors = get64(part+BW_COLORS)
@@ -920,10 +918,8 @@ pub fn BatchedMesh.setColorAt(mesh: Object3D, instanceId: f64, color: Color) -> 
     std.web.store<f32>(to+8u64, color.b.to_f32())
     put64(part+BW_COLOR_DIRTY, 1)
     batchChanged(part)
-    mesh
 }
-
-pub fn BatchedMesh.getColorAt(mesh: Object3D, instanceId: f64, mut color: Color) -> view Color from { color } {
+priv fn batchGetColorAt(mesh: Object3D, instanceId: u32, mut color: Color) -> view Color from { color } {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     let colors = get64(part+BW_COLORS)
@@ -938,7 +934,7 @@ pub fn BatchedMesh.getColorAt(mesh: Object3D, instanceId: f64, mut color: Color)
     color
 }
 
-pub fn BatchedMesh.setVisibleAt(mesh: Object3D, instanceId: f64, visible: bool) -> Object3D {
+pub fn Object3D.setVisibleAt(mesh: Object3D, instanceId: u32, visible: bool) -> Object3D {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     let id = instanceId.to_u64()
@@ -952,12 +948,12 @@ pub fn BatchedMesh.setVisibleAt(mesh: Object3D, instanceId: f64, visible: bool) 
     batchChanged(part)
     mesh
 }
-pub fn BatchedMesh.getVisibleAt(mesh: Object3D, instanceId: f64) -> bool {
+pub fn Object3D.getVisibleAt(mesh: Object3D, instanceId: u32) -> bool {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     batchInstAt(part, instanceId.to_u64()).visible != 0
 }
-pub fn BatchedMesh.setGeometryIdAt(mesh: Object3D, instanceId: f64, geometryId: f64) -> Object3D {
+pub fn Object3D.setGeometryIdAt(mesh: Object3D, instanceId: u32, geometryId: u32) -> Object3D {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
     batchValidateGeometryId(part, geometryId)
@@ -970,31 +966,27 @@ pub fn BatchedMesh.setGeometryIdAt(mesh: Object3D, instanceId: f64, geometryId: 
     batchChanged(part)
     mesh
 }
-pub fn BatchedMesh.getGeometryIdAt(mesh: Object3D, instanceId: f64) -> f64 {
+pub fn Object3D.getGeometryIdAt(mesh: Object3D, instanceId: u32) -> u32 {
     let part = batchOf(mesh)
     batchValidateInstance(part, instanceId)
-    batchInstAt(part, instanceId.to_u64()).geometry.to_f64()
+    batchInstAt(part, instanceId.to_u64()).geometry.to_u32()
 }
 
 // ---------- bounds ----------
-pub fn BatchedMesh.getBoundingBoxAt(mesh: Object3D, geometryId: f64, mut target: Box3) -> Option<Box3> {
+pub fn Object3D.getBoundingBoxAt(mesh: Object3D, geometryId: u32, mut target: Box3) -> Option<Box3> {
     let part = batchOf(mesh)
-    if !(geometryId >= 0.0) { std.web.stale() }
-    if geometryId >= get64(part+BW_GEOMETRY_COUNT).to_f64() { return .None }
+    if geometryId.to_u64() >= get64(part+BW_GEOMETRY_COUNT) { return .None }
     let box = batchGeoBoxOf(mesh, part, geometryId.to_u64())
     target = box
     .Some(target)
 }
-pub fn BatchedMesh.getBoundingSphereAt(mesh: Object3D, geometryId: f64, mut target: Sphere) -> Option<Sphere> {
+pub fn Object3D.getBoundingSphereAt(mesh: Object3D, geometryId: u32, mut target: Sphere) -> Option<Sphere> {
     let part = batchOf(mesh)
-    if !(geometryId >= 0.0) { std.web.stale() }
-    if geometryId >= get64(part+BW_GEOMETRY_COUNT).to_f64() { return .None }
+    if geometryId.to_u64() >= get64(part+BW_GEOMETRY_COUNT) { return .None }
     let sphere = batchGeoSphereOf(mesh, part, geometryId.to_u64())
     target = sphere
     .Some(target)
 }
-pub fn BatchedMesh.computeBoundingBox(mesh: Object3D) { batchComputeBox(mesh) }
-pub fn BatchedMesh.computeBoundingSphere(mesh: Object3D) { batchComputeSphere(mesh) }
 
 // ---------- instance count and buffers ----------
 priv fn batchFreeEndsAt(part: u64, len: u64) -> bool {
@@ -1003,7 +995,7 @@ priv fn batchFreeEndsAt(part: u64, len: u64) -> bool {
         a.freeInstances[a.freeInstances.len()-1u64] == (len-1u64).to_u32()
     }
 }
-pub fn BatchedMesh.setInstanceCount(mesh: Object3D, maxInstanceCount: f64) {
+pub fn Object3D.setInstanceCount(mesh: Object3D, maxInstanceCount: u32) {
     let part = batchOf(mesh)
     // Shrink the free ids at the end. A sorted array is still a valid min-heap.
     batchAux(part).edit { a => std.slice.sort_by(mut a.freeInstances, { (x: u32, y: u32) -> Ordering => batchLess(x, y) }) }
@@ -1013,7 +1005,7 @@ pub fn BatchedMesh.setInstanceCount(mesh: Object3D, maxInstanceCount: f64) {
         len -= 1u64
     }
     put64(part+BW_INSTANCE_LEN, len)
-    if !(maxInstanceCount >= 0.0) || maxInstanceCount < len.to_f64() { std.web.stale() }
+    if maxInstanceCount.to_u64() < len { std.web.stale() }
     let nextMax = maxInstanceCount.to_u64()
     let oldMax = get64(part+BW_MAX_INSTANCE)
     let room = if nextMax == 0 { 1u64 } else { nextMax }

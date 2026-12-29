@@ -1,0 +1,130 @@
+// r188 examples/webgpu_centroid_sampling.html
+namespace centroid_sampling
+pub fn root() {}
+
+// The start value of the GUI.
+const PARAMS_SAMPLING: str = "normal" // InterpolationSamplingMode.NORMAL
+
+pub struct App {
+    camera: three.Object3D
+    scene: three.Object3D
+    renderer: three.WebGPURenderer
+}
+
+// The atlas of the 2D canvas: 16 by 16 pixels, red at the top left, green at the top right, blue at the bottom left and
+// yellow at the bottom right. CSS green is 0, 128, 0 and yellow is 255, 255, 0.
+priv fn atlasImage() -> three.Image {
+    let bytes = Vec.with_capacity<u8>(16u64 * 16u64 * 4u64)
+    for y: u32 in 0..16 {
+        for x: u32 in 0..16 {
+            let left = x < 8u32
+            let top = y < 8u32
+            bytes.push(if left == top { 255u8 } else { 0u8 })
+            bytes.push(if !left { if top { 128u8 } else { 255u8 } } else { 0u8 })
+            bytes.push(if left && !top { 255u8 } else { 0u8 })
+            bytes.push(255u8)
+        }
+    }
+    three.Image.new(bytes.view_of(), 16, 16)
+}
+
+priv fn makeFaceGeometry(move uvs: Vec<f32>) -> three.BufferGeometry {
+    let geometry = three.BufferGeometry.new()
+    let positions: Vec<f32> = [-1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0]
+    let _ = geometry.setAttribute(
+        "position",
+        three.Float32BufferAttribute.new(move positions, 3.0)
+    )
+
+    let indices: Vec<u32> = [0u32, 1, 2, 2, 3, 0]
+    let _ = geometry.setIndex(move indices)
+
+    let _ = geometry.setAttribute(
+        "uv",
+        three.Float32BufferAttribute.new(move uvs, 2.0)
+    )
+
+    geometry
+}
+
+priv fn createShader(canvasTexture: three.Texture, testUV: tsl.Node, kind: str, sampling: str) -> tsl.Node {
+    tsl.Fn({ _ =>
+        testUV.setInterpolation(kind, sampling)
+
+        tsl.texture(canvasTexture, testUV).rgb()
+    }).call()
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new()
+    camera.fov = 60
+    camera.near = 1
+    camera.far = 2100
+    camera.position.z = 50
+
+    let scene = three.Scene.new()
+
+    let redUVs: Vec<f32> = [0.0f32, 1.0, 0.5, 1.0, 0.5, 0.5, 0.0, 0.5]
+    let greenUVs: Vec<f32> = [1.0f32, 1.0, 0.5, 1.0, 0.5, 0.5, 1.0, 0.5]
+    let blueUVs: Vec<f32> = [0.0f32, 0.0, 0.5, 0.0, 0.5, 0.5, 0.0, 0.5]
+    let yellowUVs: Vec<f32> = [1.0f32, 0.0, 0.5, 0.0, 0.5, 0.5, 1.0, 0.5]
+
+    let faces: Vec<Vec<f32>> = [redUVs, greenUVs, blueUVs, yellowUVs]
+
+    let canvasTexture = three.CanvasTexture.new(atlasImage(), three.UVMapping, three.RepeatWrapping, three.RepeatWrapping,
+        three.NearestFilter, three.NearestFilter, three.RGBAFormat, three.UnsignedByteType)
+    canvasTexture.colorSpace = three.SRGBColorSpace
+
+    let material = three.MeshBasicNodeMaterial.new()
+    let testUV = tsl.varying(tsl.uv(), "testUV")
+
+    let withFlatFirstShader = createShader(canvasTexture, testUV, three.InterpolationSamplingType.FLAT, three.InterpolationSamplingMode.FIRST)
+    let withFlatEitherShader = createShader(canvasTexture, testUV, three.InterpolationSamplingType.FLAT, three.InterpolationSamplingMode.EITHER)
+
+    let withSampleShader = createShader(canvasTexture, testUV, three.InterpolationSamplingType.PERSPECTIVE, three.InterpolationSamplingMode.SAMPLE)
+
+    let withInterpolationShader = createShader(canvasTexture, testUV, three.InterpolationSamplingType.PERSPECTIVE, three.InterpolationSamplingMode.CENTROID)
+
+    let withoutInterpolationShader = tsl.Fn({ _ =>
+        tsl.texture(canvasTexture, tsl.uv()).rgb()
+    }).call()
+
+    // GUI: sampling 'normal' uses withoutInterpolationShader; the others are the shaders above.
+    material.colorNode = withoutInterpolationShader
+
+    for x: i64 in -5..5 {
+        for y: i64 in -5..5 {
+            let face = faces[std.f64.floor(three.MathUtils.randFloat(0.0, 1.0) * 4.0).to_u64()].clone()
+            let geometry = makeFaceGeometry(move face)
+            let mesh = three.Mesh.new(geometry, material)
+            mesh.position.set((x * 2).to_f64(), (y * 2).to_f64(), 0.0)
+            scene.add(mesh)
+        }
+    }
+
+    // r188 makes two renderers, without and with antialiasing; the picture the harness takes is the last of the two,
+    // the antialiased one.
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width / 2.0, height)
+
+    let app = App { camera, scene, renderer }
+    onWindowResize(mut app, width, height)
+    app
+}
+
+priv fn onWindowResize(mut app: App, width: f64, height: f64) {
+    let halfWidth = width / 2.0
+    app.renderer.setSize(halfWidth, height)
+    let aspect = halfWidth / height
+
+    app.camera.aspect = aspect
+    app.camera.updateProjectionMatrix()
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    onWindowResize(mut app, width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

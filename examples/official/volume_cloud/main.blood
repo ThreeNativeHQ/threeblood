@@ -1,0 +1,111 @@
+// r188 examples/webgpu_volume_cloud.html
+namespace volume_cloud
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, renderer: three.WebGPURenderer, scene: three.Object3D, mesh: three.Object3D }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1)
+    renderer.setSize(width, height)
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.set(0, 0, 1.5)
+    let _controls = three.OrbitControls.new(camera, renderer.domElement)
+
+    // Sky
+    // Canvas linear gradient at pixel centers, stops at 0.0, 0.5 and 1.0.
+    let bytes: Vec<u8> = []
+    let stops: Vec<u32> = [0x014a84u32, 0x0561a0u32, 0x437ab6u32]
+    for y: u64 in 0..32 {
+        let i = y / 16
+        let t = ((y % 16).to_f64() + 0.5) / 16.0
+        for shift in [16u32, 8u32, 0u32] {
+            let a = ((stops[i] >> shift) & 255).to_f64()
+            let b = ((stops[i+1] >> shift) & 255).to_f64()
+            bytes.push(std.f64.round(a + (b - a) * t).to_u8())
+        }
+        bytes.push(255u8)
+    }
+    let canvas = three.Image.new(bytes.view_of(), 1, 32)
+    let skyMap = three.CanvasTexture.new(canvas)
+    skyMap.colorSpace = three.SRGBColorSpace
+    let sky = three.Mesh.new(
+        three.SphereGeometry.new(10),
+        three.MeshBasicNodeMaterial.new(.{ map: skyMap, side: three.BackSide })
+    )
+    scene.add(sky)
+
+    // Texture
+    let size: u32 = 128
+    let data = Vec.with_capacity<u8>((size * size * size).to_u64())
+    let scale = 0.05
+    let perlin = three.ImprovedNoise.new()
+    let vector = three.Vector3.new()
+    for z in 0..size {
+        for y in 0..size {
+            for x in 0..size {
+                let d = 1.0 - vector.set(x.to_f64(), y.to_f64(), z.to_f64()).subScalar(size.to_f64() / 2).divideScalar(size.to_f64()).length()
+                data.push(((128.0 + 128.0 * perlin.noise(x.to_f64() * scale / 1.5, y.to_f64() * scale, z.to_f64() * scale / 1.5)) * d * d).to_i32().to_u8())
+            }
+        }
+    }
+
+    let texture = three.Data3DTexture.new(data.view_of(), size, size, size)
+    texture.format = three.RedFormat
+    texture.minFilter = three.LinearFilter
+    texture.magFilter = three.LinearFilter
+    texture.unpackAlignment = 1
+    texture.needsUpdate = true
+
+    // Shader
+    let transparentRaymarchingTexture = tsl.Fn({ args =>
+        let texture = args[0]
+        let range = args[1]
+        let threshold = args[2]
+        let opacity = args[3]
+        let steps = args[4]
+        let finalColor = tsl.vec4(0).toVar()
+        tsl.RaymarchingBox(steps) { positionRay, _stepSize =>
+            let mapValue = tsl.float(texture.sample(positionRay.add(0.5)).r).toVar()
+            mapValue.assign(tsl.smoothstep(threshold.sub(range), threshold.add(range), mapValue).mul(opacity))
+
+            let shading = texture.sample(positionRay.add(tsl.vec3(-0.01))).r.sub(texture.sample(positionRay.add(tsl.vec3(0.01))).r)
+            let col = shading.mul(3.0).add(positionRay.x.add(positionRay.y).mul(0.25)).add(0.2)
+            finalColor.rgb.addAssign(finalColor.a.oneMinus().mul(mapValue).mul(col))
+            finalColor.a.addAssign(finalColor.a.oneMinus().mul(mapValue))
+            tsl.If(finalColor.a.greaterThanEqual(0.95)) {
+                tsl.Break()
+            }
+        }
+        finalColor
+    })
+
+    // Material
+    let baseColor = tsl.uniform(three.Color.new(0x798aa0))
+    let range = tsl.uniform(0.1)
+    let threshold = tsl.uniform(0.25)
+    let opacity = tsl.uniform(0.25)
+    let steps = tsl.uniform(100)
+    let cloud3d = transparentRaymarchingTexture.call(tsl.texture3D(texture, null, 0), range, threshold, opacity, steps)
+    let finalCloud = cloud3d.setRGB(cloud3d.rgb.add(baseColor))
+    let material = three.NodeMaterial.new()
+    material.colorNode = finalCloud
+    material.side = three.BackSide
+    material.transparent = true
+    let mesh = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), material)
+    scene.add(mesh)
+    App { camera, renderer, scene, mesh }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.mesh.rotation.y = -time / 7500
+    app.renderer.render(app.scene, app.camera)
+}

@@ -1,0 +1,103 @@
+// r188 examples/webgpu_postprocessing_fxaa.html
+namespace postprocessing_fxaa
+pub fn root() {}
+
+// The start values of the GUI.
+const PARAMS_ENABLED: bool = true
+const PARAMS_ANIMATED: bool = false
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, timer: three.Timer, group: three.Object3D, renderPipeline: three.RenderPipeline }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.1, 200)
+    camera.position.z = 50
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0xffffff)
+
+    let timer = three.Timer.new()
+    // Blood has no document, so the page visibility hook of timer.connect( document ) is left out.
+
+    //
+
+    let hemiLight = three.HemisphereLight.new(0xffffff, 0x8d8d8d)
+    hemiLight.position.set(0, 1000, 0)
+    scene.add(hemiLight)
+
+    let dirLight = three.DirectionalLight.new(0xffffff, 3)
+    dirLight.position.set(-3000, 1000, -1000)
+    scene.add(dirLight)
+
+    //
+
+    let group = three.Group.new()
+
+    let geometry = three.TetrahedronGeometry.new()
+    let material = three.MeshStandardMaterial.new(.{ color: 0xf73232, flatShading: true })
+
+    let mesh = three.InstancedMesh.new(geometry, material, 100)
+    let dummy = three.Object3D.new()
+
+    for i: u32 in 0..100 {
+        dummy.position.x = three.MathUtils.randFloat(0, 1) * 50 - 25
+        dummy.position.y = three.MathUtils.randFloat(0, 1) * 50 - 25
+        dummy.position.z = three.MathUtils.randFloat(0, 1) * 50 - 25
+
+        dummy.scale.setScalar(three.MathUtils.randFloat(0, 1) * 2 + 1)
+
+        dummy.rotation.x = three.MathUtils.randFloat(0, 1) * std.f64.PI
+        dummy.rotation.y = three.MathUtils.randFloat(0, 1) * std.f64.PI
+        dummy.rotation.z = three.MathUtils.randFloat(0, 1) * std.f64.PI
+
+        dummy.updateMatrix()
+        mesh.setMatrixAt(i, dummy.matrix)
+    }
+
+    group.add(mesh)
+    scene.add(group)
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    // post processing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    // ignore default output color transform ( toneMapping and outputColorSpace )
+    // use renderOutput() for control the sequence
+
+    renderPipeline.outputColorTransform = false
+
+    // scene pass
+
+    let scenePass = tsl.pass(scene, camera).toInspector("Color")
+    let outputPass = tsl.renderOutput(scenePass)
+
+    // FXAA must be computed in sRGB color space (so after tone mapping and color space conversion)
+
+    let fxaaPass = tsl.fxaa(outputPass)
+    renderPipeline.outputNode = fxaaPass
+
+    // GUI: params.enabled is true, so the output node stays fxaaPass. params.animated is false.
+
+    App { camera, scene, renderer, timer, group, renderPipeline }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.timer.update()
+
+    let delta = app.timer.getDelta()
+
+    if PARAMS_ANIMATED {
+        app.group.rotation.y += delta * 0.1
+    }
+
+    app.renderPipeline.render(mut app.renderer)
+}

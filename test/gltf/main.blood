@@ -59,14 +59,14 @@ priv fn putMatrixWorld(n: three.Object3D, mut out: [f64], mut cursor: u64) {
 // ---------- attributes and geometry ----------
 
 priv fn putAttribute(a: three.BufferAttribute, mut out: [f64], mut cursor: u64) {
-    let itemSize = three.BufferAttribute.itemSize(a).to_u64()
-    let count = three.BufferAttribute.count(a).to_u64()
+    let itemSize = a.itemSize().to_u64()
+    let count = a.count().to_u64()
     put(itemSize.to_f64(), mut out, mut cursor)
-    put(if three.BufferAttribute.normalized(a) { 1.0 } else { 0.0 }, mut out, mut cursor)
+    put(if a.normalized() { 1.0 } else { 0.0 }, mut out, mut cursor)
     put(count.to_f64(), mut out, mut cursor)
     for i: u64 in 0..count {
         for k: u64 in 0..itemSize {
-            put(three.BufferAttribute.getComponent(a, i.to_f64(), k.to_f64()), mut out, mut cursor)
+            put(a.getComponent(i.to_f64(), k.to_f64()), mut out, mut cursor)
         }
     }
 }
@@ -370,14 +370,40 @@ priv fn putClip(c: three.AnimationClip, mut out: [f64], mut cursor: u64) {
     }
 }
 
+// A loader with the three decoders, as an app sets them.
+priv fn fullLoader() -> three.GLTFLoader {
+    let loader = three.GLTFLoader.new()
+    let _ = loader.setDRACOLoader(.Some(three.DRACOLoader.new()))
+    let _ = loader.setKTX2Loader(.Some(three.KTX2Loader.new()))
+    let _ = loader.setMeshoptDecoder(.Some(three.MeshoptDecoder))
+    loader
+}
+
+// One stream of EXT_meshopt_compression: the decoded bytes, one for each value.
+@export("meshopt")
+pub fn meshopt(data: [u8], count: u32, size: u32, mode: u32, filter: u32, mut out: [f64]) -> u32 {
+    let modes: [str; 3] = ["ATTRIBUTES", "TRIANGLES", "INDICES"]
+    let filters: [str; 5] = ["NONE", "OCTAHEDRAL", "QUATERNION", "EXPONENTIAL", "COLOR"]
+    let target: Vec<u8> = Vec.filled(count.to_u64() * size.to_u64(), 0u8)
+    let done = try three.MeshoptDecoder.decodeGltfBuffer(mut target, count.to_u64(), size.to_u64(), data, modes[mode.to_u64()], filters[filter.to_u64()])
+    if done is .Err(_) { return 0 }
+    for i: u64 in 0..target.len() { out[i] = target[i].to_f64() }
+    target.len().to_u32()
+}
+
 // Dump the structure of a parsed model: scenes, nodes, attributes, morphs, materials, skins,
 // instances, cameras, lights and clip metadata.
 @export("dump")
 pub fn dump(data: [u8], mut out: [f64]) -> u32 {
-    let loader = three.GLTFLoader.new()
-    let made = try three.GLTFLoader.parseAsync(loader, data, "")
+    let made = try three.GLTFLoader.parseAsync(fullLoader(), data, "")
     match move made {
-        .Err(_) => return 0,
+        .Err(error) => {
+            // A negative count says that the text of the error follows.
+            let cursor: u64 = 1
+            out[0] = -1.0
+            putStr(three.assetErrorText(error), mut out, mut cursor)
+            return cursor.to_u32()
+        }
         .Ok(asset) => {
     let mutCursor: u64 = 0
     let scenes: Vec<three.Object3D> = asset.scenes
@@ -405,10 +431,15 @@ pub fn dump(data: [u8], mut out: [f64]) -> u32 {
 // Sample a clip at time seconds and dump node matrices, morph influences and skeleton matrices.
 @export("pose")
 pub fn pose(data: [u8], clipIndex: u32, seconds: f64, mut out: [f64]) -> u32 {
-    let loader = three.GLTFLoader.new()
-    let made = try three.GLTFLoader.parseAsync(loader, data, "")
+    let made = try three.GLTFLoader.parseAsync(fullLoader(), data, "")
     match move made {
-        .Err(_) => return 0,
+        .Err(error) => {
+            // A negative count says that the text of the error follows.
+            let cursor: u64 = 1
+            out[0] = -1.0
+            putStr(three.assetErrorText(error), mut out, mut cursor)
+            return cursor.to_u32()
+        }
         .Ok(asset) => {
     let root = asset.scene
     let mixer = three.AnimationMixer.new(root)
@@ -510,13 +541,13 @@ pub fn probeParser(data: [u8], mut out: [f64]) -> u32 {
             put(extensions.len().to_f64(), mut out, mut cursor)
             for i: u64 in 0..extensions.len() { putStr(extensions[i].clone(), mut out, mut cursor) }
             let fileLoader = three.GLTFParser.fileLoader(parser)
-            putStr(three.FileLoader.responseType(fileLoader), mut out, mut cursor)
+            putStr(fileLoader.responseType(), mut out, mut cursor)
             putStr(three.Loader.priority(fileLoader), mut out, mut cursor)
             putStr(three.Loader.cache(fileLoader), mut out, mut cursor)
             putBool(three.Loader.withCredentials(fileLoader), mut out, mut cursor)
             putStr(three.Loader.crossOrigin(fileLoader), mut out, mut cursor)
             let textureLoader = three.GLTFParser.textureLoader(parser)
-            putBool(three.ImageBitmapLoader.isImageBitmapLoader(textureLoader), mut out, mut cursor)
+            putBool(textureLoader.isImageBitmapLoader(), mut out, mut cursor)
             putStr(three.Loader.priority(textureLoader), mut out, mut cursor)
             putStr(three.Loader.cache(textureLoader), mut out, mut cursor)
             putStr(three.Loader.crossOrigin(textureLoader), mut out, mut cursor)
@@ -838,7 +869,7 @@ pub fn probeLoaderApi(data: [u8], mut out: [f64]) -> u32 {
     let ktx2Dummy = three.Loader.new()
     let afterKtx2 = loader.setKTX2Loader(.Some(ktx2Dummy))
     if three.GLTFLoader.ktx2Loader(afterKtx2) is .Some(found) { putBool(found == ktx2Dummy, mut out, mut cursor) } else { putBool(false, mut out, mut cursor) }
-    let meshoptDummy = three.Loader.new()
+    let meshoptDummy = three.MeshoptDecoder
     let afterMeshopt = loader.setMeshoptDecoder(.Some(meshoptDummy))
     if three.GLTFLoader.meshoptDecoder(afterMeshopt) is .Some(found) { putBool(found == meshoptDummy, mut out, mut cursor) } else { putBool(false, mut out, mut cursor) }
     let _ = loader.setDRACOLoader(.None)
@@ -935,14 +966,14 @@ pub fn probeNewParser(mut out: [f64]) -> u32 {
     putBool(opts.withCredentials, mut out, mut cursor)
     putStr(three.GLTFParser.json(parser).asset.version, mut out, mut cursor)
     let fileLoader = three.GLTFParser.fileLoader(parser)
-    putStr(three.FileLoader.responseType(fileLoader), mut out, mut cursor)
+    putStr(fileLoader.responseType(), mut out, mut cursor)
     putStr(three.Loader.priority(fileLoader), mut out, mut cursor)
     putStr(three.Loader.cache(fileLoader), mut out, mut cursor)
     putBool(three.Loader.withCredentials(fileLoader), mut out, mut cursor)
     putStr(three.Loader.crossOrigin(fileLoader), mut out, mut cursor)
     putBool(three.Loader.manager(fileLoader) == three.LoadingManager.DefaultLoadingManager(), mut out, mut cursor)
     let textureLoader = three.GLTFParser.textureLoader(parser)
-    putBool(three.ImageBitmapLoader.isImageBitmapLoader(textureLoader), mut out, mut cursor)
+    putBool(textureLoader.isImageBitmapLoader(), mut out, mut cursor)
     putStr(three.Loader.priority(textureLoader), mut out, mut cursor)
     putStr(three.Loader.cache(textureLoader), mut out, mut cursor)
     putStr(three.Loader.crossOrigin(textureLoader), mut out, mut cursor)
@@ -984,4 +1015,20 @@ pub fn probeLoadPaths(mut out: [f64]) -> u32 {
     }
     three.Cache.setEnabled(false)
     cursor.to_u32()
+}
+
+// Use the same camera and normal material to isolate geometry, skin and instance placement.
+@export("picture")
+pub fn picture(data: [u8], x: f64, y: f64, z: f64, radius: f64, mut out: [u32]) -> u32 {
+    let asset = fullLoader().parseAsync(data, "") ?? return 0
+    let scene = three.Scene.new()
+    scene.add(asset.scene)
+    scene.overrideMaterial = three.MeshNormalMaterial.new()
+    let camera = three.PerspectiveCamera.new(45.0, 1.0, radius * 0.01, radius * 10.0)
+    camera.position.set(x + radius, y + radius * 0.6, z + radius * 2.6)
+    camera.lookAt(x, y, z)
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(192.0, 192.0)
+    renderer.render(scene, camera)
+    renderer.flush(mut out)
 }

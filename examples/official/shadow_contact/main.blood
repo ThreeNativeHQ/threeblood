@@ -1,0 +1,152 @@
+// r188 examples/webgpu_shadow_contact.html
+namespace shadow_contact
+pub fn root() {}
+
+priv const PLANE_WIDTH: f64 = 2.5
+priv const PLANE_HEIGHT: f64 = 2.5
+priv const CAMERA_HEIGHT: f64 = 0.3
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    shadowCamera: three.Object3D, shadowGroup: three.Object3D
+    renderTarget: three.RenderTarget
+    plane: three.Object3D, fillPlane: three.Object3D, cameraHelper: three.Object3D
+    depthMaterial: three.Material, shadowPlaneMaterial: three.Material, fillPlaneMaterial: three.Material
+    meshes: Vec<three.Object3D>, controls: three.OrbitControls
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // the GUI start values; the panel is omitted
+    let shadowBlur = 3.5
+    let shadowDarkness = 1.0
+    let shadowOpacity = 1.0
+    let planeColor: f64 = 16777215
+    let planeOpacity = 1.0
+
+    let uBlur = tsl.uniform(shadowBlur)
+    let uDarkness = tsl.uniform(shadowDarkness)
+    let uShadowOpacity = tsl.uniform(shadowOpacity)
+    let uPlaneOpacity = tsl.uniform(planeOpacity)
+    let uPlaneColor = tsl.uniform(three.Color.new(planeColor))
+    let uPlaneY = tsl.uniform(-0.3)
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 100)
+    camera.position.set(0.5, 1, 2)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0xffffff)
+
+    let geometries: Vec<three.BufferGeometry> = [
+        three.BoxGeometry.new(0.4, 0.4, 0.4),
+        three.IcosahedronGeometry.new(0.3),
+        three.TorusKnotGeometry.new(0.4, 0.05, 256, 24, 1, 3)
+    ]
+
+    let material = three.MeshNormalMaterial.new()
+
+    let meshes: Vec<three.Object3D> = []
+    for i: u64 in 0..geometries.len() {
+        let angle = (i.to_f64() / geometries.len().to_f64()) * std.f64.PI * 2
+        let mesh = three.Mesh.new(geometries[i], material)
+        mesh.position.y = 0.1
+        mesh.position.x = std.f64.cos(angle) / 2.0
+        mesh.position.z = std.f64.sin(angle) / 2.0
+        scene.add(mesh)
+        meshes.push(mesh)
+    }
+
+    let shadowGroup = three.Group.new()
+    shadowGroup.position.y = -0.3 // uPlaneY.value
+    scene.add(shadowGroup)
+
+    let renderTarget = three.RenderTarget.new(512, 512, .{ depthBuffer: true })
+    renderTarget.texture.generateMipmaps = false
+
+    let planeGeometry = three.PlaneGeometry.new(PLANE_WIDTH, PLANE_HEIGHT).rotateX(std.f64.PI / 2)
+
+    let depthMaterial = three.NodeMaterial.new()
+
+    let alphaDepth = tsl.float(1.0).sub(tsl.depth()).mul(uDarkness)
+
+    depthMaterial.colorNode = tsl.vec3(0.0)
+    depthMaterial.opacityNode = alphaDepth
+    depthMaterial.depthTest = false
+    depthMaterial.depthWrite = false
+
+    let shadowPlaneMaterial = three.NodeMaterial.new()
+    shadowPlaneMaterial.transparent = true
+    shadowPlaneMaterial.depthWrite = false
+
+    // r188 sets renderTarget.texture.image when it is missing; the texture of a Blood RenderTarget has its size.
+
+    let blurredShadow = tsl.gaussianBlur(tsl.texture(renderTarget.texture), uBlur, 4, .{ premultipliedAlpha: false })
+    shadowPlaneMaterial.colorNode = tsl.vec3(0.0)
+    shadowPlaneMaterial.opacityNode = blurredShadow.a.mul(uShadowOpacity)
+
+    let plane = three.Mesh.new(planeGeometry, shadowPlaneMaterial)
+    plane.renderOrder = 1
+    plane.scale.y = -1
+    plane.scale.z = -1
+    shadowGroup.add(plane)
+
+    let fillPlaneMaterial = three.NodeMaterial.new()
+    fillPlaneMaterial.transparent = true
+    fillPlaneMaterial.depthWrite = false
+    fillPlaneMaterial.colorNode = uPlaneColor
+    fillPlaneMaterial.opacityNode = uPlaneOpacity
+    let fillPlane = three.Mesh.new(planeGeometry, fillPlaneMaterial)
+    let _ = fillPlane.rotateX(std.f64.PI)
+    shadowGroup.add(fillPlane)
+
+    let shadowCamera = three.OrthographicCamera.new(-PLANE_WIDTH / 2, PLANE_WIDTH / 2, PLANE_HEIGHT / 2, -PLANE_HEIGHT / 2, 0, CAMERA_HEIGHT)
+    shadowCamera.name = "Contact Shadow / Capture"
+    shadowCamera.rotation.x = std.f64.PI / 2
+    shadowGroup.add(shadowCamera)
+
+    let cameraHelper = three.CameraHelper.new(shadowCamera)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+
+    App { camera, scene, renderer, shadowCamera, shadowGroup, renderTarget, plane, fillPlane, cameraHelper, depthMaterial, shadowPlaneMaterial, fillPlaneMaterial, meshes, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    for i: u64 in 0..app.meshes.len() {
+        app.meshes[i].rotation.x += 0.01
+        app.meshes[i].rotation.y += 0.02
+    }
+
+    // r188 saves the white background of start and puts it back after the capture.
+    app.scene.background = null
+
+    let prevOverride = app.scene.overrideMaterial
+    let prevHelperVisible = app.cameraHelper.visible
+    app.cameraHelper.visible = false
+    app.scene.overrideMaterial = app.depthMaterial
+    let initialAutoClear = app.renderer.autoClear
+    app.renderer.autoClear = true
+    let initialClearAlpha = app.renderer.getClearAlpha()
+    app.renderer.setClearAlpha(0)
+
+    app.renderer.setRenderTarget(app.renderTarget)
+    app.renderer.clear()
+    app.renderer.render(app.scene, app.shadowCamera)
+
+    app.scene.overrideMaterial = prevOverride
+    app.renderer.setRenderTarget(null)
+    app.renderer.autoClear = initialAutoClear
+    app.renderer.setClearAlpha(initialClearAlpha)
+    app.scene.background = three.Color.new(0xffffff)
+    app.cameraHelper.visible = prevHelperVisible
+
+    app.renderer.render(app.scene, app.camera)
+}

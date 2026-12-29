@@ -15,6 +15,8 @@ pub const DEPTH_SAMPLES: u32 = 8
 pub const TEXTURE_CUBE: u32 = 9
 pub const TEXTURE_3D: u32 = 10
 pub const TEXTURE_STORE: u32 = 11
+// A sampler of a depth texture without a comparison: it is not a filtering sampler.
+pub const DEPTH_SAMPLER: u32 = 12
 // The formats of a storage texture with float texels.
 const IMAGE_FORMATS: [str; 6] = ["rgba8unorm", "rgba8snorm", "rgba16float", "rgba32float", "rg32float", "r32float"]
 // Texture sources at or above this id are built into the engine, not app textures.
@@ -292,7 +294,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
     }
     match row.op {
         .Raw | .Snippet | .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
-        .Texture => if row.type != 0 { row.type } else if g.depthSource(row.a) != 0 { FLOAT } else { vector(0, g.sourceWidth(row.a)) }
+        .Texture => if row.type != 0 { row.type } else if row.flags & GATHER != 0 { VEC4 } else if g.depthSource(row.a) != 0 { FLOAT } else { vector(0, g.sourceWidth(row.a)) }
         .Compare => if row.d == 0 { VEC4 } else { FLOAT }
         .UniformArray => row.type | row.b << 16
         .Attribute => {
@@ -998,10 +1000,10 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
         }
         .When => g.expression(mut b, mut s, if g.holds(s.stage, row) { row.b } else { row.c }, type)
         .Select => {
-            if shape(a) > 1 {
-                // Each component has its own condition, so both values are necessary.
+            if shape(a) > 1 || row.d == 1 {
+                // Vector conditions and uniform flow evaluate both values.
                 let no = if row.c == 0 { "${wgslType(type)}()" } else { g.expression(mut b, mut s, row.c, type) }
-                let chosen = g.expression(mut b, mut s, row.a, with_component(type, 3))
+                let chosen = g.expression(mut b, mut s, row.a, if shape(a) == 1 { BOOL } else { with_component(type, 3) })
                 let yes = g.expression(mut b, mut s, row.b, type)
                 return "select($no, $yes, $chosen)"
             }
@@ -1103,6 +1105,22 @@ priv fn Graph.texel_text(g: Graph, mut b: Builder, mut s: Scope, row: Row) -> st
     let at = g.expression(mut b, mut s, row.b, if cube || g.volumeSource(row.a) { VEC3 } else { VEC2 })
     // r188 CubeTextureNode.setupUV: a cube texture has a left-handed space.
     if cube { at = "($at * vec3<f32>(-1.0, 1.0, 1.0))" }
+    if row.flags & GATHER != 0 {
+        // r188 WGSLNodeBuilder.generateTextureGather and generateTextureGatherCompare.
+        let offset = if row.d != 0 { ", ${g.expression(mut b, mut s, row.d, vector(1, 2))}" } else { "" }
+        if g.depthSource(row.a) != 0 {
+            if row.flags & COMPARE != 0 { return "textureGatherCompare(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)" }
+            return "textureGather(x$slot, y$slot, $at$offset)"
+        }
+        let channel = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
+        return "textureGather($channel, x$slot, y$slot, $at$offset)"
+    }
+    if row.flags & COMPARE != 0 {
+        // r188 WGSLNodeBuilder.generateTextureCompare: a depth texture compared with a reference value.
+        if s.stage != FRAGMENT { b.fail("compare(): a depth texture only compares in the fragment stage"); return "0.0" }
+        let offset = if row.d != 0 { ", ${g.expression(mut b, mut s, row.d, vector(1, 2))}" } else { "" }
+        return "textureSampleCompare(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)"
+    }
     let deep = g.depthSource(row.a)
     if deep != 0 {
         // The nearest texel, with the wrapping of ClampToEdgeWrapping.
@@ -1110,10 +1128,11 @@ priv fn Graph.texel_text(g: Graph, mut b: Builder, mut s: Scope, row: Row) -> st
         let level = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
         return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot, $level))), $level)"
     }
-    if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)})" }
-    if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0)" }
-    if row.d != 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
-    "textureSample(x$slot, y$slot, $at)"
+    let offset = if row.flags & OFFSET != 0 && row.d != 0 { ", ${g.expression(mut b, mut s, row.d, vector(1, 2))}" } else { "" }
+    if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)" }
+    if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0$offset)" }
+    if row.d != 0 && row.flags & OFFSET == 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
+    "textureSample(x$slot, y$slot, $at$offset)"
 }
 priv fn Builder.carry(mut b: Builder, n: u64) -> str {
     if !b.varyings.contains(n.to_u32()) { b.varyings.push(n.to_u32()) }
@@ -1140,14 +1159,26 @@ priv fn Graph.uniform_slot(g: Graph, id: u32) -> u64 {
 fn Graph.depthSource(g: Graph, id: u32) -> u32 {
     if id < APP_TEXTURE || (id - APP_TEXTURE).to_u64() >= g.textures.len() { return 0 }
     let texture = g.textures[(id - APP_TEXTURE).to_u64()]
-    if !three.DepthTexture.isDepthTexture(texture) { return 0 }
+    if !texture.isDepthTexture() { return 0 }
     if texture.renderTarget() is .Some(target) { if target.samples() >= 4 { return 2 } }
     1
+}
+// 1 when the texture is gathered, 2 when it is compared: r188 TextureNode.isSampleCompare.
+priv fn Graph.textureUses(g: Graph, id: u32) -> u32 {
+    let uses: u32 = 0
+    for i in g.cache.order {
+        let row = g.rows[i.to_u64()]
+        if row.op == Op.Texture && row.a == id {
+            if row.flags & GATHER != 0 { uses |= 1 }
+            if row.flags & COMPARE != 0 { uses |= 2 }
+        }
+    }
+    uses
 }
 // True for a cube texture. The environment map of a material is always one: see src/environment/.
 fn Graph.cubeSource(g: Graph, id: u32) -> bool {
     if id == MAP_TEXTURE + three.M_ENV_MAP || id == three.SOURCE_SKY { return true }
-    id >= APP_TEXTURE && (id - APP_TEXTURE).to_u64() < g.textures.len() && three.CubeTexture.isCubeTexture(g.textures[(id - APP_TEXTURE).to_u64()])
+    id >= APP_TEXTURE && (id - APP_TEXTURE).to_u64() < g.textures.len() && g.textures[(id - APP_TEXTURE).to_u64()].isCubeTexture()
 }
 // True when the shader has the texture as a storage texture.
 priv fn Graph.imageSource(g: Graph, id: u32) -> bool {
@@ -1514,7 +1545,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         fragment_code.push_str("@fragment\nfn fragmentMain(")
         for i: u64 in 0..b.varyings.len() {
             if i > 0 { fragment_code.push_str(", ") }
-            fragment_code.push_str(b.interstage(i))
+            fragment_code.push_str(b.interstage(g, i))
         }
         let inputs: Vec<str> = []
         if b.varyings.len() > 0 { inputs.push("") }
@@ -1535,7 +1566,6 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         let clip = if shader.vertex != NONE { shader.vertex.id } else { CLIP.id }
         let outputs: Vec<u32> = [shader.position.id, clip]
         for n in sent { outputs.push(b.ids[n.to_u64()]) }
-        g.prelude(mut b, mut v, outputs, 0)
         g.place_morph(mut b, mut v)
         g.place_instance(mut b, mut v)
         if shader.position != NONE {
@@ -1543,9 +1573,15 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
             let value = g.expression(mut b, mut v, shader.position.id, VEC3)
             v.line("$place = $value;")
         }
+        // After the position node, so a vertex node such as a sprite reads the moved position.
+        g.prelude(mut b, mut v, outputs, 0)
         v.line("var out : VertexOutput;")
         let at = g.expression(mut b, mut v, clip, VEC4)
         v.line("out.position = $at;")
+        for i: u64 in 0..shader.clips.len() {
+            let value = g.expression(mut b, mut v, shader.clips[i].id, FLOAT)
+            v.line("out.clipDistances[${i}] = $value;")
+        }
         for n in sent {
             let node = b.ids[n.to_u64()]
             let row = g.rows[node.to_u64()]
@@ -1558,7 +1594,8 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         if b.material_in_fragment { v.line("out.materialIn = objects[row].info.x;") }
         v.line("return out;")
         main.push_str("struct VertexOutput {\n\t@builtin(position) position : vec4<f32>,\n")
-        for i: u64 in 0..sent.len() { main.push_str("\t${b.interstage(i)},\n") }
+        if shader.clips.len() != 0 { main.push_str("\t@builtin(clip_distances) clipDistances : array<f32, ${shader.clips.len()}>,\n") }
+        for i: u64 in 0..sent.len() { main.push_str("\t${b.interstage(g, i)},\n") }
         if b.row_in_fragment { main.push_str("\t$row_varying,\n") }
         if b.material_in_fragment { main.push_str("\t$material_varying,\n") }
         main.push_str("};\n@vertex\nfn vertexMain(")
@@ -1596,6 +1633,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
     let code = std.bytes.Bytes.new()
     code.push_str("diagnostic(off, derivative_uniformity);\n")
     if b.subgroups { code.push_str("enable subgroups;\n") }
+    if shader.clips.len() != 0 { code.push_str("enable clip_distances;\n") }
     g.layout(mut b, mut program, mut code, shader.compute != NONE, kernel)
     code.push_bytes(b.globals.view_of())
     code.push_bytes(b.functions.view_of())
@@ -1743,11 +1781,17 @@ priv fn math_helpers(used: u32, mut code: std.bytes.Bytes) {
     }
 }
 
-priv fn Builder.interstage(mut b: Builder, i: u64) -> str {
+priv fn Builder.interstage(mut b: Builder, g: Graph, i: u64) -> str {
     let n = b.varyings[i].to_u64()
     let type = b.types[n]
     if !is_plain(type) || component(type) == 3 { b.fail("varying(): cannot send ${type_name(type)}") }
-    "@location($i) ${if component(type) == 0 { "" } else { "@interpolate(flat, either) " }}w$n : ${wgslType(type)}"
+    // r188 WGSLNodeBuilder: the type and sampling of setInterpolation, or flat for any other type than a float.
+    let row = g.rows[b.ids[n].to_u64()]
+    let kind = if row.op == Op.Varying && row.c != 0 { g.names[row.c.to_u64()].clone() } else { "" }
+    let sampling = if row.op == Op.Varying && row.d != 0 { g.names[row.d.to_u64()].clone() } else { "" }
+    let marks = if kind != "" { if sampling != "" { " @interpolate($kind, $sampling)" } else { " @interpolate($kind)" } }
+        else if component(type) == 0 { "" } else { " @interpolate(flat, either)" }
+    "@location($i)$marks w$n : ${wgslType(type)}"
 }
 
 priv fn Graph.storageStride(g: Graph, type: u32) -> u32 {
@@ -1842,6 +1886,14 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
         if deep != 0 {
             code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if deep == 2 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" }};\n")
             program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if deep == 2 { DEPTH_SAMPLES } else { DEPTH_2D }, visibility, slot: first + i })
+            let uses = g.textureUses(g.cache.textures[i.to_u64()])
+            if uses & 2 != 0 {
+                code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : sampler_comparison;\n")
+                program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: COMPARISON, visibility, slot: first + i })
+            } else if uses & 1 != 0 {
+                code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : sampler;\n")
+                program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: DEPTH_SAMPLER, visibility, slot: first + i })
+            }
             continue
         }
         code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else if array { "texture_2d_array<f32>" } else if cube { "texture_cube<f32>" } else if volume { "texture_3d<f32>" } else { "texture_2d<f32>" }};\n")
@@ -1867,13 +1919,15 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
                 if other.c & 2 == 0 && (compute || other.c & 1 != 0) { writable = true }
             }
         }
+        let struct_buffer = row.flags & STRUCT_BUFFER != 0
         let element = if atomic_element { "atomic<${wgslType(row.type)}>" } else { wgslType(row.type) }
         let access = if writable { "read_write" } else { "read" }
-        code.push_str("@group(3) @binding($i) var<storage, $access> s$i : array<$element>;\n")
+        if struct_buffer { code.push_str("@group(3) @binding($i) var<storage, $access> s$i : ${wgslType(row.type)};\n") }
+        else { code.push_str("@group(3) @binding($i) var<storage, $access> s$i : array<$element>;\n") }
         let stride = g.storageStride(row.type)
         // A storage slot points into the slots list of build(): after the uniforms and the textures.
         let slot = g.cache.uniforms.len().to_u32() + g.cache.textures.len().to_u32() + i.to_u32()
-        program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility, slot, size: row.b * stride, read_only: !writable })
+        program.bindings.push(Binding { group: 3, binding: i.to_u32(), kind: STORAGE_BUFFER, visibility, slot, size: if struct_buffer { 0 } else { row.b * stride }, read_only: !writable })
         program.storage_types.push(row.type)
     }
     if compute {

@@ -1,0 +1,69 @@
+// r188 examples/webgpu_rtt.html
+namespace rtt
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, box: three.Object3D, quadMesh: three.Object3D, renderTarget: three.RenderTarget }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.1, 10)
+    camera.position.z = 3
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x0066FF)
+
+    // textured mesh
+
+    let loader = three.TextureLoader.new()
+    let uvTexture = loader.load("./textures/uv_grid_opengl.jpg")
+
+    let geometryBox = three.BoxGeometry.new()
+    let materialBox = three.MeshBasicNodeMaterial.new()
+    materialBox.colorNode = tsl.texture(uvTexture)
+
+    //
+
+    let box = three.Mesh.new(geometryBox, materialBox)
+    scene.add(box)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let renderTarget = three.RenderTarget.new(width, height)
+
+    // FX
+
+    // modulate the final color based on the mouse position
+
+    let mouse = three.Vector2.new()
+    let screenFXNode = tsl.uniform(mouse)
+
+    let materialFX = three.MeshBasicNodeMaterial.new()
+
+    let scenePassTexture = tsl.texture(renderTarget.texture).toInspector("Scene Pass")
+    materialFX.colorNode = tsl.hue(tsl.saturation(scenePassTexture.rgb, screenFXNode.x.oneMinus()), screenFXNode.y)
+
+    let quadMesh = three.QuadMesh.new(materialFX)
+    quadMesh.name = "Post-Processing"
+
+    App { camera, scene, renderer, box, quadMesh, renderTarget }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+    app.renderTarget.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.box.rotation.x += 0.01
+    app.box.rotation.y += 0.02
+
+    app.renderer.setRenderTarget(app.renderTarget)
+    app.renderer.render(app.scene, app.camera)
+
+    app.renderer.setRenderTarget(null)
+    app.quadMesh.render(mut app.renderer)
+}

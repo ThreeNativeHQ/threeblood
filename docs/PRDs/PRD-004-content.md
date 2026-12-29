@@ -30,14 +30,14 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Acceptance Criteria
 
-- [x] AC-1 [local] A Blood app loads the fixture with matching hierarchy and resource sharing. — proof: `node test/assets.mjs` — Evidence: Chromium r188 GLTFLoader and Wasm matched Warden hierarchy, geometry and shared materials.
-- [x] AC-2 [local] Animated poses and sorted hit results match the r188 WebGPU replay. — proof: `node test/playback.mjs` — Evidence: 22 poses rendered on r188 WebGPU. Bone matrices and 4994 rays matched, including 1398 hits and 465 rays with multiple sorted hits. Worst relative error 4.7e-13.
+- [x] AC-1 [local] A Blood app loads the fixture with matching hierarchy and resource sharing. — proof: `node test/assets.mjs` — Evidence: Chromium r188 GLTFLoader and Wasm matched Warden hierarchy, geometry and shared materials. On 2026-12-29 skin matrices and seven clip and crossfade samples also matched.
+- [x] AC-2 [local] Animated poses and sorted hit results match the r188 WebGPU replay. — proof: `node test/playback.mjs` — Evidence: 22 poses rendered on r188 WebGPU. Bone matrices and 4994 rays matched, including 1398 hits and 465 rays with multiple sorted hits. Worst relative error 4.7e-13. On 2026-12-29 the same counts passed again with worst relative error 4.2e-13.
 - [x] AC-3 [local] A Blood-only build passes a scripted arena run from spawn through combat to restart. — proof: `node test/arena.mjs` — Evidence: Clean external build of Sunspire in Chromium at 1920×1080. Scripted keyboard input won 8/8 at 100 HP, restarted, lost and restarted over 1852 controlled frames. Two additional frames verified that releasing ArrowUp preserves held W. An injected frame failure followed by pagehide released the app once. This was the removed host. AC-6 repeats it on the public API.
 - [x] AC-4 [local] Stale completions cannot resurrect disposed assets. — proof: `node test/assets.mjs` — Evidence: Generation tests rejected superseded fetch and decode responses after disposal.
-- [ ] AC-5 [local] Eight animated enemies, shadows and the court render at 1920×1080 with a p95 frame time of at most 8.33 ms on the RTX 2080, without a display limit, and not slower than the same r188 scene. — proof: `BENCH=1 node test/arena.mjs` — Evidence: pending.
-- [ ] AC-6 [local] The arena on the public API passes the scripted fight from spawn to restart in the browser and natively, and imports no arena code from a host. — proof: `node test/arena.mjs` — Evidence: pending.
-- [ ] AC-7 [local] Eight Khronos sample models (static, animated, skinned, morph, sparse, KTX2, DRACO, extensions) give the r188 hierarchy, attributes and pictures. — proof: `node test/gltf.mjs` — Evidence: pending.
-- [ ] AC-8 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 004` — Evidence: pending.
+- [ ] AC-5 [local] Eight animated enemies, shadows and the court render at 1920×1080 with a p95 frame time of at most 8.33 ms on the RTX 2080, without a display limit, and not slower than the same r188 scene. — proof: `BENCH=1 node test/arena.mjs` — Pending a quiet RTX 2080. On 2026-12-29 the post-regression load was 17.01 at 00:10 MST and 19.60 at 00:16 MST, above the required 10. No timing result.
+- [x] AC-6 [local] The arena on the public API passes the scripted fight from spawn to restart in the browser and natively, and imports no arena code from a host. — proof: `node test/arena.mjs` — 2026-12-29 · Both hosts won, restarted, lost and restarted. The browser won in 1080 frames and lost in 930. Both hosts matched r188 at 99.65%, 99.11% and 99.82%. No arena code in host/ or src/.
+- [x] AC-7 [local] Eight Khronos sample models (static, animated, skinned, morph, sparse, KTX2, DRACO, extensions) give the r188 hierarchy, attributes and pictures. — proof: `node test/gltf.mjs` — 2026-12-29 · Nine Khronos files plus facecap, coffeemat and the DRACO dish passed data and pose comparisons. All nine Khronos scenes matched 100% within four RGB levels using a shared normal material at 192×192 (eb20e59). The official gallery checked textured and compressed scenes separately.
+- [x] AC-8 [local] Every member in the work list is checked against r188 with the r188 parameters, or has a written reason. — proof: `node tools/api-status.mjs --prd 004` — 2026-12-29 · 68/68 members accounted for.
 
 ## Integration Ledger
 
@@ -59,15 +59,15 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 #### Phase 2: Full loader
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Files this lane owns:** `src/loaders/gltf.blood`, `src/loaders/schema.blood`, `src/loaders/sample.blood`, `src/loaders/validate.blood`, `src/loaders/draco.blood`, `src/loaders/ktx2.blood`, `test/gltf.mjs`, `test/gltf/`, `test/assets.mjs`, `test/assets/`
 **Implementation:** Return public handles. Then the extensions, DRACO and KTX2.
 
-- [ ] Loaded models match r188 — proof: `node test/gltf.mjs && node test/assets.mjs` — covers AC-2, AC-7, AC-8.
+- [x] Loaded models match r188 — proof: `node test/gltf.mjs && node test/assets.mjs` — covers AC-2, AC-7, AC-8.
 
 #### Phase 3: Arena
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** `examples/arena/`, `test/arena.mjs`, `test/game.mjs`
 **Implementation:** Third-person camera, movement, attack, enemy pursuit and restart. Replay the same seeded fight in r188. Save a picture and a short video for João in `~/Downloads/threeblood-arena/`.
 

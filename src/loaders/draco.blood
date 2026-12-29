@@ -71,7 +71,7 @@ priv fn dracoState(l: Loader) -> std.web.Ref<DRACOState> {
 pub fn DRACOLoader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_DRACO, manager) }
 
 // r188 also takes a { js, wasm } object here; Blood takes the folder of the decoder files.
-pub fn DRACOLoader.setDecoderPath(l: Loader, path: str) -> Loader {
+pub fn Loader.setDecoderPath(l: Loader, path: str) -> Loader {
     dracoState(l).edit { s => s.decoderPaths = DRACODecoderPaths {
         js: path.concat("draco_wasm_wrapper.js"),
         wasm: path.concat("draco_decoder.wasm"),
@@ -79,32 +79,24 @@ pub fn DRACOLoader.setDecoderPath(l: Loader, path: str) -> Loader {
     } }
     l
 }
-pub fn DRACOLoader.setDecoderPaths(l: Loader, paths: DRACODecoderPaths) -> Loader {
-    dracoState(l).edit { s => s.decoderPaths = paths }
+pub fn Loader.setDecoderPaths(l: Loader, paths: DRACODecoderPaths) -> Loader {
+    dracoState(l).edit { s => s.decoderPaths = paths.clone() }
     l
 }
-pub fn DRACOLoader.decoderPaths(l: Loader) -> DRACODecoderPaths {
+pub fn Loader.decoderPaths(l: Loader) -> DRACODecoderPaths {
     dracoState(l).edit { s => DRACODecoderPaths { js: s.decoderPaths.js.clone(), wasm: s.decoderPaths.wasm.clone(), dep_js: s.decoderPaths.dep_js.clone() } }
 }
 
-pub fn DRACOLoader.setDecoderConfig(l: Loader, config: DRACODecoderConfig) -> Loader {
+pub fn Loader.setDecoderConfig(l: Loader, config: DRACODecoderConfig) -> Loader {
     dracoState(l).edit { s => s.decoderConfig = config.clone() }
     l
 }
-pub fn DRACOLoader.decoderConfig(l: Loader) -> DRACODecoderConfig {
+pub fn Loader.decoderConfig(l: Loader) -> DRACODecoderConfig {
     dracoState(l).edit { s => DRACODecoderConfig { kind: s.decoderConfig.kind.clone() } }
 }
 
-pub fn DRACOLoader.setWorkerLimit(l: Loader, workerLimit: f64) -> Loader {
-    dracoState(l).edit { s => s.workerLimit = workerLimit }
-    l
-}
-pub fn DRACOLoader.workerLimit(l: Loader) -> f64 { dracoState(l).edit { s => s.workerLimit } }
-
 // r188 loads the decoder library here. The decoder is Blood code, so there is nothing to load.
-pub fn DRACOLoader.preload(l: Loader) -> Loader { let _ = l; l }
-
-pub fn DRACOLoader.dispose(l: Loader) -> Loader { let _ = l; l }
+pub fn Loader.preload(l: Loader) -> Loader { let _ = l; l }
 
 priv fn dracoError(message: str) -> LoadError { LoadError.Failed { message: "THREE.DRACOLoader: ".concat(message) } }
 
@@ -120,7 +112,7 @@ priv fn defaultAttributes() -> Vec<DRACOAttribute> {
 // Decodes one Draco file of r188: a .drc file or a glTF buffer view. r188 calls onLoad with the
 // geometry and onError with the text of a failure.
 pub fn DRACOLoader.parse(l: Loader, buffer: [u8], onLoad: Option<fn(BufferGeometry) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) {
-    let result = try DRACOLoader.decodeDracoFile(l, buffer, defaultAttributes(), false, SRGBColorSpace)
+    let result = try l.decodeDracoFile(buffer, defaultAttributes(), false, SRGBColorSpace)
     match result {
         .Ok(geometry) => { if onLoad is .Some(done) { done(geometry) } }
         .Err(error) => {
@@ -137,7 +129,7 @@ pub fn DRACOLoader.load(l: Loader, url: str, onLoad: Option<fn(BufferGeometry) -
 
 // The bytes of load() arrive. Decoding runs in process, as r188's worker does.
 priv fn dracoArrived(req: LoadRequest, buffer: [u8]) {
-    let result = try DRACOLoader.decodeDracoFile(req.loader, buffer, defaultAttributes(), false, SRGBColorSpace)
+    let result = try req.loader.decodeDracoFile(buffer, defaultAttributes(), false, SRGBColorSpace)
     match result {
         .Ok(geometry) => { if req.geometryLoad is .Some(done) { done(geometry) } }
         .Err(error) => {
@@ -149,7 +141,7 @@ priv fn dracoArrived(req: LoadRequest, buffer: [u8]) {
 
 // The glTF hook of r188 decodeDracoFile(): the attributes the app asks for, by unique id or by
 // semantic, and the color space of vertex colors. r188's callback becomes the result.
-pub fn DRACOLoader.decodeDracoFile(l: Loader, buffer: [u8], attributes: Vec<DRACOAttribute>, useUniqueIds: bool, vertexColorSpace: str) -> BufferGeometry fails { LoadError } {
+pub fn Loader.decodeDracoFile(l: Loader, buffer: [u8], attributes: Vec<DRACOAttribute>, useUniqueIds: bool, vertexColorSpace: str) -> BufferGeometry fails { LoadError } {
     let _ = l
     let mesh = decodeDraco(buffer)?
     let geometry = BufferGeometry.new()
@@ -795,8 +787,8 @@ priv const EB_RIGHT_EDGE: u32 = 1u32
 @overflow(wrap) priv fn wmulU(a: u64, b: u64) -> u64 { a * b }
 @overflow(wrap) priv fn wshlU(a: u64, s: u32) -> u64 { a << s }
 @overflow(wrap) priv fn wshrU(a: u64, s: u32) -> u64 { a >> s }
-@overflow(wrap) priv fn wshlI(a: i64, s: u32) -> i64 { a << s }
-@overflow(wrap) priv fn wshrI(a: i64, s: u32) -> i64 { a >> s }
+@overflow(wrap) priv fn wshlI(a: i64, s: u32) -> i64 { a << s.to_i64() }
+@overflow(wrap) priv fn wshrI(a: i64, s: u32) -> i64 { a >> s.to_i64() }
 @overflow(wrap) priv fn wrapU64(v: i64) -> u64 { v.to_u64() }
 @overflow(wrap) priv fn wrapI64b(v: u64) -> i64 { v.to_i64() }
 

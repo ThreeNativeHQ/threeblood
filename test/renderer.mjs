@@ -22,8 +22,6 @@ try {
       assert.equal(wrong, 0, `case ${kind}: ${wrong} of ${ours.pixels.length} channels differ from r188`)
       assert(new Set(new Uint32Array(Uint8Array.from(ours.pixels).buffer)).size > 1, `case ${kind}: empty picture`)
       for (const name of Object.keys(theirs.values)) {
-        // r188 counts its output pass and its quad, which only sRGB has. Blood draws to the picture itself.
-        if (kind >= 33 && /calls|triangles|geometries/i.test(name)) continue
         assert(Math.abs(ours.values[name] - theirs.values[name]) < 1e-9, `case ${kind}: ${name} is ${ours.values[name]}, r188 has ${theirs.values[name]}`)
         values++
       }

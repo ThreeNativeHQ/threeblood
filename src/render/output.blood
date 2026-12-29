@@ -1,8 +1,7 @@
 // The output of the renderer: tone mapping, dithering and QuadMesh. Port of three r188 Renderer.js (_getFrameBufferTarget and
 // _renderOutput) and QuadMesh.js. See ../core/LICENSE-three.
 //
-// r188 draws each picture into a half float target and copies it with a quad. Here a picture goes to the canvas itself, whose
-// format does the sRGB encoding, and the target is only for tone mapping, for dithering and for an output target.
+// The canvas sRGB view can encode an opaque picture directly when it needs no output effects.
 namespace three
 
 // The scene is a quad that covers the target. Its geometry and its camera are the same for all quads, as in r188.
@@ -29,7 +28,11 @@ pub fn Object3D.isQuadMesh(object: Object3D) -> bool {
     at != 0 && object.isMesh() && object.geometry() == quadShare().geometry
 }
 // quad.camera of r188.
-pub fn QuadMesh.camera(quad: Object3D) -> Object3D { let _ = quad; quadShare().camera }
+priv fn quadMeshCamera() -> Object3D { quadShare().camera }
+priv fn setQuadMeshCamera(value: Object3D) {
+    let at = cacheRef().edit { c => c.quads }
+    if at != 0 { std.web.Ref.from_id<QuadShare>(at).edit { q => q.camera = value } }
+}
 // ponytail: the material keeps the vertex node of the quad. r188 takes it away after each call, which costs a new look here.
 pub fn Object3D.render(quad: Object3D, mut renderer: WebGPURenderer) {
     let material = quad.material()
@@ -75,13 +78,12 @@ priv fn WebGPURenderer.partial(r: WebGPURenderer) -> bool {
     cx != 0.0 || cy != 0.0 || cw != w || ch != h
 }
 // True when a picture for the output has to go through the half float target.
-fn WebGPURenderer.staged(r: WebGPURenderer) -> bool {
+fn WebGPURenderer.staged(r: WebGPURenderer, split: bool) -> bool {
     if !r.isOutputTarget() || r.shading { return false }
     if r.outputTarget is .Some(_) { r.needsFrameBufferTarget() } else {
-        // The sRGB view of the canvas does the color space conversion, but r188 keeps the picture in a quad over the viewport
-        // and the scissor. When the viewport or the scissor leaves a part of the canvas uncovered, that quad keeps the pixels clear.
-        // That view multiplies by alpha before the conversion and r188 after it, which is the same for an opaque picture only.
-        r.toneMapping != NoToneMapping || r.dithering || keepsPictures() || (r.currentColorSpace() != ColorManagement.workingColorSpace() && (r.veiled || r.partial()))
+        // Resolve coverage and blend in linear half float before encoding. A partial quad leaves the rest clear.
+        r.toneMapping != NoToneMapping || r.dithering || keepsPictures()
+            || (r.currentColorSpace() != ColorManagement.workingColorSpace() && (r.veiled || r.keepStaging || split || r.partial()))
     }
 }
 // The half float target, with the size, the viewport and the scissor of the output.

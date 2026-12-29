@@ -697,8 +697,6 @@ try {
   function imageRecord(ticket, w, h, rgba) { return [32, pack([ticket, w, h, rgba.length, 0], rgba)] }
   function imageErrorRecord(ticket, text) { const b = encode.encode(text); return [33, pack([ticket, b.length], b)] }
   function fileRecord(ticket, data) { return [34, pack([ticket, data.length, 0], data)] }
-  function imageRecordChunk(ticket, w, h, all, offset, slice) { return [32, pack([ticket, w, h, all.length, offset], slice)] }
-  function fileRecordChunk(ticket, all, offset, slice) { return [34, pack([ticket, all.length, offset], slice)] }
   function fileErrorRecord(ticket, text) { const b = encode.encode(text); return [35, pack([ticket, b.length], b)] }
   const pixel = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])
 
@@ -716,13 +714,7 @@ try {
     assert.equal(img.src, 'tex/a.png')
     img.width = 2; img.height = 2; img.data = pixel
     img.fire('load')
-    feed([imageRecordChunk(1, 2, 2, pixel, 0, pixel.subarray(0, 8))])
-    const midway = flowReport()
-    assert.equal(midway[18], 0, 'image callback fired before the last chunk')
-    assert.equal(midway[22], 0, 'texture version changed before the last chunk')
-    assert.equal(midway[23], 0, 'texture width set before the last chunk')
-    assert.equal(midway[7], 0, 'manager load finished before the last chunk')
-    feed([imageRecordChunk(1, 2, 2, pixel, 8, pixel.subarray(8))])
+    feed([imageRecord(1, 2, 2, pixel)])
     const after = flowReport()
     const textureLoaded = counts.loaded === tex
     const expected = [
@@ -813,11 +805,12 @@ try {
   {
     wasm.setup(ptr, 3)
     const data = new Uint8Array([1, 2, 3, 4, 5])
-    feed([fileRecordChunk(15, data, 0, data.subarray(0, 4))])
-    const midFile = flowReport()
-    assert.equal(midFile[9], 0, 'file callback fired before the last chunk')
-    assert.equal(midFile[7], 0, 'manager load finished before the last chunk of the file')
-    feed([fileRecordChunk(15, data, 4, data.subarray(4))])
+    // The host gives the address of the file, and two render calls of a frame read the same record.
+    const place = wasm.blood_alloc(data.length, 16)
+    new Uint8Array(wasm.memory.buffer).set(data, place)
+    const given = [34, [15, data.length, place, 0]]
+    feed([given, given])
+    wasm.blood_free(place, data.length)
     const after = flowReport()
     const expected = new Array(37).fill(0)
     expected[0] = 0
@@ -1110,18 +1103,16 @@ try {
     try {
       globalThis.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', arrayBuffer: async () => new ArrayBuffer(0) })
       const requests = []
-      const push = (kind, payload) => requests.push([kind, Array.from(payload)])
+      const push = (kind, payload, bytes) => requests.push([kind, Array.from(payload), bytes.length])
       const block = new ArrayBuffer(64)
       new Uint32Array(block).set([2, 77, 0, 0, 1, 0, 120])
       assets(push, { buffer: block }).request(0, 7)
       await new Promise(done => setTimeout(done, 10))
-      assert.deepEqual(requests, [[34, [77, 0, 0]]], 'empty file must send one record')
-      // A non-empty file is split into chunks that carry the whole length and each offset.
+      assert.deepEqual(requests, [[34, [77, 0], 0]], 'empty file must send one record')
       globalThis.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', arrayBuffer: async () => new Uint8Array(9000).fill(7).buffer })
-      const split = []
-      assets((kind, payload) => split.push([kind, payload.length, payload[0], payload[1], payload[2]]), { buffer: block }).request(0, 7)
+      assets(push, { buffer: block }).request(0, 7)
       await new Promise(done => setTimeout(done, 10))
-      assert.deepEqual(split, [[34, 1027, 77, 9000, 0], [34, 1027, 77, 9000, 4096], [34, 205, 77, 9000, 8192]])
+      assert.deepEqual(requests[1], [34, [77, 9000], 9000], 'a file is one record')
     } finally { globalThis.fetch = realFetch }
     console.log('ok host assets records')
   }

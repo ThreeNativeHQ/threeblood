@@ -5,7 +5,7 @@ namespace lower
 struct Piece { lo: u64 = 0, hi: u64 = 0, text: str = "" }
 // place: the expression names memory, so a method can change it. plain: a second evaluation is free.
 struct Out { pieces: Vec<Piece>, ty: str = "", place: bool = false, plain: bool = false }
-struct Var { name: str, ty: str }
+struct Var { name: str, ty: str, renderer: str = "" }
 struct Work { table: Table, src: str, ns: str = "", ret: str = "", vars: Vec<Var>, errors: Vec<(u64, str)>, names: u32 = 0 }
 
 fn text(s: str) -> Piece { Piece { text: s.clone() } }
@@ -231,6 +231,7 @@ fn Work.fit(w: Work, move out: Out, want: str) -> Out {
     o
 }
 fn Work.value(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str) -> Out {
+    if want == "tsl.Node" && w.path(t, id) == "null" { return Out { pieces: [text("tsl.NONE")], ty: want.clone() } }
     let inner = option(want)
     let out = w.emit(t, id, if inner != "" { inner } else { want }, false)
     w.fit(move out, want)
@@ -353,6 +354,9 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
                 if owner == "" || w.table.method(owner, name) is .None { return w.reference(from, to, path, known) }
             }
             let b = w.emit(t, base, "", false)
+            if want == "three.Background" && name == "background" && b.ty == "three.Object3D" {
+                return w.read(move b, "backgroundValue", [text(".backgroundValue")])
+            }
             let start = lo(t, base)
             let out = w.read(move b, name, [piece(hi(t, base), to)])
             if start > from { out.pieces = joined([piece(from, start)], out.pieces) }
@@ -387,6 +391,11 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             let r = w.emit(t, rhs, if compares || logic { "" } else { number }, false)
             if (l.ty == "f64" || l.ty == "f32") && r.ty == "int" { r = w.emit(t, rhs, l.ty, false) }
             else if (r.ty == "f64" || r.ty == "f32") && l.ty == "int" { l = w.emit(t, lhs, r.ty, false) }
+            // JavaScript adds, multiplies and divides integers as floats: in a float slot both sides become floats.
+            if number != "" && !compares && !logic && (op is .Add || op is .Sub || op is .Mul || op is .Div || op is .Rem) {
+                if isNumber(l.ty) && l.ty != number { l = w.number(move l, number.clone()) }
+                if isNumber(r.ty) && r.ty != number { r = w.number(move r, number.clone()) }
+            }
             // x == null is a test of the variant, because Eq is not known for every type.
             if (op is .Eq || op is .Ne) && (r.ty == "none" || r.ty == "null") {
                 let pieces = joined([text(if op is .Eq { "(" } else { "!(" })], l.pieces)
@@ -407,6 +416,10 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
         .DotCall { recv, member, args, type_args, member_hi } => w.call(t, id, recv, member, member_hi.to_u64(), args, type_args, want, stmt)
         .Call { callee, args, .. } => {
             let path = w.path(t, callee)
+            // Blood puts the synthetic callee after the bound in a..=b. Only b has source text.
+            if path == "std.iter.inclusive_bound" && lo(t, callee) == to && args.len() == 1 {
+                return w.emit(t, args[0].value, want, false)
+            }
             let c = if path != "" { verbatim(t, callee, functionType(w.fun(path))) } else { w.emit(t, callee, "", false) }
             let f: Option<Fun> = if path != "" { w.fun(path) } else { .None }
             if f is .None {
@@ -466,6 +479,16 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
             if declared == "" && v.ty == "f64" && t.exprs[value.index()].kind is .Lit { .. } && !sub(w.src, lo(t, value), hi(t, value)).ends_with("f64") { v.pieces.push(text("f64")) }
             let kept = w.vars.len()
             w.bind(name, if declared != "" { declared } else { v.ty })
+            // A local PMREMGenerator borrows its renderer only during a draw.
+            if v.ty == "three.PMREMGenerator" {
+                if t.exprs[value.index()].kind is .DotCall { recv, member, args, .. } {
+                    if member == "new" && w.path(t, recv) == v.ty && args.len() == 1 {
+                        if t.exprs[args[0].value.index()].kind is .Path { name: renderer } {
+                            w.vars[kept].renderer = renderer.clone()
+                        }
+                    }
+                }
+            }
             let rest = w.last(t, body, want, stmt)
             w.vars.truncate(kept)
             if name.starts_with("__idx") { return Out { pieces: joined(joined([text("{ let $name = ")], v.pieces), joined([text("; ")], joined(rest.pieces, [text(" }")]))), ty: rest.ty } }
@@ -706,6 +729,17 @@ fn Work.swap(w: Work, from: u64, to: u64, mark: str, by: str) -> Vec<Piece> {
     [piece(from, to)]
 }
 
+// xyzw, rgba and stpq: the properties of a node that r188 sets with this.x.assign(value).
+fn isSwizzle(name: str) -> bool {
+    if name.len == 0 || name.len > 4 { return false }
+    for i: u64 in 0..name.len {
+        let c = name.byte(i)
+        let ok = c == 120 || c == 121 || c == 122 || c == 119 || c == 114 || c == 103 || c == 98 || c == 97 || c == 115 || c == 116 || c == 112 || c == 113
+        if !ok { return false }
+    }
+    true
+}
+
 fn Work.assign(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, place: blood.SurfaceExprId, value: blood.SurfaceExprId) -> Out {
     let from = lo(t, id)
     let to = hi(t, id)
@@ -726,8 +760,18 @@ fn Work.assign(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, place: bl
                 let setter = "set${capital(name)}"
                 if w.table.method(o.ty, setter) is .Some(f) {
                     let ty = if f.params.len() > 1 { f.params[1].ty.clone() } else { "" }
+                    for generic in f.generics { if ty == generic { ty = "*" } }
                     let v = w.value(t, right, ty)
                     return w.store(o, ".$setter(", if compound { ".$name() $sign " } else { "" }, v, Vec.new(), simple(t, right))
+                }
+                // velocity.x = value of r188 sets the swizzle: velocity.x.assign(value).
+                if o.ty == "tsl.Node" && isSwizzle(name) {
+                    if w.table.method(o.ty, name) is .Some(m) {
+                        if m.params.len() == 1 {
+                            let v = w.value(t, right, "tsl.Node")
+                            return w.store(o, ".$name().assign(", if compound { ".$name() $sign " } else { "" }, v, Vec.new(), simple(t, right))
+                        }
+                    }
                 }
                 if w.table.has(o.ty, name) {
                     w.fail(lo(t, place), "`$name` is read-only, as in r188. Change it with a method, for example `$name.copy(value)`.")
@@ -875,11 +919,26 @@ fn Work.finish(mut w: Work, move pieces: Vec<Piece>, t: blood.Surface, from: u64
 // The ref type whose value is ty.
 priv fn Work.typeOfChanged(w: Work, ty: str) -> str { "${ty}Ref" }
 
+// vec2(), vec3() and vec4() make the zero vector of r188.
+fn isZeroConstructor(path: str) -> bool {
+    let last = std.bytes.rfind_byte(path, '.') ?? 0
+    let name = sub(path, last+1, path.len)
+    for kind in ["vec2", "vec3", "vec4"] {
+        if name == kind { return true }
+    }
+    false
+}
 fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood.SurfaceExprId, member: str, end: u64, args: Vec<blood.SurfaceArg>, types: Vec<blood.SurfaceTyId>, want: str, stmt: bool) -> Out {
     let from = lo(t, id)
     let to = hi(t, id)
     let path = w.path(t, recv)
     if path != "" && w.constant(t, recv) == "" {
+        // three.SkeletonUtils.clone is three.SkeletonUtils.duplicate in Blood, as for handles.
+        if member == "clone" {
+            if w.table.method(path, "duplicate") is .Some(duplicate) {
+                return w.finish([piece(from, end - member.len), text("duplicate")], t, end, to, duplicate, 0, args, stmt)
+            }
+        }
         let f = w.fun("$path.$member") ?? w.knownStatic(t, path, member, types, want)
         if path == "tsl" && member == "replaceDefaultUV" && args.len() > 0 && t.exprs[args[0].value.index()].kind is .Closure { .. } {
             let callback = w.fun("tsl.replaceDefaultUVWith") ?? f
@@ -887,7 +946,7 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
         }
         // Blood rejects a string default for a trait parameter (str or StructTypeNode).
         if path == "tsl" && (member == "instancedArray" || member == "attributeArray") && args.len() == 1 {
-            let v = w.value(t, args[0].value, "u32")
+            let v = w.value(t, args[0].value, "*")
             let out: Vec<Piece> = [piece(from, lo(t, args[0].value))]
             append(mut out, v.pieces)
             out.push(text(", \"float\")"))
@@ -897,6 +956,8 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
         if (path == "three.Mesh" || path == "three.SkinnedMesh") && member == "new" && types.len() == 0 && (args.len() < 2 || w.path(t, args[1].value) == "null") {
             return w.finish([piece(from, end), text("<three.Material>")], t, end, to, f, 0, args, stmt)
         }
+        // The common Loader handle also has HDR methods named setType and parse.
+        if path == "three.LUTCubeLoader" && member == "new" { f.ret = path.clone() }
         // new Color(style) and new Color(color).
         if path == "three.Color" && member == "new" && args.len() == 1 {
             let ty = w.emit(t, args[0].value, "", false).ty
@@ -904,6 +965,10 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
                 f = w.fun("three.Color.fromSource") ?? f
                 return w.finish([piece(from, end-3), text("fromSource")], t, end, to, f, 0, args, stmt)
             }
+        }
+        // r188's vector constructors with no arguments make the zero value: vec2() is vec2( 0 ).
+        if args.len() == 0 && isZeroConstructor("$path.$member") {
+            return Out { pieces: [piece(from, end), text("(0f64)")], ty: f.ret.clone() }
         }
         return w.finish([piece(from, end)], t, end, to, f, 0, args, stmt)
     }
@@ -919,6 +984,20 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
     let r = w.open(move inner, member)
     r.pieces = joined([piece(from, lo(t, recv))], r.pieces)
     let dot: Vec<Piece> = [piece(hi(t, recv), end-member.len)]
+    if r.ty == "three.LUTCubeLoader" {
+        let owner = if member == "setType" { "three.Loader" } else { r.ty.clone() }
+        if w.fun("$owner.$member") is .Some(method) {
+            let out = joined([text("$owner.$member(")], r.pieces)
+            for arg in args {
+                out.push(text(", "))
+                let value = w.value(t, arg.value, "")
+                append(mut out, value.pieces)
+            }
+            out.push(text(")"))
+            return Out { pieces: out, ty: if method.ret == "three.Loader" { r.ty.clone() } else { method.ret.clone() } }
+        }
+        r.ty = "three.Loader"
+    }
     if member == "clone" {
         if w.table.has(r.ty, "duplicate") { return w.named(r, dot, "duplicate", end, to, t, args, stmt) }
         let value = w.table.valueOf(r.ty)
@@ -928,9 +1007,43 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
         }
         return Out { pieces: joined(joined(r.pieces, dot), [piece(end-member.len, to)]), ty: r.ty.clone() }
     }
+    if r.ty == "three.PMREMGenerator" && (member == "fromScene" || member == "fromSceneAsync") && args.len() > 0 {
+        if t.exprs[recv.index()].kind is .Path { name } {
+            let i = w.vars.len()
+            while i > 0 {
+                i -= 1
+                if w.vars[i].name != name { continue }
+                let renderer = w.vars[i].renderer.clone()
+                if renderer != "" && w.emit(t, args[0].value, "", false).ty == "three.Object3D" {
+                    if w.table.method(r.ty, member) is .Some(f) {
+                        let start = lo(t, args[0].value)
+                        let out = joined(r.pieces, [piece(hi(t, recv), start), text("mut $renderer, ")])
+                        return w.finish(move out, t, start, to, f, 2, args, stmt)
+                    }
+                }
+                break
+            }
+        }
+    }
+    // Keep the optional BufferAttribute form, including untyped .None.
+    if member == "setIndirect" && r.ty == "three.BufferGeometry" && args.len() > 0 {
+        if w.emit(t, args[0].value, "", false).ty == "three.StorageBufferAttribute" {
+            return w.named(r, dot, "setIndirectAttribute", end, to, t, args, stmt)
+        }
+    }
     // Object3D.update(camera) is of LOD. The one of CubeCamera has two arguments.
     if member == "update" && args.len() == 2 && r.ty == "three.Object3D" { return w.named(r, dot, "updateCube", end, to, t, args, stmt) }
     if member == "copy" && args.len() >= 1 {
+        // Uniform values are snapshots. Copy through the node so the upload version changes.
+        if stmt && r.ty == "tsl.Value" && args.len() == 1 {
+            if t.exprs[recv.index()].kind is .Field { base, name } {
+                let node = w.emit(t, base, "", false)
+                if name == "value" && node.ty == "tsl.Node" {
+                    let source = w.value(t, args[0].value, "*")
+                    return Out { pieces: joined(joined(node.pieces, [text(".setValue(")]), joined(source.pieces, [text(")")])), ty: "()" }
+                }
+            }
+        }
         if w.table.has(r.ty, "copyFrom") { return w.named(r, dot, "copyFrom", end, to, t, args, stmt) }
         let value = w.table.valueOf(r.ty)
         if value != "" {
@@ -1086,6 +1199,7 @@ fn Work.knownMethod(w: Work, ty: str, member: str) -> Fun {
     let inner = option(ty)
     let ret = if member.starts_with("to_") { sub(member, 3, member.len) }
         else if member == "len" { "u64" }
+        else if e != "" && member == "view_of" { ty.clone() }
         else if e != "" && (member == "pop" || member == "get" || member == "first" || member == "last" || member == "get_cloned") { "Option<$e>" }
         else if e != "" && (member == "remove" || member == "removeAt" || member == "swap_remove") { e.clone() }
         else if inner != "" && (member == "unwrap_or" || member == "unwrap_or_else") { inner.clone() }

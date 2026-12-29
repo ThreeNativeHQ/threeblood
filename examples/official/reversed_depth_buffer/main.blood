@@ -1,0 +1,151 @@
+// r188 examples/webgpu_reversed_depth_buffer.html
+namespace reversed_depth_buffer
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, reversedCamera: three.Object3D, scene: three.Object3D
+    logarithmicRenderer: three.WebGPURenderer, reverseRenderer: three.WebGPURenderer
+    renderer: three.WebGPURenderer
+    normalRenderPipeline: three.RenderPipeline, logarithmicRenderPipeline: three.RenderPipeline, reverseRenderPipeline: three.RenderPipeline
+    meshes: Vec<three.Object3D>
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(72, 0.33 * width / height, 5, 9999)
+    camera.position.z = 12
+
+    let reversedCamera = camera.clone()
+
+    let scene = three.Scene.new()
+
+    let xCount: u64 = 1
+    let yCount: u64 = 5
+    let numInstances = xCount * yCount
+
+    let d = 0.0001 // half distance between two planes
+    let o = 0.5 // half x offset to shift planes so they are only partially overlapping
+
+    let positions: Vec<f32> = [
+        (-1 - o).to_f32(), -1, d.to_f32(),
+        (1 - o).to_f32(), -1, d.to_f32(),
+        (-1 - o).to_f32(), 1, d.to_f32(),
+        (1 - o).to_f32(), -1, d.to_f32(),
+        (1 - o).to_f32(), 1, d.to_f32(),
+        (-1 - o).to_f32(), 1, d.to_f32(),
+
+        (-1 + o).to_f32(), -1, (-d).to_f32(),
+        (1 + o).to_f32(), -1, (-d).to_f32(),
+        (-1 + o).to_f32(), 1, (-d).to_f32(),
+        (1 + o).to_f32(), -1, (-d).to_f32(),
+        (1 + o).to_f32(), 1, (-d).to_f32(),
+        (-1 + o).to_f32(), 1, (-d).to_f32()
+    ]
+
+    let colors: Vec<f32> = [
+        1, 0, 0,
+        1, 0, 0,
+        1, 0, 0,
+        1, 0, 0,
+        1, 0, 0,
+        1, 0, 0,
+
+        0, 1, 0,
+        0, 1, 0,
+        0, 1, 0,
+        0, 1, 0,
+        0, 1, 0,
+        0, 1, 0
+    ]
+
+    let geometry = three.BufferGeometry.new()
+    let _ = geometry.setAttribute("position", three.BufferAttribute.new(positions, 3))
+    let _ = geometry.setAttribute("color", three.BufferAttribute.new(colors, 3))
+
+    let material = three.MeshBasicMaterial.new(.{ vertexColors: true })
+
+    let meshes: Vec<three.Object3D> = []
+    for _i in 0..numInstances {
+        let mesh = three.Mesh.new(geometry, material)
+        meshes.push(mesh)
+        scene.add(mesh)
+    }
+
+    let i: u64 = 0
+    for x in 0..xCount {
+        for y in 0..yCount {
+            let z = -800 * i.to_f64()
+            let s = 1 + 50 * i.to_f64()
+
+            let mesh = meshes[i]
+            mesh.position.set(
+                x.to_f64() - xCount.to_f64() / 2 + 0.5,
+                (4.0 - 0.2 * z) * (y.to_f64() - yCount.to_f64() / 2 + 1.0),
+                z
+            )
+            mesh.scale.setScalar(s)
+
+            i += 1
+        }
+    }
+
+    let normalRenderer = three.WebGPURenderer.new()
+    normalRenderer.setSize(0.33 * width, height)
+
+    let logarithmicRenderer = three.WebGPURenderer.new(.{ logarithmicDepthBuffer: true })
+    logarithmicRenderer.setCanvasTarget(three.CanvasTarget.new(three.Element.canvasOf(2)))
+    logarithmicRenderer.setSize(0.33 * width, height)
+
+    let reverseRenderer = three.WebGPURenderer.new(.{ reversedDepthBuffer: true })
+    reverseRenderer.setCanvasTarget(three.CanvasTarget.new(three.Element.canvasOf(3)))
+    reverseRenderer.setSize(0.33 * width, height)
+
+    //
+
+    let normalRenderPipeline = three.RenderPipeline.new(normalRenderer)
+    normalRenderPipeline.outputNode = tsl.pass(scene, camera)
+
+    let logarithmicRenderPipeline = three.RenderPipeline.new(logarithmicRenderer)
+    logarithmicRenderPipeline.outputNode = tsl.pass(scene, camera)
+
+    let reverseRenderPipeline = three.RenderPipeline.new(reverseRenderer)
+    reverseRenderPipeline.outputNode = tsl.pass(scene, reversedCamera)
+
+    let _ = normalRenderer.init()
+    let _ = logarithmicRenderer.init()
+    let _ = reverseRenderer.init()
+
+    App { camera, reversedCamera, scene, logarithmicRenderer, reverseRenderer, renderer: normalRenderer, normalRenderPipeline, logarithmicRenderPipeline, reverseRenderPipeline, meshes }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    let w = 0.33 * width
+    let h = height
+
+    app.renderer.setSize(w, h)
+    app.logarithmicRenderer.setSize(w, h)
+    app.reverseRenderer.setSize(w, h)
+
+    app.camera.aspect = 0.33 * width / height
+    app.camera.updateProjectionMatrix()
+
+    app.reversedCamera.aspect = 0.33 * width / height
+    app.reversedCamera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let now = three.time() / 1000.0
+
+    for i: u64 in 0..app.meshes.len() {
+        let angle = three.MathUtils.degToRad(30)
+        let axis = three.Vector3.new(std.f64.sin(now), std.f64.cos(now), 0)
+        let _ = app.meshes[i].quaternion.setFromAxisAngle(axis, angle)
+    }
+
+    render(mut app)
+}
+
+priv fn render(mut app: App) {
+    app.normalRenderPipeline.render(mut app.renderer)
+    app.logarithmicRenderPipeline.render(mut app.logarithmicRenderer)
+    app.reverseRenderPipeline.render(mut app.reverseRenderer)
+}

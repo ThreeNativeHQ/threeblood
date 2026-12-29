@@ -1,7 +1,7 @@
 //! Files and images for the next frame input. This module owns input kinds 32 to 35, see
 //! src/gpu/stream.blood and src/loaders/image.blood for the request block that comes with command 65.
 //! The browser host decodes with createImageBitmap and sends the same records; host/web/assets/index.js.
-//! An image is delivered in chunks so that a large picture never becomes one huge record.
+//! A record of a file or a picture holds the address of its bytes, see Inbox::give.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,6 @@ use std::sync::{Mutex, OnceLock};
 use image::ImageDecoder;
 
 use crate::exec::Inbox;
-
-const CHUNK: usize = 4096;
 
 struct Request {
     kind: u32,
@@ -89,11 +87,21 @@ fn decode(request: &Request) -> Result<(u32, u32, Vec<u8>), String> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| format!("{}: {error}", request.url))?;
+    let jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder().map_err(|error| format!("{}: {error}", request.url))?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|error| format!("{}: {error}", request.url))?;
+    // Match Chromium's JPEG rounding and chroma upsampling. Keep image's EXIF and CMYK support.
+    let mut image = if jpeg {
+        let (width, height) = decoder.dimensions();
+        image::Limits::default().reserve_buffer(width, height, image::ColorType::Rgba8)
+            .map_err(|error| format!("{}: {error}", request.url))?;
+        turbojpeg::decompress_image(bytes).map(image::DynamicImage::ImageRgba8)
+            .or_else(|_| image::DynamicImage::from_decoder(decoder))
+    } else {
+        image::DynamicImage::from_decoder(decoder)
+    }.map_err(|error| format!("{}: {error}", request.url))?;
     image.apply_orientation(orientation);
-    let rgba = image.to_rgba8();
+    let rgba = image.into_rgba8();
     let (width, height) = (rgba.width(), rgba.height());
     let mut pixels = rgba.into_raw();
     if request.orientation == 1 {
@@ -119,49 +127,6 @@ fn decode(request: &Request) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((width, height, pixels))
 }
 
-fn pack(bytes: &[u8], offset: usize, count: usize) -> Vec<u32> {
-    let mut words = vec![0u32; count.div_ceil(4)];
-    for (i, word) in words.iter_mut().enumerate() {
-        let mut value = 0u32;
-        for b in 0..4 {
-            let at = i * 4 + b;
-            if at < count {
-                value |= (bytes[offset + at] as u32) << (b * 8);
-            }
-        }
-        *word = value;
-    }
-    words
-}
-
-fn send_image(inbox: &Inbox, ticket: u32, width: u32, height: u32, bytes: &[u8]) {
-    let total = bytes.len();
-    let mut offset = 0usize;
-    while offset < total {
-        let count = (total - offset).min(CHUNK * 4);
-        let mut payload = vec![ticket, width, height, total as u32, offset as u32];
-        payload.extend(pack(bytes, offset, count));
-        inbox.push(32, &payload);
-        offset += count;
-    }
-}
-
-fn send_file(inbox: &Inbox, ticket: u32, bytes: &[u8]) {
-    let total = bytes.len();
-    if total == 0 {
-        inbox.push(34, &[ticket, 0, 0]);
-        return;
-    }
-    let mut offset = 0usize;
-    while offset < total {
-        let count = (total - offset).min(CHUNK * 4);
-        let mut payload = vec![ticket, total as u32, offset as u32];
-        payload.extend(pack(bytes, offset, count));
-        inbox.push(34, &payload);
-        offset += count;
-    }
-}
-
 fn fail(inbox: &Inbox, kind: u32, ticket: u32, message: &str) {
     let text: String = message.chars().take(1000).collect();
     let mut payload = vec![ticket, text.len() as u32];
@@ -183,9 +148,9 @@ pub fn poll(inbox: &Inbox) {
         let result = match request.kind {
             _ if request.stopped => Err(String::from("Stopped")),
             1 | 4 => decode(&request).map(|(width, height, bytes)| {
-                send_image(inbox, request.ticket, width, height, &bytes);
+                inbox.give(32, &[request.ticket, width, height, bytes.len() as u32], bytes);
             }),
-            _ => read(&request.url).map(|bytes| send_file(inbox, request.ticket, &bytes)),
+            _ => read(&request.url).map(|bytes| inbox.give(34, &[request.ticket, bytes.len() as u32], bytes)),
         };
         if let Err(text) = result {
             fail(inbox, request.kind, request.ticket, &text);

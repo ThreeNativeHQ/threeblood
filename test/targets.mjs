@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const NAMES = ['plain', 'samples', 'half float', 'float', 'sRGB with samples', 'no depth', 'own depth texture', 'stencil', 'two colors', 'two colors with samples', 'viewport', 'scissor',
-  'one cube face', 'all cube faces', '3D slice', 'layer with samples', 'mipmaps', 'two calls without clear', 'new size', 'clear()', 'MRT by name', 'MRT with another first color', 'MRT with material values']
+  'one cube face', 'all cube faces', '3D slice', 'layer with samples', 'mipmaps', 'two calls without clear', 'new size', 'clear()', 'MRT by name', 'MRT with another first color', 'MRT with material values', 'storage vertices', 'indexed storage vertices', 'indirect storage instances', 'replace and update storage']
 const root = mkdtempSync(join(tmpdir(), 'targets-'))
 try {
   execFileSync('tools/runtime/build', ['test/targets', 'targets_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -72,7 +72,7 @@ async function compare(kind) {
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   device.onuncapturederror = event => errors.push(event.error.message)
   // Attachment, layer, x, y, width, height.
-  const reads = kind >= 20 ? [0, 1, 2].map(i => [i, 0, 0, 0, 70, 48]) : kind === 8 || kind === 9 ? [[0, 0, 0, 0, 70, 48], [1, 0, 0, 0, 70, 48]] : kind === 12 ? [[0, 4, 0, 0, 48, 48]] : kind === 13 ? [0, 1, 2, 3, 4, 5].map(i => [0, i, 0, 0, 48, 48])
+  const reads = kind >= 23 ? Array(2).fill([0, 0, 0, 0, 70, 48]) : kind >= 20 && kind <= 22 ? [0, 1, 2].map(i => [i, 0, 0, 0, 70, 48]) : kind === 8 || kind === 9 ? [[0, 0, 0, 0, 70, 48], [1, 0, 0, 0, 70, 48]] : kind === 12 ? [[0, 4, 0, 0, 48, 48]] : kind === 13 ? [0, 1, 2, 3, 4, 5].map(i => [0, i, 0, 0, 48, 48])
     : kind === 14 ? [[0, 2, 0, 0, 70, 48]] : kind === 15 ? [[0, 1, 0, 0, 70, 48]] : kind === 18 ? [[0, 0, 0, 0, 100, 60]] : [[0, 0, 0, 0, 70, 48], [0, 0, 7, 5, 31, 20]]
   const typed = buffer => kind === 2 ? [...new Uint16Array(buffer)].map(THREE.DataUtils.fromHalfFloat) : kind === 3 ? [...new Float32Array(buffer)] : [...new Uint8Array(buffer)].map(v => v / 255)
 
@@ -122,12 +122,12 @@ async function compare(kind) {
       boxes.push(node)
     }
     renderer.setClearColor(0x204060, 0.5)
-    const options = kind >= 20 ? { [kind]: { count: 3, samples: kind === 21 ? 4 : 0 } } : [{}, { samples: 4 }, { type: THREE.HalfFloatType }, { type: THREE.FloatType }, { colorSpace: THREE.SRGBColorSpace, samples: 4 }, { depthBuffer: false }, { depthTexture: new THREE.DepthTexture(70, 48) },
+    const options = kind >= 20 && kind <= 22 ? { [kind]: { count: 3, samples: kind === 21 ? 4 : 0 } } : [{}, { samples: 4 }, { type: THREE.HalfFloatType }, { type: THREE.FloatType }, { colorSpace: THREE.SRGBColorSpace, samples: 4 }, { depthBuffer: false }, { depthTexture: new THREE.DepthTexture(70, 48) },
       { stencilBuffer: true }, { count: 2 }, { count: 2, samples: 4 }]
     options[15] = { depth: 3, samples: 4 }
     options[16] = { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }
     const target = kind === 12 || kind === 13 ? new THREE.CubeRenderTarget(48) : kind === 14 ? new THREE.RenderTarget3D(70, 48, 4) : new THREE.RenderTarget(70, 48, options[kind] ?? {})
-    if (kind >= 20) {
+    if (kind >= 20 && kind <= 22) {
       const { mrt, output, normalView, positionView, vec4, diffuseColor, metalness, roughness } = THREE.TSL
       target.textures.forEach((texture, i) => { texture.name = ['output', 'normal', 'other'][i] })
       if (kind === 20) renderer.setMRT(mrt({ output, normal: normalView }).setClearColor('normal', 0x8080ff, 0.5))
@@ -136,9 +136,43 @@ async function compare(kind) {
     }
     if (kind === 10) target.viewport.set(8, 4, 40, 30)
     if (kind === 11) { target.scissor.set(10, 6, 33, 20); target.scissorTest = true }
+    let update, storageGeometry
+    if (kind >= 23) {
+      scene.clear()
+      const { Fn, storage, vec3, vec4, attributeArray, instancedArray, attribute } = THREE.TSL
+      const g = kind === 25 ? new THREE.InstancedBufferGeometry() : new THREE.BufferGeometry()
+      const pos = kind === 25 ? attributeArray(3, 'vec4') : storage(new THREE.StorageBufferAttribute(3, 4), 'vec4')
+      const rgb = storage(new THREE.StorageBufferAttribute(3, 3), 'vec3')
+      storageGeometry = g
+      g.setAttribute('color', rgb.value).setAttribute('position', pos.value)
+      if (kind === 24) g.setIndex([0, 2, 1])
+      if (kind === 25) {
+        g.setAttribute('offset', instancedArray(new Float32Array([-1.5, 0, 0, 1.5, 0, 0]), 'vec3').value)
+        g.instanceCount = 2
+        g.setIndirect(new THREE.IndirectStorageBufferAttribute(new Uint32Array([3, 2, 0, 0]), 4))
+        const material = new THREE.MeshBasicNodeMaterial({ vertexColors: true })
+        material.positionNode = attribute('position', 'vec3').add(attribute('offset', 'vec3'))
+        scene.add(new THREE.Mesh(g, material))
+      } else scene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true })))
+      const sign = kind === 24 ? -1 : 1
+      update = x => renderer.compute(Fn(() => {
+        pos.element(0).assign(vec4(x - sign, -1, 0, 1))
+        pos.element(1).assign(vec4(x + sign, -1, 0, 1))
+        pos.element(2).assign(vec4(x, 1, 0, 1))
+        rgb.element(0).assign(vec3(x, 0, 0))
+        rgb.element(1).assign(vec3(0, 1, 0))
+        rgb.element(2).assign(vec3(0, 0, 1))
+      })().compute(1))
+    }
     let frames = 0
     function picture() {
       frames++
+      if (kind === 26 && frames === 3) storageGeometry.setAttribute('color', new THREE.StorageBufferAttribute(new Float32Array([1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1]), 4))
+      if (kind === 26 && frames === 4) {
+        storageGeometry.attributes.color.setXYZ(0, 0, 0, 0)
+        storageGeometry.attributes.color.needsUpdate = true
+      }
+      update?.(frames % 2)
       boxes.forEach((box, i) => box.rotation.set(0.3 * frames, 0.5 * i, 0))
       const face = { 12: 4, 14: 2, 15: 1 }[kind] ?? 0
       if (kind === 18 && frames === 2) target.setSize(100, 60)

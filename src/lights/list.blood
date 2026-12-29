@@ -45,6 +45,7 @@ priv const SHADOW_ROWS: u32 = 8
     mode: u32 = 0
     // The type of renderer.shadowMap.
     filter: u32 = 0
+    transmitted: bool = false
     vsm: bool = false
     // True when the renderer has shadows.
     casts: bool = false
@@ -52,11 +53,13 @@ priv const SHADOW_ROWS: u32 = 8
     maps: Vec<Texture> = []
     // The layers of the camera.
     layers: u32 = 0
+    // The renderer uses r188 DynamicLighting: batched ambient and hemisphere lights add irradiance only.
+    dynamic: bool = false
 }
 priv fn four(mut to: Vec<f32>, x: f64, y: f64, z: f64, w: f64) { to.push(x.to_f32()); to.push(y.to_f32()); to.push(z.to_f32()); to.push(w.to_f32()) }
 
 // How the shaders read the shadow maps.
-fn LightList.reading(l: LightList) -> u32 { if l.vsm { S_VSM } else { l.filter } }
+fn LightList.reading(l: LightList) -> u32 { (if l.vsm { S_VSM } else { l.filter }) | (if l.transmitted { S_TRANSMITTED } else { 0 }) }
 fn LightList.clear(mut l: LightList) {
     l.nodes.clear()
     l.data.clear()
@@ -88,7 +91,7 @@ fn LightList.plan(mut l: LightList, mut c: GpuCache, camera: Object3D, projectio
     }
     four(mut l.data, ambient.r, ambient.g, ambient.b, hemispheres.to_f64())
     four(mut l.data, count.to_f64(), (HEADER_ROWS+count*LIGHT_ROWS).to_f64(), 0.0, 0.0)
-    four(mut l.data, 1.0, 0.0, 0.0, 0.0)
+    four(mut l.data, 1.0, 0.0, if l.dynamic { 1.0 } else { 0.0 }, 0.0)
     // The environment, see SKY_ROW.
     for i: u64 in 0..3 { four(mut l.data, sky[i*4], sky[i*4+1], sky[i*4+2], sky[i*4+3]) }
     for _i: u32 in 0..2 { four(mut l.data, 0.0, 0.0, 0.0, 0.0) }
@@ -408,7 +411,7 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
         }
         size = std.num.max(size, if shares { v.width*3 } else { std.num.max(v.width, v.height) })
     }
-    c.openShadows(size)
+    c.openShadows(size, l.transmitted)
     l.mode = l.reading()
     let k = 0u64
     let last = 0xffffffffu32
@@ -468,7 +471,7 @@ fn LightList.keep(l: LightList, mut layer: ShadowLayer, from: u64, end: u64) {
     }
 }
 // The pipeline state of the depth passes.
-fn LightList.depthState(l: LightList) -> u64 { if l.vsm { V_DEPTH | V_FRONT } else { V_DEPTH } }
+fn LightList.depthState(l: LightList) -> u64 { V_DEPTH | (if l.vsm { V_FRONT } else { 0 }) | (if l.transmitted { V_TRANSMITTED } else { 0 }) }
 // How many shadow cameras this render call draws. r188 has one pass for each, so the casters that stay do not count.
 fn LightList.drawn(l: LightList) -> u32 {
     let count = 0u32

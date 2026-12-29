@@ -1,0 +1,70 @@
+// r188 examples/webgpu_furnace_test.html
+namespace furnace_test
+pub fn root() {}
+
+pub struct App { scene: three.Object3D, camera: three.Object3D, renderer: three.WebGPURenderer }
+
+const COLOR: u32 = 0xcccccc
+
+pub fn start(width: f64, height: f64) -> App {
+    let aspect = width / height
+
+    // renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.setPixelRatio(1)
+    renderer.init()
+
+    // scene
+    let scene = three.Scene.new()
+
+    // camera
+    let camera = three.PerspectiveCamera.new(40, aspect, 1, 30)
+    camera.position.set(0, 0, 18)
+
+    let radianceMap = createEnvironment(scene, mut renderer)
+    createObjects(scene, radianceMap)
+    App { scene, camera, renderer }
+}
+
+priv fn createObjects(scene: three.Object3D, radianceMap: three.Texture) {
+    let geometry = three.SphereGeometry.new(0.4, 32, 16)
+    for x: u32 in 0..=10 {
+        for y: u32 in 0..=10 {
+            let material = three.MeshPhysicalMaterial.new(.{
+                roughness: x.to_f64() / 10,
+                metalness: y.to_f64() / 10,
+                color: 0xffffff,
+                envMap: radianceMap,
+                envMapIntensity: 1,
+                transmission: 0,
+                ior: 1.5
+            })
+            let mesh = three.Mesh.new(geometry, material)
+            mesh.position.x = x.to_f64() - 5
+            mesh.position.y = 5 - y.to_f64()
+            scene.add(mesh)
+        }
+    }
+}
+
+priv fn createEnvironment(scene: three.Object3D, mut renderer: three.WebGPURenderer) -> three.Texture {
+    let envScene = three.Scene.new()
+    envScene.background = three.Color.new(COLOR.to_f64())
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+    let radianceMap = pmremGenerator.fromScene(envScene).texture
+    pmremGenerator.dispose()
+    scene.background = envScene.background
+    radianceMap
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

@@ -48,6 +48,16 @@ const LOAD: u32 = 32
 const IMAGE: u32 = 64
 const IMAGE_READS: u32 = 4
 const IMAGE_BOTH: u32 = 8
+// Texture: four texels around the coordinate. c is the channel, or the compare value of a depth texture.
+const GATHER: u32 = 128
+// Texture: a depth texture compared with c. d is the texel offset of a gather, of a compare or of a sample.
+const COMPARE: u32 = 256
+// Texture: d is a texel offset for the coordinate.
+const OFFSET: u32 = 512
+// Texture: next holds a Fn parameter node until the call inlines the source texture in a.
+const PARAM_SOURCE: u32 = 1024
+// Storage: a single struct binding, not an array of elements.
+const STRUCT_BUFFER: u32 = 256
 
 // Bits 0 to 3: a to d are nodes. Bit 4: b and c are a range of links.
 pub fn Row.reads(row: Row) -> u32 {
@@ -113,6 +123,8 @@ pub struct Graph {
     shadowContext: Node = NONE
     // Nodes that stand for an object: an MRTNode or a LightsNode of a material. Then all LightsNodes.
     stands: Vec<(Node, u64)> = []
+    // The nodes that read the depth of the drawn point, for the getViewZ of a context.
+    viewZs: Vec<Node> = []
     light_lists: Vec<u64> = []
 }
 // The numbers of texture sources: the ones of the renderer, then the maps of a material, then the textures of the app.
@@ -190,6 +202,7 @@ pub const SKINNED_MESH: u32 = 19
 pub const INSTANCED_MESH: u32 = 20
 pub const MORPHED_MESH: u32 = 21
 pub const OBJECT_ROWS: u32 = 22
+pub const ALPHA_TO_COVERAGE: u32 = 23
 pub fn whenMap(condition: u32, detail: u32, thenNode: Node, elseNode: Node) -> Node {
     push(Row { op: .When, a: condition, b: thenNode.id, c: elseNode.id, d: detail })
 }
@@ -200,7 +213,7 @@ pub fn when(condition: u32, thenNode: Node, elseNode: Node, name: str = "") -> N
 
 // ---------- values ----------
 // Numbers of one constant or uniform. Matrices are in column order.
-@derive(Copy) pub struct Value { type: u32 = 0, weak: bool = false, data: [f64; 16] = [0.0; 16] }
+@derive(Copy) pub struct Value { storage: Node = NONE, type: u32 = 0, weak: bool = false, data: [f64; 16] = [0.0; 16] }
 
 // Everything that r188 accepts in place of a node.
 pub trait IntoNode {
@@ -227,6 +240,7 @@ pub fn Graph.constant(mut g: Graph, v: Value) -> Node {
 pub fn constant(v: Value) -> Node { edit { g => g.constant(v) } }
 pub fn Graph.value_of(g: Graph, node: Node) -> Value {
     let row = g.rows[node.id.to_u64()]
+    if row.op == Op.Storage { return Value { storage: node } }
     let v = Value { type: row.type, weak: row.flags & WEAK != 0 }
     if row.op == Op.Const || row.op == Op.Uniform {
         for i: u64 in 0..type_length(row.type).to_u64() { v.data[i] = g.values[row.a.to_u64() + i] }

@@ -4,14 +4,24 @@ namespace three
 pub const LinearSRGBColorSpace: str = "srgb-linear"
 pub const SRGBColorSpace: str = "srgb"
 
+// r188 passes requiredLimits to requestDevice. The host opens the device with the adapter's limits.
+pub struct RequiredLimits { maxStorageBuffersInVertexStage: u32 = 0 }
 pub struct WebGPURendererParameters {
     alpha: bool = true, depth: bool = true, stencil: bool = false, antialias: bool = false, samples: u32 = 0, reversedDepthBuffer: bool = false, logarithmicDepthBuffer: bool = false
     outputBufferType: u32 = 1016
+    // forceWebGL is a WebGL fallback of r188; the host runs WebGPU only.
+    forceWebGL: bool = false, requiredLimits: RequiredLimits = RequiredLimits {}
 }
-pub struct ShadowMap { pub enabled: bool = false, pub type: u32 = PCFShadowMap }
+pub struct ShadowMap { pub enabled: bool = false, pub transmitted: bool = false, pub type: u32 = PCFShadowMap }
 // r188 Lighting.js without its light nodes, which a Blood app does not hold.
-pub struct Lighting { pub enabled: bool = true }
+pub struct Lighting { pub enabled: bool = true, dynamic: bool = false }
 pub fn Lighting.new() -> Lighting { Lighting {} }
+// DynamicLighting of r188 examples/jsm/lighting/DynamicLighting.js. r188 batches the analytic lights of a scene in uniform
+// arrays so a change of the light count keeps the pipelines; the light math is getDistanceAttenuation, as in the standard
+// lights, and the batched ambient and hemisphere lights add irradiance only (no radiance, see AmbientLightDataNode).
+pub struct DynamicLightingOptions { maxDirectionalLights: f64 = 8.0, maxPointLights: f64 = 16.0, maxSpotLights: f64 = 16.0, maxHemisphereLights: f64 = 4.0 }
+pub struct DynamicLighting {}
+pub fn DynamicLighting.new(options: DynamicLightingOptions = DynamicLightingOptions {}) -> Lighting { let _ = options; Lighting { dynamic: true } }
 
 // renderer.info, as r188 Info.js. A frame of the SDK resets the counts of the frame when autoReset is true.
 pub struct InfoRender { calls: u32 = 0, frameCalls: u32 = 0, drawCalls: u32 = 0, triangles: f64 = 0.0, points: f64 = 0.0, lines: f64 = 0.0 }
@@ -94,6 +104,7 @@ pub struct WebGPURenderer {
     priv stagingQuad: Option<Object3D> = .None
     priv stagingFor: OutputState = OutputState {}
     priv plain: bool = false
+    priv started: bool = false
     // What renderOutput() nodes without arguments read.
     priv context: OutputState = OutputState {}
     // True until something else than a quad draws to the canvas. A quad needs no more than one sample.
@@ -109,6 +120,8 @@ pub struct WebGPURenderer {
     priv part: u64 = 0
     // The picture of the canvas can have transparent pixels since its last clear.
     priv veiled: bool = true
+    priv keepStaging: bool = false
+    priv retained: bool = false
     priv eye: Option<Vector4> = .None
     priv eyeRatio: f64 = 1.0
     // True while a caster has its callbacks.
@@ -154,6 +167,8 @@ pub fn WebGPURenderer.hasFeature(r: WebGPURenderer, name: str) -> bool {
     for i: u64 in 0..20 { if FEATURES[i] == wanted { return std.web.spareWord(FEATURES_WORD) >> i & 1 != 0 } }
     false
 }
+// r188 builder.isAvailable(name), while a shader is built.
+pub fn hasDeviceFeature(name: str) -> bool { WebGPURenderer.hasFeature(WebGPURenderer {}, name) }
 pub fn WebGPURenderer.initialized(r: WebGPURenderer) -> bool { let _ = r; true }
 pub fn WebGPURenderer.hasInitialized(r: WebGPURenderer) -> bool { let _ = r; true }
 pub fn WebGPURenderer.coordinateSystem(r: WebGPURenderer) -> u32 { let _ = r; WebGPUCoordinateSystem }
@@ -183,9 +198,8 @@ pub fn WebGPURenderer.getClearColor(r: WebGPURenderer, mut target: Color) -> vie
     target = r.clear.back
     target
 }
-// A plain 0xff8800 has no type of its own for a generic parameter, so this takes the number form of r188.
-pub fn WebGPURenderer.setClearColor(mut r: WebGPURenderer, color: u32, alpha: f64 = 1.0) {
-    r.clear.back.setHex(color)
+pub fn WebGPURenderer.setClearColor<T: ColorSource>(mut r: WebGPURenderer, color: T, alpha: f64 = 1.0) {
+    let _ = r.clear.back.set(color)
     r.clear.backAlpha = alpha
 }
 pub fn WebGPURenderer.getClearAlpha(r: WebGPURenderer) -> f64 { r.clear.backAlpha }
@@ -219,6 +233,7 @@ pub fn WebGPURenderer.dispose(mut r: WebGPURenderer) {
     dropSkies()
     release(ALL_GONE, r.slot.to_u64())
     r.slot = 0
+    r.started = false
     r.info.reset()
     r.info = Info { autoReset: r.info.autoReset, frame: r.info.frame }
 }
@@ -239,7 +254,7 @@ priv fn WebGPURenderer.area(r: WebGPURenderer) -> [u32; 2] { if r.into is .Some(
 priv fn WebGPURenderer.bits(r: WebGPURenderer) -> u64 { (if r.into is .Some(t) { cacheRef().edit { c => t.bits(mut c, r.mrt) } } else { r.canvasBits() }) | (if r.logarithmicDepthBuffer { V_LOG_DEPTH } else { 0 }) }
 // True when the canvas gets the colors as they are.
 fn WebGPURenderer.linear(r: WebGPURenderer) -> bool { r.plain || r.outputColorSpace == LinearSRGBColorSpace }
-priv fn WebGPURenderer.wide(r: WebGPURenderer) -> bool { r.samples >= 4 && !r.quadsOnly }
+priv fn WebGPURenderer.wide(r: WebGPURenderer) -> bool { r.samples >= 4 && !r.quadsOnly && !r.plain }
 priv fn WebGPURenderer.canvasBits(r: WebGPURenderer) -> u64 {
     (if r.linear() { V_LINEAR } else { 0 }) | (if r.wide() { V_MULTISAMPLE } else { 0 })
         | (if r.stencil { V_STENCIL } else { 0 }) | (if r.depth || r.stencil { 0 } else { V_FLAT })
@@ -292,7 +307,10 @@ priv fn WebGPURenderer.target(mut r: WebGPURenderer, size: [u32; 2], back: [f64;
 pub fn WebGPURenderer.clear(mut r: WebGPURenderer, color: bool = true, depth: bool = true, stencil: bool = true) {
     if r.shading { return }
     if color && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 }
-    if r.staged() {
+    // A manual clear must land in the same buffer as the draws that load it.
+    let staged = r.staged(color && (!r.autoClear || !r.autoClearColor) || !color && r.retained)
+    if color && r.into is .None && r.outputTarget is .None { r.retained = staged }
+    if staged {
         let into = r.into
         let t = r.frameBuffer()
         r.into = .Some(t)
@@ -330,7 +348,14 @@ priv fn sceneHook(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, befo
     else { scene.onAfterRender(mut r, scene, camera, BufferGeometry {}, Material.none(), .None) }
 }
 
+// r188 starts Animation on the first render or compute. A clear can already have drawn the output quad.
+fn WebGPURenderer.startFrameLoop(mut r: WebGPURenderer) {
+    if r.started { return }
+    r.started = true
+    if r.info.autoReset { r.info.reset() }
+}
 pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Object3D) {
+    if !r.plain { r.startFrameLoop() }
     three.processAssets()
     if r.nested == 0 && r.pipeline is .Some(p) { bakeMeshletAtlases(mut r, p) }
     // A render callback can release a node, a geometry or a material of this frame.
@@ -354,27 +379,24 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
     r.eyeRatio = if into is .None && r.outputTarget is .None { r.getPixelRatio() } else { 1.0 }
     let veiled = r.veiled
     if !quad && r.autoClear && r.autoClearColor && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 && !coversAll(scene) }
-    let staged = !quad && (r.staged() || cards)
+    // All eyes share the target, even if only a later eye sees a blended draw.
+    let staged = !quad && (r.staged(camera.isArrayCamera() || r.retained && (!r.autoClear || !r.autoClearColor)) || cards)
     if !draw { r.veiled = veiled }
-    if staged {
-        let t = r.frameBuffer()
-        r.into = .Some(t)
-        drawInto(mut r, scene, camera, lights, draw)
-        r.into = into
-        if draw {
-            let pipeline = r.pipeline
-            r.pipeline = .None
-            r.renderOutput(t)
-            r.pipeline = pipeline
-        }
-        return
-    }
-    if into is .None {
+    if staged { r.into = .Some(r.frameBuffer()) }
+    else if into is .None {
         r.into = r.outputTarget
         if !quad && r.into is .None { r.quadsOnly = false }
     }
     drawInto(mut r, scene, camera, lights, draw)
+    let target = r.into
     r.into = into
+    if draw && !quad && into is .None && r.outputTarget is .None { r.retained = target is .Some(_) }
+    if draw && target != into && target is .Some(t) && r.staging == target {
+        let pipeline = r.pipeline
+        r.pipeline = .None
+        r.renderOutput(t)
+        r.pipeline = pipeline
+    }
 }
 priv fn setCameraIndex(index: u32) { scene.cameraIndexUniform().setValue(index) }
 priv fn drawInto(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
@@ -513,6 +535,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     f.meshlets = r.pipeline
     let shadows = r.shadowMap.enabled
     f.lights.casts = shadows
+    f.lights.transmitted = shadows && r.shadowMap.transmitted
     f.lights.vsm = shadows && r.shadowMap.type == VSMShadowMap
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let back = backdropOf(scene)
@@ -536,11 +559,18 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         if lights != scene { f.lightsOf(lights, camera) }
         // r188 draws a lit material black when lighting is off.
         if !r.lighting.enabled { f.lights.nodes.clear() }
+        f.lights.dynamic = r.lighting.dynamic
         let sky = c.takeSky(scene)
         f.lights.plan(mut c, camera, projection, view, shadows, sky)
         // r188 compiles without the shadow maps.
         if !draw || f.lights.views.len() == 0 { f.asks = false }
-        if !f.hooked && !f.asks { c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len()); f.castShadows(mut c, false); f.flushGroupShades() }
+        if !f.hooked && !f.asks {
+            c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len())
+            // A frozen map must wait for the first receiver while a model loads.
+            let idle = f.lights.transmitted && !f.reads(c, clip)
+            f.castShadows(mut c, idle)
+            f.flushGroupShades()
+        }
         if f.hooked || !f.asks {
             meshletPass(r, mut c, mut f, scene, camera, clip, projection, reversed, position)
             f.pass(c, clip, 0, reversed, callbacks)
@@ -609,6 +639,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
             c.reserveCasters(get64(nodeStore()+USED)+f.shades.len()+f.groups.len())
             f.castShadows(mut c, f.asks && !f.asked)
             f.flushGroupShades()
+            f.stageOutput = false
             let start = f.runs.len()
             for i: u64 in 0..f.late.len() {
                 let d = f.late[i]
@@ -620,6 +651,16 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         f.ends.push(f.runs.len())
     }
 
+    // Keep the staged pipelines after the first blended canvas draw so toggling visibility does not rebuild them.
+    if f.stageOutput && !r.keepStaging && r.outputTarget is .None && (r.into is .None || r.into == r.staging)
+        && !r.linear() && !scene.isQuadMesh() {
+        r.keepStaging = true
+        if r.into is .None {
+            let t = r.frameBuffer()
+            r.into = .Some(t)
+            sizeScreens(t)
+        }
+    }
     if draw { drawPasses(mut r, move f, scene, camera, projection, view, position) }
     else {
         let state = r.bits() | (if reversed { V_REVERSED } else { 0 }) | f.lights.bits() | (if camera.isOrthographicCamera() { V_ORTHO } else { 0 }) | (if r.lighting.enabled { skyMode(scene) << V_SKY } else { 0 })
@@ -786,6 +827,7 @@ pub fn WebGPURenderer.flush(mut r: WebGPURenderer, mut out: [u32]) -> u32 {
     r.info.frame += 1
     if r.info.autoReset { r.info.reset() }
     cacheRef().edit { c =>
+        c.frame += 1 // One host flush advances the passes of every renderer.
         c.stage.chunk = 0
         c.stage.used = 0
         c.passes = 0

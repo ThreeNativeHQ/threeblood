@@ -12,7 +12,13 @@ try {
   symlinkSync(resolve('host'), join(root, 'host'))
   symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
   await browser(root, async page => {
-    const cases = await page.evaluate(compare)
+    const { cases, addons } = await page.evaluate(compare)
+    for (const { name, ours, theirs } of addons) {
+      assert.equal(ours.length, 256)
+      assert(ours.some(v => v !== ours[0]))
+      assert.deepEqual(ours, theirs, name)
+      console.log(name, ours.length, 'uint words match r188')
+    }
     for (const { kind, ours, theirs } of cases) {
       assert.deepEqual(ours.facts, theirs.facts, `case ${kind}: facts`)
       assert.equal(ours.early, 0, `case ${kind}: the second read is ready before the GPU wrote it`)
@@ -61,6 +67,13 @@ async function gray(png) {
   return { width: image.width, bytes: Array.from({ length: data.length / 4 }, (_, i) => data[i * 4]) }
 }
 async function compare() {
+  const map = document.createElement('script')
+  map.type = 'importmap'
+  map.textContent = JSON.stringify({ imports: {
+    'three/webgpu': '/node_modules/three/build/three.webgpu.js',
+    'three/tsl': '/node_modules/three/build/three.tsl.js'
+  } })
+  document.head.appendChild(map)
   const THREE = await import('/node_modules/three/build/three.webgpu.js'), T = THREE.TSL
   const { executor } = await import('/host/web/gpu/exec.js')
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
@@ -68,7 +81,7 @@ async function compare() {
   const LIMIT = 300, out = e.blood_alloc(LIMIT * 4, 16), errors = []
   const device = await (await navigator.gpu.requestAdapter()).requestDevice()
   device.onuncapturederror = event => errors.push(event.error.message)
-  const integer = kind => kind === 2 || kind === 3 || kind === 5
+  const integer = kind => kind === 2 || kind === 3 || kind === 5 || kind >= 8
   const typed = (kind, buffer) => [...new (integer(kind) ? Uint32Array : Float32Array)(buffer)]
 
   async function ours(kind) {
@@ -91,6 +104,14 @@ async function compare() {
         if (count) return typed(kind, e.memory.buffer.slice(out, out + count * 4))
       }
       throw Error('No readback')
+    }
+    if (kind >= 8) {
+      await draw(1)
+      const result = await wait()
+      e.finish(app, out, LIMIT)
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+      exec.dispose()
+      return result
     }
     for (let i = 0; i < 99; i++) await draw(0)
     await draw(1)
@@ -117,6 +138,23 @@ async function compare() {
   async function theirs(kind) {
     const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
     await renderer.init()
+    if (kind >= 8) {
+      const input = new THREE.StorageBufferAttribute(Uint32Array.from({ length: 256 }, (_, i) => (i * 73 + 17) % 97), 1)
+      let output = input
+      if (kind === 8) {
+        const { BitonicSort } = await import('/node_modules/three/examples/jsm/gpgpu/BitonicSort.js')
+        const sort = new BitonicSort(T.storage(input, 'uint', input.count))
+        for (let i = 0; i < sort.stepCount; i++) sort.computeStep(renderer)
+      } else {
+        const { PrefixSum } = await import('/node_modules/three/examples/jsm/gpgpu/PrefixSum.js')
+        const sum = new PrefixSum(input, { isInclusive: false })
+        sum.compute(renderer)
+        output = sum._storageBuffers.unvectorizedOutputBuffer.value
+      }
+      const result = typed(kind, await renderer.getArrayBufferAsync(output))
+      await renderer.dispose()
+      return result
+    }
     const numbers = count => Float32Array.from({ length: count }, (_, i) => i * 0.5)
     const speed = T.uniform(0.25), i = T.instanceIndex, nodes = []
     const data = kind === 1 ? new THREE.StorageBufferAttribute(numbers(192), 3) : kind === 5 ? new THREE.StorageInstancedBufferAttribute(16, 1, Uint32Array) : new THREE.StorageBufferAttribute(numbers(256), 4)
@@ -202,7 +240,9 @@ async function compare() {
   }
   const cases = []
   for (let kind = 0; kind < 8; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
+  const addons = []
+  for (const [kind, name] of [[8, 'BitonicSort'], [9, 'PrefixSum']]) addons.push({ name, ours: await ours(kind), theirs: await theirs(kind) })
   device.destroy()
   if (errors.length) throw Error(errors.join('\n'))
-  return cases
+  return { cases, addons }
 }

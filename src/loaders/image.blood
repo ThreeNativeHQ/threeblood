@@ -22,9 +22,9 @@ priv const RECORD_FILE_ERROR: u32 = 35
 
 pub fn ImageLoader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_IMAGE, manager) }
 pub fn ImageBitmapLoader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_IMAGE_BITMAP, manager) }
-pub fn ImageBitmapLoader.isImageBitmapLoader(l: Loader) -> bool { l.index != 0 && loaderKind(l) == LOADER_IMAGE_BITMAP }
-pub fn ImageBitmapLoader.options(l: Loader) -> ImageBitmapOptions { loaderState(l).edit { s => s.options.clone() } }
-pub fn ImageBitmapLoader.setOptions(l: Loader, options: ImageBitmapOptions) -> Loader {
+pub fn Loader.isImageBitmapLoader(l: Loader) -> bool { l.index != 0 && loaderKind(l) == LOADER_IMAGE_BITMAP }
+pub fn Loader.options(l: Loader) -> ImageBitmapOptions { loaderState(l).edit { s => s.options.clone() } }
+pub fn Loader.setOptions(l: Loader, options: ImageBitmapOptions) -> Loader {
     loaderState(l).edit { s => s.options = options.clone() }
     l
 }
@@ -154,6 +154,7 @@ priv fn requestFile(l: Loader, path: str, what: LoadRequest) {
     let cached = Cache.get(fileCacheKey(url))
     if cached is .None && (!validAssetPath(url) || !plainPath(url)) {
         failRequest(manager, url, what.onError)
+        if what.model is .Some(model) { modelFailed(model, "Cannot load ${url}") }
         if what.group != 0u32 { cubeRelease(what.group, what.texture, what.generation) }
         return
     }
@@ -179,22 +180,6 @@ priv fn deliverFile(req: LoadRequest, bytes: Vec<u8>) {
     req.manager.itemEnd(req.url)
 }
 
-priv fn pendingExists(ticket: u32) -> bool {
-    pendingTable().edit { t => {
-        let found = false
-        for i: u64 in 0..t.len() { if t[i].ticket == ticket { found = true } }
-        found
-    } }
-}
-
-priv fn dropChunk(ticket: u32) {
-    chunkTable().edit { t => {
-        for i: u64 in 0..t.len() {
-            if t[i].ticket == ticket { let _ = t.try_remove(i); return }
-        }
-    } }
-}
-
 priv fn takePending(ticket: u32) -> Option<LoadRequest> {
     pendingTable().edit { t => {
         for i: u64 in 0..t.len() {
@@ -204,59 +189,23 @@ priv fn takePending(ticket: u32) -> Option<LoadRequest> {
     } }
 }
 
-// Collects one chunk of a response; returns the whole payload on the chunk that completes it.
-priv fn collectChunk(image: bool, record: three.gpu.Record) -> Option<LoadChunk> {
-    let ticket = record.word(0)
-    let fields: u64 = if image { 5u64 } else { 3u64 }
-    let total = record.word(if image { 3u64 } else { 1u64 })
-    let offset = record.word(if image { 4u64 } else { 2u64 })
-    let width = if image { record.word(1) } else { 0u32 }
-    let height = if image { record.word(2) } else { 0u32 }
-    let available = (record.words - fields) * 4u64
-    let count = std.num.min(available, (total - offset).to_u64())
-    let index = chunkTable().edit { t => {
-        let at: u64 = 0
-        let found = false
-        for i in 0..t.len() { if t[i].ticket == ticket { at = i; found = true } }
-        if !found {
-            t.push(LoadChunk { ticket, total, width, height })
-            at = t.len() - 1u64
-        }
-        at
-    } }
-    chunkTable().edit { t => {
-        for i: u64 in 0..count {
-            let word = record.word(fields + i / 4u64)
-            t[index].bytes.push(((word >> ((i % 4u64) * 8u64).to_u32()) & 255u32).to_u8())
-        }
-        if t[index].bytes.len() >= total.to_u64() { t.try_remove(index) } else { .None }
-    } }
-}
-
 priv fn current(req: LoadRequest) -> bool {
     !textureDisposed(req.texture) && generationOf(req.texture) == req.generation &&
         req.epoch == LoadingManager.abortController(req.manager)
 }
 
 priv fn imageArrived(record: three.gpu.Record) {
-    let ticket = record.word(0)
-    if !pendingExists(ticket) { return }
-    let chunk = collectChunk(true, record)
-    if chunk is .None { return }
-    let full = chunk ?? return
-    let found = takePending(ticket)
-    if found is .None { return }
-    let req = found ?? return
-    if req.ultra is .Some(load) { ultraArrived(req, load, full.width, full.height, full.bytes); return }
+    let req = takePending(record.word(0)) ?? return
+    let width = record.word(1)
+    let height = record.word(2)
+    let bytes = record.bytes(3)
+    if req.ultra is .Some(load) { ultraArrived(req, load, width, height, bytes); return }
     if req.aborted { loadFailed(req, ""); return }
     if !current(req) {
         if req.group != 0u32 { cubeRelease(req.group, req.texture, req.generation) }
         req.manager.itemEnd(req.url)
         return
     }
-    let width = full.width
-    let height = full.height
-    let bytes = full.bytes
     if req.group != 0 {
         cubeFace(req, width, height, bytes)
         req.manager.itemEnd(req.url)
@@ -270,7 +219,6 @@ priv fn imageArrived(record: three.gpu.Record) {
 
 priv fn imageFailed(record: three.gpu.Record) {
     let ticket = record.word(0)
-    dropChunk(ticket)
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return
@@ -287,22 +235,17 @@ priv fn imageFailed(record: three.gpu.Record) {
 
 // An aborted load also comes here when its bytes were already on the way.
 priv fn loadFailed(req: LoadRequest, text: str) {
-    if req.onError is .Some(report) { report(if req.aborted { "AbortError: the load was aborted" } else { text }) }
+    let why = if req.aborted { "AbortError: the load was aborted" } else { text }
+    if req.onError is .Some(report) { report(why) }
+    if req.model is .Some(model) { modelFailed(model, why) }
     req.manager.itemError(req.url)
     req.manager.itemEnd(req.url)
 }
 
 priv fn fileArrived(record: three.gpu.Record) {
-    let ticket = record.word(0)
-    if !pendingExists(ticket) { return }
-    let chunk = collectChunk(false, record)
-    if chunk is .None { return }
-    let full = chunk ?? return
-    let found = takePending(ticket)
-    if found is .None { return }
-    let req = found ?? return
+    let req = takePending(record.word(0)) ?? return
     if req.aborted { loadFailed(req, ""); return }
-    let bytes = full.bytes
+    let bytes = record.bytes(1)
     Cache.add(fileCacheKey(req.url), bytes.clone())
     if req.onProgress is .Some(progress) { progress(req.url, 1u64, 1u64) }
     deliverFile(req, bytes)
@@ -318,7 +261,6 @@ priv fn cachedArrived(ticket: u32) {
 
 priv fn fileFailed(record: three.gpu.Record) {
     let ticket = record.word(0)
-    dropChunk(ticket)
     let found = takePending(ticket)
     if found is .None { return }
     let req = found ?? return

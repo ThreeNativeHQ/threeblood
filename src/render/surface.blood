@@ -51,11 +51,27 @@ priv fn shadowCut(look: Look, key: u64) -> tsl.Node {
         if look.node(N_COLOR) != tsl.NONE { alpha = alpha.mul(look.node(N_COLOR).toVec4().w()) }
         if look.node(N_CAST_SHADOW) != tsl.NONE { alpha = alpha.mul(look.node(N_CAST_SHADOW).toVec4().w()) }
         discardAlpha(look, key, alpha.mul(scene.withMap(M_ALPHA_MAP, scene.mapTexture(M_ALPHA_MAP).x(), tsl.float(1f64))).toVar())
-        tsl.vec4(0f64)
+        if key & V_TRANSMITTED == 0 { tsl.vec4(0f64) }
+        else { tsl.vec4(look.own(N_CAST_SHADOW, tsl.vec3(0f64)).toVec4().xyz(), alpha) }
     }).call()
+}
+// r188 normalView has the normal map, the bump map or the normalNode of the material, also in the nodes of the app.
+// Only a normalNode itself reads the normal of the geometry. The shader keeps the value in this variable.
+priv fn shadingNormal() -> tsl.Node { tsl.property("vec3", "ShadingNormal") }
+priv fn Look.bends(look: Look) -> bool { (look.node(N_NORMAL) != tsl.NONE || look.has(M_NORMAL_MAP) || look.has(M_BUMP_MAP)) && look.override(tsl.normalView) == tsl.NONE }
+// The nodes that a shader of the look replaces.
+fn Look.swaps(look: Look) -> Vec<tsl.Node> {
+    let pairs = look.overrides()
+    if look.bends() {
+        let front = tsl.edit { g => { let row = g.rows[tsl.normalView.index().to_u64()]; g.push(row) } }
+        pairs.push(tsl.normalView)
+        pairs.push(tsl.when(tsl.VERTEX_STAGE, front, shadingNormal()))
+    }
+    pairs
 }
 priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl.Node {
     tsl.Fn({ _ =>
+        if look.bends() { shadingNormal().assign(scene.normalView()) }
         dashed(n, key)
         discardMask(look, false)
         let diffuse = tsl.diffuseColor()
@@ -63,6 +79,7 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
         let normal = (if model == L_BASIC { look.own(N_NORMAL, scene.negateOnBackSide(scene.normalViewGeometry())) } else { look.own(N_NORMAL, scene.materialNormal()) }).toVec3().toVar()
         // The light reads normalView in r188.
         if look.override(tsl.normalView) != tsl.NONE { normal = look.override(tsl.normalView).toVec3().toVar() }
+        if look.bends() { shadingNormal().assign(normal) }
         let opacity = look.own(N_OPACITY, scene.materialOpacity()).toFloat()
         if model == L_NORMAL {
             // A normal in a color is in sRGB.
@@ -75,7 +92,8 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
             let alpha = diffuse.w().mul(opacity).toVar()
             discardAlpha(look, key, alpha)
             // r188 NodeBuilder.isOpaque.
-            let opaque = key & V_TRANSPARENT == 0 && look.blending == NormalBlending && look.flags & LOOK_COVERAGE == 0
+            // r188 leaves override.transparent nullish for opaque sources. NodeBuilder.isOpaque requires literal false.
+            let opaque = key & V_TRANSPARENT == 0 && look.blending == NormalBlending && look.flags & (LOOK_COVERAGE | LOOK_OVERRIDE) == 0
             diffuse.assign(alphaOf(diffuse, if opaque { tsl.float(1f64) } else { alpha }))
         }
         let occlusion = look.own(N_AO, if look.has(M_AO_MAP) { scene.materialAO() } else { tsl.NONE })
@@ -332,9 +350,9 @@ priv fn surfacePosition(look: Look, shadow: bool) -> tsl.Node {
     let height = scene.mapTexture(M_DISPLACEMENT_MAP).x().mul(scene.material(38, scene.f(1.0))).add(scene.material(39, scene.f(0.0)))
     tsl.positionLocal.add(tsl.normalize(tsl.normalLocal).mul(height))
 }
-priv fn surfaceShader(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, look: Look, layout: Vec<tsl.AttributeType>, sky: SkyInput) -> tsl.Shader {
+priv fn surfaceShader(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, look: Look, layout: Vec<tsl.AttributeType>, sky: SkyInput, counted: bool) -> tsl.Shader {
     let rows = tsl.ROWS
-    if key & (V_INSTANCED | V_BATCHED) != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
+    if key & (V_INSTANCED | V_BATCHED) != 0 { rows |= tsl.SINGLE | tsl.INSTANCED } else if counted { rows |= tsl.SINGLE }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
     if key & V_MORPHED != 0 { rows |= tsl.MORPHED }
     let attributes = layout.clone()
@@ -361,7 +379,9 @@ priv fn surfaceShader(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, look: Loo
     let result = if shadow { shadowCut(look, key) }
         else if look.node(N_FRAGMENT) != tsl.NONE { tsl.Fn({ _ => finished(n, look, key, look.node(N_FRAGMENT).toVec4()) }).call() }
         else { surfaceColor(n, look, key, sky) }
-    if key & V_CLIPPED != 0 { result = clippedColor(key, planes, result) }
+    let coverage = look.flags & LOOK_COVERAGE != 0 && key & V_MULTISAMPLE != 0
+    if key & V_CLIPPED != 0 { result = clippedColor(key, planes, result, coverage) }
     tsl.Shader { fragment: result, vertex, depth: if look.node(N_DEPTH) != tsl.NONE && key & V_FLAT == 0 { look.node(N_DEPTH).toFloat() } else { bufferDepth(key) }, position: surfacePosition(look, shadow), state: key, rows, attributes, stride, maps: look.maps, channels: look.channels, thin: look.thin,
+        alphaToCoverage: coverage, clips: clipDistanceNodes(key, planes),
         flat: look.flags & LOOK_FLAT != 0, side: look.side, orthographic: key & V_ORTHO != 0, logarithmic: key & V_LOG_DEPTH != 0 }
 }

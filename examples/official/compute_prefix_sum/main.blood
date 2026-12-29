@@ -1,0 +1,92 @@
+// r188 examples/webgpu_compute_prefix_sum.html
+namespace compute_prefix_sum
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    prefixSumModule: three.PrefixSum, computeReset: tsl.Node, prefixSumComplete: bool, last: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // Test with numbers that are non-divisible by 4 to validate against
+    // vec4 aligned PrefixSum shaders
+    let size: u32 = 16384
+    let aspect = width / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect, 1, -1, 0, 2)
+    camera.position.z = 1
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x212121)
+    let inputAttribute = three.StorageBufferAttribute.new(Vec.filled<u32>(size.to_u64(), 1u32), 1)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+
+    let prefixSumModule = three.PrefixSum.new(inputAttribute, .{ isInclusive: false })
+    let computeReset = tsl.Fn({ _ =>
+        let outputBuffer = prefixSumModule._storageBuffers.outputBuffer
+        outputBuffer.element(tsl.instanceIndex).assign(tsl.vec4(1, 1, 1, 1))
+    }).call().compute(size, [prefixSumModule.workgroupSize])
+
+    let getElementIndex = tsl.Fn({ p =>
+        let uvNode = p[0]
+        let gridWidth = p[1]
+        let gridHeight = p[2]
+        let newUV = uvNode.mul(tsl.vec2(gridWidth, gridHeight))
+        let pixel = tsl.uvec2(tsl.uint(tsl.floor(newUV.x)), tsl.uint(tsl.floor(newUV.y)))
+        let elementIndex = tsl.uint(gridWidth).mul(pixel.y).add(pixel.x)
+        elementIndex
+    })
+
+    let getColor = tsl.Fn({ p =>
+        let colorChanger = tsl.float(p[0])
+        let gridWidth = tsl.float(p[1])
+        let gridHeight = tsl.float(p[2])
+        let subtracter = colorChanger.div(gridWidth.mul(gridHeight))
+        tsl.vec3(subtracter.oneMinus()).toVar()
+    })
+
+    let elementsStorage = prefixSumModule._storageBuffers.unvectorizedOutputBuffer
+    let material = three.MeshBasicNodeMaterial.new(.{ color: 0x00ff00 })
+    let display = tsl.Fn({ _ =>
+        let length = inputAttribute.count.to_f64()
+        let root = std.f64.sqrt(length)
+        let gridWidth = if root % 2.0 == 0.0 { std.f64.floor(root) } else { std.f64.floor(std.f64.sqrt(length / 2)) }
+        let gridHeight = length / gridWidth
+        let elementIndex = getElementIndex.call(tsl.uv(), tsl.uint(gridWidth), tsl.uint(gridHeight))
+        let color = getColor.call(elementsStorage.element(elementIndex), gridWidth, gridHeight).toVar()
+        color
+    })
+    material.colorNode = display.call()
+    let plane = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(plane)
+
+    prefixSumModule.compute(mut renderer)
+
+    App { camera, scene, renderer, prefixSumModule, computeReset, prefixSumComplete: true, last: three.time() }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+    let aspect = width / height
+    let frustumHeight = app.camera.top - app.camera.bottom
+    app.camera.left = -frustumHeight * aspect / 2
+    app.camera.right = frustumHeight * aspect / 2
+    app.camera.updateProjectionMatrix()
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let now = three.time()
+    if now - app.last >= 1000 {
+        if app.prefixSumComplete {
+            app.renderer.compute(app.computeReset)
+        } else {
+            app.prefixSumModule.compute(mut app.renderer)
+        }
+        app.prefixSumComplete = !app.prefixSumComplete
+        app.last = now
+    }
+    app.renderer.render(app.scene, app.camera)
+}

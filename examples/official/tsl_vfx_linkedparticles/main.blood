@@ -1,0 +1,361 @@
+// r188 examples/webgpu_tsl_vfx_linkedparticles.html
+namespace tsl_vfx_linkedparticles
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    renderPipeline: three.RenderPipeline, timer: three.Timer, light: three.Object3D
+    updateParticles: tsl.Node, spawnParticles: tsl.Node, spawnIndex: tsl.Node, nbToSpawn: tsl.Node, nbParticles: u32
+    raycastPlane: three.Plane, raycaster: three.Raycaster, screenPointer: three.Vector2, scenePointer: three.Vector3
+    previousSpawnPosition: tsl.Node, spawnPosition: tsl.Node, position: three.Vector3
+    colorOffset: tsl.Node, colorRotationSpeed: tsl.Node, timeScale: tsl.Node
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let screenPointer = three.Vector2.new()
+    let scenePointer = three.Vector3.new()
+    let raycastPlane = three.Plane.new(three.Vector3.new(0, 0, 1), 0)
+    let raycaster = three.Raycaster.new()
+
+    let nbParticles: u32 = 1u32 << 13
+    let timeScale = tsl.uniform(1.0)
+    let particleLifetime = tsl.uniform(0.5)
+    let particleSize = tsl.uniform(1.0)
+    let linksWidth = tsl.uniform(0.005)
+
+    let colorOffset = tsl.uniform(0.0)
+    let colorVariance = tsl.uniform(2.0)
+    let colorRotationSpeed = tsl.uniform(1.0)
+
+    let spawnIndex = tsl.uniform(0)
+    let nbToSpawn = tsl.uniform(5)
+    let spawnPosition = tsl.uniform(tsl.vec3(0.0))
+    let previousSpawnPosition = tsl.uniform(tsl.vec3(0.0))
+
+    let turbFrequency = tsl.uniform(0.5)
+    let turbAmplitude = tsl.uniform(0.5)
+    let turbOctaves = tsl.uniform(2)
+    let turbLacunarity = tsl.uniform(2.0)
+    let turbGain = tsl.uniform(0.5)
+    let turbFriction = tsl.uniform(0.01)
+
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 200)
+    camera.position.set(0, 0, 10)
+
+    let scene = three.Scene.new()
+
+    let timer = three.Timer.new()
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setClearColor(0x14171a)
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    // TSL function
+    // current color from index
+    let getInstanceColor = tsl.Fn({ p =>
+        let i = p[0]
+
+        tsl.hue(tsl.color(0x0000ff), colorOffset.add(tsl.mx_fractal_noise_float(i.toFloat().mul(0.1), 2, 2.0, 0.5, colorVariance)))
+
+    })
+
+    // Particles
+    // storage buffers
+    let particlePositions = tsl.storage(three.StorageInstancedBufferAttribute.new(nbParticles, 4), "vec4")
+    let particleVelocities = tsl.storage(three.StorageInstancedBufferAttribute.new(nbParticles, 4), "vec4")
+
+    // init particles buffers
+    renderer.compute(tsl.Fn({ _ =>
+
+        particlePositions.element(tsl.instanceIndex).xyz.assign(tsl.vec3(10000.0))
+        particlePositions.element(tsl.instanceIndex).w.assign(tsl.vec3(-1.0)) // life is stored in w component x<0 means dead
+
+    }).call().compute(nbParticles).setName("Linked Particles / Initialize"))
+
+    // particles output
+    let particleQuadSize = 0.05
+    let particleGeom = three.PlaneGeometry.new(particleQuadSize, particleQuadSize)
+
+    let particleMaterial = three.SpriteNodeMaterial.new()
+    particleMaterial.blending = three.AdditiveBlending
+    particleMaterial.depthWrite = false
+    particleMaterial.positionNode = particlePositions.toAttribute()
+    particleMaterial.scaleNode = tsl.vec2(particleSize)
+    particleMaterial.rotationNode = tsl.atan(particleVelocities.toAttribute().y, particleVelocities.toAttribute().x)
+
+    particleMaterial.colorNode = tsl.Fn({ _ =>
+
+        let life = particlePositions.toAttribute().w
+        let modLife = tsl.pcurve(life.oneMinus(), 8.0, 1.0)
+        let pulse = tsl.pcurve(
+            tsl.sin(tsl.hash(tsl.instanceIndex).mul(tsl.TWO_PI).add(tsl.time.mul(0.5).mul(tsl.TWO_PI))).mul(0.5).add(0.5),
+            0.25,
+            0.25
+       ).mul(10.0).add(1.0)
+
+        getInstanceColor.call(tsl.instanceIndex).mul(pulse.mul(modLife))
+
+    }).call()
+
+    particleMaterial.opacityNode = tsl.Fn({ _ =>
+
+        let circle = tsl.step(tsl.uv().xy.sub(0.5).length(), 0.5)
+        let life = particlePositions.toAttribute().w
+
+        circle.mul(life)
+
+    }).call()
+
+    let particleMesh = three.InstancedMesh.new(particleGeom, particleMaterial, nbParticles)
+    particleMesh.instanceMatrix.setUsage(three.DynamicDrawUsage)
+    particleMesh.frustumCulled = false
+
+    scene.add(particleMesh)
+
+    // Links between particles
+    // first, we define the indices for the links, 2 quads per particle, the indexation is fixed
+    let linksIndices: Vec<u32> = []
+    for i: u32 in 0..nbParticles {
+        let baseIndex = i * 8
+        for j: u32 in 0..2 {
+            let offset = baseIndex + j * 4
+            linksIndices.push(offset)
+            linksIndices.push(offset + 1)
+            linksIndices.push(offset + 2)
+            linksIndices.push(offset)
+            linksIndices.push(offset + 2)
+            linksIndices.push(offset + 3)
+        }
+    }
+
+    // storage buffers attributes for the links
+    let nbVertices = nbParticles * 8
+    let linksVerticesSBA = three.StorageBufferAttribute.new(nbVertices, 4)
+    let linksColorsSBA = three.StorageBufferAttribute.new(nbVertices, 4)
+
+    // links output
+    let linksGeom = three.BufferGeometry.new()
+    linksGeom.setAttribute("position", linksVerticesSBA)
+    linksGeom.setAttribute("color", linksColorsSBA)
+    linksGeom.setIndex(linksIndices)
+
+    let linksMaterial = three.MeshBasicNodeMaterial.new()
+    linksMaterial.vertexColors = true
+    linksMaterial.side = three.DoubleSide
+    linksMaterial.transparent = true
+    linksMaterial.depthWrite = false
+    linksMaterial.depthTest = false
+    linksMaterial.blending = three.AdditiveBlending
+    linksMaterial.opacityNode = tsl.storage(linksColorsSBA, "vec4").toAttribute().w
+
+    let linksMesh = three.Mesh.new(linksGeom, linksMaterial)
+    linksMesh.frustumCulled = false
+    scene.add(linksMesh)
+
+    // compute nodes
+    let updateParticles = tsl.Fn({ _ =>
+
+        let position = particlePositions.element(tsl.instanceIndex).xyz
+        let life = particlePositions.element(tsl.instanceIndex).w
+        let velocity = particleVelocities.element(tsl.instanceIndex).xyz
+        let dt = tsl.deltaTime.mul(0.1).mul(timeScale)
+
+        let _ = tsl.If(life.greaterThan(0.0)) { =>
+
+            // first we update the particles positions and velocities
+            // velocity comes from a turbulence field, and is multiplied by the particle lifetime so that it slows down over tsl.time
+            let localVel = tsl.mx_fractal_noise_vec3(position.mul(turbFrequency), turbOctaves, turbLacunarity, turbGain, turbAmplitude).mul(life.add(0.01))
+            velocity.addAssign(localVel)
+            velocity.mulAssign(turbFriction.oneMinus())
+            position.addAssign(velocity.mul(dt))
+
+            // then we decrease the lifetime
+            life.subAssign(dt.mul(particleLifetime.reciprocal()))
+
+            // then we find the two closest particles and set a quad to each of them
+            let closestDist1 = tsl.float(10000.0).toVar()
+            let closestPos1 = tsl.vec3(0.0).toVar()
+            let closestLife1 = tsl.float(0.0).toVar()
+            let closestDist2 = tsl.float(10000.0).toVar()
+            let closestPos2 = tsl.vec3(0.0).toVar()
+            let closestLife2 = tsl.float(0.0).toVar()
+
+            tsl.Loop(nbParticles.to_u64()) { i =>
+
+                let otherPart = particlePositions.element(i)
+
+                tsl.If(i.notEqual(tsl.instanceIndex).and(otherPart.w.greaterThan(0.0))) { => // if not self and other particle is alive
+
+                    let otherPosition = otherPart.xyz
+                    let dist = position.sub(otherPosition).lengthSq()
+                    let moreThanZero = dist.greaterThan(0.0)
+
+                    tsl.If(dist.lessThan(closestDist1).and(moreThanZero)) { =>
+
+                        closestDist1.assign(dist)
+                        closestPos1.assign(otherPosition.xyz)
+                        closestLife1.assign(otherPart.w)
+
+                    }.ElseIf(dist.lessThan(closestDist2).and(moreThanZero)) { =>
+
+                        closestDist2.assign(dist)
+                        closestPos2.assign(otherPosition.xyz)
+                        closestLife2.assign(otherPart.w)
+
+                    }
+
+                }
+
+            }
+
+            // then we update the links correspondingly
+            let linksPositions = tsl.storage(linksVerticesSBA, "vec4")
+            let linksColors = tsl.storage(linksColorsSBA, "vec4")
+            let firstLinkIndex = tsl.instanceIndex.mul(8)
+            let secondLinkIndex = firstLinkIndex.add(4)
+
+            // positions link 1
+            linksPositions.element(firstLinkIndex).xyz.assign(position)
+            linksPositions.element(firstLinkIndex).y.addAssign(linksWidth)
+            linksPositions.element(firstLinkIndex.add(1)).xyz.assign(position)
+            linksPositions.element(firstLinkIndex.add(1)).y.addAssign(linksWidth.negate())
+            linksPositions.element(firstLinkIndex.add(2)).xyz.assign(closestPos1)
+            linksPositions.element(firstLinkIndex.add(2)).y.addAssign(linksWidth.negate())
+            linksPositions.element(firstLinkIndex.add(3)).xyz.assign(closestPos1)
+            linksPositions.element(firstLinkIndex.add(3)).y.addAssign(linksWidth)
+
+            // positions link 2
+            linksPositions.element(secondLinkIndex).xyz.assign(position)
+            linksPositions.element(secondLinkIndex).y.addAssign(linksWidth)
+            linksPositions.element(secondLinkIndex.add(1)).xyz.assign(position)
+            linksPositions.element(secondLinkIndex.add(1)).y.addAssign(linksWidth.negate())
+            linksPositions.element(secondLinkIndex.add(2)).xyz.assign(closestPos2)
+            linksPositions.element(secondLinkIndex.add(2)).y.addAssign(linksWidth.negate())
+            linksPositions.element(secondLinkIndex.add(3)).xyz.assign(closestPos2)
+            linksPositions.element(secondLinkIndex.add(3)).y.addAssign(linksWidth)
+
+            // colors are the same for all vertices of both quads
+            let linkColor = getInstanceColor.call(tsl.instanceIndex)
+
+            // store the minimum lifetime of the closest particles in the w component of colors
+            let l1 = tsl.max(0.0, tsl.min(closestLife1, life)).pow(0.8) // pow is here to apply a slight curve to the opacity
+            let l2 = tsl.max(0.0, tsl.min(closestLife2, life)).pow(0.8)
+
+            tsl.Loop(4u64) { i =>
+
+                linksColors.element(firstLinkIndex.add(i)).xyz.assign(linkColor)
+                linksColors.element(firstLinkIndex.add(i)).w.assign(l1)
+                linksColors.element(secondLinkIndex.add(i)).xyz.assign(linkColor)
+                linksColors.element(secondLinkIndex.add(i)).w.assign(l2)
+
+            }
+
+        }
+
+    }).call().compute(nbParticles).setName("Linked Particles / Update")
+
+    let spawnParticles = tsl.Fn({ _ =>
+
+        let particleIndex = spawnIndex.add(tsl.instanceIndex).mod(nbParticles).toInt()
+        let position = particlePositions.element(particleIndex).xyz
+        let life = particlePositions.element(particleIndex).w
+        let velocity = particleVelocities.element(particleIndex).xyz
+
+        life.assign(1.0) // sets it alive
+
+        // random spherical direction
+        let rRange = tsl.float(0.01)
+        let rTheta = tsl.hash(particleIndex).mul(tsl.TWO_PI)
+        let rPhi = tsl.hash(particleIndex.add(1)).mul(tsl.PI)
+        let rx = tsl.sin(rTheta).mul(tsl.cos(rPhi))
+        let ry = tsl.sin(rTheta).mul(tsl.sin(rPhi))
+        let rz = tsl.cos(rTheta)
+        let rDir = tsl.vec3(rx, ry, rz)
+
+        // position is interpolated between the previous cursor position and the current one over the number of particles spawned
+        let pos = tsl.mix(previousSpawnPosition, spawnPosition, tsl.instanceIndex.toFloat().div(nbToSpawn.sub(1).toFloat()).clamp())
+        position.assign(pos.add(rDir.mul(rRange)))
+
+        // start in that direction
+        velocity.assign(rDir.mul(5.0))
+
+    }).call().compute(nbToSpawn.value.data[0].to_u32()).setName("Linked Particles / Spawn")
+
+
+    // background , an inverted icosahedron
+    let backgroundGeom = three.IcosahedronGeometry.new(100, 5).applyMatrix4(three.Matrix4.new().makeScale(-1, 1, 1))
+    let backgroundMaterial = three.MeshStandardNodeMaterial.new()
+    backgroundMaterial.roughness = 0.4
+    backgroundMaterial.metalness = 0.9
+    backgroundMaterial.flatShading = true
+    backgroundMaterial.colorNode = tsl.color(0x0)
+
+    let backgroundMesh = three.Mesh.new(backgroundGeom, backgroundMaterial)
+    scene.add(backgroundMesh)
+
+    // light for the background
+    let light = three.PointLight.new(0xffffff, 3000)
+    scene.add(light)
+
+    // post processing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    let scenePass = tsl.pass(scene, camera)
+    let scenePassColor = scenePass.getTextureNode("output")
+
+    let bloomPass = tsl.bloom(scenePassColor, 0.75, 0.1, 0.5)
+
+    renderPipeline.outputNode = scenePassColor.add(bloomPass)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.autoRotate = true
+    controls.maxDistance = 75
+
+    App { camera, scene, renderer, controls, renderPipeline, timer, light, updateParticles, spawnParticles, spawnIndex, nbToSpawn, nbParticles, raycastPlane, raycaster, screenPointer, scenePointer, previousSpawnPosition, spawnPosition, position: three.Vector3.new(), colorOffset, colorRotationSpeed, timeScale }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.timer.update()
+
+    // compute particles
+    app.renderer.compute(app.updateParticles)
+    app.renderer.compute(app.spawnParticles)
+
+    // update particle index for next spawn
+    app.spawnIndex.value = (app.spawnIndex.value.data[0] + app.nbToSpawn.value.data[0]) % app.nbParticles.to_f64()
+
+    // update raycast plane to face camera
+    app.raycastPlane.normal.applyEuler(app.camera.rotation)
+    app.raycaster.setFromCamera(app.screenPointer, app.camera)
+    app.raycaster.ray.intersectPlane(app.raycastPlane, mut app.scenePointer)
+
+    // lerping spawn position
+    app.previousSpawnPosition.value = app.position
+    app.position.lerp(app.scenePointer, 0.1)
+    app.spawnPosition.value = app.position
+
+    // rotating colors
+    app.colorOffset.value = app.colorOffset.value.data[0] + app.timer.getDelta() * app.colorRotationSpeed.value.data[0] * app.timeScale.value.data[0]
+    let elapsedTime = app.timer.getElapsed()
+    app.light.position.set(
+        std.f64.sin(elapsedTime * 0.5) * 30,
+        std.f64.cos(elapsedTime * 0.3) * 30,
+        std.f64.sin(elapsedTime * 0.2) * 30
+    )
+
+    app.controls.update()
+    app.renderPipeline.render(mut app.renderer)
+}

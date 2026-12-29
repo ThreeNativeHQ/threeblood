@@ -1,0 +1,151 @@
+// r188 examples/webgpu_lines_fat.html
+namespace lines_fat
+pub fn root() {}
+
+pub struct App {
+    renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, camera2: three.Object3D
+    controls: three.OrbitControls, backgroundNode: tsl.Node
+    width: f64, height: f64, insetWidth: f64, insetHeight: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setClearColor(0x000000)
+    renderer.setSize(width, height)
+
+    let scene = three.Scene.new()
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 1, 1000)
+    camera.position.set(-40, 0, 60)
+
+    let camera2 = three.PerspectiveCamera.new(40, 1, 1, 1000)
+    camera2.name = "Inset View"
+    camera2.position.copy(camera.position)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 10
+    controls.maxDistance = 500
+
+    let backgroundNode = tsl.color(0x222222)
+
+    // Position and THREE.Color Data
+
+    let positions: Vec<f32> = []
+    let colors: Vec<f32> = []
+
+    let points = three.hilbert3D(three.Vector3.new(0, 0, 0), 20.0, 1, 0, 1, 2, 3, 4, 5, 6, 7)
+
+    let spline = three.CatmullRomCurve3.new(.Some(points.view_of()))
+    let divisions = std.f64.round(12.0 * points.len().to_f64())
+    let lineColor = three.Color.new()
+
+    for i: u64 in 0..divisions.to_u64() {
+        let t = i.to_f64() / divisions
+
+        let point = spline.getPoint(t)
+        positions.push(point.x.to_f32())
+        positions.push(point.y.to_f32())
+        positions.push(point.z.to_f32())
+
+        let _ = lineColor.setHSL(t, 1.0, 0.5, three.SRGBColorSpace)
+        colors.push(lineColor.r.to_f32())
+        colors.push(lineColor.g.to_f32())
+        colors.push(lineColor.b.to_f32())
+    }
+
+    // Line2 ( LineGeometry, LineMaterial )
+
+    let geometry = three.LineGeometry.new()
+    let _ = geometry.setPositions(positions.clone())
+    let _ = geometry.setColors(colors.clone())
+
+    let matLine = three.Line2NodeMaterial.new(.{
+        color: 0xffffff,
+        linewidth: 5, // in world units with size attenuation, pixels otherwise
+        vertexColors: true,
+        dashed: false,
+        alphaToCoverage: false
+    })
+
+    let line = three.Line2.new(geometry, matLine)
+    let _ = line.computeLineDistances()
+    line.scale.set(1, 1, 1)
+    scene.add(line)
+
+    // THREE.Line ( THREE.BufferGeometry, THREE.LineBasicNodeMaterial ) - rendered with gl.LINE_STRIP
+
+    let geo = three.BufferGeometry.new()
+    let _ = geo.setAttribute("position", three.Float32BufferAttribute.new(move positions, 3))
+    let _ = geo.setAttribute("color", three.Float32BufferAttribute.new(move colors, 3))
+
+    let matLineBasic = three.LineBasicNodeMaterial.new(.{ vertexColors: true })
+    let matLineDashed = three.LineDashedNodeMaterial.new(.{ vertexColors: true, scale: 2, dashSize: 1, gapSize: 1 })
+
+    let line1 = three.Line.new(geo, matLineBasic)
+    let _ = line1.computeLineDistances()
+    line1.visible = false
+    scene.add(line1)
+
+    //
+
+    let insetWidth = height / 4 // square
+    let insetHeight = height / 4
+    camera2.aspect = insetWidth / insetHeight
+    camera2.updateProjectionMatrix()
+
+    App { renderer, scene, camera, camera2, controls, backgroundNode, width, height, insetWidth, insetHeight }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.width = width
+    app.height = height
+
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+
+    app.insetWidth = height / 4 // square
+    app.insetHeight = height / 4
+
+    app.camera2.aspect = app.insetWidth / app.insetHeight
+    app.camera2.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    // main scene
+
+    app.renderer.setClearColor(0x000000)
+
+    app.renderer.setViewport(0, 0, app.width, app.height)
+
+    app.controls.update()
+
+    app.renderer.autoClear = true
+
+    app.scene.backgroundNode = null
+    app.renderer.render(app.scene, app.camera)
+
+    // inset scene
+
+    let posY = app.height - app.insetHeight - 20
+
+    app.renderer.clearDepth() // important!
+
+    app.renderer.setScissorTest(true)
+
+    app.renderer.setScissor(20, posY, app.insetWidth, app.insetHeight)
+
+    app.renderer.setViewport(20, posY, app.insetWidth, app.insetHeight)
+
+    app.camera2.position.copy(app.camera.position)
+    app.camera2.quaternion.copy(app.camera.quaternion)
+
+    app.renderer.autoClear = false
+
+    app.scene.backgroundNode = app.backgroundNode
+    app.renderer.render(app.scene, app.camera2)
+
+    app.renderer.setScissorTest(false)
+}

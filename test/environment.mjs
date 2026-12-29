@@ -227,7 +227,11 @@ async function compare([kind, FRAMES]) {
   const begin = GPUCommandEncoder.prototype.beginRenderPass
   GPUCommandEncoder.prototype.beginRenderPass = function (...args) { passes++; return begin.apply(this, args) }
   const { assets } = await import('/host/web/assets/index.js')
-  const push = (code, payload) => records.push([code, payload.length + 2, ...payload])
+  const push = (code, payload, bytes) => {
+    const data = new Uint8Array(Math.ceil((bytes?.length ?? 0) / 4) * 4)
+    if (bytes) { data.set(bytes); payload = [...payload, 0, ...new Uint32Array(data.buffer)] }
+    records.push([code, payload.length + 2, ...payload])
+  }
   const words = e.blood_alloc(1 << 20, 16), loader = assets(push, e.memory, device)
   const exec = executor(device, canvas, e.memory, push, text => errors.push(text), undefined, loader.request)
   const app = e.make(kind)

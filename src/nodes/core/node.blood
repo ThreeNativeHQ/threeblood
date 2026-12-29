@@ -61,6 +61,14 @@ pub fn Node.mix<A: IntoNode, B: IntoNode>(t: Node, e1: A, e2: B) -> Node { math(
 pub fn Node.select<A: IntoNode>(condNode: Node, ifNode: A, elseNode: Node = NONE) -> Node {
     push(Row { op: .Select, a: condNode.id, b: ifNode.node().id, c: elseNode.id })
 }
+// ConditionalNode uses a ternary when both branches must execute in uniform flow.
+pub fn Node.uniformFlow(node: Node) -> Node {
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op != Op.Select || row.c == 0 { return node }
+        g.push(Row { d: 1, ..row })
+    }
+}
 pub fn Node.element<I: IntoNode>(node: Node, indexNode: I) -> Node { push(Row { op: .Element, a: node.id, b: indexNode.node().id }) }
 // A member of a struct value.
 pub fn Node.get(node: Node, value: str) -> Node {
@@ -73,6 +81,17 @@ pub fn Node.toVarying(node: Node, name: str = "") -> Node {
     edit { g =>
         let b = g.name(name)
         g.push(Row { op: .Varying, a: node.id, b })
+    }
+}
+// r188 VaryingNode.setInterpolation: the interpolation of a varying between the stages. c names its type and d its
+// sampling; 0 is the default of the type.
+pub fn Node.setInterpolation(node: Node, interpolationType: str, interpolationSampling: str = "") -> Node {
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op != Op.Varying { return g.fail("setInterpolation(): the node is not a varying") }
+        g.rows[node.id.to_u64()].c = if interpolationType != "" { g.name(interpolationType) } else { 0u32 }
+        g.rows[node.id.to_u64()].d = if interpolationSampling != "" { g.name(interpolationSampling) } else { 0u32 }
+        node
     }
 }
 // r188 InspectorNode.js: toInspector() marks a node for the inspector of the page. Blood has no inspector, so the
@@ -102,8 +121,30 @@ pub fn join(type: u32, parts: [Node]) -> Node {
                 for i: u64 in 0..count { v.data[i % n * n + i / n] = g.values[g.rows[parts[i].id.to_u64()].a.to_u64()] }
                 g.constant(v)
             } else {
-                let b = g.link(parts[0..count])
-                g.push(Row { op: .Join, type, b, c: count.to_u32() })
+                // A vector of constants is a constant, as ivec2(0, 7) is in r188 and reads as a texel offset.
+                let all = true
+                let total: u64 = 0
+                for i: u64 in 0..count {
+                    let row = g.rows[parts[i].id.to_u64()]
+                    if row.op != Op.Const || row.flags & ASSIGNED != 0 { all = false } else { total += type_length(row.type).to_u64() }
+                }
+                if all && total == type_length(type).to_u64() {
+                    let v = Value { type }
+                    let at: u64 = 0
+                    for i: u64 in 0..count {
+                        let row = g.rows[parts[i].id.to_u64()]
+                        for j: u64 in 0..type_length(row.type).to_u64() {
+                            let x = g.values[row.a.to_u64() + j]
+                            let c = component(type)
+                            v.data[at] = if c == 1 { std.f64.trunc(x) } else if c == 2 { std.f64.max(std.f64.trunc(x), 0.0) } else if c == 3 { if x != 0.0 { 1.0 } else { 0.0 } } else { x }
+                            at += 1
+                        }
+                    }
+                    g.constant(v)
+                } else {
+                    let b = g.link(parts[0..count])
+                    g.push(Row { op: .Join, type, b, c: count.to_u32() })
+                }
             }
         }
     }

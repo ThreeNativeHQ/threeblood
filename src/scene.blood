@@ -53,6 +53,12 @@ pub fn Object3D.setBackground(scene: Object3D, background: Option<Background>) {
         }
     }
 }
+// Reading a background for another scene preserves both variants and null.
+pub fn Object3D.backgroundValue(scene: Object3D) -> Option<Background> {
+    if scene.background() is .Some(color) { return .Some(.Color { color: color.get() }) }
+    if scene.backgroundTexture() is .Some(texture) { return .Some(.Texture { texture }) }
+    .None
+}
 // Blood extra: scene.background gives the color only.
 pub fn Object3D.backgroundTexture(scene: Object3D) -> Option<Texture> {
     let at = partOf(scene, SCENE)
@@ -92,12 +98,14 @@ pub fn Object3D.backgroundRotation(scene: Object3D) -> EulerRef {
     let _ = partOf(scene, SCENE)
     EulerRef { node: scene, part: 6 }
 }
+pub fn Object3D.setBackgroundRotation(scene: Object3D, value: Euler) { scene.backgroundRotation().put(value) }
 pub fn Object3D.environmentIntensity(scene: Object3D) -> f64 { std.web.load<f64>(partOf(scene, SCENE)+80) }
 pub fn Object3D.setEnvironmentIntensity(scene: Object3D, environmentIntensity: f64) { std.web.store<f64>(partOf(scene, SCENE)+80, environmentIntensity) }
 pub fn Object3D.environmentRotation(scene: Object3D) -> EulerRef {
     let _ = partOf(scene, SCENE)
     EulerRef { node: scene, part: 11 }
 }
+pub fn Object3D.setEnvironmentRotation(scene: Object3D, value: Euler) { scene.environmentRotation().put(value) }
 pub fn Object3D.overrideMaterial(scene: Object3D) -> Option<Material> {
     materialFromStored(get64(partOf(scene, SCENE)+120))
 }
@@ -179,7 +187,8 @@ pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: 
 // 6 to 11 bounding box, 12 has a box, 13 morph floats, 14 floats of one instance, 15 and 16 morph texture, 17 and 18 previous morph texture, 19 version of the matrices,
 // 20 has a boundingSphere, 21 to 23 its center, 24 its radius.
 // Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
-priv const INSTANCE_WORDS: u64 = 25
+// Word 25 holds two u32 usage hints for instanceMatrix and instanceColor.
+priv const INSTANCE_WORDS: u64 = 26
 
 pub fn InstancedMesh.new<M: IntoMaterial>(geometry: BufferGeometry, material: M, count: u32) -> Object3D {
     let mesh = openMesh(MESH | INSTANCED, geometry, material.toMaterial())
@@ -195,6 +204,8 @@ priv fn openInstances(o: Object3D, count: u64) {
     for i: u64 in 0..count*16 { std.web.store<f32>(matrices+i*4, if i%16%5 == 0 { 1.0f32 } else { 0.0f32 }) }
     put64(at, matrices)
     put64(at+8, count)
+    std.web.store<u32>(at+200, StaticDrawUsage)
+    std.web.store<u32>(at+204, StaticDrawUsage)
     put64(cell(o, PART, 8), at)
 }
 // Gives the GPU buffers back. The next draw makes them again.
@@ -257,6 +268,11 @@ pub fn Object3D.setPreviousMorphTexture(mesh: Object3D, value: Option<three.Text
 pub fn InstanceAttributeRef.array(a: InstanceAttributeRef) -> FloatArray { FloatArray { source: a } }
 pub fn InstanceAttributeRef.count(a: InstanceAttributeRef) -> u32 { get64(partOf(a.mesh, INSTANCED)+8).to_u32() }
 pub fn InstanceAttributeRef.itemSize(a: InstanceAttributeRef) -> u32 { if a.word == 0 { 16 } else { 3 } }
+pub fn InstanceAttributeRef.usage(a: InstanceAttributeRef) -> u32 { std.web.load<u32>(partOf(a.mesh, INSTANCED)+200+a.word) }
+pub fn InstanceAttributeRef.setUsage(a: InstanceAttributeRef, value: u32) -> InstanceAttributeRef {
+    std.web.store<u32>(partOf(a.mesh, INSTANCED)+200+a.word, value)
+    a
+}
 pub fn InstanceAttributeRef.setNeedsUpdate(a: InstanceAttributeRef, needsUpdate: bool) {
     let at = partOf(a.mesh, INSTANCED)
     if !needsUpdate { return }
@@ -280,7 +296,35 @@ pub fn Object3D.instanceMatrix(mesh: Object3D) -> InstanceAttributeRef {
 pub fn Object3D.instanceColor(mesh: Object3D) -> Option<InstanceAttributeRef> {
     if get64(partOf(mesh, INSTANCED)+32) == 0 { .None } else { .Some(InstanceAttributeRef { mesh, word: 4 }) }
 }
+// r188 holds an InstancedBufferAttribute in these two properties; Blood copies its values into the mesh cells.
+pub fn Object3D.setInstanceMatrix(mesh: Object3D, value: BufferAttribute) {
+    let at = partOf(mesh, INSTANCED)
+    let target = get64(at)
+    let source = value.array()
+    let total = get64(at+8)*16
+    let n = std.num.min(source.len(), total)
+    for i: u64 in 0..n { std.web.store<f32>(target+i*4, TypedArray.get(source, i.to_f64()).to_f32()) }
+    put64(at+24, 1)
+    put64(at+152, get64(at+152)+1)
+}
+pub fn Object3D.setInstanceColor(mesh: Object3D, value: Option<BufferAttribute>) {
+    let at = partOf(mesh, INSTANCED)
+    let count = get64(at+8)
+    let old = get64(at+32)
+    if old != 0 { std.web.drop(old); put64(at+32, 0) }
+    if value is .Some(attribute) {
+        let colors = floats(count*3)
+        let source = attribute.array()
+        let total = count*3
+        let n = std.num.min(source.len(), total)
+        for i: u64 in 0..n { std.web.store<f32>(colors+i*4, TypedArray.get(source, i.to_f64()).to_f32()) }
+        for i: u64 in n..total { std.web.store<f32>(colors+i*4, 1.0f32) }
+        put64(at+32, colors)
+        put64(at+40, 1)
+    }
+}
 @overflow(wrap) pub fn Object3D.setMatrixAt(mesh: Object3D, index: u32, matrix: Matrix4) -> Object3D {
+    if isBatchNode(mesh) { batchSetMatrixAt(mesh, index, matrix); return mesh }
     let at = partOf(mesh, INSTANCED)
     // A Float32Array ignores a write after its end.
     if index.to_u64() < get64(at+8) {
@@ -290,6 +334,7 @@ pub fn Object3D.instanceColor(mesh: Object3D) -> Option<InstanceAttributeRef> {
     mesh
 }
 @overflow(wrap) pub fn Object3D.getMatrixAt(mesh: Object3D, index: u32, mut matrix: Matrix4) -> view Matrix4 from { matrix } {
+    if isBatchNode(mesh) { return batchGetMatrixAt(mesh, index, mut matrix) }
     let at = partOf(mesh, INSTANCED)
     let inside = index.to_u64() < get64(at+8)
     let from = get64(at)+index.to_u64()*64
@@ -297,6 +342,7 @@ pub fn Object3D.instanceColor(mesh: Object3D) -> Option<InstanceAttributeRef> {
     matrix
 }
 pub fn Object3D.setColorAt(mesh: Object3D, index: u32, color: Color) -> Object3D {
+    if isBatchNode(mesh) { batchSetColorAt(mesh, index, color); return mesh }
     let at = partOf(mesh, INSTANCED)
     let count = get64(at+8)
     if get64(at+32) == 0 {
@@ -313,6 +359,7 @@ pub fn Object3D.setColorAt(mesh: Object3D, index: u32, color: Color) -> Object3D
     mesh
 }
 pub fn Object3D.getColorAt(mesh: Object3D, index: u32, mut color: Color) -> view Color from { color } {
+    if isBatchNode(mesh) { return batchGetColorAt(mesh, index, mut color) }
     if mesh.instanceColor() is .Some(colors) {
         let base = index.to_u64()*3
         color.r = colors.array().at(base)

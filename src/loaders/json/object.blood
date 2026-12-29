@@ -9,20 +9,20 @@ pub fn ObjectLoader.registerGeometry(type: str, geometryClass: fn(std.json.Value
 }
 
 pub fn ObjectLoader.parse(l: Loader, json: std.json.Value, onLoad: Option<fn(Object3D) -> ()> = .None) -> Object3D {
-    let animations = ObjectLoader.parseAnimations(l, olField(json, "animations"))
-    let shapes = ObjectLoader.parseShapes(l, olField(json, "shapes"))
-    let geometries = ObjectLoader.parseGeometries(l, olField(json, "geometries"), shapes)
+    let animations = l.parseAnimations(olField(json, "animations"))
+    let shapes = l.parseShapes(olField(json, "shapes"))
+    let geometries = l.parseGeometries(olField(json, "geometries"), shapes)
     let statics = jsonStatics()
     statics.edit { s => { s.parseReady = false; s.parseCallback = .None; s.parseResult = Object3D {} } }
     let before = statics.edit { s => s.pendingImages.len() }
-    let images = ObjectLoader.parseImages(l, olField(json, "images"), .Some(olImagesSettled))
+    let images = l.parseImages(olField(json, "images"), .Some(olImagesSettled))
     let pending = statics.edit { s => s.pendingImages.len() > before }
-    let textures = ObjectLoader.parseTextures(l, olField(json, "textures"), images)
-    let materials = ObjectLoader.parseMaterials(l, olField(json, "materials"), textures)
-    let object = ObjectLoader.parseObject(l, olField(json, "object"), geometries, materials, textures, animations)
-    let skeletons = ObjectLoader.parseSkeletons(l, olField(json, "skeletons"), object)
-    ObjectLoader.bindSkeletons(l, object, skeletons)
-    ObjectLoader.bindLightTargets(l, object)
+    let textures = l.parseTextures(olField(json, "textures"), images)
+    let materials = l.parseMaterials(olField(json, "materials"), textures)
+    let object = l.parseObject(olField(json, "object"), geometries, materials, textures, animations)
+    let skeletons = l.parseSkeletons(olField(json, "skeletons"), object)
+    l.bindSkeletons(object, skeletons)
+    l.bindLightTargets(object)
     if onLoad is .Some(callback) {
         if pending {
             statics.edit { s => { s.parseResult = object; s.parseReady = true; s.parseCallback = .Some(callback) } }
@@ -53,7 +53,7 @@ priv fn olImagesSettled() {
 
 // ---------- shapes ----------
 
-pub fn ObjectLoader.parseShapes(l: Loader, json: std.json.Value) -> Map<str, Shape> {
+pub fn Loader.parseShapes(l: Loader, json: std.json.Value) -> Map<str, Shape> {
     let _ = l
     let shapes: Map<str, Shape> = Map.new()
     for item in olItems(json) {
@@ -88,7 +88,7 @@ priv fn olShape(json: std.json.Value) -> Shape {
 
 // ---------- skeletons ----------
 
-pub fn ObjectLoader.parseSkeletons(l: Loader, json: std.json.Value, object: Object3D) -> Map<str, Skeleton> {
+pub fn Loader.parseSkeletons(l: Loader, json: std.json.Value, object: Object3D) -> Map<str, Skeleton> {
     let _ = l
     let skeletons: Map<str, Skeleton> = Map.new()
     let bones: Map<str, Object3D> = Map.new()
@@ -115,7 +115,7 @@ priv fn olSkeletonBones(json: std.json.Value, bones: Map<str, Object3D>) -> Vec<
 
 // ---------- geometries ----------
 
-pub fn ObjectLoader.parseGeometries(l: Loader, json: std.json.Value, shapes: Map<str, Shape>) -> Map<str, BufferGeometry> {
+pub fn Loader.parseGeometries(l: Loader, json: std.json.Value, shapes: Map<str, Shape>) -> Map<str, BufferGeometry> {
     let geometries: Map<str, BufferGeometry> = Map.new()
     for data in olItems(json) {
         let geometry = olGeometry(l, data, shapes)
@@ -231,7 +231,7 @@ priv fn olPolyhedronParameters(data: std.json.Value) -> PolyhedronGeometryParame
 
 // ---------- materials ----------
 
-pub fn ObjectLoader.parseMaterials(l: Loader, json: std.json.Value, textures: Map<str, Texture>) -> Map<str, Material> {
+pub fn Loader.parseMaterials(l: Loader, json: std.json.Value, textures: Map<str, Texture>) -> Map<str, Material> {
     let materials: Map<str, Material> = Map.new()
     let seen: Map<str, Material> = Map.new()
     let nodeObject = jsonState(l).edit { s => s.nodeObject }
@@ -239,13 +239,13 @@ pub fn ObjectLoader.parseMaterials(l: Loader, json: std.json.Value, textures: Ma
         let nl = NodeMaterialLoader.new(.Some(l.manager()))
         let nodeMats = jsonState(l).edit { s => s.nodeMaterials.clone() }
         let nodeList = jsonState(l).edit { s => s.nodeInstances.clone() }
-        let _ = NodeMaterialLoader.setNodeMaterials(nl, nodeMats)
-        let _ = NodeMaterialLoader.setNodes(nl, nodeList)
+        let _ = nl.setNodeMaterials(nodeMats)
+        let _ = nl.setNodes(nodeList)
         nl
     } else {
         MaterialLoader.new(.Some(l.manager()))
     }
-    let _ = MaterialLoader.setTextures(loader, textures)
+    let _ = loader.setTextures(textures)
     for data in olItems(json) {
         let uuid = jStr(data, "uuid") ?? ""
         if seen.get_cloned_str(uuid) is .Some(known) {
@@ -261,7 +261,7 @@ pub fn ObjectLoader.parseMaterials(l: Loader, json: std.json.Value, textures: Ma
 
 // ---------- animations ----------
 
-pub fn ObjectLoader.parseAnimations(l: Loader, json: std.json.Value) -> Map<str, AnimationClip> {
+pub fn Loader.parseAnimations(l: Loader, json: std.json.Value) -> Map<str, AnimationClip> {
     let _ = l
     let animations: Map<str, AnimationClip> = Map.new()
     for item in olItems(json) {
@@ -273,7 +273,7 @@ pub fn ObjectLoader.parseAnimations(l: Loader, json: std.json.Value) -> Map<str,
 
 // ---------- images ----------
 
-pub fn ObjectLoader.parseImages(l: Loader, json: std.json.Value, onLoad: Option<fn() -> ()> = .None) -> Map<str, TextureSource> {
+pub fn Loader.parseImages(l: Loader, json: std.json.Value, onLoad: Option<fn() -> ()> = .None) -> Map<str, TextureSource> {
     let images: Map<str, TextureSource> = Map.new()
     let entries = olItems(json)
     if entries.len() == 0u64 { return images }
@@ -461,7 +461,7 @@ priv fn olFinishWaiter(statics: std.web.Ref<JsonStatics>, waiter: u32) {
 
 // ---------- textures ----------
 
-pub fn ObjectLoader.parseTextures(l: Loader, json: std.json.Value, images: Map<str, TextureSource>) -> Map<str, Texture> {
+pub fn Loader.parseTextures(l: Loader, json: std.json.Value, images: Map<str, TextureSource>) -> Map<str, Texture> {
     let _ = l
     let textures: Map<str, Texture> = Map.new()
     for data in olItems(json) {
@@ -564,7 +564,7 @@ priv fn olFilterConstant(v: std.json.Value) -> u32 {
 
 // ---------- object ----------
 
-pub fn ObjectLoader.parseObject(l: Loader, data: std.json.Value, geometries: Map<str, BufferGeometry>, materials: Map<str, Material>, textures: Map<str, Texture>, animations: Map<str, AnimationClip>) -> Object3D {
+pub fn Loader.parseObject(l: Loader, data: std.json.Value, geometries: Map<str, BufferGeometry>, materials: Map<str, Material>, textures: Map<str, Texture>, animations: Map<str, AnimationClip>) -> Object3D {
     let type = jStr(data, "type") ?? ""
     let geometry = olGeometryAt(data, geometries)
     let material = olMaterialAt(data, materials)
@@ -615,7 +615,11 @@ pub fn ObjectLoader.parseObject(l: Loader, data: std.json.Value, geometries: Map
     } else if type == "Mesh" {
         Mesh.new(geometry, material)
     } else if type == "InstancedMesh" {
+        // The draw count can be smaller than the stored instance buffers.
         let count = jU32(data, "count") ?? 0u32
+        if std.json.Value.get_view(data, "instanceMatrix") is .Some(m) {
+            if std.json.Value.get_view(m, "array") is .Some(a) { count = (jsonListLen(a) / 16u64).to_u32() }
+        }
         let mesh = InstancedMesh.new(geometry, material ?? MeshBasicMaterial.new(), count)
         if std.json.Value.get_view(data, "instanceMatrix") is .Some(m) {
             let values = jsonList(m, "array")
@@ -636,6 +640,13 @@ pub fn ObjectLoader.parseObject(l: Loader, data: std.json.Value, geometries: Map
         if std.json.Value.get_view(data, "morphTexture") is .Some(mt) {
             if jStr(mt, "uuid") is .Some(uuid) { if textures.get_cloned_str(uuid) is .Some(t) { mesh.setMorphTexture(.Some(t)) } }
         }
+        mesh
+    } else if type == "BatchedMesh" {
+        let mesh = BatchedMesh.new(jNumOr(data, "maxInstanceCount", 0.0), jNumOr(data, "maxVertexCount", 0.0), jNumOr(data, "maxIndexCount", -1.0), material)
+        let previous = mesh.geometry()
+        let _ = mesh.setGeometry(geometry)
+        if previous.ptr != 0 { previous.dispose() }
+        olRestoreBatchedMesh(mesh, data, textures)
         mesh
     } else if type == "LOD" {
         LOD.new()
@@ -720,7 +731,7 @@ pub fn ObjectLoader.parseObject(l: Loader, data: std.json.Value, geometries: Map
     if std.json.Value.get_view(data, "userData") is .Some(v) { object.setUserData(v.to_owned()) }
     if jNum(data, "layers") is .Some(v) { object.layers().setMask(v.to_u32()) }
     for child in jsonList(data, "children") {
-        let _ = object.add(ObjectLoader.parseObject(l, child, geometries, materials, textures, animations))
+        let _ = object.add(l.parseObject(child, geometries, materials, textures, animations))
     }
     if std.json.Value.get_view(data, "animations") is .Some(list) {
         let clips: Vec<AnimationClip> = Vec.new()
@@ -765,6 +776,105 @@ priv fn olMaterialAt(data: std.json.Value, materials: Map<str, Material>) -> Opt
         }
     }
     .None
+}
+
+priv fn olRestoreBatchedMesh(mesh: Object3D, data: std.json.Value, textures: Map<str, Texture>) {
+    let part = batchOf(mesh)
+    put64(part+BW_CULL, if jBool(data, "perObjectFrustumCulled") ?? true { 1u64 } else { 0u64 })
+    put64(part+BW_SORT, if jBool(data, "sortObjects") ?? true { 1u64 } else { 0u64 })
+    let infos = jsonList(data, "geometryInfo")
+    batchGrowGeometries(part, infos.len())
+    for i: u64 in 0..infos.len() {
+        let entry = infos[i]
+        let info = BGeometry {
+            vertexStart: jNum(entry, "vertexStart") ?? -1.0
+            vertexCount: jNum(entry, "vertexCount") ?? -1.0
+            reservedVertexCount: jNum(entry, "reservedVertexCount") ?? -1.0
+            indexStart: jNum(entry, "indexStart") ?? -1.0
+            indexCount: jNum(entry, "indexCount") ?? -1.0
+            reservedIndexCount: jNum(entry, "reservedIndexCount") ?? -1.0
+            start: jNum(entry, "start") ?? -1.0
+            count: jNum(entry, "count") ?? -1.0
+            active: if jBool(entry, "active") ?? false { 1u64 } else { 0u64 }
+        }
+        if std.json.Value.get_view(entry, "boundingBox") is .Some(b) {
+            let box = Box3.new()
+            let _ = Box3.fromJSON(mut box, b.to_owned())
+            info.box = box
+            info.hasBox = 1
+        }
+        if std.json.Value.get_view(entry, "boundingSphere") is .Some(s) {
+            let sphere = Sphere.new()
+            let _ = Sphere.fromJSON(mut sphere, s.to_owned())
+            info.sphere = sphere
+            info.hasSphere = 1
+        }
+        batchGeoPut(part, i, info)
+    }
+    put64(part+BW_GEOMETRY_COUNT, infos.len())
+    let insts = jsonList(data, "instanceInfo")
+    batchGrowInstances(part, insts.len())
+    for i: u64 in 0..insts.len() {
+        let entry = insts[i]
+        let info = BInstance {
+            visible: if jBool(entry, "visible") ?? true { 1u64 } else { 0u64 }
+            active: if jBool(entry, "active") ?? true { 1u64 } else { 0u64 }
+            geometry: (jNum(entry, "geometryIndex") ?? 0.0).to_u64()
+        }
+        batchInstPut(part, i, info)
+    }
+    put64(part+BW_INSTANCE_LEN, insts.len())
+    batchAux(part).edit { a =>
+        let instances: Vec<u32> = Vec.new()
+        for item in jsonList(data, "availableInstanceIds") { instances.push((item.as_f64() ?? 0.0).to_u32()) }
+        std.slice.sort(mut instances)
+        a.freeInstances = instances
+        let geometries: Vec<u32> = Vec.new()
+        for item in jsonList(data, "availableGeometryIds") { geometries.push((item.as_f64() ?? 0.0).to_u32()) }
+        std.slice.sort(mut geometries)
+        a.freeGeometries = geometries
+    }
+    std.web.store<i64>(part+BW_NEXT_INDEX, (jNum(data, "nextIndexStart") ?? 0.0).to_i64())
+    std.web.store<i64>(part+BW_NEXT_VERTEX, (jNum(data, "nextVertexStart") ?? 0.0).to_i64())
+    put64(part+BW_INITIALIZED, if jBool(data, "geometryInitialized") ?? false { 1u64 } else { 0u64 })
+    let maxInst = get64(part+BW_MAX_INSTANCE)
+    let room = if maxInst == 0 { 1u64 } else { maxInst }
+    for key in ["matricesTexture", "indirectTexture", "colorsTexture"] {
+        if std.json.Value.get_view(data, key) is .Some(tv) {
+            let uuid = jStr(tv, "uuid") ?? ""
+            if textures.get_cloned_str(uuid) is .Some(t) {
+                batchAux(part).edit { a =>
+                    a.jsonIds.push(uuid.clone())
+                    a.jsonIds.push(jStr(tv, "image") ?? t.source().uuid())
+                }
+                let bytes = t.source().data().data()
+                let dst = get64(part+BW_MATRICES)
+                let capacity = room*64u64
+                if key == "colorsTexture" {
+                    dst = std.web.cells<f32>(room*4u64)
+                    for i: u64 in 0..room*4u64 { std.web.store<f32>(dst+i*4u64, 1.0f32) }
+                    put64(part+BW_COLORS, dst)
+                    capacity = room*16u64
+                } else if key == "indirectTexture" {
+                    dst = get64(part+BW_ORDER)
+                    capacity = maxInst*4u64
+                    put64(part+BW_ORDER_LEN, if bytes.len() < capacity { bytes.len()/4u64 } else { maxInst })
+                }
+                let n = if bytes.len() < capacity { bytes.len() } else { capacity }
+                for i: u64 in 0..n { std.web.store<u8>(dst+i, bytes[i]) }
+            }
+        }
+    }
+    if std.json.Value.get_view(data, "boundingSphere") is .Some(v) {
+        let sphere = Sphere.new()
+        let _ = Sphere.fromJSON(mut sphere, v.to_owned())
+        batchSetSphere(mesh, .Some(sphere))
+    }
+    if std.json.Value.get_view(data, "boundingBox") is .Some(v) {
+        let box = Box3.new()
+        let _ = Box3.fromJSON(mut box, v.to_owned())
+        batchSetBox(mesh, .Some(box))
+    }
 }
 
 priv fn olScene(data: std.json.Value, textures: Map<str, Texture>) -> Object3D {
@@ -835,13 +945,13 @@ priv fn olShadow(object: Object3D, data: std.json.Value, l: Loader) {
         let emptyMaterials: Map<str, Material> = Map.new()
         let emptyTextures: Map<str, Texture> = Map.new()
         let emptyAnimations: Map<str, AnimationClip> = Map.new()
-        shadow.setCamera(ObjectLoader.parseObject(l, v, emptyGeometries, emptyMaterials, emptyTextures, emptyAnimations))
+        shadow.setCamera(l.parseObject(v, emptyGeometries, emptyMaterials, emptyTextures, emptyAnimations))
     }
 }
 
 // ---------- bind ----------
 
-pub fn ObjectLoader.bindSkeletons(l: Loader, object: Object3D, skeletons: Map<str, Skeleton>) {
+pub fn Loader.bindSkeletons(l: Loader, object: Object3D, skeletons: Map<str, Skeleton>) {
     let _ = l
     if skeletons.len() == 0u64 { return }
     object.traverse { child => {
@@ -852,7 +962,7 @@ pub fn ObjectLoader.bindSkeletons(l: Loader, object: Object3D, skeletons: Map<st
     } }
 }
 
-pub fn ObjectLoader.bindLightTargets(l: Loader, object: Object3D) {
+pub fn Loader.bindLightTargets(l: Loader, object: Object3D) {
     let _ = l
     object.traverse { child => {
         if child.isDirectionalLight() || child.isSpotLight() {

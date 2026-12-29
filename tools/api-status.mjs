@@ -83,8 +83,10 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
 const HELD = new Set(['PassNode', 'RTTNode'])
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
 const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|BatchedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|Line|LineSegments|LineLoop|Points|Sprite|Audio|AudioListener|PositionalAudio|\w+Helper|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
+  [/^(?!GLTFLoader$)\w+Loader$/, 'Loader'], [/^(?!Texture$)\w*Texture$/, 'Texture'], [/^TubeGeometry$|^InstancedBufferGeometry$/, 'BufferGeometry'],
+  [/^(Float16|Instanced|Interleaved)BufferAttribute$/, 'BufferAttribute'], [/^InstancedInterleavedBuffer$/, 'InterleavedBuffer'],
   [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial|NodeMaterialInstance)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
-  [/^PhysicalLightingModel$/, 'LightingModel'], [/^Renderer$/, 'WebGPURenderer'], [/^((Clipping|Bundle)Group|QuadMesh|SkyMesh|RoomEnvironment)$/, 'Object3D'], [/^CubeRenderTarget$/, 'RenderTarget'], [/^((Data|HDRCube)Texture|HDR|UltraHDR)Loader$/, 'Loader'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
+  [/^PhysicalLightingModel$/, 'LightingModel'], [/^Renderer$/, 'WebGPURenderer'], [/^((Clipping|Bundle)Group|QuadMesh|SkyMesh|RoomEnvironment)$/, 'Object3D'], [/^CubeRenderTarget$/, 'RenderTarget'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
 // Members that need a type of a later PRD. They stay open in the list of that PRD.
 const MOVED = {
   'Object3D.intersectsFrustum': '017', 'Object3D.raycast': '017', 'Object3D.toJSON': '015',
@@ -168,6 +170,10 @@ function inventory(usage) {
         const statics = checker.getPropertiesOfType(checker.getTypeOfSymbolAtLocation(symbol, decl))
           .filter(p => p.name !== 'prototype' && !hidden(p) && p.declarations?.some(fromThree) && p.parent === symbol)
         g.members.push('new', ...new Set([...own, ...statics].map(p => p.name)))
+        // Static members keep their class spelling. A writable property needs a setter on the holder.
+        g.statics = new Set(statics.map(p => p.name))
+        g.writable = new Set(own.filter(p => !(p.flags & ts.SymbolFlags.Method) && ((p.declarations ?? []).some(d => ts.isSetAccessor(d)) ||
+          !(p.flags & ts.SymbolFlags.Accessor) && !(p.declarations ?? []).some(d => ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Readonly))).map(p => p.name))
         g.calls.new = calls(checker.getTypeOfSymbolAtLocation(symbol, decl).getConstructSignatures())
         for (const p of [...own, ...statics]) if (p.flags & ts.SymbolFlags.Method) g.calls[p.name] = callsOf(p, decl)
       } else if (prd.startsWith('!') || prd === 'later' || addon) {
@@ -200,11 +206,13 @@ function blood() {
   const has = new Map()
   for (const f of readdirSync('src', { recursive: true }).filter(f => f.endsWith('.blood'))) {
     const text = readFileSync('src/' + f, 'utf8')
-    // The value is the list of parameter names, or null for a field or constant.
+    // The value is the receiver type and parameter names, or null for a field or constant.
     for (const m of text.matchAll(/^(?:@\w+(?:\(\w+\))? )*pub fn (?:r#)?([\w.]+)(?:<[^>]*>)?\(([^\n]*)/gm)) {
       let depth = 0, end = 0
       for (; end < m[2].length && !(depth === 0 && m[2][end] === ')'); end++) depth += '([{'.includes(m[2][end]) ? 1 : ')]}'.includes(m[2][end]) ? -1 : 0
-      has.set(m[1], [...m[2].slice(0, end).matchAll(/(?:^|, *)(?:mut |move )*(\w+) *:/g)].map(p => p[1]))
+      const params = [...m[2].slice(0, end).matchAll(/(?:^|, *)(?:mut |move )*(\w+) *:/g)].map(p => p[1])
+      const receiver = m[2].match(/^(?:mut |move )*\w+ *: *(\w+)/)?.[1]
+      has.set(m[1], { receiver, params })
     }
     for (const m of text.matchAll(/^pub const (\w+)/gm)) has.set(m[1], null)
     for (const m of text.matchAll(/^pub struct (\w+)(?:<[^>]*>)? \{(.*\}$|[\s\S]*?^\})/gm)) {
@@ -225,13 +233,27 @@ function find(g, member, has) {
   if (g.kind !== 'class') return [member, 'MathUtils.' + member, g.name + '.' + member, 'Node.' + member].find(n => has.has(n))
   const holders = HOLDER.filter(([p]) => p.test(g.name)).map(([, t]) => t)
   if (member === 'new') return has.has(g.name + '.new') ? g.name + '.new' : has.has(g.name) && !holders.length ? g.name : undefined
-  return [g.name, ...holders].flatMap(t => [t + '.' + member, t + '.' + RENAMED[member]]).find(n => has.has(n))
+  const names = t => [t + '.' + member, t + '.' + RENAMED[member]]
+  // An r188 static member stays as it is, as does a class with no holder.
+  if (g.statics?.has(member)) return [g.name, ...holders].flatMap(names).find(n => has.has(n))
+  if (!holders.length) return names(g.name).find(n => has.has(n))
+  // A member of a class with a holder counts only when the holder has it as a method,
+  // and for a writable property also its setter.
+  const setter = t => t + '.set' + member[0].toUpperCase() + member.slice(1)
+  for (const t of holders) {
+    // Renderer stores public properties directly in the app's WebGPURenderer value.
+    if (t === 'WebGPURenderer' && !g.calls[member] && has.get(t + '.' + member) === null) return t + '.' + member
+    const name = names(t).find(n => has.get(n)?.receiver === t)
+    if (!name) continue
+    if (!g.writable?.has(member) || has.get(setter(t))?.receiver === t) return name
+  }
+  return undefined
 }
 const present = (g, member, has) => find(g, member, has) !== undefined
 // Null when the Blood parameters equal one r188 overload by name and order. Blood keeps the receiver first.
 function drift(g, member, has) {
   const wanted = (g.calls[member] ?? []).filter(c => !c.some(p => p.startsWith('...')))
-  const name = find(g, member, has), mine = has.get(name)
+  const name = find(g, member, has), mine = has.get(name)?.params
   if (!wanted.length || !mine) return null
   const method = g.kind !== 'class' && (name === g.name + '.' + member || name === 'Node.' + member)
   const own = method || g.kind === 'class' && member !== 'new' && !g.free?.has(member) && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine

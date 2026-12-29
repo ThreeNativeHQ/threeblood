@@ -2,7 +2,7 @@
 namespace targets_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, kind: u32, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, target: three.RenderTarget, read: Option<three.ReadbackBuffer> = .None, frames: u32 = 0 }
+pub struct App { renderer: three.WebGPURenderer, kind: u32, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, target: three.RenderTarget, read: Option<three.ReadbackBuffer> = .None, frames: u32 = 0, updates: Vec<tsl.Node> }
 
 fn targetOf(kind: u32) -> three.RenderTarget {
     if kind == 1 { return three.RenderTarget.new(70, 48, .{ samples: 4 }) }
@@ -17,11 +17,46 @@ fn targetOf(kind: u32) -> three.RenderTarget {
     if kind == 14 { return three.RenderTarget3D.new(70, 48, 4) }
     if kind == 15 { return three.RenderTarget.new(70, 48, .{ depth: 3, samples: 4 }) }
     if kind == 16 { return three.RenderTarget.new(70, 48, .{ generateMipmaps: true, minFilter: three.LinearMipmapLinearFilter }) }
-    if kind >= 20 { return three.RenderTarget.new(70, 48, .{ count: 3, samples: if kind == 21 { 4 } else { 0 } }) }
+    if kind >= 20 && kind <= 22 { return three.RenderTarget.new(70, 48, .{ count: 3, samples: if kind == 21 { 4 } else { 0 } }) }
     three.RenderTarget.new(70, 48)
+}
+fn storageViews() {
+    let vertices: Vec<f32> = [-1, -1, 0, 1, 1, -1, 0, 1, 0, 1, 0, 1]
+    let p = three.StorageBufferAttribute.new(vertices, 4)
+    let g = three.BufferGeometry.new().setAttribute("position", p)
+    let first = g.attributes.position
+    assert first.isStorageBufferAttribute && first.count == 3.0 && p.count == 3
+    p.array.set(0.0, -2.0)
+    p.needsUpdate = true
+    assert first.getX(0.0) == -2.0 && first.version == 1.0
+    g.computeBoundingBox()
+    assert (g.boundingBox ?? three.Box3.new()).min.x == -2.0
+    let mesh = three.Mesh.new(g, three.MeshBasicMaterial.new())
+    let hits = three.Raycaster.new(three.Vector3.new(0.0, 0.0, 5.0), three.Vector3.new(0.0, 0.0, -1.0)).intersectObject(mesh)
+    assert hits.len() == 1 && hits[0].distance == 5.0
+    mesh.dispose()
+    let pos = tsl.attributeArray(6u32, "vec3")
+    let colors = tsl.instancedArray(2u32, "vec4")
+    g.setAttribute("position", pos.value).setAttribute("color", colors.value)
+    assert g.attributes.position.count == 6.0 && g.attributes.color.isInstancedBufferAttribute()
+    assert g.attributes.color.isStorageInstancedBufferAttribute
+    g.setAttribute("position", tsl.attributeArray(vertices, "vec4").value)
+    assert g.attributes.position.getX(0.0) == -1.0
+    g.setAttribute("position", p)
+    assert g.attributes.position == first
+    let indirect = three.IndirectStorageBufferAttribute.new(5u32, 1)
+    g.setIndirect(indirect, 4.0)
+    assert g.storageIndirect() is .Some(_) && g.indirectOffset == 4.0
+    g.setIndirect(.None)
+    assert g.storageIndirect() is .None
+    g.dispose()
+    assert p.array.get(0.0) == -2.0
+    p.dispose()
+    indirect.dispose()
 }
 @export("make")
 pub fn make(kind: u32) -> u64 {
+    if kind == 23 { storageViews() }
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(32.0, 32.0)
     let scene = three.Scene.new()
@@ -40,7 +75,7 @@ pub fn make(kind: u32) -> u64 {
     }
     renderer.setClearColor(0x204060, 0.5)
     let target: three.RenderTarget = targetOf(kind)
-    if kind >= 20 {
+    if kind >= 20 && kind <= 22 {
         for i: u64 in 0..3 {
             let texture: three.Texture = target.textures[i]
             texture.name = ["output", "normal", "other"][i]
@@ -55,10 +90,62 @@ pub fn make(kind: u32) -> u64 {
         target.scissor.set(10.0, 6.0, 33.0, 20.0)
         target.scissorTest = true
     }
-    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, scene, camera, boxes, target }))
+    let updates: Vec<tsl.Node> = []
+    if kind >= 23 {
+        scene.clear()
+        let g = if kind == 25 { three.InstancedBufferGeometry.new() } else { three.BufferGeometry.new() }
+        let p = three.StorageBufferAttribute.new(3u32, 4)
+        let c = three.StorageBufferAttribute.new(3u32, 3)
+        let pos = if kind == 25 { tsl.attributeArray(3u32, "vec4") } else { tsl.storage(p, "vec4") }
+        let rgb = tsl.storage(c, "vec3")
+        g.setAttribute("color", c)
+        if kind == 25 {
+            let offsets: Vec<f32> = [-1.5, 0, 0, 1.5, 0, 0]
+            let shift = tsl.instancedArray(offsets, "vec3")
+            g.setAttribute("position", pos.value).setAttribute("offset", shift.value)
+            g.instanceCount = 2.0
+            let args: Vec<u32> = [3, 2, 0, 0]
+            g.setIndirect(three.IndirectStorageBufferAttribute.new(args, 4))
+            let material = three.MeshBasicNodeMaterial.new()
+            material.vertexColors = true
+            material.positionNode = tsl.attribute("position", "vec3").add(tsl.attribute("offset", "vec3"))
+            scene.add(three.Mesh.new(g, material))
+        } else {
+            g.setAttribute("position", p)
+            if kind == 24 { let indices: Vec<u32> = [0, 2, 1]; g.setIndex(indices) }
+            let mesh = three.Mesh.new(g, three.MeshBasicMaterial.new(.{ vertexColors: true }))
+            boxes.push(mesh)
+            scene.add(mesh)
+        }
+        let sign = if kind == 24 { -1f64 } else { 1f64 }
+        for x in [0f64, 1f64] {
+            updates.push(tsl.Fn({ _ =>
+                pos.element(0u32).assign(tsl.vec4(x-sign, -1.0, 0.0, 1.0))
+                pos.element(1u32).assign(tsl.vec4(x+sign, -1.0, 0.0, 1.0))
+                pos.element(2u32).assign(tsl.vec4(x, 1.0, 0.0, 1.0))
+                rgb.element(0u32).assign(tsl.vec3(x, 0.0, 0.0))
+                rgb.element(1u32).assign(tsl.vec3(0.0, 1.0, 0.0))
+                rgb.element(2u32).assign(tsl.vec3(0.0, 0.0, 1.0))
+            }).call().compute(1))
+        }
+    }
+    std.web.Ref.id(std.web.Ref.new(App { renderer, kind, scene, camera, boxes, target, updates }))
 }
 fn picture(mut a: App) {
     a.frames += 1
+    if a.kind == 26 {
+        let geometry = a.boxes[3].geometry
+        if a.frames == 3 {
+            let data: Vec<f32> = [1, 1, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1]
+            geometry.setAttribute("color", three.StorageBufferAttribute.new(data, 4))
+        }
+        if a.frames == 4 {
+            let color = geometry.attributes.color
+            color.setXYZ(0.0, 0.0, 0.0, 0.0)
+            color.needsUpdate = true
+        }
+    }
+    if a.kind >= 23 { a.renderer.compute(a.updates[(a.frames%2).to_u64()]) }
     for i: u64 in 0..3 { a.boxes[i].rotation.set(0.3*a.frames.to_f64(), 0.5*i.to_f64(), 0.0) }
     let kind = a.kind
     let face = if kind == 12 { 4u32 } else if kind == 14 { 2u32 } else if kind == 15 { 1u32 } else { 0u32 }

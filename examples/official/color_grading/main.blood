@@ -1,0 +1,113 @@
+// r188 examples/webgpu_color_grading.html
+namespace color_grading
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, renderer: three.WebGPURenderer, pipeline: three.RenderPipeline, initializing: bool = true }
+
+// The Inspector starts in cube mode with Cinematic Teal & Orange.
+// This preset has independent channels. Rows are the 32 diagonal samples of
+// r188 ColorGrading.generate3DLUTData(32) with curves before contrast.
+priv fn exportCubeFormat() -> str {
+    let rValues: Vec<str> = [
+        "0.000000", "0.000000", "0.000000", "0.000000", "0.014516", "0.044405", "0.076172", "0.110963",
+        "0.149924", "0.193137", "0.239881", "0.289664", "0.342015", "0.396475", "0.452580", "0.509839",
+        "0.567590", "0.625018", "0.681291", "0.735573", "0.787039", "0.834887", "0.878155", "0.915704",
+        "0.948682", "0.978555", "1.000000", "1.000000", "1.000000", "1.000000", "1.000000", "1.000000"
+    ]
+    let gValues: Vec<str> = [
+        "0.000000", "0.000000", "0.000000", "0.026361", "0.054644", "0.084666", "0.117265", "0.153279",
+        "0.192959", "0.235617", "0.280795", "0.328035", "0.376881", "0.426875", "0.477559", "0.528476",
+        "0.579169", "0.629180", "0.678053", "0.725329", "0.770551", "0.813263", "0.853006", "0.889112",
+        "0.920874", "0.949148", "0.974925", "0.999196", "1.000000", "1.000000", "1.000000", "1.000000"
+    ]
+    let bValues: Vec<str> = [
+        "0.000000", "0.010476", "0.036578", "0.063519", "0.091885", "0.122261", "0.155224", "0.191282",
+        "0.230069", "0.271063", "0.313830", "0.357917", "0.402860", "0.448187", "0.493432", "0.538136",
+        "0.581881", "0.624437", "0.665657", "0.705414", "0.743583", "0.780036", "0.814640", "0.847241",
+        "0.877671", "0.905578", "0.930526", "0.953042", "0.973714", "0.993125", "1.000000", "1.000000"
+    ]
+    let cube = "LUT_3D_SIZE 32\n"
+    for b in bValues {
+        for g in gValues {
+            for r in rValues { cube.push("$r $g $b\n") }
+        }
+    }
+    cube
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setPixelRatio(1)
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x404040)
+    let camera = three.PerspectiveCamera.new(40, width / height, 0.1, 100)
+    camera.position.set(0, 1.6, 12)
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 1.6, 0)
+    controls.update()
+
+    scene.add(three.HemisphereLight.new(0xffffff, 0x303030, 2))
+    let light = three.DirectionalLight.new(0xffffff, 4)
+    light.position.set(-3, 6, 5)
+    scene.add(light)
+
+    let geometry = three.SphereGeometry.new(0.5, 32, 24)
+    let colors: Vec<f64> = [0xe4523du32.to_f64(), 0x3fbd80u32.to_f64(), 0x367de0u32.to_f64(), 0xf0c44au32.to_f64(), 0xc368cbu32.to_f64()]
+    for i in 0..colors.len() {
+        let index = i.to_f64()
+        let sphere = three.Mesh.new(geometry, three.MeshStandardMaterial.new(.{ color: colors[i], roughness: index / 6 + 0.15 }))
+        sphere.position.set((index - 2) * 1.45, 0.65, 0)
+        scene.add(sphere)
+    }
+
+    // Unlit gradients make changes to brightness and color easier to compare.
+    let bytes: Vec<u8> = []
+    for y: u32 in 0..192 {
+        for x: u32 in 0..512 {
+            let level = std.f64.round(x.to_f64() / 511.0 * 255.0).to_u8()
+            let color = three.Color.new()
+            if y >= 128 { color.setHSL(x.to_f64() / 512.0, 0.45, 0.65) }
+            else if y >= 64 { color.setHSL(x.to_f64() / 512.0, 0.8, 0.5) }
+            for c in [color.r, color.g, color.b] {
+                bytes.push(if y < 64 { level } else { std.f64.round(c * 255.0).to_u8() })
+            }
+            bytes.push(255u8)
+        }
+    }
+    let chart = three.Image.new(bytes.view_of(), 512, 192)
+    let chartTexture = three.CanvasTexture.new(chart)
+    chartTexture.colorSpace = three.SRGBColorSpace
+    let chartMesh = three.Mesh.new(three.PlaneGeometry.new(6.8, 2.55), three.MeshBasicMaterial.new(.{ map: chartTexture }))
+    chartMesh.position.set(0, 2.6, -1.7)
+    scene.add(chartMesh)
+
+    let scenePass = tsl.pass(scene, camera)
+    let pipeline = three.RenderPipeline.new(renderer, scenePass)
+    pipeline.render(mut renderer)
+    pipeline.outputNode = scenePass
+    pipeline.outputColorTransform = true
+    pipeline.needsUpdate = true
+
+    let cube = exportCubeFormat()
+    let result: Option<three.LUTCubeResult> = try { .Some(three.LUTCubeLoader.new().setType(three.FloatType).parse(cube)?) } catch { _ => .None }
+    let .Some(exportedLUT) = result else { assert false; return App { camera, renderer, pipeline } }
+    // Exported LUTs operate on display colors, after tone mapping.
+    pipeline.outputNode = tsl.lut3D(tsl.renderOutput(scenePass, renderer.toneMapping), tsl.texture3D(exportedLUT.texture3D), exportedLUT.size, 1)
+    pipeline.outputColorTransform = false
+    App { camera, renderer, pipeline }
+}
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    // init renders once before awaiting the Color Grading extension. Present that frame first.
+    if app.initializing { app.initializing = false; return }
+    app.pipeline.render(mut app.renderer)
+}

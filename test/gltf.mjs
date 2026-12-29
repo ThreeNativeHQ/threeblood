@@ -1,18 +1,32 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { browser } from './reference/browser.mjs'
 
 const models = readdirSync('test/gltf/models').filter(name => /\.(glb|gltf)$/.test(name)).sort()
 assert(models.length >= 8, `expected the sample models, found ${models.length}`)
+
+// Compressed models of the r188 examples: meshopt with KTX2 pictures, and DRACO.
+const CACHE = '.tools/official-r188/models/gltf'
+for (const name of ['facecap.glb', 'coffeemat.glb', 'IridescentDishWithOlives.glb']) {
+  if (!existsSync(`${CACHE}/${name}`)) {
+    const answer = await fetch(`https://raw.githubusercontent.com/mrdoob/three.js/r188/examples/models/gltf/${name}`)
+    assert(answer.ok, `${name}: ${answer.status}`)
+    mkdirSync(CACHE, { recursive: true })
+    writeFileSync(`${CACHE}/${name}`, Buffer.from(await answer.arrayBuffer()))
+  }
+  models.push(name)
+}
+const modelBytes = name => readFileSync(`${existsSync(`${CACHE}/${name}`) ? CACHE : 'test/gltf/models'}/${name}`)
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/gltf', 'gltf_test.root', 'dist/gltf.wasm'], { stdio: 'inherit' })
 const wasmBytes = readFileSync('dist/gltf.wasm')
 const { instance: { exports: e } } = await WebAssembly.instantiate(wasmBytes)
 e.__wasm_call_ctors()
-const inputPtr = e.blood_alloc(1 << 20, 16)
-const outCap = 1 << 21
+const inputPtr = e.blood_alloc(1 << 23, 16)
+const outCap = 1 << 23
 const outPtr = e.blood_alloc(outCap * 8, 16)
 assert(inputPtr && outPtr)
 
@@ -20,7 +34,25 @@ function wasmCall(fn, bytes, ...args) {
   new Uint8Array(e.memory.buffer, inputPtr, bytes.length).set(bytes)
   const n = e[fn](inputPtr, bytes.length, ...args, outPtr, outCap)
   assert(n > 0 && n <= outCap, `${fn} returned ${n}`)
-  return Array.from(new Float64Array(e.memory.buffer, outPtr, n))
+  const values = Array.from(new Float64Array(e.memory.buffer, outPtr, n))
+  assert(fn !== 'dump' || values[0] !== -1, `${fn}: ${String.fromCharCode(...values.slice(2, 300))}`)
+  return values
+}
+
+// Streams of the meshoptimizer 1.3.0 encoder (test/gltf/meshopt.json), decoded by Blood and by the decoder of r188.
+await MeshoptDecoder.ready
+{
+  const cases = JSON.parse(readFileSync('test/gltf/meshopt.json', 'utf8'))
+  const MODES = ['ATTRIBUTES', 'TRIANGLES', 'INDICES'], FILTERS = ['NONE', 'OCTAHEDRAL', 'QUATERNION', 'EXPONENTIAL', 'COLOR']
+  for (const { name, mode, filter, count, size, data } of cases) {
+    const bytes = Buffer.from(data, 'base64'), expected = new Uint8Array(count * size)
+    MeshoptDecoder.decodeGltfBuffer(expected, count, size, bytes, mode, filter)
+    assert.deepEqual(Uint8Array.from(wasmCall('meshopt', bytes, count, size, MODES.indexOf(mode), FILTERS.indexOf(filter))), expected, name)
+    // A stream that ends early must fail, not read outside.
+    new Uint8Array(e.memory.buffer, inputPtr, bytes.length).set(bytes)
+    for (const length of [0, 1, bytes.length >> 1, bytes.length - 1]) assert.equal(e.meshopt(inputPtr, length, count, size, MODES.indexOf(mode), FILTERS.indexOf(filter), outPtr, outCap), 0, `${name} cut at ${length}`)
+  }
+  console.log(`${cases.length} meshopt streams matched r188`)
 }
 
 // ---------- r188 mirror of test/gltf/main.blood ----------
@@ -132,7 +164,7 @@ const mirror = `
 async (bytes, clipIndex, seconds) => {
   const { GLTFLoader } = await import('/examples/jsm/loaders/GLTFLoader.js')
   const THREE = await import('three')
-  const gltf = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '')
+  const gltf = await (await fullLoader()).parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '')
 ${mirrorHelpers}
     if (clipIndex === undefined) {
     const scenes = gltf.scenes
@@ -707,8 +739,23 @@ await browser('node_modules/three', async page => {
       return fn(bytes, kind)
     }, { base64, probeMirror, kind })
   }
+  await page.evaluate(() => {
+    let made
+    globalThis.fullLoader = async () => {
+      const { GLTFLoader } = await import('/examples/jsm/loaders/GLTFLoader.js')
+      if (!made) {
+        const { DRACOLoader } = await import('/examples/jsm/loaders/DRACOLoader.js')
+        const { KTX2Loader } = await import('/examples/jsm/loaders/KTX2Loader.js')
+        const { MeshoptDecoder } = await import('/examples/jsm/libs/meshopt_decoder.module.js')
+        const ktx2 = new KTX2Loader().setTranscoderPath('/examples/jsm/libs/basis/')
+        ktx2.workerConfig = { astcSupported: false, etc1Supported: false, etc2Supported: false, dxtSupported: false, bptcSupported: false, pvrtcSupported: false }
+        made = { draco: new DRACOLoader().setDecoderPath('/examples/jsm/libs/draco/gltf/'), ktx2, MeshoptDecoder }
+      }
+      return new GLTFLoader().setDRACOLoader(made.draco).setKTX2Loader(made.ktx2).setMeshoptDecoder(made.MeshoptDecoder)
+    }
+  })
   for (const name of models) {
-    const bytes = readFileSync(`test/gltf/models/${name}`)
+    const bytes = modelBytes(name)
     const base64 = bytes.toString('base64')
     const actual = wasmCall('dump', bytes)
     const expected = await page.evaluate(async ({ base64, mirror }) => {
@@ -722,7 +769,7 @@ await browser('node_modules/three', async page => {
       const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
       const fn = (0, eval)(mirror)
       const { GLTFLoader } = await import('/examples/jsm/loaders/GLTFLoader.js')
-      const gltf = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '')
+      const gltf = await (await fullLoader()).parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '')
       const results = []
       for (let clip = 0; clip < gltf.animations.length; clip++) {
         for (const seconds of [0.17, 0.43]) results.push({ clip, seconds, values: await fn(bytes, clip, seconds) })
@@ -804,3 +851,59 @@ await browser('node_modules/three', async page => {
   console.log('GLTF parser API probes matched r188')
 })
 console.log('GLTF model dumps, animation poses and API probes matched r188')
+
+// Compare the loaded Khronos scenes independently of material and texture decoding.
+await browser('.', async page => {
+  await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: '/node_modules/three/build/three.webgpu.js' } }) })
+  for (const name of models.filter(name => existsSync('test/gltf/models/' + name))) {
+    const share = await page.evaluate(async name => {
+      const T = await import('three')
+      const { GLTFLoader } = await import('/node_modules/three/examples/jsm/loaders/GLTFLoader.js')
+      const { executor } = await import('/host/web/gpu/exec.js')
+      const data = await (await fetch('/test/gltf/models/' + name)).arrayBuffer()
+      const asset = await new GLTFLoader().parseAsync(data, '')
+      const scene = new T.Scene()
+      scene.add(asset.scene)
+      scene.overrideMaterial = new T.MeshNormalMaterial()
+      const { center, radius: r } = new T.Box3().setFromObject(scene).getBoundingSphere(new T.Sphere())
+      const camera = new T.PerspectiveCamera(45, 1, r * .01, r * 10)
+      camera.position.copy(center).add(new T.Vector3(r, r * .6, r * 2.6))
+      camera.lookAt(center)
+      const renderer = new T.WebGPURenderer({ antialias: false })
+      await renderer.init()
+      renderer.setSize(192, 192)
+      const device = renderer.backend.device
+      const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/dist/gltf.wasm'))
+      e.__wasm_call_ctors()
+      const input = e.blood_alloc(data.byteLength, 16), out = e.blood_alloc(64, 16)
+      new Uint8Array(e.memory.buffer, input, data.byteLength).set(new Uint8Array(data))
+      const canvas = document.createElement('canvas')
+      const fail = message => { throw Error(message) }
+      const exec = executor(device, canvas, e.memory, () => {}, fail)
+      if (e.picture(input, data.byteLength, ...center.toArray(), r, out, 16) !== 16) fail(name)
+      const pixels = canvas => {
+        const copy = document.createElement('canvas')
+        copy.width = copy.height = 192
+        const context = copy.getContext('2d')
+        context.drawImage(canvas, 0, 0)
+        return context.getImageData(0, 0, 192, 192).data
+      }
+      renderer.render(scene, camera)
+      const ref = pixels(renderer.domElement)
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+      const got = pixels(canvas)
+      let same = 0, visible = 0
+      for (let i = 0; i < ref.length; i += 4) {
+        if (ref[i] || ref[i + 1] || ref[i + 2]) visible++
+        if ([0, 1, 2].every(c => Math.abs(ref[i + c] - got[i + c]) <= 4)) same++
+      }
+      exec.dispose()
+      await renderer.dispose()
+      device.destroy()
+      if (!visible) fail(name + ' empty reference')
+      return same * 4 / ref.length
+    }, name)
+    console.log(name, 'picture', (share * 100).toFixed(2) + '%')
+    assert(share >= .999, name + ' picture differs from r188')
+  }
+})

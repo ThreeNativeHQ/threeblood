@@ -41,7 +41,8 @@ fn ShadowLayer.held(l: ShadowLayer) -> bool { l.clips.len() != 0 && get64(l.shad
     layers: Vec<ShadowLayer> = []
     map: gpu.Texture = gpu.Texture {}
     views: Vec<gpu.TextureView> = []
-    // The casters that stay. It opens with the first moving caster.
+    // The second array holds either the casters that stay or transmitted color.
+    // For color, the array view and sampler live in SOURCE_TRANSMITTED.
     still: gpu.Texture = gpu.Texture {}
     stillViews: Vec<gpu.TextureView> = []
     stillSize: u32 = 0
@@ -96,7 +97,7 @@ priv fn ShadowMaps.dropStill(mut m: ShadowMaps) {
     if m.still.id == 0 { return }
     for view in m.stillViews { view.destroy() }
     m.stillViews.clear()
-    m.stillArray.destroy()
+    if m.stillArray.id != 0 { m.stillArray.destroy(); m.stillArray = gpu.TextureView {} }
     dropGroup(mut m.paste.group)
     m.still.destroy()
     m.still = gpu.Texture {}
@@ -141,7 +142,13 @@ priv fn depthArray(size: u32, count: u32, usage: u32, mut views: Vec<gpu.Texture
     for layer: u32 in 0..count { views.push(map.createView(dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1)) }
     map
 }
+// After the seven spotlight sources, below tsl.MAP_TEXTURE.
+priv const SOURCE_TRANSMITTED: u32 = 11
+priv fn GpuCache.hasShadowColor(c: GpuCache) -> bool {
+    c.sources.len() > SOURCE_TRANSMITTED.to_u64() && c.sources[SOURCE_TRANSMITTED.to_u64()].view.id != 0
+}
 fn GpuCache.dropShadows(mut c: GpuCache) {
+    if c.hasShadowColor() { c.dropSource(SOURCE_TRANSMITTED) }
     let m = std.mem.take(mut c.shadows)
     m.dropStill()
     m.blur.dropMoments()
@@ -206,10 +213,34 @@ fn GpuCache.shareShadows(mut c: GpuCache) {
     c.shadows.blur.used = 0
 }
 // ponytail: the maps grow and keep the largest size and layer count of the app. Shrink them when an app needs the memory.
-fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
+fn GpuCache.openShadows(mut c: GpuCache, size: u32, transmitted: bool) {
     while c.sources.len() < 3 { c.sources.push(Source {}) }
-    if c.shadows.map.id != 0 && size <= c.shadows.size && c.shadows.layers.len() == c.shadows.views.len() { return }
     let count = c.shadows.layers.len().to_u32()
+    let fits = c.shadows.map.id != 0 && size <= c.shadows.size && c.shadows.layers.len() == c.shadows.views.len()
+    let colored = c.hasShadowColor()
+    if fits && transmitted == colored { return }
+    if transmitted {
+        while c.sources.len() <= SOURCE_TRANSMITTED.to_u64() { c.sources.push(Source {}) }
+        let views: Vec<gpu.TextureView> = []
+        let color = depthArray(std.num.max(size, c.shadows.size), count, gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.COPY_SRC | gpu.TextureUsage.COPY_DST, mut views, "rgba8unorm")
+        if colored {
+            // Frozen layers keep their color alongside their depth when the array grows.
+            gpu.copyTextureToTexture(gpu.TexelCopyTextureInfo { texture: c.shadows.still }, gpu.TexelCopyTextureInfo { texture: color }, gpu.Extent3D { width: c.shadows.size, height: c.shadows.size, depthOrArrayLayers: c.shadows.stillViews.len().to_u32() })
+            c.dropSource(SOURCE_TRANSMITTED)
+        }
+        c.shadows.dropStill()
+        c.shadows.still = color
+        c.shadows.stillViews = move views
+        c.sources[SOURCE_TRANSMITTED.to_u64()] = Source { view: color.createView(dimension: "2d-array"), sampler: gpu.createSampler(magFilter: "linear", minFilter: "linear") }
+    } else if colored {
+        c.shadows.dropStill()
+        c.dropSource(SOURCE_TRANSMITTED)
+        for i: u64 in 0..c.shadows.layers.len() {
+            c.shadows.layers[i].mode = 0
+            c.shadows.layers[i].clip = 0
+        }
+    }
+    if fits { return }
     // The held maps move to the new texture.
     let group = gpu.BindGroup {}
     let last = c.shadows.size
@@ -219,7 +250,7 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
         group = gpu.createBindGroup(c.shadows.paste.layout, [gpu.BindGroupEntry { binding: 0, resource: c.sources[SOURCE_SHADOW.to_u64()].view.id }])
     }
     c.shadows.size = std.num.max(size, c.shadows.size)
-    c.shadows.dropStill()
+    if !transmitted { c.shadows.dropStill() }
     if c.shadows.map.id != 0 {
         for view in c.shadows.views { view.destroy() }
         c.shadows.views.clear()
@@ -259,6 +290,7 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32) {
         for i: u64 in 0..16 { hash = blend(hash, get64(world+i*8)) }
     }
     let key = c.batches[item.batch.to_u64()].key
+    if f.lights.transmitted { hash = blend(hash, key.look.to_u64() | key.own.to_u64() << 32) }
     hash = blend(hash, item.edit.to_u64() | item.layers.to_u64() << 32)
     if key.clip != 0 {
         let clip = f.clips[(key.clip-1).to_u64()]
@@ -365,7 +397,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
     let still: u64 = if f.lights.vsm { 2 } else { 1 }
     let wide = 0.0
     for v in f.lights.views { if v.place.key != 0 { wide = std.f64.maximum(wide, v.width.to_f64()+2.0*v.place.border) } }
-    if wide != 0.0 {
+    if wide != 0.0 && !f.lights.transmitted {
         c.openStill(std.num.max(wide.to_u32(), c.shadows.size))
         for item in f.items { if item.flags & I_CASTS != 0 { still = blend(blend(still, item.index.to_u64()), c.shadows.casters[item.index.to_u64()].sign) } }
     }
@@ -404,7 +436,8 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
         let rows = f.order.len()
         let passes = f.lights.passes.len()
         let all: u64 = 0
-        if v.place.key != 0 {
+        // ponytail: changed transmitted layers redraw all casters until the still cache can copy color too.
+        if !f.lights.transmitted && v.place.key != 0 {
             let fresh = !c.shadows.layers[at].place.serves(v.place) || c.shadows.layers[at].still != still
             if fresh {
                 c.shadows.layers[at].place = v.place
@@ -418,7 +451,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
             }
             // A frame that draws the casters that stay also draws the map.
             all = blend(blend(still, f.layerPasses(mut c, from, end, I_MOVES, P_MAP, true)), if fresh { scene } else { 0 })
-        } else if same && moving {
+        } else if !f.lights.transmitted && same && moving {
             let still = f.layerPasses(mut c, from, end, I_CASTS, P_STILL, false)
             let middle = f.lights.passes.len()
             let drawn = f.runs.len()
@@ -444,6 +477,7 @@ priv fn Frame.retarget(mut f: Frame, from: u64, end: u64, target: u32) { for i: 
                 all = blend(all, none)
             }
             c.shadows.layers[at].still = 0
+            if f.lights.transmitted { c.shadows.layers[at].place = Anchor {} }
         }
         if same && !renews && all == c.shadows.layers[at].all {
             f.runs.truncate(runs)
@@ -481,7 +515,7 @@ fn GpuCache.drawShadows(mut c: GpuCache, f: Frame, rows: gpu.Buffer) {
             let size = if p.target == P_STILL { c.shadows.stillSize } else { c.shadows.size }
             let at = v.layer.to_u64()
             if p.first {
-                c.beginTarget(Target { depth: if p.target == P_STILL { c.shadows.stillViews[at] } else { c.shadows.views[at] } })
+                c.beginTarget(Target { color: if f.lights.transmitted { c.shadows.stillViews[at] } else { gpu.TextureView {} }, depth: if p.target == P_STILL { c.shadows.stillViews[at] } else { c.shadows.views[at] } })
                 if p.copies {
                     let x = 0.0
                     let y = 0.0

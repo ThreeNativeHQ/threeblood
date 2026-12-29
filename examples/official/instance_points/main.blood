@@ -1,0 +1,165 @@
+// r188 examples/webgpu_instance_points.html
+namespace instance_points
+pub fn root() {}
+
+pub struct App {
+    renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, camera2: three.Object3D
+    controls: three.OrbitControls, backgroundNode: tsl.Node, computeSize: tsl.Node
+    width: f64, height: f64, insetWidth: f64, insetHeight: f64
+}
+
+priv fn onWindowResize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+
+    app.insetWidth = height / 4 // square
+    app.insetHeight = height / 4
+
+    app.camera2.aspect = app.insetWidth / app.insetHeight
+    app.camera2.updateProjectionMatrix()
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 1, 1000)
+    camera.position.set(-40, 0, 60)
+
+    let camera2 = three.PerspectiveCamera.new(40, 1, 1, 1000)
+    camera2.name = "Inset View"
+    camera2.position.copy(camera.position)
+
+    let backgroundNode = tsl.color(0x222222)
+
+    let pulseSpeed = tsl.uniform(6)
+    let minWidth = tsl.uniform(6)
+    let maxWidth = tsl.uniform(20)
+
+    // Position and THREE.Color Data
+
+    let points = three.hilbert3D(three.Vector3.new(0, 0, 0), 20.0, 1, 0, 1, 2, 3, 4, 5, 6, 7)
+
+    let spline = three.CatmullRomCurve3.new(.Some(points.view_of()))
+    let divisions = std.f64.round(4.0 * points.len().to_f64())
+    let pointColor = three.Color.new()
+
+    let positions: Vec<f32> = []
+    let colors: Vec<f32> = []
+    let sizes: Vec<f32> = Vec.filled(divisions.to_u64(), 0.0f32)
+
+    for i: u64 in 0..divisions.to_u64() {
+        let t = i.to_f64() / divisions
+
+        let point = spline.getPoint(t)
+        positions.push(point.x.to_f32())
+        positions.push(point.y.to_f32())
+        positions.push(point.z.to_f32())
+
+        let _ = pointColor.setHSL(t, 1.0, 0.5, three.SRGBColorSpace)
+        colors.push(pointColor.r.to_f32())
+        colors.push(pointColor.g.to_f32())
+        colors.push(pointColor.b.to_f32())
+
+        sizes[i] = 10.0
+    }
+
+    // Instanced Points
+
+    let positionAttribute = three.InstancedBufferAttribute.new(positions, 3)
+    let colorsAttribute = three.InstancedBufferAttribute.new(colors, 3)
+
+    let instanceSizeBufferAttribute = three.StorageInstancedBufferAttribute.new(sizes, 1)
+    let instanceSizeStorage = tsl.storage(instanceSizeBufferAttribute, "float")
+
+    let computeSize = tsl.Fn({ _ =>
+        let relativeTime = tsl.time.add(tsl.float(tsl.instanceIndex))
+
+        let sizeFactor = tsl.sin(relativeTime.mul(pulseSpeed)).add(1).div(2)
+
+        instanceSizeStorage.element(tsl.instanceIndex).assign(sizeFactor.mul(maxWidth.sub(minWidth)).add(minWidth))
+    }).call().compute(divisions).setName("Points / Resize")
+
+    // Material / Sprites
+
+    let attributeRange = tsl.instancedBufferAttribute(instanceSizeBufferAttribute)
+    let pointColors = tsl.mix(tsl.vec3(0.0), tsl.instancedBufferAttribute(colorsAttribute), attributeRange.div(tsl.float(maxWidth)))
+
+    let material = three.PointsNodeMaterial.new(.{
+        colorNode: pointColors,
+        opacityNode: tsl.shapeCircle(),
+        positionNode: tsl.instancedBufferAttribute(positionAttribute),
+        sizeNode: tsl.instancedBufferAttribute(instanceSizeBufferAttribute),
+        vertexColors: true,
+        sizeAttenuation: false,
+        alphaToCoverage: true
+    })
+
+    let instancedPoints = three.Sprite.new(material)
+    instancedPoints.count = divisions.to_u32()
+    scene.add(instancedPoints)
+
+    // Renderer / Controls
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 10
+    controls.maxDistance = 500
+
+    let app = App { renderer, scene, camera, camera2, controls, backgroundNode, computeSize, width, height, insetWidth: 0.0, insetHeight: 0.0 }
+    onWindowResize(mut app, width, height)
+    app
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.width = width
+    app.height = height
+    onWindowResize(mut app, width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    // compute
+
+    app.renderer.compute(app.computeSize)
+
+    // main scene
+
+    app.renderer.setViewport(0, 0, app.width, app.height)
+
+    app.controls.update()
+
+    app.renderer.autoClear = true
+
+    app.scene.backgroundNode = null
+
+    app.renderer.render(app.scene, app.camera)
+
+    // inset scene
+
+    let posY = app.height - app.insetHeight - 20
+
+    app.renderer.clearDepth() // important!
+
+    app.renderer.setScissorTest(true)
+
+    app.renderer.setScissor(20, posY, app.insetWidth, app.insetHeight)
+
+    app.renderer.setViewport(20, posY, app.insetWidth, app.insetHeight)
+
+    app.camera2.position.copy(app.camera.position)
+
+    app.camera2.quaternion.copy(app.camera.quaternion)
+
+    app.renderer.autoClear = false
+
+    app.scene.backgroundNode = app.backgroundNode
+
+    app.renderer.render(app.scene, app.camera2)
+
+    app.renderer.setScissorTest(false)
+}

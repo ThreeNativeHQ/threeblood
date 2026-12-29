@@ -289,5 +289,5 @@ console.log(`${total} light and shadow values matched r188, and 3000 cycles of $
 
 symlinkSync(resolve('host'), join(temp, 'host'))
 symlinkSync(resolve('node_modules'), join(temp, 'node_modules'))
-nativeApp(temp)
-await browser(temp, async page => console.log(`${await pictures(page, temp)} light and shadow cases match r188 in each of 9 frames, and in 2 frames of the native host`))
+if (!process.env.WEB) nativeApp(temp)
+await browser(temp, async page => console.log(`${await pictures(page, temp)} light and shadow cases match r188 in each of 9 frames${process.env.WEB ? '' : ', and in 2 frames of the native host'}`))
