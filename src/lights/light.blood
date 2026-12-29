@@ -54,7 +54,7 @@ pub fn LightProbe.new(sh: SphericalHarmonics3 = SphericalHarmonics3 {}, intensit
     light.setSh(sh)
     light
 }
-// A grid without a bake gives no light, as in r188. Its bake waits for render targets.
+// A grid without a bake gives no light, as in r188.
 pub fn LightProbeGrid.new(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0, widthProbes: Option<f64> = .None, heightProbes: Option<f64> = .None, depthProbes: Option<f64> = .None) -> Object3D {
     let light = newLight(L_GRID, .Hex { value: 0xffffff }, 1.0)
     light.setWidth(width)
@@ -62,6 +62,7 @@ pub fn LightProbeGrid.new(width: f64 = 1.0, height: f64 = 1.0, depth: f64 = 1.0,
     light.setDepth(depth)
     let _ = light.resolution().set(widthProbes ?? probesOf(width), heightProbes ?? probesOf(height), depthProbes ?? probesOf(depth))
     light.updateBoundingBox()
+    let _ = gridTarget(light)
     light
 }
 // Math.round of JavaScript.
@@ -92,7 +93,7 @@ priv fn newLight(kind: u32, color: ColorInput, intensity: f64) -> Object3D {
     }
     if kind == L_DIRECTIONAL || spotKind(kind) { light.setTarget(Object3D.new()) }
     if kind == L_PROBE { put64(lightAt(light)+152, std.web.cells<SphericalHarmonics3>(1)) }
-    if kind == L_GRID { put64(lightAt(light)+152, std.web.cells<f64>(11)); put(probesAt(light)+32, 0.0) }
+    if kind == L_GRID { put64(lightAt(light)+152, std.web.cells<f64>(12)); put(probesAt(light)+32, 0.0); put64(probesAt(light)+88, 0) }
     if shadowKind(kind) is .Some(shadow) { holdShadow(lightAt(light), LightShadow.open(shadow)) }
     light
 }
@@ -118,7 +119,9 @@ priv fn endShadow(part: u64) {
 }
 priv fn dropLight(part: u64) {
     endShadow(part)
-    std.web.drop(get64(part+152))
+    let probes = get64(part+152)
+    if get64(part+48) == L_GRID.to_u64() && probes != 0 { releaseGridTarget(probes) }
+    std.web.drop(probes)
     std.web.drop(part)
 }
 priv fn copyLight(to: u64, from: u64) {
@@ -126,11 +129,12 @@ priv fn copyLight(to: u64, from: u64) {
         // r188 copies no property of the grid itself, so a clone has the size of a new one.
         if get64(to+48) != L_GRID.to_u64() {
             put64(to+48, L_GRID.to_u64())
-            put64(to+152, std.web.cells<f64>(11))
+            put64(to+152, std.web.cells<f64>(12))
             put(to+112, 1.0)
             put(to+120, 1.0)
             for i: u64 in 0..4 { put(get64(to+152)+i*8, 1.0) }
             put(get64(to+152)+32, 0.0)
+            put64(get64(to+152)+88, 0)
             for i: u64 in 0..6 { put(get64(to+152)+40+i*8, if i < 3 { -0.5 } else { 0.5 }) }
         }
         for i: u64 in 0..4 { put64(to+i*8, get64(from+i*8)) }
