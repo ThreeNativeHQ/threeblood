@@ -709,12 +709,20 @@ priv fn objectJsonList(values: [f64]) -> std.json.Value {
     .List { items: list }
 }
 priv struct ObjectJSONMeta {
+    geometries: Vec<std.json.Value> = []
+    geometryIds: Vec<str> = []
     materials: Vec<std.json.Value> = []
     materialIds: Vec<str> = []
     textures: Vec<std.json.Value> = []
     textureIds: Vec<str> = []
     images: Vec<std.json.Value> = []
     imageIds: Vec<str> = []
+    shapes: Vec<std.json.Value> = []
+    shapeIds: Vec<str> = []
+    skeletons: Vec<std.json.Value> = []
+    skeletonIds: Vec<str> = []
+    animations: Vec<std.json.Value> = []
+    animationIds: Vec<str> = []
 }
 priv fn objectJsonRecord(full: std.json.Value, skip: [str]) -> std.json.Value {
     let out = std.json.object()
@@ -736,6 +744,244 @@ priv fn objectJsonAddValue(mut values: Vec<std.json.Value>, mut ids: Vec<str>, v
         ids.push(id.clone())
     }
     values.push(v.clone())
+}
+priv fn objectJsonHas(ids: Vec<str>, id: str) -> bool {
+    for seen in ids { if seen == id { return true } }
+    false
+}
+priv fn objectJsonParse(text: str) -> std.json.Value {
+    try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+}
+priv fn objectJsonNumbers(values: Vec<f64>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for i: u64 in 0..values.len() { items.push(objectJsonNumber(values[i])) }
+    std.json.Value.List { items }
+}
+priv fn objectJsonEuler(e: Euler) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    items.push(objectJsonNumber(e.x))
+    items.push(objectJsonNumber(e.y))
+    items.push(objectJsonNumber(e.z))
+    items.push(std.json.Value.Str { value: e.order.clone() })
+    std.json.Value.List { items }
+}
+priv fn objectJsonTexture(mut meta: ObjectJSONMeta, t: Texture) -> str {
+    let id = t.uuid()
+    if !objectJsonHas(meta.textureIds, id) {
+        let full = Texture.toJSON(t)
+        let image = TextureSource.toJSON(t.source())
+        let imageId = t.source().uuid()
+        meta.textureIds.push(id.clone())
+        meta.textures.push(objectJsonRecord(full, ["metadata"]))
+        if !objectJsonHas(meta.imageIds, imageId) {
+            meta.imageIds.push(imageId)
+            meta.images.push(image)
+        }
+    }
+    id
+}
+priv fn objectJsonTextureRecord(mut meta: ObjectJSONMeta, t: Texture) -> std.json.Value {
+    let id = objectJsonTexture(mut meta, t)
+    for i: u64 in 0..meta.textureIds.len() {
+        if meta.textureIds[i] == id { return meta.textures[i].clone() }
+    }
+    std.json.Value.Null
+}
+priv fn objectJsonGeometry(mut meta: ObjectJSONMeta, g: BufferGeometry) -> str {
+    let id = g.uuid()
+    if !objectJsonHas(meta.geometryIds, id) {
+        let full = objectJsonParse(BufferGeometry.toJSON(g))
+        meta.geometryIds.push(id.clone())
+        meta.geometries.push(objectJsonRecord(full, ["metadata"]))
+    }
+    id
+}
+priv fn objectJsonShape(mut meta: ObjectJSONMeta, s: Shape) -> str {
+    let id = Shape.uuid(s)
+    if !objectJsonHas(meta.shapeIds, id) {
+        let full = objectJsonParse(Shape.toJSON(s))
+        meta.shapeIds.push(id.clone())
+        meta.shapes.push(objectJsonRecord(full, ["metadata"]))
+    }
+    id
+}
+priv fn objectJsonGeometryShapes(mut meta: ObjectJSONMeta, g: BufferGeometry) {
+    if ShapeGeometry.parameters(g) is .Some(p) {
+        for i: u64 in 0..p.shapes.len() { let _ = objectJsonShape(mut meta, p.shapes[i]) }
+    } else if ExtrudeGeometry.parameters(g) is .Some(p) {
+        for i: u64 in 0..p.shapes.len() { let _ = objectJsonShape(mut meta, p.shapes[i]) }
+    }
+}
+priv fn objectJsonSkeleton(mut meta: ObjectJSONMeta, s: Skeleton) -> str {
+    let id = Skeleton.uuid(s)
+    if !objectJsonHas(meta.skeletonIds, id) {
+        let full = objectJsonParse(std.json.encode(Skeleton.toJSON(s)))
+        meta.skeletonIds.push(id.clone())
+        meta.skeletons.push(objectJsonRecord(full, ["metadata"]))
+    }
+    id
+}
+priv fn objectJsonTrack(t: KeyframeTrackJSON) -> std.json.Value {
+    let out = std.json.object()
+    out.push("name", std.json.Value.Str { value: t.name.clone() })
+    out.push("times", objectJsonNumbers(t.times))
+    if t.strings.len() > 0u64 {
+        let list = std.buf.new<std.json.Value>()
+        for i: u64 in 0..t.strings.len() { list.push(std.json.Value.Str { value: t.strings[i].clone() }) }
+        out.push("values", std.json.Value.List { items: list })
+    } else {
+        out.push("values", objectJsonNumbers(t.values))
+    }
+    if t.interpolation is .Some(v) { out.push("interpolation", std.json.Value.from_u64(v.to_u64())) }
+    if t.settings is .Some(st) {
+        let so = std.json.object()
+        so.push("inTangents", objectJsonNumbers(st.inTangents))
+        so.push("outTangents", objectJsonNumbers(st.outTangents))
+        out.push("settings", so.finish())
+    }
+    out.push("type", std.json.Value.Str { value: t.type.clone() })
+    out.finish()
+}
+priv fn objectJsonClip(mut meta: ObjectJSONMeta, clip: AnimationClip) -> str {
+    let id = clip.uuid()
+    if !objectJsonHas(meta.animationIds, id) {
+        let cj = AnimationClip.toJSON(clip)
+        let out = std.json.object()
+        out.push("name", std.json.Value.Str { value: cj.name.clone() })
+        out.push("duration", objectJsonNumber(cj.duration))
+        let tracks = std.buf.new<std.json.Value>()
+        for i: u64 in 0..cj.tracks.len() { tracks.push(objectJsonTrack(cj.tracks[i])) }
+        out.push("tracks", std.json.Value.List { items: tracks })
+        out.push("uuid", std.json.Value.Str { value: cj.uuid.clone() })
+        out.push("blendMode", std.json.Value.from_u64(cj.blendMode.to_u64()))
+        out.push("userData", std.json.Value.Str { value: cj.userData.clone() })
+        meta.animationIds.push(id.clone())
+        meta.animations.push(out.finish())
+    }
+    id
+}
+priv fn objectJsonDataTexture(mut meta: ObjectJSONMeta, part: u64, slot: u64, texType: u32, format: u32, colorSpace: str, typeName: str, size: u64, values: Vec<f64>) -> std.json.Value {
+    // Batch textures live in raw buffers. Give each texture and image a stable identity.
+    let textureId = batchAux(part).edit { a =>
+        while a.jsonIds.len() <= slot+1u64 { a.jsonIds.push(MathUtils.generateUUID()) }
+        a.jsonIds[slot].clone()
+    }
+    let imageId = batchAux(part).edit { a => a.jsonIds[slot+1u64].clone() }
+    let url = std.json.object()
+    let data = std.buf.new<std.json.Value>()
+    for i: u64 in 0..values.len() { data.push(objectJsonNumber(values[i])) }
+    url.push("data", std.json.Value.List { items: data })
+    url.push("width", std.json.Value.from_u64(size))
+    url.push("height", std.json.Value.from_u64(size))
+    url.push("type", std.json.Value.Str { value: typeName.clone() })
+    let image = std.json.object()
+    image.push("uuid", std.json.Value.Str { value: imageId.clone() })
+    image.push("url", url.finish())
+    let r = std.json.object()
+    r.push("uuid", std.json.Value.Str { value: textureId.clone() })
+    r.push("name", std.json.Value.Str { value: "" })
+    r.push("image", std.json.Value.Str { value: imageId.clone() })
+    r.push("mapping", std.json.Value.from_u64(UVMapping.to_u64()))
+    r.push("channel", std.json.Value.from_u64(0u64))
+    r.push("repeat", objectJsonNumbers([1.0, 1.0]))
+    r.push("offset", objectJsonNumbers([0.0, 0.0]))
+    r.push("center", objectJsonNumbers([0.0, 0.0]))
+    r.push("rotation", objectJsonNumber(0.0))
+    r.push("wrap", objectJsonNumbers([ClampToEdgeWrapping.to_f64(), ClampToEdgeWrapping.to_f64()]))
+    r.push("format", std.json.Value.from_u64(format.to_u64()))
+    r.push("internalFormat", std.json.Value.Null)
+    r.push("type", std.json.Value.from_u64(texType.to_u64()))
+    r.push("normalized", std.json.Value.Bool { value: false })
+    r.push("colorSpace", std.json.Value.Str { value: colorSpace.clone() })
+    r.push("minFilter", std.json.Value.from_u64(NearestFilter.to_u64()))
+    r.push("magFilter", std.json.Value.from_u64(NearestFilter.to_u64()))
+    r.push("anisotropy", std.json.Value.from_u64(1u64))
+    r.push("flipY", std.json.Value.Bool { value: false })
+    r.push("generateMipmaps", std.json.Value.Bool { value: false })
+    r.push("mipmapsAutoUpdate", std.json.Value.Bool { value: true })
+    r.push("premultiplyAlpha", std.json.Value.Bool { value: false })
+    r.push("unpackAlignment", std.json.Value.from_u64(1u64))
+    let record = r.finish()
+    meta.textureIds.push(textureId)
+    meta.textures.push(record.clone())
+    meta.imageIds.push(imageId)
+    meta.images.push(image.finish())
+    record
+}
+priv fn objectJsonBatchMatrices(mut meta: ObjectJSONMeta, part: u64) -> std.json.Value {
+    let maxInst = get64(part+BW_MAX_INSTANCE)
+    let rounded = std.f64.ceil(std.f64.sqrt(maxInst.to_f64()*4.0)/4.0)*4.0
+    let size = (if rounded < 4.0 { 4.0 } else { rounded }).to_u64()
+    let total = size*size*4u64
+    let room = if maxInst == 0 { 1u64 } else { maxInst }
+    let source = get64(part+BW_MATRICES)
+    let values: Vec<f64> = Vec.with_capacity<f64>(total)
+    for i: u64 in 0..total {
+        if i < room*16u64 { values.push(std.web.load<f32>(source + i*4u64).to_f64()) } else { values.push(0.0) }
+    }
+    objectJsonDataTexture(mut meta, part, 0u64, FloatType, RGBAFormat, "", "Float32Array", size, values)
+}
+priv fn objectJsonBatchIndirect(mut meta: ObjectJSONMeta, part: u64) -> std.json.Value {
+    let maxInst = get64(part+BW_MAX_INSTANCE)
+    let size = std.f64.ceil(std.f64.sqrt(maxInst.to_f64())).to_u64()
+    let total = size*size
+    let values: Vec<f64> = Vec.with_capacity<f64>(total)
+    let order = get64(part+BW_ORDER)
+    let used = get64(part+BW_ORDER_LEN)
+    for i: u64 in 0..total {
+        values.push(if i < used && i < maxInst { get32(order+i*4u64).to_f64() } else { 0.0 })
+    }
+    objectJsonDataTexture(mut meta, part, 2u64, UnsignedIntType, RedIntegerFormat, "", "Uint32Array", size, values)
+}
+priv fn objectJsonBatchColors(mut meta: ObjectJSONMeta, part: u64) -> Option<std.json.Value> {
+    let colors = get64(part+BW_COLORS)
+    if colors == 0 { return .None }
+    let maxInst = get64(part+BW_MAX_INSTANCE)
+    let size = std.f64.ceil(std.f64.sqrt(maxInst.to_f64())).to_u64()
+    let total = size*size*4u64
+    let values: Vec<f64> = Vec.with_capacity<f64>(total)
+    for i: u64 in 0..total {
+        if i < maxInst*4u64 { values.push(std.web.load<f32>(colors + i*4u64).to_f64()) } else { values.push(1.0) }
+    }
+    .Some(objectJsonDataTexture(mut meta, part, 4u64, FloatType, RGBAFormat, ColorManagement.workingColorSpace(), "Float32Array", size, values))
+}
+priv fn objectJsonBatchGeometryInfo(part: u64, id: u64) -> std.json.Value {
+    let info = batchGeoAt(part, id)
+    let out = std.json.object()
+    out.push("vertexStart", objectJsonNumber(info.vertexStart))
+    out.push("vertexCount", objectJsonNumber(info.vertexCount))
+    out.push("reservedVertexCount", objectJsonNumber(info.reservedVertexCount))
+    out.push("indexStart", objectJsonNumber(info.indexStart))
+    out.push("indexCount", objectJsonNumber(info.indexCount))
+    out.push("reservedIndexCount", objectJsonNumber(info.reservedIndexCount))
+    out.push("start", objectJsonNumber(info.start))
+    out.push("count", objectJsonNumber(info.count))
+    if info.hasBox != 0 { out.push("boundingBox", Box3.toJSON(info.box)) }
+    if info.hasSphere != 0 { out.push("boundingSphere", Sphere.toJSON(info.sphere)) }
+    out.push("active", std.json.Value.Bool { value: info.active != 0 })
+    out.finish()
+}
+priv fn objectJsonBatchInstance(info: BInstance) -> std.json.Value {
+    let out = std.json.object()
+    out.push("visible", std.json.Value.Bool { value: info.visible != 0 })
+    out.push("active", std.json.Value.Bool { value: info.active != 0 })
+    out.push("geometryIndex", objectJsonNumber(info.geometry.to_f64()))
+    out.finish()
+}
+priv fn objectJsonInstancedAttribute(array: FloatArray, itemSize: u64) -> std.json.Value {
+    let out = std.json.object()
+    out.push("itemSize", std.json.Value.from_u64(itemSize))
+    out.push("type", std.json.Value.Str { value: "Float32Array" })
+    let items = std.buf.new<std.json.Value>()
+    for i: u64 in 0..array.length() { items.push(objectJsonNumber(array.at(i))) }
+    out.push("array", std.json.Value.List { items })
+    out.push("normalized", std.json.Value.Bool { value: false })
+    out.push("name", std.json.Value.Str { value: "" })
+    out.push("usage", std.json.Value.from_u64(StaticDrawUsage.to_u64()))
+    out.push("gpuType", std.json.Value.from_u64(FloatType.to_u64()))
+    out.push("meshPerAttribute", objectJsonNumber(1.0))
+    out.push("isInstancedBufferAttribute", std.json.Value.Bool { value: true })
+    out.finish()
 }
 priv fn objectJsonMaterial(mut meta: ObjectJSONMeta, material: Material) {
     if material == Material.none() { return }
@@ -759,10 +1005,24 @@ priv fn objectJsonMaterial(mut meta: ObjectJSONMeta, material: Material) {
         }
     }
 }
+priv fn objectJsonCameraView(v: CameraView) -> std.json.Value {
+    let vo = std.json.object()
+    vo.push("enabled", std.json.Value.Bool { value: v.enabled })
+    vo.push("fullWidth", objectJsonNumber(v.fullWidth))
+    vo.push("fullHeight", objectJsonNumber(v.fullHeight))
+    vo.push("offsetX", objectJsonNumber(v.offsetX))
+    vo.push("offsetY", objectJsonNumber(v.offsetY))
+    vo.push("width", objectJsonNumber(v.width))
+    vo.push("height", objectJsonNumber(v.height))
+    vo.finish()
+}
 priv fn objectJson(object: Object3D, mut meta: ObjectJSONMeta) -> std.json.Value {
     let out = std.json.object()
+    let typeName = object.type()
+    if object.isInstancedMesh() { typeName = "InstancedMesh" }
+    else if object.isBatchedMesh() { typeName = "BatchedMesh" }
     out.push("uuid", std.json.Value.Str { value: object.uuid() })
-    out.push("type", std.json.Value.Str { value: object.type() })
+    out.push("type", std.json.Value.Str { value: typeName })
     out.push("name", std.json.Value.Str { value: object.name() })
     out.push("castShadow", std.json.Value.Bool { value: object.castShadow() })
     out.push("receiveShadow", std.json.Value.Bool { value: object.receiveShadow() })
@@ -783,6 +1043,14 @@ priv fn objectJson(object: Object3D, mut meta: ObjectJSONMeta) -> std.json.Value
     out.push("up", objectJsonList([up.x, up.y, up.z]))
     let pivot = object.pivot()
     if pivot is .Some(p) { out.push("pivot", objectJsonList([p.x(), p.y(), p.z()])) }
+    if object.morphTargetDictionary() is .Some(dict) {
+        let mo = std.json.object()
+        let keys = dict.keys()
+        for i: u64 in 0..keys.len() {
+            if dict.get_cloned_str(keys[i]) is .Some(n) { mo.push(keys[i], objectJsonNumber(n.to_f64())) }
+        }
+        out.push("morphTargetDictionary", mo.finish())
+    }
     let influences = influencesOf(object)
     if influences is .Some(list) {
         let values = std.buf.new<std.json.Value>()
@@ -791,9 +1059,68 @@ priv fn objectJson(object: Object3D, mut meta: ObjectJSONMeta) -> std.json.Value
     }
     if object.isMesh() { out.push("count", objectJsonNumber(object.count().to_f64())) }
     if object.isInstancedMesh() {
-        out.push("type", std.json.Value.Str { value: "InstancedMesh" })
-        let morph = object.morphTexture()
-        if morph is .Some(t) { out.push("morphTexture", std.json.Value.Str { value: t.uuid() }) }
+        out.push("instanceMatrix", objectJsonInstancedAttribute(object.instanceMatrix().array(), 16u64))
+        if object.instanceColor() is .Some(colorAttr) {
+            out.push("instanceColor", objectJsonInstancedAttribute(colorAttr.array(), 3u64))
+        }
+        if object.morphTexture() is .Some(t) { out.push("morphTexture", objectJsonTextureRecord(mut meta, t)) }
+    }
+    if object.isBatchedMesh() {
+        let part = batchOf(object)
+        out.push("perObjectFrustumCulled", std.json.Value.Bool { value: get64(part+BW_CULL) != 0 })
+        out.push("sortObjects", std.json.Value.Bool { value: get64(part+BW_SORT) != 0 })
+        let geoCount = get64(part+BW_GEOMETRY_COUNT)
+        let geoList = std.buf.new<std.json.Value>()
+        for i: u64 in 0..geoCount { geoList.push(objectJsonBatchGeometryInfo(part, i)) }
+        out.push("geometryInfo", std.json.Value.List { items: geoList })
+        let instLen = get64(part+BW_INSTANCE_LEN)
+        let instList = std.buf.new<std.json.Value>()
+        for i: u64 in 0..instLen { instList.push(objectJsonBatchInstance(batchInstAt(part, i))) }
+        out.push("instanceInfo", std.json.Value.List { items: instList })
+        let freeInst = batchAux(part).edit { a => a.freeInstances.clone() }
+        let freeGeo = batchAux(part).edit { a => a.freeGeometries.clone() }
+        let availInst = std.buf.new<std.json.Value>()
+        for i: u64 in 0..freeInst.len() { availInst.push(objectJsonNumber(freeInst[i].to_f64())) }
+        out.push("availableInstanceIds", std.json.Value.List { items: availInst })
+        let availGeo = std.buf.new<std.json.Value>()
+        for i: u64 in 0..freeGeo.len() { availGeo.push(objectJsonNumber(freeGeo[i].to_f64())) }
+        out.push("availableGeometryIds", std.json.Value.List { items: availGeo })
+        out.push("nextIndexStart", objectJsonNumber(std.web.load<i64>(part+BW_NEXT_INDEX).to_f64()))
+        out.push("nextVertexStart", objectJsonNumber(std.web.load<i64>(part+BW_NEXT_VERTEX).to_f64()))
+        out.push("geometryCount", objectJsonNumber(geoCount.to_f64()))
+        out.push("maxInstanceCount", objectJsonNumber(get64(part+BW_MAX_INSTANCE).to_f64()))
+        out.push("maxVertexCount", objectJsonNumber(get64(part+BW_MAX_VERTEX).to_f64()))
+        out.push("maxIndexCount", objectJsonNumber(get64(part+BW_MAX_INDEX).to_f64()))
+        out.push("geometryInitialized", std.json.Value.Bool { value: get64(part+BW_INITIALIZED) != 0 })
+        out.push("matricesTexture", objectJsonBatchMatrices(mut meta, part))
+        out.push("indirectTexture", objectJsonBatchIndirect(mut meta, part))
+        if objectJsonBatchColors(mut meta, part) is .Some(colorsTexture) { out.push("colorsTexture", colorsTexture) }
+        if get64(part+BW_HAS_SPHERE) != 0 { out.push("boundingSphere", Sphere.toJSON(std.web.load<Sphere>(part+BW_SPHERE))) }
+        if get64(part+BW_HAS_BOX) != 0 { out.push("boundingBox", Box3.toJSON(std.web.load<Box3>(part+BW_BOX))) }
+    }
+    if object.isScene() {
+        if object.backgroundTexture() is .Some(t) {
+            out.push("background", std.json.Value.Str { value: objectJsonTexture(mut meta, t) })
+        } else if object.background() is .Some(c) {
+            out.push("background", objectJsonNumber(c.get().getHex()))
+        }
+        if object.environment() is .Some(env) {
+            if !env.isRenderTargetTexture() { out.push("environment", std.json.Value.Str { value: objectJsonTexture(mut meta, env) }) }
+        }
+    } else if object.isMesh() || object.isLine() || object.isPoints() {
+        let geometry = object.geometry()
+        out.push("geometry", std.json.Value.Str { value: objectJsonGeometry(mut meta, geometry) })
+        objectJsonGeometryShapes(mut meta, geometry)
+    }
+    if object.isSkinnedMesh() {
+        out.push("bindMode", std.json.Value.Str { value: object.bindMode() })
+        let bindElements = object.bindMatrix().get().elements
+        let bm = std.buf.new<std.json.Value>()
+        for i: u64 in 0..16u64 { bm.push(objectJsonNumber(bindElements[i])) }
+        out.push("bindMatrix", std.json.Value.List { items: bm })
+        if object.hasSkeleton() {
+            out.push("skeleton", std.json.Value.Str { value: objectJsonSkeleton(mut meta, object.skeleton()) })
+        }
     }
     if hasState(object, MESH | LINE | POINTS | SPRITE) {
         let material = object.material()
@@ -819,10 +1146,98 @@ priv fn objectJson(object: Object3D, mut meta: ObjectJSONMeta) -> std.json.Value
         for i: u64 in 0..kids.length() { children.push(objectJson(kids.at(i), mut meta)) }
         out.push("children", std.json.Value.List { items: children })
     }
+    let clips = object.animations()
+    if clips.len() > 0u64 {
+        let list = std.buf.new<std.json.Value>()
+        for i: u64 in 0..clips.len() { list.push(std.json.Value.Str { value: objectJsonClip(mut meta, clips[i]) }) }
+        out.push("animations", std.json.Value.List { items: list })
+    }
+    if object.isLOD() {
+        out.push("autoUpdate", std.json.Value.Bool { value: object.autoUpdate() })
+        out.push("transition", std.json.Value.Bool { value: object.transition() })
+        let levels = object.levels()
+        let list = std.buf.new<std.json.Value>()
+        for i: u64 in 0..levels.len() {
+            let level = levels[i]
+            let lo = std.json.object()
+            lo.push("object", std.json.Value.Str { value: level.object.uuid() })
+            lo.push("distance", objectJsonNumber(level.distance))
+            lo.push("hysteresis", objectJsonNumber(level.hysteresis))
+            list.push(lo.finish())
+        }
+        out.push("levels", std.json.Value.List { items: list })
+    }
+    if object.isSprite() {
+        let center = object.center()
+        out.push("center", objectJsonList([center.x(), center.y()]))
+        out.push("count", objectJsonNumber(object.count().to_f64()))
+    }
+    if object.isScene() {
+        if object.fog() is .Some(fog) { out.push("fog", Fog.toJSON(fog)) }
+        out.push("backgroundBlurriness", objectJsonNumber(object.backgroundBlurriness()))
+        out.push("backgroundIntensity", objectJsonNumber(object.backgroundIntensity()))
+        out.push("backgroundRotation", objectJsonEuler(object.backgroundRotation().get()))
+        out.push("environmentIntensity", objectJsonNumber(object.environmentIntensity()))
+        out.push("environmentRotation", objectJsonEuler(object.environmentRotation().get()))
+    }
+    if object.isCamera() {
+        if object.isPerspectiveCamera() {
+            out.push("fov", objectJsonNumber(object.fov()))
+            out.push("zoom", objectJsonNumber(object.zoom()))
+            out.push("near", objectJsonNumber(object.near()))
+            out.push("far", objectJsonNumber(object.far()))
+            out.push("focus", objectJsonNumber(object.focus()))
+            out.push("aspect", objectJsonNumber(object.aspect()))
+            if object.view() is .Some(v) { out.push("view", objectJsonCameraView(v)) }
+            out.push("filmGauge", objectJsonNumber(object.filmGauge()))
+            out.push("filmOffset", objectJsonNumber(object.filmOffset()))
+        } else if object.isOrthographicCamera() {
+            out.push("zoom", objectJsonNumber(object.zoom()))
+            out.push("left", objectJsonNumber(object.left()))
+            out.push("right", objectJsonNumber(object.right()))
+            out.push("top", objectJsonNumber(object.top()))
+            out.push("bottom", objectJsonNumber(object.bottom()))
+            out.push("near", objectJsonNumber(object.near()))
+            out.push("far", objectJsonNumber(object.far()))
+            if object.view() is .Some(v) { out.push("view", objectJsonCameraView(v)) }
+        }
+    }
+    if object.isLight() {
+        out.push("color", objectJsonNumber(object.color().get().getHex()))
+        out.push("intensity", objectJsonNumber(object.intensity()))
+        if object.isHemisphereLight() {
+            out.push("groundColor", objectJsonNumber(object.groundColor().get().getHex()))
+        } else if object.isDirectionalLight() {
+            out.push("shadow", LightShadow.toJSON(object.shadow()))
+            out.push("target", std.json.Value.Str { value: object.target().uuid() })
+        } else if object.isPointLight() {
+            out.push("distance", objectJsonNumber(object.distance()))
+            out.push("decay", objectJsonNumber(object.decay()))
+            out.push("shadow", LightShadow.toJSON(object.shadow()))
+        } else if object.isSpotLight() {
+            out.push("distance", objectJsonNumber(object.distance()))
+            out.push("angle", objectJsonNumber(object.angle()))
+            out.push("decay", objectJsonNumber(object.decay()))
+            out.push("penumbra", objectJsonNumber(object.penumbra()))
+            out.push("target", std.json.Value.Str { value: object.target().uuid() })
+            if object.map() is .Some(t) { out.push("map", std.json.Value.Str { value: objectJsonTexture(mut meta, t) }) }
+            out.push("shadow", LightShadow.toJSON(object.shadow()))
+        } else if object.isRectAreaLight() {
+            out.push("width", objectJsonNumber(object.width()))
+            out.push("height", objectJsonNumber(object.height()))
+        } else if object.isLightProbe() {
+            let sh = object.sh()
+            let dst: [f64; 27] = [0.0; 27]
+            let _ = SphericalHarmonics3.toArray(sh, mut dst[0..27])
+            let items = std.buf.new<std.json.Value>()
+            for i: u64 in 0..27u64 { items.push(objectJsonNumber(dst[i])) }
+            out.push("sh", std.json.Value.List { items })
+        }
+    }
     out.finish()
 }
-// JSON serialisation of an Object3D tree, as r188 builds it. Geometry, animation, skeleton and
-// InstancedMesh batch data are left to their own PRDs' toJSON; materials (including lists) are kept.
+// JSON serialisation of an Object3D tree, as r188 builds it and in its key order. Resources
+// shared by two objects are written once.
 pub fn Object3D.toJSON(object: Object3D, meta: Option<std.json.Value> = .None) -> std.json.Value {
     let isRoot = match meta { .None => true, .Some(v) => std.json.Value.is_str(v) }
     let out = std.json.object()
@@ -836,6 +1251,11 @@ pub fn Object3D.toJSON(object: Object3D, meta: Option<std.json.Value> = .None) -
     }
     let body = objectJson(object, mut collected)
     if isRoot {
+        if collected.geometries.len() > 0u64 {
+            let items = std.buf.new<std.json.Value>()
+            for v in move collected.geometries { items.push(v) }
+            out.push("geometries", std.json.Value.List { items })
+        }
         if collected.materials.len() > 0u64 {
             let items = std.buf.new<std.json.Value>()
             for v in move collected.materials { items.push(v) }
@@ -850,6 +1270,21 @@ pub fn Object3D.toJSON(object: Object3D, meta: Option<std.json.Value> = .None) -
             let items = std.buf.new<std.json.Value>()
             for v in move collected.images { items.push(v) }
             out.push("images", std.json.Value.List { items })
+        }
+        if collected.shapes.len() > 0u64 {
+            let items = std.buf.new<std.json.Value>()
+            for v in move collected.shapes { items.push(v) }
+            out.push("shapes", std.json.Value.List { items })
+        }
+        if collected.skeletons.len() > 0u64 {
+            let items = std.buf.new<std.json.Value>()
+            for v in move collected.skeletons { items.push(v) }
+            out.push("skeletons", std.json.Value.List { items })
+        }
+        if collected.animations.len() > 0u64 {
+            let items = std.buf.new<std.json.Value>()
+            for v in move collected.animations { items.push(v) }
+            out.push("animations", std.json.Value.List { items })
         }
     }
     out.push("object", body)

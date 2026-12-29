@@ -564,6 +564,7 @@ function shapeClip(clip) {
   dir.shadow.camera.near = 0.5
   dir.shadow.camera.far = 40
   dir.shadow.camera.zoom = 2
+  dir.shadow.camera.setViewOffset(80, 40, 1, 2, 20, 10)
   dir.target.name = 'dir-target'
   dir.target.position.set(1, 0, 0)
   scene.add(dir.target)
@@ -670,7 +671,7 @@ function shapeClip(clip) {
   const lineLoop = new THREE.LineLoop(new THREE.BoxGeometry(1, 1, 1, 1, 1, 1), lineBasic)
   lineLoop.name = 'loop'
   scene.add(lineLoop)
-  const lineSeg = new THREE.LineSegments(new THREE.BoxGeometry(1, 1, 1, 2, 1, 1), lineBasic)
+  const lineSeg = new THREE.LineSegments(new THREE.BoxGeometry(1, 1, 1, 2, 1, 1), [lineBasic, lineBasic])
   lineSeg.name = 'segs'
   scene.add(lineSeg)
   const points = new THREE.Points(new THREE.SphereGeometry(0.2, 4, 2), new THREE.PointsMaterial({ color: 0x123123 }))
@@ -764,6 +765,7 @@ function shapeClip(clip) {
   assert.deepEqual(normalizeUuids(bloodToJSON), normalizeUuids(json), 'Object3D.toJSON scene')
   assert.deepEqual(keyOrderPaths(bloodToJSON), keyOrderPaths(json), 'Object3D.toJSON scene key order')
   const bloodRoundTrip = bloodJson(callText('objectRoundTrip', [], JSON.stringify(bloodToJSON)))
+  assert.deepEqual(bloodRoundTrip.textures.slice(1), bloodToJSON.textures.slice(1), "BatchedMesh texture identities")
   const r188FromBlood = JSON.parse(JSON.stringify(new THREE.ObjectLoader().parse(structuredClone(bloodToJSON)).toJSON()))
   // r188 loads Camera, CubeCamera and bare Light as Object3D. Compare against its own loader on the reference scene.
   const r188RoundTrip = JSON.parse(JSON.stringify(new THREE.ObjectLoader().parse(structuredClone(json)).toJSON()))
@@ -799,7 +801,7 @@ function shapeClip(clip) {
     } else if (data && data.data) {
       img.width = data.width || 0
       img.height = data.height || 0
-      img.bytes = Array.from(data.data)
+      img.bytes = Array.from(new Uint8Array(data.data.buffer, data.data.byteOffset, data.data.byteLength))
     }
     out.image = img
     return out
