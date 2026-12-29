@@ -483,9 +483,11 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
     let page = await context.newPage()
     await page.addInitScript(benchHook, [STEP])
     await page.goto(origin + '/app/index.html')
-    await guard(page.waitForFunction(() => window.tickFn !== null || window.errors?.length > 0, null, { timeout: 60000 }), 'bench Blood page')
-    let errors = await page.evaluate(() => window.errors)
-    if (errors.length) throw new Error('bench Blood page: ' + errors[0])
+    await guard(page.waitForFunction(() => window.tickFn !== null || window.errors?.length > 0 || document.querySelector('p')?.textContent, null, { timeout: 60000, polling: 50 }), 'bench Blood page')
+    const benchOpened = await page.evaluate(() => ({ notice: document.querySelector('p')?.textContent || '', errors: window.errors }))
+    if (benchOpened.notice) throw new Error('bench Blood page: ' + benchOpened.notice)
+    if (benchOpened.errors.length) throw new Error('bench Blood page: ' + benchOpened.errors[0])
+    let errors = benchOpened.errors
     const frozen = await guard(page.evaluate(async ([frames, step]) => {
       const last = await window.runSteps(frames + 1, step)
       return last
