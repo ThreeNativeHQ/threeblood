@@ -107,6 +107,8 @@ pub fn textureSize(textureNode: Node, levelNode: Node = NONE) -> Node {
     }
 }
 pub fn isTextureNode(node: Node) -> bool { edit { g => g.rows[node.id.to_u64()].op == Op.Texture } }
+// An inline Fn knows the texture source only when its parameters are bound.
+const SAMPLE_PARAM: u32 = 1024
 // The same texture at other coordinates: textureNode.sample(uv) of r188.
 pub fn Node.sample<U: IntoNode>(node: Node, uvNode: U) -> Node {
     let at = uvNode.node()
@@ -114,6 +116,7 @@ pub fn Node.sample<U: IntoNode>(node: Node, uvNode: U) -> Node {
     if made is .Some(f) { return f.call(at) }
     edit { g =>
         let row = g.rows[node.id.to_u64()]
+        if row.op == Op.Param { return g.push(Row { op: .Texture, flags: SAMPLE_PARAM, a: node.id, b: at.id }) }
         if row.op != Op.Texture { return g.fail("TSL: sample(): the node is not a texture") }
         g.push(Row { op: .Texture, a: row.a, b: at.id, c: row.c, d: row.d })
     }
@@ -121,7 +124,7 @@ pub fn Node.sample<U: IntoNode>(node: Node, uvNode: U) -> Node {
 // textureNode.level(node) and textureNode.bias(node) of r188.
 pub fn Node.level<L: IntoNode>(node: Node, levelNode: L) -> Node {
     let level = levelNode.node()
-    edit { g => { let row = g.rows[node.id.to_u64()]; g.push(Row { op: .Texture, a: row.a, b: row.b, c: level.id }) } }
+    edit { g => { let row = g.rows[node.id.to_u64()]; g.push(Row { op: .Texture, flags: row.flags & SAMPLE_PARAM, a: row.a, b: row.b, c: level.id }) } }
 }
 pub fn Node.bias<B: IntoNode>(node: Node, biasNode: B) -> Node {
     let bias = biasNode.node()
