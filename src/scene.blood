@@ -179,7 +179,8 @@ pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: 
 // 6 to 11 bounding box, 12 has a box, 13 morph floats, 14 floats of one instance, 15 and 16 morph texture, 17 and 18 previous morph texture, 19 version of the matrices,
 // 20 has a boundingSphere, 21 to 23 its center, 24 its radius.
 // Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
-priv const INSTANCE_WORDS: u64 = 25
+// Word 25 holds two u32 usage hints for instanceMatrix and instanceColor.
+priv const INSTANCE_WORDS: u64 = 26
 
 pub fn InstancedMesh.new<M: IntoMaterial>(geometry: BufferGeometry, material: M, count: u32) -> Object3D {
     let mesh = openMesh(MESH | INSTANCED, geometry, material.toMaterial())
@@ -195,6 +196,8 @@ priv fn openInstances(o: Object3D, count: u64) {
     for i: u64 in 0..count*16 { std.web.store<f32>(matrices+i*4, if i%16%5 == 0 { 1.0f32 } else { 0.0f32 }) }
     put64(at, matrices)
     put64(at+8, count)
+    std.web.store<u32>(at+200, StaticDrawUsage)
+    std.web.store<u32>(at+204, StaticDrawUsage)
     put64(cell(o, PART, 8), at)
 }
 // Gives the GPU buffers back. The next draw makes them again.
@@ -257,6 +260,11 @@ pub fn Object3D.setPreviousMorphTexture(mesh: Object3D, value: Option<three.Text
 pub fn InstanceAttributeRef.array(a: InstanceAttributeRef) -> FloatArray { FloatArray { source: a } }
 pub fn InstanceAttributeRef.count(a: InstanceAttributeRef) -> u32 { get64(partOf(a.mesh, INSTANCED)+8).to_u32() }
 pub fn InstanceAttributeRef.itemSize(a: InstanceAttributeRef) -> u32 { if a.word == 0 { 16 } else { 3 } }
+pub fn InstanceAttributeRef.usage(a: InstanceAttributeRef) -> u32 { std.web.load<u32>(partOf(a.mesh, INSTANCED)+200+a.word) }
+pub fn InstanceAttributeRef.setUsage(a: InstanceAttributeRef, value: u32) -> InstanceAttributeRef {
+    std.web.store<u32>(partOf(a.mesh, INSTANCED)+200+a.word, value)
+    a
+}
 pub fn InstanceAttributeRef.setNeedsUpdate(a: InstanceAttributeRef, needsUpdate: bool) {
     let at = partOf(a.mesh, INSTANCED)
     if !needsUpdate { return }
