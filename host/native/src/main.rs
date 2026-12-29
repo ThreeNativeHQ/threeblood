@@ -33,6 +33,8 @@ struct Env {
     frames: u32,
     /// Milliseconds between two frames of a capture.
     step: f64,
+    /// Frames before the first one of STRESS_FRAMES, with the clock stopped.
+    hold: u32,
 }
 
 fn env_or(name: &str, default: &str) -> String {
@@ -63,6 +65,7 @@ fn read_env() -> Result<Env, String> {
         threads,
         frames: env_or("STRESS_FRAMES", "2").parse().unwrap_or(2),
         step: env_or("STRESS_STEP", "0").parse().unwrap_or(0.0),
+        hold: env_or("STRESS_HOLD", "0").parse().unwrap_or(0),
     })
 }
 
@@ -749,8 +752,12 @@ fn write_png(path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), 
 fn draw_frames(feed: &mut Feed, env: &Env, painter: &mut Painter) -> Result<(u32, u32, Vec<u8>), String> {
     // A new texture for each frame, as the canvas of a window has.
     let mut target: Option<wgpu::Texture> = None;
-    for frame in 0..env.frames.max(1) {
-        let count = feed.pull(env.freeze * 1000.0 + f64::from(frame) * env.step, painter, true)?;
+    for frame in 0..env.hold + env.frames.max(1) {
+        // The clock stands still while the files of the app arrive.
+        if frame < env.hold {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let count = feed.pull(env.freeze * 1000.0 + f64::from(frame.saturating_sub(env.hold)) * env.step, painter, true)?;
         let words = feed.words(count);
         let (width, height) = (words[2], words[3]);
         if width == 0 || height == 0 {
@@ -1223,6 +1230,7 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
                 threads: env.threads,
                 frames: env.frames,
                 step: env.step,
+                hold: env.hold,
             },
             report: [0; 6],
             window: None,
