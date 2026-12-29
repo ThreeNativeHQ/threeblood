@@ -10,7 +10,7 @@ import { browser } from './reference/browser.mjs'
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
   'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
-  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap', 'color spaces, bicubic, modelRadius', 'uniform groups']
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap', 'color spaces, bicubic, modelRadius', 'uniform groups', 'builtin, mx_frame, replaceDefaultUV, lodTransitionState, lodTransition, lodDither']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -315,6 +315,19 @@ async function compare([kind, FRAMES]) {
       made.colorNode = T.vec3(T.uniform((i + 1) / 7).setGroup(group), T.uv())
       return made
     }
+    if (kind === 18) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const tex = T.texture(maps[0])
+      if (i === 0) made.colorNode = T.vec3(T.builtin('0.375'), T.float(T.mx_frame()).div(8), T.uv().x)
+      if (i === 1) made.colorNode = T.replaceDefaultUV(T.uv().flipX(), tex)
+      if (i === 2) { made.colorNode = tex; made.contextNode = T.replaceDefaultUV(() => T.uv().flipY()) }
+      if (i >= 3) {
+        const mask = i === 5 ? T.lodDither() : T.lodDither(T.uv().x)
+        const color = T.vec3(T.lodTransitionState.mul(0.5).add(0.5), T.lodTransition, mask.select(1, 0))
+        made.colorNode = i === 5 ? T.overrideNode(T.lodTransitionState, T.float(-0.35), color) : color
+      }
+      return made
+    }
     if (kind === 14) {
       const made = new THREE.MeshBasicNodeMaterial()
       made.colorNode = T.buffer(new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]), 'vec4', 2).element(i % 2).xyz.mul(T.uv().x)
@@ -371,6 +384,13 @@ async function compare([kind, FRAMES]) {
     ball.rotation.set(0.3, 0.2 * i, 0)
     scene.add(ball)
   })
+  if (kind === 18) {
+    const lod = new THREE.LOD()
+    lod.transition = true
+    lod.addLevel(balls[3], 0)
+    lod.addLevel(balls[4], 6, 0.6)
+    scene.add(lod)
+  }
   const bones = []
   if (kind === 8 || kind === 13) for (const mesh of balls.slice(4)) {
     const position = mesh.geometry.attributes.position, index = [], weight = []
