@@ -28,7 +28,7 @@ function nativePicture(kind) {
 
 // A native-only run can reuse the reference captured on the WebGPU test machine.
 if (process.env.PROBE_REFERENCE) {
-  for (const kind of [0]) {
+  for (const kind of [0, 1, 2]) {
     const png = nativePicture(kind)
     execFileSync('python3', ['-c', `
 from PIL import Image
@@ -230,7 +230,21 @@ function bakerValues() {
   b.seeds = [[1, 2, 3]]
   t.number(b.seeds.length)
   for (const s of b.seeds) for (const x of s) t.number(x)
+  b.voxelizeBoxes([{ x: 0, y: 0, z: 0, w: 0.1, h: 3, d: 3, color: new THREE.Color(0x4060ff) }])
+  readBaker(t, g2, b)
+  for (const x of b.voxels) t.number(x)
+  b.seeds = null
+  b.updateProbeValidity()
+  readBaker(t, g2, b)
+  const scene = new THREE.Scene()
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.2, 0.9), new THREE.MeshStandardMaterial({ color: 0xff6040, metalness: 0.3 }))
+  box.position.set(0.3, 0.2, 0)
+  scene.add(box)
+  b.voxelizeScene(scene)
+  readBaker(t, g2, b)
+  for (const x of b.voxels) t.number(x)
   b.dispose()
+  readBaker(t, g2, b)
   return t.v
 }
 
@@ -249,78 +263,112 @@ for (const [name, build] of [['helper', helperValues], ['baker', bakerValues]]) 
 }
 console.log(`${total} helper and baker values matched r188`)
 
+if (process.env.ONLY === "values") process.exit(0)
 symlinkSync(resolve('host'), join(temp, 'host'))
 symlinkSync(resolve('node_modules'), join(temp, 'node_modules'))
 await browser(temp, async page => {
   const build = '/node_modules/three/build/three.webgpu.js'
   await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
-  const result = await page.evaluate(async () => {
-    const T = await import('three/webgpu')
-    const { LightProbeGrid } = await import('/node_modules/three/examples/jsm/lighting/LightProbeGrid.js')
-    const { executor } = await import('/host/web/gpu/exec.js')
-    const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
-    e.__wasm_call_ctors()
-    const adapter = await navigator.gpu.requestAdapter()
-    const device = await adapter.requestDevice({ requiredFeatures: ['float32-filterable'].filter(name => adapter.features.has(name)) })
-    const errors = []
-    device.onuncapturederror = event => errors.push(event.error.message)
-    const create = device.createTexture.bind(device)
-    let atlas
-    device.createTexture = desc => {
-      const t = create(desc)
-      if (!atlas && t.dimension === '3d' && t.depthOrArrayLayers === 28) atlas = t
-      return t
+  for (const kind of [0, 1, 2]) {
+    const result = await page.evaluate(async kind => {
+      const T = await import('three/webgpu')
+      const { LightProbeGrid } = await import('/node_modules/three/examples/jsm/lighting/LightProbeGrid.js')
+      const { executor } = await import('/host/web/gpu/exec.js')
+      const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
+      e.__wasm_call_ctors()
+      const adapter = await navigator.gpu.requestAdapter()
+      const device = await adapter.requestDevice({ requiredFeatures: ['float32-filterable'].filter(name => adapter.features.has(name)) })
+      const errors = []
+      device.onuncapturederror = event => errors.push(event.error.message)
+      const create = device.createTexture.bind(device)
+      let atlas
+      device.createTexture = desc => {
+        const t = create(desc)
+        if (!atlas && t.dimension === '3d' && t.depthOrArrayLayers === 28) atlas = t
+        return t
+      }
+      async function read(d, t) {
+        const size = 256 * t.height * t.depthOrArrayLayers
+        const buffer = d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        const cmd = d.createCommandEncoder()
+        cmd.copyTextureToBuffer({ texture: t }, { buffer, bytesPerRow: 256, rowsPerImage: t.height }, [t.width, t.height, t.depthOrArrayLayers])
+        d.queue.submit([cmd.finish()])
+        await buffer.mapAsync(GPUMapMode.READ)
+        const values = Array.from(new Uint16Array(buffer.getMappedRange())).filter((_, i) => i % 128 < t.width * 4).map(T.DataUtils.fromHalfFloat)
+        buffer.destroy()
+        return values
+      }
+      const canvas = document.createElement('canvas')
+      const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
+      const out = e.blood_alloc(4096, 16)
+      if (e.picture(kind, out, 4096) !== 16) throw Error('bad frame')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+      const blood = canvas.toDataURL()
+      await device.queue.onSubmittedWorkDone()
+      if (errors.length) throw Error(errors[0])
+      const actual = await read(device, atlas)
+      exec.dispose()
+      device.destroy()
+      const renderer = new T.WebGPURenderer()
+      await renderer.init()
+      renderer.setSize(128, 96)
+      const grid = new LightProbeGrid(4, 4, 4, 2, 2, 2)
+      const scene = new T.Scene()
+      scene.add(grid)
+      renderer.setClearColor(0x4070b0)
+      const texture = grid.texture
+      if (kind === 2) {
+        const wall = new T.Mesh(new T.BoxGeometry(4, 3, 0.25), new T.MeshBasicMaterial({ color: 0xe04830 }))
+        wall.position.set(0.5, 0.25, 2.5)
+        scene.add(wall)
+        grid.bake(renderer, scene, { count: 3 })
+        grid.bake(renderer, scene, { start: 3 })
+        scene.remove(wall)
+      } else if (!kind) grid.bake(renderer, scene, { bounces: 1 })
+      else {
+        const { LightProbeGridVoxelBaker } = await import('/node_modules/three/examples/jsm/lighting/LightProbeGridVoxelBaker.js')
+        const baker = new LightProbeGridVoxelBaker(grid, { voxelSize: 0.5, rays: 32, layersPerFrame: 1, bounces: 1 })
+        baker.voxelizeBoxes([{ x: 0, y: -1.9, z: 0, w: 5, h: 0.2, d: 5, color: new T.Color(0x906050), emissive: new T.Color(0x309050) }])
+        const sun = new T.DirectionalLight(0xffffff, 2)
+        scene.add(sun)
+        baker.startBake(renderer, scene)
+        if (baker.state !== 'baking') throw Error(baker.state)
+        for (let i = 0; i < 4; i++) {
+          baker.step(renderer)
+          if (baker.progress !== (i+1)/4) throw Error('bad progress')
+        }
+        if (baker.state !== 'done') throw Error(baker.state)
+        baker.dispose()
+        scene.remove(sun)
+      }
+      if (!texture || grid.texture !== texture) throw Error('changed atlas')
+      const expected = await read(renderer.backend.device, renderer.backend.get(grid.texture).texture)
+      renderer.setClearColor(0x101010)
+      scene.add(new T.Mesh(new T.SphereGeometry(1.25, 32, 24), new T.MeshStandardMaterial()))
+      const camera = new T.PerspectiveCamera(50, 128 / 96, 0.1, 20)
+      camera.position.z = 5
+      renderer.render(scene, camera)
+      const reference = renderer.domElement.toDataURL()
+      grid.dispose()
+      renderer.dispose()
+      return { blood, reference, actual, expected, errors }
+    }, kind)
+    assert.deepEqual(result.errors, [])
+    const { actual, expected, blood, reference } = result
+    assert.equal(actual.length, 448)
+    assert.equal(actual.length, expected.length)
+    assert.ok(expected.some(x => x > 0.01))
+    const share = await page.evaluate(match, [blood.split(',')[1], reference])
+    const errors = actual.map((x, i) => Math.abs(x - expected[i]))
+    console.log(['capture', 'voxel', 'ranged'][kind], 'browser', share, 'atlas channels', actual.length, 'max delta', Math.max(...errors))
+    for (let i = 0; i < actual.length; i++) assert.ok(Math.abs(actual[i] - expected[i]) <= Math.max(1e-6, Math.abs(expected[i])*1e-3), 'atlas '+i+' '+actual[i]+' vs '+expected[i])
+    assert.ok(share >= 0.999)
+    if (process.env.ONLY === 'reference') writeFileSync(`probe-ref-${kind}.png`, Buffer.from(reference.split(',')[1], 'base64'))
+    if (!process.env.WEB) {
+      const native = await page.evaluate(match, [nativePicture(kind).toString('base64'), reference])
+      console.log('native', native)
+      assert.ok(native >= 0.999)
     }
-    async function read(d, t) {
-      const size = 256 * t.height * t.depthOrArrayLayers
-      const buffer = d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-      const cmd = d.createCommandEncoder()
-      cmd.copyTextureToBuffer({ texture: t }, { buffer, bytesPerRow: 256, rowsPerImage: t.height }, [t.width, t.height, t.depthOrArrayLayers])
-      d.queue.submit([cmd.finish()])
-      await buffer.mapAsync(GPUMapMode.READ)
-      const values = Array.from(new Uint16Array(buffer.getMappedRange())).filter((_, i) => i % 128 < t.width * 4).map(T.DataUtils.fromHalfFloat)
-      buffer.destroy()
-      return values
-    }
-    const canvas = document.createElement('canvas')
-    const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
-    const out = e.blood_alloc(4096, 16)
-    if (e.picture(out, 4096) !== 16) throw Error('bad frame')
-    await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
-    const blood = canvas.toDataURL()
-    await device.queue.onSubmittedWorkDone()
-    if (errors.length) throw Error(errors[0])
-    const actual = await read(device, atlas)
-    const renderer = new T.WebGPURenderer()
-    await renderer.init()
-    renderer.setSize(128, 96)
-    const grid = new LightProbeGrid(4, 4, 4, 2, 2, 2)
-    const scene = new T.Scene()
-    scene.add(grid)
-    renderer.setClearColor(0x4070b0)
-    const texture = grid.texture
-    grid.bake(renderer, scene, { bounces: 1 })
-    if (!texture || grid.texture !== texture) throw Error('changed atlas')
-    const expected = await read(renderer.backend.device, renderer.backend.get(grid.texture).texture)
-    renderer.setClearColor(0x101010)
-    scene.add(new T.Mesh(new T.SphereGeometry(1.25, 32, 24), new T.MeshStandardMaterial()))
-    const camera = new T.PerspectiveCamera(50, 128 / 96, 0.1, 20)
-    camera.position.z = 5
-    renderer.render(scene, camera)
-    return { blood, reference: renderer.domElement.toDataURL(), actual, expected, errors }
-  })
-  assert.deepEqual(result.errors, [])
-  const { actual, expected, blood, reference } = result
-  assert.equal(actual.length, expected.length)
-  const share = await page.evaluate(match, [blood.split(',')[1], reference])
-  console.log('browser', share, 'atlas channels', actual.length)
-  for (let i = 0; i < actual.length; i++) assert.ok(Math.abs(actual[i] - expected[i]) <= Math.max(1e-6, Math.abs(expected[i])*1e-3), 'atlas '+i+' '+actual[i]+' vs '+expected[i])
-  assert.ok(share >= 0.999)
-  if (process.env.ONLY === 'reference') writeFileSync('probe-ref-0.png', Buffer.from(reference.split(',')[1], 'base64'))
-  if (!process.env.WEB) {
-    const native = await page.evaluate(match, [nativePicture(0).toString('base64'), reference])
-    console.log('native', native)
-    assert.ok(native >= 0.999)
   }
 })
 async function match([png, url]) {
