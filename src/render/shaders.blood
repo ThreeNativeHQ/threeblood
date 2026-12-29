@@ -50,6 +50,9 @@ priv const V_WIDE_WORLD: u64 = 1 << 39
 priv const V_WIRE: u64 = 1 << 40
 // Wireframe geometry cannot use the pooled path. This combination selects a pulled cluster.
 priv const V_MESHLET: u64 = V_POOLED | V_WIRE
+// Wide lines and pulled meshlets are mutually exclusive.
+priv const V_PREPASS: u64 = V_MESHLET | V_WIDE_WORLD
+priv const V_AFTER_PREPASS: u64 = V_MESHLET | V_WIDE_COLOR
 // The environment of the scene for a physical material without its own: 0 none, 1 scene.environment, then the nodes.
 priv const V_SKY: u64 = 41
 priv const SKY_MODES: u64 = 63
@@ -271,6 +274,19 @@ fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0) -> u
         let mine = own.replaces(nodes)
         let sky = c.skyInput(own, key)
         let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes, sky) } else { shaderFor(mine, key, c.planes, surface, sky) }
+        if key & (V_MESHLET | V_NO_ATTEN) == (V_MESHLET | V_NO_ATTEN) {
+            let rgb = tsl.edit { g => g.push(tsl.Row { op: .Builtin, a: g.name("meshlet_color"), type: tsl.VEC3 }) }
+            shader.fragment = tsl.vec4(rgb, tsl.float(1.0f64))
+        }
+        if key & (V_MESHLET | V_GEOM_DIST) == (V_MESHLET | V_GEOM_DIST) {
+            let color = shader.fragment
+            let fade = tsl.edit { g => g.push(tsl.Row { op: .Builtin, a: g.name("meshlet_fade"), type: tsl.FLOAT }) }
+            shader.fragment = tsl.Fn({ _ =>
+                let noise = tsl.interleavedGradientNoise(tsl.screenCoordinate().xy())
+                tsl.Discard(fade.greaterThanEqual(0f64).select(noise.greaterThanEqual(fade), noise.lessThan(fade.add(1f64))))
+                color
+            }).call()
+        }
         let made = c.outputs(nodes, key, shader, surface, mrt)
         if outputPlace(key) == 0 && key & V_DEPTH == 0 && own.multiplies(key, surface) { made.fragment = scene.premultiplyAlpha(tsl.Fn({ _ => made.fragment.toVar() }).call()) }
         let pipe = c.openPipe(key, made, own, surface)
@@ -405,7 +421,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), [], vertex: module, fragment: if key & V_CLIPPED != 0 || surface { module } else { gpu.ShaderModule {} }, cullMode: if key & V_BOTH != 0 { "none" } else if key & V_FRONT != 0 { "back" } else { "front" }, frontFace: gpu.frontFace(three.FrontSide, look.flags & LOOK_MIRRORED != 0), depthFormat: "depth32float")
     } else {
         let blend = look.blendState(key & V_TRANSPARENT != 0)
-        let mask: u32 = if look.flags & LOOK_NO_COLOR != 0 { 0 } else { 15 }
+        let mask: u32 = if key & V_PREPASS == V_PREPASS || look.flags & LOOK_NO_COLOR != 0 { 0 } else { 15 }
         let stencil = look.flags & LOOK_STENCIL != 0
         let topology = if key & V_POINTS != 0 { "point-list" } else if key & V_LINE_STRIP != 0 { "line-strip" }
             else if key & V_LINE_LIST != 0 { "line-list" } else { "triangle-list" }
@@ -424,7 +440,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), colors.view_of(),
             vertex: module, fragment: module, cullMode: cull, topology: topology, stripIndexFormat: strip,
             alphaToCoverageEnabled: (key & V_A2C != 0 || look.flags & LOOK_COVERAGE != 0) && key & V_MULTISAMPLE != 0, frontFace: gpu.frontFace(look.side, look.flags & LOOK_MIRRORED != 0),
-            depthWriteEnabled: look.flags & LOOK_NO_DEPTH_WRITE == 0, depthBias: look.offset[1].to_i32(), depthBiasSlopeScale: look.offset[0],
+            depthWriteEnabled: key & V_AFTER_PREPASS != V_AFTER_PREPASS && look.flags & LOOK_NO_DEPTH_WRITE == 0, depthBias: look.offset[1].to_i32(), depthBiasSlopeScale: look.offset[0],
             stencil: if stencil { gpu.StencilFaceState { compare: gpu.compare(look.stencil[0]), failOp: gpu.stencilOperation(look.stencil[4]), depthFailOp: gpu.stencilOperation(look.stencil[5]), passOp: gpu.stencilOperation(look.stencil[6]) } } else { gpu.StencilFaceState {} },
             stencilReadMask: if stencil { look.stencil[2] & 0xff } else { 0xff }, stencilWriteMask: if stencil { look.stencil[3] & 0xff } else { 0xff },
             depthFormat: depthName, depthCompare: look.compare(key & V_REVERSED != 0), sampleCount: if key & V_MULTISAMPLE != 0 { 4 } else { 1 })

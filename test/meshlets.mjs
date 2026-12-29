@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -86,6 +86,9 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     assert.ok(kind === 6 ? mine[0] === 1 && mine[3] === 1 : kind === 4 ? mine[0] === 0 : mine[0] > 0, 'unexpected cluster count')
     if (kind === 7) assert.ok(mine[1] >= 20000)
     if (kind === 8) assert.ok(mine[1] <= 384)
+    if (kind === 15) assert.ok(mine[2] > 0, "both levels crossfade")
+    if (kind === 16) assert.equal(mine[2], 0)
+    if (kind === 17) assert.ok(mine[2] === 1 && mine[3] === 2)
     if (kind === 5) assert.equal(mine[0], 1, "only the wall remains visible")
     assert.ok(share >= 0.999, `the picture matches ${share}`)
     if (!process.env.WEB) {
@@ -115,9 +118,14 @@ async function match([png, url]) {
     return context.getImageData(0, 0, 256, 192).data
   }
   const a = await pixels('data:image/png;base64,' + png), b = await pixels(url)
-  // The window shows premultiplied colors.
+  // Native capture stores the premultiplied canvas bytes. The browser PNG
+  // stores straight RGB, clamped to 255. Compare the same representable range.
   let same = 0
-  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2, 3].every(k => Math.abs(a[i + k] - b[i + k] * b[i + 3] / 255) <= 4)) same++
+  for (let i = 0; i < a.length; i += 4) {
+    const alpha = a[i + 3], referenceAlpha = b[i + 3]
+    if (Math.abs(alpha - referenceAlpha) <= 4 && [0, 1, 2].every(k =>
+      Math.abs(Math.min(a[i + k], alpha) - b[i + k] * referenceAlpha / 255) <= 4)) same++
+  }
   return same * 4 / a.length
 }
 
@@ -190,8 +198,21 @@ async function compare({ FRAMES, kind, speed }) {
     return context.getImageData(0, 0, 256, 192).data
   }
   const canvas = document.createElement('canvas')
+  const shadowCounts = []
+  const indexed = GPURenderPassEncoder.prototype.drawIndexed
+  if (kind === 18) GPURenderPassEncoder.prototype.drawIndexed = function (...args) {
+    shadowCounts.push(args[0])
+    return indexed.apply(this, args)
+  }
+  let draws = 0
+  const indirect = GPURenderPassEncoder.prototype.drawIndirect
+  if (kind === 9) GPURenderPassEncoder.prototype.drawIndirect = function (...args) { draws++; return indirect.apply(this, args) }
   const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
   const app = e.make(kind)
+  const fadeCard = kind === 17
+  if (fadeCard) kind = 6
+  const dag = kind >= 12 && kind <= 14
+  if (dag) kind -= 11
   let ours = null
   for (let i = 0; i < FRAMES; i++) {
     if (e.step(app, out, 4096) !== 16) throw Error('The frame does not fit')
@@ -199,6 +220,11 @@ async function compare({ FRAMES, kind, speed }) {
     ours = read(canvas, false)
     await device.queue.onSubmittedWorkDone()
   }
+  if (kind === 9) {
+    GPURenderPassEncoder.prototype.drawIndirect = indirect
+    if (draws !== FRAMES * 2) throw Error(`expected depth and color draws, got ${draws}`)
+  }
+  if (kind === 18) GPURenderPassEncoder.prototype.drawIndexed = indexed
   if (e.info(app, out, 64) !== 5) throw Error('info failed')
   const words = new Uint32Array(e.memory.buffer, out, 5).slice()
   const mine = [words[0], words[1], words[2], words[3], new Float32Array(Uint32Array.of(words[4]).buffer)[0]]
@@ -208,7 +234,7 @@ async function compare({ FRAMES, kind, speed }) {
       return exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     }
     await measure(device, 'Blood pipeline', () => draw(app))
-    const normal = e.make(kind + 10)
+    const normal = e.make(kind + 100)
     await draw(normal)
     await device.queue.onSubmittedWorkDone()
     await measure(device, 'Blood normal', () => draw(normal))
@@ -228,22 +254,24 @@ async function compare({ FRAMES, kind, speed }) {
   sun.position.set(2, 3, 4)
   scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.6))
   const material = new THREE.MeshStandardMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide })
-  const heavy = (kind >= 1 && kind <= 4) || kind >= 7
+  const heavy = (kind >= 1 && kind <= 4) || kind >= 7 && kind !== 10
   const geometry = heavy ? new THREE.PlaneGeometry(1.1, 1.1, 100, 100) : new THREE.SphereGeometry(0.55, 6, 4)
-  for (let i = 0; i < (kind >= 7 ? 1 : heavy ? 1000 : kind === 5 ? 1 : kind === 6 ? 2 : 96); i++) {
+  for (let i = 0; i < (kind === 10 ? 2 : kind >= 7 ? 1 : heavy ? 1000 : kind === 5 ? 1 : kind === 6 ? 2 : 96); i++) {
     const mesh = new THREE.Mesh(geometry, material)
     const ix = i % 12, iy = Math.floor(i / 12) % 8
     mesh.position.set((ix - 5.5) * 1.3, (iy - 3.5) * 1.3, -Math.floor(i / 96) * 2 - ix % 2 * 0.5)
     if (heavy) mesh.position.set((i % 40 - 19.5) * 1.3, (Math.floor(i / 40) - 12) * 1.3, 0)
     mesh.rotation.set(0.3, i * 0.31, 0.2)
-    if (kind >= 7) mesh.position.set(0, 0, 0)
-    if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, 14]))
+    if (kind >= 7 && kind !== 10) mesh.position.set(0, 0, 0)
+    if (kind === 6) mesh.position.set(...(i === 0 ? [-2, 0, 0] : [0.8, 1, fadeCard ? 11.5 : 14]))
+    if (kind === 10) mesh.position.set(i ? 12 : -1, 0, 0)
     if (kind === 5) mesh.position.set(0, 0, -4)
+    if (kind === 18) mesh.castShadow = true
     scene.add(mesh)
   }
-  const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
+  const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false, dag })
   if (heavy) {
-    camera.position.set(0, 0, kind === 1 || kind >= 7 ? 12 : kind === 2 ? 32 : 56)
+    camera.position.set(0, 0, kind === 1 || kind >= 7 && kind !== 10 ? 12 : kind === 2 ? 32 : 56)
     camera.lookAt(0, 0, 0)
     if (kind < 7) pipeline.lodThreshold = 1
     if (kind === 8) pipeline.coarseScreenRadius = 20
@@ -260,10 +288,27 @@ async function compare({ FRAMES, kind, speed }) {
     scene.add(new THREE.Mesh(new THREE.PlaneGeometry(7, 7), material))
     pipeline.occlusionCulling = true
   }
+  if (fadeCard) { pipeline.lodTransition = 0.5; pipeline.impostorTransition = 1 }
+  if (kind === 16) pipeline.transitionScreenRadius = 16
+  if (kind === 15 || kind === 16) { pipeline.lodThreshold = 0.018; pipeline.lodTransition = 0.5 }
+  if (kind === 10) pipeline.debug = true
+  if (kind === 9) pipeline.depthPrepass = true
+  if (kind === 18) {
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.BasicShadowMap
+    sun.castShadow = true
+    const wall = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), material)
+    wall.position.z = -1
+    wall.receiveShadow = true
+    scene.add(wall)
+    pipeline.shadowLodThreshold = 0
+  }
   renderer.drawingPipeline = pipeline
   await new Promise(requestAnimationFrame)
   renderer.render(scene, camera)
   for (let i = 1; i < FRAMES; i++) {
+    if (kind === 10 && i === 2) scene.children.at(-1).position.x = 1
+    if (kind === 18 && i === 2) pipeline.shadowLodThreshold = 100
     if (kind === 4 && i === 2) pipeline.minScreenRadius = 4
     await new Promise(requestAnimationFrame)
     renderer.render(scene, camera)
@@ -279,6 +324,28 @@ async function compare({ FRAMES, kind, speed }) {
     await new Promise(requestAnimationFrame)
   }
   const theirs = read(renderer.domElement, true)
+  if (kind === 11) {
+    const { VisibilityBufferDrawingPipeline } = await import('/node_modules/three/examples/jsm/pipelines/VisibilityBufferDrawingPipeline.js')
+    const visibility = new VisibilityBufferDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
+    renderer.drawingPipeline = visibility
+    let hardware
+    for (const size of [0, 8, 64]) {
+      visibility.maxRasterSize = size
+      await new Promise(requestAnimationFrame)
+      renderer.render(scene, camera)
+      const pixels = read(renderer.domElement, false)
+      hardware ??= pixels
+      const changed = pixels.reduce((n, value, i) => n + (value !== hardware[i]), 0)
+      if (changed) throw Error(`maxRasterSize ${size} changed ${changed} channels`)
+      if (!pixels.some((v, i) => i % 4 === 0 && v > 64)) throw Error('empty visibility image')
+    }
+  }
+  if (kind === 18) {
+    const { createMeshlets } = await import('/node_modules/three/examples/jsm/utils/MeshletGeometryUtils.js')
+    const levels = createMeshlets(geometry).lodOffsetValues
+    const expected = [levels[0].y * 3, levels.at(-1).y * 3]
+    if (!expected.every(count => shadowCounts.includes(count))) throw Error(`shadow indices ${shadowCounts}, expected ${expected}`)
+  }
   const used = renderer.backend.device
   await measure(used, 'r188 pipeline', () => renderer.render(scene, camera))
   await renderer.dispose()
