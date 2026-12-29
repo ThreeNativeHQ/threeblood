@@ -1,0 +1,99 @@
+// r188 examples/webgpu_materials_node_instance.html
+namespace materials_node_instance
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    controls: three.OrbitControls
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let amount: u64 = 40
+    let meshes: Vec<three.Object3D> = []
+    let colors: Vec<three.Color> = []
+    let phases: Vec<f64> = []
+
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.1, 200)
+    camera.position.set(0, 30, 42)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x111111)
+
+    // one mesh and one material per sphere, each with its own color and wave phase
+    let geometry = three.IcosahedronGeometry.new(0.4, 3)
+    let offset = (amount.to_f64() - 1) / 2
+
+    for x: u64 in 0..amount {
+        for z: u64 in 0..amount {
+            let mesh = three.Mesh.new(geometry)
+            let dx = x.to_f64() - offset
+            let dz = z.to_f64() - offset
+            mesh.position.set(dx, 0, dz)
+            scene.add(mesh)
+            meshes.push(mesh)
+            colors.push(three.Color.new())
+            phases.push(std.f64.sqrt(dx * dx + dz * dz) * -0.5)
+        }
+    }
+
+    randomizeColors(mut colors)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.init()
+
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+    scene.environment = pmremGenerator.fromScene(mut renderer, three.RoomEnvironment.new(), 0.04).texture
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.maxPolarAngle = std.f64.PI / 2.2
+
+    // one node material defines the shader, each instance only stores its values
+    let nodeMaterial = three.MeshStandardNodeMaterial.new(createNodes(tsl.materialReference("myColor"), tsl.materialReference("userData.phase")))
+    let disposed: Vec<three.Material> = []
+    for i: u64 in 0..meshes.len() {
+        disposed.push(meshes[i].material)
+        // values read by materialReference(), userData is independent for each instance
+        let material = three.NodeMaterialInstance.new(nodeMaterial)
+        material.myColor = colors[i]
+        material.userData.phase = phases[i]
+        meshes[i].material = material
+    }
+    for material in disposed { material.dispose() }
+    renderer.compileAsync(scene, camera)
+
+    App { camera, scene, renderer, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+    app.renderer.render(app.scene, app.camera)
+}
+
+priv fn createNodes(colorNode: tsl.Node, phaseNode: tsl.Node) -> three.MaterialParameters {
+    // the same node graph is used by both approaches
+    let wave = tsl.sin(tsl.time.mul(2).add(phaseNode))
+    three.MaterialParameters {
+        colorNode: .Some(.Some(colorNode)),
+        emissiveNode: .Some(.Some(colorNode.mul(wave.mul(0.5).add(0.5).pow(6)))),
+        positionNode: .Some(.Some(tsl.positionLocal.add(tsl.vec3(0, wave.mul(0.5), 0)))),
+        roughness: .Some(0.25),
+        metalness: .Some(0.1)
+    }
+}
+
+priv fn randomizeColors(mut colors: Vec<three.Color>) {
+    // the materials reference these colors, so no material update is needed
+    let hue = three.MathUtils.randFloat(0, 1)
+    for color in mut colors {
+        let _ = color.setHSL(three.MathUtils.euclideanModulo(hue + three.MathUtils.randFloat(0, 1) * 0.25, 1), 0.75, 0.55)
+    }
+}
