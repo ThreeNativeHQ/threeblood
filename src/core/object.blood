@@ -23,6 +23,8 @@ priv struct Extra {
     joint: u32 = 0
     // The number plus one of the material copy that a mesh with render callbacks draws with.
     own: u32 = 0
+    // The same copies for the groups of a material list, by group index.
+    ownGroups: Vec<u32> = []
     // The last viewport of a Line2 or LineSegments2, for its raycast.
     resX: f64 = 0.0
     resY: f64 = 0.0
@@ -42,6 +44,8 @@ priv fn dropRecords(o: Object3D) {
     if hasExtra(o) {
         let own = extra(o).edit { e => e.own }
         if own != 0 { release(OWN_GONE, (own-1).to_u64()) }
+        let groups = extra(o).edit { e => e.ownGroups.clone() }
+        for g in groups { if g != 0 { release(OWN_GONE, (g-1).to_u64()) } }
         let helper = extra(o).edit { e => e.helper }
         if helper != 0 { helperDrop(helper) }
         extra(o).free()
@@ -704,7 +708,58 @@ priv fn objectJsonList(values: [f64]) -> std.json.Value {
     for v in values { list.push(objectJsonNumber(v)) }
     .List { items: list }
 }
-priv fn objectJson(object: Object3D) -> std.json.Value {
+priv struct ObjectJSONMeta {
+    materials: Vec<std.json.Value> = []
+    materialIds: Vec<str> = []
+    textures: Vec<std.json.Value> = []
+    textureIds: Vec<str> = []
+    images: Vec<std.json.Value> = []
+    imageIds: Vec<str> = []
+}
+priv fn objectJsonRecord(full: std.json.Value, skip: [str]) -> std.json.Value {
+    let out = std.json.object()
+    if full is .Object { keys, values } {
+        for i: u64 in 0..keys.len() {
+            let k: str = keys.get(i)
+            let drop = false
+            for name in skip { if k == name { drop = true } }
+            if !drop { out.push(k.clone(), values.get(i).clone()) }
+        }
+    }
+    out.finish()
+}
+priv fn objectJsonAddValue(mut values: Vec<std.json.Value>, mut ids: Vec<str>, v: std.json.Value) {
+    let id = ""
+    if std.json.Value.get_view(v, "uuid") is .Some(uuid) { if uuid.as_str() is .Some(text) { id = text.clone() } }
+    if id.len != 0 {
+        for seen in ids { if seen == id { return } }
+        ids.push(id.clone())
+    }
+    values.push(v.clone())
+}
+priv fn objectJsonMaterial(mut meta: ObjectJSONMeta, material: Material) {
+    if material == Material.none() { return }
+    let uuid = material.uuid()
+    for seen in meta.materialIds { if seen == uuid { return } }
+    meta.materialIds.push(uuid)
+    let full = Material.toJSON(material)
+    meta.materials.push(objectJsonRecord(full, ["metadata", "textures", "images"]))
+    if std.json.Value.get_view(full, "textures") is .Some(textures) {
+        if textures is .List { items } {
+            for i: u64 in 0..items.len() {
+                if std.json.Value.at_view(textures, i) is .Some(t) { objectJsonAddValue(mut meta.textures, mut meta.textureIds, t) }
+            }
+        }
+    }
+    if std.json.Value.get_view(full, "images") is .Some(images) {
+        if images is .List { items } {
+            for i: u64 in 0..items.len() {
+                if std.json.Value.at_view(images, i) is .Some(t) { objectJsonAddValue(mut meta.images, mut meta.imageIds, t) }
+            }
+        }
+    }
+}
+priv fn objectJson(object: Object3D, mut meta: ObjectJSONMeta) -> std.json.Value {
     let out = std.json.object()
     out.push("uuid", std.json.Value.Str { value: object.uuid() })
     out.push("type", std.json.Value.Str { value: object.type() })
@@ -728,7 +783,7 @@ priv fn objectJson(object: Object3D) -> std.json.Value {
     out.push("up", objectJsonList([up.x, up.y, up.z]))
     let pivot = object.pivot()
     if pivot is .Some(p) { out.push("pivot", objectJsonList([p.x(), p.y(), p.z()])) }
-    let influences = object.morphTargetInfluences()
+    let influences = influencesOf(object)
     if influences is .Some(list) {
         let values = std.buf.new<std.json.Value>()
         for v in list { values.push(objectJsonNumber(v)) }
@@ -740,19 +795,38 @@ priv fn objectJson(object: Object3D) -> std.json.Value {
         let morph = object.morphTexture()
         if morph is .Some(t) { out.push("morphTexture", std.json.Value.Str { value: t.uuid() }) }
     }
+    if hasState(object, MESH | LINE | POINTS | SPRITE) {
+        let material = object.material()
+        if material.isMaterialList() {
+            let list = std.buf.new<std.json.Value>()
+            for i: u64 in 0..material.length() {
+                let one = material.at(i)
+                if one == Material.none() { list.push(std.json.Value.Null) }
+                else {
+                    objectJsonMaterial(mut meta, one)
+                    list.push(std.json.Value.Str { value: one.uuid() })
+                }
+            }
+            out.push("material", std.json.Value.List { items: list })
+        } else {
+            objectJsonMaterial(mut meta, material)
+            out.push("material", std.json.Value.Str { value: material.uuid() })
+        }
+    }
     let kids = object.children()
     if kids.length() > 0u64 {
         let children = std.buf.new<std.json.Value>()
-        for i: u64 in 0..kids.length() { children.push(objectJson(kids.at(i))) }
+        for i: u64 in 0..kids.length() { children.push(objectJson(kids.at(i), mut meta)) }
         out.push("children", std.json.Value.List { items: children })
     }
     out.finish()
 }
-// JSON serialisation of an Object3D tree, as r188 builds it. Geometry, material, animation, skeleton and
-// InstancedMesh batch data are left to their own PRDs' toJSON; the fields here match r188 for plain objects.
+// JSON serialisation of an Object3D tree, as r188 builds it. Geometry, animation, skeleton and
+// InstancedMesh batch data are left to their own PRDs' toJSON; materials (including lists) are kept.
 pub fn Object3D.toJSON(object: Object3D, meta: Option<std.json.Value> = .None) -> std.json.Value {
     let isRoot = match meta { .None => true, .Some(v) => std.json.Value.is_str(v) }
     let out = std.json.object()
+    let collected = ObjectJSONMeta {}
     if isRoot {
         let metadata = std.json.object()
         metadata.push("version", objectJsonNumber(4.7))
@@ -760,6 +834,24 @@ pub fn Object3D.toJSON(object: Object3D, meta: Option<std.json.Value> = .None) -
         metadata.push("generator", std.json.Value.Str { value: "Object3D.toJSON" })
         out.push("metadata", metadata.finish())
     }
-    out.push("object", objectJson(object))
+    let body = objectJson(object, mut collected)
+    if isRoot {
+        if collected.materials.len() > 0u64 {
+            let items = std.buf.new<std.json.Value>()
+            for v in move collected.materials { items.push(v) }
+            out.push("materials", std.json.Value.List { items })
+        }
+        if collected.textures.len() > 0u64 {
+            let items = std.buf.new<std.json.Value>()
+            for v in move collected.textures { items.push(v) }
+            out.push("textures", std.json.Value.List { items })
+        }
+        if collected.images.len() > 0u64 {
+            let items = std.buf.new<std.json.Value>()
+            for v in move collected.images { items.push(v) }
+            out.push("images", std.json.Value.List { items })
+        }
+    }
+    out.push("object", body)
     out.finish()
 }

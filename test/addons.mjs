@@ -911,8 +911,9 @@ console.log('addons: PLYLoader matched r188')
     t.num(container.children.length)
     for (const child of container.children) {
       t.str(child.type); t.str(child.name); putGeometry(t, child.geometry)
-      const m = Array.isArray(child.material) ? child.material[0] : child.material
-      putObjMaterial(t, m)
+      const list = Array.isArray(child.material) ? child.material : []
+      t.num(list.length)
+      for (const m of list.length ? list : [child.material]) putObjMaterial(t, m)
     }
   }
   const objCheck = (label, mode, text) => {

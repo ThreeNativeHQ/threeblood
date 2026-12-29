@@ -37,6 +37,13 @@ export function cases(T, data) {
   const inverse = () => mat4(0.7, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, -5, 0, 0, -1, 5)
 
   const rows = {
+    rawWGSL: () => {
+      const bias = T.code("const bias188 = 0.125;", [], "wgsl")
+      const helper = T.wgsl("fn adjust188(x: f32) -> f32 { return x + bias188; }", [bias])
+      const f = T.wgslFn("fn pair188(x: f32, y: f32) -> vec2<f32> { return vec2f(adjust188(x), x - y); }", [helper])
+      const y = T.expression("0.75", "float")
+      return vec4(f(seed(), y), f({ y: seed(), x: y }))
+    },
     oscillators: () => {
       const f = seed()
       return vec4(oscSine(f), oscTriangle(f), oscSawtooth(f), oscSquare(f))
@@ -217,8 +224,27 @@ export function cases(T, data) {
       const compute = Fn(() => { atomicAdd(counter.element(0), 1) })().compute(64, [64])
       return { buffers: [{ node: counter, type: 'uint' }], compute }
     },
+    cellStruct: () => {
+      const layout = T.struct({ mass: { type: 'int', atomic: true }, x: { type: 'int', atomic: true } })
+      const cells = instancedArray(64, layout), out = T.attributeArray(64)
+      const compute = Fn(() => {
+        const cell = cells.element(instanceIndex)
+        atomicAdd(cell.get('mass'), int(3))
+        out.element(instanceIndex).assign(float(atomicLoad(cell.get('mass'))))
+      })().compute(64)
+      return { buffers: [{ node: cells, type: 'struct' }, { node: out, type: 'float' }], compute }
+    },
+    drawStruct: () => {
+      const layout = T.struct({ vertices: 'uint', instances: { type: 'uint', atomic: true } })
+      const draw = T.storageStruct(new THREE.IndirectStorageBufferAttribute(2, 1), layout)
+      const compute = Fn(() => {
+        draw.get('vertices').assign(uint(3))
+        atomicAdd(draw.get('instances'), uint(1))
+      })().compute(1)
+      return { buffers: [{ node: draw, type: 'uint' }], compute }
+    },
     storageWrite: () => {
-      const out = instancedArray(64, 'vec4')
+      const out = T.attributeArray(64, 'vec4')
       const compute = Fn(() => {
         const i = instanceIndex
         const f = float(i).mul(0.25)

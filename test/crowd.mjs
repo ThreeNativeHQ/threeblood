@@ -71,7 +71,7 @@ for (let i = 0; i < meshCount; i++) {
   assert(expected, `unexpected mesh ${name}`)
   assert.equal(vertices, expected.vertices, `${name} vertex count`)
   assert.equal(indices, expected.indices, `${name} index count`)
-  assert(lookupId !== 0, `geometryOf(${name}) failed`)
+  assert(lookupId !== 0, `geometry of ${name} is missing`)
   seen.add(name)
 }
 assert.equal(seen.size, expectedMeshes.size, 'every named mesh loaded')
