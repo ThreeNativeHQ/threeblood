@@ -276,6 +276,15 @@ fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0) -> u
             let rgb = tsl.edit { g => g.push(tsl.Row { op: .Builtin, a: g.name("meshlet_color"), type: tsl.VEC3 }) }
             shader.fragment = tsl.vec4(rgb, tsl.float(1.0f64))
         }
+        if key & (V_MESHLET | V_GEOM_DIST) == (V_MESHLET | V_GEOM_DIST) {
+            let color = shader.fragment
+            let fade = tsl.edit { g => g.push(tsl.Row { op: .Builtin, a: g.name("meshlet_fade"), type: tsl.FLOAT }) }
+            shader.fragment = tsl.Fn({ _ =>
+                let noise = tsl.interleavedGradientNoise(tsl.screenCoordinate().xy())
+                tsl.Discard(fade.greaterThanEqual(0f64).select(noise.greaterThanEqual(fade), noise.lessThan(fade.add(1f64))))
+                color
+            }).call()
+        }
         let made = c.outputs(nodes, key, shader, surface, mrt)
         if outputPlace(key) == 0 && key & V_DEPTH == 0 && own.multiplies(key, surface) { made.fragment = scene.premultiplyAlpha(tsl.Fn({ _ => made.fragment.toVar() }).call()) }
         let pipe = c.openPipe(key, made, own, surface)

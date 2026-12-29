@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -86,6 +86,7 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     assert.ok(kind === 6 ? mine[0] === 1 && mine[3] === 1 : kind === 4 ? mine[0] === 0 : mine[0] > 0, 'unexpected cluster count')
     if (kind === 7) assert.ok(mine[1] >= 20000)
     if (kind === 8) assert.ok(mine[1] <= 384)
+    if (kind === 15) assert.ok(mine[2] > 0, "both levels crossfade")
     if (kind === 5) assert.equal(mine[0], 1, "only the wall remains visible")
     assert.ok(share >= 0.999, `the picture matches ${share}`)
     if (!process.env.WEB) {
@@ -270,6 +271,7 @@ async function compare({ FRAMES, kind, speed }) {
     scene.add(new THREE.Mesh(new THREE.PlaneGeometry(7, 7), material))
     pipeline.occlusionCulling = true
   }
+  if (kind === 15) { pipeline.lodThreshold = 0.018; pipeline.lodTransition = 0.5 }
   if (kind === 10) pipeline.debug = true
   if (kind === 9) pipeline.depthPrepass = true
   renderer.drawingPipeline = pipeline
