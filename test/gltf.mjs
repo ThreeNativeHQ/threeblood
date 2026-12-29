@@ -11,7 +11,7 @@ execFileSync('tools/runtime/build', ['test/gltf', 'gltf_test.root', 'dist/gltf.w
 const wasmBytes = readFileSync('dist/gltf.wasm')
 const { instance: { exports: e } } = await WebAssembly.instantiate(wasmBytes)
 e.__wasm_call_ctors()
-const inputPtr = e.blood_alloc(1 << 20, 16)
+const inputPtr = e.blood_alloc(1 << 23, 16)
 const outCap = 1 << 21
 const outPtr = e.blood_alloc(outCap * 8, 16)
 assert(inputPtr && outPtr)

@@ -170,20 +170,22 @@ pub struct GLTF {
 
 // ---------- the store ----------
 
-priv struct PendingLoad {
+// A GLTFLoader.load or loadAsync on its way. request is 0 for load.
+priv struct ModelLoad {
     url: str = ""
     resourcePath: str = ""
     onLoad: Option<fn(GLTF) -> ()> = .None
-    onError: Option<fn(str) -> ()> = .None
     manager: LoadingManager = LoadingManager {}
     loader: GLTFLoader = GLTFLoader {}
-    active: bool = false
+    request: u64 = 0
 }
+priv struct ModelAnswer { request: u64 = 0, gltf: Option<GLTF> = .None, error: str = "" }
 
 priv struct GLTFStore {
     parsers: Vec<std.web.Ref<ParserState>> = []
     freeParsers: Vec<u32> = []
-    pending: Vec<PendingLoad> = []
+    requests: u64 = 0
+    answers: Vec<ModelAnswer> = []
     dracoDecoder: Option<fn(GLTFParser, GLBPrimitive) -> Option<BufferGeometry>> = .None
     ktx2Decoder: Option<fn(GLTFParser, u64, u64, Loader) -> Option<Texture>> = .None
     meshoptDecoder: Option<fn(Vec<u8>, u64, u64, u32, u32) -> Option<Vec<u8>>> = .None
@@ -632,49 +634,57 @@ pub fn GLTFLoader.unregister(mut loader: GLTFLoader, callback: GLTFLoaderPlugin)
     loader.clone()
 }
 
-priv fn takePendingLoad() -> Option<PendingLoad> {
+// The model of GLTFLoader.loadAsync, when it is there. r188 gives a Promise.
+@derive(Copy, Eq) pub struct GLTFRequest { priv id: u64 = 0 }
+// The model, one time. .None before its file arrives, after an error, and after the app took it.
+pub fn GLTFRequest.take(request: GLTFRequest) -> Option<GLTF> {
     gltfStore().edit { s =>
-        let at: u64 = 0
-        let found = false
-        for i: u64 in 0..s.pending.len() {
-            if !found && s.pending[i].active { at = i; found = true }
+        for i: u64 in 0..s.answers.len() {
+            if s.answers[i].request == request.id && s.answers[i].gltf is .Some(_) {
+                let answer = s.answers.try_remove(i) ?? return .None
+                return answer.gltf
+            }
         }
-        if found { return s.pending.try_remove(at) }
         .None
     }
 }
-
-fn gltfFileArrived(bytes: Vec<u8>) {
-    match takePendingLoad() {
-        .None => {}
-        .Some(entry) => {
-            let loader = entry.loader.clone()
-            let made = try parseDocument(loader, bytes.view_of(), entry.resourcePath)
-            if made is .Ok(gltf) {
-                if entry.onLoad is .Some(done) { done(gltf) }
-                entry.manager.itemEnd(entry.url)
-            } else if made is .Err(error) {
-                if entry.onError is .Some(report) { report(assetErrorText(error)) }
-                entry.manager.itemError(entry.url)
-                entry.manager.itemEnd(entry.url)
-            }
-        }
+// The reason of a failed load, or an empty text.
+pub fn GLTFRequest.error(request: GLTFRequest) -> str {
+    gltfStore().edit { s =>
+        for answer in s.answers { if answer.request == request.id { return answer.error.clone() } }
+        ""
     }
 }
-
-fn gltfLoadFailed(text: str) {
-    match takePendingLoad() {
-        .None => {}
-        .Some(entry) => {
-            if entry.onError is .Some(report) { report(text) }
-            entry.manager.itemError(entry.url)
-            entry.manager.itemEnd(entry.url)
-        }
+priv fn modelArrived(req: LoadRequest, bytes: [u8]) {
+    let load = req.model ?? return
+    let made = try parseDocument(load.loader.clone(), bytes, load.resourcePath)
+    if made is .Ok(gltf) {
+        if load.request != 0 { gltfStore().edit { s => s.answers.push(ModelAnswer { request: load.request, gltf: .Some(gltf.clone()) }) } }
+        else if load.onLoad is .Some(done) { done(gltf) }
+        load.manager.itemEnd(load.url)
+    } else if made is .Err(error) {
+        let text = assetErrorText(error)
+        if req.onError is .Some(report) { report(text) }
+        modelFailed(load, text)
     }
 }
+priv fn modelFailed(load: ModelLoad, text: str) {
+    if load.request != 0 { gltfStore().edit { s => s.answers.push(ModelAnswer { request: load.request, error: text.clone() }) } }
+    load.manager.itemError(load.url)
+    load.manager.itemEnd(load.url)
+}
 
-// r188 GLTFLoader.load. The host fetches the file; onLoad receives the GLTF when its bytes arrive.
-pub fn GLTFLoader.load(loader: GLTFLoader, url: str, onLoad: Option<fn(GLTF) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) -> GLTF {
+// r188 GLTFLoader.load. The host fetches the file, and onLoad gets the GLTF when its bytes arrive. A stored function of Blood
+// cannot use the variables around it, so an app that needs them calls loadAsync and takes the model in animate().
+pub fn GLTFLoader.load(loader: GLTFLoader, url: str, onLoad: Option<fn(GLTF) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) {
+    openModel(loader, url, onLoad, onProgress, onError, 0)
+}
+pub fn GLTFLoader.loadAsync(loader: GLTFLoader, url: str, onProgress: Option<fn(str, u64, u64) -> ()> = .None) -> GLTFRequest {
+    let id = gltfStore().edit { s => { s.requests += 1; s.requests } }
+    openModel(loader, url, .None, onProgress, .None, id)
+    GLTFRequest { id }
+}
+priv fn openModel(loader: GLTFLoader, url: str, onLoad: Option<fn(GLTF) -> ()>, onProgress: Option<fn(str, u64, u64) -> ()>, onError: Option<fn(str) -> ()>, request: u64) {
     let manager = loader.manager()
     let resourcePath = if loader.resourcePath().len != 0 {
         loader.resourcePath()
@@ -685,9 +695,6 @@ pub fn GLTFLoader.load(loader: GLTFLoader, url: str, onLoad: Option<fn(GLTF) -> 
         LoaderUtils.extractUrlBase(url).clone()
     }
     manager.itemStart(url)
-    gltfStore().edit { s =>
-        s.pending.push(PendingLoad { url: url.clone(), resourcePath: resourcePath.clone(), onLoad, onError, manager, loader: loader.clone(), active: true })
-    }
     let reqLoader = newLoader(LOADER_GLTF, .Some(manager))
     let _ = reqLoader.setPath(loader.path())
     let _ = reqLoader.setResourcePath(loader.resourcePath())
@@ -696,8 +703,8 @@ pub fn GLTFLoader.load(loader: GLTFLoader, url: str, onLoad: Option<fn(GLTF) -> 
     let _ = reqLoader.setRequestHeader(loader.requestHeader())
     let _ = reqLoader.setPriority(loader.priority())
     let _ = reqLoader.setCache(loader.cache())
-    requestFile(reqLoader, url, LoadRequest { onProgress, onError: .Some(gltfLoadFailed), fileLoad: .Some(gltfFileArrived) })
-    GLTF {}
+    let model = ModelLoad { url: url.clone(), resourcePath: resourcePath.clone(), onLoad, manager, loader: loader.clone(), request }
+    requestFile(reqLoader, url, LoadRequest { onProgress, onError, model: .Some(move model), bytesLoad: .Some(modelArrived) })
 }
 
 // Blood has no promises. parseAsync returns the GLTF now; the pictures of its textures arrive later,

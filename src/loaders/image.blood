@@ -154,6 +154,7 @@ priv fn requestFile(l: Loader, path: str, what: LoadRequest) {
     let cached = Cache.get(fileCacheKey(url))
     if cached is .None && (!validAssetPath(url) || !plainPath(url)) {
         failRequest(manager, url, what.onError)
+        if what.model is .Some(model) { modelFailed(model, "Cannot load ${url}") }
         if what.group != 0u32 { cubeRelease(what.group, what.texture, what.generation) }
         return
     }
@@ -225,6 +226,8 @@ priv fn collectChunk(image: bool, record: three.gpu.Record) -> Option<LoadChunk>
         at
     } }
     chunkTable().edit { t => {
+        // Each render call reads the records of the frame, so the same chunk can come here again.
+        if offset.to_u64() != t[index].bytes.len() { return .None }
         for i: u64 in 0..count {
             let word = record.word(fields + i / 4u64)
             t[index].bytes.push(((word >> ((i % 4u64) * 8u64).to_u32()) & 255u32).to_u8())
@@ -288,6 +291,7 @@ priv fn imageFailed(record: three.gpu.Record) {
 // An aborted load also comes here when its bytes were already on the way.
 priv fn loadFailed(req: LoadRequest, text: str) {
     if req.onError is .Some(report) { report(if req.aborted { "AbortError: the load was aborted" } else { text }) }
+    if req.model is .Some(model) { modelFailed(model, text) }
     req.manager.itemError(req.url)
     req.manager.itemEnd(req.url)
 }
