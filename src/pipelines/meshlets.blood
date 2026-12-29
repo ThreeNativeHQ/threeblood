@@ -41,6 +41,8 @@ priv struct MeshletData {
     visible: gpu.Buffer = gpu.Buffer {}
     capacity: u32 = 0
     needed: u32 = 0
+    hzb: MeshletDepth = MeshletDepth {}
+    previousCount: u64 = 0
     counters: Vec<u32> = [0]
     layout: gpu.BindGroupLayout = gpu.BindGroupLayout {}
     compute: gpu.Pipeline = gpu.Pipeline {}
@@ -632,12 +634,43 @@ priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
 // precedes the draw records so readback stays four bytes for any batch count.
 priv const MESHLET_CULL: str = r#"
 struct ObjectRow { model: mat4x4f, info: vec4u }
-struct View { planes: array<vec4f, 6>, eye: vec4f, limits: vec4f, count: vec4u }
+struct View { planes: array<vec4f, 6>, eye: vec4f, limits: vec4f, count: vec4u, clip: mat4x4f, screen: vec4u }
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRow>;
 @group(0) @binding(1) var<storage, read> pool: array<u32>;
 @group(0) @binding(2) var<uniform> view: View;
 @group(0) @binding(3) var<storage, read_write> visible: array<vec2u>;
 @group(0) @binding(4) var<storage, read_write> args: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read> hzb: array<f32>;
+fn occluded(s: vec4f) -> bool {
+    if (view.screen.w == 0u) { return false; }
+    let p = view.clip * vec4f(s.xyz,1);
+    let rows = transpose(view.clip);
+    let r = s.w * vec4f(length(rows[0].xyz),length(rows[1].xyz),length(rows[2].xyz),length(rows[3].xyz));
+    if (p.w <= r.w || p.z <= r.z) { return false; }
+    // Conservative bounds on the perspective divide, including spheres crossing an axis.
+    let center = p.xyz/p.w;
+    let extent = s.w * vec3f(length(rows[0].xyz-center.x*rows[3].xyz),
+        length(rows[1].xyz-center.y*rows[3].xyz),length(rows[2].xyz-center.z*rows[3].xyz))/(p.w-r.w);
+    let closest = select(center.z, 1.0-center.z, view.screen.z != 0u) - extent.z;
+    let xy = center.xy * vec2f(0.5,-0.5) + 0.5;
+    let halfSize = extent.xy*0.5;
+    let screen = vec2f(view.screen.xy);
+    var lo = vec2u(clamp((xy-halfSize)*screen,vec2f(0),screen-1.0));
+    var hi = vec2u(clamp((xy+halfSize)*screen,vec2f(0),screen-1.0));
+    var size = view.screen.xy;
+    var base = 0u;
+    loop {
+        lo = lo/2u;
+        hi = hi/2u;
+        size = (size+1u)/2u;
+        if (all(hi-lo <= vec2u(1))) { break; }
+        base += size.x*size.y;
+    }
+    let a = base+lo.y*size.x;
+    let b = base+hi.y*size.x;
+    let far = max(max(hzb[a+lo.x],hzb[a+hi.x]),max(hzb[b+lo.x],hzb[b+hi.x]));
+    return closest > far + 0.00001;
+}
 fn sphere(at: u32, model: mat4x4f, scale: f32) -> vec4f {
     let s = bitcast<vec4f>(vec4u(pool[at],pool[at+1],pool[at+2],pool[at+3]));
     return vec4f((model * vec4f(s.xyz,1)).xyz, s.w * scale);
@@ -646,7 +679,7 @@ fn inside(s: vec4f) -> bool {
     for (var i = 0u; i < 6; i++) {
         if (dot(view.planes[i],vec4f(s.xyz,1)) < -s.w) { return false; }
     }
-    return true;
+    return !occluded(s);
 }
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
@@ -679,7 +712,7 @@ fn main(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane:
 }
 "#
 
-priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame, clip: Matrix4, state: u64, camPos: Vector3, lodScale: f64) {
+priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame, clip: Matrix4, state: u64, camPos: Vector3, lodScale: f64, size: [u32; 2]) {
     let table = get64(nodeStore()+TABLE)
     meshletData(p).edit { d =>
         d.batches.clear()
@@ -725,13 +758,25 @@ priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame,
             f.items[k].layers = 0
         }
         d.view.push((d.rows.len()/20).to_u32()); d.view.push(0); d.view.push(0); d.view.push(0)
-        if d.batches.len() == 0 { d.info = MeshletInfo {} }
+        for v in clip.elements { d.view.push(v.to_f32().to_bits()) }
+        d.view.push(size[0]); d.view.push(size[1]); d.view.push(if state & V_REVERSED != 0 { 1 } else { 0 })
+        d.view.push(if d.params.occlusionCulling { 1 } else { 0 })
+        if d.batches.len() == 0 { d.info = MeshletInfo {}; d.previousCount = 0 }
     }
 }
 
 priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Target) {
     meshletData(p).edit { d =>
         if d.batches.len() == 0 { return }
+        // Reject old cluster indices when a row changes geometry or batch.
+        let history = d.previousCount == d.rows.len()
+        if history && d.params.occlusionCulling {
+            for i: u64 in 0..d.rows.len()/20 {
+                let at = i*20+18
+                if d.rows[at] != d.objects.last[at] || d.rows[at+1] != d.objects.last[at+1] { history = false; break }
+            }
+        }
+        d.previousCount = d.rows.len()
         let fresh = c.sync(mut d.objects, std.web.address(d.rows.view_of()), d.rows.len(), gpu.BufferUsage.STORAGE)
         let _ = c.sync(mut d.paramsGpu, std.web.address(d.view.view_of()), d.view.len(), gpu.BufferUsage.UNIFORM)
         if d.poolCap.to_u64() < d.pool.len() {
@@ -753,10 +798,10 @@ priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Targ
             d.indirect = gpu.createBuffer(gpu.BufferDescriptor { size: d.argsCap.to_u32()*4, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.INDIRECT | gpu.BufferUsage.COPY_DST | gpu.BufferUsage.COPY_SRC })
             fresh = true
         }
-        c.writeWords(d.indirect, 0, d.args.view_of())
+        if resizeMeshletDepth(mut d.hzb, mut c, if d.params.occlusionCulling { d.view[52] } else { 0 }, if d.params.occlusionCulling { d.view[53] } else { 0 }) { fresh = true }
         if d.compute.id == 0 {
             let stage = gpu.ShaderStage.COMPUTE
-            let bindings: Vec<gpu.BindGroupLayoutEntry> = [gpu.bufferEntry(0, stage, "read-only-storage"), gpu.bufferEntry(1, stage, "read-only-storage"), gpu.bufferEntry(2, stage), gpu.bufferEntry(3, stage, "storage"), gpu.bufferEntry(4, stage, "storage")]
+            let bindings: Vec<gpu.BindGroupLayoutEntry> = [gpu.bufferEntry(0, stage, "read-only-storage"), gpu.bufferEntry(1, stage, "read-only-storage"), gpu.bufferEntry(2, stage), gpu.bufferEntry(3, stage, "storage"), gpu.bufferEntry(4, stage, "storage"), gpu.bufferEntry(5, stage, "read-only-storage")]
             d.layout = gpu.createBindGroupLayout(bindings.view_of())
             let module = gpu.createShaderModule(MESHLET_CULL)
             d.compute = gpu.createComputePipeline([d.layout], module)
@@ -765,12 +810,16 @@ priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Targ
         if fresh {
             if d.group.id != 0 { d.group.destroy(); d.rowsGroup.destroy() }
             let entries: Vec<gpu.BindGroupEntry> = []
-            for id in [d.objects.buffer.id, d.poolGpu.id, d.paramsGpu.buffer.id, d.visible.id, d.indirect.id] {
+            for id in [d.objects.buffer.id, d.poolGpu.id, d.paramsGpu.buffer.id, d.visible.id, d.indirect.id, d.hzb.levels.id] {
                 entries.push(gpu.BindGroupEntry { binding: entries.len().to_u32(), resource: id })
             }
+            if d.hzb.drawGroup.id != 0 { d.hzb.drawGroup.destroy(); d.hzb.drawGroup = gpu.BindGroup {} }
+            if d.hzb.width != 0 { d.hzb.drawGroup = gpu.createBindGroup(d.hzb.drawLayout, entries[0..3]) }
             d.rowsGroup = gpu.createBindGroup(c.rowsLayout(1), entries[0..2])
             d.group = gpu.createBindGroup(d.layout, entries.view_of())
         }
+        if d.hzb.width != 0 { meshletDepthPass(d, mut c, history && !fresh) }
+        c.writeWords(d.indirect, 0, d.args.view_of())
         gpu.beginComputePass(c.stamps())
         gpu.setPipeline(d.compute)
         gpu.setBindGroup(0, d.group)

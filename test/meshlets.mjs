@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kind = Number(process.env.KIND ?? 0)
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -19,7 +19,7 @@ try {
   if (!process.env.WEB) {
     writeFileSync(join(app, 'package.blood'), 'Package {\n    name: "pictures"\n    src: "."\n    entry: "pictures.start"\n    deps: [Dep { name: "threeblood", caps: [] }]\n    caps: []\n}\n')
     writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export(')).replace('namespace meshlets_test', 'namespace pictures') + `
-pub fn start(width: f64, height: f64) -> App { let _ = width+height; openScene(${kind}) }
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openScene((three.time()/1000.0).to_u32()) }
 pub fn resize(mut app: App, width: f64, height: f64) { let _ = app; let _ = width+height }
 pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
 `)
@@ -59,12 +59,12 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
   // The picture and the numbers in info against r188 in the browser, and the same picture in the native host.
   symlinkSync(resolve('host'), join(root, 'host'))
   symlinkSync(resolve('node_modules'), join(root, 'node_modules'))
-  await browser(root, async page => {
+  for (const kind of kinds) await browser(root, async page => {
     const build = '/node_modules/three/build/three.webgpu.js'
     await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
     const { share, mine, theirs, errors, colors, image, timings } = await page.evaluate(compare, { FRAMES, kind, speed: !!process.env.SPEED })
       .catch(error => ({ share: 0, mine: [], theirs: [], errors: [error.message], colors: 0, image: '' }))
-    console.log(`picture ${(share * 100).toFixed(2)}% of the pixels match r188; info blood ${JSON.stringify(mine)} r188 ${JSON.stringify(theirs)}`)
+    console.log(`case ${kind} picture ${(share * 100).toFixed(2)}% of the pixels match r188; info blood ${JSON.stringify(mine)} r188 ${JSON.stringify(theirs)}`)
     assert.deepEqual(errors, [])
     if (timings) {
       for (const [name, samples] of Object.entries(timings)) {
@@ -75,12 +75,13 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     assert.equal(colors >= (kind === 4 ? 1 : kind ? 2 : 8), true, `the picture has ${colors} colors`)
     assert.equal(mine.length, theirs.length)
     for (let i = 0; i < mine.length; i++) assert.ok(Math.abs(mine[i] - theirs[i]) <= (kind && i < 2 ? theirs[i] * 0.05 : 0), `info[${i}] blood ${mine[i]} r188 ${theirs[i]}`)
-    assert.ok(kind === 4 ? mine[0] === 0 : mine[0] > 0, 'no cluster was drawn')
+    assert.ok(kind === 4 ? mine[0] === 0 : mine[0] > 0, 'unexpected cluster count')
+    if (kind === 5) assert.equal(mine[0], 1, "only the wall remains visible")
     assert.ok(share >= 0.999, `the picture matches ${share}`)
     if (!process.env.WEB) {
       const out = join(root, 'native', 'out.png')
       const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
-        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: String(FRAMES), STRESS_OUT: out } })
+        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(FRAMES), STRESS_OUT: out } })
       assert.equal(run.status, 0, `native: ${run.stderr.slice(0, 1500) || run.signal}`)
       assert.ok(!/error/i.test(run.stderr), run.stderr.slice(0, 1500))
       const native = await page.evaluate(match, [readFileSync(out).toString('base64'), image])
@@ -215,21 +216,27 @@ async function compare({ FRAMES, kind, speed }) {
   sun.position.set(2, 3, 4)
   scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.6))
   const material = new THREE.MeshStandardMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide })
-  const geometry = kind ? new THREE.PlaneGeometry(1.1, 1.1, 100, 100) : new THREE.SphereGeometry(0.55, 6, 4)
-  for (let i = 0; i < (kind ? 1000 : 96); i++) {
+  const heavy = kind >= 1 && kind <= 4
+  const geometry = heavy ? new THREE.PlaneGeometry(1.1, 1.1, 100, 100) : new THREE.SphereGeometry(0.55, 6, 4)
+  for (let i = 0; i < (heavy ? 1000 : kind === 5 ? 1 : 96); i++) {
     const mesh = new THREE.Mesh(geometry, material)
     const ix = i % 12, iy = Math.floor(i / 12) % 8
     mesh.position.set((ix - 5.5) * 1.3, (iy - 3.5) * 1.3, -Math.floor(i / 96) * 2 - ix % 2 * 0.5)
-    if (kind) mesh.position.set((i % 40 - 19.5) * 1.3, (Math.floor(i / 40) - 12) * 1.3, 0)
+    if (heavy) mesh.position.set((i % 40 - 19.5) * 1.3, (Math.floor(i / 40) - 12) * 1.3, 0)
     mesh.rotation.set(0.3, i * 0.31, 0.2)
+    if (kind === 5) mesh.position.set(0, 0, -4)
     scene.add(mesh)
   }
   const pipeline = new MeshletDrawingPipeline({ lodThreshold: 0, occlusionCulling: false })
-  if (kind) {
+  if (heavy) {
     camera.position.set(0, 0, kind === 1 ? 12 : kind === 2 ? 32 : 56)
     camera.lookAt(0, 0, 0)
     pipeline.lodThreshold = 1
     if (kind === 4) pipeline.minScreenRadius = 4
+  }
+  if (kind === 5) {
+    scene.add(new THREE.Mesh(new THREE.PlaneGeometry(7, 7), material))
+    pipeline.occlusionCulling = true
   }
   renderer.drawingPipeline = pipeline
   await new Promise(requestAnimationFrame)
