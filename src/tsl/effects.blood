@@ -244,3 +244,45 @@ impl IntoNode for three.SkyNode {
     fn node(v: three.SkyNode) -> Node { v.color() }
     fn value(v: three.SkyNode) -> Value { let _ = v; Value {} }
 }
+
+// ---------- ChromaticAberrationNode.js ----------
+// The color fringing of a real camera lens: red scales outward and blue inward from the center, and each channel
+// shifts along the distance from it.
+pub fn chromaticAberration<N: IntoNode>(node: N, strength: Node = NONE, center: Node = NONE, scale: Node = NONE) -> Node {
+    let textureNode = convertToTexture(node)
+    let strengthNode = if strength == NONE { float(1.0f64) } else { strength }
+    let centerNode = if center == NONE { vec2(0.5f64, float(0.5f64)) } else { center }
+    let scaleNode = if scale == NONE { float(1.1f64) } else { scale }
+    Fn({ _ =>
+        let uvNode = uvOf(textureNode)
+        // Calculate distance from center
+        let offset = uvNode.sub(centerNode)
+        let distance = offset.length()
+        // Create stepped scaling zones based on distance
+        // Each channel gets different scaling steps
+        let redScale = float(1.0f64).add(scaleNode.mul(0.02f64).mul(strengthNode)) // Red channel scaled outward
+        let greenScale = float(1.0f64) // Green stays at original scale
+        let blueScale = float(1.0f64).sub(scaleNode.mul(0.02f64).mul(strengthNode)) // Blue channel scaled inward
+        // Create radial distortion based on distance from center
+        let aberrationStrength = strengthNode.mul(distance)
+        // Calculate scaled UV coordinates for each channel
+        let redUV = centerNode.add(offset.mul(redScale))
+        let greenUV = centerNode.add(offset.mul(greenScale))
+        let blueUV = centerNode.add(offset.mul(blueScale))
+        // Apply additional chromatic offset based on aberration strength
+        let rOffset = offset.mul(aberrationStrength).mul(float(0.01f64))
+        let gOffset = offset.mul(aberrationStrength).mul(float(0.0f64))
+        let bOffset = offset.mul(aberrationStrength).mul(float(-0.01f64))
+        // Final UV coordinates combining scale and chromatic aberration
+        let finalRedUV = redUV.add(rOffset)
+        let finalGreenUV = greenUV.add(gOffset)
+        let finalBlueUV = blueUV.add(bOffset)
+        // Sample texture for each channel
+        let r = textureNode.sample(finalRedUV).r()
+        let g = textureNode.sample(finalGreenUV).g()
+        let b = textureNode.sample(finalBlueUV).b()
+        // Get original alpha
+        let a = textureNode.sample(uvNode).a()
+        vec4(r, g, b, a)
+    }).call()
+}
