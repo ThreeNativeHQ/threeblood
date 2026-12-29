@@ -813,7 +813,7 @@ try {
   {
     wasm.setup(ptr, 3)
     const data = new Uint8Array([1, 2, 3, 4, 5])
-    feed([fileRecordChunk(15, data, 0, data.subarray(0, 4))])
+    feed([fileRecordChunk(15, data, 0, data.subarray(0, 4)), fileRecordChunk(15, data, 0, data.subarray(0, 4))]) // two render calls read a chunk twice
     const midFile = flowReport()
     assert.equal(midFile[9], 0, 'file callback fired before the last chunk')
     assert.equal(midFile[7], 0, 'manager load finished before the last chunk of the file')
