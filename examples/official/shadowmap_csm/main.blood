@@ -1,0 +1,117 @@
+// r188 examples/webgpu_shadowmap_csm.html
+namespace shadowmap_csm
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    controls: three.OrbitControls, orthoCamera: three.Object3D, csm: three.CSMShadowNode, csmHelper: three.Object3D
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x454e61)
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.1, 5000)
+    let orthoCamera = three.OrthographicCamera.new()
+    orthoCamera.name = "Shadow Camera / Preview"
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    renderer.shadowMap.enabled = true
+
+
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.maxPolarAngle = std.f64.PI / 2
+    camera.position.set(60, 60, 0)
+    controls.target = three.Vector3.new(-100, 10, 0)
+    controls.update()
+
+    let ambientLight = three.AmbientLight.new(0xffffff, 1.5)
+    scene.add(ambientLight)
+
+    let additionalDirectionalLight = three.DirectionalLight.new(0x000020, 1.5)
+    additionalDirectionalLight.position.set(-1, -1, -1).normalize().multiplyScalar(-200)
+    scene.add(additionalDirectionalLight)
+
+    let csmDirectionalLight = three.DirectionalLight.new(0xffffff, 3.0)
+
+    csmDirectionalLight.castShadow = true
+    csmDirectionalLight.shadow.mapSize.width = 2048
+    csmDirectionalLight.shadow.mapSize.height = 2048
+    csmDirectionalLight.shadow.camera.near = 1
+    csmDirectionalLight.shadow.camera.far = 2000
+    csmDirectionalLight.shadow.camera.top = 1000
+    csmDirectionalLight.shadow.camera.bottom = -1000
+    csmDirectionalLight.shadow.camera.left = -1000
+    csmDirectionalLight.shadow.camera.right = 1000
+
+    let csm = three.CSMShadowNode.new(csmDirectionalLight, .{ cascades: 4, maxFar: 1000, mode: "practical" })
+
+    csmDirectionalLight.position.set(-1, -1, -1).normalize().multiplyScalar(-200)
+
+    csmDirectionalLight.shadow.shadowNode = csm
+
+    scene.add(csmDirectionalLight)
+
+    let csmHelper = three.CSMHelper.new(csm)
+    csmHelper.visible = false
+    scene.add(csmHelper)
+
+    let floorMaterial = three.MeshPhongMaterial.new(.{ color: 0x252a34 })
+
+    let floor = three.Mesh.new(three.PlaneGeometry.new(10000, 10000, 8, 8), floorMaterial)
+    floor.rotation.x = -std.f64.PI / 2
+    floor.castShadow = true
+    floor.receiveShadow = true
+    scene.add(floor)
+
+    let material1 = three.MeshPhongMaterial.new(.{ color: 0x08d9d6 })
+
+    let material2 = three.MeshPhongMaterial.new(.{ color: 0xff2e63 })
+
+    let geometry = three.BoxGeometry.new(10, 10, 10)
+
+    for i: u64 in 0..40 {
+
+        let cube1 = three.Mesh.new(geometry, if i % 2 == 0 { material1 } else { material2 })
+        cube1.castShadow = true
+        cube1.receiveShadow = true
+        scene.add(cube1)
+        cube1.position.set(-i.to_f64() * 25, 20, 30)
+        cube1.scale.y = three.MathUtils.randFloat(0, 1) * 2 + 6
+
+        let cube2 = three.Mesh.new(geometry, if i % 2 == 0 { material2 } else { material1 })
+        cube2.castShadow = true
+        cube2.receiveShadow = true
+        scene.add(cube2)
+        cube2.position.set(-i.to_f64() * 25, 20, -30)
+        cube2.scale.y = three.MathUtils.randFloat(0, 1) * 2 + 6
+
+    }
+    App { camera, scene, renderer, controls, orthoCamera, csm, csmHelper }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    let size = app.controls.target.distanceTo(app.camera.position)
+    let aspect = app.camera.aspect
+    app.orthoCamera.left = size * aspect / -2
+    app.orthoCamera.right = size * aspect / 2
+    app.orthoCamera.top = size / 2
+    app.orthoCamera.bottom = size / -2
+    app.orthoCamera.position.copy(app.camera.position)
+    app.orthoCamera.rotation.copy(app.camera.rotation)
+    app.orthoCamera.updateProjectionMatrix()
+    app.csm.updateFrustums()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.camera.updateMatrixWorld()
+    app.controls.update()
+    app.csmHelper.update()
+    app.renderer.render(app.scene, app.camera)
+}
