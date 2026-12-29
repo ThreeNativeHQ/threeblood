@@ -6,15 +6,6 @@ pub fn root() {}
 // Wardens with WASD/arrows, Space to swing and R to restart. The lookups, clips and picking
 // all go through the public handles of threeblood.blood.
 
-// Spare words of std.web for the Warden that the GLTFLoader delivers: a cell holding the
-// loaded GLTF and the state of the load (see tools/runtime/state.blood, words 44 to 63).
-const WARDEN_CELL: u64 = 44
-const WARDEN_STATE: u64 = 45
-const LOADING: u64 = 0
-const LOADED: u64 = 1
-const FAILED: u64 = 2
-const TAKEN: u64 = 3
-
 const SKY: u32 = 0x8f9cc4
 const FOG_COLOR: u32 = 0xc9b49b
 const FOG_NEAR: f64 = 30.0
@@ -62,6 +53,7 @@ pub struct App {
     game: Game
     raycaster: three.Raycaster
     asset: three.GLTF
+    warden: three.GLTFRequest
     ready: bool
     // Fighters: index 0 is the hero, 1 to 8 are the enemies.
     holders: Vec<three.Object3D>
@@ -90,21 +82,6 @@ pub struct App {
     shownStatus: i32
     shownKills: u32
     shownHurt: bool
-}
-
-fn wardenLoaded(gltf: three.GLTF) {
-    let at = std.web.spareWord(WARDEN_CELL)
-    if at == 0 {
-        at = std.web.cells<three.GLTF>(1)
-        std.web.setSpareWord(WARDEN_CELL, at)
-    }
-    std.web.store<three.GLTF>(at, gltf.clone())
-    std.web.setSpareWord(WARDEN_STATE, LOADED)
-}
-
-fn wardenFailed(message: str) {
-    let _ = message
-    std.web.setSpareWord(WARDEN_STATE, FAILED)
 }
 
 priv fn quad(parent: three.Object3D, geometry: three.BufferGeometry, material: three.Material,
@@ -188,7 +165,7 @@ pub fn start(width: f64, height: f64) -> App {
     renderer.shadowMap.enabled = true
 
     let loader = three.GLTFLoader.new()
-    let _ = loader.load("warden.glb", .Some(wardenLoaded), .None, .Some(wardenFailed))
+    let warden = loader.loadAsync("warden.glb")
 
     let enemyGroup = three.Group.new()
     scene.add(enemyGroup)
@@ -196,7 +173,7 @@ pub fn start(width: f64, height: f64) -> App {
     placeCamera(game.yaw, game.hero.position.x, game.hero.position.z, camera)
     App {
         scene, camera, renderer, timer: three.Timer.new(), game, raycaster: three.Raycaster.new(),
-        asset: three.GLTF {}, ready: false,
+        asset: three.GLTF {}, warden, ready: false,
         holders: Vec.new(), mixers: Vec.new(), idles: Vec.new(), runs: Vec.new(), attacks: Vec.new(),
         clips: [-1, -1, -1, -1, -1, -1, -1, -1, -1], enemyGroup,
         banner, bannerMats: [playMat, winMat, loseMat], heroFill, heroMat, pips, pipOn, pipOff,
@@ -447,11 +424,7 @@ priv fn poseHeroAndEnemies(mut app: App) {
 
 pub fn animate(mut app: App, time: f64) {
     readKeys(mut app)
-    if !app.ready && std.web.spareWord(WARDEN_STATE) == LOADED {
-        let at = std.web.spareWord(WARDEN_CELL)
-        let asset = std.web.load<three.GLTF>(at)
-        std.web.store<three.GLTF>(at, three.GLTF {})
-        std.web.setSpareWord(WARDEN_STATE, TAKEN)
+    if app.warden.take() is .Some(asset) {
         app.asset = asset
         spawnFighters(mut app, app.asset.clone())
     }
