@@ -107,9 +107,10 @@ pub fn Object3D.setOverrideMaterial(scene: Object3D, overrideMaterial: Option<Ma
 }
 
 // ---------- mesh ----------
-pub fn Mesh.new(geometry: BufferGeometry = BufferGeometry {}, material: Option<Material> = .None) -> Object3D {
+pub fn Mesh.new<M: IntoMaterial>(geometry: BufferGeometry = BufferGeometry {}, material: Option<M> = .None) -> Object3D {
     let actual = if geometry.ptr == 0 { BufferGeometry.new() } else { geometry }
-    openMesh(MESH, actual, material ?? MeshBasicMaterial.new())
+    let chosen: Material = if material is .Some(value) { value.toMaterial() } else { MeshBasicMaterial.new() }
+    openMesh(MESH, actual, chosen)
 }
 priv fn openMesh(kind: u32, geometry: BufferGeometry, material: Material) -> Object3D {
     let mesh = openNode(kind)
@@ -120,10 +121,11 @@ priv fn openMesh(kind: u32, geometry: BufferGeometry, material: Material) -> Obj
 }
 priv fn copyMesh(o: Object3D, source: Object3D) {
     o.setGeometry(source.geometry())
-    o.setMaterial(source.material())
+    let mat = source.material()
+    o.setMaterial(if mat.isMaterialList() { mat.duplicate() } else { mat })
     o.setCount(source.count())
     if hasExtra(source) || hasExtra(o) {
-        o.setMorphTargetInfluences(source.morphTargetInfluences())
+        o.setMorphTargetInfluences(influencesOf(source))
         o.setMorphTargetDictionary(source.morphTargetDictionary())
     }
 }
@@ -143,10 +145,31 @@ pub fn Object3D.material(mesh: Object3D) -> Material {
     if hasState(mesh, HELPER) && hkind(mesh) == HK_HEMISPHERE { return childAt(mesh, 0).material() }
     std.web.load<Material>(meshCell(mesh, MATERIAL, 8))
 }
-pub fn Object3D.setMaterial(mesh: Object3D, material: Material) { std.web.store<Material>(meshCell(mesh, MATERIAL, 8), material) }
+pub fn Object3D.setMaterial<M: IntoMaterial>(mesh: Object3D, material: M) { std.web.store<Material>(meshCell(mesh, MATERIAL, 8), material.toMaterial()) }
 pub fn Object3D.count(mesh: Object3D) -> u32 { get32(cell(mesh, COUNT, 4)) }
 pub fn Object3D.setCount(mesh: Object3D, count: u32) { put32(cell(mesh, COUNT, 4), count) }
-pub fn Object3D.morphTargetInfluences(mesh: Object3D) -> Option<Vec<f64>> { if hasExtra(mesh) { extra(mesh).edit { e => e.morphTargetInfluences.clone() } } else { .None } }
+priv fn influencesOf(mesh: Object3D) -> Option<Vec<f64>> { if hasExtra(mesh) { extra(mesh).edit { e => e.morphTargetInfluences.clone() } } else { .None } }
+// The live weights of the morph targets: mesh.morphTargetInfluences[0] = 1 changes the mesh.
+@derive(Copy, Eq) pub struct MorphTargetInfluences { priv mesh: Object3D, priv next: u64 = 0 }
+pub fn Object3D.morphTargetInfluences(mesh: Object3D) -> Option<MorphTargetInfluences> {
+    if isMorphed(mesh) { .Some(MorphTargetInfluences { mesh }) } else { .None }
+}
+pub fn MorphTargetInfluences.length(list: MorphTargetInfluences) -> u64 { extra(list.mesh).edit { e => if e.morphTargetInfluences is .Some(values) { values.len() } else { 0 } } }
+pub fn MorphTargetInfluences.at(list: MorphTargetInfluences, index: u64) -> f64 { present(influencesOf(list.mesh))[index] }
+pub fn MorphTargetInfluences.setAt(list: MorphTargetInfluences, index: u64, value: f64) {
+    extra(list.mesh).edit { e =>
+        let values = std.mem.replace(mut e.morphTargetInfluences, .None) ?? return
+        values[index] = value
+        e.morphTargetInfluences = .Some(move values)
+    }
+}
+impl std.Iter<f64> for MorphTargetInfluences {
+    fn next(mut s: Self) -> Option<f64> {
+        if s.next >= s.length() { return .None }
+        s.next += 1
+        .Some(s.at(s.next-1))
+    }
+}
 pub fn Object3D.setMorphTargetInfluences(mesh: Object3D, morphTargetInfluences: Option<Vec<f64>>) { extra(mesh).edit { e => e.morphTargetInfluences = morphTargetInfluences.clone() } }
 pub fn Object3D.morphTargetDictionary(mesh: Object3D) -> Option<Map<str, u32>> { if hasExtra(mesh) { extra(mesh).edit { e => e.morphTargetDictionary.clone() } } else { .None } }
 pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: Option<Map<str, u32>>) { extra(mesh).edit { e => e.morphTargetDictionary = morphTargetDictionary.clone() } }
@@ -158,8 +181,8 @@ pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: 
 // Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
 priv const INSTANCE_WORDS: u64 = 25
 
-pub fn InstancedMesh.new(geometry: BufferGeometry, material: Material, count: u32) -> Object3D {
-    let mesh = openMesh(MESH | INSTANCED, geometry, material)
+pub fn InstancedMesh.new<M: IntoMaterial>(geometry: BufferGeometry, material: M, count: u32) -> Object3D {
+    let mesh = openMesh(MESH | INSTANCED, geometry, material.toMaterial())
     openInstances(mesh, count.to_u64())
     mesh.setCount(count)
     mesh
@@ -303,7 +326,7 @@ pub fn Object3D.getColorAt(mesh: Object3D, index: u32, mut color: Color) -> view
     color
 }
 pub fn Object3D.setMorphAt(mesh: Object3D, index: u32, object: Object3D) -> Object3D {
-    let influences = present(object.morphTargetInfluences())
+    let influences = present(influencesOf(object))
     let at = partOf(mesh, INSTANCED)
     let length = influences.len()+1
     if get64(at+104) == 0 {

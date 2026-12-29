@@ -1,0 +1,225 @@
+// The value cases of test/probes.mjs in Blood. Every case is built the same way on the r188 side.
+namespace probes_test
+pub fn root() {}
+
+struct Trace { list: Vec<f64> = [] }
+priv fn number(mut t: Trace, value: f64) { t.list.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.list.push(if value { 1.0 } else { 0.0 }) }
+priv fn text(mut t: Trace, value: str) {
+    t.list.push(value.len.to_f64())
+    for i: u64 in 0..value.len { t.list.push(value.byte(i).to_f64()) }
+}
+priv fn vector(mut t: Trace, v: three.Vector3) { number(mut t, v.x); number(mut t, v.y); number(mut t, v.z) }
+priv fn written(mut t: Trace, mut out: [f64]) -> u64 {
+    assert t.list.len() <= out.len
+    for i: u64 in 0..t.list.len() { out[i] = t.list[i] }
+    t.list.len()
+}
+priv fn array(mut t: Trace, a: three.TypedArray) {
+    number(mut t, a.len.to_f64())
+    for i: u64 in 0..a.len { number(mut t, a.get(i.to_f64())) }
+}
+
+priv fn readGeometry(mut t: Trace, g: three.BufferGeometry) {
+    text(mut t, g.type)
+    for name in ["position".clone(), "normal".clone(), "uv".clone()] {
+        let attr: three.BufferAttribute = three.present(g.getAttribute(name))
+        text(mut t, name)
+        text(mut t, three.TypedArray.typeName(attr.array))
+        number(mut t, attr.itemSize)
+        number(mut t, attr.count)
+        flag(mut t, attr.normalized)
+        number(mut t, attr.array.len().to_f64())
+        let values = attr.array
+        for i: u64 in 0..values.len() { number(mut t, three.TypedArray.get(values, i.to_f64())) }
+    }
+    if g.getIndex() is .Some(index) {
+        flag(mut t, true)
+        text(mut t, three.TypedArray.typeName(index.array))
+        number(mut t, index.itemSize)
+        number(mut t, index.count)
+        let values = index.array
+        for i: u64 in 0..values.len() { number(mut t, three.TypedArray.get(values, i.to_f64())) }
+    } else { flag(mut t, false) }
+}
+
+priv fn readHelper(mut t: Trace, probes: three.Object3D, helper: three.Object3D) {
+    text(mut t, helper.type)
+    flag(mut t, helper.probes == probes)
+    number(mut t, helper.count.to_f64())
+    readGeometry(mut t, helper.geometry)
+    let material = helper.material
+    text(mut t, material.type)
+    flag(mut t, material.isNodeMaterial)
+    flag(mut t, material.colorNode is .Some(_))
+    flag(mut t, material.depthTest)
+    flag(mut t, material.depthWrite)
+    number(mut t, material.blending.to_f64())
+    number(mut t, material.side.to_f64())
+    flag(mut t, material.transparent)
+    number(mut t, material.opacity)
+    flag(mut t, material.visible)
+    let matrices = helper.instanceMatrix
+    number(mut t, matrices.count.to_f64())
+    number(mut t, matrices.itemSize.to_f64())
+    let rows = matrices.array
+    number(mut t, rows.length().to_f64())
+    for i: u64 in 0..rows.length() { number(mut t, rows.at(i)) }
+    let uvw: three.BufferAttribute = three.present(helper.geometry.getAttribute("instanceUVW"))
+    flag(mut t, three.BufferAttribute.isInstancedBufferAttribute(uvw))
+    number(mut t, uvw.itemSize)
+    number(mut t, uvw.count)
+    number(mut t, uvw.meshPerAttribute)
+    let values = uvw.array()
+    number(mut t, values.len().to_f64())
+    for i: u64 in 0..values.len() { number(mut t, three.TypedArray.get(values, i.to_f64())) }
+}
+
+@export("helper")
+pub fn helper(mut out: [f64]) -> u64 {
+    let t = Trace {}
+    let g = three.LightProbeGrid.new(4.0, 3.0, 2.0, 2.0, 2.0, 2.0)
+    g.position.set(0.5, -1.0, 2.0)
+    g.updateBoundingBox()
+    let h = three.LightProbeGridHelper.new(g, 0.2)
+    readHelper(mut t, g, h)
+    g.position.set(-1.0, 0.5, 0.25)
+    g.resolution.x = 3.0
+    g.resolution.z = 1.0
+    h.update()
+    readHelper(mut t, g, h)
+    let g2 = three.LightProbeGrid.new(2.0, 2.0, 2.0, 2.0, 1.0, 2.0)
+    g2.position.set(1.0, 2.0, 3.0)
+    g2.updateBoundingBox()
+    h.probes = g2
+    flag(mut t, h.probes == g2)
+    readHelper(mut t, g2, h)
+    h.update()
+    readHelper(mut t, g2, h)
+    let plain = three.LightProbeGridHelper.new(g)
+    number(mut t, plain.count.to_f64())
+    readGeometry(mut t, plain.geometry)
+    h.dispose()
+    plain.dispose()
+    written(mut t, mut out)
+}
+
+priv fn readTexture(mut t: Trace, tex: three.Texture) {
+    flag(mut t, tex.isTexture)
+    flag(mut t, three.Data3DTexture.isData3DTexture(tex))
+    number(mut t, tex.width.to_f64())
+    number(mut t, tex.height.to_f64())
+    number(mut t, tex.depth.to_f64())
+    number(mut t, tex.format.to_f64())
+    number(mut t, tex.type.to_f64())
+    number(mut t, tex.minFilter.to_f64())
+    number(mut t, tex.magFilter.to_f64())
+    number(mut t, tex.wrapS.to_f64())
+    number(mut t, tex.wrapT.to_f64())
+    number(mut t, tex.wrapR.to_f64())
+    number(mut t, tex.unpackAlignment.to_f64())
+    flag(mut t, tex.generateMipmaps)
+    flag(mut t, tex.flipY)
+    text(mut t, tex.colorSpace)
+}
+
+priv fn readBaker(mut t: Trace, g: three.Object3D, b: three.LightProbeGridVoxelBaker) {
+    flag(mut t, b.grid == g)
+    number(mut t, b.voxelSize)
+    number(mut t, b.rays)
+    number(mut t, b.bounces)
+    number(mut t, b.layersPerFrame)
+    let seeds = b.seeds
+    match seeds {
+        .None => flag(mut t, true)
+        .Some(list) => {
+            flag(mut t, false)
+            number(mut t, list.len().to_f64())
+            for s in list { number(mut t, s.len().to_f64()); for x in s { number(mut t, x) } }
+        }
+    }
+    let bytes = b.voxels
+    number(mut t, bytes.length.to_f64())
+    let tex = b.voxelTexture
+    readTexture(mut t, tex)
+    text(mut t, b.state)
+    let st = b.stats
+    number(mut t, st.voxels)
+    number(mut t, st.probes)
+    number(mut t, st.validProbes)
+    number(mut t, st.triangles)
+    number(mut t, b.progress)
+    let box = three.present(g.boundingBox)
+    vector(mut t, box.min)
+    vector(mut t, box.max)
+}
+
+@export("baker")
+pub fn baker(mut out: [f64]) -> u64 {
+    let t = Trace {}
+    let g = three.LightProbeGrid.new(1.0, 0.5, 0.25, 1.0, 1.0, 1.0)
+    g.position.set(2.0, -1.0, 0.5)
+    let a = three.LightProbeGridVoxelBaker.new(g)
+    readBaker(mut t, g, a)
+    number(mut t, a.voxels[0].to_f64())
+    number(mut t, a.voxels[1].to_f64())
+    a.voxels[0] = 12.0
+    a.voxels[5] = 255.0
+    number(mut t, a.voxels[0].to_f64())
+    number(mut t, a.voxels[5].to_f64())
+    number(mut t, a.voxels[7].to_f64())
+    a.voxels.fill(7.0)
+    number(mut t, a.voxels[0].to_f64())
+    number(mut t, a.voxels[3].to_f64())
+    g.position.set(-2.0, 3.0, 1.0)
+    g.width = 2.0
+    a.updateBounds()
+    let box = three.present(g.boundingBox)
+    vector(mut t, box.min)
+    vector(mut t, box.max)
+    a.bounces = 3.0
+    a.layersPerFrame = 4.0
+    number(mut t, a.bounces)
+    number(mut t, a.layersPerFrame)
+    number(mut t, a.progress)
+    a.dispose()
+    a.dispose()
+    readBaker(mut t, g, a)
+    a.dispose()
+
+    let seeds: Vec<Vec<f64>> = [[0.0, 0.0, 0.0], [0.5, 0.25, -0.5]]
+    let options = three.LightProbeGridVoxelBakerOptions {
+        voxelSize: .Some(0.5), rays: .Some(48.0), bounces: .Some(1.0), layersPerFrame: .Some(2.0), seeds: .Some(seeds)
+    }
+    let g2 = three.LightProbeGrid.new(4.0, 2.0, 2.0, 2.0, 1.0, 2.0)
+    let b = three.LightProbeGridVoxelBaker.new(g2, options)
+    readBaker(mut t, g2, b)
+    number(mut t, b.voxels[0].to_f64())
+    let vb = b.voxels
+    number(mut t, vb[vb.length-1u64].to_f64())
+    b.seeds = .None
+    flag(mut t, b.seeds == null)
+    let secondSeeds: Vec<Vec<f64>> = [[1.0, 2.0, 3.0]]
+    b.seeds = .Some(secondSeeds)
+    let seeds = b.seeds
+    match seeds {
+        .Some(list) => { number(mut t, list.len().to_f64()); for x in list[0] { number(mut t, x) } }
+        .None => flag(mut t, false)
+    }
+    b.voxelizeBoxes([three.VoxelBox { x: 0.0, y: 0.0, z: 0.0, w: 0.1, h: 3.0, d: 3.0, color: three.Color.new(0x4060ff) }])
+    readBaker(mut t, g2, b)
+    for i: u64 in 0..vb.length { number(mut t, vb.at(i).to_f64()) }
+    b.seeds = .None
+    b.updateProbeValidity()
+    readBaker(mut t, g2, b)
+    let scene = three.Scene.new()
+    let box = three.Mesh.new(three.BoxGeometry.new(1.4, 1.2, 0.9), three.MeshStandardMaterial.new(.{ color: 0xff6040, metalness: 0.3 }))
+    box.position.set(0.3, 0.2, 0.0)
+    scene.add(box)
+    b.voxelizeScene(scene)
+    readBaker(mut t, g2, b)
+    for i: u64 in 0..vb.length { number(mut t, vb.at(i).to_f64()) }
+    b.dispose()
+    readBaker(mut t, g2, b)
+    written(mut t, mut out)
+}

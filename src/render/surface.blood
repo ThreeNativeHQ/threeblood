@@ -86,6 +86,8 @@ priv fn surfaceColor(n: ShaderNodes, look: Look, key: u64, sky: SkyInput) -> tsl
         if model == L_SHADOW && look.flags & LOOK_UNLIT == 0 {
             diffuse.assign(alphaOf(diffuse, diffuse.w().mul(oneMinus(shadowMask(normal, look.own(N_RECEIVED_SHADOW_POSITION, tsl.positionWorld).toVec3(), ((key >> V_CASCADES) & 7).to_u32(), look.overrides())))))
         }
+        let probes = look.override(tsl.standIn(GRID_PLACE))
+        if probes != tsl.NONE && model != L_BASIC { baked = if baked == tsl.NONE { probes } else { baked.add(probes) } }
         let lit = Lit { model, color: diffuse.xyz(), normal, smooth: scene.normalViewGeometry(), occlusion, baked, place: look.own(N_RECEIVED_SHADOW_POSITION, tsl.NONE), backdrop: look.node(N_BACKDROP), backdropAlpha: look.node(N_BACKDROP_ALPHA), sky
             received: look.node(N_RECEIVED_SHADOW), lights: look.node(N_LIGHTS), hooks: look.hooks(), filters: shadowNodesOf(look.overrides(), SHADOW_FILTERS), biases: shadowNodesOf(look.overrides(), SHADOW_BIASES)
             shadow: look.node(N_CONTEXT_SHADOW), shadowPlace: look.node(N_CONTEXT_PLACE), indirectDiffuse: look.node(N_CONTEXT_DIFFUSE), indirectSpecular: look.node(N_CONTEXT_SPECULAR) }
@@ -332,13 +334,14 @@ priv fn surfacePosition(look: Look, shadow: bool) -> tsl.Node {
 }
 priv fn surfaceShader(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, look: Look, layout: Vec<tsl.AttributeType>, sky: SkyInput) -> tsl.Shader {
     let rows = tsl.ROWS
-    if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
+    if key & (V_INSTANCED | V_BATCHED) != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
     if key & V_MORPHED != 0 { rows |= tsl.MORPHED }
     let attributes = layout.clone()
     let stride = 0u32
     if key & V_POOLED != 0 {
         rows |= tsl.PULLED
+        if key & V_MESHLET == V_MESHLET { rows |= tsl.MESHLET }
         attributes = [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3")]
         attributes[1].offset = 3
         stride = 6
