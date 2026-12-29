@@ -63,7 +63,7 @@ graph LR
 | 3 | [018 Materials](docs/PRDs/done/PRD-018-materials.md) | 003, 015 | leanpi | `src/materials/`, `src/nodes/lighting/` |
 | 3 | [020 Targets and post effects](docs/PRDs/done/PRD-020-post.md) | 003, 021 | leanpi | `src/post/` |
 | 3 | [023 Lines, points, helpers](docs/PRDs/done/PRD-023-helpers.md) | done | leanpi | `src/helpers/`, `src/objects/` |
-| 4 | [010 Speed gate](docs/PRDs/PRD-010-stress-gate.md) | 019 | opus | `examples/stress/` |
+| 4 | [010 Speed gate](docs/PRDs/done/PRD-010-stress-gate.md) | 019 | opus | `examples/stress/` |
 | 4 | [022 Environment](docs/PRDs/done/PRD-022-environment.md) | done | leanpi | `src/environment/` |
 | 4 | [004 glTF and arena](docs/PRDs/done/PRD-004-content.md) | 003, 014 to 019 | leanpi | `src/loaders/gltf.blood`, `examples/arena/` |
 | 5 | [006 Add-ons, audio, release](docs/PRDs/done/PRD-006-parity.md) | all above | leanpi | `src/addons/`, `src/audio/` |
@@ -78,7 +78,7 @@ Each PRD has the full list of files that its lane owns. On 2026-12-28 a script f
 | Frame boundary | One host call for each frame, zero Wasm imports, zero memory growth after warm-up | 012, 003 |
 | Pictures | Same as r188 on the same adapter, browser and Linux, within the limit of each PRD | all |
 | Draw cost | 10,000 separate meshes at least 2× r188 CPU p50 | 003 |
-| GPU cost | Stress scene at most 1.5 ms p50, now 3.16 ms | 019, 010 |
+| GPU cost | Stress scene at most 1.5 ms p50, 0.98 ms on 2026-12-29 | 019, 010 |
 | API | `node tools/api-status.mjs --prd <id>` exits 0 | all |
 
 ## API rules

@@ -1,12 +1,12 @@
 # PRD-010 — Run the threerust stress scene in ThreeBlood
 
-**Status:** IN PROGRESS
-**Blocker:** João paused the 2-hour benchmark round on 2026-12-28 (Phase 4). Phase 5 can run. Results: [findings](../performance/README.md).
+**Status:** DONE
+**Result:** the [final tables](#results-2026-12-29). Details: [findings](../../performance/README.md).
 **Priority:** P1 — João wants the same workload measured on every engine, and v1 needs its speed gate.
 **Complexity:** 8 (HIGH)
 **Owner:** João
 **Depends on:** PRD-001, PRD-019
-**Lane:** opus, for Phase 5 only. Follow the [lane rules](../../ROADMAP-v1.md#lane-rules).
+**Lane:** opus, for Phase 5 only. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
 
 ## Context
 
@@ -63,10 +63,10 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 - [x] AC-3 [local] Cascade cameras and matrices at t = 10 s match r188. — proof: `node test/shadow.mjs` — Evidence: 2026-12-27: exit 0, the golden capture and 20 more orbit times matched r188 `CSMFrustum`, 196 frame values each, rerun on the merged branch.
 - [x] AC-4 [local] The Blood images match r188 on at least 99% of pixels within 8 levels: `crowd-t00`, `crowd-t10`, `crowd-t25`, `close-t10`, `close-t25`. — proof: `node test/stress.mjs` — Evidence: 2026-12-28: exit 0, all five images 100.00%, and 81.39% without the crowd.
 - [x] AC-8 [local] The unchanged app draws the same images natively, at least 99% of pixels. — proof: `python3 tools/stress-gate.py same threeblood-native` and `node test/native.mjs` — Evidence: 2026-12-28: 100.00% on `crowd-t10`, `close-t10` and `close-t25`, with one and with two threads. `crowd-t00` and `crowd-t25` were not compared natively.
-- [ ] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: paused. One valid row each for threenative-native, threeblood-native and godot.
-- [ ] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: open. The [findings](../performance/README.md) have partial tables. The pre-cache official run spent 3.16 ms on the GPU.
+- [x] AC-5 [local] Three valid rows exist for each of `threeblood-native`, `threeblood` (browser), `r188`, `threenative-native`, `threenative-web` and threerust, each with `"void": null`. — proof: `python3 tools/stress-gate.py measure <arm> --run <n>` — Evidence: 2026-12-29, João asked for the round. Three valid rows for each of the 14 arms, all from one quiet session (highest other load 3.1). The rows of 2026-12-28 for godot and threenative-native had more load and were measured again.
+- [x] AC-6 [local] This PRD has one table for each platform with every arm, and names the largest ThreeBlood cost. — proof: the table — Evidence: the [results](#results-2026-12-29). The largest ThreeBlood cost is the GPU: 0.98 ms native and 1.01 ms in the browser. CPU: 0.77 and 0.95 ms with one thread.
 - [x] AC-9 [local] The stress scene uses only public r188 names, in the browser and natively, with the pictures at 99% or better. — proof: `node test/stress.mjs && node test/native.mjs` — Evidence: the scene has no name outside r188 (`gltf.scene.getObjectByName("Ground").geometry`). 7 browser pictures at 99.99% or better, 10 native pictures with one and two threads at 100.00%.
-- [x] AC-10 [local] The native GPU time is at most 1.5 ms at p50 with the same pictures. — proof: `python3 tools/stress-gate.py measure threeblood-native --run quick` on a quiet machine — Evidence: 2026-12-28, `8209883`, [valid quick run](../performance/rows/threeblood-native-quick.json) at load 1.7 average, 2.1 peak. GPU p50/p95 0.959/0.989 ms, CPU p50 1.484 ms, 629.05 FPS. Native images 100%, browser ≥99.99%. The existing static shadow cache sufficed. [Three alternating pairs](../performance/README.md#public-api-speed-check-2026-12-28) showed a native CPU slowdown from 1.182 to 1.444 ms across median p50s. The browser passed 2× at 10,000 moving nodes but failed the separate stress CPU check.
+- [x] AC-10 [local] The native GPU time is at most 1.5 ms at p50 with the same pictures. — proof: `python3 tools/stress-gate.py measure threeblood-native --run quick` on a quiet machine — Evidence: 2026-12-28, `8209883`, [valid quick run](../../performance/rows/threeblood-native-quick.json) at load 1.7 average, 2.1 peak. GPU p50/p95 0.959/0.989 ms, CPU p50 1.484 ms, 629.05 FPS. Native images 100%, browser ≥99.99%. The existing static shadow cache sufficed. [Three alternating pairs](../../performance/README.md#public-api-speed-check-2026-12-28) showed a native CPU slowdown from 1.182 to 1.444 ms across median p50s. The browser passed 2× at 10,000 moving nodes but failed the separate stress CPU check.
 - [x] AC-7 [local] The existing checks still pass. — proof: `for t in math scene assets playback cube render game arena; do node test/$t.mjs; done` — Evidence: 2026-12-28: all passed on the final code. `test/stress.mjs` failed once in five runs with an uncaught error that was not captured, and passed the other four.
 
 ## Integration Ledger
@@ -104,10 +104,10 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 
 #### Phase 4: Measure
 
-**Status:** PAUSED
+**Status:** DONE
 **Files:** `docs/performance/rows/`, this PRD
 
-- [ ] The comparison table is complete — covers AC-5, AC-6.
+- [x] The comparison table is complete — covers AC-5, AC-6.
 
 #### Phase 5: Speed gate on the public API
 
@@ -117,6 +117,39 @@ Blood writes vectors in its own memory and sends their addresses. The host uploa
 
 - [x] The stress scene meets the GPU limit on the public API with the same pictures — covers AC-9, AC-10.
 
-## Blocked on
+## Results, 2026-12-29
 
-- AC-5 and AC-6: the 2-hour benchmark round — unblocked by João, who asked on 2026-12-28 to keep it paused.
+| Row data | 42 runs, 3 for each engine, all with `"void": null`, 2026-12-29 01:29 to 03:12, highest other load 3.1 |
+|---|---|
+| Machine | RTX 2080, Ryzen 9 5900X, 1280×720, 4× MSAA, 60 s warm-up, 15 s sample |
+| Builds | ThreeBlood `73d0108`, ThreeNative `8ad75395f6`, threerust and the Godot project `ea951bc` |
+
+**Native Linux, Vulkan**
+
+| Engine | Runs | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms |
+|---|---:|---:|---:|---:|---:|
+| ThreeBlood, two threads | 3 | 951.1 (940.3 to 954.1) | 1.27 | 0.62 | 0.98 |
+| ThreeBlood, one thread | 3 | 949.5 (942.6 to 949.6) | 1.27 | 0.77 | 0.98 |
+| ThreeNative desktop, no shadow cache | 3 | 507.1 (502.4 to 513.6) | 3.41 | 0.33 | 0.89 |
+| ThreeNative desktop, multithread | 3 | 499.3 (492.3 to 507.4) | 3.40 | 0.33 | 0.91 |
+| Godot 4.7.1, separate render thread | 3 | 435.8 (433.1 to 488.9) | 2.85 | 0.81 | 1.71 |
+| ThreeNative desktop, one thread and one helper | 3 | 377.4 (371.6 to 385.2) | 3.98 | 0.46 | 0.91 |
+| threerust, one thread | 3 | 374.5 (369.1 to 376.6) | 2.95 | 2.54 | 2.54 |
+| Godot 4.7.1, default | 3 | 342.8 (337.7 to 346.4) | 3.07 | 2.39 | 1.70 |
+
+**Chromium 159, WebGPU**
+
+| Engine | Runs | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms |
+|---|---:|---:|---:|---:|---:|
+| ThreeBlood, one thread | 3 | 873.5 (838.9 to 878.0) | 1.47 | 0.95 | 1.01 |
+| ThreeBlood, two threads | 3 | 867.0 (865.5 to 868.7) | 2.56 | 0.34 | 1.01 |
+| ThreeNative web, one thread | 3 | 492.6 (483.5 to 497.1) | 4.00 | 1.50 | 0.92 |
+| ThreeNative web, no shadow cache | 3 | 470.7 (436.7 to 477.2) | 4.00 | 1.68 | 0.92 |
+| ThreeNative web, multithread | 3 | 424.4 (423.4 to 435.1) | 4.22 | 1.77 | 0.91 |
+| Three.js r188 | 3 | 38.5 (38.1 to 39.4) | 32.59 | 25.32 | 2.96 |
+
+Values are medians of the three runs. Browser CPU time counts the page thread only, so compare CPU times inside one table.
+
+ThreeBlood draws the r188 picture on 100% of pixels in all four arms. ThreeNative reaches 98.6% to 99.4%, because its own shadow edges differ. Godot reaches 83.8% with other lighting. Compare those two with that in mind.
+
+The second thread takes work off the page thread (0.95 to 0.34 ms) but gives no more frames, because the GPU sets the frame time.

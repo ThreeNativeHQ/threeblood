@@ -12,7 +12,7 @@
 | [006](done/PRD-006-parity.md) | Done · Add-ons, audio and the v1 release check | all of v1 |
 | [007](PRD-007-native.md) | After v1 · Windows, macOS, Android, iOS | 006 |
 | [008](done/PRD-008-arena-gpu.md) | Done · vertex skinning experiment | — |
-| [010](PRD-010-stress-gate.md) | Stress scene speed gate · the 2-hour round is paused, see [findings](../performance/README.md) | 019 |
+| [010](done/PRD-010-stress-gate.md) | Done · Stress scene speed gate, see the [results](../performance/README.md) | 019 |
 | [011](done/PRD-011-inventory.md) | Done · API inventory and status chart | — |
 | [012](done/PRD-012-executor.md) | Done · one GPU executor for each host | 011 |
 | [013](done/PRD-013-math.md) | Done · Math and curves | 011 |
