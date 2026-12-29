@@ -10,7 +10,7 @@ import { browser } from './reference/browser.mjs'
 const NAMES = ['time, background, triplanar, textureLoad', 'objectPosition ... objectWorldMatrix', 'lightPosition ... lightShadowMatrix', 'range, sample, bayer16, bayerDither', 'matcapUV, varyingProperty, billboarding',
   'bufferAttribute ... setName', 'getNormalFromDepth, bentNormalView, load',
   'velocity, velocityViewZ', 'velocity of instances and bones', 'maxMipLevel, toneMapping, depthToViewZ, cube',
-  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer']
+  'contexts of a standard material', 'contexts of other materials', 'lightsNode and receivedShadowNode', 'morph targets', 'buffer', 'normalMap, bumpMap']
 const FRAMES = 4
 
 const root = mkdtempSync(join(tmpdir(), 'inputs-'))
@@ -282,6 +282,19 @@ async function compare([kind, FRAMES]) {
     () => T.cubeTextureBase(cube, T.normalWorld).xyz.mul(0.5).add(T.uniformCubeTexture(cube).xyz.mul(0.5))
   ]
   const contextual = (at, i) => {
+    if (kind === 15) {
+      const made = new THREE.MeshBasicNodeMaterial()
+      const tex = T.texture(maps[i % 3], T.uv())
+      made.colorNode = [
+        () => T.normalMap(tex),
+        () => T.normalMap(tex, T.vec2(0.4, 0.8)),
+        () => T.normalMap(tex.xyz.mul(0.8)),
+        () => T.bumpMap(tex),
+        () => T.bumpMap(tex, T.float(0.45)),
+        () => T.bumpMap(tex, T.float(1.5), T.normalViewGeometry)
+      ][i]().mul(0.5).add(0.5)
+      return made
+    }
     if (kind === 14) {
       const made = new THREE.MeshBasicNodeMaterial()
       made.colorNode = T.buffer(new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]), 'vec4', 2).element(i % 2).xyz.mul(T.uv().x)
