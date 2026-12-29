@@ -1,4 +1,8 @@
-import { readFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, cpSync } from 'node:fs'
+import { tmpdir } from "node:os"
+import { resolve } from "node:path"
+import { hook, ready } from "./reference/gpu.mjs"
+import { difference } from "./reference/capture.mjs"
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { browser } from './reference/browser.mjs'
@@ -134,3 +138,45 @@ await browser('node_modules/three',async page=>{
   console.log(`${cases.length} poses, ${cases.length*rays.length/2} rays: ${hits} hits, ${misses} misses, ${layered} rays with sorted multiple hits matched r188 (worst relative error ${worst.toExponential(1)})`)
 })
 assert.equal(pick(cases[0],data.subarray(0,100)).length,0)
+
+// Check that picking the animated model changes the rendered actor.
+await interaction()
+async function interaction(){
+  const cwd=mkdtempSync(tmpdir()+'/interaction-')
+  try {
+    cpSync('examples/arena',cwd+'/arena',{recursive:true})
+    cpSync('test/reference/interaction.blood',cwd+'/arena/main.blood')
+    execFileSync(resolve('tools/web/build'),['arena'],{cwd,stdio:'inherit'})
+    await browser(cwd+'/dist',async page=>{
+      await ready(page)
+      async function shot(name,time){
+        // The model and its pipelines arrive after the first frames. The empty scene draws the output quad at most.
+        await page.evaluate(async time=>{
+          const end=performance.now()+20000
+          for(let drawn=0;drawn<3;){
+            if(performance.now()>end)throw Error('The model did not draw')
+            const before=window.stats.draws
+            await window.tick(time)
+            drawn=window.stats.draws>before+1?drawn+1:0
+            await new Promise(done=>setTimeout(done,20))
+          }
+        },time)
+        assert.equal(await page.locator('p').textContent(),'')
+        const path=process.env.CAPTURE && resolve(process.env.CAPTURE,name+'.png')
+        return (await page.screenshot({path})).toString('base64')
+      }
+      const miss=await shot('miss',1000)
+      const hit=await shot('hit',2000)
+      const clear=await shot('cleared',3000)
+      const later=await shot('later',4000)
+      const delta=async(a,b)=>(await page.evaluate(difference,[a,b])).differing
+      assert.equal(await delta(miss,clear),0,'Highlight remained after miss')
+      assert(await delta(miss,later)>500,'Attack pose did not advance')
+      assert(await delta(miss,hit)>500,'Hit did not highlight the model')
+      console.log('Animated hit, miss, clear and pose change rendered')
+    },async page=>{
+      await page.setViewportSize({width:640,height:360})
+      await hook(page)
+    })
+  } finally {rmSync(cwd,{recursive:true,force:true})}
+}

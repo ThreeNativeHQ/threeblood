@@ -1,0 +1,50 @@
+// Render a single Warden with the public renderer. The frame time selects the shot: 1 s aims beside the model,
+// 2 s aims through it, 3 s aims beside it again and 4 s samples a later attack pose.
+namespace arena
+pub fn root() {}
+pub struct App {
+    scene: three.Object3D
+    camera: three.Object3D
+    renderer: three.WebGPURenderer
+    raycaster: three.Raycaster
+    warden: three.GLTFRequest
+    mixers: Vec<three.AnimationMixer> = []
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let scene = three.Scene.new()
+    scene.add(three.HemisphereLight.new(0xffffff, 0x444444, 3.0))
+    let camera = three.PerspectiveCamera.new(50.0, width / height, 0.1, 100.0)
+    camera.position.set(0.0, 1.2, 4.0)
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    let warden = three.GLTFLoader.new().loadAsync("warden.glb")
+    App { scene, camera, renderer, raycaster: three.Raycaster.new(), warden }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.warden.take() is .Some(asset) {
+        app.scene.add(asset.scene)
+        let mixer = three.AnimationMixer.new(asset.scene)
+        if three.AnimationClip.findByName(asset, "Attack") is .Some(clip) {
+            if mixer.clipAction(clip) is .Some(action) { let _ = action.play() }
+        }
+        app.mixers.push(mixer)
+    }
+    // The loader delivers the model during a render, so the empty scene is drawn until then.
+    if app.mixers.len() == 0 { app.renderer.render(app.scene, app.camera); return }
+    app.mixers[0].setTime(if time >= 4000.0 { 0.45 } else { 0.23 })
+    app.scene.updateMatrixWorld(true)
+    app.camera.updateMatrixWorld(true)
+    let x = if time >= 2000.0 && time < 3000.0 { 0.0 } else { 0.97 }
+    app.raycaster.setFromCamera(three.Vector2.new(x, 0.0), app.camera)
+    let hit = app.raycaster.intersectObject(app.scene, true).len() > 0
+    app.scene.traverse { o => if o.isMesh { o.material.emissive.setHex(if hit { 0x660000 } else { 0x000000 }) } }
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
