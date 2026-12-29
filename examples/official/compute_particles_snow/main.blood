@@ -1,0 +1,277 @@
+// r188 examples/webgpu_compute_particles_snow.html
+namespace compute_particles_snow
+pub fn root() {}
+
+fn randUint() -> tsl.Node { tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0) }
+fn getCoord(pos: tsl.Node) -> tsl.Node { pos.add(50).div(100) }
+
+fn particle(staticParticles: bool, staticPositionBuffer: tsl.Node, positionBuffer: tsl.Node, scaleBuffer: tsl.Node, geometry: three.BufferGeometry, maxParticleCount: u32) -> three.Object3D {
+    let posBuffer = if staticParticles { staticPositionBuffer } else { positionBuffer }
+    let layer: u32 = if staticParticles { 1 } else { 2 }
+    let staticMaterial = three.MeshStandardNodeMaterial.new(.{
+        color: 0xeeeeee,
+        roughness: 0.9,
+        metalness: 0
+    })
+
+    staticMaterial.positionNode = tsl.positionLocal.mul(scaleBuffer.toAttribute()).add(posBuffer.toAttribute())
+
+    let rainParticles = three.Mesh.new(geometry, staticMaterial)
+    rainParticles.count = maxParticleCount
+    rainParticles.layers.disableAll()
+    rainParticles.layers.enable(layer)
+
+    rainParticles
+}
+
+fn tree(count: u32 = 8) -> three.Object3D {
+    let coneMaterial = three.MeshStandardNodeMaterial.new(.{
+        color: 0x0d492c,
+        roughness: 0.6,
+        metalness: 0
+    })
+
+    let object = three.Group.new()
+
+    for i: u32 in 0..count {
+
+        let radius = 1.0 + i.to_f64()
+
+        let coneGeometry = three.ConeGeometry.new(radius * 0.95, radius * 1.25, 32)
+
+        let cone = three.Mesh.new(coneGeometry, coneMaterial)
+        cone.position.y = ((count - i).to_f64() * 1.5) + (count.to_f64() * 0.6)
+        object.add(cone)
+
+    }
+
+    let geometry = three.CylinderGeometry.new(1, 1, count.to_f64(), 32)
+    let cone = three.Mesh.new(geometry, coneMaterial)
+    cone.position.y = count.to_f64() / 2
+    object.add(cone)
+
+    object
+}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    collisionCamera: three.Object3D, collisionPosRT: three.RenderTarget, collisionPosMaterial: three.Material
+    computeParticles: tsl.Node, renderPipeline: three.RenderPipeline
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let maxParticleCount: u32 = 100000
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.set(20, 2, 20)
+    camera.layers.enable(2)
+    camera.lookAt(0, 40, 0)
+
+    let scene = three.Scene.new()
+    scene.fog = three.Fog.new(0x0f3c37, 5, 40)
+
+    let dirLight = three.DirectionalLight.new(0xf9ff9b, 9)
+    dirLight.position.set(10, 10, 0)
+    scene.add(dirLight)
+
+    scene.add(three.HemisphereLight.new(0x0f3c37, 0x080d10, 100))
+
+    //
+
+    let collisionCamera = three.OrthographicCamera.new(-50, 50, 50, -50, 0.1, 50)
+    collisionCamera.position.y = 50
+    collisionCamera.lookAt(0, 0, 0)
+    collisionCamera.layers.enable(1)
+
+    let collisionPosRT = three.RenderTarget.new(1024, 1024)
+    collisionPosRT.texture.format = three.RedFormat
+    collisionPosRT.texture.type = three.HalfFloatType
+    collisionPosRT.texture.magFilter = three.NearestFilter
+    collisionPosRT.texture.minFilter = three.NearestFilter
+    collisionPosRT.texture.generateMipmaps = false
+
+    let collisionPosMaterial = three.MeshBasicNodeMaterial.new()
+    collisionPosMaterial.blending = three.NoBlending
+    collisionPosMaterial.fog = false
+    collisionPosMaterial.toneMapped = false
+    collisionPosMaterial.colorNode = tsl.positionWorld.y
+
+    //
+
+    let positionBuffer = tsl.instancedArray(maxParticleCount, "vec3")
+    let scaleBuffer = tsl.instancedArray(maxParticleCount, "vec3")
+    let staticPositionBuffer = tsl.instancedArray(maxParticleCount, "vec3")
+    let dataBuffer = tsl.instancedArray(maxParticleCount, "vec4")
+
+    // compute
+
+    let computeInit = tsl.Fn({ _ =>
+
+        let position = positionBuffer.element(tsl.instanceIndex)
+        let scale = scaleBuffer.element(tsl.instanceIndex)
+        let particleData = dataBuffer.element(tsl.instanceIndex)
+
+        let randX = tsl.hash(tsl.instanceIndex)
+        let randY = tsl.hash(tsl.instanceIndex.add(randUint()))
+        let randZ = tsl.hash(tsl.instanceIndex.add(randUint()))
+
+        position.x = randX.mul(100).add(-50)
+        position.y = randY.mul(500).add(3)
+        position.z = randZ.mul(100).add(-50)
+
+        scale.xyz = tsl.hash(tsl.instanceIndex.add(three.MathUtils.randFloat(0, 1))).mul(0.8).add(0.2)
+
+        staticPositionBuffer.element(tsl.instanceIndex).assign(tsl.vec3(1000, 10000, 1000))
+
+        particleData.y = randY.mul(-0.1).add(-0.02)
+
+        particleData.x = position.x
+        particleData.z = position.z
+        particleData.w = randX
+
+    }).call().compute(maxParticleCount).setName("Init Particles")
+
+    //
+
+    let surfaceOffset = 0.2
+    let speed = 0.4
+
+    let computeUpdate = tsl.Fn({ _ =>
+        let position = positionBuffer.element(tsl.instanceIndex)
+        let scale = scaleBuffer.element(tsl.instanceIndex)
+        let particleData = dataBuffer.element(tsl.instanceIndex)
+
+        let velocity = particleData.y
+        let random = particleData.w
+
+        let rippleOnSurface = tsl.texture(collisionPosRT.texture, getCoord(position.xz))
+        let rippleFloorArea = rippleOnSurface.add(scale.x.mul(surfaceOffset))
+
+        tsl.If(position.y.greaterThan(rippleFloorArea)) { =>
+
+            position.x = particleData.x.add(tsl.time.mul(random.mul(random)).mul(speed).sin().mul(3))
+            position.z = particleData.z.add(tsl.time.mul(random).mul(speed).cos().mul(random.mul(10)))
+
+            position.y = position.y.add(velocity)
+
+        }.Else { =>
+
+            staticPositionBuffer.element(tsl.instanceIndex).assign(position)
+
+        }
+
+    })
+
+    let computeParticles = computeUpdate.call().compute(maxParticleCount)
+    computeParticles.name = "Update Particles"
+    // rain
+
+    let geometry = three.SphereGeometry.new(surfaceOffset, 5, 5)
+
+    let dynamicParticles = particle(false, staticPositionBuffer, positionBuffer, scaleBuffer, geometry, maxParticleCount)
+    let staticParticles = particle(true, staticPositionBuffer, positionBuffer, scaleBuffer, geometry, maxParticleCount)
+    scene.add(dynamicParticles)
+    scene.add(staticParticles)
+
+    // floor geometry
+
+    let floorGeometry = three.PlaneGeometry.new(100, 100)
+    floorGeometry.rotateX(-std.f64.PI / 2)
+
+    let plane = three.Mesh.new(floorGeometry, three.MeshStandardNodeMaterial.new(.{
+        color: 0x0c1e1e,
+        roughness: 0.5,
+        metalness: 0,
+        transparent: true
+    }))
+
+    plane.material.opacityNode = tsl.positionLocal.xz.mul(0.05).distance(0).saturate().oneMinus()
+
+    scene.add(plane)
+
+    // tree
+
+    let teapotTree = three.Mesh.new(three.TeapotGeometry.new(0.5, 18), three.MeshBasicNodeMaterial.new(.{
+        color: 0xfcfb9e
+    }))
+
+    teapotTree.name = "Teapot Pass"
+    teapotTree.position.y = 18
+
+    scene.add(tree())
+    scene.add(teapotTree)
+
+    //
+
+    scene.backgroundNode = tsl.screenUV.distance(0.5).mul(2).mix(tsl.color(0x0f4140), tsl.color(0x060a0d))
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.setPixelRatio(1.0)
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x000000)
+
+    //
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 10, 0)
+    controls.minDistance = 25
+    controls.maxDistance = 35
+    controls.maxPolarAngle = std.f64.PI / 1.7
+    controls.autoRotate = true
+    controls.autoRotateSpeed = -0.7
+    controls.update()
+
+    // post processing
+
+    let scenePass = tsl.pass(scene, camera)
+    let scenePassColor = scenePass.getTextureNode()
+    let vignette = tsl.screenUV.distance(0.5).mul(1.35).clamp().oneMinus()
+
+    let teapotTreePass = tsl.pass(teapotTree, camera).getTextureNode()
+    let teapotTreePassBlurred = tsl.gaussianBlur(teapotTreePass, tsl.vec2(1), 6)
+    teapotTreePassBlurred.resolutionScale = 0.2
+
+    let scenePassColorBlurred = tsl.gaussianBlur(scenePassColor)
+    scenePassColorBlurred.resolutionScale = 0.5
+    scenePassColorBlurred.directionNode = tsl.vec2(1)
+
+    // compose
+
+    let totalPass = scenePassColor
+    totalPass = totalPass.add(scenePassColorBlurred.mul(0.1))
+    totalPass = totalPass.mul(vignette)
+    totalPass = totalPass.add(teapotTreePass.mul(10).add(teapotTreePassBlurred))
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputNode = totalPass
+    renderer.compute(computeInit)
+
+    App { camera, scene, renderer, controls, collisionCamera, collisionPosRT, collisionPosMaterial, computeParticles, renderPipeline }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+
+    // position
+    app.scene.name = "Collider Position"
+    app.scene.overrideMaterial = app.collisionPosMaterial
+    app.renderer.setRenderTarget(app.collisionPosRT)
+    app.renderer.render(app.scene, app.collisionCamera)
+
+    // compute
+    app.renderer.compute(app.computeParticles)
+
+    // result
+    app.scene.name = "Scene"
+    app.scene.overrideMaterial = null
+    app.renderer.setRenderTarget(null)
+    app.renderPipeline.render(mut app.renderer)
+}
