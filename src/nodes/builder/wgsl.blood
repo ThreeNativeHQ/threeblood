@@ -15,6 +15,8 @@ pub const DEPTH_SAMPLES: u32 = 8
 pub const TEXTURE_CUBE: u32 = 9
 pub const TEXTURE_3D: u32 = 10
 pub const TEXTURE_STORE: u32 = 11
+// A sampler of a depth texture without a comparison: it is not a filtering sampler.
+pub const DEPTH_SAMPLER: u32 = 12
 // The formats of a storage texture with float texels.
 const IMAGE_FORMATS: [str; 6] = ["rgba8unorm", "rgba8snorm", "rgba16float", "rgba32float", "rg32float", "r32float"]
 // Texture sources at or above this id are built into the engine, not app textures.
@@ -292,7 +294,7 @@ priv fn Graph.check(g: Graph, mut b: Builder, id: u32) -> u32 {
     }
     match row.op {
         .Const | .Uniform | .Builtin | .Property | .Param | .LoopIndex => row.type
-        .Texture => if row.type != 0 { row.type } else if g.depthSource(row.a) != 0 { FLOAT } else { vector(0, g.sourceWidth(row.a)) }
+        .Texture => if row.type != 0 { row.type } else if row.flags & GATHER != 0 { VEC4 } else if g.depthSource(row.a) != 0 { FLOAT } else { vector(0, g.sourceWidth(row.a)) }
         .Compare => if row.d == 0 { VEC4 } else { FLOAT }
         .UniformArray => row.type | row.b << 16
         .Attribute => {
@@ -1090,6 +1092,22 @@ priv fn Graph.texel_text(g: Graph, mut b: Builder, mut s: Scope, row: Row) -> st
     let at = g.expression(mut b, mut s, row.b, if cube || g.volumeSource(row.a) { VEC3 } else { VEC2 })
     // r188 CubeTextureNode.setupUV: a cube texture has a left-handed space.
     if cube { at = "($at * vec3<f32>(-1.0, 1.0, 1.0))" }
+    if row.flags & GATHER != 0 {
+        // r188 WGSLNodeBuilder.generateTextureGather and generateTextureGatherCompare.
+        let offset = if row.d != 0 { ", ${g.expression(mut b, mut s, row.d, vector(1, 2))}" } else { "" }
+        if g.depthSource(row.a) != 0 {
+            if row.flags & COMPARE != 0 { return "textureGatherCompare(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)" }
+            return "textureGather(x$slot, y$slot, $at$offset)"
+        }
+        let channel = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
+        return "textureGather($channel, x$slot, y$slot, $at$offset)"
+    }
+    if row.flags & COMPARE != 0 {
+        // r188 WGSLNodeBuilder.generateTextureCompare: a depth texture compared with a reference value.
+        if s.stage != FRAGMENT { b.fail("compare(): a depth texture only compares in the fragment stage"); return "0.0" }
+        let offset = if row.d != 0 { ", ${g.expression(mut b, mut s, row.d, vector(1, 2))}" } else { "" }
+        return "textureSampleCompare(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)"
+    }
     let deep = g.depthSource(row.a)
     if deep != 0 {
         // The nearest texel, with the wrapping of ClampToEdgeWrapping.
@@ -1097,10 +1115,11 @@ priv fn Graph.texel_text(g: Graph, mut b: Builder, mut s: Scope, row: Row) -> st
         let level = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
         return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot, $level))), $level)"
     }
-    if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)})" }
-    if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0)" }
-    if row.d != 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
-    "textureSample(x$slot, y$slot, $at)"
+    let offset = if row.flags & OFFSET != 0 && row.d != 0 { ", ${g.expression(mut b, mut s, row.d, vector(1, 2))}" } else { "" }
+    if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)" }
+    if s.stage != FRAGMENT { return "textureSampleLevel(x$slot, y$slot, $at, 0.0$offset)" }
+    if row.d != 0 && row.flags & OFFSET == 0 { return "textureSampleBias(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.d, FLOAT)})" }
+    "textureSample(x$slot, y$slot, $at$offset)"
 }
 priv fn Builder.carry(mut b: Builder, n: u64) -> str {
     if !b.varyings.contains(n.to_u32()) { b.varyings.push(n.to_u32()) }
@@ -1130,6 +1149,18 @@ fn Graph.depthSource(g: Graph, id: u32) -> u32 {
     if !three.DepthTexture.isDepthTexture(texture) { return 0 }
     if texture.renderTarget() is .Some(target) { if target.samples() >= 4 { return 2 } }
     1
+}
+// 1 when the texture is gathered, 2 when it is compared: r188 TextureNode.isSampleCompare.
+priv fn Graph.textureUses(g: Graph, id: u32) -> u32 {
+    let uses: u32 = 0
+    for i in g.cache.order {
+        let row = g.rows[i.to_u64()]
+        if row.op == Op.Texture && row.a == id {
+            if row.flags & GATHER != 0 { uses |= 1 }
+            if row.flags & COMPARE != 0 { uses |= 2 }
+        }
+    }
+    uses
 }
 // True for a cube texture. The environment map of a material is always one: see src/environment/.
 fn Graph.cubeSource(g: Graph, id: u32) -> bool {
@@ -1802,6 +1833,14 @@ priv fn Graph.layout(g: Graph, mut b: Builder, mut program: Program, mut code: s
         if deep != 0 {
             code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if deep == 2 { "texture_depth_multisampled_2d" } else { "texture_depth_2d" }};\n")
             program.bindings.push(Binding { group: MATERIAL, binding: 1 + 2 * i, kind: if deep == 2 { DEPTH_SAMPLES } else { DEPTH_2D }, visibility, slot: first + i })
+            let uses = g.textureUses(g.cache.textures[i.to_u64()])
+            if uses & 2 != 0 {
+                code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : sampler_comparison;\n")
+                program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: COMPARISON, visibility, slot: first + i })
+            } else if uses & 1 != 0 {
+                code.push_str("@group($MATERIAL) @binding(${2 + 2 * i}) var y$i : sampler;\n")
+                program.bindings.push(Binding { group: MATERIAL, binding: 2 + 2 * i, kind: DEPTH_SAMPLER, visibility, slot: first + i })
+            }
             continue
         }
         code.push_str("@group($MATERIAL) @binding(${1 + 2 * i}) var x$i : ${if depth { "texture_depth_2d_array" } else if array { "texture_2d_array<f32>" } else if cube { "texture_cube<f32>" } else if volume { "texture_3d<f32>" } else { "texture_2d<f32>" }};\n")

@@ -289,6 +289,7 @@ priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry 
         tsl.DEPTH_ARRAY => gpu.textureEntry(b.binding, b.visibility, "depth", "2d-array")
         tsl.TEXTURE_ARRAY => gpu.textureEntry(b.binding, b.visibility, "float", "2d-array")
         tsl.COMPARISON => gpu.samplerEntry(b.binding, b.visibility, "comparison")
+        tsl.DEPTH_SAMPLER => gpu.samplerEntry(b.binding, b.visibility, "non-filtering")
         _ => gpu.samplerEntry(b.binding, b.visibility)
     }
 }
@@ -308,7 +309,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
             entries.push(layoutEntry(b, true))
             if b.kind == tsl.UNIFORM_BUFFER || b.kind == tsl.STORAGE_BUFFER { words[group.to_u64()] = (b.size/4).to_u64() }
             else {
-                textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.SAMPLER || b.kind == tsl.COMPARISON { 1 } else if b.kind == tsl.TEXTURE_STORE { 2 } else { 0 }])
+                textures.push([b.binding, slots[b.slot.to_u64()], if b.kind == tsl.COMPARISON { 3 } else if b.kind == tsl.SAMPLER || b.kind == tsl.DEPTH_SAMPLER { 1 } else if b.kind == tsl.TEXTURE_STORE { 2 } else { 0 }])
             }
         }
         layouts[group.to_u64()] = gpu.createBindGroupLayout(entries.view_of())
@@ -574,12 +575,12 @@ fn GpuCache.ownBinding(mut c: GpuCache, pipe: u32, number: u32) -> gpu.BindGroup
     for slot in c.pipes[p].reads { if slot >= SKY_READ { c.setSkyValue(material, slot-SKY_READ) } else { scene.material(slot, scene.f(0.0)).setValue(materialValue(material, slot)) } }
     let ids: Vec<u32> = []
     for t in c.pipes[p].textures {
-        let sampler = t[2] == 1
+        let sampler = t[2] == 1 || t[2] == 3
         if t[1] == tsl.BUILTIN_TEXTURE_SOURCE { ids.push(if sampler { gpu.dfgSampler().id } else { gpu.dfgView().id }); continue }
         if t[1] < tsl.MAP_TEXTURE { let source = c.sources[t[1].to_u64()]; ids.push(if sampler { source.sampler.id } else { source.view.id }); continue }
         let texture = if t[1] == tsl.MAP_TEXTURE+M_ENV_MAP { materialSky(material) } else if t[1] < tsl.APP_TEXTURE { matMapAt(material, t[1]-tsl.MAP_TEXTURE) } else { tsl.edit { g => g.textures[(t[1]-tsl.APP_TEXTURE).to_u64()] } }
         if t[1] >= tsl.APP_TEXTURE && !sampler { tsl.edit { g => g.matrices[(t[1]-tsl.APP_TEXTURE).to_u64()] }.setValue(textureMatrix(texture)) }
-        ids.push(if sampler { texture.sampler(false).id } else if t[2] == 2 { texture.storageView().id } else { texture.view().id })
+        ids.push(if t[2] == 3 { texture.sampler(true).id } else if t[2] == 1 { texture.sampler(false).id } else if t[2] == 2 { texture.storageView().id } else { texture.view().id })
     }
     let words = c.pipes[p].words[1]
     // The textures of a pass with a history change places in each frame, so a material keeps the group before this one.

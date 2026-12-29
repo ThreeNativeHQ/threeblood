@@ -127,6 +127,29 @@ pub fn Node.bias<B: IntoNode>(node: Node, biasNode: B) -> Node {
     let bias = biasNode.node()
     edit { g => { let row = g.rows[node.id.to_u64()]; g.push(Row { op: .Texture, a: row.a, b: row.b, d: bias.id }) } }
 }
+// r188 TextureNode.offset: a texel offset for the coordinates. d holds it while OFFSET is set.
+pub fn Node.offset<O: IntoNode>(node: Node, offsetNode: O) -> Node {
+    let at = offsetNode.node().id
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op != Op.Texture { return g.fail("TSL: offset(): the node is not a texture") }
+        g.push(Row { op: .Texture, flags: row.flags | OFFSET, type: row.type, a: row.a, b: row.b, c: row.c, d: at })
+    }
+}
+// r188 TextureNode.gather: four texels around the coordinates. c is the channel, or the compare value of a depth
+// texture; d keeps the offset.
+pub fn Node.gather(node: Node, gatherNode: Node = NONE) -> Node {
+    let channel = gatherNode.id
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op != Op.Texture { return g.fail("TSL: gather(): the node is not a texture") }
+        let deep = g.depthSource(row.a) != 0
+        let d = if row.flags & OFFSET != 0 { row.d } else { 0u32 }
+        // The channel of a depth texture is its compare value, when compare() gave one.
+        let c = if deep { if row.flags & COMPARE != 0 { row.c } else { 0u32 } } else { channel }
+        g.push(Row { op: .Texture, flags: row.flags | GATHER, a: row.a, b: row.b, c, d })
+    }
+}
 // ---------- ReflectorNode.js ----------
 pub fn reflector(parameters: three.ReflectorParameters = three.ReflectorParameters {}) -> Node { three.openReflector(parameters) }
 // The properties and the methods of a reflector() node.

@@ -141,11 +141,16 @@ fn setShadowNode(key: Node, node: Node) {
 }
 fn shadowContext() -> Node { edit { g => g.shadowContext } }
 
-// The comparison of a depth texture: r188 TextureNode.compare. `node` is texture(depthTexture, uv) in a filterNode.
+// The comparison of a depth texture: r188 TextureNode.compare. `node` is texture(depthTexture, uv) in a filterNode, or
+// a texture node of a depth texture, whose gather compares four texels when it has one.
 pub fn Node.compare<C: IntoNode>(node: Node, compareNode: C) -> Node {
     let d = compareNode.node().id
     edit { g =>
         let row = g.rows[node.id.to_u64()]
+        if row.op == Op.Texture {
+            let offset = if row.flags & OFFSET != 0 { row.d } else { 0u32 }
+            return g.push(Row { op: .Texture, flags: row.flags | COMPARE, a: row.a, b: row.b, c: d, d: offset })
+        }
         if row.op != Op.Compare { return g.fail("TSL: compare(): the node is not a texture() of a shadow map") }
         row.d = d
         row.next = 0
