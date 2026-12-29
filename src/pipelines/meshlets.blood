@@ -1,15 +1,9 @@
 // Port of three r188 examples/jsm/pipelines/MeshletDrawingPipeline.js and VisibilityBufferDrawingPipeline.js.
 // See ../core/LICENSE-three.
 //
-// The pipeline takes over the meshes whose material it can shade with pulled vertices: it clusters their geometry
-// into meshlets of 64 triangles once, builds the LOD chain like r188 (six levels simplified by quadric edge collapse
-// with the r188 ratios, error limits and regularization flags), selects the level by projected error, culls the
-// objects and the clusters, and draws the visible clusters with one pooled draw per material (V_POOLED: 192 vertices
-// pulled from a storage buffer, one instance per cluster, a row per cluster with the world matrix of its object).
-// ponytail: the clusters are welded clusters of up to 64 triangles (connected triangles), culled on the CPU by the
-// frustum and minScreenRadius for now. r188's DAG, impostor transition, HZB occlusion passes, depth prepass and the
-// visibility buffer software rasterizer are not ported yet: the parameters keep their r188 names, defaults and
-// setters, and the VisibilityBufferDrawingPipeline draws nothing of its own.
+// One row per object. Compute writes (row, first index) pairs for visible clusters and
+// one indirect draw per run of compatible materials. The static pool holds vertices,
+// 64-triangle clusters with their spheres, and a six-level table per geometry.
 namespace three
 
 pub struct MeshletDrawingPipelineParameters {
@@ -27,35 +21,31 @@ pub struct VisibilityBufferDrawingPipelineParameters {
 @derive(Copy, Eq) pub struct MeshletDrawingPipeline { priv id: u64 }
 @derive(Copy, Eq) pub struct VisibilityBufferDrawingPipeline { priv id: u64 }
 
-// A cluster of the pool: its 192 index words and its bounding sphere.
-priv struct MeshletCluster { indexBase: u32, cx: f64, cy: f64, cz: f64, radius: f64 }
-// One LOD level of a geometry: its cluster range, cumulative error in world units and its triangle count.
-priv struct MeshletLevel { first: u32, count: u32, error: f64, triangles: u32 }
-// A geometry that was clustered: its words in the pool, its six levels and its bounding sphere.
-priv struct MeshletGeom { slot: u32, id: u32, vertexBase: u32, levelStart: u32, bx: f64, by: f64, bz: f64, br: f64 }
-// One draw of the pipeline: a pipeline number and the rows of its clusters.
-@derive(Copy) priv struct MeshletBatch { pipe: u32, first: u32, count: u32 }
+@derive(Copy) priv struct MeshletGeom { slot: u32, id: u32, vertexBase: u32, table: u32, capacity: u32 }
+@derive(Copy) priv struct MeshletBatch { pipe: u32, first: u32 }
 priv struct MeshletData {
     params: MeshletDrawingPipelineParameters = MeshletDrawingPipelineParameters {}
     maxRasterSize: f64 = 8.0
     info: MeshletInfo = MeshletInfo {}
     geoms: Vec<MeshletGeom> = []
-    levels: Vec<MeshletLevel> = []
-    clusters: Vec<MeshletCluster> = []
-    // the vertex words (six per vertex) and the index words of every geometry
     pool: Vec<u32> = []
     poolGpu: gpu.Buffer = gpu.Buffer {}
     poolCap: u32 = 0
-    poolSent: u32 = 0
-    // the rows of this frame: [matrix 16 f32, material, vertexBase, indexBase, bone] per visible cluster
     rows: Vec<u32> = []
-    rowsGpu: gpu.Buffer = gpu.Buffer {}
-    rowsCap: u32 = 0
-    // 0, 1, 2, ...: the row of each drawn instance
-    orderGpu: gpu.Buffer = gpu.Buffer {}
-    orderCap: u32 = 0
+    objects: Retained = Retained {}
+    view: Vec<u32> = []
+    paramsGpu: Retained = Retained {}
+    args: Vec<u32> = []
+    indirect: gpu.Buffer = gpu.Buffer {}
+    argsCap: u64 = 0
+    visible: gpu.Buffer = gpu.Buffer {}
+    capacity: u32 = 0
+    needed: u32 = 0
+    counters: Vec<u32> = [0]
+    layout: gpu.BindGroupLayout = gpu.BindGroupLayout {}
+    compute: gpu.Pipeline = gpu.Pipeline {}
+    group: gpu.BindGroup = gpu.BindGroup {}
     rowsGroup: gpu.BindGroup = gpu.BindGroup {}
-    rowsGroupStamp: u64 = 0
     batches: Vec<MeshletBatch> = []
 }
 priv fn meshletData(p: MeshletDrawingPipeline) -> std.web.Ref<MeshletData> { std.web.Ref.from_id<MeshletData>(p.id) }
@@ -488,7 +478,7 @@ priv fn clusterLevel(mut d: MeshletData, wpos: Vec<f32>, tris: Vec<u32>, nv: u64
     }
     let done = Vec.filled<u8>(triCount, 0u8)
     let stack: Vec<u32> = []
-    let first = d.clusters.len().to_u32()
+    let first = d.pool.len().to_u32()
     for t0: u64 in 0..triCount {
         if done[t0] != 0 { continue }
         let ctris: Vec<u32> = []
@@ -534,15 +524,15 @@ priv fn clusterLevel(mut d: MeshletData, wpos: Vec<f32>, tris: Vec<u32>, nv: u64
             let dz = wpos[vu*3+2].to_f64()-mz
             radius = std.f64.max(radius, std.f64.sqrt(dx*dx+dy*dy+dz*dz))
         }
-        let indexBase = d.pool.len().to_u32()
+        for value in [mx, my, mz, radius] { d.pool.push(value.to_f32().to_bits()) }
         for ci: u64 in 0..64*3 {
             let t = if ci < ctris.len()*3 { ctris[ci/3].to_u64() } else { ctris[0].to_u64() }
             let k = ci % 3
             d.pool.push(tris[t*3+k])
         }
-        d.clusters.push(MeshletCluster { indexBase, cx: mx, cy: my, cz: mz, radius })
+
     }
-    (first, d.clusters.len().to_u32()-first)
+    (first, (d.pool.len().to_u32()-first)/196)
 }
 priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
     for gi: u64 in 0..d.geoms.len() { if d.geoms[gi].id == geometry.id && d.geoms[gi].slot == geometry.slot { return .Some(gi.to_u32()) } }
@@ -605,7 +595,10 @@ priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
     let ratios = [1.0f64, 0.55f64, 0.25f64, 0.1f64, 0.04f64, 0.015f64]
     let caps = [0.0f64, 0.004f64, 0.015f64, 0.05f64, 0.14f64, 0.3f64]
     let regs = [0.0f64, 0.01f64, 0.01f64, 0.01f64, 0.1f64, 0.1f64]
-    let levelStart = d.levels.len().to_u32()
+    let tableBase = d.pool.len().to_u32()
+    for value in [bs.center.x, bs.center.y, bs.center.z, bs.radius] { d.pool.push(value.to_f32().to_bits()) }
+    for k: u64 in 0..18 { d.pool.push(0) }
+    let capacity = 0u32
     let current: Vec<u32> = []
     for i in indices {
         let t = remap[i.to_u64()]
@@ -625,146 +618,168 @@ priv fn buildGeom(mut d: MeshletData, geometry: BufferGeometry) -> Option<u32> {
             }
         }
         let r = clusterLevel(mut d, wpos, current, nv)
-        d.levels.push(MeshletLevel { first: r.0, count: r.1, error: prevError, triangles: (current.len()/3).to_u32() })
+        let at = tableBase.to_u64()+4+l*3
+        d.pool[at] = r.0
+        d.pool[at+1] = r.1
+        d.pool[at+2] = prevError.to_f32().to_bits()
+        capacity = std.num.max(capacity, r.1)
     }
-    d.geoms.push(MeshletGeom { slot: geometry.slot, id: geometry.id, vertexBase, levelStart, bx: bs.center.x, by: bs.center.y, bz: bs.center.z, br: bs.radius })
+    d.geoms.push(MeshletGeom { slot: geometry.slot, id: geometry.id, vertexBase, table: tableBase, capacity })
     .Some((d.geoms.len()-1).to_u32())
 }
 
-// ---------- the frame ----------
-// Culls the objects and the clusters of the items that the pipeline takes over, and hides them from the standard
-// pass (layers 0). One batch per pipe: the rows of its visible clusters.
+// One workgroup per object, one lane per cluster in a chunk. The first counter
+// precedes the draw records so readback stays four bytes for any batch count.
+priv const MESHLET_CULL: str = r#"
+struct ObjectRow { model: mat4x4f, info: vec4u }
+struct View { planes: array<vec4f, 6>, eye: vec4f, limits: vec4f, count: vec4u }
+@group(0) @binding(0) var<storage, read> objects: array<ObjectRow>;
+@group(0) @binding(1) var<storage, read> pool: array<u32>;
+@group(0) @binding(2) var<uniform> view: View;
+@group(0) @binding(3) var<storage, read_write> visible: array<vec2u>;
+@group(0) @binding(4) var<storage, read_write> args: array<atomic<u32>>;
+fn sphere(at: u32, model: mat4x4f, scale: f32) -> vec4f {
+    let s = bitcast<vec4f>(vec4u(pool[at],pool[at+1],pool[at+2],pool[at+3]));
+    return vec4f((model * vec4f(s.xyz,1)).xyz, s.w * scale);
+}
+fn inside(s: vec4f) -> bool {
+    for (var i = 0u; i < 6; i++) {
+        if (dot(view.planes[i],vec4f(s.xyz,1)) < -s.w) { return false; }
+    }
+    return true;
+}
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let obj = id.x + id.y*65535u;
+    if (obj >= view.count.x) { return; }
+    let row = objects[obj];
+    let m = row.model;
+    let scale = max(max(length(m[0].xyz), length(m[1].xyz)), length(m[2].xyz));
+    let s = sphere(row.info.z, m, scale);
+    if (!inside(s)) { return; }
+    let dist = distance(view.eye.xyz,s.xyz);
+    let ortho = view.limits.w > 0;
+    let radius = s.w * view.eye.w / select(max(0.01,dist),1.0,ortho);
+    if (radius < view.limits.y) { return; }
+    let factor = scale * view.eye.w / select(max(0.01,dist-s.w),1.0,ortho);
+    var level = row.info.z + 4;
+    for (var i = 1u; i < 6; i++) {
+        let next = row.info.z + 4 + i*3;
+        if (radius < view.limits.z || bitcast<f32>(pool[next+2])*factor <= view.limits.x) { level = next; }
+    }
+    let batch = row.info.w;
+    for (var i = lane; i < pool[level+1]; i += 64) {
+        let at = pool[level]+i*196;
+        if (inside(sphere(at,m,scale))) {
+            let slot = atomicAdd(&args[batch+1],1u);
+            visible[atomicLoad(&args[batch+4])+slot] = vec2u(obj,at+4);
+            atomicAdd(&args[0],1u);
+        }
+    }
+}
+"#
+
 priv fn meshletProject(p: MeshletDrawingPipeline, mut c: GpuCache, mut f: Frame, clip: Matrix4, state: u64, camPos: Vector3, lodScale: f64) {
-    let planes = frustumFor(clip)
     let table = get64(nodeStore()+TABLE)
-    let fog = f.fogKind != 0
-    let n = f.items.len()
     meshletData(p).edit { d =>
         d.batches.clear()
         d.rows.clear()
-        let total: u32 = 0
-        for k: u64 in 0..n {
+        d.args.clear()
+        d.args.push(0)
+        d.needed = 0
+        d.view.clear()
+        for plane in frustumFor(clip) { for v in plane { d.view.push(v.to_f32().to_bits()) } }
+        for v in [camPos.x, camPos.y, camPos.z, lodScale, d.params.lodThreshold, d.params.minScreenRadius, d.params.coarseScreenRadius, if state & V_ORTHO != 0 { 1.0 } else { 0.0 }] { d.view.push(v.to_f32().to_bits()) }
+        let lastBatch = std.u32.MAX
+        let lastMaterial = Material.none()
+        let pipe = 0u32
+        let gi = 0u64
+        for k: u64 in 0..f.items.len() {
             let item = f.items[k]
-            if item.layers == 0 || item.flags & I_TRANSPARENT != 0 { continue }
-            let index = item.index
-            let page = pageOf(table, index)
-            let i = (index & 1023).to_u64()
+            if item.layers & f.lights.layers == 0 || item.flags & (I_TRANSPARENT | I_BACKDROP | I_SKINNED) != 0 { continue }
+            let batch = c.batches[item.batch.to_u64()]
+            if batch.key.variant & (V_INSTANCED | V_MORPHED | V_WIRE | V_WIDE) != 0 || batch.key.node != 0 { continue }
+            let page = pageOf(table, item.index)
+            let i = (item.index & 1023).to_u64()
             if get32(page+STATE+i*4) & MESH == 0 { continue }
-            let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
             let material = std.web.load<Material>(page+MATERIAL+i*8)
-            if geometry.id == 0 || !meshletMaterial(material) { continue }
-            let built = buildGeom(mut d, geometry)
-            let gi = match built { .Some(v) => v.to_u64(), .None => continue }
+            let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
+            if item.batch != lastBatch || material != lastMaterial || geometry.id != d.geoms[gi].id {
+                if !meshletMaterial(material) { continue }
+                gi = match buildGeom(mut d, geometry) { .Some(v) => v.to_u64(), .None => continue }
+                let key = state | batch.key.variant | V_MESHLET
+                pipe = c.pipe(if key & V_RECEIVE == 0 { key & ~(7u64 << V_CASCADES) } else { key }, batch.key.look, 0)
+                lastBatch = item.batch
+                lastMaterial = material
+            }
             let g = d.geoms[gi]
+            if d.needed+g.capacity > 16777216 || d.rows.len()/20 >= p.maxInstances().to_u64() { continue }
+            if d.batches.len() == 0 || d.batches[d.batches.len()-1].pipe != pipe {
+                d.batches.push(MeshletBatch { pipe, first: d.needed })
+                d.args.push(192); d.args.push(0); d.args.push(0); d.args.push(0); d.args.push(d.needed)
+            }
             let m = std.web.load<M16>(page+WORLD+i*128).e
-            let s0 = std.f64.sqrt(m[0]*m[0]+m[1]*m[1]+m[2]*m[2])
-            let s1 = std.f64.sqrt(m[4]*m[4]+m[5]*m[5]+m[6]*m[6])
-            let s2 = std.f64.sqrt(m[8]*m[8]+m[9]*m[9]+m[10]*m[10])
-            let scale = std.f64.max(s0, std.f64.max(s1, s2))
-            let cx = m[0]*g.bx+m[4]*g.by+m[8]*g.bz+m[12]
-            let cy = m[1]*g.bx+m[5]*g.by+m[9]*g.bz+m[13]
-            let cz = m[2]*g.bx+m[6]*g.by+m[10]*g.bz+m[14]
-            let radius = scale*g.br
-            let inside = true
-            for plane in planes { if plane[0]*cx+plane[1]*cy+plane[2]*cz+plane[3] < -radius { inside = false } }
-            let dx = cx-camPos.x
-            let dy = cy-camPos.y
-            let dz = cz-camPos.z
-            let dist = std.f64.max(0.01, std.f64.sqrt(dx*dx+dy*dy+dz*dz))
-            let screenRadius = scale*g.br*lodScale/(if state & V_ORTHO != 0 { 1.0 } else { dist })
-            if screenRadius < d.params.minScreenRadius { inside = false }
+            for v in m { d.rows.push(v.to_f32().to_bits()) }
+            d.rows.push(item.info[0]); d.rows.push(g.vertexBase); d.rows.push(g.table); d.rows.push(d.args.len().to_u32()-5)
+            d.needed += g.capacity
             f.items[k].layers = 0
-            if !inside { continue }
-            // the r188 LOD selection: projected error of the level against the threshold, coarse level by screen radius
-            let nearDist = if state & V_ORTHO != 0 { 1.0 } else { std.f64.max(0.01, dist-radius) }
-            let pixelFactor = lodScale / nearDist
-            let lodCount = 6u64
-            let lv: u64 = 0
-            for j: u64 in 1..lodCount {
-                let err = d.levels[g.levelStart.to_u64()+j].error
-                if err*scale*pixelFactor <= d.params.lodThreshold { lv = j }
-            }
-            if screenRadius < d.params.coarseScreenRadius { lv = lodCount-1 }
-            let level = d.levels[g.levelStart.to_u64()+lv]
-            let gg = c.geometry(geometry)
-            let memo = c.choose(page, i, index, gg, material, .None, item.clip, fog)
-            let variant = memo.variant | V_POOLED
-            let look = memo.look
-            let number = memo.number
-            let key0 = state | variant
-            let key1 = if key0 & V_RECEIVE == 0 { key0 & ~(7u64 << V_CASCADES) } else { key0 }
-            let pipe = c.pipe(key1, look, 0)
-            let firstRow = (d.rows.len()/20).to_u32()
-            let drawn: u32 = 0
-            for ci: u64 in 0..level.count.to_u64() {
-                let cl = d.clusters[level.first.to_u64()+ci]
-                let wx = m[0]*cl.cx+m[4]*cl.cy+m[8]*cl.cz+m[12]
-                let wy = m[1]*cl.cx+m[5]*cl.cy+m[9]*cl.cz+m[13]
-                let wz = m[2]*cl.cx+m[6]*cl.cy+m[10]*cl.cz+m[14]
-                let wr = cl.radius*scale
-                let vis = true
-                for plane in planes { if plane[0]*wx+plane[1]*wy+plane[2]*wz+plane[3] < -wr { vis = false } }
-                if !vis { continue }
-                for j: u64 in 0..16 { d.rows.push(m[j].to_f32().to_bits()) }
-                d.rows.push(number); d.rows.push(g.vertexBase); d.rows.push(cl.indexBase); d.rows.push(0)
-                drawn = drawn+1
-            }
-            if drawn == 0 { continue }
-            total = total+drawn
-            let last = d.batches.len()
-            if last > 0 && d.batches[last-1].pipe == pipe && d.batches[last-1].first+d.batches[last-1].count == firstRow { d.batches[last-1].count = d.batches[last-1].count+drawn }
-            else { d.batches.push(MeshletBatch { pipe, first: firstRow, count: drawn }) }
         }
-        d.info.clusters = total
-        d.info.triangles = total*64
-        d.info.transitionClusters = 0
-        d.info.impostors = 0
-        d.info.lodBias = 1.0
+        d.view.push((d.rows.len()/20).to_u32()); d.view.push(0); d.view.push(0); d.view.push(0)
+        if d.batches.len() == 0 { d.info = MeshletInfo {} }
     }
 }
 
-// Draws the clusters of the frame in a pass of its own that keeps the color and the depth of the standard pass.
 priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Target) {
     meshletData(p).edit { d =>
         if d.batches.len() == 0 { return }
-        let words = d.rows.len()
-        if d.poolGpu.id == 0 || d.poolCap.to_u64() < d.pool.len() {
+        let fresh = c.sync(mut d.objects, std.web.address(d.rows.view_of()), d.rows.len(), gpu.BufferUsage.STORAGE)
+        let _ = c.sync(mut d.paramsGpu, std.web.address(d.view.view_of()), d.view.len(), gpu.BufferUsage.UNIFORM)
+        if d.poolCap.to_u64() < d.pool.len() {
             if d.poolGpu.id != 0 { d.poolGpu.destroy() }
-            let cap = std.num.max(d.pool.len()*2, 1024)
-            d.poolGpu = gpu.createBuffer(gpu.BufferDescriptor { size: (cap*4).to_u32(), usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.COPY_DST })
-            d.poolCap = cap.to_u32()
-            d.poolSent = 0
-            d.rowsGroupStamp = 0
+            d.poolCap = d.pool.len().to_u32()
+            d.poolGpu = gpu.createBuffer(gpu.BufferDescriptor { size: d.poolCap*4, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.COPY_DST })
+            c.writeWords(d.poolGpu, 0, d.pool.view_of())
+            fresh = true
         }
-        if d.poolSent.to_u64() < d.pool.len() {
-            c.write(d.poolGpu, d.poolSent.to_u64(), std.web.address(d.pool.view_of())+d.poolSent.to_u64()*4, d.pool.len()-d.poolSent.to_u64())
-            d.poolSent = d.pool.len().to_u32()
+        if d.capacity < d.needed {
+            if d.visible.id != 0 { d.visible.destroy() }
+            d.capacity = d.needed
+            d.visible = gpu.createBuffer(gpu.BufferDescriptor { size: d.capacity*8, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.VERTEX })
+            fresh = true
         }
-        if d.rowsGpu.id == 0 || d.rowsCap.to_u64() < words {
-            if d.rowsGpu.id != 0 { d.rowsGpu.destroy() }
-            let cap = std.num.max(words*2, 2048)
-            d.rowsGpu = gpu.createBuffer(gpu.BufferDescriptor { size: (cap*4).to_u32(), usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.COPY_DST })
-            d.rowsCap = cap.to_u32()
-            d.rowsGroupStamp = 0
+        if d.argsCap < d.args.len() {
+            if d.indirect.id != 0 { d.indirect.destroy() }
+            d.argsCap = d.args.len()
+            d.indirect = gpu.createBuffer(gpu.BufferDescriptor { size: d.argsCap.to_u32()*4, usage: gpu.BufferUsage.STORAGE | gpu.BufferUsage.INDIRECT | gpu.BufferUsage.COPY_DST | gpu.BufferUsage.COPY_SRC })
+            fresh = true
         }
-        c.write(d.rowsGpu, 0, std.web.address(d.rows.view_of()), words)
-        if d.orderGpu.id == 0 || d.orderCap.to_u64() < d.batches[d.batches.len()-1].first.to_u64()+d.batches[d.batches.len()-1].count.to_u64() {
-            if d.orderGpu.id != 0 { d.orderGpu.destroy() }
-            let cap = std.num.max(words, 2048)
-            d.orderGpu = gpu.createBuffer(gpu.BufferDescriptor { size: (cap*4).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST })
-            let ident: Vec<u32> = []
-            for k: u64 in 0..cap { ident.push(k.to_u32()) }
-            c.writeWords(d.orderGpu, 0, ident.view_of())
-            d.orderCap = cap.to_u32()
+        c.writeWords(d.indirect, 0, d.args.view_of())
+        if d.compute.id == 0 {
+            let stage = gpu.ShaderStage.COMPUTE
+            let bindings: Vec<gpu.BindGroupLayoutEntry> = [gpu.bufferEntry(0, stage, "read-only-storage"), gpu.bufferEntry(1, stage, "read-only-storage"), gpu.bufferEntry(2, stage), gpu.bufferEntry(3, stage, "storage"), gpu.bufferEntry(4, stage, "storage")]
+            d.layout = gpu.createBindGroupLayout(bindings.view_of())
+            let module = gpu.createShaderModule(MESHLET_CULL)
+            d.compute = gpu.createComputePipeline([d.layout], module)
+            module.destroy()
         }
-        let stamp = (d.rowsGpu.id.to_u64() << 32) | d.poolGpu.id.to_u64()
-        if d.rowsGroup.id == 0 || d.rowsGroupStamp != stamp {
-            if d.rowsGroup.id != 0 { d.rowsGroup.destroy() }
-            let entries: Vec<gpu.BindGroupEntry> = [gpu.BindGroupEntry { binding: 0, resource: d.rowsGpu.id }, gpu.BindGroupEntry { binding: 1, resource: d.poolGpu.id }]
-            let layout = c.rowsLayout(1)
-            d.rowsGroup = gpu.createBindGroup(layout, entries.view_of())
-            d.rowsGroupStamp = stamp
+        if fresh {
+            if d.group.id != 0 { d.group.destroy(); d.rowsGroup.destroy() }
+            let entries: Vec<gpu.BindGroupEntry> = []
+            for id in [d.objects.buffer.id, d.poolGpu.id, d.paramsGpu.buffer.id, d.visible.id, d.indirect.id] {
+                entries.push(gpu.BindGroupEntry { binding: entries.len().to_u32(), resource: id })
+            }
+            d.rowsGroup = gpu.createBindGroup(c.rowsLayout(1), entries[0..2])
+            d.group = gpu.createBindGroup(d.layout, entries.view_of())
         }
+        gpu.beginComputePass(c.stamps())
+        gpu.setPipeline(d.compute)
+        gpu.setBindGroup(0, d.group)
+        let count = (d.rows.len()/20).to_u32()
+        gpu.dispatchWorkgroups(std.num.min(count, 65535), (count+65534)/65535)
+        gpu.endPass()
+        d.info.clusters = d.counters[0]
+        d.info.triangles = d.info.clusters*64
+        gpu.readBuffer(d.indirect, 0, mut d.counters[0..1])
         c.passes = c.passes+1
         let pass = c.passes
         // The bind groups before the pass: a write between two passes would split the submit.
@@ -790,8 +805,8 @@ priv fn meshletDraw(p: MeshletDrawingPipeline, mut c: GpuCache, mut target: Targ
             gpu.setBindGroup(1, mats[k])
             gpu.setBindGroup(2, d.rowsGroup)
             if thirds[k] != 0 { gpu.setBindGroup(3, gpu.BindGroup { id: thirds[k] }) }
-            gpu.setVertexBuffer(0, d.orderGpu, 0)
-            gpu.draw(192, b.count, 0, b.first)
+            gpu.setVertexBuffer(0, d.visible, b.first*8)
+            gpu.drawIndirect(d.indirect, 4+k.to_u32()*20)
         }
         gpu.endPass()
     }

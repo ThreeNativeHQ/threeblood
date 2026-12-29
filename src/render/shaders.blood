@@ -48,6 +48,8 @@ priv const V_ALPHA_TEST: u64 = 1 << 38
 priv const V_WIDE_WORLD: u64 = 1 << 39
 // The edges of the triangles. A shadow map draws the triangles, as in r188.
 priv const V_WIRE: u64 = 1 << 40
+// Wireframe geometry cannot use the pooled path. This combination selects a pulled cluster.
+priv const V_MESHLET: u64 = V_POOLED | V_WIRE
 // The environment of the scene for a physical material without its own: 0 none, 1 scene.environment, then the nodes.
 priv const V_SKY: u64 = 41
 priv const SKY_MODES: u64 = 63
@@ -166,6 +168,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
     let stride = 0u32
     if key & V_POOLED != 0 {
         rows |= tsl.PULLED
+        if key & V_MESHLET == V_MESHLET { rows |= tsl.MESHLET }
         attributes = [tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3")]
         attributes[1].offset = 3
         stride = 6
@@ -317,6 +320,10 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
     // The row numbers, then the geometry, the instance matrices and the instance colors.
     let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 { 0 } else { 4 }, instanced: true }]
     let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
+    if key & V_MESHLET == V_MESHLET {
+        buffers[0].arrayStride = 8
+        attributes.push(gpu.VertexAttribute { shaderLocation: 1, offset: 4, format: "uint32" })
+    }
     let location: u32 = 1
     let extras: Vec<OwnBuffer> = []
     if key & V_POOLED == 0 {
