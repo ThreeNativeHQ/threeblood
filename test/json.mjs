@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as THREE from 'three/webgpu'
+import { SunLight } from 'three/examples/jsm/lights/SunLight.js'
+import { LightProbeGrid } from 'three/examples/jsm/lighting/LightProbeGrid.js'
 
 const temp = mkdtempSync(join(tmpdir(), 'threeblood-json-'))
 let wasmModule
@@ -534,6 +536,7 @@ function shapeClip(clip) {
   const baseLight = new THREE.Light(0x102030, 0.4)
   baseLight.name = 'bare'
   scene.add(baseLight)
+  scene.add(new SunLight(), new LightProbeGrid())
 
   const ambient = new THREE.AmbientLight(0x101010, 0.5)
   ambient.name = 'amb'
