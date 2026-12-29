@@ -67,7 +67,33 @@ fn GpuCache.syncPast(mut c: GpuCache, f: Frame, camera: Object3D, projection: Ma
     let _ = c.sync(mut p.boneGpu, std.web.address(p.bones.view_of()), p.bones.len(), gpu.BufferUsage.STORAGE)
     c.past = move p
 }
+// The content of tsl.VIEW_WORLDS for the render that follows: camera.matrixWorldInverse * matrixWorld with 64 bits.
+// ponytail: the bones of a skinned mesh hold world space with 32 bits, so there it is the view matrix.
+fn GpuCache.syncPrecise(mut c: GpuCache, f: Frame, view: Matrix4) {
+    if (tsl.edit { g => g.precise }) == tsl.NONE { return }
+    let words = std.mem.take(mut c.preciseWords)
+    let table = get64(nodeStore()+TABLE)
+    if words.len() == 0 { for word in IDENTITY_WORDS { words.push(word) } }
+    for item in f.items {
+        if item.flags & I_USED == 0 { continue }
+        let row = item.index.to_u64()
+        while words.len() < (row+1)*16 { words.push(0) }
+        if item.flags & I_SKINNED != 0 { for k: u64 in 0..16 { words[row*16+k] = view.elements[k].to_f32().to_bits() }; continue }
+        let world = pageOf(table, item.index)+WORLD+(item.index & 1023).to_u64()*128
+        for column: u64 in 0..4 { for line: u64 in 0..4 {
+            let sum = 0.0f64
+            for k: u64 in 0..4 { sum += view.elements[k*4+line]*std.web.load<f64>(world+(column*4+k)*8) }
+            words[(row*4+column)*4+line] = sum.to_f32().to_bits()
+        } }
+    }
+    while c.precise.len() <= c.renders { c.precise.push(Retained {}) }
+    let buffer = std.mem.take(mut c.precise[c.renders])
+    let _ = c.sync(mut buffer, std.web.address(words.view_of()), words.len(), gpu.BufferUsage.STORAGE)
+    c.precise[c.renders] = move buffer
+    c.preciseWords = move words
+}
 fn GpuCache.dropPast(mut c: GpuCache) {
+    for i: u64 in 0..c.precise.len() { c.precise[i].free() }
     c.past.worldGpu.free()
     c.past.boneGpu.free()
 }
