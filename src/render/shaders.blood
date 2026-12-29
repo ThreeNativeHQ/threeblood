@@ -160,7 +160,7 @@ priv fn sampleLayer(source: u32, at: tsl.Node, layer: tsl.Node) -> tsl.Node { ts
 priv fn clippedColor(key: u64, planes: Vec<tsl.Node>, color: tsl.Node) -> tsl.Node {
     tsl.Fn({ _ => { discardClipped(planes, (key >> V_UNION) & 15, (key >> V_INTERSECTION) & 15); color } }).call()
 }
-priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool, sky: SkyInput) -> tsl.Shader {
+priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool, sky: SkyInput, counted: bool) -> tsl.Shader {
     let rows = tsl.ROWS
     let attributes: Vec<tsl.AttributeType> = []
     let stride = 0u32
@@ -170,7 +170,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
         attributes[1].offset = 3
         stride = 6
     }
-    if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
+    if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED } else if counted { rows |= tsl.SINGLE }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
     if key & V_MORPHED != 0 { rows |= tsl.MORPHED }
     let clipped = key & V_CLIPPED != 0
@@ -248,8 +248,8 @@ fn GpuCache.outputs(c: GpuCache, n: ShaderNodes, key: u64, move shader: tsl.Shad
 }
 
 // The pipeline of a key, a look and the attributes of a geometry. A graph or a pipeline is made once.
-fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0) -> u32 {
-    let place = PipeKey { key, look, layout }
+fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0, counted: bool = false) -> u32 {
+    let place = PipeKey { key, look, layout, counted }
     if c.shapes.get_cloned(place) is .Some(known) { return known }
     if c.nodes is .None { c.nodes = .Some(openShaderNodes()) }
     let index = c.pipes.len().to_u32()
@@ -265,10 +265,10 @@ fn GpuCache.pipe(mut c: GpuCache, key: u64, look: u32 = 0, layout: u32 = 0) -> u
         let swapped = tsl.overrideRows(if key & V_DEPTH != 0 { [] } else { own.overrides() })
         let mine = own.replaces(nodes)
         let sky = c.skyInput(own, key)
-        let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes, sky) } else { shaderFor(mine, key, c.planes, surface, sky) }
+        let shader = if surface && !wide { let attributes: Vec<tsl.AttributeType> = if layout == 0 { [] } else { c.layouts[(layout-1).to_u64()].clone() }; surfaceShader(mine, key, c.planes, own, attributes, sky, counted) } else { shaderFor(mine, key, c.planes, surface, sky, counted) }
         let made = c.outputs(nodes, key, shader, surface, mrt)
         if outputPlace(key) == 0 && key & V_DEPTH == 0 && own.multiplies(key, surface) { made.fragment = scene.premultiplyAlpha(tsl.Fn({ _ => made.fragment.toVar() }).call()) }
-        let pipe = c.openPipe(key, made, own, surface)
+        let pipe = c.openPipe(key, made, own, surface, counted)
         tsl.restoreRows(swapped)
         pipe.look = look
         c.pipes.push(move pipe)
@@ -292,7 +292,7 @@ priv fn layoutEntry(b: tsl.Binding, readOnly: bool) -> gpu.BindGroupLayoutEntry 
         _ => gpu.samplerEntry(b.binding, b.visibility)
     }
 }
-fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, surface: bool) -> Pipe {
+fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, surface: bool, counted: bool) -> Pipe {
     let slots: Vec<u32> = []
     let number = tsl.build(shader, mut slots)
     let program = tsl.program(number)
@@ -315,7 +315,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
     }
     let skinned = key & V_SKINNED != 0
     // The row numbers, then the geometry, the instance matrices and the instance colors.
-    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 { 0 } else { 4 }, instanced: true }]
+    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 || counted { 0 } else { 4 }, instanced: true }]
     let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
     let location: u32 = 1
     let extras: Vec<OwnBuffer> = []
