@@ -97,6 +97,12 @@ async function compare([kind, FRAMES]) {
   const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
   e.__wasm_call_ctors()
   const errors = [], out = e.blood_alloc(4096, 16)
+  const flags = ['clearcoat', 'sheen', 'iridescence', 'anisotropy', 'transmission', 'dispersion', 'retroreflection', 'diffuseRoughness']
+  for (let bits = 0; bits <= 256; bits++) {
+    const model = bits === 256 ? new THREE.PhysicalLightingModel() : new THREE.PhysicalLightingModel(...flags.map((_, i) => Boolean(bits & (1 << i))))
+    const expected = flags.reduce((mask, name, i) => mask | (Number(model[name]) << i), 0)
+    if (e.physicalFlags(bits) !== expected) throw Error(`PhysicalLightingModel flags differ for ${bits}`)
+  }
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice()
   device.onuncapturederror = event => errors.push(event.error.message)
