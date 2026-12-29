@@ -31,7 +31,7 @@ const STUBS = {
 
 // Runs before the scripts of a page. A frame of the page is one animation frame that takes a canvas texture.
 function control([start, step, seed, wanted]) {
-  let now = start, queue = [], id = 0, frames = 0, taken = null
+  let now = start, queue = [], id = 0, frames = 0, taken = null, last = null
   performance.now = () => now
   Date.now = () => now
   window.requestAnimationFrame = f => { queue.push([++id, f]); return id }
@@ -49,7 +49,7 @@ function control([start, step, seed, wanted]) {
   window.problems = []
   GPUQueue.prototype.submit = function (list) {
     submit.call(this, list)
-    if (!taken || !wanted.includes(frames + 1)) return
+    if (!taken) return
     // The texture of a canvas is gone after the task, so each submit of the frame makes the picture again.
     const copy = document.createElement('canvas')
     copy.width = taken.width
@@ -58,7 +58,8 @@ function control([start, step, seed, wanted]) {
     c.fillStyle = '#000'
     c.fillRect(0, 0, copy.width, copy.height)
     c.drawImage(taken, 0, 0)
-    window.shots[frames + 1] = copy
+    last = copy
+    if (wanted.includes(frames + 1)) window.shots[frames + 1] = copy
   }
   addEventListener('error', event => window.problems.push(event.message))
   addEventListener('unhandledrejection', event => window.problems.push(String(event.reason?.stack ?? event.reason)))
@@ -83,7 +84,9 @@ function control([start, step, seed, wanted]) {
       for (const [, f] of list) f(now)
       // A Blood frame can wait for the GPU before it asks for the next one.
       while (!queue.length && !window.problems.length && new Date().getTime() < end) await new Promise(done => setTimeout(done, 1))
+      // A page without an animation loop (a single render) keeps showing its last picture in the frames after it.
       if (taken) { frames++; now += step }
+      else if (last) { frames++; now += step; if (wanted.includes(frames) && !window.shots[frames]) window.shots[frames] = last }
     }
     return Object.entries(window.shots).map(([frame, canvas]) => [Number(frame), canvas.toDataURL()])
   }
