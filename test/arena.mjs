@@ -420,7 +420,9 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
           .sort((a, b) => b.slice(9) - a.slice(9)).map(n => join(cache, n, 'chrome-linux64/chrome')).find(existsSync)
       }
     }
-    chrome = await chromium.launch({ headless: false, executablePath, args })
+    const launchOptions = { headless: false, args }
+    if (executablePath) launchOptions.executablePath = executablePath
+    chrome = await chromium.launch(launchOptions)
     const poses = MOMENTS[1].pose
     const frozenFrame = MOMENTS[1].frames
 
