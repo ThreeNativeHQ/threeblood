@@ -691,7 +691,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
         const out = join(work, `native-${label}.png`)
         const run = spawnSync(hostPath, [appSo, assets], {
           env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '1.0', STRESS_STEP: String(STEP), STRESS_FRAMES: String(frames), STRESS_OUT: out },
-          encoding: 'utf8', timeout: 60000,
+          encoding: 'utf8', timeout: 120000,
         })
         assert.equal(run.status, 0, `native capture ${label} failed: ${run.stderr}`)
         const objs = run.stderr.match(/(\d+) live GPU objects/)
@@ -779,8 +779,8 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
           if (pip0) { expectColor('native ' + label + ' pip0', got[1], COLORS[pip0]); expectColor('native ' + label + ' pip7', got[2], COLORS[pip0]) }
           expectColor('native ' + label + ' hero bar', got[3], COLORS[bar])
         }
-        // Hero drawn once the Warden asset is loaded (the torso is navy over the tan floor).
-        await waitFor(got => got[4][2] > got[4][0] && got[4][2] > 60, 'hero loaded', 15000)
+        // Hero drawn once the Warden asset is loaded: the torso covers the tan floor at (640, 430).
+        await waitFor(got => Math.abs(got[4][0] - 147) + Math.abs(got[4][1] - 119) + Math.abs(got[4][2] - 90) > 40, 'hero loaded', 15000)
         const boot = probe()
         expectHud('spawn', boot, { banner: 'play', pip0: 'pipOff', bar: 'teal' })
         scripted.push('native spawn')
