@@ -22,23 +22,22 @@ try {
     const app = join(root, 'app'), source = readFileSync('test/surfaces/main.blood', 'utf8')
     mkdirSync(app)
     writeFileSync(join(app, 'package.blood'), 'Package {\n    name: "pictures"\n    src: "."\n    entry: "pictures.start"\n    deps: [Dep { name: "threeblood", caps: [] }]\n    caps: []\n}\n')
-    // The window shows the values of the target as they are.
+    // The window encodes its colors, so the shader decodes the values of the target first.
     writeFileSync(join(app, 'main.blood'), source.slice(0, source.indexOf('@export(')).replace('namespace surfaces_test', 'namespace pictures') + `
-pub struct Window { app: App, screen: three.QuadMesh }
-fn openWindow(kind: u32) -> Window {
+fn openWindow(kind: u32) -> App {
     let app = openSurface(kind)
-    app.renderer.setSize(96.0, 64.0)
     let shown = three.MeshBasicNodeMaterial.new()
-    shown.fragmentNode = tsl.vec4(tsl.texture(app.target.texture).rgb, 1f64)
-    Window { app, screen: three.QuadMesh.new(shown) }
+    shown.fragmentNode = tsl.vec4(tsl.sRGBTransferEOTF(tsl.texture(app.target.texture).rgb), 1f64)
+    app.screen = .Some(three.QuadMesh.new(shown))
+    app
 }
-pub fn start(width: f64, height: f64) -> Window { let _ = width+height; openWindow(0) }
-pub fn resize(mut window: Window, width: f64, height: f64) { let _ = width+height; window.app.renderer.setSize(96.0, 64.0) }
-pub fn animate(mut window: Window, time: f64) {
+pub fn start(width: f64, height: f64) -> App { let _ = width+height; openWindow(0) }
+pub fn resize(mut app: App, width: f64, height: f64) { let _ = width+height; app.renderer.setSize(96.0, 64.0) }
+pub fn animate(mut app: App, time: f64) {
     let kind = (time/1000.0).to_u32()
-    if window.app.frames == 0 && kind != window.app.kind { window = openWindow(kind) }
-    picture(mut window.app)
-    window.screen.render(mut window.app.renderer)
+    if app.frames == 0 && kind != app.kind { app = openWindow(kind) }
+    picture(mut app)
+    if app.screen is .Some(quad) { quad.render(mut app.renderer) }
 }
 `)
     execFileSync('tools/native/build', [app, join(root, 'native')], { stdio: 'inherit', timeout: 600000 })
@@ -286,7 +285,7 @@ async function compare(kind) {
   async function theirs() {
     const renderer = new THREE.WebGPURenderer({ canvas: document.createElement('canvas') })
     await renderer.init()
-    renderer.setSize(32, 32)
+    renderer.setSize(96, 64)
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1.5, 0.1, 20)
     camera.position.z = 4.5
     const sun = new THREE.DirectionalLight(0xffffff, 2), lamp = new THREE.PointLight(0xffc080, 12)
