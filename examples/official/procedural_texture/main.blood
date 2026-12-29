@@ -1,0 +1,47 @@
+// r188 examples/webgpu_procedural_texture.html
+namespace procedural_texture
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer }
+
+pub fn start(width: f64, height: f64) -> App {
+    let aspect = width / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect, 1, -1, 0, 2)
+    camera.position.z = 1
+
+    let scene = three.Scene.new()
+
+    // procedural to texture
+    let uvScale = tsl.uniform(4.0)
+    let blurAmount = tsl.uniform(0.5)
+
+    let procedural = tsl.checker(tsl.uv().mul(uvScale))
+    let proceduralToTexture = tsl.convertToTexture(procedural, 512, 512) // ( node, width, height )
+
+    let colorNode = tsl.gaussianBlur(proceduralToTexture, blurAmount, 20)
+
+    // scene
+    let material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = colorNode
+
+    let plane = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(plane)
+
+    // renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    App { camera, scene, renderer }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+    let aspect = width / height
+    let frustumHeight = app.camera.top - app.camera.bottom
+    app.camera.left = -frustumHeight * aspect / 2
+    app.camera.right = frustumHeight * aspect / 2
+    app.camera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

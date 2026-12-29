@@ -82,10 +82,30 @@ priv fn literalType(s: str) -> str {
     if s.starts_with("0x") { "int" } else { "f64" }
 }
 
+priv fn isNumber(ty: str) -> bool {
+    for name in ["f64", "f32", "u64", "u32", "u16", "u8", "i64", "i32", "i16", "i8"] { if ty == name { return true } }
+    false
+}
+// JavaScript has one type for all numbers, so a number changes its type for an r188 parameter or property. The compiler
+// gives a decimal literal the right type itself.
+priv fn Work.number(w: Work, move out: Out, want: str) -> Out {
+    let o = move out
+    if o.ty == "int" {
+        if want != "f64" && want != "f32" || o.pieces.len() != 1 || !sub(w.src, o.pieces[0].lo, o.pieces[0].hi).starts_with("0x") { return o }
+        o.pieces.push(text("u32.to_$want()"))
+        return Out { pieces: move o.pieces, ty: want.clone() }
+    }
+    let pieces: Vec<Piece> = [text("(")]
+    append(mut pieces, o.pieces)
+    pieces.push(text(").to_$want()"))
+    Out { pieces, ty: want.clone() }
+}
+
 // Makes a value fit the type that its place wants.
 fn Work.fit(w: Work, move out: Out, want: str) -> Out {
     let o = move out
     if want == "" || o.ty == "" || o.ty == want { return o }
+    if isNumber(want) && (o.ty == "int" || isNumber(o.ty)) { return w.number(move o, want) }
     let inner = option(want)
     if inner != "" {
         // Blood's own .None means not given and stays .None, even inside a nullable field.
@@ -162,6 +182,13 @@ fn Work.fit(w: Work, move out: Out, want: str) -> Out {
             pieces.push(text("}"))
             return Out { pieces, ty: want.clone() }
         }
+    }
+    // A plain number, or a value such as a Color, in the place of a node.
+    if want == "tsl.Node" && (o.ty == "int" || isNumber(o.ty) || o.ty == "bool") {
+        let pieces: Vec<Piece> = [text("tsl.nodeObject(")]
+        append(mut pieces, o.pieces)
+        pieces.push(text(if o.ty == "int" { "f64)" } else { ")" }))
+        return Out { pieces, ty: want.clone() }
     }
     // The r188 node classes, such as RTTNode and SkyNode, are nodes.
     if want == "tsl.Node" && o.ty.starts_with("three.") && o.ty.ends_with("Node") {
@@ -405,6 +432,8 @@ fn Work.emit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, want: str, 
         .Let { name, ty, value, body } => {
             let declared = if ty is .Some(at) { w.table.typeOf(t, at, w.ns) } else { "" }
             let v = w.value(t, value, declared)
+            // `let x = 0.5` keeps its type open in Blood, also for a function that takes any node.
+            if declared == "" && v.ty == "f64" && t.exprs[value.index()].kind is .Lit { .. } && !sub(w.src, lo(t, value), hi(t, value)).ends_with("f64") { v.pieces.push(text("f64")) }
             let kept = w.vars.len()
             w.bind(name, if declared != "" { declared } else { v.ty })
             let rest = w.last(t, body, want, stmt)
@@ -822,6 +851,14 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
     let path = w.path(t, recv)
     if path != "" && w.constant(t, recv) == "" {
         let f = w.fun("$path.$member") ?? w.knownStatic(t, path, member, types, want)
+        // new Color(style) and new Color(color).
+        if path == "three.Color" && member == "new" && args.len() == 1 {
+            let ty = w.emit(t, args[0].value, "", false).ty
+            if ty == "str" || ty == "three.Color" || w.table.valueOf(ty) == "three.Color" {
+                f = w.fun("three.Color.fromSource") ?? f
+                return w.finish([piece(from, end-3), text("fromSource")], t, end, to, f, 0, args, stmt)
+            }
+        }
         return w.finish([piece(from, end)], t, end, to, f, 0, args, stmt)
     }
     let inner = w.emit(t, recv, "", false)

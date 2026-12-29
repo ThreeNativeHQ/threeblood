@@ -1,0 +1,220 @@
+// The canvas cases of test/canvas.mjs: one renderer draws into two canvases. The r188 side is in that file.
+namespace canvas_test
+pub fn root() {}
+
+// A handle to the app: one renderer, two scenes and the two canvas targets.
+pub struct App {
+    renderer: three.WebGPURenderer, kind: u32, frames: u32 = 0
+    scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>
+    other: three.Object3D, camera2: three.Object3D, shapes: Vec<three.Object3D>
+    first: three.CanvasTarget, second: three.CanvasTarget
+}
+
+fn openPicture(kind: u32) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(128.0, 96.0)
+    let first = renderer.getCanvasTarget()
+    let second = three.CanvasTarget.new(three.Element.canvasOf(2))
+    second.setSize(96.0, 64.0)
+    if kind == 1 {
+        second.setPixelRatio(2.0)
+        second.setSize(100.0, 70.0)
+        second.setViewport(8.0, 6.0, 84.0, 58.0)
+        second.setScissor(12.0, 10.0, 60.0, 40.0)
+        second.setScissorTest(true)
+    }
+    let scene = three.Scene.new()
+    let camera = three.PerspectiveCamera.new(50.0, 128.0/96.0, 0.5, 20.0)
+    camera.position.set(0.0, 0.6, 5.0)
+    let sun = three.DirectionalLight.new(0xffffff, 6.0)
+    sun.position.set(2.0, 3.0, 4.0)
+    scene.add(sun)
+    scene.add(three.AmbientLight.new(0x8090a0, 0.8))
+    let boxes: Vec<three.Object3D> = []
+    let colors = [0xff8040u32, 0x40a0ff, 0x60ff60, 0xffffff]
+    for i: u64 in 0..4 {
+        let node = three.Mesh.new(if i % 2 == 0 { three.BoxGeometry.new(1.2, 1.2, 1.2) } else { three.SphereGeometry.new(0.7, 24, 16) }, three.MeshStandardMaterial.new(.{ color: colors[i], roughness: 0.5 }))
+        node.position.set(i.to_f64()*1.2-1.8, (i % 2).to_f64()*0.8-0.4, i.to_f64()*-0.9)
+        scene.add(node)
+        boxes.push(node)
+    }
+    // The second canvas draws another scene with its own camera.
+    let other = three.Scene.new()
+    let aspect = if kind == 1 { 100.0/70.0 } else { 96.0/64.0 }
+    let camera2 = three.PerspectiveCamera.new(50.0, aspect, 0.5, 20.0)
+    camera2.position.set(0.0, 0.3, 4.5)
+    let sun2 = three.DirectionalLight.new(0xfff0d0, 5.0)
+    sun2.position.set(-2.0, 2.0, 3.0)
+    other.add(sun2)
+    other.add(three.AmbientLight.new(0x404860, 0.7))
+    let shapes: Vec<three.Object3D> = []
+    let more = [0x60ffa0u32, 0xff60a0, 0xffe060]
+    for i: u64 in 0..3 {
+        let node = three.Mesh.new(three.SphereGeometry.new(0.75, 20, 12), three.MeshStandardMaterial.new(.{ color: more[i], roughness: 0.4 }))
+        node.position.set(i.to_f64()*1.4-1.4, i.to_f64()*0.5-0.5, i.to_f64()*-0.7)
+        other.add(node)
+        shapes.push(node)
+    }
+    App { renderer, kind, scene, camera, boxes, other, camera2, shapes, first, second }
+}
+
+pub fn step(mut a: App) {
+    a.frames += 1
+    for i: u64 in 0..a.boxes.len() { a.boxes[i].rotation.set(0.2*a.frames.to_f64(), 0.4*i.to_f64(), 0.0) }
+    for i: u64 in 0..a.shapes.len() { a.shapes[i].rotation.set(0.1*i.to_f64(), 0.3*a.frames.to_f64(), 0.0) }
+    if a.kind == 3 {
+        // r188 frees the cached pass of the canvas target that is current when its size changes.
+        a.renderer.setCanvasTarget(a.second)
+        if a.frames == 2 { a.second.setSize(80.0, 72.0) }
+        if a.frames == 3 { a.second.setDrawingBufferSize(60.0, 48.0, 2.0) }
+    }
+    if a.kind == 4 && a.frames == 2 { a.renderer.setCanvasTarget(a.second); a.second.dispose() }
+    if a.kind == 2 {
+        // The frame ends with the second canvas target as the current one.
+        a.renderer.setClearColor(0x204060, 1.0)
+        a.renderer.setCanvasTarget(a.first)
+        a.renderer.render(a.scene, a.camera)
+        a.renderer.setClearColor(0x402818, 1.0)
+        a.renderer.setCanvasTarget(a.second)
+        a.renderer.render(a.other, a.camera2)
+    } else {
+        a.renderer.setClearColor(0x402818, 1.0)
+        a.renderer.setCanvasTarget(a.second)
+        a.renderer.render(a.other, a.camera2)
+        a.renderer.setClearColor(0x204060, 1.0)
+        a.renderer.setCanvasTarget(a.first)
+        a.renderer.render(a.scene, a.camera)
+    }
+}
+
+@export("make")
+pub fn openApp(kind: u32) -> u64 { std.web.Ref.id(std.web.Ref.new(openPicture(kind))) }
+@export("step")
+pub fn stepApp(app: u64, mut out: [u32]) -> u32 { provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a => step(mut a); a.renderer.flush(mut out) } } }
+@export("finish")
+pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(app).edit { a =>
+        a.second.dispose()
+        a.renderer.dispose()
+        a.renderer.flush(mut out)
+    } }
+}
+// ---------- values against r188 ----------
+priv struct Trace { out: Vec<f64> }
+priv fn add(mut t: Trace, value: f64) { t.out.push(value) }
+priv fn flag(mut t: Trace, value: bool) { t.out.push(if value { 1.0 } else { 0.0 }) }
+priv fn whole(mut t: Trace, value: u32) { t.out.push(value.to_f64()) }
+
+priv fn picture(mut t: Trace, x: three.Texture, framebuffer: bool) {
+    whole(mut t, x.image.width)
+    whole(mut t, x.image.height)
+    whole(mut t, x.image.depth)
+    for v in [x.mapping, x.wrapS, x.wrapT, x.magFilter, x.minFilter, x.anisotropy, x.format, x.type] { whole(mut t, v) }
+    flag(mut t, x.internalFormat is .Some(_))
+    flag(mut t, x.colorSpace == "srgb")
+    for v in [x.generateMipmaps, x.mipmapsAutoUpdate, x.flipY, x.isRenderTargetTexture, x.isArrayTexture, x.isCubeTexture, three.Data3DTexture.isData3DTexture(x)] { flag(mut t, v) }
+    flag(mut t, if framebuffer { three.FramebufferTexture.isFramebufferTexture(x) } else { three.DepthTexture.isDepthTexture(x) })
+}
+priv fn target(mut t: Trace, c: three.CanvasTarget, element: three.Element) {
+    flag(mut t, c.domElement == element)
+    add(mut t, c.getPixelRatio())
+    let two = three.Vector2 {}
+    let _ = c.getSize(mut two)
+    add(mut t, two.x); add(mut t, two.y)
+    let _ = c.getDrawingBufferSize(mut two)
+    add(mut t, two.x); add(mut t, two.y)
+    let four = three.Vector4 {}
+    let _ = c.getViewport(mut four)
+    for n in [four.x, four.y, four.z, four.w] { add(mut t, n) }
+    let _ = c.getScissor(mut four)
+    for n in [four.x, four.y, four.z, four.w] { add(mut t, n) }
+    flag(mut t, c.getScissorTest())
+    picture(mut t, c.colorTexture, true)
+    flag(mut t, c.colorTexture == c.colorTexture)
+    picture(mut t, c.depthTexture, false)
+    flag(mut t, c.depthTexture == c.depthTexture)
+}
+
+@export("facts")
+pub fn facts(mut out: [f64]) -> u32 {
+    let t = Trace { out: Vec.new<f64>() }
+    // A canvas target of the page canvas, through each method that changes its state.
+    let page = three.Element.canvas()
+    let ct = three.CanvasTarget.new(page)
+    target(mut t, ct, page)
+    ct.setPixelRatio(2.0)
+    target(mut t, ct, page)
+    ct.setSize(40.0, 30.0)
+    target(mut t, ct, page)
+    ct.setSize(50.0, 20.0, false)
+    target(mut t, ct, page)
+    ct.setDrawingBufferSize(20.0, 10.0, 3.0)
+    target(mut t, ct, page)
+    ct.setViewport(1.0, 2.0, 3.0, 4.0)
+    target(mut t, ct, page)
+    ct.setViewport(1.0, 2.0, 3.0, 4.0, 0.25, 0.75)
+    target(mut t, ct, page)
+    ct.setScissor(5.0, 6.0, 7.0, 8.0)
+    target(mut t, ct, page)
+    ct.setScissorTest(true)
+    target(mut t, ct, page)
+    ct.setPixelRatio(1.0)
+    target(mut t, ct, page)
+    ct.setPixelRatio(1.0)
+    target(mut t, ct, page)
+    ct.setScissorTest(false)
+    target(mut t, ct, page)
+    // The properties an app can change.
+    let own = three.FramebufferTexture.new(4, 3)
+    ct.colorTexture = own
+    let deep = three.DepthTexture.new(5, 6)
+    ct.depthTexture = deep
+    ct.domElement = three.Element.canvasOf(3)
+    target(mut t, ct, three.Element.canvasOf(3))
+    flag(mut t, ct.colorTexture == own)
+    ct.dispose()
+    target(mut t, ct, three.Element.canvasOf(3))
+
+    // A second canvas and the canvas target of the renderer.
+    let renderer = three.WebGPURenderer.new()
+    let first = renderer.getCanvasTarget()
+    target(mut t, first, page)
+    let second = three.CanvasTarget.new(three.Element.canvasOf(2))
+    target(mut t, second, three.Element.canvasOf(2))
+    second.setPixelRatio(2.0)
+    second.setSize(80.0, 60.0)
+    target(mut t, second, three.Element.canvasOf(2))
+    renderer.setCanvasTarget(second)
+    flag(mut t, renderer.getCanvasTarget() == second)
+    flag(mut t, renderer.domElement == three.Element.canvasOf(2))
+    renderer.setSize(70.0, 50.0)
+    renderer.setPixelRatio(1.5)
+    renderer.setDrawingBufferSize(40.0, 30.0, 2.0)
+    renderer.setViewport(2.0, 3.0, 10.0, 12.0, 0.1, 0.9)
+    renderer.setScissor(3.0, 4.0, 11.0, 13.0)
+    renderer.setScissorTest(true)
+    target(mut t, second, three.Element.canvasOf(2))
+    // The renderer reads and writes the current canvas target.
+    add(mut t, renderer.getPixelRatio())
+    let two = three.Vector2 {}
+    let _ = renderer.getSize(mut two)
+    add(mut t, two.x); add(mut t, two.y)
+    let _ = renderer.getDrawingBufferSize(mut two)
+    add(mut t, two.x); add(mut t, two.y)
+    let four = three.Vector4 {}
+    let _ = renderer.getViewport(mut four)
+    for n in [four.x, four.y, four.z, four.w] { add(mut t, n) }
+    let _ = renderer.getScissor(mut four)
+    for n in [four.x, four.y, four.z, four.w] { add(mut t, n) }
+    flag(mut t, renderer.getScissorTest())
+    second.setSize(44.0, 33.0)
+    let _ = renderer.getSize(mut two)
+    add(mut t, two.x); add(mut t, two.y)
+    renderer.setCanvasTarget(first)
+    flag(mut t, renderer.getCanvasTarget() == first)
+    flag(mut t, renderer.domElement == page)
+    target(mut t, first, page)
+    if t.out.len() > out.len { return 0 }
+    for i: u64 in 0..t.out.len() { out[i] = t.out[i] }
+    t.out.len().to_u32()
+}
