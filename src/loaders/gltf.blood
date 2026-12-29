@@ -2398,91 +2398,6 @@ priv fn callDracoHook(parser: GLTFParser, primitive: GLBPrimitive) -> Option<Buf
 }
 
 
-// The legacy ray and crowd queries read the dense GeometryData cell of a loaded geometry.
-// It carries float positions, normals, uv and (for skinned primitives) four joint bytes and weights.
-priv fn attachLegacyData(geometry: BufferGeometry) {
-    let position = geometry.getAttribute("position") ?? return
-    let count = position.count().to_u64()
-    if count == 0u64 { return }
-    // The bounds are those of the file, as in r188.
-    if geometry.boundingSphere() is .None { geometry.computeBoundingSphere() }
-    let sphere = geometry.boundingSphere() ?? BoundingSphere { center: Vector3.new(0.0,0.0,0.0), radius: 0.0 }
-    let normalAttr = geometry.getAttribute("normal")
-    let uvAttr = geometry.getAttribute("uv")
-    let jointsAttr = geometry.getAttribute("skinIndex")
-    let weightsAttr = geometry.getAttribute("skinWeight")
-    let skinned = jointsAttr is .Some(_) && weightsAttr is .Some(_)
-    let stride: u64 = if skinned { 11u64 } else { 6u64 }
-    let vertices = Vec.with_capacity<u32>(count*stride)
-    let uvs = Vec.with_capacity<u32>(count*2u64)
-    let minX = std.f64.INFINITY
-    let minY = std.f64.INFINITY
-    let minZ = std.f64.INFINITY
-    let maxX = -std.f64.INFINITY
-    let maxY = -std.f64.INFINITY
-    let maxZ = -std.f64.INFINITY
-    let i: u64 = 0
-    while i < count {
-        let x = position.getX(i.to_f64())
-        let y = position.getY(i.to_f64())
-        let z = position.getZ(i.to_f64())
-        if x < minX { minX = x }
-        if x > maxX { maxX = x }
-        if y < minY { minY = y }
-        if y > maxY { maxY = y }
-        if z < minZ { minZ = z }
-        if z > maxZ { maxZ = z }
-        vertices.push(x.to_f32().to_bits())
-        vertices.push(y.to_f32().to_bits())
-        vertices.push(z.to_f32().to_bits())
-        if normalAttr is .Some(nr) {
-            vertices.push(nr.getX(i.to_f64()).to_f32().to_bits())
-            vertices.push(nr.getY(i.to_f64()).to_f32().to_bits())
-            vertices.push(nr.getZ(i.to_f64()).to_f32().to_bits())
-        } else {
-            vertices.push(0u32); vertices.push(0u32); vertices.push(0u32)
-        }
-        if skinned {
-            let jr = jointsAttr ?? return
-            let wr = weightsAttr ?? return
-            let j0 = jr.getComponent(i.to_f64(), 0.0).to_u32() & 255u32
-            let j1 = jr.getComponent(i.to_f64(), 1.0).to_u32() & 255u32
-            let j2 = jr.getComponent(i.to_f64(), 2.0).to_u32() & 255u32
-            let j3 = jr.getComponent(i.to_f64(), 3.0).to_u32() & 255u32
-            vertices.push(j0 | (j1 << 8u32) | (j2 << 16u32) | (j3 << 24u32))
-            for k: u64 in 0..4u64 {
-                vertices.push(wr.getComponent(i.to_f64(), k.to_f64()).to_f32().to_bits())
-            }
-        }
-        if uvAttr is .Some(ur) {
-            uvs.push(ur.getX(i.to_f64()).to_f32().to_bits())
-            uvs.push(ur.getY(i.to_f64()).to_f32().to_bits())
-        } else {
-            uvs.push(0u32); uvs.push(0u32)
-        }
-        i += 1u64
-    }
-    let indices = Vec.new<u32>()
-    if geometry.getIndex() is .Some(index) {
-        let n = index.count().to_u64()
-        let k: u64 = 0
-        while k < n { indices.push(index.getX(k.to_f64()).to_u32()); k += 1u64 }
-    } else {
-        let k: u64 = 0
-        while k < count { indices.push(k.to_u32()); k += 1u64 }
-    }
-    let data = GeometryData {
-        vertices
-        indices
-        uvs
-        skinned
-        center: sphere.center.clone()
-        radius: sphere.radius
-    }
-    let ptr = std.web.Ref.id(std.web.Ref.new(move data))
-    geomEdit(geometry) { s => s.data = ptr }
-}
-
 // r188 GLTFParser.loadGeometries: one BufferGeometry per primitive, shared through the primitive key.
 pub fn GLTFParser.loadGeometries(parser: GLTFParser, primitives: Vec<GLBPrimitive>) -> Vec<BufferGeometry> fails { AssetError } {
     let doc = parser.json()
@@ -2509,7 +2424,6 @@ pub fn GLTFParser.loadGeometries(parser: GLTFParser, primitives: Vec<GLBPrimitiv
         }
         let mode = primitive.mode ?? 4u64
         let final = if mode == 5u64 { toTrianglesDrawMode(geometry, TriangleStripDrawMode) } else if mode == 6u64 { toTrianglesDrawMode(geometry, TriangleFanDrawMode) } else { geometry }
-        attachLegacyData(final)
         editParser(parser) { s => { s.primitiveKeys.push(key.clone()); s.primitiveGeoms.push(final) } }
         out.push(final)
     }
@@ -2539,14 +2453,14 @@ priv fn updateMorphTargets(parser: GLTFParser, mesh: Object3D, meshDef: GLBMesh)
     let _ = parser
     mesh.updateMorphTargets()
     if meshDef.weights.len() != 0 {
-        let list = mesh.morphTargetInfluences() ?? Vec.new<f64>()
+        let list = influencesOf(mesh) ?? Vec.new<f64>()
         while list.len() < meshDef.weights.len() { list.push(0.0) }
         for i: u64 in 0..meshDef.weights.len() { list[i] = meshDef.weights[i] }
         mesh.setMorphTargetInfluences(.Some(list))
     }
     let targetNames = jSub(meshDef.extras, "targetNames")
     if targetNames is .Some(names) {
-        let list = mesh.morphTargetInfluences() ?? Vec.new<f64>()
+        let list = influencesOf(mesh) ?? Vec.new<f64>()
         if names is .List { items } {
             if items.len() == list.len() {
                 let dictionary = Map.new<str, u32>()
@@ -2625,7 +2539,7 @@ pub fn GLTFParser.createNodeMesh(parser: GLTFParser, nodeIndex: u64) -> Option<O
         let ws = weights.clone()
         node.traverse { o =>
             if o.isMesh() {
-                let list = o.morphTargetInfluences() ?? Vec.new<f64>()
+                let list = influencesOf(o) ?? Vec.new<f64>()
                 while list.len() < ws.len() { list.push(0.0) }
                 for i: u64 in 0..ws.len() { list[i] = ws[i] }
                 o.setMorphTargetInfluences(.Some(list))
@@ -3010,12 +2924,12 @@ priv fn createAnimationTracks(parser: GLTFParser, node: Object3D, move rawTimes:
     let targetNames: Vec<str> = Vec.new()
     let property = pathProperty(target.path)
     if property == "morphTargetInfluences" {
-        if node.morphTargetInfluences() is .Some(_) { targetNames.push(if node.name().len != 0 { node.name() } else { node.uuid() }) }
+        if influencesOf(node) is .Some(_) { targetNames.push(if node.name().len != 0 { node.name() } else { node.uuid() }) }
         if node.isGroup() {
             let kids = node.children()
             for i: u64 in 0..kids.length() {
                 let child = kids.at(i)
-                if child.morphTargetInfluences() is .Some(_) { targetNames.push(if child.name().len != 0 { child.name() } else { child.uuid() }) }
+                if influencesOf(child) is .Some(_) { targetNames.push(if child.name().len != 0 { child.name() } else { child.uuid() }) }
             }
         }
     } else {

@@ -363,61 +363,47 @@ fn GpuCache.geometry(mut c: GpuCache, geometry: BufferGeometry) -> u64 {
         c.edits += 1
         let g = GeometryGpu { known: true, id: geometry.id, edit: c.edits }
         c.held += 1
-        if loaded(geometry) is .Some(data) {
-            data.edit { d =>
-                g.x = d.center.x
-                g.y = d.center.y
-                g.z = d.center.z
-                g.radius = d.radius
-                g.skinned = d.skinned
-                g.stride = if d.skinned { 11 } else { 6 }
-                g.count = d.indices.len().to_u32()
-                g.layout = c.layoutOf([tsl.AttributeType.new("position", "vec3"), tsl.AttributeType.new("normal", "vec3")])
-                if g.count <= POOLED && !g.skinned { c.pour(mut g, d.vertices.view_of(), d.indices.view_of()) }
-            }
-        } else {
-            g.geometry = geometry
-            let kind = geometry.type()
-            g.wide = kind == "LineSegmentsGeometry" || kind == "LineGeometry"
-            g.stride = geometry.vertexStride().to_u32()
-            if !g.wide { g.morph = morphShape(geometry) }
-            g.colored = geometry.hasAttribute("color") || geometry.hasAttribute("instanceColorStart")
-            g.veiled = if geometry.getAttribute("color") is .Some(color) { color.itemSize() == 4.0 } else { false }
-            g.hasDist = geometry.hasAttribute("lineDistance")
-            g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
-            g.skinned = geometry.hasSkin()
-            if g.skinned {
-                g.watched[3] = geometry.getAttribute("skinIndex") ?? BufferAttribute {}
-                g.watched[4] = geometry.getAttribute("skinWeight") ?? BufferAttribute {}
-            }
-            for k: u64 in 0..5 {
-                let now = attributeWatch(g.watched[k])
-                g.versions[k] = now[0]
-                g.counts[k] = now[3]
-                if now[1] == 1 { c.dynamic = true }
-            }
-            let extraNames = if g.wide {
-                ["instanceStart", "instanceEnd", "instanceDistanceStart", "instanceColorStart"]
-            } else { ["color", "lineDistance", "", ""] }
-            for k: u64 in 0..4 {
-                if extraNames[k].len == 0 { continue }
-                g.extraWatched[k] = geometry.getAttribute(extraNames[k]) ?? BufferAttribute {}
-                let now = attributeWatch(g.extraWatched[k])
-                g.extraVersions[k] = now[0]
-                g.extraCounts[k] = now[3]
-            }
-            let types: Vec<tsl.AttributeType> = []
-            for name in geometry.attributes().keys() {
-                let size = if geometry.getAttribute(name) is .Some(a) { a.itemSize().to_u64() } else { 0u64 }
-                if size >= 1 && size <= 4 && !g.wide { types.push(tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])) }
-            }
-            g.layout = c.layoutOf(types)
-            let indices = geometry.indexWords(0, std.u64.MAX)
-            g.count = indices.len().to_u32()
-            if g.morph[0] == 0 && g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
-                let vertices = geometry.vertexWords(0, std.u64.MAX, false)
-                c.pour(mut g, vertices.view_of(), indices.view_of())
-            }
+        g.geometry = geometry
+        let kind = geometry.type()
+        g.wide = kind == "LineSegmentsGeometry" || kind == "LineGeometry"
+        g.stride = geometry.vertexStride().to_u32()
+        if !g.wide { g.morph = morphShape(geometry) }
+        g.colored = geometry.hasAttribute("color") || geometry.hasAttribute("instanceColorStart")
+        g.veiled = if geometry.getAttribute("color") is .Some(color) { color.itemSize() == 4.0 } else { false }
+        g.hasDist = geometry.hasAttribute("lineDistance")
+        g.watched = [geometry.getAttribute("position") ?? BufferAttribute {}, geometry.getAttribute("normal") ?? BufferAttribute {}, geometry.getIndex() ?? BufferAttribute {}, BufferAttribute {}, BufferAttribute {}]
+        g.skinned = geometry.hasSkin()
+        if g.skinned {
+            g.watched[3] = geometry.getAttribute("skinIndex") ?? BufferAttribute {}
+            g.watched[4] = geometry.getAttribute("skinWeight") ?? BufferAttribute {}
+        }
+        for k: u64 in 0..5 {
+            let now = attributeWatch(g.watched[k])
+            g.versions[k] = now[0]
+            g.counts[k] = now[3]
+            if now[1] == 1 { c.dynamic = true }
+        }
+        let extraNames = if g.wide {
+            ["instanceStart", "instanceEnd", "instanceDistanceStart", "instanceColorStart"]
+        } else { ["color", "lineDistance", "", ""] }
+        for k: u64 in 0..4 {
+            if extraNames[k].len == 0 { continue }
+            g.extraWatched[k] = geometry.getAttribute(extraNames[k]) ?? BufferAttribute {}
+            let now = attributeWatch(g.extraWatched[k])
+            g.extraVersions[k] = now[0]
+            g.extraCounts[k] = now[3]
+        }
+        let types: Vec<tsl.AttributeType> = []
+        for name in geometry.attributes().keys() {
+            let size = if geometry.getAttribute(name) is .Some(a) { a.itemSize().to_u64() } else { 0u64 }
+            if size >= 1 && size <= 4 && !g.wide { types.push(tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])) }
+        }
+        g.layout = c.layoutOf(types)
+        let indices = geometry.indexWords(0, std.u64.MAX)
+        g.count = indices.len().to_u32()
+        if g.morph[0] == 0 && g.stride == 6 && !g.wide && !g.skinned && g.count <= POOLED && g.count != 0 {
+            let vertices = geometry.vertexWords(0, std.u64.MAX, false)
+            c.pour(mut g, vertices.view_of(), indices.view_of())
         }
         c.geometries[at] = move g
     }
@@ -589,7 +575,7 @@ fn GpuCache.uploadPool(mut c: GpuCache) {
 fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: bool, wire: bool) {
     let at = c.geometry(geometry)
     if c.geometries[at].indices.id == 0 || (wire && c.geometries[at].wires.id == 0) {
-        let indices: Vec<u32> = if loaded(geometry) is .Some(data) { data.edit { d => d.indices.clone() } } else { geometry.indexWords(0, std.u64.MAX) }
+        let indices: Vec<u32> = geometry.indexWords(0, std.u64.MAX)
         if c.geometries[at].indices.id == 0 { c.geometries[at].indices = c.fill(gpu.BufferUsage.INDEX, indices.view_of()) }
         if wire && c.geometries[at].wires.id == 0 {
             let edges: Vec<u32> = Vec.with_capacity(indices.len()*2)
@@ -598,14 +584,7 @@ fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: b
         }
     }
     if (if skinned { c.geometries[at].skins } else { c.geometries[at].vertices }).id != 0 { return }
-    let vertices: Vec<u32> = []
-    if loaded(geometry) is .Some(data) {
-        data.edit { d =>
-            if d.skinned == skinned { vertices = d.vertices.clone() }
-            // A plain mesh draws a skinned geometry without its bones.
-            else { for i: u64 in 0..d.vertices.len() { if i%11 < 6 { vertices.push(d.vertices[i]) } } }
-        }
-    } else { vertices = geometry.vertexWords(0, std.u64.MAX, skinned) }
+    let vertices = geometry.vertexWords(0, std.u64.MAX, skinned)
     let buffer = c.fill(gpu.BufferUsage.VERTEX, vertices.view_of())
     if skinned { c.geometries[at].skins = buffer } else { c.geometries[at].vertices = buffer }
 }
