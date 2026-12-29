@@ -902,6 +902,8 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
         if (path == "three.Mesh" || path == "three.SkinnedMesh") && member == "new" && types.len() == 0 && (args.len() < 2 || w.path(t, args[1].value) == "null") {
             return w.finish([piece(from, end), text("<three.Material>")], t, end, to, f, 0, args, stmt)
         }
+        // The common Loader handle also has HDR methods named setType and parse.
+        if path == "three.LUTCubeLoader" && member == "new" { f.ret = path.clone() }
         // new Color(style) and new Color(color).
         if path == "three.Color" && member == "new" && args.len() == 1 {
             let ty = w.emit(t, args[0].value, "", false).ty
@@ -924,6 +926,19 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
     let r = w.open(move inner, member)
     r.pieces = joined([piece(from, lo(t, recv))], r.pieces)
     let dot: Vec<Piece> = [piece(hi(t, recv), end-member.len)]
+    if r.ty == "three.LUTCubeLoader" {
+        if w.fun("${r.ty}.$member") is .Some(method) {
+            let out = joined([text("${r.ty}.$member(")], r.pieces)
+            for arg in args {
+                out.push(text(", "))
+                let value = w.value(t, arg.value, "")
+                append(mut out, value.pieces)
+            }
+            out.push(text(")"))
+            return Out { pieces: out, ty: if method.ret == "three.Loader" { r.ty.clone() } else { method.ret.clone() } }
+        }
+        r.ty = "three.Loader"
+    }
     if member == "clone" {
         if w.table.has(r.ty, "duplicate") { return w.named(r, dot, "duplicate", end, to, t, args, stmt) }
         let value = w.table.valueOf(r.ty)
