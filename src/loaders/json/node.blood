@@ -11,25 +11,46 @@ namespace three
 
 pub fn NodeLoader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_BASE, manager) }
 
-pub fn NodeLoader.textures(l: Loader) -> Map<str, Texture> { jsonState(l).edit { s => s.textures.clone() } }
-
-// r188 keeps the given dictionary by reference; Blood copies the map into the loader.
-pub fn NodeLoader.setTextures(l: Loader, value: Map<str, Texture>) -> Loader {
-    jsonState(l).edit { mut s => s.textures = value.clone() }
-    l
+// A Blood node is an arena handle (tsl.Node). NodeLoader and NodeObjectLoader hold factories per type;
+// NodeMaterialLoader holds node instances per uuid. Loader.nodes picks the map through this trait.
+@derive(Copy)
+pub struct NodeFactory {
+    priv make: fn() -> tsl.Node
 }
 
-pub fn NodeLoader.nodes(l: Loader) -> Map<str, fn() -> tsl.Node> { jsonState(l).edit { s => s.nodeTypes.clone() } }
+pub fn NodeFactory.new(make: fn() -> tsl.Node) -> NodeFactory { NodeFactory { make } }
 
-// r188 takes a dictionary of node classes; Blood takes factories that make a node.
-pub fn NodeLoader.setNodes(l: Loader, value: Map<str, fn() -> tsl.Node>) -> Loader {
-    jsonState(l).edit { mut s => s.nodeTypes = value.clone() }
-    l
+pub fn NodeFactory.makeNode(f: NodeFactory) -> tsl.Node { let make = f.make; make() }
+
+pub trait LoaderNodes {
+    fn loaderNodes(l: Loader) -> Map<str, Self>
+    fn setLoaderNodes(l: Loader, value: Map<str, Self>) -> Loader
 }
 
-pub fn NodeLoader.createNodeFromType(l: Loader, type: str) -> tsl.Node {
+impl LoaderNodes for NodeFactory {
+    fn loaderNodes(l: Loader) -> Map<str, NodeFactory> { jsonState(l).edit { s => s.nodeTypes.clone() } }
+    fn setLoaderNodes(l: Loader, value: Map<str, NodeFactory>) -> Loader {
+        jsonState(l).edit { mut s => s.nodeTypes = value.clone() }
+        l
+    }
+}
+
+impl LoaderNodes for tsl.Node {
+    fn loaderNodes(l: Loader) -> Map<str, tsl.Node> { jsonState(l).edit { s => s.nodeInstances.clone() } }
+    fn setLoaderNodes(l: Loader, value: Map<str, tsl.Node>) -> Loader {
+        jsonState(l).edit { mut s => s.nodeInstances = value.clone() }
+        l
+    }
+}
+
+pub fn Loader.nodes<T: LoaderNodes>(l: Loader) -> Map<str, T> { T.loaderNodes(l) }
+
+// r188 takes a dictionary of node classes; Blood takes NodeFactory values that make a node.
+pub fn Loader.setNodes<T: LoaderNodes>(l: Loader, value: Map<str, T>) -> Loader { T.setLoaderNodes(l, value) }
+
+pub fn Loader.createNodeFromType(l: Loader, type: str) -> tsl.Node {
     let factory = jsonState(l).edit { s => s.nodeTypes.get_cloned_str(type) }
-    if factory is .Some(make) { return make() }
+    if factory is .Some(make) { return make.makeNode() }
     // r188 logs an error and returns float(), a constant 0.
     tsl.float(0.0f64)
 }
@@ -38,17 +59,11 @@ pub fn NodeLoader.createNodeFromType(l: Loader, type: str) -> tsl.Node {
 
 pub fn NodeMaterialLoader.new(manager: Option<LoadingManager> = .None) -> Loader { newLoader(LOADER_BASE, manager) }
 
-pub fn NodeMaterialLoader.nodes(l: Loader) -> Map<str, tsl.Node> { jsonState(l).edit { s => s.nodeInstances.clone() } }
-
-pub fn NodeMaterialLoader.setNodes(l: Loader, value: Map<str, tsl.Node>) -> Loader {
-    jsonState(l).edit { mut s => s.nodeInstances = value.clone() }
-    l
-}
-
-pub fn NodeMaterialLoader.nodeMaterials(l: Loader) -> Map<str, fn() -> Material> { jsonState(l).edit { s => s.nodeMaterials.clone() } }
+// The node material factories of NodeMaterialLoader and NodeObjectLoader.
+pub fn Loader.nodeMaterials(l: Loader) -> Map<str, fn() -> Material> { jsonState(l).edit { s => s.nodeMaterials.clone() } }
 
 // r188 takes a dictionary of node material classes; Blood takes factories that make one.
-pub fn NodeMaterialLoader.setNodeMaterials(l: Loader, value: Map<str, fn() -> Material>) -> Loader {
+pub fn Loader.setNodeMaterials(l: Loader, value: Map<str, fn() -> Material>) -> Loader {
     jsonState(l).edit { mut s => s.nodeMaterials = value.clone() }
     l
 }
@@ -57,7 +72,7 @@ pub fn NodeMaterialLoader.parse(l: Loader, json: std.json.Value) -> Material {
     let type = nodeJsonType(json)
     let custom = jsonState(l).edit { s => s.nodeMaterials.get_cloned_str(type) }
     let material = if custom is .Some(make) { make() } else { MaterialLoader.createMaterialFromType(type) }
-    let textures = MaterialLoader.textures(l)
+    let textures = l.textures()
     material.fromJSON(json, textures)
     if std.json.Value.get_view(json, "inputNodes") is .Some(inputNodes) {
         if inputNodes is .Object { keys, values } {
@@ -152,20 +167,6 @@ priv fn applyMaterialNode(material: Material, property: str, node: tsl.Node) {
 pub fn NodeObjectLoader.new(manager: Option<LoadingManager> = .None) -> Loader {
     let l = newLoader(LOADER_BASE, manager)
     jsonState(l).edit { mut s => s.nodeObject = true }
-    l
-}
-
-pub fn NodeObjectLoader.nodes(l: Loader) -> Map<str, fn() -> tsl.Node> { jsonState(l).edit { s => s.nodeTypes.clone() } }
-
-pub fn NodeObjectLoader.setNodes(l: Loader, value: Map<str, fn() -> tsl.Node>) -> Loader {
-    jsonState(l).edit { mut s => s.nodeTypes = value.clone() }
-    l
-}
-
-pub fn NodeObjectLoader.nodeMaterials(l: Loader) -> Map<str, fn() -> Material> { jsonState(l).edit { s => s.nodeMaterials.clone() } }
-
-pub fn NodeObjectLoader.setNodeMaterials(l: Loader, value: Map<str, fn() -> Material>) -> Loader {
-    jsonState(l).edit { mut s => s.nodeMaterials = value.clone() }
     l
 }
 

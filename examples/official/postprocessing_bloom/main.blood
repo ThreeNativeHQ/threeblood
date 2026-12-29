@@ -1,0 +1,82 @@
+// r188 examples/webgpu_postprocessing_bloom.html
+namespace postprocessing_bloom
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, timer: three.Timer, mixer: Option<three.AnimationMixer>, model: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    let timer = three.Timer.new()
+
+    let scene = three.Scene.new()
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 1, 100)
+    camera.position.set(-5, 2.5, -3.5)
+    scene.add(camera)
+
+    scene.add(three.AmbientLight.new(0xcccccc))
+
+    let pointLight = three.PointLight.new(0xffffff, 100)
+    camera.add(pointLight)
+
+    let loader = three.GLTFLoader.new()
+    let model = loader.loadAsync("models/gltf/PrimaryIonDrive.glb")
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ReinhardToneMapping
+
+    //
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    // below optimized config is only relevant when using MSAA and also optional.
+    // store no multisampled data and only resolve color
+    let scenePass = tsl.pass(scene, camera, .{
+        storeMultisampledColorBuffer: false,
+        storeMultisampledDepthBuffer: false,
+        storeMultisampledStencilBuffer: false,
+        resolveColorBuffer: true,
+        resolveDepthBuffer: false,
+        resolveStencilBuffer: false
+    })
+    let scenePassColor = scenePass.getTextureNode("output").toInspector("Color")
+
+    let bloomPass = tsl.bloom(scenePassColor).toInspector("Bloom")
+
+    renderPipeline.outputNode = scenePassColor.add(bloomPass)
+
+    //
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.maxPolarAngle = std.f64.PI * 0.5
+    controls.minDistance = 3
+    controls.maxDistance = 8
+
+    App { camera, scene, renderer, renderPipeline, timer, mixer: null, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let model = gltf.scene
+        app.scene.add(model)
+
+        let mixer = three.AnimationMixer.new(model)
+        let clip = gltf.animations[0]
+        mixer.clipAction(clip.optimize()).play()
+        app.mixer = mixer
+    }
+    // The page starts its animation when the model is there.
+    if app.mixer is .Some(mixer) {
+        app.timer.update(time)
+        mixer.update(app.timer.getDelta())
+    }
+    app.renderPipeline.render(mut app.renderer)
+}

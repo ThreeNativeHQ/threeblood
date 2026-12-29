@@ -219,7 +219,8 @@ try {
     const { share: limit = SHARE } = LIMITS[name] ?? {}
     const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, name in FILES)
     const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html`, name in FILES)
-    for (const error of theirs.errors) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
+    // Some r188 pages call render() when their model is there. On a slow machine that is before the page has its GPU device.
+    for (const error of theirs.errors) if (!/before the backend is initialized/.test(error)) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
     for (const error of ours.errors) failures.push(`${name}: Blood: ${error.slice(0, 1500)}`)
     const line = []
     let sparse = { colors: 0, changed: 0, frame: 0 }

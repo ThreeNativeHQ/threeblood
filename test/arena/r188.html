@@ -1,0 +1,282 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sunspire r188</title>
+<style>body { margin: 0; overflow: hidden } canvas { display: block }</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.webgpu.js",
+  "three/webgpu": "/node_modules/three/build/three.webgpu.js",
+  "three/tsl": "/node_modules/three/build/three.tsl.js",
+  "three/addons/": "/node_modules/three/examples/jsm/"
+} }
+</script>
+<script type="module">
+// The same scene as examples/arena on three r188: the court of court.blood, the same lights,
+// camera, HUD and fixed Warden poses. window.apply(poses) poses the fighters and draws a frame.
+import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
+
+const WIDTH = innerWidth, HEIGHT = innerHeight
+const SKY = 0x8f9cc4, FOG_COLOR = 0xc9b49b, FOG_NEAR = 30, FOG_FAR = 88
+const SUN_COLOR = 0xffe0b8, SUN_INTENSITY = 2.7, SUN_X = -14, SUN_Y = 19, SUN_Z = -10
+const SKY_LIGHT = 0xbcd2ff, GROUND_LIGHT = 0x6b5644, HEMI_INTENSITY = 1.35
+const CAMERA_FOV = 52, CAMERA_BACK = 5.9, CAMERA_HEIGHT = 3.6, CAMERA_LOOK = 2.0
+const SHADOW_EXTENT = 21, SHADOW_MAP = 2048
+const BANNER_PLAY = 0x4f80d0, BANNER_WIN = 0xffc94a, BANNER_LOSE = 0xd9433a
+const BAR_BACK = 0x141c2e, HERO_BAR = 0x55e6c4, HERO_HURT = 0xffffff, ENEMY_BAR = 0xf06a3c
+const PIP_DARK = 0x263350, PIP_GOLD = 0xffc94a, RING_HERO = 0x55e6c4, RING_ENEMY = 0xf06a3c
+const HUD_DISTANCE = 0.5, HERO_BAR_WIDTH = 0.58, HERO_BAR_HEIGHT = 0.028, HERO_BAR_Y = -0.205
+const ENEMY_BAR_WIDTH = 0.9, ENEMY_BAR_HEIGHT = 0.075, ENEMY_BAR_Y = 2.62
+
+window.errors = []
+addEventListener('error', e => window.errors.push(e.message))
+addEventListener('unhandledrejection', e => window.errors.push(String(e.reason?.stack ?? e.reason)))
+
+function lay(court, geometry, material, x, y, z, pitch, yaw, roll, cast, receive) {
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.position.set(x, y, z)
+  mesh.rotation.set(pitch, yaw, roll)
+  mesh.castShadow = cast
+  mesh.receiveShadow = receive
+  court.add(mesh)
+}
+
+function buildCourt() {
+  const court = new THREE.Group()
+  const floor = new THREE.MeshStandardMaterial({ color: 0x9c8461, roughness: 0.95 })
+  const apron = new THREE.MeshStandardMaterial({ color: 0x857054, roughness: 0.96 })
+  const dark = new THREE.MeshStandardMaterial({ color: 0x5a4939, roughness: 0.9 })
+  const stone = new THREE.MeshStandardMaterial({ color: 0xa98f6b, roughness: 0.88 })
+  const teal = new THREE.MeshStandardMaterial({ color: 0x2f7f7c, roughness: 0.55, metalness: 0.15 })
+  const gold = new THREE.MeshStandardMaterial({ color: 0xe2b25c, roughness: 0.38, metalness: 0.35, emissive: 0xe2b25c, emissiveIntensity: 0.3 })
+  const ember = new THREE.MeshStandardMaterial({ color: 0xffa14a, roughness: 0.6, emissive: 0xffa14a, emissiveIntensity: 1.6 })
+
+  const apronGeo = new THREE.RingGeometry(15.0, 36.0, 64)
+  const floorGeo = new THREE.CircleGeometry(15.0, 64)
+  const inlayGeo = new THREE.RingGeometry(13.2, 13.9, 64)
+  const trimGeo = new THREE.RingGeometry(12.95, 13.15, 64)
+  const ringGeo = new THREE.RingGeometry(2.55, 3.05, 48)
+  const centerGeo = new THREE.CircleGeometry(2.5, 32)
+  const flat = -Math.PI / 2
+  lay(court, apronGeo, apron, 0.0, -0.02, 0.0, flat, 0.0, 0.0, false, true)
+  lay(court, floorGeo, floor, 0.0, 0.0, 0.0, flat, 0.0, 0.0, false, true)
+  lay(court, inlayGeo, dark, 0.0, 0.008, 0.0, flat, 0.0, 0.0, false, true)
+  lay(court, trimGeo, gold, 0.0, 0.012, 0.0, flat, 0.0, 0.0, false, true)
+  lay(court, ringGeo, teal, 0.0, 0.012, 0.0, flat, 0.0, 0.0, false, true)
+  lay(court, centerGeo, dark, 0.0, 0.006, 0.0, flat, 0.0, 0.0, false, true)
+
+  const pillarGeo = new THREE.CylinderGeometry(0.5, 0.66, 4.6, 8)
+  const capGeo = new THREE.BoxGeometry(1.4, 0.32, 1.4)
+  const panelGeo = new THREE.BoxGeometry(7.4, 2.3, 0.5)
+  const sillGeo = new THREE.BoxGeometry(7.4, 0.28, 0.66)
+  for (let k = 0; k < 12; k++) {
+    const a = k * Math.PI * 2 / 12
+    const x = Math.sin(a) * 16.0, z = Math.cos(a) * 16.0
+    lay(court, pillarGeo, stone, x, 2.3, z, 0.0, a, 0.0, true, true)
+    lay(court, capGeo, dark, x, 4.72, z, 0.0, a, 0.0, true, true)
+    const m = (k + 0.5) * Math.PI * 2 / 12
+    const mx = Math.sin(m) * 16.0, mz = Math.cos(m) * 16.0
+    lay(court, panelGeo, stone, mx, 1.15, mz, 0.0, m, 0.0, true, true)
+    lay(court, sillGeo, dark, mx, 2.42, mz, 0.0, m, 0.0, true, true)
+  }
+
+  const towerGeo = new THREE.BoxGeometry(2.6, 8.6, 2.6)
+  const spireGeo = new THREE.ConeGeometry(2.1, 3.4, 4)
+  for (let k = 0; k < 4; k++) {
+    const a = (k + 0.5) * Math.PI / 2
+    const x = Math.sin(a) * 16.8, z = Math.cos(a) * 16.8
+    lay(court, towerGeo, stone, x, 4.3, z, 0.0, a, 0.0, true, true)
+    lay(court, spireGeo, teal, x, 10.3, z, 0.0, a + Math.PI / 4, 0.0, true, false)
+  }
+
+  const postGeo = new THREE.BoxGeometry(0.85, 4.6, 0.85)
+  const lintelGeo = new THREE.BoxGeometry(5.6, 0.85, 0.95)
+  const doorGeo = new THREE.BoxGeometry(4.0, 4.0, 0.3)
+  const plateGeo = new THREE.BoxGeometry(5.2, 2.6, 0.45)
+  const discGeo = new THREE.CircleGeometry(1.05, 32)
+  const rayGeo = new THREE.BoxGeometry(0.24, 1.5, 0.18)
+  lay(court, postGeo, stone, -2.2, 2.3, -15.1, 0.0, 0.0, 0.0, true, true)
+  lay(court, postGeo, stone, 2.2, 2.3, -15.1, 0.0, 0.0, 0.0, true, true)
+  lay(court, lintelGeo, stone, 0.0, 4.75, -15.1, 0.0, 0.0, 0.0, true, true)
+  lay(court, doorGeo, dark, 0.0, 2.0, -15.25, 0.0, 0.0, 0.0, true, true)
+  lay(court, plateGeo, stone, 0.0, 6.05, -15.75, 0.0, 0.0, 0.0, true, true)
+  lay(court, discGeo, gold, 0.0, 6.05, -15.4, 0.0, 0.0, 0.0, false, true)
+  for (let k = 0; k < 8; k++) {
+    const b = k * Math.PI * 2 / 8
+    lay(court, rayGeo, gold, Math.sin(b) * 2.0, 6.05 + Math.cos(b) * 2.0, -15.45, 0.0, 0.0, -b, false, false)
+  }
+
+  const pedestalGeo = new THREE.CylinderGeometry(0.3, 0.42, 1.25, 8)
+  const flameGeo = new THREE.ConeGeometry(0.3, 0.85, 8)
+  for (let k = 0; k < 4; k++) {
+    const a = k * Math.PI / 2 + Math.PI / 4
+    const x = Math.sin(a) * 14.6, z = Math.cos(a) * 14.6
+    lay(court, pedestalGeo, stone, x, 0.62, z, 0.0, a, 0.0, true, true)
+    lay(court, flameGeo, ember, x, 1.66, z, 0.0, a, 0.0, false, false)
+  }
+  return court
+}
+
+function quad(parent, geometry, material, width, height, x, y, z, order) {
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.scale.set(width, height, 1.0)
+  mesh.position.set(x, y, z)
+  mesh.renderOrder = order
+  parent.add(mesh)
+  return mesh
+}
+
+function hudMaterial(color) {
+  return new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false, fog: false, toneMapped: false })
+}
+
+const scene = new THREE.Scene()
+scene.background = new THREE.Color(SKY)
+scene.fog = new THREE.Fog(FOG_COLOR, FOG_NEAR, FOG_FAR)
+scene.add(buildCourt())
+scene.add(new THREE.HemisphereLight(SKY_LIGHT, GROUND_LIGHT, HEMI_INTENSITY))
+const sun = new THREE.DirectionalLight(SUN_COLOR, SUN_INTENSITY)
+sun.position.set(SUN_X, SUN_Y, SUN_Z)
+sun.castShadow = true
+sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP)
+sun.shadow.camera.left = -SHADOW_EXTENT
+sun.shadow.camera.right = SHADOW_EXTENT
+sun.shadow.camera.top = SHADOW_EXTENT
+sun.shadow.camera.bottom = -SHADOW_EXTENT
+sun.shadow.camera.near = 1.0
+sun.shadow.camera.far = 60.0
+sun.shadow.camera.updateProjectionMatrix()
+sun.shadow.bias = -0.0004
+sun.shadow.normalBias = 0.03
+scene.add(sun)
+
+const camera = new THREE.PerspectiveCamera(CAMERA_FOV, WIDTH / HEIGHT, 0.1, 140.0)
+scene.add(camera)
+
+const hud = new THREE.Group()
+camera.add(hud)
+const quadGeo = new THREE.PlaneGeometry(1.0, 1.0)
+const barBack = hudMaterial(BAR_BACK)
+const heroMat = hudMaterial(HERO_BAR)
+const enemyMat = hudMaterial(ENEMY_BAR)
+const pipOn = hudMaterial(PIP_GOLD)
+const pipOff = hudMaterial(PIP_DARK)
+const playMat = hudMaterial(BANNER_PLAY)
+const winMat = hudMaterial(BANNER_WIN)
+const loseMat = hudMaterial(BANNER_LOSE)
+quad(hud, quadGeo, barBack, HERO_BAR_WIDTH + 0.04, 0.05, 0.0, HERO_BAR_Y, -HUD_DISTANCE, 10.0)
+const heroFill = quad(hud, quadGeo, heroMat, HERO_BAR_WIDTH, HERO_BAR_HEIGHT, 0.0, HERO_BAR_Y, -HUD_DISTANCE + 0.001, 11.0)
+const banner = quad(hud, quadGeo, playMat, 0.25, 0.038, -0.265, 0.196, -HUD_DISTANCE + 0.001, 12.0)
+const pips = []
+for (let i = 0; i < 8; i++) {
+  const x = (i - 3.5) * 0.032
+  pips.push(quad(hud, quadGeo, pipOff, 0.022, 0.022, x, -0.17, -HUD_DISTANCE + 0.001, 11.0))
+}
+const barPivots = [], barFills = []
+for (let i = 0; i < 8; i++) {
+  const pivot = new THREE.Group()
+  quad(pivot, quadGeo, barBack, ENEMY_BAR_WIDTH + 0.07, 0.14, 0.0, 0.0, 0.0, 8.0)
+  const fill = quad(pivot, quadGeo, enemyMat, ENEMY_BAR_WIDTH, ENEMY_BAR_HEIGHT, 0.0, 0.0, 0.001, 9.0)
+  scene.add(pivot)
+  barPivots.push(pivot)
+  barFills.push(fill)
+}
+
+const ringGeo = new THREE.RingGeometry(0.7, 0.86, 24)
+const ringHero = new THREE.MeshBasicMaterial({ color: RING_HERO, fog: false, toneMapped: false })
+const ringEnemy = new THREE.MeshBasicMaterial({ color: RING_ENEMY, fog: false, toneMapped: false })
+
+const renderer = new THREE.WebGPURenderer({ antialias: true })
+renderer.setPixelRatio(1.0)
+renderer.setSize(WIDTH, HEIGHT)
+renderer.shadowMap.enabled = true
+document.body.append(renderer.domElement)
+
+let shot
+
+const gltf = await new GLTFLoader().loadAsync('/examples/arena/assets/warden.glb')
+const idleClip = THREE.AnimationClip.findByName(gltf.animations, 'Idle')
+const runClip = THREE.AnimationClip.findByName(gltf.animations, 'Run')
+const attackClip = THREE.AnimationClip.findByName(gltf.animations, 'Attack')
+const rigs = []
+let armor = null, enemyArmor = null
+for (let count = 0; count < 9; count++) {
+  const holder = new THREE.Group()
+  const ring = new THREE.Mesh(ringGeo, count === 0 ? ringHero : ringEnemy)
+  ring.rotation.x = -Math.PI / 2
+  ring.position.y = 0.04
+  holder.add(ring)
+  const body = SkeletonUtils.clone(gltf.scene)
+  body.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true } })
+  if (!armor) {
+    armor = body.getObjectByName('Armor').material
+    armor.emissive.setHex(0x16264a)
+    armor.emissiveIntensity = 1.0
+    enemyArmor = armor.clone()
+    enemyArmor.color.setHex(0xffc2a8)
+    enemyArmor.emissive.setHex(0x3a1a10)
+    enemyArmor.emissiveIntensity = 1.0
+  } else {
+    body.traverse(o => { if (o.isMesh) o.material = enemyArmor })
+  }
+  const mixer = new THREE.AnimationMixer(body)
+  const idle = mixer.clipAction(idleClip)
+  const run = mixer.clipAction(runClip)
+  const attack = mixer.clipAction(attackClip)
+  holder.add(body)
+  scene.add(holder)
+  rigs.push({ holder, mixer, actions: [idle, run, attack], clip: -1 })
+}
+
+function stretch(bar, left, width, fraction) {
+  const w = width * fraction
+  bar.scale.x = Math.max(w, 0.0001)
+  bar.position.x = left + w * 0.5
+}
+
+// poses: { status, kills, hurt, yaw, fighters: [{ x, z, yaw, clip, time, hp }] }
+window.apply = async poses => {
+  for (let i = 0; i < 9; i++) {
+    const f = poses.fighters[i], rig = rigs[i]
+    const show = i === 0 || f.hp > 0
+    rig.holder.position.set(f.x, 0.0, f.z)
+    rig.holder.rotation.y = f.yaw
+    rig.holder.visible = show
+    if (!show) continue
+    if (rig.clip !== f.clip) {
+      if (rig.clip >= 0) rig.actions[rig.clip].stop()
+      rig.actions[f.clip].reset().play()
+      rig.clip = f.clip
+    }
+    rig.mixer.setTime(f.time)
+  }
+  const hero = poses.fighters[0]
+  stretch(heroFill, -HERO_BAR_WIDTH * 0.5, HERO_BAR_WIDTH, Math.min(Math.max(hero.hp / 100, 0), 1))
+  heroMat.color.setHex(poses.hurt ? HERO_HURT : HERO_BAR)
+  banner.material = [playMat, winMat, loseMat][poses.status] ?? playMat
+  for (let i = 0; i < 8; i++) {
+    const e = poses.fighters[1 + i]
+    const pivot = barPivots[i], alive = e.hp > 0
+    pivot.visible = alive
+    if (alive) {
+      pivot.position.set(e.x, ENEMY_BAR_Y, e.z)
+      pivot.rotation.y = -poses.yaw
+      stretch(barFills[i], -ENEMY_BAR_WIDTH * 0.5, ENEMY_BAR_WIDTH, Math.min(Math.max(e.hp / 100, 0), 1))
+    }
+  }
+  for (let i = 0; i < 8; i++) pips[i].material = i < poses.kills ? pipOn : pipOff
+  const hx = hero.x, hz = hero.z
+  camera.position.set(hx - Math.sin(poses.yaw) * CAMERA_BACK, CAMERA_HEIGHT, hz + Math.cos(poses.yaw) * CAMERA_BACK)
+  camera.lookAt(hx, CAMERA_LOOK, hz)
+  await renderer.init()
+  renderer.render(scene, camera)
+  // Capture only fixed poses. Timed renderOnce calls must not read back the canvas.
+  shot = renderer.domElement.toDataURL('image/png')
+  await renderer.backend.device.queue.onSubmittedWorkDone()
+}
+
+window.shoot = () => shot
+window.renderOnce = () => { renderer.render(scene, camera) }
+window.ready = true
+</script>

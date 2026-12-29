@@ -777,7 +777,7 @@ priv fn setupParserLoaders(parser: GLTFParser) {
         let fileLoader = FileLoader.new(managerOpt)
         let _ = fileLoader.setPriority(priority)
         let _ = fileLoader.setCache(cache)
-        let _ = FileLoader.setResponseType(fileLoader, "arraybuffer")
+        let _ = fileLoader.setResponseType("arraybuffer")
         if withCredentials || s.options.crossOrigin == "use-credentials" { let _ = fileLoader.setWithCredentials(true) }
         let _ = fileLoader.setRequestHeader(requestHeader)
         s.textureLoader = textureLoader
@@ -1501,10 +1501,10 @@ priv fn readComponent(bytes: [u8], at: u64, kind: u64) -> f64 {
     0.0
 }
 
-priv fn writeComponent(bytes: [u8], at: u64, kind: u64, value: f64) {
+priv fn writeComponent(mut bytes: [u8], at: u64, kind: u64, value: f64) {
     if kind == 5126 { let bits = value.to_f32().to_bits(); bytes[at] = (bits & 255u32).to_u8(); bytes[at + 1] = ((bits >> 8u32) & 255u32).to_u8(); bytes[at + 2] = ((bits >> 16u32) & 255u32).to_u8(); bytes[at + 3] = ((bits >> 24u32) & 255u32).to_u8() }
     else if kind == 5125 { let bits = value.to_u64().to_u32(); bytes[at] = (bits & 255u32).to_u8(); bytes[at + 1] = ((bits >> 8u32) & 255u32).to_u8(); bytes[at + 2] = ((bits >> 16u32) & 255u32).to_u8(); bytes[at + 3] = ((bits >> 24u32) & 255u32).to_u8() }
-    else if kind == 5123 { let bits = value.to_f64().to_u64().to_u16(); bytes[at] = (bits & 255u16).to_u8(); bytes[at + 1] = ((bits >> 8u16) & 255u16).to_u8() }
+    else if kind == 5123 { let bits = value.to_u64().to_u16(); bytes[at] = (bits & 255u16).to_u8(); bytes[at + 1] = ((bits >> 8u16) & 255u16).to_u8() }
     else if kind == 5122 { let bits = value.to_i64().to_i16().to_u16(); bytes[at] = (bits & 255u16).to_u8(); bytes[at + 1] = ((bits >> 8u16) & 255u16).to_u8() }
     else if kind == 5121 { bytes[at] = (value.to_u64() & 255u64).to_u8() }
     else { bytes[at] = (value.to_i64().to_i8()).to_u8() }
@@ -1720,7 +1720,7 @@ priv fn basisTexture(parser: GLTFParser, image: GLBImage, loader: Loader) -> Tex
         let found = if uri.starts_with("data:") { dataURIBytes(uri) } else { editParser(parser) { s => s.files.get_cloned_str(uri) } }
         found ?? fail gltfMessage("THREE.GLTFLoader: Couldn't load texture ${uri}")
     }
-    match try KTX2Loader.decode(loader, bytes.view_of()) {
+    match try loader.decode(bytes.view_of()) {
         .Ok(texture) => texture,
         .Err(.Failed { message }) => fail gltfMessage(message),
     }
@@ -1735,7 +1735,7 @@ priv fn loadImageSourceIndex(parser: GLTFParser, sourceIndex: u64, loader: Loade
     let sourceDef = doc.images[sourceIndex]
     let options = parser.options()
     let manager = options.manager
-    let basis = KTX2Loader.isKTX2Loader(loader)
+    let basis = loader.isKTX2Loader()
     let texture = if basis { basisTexture(parser, sourceDef, loader)? } else { Texture.new() }
     let generation = nextGeneration(texture)
     if basis {
@@ -2453,7 +2453,7 @@ priv fn decodeDracoPrimitive(parser: GLTFParser, primitive: GLBPrimitive, loader
         wanted.push(DRACOAttribute { name: attributeName(name), id, componentType: accessor.componentType.to_u32() })
         normalized.push(accessor.normalized)
     }
-    let made = try DRACOLoader.decodeDracoFile(loader, bytes.view_of(), wanted.clone(), true, LinearSRGBColorSpace)
+    let made = try loader.decodeDracoFile(bytes.view_of(), wanted.clone(), true, LinearSRGBColorSpace)
     match made {
         .Err(.Failed { message }) => fail gltfMessage(message)
         .Ok(geometry) => {
@@ -3212,7 +3212,8 @@ fn decodeMeshoptViews(doc: GLB, mut buffers: Vec<Option<Vec<u8>>>, decoder: Opti
 // ---------- legacy asset helpers used by the asset queue tests ----------
 
 pub fn GLTF.geometry(asset: GLTF, node: Object3D) -> GLBMesh fails { AssetError } {
-    let i = if hasExtra(node) { extra(node).edit { e => e.gltfMesh } } else { .None } ?? fail .Bounds
+    let found: Option<u64> = if hasExtra(node) { extra(node).edit { e => e.gltfMesh } } else { .None }
+    let i = found ?? fail .Bounds
     let doc = GLTFParser.json(asset.parser)
     if i >= doc.meshes.len() { fail .Bounds }
     doc.meshes[i].clone()
