@@ -236,7 +236,10 @@ try {
         env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: String(name in FILES ? HOLD : 0), STRESS_OUT: out } })
       if (host.status !== 0 || /error/i.test(host.stderr)) failures.push(`${name}: native: ${(host.stderr || String(host.signal)).slice(0, 1500)}`)
       else {
-        const url = 'data:image/png;base64,' + readFileSync(out).toString('base64')
+        // control() captures the last submitted canvas. The native host writes extra canvases by element id.
+        const picture = name === 'multiple_canvas' ? join(at, 'out-41.png')
+          : name === 'reversed_depth_buffer' ? join(at, 'out-3.png') : out
+        const url = 'data:image/png;base64,' + readFileSync(picture).toString('base64')
         save(`${name}-${FRAMES.at(-1)}-native`, url)
         const { share, most } = await judge.evaluate(match, [theirs.shots.get(FRAMES.at(-1)), url, LEVELS])
         line.push(`native ${(share * 100).toFixed(2)}% (${most})`)
