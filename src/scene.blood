@@ -107,9 +107,10 @@ pub fn Object3D.setOverrideMaterial(scene: Object3D, overrideMaterial: Option<Ma
 }
 
 // ---------- mesh ----------
-pub fn Mesh.new(geometry: BufferGeometry = BufferGeometry {}, material: Option<Material> = .None) -> Object3D {
+pub fn Mesh.new<M: IntoMaterial>(geometry: BufferGeometry = BufferGeometry {}, material: Option<M> = .None) -> Object3D {
     let actual = if geometry.ptr == 0 { BufferGeometry.new() } else { geometry }
-    openMesh(MESH, actual, material ?? MeshBasicMaterial.new())
+    let chosen: Material = if material is .Some(value) { value.toMaterial() } else { MeshBasicMaterial.new() }
+    openMesh(MESH, actual, chosen)
 }
 priv fn openMesh(kind: u32, geometry: BufferGeometry, material: Material) -> Object3D {
     let mesh = openNode(kind)
@@ -120,7 +121,8 @@ priv fn openMesh(kind: u32, geometry: BufferGeometry, material: Material) -> Obj
 }
 priv fn copyMesh(o: Object3D, source: Object3D) {
     o.setGeometry(source.geometry())
-    o.setMaterial(source.material())
+    let mat = source.material()
+    o.setMaterial(if mat.isMaterialList() { mat.duplicate() } else { mat })
     o.setCount(source.count())
     if hasExtra(source) || hasExtra(o) {
         o.setMorphTargetInfluences(source.morphTargetInfluences())
@@ -143,7 +145,7 @@ pub fn Object3D.material(mesh: Object3D) -> Material {
     if hasState(mesh, HELPER) && hkind(mesh) == HK_HEMISPHERE { return childAt(mesh, 0).material() }
     std.web.load<Material>(meshCell(mesh, MATERIAL, 8))
 }
-pub fn Object3D.setMaterial(mesh: Object3D, material: Material) { std.web.store<Material>(meshCell(mesh, MATERIAL, 8), material) }
+pub fn Object3D.setMaterial<M: IntoMaterial>(mesh: Object3D, material: M) { std.web.store<Material>(meshCell(mesh, MATERIAL, 8), material.toMaterial()) }
 pub fn Object3D.count(mesh: Object3D) -> u32 { get32(cell(mesh, COUNT, 4)) }
 pub fn Object3D.setCount(mesh: Object3D, count: u32) { put32(cell(mesh, COUNT, 4), count) }
 pub fn Object3D.morphTargetInfluences(mesh: Object3D) -> Option<Vec<f64>> { if hasExtra(mesh) { extra(mesh).edit { e => e.morphTargetInfluences.clone() } } else { .None } }
@@ -158,8 +160,8 @@ pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: 
 // Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
 priv const INSTANCE_WORDS: u64 = 25
 
-pub fn InstancedMesh.new(geometry: BufferGeometry, material: Material, count: u32) -> Object3D {
-    let mesh = openMesh(MESH | INSTANCED, geometry, material)
+pub fn InstancedMesh.new<M: IntoMaterial>(geometry: BufferGeometry, material: M, count: u32) -> Object3D {
+    let mesh = openMesh(MESH | INSTANCED, geometry, material.toMaterial())
     openInstances(mesh, count.to_u64())
     mesh.setCount(count)
     mesh

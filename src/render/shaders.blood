@@ -57,8 +57,10 @@ priv const SKY_MODES: u64 = 63
 priv const V_OUTPUT: u64 = 50
 // The renderer has a logarithmic depth buffer.
 priv const V_LOG_DEPTH: u64 = 1 << 63
+// A BatchedMesh draws with the instanced vertex layout, but is not an InstancedMesh of r188.
+priv const V_BATCHED: u64 = 1 << 62
 // The place of the render target formats in the list, plus one.
-priv fn outputPlace(key: u64) -> u64 { (key & ~V_LOG_DEPTH) >> V_OUTPUT }
+priv fn outputPlace(key: u64) -> u64 { (key & ~(V_LOG_DEPTH | V_BATCHED)) >> V_OUTPUT }
 // r188 NodeMaterial.setupDepth for a material without depthNode.
 priv fn bufferDepth(key: u64) -> tsl.Node {
     if key & V_LOG_DEPTH == 0 || key & (V_FLAT | V_DEPTH) != 0 { return tsl.NONE }
@@ -173,7 +175,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
         attributes[1].offset = 3
         stride = 6
     }
-    if key & V_INSTANCED != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
+    if key & (V_INSTANCED | V_BATCHED) != 0 { rows |= tsl.SINGLE | tsl.INSTANCED }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
     if key & V_MORPHED != 0 { rows |= tsl.MORPHED }
     let clipped = key & V_CLIPPED != 0
@@ -318,7 +320,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
     }
     let skinned = key & V_SKINNED != 0
     // The row numbers, then the geometry, the instance matrices and the instance colors.
-    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & V_INSTANCED != 0 { 0 } else { 4 }, instanced: true }]
+    let buffers: Vec<gpu.VertexBufferLayout> = [gpu.VertexBufferLayout { arrayStride: if key & (V_INSTANCED | V_BATCHED) != 0 { 0 } else { 4 }, instanced: true }]
     let attributes: Vec<gpu.VertexAttribute> = [gpu.VertexAttribute { shaderLocation: 0, format: "uint32" }]
     if key & V_MESHLET == V_MESHLET {
         buffers[0].arrayStride = 8
@@ -331,7 +333,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
             let colorBits = (if key & V_GEOM_COLOR != 0 { 12 } else { 0 }) + (if key & V_GEOM_DIST != 0 { 4 } else { 0 })
             buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24+colorBits } })
             // The geometry buffer has the position and the normal. Each other attribute has a buffer after those of the instances.
-            let next = if key & V_INSTANCED == 0 { 2u32 } else if key & V_COLOR != 0 { 4 } else { 3 }
+            let next = if key & (V_INSTANCED | V_BATCHED) == 0 { 2u32 } else if key & V_COLOR != 0 { 4 } else { 3 }
             for a in program.attributes {
                 let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
                 if name == "position" || name == "normal" { attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" }) }
@@ -374,7 +376,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
             }
         }
     }
-    if key & V_INSTANCED != 0 {
+    if key & (V_INSTANCED | V_BATCHED) != 0 {
         buffers.push(gpu.VertexBufferLayout { arrayStride: 64, instanced: true })
         if key & V_COLOR != 0 { buffers.push(gpu.VertexBufferLayout { arrayStride: 12, instanced: true }) }
         for i: u32 in 0..4 { attributes.push(gpu.VertexAttribute { buffer: 2, shaderLocation: location+i, offset: i*16, format: "float32x4" }) }
