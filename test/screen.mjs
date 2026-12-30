@@ -330,6 +330,13 @@ async function native() {
   const x = (...args) => execFileSync('xdotool', args, { encoding: 'utf8', timeout: 20000, env }).trim()
   const pointer = () => Object.fromEntries(x('getmouselocation', '--shell').split('\n').map(line => line.split('=')))
   const cursor = () => execFileSync('python3', ['test/screen/cursor.py'], { encoding: 'utf8', env }).trim()
+  // The pointer is in the window. Under a desktop the window is not at 0,0.
+  const inside = (at, window) => {
+    const box = execFileSync('xwininfo', ['-id', window], { encoding: 'utf8', env })
+    const number = name => Number(box.match(new RegExp(name + ':\\s+(-?\\d+)'))[1])
+    const right = at.X - number('Absolute upper-left X'), down = at.Y - number('Absolute upper-left Y')
+    return right >= 0 && right <= number('Width') && down >= 0 && down <= number('Height')
+  }
   const list = []
   let log = '', rest = '', wm
   // A stand-in for the opener of the system, so no browser starts.
@@ -377,7 +384,7 @@ async function native() {
     assert.equal(list.filter(([kind]) => kind === 25).length, 0, 'one raw motion gives one record')
     x('mousemove', '1900', '1000')
     let at = pointer()
-    assert(Number(at.X) <= 1280 && Number(at.Y) <= 720, `a locked pointer left the window: ${at.X} ${at.Y}`)
+    assert(inside(at, window), `a locked pointer left the window: ${at.X} ${at.Y}`)
     assert.match(cursor(), / 0 0$/, 'a locked pointer is hidden')
 
     await key('u')
@@ -396,7 +403,7 @@ async function native() {
     await record('the confine', (kind, words) => kind === 26 && words[0] === 1)
     x('mousemove', '1900', '1000')
     at = pointer()
-    assert(Number(at.X) <= 1280 && Number(at.Y) <= 720, `a confined pointer left the window: ${at.X} ${at.Y}`)
+    assert(inside(at, window), `a confined pointer left the window: ${at.X} ${at.Y}`)
     await key('u')
     await record('the unlock', (kind, words) => kind === 26 && words[0] === 0)
 
@@ -460,7 +467,8 @@ async function native() {
     // The window and its monitor, after the app asks.
     await key('r')
     const [, shown] = await record('the window', kind => kind === 29)
-    assert.deepEqual(shown.slice(2, 8), [1280, 720, 0, 1000, 1920, 1080], 'size, windowed, scale, monitor size')
+    const [wide, high] = x('getdisplaygeometry').split(' ').map(Number)
+    assert.deepEqual(shown.slice(2, 8), [1280, 720, 0, 1000, wide, high], 'size, windowed, scale, monitor size')
     const named = 10 + 3 * shown[9]
     const name = Buffer.from(Uint32Array.from(shown.slice(named + 1)).buffer).subarray(0, shown[named]).toString()
     assert(shown[9] >= 1 && shown.length === named + 1 + Math.ceil(shown[named] / 4), 'monitor modes: ' + shown)
@@ -485,14 +493,14 @@ async function native() {
       await sleep(3000)
       x('windowfocus', '--sync', window)
       await key('f')
-      await record('full screen', (kind, words) => kind === 29 && words[2] === 1920 && words[3] === 1080 && words[4] === 1)
+      await record('full screen', (kind, words) => kind === 29 && words[2] === wide && words[3] === high && words[4] === 1)
       await key('g')
       await record('the window again', (kind, words) => kind === 29 && words[2] === 640 && words[3] === 400 && words[4] === 0)
       console.log('linux: full screen')
     } else console.log('linux: full screen not tested, no window manager')
     assert.doesNotMatch(log, /panicked/)
   } finally {
-    if (wm) process.kill(-wm.pid)
+    if (wm?.exitCode === null) process.kill(-wm.pid) // it exits at once where a window manager already runs
     host.kill()
     if (process.env.LOG) console.log(log)
   }
