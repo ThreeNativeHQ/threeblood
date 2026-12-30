@@ -784,22 +784,28 @@ fn GpuCache.closeMaterial(mut c: GpuCache, index: u32) {
 
 // ---------- instances ----------
 // The buffers of an instanced mesh or a batch, with the matrices and colors that changed.
-fn GpuCache.instances(mut c: GpuCache, node: Object3D) -> u64 {
+// Uploads only the drawn instances: the rest of the buffer stays old until the count grows past it (word 26 + i holds
+// how many instances the GPU copy has). `all`: the GPU decides the count of an indirect draw.
+fn GpuCache.instances(mut c: GpuCache, node: Object3D, all: bool) -> u64 {
     let part = get64(cell(node, PART, 8))
     if batchPart(part) { return c.batchInstances(node) }
     let part = partOf(node, INSTANCED)
     let count = get64(part+8)
+    let drawn = if all { count } else { std.num.min(get32(cell(node, COUNT, 4)).to_u64(), count) }
     let held = [get64(part+16) & 0xffffffff, get64(part+16) >> 32]
     for i: u64 in 0..2 {
         let from = get64(part+i*32)
         if from == 0 { continue }
-        let words = count*(if i == 0 { 16u64 } else { 3 })
+        let stride = if i == 0 { 16u64 } else { 3u64 }
+        let words = count*stride
         let fresh = held[i] == 0
         if fresh {
             held[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(words, 16)*4).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST }).id.to_u64()
         }
-        if fresh || get64(part+24+i*16) != 0 {
-            c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, words)
+        if fresh || get64(part+24+i*16) != 0 || drawn > get64(part+208+i*8) {
+            let sent = if fresh { count } else { drawn }
+            c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*stride)
+            put64(part+208+i*8, sent)
             put64(part+24+i*16, 0)
         }
     }
