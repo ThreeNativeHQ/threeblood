@@ -64,6 +64,8 @@ priv const I_MIRRORED: u32 = 1024
     items: Vec<Item> = []
     // Items reference the batch (geometry, material, pipeline) and the node row. Spheres follow item order.
     spheres: Vec<[f32; 4]> = []
+    previous: Memo = Memo {}
+    previousState: u32 = 0
     retainedScene: Object3D = Object3D {}
     retainedVersion: u64 = 0
     retainedCall: u32 = 0
@@ -176,6 +178,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         f.rigs.clear()
     }
     f.lights.nodes.clear()
+    f.previousState = 0
     f.items.clear()
     f.spheres.clear()
     retain = retain && f.fogKind == 0
@@ -197,6 +200,8 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         let state = get32(page+STATE+i*4)
         if state & VISIBLE == 0 { at += get32(page+SIZE+i*4); continue }
         if state & (LEVELS | CLIPPING | BUNDLE | SPRITE | LINE | POINTS | HOOKED | HELPER | OCCLUSION) != 0 { retain = false }
+        // Plain transforms and bones have no draw or scope of their own. Still visit their children.
+        if state & (GROUP | LEVELS | AMBIENT | DIRECTIONAL | MESH | LINE | POINTS | SPRITE) == 0 { at += 1; continue }
         let shown = layers.mask & get32(page+LAYERS+i*4) != 0
         if state & (GROUP | LEVELS | AMBIENT | DIRECTIONAL) != 0 {
             let node = nodeAt(index)
@@ -221,7 +226,6 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
                     if kind != K_MESH_STANDARD_MATERIAL && kind != K_MESH_BASIC_MATERIAL
                         || key.variant & (V_MORPHED | V_WIDE | V_BATCHED | V_TRANSPARENT) != 0 || key.counted { retain = false }
                     else {
-                        if mirroredWorld(std.web.load<M16>(page+WORLD+i*128).e) { f.items[before].flags |= I_MIRRORED }
                         f.spheres.push(packedSphere(item))
                         put32(page+FLAGS+i*4, get32(page+FLAGS+i*4) & ~DRAW_MOVED)
                     }
@@ -317,6 +321,8 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 && hasState(node, AMBIENT | DIRECTIONAL) && !f.lights.nodes.contains(node) { f.lights.nodes.push(node) } }
 }
 @overflow(wrap) fn Frame.mesh(mut f: Frame, mut c: GpuCache, page: u64, i: u64, index: u32, state: u32, scope: Scope, override: Option<Material>) {
+    let previousState = f.previousState
+    f.previousState = 0
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
     // An empty geometry draws nothing.
     if geometry.id == 0 { return }
@@ -335,12 +341,26 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let drawn = f.rules.parts & (if transparent { 2 } else { 1 }) != 0
     if !drawn && !casts { return }
     // r188 getDrawParameters returns no draw when instanceCount is 0.
-    if state & INSTANCED == 0 && !batched && (nodeAt(index).count() == 0 || geometry.isInstancedBufferGeometry() && geometry.instanceCount() == 0.0) { return }
+    if state & INSTANCED == 0 && !batched && (get32(page+COUNT+i*4) == 0 || geometry.isInstancedBufferGeometry() && geometry.instanceCount() == 0.0) { return }
     let g = c.geometry(geometry)
     if c.geometries[g].wide { extra(nodeAt(index)).edit { e => e.resX = f.viewport[0]; e.resY = f.viewport[1] } }
     // A render callback can fill it.
     if c.geometries[g].count == 0 && state & HOOKED == 0 { return }
-    let memo = c.choose(page, i, index, g, material, override, scope.clip, f.fogKind != 0)
+    // Adjacent ordinary meshes can share selection within this collection. Node-specific batches cannot.
+    let shared = state & (MESH | INSTANCED | SKINNED | HOOKED | OCCLUSION) == MESH && !batched
+        && override is .None && get32(page+COUNT+i*4) == 1 && !c.geometries[g].instanced
+        && (matKindOf(material) == K_MESH_BASIC_MATERIAL || matKindOf(material) == K_MESH_STANDARD_MATERIAL)
+    let m = std.web.load<M16>(page+WORLD+i*128).e
+    let mirrored = mirroredWorld(m)
+    let memo = if shared && previousState == state && f.previous.geometry == geometry.id
+        && f.previous.material == material && f.previous.clip == scope.clip
+        && f.previous.stamp == matStamp(material)*4+(if mirrored { 1 } else { 0 }) { f.previous }
+    else {
+        let selected = c.choose(page, i, index, g, material, override, scope.clip, f.fogKind != 0)
+        if shared { f.previous = selected }
+        selected
+    }
+    if shared { f.previousState = state }
     let variant = memo.variant
     let bone = 0u32
     if variant & V_SKINNED != 0 {
@@ -349,7 +369,6 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         bone = f.palette(node)
     }
     let vertexAt = if variant & V_MORPHED != 0 { f.weights(nodeAt(index), geometry, c.geometries[g].morph) } else if batched { nodeAt(index).batchRevision() } else { c.geometries[g].vertexAt }
-    let m = std.web.load<M16>(page+WORLD+i*128).e
     let renderOrder = std.web.load<f64>(page+RENDER_ORDER+i*8)
     let layers = get32(page+LAYERS+i*4)
     if drawn && layers & f.lights.layers != 0 {
@@ -362,7 +381,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let sphere = meshWorldSphere(c, g, m, index, state, variant & V_SKINNED != 0, batched)
     f.items.push(Item {
         index, batch: memo.batch, geometry: g.to_u32(), clip: scope.clip, layers, edit: c.geometries[g].edit, info: [memo.number, vertexAt, c.indexAt(g), bone]
-        flags: (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if !casts { 0 } else if state & HOOKED != 0 { I_HOOKS } else { I_CASTS })
+        flags: (if mirrored { I_MIRRORED } else { 0 }) | (if state & CULLED != 0 { I_CULLED } else { 0 }) | (if !casts { 0 } else if state & HOOKED != 0 { I_HOOKS } else { I_CASTS })
             | (if transparent { I_TRANSPARENT } else { 0 }) | (if variant & V_SKINNED != 0 { I_SKINNED } else { 0 }) | (if variant & V_SPRITE_MESH == V_SPRITE { I_SPRITE } else { 0 })
         x: sphere[0], y: sphere[1], z: sphere[2], r: sphere[3], groupOrder: scope.order, renderOrder
     })
@@ -515,7 +534,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let batched = batchPart(part)
     // r188 getDrawParameters: a non-instanced object with object.count, or an InstancedBufferGeometry,
     // draws as many instances as its count says.
-    let counted = state & INSTANCED == 0 && !batched && (nodeAt(index).count() != 1 || c.geometries[g].instanced)
+    let counted = state & INSTANCED == 0 && !batched && (get32(page+COUNT+i*4) != 1 || c.geometries[g].instanced)
     // r188 blends an override with its opacity, also when both materials are opaque.
     let blended = material.transparent()
     let overridden = false
@@ -1025,7 +1044,28 @@ fn Frame.syncRows(mut f: Frame, mut c: GpuCache) {
         let _ = c.sync(mut held, std.web.address(c.objectWords.view_of()), c.objectWords.len(), gpu.BufferUsage.STORAGE)
         c.objectInputs = move held
     }
-    if f.bones.len() != 0 {
+}
+
+// After velocity and shadow reads, lend the finished palette to the host until flush.
+@overflow(wrap) fn Frame.syncPalette(mut f: Frame, mut c: GpuCache) {
+    let count = f.bones.len()
+    if count == 0 { return }
+    if count >= 16384 && c.paletteFrame != c.frame && c.bones.buffer.id != 0 && count <= c.bones.words {
+        let start = 0u64
+        let end = count
+        if c.palette.len() == count {
+            while start < count && c.palette[start].to_bits() == f.bones[start].to_bits() { start += 1 }
+            while end > start && c.palette[end-1].to_bits() == f.bones[end-1].to_bits() { end -= 1 }
+        }
+        if start == end { return }
+        std.mem.swap(mut c.palette, mut f.bones)
+        c.paletteFrame = c.frame
+        c.bones.last.clear()
+        c.bones.serial = 0
+        gpu.writeMemory(c.bones.buffer, (start*4).to_u32(), std.web.address(c.palette.view_of())+start*4, ((end-start)*4).to_u32())
+    } else {
+        // A second render before flush must leave queued bytes in place.
+        c.palette.clear()
         let bones = std.mem.take(mut c.bones)
         if c.sync(mut bones, std.web.address(f.bones.view_of()), f.bones.len(), gpu.BufferUsage.STORAGE) { c.dropRowGroups() }
         c.bones = move bones

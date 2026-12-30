@@ -27,6 +27,7 @@
 | [022](done/PRD-022-environment.md) | Done · Environment maps and sky | 015, 018 |
 | [023](done/PRD-023-helpers.md) | Done · Lines, points, sprites, fog, helpers | 003, 014 |
 | [024](done/PRD-024-host-input-audio.md) | Done · Host input, window and audio output | 006, 017 |
+| [025](done/PRD-025-frame-cost.md) | Done · Frame preparation for moving meshes and animated characters | 003, 016 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

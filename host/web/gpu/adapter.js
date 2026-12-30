@@ -1,7 +1,7 @@
 // Input record 30, once at the start: name, vendor, backend and driver of the adapter, then the limits and the features
 // of the device. A browser shows no backend and no driver, and can hide the other texts, so they are empty then.
 // adapter_record in host/native/src/main.rs is the same for Linux.
-import { real, textWords } from '../input.js'
+import { real, textWords } from './input.js'
 
 export const LIMITS = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDimension3D', 'maxTextureArrayLayers',
   'maxBufferSize', 'maxUniformBufferBindingSize', 'maxStorageBufferBindingSize', 'maxComputeWorkgroupStorageSize',

@@ -182,7 +182,7 @@ async function records(browser, origin) {
 
   // Record 30: the texts that the browser shows, then the limits and features of the device.
   const described = await page.evaluate(async () => {
-    const { adapterRecord, LIMITS } = await import('/host/web/gpu/adapter.js')
+    const { adapterRecord, LIMITS } = await import('/adapter.js')
     const adapter = await navigator.gpu.requestAdapter()
     const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features] })
     const found = {

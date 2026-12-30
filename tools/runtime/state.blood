@@ -91,10 +91,15 @@ pub fn Ref.new<T>(move value: T) -> Ref<T> {
     Ref<T> { ptr }
 }
 pub fn Ref.id<T>(r: Ref<T>) -> u64 { r.ptr }
+// The stored value itself, lent as the one element of a Vec that is not freed. A copy out and back costs three passes
+// over T for each edit.
+priv struct Lent { ptr: u64, len: u64, cap: u64 }
+priv fn lentAddress(v: Lent) -> u64 = @intrinsic("atomic_addr")
 pub fn Ref.edit<T, R>(r: Ref<T>, apply: (mut T) -> R from { apply }) -> R {
-    let value = std.rt.cell_load_at<T>(r.ptr)
-    let result = apply(mut value)
-    std.rt.cell_store_at<T>(r.ptr, move value)
+    let header = Lent { ptr: r.ptr, len: 1, cap: 1 }
+    let cell = std.rt.cell_load_at<Vec<T>>(lentAddress(header))
+    let result = apply(mut cell[0])
+    std.rt.cell_store_at<Vec<T>>(lentAddress(header), move cell)
     result
 }
 pub fn Ref.free<T>(r: Ref<T>) {

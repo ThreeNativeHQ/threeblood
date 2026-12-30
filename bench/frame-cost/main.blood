@@ -1,0 +1,63 @@
+namespace framecost
+pub fn root() {}
+
+priv struct App {
+    scene: three.Object3D
+    camera: three.Object3D
+    renderer: three.WebGPURenderer
+    mixers: Vec<three.AnimationMixer>
+    model: Option<three.GLTF>
+}
+
+@export("setup")
+pub fn setup(data: [u8]) -> u64 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(1280.0,720.0)
+    let camera = three.PerspectiveCamera.new(60.0,1280.0/720.0,0.1,500.0)
+    camera.position.z = 100.0
+    let scene = three.Scene.new()
+    let mixers = Vec.with_capacity<three.AnimationMixer>(120)
+    let model: Option<three.GLTF> = .None
+    if data.len == 0 {
+        let geometry = three.BoxGeometry.new(0.8,0.8,0.8)
+        let material = three.MeshBasicMaterial.new(color: 0x8ad5c1)
+        for i: u32 in 0..10000 {
+            let cube = three.Mesh.new(geometry,material)
+            cube.position.set((i%100).to_f64()-50.0,(i/100).to_f64()-50.0,0.0)
+            scene.add(cube)
+        }
+    } else {
+        let loader = three.GLTFLoader.new()
+        let mannequin = loader.parseAsync(data,"") ?? return 0
+        let clip = three.AnimationClip.findByName(mannequin,"Walk_Loop") ?? return 0
+        for i: u32 in 0..120 {
+            let body = three.SkeletonUtils.duplicate(mannequin.scene)
+            body.position.set((i%12).to_f64()*3.0-18.0,(i/12).to_f64()*3.0-15.0,0.0)
+            let mixer = three.AnimationMixer.new(body)
+            let action = mixer.clipAction(clip,.None,.None) ?? return 0
+            let _ = action.play()
+            scene.add(body)
+            mixers.push(move mixer)
+        }
+        model = .Some(move mannequin)
+    }
+    std.web.Ref.id(std.web.Ref.new(App { scene, camera, renderer, mixers, model }))
+}
+
+@export("frame")
+pub fn frame(handle: u64, time: f64, mut output: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(handle).edit { app =>
+            let scene: three.Object3D = app.scene
+            if app.mixers.len() == 0 {
+                for cube in scene.children { cube.position.z = time }
+            } else {
+                for i: u64 in 0..120 { let _ = app.mixers[i].update(1.0/60.0) }
+            }
+            // Exercise full selection as in the profile, even when only transforms changed.
+            scene.renderOrder = 0.0
+            app.renderer.render(app.scene,app.camera)
+            app.renderer.flush(mut output)
+        }
+    }
+}

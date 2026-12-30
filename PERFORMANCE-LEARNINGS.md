@@ -10,3 +10,38 @@ On 2026-12-28, branch render-speed-gains, the 149e840 stress profile put 6.03% o
 - D92 — A retained list can skip the scene walk and the material and geometry selection together. The fixed-list prototype saved a measured 0.34 ms but failed the mutation test. Re-entering mesh selection for dynamic items reduced the measured saving to 0.22 ms. Keep the geometry slot alongside the batch because pooled meshes can share a batch while having different local bounds. Keep the original sphere for decisions close to a plane. See [measurements](docs/performance/README.md#d92-retained-draw-records).
 - Deferred rigs plus retained draws — Node V8 self samples put shadow work at a measured 14.07% of the engine frame, a projected 0.222 ms. The caster signature mixed every pair of matrix words into one serial dependency. Three accumulators consume the same data and combine at the end. Measured median saving was 0.10 ms across [three alternating pairs](docs/performance/README.md#retained-draws-with-deferred-rigs).
 - Uploads — Sharing a read across two stores left the measured median unchanged. A large rewrite can instead queue the retained comparison copy itself. The staging area owns the bytes across disposal. A second write before flush clones them, and an evicted owner uploads in full on return. Restricting this to rewrites and preserving the slot through the next frame saved a measured [0.12 ms on CachyOS](docs/performance/README.md#upload-probes-after-merging-73d0108).
+
+## Frame collection and uploads (PRD-025)
+
+Desktop Ryzen 5900X, Blood 304e45c1 release, engine at 8b35b9f plus the successive changes below. Run `bench/frame-cost/run` on Linux with user perf counters. Each pair alternates the previous and modified shared libraries with the same driver. After 100 warm-up frames, perf counts 500 frames at 1280×720, including animation, transforms, collection and command generation through flush. No window or GPU submission. The driver sets scene renderOrder to zero each frame to invalidate retained draws and exercise the full collector seen in ua026b. The workloads isolate ThreeBlood and omit the Unity API layer.
+
+| Probe | Instructions before | Instructions after | Cycles before | Cycles after |
+|---|---|---|---|---|
+| 10,000 cubes (b87f5eb), reuse adjacent selections | 11479188244, 11469460114, 11479415052 | 9184506991, 9184617494, 9174669421 | 2828613887, 2857804666, 2841632883 | 2367243282, 2357839479, 2357465597 |
+| 120 walkers (a2c8b5c), skip layer work on plain nodes | 2087397168, 2087038366, 2087269348 | 2009097774, 2008979948, 2009029704 | 775886541, 779181825, 777801366 | 771940685, 748260247, 750407544 |
+| 120 walkers (1783e48), copy 16 words at a time | 2009408277, 2009109209, 2008717325 | 1862820630, 1862771784, 1862579851 | 750608809, 748012844, 754613070 | 752537356, 740630576, 765072323 |
+
+- Keep the cube change. The repro put 9.47% of samples in Frame.mesh and 7.91% in GpuCache.choose. Sharing the selection of consecutive matching Basic or Standard meshes, reading count from the current page and reusing handedness cut instructions by about 20%. Clear the match across collections and node-specific draws.
+- Keep the plain-node check. Frame.collect had 5.96% of character samples. Bones still need traversal because a child can draw. Skipping the layer read and dispatch on nodes without a scope, light or draw cut instructions by 3.7%.
+- Keep the wider word loop. copyWords had 5.65% of character samples. Copying 64 bytes per iteration with word alignment and the original tails cut instructions by 7.3%. Cycles increased in two pairs. No latency claim.
+
+The first counter setup using process-local enable with perf stat disabled returned no counts. The control FIFO with acknowledgement fixes the measurement boundary. All paired runs produced 62,500 command words for cubes or 74,000 for rigs.
+
+A separate check hashed all 500 command streams and writeBuffer payloads with host addresses zeroed. Both workloads matched across the baseline and all three builds. SHA-256 for cubes was `595fecc0d808e9af3fd2898364b9f60abca1ba6c3a7c59d876558523a0512742` and for rigs was `7f9992d75e354e000a9e6af3be59bdef47f5180e5a9c4470798fa5490826392b`.
+
+### Recheck with in-place Ref.edit (eaef6cc)
+
+The same paired protocol, rebuilding each step with the coordinator's runtime. Counts exclude setup and warm-up. All five binaries matched both command and upload digests above.
+
+| Probe | Instructions before | Instructions after | Cycles before | Cycles after |
+|---|---|---|---|---|
+| Cubes, adjacent selection | 9636402948, 9636141417, 9636156380 | 7446471174, 7446888544, 7446632297 | 2356263062, 2325298295, 2337994985 | 1840564908, 1842632265, 1863823772 |
+| Walkers, plain nodes | 1761992516, 1762240364, 1761917604 | 1689107934, 1688839362, 1688660439 | 643716784, 636982142, 650988550 | 746189649, 620401923, 620500127 |
+| Walkers, sixteen-word copies | 1688845861, 1688938630, 1688881845 | 1542460914, 1542380400, 1542804233 | 613316160, 622763933, 619713823 | 606792927, 608183220, 616960574 |
+| Walkers, lend palette (cbb7c8c) | 1542629792, 1542483498, 1542637014 | 1477857430, 1477851877, 1477828402 | 613204254, 624592359, 624820225 | 565728262, 595844707, 575906441 |
+| Cubes, all four | 9636187062, 9636312009, 9636436423 | 7065228926, 7065316994, 7065262369 | 2347469378, 2327998165, 2332157874 | 1777503050, 1900726588, 1758403276 |
+| Walkers, all four | 1781217358, 1781483815, 1781323414 | 1477791493, 1477969461, 1478012018 | 655464543, 650266006, 652287068 | 575129188, 572281275, 573822154 |
+
+Keep all four. Each reduced instructions in every pair. Combined median instructions fell 26.7% for cubes and 17.0% for walkers. The new palette path keeps the assembled vector alive through host flush and compares it directly next frame. It saves the second copy on large rewrites. The first assembly in writePosedRows remains because each skeleton owns its public matrices. Two renders per flush for 20 frames produced identical reconstructed buffer contents across 45 large writes before and after the change.
+
+Separate release builds with symbols, perf record cycles:u every 100,000 cycles, over the same 500 frames. The compiler wrapper reset oversized LLVM debug columns to zero. Before lending the palette, the cube profile (24,449 samples) put 23.67% in Frame.mesh and 17.21% in Frame.pass. Walkers (6,917) put 47.75% in drawRig, 6.62% in Frame.collect and 6.29% in copyWords. After lending, cubes (25,726) put 25.08% in Frame.mesh and 16.73% in Frame.pass. Walkers (6,419) put 52.44% in drawRig, 7.26% in Frame.collect and under 1% in copyWords. These shares cover the standalone workload. The coordinator's earlier key-pair and angle cache probe was left out. The Unity API cross-engine CPU target remains unverified here.

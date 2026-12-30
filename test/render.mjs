@@ -258,6 +258,14 @@ pub fn start(width: f64, height: f64) -> App {
     let behind = three.Mesh.new(box, green)
     behind.position.set(0, 1.5, -3)
     scene.add(behind)
+    // Adjacent meshes share selection until handedness changes.
+    let plane = three.PlaneGeometry.new(0.4, 0.4)
+    for i: u32 in 0..3 {
+        let tile = three.Mesh.new(plane, green)
+        tile.position.x = i.to_f64()-1.0
+        if i == 2 { tile.scale.x = -1.0 }
+        scene.add(tile)
+    }
     let wide = three.BoxGeometry.new(1.5, 0.8, 0.1)
     let tall = three.BoxGeometry.new(0.8, 1.5, 0.1)
     let red = three.MeshBasicMaterial.new(.{ color: 0xee4433, transparent: true, opacity: 0.5 })
@@ -317,6 +325,10 @@ pub fn resize(mut app: App, width: f64, height: f64) {}
           mesh(box,green,-1,1)
           const second=mesh(box,new T.MeshBasicMaterial({color:0x33aa55}),1,1)
           mesh(box,green,0,1.5).position.z=-3
+          const plane=new T.PlaneGeometry(.4,.4)
+          mesh(plane,green,-1,0)
+          mesh(plane,green,0,0)
+          mesh(plane,green,1,0).scale.x=-1
           const wide=new T.BoxGeometry(1.5,.8,.1),tall=new T.BoxGeometry(.8,1.5,.1)
           const red=new T.MeshBasicMaterial({color:0xee4433,transparent:true,opacity:.5}),blue=new T.MeshBasicMaterial({color:0x3366ee,transparent:true,opacity:.6})
           mesh(wide,red,-.5,-1); mesh(tall,blue,0,-1); mesh(wide,red,.5,-1)
