@@ -22,6 +22,7 @@ const POSITION: u32 = 95;
 const OPEN: u32 = 96;
 const REPORT: u32 = 97;
 const RATE: u32 = 98;
+pub const SYNC: u32 = 99;
 const WINDOW: u32 = 29;
 
 pub struct Screen {
@@ -33,13 +34,20 @@ pub struct Screen {
     reported: Option<Vec<u32>>,
     /// The limit of the frames in a second, and the time of the next frame under it.
     rate: i32,
+    alternate: Option<Duration>,
     next: Option<Instant>,
 }
 
 impl Default for Screen {
     fn default() -> Self {
-        Self { mode: 0, visible: true, blurred: false, reported: None, rate: 0, next: None }
+        Self { mode: 0, visible: true, blurred: false, reported: None, rate: 0, alternate: None, next: None }
     }
+}
+
+// wgpu offers FIFO but no swap interval of two. Pace submissions using the current monitor.
+fn alternate_period(window: &Window) -> Duration {
+    let mhz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).filter(|&hz| hz > 0).unwrap_or(60000);
+    Duration::from_secs_f64(2000.0 / f64::from(mhz))
 }
 
 impl Screen {
@@ -78,6 +86,12 @@ impl Screen {
                 self.reported = Some(Vec::new());
                 self.changed(window, inbox);
             }
+            (SYNC, &[count, ..]) => {
+                if self.alternate.is_some() != (count == 2) {
+                    self.alternate = (count == 2).then(|| alternate_period(window));
+                    self.next = None;
+                }
+            }
             (RATE, &[rate, ..]) => {
                 self.rate = rate as i32;
                 self.next = None;
@@ -96,6 +110,9 @@ impl Screen {
 
     /// Sends record 29 when the window or its monitor changed, after the app asked for it.
     pub fn changed(&mut self, window: &Window, inbox: &Inbox) {
+        if self.alternate.is_some() {
+            self.alternate = Some(alternate_period(window));
+        }
         let Some(reported) = &mut self.reported else { return };
         let words = report(window);
         if *reported != words {
@@ -106,14 +123,16 @@ impl Screen {
 
     /// The time to wait for, when targetFrameRate does not allow a frame now.
     pub fn wait(&mut self, now: Instant) -> Option<Instant> {
-        if self.rate <= 0 {
-            return None;
-        }
+        let period = if self.rate > 0 {
+            Duration::from_secs_f64(1.0 / f64::from(self.rate)).max(self.alternate.unwrap_or_default())
+        } else {
+            self.alternate?
+        };
         let next = self.next.unwrap_or(now);
         if now < next {
             return Some(next);
         }
-        self.next = Some((next + Duration::from_secs_f64(1.0 / f64::from(self.rate))).max(now));
+        self.next = Some((next + period).max(now));
         None
     }
 

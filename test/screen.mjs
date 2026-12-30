@@ -301,6 +301,14 @@ async function packaged(browser, origin) {
   const free = await frames()
   assert(free > 60, 'frames without a limit: ' + free)
   console.log(`browser: frame rate limit, ${limited} frames against ${free} without it`)
+  await page.keyboard.press('0')
+  const uncapped = await frames()
+  await page.keyboard.press('2')
+  const alternate = await frames()
+  await page.keyboard.press('1')
+  const restored = await frames()
+  console.log(`browser: sync counts 0, 2, 1 gave ${uncapped}, ${alternate}, ${restored} frames`)
+  assert(Math.abs(alternate * 2 - restored) < restored * 0.25 && uncapped > alternate * 1.5)
   await page.keyboard.press('KeyL')
   await until('the lock of the app', locked)
   await page.mouse.move(200, 200)
@@ -440,6 +448,15 @@ async function native() {
     const free = await frames()
     assert(free > 40, 'frames without a limit: ' + free)
     console.log(`linux: frame rate limit, ${limited} frames against ${free} without it`)
+    await key('0')
+    const uncapped = await frames()
+    await key('2')
+    const alternate = await frames()
+    await key('1')
+    const restored = await frames()
+    console.log(`linux: sync counts 0, 2, 1 gave ${uncapped}, ${alternate}, ${restored} frames`)
+    // Xvfb reports no refresh rate. The host uses 60 Hz in that case.
+    assert(alternate >= 50 && alternate <= 73 && uncapped > alternate && restored > alternate)
 
     // A blur releases the keys and the buttons, frees the pointer and says so. The focus takes it again.
     const elsewhere = execFileSync('xwininfo', ['-root'], { encoding: 'utf8', env }).match(/Window id: (0x[0-9a-f]+)/)[1]

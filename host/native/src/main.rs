@@ -1098,13 +1098,22 @@ impl MeasureApp {
         let gpu = self.gpu.as_mut().unwrap();
         let draw_start = Instant::now();
         let result = gpu.renderer.draw(words, &texture.texture);
+        let mut present_mode = gpu.config.present_mode;
         if let Some(window) = &self.window {
             for (code, args) in std::mem::take(&mut gpu.renderer.exec.screen) {
+                if code == screen::SYNC && let Some(&count) = args.first() {
+                    present_mode = if count == 0 { wgpu::PresentMode::AutoNoVsync } else { wgpu::PresentMode::Fifo };
+                }
                 self.screen.run(code, &args, window, event_loop, &gpu.renderer.inbox);
             }
         }
         let draw_ms = draw_start.elapsed().as_secs_f64() * 1000.0;
         gpu.renderer.queue.present(texture);
+        // Reconfiguration requires the current surface texture to have been released.
+        if present_mode != gpu.config.present_mode {
+            gpu.config.present_mode = present_mode;
+            gpu.surface.configure(&gpu.renderer.device, &gpu.config);
+        }
         let now = Instant::now();
         let (frame_id, times) = gpu.renderer.exec.gpu_times();
         feed.release();

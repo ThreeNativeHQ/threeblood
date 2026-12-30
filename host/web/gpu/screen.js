@@ -1,13 +1,13 @@
 // The pointer, cursor and window calls 90 to 99 of src/gpu/window.blood, with their answers in the frame input.
 // host/native/src/screen.rs is the same for Linux.
-const POINTER = 90, VISIBLE = 91, PICTURE = 92, SIZE = 93, FULL = 94, POSITION = 95, OPEN = 96, REPORT = 97, RATE = 98
+const POINTER = 90, VISIBLE = 91, PICTURE = 92, SIZE = 93, FULL = 94, POSITION = 95, OPEN = 96, REPORT = 97, RATE = 98, SYNC = 99
 const SCHEMES = ['http:', 'https:', 'mailto:']
 
 export function screen(canvas, push) {
   const document = canvas.ownerDocument
   let mode = 0, visible = true, picture = ''
   // The limit of the frames in a second, and the time of the next frame under it.
-  let rate = 0, next = 0
+  let rate = 0, next = 0, alternate = false, skip = false
   const locked = () => document.pointerLockElement === canvas
   const cursor = () => { canvas.style.cursor = visible ? picture : 'none' }
   // A browser gives the lock only after a user action. The request stays until mode 0, so a click also locks again
@@ -106,6 +106,10 @@ export function screen(canvas, push) {
           reporting = true
           report(true)
           break
+        case SYNC:
+          alternate = args[0] === 2
+          skip = false
+          break
         case RATE:
           rate = args[0] | 0
           break
@@ -113,6 +117,10 @@ export function screen(canvas, push) {
     },
     // False for an animation frame that the limit skips. 2 ms early counts, because display times are not exact.
     due(time) {
+      if (alternate) {
+        skip = !skip
+        if (skip) return false
+      }
       if (rate <= 0) return true
       if (time < next - 2) return false
       next = Math.max(next + 1000 / rate, time)
