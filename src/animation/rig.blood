@@ -363,26 +363,36 @@ priv fn stageRig(id: u64, parent: u64) -> u64 {
     ]
 }
 
-@overflow(wrap) priv fn drawRig(mut d: SkeletonData) -> bool {
-    if d.rig.targets == 0 || d.rig.scene.generation == 0 { return false }
-    if d.rig.drawn.generation == d.rig.scene.generation { return true }
-    let t = d.rig.scene.time
-    let base = std.web.address(d.boneMatrices.view_of())
-    let root = rigMatrix32(d.rig.scene.parent)
+// What one pose pass reads and writes. A job touches only its own skeleton, so jobs can run at the same time.
+@derive(Copy) priv struct RigJob {
+    joints: u64
+    count: u64
+    bones: u64
+    root: [simd<f32,4>;4]
+    time: f64
+    first: bool
+    moved: bool
+}
+
+priv fn rigJob(d: SkeletonData) -> RigJob {
     let first = d.rig.drawn.generation == 0
-    let moved = first || !d.rig.scene.parent.equals(d.rig.drawn.parent)
-    for i: u64 in 0..d.rig.joints.len() {
-        let j = d.rig.joints[i]
+    RigJob { joints: std.web.address(d.rig.joints.view_of()), count: d.rig.joints.len(), bones: std.web.address(d.boneMatrices.view_of()),
+        root: rigMatrix32(d.rig.scene.parent), time: d.rig.scene.time, first, moved: first || !d.rig.scene.parent.equals(d.rig.drawn.parent) }
+}
+
+@overflow(wrap) priv fn poseJoints(job: RigJob) {
+    for i: u64 in 0..job.count {
+        let j = std.web.load<RigJoint>(job.joints+i*std.mem.size_of<RigJoint>())
         let at = j.node.page+WORLD+j.node.slot.to_u64()*128
         let fixed = j.position.count == 0 && j.rotation.count == 0 && j.scale.count == 0
         // The unused half of the world slot carries this pass's change bit.
-        let changed = !fixed || (if i == 0 { moved } else { get32(j.parent+64) != 0 })
+        let changed = !fixed || (if i == 0 { job.moved } else { get32(j.parent+64) != 0 })
         put32(at+64, if changed { 1 } else { 0 })
         if !changed { continue }
         let local = j.node.page+LOCAL+j.node.slot.to_u64()*128
-        let transform = if fixed && !first { std.web.load<[simd<f32,4>;4]>(local) } else { local32(j,t) }
-        if fixed && first { std.web.store<[simd<f32,4>;4]>(local,transform) }
-        let parent = if i == 0 { root } else { std.web.load<[simd<f32,4>;4]>(j.parent) }
+        let transform = if fixed && !job.first { std.web.load<[simd<f32,4>;4]>(local) } else { local32(j,job.time) }
+        if fixed && job.first { std.web.store<[simd<f32,4>;4]>(local,transform) }
+        let parent = if i == 0 { job.root } else { std.web.load<[simd<f32,4>;4]>(j.parent) }
         let world = affine32(parent,transform)
         std.web.store<[simd<f32,4>;4]>(at,world)
         let skin = product32(world,j.inverse)
@@ -391,9 +401,55 @@ priv fn stageRig(id: u64, parent: u64) -> u64 {
         let c = std.simd.f32x4.to_array(skin[2])
         let e = std.simd.f32x4.to_array(skin[3])
         for r: u64 in 0..3 {
-            std.web.store<[f32;4]>(base+i*48+r*16,[a[r],b[r],c[r],e[r]])
+            std.web.store<[f32;4]>(job.bones+i*48+r*16,[a[r],b[r],c[r],e[r]])
         }
     }
+}
+
+// One job of the list that the runner of setRigRunner() got. The runner may call it on any thread.
+pub fn rigRunJob(at: u64) { poseJoints(std.web.load<RigJob>(at)) }
+
+priv const RIG_RUNNER: u64 = DRAW_VERSION+8
+priv struct RigRunner {
+    run: fn(u64, u64, u64)
+    jobs: Vec<RigJob> = Vec.new()
+}
+
+// A native program with threads can pose the skeletons of a frame together: `run(jobs, count, stride)` calls
+// rigRunJob(jobs + i * stride) once for each i, and returns when all calls have returned.
+pub fn setRigRunner(run: fn(u64, u64, u64)) {
+    let at = nodeStore()+RIG_RUNNER
+    if get64(at) == 0 { put64(at, std.web.Ref.new(RigRunner { run }).id()) }
+    else { std.web.Ref.from_id<RigRunner>(get64(at)).edit { r => r.run = run } }
+}
+
+// The first skeleton that a frame draws poses all those that the frame before drew. One that was not drawn
+// then, or is not drawn now, waits for its own draw as before.
+priv fn runRigs() {
+    let at = nodeStore()+RIG_RUNNER
+    if get64(at) == 0 || get64(nodeStore()+ACTIVE_RIGS) == 0 { return }
+    std.web.Ref.from_id<RigRunner>(get64(at)).edit { r =>
+        r.jobs.clear()
+        rigList().edit { list =>
+            for s in list {
+                rawSkeleton(s).edit { d =>
+                    let rig = d.rig
+                    if rig.targets != 0 && rig.source.id == 0 && rig.scene.generation == rig.drawn.generation+1 && rig.drawn.generation != 0 {
+                        r.jobs.push(rigJob(d))
+                        d.packedCount = d.bones.len()
+                        d.rig.drawn = d.rig.scene
+                    }
+                }
+            }
+        }
+        if r.jobs.len() != 0 { let run = r.run; run(std.web.address(r.jobs.view_of()), r.jobs.len(), std.mem.size_of<RigJob>()) }
+    }
+}
+
+@overflow(wrap) priv fn drawRig(mut d: SkeletonData) -> bool {
+    if d.rig.targets == 0 || d.rig.scene.generation == 0 { return false }
+    if d.rig.drawn.generation == d.rig.scene.generation { return true }
+    poseJoints(rigJob(d))
     d.packedCount = d.bones.len()
     d.rig.drawn = d.rig.scene
     true
