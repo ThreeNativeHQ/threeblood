@@ -13,7 +13,7 @@ const NESTED = 61
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
   79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
-  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic', 97: 'transmitted point', 98: 'transmitted spot', 99: 'transmitted sun' }
+  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic', 97: 'transmitted point', 98: 'transmitted spot', 99: 'transmitted sun', 100: 'low sun, caster behind the view' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -233,6 +233,7 @@ async function setup(freezes) {
       if (kind === 97) return add(cast(point(), 256))
       if (kind === 98) return add(cast(spot(0.3), 512))
       if (kind === 99) { l = add(cast(sun(), 512)); l.shadow.camera.far = 40; return l }
+      if (kind === 100) { l = add(cast(at(new THREE.DirectionalLight(0xffeedd, 3), 4, 5, 22), 512)); l.shadow.shadowNode = new CSMShadowNode(l, { maxFar: 40 }); return l }
       if (kind >= 94) { l = add(cast(directional(), 512)); l.shadow.shadowNode = new CSMShadowNode(l, kind === 94 ? { maxFar: 40 } : { cascades: 4, maxFar: 40, mode: kind === 95 ? 'uniform' : 'logarithmic' }); return l }
       if (kind === 91) { l = add(cast(spot(0.3), 512)); l.map = picture(); return l }
       if (kind === 89) { l = add(cast(at(new SunLight(0xffeedd, 2), 4, 7, 3), 512)); l.shadow.camera.far = 40; return add(cast(spot(0.3), 256)) }
@@ -349,7 +350,8 @@ async function setup(freezes) {
     put(ball(0.8), 0xddbb66, 0.25, 1, 1.6, 0.8, -0.8)
     put(ball(0.6), 0x3366cc, 0.4, 0, -0.2, 0.6, 1.6)
     const mover = put(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0x44aa66, 1, 0, 0.4, 1.4, 0)
-    if (kind >= 97) {
+    if (kind === 100) mover.position.set(1.45, 3.07, 14.5)
+    if (kind >= 97 && kind < 100) {
       renderer.shadowMap.transmitted = true
       renderer.shadowMap.type = THREE.PCFShadowMap
       mover.material.castShadowNode = THREE.TSL.vec4(1, 0.1, 0, 0.65)

@@ -226,3 +226,53 @@ pub fn walk(id: u64, step: u32, mut out: [u32]) -> u32 {
         w.app.renderer.flush(mut out)
     } }
 }
+
+// The mannequin far in front of the camera of a low sun with three cascades. Its shadow falls into the picture in the
+// last cascade only, so the near cascades cull the skinned caster.
+priv struct Behind { app: App, body: three.Object3D, meshes: three.Object3D, mixer: three.AnimationMixer }
+@export("behind")
+pub fn behind(data: [u8]) -> u64 {
+    let loader = three.GLTFLoader.new()
+    let asset = loader.parseAsync(data, "") ?? return 0
+    let clip = three.AnimationClip.findByName(asset, "Walk_Loop") ?? return 0
+    let body = three.SkeletonUtils.duplicate(asset.scene)
+    let meshes = body.getObjectByName("Mannequin") ?? return 0
+    for mesh in meshes.children { mesh.castShadow = true; mesh.frustumCulled = false }
+    body.position.set(0.0, 0.0, -18.0)
+    let scene = three.Scene.new()
+    scene.add(body)
+    let floor = three.Mesh.new(three.BoxGeometry.new(14.0, 0.2, 14.0), three.MeshStandardMaterial.new(.{ color: 0xcccccc, roughness: 0.8 }))
+    floor.position.set(0.0, -0.1, -22.0)
+    floor.receiveShadow = true
+    scene.add(floor)
+    scene.add(three.AmbientLight.new(0xffffff, 0.4))
+    let sun = three.DirectionalLight.new(0xffeedd, 3.0)
+    sun.position.set(4.0, 5.0, 22.0)
+    sun.castShadow = true
+    sun.shadow.mapSize.set(2048.0, 2048.0)
+    sun.shadow.bias = -0.002
+    sun.shadow.shadowNode = three.CSMShadowNode.new(sun, .{ maxFar: 40.0 })
+    scene.add(sun)
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 60.0)
+    camera.position.set(4.0, 4.0, 7.0)
+    camera.lookAt(0.0, 0.5, -12.0)
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(128.0, 128.0)
+    renderer.setClearColor(0x204060, 1.0)
+    renderer.shadowMap.enabled = true
+    let app = App { renderer, scene, camera, mesh: meshes, hips: body }
+    let mixer = three.AnimationMixer.new(body)
+    let action = mixer.clipAction(clip, .None, .None) ?? return 0
+    let _ = action.play()
+    std.web.Ref.id(std.web.Ref.new(Behind { app, body, meshes, mixer }))
+}
+@export("behindDraw")
+pub fn behindDraw(id: u64, step: u32, cast: bool, mut out: [u32]) -> u32 {
+    provide { std.Unsafe } { std.web.Ref.from_id<Behind>(id).edit { b =>
+        let group: three.Object3D = b.meshes
+        for mesh in group.children { mesh.castShadow = cast }
+        let _ = b.mixer.setTime(step.to_f64() * 0.11)
+        b.app.renderer.render(b.app.scene, b.app.camera)
+        b.app.renderer.flush(mut out)
+    } }
+}
