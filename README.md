@@ -12,6 +12,25 @@ The [Three.js r188 API](ROADMAP-v1.md) in [Blood](https://github.com/anomalyco/b
 One box is one class, one cell is one public member. Green cells have an r188 comparison test. The [roadmap](ROADMAP-v1.md) gives the order, and [docs/api](docs/api/) lists the work for each PRD. [Differences](docs/api/differences.md) lists each exception with its reason.
 <!-- api-status:end -->
 
+## Benchmarks
+
+![CPU speed of ThreeBlood compared with Three.js r188, and native Linux FPS compared with threerust and Godot](docs/performance/benchmarks.png)
+
+The CPU bars compare CPU work only, not FPS. The `Render call` bar is from 2026-12-28. A later run, with rising machine load, measured 17.95× for the same test.
+
+The FPS results are from the official round of 2026-12-29: the scene in the picture, 1280×720, 4× MSAA, median of 3 runs. The table adds the browser:
+
+| Engine | Host | FPS |
+| --- | --- | ---: |
+| **ThreeBlood**, one thread | Native Linux, Vulkan | **949.5** |
+| Godot 4.7.1, separate render thread | Native Linux, Vulkan | 435.8 |
+| threerust, one thread | Native Linux, Vulkan | 374.5 |
+| Godot 4.7.1, default | Native Linux, Vulkan | 342.8 |
+| **ThreeBlood**, one thread | Chromium 159, WebGPU | **873.5** |
+| Three.js r188 | Chromium 159, WebGPU | 38.5 |
+
+ThreeBlood keeps the shadows of static objects between frames. Godot draws the same objects and poses with different lighting. [All engines, settings and limits](docs/performance/README.md).
+
 ## Build on Linux x86-64
 
 Install Clang and wasm-ld 23.1.7. From the repository root, install the pinned Blood compiler locally.
