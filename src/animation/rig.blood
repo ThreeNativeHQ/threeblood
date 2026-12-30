@@ -275,6 +275,17 @@ priv fn stageRig(id: u64, parent: u64) -> u64 {
     out
 }
 
+// product32 for a `b` with the last row 0 0 0 1, as local32 makes it: the same result without the terms of zero and one.
+@inline(always) priv fn affine32(a: [simd<f32,4>;4], b: [simd<f32,4>;4]) -> [simd<f32,4>;4] {
+    let out = [std.simd.f32x4.splat(0.0f32);4]
+    for i: u64 in 0..4 {
+        let v = std.simd.f32x4.to_array(b[i])
+        out[i] = a[0]*std.simd.f32x4.splat(v[0])+a[1]*std.simd.f32x4.splat(v[1])+a[2]*std.simd.f32x4.splat(v[2])
+    }
+    out[3] = out[3]+a[3]
+    out
+}
+
 @inline(always) priv fn readChannel(at: u64, quat: bool) -> simd<f32,4> {
     if quat { std.simd.f32x4.from_array(std.web.load<[f32;4]>(at)) }
     else {
@@ -294,6 +305,10 @@ priv fn stageRig(id: u64, parent: u64) -> u64 {
     let hi = ch.count-1
     if ch.count < 2 || t < loadF32(ch.times) { return std.simd.f32x4.to_array(readChannel(ch.values,quat)) }
     if !(t < loadF32(ch.times+hi*4)) { return std.simd.f32x4.to_array(readChannel(ch.values+hi*stride,quat)) }
+    // Most clips have keys at even times: try that key first. A wrong guess searches the whole list.
+    let first = loadF32(ch.times)
+    let guess = ((t-first)/(loadF32(ch.times+hi*4)-first)*hi.to_f64()).to_u64()+1
+    if guess <= hi && !(t < loadF32(ch.times+guess*4-4)) && t < loadF32(ch.times+guess*4) { lo = guess; hi = guess }
     while lo < hi {
         let m = (lo+hi)/2
         if t < loadF32(ch.times+m*4) { hi = m } else { lo = m+1 }
@@ -368,7 +383,7 @@ priv fn stageRig(id: u64, parent: u64) -> u64 {
         let transform = if fixed && !first { std.web.load<[simd<f32,4>;4]>(local) } else { local32(j,t) }
         if fixed && first { std.web.store<[simd<f32,4>;4]>(local,transform) }
         let parent = if i == 0 { root } else { std.web.load<[simd<f32,4>;4]>(j.parent) }
-        let world = product32(parent,transform)
+        let world = affine32(parent,transform)
         std.web.store<[simd<f32,4>;4]>(at,world)
         let skin = product32(world,j.inverse)
         let a = std.simd.f32x4.to_array(skin[0])
