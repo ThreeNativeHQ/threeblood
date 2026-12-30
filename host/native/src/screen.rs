@@ -4,7 +4,10 @@
 use std::time::{Duration, Instant};
 
 use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::error::ExternalError;
 use winit::event_loop::ActiveEventLoop;
+#[cfg(target_os = "linux")]
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, Fullscreen, Window};
 
 use crate::exec::Inbox;
@@ -126,10 +129,10 @@ impl Screen {
             2 => window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| {
                 let size = window.inner_size();
                 let _ = window.set_cursor_position(PhysicalPosition::new(size.width / 2, size.height / 2));
-                window.set_cursor_grab(CursorGrabMode::Confined)
+                confine(window, true)
             }),
-            1 => window.set_cursor_grab(CursorGrabMode::Confined),
-            _ => window.set_cursor_grab(CursorGrabMode::None),
+            1 => confine(window, true),
+            _ => confine(window, false),
         };
         if let Err(error) = grabbed {
             eprintln!("threeblood-host: pointer grab: {error}");
@@ -167,7 +170,37 @@ fn report(window: &Window) -> Vec<u32> {
     modes.dedup();
     words.extend([screen.width, screen.height, refresh, modes.len() as u32]);
     words.extend(modes.into_iter().flatten());
+    input::text(&mut words, &monitor.as_ref().and_then(|monitor| monitor.name()).unwrap_or_default());
     words
+}
+
+/// Keeps the pointer in the window, or frees it. On X11, winit grabs its own window, and the server then sends each raw
+/// movement twice to this client: for the grab, and for the selection on the root. A grab of the root that is confined to
+/// the window gives each movement once.
+fn confine(window: &Window, on: bool) -> Result<(), ExternalError> {
+    #[cfg(target_os = "linux")]
+    if let (Ok(display), Ok(handle)) = (window.display_handle(), window.window_handle())
+        && let (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) = (display.as_raw(), handle.as_raw())
+        && let Some(display) = display.display
+    {
+        let x = x11_dl::xlib::Xlib::open().map_err(|_| ExternalError::Ignored)?;
+        let display = display.as_ptr().cast();
+        // SAFETY: the display and the window are live ones of winit, on the thread of its event loop.
+        let status = unsafe {
+            let status = if on {
+                let events = x11_dl::xlib::ButtonPressMask | x11_dl::xlib::ButtonReleaseMask | x11_dl::xlib::PointerMotionMask;
+                (x.XGrabPointer)(display, (x.XDefaultRootWindow)(display), 1, events as u32, x11_dl::xlib::GrabModeAsync,
+                    x11_dl::xlib::GrabModeAsync, handle.window, 0, x11_dl::xlib::CurrentTime)
+            } else {
+                (x.XUngrabPointer)(display, x11_dl::xlib::CurrentTime);
+                x11_dl::xlib::GrabSuccess
+            };
+            (x.XFlush)(display);
+            status
+        };
+        return if status == x11_dl::xlib::GrabSuccess { Ok(()) } else { Err(ExternalError::Ignored) };
+    }
+    window.set_cursor_grab(if on { CursorGrabMode::Confined } else { CursorGrabMode::None })
 }
 
 /// A system opener also runs local files, so only these addresses reach it.

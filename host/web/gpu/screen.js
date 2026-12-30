@@ -40,14 +40,15 @@ export function screen(canvas, push) {
     for (const call of waiting.values()) call()
     waiting.clear()
   }
-  // x, y, width, height, full screen, scale x 1000, then the monitor and its one mode. A browser has no refresh rate.
+  // x, y, width, height, full screen, scale x 1000, then the monitor, its one mode and its name. A browser has no refresh
+  // rate and no monitor name, so the last word is an empty text.
   let reporting = false, reported = ''
   function report(asked) {
     if (!reporting) return
     const scale = view.devicePixelRatio, pixels = value => Math.round(value * scale) >>> 0
     const monitor = [pixels(view.screen.width), pixels(view.screen.height), 0]
     const words = [view.screenX >>> 0, view.screenY >>> 0, pixels(view.innerWidth), pixels(view.innerHeight),
-      document.fullscreenElement ? 1 : 0, Math.round(scale * 1000), ...monitor, 1, ...monitor]
+      document.fullscreenElement ? 1 : 0, Math.round(scale * 1000), ...monitor, 1, ...monitor, 0]
     if (!asked && words.join() === reported) return
     reported = words.join()
     push(29, words)

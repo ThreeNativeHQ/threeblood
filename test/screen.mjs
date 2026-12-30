@@ -42,8 +42,9 @@ function adapter(words) {
   const texts = [text(), text(), text(), text()]
   const limits = Array.from({ length: words[at++] }, () => (at += 2, real(words, at - 2)))
   const features = Array.from({ length: words[at++] }, text)
+  const [device, subgroup] = words.slice(at, at += 2)
   assert.equal(at, words.length, 'the whole record')
-  return { texts, limits, features }
+  return { texts, limits, features, device, subgroup }
 }
 
 // ---------- browser ----------
@@ -148,7 +149,7 @@ async function records(browser, origin) {
   await send(97, [])
   const [screenWidth, screenHeight] = await page.evaluate(() => [screen.width, screen.height])
   const [asked] = await windows()
-  assert.deepEqual(asked.slice(2), [700, 500, 0, 1000, screenWidth, screenHeight, 0, 1, screenWidth, screenHeight, 0])
+  assert.deepEqual(asked.slice(2), [700, 500, 0, 1000, screenWidth, screenHeight, 0, 1, screenWidth, screenHeight, 0, 0])
   await page.setViewportSize({ width: 640, height: 400 })
   await until('the record of the new size', async () => (await windows()).some(words => words[2] === 640 && words[3] === 400))
 
@@ -187,13 +188,14 @@ async function records(browser, origin) {
     const device = await adapter.requestDevice({ requiredFeatures: [...adapter.features] })
     const found = {
       words: adapterRecord(adapter, device), name: adapter.info.description || adapter.info.device, vendor: adapter.info.vendor,
-      limits: LIMITS.map(name => device.limits[name]), features: [...device.features]
+      limits: LIMITS.map(name => device.limits[name]), features: [...device.features], subgroup: adapter.info.subgroupMinSize || 0
     }
     device.destroy()
     return found
   })
   assert.deepEqual(adapter(described.words),
-    { texts: [described.name, described.vendor, '', ''], limits: described.limits, features: described.features })
+    { texts: [described.name, described.vendor, '', ''], limits: described.limits, features: described.features,
+      device: 0, subgroup: described.subgroup })
   console.log('browser: the adapter record')
 
   // A blur releases the keys and the buttons, then says so.
@@ -350,7 +352,8 @@ async function native() {
   }, 30000)
   try {
     const [, described] = await record('the adapter', kind => kind === 30)
-    const { texts, limits, features } = adapter(described)
+    const { texts, limits, features, device, subgroup } = adapter(described)
+    assert(device === 0 && subgroup >= 4, 'llvmpipe has no PCI id and has subgroups: ' + device + ' ' + subgroup)
     assert(texts[0].includes('llvmpipe') && texts[1] === 'mesa' && texts[2] === 'vulkan' && texts[3], 'the adapter: ' + texts)
     assert(limits.length === 13 && limits[1] >= 8192 && features.length, 'limits and features: ' + limits + ' ' + features)
     console.log('linux: the adapter record')
@@ -370,6 +373,8 @@ async function native() {
     x('mousemove_relative', '--', '30', '-20')
     const [, motion] = await record('raw motion', kind => kind === 25)
     assert.deepEqual([real(motion, 0), real(motion, 2)], [30, -20], 'raw motion')
+    await sleep(300)
+    assert.equal(list.filter(([kind]) => kind === 25).length, 0, 'one raw motion gives one record')
     x('mousemove', '1900', '1000')
     let at = pointer()
     assert(Number(at.X) <= 1280 && Number(at.Y) <= 720, `a locked pointer left the window: ${at.X} ${at.Y}`)
@@ -456,7 +461,11 @@ async function native() {
     await key('r')
     const [, shown] = await record('the window', kind => kind === 29)
     assert.deepEqual(shown.slice(2, 8), [1280, 720, 0, 1000, 1920, 1080], 'size, windowed, scale, monitor size')
-    assert(shown[9] >= 1 && shown.length === 10 + 3 * shown[9], 'monitor modes: ' + shown)
+    const named = 10 + 3 * shown[9]
+    const name = Buffer.from(Uint32Array.from(shown.slice(named + 1)).buffer).subarray(0, shown[named]).toString()
+    assert(shown[9] >= 1 && shown.length === named + 1 + Math.ceil(shown[named] / 4), 'monitor modes: ' + shown)
+    const outputs = execFileSync('xrandr', ['--query'], { encoding: 'utf8', env }).split('\n').filter(line => / connected/.test(line))
+    assert(outputs.some(line => line.startsWith(name + ' ')) && name, `monitor name "${name}" of ${outputs}`)
     await key('p')
     await record('the new position', (kind, words) => kind === 29 && words[0] === 100 && words[1] === 120)
     await key('s')

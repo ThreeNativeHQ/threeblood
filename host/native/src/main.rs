@@ -146,6 +146,7 @@ fn adapter_record(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
     for name in names {
         input::text(&mut words, name);
     }
+    words.extend([info.device, info.subgroup_min_size]);
     words
 }
 fn request_device(
