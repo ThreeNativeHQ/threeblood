@@ -89,6 +89,7 @@ function effect(context, kind, values, data) {
 }
 
 export function audio(push) {
+  let microphones
   const contexts = new Map()
   const nodes = new Map()
   const buffers = new Map()
@@ -356,6 +357,10 @@ export function audio(push) {
     const u = () => words[at++]
     const f = () => floats[at++]
     switch (code) {
+      case 85: case 86: case 87:
+        microphones ||= capture(push)
+        microphones.run(code, words.subarray(start))
+        break
       case CONTEXT: {
         const id = u()
         const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
@@ -752,9 +757,83 @@ export function audio(push) {
   }
   return {
     run, sample,
+    dispose: () => microphones?.dispose(),
     live: () => ({
       contexts: contexts.size, buffers: buffers.size, nodes: nodes.size,
       listeners: listeners.size, audios: audios.size, analysers: analysers.size
     })
+  }
+}
+
+// Input is independent of the playback graph, including when a permission prompt outlives a capture.
+function capture(push) {
+  const active = new Map()
+  const media = navigator.mediaDevices
+  const devices = async () => (await media.enumerateDevices()).filter(d => d.kind === 'audioinput')
+  async function list() {
+    for (const device of await devices().catch(() => [])) {
+      const bytes = new TextEncoder().encode(device.label)
+      const words = new Uint32Array(3 + Math.ceil(bytes.length / 4))
+      words[2] = bytes.length
+      new Uint8Array(words.buffer, 12).set(bytes)
+      push(8, words)
+    }
+    push(8, [])
+  }
+  function stop(id, event = 2) {
+    const entry = active.get(id)
+    if (!entry) return
+    active.delete(id)
+    entry.node?.port.close()
+    entry.context?.close()
+    entry.stream?.getTracks().forEach(track => track.stop())
+    push(9, [id, event, entry.rate])
+  }
+  async function start(id, rate, name) {
+    stop(id)
+    const entry = { rate }
+    active.set(id, entry)
+    const current = () => active.get(id) === entry
+    try {
+      const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      if (name) {
+        const device = (await devices()).find(d => d.label === name)
+        if (!current()) return
+        if (!device) return stop(id, 3)
+        audio.deviceId = { exact: device.deviceId }
+      }
+      const stream = await media.getUserMedia({ audio })
+      if (!current()) return stream.getTracks().forEach(track => track.stop())
+      entry.stream = stream
+      stream.getAudioTracks()[0].onended = () => current() && stop(id)
+      const context = entry.context = new AudioContext({ sampleRate: rate })
+      await context.audioWorklet.addModule(new URL('./microphone.js', import.meta.url))
+      if (!current()) return
+      await context.resume()
+      if (!current()) return
+      const node = entry.node = new AudioWorkletNode(context, 'microphone', {
+        numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit'
+      })
+      let offset = 0
+      node.port.onmessage = ({ data }) => {
+        if (!current()) return
+        push(10, [id, offset >>> 0, Math.floor(offset / 2 ** 32), ...new Uint32Array(data.buffer)])
+        offset += data.length
+      }
+      node.onprocessorerror = () => current() && stop(id)
+      context.createMediaStreamSource(stream).connect(node)
+      push(9, [id, 1, rate])
+    } catch {
+      if (current()) stop(id, 3)
+    }
+  }
+  return {
+    run(code, args) {
+      if (code === 85) return list()
+      if (code === 87) return stop(args[0])
+      const bytes = new Uint8Array(args.buffer, args.byteOffset + 12, args[2])
+      start(args[0], args[1], new TextDecoder().decode(bytes.slice()))
+    },
+    dispose() { for (const id of active.keys()) stop(id) }
   }
 }

@@ -16,6 +16,7 @@ use web_audio_api::node::{
 };
 
 use crate::effect::{self, Effect};
+mod capture;
 
 const CONTEXT: u32 = 40;
 const LISTENER: u32 = 41;
@@ -175,6 +176,7 @@ struct AnalyserRec {
 }
 
 pub struct Audio {
+    captures: HashMap<u32, capture::Capture>,
     push: Push,
     sink_id: String,
     sample_rate: Option<f32>,
@@ -226,6 +228,7 @@ impl Audio {
     pub(crate) fn with_options(push: Push, sink_id: String, sample_rate: Option<f32>) -> Self {
         Self {
             push,
+            captures: HashMap::new(),
             sink_id,
             sample_rate,
             device_error: None,
@@ -643,6 +646,8 @@ impl Audio {
     fn apply(&mut self, code: u32, words: &[u32]) -> Result<(), String> {
         let mut args = Args { words, at: 0 };
         match code {
+            85 => capture::list(&self.push),
+            86 | 87 => capture::run(&mut self.captures, &self.push, code, words)?,
             CONTEXT => {
                 let id = args.u()?;
                 let options = AudioContextOptions {
@@ -1769,4 +1774,40 @@ mod tests {
         audio.run(DESTROY, &words(&[2, 30])).unwrap();
         assert!(audio.nodes.is_empty(), "all audio nodes were released");
     }
+}
+
+#[test]
+#[ignore = "test/capture.mjs supplies an isolated ALSA file source"]
+fn capture_tone() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let config = std::fs::read_to_string(std::env::var("ALSA_CONFIG_PATH").unwrap()).unwrap();
+    assert!(config.contains("pcm.default { type file"));
+    let (send, records) = mpsc::channel();
+    let mut audio = Audio::silent(Arc::new(move |kind, words| send.send((kind, words.to_vec())).unwrap()));
+    let next = || records.recv_timeout(Duration::from_secs(2)).unwrap();
+    audio.run(85, &[]).unwrap();
+    assert_eq!(next(), (8, vec![0, 0, 7, 0x61666564, 0x746c75]));
+    while next() != (8, vec![]) {}
+    audio.run(86, &[42, 48000, 0]).unwrap();
+    assert_eq!(next(), (9, vec![42, 1, 48000]));
+    let mut samples = Vec::new();
+    while samples.len() < 12000 {
+        let (kind, block) = next();
+        assert_eq!(kind, 10);
+        assert_eq!(&block[..3], &[42, samples.len() as u32, 0]);
+        samples.extend(block[3..].iter().copied().map(f32::from_bits));
+    }
+    let cycles = samples[..12000].windows(2).filter(|p| p[0] <= 0.0 && p[1] > 0.0).count();
+    assert!(cycles.abs_diff(110) <= 1, "{cycles}");
+    audio.run(87, &[42]).unwrap();
+    loop {
+        let (kind, event) = next();
+        if kind == 10 { continue; }
+        assert_eq!((kind, event), (9, vec![42, 2, 48000]));
+        break;
+    }
+    audio.run(86, &[43, 48000, 1, 120]).unwrap();
+    assert_eq!(next(), (9, vec![43, 3, 48000]));
 }

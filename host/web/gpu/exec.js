@@ -420,6 +420,7 @@ export function executor(device, canvas, memory, push, show,
     dispose() {
       lost = true
       display?.dispose()
+      sound.dispose()
       for (const object of objects) object?.destroy?.()
       dfgTexture?.destroy()
       objects.length = 0
