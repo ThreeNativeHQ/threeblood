@@ -146,8 +146,22 @@ fn adapter_record(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
     for name in names {
         input::text(&mut words, name);
     }
-    words.extend([info.device, info.subgroup_min_size]);
+    words.extend([info.device, info.subgroup_min_size, graphics_memory(adapter)]);
     words
+}
+/// The device local memory heaps of a Vulkan adapter in MiB, 0 with another backend.
+fn graphics_memory(adapter: &wgpu::Adapter) -> u32 {
+    // Safety: the call only reads the memory properties of the physical device.
+    let Some(adapter) = (unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }) else { return 0 };
+    let instance = adapter.shared_instance().raw_instance();
+    let memory = unsafe { instance.get_physical_device_memory_properties(adapter.raw_physical_device()) };
+    let bytes: u64 = memory.memory_heaps[..memory.memory_heap_count as usize]
+        .iter()
+        // VK_MEMORY_HEAP_DEVICE_LOCAL_BIT
+        .filter(|heap| heap.flags.as_raw() & 1 != 0)
+        .map(|heap| heap.size)
+        .sum();
+    (bytes >> 20) as u32
 }
 fn request_device(
     instance: &wgpu::Instance,

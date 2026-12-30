@@ -650,8 +650,10 @@ impl Audio {
             86 | 87 => capture::run(&mut self.captures, &self.push, code, words)?,
             CONTEXT => {
                 let id = args.u()?;
+                // 0 or no word: the rate of the host.
+                let asked = args.u().ok().filter(|rate| *rate > 0).map(|rate| rate as f32);
                 let options = AudioContextOptions {
-                    sample_rate: self.sample_rate,
+                    sample_rate: asked.or(self.sample_rate),
                     sink_id: self.sink_id.clone(),
                     ..AudioContextOptions::default()
                 };
@@ -666,7 +668,7 @@ impl Audio {
                         self.sink_id = "none".to_string();
                         self.sample_rate = Some(self.sample_rate.unwrap_or(48000.0));
                         let fallback = AudioContextOptions {
-                            sample_rate: self.sample_rate,
+                            sample_rate: asked.or(self.sample_rate),
                             sink_id: self.sink_id.clone(),
                             ..AudioContextOptions::default()
                         };
@@ -1265,6 +1267,17 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Command 40 takes the sample rate of the context. 0 and no word keep the rate of the host.
+    #[test]
+    fn a_context_takes_its_sample_rate() {
+        let mut audio = Audio::silent(Arc::new(|_, _| {}));
+        assert_eq!(audio.run(CONTEXT, &words(&[1, 22050])), Ok(()));
+        assert_eq!(audio.run(CONTEXT, &words(&[2, 0])), Ok(()));
+        assert_eq!(audio.run(CONTEXT, &words(&[3])), Ok(()));
+        let rates: Vec<f32> = [1, 2, 3].iter().map(|id| audio.contexts[id].sample_rate()).collect();
+        assert_eq!(rates, [22050.0, 48000.0, 48000.0]);
     }
 
     fn setup(audio: &mut Audio) {

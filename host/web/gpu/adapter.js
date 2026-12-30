@@ -1,6 +1,7 @@
 // Input record 30, once at the start: name, vendor, backend and driver of the adapter, then the limits and the features
-// of the device, then the PCI device id and the smallest subgroup size (0 when unknown). A browser shows no backend,
-// no driver and no device id, and can hide the other texts, so they are empty or 0 then.
+// of the device, then the PCI device id, the smallest subgroup size and the graphics memory in MiB (0 when unknown).
+// A browser shows no backend, no driver, no device id and no memory, and can hide the other texts, so they are empty or
+// 0 then.
 // adapter_record in host/native/src/main.rs is the same for Linux.
 import { real, textWords } from './input.js'
 
@@ -15,6 +16,7 @@ export function adapterRecord(adapter, device) {
     ...textWords(info.description || info.device || ''), ...textWords(info.vendor || ''), ...textWords(''), ...textWords(''),
     LIMITS.length, ...LIMITS.flatMap(name => real(device.limits[name])),
     features.length, ...features.flatMap(textWords),
-    0, info.subgroupMinSize || 0,
+    // A browser hides the PCI id and the graphics memory.
+    0, info.subgroupMinSize || 0, 0,
   ]
 }

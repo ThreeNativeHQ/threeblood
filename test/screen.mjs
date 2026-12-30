@@ -42,9 +42,9 @@ function adapter(words) {
   const texts = [text(), text(), text(), text()]
   const limits = Array.from({ length: words[at++] }, () => (at += 2, real(words, at - 2)))
   const features = Array.from({ length: words[at++] }, text)
-  const [device, subgroup] = words.slice(at, at += 2)
+  const [device, subgroup, memory] = words.slice(at, at += 3)
   assert.equal(at, words.length, 'the whole record')
-  return { texts, limits, features, device, subgroup }
+  return { texts, limits, features, device, subgroup, memory }
 }
 
 // ---------- browser ----------
@@ -195,7 +195,7 @@ async function records(browser, origin) {
   })
   assert.deepEqual(adapter(described.words),
     { texts: [described.name, described.vendor, '', ''], limits: described.limits, features: described.features,
-      device: 0, subgroup: described.subgroup })
+      device: 0, subgroup: described.subgroup, memory: 0 })
   console.log('browser: the adapter record')
 
   // A blur releases the keys and the buttons, then says so.
@@ -367,10 +367,12 @@ async function native() {
   }, 30000)
   try {
     const [, described] = await record('the adapter', kind => kind === 30)
-    const { texts, limits, features, device, subgroup } = adapter(described)
+    const { texts, limits, features, device, subgroup, memory } = adapter(described)
     assert(device === 0 && subgroup >= 4, 'llvmpipe has no PCI id and has subgroups: ' + device + ' ' + subgroup)
     assert(texts[0].includes('llvmpipe') && texts[1] === 'mesa' && texts[2] === 'vulkan' && texts[3], 'the adapter: ' + texts)
     assert(limits.length === 13 && limits[1] >= 8192 && features.length, 'limits and features: ' + limits + ' ' + features)
+    // The device local heaps in MiB, as Unity counts graphicsMemorySize. llvmpipe has one, of the host memory.
+    assert(memory > 256, 'graphics memory: ' + memory)
     console.log('linux: the adapter record')
     await record('the first frame', kind => kind === 16)
     const window = x('search', '--sync', '--name', '^threeblood-host$').split('\n')[0]

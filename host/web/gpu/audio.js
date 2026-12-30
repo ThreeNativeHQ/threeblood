@@ -362,9 +362,9 @@ export function audio(push) {
         microphones.run(code, words.subarray(start))
         break
       case CONTEXT: {
-        const id = u()
+        const id = u(), sampleRate = u()
         const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
-        const context = new Ctor()
+        const context = new Ctor(sampleRate ? { sampleRate } : undefined)
         contexts.set(id, context)
         if (context.state === 'suspended' && globalThis.navigator?.userActivation?.hasBeenActive) {
           context.resume().catch(() => {})
