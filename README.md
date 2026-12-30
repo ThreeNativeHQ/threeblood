@@ -14,15 +14,16 @@ One box is one class, one cell is one public member. Green cells have an r188 co
 
 ## Benchmarks
 
-![CPU speed of ThreeBlood compared with Three.js r188, and an early native FPS run](docs/performance/benchmarks.png)
+![CPU speed of ThreeBlood compared with Three.js r188, and native Linux FPS compared with threerust and Godot](docs/performance/benchmarks.png)
 
 The CPU bars compare CPU work only, not FPS. The `Render call` bar is from 2026-12-28. A later run, with rising machine load, measured 17.95× for the same test.
 
-The FPS bars in the picture are one early run for each engine. The official round of 2026-12-29 replaces them. It has the same scene, 1280×720, 4× MSAA and the median of 3 runs:
+The FPS results are from the official round of 2026-12-29: the scene in the picture, 1280×720, 4× MSAA, median of 3 runs. The table adds the browser:
 
 | Engine | Host | FPS |
 | --- | --- | ---: |
 | **ThreeBlood**, one thread | Native Linux, Vulkan | **949.5** |
+| Godot 4.7.1, separate render thread | Native Linux, Vulkan | 435.8 |
 | threerust, one thread | Native Linux, Vulkan | 374.5 |
 | Godot 4.7.1, default | Native Linux, Vulkan | 342.8 |
 | **ThreeBlood**, one thread | Chromium 159, WebGPU | **873.5** |
