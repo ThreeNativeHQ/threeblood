@@ -105,6 +105,7 @@ async function compare() {
       }
       throw Error('No readback')
     }
+    if (kind >= 10) await draw(0)
     if (kind >= 8) {
       await draw(1)
       const result = await wait()
@@ -237,6 +238,10 @@ async function compare() {
     await renderer.dispose()
     if (kind !== 6) await other.dispose()
     return { all, part, first: more[0], again: more[1], facts }
+  }
+  for (const kind of [10, 11]) {
+    const fragment = await ours(kind)
+    if (fragment[0] !== 37) throw Error(`case ${kind} fragment atomicExchange returned ${fragment}, expected 37. ${errors.join("\n")}`)
   }
   const cases = []
   for (let kind = 0; kind < 8; kind++) cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) })
