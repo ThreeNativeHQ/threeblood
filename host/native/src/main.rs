@@ -360,9 +360,11 @@ fn set_address(words: &mut [u32], at: usize, value: u64) {
 /// The reads on the way: a ticket, the buffer and the place in the app.
 type Reads = HashMap<u64, (u32, u64)>;
 
-/// One frame with all its bytes: the header, the three streams of src/gpu/stream.blood and the data of each write. The
-/// app changes its own memory while the other thread draws this one.
+/// The app can overwrite its memory as soon as the packet leaves its thread.
+#[derive(Default)]
 struct Packet {
+    staged: exec::Staged,
+    large: Vec<usize>,
     words: Vec<u32>,
     app_ms: f64,
 }
@@ -380,7 +382,21 @@ impl Packet {
         set_address(&mut self.words, at, start as u64);
     }
 
-    fn fill(&mut self, header: &[u32], reads: &mut Reads, ticket: &mut u64, places: &mut Vec<usize>) -> Result<(), String> {
+    // An ID can still name the previous buffer while the renderer finishes its last frame.
+    fn creates(&self, id: u32) -> bool {
+        let mut at = self.words[7] as usize;
+        let end = at + self.words[9] as usize;
+        while at < end {
+            let length = (self.words[at] >> 8) as usize;
+            if length < 2 || at + length > end || self.words[at + 1] == id {
+                return true;
+            }
+            at += length;
+        }
+        false
+    }
+
+    fn fill(&mut self, inbox: &Inbox, header: &[u32], reads: &mut Reads, ticket: &mut u64, places: &mut Vec<usize>) -> Result<(), String> {
         self.words.clear();
         self.words.extend_from_slice(header);
         places.clear();
@@ -389,13 +405,20 @@ impl Packet {
             self.move_in(at, self.words[at + 2] as usize * 4);
         }
         let (mut at, count) = (self.words[10] as usize, self.words[12] as usize);
+        let start = at;
         let end = at + count;
+        self.staged.clear();
+        self.large.clear();
         while at < end {
             let (code, length) = (self.words[at] & 255, (self.words[at] >> 8) as usize);
             if length == 0 || at + length > end {
                 return Err(format!("Invalid GPU command {code}"));
             }
             let write = match code {
+                16 if length == 6 && self.words[at + 5] >= exec::STAGE_BYTES => {
+                    self.large.push(at);
+                    None
+                }
                 16 => Some((at + 3, 1)),
                 17 => Some((at + 9, 1)),
                 65 => Some((at + 1, 4)),
@@ -411,6 +434,21 @@ impl Packet {
                 set_address(&mut self.words, at + 4, *ticket);
             }
             at += length;
+        }
+        // A view schedules a write on drop. Validate the stream before taking any views.
+        for i in 0..self.large.len() {
+            let at = self.large[i];
+            let (id, offset, count) = (self.words[at + 1], self.words[at + 2], self.words[at + 5]);
+            let place = at + 3;
+            if !self.creates(id) && let Some(mut view) = inbox.stage(id, offset, count) {
+                let from = word_address(&self.words, place) as *const u8;
+                view.copy_from_slice(unsafe { std::slice::from_raw_parts(from, count as usize) });
+                self.staged.push_back((at - start, view));
+                set_address(&mut self.words, place, 0);
+            } else {
+                self.move_in(place, count as usize);
+                places.push(place);
+            }
         }
         // The app can free the target of a read when it destroys the buffer.
         let (from, count) = (self.words[13] as usize, self.words[15] as usize);
@@ -469,7 +507,7 @@ fn app_loop(job: AppJob) -> Option<AppSource> {
     let mut out = vec![0u32; FRAME_CAPACITY];
     let mut places = Vec::new();
     let (mut reads, mut ticket) = (Reads::new(), 0);
-    let mut free: Vec<Packet> = (0..2).map(|_| Packet { words: Vec::new(), app_ms: 0.0 }).collect();
+    let mut free = vec![Packet::default(), Packet::default()];
     'frames: loop {
         if job.stop.load(Ordering::Acquire) {
             break;
@@ -517,7 +555,7 @@ fn app_loop(job: AppJob) -> Option<AppSource> {
                 break;
             }
         };
-        if let Err(error) = packet.fill(&out[..count], &mut reads, &mut ticket, &mut places) {
+        if let Err(error) = packet.fill(&job.inbox, &out[..count], &mut reads, &mut ticket, &mut places) {
             let _ = job.frames.send(Incoming::Error(error));
             break;
         }
@@ -676,6 +714,7 @@ impl Feed {
                 } else {
                     app.recv()?
                 });
+                std::mem::swap(&mut painter.exec.staged, &mut packet.as_mut().unwrap().staged);
                 Ok(16)
             }
         }
@@ -1414,15 +1453,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uploads_wait_for_their_frame() {
+        let inbox = Arc::<Inbox>::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_, device, queue) = request_device(&instance, None, &inbox).unwrap();
+        let mut exec = Exec::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox.clone());
+        exec.threaded = true;
+        const SIZE: u32 = 1024 * 1024;
+        let create = [4 << 8 | 1, 4, SIZE, 12];
+        let mut data = vec![0u32; SIZE as usize / 4];
+        let zeros = vec![0u32; data.len()];
+        let mut commands = [
+            6 << 8 | 16, 4, 0, 0, 0, SIZE,
+            6 << 8 | 39, 4, 0, 4, 0, 0,
+            6 << 8 | 16, 4, 0, 0, 0, SIZE, // Must wait for the read above.
+        ];
+        set_address(&mut commands, 3, data.as_ptr() as u64);
+        set_address(&mut commands, 15, zeros.as_ptr() as u64);
+        let mut header = [0; 16];
+        set_address(&mut header, 7, create.as_ptr() as u64);
+        set_address(&mut header, 10, commands.as_ptr() as u64);
+        header[12] = commands.len() as u32;
+        let (mut reads, mut ticket, mut places) = (Reads::new(), 0, Vec::new());
+        let mut packets: [Packet; 2] = Default::default();
+        let mut largest = 0;
+        for frame in (1..=200).step_by(2) {
+            // Fill both before executing either, overwriting the app memory.
+            for (i, packet) in packets.iter_mut().enumerate() {
+                data[0] = frame + i as u32;
+                header[9] = if data[0] == 1 { 4 } else { 0 };
+                packet.fill(&inbox, &header, &mut reads, &mut ticket, &mut places).unwrap();
+                if frame > 1 {
+                    largest = largest.max(packet.words.len());
+                }
+            }
+            data[0] = 0;
+            for (i, packet) in packets.iter_mut().enumerate() {
+                std::mem::swap(&mut exec.staged, &mut packet.staged);
+                exec.run(&packet.words, None).unwrap();
+                exec.collect(true);
+                let expected = frame + i as u32;
+                assert_eq!(inbox.take_reads(), [(expected as u64, expected.to_ne_bytes().to_vec())]);
+            }
+        }
+        assert_eq!(largest, 16 + commands.len(), "warm uploads bypass the packet copy");
+    }
+
+    #[test]
     fn an_empty_stream_has_no_address() {
-        let mut packet = Packet { words: vec![0, 0, 0], app_ms: 0.0 };
+        let mut packet = Packet { words: vec![0, 0, 0], ..Packet::default() };
         packet.move_in(0, 0);
         assert_eq!(packet.words, [3, 0, 0]);
     }
 
     #[test]
     fn warm_packets_reuse_their_upload_and_relocation_storage() {
-        let mut packet = Packet { words: Vec::new(), app_ms: 0.0 };
+        let inbox = Inbox::default();
+        let mut packet = Packet::default();
         let (mut places, mut reads, mut ticket) = (Vec::new(), Reads::new(), 0);
         let mut upload = 0u32;
         let mut write = [16 | (6 << 8), 1, 0, 0, 0, 4];
@@ -1430,11 +1517,11 @@ mod tests {
         let mut header = [0; 16];
         set_address(&mut header, 10, write.as_ptr() as u64);
         header[12] = write.len() as u32;
-        packet.fill(&header, &mut reads, &mut ticket, &mut places).unwrap();
+        packet.fill(&inbox, &header, &mut reads, &mut ticket, &mut places).unwrap();
         let warm = (packet.words.capacity(), places.capacity());
         for frame in 1..=600 {
             upload = frame;
-            packet.fill(&header, &mut reads, &mut ticket, &mut places).unwrap();
+            packet.fill(&inbox, &header, &mut reads, &mut ticket, &mut places).unwrap();
             assert_eq!((packet.words.capacity(), places.capacity()), warm);
             assert_eq!(word_address(&packet.words, 19), packet.words[22..].as_ptr() as u64);
             assert_eq!(packet.words[22], upload);
@@ -1453,7 +1540,7 @@ mod tests {
                 let mut words = vec![0; 64];
                 input.feed(&mut words);
                 let _ = made.send(());
-                if frames.send(Incoming::Frame(Packet { words, app_ms: 0.0 })).is_err() {
+                if frames.send(Incoming::Frame(Packet { words, ..Packet::default() })).is_err() {
                     return None;
                 }
             }

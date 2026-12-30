@@ -25,11 +25,15 @@ const DFG_SAMPLER: u32 = 0xffffffff;
 /// Frames that can wait for their GPU time.
 const SLOTS: usize = 8;
 
+pub const STAGE_BYTES: u32 = 64 * 1024;
+pub type Staged = std::collections::VecDeque<(usize, wgpu::QueueWriteBufferView)>;
+
 // ---------- frame input ----------
 
 /// Records for the next frame input. The GPU callbacks and the event modules share it.
 #[derive(Default)]
 pub struct Inbox {
+    targets: Mutex<HashMap<u32, (wgpu::Queue, wgpu::Buffer)>>,
     /// Each record with the file or the picture that it points at.
     records: Mutex<Vec<(Vec<u32>, Vec<u8>)>>,
     /// The files of the last frame input. The app can read them until the next one.
@@ -43,6 +47,16 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    pub fn stage(&self, id: u32, offset: u32, count: u32) -> Option<wgpu::QueueWriteBufferView> {
+        let (queue, buffer) = self.targets.lock().unwrap().get(&id)?.clone();
+        let offset = u64::from(offset);
+        let size = NonZeroU64::new(count.into())?;
+        if offset + size.get() > buffer.size() || (offset | size.get()) % wgpu::COPY_BUFFER_ALIGNMENT != 0 {
+            return None;
+        }
+        queue.write_buffer_with(&buffer, offset, size)
+    }
+
     pub fn push(&self, kind: u32, payload: &[u32]) {
         let mut record = vec![kind, payload.len() as u32 + 2];
         record.extend_from_slice(payload);
@@ -255,6 +269,7 @@ enum Pass {
 }
 
 pub struct Exec {
+    pub staged: Staged,
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
@@ -402,7 +417,7 @@ impl Exec {
         let sink = inbox.clone();
         let push: audio::Push = Arc::new(move |kind, payload| sink.push(kind, payload));
         let audio = audio::Audio::new(push);
-        Self { device, queue, format, inbox, audio, screen: Vec::new(), dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None, surfaces: HashMap::new(), current: 1 }
+        Self { staged: Staged::new(), device, queue, format, inbox, audio, screen: Vec::new(), dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None, surfaces: HashMap::new(), current: 1 }
     }
 
     /// Objects that exist now, without the canvas.
@@ -754,6 +769,11 @@ impl Exec {
             if self.objects.len() <= id as usize {
                 self.objects.resize_with(id as usize + 1, || Object::None);
             }
+            if self.threaded && let Object::Buffer(buffer) = &object
+                && buffer.size() >= u64::from(STAGE_BYTES) && buffer.usage().contains(wgpu::BufferUsages::COPY_DST)
+            {
+                self.inbox.targets.lock().unwrap().insert(id, (self.queue.clone(), buffer.clone()));
+            }
             self.objects[id as usize] = object;
         }
         Ok(())
@@ -991,6 +1011,11 @@ impl Exec {
             16 => {
                 let (id, offset, source, count) = (w.u()?, w.u()?, w.address()?, w.u()?);
                 self.submit();
+                // Dropping schedules the write for the next submit, just like write_buffer below.
+                if self.staged.front().is_some_and(|(at, _)| *at + 6 == w.at) {
+                    drop(self.staged.pop_front());
+                    return Ok(());
+                }
                 let data = unsafe { memory(source, count as usize) };
                 let buffer = self.buffer(id)?;
                 self.inbox.current.store(id, Ordering::Relaxed);
@@ -1208,6 +1233,9 @@ impl Exec {
                 Some(Object::Buffer(buffer)) => {
                     // The app can free the target of a read that is still on the way.
                     self.reads.retain(|read| read.id != *id);
+                    if self.threaded {
+                        self.inbox.targets.lock().unwrap().remove(id);
+                    }
                     buffer.destroy()
                 }
                 Some(Object::Texture(texture)) => texture.destroy(),
