@@ -114,6 +114,14 @@ impl Inbox {
         }
         out[0] = INPUT_MARK;
         out[1] = at as u32;
+        // A test reads the records that the app gets.
+        static LOG: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("STRESS_RECORDS").is_some());
+        if *LOG {
+            for (record, _) in &records[..sent] {
+                let words: Vec<String> = record[2..].iter().map(u32::to_string).collect();
+                eprintln!("record {} {}", record[0], words.join(" "));
+            }
+        }
         given.extend(records.drain(..sent).map(|(_, bytes)| bytes).filter(|bytes| !bytes.is_empty()));
     }
 }
@@ -252,6 +260,8 @@ pub struct Exec {
     format: wgpu::TextureFormat,
     inbox: Arc<Inbox>,
     audio: audio::Audio,
+    /// The calls of src/gpu/window.blood of this frame, with their words. The window runs them.
+    pub screen: Vec<(u32, Vec<u32>)>,
     dfg: dfg::Dfg,
     objects: Vec<Object>,
     encoder: Option<wgpu::CommandEncoder>,
@@ -392,7 +402,7 @@ impl Exec {
         let sink = inbox.clone();
         let push: audio::Push = Arc::new(move |kind, payload| sink.push(kind, payload));
         let audio = audio::Audio::new(push);
-        Self { device, queue, format, inbox, audio, dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None, surfaces: HashMap::new(), current: 1 }
+        Self { device, queue, format, inbox, audio, screen: Vec::new(), dfg, objects, encoder: None, new_reads: Vec::new(), reads: Vec::new(), stamps: HashSet::new(), threaded: false, timer: None, surfaces: HashMap::new(), current: 1 }
     }
 
     /// Objects that exist now, without the canvas.
@@ -918,8 +928,13 @@ impl Exec {
             if next == at || next > words.len() {
                 return Err(format!("Invalid GPU command {code}"));
             }
-            if (40..=64).contains(&code) {
+            if matches!(code, 40..=64 | 80..=89) {
                 self.audio.run(code, &words[at + 1..next])?;
+                at = next;
+                continue;
+            }
+            if (90..=99).contains(&code) {
+                self.screen.push((code, words[at + 1..next].to_vec()));
                 at = next;
                 continue;
             }

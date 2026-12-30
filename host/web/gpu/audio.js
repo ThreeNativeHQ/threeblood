@@ -1,4 +1,4 @@
-// Runs the audio commands 40..64 of src/audio/commands.blood with Web Audio.
+// Runs the audio commands 40..64 and 80..89 of src/audio/commands.blood with Web Audio.
 // The engine holds the audio state; this host only builds the Web Audio nodes, schedules playback,
 // samples registered analysers after each frame and reports ended events and analyser bytes in the
 // next frame input of src/gpu/stream.blood.
@@ -8,9 +8,85 @@ const PLAY = 46, PAUSE = 47, STOP = 48, CONNECT = 49, SET_NODE_SOURCE = 50, DISC
 const SET_FILTERS = 52, SET_LOOP = 53, SET_DETUNE = 54, SET_RATE = 55, SET_VOLUME = 56
 const MASTER_VOLUME = 57, LISTENER_FILTER = 58, ANALYSER = 59, DESTROY = 60
 const LISTENER_TRANSFORM = 61, PANNER_TRANSFORM = 62, PANNER_SET = 63, ENDED = 64
+const CHANNEL_BUFFER = 80, MATRIX = 81, EFFECT = 82, EFFECT_SET = 83, OUTPUT_DATA = 84
+const DELAY = 1, SHAPER = 2, CHORUS = 3, CONVOLVER = 4
+const OUTPUT_SAMPLES = 7
 
 const FILTER_TYPES = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass']
 const DISTANCE = ['linear', 'inverse', 'exponential']
+
+// The node that feeds what comes after a filter. An effect has many nodes.
+const after = node => node.out ?? node
+
+// Web Audio refuses an impulse at another rate than its context.
+function atRate(context, buffer) {
+  if (buffer.sampleRate === context.sampleRate) return buffer
+  const step = buffer.sampleRate / context.sampleRate
+  const made = context.createBuffer(buffer.numberOfChannels, Math.max(Math.round(buffer.length / step), 1), context.sampleRate)
+  for (let channel = 0; channel < made.numberOfChannels; channel++) {
+    const from = buffer.getChannelData(channel), to = made.getChannelData(channel)
+    for (let i = 0; i < to.length; i++) {
+      const at = i * step, low = Math.floor(at), mix = at - low
+      // The step keeps the gain of the response.
+      to[i] = ((from[low] ?? 0) * (1 - mix) + (from[low + 1] ?? from[low] ?? 0) * mix) * step
+    }
+  }
+  return made
+}
+
+// input -> the nodes of the effect -> out, in the place of a filter. params has the AudioParams of each field.
+function effect(context, kind, values, data) {
+  const input = context.createGain(), output = context.createGain()
+  const parts = [input, output], params = []
+  const made = node => (parts.push(node), node)
+  const gain = (from, value, to = output) => {
+    const node = made(context.createGain())
+    node.gain.value = value
+    from.connect(node)
+    node.connect(to)
+    return node.gain
+  }
+  const delayed = (seconds, limit) => {
+    const node = made(context.createDelay(limit))
+    node.delayTime.value = seconds
+    input.connect(node)
+    return node
+  }
+  if (kind === DELAY) {
+    const [time, feedback, dry, wet] = values
+    const delay = delayed(time, 5)
+    params.push([delay.delayTime], [gain(delay, feedback, delay)], [gain(input, dry)], [gain(delay, wet)])
+  } else if (kind === SHAPER) {
+    const shaper = made(context.createWaveShaper())
+    if (data.length >= 2) shaper.curve = data
+    input.connect(shaper)
+    shaper.connect(output)
+  } else if (kind === CHORUS) {
+    const [time, depth, rate, dry, ...wet] = values
+    const times = [], depths = [], rates = [], wets = []
+    params.push(times, depths, rates, [gain(input, dry)])
+    for (let i = 0; i < 3; i++) {
+      const delay = delayed(time, 1)
+      const lfo = made(context.createOscillator()), phase = i * Math.PI / 2
+      lfo.setPeriodicWave(context.createPeriodicWave(Float32Array.of(0, Math.sin(phase)), Float32Array.of(0, Math.cos(phase))))
+      lfo.frequency.value = rate
+      depths.push(gain(lfo, depth, delay.delayTime))
+      lfo.start()
+      times.push(delay.delayTime)
+      rates.push(lfo.frequency)
+      wets.push([gain(delay, wet[i])])
+    }
+    params.push(...wets)
+  } else if (kind === CONVOLVER) {
+    const [dry, wet] = values
+    const convolver = made(context.createConvolver())
+    convolver.normalize = false
+    if (data && [1, 2, 4].includes(data.numberOfChannels)) convolver.buffer = atRate(context, data)
+    input.connect(convolver)
+    params.push([], [gain(input, dry)], [gain(convolver, wet)])
+  }
+  return Object.assign(input, { out: output, parts, params })
+}
 
 export function audio(push) {
   const contexts = new Map()
@@ -19,6 +95,9 @@ export function audio(push) {
   const listeners = new Map()
   const audios = new Map()
   const analysers = new Map()
+  // The analysers of output data, by the voice or listener, and the requests of this frame.
+  const taps = new Map()
+  const asked = new Map()
   const releasedFilters = new Set()
   const closedContexts = new Set()
   let eventSeq = 0
@@ -37,6 +116,33 @@ export function audio(push) {
   }
 
   function output(rec) { return rec.spatial ? rec.panner : rec.gain }
+
+  // The last node of a voice, which feeds the listener.
+  function tail(rec) { return rec.matrix?.merge ?? rec.gain }
+
+  // gain -> two channels -> split -> four gains -> merge -> listener. The gains are leftFromLeft, rightFromLeft,
+  // leftFromRight, rightFromRight.
+  function matrix(rec, values) {
+    const context = rec.context
+    const input = context.createGain()
+    // Two channels, so a mono voice has its sound in both.
+    input.channelCount = 2
+    input.channelCountMode = 'explicit'
+    const split = context.createChannelSplitter(2), merge = context.createChannelMerger(2)
+    const gains = values.map((value, i) => {
+      const gain = context.createGain()
+      gain.gain.value = value
+      split.connect(gain, i >> 1)
+      gain.connect(merge, 0, i & 1)
+      return gain
+    })
+    input.connect(split)
+    const listener = nodes.get(rec.listenerGainId)
+    try { rec.gain.disconnect(listener) } catch {} // The listener is gone.
+    rec.gain.connect(input)
+    if (listener) merge.connect(listener)
+    rec.matrix = { input, split, gains, merge }
+  }
 
   function bufferNode(id) { return buffers.get(id)?.buffer ?? null }
 
@@ -70,15 +176,15 @@ export function audio(push) {
     if (connect) {
       if (rec.filters.length) {
         source.connect(rec.filters[0])
-        for (let i = 1; i < rec.filters.length; i++) rec.filters[i - 1].connect(rec.filters[i])
-        rec.filters[rec.filters.length - 1].connect(out)
+        for (let i = 1; i < rec.filters.length; i++) after(rec.filters[i - 1]).connect(rec.filters[i])
+        after(rec.filters[rec.filters.length - 1]).connect(out)
       } else source.connect(out)
     } else if (rec.filters.length) {
       try { source.disconnect(rec.filters[0]) } catch {}
       for (let i = 1; i < rec.filters.length; i++) {
-        try { rec.filters[i - 1].disconnect(rec.filters[i]) } catch {}
+        try { after(rec.filters[i - 1]).disconnect(rec.filters[i]) } catch {}
       }
-      try { rec.filters[rec.filters.length - 1].disconnect(out) } catch {}
+      try { after(rec.filters[rec.filters.length - 1]).disconnect(out) } catch {}
     } else {
       try { source.disconnect(out) } catch {}
     }
@@ -105,6 +211,55 @@ export function audio(push) {
     dropSourceBuffer(rec)
   }
 
+  // The last node of a voice or of a listener, with its filter.
+  function last(kind, id) {
+    if (kind === 1) {
+      const rec = listeners.get(id)
+      return rec && after(rec.filter ?? rec.gain)
+    }
+    const rec = audios.get(id)
+    return rec && tail(rec)
+  }
+
+  // last node -> two channels -> split -> one analyser for each channel and domain.
+  function tap(kind, id, channel, domain, count) {
+    const from = last(kind, id)
+    if (!from || channel > 1 || domain > 1) return null
+    const context = from.context, key = kind + ':' + id
+    let rec = taps.get(key)
+    if (!rec) {
+      const input = context.createGain(), split = context.createChannelSplitter(2)
+      input.channelCount = 2
+      input.channelCountMode = 'explicit'
+      input.connect(split)
+      rec = { input, split, from: null, analysers: [] }
+      taps.set(key, rec)
+    }
+    if (rec.from !== from) {
+      try { rec.from?.disconnect(rec.input) } catch {}
+      from.connect(rec.input)
+      rec.from = from
+    }
+    let analyser = rec.analysers[channel * 2 + domain]
+    if (!analyser) {
+      analyser = rec.analysers[channel * 2 + domain] = context.createAnalyser()
+      analyser.smoothingTimeConstant = 0
+      rec.split.connect(analyser, channel)
+    }
+    // A spectrum has half as many bins as the FFT has samples.
+    const size = 2 ** Math.ceil(Math.log2(Math.min(Math.max(count * (domain + 1), 32), 32768)))
+    if (analyser.fftSize !== size) analyser.fftSize = size
+    return analyser
+  }
+
+  function dropTap(key) {
+    const rec = taps.get(key)
+    if (!rec) return
+    try { rec.from?.disconnect(rec.input) } catch {}
+    for (const node of [rec.input, rec.split, ...rec.analysers]) node?.disconnect()
+    taps.delete(key)
+  }
+
   function destroyAnalyser(id) {
     const rec = analysers.get(id)
     if (!rec) return
@@ -118,6 +273,7 @@ export function audio(push) {
     const rec = audios.get(id)
     if (!rec) return
     retireSource(rec)
+    dropTap('2:' + id)
     const attached = []
     for (const [analyserId, analyser] of analysers) if (analyser.audioId === id) attached.push(analyserId)
     for (const analyserId of attached) destroyAnalyser(analyserId)
@@ -126,6 +282,7 @@ export function audio(push) {
       nodes.delete(rec.pannerId)
     }
     try { rec.gain.disconnect() } catch {}
+    if (rec.matrix) for (const node of [rec.matrix.input, rec.matrix.split, ...rec.matrix.gains, rec.matrix.merge]) node.disconnect()
     nodes.delete(rec.gainId)
     const bufferId = rec.bufferId
     audios.delete(id)
@@ -138,7 +295,10 @@ export function audio(push) {
       const filter = nodes.get(id)
       if ([...audios.values()].some(rec => rec.source === filter || rec.filters.includes(filter))) continue
       if ([...listeners.values()].some(rec => rec.filterId === id)) continue
-      filter.disconnect()
+      for (const part of filter.parts ?? [filter]) {
+        part.stop?.()
+        part.disconnect()
+      }
       nodes.delete(id)
       releasedFilters.delete(id)
     }
@@ -155,13 +315,14 @@ export function audio(push) {
     const rec = listeners.get(id)
     if (!rec) return
     const destination = rec.context.destination
+    dropTap('1:' + id)
     if (rec.filter) {
-      try { rec.filter.disconnect(destination) } catch {}
+      try { after(rec.filter).disconnect(destination) } catch {}
     }
     for (const audio of audios.values()) {
       if (audio.listenerGainId === rec.gainId) {
         retireSource(audio)
-        try { audio.gain.disconnect(rec.gain) } catch {}
+        try { tail(audio).disconnect(rec.gain) } catch {}
       }
     }
     try { rec.gain.disconnect() } catch {}
@@ -170,6 +331,15 @@ export function audio(push) {
   }
 
   function sample() {
+    for (const [analyser, request] of asked.values()) {
+      const [, , , domain, count] = request
+      const data = new Float32Array(domain ? analyser.frequencyBinCount : analyser.fftSize)
+      if (domain) analyser.getFloatFrequencyData(data)
+      else analyser.getFloatTimeDomainData(data)
+      const values = domain ? data.subarray(0, count) : data.subarray(Math.max(data.length - count, 0))
+      push(OUTPUT_SAMPLES, [...request.slice(0, 4), values.length, ...new Uint32Array(values.slice().buffer)])
+    }
+    asked.clear()
     for (const [id, rec] of analysers) {
       const bytes = new Uint8Array(rec.node.frequencyBinCount)
       rec.node.getByteFrequencyData(bytes)
@@ -244,6 +414,52 @@ export function audio(push) {
         if (!from) buffers.set(id, { buffer: context.createBuffer(1, Math.max(length, 1), rate), released: false })
         // slice, because Web Audio does not read shared memory.
         buffers.get(id)?.buffer.copyToChannel(floats.slice(at, at + count), 0, from)
+        break
+      }
+      case CHANNEL_BUFFER: {
+        const id = u(), contextId = u(), rate = f(), length = u(), from = u(), count = u(), channels = u()
+        const context = contexts.get(contextId)
+        if (!context) break
+        if (!from) buffers.set(id, { buffer: context.createBuffer(channels, Math.max(length / channels, 1), rate), released: false })
+        const buffer = buffers.get(id)?.buffer
+        if (!buffer) break
+        const data = Array.from({ length: channels }, (_, channel) => buffer.getChannelData(channel))
+        for (let i = 0; i < count; i++) data[(from + i) % channels][(from + i) / channels | 0] = floats[at + i]
+        break
+      }
+      case MATRIX: {
+        const rec = audios.get(u()), values = [f(), f(), f(), f()]
+        if (!rec) break
+        if (!rec.matrix) matrix(rec, values)
+        else values.forEach((value, i) => rec.matrix.gains[i].gain.setTargetAtTime(value, rec.context.currentTime, 0.01))
+        break
+      }
+      case EFFECT: {
+        const id = u(), contextId = u(), kind = u()
+        const context = contexts.get(contextId)
+        if (!context) break
+        let values = [], data = null
+        if (kind === SHAPER) {
+          const count = u()
+          // slice, because Web Audio does not read shared memory.
+          data = floats.slice(at, at + count)
+        } else {
+          if (kind === CONVOLVER) data = bufferNode(u())
+          values = Array.from({ length: kind === DELAY ? 4 : kind === CHORUS ? 7 : 2 }, f)
+        }
+        nodes.set(id, effect(context, kind, values, data))
+        break
+      }
+      case EFFECT_SET: {
+        const id = u(), field = u(), value = f()
+        const node = nodes.get(id)
+        for (const param of node?.params?.[field] ?? []) param.setTargetAtTime(value, node.context.currentTime, 0.01)
+        break
+      }
+      case OUTPUT_DATA: {
+        const kind = u(), id = u(), channel = u(), domain = u(), count = u()
+        const analyser = tap(kind, id, channel, domain, count)
+        if (analyser) asked.set([kind, id, channel, domain].join(), [analyser, [kind, id, channel, domain, count]])
         break
       }
       case FILTER: {
@@ -425,7 +641,7 @@ export function audio(push) {
         const destination = rec.context.destination
         if (rec.filter) {
           try { rec.gain.disconnect(rec.filter) } catch {}
-          try { rec.filter.disconnect(destination) } catch {}
+          try { after(rec.filter).disconnect(destination) } catch {}
         } else {
           try { rec.gain.disconnect(destination) } catch {}
         }
@@ -433,7 +649,7 @@ export function audio(push) {
           const filter = nodes.get(filterId)
           if (filter) {
             rec.gain.connect(filter)
-            filter.connect(destination)
+            after(filter).connect(destination)
             rec.filter = filter
             rec.filterId = filterId
             break

@@ -1,4 +1,4 @@
-//! Runs the audio commands 40..64 of src/audio/commands.blood with web-audio-api.
+//! Runs the audio commands 40..64 and 80..89 of src/audio/commands.blood with web-audio-api.
 //! host/web/gpu/audio.js is the same for the browser. The engine holds the audio state; this module only
 //! builds the audio graph, schedules playback and reports ended events and analyser bytes in the
 //! next frame input of src/gpu/stream.blood.
@@ -11,8 +11,11 @@ use web_audio_api::AudioBuffer;
 use web_audio_api::context::{AudioContext, AudioContextOptions, BaseAudioContext};
 use web_audio_api::node::{
     AnalyserNode, AudioBufferSourceNode, AudioNode, AudioScheduledSourceNode, BiquadFilterNode,
-    BiquadFilterType, DistanceModelType, GainNode, PannerNode, PanningModelType,
+    BiquadFilterType, ChannelCountMode, ChannelMergerNode, ChannelSplitterNode, DistanceModelType, GainNode,
+    PannerNode, PanningModelType,
 };
+
+use crate::effect::{self, Effect};
 
 const CONTEXT: u32 = 40;
 const LISTENER: u32 = 41;
@@ -39,9 +42,15 @@ const LISTENER_TRANSFORM: u32 = 61;
 const PANNER_TRANSFORM: u32 = 62;
 const PANNER_SET: u32 = 63;
 const ENDED: u32 = 64;
+const CHANNEL_BUFFER: u32 = 80;
+const MATRIX: u32 = 81;
+const EFFECT: u32 = 82;
+const EFFECT_SET: u32 = 83;
+const OUTPUT_DATA: u32 = 84;
 
 const ANALYSER_BYTES: u32 = 5;
 const ENDED_EVENT: u32 = 6;
+const OUTPUT_SAMPLES: u32 = 7;
 
 pub type Push = Arc<dyn Fn(u32, &[u32]) + Send + Sync>;
 
@@ -51,6 +60,7 @@ enum Node {
     Filter(BiquadFilterNode),
     Analyser(AnalyserNode),
     Source(AudioBufferSourceNode),
+    Effect(Box<Effect>),
 }
 
 impl Node {
@@ -61,7 +71,46 @@ impl Node {
             Node::Filter(node) => node,
             Node::Analyser(node) => node,
             Node::Source(node) => node,
+            Node::Effect(effect) => &effect.input,
         }
+    }
+
+    /// The node that feeds what comes after. An effect has many nodes.
+    fn output(&self) -> &dyn AudioNode {
+        match self {
+            Node::Effect(effect) => &effect.output,
+            node => node.audio(),
+        }
+    }
+
+    fn disconnect(&mut self) {
+        match self {
+            Node::Effect(effect) => effect.disconnect(),
+            node => node.audio().disconnect(),
+        }
+    }
+}
+
+/// The last node of a voice or of the listener.
+#[derive(Clone, Copy, PartialEq)]
+enum Last {
+    Node(u32),
+    Matrix(u32),
+}
+
+/// last node -> two channels -> split -> one analyser for each channel and domain.
+struct Tap {
+    from: Option<Last>,
+    input: GainNode,
+    split: ChannelSplitterNode,
+    analysers: [Option<AnalyserNode>; 4],
+}
+
+impl Tap {
+    fn disconnect(&self) {
+        self.input.disconnect();
+        self.split.disconnect();
+        self.analysers.iter().flatten().for_each(|analyser| analyser.disconnect());
     }
 }
 
@@ -71,7 +120,26 @@ struct ListenerRec {
     filter_id: u32,
 }
 
+/// gain -> two channels -> split -> four gains -> merge -> listener. The gains are leftFromLeft, rightFromLeft,
+/// leftFromRight, rightFromRight.
+struct Matrix {
+    input: GainNode,
+    split: ChannelSplitterNode,
+    gains: [GainNode; 4],
+    merge: ChannelMergerNode,
+}
+
+impl Matrix {
+    fn disconnect(&self) {
+        self.input.disconnect();
+        self.split.disconnect();
+        self.gains.iter().for_each(|gain| gain.disconnect());
+        self.merge.disconnect();
+    }
+}
+
 struct AudioRec {
+    matrix: Option<Matrix>,
     context_id: u32,
     gain_id: u32,
     panner_id: u32,
@@ -117,6 +185,9 @@ pub struct Audio {
     listeners: HashMap<u32, ListenerRec>,
     audios: HashMap<u32, AudioRec>,
     analysers: HashMap<u32, AnalyserRec>,
+    /// The analysers of output data by kind and id, and the requests of this frame.
+    taps: HashMap<(u32, u32), Tap>,
+    asked: Vec<[u32; 5]>,
     filters: HashMap<u32, FilterRec>,
     closed_contexts: HashSet<u32>,
     event_seq: AtomicU32,
@@ -164,6 +235,8 @@ impl Audio {
             listeners: HashMap::new(),
             audios: HashMap::new(),
             analysers: HashMap::new(),
+            taps: HashMap::new(),
+            asked: Vec::new(),
             filters: HashMap::new(),
             closed_contexts: HashSet::new(),
             event_seq: AtomicU32::new(0),
@@ -183,6 +256,107 @@ impl Audio {
 
     fn node(&self, id: u32) -> Option<&dyn AudioNode> {
         self.nodes.get(&id).map(Node::audio)
+    }
+
+    fn node_output(&self, id: u32) -> Option<&dyn AudioNode> {
+        self.nodes.get(&id).map(Node::output)
+    }
+
+    fn last(&self, kind: u32, id: u32) -> Option<Last> {
+        match kind {
+            1 => self.listeners.get(&id).map(|rec| {
+                Last::Node(if self.nodes.contains_key(&rec.filter_id) { rec.filter_id } else { rec.gain_id })
+            }),
+            2 => self.audios.get(&id).map(|rec| if rec.matrix.is_some() { Last::Matrix(id) } else { Last::Node(rec.gain_id) }),
+            _ => None,
+        }
+    }
+
+    fn last_node(&self, last: Last) -> Option<&dyn AudioNode> {
+        match last {
+            Last::Node(id) => self.node_output(id),
+            Last::Matrix(audio) => self.audios.get(&audio)?.matrix.as_ref().map(|matrix| &matrix.merge as &dyn AudioNode),
+        }
+    }
+
+    /// A node that left, or whose id has a new node, is no longer connected to a tap.
+    fn forget(&mut self, id: u32) {
+        for tap in self.taps.values_mut() {
+            if tap.from == Some(Last::Node(id)) {
+                tap.from = None;
+            }
+        }
+    }
+
+    fn drop_tap(&mut self, kind: u32, id: u32) {
+        if let Some(tap) = self.taps.remove(&(kind, id)) {
+            tap.disconnect();
+        }
+    }
+
+    /// Makes the analyser of one request and connects it to the last node.
+    fn tap(&mut self, request: [u32; 5]) {
+        let [kind, id, channel, domain, count] = request;
+        let context_id = match kind {
+            1 => self.listeners.get(&id).map(|rec| rec.context_id),
+            _ => self.audios.get(&id).map(|rec| rec.context_id),
+        };
+        let (Some(context_id), Some(last)) = (context_id, self.last(kind, id)) else { return };
+        let Some(context) = self.contexts.get(&context_id) else { return };
+        if channel > 1 || domain > 1 {
+            return;
+        }
+        let mut tap = self.taps.remove(&(kind, id)).unwrap_or_else(|| {
+            let input = context.create_gain();
+            input.set_channel_count(2);
+            input.set_channel_count_mode(ChannelCountMode::Explicit);
+            let split = context.create_channel_splitter(2);
+            input.connect(&split);
+            Tap { from: None, input, split, analysers: Default::default() }
+        });
+        if tap.from != Some(last) {
+            if let Some(old) = tap.from.and_then(|from| self.last_node(from)) {
+                old.disconnect_dest(&tap.input);
+            }
+            if let Some(from) = self.last_node(last) {
+                from.connect(&tap.input);
+                tap.from = Some(last);
+            }
+        }
+        let analyser = tap.analysers[(channel * 2 + domain) as usize].get_or_insert_with(|| {
+            let mut analyser = context.create_analyser();
+            analyser.set_smoothing_time_constant(0.0);
+            tap.split.connect_from_output_to_input(&analyser, channel as usize, 0);
+            analyser
+        });
+        // A spectrum has half as many bins as the FFT has samples.
+        let size = count.saturating_mul(domain + 1).clamp(32, 32768).next_power_of_two() as usize;
+        if analyser.fft_size() != size {
+            analyser.set_fft_size(size);
+        }
+        self.taps.insert((kind, id), tap);
+        self.asked.retain(|other| other[..4] != request[..4]);
+        self.asked.push(request);
+    }
+
+    /// Record 7 for each request of this frame.
+    fn answer(&mut self) {
+        for [kind, id, channel, domain, count] in std::mem::take(&mut self.asked) {
+            let Some(tap) = self.taps.get_mut(&(kind, id)) else { continue };
+            let Some(analyser) = tap.analysers[(channel * 2 + domain) as usize].as_mut() else { continue };
+            let mut data = vec![0.0f32; if domain == 0 { analyser.fft_size() } else { analyser.frequency_bin_count() }];
+            let count = (count as usize).min(data.len());
+            let values = if domain == 0 {
+                analyser.get_float_time_domain_data(&mut data);
+                &data[data.len() - count..]
+            } else {
+                analyser.get_float_frequency_data(&mut data);
+                &data[..count]
+            };
+            let mut payload = vec![kind, id, channel, domain, count as u32];
+            payload.extend(values.iter().map(|value| value.to_bits()));
+            (self.push)(OUTPUT_SAMPLES, &payload);
+        }
     }
 
     fn buffer(&self, id: u32) -> Option<AudioBuffer> {
@@ -233,7 +407,7 @@ impl Audio {
         }
         ids.push(out);
         for pair in ids.windows(2) {
-            let (Some(from), Some(to)) = (self.node(pair[0]), self.node(pair[1])) else {
+            let (Some(from), Some(to)) = (self.node_output(pair[0]), self.node(pair[1])) else {
                 break;
             };
             if connect {
@@ -268,6 +442,41 @@ impl Audio {
         self.release_buffer(source_buffer_id);
     }
 
+    fn set_matrix(&mut self, id: u32, values: [f32; 4]) {
+        let Some(rec) = self.audios.get(&id) else { return };
+        let Some(context) = self.contexts.get(&rec.context_id) else { return };
+        if let Some(matrix) = &rec.matrix {
+            for (gain, value) in matrix.gains.iter().zip(values) {
+                gain.gain().set_target_at_time(value, context.current_time(), 0.01);
+            }
+            return;
+        }
+        let input = context.create_gain();
+        // Two channels, so a mono voice has its sound in both.
+        input.set_channel_count(2);
+        input.set_channel_count_mode(ChannelCountMode::Explicit);
+        let split = context.create_channel_splitter(2);
+        let merge = context.create_channel_merger(2);
+        let gains = [0usize, 1, 2, 3].map(|i| {
+            let gain = context.create_gain();
+            gain.gain().set_value(values[i]);
+            split.connect_from_output_to_input(&gain, i >> 1, 0);
+            gain.connect_from_output_to_input(&merge, 0, i & 1);
+            gain
+        });
+        input.connect(&split);
+        if let Some(gain) = self.node(rec.gain_id) {
+            if let Some(listener) = self.node(rec.listener_gain_id) {
+                gain.disconnect_dest(listener);
+                merge.connect(listener);
+            }
+            gain.connect(&input);
+        }
+        if let Some(rec) = self.audios.get_mut(&id) {
+            rec.matrix = Some(Matrix { input, split, gains, merge });
+        }
+    }
+
     fn destroy_analyser(&mut self, id: u32) {
         let Some(rec) = self.analysers.remove(&id) else { return };
         if rec.source_id != 0 {
@@ -287,6 +496,7 @@ impl Audio {
             return;
         }
         self.retire_source(id);
+        self.drop_tap(2, id);
         let attached: Vec<u32> = self
             .analysers
             .iter()
@@ -306,6 +516,9 @@ impl Audio {
         if let Some(gain) = self.nodes.remove(&rec.gain_id) {
             gain.audio().disconnect();
         }
+        if let Some(matrix) = &rec.matrix {
+            matrix.disconnect();
+        }
         self.release_buffer(buffer_id);
     }
 
@@ -323,8 +536,9 @@ impl Audio {
             .collect();
         for id in free {
             self.filters.remove(&id);
-            if let Some(filter) = self.nodes.remove(&id) {
-                filter.audio().disconnect();
+            self.forget(id);
+            if let Some(mut filter) = self.nodes.remove(&id) {
+                filter.disconnect();
             }
         }
         let done: Vec<u32> = self
@@ -346,11 +560,12 @@ impl Audio {
     }
 
     fn destroy_listener(&mut self, id: u32) {
+        self.drop_tap(1, id);
         let Some(rec) = self.listeners.remove(&id) else { return };
         if let Some(context) = self.contexts.get(&rec.context_id) {
             let destination = context.destination();
             if rec.filter_id != 0 {
-                if let Some(filter) = self.node(rec.filter_id) {
+                if let Some(filter) = self.node_output(rec.filter_id) {
                     filter.disconnect_dest(&destination);
                 }
             }
@@ -367,7 +582,10 @@ impl Audio {
         }
         if let Some(listener_gain) = self.node(listener_gain_id) {
             for gain_id in audio_gains {
-                if let Some(gain) = self.node(gain_id) {
+                let matrix = self.audios.values().find(|audio| audio.gain_id == gain_id).and_then(|audio| audio.matrix.as_ref());
+                if let Some(matrix) = matrix {
+                    matrix.merge.disconnect_dest(listener_gain);
+                } else if let Some(gain) = self.node(gain_id) {
                     gain.disconnect_dest(listener_gain);
                 }
             }
@@ -381,6 +599,7 @@ impl Audio {
     /// in the next frame input.
     pub fn sample(&mut self) {
         self.retire_finished();
+        self.answer();
         let ids: Vec<u32> = self.analysers.keys().copied().collect();
         for id in ids {
             let Some(rec) = self.analysers.get_mut(&id) else { continue };
@@ -490,6 +709,7 @@ impl Audio {
                 self.audios.insert(
                     id,
                     AudioRec {
+                        matrix: None,
                         context_id,
                         gain_id,
                         panner_id,
@@ -530,6 +750,36 @@ impl Audio {
                     *to = f32::from_bits(*sample);
                 }
             }
+            CHANNEL_BUFFER => {
+                let (id, context_id, rate) = (args.u()?, args.u()?, args.f()?);
+                let (length, from, count, channels) =
+                    (args.u()? as usize, args.u()? as usize, args.u()? as usize, args.u()? as usize);
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                if channels == 0 || channels > 32 {
+                    return Err("Invalid audio channel count".to_string());
+                }
+                if from == 0 {
+                    let buffer = context.create_buffer(channels, (length / channels).max(1), rate);
+                    self.buffers.insert(id, BufferRec { buffer, released: false });
+                }
+                let Some(rec) = self.buffers.get_mut(&id) else { return Ok(()) };
+                let Some(samples) = words.get(7..7 + count).filter(|_| from + count <= length) else {
+                    return Err("Audio samples outside their buffer".to_string());
+                };
+                for channel in 0..channels {
+                    let data = rec.buffer.get_channel_data_mut(channel);
+                    for (at, sample) in (from..).zip(samples) {
+                        if at % channels == channel && let Some(to) = data.get_mut(at / channels) {
+                            *to = f32::from_bits(*sample);
+                        }
+                    }
+                }
+            }
+            MATRIX => {
+                let id = args.u()?;
+                let values = [args.f()?, args.f()?, args.f()?, args.f()?];
+                self.set_matrix(id, values);
+            }
             FILTER => {
                 let (id, context_id, kind, frequency, q) =
                     (args.u()?, args.u()?, args.u()?, args.f()?, args.f()?);
@@ -547,8 +797,47 @@ impl Audio {
                 });
                 filter.frequency().set_value(frequency);
                 filter.q().set_value(q);
+                self.forget(id);
                 self.nodes.insert(id, Node::Filter(filter));
                 self.filters.insert(id, FilterRec { context_id, released: false });
+            }
+            EFFECT => {
+                let (id, context_id, kind) = (args.u()?, args.u()?, args.u()?);
+                let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
+                let (mut values, mut curve, mut impulse) = (Vec::new(), Vec::new(), None);
+                if kind == effect::SHAPER {
+                    for _ in 0..args.u()? {
+                        curve.push(args.f()?);
+                    }
+                } else {
+                    if kind == effect::CONVOLVER {
+                        impulse = self.buffer(args.u()?);
+                    }
+                    let count = match kind {
+                        effect::DELAY => 4,
+                        effect::CHORUS => 7,
+                        effect::CONVOLVER => 2,
+                        _ => return Err("Unknown audio effect".to_string()),
+                    };
+                    for _ in 0..count {
+                        values.push(args.f()?);
+                    }
+                }
+                let made = Effect::new(context, kind, &values, curve, impulse);
+                self.forget(id);
+                self.nodes.insert(id, Node::Effect(Box::new(made)));
+                self.filters.insert(id, FilterRec { context_id, released: false });
+            }
+            EFFECT_SET => {
+                let (id, field, value) = (args.u()?, args.u()?, args.f()?);
+                let context = self.filters.get(&id).and_then(|rec| self.contexts.get(&rec.context_id));
+                if let (Some(Node::Effect(effect)), Some(context)) = (self.nodes.get(&id), context) {
+                    effect.set(field as usize, value, context.current_time());
+                }
+            }
+            OUTPUT_DATA => {
+                let request = [args.u()?, args.u()?, args.u()?, args.u()?, args.u()?];
+                self.tap(request);
             }
             SET_BUFFER => {
                 let (id, buffer_id) = (args.u()?, args.u()?);
@@ -776,17 +1065,17 @@ impl Audio {
                 let destination = context.destination();
                 let Some(Node::Gain(gain)) = self.nodes.get(&gain_id) else { return Ok(()) };
                 if old_filter != 0 {
-                    if let Some(old) = self.node(old_filter) {
+                    if let (Some(old), Some(from)) = (self.node(old_filter), self.node_output(old_filter)) {
                         gain.disconnect_dest(old);
-                        old.disconnect_dest(&destination);
+                        from.disconnect_dest(&destination);
                     }
                 } else {
                     gain.disconnect_dest(&destination);
                 }
                 if filter_id != 0 {
-                    if let Some(filter) = self.node(filter_id) {
+                    if let (Some(filter), Some(from)) = (self.node(filter_id), self.node_output(filter_id)) {
                         gain.connect(filter);
-                        filter.connect(&destination);
+                        from.connect(&destination);
                         if let Some(rec) = self.listeners.get_mut(&id) {
                             rec.filter_id = filter_id;
                         }
@@ -978,6 +1267,103 @@ mod tests {
         assert_eq!(audio.run(LISTENER, &words(&[10, 1, 11])), Ok(()));
         assert_eq!(audio.run(AUDIO, &words(&[20, 10, 21, 0])), Ok(()));
         assert_eq!(audio.run(AUDIO, &words(&[30, 10, 31, 32])), Ok(()));
+    }
+
+    /// The steady left and right value at the listener.
+    fn rendered(audio: &Audio, listener: u32) -> impl FnMut() -> [f32; 2] + use<> {
+        let rec = &audio.listeners[&listener];
+        let context = &audio.contexts[&rec.context_id];
+        let input = context.create_gain();
+        input.set_channel_count(2);
+        input.set_channel_count_mode(ChannelCountMode::Explicit);
+        audio.last_node(audio.last(1, listener).unwrap()).unwrap().connect(&input);
+        let split = context.create_channel_splitter(2);
+        input.connect(&split);
+        let mut taps = [0usize, 1].map(|channel| {
+            let mut analyser = context.create_analyser();
+            analyser.set_fft_size(32);
+            split.connect_from_output_to_input(&analyser, channel, 0);
+            analyser
+        });
+        move || {
+            let _keep = (&input, &split);
+            taps.each_mut().map(|tap| {
+                let mut samples = [0f32; 32];
+                tap.get_float_time_domain_data(&mut samples);
+                samples[31]
+            })
+        }
+    }
+
+    /// The scenarios of test/sound.mjs: the command words that the browser rendered, with its expected values.
+    #[test]
+    fn sound_scenarios() {
+        let Some(path) = std::env::var_os("SOUND_WORDS") else { return };
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut failures = Vec::new();
+        for scenario in text.split("S ").skip(1) {
+            let mut lines = scenario.lines();
+            let head: Vec<f32> = lines.next().unwrap().split(' ').map(|word| word.parse().unwrap()).collect();
+            let (number, expected) = (head[0], [head[1], head[2]]);
+            let (push, records) = sink();
+            let mut audio = Audio::silent(push);
+            // C: a command. R: an output record that the browser gave.
+            let (mut requests, mut outputs) = (Vec::new(), Vec::new());
+            for line in lines.filter(|line| !line.is_empty()) {
+                let words: Vec<u32> = line[2..].split(' ').map(|word| word.parse().unwrap()).collect();
+                if line.starts_with('R') {
+                    outputs.push(words);
+                    continue;
+                }
+                audio.run(words[0], &words[1..]).unwrap();
+                if words[0] == OUTPUT_DATA {
+                    requests.push(words);
+                }
+            }
+            let mut read = rendered(&audio, 10);
+            let start = Instant::now();
+            // A busy machine starts the backend late, so wait for the value.
+            let (close, values) = loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let values = read();
+                let close = values.iter().zip(expected).all(|(value, expected)| (value - expected).abs() <= 0.002);
+                if close || start.elapsed() > Duration::from_secs(5) {
+                    break (close, values);
+                }
+            };
+            println!("native: scenario {number}: {values:?}, expected {expected:?}");
+            if !close {
+                failures.push(number);
+            }
+            if !requests.is_empty() {
+                // The same requests again, as an app makes them in its next frame.
+                records.lock().unwrap().clear();
+                for words in &requests {
+                    audio.run(words[0], &words[1..]).unwrap();
+                }
+                audio.sample();
+                let answers = records.lock().unwrap().clone();
+                for browser in &outputs {
+                    let Some((_, native)) = answers.iter().find(|(kind, words)| *kind == OUTPUT_SAMPLES && words[..5] == browser[..5]) else {
+                        println!("native: no record 7 for {:?}", &browser[..5]);
+                        failures.push(number);
+                        continue;
+                    };
+                    let value = |words: &[u32], at: usize| f32::from_bits(words[5 + at]);
+                    // A spectrum has its own window in each library, so only its shape counts.
+                    let same = if browser[3] == 0 {
+                        (0..browser[4] as usize).all(|at| (value(native, at) - value(browser, at)).abs() <= 0.002)
+                    } else {
+                        (value(native, 0) - value(browser, 0)).abs() <= 1.0 && value(native, 20) < -60.0
+                    };
+                    println!("native: record 7 {:?}: {} {}", &browser[..5], value(native, 0), if same { "as in the browser" } else { "differs" });
+                    if !same {
+                        failures.push(number);
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "scenarios {failures:?} differ");
     }
 
     #[test]

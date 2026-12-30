@@ -26,6 +26,7 @@
 | [021](done/PRD-021-tsl.md) | Done · TSL library and compute | 005 |
 | [022](done/PRD-022-environment.md) | Done · Environment maps and sky | 015, 018 |
 | [023](done/PRD-023-helpers.md) | Done · Lines, points, sprites, fog, helpers | 003, 014 |
+| [024](done/PRD-024-host-input-audio.md) | Done · Host input, window and audio output | 006, 017 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

@@ -1,0 +1,137 @@
+// The audio calls of test/sound.mjs. Each scenario writes the commands of one scene, and both hosts render the same words.
+namespace sound_test
+pub fn root() {}
+
+priv const CONTEXT: u32 = 1
+priv const LISTENER: u32 = 10
+priv const VOICE: u32 = 20
+
+@export("flush")
+pub fn flush(mut output: [u32]) -> u32 { three.gpu.flush(mut output, 1, 1, 1, 1) }
+
+priv fn constant(left: f32, right: f32, frames: u64) -> Vec<f32> {
+    let samples = Vec.with_capacity<f32>(frames * 2)
+    for i: u64 in 0..frames { samples.push(left); samples.push(right) }
+    samples
+}
+priv fn mono(value: f32, frames: u64) -> Vec<f32> {
+    let samples = Vec.with_capacity<f32>(frames)
+    for i: u64 in 0..frames { samples.push(value) }
+    samples
+}
+// A looping voice of the buffer 2.
+priv fn start() {
+    three.gpu.audioSetBuffer(VOICE, 2)
+    three.gpu.audioPlay(VOICE, 22, 2, 0.0, 0.0, .None, true, 0.0, 0.0, 0.0, 1.0)
+    three.gpu.audioConnect(VOICE)
+}
+
+@export("scenario")
+pub fn scenario(number: u32) {
+    three.gpu.audioContextCreate(CONTEXT)
+    three.gpu.audioListenerCreate(LISTENER, CONTEXT, 11)
+    three.gpu.audioCreate(VOICE, LISTENER, 21, 0)
+    if number == 0 {
+        // A mono clip.
+        let samples = mono(0.5f32, 4800)
+        three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of())
+        start()
+    }
+    if number == 1 {
+        // PRD-013 example: a constant 1.0 with panStereo -1 gives left 1.0 and right 0.0.
+        let samples = mono(1.0f32, 4800)
+        three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of())
+        start()
+        three.gpu.audioSetMatrix(VOICE, 1.0, 0.0, 0.0, 0.0)
+    }
+    if number == 2 {
+        // Interleaved channels, in two commands.
+        let samples = constant(0.8f32, 0.2f32, 600000)
+        three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of(), 2)
+        start()
+    }
+    if number == 3 {
+        let samples = constant(0.8f32, 0.2f32, 4800)
+        three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of(), 2)
+        three.gpu.audioSetMatrix(VOICE, 0.0, 1.0, 1.0, 0.0)
+        start()
+    }
+    if number == 4 {
+        // Each gain has its own value, and the second call replaces the first.
+        let samples = constant(0.8f32, 0.2f32, 4800)
+        three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of(), 2)
+        start()
+        three.gpu.audioSetMatrix(VOICE, 1.0, 1.0, 1.0, 1.0)
+        three.gpu.audioSetMatrix(VOICE, 0.5, 0.25, 0.125, 1.0)
+    }
+    if number == 5 {
+        // Echoes of 10 ms, each with half of the one before: 1 + 1 + 0.5 + 0.25 + ...
+        level(1.0f32)
+        three.gpu.audioDelayCreate(30, CONTEXT, 0.01, 0.5)
+        filtered(30)
+    }
+    if number == 6 {
+        // The echo goes, then comes back at half its level, with no feedback.
+        level(1.0f32)
+        three.gpu.audioDelayCreate(30, CONTEXT, 0.01, 0.5)
+        filtered(30)
+        three.gpu.audioEffectSet(30, 1, 0.0)
+        three.gpu.audioEffectSet(30, 3, 0.5)
+    }
+    if number == 7 {
+        level(0.5f32)
+        let curve: Vec<f32> = [-0.25f32, 0.25f32]
+        three.gpu.audioShaperCreate(30, CONTEXT, curve.view_of())
+        filtered(30)
+    }
+    if number == 8 {
+        // The same curve on the output of the listener.
+        level(0.5f32)
+        let curve: Vec<f32> = [-0.25f32, 0.25f32]
+        three.gpu.audioShaperCreate(30, CONTEXT, curve.view_of())
+        three.gpu.audioListenerFilter(LISTENER, 30)
+        start()
+    }
+    if number == 9 {
+        // An impulse of 0.1 seconds at half the rate of the context, with a sum of 0.75.
+        level(1.0f32)
+        let impulse = mono(0.75f32 / 2400.0f32, 2400)
+        three.gpu.audioBufferCreate(3, CONTEXT, 24000.0, impulse.view_of())
+        three.gpu.audioConvolverCreate(30, CONTEXT, 3)
+        filtered(30)
+    }
+    if number == 10 {
+        level(1.0f32)
+        three.gpu.audioChorusCreate(30, CONTEXT, 0.02, 0.005, 1.0, 0.5, 0.25, 0.25, 0.25)
+        filtered(30)
+    }
+    if number == 11 {
+        // A ramp of 1/48000 for each sample: the second tap alone, at its phase of 90 degrees.
+        let samples = Vec.with_capacity<f32>(48000)
+        for i: u64 in 0..48000 { samples.push(i.to_f32() / 48000.0f32) }
+        three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of())
+        three.gpu.audioChorusCreate(30, CONTEXT, 0.02, 0.005, 1.0, 0.0, 0.0, 1.0, 0.0)
+        filtered(30)
+    }
+    if number == 12 {
+        // The samples of the voice and of the output, and the spectrum of the voice.
+        let samples = constant(0.8f32, 0.2f32, 4800)
+        three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of(), 2)
+        start()
+        three.gpu.audioOutputData(2, VOICE, 0, 0, 64)
+        three.gpu.audioOutputData(2, VOICE, 1, 0, 64)
+        three.gpu.audioOutputData(1, LISTENER, 1, 0, 16)
+        three.gpu.audioOutputData(2, VOICE, 0, 1, 64)
+    }
+}
+// The buffer 2 with one value.
+priv fn level(value: f32) {
+    let samples = mono(value, 4800)
+    three.gpu.audioBufferCreate(2, CONTEXT, 48000.0, samples.view_of())
+}
+// The voice of the buffer 2 through one filter.
+priv fn filtered(filter: u32) {
+    let filters: Vec<u32> = [filter]
+    three.gpu.audioSetFilters(VOICE, filters.view_of())
+    start()
+}

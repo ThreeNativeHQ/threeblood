@@ -1,8 +1,11 @@
 mod assets;
 mod audio;
 mod dfg;
+mod effect;
 mod exec;
+mod gamepad;
 mod input;
+mod screen;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -15,8 +18,8 @@ use std::time::{Duration, Instant};
 use exec::{Canvas, Exec, Inbox};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event::{DeviceEvent, DeviceId, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 const FRAME_CAPACITY: usize = 1 << 18;
@@ -88,6 +91,63 @@ fn feature_bits(device: &wgpu::Device) -> u32 {
     // Bit 17 is core-features-and-limits, which each native device has.
     FEATURES.iter().enumerate().filter(|(_, one)| one.is_some_and(|one| device.features().contains(one))).fold(1 << 17, |bits, (i, _)| bits | 1 << i)
 }
+/// The names of FEATURES, as WebGPU spells them. The list of host/web/gpu/app.js.
+const FEATURE_NAMES: [&str; 20] = [
+    "depth-clip-control", "depth32float-stencil8", "texture-compression-bc", "texture-compression-bc-sliced-3d",
+    "texture-compression-etc2", "texture-compression-astc", "texture-compression-astc-sliced-3d", "timestamp-query",
+    "indirect-first-instance", "shader-f16", "rg11b10ufloat-renderable", "bgra8unorm-storage", "float32-filterable",
+    "float32-blendable", "clip-distances", "dual-source-blending", "subgroups", "core-features-and-limits",
+    "texture-formats-tier1", "texture-formats-tier2",
+];
+/// Input record 30, once at the start. host/web/gpu/adapter.js is the same for the browser.
+fn adapter_record(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Vec<u32> {
+    let info = adapter.get_info();
+    let vendor = match info.vendor {
+        0 => String::new(),
+        0x1002 | 0x1022 => "amd".into(),
+        0x10de => "nvidia".into(),
+        0x8086 => "intel".into(),
+        0x13b5 => "arm".into(),
+        0x5143 => "qualcomm".into(),
+        0x106b => "apple".into(),
+        0x10005 => "mesa".into(),
+        other => format!("0x{other:04x}"),
+    };
+    let backend = format!("{:?}", info.backend).to_lowercase();
+    let driver = format!("{} {}", info.driver, info.driver_info);
+    let mut words = Vec::new();
+    for value in [info.name.as_str(), &vendor, &backend, driver.trim()] {
+        input::text(&mut words, value);
+    }
+    let limits = device.limits();
+    let values = [
+        limits.max_texture_dimension_1d as f64,
+        limits.max_texture_dimension_2d as f64,
+        limits.max_texture_dimension_3d as f64,
+        limits.max_texture_array_layers as f64,
+        limits.max_buffer_size as f64,
+        limits.max_uniform_buffer_binding_size as f64,
+        limits.max_storage_buffer_binding_size as f64,
+        limits.max_compute_workgroup_storage_size as f64,
+        limits.max_compute_invocations_per_workgroup as f64,
+        limits.max_compute_workgroup_size_x as f64,
+        limits.max_compute_workgroup_size_y as f64,
+        limits.max_compute_workgroup_size_z as f64,
+        limits.max_compute_workgroups_per_dimension as f64,
+    ];
+    words.push(values.len() as u32);
+    for value in values {
+        let bits = value.to_bits();
+        words.extend([bits as u32, (bits >> 32) as u32]);
+    }
+    let on = feature_bits(device);
+    let names: Vec<&str> = FEATURE_NAMES.iter().enumerate().filter(|(i, _)| on & (1 << i) != 0).map(|(_, name)| *name).collect();
+    words.push(names.len() as u32);
+    for name in names {
+        input::text(&mut words, name);
+    }
+    words
+}
 fn request_device(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
@@ -100,7 +160,8 @@ fn request_device(
     }))
     .map_err(|error| format!("no GPU adapter: {error}"))?;
     let info = adapter.get_info();
-    if info.device_type == wgpu::DeviceType::Cpu {
+    // A test of the window runs on a virtual display, which has no GPU.
+    if info.device_type == wgpu::DeviceType::Cpu && std::env::var_os("STRESS_CPU_ADAPTER").is_none() {
         return Err(format!(
             "refusing the CPU adapter {} ({:?})",
             info.name, info.backend
@@ -797,7 +858,8 @@ fn sibling_path(path: &Path, id: u32) -> PathBuf {
 
 fn offscreen(env: &Env, args: &[String], inbox: Arc<Inbox>) -> Result<(), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let (_adapter, device, queue) = request_device(&instance, None, &inbox)?;
+    let (adapter, device, queue) = request_device(&instance, None, &inbox)?;
+    inbox.push(30, &adapter_record(&adapter, &device));
     let start = Start { width: 1280.0, height: 720.0, scale: 1.0, features: feature_bits(&device), time: Some(env.freeze * 1000.0) };
     let (mut feed, _report) = open(env, args, Some(env.freeze * 1000.0), &inbox, Instant::now(), start)?;
     let result = (|| {
@@ -850,6 +912,8 @@ struct MeasureApp {
     env: Env,
     report: [u32; 6],
     window: Option<Arc<Window>>,
+    screen: screen::Screen,
+    gamepads: Option<gamepad::Gamepads>,
     gpu: Option<SurfaceGpu>,
     rows: Vec<Row>,
     step: u8,
@@ -930,6 +994,7 @@ impl MeasureApp {
         let inbox = self.inbox.clone();
         input::window_created(size.width, size.height, window.scale_factor(), &inbox);
         let (adapter, device, queue) = request_device(&instance, Some(&surface), &inbox)?;
+        inbox.push(30, &adapter_record(&adapter, &device));
         if !self.running() && (!device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
             || !device
                 .features()
@@ -993,6 +1058,7 @@ impl MeasureApp {
             renderer,
             adapter_name,
         });
+        self.gamepads = gamepad::Gamepads::new();
         window.request_redraw();
         self.window = Some(window);
         Ok(())
@@ -1002,14 +1068,17 @@ impl MeasureApp {
         let begin = Instant::now();
         let _ = self.settle_start.get_or_insert(begin);
         let time_ms = self.clock_start.elapsed().as_secs_f64() * 1000.0;
-        let gpu = self.gpu.as_mut().unwrap();
-        let feed = self.feed.as_mut().unwrap();
+        // A start that failed leaves no GPU, and the window has asked for a redraw already. The exit prints the reason.
+        let (Some(gpu), Some(feed)) = (self.gpu.as_mut(), self.feed.as_mut()) else { return };
         // The app sees the device loss in one more frame. It cannot draw again, so this frame needs no target.
         if gpu.renderer.inbox.is_lost() {
             let _ = feed.pull(time_ms, &mut gpu.renderer, false);
             self.fail("the GPU device was lost".into());
             event_loop.exit();
             return;
+        }
+        if let Some(gamepads) = &mut self.gamepads {
+            gamepads.poll(&gpu.renderer.inbox);
         }
         let acquired = acquire(gpu);
         let frame_start = Instant::now();
@@ -1028,6 +1097,11 @@ impl MeasureApp {
         let gpu = self.gpu.as_mut().unwrap();
         let draw_start = Instant::now();
         let result = gpu.renderer.draw(words, &texture.texture);
+        if let Some(window) = &self.window {
+            for (code, args) in std::mem::take(&mut gpu.renderer.exec.screen) {
+                self.screen.run(code, &args, window, event_loop, &gpu.renderer.inbox);
+            }
+        }
         let draw_ms = draw_start.elapsed().as_secs_f64() * 1000.0;
         gpu.renderer.queue.present(texture);
         let now = Instant::now();
@@ -1162,6 +1236,11 @@ impl ApplicationHandler for MeasureApp {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if let Some(gpu) = &self.gpu {
             input::window_event(&event, &gpu.renderer.inbox);
+            if let (WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }, Some(window)) =
+                (&event, &self.window)
+            {
+                self.screen.changed(window, &gpu.renderer.inbox);
+            }
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -1180,14 +1259,31 @@ impl ApplicationHandler for MeasureApp {
                     }
                 }
             }
+            WindowEvent::Focused(focused) => {
+                if let (Some(window), Some(gpu)) = (&self.window, &self.gpu) {
+                    self.screen.focus(focused, window, &gpu.renderer.inbox);
+                }
+            }
             WindowEvent::RedrawRequested => self.tick(event_loop),
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let (DeviceEvent::MouseMotion { delta }, Some(gpu)) = (event, &self.gpu) {
+            input::motion(delta.0, delta.1, &gpu.renderer.inbox);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(window) = &self.window {
-            window.request_redraw();
+            match self.screen.wait(Instant::now()) {
+                Some(next) => event_loop.set_control_flow(ControlFlow::WaitUntil(next)),
+                None => {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    window.request_redraw();
+                }
+            }
         }
     }
 }
@@ -1238,6 +1334,8 @@ fn window(env: &Env, args: &[String]) -> Result<(), String> {
             },
             report: [0; 6],
             window: None,
+            screen: screen::Screen::default(),
+            gamepads: None,
             gpu: None,
             rows: Vec::new(),
             step: 0,

@@ -1,0 +1,73 @@
+// The app of test/screen.mjs for both hosts. A key press makes one host call, so the test drives the calls from outside.
+namespace screen_test
+pub fn root() {}
+
+pub struct Frame { width: u32, height: u32 }
+pub fn Frame.flush(mut frame: Frame, mut output: [u32]) -> u32 {
+    three.gpu.flush(mut output, frame.width, frame.height, frame.width, frame.height)
+}
+pub struct App { renderer: Frame, frames: u32 }
+pub fn start(width: f64, height: f64) -> App { App { renderer: Frame { width: width.to_u32(), height: height.to_u32() }, frames: 0 } }
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.width = width.to_u32()
+    app.renderer.height = height.to_u32()
+}
+pub fn animate(mut app: App, time: f64) {
+    let _ = time
+    app.frames += 1
+    let record = three.gpu.records()
+    while record.kind != 0 {
+        if record.kind == 22 {
+            act(record.text(2))
+            // The frames since the last N, in the hotspot of the cursor picture.
+            if record.text(2) == "KeyN" {
+                picture(app.frames % 64, app.frames / 64 % 64)
+                app.frames = 0
+            }
+        }
+        if record.kind == 30 { picture(textureSide(record), 5) }
+        // The movement shows in the hotspot of the cursor picture, which the browser test can read.
+        if record.kind == 25 { picture(hot(record, 0), hot(record, 2)) }
+        record = three.gpu.next(record)
+    }
+}
+// Record 30 has four texts, then the count of the limits and each limit as an f64. The second one is
+// maxTextureDimension2D, here in steps of 1024.
+priv fn textureSide(record: three.gpu.Record) -> u32 {
+    let at: u64 = 0
+    for i: u64 in 0..4 { at += 1 + (record.word(at).to_u64() + 3) / 4 }
+    let value = std.f64.from_bits(record.word(at + 3).to_u64() | (record.word(at + 4).to_u64() << 32))
+    std.num.min(value / 1024.0, 63.0).to_u32()
+}
+priv fn hot(record: three.gpu.Record, at: u64) -> u32 {
+    let value = std.f64.from_bits(record.word(at).to_u64() | (record.word(at + 1).to_u64() << 32))
+    std.num.clamp(value, 0.0, 63.0).to_u32()
+}
+priv fn picture(hotspotX: u32, hotspotY: u32) {
+    let pixels = Vec.with_capacity<u8>(64 * 64 * 4)
+    for i: u64 in 0..64 * 64 {
+        pixels.push(255u8)
+        pixels.push(0u8)
+        pixels.push((i % 64 * 4).to_u8())
+        pixels.push(255u8)
+    }
+    three.gpu.cursorImage(64, 64, pixels.view_of(), hotspotX, hotspotY)
+}
+priv fn act(code: str) {
+    if code == "KeyT" { three.gpu.targetFrameRate(10) }
+    if code == "KeyY" { three.gpu.targetFrameRate(-1) }
+    if code == "KeyL" { three.gpu.pointerMode(2) }
+    if code == "KeyC" { three.gpu.pointerMode(1) }
+    if code == "KeyU" { three.gpu.pointerMode(0) }
+    if code == "KeyH" { three.gpu.cursorVisible(false) }
+    if code == "KeyV" { three.gpu.cursorVisible(true) }
+    if code == "KeyI" { picture(2, 3) }
+    if code == "KeyJ" { three.gpu.cursorDefault() }
+    if code == "KeyR" { three.gpu.windowReport() }
+    if code == "KeyS" { three.gpu.windowSize(640, 400) }
+    if code == "KeyP" { three.gpu.windowPosition(100, 120) }
+    if code == "KeyF" { three.gpu.fullScreen(true) }
+    if code == "KeyG" { three.gpu.fullScreen(false) }
+    if code == "KeyO" { three.gpu.openURL("https://example.org/a?b=1&c=%20d") }
+    if code == "KeyX" { three.gpu.openURL("file:///etc/passwd") }
+}

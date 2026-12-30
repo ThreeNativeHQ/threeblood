@@ -2,6 +2,7 @@
 // arguments of each code are in src/gpu/commands.blood. This file holds no scene, material or light logic.
 import { dfg } from './dfg.js'
 import { audio } from './audio.js'
+import { screen } from './screen.js'
 const decoder = new TextDecoder()
 const DFG_VIEW = 0xfffffffe, DFG_SAMPLER = 0xffffffff
 const SHADER = 1, VALIDATION = 2, LOST = 3, READ = 4
@@ -42,6 +43,8 @@ export function executor(device, canvas, memory, push, show,
   // The canvas that the canvas views and the canvas texture (1) are of.
   let drawn = page
   const sound = audio(push)
+  // Made at the first call of src/gpu/window.blood.
+  let display
   let dfgTexture, dfgView, dfgSampler
   const lut = dfg(device).then(made => { dfgTexture = made.texture; dfgView = made.view; dfgSampler = made.sampler })
   const reported = new Set()
@@ -336,9 +339,16 @@ export function executor(device, canvas, memory, push, show,
     for (at = start; at < start + count;) {
       const head = words[at], next = at + (head >>> 8), command = run[head & 255]
       const code = head & 255
-      if (code >= 40 && code <= 64) {
+      if (code >= 40 && code <= 64 || code >= 80 && code <= 89) {
         if (next <= at) throw Error('Invalid audio command ' + code)
         sound.run(code, words, floats, at + 1)
+        at = next
+        continue
+      }
+      if (code >= 90 && code <= 99) {
+        if (next <= at) throw Error('Invalid window command ' + code)
+        display ||= screen(canvas, push)
+        display.run(code, words.subarray(at + 1, next))
         at = next
         continue
       }
@@ -401,12 +411,15 @@ export function executor(device, canvas, memory, push, show,
   return {
     execute, fault,
     lost: () => lost,
+    // False for an animation frame that targetFrameRate skips.
+    due: time => !display || display.due(time),
     // Objects that exist now, without the canvas.
     live: () => objects.reduce((n, object) => n + (object !== undefined), 0),
     // The canvas of a surface: 1 is the page canvas, other ids are offscreen canvases made for the app.
     canvas: id => id === 1 ? canvas : surfaces.get(id)?.element,
     dispose() {
       lost = true
+      display?.dispose()
       for (const object of objects) object?.destroy?.()
       dfgTexture?.destroy()
       objects.length = 0

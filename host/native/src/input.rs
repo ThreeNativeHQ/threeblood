@@ -6,9 +6,13 @@
 //!   21 wheel: modifiers, deltaMode, deltaX, deltaY, deltaZ, clientX, clientY
 //!   22 keydown, 23 keyup: modifiers, repeat, code, key
 //!   24 contextmenu: modifiers, clientX, clientY
+//!   25 movement of a locked or confined pointer: movementX, movementY, the raw motion of the device
+//!   27 focus: 0 for a blur, 1 when the focus comes back. An app starts with the focus. Each held key and button gives
+//!      its release before the blur.
 //! winit has no WindowEvent for a context menu: a desktop window has no DOM context menu, so kind 24 is web only.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
@@ -24,6 +28,9 @@ struct State {
     cursor_x: f64,
     cursor_y: f64,
     modifiers: u32,
+    /// 0 free, 1 confined, 2 locked, as the window has it now.
+    mode: u32,
+    focused: bool,
 }
 
 const INITIAL: State = State {
@@ -33,10 +40,23 @@ const INITIAL: State = State {
     cursor_x: 0.0,
     cursor_y: 0.0,
     modifiers: 0,
+    focused: true,
+    mode: 0,
 };
+
+/// What a blur releases.
+#[derive(Default)]
+struct Held {
+    /// The key of each held code.
+    keys: BTreeMap<String, String>,
+    buttons: Vec<i32>,
+    /// Buttons that a blur released. Their release is not a second one.
+    taken: Vec<i32>,
+}
 
 thread_local! {
     static STATE: Cell<State> = const { Cell::new(INITIAL) };
+    static HELD: RefCell<Held> = RefCell::default();
 }
 
 fn real(words: &mut Vec<u32>, value: f64) {
@@ -45,7 +65,8 @@ fn real(words: &mut Vec<u32>, value: f64) {
     words.push((bits >> 32) as u32);
 }
 
-fn text(words: &mut Vec<u32>, value: &str) {
+/// A byte length, then the bytes in words.
+pub fn text(words: &mut Vec<u32>, value: &str) {
     let bytes = value.as_bytes();
     words.push(bytes.len() as u32);
     for chunk in bytes.chunks(4) {
@@ -169,13 +190,59 @@ fn push_key(
         PhysicalKey::Unidentified(_) => String::new(),
     };
     let key = key_name(logical);
-    let mut payload = Vec::new();
-    payload.push(modifiers);
-    payload.push(repeat as u32);
-    text(&mut payload, &code);
-    text(&mut payload, &key);
-    let kind = if state == ElementState::Pressed { 22 } else { 23 };
+    let down = state == ElementState::Pressed;
+    HELD.with_borrow_mut(|held| {
+        let name = if code.is_empty() { key.clone() } else { code.clone() };
+        if down { held.keys.insert(name, key.clone()); } else { held.keys.remove(&name); }
+    });
+    key_record(inbox, if down { 22 } else { 23 }, modifiers, repeat, &code, &key);
+}
+
+fn key_record(inbox: &Inbox, kind: u32, modifiers: u32, repeat: bool, code: &str, key: &str) {
+    let mut payload = vec![modifiers, repeat as u32];
+    text(&mut payload, code);
+    text(&mut payload, key);
     inbox.push(kind, &payload);
+}
+
+/// A window without the focus gets no releases, so the blur gives them.
+fn focus(focused: bool, state: &mut State, inbox: &Inbox) {
+    if !focused {
+        HELD.with_borrow_mut(|held| {
+            for (code, key) in std::mem::take(&mut held.keys) {
+                key_record(inbox, 23, 0, false, &code, &key);
+            }
+            for button in std::mem::take(&mut held.buttons) {
+                pointer(inbox, 20, 1, 0, button, 0, state.cursor_x, state.cursor_y);
+                held.taken.push(button);
+            }
+        });
+        state.modifiers = 0;
+    }
+    if focused != state.focused {
+        state.focused = focused;
+        inbox.push(27, &[focused as u32]);
+    }
+}
+
+pub fn pointer_mode(mode: u32) {
+    STATE.with(|cell| cell.set(State { mode, ..cell.get() }));
+}
+
+/// Raw motion of the mouse. The app gets it only while the pointer is locked or confined.
+pub fn motion(dx: f64, dy: f64, inbox: &Inbox) {
+    let state = STATE.with(|cell| cell.get());
+    if state.mode == 0 {
+        return;
+    }
+    // As a browser, a locked pointer gives a pointermove with its old position.
+    if state.mode == 2 {
+        pointer(inbox, 18, 1, 0, -1, state.modifiers, state.cursor_x, state.cursor_y);
+    }
+    let mut payload = Vec::with_capacity(4);
+    real(&mut payload, dx);
+    real(&mut payload, dy);
+    inbox.push(25, &payload);
 }
 
 pub fn window_event(event: &WindowEvent, inbox: &Inbox) {
@@ -206,24 +273,31 @@ pub fn window_event(event: &WindowEvent, inbox: &Inbox) {
             state.modifiers = modifiers(m.control_key(), m.shift_key(), m.alt_key(), m.super_key());
             STATE.with(|cell| cell.set(state));
         }
-        WindowEvent::CursorMoved { position, .. } => {
+        // A locked pointer keeps its position, as in the DOM. Its movement comes from motion().
+        WindowEvent::CursorMoved { position, .. } if state.mode != 2 => {
             state.cursor_x = position.x / state.scale;
             state.cursor_y = position.y / state.scale;
             STATE.with(|cell| cell.set(state));
             pointer(inbox, 18, 1, 0, -1, state.modifiers, state.cursor_x, state.cursor_y);
         }
         WindowEvent::MouseInput { state: pressed, button, .. } => {
-            let kind = if *pressed == ElementState::Pressed { 17 } else { 19 };
-            pointer(
-                inbox,
-                kind,
-                1,
-                0,
-                button_number(*button),
-                state.modifiers,
-                state.cursor_x,
-                state.cursor_y,
-            );
+            let down = *pressed == ElementState::Pressed;
+            let button = button_number(*button);
+            let taken = HELD.with_borrow_mut(|held| {
+                held.buttons.retain(|held| *held != button);
+                let taken = held.taken.iter().position(|taken| *taken == button).map(|at| held.taken.remove(at));
+                if down {
+                    held.buttons.push(button);
+                }
+                taken.is_some() && !down
+            });
+            if !taken {
+                pointer(inbox, if down { 17 } else { 19 }, 1, 0, button, state.modifiers, state.cursor_x, state.cursor_y);
+            }
+        }
+        WindowEvent::Focused(focused) => {
+            focus(*focused, &mut state, inbox);
+            STATE.with(|cell| cell.set(state));
         }
         WindowEvent::MouseWheel { delta, .. } => {
             // Winit reports wheel motion in the opposite direction of DOM WheelEvent.deltaY.
@@ -256,7 +330,8 @@ pub fn window_event(event: &WindowEvent, inbox: &Inbox) {
             let y = touch.location.y / state.scale;
             pointer(inbox, kind, touch.id as u32, 2, button, state.modifiers, x, y);
         }
-        WindowEvent::KeyboardInput { event, .. } => {
+        // winit makes up presses and releases when the focus changes. The DOM has none, and focus() gives the releases.
+        WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
             push_key(
                 inbox,
                 state.modifiers,
