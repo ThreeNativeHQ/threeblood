@@ -1164,6 +1164,30 @@ priv fn attrGet(a: BufferAttribute, index: f64, component: f64) -> f64 {
     }
 }
 
+// The first `size` components of `count` items, as attrGet gives them, with one borrow for the whole attribute.
+priv fn attrAll(a: BufferAttribute, count: u64, size: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(count * size, std.f64.NAN)
+    if a.ptr == 0 { return out }
+    editAttr(a) { s =>
+        let array = if s.isInterleaved { if s.interleaved.ptr != 0 { ibArray(s.interleaved) } else { TypedArray {} } } else { s.array }
+        if array.ptr != 0 {
+            let start = attrBase(s, 0.0, 0.0).to_u64()
+            let stride = attrBase(s, 1.0, 0.0).to_u64() - start
+            let normalized = s.normalized
+            editArray(array) { c =>
+                let scale = if normalized { elementsNormalizationScale(c.elements) } else { 0.0 }
+                for i: u64 in 0..count {
+                    for k: u64 in 0..size {
+                        let raw = elementsGet(c.elements, start + i * stride + k)
+                        out[i * size + k] = if scale == 0.0 || raw != raw { raw } else { std.f64.max(raw / scale, -1.0) }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 priv fn attrSet(a: BufferAttribute, index: f64, component: f64, value: f64) -> BufferAttribute {
     if a.ptr == 0 { return a }
     editAttr(a) { s =>

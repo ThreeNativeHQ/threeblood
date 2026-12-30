@@ -1318,8 +1318,9 @@ priv fn depBuffer(parser: GLTFParser, index: u64) -> Vec<u8> fails { AssetError 
 }
 
 priv fn ensureBufferViewCached(parser: GLTFParser, index: u64) -> () fails { AssetError } {
-    let doc = parser.json()
-    if index >= doc.bufferViews.len() { fail .Bounds }
+    // parser.json() copies the whole document, so the calls for each accessor read only their record.
+    let views = editParser(parser) { s => s.json.bufferViews.len() }
+    if index >= views { fail .Bounds }
     let have = editParser(parser) { s =>
         while index >= s.views.len() { s.views.push(.None) }
         if s.views[index] is .Some(_) { true } else { false }
@@ -1579,10 +1580,13 @@ priv fn interleavedFromBytes(data: Vec<u8>, count: u64, stride: u64, kind: u64) 
     InterleavedBuffer.new(v, strideElements)
 }
 
+priv fn accessorRecord(parser: GLTFParser, index: u64) -> Option<GLBAccessor> {
+    editParser(parser) { s => if index < s.json.accessors.len() { .Some(s.json.accessors[index].clone()) } else { .None } }
+}
+priv fn viewStrideOf(parser: GLTFParser, index: u64) -> u64 { editParser(parser) { s => s.json.bufferViews[index].byteStride ?? 0u64 } }
+
 priv fn loadAccessorIndex(parser: GLTFParser, accessorIndex: u64) -> BufferAttribute fails { AssetError } {
-    let doc = parser.json()
-    if accessorIndex >= doc.accessors.len() { fail .Bounds }
-    let def = doc.accessors[accessorIndex]
+    let def = accessorRecord(parser, accessorIndex) ?? fail .Bounds
     let components = shapeCount(def.shape)?
     let size = componentSize(def.componentType)?
     let itemBytes = size * components
@@ -1590,7 +1594,7 @@ priv fn loadAccessorIndex(parser: GLTFParser, accessorIndex: u64) -> BufferAttri
     let count = def.count
     if def.bufferView is .None && def.sparse is .None { return attributeFromBytes(Vec.filled(count * itemBytes, 0u8), count, components, def.componentType, normalized) }
     let viewBytes: Vec<u8> = if def.bufferView is .Some(viewIndex) { depBufferView(parser, viewIndex)? } else { Vec.new<u8>() }
-    let viewStride: u64 = if def.bufferView is .Some(viewIndex) { doc.bufferViews[viewIndex].byteStride ?? 0u64 } else { 0u64 }
+    let viewStride: u64 = if def.bufferView is .Some(viewIndex) { viewStrideOf(parser, viewIndex) } else { 0u64 }
     let byteOffset = def.byteOffset ?? 0u64
     let interleaved = def.bufferView is .Some(_) && viewStride != 0u64 && viewStride != itemBytes
     let raw: Vec<u8> = Vec.with_capacity(count * itemBytes)
@@ -2895,9 +2899,7 @@ priv fn attributeValues(attr: BufferAttribute) -> Vec<f64> {
 // Reads one accessor into plain numbers without creating a BufferAttribute: animation input and output
 // accessors go straight to the tracks, so a dispose leaves no attribute cells behind.
 priv fn accessorValues(parser: GLTFParser, accessorIndex: u64) -> Vec<f64> fails { AssetError } {
-    let doc = parser.json()
-    if accessorIndex >= doc.accessors.len() { fail .Bounds }
-    let def = doc.accessors[accessorIndex]
+    let def = accessorRecord(parser, accessorIndex) ?? fail .Bounds
     let components = shapeCount(def.shape)?
     let kind = def.componentType
     let size = componentSize(kind)?
@@ -2907,7 +2909,7 @@ priv fn accessorValues(parser: GLTFParser, accessorIndex: u64) -> Vec<f64> fails
     if def.bufferView is .None && def.sparse is .None {
         for _i: u64 in 0..count * itemBytes { raw.push(0u8) }
     } else {
-        let stride: u64 = if def.bufferView is .Some(viewIndex) { doc.bufferViews[viewIndex].byteStride ?? 0u64 } else { 0u64 }
+        let stride: u64 = if def.bufferView is .Some(viewIndex) { viewStrideOf(parser, viewIndex) } else { 0u64 }
         if def.bufferView is .Some(viewIndex) {
             let viewStride = if stride != 0u64 { stride } else { itemBytes }
             let offset = def.byteOffset ?? 0u64

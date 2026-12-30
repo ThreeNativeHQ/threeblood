@@ -64,7 +64,7 @@ priv fn CSMData.divide(mut d: CSMData, near: f64, far: f64) {
 // One cascade of the sun: its depth range as fractions of shadowFar, the bias r188 scales by
 // cascade index, and its world-to-shadow-texture and world-to-light-clip matrices.
 // The outline holds all that the camera sees in this range.
-pub struct Cascade { start: f64 = 0.0, end: f64 = 0.0, bias: f64 = 0.0, matrix: Matrix4, clip: Matrix4, outline: Outline, place: Anchor }
+pub struct Cascade { start: f64 = 0.0, end: f64 = 0.0, bias: f64 = 0.0, matrix: Matrix4, clip: Matrix4, outline: Outline, place: Anchor, slice: Slice }
 // Where a cascade is, in the space of the light: x and y in whole texels. A map of the casters that stay is `border` texels
 // larger on each side, so it serves all cascades near its own place. cut is the part of the map that the picture reads.
 @derive(Copy) struct Anchor { key: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, texel: f64 = 0.0, border: f64 = 0.0, cut: [f64; 4] = [0.0; 4] }
@@ -73,6 +73,30 @@ fn Anchor.serves(a: Anchor, b: Anchor) -> bool {
 }
 // Planes along the light. A caster outside one of them has no shadow in the picture.
 @derive(Copy) struct Outline { count: u64 = 0, planes: [[f64; 4]; 8] = [[0.0; 4]; 8] }
+// The receiver band of one cascade in world space: the six planes of the camera frustum between the depths that read
+// this cascade, inside where plane·x >= 0, prepared for the light sweep. For each plane, `a`, `b`, `c` and `e` are
+// the plane divided by its slope along the light and `inv` that slope's reciprocal, so the test of a sphere at x is
+// one multiply-add per plane: the sphere swept along the light for t >= 0 meets the band when the bounds on t meet.
+// `inv` is zero for a plane along the light. `margin` widens the band by the normal bias, the filter radius and twice the near plane.
+@derive(Copy) struct Slice { count: u64 = 0, a: [f64; 6] = [0.0; 6], b: [f64; 6] = [0.0; 6], c: [f64; 6] = [0.0; 6], e: [f64; 6] = [0.0; 6], inv: [f64; 6] = [0.0; 6], margin: f64 = 0.0 }
+priv fn slicePlane(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, cx: f64, cy: f64, cz: f64, mx: f64, my: f64, mz: f64) -> [f64; 4] {
+    let ux = bx-ax
+    let uy = by-ay
+    let uz = bz-az
+    let vx = cx-ax
+    let vy = cy-ay
+    let vz = cz-az
+    let nx = uy*vz-uz*vy
+    let ny = uz*vx-ux*vz
+    let nz = ux*vy-uy*vx
+    let length = std.f64.sqrt(nx*nx+ny*ny+nz*nz)
+    if length < 1e-12 { return [0.0, 0.0, 0.0, 0.0] }
+    let scale = if nx*(mx-ax)+ny*(my-ay)+nz*(mz-az) < 0.0 { -1.0/length } else { 1.0/length }
+    let r0 = nx*scale
+    let r1 = ny*scale
+    let r2 = nz*scale
+    [r0, r1, r2, -(r0*ax+r1*ay+r2*az)]
+}
 // The edges around the points, seen along z of `space`, moved out by `margin`.
 priv fn outlineOf(points: [Vector3; 8], space: Matrix4, margin: f64) -> Outline {
     let m = space.elements
@@ -126,8 +150,9 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
     lightOrientation.lookAt(sunPosition, target, up)
     let lightOrientationInverse = lightOrientation.clone()
     lightOrientationInverse.invert()
+    let world = camera.matrixWorld().get()
     let cameraToLight = Matrix4.new()
-    cameraToLight.multiplyMatrices(lightOrientationInverse, camera.matrixWorld().get())
+    cameraToLight.multiplyMatrices(lightOrientationInverse, world)
     let mapSize = mapTexels.to_f64()
     let biasMatrix = shadowBias()
     for i: u64 in 0..node.breaks.len() {
@@ -198,6 +223,59 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
         if node.tight { place.key = blend(place.key, height.to_bits()) }
         for e in lightOrientation.elements { place.key = blend(place.key, e.to_bits()) }
         let start = if i == 0 { 0.0 } else { node.breaks[i-1] }
-        out.push(move Cascade { start, end: node.breaks[i], bias: shadow.bias() * (i + 1).to_f64(), matrix: move matrix, clip: move clip, outline: outlineOf(points, lightOrientation, margin), place })
+        let end = node.breaks[i]
+        // The shader picks a cascade by the depth over the camera range, so the band that reads this map runs from
+        // `start` to `end` of that range, not up to the far plane.
+        let corners: [f64; 24] = [0.0; 24]
+        let w = world.elements
+        for j: u64 in 0..4 {
+            for side: u64 in 0..2 {
+                let t = if side == 0 { start } else { end }
+                let px = near[j].x+(far[j].x-near[j].x)*t
+                let py = near[j].y+(far[j].y-near[j].y)*t
+                let pz = near[j].z+(far[j].z-near[j].z)*t
+                let at = (j+side*4)*3
+                corners[at] = w[0]*px+w[4]*py+w[8]*pz+w[12]
+                corners[at+1] = w[1]*px+w[5]*py+w[9]*pz+w[13]
+                corners[at+2] = w[2]*px+w[6]*py+w[10]*pz+w[14]
+            }
+        }
+        let mx = 0.0
+        let my = 0.0
+        let mz = 0.0
+        for j: u64 in 0..8 { mx += corners[j*3]; my += corners[j*3+1]; mz += corners[j*3+2] }
+        mx /= 8.0
+        my /= 8.0
+        mz /= 8.0
+        let band = Slice { count: 6 }
+        // The depth bias moves the receiver along the light, which the sweep covers; the filter reads the band a
+        // few texels away, the normal bias moves the receiver out of it, and twice the near plane covers rounding in
+        // the clip depth.
+        band.margin = std.f64.abs(shadow.normalBias())+(2.0*shadow.radius()+3.0)*std.f64.maximum(texelWidth, texelHeight)+2.0*std.f64.abs(nearZ)
+        let dx = lightDirection.x
+        let dy = lightDirection.y
+        let dz = lightDirection.z
+        let faces: [u64; 18] = [0, 1, 3, 4, 5, 7, 0, 1, 4, 1, 2, 5, 2, 3, 6, 3, 0, 7]
+        for f: u64 in 0..6 {
+            let ia = faces[f*3]*3
+            let ib = faces[f*3+1]*3
+            let ic = faces[f*3+2]*3
+            let plane = slicePlane(corners[ia], corners[ia+1], corners[ia+2], corners[ib], corners[ib+1], corners[ib+2], corners[ic], corners[ic+1], corners[ic+2], mx, my, mz)
+            let along = plane[0]*dx+plane[1]*dy+plane[2]*dz
+            if std.f64.abs(along) > 1e-12 {
+                let inv = 1.0/along
+                band.a[f] = plane[0]*inv
+                band.b[f] = plane[1]*inv
+                band.c[f] = plane[2]*inv
+                band.e[f] = (plane[3]+band.margin)*inv
+                band.inv[f] = inv
+            } else {
+                band.a[f] = plane[0]
+                band.b[f] = plane[1]
+                band.c[f] = plane[2]
+                band.e[f] = plane[3]+band.margin
+            }
+        }
+        out.push(move Cascade { start, end, bias: shadow.bias() * (i + 1).to_f64(), matrix: move matrix, clip: move clip, outline: outlineOf(points, lightOrientation, margin), place, slice: band })
     }
 }

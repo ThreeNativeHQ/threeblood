@@ -52,6 +52,16 @@ try {
       }
       const begin = GPUCommandEncoder.prototype.beginRenderPass
       GPUCommandEncoder.prototype.beginRenderPass = function (...args) { draws.push(0); return begin.apply(this, args) }
+      // The shadow passes are the ones whose depth attachment is a depth texture of the shadows.
+      const shadowDraws = []
+      const shadowViews = new WeakSet(), createView = GPUTexture.prototype.createView
+      GPUTexture.prototype.createView = function (...args) { const result = createView.apply(this, args); if (this.format === 'depth32float') shadowViews.add(result); return result }
+      const shadowPasses = new WeakSet(), beginShadow = GPUCommandEncoder.prototype.beginRenderPass
+      GPUCommandEncoder.prototype.beginRenderPass = function (d) { const pass = beginShadow.call(this, d); if (shadowViews.has(d.depthStencilAttachment?.view)) { shadowPasses.add(pass); shadowDraws.push(0) } return pass }
+      for (const name of ['draw', 'drawIndexed']) {
+        const draw = GPURenderPassEncoder.prototype[name]
+        GPURenderPassEncoder.prototype[name] = function (...args) { if (shadowPasses.has(this)) shadowDraws[shadowDraws.length - 1] += args[1] ?? 1; return draw.apply(this, args) }
+      }
       const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
       e.__wasm_call_ctors()
       const file = new Uint8Array(await (await fetch('/warden.glb')).arrayBuffer())
@@ -103,6 +113,17 @@ try {
         context.drawImage(canvas, 0, 0)
         views['walk ' + i] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
       }
+      const behind = e.behind(ptr, model.length)
+      if (!behind) throw Error('The behind app did not open')
+      for (const [name, step, cast] of [['behind cast', 0, true], ['behind cast', 1, true], ['behind none', 2, false]]) {
+        draws.length = 0
+        shadowDraws.length = 0
+        if (e.behindDraw(behind, step, cast, out, 16) !== 16) throw Error('The behind frame does not fit')
+        await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+        const context = new OffscreenCanvas(128, 128).getContext('2d')
+        context.drawImage(canvas, 0, 0)
+        views[name] = { passes: [...draws], shadows: [...shadowDraws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
+      }
       exec.dispose()
       device.destroy()
       if (errors.length) throw Error(errors.join('\n'))
@@ -138,6 +159,15 @@ try {
     }
     assert.deepEqual(views['built 5'].passes, [0, 0, 1], 'outside the cascade, picture culling disabled')
     assert.deepEqual(views['built 6'].passes, [1, 0, 1], 'a limb reaches the cascade from outside the rest bounds')
+    {
+      const { passes, shadows, pixels } = views['behind cast'], none = views['behind none'].pixels
+      const shadowed = pixels.filter((p, i) => p !== none[i]).length
+      console.log('behind the view: shadow pixels', shadowed, 'passes', JSON.stringify(passes), 'shadow draws', JSON.stringify(shadows))
+      assert(shadowed > 20, 'the shadow of the skinned caster in the far cascade is in the picture: ' + shadowed)
+      const drawn = shadows.filter(n => n > 0)
+      assert(drawn.length >= 1, 'the cascade with the shadow draws the skinned caster: ' + JSON.stringify(shadows))
+      assert(drawn.length < shadows.length, 'the near cascades cull the skinned caster: ' + JSON.stringify(shadows))
+    }
     const differ = (a, b) => views['built ' + a].pixels.filter((p, i) => p !== views['built ' + b].pixels[i]).length
     console.log('a skinned mesh from attributes: pixels that differ from the posed positions', differ(0, 1), 'from the rest pose', differ(0, 3), 'after new weights', differ(4, 0), 'and a plain mesh with its geometry', differ(2, 3))
     assert(differ(0, 3) > 100, 'The bones do not move the mesh')

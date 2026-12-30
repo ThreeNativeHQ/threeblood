@@ -218,15 +218,60 @@ priv fn vertexAt(mesh: Object3D, index: u64) -> Vector4 {
     } else { Vector4.new(0.0, 0.0, 0.0, 1.0) }
 }
 
+// Each vertex as applyBoneTransform moves it, with the attributes and the bone matrices read one time.
+priv fn posedVertices(mesh: Object3D) -> Vec<Vector3> {
+    let count = vertexCount(mesh)
+    let out: Vec<Vector3> = Vec.with_capacity<Vector3>(count)
+    let geometry = mesh.geometry()
+    let position = geometry.getAttribute("position") ?? return out
+    let morphed = isMorphed(mesh)
+    let points = attrAll(position, if morphed { 0 } else { count }, 3)
+    let skinIndex = geometry.getAttribute("skinIndex")
+    let skinWeight = geometry.getAttribute("skinWeight")
+    let skinned = skinIndex is .Some(_) && skinWeight is .Some(_)
+    let joints: Vec<f64> = if skinIndex is .Some(v) { attrAll(v, count, 4) } else { [] }
+    let weights: Vec<f64> = if skinWeight is .Some(v) { attrAll(v, count, 4) } else { [] }
+    let worlds: Vec<Matrix4> = []
+    let inverses: Vec<Matrix4> = []
+    if mesh.hasSkeleton() {
+        skeletonRef(Object3D.skeleton(mesh)).edit { d =>
+            for j: u64 in 0..std.num.min(d.bones.len(), d.boneInverses.len()) {
+                worlds.push(d.bones[j].matrixWorld().get())
+                inverses.push(d.boneInverses[j])
+            }
+        }
+    }
+    let bind = std.web.load<Matrix4>(skinnedPart(mesh) + SK_BIND_MATRIX)
+    let bindInverse = std.web.load<Matrix4>(skinnedPart(mesh) + SK_BIND_INVERSE)
+    for i: u64 in 0..count {
+        let base = if morphed { vertexAt(mesh, i) } else { Vector4.new(points[i * 3], points[i * 3 + 1], points[i * 3 + 2], 1.0) }
+        if skinned {
+            base.applyMatrix4(bind)
+            let sum = Vector4.new(0.0, 0.0, 0.0, 0.0)
+            for k: u64 in 0..4 {
+                let weight = weights[i * 4 + k]
+                let joint = joints[i * 4 + k].to_u64()
+                if weight != 0.0 && joint < worlds.len() {
+                    let v = base
+                    v.applyMatrix4(inverses[joint])
+                    v.applyMatrix4(worlds[joint])
+                    sum.x += v.x * weight
+                    sum.y += v.y * weight
+                    sum.z += v.z * weight
+                }
+            }
+            sum.w = base.w
+            sum.applyMatrix4(bindInverse)
+            base = sum
+        }
+        out.push(Vector3.new(base.x, base.y, base.z))
+    }
+    out
+}
+
 priv fn computeSkinnedBox(mesh: Object3D) {
     let box = Box3.new()
-    let count = vertexCount(mesh)
-    let i = 0
-    while i < count {
-        let moved = Object3D.applyBoneTransform(mesh, i, mut vertexAt(mesh, i))
-        box.expandByPoint(Vector3.new(moved.x, moved.y, moved.z))
-        i += 1
-    }
+    for v in posedVertices(mesh) { box.expandByPoint(v) }
     let at = skinnedPart(mesh)
     std.web.store<Box3>(at + SK_BOX, box)
     std.web.store<u64>(at + SK_BOX_SET, 1)
@@ -234,13 +279,7 @@ priv fn computeSkinnedBox(mesh: Object3D) {
 
 priv fn computeSkinnedSphere(mesh: Object3D) {
     let sphere = Sphere.new()
-    let count = vertexCount(mesh)
-    let i = 0
-    while i < count {
-        let moved = Object3D.applyBoneTransform(mesh, i, mut vertexAt(mesh, i))
-        sphere.expandByPoint(Vector3.new(moved.x, moved.y, moved.z))
-        i += 1
-    }
+    for v in posedVertices(mesh) { sphere.expandByPoint(v) }
     let at = skinnedPart(mesh)
     std.web.store<Sphere>(at + SK_SPHERE, sphere)
     std.web.store<u64>(at + SK_SPHERE_SET, 1)

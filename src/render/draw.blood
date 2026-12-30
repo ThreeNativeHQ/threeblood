@@ -778,6 +778,21 @@ priv fn instanceSphere(node: Object3D) -> [f64; 4] {
 }
 
 // ---------- order ----------
+// True when the sphere at x reaches the receiver band of a cascade: swept along the light for t >= 0 it meets the
+// band widened by the sphere and the band margin (normal bias, filter radius, near plane).
+priv fn sliceReaches(slice: Slice, x: f64, y: f64, z: f64, r: f64) -> bool {
+    let low = 0.0
+    let high = std.f64.INFINITY
+    for i: u64 in 0..slice.count {
+        let v = slice.a[i]*x+slice.b[i]*y+slice.c[i]*z+slice.e[i]
+        let inv = slice.inv[i]
+        if inv > 0.0 { low = std.f64.maximum(low, -(v+r*inv)) }
+        else if inv < 0.0 { high = std.f64.minimum(high, -(v+r*inv)) }
+        else if v+r < 0.0 { return false }
+        if low > high { return false }
+    }
+    true
+}
 priv fn frustumFor(clip: Matrix4) -> [[f64; 4]; 6] {
     let m = clip.elements
     let planes: [[f64; 4]; 6] = [
@@ -871,7 +886,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
 // draws after it. `casters` has I_CASTS, I_MOVES or both for a shadow map, and 0 for the picture. I_HOOKS gives the casters
 // with a callback, in `late` too.
 // `mask` has the layers of the shadow camera.
-@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, casters: u32, reversed: bool, callbacks: u64 = 0, outline: Outline = Outline {}, mask: u32 = 0) {
+@overflow(wrap) fn Frame.pass(mut f: Frame, c: GpuCache, clip: Matrix4, casters: u32, reversed: bool, callbacks: u64 = 0, outline: Outline = Outline {}, mask: u32 = 0, slice: Slice = Slice {}) {
     let planes = frustumFor(clip)
     f.stageOutput = false
     let shadow = casters != 0
@@ -911,7 +926,8 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
                         if p[0]*item.x+p[1]*item.y+p[2]*item.z+p[3] < -item.r { inside = false; break }
                     }
                 } else { for p in planes { if p[0]*item.x+p[1]*item.y+p[2]*item.z+p[3] < -item.r { inside = false; break } } }
-                for e: u64 in 0..outline.count { let p = outline.planes[e]; if p[0]*item.x+p[1]*item.y+p[2]*item.z+p[3] < -item.r { inside = false; break } }
+                if slice.count == 6 { if inside && !sliceReaches(slice, item.x, item.y, item.z, item.r) { inside = false } }
+                else { for e: u64 in 0..outline.count { let p = outline.planes[e]; if p[0]*item.x+p[1]*item.y+p[2]*item.z+p[3] < -item.r { inside = false; break } } }
                 if !inside { continue }
             }
             if shadow && item.flags & (I_SKINNED | I_CULLED | I_HOOKS) == I_SKINNED && item.group == NO_GROUP {
@@ -919,6 +935,7 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
                 if b[3] > 0.0 {
                     let outside = false
                     for p in planes { if p[0]*b[0]+p[1]*b[1]+p[2]*b[2]+p[3] < -b[3] { outside = true; break } }
+                    if !outside && slice.count == 6 { outside = !sliceReaches(slice, b[0], b[1], b[2], b[3]) }
                     if outside { continue }
                 }
             }

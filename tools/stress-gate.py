@@ -9,6 +9,8 @@ threeblood-native and threenative-native on the desktop. godot and threerust com
 `measure` runs `same` first: an arm whose scene is not the r188 scene gets no row. `--checked` skips it
 for the next runs of the same build.
 
+The windows open on an invisible screen (tools/hidden-display). STRESS_VISIBLE=1 shows them. Do not mix both in one round.
+
 ROWS, commit root and assets come from this repo; gate.py comes from THREERUST (~/projects/threerust).
 """
 import importlib.util
@@ -158,6 +160,10 @@ def same(arm):
 
 
 if __name__ == "__main__":
+    # The windows of the arms stay off the monitor. STRESS_VISIBLE=1 shows them.
+    if len(sys.argv) > 1 and "HIDDEN_DISPLAY" not in os.environ and os.environ.get("STRESS_VISIBLE") != "1" and shutil.which("gamescope"):
+        hidden = os.path.join(ROOT, "tools/hidden-display")
+        os.execv(hidden, [hidden, sys.executable, *sys.argv])
     if sys.argv[2:3] in (["godot"], ["godot-mt"], ["threerust"]):
         gate.ROOT = THREERUST  # its assets and its commit
         gate.ARMS["threerust"] = os.environ.get("THREERUST_STRESS", gate.ARMS["threerust"])
