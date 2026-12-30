@@ -81,13 +81,14 @@ try {
         context.drawImage(canvas, 0, 0)
         views[(bound ? 'bound ' : 'reference ') + mode] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
       }
-      for (let kind = 0; kind < 5; kind++) {
+      for (let kind = 0; kind < 7; kind++) {
         const other = e.built(kind)
+        draws.length = 0
         if (e.show(other, out, 16) !== 16) throw Error('The frame does not fit')
         await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
         const context = new OffscreenCanvas(128, 128).getContext('2d')
         context.drawImage(canvas, 0, 0)
-        views['built ' + kind] = { passes: [], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
+        views['built ' + kind] = { passes: [...draws], pixels: [...new Uint32Array(context.getImageData(0, 0, 128, 128).data.buffer)] }
       }
       const model = new Uint8Array(await (await fetch('/mannequin.glb')).arrayBuffer())
       const ptr = e.blood_alloc(model.length, 16)
@@ -135,6 +136,8 @@ try {
       assert(seen.filter((p, i) => p !== views.home.pixels[i]).length > 100, 'The bind matrix changed nothing')
       assert(other <= 2, 'Bind mode ' + mode + ' draws in another place')
     }
+    assert.deepEqual(views['built 5'].passes, [0, 0, 1], 'outside the cascade, picture culling disabled')
+    assert.deepEqual(views['built 6'].passes, [1, 0, 1], 'a limb reaches the cascade from outside the rest bounds')
     const differ = (a, b) => views['built ' + a].pixels.filter((p, i) => p !== views['built ' + b].pixels[i]).length
     console.log('a skinned mesh from attributes: pixels that differ from the posed positions', differ(0, 1), 'from the rest pose', differ(0, 3), 'after new weights', differ(4, 0), 'and a plain mesh with its geometry', differ(2, 3))
     assert(differ(0, 3) > 100, 'The bones do not move the mesh')

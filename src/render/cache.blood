@@ -88,6 +88,7 @@ fn Retained.free(mut r: Retained) {
     skinned: bool = false
     vertices: gpu.Buffer = gpu.Buffer {}
     // The vertices with their joints and weights, for a skinned mesh.
+    skinExtent: [f64; 4] = [0.0; 4]
     skins: gpu.Buffer = gpu.Buffer {}
     // morphShape() of the geometry, its targets, and the bind group with them.
     morph: [u32; 3] = [0; 3]
@@ -590,7 +591,11 @@ fn GpuCache.scrap(mut c: GpuCache, buffers: [gpu.Buffer; 4], pooled: bool, part:
 fn GpuCache.rewrite(mut c: GpuCache, at: u64, k: u64, from: u64, end: u64) {
     let geometry = c.geometries[at].geometry
     let index = k == 2
-    if !index && c.geometries[at].skins.id != 0 { c.writeWords(c.geometries[at].skins, from*11, geometry.vertexWords(from, end, true).view_of()) }
+    if !index && c.geometries[at].skins.id != 0 {
+        // A partial update can leave a mixture of two versions on the GPU.
+        c.geometries[at].skinExtent = [0.0; 4]
+        c.writeWords(c.geometries[at].skins, from*11, geometry.vertexWords(from, end, true).view_of())
+    }
     if k > 2 || !index && c.geometries[at].storageLayout != 0 { return }
     let words = if index { geometry.indexWords(from, end) } else { geometry.vertexWords(from, end, false) }
     let start = if index { from } else { from*c.geometries[at].stride.to_u64() }
@@ -645,7 +650,10 @@ fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: b
     // Separate vertex streams need only the constant fallback normal in slot 1.
     let vertices: Vec<u32> = if !skinned && c.geometries[at].storageLayout != 0 { [0, 0, 1f32.to_bits()] } else { geometry.vertexWords(0, std.u64.MAX, skinned) }
     let buffer = c.fill(gpu.BufferUsage.VERTEX, vertices.view_of())
-    if skinned { c.geometries[at].skins = buffer } else { c.geometries[at].vertices = buffer }
+    if skinned {
+        c.geometries[at].skinExtent = skinExtent(vertices)
+        c.geometries[at].skins = buffer
+    } else { c.geometries[at].vertices = buffer }
 }
 // The number of a list of attributes, or 0 for an empty one.
 fn GpuCache.layoutOf(mut c: GpuCache, types: Vec<tsl.AttributeType>) -> u32 {

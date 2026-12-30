@@ -7,7 +7,58 @@ namespace three
 
 // A caster that moved belongs to the moving ones until it was quiet for this many render calls.
 priv const QUIET: u32 = 60
-@derive(Copy) priv struct Caster { sign: u64 = 0, quiet: u32 = 0, moves: bool = false }
+@derive(Copy) priv struct Caster { sign: u64 = 0, quiet: u32 = 0, moves: bool = false, pose: [f64; 4] = [0.0; 4] }
+
+// Bound the exact packed positions and verify that skinning is a convex blend.
+// The fourth component is the required palette length, zero means draw unconditionally.
+priv fn skinExtent(words: Vec<u32>) -> [f64; 4] {
+    let extent = [0.0f64; 4]
+    for i: u64 in 0..words.len()/11 {
+        let at = i*11
+        for k: u64 in 0..3 {
+            let v = std.f64.abs(std.f32.from_bits(words[at+k]).to_f64())
+            if !(v < std.f64.INFINITY) { return [0.0; 4] }
+            extent[k] = std.f64.maximum(extent[k], v)
+        }
+        let sum = 0.0f64
+        for k: u32 in 0..4 {
+            let w = std.f32.from_bits(words[at+7+k.to_u64()]).to_f64()
+            if !(w >= 0.0) { return [0.0; 4] }
+            sum += w
+            extent[3] = std.f64.maximum(extent[3], ((words[at+6] >> (8*k)) & 255).to_f64()+1.0)
+        }
+        if std.f64.abs(sum-1.0) > 0.001 { return [0.0; 4] }
+    }
+    extent
+}
+
+// Each affine image of the box contains the positions influenced by that bone.
+// Their union's bounding box also contains blends, including limbs outside the rest pose.
+priv fn Frame.poseSphere(f: Frame, item: Item, extent: [f64; 4]) -> [f64; 4] {
+    if extent[3] == 0.0 || extent[3].to_u64() > nodeAt(item.index).skeleton().boneCount() { return [0.0; 4] }
+    let lo = [std.f64.INFINITY; 3]
+    let hi = [-std.f64.INFINITY; 3]
+    for j: u64 in 0..extent[3].to_u64() {
+        for k: u64 in 0..3 {
+            let at = (item.info[3].to_u64()+j)*12+k*4
+            let t = f.bones[at+3].to_f64()
+            let r = 0.0f64
+            for a: u64 in 0..3 { r += std.f64.abs(f.bones[at+a].to_f64())*extent[a] }
+            // Cover the weight tolerance and f32 rounding even under cancellation.
+            r += (std.f64.abs(t)+r+1.0)*0.0011
+            if !(std.f64.abs(t)+r < 1.0e37) { return [0.0; 4] }
+            lo[k] = std.f64.minimum(lo[k], t-r)
+            hi[k] = std.f64.maximum(hi[k], t+r)
+        }
+    }
+    let b = [0.0f64; 4]
+    for k: u64 in 0..3 {
+        b[k] = (lo[k]+hi[k])*0.5
+        b[3] += (hi[k]-lo[k])*(hi[k]-lo[k])
+    }
+    b[3] = std.f64.sqrt(b[3])*0.5
+    b
+}
 
 // What a layer has: hashes of its cameras, of all casters of the scene, and of the casters that it drew.
 @derive(std.Default) priv struct ShadowLayer {
@@ -332,6 +383,16 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32, transmitted: bool) {
         let i = item.index.to_u64()
         while c.shadows.casters.len() <= i { c.shadows.casters.push(Caster {}) }
         let caster = c.shadows.casters[i]
+        if item.flags & (I_SKINNED | I_CULLED) == I_SKINNED && item.group == NO_GROUP {
+            let key = c.batches[item.batch.to_u64()].key
+            caster.pose = [0.0; 4]
+            if key.variant & (V_MORPHED | V_INSTANCED) == 0 && (key.look == 0 || !c.looks[key.look.to_u64()].cuts(false)) {
+                let g = item.geometry.to_u64()
+                let geometry = c.geometries[g].geometry
+                if c.geometries[g].skins.id == 0 { c.uploadGeometry(geometry, true, false) }
+                caster.pose = f.poseSphere(item, c.geometries[g].skinExtent)
+            }
+        }
         let instances: u64 = 0
         if c.batches[item.batch.to_u64()].key.variant & V_INSTANCED != 0 {
             // Another mesh can have the index of an old one.
