@@ -5,7 +5,7 @@ namespace three
 
 // ---------- storage attributes ----------
 // The content of a storage buffer. `size` counts bytes on the GPU, where a vec3 takes 16 bytes.
-priv struct StorageGpu { cpu: BufferAttribute = BufferAttribute {}, seen: u32 = 0, words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, kind: u32 = 0, gone: bool = false }
+priv struct StorageGpu { borrowed: gpu.Buffer = gpu.Buffer {}, cpu: BufferAttribute = BufferAttribute {}, seen: u32 = 0, words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, kind: u32 = 0, gone: bool = false }
 // The buffer of one renderer, and the version of the content that it has.
 @derive(Copy) priv struct StorageCopy { buffer: gpu.Buffer = gpu.Buffer {}, sent: u32 = 0 }
 priv const S_INSTANCED: u32 = 1
@@ -39,6 +39,14 @@ priv fn openStorage(source: (Vec<u32>, u32), itemSize: u32, kind: u32) -> Storag
     }
 }
 pub fn StorageBufferAttribute.new<C: StorageArray>(array: C, itemSize: u32) -> StorageBufferAttribute { openStorage(array.storageWords(), itemSize, 0) }
+// A word view of caller-owned GPU storage. The caller retains the buffer through the last draw and read.
+pub fn StorageBufferAttribute.fromBuffer(buffer: gpu.Buffer, count: u32) -> StorageBufferAttribute {
+    assert buffer.id != 0 && count > 0 && count <= 0x3fffffffu32
+    cacheRef().edit { c =>
+        c.storages.push(StorageGpu { borrowed: buffer, size: count*4, count, itemSize: 1 })
+        StorageBufferAttribute { id: (c.storages.len()-1).to_u32() }
+    }
+}
 pub fn StorageInstancedBufferAttribute.new<C: StorageArray>(array: C, itemSize: u32) -> StorageBufferAttribute { openStorage(array.storageWords(), itemSize, S_INSTANCED) }
 pub fn IndirectStorageBufferAttribute.new<C: StorageArray>(array: C, itemSize: u32) -> StorageBufferAttribute { openStorage(array.storageWords(), itemSize, S_INDIRECT) }
 priv fn storageKind(a: StorageBufferAttribute) -> u32 { cacheRef().edit { c => c.storages[a.id.to_u64()].kind } }
@@ -188,6 +196,7 @@ priv fn GpuCache.storageIndex(mut c: GpuCache, key: u32, size: u32) -> u64 {
 fn GpuCache.storageBuffer(mut c: GpuCache, key: u32, size: u32) -> gpu.Buffer {
     let i = c.storageIndex(key, size)
     assert !c.storages[i].gone
+    if c.storages[i].borrowed.id != 0 { return c.storages[i].borrowed }
     let cpu = c.storages[i].cpu
     if cpu.ptr != 0 && cpu.version().to_u32() != c.storages[i].seen {
         c.storages[i].seen = cpu.version().to_u32()
