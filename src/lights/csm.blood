@@ -3,6 +3,7 @@ namespace three
 // r188 CSMShadowNode. breaks holds the far edge of each cascade as a fraction of the far plane.
 // ponytail: `fade` is not here. It needs a second loop in the shader, when an app asks for it.
 priv struct CSMData {
+    tight: bool = false, orthoSpan: f64 = 0.0
     light: Object3D, cascades: u32, maxFar: f64, mode: str, lightMargin: f64, customSplitsCallback: Option<fn(u32, f64, f64, mut Vec<f64>) -> ()>
     breaks: Vec<f64> = [], range: [f64; 2] = [0.0; 2]
 }
@@ -21,6 +22,10 @@ pub fn CSMShadowNode.light(node: CSMShadowNode) -> Object3D { csmData(node).edit
 pub fn CSMShadowNode.cascades(node: CSMShadowNode) -> u32 { csmData(node).edit { d => d.cascades } }
 pub fn CSMShadowNode.setCascades(node: CSMShadowNode, cascades: u32) { csmData(node).edit { d => d.cascades = cascades } }
 pub fn CSMShadowNode.maxFar(node: CSMShadowNode) -> f64 { csmData(node).edit { d => d.maxFar } }
+// Fit light-space bounds or keep a rotation-invariant square with a minimum orthographic depth span.
+pub fn CSMShadowNode.setProjectionFit(node: CSMShadowNode, tight: bool, orthoSpan: f64) {
+    csmData(node).edit { d => d.tight = tight; d.orthoSpan = orthoSpan }
+}
 pub fn CSMShadowNode.setMaxFar(node: CSMShadowNode, maxFar: f64) { csmData(node).edit { d => d.maxFar = maxFar } }
 pub fn CSMShadowNode.mode(node: CSMShadowNode) -> str { csmData(node).edit { d => d.mode.clone() } }
 pub fn CSMShadowNode.setMode(node: CSMShadowNode, mode: str) { csmData(node).edit { d => d.mode = mode.clone() } }
@@ -88,7 +93,7 @@ priv fn outlineOf(points: [Vector3; 8], space: Matrix4, margin: f64) -> Outline 
     out
 }
 
-priv struct CSMSplit { breaks: Vec<f64>, maxFar: f64, lightMargin: f64 }
+priv struct CSMSplit { tight: bool, orthoSpan: f64, breaks: Vec<f64>, maxFar: f64, lightMargin: f64 }
 // WebGPU clip z is 0..1, so the bias keeps z instead of scaling it.
 priv fn shadowBias() -> Matrix4 {
     Matrix4 { elements: [0.5,0.0,0.0,0.0, 0.0,0.5,0.0,0.0, 0.0,0.0,1.0,0.0, 0.5,0.5,0.0,1.0] }
@@ -97,7 +102,7 @@ priv fn shadowBias() -> Matrix4 {
 // Ports CSMFrustum and CSMShadowNode's _updateShadowBounds and updateBefore, fade off.
 // projection is the camera's projection with WebGPU clip depth 0..1.
 pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, target: Vector3, mapTexels: u32, shadow: LightShadow, csm: CSMShadowNode, mut out: Vec<Cascade>) {
-    let node = csmData(csm).edit { d => { d.divide(camera.near(), std.f64.minimum(camera.far(), d.maxFar)); CSMSplit { breaks: d.breaks.clone(), maxFar: d.maxFar, lightMargin: d.lightMargin } } }
+    let node = csmData(csm).edit { d => { d.divide(camera.near(), std.f64.minimum(camera.far(), d.maxFar)); CSMSplit { tight: d.tight, orthoSpan: d.orthoSpan, breaks: d.breaks.clone(), maxFar: d.maxFar, lightMargin: d.lightMargin } } }
     let inverse = projection.clone()
     inverse.invert()
     let corners: [[f64; 2]; 4] = [[1.0, 1.0], [1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0]]
@@ -140,16 +145,6 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
             let alpha = (node.breaks[i] * farZ - nearZ) / (farZ - nearZ)
             for j: u64 in 0..4 { sliceFar[j].lerpVectors(near[j], far[j], alpha) }
         }
-        // Furthest diagonal of the slice gives the square shadow box.
-        let diagonal = sliceFar[0].distanceTo(sliceFar[2])
-        let across = sliceFar[0].distanceTo(sliceNear[2])
-        let width = if diagonal > across { diagonal } else { across }
-        let left = -width / 2.0
-        let right = width / 2.0
-        let top = width / 2.0
-        let bottom = -width / 2.0
-        let texelWidth = (right - left) / mapSize
-        let texelHeight = (top - bottom) / mapSize
         let bbox = Box3.new()
         let points: [Vector3; 8] = [Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}, Vector3 {}]
         for j: u64 in 0..4 {
@@ -162,6 +157,17 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
             bbox.expandByPoint(w)
             points[j+4] = w
         }
+        let width = sliceFar[0].distanceTo(sliceFar[2])
+        let across = sliceFar[0].distanceTo(sliceNear[2])
+        if orthographic && node.orthoSpan > 0.0 {
+            let depth = std.f64.minimum(camera.far(), node.maxFar) * node.orthoSpan
+            width = std.f64.maximum(width, depth)
+        }
+        width = std.f64.maximum(width, across)
+        if node.tight { width = bbox.max.x - bbox.min.x }
+        let height = if node.tight { bbox.max.y - bbox.min.y } else { width }
+        let texelWidth = width / mapSize
+        let texelHeight = height / mapSize
         let center = Vector3.new((bbox.min.x + bbox.max.x) * 0.5, (bbox.min.y + bbox.max.y) * 0.5, bbox.max.z + node.lightMargin)
         center.x = std.f64.floor(center.x / texelWidth) * texelWidth
         center.y = std.f64.floor(center.y / texelHeight) * texelHeight
@@ -174,14 +180,14 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
         let cameraView = cameraWorld.clone()
         cameraView.invert()
         let shadowProjection = Matrix4.new()
-        shadowProjection.makeOrthographic(left, right, top, bottom, shadow.camera().near(), shadow.camera().far(), WebGPUCoordinateSystem)
+        shadowProjection.makeOrthographic(-width/2.0, width/2.0, height/2.0, -height/2.0, shadow.camera().near(), shadow.camera().far(), WebGPUCoordinateSystem)
         let clip = Matrix4.new()
         clip.multiplyMatrices(shadowProjection, cameraView)
         let matrix = Matrix4.new()
         matrix.multiplyMatrices(biasMatrix, clip)
         // The filter reads some texels away. The shader also divides the depth from the near plane, so a range ends up to
         // `near` later than its slice.
-        let margin = texelWidth*(2.0*shadow.radius()+3.0)+std.f64.abs(shadow.normalBias())+2.0*std.f64.abs(nearZ)
+        let margin = std.f64.maximum(texelWidth, texelHeight)*(2.0*shadow.radius()+3.0)+std.f64.abs(shadow.normalBias())+2.0*std.f64.abs(nearZ)
         let half = mapSize*0.5
         place.cut = [
             std.f64.maximum(std.f64.floor((bbox.min.x-margin)/texelWidth-place.x+half), 0.0), std.f64.maximum(std.f64.floor(half+place.y-(bbox.max.y+margin)/texelHeight), 0.0),
@@ -189,6 +195,7 @@ pub fn csmCascades(camera: Object3D, projection: Matrix4, sunPosition: Vector3, 
         ]
         // What the depth of a caster needs, except the place.
         place.key = blend(blend(blend(blend(i, mapSize.to_bits()), width.to_bits()), shadow.camera().near().to_bits()), shadow.camera().far().to_bits())
+        if node.tight { place.key = blend(place.key, height.to_bits()) }
         for e in lightOrientation.elements { place.key = blend(place.key, e.to_bits()) }
         let start = if i == 0 { 0.0 } else { node.breaks[i-1] }
         out.push(move Cascade { start, end: node.breaks[i], bias: shadow.bias() * (i + 1).to_f64(), matrix: move matrix, clip: move clip, outline: outlineOf(points, lightOrientation, margin), place })
