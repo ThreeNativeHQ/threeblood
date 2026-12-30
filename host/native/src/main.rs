@@ -1262,9 +1262,7 @@ impl ApplicationHandler for MeasureApp {
                     gpu.config.width = size.width;
                     gpu.config.height = size.height;
                     gpu.surface.configure(&gpu.renderer.device, &gpu.config);
-                    if self.env.mode.is_empty()
-                        && let Some(feed) = self.feed.as_mut()
-                    {
+                    if let Some(feed) = self.feed.as_mut() {
                         feed.resize(size.width as f64, size.height as f64);
                     }
                 }
