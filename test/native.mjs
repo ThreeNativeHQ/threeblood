@@ -106,6 +106,10 @@ try {
       assert(result >= 0.99, name + ' differs from r188')
     }
   }
+  const stepped = { STRESS_MODE: 'capture', STRESS_HOLD: '2', STRESS_STEP: '50', STRESS_FRAMES: '12' }
+  const direct = host('direct.png', { ...stepped, STRESS_THREADS: '1' })
+  const threaded = host('default.png', stepped)
+  assert.deepEqual(readFileSync(threaded), readFileSync(direct), 'capture clock must advance on both paths')
   const csv = host('measure.csv', {
     STRESS_MODE: 'measure', STRESS_SETTLE: '3', STRESS_PROFILE: '3', STRESS_UNCAPPED: '1', WAYLAND_DISPLAY: '',
   })
@@ -119,6 +123,7 @@ try {
     for (const value of values) assert(Number.isFinite(value) && value >= 0, 'bad measure value ' + line)
   }
   const meta = JSON.parse(readFileSync(csv.replace(/\.csv$/, '.meta.json'), 'utf8'))
+  assert.equal(meta.threads, 2)
   assert.equal(meta.viewport, '1280x720')
   assert(typeof meta.adapter === 'string' && meta.adapter.length > 0)
   console.log(`measure ${rows.length} rows`)

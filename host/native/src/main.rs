@@ -52,7 +52,7 @@ fn read_env() -> Result<Env, String> {
             ));
         }
     }
-    let threads = match env_or("STRESS_THREADS", "1").as_str() {
+    let threads = match env_or("STRESS_THREADS", "2").as_str() {
         "1" => 1,
         "2" => 2,
         other => return Err(format!("unknown STRESS_THREADS={other}")),
@@ -380,10 +380,11 @@ impl Packet {
         set_address(&mut self.words, at, start as u64);
     }
 
-    fn fill(&mut self, header: &[u32], reads: &mut Reads, ticket: &mut u64) -> Result<(), String> {
+    fn fill(&mut self, header: &[u32], reads: &mut Reads, ticket: &mut u64, places: &mut Vec<usize>) -> Result<(), String> {
         self.words.clear();
         self.words.extend_from_slice(header);
-        let mut places = vec![7, 10, 13];
+        places.clear();
+        places.extend([7, 10, 13]);
         for at in [7, 10, 13] {
             self.move_in(at, self.words[at + 2] as usize * 4);
         }
@@ -416,7 +417,7 @@ impl Packet {
         let gone = &self.words[from..from + count];
         reads.retain(|_, (id, _)| !gone.contains(id));
         let base = self.words.as_ptr() as u64;
-        for at in places {
+        for &at in places.iter() {
             let address = base + word_address(&self.words, at) * 4;
             set_address(&mut self.words, at, address);
         }
@@ -433,7 +434,7 @@ struct AppJob {
     app_path: PathBuf,
     assets: Option<PathBuf>,
     view: u32,
-    frozen_ms: Option<f64>,
+    capture: Option<Receiver<f64>>,
     ready: Sender<Result<[u32; 6], String>>,
     frames: mpsc::SyncSender<Incoming>,
     recycle: Receiver<Packet>,
@@ -466,6 +467,7 @@ fn app_loop(job: AppJob) -> Option<AppSource> {
         return Some(source);
     }
     let mut out = vec![0u32; FRAME_CAPACITY];
+    let mut places = Vec::new();
     let (mut reads, mut ticket) = (Reads::new(), 0);
     let mut free: Vec<Packet> = (0..2).map(|_| Packet { words: Vec::new(), app_ms: 0.0 }).collect();
     'frames: loop {
@@ -489,10 +491,14 @@ fn app_loop(job: AppJob) -> Option<AppSource> {
         if job.stop.load(Ordering::Acquire) {
             break;
         }
+        // Capture waits for readbacks and supplies its own clock, including hold and step.
+        let time_ms = if let Some(clock) = &job.capture {
+            let Ok(time) = clock.recv() else { break };
+            time
+        } else {
+            clock_start.elapsed().as_secs_f64() * 1000.0
+        };
         let frame_start = Instant::now();
-        let time_ms = job
-            .frozen_ms
-            .unwrap_or_else(|| frame_start.duration_since(clock_start).as_secs_f64() * 1000.0);
         if let Some((width, height)) = job.size.lock().unwrap().take() {
             source.resize(width, height);
         }
@@ -511,7 +517,7 @@ fn app_loop(job: AppJob) -> Option<AppSource> {
                 break;
             }
         };
-        if let Err(error) = packet.fill(&out[..count], &mut reads, &mut ticket) {
+        if let Err(error) = packet.fill(&out[..count], &mut reads, &mut ticket, &mut places) {
             let _ = job.frames.send(Incoming::Error(error));
             break;
         }
@@ -530,7 +536,8 @@ fn app_loop(job: AppJob) -> Option<AppSource> {
 struct AppThread {
     ready: Option<Receiver<Result<[u32; 6], String>>>,
     frames: Option<Receiver<Incoming>>,
-    recycle: Option<Sender<Packet>>,
+    recycle: Option<mpsc::SyncSender<Packet>>,
+    capture: Option<mpsc::SyncSender<f64>>,
     size: Arc<Mutex<Option<(f64, f64)>>>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<Option<AppSource>>>,
@@ -541,20 +548,20 @@ impl AppThread {
         app_path: PathBuf,
         assets: Option<PathBuf>,
         view: u32,
-        frozen_ms: Option<f64>,
         inbox: Arc<Inbox>,
         start: Start,
     ) -> Result<(Self, [u32; 6]), String> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let (frames_tx, frames_rx) = mpsc::sync_channel(0);
-        let (recycle_tx, recycle_rx) = mpsc::channel();
+        let (recycle_tx, recycle_rx) = mpsc::sync_channel(2);
+        let (capture, clock) = start.time.map(|_| mpsc::sync_channel(1)).unzip();
         let size = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let job = AppJob {
             app_path,
             assets,
             view,
-            frozen_ms,
+            capture: clock,
             ready: ready_tx,
             frames: frames_tx,
             recycle: recycle_rx,
@@ -571,6 +578,7 @@ impl AppThread {
             ready: Some(ready_rx),
             frames: Some(frames_rx),
             recycle: Some(recycle_tx),
+            capture,
             size,
             stop,
             handle: Some(handle),
@@ -611,6 +619,7 @@ impl AppThread {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.capture.take();
         self.frames.take();
         self.recycle.take();
         self.ready.take();
@@ -659,7 +668,14 @@ impl Feed {
             }
             Feed::Threaded { app, packet } => {
                 painter.exec.collect(wait);
-                *packet = Some(if painter.inbox.is_lost() { app.recv_after_loss()? } else { app.recv()? });
+                *packet = Some(if let Some(clock) = &app.capture {
+                    clock.send(time_ms).map_err(|_| "app thread stopped")?;
+                    app.recv()?
+                } else if painter.inbox.is_lost() {
+                    app.recv_after_loss()?
+                } else {
+                    app.recv()?
+                });
                 Ok(16)
             }
         }
@@ -862,7 +878,7 @@ fn offscreen(env: &Env, args: &[String], inbox: Arc<Inbox>) -> Result<(), String
     let (adapter, device, queue) = request_device(&instance, None, &inbox)?;
     inbox.push(30, &adapter_record(&adapter, &device));
     let start = Start { width: 1280.0, height: 720.0, scale: 1.0, features: feature_bits(&device), time: Some(env.freeze * 1000.0) };
-    let (mut feed, _report) = open(env, args, Some(env.freeze * 1000.0), &inbox, Instant::now(), start)?;
+    let (mut feed, _report) = open(env, args, &inbox, Instant::now(), start)?;
     let result = (|| {
         let mut painter = Painter::new(device, queue, wgpu::TextureFormat::Rgba8Unorm, inbox);
         painter.exec.threaded = matches!(feed, Feed::Threaded { .. });
@@ -1044,7 +1060,7 @@ impl MeasureApp {
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let start = Start { width: width as f64, height: height as f64, scale: window.scale_factor(), features: feature_bits(&device), time: None };
-        let (feed, report) = open(&self.env, &self.args, None, &inbox, self.clock_start, start)?;
+        let (feed, report) = open(&self.env, &self.args, &inbox, self.clock_start, start)?;
         let mut renderer = Painter::new(device, queue, config_format.remove_srgb_suffix(), inbox);
         renderer.exec.threaded = matches!(feed, Feed::Threaded { .. });
         self.feed = Some(feed);
@@ -1297,7 +1313,7 @@ impl ApplicationHandler for MeasureApp {
 }
 
 /// The app and its report, on this thread or on its own.
-fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>, clock_start: Instant, start: Start) -> Result<(Feed, [u32; 6]), String> {
+fn open(env: &Env, args: &[String], inbox: &Arc<Inbox>, clock_start: Instant, start: Start) -> Result<(Feed, [u32; 6]), String> {
     let path = args.first().ok_or("usage: threeblood-host <app.so> [assets dir]")?;
     let assets = args.get(1).map(PathBuf::from).or_else(|| {
         let folder = Path::new(path).with_file_name("assets");
@@ -1305,7 +1321,7 @@ fn open(env: &Env, args: &[String], frozen_ms: Option<f64>, inbox: &Arc<Inbox>, 
     });
     let view = view_code(&env.view)?;
     if env.threads == 2 {
-        let (app, report) = AppThread::spawn(PathBuf::from(path), assets, view, frozen_ms, inbox.clone(), start)?;
+        let (app, report) = AppThread::spawn(PathBuf::from(path), assets, view, inbox.clone(), start)?;
         return Ok((Feed::threaded(app), report));
     }
     let mut source = AppSource::load(Path::new(path), assets.as_deref(), view, clock_start, start)?;
@@ -1405,10 +1421,31 @@ mod tests {
     }
 
     #[test]
+    fn warm_packets_reuse_their_upload_and_relocation_storage() {
+        let mut packet = Packet { words: Vec::new(), app_ms: 0.0 };
+        let (mut places, mut reads, mut ticket) = (Vec::new(), Reads::new(), 0);
+        let mut upload = 0u32;
+        let mut write = [16 | (6 << 8), 1, 0, 0, 0, 4];
+        set_address(&mut write, 3, &upload as *const u32 as u64);
+        let mut header = [0; 16];
+        set_address(&mut header, 10, write.as_ptr() as u64);
+        header[12] = write.len() as u32;
+        packet.fill(&header, &mut reads, &mut ticket, &mut places).unwrap();
+        let warm = (packet.words.capacity(), places.capacity());
+        for frame in 1..=600 {
+            upload = frame;
+            packet.fill(&header, &mut reads, &mut ticket, &mut places).unwrap();
+            assert_eq!((packet.words.capacity(), places.capacity()), warm);
+            assert_eq!(word_address(&packet.words, 19), packet.words[22..].as_ptr() as u64);
+            assert_eq!(packet.words[22], upload);
+        }
+    }
+
+    #[test]
     fn the_app_thread_sees_a_device_loss() {
         let inbox = Arc::<Inbox>::default();
         let (frames, received) = mpsc::sync_channel(0);
-        let (recycle, _packets) = mpsc::channel();
+        let (recycle, _packets) = mpsc::sync_channel(2);
         let (made, first) = mpsc::channel();
         let input = inbox.clone();
         let handle = std::thread::spawn(move || {
@@ -1425,6 +1462,7 @@ mod tests {
             ready: None,
             frames: Some(received),
             recycle: Some(recycle),
+            capture: None,
             size: Arc::default(),
             stop: Arc::default(),
             handle: Some(handle),
