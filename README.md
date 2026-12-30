@@ -29,7 +29,7 @@ The FPS results are from the official round of 2026-12-29: the scene in the pict
 | **ThreeBlood**, one thread | Chromium 159, WebGPU | **873.5** |
 | Three.js r188 | Chromium 159, WebGPU | 38.5 |
 
-ThreeBlood keeps the shadows of static objects between frames. Godot draws the same objects and poses with different lighting. [All engines, settings and limits](docs/performance/README.md).
+ThreeBlood keeps the shadows of static objects between frames. In this scene, threerust and Godot redraw all shadows in each frame. Godot draws the same objects and poses with different lighting. [All engines, settings and limits](docs/performance/README.md).
 
 ## Build on Linux x86-64
 
