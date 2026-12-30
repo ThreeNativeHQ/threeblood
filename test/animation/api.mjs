@@ -398,6 +398,12 @@ function expectedBindingText() {
   putLine(found ? found.name : 'none')
   const missing = PropertyBinding.findNode(root, 'missing')
   putLine(missing ? 'some' : 'none')
+  // A generated uuid finds its node. A uuid that the app sets replaces it, at any length.
+  const generated = child.uuid
+  putLine(PropertyBinding.findNode(root, generated)?.name ?? 'none')
+  child.uuid = 'my-id'
+  putLine(PropertyBinding.findNode(root, 'my-id')?.name ?? 'none')
+  putLine(PropertyBinding.findNode(root, generated)?.name ?? 'none')
   const created = PropertyBinding.create(root, 'arm.position')
   putLine(created.path)
   putLine(created.rootNode.name)

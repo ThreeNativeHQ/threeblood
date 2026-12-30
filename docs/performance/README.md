@@ -119,7 +119,7 @@ João chose to build the full Three.js API. The static shadow cache met the nati
 ## Resume
 
 1. Build: `tools/native/build examples/stress dist-stress-native`. For the browser, run `tools/web/build` and copy `dist/` to `dist-stress/`. ThreeNative: see `rivals/threenative/README.md`.
-2. Run `tools/stress-round.sh` on a quiet machine. It skips existing runs. All 42 take about 1 hour 40 minutes. Do not mix rows of different days: the old Godot row was 38% slower than the rows of the quiet session.
+2. Run `tools/stress-round.sh` on a quiet machine. It skips existing runs. All 42 take about 1 hour 40 minutes. The windows open on an invisible screen (`tools/hidden-display`), and the rows before 2026-12-30 used visible windows. Do not mix rows of different days: the old Godot row was 38% slower than the rows of the quiet session.
 3. Write the page: `node tools/stress-report.mjs <out.html>`.
 
 ## Render CPU probes on 149e840 (D80)
