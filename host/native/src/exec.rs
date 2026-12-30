@@ -25,7 +25,8 @@ const DFG_SAMPLER: u32 = 0xffffffff;
 /// Frames that can wait for their GPU time.
 const SLOTS: usize = 8;
 
-pub const STAGE_BYTES: u32 = 64 * 1024;
+// Below 1 MiB, staging on the app thread slowed the 640 KB cube upload in all three pairs.
+pub const STAGE_BYTES: u32 = 1024 * 1024;
 pub type Staged = std::collections::VecDeque<(usize, wgpu::QueueWriteBufferView)>;
 
 // ---------- frame input ----------
