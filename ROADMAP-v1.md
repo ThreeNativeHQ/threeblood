@@ -2,7 +2,7 @@
 
 **v1 is the Three.js r188 public API in Blood, on WebGPU, in the browser and on Linux, with the same pictures and faster than r188.** [Status chart](README.md#port-status) · [work lists](docs/api/) · [charter](CHARTER.md) · [PRD index](docs/PRDs/README.md)
 
-**In v1:** core `three` and `three/webgpu` without WebGL and WebXR, all TSL functions, and each add-on that three or more of the 254 official WebGPU examples use: 5,040 members.
+**In v1:** core `three` and `three/webgpu` without WebGL and WebXR, all TSL functions, and each add-on that three or more of the 254 official WebGPU examples use: 5,040 members. 4,383 are ported and 657 are skipped with a [reason](docs/api/differences.md).
 
 ## After v1
 
