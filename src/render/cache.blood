@@ -203,6 +203,8 @@ struct GpuCache {
     screens: Vec<Screen> = []
     keeps: bool = false
     stage: Stage = Stage {}
+    // The instanced meshes whose matrices were uploaded straight from the attribute in this frame.
+    direct: Vec<u64> = []
     // By the slot of the geometry. A disposed geometry gives its slot to the next one.
     geometries: Vec<GeometryGpu> = []
     // How many of them are known, for renderer.info.
@@ -347,6 +349,25 @@ fn GpuCache.write(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, from: u64, w
 }
 // The borrow keeps the words alive during the call: an address alone does not, and Blood frees a value at its last use.
 fn GpuCache.writeWords(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, words: [u32]) { c.write(buffer, offset, std.web.address(words), words.len()) }
+// The matrices of an instanced mesh were uploaded straight from the attribute in this frame: the host reads that
+// memory at the end of the frame. Before anything writes, frees or resizes it, copy the old matrices into the stage
+// and point the upload command there. Word 28 of the part holds the place of the command in the stream, plus one;
+// 0 when no direct upload is open.
+priv fn GpuCache.settleDirect(mut c: GpuCache, part: u64) {
+    let place = get64(part+224)
+    put64(part+224, 0)
+    let words = get64(part+208)*16
+    if words == 0 { return }
+    let at = c.stage.take(words)
+    copyWords(get64(part), at, words)
+    gpu.writeMemoryAddress(place-1, at)
+}
+// One load and one branch when no direct upload is open for this mesh.
+pub fn settleInstances(part: u64) {
+    if get64(part+224) == 0 { return }
+    if gpu.cache() == 0 { return }
+    cacheRef().edit { c => c.settleDirect(part) }
+}
 // Uploads the words at `data` that differ from the last call. True when the buffer is a new one.
 @overflow(wrap) fn GpuCache.sync(mut c: GpuCache, mut r: Retained, data: u64, count: u64, usage: u32) -> bool {
     let fresh = r.buffer.id == 0 || count > r.words
@@ -812,9 +833,13 @@ fn GpuCache.instances(mut c: GpuCache, node: Object3D, all: bool) -> u64 {
         }
         if fresh || get64(part+24+i*16) != 0 || drawn > get64(part+208+i*8) {
             let sent = if fresh { count } else { drawn }
-            // The attribute memory itself is the upload: the host reads it before the next frame call, so a
-            // stage copy would copy every matrix a second time.
-            if sent > 0 { gpu.writeMemory(gpu.Buffer { id: held[i].to_u32() }, 0, from, (sent*stride*4).to_u32()) }
+            // Only writeMatrices leaves its matrices in the attribute for a direct upload (word 3 is 2). Every other
+            // writer stages a copy, because the host reads the data at the end of the frame.
+            if !fresh && i == 0 && get64(part+24) == 2 && sent > 0 {
+                let place = gpu.writeMemoryPlace(gpu.Buffer { id: held[i].to_u32() }, 0, from, (sent*stride*4).to_u32())
+                put64(part+224, place+1)
+                c.direct.push(part)
+            } else { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*stride) }
             put64(part+208+i*8, sent)
             put64(part+24+i*16, 0)
         }

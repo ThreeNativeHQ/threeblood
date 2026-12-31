@@ -1,5 +1,6 @@
 // One bulk write of instance matrices, drawn by two cameras: each view sees the boxes that the bulk write
-// placed, and a second bulk write moves them in both views.
+// placed, and a second bulk write moves them in both views. One frame that renders to a target, moves the
+// boxes and renders again keeps the first picture the way r188 draws it.
 namespace viewsbulk
 
 pub fn root() {}
@@ -10,6 +11,9 @@ pub struct App {
     first: three.Object3D
     second: three.Object3D
     renderer: three.WebGPURenderer
+    target: three.RenderTarget
+    shown: three.Object3D
+    shownCamera: three.Object3D
 }
 
 pub fn start(width: f64, height: f64) -> App {
@@ -27,7 +31,14 @@ pub fn start(width: f64, height: f64) -> App {
     let batch = three.InstancedMesh.new(three.BoxGeometry.new(0.8, 0.8, 0.8), three.MeshBasicMaterial.new(color: 0x8ad5c1), 4)
     batch.frustumCulled = false
     scene.add(batch)
-    App { batch, scene, first, second, renderer }
+    let target = three.RenderTarget.new(width.to_u32(), height.to_u32())
+    let shown = three.Scene.new()
+    let picture = three.MeshBasicMaterial.new()
+    picture.map = target.texture
+    shown.add(three.Mesh.new(three.PlaneGeometry.new(2.0, 2.0), picture))
+    let shownCamera = three.OrthographicCamera.new(-1.0, 1.0, 1.0, -1.0, 0.1, 10.0)
+    shownCamera.position.z = 1.0
+    App { batch, scene, first, second, renderer, target, shown, shownCamera }
 }
 
 priv fn place(batch: three.Object3D, side: f32) {
@@ -40,12 +51,57 @@ priv fn place(batch: three.Object3D, side: f32) {
     }
 }
 
+// The same rows through setMatrixAt and instanceMatrix().setNeedsUpdate(true), as r188 asks.
+priv fn placeAt(batch: three.Object3D, side: f32) {
+    let m = three.Matrix4.new()
+    m.elements[0] = 1.0
+    m.elements[5] = 1.0
+    m.elements[10] = 1.0
+    m.elements[15] = 1.0
+    let i: u64 = 0
+    while i < 4 {
+        m.elements[12] = (side + i.to_f32()*0.8f32).to_f64()
+        let _ = batch.setMatrixAt(i.to_u32(), m)
+        i += 1
+    }
+    batch.instanceMatrix().setNeedsUpdate(true)
+}
+
 // 1: left, first camera. 2: left, second camera. 3: right, first camera. 4: right, second camera.
+// 5: render to the target, move with writeMatrices, render to the canvas. 6: show the target.
+// 7: render the left picture to the target alone. 8: show it.
+// 9: render to the target, move with setMatrixAt, render to the canvas. 10: show the target.
 pub fn animate(mut app: App, time: f64) {
     let step = time.to_i32()
-    if step == 1 || step == 3 { place(app.batch, if step == 1 { -1.5f32 } else { 1.5f32 }) }
-    let camera = if step % 2 == 0 { app.second } else { app.first }
-    app.renderer.render(app.scene, camera)
+    if step == 1 || step == 3 {
+        place(app.batch, if step == 1 { -1.5f32 } else { 1.5f32 })
+        app.renderer.render(app.scene, app.first)
+        return
+    }
+    if step == 2 || step == 4 {
+        app.renderer.render(app.scene, app.second)
+        return
+    }
+    if step == 5 || step == 9 {
+        place(app.batch, -1.5f32)
+        app.renderer.setRenderTarget(app.target)
+        app.renderer.render(app.scene, app.first)
+        app.renderer.setRenderTarget(.None)
+        if step == 5 { place(app.batch, 1.5f32) } else { placeAt(app.batch, 1.5f32) }
+        app.renderer.render(app.scene, app.first)
+        return
+    }
+    if step == 7 {
+        place(app.batch, -1.5f32)
+        app.renderer.setRenderTarget(app.target)
+        app.renderer.render(app.scene, app.first)
+        app.renderer.setRenderTarget(.None)
+        return
+    }
+    if step == 6 || step == 8 || step == 10 {
+        app.renderer.setRenderTarget(.None)
+        app.renderer.render(app.shown, app.shownCamera)
+    }
 }
 
 pub fn resize(mut app: App, width: f64, height: f64) {

@@ -155,7 +155,11 @@ pub fn Object3D.material(mesh: Object3D) -> Material {
 }
 pub fn Object3D.setMaterial<M: IntoMaterial>(mesh: Object3D, material: M) { drawsChanged(); std.web.store<Material>(meshCell(mesh, MATERIAL, 8), material.toMaterial()) }
 pub fn Object3D.count(mesh: Object3D) -> u32 { get32(cell(mesh, COUNT, 4)) }
-pub fn Object3D.setCount(mesh: Object3D, count: u32) { drawsChanged(); put32(cell(mesh, COUNT, 4), count) }
+pub fn Object3D.setCount(mesh: Object3D, count: u32) {
+    drawsChanged()
+    if hasState(mesh, INSTANCED) { settleInstances(partOf(mesh, INSTANCED)) }
+    put32(cell(mesh, COUNT, 4), count)
+}
 priv fn influencesOf(mesh: Object3D) -> Option<Vec<f64>> { if hasExtra(mesh) { extra(mesh).edit { e => e.morphTargetInfluences.clone() } } else { .None } }
 // The live weights of the morph targets: mesh.morphTargetInfluences[0] = 1 changes the mesh.
 @derive(Copy, Eq) pub struct MorphTargetInfluences { priv mesh: Object3D, priv next: u64 = 0 }
@@ -187,8 +191,9 @@ pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: 
 // 6 to 11 bounding box, 12 has a box, 13 morph floats, 14 floats of one instance, 15 and 16 morph texture, 17 and 18 previous morph texture, 19 version of the matrices,
 // 20 has a boundingSphere, 21 to 23 its center, 24 its radius.
 // Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
-// Word 25 holds two u32 usage hints for instanceMatrix and instanceColor.
-priv const INSTANCE_WORDS: u64 = 28
+// Word 25 holds two u32 usage hints for instanceMatrix and instanceColor. Word 28 holds the place of a direct
+// upload command in the stream, plus one (see settleInstances).
+priv const INSTANCE_WORDS: u64 = 29
 
 pub fn InstancedMesh.new<M: IntoMaterial>(geometry: BufferGeometry, material: M, count: u32) -> Object3D {
     let mesh = openMesh(MESH | INSTANCED, geometry, material.toMaterial())
@@ -214,6 +219,7 @@ priv fn releaseInstances(at: u64) {
     put64(at+16, 0)
 }
 priv fn dropInstances(at: u64) {
+    settleInstances(at)
     releaseInstances(at)
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(at+i*8)) }
     std.web.drop(at)
@@ -240,6 +246,7 @@ priv fn copyInstances(to: u64, from: u64) {
     put64(to+24, 1)
     put64(to+40, 1)
     put64(to+152, version+1)
+    put64(to+224, 0)
 }
 
 // r188's morphTexture and previousMorphTexture: the texture of the morph influence values, or none.
@@ -287,7 +294,10 @@ priv fn FloatArray.place(a: FloatArray, index: u64) -> u64 {
     from+index*4
 }
 pub fn FloatArray.at(a: FloatArray, index: u64) -> f64 { std.web.load<f32>(a.place(index)).to_f64() }
-pub fn FloatArray.setAt(a: FloatArray, index: u64, value: f64) { std.web.store<f32>(a.place(index), value.to_f32()) }
+pub fn FloatArray.setAt(a: FloatArray, index: u64, value: f64) {
+    settleInstances(partOf(a.source.mesh, INSTANCED))
+    std.web.store<f32>(a.place(index), value.to_f32())
+}
 
 pub fn Object3D.instanceMatrix(mesh: Object3D) -> InstanceAttributeRef {
     let _ = partOf(mesh, INSTANCED)
@@ -299,6 +309,7 @@ pub fn Object3D.instanceColor(mesh: Object3D) -> Option<InstanceAttributeRef> {
 // r188 holds an InstancedBufferAttribute in these two properties; Blood copies its values into the mesh cells.
 pub fn Object3D.setInstanceMatrix(mesh: Object3D, value: BufferAttribute) {
     let at = partOf(mesh, INSTANCED)
+    settleInstances(at)
     let target = get64(at)
     let source = value.array()
     let total = get64(at+8)*16
@@ -329,6 +340,7 @@ pub fn Object3D.setInstanceColor(mesh: Object3D, value: Option<BufferAttribute>)
     let at = partOf(mesh, INSTANCED)
     // A Float32Array ignores a write after its end.
     if index.to_u64() < get64(at+8) {
+        settleInstances(at)
         let to = get64(at)+index.to_u64()*64
         for j: u64 in 0..16 { std.web.store<f32>(to+j*4, matrix.elements[j].to_f32()) }
     }

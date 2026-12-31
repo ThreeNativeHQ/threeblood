@@ -35,14 +35,6 @@ try {
       assert.equal(await page.locator('p').textContent(), '', `step ${step} reported an error`)
       return page.locator('canvas').screenshot()
     }
-    const left = await shot(1)
-    const leftSecond = await shot(2)
-    const right = await shot(3)
-    const rightSecond = await shot(4)
-    assert(!left.equals(leftSecond), 'the two cameras give the same picture')
-    assert(!left.equals(right), 'the second bulk write did not move the boxes in the first camera')
-    assert(!leftSecond.equals(rightSecond), 'the second bulk write did not move the boxes in the second camera')
-    const uploads = await page.evaluate(() => window.uploads)
     const matches = (got, side) => {
       for (let i = 0; i < 4; i++) {
         const want = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, Math.fround(side + i * 0.8), 0, 0, 1]
@@ -50,6 +42,39 @@ try {
       }
       return true
     }
+    const left = await shot(1)
+    const leftSecond = await shot(2)
+    const right = await shot(3)
+    const rightSecond = await shot(4)
+    assert(!left.equals(leftSecond), 'the two cameras give the same picture')
+    assert(!left.equals(right), 'the second bulk write did not move the boxes in the first camera')
+    assert(!leftSecond.equals(rightSecond), 'the second bulk write did not move the boxes in the second camera')
+    // One frame renders to a target, moves the boxes and renders to the canvas again. Both pictures are the ones
+    // of r188: the target keeps the boxes where they were, the canvas shows them moved. The uploads of that frame
+    // carry the old matrices first and the new ones second. The move goes through writeMatrices in one frame and
+    // through setMatrixAt and instanceMatrix().setNeedsUpdate(true) in the other.
+    const count = () => page.evaluate(() => window.uploads.length)
+    const beforeWrite = await count()
+    const movedByWrite = await shot(5)
+    assert(movedByWrite.equals(right), 'the second picture of the writeMatrices frame is not the right picture')
+    const writeShown = await shot(6)
+    const uploadsByWrite = await page.evaluate(n => window.uploads.slice(n), beforeWrite)
+    await shot(7)
+    const reference = await shot(8)
+    assert(writeShown.equals(reference), 'the first picture of the writeMatrices frame shows the moved boxes')
+    const beforeSet = await count()
+    const movedBySet = await shot(9)
+    assert(movedBySet.equals(right), 'the second picture of the setMatrixAt frame is not the right picture')
+    const setShown = await shot(10)
+    const uploadsBySet = await page.evaluate(n => window.uploads.slice(n), beforeSet)
+    assert(setShown.equals(reference), 'the first picture of the setMatrixAt frame shows the moved boxes')
+    for (const [name, got] of [['writeMatrices', uploadsByWrite], ['setMatrixAt', uploadsBySet]]) {
+      const rows = got.filter(one => matches(one, -1.5) || matches(one, 1.5))
+      assert.equal(rows.length, 2, `${name}: expected two matrix uploads in the frame, got ${rows.length}`)
+      assert(matches(rows[0], -1.5), `${name}: the first matrix upload of the frame carries the moved matrices`)
+      assert(matches(rows[1], 1.5), `${name}: the second matrix upload of the frame does not carry the moved matrices`)
+    }
+    const uploads = await page.evaluate(() => window.uploads)
     const leftAt = uploads.findIndex(got => matches(got, -1.5))
     const rightAt = uploads.findIndex(got => matches(got, 1.5))
     assert(leftAt >= 0, 'the first bulk write never reached the GPU')
