@@ -55,6 +55,7 @@ One workflow, `.github/workflows/platforms.yml`, has one job for each platform. 
 - `wgpu-native` is two versions behind the Rust host. A shader or feature can behave differently. The picture tests find this.
 - The commands carry WebGPU names as text, and `wgpu-native` needs numbers. Generate that table from its header. Do not type it by hand.
 - The Android emulator in CI is x64 and the app is ARM64. The emulator may translate it, but this is untested. If it does not, the Android frame needs a phone.
+- macOS and iOS have no local check, so each fix waits for a macOS runner. Do all work that Linux can prove first, and keep the compile step and the picture step apart in the log.
 - CI draws on software or virtual GPUs. It proves correct pictures, not speed.
 
 Apply the [r188 compatibility and measurement rules](README.md).
@@ -63,7 +64,8 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 - Direct Vulkan, Direct3D or Metal code.
 - A new sound graph in Blood. It gets its own PRD if João wants the last Rust code gone.
-- Store release, notarization and installers.
+- Store release, signing, notarization and installers.
+- Tests on a real Mac or iPhone. CI is the only check for macOS and iOS for now.
 - Windows ARM64, Intel Macs, 32-bit phones and phone browsers.
 
 ## Acceptance Criteria
@@ -80,8 +82,7 @@ A picture **matches** when at least 99% of its pixels are within 8 of 255 levels
 
 ## Blocked on
 
-- Frames, input, sound and speed on real hardware. Unblocked by João: a Windows PC with a GPU, a Mac, an Android phone with USB debugging and an iPhone.
-- An app on a physical iPhone. Unblocked by João: an Apple developer account for signing.
+- Frames, input, sound and speed on real Windows and Android hardware. Unblocked by João: a Windows PC with a GPU, and an Android phone with USB debugging.
 
 ## Integration Ledger
 
@@ -96,6 +97,7 @@ A picture **matches** when at least 99% of its pixels are within 8 of 255 levels
 
 - 2026-12-30 (João): use Blood for everything, and a workaround only where Blood cannot do it. This replaces the earlier plan to port the Rust host.
 - 2026-12-30 (João): the platforms are Android, iOS, Windows, Linux and macOS. Linux musl, Mac Catalyst, tvOS, visionOS and watchOS are out of scope.
+- 2026-12-30 (João): macOS and iOS are built and checked in CI only for now. A claim for them says "checked in CI", with no speed or real-device claim.
 - 2026-12-30 (João): a CI job checks the platforms. Local tests stay the gate for a merge.
 - 2026-12-30 (engineering): use SDL3 and `wgpu-native`, not the Blood `ui` package. `ui` is a toolkit for controls and text, and its own hosts are C and Objective-C.
 - 2026-12-30 (engineering): start with one thread. In the official round, two threads gave 951.1 FPS and one gave 949.5.
