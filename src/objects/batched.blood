@@ -41,7 +41,8 @@ priv const BW_ORDER_DIRTY: u64 = 320
 priv const BW_SLOT_MATRICES: u64 = 328 // cells<f32>, matrices in sorted slot order (made on first use)
 priv const BW_SLOT_COLORS: u64 = 336
 priv const BW_REVISION: u64 = 344 // changes when the draw plan or the instance data of a shadow map changes
-priv const BW_WORDS: u64 = 352
+priv const BW_PROJECTIVE: u64 = 352 // 1 when some matrix is projective (last row not 0 0 0 1): 64-byte GPU layout
+priv const BW_WORDS: u64 = 353
 
 // A global sort list, so a draw of a batch allocates nothing.
 priv const BATCH_SCRATCH_WORD: u64 = 59
@@ -138,6 +139,24 @@ priv fn batchScratch() -> std.web.Ref<BatchScratch> {
 
 priv fn batchInstAt(part: u64, i: u64) -> BInstance {
     std.web.load<BInstance>(get64(part+BW_INSTANCES) + i*std.mem.size_of<BInstance>())
+}
+priv fn batchMatricesProjective(part: u64) -> bool {
+    let mats = get64(part+BW_MATRICES)
+    let n = get64(part+BW_INSTANCE_LEN)
+    let i: u64 = 0
+    while i < n {
+        if batchInstAt(part, i).active != 0 && projectiveAt(mats + i*64u64) { return true }
+        i += 1u64
+    }
+    false
+}
+// After the matrix array is rebuilt or loaded, the layout flag follows the active matrices.
+priv fn batchUpdateProjective(part: u64) {
+    let now = if batchMatricesProjective(part) { 1u64 } else { 0u64 }
+    if get64(part+BW_PROJECTIVE) == now { return }
+    put64(part+BW_PROJECTIVE, now)
+    let packed = get64(part+BW_GPU)
+    if packed != 0 { release(INSTANCES_GONE, packed); put64(part+BW_GPU, 0) }
 }
 priv fn batchInstPut(part: u64, i: u64, value: BInstance) {
     std.web.store<BInstance>(get64(part+BW_INSTANCES) + i*std.mem.size_of<BInstance>(), value)
@@ -887,10 +906,11 @@ priv fn batchMatrixAt(part: u64, id: u64, mut matrix: Matrix4) -> view Matrix4 f
     matrix
 }
 
-// A bulk write of the instance matrices of an InstancedMesh: the address of `count` matrices from `first`, 16
-// floats each, marked for upload once. 0 when the range is empty. The caller writes the matrices there;
-// getMatrixAt, bounds and raycasts read the same memory. The matrices stay in the attribute, and the upload reads
-// them at the end of the frame, so a later writer first settles them (settleInstances).
+// A bulk write of the instance matrices of an InstancedMesh: the address of `count` packed matrices from `first`,
+// three vec4 rows each (48 bytes), marked for direct upload once. 0 when the range is empty or the mesh has a
+// projective matrix (it keeps the 64-byte layout). The caller writes the rows there; getMatrixAt, bounds, raycasts
+// and FloatArray read the same values through the row layout. The rows stay in the mesh, and the upload reads them
+// at the end of the frame, so a later writer first settles them.
 pub fn Object3D.writeMatrices(mesh: Object3D, first: u32, count: u32) -> u64 {
     let at = partOf(mesh, INSTANCED)
     let start = first.to_u64()
@@ -898,10 +918,14 @@ pub fn Object3D.writeMatrices(mesh: Object3D, first: u32, count: u32) -> u64 {
     if start >= total { return 0 }
     let n = std.num.min(count.to_u64(), total-start)
     if n == 0 { return 0 }
+    if (get64(at+INSTANCE_ROWS) & PROJECTIVE) != 0 { return 0 }
     settleInstances(at)
+    let rows = scratchRows(at)
+    if !rowsStale(at) { packRows(get64(at), rows, 0, total) }
+    put64(at+INSTANCE_ROWS, rows)
     put64(at+24, 2)
     put64(at+152, get64(at+152)+1)
-    get64(at) + start*64u64
+    rows + start*48u64
 }
 // The batch side of Object3D.setMatrixAt, getMatrixAt, setColorAt and getColorAt. The one Object3D method
 // serves InstancedMesh and BatchedMesh, chosen by the kind of the object.
@@ -910,6 +934,12 @@ priv fn batchSetMatrixAt(mesh: Object3D, instanceId: u32, matrix: Matrix4) {
     batchValidateInstance(part, instanceId)
     let to = get64(part+BW_MATRICES) + instanceId.to_u64()*64u64
     for j: u64 in 0..16u64 { std.web.store<f32>(to + j*4u64, matrix.elements[j].to_f32()) }
+    // A projective matrix (last row not 0 0 0 1) keeps the 64-byte layout: the GPU buffers are made again.
+    if projectiveAt(to) && get64(part+BW_PROJECTIVE) == 0 {
+        put64(part+BW_PROJECTIVE, 1)
+        let packed = get64(part+BW_GPU)
+        if packed != 0 { release(INSTANCES_GONE, packed); put64(part+BW_GPU, 0) }
+    }
     put64(part+BW_MATRIX_DIRTY, 1)
     batchChanged(part)
 }
@@ -1063,6 +1093,7 @@ pub fn Object3D.setInstanceCount(mesh: Object3D, maxInstanceCount: u32) {
         if at != 0 { std.web.drop(at); put64(part+word, 0) }
     }
     put64(part+BW_MAX_INSTANCE, nextMax)
+    batchUpdateProjective(part)
     put64(part+BW_ORDER_MODE, 0)
     put64(part+BW_ORDER_DIRTY, 1)
     // The GPU buffers change size; the next draw makes them again.

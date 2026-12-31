@@ -52,6 +52,7 @@ const ROOM = 1 << 20
 const output = e.blood_alloc(ROOM * 8, 16)
 
 const enc = new TextEncoder()
+assert.equal(Number(e.helper_grow()), 1, 'a growing helper kept the rows buffer of its old count')
 class Trace {
   constructor() { this.v = [] }
   number(x) { assert.equal(typeof x, 'number'); this.v.push(x) }

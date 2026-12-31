@@ -192,8 +192,101 @@ pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: 
 // 20 has a boundingSphere, 21 to 23 its center, 24 its radius.
 // Word 2 holds the GPU buffers of the renderer: matrices, and colors in the high half.
 // Word 25 holds two u32 usage hints for instanceMatrix and instanceColor. Word 28 holds the place of a direct
-// upload command in the stream, plus one (see settleInstances).
-priv const INSTANCE_WORDS: u64 = 29
+// upload command in the stream, plus one (see settleInstances). Word 29 holds the rows buffer of a direct write,
+// with bit 0 set while the floats array holds the matrices; bit 0 clear: the rows hold them and the array is stale.
+// Bit 1 is set while some matrix is projective (its last row is not 0 0 0 1): the array holds the matrices and the
+// GPU takes 64 bytes each, the old path. 0: no rows buffer.
+priv const INSTANCE_WORDS: u64 = 30
+priv const INSTANCE_ROWS: u64 = 29 * 8
+priv const PROJECTIVE: u64 = 2u64
+// The matrices go to the GPU as three vec4 rows (48 bytes): the last row of an affine matrix is 0 0 0 1.
+priv fn rowsOf(part: u64) -> u64 { get64(part+INSTANCE_ROWS) & 0xfffffffffffffffcu64 }
+priv fn rowsStale(part: u64) -> bool {
+    let v = get64(part+INSTANCE_ROWS)
+    v != 0 && (v & 1u64) == 0
+}
+// True when the last row of a matrix (column-major elements 3, 7, 11, 15) is not 0 0 0 1.
+priv fn projectiveAt(matrix: u64) -> bool {
+    std.web.load<f32>(matrix+12) != 0.0f32 || std.web.load<f32>(matrix+28) != 0.0f32
+        || std.web.load<f32>(matrix+44) != 0.0f32 || std.web.load<f32>(matrix+60) != 1.0f32
+}
+// True when any of the count matrices in the column-major float array is projective.
+priv fn matricesProjective(array: u64, count: u64) -> bool {
+    let i: u64 = 0
+    while i < count {
+        if projectiveAt(array+i*64) { return true }
+        i += 1
+    }
+    false
+}
+// Marks the matrices of an instanced mesh projective: the GPU buffers are made again for the 64-byte layout.
+priv fn markProjective(at: u64) {
+    if (get64(at+INSTANCE_ROWS) & PROJECTIVE) != 0 { return }
+    releaseInstances(at)
+    put64(at+INSTANCE_ROWS, rowsOf(at) | 1u64 | PROJECTIVE)
+}
+priv fn scratchRows(part: u64) -> u64 {
+    let rows = rowsOf(part)
+    if rows != 0 { return rows }
+    let total = get64(part+8)
+    let fresh = std.web.cells<f32>(if total == 0 { 1 } else { total*12 })
+    put64(part+INSTANCE_ROWS, fresh | 1u64)
+    fresh
+}
+// Packs count matrices of the floats array, from index first, into the row layout. Row r holds m(r,0) m(r,1)
+// m(r,2) m(r,3); the array holds the columns.
+priv fn packRows(array: u64, rows: u64, first: u64, count: u64) {
+    for i: u64 in 0..count {
+        let src = array + (first+i)*64
+        let dst = rows + (first+i)*48
+        std.web.store<f32>(dst, std.web.load<f32>(src))
+        std.web.store<f32>(dst+4, std.web.load<f32>(src+16))
+        std.web.store<f32>(dst+8, std.web.load<f32>(src+32))
+        std.web.store<f32>(dst+12, std.web.load<f32>(src+48))
+        std.web.store<f32>(dst+16, std.web.load<f32>(src+4))
+        std.web.store<f32>(dst+20, std.web.load<f32>(src+20))
+        std.web.store<f32>(dst+24, std.web.load<f32>(src+36))
+        std.web.store<f32>(dst+28, std.web.load<f32>(src+52))
+        std.web.store<f32>(dst+32, std.web.load<f32>(src+8))
+        std.web.store<f32>(dst+36, std.web.load<f32>(src+24))
+        std.web.store<f32>(dst+40, std.web.load<f32>(src+40))
+        std.web.store<f32>(dst+44, std.web.load<f32>(src+56))
+    }
+}
+// The rows of count instances into the floats array, with the last row 0 0 0 1.
+priv fn unpackRows(rows: u64, array: u64, count: u64) {
+    for i: u64 in 0..count {
+        let src = rows + i*48
+        let dst = array + i*64
+        std.web.store<f32>(dst, std.web.load<f32>(src))
+        std.web.store<f32>(dst+4, std.web.load<f32>(src+16))
+        std.web.store<f32>(dst+8, std.web.load<f32>(src+32))
+        std.web.store<f32>(dst+12, 0.0f32)
+        std.web.store<f32>(dst+16, std.web.load<f32>(src+4))
+        std.web.store<f32>(dst+20, std.web.load<f32>(src+20))
+        std.web.store<f32>(dst+24, std.web.load<f32>(src+36))
+        std.web.store<f32>(dst+28, 0.0f32)
+        std.web.store<f32>(dst+32, std.web.load<f32>(src+8))
+        std.web.store<f32>(dst+36, std.web.load<f32>(src+24))
+        std.web.store<f32>(dst+40, std.web.load<f32>(src+40))
+        std.web.store<f32>(dst+44, 0.0f32)
+        std.web.store<f32>(dst+48, std.web.load<f32>(src+12))
+        std.web.store<f32>(dst+52, std.web.load<f32>(src+28))
+        std.web.store<f32>(dst+56, std.web.load<f32>(src+44))
+        std.web.store<f32>(dst+60, 1.0f32)
+    }
+}
+priv fn unpackInstances(at: u64) {
+    if !rowsStale(at) { return }
+    unpackRows(rowsOf(at), get64(at), get64(at+8))
+    put64(at+INSTANCE_ROWS, rowsOf(at) | 1u64)
+}
+// The rows buffer with sent instances packed from the floats array, for the upload of a write of the array.
+priv fn packInstances(part: u64, sent: u64) -> u64 {
+    let rows = scratchRows(part)
+    packRows(get64(part), rows, 0, sent)
+    rows
+}
 
 pub fn InstancedMesh.new<M: IntoMaterial>(geometry: BufferGeometry, material: M, count: u32) -> Object3D {
     let mesh = openMesh(MESH | INSTANCED, geometry, material.toMaterial())
@@ -209,6 +302,8 @@ priv fn openInstances(o: Object3D, count: u64) {
     for i: u64 in 0..count*16 { std.web.store<f32>(matrices+i*4, if i%16%5 == 0 { 1.0f32 } else { 0.0f32 }) }
     put64(at, matrices)
     put64(at+8, count)
+    // The rows of a direct write exist from the start, so that no frame allocates them.
+    put64(at+INSTANCE_ROWS, std.web.cells<f32>(if count == 0 { 1 } else { count*12 }) | 1u64)
     std.web.store<u32>(at+200, StaticDrawUsage)
     std.web.store<u32>(at+204, StaticDrawUsage)
     put64(cell(o, PART, 8), at)
@@ -222,6 +317,8 @@ priv fn dropInstances(at: u64) {
     settleInstances(at)
     releaseInstances(at)
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(at+i*8)) }
+    let rows = rowsOf(at)
+    if rows != 0 { std.web.drop(rows) }
     std.web.drop(at)
 }
 priv fn copyFloats(from: u64, count: u64) -> u64 {
@@ -232,15 +329,28 @@ priv fn copyFloats(from: u64, count: u64) -> u64 {
 }
 priv fn copyInstances(to: u64, from: u64) {
     for i: u64 in [0u64, 4, 13] { std.web.drop(get64(to+i*8)) }
+    let oldRows = rowsOf(to)
+    if oldRows != 0 { std.web.drop(oldRows) }
     let count = get64(from+8)
     // GPU buffers have a fixed size.
-    if get64(to+8) != count { releaseInstances(to) }
+    if get64(to+8) != count
+        || (get64(to+INSTANCE_ROWS) & PROJECTIVE) != (get64(from+INSTANCE_ROWS) & PROJECTIVE) {
+        releaseInstances(to)
+    }
     let upload = get64(to+16)
     let version = get64(to+152)
     for i: u64 in 0..INSTANCE_WORDS { put64(to+i*8, get64(from+i*8)) }
     put64(to, copyFloats(get64(from), count*16))
     put64(to+32, copyFloats(get64(from+32), count*3))
     put64(to+104, copyFloats(get64(from+104), count*get64(from+112)))
+    // The rows of a direct write are copied with the flag, so the copy uploads as the source does.
+    put64(to+INSTANCE_ROWS, 0)
+    if get64(from+INSTANCE_ROWS) != 0 {
+        let src = rowsOf(from)
+        let rows = std.web.cells<f32>(if count == 0 { 1 } else { count*12 })
+        for i: u64 in 0..count*12 { std.web.store<f32>(rows+i*4, std.web.load<f32>(src+i*4)) }
+        put64(to+INSTANCE_ROWS, rows | (get64(from+INSTANCE_ROWS) & 3u64))
+    }
     // The copy keeps its own GPU batch, and the batch needs the new matrices.
     put64(to+16, upload)
     put64(to+24, 1)
@@ -293,10 +403,31 @@ priv fn FloatArray.place(a: FloatArray, index: u64) -> u64 {
     if from == 0 { std.web.stale() }
     from+index*4
 }
-pub fn FloatArray.at(a: FloatArray, index: u64) -> f64 { std.web.load<f32>(a.place(index)).to_f64() }
+pub fn FloatArray.at(a: FloatArray, index: u64) -> f64 {
+    assert index < a.length()
+    if a.source.word == 0 {
+        let part = partOf(a.source.mesh, INSTANCED)
+        if rowsStale(part) {
+            let row = index % 16u64 % 4u64
+            let column = index % 16u64 / 4u64
+            if row < 3u64 { return std.web.load<f32>(rowsOf(part) + (index/16u64)*48u64 + row*16u64 + column*4u64).to_f64() }
+            return if column == 3u64 { 1.0 } else { 0.0 }
+        }
+    }
+    std.web.load<f32>(a.place(index)).to_f64()
+}
 pub fn FloatArray.setAt(a: FloatArray, index: u64, value: f64) {
-    settleInstances(partOf(a.source.mesh, INSTANCED))
+    let part = partOf(a.source.mesh, INSTANCED)
+    settleInstances(part)
+    if a.source.word == 0 { unpackInstances(part) }
     std.web.store<f32>(a.place(index), value.to_f32())
+    if a.source.word == 0 {
+        // The last row of the matrix: a value other than 0 0 0 1 makes it projective.
+        let m = index % 16u64
+        if (m == 3u64 || m == 7u64 || m == 11u64 || m == 15u64) && value.to_f32() != (if m == 15u64 { 1.0f32 } else { 0.0f32 }) {
+            markProjective(part)
+        }
+    }
 }
 
 pub fn Object3D.instanceMatrix(mesh: Object3D) -> InstanceAttributeRef {
@@ -310,11 +441,13 @@ pub fn Object3D.instanceColor(mesh: Object3D) -> Option<InstanceAttributeRef> {
 pub fn Object3D.setInstanceMatrix(mesh: Object3D, value: BufferAttribute) {
     let at = partOf(mesh, INSTANCED)
     settleInstances(at)
+    unpackInstances(at)
     let target = get64(at)
     let source = value.array()
     let total = get64(at+8)*16
     let n = std.num.min(source.len(), total)
     for i: u64 in 0..n { std.web.store<f32>(target+i*4, TypedArray.get(source, i.to_f64()).to_f32()) }
+    if matricesProjective(target, get64(at+8)) { markProjective(at) }
     put64(at+24, 1)
     put64(at+152, get64(at+152)+1)
 }
@@ -341,8 +474,10 @@ pub fn Object3D.setInstanceColor(mesh: Object3D, value: Option<BufferAttribute>)
     // A Float32Array ignores a write after its end.
     if index.to_u64() < get64(at+8) {
         settleInstances(at)
+        unpackInstances(at)
         let to = get64(at)+index.to_u64()*64
         for j: u64 in 0..16 { std.web.store<f32>(to+j*4, matrix.elements[j].to_f32()) }
+        if projectiveAt(to) { markProjective(at) }
     }
     mesh
 }
@@ -350,6 +485,28 @@ pub fn Object3D.setInstanceColor(mesh: Object3D, value: Option<BufferAttribute>)
     if isBatchNode(mesh) { return batchGetMatrixAt(mesh, index, mut matrix) }
     let at = partOf(mesh, INSTANCED)
     let inside = index.to_u64() < get64(at+8)
+    if rowsStale(at) {
+        if inside {
+            let src = rowsOf(at) + index.to_u64()*48
+            matrix.elements[0] = std.web.load<f32>(src).to_f64()
+            matrix.elements[1] = std.web.load<f32>(src+16).to_f64()
+            matrix.elements[2] = std.web.load<f32>(src+32).to_f64()
+            matrix.elements[3] = 0.0
+            matrix.elements[4] = std.web.load<f32>(src+4).to_f64()
+            matrix.elements[5] = std.web.load<f32>(src+20).to_f64()
+            matrix.elements[6] = std.web.load<f32>(src+36).to_f64()
+            matrix.elements[7] = 0.0
+            matrix.elements[8] = std.web.load<f32>(src+8).to_f64()
+            matrix.elements[9] = std.web.load<f32>(src+24).to_f64()
+            matrix.elements[10] = std.web.load<f32>(src+40).to_f64()
+            matrix.elements[11] = 0.0
+            matrix.elements[12] = std.web.load<f32>(src+12).to_f64()
+            matrix.elements[13] = std.web.load<f32>(src+28).to_f64()
+            matrix.elements[14] = std.web.load<f32>(src+44).to_f64()
+            matrix.elements[15] = 1.0
+        } else { for j: u64 in 0..16 { matrix.elements[j] = std.f64.NAN } }
+        return matrix
+    }
     let from = get64(at)+index.to_u64()*64
     for j: u64 in 0..16 { matrix.elements[j] = if inside { std.web.load<f32>(from+j*4).to_f64() } else { std.f64.NAN } }
     matrix

@@ -30,10 +30,16 @@ async function inspect(count){
     const [, ,data,offset=0,length]=args
     const unit=data.BYTES_PER_ELEMENT??1
     uploads.push(length===undefined?data.byteLength-offset*unit:length*unit)
-    if(uploads.at(-1)===count*64){
+    if(uploads.at(-1)===count*64||uploads.at(-1)===count*48){
       const source=data.buffer??data
       const start=(data.byteOffset??0)+offset*unit
-      matrices=source.slice(start,start+count*64)
+      const rows=new Float32Array(source.slice(start,start+uploads.at(-1)))
+      // ThreeBlood sends three vec4 rows per instance; the reference of three.js sends four columns.
+      if(uploads.at(-1)===count*48){
+        matrices=new Float32Array(count*16)
+        for(let i=0;i<count;i++)for(let r=0;r<3;r++)for(let c=0;c<4;c++)matrices[i*16+c*4+r]=rows[i*12+r*4+c]
+        for(let i=0;i<count;i++)matrices[i*16+15]=1
+      } else matrices=rows
     }
     return writeBuffer.apply(this,args)
   }
@@ -41,7 +47,7 @@ async function inspect(count){
     window.draw(1300)
     await window.queue.onSubmittedWorkDone()
     if(!matrices) throw Error('Missing full instance upload')
-    return {draws,counts,uploads,matrices:Array.from(new Float32Array(matrices))}
+    return {draws,counts,uploads,matrices:Array.from(matrices)}
   } finally {
     for(const reset of restore) reset()
     pass.drawIndexed=drawIndexed
@@ -89,6 +95,8 @@ async function vanilla(side){
     for(let i=0;i<count;i++){
       mesh.position.set((i%side-center)*.14,(Math.floor(i/side)-center)*.09,0)
       mesh.updateMatrix()
+      // One matrix is projective (its last row is not 0 0 0 1), as the Blood app does.
+      if(i===count-1)mesh.matrix.elements[3]=8
       batch.setMatrixAt(i,mesh.matrix)
     }
     batch.instanceMatrix.needsUpdate=true

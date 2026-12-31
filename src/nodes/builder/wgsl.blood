@@ -744,7 +744,7 @@ priv fn Graph.operation_text(g: Graph, mut b: Builder, mut s: Scope, id: u32, n:
             // The vertex inputs of place_instance.
             if word is "skin_joints" | "skin_weights" | "instance_place" | "morph_place" | "place_turn" {
                 if s.stage != VERTEX || s.function != 0 { b.fail("$word: only the vertex shader of a mesh has it"); return "0" }
-                return if word == "morph_place" { "morphPlace" } else if word == "place_turn" { "turn" } else if word == "skin_joints" { "joints" } else if word == "skin_weights" { "weights" } else { "mat4x4<f32>(instance0, instance1, instance2, instance3)" }
+                return if word == "morph_place" { "morphPlace" } else if word == "place_turn" { "turn" } else if word == "skin_joints" { "joints" } else if word == "skin_weights" { "weights" } else { instance_matrix(b.rows & PROJECTIVE != 0) }
             }
             let name = g.names[row.a.to_u64()].clone()
             if s.function != 0 { b.fail("$name: a function with a layout cannot read it. Pass it as an input") }
@@ -1611,7 +1611,7 @@ pub fn write_program(mut g: Graph, shader: Shader) -> Program {
         } }
         if b.rows & ROWS != 0 {
             let at = b.inputs.len()
-            if b.rows & INSTANCED != 0 { for i: u64 in 0..4 { main.push_str(", @location(${at + 1 + i}) instance$i : vec4<f32>") } }
+            if b.rows & INSTANCED != 0 { for i: u64 in 0..(if b.rows & PROJECTIVE != 0 { 4u64 } else { 3u64 }) { main.push_str(", @location(${at + 1 + i}) instance$i : vec4<f32>") } }
             if b.rows & SKINNED != 0 { main.push_str(", @location(${at + 1}) joints : vec4<u32>, @location(${at + 2}) weights : vec4<f32>") }
         }
         for name in b.builtins {
@@ -1694,6 +1694,12 @@ priv fn Graph.place_morph(g: Graph, mut b: Builder, mut v: Scope) {
         v.line("if ((morphBits & 2u) != 0u) { $normal = $normal * morphBase + morphTurn; }")
     }
 }
+// The instance matrix of the vertex inputs: three vec4 rows (48 bytes), the last row 0 0 0 1; a projective
+// matrix keeps the old four vec4 columns.
+priv fn instance_matrix(projective: bool) -> str {
+    if projective { return "mat4x4<f32>(instance0, instance1, instance2, instance3)" }
+    "mat4x4<f32>(vec4<f32>(instance0.x, instance1.x, instance2.x, 0.0), vec4<f32>(instance0.y, instance1.y, instance2.y, 0.0), vec4<f32>(instance0.z, instance1.z, instance2.z, 0.0), vec4<f32>(instance0.w, instance1.w, instance2.w, 1.0))"
+}
 // Shader.rows: what r188 NodeMaterial.setupPosition does for an InstancedMesh and a SkinnedMesh, before positionNode.
 priv fn Graph.place_instance(g: Graph, mut b: Builder, mut v: Scope) {
     if b.rows & (INSTANCED | SKINNED) == 0 { return }
@@ -1703,7 +1709,7 @@ priv fn Graph.place_instance(g: Graph, mut b: Builder, mut v: Scope) {
         // PRD-016 owns SkinnedMesh and can move them to local space.
         v.line("let bone = objects[row].info.w;")
         v.line("let deform = weights.x * boneMatrix(bone + joints.x) + weights.y * boneMatrix(bone + joints.y) + weights.z * boneMatrix(bone + joints.z) + weights.w * boneMatrix(bone + joints.w);")
-    } else { v.line("let deform = mat4x4<f32>(instance0, instance1, instance2, instance3);") }
+    } else { v.line("let deform = ${instance_matrix(b.rows & PROJECTIVE != 0)};") }
     let place = g.expression(mut b, mut v, positionLocal.id, 0)
     v.line("$place = (deform * vec4<f32>($place, 1.0)).xyz;")
     v.line("let turn = mat3x3<f32>(deform[0].xyz, deform[1].xyz, deform[2].xyz);")

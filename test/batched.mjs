@@ -760,7 +760,13 @@ async function setupBatchedMirror() {
   single.material = new T.MeshBasicMaterial({ color: 0xffdd55 })
   single.addGeometry(new T.BoxGeometry(0.5, 0.5, 0.5))
   const spots = [[2.1, 2.4, 0.4, 0.2], [2.9, 2.1, -0.3, -0.4], [3.4, 2.6, 0.1, 0.6], [2.3, 1.7, -0.5, 0.1], [3.1, 1.5, 0.5, 0.3], [2.6, 1.2, -0.1, -0.2]]
-  for (let i = 0; i < 6; i++) { single.addInstance(0); single.setMatrixAt(i, place(spots[i][0], spots[i][1], spots[i][2], spots[i][3], 0)) }
+  for (let i = 0; i < 6; i++) {
+    single.addInstance(0)
+    const m = place(spots[i][0], spots[i][1], spots[i][2], spots[i][3], 0)
+    // One matrix is projective (its last row is not 0 0 0 1), so the old 64-byte path stays covered.
+    if (i === 5) m.elements[3] = 2.0
+    single.setMatrixAt(i, m)
+  }
   scene.add(single)
 
   const lines = new T.BatchedMesh(6, 30, 0)

@@ -377,10 +377,10 @@ priv fn GpuCache.settleDirect(mut c: GpuCache, part: u64) {
             break
         }
     }
-    let words = get64(part+208)*16
+    let words = get64(part+208)*12
     if words == 0 { return }
     let at = c.stage.take(words)
-    copyWords(get64(part), at, words)
+    copyWords(rowsOf(part), at, words)
     gpu.writeMemoryAddress(place-1, at)
 }
 // One load and one branch when no direct upload is open for this mesh.
@@ -856,7 +856,12 @@ fn GpuCache.instances(mut c: GpuCache, node: Object3D, all: bool) -> u64 {
     for i: u64 in 0..2 {
         let from = get64(part+i*32)
         if from == 0 { continue }
-        let stride = if i == 0 { 16u64 } else { 3u64 }
+        // The matrices go to the GPU as three vec4 rows (48 bytes each, the last row of an affine matrix is
+        // 0 0 0 1); a projective matrix keeps the 64-byte layout of four columns. The colors are 3 floats. Only
+        // writeMatrices leaves its matrices in the rows for a direct upload (word 3 is 2). Every other writer
+        // stages a copy, because the host reads the data at the end of the frame.
+        let projective = i == 0 && (get64(part+INSTANCE_ROWS) & PROJECTIVE) != 0
+        let stride = if i == 0 { if projective { 16u64 } else { 12u64 } } else { 3u64 }
         let words = count*stride
         let fresh = held[i] == 0
         if fresh {
@@ -864,12 +869,18 @@ fn GpuCache.instances(mut c: GpuCache, node: Object3D, all: bool) -> u64 {
         }
         if fresh || get64(part+24+i*16) != 0 || drawn > get64(part+208+i*8) {
             let sent = if fresh { count } else { drawn }
-            // Only writeMatrices leaves its matrices in the attribute for a direct upload (word 3 is 2). Every other
-            // writer stages a copy, because the host reads the data at the end of the frame.
-            if !fresh && i == 0 && get64(part+24) == 2 && sent > 0 {
-                let place = gpu.writeMemoryPlace(gpu.Buffer { id: held[i].to_u32() }, 0, from, (sent*stride*4).to_u32())
-                put64(part+224, place+1)
-                c.direct.push(part)
+            if i == 0 && rowsStale(part) {
+                if !fresh && get64(part+24) == 2 && sent > 0 {
+                    let place = gpu.writeMemoryPlace(gpu.Buffer { id: held[i].to_u32() }, 0, rowsOf(part), (sent*48).to_u32())
+                    put64(part+224, place+1)
+                    c.direct.push(part)
+                } else if sent > 0 { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, rowsOf(part), sent*12) }
+            } else if i == 0 && projective {
+                if get64(part+224) != 0 { c.settleDirect(part) }
+                if sent > 0 { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*16) }
+            } else if i == 0 {
+                if get64(part+224) != 0 { c.settleDirect(part) }
+                if sent > 0 { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, packInstances(part, sent), sent*12) }
             } else { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*stride) }
             put64(part+208+i*8, sent)
             put64(part+24+i*16, 0)
@@ -891,10 +902,12 @@ fn GpuCache.batchInstances(mut c: GpuCache, node: Object3D) -> u64 {
     for i: u64 in 0..2 {
         let from = get64(part+(if i == 0 { BW_MATRICES } else { BW_COLORS }))
         if from == 0 { continue }
-        // The matrices are 16 floats each in memory and on the GPU; the colors are 4 floats in
-        // memory, as in r188's colors texture, and packed to the 3 of the instanced color attribute.
+        // The matrices are 16 floats each in memory and three vec4 rows on the GPU (16 floats, the old columns,
+        // for a projective matrix); the colors are 4 floats in memory, as in r188's colors texture, and packed to
+        // the 3 of the instanced color attribute.
         let source = if i == 0 { 16u64 } else { 4u64 }
-        let stride = if i == 0 { 16u64 } else { 3u64 }
+        let projective = i == 0 && get64(part+BW_PROJECTIVE) != 0
+        let stride = if i == 0 { if projective { 16u64 } else { 12u64 } } else { 3u64 }
         let fresh = held[i] == 0
         if fresh {
             held[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(max*stride, 16u64)*4u64).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST }).id.to_u64()
@@ -905,7 +918,7 @@ fn GpuCache.batchInstances(mut c: GpuCache, node: Object3D) -> u64 {
                 let slotWord = if i == 0 { BW_SLOT_MATRICES } else { BW_SLOT_COLORS }
                 let slot = get64(part+slotWord)
                 if slot == 0 {
-                    slot = std.web.cells<f32>(max*stride)
+                    slot = std.web.cells<f32>(max*16u64)
                     put64(part+slotWord, slot)
                 }
                 let s: u64 = 0
@@ -913,10 +926,28 @@ fn GpuCache.batchInstances(mut c: GpuCache, node: Object3D) -> u64 {
                     let id = get32(order + s*4u64).to_u64()
                     let src = from + id*source*4u64
                     let dst = slot + s*stride*4u64
-                    let w: u64 = 0
-                    while w < stride {
-                        put32(dst + w*4u64, get32(src + w*4u64))
-                        w += 1u64
+                    if i == 0 && projective {
+                        let w: u64 = 0
+                        while w < 16u64 {
+                            put32(dst + w*4u64, get32(src + w*4u64))
+                            w += 1u64
+                        }
+                    } else if i == 0 {
+                        let r: u64 = 0
+                        while r < 3u64 {
+                            let c: u64 = 0
+                            while c < 4u64 {
+                                std.web.store<f32>(dst + (r*4u64+c)*4u64, std.web.load<f32>(src + (c*4u64+r)*4u64))
+                                c += 1u64
+                            }
+                            r += 1u64
+                        }
+                    } else {
+                        let w: u64 = 0
+                        while w < stride {
+                            put32(dst + w*4u64, get32(src + w*4u64))
+                            w += 1u64
+                        }
                     }
                     s += 1u64
                 }

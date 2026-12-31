@@ -1,0 +1,123 @@
+// Copying instance matrices between the 48-byte affine layout and the 64-byte projective layout keeps
+// the GPU buffers right: a drawn affine mesh takes a projective source of the same count, then the
+// reverse; a drawn batched mesh survives a projective matrix and setInstanceCount.
+namespace instancescopy
+
+pub fn root() {}
+
+pub struct App {
+    renderer: three.WebGPURenderer
+    scene: three.Object3D
+    camera: three.Object3D
+    inst: three.Object3D
+    directInstProj: three.Object3D
+    directInstAffine: three.Object3D
+    srcProj: three.Object3D
+    srcAffine: three.Object3D
+    batch: three.Object3D
+    directBatchProj: three.Object3D
+}
+
+priv fn setInstance(mesh: three.Object3D, i: u32, x: f64, y: f64, projective: bool) {
+    let m = three.Matrix4.new()
+    let j: u64 = 0
+    while j < 16 {
+        m.elements[j] = 0.0
+        j += 1u64
+    }
+    m.elements[0] = 1.0
+    m.elements[5] = 1.0
+    m.elements[10] = 1.0
+    m.elements[12] = x
+    m.elements[13] = y
+    m.elements[15] = 1.0
+    if projective { m.elements[3] = 2.0 }
+    let _ = mesh.setMatrixAt(i, m)
+}
+
+priv fn instMesh(x0: f64, y: f64, projective: bool) -> three.Object3D {
+    let mesh = three.InstancedMesh.new(three.BoxGeometry.new(0.5, 0.5, 0.5), three.MeshBasicMaterial.new(color: 0x8ad5c1), 4u32)
+    let i: u32 = 0
+    while i < 4u32 {
+        setInstance(mesh, i, x0 + i.to_f64() * 0.7, y, projective)
+        i += 1u32
+    }
+    mesh.instanceMatrix().setNeedsUpdate(true)
+    mesh.frustumCulled = false
+    mesh
+}
+
+priv fn batchMesh(x0: f64, y: f64, projective: bool) -> three.Object3D {
+    let mesh = three.BatchedMesh.new(6.0, 24.0, 36.0)
+    mesh.setMaterial(three.MeshBasicMaterial.new(color: 0xf0a040))
+    let _ = mesh.addGeometry(three.BoxGeometry.new(0.5, 0.5, 0.5))
+    let _ = mesh.addInstance(0u32)
+    let _ = mesh.addInstance(0u32)
+    setInstance(mesh, 0u32, x0, y, projective)
+    setInstance(mesh, 1u32, x0 + 0.7, y, projective)
+    mesh.frustumCulled = false
+    mesh
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.outputColorSpace = three.LinearSRGBColorSpace
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x475666, 1.0)
+    let camera = three.PerspectiveCamera.new(60.0, width / height, 0.1, 100.0)
+    camera.position.set(0.0, 0.0, 6.0)
+    camera.lookAt(0.0, 0.0, 0.0)
+    let scene = three.Scene.new()
+    let inst = instMesh(0.2, 0.8, false)
+    let directInstProj = instMesh(0.2, 0.8, true)
+    let directInstAffine = instMesh(0.2, 0.8, false)
+    let srcProj = instMesh(0.2, 0.8, true)
+    let srcAffine = instMesh(0.2, 0.8, false)
+    let batch = batchMesh(0.2, -0.8, false)
+    let directBatchProj = batchMesh(0.2, -0.8, true)
+    directInstProj.visible = false
+    directInstAffine.visible = false
+    batch.visible = false
+    directBatchProj.visible = false
+    scene.add(inst)
+    scene.add(directInstProj)
+    scene.add(directInstAffine)
+    scene.add(batch)
+    scene.add(directBatchProj)
+    App { renderer, scene, camera, inst, directInstProj, directInstAffine, srcProj, srcAffine, batch, directBatchProj }
+}
+
+// 1: affine instanced drawn. 2: copied projective source, drawn. 3: direct projective reference.
+// 4: copied affine source onto the projective target, drawn. 5: direct affine reference.
+// 6: affine batched drawn. 7: one matrix set projective, drawn. 8: direct projective batch reference.
+// 9 and 10: setInstanceCount while projective, drawn (resize up, then down).
+pub fn animate(mut app: App, time: f64) {
+    let step = time.to_u32()
+    if step == 2 { let _ = three.Object3D.copyFrom(app.inst, app.srcProj) }
+    else if step == 3 { app.inst.visible = false; app.directInstProj.visible = true }
+    else if step == 4 {
+        app.directInstProj.visible = false
+        app.inst.visible = true
+        let _ = three.Object3D.copyFrom(app.inst, app.srcAffine)
+    } else if step == 5 {
+        app.inst.visible = false
+        app.directInstAffine.visible = true
+    } else if step == 6 {
+        app.directInstAffine.visible = false
+        app.batch.visible = true
+    } else if step == 7 {
+        setInstance(app.batch, 1u32, 0.9, -0.8, true)
+    } else if step == 8 {
+        app.batch.visible = false
+        app.directBatchProj.visible = true
+    } else if step == 9 {
+        app.directBatchProj.visible = false
+        app.batch.visible = true
+        let _ = app.batch.setInstanceCount(6u32)
+    } else if step == 10 {
+        let _ = app.batch.setInstanceCount(2u32)
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) { app.renderer.setSize(width, height) }

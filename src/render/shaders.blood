@@ -63,6 +63,8 @@ priv const V_OUTPUT: u64 = 54
 priv const V_LOG_DEPTH: u64 = 1 << 63
 // A BatchedMesh draws with the instanced vertex layout, but is not an InstancedMesh of r188.
 priv const V_BATCHED: u64 = 1 << 62
+// An instance with a projective matrix (last row not 0 0 0 1): four columns of 16 bytes, not three rows of 16.
+priv const V_PROJECTIVE: u64 = 1 << 53
 // The place of the render target formats in the list, plus one.
 priv fn outputPlace(key: u64) -> u64 { (key & ~(V_LOG_DEPTH | V_BATCHED)) >> V_OUTPUT }
 // r188 NodeMaterial.setupDepth for a material without depthNode.
@@ -195,6 +197,7 @@ priv fn shaderFor(n: ShaderNodes, key: u64, planes: Vec<tsl.Node>, single: bool,
         stride = 6
     }
     if key & (V_INSTANCED | V_BATCHED) != 0 { rows |= tsl.SINGLE | tsl.INSTANCED } else if counted { rows |= tsl.SINGLE }
+    if key & V_PROJECTIVE != 0 { rows |= tsl.PROJECTIVE }
     if key & V_SKINNED != 0 { rows |= tsl.SKINNED }
     if key & V_MORPHED != 0 { rows |= tsl.MORPHED }
     let clipped = key & V_CLIPPED != 0
@@ -419,9 +422,12 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         }
     }
     if key & (V_INSTANCED | V_BATCHED) != 0 {
-        buffers.push(gpu.VertexBufferLayout { arrayStride: 64, instanced: true })
+        // Three vec4 rows of the instance matrix (48 bytes): the last row of an affine matrix is 0 0 0 1. A
+        // projective matrix keeps the old 64-byte layout of four columns.
+        let projective = key & V_PROJECTIVE != 0
+        buffers.push(gpu.VertexBufferLayout { arrayStride: if projective { 64 } else { 48 }, instanced: true })
         if key & V_COLOR != 0 { buffers.push(gpu.VertexBufferLayout { arrayStride: 12, instanced: true }) }
-        for i: u32 in 0..4 { attributes.push(gpu.VertexAttribute { buffer: 2, shaderLocation: location+i, offset: i*16, format: "float32x4" }) }
+        for i: u32 in 0..(if projective { 4u32 } else { 3u32 }) { attributes.push(gpu.VertexAttribute { buffer: 2, shaderLocation: location+i, offset: i*16, format: "float32x4" }) }
     }
     for e in extras.clone() { buffers.push(gpu.VertexBufferLayout { arrayStride: (if e.storageStride != 0 { e.storageStride } else { e.size })*4, instanced: e.instanced }) }
     if skinned {

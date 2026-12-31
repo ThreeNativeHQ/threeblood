@@ -75,6 +75,42 @@ priv fn readHelper(mut t: Trace, probes: three.Object3D, helper: three.Object3D)
     for i: u64 in 0..values.len() { number(mut t, three.TypedArray.get(values, i.to_f64())) }
 }
 
+// A helper whose grid grows must replace the rows buffer of its old count. A canary allocated after the helper
+// must survive packing the larger matrix list.
+@export("helper_grow")
+pub fn helperGrow() -> u32 {
+    let g = three.LightProbeGrid.new(1.0, 0.5, 0.25, 1.0, 1.0, 1.0)
+    g.position.set(0.0, 0.0, 0.0)
+    g.updateBoundingBox()
+    let h = three.LightProbeGridHelper.new(g, 0.2)
+    let canaryWords: u64 = 131072
+    let canary = std.web.cells<u64>(canaryWords)
+    let i: u64 = 0
+    while i < canaryWords {
+        std.web.store<u64>(canary+i*8, 0x5a5a5a5a5a5a5a5au64)
+        i += 1u64
+    }
+    g.resolution.x = 32.0
+    g.resolution.y = 16.0
+    g.resolution.z = 16.0
+    g.updateBoundingBox()
+    h.update()
+    let count = h.count()
+    let at = h.writeMatrices(0u32, count)
+    let intact = true
+    i = 0
+    while i < canaryWords {
+        if std.web.load<u64>(canary+i*8) != 0x5a5a5a5a5a5a5a5au64 {
+            intact = false
+            break
+        }
+        i += 1u64
+    }
+    h.dispose()
+    g.dispose()
+    if at != 0 && intact && count == 8192u32 { 1u32 } else { 0u32 }
+}
+
 @export("helper")
 pub fn helper(mut out: [f64]) -> u64 {
     let t = Trace {}

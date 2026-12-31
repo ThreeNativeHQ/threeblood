@@ -20,7 +20,7 @@ try {
       const queue = GPUQueue.prototype
       const write = queue.writeBuffer
       queue.writeBuffer = function (buffer, offset, data, source = 0, count = data.byteLength - source) {
-        if (count === 256) {
+        if (count === 192) {
           const start = (data.byteOffset ?? 0) + source
           window.uploads.push(Array.from(new Float32Array(data.buffer.slice(start, start + count))))
         }
@@ -37,8 +37,8 @@ try {
     }
     const matches = (got, side) => {
       for (let i = 0; i < 4; i++) {
-        const want = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, Math.fround(side + i * 0.8), 0, 0, 1]
-        for (let j = 0; j < 16; j++) if (Math.abs(got[i * 16 + j] - want[j]) > 1e-5) return false
+        const want = [1, 0, 0, Math.fround(side + i * 0.8), 0, 1, 0, 0, 0, 0, 1, 0]
+        for (let j = 0; j < 12; j++) if (Math.abs(got[i * 12 + j] - want[j]) > 1e-5) return false
       }
       return true
     }

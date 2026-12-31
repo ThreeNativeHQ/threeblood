@@ -618,11 +618,13 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(part+32) != 0 { variant |= V_COLOR }
+        if (get64(part+INSTANCE_ROWS) & PROJECTIVE) != 0 { variant |= V_PROJECTIVE }
     } else if batched {
         // A batch draws through the instanced path, and its cases never share the pool.
         if geomPooled { c.leavePool(g); geomPooled = false }
         variant |= V_BATCHED
         if get64(part+BW_COLORS) != 0 { variant |= V_COLOR }
+        if get64(part+BW_PROJECTIVE) != 0 { variant |= V_PROJECTIVE }
     } else if counted {
         // A counted object draws its own geometry once for each instance.
         if geomPooled { c.leavePool(g); geomPooled = false }
@@ -710,10 +712,12 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     if state & INSTANCED != 0 {
         variant |= V_INSTANCED
         if get64(part+32) != 0 { variant |= V_COLOR }
+        if (get64(part+INSTANCE_ROWS) & PROJECTIVE) != 0 { variant |= V_PROJECTIVE }
     } else if batched {
         if geomPooled { c.leavePool(g); geomPooled = false }
         variant |= V_BATCHED
         if get64(part+BW_COLORS) != 0 { variant |= V_COLOR }
+        if get64(part+BW_PROJECTIVE) != 0 { variant |= V_PROJECTIVE }
     } else if geomPooled {
         c.leavePool(g)
         geomPooled = false
@@ -1213,7 +1217,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
         variant |= (clip.union[pass].to_u64() << V_UNION) | (clip.inter[pass].to_u64() << V_INTERSECTION)
     }
     // A shadow map needs no color, and only a mesh that receives shadows reads them.
-    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_BATCHED | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
+    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_BATCHED | V_PROJECTIVE | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
     if key >> V_LIGHT_MAPS & 7 != 0 && !c.lit(f.runs[run].look, variant) { key &= ~(7u64 << V_LIGHT_MAPS) }
