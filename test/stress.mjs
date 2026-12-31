@@ -122,9 +122,11 @@ try {
       const stats = window.__stressStats
       await window.tick(0)
       if (document.querySelector('p').textContent) throw Error(document.querySelector('p').textContent)
+      // The first moving frames make their lists and shadow shapes. After them 4,800 frames took no memory (1.4.0 to 1.5.3).
+      for (let i = 1; i <= 10; i++) await window.tick(i * 16)
       const memory = window.wasm.memory.buffer
       const before = stats.calls
-      for (let i = 1; i <= 600; i++) await window.tick(i * 16)
+      for (let i = 11; i <= 610; i++) await window.tick(i * 16)
       return {
         calls: stats.calls - before,
         imports: stats.imports,
