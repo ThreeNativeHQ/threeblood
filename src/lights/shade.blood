@@ -174,15 +174,17 @@ priv fn oneMinusUint(i: tsl.Node) -> tsl.Node { number(1).sub(i) }
 priv fn cascadeRecord(first: tsl.Node, range: tsl.Node) -> tsl.Node {
     let depth = tsl.positionView.z().add(range.x()).div(range.x().sub(range.y())).toVar()
     let found = number(0xffffffff).toVar()
-    // Fetch four split ranges independently. At a shared boundary the later cascade wins.
-    tsl.If(range.z().equal(4f64)) { =>
-        for i: u32 in 0..4 {
-            let at = first.add(number(i*SHADOW_ROWS)).toVar()
-            let part = lightRow(at, 6).toVar()
-            found.assign(depth.greaterThanEqual(part.x()).and(depth.lessThanEqual(part.y())).select(at, found))
-        }
-    }.Else { =>
-        tsl.Loop(upTo(number(0), tsl.uint(range.z()))) { i =>
+    // Fetch four split ranges independently. At a shared boundary the later cascade wins. A light with fewer
+    // cascades reads its rows the same way: a loop costs more than the selects.
+    let count = range.z().toVar()
+    for i: u32 in 0..4 {
+        let at = first.add(number(i*SHADOW_ROWS)).toVar()
+        let part = lightRow(at, 6).toVar()
+        let hit = depth.greaterThanEqual(part.x()).and(depth.lessThanEqual(part.y())).and(count.greaterThan(i.to_f64()))
+        found.assign(hit.select(at, found))
+    }
+    tsl.If(count.greaterThan(4f64)) { =>
+        tsl.Loop(upTo(number(4), tsl.uint(count))) { i =>
             let at = first.add(i.mul(number(SHADOW_ROWS))).toVar()
             let part = lightRow(at, 6).toVar()
             tsl.If(depth.greaterThanEqual(part.x()).and(depth.lessThanEqual(part.y()))) { => found.assign(at) }

@@ -113,8 +113,12 @@ priv const I_MIRRORED: u32 = 1024
     ordered: bool = false
     // True when the depth does not decide the picture, because a material has another depth, stencil or blend state.
     layered: bool = false
+    // True when every opaque item of the camera layers has a look that hides what is behind it, so the sky can come last.
+    hides: bool = true
     rules: Rules = Rules {}
     backdrop: Option<Object3D> = .None
+    // True when the depth buffer hides the background behind opaque meshes: the backdrop is drawn after them.
+    backdropLate: bool = false
     // The camera of the picture pass, for the per-instance sort and culling of a BatchedMesh.
     camera: Object3D = Object3D {}
     cameraWorld: Matrix4 = Matrix4 { elements: [0.0; 16] }
@@ -163,6 +167,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     }
     f.ordered = false
     f.layered = false
+    f.hides = true
     f.tested = 0
     f.camera = camera
     f.cameraWorld = camera.matrixWorld().get()
@@ -209,7 +214,10 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
             if state & GROUP != 0 && shown { inner.order = std.web.load<f64>(page+RENDER_ORDER+i*8) }
             if state & CLIPPING != 0 && shown { inner.clip = f.clip(node, scope.clip) }
             if state & LEVELS != 0 && shown && node.autoUpdate() { node.update(camera) }
-            if shown && state & (AMBIENT | DIRECTIONAL) != 0 { f.lights.nodes.push(node) }
+            if shown && state & (AMBIENT | DIRECTIONAL) != 0 {
+                f.lights.nodes.push(node)
+                if state & DIRECTIONAL != 0 && node.castShadow() && get64(node.shadow().place()+144) != 0 { f.lights.cascadeCasts = true }
+            }
             f.scopes.push(scope)
             scope = inner
         }
@@ -234,7 +242,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         }
         at += 1
     }
-    if retain && !f.ordered && !f.layered && !f.hooked && !f.asks && get64(s+DRAW_VERSION) == version {
+    if retain && !f.ordered && !f.layered && !f.hooked && !f.asks && f.hides && get64(s+DRAW_VERSION) == version {
         f.retainedScene = scene
         f.retainedVersion = version
         f.retainedCasts = f.lights.casts
@@ -243,7 +251,9 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
         let count = f.items.len()
         let index = indexOf(mesh)
         let i = (index & 1023).to_u64()
+        let hides = f.hides
         f.mesh(mut c, mesh.page, i, index, get32(mesh.page+STATE+i*4), Scope { end, order: 0.0 }, .None)
+        f.hides = hides
         if f.items.len() > count { f.items[count].flags = I_BACKDROP | I_USED }
     }
 }
@@ -318,7 +328,10 @@ fn Frame.flushGroupShades(mut f: Frame) {
 // renderer.compile(scene, camera, targetScene) uses the lights of the target scene too.
 fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     let layers = camera.layers().get()
-    scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 && hasState(node, AMBIENT | DIRECTIONAL) && !f.lights.nodes.contains(node) { f.lights.nodes.push(node) } }
+    scene.traverseVisible { node => if layers.mask & node.layers().get().mask != 0 && hasState(node, AMBIENT | DIRECTIONAL) && !f.lights.nodes.contains(node) {
+        f.lights.nodes.push(node)
+        if hasState(node, DIRECTIONAL) && node.castShadow() && get64(node.shadow().place()+144) != 0 { f.lights.cascadeCasts = true }
+    } }
 }
 @overflow(wrap) fn Frame.mesh(mut f: Frame, mut c: GpuCache, page: u64, i: u64, index: u32, state: u32, scope: Scope, override: Option<Material>) {
     let previousState = f.previousState
@@ -374,6 +387,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
     if drawn && layers & f.lights.layers != 0 {
         if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
         if memo.look != 0 && !transparent && !f.layered && c.looks[memo.look.to_u64()].layers() { f.layered = true }
+        if memo.look != 0 && !transparent && !c.looks[memo.look.to_u64()].hides() { f.hides = false }
         if state & HOOKED != 0 && paints(nodeAt(index)) { f.hooked = true }
         if state & OCCLUSION != 0 { f.tested += 1 }
     }
@@ -426,6 +440,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         if drawn && layers & f.lights.layers != 0 {
             if renderOrder != 0.0 || scope.order != 0.0 { f.ordered = true }
             if memo.look != 0 && !transparent && !f.layered && c.looks[memo.look.to_u64()].layers() { f.layered = true }
+            if memo.look != 0 && !transparent && !c.looks[memo.look.to_u64()].hides() { f.hides = false }
             if state & HOOKED != 0 && paints(nodeAt(index)) { f.hooked = true }
             if state & OCCLUSION != 0 { f.tested += 1 }
         }
@@ -778,6 +793,40 @@ priv fn instanceSphere(node: Object3D) -> [f64; 4] {
 }
 
 // ---------- order ----------
+// The depth hull of the frame's receivers along the view axis, the depth the shader gives a cascade. A cascade whose
+// band lies outside it is not drawn. Skinned meshes use the sphere of their posed bones, as their shadows do.
+fn Frame.receiverReach(f: Frame, mut c: GpuCache, view: Matrix4) -> [f64; 2] {
+    let lo = std.f64.INFINITY
+    let hi = -std.f64.INFINITY
+    let v = view.elements
+    for k: u64 in 0..f.items.len() {
+        let item = f.items[k]
+        if item.flags & I_BACKDROP != 0 { continue }
+        // A mesh without frustum culling gives no sphere: vertices moved by the card or instances beyond the bounding
+        // sphere that r188 culls by can put it anywhere. An instanced or batched mesh that keeps frustum culling uses
+        // r188's own culling sphere (the node's bounding sphere, made at the first draw), with the same limit as r188.
+        if item.flags & I_SKINNED == 0 && item.flags & I_CULLED == 0 { return [0.0, std.f64.INFINITY] }
+        let b = [item.x, item.y, item.z, item.r]
+        let d = -(v[2]*b[0]+v[6]*b[1]+v[10]*b[2]+v[14])
+        lo = std.f64.minimum(lo, d-b[3])
+        hi = std.f64.maximum(hi, d+b[3])
+        if item.flags & I_SKINNED != 0 {
+            if item.group != NO_GROUP || item.flags & (I_CULLED | I_HOOKS) != 0 { return [0.0, std.f64.INFINITY] }
+            let posed = f.poseSphere(item, c.geometries[item.geometry.to_u64()].skinExtent)
+            if !(posed[3] > 0.0) { return [0.0, std.f64.INFINITY] }
+            let i = item.index.to_u64()
+            while c.shadows.casters.len() <= i { c.shadows.casters.push(Caster {}) }
+            c.shadows.casters[i].pose = posed
+            c.shadows.casters[i].poseFrame = f.call.to_u64()
+            let p = -(v[2]*posed[0]+v[6]*posed[1]+v[10]*posed[2]+v[14])
+            lo = std.f64.minimum(lo, p-posed[3])
+            hi = std.f64.maximum(hi, p+posed[3])
+        }
+        if item.flags & I_SPRITE != 0 { return [0.0, std.f64.INFINITY] }
+    }
+    if !(lo <= hi) { return [0.0, std.f64.INFINITY] }
+    [lo, hi]
+}
 // True when the sphere at x reaches the receiver band of a cascade: swept along the light for t >= 0 it meets the
 // band widened by the sphere and the band margin (normal bias, filter radius, near plane).
 priv fn sliceReaches(slice: Slice, x: f64, y: f64, z: f64, r: f64) -> bool {
@@ -880,6 +929,11 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
     if !first && f.runs[last-1].batch == d.batch && f.runs[last-1].range == range && c.batches[d.batch.to_u64()].key.node == 0 { f.runs[last-1].count += 1; f.order.push(d.row) }
     else { f.pushRun(c, d.batch, d.row, range, look) }
 }
+// True when every opaque item of the view hides the background behind it with the depth test: an opaque material
+// that does not write depth, or one whose depth is masked, would lose its picture under a background drawn after it.
+// True when no opaque item of the camera layers has a look that leaves the depth at 1 (depth test or write off,
+// stencil, blend or another depth function, no color). The collect pass records it as it reads the looks.
+fn Frame.opaqueHides(f: Frame) -> bool { f.rules.parts & 1 != 0 && f.hides }
 // Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
 // and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
 // With a render callback, the picture pass goes to `late` in the full order of r188, because a callback can change the
@@ -894,14 +948,14 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
     let table = get64(nodeStore()+TABLE)
     let first = f.runs.len()
     let exact = if shadow { casters == I_HOOKS } else { f.hooked }
-    if !shadow && f.items.len() != 0 && f.rules.parts & 1 != 0 {
+    let backdrop = if !shadow && f.items.len() != 0 && f.rules.parts & 1 != 0 { f.items.len()-1 } else { 0u64 }
+    let hasBackdrop = !shadow && f.items.len() != 0 && f.rules.parts & 1 != 0 && f.items[backdrop].flags & I_BACKDROP != 0
+    let late = hasBackdrop && f.backdropLate && !exact
+    if hasBackdrop && !late {
         // r188 puts the background before all sorted meshes.
-        let k = f.items.len()-1
-        let item = f.items[k]
-        if item.flags & I_BACKDROP != 0 {
-            if exact { f.late.push(Late { item: k.to_u32(), material: f.itemMaterial(item) }) }
-            else { f.addRun(c, Draw { batch: item.batch, row: f.itemRow(item), tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0, item: k.to_u32() }, c.range(item.batch), true) }
-        }
+        let item = f.items[backdrop]
+        if exact { f.late.push(Late { item: backdrop.to_u32(), material: f.itemMaterial(item) }) }
+        else { f.addRun(c, Draw { batch: item.batch, row: f.itemRow(item), tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0, item: backdrop.to_u32() }, c.range(item.batch), true) }
     }
     for part: u32 in 0..2 {
         if shadow && !exact && part == 1 { break }
@@ -1005,6 +1059,13 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
             }
         }
         f.draws = move list
+        // The background goes after the opaque meshes and before the transparent ones, so the depth test skips
+        // the pixels that opaque geometry covers.
+        if part == 0 && late {
+            let item = f.items[backdrop]
+            if exact { f.late.push(Late { item: backdrop.to_u32(), material: f.itemMaterial(item) }) }
+            else { f.addRun(c, Draw { batch: item.batch, row: f.itemRow(item), tie: 0, groupOrder: 0.0, renderOrder: 0.0, z: 0.0, item: backdrop.to_u32() }, c.range(item.batch), f.runs.len() == first) }
+        }
     }
     f.ends.push(f.runs.len())
 }
@@ -1209,6 +1270,7 @@ fn GpuCache.prepare(mut c: GpuCache, mut f: Frame, from: u64, end: u64, state: u
             if c.pipes[pipe.to_u64()].storages.len() != 0 { call.storages = c.storageGroup(pipe) }
         }
         c.ready(f.runs[i].batch)
+        if state & V_DEPTH != 0 { c.shadowLods(b.geometry.slot.to_u64()) }
         let geom = c.geometries[b.geometry.slot.to_u64()].geometry
         if geom.storageIndirect() is .Some(attr) { let _ = c.storageBuffer(attr.gpuKey(), 0) }
         call.instances = if b.key.variant & (V_INSTANCED | V_BATCHED) != 0 { c.instances(nodeAt(b.key.node-1), geom.storageIndirect() is .Some(_)) } else { 0 }
@@ -1275,7 +1337,7 @@ fn GpuCache.drawPass(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
     }
 }
 // The runs of one camera, in a pass that is open. Returns the first run that has no more query.
-fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, colors: bool, tested: u32, queries: u64) -> u64 {
+fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.Buffer, colors: bool, tested: u32, queries: u64, lodError: f64 = 0.0) -> u64 {
     let pipeline: u32 = 0xffffffff
     let view: u32 = 0
     let material: u32 = 0
@@ -1327,6 +1389,18 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         let wire = colors && b.key.variant & V_WIRE != 0
         let indices = if wire { b.wires } else { b.indices }
         let times = if wire { 2u32 } else { 1u32 }
+        // A shadow map draws the simplified index list of its cascade when one stays within half a texel.
+        let first = run.range[0]
+        let count = run.range[1]
+        if !wire && !instanced && !call.counted {
+            let lod = c.shadowLodAt(f, run, b, lodError)
+            if lod != 0xffffffff {
+                let level = c.geometries[b.geometry.slot.to_u64()].lods[lod.to_u64()]
+                indices = level.buffer
+                first = 0
+                count = level.count
+            }
+        }
         if indices.id != list { list = indices.id; gpu.setIndexBuffer(indices) }
         let geom = c.geometries[b.geometry.slot.to_u64()].geometry
         let indirect = geom.storageIndirect()
@@ -1343,7 +1417,7 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         } else if call.counted {
             let many = c.runCount(b)
             gpu.drawIndexed(run.range[1]*times, many, run.range[0]*times, 0, 0)
-        } else { gpu.drawIndexed(run.range[1]*times, run.count, run.range[0]*times, 0, run.start) }
+        } else { gpu.drawIndexed(count*times, run.count, first*times, 0, run.start) }
         if asks is .Some(_) { gpu.endOcclusionQuery() }
     }
     end

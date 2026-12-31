@@ -97,6 +97,9 @@ fn Retained.free(mut r: Retained) {
     indices: gpu.Buffer = gpu.Buffer {}
     // The edges of the triangles, for a material with wireframe.
     wires: gpu.Buffer = gpu.Buffer {}
+    // Simplified index lists for shadow maps, and the largest deviation of each in geometry units.
+    lods: Vec<ShadowLod> = []
+    lodTried: bool = false
     count: u32 = 0
     // The part of the indices that the draw range of the geometry leaves, and the range change that it has.
     from: u32 = 0
@@ -243,6 +246,14 @@ struct GpuCache {
     waiting: Vec<Release> = []
     // Copies that a render callback replaced. The draws before it still use them.
     retired: Vec<GeometryGpu> = []
+    // Lists of a geometry that changed: freed after the render call.
+    retiredLods: Vec<gpu.Buffer> = []
+    // The frame of the last shadow list build: one geometry a frame, and the geometries that wait for one.
+    lodFrame: u32 = 0
+    lodWaiting: Vec<u32> = []
+    // The square of the largest scale of the bone rows, read when a skinned shadow asks, and the call it was read for.
+    skinnedScale: f64 = 0.0
+    skinnedCall: u32 = 0
     calls: u32 = 0
     // Passes and render calls of this frame.
     frame: u32 = 1
@@ -575,6 +586,11 @@ fn GpuCache.refreshAt(mut c: GpuCache, at: u64, mut done: Vec<BufferAttribute>) 
         c.geometries[at].versions[k] = now[0]
         // A shadow map has no normals.
         if k != 1 { c.edits += 1; c.geometries[at].edit = c.edits }
+        // The shadow lists are of the old vertices or indices. A mesh that changes often changes each frame.
+        if k == 0 || k == 2 {
+            c.geometries[at].lodTried = true
+            for lod in std.mem.take(mut c.geometries[at].lods) { if lod.buffer.id != 0 { c.retiredLods.push(lod.buffer) } }
+        }
         done.push(attribute)
         let step = if k == 2 { 1.0 } else { now[2].to_f64() }
         let ranges = attribute.updateRanges()
@@ -605,10 +621,14 @@ fn GpuCache.renew(mut c: GpuCache, at: u64) {
     c.epoch += 1
 }
 fn GpuCache.dropRetired(mut c: GpuCache) {
-    if c.retired.len() == 0 { return }
-    let old = std.mem.take(mut c.retired)
-    for i: u64 in 0..old.len() { for e in old[i].extras { e.buffer.destroy() }; dropMorphs(old[i].targets, old[i].morphs); c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
-    c.forgetBatches()
+    if c.retired.len() != 0 {
+        let old = std.mem.take(mut c.retired)
+        for i: u64 in 0..old.len() { for e in old[i].extras { e.buffer.destroy() }; for lod in old[i].lods { if lod.buffer.id != 0 { lod.buffer.destroy() } }; dropMorphs(old[i].targets, old[i].morphs); c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
+        c.forgetBatches()
+    }
+    if c.retiredLods.len() != 0 {
+        for buffer in std.mem.take(mut c.retiredLods) { if buffer.id != 0 { buffer.destroy() } }
+    }
 }
 priv fn dropMorphs(targets: gpu.Buffer, morphs: MorphGpu) {
     if morphs.group.id != 0 { morphs.group.destroy() }
@@ -786,6 +806,7 @@ fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
     c.held -= 1
     let old = std.mem.take(mut c.geometries[at])
     for e in old.extras { e.buffer.destroy() }
+    for lod in old.lods { if lod.buffer.id != 0 { lod.buffer.destroy() } }
     dropMorphs(old.targets, old.morphs)
     c.scrap([old.vertices, old.skins, old.indices, old.wires], old.pooled, [old.vertexAt, old.words])
     c.forgetBatches()

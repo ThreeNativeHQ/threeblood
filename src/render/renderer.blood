@@ -552,14 +552,20 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         call = c.calls
         f.call = call
         c.refresh()
+        c.buildWaiting()
         let logical = canvasLogical(r.canvas)
         f.viewport = [logical[0], logical[1]]
         f.backdrop = back
+        // Without a depth buffer in the target the depth test of the sky passes everywhere, so the sky stays first.
+        f.backdropLate = !reversed && r.autoClear && r.autoClearDepth && r.clear.depth == 1.0 && r.part == 0 && !f.rules.flat
         f.collect(mut c, scene, camera, draw && r.lighting.enabled && lights == scene && callbacks == 0)
+        if f.backdropLate && f.backdrop is .Some(_) && !f.opaqueHides() { f.backdropLate = false }
         if lights != scene { f.lightsOf(lights, camera) }
         // r188 draws a lit material black when lighting is off.
         if !r.lighting.enabled { f.lights.nodes.clear() }
         f.lights.dynamic = r.lighting.dynamic
+        // The receiver hull only matters for a cascade shadow of a visible directional light.
+        if f.lights.cascadeCasts && r.lighting.enabled && shadows && !f.hooked && f.meshlets is .None { f.lights.reach = f.receiverReach(mut c, view) }
         let sky = c.takeSky(scene)
         f.lights.plan(mut c, camera, projection, view, shadows, sky)
         // r188 compiles without the shadow maps.

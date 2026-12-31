@@ -13,7 +13,8 @@ const NESTED = 61
 const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large point', 64: 'pcf sides', 65: 'vsm sides', 66: 'edited geometry', 67: 'pcf frozen maps', 68: 'vsm frozen maps', 69: 'shadow camera layers', 70: 'cascade layers', 71: 'sun frozen maps', 72: 'cascades frozen',
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
   79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
-  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic', 97: 'transmitted point', 98: 'transmitted spot', 99: 'transmitted sun', 100: 'low sun, caster behind the view' }
+  87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic', 97: 'transmitted point', 98: 'transmitted spot', 99: 'transmitted sun', 100: 'low sun, caster behind the view',
+  101: 'shadow list of changed geometry', 102: 'shadow list of a cut-out', 103: 'shadow list of a position node', 104: 'background and no depth write', 105: 'shadow list of a skinned mesh', 106: 'shadow list of a skinned mesh at 100', 107: 'shadow list of a dynamic attribute', 108: 'shadow lists one mesh a frame', 109: 'shadow lists over the triangle limit', 110: 'cascades without a receiver', 111: 'render target without depth', 112: 'receiver moved by a position node' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -57,12 +58,13 @@ export async function pictures(page, root) {
   const only = process.env.KIND?.split(',').map(Number)
   const kinds = [...LIGHTS.keys(), ...TYPES.flatMap((_, t) => SHADOWS.map((_, i) => 20 + t * 10 + i)), ...Object.keys(MORE).map(Number)].filter(kind => !only || only.includes(kind))
   const failures = []
+  const lists = new Map()
   for (const kind of kinds) {
     const name = MORE[kind] ?? (kind < 20 ? LIGHTS[kind] : `${TYPES[Math.floor(kind / 10) - 2]} ${SHADOWS[kind % 10]}`)
-    const { shares, draws, live, errors, images, largest, logs } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
+    const { shares, draws, passes, indices, times, live, errors, images, largest, logs } = await page.evaluate(([kind, frames, keep]) => window.run(kind, frames, keep), [kind, FRAMES, !!process.env.CAPTURE])
     // Within 2 levels for the lights, and within 8 levels for the shadows.
     // Case 72 differs by few pixels when the frozen map misses a caster.
-    const limit = kind === 72 ? 0.9999 : kind < 20 || kind >= 60 ? 0.999 : 0.99
+    const limit = kind === 72 ? 0.9999 : kind >= 101 ? 0.98 : kind < 20 || kind >= 60 ? 0.999 : 0.99
     const worst = Math.min(...shares)
     console.log(`${String(kind).padStart(2)} ${name.padEnd(24)} ${(worst * 100).toFixed(3)}%  shadow draws ${draws.join(' ')}`)
     if (images) {
@@ -78,7 +80,26 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90, 107, 108, 111].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    // A cut-out, a position node and a dynamic attribute keep the full list; a changed mesh drops its list; a
+    // skinned mesh at 1/100 and its skeleton at 100 picks the same list as at scale 1.
+    if (process.env.LOG) console.log(`   indices ${kind} ${JSON.stringify(indices)} passes ${passes.join(' ')}`)
+    if (process.env.TIME) console.log(`   step ms ${kind} ${times.map(t => t.toFixed(2)).join(' ')}`)
+    if (kind === 101 && Math.max(...indices[2]) !== 8928) failures.push(`${name}: the changed mesh draws ${indices[2]}`)
+    if (kind === 102 && Math.max(...indices[0]) !== 8928) failures.push(`${name}: the cut-out draws ${indices[0]}`)
+    if (kind === 103 && Math.max(...indices[0]) !== 8928) failures.push(`${name}: the position node draws ${indices[0]}`)
+    if (kind === 107 && Math.max(...indices[0]) !== 8928) failures.push(`${name}: the dynamic attribute draws ${indices[0]}`)
+    if (kind === 108) {
+      const totals = indices.slice(0, 4).map(list => list.reduce((a, b) => a + b, 0))
+      if (!(totals[0] > totals[1] && totals[1] > totals[2] && totals[2] === totals[3])) failures.push(`${name}: shadow lists built with ${totals} indices`)
+    }
+    if (kind === 109 && Math.max(...indices[0]) !== 301056) failures.push(`${name}: a mesh over the triangle limit draws ${Math.max(...indices[0])} indices`)
+    // The camera far plane is 60 m and the scene stays inside the first two cascades: the other two draw no pass.
+    if (kind === 110 && passes[0] !== 4) failures.push(`${name}: the far cascades without a receiver draw ${passes[0]} passes`)
+    // The ground moved 30 m away is in the third cascade: its shadow is there.
+    if (kind === 112 && shares[0] < 0.999) failures.push(`${name}: the moved receiver lost its shadow (${(shares[0] * 100).toFixed(3)}% equal)`)
+    if (kind === 105 || kind === 106) lists.set(kind, indices[0].join())
+    if (kind === 106 && lists.get(105) !== lists.get(106)) failures.push(`${name}: the skinned mesh at scale 1 draws ${lists.get(105)}, at 100 ${lists.get(106)}`)
     // The callbacks of the shadow maps, with their arguments, in the order of r188. A frame has some without a frozen map.
     logs.forEach(([ours, theirs], i) => { if (ours !== theirs) failures.push(`${name}: calls of frame ${i}:\n  ${ours}\n  r188 ${theirs}`) })
     if (kind >= 87 && kind < 91 && !logs[0][1]) failures.push(`${name}: r188 has no calls`)
@@ -128,12 +149,12 @@ async function setup(freezes) {
     if (this.format === 'depth32float') shadowViews.add(result)
     return result
   }
-  let drawn = 0
+  let drawn = 0, frameIndices = [], framePasses = 0
   const depth = new WeakSet(), begin = GPUCommandEncoder.prototype.beginRenderPass
-  GPUCommandEncoder.prototype.beginRenderPass = function (d) { const pass = begin.call(this, d); if (shadowViews.has(d.depthStencilAttachment?.view)) depth.add(pass); return pass }
+  GPUCommandEncoder.prototype.beginRenderPass = function (d) { const pass = begin.call(this, d); if (shadowViews.has(d.depthStencilAttachment?.view)) { depth.add(pass); framePasses++ } return pass }
   for (const name of ['draw', 'drawIndexed']) {
     const draw = GPURenderPassEncoder.prototype[name]
-    GPURenderPassEncoder.prototype[name] = function (...args) { if (depth.has(this)) drawn += args[1] ?? 1; return draw.apply(this, args) }
+    GPURenderPassEncoder.prototype[name] = function (...args) { if (depth.has(this)) { drawn += args[1] ?? 1; if (name === 'drawIndexed') frameIndices.push(args[0]) } return draw.apply(this, args) }
   }
   const read = (canvas, images) => {
     const copy = document.createElement('canvas')
@@ -145,23 +166,27 @@ async function setup(freezes) {
     return context.getImageData(0, 0, canvas.width, canvas.height).data
   }
 
-  function ball(radius) {
-    const positions = [], normals = [], index = []
-    for (let j = 0; j < 17; j++) for (let i = 0; i < 25; i++) {
-      const a = i / 24 * 2 * Math.PI, b = j / 16 * Math.PI
+  function ball(radius, cols = 24, rows = 16) {
+    const positions = [], normals = [], uvs = [], index = [], stride = cols + 1
+    for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
+      const a = i / cols * 2 * Math.PI, b = j / rows * Math.PI
       for (const v of [-Math.cos(a) * Math.sin(b), Math.cos(b), Math.sin(a) * Math.sin(b)]) { positions.push(v * radius); normals.push(v) }
-      if (i < 24 && j < 16) {
-        const k = j * 25 + i
-        if (j !== 0) index.push(k + 1, k, k + 26)
-        if (j !== 15) index.push(k, k + 25, k + 26)
+      uvs.push(i / cols, j / rows)
+      if (i < cols && j < rows) {
+        const k = j * stride + i
+        if (j !== 0) index.push(k + 1, k, k + stride + 1)
+        if (j !== rows - 1) index.push(k, k + stride, k + stride + 1)
       }
     }
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
     g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
     g.setIndex(index)
     return g
   }
+  // A dense ball: 8928 indices, enough triangles for the simplifier to find collapses under its error cap.
+  const dense = radius => ball(radius, 48, 32)
   const at = (light, x, y, z) => { light.position.set(x, y, z); return light }
   const cast = (light, size) => { light.castShadow = true; light.shadow.mapSize.set(size, size); light.shadow.bias = -0.002; return light }
   const box = (light, size) => { Object.assign(light.shadow.camera, { left: -size, right: size, top: size, bottom: -size, near: 1, far: 30 }); return light }
@@ -322,6 +347,201 @@ async function setup(freezes) {
     }
   }
 
+  // Kinds 101 to 107: the shadow LOD cases, with a coarse shadow map (64 texels over 8 m) that picks a coarse list.
+  function shadowOpen(kind, renderer, canvas, scene, camera) {
+    camera.position.set(2.2, 2.2, 3.6)
+    camera.lookAt(0, 0.9, 0)
+    const put = (geometry, color, roughness, metalness, x, y, z) => {
+      const node = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness, metalness }))
+      node.position.set(x, y, z)
+      node.castShadow = node.receiveShadow = true
+      scene.add(node)
+      return node
+    }
+    const checker = cells => {
+      const bytes = []
+      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+        const on = (Math.floor(x * cells / 16) + Math.floor(y * cells / 16)) % 2 === 1
+        bytes.push(on ? 220 : 60, on ? 180 : 60, on ? 90 : 60, on ? 255 : 0)
+      }
+      const t = new THREE.DataTexture(new Uint8Array(bytes), 16, 16)
+      t.minFilter = t.magFilter = THREE.NearestFilter
+      t.needsUpdate = true
+      return t
+    }
+    const strip = () => {
+      const cols = 20, rows = 40, positions = [], normals = [], joints = [], weights = [], index = []
+      for (let r = 0; r <= rows; r++) for (let c = 0; c <= cols; c++) {
+        const x = c / cols - 0.5, y = r / rows * 2, z = Math.sin(x * 3 + y * 2) * 0.2
+        positions.push(x, y, z)
+        normals.push(0, 0, 1)
+        const w = Math.max(0, Math.min(1, (y - 0.6) / 0.8))
+        joints.push(0, 1, 0, 0)
+        weights.push(1 - w, w, 0, 0)
+      }
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+        const a = r * (cols + 1) + c, b = a + 1, d = a + cols + 1, e = d + 1
+        index.push(a, d, b, b, d, e)
+      }
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+      g.setIndex(index)
+      g.setAttribute('skinIndex', new THREE.Float32BufferAttribute(joints, 4))
+      g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4))
+      return g
+    }
+    const floor = put(new THREE.BoxGeometry(12, 0.2, 12), 0xcccccc, 0.8, 0, 0, -0.1, 0)
+    const light = box(cast(at(new THREE.DirectionalLight(0xffffff, 3), 3, 6, 2.5), 64), 4)
+    if (kind === 110) {
+      camera.position.set(0, 3, -6)
+      camera.lookAt(0, 0.5, 0)
+      put(ball(0.8), 0xddbb66, 0.25, 1, 1.6, 0.8, 0.5)
+      put(ball(0.6), 0x3366cc, 0.4, 0, -1.4, 0.6, -0.6)
+      light.shadow.shadowNode = new CSMShadowNode(light, { cascades: 4, maxFar: 160, mode: 'custom', customSplitsCallback: (n, near, far, target) => target.push(0.1, 0.3, 0.6, 1) })
+    }
+    scene.add(light)
+    scene.add(new THREE.AmbientLight(0xffffff, 0.4))
+    const mover = put(new THREE.BoxGeometry(0.8, 0.8, 0.8), 0x44aa66, 1, 0, 0, 0, 0)
+    if (kind === 101) {
+      mover.geometry = dense(0.9)
+      mover.position.set(0, 1.3, 0)
+    }
+    if (kind === 102) {
+      const node = put(dense(1.2), 0xffffff, 0.8, 0, 0, 1.5, 0.8)
+      node.material.map = checker(4)
+      node.material.alphaTest = 0.5
+      node.material.needsUpdate = true
+    }
+    if (kind === 103) {
+      const node = put(dense(0.8), 0xddbb66, 0.25, 1, 0, 1.6, 0)
+      const p = THREE.TSL.positionLocal
+      node.material.positionNode = p.add(THREE.TSL.vec3(THREE.TSL.sin(p.y.mul(10)).mul(0.35), THREE.TSL.sin(p.x.mul(10)).mul(0.35), THREE.TSL.sin(p.z.mul(10)).mul(0.35)))
+      node.material.needsUpdate = true
+    }
+    if (kind === 104) {
+      const bytes = []
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bytes.push(x * 32, y * 32, 200, 255)
+      const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8)
+      t.needsUpdate = true
+      scene.background = t
+      const a = put(ball(0.6), 0xee5533, 0.6, 0, -0.5, 1.8, 1.2)
+      a.material.depthWrite = false
+      a.material.needsUpdate = true
+      const b = new THREE.Mesh(ball(0.5), new THREE.MeshBasicMaterial({ color: 0x33aaff }))
+      b.material.depthWrite = false
+      b.position.set(0.8, 1.5, 1.0)
+      scene.add(b)
+    }
+    if (kind === 105 || kind === 106) {
+      const geometry = strip()
+      const root = new THREE.Group()
+      const lower = new THREE.Bone(), upper = new THREE.Bone()
+      upper.position.y = 1
+      upper.rotation.z = 0.5
+      root.add(lower, upper)
+      const inv0 = new THREE.Matrix4(), inv1 = new THREE.Matrix4().makeTranslation(0, -1, 0)
+      const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial({ color: 0xcc8844, roughness: 0.6, metalness: 0 }))
+      mesh.castShadow = mesh.receiveShadow = true
+      mesh.bind(new THREE.Skeleton([lower, upper], [inv0, inv1]), new THREE.Matrix4())
+      root.add(mesh)
+      if (kind === 106) { geometry.scale(0.01, 0.01, 0.01); root.scale.setScalar(100) }
+      scene.add(root)
+    }
+    if (kind === 107) {
+      const node = put(dense(0.8), 0xddbb66, 0.25, 1, 0, 1.3, 0)
+      node.geometry.attributes.position.setUsage(THREE.DynamicDrawUsage)
+    }
+    if (kind === 108) {
+      put(dense(0.8), 0xddbb66, 0.25, 1, -1.2, 1.3, 0.6)
+      put(dense(0.8), 0xddbb66, 0.25, 1, 0, 1.3, -0.4)
+      put(dense(0.8), 0xddbb66, 0.25, 1, 1.2, 1.3, 0.6)
+    }
+    if (kind === 111) {
+      // A render target without a depth buffer: r188 draws the background first and the box over it.
+      const bytes = []
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bytes.push(x * 32, y * 32, 200, 255)
+      const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8)
+      t.needsUpdate = true
+      scene.background = t
+      floor.visible = false
+      light.castShadow = false
+      mover.position.set(0, 1.2, 0)
+      mover.scale.set(2.5, 2.5, 2.5)
+      const target = new THREE.RenderTarget(256, 256, { depthBuffer: false })
+      const show = new THREE.Scene()
+      const showCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+      const material = new THREE.MeshBasicMaterial({ map: target.texture })
+      material.depthTest = false
+      material.depthWrite = false
+      const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material)
+      quad.position.z = -0.5
+      quad.frustumCulled = false
+      show.add(quad)
+      let frames = 0
+      return {
+        log: () => scene.log, canvas, renderer,
+        step() {
+          frames++
+          renderer.setRenderTarget(target)
+          renderer.render(scene, camera)
+          renderer.setRenderTarget(null)
+          return renderer.render(show, showCamera)
+        },
+      }
+    }
+    if (kind === 112) {
+      // A ground moved 30 m away by a position node, frustumCulled = false, in the third of four cascades.
+      camera.position.set(0, 3, -6)
+      camera.lookAt(0, 0.5, 0)
+      light.position.set(0, 0.25, -1)
+      light.shadow.camera.near = 0.5
+      light.shadow.camera.far = 500
+      light.shadow.camera.updateProjectionMatrix()
+      light.shadow.shadowNode = new CSMShadowNode(light, { cascades: 4, maxFar: 160, mode: 'custom', customSplitsCallback: (n, near, far, target) => target.push(0.1, 0.3, 0.6, 1) })
+      const caster = put(new THREE.BoxGeometry(2.5, 2.5, 2.5), 0xddbb66, 0.4, 0, 0, 6, 6)
+      caster.receiveShadow = false
+      const ground = new THREE.Mesh(new THREE.BoxGeometry(8, 6, 0.2), new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.8, metalness: 0 }))
+      ground.receiveShadow = true
+      ground.frustumCulled = false
+      ground.material.positionNode = THREE.TSL.positionLocal.add(THREE.TSL.vec3(0, 0, 30))
+      ground.material.needsUpdate = true
+      scene.add(ground)
+    }
+    if (kind === 109) {
+      const cols = 224, rows = 224, positions = [], normals = [], index = []
+      for (let r = 0; r <= rows; r++) for (let c = 0; c <= cols; c++) {
+        const x = c / cols * 2 - 1, y = r / rows * 2
+        positions.push(x, y, Math.sin(x * 3 + y * 2) * 0.3)
+        normals.push(0, 0, 1)
+      }
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+        const a = r * (cols + 1) + c, b = a + 1, d = a + cols + 1, e = d + 1
+        index.push(a, d, b, b, d, e)
+      }
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+      g.setIndex(index)
+      put(g, 0xddbb66, 0.25, 1, 0, 0, 0)
+    }
+    scene.log = ''
+    let frames = 0
+    return {
+      log: () => scene.log,
+      canvas, renderer,
+      step() {
+        if (kind === 101 && frames === 2) {
+          const index = mover.geometry.index
+          for (let i = 0; i < index.count / 2; i++) index.setX(i, 0)
+          index.needsUpdate = true
+        }
+        if (kind === 108) light.position.x = 3 + frames * 0.01
+        frames++
+        return renderer.render(scene, camera)
+      },
+    }
+  }
   async function open(kind) {
     const canvas = document.createElement('canvas')
     const renderer = new THREE.WebGPURenderer({ canvas, antialias: false })
@@ -337,6 +557,7 @@ async function setup(freezes) {
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(50, 1, 0.1, 60)
     camera.position.set(4, 4, 7)
     camera.lookAt(0, 0.5, 0)
+    if (kind >= 101) return shadowOpen(kind, renderer, canvas, scene, camera)
     const put = (geometry, color, roughness, metalness, x, y, z) => {
       const node = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness, metalness }))
       node.position.set(x, y, z)
@@ -571,13 +792,17 @@ async function setup(freezes) {
     }
     const app = e.make(kind), theirs = await open(kind)
     kept = []
-    const shares = [], draws = [], logs = [], images = keep ? [] : null
+    const shares = [], draws = [], passes = [], indices = [], times = [], logs = [], images = keep ? [] : null
     largest = 0
     let early = 0
     for (let i = 0; i < frames; i++) {
-      drawn = 0
+      drawn = 0; frameIndices = []; framePasses = 0
+      const started = performance.now()
       await send('step', app)
+      times.push(performance.now() - started)
       draws.push(drawn)
+      passes.push(framePasses)
+      indices.push(frameIndices.slice().sort((x, y) => x - y))
       if (i === 3) early = largest
       const a = read(canvas, images)
       // r188 updates a shadow one time for each animation frame, and its own loop counts them.
@@ -599,6 +824,6 @@ async function setup(freezes) {
     const live = exec.live()
     exec.dispose()
     await theirs.renderer.dispose()
-    return { shares, draws, live, errors, images, largest: early, logs }
+    return { shares, draws, passes, indices, times, live, errors, images, largest: early, logs }
   }
 }

@@ -32,7 +32,7 @@ priv const SHADOW_ROWS: u32 = 8
 
 // One shadow camera and its tile in the shadow maps. The faces of a point light share a layer when they fit.
 // `shift` is what a kept map adds to the depths of a cascade. `part` counts the cameras of one light, and `mask` has their layers. A kept one belongs to a shadow that does not update.
-@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, moment: u32 = 0, part: u32 = 0, mask: u32 = 0, kept: bool = false, outline: Outline = Outline {}, slice: Slice = Slice {}, place: Anchor = Anchor {}, shift: f64 = 0.0 }
+@derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, moment: u32 = 0, part: u32 = 0, mask: u32 = 0, kept: bool = false, outline: Outline = Outline {}, slice: Slice = Slice {}, place: Anchor = Anchor {}, shift: f64 = 0.0, texel: f64 = 0.0 }
 
 @derive(std.Default) struct LightList {
     nodes: Vec<Object3D> = []
@@ -55,6 +55,10 @@ priv const SHADOW_ROWS: u32 = 8
     layers: u32 = 0
     // The renderer uses r188 DynamicLighting: batched ambient and hemisphere lights add irradiance only.
     dynamic: bool = false
+    // The depth hull of the frame's receivers along the view axis, for the cascades that no receiver reaches.
+    reach: [f64; 2] = [0.0, std.f64.INFINITY]
+    // True when a directional light of the frame casts shadows with cascades: only then the hull is needed.
+    cascadeCasts: bool = false
 }
 priv fn four(mut to: Vec<f32>, x: f64, y: f64, z: f64, w: f64) { to.push(x.to_f32()); to.push(y.to_f32()); to.push(z.to_f32()); to.push(w.to_f32()) }
 
@@ -67,6 +71,8 @@ fn LightList.clear(mut l: LightList, keepNodes: bool = false) {
     l.views.clear()
     l.passes.clear()
     l.maps.clear()
+    l.reach = [0.0, std.f64.INFINITY]
+    l.cascadeCasts = false
 }
 
 // view is the inverse world matrix of the camera, and projection has the clip depth of WebGPU.
@@ -106,6 +112,15 @@ fn LightList.plan(mut l: LightList, mut c: GpuCache, camera: Object3D, projectio
     }
     l.mode = S_NONE
     if l.views.len() != 0 { l.pack(mut c) }
+    // The world size of one texel of an orthographic map, for the shadow LODs. A perspective map has no single size.
+    for i: u64 in 0..l.views.len() {
+        let e = l.views[i].clip.elements
+        if e[11] != -1.0 {
+            let sx = std.f64.sqrt(e[0]*e[0]+e[4]*e[4]+e[8]*e[8])
+            let sy = std.f64.sqrt(e[1]*e[1]+e[5]*e[5]+e[9]*e[9])
+            if sx > 0.0 && sy > 0.0 { l.views[i].texel = std.f64.max(2.0/(sx*l.views[i].width.to_f64()), 2.0/(sy*l.views[i].height.to_f64())) }
+        }
+    }
     for v in l.shadows { l.data.push(v) }
     if tables {
         l.data[9] = (l.data.len()/4).to_f32()
@@ -325,6 +340,19 @@ fn LightList.cascadeShadow(mut l: LightList, light: Object3D, shadow: LightShado
     let node = shadow.shadowNode() ?? return [camera.near(), camera.far()]
     let far = std.f64.minimum(camera.far(), node.maxFar())
     csmCascades(camera, forward, worldPosition(light), worldPosition(light.target()), size[0], shadow, node, mut list)
+    // A cascade whose depth band no visible receiver reaches draws no map: no pixel reads it.
+    let kept = 0u64
+    let reach = l.reach
+    let near = camera.near()
+    let span = far-near
+    let auto = shadow.autoUpdate()
+    for i: u64 in 0..list.len() {
+        let c = list[i]
+        if auto && (near+c.end*span < reach[0] || near+c.start*span > reach[1]) { continue }
+        list[kept] = c
+        kept += 1
+    }
+    list.truncate(kept)
     for c in list {
         l.record(light, shadow, c.matrix, c.clip, c.bias, [c.start, c.end, 0.0], size, true)
         // A map that does not update must also serve the next views.

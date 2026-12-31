@@ -7,7 +7,7 @@ namespace three
 
 // A caster that moved belongs to the moving ones until it was quiet for this many render calls.
 priv const QUIET: u32 = 60
-@derive(Copy) priv struct Caster { sign: u64 = 0, quiet: u32 = 0, moves: bool = false, pose: [f64; 4] = [0.0; 4] }
+@derive(Copy) priv struct Caster { sign: u64 = 0, quiet: u32 = 0, moves: bool = false, pose: [f64; 4] = [0.0; 4], poseFrame: u64 = 0 }
 
 // Bound the exact packed positions and verify that skinning is a convex blend.
 // The fourth component is the required palette length, zero means draw unconditionally.
@@ -34,7 +34,7 @@ priv fn skinExtent(words: Vec<u32>) -> [f64; 4] {
 
 // Each affine image of the box contains the positions influenced by that bone.
 // Their union's bounding box also contains blends, including limbs outside the rest pose.
-priv fn Frame.poseSphere(f: Frame, item: Item, extent: [f64; 4]) -> [f64; 4] {
+fn Frame.poseSphere(f: Frame, item: Item, extent: [f64; 4]) -> [f64; 4] {
     if extent[3] == 0.0 || extent[3].to_u64() > nodeAt(item.index).skeleton().boneCount() { return [0.0; 4] }
     let lo = [std.f64.INFINITY; 3]
     let hi = [-std.f64.INFINITY; 3]
@@ -385,13 +385,13 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32, transmitted: bool) {
         let caster = c.shadows.casters[i]
         if item.flags & (I_SKINNED | I_CULLED) == I_SKINNED && item.group == NO_GROUP {
             let key = c.batches[item.batch.to_u64()].key
-            caster.pose = [0.0; 4]
             if key.variant & (V_MORPHED | V_INSTANCED) == 0 && (key.look == 0 || !c.looks[key.look.to_u64()].cuts(false)) {
                 let g = item.geometry.to_u64()
                 let geometry = c.geometries[g].geometry
                 if c.geometries[g].skins.id == 0 { c.uploadGeometry(geometry, true, false) }
-                caster.pose = f.poseSphere(item, c.geometries[g].skinExtent)
-            }
+                // The receiver hull of this call has posed it already.
+                if caster.poseFrame != f.call.to_u64() { caster.pose = f.poseSphere(item, c.geometries[g].skinExtent) }
+            } else { caster.pose = [0.0; 4] }
         }
         let instances: u64 = 0
         if c.batches[item.batch.to_u64()].key.variant & V_INSTANCED != 0 {
@@ -612,7 +612,7 @@ fn GpuCache.drawShadows(mut c: GpuCache, f: Frame, rows: gpu.Buffer) {
             }
             // A new pass has the full viewport.
             if v.width != size || v.height != size { gpu.setViewport(v.x.to_f64(), v.y.to_f64(), v.width.to_f64(), v.height.to_f64()) }
-            let _ = c.drawRuns(f, from, end, rows, false, 0, 0)
+            let _ = c.drawRuns(f, from, end, rows, false, 0, 0, 0.5*v.texel)
             if p.last { gpu.endPass() }
         }
         from = end
