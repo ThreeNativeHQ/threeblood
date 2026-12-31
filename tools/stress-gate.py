@@ -99,7 +99,7 @@ native, threenative = os.path.join(ROOT, "dist-stress-native"), os.path.join(ROO
 for arm, command in {
         "threeblood": [node, browser_arm, "threeblood"],
         "r188": [node, browser_arm, "r188"],
-        "threeblood-native": [f"{native}/threeblood-host", f"{native}/assets"],
+        "threeblood-native": ["env", "STRESS_THREADS=1", f"{native}/threeblood-host", f"{native}/assets"],
         "threenative-web": [f"{threenative}/run-web"],
         "threenative-native": [f"{threenative}/run-native"]}.items():
     gate.ARMS[arm] = launcher(arm, *command)
@@ -109,6 +109,7 @@ for arm, command in {
 godot = os.path.join(THREERUST, "rivals/godot/build/godot-gate.x86_64")
 for arm, command in {
         "threeblood-mt": ["env", "STRESS_THREADS=2", gate.ARMS["threeblood"]],
+        "threeblood-native-mt": ["env", "STRESS_THREADS=2", f"{native}/threeblood-host", f"{native}/assets"],
         "threenative-web-1t": ["env", "STRESS_THREADS=1", gate.ARMS["threenative-web"]],
         "threenative-native-1t": ["env", "TN_GPU_THREAD=0", "TN_RENDER_THREAD=0", "TN_JOB_WORKERS=1", gate.ARMS["threenative-native"]],
         # ThreeNative keeps static objects in saved shadow maps. -redraw draws all of them each frame, as the others do.

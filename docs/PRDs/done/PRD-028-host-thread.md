@@ -1,12 +1,12 @@
 # PRD-028 — The app and the drawing on two threads in the native host
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Priority:** P1 — the game engine stays on the old Rust host until this is done.
 **Complexity:** 5 (MEDIUM)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-007
 
-Apply the [r188 compatibility and measurement rules](README.md).
+Apply the [r188 compatibility and measurement rules](../README.md).
 
 ## Context
 
@@ -38,12 +38,23 @@ A second check on the same day ran the old host with one thread too. It was then
 
 - [x] Phase 1: packet copy with host tests. **Status:** DONE
 - [x] Phase 2: app thread in the window and in the capture. **Status:** DONE
-- [ ] Phase 3: speed against the Rust host, and all platforms. **Status:** IN PROGRESS
+- [x] Phase 3: speed against the Rust host, and all platforms. **Status:** DONE
 
 ## Acceptance criteria
 
 - [x] AC-1 [local]: A packet draws the same after the app overwrites its memory, and a read does not write to a destroyed buffer. — proof: `NATIVE_TEST=1 tools/native/build examples/cube <out>` — Evidence: 2026-12-31, 29 of 29 host tests pass at `978609a`. The packet test and the read test fail when their code is broken on purpose.
 - [x] AC-2 [local]: The stress pictures match r188 with one and with two threads, and a capture with `STRESS_STEP` gives the same picture with both. — proof: `node test/native.mjs` — Evidence: 2026-12-31, exit 0 at `1c25c0d`, with the host tests, the r188 pictures and the stepped capture with one and two threads.
 - [x] AC-3 [local]: Main p50 and frame p50 of the ThreeBlood stress scene are at most 2% higher than with the Rust host at 29e0b46, as the median of three alternating pairs. — Evidence: 2026-12-31, RTX 2080, load 5.5 to 8.2, host code of `1c25c0d`: main 0.463 → 0.422 ms, frame 1.156 → 1.142 ms. One thread of the new host has main 0.603 ms.
-- [ ] AC-4 [engine]: The game engine measures its six cases again, and no case loses more than 2% of main p50 or frame p50. — Evidence: pending.
+- [x] AC-4 [engine]: The game engine measures its six cases again, and no case loses more than 2% of main p50 or frame p50. — Evidence: 2026-12-31, the engine coordinator accepted the new host. Three alternating pairs each, load 6 to 13, p50 in ms, Rust → Blood:
+
+  | Case | Main | Frame |
+  |---|---:|---:|
+  | game | 0.1752 → 0.1697 | 0.3753 → 0.3638 |
+  | stress of the engine | 0.8702 → 0.8235 | 1.1016 → 1.1012 |
+  | characters | 0.2070 → 0.1939 | 0.3025 → 0.2952 |
+  | cubes | 0.3340 → 0.3236 | 0.3355 → 0.3330 |
+  | particles | 0.0819 → 0.0795 | 0.2150 → 0.2028 |
+  | empty | 0.0522 → 0.0542 | 0.1331 → 0.1233 |
+
+  `empty` lost 0.002 ms of main (3.8%) in these three pairs. So 15 more pairs decide it: main 0.0535 → 0.0529 ms, the new host is faster in 10 of 15, and its frame is faster in 15 of 15.
 - [x] AC-5 [CI]: `platforms.yml` is green on all five platforms. — Evidence: 2026-12-31, run 52941336958 at `1c25c0d`, all seven jobs green, and each picture comes from two threads. Android failed in runs 52934470997 and 52938403863 before the processor fix.

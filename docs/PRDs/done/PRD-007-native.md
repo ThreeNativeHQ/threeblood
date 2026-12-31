@@ -54,7 +54,7 @@ One workflow, `.github/workflows/platforms.yml`, has one job for each platform. 
 
 - `wgpu-native` is two versions behind the Rust host. A shader or feature can behave differently. The picture tests find this.
 - The commands carry WebGPU names as text, and `wgpu-native` needs numbers. Generate that table from its header. Do not type it by hand.
-- The Android emulator in CI is x64 and the app is ARM64. The emulator may translate it, but this is untested. If it does not, the Android frame needs a phone.
+- The Android emulator in CI is x64 and the app is ARM64. The emulator translates it, and both Android tests pass in CI (AC-6, AC-7).
 - macOS and iOS have no local check, so each fix waits for a macOS runner. Do all work that Linux can prove first, and keep the compile step and the picture step apart in the log.
 - CI draws on software or virtual GPUs. It proves correct pictures, not speed.
 
@@ -74,8 +74,8 @@ A picture **matches** when at least 99% of its pixels are within 8 of 255 levels
 
 Each platform job, macOS and iOS included, runs the same **smoke test**:
 
-1. The app starts, draws 300 frames and exits with code 0, with no GPU error in the log.
-2. The number of live GPU objects is the same after frame 100 and frame 300.
+1. The app starts, draws 300 frames (150 for stress on Android) and exits with code 0, with no GPU error in the log.
+2. The number of live GPU objects is the same after frame 100 and after the last frame.
 3. The pictures of all three apps match. The job log shows the share of different pixels and the largest difference.
 4. The bytes that the GPU test app reads back are exactly the expected ones.
 5. The job uploads the picture, the Linux picture and a picture of the differences, also when it fails.

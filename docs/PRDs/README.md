@@ -11,7 +11,7 @@
 | [005](done/PRD-005-webgpu.md) | Done · Node graph and WGSL builder | — |
 | [006](done/PRD-006-parity.md) | Done · Add-ons, audio and the v1 release check | all of v1 |
 | [007](done/PRD-007-native.md) | Done · One native host in Blood for Linux, Windows, macOS, Android and iOS, with a CI job for each | 006 |
-| [028](PRD-028-host-thread.md) | In progress · The app and the drawing on two threads in the native host | 007 |
+| [028](done/PRD-028-host-thread.md) | Done · The app and the drawing on two threads in the native host | 007 |
 | [008](done/PRD-008-arena-gpu.md) | Done · vertex skinning experiment | — |
 | [010](done/PRD-010-stress-gate.md) | Done · Stress scene speed gate, see the [results](../performance/README.md) | 019 |
 | [011](done/PRD-011-inventory.md) | Done · API inventory and status chart | — |
@@ -36,7 +36,7 @@ PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided t
 
 ## What “same” means
 
-**v1 ships browser Wasm and native Linux. Developers write only [Anomaly Blood](https://github.com/anomalyco/blood).** No JS, TS, npm, bundler configuration, handwritten HTML or FFI in a game project. A Blood build produces a static site with a packaged browser host. The same app source and public API must work on future native hosts.
+**v1 ships browser Wasm and native Linux, and the native host also runs on Windows, macOS, Android and the iOS simulator. Developers write only [Anomaly Blood](https://github.com/anomalyco/blood).** No JS, TS, npm, bundler configuration, handwritten HTML or FFI in a game project. A Blood build produces a static site with a packaged browser host. The same app source and public API work on each of them.
 
 Target spelling after PRD-002:
 
