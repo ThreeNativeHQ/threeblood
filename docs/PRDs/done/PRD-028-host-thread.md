@@ -56,5 +56,5 @@ A second check on the same day ran the old host with one thread too. It was then
   | particles | 0.0819 → 0.0795 | 0.2150 → 0.2028 |
   | empty | 0.0522 → 0.0542 | 0.1331 → 0.1233 |
 
-  `empty` lost 0.002 ms of main (3.8%) in these three pairs. So 15 more pairs decide it: main 0.0535 → 0.0529 ms, the new host is faster in 10 of 15, and its frame is faster in 15 of 15.
+  `empty` lost 0.002 ms of main (3.8%) in these three pairs. So 15 more pairs decide it: main 0.0535 → 0.0529 ms, the new host is faster in 10 of 15, and its frame is faster in 15 of 15. Ten more pairs of `cubes` at load 6.7: main 0.3549 → 0.3484 ms, but frame 0.357 → 0.361 ms (+1.1%), and frame p95 0.468 → 0.512 ms.
 - [x] AC-5 [CI]: `platforms.yml` is green on all five platforms. — Evidence: 2026-12-31, run 52941336958 at `1c25c0d`, all seven jobs green, and each picture comes from two threads. Android failed in runs 52934470997 and 52938403863 before the processor fix.
