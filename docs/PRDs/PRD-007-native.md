@@ -70,14 +70,22 @@ Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Acceptance Criteria
 
-A picture **matches** when at least 99% of its pixels are within 8 of 255 levels of the Linux picture from the same run, and the scene covers at least 2% of it. CI draws the unchanged cube and stress apps.
+A picture **matches** when at least 99% of its pixels are within 8 of 255 levels of the Linux picture from the same run, and the scene covers at least 2% of it. CI draws the unchanged cube, GPU test and stress apps.
+
+Each platform job, macOS and iOS included, runs the same **smoke test**:
+
+1. The app starts, draws 300 frames and exits with code 0, with no GPU error in the log.
+2. The number of live GPU objects is the same after frame 100 and frame 300.
+3. The pictures of all three apps match. The job log shows the share of different pixels and the largest difference.
+4. The bytes that the GPU test app reads back are exactly the expected ones.
+5. The job uploads the picture, the Linux picture and a picture of the differences, also when it fails.
 
 - [ ] AC-1 [local]: On Linux, the Blood host passes every test that the Rust host passes: pictures, errors, windows, input, sound and microphone. — proof: `node test/gpu.mjs`, `native.mjs`, `screen.mjs`, `inputs.mjs`, `audio.mjs` and `capture.mjs` — Evidence: pending.
 - [ ] AC-2 [local]: The stress scene is at most 2% slower than with the Rust host, as the median of three alternating pairs on the desktop. Frame p50, p95 and peak memory are recorded for both hosts and the browser. — proof: `python3 tools/stress-gate.py measure`, three alternating pairs — Evidence: pending.
 - [ ] AC-3 [local]: The Rust window, input, image and GPU code is deleted. Only the sound library stays in Rust. — proof: `tools/native/build examples/cube <out>` and the AC-1 tests after the deletion — Evidence: pending.
-- [ ] AC-4 [shared · push to `main`]: Windows x64 (Direct3D 12) and macOS ARM64 (Metal) draw matching pictures. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: pending.
+- [ ] AC-4 [shared · push to `main`]: Windows x64 (Direct3D 12) and macOS ARM64 (Metal) pass the smoke test. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: pending.
 - [ ] AC-5 [shared · push to `main`]: On Windows and macOS, the test app opens a window, resizes, takes key and pointer input, and closes with exit code 0. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: pending.
-- [ ] AC-6 [shared · push to `main`]: Android ARM64 (Vulkan) and the iOS simulator (Metal) draw matching pictures. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: pending.
+- [ ] AC-6 [shared · push to `main`]: Android ARM64 (Vulkan) and the iOS simulator (Metal) pass the smoke test. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: pending.
 - [ ] AC-7 [shared · push to `main`]: The Android APK and the iOS app start, take a touch, and draw again after a move to the background and back. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: pending.
 
 ## Blocked on
@@ -124,7 +132,7 @@ A picture **matches** when at least 99% of its pixels are within 8 of 255 levels
 
 **Status:** NOT STARTED
 **Files:** `.github/workflows/platforms.yml`, `tools/native/build`, `host/blood/package.blood`, `test/platforms.mjs`
-**Implementation:** Add a target argument to the build script. Build Windows from Linux and run it on a Windows runner. Build and run macOS on a macOS runner. Make `test/platforms.mjs` fail first on a blank picture and on a changed picture.
+**Implementation:** Add a target argument to the build script. Build Windows from Linux and run it on a Windows runner. Build and run macOS on a macOS runner. `test/platforms.mjs` holds the smoke test for all jobs. Make it fail first on a blank picture, a changed picture and a wrong readback byte.
 
 - [ ] The `linux`, `windows` and `macos` jobs are green in one run on `main`. — proof: `platforms.yml` — covers AC-4, AC-5.
 
