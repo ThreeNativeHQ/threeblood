@@ -1,5 +1,5 @@
-// Keyboard, pointer and wheel events for the next frame input. host/native/src/input.rs sends the
-// same records from winit. This module owns kinds 16 to 31, see src/gpu/stream.blood.
+// Keyboard, pointer and wheel events for the next frame input. host/blood/input.blood sends the
+// same records from SDL. This module owns kinds 16 to 31, see src/gpu/stream.blood.
 //   16 element box: 1, left, top, width, height, clientWidth, clientHeight
 //   17 pointerdown, 18 pointermove, 19 pointerup, 20 pointercancel:
 //      pointerId, pointerType (0 mouse, 1 pen, 2 touch), button, modifiers, clientX, clientY, pageX, pageY

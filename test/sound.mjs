@@ -1,5 +1,5 @@
 // PRD-024: the audio calls in the rendered samples of both hosts. The browser renders each scenario of
-// test/sound/main.blood in an OfflineAudioContext. The same command words then go to host/native/src/audio.rs, which
+// test/sound/main.blood in an OfflineAudioContext. The same command words then go to host/native/sound/src/audio.rs, which
 // renders on a silent output. No test plays sound. NATIVE=0 or WEB=0 skips a host.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -62,7 +62,7 @@ try {
   if (process.env.NATIVE !== '0') {
     const list = join(root, 'words.txt')
     writeFileSync(list, words)
-    execFileSync('cargo', ['test', '--release', '--manifest-path', 'host/native/Cargo.toml', 'sound_scenarios', '--', '--nocapture'],
+    execFileSync('cargo', ['test', '--release', '--manifest-path', 'host/native/sound/Cargo.toml', 'sound_scenarios', '--', '--nocapture'],
       { stdio: 'inherit', env: { ...process.env, SOUND_WORDS: list } })
   }
 } finally {

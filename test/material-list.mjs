@@ -197,7 +197,7 @@ const STEPS = 4
         execFileSync('tools/native/build', [app, native], { stdio: 'inherit', timeout: 600000 })
         for (let i = 0; i < STEPS; i++) {
           const out = join(native, `step${i}.png`)
-          const run = spawnSync(join(native, 'threeblood-host'), [join(native, 'app.so')], { encoding: 'utf8', timeout: 120000,
+          const run = spawnSync(join(native, 'threeblood-host'), [], { encoding: 'utf8', timeout: 120000,
             env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(i), STRESS_FRAMES: '1', STRESS_OUT: out } })
           assert(run.status === 0 && !/error/i.test(run.stderr), `native material list step ${i}: ${run.stderr.slice(0, 1500) || run.signal}`)
           const share = await page.evaluate(matchPicture, [readFileSync(out).toString('base64'), 'data:image/png;base64,' + reference[i]])

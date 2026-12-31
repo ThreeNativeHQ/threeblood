@@ -296,13 +296,14 @@ console.log('orbit path matches r188:', frames.length, 'frames, worst diff', wor
   console.log('100 scripted frames each of mouse drag, wheel, key and touch allocate 0 heap bytes and copy 0 buffers')
 }
 
-// --- host/native/src/input.rs records against the canonical script ---
+// --- host/blood/input.blood records against the canonical script ---
 {
-  const output = execFileSync('cargo', [
-    'test', '--quiet', '--manifest-path', 'host/native/Cargo.toml',
-    'input::tests::scripted_frames', '--', '--nocapture',
-  ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 })
+  const out = mkdtempSync(join(tmpdir(), 'frames-'))
+  const output = execFileSync('sh', ['-c', 'tools/native/build examples/cube "$0" 2>&1', out], {
+    encoding: 'utf8', env: { ...process.env, NATIVE_TEST: '--show-output -k scripted' }, maxBuffer: 8 * 1024 * 1024 })
+  rmSync(out, { recursive: true, force: true })
   const nativeFrames = output.split('\n')
+    .map(line => line.trim())
     .filter(line => line.startsWith('NATIVE_FRAME'))
     .map(line => {
       const flat = line.slice('NATIVE_FRAME'.length).trim()
@@ -319,8 +320,9 @@ console.log('orbit path matches r188:', frames.length, 'frames, worst diff', wor
   assert.equal(nativeFrames.length, frames.length, 'native host frame count')
   nativeRecordFrames = nativeFrames
   const nativeTrace = orbitFromFrameRecords(nativeFrames, 3)
-  compareTrace('native host orbit path', expected, nativeTrace)
-  console.log('host/native/src/input.rs records replay the canonical orbit path identically')
+  // SDL gives a touch as a 32-bit fraction of the window, so its position is off by less than 0.0001 pixel.
+  const worst = compareTrace('native host orbit path', expected, nativeTrace, 1e-7)
+  console.log('host/blood/input.blood records replay the canonical orbit path within', worst)
 }
 
 // --- browser: real DOM events through the shipped page and host/web/input.js ---
@@ -903,7 +905,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {
         return false
       }
       assert(await socketReady(), 'Xvfb did not start')
-      host = spawn(join(nativeOut, 'threeblood-host'), [join(nativeOut, 'app.so')], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+      host = spawn(join(nativeOut, 'threeblood-host'), [], { env, stdio: ['ignore', 'ignore', 'pipe'] })
       let hostError = ''
       host.stderr.on('data', chunk => { hostError += chunk })
       const windowReady = async () => {
@@ -922,7 +924,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {
       const pixel = () => {
         const shot = join(normalDir, 'native-shot.png')
         execFileSync('import', ['-window', 'root', shot], { env, stdio: 'ignore', timeout: 5000 })
-        const text = execFileSync(magick, [shot, '-crop', '1x1+20+20', 'txt:-'], { encoding: 'utf8', timeout: 5000 })
+        const text = execFileSync(magick, [shot, '-crop', '1x1+20+60', 'txt:-'], { encoding: 'utf8', timeout: 5000 })
         return text.split('\n').find(line => line.includes('0,0:')) || text
       }
       const waitPixel = async (pick, label, ended = false) => {
@@ -966,19 +968,17 @@ pub fn resize(mut app: App, width: f64, height: f64) {
       scaledControls.pan(120, 80)
       const { x, y, z } = scaledCamera.position
       const wanted = [x * .1 + .5, y * .1 + .5, z * .1 + .2].map(v => Math.round(255 * new THREE.Color(v, v, v).convertLinearToSRGB().r))
-      for (const threads of ['1', '2']) {
-        host = spawn(join(scaledOut, 'threeblood-host'), [join(scaledOut, 'app.so')], {
-          env: { ...env, WINIT_X11_SCALE_FACTOR: '2', STRESS_THREADS: threads }, stdio: ['ignore', 'ignore', 'pipe'],
-        })
-        hostError = ''
-        host.stderr.on('data', chunk => { hostError += chunk })
-        const shown = await waitPixel(value => !value.includes('#000000') && !value.includes('black'), 'scaled first frame')
-        const color = shown.match(/#([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})/i).slice(1).map(v => parseInt(v, 16))
-        assert(color.every((v, i) => Math.abs(v - wanted[i]) <= 1), `2x startup pan, threads ${threads}: r188 ${wanted} blood ${color}`)
-        host.kill('SIGTERM')
-        await waitPixel(value => value.includes('#000000') || value.includes('black'), 'end of the scaled window', true)
-      }
-      console.log('shipped native host at 2x scale: a pan in start matches r188, with one and two threads:', wanted)
+      host = spawn(join(scaledOut, 'threeblood-host'), [], {
+        env: { ...env, SDL_VIDEO_X11_SCALING_FACTOR: '2' }, stdio: ['ignore', 'ignore', 'pipe'],
+      })
+      hostError = ''
+      host.stderr.on('data', chunk => { hostError += chunk })
+      const shown = await waitPixel(value => !value.includes('#000000') && !value.includes('black'), 'scaled first frame')
+      const color = shown.match(/#([0-9A-F]{2})([0-9A-F]{2})([0-9A-F]{2})/i).slice(1).map(v => parseInt(v, 16))
+      assert(color.every((v, i) => Math.abs(v - wanted[i]) <= 1), `2x startup pan: r188 ${wanted} blood ${color}`)
+      host.kill('SIGTERM')
+      await waitPixel(value => value.includes('#000000') || value.includes('black'), 'end of the scaled window', true)
+      console.log('shipped native host at 2x scale: a pan in start matches r188:', wanted)
     } finally {
       if (host) host.kill('SIGTERM')
       xvfb.kill('SIGTERM')
@@ -1179,14 +1179,14 @@ function transformTrace(settings, frames) {
   controls.dispose()
   return out
 }
-function compareTrace(label, expected, actual) {
+function compareTrace(label, expected, actual, limit = 1e-9) {
   assert.equal(actual.length, expected.length, `${label} length: r188 ${expected.length} blood ${actual.length}`)
   let worst = 0
   for (let i = 0; i < expected.length; i++) {
     if (Object.is(actual[i], expected[i])) continue
     const d = Math.abs(actual[i] - expected[i])
     worst = Math.max(worst, d)
-    assert(d <= 1e-9 * (1 + Math.abs(expected[i])), `${label} value ${i}: r188 ${expected[i]} blood ${actual[i]}`)
+    assert(d <= limit * (1 + Math.abs(expected[i])), `${label} value ${i}: r188 ${expected[i]} blood ${actual[i]}`)
   }
   return worst
 }
@@ -1408,7 +1408,7 @@ console.log('transform snaps, viewport, ortho and no-axis runs match r188:', ext
     assert.equal(last[10], 0, `${host} transform drag is over after the up`)
     assert.equal(last[12], 1, `${host} transform drag fires one mouseUp`)
   }
-  console.log('transform drags from host/web/input.js and host/native/src/input.rs records match r188')
+  console.log('transform drags from host/web/input.js and host/blood/input.blood records match r188')
 }
 
 // --- TransformControlsGizmo handles, TransformControlsPlane and setColors against r188 ---

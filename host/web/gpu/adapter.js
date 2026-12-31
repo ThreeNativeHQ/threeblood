@@ -2,7 +2,7 @@
 // of the device, then the PCI device id, the smallest subgroup size and the graphics memory in MiB (0 when unknown).
 // A browser shows no backend, no driver, no device id and no memory, and can hide the other texts, so they are empty or
 // 0 then.
-// adapter_record in host/native/src/main.rs is the same for Linux.
+// adapterRecord in host/blood/main.blood is the same for the native host.
 import { real, textWords } from './input.js'
 
 export const LIMITS = ['maxTextureDimension1D', 'maxTextureDimension2D', 'maxTextureDimension3D', 'maxTextureArrayLayers',

@@ -421,7 +421,7 @@ try {
     execFileSync('tools/native/build', ['test/textures/app', dist + '/native'], { stdio: 'inherit', timeout: 600000 })
     const captureNative = i => {
       const out = dist + '/native-' + i + '.png'
-      const run = spawnSync(dist + '/native/threeblood-host', [dist + '/native/app.so', dist + '/native/assets'], {
+      const run = spawnSync(dist + '/native/threeblood-host', [dist + '/native/assets'], {
         env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(i), STRESS_FRAMES: '3', STRESS_OUT: out },
         encoding: 'utf8', timeout: 60000 })
       assert.equal(run.status, 0, run.stderr || run.signal)
@@ -480,7 +480,7 @@ try {
     execFileSync(resolve('tools/web/build'), [folder + '/app'], { cwd: folder, stdio: 'inherit' })
     execFileSync('tools/native/build', [folder + '/app', folder + '/native'], { stdio: 'inherit', timeout: 600000 })
     const out = folder + '/native.png'
-    const run = spawnSync(folder + '/native/threeblood-host', [folder + '/native/app.so', folder + '/native/assets'], {
+    const run = spawnSync(folder + '/native/threeblood-host', [folder + '/native/assets'], {
       env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: '8', STRESS_OUT: out },
       encoding: 'utf8', timeout: 60000 })
     assert.equal(run.status, 0, run.stderr || run.signal)

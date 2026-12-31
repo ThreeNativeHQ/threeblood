@@ -12,10 +12,10 @@ let chrome
 try {
   execFileSync('tools/native/build', ['test/keep', root], { stdio: 'inherit', timeout: 300000 })
   const shots = []
-  for (const [frames, threads] of [[2, 1], [4, 1], [4, 2]]) {
-    const out = join(root, `${frames}-${threads}.png`)
-    const run = spawnSync(join(root, 'threeblood-host'), [join(root, 'app.so')], {
-      env: { ...process.env, STRESS_MODE: 'capture', STRESS_OUT: out, STRESS_FRAMES: String(frames), STRESS_THREADS: String(threads) }, encoding: 'utf8', timeout: 60000,
+  for (const frames of [2, 4]) {
+    const out = join(root, `${frames}.png`)
+    const run = spawnSync(join(root, 'threeblood-host'), [], {
+      env: { ...process.env, STRESS_MODE: 'capture', STRESS_OUT: out, STRESS_FRAMES: String(frames) }, encoding: 'utf8', timeout: 60000,
     })
     assert.equal(run.status, 0, run.stderr || run.signal)
     assert.doesNotMatch(run.stderr, /error/i)
@@ -36,7 +36,6 @@ try {
   const [red, green, blue] = ['255,0,0', '0,255,0', '0,0,255']
   assert.deepEqual(seen[0], [red, blue, blue])
   assert.deepEqual(seen[1], [red, green, blue], 'the red box of the frame before')
-  assert.deepEqual(seen[2], [red, green, blue], 'the red box of the frame before, with an app thread')
   console.log('the native host keeps the picture without a color clear')
 } finally {
   await chrome?.close()

@@ -1,6 +1,6 @@
 // The release check: a new user has only the committed files and the steps of the README. Builds the example apps in an empty folder,
 // for the web and for Linux, and looks at a picture of each.
-//   node test/release.mjs          takes the compiler archives from .tools, with their checksums
+//   node test/release.mjs          takes the compiler archives from .tools, with their checksums, and downloads the native libraries
 //   DOWNLOAD=1 node test/release.mjs   downloads them, as a new user does
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -19,8 +19,8 @@ try {
     .split('\n').filter(line => !line.startsWith('python3 -m http.server')).join('\n')
   assert.match(steps, /tools\/web\/setup[\s\S]*tools\/web\/build examples\/cube/)
   if (!process.env.DOWNLOAD) {
-    const cache = resolve('.tools')
-    writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *codeload*) cp '${cache}/source.tgz' source.tgz ;; *) cp '${cache}/blood-0.0.23-linux-x86_64.tar.gz' .tools/blood.tar.gz ;; esac\n`)
+    const cache = resolve('.tools'), curl = execFileSync('sh', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim()
+    writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *codeload*) cp '${cache}/source.tgz' source.tgz ;; *blood-0.0.23*) cp '${cache}/blood-0.0.23-linux-x86_64.tar.gz' .tools/blood.tar.gz ;; *) exec ${curl} "$@" ;; esac\n`)
     chmodSync(join(bin, 'curl'), 0o755)
   }
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH }
@@ -33,7 +33,7 @@ try {
     const colors = await look(dist)
     execFileSync('tools/native/build', ['examples/' + app, native], { cwd: sdk, env, stdio: 'inherit' })
     const png = join(root, app + '.png')
-    const run = spawnSync(join(native, 'threeblood-host'), [join(native, 'app.so')], { cwd: native, encoding: 'utf8', timeout: 120000,
+    const run = spawnSync(join(native, 'threeblood-host'), [], { cwd: native, encoding: 'utf8', timeout: 120000,
       env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '1', STRESS_FRAMES: '4', STRESS_OUT: png } })
     if (run.status !== 0) failures.push(`${app}: native exit ${run.status} ${run.stderr.slice(0, 1000)}`)
     else {

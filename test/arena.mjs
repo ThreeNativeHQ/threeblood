@@ -198,7 +198,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
     execFileSync(resolve(root, 'tools/native/build'), [resolve(root, 'examples/arena'), nativeDir], {
       stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '8' },
     })
-    assert(existsSync(join(nativeDir, 'app.so')), 'native build made app.so')
+    assert(existsSync(join(nativeDir, 'threeblood-host')), 'native build made the program')
     console.log('clean native build in', nativeDir)
   }
 
@@ -694,11 +694,10 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
     if (!WEB) {
       // --- the native host: pictures at the same three moments, then the same scripted fight and warmed frames ---
       const hostPath = join(nativeDir, 'threeblood-host')
-      const appSo = join(nativeDir, 'app.so')
       const assets = join(nativeDir, 'assets')
       const capture = (frames, label) => {
         const out = join(work, `native-${label}.png`)
-        const run = spawnSync(hostPath, [appSo, assets], {
+        const run = spawnSync(hostPath, [assets], {
           env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '1.0', STRESS_STEP: String(STEP), STRESS_FRAMES: String(frames), STRESS_OUT: out },
           encoding: 'utf8', timeout: 120000,
         })
@@ -735,7 +734,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
           assert(Date.now() < limit, 'Xvfb did not start')
           await delay(50)
         }
-        host = spawn(hostPath, [appSo, assets], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+        host = spawn(hostPath, [assets], { env, stdio: ['ignore', 'ignore', 'pipe'] })
         let hostError = ''
         host.stderr.on('data', chunk => { hostError += chunk })
         const windowId = async () => {

@@ -93,7 +93,7 @@ pub fn animate(mut app: App, time: f64) { let _ = time; step(mut app) }
     assert.ok(share >= 0.999, `the picture matches ${share}`)
     if (!process.env.WEB) {
       const out = join(root, 'native', 'out.png')
-      const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+      const run = spawnSync(join(root, 'native', 'threeblood-host'), [], { encoding: 'utf8', timeout: 60000,
         env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(FRAMES), STRESS_OUT: out } })
       assert.equal(run.status, 0, `native: ${run.stderr.slice(0, 1500) || run.signal}`)
       assert.ok(!/error/i.test(run.stderr), run.stderr.slice(0, 1500))

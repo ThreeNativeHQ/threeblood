@@ -26,6 +26,10 @@ priv const FILL: str = r#"enable subgroups;
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
   cells[id.x] = ((id.x * 2654435761u + 188u) >> 8) * subgroupMax(1u);
 }"#
+// The GPU of the iOS simulator has no subgroups and no indirect commands. There, direct calls draw the same picture.
+// test/platforms.mjs accepts this on the simulator only.
+fn direct() -> bool { !three.hasDeviceFeature("subgroups") }
+fn fill() -> str { if direct() { FILL.replace("enable subgroups;", "").replace(" * subgroupMax(1u)", "") } else { FILL } }
 priv const COUNT: str = r#"
 @group(0) @binding(0) var<storage, read_write> args: array<u32, 9>;
 @compute @workgroup_size(1) fn main() {
@@ -101,8 +105,9 @@ fn create(width: u32, height: u32) -> Objects {
     let places = three.gpu.createBuffer(size: 384, usage: three.gpu.BufferUsage.VERTEX | copied)
     let aspect = three.gpu.createBuffer(size: 16, usage: three.gpu.BufferUsage.UNIFORM | copied)
     let cells = three.gpu.createBuffer(size: 256, usage: storage | three.gpu.BufferUsage.COPY_SRC)
-    let args = three.gpu.createBuffer(size: 36, usage: storage | three.gpu.BufferUsage.INDIRECT)
-    let dispatch = three.gpu.createBuffer(size: 12, usage: three.gpu.BufferUsage.INDIRECT | copied)
+    let indirect = if direct() { 0u32 } else { three.gpu.BufferUsage.INDIRECT }
+    let args = three.gpu.createBuffer(size: 36, usage: storage | indirect)
+    let dispatch = three.gpu.createBuffer(size: 12, usage: copied | indirect)
     let copy = three.gpu.createBuffer(size: 256, usage: three.gpu.BufferUsage.COPY_SRC | copied)
     let rows = three.gpu.createBuffer(size: 2048, usage: three.gpu.BufferUsage.COPY_SRC | copied)
 
@@ -134,7 +139,7 @@ fn create(width: u32, height: u32) -> Objects {
         three.gpu.createBindGroup(texelLayout, [three.gpu.BindGroupEntry { binding: 0, resource: views[1].id }]),
     ]
 
-    let modules = [three.gpu.createShaderModule(QUADS), three.gpu.createShaderModule(FILL), three.gpu.createShaderModule(COUNT),
+    let modules = [three.gpu.createShaderModule(QUADS), three.gpu.createShaderModule(fill()), three.gpu.createShaderModule(COUNT),
         three.gpu.createShaderModule(CELLS), three.gpu.createShaderModule(FLAT), three.gpu.createShaderModule(TEXELS)]
     let corner = three.gpu.VertexBufferLayout { arrayStride: 16 }
     let stencilFormat = three.gpu.textureFormat(three.DepthStencilFormat, three.UnsignedInt248Type)
@@ -307,7 +312,7 @@ pub fn animate(mut app: App, time: f64) {
     three.gpu.dispatchWorkgroups(1)
     three.gpu.setPipeline(o.pipelines[2])
     three.gpu.setBindGroup(0, o.groups[2])
-    three.gpu.dispatchWorkgroupsIndirect(o.buffers[6])
+    if direct() { three.gpu.dispatchWorkgroups(1) } else { three.gpu.dispatchWorkgroupsIndirect(o.buffers[6]) }
     three.gpu.endPass()
     if !app.asked {
         app.asked = true
@@ -326,7 +331,7 @@ pub fn animate(mut app: App, time: f64) {
     three.gpu.drawIndexed(6, 24)
     three.gpu.setPipeline(o.pipelines[3])
     three.gpu.setBindGroup(0, o.groups[3])
-    three.gpu.drawIndirect(o.buffers[5])
+    if direct() { three.gpu.draw(384) } else { three.gpu.drawIndirect(o.buffers[5]) }
     three.gpu.setViewport(900.0, 20.0, 300.0, 200.0)
     three.gpu.setScissorRect(920, 0, 240, 720)
     three.gpu.setPipeline(o.pipelines[4])
@@ -334,7 +339,7 @@ pub fn animate(mut app: App, time: f64) {
     three.gpu.drawIndexed(6, 1, 0, 0, 1)
     three.gpu.setPipeline(o.pipelines[5])
     three.gpu.setBlendConstant(0.75, 0.75, 0.75, 1.0)
-    three.gpu.drawIndexedIndirect(o.buffers[5], 16)
+    if direct() { three.gpu.drawIndexed(6, 2) } else { three.gpu.drawIndexedIndirect(o.buffers[5], 16) }
     three.gpu.endPass()
 
     three.gpu.beginRenderPass([three.gpu.ColorAttachment { view: three.gpu.canvasView(), loadOp: "load" }])

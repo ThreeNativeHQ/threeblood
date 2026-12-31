@@ -61,7 +61,7 @@ copyFileSync('test/tsl-math/cases.blood', join(app, 'cases.blood'))
 const out = join(work, 'native')
 execFileSync('tools/native/build', [app, out], { stdio: ['ignore', 'ignore', 'inherit'] })
 const png = join(work, 'native.png')
-const run = spawnSync(join(out, 'threeblood-host'), [join(out, 'app.so')], {
+const run = spawnSync(join(out, 'threeblood-host'), [], {
   env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0.01', STRESS_FRAMES: '1', STRESS_OUT: png, WAYLAND_DISPLAY: '' },
   encoding: 'utf8', timeout: 120000,
 })

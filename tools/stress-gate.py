@@ -99,7 +99,7 @@ native, threenative = os.path.join(ROOT, "dist-stress-native"), os.path.join(ROO
 for arm, command in {
         "threeblood": [node, browser_arm, "threeblood"],
         "r188": [node, browser_arm, "r188"],
-        "threeblood-native": [f"{native}/threeblood-host", f"{native}/app.so", f"{native}/assets"],
+        "threeblood-native": [f"{native}/threeblood-host", f"{native}/assets"],
         "threenative-web": [f"{threenative}/run-web"],
         "threenative-native": [f"{threenative}/run-native"]}.items():
     gate.ARMS[arm] = launcher(arm, *command)

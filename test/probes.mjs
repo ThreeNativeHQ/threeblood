@@ -20,7 +20,7 @@ function nativePicture(kind) {
   writeFileSync(join(game, 'main.blood'), readFileSync('test/probes/picture.blood', 'utf8').split('@export')[0])
   if (!kind) execFileSync('tools/native/build', [game, native], { stdio: 'inherit', timeout: 600000 })
   const out = join(temp, 'native.png')
-  execFileSync(join(native, 'threeblood-host'), [join(native, 'app.so')], {
+  execFileSync(join(native, 'threeblood-host'), [], {
     env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: '2', STRESS_OUT: out }, timeout: 60000
   })
   return readFileSync(out)

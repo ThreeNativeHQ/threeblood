@@ -34,7 +34,7 @@ pub fn animate(mut app: App, time: f64) {
 
 function nativePicture(root, kind, frames) {
   const out = join(root, 'native', 'out.png')
-  const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], {
+  const run = spawnSync(join(root, 'native', 'threeblood-host'), [], {
     encoding: 'utf8', timeout: 60000,
     env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(frames), STRESS_OUT: out },
   })

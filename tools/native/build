@@ -1,40 +1,128 @@
 #!/bin/sh
+# tools/native/build <app dir> <out dir> [linux-x64 | windows-x64 | macos-arm64 | android-arm64 | ios-sim-arm64]
+# Builds the app and the host in host/blood/ into one program: <out dir>/threeblood-host, with the assets of the app beside it.
+# windows-x64 builds on Linux with cargo-xwin and lld-link. android-arm64 needs the Android SDK and gives threeblood.apk.
+# macos-arm64 and ios-sim-arm64 build on a Mac, and iOS gives threeblood-host.app.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-[ $# -ge 2 ] || { echo "usage: tools/native/build <app dir> <out dir>" >&2; exit 2; }
+[ $# -ge 2 ] || { echo "usage: tools/native/build <app dir> <out dir> [target]" >&2; exit 2; }
+target=${3:-linux-x64}
 blood=${BLOOD:-"$root/.tools/blood"}
-"$blood" --version | grep -F 'blood 0.0.23 (#304e45c1' >/dev/null
-clang --version | grep -F 'clang version 23.1.7' >/dev/null
+version=$("$blood" --version)
+case $version in "blood 0.0.23 "*) ;; *) echo "tools/native/build needs blood 0.0.23, not $version" >&2; exit 1 ;; esac
+# The measured speeds use this version. Blood takes 16 or newer, and the CI runners have their own.
+[ -n "${CI:-}" ] || clang --version | grep -F 'clang version 23.1.7' >/dev/null
+"$root/tools/native/setup" $target
+libraries=$root/.tools/native-$target
+source=$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/tools" "$2"
-cp -R "$root/src" "$work/"
-cp -R "$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std" "$work/"
-cp "$root/tools/runtime/state.blood" "$work/std/threeblood.blood"
-cp -R "$1" "$work/game"
-# Same entry file the web build picks for this app.
-if grep -qs '^    name: "stress"$' "$work/game/package.blood"; then
-    entry=tools/stress
-    cp -R "$root/tools/stress" "$work/tools/"
-elif grep -qs 'pub fn marker(' "$1"/*.blood; then
-    entry=tools/web
-    cp -R "$root/tools/web" "$work/tools/"
-else
-    entry=tools/gpu
-    name=$(grep -m1 -o 'name: "[A-Za-z0-9_]*"' "$1/package.blood")
-    name=${name#*\"} name=${name%\"}
-    mkdir "$work/tools/gpu"
-    for file in entry package; do
-        sed "s/GAME/$name/g" "$root/tools/gpu/$file.blood" > "$work/tools/gpu/$file.blood"
-    done
+mkdir -p "$2"
+# An engine on top of ThreeBlood builds its games with ENGINE=<its folder>. It has its own tools/workspace and tools/lower/build.
+engine=${ENGINE:-$root}
+"$engine/tools/workspace" "$work" "$1" "$target"
+cp -R "$source/pkg/image" "$work/"
+cp -R "$root/host/blood" "$work/host"
+sed -i.bak '/test_/d' "$work/image/package.blood"
+find "$work/image" -name '*_tests.blood' -delete
+cp "$libraries/webgpu.blood" "$work/host/"
+{
+    echo 'namespace host'
+    echo 'const DFG: [u32; 256] = ['
+    od -An -v -tu4 "$root/host/web/gpu/dfg.bin" | sed 's/\([0-9][0-9]*\)/\1,/g'
+    echo ']'
+} > "$work/host/dfg.blood"
+cp -R "$libraries/lib" "$work/host/vendor"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
+sound=$root/host/native/sound
+program=threeblood-host kind=exe start=host.main entry=desktop
+# wgpu-native is a Rust library too. In one program, the symbols of the Rust runtime of the two would collide.
+case $target in
+linux-x64)
+    cargo build --release --quiet --manifest-path "$sound/Cargo.toml"
+    objcopy --redefine-sym rust_eh_personality=threeblood_eh_personality \
+        "$sound/target/release/libthreeblood_sound.a" "$work/host/vendor/libthreeblood_sound.a" ;;
+windows-x64)
+    program=threeblood-host.exe
+    cargo xwin build --release --quiet --target x86_64-pc-windows-msvc --manifest-path "$sound/Cargo.toml"
+    made=$sound/target/x86_64-pc-windows-msvc/release
+    cp "$made/threeblood_sound.dll.lib" "$work/host/vendor/threeblood_sound.lib"
+    cp "$made/threeblood_sound.dll" "$libraries"/*.dll "$2/"
+    kit=${XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}/xwin
+    export LIB="$kit/crt/lib/x86_64;$kit/sdk/lib/um/x86_64;$kit/sdk/lib/ucrt/x86_64" ;;
+macos-arm64)
+    export MACOSX_DEPLOYMENT_TARGET=15.0
+    cargo build --release --quiet --target aarch64-apple-darwin --manifest-path "$sound/Cargo.toml"
+    xcrun ld -r -arch arm64 -platform_version macos 15.0 15.0 -all_load "$sound/target/aarch64-apple-darwin/release/libthreeblood_sound.a" \
+        -exported_symbol '_threeblood_*' -o "$work/sound.o"
+    xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o" ;;
+android-arm64)
+    program=libmain.so kind=cdylib start=host.sdlMain entry=android
+    sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
+    export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$sdk/ndk/28.2.13676358}"
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang \
+        cargo build --release --quiet --target aarch64-linux-android --manifest-path "$sound/Cargo.toml"
+    cp "$sound/target/aarch64-linux-android/release/libthreeblood_sound.so" "$work/host/vendor/" ;;
+ios-sim-arm64)
+    program=libthreeblood_app.a kind=staticlib start=host.start entry=ios
+    export IPHONEOS_DEPLOYMENT_TARGET=17.4
+    cargo build --release --quiet --target aarch64-apple-ios-sim --manifest-path "$sound/Cargo.toml"
+    xcrun -sdk iphonesimulator ld -r -arch arm64 -platform_version ios-simulator 17.4 17.4 -all_load \
+        "$sound/target/aarch64-apple-ios-sim/release/libthreeblood_sound.a" -exported_symbol '_threeblood_*' -o "$work/sound.o"
+    xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o" ;;
+*) echo "unknown target $target" >&2; exit 2 ;;
+esac
+mv "$work/host/$entry.entry" "$work/host/entry.blood"
+# The host calls the functions of the entry, so they are not exports here.
+for file in "$work"/tools/entry/*.blood; do
+    sed -i.bak "/^@export(/d; s/^\(pub fn .*\) {\$/\1 needs { std.Unsafe } {/; s/^    ffi:.*/    ffi: Ffi {}/" "$file"
+done
+name=$(grep -m1 -o 'name: "[A-Za-z0-9_]*"' "$work/game/package.blood")
+[ "$name" = 'name: "stress"' ] && start_file=stress || start_file=gpu
+mv "$work/host/$start_file.app" "$work/host/app.blood"
+sed -i.bak 's/\] }/, "image", "host"] }/' "$work/workspace.blood"
+# NATIVE_TEST runs the Blood tests of the host itself. It is 1, or more arguments for blood test.
+if [ -n "${NATIVE_TEST:-}" ]; then
+    [ "$NATIVE_TEST" != 1 ] || NATIVE_TEST=
+    cd "$work"
+    "$blood" test --db "$work/.store" $NATIVE_TEST host
+    exit
 fi
-echo "Workspace { members: [\"std\", \"src\", \"game\", \"$entry\"] }" > "$work/workspace.blood"
-[ "$entry" = tools/web ] || "$root/tools/acl/link" "$work" "$work/$entry" linux
-"$root/tools/lower/build" "$work" game web.root --release --emit cdylib -o app.so
-CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8} cargo build --release --manifest-path "$root/host/native/Cargo.toml"
-cp "$work/app.so" "$2/app.so"
-cp "$root/host/native/target/release/threeblood-host" "$2/threeblood-host"
-if [ -d "$work/game/assets" ]; then
-    cp -R "$work/game/assets" "$2/"
-fi
-if [ -d "$work/acllib" ]; then cp "$root/tools/acl/LICENSE-ACL" "$2/"; fi
+# A static library of Blood holds no link flags. The link of the iOS app below names the libraries.
+[ $target != ios-sim-arm64 ] || find "$work" -name package.blood -exec sed -i.bak '/^ *common: Link {.*}$/d' {} +
+"$engine/tools/lower/build" "$work" game "$start" --release --emit "$kind" --target "$target" -o "$program"
+assets=$work/game/assets
+[ ! -d "$work/acllib" ] || cp "$root/tools/acl/LICENSE-ACL" "$2/"
+case $target in
+android-arm64)
+    tools=$sdk/build-tools/36.0.0 platform=$sdk/platforms/android-36/android.jar
+    mkdir -p "$work/apk/lib/arm64-v8a" "$work/classes"
+    cp "$work/$program" "$work"/host/vendor/*.so "$work/apk/lib/arm64-v8a/"
+    unzip -q -j "$libraries/SDL3.aar" classes.jar -d "$work"
+    javac --release 11 -cp "$platform:$work/classes.jar" -d "$work/classes" "$root/host/platforms/android/GameActivity.java"
+    "$tools/d8" --release --min-api 28 --lib "$platform" --output "$work/apk" "$work/classes.jar" "$work"/classes/org/threeblood/app/*.class
+    [ -d "$assets" ] || { assets=$work/none; mkdir "$assets"; }
+    # A debug package: it takes the test settings of the host, and adb can read its files.
+    "$tools/aapt2" link --debug-mode -I "$platform" --manifest "$root/host/platforms/android/AndroidManifest.xml" -A "$assets" -o "$work/app.apk"
+    jar -u -0 -M -f "$work/app.apk" -C "$work/apk" classes.dex -C "$work/apk" lib
+    "$tools/zipalign" -f -P 16 4 "$work/app.apk" "$work/aligned.apk"
+    # One key for all builds, or Android refuses to replace the installed app.
+    key=$root/.tools/android-debug.key
+    [ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass android -alias debug -dname CN=debug -keyalg RSA -validity 10000 >/dev/null 2>&1
+    "$tools/apksigner" sign --v4-signing-enabled false --ks "$key" --ks-pass pass:android --out "$2/threeblood.apk" "$work/aligned.apk"
+    exit ;;
+ios-sim-arm64)
+    app=$2/threeblood-host.app
+    mkdir -p "$app"
+    cp "$root/host/platforms/ios/Info.plist" "$app/"
+    [ ! -d "$assets" ] || cp -R "$assets" "$app/"
+    frameworks=
+    for name in AVFoundation AudioToolbox CoreAudio CoreBluetooth CoreFoundation CoreGraphics CoreHaptics CoreMedia CoreMotion CoreVideo \
+        Foundation GameController IOSurface Metal OpenGLES QuartzCore Security UIKit; do frameworks="$frameworks -framework $name"; done
+    xcrun -sdk iphonesimulator clang -target arm64-apple-ios17.4-simulator -o "$app/threeblood-host" "$work/$program" \
+        $(find "$work" -name 'lib*.a' ! -name "$program" ! -path "$work/.store/*") $frameworks -lobjc -liconv -lc++ -Wl,-u,_threeblood_main -Wl,-alias,_threeblood_main,_main
+    codesign -s - "$app"
+    exit ;;
+esac
+cp "$work/$program" "$2/$program"
+[ ! -d "$assets" ] || cp -R "$assets" "$2/"

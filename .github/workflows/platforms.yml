@@ -1,0 +1,213 @@
+# One job for each platform of the native host, PRD-007. Linux draws the reference pictures, and the last job compares.
+# It proves correct pictures and input. The runners draw on software or virtual GPUs, so it proves no speed.
+name: platforms
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BLOOD_FILES: https://github.com/anomalyco/blood/releases/download/v0.0.23
+  XWIN_FILES: https://github.com/rust-cross/cargo-xwin/releases/download/v0.23.1
+  XWIN_ARCH: x86_64
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Test the checks
+        run: node test/platforms.mjs self
+      - &packages
+        name: System packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends lld mesa-vulkan-drivers libvulkan1 libasound2-dev libpulse-dev libudev-dev libdbus-1-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
+            wayland-protocols libdecor-0-dev libegl-dev
+          mkdir -p "$HOME/.cargo/bin"
+          curl -fsSL "$XWIN_FILES/cargo-xwin-v0.23.1.x86_64-unknown-linux-musl.tar.gz" -o xwin.tar.gz
+          echo 'c492c6dfb7e5ac0eee586b796e0fc950ba13077e7f0bbb046f445d71790d5360  xwin.tar.gz' | sha256sum -c -
+          tar xf xwin.tar.gz -C "$HOME/.cargo/bin"
+          rustup target add x86_64-pc-windows-msvc aarch64-linux-android
+      - &blood
+        name: Blood
+        run: |
+          mkdir -p .tools
+          curl -fsSL "$BLOOD_FILES/blood-0.0.23-linux-x86_64.tar.gz" -o .tools/blood.tar.gz
+          echo '22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  .tools/blood.tar.gz' | sha256sum -c -
+          tar xf .tools/blood.tar.gz -C .tools
+          tools/web/setup
+      - name: Build for Linux
+        run: test/platforms/build linux-x64 out/linux
+      - name: Build for Android
+        run: test/platforms/build android-arm64 out/android
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: android-programs, path: out/android, retention-days: 3 }
+      - name: Draw
+        run: node test/platforms.mjs draw out/linux pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-linux, path: pictures }
+
+  windows-programs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *packages
+      - *blood
+      - name: Headers and libraries of Windows
+        # Unpacking needs about 10 minutes of processor time.
+        run: timeout 1500 cargo xwin cache xwin
+      - name: Build for Windows
+        run: test/platforms/build windows-x64 out/windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows-programs, path: out/windows, retention-days: 3 }
+
+  windows:
+    needs: windows-programs
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: windows-programs, path: out }
+      - name: Draw
+        run: node test/platforms.mjs draw out pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-windows, path: pictures }
+      - name: Window
+        if: always()
+        run: node test/platforms.mjs window out/screen/threeblood-host.exe
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Blood
+        run: |
+          mkdir -p .tools
+          curl -fsSL "$BLOOD_FILES/blood-0.0.23-macos-arm64.tar.gz" -o .tools/blood.tar.gz
+          echo 'f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  .tools/blood.tar.gz' | shasum -a 256 -c -
+          tar xf .tools/blood.tar.gz -C .tools
+          tools/web/setup
+      - name: Build
+        run: test/platforms/build macos-arm64 out
+      - name: Draw
+        run: node test/platforms.mjs draw out pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-macos, path: pictures }
+      - name: Window
+        if: always()
+        run: node test/platforms.mjs window out/screen/threeblood-host
+
+  android:
+    needs: linux
+    # The emulator needs KVM, which only the x64 runners have. Its Android 14 image runs ARM64 apps.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      IMAGE: system-images;android-34;google_apis;x86_64
+      # Without it, avdmanager and the emulator can look in different folders.
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: android-programs, path: out }
+      - name: Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tools=$ANDROID_HOME/cmdline-tools/latest/bin
+          mkdir -p "$ANDROID_AVD_HOME"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null || true
+          echo no | "$tools/avdmanager" create avd --force --name platforms --package "$IMAGE" --device pixel_6
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd platforms -no-window -no-audio -no-boot-anim -no-snapshot -gpu lavapipe \
+            -memory 4096 -cores 4 > emulator.log 2>&1 &
+          for try in $(seq 300); do
+            [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2> /dev/null)" != 1 ] || break
+            kill -0 $! && [ $try != 300 ] || { cat emulator.log; exit 1; }
+            sleep 2
+          done
+          "$ANDROID_HOME/platform-tools/adb" shell getprop ro.product.cpu.abilist
+      - name: Draw
+        run: node test/platforms.mjs phone android out pictures
+      - name: Touch, background and return
+        if: always()
+        run: node test/platforms.mjs touch android out pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-android, path: pictures }
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Blood
+        run: |
+          mkdir -p .tools
+          curl -fsSL "$BLOOD_FILES/blood-0.0.23-macos-arm64.tar.gz" -o .tools/blood.tar.gz
+          echo 'f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  .tools/blood.tar.gz' | shasum -a 256 -c -
+          tar xf .tools/blood.tar.gz -C .tools
+          tools/web/setup
+          rustup target add aarch64-apple-ios-sim
+      - name: Build
+        run: test/platforms/build ios-sim-arm64 out
+      - name: Simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | node -e '
+            const { devices } = JSON.parse(require("fs").readFileSync(0))
+            console.log(Object.entries(devices).filter(([name]) => name.includes("iOS")).flatMap(([, list]) => list).findLast(one => one.name.startsWith("iPhone")).udid)')
+          xcrun simctl boot "$device"
+          open -a Simulator --args -CurrentDeviceUDID "$device"
+          xcrun simctl bootstatus "$device"
+      - name: Draw
+        run: node test/platforms.mjs phone ios out pictures
+      - name: Touch, background and return
+        if: always()
+        run: node test/platforms.mjs touch ios out pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-ios, path: pictures }
+
+  compare:
+    needs: [linux, windows, macos, android, ios]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: pictures-*, path: all }
+      - name: Compare with Linux
+        run: |
+          failed=0
+          for platform in windows macos android ios; do
+            echo "== $platform"
+            node test/platforms.mjs compare all/pictures-linux "all/pictures-$platform" "all/pictures-$platform" || failed=1
+          done
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: pictures-all, path: all }

@@ -1,6 +1,6 @@
 # ThreeBlood
 
-The [Three.js r188 API](ROADMAP-v1.md) in [Blood](https://github.com/anomalyco/blood), on WebGPU. One app source runs in the browser as Wasm and on Linux as native code. The [cube](examples/cube/main.blood) is the smallest app. The [stress scene](examples/stress/main.blood) has 120 walking bodies and 10,000 trees and rocks.
+The [Three.js r188 API](ROADMAP-v1.md) in [Blood](https://github.com/anomalyco/blood), on WebGPU. One app source runs in the browser as Wasm, and as native code on Linux, Windows, macOS, Android and iOS. The [cube](examples/cube/main.blood) is the smallest app. The [stress scene](examples/stress/main.blood) has 120 walking bodies and 10,000 trees and rocks.
 
 ## Port status
 
@@ -44,7 +44,21 @@ tools/web/build examples/cube
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ```
 
-Open http://127.0.0.1:8000/ in a WebGPU browser. On Linux, `tools/native/build examples/cube <folder>` builds the same app, and `<folder>/threeblood-host <folder>/app.so` opens it in a window.
+Open http://127.0.0.1:8000/ in a WebGPU browser.
+
+`tools/native/build examples/cube <folder> [target]` builds the same app as one program:
+
+| Target | Build on | Result in `<folder>` | Checked on |
+|---|---|---|---|
+| `linux-x64` (default) | Linux | `threeblood-host` | A desktop with an NVIDIA GPU |
+| `windows-x64` | Linux, with `cargo-xwin` and `lld` | `threeblood-host.exe` and its DLLs | CI |
+| `macos-arm64` | macOS | `threeblood-host` | CI |
+| `android-arm64` | Linux, with the Android SDK 36, NDK 28.2 and a JDK | `threeblood.apk`, a debug package | CI, in the emulator |
+| `ios-sim-arm64` | macOS | `threeblood-host.app` for the simulator | CI |
+
+An engine on top of ThreeBlood builds its games with the same script: `ENGINE=<engine folder> tools/native/build <game> <folder> [target]`. The engine has its own `tools/workspace`, with the arguments and the result of [the one here](tools/workspace), and its own `tools/lower/build`.
+
+Each native build needs CMake and a Rust toolchain for the sound library. Linux also needs the development packages of X11, Wayland and ALSA. [The CI job](.github/workflows/platforms.yml) lists them.
 
 ## Project settings
 

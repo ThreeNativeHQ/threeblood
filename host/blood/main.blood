@@ -1,0 +1,229 @@
+namespace host
+
+// The start of the native host: the environment, the start of the app and the capture mode. The app is a part of this program.
+
+// Words of the frame output. The app gets its input in the same words.
+const FRAME_WORDS: u64 = 262144
+
+struct Settings {
+    // "capture", "measure", or "" for a window until the user closes it.
+    mode: str
+    out: str
+    // The camera of the stress scene.
+    camera: u32
+    freeze: f64
+    settle: f64
+    profile: f64
+    uncapped: bool
+    frames: u64
+    // Milliseconds between two frames of a capture.
+    step: f64
+    // Frames before the first one of STRESS_FRAMES, with the clock stopped.
+    hold: u64
+    software: bool
+    logged: bool
+}
+
+fn setting(name: std.ffi.CStr, start: str) -> str needs { Sdl } { environment(name) ?? start.clone() }
+fn number(name: std.ffi.CStr, start: f64) -> f64 needs { Sdl } {
+    let text = setting(name, "")
+    try { std.num.parse_f64(text)? } catch { _ => start }
+}
+
+fn Settings.read() -> Result<Settings, str> needs { Sdl } {
+    if setting(c"STRESS_CROWD", "") == "0" || setting(c"STRESS_SHADOWS", "") == "0" || setting(c"STRESS_AA", "") == "0" {
+        return .Err("STRESS_CROWD, STRESS_SHADOWS and STRESS_AA cannot be 0: the native host always draws the full stress scene")
+    }
+    let view = setting(c"STRESS_VIEW", "orbit")
+    if view != "orbit" && view != "close" { return .Err("unknown STRESS_VIEW=$view") }
+    let mode = setting(c"STRESS_MODE", "")
+    if mode != "" && mode != "capture" && mode != "measure" { return .Err("STRESS_MODE=$mode is not handled yet") }
+    .Ok(Settings {
+        mode, out: setting(c"STRESS_OUT", ""), camera: if view == "close" { 1 } else { 0 }, freeze: number(c"STRESS_FREEZE", 10.0), settle: number(c"STRESS_SETTLE", 60.0),
+        profile: number(c"STRESS_PROFILE", 15.0), uncapped: setting(c"STRESS_UNCAPPED", "0") == "1", frames: number(c"STRESS_FRAMES", 2.0).to_u64(), step: number(c"STRESS_STEP", 0.0),
+        hold: number(c"STRESS_HOLD", 0.0).to_u64(), software: environment(c"STRESS_CPU_ADAPTER") is .Some(_), logged: environment(c"STRESS_RECORDS") is .Some(_),
+    })
+}
+
+// Milliseconds since the start of the program.
+fn now() -> f64 needs { Sdl } { Sdl.getTicksNS().to_f64() / 1000000.0 }
+
+// ---------- the app ----------
+
+struct App { handle: u64, out: Vec<u32>, report: Vec<u32> }
+
+// Four words for the random numbers of the app. A test that compares pictures sets STRESS_SEED.
+fn seed() needs { Sdl, std.Unsafe, std.sys.Random } {
+    let fixed = setting(c"STRESS_SEED", "")
+    let same = try { std.num.parse_u32(fixed)? } catch { _ => 0 }
+    if fixed != "" { return web.seed_math(same, same, same, same) }
+    let bytes = try { std.sys.Random.bytes(16)? } catch { _ => Vec.filled(16, 7u8) }
+    web.seed_math(std.bytes.load_u32_le(bytes.view_of(), 0), std.bytes.load_u32_le(bytes.view_of(), 4), std.bytes.load_u32_le(bytes.view_of(), 8), std.bytes.load_u32_le(bytes.view_of(), 12))
+}
+
+// scale is the pixels of one logical pixel.
+fn App.start(features: u32, width: u32, height: u32, time: f64, scale: f64, settings: Settings, assets: str) -> Result<App, str> needs { Sdl, std.Unsafe, std.sys.Random } {
+    seed()
+    web.device_features(features)
+    let handle = match appStart(width.to_f64(), height.to_f64(), time, scale, settings.camera, assets) { .Ok(handle) => handle, .Err(why) => return .Err(why) }
+    if handle == 0 { return .Err("start failed") }
+    let report: Vec<u32> = Vec.filled(6, 0)
+    if !appReport(handle, mut report[..]) { return .Err("report failed") }
+    .Ok(App { handle, out: Vec.filled(FRAME_WORDS, 0), report })
+}
+
+// One frame call: the input goes in, and the header of the commands comes out in the first 16 words.
+fn App.frame(mut app: App, mut exec: Exec, time: f64, wait: bool) needs { wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio } fails { Fail } {
+    exec.collect(wait)
+    exec.assets.poll(wait, mut exec.inbox)
+    exec.inbox.feed(mut app.out[..])
+    if web.frame(app.handle, time, mut app.out[..]) != 16 || app.out[0] != 4 { fail refused("Invalid frame") }
+}
+
+// ---------- the adapter ----------
+
+const FEATURE_NAMES: [str; 20] = [
+    "depth-clip-control", "depth32float-stencil8", "texture-compression-bc", "texture-compression-bc-sliced-3d",
+    "texture-compression-etc2", "texture-compression-astc", "texture-compression-astc-sliced-3d", "timestamp-query",
+    "indirect-first-instance", "shader-f16", "rg11b10ufloat-renderable", "bgra8unorm-storage", "float32-filterable",
+    "float32-blendable", "clip-distances", "dual-source-blending", "subgroups", "core-features-and-limits",
+    "texture-formats-tier1", "texture-formats-tier2",
+]
+
+fn vendorName(id: u32) -> str {
+    if id == 0x1002 || id == 0x1022 { return "amd" }
+    if id == 0x10de { return "nvidia" }
+    if id == 0x8086 { return "intel" }
+    if id == 0x13b5 { return "arm" }
+    if id == 0x5143 { return "qualcomm" }
+    if id == 0x106b { return "apple" }
+    if id == 0x10005 { return "mesa" }
+    if id == 0 { return "" }
+    let digits: str = "0123456789abcdef"
+    let text: str = "0x"
+    for shift: u32 in 0..4 {
+        let at = ((id >> (12 - shift * 4)) & 15).to_u64()
+        text.push(digits[at..at + 1])
+    }
+    text
+}
+
+// Input record 30, once at the start. host/web/gpu/adapter.js is the same for the browser.
+fn adapterRecord(gpu: Device) -> Vec<u32> needs { wgpu.Gpu, Sdl, Vulkan } {
+    let words: Vec<u32> = []
+    for text in [gpu.info.name.clone(), vendorName(gpu.info.vendor), gpu.info.backend.clone(), gpu.info.driver.clone()] { pushText(mut words, text) }
+    let limits = wgpu.Limits {}
+    let _ = wgpu.Gpu.deviceGetLimits(gpu.device, mut limits)
+    let small: Vec<u32> = [limits.maxTextureDimension1D, limits.maxTextureDimension2D, limits.maxTextureDimension3D, limits.maxTextureArrayLayers]
+    let values: Vec<f64> = []
+    for value in small { values.push(value.to_f64()) }
+    for value in [limits.maxBufferSize, limits.maxUniformBufferBindingSize, limits.maxStorageBufferBindingSize] { values.push(value.to_f64()) }
+    for value in [
+        limits.maxComputeWorkgroupStorageSize, limits.maxComputeInvocationsPerWorkgroup, limits.maxComputeWorkgroupSizeX, limits.maxComputeWorkgroupSizeY,
+        limits.maxComputeWorkgroupSizeZ, limits.maxComputeWorkgroupsPerDimension,
+    ] { values.push(value.to_f64()) }
+    words.push(values.len().to_u32())
+    for value in values { pushReal(mut words, value) }
+    let names: Vec<u64> = []
+    for i: u64 in 0..20 { if gpu.features & (1u32 << i.to_u32()) != 0 { names.push(i) } }
+    words.push(names.len().to_u32())
+    for i in names { pushText(mut words, FEATURE_NAMES[i]) }
+    words.push(gpu.info.device)
+    let (subgroup, memory, _) = if gpu.info.backend == "vulkan" { vulkanFacts(gpu.info.vendor, gpu.info.device) } else { (gpu.info.subgroup, 0u32, true) }
+    words.push(subgroup)
+    words.push(memory)
+    words
+}
+
+// ---------- capture ----------
+
+// The pixels of a texture, without the padding of its rows.
+fn readPixels(exec: Exec, canvas: Canvas) -> Vec<u8> needs { wgpu.Gpu, Wgpu, std.Unsafe } {
+    let device = exec.gpu.device
+    let row = canvas.width.to_u64() * 4
+    let padded = (row + 255) / 256 * 256
+    let size = padded * canvas.height.to_u64()
+    let buffer = wgpu.Gpu.deviceCreateBuffer(device, wgpu.BufferDescriptor { usage: wgpu.BufferUsage.CopyDst | wgpu.BufferUsage.MapRead, size })
+    let encoder = wgpu.Gpu.deviceCreateCommandEncoder(device, 0)
+    wgpu.Gpu.commandEncoderCopyTextureToBuffer(encoder, wgpu.TexelCopyTextureInfo { texture: canvas.texture, aspect: wgpu.TextureAspect.All },
+        wgpu.TexelCopyBufferInfo { buffer, layout: wgpu.TexelCopyBufferLayout { bytesPerRow: padded.to_u32(), rowsPerImage: canvas.height } },
+        wgpu.Extent3D { width: canvas.width, height: canvas.height, depthOrArrayLayers: 1 })
+    let commands: Vec<u64> = [wgpu.Gpu.commandEncoderFinish(encoder, 0)]
+    wgpu.Gpu.queueSubmit(exec.gpu.queue, 1, std.web.address(commands.view_of()))
+    wgpu.Gpu.commandBufferRelease(commands[0])
+    wgpu.Gpu.commandEncoderRelease(encoder)
+    let flag = mapBuffer(buffer, size)
+    let _ = Wgpu.devicePoll(device, 1, 0)
+    let pixels: Vec<u8> = Vec.filled(row * canvas.height.to_u64(), 0u8)
+    if std.web.load<u32>(flag) == 1 {
+        let from = wgpu.Gpu.bufferGetConstMappedRange(buffer, 0, size)
+        let to = std.web.address(pixels.view_of())
+        for y: u64 in 0..canvas.height.to_u64() { for x: u64 in 0..canvas.width.to_u64() { std.web.store<u32>(to + y * row + x * 4, std.web.load<u32>(from + y * padded + x * 4)) } }
+    }
+    std.web.drop(flag)
+    wgpu.Gpu.bufferRelease(buffer)
+    pixels
+}
+
+fn writePng(exec: Exec, canvas: Canvas, path: str) -> Result<(), str> needs { wgpu.Gpu, Wgpu, Sdl, std.Unsafe } {
+    let png = try { image.png_encode(image.Image { w: canvas.width, h: canvas.height, pixels: readPixels(exec, canvas) })? } catch { _ => return .Err("$path: cannot encode the picture") }
+    writeFile(path, png.view_of())
+}
+
+// The path of the picture of an extra canvas: out.png gives out-2.png.
+fn siblingPath(path: str, id: u32) -> str {
+    let dot = std.text.rfind(path, ".") ?? path.len()
+    "${path[..dot]}-$id${path[dot..]}"
+}
+
+fn capture(settings: Settings, assets: str) -> Result<(), str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Vulkan, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
+    let gpu = match Device.open(openInstance(), 0, settings.software) { .Ok(gpu) => gpu, .Err(why) => return .Err(why) }
+    let inbox = Inbox.new(settings.logged)
+    inbox.push(30, adapterRecord(gpu).view_of())
+    let app = match App.start(gpu.features, 1280, 720, settings.freeze * 1000.0, 1.0, settings, assets) { .Ok(app) => app, .Err(why) => return .Err(why) }
+    let exec = Exec.new(move gpu, move inbox, wgpu.TextureFormat.RGBA8Unorm, assets)
+    let canvas = Canvas {}
+    for i: u64 in 0..settings.hold + std.num.max(settings.frames, 1) {
+        // The clock stands still while the files of the app arrive.
+        if i < settings.hold { Sdl.delayNS(10000000) }
+        let passed = if i > settings.hold { (i - settings.hold).to_f64() } else { 0.0 }
+        let why = try {
+            app.frame(mut exec, settings.freeze * 1000.0 + passed * settings.step, true)?
+            if app.out[2] == 0 || app.out[3] == 0 { fail refused("frame has zero size") }
+            // A new texture for each frame, as the canvas of a window has.
+            canvas.release()
+            canvas = Canvas.new(exec.gpu.device, 1, exec.format, app.out[2], app.out[3])
+            exec.run(app.out.view_of(), canvas)?
+            ""
+        } catch { why => why.text.clone() }
+        if why != "" { return .Err(why) }
+        // test/platforms.mjs compares this count with the last one.
+        if i == settings.hold + 99 { log("frame 100, ${exec.live()} live GPU objects") }
+    }
+    let path = if settings.out == "" { "shots/capture.png" } else { settings.out.clone() }
+    if writePng(exec, canvas, path) is .Err(why) { return .Err(why.clone()) }
+    // A canvas target other than the page canvas gets a picture of its own.
+    for one in exec.canvases {
+        let extra = siblingPath(path, one.id)
+        if writePng(exec, one, extra) is .Err(why) { return .Err(why.clone()) }
+        log("wrote $extra")
+    }
+    log("wrote $path, ${exec.live()} live GPU objects")
+    web.dispose(app.handle)
+    .Ok(())
+}
+
+// ---------- start ----------
+
+// The whole program after the entry of the platform in desktop.entry or mobile.entry. The result is the exit code.
+fn run(assets: str) -> i32 needs { wgpu.Gpu, Wgpu, SoundLibrary, Vulkan, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
+    let result: Result<(), str> = match Settings.read() {
+        .Err(why) => .Err(why)
+        .Ok(settings) => if settings.mode == "capture" { capture(settings, assets) } else { showWindow(settings, assets) }
+    }
+    if result is .Err(why) {
+        log("threeblood-host: $why")
+        return 1
+    }
+    0
+}

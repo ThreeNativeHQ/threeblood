@@ -123,7 +123,7 @@ pub fn resize(mut app: App, width: f64, height: f64) {
   const pngs = []
   for (const n of [1, 2]) {
     const png = join(nativeDir, `run${n}.png`)
-    const run = spawnSync(join(out, 'threeblood-host'), [join(out, 'app.so')], {
+    const run = spawnSync(join(out, 'threeblood-host'), [], {
       env: {
         ...process.env, STRESS_MODE: 'capture', STRESS_VIEW: 'orbit', STRESS_FREEZE: '0',
         STRESS_OUT: png, WAYLAND_DISPLAY: '',

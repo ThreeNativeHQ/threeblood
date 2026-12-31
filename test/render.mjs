@@ -117,7 +117,7 @@ if(import.meta.filename===process.argv[1]) {
     })
     execFileSync('tools/native/build',[cwd+'/cube',cwd+'/native'],{stdio:'inherit',timeout:600000})
     const count=frames=>{
-      const run=spawnSync(cwd+'/native/threeblood-host',[cwd+'/native/app.so'],{encoding:'utf8',timeout:60000,
+      const run=spawnSync(cwd+'/native/threeblood-host',[],{encoding:'utf8',timeout:60000,
         env:{...process.env,STRESS_MODE:'capture',STRESS_FREEZE:'1',STRESS_FRAMES:frames,STRESS_OUT:cwd+'/native/out.png'}})
       assert.equal(run.status,0,run.stderr||run.signal)
       assert.doesNotMatch(run.stderr,/error/i)

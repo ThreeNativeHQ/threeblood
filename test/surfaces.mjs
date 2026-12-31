@@ -55,7 +55,7 @@ pub fn animate(mut app: App, time: f64) {
       let native = ''
       if (!process.env.WEB && pixels) {
         const out = join(root, 'native', 'out.png')
-        const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+        const run = spawnSync(join(root, 'native', 'threeblood-host'), [], { encoding: 'utf8', timeout: 60000,
           env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: '3', STRESS_OUT: out } })
         if (run.status !== 0 || /error/i.test(run.stderr)) failures.push(`${name}: native ${run.stderr.slice(0, 1500) || run.signal}`)
         else {

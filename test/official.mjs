@@ -246,7 +246,7 @@ try {
     if (!process.env.WEB && LIMITS[name]?.nativeReason) line.push('native skipped: ' + LIMITS[name].nativeReason)
     else if (!process.env.WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
-      const host = spawnSync(join(at, 'threeblood-host'), [join(at, 'app.so'), ...(existsSync(join(at, 'assets')) ? [join(at, 'assets')] : [])], { encoding: 'utf8', timeout: 120000,
+      const host = spawnSync(join(at, 'threeblood-host'), [...(existsSync(join(at, 'assets')) ? [join(at, 'assets')] : [])], { encoding: 'utf8', timeout: 120000,
         env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: String(name in FILES ? HOLD : 0), STRESS_OUT: out } })
       if (host.status !== 0 || /error/i.test(host.stderr)) failures.push(`${name}: native: ${(host.stderr || String(host.signal)).slice(0, 1500)}`)
       else {

@@ -35,7 +35,7 @@ try {
     // The native host: the picture of test/compute/native has one gray pixel for each byte of the buffers.
     const out = join(root, 'native'), png = join(out, 'out.png')
     execFileSync('tools/native/build', ['test/compute/native', out], { stdio: ['ignore', 'ignore', 'inherit'], timeout: 600000 })
-    const run = spawnSync(join(out, 'threeblood-host'), [join(out, 'app.so')], { encoding: 'utf8', timeout: 60000,
+    const run = spawnSync(join(out, 'threeblood-host'), [], { encoding: 'utf8', timeout: 60000,
       env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '0', STRESS_FRAMES: '102', STRESS_OUT: png } })
     assert.equal(run.status, 0, run.stderr || run.signal)
     assert.doesNotMatch(run.stderr, /error/i)

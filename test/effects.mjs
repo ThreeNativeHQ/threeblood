@@ -174,7 +174,7 @@ pub fn animate(mut app: App, time: f64) {
       let native = ''
       if (!process.env.WEB && image) {
         const png = join(root, 'native', 'out.png')
-        const run = spawnSync(join(root, 'native', 'threeblood-host'), [join(root, 'native', 'app.so')], { encoding: 'utf8', timeout: 60000,
+        const run = spawnSync(join(root, 'native', 'threeblood-host'), [], { encoding: 'utf8', timeout: 60000,
           env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(kind), STRESS_FRAMES: String(FRAMES[kind]), STRESS_OUT: png } })
         const share = run.status === 0 && !/error/i.test(run.stderr) ? await page.evaluate(match, [readFileSync(png).toString('base64'), image]) : 0
         native = `  native ${(share * 100).toFixed(2)}%`

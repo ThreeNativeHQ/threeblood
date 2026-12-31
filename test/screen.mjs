@@ -329,7 +329,7 @@ async function native() {
     ...process.env, VK_DRIVER_FILES: '/usr/share/vulkan/icd.d/lvp_icd.json', STRESS_CPU_ADAPTER: '1', STRESS_RECORDS: '1',
   }
   // A host that cannot start says why, and does not panic in the redraw that the window already asked for.
-  const refused = spawnSync(join(out, 'threeblood-host'), [join(out, 'app.so')],
+  const refused = spawnSync(join(out, 'threeblood-host'), [],
     { env: { ...env, STRESS_CPU_ADAPTER: undefined }, encoding: 'utf8', timeout: 30000 })
   assert.equal(refused.status, 1, 'a host without a GPU: ' + refused.stderr)
   assert.match(refused.stderr, /refusing the CPU adapter/)
@@ -347,10 +347,10 @@ async function native() {
   }
   const list = []
   let log = '', rest = '', wm
-  // A stand-in for the opener of the system, so no browser starts.
+  // A stand-in for the opener of the system, so no browser starts. SDL asks the desktop portal first, so the host gets no session bus.
   const opened = join(root, 'opened')
   writeFileSync(join(root, 'xdg-open'), `#!/bin/sh\necho "$1" >> ${opened}\n`, { mode: 0o755 })
-  const host = spawn(join(out, 'threeblood-host'), [join(out, 'app.so')], { env: { ...env, PATH: root + ':' + env.PATH } })
+  const host = spawn(join(out, 'threeblood-host'), [], { env: { ...env, PATH: root + ':' + env.PATH, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/nonexistent' } })
   host.stderr.on('data', data => {
     log += data
     const lines = (rest + data).split('\n')

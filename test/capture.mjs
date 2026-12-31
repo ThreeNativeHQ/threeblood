@@ -24,9 +24,6 @@ try {
   }
   writeFileSync(join(root, 'tone.wav'), wav)
   writeFileSync(join(root, 'tone.raw'), raw)
-  writeFileSync(join(root, 'alsa.conf'), `pcm.null { type null }
-pcm.plug { @args [ SLAVE ] @args.SLAVE { type string } type plug slave.pcm $SLAVE }
-pcm.default { type file slave.pcm "null" file "/dev/null" infile "${root}/tone.raw" format raw }`)
   execFileSync('tools/runtime/build', ['test/sound', 'sound_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
   const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync(join(root, 'app.wasm')))
   e.__wasm_call_ctors()
@@ -41,8 +38,8 @@ pcm.default { type file slave.pcm "null" file "/dev/null" infile "${root}/tone.r
   })
   assert.deepEqual(commands, [[85], [86, 42, 48000, 0], [87, 42]])
   if (process.env.NATIVE !== '0') {
-    execFileSync('cargo', ['test', '--manifest-path', 'host/native/Cargo.toml', 'capture_tone', '--', '--ignored'], {
-      stdio: 'inherit', env: { ...process.env, ALSA_CONFIG_PATH: join(root, 'alsa.conf') }
+    execFileSync('tools/native/build', ['examples/cube', join(root, 'native')], {
+      stdio: 'inherit', env: { ...process.env, SDL_AUDIO_DISK_INPUT_FILE: join(root, 'tone.raw'), CAPTURE_TONE: '1', NATIVE_TEST: '-k tone' }
     })
   }
   if (process.env.WEB !== '0') {

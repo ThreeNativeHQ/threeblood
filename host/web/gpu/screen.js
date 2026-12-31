@@ -1,5 +1,5 @@
 // The pointer, cursor and window calls 90 to 99 of src/gpu/window.blood, with their answers in the frame input.
-// host/native/src/screen.rs is the same for Linux.
+// host/blood/window.blood is the same for the native host.
 const POINTER = 90, VISIBLE = 91, PICTURE = 92, SIZE = 93, FULL = 94, POSITION = 95, OPEN = 96, REPORT = 97, RATE = 98, SYNC = 99
 const SCHEMES = ['http:', 'https:', 'mailto:']
 
