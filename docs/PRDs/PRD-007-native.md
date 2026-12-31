@@ -1,67 +1,135 @@
-# PRD-007 — After v1: Windows, macOS, Android and iOS hosts
+# PRD-007 — One native host in Blood for Linux, Windows, macOS, Android and iOS, with a CI job for each
 
-**Status:** NOT STARTED  
-**Priority:** P3 — v1 covers the browser and Linux. This starts after v1.  
-**Complexity:** 9 (HIGH)  
-**Owner:** ThreeBlood engineering  
-**Depends on:** PRD-006
+**Status:** NOT STARTED
+**Priority:** P1 — João asked for Windows, mobile and a platform check on 2026-12-30, and only Linux and the browser run today.
+**Complexity:** 9 (HIGH)
+**Owner:** ThreeBlood engineering
+**Depends on:** PRD-006 (done)
 
 ## Context
 
-Linux works since PRD-010: a Rust `wgpu` host runs the same app and draws the same pictures. v1 keeps it equal to the browser. The other systems are after v1. The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/targets.md) distinguishes tested platforms, experimental Windows and cross-compiled systems. Compiler output alone does not establish rendering support.
+A host opens the window, sends input and time to the app, and gives the frame commands to the GPU. The native host is now a Rust program of about 6,000 lines in `host/native/`. It works on Linux only. João wants Blood for everything, with other languages only where Blood cannot do the work (2026-12-30).
+
+**Blood can do it.** Blood calls C libraries without any C code of ours. Two finished libraries cover the work, and both publish builds for all five platforms:
+
+- [`wgpu-native`](https://github.com/gfx-rs/wgpu-native) v29.0.1.1: the C interface of the `wgpu` library that the Rust host uses.
+- [SDL3](https://github.com/libsdl-org/SDL) 3.4.22: window, keyboard, pointer, touch, gamepads, sound output and microphone.
+
+A test program of about 90 lines, only in Blood 0.0.23, opened SDL3, listed the graphics cards and made a GPU device through a callback (2026-12-30):
+
+| Platform | Result |
+|---|---|
+| Linux x64 | ✅ Runs. SDL window, and a Vulkan device on the RTX 2080 |
+| Windows x64 | ✅ Builds from Linux and runs under Wine with a Vulkan device. ⚠️ The window was not made, because the test used the SDL driver without a display. Real Windows is unverified |
+| Android ARM64 | ✅ Links as `libmain.so` with `SDL_main`, the form that SDL expects in an APK. ⚠️ Not run |
+| macOS, iOS | ⚠️ Not tried. Both need a Mac, and CI has them |
+
+The app half is ready too. The cube, GPU test and stress apps build for Windows, and their pictures under Wine had 0 of 921,600 pixels different from Linux. The cube builds for Android.
+
+**What the test program showed**
+
+- A callback needs `@c_fn("name")` and a service with `@c_symbol("name")`. A C struct passed by value needs `move` in both places.
+- `Link` has no Android entry. The libraries for Android go under `common`.
+- Blood has only an ARM64 target for Android, and iOS gets a static library that Xcode links.
+
+**CI:** the repository is public. A probe started the Linux and Windows jobs within seconds and both passed. The macOS job was still in the queue when this PRD was written ([run](https://github.com/ThreeNativeHQ/threeblood/actions/runs/52874756409)).
 
 ## Solution
 
-Keep the Blood scene, simulation, graph and public API. Replace the browser host with a native surface, input, clock, filesystem and graphics adapter. Evaluate direct native submission against command replay. No WebView, Wasm runtime or JS engine. Retain the same Blood-facing renderer names and error semantics.
+Write the host in Blood under `host/blood/`, and build it with the app into one program. The host then calls the app directly and does not load it as a dynamic library. iOS needs this, because Blood makes only static libraries there. The app source, the public API and the frame commands stay the same.
+
+| Part | Now | Then |
+|---|---|---|
+| GPU commands | Rust, `wgpu` 31 | Blood, `wgpu-native` 29 |
+| Window, input, gamepads, microphone | Rust, `winit`, `gilrs`, ALSA | Blood, SDL3 |
+| Image decoding | Rust crates | Blood `image` package |
+| Sound graph (filters, 3D sound, analyser) | Rust, `web-audio-api` | **Workaround:** the same Rust code behind a small C interface. SDL3 only plays samples, and Blood has no ready sound graph with HRTF |
+| Browser host | JavaScript | JavaScript. A browser gives Wasm no direct access to WebGPU or the page |
+
+Linux comes first, because the Rust host there is the reference for pictures and speed. Delete the Rust host only after the Blood host passes the same tests at the same speed.
+
+One workflow, `.github/workflows/platforms.yml`, has one job for each platform. It runs on a push to `main` and by hand, with read-only permissions, pinned versions with checksums, a time limit for each job and only standard runners. Linux draws the reference pictures. A last job compares the others with them and uploads all.
+
+**Risks**
+
+- `wgpu-native` is two versions behind the Rust host. A shader or feature can behave differently. The picture tests find this.
+- The commands carry WebGPU names as text, and `wgpu-native` needs numbers. Generate that table from its header. Do not type it by hand.
+- The Android emulator in CI is x64 and the app is ARM64. The emulator may translate it, but this is untested. If it does not, the Android frame needs a phone.
+- CI draws on software or virtual GPUs. It proves correct pictures, not speed.
 
 Apply the [r188 compatibility and measurement rules](README.md).
 
 ## Non-Goals
 
-- Claiming blanket platform support from cross-compilation.
+- Direct Vulkan, Direct3D or Metal code.
+- A new sound graph in Blood. It gets its own PRD if João wants the last Rust code gone.
+- Store release, notarization and installers.
+- Windows ARM64, Intel Macs, 32-bit phones and phone browsers.
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local] The cube, arena and stress apps run on Linux, accept input and release resources without app edits. — proof: `node test/native-linux.mjs` — Evidence: the stress app draws the r188 pictures (PRD-010, AC-8). PRD-004 and PRD-017 add the arena and input.
-- [ ] AC-2 [shared · platform CI native-devices] Both unchanged examples pass lifecycle, state and image checks on each supported OS/architecture pair. — proof: `node test/native-devices.mjs` — Evidence: pending.
-- [ ] AC-3 [shared · platform CI native-matrix] Every target has a run verdict or named blocker. — proof: `node test/native-matrix.mjs` — Evidence: pending.
-- [ ] AC-4 [local] Record p50, p95 and peak memory versus same-machine web. — proof: `node test/native-linux.mjs` — Evidence: pending.
-- [ ] AC-5 [shared · platform CI native-matrix] Each claimed port has a real device frame, input test and timing result. — proof: `node test/native-matrix.mjs` — Evidence: pending.
+A picture **matches** when at least 99% of its pixels are within 8 of 255 levels of the Linux picture from the same run, and the scene covers at least 2% of it. CI draws the unchanged cube and stress apps.
+
+- [ ] AC-1 [local]: On Linux, the Blood host passes every test that the Rust host passes: pictures, errors, windows, input, sound and microphone. — proof: `node test/gpu.mjs`, `native.mjs`, `screen.mjs`, `inputs.mjs`, `audio.mjs` and `capture.mjs` — Evidence: pending.
+- [ ] AC-2 [local]: The stress scene is at most 2% slower than with the Rust host, as the median of three alternating pairs on the desktop. Frame p50, p95 and peak memory are recorded for both hosts and the browser. — proof: `python3 tools/stress-gate.py measure`, three alternating pairs — Evidence: pending.
+- [ ] AC-3 [local]: The Rust window, input, image and GPU code is deleted. Only the sound library stays in Rust. — proof: `tools/native/build examples/cube <out>` and the AC-1 tests after the deletion — Evidence: pending.
+- [ ] AC-4 [shared · push to `main`]: Windows x64 (Direct3D 12) and macOS ARM64 (Metal) draw matching pictures. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: pending.
+- [ ] AC-5 [shared · push to `main`]: On Windows and macOS, the test app opens a window, resizes, takes key and pointer input, and closes with exit code 0. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: pending.
+- [ ] AC-6 [shared · push to `main`]: Android ARM64 (Vulkan) and the iOS simulator (Metal) draw matching pictures. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: pending.
+- [ ] AC-7 [shared · push to `main`]: The Android APK and the iOS app start, take a touch, and draw again after a move to the background and back. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: pending.
 
 ## Blocked on
 
-- Platform engineering must provide SDKs, signing and physical runners for AC-2 and AC-3. Record unsupported toolchains explicitly and keep those ports open.
+- Frames, input, sound and speed on real hardware. Unblocked by João: a Windows PC with a GPU, a Mac, an Android phone with USB debugging and an iPhone.
+- An app on a physical iPhone. Unblocked by João: an Apple developer account for signing.
 
 ## Integration Ledger
 
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
-| Linux reference | Blood app → Linux surface | host/native/ | AC-1, AC-4 |
-| Desktop and mobile | native package → physical device | host/native/platforms/ | AC-2 |
-| Remaining targets | platform build → capability matrix | host/native/targets/ | AC-3, AC-5 |
+| Native host | `tools/native/build <app> <out> [target]` → one program with app and host | Replaces `host/native/src/` except sound | AC-1, AC-3 |
+| Desktop | The same script → Windows and macOS programs | New | AC-4, AC-5 |
+| Mobile | The same script → APK or iOS app | New | AC-6, AC-7 |
+| Platform check | Push to `main` → `platforms.yml` → picture comparison | New | AC-4 to AC-7 |
+
+## Decisions
+
+- 2026-12-30 (João): use Blood for everything, and a workaround only where Blood cannot do it. This replaces the earlier plan to port the Rust host.
+- 2026-12-30 (João): the platforms are Android, iOS, Windows, Linux and macOS. Linux musl, Mac Catalyst, tvOS, visionOS and watchOS are out of scope.
+- 2026-12-30 (João): a CI job checks the platforms. Local tests stay the gate for a merge.
+- 2026-12-30 (engineering): use SDL3 and `wgpu-native`, not the Blood `ui` package. `ui` is a toolkit for controls and text, and its own hosts are C and Objective-C.
+- 2026-12-30 (engineering): start with one thread. In the official round, two threads gave 951.1 FPS and one gave 949.5.
+- 2026-12-30 (engineering): the match limit is not exact equality, because each GPU rounds edges in its own way. Change it only with measured pictures.
 
 ## Execution Phases
 
-#### Phase 1: Linux reference
+#### Phase 1: The Blood host replaces the Rust host on Linux
 
-**Status:** NOT STARTED  
-**Files:** host/native/, examples/cube/, test/native-linux.mjs  
-**Implementation:** The Linux x64 host uses `wgpu` with Vulkan. Build the identical Blood cube and GLB app with a different target only. Compare state traces and visually review image differences against web.
+**Status:** NOT STARTED
+**Files:** `host/blood/` (package, `gpu.blood`, `window.blood`, `input.blood`, `main.blood`), `host/native/` (sound library only), `tools/native/setup`, `tools/native/build`
+**Implementation:** Work in this order and keep each step green.
 
-- [ ] Linux reference passes through Blood app → Linux surface — proof: `node test/native-linux.mjs` — covers AC-1, AC-4.
+1. Download the pinned libraries into `.tools/` with checksums, as `tools/web/setup` does for Blood.
+2. Draw one frame to a PNG: the cube, then the GPU test, then stress. Compare each with the Rust host.
+3. Add the window, input, gamepads and microphone with SDL3. Images use the Blood `image` package.
+4. Put the Rust sound code behind a C interface and link it.
+5. Measure the speed. If it is more than 2% slower, find the cause before the next step.
+6. Delete the replaced Rust code.
 
-#### Phase 2: Desktop and mobile
+- [ ] Linux runs on the Blood host alone, with the same pictures and speed. — proof: the tests of AC-1 and `python3 tools/stress-gate.py measure` — covers AC-1, AC-2, AC-3.
 
-**Status:** NOT STARTED  
-**Files:** host/native/platforms/, test/native-devices.mjs  
-**Implementation:** Build-only targets remain unverified. Prioritize macOS Metal, Windows D3D12, Android Vulkan and iOS Metal. Track x64 and ARM64 where supported. Test resize, suspend, surface loss, touch and packaging on devices.
+#### Phase 2: Windows and macOS, with the CI workflow
 
-- [ ] Desktop and mobile passes through native package → physical device — proof: `node test/native-devices.mjs` — covers AC-2.
+**Status:** NOT STARTED
+**Files:** `.github/workflows/platforms.yml`, `tools/native/build`, `host/blood/package.blood`, `test/platforms.mjs`
+**Implementation:** Add a target argument to the build script. Build Windows from Linux and run it on a Windows runner. Build and run macOS on a macOS runner. Make `test/platforms.mjs` fail first on a blank picture and on a changed picture.
 
-#### Phase 3: Remaining targets
+- [ ] The `linux`, `windows` and `macos` jobs are green in one run on `main`. — proof: `platforms.yml` — covers AC-4, AC-5.
 
-**Status:** NOT STARTED  
-**Files:** host/native/targets/, test/native-matrix.mjs  
-**Implementation:** Reconcile the pinned compiler list including Linux musl, Catalyst, tvOS, visionOS and watchOS. Track any extra OS by SDK, toolchain, graphics support and access. Separate simulator from device results.
+#### Phase 3: Android and iOS
 
-- [ ] Remaining targets passes through platform build → capability matrix — proof: `node test/native-matrix.mjs` — covers AC-3, AC-5.
+**Status:** NOT STARTED
+**Files:** `host/platforms/android/`, `host/platforms/ios/`, `host/blood/window.blood`, `host/blood/input.blood`, `.github/workflows/platforms.yml`
+**Implementation:** Use the Android project and the iOS setup that SDL3 gives. Load assets from the package. Send touch as the pointer events that the browser host sends. Release the drawing surface when the app goes to the background and make it again on return.
+
+- [ ] The `android` and `ios` jobs are green in one run on `main`. — proof: `platforms.yml` — covers AC-6, AC-7.
