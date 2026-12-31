@@ -1,6 +1,6 @@
 # PRD-007 — One native host in Blood for Linux, Windows, macOS, Android and iOS, with a CI job for each
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Priority:** P1 — João asked for Windows, mobile and a platform check on 2026-12-30, and only Linux and the browser run today.
 **Complexity:** 9 (HIGH)
 **Owner:** ThreeBlood engineering
@@ -58,7 +58,7 @@ One workflow, `.github/workflows/platforms.yml`, has one job for each platform. 
 - macOS and iOS have no local check, so each fix waits for a macOS runner. Do all work that Linux can prove first, and keep the compile step and the picture step apart in the log.
 - CI draws on software or virtual GPUs. It proves correct pictures, not speed.
 
-Apply the [r188 compatibility and measurement rules](README.md).
+Apply the [r188 compatibility and measurement rules](../README.md).
 
 ## Non-Goals
 
@@ -80,15 +80,15 @@ Each platform job, macOS and iOS included, runs the same **smoke test**:
 4. The bytes that the GPU test app reads back are exactly the expected ones.
 5. The job uploads the picture, the Linux picture and a picture of the differences, also when it fails.
 
-- [ ] AC-1 [local]: On Linux, the Blood host passes every test that the Rust host passes: pictures, errors, windows, input, sound and microphone. — proof: `node test/gpu.mjs`, `native.mjs`, `screen.mjs`, `inputs.mjs`, `audio.mjs` and `capture.mjs` — Evidence: 2026-12-30, after the deletion and on top of v1.4.0: all six exit 0. The Blood tests of the host pass too. Full screen is unverified, because this PC has no `xfwm4`.
-- [ ] AC-2 [local]: The stress scene is at most 2% slower than with the Rust host, as the median of three alternating pairs on the desktop. Frame p50, p95 and peak memory are recorded for both hosts and the browser. — proof: `python3 tools/stress-gate.py measure`, three alternating pairs — Evidence: 2026-12-30, RTX 2080, the same app source from v1.4.0, hidden display, no void run. Frame p50 of Rust and Blood in ms: 0.941 and 0.950, 1.007 and 0.967, 1.000 and 0.953. The median pair is 3.97% faster. Frame p95: 1.055 and 1.326, 1.332 and 1.431, 1.643 and 1.229, with a median of +7.43% and a spread of −25% to +26%, because other programs ran (load 5 to 11). Processor time p50 is higher: 0.694 against 0.499 ms (medians). The GPU is the limit here. Peak memory (PSS): Rust 205 MiB, Blood 189 MiB, Chromium 668 MiB. The browser has frame p50 1.025 ms and p95 1.465 ms in [the official round](../performance/README.md) of 2026-12-29, not measured again here.
-- [ ] AC-3 [local]: The Rust window, input, image and GPU code is deleted. Only the sound library stays in Rust. — proof: `tools/native/build examples/cube <out>` and the AC-1 tests after the deletion — Evidence: 2026-12-30, `host/native/` holds only `sound/`, and the build and the tests of AC-1 pass.
-- [ ] AC-4 [shared · push to `main`]: Windows x64 (Direct3D 12) and macOS ARM64 (Metal) pass the smoke test. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: pending.
-- [ ] AC-5 [shared · push to `main`]: On Windows and macOS, the test app opens a window, resizes, takes key and pointer input, and closes with exit code 0. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: pending.
-- [ ] AC-6 [shared · push to `main`]: Android ARM64 (Vulkan) and the iOS simulator (Metal) pass the smoke test. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: pending.
-- [ ] AC-7 [shared · push to `main`]: The Android APK and the iOS app start, take a touch, and draw again after a move to the background and back. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: pending.
+- [x] AC-1 [local]: On Linux, the Blood host passes every test that the Rust host passes: pictures, errors, windows, input, sound and microphone. — proof: `node test/gpu.mjs`, `native.mjs`, `screen.mjs`, `inputs.mjs`, `audio.mjs` and `capture.mjs` — Evidence: 2026-12-30, after the deletion and on top of v1.4.0: all six exit 0. The Blood tests of the host pass too. Full screen is unverified, because this PC has no `xfwm4`.
+- [x] AC-2 [local]: The stress scene is at most 2% slower than with the Rust host, as the median of three alternating pairs on the desktop. Frame p50, p95 and peak memory are recorded for both hosts and the browser. — proof: `python3 tools/stress-gate.py measure`, three alternating pairs — Evidence: 2026-12-30, RTX 2080, the same app source from v1.4.0, hidden display, no void run. Frame p50 of Rust and Blood in ms: 0.941 and 0.950, 1.007 and 0.967, 1.000 and 0.953. The median pair is 3.97% faster. Frame p95: 1.055 and 1.326, 1.332 and 1.431, 1.643 and 1.229, with a median of +7.43% and a spread of −25% to +26%, because other programs ran (load 5 to 11). The Rust host ran with its default of two threads and reports the longer one, 0.499 ms p50. The Blood host does all the work on one thread, 0.694 ms p50 (medians). The GPU is the limit of this scene. A scene that the processor limits can be slower than with two threads, and this is not measured. Peak memory (PSS): Rust 205 MiB, Blood 189 MiB, Chromium 668 MiB. The browser has frame p50 1.025 ms and p95 1.465 ms in [the official round](../../performance/README.md) of 2026-12-29, not measured again here.
+- [x] AC-3 [local]: The Rust window, input, image and GPU code is deleted. Only the sound library stays in Rust. — proof: `tools/native/build examples/cube <out>` and the AC-1 tests after the deletion — Evidence: 2026-12-30, `host/native/` holds only `sound/`, and the build and the tests of AC-1 pass.
+- [x] AC-4 [shared · push to `main`]: Windows x64 (Direct3D 12) and macOS ARM64 (Metal) pass the smoke test. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: [run 52923256828](https://github.com/ThreeNativeHQ/threeblood/actions/runs/52923256828) on `main` at 3e41b21, 2026-12-31. Each app drew 300 frames with the same live objects at frames 100 and 300 (20, 42, 146), and the 64 readback values are exact. Pixels within 8 levels for cube, gpu and stress: Windows 100%, 99.978% and 99.988%, macOS 100%, 99.978% and 99.991%. The largest difference is 124.
+- [x] AC-5 [shared · push to `main`]: On Windows and macOS, the test app opens a window, resizes, takes key and pointer input, and closes with exit code 0. — proof: `platforms.yml`, jobs `windows` and `macos` — Evidence: the same run. Both logs show the first frame, a key, the new size, pointer move, press and release, and exit code 0.
+- [x] AC-6 [shared · push to `main`]: Android ARM64 (Vulkan) and the iOS simulator (Metal) pass the smoke test. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: the same run. Android 100%, 99.978% and 99.993%, iOS 100%, 99.978% and 99.991%. Two limits, see Decisions: stress has 150 frames on Android, and the iOS simulator draws the GPU test without indirect commands. The iOS job started on the second try, because GitHub had no free Mac runner.
+- [x] AC-7 [shared · push to `main`]: The Android APK and the iOS app start, take a touch, and draw again after a move to the background and back. — proof: `platforms.yml`, jobs `android` and `ios` — Evidence: the same run. Both apps took a touch, went to the background, drew again and took a second touch.
 
-## Blocked on
+## Unverified, needs hardware
 
 - Frames, input, sound and speed on real Windows and Android hardware. Unblocked by João: a Windows PC with a GPU, and an Android phone with USB debugging.
 
@@ -108,7 +108,7 @@ Each platform job, macOS and iOS included, runs the same **smoke test**:
 - 2026-12-30 (João): macOS and iOS are built and checked in CI only for now. A claim for them says "checked in CI", with no speed or real-device claim.
 - 2026-12-30 (João): a CI job checks the platforms. Local tests stay the gate for a merge.
 - 2026-12-30 (engineering): use SDL3 and `wgpu-native`, not the Blood `ui` package. `ui` is a toolkit for controls and text, and its own hosts are C and Objective-C.
-- 2026-12-30 (engineering): start with one thread. In the official round, two threads gave 951.1 FPS and one gave 949.5.
+- 2026-12-30 (engineering): start with one thread. In the official round, two threads gave 951.1 FPS and one gave 949.5. That scene is limited by the GPU. The game engine measures its scenes that the processor limits, and a loss there makes a drawing thread the next task.
 - 2026-12-30 (engineering): the match limit is not exact equality, because each GPU rounds edges in its own way. Change it only with measured pictures.
 - 2026-12-30 (João): the native host stays in ThreeBlood. An engine on top of ThreeBlood calls `tools/native/build` with `ENGINE=<its folder>`, and the script takes `tools/workspace` and `tools/lower/build` of that engine. The app name, icon, signing and store packages belong to the engine.
 - 2026-12-30 (engineering): the GPU of the iOS simulator has no subgroups and no indirect commands. There, the GPU test app draws the same picture with direct calls. `test/platforms.mjs` refuses this on each other platform. So indirect draws on iOS are unverified until a real iPhone runs them.
@@ -118,7 +118,7 @@ Each platform job, macOS and iOS included, runs the same **smoke test**:
 
 #### Phase 1: The Blood host replaces the Rust host on Linux
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** `host/blood/` (package, `gpu.blood`, `window.blood`, `input.blood`, `main.blood`), `host/native/` (sound library only), `tools/native/setup`, `tools/native/build`
 **Implementation:** Work in this order and keep each step green.
 
@@ -129,20 +129,20 @@ Each platform job, macOS and iOS included, runs the same **smoke test**:
 5. Measure the speed. If it is more than 2% slower, find the cause before the next step.
 6. Delete the replaced Rust code.
 
-- [ ] Linux runs on the Blood host alone, with the same pictures and speed. — proof: the tests of AC-1 and `python3 tools/stress-gate.py measure` — covers AC-1, AC-2, AC-3.
+- [x] Linux runs on the Blood host alone, with the same pictures and speed. — proof: the tests of AC-1 and `python3 tools/stress-gate.py measure` — covers AC-1, AC-2, AC-3.
 
 #### Phase 2: Windows and macOS, with the CI workflow
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** `.github/workflows/platforms.yml`, `tools/native/build`, `host/blood/package.blood`, `test/platforms.mjs`
 **Implementation:** Add a target argument to the build script. Build Windows from Linux and run it on a Windows runner. Build and run macOS on a macOS runner. `test/platforms.mjs` holds the smoke test for all jobs. Make it fail first on a blank picture, a changed picture and a wrong readback byte.
 
-- [ ] The `linux`, `windows` and `macos` jobs are green in one run on `main`. — proof: `platforms.yml` — covers AC-4, AC-5.
+- [x] The `linux`, `windows` and `macos` jobs are green in one run on `main`. — proof: `platforms.yml` — covers AC-4, AC-5.
 
 #### Phase 3: Android and iOS
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** `host/platforms/android/`, `host/platforms/ios/`, `host/blood/window.blood`, `host/blood/input.blood`, `.github/workflows/platforms.yml`
 **Implementation:** Use the Android project and the iOS setup that SDL3 gives. Load assets from the package. Send touch as the pointer events that the browser host sends. Release the drawing surface when the app goes to the background and make it again on return.
 
-- [ ] The `android` and `ios` jobs are green in one run on `main`. — proof: `platforms.yml` — covers AC-6, AC-7.
+- [x] The `android` and `ios` jobs are green in one run on `main`. — proof: `platforms.yml` — covers AC-6, AC-7.

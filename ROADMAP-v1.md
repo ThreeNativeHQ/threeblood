@@ -7,7 +7,7 @@
 ## After v1
 
 - The remaining add-ons and node classes (2,079 members).
-- Windows, macOS, Android and iOS ([007](docs/PRDs/PRD-007-native.md)).
+- Done: Windows, macOS, Android and iOS ([007](docs/PRDs/done/PRD-007-native.md)), checked in CI. Real Windows, Android and Apple hardware is unverified.
 - `hdr` needs extended HDR canvas output and `AfterImageNode` (D76).
 - `oit` needs `OITPassNode` for order-independent transparency (D76).
 - `lights_ies_spotlight` needs `IESLoader` to read photometric profiles (D85).

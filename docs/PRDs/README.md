@@ -10,7 +10,7 @@
 | [004](done/PRD-004-content.md) | Done · GLTFLoader and the arena on the public API | 003, 014–019 |
 | [005](done/PRD-005-webgpu.md) | Done · Node graph and WGSL builder | — |
 | [006](done/PRD-006-parity.md) | Done · Add-ons, audio and the v1 release check | all of v1 |
-| [007](PRD-007-native.md) | In progress · One native host in Blood for Linux, Windows, macOS, Android and iOS, with a CI job for each | 006 |
+| [007](done/PRD-007-native.md) | Done · One native host in Blood for Linux, Windows, macOS, Android and iOS, with a CI job for each | 006 |
 | [008](done/PRD-008-arena-gpu.md) | Done · vertex skinning experiment | — |
 | [010](done/PRD-010-stress-gate.md) | Done · Stress scene speed gate, see the [results](../performance/README.md) | 019 |
 | [011](done/PRD-011-inventory.md) | Done · API inventory and status chart | — |

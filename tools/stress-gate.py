@@ -109,7 +109,6 @@ for arm, command in {
 godot = os.path.join(THREERUST, "rivals/godot/build/godot-gate.x86_64")
 for arm, command in {
         "threeblood-mt": ["env", "STRESS_THREADS=2", gate.ARMS["threeblood"]],
-        "threeblood-native-mt": ["env", "STRESS_THREADS=2", gate.ARMS["threeblood-native"]],
         "threenative-web-1t": ["env", "STRESS_THREADS=1", gate.ARMS["threenative-web"]],
         "threenative-native-1t": ["env", "TN_GPU_THREAD=0", "TN_RENDER_THREAD=0", "TN_JOB_WORKERS=1", gate.ARMS["threenative-native"]],
         # ThreeNative keeps static objects in saved shadow maps. -redraw draws all of them each frame, as the others do.
