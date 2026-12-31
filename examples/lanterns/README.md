@@ -1,6 +1,6 @@
 # Lanterns
 
-A tall ship on a night sea, with 10,000 paper lanterns that rise into the Milky Way. Drag to turn the camera, and scroll to come closer.
+A tall ship on a night sea, with 1,200 paper lanterns that rise into the Milky Way. Drag to turn the camera, and scroll to come closer.
 
 [![The scene](../../docs/images/lanterns.webp)](main.blood)
 

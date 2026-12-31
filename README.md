@@ -2,9 +2,9 @@
 
 **The Three.js API as fast native code.** Write the Three.js that you know in [Blood](https://github.com/anomalyco/blood). One source runs in the browser and on Linux, Windows, macOS, Android and the iOS simulator.
 
-[![A tall ship on a dark mirror sea, between 10,000 glowing paper lanterns that rise into the Milky Way](docs/images/lanterns.webp)](examples/lanterns/)
+[![A tall ship on a dark mirror sea, between glowing paper lanterns that rise into the Milky Way](docs/images/lanterns.webp)](examples/lanterns/)
 
-*[examples/lanterns](examples/lanterns/): 10,000 lanterns, a mirror sea and bloom, in 131 lines of Blood. About 1,180 FPS as a native Linux program at 1280×720 on an RTX 2080, with the whole scene drawn two times per frame.*
+*[examples/lanterns](examples/lanterns/): 1,200 drifting lanterns, a mirror sea and bloom, in 134 lines of Blood. About 1,690 FPS as a native Linux program at 1280×720 on an RTX 2080, with the whole scene drawn two times per frame.*
 
 | | |
 | --- | --- |
