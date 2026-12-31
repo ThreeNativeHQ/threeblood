@@ -1,0 +1,26 @@
+#!/bin/bash
+# tools/acl/link <workspace> <entry folder> <linux|wasm>
+# Reads threeblood.json of the app, packs the clips of its GLB files in the workspace, and writes config.blood of the entry.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$1 entry=$2 app=$1/game
+if [[ ! -f $app/threeblood.json && -z $(find "$app/assets" -name '*.glb' -print -quit 2>/dev/null) ]]; then
+    printf 'namespace web\npriv fn configure() {}\n' > "$entry/config.blood"
+    exit
+fi
+built=$("$here/build")
+"$built/pack" "$app" > "$entry/config.blood"
+# An app with no packed clip gets no decoder.
+grep -q 'std\.acl' "$entry/config.blood" || exit 0
+mkdir -p "$work/acllib/lib"
+if [[ $3 == wasm ]]; then cp "$here/lib/libacl.wasm.a" "$work/acllib/lib/libacl.a"; else cp "$built/libacl.a" "$work/acllib/lib/"; fi
+cp "$here/main.blood" "$here/package.blood" "$work/acllib/"
+cp "$here/acl.blood" "$work/std/"
+if grep -q 'ffi:' "$work/std/package.blood"; then
+    sed -i '/ffi:/s/symbols: \[/symbols: ["acl_pose", /' "$work/std/package.blood"
+else
+    sed -i '$d' "$work/std/package.blood"
+    printf '    ffi: Ffi { symbols: ["acl_pose"] }\n}\n' >> "$work/std/package.blood"
+fi
+sed -i 's/deps: \[/deps: [Dep { name: "acllib", allow_ffi: true, caps: [] }, /' "$entry/package.blood"
+sed -i 's/\] }/, "acllib"] }/' "$work/workspace.blood"

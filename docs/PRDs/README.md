@@ -29,6 +29,7 @@
 | [024](done/PRD-024-host-input-audio.md) | Done · Host input, window and audio output | 006, 017 |
 | [025](done/PRD-025-frame-cost.md) | Done · Frame preparation for moving meshes and animated characters | 003, 016 |
 | [026](done/PRD-026-host-capture.md) | Done · Host microphone capture and display sync | 024 |
+| [027](done/PRD-027-crowd-animation.md) | Done · Automatic packed animation for crowds (ACL) | 016, 025 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

@@ -3029,6 +3029,7 @@ priv fn loadAnimationIndex(parser: GLTFParser, animationIndex: u64) -> Animation
     let animationDef = doc.animations[animationIndex]
     let animationName = if animationDef.name.len != 0 { animationDef.name.clone() } else { let base = "animation_"; base.push_u64(animationIndex); base }
     let tracks: Vec<KeyframeTrack> = Vec.new()
+    let trackOf: Vec<u64> = Vec.filled(animationDef.channels.len(), NONE.to_u64())
     for i: u64 in 0..animationDef.channels.len() {
         let channel = animationDef.channels[i]
         if channel.target.node is .None { continue }
@@ -3042,10 +3043,14 @@ priv fn loadAnimationIndex(parser: GLTFParser, animationIndex: u64) -> Animation
         let rawOutput = accessorValues(parser, sampler.output)?
         node.updateMatrix()
         let made = createAnimationTracks(parser, node, move rawTimes, move rawOutput, components, sampler, channel.target)
+        if made.len() == 1 { trackOf[i] = tracks.len() }
         for j: u64 in 0..made.len() { tracks.push(made[j]) }
     }
     let clip = AnimationClip.new(animationName, -1.0, tracks)
     clip.setUserData(addExtras(clip.userData(), animationDef.extras))
+    if jU64(jSub(animationDef.extensions, "THREEBLOOD_packed_animation"), "bufferView") is .Some(view) {
+        attachPacked(clip, depBufferView(parser, view)?, trackOf)
+    }
     clip
 }
 

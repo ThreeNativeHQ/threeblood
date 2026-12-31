@@ -1,0 +1,124 @@
+namespace web
+pub fn root() {}
+
+priv struct App {
+    scene: three.Object3D
+    camera: three.Object3D
+    renderer: three.WebGPURenderer
+    mixers: Vec<three.AnimationMixer>
+    skeletons: Vec<three.Skeleton>
+    clip: three.AnimationClip
+    model: three.GLTF
+}
+
+// `count` characters play clip number `which` at different times. Clip 1000 is a mix of all clips, and the file loads
+// `files` times to get more clips.
+@export("start")
+pub fn start(data: [u8], count: u32, which: u32, files: u32) -> u64 {
+    configure()
+    let loader = three.GLTFLoader.new()
+    let model = loader.parseAsync(data, "") ?? return 0
+    let scene = three.Scene.new()
+    let mixers: Vec<three.AnimationMixer> = Vec.new()
+    let skeletons: Vec<three.Skeleton> = Vec.new()
+    let clips: Vec<three.AnimationClip> = Vec.new()
+    for clip in model.animations { clips.push(clip) }
+    for _i in 1..files {
+        let more = loader.parseAsync(data, "") ?? return 0
+        for clip in more.animations { clips.push(clip) }
+    }
+    for i: u32 in 0..count {
+        let body = three.SkeletonUtils.duplicate(model.scene)
+        body.position.set((i%40).to_f64()*2.0, 0.0, (i/40).to_f64()*-2.0)
+        body.rotation.y = i.to_f64()*0.1
+        let mesh = body
+        body.traverse { node =>
+            node.frustumCulled = false
+            if three.Object3D.isSkinnedMesh(node) { mesh = node }
+        }
+        let mixer = three.AnimationMixer.new(body)
+        let clip = clips[if which == 1000 { i.to_u64()%clips.len() } else { which.to_u64() }]
+        let action = mixer.clipAction(clip, .None, .None) ?? return 0
+        let _ = action.play()
+        let _ = mixer.update(i.to_f64()*0.0371)
+        scene.add(body)
+        skeletons.push(three.Object3D.skeleton(mesh))
+        mixers.push(move mixer)
+    }
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 1000.0)
+    let clip = clips[if which == 1000 { 0 } else { which.to_u64() }]
+    std.web.Ref.new(App { scene, camera, renderer: three.WebGPURenderer.new(), mixers, skeletons, clip, model }).id()
+}
+
+@export("frame")
+pub fn frame(handle: u64, delta: f64) {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(handle).edit { app =>
+            for i: u64 in 0..app.mixers.len() { let _ = app.mixers[i].update(delta) }
+            app.renderer.render(app.scene, app.camera)
+        }
+    }
+}
+
+// The two halves of a frame without the draw, for bench/crowd-animation/run: the mixers, then the pose of each skeleton.
+@export("advance")
+pub fn advance(handle: u64, delta: f64) {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(handle).edit { app =>
+            for i: u64 in 0..app.mixers.len() { let _ = app.mixers[i].update(delta) }
+            app.scene.updateMatrixWorld()
+        }
+    }
+}
+@export("pose")
+pub fn pose(handle: u64) {
+    provide { std.Unsafe } { std.web.Ref.from_id<App>(handle).edit { app => three.drawPoses(app.skeletons) } }
+}
+
+// The rows of character `i` that the GPU gets: 12 floats for each joint.
+@export("rows")
+pub fn rows(handle: u64, i: u32, mut out: [f32]) -> u32 {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(handle).edit { app =>
+            let rows = three.drawnRows(app.skeletons[i.to_u64()])
+            for k: u64 in 0..rows.len() { out[k] = rows[k] }
+            rows.len().to_u32()
+        }
+    }
+}
+
+// The world matrices of the bones of character `i`, as an app reads them.
+@export("bones")
+pub fn bones(handle: u64, i: u32, mut out: [f64]) -> u32 {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(handle).edit { app =>
+            let n: u64 = 0
+            for bone in three.Skeleton.bones(app.skeletons[i.to_u64()]) {
+                let m = bone.matrixWorld().get()
+                for k: u64 in 0..16 { out[n] = m.elements[k]; n += 1 }
+            }
+            n.to_u32()
+        }
+    }
+}
+
+// Changes one key of the clip, as an app does.
+@export("edit")
+pub fn edit(handle: u64) {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(handle).edit { app =>
+            let track = three.TrackList.at(three.AnimationClip.tracks(app.clip), 0)
+            let values: Vec<f64> = Vec.new()
+            let old = three.KeyframeTrack.values(track)
+            for k: u64 in 0..old.length { values.push(old[k]+0.25) }
+            three.KeyframeTrack.setValues(track, values)
+        }
+    }
+}
+
+@export("set_enabled")
+pub fn set_enabled(on: u32) { three.AnimationCompression.setEnabled(on != 0) }
+@export("set_crowd")
+pub fn set_crowd(count: u32) { three.AnimationCompression.setCrowd(count.to_u64()) }
+@export("settings")
+pub fn settings() -> u32 { three.AnimationCompression.crowd().to_u32()*2+(if three.AnimationCompression.enabled() { 1 } else { 0 }) }

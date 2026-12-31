@@ -1,0 +1,50 @@
+#!/bin/bash
+# tools/acl/build          Builds the clip packer and the Linux decoder of ACL one time, and prints their folder.
+# tools/acl/build --wasm   Makes tools/acl/lib/libacl.wasm.a again. It needs WASI_SYSROOT (wasi-sdk 35), for the C++ headers only.
+# A package for users without a C++ compiler puts the two built files in tools/acl/bin. ACL_LINK adds link flags for it.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+if [[ $# == 0 && -x $here/bin/pack ]]; then echo "$here/bin"; exit; fi
+mkdir -p "$here/../../.tools"
+tools=$(cd "$here/../../.tools" && pwd -P)
+acl=414689d5cff4286a7898487a46dc5e48005d38da
+out=$tools/acl-$(cat "$here/build" "$here"/*.cpp | sha256sum | cut -c1-12)
+exec 9> "$tools/acl.lock"
+flock 9
+source=$tools/acl-source
+if [[ ! -f $source/ready ]]; then
+    git init -q "$source"
+    git -C "$source" fetch -q --depth=1 https://github.com/nfrechette/acl.git "$acl"
+    git -C "$source" checkout -qf FETCH_HEAD
+    git -C "$source" submodule update -q --init --depth 1 external/rtm
+    touch "$source/ready"
+fi
+[[ $(git -C "$source" rev-parse HEAD) == "$acl" ]]
+flags=(-std=c++17 -O3 -DNDEBUG -ffp-contract=off -fno-exceptions -fno-rtti -Wno-missing-template-arg-list-after-template-kw
+       -I"$source/includes" -I"$source/external/rtm/includes")
+if [[ ${1:-} == --wasm ]]; then
+    emscripten=$tools/emscripten-headers
+    if [[ ! -d $emscripten/system ]]; then
+        git init -q "$emscripten"
+        git -C "$emscripten" sparse-checkout set system/include/compat
+        git -C "$emscripten" fetch -q --depth=1 --filter=blob:none https://github.com/emscripten-core/emscripten.git refs/tags/4.0.10
+        git -C "$emscripten" checkout -qf FETCH_HEAD
+    fi
+    mkdir -p "$tools/acl-wasm"
+    # The headers turn SSE4.1 into Wasm SIMD. Wasm has no floating-point exception flags. With atomics, the same file
+    # links into an app with one shared memory for its workers, and into an app with none.
+    clang++ "${flags[@]}" --target=wasm32-wasip1 --sysroot="$WASI_SYSROOT" -msimd128 -matomics -mbulk-memory -isystem "$emscripten/system/include/compat" \
+        -D__EMSCRIPTEN__ -D__SSE__ -D__SSE2__ -D__SSE3__ -D__SSSE3__ -D__SSE4_1__ -DRTM_ARCH_X64 \
+        '-D_MM_SET_EXCEPTION_STATE(x)=(void)(x)' '-D_MM_SET_EXCEPTION_MASK(x)=(void)(x)' -c "$here/pose.cpp" -o "$tools/acl-wasm/pose.o"
+    llvm-ar rcsD "$here/lib/libacl.wasm.a" "$tools/acl-wasm/pose.o"
+    exit
+fi
+if [[ ! -x $out/pack ]]; then
+    temp=$(mktemp -d "$tools/acl-new.XXXXXX")
+    clang++ "${flags[@]}" -msse4.1 -fPIC -c "$here/pose.cpp" -o "$temp/pose.o"
+    llvm-ar rcs "$temp/libacl.a" "$temp/pose.o"
+    clang++ "${flags[@]}" -fexceptions -msse4.1 ${ACL_LINK:-} "$here/pack.cpp" -o "$temp/pack"
+    chmod 755 "$temp"
+    mv -T "$temp" "$out"
+fi
+echo "$out"

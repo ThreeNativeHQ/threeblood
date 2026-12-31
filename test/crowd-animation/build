@@ -1,0 +1,23 @@
+#!/bin/bash
+# test/crowd-animation/build <linux|wasm> <app folder> <out>   Builds the test with the pack step of an app build.
+# The app folder has assets/ and maybe threeblood.json.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+mkdir "$work/tools"
+cp -R "$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std" "$root/src" "$work/"
+cp "$root/tools/runtime/state.blood" "$work/std/threeblood.blood"
+cp -R "$root/test/crowd-animation" "$work/tools/crowd"
+cp -R "$2" "$work/game"
+# The rows that the GPU gets. An app cannot read them, because its reads are exact.
+echo 'pub fn drawPoses(list: Vec<Skeleton>) { for s in list { poseSkeleton(poseSource(s)) } }' >> "$work/src/animation/skeleton.blood"
+echo 'pub fn drawnRows(s: Skeleton) -> Vec<f32> { let out: Vec<f32> = Vec.new(); writePosedRows(s, mut out); out }' >> "$work/src/animation/skeleton.blood"
+echo 'Workspace { members: ["std", "src", "tools/crowd"] }' > "$work/workspace.blood"
+"$root/tools/acl/link" "$work" "$work/tools/crowd" "$1"
+target=()
+[[ $1 == linux ]] || target=(--target wasm32-unknown-unknown)
+"$root/tools/lower/build" "$work" tools/crowd web.root --release --emit cdylib "${target[@]}" -o module.out
+cp "$work/module.out" "$3"
+mkdir -p "$3.assets"
+cp -R "$work/game/assets/." "$3.assets/"

@@ -46,6 +46,18 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 
 Open http://127.0.0.1:8000/ in a WebGPU browser. On Linux, `tools/native/build examples/cube <folder>` builds the same app, and `<folder>/threeblood-host <folder>/app.so` opens it in a window.
 
+## Project settings
+
+An app can have a `threeblood.json` beside its `package.blood`. Without the file, the app gets these defaults:
+
+```json
+{ "animation": { "compression": true, "crowd": 100, "maxError": 0.0005 } }
+```
+
+The build packs the animation clips of the `.glb` files in `assets/` with [ACL](https://github.com/nfrechette/acl). An app needs no code for this. When `crowd` or more skeletons play clips, the packed clips draw them. Bone values that the app reads stay exact. A clip that cannot stay within `maxError` meters is not packed.
+
+Set `"compression": false` to turn it off. `three.AnimationCompression.setEnabled(false)` and `three.AnimationCompression.setCrowd(200)` do the same while the app runs.
+
 ## Engineering checks
 
 Use Node 20.19.6 for the reference tests.
@@ -69,6 +81,7 @@ node test/instances.mjs
 BENCH=1 node test/instances.mjs  # optional paired WebGPU timings against r188
 node test/assets.mjs
 node test/playback.mjs
+node test/crowd-animation.mjs
 node test/stress.mjs
 node test/native.mjs
 ```
