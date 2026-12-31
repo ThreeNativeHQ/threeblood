@@ -352,10 +352,20 @@ fn GpuCache.writeWords(mut c: GpuCache, buffer: gpu.Buffer, offset: u64, words: 
 // The matrices of an instanced mesh were uploaded straight from the attribute in this frame: the host reads that
 // memory at the end of the frame. Before anything writes, frees or resizes it, copy the old matrices into the stage
 // and point the upload command there. Word 28 of the part holds the place of the command in the stream, plus one;
-// 0 when no direct upload is open.
+// 0 when no direct upload is open. The part leaves c.direct, so the flush of the frame cannot touch freed memory
+// that another object owns by then.
 priv fn GpuCache.settleDirect(mut c: GpuCache, part: u64) {
     let place = get64(part+224)
     put64(part+224, 0)
+    let i = c.direct.len()
+    while i > 0 {
+        i -= 1
+        if c.direct[i] == part {
+            c.direct[i] = c.direct[c.direct.len()-1]
+            let _ = c.direct.pop() ?? 0
+            break
+        }
+    }
     let words = get64(part+208)*16
     if words == 0 { return }
     let at = c.stage.take(words)

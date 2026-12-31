@@ -74,6 +74,12 @@ try {
       assert(matches(rows[0], -1.5), `${name}: the first matrix upload of the frame carries the moved matrices`)
       assert(matches(rows[1], 1.5), `${name}: the second matrix upload of the frame does not carry the moved matrices`)
     }
+    // One frame renders to the target, then disposes and removes the mesh and fills the memory it leaves with a
+    // pattern. The
+    // pattern must still be there after the flush and the first picture must show the boxes where they were.
+    await shot(11)
+    const disposed = await shot(12)
+    assert(disposed.equals(reference), 'the first picture of the disposed frame shows the moved boxes')
     const uploads = await page.evaluate(() => window.uploads)
     const leftAt = uploads.findIndex(got => matches(got, -1.5))
     const rightAt = uploads.findIndex(got => matches(got, 1.5))
