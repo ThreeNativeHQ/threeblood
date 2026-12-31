@@ -42,14 +42,20 @@ try {
     ['close', '10', 'close-t10'],
     ['close', '25', 'close-t25'],
   ]
-  for (const [view, time, golden] of captures) {
-    const out = host(golden + '.png', { STRESS_MODE: 'capture', STRESS_VIEW: view, STRESS_FREEZE: time })
-    const result = share(decodePng(out), decodePng(join('test/stress/golden', golden + '.png')))
-    console.log(golden, (result * 100).toFixed(2) + '%')
-    assert(result >= 0.99, golden + ' differs from r188')
+  for (const threads of ['1', '2']) {
+    for (const [view, time, golden] of captures) {
+      const name = `threads${threads}-${golden}`
+      const out = host(name + '.png', { STRESS_MODE: 'capture', STRESS_VIEW: view, STRESS_FREEZE: time, STRESS_THREADS: threads })
+      const result = share(decodePng(out), decodePng(join('test/stress/golden', golden + '.png')))
+      console.log(name, (result * 100).toFixed(2) + '%')
+      assert(result >= 0.99, name + ' differs from r188')
+    }
   }
-  const stepped = host('stepped.png', { STRESS_MODE: 'capture', STRESS_HOLD: '2', STRESS_STEP: '50', STRESS_FRAMES: '12' })
-  assert.notDeepEqual(readFileSync(stepped), readFileSync(join(root, 'crowd-t10.png')), 'the capture clock must advance')
+  const stepped = { STRESS_MODE: 'capture', STRESS_HOLD: '2', STRESS_STEP: '50', STRESS_FRAMES: '12' }
+  const direct = host('direct.png', { ...stepped, STRESS_THREADS: '1' })
+  const threaded = host('threaded.png', { ...stepped, STRESS_THREADS: '2' })
+  assert.deepEqual(readFileSync(threaded), readFileSync(direct), 'the stepped capture must match with one and two threads')
+  assert.notDeepEqual(readFileSync(direct), readFileSync(join(root, 'threads1-crowd-t10.png')), 'the capture clock must advance')
   const csv = host('measure.csv', {
     STRESS_MODE: 'measure', STRESS_SETTLE: '3', STRESS_PROFILE: '3', STRESS_UNCAPPED: '1', WAYLAND_DISPLAY: '',
   })
@@ -66,6 +72,12 @@ try {
   assert.equal(meta.viewport, '1280x720')
   assert(typeof meta.adapter === 'string' && meta.adapter.length > 0)
   console.log(`measure ${rows.length} rows`)
+  const oneCsv = host('measure1.csv', {
+    STRESS_MODE: 'measure', STRESS_SETTLE: '3', STRESS_PROFILE: '3', STRESS_UNCAPPED: '1', WAYLAND_DISPLAY: '', STRESS_THREADS: '1',
+  })
+  const oneRows = readFileSync(oneCsv, 'utf8').trim().split('\n').slice(1)
+  assert(oneRows.length > 10, 'too few one-thread profile rows: ' + oneRows.length)
+  console.log(`measure one thread ${oneRows.length} rows`)
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

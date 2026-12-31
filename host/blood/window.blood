@@ -399,7 +399,8 @@ struct Host {
     paused: bool
 }
 
-fn Host.open(settings: Settings, assets: str) -> Result<Host, str> needs { Vulkan, wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
+// The host without its app, and what the start of the app needs.
+fn Host.open(settings: Settings, assets: str) -> Result<(Host, Begin), str> needs { Vulkan, wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio } {
     // SIGTERM and SIGINT stop the program, as in each other program without a handler.
     let _ = Sdl.setHint(c"SDL_NO_SIGNAL_HANDLERS", c"1")
     // The loop here waits in the background, after it gave the surface back.
@@ -425,13 +426,13 @@ fn Host.open(settings: Settings, assets: str) -> Result<Host, str> needs { Vulka
     inbox.push(30, adapterRecord(gpu).view_of())
     if !running && !gpu.timed { return .Err("timestamp queries are not available on this adapter") }
     let surface = match Surface.open(handle, gpu, width, height, settings.uncapped) { .Ok(surface) => surface, .Err(why) => return .Err(why) }
-    let app = match App.start(gpu.features, width, height, now(), scale, settings, assets) { .Ok(app) => app, .Err(why) => return .Err(why) }
+    let begin = Begin { features: gpu.features, width, height, time: now(), scale, camera: settings.camera, assets: assets.clone() }
     let exec = Exec.new(move gpu, move inbox, withoutSrgb(surface.format), assets)
     if !running { exec.measure() }
-    .Ok(Host {
-        window, exec: move exec, surface: move surface, app: move app, screen: Screen.new(window), input: move input, gamepads: Gamepads.new(),
+    .Ok((Host {
+        window, exec: move exec, surface: move surface, app: App.none(), screen: Screen.new(window), input: move input, gamepads: Gamepads.new(),
         measure: Measure { rows: [], step: 0, start: now(), profile: 0.0, previous: now(), extra: 0 }, closed: false, paused: false,
-    })
+    }, begin))
 }
 
 fn Host.event(mut host: Host, event: Event) needs { wgpu.Gpu, Sdl, std.Unsafe, std.sys.Stdio } {
@@ -456,7 +457,7 @@ fn Host.event(mut host: Host, event: Event) needs { wgpu.Gpu, Sdl, std.Unsafe, s
             host.surface.width = width.to_u32()
             host.surface.height = height.to_u32()
             if host.surface.handle != 0 { host.surface.configure(host.exec.gpu) }
-            web.resize(host.app.handle, width.to_f64(), height.to_f64())
+            host.app.resize(width.to_f64(), height.to_f64())
         }
     }
     if kind == WINDOW_PIXEL_SIZE_CHANGED || kind == WINDOW_MOVED || (kind >= WINDOW_DISPLAY_CHANGED && kind <= WINDOW_LEAVE_FULLSCREEN) { host.screen.changed(mut host.exec.inbox) }
@@ -464,11 +465,13 @@ fn Host.event(mut host: Host, event: Event) needs { wgpu.Gpu, Sdl, std.Unsafe, s
 
 // One frame. The app runs only when its frame has a target: a frame that the app made creates objects and writes data
 // that later frames need, so the host cannot drop it.
-fn Host.tick(mut host: Host, settings: Settings) -> Result<(), str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
+fn Host.tick(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>) -> Result<(), str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
     let time = now()
     // The app sees the device loss in one more frame. It cannot draw again, so this frame needs no target.
     if host.exec.inbox.lost {
-        let _ = try { host.app.frame(mut host.exec, time, false)? } catch { _ => () }
+        let _ = host.app.frame(orders, answers, mut host.exec, time, false)
+        // The app thread made that frame before the loss.
+        if settings.threaded { let _ = next(answers) }
         return .Err("the GPU device was lost")
     }
     host.gamepads.poll(mut host.exec.inbox)
@@ -490,15 +493,19 @@ fn Host.tick(mut host: Host, settings: Settings) -> Result<(), str> needs { wgpu
         return .Ok(())
     }
     let begin = now()
-    let why = try {
-        host.app.frame(mut host.exec, time, false)?
-        let sized = host.app.out[2] > 0 && host.app.out[3] > 0
-        host.exec.run(host.app.out.view_of(), if sized { canvas } else { Canvas {} })?
-        ""
-    } catch { why => why.text.clone() }
+    let why = match host.app.frame(orders, answers, mut host.exec, time, false) {
+        .Err(why) => why
+        .Ok(frame) => {
+            let (width, height) = sizeOf(frame)
+            // The app thread can still give a frame in the size before a resize.
+            let old = settings.threaded && (width != canvas.width || height != canvas.height)
+            host.exec.draw(frame, if width > 0 && height > 0 && !old { canvas } else { Canvas {} })
+        }
+    }
     let sync = host.screen.sync
     for call in move std.mem.take(mut host.exec.screen) { host.screen.run(call.0, call.1, mut host.exec.inbox, mut host.input) }
-    let cpu = now() - begin
+    // With two threads this is the longer one, without the wait for the other.
+    let cpu = std.num.max(now() - begin - host.app.waited, host.app.cpu)
     host.surface.present(host.exec.gpu, canvas)
     // A new mode needs a surface without a texture in use.
     if host.screen.sync != sync {
@@ -511,8 +518,35 @@ fn Host.tick(mut host: Host, settings: Settings) -> Result<(), str> needs { wgpu
     host.measure.add(settings, Row { id: host.exec.timer.frame, frame: 0.0, cpu, gpu: -1.0 }, times, now())
 }
 
-fn showWindow(settings: Settings, assets: str) -> Result<(), str> needs { Vulkan, wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
-    let host = match Host.open(settings, assets) { .Ok(host) => host, .Err(why) => return .Err(why) }
+fn showWindow(settings: Settings, assets: str) -> Result<(), str> needs { Vulkan, wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } {
+    let (host, begin) = match Host.open(settings, assets) { .Ok(made) => made, .Err(why) => return .Err(why) }
+    let orders = std.sync.Channel.new<Order>(1)
+    let answers = std.sync.Channel.new<Answer>(1)
+    let out = newOutput()
+    let result = if settings.threaded {
+        scope {
+            let app = fork { appThread(orders, answers, begin, out) }
+            let done = host.run(settings, orders, answers, begin, out)
+            std.sync.Channel.close(orders)
+            app.join_ok()
+            done
+        }
+    } else { host.run(settings, orders, answers, begin, out) }
+    out.free()
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move answers)
+    Sdl.quit()
+    result
+}
+
+fn Host.run(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, begin: Begin, out: std.web.Ref<Vec<u32>>) -> Result<(), str>
+    needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
+    host.app = match App.start(orders, answers, begin, out, settings.threaded) { .Ok(app) => app, .Err(why) => return .Err(why) }
+    // The first frame. Each later order comes from a tick.
+    if settings.threaded {
+        host.app.feed(mut host.exec, false)
+        host.app.order(orders, now())
+    }
     let event = Event.new()
     let result: Result<(), str> = .Ok(())
     while !host.closed && host.measure.step < 3 && result is .Ok(_) {
@@ -523,10 +557,9 @@ fn showWindow(settings: Settings, assets: str) -> Result<(), str> needs { Vulkan
         }
         let wait = host.screen.wait(now())
         // SDL waits in whole milliseconds, so the last part is a short sleep.
-        if wait > 1.0 { if Sdl.waitEventTimeout(mut event.data[..], wait.to_i32()) { host.event(event) } } else { if wait > 0.0 { Sdl.delayNS((wait * 1000000.0).to_u64()) } else { result = host.tick(settings) } }
+        if wait > 1.0 { if Sdl.waitEventTimeout(mut event.data[..], wait.to_i32()) { host.event(event) } } else { if wait > 0.0 { Sdl.delayNS((wait * 1000000.0).to_u64()) } else { result = host.tick(settings, orders, answers) } }
     }
     if host.measure.step == 3 { result = host.measure.write(if settings.out == "" { "shots/measure.csv" } else { settings.out.clone() }, host.app.report, host.exec.gpu, host.surface) }
-    web.dispose(host.app.handle)
-    Sdl.quit()
+    host.app.close()
     result
 }

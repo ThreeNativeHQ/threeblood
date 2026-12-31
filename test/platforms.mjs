@@ -17,6 +17,8 @@ export const APPS = { cube: '1', gpu: '0.5', stress: '10' }
 const frames = (name, platform) => platform === 'android' && name === 'stress' ? 150 : 300
 export const settings = (name, out, platform) => ({
   STRESS_MODE: 'capture', STRESS_FREEZE: APPS[name], STRESS_FRAMES: String(frames(name, platform)), STRESS_OUT: out, STRESS_SEED: '7', STRESS_CPU_ADAPTER: '1', STRESS_RECORDS: '1',
+  // A capture has one thread by default, and a window has two. test/native.mjs compares both.
+  STRESS_THREADS: '2',
 })
 
 // The 64 values that the FILL shader of test/gpu/app writes. The picture shows them in 8 pixel squares.

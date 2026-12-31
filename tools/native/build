@@ -35,7 +35,8 @@ cp "$libraries/webgpu.blood" "$work/host/"
 cp -R "$libraries/lib" "$work/host/vendor"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
 sound=$root/host/native/sound
-program=threeblood-host kind=exe start=host.main entry=desktop
+# Without lto, a big program keeps small hot functions as calls: 10,000 moving cubes took 0.415 ms for each frame, not 0.345.
+program=threeblood-host kind=exe start=host.main entry=desktop lto=thin
 # wgpu-native is a Rust library too. In one program, the symbols of the Rust runtime of the two would collide.
 case $target in
 linux-x64)
@@ -61,13 +62,17 @@ macos-arm64)
     xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o" ;;
 android-arm64)
     program=libmain.so kind=cdylib start=host.sdlMain entry=android
+    # Blood asks the kernel for the processor and picks the numbers of its system calls with it. An emulator on a PC answers x86
+    # to an ARM app, and Android ends the app at its first wait for a thread. This target is always ARM.
+    sed -i.bak 's/^        std.os.uts_arch(name)$/        .Some(std.os.CpuArch.Aarch64)/' "$work/std/os/poll.blood"
+    grep -q '^        .Some(std.os.CpuArch.Aarch64)$' "$work/std/os/poll.blood"
     sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
     export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$sdk/ndk/28.2.13676358}"
     CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang \
         cargo build --release --quiet --target aarch64-linux-android --manifest-path "$sound/Cargo.toml"
     cp "$sound/target/aarch64-linux-android/release/libthreeblood_sound.so" "$work/host/vendor/" ;;
 ios-sim-arm64)
-    program=libthreeblood_app.a kind=staticlib start=host.start entry=ios
+    program=libthreeblood_app.a kind=staticlib start=host.start entry=ios lto=off
     export IPHONEOS_DEPLOYMENT_TARGET=17.4
     cargo build --release --quiet --target aarch64-apple-ios-sim --manifest-path "$sound/Cargo.toml"
     xcrun -sdk iphonesimulator ld -r -arch arm64 -platform_version ios-simulator 17.4 17.4 -all_load \
@@ -93,7 +98,7 @@ if [ -n "${NATIVE_TEST:-}" ]; then
 fi
 # A static library of Blood holds no link flags. The link of the iOS app below names the libraries.
 [ $target != ios-sim-arm64 ] || find "$work" -name package.blood -exec sed -i.bak '/^ *common: Link {.*}$/d' {} +
-"$engine/tools/lower/build" "$work" game "$start" --release --emit "$kind" --target "$target" -o "$program"
+"$engine/tools/lower/build" "$work" game "$start" --release --lto $lto --emit "$kind" --target "$target" -o "$program"
 assets=$work/game/assets
 [ ! -d "$work/acllib" ] || cp "$root/tools/acl/LICENSE-ACL" "$2/"
 case $target in

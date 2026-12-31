@@ -22,6 +22,8 @@ struct Settings {
     hold: u64
     software: bool
     logged: bool
+    // The app has its own thread.
+    threaded: bool
 }
 
 fn setting(name: std.ffi.CStr, start: str) -> str needs { Sdl } { environment(name) ?? start.clone() }
@@ -39,9 +41,10 @@ fn Settings.read() -> Result<Settings, str> needs { Sdl } {
     let mode = setting(c"STRESS_MODE", "")
     if mode != "" && mode != "capture" && mode != "measure" { return .Err("STRESS_MODE=$mode is not handled yet") }
     .Ok(Settings {
-        mode, out: setting(c"STRESS_OUT", ""), camera: if view == "close" { 1 } else { 0 }, freeze: number(c"STRESS_FREEZE", 10.0), settle: number(c"STRESS_SETTLE", 60.0),
+        mode: mode.clone(), out: setting(c"STRESS_OUT", ""), camera: if view == "close" { 1 } else { 0 }, freeze: number(c"STRESS_FREEZE", 10.0), settle: number(c"STRESS_SETTLE", 60.0),
         profile: number(c"STRESS_PROFILE", 15.0), uncapped: setting(c"STRESS_UNCAPPED", "0") == "1", frames: number(c"STRESS_FRAMES", 2.0).to_u64(), step: number(c"STRESS_STEP", 0.0),
         hold: number(c"STRESS_HOLD", 0.0).to_u64(), software: environment(c"STRESS_CPU_ADAPTER") is .Some(_), logged: environment(c"STRESS_RECORDS") is .Some(_),
+        threaded: setting(c"STRESS_THREADS", if mode == "capture" { "1" } else { "2" }) != "1",
     })
 }
 
@@ -50,7 +53,24 @@ fn now() -> f64 needs { Sdl } { Sdl.getTicksNS().to_f64() / 1000000.0 }
 
 // ---------- the app ----------
 
-struct App { handle: u64, out: Vec<u32>, report: Vec<u32> }
+// handle is 0 when the app has its own thread. That thread holds the handle then.
+struct App {
+    handle: u64
+    // The input and the output of a frame call.
+    out: std.web.Ref<Vec<u32>>
+    report: Vec<u32>
+    // The canvas size that the app gets with its next order.
+    width: f64
+    height: f64
+    // The milliseconds of the app thread for the last frame, and the milliseconds that this thread waited for it.
+    cpu: f64
+    waited: f64
+}
+
+fn App.none() -> App { App { handle: 0, out: std.web.Ref.from_id<Vec<u32>>(0), report: [], width: 0.0, height: 0.0, cpu: 0.0, waited: 0.0 } }
+
+// What the start of the app needs. scale is the pixels of one logical pixel.
+struct Begin { features: u32, width: u32, height: u32, time: f64, scale: f64, camera: u32, assets: str }
 
 // Four words for the random numbers of the app. A test that compares pictures sets STRESS_SEED.
 fn seed() needs { Sdl, std.Unsafe, std.sys.Random } {
@@ -61,23 +81,81 @@ fn seed() needs { Sdl, std.Unsafe, std.sys.Random } {
     web.seed_math(std.bytes.load_u32_le(bytes.view_of(), 0), std.bytes.load_u32_le(bytes.view_of(), 4), std.bytes.load_u32_le(bytes.view_of(), 8), std.bytes.load_u32_le(bytes.view_of(), 12))
 }
 
-// scale is the pixels of one logical pixel.
-fn App.start(features: u32, width: u32, height: u32, time: f64, scale: f64, settings: Settings, assets: str) -> Result<App, str> needs { Sdl, std.Unsafe, std.sys.Random } {
+// The handle of the app and its report.
+fn startApp(begin: Begin) -> Result<(u64, Vec<u32>), str> needs { Sdl, std.Unsafe, std.sys.Random } {
     seed()
-    web.device_features(features)
-    let handle = match appStart(width.to_f64(), height.to_f64(), time, scale, settings.camera, assets) { .Ok(handle) => handle, .Err(why) => return .Err(why) }
+    web.device_features(begin.features)
+    let handle = match appStart(begin.width.to_f64(), begin.height.to_f64(), begin.time, begin.scale, begin.camera, begin.assets) { .Ok(handle) => handle, .Err(why) => return .Err(why) }
     if handle == 0 { return .Err("start failed") }
     let report: Vec<u32> = Vec.filled(6, 0)
     if !appReport(handle, mut report[..]) { return .Err("report failed") }
-    .Ok(App { handle, out: Vec.filled(FRAME_WORDS, 0), report })
+    .Ok((handle, report))
 }
 
-// One frame call: the input goes in, and the header of the commands comes out in the first 16 words.
-fn App.frame(mut app: App, mut exec: Exec, time: f64, wait: bool) needs { wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio } fails { Fail } {
+fn newOutput() -> std.web.Ref<Vec<u32>> { std.web.Ref.new<Vec<u32>>(Vec.filled(FRAME_WORDS, 0)) }
+
+// With a thread, the app thread runs beside this and waits for its first order after this.
+fn App.start(orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, begin: Begin, out: std.web.Ref<Vec<u32>>, threaded: bool) -> Result<App, str> needs { Sdl, std.Unsafe, std.sys.Random } {
+    if threaded {
+        let first = next(answers)
+        if first.why != "" { return .Err(first.why.clone()) }
+        return .Ok(App { handle: 0, out, report: first.report.clone(), width: 0.0, height: 0.0, cpu: 0.0, waited: 0.0 })
+    }
+    match startApp(begin) { .Ok(made) => .Ok(App { handle: made.0, out, report: made.1.clone(), width: 0.0, height: 0.0, cpu: 0.0, waited: 0.0 }), .Err(why) => .Err(why) }
+}
+
+// The frame call. The header of the commands comes out in the first 16 words.
+fn runApp(handle: u64, time: f64, out: std.web.Ref<Vec<u32>>) -> bool needs { std.Unsafe } {
+    out.edit { words => web.frame(handle, time, mut words[..]) == 16 && words[0] == 4 }
+}
+
+fn App.resize(mut app: App, width: f64, height: f64) needs { std.Unsafe } {
+    if app.handle != 0 { return web.resize(app.handle, width, height) }
+    app.width = width
+    app.height = height
+}
+
+// Hands the input to the app. The app must wait at this time.
+fn App.feed(app: App, mut exec: Exec, wait: bool) needs { wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio } {
     exec.collect(wait)
     exec.assets.poll(wait, mut exec.inbox)
-    exec.inbox.feed(mut app.out[..])
-    if web.frame(app.handle, time, mut app.out[..]) != 16 || app.out[0] != 4 { fail refused("Invalid frame") }
+    app.out.edit { words => exec.inbox.feed(mut words[..]) }
+}
+
+// Lets the app thread make the next frame.
+fn App.order(mut app: App, orders: std.sync.Channel<Order>, time: f64) {
+    let _ = orders.send(Order { time, width: app.width, height: app.height })
+    app.width = 0.0
+    app.height = 0.0
+}
+
+// The app thread frees its own app when the orders close.
+fn App.close(app: App) needs { std.Unsafe } { if app.handle != 0 { web.dispose(app.handle) } }
+
+// The frame to draw. One thread makes it now. The app thread made it in the last turn, and makes the next one while this one is
+// drawn. A capture waits for its answers, so it draws the frame of this turn.
+fn App.frame(mut app: App, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, mut exec: Exec, time: f64, wait: bool) -> Result<std.web.Ref<Vec<u32>>, str> needs { wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio } {
+    if app.handle != 0 {
+        app.feed(mut exec, wait)
+        if runApp(app.handle, time, app.out) { return .Ok(app.out) }
+        return .Err("Invalid frame")
+    }
+    if wait {
+        app.feed(mut exec, true)
+        app.order(orders, time)
+    }
+    let start = now()
+    let answer = next(answers)
+    app.waited = now() - start
+    if answer.why != "" { return .Err(answer.why.clone()) }
+    app.cpu = answer.cpu
+    let packet = std.web.Ref.from_id<Vec<u32>>(answer.packet)
+    if !wait {
+        packet.edit { words => exec.cancelReads(words.view_of()) }
+        app.feed(mut exec, false)
+        app.order(orders, time)
+    }
+    .Ok(packet)
 }
 
 // ---------- the adapter ----------
@@ -176,26 +254,51 @@ fn siblingPath(path: str, id: u32) -> str {
     "${path[..dot]}-$id${path[dot..]}"
 }
 
-fn capture(settings: Settings, assets: str) -> Result<(), str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Vulkan, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
+// Draws the frame, and gives the reason of a failure or "".
+fn Exec.draw(mut exec: Exec, frame: std.web.Ref<Vec<u32>>, canvas: Canvas) -> str needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
+    frame.edit { words => try { exec.run(words.view_of(), canvas)?; "" } catch { why => why.text.clone() } }
+}
+fn sizeOf(frame: std.web.Ref<Vec<u32>>) -> (u32, u32) { frame.edit { words => (words[2], words[3]) } }
+
+fn capture(settings: Settings, assets: str) -> Result<(), str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Vulkan, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } {
     let gpu = match Device.open(openInstance(), 0, settings.software) { .Ok(gpu) => gpu, .Err(why) => return .Err(why) }
     let inbox = Inbox.new(settings.logged)
     inbox.push(30, adapterRecord(gpu).view_of())
-    let app = match App.start(gpu.features, 1280, 720, settings.freeze * 1000.0, 1.0, settings, assets) { .Ok(app) => app, .Err(why) => return .Err(why) }
+    let begin = Begin { features: gpu.features, width: 1280, height: 720, time: settings.freeze * 1000.0, scale: 1.0, camera: settings.camera, assets: assets.clone() }
     let exec = Exec.new(move gpu, move inbox, wgpu.TextureFormat.RGBA8Unorm, assets)
+    let orders = std.sync.Channel.new<Order>(1)
+    let answers = std.sync.Channel.new<Answer>(1)
+    let out = newOutput()
+    let result = if settings.threaded {
+        scope {
+            let app = fork { appThread(orders, answers, begin, out) }
+            let done = captureFrames(settings, orders, answers, out, begin, mut exec)
+            std.sync.Channel.close(orders)
+            app.join_ok()
+            done
+        }
+    } else { captureFrames(settings, orders, answers, out, begin, mut exec) }
+    out.free()
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move answers)
+    result
+}
+
+fn captureFrames(settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, out: std.web.Ref<Vec<u32>>, begin: Begin, mut exec: Exec) -> Result<(), str>
+    needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
+    let app = match App.start(orders, answers, begin, out, settings.threaded) { .Ok(app) => app, .Err(why) => return .Err(why) }
     let canvas = Canvas {}
     for i: u64 in 0..settings.hold + std.num.max(settings.frames, 1) {
         // The clock stands still while the files of the app arrive.
         if i < settings.hold { Sdl.delayNS(10000000) }
         let passed = if i > settings.hold { (i - settings.hold).to_f64() } else { 0.0 }
-        let why = try {
-            app.frame(mut exec, settings.freeze * 1000.0 + passed * settings.step, true)?
-            if app.out[2] == 0 || app.out[3] == 0 { fail refused("frame has zero size") }
-            // A new texture for each frame, as the canvas of a window has.
-            canvas.release()
-            canvas = Canvas.new(exec.gpu.device, 1, exec.format, app.out[2], app.out[3])
-            exec.run(app.out.view_of(), canvas)?
-            ""
-        } catch { why => why.text.clone() }
+        let frame = match app.frame(orders, answers, mut exec, settings.freeze * 1000.0 + passed * settings.step, true) { .Ok(frame) => frame, .Err(why) => return .Err(why) }
+        let (width, height) = sizeOf(frame)
+        if width == 0 || height == 0 { return .Err("frame has zero size") }
+        // A new texture for each frame, as the canvas of a window has.
+        canvas.release()
+        canvas = Canvas.new(exec.gpu.device, 1, exec.format, width, height)
+        let why = exec.draw(frame, canvas)
         if why != "" { return .Err(why) }
         // test/platforms.mjs compares this count with the last one.
         if i == settings.hold + 99 { log("frame 100, ${exec.live()} live GPU objects") }
@@ -209,14 +312,14 @@ fn capture(settings: Settings, assets: str) -> Result<(), str> needs { wgpu.Gpu,
         log("wrote $extra")
     }
     log("wrote $path, ${exec.live()} live GPU objects")
-    web.dispose(app.handle)
+    app.close()
     .Ok(())
 }
 
 // ---------- start ----------
 
 // The whole program after the entry of the platform in desktop.entry or mobile.entry. The result is the exit code.
-fn run(assets: str) -> i32 needs { wgpu.Gpu, Wgpu, SoundLibrary, Vulkan, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
+fn run(assets: str) -> i32 needs { wgpu.Gpu, Wgpu, SoundLibrary, Vulkan, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } {
     let result: Result<(), str> = match Settings.read() {
         .Err(why) => .Err(why)
         .Ok(settings) => if settings.mode == "capture" { capture(settings, assets) } else { showWindow(settings, assets) }
