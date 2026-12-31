@@ -1,0 +1,131 @@
+// A tall ship on a night sea, with 10,000 paper lanterns that rise into the Milky Way. The sea is a mirror, so each frame
+// draws the scene two times. The graphics card moves the lanterns: the app does no work for them.
+namespace lanterns
+pub fn root() {}
+
+const LANTERNS: u32 = 10000
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, pipeline: three.RenderPipeline
+    controls: three.OrbitControls, request: three.GLTFRequest, ship: three.Object3D
+}
+
+// One mesh for all lanterns. Each instance has its own place, speed and flicker from tsl.range.
+priv fn paperLanterns() -> three.Object3D {
+    let outline: Vec<three.Vector2> = []
+    let profile: Vec<(f64, f64)> = [(0.30, -0.5), (0.36, -0.3), (0.40, 0.0), (0.41, 0.25), (0.36, 0.42), (0.2, 0.5), (0.0, 0.52)]
+    for (radius, y) in profile {
+        outline.push(three.Vector2.new(radius, y))
+    }
+    let material = three.MeshBasicNodeMaterial.new(.{ side: three.DoubleSide })
+
+    // A ring around the ship. One in eight floats on the water, the others rise and start again below the sea.
+    let angle = tsl.range(0, std.f64.PI * 2.0)
+    let radius = tsl.range(0, 1).pow(0.7).mul(300).add(20)
+    let height = tsl.range(0, 1).add(tsl.time.mul(tsl.range(0.004, 0.009))).fract().mul(150).sub(3)
+    let floats = tsl.range(0, 1).lessThan(0.125)
+    let phase = tsl.range(0, std.f64.PI * 2.0)
+    let sway = tsl.vec3(tsl.sin(tsl.time.mul(0.5).add(phase)), tsl.sin(tsl.time.mul(0.9).add(phase)).mul(0.1), tsl.cos(tsl.time.mul(0.4).add(phase)))
+    let place = tsl.vec3(tsl.cos(angle).mul(radius), tsl.select(floats, tsl.float(0.45), height), tsl.sin(angle).mul(radius))
+    // A lantern close to the camera would hide the ship, so it is small there.
+    let near = tsl.smoothstep(14, 26, place.sub(tsl.cameraPosition).length())
+    material.positionNode = tsl.positionLocal.mul(tsl.range(0.8, 1.3)).mul(near).add(place).add(sway)
+
+    // The flame is at the bottom, so the paper is brightest there.
+    let flame = tsl.positionGeometry.y().add(0.5).oneMinus().pow(1.6)
+    let flicker = tsl.sin(tsl.time.mul(7).add(phase.mul(9))).mul(0.12).add(0.95)
+    material.colorNode = tsl.mix(tsl.color("#ff4a0a"), tsl.color("#ffc163"), flame).mul(flame.mul(2.6).add(0.6)).mul(flicker)
+
+    let mesh = three.InstancedMesh.new(three.LatheGeometry.new(outline, 12), material, LANTERNS)
+    mesh.frustumCulled = false
+    mesh
+}
+
+priv fn sea(scene: three.Object3D) {
+    let mirror = tsl.reflector(.{ resolutionScale: 1.0 })
+    mirror.target.rotateX(-std.f64.PI / 2.0)
+    scene.add(mirror.target)
+
+    // Two layers of small waves bend the mirror. Far waves bend it less, or the horizon would break.
+    let place = tsl.positionWorld.xz()
+    let distance = tsl.positionWorld.sub(tsl.cameraPosition).length()
+    let long = tsl.mx_noise_float(tsl.vec3(place.mul(tsl.vec2(0.16, 0.3)), tsl.time.mul(0.35)), 1, 0)
+    let short = tsl.mx_noise_float(tsl.vec3(place.mul(tsl.vec2(0.9, 1.5)), tsl.time.mul(0.8)), 1, 0)
+    let bend = long.mul(0.6).add(short.mul(0.4)).div(distance.mul(0.02).add(1))
+    mirror.uvNode = mirror.uvNode.add(tsl.vec2(bend.mul(0.012), bend.mul(0.05)))
+
+    let view = tsl.cameraPosition.sub(tsl.positionWorld).normalize()
+    let fresnel = view.y().oneMinus().pow(4).mul(0.88).add(0.1)
+    let water = three.MeshBasicNodeMaterial.new()
+    water.colorNode = tsl.mix(tsl.color("#020a14"), mirror.rgb, fresnel)
+    let plane = three.Mesh.new(three.PlaneGeometry.new(40000, 40000), water)
+    plane.rotation.x = -std.f64.PI / 2.0
+    scene.add(plane)
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(42, width / height, 1, 30000)
+    camera.position.set(-34, 5, 40)
+    let scene = three.Scene.new()
+
+    let sky = three.TextureLoader.new().load("sky.jpg")
+    sky.mapping = three.EquirectangularReflectionMapping
+    sky.colorSpace = three.SRGBColorSpace
+    scene.background = sky
+    scene.backgroundIntensity = 0.9
+    scene.environment = sky
+    scene.environmentIntensity = 0.9
+
+    let moon = three.DirectionalLight.new(0x8fb4ff, 2.2)
+    moon.position.set(40, 60, -30)
+    scene.add(moon)
+    // The light of all lanterns together, and most of it comes from the water.
+    scene.add(three.HemisphereLight.new(0xffa860, 0xff7a30, 1.5))
+
+    let ship = three.Group.new()
+    scene.add(ship)
+    // The fires on the deck light the sails from below.
+    let fires: Vec<(f64, f64, f64)> = [(9.0, -13.0, 420.0), (7.0, -3.0, 600.0), (8.0, 9.0, 700.0)]
+    for (y, z, power) in fires {
+        let fire = three.PointLight.new(0xff8a3c, power, 60)
+        fire.position.set(0, y, z)
+        ship.add(fire)
+    }
+    scene.add(paperLanterns())
+    sea(scene)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    let pipeline = three.RenderPipeline.new(renderer)
+    let picture = tsl.pass(scene, camera).getTextureNode("output")
+    pipeline.outputNode = picture.add(tsl.bloom(picture, 0.28, 0.55, 0.85))
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 12, 0)
+    controls.maxPolarAngle = std.f64.PI * 0.53
+    controls.minDistance = 20
+    controls.maxDistance = 140
+    controls.enableDamping = true
+    controls.autoRotate = true
+    controls.autoRotateSpeed = 0.25
+
+    App { camera, scene, renderer, pipeline, controls, request: three.GLTFLoader.new().loadAsync("ship.glb"), ship }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.request.take() is .Some(gltf) { app.ship.add(gltf.scene) }
+    let swell = time / 5000.0 * std.f64.PI * 2.0
+    app.ship.position.y = swell.sin() * 0.18 - 2.2
+    app.ship.rotation.z = (swell + 1.0).sin() * 0.014
+    app.ship.rotation.x = (swell + 2.0).sin() * 0.005
+    app.controls.update()
+    app.pipeline.render(mut app.renderer)
+}

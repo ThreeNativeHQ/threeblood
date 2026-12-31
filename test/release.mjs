@@ -9,26 +9,26 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
-const APPS = ['cube', 'arena', 'stress']
+const APPS = ['lanterns', 'cube', 'arena', 'stress']
 const root = mkdtempSync(join(tmpdir(), 'release-')), sdk = join(root, 'sdk'), bin = join(root, 'bin'), failures = []
 try {
   mkdirSync(sdk)
   mkdirSync(bin)
   execFileSync('sh', ['-c', `git archive HEAD | tar x -C '${sdk}'`], { stdio: 'inherit' })
-  const steps = readFileSync(join(sdk, 'README.md'), 'utf8').match(/## Build on Linux x86-64[\s\S]*?```sh\n([\s\S]*?)```/)[1]
+  const steps = readFileSync(join(sdk, 'README.md'), 'utf8').match(/## Quick start[\s\S]*?```sh\n([\s\S]*?)```/)[1]
     .split('\n').filter(line => !line.startsWith('python3 -m http.server')).join('\n')
-  assert.match(steps, /tools\/web\/setup[\s\S]*tools\/web\/build examples\/cube/)
+  assert.match(steps, /tools\/web\/setup[\s\S]*tools\/web\/build examples\/lanterns/)
   if (!process.env.DOWNLOAD) {
     const cache = resolve('.tools'), curl = execFileSync('sh', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim()
     writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *codeload*) cp '${cache}/source.tgz' source.tgz ;; *blood-0.0.23*) cp '${cache}/blood-0.0.23-linux-x86_64.tar.gz' .tools/blood.tar.gz ;; *) exec ${curl} "$@" ;; esac\n`)
     chmodSync(join(bin, 'curl'), 0o755)
   }
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH }
-  // The steps of the README end with the web build of the cube.
+  // The steps of the README end with the web build of the lanterns.
   execFileSync('sh', ['-euc', steps], { cwd: sdk, env, stdio: 'inherit' })
   for (const app of APPS) {
     const dist = join(root, app + '-web'), native = join(root, app + '-linux')
-    if (app !== 'cube') execFileSync('tools/web/build', ['examples/' + app], { cwd: sdk, env, stdio: 'inherit' })
+    if (app !== APPS[0]) execFileSync('tools/web/build', ['examples/' + app], { cwd: sdk, env, stdio: 'inherit' })
     renameSync(join(sdk, 'dist'), dist)
     const colors = await look(dist)
     execFileSync('tools/native/build', ['examples/' + app, native], { cwd: sdk, env, stdio: 'inherit' })
