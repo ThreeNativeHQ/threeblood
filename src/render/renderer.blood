@@ -539,6 +539,13 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     f.lights.vsm = shadows && r.shadowMap.type == VSMShadowMap
     f.lights.filter = if r.shadowMap.type == BasicShadowMap { S_BASIC } else { S_PCF }
     let back = backdropOf(scene)
+    // Without a depth buffer in the target the depth test of the sky passes everywhere, so the sky stays first.
+    f.backdropLate = !reversed && r.autoClear && r.autoClearDepth && r.clear.depth == 1.0 && r.part == 0 && !f.rules.flat
+    // r188 has no depth test here: a background that comes first covers a picture that keeps its depth.
+    if back is .Some(sky) {
+        let material = sky.material()
+        if material.depthTest() != f.backdropLate { material.setDepthTest(f.backdropLate) }
+    }
     let call = 0u32
     let context = tsl.mergedContext(r.contextNode, r.passContext)
     if r.highPrecision { context = tsl.mergedContext(context, tsl.preciseContext()) }
@@ -556,8 +563,6 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         let logical = canvasLogical(r.canvas)
         f.viewport = [logical[0], logical[1]]
         f.backdrop = back
-        // Without a depth buffer in the target the depth test of the sky passes everywhere, so the sky stays first.
-        f.backdropLate = !reversed && r.autoClear && r.autoClearDepth && r.clear.depth == 1.0 && r.part == 0 && !f.rules.flat
         f.collect(mut c, scene, camera, draw && r.lighting.enabled && lights == scene && callbacks == 0)
         if f.backdropLate && f.backdrop is .Some(_) && !f.opaqueHides() { f.backdropLate = false }
         if lights != scene { f.lightsOf(lights, camera) }

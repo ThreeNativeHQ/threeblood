@@ -14,7 +14,7 @@ const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large 
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
   79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
   87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic', 97: 'transmitted point', 98: 'transmitted spot', 99: 'transmitted sun', 100: 'low sun, caster behind the view',
-  101: 'shadow list of changed geometry', 102: 'shadow list of a cut-out', 103: 'shadow list of a position node', 104: 'background and no depth write', 105: 'shadow list of a skinned mesh', 106: 'shadow list of a skinned mesh at 100', 107: 'shadow list of a dynamic attribute', 108: 'shadow lists one mesh a frame', 109: 'shadow lists over the triangle limit', 110: 'cascades without a receiver', 111: 'render target without depth', 112: 'receiver moved by a position node' }
+  101: 'shadow list of changed geometry', 102: 'shadow list of a cut-out', 103: 'shadow list of a position node', 104: 'background and no depth write', 105: 'shadow list of a skinned mesh', 106: 'shadow list of a skinned mesh at 100', 107: 'shadow list of a dynamic attribute', 108: 'shadow lists one mesh a frame', 109: 'shadow lists over the triangle limit', 110: 'cascades without a receiver', 111: 'render target without depth', 112: 'receiver moved by a position node', 113: 'background over a kept picture' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -80,7 +80,7 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90, 107, 108, 111].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90, 107, 108, 111, 113].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
     // A cut-out, a position node and a dynamic attribute keep the full list; a changed mesh drops its list; a
     // skinned mesh at 1/100 and its skeleton at 100 picks the same list as at scale 1.
     if (process.env.LOG) console.log(`   indices ${kind} ${JSON.stringify(indices)} passes ${passes.join(' ')}`)
@@ -487,6 +487,26 @@ async function setup(freezes) {
           renderer.render(scene, camera)
           renderer.setRenderTarget(null)
           return renderer.render(show, showCamera)
+        },
+      }
+    }
+    if (kind === 113) {
+      // A second scene over the picture and the depth of the first: r188 draws its background over all of it.
+      const bytes = []
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bytes.push(x * 32, y * 32, 200, 255)
+      const t = new THREE.DataTexture(new Uint8Array(bytes), 8, 8)
+      t.needsUpdate = true
+      scene.background = t
+      light.castShadow = false
+      const show = new THREE.Scene()
+      show.background = t
+      return {
+        log: () => scene.log, canvas, renderer,
+        step() {
+          renderer.autoClear = true
+          renderer.render(scene, camera)
+          renderer.autoClear = false
+          return renderer.render(show, camera)
         },
       }
     }
