@@ -904,7 +904,7 @@ priv struct InstanceViews {
     count: u32 = 0, visible: u32 = 0, version: u64 = 0
 }
 // Store x, y, z and radius in groups of four, shared by all views of this mesh.
-priv fn instanceBounds(at: u64, rows: u64, count: u64, sphere: [f64; 4]) {
+@overflow(wrap) priv fn instanceBounds(at: u64, rows: u64, count: u64, sphere: [f64; 4]) {
     for i: u64 in 0..count {
         let r = std.web.load<[f32; 12]>(rows+i*48)
         let x = r[0].to_f64()*sphere[0]+r[1].to_f64()*sphere[1]+r[2].to_f64()*sphere[2]+r[3].to_f64()
@@ -929,7 +929,7 @@ priv fn instanceBounds(at: u64, rows: u64, count: u64, sphere: [f64; 4]) {
         + b[2]*std.simd.f32x4.splat(p[2]) + std.simd.f32x4.splat(p[3])
 }
 
-fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32, sphere: [f64; 4], cheap: bool, mut list: CopyPass) -> Option<[u32; 2]> {
+fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32, sphere: [f64; 4], indices: u32, single: bool, mut list: CopyPass) -> Option<[u32; 2]> {
     let owner = get32(part+16)
     let world = node.matrixWorld().get()
     let capacity = get64(part+8)
@@ -945,9 +945,13 @@ fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32
     if view == list.views.len() { list.views.push(VisibleCopies {}) }
     let stream = list.views[view]
     let same = !list.moved && world.equals(stream.world)
-    // For low triangle counts, testing each copy costs more than a full draw while the view moves.
-    if cheap && !same && stream.owner == owner {
+    // For low triangle counts, testing each copy costs more than a full draw while the view moves. Copies that move
+    // also need new spheres, so the limit is lower: a box, not a small character. With shadow passes, the same spheres
+    // cull each view, and that costs less than the full draws.
+    let version = c.instanceStreams[slot].version
+    if stream.owner == owner && (!same && indices < 384 || single && stream.version != version && indices < 128) {
         list.views[view].world = world
+        list.views[view].version = version
         list.views[view].count = 0
         return .None
     }
@@ -1056,7 +1060,8 @@ fn GpuCache.instances(mut c: GpuCache, part: u64, active: u32, all: bool, compac
             }
             let sent = if fresh { count } else { drawn }
             if i == 0 && rowsStale(part) {
-                if !fresh && get64(part+24) == 2 && sent > 0 {
+                if get64(part+224) != 0 { c.settleDirect(part) }
+                if !fresh && sent > 0 {
                     let place = gpu.writeMemoryPlace(gpu.Buffer { id: held[i].to_u32() }, 0, rowsOf(part), (sent*48).to_u32())
                     put64(part+224, place+1)
                     c.direct.push(part)
@@ -1066,7 +1071,11 @@ fn GpuCache.instances(mut c: GpuCache, part: u64, active: u32, all: bool, compac
                 if sent > 0 { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*16) }
             } else if i == 0 {
                 if get64(part+224) != 0 { c.settleDirect(part) }
-                if sent > 0 { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, packInstances(part, sent), sent*12) }
+                if sent > 0 {
+                    let rows = c.stage.take(sent*12)
+                    packRows(from, rows, 0, sent)
+                    gpu.writeMemory(gpu.Buffer { id: held[i].to_u32() }, 0, rows, (sent*48).to_u32())
+                }
             } else { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*stride) }
             put64(part+208+i*8, sent)
             put64(part+24+i*16, 0)
