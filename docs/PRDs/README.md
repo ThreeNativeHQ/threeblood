@@ -35,6 +35,8 @@
 | [030](done/PRD-030-draco-speed.md) | Done · Draco models decode faster | 029 |
 | [031](done/PRD-031-android-release.md) | Done · A signed Android release package works | 007 |
 | [032](done/PRD-032-iphone-build.md) | Done · CI builds for a real iPhone, and Apple builds need only the compiler of Xcode | 007, 031 |
+| [033](PRD-033-app-settings.md) | A game sets its name, id, version and icon for Android and iPhone | 027, 031, 032 |
+| [034](PRD-034-official-examples.md) | Every official example with ported names runs in Blood | 006 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 
