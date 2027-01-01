@@ -9,6 +9,8 @@
 
 **The Three.js API as fast native code.** Write the Three.js that you know in [Blood](https://github.com/anomalyco/blood). One source runs in the browser and on Linux, Windows, macOS, Android and the iOS simulator.
 
+**Do you want to make a full game?** Use [BloodVolt](https://github.com/ThreeNativeHQ/bloodvolt), our game engine on top of ThreeBlood, with the Unity API.
+
 [Quick start](#quick-start) · [Examples](examples/official/) · [Benchmarks](#benchmarks) · [Port status](#port-status) · [Releases](https://github.com/ThreeNativeHQ/threeblood/releases) · [Contributing](CONTRIBUTING.md) · [Discord](https://discord.gg/WbZjUc32D3)
 
 [![A tall ship on a dark mirror sea, between glowing paper lanterns that rise into the Milky Way](docs/images/lanterns.webp)](examples/lanterns/)
@@ -20,6 +22,19 @@
 | **You know it already** | [100% of the v1 list](ROADMAP-v1.md) of the Three.js r188 API is ported and checked against r188, TSL shaders and WebGPU included |
 | **Fast** | 1,309 FPS in the native stress scene, where Godot has 441 and redraws all shadows. In the browser 944 FPS, where Three.js has 35. The CPU limits Three.js in this scene, so [other scenes can gain less](#when-to-expect-a-gain). [Benchmarks](#benchmarks) |
 | **One source, six places** | WebAssembly and WebGPU in the browser, and one native program for each [system](#build-a-native-app) |
+
+## ThreeBlood and BloodVolt
+
+Both are [ThreeNative](https://github.com/ThreeNativeHQ) projects, written in Blood. ThreeBlood is the foundation, and BloodVolt is the full game engine on top of it.
+
+| | **ThreeBlood** | [BloodVolt](https://github.com/ThreeNativeHQ/bloodvolt) |
+| --- | --- | --- |
+| **What it is** | The 3D renderer | The full game engine |
+| **API** | Three.js | Unity |
+| **You get** | Scenes, cameras, lights, materials, shaders, model files, animation clips and sound, in the browser and on each system | All of that, plus game objects, scripts, physics, `Animator`, input, navigation, particles, UI, tests and the `engine` command |
+| **Take it for** | A 3D picture, a viewer, or your own engine | A game |
+
+A BloodVolt game can call ThreeBlood directly, in the same file.
 
 ## Port status
 
@@ -205,10 +220,11 @@ Bug reports, ports of Three.js examples and speed measurements are welcome. [CON
 
 | Repository | What it does |
 | --- | --- |
+| **threeblood** | The Three.js API in Blood: the 3D renderer, for browser Wasm and native. You are here |
+| [bloodvolt](https://github.com/ThreeNativeHQ/bloodvolt) | The full game engine with the Unity API, on top of ThreeBlood |
 | [threenative-engine](https://github.com/ThreeNativeHQ/threenative-engine) | Three.js-first game framework for WebGPU, with the same source on web and native |
 | [threenative-gamedev-skills](https://github.com/ThreeNativeHQ/threenative-gamedev-skills) | Agent skills for animation, texturing, level art and performance |
 | [threenative-asset-mcp](https://github.com/ThreeNativeHQ/threenative-asset-mcp) | MCP server that finds, inspects, converts and downloads game assets |
 | [threenative-sculpt-mcp](https://github.com/ThreeNativeHQ/threenative-sculpt-mcp) | MCP server that guides and checks procedural Three.js models built from a reference image |
 | [threenative-reverse-engineer-mcp](https://github.com/ThreeNativeHQ/threenative-reverse-engineer-mcp) | Mechanic cards and repository maps from classic 3D games |
 | [threenative-sandbox](https://github.com/ThreeNativeHQ/threenative-sandbox) | Sample games built on ThreeNative |
-| [threeblood](https://github.com/ThreeNativeHQ/threeblood) | The Three.js API in Blood, for browser Wasm and native |
