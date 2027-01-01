@@ -66,6 +66,20 @@ ThreeBlood on native Linux uses two threads by default. The native build include
 - **Few draws, or meshes that you already instance:** expect a small gain or a loss. A user measured [both cases](https://github.com/ThreeNativeHQ/threeblood/issues/37). With 127 terrain draws, ThreeBlood took 23% more time per frame than Three.js on WebGPU. With 10,000 boxes in four `InstancedMesh` batches, it took 1.41 ms of CPU time and Three.js took 0.78 ms.
 - **Phones:** not measured. Android runs only in an emulator, and the build for a real iPhone is not run.
 
+## Draco and KTX2 decoding
+
+[blood-3d-formats](https://github.com/needle-tools/blood-3d-formats) by [Needle](https://needle.tools) decodes the Draco meshes and the KTX2 textures. ThreeBlood has a [pinned copy](vendor/blood-3d-formats/README.md) of version 0.3.1.
+
+| Decoder | Measured by | Compared with | Speed |
+|---|---|---|---:|
+| Draco | [Needle](https://github.com/needle-tools/blood-3d-formats#performance), browser, M2 Max | Google's decoder | about 3× |
+| Draco, [four meshes](docs/PRDs/done/PRD-030-draco-speed.md) | ThreeBlood, Node, Ryzen 9 5900X | Google's decoder, which Three.js r188 uses | 3.0× (2.2 ms, not 6.7 ms) |
+| KTX2, [five textures](docs/PRDs/done/PRD-029-compressed-textures.md) | ThreeBlood, Chromium, laptop | Our decoder before it | 4.2× (114 ms, not 477 ms) |
+
+Our two rows are from version 0.1.0. On 2027-01-01, version 0.3.1 took 1% to 15% less time than 0.1.0 in each of 20 rounds, on Linux and in Chromium.
+
+Needle also publishes results for packages that ThreeBlood does not use. Its glTF validator is about 8× as fast as the Khronos validator. Its meshopt decoder has 0.6 to 0.97× the speed of `meshoptimizer`.
+
 ## Quick start
 
 You need Linux x86-64 with Clang and wasm-ld 23.1.7. From the repository root, install the pinned Blood compiler locally.
