@@ -1,0 +1,239 @@
+// r188 examples/webgpu_lights_clustered_city.html. See src/core/LICENSE-three.
+namespace lights_clustered_city
+pub fn root() {}
+struct Box { x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, tint: u32 }
+fn addBox(mut boxes: Vec<Box>, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, tint: u32) {
+    boxes.push(Box { x,y,z,w,h,d,tint })
+}
+fn instance(dummy: three.Object3D, mesh: three.Object3D, i: u32, x: f64, y: f64, z: f64, w: f64, h: f64, d: f64) {
+    dummy.position.set(x,y,z)
+    dummy.scale.set(w,h,d)
+    dummy.updateMatrix()
+    mesh.setMatrixAt(i,dummy.matrix)
+}
+fn createInstances(scene: three.Object3D, boxes: Vec<Box>, material: three.Material) {
+    let mesh = three.InstancedMesh.new(three.BoxGeometry.new(),material,boxes.len().to_u32())
+    let dummy = three.Object3D.new()
+    for i: u64 in 0..boxes.len() {
+        let b = boxes[i]
+        instance(dummy,mesh,i.to_u32(),b.x,b.y,b.z,b.w,b.h,b.d)
+        mesh.setColorAt(i.to_u32(),three.Color.new(b.tint))
+    }
+    scene.add(mesh)
+}
+fn part(tram: three.Object3D, material: three.Material, w: f64, h: f64, d: f64, y: f64, z: f64) {
+    let mesh = three.Mesh.new(three.BoxGeometry.new(w,h,d),material)
+    mesh.position.set(0,y,z)
+    tram.add(mesh)
+}
+pub struct App {
+    renderer: three.WebGPURenderer, camera: three.Object3D, controls: three.OrbitControls, pipeline: three.RenderPipeline
+    timer: three.Timer, dummy: three.Object3D, traffic: [three.Object3D; 4], trams: Vec<three.Object3D>
+    elapsed: f64 = 0.0, tour: f64 = 0.4
+}
+pub fn start(width: f64, height: f64) -> App {
+    let palette: [u32; 6] = [0x23d9ff,0xff527b,0xffbe53,0xab79ff,0x64ffc9,0xff71df]
+    let camera = three.PerspectiveCamera.new(55,width/height,0.1,500)
+    let scene = three.Scene.new()
+    let haze = tsl.positionWorld.y.smoothstep(0,30).mix(1,0.25)
+    scene.backgroundNode = tsl.positionWorldDirection().y.max(0).pow(0.4).mix(tsl.color(0x18364a),tsl.color(0x030712))
+    scene.fogNode = tsl.fog(tsl.color(0x18364a),tsl.densityFogFactor(0.012).mul(haze))
+    scene.add(three.HemisphereLight.new(0x7189b5,0x182038,0.8))
+    let timer = three.Timer.new()
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width,height)
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.lighting = three.ClusteredLighting.new(2048)
+    let masonry = three.MeshStandardNodeMaterial.new(.{ roughness: 0.72, metalness: 0.15 })
+    let grain = tsl.mx_noise_float(tsl.positionWorld.mul(28)).mul(0.15).add(0.85)
+    let joints = tsl.positionWorld.y.mul(0.77).fract().smoothstep(0,0.035)
+    masonry.colorNode = tsl.vec3(grain.mul(joints.mul(0.45).add(0.55)))
+    let metal = three.MeshStandardMaterial.new(.{ roughness: 0.28, metalness: 0.65 })
+    let paint = three.MeshStandardMaterial.new(.{ roughness: 0.24, metalness: 0.35 })
+    let glass = three.MeshStandardMaterial.new(.{ color: 0x111a28, roughness: 0.12, metalness: 0.65 })
+    let neon = three.MeshBasicNodeMaterial.new()
+    neon.color.setRGB(3,3,3)
+    let roadUV = tsl.uv().mul(tsl.vec2(130,318))
+    let puddles = tsl.mx_noise_float(roadUV.mul(0.32)).smoothstep(-0.05,0.3)
+    let asphalt = tsl.mx_noise_float(roadUV.mul(18))
+    let road = three.MeshStandardNodeMaterial.new()
+    road.colorNode = tsl.color(0x293443).mul(asphalt.mul(0.15).add(0.85)).mul(puddles.mix(1,0.45))
+    road.roughnessNode = puddles.mix(0.48,0.08)
+    road.metalnessNode = puddles.mix(0.2,0.65)
+    let roadNormal = tsl.vec2(asphalt,tsl.mx_noise_float(roadUV.mul(18).add(17))).mul(puddles.mix(0.18,0.025))
+    road.normalNode = tsl.normalMap(tsl.vec3(roadNormal.add(0.5),1))
+    let paving = three.MeshStandardNodeMaterial.new(.{ metalness: 0.4 })
+    let edge = tsl.positionWorld.xz().mul(1.25).fract()
+    let tile = edge.x.min(edge.y).smoothstep(0,0.035)
+    paving.colorNode = tsl.color(0x414b5b).mul(tile.mul(0.7).add(0.3)).mul(grain)
+    paving.roughnessNode = tsl.mx_noise_float(tsl.positionWorld.xz().mul(0.7)).mul(0.15).add(0.25)
+    let ground = three.PlaneGeometry.new(130,318)
+    ground.rotateX(-std.f64.PI/2)
+    scene.add(three.Mesh.new(ground,road))
+    let buildings: Vec<Box> = []
+    let pavements: Vec<Box> = []
+    let details: Vec<Box> = []
+    let accents: Vec<Box> = []
+    let windows: Vec<Box> = []
+    let points = three.Group.new()
+    let spots = three.Group.new()
+    scene.add(points)
+    scene.add(spots)
+    let beamMaterial = three.MeshBasicNodeMaterial.new(.{ transparent: true, depthWrite: false, blending: three.AdditiveBlending, side: three.DoubleSide, forceSinglePass: true })
+    let fade = tsl.normalViewGeometry().dot(tsl.positionViewDirection()).abs().pow(2)
+    beamMaterial.opacityNode = fade.mul(tsl.uv().y.smoothstep(0,0.65)).mul(tsl.uv().y.oneMinus().smoothstep(0,0.08)).mul(0.035)
+    let cone = three.ConeGeometry.new(1,1,24,1,true)
+    cone.translate(0,-0.5,0)
+    let beams = three.InstancedMesh.new(cone,beamMaterial,512)
+    spots.add(beams)
+    let beam = three.Object3D.new()
+    let color = three.Color.new()
+    for k: u64 in 0..2 {
+        let side = k.to_f64()*2.0-1.0
+        addBox(mut pavements,side*11.5,0.16,0,6.5,0.32,288,0xffffff)
+        addBox(mut accents,side*8.3,0.33,0,0.06,0.025,288,0x405578)
+        for row: u64 in 0..2 { for i: u64 in 0..32 {
+            let index = k*64+row*32+i
+            let z = (i.to_f64()-15.5)*9.0
+            let x = side*(20.0+row.to_f64()*24.0)
+            let front = x-side*5.1
+            let h = 14.0+((i*7+row*11)%24).to_f64()
+            let tint = palette[(i+row*2+k*2)%6]
+            let hue = index.to_f64()*0.618
+            color.setHSL(hue-std.f64.floor(hue),0.18,0.22+(i%3).to_f64()*0.04)
+            addBox(mut buildings,x,h/2,z,10,h,8.4,color.getHex())
+            addBox(mut details,x,h+0.2,z,10.5,0.4,8.8,0x384453)
+            addBox(mut buildings,x+side*1.5,h+1.1,z-1.5,3,1.6,3,0x273244)
+            addBox(mut buildings,front,1.7,z,0.1,2.8,7.3,0x182535)
+            addBox(mut details,front-side*0.8,3.4,z,2,0.2,8,0x354559)
+            addBox(mut accents,front-side*1.8,3.4,z,0.08,0.1,7.8,tint)
+            for floor: u64 in 0..((h-5.0)/2.6).to_u64() { for col: u64 in 0..3 {
+                let lit = (i*3+floor*7+col*11)%5 != 0
+                addBox(mut windows,front,5.2+floor.to_f64()*2.6,z+(col.to_f64()-1.0)*2.4,0.08,1.35,1.4,if lit { palette[(i+floor+col)%6] } else { 0x152037 })
+            } }
+            for j: u64 in 0..8 {
+                let street = row == 0 && j < 2
+                let light = three.PointLight.new(palette[(i+j+row)%6],if street { 55.0 } else if j >= 4 { 10.0 } else { 24.0 },if street { 10.0 } else { 6.0 })
+                light.position.set(front-side*0.7,if j>=4 { 7.5 } else { 2.3 },z+((j%4).to_f64()-1.5)*1.8)
+                points.add(light)
+            }
+            for j: u64 in 0..4 {
+                let street = row == 0 && i%2 == 0 && j == 0
+                let tintSpot = palette[(i+j*2+2)%6]
+                let angle = std.f64.PI/(if street { 4.0 } else { 7.0 })
+                let light = three.SpotLight.new(tintSpot,if street { 320.0 } else { 180.0 },if street { 12.0 } else { 10.0 },angle,0.45)
+                let px = if street { side*7.0 } else { front-side*1.75 }
+                let pz = z+(if street { 0.0 } else { (j.to_f64()-1.5)*1.9 })
+                let pos = three.Vector3.new(px,if street { 5.7 } else { 3.15 },pz)
+                let target = three.Vector3.new(if street { side*5.0 } else { front-side*3.5 },if street { 0.02 } else { 0.34 },pz+(if street { 0.0 } else { 0.8 }))
+                light.position.copy(pos)
+                light.target.position.copy(target)
+                spots.add(light)
+                spots.add(light.target)
+                let length = pos.distanceTo(target)
+                let radius = std.f64.tan(angle)*length
+                let inset = if street { 0.1f64 } else { 0.0f64 }
+                target.sub(pos)
+                target.normalize()
+                pos.addScaledVector(target,-inset)
+                beam.position.copy(pos)
+                let q = three.Quaternion.new()
+                q.setFromUnitVectors(three.Vector3.new(0,-1,0),target)
+                beam.setRotationFromQuaternion(q)
+                beam.scale.set(radius,length+inset,radius)
+                beam.updateMatrix()
+                beams.setMatrixAt((index*4+j).to_u32(),beam.matrix)
+                beams.setColorAt((index*4+j).to_u32(),three.Color.new(tintSpot))
+                addBox(mut details,px,if street { 5.85 } else { 3.25 },pz,0.35,if street { 0.3 } else { 0.1 },0.5,0x606d81)
+                if street {
+                    addBox(mut details,side*8.4,2.95,pz,0.1,5.9,0.1,0x69788c)
+                    addBox(mut details,side*7.7,5.85,pz,1.4,0.1,0.1,0x69788c)
+                    addBox(mut accents,px,5.69,pz,0.3,0.02,0.45,tintSpot)
+                }
+            }
+            if row == 0 && i%8 == 3 {
+                addBox(mut buildings,side*9.8,0.5,z,2.5,0.7,7,0x697488)
+                for dz in [-3.0f64,3.0] { addBox(mut details,side*10.5,2.1,z+dz,0.12,3.3,0.12,0xa4b3c7) }
+                addBox(mut details,side*10.1,3.8,z,3.2,0.18,7.5,0x627187)
+                addBox(mut accents,side*8.5,3.75,z,0.06,0.07,7.5,tint)
+            }
+        } }
+    }
+    for x in [-1.1f64,1.1] { addBox(mut details,x,0.025,0,0.08,0.05,288,0xa5b6cb) }
+    for i: u32 in 0..58 { for x in [-3.0f64,3.0] { addBox(mut buildings,x,0.015,i.to_f64()*5.0-144.0,0.1,0.03,1.8,0x8390a1) } }
+    createInstances(scene,buildings,masonry)
+    createInstances(scene,pavements,paving)
+    createInstances(scene,details,metal)
+    createInstances(scene,accents,neon)
+    let windowMaterial = three.MeshBasicNodeMaterial.new()
+    let we = tsl.uv().sub(0.5).abs()
+    let frame = we.x.max(we.y).smoothstep(0.42,0.49).oneMinus()
+    windowMaterial.colorNode = tsl.vec3(frame.mul(tsl.uv().y.mul(12).fract().smoothstep(0,0.15).mul(0.6).add(0.4)).mul(1.5))
+    createInstances(scene,windows,windowMaterial)
+    let box = three.BoxGeometry.new()
+    let wheels = three.MeshStandardMaterial.new(.{ color: 0x0a0c12, roughness: 0.9 })
+    let traffic = [three.InstancedMesh.new(box,paint,48),three.InstancedMesh.new(box,glass,48),three.InstancedMesh.new(box,wheels,192),three.InstancedMesh.new(box,neon,192)]
+    for mesh in traffic {
+        mesh.instanceMatrix.setUsage(three.DynamicDrawUsage)
+        mesh.frustumCulled = false
+        scene.add(mesh)
+    }
+    for i: u32 in 0..48 {
+        let hue = i.to_f64()*0.618
+        color.setHSL(hue-std.f64.floor(hue),0.55,0.45)
+        traffic[0].setColorAt(i,color)
+        for j: u32 in 0..4 { traffic[3].setColorAt(i*4+j,three.Color.new(if j<2 { 0xb7e6ff } else { 0xff283e })) }
+    }
+    let trams: Vec<three.Object3D> = []
+    for i: u64 in 0..3 {
+        let tram = three.Group.new()
+        let body = three.MeshStandardMaterial.new(.{ color: palette[i*2], roughness: 0.3, metalness: 0.4 })
+        for z in [-8.6f64,0.0,8.6] {
+            part(tram,body,2.6,2.7,8,1.75,z)
+            part(tram,glass,2.65,1.2,6.6,2.05,z)
+            part(tram,metal,2.7,0.18,8.1,3.2,z)
+            for dz in [-2.5f64,2.5] { part(tram,wheels,2.3,0.5,0.65,0.3,z+dz) }
+        }
+        trams.push(tram)
+        scene.add(tram)
+    }
+    let controls = three.OrbitControls.new(camera,renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 2
+    controls.maxDistance = 160
+    controls.maxPolarAngle = std.f64.PI*0.49
+    let output = tsl.pass(scene,camera).getTextureNode("output")
+    let pipeline = three.RenderPipeline.new(renderer)
+    pipeline.outputNode = output.add(tsl.bloom(output,0.3,0.5,1))
+    App { renderer,camera,controls,pipeline,timer,dummy: three.Object3D.new(),traffic,trams }
+}
+pub fn resize(mut a: App, width: f64, height: f64) {
+    a.camera.aspect = width/height
+    a.camera.updateProjectionMatrix()
+    a.renderer.setSize(width,height)
+}
+pub fn animate(mut a: App, time: f64) {
+    let _ = time
+    a.timer.update()
+    let delta = a.timer.getDelta()
+    a.elapsed += delta
+    for i: u32 in 0..48 {
+        let dir = if i%2 == 0 { 1f64 } else { -1f64 }
+        let x = dir*5.4
+        let z = three.MathUtils.euclideanModulo((i/2).to_f64()*12.0+a.elapsed*dir*7.0,288)-144.0
+        instance(a.dummy,a.traffic[0],i,x,0.7,z,1.85,0.75,3.8)
+        instance(a.dummy,a.traffic[1],i,x,1.25,z-dir*0.25,1.6,0.65,2)
+        for j: u32 in 0..4 {
+            let offset = (j%2).to_f64()-0.5
+            instance(a.dummy,a.traffic[2],i*4+j,x+offset*1.85,0.4,z+(if j<2 { 1.2 } else { -1.2 }),0.22,0.65,0.65)
+            instance(a.dummy,a.traffic[3],i*4+j,x+offset*1.3,0.75,z+(if j<2 { dir } else { -dir })*1.91,0.35,0.18,0.04)
+        }
+    }
+    for mesh in a.traffic { mesh.instanceMatrix.needsUpdate = true }
+    for i: u64 in 0..3 { a.trams[i].position.z = three.MathUtils.euclideanModulo(i.to_f64()*96.0+a.elapsed*4.0+55.0,288)-144.0 }
+    a.tour += delta*0.015
+    a.camera.position.set(6*std.f64.sin(a.tour),5+std.f64.sin(a.tour*2)*0.6,120*std.f64.cos(a.tour))
+    a.controls.target.set(6*std.f64.sin(a.tour+0.2),4.5,120*std.f64.cos(a.tour+0.2))
+    a.controls.update()
+    a.pipeline.render(mut a.renderer)
+}

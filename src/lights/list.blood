@@ -35,6 +35,12 @@ priv const SHADOW_ROWS: u32 = 8
 @derive(Copy) priv struct ShadowView { clip: Matrix4, light: Object3D, width: u32, height: u32, record: u32 = 0, x: u32 = 0, y: u32 = 0, layer: u32 = 0, blurs: bool = false, moment: u32 = 0, part: u32 = 0, mask: u32 = 0, kept: bool = false, outline: Outline = Outline {}, slice: Slice = Slice {}, place: Anchor = Anchor {}, shift: f64 = 0.0, texel: f64 = 0.0 }
 
 @derive(std.Default) struct LightList {
+    system: ClusteredLighting = ClusteredLighting {}
+    node: ClusteredLightsNode = ClusteredLightsNode { id: 0 }
+    sorted: Vec<u64> = []
+    spheres: Vec<SphereLight> = []
+    size: [u32; 2] = [0, 0]
+    cells: u32 = 0
     nodes: Vec<Object3D> = []
     data: Vec<f32> = []
     shadows: Vec<f32> = []
@@ -77,12 +83,19 @@ fn LightList.clear(mut l: LightList, keepNodes: bool = false) {
 
 // view is the inverse world matrix of the camera, and projection has the clip depth of WebGPU.
 fn LightList.plan(mut l: LightList, mut c: GpuCache, camera: Object3D, projection: Matrix4, view: Matrix4, shadows: bool, sky: [f64; 12]) {
+    l.cells = 0
+    l.spheres.clear()
+    l.sorted.clear()
     let ambient = Color { r: 0.0, g: 0.0, b: 0.0 }
     let hemispheres = 0u32
     let count = 0u32
     let tables = false
     for node in l.nodes {
         let kind = lightKind(node)
+        if l.node.id != 0 && clusterable(node, kind) {
+            l.includeSphere(node, kind, view)
+            continue
+        }
         if kind == L_AMBIENT {
             let color = node.color().get()
             let i = node.intensity()
@@ -95,8 +108,9 @@ fn LightList.plan(mut l: LightList, mut c: GpuCache, camera: Object3D, projectio
             if kind == L_RECT { tables = true }
         }
     }
+    let total = count+l.spheres.len().to_u32()
     four(mut l.data, ambient.r, ambient.g, ambient.b, hemispheres.to_f64())
-    four(mut l.data, count.to_f64(), (HEADER_ROWS+count*LIGHT_ROWS).to_f64(), 0.0, 0.0)
+    four(mut l.data, count.to_f64(), (HEADER_ROWS+total*LIGHT_ROWS).to_f64(), 0.0, 0.0)
     four(mut l.data, 1.0, 0.0, if l.dynamic { 1.0 } else { 0.0 }, 0.0)
     // The environment, see SKY_ROW.
     for i: u64 in 0..3 { four(mut l.data, sky[i*4], sky[i*4+1], sky[i*4+2], sky[i*4+3]) }
@@ -107,7 +121,15 @@ fn LightList.plan(mut l: LightList, mut c: GpuCache, camera: Object3D, projectio
             let node = l.nodes[i]
             let kind = lightKind(node)
             if kind == L_AMBIENT || kind == L_LIGHT || kind == L_PROBE || kind == L_GRID || (kind == L_HEMISPHERE) != (pass == 0) { continue }
+            if l.node.id != 0 && clusterable(node, kind) { continue }
             l.light(c, node, kind, camera, projection, view, shadows)
+        }
+    }
+    if l.node.id != 0 {
+        std.slice.sort(mut l.sorted)
+        for i: u64 in 0..l.sorted.len() {
+            let node = l.spheres[l.sorted[i] & 0xffffffff].node
+            l.light(c, node, lightKind(node), camera, projection, view, shadows)
         }
     }
     l.mode = S_NONE
@@ -127,6 +149,7 @@ fn LightList.plan(mut l: LightList, mut c: GpuCache, camera: Object3D, projectio
         let from = std.web.address(c.tables.view_of())
         for i: u64 in 0..c.tables.len() { l.data.push(std.web.load<f32>(from+i*4)) }
     }
+    if l.node.id != 0 { l.grid(camera, projection) }
 }
 // The lights in the order of their rows, for the contexts with the shadow of one light.
 fn LightList.order(l: LightList) -> Vec<Object3D> {
@@ -135,9 +158,11 @@ fn LightList.order(l: LightList) -> Vec<Object3D> {
         for node in l.nodes {
             let kind = lightKind(node)
             if kind == L_AMBIENT || kind == L_LIGHT || kind == L_PROBE || kind == L_GRID || (kind == L_HEMISPHERE) != (pass == 0) { continue }
+            if l.node.id != 0 && clusterable(node, kind) { continue }
             all.push(node)
         }
     }
+    for key in l.sorted { all.push(l.spheres[key & 0xffffffff].node) }
     all
 }
 priv fn turned(v: Vector3, m: Matrix4) -> Vector3 {
@@ -154,7 +179,7 @@ priv fn LightList.mapOf(mut l: LightList, map: Option<Texture>, record: f64) -> 
     l.maps.len().to_u32()
 }
 // The bits of a pipeline key that the lights choose.
-fn LightList.bits(l: LightList) -> u64 { (l.mode.to_u64() << V_CASCADES) | (l.maps.len() << V_LIGHT_MAPS) }
+fn LightList.bits(l: LightList) -> u64 { (l.mode.to_u64() << V_CASCADES) | (l.maps.len() << V_LIGHT_MAPS) | (if l.node.id != 0 { V_CLUSTERED } else { 0 }) }
 fn GpuCache.setLightMaps(mut c: GpuCache, maps: Vec<Texture>) {
     for i: u64 in 0..maps.len() {
         let at = SOURCE_LIGHT_MAP.to_u64()+i

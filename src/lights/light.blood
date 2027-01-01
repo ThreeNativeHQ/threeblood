@@ -4,7 +4,22 @@ namespace three
 // PART words: 0 color, 3 intensity, 4 target, 6 kind, 7 ground color, 10 distance, 11 decay, 12 angle, 13 penumbra,
 // 14 width, 15 height, 16 aspect (NaN is null), 17 shadow (address and generation), 19 coefficients of a light probe,
 // or the record of a grid: 0 resolution, 3 depth, 4 priority, 5 bounding box.
-priv const LIGHT_WORDS: u64 = 24
+// 24 colorNode, 25 its row uniform. The row changes when the list is sorted.
+priv const LIGHT_WORDS: u64 = 26
+priv const LIGHT_COLORS: u64 = 3u64 << 60
+pub fn Object3D.colorNode(light: Object3D) -> Option<tsl.Node> {
+    let color = std.web.load<tsl.Node>(lightAt(light)+192)
+    if color == tsl.NONE { .None } else { .Some(color) }
+}
+priv fn holdColor(at: u64, color: tsl.Node) {
+    if std.web.load<tsl.Node>(at+192) == color { return }
+    std.web.store<tsl.Node>(at+192, color)
+    if color != tsl.NONE && std.web.load<tsl.Node>(at+200) == tsl.NONE {
+        std.web.store<tsl.Node>(at+200, tsl.edit { g => g.uniform(tsl.scalar(tsl.FLOAT, -1.0), tsl.RENDER) })
+    }
+    tsl.setShadowNode(tsl.standIn(LIGHT_COLORS | at), color)
+}
+pub fn Object3D.setColorNode(light: Object3D, colorNode: Option<tsl.Node>) { holdColor(lightAt(light), colorNode ?? tsl.NONE) }
 
 // The kinds of light. The state bit of an ambient light is AMBIENT, and all other kinds share DIRECTIONAL.
 priv const L_LIGHT: u32 = 0
@@ -117,6 +132,7 @@ priv fn endShadow(part: u64) {
     put64(part+136, 0)
 }
 priv fn dropLight(part: u64) {
+    holdColor(part, tsl.NONE)
     endShadow(part)
     let probes = get64(part+152)
     if get64(part+48) == L_GRID.to_u64() && probes != 0 { releaseGridTarget(probes) }
@@ -141,7 +157,8 @@ priv fn copyLight(to: u64, from: u64) {
     }
     endShadow(to)
     std.web.drop(get64(to+152))
-    for i: u64 in 0..LIGHT_WORDS { put64(to+i*8, get64(from+i*8)) }
+    for i: u64 in 0..24 { put64(to+i*8, get64(from+i*8)) }
+    holdColor(to, std.web.load<tsl.Node>(from+192))
     if get64(from+32) != 0 { std.web.store<Object3D>(to+32, std.web.load<Object3D>(from+32).duplicate()) }
     if heldShadow(from) is .Some(shadow) { holdShadow(to, shadow.duplicate()) }
     if get64(from+152) != 0 {

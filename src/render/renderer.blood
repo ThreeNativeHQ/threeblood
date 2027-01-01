@@ -14,7 +14,8 @@ pub struct WebGPURendererParameters {
 }
 pub struct ShadowMap { pub enabled: bool = false, pub transmitted: bool = false, pub type: u32 = PCFShadowMap }
 // r188 Lighting.js without its light nodes, which a Blood app does not hold.
-pub struct Lighting { pub enabled: bool = true, dynamic: bool = false }
+@derive(Copy)
+pub struct Lighting { pub enabled: bool = true, dynamic: bool = false, manager: u64 = 0 }
 pub fn Lighting.new() -> Lighting { Lighting {} }
 // DynamicLighting of r188 examples/jsm/lighting/DynamicLighting.js. r188 batches the analytic lights of a scene in uniform
 // arrays so a change of the light count keeps the pipelines; the light math is getDistanceAttenuation, as in the standard
@@ -569,6 +570,14 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         // r188 draws a lit material black when lighting is off.
         if !r.lighting.enabled { f.lights.nodes.clear() }
         f.lights.dynamic = r.lighting.dynamic
+        f.lights.node = ClusteredLightsNode { id: 0 }
+        if r.lighting.manager != 0 {
+            f.lights.size = r.area()
+            r.lighting.beginRender(scene)
+            let node = r.lighting.getNode(scene)
+            f.lights.node = node.setSize(f.lights.size[0].to_f64(), f.lights.size[1].to_f64()).setLights(f.lights.nodes)
+            f.lights.system = clusterData(node).edit { d => d.options.clone() }
+        }
         // The receiver hull only matters for a cascade shadow of a visible directional light.
         if f.lights.cascadeCasts && r.lighting.enabled && shadows && !f.hooked && f.meshlets is .None { f.lights.reach = f.receiverReach(mut c, view) }
         let sky = c.takeSky(scene)
@@ -682,6 +691,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         }
         r.frame = move f
     }
+    if r.lighting.manager != 0 { r.lighting.finishRender(scene) }
     cacheRef().edit { c => let _ = c.useContext(around) }
 }
 priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, camera: Object3D, projection: Matrix4, view: Matrix4, position: Vector3) {

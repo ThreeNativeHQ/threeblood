@@ -1,0 +1,88 @@
+// r188 examples/webgpu_lights_clustered.html. See src/core/LICENSE-three.
+namespace lights_clustered
+pub fn root() {}
+priv struct Ball { x: f64, z: f64, phase: f64, light: three.Object3D }
+pub struct App {
+    renderer: three.WebGPURenderer, camera: three.Object3D, controls: three.OrbitControls
+    balls: Vec<Ball>, dummy: three.Object3D, spheres: three.Object3D, pipeline: three.RenderPipeline
+}
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width/height, 1, 200)
+    camera.position.set(36,18,36)
+    let scene = three.Scene.new()
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width,height)
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.lighting = three.ClusteredLighting.new()
+    let ground = three.PlaneGeometry.new(1000,1000)
+    ground.rotateX(-std.f64.PI/2)
+    scene.add(three.Mesh.new(ground, three.MeshPhongNodeMaterial.new(.{ color: 0x2a2a2a, shininess: 80 })))
+    let big = three.SphereGeometry.new(6,64,32)
+    let material = three.MeshPhongNodeMaterial.new(.{ color: 0xdddddd, shininess: 80 })
+    for z in [-9.0f64,9.0] { for x in [-9.0f64,9.0] {
+        let sphere = three.Mesh.new(big,material)
+        sphere.position.set(x,6,z)
+        scene.add(sphere)
+    } }
+    let spheres = three.InstancedMesh.new(three.SphereGeometry.new(0.5,32,16),three.MeshBasicNodeMaterial.new(),900)
+    spheres.instanceMatrix.setUsage(three.DynamicDrawUsage)
+    scene.add(spheres)
+    let balls: Vec<Ball> = []
+    let color = three.Color.new()
+    let dummy = three.Object3D.new()
+    for ix: u32 in 0..30 { for iz: u32 in 0..30 {
+        let x = ix.to_f64()*5.0-72.5
+        let z = iz.to_f64()*5.0-72.5
+        let dx = std.f64.abs(x)-9.0
+        let dz = std.f64.abs(z)-9.0
+        if dx*dx+dz*dz < 49.0 { continue }
+        let i = balls.len().to_u32()
+        dummy.position.set(x,0.5,z)
+        dummy.updateMatrix()
+        spheres.setMatrixAt(i,dummy.matrix)
+        color.setHSL((ix*30+iz).to_f64()/900.0,1,0.5)
+        spheres.setColorAt(i,color)
+        let light = three.PointLight.new(color,1,9)
+        light.power = 45
+        light.position.set(x,0.5,z)
+        scene.add(light)
+        balls.push(Ball { x, z, phase: (ix+iz).to_f64()*0.5, light })
+    } }
+    spheres.count = balls.len().to_u32()
+    let controls = three.OrbitControls.new(camera,renderer.domElement)
+    controls.enableDamping = true
+    controls.target.set(0,6,0)
+    controls.maxPolarAngle = std.f64.PI*0.49
+    controls.minDistance = 4
+    controls.maxDistance = 400
+    controls.update()
+    let pipeline = three.RenderPipeline.new(renderer)
+    pipeline.outputColorTransform = false
+    let scenePass = tsl.pass(scene,camera)
+    let node = renderer.lighting.getNode(scene).setSize(width,height)
+    let count = node.getClusterLightCount(tsl.uniform(tsl.int(20)))
+    let heat = tsl.float(count).div(renderer.lighting.maxLightsPerCluster)
+    let cool = tsl.mix(tsl.vec3(0,0,1),tsl.vec3(0,1,0),heat.mul(2).saturate())
+    let tint = tsl.mix(cool,tsl.vec3(1,0,0),heat.sub(0.5).mul(2).saturate())
+    let influence = tsl.uniform(0.0).mul(tsl.step(0.0001,heat))
+    pipeline.outputNode = tsl.fxaa(tsl.renderOutput(tsl.mix(scenePass,tint,influence)))
+    App { renderer, camera, controls, balls, dummy, spheres, pipeline }
+}
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width/height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width,height)
+}
+pub fn animate(mut app: App, time: f64) {
+    for i: u64 in 0..app.balls.len() {
+        let ball = app.balls[i]
+        let y = 0.5+(0.5+0.5*std.f64.sin(time*0.0015+ball.phase))*4.0
+        app.dummy.position.set(ball.x,y,ball.z)
+        app.dummy.updateMatrix()
+        app.spheres.setMatrixAt(i.to_u32(),app.dummy.matrix)
+        ball.light.position.y = y
+    }
+    app.spheres.instanceMatrix.needsUpdate = true
+    app.controls.update()
+    app.pipeline.render(mut app.renderer)
+}

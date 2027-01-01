@@ -255,7 +255,7 @@ function drift(g, member, has) {
   const wanted = (g.calls[member] ?? []).filter(c => !c.some(p => p.startsWith('...')))
   const name = find(g, member, has), mine = has.get(name)?.params
   if (!wanted.length || !mine) return null
-  const method = g.kind !== 'class' && (name === g.name + '.' + member || name === 'Node.' + member)
+  const method = member !== 'new' && g.kind !== 'class' && (name === g.name + '.' + member || name === 'Node.' + member)
   const own = method || g.kind === 'class' && member !== 'new' && !g.free?.has(member) && !three[g.name]?.[member] && !gpu[g.name]?.[member] ? mine.slice(1) : mine
   const plain = wanted.map(c => c.map(p => p.replace('?', '')))
   if (plain.some(c => c.join() === own.join())) return null

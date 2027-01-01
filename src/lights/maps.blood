@@ -85,9 +85,11 @@ fn Frame.poseSphere(f: Frame, item: Item, extent: [f64; 4]) -> [f64; 4] {
 // True for the map of a shadow that does not update by itself. It stays, also when a frame does not use it.
 fn ShadowLayer.held(l: ShadowLayer) -> bool { l.clips.len() != 0 && get64(l.shadow.at) == l.shadow.generation && get64(l.shadow.at+8) != 2 && !l.shadow.autoUpdate() }
 // The lights of one render call on the GPU.
-@derive(std.Default) priv struct LitGpu { rows: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
+@derive(std.Default) priv struct LitGpu { lists: gpu.Buffer = gpu.Buffer {}, capacity: u32 = 0, compute: gpu.BindGroup = gpu.BindGroup {}, rows: Retained = Retained {}, group: gpu.BindGroup = gpu.BindGroup {} }
 
 @derive(std.Default) struct ShadowMaps {
+    clusterLayout: gpu.BindGroupLayout = gpu.BindGroupLayout {}
+    clusterPipeline: gpu.Pipeline = gpu.Pipeline {}
     size: u32 = 0
     layers: Vec<ShadowLayer> = []
     map: gpu.Texture = gpu.Texture {}
@@ -209,7 +211,10 @@ fn GpuCache.dropShadows(mut c: GpuCache) {
         c.dropSource(SOURCE_SHADOW)
         c.dropSource(SOURCE_MOMENTS)
     }
+    if m.clusterPipeline.id != 0 { m.clusterPipeline.destroy(); m.clusterLayout.destroy() }
     for i: u64 in 0..m.lit.len() {
+        dropGroup(mut m.lit[i].compute)
+        if m.lit[i].capacity != 0 { m.lit[i].lists.destroy() }
         m.lit[i].rows.free()
         dropGroup(mut m.lit[i].group)
     }
@@ -750,11 +755,13 @@ fn GpuCache.lightLayout(mut c: GpuCache) -> gpu.BindGroupLayout {
 fn GpuCache.lightGroup(mut c: GpuCache, f: Frame, call: u64) -> gpu.BindGroup {
     while c.shadows.lit.len() <= call { c.shadows.lit.push(LitGpu {}) }
     let rows = std.mem.take(mut c.shadows.lit[call].rows)
-    if c.sync(mut rows, std.web.address(f.lights.data.view_of()), f.lights.data.len(), gpu.BufferUsage.STORAGE) {
+    let changed = c.sync(mut rows, std.web.address(f.lights.data.view_of()), f.lights.data.len(), gpu.BufferUsage.STORAGE)
+    if changed {
         dropGroup(mut c.shadows.lit[call].group)
         c.shadows.lit[call].group = gpu.createBindGroup(c.lightLayout(), [gpu.BindGroupEntry { binding: 0, resource: rows.buffer.id }])
     }
     c.lightRows = rows.buffer
+    if f.lights.cells > 0 { c.clusterPass(f.lights, call, changed) } else if changed { dropGroup(mut c.shadows.lit[call].compute) }
     c.shadows.lit[call].rows = move rows
     c.lights = c.shadows.lit[call].group
     c.shadows.lit[call].group

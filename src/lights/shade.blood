@@ -252,6 +252,7 @@ struct Lit {
     // receivedShadowNode and lightsNode of the material.
     received: tsl.Node = tsl.NONE, lights: tsl.Node = tsl.NONE, hooks: LightingModel = LightingModel { id: 0 }
     // LightShadow.filterNode and biasNode: the place of the light, and the node.
+    colors: Vec<(tsl.Node, tsl.Node)> = []
     filters: Vec<(tsl.Node, tsl.Node)> = [], biases: Vec<(tsl.Node, tsl.Node)> = []
     // The values of a context: a shadow of one light, and indirect light with its cover in w.
     shadow: tsl.Node = tsl.NONE, shadowPlace: tsl.Node = tsl.NONE, indirectDiffuse: tsl.Node = tsl.NONE, indirectSpecular: tsl.Node = tsl.NONE
@@ -311,8 +312,8 @@ priv fn occludedMirror(occlusion: tsl.Node, dotNV: tsl.Node, roughness: tsl.Node
     let power = exp2(oneMinus(roughness.mul(-16f64)).mul(-1f64))
     occlusion.sub(oneMinus(dotNV.add(occlusion).pow(power))).clamp()
 }
-priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32, maps: u32, sky: SkyInput) -> tsl.Node {
-    tsl.Fn({ _ => lightLoop(Lit { sky, color, normal: tsl.normalView, roughness: realRoughness(n.roughness, geometrySlope(tsl.normalView)), metalness: n.metalness }, mode, maps).add(n.emissive) }).call()
+priv fn litColor(n: ShaderNodes, color: tsl.Node, mode: u32, maps: u32, sky: SkyInput, clustered: bool) -> tsl.Node {
+    tsl.Fn({ _ => lightLoop(Lit { sky, color, normal: tsl.normalView, roughness: realRoughness(n.roughness, geometrySlope(tsl.normalView)), metalness: n.metalness }, mode, maps, clustered).add(n.emissive) }).call()
 }
 // r188 getGradientIrradiance.
 priv fn gradient(normal: tsl.Node, toward: tsl.Node) -> tsl.Node {
@@ -442,8 +443,11 @@ priv fn rectInVolume(away: tsl.Node, halfWidth: tsl.Node, halfHeight: tsl.Node) 
     }
     result
 }
+priv fn applyLightColors(colors: Vec<(tsl.Node, tsl.Node)>, i: tsl.Node, light: tsl.Node) {
+    for pair in colors { light.assign(tsl.float(i).equal(pair.0).select(pair.1.toVec3(), light)) }
+}
 // `maps` is how many maps and profiles the lights have.
-priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
+priv fn lightLoop(l: Lit, mode: u32, maps: u32, clustered: bool) -> tsl.Node {
     let hooked = l.hooks.id != 0
     // A model that does not extend PhysicalLightingModel has only the light of its hooks.
     let bare = hooked && !l.hooks.isPhysical()
@@ -540,12 +544,21 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32) -> tsl.Node {
     // A backdrop takes the place of the diffuse light, so that light has its own sum.
     let extra = if l.shadow != tsl.NONE && mode != S_NONE { l.shadow.toVar() } else { tsl.NONE }
     let matteSum = if l.backdrop == tsl.NONE { result } else { tsl.vec3(0f64).toVar() }
-    tsl.Loop(upTo(hemispheres, tsl.uint(counts.x()))) { i =>
+    let at = if clustered { clusterAt(place) } else { tsl.NONE }
+    let regular = tsl.uint(counts.x())
+    let end = if clustered { regular.add(clusterIndex(at)).toVar() } else { regular }
+    tsl.Loop(upTo(hemispheres, end)) { slot =>
+        let i = slot
+        if clustered {
+            i = slot.toVar()
+            tsl.If(slot.greaterThanEqual(regular)) { => i.assign(clusterIndex(at.add(number(1)).add(slot.sub(regular)))) }
+        }
         if list != 0 { skipOthers(chosen[0], i) }
         let row = i.mul(number(LIGHT_ROWS)).add(number(HEADER_ROWS)).toVar()
         let first = lightRow(row).toVar()
         let kind = tsl.uint(first.w()).toVar()
         let light = first.xyz().toVar()
+        applyLightColors(l.colors, i, light)
         let second = lightRow(row, 1).toVar()
         let toward = second.xyz().toVar()
         tsl.If(kind.greaterThanEqual(number(K_POINT))) { =>
