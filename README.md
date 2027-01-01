@@ -4,12 +4,12 @@
 
 [![A tall ship on a dark mirror sea, between glowing paper lanterns that rise into the Milky Way](docs/images/lanterns.webp)](examples/lanterns/)
 
-*[examples/lanterns](examples/lanterns/): 1,200 drifting lanterns, a mirror sea and bloom, in 134 lines of Blood. About 1,690 FPS as a native Linux program at 1280×720 on an RTX 2080, with the whole scene drawn two times per frame.*
+*[examples/lanterns](examples/lanterns/): 1,200 drifting lanterns, a mirror sea and bloom, in 134 lines of Blood. The renderer draws the whole scene twice per frame.*
 
 | | |
 | --- | --- |
 | **You know it already** | [100% of the v1 list](ROADMAP-v1.md) of the Three.js r188 API is ported and checked against r188, TSL shaders and WebGPU included |
-| **Fast** | 949 FPS in the native stress scene, where Godot has 436 and redraws all shadows. In the browser 873 FPS, where Three.js has 38. [Benchmarks](#benchmarks) |
+| **Fast** | 1,309 FPS in the native stress scene, where Godot has 441 and redraws all shadows. In the browser 944 FPS, where Three.js has 35. [Benchmarks](#benchmarks) |
 | **One source, six places** | WebAssembly and WebGPU in the browser, and one native program for each [system](#build-a-native-app) |
 
 ## If you know Three.js, you can read this
@@ -29,22 +29,24 @@ The [cube](examples/cube/main.blood) is the smallest complete app. [74 official 
 
 ## Benchmarks
 
-![CPU speed of ThreeBlood compared with Three.js r188, and native Linux FPS compared with threerust and Godot](docs/performance/benchmarks.png)
+![ThreeBlood stress scene and speed measurements](docs/performance/benchmarks.png)
 
-The CPU bars compare CPU work only, not FPS. The `Render call` bar is from 2026-12-28. A later run, with rising machine load, measured 17.95× for the same test.
+The stress round ran on 2027-01-01 at 1280×720 with 4× MSAA. Each line shows median FPS and the range of three runs.
 
-The FPS results are from the official round of 2026-12-29: the scene in the picture, 1280×720, 4× MSAA, median of 3 runs. The table adds the browser:
+| Engine | Host | FPS (lowest to highest) |
+|---|---|---:|
+| ThreeBlood, one thread | Native Linux, Vulkan | 1309.07 (1308.46 to 1309.18) |
+| ThreeBlood, two threads (default) | Native Linux, Vulkan | 1301.79 (1300.16 to 1307.95) |
+| Godot 4.7.1, default | Native Linux, Vulkan | 329.16 (320.32 to 343.35) |
+| Godot 4.7.1, separate render thread | Native Linux, Vulkan | 441.04 (437.53 to 475.84) |
+| threerust, one thread | Native Linux, Vulkan | 354.23 (338.59 to 362.46) |
+| ThreeBlood, one thread | Chromium 159, WebGPU | 944.03 (890.93 to 964.86) |
+| ThreeBlood, two threads | Chromium 159, WebGPU | 933.16 (900.12 to 945.85) |
+| Three.js r188 | Chromium 159, WebGPU | 35.11 (35.03 to 38.10) |
 
-| Engine | Host | FPS |
-| --- | --- | ---: |
-| **ThreeBlood**, one thread | Native Linux, Vulkan | **949.5** |
-| Godot 4.7.1, separate render thread | Native Linux, Vulkan | 435.8 |
-| threerust, one thread | Native Linux, Vulkan | 374.5 |
-| Godot 4.7.1, default | Native Linux, Vulkan | 342.8 |
-| **ThreeBlood**, one thread | Chromium 159, WebGPU | **873.5** |
-| Three.js r188 | Chromium 159, WebGPU | 38.5 |
+All four ThreeBlood configurations had higher median FPS than on 2026-12-29. The earlier round used visible windows. This round used a hidden display.
 
-ThreeBlood keeps the shadows of static objects between frames. In this scene, threerust and Godot redraw all shadows in each frame. Godot draws the same objects and poses with different lighting. [All engines, settings and limits](docs/performance/README.md).
+ThreeBlood on native Linux uses two threads by default. The native build includes one shutdown fix from `44981d9`. ThreeBlood keeps static shadows between frames. In this scene, threerust and Godot redraw all shadows in each frame. Godot draws the same objects and poses with different lighting. [Rows, settings and limits](docs/performance/README.md).
 
 ## Quick start
 

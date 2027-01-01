@@ -1,48 +1,51 @@
-# Stress test findings, 2026-12-29
+# Stress test findings, 2027-01-01
 
-**State: the official round is complete.** ThreeBlood is the fastest engine of this scene, native and in the browser.
-Scene: 4,000 trees, 6,000 rocks, 120 houses, 600 props, 120 walking humanoids, one sun with four 2048² shadow maps.
+Scene: 4,000 trees, 6,000 rocks, 120 houses, 600 props, 120 walking humanoids, and one sun with four 2048² shadow maps.
 
 ## Official round
 
-| Row data | 42 runs, 3 for each engine, all with `"void": null`, 2026-12-29 01:29 to 03:12, highest other load 3.1 |
-|---|---|
-| Machine | RTX 2080, Ryzen 9 5900X, 1280×720, 4× MSAA, 60 s warm-up, 15 s sample |
-| Builds | ThreeBlood `73d0108`, ThreeNative `8ad75395f6`, threerust and the Godot project `ea951bc` |
+The tables use 24 valid samples. The runner held the GPU lock from 03:10 to 05:13 local time (UTC−07:00). Frame rate tests ended at 05:01. Other load peaked at 5.0 during a run. Each line shows the median of three samples and the full FPS range.
 
-**Native Linux, Vulkan**
+RTX 2080, Ryzen 9 5900X, 1280×720, 4× MSAA, 60 s warm-up, 15 s sample. The runner waited for a minute with load below 4 before each sample. It checked for other builds once a second and discarded affected runs. Any new NVRM line in the kernel log also voided the run. The engines ran on an invisible screen on the NVIDIA GPU. The 2026-12-29 round used visible windows. The change column compares the measured medians. The display change can affect that comparison.
 
-| Engine | Runs | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms |
-|---|---:|---:|---:|---:|---:|
-| ThreeBlood, two threads | 3 | 951.1 (940.3 to 954.1) | 1.27 | 0.62 | 0.98 |
-| ThreeBlood, one thread | 3 | 949.5 (942.6 to 949.6) | 1.27 | 0.77 | 0.98 |
-| ThreeNative desktop, no shadow cache | 3 | 507.1 (502.4 to 513.6) | 3.41 | 0.33 | 0.89 |
-| ThreeNative desktop, multithread | 3 | 499.3 (492.3 to 507.4) | 3.40 | 0.33 | 0.91 |
-| Godot 4.7.1, separate render thread | 3 | 435.8 (433.1 to 488.9) | 2.85 | 0.81 | 1.71 |
-| ThreeNative desktop, one thread and one helper | 3 | 377.4 (371.6 to 385.2) | 3.98 | 0.46 | 0.91 |
-| threerust, one thread | 3 | 374.5 (369.1 to 376.6) | 2.95 | 2.54 | 2.54 |
-| Godot 4.7.1, default | 3 | 342.8 (337.7 to 346.4) | 3.07 | 2.39 | 1.70 |
+During preparation the Herdr service could use only logical CPUs `6-11,18-23` (six cores). The desktop restarted before the first sample. The runner then inherited logical CPUs `0-23`. It did not change CPU affinity. The 42 rows from 2026-12-29 do not record CPU affinity. The scripts for that round did not set it. The preparation limit dates from 2026-12-31. The earlier CPU set is unverified.
 
-**Chromium 159, WebGPU**
+ThreeBlood `v1.6.0` (`e52970f6df`), threerust and the Godot project `ea951bc`. ThreeNative `958058b68b` was ready before 02:30. ThreeNative finished one run on each host. The round skipped the four variants and the remaining ThreeNative runs to leave time for ThreeBlood. No ThreeNative arm qualified.
 
-| Engine | Runs | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms |
-|---|---:|---:|---:|---:|---:|
-| ThreeBlood, one thread | 3 | 873.5 (838.9 to 878.0) | 1.47 | 0.95 | 1.01 |
-| ThreeBlood, two threads | 3 | 867.0 (865.5 to 868.7) | 2.56 | 0.34 | 1.01 |
-| ThreeNative web, one thread | 3 | 492.6 (483.5 to 497.1) | 4.00 | 1.50 | 0.92 |
-| ThreeNative web, no shadow cache | 3 | 470.7 (436.7 to 477.2) | 4.00 | 1.68 | 0.92 |
-| ThreeNative web, multithread | 3 | 424.4 (423.4 to 435.1) | 4.22 | 1.77 | 0.91 |
-| Three.js r188 | 3 | 38.5 (38.1 to 39.4) | 32.59 | 25.32 | 2.96 |
+The native ThreeBlood build is `v1.6.0` with one line from `44981d9`. It calls `host.surface.close()` before `Sdl.quit()`, after the last frame. With NVIDIA driver 620.85.02, unpatched `v1.6.0` and `v1.7.0` abort on exit. This round reproduced the failure on `v1.6.0`. The gate rejected those attempts. Both native arms passed the scene checks again after the fix.
 
-The ThreeNative frames take longer than their CPU and GPU p50 explain. The cause was not measured. Values are medians of the three runs. Browser CPU time counts the page thread only, so compare CPU times inside one table.
+### Native Linux, Vulkan
 
-**Browser stress CPU check** (`BENCH=1 node test/render-speed.mjs`, 73d0108, load 3.7): CPU p50 1.045 ms, GPU 1.258 ms. The commit before PRD-003 takes 1.365 and 1.804 ms in the same run. The same check gave 2.680 ms at `8209883` on 2026-12-28, with more load.
+| Engine | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms | Since 2026-12-29 | Rows |
+|---|---:|---:|---:|---:|---|---|
+| ThreeBlood, one thread | 1309.07 (1308.46 to 1309.18) | 0.800 | 0.543 | 0.720 | Faster | [1](rows/threeblood-native-1.json) [2](rows/threeblood-native-2.json) [3](rows/threeblood-native-3.json) |
+| ThreeBlood, two threads (default) | 1301.79 (1300.16 to 1307.95) | 0.796 | 0.399 | 0.724 | Faster | [1](rows/threeblood-native-mt-1.json) [2](rows/threeblood-native-mt-2.json) [3](rows/threeblood-native-mt-3.json) |
+| Godot 4.7.1, separate render thread | 441.04 (437.53 to 475.84) | 3.000 | 0.855 | 1.691 | Faster | [1](rows/godot-mt-1.json) [2](rows/godot-mt-2.json) [3](rows/godot-mt-3.json) |
+| threerust, one thread | 354.23 (338.59 to 362.46) | 3.284 | 2.680 | 2.519 | Slower | [1](rows/threerust-1.json) [2](rows/threerust-2.json) [3](rows/threerust-3.json) |
+| Godot 4.7.1, default | 329.16 (320.32 to 343.35) | 3.519 | 2.461 | 1.686 | Slower | [1](rows/godot-1.json) [2](rows/godot-2.json) [3](rows/godot-3.json) |
 
-After the round, two upload and shadow changes ([D92 section](#d92-retained-draw-records) and below) lowered it to CPU p50 0.940 ms, GPU 1.256 ms (load 4.2, control 1.360 and 1.803 ms). The tables above do not contain this gain.
+### Chromium 159, WebGPU
+
+| Engine | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms | Since 2026-12-29 | Rows |
+|---|---:|---:|---:|---:|---|---|
+| ThreeBlood, one thread | 944.03 (890.93 to 964.86) | 1.660 | 0.730 | 0.744 | Faster | [1](rows/threeblood-1.json) [2](rows/threeblood-2.json) [3](rows/threeblood-3.json) |
+| ThreeBlood, two threads | 933.16 (900.12 to 945.85) | 1.715 | 0.340 | 0.740 | Faster | [1](rows/threeblood-mt-1.json) [2](rows/threeblood-mt-2.json) [3](rows/threeblood-mt-3.json) |
+| Three.js r188 | 35.11 (35.03 to 38.10) | 34.290 | 26.695 | 2.905 | Slower | [1](rows/r188-1.json) [2](rows/r188-2.json) [3](rows/r188-3.json) |
+
+Browser CPU time covers the page thread. Godot draws the same objects and poses with different lighting and shadow filters. ThreeBlood keeps static shadows between frames. Godot and threerust redraw the shadows.
+
+2026-12-29 history. 42 valid runs, highest other load 3.1. ThreeBlood median FPS by arm was threeblood-native 949.54, threeblood-native-mt 951.10, threeblood 873.52, threeblood-mt 867.02. [Previous round](https://github.com/ThreeNativeHQ/threeblood/blob/690e43d8daba3eb81d8bbbb2ce051e0512da3577/docs/performance/README.md#official-round).
+
+## CPU checks
+
+Both CPU checks passed with `BENCH=1` in Chromium 161. The [separate browser stress check](rows/cpu/render-speed.json) used Chromium 159. Its median CPU and GPU times fell from 1.045 ms and 1.258 ms on 2026-12-29 to 0.720 ms and 0.816 ms in this round. The browser checks alternate Three.js r188 and ThreeBlood over seven pairs. The chart shows 10,000 objects. It uses the median of the seven ratios. Times under each label are the two median times.
+
+- [Scene updates and timing rows](rows/cpu/scene-speed.json).
+- [Render calls and timing rows](rows/cpu/render-speed.json).
 
 ## Public API speed check, 2026-12-28
 
-**AC-10 passed. Native CPU time increased under comparable conditions.** On the RTX 2080, the [quiet quick run](rows/threeblood-native-quick.json) at `8209883` took 0.959 ms GPU p50 and 0.989 ms p95. CPU p50 was 1.484 ms at 629.05 FPS. The 1.949 ms historical CPU result came from a busier machine. Comparing only those two rows would hide the slowdown.
+**AC-10 passed. Native CPU time increased under comparable conditions.** On the RTX 2080, the [quiet quick run](https://github.com/ThreeNativeHQ/threeblood/blob/690e43d8daba3eb81d8bbbb2ce051e0512da3577/docs/performance/rows/threeblood-native-quick.json) at `8209883` took 0.959 ms GPU p50 and 0.989 ms p95. CPU p50 was 1.484 ms at 629.05 FPS. The 1.949 ms historical CPU result came from a busier machine. Comparing only those two rows would hide the slowdown.
 
 We rebuilt the official revision `bacf07e` and alternated it with `8209883` three times under one GPU lock. Median CPU p50 rose from 1.182 to 1.444 ms (+22%). The new build took longer in two of three pairs, including both lowest-load pairs. The first pair reversed direction. GPU p50 fell from 2.068 to 0.981 ms across the medians. Both builds ran the full scene on one thread with 60 s warm-up and 15 s sampling. The comparison covers all intervening changes, so it cannot isolate the API port.
 
@@ -110,17 +113,17 @@ The same build changed by up to 1.8 times between these tests. Do not name a bro
 
 ## Same scene?
 
-ThreeBlood and r188 match on 100% of pixels. ThreeNative matches on 98.6% to 99.4%, because it refuses `CSMShadowNode` and its own shadow edges differ. Godot matches on 83.8%: same objects and poses, other lighting.
+The [scene checks](scene.json) compare the full view, the people in that view and two close views with r188. ThreeBlood on native Linux matched all four checks. In the browser, the people score was 99.15% and the close views scored 99.95% and 99.97%. Godot uses different lighting. Its full view scored 83.75% and its people scored 85.96%.
 
 ## Decision
 
-João chose to build the full Three.js API. The static shadow cache met the native GPU goal. The CPU cost of the public API met its goal on 2026-12-29. The GPU now sets the frame time.
+The project kept the full Three.js API. In the 2026-12-29 round, the static shadow cache met the native GPU goal and the public API met its CPU goal.
 
 ## Resume
 
-1. Build: `tools/native/build examples/stress dist-stress-native`. For the browser, run `tools/web/build` and copy `dist/` to `dist-stress/`. ThreeNative: see `rivals/threenative/README.md`.
-2. Run `tools/stress-round.sh` on a quiet machine. It skips existing runs. All 42 take about 1 hour 40 minutes. The windows open on an invisible screen (`tools/hidden-display`), and the rows before 2026-12-30 used visible windows. Do not mix rows of different days: the old Godot row was 38% slower than the rows of the quiet session.
-3. Write the page: `node tools/stress-report.mjs <out.html>`.
+1. Run `tools/native/build examples/stress dist-stress-native`. For the browser, run `tools/web/build examples/stress` and copy `dist/` to `dist-stress/`. See the [ThreeNative instructions](../../rivals/threenative/README.md).
+2. Start a new round with an empty rows directory. Run `tools/stress-round.sh` on a quiet machine. It skips existing rows. Resume only with the same builds and display on the same day.
+3. Run `THREERUST=/dev/null node tools/stress-report.mjs <out.html>` to read only this repository’s rows. The default command also reads results from a local threerust checkout.
 
 ## Render CPU probes on 149e840 (D80)
 
