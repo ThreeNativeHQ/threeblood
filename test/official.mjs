@@ -3,7 +3,7 @@
 //   ONLY=rtt,mrt WEB=1 SHOTS=dir node test/official.mjs
 // test/official/<name>.html is the page of three.js r188, unchanged. Both pages run with the same clock, random numbers and window.
 import assert from 'node:assert/strict'
-import { execFile, spawnSync } from 'node:child_process'
+import { execFile, spawn, spawnSync } from 'node:child_process'
 import { cpus, tmpdir } from 'node:os'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -19,6 +19,7 @@ const LIMITS = JSON.parse(readFileSync('test/official/limits.json', 'utf8'))
 const FILES = JSON.parse(readFileSync('test/official/files.json', 'utf8')), CACHE = resolve('.tools/official-r188')
 const only = process.env.ONLY?.split(',')
 const names = readdirSync('examples/official').filter(name => !only || only.includes(name))
+for (const name of only ?? []) assert(names.includes(name), `${name} is not in examples/official`)
 for (const name of names) assert(existsSync(`test/official/${name}.html`), `${name} has no r188 page`)
 const root = mkdtempSync(join(tmpdir(), 'official-')), three = resolve('node_modules/three')
 const run = promisify(execFile), failures = []
@@ -215,9 +216,15 @@ async function match([a, b, levels]) {
 }
 const save = (name, url) => { if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, name + '.png'), Buffer.from(url.split(',')[1], 'base64')) } }
 
+let card
 try {
   const built = new Set(), waiting = [...names]
   await Promise.all(Array.from({ length: Math.min(Number(process.env.JOBS) || 4, cpus().length) }, async () => { while (waiting.length) { const name = waiting.shift(); if (await build(name)) built.add(name) } }))
+  // The builds need no graphics card. With CARD_LOCK=<path>, the test takes its turn at the card only now: <path>.gate, then <path>.lock.
+  if (process.env.CARD_LOCK) {
+    card = spawn('bash', ['-c', 'exec 6>>"$1.gate" 7>>"$1.lock"; flock 6; flock -s 7; flock -u 6; echo ready; read', 'card', process.env.CARD_LOCK], { stdio: ['pipe', 'pipe', 'inherit'] })
+    await once(card.stdout, 'data')
+  }
   const chrome = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan'] })
   const judge = await chrome.newPage()
   await judge.goto(origin)
@@ -264,6 +271,7 @@ try {
   }
   await chrome.close()
 } finally {
+  card?.stdin.end()
   server.close()
   rmSync(root, { recursive: true, force: true })
 }
