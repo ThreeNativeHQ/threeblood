@@ -333,12 +333,13 @@ mkdirSync(join(root,'.tools'), {recursive:true})
 const work = mkdtempSync(join(root,'.tools/game-'))
 try {
   cpSync(join(root,'src'), join(work,'src'), {recursive:true})
+  cpSync(join(root,'vendor'), join(work,'vendor'), {recursive:true})
   cpSync(join(root,'.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std'), join(work,'std'), {recursive:true})
   cpSync(join(root,'tools/runtime/state.blood'), join(work,'std/threeblood.blood'))
   mkdirSync(join(work,'arena'))
   mkdirSync(join(work,'check'))
   cpSync(join(root,'examples/arena/game.blood'), join(work,'arena/game.blood'))
-  writeFileSync(join(work,'workspace.blood'), 'Workspace { members: ["std", "src", "arena", "check"] }\n')
+  writeFileSync(join(work,'workspace.blood'), 'Workspace { members: ["std", "src", "arena", "check", "vendor/**"] }\n')
   writeFileSync(join(work,'arena/package.blood'),
     'Package { name: "arena", src: ".", deps: [Dep { name: "threeblood", caps: [] }], caps: [] }\n')
   writeFileSync(join(work,'check/package.blood'),

@@ -1114,9 +1114,176 @@ priv fn basisLevelData(c: KTX2Container, data: [u8], level: u64) -> Vec<u8> fail
     out
 }
 
-// Decodes a KTX2 ETC1S/UASTC LDR file to the RGBA32 texture that r188 KTX2Loader creates when the
-// renderer supports no compressed texture format.
-priv fn basisDecodeKTX2(c: KTX2Container, data: [u8]) -> Texture fails { LoadError } {
+// r188 KTX2Loader.js FORMAT_OPTIONS and getTranscoderFormat, for one Basis texture. The formats that
+// blood_ktx2 cannot write (BC1, BC3, ETC1, PVRTC, and ETC2 from UASTC) are skipped as if the device
+// did not have them, so the next r188 option wins.
+priv fn basisEngineFormat(isUastc: bool, hasAlpha: bool, config: Option<KTX2LoaderWorkerConfig>) -> u32 {
+    let cfg = match config { .Some(v) => v, .None => KTX2LoaderWorkerConfig {} }
+    if isUastc {
+        if cfg.astcSupported { return RGBA_ASTC_4x4_Format }
+        if cfg.bptcSupported { return RGBA_BPTC_Format }
+        return RGBAFormat
+    }
+    if cfg.etc2Supported { return if hasAlpha { RGBA_ETC2_EAC_Format } else { RGB_ETC2_Format } }
+    if cfg.etc1Supported && !hasAlpha { return RGB_ETC1_Format }
+    if cfg.bptcSupported { return RGBA_BPTC_Format }
+    RGBAFormat
+}
+
+// The blood_ktx2 target format and its alpha argument for the engine format that r188 picks.
+priv fn basisTarget(engineFormat: u32, hasAlpha: bool) -> (u32, bool) {
+    if engineFormat == RGBA_ASTC_4x4_Format { return (blood_ktx2.ASTC, hasAlpha) }
+    if engineFormat == RGBA_BPTC_Format { return (blood_ktx2.BC7, hasAlpha) }
+    if engineFormat == RGB_ETC2_Format || engineFormat == RGB_ETC1_Format { return (blood_ktx2.ETC2, false) }
+    if engineFormat == RGBA_ETC2_EAC_Format { return (blood_ktx2.ETC2, true) }
+    (blood_ktx2.RGBA8, hasAlpha)
+}
+
+// Largest number of output bytes for each input byte that blood_ktx2 decodes. A file that claims more
+// keeps the block decoders below, which allocate as they decode, so a hostile header fails without a
+// large allocation and a real texture that compresses more than this still loads.
+priv const BASIS_LIBRARY_RATIO: u64 = 4096
+
+// One level as an image from the whole blocks of blood_ktx2. Compressed levels and levels whose pixels
+// fill whole blocks keep their bytes; another RGBA level is cropped to its original size, as r188 reports it.
+priv fn basisLevelImage(data: [u8], origW: u64, origH: u64, faces: u64, compressed: bool, mw: u32, mh: u32) -> Image {
+    let depth: u32 = if faces == 6u64 { 6u32 } else { 0u32 }
+    let paddedW = (origW + 3u64) / 4u64 * 4u64
+    let paddedH = (origH + 3u64) / 4u64 * 4u64
+    if compressed || (origW == paddedW && origH == paddedH) { return loaderImage(data, mw, mh, depth) }
+    let cropped = Vec.filled(origW * origH * 4u64 * faces, 0u8)
+    let faceBytes = paddedW * paddedH * 4u64
+    let faceOut = origW * origH * 4u64
+    let f: u64 = 0u64
+    while f < faces {
+        let srcFace = f * faceBytes
+        let dstFace = f * faceOut
+        let y: u64 = 0u64
+        while y < origH {
+            let src = srcFace + y * paddedW * 4u64
+            let dst = dstFace + y * origW * 4u64
+            let _ = std.slice.copy_from(mut cropped[dst..dst + origW * 4u64], data[src..src + origW * 4u64])
+            y += 1u64
+        }
+        f += 1u64
+    }
+    loaderImage(cropped.view_of(), mw, mh, depth)
+}
+
+// Decodes a Basis texture that is not an array with blood_ktx2. Compressed as r188 does when the device
+// has a format the library writes, else RGBA32 cropped from the whole blocks to the size of each level.
+// .None when the file compresses more than BASIS_LIBRARY_RATIO.
+priv fn basisDecodeLevels(c: KTX2Container, data: [u8], hasAlpha: bool, config: Option<KTX2LoaderWorkerConfig>) -> Option<Texture> fails { LoadError } {
+    let isUastc = c.colorModel == 166u32
+    let header = blood_ktx2.EMPTY_HEADER
+    let state = blood_ktx2.read_header(data, mut header)
+    if state != blood_ktx2.OK { fail ktx2Error("THREE.KTX2Loader: Basis header is not supported.") }
+    // blood_ktx2 writes no compressed format from an ETC1S green slice; r188 would.
+    // WebGPU refuses a compressed texture whose size is not a multiple of 4, so a mipmapped one stays
+    // RGBA and draws; a single level is padded to whole blocks by r188 and stays compressed.
+    let green = header.kind == blood_ktx2.ETC1S && header.second == blood_ktx2.GREEN
+    let unaligned = c.levelCount > 1u32 && (c.pixelWidth % 4u32 != 0u32 || c.pixelHeight % 4u32 != 0u32)
+    let format = if green || unaligned { RGBAFormat } else { basisEngineFormat(isUastc, hasAlpha, config) }
+    let target = basisTarget(format, hasAlpha)
+    let to = target.0
+    let alphaArg = target.1
+    let compressed = format != RGBAFormat
+    let levels = c.levelCount.to_u64()
+    let faces = c.faceCount.to_u64()
+    if header.width != c.pixelWidth.to_u64() || header.height != c.pixelHeight.to_u64() || header.levels != levels || header.faces != faces {
+        fail ktx2Error("THREE.KTX2Loader: Basis header is inconsistent.")
+    }
+    let total: u64 = 0u64
+    let li0: u64 = 0u64
+    while li0 < levels {
+        let n = blood_ktx2.level_len(header, li0, to)
+        if n == 0u64 || n > BASIS_MAX_LEVEL_BYTES || total > BASIS_MAX_LEVEL_BYTES - n {
+            fail ktx2Error("THREE.KTX2Loader: Basis level is too large.")
+        }
+        total += n
+        li0 += 1u64
+    }
+    if total > data.len * BASIS_LIBRARY_RATIO { return .None }
+    let colorSpace = ktx2ColorSpace(c)
+    let premultiply = (c.dfdFlags & 1u32) != 0u32
+    let depth: u32 = if faces == 6u64 { 6u32 } else { 0u32 }
+    let levelImages: Vec<Image> = Vec.with_capacity<Image>(levels)
+    let mipWidths: Vec<u32> = Vec.with_capacity<u32>(levels)
+    let mipHeights: Vec<u32> = Vec.with_capacity<u32>(levels)
+    // Level 0 is the largest, so it gets its own call and the image takes its buffer without a copy.
+    // The other levels come in one call, so an ETC1S codebook is read twice at most.
+    let len0 = blood_ktx2.level_len(header, 0u64, to)
+    let plain0 = Vec.filled(len0, 0u8)
+    let result0 = blood_ktx2.transcode(data, 0u64, 1u64, to, false, alphaArg, mut plain0)
+    if result0 != blood_ktx2.OK { fail ktx2Error("THREE.KTX2Loader: Basis transcode failed.") }
+    let origW0 = levelSize(c.pixelWidth, 0u64).to_u64()
+    let origH0 = levelSize(c.pixelHeight, 0u64).to_u64()
+    let paddedW0 = (origW0 + 3u64) / 4u64 * 4u64
+    let paddedH0 = (origH0 + 3u64) / 4u64 * 4u64
+    let mw0: u32 = if levels > 1u64 { origW0.to_u32() } else { paddedW0.to_u32() }
+    let mh0: u32 = if levels > 1u64 { origH0.to_u32() } else { paddedH0.to_u32() }
+    if compressed || (origW0 == paddedW0 && origH0 == paddedH0) {
+        levelImages.push(newImageSlot(std.web.Ref.new(plain0), mw0, mh0, depth, false))
+    } else {
+        levelImages.push(basisLevelImage(plain0.view_of(), origW0, origH0, faces, compressed, mw0, mh0))
+    }
+    mipWidths.push(mw0)
+    mipHeights.push(mh0)
+    if levels > 1u64 {
+        let rest = Vec.filled(total - len0, 0u8)
+        let result1 = blood_ktx2.transcode(data, 1u64, levels - 1u64, to, false, alphaArg, mut rest)
+        if result1 != blood_ktx2.OK { fail ktx2Error("THREE.KTX2Loader: Basis transcode failed.") }
+        let at: u64 = 0u64
+        let li: u64 = 1u64
+        while li < levels {
+            let origW = levelSize(c.pixelWidth, li).to_u64()
+            let origH = levelSize(c.pixelHeight, li).to_u64()
+            let len = blood_ktx2.level_len(header, li, to)
+            let mw: u32 = origW.to_u32()
+            let mh: u32 = origH.to_u32()
+            levelImages.push(basisLevelImage(rest[at..at + len], origW, origH, faces, compressed, mw, mh))
+            mipWidths.push(mw)
+            mipHeights.push(mh)
+            at += len
+            li += 1u64
+        }
+    }
+    let texelType = UnsignedByteType
+    let texture = if faces == 6u64 {
+        let base = levelImages[0u64]
+        let cube = CompressedCubeTexture.new(base, format, texelType)
+        if levels > 1u64 {
+            let mips: Vec<Mipmap> = Vec.with_capacity<Mipmap>(levels - 1u64)
+            let mi: u64 = 1u64
+            while mi < levels {
+                mips.push(Mipmap { data: levelImages[mi], width: mipWidths[mi], height: mipHeights[mi] })
+                mi += 1u64
+            }
+            cube.setMipmaps(mips)
+        }
+        cube
+    } else {
+        let mips: Vec<Mipmap> = Vec.with_capacity<Mipmap>(levels)
+        let mi: u64 = 0u64
+        while mi < levels {
+            mips.push(Mipmap { data: levelImages[mi], width: mipWidths[mi], height: mipHeights[mi] })
+            mi += 1u64
+        }
+        CompressedTexture.new(mips, c.pixelWidth, c.pixelHeight, format, texelType)
+    }
+    texture.setMinFilter(if levels == 1u64 { LinearFilter } else { LinearMipmapLinearFilter })
+    texture.setMagFilter(LinearFilter)
+    texture.setGenerateMipmaps(false)
+    texture.setFlipY(false)
+    texture.setColorSpace(colorSpace)
+    texture.setPremultiplyAlpha(premultiply)
+    texture.setNeedsUpdate(true)
+    .Some(texture)
+}
+
+// Decodes a KTX2 ETC1S/UASTC LDR file. One layer goes through blood_ktx2; an array, which the library
+// does not read, keeps the block decoders of this file as RGBA32.
+priv fn basisDecodeKTX2(c: KTX2Container, data: [u8], config: Option<KTX2LoaderWorkerConfig>) -> Texture fails { LoadError } {
     if c.vkFormat != VK_FORMAT_UNDEFINED { fail ktx2Error("THREE.KTX2Loader: Basis texture has a vkFormat.") }
     if c.typeSize != 1u32 { fail ktx2Error("THREE.KTX2Loader: Invalid Basis typeSize.") }
     if c.pixelWidth < 1u32 || c.pixelHeight < 1u32 || c.pixelDepth > 0u32 {
@@ -1156,6 +1323,9 @@ priv fn basisDecodeKTX2(c: KTX2Container, data: [u8]) -> Texture fails { LoadErr
     }
     if c.colorModel == 163u32 && c.sgdLength < 20u64 {
         fail ktx2Error("THREE.KTX2Loader: ETC1S supercompression global data is missing.")
+    }
+    if layers == 1u64 {
+        if basisDecodeLevels(c, data, hasAlpha, config)? is .Some(texture) { return texture }
     }
 
     let book = BEtcBook {}

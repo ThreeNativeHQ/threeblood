@@ -48,6 +48,10 @@ priv fn errorText(error: three.LoadError) -> str {
     match error { .Failed { message } => message.clone() }
 }
 
+// Sets the WebGPU device features that KTX2Loader.detectSupport reads, as the host does before an app starts.
+@export("setFeatures")
+pub fn setFeatures(bits: u32) { three.setDeviceFeatures(bits) }
+
 // The settings and texel bytes of a decoded texture. out[0] is 1 when a texture is here, -1 for an
 // error (text in bytes) and 0 when the call itself failed (text in bytes).
 // Fields from out[1]: isTexture, isCompressedTexture, isCompressedCubeTexture, isCompressedArrayTexture,
@@ -116,6 +120,47 @@ pub fn ktx2(file: [u8], mut out: [f64], mut bytes: [u8]) -> u32 {
         at = writeBytes(mut bytes, at, data.view_of())
     }
     (26u64 + mips.len() * 3u64).to_u32()
+}
+
+// The fields and level sizes of a decoded texture without copying pixels. out[0] is 1 for a texture,
+// -1 for an error (text in bytes) and 0 when the call failed. Then format, type, isCompressedTexture,
+// width, height, mip count, and for each mip: width, height, bytes.
+@export("ktx2Info")
+pub fn ktx2Info(file: [u8], mut out: [f64], mut bytes: [u8]) -> u32 {
+    let result = resultCell()
+    result.edit { r => { r.texture = .None; r.geometry = .None; r.errors.clear() } }
+    let loader = three.KTX2Loader.new()
+    loader.detectSupport(three.WebGPURenderer.new())
+    match try three.KTX2Loader.parse(loader, file, .Some(onTexture), .Some(onError)) {
+        .Ok(_) => {}
+        .Err(error) => { let _ = error; out[0] = 0.0; return 1u32 }
+    }
+    let errors = result.edit { r => r.errors.len() }
+    if errors > 0u64 {
+        out[0] = -1.0
+        let text = result.edit { r => r.errors[0u64].clone() }
+        out[1] = text.len.to_f64()
+        let _ = writeText(mut bytes, 0u64, text)
+        return 2u32
+    }
+    let t = result.edit { r => r.texture } ?? three.Texture.new()
+    out[0] = 1.0
+    out[1] = t.format().to_f64()
+    out[2] = t.type().to_f64()
+    out[3] = f(t.isCompressedTexture())
+    let img = t.image()
+    out[4] = img.width().to_f64()
+    out[5] = img.height().to_f64()
+    let mips = t.mipmaps()
+    out[6] = mips.len().to_f64()
+    for i: u64 in 0..mips.len() {
+        let m = mips[i]
+        out[7u64 + i * 3u64] = m.width.to_f64()
+        out[8u64 + i * 3u64] = m.height.to_f64()
+        out[9u64 + i * 3u64] = three.Image.data(m.data).len().to_f64()
+    }
+    three.Texture.disposeSource(t)
+    (7u64 + mips.len() * 3u64).to_u32()
 }
 
 // A parse without detectSupport is an error of the call in Blood: out[0] is the text length and bytes.

@@ -3,12 +3,17 @@
 // with the r188 loaders of node_modules/three.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import * as ktxParse from 'three/examples/jsm/libs/ktx-parse.module.js'
 import { KTX2Loader as ReferenceKTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js'
 import { DRACOLoader as ReferenceDRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { CompressedTextureLoader as ReferenceCompressedTextureLoader } from 'three/src/loaders/CompressedTextureLoader.js'
-import { Color, ColorManagement, SRGBColorSpace, CompressedTexture as ReferenceCompressedTexture } from 'three'
+import {
+  Color, ColorManagement, SRGBColorSpace, CompressedTexture as ReferenceCompressedTexture,
+  RGBAFormat, RGBA_ASTC_4x4_Format, RGBA_BPTC_Format, RGB_ETC2_Format, RGBA_ETC2_EAC_Format, RGB_ETC1_Format,
+  RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT5_Format, RGB_PVRTC_4BPPV1_Format, RGBA_PVRTC_4BPPV1_Format,
+  UnsignedByteType, LinearFilter, LinearMipmapLinearFilter,
+} from 'three'
 import { createRequire } from 'node:module'
 import vm from 'node:vm'
 
@@ -17,7 +22,7 @@ execFileSync('tools/runtime/build', ['test/decoders', 'decoders_test.root', 'dis
 const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/decoders.wasm'))
 e.__wasm_call_ctors()
 
-const IN = e.blood_alloc(1 << 20, 16)
+const IN = e.blood_alloc(2 << 20, 16)
 const OUT = e.blood_alloc(2000000 * 8, 16)
 const BYTES = e.blood_alloc(1 << 20, 16)
 const OUT_WORDS = 2000000
@@ -372,6 +377,213 @@ function makeMips(width, height, seed = 1) {
   }
   // The r188 transcoder rejects HDR and ETC1S without BasisLZ; Blood does too, with a message.
   console.log('ok KTX2 Basis Universal ETC1S and UASTC and Zstandard against r188')
+}
+
+// ---------- KTX2 Basis compressed formats chosen from the device features, as r188 getTranscoderFormat ----------
+{
+  // r188 KTX2Loader.js FORMAT_OPTIONS, in the order its OPTIONS map gives each Basis format.
+  const R188_FORMAT_OPTIONS = [
+    { if: 'astcSupported', basis: ['UASTC'], transcoder: [10, 10], engine: [RGBA_ASTC_4x4_Format, RGBA_ASTC_4x4_Format], etc1s: Infinity, uastc: 1, needsPowerOfTwo: false },
+    { if: 'bptcSupported', basis: ['ETC1S', 'UASTC'], transcoder: [7, 7], engine: [RGBA_BPTC_Format, RGBA_BPTC_Format], etc1s: 3, uastc: 2, needsPowerOfTwo: false },
+    { if: 'dxtSupported', basis: ['ETC1S', 'UASTC'], transcoder: [2, 3], engine: [RGBA_S3TC_DXT1_Format, RGBA_S3TC_DXT5_Format], etc1s: 4, uastc: 5, needsPowerOfTwo: false },
+    { if: 'etc2Supported', basis: ['ETC1S', 'UASTC'], transcoder: [0, 1], engine: [RGB_ETC2_Format, RGBA_ETC2_EAC_Format], etc1s: 1, uastc: 3, needsPowerOfTwo: false },
+    { if: 'etc1Supported', basis: ['ETC1S', 'UASTC'], transcoder: [0], engine: [RGB_ETC1_Format], etc1s: 2, uastc: 4, needsPowerOfTwo: false },
+    { if: 'pvrtcSupported', basis: ['ETC1S', 'UASTC'], transcoder: [8, 9], engine: [RGB_PVRTC_4BPPV1_Format, RGBA_PVRTC_4BPPV1_Format], etc1s: 5, uastc: 6, needsPowerOfTwo: true },
+    { basis: ['ETC1S', 'UASTC'], transcoder: [13, 13], engine: [RGBAFormat, RGBAFormat], etc1s: 100, uastc: 100, needsPowerOfTwo: false },
+  ]
+  function r188TranscoderFormat(basisFormat, width, height, hasAlpha, config) {
+    const power = v => v <= 2 || ((v & (v - 1)) === 0 && v !== 0)
+    const options = R188_FORMAT_OPTIONS
+      .filter(opt => opt.basis.includes(basisFormat))
+      .sort((a, b) => (basisFormat === 'ETC1S' ? a.etc1s - b.etc1s : a.uastc - b.uastc))
+    for (const opt of options) {
+      if (opt.if && !config[opt.if]) continue
+      if (hasAlpha && opt.transcoder.length < 2) continue
+      if (opt.needsPowerOfTwo && !(power(width) && power(height))) continue
+      return { transcoderFormat: opt.transcoder[hasAlpha ? 1 : 0], engineFormat: opt.engine[hasAlpha ? 1 : 0] }
+    }
+    throw new Error('THREE.KTX2Loader: Failed to identify transcoding target.')
+  }
+  // The seven flags detectSupport gives from the WebGPU feature bits: s3tc is the bc feature and etc1 the etc2 one.
+  function configOfBits(bits) {
+    return {
+      astcSupported: (bits & 32) !== 0, astcHDRSupported: false,
+      etc1Supported: (bits & 16) !== 0, etc2Supported: (bits & 16) !== 0,
+      dxtSupported: (bits & 4) !== 0, bptcSupported: (bits & 4) !== 0, pvrtcSupported: false,
+    }
+  }
+  // UASTC on a device with only ETC2 is the one difference from r188: the library cannot write ETC2 from UASTC.
+  const transcoderOfFormat = new Map([
+    [RGBAFormat, 13], [RGBA_ASTC_4x4_Format, 10], [RGBA_BPTC_Format, 7],
+    [RGB_ETC2_Format, 0], [RGBA_ETC2_EAC_Format, 1], [RGB_ETC1_Format, 0],
+    [RGBA_S3TC_DXT1_Format, 2], [RGBA_S3TC_DXT5_Format, 3],
+  ])
+  function basisFileInfo(file) {
+    const f = new basisRef.KTX2File(new Uint8Array(file))
+    assert(f.isValid(), 'valid Basis fixture')
+    const info = {
+      basisFormat: f.isUASTC() ? 'UASTC' : f.isETC1S() ? 'ETC1S' : null,
+      width: f.getWidth(), height: f.getHeight(), hasAlpha: f.getHasAlpha(), levels: f.getLevels(), mips: [],
+    }
+    assert(info.basisFormat, 'known Basis encoding')
+    assert(f.getFaces() === 1 && f.getLayers() === 0, 'fixture is not a 2D texture')
+    assert(f.startTranscoding(), 'startTranscoding')
+    for (let mip = 0; mip < info.levels; mip++) {
+      const li = f.getImageLevelInfo(mip, 0, 0)
+      const sizes = {}
+      for (const fmt of [0, 1, 2, 3, 7, 10, 13]) sizes[fmt] = f.getImageTranscodedSizeInBytes(mip, 0, 0, fmt)
+      info.mips.push({ width: info.levels > 1 ? li.origWidth : li.width, height: info.levels > 1 ? li.origHeight : li.height, sizes })
+    }
+    f.close()
+    f.delete()
+    return info
+  }
+  const dir = 'test/decoders/fixtures/ktx2/'
+  const names = readdirSync(dir).sort().filter(name => !name.startsWith('raw_'))
+  const configs = [['none', 0], ['astc', 1 << 5], ['bc', 1 << 2], ['etc2', 1 << 4], ['astc+bc+etc2', (1 << 5) | (1 << 2) | (1 << 4)]]
+  let checked = 0
+  try {
+    for (const name of names) {
+      const file = new Uint8Array(readFileSync(dir + name))
+      const info = basisFileInfo(file)
+      const container = ktxParse.read(new Uint8Array(file))
+      const dfd = container.dataFormatDescriptor[0]
+      const colorSpace = dfd.colorPrimaries === 1 ? (dfd.transferFunction === 2 ? 1 : 2)
+        : dfd.colorPrimaries === 10 ? (dfd.transferFunction === 2 ? 3 : 4) : 0
+      for (const [label, bits] of configs) {
+        const config = configOfBits(bits)
+        const r188 = r188TranscoderFormat(info.basisFormat, info.width, info.height, info.hasAlpha, config)
+        const etc2Only = config.etc2Supported && !config.astcSupported && !config.bptcSupported
+        const expectedFormat = info.basisFormat === 'UASTC' && etc2Only ? RGBAFormat : r188.engineFormat
+        e.setFeatures(bits)
+        const got = callKtx2(file)
+        e.setFeatures(0)
+        const tag = `${name} [${label}]`
+        assert.equal(got.out[0], 1, `${tag}: decoded (${textOf(got)})`)
+        assert.equal(got.out[1], 1, `${tag}: isTexture`)
+        assert.equal(got.out[2], 1, `${tag}: isCompressedTexture`)
+        assert.equal(got.out[8], expectedFormat, `${tag}: format`)
+        assert.equal(got.out[9], UnsignedByteType, `${tag}: type`)
+        assert.equal(got.out[10], info.levels === 1 ? LinearFilter : LinearMipmapLinearFilter, `${tag}: minFilter`)
+        assert.equal(got.out[11], LinearFilter, `${tag}: magFilter`)
+        assert.equal(got.out[18], (dfd.flags & 1) ? 1 : 0, `${tag}: premultiplyAlpha`)
+        assert.equal(got.out[19], colorSpace, `${tag}: colorSpace`)
+        assert.equal(got.out[20], info.width, `${tag}: width`)
+        assert.equal(got.out[21], info.height, `${tag}: height`)
+        assert.equal(got.out[24], info.levels, `${tag}: mip count`)
+        const fmt = transcoderOfFormat.get(expectedFormat)
+        for (let i = 0; i < info.levels; i++) {
+          const m = info.mips[i]
+          assert.equal(got.out[26 + i * 3], m.width, `${tag}: mip ${i} width`)
+          assert.equal(got.out[27 + i * 3], m.height, `${tag}: mip ${i} height`)
+          assert.equal(got.out[28 + i * 3], m.sizes[fmt], `${tag}: mip ${i} bytes`)
+        }
+        checked++
+      }
+    }
+  } finally {
+    e.setFeatures(0)
+  }
+  console.log(`ok KTX2 Basis format, type, filters and color space with ASTC, BC, ETC2 and none (${checked} cases)`)
+}
+
+// ---------- AC-1: coffeemat.glb on a device with BC only ----------
+{
+  const glbPath = '.tools/official-r188/models/gltf/coffeemat.glb'
+  if (!existsSync(glbPath)) {
+    const answer = await fetch('https://raw.githubusercontent.com/mrdoob/three.js/r188/examples/models/gltf/coffeemat.glb')
+    assert(answer.ok, `coffeemat.glb: ${answer.status}`)
+    mkdirSync('.tools/official-r188/models/gltf', { recursive: true })
+    writeFileSync(glbPath, Buffer.from(await answer.arrayBuffer()))
+  }
+  const glb = readFileSync(glbPath)
+  const jsonLength = glb.readUInt32LE(12)
+  const json = JSON.parse(glb.subarray(20, 20 + jsonLength).toString())
+  const binStart = 20 + jsonLength + 8
+  const images = json.images.filter(image => image.mimeType === 'image/ktx2')
+  assert.equal(images.length, 5, 'coffeemat.glb has five KTX2 images')
+  e.setFeatures(1 << 2)
+  try {
+    images.forEach((image, i) => {
+      const view = json.bufferViews[image.bufferView]
+      const at = binStart + (view.byteOffset ?? 0)
+      const file = new Uint8Array(glb.subarray(at, at + view.byteLength))
+      const container = ktxParse.read(new Uint8Array(file))
+      const out = call('ktx2Info', file).out
+      const tag = `coffeemat image ${i}`
+      assert.equal(out[0], 1, `${tag}: decoded`)
+      assert.equal(out[1], RGBA_BPTC_Format, `${tag}: format`)
+      assert.equal(out[2], UnsignedByteType, `${tag}: type`)
+      assert.equal(out[3], 1, `${tag}: isCompressedTexture`)
+      assert.equal(out[4], container.pixelWidth, `${tag}: width`)
+      assert.equal(out[5], container.pixelHeight, `${tag}: height`)
+      assert.equal(out[6], container.levelCount, `${tag}: mip count`)
+      for (let m = 0; m < container.levelCount; m++) {
+        const w = Math.max(1, container.pixelWidth >> m), h = Math.max(1, container.pixelHeight >> m)
+        assert.equal(out[7 + m * 3], w, `${tag}: mip ${m} width`)
+        assert.equal(out[8 + m * 3], h, `${tag}: mip ${m} height`)
+        assert.equal(out[9 + m * 3], Math.ceil(w / 4) * Math.ceil(h / 4) * 16, `${tag}: mip ${m} bytes`)
+      }
+      // BC7 takes 16 bytes for 16 pixels: one byte for each pixel of the first level.
+      assert.equal(out[9], container.pixelWidth * container.pixelHeight, `${tag}: one byte for each pixel`)
+    })
+  } finally {
+    e.setFeatures(0)
+  }
+  console.log('ok KTX2 coffeemat.glb textures are BC7 with one byte for each pixel on a BC-only device (5 images)')
+}
+
+// ---------- Mipmapped Basis textures whose level 0 size is not a multiple of 4 stay RGBA ----------
+{
+  const dir = 'test/decoders/fixtures/ktx2/'
+  const base = ktxParse.read(new Uint8Array(readFileSync(dir + 'uastc_none8.ktx2')))
+  const blocks = base.levels[0].levelData
+  const c = ktxParse.createDefaultContainer()
+  c.vkFormat = 0
+  c.typeSize = 1
+  c.pixelWidth = 10
+  c.pixelHeight = 10
+  c.layerCount = 0
+  c.faceCount = 1
+  c.levelCount = 4
+  c.supercompressionScheme = 0
+  c.dataFormatDescriptor = [base.dataFormatDescriptor[0]]
+  c.levels = [9, 4, 1, 1].map(n => {
+    const data = new Uint8Array(n * 16)
+    for (let i = 0; i < n; i++) data.set(blocks.subarray((i % 4) * 16, (i % 4 + 1) * 16), i * 16)
+    return { levelData: data, uncompressedByteLength: data.length }
+  })
+  const file = ktxParse.write(c)
+  const reference = referenceBasis(file)
+  assert.deepEqual(reference.mipmaps.map(m => [m.width, m.height, m.data.length]), [[10, 10, 400], [5, 5, 100], [2, 2, 16], [1, 1, 4]], '10x10 r188 mips')
+  const configs = [['astc', 1 << 5], ['bc', 1 << 2], ['etc2', 1 << 4], ['astc+bc+etc2', (1 << 5) | (1 << 2) | (1 << 4)]]
+  try {
+    for (const [label, bits] of configs) {
+      e.setFeatures(bits)
+      const got = callKtx2(file)
+      const tag = `10x10 mips [${label}]`
+      assert.equal(got.out[0], 1, `${tag}: decoded (${textOf(got)})`)
+      assert.equal(got.out[2], 1, `${tag}: isCompressedTexture`)
+      assert.equal(got.out[8], RGBAFormat, `${tag}: format`)
+      assert.equal(got.out[9], UnsignedByteType, `${tag}: type`)
+      assert.equal(got.out[20], 10, `${tag}: width`)
+      assert.equal(got.out[21], 10, `${tag}: height`)
+      assert.equal(got.out[24], reference.mipmaps.length, `${tag}: mip count`)
+      let cursor = 0
+      for (let i = 0; i < reference.mipmaps.length; i++) {
+        const m = reference.mipmaps[i]
+        assert.equal(got.out[26 + i * 3], m.width, `${tag}: mip ${i} width`)
+        assert.equal(got.out[27 + i * 3], m.height, `${tag}: mip ${i} height`)
+        const len = got.out[28 + i * 3]
+        assert.equal(len, m.data.length, `${tag}: mip ${i} bytes`)
+        assert.deepEqual(got.bytes.subarray(cursor, cursor + len), m.data, `${tag}: mip ${i} data`)
+        cursor += len
+      }
+    }
+  } finally {
+    e.setFeatures(0)
+  }
+  console.log('ok KTX2 10x10 UASTC with mipmaps stays RGBA with ASTC, BC and ETC2 features')
 }
 
 // ---------- KTX2 failures and untrusted input ----------

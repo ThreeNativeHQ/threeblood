@@ -1,0 +1,22 @@
+#!/bin/sh
+# bench/ktx2/build <linux|wasm> <old|new> <out>
+# Builds the bench app. old turns off blood_ktx2 in src/loaders/basis.blood, which leaves the block decoders of PRD-004.
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+cp -R "$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std" "$root/src" "$root/vendor" "$work/"
+cp "$root/tools/runtime/state.blood" "$work/std/threeblood.blood"
+cp -R "$root/bench/ktx2" "$work/app"
+rm -rf "$work/app/build"
+if [ "$2" = old ]; then
+    grep -Fq 'if layers == 1u64 {' "$work/src/loaders/basis.blood" || { echo "bench/ktx2: library condition not found in basis.blood" >&2; exit 1; }
+    sed -i 's/if layers == 1u64 {/if false \&\& layers == 1u64 {/' "$work/src/loaders/basis.blood"
+fi
+echo 'Workspace { members: ["std", "src", "app", "vendor/blood-3d-formats/ktx2", "vendor/blood-3d-formats/zstd", "vendor/blood-3d-formats/deflate"] }' > "$work/workspace.blood"
+if [ "$1" = linux ]; then
+    "$root/tools/lower/build" "$work" app ktx2bench.root --release --emit cdylib -o module.out
+else
+    "$root/tools/lower/build" "$work" app ktx2bench.root --release --emit cdylib --target wasm32-unknown-unknown -o module.out
+fi
+cp "$work/module.out" "$3"

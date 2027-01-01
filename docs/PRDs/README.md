@@ -31,7 +31,7 @@
 | [025](done/PRD-025-frame-cost.md) | Done · Frame preparation for moving meshes and animated characters | 003, 016 |
 | [026](done/PRD-026-host-capture.md) | Done · Host microphone capture and display sync | 024 |
 | [027](done/PRD-027-crowd-animation.md) | Done · Automatic packed animation for crowds (ACL) | 016, 025 |
-| [029](PRD-029-compressed-textures.md) | KTX2 textures stay compressed on the graphics card | 004, 015 |
+| [029](done/PRD-029-compressed-textures.md) | Done · KTX2 textures stay compressed on the graphics card | 004, 015 |
 | [030](PRD-030-draco-speed.md) | Draco models decode faster | 029 |
 | [031](done/PRD-031-android-release.md) | Done · A signed Android release package works | 007 |
 | [032](PRD-032-iphone-build.md) | CI builds for a real iPhone, and Apple builds need only the compiler of Xcode | 007, 031 |
