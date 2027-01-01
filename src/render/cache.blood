@@ -68,6 +68,7 @@ fn Retained.free(mut r: Retained) {
     // The sphere is the one that the geometry has now.
     bounded: bool = false
     // r188 InstancedBufferGeometry: its own attributes step for each instance.
+    instanceAttributes: bool = false
     instanced: bool = false
     // The geometry, and its position, normal, index, skinIndex and skinWeight with the version that the GPU has.
     geometry: BufferGeometry = BufferGeometry {}
@@ -123,6 +124,7 @@ priv struct MaterialGpu { material: Material = Material.none(), own: bool = fals
 
 // A pipeline with the layouts of its groups. Group 2 is the same for all pipelines, see rowsLayout.
 priv struct Pipe {
+    needsInstanceOrder: Option<bool> = .None
     key: u32
     pipeline: gpu.Pipeline
     module: gpu.ShaderModule
@@ -206,6 +208,10 @@ struct GpuCache {
     screens: Vec<Screen> = []
     keeps: bool = false
     stage: Stage = Stage {}
+    streamOf: Map<u32, u32> = Map.new()
+    instanceStreams: Vec<InstanceViews> = []
+    copyVersion: u64 = 0
+    copyPasses: Vec<CopyPass> = []
     // The instanced meshes whose matrices were uploaded straight from the attribute in this frame.
     direct: Vec<u64> = []
     // By the slot of the geometry. A disposed geometry gives its slot to the next one.
@@ -484,8 +490,10 @@ priv fn GpuCache.prepareGeometry(mut c: GpuCache, geometry: BufferGeometry) -> u
         }
         let types: Vec<tsl.AttributeType> = []
         let storage = false
+        g.instanceAttributes = false
         for name in geometry.attributes().keys() {
             let attribute = geometry.getAttribute(name) ?? BufferAttribute {}
+            if attribute.ptr != 0 && attribute.isInstancedBufferAttribute() { g.instanceAttributes = true }
             let size = if attribute.ptr != 0 { attribute.itemSize().to_u64() } else { 0u64 }
             if size >= 1 && size <= 4 && !g.wide {
                 let at = tsl.AttributeType.new(name, ["float", "vec2", "vec3", "vec4"][size-1])
@@ -786,6 +794,12 @@ fn GpuCache.release(mut c: GpuCache, gone: Release) {
         }
         OWN_GONE => c.closeMaterial(gone.id.to_u32())
         INSTANCES_GONE => {
+            let owner = (gone.id & 0xffffffff).to_u32()
+            if c.streamOf.get_cloned(owner) is .Some(slot) {
+                let _ = c.streamOf.remove(owner)
+                let _ = c.instanceStreams.swap_remove(slot.to_u64()) ?? InstanceViews { owner }
+                if slot.to_u64() < c.instanceStreams.len() { c.streamOf.insert(c.instanceStreams[slot.to_u64()].owner, slot) }
+            }
             // PART word 2 of an instanced mesh: the matrix buffer, and the color buffer in the high half.
             for half in [gone.id & 0xffffffff, gone.id >> 32] { if half != 0 { gpu.Buffer { id: half.to_u32() }.destroy() } }
             c.forgetBatches()
@@ -842,17 +856,168 @@ fn GpuCache.closeMaterial(mut c: GpuCache, index: u32) {
     c.forgetBatches()
 }
 
+// One vertex buffer per pass. Keep an unchanged prefix and upload the rest in a single write.
+@derive(std.Default) struct CopyPass {
+    buffer: gpu.Buffer = gpu.Buffer {}, capacity: u64 = 0, index: u64 = 0
+    clip: Matrix4 = Matrix4 { elements: [0.0; 16] }
+    moved: bool = false
+    views: Vec<VisibleCopies> = []
+    data: u64 = 0, start: u64 = 0, used: u64 = 0
+}
+fn GpuCache.copyPass(mut c: GpuCache, pass: u64, clip: Matrix4, f: Frame, from: u64, end: u64) -> CopyPass {
+    while c.copyPasses.len() <= pass { c.copyPasses.push(CopyPass {}) }
+    let list = std.mem.take(mut c.copyPasses[pass])
+    list.moved = !list.clip.equals(clip)
+    list.clip = clip
+    list.index = 0
+    list.used = 0
+    list.data = 0
+    let size = 0u64
+    for i: u64 in from..end {
+        let key = c.batches[f.runs[i].batch.to_u64()].key
+        if key.variant & V_INSTANCED != 0 {
+            size += nodeAt(key.node-1).count().to_u64()*(if key.variant & V_COLOR != 0 { 60u64 } else { 48u64 })
+        }
+    }
+    if size > list.capacity {
+        if list.buffer.id != 0 { list.buffer.destroy() }
+        list.capacity = size
+        list.buffer = gpu.createBuffer(gpu.BufferDescriptor { size: size.to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST })
+        list.views.clear()
+    }
+    list
+}
+
+priv struct InstanceViews {
+    owner: u32, packed: u64 = 0, version: u64 = 0
+    sphere: [f64; 4] = [0.0; 4]
+    bounds: Vec<[simd<f32,4>; 4]> = []
+}
+@derive(Copy) struct VisibleCopies {
+    world: Matrix4 = Matrix4 { elements: [0.0; 16] }, sphere: [f64; 4] = [0.0; 4]
+    owner: u32 = 0, offset: u32 = 0, colored: bool = false
+    count: u32 = 0, visible: u32 = 0, version: u64 = 0
+}
+// Store x, y, z and radius in groups of four, shared by all views of this mesh.
+priv fn instanceBounds(at: u64, rows: u64, count: u64, sphere: [f64; 4]) {
+    for i: u64 in 0..count {
+        let r = std.web.load<[f32; 12]>(rows+i*48)
+        let x = r[0].to_f64()*sphere[0]+r[1].to_f64()*sphere[1]+r[2].to_f64()*sphere[2]+r[3].to_f64()
+        let y = r[4].to_f64()*sphere[0]+r[5].to_f64()*sphere[1]+r[6].to_f64()*sphere[2]+r[7].to_f64()
+        let z = r[8].to_f64()*sphere[0]+r[9].to_f64()*sphere[1]+r[10].to_f64()*sphere[2]+r[11].to_f64()
+        // The Frobenius norm bounds the largest stretch, also for shear and reflection.
+        let a = r[0]*r[0]+r[1]*r[1]+r[2]*r[2]
+        let b = r[4]*r[4]+r[5]*r[5]+r[6]*r[6]
+        let c = r[8]*r[8]+r[9]*r[9]+r[10]*r[10]
+        let radius = sphere[3]*std.f64.sqrt((a+b+c).to_f64())
+        let margin = (std.f64.abs(x)+std.f64.abs(y)+std.f64.abs(z)+radius+1.0)*0.000001
+        let dst = at+(i/4)*64+(i%4)*4
+        std.web.store<f32>(dst, x.to_f32())
+        std.web.store<f32>(dst+16, y.to_f32())
+        std.web.store<f32>(dst+32, z.to_f32())
+        std.web.store<f32>(dst+48, (radius+margin).to_f32())
+    }
+}
+
+@inline(always) priv fn copyDistances(p: [f32; 4], b: [simd<f32,4>; 4]) -> simd<f32,4> {
+    b[0]*std.simd.f32x4.splat(p[0]) + b[1]*std.simd.f32x4.splat(p[1])
+        + b[2]*std.simd.f32x4.splat(p[2]) + std.simd.f32x4.splat(p[3])
+}
+
+fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32, sphere: [f64; 4], cheap: bool, mut list: CopyPass) -> Option<[u32; 2]> {
+    let owner = get32(part+16)
+    let world = node.matrixWorld().get()
+    let capacity = get64(part+8)
+    let slot = c.instanceStreams.len()
+    if c.streamOf.get_cloned(owner) is .Some(at) { slot = at.to_u64() }
+    else {
+        c.streamOf.insert(owner, slot.to_u32())
+        c.copyVersion += 1
+        c.instanceStreams.push(InstanceViews { owner, version: c.copyVersion, bounds: Vec.filled((capacity+3)/4, [std.simd.f32x4.splat(0.0f32); 4]) })
+    }
+    let view = list.index
+    list.index += 1
+    if view == list.views.len() { list.views.push(VisibleCopies {}) }
+    let stream = list.views[view]
+    let same = !list.moved && world.equals(stream.world)
+    // For low triangle counts, testing each copy costs more than a full draw while the view moves.
+    if cheap && !same && stream.owner == owner {
+        list.views[view].world = world
+        list.views[view].count = 0
+        return .None
+    }
+    let colors = get64(part+32)
+    let reuse = list.data == 0 && stream.offset.to_u64() == list.used
+        && stream.colored == (colors != 0) && stream.count == count && same
+        && stream.version == c.instanceStreams[slot].version && stream.sphere == sphere
+    stream.owner = owner
+    stream.offset = list.used.to_u32()
+    stream.colored = colors != 0
+    if reuse {
+        list.used += stream.visible.to_u64()*(if colors == 0 { 48u64 } else { 60u64 })
+        return .Some([stream.visible, stream.offset])
+    }
+    if list.data == 0 {
+        list.start = list.used
+        list.data = c.stage.take((list.capacity-list.start)/4)
+    }
+    stream.version = c.instanceStreams[slot].version
+    stream.world = world
+    let local = Matrix4.new()
+    let _ = local.multiplyMatrices(list.clip, world)
+    stream.sphere = sphere
+    stream.count = count
+    let bounds = std.web.address(c.instanceStreams[slot].bounds.view_of())
+    if c.instanceStreams[slot].packed < count.to_u64() || c.instanceStreams[slot].sphere != sphere {
+        if !rowsStale(part) { let _ = packInstances(part, count.to_u64()) }
+        instanceBounds(bounds, rowsOf(part), count.to_u64(), sphere)
+        c.instanceStreams[slot].packed = count.to_u64()
+        c.instanceStreams[slot].sphere = sphere
+    }
+    let planes = [[0.0f32; 4]; 6]
+    let frustum = frustumFor(local)
+    for i: u64 in 0..6 {
+        let p = frustum[i]
+        planes[i] = [p[0].to_f32(), p[1].to_f32(), p[2].to_f32(), p[3].to_f32()]
+    }
+    let rows = rowsOf(part)
+    let out = list.data+(list.used-list.start)
+    let rgb = if colors != 0 { c.stage.take(count.to_u64()*3) } else { 0u64 }
+    let n = 0u64
+    for group: u64 in 0..((count.to_u64()+3)/4) {
+        let b = std.web.load<[simd<f32,4>; 4]>(bounds+group*64)
+        let limit = std.simd.f32x4.splat(0.0f32)-b[3]
+        let outside = (copyDistances(planes[0], b) < limit) | (copyDistances(planes[1], b) < limit)
+            | (copyDistances(planes[2], b) < limit) | (copyDistances(planes[3], b) < limit)
+            | (copyDistances(planes[4], b) < limit) | (copyDistances(planes[5], b) < limit)
+        let mask = outside.bitmask() ^ 15u32
+        while mask != 0 {
+            let i = group*4+mask.trailing_zeros().to_u64()
+            if i >= count.to_u64() { break }
+            mask &= mask-1
+            std.web.store<[f32; 12]>(out+n*48, std.web.load<[f32; 12]>(rows+i*48))
+            if colors != 0 { copyWords(colors+i*12, rgb+n*12, 3) }
+            n += 1
+        }
+    }
+    stream.visible = n.to_u32()
+    list.used += n*48
+    if colors != 0 { copyWords(rgb, out+n*48, n*3); list.used += n*12 }
+    list.views[view] = stream
+    .Some([stream.visible, stream.offset])
+}
+
 // ---------- instances ----------
 // The buffers of an instanced mesh or a batch, with the matrices and colors that changed.
 // Uploads only the drawn instances: the rest of the buffer stays old until the count grows past it (word 26 + i holds
 // how many instances the GPU copy has). `all`: the GPU decides the count of an indirect draw.
-fn GpuCache.instances(mut c: GpuCache, node: Object3D, all: bool) -> u64 {
-    let part = get64(cell(node, PART, 8))
-    if batchPart(part) { return c.batchInstances(node) }
-    let part = partOf(node, INSTANCED)
+fn GpuCache.instances(mut c: GpuCache, part: u64, active: u32, all: bool, compact: bool) -> u64 {
+    let buffers = get64(part+16)
+    if compact && buffers & 0xffffffff != 0 && get64(part+24) == 0
+        && (get64(part+32) == 0 || buffers >> 32 != 0 && get64(part+40) == 0) { return buffers }
     let count = get64(part+8)
-    let drawn = if all { count } else { std.num.min(get32(cell(node, COUNT, 4)).to_u64(), count) }
-    let held = [get64(part+16) & 0xffffffff, get64(part+16) >> 32]
+    let drawn = if all { count } else { std.num.min(active.to_u64(), count) }
+    let held = [buffers & 0xffffffff, buffers >> 32]
     for i: u64 in 0..2 {
         let from = get64(part+i*32)
         if from == 0 { continue }
@@ -867,7 +1032,20 @@ fn GpuCache.instances(mut c: GpuCache, node: Object3D, all: bool) -> u64 {
         if fresh {
             held[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(words, 16)*4).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST }).id.to_u64()
         }
-        if fresh || get64(part+24+i*16) != 0 || drawn > get64(part+208+i*8) {
+        if fresh || get64(part+24+i*16) != 0 || !compact && drawn > get64(part+208+i*8) {
+            if !fresh && get64(part+24+i*16) != 0 {
+                if c.streamOf.get_cloned(held[0].to_u32()) is .Some(k) {
+                    c.copyVersion += 1
+                    c.instanceStreams[k.to_u64()].version = c.copyVersion
+                    if i == 0 { c.instanceStreams[k.to_u64()].packed = 0 }
+                }
+            }
+            // A later full draw must refresh its buffer even when the compact passes are current.
+            if compact {
+                put64(part+208+i*8, 0)
+                put64(part+24+i*16, 0)
+                continue
+            }
             let sent = if fresh { count } else { drawn }
             if i == 0 && rowsStale(part) {
                 if !fresh && get64(part+24) == 2 && sent > 0 {
@@ -1064,6 +1242,8 @@ fn GpuCache.releaseAll(mut c: GpuCache, owner: u32) {
     c.pool.clear()
     c.poolFree.clear()
     c.poolBuffer.free()
+    for pass in c.copyPasses { if pass.buffer.id != 0 { pass.buffer.destroy() } }
+    c.copyPasses.clear()
     for i: u64 in 0..c.pipes.len() {
         c.pipes[i].materials.free()
         if c.pipes[i].group.id != 0 { c.pipes[i].group.destroy() }

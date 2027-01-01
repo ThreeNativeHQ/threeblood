@@ -1,0 +1,54 @@
+namespace framecost
+pub fn root() {}
+
+priv struct App { scene: three.Object3D, camera: three.Object3D, renderer: three.WebGPURenderer, still: bool }
+
+@export("setup")
+pub fn setup(data: [u8]) -> u64 {
+    let code = data.len
+    let groups: u32 = if code == 1 || code == 4 { 1 } else { 200 }
+    let shadows = code >= 3
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(1280.0, 720.0)
+    let camera = three.PerspectiveCamera.new(50.0, 1280.0/720.0, 0.1, 400.0)
+    camera.position.set(0.0, 6.0, 0.0)
+    camera.lookAt(0.0, 0.0, -60.0)
+    camera.updateMatrixWorld(true)
+    let scene = three.Scene.new()
+    let sun = three.DirectionalLight.new(0xffffff, 2.5)
+    sun.position.set(30.0, 50.0, 20.0)
+    scene.add(sun)
+    if shadows {
+        renderer.shadowMap.enabled = true
+        sun.castShadow = true
+        sun.shadow.shadowNode = three.CSMShadowNode.new(sun, .{ maxFar: 140.0 })
+    }
+    let material = three.MeshStandardMaterial.new(.{ color: 0x88bb66, roughness: 0.7 })
+    let geometry = three.SphereGeometry.new(0.7, 16, 12)
+    let count = 10000u32/groups
+    for group: u32 in 0..groups {
+        let many = three.InstancedMesh.new(geometry, material, count)
+        many.castShadow = shadows
+        many.receiveShadow = shadows
+        for j: u32 in 0..count {
+            let i = j*groups+group
+            let place = three.Matrix4.new()
+            let _ = place.makeTranslation(((i%100).to_f64()-49.5)*2.0, 0.7, ((i/100).to_f64()-49.5)*2.0)
+            let _ = many.setMatrixAt(j, place)
+        }
+        scene.add(many)
+    }
+    std.web.Ref.id(std.web.Ref.new(App { scene, camera, renderer, still: code == 5 }))
+}
+
+@export("frame")
+pub fn frame(handle: u64, time: f64, mut output: [u32]) -> u32 {
+    provide { std.Unsafe } {
+        std.web.Ref.from_id<App>(handle).edit { app =>
+            let eye: three.Object3D = app.camera
+            if !app.still { eye.position.set(10.0*std.f64.sin(time), 6.0, 0.0) }
+            app.renderer.render(app.scene, app.camera)
+            app.renderer.flush(mut output)
+        }
+    }
+}

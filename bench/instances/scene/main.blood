@@ -1,0 +1,71 @@
+namespace inst
+const MOVING: bool = false
+const TEXTURED: bool = false
+const GROUPS: u32 = 1
+pub fn root() {}
+
+pub struct App { scene: three.Object3D, camera: three.Object3D, renderer: three.WebGPURenderer }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 400)
+    camera.position.set(0.0, 6.0, 0.0)
+    camera.lookAt(0.0, 0.0, -60.0)
+    camera.updateMatrixWorld(true)
+    let scene = three.Scene.new()
+    scene.add(three.AmbientLight.new(0xffffff, 0.4))
+    let sun = three.DirectionalLight.new(0xffffff, 2.5)
+    sun.position.set(30.0, 50.0, 20.0)
+    scene.add(sun)
+    if GROUPS > 1 {
+        renderer.shadowMap.enabled = true
+        sun.castShadow = true
+        sun.shadow.shadowNode = three.CSMShadowNode.new(sun, .{ maxFar: 140.0 })
+    }
+    let material = three.MeshStandardMaterial.new(.{ color: 0x88bb66, roughness: 0.7 })
+    if TEXTURED {
+        let pixel: Vec<u8> = [220, 190, 120, 255]
+        let map = three.DataTexture.new(.Some(pixel.view_of()), 1, 1)
+        map.needsUpdate = true
+        material.map = map
+    }
+    let geometry = three.SphereGeometry.new(0.7, 16, 12)
+    let count = 10000u32/GROUPS
+    for group: u32 in 0..GROUPS {
+        let many = three.InstancedMesh.new(geometry, material, count)
+        many.castShadow = GROUPS > 1
+        for j: u32 in 0..count {
+            let i = j*GROUPS+group
+            let x = ((i % 100).to_f64() - 49.5) * 2.0
+            let z = ((i / 100).to_f64() - 49.5) * 2.0
+            let place = three.Matrix4.new()
+            let _ = place.makeTranslation(x, 0.7, z)
+            let _ = many.setMatrixAt(j, place)
+        }
+        scene.add(many)
+    }
+    App { scene, camera, renderer }
+}
+pub fn animate(mut app: App, time: f64) {
+    if GROUPS > 1 { app.camera.position.x = 10.0*std.f64.sin(time*0.001) }
+    if MOVING {
+        let dx = std.f64.sin(time*0.001)
+        for mesh in app.scene.children {
+            if !mesh.isInstancedMesh() { continue }
+            let m = three.Matrix4.new()
+            for i: u32 in 0..mesh.count {
+                let _ = m.makeTranslation(((i%100).to_f64()-49.5)*2.0+dx, 0.7, ((i/100).to_f64()-49.5)*2.0)
+                let _ = mesh.setMatrixAt(i, m)
+            }
+            mesh.instanceMatrix.needsUpdate = true
+        }
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}

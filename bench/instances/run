@@ -1,0 +1,60 @@
+#!/bin/bash
+# Pass native output directories built from the same scene on main and this branch.
+set -euo pipefail
+base=$(realpath "${1:?main build}")
+test=$(realpath "${2:?candidate build}")
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+export base test dir
+export gate=${GATE:-gain}
+ulimit -c 0
+"${GPU_LOCK_TOOL:-gpu-lock}" hidden-display bash -eu <<'RUN'
+for name in base test; do
+  STRESS_MODE=capture STRESS_OUT="$dir/$name.png" "${!name}/threeblood-host"
+done
+cmp "$dir/base.png" "$dir/test.png"
+export STRESS_MODE=measure STRESS_SETTLE=1 STRESS_PROFILE=2 STRESS_UNCAPPED=1
+for i in {1..7}; do
+  order="base test"
+  if (( i%2 == 0 )); then order="test base"; fi
+  for name in $order; do
+    head -c 40 /proc/loadavg > "$dir/$name-$i.load"
+    path="$dir/$name-$i"
+    status=0
+    STRESS_OUT="$path.csv" "${!name}/threeblood-host" || status=$?
+    # The NVIDIA X11 driver can abort on exit after the host completes both files.
+    if (( status != 0 )); then
+      echo "$name-$i exit $status"
+      [[ $status == 134 && -s $path.meta.json ]] || exit "$status"
+    fi
+  done
+done
+RUN
+python3 - "$dir" <<'PY'
+from statistics import median
+from pathlib import Path
+import sys, os, json
+root = Path(sys.argv[1])
+results = {}
+for name in ('base','test'):
+    runs = []
+    for path in sorted(root.glob(name+'-*.csv')):
+        rows = [list(map(float,line.split(','))) for line in path.read_text().splitlines()[1:] if line]
+        assert rows and all(len(row)==3 for row in rows)
+        assert json.loads(path.with_suffix('.meta.json').read_text())['viewport'] == '1280x720'
+        times = [median(row[k] for row in rows) for k in range(3)]
+        runs.append(times)
+        print(path.stem, 'load', *path.with_suffix('.load').read_text().split()[:3], 'frame cpu gpu ms', *times)
+    assert len(runs) == 7
+    results[name] = list(map(median,zip(*runs)))
+frame, cpu, gpu = results['base']
+new_frame, new_cpu, new_gpu = results['test']
+print('GPU ratio', new_gpu/gpu, 'CPU increase', new_cpu-cpu, 'GPU saving', gpu-new_gpu)
+print('frame ratio', new_frame/frame, 'CPU ratio', new_cpu/cpu)
+if os.environ['gate'] == 'gain':
+    assert 0 < new_gpu <= gpu*.7 and new_cpu-cpu < gpu-new_gpu
+elif os.environ['gate'] == 'groups':
+    assert new_frame <= frame*1.03
+else:
+    assert os.environ['gate'] == 'report'
+PY

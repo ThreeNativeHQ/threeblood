@@ -1,0 +1,139 @@
+namespace instances
+pub fn root() {}
+pub struct App { scene: three.Object3D, camera: three.Object3D, renderer: three.WebGPURenderer, mesh: three.Object3D, shadows: bool = false }
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.outputColorSpace = three.LinearSRGBColorSpace
+    renderer.setSize(640.0, 360.0)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.OrthographicCamera.new(-16.0, 16.0, 9.0, -9.0, 0.1, 100.0)
+    camera.position.z = 10.0
+    let scene = three.Scene.new()
+    let mesh = three.InstancedMesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), three.MeshBasicMaterial.new(), 10000)
+    let dummy = three.Object3D.new()
+    for i: u32 in 0..10000 {
+        dummy.position.set(((i%100).to_f64()-50.0)*2.0, ((i/100).to_f64()-50.0)*2.2, 0.0)
+        dummy.rotation.z = (i%7).to_f64()*0.1
+        dummy.scale.x = if i%2 == 0 { -1.25 } else { 0.75 }
+        dummy.updateMatrix()
+        let _ = mesh.setMatrixAt(i, dummy.matrix().get())
+        let _ = mesh.setColorAt(i, three.Color.new((i%3).to_f64()*0.5, 1.0, (i%5).to_f64()*0.25))
+    }
+    scene.add(mesh)
+    let _ = width+height
+    App { scene, camera, renderer, mesh }
+}
+pub fn animate(mut app: App, time: f64) {
+    let kind = (time/1000.0).to_u32()
+    app.camera.position.x = ((kind%3).to_f64()-1.0)*20.0
+    let mesh = app.mesh
+    mesh.frustumCulled = kind%6 < 3
+    if kind >= 24 {
+        mesh.frustumCulled = true
+        if kind == 24 {
+            let material = three.MeshStandardMaterial.new()
+            let color: Vec<u8> = [180, 230, 110, 255]
+            let normal: Vec<u8> = [128, 128, 255, 255]
+            let map = three.DataTexture.new(.Some(color.view_of()), 1, 1)
+            map.needsUpdate = true
+            material.map = map
+            let normalMap = three.DataTexture.new(.Some(normal.view_of()), 1, 1)
+            normalMap.needsUpdate = true
+            material.normalMap = normalMap
+            mesh.material = material
+        }
+        if kind == 25 { mesh.material = three.MeshPhysicalMaterial.new() }
+        if kind == 26 { mesh.material = three.MeshBasicMaterial.new(.{ transparent: true, opacity: 0.7 }) }
+        if kind == 27 { mesh.material = three.MeshBasicMaterial.new(.{ side: three.DoubleSide }) }
+        if kind <= 25 && !app.shadows {
+            app.shadows = true
+            app.scene.add(three.AmbientLight.new(0xffffff, 2.0))
+        }
+        app.renderer.render(app.scene, app.camera)
+        return
+    }
+    if kind >= 12 {
+        mesh.frustumCulled = true
+        let g = mesh.geometry
+        if kind == 12 { mesh.count = 300; app.camera.position.y = -108.0 }
+        if kind == 13 {
+            let m = three.Matrix4.new()
+            m.elements[3] = 0.01
+            let _ = mesh.setMatrixAt(0, m)
+            mesh.instanceMatrix.needsUpdate = true
+        }
+        if kind == 14 {
+            let list: Vec<f32> = []
+            for _i: u32 in 0..10000 { list.push(1.0f32) }
+            let _ = g.setAttribute("weight", three.InstancedBufferAttribute.new(list, 1.0))
+        }
+        if kind >= 15 && kind <= 18 {
+            let material = three.MeshBasicNodeMaterial.new()
+            if kind == 15 { material.positionNode = tsl.positionLocal.mul(0.9f64) }
+            if kind == 16 { material.vertexNode = tsl.modelViewProjection() }
+            if kind == 17 { material.colorNode = tsl.vec3(tsl.float(tsl.instanceIndex)) }
+            if kind == 18 { material.colorNode = tsl.vec3(tsl.velocity(), tsl.float(0f64)) }
+            mesh.material = material
+        }
+        if kind == 19 {
+            let material = three.MeshStandardMaterial.new()
+            let pixels: Vec<u8> = [0, 0, 0, 255]
+            material.displacementMap = three.DataTexture.new(.Some(pixels.view_of()), 1, 1)
+            mesh.material = material
+        }
+        if kind == 20 {
+            let args: Vec<u32> = [36, 10000, 0, 0, 0]
+            let _ = g.setIndirectAttribute(three.IndirectStorageBufferAttribute.new(args, 1))
+        }
+        if kind == 21 {
+            app.camera.position.x = 400.0
+            mesh.computeBoundingSphere()
+            let m = three.Matrix4.new()
+            let _ = m.makeTranslation(400.0, 0.0, 0.0)
+            let _ = mesh.setMatrixAt(0, m)
+            mesh.instanceMatrix.needsUpdate = true
+            mesh.setBoundingSphere(.Some(three.Sphere.new(three.Vector3.new(), std.f64.INFINITY)))
+        }
+        if kind == 22 {
+            let position = g.getAttribute("position") ?? return
+            let morphs = g.morphAttributes()
+            let list: Vec<three.BufferAttribute> = [position.duplicate()]
+            morphs.insert("position", move list)
+            g.setMorphAttributes(morphs)
+            mesh.updateMorphTargets()
+        }
+        app.renderer.render(app.scene, app.camera)
+        return
+    }
+    if kind >= 6 && !app.shadows {
+        app.shadows = true
+        app.renderer.shadowMap.enabled = true
+        app.renderer.shadowMap.type = three.BasicShadowMap
+        mesh.castShadow = true
+        let wall = three.Mesh.new(three.PlaneGeometry.new(80.0, 24.0), three.MeshStandardMaterial.new())
+        wall.position.z = -3.0
+        wall.receiveShadow = true
+        app.scene.add(wall)
+        let sun = three.DirectionalLight.new(0xffffff, 3.0)
+        sun.position.set(8.0, 1.0, 5.0)
+        sun.castShadow = true
+        sun.shadow.mapSize.set(512.0, 512.0)
+        sun.shadow.bias = -0.002
+        sun.shadow.shadowNode = three.CSMShadowNode.new(sun, .{ maxFar: 40.0 })
+        app.scene.add(sun)
+        let point = three.PointLight.new(0xffddaa, 500.0, 60.0)
+        point.position.set(-6.0, 3.0, 10.0)
+        point.castShadow = true
+        point.shadow.mapSize.set(512.0, 512.0)
+        point.shadow.bias = -0.002
+        app.scene.add(point)
+    }
+    if kind >= 6 { mesh.instanceMatrix.needsUpdate = true }
+    app.renderer.render(app.scene, app.camera)
+    if kind < 6 {
+        assert app.renderer.info.render.drawCalls == 1
+        assert app.renderer.info.render.triangles == 120000.0
+        assert mesh.count == 10000
+    }
+}
+pub fn resize(mut app: App, width: f64, height: f64) { let _ = width+height; app.renderer.setSize(640.0, 360.0) }

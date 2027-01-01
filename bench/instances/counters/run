@@ -1,0 +1,28 @@
+#!/bin/bash
+# Build the same scenes against both source trees with counters/build first.
+set -eu
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+mkfifo "$work/control" "$work/ack"
+failed=0
+# 1 single, 2 grouped, 3 grouped with cascades, 4 single with cascades, 5 grouped still with cascades.
+for scene in ${CASES:-1 2 3 4 5 stress cubes}; do
+    case $scene in stress|cubes) lib=$scene ;; *) lib=instances ;; esac
+    for dir in "$1" "$2"; do
+        echo "$scene $dir load $(cut -d' ' -f1-3 /proc/loadavg)"
+        perf stat -x, -D -1 --control="fifo:$work/control,$work/ack" -e instructions:u,cycles:u -o "$work/results" \
+            python3 bench/instances/counters/drive.py "$dir/$lib.so" "$scene" "$work/control" "$work/ack"
+        awk -F, '/instructions|cycles/{printf "%s %.0f/frame  ", $3, $1/240; n++} END {print ""; if(n!=2)exit 1}' "$work/results"
+        instructions=$(awk -F, '/instructions:u/{print $1}' "$work/results")
+        test "$instructions" -gt 0
+        if [[ $dir == "$1" ]]; then base=$instructions; fi
+    done
+    case $scene in
+        1|2|3) limit=$((base+450000*240)) ;;
+        5) limit=$((base*110/100)) ;;
+        stress|cubes) limit=$((base*103/100)) ;;
+        *) continue ;;
+    esac
+    if (( instructions > limit )); then echo "Over budget: $scene"; failed=1; fi
+done
+exit "$failed"

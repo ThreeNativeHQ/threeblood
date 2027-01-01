@@ -38,7 +38,7 @@
 | [033](done/PRD-033-app-settings.md) | Done · A game sets its name, id, version and icon for Android and iPhone | 027, 031, 032 |
 | [034](PRD-034-official-examples.md) | Every official example with ported names runs in Blood | 006 |
 | [035](done/PRD-035-safe-area.md) | Done · An app knows the safe area of a phone, and draws at its full resolution | 024 |
-| [036](PRD-036-instance-culling.md) | An instanced mesh draws only the copies that the camera sees | 003, 019 |
+| [036](done/PRD-036-instance-culling.md) | Done · An instanced mesh draws only the copies that the camera sees | 003, 019 |
 | [037](done/PRD-037-clustered-lighting.md) | Done · ClusteredLighting: many lights without a loop over all of them | 019, 021 |
 | [038](done/PRD-038-bounds-checks.md) | Rejected · Removing bounds checks from the hot loops gains under 5% | 025 |
 

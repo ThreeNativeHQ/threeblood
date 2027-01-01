@@ -1,0 +1,26 @@
+#!/bin/bash
+# Run from the repository root. Pass the source tree and the output directory.
+set -eu
+out=$(realpath -m "$2")
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+cp -R "$1/src" vendor "$work/"
+cp -R .tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std "$work/"
+cp tools/runtime/state.blood "$work/std/threeblood.blood"
+echo 'Workspace { members: ["std", "src", "game", "vendor/**"] }' > "$work/workspace.blood"
+mkdir "$work/game"
+cp bench/frame-cost/package.blood "$work/game/"
+for scene in ${SCENES:-instances cubes stress}; do
+    entry=framecost
+    case $scene in
+        instances) cp bench/instances/counters/main.blood "$work/game/" ;;
+        cubes) cp bench/frame-cost/main.blood "$work/game/" ;;
+        stress)
+            entry=stress
+            cp examples/stress/*.blood bench/instances/counters/stress.blood "$work/game/"
+            sed 's/framecost/stress/g' bench/frame-cost/package.blood >"$work/game/package.blood" ;;
+    esac
+    tools/lower/build "$work" game "$entry.root" --release --emit cdylib -o app.so
+    mv "$work/app.so" "$out/$scene.so"
+done
