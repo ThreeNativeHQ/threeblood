@@ -483,11 +483,11 @@ fn Host.event(mut host: Host, event: Event) needs { wgpu.Gpu, Sdl, std.Unsafe, s
 
 // One frame. The app runs only when its frame has a target: a frame that the app made creates objects and writes data
 // that later frames need, so the host cannot drop it.
-fn Host.tick(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>) -> Result<(), str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
+fn Host.tick(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, lanes: Lanes) -> Result<(), str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
     let time = now()
     // The app sees the device loss in one more frame. It cannot draw again, so this frame needs no target.
     if host.exec.inbox.lost {
-        let _ = host.app.frame(orders, answers, mut host.exec, time, false)
+        let _ = host.app.frame(orders, answers, mut host.exec, lanes, time, false)
         // The app thread made that frame before the loss.
         if settings.threaded { let _ = next(answers) }
         return .Err("the GPU device was lost")
@@ -511,7 +511,7 @@ fn Host.tick(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>
         return .Ok(())
     }
     let begin = now()
-    let why = match host.app.frame(orders, answers, mut host.exec, time, false) {
+    let why = match host.app.frame(orders, answers, mut host.exec, lanes, time, false) {
         .Err(why) => why
         .Ok(frame) => {
             let (width, height) = sizeOf(frame)
@@ -541,15 +541,26 @@ fn showWindow(settings: Settings, assets: str) -> Result<(), str> needs { Vulkan
     let orders = std.sync.Channel.new<Order>(1)
     let answers = std.sync.Channel.new<Answer>(1)
     let out = newOutput()
-    let result = if settings.threaded {
-        scope {
-            let app = fork { appThread(orders, answers, begin, out) }
-            let done = host.run(settings, orders, answers, begin, out)
-            std.sync.Channel.close(orders)
-            app.join_ok()
-            done
-        }
-    } else { host.run(settings, orders, answers, begin, out) }
+    let lanes = Lanes.new()
+    let root = host.exec.assets.root.clone()
+    let result = scope {
+        let first = fork { assetWorker(lanes, root) }
+        let second = fork { assetWorker(lanes, root) }
+        let done = if settings.threaded {
+            scope {
+                let app = fork { appThread(orders, answers, begin, out) }
+                let done = host.run(settings, orders, answers, begin, out, lanes)
+                std.sync.Channel.close(orders)
+                app.join_ok()
+                done
+            }
+        } else { host.run(settings, orders, answers, begin, out, lanes) }
+        std.sync.Channel.close(lanes.jobs)
+        first.join_ok()
+        second.join_ok()
+        done
+    }
+    lanes.release()
     out.free()
     std.sync.Channel.release(move orders)
     std.sync.Channel.release(move answers)
@@ -558,12 +569,12 @@ fn showWindow(settings: Settings, assets: str) -> Result<(), str> needs { Vulkan
     result
 }
 
-fn Host.run(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, begin: Begin, out: std.web.Ref<Vec<u32>>) -> Result<(), str>
+fn Host.run(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, begin: Begin, out: std.web.Ref<Vec<u32>>, lanes: Lanes) -> Result<(), str>
     needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
     host.app = match App.start(orders, answers, begin, out, settings.threaded) { .Ok(app) => app, .Err(why) => return .Err(why) }
     // The first frame. Each later order comes from a tick.
     if settings.threaded {
-        host.app.feed(mut host.exec, false)
+        host.app.feed(mut host.exec, false, lanes)
         host.app.order(orders, now())
     }
     let event = Event.new()
@@ -576,7 +587,7 @@ fn Host.run(mut host: Host, settings: Settings, orders: std.sync.Channel<Order>,
         }
         let wait = host.screen.wait(now())
         // SDL waits in whole milliseconds, so the last part is a short sleep.
-        if wait > 1.0 { if Sdl.waitEventTimeout(mut event.data[..], wait.to_i32()) { host.event(event) } } else { if wait > 0.0 { Sdl.delayNS((wait * 1000000.0).to_u64()) } else { result = host.tick(settings, orders, answers) } }
+        if wait > 1.0 { if Sdl.waitEventTimeout(mut event.data[..], wait.to_i32()) { host.event(event) } } else { if wait > 0.0 { Sdl.delayNS((wait * 1000000.0).to_u64()) } else { result = host.tick(settings, orders, answers, lanes) } }
     }
     if host.measure.step == 3 { result = host.measure.write(if settings.out == "" { "shots/measure.csv" } else { settings.out.clone() }, host.app.report, host.exec.gpu, host.surface) }
     host.app.close()

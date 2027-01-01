@@ -9,6 +9,9 @@ struct AssetRequest {
     url: str
     data: Vec<u8>
     stopped: bool
+    // A worker has it. answer is what the worker made of it.
+    sent: bool = false
+    answer: Option<Result<Picture, str>> = .None
 }
 
 // 512 MiB of RGBA, the limit of the Rust image library.
@@ -16,13 +19,50 @@ const CAPS: image.Caps = image.Caps { max_pixels: 134217728 }
 
 struct Picture { width: u32, height: u32, pixels: Vec<u8> }
 
-// The assets folder and the requests that wait for the next poll.
+// The most requests that are at a worker or wait for their turn, which bounds the pictures in memory. A power of two.
+const WINDOW: u64 = 4
+// One frame gives no more records after this many bytes, because the app copies each file and uploads each picture that it draws.
+const FRAME_BYTES: u64 = 8388608
+
+// The assets folder and the requests without a record yet, in their order.
 struct Assets {
     root: Option<str>
     queue: Vec<AssetRequest>
+    // The requests at the workers.
+    busy: u64
 }
 
-fn Assets.new(root: Option<str>) -> Assets { Assets { root: root.clone(), queue: [] } }
+fn Assets.new(root: Option<str>) -> Assets { Assets { root: root.clone(), queue: [], busy: 0 } }
+
+// The answer of a worker: the picture, or the bytes of a file with a size of 0.
+struct Done { ticket: u32, result: Result<Picture, str> }
+
+// The requests for the workers and their answers. No send waits, because at most WINDOW requests are away.
+struct Lanes { jobs: std.sync.Channel<AssetRequest>, done: std.sync.Channel<Done> }
+
+fn Lanes.new() -> Lanes { Lanes { jobs: std.sync.Channel.new<AssetRequest>(WINDOW), done: std.sync.Channel.new<Done>(WINDOW) } }
+
+fn Lanes.release(move lanes: Lanes) {
+    let Lanes { jobs, done } = move lanes
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+}
+
+// Reads and decodes until the jobs close.
+fn assetWorker(lanes: Lanes, root: Option<str>) needs { Sdl } {
+    while true {
+        let job = try { lanes.jobs.recv()? } catch { _ => break }
+        let _ = lanes.done.send(Done { ticket: job.ticket, result: loadAsset(root, job) })
+    }
+}
+
+fn loadAsset(root: Option<str>, request: AssetRequest) -> Result<Picture, str> needs { Sdl } {
+    if request.kind == 1 || request.kind == 4 { return decodeAsset(root, request) }
+    match readAsset(root, request.url) {
+        .Ok(bytes) => .Ok(Picture { width: 0, height: 0, pixels: move bytes }),
+        .Err(text) => .Err(move text),
+    }
+}
 
 // Reads the request block of command 65 and keeps a copy of what it names.
 fn Assets.request(mut assets: Assets, address: u64, words: u32) {
@@ -424,7 +464,8 @@ fn decodeAsset(root: Option<str>, request: AssetRequest) -> Result<Picture, str>
     let outPixels = oriented.2
     if request.orientation & 1 != 0 { flipVertical(mut outPixels[..], outW, outH) }
     if request.premultiply == 1 { premultiply(mut outPixels[..]) }
-    .Ok(Picture { width: outW, height: outH, pixels: outPixels })
+    // The app takes these bytes over, src/loaders/image.blood.
+    .Ok(Picture { width: outW, height: outH, pixels: std.web.exact(move outPixels) })
 }
 
 // Takes at most `limit` characters from the start of `text`.
@@ -448,34 +489,71 @@ fn giveError(mut inbox: Inbox, kind: u32, ticket: u32, message: str) {
     inbox.push(if kind == 2 { 35 } else { 33 }, payload.view_of())
 }
 
-// Runs the waiting requests in order and gives their records to the frame input. One frame starts no request after 4 ms,
-// so a long list of images does not stop the pictures. all: a capture waits for each one.
-fn Assets.poll(mut assets: Assets, all: bool, mut inbox: Inbox) needs { Sdl } {
-    let start = Sdl.getTicksNS()
-    let requests = std.mem.take(mut assets.queue)
-    for request in move requests {
-        if !all && !request.stopped && Sdl.getTicksNS() - start > 4000000 {
-            assets.queue.push(move request)
-            continue
+// Sends the waiting requests to the workers and gives the records of the finished ones in the order of the requests.
+// A stopped request gives its error and drops its answer. all: a capture waits for each one.
+fn Assets.poll(mut assets: Assets, all: bool, mut inbox: Inbox, lanes: Lanes) {
+    let given: u64 = 0
+    while true {
+        while true { match lanes.done.try_recv() { .Ok(done) => assets.finished(move done), .Err(_) => break } }
+        while assets.queue.len() != 0 && (all || given < FRAME_BYTES) {
+            if !assets.queue[0].stopped && assets.queue[0].answer is .None { break }
+            let request = assets.queue.try_remove(0) ?? break
+            given += giveRequest(mut inbox, mut request)
         }
-        if request.stopped {
-            giveError(mut inbox, request.kind, request.ticket, "Stopped")
-        } else if request.kind == 1 || request.kind == 4 {
-            match decodeAsset(assets.root, request) {
-                .Ok(picture) => {
-                    let count = picture.pixels.len().to_u32()
-                    inbox.give(32, [request.ticket, picture.width, picture.height, count], move picture.pixels)
-                },
-                .Err(text) => giveError(mut inbox, request.kind, request.ticket, text),
-            }
-        } else {
-            match readAsset(assets.root, request.url) {
-                .Ok(bytes) => {
-                    let count = bytes.len().to_u32()
-                    inbox.give(34, [request.ticket, count], move bytes)
-                },
-                .Err(text) => giveError(mut inbox, request.kind, request.ticket, text),
-            }
+        assets.send(lanes)
+        if !all || assets.queue.len() == 0 { return }
+        let done = try { lanes.done.recv()? } catch { _ => return }
+        assets.finished(move done)
+    }
+}
+
+fn Assets.send(mut assets: Assets, lanes: Lanes) {
+    let held: u64 = 0
+    for i: u64 in 0..assets.queue.len() {
+        if assets.queue[i].answer is .Some(_) { held += 1 }
+        if assets.queue[i].sent || assets.queue[i].stopped { continue }
+        if assets.busy + held >= WINDOW { return }
+        assets.queue[i].sent = true
+        assets.busy += 1
+        let job = AssetRequest {
+            kind: assets.queue[i].kind, ticket: assets.queue[i].ticket, premultiply: assets.queue[i].premultiply,
+            orientation: assets.queue[i].orientation, url: std.mem.take(mut assets.queue[i].url),
+            data: std.mem.take(mut assets.queue[i].data), stopped: false,
         }
+        let _ = lanes.jobs.send(move job)
+    }
+}
+
+fn Assets.finished(mut assets: Assets, move done: Done) {
+    assets.busy -= 1
+    for i: u64 in 0..assets.queue.len() {
+        if assets.queue[i].ticket == done.ticket && assets.queue[i].sent {
+            assets.queue[i].answer = .Some(move done.result)
+            return
+        }
+    }
+}
+
+// The record of one request. The result is the bytes of its file.
+fn giveRequest(mut inbox: Inbox, mut request: AssetRequest) -> u64 {
+    if request.stopped {
+        giveError(mut inbox, request.kind, request.ticket, "Stopped")
+        return 0
+    }
+    match std.mem.take(mut request.answer) {
+        .Some(.Ok(picture)) => {
+            let count = picture.pixels.len()
+            if request.kind == 1 || request.kind == 4 {
+                inbox.give(32, [request.ticket, picture.width, picture.height, count.to_u32()], move picture.pixels)
+            } else {
+                inbox.give(34, [request.ticket, count.to_u32()], move picture.pixels)
+            }
+            count
+        }
+        .Some(.Err(text)) => {
+            giveError(mut inbox, request.kind, request.ticket, text)
+            0
+        }
+        .None => 0
     }
 }
