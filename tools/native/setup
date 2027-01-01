@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools/native/setup [linux-x64 | windows-x64 | macos-arm64 | android-arm64 | ios-sim-arm64]
+# tools/native/setup [linux-x64 | windows-x64 | macos-arm64 | android-arm64 | ios-sim-arm64 | ios-arm64]
 # Gets the libraries of the native host for one target into .tools/native-<target>/, with pinned checksums:
 #   wgpu-native 29.0.1.1 for the GPU and SDL 3.4.22 for the window, the input and the sound device. Windows also gets the
 #   DirectX shader compiler.
@@ -34,8 +34,11 @@ macos-arm64)
 android-arm64)
     fetch $gpu/wgpu-android-aarch64-release.zip 721741f1b05a20c1738166bedf7a5efb2ba4b382da689526d3fc33de22bdd573; gpu_file=$file
     fetch $sdl/SDL3-devel-3.4.22-android.zip 803fe14168ce74c638b16a1188d845e893cc52f934795af4cd934861907c3907 ;;
-ios-sim-arm64)
-    fetch $gpu/wgpu-ios-aarch64-simulator-release.zip 750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789; gpu_file=$file
+ios-sim-arm64 | ios-arm64)
+    # A real iPhone takes the library of the device, the simulator its own.
+    gpu_zip=wgpu-ios-aarch64-simulator-release.zip gpu_sum=750e706765bef3744313745194774d095c916fc21d2a0e7d4d7b0bc4d0c92789
+    [ $target != ios-arm64 ] || gpu_zip=wgpu-ios-aarch64-release.zip gpu_sum=e36c9913b9e5095a530fa9121c50b16a4e3dd020e1eebf601f2f47ce24d56941
+    fetch $gpu/$gpu_zip $gpu_sum; gpu_file=$file
     sdl_source ;;
 *) echo "unknown target $target" >&2; exit 2 ;;
 esac
@@ -64,10 +67,13 @@ android-arm64)
 *) cp "$work/gpu/lib/libwgpu_native.a" "$work/out/lib/" ;;
 esac
 # SDL has no download with a static library for these systems.
-case $target in linux-x64 | macos-arm64 | ios-sim-arm64)
+case $target in linux-x64 | macos-arm64 | ios-sim-arm64 | ios-arm64)
     tar xf SDL3-3.4.22.tar.gz -C "$work"
     more=
-    [ $target != ios-sim-arm64 ] || more='-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4'
+    sysroot=
+    [ $target != ios-sim-arm64 ] || sysroot=iphonesimulator
+    [ $target != ios-arm64 ] || sysroot=iphoneos
+    [ -z "$sysroot" ] || more="-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$sysroot -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4"
     [ $target != macos-arm64 ] || more='-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0'
     cmake -S "$work/SDL3-3.4.22" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TESTS=OFF \
         -DSDL_EXAMPLES=OFF -DSDL_RENDER=OFF -DSDL_GPU=OFF -DSDL_CAMERA=OFF $more > "$work/sdl.log" 2>&1 \

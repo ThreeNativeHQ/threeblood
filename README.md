@@ -72,12 +72,13 @@ Open http://127.0.0.1:8000/ in a WebGPU browser.
 | `macos-arm64` | macOS | `threeblood-host` | CI |
 | `android-arm64` | Linux, with the Android SDK 36, NDK 28.2 and a JDK | `threeblood.apk`; a debug package, or a release package with `ANDROID_KEY` | CI, in the emulator |
 | `ios-sim-arm64` | macOS | `threeblood-host.app` for the simulator | CI |
+| `ios-arm64` | macOS | `threeblood-host.app` for a real iPhone, without a signature | CI links it; it is not run |
 
 An engine on top of ThreeBlood builds its games with the same script: `ENGINE=<engine folder> tools/native/build <game> <folder> [target]`. The engine has its own `tools/workspace`, with the arguments and the result of [the one here](tools/workspace), and its own `tools/lower/build`.
 
 For a signed release package of an Android build, set `ANDROID_KEY` to the keystore and `ANDROID_KEY_PASSWORD` to its password. The build then leaves out `--debug-mode` and signs with that key. Without `ANDROID_KEY`, the package is a debug package.
 
-Each native build needs CMake and a Rust toolchain for the sound library. Linux also needs the development packages of X11, Wayland and ALSA. [The CI job](.github/workflows/platforms.yml) lists them.
+Each native build needs CMake and a Rust toolchain for the sound library. Linux also needs the development packages of X11, Wayland and ALSA. [The CI job](.github/workflows/platforms.yml) lists them. Without the folder `host/native/sound`, as in an engine download, the build takes the ready sound library that sits beside the other libraries instead. The Apple targets build with the clang of Xcode; only the targets that build on Linux check for Clang 23.1.7.
 
 ## Port status
 

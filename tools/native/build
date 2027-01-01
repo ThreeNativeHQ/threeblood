@@ -1,9 +1,9 @@
 #!/bin/sh
-# tools/native/build <app dir> <out dir> [linux-x64 | windows-x64 | macos-arm64 | android-arm64 | ios-sim-arm64]
+# tools/native/build <app dir> <out dir> [linux-x64 | windows-x64 | macos-arm64 | android-arm64 | ios-sim-arm64 | ios-arm64]
 # Builds the app and the host in host/blood/ into one program: <out dir>/threeblood-host, with the assets of the app beside it.
 # windows-x64 builds on Linux with cargo-xwin and lld-link. android-arm64 needs the Android SDK and gives threeblood.apk.
 # ANDROID_KEY=<keystore> and ANDROID_KEY_PASSWORD make android-arm64 a release package, signed with that key.
-# macos-arm64 and ios-sim-arm64 build on a Mac, and iOS gives threeblood-host.app.
+# macos-arm64, ios-sim-arm64 and ios-arm64 build on a Mac, and iOS gives threeblood-host.app.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 [ $# -ge 2 ] || { echo "usage: tools/native/build <app dir> <out dir> [target]" >&2; exit 2; }
@@ -12,7 +12,10 @@ blood=${BLOOD:-"$root/.tools/blood"}
 version=$("$blood" --version)
 case $version in "blood 0.0.23 "*) ;; *) echo "tools/native/build needs blood 0.0.23, not $version" >&2; exit 1 ;; esac
 # The measured speeds use this version. Blood takes 16 or newer, and the CI runners have their own.
-[ -n "${CI:-}" ] || clang --version | grep -F 'clang version 23.1.7' >/dev/null
+# The targets that build on Linux use this clang. A Mac builds with the clang of Xcode.
+case $target in linux-x64 | windows-x64 | android-arm64)
+    [ -n "${CI:-}" ] || clang --version | grep -F 'clang version 23.1.7' >/dev/null ;;
+esac
 "$root/tools/native/setup" $target
 libraries=$root/.tools/native-$target
 source=$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56
@@ -39,9 +42,9 @@ sound=$root/host/native/sound
 # Without lto, a big program keeps small hot functions as calls: 10,000 moving cubes took 0.415 ms for each frame, not 0.345.
 program=threeblood-host kind=exe start=host.main entry=desktop lto=thin
 # wgpu-native is a Rust library too. In one program, the symbols of the Rust runtime of the two would collide.
+# A packaged engine has no source of the sound library. The ready one is beside the other libraries.
 case $target in
 linux-x64)
-    # A packaged engine has no source of the sound library. The ready one is beside the other libraries.
     if [ -d "$sound" ]; then
         cargo build --release --quiet --manifest-path "$sound/Cargo.toml"
         objcopy --redefine-sym rust_eh_personality=threeblood_eh_personality \
@@ -60,10 +63,12 @@ windows-x64)
     export LIB="$kit/crt/lib/x86_64;$kit/sdk/lib/um/x86_64;$kit/sdk/lib/ucrt/x86_64" ;;
 macos-arm64)
     export MACOSX_DEPLOYMENT_TARGET=15.0
-    cargo build --release --quiet --target aarch64-apple-darwin --manifest-path "$sound/Cargo.toml"
-    xcrun ld -r -arch arm64 -platform_version macos 15.0 15.0 -all_load "$sound/target/aarch64-apple-darwin/release/libthreeblood_sound.a" \
-        -exported_symbol '_threeblood_*' -o "$work/sound.o"
-    xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o" ;;
+    if [ -d "$sound" ]; then
+        cargo build --release --quiet --target aarch64-apple-darwin --manifest-path "$sound/Cargo.toml"
+        xcrun ld -r -arch arm64 -platform_version macos 15.0 15.0 -all_load "$sound/target/aarch64-apple-darwin/release/libthreeblood_sound.a" \
+            -exported_symbol '_threeblood_*' -o "$work/sound.o"
+        xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o"
+    fi ;;
 android-arm64)
     program=libmain.so kind=cdylib start=host.sdlMain entry=android
     # ANDROID_KEY and ANDROID_KEY_PASSWORD select a release package, signed with that key.
@@ -84,13 +89,18 @@ android-arm64)
             cargo build --release --quiet --target aarch64-linux-android --manifest-path "$sound/Cargo.toml"
         cp "$sound/target/aarch64-linux-android/release/libthreeblood_sound.so" "$work/host/vendor/"
     fi ;;
-ios-sim-arm64)
+ios-sim-arm64 | ios-arm64)
     program=libthreeblood_app.a kind=staticlib start=host.start entry=ios lto=off
     export IPHONEOS_DEPLOYMENT_TARGET=17.4
-    cargo build --release --quiet --target aarch64-apple-ios-sim --manifest-path "$sound/Cargo.toml"
-    xcrun -sdk iphonesimulator ld -r -arch arm64 -platform_version ios-simulator 17.4 17.4 -all_load \
-        "$sound/target/aarch64-apple-ios-sim/release/libthreeblood_sound.a" -exported_symbol '_threeblood_*' -o "$work/sound.o"
-    xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o" ;;
+    # A real iPhone builds and links for the device; the simulator keeps its own target.
+    rust=aarch64-apple-ios-sim ios_sdk=iphonesimulator ios_platform=ios-simulator ios_target=arm64-apple-ios17.4-simulator
+    [ $target != ios-arm64 ] || rust=aarch64-apple-ios ios_sdk=iphoneos ios_platform=ios ios_target=arm64-apple-ios17.4
+    if [ -d "$sound" ]; then
+        cargo build --release --quiet --target $rust --manifest-path "$sound/Cargo.toml"
+        xcrun -sdk $ios_sdk ld -r -arch arm64 -platform_version $ios_platform 17.4 17.4 -all_load \
+            "$sound/target/$rust/release/libthreeblood_sound.a" -exported_symbol '_threeblood_*' -o "$work/sound.o"
+        xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o"
+    fi ;;
 *) echo "unknown target $target" >&2; exit 2 ;;
 esac
 mv "$work/host/$entry.entry" "$work/host/entry.blood"
@@ -110,7 +120,9 @@ if [ -n "${NATIVE_TEST:-}" ]; then
     exit
 fi
 # A static library of Blood holds no link flags. The link of the iOS app below names the libraries.
-[ $target != ios-sim-arm64 ] || find "$work" -name package.blood -exec sed -i.bak '/^ *common: Link {.*}$/d' {} +
+case $target in ios-sim-arm64 | ios-arm64)
+    find "$work" -name package.blood -exec sed -i.bak '/^ *common: Link {.*}$/d' {} + ;;
+esac
 "$engine/tools/lower/build" "$work" game "$start" --release --lto $lto --emit "$kind" --target "$target" -o "$program"
 assets=$work/game/assets
 [ ! -d "$work/acllib" ] || cp "$root/tools/acl/LICENSE-ACL" "$2/"
@@ -140,17 +152,20 @@ android-arm64)
     "$tools/apksigner" sign --v4-signing-enabled false --ks "$sign_key" --ks-pass "$sign_pass" --out "$work/signed.apk" "$work/aligned.apk"
     mv "$work/signed.apk" "$2/threeblood.apk"
     exit ;;
-ios-sim-arm64)
+ios-sim-arm64 | ios-arm64)
     app=$2/threeblood-host.app
     mkdir -p "$app"
-    cp "$root/host/platforms/ios/Info.plist" "$app/"
+    # The property list names the platform of the program: iPhoneOS for a real iPhone, the simulator otherwise.
+    supported=iPhoneSimulator; [ $target != ios-arm64 ] || supported=iPhoneOS
+    sed "s/\$(PLATFORM_NAME)/$supported/" "$root/host/platforms/ios/Info.plist" > "$app/Info.plist"
     [ ! -d "$assets" ] || cp -R "$assets" "$app/"
     frameworks=
     for name in AVFoundation AudioToolbox CoreAudio CoreBluetooth CoreFoundation CoreGraphics CoreHaptics CoreMedia CoreMotion CoreVideo \
         Foundation GameController IOSurface Metal OpenGLES QuartzCore Security UIKit; do frameworks="$frameworks -framework $name"; done
-    xcrun -sdk iphonesimulator clang -target arm64-apple-ios17.4-simulator -o "$app/threeblood-host" "$work/$program" \
+    xcrun -sdk $ios_sdk clang -target $ios_target -o "$app/threeblood-host" "$work/$program" \
         $(find "$work" -name 'lib*.a' ! -name "$program" ! -path "$work/.store/*") $frameworks -lobjc -liconv -lc++ -Wl,-u,_threeblood_main -Wl,-alias,_threeblood_main,_main
-    codesign -s - "$app"
+    # A real iPhone app has no signature.
+    [ $target = ios-arm64 ] || codesign -s - "$app"
     exit ;;
 esac
 cp "$work/$program" "$2/$program"
