@@ -22,9 +22,12 @@ source=$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$2"
+# A failed build leaves no package behind.
+[ "$target" != android-arm64 ] || rm -f "$2/threeblood.apk"
 # An engine on top of ThreeBlood builds its games with ENGINE=<its folder>. It has its own tools/workspace and tools/lower/build.
 engine=${ENGINE:-$root}
 "$engine/tools/workspace" "$work" "$1" "$target"
+"$root/tools/acl/link" "$work" "$work/tools/entry" "$target"
 cp -R "$source/pkg/image" "$work/"
 cp -R "$root/host/blood" "$work/host"
 sed -i.bak '/test_/d' "$work/image/package.blood"
@@ -76,8 +79,6 @@ android-arm64)
         [ -f "$ANDROID_KEY" ] || { echo "ANDROID_KEY $ANDROID_KEY is not a file" >&2; exit 1; }
         [ -n "${ANDROID_KEY_PASSWORD:-}" ] || { echo "ANDROID_KEY needs ANDROID_KEY_PASSWORD" >&2; exit 1; }
     fi
-    # A failed build leaves no package behind.
-    rm -f "$2/threeblood.apk"
     # Blood asks the kernel for the processor and picks the numbers of its system calls with it. An emulator on a PC answers x86
     # to an ARM app, and Android ends the app at its first wait for a thread. This target is always ARM.
     sed -i.bak 's/^        std.os.uts_arch(name)$/        .Some(std.os.CpuArch.Aarch64)/' "$work/std/os/poll.blood"
@@ -145,19 +146,31 @@ android-arm64)
         # One key for all builds, or Android refuses to replace the installed app.
         [ -f "$sign_key" ] || keytool -genkeypair -keystore "$sign_key" -storepass android -alias debug -dname CN=debug -keyalg RSA -validity 10000 >/dev/null 2>&1
     fi
-    "$tools/aapt2" link $debug -I "$platform" --manifest "$root/host/platforms/android/AndroidManifest.xml" -A "$assets" -o "$work/app.apk"
+    manifest=$root/host/platforms/android/AndroidManifest.xml
+    out=$2
+    set --
+    if [ -f "$work/app-android.args" ]; then
+        { read -r id; read -r version; read -r build; } < "$work/app-android.args"
+        icon=
+        [ ! -d "$work/app-res/drawable-nodpi" ] || icon='android:icon="@drawable/app_icon"'
+        sed "s|android:label=\"ThreeBlood\"|android:label=\"@string/app_name\" $icon|" "$manifest" > "$work/AndroidManifest.xml"
+        manifest=$work/AndroidManifest.xml
+        "$tools/aapt2" compile --dir "$work/app-res" -o "$work/app-res.zip"
+        set -- --rename-manifest-package "$id" --replace-version --version-name "$version" --version-code "$build" "$work/app-res.zip"
+    fi
+    "$tools/aapt2" link $debug -I "$platform" --manifest "$manifest" -A "$assets" -o "$work/app.apk" "$@"
     jar -u -0 -M -f "$work/app.apk" -C "$work/apk" classes.dex -C "$work/apk" lib
     "$tools/zipalign" -f -P 16 4 "$work/app.apk" "$work/aligned.apk"
     # Sign in the work folder, so a failed signature leaves no package in the output folder.
     "$tools/apksigner" sign --v4-signing-enabled false --ks "$sign_key" --ks-pass "$sign_pass" --out "$work/signed.apk" "$work/aligned.apk"
-    mv "$work/signed.apk" "$2/threeblood.apk"
+    mv "$work/signed.apk" "$out/threeblood.apk"
     exit ;;
 ios-sim-arm64 | ios-arm64)
     app=$2/threeblood-host.app
     mkdir -p "$app"
-    # The property list names the platform of the program: iPhoneOS for a real iPhone, the simulator otherwise.
-    supported=iPhoneSimulator; [ $target != ios-arm64 ] || supported=iPhoneOS
-    sed "s/\$(PLATFORM_NAME)/$supported/" "$root/host/platforms/ios/Info.plist" > "$app/Info.plist"
+    cp "$work/Info.plist" "$app/"
+    rm -f "$app/AppIcon.png"
+    [ ! -f "$work/AppIcon.png" ] || cp "$work/AppIcon.png" "$app/"
     [ ! -d "$assets" ] || cp -R "$assets" "$app/"
     frameworks=
     for name in AVFoundation AudioToolbox CoreAudio CoreBluetooth CoreFoundation CoreGraphics CoreHaptics CoreMedia CoreMotion CoreVideo \

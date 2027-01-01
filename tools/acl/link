@@ -1,21 +1,25 @@
 #!/bin/bash
 # tools/acl/link <workspace> <entry folder> <wasm|linux|a target of tools/native/build>
-# Reads threeblood.json of the app, packs the clips of its GLB files in the workspace, and writes config.blood of the entry.
+# Writes the app settings in the workspace and packs the clips of its GLB files.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$1 entry=$2 app=$1/game target=$3
+# Some engines call this script again when they compile the same workspace.
+[[ ! -f $entry/.acl-linked ]] || exit 0
 [[ $target != linux ]] || target=linux-x64
-if [[ ! -f $app/threeblood.json && -z $(find "$app/assets" -name '*.glb' -print -quit 2>/dev/null) ]]; then
+if [[ $target != ios-* && ! -f $app/threeblood.json && -z $(find "$app/assets" -name '*.glb' -print -quit 2>/dev/null) ]]; then
     printf 'namespace web\npriv fn configure() {}\n' > "$entry/config.blood"
     exit
 fi
-native=$target
-[[ $target != wasm ]] || native=linux-x64
-built=$("$here/build" "$native")
-"$built/pack" "$app" > "$entry/config.blood"
+built=$("$here/build" pack)
+"$built/pack" "$app" "$work" "$target" "$here/../../host/platforms/ios/Info.plist" > "$entry/config.blood"
 # An app with no packed clip gets no decoder.
-grep -q 'std\.acl' "$entry/config.blood" || exit 0
+if ! grep -q 'std\.acl' "$entry/config.blood"; then
+    touch "$entry/.acl-linked"
+    exit 0
+fi
 mkdir -p "$work/acllib/lib"
+[[ $target = wasm ]] || built=$("$here/build" "$target")
 case $target in
 wasm) cp "$here/lib/libacl.wasm.a" "$work/acllib/lib/libacl.a" ;;
 linux-x64) cp "$built/libacl.a" "$work/acllib/lib/" ;;
@@ -32,3 +36,4 @@ else
 fi
 sed -i.bak 's/deps: \[/deps: [Dep { name: "acllib", allow_ffi: true, caps: [] }, /' "$entry/package.blood"
 sed -i.bak 's/\] }/, "acllib"] }/' "$work/workspace.blood"
+touch "$entry/.acl-linked"

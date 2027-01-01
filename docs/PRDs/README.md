@@ -35,9 +35,9 @@
 | [030](done/PRD-030-draco-speed.md) | Done · Draco models decode faster | 029 |
 | [031](done/PRD-031-android-release.md) | Done · A signed Android release package works | 007 |
 | [032](done/PRD-032-iphone-build.md) | Done · CI builds for a real iPhone, and Apple builds need only the compiler of Xcode | 007, 031 |
-| [033](PRD-033-app-settings.md) | A game sets its name, id, version and icon for Android and iPhone | 027, 031, 032 |
+| [033](done/PRD-033-app-settings.md) | Done · A game sets its name, id, version and icon for Android and iPhone | 027, 031, 032 |
 | [034](PRD-034-official-examples.md) | Every official example with ported names runs in Blood | 006 |
-| [035](PRD-035-safe-area.md) | An app knows the safe area of a phone, and draws at its full resolution | 024 |
+| [035](done/PRD-035-safe-area.md) | Done · An app knows the safe area of a phone, and draws at its full resolution | 024 |
 | [036](PRD-036-instance-culling.md) | An instanced mesh draws only the copies that the camera sees | 003, 019 |
 | [037](PRD-037-clustered-lighting.md) | ClusteredLighting: many lights without a loop over all of them | 019, 021 |
 | [038](PRD-038-bounds-checks.md) | The hot loops run without bounds checks, if phase 1 proves a gain | 025, 036 |

@@ -14,6 +14,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -40,12 +41,53 @@ struct Reader {
     char peek() { while (at < s.size() && strchr(" \t\r\n", s[at])) at++; if (at >= s.size()) bad(); return s[at]; }
     void eat(char c) { if (peek() != c) bad(); at++; }
     bool word(const char *w) { if (s.compare(at, strlen(w), w)) return false; at += strlen(w); return true; }
+    unsigned hex4() {
+        unsigned value = 0;
+        for (int i = 0; i < 4; i++) {
+            if (at == s.size()) bad();
+            char c = s[at++];
+            value *= 16;
+            if (c >= '0' && c <= '9') value += c - '0';
+            else if (c >= 'a' && c <= 'f') value += c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') value += c - 'A' + 10;
+            else bad();
+        }
+        return value;
+    }
     string quoted() {
         eat('"');
         string out;
         while (at < s.size() && s[at] != '"') {
-            if (s[at] == '\\') { out += s[at++]; if (at >= s.size()) bad(); }
-            out += s[at++];
+            unsigned char c = s[at++];
+            if (c < 32) bad();
+            if (c != '\\') { out += char(c); continue; }
+            if (at == s.size()) bad();
+            switch (s[at++]) {
+            case '"': case '\\': case '/': out += s[at - 1]; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'u': {
+                unsigned value = hex4();
+                if (value >= 0xd800 && value <= 0xdbff) {
+                    if (!word("\\u")) bad();
+                    unsigned low = hex4();
+                    if (low < 0xdc00 || low > 0xdfff) bad();
+                    value = 0x10000 + ((value - 0xd800) << 10) + low - 0xdc00;
+                } else if (value >= 0xdc00 && value <= 0xdfff) bad();
+                if (value < 0x80) out += char(value);
+                else {
+                    unsigned count = value < 0x800 ? 2 : value < 0x10000 ? 3 : 4;
+                    const unsigned prefix[] = {0, 0, 0xc0, 0xe0, 0xf0};
+                    out += char(prefix[count] | (value >> (6 * (count - 1))));
+                    while (--count) out += char(0x80 | ((value >> (6 * (count - 1))) & 63));
+                }
+                break;
+            }
+            default: bad();
+            }
         }
         if (at >= s.size()) bad();
         at++;
@@ -369,16 +411,183 @@ static void packFile(const filesystem::path &path, double limit, vector<string> 
 }
 
 // ---------- threeblood.json ----------
-struct Config { bool compression = true; double crowd = 100, maxError = 0.0005; };
+namespace fs = filesystem;
+
+struct AppSettings {
+    string name = "ThreeBlood", id = "org.threeblood.app", version = "1.0", company;
+    unsigned build = 1;
+    fs::path icon;
+    bool present = false;
+};
+
+static string readText(const fs::path &path) {
+    ifstream in(path, ios::binary);
+    if (!in) throw runtime_error("cannot read " + path.string());
+    return string((istreambuf_iterator<char>(in)), {});
+}
+
+static void writeText(const fs::path &path, const string &text) {
+    ofstream out;
+    out.exceptions(ios::failbit | ios::badbit);
+    out.open(path, ios::binary);
+    out << text;
+    out.close();
+}
+
+// Check the PNG chunks before the file is sent to a platform tool.
+static bool isPng(const string &bytes) {
+    if (bytes.compare(0, 8, "\x89PNG\r\n\x1a\n") != 0) return false;
+    auto number = [&](size_t pos) {
+        uint32_t value = 0;
+        for (size_t i = pos; i < pos + 4; i++) value = (value << 8) | static_cast<unsigned char>(bytes[i]);
+        return value;
+    };
+    bool data = false;
+    for (size_t at = 8; bytes.size() - at >= 12;) {
+        uint32_t size = number(at);
+        if (size > bytes.size() - at - 12) return false;
+        string kind = bytes.substr(at + 4, 4);
+        if (at == 8 && (kind != "IHDR" || size != 13 || !number(at + 8) || !number(at + 12))) return false;
+        uint32_t crc = 0xffffffff;
+        for (size_t i = at + 4; i < at + 8 + size; i++) {
+            crc ^= static_cast<unsigned char>(bytes[i]);
+            for (int bit = 0; bit < 8; bit++) crc = (crc >> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+        }
+        if (~crc != number(at + 8 + size)) return false;
+        at += 12 + size_t(size);
+        if (kind == "IDAT" && size != 0) data = true;
+        if (kind == "IEND") return size == 0 && data && at == bytes.size();
+    }
+    return false;
+}
+
+static fs::path appIcon(const fs::path &app, const string &value) {
+    fs::path relative = value;
+    if (relative.empty() || relative.is_absolute() || find(relative.begin(), relative.end(), "..") != relative.end() ||
+        relative.extension() != ".png") return {};
+    error_code error;
+    auto path = fs::canonical(app / relative, error);
+    if (error || !fs::is_regular_file(path, error)) return {};
+    auto base = fs::canonical(app);
+    auto rest = path.lexically_relative(base);
+    if (rest.empty() || *rest.begin() == ".." || !isPng(readText(path))) return {};
+    return path;
+}
+
+static void readApp(AppSettings &app, const Json &group, const fs::path &folder) {
+    app.present = true;
+    if (group.type != '{') throw runtime_error("app must be an object");
+    const regex id("[A-Za-z][A-Za-z0-9]*(\\.[A-Za-z][A-Za-z0-9]*)+"), version("[0-9]+(\\.[0-9]+){0,2}");
+    for (auto &[key, value] : group.fields) {
+        auto wrong = [key = key](const char *why) { throw runtime_error("app." + key + " " + why); };
+        if (key == "build") {
+            if (value.type != 'n' || value.number < 1 || value.number > 2100000000 || value.number != floor(value.number))
+                wrong("must be a whole number from 1 to 2100000000");
+            app.build = static_cast<unsigned>(value.number);
+            continue;
+        }
+        if (key != "name" && key != "id" && key != "version" && key != "company" && key != "icon")
+            throw runtime_error("unknown setting \"app." + key + "\"");
+        if (value.type != '"' || any_of(value.text.begin(), value.text.end(), [](unsigned char c) { return c < 32; }))
+            wrong("must be text without control characters");
+        if (key == "name") {
+            if (value.text.find_first_not_of(' ') == string::npos) wrong("must have a name");
+            app.name = value.text;
+        } else if (key == "id") {
+            if (!regex_match(value.text, id)) wrong("must use two or more parts separated by dots, each starting with a letter");
+            app.id = value.text;
+        } else if (key == "version") {
+            if (!regex_match(value.text, version)) wrong("must use one to three numbers separated by dots");
+            app.version = value.text;
+        } else if (key == "company") app.company = value.text;
+        else {
+            app.icon = appIcon(folder, value.text);
+            if (app.icon.empty()) wrong("must name a valid PNG inside the app folder");
+        }
+    }
+}
+
+static string quotedCode(const string &text) {
+    string result = "\"";
+    for (char c : text) {
+        if (c == '\\' || c == '"') result += '\\';
+        result += c;
+    }
+    return result + '"';
+}
+
+static string xml(const string &text) {
+    string result;
+    for (char c : text) {
+        switch (c) {
+        case '&': result += "&amp;"; break;
+        case '<': result += "&lt;"; break;
+        case '>': result += "&gt;"; break;
+        case '"': result += "&quot;"; break;
+        case '\'': result += "&apos;"; break;
+        default: result += c; break;
+        }
+    }
+    return result;
+}
+
+static void writeApp(const AppSettings &app, const fs::path &work, const string &target, const fs::path &plist) {
+    string build = to_string(app.build);
+    if (app.present) {
+        // An engine can keep the ThreeBlood package in its own folder.
+        auto source = work / "threeblood" / "app-settings.blood";
+        if (!fs::exists(source)) source = work / "src" / "app-settings.blood";
+        if (!fs::is_regular_file(source)) throw runtime_error("the workspace needs the ThreeBlood app-settings.blood file");
+        writeText(source, "namespace three\npub struct AppSettings {}\n"
+            "pub fn AppSettings.name() -> str { " + quotedCode(app.name) + " }\n"
+            "pub fn AppSettings.id() -> str { " + quotedCode(app.id) + " }\n"
+            "pub fn AppSettings.version() -> str { " + quotedCode(app.version) + " }\n"
+            "pub fn AppSettings.build() -> u32 { " + build + " }\n"
+            "pub fn AppSettings.company() -> str { " + quotedCode(app.company) + " }\n");
+    }
+    if (target == "android-arm64" && app.present) {
+        fs::create_directories(work / "app-res/values");
+        // Android also treats quotes and backslashes inside the XML text as escapes.
+        writeText(work / "app-res/values/app.xml",
+            "<resources><string name=\"app_name\" formatted=\"false\">" + xml(quotedCode(app.name)) + "</string></resources>\n");
+        writeText(work / "app-android.args", app.id + "\n" + app.version + "\n" + build + "\n");
+        if (!app.icon.empty()) {
+            fs::create_directories(work / "app-res/drawable-nodpi");
+            fs::copy_file(app.icon, work / "app-res/drawable-nodpi/app_icon.png");
+        }
+    }
+    if (target == "ios-arm64" || target == "ios-sim-arm64") {
+        const map<string, string> values = {
+            {"ID", xml(app.id)}, {"NAME", xml(app.name)}, {"VERSION", xml(app.version)}, {"BUILD", build},
+            {"PLATFORM", target == "ios-arm64" ? "iPhoneOS" : "iPhoneSimulator"},
+            {"ICON", app.icon.empty() ? "" : "<key>CFBundleIconFiles</key><array><string>AppIcon.png</string></array>"},
+        };
+        const string source = readText(plist);
+        const regex token("@([A-Z]+)@");
+        string result;
+        size_t from = 0;
+        for (sregex_iterator match(source.begin(), source.end(), token), end; match != end; ++match) {
+            result += source.substr(from, match->position() - from) + values.at((*match)[1]);
+            from = match->position() + match->length();
+        }
+        writeText(work / "Info.plist", result + source.substr(from));
+        if (!app.icon.empty()) fs::copy_file(app.icon, work / "AppIcon.png");
+    }
+}
+
+struct Config {
+    bool compression = true;
+    double crowd = 100, maxError = 0.0005;
+    AppSettings app;
+};
 static Config readConfig(const filesystem::path &path) {
     Config c;
     if (!filesystem::exists(path)) return c;
-    ifstream in(path);
-    string text((istreambuf_iterator<char>(in)), {});
-    Json root = parse(text);
+    Json root = parse(readText(path));
     if (root.type != '{') throw runtime_error("the file must be an object");
     for (auto &[name, group] : root.fields) {
-        if (name != "animation") throw runtime_error("unknown setting \"" + name + "\". Use \"animation\"");
+        if (name == "app") { readApp(c.app, group, path.parent_path()); continue; }
+        if (name != "animation") throw runtime_error("unknown setting \"" + name + "\". Use app or animation");
         if (group.type != '{') throw runtime_error("animation must be an object");
         for (auto &[key, v] : group.fields) {
             if (key == "compression") {
@@ -397,10 +606,13 @@ static Config readConfig(const filesystem::path &path) {
 }
 
 int main(int count, char **args) {
-    if (count != 2) { fprintf(stderr, "usage: pack <app folder>\n"); return 2; }
+    if (count != 2 && count != 5) { fprintf(stderr, "usage: pack <app folder> [<workspace> <target> <plist template>]\n"); return 2; }
     filesystem::path app = args[1];
     Config config;
-    try { config = readConfig(app / "threeblood.json"); }
+    try {
+        config = readConfig(app / "threeblood.json");
+        if (count == 5) writeApp(config.app, args[2], args[3], args[4]);
+    }
     catch (exception &e) { fprintf(stderr, "threeblood.json: %s\n", e.what()); return 1; }
     vector<string> trusted;
     if (config.compression && filesystem::is_directory(app / "assets")) {

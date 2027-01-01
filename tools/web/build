@@ -7,15 +7,13 @@ clang --version | grep -F 'clang version 23.1.7' >/dev/null
 wasm-ld --version | grep -F 'LLD 23.1.7' >/dev/null
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/tools" dist
-cp -R "$root/src" "$root/vendor" "$work/"
-cp -R "$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std" "$work/"
-cp "$root/tools/runtime/state.blood" "$work/std/threeblood.blood"
-cp -R "$1" "$work/game"
-# The boundary probe exports marker and keeps its own entry and host. Games use the WebGPU renderer.
+mkdir -p dist
+engine=${ENGINE:-$root}
+"$engine/tools/workspace" "$work" "$1" wasm
+"$root/tools/acl/link" "$work" "$work/tools/entry" wasm
+host=$root/host/web/gpu
+if grep -qs 'pub fn marker(' "$work/game"/*.blood; then host=$root/host/web; fi
 if grep -qs '^    name: "stress"$' "$work/game/package.blood"; then
-    entry=tools/stress host=$root/host/web/gpu
-    cp -R "$root/tools/stress" "$work/tools/"
     (
         printf '['
         sep=''
@@ -27,24 +25,10 @@ if grep -qs '^    name: "stress"$' "$work/game/package.blood"; then
         done
         printf ']'
     ) > dist/assets.json
-elif grep -qs 'pub fn marker(' "$1"/*.blood; then
-    entry=tools/web host=$root/host/web
-    cp -R "$root/tools/web" "$work/tools/"
-else
-    entry=tools/gpu host=$root/host/web/gpu
-    name=$(grep -m1 -o 'name: "[A-Za-z0-9_]*"' "$1/package.blood")
-    name=${name#*\"} name=${name%\"}
-    mkdir "$work/tools/gpu"
-    for file in entry package; do
-        sed "s/GAME/$name/g" "$root/tools/gpu/$file.blood" > "$work/tools/gpu/$file.blood"
-    done
 fi
-echo "Workspace { members: [\"std\", \"src\", \"game\", \"$entry\", \"vendor/**\"] }" > "$work/workspace.blood"
-[ "$entry" = tools/web ] || "$root/tools/acl/link" "$work" "$work/$entry" wasm
-if [ "$entry" = tools/stress ]; then cp -R "$work/game/assets" dist/; fi
-"$root/tools/lower/build" "$work" game web.root --release --emit cdylib --target wasm32-unknown-unknown -o app.wasm
+"$engine/tools/lower/build" "$work" game web.root --release --emit cdylib --target wasm32-unknown-unknown -o app.wasm
 cp "$work/app.wasm" "$host"/*.* dist/
-if [ "$entry" != tools/web ]; then
+if [ "$host" = "$root/host/web/gpu" ]; then
     mkdir -p dist/assets
     # An app names its files from its assets folder, as on the native host.
     if [ -d "$work/game/assets" ]; then cp -R "$work/game/assets/." dist/assets/; fi

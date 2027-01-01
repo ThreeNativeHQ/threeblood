@@ -78,6 +78,8 @@ An engine on top of ThreeBlood builds its games with the same script: `ENGINE=<e
 
 For a signed release package of an Android build, set `ANDROID_KEY` to the keystore and `ANDROID_KEY_PASSWORD` to its password. The build then leaves out `--debug-mode` and signs with that key. Without `ANDROID_KEY`, the package is a debug package.
 
+Create a release key with `keytool -genkeypair -keystore game-release.p12 -alias game -keyalg RSA -validity 10000`. Back up the keystore and its password. You need the same key to install an update over your release package. Keep the key and password out of the repository.
+
 Each native build needs CMake and a Rust toolchain for the sound library. Linux also needs the development packages of X11, Wayland and ALSA. [The CI job](.github/workflows/platforms.yml) lists them. Without the folder `host/native/sound`, as in an engine download, the build takes the ready sound library that sits beside the other libraries instead. The Apple targets build with the clang of Xcode; only the targets that build on Linux check for Clang 23.1.7.
 
 ## Port status
@@ -92,7 +94,17 @@ One box is one class, one cell is one public member. Green cells have an r188 co
 
 ## Project settings
 
-An app can have a `threeblood.json` beside its `package.blood`. Without the file, the app gets these defaults:
+An app can have a `threeblood.json` beside its `package.blood`. The `app` section sets the Android and iPhone package details.
+
+```json
+{ "app": { "name": "My Game", "id": "com.example.mygame", "version": "1.0", "build": 1, "company": "Example Studio", "icon": "art/icon.png" } }
+```
+
+Each field is optional. The defaults are `ThreeBlood`, `org.threeblood.app`, version `1.0`, build `1`, an empty company and no icon. Use at least two parts in the id. Separate them with dots and start each part with an ASCII letter, followed by letters or digits. Use one to three numbers separated by dots for the version, and a whole number from 1 to 2100000000 for the build. The icon path names a PNG inside the app folder.
+
+Blood code can read `three.AppSettings.name()`, `id()`, `version()`, `build()` and `company()` on the web and on native platforms. An engine that uses `ENGINE=<folder>` with `tools/native/build` or `tools/web/build` uses the same settings. Its workspace includes a copy of the ThreeBlood package and the app in `game/`.
+
+Without an `animation` section, the app gets these defaults.
 
 ```json
 { "animation": { "compression": true, "crowd": 100, "maxError": 0.0005 } }

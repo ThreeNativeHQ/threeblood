@@ -5,6 +5,7 @@
 //   node test/platforms.mjs phone <android|ios> <programs> <pictures>   as draw, on the running emulator, simulator or phone
 //   node test/platforms.mjs touch <android|ios> <programs> <pictures>   a touch, the background and the return
 //   node test/platforms.mjs release android <programs> <pictures>   the signed cube on the screen, the background and the return
+//   node test/platforms.mjs appSettings <android|ios> <programs> <pictures>   run the apps with custom ids
 //   node test/platforms.mjs compare <reference> <pictures> <out>   against the Linux pictures of the same run
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -183,17 +184,17 @@ const call = (command, ...args) => execFileSync(command, args, { maxBuffer: 1 <<
 const adb = (...args) => call('adb', ...args)
 const simctl = (...args) => call('xcrun', 'simctl', ...args)
 // One phone each: the running Android device or emulator, and the running iOS simulator.
-const phones = {
+const phones = (id = APP) => ({
   android: {
     install: folder => adb('install', '-r', '-g', join(folder, 'threeblood.apk')),
     start(settings, debug = true) {
-      adb('shell', 'am', 'force-stop', APP)
-      if (debug) adb('shell', 'run-as', APP, 'rm', '-f', 'files/host.log')
-      adb('shell', 'am', 'start', '-W', '-n', APP + '/.GameActivity', ...Object.entries(settings).flatMap(([name, value]) => ['-e', name, value]))
+      adb('shell', 'am', 'force-stop', id)
+      if (debug) adb('shell', 'run-as', id, 'rm', '-f', 'files/host.log')
+      adb('shell', 'am', 'start', '-W', '-n', id + '/org.threeblood.app.GameActivity', ...Object.entries(settings).flatMap(([name, value]) => ['-e', name, value]))
     },
-    uninstall: () => spawnSync('adb', ['uninstall', APP]),
-    log: () => spawnSync('adb', ['exec-out', 'run-as', APP, 'cat', 'files/host.log'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout,
-    picture: (name, path) => writeFileSync(path, adb('exec-out', 'run-as', APP, 'cat', 'files/' + name + '.png')),
+    uninstall: () => spawnSync('adb', ['uninstall', id]),
+    log: () => spawnSync('adb', ['exec-out', 'run-as', id, 'cat', 'files/host.log'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout,
+    picture: (name, path) => writeFileSync(path, adb('exec-out', 'run-as', id, 'cat', 'files/' + name + '.png')),
     out: name => name + '.png',
     screen: path => writeFileSync(path, adb('exec-out', 'screencap', '-p')),
     tap() {
@@ -201,16 +202,16 @@ const phones = {
       adb('shell', 'input', 'tap', String(width >> 1), String(height >> 1))
     },
     leave: () => adb('shell', 'input', 'keyevent', 'KEYCODE_HOME'),
-    back: () => adb('shell', 'am', 'start', '-W', '-n', APP + '/.GameActivity'),
-    stop: () => adb('shell', 'am', 'force-stop', APP),
-    alive: () => spawnSync('adb', ['shell', 'pidof', APP]).status === 0,
+    back: () => adb('shell', 'am', 'start', '-W', '-n', id + '/org.threeblood.app.GameActivity'),
+    stop: () => adb('shell', 'am', 'force-stop', id),
+    alive: () => spawnSync('adb', ['shell', 'pidof', id]).status === 0,
     details: () => String(adb('logcat', '-d', '-b', 'crash', '-t', '200')) + String(adb('logcat', '-d', '-t', '100')),
   },
   ios: {
     install: folder => simctl('install', 'booted', join(folder, 'threeblood-host.app')),
     start(settings) {
       writeFileSync('ios.log', '')
-      execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', '--stderr=' + join(process.cwd(), 'ios.log'), 'booted', APP], {
+      execFileSync('xcrun', ['simctl', 'launch', '--terminate-running-process', '--stderr=' + join(process.cwd(), 'ios.log'), 'booted', id], {
         env: { ...process.env, ...Object.fromEntries(Object.entries(settings).map(([name, value]) => ['SIMCTL_CHILD_' + name, value])) }, timeout: 300000,
       })
     },
@@ -220,12 +221,12 @@ const phones = {
     screen: path => simctl('io', 'booted', 'screenshot', path),
     tap: () => call('osascript', 'test/platforms/simulator.applescript'),
     leave: () => simctl('launch', 'booted', 'com.apple.Preferences'),
-    back: () => simctl('launch', 'booted', APP),
-    stop: () => simctl('terminate', 'booted', APP),
-    alive: () => String(simctl('spawn', 'booted', 'launchctl', 'list')).includes(APP),
+    back: () => simctl('launch', 'booted', id),
+    stop: () => simctl('terminate', 'booted', id),
+    alive: () => String(simctl('spawn', 'booted', 'launchctl', 'list')).includes(id),
     details: () => String(simctl('spawn', 'booted', 'log', 'show', '--last', '2m', '--predicate', 'process == "threeblood-host"')).slice(-8000),
   },
-}
+})
 async function until(phone, what, check, seconds) {
   for (let i = 0; i < seconds * 2; i++) {
     const alive = phone.alive()
@@ -235,19 +236,39 @@ async function until(phone, what, check, seconds) {
   }
   assert.fail(`no ${what} in: ${phone.log().slice(-3000)}\n${phone.details()}`)
 }
+async function capture(phone, platform, name, pictures, scene = name) {
+  phone.start(settings(scene, phone.out(name, pictures), platform))
+  await until(phone, name + ' ended', log => /^exit \d+$/m.test(log), 1200)
+  writeFileSync(join(pictures, name + '.log'), phone.log())
+  assert.match(phone.log(), /^exit 0$/m, name + ': ' + phone.log().slice(-2000))
+  phone.picture(name, join(pictures, name + '.png'))
+}
 // The three pictures of a phone. The packages are in <programs>/<app>/.
 async function phone(platform, programs, pictures) {
-  const phone = phones[platform]
+  const device = phones()[platform]
   mkdirSync(pictures, { recursive: true })
   for (const name of Object.keys(APPS)) {
-    phone.install(join(programs, name))
-    phone.start(settings(name, phone.out(name, pictures), platform))
-    await until(phone, name + ' ended', log => /^exit \d+$/m.test(log), 1200)
-    writeFileSync(join(pictures, name + '.log'), phone.log())
-    assert.match(phone.log(), /^exit 0$/m, name + ': ' + phone.log().slice(-2000))
-    phone.picture(name, join(pictures, name + '.png'))
+    device.install(join(programs, name))
+    await capture(device, platform, name, pictures)
   }
   check(pictures, platform)
+}
+async function appSettings(platform, programs, pictures) {
+  const ids = platform === 'android' ? ['org.threeblood.first', 'org.threeblood.second'] : ['org.threeblood.first']
+  const apps = ids.map((id, i) => ({ id, name: 'app-settings-' + (i + 1), device: phones(id)[platform] }))
+  for (const { name, device } of apps) device.install(join(programs, name))
+  if (platform === 'android') {
+    for (const id of ids) {
+      assert.match(String(adb('shell', 'pm', 'path', id)), /^package:/)
+      console.log(`installed together: ${id}`)
+    }
+  }
+  const reference = decodePng(join(pictures, 'cube.png'))
+  for (const { id, name, device } of apps) {
+    await capture(device, platform, name, pictures, 'cube')
+    checkLog(id, device.log())
+    checkPicture(id, difference(reference, decodePng(join(pictures, name + '.png'))))
+  }
 }
 function drawn(phone, pictures, name) {
   const path = join(pictures, name + '.png')
@@ -273,7 +294,7 @@ function drawnCube(phone, pictures, name) {
 }
 // The cube in its window: a touch, then the background and back, and it draws and takes a touch again.
 async function touch(platform, programs, pictures) {
-  const phone = phones[platform]
+  const phone = phones()[platform]
   mkdirSync(pictures, { recursive: true })
   const presses = log => (log.match(/^record 17 /gm) ?? []).length
   phone.install(join(programs, 'cube'))
@@ -298,7 +319,7 @@ async function touch(platform, programs, pictures) {
 // so the screen and the running process are the witnesses.
 async function release(platform, programs, pictures) {
   assert.equal(platform, 'android')
-  const phone = phones[platform]
+  const phone = phones()[platform]
   mkdirSync(pictures, { recursive: true })
   // The release key is not the debug key, so Android cannot replace the debug package.
   phone.uninstall()
@@ -318,6 +339,6 @@ async function release(platform, programs, pictures) {
 }
 
 const [mode, ...args] = process.argv.slice(2)
-const modes = { self, draw, window, compare, phone, touch, release }
-assert(modes[mode], 'usage: node test/platforms.mjs self | draw | window | phone | touch | release | compare')
+const modes = { self, draw, window, compare, phone, touch, release, appSettings }
+assert(modes[mode], 'usage: node test/platforms.mjs self | draw | window | phone | touch | release | appSettings | compare')
 await modes[mode](...args)
