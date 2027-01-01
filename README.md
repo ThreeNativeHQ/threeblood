@@ -29,7 +29,7 @@
 
 ## ThreeBlood and BloodVolt
 
-Both are [ThreeNative](https://github.com/ThreeNativeHQ) projects, written in Blood. ThreeBlood is the foundation, and BloodVolt is the full game engine on top of it.
+ThreeBlood is the foundation, and BloodVolt is the full game engine on top of it.
 
 | | **ThreeBlood** | [BloodVolt](https://github.com/ThreeNativeHQ/bloodvolt) |
 | --- | --- | --- |
