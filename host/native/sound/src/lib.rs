@@ -2,6 +2,7 @@
 
 mod audio;
 mod effect;
+mod stream;
 
 use std::sync::{Arc, Mutex};
 
@@ -56,6 +57,18 @@ pub unsafe extern "C" fn threeblood_sound_run(
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), error, end) };
     }
     bytes.len() as u64
+}
+
+/// Command 88 of src/audio/commands.blood, with the file that the host chose.
+///
+/// # Safety
+/// `sound` must be a live pointer from `threeblood_sound_new`.
+/// `path` must point to `count` bytes when `count` is not zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_sound_stream(sound: *mut Sound, id: u32, context: u32, path: *const u8, count: u64) {
+    let sound = unsafe { &mut *sound };
+    let bytes = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(path, count as usize) } };
+    sound.audio.stream(id, context, &String::from_utf8_lossy(bytes));
 }
 
 /// # Safety

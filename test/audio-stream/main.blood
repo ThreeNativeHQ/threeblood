@@ -1,5 +1,6 @@
 // The app of test/audio-stream.mjs for both hosts. It plays each stream beside a buffer of the same song and asks for the
-// samples of both. The file mode.wav selects the script by its length in seconds.
+// samples of both. The file mode.wav selects the script by its length in seconds. Without that file, it loops tone.ogg
+// from its package, for test/platforms.mjs.
 namespace audio_stream_test
 pub fn root() {}
 
@@ -250,8 +251,8 @@ priv fn gesture(mut app: App) {
 pub fn animate(mut app: App, time: f64) {
     let record = three.gpu.records()
     while record.kind != 0 {
-        if record.kind == 11 && record.word(0) == MODE_STREAM && record.word(1) == 1 {
-            app.mode = (std.f32.from_bits(record.word(2)) + 0.5f32).to_u32()
+        if record.kind == 11 && record.word(0) == MODE_STREAM {
+            app.mode = if record.word(1) == 1 { (std.f32.from_bits(record.word(2)) + 0.5f32).to_u32() } else { 5u32 }
             if app.mode == 1 || app.mode == 4 { load() }
         }
         record = three.gpu.next(record)
@@ -264,6 +265,17 @@ pub fn animate(mut app: App, time: f64) {
     if app.mode == 1 { scenarios(mut app, t) }
     if app.mode == 2 { long(mut app, t) }
     if app.mode == 3 { frames(mut app, t, length) }
+    if app.mode == 5 {
+        if app.step == 0 {
+            app.step = 1
+            three.gpu.audioStreamCreate(200, CONTEXT, "tone.ogg")
+            voice(100, LISTENER)
+            play(mut app, 100, 200, Play { looping: true })
+        } else if t - app.asked >= 0.1 {
+            app.asked = t
+            three.gpu.audioOutputData(2, 100, 0, 0, 512)
+        }
+    }
     if app.mode == 4 {
         gesture(mut app)
         if t - app.asked >= 0.1 {
