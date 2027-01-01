@@ -1,0 +1,59 @@
+// r188 examples/webgpu_cubemap_mix.html
+namespace cubemap_mix
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, model: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.25, 20)
+    camera.position.set(-1.8, 0.6, 2.7)
+
+    let scene = three.Scene.new()
+
+    let cube1Texture = three.HDRCubeTextureLoader.new()
+        .setPath("./textures/cube/pisaHDR/")
+        .load(["px.hdr", "nx.hdr", "py.hdr", "ny.hdr", "pz.hdr", "nz.hdr"])
+
+    cube1Texture.generateMipmaps = true
+    cube1Texture.minFilter = three.LinearMipmapLinearFilter
+
+    let cube2Texture = three.CubeTextureLoader.new()
+        .setPath("./textures/cube/MilkyWay/")
+        .load(["dark-s_px.jpg", "dark-s_nx.jpg", "dark-s_py.jpg", "dark-s_ny.jpg", "dark-s_pz.jpg", "dark-s_nz.jpg"])
+
+    cube2Texture.generateMipmaps = true
+    cube2Texture.minFilter = three.LinearMipmapLinearFilter
+
+    let environmentNode = tsl.mix(tsl.pmremTexture(cube2Texture), tsl.pmremTexture(cube1Texture), tsl.oscSine(tsl.time.mul(0.1)))
+    scene.environmentNode = environmentNode
+
+    scene.backgroundNode = environmentNode.context(.{
+        getTextureLevel: tsl.float(0.5)
+    })
+
+    let loader = three.GLTFLoader.new().setPath("models/gltf/DamagedHelmet/glTF/")
+    let model = loader.loadAsync("DamagedHelmet.gltf")
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.LinearToneMapping
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 10
+
+    App { camera, scene, renderer, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(gltf) { app.scene.add(gltf.scene) }
+    app.renderer.render(app.scene, app.camera)
+}

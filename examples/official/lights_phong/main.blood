@@ -1,0 +1,128 @@
+// r188 examples/webgpu_lights_phong.html
+namespace lights_phong
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    light1: three.Object3D, light2: three.Object3D, light3: three.Object3D, light4: three.Object3D
+    controls: three.OrbitControls
+}
+
+priv fn addLight(scene: three.Object3D, sphereGeometry: three.BufferGeometry, hexColor: u32, power: f64 = 1700.0, distance: f64 = 100.0) -> three.Object3D {
+    let material = three.MeshPhongNodeMaterial.new()
+    material.colorNode = tsl.color(hexColor)
+    material.lights = false
+
+    let mesh = three.Mesh.new(sphereGeometry, material)
+
+    let light = three.PointLight.new(hexColor, 1, distance)
+    light.power = power
+    light.add(mesh)
+
+    scene.add(light)
+
+    light
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.01, 100)
+    camera.position.z = 7
+
+    let scene = three.Scene.new()
+    scene.fogNode = tsl.fog(tsl.color(0xFF00FF), tsl.rangeFogFactor(12, 30))
+
+    let sphereGeometry = three.SphereGeometry.new(0.1, 16, 8)
+
+    // textures
+
+    let textureLoader = three.TextureLoader.new()
+
+    let normalMapTexture = textureLoader.load("./textures/water/Water_1_M_Normal.jpg")
+    normalMapTexture.wrapS = three.RepeatWrapping
+    normalMapTexture.wrapT = three.RepeatWrapping
+
+    let alphaTexture = textureLoader.load("./textures/roughness_map.jpg")
+    alphaTexture.wrapS = three.RepeatWrapping
+    alphaTexture.wrapT = three.RepeatWrapping
+
+    // lights
+
+    let light1 = addLight(scene, sphereGeometry, 0x0040ff)
+    let light2 = addLight(scene, sphereGeometry, 0xffffff)
+    let light3 = addLight(scene, sphereGeometry, 0x80ff80)
+    let light4 = addLight(scene, sphereGeometry, 0xffaa00)
+
+    // light nodes ( selective lights )
+
+    let blueLightsNode = tsl.lights([light1])
+    let whiteLightsNode = tsl.lights([light2])
+
+    // models
+
+    let geometryTeapot = three.TeapotGeometry.new(0.8, 18)
+
+    let leftObject = three.Mesh.new(geometryTeapot, three.MeshPhongNodeMaterial.new(.{ color: 0x555555 }))
+    leftObject.material.lightsNode = blueLightsNode
+    leftObject.material.specularNode = tsl.texture(alphaTexture)
+    leftObject.position.x = -3
+    scene.add(leftObject)
+
+    let centerObject = three.Mesh.new(geometryTeapot, three.MeshPhongNodeMaterial.new(.{ color: 0x555555 }))
+    centerObject.material.normalNode = tsl.normalMap(tsl.texture(normalMapTexture))
+    centerObject.material.shininess = 80
+    scene.add(centerObject)
+
+    let rightObject = three.Mesh.new(geometryTeapot, three.MeshPhongNodeMaterial.new(.{ color: 0x555555 }))
+    rightObject.material.lightsNode = whiteLightsNode
+    //rightObject.material.specular.setHex(0xFF00FF)
+    rightObject.material.specularNode = tsl.mix(tsl.color(0x0000FF), tsl.color(0xFF0000), tsl.checker(tsl.uv().mul(5)))
+    rightObject.material.shininess = 90
+    rightObject.position.x = 3
+    scene.add(rightObject)
+
+    for object in [leftObject, centerObject, rightObject] { object.rotation.y = std.f64.PI * -0.5 }
+    for object in [leftObject, centerObject, rightObject] { object.position.y = -1 }
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 3
+    controls.maxDistance = 25
+
+    App { camera, scene, renderer, light1, light2, light3, light4, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    let time = three.time() / 1000
+    let lightTime = time * 0.5
+
+    app.light1.position.x = std.f64.sin(lightTime * 0.7) * 3
+    app.light1.position.y = std.f64.cos(lightTime * 0.5) * 4
+    app.light1.position.z = std.f64.cos(lightTime * 0.3) * 3
+
+    app.light2.position.x = std.f64.cos(lightTime * 0.3) * 3
+    app.light2.position.y = std.f64.sin(lightTime * 0.5) * 4
+    app.light2.position.z = std.f64.sin(lightTime * 0.7) * 3
+
+    app.light3.position.x = std.f64.sin(lightTime * 0.7) * 3
+    app.light3.position.y = std.f64.cos(lightTime * 0.3) * 4
+    app.light3.position.z = std.f64.sin(lightTime * 0.5) * 3
+
+    app.light4.position.x = std.f64.sin(lightTime * 0.3) * 3
+    app.light4.position.y = std.f64.cos(lightTime * 0.7) * 4
+    app.light4.position.z = std.f64.sin(lightTime * 0.5) * 3
+
+    app.renderer.render(app.scene, app.camera)
+}

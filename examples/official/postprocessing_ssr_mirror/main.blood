@@ -1,0 +1,142 @@
+// r188 examples/webgpu_postprocessing_ssr_mirror.html
+namespace postprocessing_ssr_mirror
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, controls: three.OrbitControls, model: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(35, width / height, 0.1, 50)
+    camera.position.set(3, 2, 3)
+
+    let scene = three.Scene.new()
+    scene.backgroundNode = tsl.screenUV.distance(0.5).remap(0, 0.5).mix(tsl.color(0x888877), tsl.color(0x776666))
+
+    let dracoLoader = three.DRACOLoader.new()
+
+    let loader = three.GLTFLoader.new()
+    loader.setDRACOLoader(dracoLoader)
+    let model = loader.loadAsync("models/gltf/steampunk_camera.glb")
+
+    // Add a reflective plane under the camera
+    let floorGeometry = three.CircleGeometry.new(2, 64)
+    let floorMaterial = three.MeshStandardMaterial.new(.{
+        color: 0xffffff,
+        metalness: 1,
+        roughness: 0.5
+    })
+    let floor = three.Mesh.new(floorGeometry, floorMaterial)
+    floor.rotation.x = -std.f64.PI / 2
+    floor.position.y = -0.8
+    scene.add(floor)
+
+    //
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    let environment = three.RoomEnvironment.new()
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+
+    scene.environment = pmremGenerator.fromScene(mut renderer, environment, 0.04).texture
+    scene.environmentIntensity = 1.25
+    pmremGenerator.dispose()
+
+    //
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    // The execution order for this pipeline is: Pre-Pass -> SSR -> Beauty -> SMAA
+
+    // Pre-pass: Provides the data SSR needs
+    let prePass = tsl.pass(scene, camera)
+    prePass.transparent = false
+    prePass.setMRT(tsl.mrt(.{
+        output: tsl.packNormalToOctahedral(tsl.normalView), // the normals take the color attachment, so the pre-pass does not compute lighting
+        metalrough: tsl.vec2(tsl.metalness, tsl.roughness), // pack metalness and roughness into a single attachment
+        velocity: tsl.vec3(tsl.velocity, tsl.velocityViewZ)
+    }))
+
+    let prePassNormal = prePass.getTextureNode()
+    let prePassDepth = prePass.getTextureNode("depth")
+    let prePassMetalRough = prePass.getTextureNode("metalrough")
+
+    let normalTexture = prePass.getTexture("output")
+    normalTexture.format = three.RGFormat
+    normalTexture.minFilter = three.NearestFilter // octahedral normals can't be filtered across their folds
+    normalTexture.magFilter = three.NearestFilter
+
+    let metalRoughTexture = prePass.getTexture("metalrough")
+    metalRoughTexture.type = three.UnsignedByteType // optimize bandwidth
+    metalRoughTexture.format = three.RGFormat
+
+    let velocityTexture = prePass.getTexture("velocity")
+    velocityTexture.format = three.RGBAFormat
+
+    let sceneNormal = tsl.sample({ uv => tsl.unpackOctahedralToNormal(prePassNormal.sample(uv).rg) })
+
+    // Beauty (defined before SSR since SSR needs "beautyPass" as a parameter)
+    let beautyPass = tsl.pass(scene, camera)
+    let beautyPassColor = beautyPass.getTextureNode("output")
+
+    // SSR
+    let reflection = tsl.ssr(tsl.reprojectedBeauty(beautyPass, prePass), prePassDepth, sceneNormal, .{
+        camera,
+        metalnessNode: prePassMetalRough.r,
+        binaryRefine: false
+    })
+
+    let raw = reflection.getTextureNode()
+
+    let blurEnabled = tsl.uniform(1)
+
+    // The materials shade the reflection with their BRDF, blurred by their own roughness, and fill the remaining coverage with the environment
+    let ssrContext = tsl.builtinIndirectSpecularContext(tsl.mix(raw.sample(tsl.screenUV), reflection.getBlurredTextureNode(tsl.roughness).sample(tsl.screenUV), blurEnabled))
+
+    // SMAA
+    let spatialAA = tsl.smaa(beautyPassColor)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.update()
+
+    // updateParameters() with the start values of the GUI
+    reflection.quality.value = 0.5
+    reflection.intensity.value = 1
+    reflection.binaryRefine = false
+    reflection.maxDistance.value = 1
+    reflection.thickness.value = 0.03
+    reflection.blurQuality = 1
+
+    // updateOutput() with the output 'Beauty'
+    beautyPass.contextNode = ssrContext
+    renderPipeline.outputNode = spatialAA
+    renderPipeline.outputColorTransform = true
+
+    App { camera, scene, renderer, renderPipeline, controls, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let model = gltf.scene
+        model.traverse({ object =>
+            if object.isMesh {
+                // Avoid overdrawing
+                object.material.side = three.FrontSide
+            }
+        })
+        model.position.y = 0.1
+        app.scene.add(model)
+    }
+
+    app.controls.update()
+
+    app.renderPipeline.render(mut app.renderer)
+}

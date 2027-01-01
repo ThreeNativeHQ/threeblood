@@ -56,6 +56,10 @@ const COMPARE: u32 = 256
 const OFFSET: u32 = 512
 // Texture: next holds a Fn parameter node until the call inlines the source texture in a.
 const PARAM_SOURCE: u32 = 1024
+// Texture: c and d are the gradients of the coordinate along x and y.
+const GRAD: u32 = 2048
+// Compare without a depth: the fragment stage samples the layer with the mip level of the derivatives.
+const LAYER: u32 = 2048
 // Storage: a single struct binding, not an array of elements.
 const STRUCT_BUFFER: u32 = 256
 
@@ -72,6 +76,31 @@ pub fn Row.reads(row: Row) -> u32 {
         .Call | .Overload => 17
         _ => 0
     }
+}
+
+// The uniforms, textures and storage buffers that the nodes read, also in the branches that no shader takes.
+pub fn inputsOf(nodes: Vec<Node>) -> Vec<u32> {
+    let found: Vec<u32> = []
+    edit { g =>
+        let seen: Map<u32, bool> = Map.new<u32, bool>()
+        let stack: Vec<u32> = [n.id for n in nodes]
+        while stack.len() > 0 {
+            let id = stack.pop() ?? 0
+            if id == 0 || seen.get_cloned(id) is .Some(_) { continue }
+            seen.insert(id, true)
+            let row = g.rows[id.to_u64()]
+            if row.op == Op.Uniform || row.op == Op.UniformArray || row.op == Op.Storage
+                || (row.op == Op.Texture || row.op == Op.Compare) && row.a >= APP_TEXTURE && row.a < BUILTIN_TEXTURE_SOURCE { found.push(id) }
+            let reads = row.reads()
+            if reads & 1 != 0 || row.op == Op.Function { stack.push(row.a) }
+            if reads & 2 != 0 || row.op == Op.Function { stack.push(row.b) }
+            if reads & 4 != 0 { stack.push(row.c) }
+            if reads & 8 != 0 { stack.push(row.d) }
+            if reads & 16 != 0 { for i: u32 in 0..row.c { stack.push(g.links[(row.b + i).to_u64()]) } }
+            if row.op == Op.Block { let s = row.a; while s != 0 { stack.push(s); s = g.rows[s.to_u64()].next } }
+        }
+    }
+    found
 }
 
 pub struct StructType { names: Vec<u32>, types: Vec<u32>, atomic: Vec<bool> }
@@ -96,6 +125,8 @@ pub struct Graph {
     kept: Vec<Node> = []
     // The ViewportShare of ../../tsl/output.blood, or 0.
     screens: u64 = 0
+    // The textures with a sample() in a Fn. r188 runs the Fn for each shader, and each run makes another texture node.
+    resampled: Vec<u32> = []
     // The environments, see ../../environment/sky.blood. They are not in GpuCache, because its own code reads them.
     skies: u64 = 0
     // The textures of tsl.texture(), each with the uniform for its matrix. A source number starts at APP_TEXTURE.
@@ -103,6 +134,8 @@ pub struct Graph {
     matrices: Vec<Node> = []
     // The uniforms of ../../tsl/watched.blood.
     watched: Vec<Watched> = []
+    liveMatrices: Vec<(Node, three.Matrix4Ref)> = []
+    liveVectors: Vec<(Node, three.Vector3Ref)> = []
     // The nodes of varyingProperty(), the attribute copies and the number of range() calls. See ../../tsl/inputs.blood.
     passed: Vec<Node> = []
     copies: Vec<AttributeCopy> = []
@@ -116,6 +149,8 @@ pub struct Graph {
     read_matrices: Vec<u32> = []
     // The nodes of sample() with their functions.
     samples: Vec<(Node, FnNode)> = []
+    // The uvNode of a node of sample(), for the effects that read it.
+    sampleUVs: Vec<(Node, Node)> = []
     // The nodes of context(), see ../../tsl/context.blood.
     contexts: Vec<ContextData> = []
     // LightShadow.filterNode and biasNode of all lights, and the context that has them. See three.shadowKey().

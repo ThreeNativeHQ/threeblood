@@ -1,0 +1,337 @@
+// r188 examples/webgpu_postprocessing_fog.html
+namespace postprocessing_fog
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, controls: three.OrbitControls, timer: three.Timer
+    request: three.LoaderRequest<three.BufferGeometry>, material: three.Material, cloudSpeed: tsl.Node, cloudTimeUniform: tsl.Node
+}
+
+priv fn tri(x: f64) -> f64 { std.f64.abs((x % 1.0 + 1.0) % 1.0 - 0.5) }
+priv fn triNoise(x: f64, y: f64, z: f64) -> f64 {
+    let (px, py, pz) = (x, y, z)
+    let (bpx, bpy, bpz) = (x, y, z)
+
+    let zFactor = 1.4
+    let rz = 0.0
+    for _ in 0..4 {
+        let (dx, dy, dz) = (bpx * 2.0, bpy * 2.0, bpz * 2.0)
+        px += tri(dz + tri(dy))
+        py += tri(dz + tri(dx))
+        pz += tri(dy + tri(dx))
+
+        bpx = bpx * 1.8 + 0.14
+        bpy = bpy * 1.8 + 0.14
+        bpz = bpz * 1.8 + 0.14
+
+        zFactor *= 1.5
+        px *= 1.2
+        py *= 1.2
+        pz *= 1.2
+
+        let t = tri(pz + tri(px + tri(py)))
+        rz += t / zFactor
+    }
+
+    rz
+}
+
+// Precomputed High-Detail Seamless 3D Fractal Tri-Noise Texture (Turbulent Wispy Cloud Structure)
+priv fn createNoise3DTexture(size: u32) -> three.Texture {
+    let data: Vec<u8> = Vec.with_capacity((size * size * size).to_u64())
+
+    for z: u32 in 0..size {
+        for y: u32 in 0..size {
+            for x: u32 in 0..size {
+                let u = x.to_f64() / size.to_f64()
+                let v = y.to_f64() / size.to_f64()
+                let w = z.to_f64() / size.to_f64()
+
+                // Fractal turbulent octaves with high-frequency detail
+                let n1 = triNoise(u * 4.0, v * 4.0, w * 4.0)
+                let n2 = triNoise(u * 8.0 + 1.7, v * 8.0 + 0.9, w * 8.0 + 2.5) * 0.45
+
+                let val = std.f64.min(std.f64.max((n1 + n2) * 1.15 * 255, 0), 255)
+                data.push(std.f64.floor(val).to_u8())
+            }
+        }
+    }
+
+    let texture = three.Data3DTexture.new(data.view_of(), size, size, size)
+    texture.format = three.RedFormat
+    texture.type = three.UnsignedByteType
+    texture.minFilter = three.LinearFilter
+    texture.magFilter = three.LinearFilter
+    texture.wrapS = three.RepeatWrapping
+    texture.wrapT = three.RepeatWrapping
+    texture.wrapR = three.RepeatWrapping
+    texture.unpackAlignment = 1
+    texture.needsUpdate = true
+    texture
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(40, width / height, 0.1, 100)
+    camera.position.set(10, 4, 1)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0xffffff)
+
+    // Granite-like MeshStandardMaterial for the Lucy model
+    let material = three.MeshStandardMaterial.new(.{
+        color: 0xffffff,
+        roughness: 0.3,
+        metalness: 0.05
+    })
+
+    let groundGeometry = three.PlaneGeometry.new(200, 200)
+    let groundMaterial = three.MeshStandardNodeMaterial.new(.{
+        roughness: 1.0,
+        metalness: 0.0
+    })
+
+    let solidColorNode = tsl.color(0x999999)
+    groundMaterial.colorNode = solidColorNode
+
+    let ground = three.Mesh.new(groundGeometry, groundMaterial)
+    ground.position.set(0, -1, 0)
+    ground.rotation.x = -std.f64.PI / 2
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    // Load Stanford Lucy model
+    let request = three.PLYLoader.loadAsync(three.PLYLoader.new(), "models/ply/binary/Lucy100k.ply")
+
+    // Lights
+    let ambient = three.HemisphereLight.new(0xffffff, 0x8d8d8d, 0.5)
+    scene.add(ambient)
+
+    let dirLight = three.DirectionalLight.new(0xffffff, 2.5)
+    dirLight.position.set(5, 10, 5)
+    dirLight.castShadow = true
+    dirLight.shadow.mapSize.width = 1024
+    dirLight.shadow.mapSize.height = 1024
+    dirLight.shadow.camera.near = 1
+    dirLight.shadow.camera.far = 25
+    dirLight.shadow.camera.left = -3
+    dirLight.shadow.camera.right = 3
+    dirLight.shadow.camera.top = 3
+    dirLight.shadow.camera.bottom = -3
+    scene.add(dirLight)
+
+    // Renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.0
+
+    let noise3DTexture = createNoise3DTexture(96)
+
+    // Post-Processing RenderPipeline
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    let scenePass = tsl.pass(scene, camera)
+    let sceneColor = scenePass.getTextureNode("output")
+    let sceneDepth = scenePass.getTextureNode("depth")
+
+    // Camera Uniforms for Post-Processing (ensures perspective camera matrices are used instead of quad orthographic camera)
+    let cameraWorldMatrixUniform = tsl.uniform(camera.matrixWorld)
+    let cameraProjectionMatrixInverseUniform = tsl.uniform(camera.projectionMatrixInverse)
+    let cameraPositionUniform = tsl.uniform(camera.position)
+
+    // Volumetric Cloud Fog Uniforms
+    let resolutionScale = tsl.uniform(0.4)
+    let steps = tsl.uniform(16)
+    let fogDensity = tsl.uniform(1.05)
+    let heightFalloff = tsl.uniform(1.2)
+    let fogHeight = tsl.uniform(3.5)
+    let cloudScale = tsl.uniform(0.019)
+    let cloudThreshold = tsl.uniform(0.66)
+    let maxRayDist = tsl.uniform(70.0)
+    let spatialSigma = tsl.uniform(1.2)
+    let depthSensitivity = tsl.uniform(30.0)
+    let cloudSpeed = tsl.uniform(0.04)
+    let cloudTimeUniform = tsl.uniform(0.0)
+
+    let timer = three.Timer.new()
+
+    let rangeFogNear = tsl.uniform(62.5)
+    let rangeFogFar = tsl.uniform(100.0)
+
+    let groundLevelY = tsl.float(-1.0)
+
+    // 3D Procedural Volumetric Cloud Fog Density function (Optimized hardware-accelerated 3D texture sampling)
+    let sampleCloudDensity = tsl.Fn({ p0 =>
+        let pos = p0[0]
+        let t = cloudTimeUniform
+        let p = tsl.vec3(pos.mul(cloudScale)).toVar()
+
+        // Primary cloud octave with forward atmospheric wind drift
+        let wind1 = tsl.vec3(t.mul(0.3), t.mul(0.05), t.mul(0.2))
+        let n1 = tsl.texture3D(noise3DTexture, p.add(wind1)).r
+
+        // Secondary octave warped by n1 with opposing counter-current drift for organic shape deformation
+        let wind2 = tsl.vec3(t.negate().mul(0.15), t.mul(0.1), t.mul(0.08))
+        let p2 = p.mul(2.2).add(tsl.vec3(1.7, 0.9, 2.5)).add(wind2).add(n1.mul(0.5))
+        let n2 = tsl.texture3D(noise3DTexture, p2).r.mul(0.5)
+
+        let noise3D = n1.add(n2)
+
+        // Physical height in meters relative to ground level (y = -1.0)
+        let relHeight = pos.y.sub(groundLevelY).div(fogHeight.max(0.01))
+        let heightFactor = tsl.float(1.0).sub(relHeight).clamp(0.0, 1.0).pow(heightFalloff)
+
+        // Cloud shaping via thresholding
+        let cloud = noise3D.sub(cloudThreshold).max(0.0).mul(heightFactor)
+        cloud
+    })
+
+    // Post-Processing Volumetric Raymarching Pass using Scene Depth
+    let volumetricFogPass = tsl.Fn({ _ =>
+        let depth = sceneDepth.sample(tsl.screenUV).r
+        let viewPos = tsl.getViewPosition(tsl.screenUV, depth, cameraProjectionMatrixInverseUniform)
+        let targetWorldPos = cameraWorldMatrixUniform.mul(tsl.vec4(viewPos, 1.0)).xyz
+
+        let rayVector = targetWorldPos.sub(cameraPositionUniform)
+        let surfaceDist = rayVector.length()
+        let rayDir = rayVector.normalize()
+
+        // Ray-Slab: intersect ray with the physical fog layer [groundLevelY, groundLevelY + fogHeight]
+        let fogBottomY = groundLevelY
+        let fogTopY = groundLevelY.add(fogHeight)
+        let dirY = rayDir.y.greaterThanEqual(0.0).select(rayDir.y.max(0.00001), rayDir.y.min(-0.00001))
+
+        let t0 = fogBottomY.sub(cameraPositionUniform.y).div(dirY)
+        let t1 = fogTopY.sub(cameraPositionUniform.y).div(dirY)
+
+        let tNearSlab = t0.min(t1)
+        let tFarSlab = t0.max(t1)
+
+        // Constrain ray range exclusively to the intersection within the fog volume
+        let tStart = tNearSlab.max(0.0)
+        let tEnd = tFarSlab.min(surfaceDist).min(tStart.add(maxRayDist))
+
+        let marchDist = tEnd.sub(tStart).max(0.0)
+        let stepSize = marchDist.div(tsl.float(steps))
+        let stepVector = rayDir.mul(stepSize)
+
+        let ditherOffset = tsl.interleavedGradientNoise(tsl.screenCoordinate.xy)
+        let positionRay = cameraPositionUniform.add(rayDir.mul(tStart)).add(stepVector.mul(ditherOffset)).toVar()
+
+        let accumulation = tsl.float(0.0).toVar()
+
+        tsl.Loop(steps) { _ =>
+            let density = sampleCloudDensity.call(positionRay)
+            accumulation.addAssign(density.mul(stepSize).mul(fogDensity))
+            positionRay.addAssign(stepVector)
+        }
+
+        // Beer-Lambert transmittance: 1 - exp(-accumulation)
+        let cloudFog = tsl.float(1.0).sub(accumulation.negate().exp())
+
+        // Linear range fog based on distance from camera
+        let rangeFog = surfaceDist.sub(rangeFogNear).div(rangeFogFar.sub(rangeFogNear).max(0.001)).clamp(0.0, 1.0)
+
+        // Seamlessly blend volumetric cloud fog with distant range fog
+        cloudFog.max(rangeFog)
+    })
+
+    // Low-Resolution Volumetric Fog Pass RTT
+    let lowResFogPass = tsl.rtt(volumetricFogPass.call(), .None, .None, .{
+        type: three.UnsignedByteType,
+        format: three.RedFormat,
+        resolutionScale: 0.4
+    })
+    lowResFogPass.setName("Fog Raymarch")
+
+    // Joint Bilateral Upsampling (JBU) Pass: Kopf et al. 2007
+    // Reconstructs full-resolution fog from a low-resolution buffer using high-resolution scene depth as a guide
+    // https://johanneskopf.de/publications/jbu/
+    let jointBilateralUpsampling = tsl.Fn({ p =>
+        let (spatialSig, depthSens) = (p[0], p[1])
+        let centerCoord = tsl.screenUV
+
+        // High-resolution guide: Full-resolution linear scene depth at the output pixel
+        let centerDepth = tsl.getViewPosition(centerCoord, sceneDepth.sample(centerCoord).r, cameraProjectionMatrixInverseUniform).z.negate().max(0.001)
+
+        // Low-resolution texel footprint based on resolutionScale
+        let lowResTexel = tsl.fwidth(centerCoord).div(resolutionScale)
+
+        // Precomputed Gaussian factors
+        let spatialSigmaFactor = tsl.float(-0.5).div(spatialSig.mul(spatialSig).max(0.01))
+        let depthSigmaFactor = depthSens.mul(depthSens).mul(-0.5)
+
+        let sumColor = tsl.float(0.0).toVar()
+        let sumWeight = tsl.float(0.0).toVar()
+
+        // 5x5 spatial support over the low-resolution grid
+        for y: i32 in -2..3 {
+            for x: i32 in -2..3 {
+                let offset = tsl.vec2(tsl.float(x), tsl.float(y))
+                let spatialDistSq = offset.x.mul(offset.x).add(offset.y.mul(offset.y))
+                let spatialWeight = tsl.exp(spatialDistSq.mul(spatialSigmaFactor))
+
+                let sampleUV = centerCoord.add(offset.mul(lowResTexel))
+                let sampleFog = lowResFogPass.sample(sampleUV)
+                let sampleDepth = tsl.getViewPosition(sampleUV, sceneDepth.sample(sampleUV).r, cameraProjectionMatrixInverseUniform).z.negate().max(0.001)
+
+                // Range weight based on high-resolution depth similarity (preserves geometric edges)
+                let depthDiff = sampleDepth.sub(centerDepth).div(centerDepth.max(0.1))
+                let rangeWeight = tsl.exp(depthDiff.mul(depthDiff).mul(depthSigmaFactor))
+
+                let totalWeight = spatialWeight.mul(rangeWeight)
+                sumColor.addAssign(sampleFog.mul(totalWeight))
+                sumWeight.addAssign(totalWeight)
+            }
+        }
+
+        sumColor.div(sumWeight.max(0.0001))
+    })
+
+    // Denoising Options: JBU, the start value of the page
+    let jbuFog = jointBilateralUpsampling.call(spatialSigma, depthSensitivity)
+
+    renderPipeline.outputNode = jbuFog.mix(sceneColor.rgb, tsl.color(0xffffff))
+    renderPipeline.needsUpdate = true
+
+    // Controls
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 20
+    controls.maxPolarAngle = std.f64.PI / 2
+    controls.target.set(0, 1.0, 0)
+    controls.enableDamping = true
+    controls.update()
+
+    App { camera, scene, renderer, renderPipeline, controls, timer, request, material, cloudSpeed, cloudTimeUniform }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.request.take() is .Some(geometry) {
+        geometry.scale(0.0024, 0.0024, 0.0024)
+        geometry.computeVertexNormals()
+
+        let lucyMesh = three.Mesh.new(geometry, app.material)
+        lucyMesh.rotation.y = -std.f64.PI / 2
+        lucyMesh.position.y = 0.8
+        lucyMesh.castShadow = true
+        lucyMesh.receiveShadow = true
+        app.scene.add(lucyMesh)
+    }
+
+    app.timer.update()
+    let delta = app.timer.getDelta()
+    app.cloudTimeUniform.value = app.cloudTimeUniform.value.data[0] + delta * 0.04
+
+    app.controls.update()
+
+    app.renderPipeline.render(mut app.renderer)
+}

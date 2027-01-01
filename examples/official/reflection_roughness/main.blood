@@ -1,0 +1,107 @@
+// r188 examples/webgpu_reflection_roughness.html
+namespace reflection_roughness
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.25, 30)
+    camera.position.set(-4, 1, 4)
+
+    let scene = three.Scene.new()
+
+    let loader = three.UltraHDRLoader.new()
+    let texture = loader.load("textures/equirectangular/spruit_sunrise_2k.hdr.jpg")
+    texture.mapping = three.EquirectangularReflectionMapping
+
+    scene.background = texture
+    scene.environment = texture
+
+    // textures
+
+    let textureLoader = three.TextureLoader.new()
+
+    let uvMap = textureLoader.load("textures/uv_grid_directx.jpg")
+    uvMap.colorSpace = three.SRGBColorSpace
+
+    let perlinMap = textureLoader.load("./textures/noises/perlin/rgb-256x256.png")
+    perlinMap.wrapS = three.RepeatWrapping
+    perlinMap.wrapT = three.RepeatWrapping
+    perlinMap.colorSpace = three.SRGBColorSpace
+
+    // uv box for debugging
+
+    let mesh = three.Mesh.new(
+        three.BoxGeometry.new(1, 1, 1),
+        three.MeshStandardNodeMaterial.new(.{
+            map: uvMap,
+            roughnessMap: uvMap,
+            emissiveMap: uvMap,
+            emissive: 0xffffff
+        })
+    )
+
+    mesh.position.set(0, 1.25, 0)
+    mesh.scale.setScalar(2)
+    scene.add(mesh)
+
+    // reflection
+
+    let reflection = tsl.reflector(.{ resolutionScale: 0.5, bounces: false, generateMipmaps: true }) // 0.5 is half of the rendering view
+    reflection.target.rotateX(-std.f64.PI / 2)
+    scene.add(reflection.target)
+
+    let animatedUV = tsl.uv().mul(10).add(tsl.vec2(tsl.time.mul(0.1), 0))
+    let roughness = tsl.texture(perlinMap, animatedUV).r.mul(2).saturate()
+
+    let floorMaterial = three.MeshStandardNodeMaterial.new()
+    floorMaterial.transparent = true
+    floorMaterial.metalness = 1
+    floorMaterial.roughnessNode = roughness.mul(0.2)
+    floorMaterial.colorNode = tsl.Fn({ _ =>
+        // blur reflection using textureBicubic()
+
+        let dirtyReflection = tsl.textureBicubic(reflection, roughness.mul(0.9))
+
+        // falloff opacity by distance like an opacity-fog
+
+        let opacity = tsl.rangeFogFactor(7, 25).oneMinus()
+
+        tsl.vec4(dirtyReflection.rgb, opacity)
+    }).call()
+
+    let floor = three.Mesh.new(three.BoxGeometry.new(50, 0.001, 50), floorMaterial)
+    floor.position.set(0, 0, 0)
+    scene.add(floor)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.toneMappingExposure = 1.5
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 1
+    controls.maxDistance = 10
+    controls.maxPolarAngle = std.f64.PI / 2
+    controls.autoRotate = true
+    controls.autoRotateSpeed = -0.1
+    controls.target.set(0, 0.75, 0)
+    controls.update()
+
+    App { camera, scene, renderer, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}

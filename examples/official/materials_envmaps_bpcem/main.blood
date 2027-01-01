@@ -1,0 +1,155 @@
+// r188 examples/webgpu_materials_envmaps_bpcem.html
+namespace materials_envmaps_bpcem
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    cubeCamera: three.Object3D, groundPlane: three.Object3D, diffuseTex: three.Texture, bumpTex: three.Texture, ready: bool
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    three.RectAreaLightNode.setLTC(three.RectAreaLightTexturesLib.init())
+
+    // scene
+    let scene = three.Scene.new()
+
+    // camera
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.1, 1000)
+    camera.position.set(0, 200, -200)
+
+    // cube camera for environment map
+
+    let renderTarget = three.CubeRenderTarget.new(512)
+    renderTarget.texture.type = three.HalfFloatType
+    renderTarget.texture.minFilter = three.LinearMipmapLinearFilter
+    renderTarget.texture.magFilter = three.LinearFilter
+    renderTarget.texture.generateMipmaps = true
+    renderTarget.texture.mapping = three.CubeReflectionMapping
+
+    let cubeCamera = three.CubeCamera.new(1, 1000, renderTarget)
+    cubeCamera.position.set(0, -100, 0)
+
+    // ground floor ( with box projected environment mapping )
+    let loader = three.TextureLoader.new()
+    let rMap = loader.load("textures/lava/lavatile.jpg")
+    rMap.wrapS = three.RepeatWrapping
+    rMap.wrapT = three.RepeatWrapping
+    rMap.repeat.set(2, 1)
+
+    let roughnessUniform = tsl.uniform(0.25)
+
+    let boxProjectedMat = three.MeshStandardNodeMaterial.new()
+    boxProjectedMat.envNode = tsl.pmremTexture(renderTarget.texture, tsl.getParallaxCorrectNormal(tsl.reflectVector, tsl.vec3(200, 200, 100), tsl.vec3(0, -50, 0)))
+    boxProjectedMat.roughnessNode = tsl.texture(rMap).mul(roughnessUniform)
+    boxProjectedMat.metalnessNode = tsl.float(1)
+
+    let groundPlane = three.Mesh.new(three.PlaneGeometry.new(200, 100, 100), boxProjectedMat)
+    groundPlane.rotateX(-std.f64.PI / 2)
+    groundPlane.position.set(0, -49, 0)
+    scene.add(groundPlane)
+
+    // walls
+
+    let diffuseTex = loader.load("textures/brick_diffuse.jpg")
+    let bumpTex = loader.load("textures/brick_bump.jpg")
+    diffuseTex.colorSpace = three.SRGBColorSpace
+
+    let wallMat = three.MeshStandardNodeMaterial.new()
+    wallMat.colorNode = tsl.texture(diffuseTex)
+    wallMat.normalNode = tsl.bumpMap(tsl.texture(bumpTex), tsl.float(5))
+
+    let planeGeo = three.PlaneGeometry.new(100, 100)
+
+    let planeBack1 = three.Mesh.new(planeGeo, wallMat)
+    planeBack1.position.z = -50
+    planeBack1.position.x = -50
+    scene.add(planeBack1)
+
+    let planeBack2 = three.Mesh.new(planeGeo, wallMat)
+    planeBack2.position.z = -50
+    planeBack2.position.x = 50
+    scene.add(planeBack2)
+
+    let planeFront1 = three.Mesh.new(planeGeo, wallMat)
+    planeFront1.position.z = 50
+    planeFront1.position.x = -50
+    planeFront1.rotateY(std.f64.PI)
+    scene.add(planeFront1)
+
+    let planeFront2 = three.Mesh.new(planeGeo, wallMat)
+    planeFront2.position.z = 50
+    planeFront2.position.x = 50
+    planeFront2.rotateY(std.f64.PI)
+    scene.add(planeFront2)
+
+    let planeRight = three.Mesh.new(planeGeo, wallMat)
+    planeRight.position.x = 100
+    planeRight.rotateY(-std.f64.PI / 2)
+    scene.add(planeRight)
+
+    let planeLeft = three.Mesh.new(planeGeo, wallMat)
+    planeLeft.position.x = -100
+    planeLeft.rotateY(std.f64.PI / 2)
+    scene.add(planeLeft)
+
+    // area lights
+
+    let lightWidth = 50.0
+    let lightHeight = 50.0
+    let intensity = 5.0
+
+    let blueRectLight = three.RectAreaLight.new(0x9aaeff, intensity, lightWidth, lightHeight)
+    blueRectLight.position.set(-99, 5, 0)
+    blueRectLight.lookAt(0, 5, 0)
+    scene.add(blueRectLight)
+
+    let blueRectLightHelper = three.RectAreaLightHelper.new(blueRectLight, 0xffffff)
+    blueRectLight.add(blueRectLightHelper)
+
+    let redRectLight = three.RectAreaLight.new(0xf3aaaa, intensity, lightWidth, lightHeight)
+    redRectLight.position.set(99, 5, 0)
+    redRectLight.lookAt(0, 5, 0)
+    scene.add(redRectLight)
+
+    let redRectLightHelper = three.RectAreaLightHelper.new(redRectLight, 0xffffff)
+    redRectLight.add(redRectLightHelper)
+
+    // renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // controls
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, -10, 0)
+    controls.maxDistance = 400
+    controls.minDistance = 10
+    controls.update()
+
+    App { camera, scene, renderer, controls, cubeCamera, groundPlane, diffuseTex, bumpTex, ready: false }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+fn updateCubeMap(mut app: App) {
+    app.groundPlane.visible = false
+
+    app.cubeCamera.position.copy(app.groundPlane.position)
+
+    app.cubeCamera.update(mut app.renderer, app.scene)
+
+    app.groundPlane.visible = true
+}
+
+pub fn animate(mut app: App, time: f64) {
+    // The page waits for the two textures of the walls before updateCubeMap().
+    if !app.ready && app.diffuseTex.version > 0 && app.bumpTex.version > 0 {
+        app.ready = true
+        updateCubeMap(mut app)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

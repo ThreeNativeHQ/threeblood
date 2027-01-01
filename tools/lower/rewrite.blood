@@ -759,6 +759,11 @@ fn Work.assign(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, place: bl
             if w.table.field(o.ty, name) is .None {
                 let setter = "set${capital(name)}"
                 if w.table.method(o.ty, setter) is .Some(f) {
+                    // SpotLight.colorNode takes a node or a function.
+                    if w.table.method(o.ty, "${setter}Fn") is .Some(_) {
+                        let v = w.value(t, right, "")
+                        if v.ty == "tsl.FnNode" { return w.store(o, ".${setter}Fn(", "", v, Vec.new(), simple(t, right)) }
+                    }
                     let ty = if f.params.len() > 1 { f.params[1].ty.clone() } else { "" }
                     for generic in f.generics { if ty == generic { ty = "*" } }
                     let v = w.value(t, right, ty)
@@ -952,6 +957,16 @@ fn Work.call(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood
             out.push(text(", \"float\")"))
             return Out { pieces: out, ty: "tsl.Node" }
         }
+        // uniform(camera.matrixWorld) follows the matrix of the camera.
+        if path == "tsl" && member == "uniform" && args.len() == 1 {
+            let v = w.emit(t, args[0].value, "", false)
+            if v.ty == "three.Matrix4Ref" || v.ty == "three.Vector3Ref" {
+                let out: Vec<Piece> = [text("tsl.uniformLive(")]
+                append(mut out, v.pieces)
+                out.push(text(")"))
+                return Out { pieces: out, ty: "tsl.Node" }
+            }
+        }
         // Without a material, nothing gives the type of the material parameter.
         if (path == "three.Mesh" || path == "three.SkinnedMesh") && member == "new" && types.len() == 0 && (args.len() < 2 || w.path(t, args[1].value) == "null") {
             return w.finish([piece(from, end), text("<three.Material>")], t, end, to, f, 0, args, stmt)
@@ -1114,20 +1129,31 @@ fn Work.named(mut w: Work, r: Out, dot: Vec<Piece>, name: str, end: u64, to: u64
 fn Work.edit(mut w: Work, t: blood.Surface, id: blood.SurfaceExprId, recv: blood.SurfaceExprId, r: Out, member: str, end: u64, args: Vec<blood.SurfaceArg>, f: Fun, live: bool, stmt: bool) -> Out {
     // v.add(a).multiplyScalar(2) changes v twice. Collect the calls down to the first place.
     if !live {
-        if t.exprs[recv.index()].kind is .DotCall { recv: root, member: first, member_hi, args: list, .. } {
+        let calls: Vec<blood.SurfaceExprId> = []
+        let at = recv
+        while t.exprs[at.index()].kind is .DotCall { recv: root, member: first, .. } {
             let base = w.emit(t, root, "", false)
-            if w.table.method(base.ty, first) is .Some(g) {
-                if base.place && g.params.len() != 0 && g.params[0].edits && g.ret == base.ty {
-                    let head = w.finish(joined(base.pieces, [piece(hi(t, root), member_hi.to_u64())]), t, member_hi.to_u64(), hi(t, recv), g, 1, list, true)
-                    let last = w.finish(joined(base.pieces, [piece(hi(t, recv), end)]), t, end, hi(t, id), f, 1, args, true)
-                    let out = joined([text("{ ")], head.pieces)
+            let changes = if w.table.method(base.ty, first) is .Some(g) { g.params.len() != 0 && g.params[0].edits && g.ret == base.ty } else { first == "copy" && w.table.shapes.contains(head(base.ty)) && w.table.valueOf(base.ty) == "" }
+            if !changes { break }
+            calls.push(at)
+            at = root
+            if !base.place { continue }
+            let out: Vec<Piece> = [text("{ ")]
+            for k: u64 in 0..calls.len() {
+                let call = calls[calls.len()-1-k]
+                if t.exprs[call.index()].kind is .DotCall { recv: before, member: name, member_hi, args: list, .. } {
+                    if w.table.method(base.ty, name) is .Some(g) {
+                        append(mut out, w.finish(joined(base.pieces, [piece(hi(t, before), member_hi.to_u64())]), t, member_hi.to_u64(), hi(t, call), g, 1, list, true).pieces)
+                    } else {
+                        append(mut out, joined(joined(base.pieces, [text(" = ")]), joined(w.value(t, list[0].value, base.ty).pieces, [text(".clone()")])))
+                    }
                     out.push(text("; "))
-                    append(mut out, last.pieces)
-                    if stmt { return Out { pieces: joined(out, [text("; () }")]), ty: "()" } }
-                    if f.ret != base.ty { return Out { pieces: joined(out, [text(" }")]), ty: f.ret.clone() } }
-                    return Out { pieces: joined(joined(out, [text("; ")]), joined(base.pieces, [text(".clone() }")])), ty: f.ret.clone() }
                 }
             }
+            append(mut out, w.finish(joined(base.pieces, [piece(hi(t, recv), end)]), t, end, hi(t, id), f, 1, args, true).pieces)
+            if stmt { return Out { pieces: joined(out, [text("; () }")]), ty: "()" } }
+            if f.ret != base.ty { return Out { pieces: joined(out, [text(" }")]), ty: f.ret.clone() } }
+            return Out { pieces: joined(joined(out, [text("; ")]), joined(base.pieces, [text(".clone() }")])), ty: f.ret.clone() }
         }
     }
     let it = w.fresh("it")

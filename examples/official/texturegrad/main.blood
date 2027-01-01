@@ -1,0 +1,77 @@
+// r188 examples/webgpu_texturegrad.html
+// The page draws the same scene two times: WebGPU on the left half of the window and WebGL on the right half.
+// Blood has no WebGL, so the port is the left half.
+namespace texturegrad
+pub fn root() {}
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D }
+
+pub fn start(width: f64, height: f64) -> App {
+    let aspect = (width / 2) / height
+    let camera = three.OrthographicCamera.new(-aspect, aspect)
+    camera.position.z = 2
+
+    let scene = three.Scene.new()
+
+    // texture
+
+    let material = three.MeshBasicNodeMaterial.new(.{ color: 0xffffff })
+
+    // load async brick_diffuse
+    let map = three.TextureLoader.new().load("textures/uv_grid_opengl.jpg")
+
+    material.colorNode = tsl.Fn({ _ =>
+        let color = tsl.vec4(1).toVar()
+
+        let vuv = tsl.uv().toVar()
+        let blur = tsl.pow(tsl.float(0.0625).sub(tsl.cos(vuv.x.mul(20.0).add(tsl.time))).mul(0.0625), 2.0)
+
+        let grad = tsl.vec2(blur).toVar()
+
+        tsl.If(vuv.y.greaterThan(0.5)) {
+            grad.assign(0)
+        }
+
+        color.assign(
+            tsl.texture(map, vuv.add(tsl.vec2(blur, blur).mul(0.5))).grad(grad, grad).mul(0.25)
+                .add(tsl.texture(map, vuv.add(tsl.vec2(blur, blur.negate()).mul(0.5))).grad(grad, grad).mul(0.25))
+                .add(tsl.texture(map, vuv.add(tsl.vec2(blur.negate(), blur).mul(0.5))).grad(grad, grad).mul(0.25))
+                .add(tsl.texture(map, vuv.add(tsl.vec2(blur.negate(), blur.negate()).mul(0.5))).grad(grad, grad).mul(0.25))
+        )
+
+        tsl.If(vuv.y.greaterThan(0.497).and(vuv.y.lessThan(0.503))) {
+            color.assign(1)
+        }
+
+        color
+    }).call()
+
+    //
+
+    let box = three.Mesh.new(three.PlaneGeometry.new(1, 1), material)
+    scene.add(box)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: false })
+    renderer.setSize(width / 2, height)
+
+    scene.background = three.Color.new(0x313131)
+
+    App { renderer, scene, camera }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width / 2, height)
+
+    let aspect = (width / 2) / height
+
+    let frustumHeight = app.camera.top - app.camera.bottom
+
+    app.camera.left = -frustumHeight * aspect / 2
+    app.camera.right = frustumHeight * aspect / 2
+
+    app.camera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

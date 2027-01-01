@@ -1,0 +1,97 @@
+// r188 examples/webgpu_textures_partialupdate.html
+namespace textures_partialupdate
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, timer: three.Timer, dataTexture: three.Texture, diffuseMap: three.Texture, last: f64 }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.01, 10)
+    camera.position.z = 2
+
+    let scene = three.Scene.new()
+
+    let timer = three.Timer.new()
+
+    let loader = three.TextureLoader.new()
+    let diffuseMap = loader.load("textures/carbon/Carbon.png")
+    diffuseMap.colorSpace = three.SRGBColorSpace
+    diffuseMap.minFilter = three.LinearFilter
+    diffuseMap.generateMipmaps = false
+
+    let geometry = three.PlaneGeometry.new(2, 2)
+    let material = three.MeshBasicMaterial.new(.{ map: diffuseMap })
+
+    let mesh = three.Mesh.new(geometry, material)
+    scene.add(mesh)
+
+    //
+
+    let data: Vec<u8> = Vec.filled(32 * 32 * 4, 0u8)
+    let dataTexture = three.DataTexture.new(.Some(data.view_of()), 32, 32)
+    dataTexture.colorSpace = three.SRGBColorSpace
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true, forceWebGL: false })
+    renderer.setSize(width, height)
+
+    App { camera, scene, renderer, timer, dataTexture, diffuseMap, last: 0 }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.timer.update()
+
+    let elapsedTime = app.timer.getElapsed()
+
+    app.renderer.render(app.scene, app.camera)
+
+    if elapsedTime - app.last > 0.1 {
+        app.last = elapsedTime
+
+        let position = three.Vector2.new()
+        position.x = (32 * three.MathUtils.randInt(1, 16)) - 32
+        position.y = (32 * three.MathUtils.randInt(1, 16)) - 32
+
+        // generate new color data
+
+        updateDataTexture(app.dataTexture)
+
+        // perform copy from src to dest texture to a random position
+
+        app.renderer.copyTextureToTexture(app.dataTexture, app.diffuseMap, .None, .Some(.Flat { point: position }))
+    }
+}
+
+priv fn updateDataTexture(texture: three.Texture) {
+    let size = (texture.image.width * texture.image.height).to_u64()
+    let data = texture.image.data
+
+    // generate a random color and update texture data
+
+    let color = three.Color.new()
+    color.setHex((three.MathUtils.randFloat(0, 1) * 16777215).to_u32())
+
+    let r = std.f64.floor(color.r * 255).to_u8()
+    let g = std.f64.floor(color.g * 255).to_u8()
+    let b = std.f64.floor(color.b * 255).to_u8()
+
+    for i: u64 in 0..size {
+        let stride = i * 4
+
+        data[stride] = r
+        data[stride + 1] = g
+        data[stride + 2] = b
+        data[stride + 3] = 1
+    }
+
+    // Image.data() gives a copy in Blood.
+    texture.image = three.Image.new(data.view_of(), 32, 32)
+    texture.needsUpdate = true
+}

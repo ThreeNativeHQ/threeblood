@@ -25,7 +25,7 @@ let cube = three.Mesh.new(geometry, material)
 scene.add(cube)
 ```
 
-The [cube](examples/cube/main.blood) is the smallest complete app. [74 official Three.js examples](examples/official/) are ported too, for example the [galaxy](examples/official/tsl_galaxy/main.blood) and the [raging sea](examples/official/tsl_raging_sea/main.blood).
+The [cube](examples/cube/main.blood) is the smallest complete app. [143 official Three.js examples](examples/official/) are ported too, for example the [galaxy](examples/official/tsl_galaxy/main.blood) and the [raging sea](examples/official/tsl_raging_sea/main.blood).
 
 ## Benchmarks
 

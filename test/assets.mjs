@@ -85,10 +85,9 @@ for (const [name,bytes] of [['good file',data],['late error',late]]) {
   new Uint8Array(e.memory.buffer,input,bytes.length).set(bytes)
   const words = e.blood_alloc(65536,16)
   assert.equal(e.layer_swap(input,bytes.length,words,16384),16)
-  const instances = decode(e,words).writes.filter(w=>w.data.length===32)
-  assert.equal(instances.length,1,'The second mesh has no upload')
-  const objects = new Float32Array(instances[0].data.buffer)
-  assert.deepEqual([objects[12],objects[28]],[11,12],'Instance transforms after a change of layers')
+  // Each matrix has three rows of four numbers, and the last number of the first row is x.
+  const places = decode(e,words).writes.map(w=>new Float32Array(w.data.slice().buffer)).filter(w=>w.length===24).map(w=>[w[3],w[15]])
+  assert.equal(places.filter(([a,b])=>a===11 && b===12).length,1,`Instance transforms after a change of layers: ${JSON.stringify(places)}`)
 }
 
 await browser('node_modules/three',async page=>{

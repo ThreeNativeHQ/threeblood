@@ -56,6 +56,7 @@ priv struct Callbacks {
 }
 pub struct WebGPURenderer {
     priv frame: Frame = Frame {}
+    priv numbered: bool = false
     isRenderer: bool = true
     isWebGPURenderer: bool = true
     alpha: bool = true
@@ -132,6 +133,9 @@ pub struct WebGPURenderer {
     priv cascadeCamera: Option<Object3D> = .None
     // See watched.blood: the frame that has its time, and its times in seconds.
     priv ticked: u32 = 0
+    // The cameras of the frame, each with the layers of its first render.
+    priv seen: Vec<(Object3D, u32)> = []
+    priv seenFrame: u64 = 0
     priv lastTime: f64 = -1.0
     priv nodeTime: f64 = 0.0
     priv nodeDelta: f64 = 0.0
@@ -361,6 +365,9 @@ pub fn WebGPURenderer.render(mut r: WebGPURenderer, scene: Object3D, camera: Obj
     if r.nested == 0 && r.pipeline is .Some(p) { bakeMeshletAtlases(mut r, p) }
     // A render callback can release a node, a geometry or a material of this frame.
     drawScene(mut r, scene, camera, scene, true)
+    // r188 makes the mesh of its output pass in the first render, and that mesh takes an Object3D.id. The random values of
+    // range() come from the id, so the objects after it must have the same numbers here.
+    if !r.numbered && r.isOutputTarget() && r.needsFrameBufferTarget() { r.numbered = true; let _ = Object3D.new() }
 }
 // Makes the pipelines of a scene without a draw. r188 returns a promise here: the host waits for new pipelines before the
 // next picture, so an app has nothing to wait for.
@@ -369,6 +376,11 @@ pub fn WebGPURenderer.compileAsync(mut r: WebGPURenderer, scene: Object3D, camer
 // True when the background of a scene leaves no transparent pixel.
 priv fn coversAll(scene: Object3D) -> bool {
     hasState(scene, SCENE) && (scene.background() is .Some(_) || scene.backgroundTexture() is .Some(_) || scene.backgroundNode() is .Some(_))
+}
+// A backgroundNode can be brighter than 1. The canvas would clip it before the samples of an edge are mixed, and r188 clips
+// after that, in the half float target.
+priv fn brightEdges(r: WebGPURenderer, scene: Object3D) -> bool {
+    r.samples > 1 && r.isOutputTarget() && !r.shading && r.needsFrameBufferTarget() && hasState(scene, SCENE) && scene.backgroundNode() is .Some(_)
 }
 priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, lights: Object3D, draw: bool) {
     // r188 draws a call in a shadow callback into the shadow map, so it shows in no picture.
@@ -381,7 +393,7 @@ priv fn drawScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, ligh
     let veiled = r.veiled
     if !quad && r.autoClear && r.autoClearColor && r.isOutputTarget() { r.veiled = r.clear.backAlpha < 1.0 && !coversAll(scene) }
     // All eyes share the target, even if only a later eye sees a blended draw.
-    let staged = !quad && (r.staged(camera.isArrayCamera() || r.retained && (!r.autoClear || !r.autoClearColor)) || cards)
+    let staged = !quad && (r.staged(camera.isArrayCamera() || r.retained && (!r.autoClear || !r.autoClearColor)) || cards || brightEdges(r, scene))
     if !draw { r.veiled = veiled }
     if staged { r.into = .Some(r.frameBuffer()) }
     else if into is .None {
@@ -553,12 +565,25 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     if hasState(scene, SCENE) { context = tsl.mergedContext(context, std.web.load<tsl.Node>(partOf(scene, SCENE)+200)) }
     context = tsl.mergedContext(context, tsl.shadowContext())
     let around = tsl.NONE
+    // r188 draws a shadow map one time for a camera and a frame, with the layers of that render. A later pass of the camera shares it.
+    let number = r.info.frame.to_u64()+1
+    if r.seenFrame != number { r.seenFrame = number; r.seen.clear() }
+    let casting = camera.layers().mask()
+    let known = false
+    for s in r.seen { if s.0 == camera { casting = s.1; known = true } }
+    if !known { r.seen.push((camera, casting)) }
+    // The signs of the casters read the values of this render.
+    if draw && shadows && !scene.isQuadMesh() && (cacheRef().edit { c => c.changeable }) {
+        r.refreshInputs(scene, camera, projection, view)
+        cacheRef().edit { c => c.checkMaterials() }
+    }
     cacheRef().edit { c =>
         if r.lighting.enabled && c.grids.len() > 0 { context = tsl.mergedContext(context, c.gridContext(lights, camera)) }
         around = c.useContext(context)
         c.calls += 1
         call = c.calls
         f.call = call
+        f.number = number
         c.refresh()
         c.buildWaiting()
         let logical = canvasLogical(r.canvas)
@@ -581,6 +606,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
         // The receiver hull only matters for a cascade shadow of a visible directional light.
         if f.lights.cascadeCasts && r.lighting.enabled && shadows && !f.hooked && f.meshlets is .None { f.lights.reach = f.receiverReach(mut c, view) }
         let sky = c.takeSky(scene)
+        f.lights.casting = casting
         f.lights.plan(mut c, camera, projection, view, shadows, sky)
         // r188 compiles without the shadow maps.
         if !draw || f.lights.views.len() == 0 { f.asks = false }
@@ -696,6 +722,7 @@ priv fn renderScene(mut r: WebGPURenderer, scene: Object3D, camera: Object3D, li
     if r.lighting.manager != 0 { r.lighting.finishRender(scene) }
     cacheRef().edit { c => let _ = c.useContext(around) }
 }
+priv const RENDER_SETS: u64 = 64
 priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, camera: Object3D, projection: Matrix4, view: Matrix4, position: Vector3) {
     let f = move frame
     let reversed = camera.reversedDepth()
@@ -719,21 +746,19 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.info.calls += passes
     r.info.render.calls += passes
     r.info.render.frameCalls += passes
-    r.refreshInputs(scene, view)
+    r.refreshInputs(scene, camera, projection, view)
     tsl.placeContexts(f.lights.order())
     placeShadowNodes(f.lights.order())
+    let casting = shadowCameras(mut r, f)
 
     cacheRef().edit { c =>
+        // Each render of a frame has its own buffers, so the next frame writes only changes. A bake has thousands of renders
+        // in one frame, and they share the buffers: the host sends the passes before a write first.
+        if c.renders == RENDER_SETS { c.renders = 0; c.passes = 0 }
         // A nested render has another environment.
         let _ = c.takeSky(scene)
         if state >> V_SKY & SKY_MODES == 1 { c.setSkySource(scene) }
         c.setLightMaps(f.lights.maps)
-        let inverse = projection
-        let _ = inverse.invert()
-        tsl.cameraProjectionMatrixInverse().setValue(inverse)
-        tsl.cameraWorldMatrix().setValue(camera.matrixWorld().get())
-        tsl.cameraNear().setValue(camera.near())
-        tsl.cameraFar().setValue(camera.far())
         tsl.toneMappingExposure().setValue(r.toneMappingExposure)
         // As in r188, the output of a RenderPipeline belongs to its quad. A scene in a pass behind it has none.
         let output = if scene.isQuadMesh() { r.context } else { OutputState {} }
@@ -773,7 +798,7 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
             if r.into is .Some(t) { copies = c.findCopies(f, start, f.ends[last], state, t, r.level) }
             for i: u64 in 0..last+1 {
                 let end = f.ends[i]
-                if i < last { c.setPassNodes(f.lights.views[f.lights.passes[i].view].clip, Matrix4.new(), position) } else { c.setPassNodes(projection, view, position) }
+                if i < last { c.setPassNodes(casting[i].0, casting[i].1, casting[i].2) } else { c.setPassNodes(projection, view, position) }
                 c.prepare(mut f, from, end, if i < last { f.lights.depthState() } else { state })
                 from = end
             }
@@ -796,6 +821,26 @@ priv fn drawPasses(mut r: WebGPURenderer, move frame: Frame, scene: Object3D, ca
     r.info.render.points += f.rules.points
     r.frame = move f
     sceneHook(mut r, scene, camera, false)
+}
+// The camera of each shadow pass: projection, view and position. The nodes of a caster read them, as in r188.
+priv fn shadowCameras(mut r: WebGPURenderer, f: Frame) -> Vec<(Matrix4, Matrix4, Vector3)> {
+    let all: Vec<(Matrix4, Matrix4, Vector3)> = []
+    let from = 0u64
+    for i: u64 in 0..f.lights.passes.len() {
+        let v = f.lights.views[f.lights.passes[i].view]
+        let nodes = false
+        for k: u64 in from..f.ends[i] { if f.runs[k].look != 0 { nodes = true; break } }
+        from = f.ends[i]
+        if !nodes { all.push((v.clip, Matrix4.new(), Vector3 {})); continue }
+        if cascaded(v) && r.cascadeCamera is .None { r.cascadeCamera = .Some(OrthographicCamera.new()) }
+        let camera = cameraOf(v, r.cascadeCamera ?? v.light)
+        let world = camera.matrixWorld().get()
+        // The clip matrix can have the tile of a cascade in it.
+        let projection = Matrix4.new()
+        projection.multiplyMatrices(v.clip, world)
+        all.push((projection, camera.matrixWorldInverse().get(), placeOf(world)))
+    }
+    all
 }
 // The viewport and the scissor of the canvas or of the render target in pixels, as r188 Renderer.js.
 priv fn WebGPURenderer.place(r: WebGPURenderer, mut target: Target, size: [u32; 2]) {

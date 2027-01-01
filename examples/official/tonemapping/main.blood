@@ -1,0 +1,74 @@
+// r188 examples/webgpu_tonemapping.html
+namespace tonemapping
+pub fn root() {}
+
+// The start values of the GUI.
+const PARAMS_EXPOSURE: f64 = 1.0
+const PARAMS_TONE_MAPPING: u32 = three.NeutralToneMapping
+const PARAMS_BLURRINESS: f64 = 0.3
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, controls: three.OrbitControls, gltf: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    renderer.toneMapping = PARAMS_TONE_MAPPING
+    renderer.toneMappingExposure = PARAMS_EXPOSURE
+
+    let scene = three.Scene.new()
+    scene.backgroundBlurriness = PARAMS_BLURRINESS
+
+    let light = three.DirectionalLight.new(0xfff3ee, 3) // simulate sun
+    light.position.set(1, 0.05, 0.7)
+    scene.add(light)
+
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.01, 10)
+    camera.position.set(-0.02, 0.03, 0.05)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enablePan = false
+    controls.enableDamping = true
+    controls.minDistance = 0.03
+    controls.maxDistance = 0.2
+    controls.target.set(0, 0.03, 0)
+    controls.update()
+
+    let hdrLoader = three.HDRLoader.new()
+        .setPath("textures/equirectangular/")
+
+    let dracoLoader = three.DRACOLoader.new()
+    dracoLoader.setDecoderPaths(three.DRACO_GLTF_CONFIG)
+
+    let gltfLoader = three.GLTFLoader.new()
+        .setDRACOLoader(dracoLoader)
+        .setPath("models/gltf/")
+
+    let texture = hdrLoader.load("venice_sunset_1k.hdr")
+    let gltf = gltfLoader.loadAsync("venice_mask.glb")
+
+    // environment
+
+    texture.mapping = three.EquirectangularReflectionMapping
+
+    scene.background = texture
+    scene.environment = texture
+
+    App { renderer, scene, camera, controls, gltf }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    // model
+    if app.gltf.take() is .Some(gltf) { app.scene.add(gltf.scene) }
+
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}

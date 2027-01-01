@@ -1,0 +1,262 @@
+// r188 examples/webgpu_volume_caustics.html
+namespace volume_caustics
+pub fn root() {}
+
+const LAYER_VOLUMETRIC_LIGHTING: u32 = 10
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, renderPipeline: three.RenderPipeline, request: three.GLTFRequest, spotLight: three.Object3D, causticMap: three.Texture, gltf: Option<three.Object3D> }
+
+priv fn sampleGrain(noiseTexture3D: three.Texture, positionRay: tsl.Node, timeScaled: tsl.Node, scale: f64, timeScale: f64) -> tsl.Node {
+    tsl.texture3D(noiseTexture3D, positionRay.add(timeScaled.mul(timeScale)).mul(scale).mod(1), 0).r.add(0.5)
+}
+
+priv fn createTexture3D() -> three.Texture {
+    let size: u64 = 128
+    let data = Vec.with_capacity<u8>(size * size * size)
+
+    let scale = 10.0
+    let perlin = three.ImprovedNoise.new()
+
+    let repeatFactor = 5.0
+
+    for z: u64 in 0..size {
+        for y: u64 in 0..size {
+            for x: u64 in 0..size {
+                let nx = (x.to_f64() / size.to_f64()) * repeatFactor
+                let ny = (y.to_f64() / size.to_f64()) * repeatFactor
+                let nz = (z.to_f64() / size.to_f64()) * repeatFactor
+
+                let noiseValue = perlin.noise(nx * scale, ny * scale, nz * scale)
+
+                data.push(((128 + 128 * noiseValue).to_i32() & 255).to_u8())
+            }
+        }
+    }
+
+    let texture = three.Data3DTexture.new(data.view_of(), 128, 128, 128)
+    texture.format = three.RedFormat
+    texture.minFilter = three.LinearFilter
+    texture.magFilter = three.LinearFilter
+    texture.wrapS = three.RepeatWrapping
+    texture.wrapT = three.RepeatWrapping
+    texture.unpackAlignment = 1
+    texture.needsUpdate = true
+
+    texture
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(25, width / height, 0.025, 5)
+    camera.position.set(-0.7, 0.2, 0.2)
+
+    let scene = three.Scene.new()
+
+    // Light
+
+    let spotLight = three.SpotLight.new(0xffffff, 1)
+    spotLight.position.set(0.2, 0.3, 0.2)
+    spotLight.castShadow = true
+    spotLight.angle = std.f64.PI / 6
+    spotLight.penumbra = 1
+    spotLight.decay = 2
+    spotLight.distance = 0
+    spotLight.shadow.mapType = three.HalfFloatType // For HDR Caustics
+    spotLight.shadow.mapSize.width = 1024
+    spotLight.shadow.mapSize.height = 1024
+    spotLight.shadow.camera.near = 0.1
+    spotLight.shadow.camera.far = 1
+    spotLight.shadow.intensity = 0.95
+    spotLight.layers.enable(LAYER_VOLUMETRIC_LIGHTING)
+    scene.add(spotLight)
+
+    // Model / Textures
+
+    let dracoLoader = three.DRACOLoader.new()
+    let request = three.GLTFLoader.new().setDRACOLoader(dracoLoader).loadAsync("./models/gltf/duck.glb")
+
+    let causticMap = three.TextureLoader.new().load("./textures/opengameart/Caustic_Free.jpg")
+    causticMap.wrapS = three.RepeatWrapping
+    causticMap.wrapT = three.RepeatWrapping
+    causticMap.colorSpace = three.SRGBColorSpace
+
+    // Ground
+
+    let textureLoader = three.TextureLoader.new()
+    let map = textureLoader.load("textures/hardwood2_diffuse.jpg")
+    map.wrapS = three.RepeatWrapping
+    map.wrapT = three.RepeatWrapping
+    map.repeat.set(10, 10)
+
+    let geometry = three.PlaneGeometry.new(2, 2)
+    let material = three.MeshStandardMaterial.new(.{ color: 0 })
+    let ground = three.Mesh.new(geometry, material)
+    ground.rotation.x = -std.f64.PI / 2
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    // Renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.transmitted = true
+    renderer.setSize(width, height)
+
+    // Post-Processing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    // Layers
+
+    let volumetricLightingIntensity = tsl.uniform(0.7)
+
+    let volumetricLayer = three.Layers.new()
+    volumetricLayer.disableAll()
+    volumetricLayer.enable(LAYER_VOLUMETRIC_LIGHTING)
+
+    // Volumetric Fog Area
+
+    let noiseTexture3D = createTexture3D()
+
+    let smokeAmount = tsl.uniform(3)
+
+    let volumetricMaterial = three.VolumeNodeMaterial.new()
+    volumetricMaterial.steps = 20
+    volumetricMaterial.offsetNode = tsl.bayer16(tsl.screenCoordinate.add(tsl.frameId)) // Add dithering to reduce banding
+    volumetricMaterial.scatteringNode = tsl.Fn({ p =>
+        let positionRay = p[0]
+
+        // Return the amount of fog based on the noise texture
+
+        let timeScaled = tsl.vec3(tsl.time.mul(0.01), 0, tsl.time.mul(0.03))
+
+        let density = sampleGrain(noiseTexture3D, positionRay, timeScaled, 1, 1)
+        density = density.mul(sampleGrain(noiseTexture3D, positionRay, timeScaled, 0.5, 1))
+        density = density.mul(sampleGrain(noiseTexture3D, positionRay, timeScaled, 0.2, 2))
+
+        smokeAmount.mix(1, density)
+    })
+
+    let volumetricMesh = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 1.5), volumetricMaterial)
+    volumetricMesh.receiveShadow = true
+    volumetricMesh.position.y = 0.25
+    volumetricMesh.layers.disableAll()
+    volumetricMesh.layers.enable(LAYER_VOLUMETRIC_LIGHTING)
+    scene.add(volumetricMesh)
+
+    // Scene Pass
+
+    let scenePass = tsl.pass(scene, camera).toInspector()
+    scenePass.name = "Scene"
+
+    let sceneDepth = scenePass.getTextureNode("depth")
+
+    // Material - Apply occlusion depth of volumetric lighting based on the scene depth
+
+    volumetricMaterial.depthNode = sceneDepth.sample(tsl.screenUV)
+
+    // Volumetric Lighting Pass
+
+    let volumetricPass = tsl.pass(scene, camera, .{ depthBuffer: false, samples: 0 }).toInspector("Volumetric Lighting / Raw")
+    volumetricPass.name = "Volumetric Lighting"
+    volumetricPass.setLayers(volumetricLayer)
+    volumetricPass.setResolutionScale(0.5)
+
+    // Compose and Denoise
+
+    let bloomPass = tsl.bloom(volumetricPass, 1, 1, 0)
+
+    let scenePassColor = scenePass.add(bloomPass.mul(volumetricLightingIntensity))
+
+    renderPipeline.outputNode = scenePassColor
+
+    // Controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.z = -0.05
+    controls.target.y = 0.02
+    controls.maxDistance = 1
+
+    App { camera, scene, renderer, controls, renderPipeline, request, spotLight, causticMap, gltf: .None }
+}
+
+priv fn setDuck(duck: three.Object3D, spotLight: three.Object3D, causticMap: three.Texture) {
+    // Material
+
+    let material = three.MeshPhysicalNodeMaterial.new()
+    duck.material = material
+    material.side = three.DoubleSide
+    material.transparent = true
+    material.color = three.Color.new(0xFFD700)
+    material.transmission = 1
+    material.thickness = 0.25
+    material.ior = 1.5
+    material.metalness = 0
+    material.roughness = 0.1
+    duck.castShadow = true
+
+    // TSL Shader
+
+    let causticOcclusion = tsl.uniform(1)
+
+    let causticEffect = tsl.Fn({ _ =>
+        let refractionVector = tsl.refract(tsl.positionViewDirection.negate(), tsl.normalView, tsl.div(1.0, material.ior)).normalize()
+        let viewZ = tsl.normalView.z.pow(causticOcclusion)
+
+        let textureUV = refractionVector.xy.mul(0.6)
+
+        let causticColor = tsl.uniform(material.color)
+        let chromaticAberrationOffset = tsl.normalView.z.pow(-0.9).mul(0.004)
+
+        let causticProjection = tsl.vec3(
+            tsl.texture(causticMap, textureUV.add(tsl.vec2(chromaticAberrationOffset.negate(), 0))).r,
+            tsl.texture(causticMap, textureUV.add(tsl.vec2(0, chromaticAberrationOffset.negate()))).g,
+            tsl.texture(causticMap, textureUV.add(tsl.vec2(chromaticAberrationOffset, chromaticAberrationOffset))).b
+        )
+
+        causticProjection.mul(viewZ.mul(60)).add(viewZ).mul(causticColor)
+    }).call().toVar()
+
+    material.castShadowNode = causticEffect
+
+    material.emissiveNode = tsl.Fn({ _ =>
+        // Custom emissive for illuminating backside of the mesh based on the caustic effect and light direction
+
+        let thicknessPowerNode = tsl.float(3.0)
+
+        let scatteringHalf = tsl.lightViewPosition(spotLight).sub(tsl.positionView).normalize()
+        let scatteringDot = tsl.float(tsl.positionViewDirection.dot(scatteringHalf.negate()).saturate().pow(thicknessPowerNode))
+
+        causticEffect.mul(scatteringDot.add(0.1)).mul(0.02)
+    }).call()
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.request.take() is .Some(loaded) {
+        let gltf = loaded.scene
+        gltf.scale.setScalar(0.5)
+        app.scene.add(gltf)
+        setDuck(gltf.children[0], app.spotLight, app.causticMap)
+        app.gltf = gltf
+    }
+
+    // init() of the page waits for the model before it starts the animation loop, so frameId counts from here.
+    if app.gltf is .None {
+        app.renderer.info.frame = 0
+        return
+    }
+
+    if app.gltf is .Some(gltf) {
+        for mesh in gltf.children { mesh.rotation.y -= 0.01 }
+    }
+
+    app.controls.update()
+
+    app.renderPipeline.render(mut app.renderer)
+}

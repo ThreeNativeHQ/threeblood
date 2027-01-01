@@ -3,7 +3,7 @@
 //   ONLY=rtt,mrt WEB=1 SHOTS=dir node test/official.mjs
 // test/official/<name>.html is the page of three.js r188, unchanged. Both pages run with the same clock, random numbers and window.
 import assert from 'node:assert/strict'
-import { execFile, spawn, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { cpus, tmpdir } from 'node:os'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -13,10 +13,15 @@ import { promisify } from 'node:util'
 import { chromium } from 'playwright'
 
 const HOLD = 20, WIDTH = 1280, HEIGHT = 720, FRAMES = [1, 2, 20], STEP = 16, START = 1000, SEED = 7, LEVELS = 2, SHARE = 0.999
+// r188 waits for a file before its first frame, and Blood draws before it. These pages move by a step for each frame from that
+// file on, so their HOLD frames start again after each file. Then both engines make the same number of steps.
+const LATE = new Set(['camera_logarithmicdepthbuffer', 'caustics'])
 // Why a port has another limit. A name without an entry has the limit above.
 const LIMITS = JSON.parse(readFileSync('test/official/limits.json', 'utf8'))
 // The models and pictures that a page loads. They come from the r188 tag of three.js and stay out of git.
 const FILES = JSON.parse(readFileSync('test/official/files.json', 'utf8')), CACHE = resolve('.tools/official-r188')
+// The frames before the comparison. A page whose camera still moves then has a larger number in limits.json.
+const holdOf = name => name in FILES ? LIMITS[name]?.hold ?? HOLD : 0
 const only = process.env.ONLY?.split(',')
 const names = readdirSync('examples/official').filter(name => !only || only.includes(name))
 for (const name of only ?? []) assert(names.includes(name), `${name} is not in examples/official`)
@@ -27,13 +32,13 @@ const run = promisify(execFile), failures = []
 // Panels of the examples: they change nothing until a person uses them.
 const panel = `const chain = new Proxy(function () {}, { get: (_, key) => key === Symbol.toPrimitive ? () => 0 : key === 'then' ? undefined : chain, apply: () => chain, construct: () => chain, set: () => true })\n`
 const STUBS = {
-  '/examples/jsm/inspector/Inspector.js': `import InspectorBase from '/node/src/renderers/common/InspectorBase.js'\n${panel}export class Inspector extends InspectorBase { createParameters() { return chain } }\n`,
+  '/examples/jsm/inspector/Inspector.js': `import InspectorBase from '/node/src/renderers/common/InspectorBase.js'\n${panel}export class Inspector extends InspectorBase { domElement = document.createElement('div'); createParameters() { return chain } }\n`,
   '/examples/jsm/libs/lil-gui.module.min.js': `${panel}export const GUI = chain\nexport default chain\n`,
   '/examples/jsm/libs/stats.module.js': `${panel}export default class { constructor() { this.dom = document.createElement('div') } begin() {} end() {} update() {} showPanel() {} addPanel() {} }\n`,
 }
 
 // Runs before the scripts of a page. A frame of the page is one animation frame that takes a canvas texture.
-function control([start, step, seed, wanted, files]) {
+function control([start, step, seed, wanted, files, late]) {
   let now = start, queue = [], id = 0, frames = 0, taken = null, last = null, work = null
   performance.now = () => now
   Date.now = () => now
@@ -54,13 +59,17 @@ function control([start, step, seed, wanted, files]) {
   }
   // A page with files draws its first HOLD frames with the clock stopped, and only while no file is on its way.
   let busy = 0
-  const waits = make => function (...args) { busy++; const answer = make.apply(this, args); answer.then(() => busy--, () => busy--); return answer }
+  const hold = files, arrived = () => { busy--; if (files && late) files = hold }
+  const waits = make => function (...args) { busy++; const answer = make.apply(this, args); answer.then(arrived, arrived); return answer }
   if (files) {
     window.fetch = waits(window.fetch)
     window.createImageBitmap = waits(window.createImageBitmap)
+    // Blood reads the pixels of a picture back. This is a part of the load, but a page can also do it in each frame.
+    const map = GPUBuffer.prototype.mapAsync
+    GPUBuffer.prototype.mapAsync = function (...args) { busy++; const answer = map.apply(this, args), done = () => { busy-- }; answer.then(done, done); return answer }
     const { set, get } = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')
     Object.defineProperty(HTMLImageElement.prototype, 'src', { get, set(url) {
-      const done = () => { busy--; this.removeEventListener('load', done); this.removeEventListener('error', done) }
+      const done = () => { arrived(); this.removeEventListener('load', done); this.removeEventListener('error', done) }
       busy++
       this.addEventListener('load', done)
       this.addEventListener('error', done)
@@ -70,7 +79,7 @@ function control([start, step, seed, wanted, files]) {
     const post = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (message, ...rest) {
       if (['decode', 'transcode'].includes(message?.type)) {
-        const done = () => { busy--; this.removeEventListener('message', done) }
+        const done = () => { arrived(); this.removeEventListener('message', done) }
         busy++
         this.addEventListener('message', done)
       }
@@ -112,7 +121,8 @@ function control([start, step, seed, wanted, files]) {
       if (window.problems.length) throw Error(window.problems[0])
       if (new Date().getTime() > end) throw Error(`only ${frames} frames in 60 s: ${document.querySelector('p')?.textContent ?? ''}`)
       if (!queue.length || files && busy) { await new Promise(done => setTimeout(done, 1)); continue }
-      const list = queue
+      const list = queue, held = files > 0
+      if (held) files--
       queue = []
       taken = null
       for (const [, f] of list) f(now)
@@ -121,7 +131,8 @@ function control([start, step, seed, wanted, files]) {
       // The answers of the GPU to this frame, such as an occlusion query, arrive before the next one.
       await work?.onSubmittedWorkDone()
       await new Promise(done => setTimeout(done, 1))
-      if (files) { files--; continue }
+      // A frame before the first picture does not count: a Blood page asks for frames while it loads, an r188 page waits.
+      if (held) { if (!taken && !last) files++; continue }
       // A page without an animation loop (a single render) keeps showing its last picture in the frames after it.
       if (taken) { frames++; now += step }
       else if (last) { frames++; now += step; if (wanted.includes(frames) && !window.shots[frames]) window.shots[frames] = last }
@@ -139,15 +150,15 @@ const server = createServer((request, response) => {
   // Color Grading uses the Inspector extension to generate the LUT used in the picture.
   const grading = path.endsWith('/Inspector.js') && request.headers.referer?.endsWith('/webgpu_color_grading.html')
   if (STUBS[path] && !grading) return send('text/javascript', STUBS[path])
-  const page = path.match(/^\/examples\/webgpu_(\w+)\.html$/)
+  const page = path.match(/^\/examples\/webgpu_([\w-]+)\.html$/)
   const file = page ? resolve(`test/official/${page[1]}.html`) : path === '/node/src/renderers/common/InspectorBase.js' ? join(three, path.slice(5))
     : path.startsWith('/build/') || path.startsWith('/examples/jsm/') || path.startsWith('/node/') ? join(three, path.replace('/node/', '/')) : path.startsWith('/blood/') ? join(root, path.slice(7)) : [join(resolve('test/official/files'), path), join(CACHE, path.replace('/examples/', ''))].find(existsSync) ?? ''
   if (!existsSync(file)) return response.writeHead(404).end()
   let data = readFileSync(file)
   // The ids of r188 objects also use Math.random. Blood makes them only when an app reads them.
   if (path === '/build/three.core.js') data = data.toString().replaceAll('Math.random() * 0xffffffff', '( globalThis.ids = ( globalThis.ids ?? 1 ) * 16807 % 2147483647 )').replace('value: _object3DId ++', 'value: globalThis.objects >= 0 ? globalThis.objects ++ : _object3DId ++')
-  // range() uses Object3D.id. The first object of an app has the row 0 in Blood, and r188 makes some objects of its own before.
-  if (page) data = data.toString().replace('<script type="module">', '<script type="module">import "three/webgpu"; globalThis.objects = 0</script>\n<script type="module">')
+  // range() uses Object3D.id. The first object of an app has the row 0 in Blood, and r188 and its add-ons make some objects of their own before.
+  if (page) data = data.toString().replace('<script type="module">', '<script type="module">globalThis.objects = 0;')
   send(file.endsWith('.wasm') ? 'application/wasm' : file.endsWith('.html') ? 'text/html' : /\.m?js$/.test(file) ? 'text/javascript' : 'application/octet-stream', data)
 }).listen(0, '127.0.0.1')
 await once(server, 'listening')
@@ -175,10 +186,10 @@ async function build(name) {
     return false
   }
 }
-async function pictures(chrome, url, files) {
+async function pictures(chrome, url, hold, late) {
   const page = await chrome.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), errors = []
   page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()) })
-  await page.addInitScript(control, [START, STEP, SEED, FRAMES, files ? HOLD : 0])
+  await page.addInitScript(control, [START, STEP, SEED, FRAMES, hold, late])
   try {
     await page.goto(url)
     const shots = await page.evaluate(count => window.play(count), FRAMES.at(-1))
@@ -230,8 +241,8 @@ try {
   await judge.goto(origin)
   for (const name of names.filter(name => built.has(name))) {
     const { share: limit = SHARE } = LIMITS[name] ?? {}
-    const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, name in FILES)
-    const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html`, name in FILES)
+    const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, holdOf(name), LATE.has(name))
+    const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html`, holdOf(name), LATE.has(name))
     // Some r188 pages call render() when their model is there. On a slow machine that is before the page has its GPU device.
     for (const error of theirs.errors) if (!/before the backend is initialized/.test(error)) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
     for (const error of ours.errors) failures.push(`${name}: Blood: ${error.slice(0, 1500)}`)
@@ -254,12 +265,15 @@ try {
     else if (!process.env.WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
       const host = spawnSync(join(at, 'threeblood-host'), [...(existsSync(join(at, 'assets')) ? [join(at, 'assets')] : [])], { encoding: 'utf8', timeout: 120000,
-        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: String(name in FILES ? HOLD : 0), STRESS_OUT: out } })
+        env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: String(holdOf(name)), STRESS_LATE: LATE.has(name) ? '1' : '0', STRESS_OUT: out } })
       if (host.status !== 0 || /error/i.test(host.stderr)) failures.push(`${name}: native: ${(host.stderr || String(host.signal)).slice(0, 1500)}`)
       else {
         // control() captures the last submitted canvas. The native host writes extra canvases by element id.
         const picture = name === 'multiple_canvas' ? join(at, 'out-41.png')
-          : name === 'reversed_depth_buffer' ? join(at, 'out-3.png') : out
+          : name === 'reversed_depth_buffer' ? join(at, 'out-3.png')
+          : name === 'camera_logarithmicdepthbuffer' ? join(at, 'out-2.png') : out
+        // A window is opaque. The alpha of the picture would darken it in the judge.
+        execFileSync('python3', ['-c', 'import sys\nfrom PIL import Image\nImage.open(sys.argv[1]).convert("RGB").save(sys.argv[1])', picture])
         const url = 'data:image/png;base64,' + readFileSync(picture).toString('base64')
         save(`${name}-${FRAMES.at(-1)}-native`, url)
         const { share, most } = await judge.evaluate(match, [theirs.shots.get(FRAMES.at(-1)), url, LEVELS])

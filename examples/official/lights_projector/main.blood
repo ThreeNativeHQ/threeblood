@@ -1,0 +1,117 @@
+// r188 examples/webgpu_lights_projector.html
+namespace lights_projector
+pub fn root() {}
+
+pub struct App {
+    renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D
+    projectorLight: three.Object3D, lightHelper: three.Object3D, model: three.LoaderRequest<three.BufferGeometry>
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // Renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    renderer.shadowMap.enabled = true
+
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1
+
+    let scene = three.Scene.new()
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 0.1, 100)
+    camera.position.set(7, 4, 1)
+
+    // Controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 10
+    controls.maxPolarAngle = std.f64.PI / 2
+    controls.target.set(0, 1, 0)
+    controls.update()
+
+    // Lights
+
+    let causticEffect = tsl.Fn({ p =>
+        let projectorUV = p[0]
+
+        let waterLayer0 = tsl.mx_worley_noise_float(projectorUV.mul(10).add(tsl.time)).pow(2)
+
+        let caustic = waterLayer0.mul(tsl.color(0x5abcd8)).mul(2)
+
+        caustic
+    })
+
+    let ambient = three.HemisphereLight.new(0xffffff, 0x8d8d8d, 0.15)
+    scene.add(ambient)
+
+    let projectorLight = three.ProjectorLight.new(0xffffff, 100)
+    projectorLight.colorNode = causticEffect
+    projectorLight.position.set(2.5, 5, 2.5)
+    projectorLight.angle = std.f64.PI / 6
+    projectorLight.penumbra = 1
+    projectorLight.decay = 2
+    projectorLight.distance = 0
+
+    projectorLight.castShadow = true
+    projectorLight.shadow.mapSize.width = 1024
+    projectorLight.shadow.mapSize.height = 1024
+    projectorLight.shadow.camera.near = 1
+    projectorLight.shadow.camera.far = 10
+    projectorLight.shadow.focus = 1
+    scene.add(projectorLight)
+
+    let lightHelper = three.SpotLightHelper.new(projectorLight)
+    scene.add(lightHelper)
+
+    //
+
+    let geometry = three.PlaneGeometry.new(200, 200)
+    let material = three.MeshLambertMaterial.new(.{ color: 0xbcbcbc })
+
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.position.set(0, -1, 0)
+    mesh.rotation.x = -std.f64.PI / 2
+    mesh.receiveShadow = true
+    scene.add(mesh)
+
+    // Models
+
+    let model = three.PLYLoader.loadAsync(three.PLYLoader.new(), "models/ply/binary/Lucy100k.ply")
+
+    App { renderer, scene, camera, projectorLight, lightHelper, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(geometry) {
+        geometry.scale(0.0024, 0.0024, 0.0024)
+        geometry.computeVertexNormals()
+
+        let material = three.MeshLambertMaterial.new()
+
+        let mesh = three.Mesh.new(geometry, material)
+        mesh.rotation.y = -std.f64.PI / 2
+        mesh.position.y = 0.8
+        mesh.castShadow = true
+        mesh.receiveShadow = true
+        app.scene.add(mesh)
+    }
+
+    let time = three.time() / 3000
+
+    app.projectorLight.position.x = std.f64.cos(time) * 2.5
+    app.projectorLight.position.z = std.f64.sin(time) * 2.5
+
+    app.lightHelper.update()
+
+    app.renderer.render(app.scene, app.camera)
+}

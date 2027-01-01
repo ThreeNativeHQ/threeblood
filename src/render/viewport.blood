@@ -5,13 +5,14 @@
 // As in r188, the picture is then in the half float target, so an app with such a texture always draws to that target.
 namespace three
 
-// One texture node of the graph. `flags`: 1 makes mipmaps, 2 copies the depth.
+// One texture node of the graph. `flags`: 1 makes mipmaps, 2 copies the depth, 4 is the shared texture.
 // ponytail: one texture for all targets, so a node that draws into two sizes in one frame makes its texture again. r188 has one
 // texture for each target.
 priv struct Screen { place: u32, texture: Texture, flags: u32 = 0, chain: MipChain = MipChain {} }
-@derive(Copy) priv struct ScreenCopy { run: u64, screen: u64 }
+@derive(Copy) priv struct ScreenCopy { run: u64, screen: u64, pipe: u64 }
 priv const SCREEN_MIPS: u32 = 1
 priv const SCREEN_DEPTH: u32 = 2
+priv const SCREEN_SHARED: u32 = 4
 
 fn openScreen(place: u32, texture: Texture, flags: u32) { cacheRef().edit { c => { c.screens.push(Screen { place, texture, flags }); c.keeps = true } } }
 // From now on the picture goes to the half float target, because the app copies it.
@@ -62,6 +63,7 @@ fn GpuCache.findCopies(mut c: GpuCache, f: Frame, from: u64, end: u64, state: u6
     let copies: Vec<ScreenCopy> = []
     if c.screens.len() == 0 { return copies }
     let size = target.pixels(level)
+    let resampled = tsl.edit { g => g.resampled.clone() }
     for i: u64 in from..end {
         if f.runs[i].look == 0 { continue }
         let pipe = c.pipeOf(f, i, state).0.to_u64()
@@ -69,10 +71,13 @@ fn GpuCache.findCopies(mut c: GpuCache, f: Frame, from: u64, end: u64, state: u6
             if t[1] < tsl.APP_TEXTURE || t[1] >= tsl.BUILTIN_TEXTURE_SOURCE { continue }
             for k: u64 in 0..c.screens.len() {
                 let known = c.screens[k].place != t[1]-tsl.APP_TEXTURE
-                for x in copies { if x.screen == k { known = true } }
+                // A shared texture with a sample() in a Fn has a node, and so a copy, for each shader: the front side of a
+                // material with two sides shows the back side.
+                let each = c.screens[k].flags & SCREEN_SHARED != 0 && resampled.contains(t[1])
+                for x in copies { if x.screen == k && (!each || x.pipe == pipe) { known = true } }
                 if known { continue }
                 fitCopy(c.screens[k].texture, target, size, c.screens[k].flags & SCREEN_DEPTH != 0)
-                copies.push(ScreenCopy { run: i, screen: k })
+                copies.push(ScreenCopy { run: i, screen: k, pipe })
             }
         }
     }

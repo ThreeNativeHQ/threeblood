@@ -1,0 +1,165 @@
+// r188 examples/webgpu_tsl_halftone.html
+namespace tsl_halftone
+pub fn root() {}
+
+@derive(Copy) priv struct Uniforms { count: tsl.Node, color: tsl.Node, direction: tsl.Node, start: tsl.Node, end: tsl.Node, mixLow: tsl.Node, mixHigh: tsl.Node, radius: tsl.Node }
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, timer: three.Timer, cyan: Uniforms, halftones: tsl.FnNode, model: three.GLTFRequest }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(25, width / height, 0.1, 100)
+    camera.position.set(6, 3, 10)
+
+    let scene = three.Scene.new()
+
+    let timer = three.Timer.new()
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x000000)
+
+    // lights
+
+    let ambientLight = three.AmbientLight.new("#ffffff", 3)
+    scene.add(ambientLight)
+
+    let directionalLight = three.DirectionalLight.new("#ffffff", 8)
+    directionalLight.position.set(4, 3, 1)
+    scene.add(directionalLight)
+
+    // halftone settings
+
+    let halftoneSettings: Vec<Uniforms> = [
+        // purple shade
+        Uniforms {
+            count: tsl.uniform(140),
+            color: tsl.uniform(tsl.color("#fb00ff")),
+            direction: tsl.uniform(three.Vector3.new(-0.4, -1, 0.5)),
+            start: tsl.uniform(1),
+            end: tsl.uniform(0),
+            mixLow: tsl.uniform(0),
+            mixHigh: tsl.uniform(0.5),
+            radius: tsl.uniform(0.8)
+        },
+        // cyan highlight
+        Uniforms {
+            count: tsl.uniform(180),
+            color: tsl.uniform(tsl.color("#94ffd1")),
+            direction: tsl.uniform(three.Vector3.new(0.5, 0.5, -0.2)),
+            start: tsl.uniform(0.55),
+            end: tsl.uniform(0.2),
+            mixLow: tsl.uniform(0.5),
+            mixHigh: tsl.uniform(1),
+            radius: tsl.uniform(0.8)
+        }
+    ]
+
+    // halftone functions
+
+    let halftone = tsl.Fn({ p =>
+        let count = p[0]
+        let color = p[1]
+        let direction = p[2]
+        let start = p[3]
+        let end = p[4]
+        let radius = p[5]
+        let mixLow = p[6]
+        let mixHigh = p[7]
+
+        // grid pattern
+
+        let gridUv = tsl.screenCoordinate.xy.div(tsl.screenSize.yy).mul(count)
+        gridUv = tsl.rotate(gridUv, tsl.float(std.f64.PI * 0.25)).mod(1)
+
+        // orientation strength
+
+        let orientationStrength = tsl.normalWorld
+            .dot(direction.normalize())
+            .remapClamp(end, start, 0, 1)
+
+        // mask
+
+        let mask = orientationStrength.mul(radius).mul(0.5)
+            .step(gridUv.sub(0.5).length())
+            .mul(tsl.mix(mixLow, mixHigh, orientationStrength))
+
+        tsl.vec4(color, mask)
+    })
+
+    let halftones = tsl.Fn({ p =>
+        let halftonesOutput = p[0]
+
+        for uniforms in halftoneSettings {
+            let halfToneOutput = halftone.call(uniforms.count, uniforms.color, uniforms.direction, uniforms.start, uniforms.end, uniforms.radius, uniforms.mixLow, uniforms.mixHigh)
+            halftonesOutput.rgb.assign(tsl.mix(halftonesOutput.rgb, halfToneOutput.rgb, halfToneOutput.a))
+        }
+
+        halftonesOutput
+    })
+
+    // default material
+
+    let defaultMaterial = three.MeshStandardNodeMaterial.new(.{ color: "#ff622e" })
+    defaultMaterial.outputNode = halftones.call(tsl.output)
+
+    // objects
+
+    let torusKnot = three.Mesh.new(
+        three.TorusKnotGeometry.new(0.6, 0.25, 128, 32),
+        defaultMaterial
+    )
+    torusKnot.position.x = 3
+    scene.add(torusKnot)
+
+    let sphere = three.Mesh.new(
+        three.SphereGeometry.new(1, 64, 64),
+        defaultMaterial
+    )
+    sphere.position.x = -3
+    scene.add(sphere)
+
+    let gltfLoader = three.GLTFLoader.new()
+    let model = gltfLoader.loadAsync("./models/gltf/Michelle.glb")
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 0.1
+    controls.maxDistance = 50
+
+    App { camera, scene, renderer, controls, timer, cyan: halftoneSettings[1], halftones, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let model = gltf.scene
+        model.position.y = -2
+        model.scale.setScalar(2.5)
+
+        let halftones = app.halftones
+        model.traverse({ child =>
+            if child.isMesh { child.material.outputNode = halftones.call(tsl.output) }
+        })
+
+        app.scene.add(model)
+    }
+
+    app.timer.update()
+
+    app.controls.update()
+
+    let time = app.timer.getElapsed()
+    app.cyan.direction.value = three.Vector3.new(std.f64.cos(time), std.f64.sin(time), -0.2)
+
+    app.renderer.render(app.scene, app.camera)
+}

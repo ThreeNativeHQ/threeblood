@@ -237,6 +237,11 @@ struct GpuCache {
     outputs: Vec<Output> = []
     shapes: Map<PipeKey, u32> = Map.new<PipeKey, u32>()
     looks: Vec<Look> = []
+    // By look, for the casters. True after a caster that can change by its nodes.
+    inputs: Vec<LookInputs> = []
+    changeable: bool = false
+    // How many compute calls ran.
+    computed: u64 = 0
     // The looks for the back faces and the front faces of a look with LOOK_TWO_PASS.
     halves: Vec<[u32; 2]> = []
     // The attributes of the geometries, by GeometryGpu.layout minus one.
@@ -1008,13 +1013,15 @@ fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32
 }
 
 // ---------- instances ----------
+// The matrices (0) or the colors (1) of an instanced mesh changed. r188 Attributes.update sends an attribute with DynamicDrawUsage in each render.
+priv fn instancesChanged(part: u64, i: u64) -> bool { get64(part+24+i*16) != 0 || get32(part+200+i*4) == DynamicDrawUsage }
 // The buffers of an instanced mesh or a batch, with the matrices and colors that changed.
 // Uploads only the drawn instances: the rest of the buffer stays old until the count grows past it (word 26 + i holds
 // how many instances the GPU copy has). `all`: the GPU decides the count of an indirect draw.
 fn GpuCache.instances(mut c: GpuCache, part: u64, active: u32, all: bool, compact: bool) -> u64 {
     let buffers = get64(part+16)
-    if compact && buffers & 0xffffffff != 0 && get64(part+24) == 0
-        && (get64(part+32) == 0 || buffers >> 32 != 0 && get64(part+40) == 0) { return buffers }
+    if compact && buffers & 0xffffffff != 0 && !instancesChanged(part, 0)
+        && (get64(part+32) == 0 || buffers >> 32 != 0 && !instancesChanged(part, 1)) { return buffers }
     let count = get64(part+8)
     let drawn = if all { count } else { std.num.min(active.to_u64(), count) }
     let held = [buffers & 0xffffffff, buffers >> 32]
@@ -1032,8 +1039,9 @@ fn GpuCache.instances(mut c: GpuCache, part: u64, active: u32, all: bool, compac
         if fresh {
             held[i] = gpu.createBuffer(gpu.BufferDescriptor { size: (std.num.max(words, 16)*4).to_u32(), usage: gpu.BufferUsage.VERTEX | gpu.BufferUsage.COPY_DST }).id.to_u64()
         }
-        if fresh || get64(part+24+i*16) != 0 || !compact && drawn > get64(part+208+i*8) {
-            if !fresh && get64(part+24+i*16) != 0 {
+        let changed = instancesChanged(part, i)
+        if fresh || changed || !compact && drawn > get64(part+208+i*8) {
+            if !fresh && changed {
                 if c.streamOf.get_cloned(held[0].to_u32()) is .Some(k) {
                     c.copyVersion += 1
                     c.instanceStreams[k.to_u64()].version = c.copyVersion

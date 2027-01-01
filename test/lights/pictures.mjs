@@ -14,7 +14,7 @@ const MORE = { 61: 'nested call', 62: 'vsm blur settings', 63: 'vsm and a large 
   73: 'instances', 74: 'cascade map size', 75: 'opaque or transparent', 76: 'shadow dispose', 77: 'vsm order', 78: 'geometry in a callback',
   79: 'frozen, off and on', 80: 'sun layers', 81: 'layers of a large point', 82: 'compile', 83: 'many render calls', 84: 'far geometry in a callback', 85: 'frozen and a new type', 86: 'frozen and a new distance',
   87: 'shadow callbacks', 88: 'shadow callbacks, cascades', 89: 'shadow callbacks, vsm', 90: 'shadow callbacks, render', 91: 'spot map and shadow', 92: 'filterNode and biasNode', 93: 'PCFShadowFilter in a filterNode', 94: 'cascades, practical', 95: 'cascades, uniform', 96: 'cascades, logarithmic', 97: 'transmitted point', 98: 'transmitted spot', 99: 'transmitted sun', 100: 'low sun, caster behind the view',
-  101: 'shadow list of changed geometry', 102: 'shadow list of a cut-out', 103: 'shadow list of a position node', 104: 'background and no depth write', 105: 'shadow list of a skinned mesh', 106: 'shadow list of a skinned mesh at 100', 107: 'shadow list of a dynamic attribute', 108: 'shadow lists one mesh a frame', 109: 'shadow lists over the triangle limit', 110: 'cascades without a receiver', 111: 'render target without depth', 112: 'receiver moved by a position node', 113: 'background over a kept picture' }
+  101: 'shadow list of changed geometry', 102: 'shadow list of a cut-out', 103: 'shadow list of a position node', 104: 'background and no depth write', 105: 'shadow list of a skinned mesh', 106: 'shadow list of a skinned mesh at 100', 107: 'shadow list of a dynamic attribute', 108: 'shadow lists one mesh a frame', 109: 'shadow lists over the triangle limit', 110: 'cascades without a receiver', 111: 'render target without depth', 112: 'receiver moved by a position node', 113: 'background over a kept picture', 114: 'position node with a uniform that changes', 115: 'position node with modelRadius', 116: 'color node after a color function', 117: 'mask in an array texture that changes' }
 const FREEZES = [67, 68, 71]
 const FRAMES = 9
 
@@ -80,7 +80,7 @@ export async function pictures(page, root) {
     if (worst < limit) failures.push(`${name}: ${shares.map(s => (s * 100).toFixed(2)).join(' ')}`)
     if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     if (kind < 20) { if (draws.some(n => n !== 0)) failures.push(`${name}: draws shadows`) }
-    else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90, 107, 108, 111, 113].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
+    else if (![NESTED, ...FREEZES, 78, 79, 82, 84, 87, 88, 89, 90, 107, 108, 111, 113, 115].includes(kind) && (draws[0] === 0 || draws[1] !== 0 || draws[6] !== 0)) failures.push(`${name}: a frame in which nothing moves draws ${draws[1]} and ${draws[6]} casters`)
     // A cut-out, a position node and a dynamic attribute keep the full list; a changed mesh drops its list; a
     // skinned mesh at 1/100 and its skeleton at 100 picks the same list as at scale 1.
     if (process.env.LOG) console.log(`   indices ${kind} ${JSON.stringify(indices)} passes ${passes.join(' ')}`)
@@ -98,6 +98,7 @@ export async function pictures(page, root) {
     if (kind === 110 && passes[0] !== 4) failures.push(`${name}: the far cascades without a receiver draw ${passes[0]} passes`)
     // The ground moved 30 m away is in the third cascade: its shadow is there.
     if (kind === 112 && shares[0] < 0.999) failures.push(`${name}: the moved receiver lost its shadow (${(shares[0] * 100).toFixed(3)}% equal)`)
+    if ((kind === 114 || kind === 117) && (draws[2] === 0 || draws[3] !== 0)) failures.push(`${name}: the change draws ${draws[2]} casters, and the frame after it ${draws[3]}`)
     if (kind === 105 || kind === 106) lists.set(kind, indices[0].join())
     if (kind === 106 && lists.get(105) !== lists.get(106)) failures.push(`${name}: the skinned mesh at scale 1 draws ${lists.get(105)}, at 100 ${lists.get(106)}`)
     // The callbacks of the shadow maps, with their arguments, in the order of r188. A frame has some without a frozen map.
@@ -419,6 +420,28 @@ async function setup(freezes) {
       node.material.positionNode = p.add(THREE.TSL.vec3(THREE.TSL.sin(p.y.mul(10)).mul(0.35), THREE.TSL.sin(p.x.mul(10)).mul(0.35), THREE.TSL.sin(p.z.mul(10)).mul(0.35)))
       node.material.needsUpdate = true
     }
+    const shift = THREE.TSL.uniform(0)
+    if (kind === 114) {
+      const node = put(ball(0.8), 0xddbb66, 0.25, 1, 0, 1.6, 0)
+      node.material.positionNode = THREE.TSL.positionLocal.add(THREE.TSL.vec3(shift, 0, 0))
+      node.material.needsUpdate = true
+    }
+    if (kind === 115) {
+      const node = put(ball(0.8), 0xddbb66, 0.25, 1, 0, 1.6, 0)
+      node.material.positionNode = THREE.TSL.positionLocal.mul(THREE.TSL.modelRadius.mul(1.5))
+      node.material.needsUpdate = true
+    }
+    // r188 takes only a function here. The color of the light gives the same picture as the node.
+    if (kind === 116) { const l = new THREE.SpotLight(0xff2000, 120, 20, 0.5, 0.3); scene.add(at(l, -3, 6, 3)) }
+    const maskLayers = left => new Uint8Array(32).map((_, i) => (i >> 2) % 2 === 0 && i >= 16 ? left : 255)
+    let layers
+    if (kind === 117) {
+      layers = new THREE.DataArrayTexture(maskLayers(0), 2, 2, 2)
+      layers.needsUpdate = true
+      const node = put(ball(0.8), 0xddbb66, 0.25, 1, 0, 1.6, 0)
+      node.material.maskNode = THREE.TSL.texture(layers, THREE.TSL.uv()).depth(1).x.greaterThan(0.5)
+      node.material.needsUpdate = true
+    }
     if (kind === 104) {
       const bytes = []
       for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) bytes.push(x * 32, y * 32, 200, 255)
@@ -556,6 +579,8 @@ async function setup(freezes) {
           for (let i = 0; i < index.count / 2; i++) index.setX(i, 0)
           index.needsUpdate = true
         }
+        if (kind === 114 && frames === 2) shift.value = 0.7
+        if (kind === 117 && frames === 2) { layers.image.data = maskLayers(255); layers.needsUpdate = true }
         if (kind === 108) light.position.x = 3 + frames * 0.01
         frames++
         return renderer.render(scene, camera)

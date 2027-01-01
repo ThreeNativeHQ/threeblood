@@ -75,6 +75,36 @@ priv fn readHelper(mut t: Trace, probes: three.Object3D, helper: three.Object3D)
     for i: u64 in 0..values.len() { number(mut t, three.TypedArray.get(values, i.to_f64())) }
 }
 
+// A bake has thousands of renders in one frame. They must share buffers: the answer is the number of new GPU objects.
+@export("many_renders")
+pub fn manyRenders() -> u32 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(16.0, 16.0)
+    let scene = three.Scene.new()
+    scene.add(three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), three.MeshBasicMaterial.new()))
+    let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 10.0)
+    renderer.setRenderTarget(.Some(three.RenderTarget.new(16, 16)))
+    let small = three.gpu.BufferDescriptor { size: 16, usage: three.gpu.BufferUsage.UNIFORM }
+    let before = three.gpu.createBuffer(small).id
+    for i: u32 in 0..300 {
+        camera.position.z = 3.0+i.to_f64()*0.01
+        renderer.render(scene, camera)
+    }
+    three.gpu.createBuffer(small).id-before
+}
+
+// r188 bakes any object that the renderer draws, not only a scene.
+@export("bake_group")
+pub fn bakeGroup() -> u32 {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(16.0, 16.0)
+    let group = three.Group.new()
+    group.add(three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), three.MeshBasicMaterial.new()))
+    let grid = three.LightProbeGrid.new(1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
+    grid.bake(mut renderer, group)
+    1
+}
+
 // A helper whose grid grows must replace the rows buffer of its old count. A canary allocated after the helper
 // must survive packing the larger matrix list.
 @export("helper_grow")

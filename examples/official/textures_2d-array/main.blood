@@ -1,0 +1,66 @@
+// r188 examples/webgpu_textures_2d-array.html
+namespace textures_2d_array
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, request: three.LoaderRequest<Vec<u8>> }
+
+const planeWidth: f64 = 50
+const planeHeight: f64 = 50
+
+// r188 unzipSync of fflate, for an archive with one file: the local header, then the DEFLATE data.
+priv fn unzipSync(data: [u8]) -> Vec<u8> {
+    let start = 30 + (data[26].to_u64() | data[27].to_u64() << 8) + (data[28].to_u64() | data[29].to_u64() << 8)
+    try { std.compress.deflate.inflate_raw(data[start..], 256 * 256 * 109)? } catch { _ => Vec.new<u8>() }
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.1, 2000)
+    camera.position.z = 70
+
+    let scene = three.Scene.new()
+
+    // width 256, height 256, depth 109, 8-bit, zip archived raw data
+
+    let request = three.FileLoader.loadAsync(three.FileLoader.new()
+        .setResponseType("arraybuffer"), "textures/3d/head256x256x109.zip")
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    App { camera, scene, renderer, request }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.request.take() is .Some(data) {
+        let array = unzipSync(data.view_of())
+
+        let map = three.DataArrayTexture.new(array.view_of(), 256, 256, 109)
+        map.format = three.RedFormat
+        map.needsUpdate = true
+
+        let coord = tsl.uv()
+        coord = tsl.vec2(coord.x, coord.y.oneMinus()) // flip y
+
+        let oscLayers = tsl.oscTriangle(tsl.time.mul(0.5)) // [ /\/ ] triangle osc animation
+        oscLayers = oscLayers.add(1).mul(0.5) // convert osc range of [ -1, 1 ] to [ 0, 1 ]
+        oscLayers = oscLayers.mul(map.image.depth) // scale osc range to texture depth
+
+        let material = three.MeshBasicNodeMaterial.new()
+        material.colorNode = tsl.texture(map, coord).depth(oscLayers).r.remap(0, 1, -0.1, 1.8) // remap to make it more visible
+
+        let geometry = three.PlaneGeometry.new(planeWidth, planeHeight)
+
+        let mesh = three.Mesh.new(geometry, material)
+
+        app.scene.add(mesh)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

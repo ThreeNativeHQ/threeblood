@@ -695,7 +695,7 @@ for (let count = 1; count <= 12; count++) {
   assert.equal(e.copied_batch(out, 16384), 16)
   const { created, writes } = decode(e, out)
   assert.deepEqual(created, [], 'Each copy made new GPU objects')
-  assert.deepEqual(writes.map(w => w.data.length), [32], 'The copied matrices are the only upload')
+  assert.deepEqual(writes.map(w => w.data.length), [24], 'The copied matrices, two with three rows of four numbers, are the only upload')
   assert(new Float32Array(writes[0].data.buffer).includes(0.75), 'The upload has old matrices')
 }
 

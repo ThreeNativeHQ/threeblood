@@ -1,0 +1,168 @@
+// r188 examples/webgpu_materials_texture_manualmipmap.html
+namespace materials_texture_manualmipmap
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene1: three.Object3D, scene2: three.Object3D, renderer: three.WebGPURenderer
+    geometry: three.BufferGeometry, meshCanvas1: three.Object3D, meshCanvas2: three.Object3D
+    texturePainting1: three.Texture, ready: bool, width: f64, height: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(35, width / height, 1, 5000)
+    camera.position.z = 1500
+
+    let scene1 = three.Scene.new()
+    scene1.name = "Filtering / Linear"
+    scene1.background = three.Color.new(0x000000)
+    scene1.fog = three.Fog.new(0x000000, 1500, 4000)
+
+    let scene2 = three.Scene.new()
+    scene2.name = "Filtering / Nearest"
+    scene2.background = three.Color.new(0x000000)
+    scene2.fog = three.Fog.new(0x000000, 1500, 4000)
+
+    // GROUND
+
+    let canvas = mipmap(128, [255, 0, 0])
+    let textureCanvas1 = three.CanvasTexture.new(canvas.data)
+    textureCanvas1.mipmaps = [
+        canvas,
+        mipmap(64, [0, 255, 0]),
+        mipmap(32, [0, 0, 255]),
+        mipmap(16, [68, 0, 0]),
+        mipmap(8, [0, 68, 0]),
+        mipmap(4, [0, 0, 68]),
+        mipmap(2, [0, 68, 68]),
+        mipmap(1, [68, 0, 68])
+    ]
+    textureCanvas1.colorSpace = three.SRGBColorSpace
+    textureCanvas1.repeat.set(1000, 1000)
+    textureCanvas1.wrapS = three.RepeatWrapping
+    textureCanvas1.wrapT = three.RepeatWrapping
+
+    let textureCanvas2 = textureCanvas1.clone()
+    textureCanvas2.magFilter = three.NearestFilter
+    textureCanvas2.minFilter = three.NearestMipmapNearestFilter
+
+    let materialCanvas1 = three.MeshBasicMaterial.new(.{ map: textureCanvas1 })
+    let materialCanvas2 = three.MeshBasicMaterial.new(.{ color: 0xffccaa, map: textureCanvas2 })
+
+    let geometry = three.PlaneGeometry.new(100, 100)
+
+    let meshCanvas1 = three.Mesh.new(geometry, materialCanvas1)
+    meshCanvas1.rotation.x = -std.f64.PI / 2
+    meshCanvas1.scale.set(1000, 1000, 1000)
+
+    let meshCanvas2 = three.Mesh.new(geometry, materialCanvas2)
+    meshCanvas2.rotation.x = -std.f64.PI / 2
+    meshCanvas2.scale.set(1000, 1000, 1000)
+
+    scene1.add(meshCanvas1)
+    scene2.add(meshCanvas2)
+
+    // PAINTING
+
+    let texturePainting1 = three.TextureLoader.new().load("textures/758px-Canestra_di_frutta_(Caravaggio).jpg")
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.autoClear = false
+
+    App { camera, scene1, scene2, renderer, geometry, meshCanvas1, meshCanvas2, texturePainting1, ready: false, width, height }
+}
+
+// The pixels that the two fillRect() calls of the page draw in a canvas. A pixel that they cover in part blends.
+fn mipmap(size: u32, color: [u8; 3]) -> three.Mipmap {
+    let bytes: Vec<u8> = []
+    for y: u32 in 0..size {
+        for x: u32 in 0..size {
+            let filled = (x * 2 < size) == (y * 2 < size)
+            for c in color { bytes.push(if filled { c } else { 68 }) }
+            bytes.push(255)
+        }
+    }
+    three.Mipmap { data: three.Image.new(bytes.view_of(), size, size), width: size, height: size }
+}
+
+fn addPainting(app: App, zscene: three.Object3D, zmesh: three.Object3D) {
+    let image = app.texturePainting1.image
+    let imageWidth = image.width.to_f64()
+    let imageHeight = image.height.to_f64()
+
+    zmesh.scale.x = imageWidth / 100
+    zmesh.scale.y = imageHeight / 100
+
+    zscene.add(zmesh)
+
+    let meshFrame = three.Mesh.new(app.geometry, three.MeshBasicMaterial.new(.{ color: 0x000000 }))
+    meshFrame.position.z = -10.0
+    meshFrame.scale.x = 1.1 * imageWidth / 100
+    meshFrame.scale.y = 1.1 * imageHeight / 100
+    zscene.add(meshFrame)
+
+    let meshShadow = three.Mesh.new(app.geometry, three.MeshBasicMaterial.new(.{ color: 0x000000, opacity: 0.75, transparent: true }))
+    meshShadow.position.y = -1.1 * imageHeight / 2
+    meshShadow.position.z = -1.1 * imageHeight / 2
+    meshShadow.rotation.x = -std.f64.PI / 2
+    meshShadow.scale.x = 1.1 * imageWidth / 100
+    meshShadow.scale.y = 1.1 * imageHeight / 100
+    zscene.add(meshShadow)
+
+    let floorHeight = -1.117 * imageHeight / 2
+    app.meshCanvas1.position.y = floorHeight
+    app.meshCanvas2.position.y = floorHeight
+}
+
+// The page has no resize listener.
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.width = width
+    app.height = height
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if !app.ready {
+        if app.texturePainting1.version == 0 { return }
+        app.ready = true
+
+        let texturePainting1 = app.texturePainting1
+        let texturePainting2 = texturePainting1.clone()
+
+        texturePainting1.colorSpace = three.SRGBColorSpace
+        texturePainting2.colorSpace = three.SRGBColorSpace
+        texturePainting1.minFilter = three.LinearFilter
+        texturePainting1.magFilter = three.LinearFilter
+        texturePainting2.minFilter = three.NearestFilter
+        texturePainting2.magFilter = three.NearestFilter
+
+        let materialPainting1 = three.MeshBasicMaterial.new(.{ color: 0xffffff, map: texturePainting1 })
+        let materialPainting2 = three.MeshBasicMaterial.new(.{ color: 0xffccaa, map: texturePainting2 })
+
+        let geometryPainting = three.PlaneGeometry.new(100, 100)
+
+        let mesh1 = three.Mesh.new(geometryPainting, materialPainting1)
+        let mesh2 = three.Mesh.new(geometryPainting, materialPainting2)
+
+        addPainting(app, app.scene1, mesh1)
+        addPainting(app, app.scene2, mesh2)
+    }
+
+    let mouseX = 0.0
+    let mouseY = 0.0
+
+    app.camera.position.x += (mouseX - app.camera.position.x) * 0.05
+    app.camera.position.y += (-(mouseY - 200) - app.camera.position.y) * 0.05
+
+    app.camera.lookAt(app.scene1.position)
+
+    app.renderer.clear()
+    app.renderer.setScissorTest(true)
+
+    app.renderer.setScissor(0, 0, app.width / 2 - 2, app.height)
+    app.renderer.render(app.scene1, app.camera)
+
+    app.renderer.setScissor(app.width / 2, 0, app.width / 2 - 2, app.height)
+    app.renderer.render(app.scene2, app.camera)
+
+    app.renderer.setScissorTest(false)
+}

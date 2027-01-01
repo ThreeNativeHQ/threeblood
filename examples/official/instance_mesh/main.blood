@@ -1,0 +1,88 @@
+// r188 examples/webgpu_instance_mesh.html
+namespace instance_mesh
+pub fn root() {}
+
+const amount: u32 = 10
+const count: u32 = 1000 // amount ^ 3
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer
+    mesh: Option<three.Object3D>, dummy: three.Object3D, material: three.Material, model: three.LoaderRequest<three.BufferGeometry>
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let dummy = three.Object3D.new()
+
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.set(amount.to_f64() * 0.9, amount.to_f64() * 0.9, amount.to_f64() * 0.9)
+    camera.lookAt(0, 0, 0)
+
+    let scene = three.Scene.new()
+
+    let material = three.MeshBasicNodeMaterial.new()
+
+    // random colors between instances from 0x000000 to 0xFFFFFF
+    let randomColors = tsl.range(three.Color.new(0x000000), three.Color.new(0xFFFFFF))
+
+    material.colorNode = tsl.mix(tsl.normalWorld, randomColors, tsl.oscSine(tsl.time.mul(0.1)))
+
+    let loader = three.BufferGeometryLoader.new()
+    let model = three.BufferGeometryLoader.loadAsync(loader, "models/json/suzanne_buffergeometry.json")
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    App { camera, scene, renderer, mesh: null, dummy, material, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(geometry) {
+        geometry.computeVertexNormals()
+        geometry.scale(0.5, 0.5, 0.5)
+
+        let mesh = three.InstancedMesh.new(geometry, app.material, count)
+        mesh.instanceMatrix.setUsage(three.DynamicDrawUsage)
+
+        app.scene.add(mesh)
+        app.mesh = mesh
+    }
+
+    if app.mesh is .Some(mesh) {
+        let time = three.time() * 0.001
+
+        mesh.rotation.x = std.f64.sin(time / 4)
+        mesh.rotation.y = std.f64.sin(time / 2)
+
+        let i: u32 = 0
+        let offset = (amount.to_f64() - 1) / 2
+
+        for xi in 0..amount {
+            for yi in 0..amount {
+                for zi in 0..amount {
+                    let x = xi.to_f64()
+                    let y = yi.to_f64()
+                    let z = zi.to_f64()
+                    app.dummy.position.set(offset - x, offset - y, offset - z)
+                    app.dummy.rotation.y = std.f64.sin(x / 4 + time) + std.f64.sin(y / 4 + time) + std.f64.sin(z / 4 + time)
+                    app.dummy.rotation.z = app.dummy.rotation.y * 2
+
+                    app.dummy.updateMatrix()
+
+                    mesh.setMatrixAt(i, app.dummy.matrix)
+                    i += 1
+                }
+            }
+        }
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

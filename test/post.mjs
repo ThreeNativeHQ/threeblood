@@ -11,7 +11,7 @@ const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with expo
   'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
   'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
   'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
-  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth', 'lighting of a pass', 'passTexture', 'highPrecision far away', 'renderOutput() in the MRT of a pass']
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth', 'lighting of a pass', 'passTexture', 'highPrecision far away', 'renderOutput() in the MRT of a pass', '8 bits for a texture of a pass']
 const FRAMES = 4
 const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
@@ -262,6 +262,7 @@ async function compare([kind, FRAMES]) {
     if (kind === 12) { pass.setMRT(T.mrt({ output: T.output, normal: T.normalView })); output = T.select(T.screenUV.x.greaterThan(0.5), T.vec4(pass.getTextureNode('normal').xyz.mul(0.5).add(0.5), 1), color) }
     if ([13, 25, 26, 30, 61].includes(kind)) output = gray(pass.getLinearDepthNode().mul(3))
     if (kind === 14) output = gray(pass.getViewZNode().mul(-0.1))
+    if (kind === 67) { pass.setMRT(T.mrt({ output: T.output, mask: T.normalView.x.mul(0.5).add(0.5).mul(0.04) })); pass.getTexture('mask').type = THREE.UnsignedByteType; output = T.vec4(T.vec3(pass.getTextureNode('mask').x.mul(25)), 1) }
     if (kind === 66) { pass.setMRT(T.mrt({ output: T.output.renderOutput() })); output = T.renderOutput(color) }
     if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
     if (kind === 16) output = gray(pass.mul(3))

@@ -118,6 +118,7 @@ pub fn Node.sample<U: IntoNode>(node: Node, uvNode: U) -> Node {
         let row = g.rows[node.id.to_u64()]
         if row.op == Op.Param { return g.push(Row { op: .Texture, flags: PARAM_SOURCE, b: at.id, next: node.id }) }
         if row.op != Op.Texture { return g.fail("TSL: sample(): the node is not a texture") }
+        if g.block != 0 && g.screens != 0 && !g.resampled.contains(row.a) { g.resampled.push(row.a) }
         g.push(Row { op: .Texture, a: row.a, b: at.id, c: row.c, d: row.d })
     }
 }
@@ -129,6 +130,24 @@ pub fn Node.level<L: IntoNode>(node: Node, levelNode: L) -> Node {
 pub fn Node.bias<B: IntoNode>(node: Node, biasNode: B) -> Node {
     let bias = biasNode.node()
     edit { g => { let row = g.rows[node.id.to_u64()]; g.push(Row { op: .Texture, a: row.a, b: row.b, d: bias.id }) } }
+}
+// r188 TextureNode.grad: the gradients along x and y select the mip level.
+pub fn Node.grad<X: IntoNode, Y: IntoNode>(node: Node, gradNodeX: X, gradNodeY: Y) -> Node {
+    let (x, y) = (gradNodeX.node().id, gradNodeY.node().id)
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op != Op.Texture { return g.fail("TSL: grad(): the node is not a texture") }
+        g.push(Row { op: .Texture, flags: GRAD, a: row.a, b: row.b, c: x, d: y })
+    }
+}
+// r188 TextureNode.depth: the layer of an array texture.
+pub fn Node.depth<D: IntoNode>(node: Node, depthNode: D) -> Node {
+    let layer = depthNode.node().id
+    edit { g =>
+        let row = g.rows[node.id.to_u64()]
+        if row.op != Op.Texture { return g.fail("TSL: depth(): the node is not a texture") }
+        g.push(Row { op: .Compare, flags: LAYER, a: row.a, b: row.b, c: layer })
+    }
 }
 // r188 TextureNode.offset: a texel offset for the coordinates. d holds it while OFFSET is set.
 pub fn Node.offset<O: IntoNode>(node: Node, offsetNode: O) -> Node {
@@ -166,7 +185,12 @@ pub fn Node.setUvNode<U: IntoNode>(node: Node, uvNode: U) { let at = uvNode.node
 pub fn Node.flipX(node: Node) -> Node { vec2(float(1f64).sub(node.x()), node.y()) }
 pub fn Node.flipY(node: Node) -> Node { vec2(node.x(), float(1f64).sub(node.y())) }
 // The coordinates of a texture node.
-pub fn uvOf(node: Node) -> Node { edit { g => Node { id: g.rows[node.id.to_u64()].b } } }
+pub fn uvOf(node: Node) -> Node {
+    let own: Node = edit { g => { for s in g.sampleUVs { if s.0 == node { return s.1 } }; NONE } }
+    if own != NONE { return own }
+    if heldBy(node) is .Some(_) { return uv() }
+    edit { g => Node { id: g.rows[node.id.to_u64()].b } }
+}
 
 pub fn pass(scene: three.Object3D, camera: three.Object3D, options: three.PassOptions = three.PassOptions {}) -> three.PassNode { three.PassNode.new("color", scene, camera, options) }
 // `color` is a node or a three.Color, and `alpha` makes the outlines transparent.
@@ -181,7 +205,7 @@ pub fn rtt<N: IntoNode>(node: N, width: Option<u32> = .None, height: Option<u32>
 }
 pub fn convertToTexture<N: IntoNode>(node: N, width: Option<u32> = .None, height: Option<u32> = .None, options: three.RTTOptions = three.RTTOptions {}) -> Node {
     let n = node.node()
-    if isTextureNode(n) { n } else { rtt(n, width, height, options).hidden() }
+    if isTextureNode(n) || heldBy(n) is .Some(_) { n } else { rtt(n, width, height, options).hidden() }
 }
 impl IntoNode for three.PassNode {
     fn node(v: three.PassNode) -> Node { v.outputNode() }
@@ -246,7 +270,7 @@ pub fn viewportBackSide() -> Node {
 pub fn viewportSharedTexture(uvNode: Node = NONE, levelNode: Node = NONE) -> Node {
     let t = viewportShare().edit { s => s.color } ?? three.FramebufferTexture.new()
     viewportShare().edit { s => s.color = .Some(t) }
-    viewportNode(t, uvNode, levelNode, 0)
+    viewportNode(t, uvNode, levelNode, 4)
 }
 pub fn viewportDepthTexture(uvNode: Node = NONE, levelNode: Node = NONE) -> Node {
     let t = viewportShare().edit { s => s.depth } ?? three.DepthTexture.new(1, 1)

@@ -365,27 +365,39 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
       }
     }
     window.queued = () => queue.length
-    window.stepFrames = async count => {
-      const spin = () => new Promise(done => setTimeout(done, 0))
-      for (let n = 0; n < count; n++) {
-        if (window.errors.length) throw Error(window.errors[0])
-        let wait = 0
-        while (!queue.length) {
-          if (++wait > 30000) throw Error('the app did not ask for the next frame')
-          await spin()
-        }
-        const list = queue
-        queue = []
-        taken = null
-        for (const [, f] of list) f(now)
-        wait = 0
-        while (!queue.length) {
-          if (window.errors.length) throw Error(window.errors[0])
-          if (++wait > 30000) throw Error('the app did not finish the frame')
-          await spin()
-        }
-        await work?.onSubmittedWorkDone()
+    // The game starts when its model and the pictures of the model are there. The clock stands still until then, so that a
+    // moment does not depend on the time of the load.
+    let busy = 0, settled = false
+    const waits = make => function (...args) { busy++; const answer = make.apply(this, args), done = () => { busy-- }; answer.then(done, done); return answer }
+    window.fetch = waits(window.fetch)
+    window.createImageBitmap = waits(window.createImageBitmap)
+    GPUBuffer.prototype.mapAsync = waits(GPUBuffer.prototype.mapAsync)
+    const spin = () => new Promise(done => setTimeout(done, 0))
+    const play = async () => {
+      if (window.errors.length) throw Error(window.errors[0])
+      let wait = 0
+      while (!queue.length) {
+        if (++wait > 30000) throw Error('the app did not ask for the next frame')
         await spin()
+      }
+      const list = queue
+      queue = []
+      taken = null
+      for (const [, f] of list) f(now)
+      wait = 0
+      while (!queue.length) {
+        if (window.errors.length) throw Error(window.errors[0])
+        if (++wait > 30000) throw Error('the app did not finish the frame')
+        await spin()
+      }
+      await work?.onSubmittedWorkDone()
+      await spin()
+    }
+    window.stepFrames = async count => {
+      if (!settled) for (let quiet = 0; quiet < 5;) { await play(); quiet = busy ? 0 : quiet + 1 }
+      settled = true
+      for (let n = 0; n < count; n++) {
+        await play()
         frames++
         now += step
       }
@@ -698,7 +710,7 @@ pub fn script(input: [f64], mut out: [f64]) -> u32 {
       const capture = (frames, label) => {
         const out = join(work, `native-${label}.png`)
         const run = spawnSync(hostPath, [assets], {
-          env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '1.0', STRESS_STEP: String(STEP), STRESS_FRAMES: String(frames), STRESS_OUT: out },
+          env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: '1.0', STRESS_STEP: String(STEP), STRESS_FRAMES: String(frames), STRESS_HOLD: '20', STRESS_LATE: '1', STRESS_OUT: out },
           encoding: 'utf8', timeout: 120000,
         })
         assert.equal(run.status, 0, `native capture ${label} failed: ${run.stderr}`)

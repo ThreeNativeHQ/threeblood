@@ -1,0 +1,177 @@
+// r188 examples/webgpu_tsl_occlusion_dither.html
+namespace tsl_occlusion_dither
+pub fn root() {}
+
+const walkRadius: f64 = 3.8
+const walkSpeed: f64 = 0.35
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, timer: three.Timer
+    request: three.GLTFRequest, model: Option<three.Object3D>, mixer: Option<three.AnimationMixer>, gradientMap: three.Texture, target: tsl.Node, walkAngle: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let timer = three.Timer.new()
+
+    // uniforms
+
+    let target = tsl.uniform(three.Vector3.new(walkRadius, 1, 0))
+    let radius = tsl.uniform(1.6)
+    let stopDistance = tsl.uniform(0.5)
+    let ditherScale = tsl.uniform(1)
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 0.1, 100)
+    camera.position.set(4, 7, 14)
+
+    let scene = three.Scene.new()
+    scene.fog = three.Fog.new(0xc4d0dd, 20, 50)
+    scene.background = three.Color.new(0xc4d0dd)
+
+    // lights
+
+    let sun = three.DirectionalLight.new("#ffffff", 3)
+    sun.position.set(-8, 10, 6)
+    sun.castShadow = true
+    sun.shadow.mapSize.set(2048, 2048)
+    sun.shadow.camera.left = -8
+    sun.shadow.camera.right = 8
+    sun.shadow.camera.top = 8
+    sun.shadow.camera.bottom = -8
+    sun.shadow.camera.near = 6
+    sun.shadow.camera.far = 25
+    sun.shadow.intensity = 0.8
+    sun.shadow.radius = 2.5
+    sun.shadow.normalBias = 0.03
+    scene.add(sun)
+
+    scene.add(three.HemisphereLight.new("#b4c9e4", "#ffffff", 1.5))
+
+    // occlusion cone from the camera to the target
+
+    let occlusionCut = tsl.Fn({ _ =>
+        let toTarget = target.sub(tsl.cameraPosition)
+        let t = tsl.positionWorld.sub(tsl.cameraPosition).dot(toTarget).div(toTarget.dot(toTarget)).toConst()
+        let progress = tsl.clamp(t).toConst()
+        let closest = tsl.cameraPosition.add(toTarget.mul(progress))
+        let coneRadius = radius.mul(progress.mul(0.75).add(0.25))
+        let inside = tsl.smoothstep(coneRadius.mul(0.5), coneRadius, tsl.positionWorld.distance(closest)).oneMinus()
+        let inFront = t.lessThan(stopDistance.div(toTarget.length()).oneMinus())
+
+        inFront.select(inside, 0)
+    }).call()
+
+    // dither
+
+    let threshold = tsl.bayer16(tsl.screenCoordinate.div(ditherScale)).r.mul(255.0f64 / 256.0) // remap to [0, 1) so a full cut removes every fragment
+
+    // materials
+
+    let gradientMap = three.TextureLoader.new().load("textures/gradientMaps/threeTone.jpg")
+    gradientMap.minFilter = three.NearestFilter
+    gradientMap.magFilter = three.NearestFilter
+    gradientMap.generateMipmaps = false
+
+    let maskNode = threshold.greaterThanEqual(occlusionCut)
+    let maskShadowNode = tsl.bool(true) // keep full shadows
+
+    let wallMaterials: Vec<three.Material> = []
+    for color: u32 in [0x9fb2c6u32, 0x8aa0b8u32, 0xb3c2d2u32] {
+        wallMaterials.push(three.MeshToonNodeMaterial.new(.{ gradientMap, maskNode, maskShadowNode, color: color }))
+    }
+    let pillarMaterial = three.MeshToonNodeMaterial.new(.{ gradientMap, maskNode, maskShadowNode, color: 0x5f7690 })
+
+    // walls
+
+    let heights: [f64] = [3.2, 4.4, 3.6, 5.0, 3.0, 4.2, 3.4, 4.8, 3.8, 3.1, 4.6, 3.5]
+
+    for i: u64 in 0..heights.len() {
+        let angle = (i.to_f64() / heights.len().to_f64()) * std.f64.PI * 2
+        addWall(scene, std.f64.cos(angle) * 6.5, std.f64.sin(angle) * 6.5, 2.6, heights[i], 0.6, std.f64.PI / 2 - angle, wallMaterials[i % wallMaterials.len()])
+    }
+
+    for i: u64 in 0..5 {
+        let angle = (i.to_f64() / 5) * std.f64.PI * 2 + 0.3
+        addWall(scene, std.f64.cos(angle) * 1.6, std.f64.sin(angle) * 1.6, 0.8, 4, 0.8, -angle, pillarMaterial)
+    }
+
+    // ground
+
+    let ground = three.Mesh.new(three.CircleGeometry.new(50, 64), three.MeshToonNodeMaterial.new(.{ color: "#c4d0dd", gradientMap }))
+    ground.rotation.x = -std.f64.PI / 2
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    // character
+
+    let request = three.GLTFLoader.new().loadAsync("models/gltf/Xbot.glb")
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.shadowMap.enabled = true
+    renderer.setSize(width, height)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 1, 0)
+    controls.enableDamping = true
+    controls.minDistance = 6
+    controls.maxDistance = 25
+    controls.maxPolarAngle = std.f64.PI * 0.45
+
+    App { camera, scene, renderer, controls, timer, request, model: .None, mixer: .None, gradientMap, target, walkAngle: 0 }
+}
+
+priv fn addWall(scene: three.Object3D, x: f64, z: f64, width: f64, height: f64, depth: f64, rotation: f64, material: three.Material) {
+    let wall = three.Mesh.new(three.RoundedBoxGeometry.new(width, height, depth, 3, 0.12), material)
+    wall.position.set(x, height / 2, z)
+    wall.rotation.y = rotation
+    wall.castShadow = true
+    wall.receiveShadow = true
+    scene.add(wall)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.request.take() is .Some(gltf) {
+        let model = gltf.scene
+        let gradientMap = app.gradientMap
+        model.traverse({ child =>
+            if child.isMesh {
+                child.castShadow = true
+                let color: u32 = if child.name == "Beta_Joints" { 0x2a2d33 } else { 0xff5a1f }
+                child.material = three.MeshToonNodeMaterial.new(.{ color: color, gradientMap })
+            }
+        })
+        app.scene.add(model)
+        app.model = model
+
+        let mixer = three.AnimationMixer.new(model)
+        if three.AnimationClip.findByName(gltf.animations, "walk") is .Some(clip) { mixer.clipAction(clip).play() }
+        app.mixer = mixer
+    }
+
+    app.timer.update()
+    let delta = app.timer.getDelta()
+
+    if app.model is .Some(model) {
+        app.walkAngle += delta * walkSpeed
+        model.position.set(std.f64.cos(app.walkAngle) * walkRadius, 0, std.f64.sin(app.walkAngle) * walkRadius)
+        model.rotation.y = -app.walkAngle
+        if app.mixer is .Some(mixer) { mixer.update(delta) }
+
+        app.target.value = three.Vector3.new(model.position.x, model.position.y + 1, model.position.z)
+    }
+
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}

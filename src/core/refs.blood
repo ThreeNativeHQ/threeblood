@@ -12,6 +12,20 @@ namespace three
 @inline(always) priv fn mark(o: Object3D, bits: u32) { if bits != 0 { put32(flagsOf(o), get32(flagsOf(o)) | bits) } }
 
 @derive(Copy, Eq) pub struct Vector3Ref { priv at: u64, priv node: Object3D, priv bits: u32 }
+// The value while the object lives.
+fn Vector3Ref.known(v: Vector3Ref) -> Option<Vector3> { if isLive(v.node) { .Some(v.get()) } else { .None } }
+// r188 gives the camera of a render the depth range of WebGPU. Here the renderer converts the matrix, so this does too.
+fn Matrix4Ref.known(m: Matrix4Ref) -> Option<Matrix4> {
+    if !isLive(m.node) { return .None }
+    let value = m.get()
+    let camera = m.node
+    if !hasState(camera, CAMERA) || depthMapped(camera) { return .Some(value) }
+    if m != camera.projectionMatrix() && m != camera.projectionMatrixInverse() { return .Some(value) }
+    let clip = camera.projectionMatrix().get()
+    for col: u64 in 0..4 { clip.elements[col*4+2] = (clip.elements[col*4+2]+clip.elements[col*4+3])*0.5 }
+    if m == camera.projectionMatrixInverse() { let _ = clip.invert() }
+    .Some(clip)
+}
 @inline(always) @overflow(wrap) priv fn Vector3Ref.write(v: Vector3Ref, offset: u64, value: f64) {
     check(v.node)
     std.web.store<f64>(v.at+offset, value)

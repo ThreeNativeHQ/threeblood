@@ -182,7 +182,7 @@ priv struct ModelLoad {
     part: str = ""
 }
 priv struct ModelParts { decoded: Decoded = Decoded {}, files: Map<str, Vec<u8>> = Map.new(), left: u64 = 0, failed: bool = false }
-priv struct ModelAnswer { request: u64 = 0, gltf: Option<GLTF> = .None, error: str = "" }
+priv struct ModelAnswer { request: u64 = 0, gltf: Option<GLTF> = .None, error: str = "", pictures: Vec<u32> = [] }
 
 priv struct GLTFStore {
     parsers: Vec<std.web.Ref<ParserState>> = []
@@ -627,6 +627,10 @@ pub fn GLTFRequest.take(request: GLTFRequest) -> Option<GLTF> {
     gltfStore().edit { s =>
         for i: u64 in 0..s.answers.len() {
             if s.answers[i].request == request.id && s.answers[i].gltf is .Some(_) {
+                // The Promise of r188 waits for the pictures of the model.
+                let wanted = s.answers[i].pictures.clone()
+                let waits = pendingTable().edit { t => [q.ticket for q in t if wanted.contains(q.ticket)] }
+                if waits.len() != 0 { return .None }
                 let answer = s.answers.try_remove(i) ?? return .None
                 return answer.gltf
             }
@@ -641,7 +645,7 @@ pub fn GLTFRequest.error(request: GLTFRequest) -> str {
         ""
     }
 }
-// The buffers and KTX2 pictures of a model that are files of their own. Other pictures come after the model, as in r188.
+// The buffers and KTX2 pictures of a model that are files of their own. Other pictures come after the model.
 priv fn outsideFiles(doc: GLB) -> Vec<str> {
     let out: Vec<str> = []
     for buffer in doc.buffers { if buffer.uri is .Some(uri) { if !uri.starts_with("data:") && !out.contains(uri) { out.push(uri.clone()) } } }
@@ -683,9 +687,11 @@ priv fn partArrived(req: LoadRequest, bytes: [u8]) {
     if ready { finishModel(load, parts.edit { p => p.decoded.clone() }, parts.edit { p => p.files.clone() }) }
 }
 priv fn finishModel(load: ModelLoad, decoded: Decoded, files: Map<str, Vec<u8>>) {
+    let before = pendingTable().edit { t => [q.ticket for q in t] }
     let made = try parseDocument(load.loader.clone(), decoded, load.resourcePath, files)
     if made is .Ok(gltf) {
-        if load.request != 0 { gltfStore().edit { s => s.answers.push(ModelAnswer { request: load.request, gltf: .Some(gltf.clone()) }) } }
+        let pictures = pendingTable().edit { t => [q.ticket for q in t if !before.contains(q.ticket)] }
+        if load.request != 0 { gltfStore().edit { s => s.answers.push(ModelAnswer { request: load.request, gltf: .Some(gltf.clone()), pictures: pictures.clone() }) } }
         else if load.onLoad is .Some(done) { done(gltf) }
         load.manager.itemEnd(load.url)
     } else if made is .Err(error) { modelFailed(load, assetErrorText(error)) }

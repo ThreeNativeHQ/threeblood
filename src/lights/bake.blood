@@ -284,48 +284,51 @@ priv fn probeForward(face: u32) -> Vector3 {
 priv fn probeUp(face: u32) -> Vector3 {
     if face == 2 { Vector3 { z: -1.0 } } else if face == 3 { Vector3 { z: 1.0 } } else { Vector3 { y: 1.0 } }
 }
-priv fn projectFaces(texture: Texture, size: u32) -> Object3D {
+// As in r188: a batch of probes shares one target for its faces, one row of six for each probe. Each pixel of the
+// projection adds up one block of one face, so the GPU works on the blocks at the same time.
+priv const PROBE_BATCH: u32 = 8
+priv fn faceBlocks(size: u32) -> u32 { if size%4 == 0 { 4 } else { 1 } }
+priv fn projectFaces(texture: Texture, size: u32, first: tsl.Node) -> Object3D {
     let faces = tsl.texture(texture)
     let step = 2.0/size.to_f64()
+    let blocks = faceBlocks(size)
+    let rows = size/blocks
     probeQuad(tsl.Fn({ _ =>
-        let index = tsl.int(tsl.screenCoordinate().x()).toVar()
-        let sum = tsl.vec3(0f64).toVar()
+        let column = tsl.int(tsl.screenCoordinate().x()).toVar()
+        let index = column.div(tsl.int(6*blocks)).toVar()
+        let face = column.div(tsl.int(blocks)).mod(tsl.int(6u32)).toVar()
+        let top = column.mod(tsl.int(blocks)).mul(tsl.int(rows)).toVar()
+        let slot = tsl.int(tsl.screenCoordinate().y()).sub(tsl.int(first)).toVar()
         let forwards: Vec<tsl.Node> = []
         let ups: Vec<tsl.Node> = []
         for i: u32 in 0..6 { forwards.push(tsl.vec3(probeForward(i))); ups.push(tsl.vec3(probeUp(i))) }
-        let forward = tsl.array(forwards)
-        let up = tsl.array(ups)
-        tsl.Loop(range(tsl.int(0u32), tsl.int(6u32))) { face =>
-            let f = forward.element(face).toVar()
-            let u = up.element(face).toVar()
-            let right = tsl.cross(f, u).toVar()
-            // Match the four per-face reductions of the reference before summing the 24 terms.
-            let blocks = if size%4 == 0 { 4u32 } else { 1u32 }
-            let rows = size/blocks
-            tsl.Loop(range(tsl.int(0u32), tsl.int(blocks))) { block =>
-                let partial = tsl.vec3(0f64).toVar()
-                tsl.Loop(range(tsl.int(0u32), tsl.int(size))) { i =>
-                    tsl.Loop(range(tsl.int(0u32), tsl.int(rows))) { row =>
-                        let j = block.mul(tsl.int(rows)).add(row)
-                        let x = tsl.float(i).mul(step).sub(1f64).toVar()
-                        let y = tsl.float(j).mul(step).oneMinus().toVar()
-                        let x1 = x.add(step)
-                        let y1 = y.sub(step)
-                        let solid = probeArea(x, y).sub(probeArea(x, y1)).sub(probeArea(x1, y)).add(probeArea(x1, y1)).abs()
-                        let dir = f.add(right.mul(x.add(step*0.5))).add(u.mul(y.sub(step*0.5))).normalize().toVar()
-                        let rgb = faces.load(tsl.ivec2(face.mul(tsl.int(size)).add(i), j)).xyz()
-                        partial.addAssign(rgb.mul(probeBasis(dir, index).mul(solid)))
-                    }
-                }
-                sum.addAssign(partial)
+        let f = tsl.array(forwards).element(face).toVar()
+        let u = tsl.array(ups).element(face).toVar()
+        let right = tsl.cross(f, u).toVar()
+        let sum = tsl.vec3(0f64).toVar()
+        tsl.Loop(range(tsl.int(0u32), tsl.int(size))) { i =>
+            tsl.Loop(range(tsl.int(0u32), tsl.int(rows))) { row =>
+                let j = top.add(row)
+                let x = tsl.float(i).mul(step).sub(1f64).toVar()
+                let y = tsl.float(j).mul(step).oneMinus().toVar()
+                let x1 = x.add(step)
+                let y1 = y.sub(step)
+                let solid = probeArea(x, y).sub(probeArea(x, y1)).sub(probeArea(x1, y)).add(probeArea(x1, y1)).abs()
+                let dir = f.add(right.mul(x.add(step*0.5))).add(u.mul(y.sub(step*0.5))).normalize().toVar()
+                let rgb = faces.load(tsl.ivec2(face.mul(tsl.int(size)).add(i), slot.mul(tsl.int(size)).add(j))).xyz()
+                sum.addAssign(rgb.mul(probeBasis(dir, index).mul(solid)))
             }
         }
         tsl.vec4(sum, tsl.float(1f64))
     }).call())
 }
-priv fn packSH(map: tsl.Node, row: tsl.Node, band: tsl.Node) -> tsl.Node {
+priv fn packSH(map: tsl.Node, row: tsl.Node, band: tsl.Node, columns: u32) -> tsl.Node {
     let c: Vec<tsl.Node> = []
-    for i: u32 in 0..9 { c.push(map.load(tsl.ivec2(tsl.int(i), row)).xyz().toVar()) }
+    for i: u32 in 0..9 {
+        let sum = map.load(tsl.ivec2(tsl.int(i*columns), row)).xyz()
+        for k: u32 in 1..columns { sum = sum.add(map.load(tsl.ivec2(tsl.int(i*columns+k), row)).xyz()) }
+        c.push(sum.toVar())
+    }
     packedCoefficients(c, tsl.int(band))
 }
 priv fn packedCoefficients(c: Vec<tsl.Node>, band: tsl.Node) -> tsl.Node {
@@ -351,6 +354,7 @@ pub fn Object3D.bake(grid: Object3D, mut renderer: WebGPURenderer, scene: Object
     let face = renderer.getActiveCubeFace()
     let level = renderer.getActiveMipmapLevel()
     let clear = renderer.autoClear
+    let plain: Option<Color> = if scene.isScene() && scene.background() is .Some(color) { .Some(color.get()) } else { .None }
     let visible = grid.visible()
     grid.setVisible(false)
     let auto = scene.matrixWorldAutoUpdate()
@@ -366,37 +370,46 @@ pub fn Object3D.bake(grid: Object3D, mut renderer: WebGPURenderer, scene: Object
         }
     }
     let n = options.cubemapSize
-    let faces = RenderTarget.new(n*6, n, RenderTargetOptions { type: .Some(HalfFloatType), minFilter: NearestFilter, magFilter: .Some(NearestFilter) })
-    let batch = RenderTarget.new(9, total, RenderTargetOptions { type: .Some(FloatType), minFilter: NearestFilter, magFilter: .Some(NearestFilter), depthBuffer: false })
+    let columns = 6*faceBlocks(n)
+    let faces = RenderTarget.new(n*6, n*PROBE_BATCH, RenderTargetOptions { type: .Some(HalfFloatType), minFilter: NearestFilter, magFilter: .Some(NearestFilter) })
+    let batch = RenderTarget.new(9*columns, total, RenderTargetOptions { type: .Some(FloatType), minFilter: NearestFilter, magFilter: .Some(NearestFilter), depthBuffer: false })
     let camera = PerspectiveCamera.new(90.0, 1.0, options.near, options.far)
-    let project = projectFaces(faces.texture(), n)
+    let first = tsl.uniform(0f64)
+    let project = projectFaces(faces.texture(), n, first)
     let band = tsl.uniform(0f64)
     let slice = tsl.uniform(0f64)
     let map = tsl.texture(batch.texture())
     let pack = probeQuad(tsl.Fn({ _ =>
         let coord = tsl.ivec2(tsl.screenCoordinate())
         let row = coord.y().mul(tsl.int(nx*nz)).add(tsl.int(slice).mul(tsl.int(nx))).add(coord.x())
-        packSH(map, row, band)
+        packSH(map, row, band, columns)
     }).call())
     let viewport = atlas.viewport().get()
     for pass: u32 in options.pass..options.pass+options.bounces+1 {
         let bounce = bounceLight(grid, mut renderer, pass, start)
         if bounce is .Some(other) { let _ = scene.add(other) }
         for k: u32 in start..start+count {
+            let slot = (k-start)%PROBE_BATCH
             let p = Vector3 {}
             let _ = grid.getProbePosition((k%nx).to_f64(), (k/nx/nz).to_f64(), (k/nx%nz).to_f64(), mut p)
             camera.position().put(p)
+            // ponytail: one pass for each face. r188 draws the whole batch in one pass of an ArrayCamera, when that exists here.
             for f: u32 in 0..6 {
                 camera.up().put(probeUp(f))
                 let target = probeForward(f)
                 camera.lookAt(target.add(p))
-                faces.setViewport(Vector4.new((f*n).to_f64(), 0.0, n.to_f64(), n.to_f64()))
-                renderer.autoClear = f == 0
+                faces.setViewport(Vector4.new((f*n).to_f64(), (slot*n).to_f64(), n.to_f64(), n.to_f64()))
+                renderer.autoClear = f == 0 && slot == 0
+                // A background color clears all of the target in each render, so the other faces would go.
+                if f == 1 && slot == 0 && plain is .Some(_) { scene.setBackground(.None) }
                 renderer.setRenderTarget(.Some(faces))
                 renderer.render(scene, camera)
             }
+            if slot+1 != PROBE_BATCH && k+1 != start+count { continue }
+            if plain is .Some(color) { scene.setBackground(.Some(.Color { color })) }
             renderer.autoClear = false
-            batch.setViewport(Vector4.new(0.0, k.to_f64(), 9.0, 1.0))
+            first.setValue((k-slot).to_f64())
+            batch.setViewport(Vector4.new(0.0, (k-slot).to_f64(), (9*columns).to_f64(), (slot+1).to_f64()))
             renderer.setRenderTarget(.Some(batch))
             project.render(mut renderer)
         }
@@ -719,8 +732,17 @@ priv fn outsideVoxel(a: f64, b: f64, c: f64, lo: f64, hi: f64) -> bool {
     (a < lo && b < lo && c < lo) || (a > hi && b > hi && c > hi)
 }
 priv fn VoxelSums.mesh(mut s: VoxelSums, mesh: Object3D, world: Matrix4, minOpacity: f64) {
-    let g = mesh.geometry()
     let m = mesh.material()
+    let groups = mesh.geometry().groups()
+    if !m.isMaterialList() { s.group(mesh, m, world, minOpacity, 0.0, std.f64.INFINITY); return }
+    if groups.len() == 0 { groups = [GeometryGroup { start: 0.0, count: std.f64.INFINITY, materialIndex: 0.0 }] }
+    for part in groups {
+        let k = part.materialIndex.to_u64()
+        if k < m.length() { s.group(mesh, m.at(k), world, minOpacity, part.start, part.count) }
+    }
+}
+priv fn VoxelSums.group(mut s: VoxelSums, mesh: Object3D, m: Material, world: Matrix4, minOpacity: f64, start: f64, length: f64) {
+    let g = mesh.geometry()
     if !m.visible() { return }
     let opacity = if m.transparent() { m.opacity() } else { 1.0 }
     if opacity < minOpacity { return }
@@ -730,11 +752,13 @@ priv fn VoxelSums.mesh(mut s: VoxelSums, mesh: Object3D, world: Matrix4, minOpac
     let index = g.index()
     let count = if index is .Some(indices) { indices.count() } else { attr.count() }
     let scale = if m.metalnessMap() is .Some(_) { 1.0 } else { 1.0-m.metalness()*0.7 }
-    for i: u64 in 0..count.to_u64()/3 {
+    let end = std.f64.min(count, start+length)
+    if end < start { return }
+    for i: u64 in 0..(end-start).to_u64()/3 {
         let ids = [0f64, 0.0, 0.0]
         let v = [Vector3 {}, Vector3 {}, Vector3 {}]
         for j: u64 in 0..3 {
-            let k = (i*3+j).to_f64()
+            let k = start+(i*3+j).to_f64()
             let n = if index is .Some(indices) { indices.getX(k) } else { k }
             ids[j] = n
             v[j] = Vector3.new(attr.getX(n), attr.getY(n), attr.getZ(n))

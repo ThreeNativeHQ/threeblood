@@ -99,6 +99,8 @@ fn ShadowLayer.held(l: ShadowLayer) -> bool { l.clips.len() != 0 && get64(l.shad
     still: gpu.Texture = gpu.Texture {}
     stillViews: Vec<gpu.TextureView> = []
     stillSize: u32 = 0
+    // The transmitted color has a float format.
+    bright: bool = false
     stillArray: gpu.TextureView = gpu.TextureView {}
     // Draws the casters that stay into a map. WebGPU copies only whole depth textures, and a cascade needs a part.
     paste: Paste = Paste {}
@@ -268,18 +270,28 @@ fn GpuCache.shareShadows(mut c: GpuCache) {
     for i: u64 in 0..c.shadows.layers.len() { c.shadows.layers[i].busy = false }
     c.shadows.blur.used = 0
 }
+priv fn shadowColor(bright: bool) -> str { if bright { "rgba16float" } else { "rgba8unorm" } }
 // ponytail: the maps grow and keep the largest size and layer count of the app. Shrink them when an app needs the memory.
-fn GpuCache.openShadows(mut c: GpuCache, size: u32, transmitted: bool) {
+fn GpuCache.openShadows(mut c: GpuCache, size: u32, transmitted: bool, bright: bool) {
     while c.sources.len() < 3 { c.sources.push(Source {}) }
     let count = c.shadows.layers.len().to_u32()
     let fits = c.shadows.map.id != 0 && size <= c.shadows.size && c.shadows.layers.len() == c.shadows.views.len()
     let colored = c.hasShadowColor()
-    if fits && transmitted == colored { return }
+    if fits && transmitted == colored && (!transmitted || bright == c.shadows.bright) { return }
     if transmitted {
         while c.sources.len() <= SOURCE_TRANSMITTED.to_u64() { c.sources.push(Source {}) }
         let views: Vec<gpu.TextureView> = []
-        let color = depthArray(std.num.max(size, c.shadows.size), count, gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.COPY_SRC | gpu.TextureUsage.COPY_DST, mut views, "rgba8unorm")
-        if colored {
+        let color = depthArray(std.num.max(size, c.shadows.size), count, gpu.TextureUsage.TEXTURE_BINDING | gpu.TextureUsage.COPY_SRC | gpu.TextureUsage.COPY_DST, mut views, shadowColor(bright))
+        let same = bright == c.shadows.bright
+        c.shadows.bright = bright
+        if colored && !same {
+            c.dropSource(SOURCE_TRANSMITTED)
+            for i: u64 in 0..c.shadows.layers.len() {
+                c.shadows.layers[i].mode = 0
+                c.shadows.layers[i].clip = 0
+            }
+        }
+        if colored && same {
             // Frozen layers keep their color alongside their depth when the array grows.
             gpu.copyTextureToTexture(gpu.TexelCopyTextureInfo { texture: c.shadows.still }, gpu.TexelCopyTextureInfo { texture: color }, gpu.Extent3D { width: c.shadows.size, height: c.shadows.size, depthOrArrayLayers: c.shadows.stillViews.len().to_u32() })
             c.dropSource(SOURCE_TRANSMITTED)
@@ -404,7 +416,11 @@ fn GpuCache.openShadows(mut c: GpuCache, size: u32, transmitted: bool) {
             let node = nodeAt(item.index)
             instances = blend(node.id().to_u64() | node.count().to_u64() << 32, get64(partOf(node, INSTANCED)+152))
         }
-        let sign = if instances == 0 && item.flags & I_UNCHANGED != 0 { caster.sign } else { f.signOf(c, item, table, instances) }
+        // The nodes of the app can move these vertices or change their color.
+        let look = c.batches[item.batch.to_u64()].key.look.to_u64()
+        let inputs = if look == 0 { 0u64 } else { c.inputsHash(look, f) }
+        let sign = if instances == 0 && inputs == 0 && item.flags & I_UNCHANGED != 0 { caster.sign } else { f.signOf(c, item, table, instances) }
+        if inputs != 0 { sign = blend(sign, inputs) }
         if sign != caster.sign {
             if caster.sign != 0 { caster.moves = true; changed = true }
             caster.sign = sign

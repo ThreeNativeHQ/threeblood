@@ -52,6 +52,8 @@ priv const SHADOW_ROWS: u32 = 8
     // The type of renderer.shadowMap.
     filter: u32 = 0
     transmitted: bool = false
+    // A light has a shadow.mapType with colors above 1.
+    bright: bool = false
     vsm: bool = false
     // True when the renderer has shadows.
     casts: bool = false
@@ -59,6 +61,8 @@ priv const SHADOW_ROWS: u32 = 8
     maps: Vec<Texture> = []
     // The layers of the camera.
     layers: u32 = 0
+    // The layers that its shadow maps draw.
+    casting: u32 = 0
     // The renderer uses r188 DynamicLighting: batched ambient and hemisphere lights add irradiance only.
     dynamic: bool = false
     // The depth hull of the frame's receivers along the view axis, for the cascades that no receiver reaches.
@@ -233,9 +237,11 @@ fn LightList.light(mut l: LightList, cache: GpuCache, node: Object3D, kind: u32,
     let toward = turned(direction, view)
     if spotKind(kind) {
         let projector = kind == L_PROJECTOR
-        let picture = l.mapOf(node.map(), first)
+        // r188 SpotLightNode: a colorNode takes the place of the map.
+        let colored = pictureOf(node) != tsl.NONE
+        let picture = if colored { 0 } else { l.mapOf(node.map(), first) }
         let profile = if kind == L_IES { l.mapOf(node.iesMap(), first) } else { 0 }
-        let projects = projector || picture+profile != 0
+        let projects = projector || picture+profile != 0 || colored
         let inner = std.f64.cos(node.angle()*(1.0-node.penumbra()))
         four(mut l.data, c.r, c.g, c.b, (if projector { K_PROJECTOR } else { K_SPOT }).to_f64())
         four(mut l.data, toward.x, toward.y, toward.z, if casts || projects { first } else { -1.0 })
@@ -325,7 +331,7 @@ fn LightList.record(mut l: LightList, light: Object3D, shadow: LightShadow, matr
     four(mut l.shadows, shadow.radius()/size[0].to_f64(), shadow.radius()/size[1].to_f64(), camera.near(), camera.far())
     // As in r188, a shadow camera without a layer of its own has the layers of the camera.
     let own = camera.layers().mask()
-    if drawn { l.views.push(ShadowView { clip, light, record, width: size[0], height: size[1], mask: if own & 0xfffffffe == 0 { l.layers } else { own } }) }
+    if drawn { l.views.push(ShadowView { clip, light, record, width: size[0], height: size[1], mask: if own & 0xfffffffe == 0 { l.casting } else { own } }) }
 }
 // WebGPU has textures of at most 8192 texels.
 priv fn sizeOf(shadow: LightShadow) -> [u32; 2] { [std.num.min(side(shadow.mapSize().x()), 8192), std.num.min(side(shadow.mapSize().y()), 8192)] }
@@ -465,7 +471,10 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
         }
         size = std.num.max(size, if shares { v.width*3 } else { std.num.max(v.width, v.height) })
     }
-    c.openShadows(size, l.transmitted)
+    // ponytail: one array has the color of all lights, so the other lights do not stop at 1 beside a light with a float mapType.
+    l.bright = false
+    if l.transmitted { for v in l.views { if v.light.shadow().mapType() != UnsignedByteType { l.bright = true } } }
+    c.openShadows(size, l.transmitted, l.bright)
     l.mode = l.reading()
     let k = 0u64
     let last = 0xffffffffu32
@@ -491,7 +500,8 @@ fn LightList.pack(mut l: LightList, mut c: GpuCache) {
             l.shadows[at+14] = l.views[i].clip.elements[14].to_f32()
             l.views[i].place.z = kept.z
         }
-        l.shadows[at+20] = v.layer.to_f32()
+        // The half marks a float map: its color can be above 1.
+        l.shadows[at+20] = v.layer.to_f32() + (if v.light.shadow().mapType() != UnsignedByteType { 0.5 } else { 0.0 })
     }
 }
 // Writes what depends on the size of the maps. A render call in a callback can grow them after pack().
@@ -525,7 +535,7 @@ fn LightList.keep(l: LightList, mut layer: ShadowLayer, from: u64, end: u64) {
     }
 }
 // The pipeline state of the depth passes.
-fn LightList.depthState(l: LightList) -> u64 { V_DEPTH | (if l.vsm { V_FRONT } else { 0 }) | (if l.transmitted { V_TRANSMITTED } else { 0 }) }
+fn LightList.depthState(l: LightList) -> u64 { V_DEPTH | (if l.vsm { V_FRONT } else { 0 }) | (if l.transmitted { V_TRANSMITTED } else { 0 }) | (if l.transmitted && l.bright { V_BRIGHT } else { 0 }) }
 // How many shadow cameras this render call draws. r188 has one pass for each, so the casters that stay do not count.
 fn LightList.drawn(l: LightList) -> u32 {
     let count = 0u32

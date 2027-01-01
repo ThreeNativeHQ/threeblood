@@ -1,7 +1,7 @@
 // The picture cases of test/lights/pictures.mjs. Each case is one app, and `step` moves something before a frame.
 namespace lights_test
 
-pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, light: three.Object3D, mover: three.Object3D, wall: three.Object3D, kind: u32, frames: u32 = 0, show: Option<three.Object3D> = .None, showCamera: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None }
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, light: three.Object3D, mover: three.Object3D, wall: three.Object3D, kind: u32, frames: u32 = 0, show: Option<three.Object3D> = .None, showCamera: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, shift: tsl.Node = tsl.NONE, layers: Option<three.Texture> = .None }
 
 // A ball of 24 x 16 quads.
 fn ball(radius: f64, cols: u32 = 24, rows: u32 = 16) -> three.BufferGeometry {
@@ -352,6 +352,12 @@ fn sheet(cols: u32, rows: u32) -> three.BufferGeometry {
     g
 }
 // Kinds 101 to 109: the shadow LOD cases, with a coarse shadow map (64 texels over 8 m) that picks a coarse list.
+// Two layers of 2 x 2 texels. The left half of the second one is open, or not with `left` 255.
+fn maskLayers(left: u8) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for i: u32 in 0..8 { let v: u8 = if i % 2 == 0 && i >= 4 { left } else { 255 }; for _k: u32 in 0..4 { bytes.push(v) } }
+    bytes
+}
 fn openShadowCase(kind: u32) -> App {
     let renderer = three.WebGPURenderer.new(.{ antialias: false })
     renderer.setSize(256.0, 256.0)
@@ -446,6 +452,33 @@ fn openShadowCase(kind: u32) -> App {
         let wave = p.add(tsl.vec3(tsl.sin(p.y().mul(10.0)).mul(0.35), tsl.sin(p.x().mul(10.0)).mul(0.35), tsl.sin(p.z().mul(10.0)).mul(0.35)))
         node.material.setPositionNode(.Some(wave))
     }
+    // Case 114: only a uniform in the position node changes, in one frame.
+    let shift = tsl.uniform(0.0)
+    if kind == 114 {
+        let node = put(scene, ball(0.8), 0xddbb66, 0.25, 1.0, 0.0, 1.6, 0.0)
+        node.material.setPositionNode(.Some(tsl.positionLocal.add(tsl.vec3(shift, 0.0, 0.0))))
+    }
+    // Case 115: the renderer fills the buffer that this position node reads.
+    if kind == 115 {
+        let node = put(scene, ball(0.8), 0xddbb66, 0.25, 1.0, 0.0, 1.6, 0.0)
+        node.material.setPositionNode(.Some(tsl.positionLocal.mul(tsl.modelRadius().mul(1.5))))
+    }
+    // Case 116: a color node replaces the function that the spot light had.
+    if kind == 116 {
+        let l = join(scene, spot(0.3))
+        l.setColorNode(.None)
+        l.colorNode = tsl.Fn({ _ => tsl.vec3(0.0, 0.0, 9.0) })
+        l.colorNode = tsl.color(0xff2000).mul(120.0)
+    }
+    // Case 117: the mask of a caster reads a layer of an array texture, and one frame uploads another mask.
+    let layers: Option<three.Texture> = .None
+    if kind == 117 {
+        let data = three.DataArrayTexture.new(.Some(maskLayers(0).view_of()), 2, 2, 2)
+        data.needsUpdate = true
+        layers = .Some(data)
+        let node = put(scene, ball(0.8), 0xddbb66, 0.25, 1.0, 0.0, 1.6, 0.0)
+        node.material.setMaskNode(.Some(tsl.texture(data, tsl.uv()).depth(1).x().greaterThan(0.5)))
+    }
     if kind == 104 {
         let bytes: Vec<u8> = []
         for y: u32 in 0..8 { for x: u32 in 0..8 {
@@ -498,7 +531,7 @@ fn openShadowCase(kind: u32) -> App {
     if kind == 109 {
         let _ = put(scene, sheet(224, 224), 0xddbb66, 0.25, 1.0, 0.0, 0.0, 0.0)
     }
-    App { renderer, scene, camera, light, mover, wall: floor, kind }
+    App { renderer, scene, camera, light, mover, wall: floor, kind, shift, layers }
 }
 fn openPicture(kind: u32) -> App {
     if kind >= 101 { return openShadowCase(kind) }
@@ -799,6 +832,8 @@ fn step(mut app: App) {
             for i: u64 in 0..half { index.setX(i.to_f64(), 0.0) }
             index.needsUpdate = true
         }
+        if app.kind == 114 && app.frames == 2 { app.shift.setValue(0.7) }
+        if app.kind == 117 && app.frames == 2 && app.layers is .Some(data) { data.image = three.DataArrayTexture.new(.Some(maskLayers(255).view_of()), 2, 2, 2).image; data.needsUpdate = true }
         // Case 108: the light moves a little, so each frame draws the casters.
         if app.kind == 108 { app.light.position.x = 3.0+app.frames.to_f64()*0.01 }
         // Case 111: the picture is the render target without a depth buffer, shown by a full-screen quad.
@@ -888,6 +923,7 @@ pub fn closeApp(app: u64, mut out: [u32]) -> u32 {
                     node.material.dispose()
                 } }
                 if scene.backgroundTexture() is .Some(map) { map.dispose() }
+                if a.layers is .Some(map) { map.dispose() }
                 if a.kind == 111 {
                     if a.show is .Some(show) { let shown: three.Object3D = show; shown.traverse { node => if node.isMesh { node.geometry.dispose(); node.material.dispose() } } }
                     if a.target is .Some(target) { target.dispose() }

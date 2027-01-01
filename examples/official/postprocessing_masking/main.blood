@@ -1,0 +1,80 @@
+// r188 examples/webgpu_postprocessing_masking.html
+namespace postprocessing_masking
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, renderPipeline: three.RenderPipeline, renderer: three.WebGPURenderer, box: three.Object3D, torus: three.Object3D }
+
+pub fn start(width: f64, height: f64) -> App {
+    // scene
+
+    let baseScene = three.Scene.new()
+    baseScene.name = "Masking / Base"
+    baseScene.background = three.Color.new(0xe0e0e0)
+
+    let maskScene1 = three.Scene.new()
+    maskScene1.name = "Masking / Mask 1"
+    let box = three.Mesh.new(three.BoxGeometry.new(4, 4, 4))
+    maskScene1.add(box)
+
+    let maskScene2 = three.Scene.new()
+    maskScene2.name = "Masking / Mask 2"
+    let torus = three.Mesh.new(three.TorusGeometry.new(3, 1, 16, 32))
+    maskScene2.add(torus)
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 1, 1000)
+    camera.position.z = 10
+
+    // textures
+
+    let texture1 = three.TextureLoader.new().load("textures/758px-Canestra_di_frutta_(Caravaggio).jpg")
+    texture1.colorSpace = three.SRGBColorSpace
+    texture1.minFilter = three.LinearFilter
+    texture1.generateMipmaps = false
+    texture1.flipY = false
+
+    let texture2 = three.TextureLoader.new().load("textures/2294472375_24a3b8ef46_o.jpg")
+    texture2.colorSpace = three.SRGBColorSpace
+    texture2.flipY = false
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    // post processing
+
+    let base = tsl.pass(baseScene, camera)
+    let sceneMask1 = tsl.pass(maskScene1, camera).a
+    let sceneMask2 = tsl.pass(maskScene2, camera).a
+
+    let compose = sceneMask1.mix(base, tsl.texture(texture1))
+    compose = sceneMask2.mix(compose, tsl.texture(texture2))
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputNode = compose
+
+    App { camera, renderPipeline, renderer, box, torus }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, now: f64) {
+    let time = now * 0.001 + 6000
+
+    app.box.position.x = std.f64.cos(time / 1.5) * 2
+    app.box.position.y = std.f64.sin(time) * 2
+    app.box.rotation.x = time
+    app.box.rotation.y = time / 2
+
+    app.torus.position.x = std.f64.cos(time) * 2
+    app.torus.position.y = std.f64.sin(time / 1.5) * 2
+    app.torus.rotation.x = time
+    app.torus.rotation.y = time / 2
+
+    app.renderPipeline.render(mut app.renderer)
+}

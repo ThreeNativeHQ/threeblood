@@ -39,13 +39,13 @@ try {
       }
     }
     const failures = []
-    for (let kind = 12; kind <= 22; kind++) {
+    for (let kind = 12; kind <= 23; kind++) {
       const { copies, errors, center } = await page.evaluate(k => window.exception(k), kind)
       console.log('exception', kind, copies, errors)
       assert.deepEqual(errors, [])
-      const expected = kind === 12 ? 300 : kind === 20 ? "indirect" : kind === 21 ? 1 : 10000
+      const expected = kind === 12 ? 300 : kind === 20 ? "indirect" : kind === 21 || kind === 23 ? 1 : 10000
       if (copies !== expected) failures.push({ kind, copies, expected })
-      if (kind === 21) assert.equal(center, 255)
+      if (kind === 21 || kind === 23) assert.equal(center, 255, `exception ${kind} draws no copy in the center`)
     }
     assert.deepEqual(failures, [])
   })

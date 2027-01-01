@@ -1,0 +1,340 @@
+// r188 examples/webgpu_skinning_instancing_individual.html
+namespace skinning_instancing_individual
+pub fn root() {}
+
+@derive(Copy) priv struct BodyType { width: f64, height: f64, depth: f64, belly: f64, headScale: f64, bellyWidth: f64, chestWidth: f64, armLength: f64, legLength: f64 }
+@derive(Copy) priv struct Variation { body: BodyType, size: f64, x: f64, y: f64 }
+
+priv struct SkeletonState { skeleton: three.Skeleton, boneCount: u64, boneMatrices: three.StorageBufferAttribute, boneMatricesNode: tsl.Node }
+
+// head, belly, chest, four arms, four legs
+priv struct ProportionBones { bones: Vec<three.Object3D>, baseScales: Vec<three.Vector3> }
+
+priv struct Crowd {
+    mixer: three.AnimationMixer, animatedObject: three.Object3D, proportionBones: ProportionBones, referenceMesh: three.Object3D, footBones: Vec<three.Object3D>
+    groundFoot: f64, dummy: three.Object3D, instanceMatrices: three.StorageBufferAttribute, computeSkinning: tsl.Node
+    skeletonStates: Vec<SkeletonState>, timeOffsets: Vec<f64>, variations: Vec<Variation>
+}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, timer: three.Timer, request: three.GLTFRequest, crowd: Option<Crowd> }
+
+priv fn createSourceVertexAttribute(geometry: three.BufferGeometry) -> three.StorageBufferAttribute {
+    let position = geometry.attributes.position
+    let normal = geometry.attributes.normal
+    let data: Vec<f32> = Vec.filled(position.count.to_u64() * 12, 0.0f32)
+
+    for i: u64 in 0..position.count.to_u64() {
+        let at = i.to_f64()
+        let amount = std.f64.max(0, 1 - std.f64.abs(position.getY(at) - 0.94) / 0.3) * 0.8
+
+        let offset = i * 12
+        data[offset + 0] = position.getX(at).to_f32()
+        data[offset + 1] = position.getY(at).to_f32()
+        data[offset + 2] = position.getZ(at).to_f32()
+        data[offset + 4] = normal.getX(at).to_f32()
+        data[offset + 5] = normal.getY(at).to_f32()
+        data[offset + 6] = normal.getZ(at).to_f32()
+        data[offset + 8] = (position.getX(at) * amount).to_f32()
+        data[offset + 9] = 0
+        data[offset + 10] = (position.getZ(at) * amount).to_f32()
+    }
+
+    three.StorageBufferAttribute.new(data, 4)
+}
+
+priv fn getSkeletonState(mut skeletonStates: Vec<SkeletonState>, skeleton: three.Skeleton, instanceCount: u64) -> u64 {
+    for i: u64 in 0..skeletonStates.len() { if skeletonStates[i].skeleton == skeleton { return i } }
+
+    let boneCount = skeleton.bones.len()
+    let boneMatrices = three.StorageBufferAttribute.new((instanceCount * boneCount).to_u32(), 16)
+    skeletonStates.push(SkeletonState {
+        skeleton,
+        boneCount,
+        boneMatrices,
+        boneMatricesNode: tsl.storage(boneMatrices, "mat4").toReadOnly()
+    })
+    skeletonStates.len() - 1
+}
+
+priv fn createComputedMesh(mut skeletonStates: Vec<SkeletonState>, source: three.Object3D, instanceCount: u64, instanceMatricesNode: tsl.Node, bellyWeightsNode: tsl.Node) -> tsl.Node {
+    let geometry = source.geometry.clone()
+    let material = source.material.clone()
+    let vertexCount = geometry.attributes.position.count.to_u64()
+    let state = getSkeletonState(mut skeletonStates, source.skeleton, instanceCount)
+    let boneCount = skeletonStates[state].boneCount
+    let boneMatricesNode = skeletonStates[state].boneMatricesNode
+
+    let sourceVertices = tsl.storage(createSourceVertexAttribute(geometry), "vec4").toReadOnly()
+
+    let indices: Vec<u32> = []
+    let weights: Vec<f32> = []
+    let skinIndexAttribute = geometry.attributes.skinIndex
+    let skinWeightAttribute = geometry.attributes.skinWeight
+    for i: u64 in 0..vertexCount {
+        for k in [skinIndexAttribute.getX(i.to_f64()), skinIndexAttribute.getY(i.to_f64()), skinIndexAttribute.getZ(i.to_f64()), skinIndexAttribute.getW(i.to_f64())] { indices.push(k.to_u32()) }
+        for w in [skinWeightAttribute.getX(i.to_f64()), skinWeightAttribute.getY(i.to_f64()), skinWeightAttribute.getZ(i.to_f64()), skinWeightAttribute.getW(i.to_f64())] { weights.push(w.to_f32()) }
+    }
+    let skinIndices = tsl.storage(three.StorageBufferAttribute.new(indices, 4), "uvec4").toReadOnly()
+    let skinWeights = tsl.storage(three.StorageBufferAttribute.new(weights, 4), "vec4").toReadOnly()
+    let bindMatrix = tsl.uniform(source.bindMatrix.get())
+    let bindMatrixInverse = tsl.uniform(source.bindMatrixInverse.get())
+
+    let vertices = tsl.attributeArray((instanceCount * vertexCount * 2).to_u32(), "vec4")
+
+    let computeSkinning = tsl.Fn({ _ =>
+        let sourceVertex = tsl.instanceIndex.mod(tsl.uint(vertexCount))
+        let meshInstance = tsl.instanceIndex.div(tsl.uint(vertexCount))
+        let sourceOffset = sourceVertex.mul(tsl.uint(3))
+        let targetOffset = tsl.instanceIndex.mul(tsl.uint(2))
+        let boneOffset = meshInstance.mul(tsl.uint(boneCount))
+
+        let skinIndex = skinIndices.element(sourceVertex)
+        let skinWeight = skinWeights.element(sourceVertex)
+        let morphPosition = sourceVertices.element(sourceOffset).xyz.add(sourceVertices.element(sourceOffset.add(tsl.uint(2))).xyz.mul(bellyWeightsNode.element(meshInstance)))
+        let skinVertex = bindMatrix.mul(morphPosition)
+
+        let boneMatX = boneMatricesNode.element(boneOffset.add(skinIndex.x))
+        let boneMatY = boneMatricesNode.element(boneOffset.add(skinIndex.y))
+        let boneMatZ = boneMatricesNode.element(boneOffset.add(skinIndex.z))
+        let boneMatW = boneMatricesNode.element(boneOffset.add(skinIndex.w))
+
+        let skinMatrix = skinWeight.x.mul(boneMatX)
+            .add(skinWeight.y.mul(boneMatY))
+            .add(skinWeight.z.mul(boneMatZ))
+            .add(skinWeight.w.mul(boneMatW))
+        let skinPosition = bindMatrixInverse.mul(
+            boneMatX.mul(skinWeight.x).mul(skinVertex)
+                .add(boneMatY.mul(skinWeight.y).mul(skinVertex))
+                .add(boneMatZ.mul(skinWeight.z).mul(skinVertex))
+                .add(boneMatW.mul(skinWeight.w).mul(skinVertex))
+        ).xyz
+        let skinMatrix3 = tsl.mat3(bindMatrixInverse.mul(skinMatrix).mul(bindMatrix))
+        let skinNormal = skinMatrix3.mul(sourceVertices.element(sourceOffset.add(tsl.uint(1))).xyz)
+
+        let instanceMatrix = instanceMatricesNode.element(meshInstance)
+        vertices.element(targetOffset).assign(tsl.vec4(instanceMatrix.mul(skinPosition).xyz, 1))
+        vertices.element(targetOffset.add(tsl.uint(1))).assign(tsl.vec4(tsl.transformNormal(skinNormal, instanceMatrix), 0))
+    }).call().compute((instanceCount * vertexCount).to_u32()).setName("Compute Instanced Skinning")
+
+    let meshVertex = tsl.instanceIndex.mul(tsl.uint(vertexCount)).add(tsl.vertexIndex).mul(tsl.uint(2))
+    material.positionNode = vertices.element(meshVertex).xyz
+    material.normalNode = tsl.transformNormalToView(vertices.element(meshVertex.add(tsl.uint(1))).xyz).toVarying()
+
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.count = instanceCount.to_u32()
+    mesh.castShadow = true
+    mesh.frustumCulled = false
+    if source.parent is .Some(parent) { parent.add(mesh) }
+    source.visible = false
+
+    computeSkinning
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.01, 60)
+    camera.position.set(4.6, 3.3, 6.2)
+
+    let scene = three.Scene.new()
+    scene.backgroundNode = tsl.screenUV.y.mix(tsl.color(0x8f989c), tsl.color(0xe7eaeb))
+
+    let timer = three.Timer.new()
+
+    scene.add(three.HemisphereLight.new(0xffffff, 0x939b9e, 1.2))
+
+    let directionalLight = three.DirectionalLight.new(0xfffbf4, 2.8)
+    directionalLight.position.set(-4, 10, 8)
+    directionalLight.castShadow = true
+    directionalLight.shadow.mapSize.set(2048, 2048)
+    directionalLight.shadow.camera.left = -5
+    directionalLight.shadow.camera.right = 5
+    directionalLight.shadow.camera.top = 5
+    directionalLight.shadow.camera.bottom = -5
+    directionalLight.shadow.camera.near = 0.1
+    directionalLight.shadow.camera.far = 30
+    directionalLight.shadow.camera.updateProjectionMatrix()
+    scene.add(directionalLight)
+
+    let rimLight = three.DirectionalLight.new(0xe8f4ff, 0.85)
+    rimLight.position.set(7, 5, -5)
+    scene.add(rimLight)
+
+    let ground = three.Mesh.new(
+        three.PlaneGeometry.new(400, 400),
+        three.ShadowMaterial.new(.{ color: 0x5d6568, opacity: 0.3 })
+    )
+    ground.rotation.x = -std.f64.PI / 2
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    let request = three.GLTFLoader.new().loadAsync("models/gltf/Michelle.glb")
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.toneMappingExposure = 0.96
+
+    scene.environment = three.PMREMGenerator.new(renderer).fromScene(mut renderer, three.RoomEnvironment.new(), 0.04).texture
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 0.75, 0)
+    controls.enableDamping = true
+    controls.minDistance = 3
+    controls.maxDistance = 25
+    controls.maxPolarAngle = std.f64.PI / 2
+    controls.update()
+
+    App { camera, scene, renderer, controls, timer, request, crowd: .None }
+}
+
+priv fn getBone(skeleton: three.Skeleton, name: str) -> three.Object3D {
+    let found = skeleton.bones[0]
+    for bone in skeleton.bones { if bone.name.ends_with(name) { found = bone; break } }
+    found
+}
+
+priv fn openCrowd(scene: three.Object3D, gltf: three.GLTF) -> Crowd {
+    let object = gltf.scene
+    let instanceCount: u64 = 30
+    let duration = gltf.animations[0].duration
+    let skinnedMeshes: Vec<three.Object3D> = []
+
+    let dummy = three.Object3D.new()
+    let mixer = three.AnimationMixer.new(object)
+    mixer.clipAction(gltf.animations[0]).play()
+
+    object.traverse({ child =>
+        if child.isSkinnedMesh { skinnedMeshes.push(child) }
+    })
+
+    let referenceMesh = skinnedMeshes[0]
+    let skeleton = referenceMesh.skeleton
+    let bones: Vec<three.Object3D> = []
+    for name in ["Head", "Spine", "Spine2", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"] { bones.push(getBone(skeleton, name)) }
+    let baseScales: Vec<three.Vector3> = []
+    for bone in bones { baseScales.push(bone.scale.get()) }
+    let footBones: Vec<three.Object3D> = [getBone(skeleton, "LeftFoot"), getBone(skeleton, "RightFoot")]
+
+    let bodyTypes: Vec<BodyType> = [
+        BodyType { width: 0.92, height: 1.09, depth: 0.92, belly: 0.0, headScale: 0.96, bellyWidth: 0.98, chestWidth: 0.98, armLength: 1.03, legLength: 1.04 },
+        BodyType { width: 1.0, height: 1.05, depth: 0.99, belly: 0.0, headScale: 0.98, bellyWidth: 1.0, chestWidth: 1.03, armLength: 1.02, legLength: 1.02 },
+        BodyType { width: 1.0, height: 1.0, depth: 1.0, belly: 0.0, headScale: 1.0, bellyWidth: 1.0, chestWidth: 1.0, armLength: 1.0, legLength: 1.0 },
+        BodyType { width: 1.08, height: 0.9, depth: 1.1, belly: 0.75, headScale: 1.06, bellyWidth: 1.12, chestWidth: 1.0, armLength: 0.9, legLength: 0.9 },
+        BodyType { width: 1.2, height: 0.8, depth: 1.22, belly: 1.6, headScale: 1.12, bellyWidth: 1.24, chestWidth: 1.04, armLength: 0.72, legLength: 0.7 }
+    ]
+
+    let timeOffsets: Vec<f64> = []
+    let variations: Vec<Variation> = []
+    let weights: Vec<f32> = []
+
+    for i: u64 in 0..instanceCount {
+        let body = bodyTypes[i % bodyTypes.len()]
+        let isChild = i % 2 == 0
+        let size = if isChild { if i % 4 == 0 { 0.68 } else { 0.78 } } else { 1.0 }
+        let innerRing = i < 10
+        let ringIndex = if innerRing { i } else { i - 10 }
+        let ringCount = if innerRing { 10.0 } else { 20.0 }
+        let angle = ringIndex.to_f64() / ringCount * std.f64.PI * 2
+        let radius = if innerRing { 175.0 } else { 340.0 }
+
+        timeOffsets.push(duration * i.to_f64() / instanceCount.to_f64())
+        variations.push(Variation {
+            body,
+            size,
+            x: std.f64.sin(angle) * radius,
+            y: std.f64.cos(angle) * radius
+        })
+        weights.push(body.belly.to_f32())
+    }
+
+    let bellyWeights = three.StorageBufferAttribute.new(weights, 1)
+    let instanceMatrices = three.StorageBufferAttribute.new(instanceCount.to_u32(), 16)
+    let bellyWeightsNode = tsl.storage(bellyWeights, "float").toReadOnly()
+    let instanceMatricesNode = tsl.storage(instanceMatrices, "mat4").toReadOnly()
+
+    object.updateMatrixWorld(true)
+    skeleton.update()
+    let groundFoot = getFootCoordinate(footBones, referenceMesh)
+
+    let skeletonStates: Vec<SkeletonState> = []
+    let computeSkinning = tsl.NONE
+    for child in skinnedMeshes { computeSkinning = createComputedMesh(mut skeletonStates, child, instanceCount, instanceMatricesNode, bellyWeightsNode) }
+
+    scene.add(object)
+
+    Crowd {
+        mixer, animatedObject: object, proportionBones: ProportionBones { bones, baseScales }, referenceMesh, footBones
+        groundFoot, dummy, instanceMatrices, computeSkinning, skeletonStates, timeOffsets, variations
+    }
+}
+
+priv fn applyProportions(proportionBones: ProportionBones, variation: BodyType) {
+    let bones = proportionBones.bones
+
+    for i: u64 in 0..bones.len() { bones[i].scale.copy(proportionBones.baseScales[i]) }
+
+    let (head, belly, chest) = (bones[0], bones[1], bones[2])
+    head.scale.multiplyScalar(variation.headScale)
+    belly.scale.x *= variation.bellyWidth
+    belly.scale.z *= variation.bellyWidth
+    chest.scale.x *= variation.chestWidth
+    chest.scale.z *= variation.chestWidth
+    for i: u64 in 3..7 { bones[i].scale.y *= variation.armLength }
+    for i: u64 in 7..11 { bones[i].scale.y *= variation.legLength }
+}
+
+priv fn getFootCoordinate(footBones: Vec<three.Object3D>, referenceMesh: three.Object3D) -> f64 {
+    let leftFoot = three.Vector3.new()
+    let rightFoot = three.Vector3.new()
+    footBones[0].getWorldPosition(mut leftFoot)
+    footBones[1].getWorldPosition(mut rightFoot)
+    referenceMesh.worldToLocal(mut leftFoot)
+    referenceMesh.worldToLocal(mut rightFoot)
+    std.f64.max(leftFoot.z, rightFoot.z)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.request.take() is .Some(gltf) { app.crowd = openCrowd(app.scene, gltf) }
+
+    app.timer.update()
+    app.controls.update()
+
+    if app.crowd is .Some(crowd) {
+        let elapsed = app.timer.getElapsed()
+        let bones: Vec<Vec<f32>> = [Vec.new<f32>() for _ in crowd.skeletonStates]
+        let matrices: Vec<f32> = []
+
+        for i: u64 in 0..crowd.timeOffsets.len() {
+            let variation = crowd.variations[i]
+            crowd.mixer.setTime(elapsed + crowd.timeOffsets[i])
+            applyProportions(crowd.proportionBones, variation.body)
+            crowd.animatedObject.updateMatrixWorld(true)
+
+            for s: u64 in 0..crowd.skeletonStates.len() {
+                crowd.skeletonStates[s].skeleton.update()
+                for value in crowd.skeletonStates[s].skeleton.boneMatrices { bones[s].push(value) }
+            }
+
+            // updateInstanceMatrix
+            let foot = getFootCoordinate(crowd.footBones, crowd.referenceMesh)
+            let dummy = crowd.dummy
+            dummy.position.set(variation.x, variation.y, crowd.groundFoot - foot * variation.body.height * variation.size)
+            dummy.scale.set(variation.body.width, variation.body.depth, variation.body.height).multiplyScalar(variation.size)
+            dummy.updateMatrix()
+            for value in dummy.matrix.get().elements { matrices.push(value.to_f32()) }
+        }
+
+        for s: u64 in 0..crowd.skeletonStates.len() { crowd.skeletonStates[s].boneMatrices.set(bones[s]) }
+        crowd.instanceMatrices.set(matrices)
+        app.renderer.compute(crowd.computeSkinning)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

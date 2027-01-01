@@ -177,7 +177,9 @@ pub fn bitangentGeometry() -> tsl.Node {
 }
 pub fn bitangentLocal() -> tsl.Node { bitangent(tsl.normalLocal.cross(tangentLocal())).normalize() }
 pub fn bitangentView(normal: tsl.Node = tsl.NONE) -> tsl.Node {
-    let attribute = bitangent((if normal == tsl.NONE { normalView() } else { normal }).cross(tangentView())).normalize()
+    let crossed = bitangent((if normal == tsl.NONE { normalView() } else { normal }).cross(tangentView()))
+    // r188 getBitangent: the frame of a normal map takes the cross product from the vertices, except with flat shading.
+    let attribute = (if normal == tsl.NONE { tsl.whenMap(tsl.FLAT, 0, crossed, crossed.toVarying("v_bitangentView")) } else { crossed }).normalize()
     let frame = tangentFrameVectors(normal)
     smoothOnBackSide(tsl.when(tsl.VERTEX_STAGE, attribute, tsl.when(tsl.HAS_ATTRIBUTE, attribute, frame[1], "tangent")))
 }
@@ -270,9 +272,12 @@ priv fn bumpedNormal() -> tsl.Node {
     bumpNormal(material(35, f(1.0)), normalView(), tsl.uv(), { at => mapTexture(three.M_BUMP_MAP, mapMatrix(three.M_BUMP_MAP, at)).x() })
 }
 pub fn bumpNormal(scale: tsl.Node, normal: tsl.Node, at: tsl.Node, height: tsl.Node -> tsl.Node from { height }) -> tsl.Node {
-    let here = height(at)
-    let dx = height(at.add(dpdx(at))).sub(here).mul(scale)
-    let dy = height(at.add(dpdy(at))).sub(here).mul(scale)
+    bumpSlope(scale, normal, height(at), height(at.add(dpdx(at))), height(at.add(dpdy(at))))
+}
+// `right` and `below` are the heights one pixel from `here`.
+pub fn bumpSlope(scale: tsl.Node, normal: tsl.Node, here: tsl.Node, right: tsl.Node, below: tsl.Node) -> tsl.Node {
+    let dx = right.sub(here).mul(scale)
+    let dy = below.sub(here).mul(scale)
     let sx = dpdx(tsl.positionView).normalize()
     let sy = dpdy(tsl.positionView).normalize()
     let r1 = sy.cross(normal)

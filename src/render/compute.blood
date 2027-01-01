@@ -5,7 +5,7 @@ namespace three
 
 // ---------- storage attributes ----------
 // The content of a storage buffer. `size` counts bytes on the GPU, where a vec3 takes 16 bytes.
-priv struct StorageGpu { borrowed: gpu.Buffer = gpu.Buffer {}, cpu: BufferAttribute = BufferAttribute {}, seen: u32 = 0, words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, kind: u32 = 0, gone: bool = false }
+priv struct StorageGpu { borrowed: gpu.Buffer = gpu.Buffer {}, written: u64 = 0, cpu: BufferAttribute = BufferAttribute {}, seen: u32 = 0, words: Vec<u32> = [], size: u32 = 0, count: u32 = 0, itemSize: u32 = 0, version: u32 = 0, kind: u32 = 0, gone: bool = false }
 // The buffer of one renderer, and the version of the content that it has.
 @derive(Copy) priv struct StorageCopy { buffer: gpu.Buffer = gpu.Buffer {}, sent: u32 = 0 }
 priv const S_INSTANCED: u32 = 1
@@ -193,6 +193,15 @@ priv fn GpuCache.storageIndex(mut c: GpuCache, key: u32, size: u32) -> u64 {
     c.arrays.insert(key, i.to_u32())
     i
 }
+// Another number after each change of the content: by the app, or by a compute pass. The app itself writes a borrowed buffer, and
+// the renderer fills its own.
+fn GpuCache.storageState(c: GpuCache, key: u32, frame: u64) -> u64 {
+    if key >= tsl.RENDERER_STORAGE { return frame }
+    let at = if key & HANDLE_BIT != 0 { (key & ~HANDLE_BIT).to_u64() } else if c.arrays.get_cloned(key) is .Some(known) { known.to_u64() } else { return 0 }
+    let s = c.storages[at]
+    if s.borrowed.id != 0 { return frame }
+    s.version.to_u64() + s.written + (if s.cpu.ptr != 0 { s.cpu.version().to_u64() << 32 } else { 0 })
+}
 // The buffer of a storage key in the current renderer, with its new content. `size` is the size of an instancedArray.
 fn GpuCache.storageBuffer(mut c: GpuCache, key: u32, size: u32) -> gpu.Buffer {
     let i = c.storageIndex(key, size)
@@ -310,9 +319,13 @@ fn GpuCache.runKernels<N: ComputeNodes>(mut c: GpuCache, computeNodes: N, dispat
         gpu.dispatchWorkgroups(d[0], d[1], d[2])
     }
     gpu.endPass()
+    c.computed += 1
     for i: u64 in 0..count {
         let at = c.kernel(computeNodes.nodeOf(i))
-        for b in tsl.program(c.kernels[at].key).bindings { if b.writes() { let source = c.kernels[at].slots[b.slot.to_u64()]; tsl.edit { g => g.textures[(source-tsl.APP_TEXTURE).to_u64()] }.stored() } }
+        for b in tsl.program(c.kernels[at].key).bindings {
+            if b.kind == tsl.STORAGE_BUFFER && !b.read_only { let k = c.storageIndex(c.kernels[at].slots[b.slot.to_u64()], b.size); c.storages[k].written += 1 }
+            if b.writes() { let source = c.kernels[at].slots[b.slot.to_u64()]; tsl.edit { g => g.textures[(source-tsl.APP_TEXTURE).to_u64()] }.stored() }
+        }
     }
 }
 // dispatchSize: 1 to 3 numbers of workgroups, only for a node of computeKernel().
@@ -479,4 +492,14 @@ fn GpuCache.dropCompute(mut c: GpuCache, owner: u32) {
 
 // tsl.storage(attribute, type), and tsl.compute(node, attribute) with a grid from the GPU.
 impl tsl.StorageValue for StorageBufferAttribute { fn storageId(v: StorageBufferAttribute) -> u32 { v.id } }
+// storage() of a plain attribute: the values that it has now, in a storage buffer of their own. The geometry does not see what a
+// compute function writes there.
+impl tsl.StorageValue for BufferAttribute {
+    fn storageId(v: BufferAttribute) -> u32 {
+        let values: Vec<f32> = []
+        let size = v.itemSize().to_u32()
+        for i: u64 in 0..v.count().to_u64() { for j: u32 in 0..size { values.push(v.getComponent(i.to_f64(), j.to_f64()).to_f32()) } }
+        StorageBufferAttribute.new(values, size).id
+    }
+}
 impl tsl.DispatchSize for StorageBufferAttribute { fn dispatch(v: StorageBufferAttribute) -> (u32, u32) { (tsl.INDIRECT, v.id | HANDLE_BIT) } }

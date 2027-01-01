@@ -28,7 +28,7 @@ priv struct Surface { normal: tsl.Node, view: tsl.Node, roughness: tsl.Node, dot
 // ---------- shadows ----------
 // What the shadow code of one shader shares: the header rows, and the angle of the filter.
 // `filters` and `biases`: the lights with nodes of their own.
-priv struct ShadowScope { transmitted: bool, filters: Vec<(tsl.Node, tsl.Node)> = [], biases: Vec<(tsl.Node, tsl.Node)> = [], single: bool = false, mode: u32, first: tsl.Node, half: tsl.Node, scale: tsl.Node, phi: tsl.Node, place: tsl.Node, normal: tsl.Node }
+priv struct ShadowScope { transmitted: bool, filters: Vec<(tsl.Node, tsl.Node)> = [], biases: Vec<(tsl.Node, tsl.Node)> = [], pictures: Vec<(tsl.Node, tsl.Node)> = [], single: bool = false, mode: u32, first: tsl.Node, half: tsl.Node, scale: tsl.Node, phi: tsl.Node, place: tsl.Node, normal: tsl.Node }
 
 priv fn worldMatrix(at: tsl.Node) -> tsl.Node { tsl.mat4(lightRow(at), lightRow(at, 1), lightRow(at, 2), lightRow(at, 3)) }
 // r188 vogelDiskSample(k, 5, phi).
@@ -95,6 +95,8 @@ priv fn transmittedShadow(s: ShadowScope, at: tsl.Node, uv: tsl.Node, visibility
     let size = tsl.vec2(tile.z(), tile.w())
     let place = tile.xy().add(uv.mul(size)).clamp(tile.xy().add(s.half), tile.xy().add(size).sub(s.half))
     let color = sampleLayer(SOURCE_TRANSMITTED, place, tsl.int(bias.x())).toVar()
+    // ponytail: one float map makes all the maps float, and a map of 8 bits then loses what is above 1 here. A texture for each type when the memory matters.
+    tsl.If(bias.x().fract().equal(0f64)) { => color.assign(color.min(1f64)) }
     tsl.mix(tsl.vec3(1f64), tsl.mix(color.xyz(), tsl.vec3(1f64), visibility), bias.w().mul(color.w()))
 }
 // r188 ShadowNode: 1 outside the map.
@@ -252,7 +254,7 @@ struct Lit {
     // receivedShadowNode and lightsNode of the material.
     received: tsl.Node = tsl.NONE, lights: tsl.Node = tsl.NONE, hooks: LightingModel = LightingModel { id: 0 }
     // LightShadow.filterNode and biasNode: the place of the light, and the node.
-    colors: Vec<(tsl.Node, tsl.Node)> = []
+    colors: Vec<(tsl.Node, tsl.Node)> = [], pictures: Vec<(tsl.Node, tsl.Node)> = []
     filters: Vec<(tsl.Node, tsl.Node)> = [], biases: Vec<(tsl.Node, tsl.Node)> = []
     // The values of a context: a shadow of one light, and indirect light with its cover in w.
     shadow: tsl.Node = tsl.NONE, shadowPlace: tsl.Node = tsl.NONE, indirectDiffuse: tsl.Node = tsl.NONE, indirectSpecular: tsl.Node = tsl.NONE
@@ -370,6 +372,13 @@ priv fn lampLight(scope: ShadowScope, position: tsl.Node, away: tsl.Node, kind: 
         }
     light.assign(light.mul(fall))
     tsl.If(kind.notEqual(number(K_POINT))) { =>
+        for pair in scope.pictures { if tsl.heldBy(pair.1) is .Some(f) {
+            let _ = tsl.If(shadowLight().equal(pair.0)) { =>
+                let coord = projectedAt(scope, second.w(), position)
+                let edge = coord.mul(2f64).sub(1f64).abs().toVar()
+                let _ = tsl.If(edge.x().max(edge.y()).max(edge.z()).lessThan(1f64)) { => light.assign(light.mul(f.call(coord).toVec3())) }
+            }
+        } }
         for k: u32 in 0..maps { tsl.If(flags.shiftRight(number(1)).bitAnd(number(7)).equal(number(k+1))) { => light.assign(light.mul(pictures[k.to_u64()])) } }
         // A light that projects always has a record, and it is a shadow only when the light casts one.
         tsl.If(flags.bitAnd(number(1)).equal(number(0))) { => second.assign(tsl.vec4(-1f64)) }
@@ -382,9 +391,10 @@ priv fn projectedPictures(scope: ShadowScope, position: tsl.Node, maps: u32) -> 
     for k: u32 in 0..maps {
         let row = lightRow(number(MAP_ROW+k/4))
         let coord = projectedAt(scope, if k%4 == 0 { row.x() } else if k%4 == 1 { row.y() } else if k%4 == 2 { row.z() } else { row.w() }, position)
-        let seen = tsl.texture(tsl.textureSource(SOURCE_LIGHT_MAP+k), coord.xy()).xyz().toVar()
         let edge = coord.mul(2f64).sub(1f64).abs().toVar()
-        pictures.push(edge.x().max(edge.y()).max(edge.z()).lessThan(1f64).select(seen, tsl.vec3(1f64)).toVar())
+        let picture = tsl.vec3(1f64).toVar()
+        tsl.If(edge.x().max(edge.y()).max(edge.z()).lessThan(1f64)) { => picture.assign(tsl.texture(tsl.textureSource(SOURCE_LIGHT_MAP+k), coord.xy()).xyz()) }
+        pictures.push(picture)
     }
     pictures
 }
@@ -539,6 +549,7 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32, clustered: bool) -> tsl.Node {
     let scope = shadowScope(mode, if l.place == tsl.NONE { position } else { l.place.toVec3().toVar() }, normalWorld)
     scope.filters = l.filters.clone()
     scope.biases = l.biases.clone()
+    scope.pictures = l.pictures.clone()
     // r188 reads each picture with its mipmaps, so this is outside of the loop.
     let pictures = projectedPictures(scope, position, maps)
     // A backdrop takes the place of the diffuse light, so that light has its own sum.
@@ -578,6 +589,7 @@ priv fn lightLoop(l: Lit, mode: u32, maps: u32, clustered: bool) -> tsl.Node {
                 }
                 light.assign(tsl.vec3(0f64))
             }.Else { =>
+                if scope.pictures.len() != 0 { nameLight(scope, i) }
                 lampLight(scope, position, away, kind, light, second, toward, third, fourth, pictures)
             }
         }

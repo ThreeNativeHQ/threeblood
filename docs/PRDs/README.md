@@ -36,7 +36,7 @@
 | [031](done/PRD-031-android-release.md) | Done · A signed Android release package works | 007 |
 | [032](done/PRD-032-iphone-build.md) | Done · CI builds for a real iPhone, and Apple builds need only the compiler of Xcode | 007, 031 |
 | [033](done/PRD-033-app-settings.md) | Done · A game sets its name, id, version and icon for Android and iPhone | 027, 031, 032 |
-| [034](PRD-034-official-examples.md) | Every official example with ported names runs in Blood | 006 |
+| [034](done/PRD-034-official-examples.md) | Done · Every official example with ported names runs in Blood | 006 |
 | [035](done/PRD-035-safe-area.md) | Done · An app knows the safe area of a phone, and draws at its full resolution | 024 |
 | [036](done/PRD-036-instance-culling.md) | Done · An instanced mesh draws only the copies that the camera sees | 003, 019 |
 | [037](done/PRD-037-clustered-lighting.md) | Done · ClusteredLighting: many lights without a loop over all of them | 019, 021 |

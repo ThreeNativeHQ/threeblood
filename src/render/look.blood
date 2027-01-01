@@ -201,6 +201,45 @@ fn Look.cuts(look: Look, tested: bool) -> bool {
     for index in [N_ALPHA_TEST, N_MASK, N_MASK_SHADOW, N_POSITION, N_CAST_SHADOW_POSITION, N_VERTEX] { if look.node(index) != tsl.NONE { return true } }
     false
 }
+// What the nodes of a caster read and can change without a change of the object, and a hash of its values in one render call.
+struct LookInputs { known: bool = false, ids: Vec<u32> = [], call: u32 = 0, hash: u64 = 0 }
+// 0 for a look whose nodes always give the same result, so its shadow stays.
+@overflow(wrap) fn GpuCache.inputsHash(mut c: GpuCache, look: u64, f: Frame) -> u64 {
+    while c.inputs.len() < c.looks.len() { c.inputs.push(LookInputs {}) }
+    if !c.inputs[look].known {
+        let nodes: Vec<tsl.Node> = []
+        for index in [N_MASK, N_MASK_SHADOW, N_POSITION, N_CAST_SHADOW, N_CAST_SHADOW_POSITION, N_VERTEX] {
+            let node = c.looks[look].node(index)
+            if node != tsl.NONE { nodes.push(node) }
+        }
+        // A shadow map gives these three the values of its own camera.
+        let own = [tsl.cameraProjectionMatrix.id, tsl.cameraViewMatrix.id, tsl.cameraPosition.id]
+        c.inputs[look].ids = [id for id in tsl.inputsOf(nodes) if id != own[0] && id != own[1] && id != own[2]]
+        c.inputs[look].known = true
+        if c.inputs[look].ids.len() != 0 { c.changeable = true }
+    }
+    if c.inputs[look].ids.len() == 0 { return 0 }
+    if c.inputs[look].call == f.call { return c.inputs[look].hash }
+    let hash: u64 = 11
+    for id in c.inputs[look].ids.clone() {
+        let row = tsl.edit { g => g.rows[id.to_u64()] }
+        if row.op == tsl.Op.Storage { hash = blend(hash, c.storageState(row.a, f.number)) }
+        else if row.op == tsl.Op.Texture || row.op == tsl.Op.Compare {
+            let t = tsl.edit { g => g.textures[(row.a-tsl.APP_TEXTURE).to_u64()] }
+            let s = getSlot(t)
+            // A render draws into these, and a compute pass writes into one with a storage view.
+            let drawn = if t.renderTarget() is .Some(_) { f.number } else if s.flags & F_FRAMEBUFFER != 0 { f.number } else if s.gpuStore != 0 { c.computed } else { 0 }
+            hash = blend(blend(blend(hash, t.page), t.slot.to_u64() | t.generation.to_u64() << 32), blend(s.version.to_u64(), drawn))
+        } else if scene.inputOf(id) >= scene.U_MATERIAL { hash = blend(hash, c.changes.to_u64()) }
+        else {
+            let count = tsl.type_length(row.type)*(if row.op == tsl.Op.UniformArray { row.b } else { 1 })
+            hash = tsl.edit { g => { let h = hash; for i: u32 in 0..count { h = blend(h, g.values[(row.a+i).to_u64()].to_bits()) }; h } }
+        }
+    }
+    c.inputs[look].call = f.call
+    c.inputs[look].hash = hash | 1
+    hash | 1
+}
 // The number of a look.
 // Vertex colors that the vertex buffer of look 0 does not have: of a skinned or morphed mesh, or with an alpha that shows.
 const LOOK_TINTED: u32 = 1 << 26

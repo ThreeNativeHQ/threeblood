@@ -1,0 +1,418 @@
+// r188 examples/webgpu_compute_cloth.html
+namespace compute_cloth
+pub fn root() {}
+
+const clothWidth: f64 = 1
+const clothHeight: f64 = 1
+const clothNumSegmentsX: u32 = 30
+const clothNumSegmentsY: u32 = 30
+const sphereRadius: f64 = 0.15
+
+// The start values of the GUI.
+const PARAMS_WIREFRAME: bool = false
+const PARAMS_SPHERE: bool = true
+const PARAMS_WIND: f64 = 1.0
+
+const API_COLOR: u32 = 0x204080 // sRGB
+const API_SHEEN_COLOR: u32 = 0xffffff // sRGB
+
+pub struct VerletVertex { position: [f64; 3], isFixed: bool, springIds: Vec<u32> }
+pub struct VerletSpring { vertex0: u32, vertex1: u32 }
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, timer: three.Timer
+    computeSpringForces: tsl.Node, computeVertexForces: tsl.Node
+    spherePositionUniform: tsl.Node, sphereUniform: tsl.Node, windUniform: tsl.Node
+    vertexWireframeObject: three.Object3D, springWireframeObject: three.Object3D
+    clothMesh: three.Object3D, sphere: three.Object3D
+    timeSinceLastStep: f64, timestamp: f64
+}
+
+fn addVerletVertex(mut verletVertices: Vec<VerletVertex>, x: f64, y: f64, z: f64, isFixed: bool) -> u32 {
+    let id = verletVertices.len().to_u32()
+    verletVertices.push(VerletVertex { position: [x, y, z], isFixed, springIds: [] })
+    id
+}
+
+fn addVerletSpring(mut verletVertices: Vec<VerletVertex>, mut verletSprings: Vec<VerletSpring>, vertex0: u32, vertex1: u32) {
+    let id = verletSprings.len().to_u32()
+    verletVertices[vertex0.to_u64()].springIds.push(id)
+    verletVertices[vertex1.to_u64()].springIds.push(id)
+    verletSprings.push(VerletSpring { vertex0, vertex1 })
+}
+
+fn getIndex(x: u32, y: u32) -> u32 { y * clothNumSegmentsX + x }
+
+fn setupClothMesh(verletVertexColumns: Vec<Vec<u32>>, vertexPositionBuffer: tsl.Node) -> three.Object3D {
+    // This function generates a three Geometry and Mesh to render the cloth based on the verlet systems position data.
+    // Therefore it creates a plane mesh, in which each vertex will be centered in the center of 4 verlet vertices.
+
+    let vertexCount = clothNumSegmentsX * clothNumSegmentsY
+    let geometry = three.BufferGeometry.new()
+
+    // verletVertexIdArray will hold the 4 verlet vertex ids that contribute to each geometry vertex's position
+    let verletVertexIdArray: Vec<u32> = [0u32 for _i in 0..vertexCount * 4]
+    let indices: Vec<u32> = []
+
+    for x: u32 in 0..clothNumSegmentsX {
+        for y: u32 in 0..clothNumSegmentsX {
+            let index = getIndex(x, y).to_u64()
+            let (a, b) = (x.to_u64(), y.to_u64())
+            verletVertexIdArray[index * 4] = verletVertexColumns[a][b]
+            verletVertexIdArray[index * 4 + 1] = verletVertexColumns[a + 1][b]
+            verletVertexIdArray[index * 4 + 2] = verletVertexColumns[a][b + 1]
+            verletVertexIdArray[index * 4 + 3] = verletVertexColumns[a + 1][b + 1]
+
+            if x > 0 && y > 0 {
+                for i in [getIndex(x, y), getIndex(x - 1, y), getIndex(x - 1, y - 1)] { indices.push(i) }
+                for i in [getIndex(x, y), getIndex(x - 1, y - 1), getIndex(x, y - 1)] { indices.push(i) }
+            }
+        }
+    }
+
+    let verletVertexIdBuffer = three.BufferAttribute.new(verletVertexIdArray, 4, false)
+    let positions: Vec<f32> = [0f32 for _i in 0..vertexCount * 3]
+    let positionBuffer = three.BufferAttribute.new(positions, 3, false)
+    geometry.setAttribute("position", positionBuffer)
+    geometry.setAttribute("vertexIds", verletVertexIdBuffer)
+    geometry.setIndex(indices)
+
+    let clothMaterial = three.MeshPhysicalNodeMaterial.new(.{
+        color: API_COLOR,
+        side: three.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        sheen: 1.0,
+        sheenRoughness: 0.5,
+        sheenColor: API_SHEEN_COLOR
+    })
+
+    clothMaterial.positionNode = tsl.Fn({ _ =>
+
+        // gather the position of the 4 verlet vertices and calculate the center position and normal from that
+        let vertexIds = tsl.attribute("vertexIds", "uvec4")
+        let v0 = vertexPositionBuffer.element(vertexIds.x).toVar()
+        let v1 = vertexPositionBuffer.element(vertexIds.y).toVar()
+        let v2 = vertexPositionBuffer.element(vertexIds.z).toVar()
+        let v3 = vertexPositionBuffer.element(vertexIds.w).toVar()
+
+        let top = v0.add(v1)
+        let right = v1.add(v3)
+        let bottom = v2.add(v3)
+        let left = v0.add(v2)
+
+        let tangent = right.sub(left).normalize()
+        let bitangent = bottom.sub(top).normalize()
+
+        let normal = tsl.cross(tangent, bitangent)
+
+        // send the normalView from the vertex shader to the fragment shader
+        clothMaterial.normalNode = tsl.transformNormalToView(normal).toVarying()
+
+        v0.add(v1).add(v2).add(v3).mul(0.25)
+
+    }).call()
+
+    let clothMesh = three.Mesh.new(geometry, clothMaterial)
+    clothMesh.frustumCulled = false
+    clothMesh
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let timer = three.Timer.new()
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true, requiredLimits: .{ maxStorageBuffersInVertexStage: 1 } })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.toneMappingExposure = 1
+
+    let scene = three.Scene.new()
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 0.01, 10)
+    camera.position.set(-1.6, -0.1, -1.6)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 1
+    controls.maxDistance = 3
+    controls.target.set(0, -0.1, 0)
+    controls.update()
+
+    let hdrLoader = three.UltraHDRLoader.new().setPath("textures/equirectangular/")
+
+    let hdrTexture = hdrLoader.load("royal_esplanade_2k.hdr.jpg")
+    hdrTexture.mapping = three.EquirectangularReflectionMapping
+    scene.background = hdrTexture
+    scene.backgroundBlurriness = 0.5
+    scene.environment = hdrTexture
+
+    // setupVerletGeometry
+    // the geometry of the verlet system, a grid of vertices connected by springs
+
+    let verletVertices: Vec<VerletVertex> = []
+    let verletSprings: Vec<VerletSpring> = []
+    let verletVertexColumns: Vec<Vec<u32>> = []
+
+    // create the cloth's verlet vertices
+
+    for x: u32 in 0..clothNumSegmentsX + 1 {
+        let column: Vec<u32> = []
+
+        for y: u32 in 0..clothNumSegmentsY + 1 {
+            let posX = x.to_f64() * (clothWidth / clothNumSegmentsX.to_f64()) - clothWidth * 0.5
+            let posZ = y.to_f64() * (clothHeight / clothNumSegmentsY.to_f64())
+            let isFixed = (y == 0) && ((x % 5) == 0) // make some of the top vertices' positions fixed
+            let vertex = addVerletVertex(mut verletVertices, posX, clothHeight * 0.5, posZ, isFixed)
+            column.push(vertex)
+        }
+
+        verletVertexColumns.push(column)
+    }
+
+    // create the cloth's verlet springs
+
+    for x: u64 in 0..clothNumSegmentsX.to_u64() + 1 {
+        for y: u64 in 0..clothNumSegmentsY.to_u64() + 1 {
+            let vertex0 = verletVertexColumns[x][y]
+            if x > 0 { addVerletSpring(mut verletVertices, mut verletSprings, vertex0, verletVertexColumns[x - 1][y]) }
+            if y > 0 { addVerletSpring(mut verletVertices, mut verletSprings, vertex0, verletVertexColumns[x][y - 1]) }
+            if x > 0 && y > 0 { addVerletSpring(mut verletVertices, mut verletSprings, vertex0, verletVertexColumns[x - 1][y - 1]) }
+            if x > 0 && y < clothNumSegmentsY.to_u64() { addVerletSpring(mut verletVertices, mut verletSprings, vertex0, verletVertexColumns[x - 1][y + 1]) }
+        }
+    }
+
+    // setupVerletVertexBuffers
+    // the buffers holding the vertex data for the compute shaders
+
+    let vertexCount = verletVertices.len().to_u32()
+
+    let springListArray: Vec<u32> = []
+    // this springListArray will hold a list of spring ids, ordered by the id of the vertex affected by that spring.
+    // this is so the compute shader that accumulates the spring forces for each vertex can efficiently iterate over all springs affecting that vertex
+
+    let vertexPositionArray: Vec<f32> = []
+    let vertexParamsArray: Vec<u32> = []
+    // the params Array holds three values for each verlet vertex:
+    // x: isFixed, y: springCount, z: springPointer
+    // isFixed is 1 if the verlet is marked as immovable, 0 if not
+    // springCount is the number of springs connected to that vertex
+    // springPointer is the index of the first spring in the springListArray that is connected to that vertex
+
+    for vertex in verletVertices {
+        vertexPositionArray.push(vertex.position[0].to_f32())
+        vertexPositionArray.push(vertex.position[1].to_f32())
+        vertexPositionArray.push(vertex.position[2].to_f32())
+        vertexParamsArray.push(if vertex.isFixed { 1 } else { 0 })
+        if !vertex.isFixed {
+            vertexParamsArray.push(vertex.springIds.len().to_u32())
+            vertexParamsArray.push(springListArray.len().to_u32())
+            for id in vertex.springIds { springListArray.push(id) }
+        } else {
+            vertexParamsArray.push(0)
+            vertexParamsArray.push(0)
+        }
+    }
+
+    let vertexPositionBuffer = tsl.instancedArray(vertexPositionArray, "vec3").setPBO(true) // setPBO(true) is only important for the WebGL Fallback
+    let vertexForceBuffer = tsl.instancedArray(vertexCount, "vec3")
+    let vertexParamsBuffer = tsl.instancedArray(vertexParamsArray, "uvec3")
+
+    let springListBuffer = tsl.instancedArray(springListArray, "uint").setPBO(true)
+
+    // setupVerletSpringBuffers
+    // the buffers holding the spring data for the compute shaders
+
+    let springCount = verletSprings.len().to_u32()
+
+    let springVertexIdArray: Vec<u32> = []
+    let springRestLengthArray: Vec<f32> = []
+
+    for spring in verletSprings {
+        springVertexIdArray.push(spring.vertex0)
+        springVertexIdArray.push(spring.vertex1)
+        let a = verletVertices[spring.vertex0.to_u64()].position
+        let b = verletVertices[spring.vertex1.to_u64()].position
+        let from = three.Vector3.new(a[0], a[1], a[2])
+        springRestLengthArray.push(from.distanceTo(three.Vector3.new(b[0], b[1], b[2])).to_f32())
+    }
+
+    let springVertexIdBuffer = tsl.instancedArray(springVertexIdArray, "uvec2").setPBO(true)
+    let springRestLengthBuffer = tsl.instancedArray(springRestLengthArray, "float")
+    let springForceBuffer = tsl.instancedArray(springCount * 3, "vec3").setPBO(true)
+
+    // setupUniforms
+
+    let dampeningUniform = tsl.uniform(0.99)
+    let spherePositionUniform = tsl.uniform(three.Vector3.new(0, 0, 0))
+    let sphereUniform = tsl.uniform(1.0)
+    let windUniform = tsl.uniform(1.0)
+    let stiffnessUniform = tsl.uniform(0.2)
+
+    // setupComputeShaders
+    // the compute shaders for the verlet simulation
+    // There are two shaders that are executed for each simulation step
+
+    // 1. computeSpringForces:
+    // This shader computes a force for each spring, depending on the distance between the two vertices connected by that spring and the targeted rest length
+
+    let computeSpringForces = tsl.Fn({ _ =>
+
+        let vertexIds = springVertexIdBuffer.element(tsl.instanceIndex)
+        let restLength = springRestLengthBuffer.element(tsl.instanceIndex)
+
+        let vertex0Position = vertexPositionBuffer.element(vertexIds.x)
+        let vertex1Position = vertexPositionBuffer.element(vertexIds.y)
+
+        let delta = vertex1Position.sub(vertex0Position).toVar()
+        let dist = delta.length().max(tsl.EPSILON).toVar()
+        let force = dist.sub(restLength).mul(stiffnessUniform).mul(delta).mul(0.5).div(dist)
+        springForceBuffer.element(tsl.instanceIndex).assign(force)
+
+    }).call().compute(springCount).setName("Spring Forces")
+
+    // 2. computeVertexForces:
+    // This shader accumulates the force for each vertex.
+    // First it iterates over all springs connected to this vertex and accumulates their forces.
+    // Then it adds a gravital force, wind force, and the collision with the sphere.
+    // In the end it adds the force to the vertex' position.
+
+    let computeVertexForces = tsl.Fn({ _ =>
+
+        let params = vertexParamsBuffer.element(tsl.instanceIndex).toVar()
+        let isFixed = params.x
+        let springCount = params.y
+        let springPointer = params.z
+
+        let _ = tsl.If(isFixed) { =>
+            // don't need to calculate vertex forces if the vertex is set as immovable
+            let _ = tsl.Return()
+        }
+
+        let position = vertexPositionBuffer.element(tsl.instanceIndex).toVar("vertexPosition")
+        let force = vertexForceBuffer.element(tsl.instanceIndex).toVar("vertexForce")
+
+        force.mulAssign(dampeningUniform)
+
+        let ptrStart = springPointer.toVar("ptrStart")
+        let ptrEnd = ptrStart.add(springCount).toVar("ptrEnd")
+
+        let _ = tsl.Loop(tsl.LoopRange { start: ptrStart, end: ptrEnd, type: "uint", condition: "<" }) { i =>
+
+            let springId = springListBuffer.element(i).toVar("springId")
+            let springForce = springForceBuffer.element(springId)
+            let springVertexIds = springVertexIdBuffer.element(springId)
+            let factor = tsl.select(springVertexIds.x.equal(tsl.instanceIndex), 1.0, -1.0)
+            force.addAssign(springForce.mul(factor))
+
+        }
+
+        // gravity
+        force.y.subAssign(0.00005)
+
+        // wind
+        let noise = tsl.triNoise3D(position, 1, tsl.time).sub(0.2).mul(0.0001)
+        let windForce = noise.mul(windUniform)
+        force.z.subAssign(windForce)
+
+        // collision with sphere
+        let deltaSphere = position.add(force).sub(spherePositionUniform)
+        let dist = deltaSphere.length()
+        let sphereForce = tsl.float(sphereRadius).sub(dist).max(0).mul(deltaSphere).div(dist).mul(sphereUniform)
+        force.addAssign(sphereForce)
+
+        vertexForceBuffer.element(tsl.instanceIndex).assign(force)
+        vertexPositionBuffer.element(tsl.instanceIndex).addAssign(force)
+
+    }).call().compute(vertexCount).setName("Vertex Forces")
+
+    // setupWireframe
+    // adds helpers to visualize the verlet system
+
+    // verlet vertex visualizer
+    let vertexWireframeMaterial = three.SpriteNodeMaterial.new()
+    vertexWireframeMaterial.positionNode = vertexPositionBuffer.element(tsl.instanceIndex)
+
+    let vertexWireframeObject = three.Mesh.new(three.PlaneGeometry.new(0.01, 0.01), vertexWireframeMaterial)
+    vertexWireframeObject.frustumCulled = false
+    vertexWireframeObject.count = vertexCount
+    scene.add(vertexWireframeObject)
+
+    // verlet spring visualizer
+    let springWireframePositionBuffer = three.Float32BufferAttribute.new([0, 0, 0, 0, 0, 0], 3, false)
+    let springWireframeIndexBuffer = three.Uint32BufferAttribute.new([0, 1], 1, false)
+    let springWireframeMaterial = three.LineBasicNodeMaterial.new()
+    springWireframeMaterial.positionNode = tsl.Fn({ _ =>
+
+        let vertexIds = springVertexIdBuffer.element(tsl.instanceIndex)
+        let vertexId = tsl.select(tsl.attribute("vertexIndex", "uint").equal(0), vertexIds.x, vertexIds.y)
+        vertexPositionBuffer.element(vertexId)
+
+    }).call()
+
+    let springWireframeGeometry = three.InstancedBufferGeometry.new()
+    springWireframeGeometry.setAttribute("position", springWireframePositionBuffer)
+    springWireframeGeometry.setAttribute("vertexIndex", springWireframeIndexBuffer)
+    springWireframeGeometry.instanceCount = springCount.to_f64()
+
+    let springWireframeObject = three.Line.new(springWireframeGeometry, springWireframeMaterial)
+    springWireframeObject.frustumCulled = false
+    springWireframeObject.count = springCount
+    scene.add(springWireframeObject)
+
+    // setupSphere
+
+    let geometry = three.IcosahedronGeometry.new(sphereRadius * 0.95, 4)
+    let material = three.MeshStandardNodeMaterial.new()
+    let sphere = three.Mesh.new(geometry, material)
+    scene.add(sphere)
+
+    // setupClothMesh
+
+    let clothMesh = setupClothMesh(verletVertexColumns, vertexPositionBuffer)
+    scene.add(clothMesh)
+
+    App {
+        camera, scene, renderer, controls, timer, computeSpringForces, computeVertexForces
+        spherePositionUniform, sphereUniform, windUniform, vertexWireframeObject, springWireframeObject
+        clothMesh, sphere, timeSinceLastStep: 0, timestamp: 0
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+fn updateSphere(mut app: App) {
+    app.sphere.position.set(std.f64.sin(app.timestamp * 2.1) * 0.1, 0, std.f64.sin(app.timestamp * 0.8))
+    app.spherePositionUniform.value = app.sphere.position.get()
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.timer.update(time)
+
+    app.sphere.visible = PARAMS_SPHERE
+    app.sphereUniform.value = if PARAMS_SPHERE { 1.0 } else { 0.0 }
+    app.windUniform.value = PARAMS_WIND
+    app.clothMesh.visible = !PARAMS_WIREFRAME
+    app.vertexWireframeObject.visible = PARAMS_WIREFRAME
+    app.springWireframeObject.visible = PARAMS_WIREFRAME
+
+    let deltaTime = std.f64.min(app.timer.getDelta(), 1.0 / 60.0) // don't advance the time too far, for example when the window is out of focus
+    let stepsPerSecond: f64 = 360 // ensure the same amount of simulation steps per second on all systems, independent of refresh rate
+    let timePerStep = 1.0 / stepsPerSecond
+
+    app.timeSinceLastStep += deltaTime
+
+    while app.timeSinceLastStep >= timePerStep {
+        // run a verlet system simulation step
+        app.timestamp += timePerStep
+        app.timeSinceLastStep -= timePerStep
+        updateSphere(mut app)
+        app.renderer.compute(app.computeSpringForces)
+        app.renderer.compute(app.computeVertexForces)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

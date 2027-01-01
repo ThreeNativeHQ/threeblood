@@ -1,0 +1,142 @@
+// r188 examples/webgpu_compute_geometry.html
+namespace compute_geometry
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, model: three.GLTFRequest
+    pointerPosition: tsl.Node, elasticity: tsl.Node, damping: tsl.Node, brushSize: tsl.Node, brushStrength: tsl.Node
+}
+
+// Gives the compute nodes that set and move the vertices.
+priv fn jelly(app: App, geometry: three.BufferGeometry, object: three.Object3D) -> (tsl.Node, tsl.Node) {
+    // Create storage buffer attribute for modified position.
+
+    let empty: Vec<f32> = []
+    let positionBaseAttribute = geometry.getAttribute("position") ?? three.Float32BufferAttribute.new(empty, 3)
+    let count = positionBaseAttribute.count.to_u32()
+
+    let positionStorageBufferAttribute = three.StorageBufferAttribute.new(count, 3)
+    let speedBufferAttribute = three.StorageBufferAttribute.new(count, 3)
+
+    geometry.setAttribute("storagePosition", positionStorageBufferAttribute)
+
+    // Attributes
+
+    let positionAttribute = tsl.storage(positionBaseAttribute, "vec3")
+    let positionStorageAttribute = tsl.storage(positionStorageBufferAttribute, "vec3")
+
+    let speedAttribute = tsl.storage(speedBufferAttribute, "vec3")
+
+    // Vectors
+
+    // Base vec3 position of the mesh vertices.
+    let basePosition = positionAttribute.element(tsl.instanceIndex)
+    // Mesh vertices after compute modification.
+    let currentPosition = positionStorageAttribute.element(tsl.instanceIndex)
+    // Speed of each mesh vertex.
+    let currentSpeed = speedAttribute.element(tsl.instanceIndex)
+
+    //
+
+    let computeInit = tsl.Fn({ _ =>
+        // Modified storage position starts out the same as the base position.
+
+        currentPosition.assign(basePosition)
+    }).call().compute(count).setName("Jelly / Initialize")
+
+    //
+
+    let computeUpdate = tsl.Fn({ _ =>
+        // pinch
+
+        tsl.If(app.pointerPosition.w.equal(1)) { =>
+            let worldPosition = tsl.objectWorldMatrix(object).mul(currentPosition)
+
+            let dist = worldPosition.distance(app.pointerPosition.xyz)
+            let direction = app.pointerPosition.xyz.sub(worldPosition).normalize()
+
+            let power = app.brushSize.sub(dist).max(0).mul(app.brushStrength)
+
+            currentPosition.addAssign(direction.mul(power))
+        }
+
+        // compute ( jelly )
+
+        let distance = basePosition.distance(currentPosition)
+        let force = app.elasticity.mul(distance).mul(basePosition.sub(currentPosition))
+
+        currentSpeed.addAssign(force)
+        currentSpeed.mulAssign(app.damping)
+
+        currentPosition.addAssign(currentSpeed)
+    }).call().compute(count).setName("Jelly / Update")
+
+    (computeInit, computeUpdate)
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let pointerPosition = tsl.uniform(tsl.vec4(0))
+    let elasticity = tsl.uniform(0.4) // elasticity ( how "strong" the spring is )
+    let damping = tsl.uniform(0.94) // damping factor ( energy loss )
+    let brushSize = tsl.uniform(0.25)
+    let brushStrength = tsl.uniform(0.22)
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 10)
+    camera.position.set(0, 0, 1)
+
+    let scene = three.Scene.new()
+
+    // background
+
+    let bgColor = tsl.screenUV.y.mix(tsl.color(0x9f87f7), tsl.color(0xf2cdcd))
+    let bgVignette = tsl.screenUV.distance(0.5).remapClamp(0.3, 0.8).oneMinus()
+    let bgIntensity: f64 = 4
+
+    scene.backgroundNode = bgColor.mul(bgVignette.mul(tsl.color(0xa78ff6).mul(bgIntensity)))
+
+    // model
+
+    let model = three.GLTFLoader.new().loadAsync("models/gltf/LeePerrySmith/LeePerrySmith.glb")
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 0.7
+    controls.maxDistance = 2
+
+    App { camera, scene, renderer, model, pointerPosition, elasticity, damping, brushSize, brushStrength }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(gltf) {
+        // create jelly effect material
+
+        let mesh = gltf.scene.children[0]
+        let (computeInit, computeUpdate) = jelly(app, mesh.geometry, mesh)
+
+        let material = three.MeshNormalNodeMaterial.new()
+        material.geometryNode = computeUpdate
+        material.positionNode = tsl.attribute("storagePosition")
+
+        // initialize the storage buffer with the base position
+        app.renderer.compute(computeInit)
+
+        // apply the material to the mesh
+
+        mesh.scale.setScalar(0.1)
+        mesh.material = material
+        app.scene.add(mesh)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

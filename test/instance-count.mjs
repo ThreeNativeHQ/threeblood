@@ -29,6 +29,7 @@ try {
     }
     // Step 3 alone never uploads new matrices, so compare with the four boxes drawn at the place of step 2.
     assert((await shot([1,2,3])).equals(await shot([2.5])), 'the grown count shows old matrices')
+    assert((await shot([2.5,4])).equals(await shot([1])), 'DynamicDrawUsage without needsUpdate shows old matrices')
     assert(!(await shot([1])).equals(await shot([2.5])), 'the pictures do not differ by place')
   })
 } finally {rmSync(cwd,{recursive:true,force:true})}

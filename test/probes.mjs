@@ -52,6 +52,10 @@ const ROOM = 1 << 20
 const output = e.blood_alloc(ROOM * 8, 16)
 
 const enc = new TextEncoder()
+const made = Number(e.many_renders())
+assert(made < 400, `300 renders in one frame made ${made} GPU objects`)
+console.log(`300 renders in one frame made ${made} GPU objects`)
+assert.equal(Number(e.bake_group()), 1, 'the bake of a group')
 assert.equal(Number(e.helper_grow()), 1, 'a growing helper kept the rows buffer of its old count')
 class Trace {
   constructor() { this.v = [] }
@@ -322,9 +326,11 @@ await browser(temp, async page => {
         const wall = new T.Mesh(new T.BoxGeometry(4, 3, 0.25), new T.MeshBasicMaterial({ color: 0xe04830 }))
         wall.position.set(0.5, 0.25, 2.5)
         scene.add(wall)
+        scene.background = new T.Color(0x308050)
         grid.bake(renderer, scene, { count: 3 })
         grid.bake(renderer, scene, { start: 3 })
         scene.remove(wall)
+        scene.background = null
       } else if (!kind) grid.bake(renderer, scene, { bounces: 1 })
       else {
         const { LightProbeGridVoxelBaker } = await import('/node_modules/three/examples/jsm/lighting/LightProbeGridVoxelBaker.js')

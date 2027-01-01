@@ -119,6 +119,8 @@ function r188() {
   cube.getWorldPosition(v)
   cube.getWorldPosition(other.up)
   out.push(other.position.x, other.position.z, other.scale.y, direction.x, other.quaternion.y, v.z, other.up.z, other.position.distanceTo(cube.position))
+  const chained = new THREE.Vector3().set(3, 4, 5).add(v).sub(cube.position).multiplyScalar(2)
+  const chains = [chained.x, chained.z, chained.copy(v).sub(cube.position).normalize().x]
   const player = { mesh: cube, position: 0, last: cube.position.clone() }
   player.position = 5
   player.position += 1
@@ -167,6 +169,7 @@ function r188() {
   const bare = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 1))
   const hex = new THREE.Color(0x336699), named = new THREE.Color('tomato')
   out.push(hex.g, named.r, named.b, 50 + 2, 1, +bare.material.isMeshBasicMaterial, 1)
+  out.push(...chains)
   return out
 }
 

@@ -1,0 +1,128 @@
+// r188 examples/webgpu_refraction.html
+namespace refraction
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, smallSphere: three.Object3D }
+
+pub fn start(width: f64, height: f64) -> App {
+    // scene
+    let scene = three.Scene.new()
+
+    // camera
+    let camera = three.PerspectiveCamera.new(45, width / height, 1, 500)
+    camera.position.set(0, 50, 160)
+
+    //
+
+    let geometry = three.IcosahedronGeometry.new(5, 0)
+    let material = three.MeshPhongMaterial.new(.{ color: 0xffffff, emissive: 0x7b7b7b, flatShading: true })
+    let smallSphere = three.Mesh.new(geometry, material)
+    scene.add(smallSphere)
+
+    // textures
+
+    let loader = three.TextureLoader.new()
+
+    let floorNormal = loader.load("textures/floors/FloorsCheckerboard_S_Normal.jpg")
+    floorNormal.wrapS = three.RepeatWrapping
+    floorNormal.wrapT = three.RepeatWrapping
+
+    // refractor
+
+    let verticalNormalScale = 0.1
+    let verticalUVOffset = tsl.texture(floorNormal, tsl.uv().mul(5)).xy.mul(2).sub(1).mul(verticalNormalScale)
+
+    let refractorUV = tsl.screenUV.add(verticalUVOffset)
+    let verticalRefractor = tsl.viewportSharedTexture(tsl.viewportSafeUV(refractorUV)).toInspector("Viewport Texture")
+
+    let planeGeo = three.PlaneGeometry.new(100.1, 100.1)
+
+    let planeRefractor = three.Mesh.new(planeGeo, three.MeshBasicNodeMaterial.new(.{
+        backdropNode: verticalRefractor
+    }))
+    planeRefractor.material.transparent = true
+    planeRefractor.position.y = 50
+    scene.add(planeRefractor)
+
+    // walls
+
+    let planeTop = three.Mesh.new(planeGeo, three.MeshPhongMaterial.new(.{ color: 0xffffff }))
+    planeTop.position.y = 100
+    planeTop.rotateX(std.f64.PI / 2)
+    scene.add(planeTop)
+
+    let planeBottom = three.Mesh.new(planeGeo, three.MeshPhongMaterial.new(.{ color: 0xffffff }))
+    planeBottom.rotateX(-std.f64.PI / 2)
+    scene.add(planeBottom)
+
+    let planeBack = three.Mesh.new(planeGeo, three.MeshPhongMaterial.new(.{ color: 0x7f7fff }))
+    planeBack.position.z = -50
+    planeBack.position.y = 50
+    scene.add(planeBack)
+
+    let planeRight = three.Mesh.new(planeGeo, three.MeshPhongMaterial.new(.{ color: 0x00ff00 }))
+    planeRight.position.x = 50
+    planeRight.position.y = 50
+    planeRight.rotateY(-std.f64.PI / 2)
+    scene.add(planeRight)
+
+    let planeLeft = three.Mesh.new(planeGeo, three.MeshPhongMaterial.new(.{ color: 0xff0000 }))
+    planeLeft.position.x = -50
+    planeLeft.position.y = 50
+    planeLeft.rotateY(std.f64.PI / 2)
+    scene.add(planeLeft)
+
+    // lights
+
+    let mainLight = three.PointLight.new(0xe7e7e7, 2.5, 250, 0)
+    mainLight.position.y = 60
+    scene.add(mainLight)
+
+    let greenLight = three.PointLight.new(0x00ff00, 0.5, 1000, 0)
+    greenLight.position.set(550, 50, 0)
+    scene.add(greenLight)
+
+    let redLight = three.PointLight.new(0xff0000, 0.5, 1000, 0)
+    redLight.position.set(-550, 50, 0)
+    scene.add(redLight)
+
+    let blueLight = three.PointLight.new(0xbbbbfe, 0.5, 1000, 0)
+    blueLight.position.set(0, 50, 550)
+    scene.add(blueLight)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    // controls
+
+    let cameraControls = three.OrbitControls.new(camera, renderer.domElement)
+    cameraControls.target.set(0, 50, 0)
+    cameraControls.maxDistance = 400
+    cameraControls.minDistance = 10
+    cameraControls.update()
+
+    App { camera, scene, renderer, smallSphere }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, now: f64) {
+    let timer = now * 0.01
+
+    app.smallSphere.position.set(
+        std.f64.cos(timer * 0.1) * 30,
+        std.f64.abs(std.f64.cos(timer * 0.2)) * 20 + 5,
+        std.f64.sin(timer * 0.1) * 30
+    )
+    app.smallSphere.rotation.y = (std.f64.PI / 2) - timer * 0.1
+    app.smallSphere.rotation.z = timer * 0.8
+
+    app.renderer.render(app.scene, app.camera)
+}

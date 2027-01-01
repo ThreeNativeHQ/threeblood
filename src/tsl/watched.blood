@@ -34,6 +34,16 @@ pub fn lightProjectionUV(light: three.Object3D, position: Node = positionWorld) 
     at.xyz().div(at.w())
 }
 
+// uniform(camera.matrixWorld) and uniform(camera.position): r188 keeps the object, so the uniform has its value at each render.
+// The lowering step calls these for a property of an object.
+pub trait LiveValue { fn uniform(v: Self) -> Node }
+impl LiveValue for three.Matrix4Ref {
+    fn uniform(v: three.Matrix4Ref) -> Node { let node = uniform(v.get()); edit { g => g.liveMatrices.push((node, v)) }; node }
+}
+impl LiveValue for three.Vector3Ref {
+    fn uniform(v: three.Vector3Ref) -> Node { let node = uniform(v.get()); edit { g => g.liveVectors.push((node, v)) }; node }
+}
+pub fn uniformLive<V: LiveValue>(value: V) -> Node { value.uniform() }
 fn refreshWatched(view: three.Matrix4, shadows: bool) {
     let list = edit { g => g.watched.clone() }
     refreshCopies()
@@ -42,5 +52,8 @@ fn refreshWatched(view: three.Matrix4, shadows: bool) {
         let (texture, matrix) = edit { g => (g.textures[place.to_u64()], g.matrices[place.to_u64()]) }
         matrix.setValue(three.textureMatrix(texture))
     }
+    let (matrices, vectors) = edit { g => (g.liveMatrices.clone(), g.liveVectors.clone()) }
+    for m in matrices { if m.1.known() is .Some(value) { m.0.setValue(value) } }
+    for v in vectors { if v.1.known() is .Some(value) { v.0.setValue(value) } }
     for w in list { if three.watchedValue(w.watch, w.object, view, shadows) is .Some(value) { w.node.setValue(value) } }
 }

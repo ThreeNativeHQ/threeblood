@@ -1,0 +1,297 @@
+// r188 examples/webgpu_lightprobes_complex.html
+namespace lightprobes_complex
+pub fn root() {}
+
+// The start values of the GUI.
+const PARAMS_ENABLED: bool = true
+const PARAMS_SHOW_PROBES: bool = false
+const PARAMS_RESOLUTION: f64 = 6
+const PARAMS_BOUNCES: u32 = 3
+const PARAMS_LIGHT_INTENSITY: f64 = 30
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    probesLeft: three.Object3D, probesRight: three.Object3D, probesHelperLeft: three.Object3D, probesHelperRight: three.Object3D
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // Camera
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 100)
+    camera.position.set(0, 2.5, 16)
+
+    // Scene
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x111111)
+
+    // Materials
+
+    let wallMaterial = three.MeshStandardMaterial.new(.{ color: 0xcccccc, side: three.BackSide })
+    let whiteMat = three.MeshStandardMaterial.new(.{ color: 0xeeeeee })
+
+    // Room shell: x=-8 to 8, z=-4 to 4, y=0 to 5
+
+    let room = three.Mesh.new(three.BoxGeometry.new(16, 5, 8), wallMaterial)
+    room.position.set(0, 2.5, 0)
+    room.receiveShadow = true
+    scene.add(room)
+
+    let redWall = three.Mesh.new(
+        three.PlaneGeometry.new(8, 5),
+        three.MeshStandardMaterial.new(.{ color: 0xdd2200 })
+   )
+    redWall.rotation.y = std.f64.PI / 2
+    redWall.position.set(-7.99, 2.5, 0)
+    scene.add(redWall)
+
+    let blueWall = three.Mesh.new(
+        three.PlaneGeometry.new(8, 5),
+        three.MeshStandardMaterial.new(.{ color: 0x0044ff })
+   )
+    blueWall.rotation.y = -std.f64.PI / 2
+    blueWall.position.set(7.99, 2.5, 0)
+    scene.add(blueWall)
+
+    // Dividing wall at x=0 with doorway
+
+    let dividerMat = three.MeshStandardMaterial.new(.{ color: 0xcccccc, shadowSide: three.FrontSide })
+    let doorwayHalfGap = 1.25
+
+    // Left section of divider (z = -4 to -1.25)
+    let dividerLeft = three.Mesh.new(
+        three.BoxGeometry.new(0.3, 5, 4 - doorwayHalfGap),
+        dividerMat
+   )
+    dividerLeft.position.set(0, 2.5, - (doorwayHalfGap + (4 - doorwayHalfGap) / 2))
+    dividerLeft.castShadow = true
+    dividerLeft.receiveShadow = true
+    scene.add(dividerLeft)
+
+    // Right section of divider (z = 1.25 to 4)
+    let dividerRight = three.Mesh.new(
+        three.BoxGeometry.new(0.3, 5, 4 - doorwayHalfGap),
+        dividerMat
+   )
+    dividerRight.position.set(0, 2.5, doorwayHalfGap + (4 - doorwayHalfGap) / 2)
+    dividerRight.castShadow = true
+    dividerRight.receiveShadow = true
+    scene.add(dividerRight)
+
+    // Lintel above doorway
+    let lintel = three.Mesh.new(
+        three.BoxGeometry.new(0.3, 1.2, doorwayHalfGap * 2),
+        dividerMat
+   )
+    lintel.position.set(0, 4.4, 0)
+    lintel.castShadow = true
+    lintel.receiveShadow = true
+    scene.add(lintel)
+
+    // Left room objects
+
+    // Columns
+    let columnGeom = three.CylinderGeometry.new(0.3, 0.3, 4, 16)
+
+    for x in [-6.0f64, -2.0] {
+
+        for z in [-2.5f64, 2.5] {
+
+            let col = three.Mesh.new(columnGeom, whiteMat)
+            col.position.set(x, 2, z)
+            col.castShadow = true
+            col.receiveShadow = true
+            scene.add(col)
+
+        }
+
+    }
+
+    // Table with golden sphere
+    let tableTop = three.Mesh.new(
+        three.BoxGeometry.new(2.4, 0.12, 1.4),
+        three.MeshStandardMaterial.new(.{ color: 0x886644 })
+   )
+    tableTop.position.set(-4, 1.0, 0)
+    tableTop.castShadow = true
+    tableTop.receiveShadow = true
+    scene.add(tableTop)
+
+    let legGeom = three.BoxGeometry.new(0.1, 1, 0.1)
+
+    for x in [-5.05f64, -2.95] {
+
+        for z in [-0.55f64, 0.55] {
+
+            let leg = three.Mesh.new(legGeom, tableTop.material)
+            leg.position.set(x, 0.5, z)
+            leg.castShadow = true
+            scene.add(leg)
+
+        }
+
+    }
+
+    let sphere = three.Mesh.new(
+        three.SphereGeometry.new(0.35, 32, 32),
+        three.MeshStandardMaterial.new(.{ color: 0xffd700, metalness: 0.3, roughness: 0.4, shadowSide: three.FrontSide })
+   )
+    sphere.position.set(-4, 1.41, 0)
+    sphere.castShadow = true
+    sphere.receiveShadow = true
+    scene.add(sphere)
+
+    // Stepped blocks near red wall
+    let step1 = three.Mesh.new(three.BoxGeometry.new(1.5, 0.5, 1), whiteMat)
+    step1.position.set(-7, 0.25, 0)
+    step1.castShadow = true
+    step1.receiveShadow = true
+    scene.add(step1)
+
+    let step2 = three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1), whiteMat)
+    step2.position.set(-7, 0.5, 0)
+    step2.castShadow = true
+    step2.receiveShadow = true
+    scene.add(step2)
+
+    let step3 = three.Mesh.new(three.BoxGeometry.new(0.5, 1.5, 1), whiteMat)
+    step3.position.set(-7, 0.75, 0)
+    step3.castShadow = true
+    step3.receiveShadow = true
+    scene.add(step3)
+
+    // Right room objects
+
+    // Columns
+    for x in [2.0f64, 6.0] {
+
+        for z in [-2.5f64, 2.5] {
+
+            let col = three.Mesh.new(columnGeom, whiteMat)
+            col.position.set(x, 2, z)
+            col.castShadow = true
+            col.receiveShadow = true
+            scene.add(col)
+
+        }
+
+    }
+
+    // Pedestal with torus knot
+    let pedestal = three.Mesh.new(
+        three.BoxGeometry.new(0.8, 1.2, 0.8),
+        whiteMat
+   )
+    pedestal.position.set(4, 0.6, 0)
+    pedestal.castShadow = true
+    pedestal.receiveShadow = true
+    scene.add(pedestal)
+
+    let torusKnot = three.Mesh.new(
+        three.TorusKnotGeometry.new(0.3, 0.1, 64, 16),
+        three.MeshStandardMaterial.new(.{ color: 0xff44aa, metalness: 0.2, roughness: 0.5 })
+   )
+    torusKnot.position.set(4, 1.65, 0)
+    torusKnot.castShadow = true
+    torusKnot.receiveShadow = true
+    scene.add(torusKnot)
+
+    // Tall cone sculpture
+    let sculpture = three.Mesh.new(
+        three.ConeGeometry.new(0.4, 2.5, 5),
+        whiteMat
+   )
+    sculpture.position.set(6.5, 1.25, -1.5)
+    sculpture.castShadow = true
+    sculpture.receiveShadow = true
+    scene.add(sculpture)
+
+    // Lights
+
+    // Warm point light in left room
+    let warmLight = three.PointLight.new(0xffaa44, 30)
+    warmLight.position.set(-4, 4.5, 0)
+    warmLight.castShadow = true
+    warmLight.shadow.mapSize.setScalar(256)
+    warmLight.shadow.radius = 6
+    warmLight.shadow.bias = -0.002
+    warmLight.shadow.normalBias = 0.05
+    scene.add(warmLight)
+
+    // Cool point light in right room
+    let coolLight = three.PointLight.new(0x88bbff, 30)
+    coolLight.position.set(4, 4.5, 0)
+    coolLight.castShadow = true
+    coolLight.shadow.mapSize.setScalar(256)
+    coolLight.shadow.radius = 6
+    coolLight.shadow.bias = -0.002
+    coolLight.shadow.normalBias = 0.05
+    scene.add(coolLight)
+
+    // Renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.0
+
+    // Controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 2.5, 0)
+    controls.update()
+
+    // Probe volumes
+
+    warmLight.intensity = PARAMS_LIGHT_INTENSITY
+    coolLight.intensity = PARAMS_LIGHT_INTENSITY
+
+    // Each volume lights its own room.
+
+    let resolution = PARAMS_RESOLUTION
+    let probesLeft = three.LightProbeGrid.new(8, 5, 8, resolution, resolution, resolution)
+    probesLeft.position.set(-4, 2.5, 0)
+
+    let probesRight = three.LightProbeGrid.new(8, 5, 8, resolution, resolution, resolution)
+    probesRight.position.set(4, 2.5, 0)
+
+    // Add both volumes after the direct light pass, so that each bounce pass
+    // also sees the other room through the doorway.
+
+    for pass: u32 in 0..PARAMS_BOUNCES + 1 {
+        probesLeft.bake(renderer, scene, .{ cubemapSize: 32, near: 0.05, far: 20, pass: pass })
+        probesRight.bake(renderer, scene, .{ cubemapSize: 32, near: 0.05, far: 20, pass: pass })
+
+        if pass == 0 {
+            scene.add(probesLeft)
+            scene.add(probesRight)
+        }
+    }
+
+    probesLeft.visible = PARAMS_ENABLED
+    probesRight.visible = PARAMS_ENABLED
+
+    // Update debug visualization
+
+    let probesHelperLeft = three.LightProbeGridHelper.new(probesLeft)
+    probesHelperLeft.visible = PARAMS_SHOW_PROBES
+    scene.add(probesHelperLeft)
+
+    let probesHelperRight = three.LightProbeGridHelper.new(probesRight)
+    probesHelperRight.visible = PARAMS_SHOW_PROBES
+    scene.add(probesHelperRight)
+
+    App { camera, scene, renderer, controls, probesLeft, probesRight, probesHelperLeft, probesHelperRight }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

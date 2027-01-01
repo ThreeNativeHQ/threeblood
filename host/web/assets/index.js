@@ -70,8 +70,8 @@ export function assets(push, memory, device) {
       if (!response.ok) throw Error(`${response.status} ${response.statusText}`)
       const blob = await response.blob()
       const bitmap = await createImageBitmap(blob, {
-        premultiplyAlpha: 'none', colorSpaceConversion: file ? 'default' : 'none',
-        imageOrientation: orientation === 1 ? 'flipY' : 'from-image'
+        premultiplyAlpha: 'none', colorSpaceConversion: file || orientation & 2 ? 'default' : 'none',
+        imageOrientation: orientation & 1 ? 'flipY' : 'from-image'
       })
       const { width, height, bytes } = await decodeStraight(bitmap)
       if (premultiplyNames[premultiplyCode] === 'premultiply') premultiply(bytes)

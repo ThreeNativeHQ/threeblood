@@ -1,0 +1,187 @@
+// r188 examples/webgpu_lights_physical.html
+namespace lights_physical
+pub fn root() {}
+
+// ref for lumens: http://www.power-sure.com/lumens.htm
+const bulbPower: f64 = 400.0 // 400 lm (40W)
+// ref for solar irradiances: https://en.wikipedia.org/wiki/Lux
+const hemiIrradiance: f64 = 0.0001 // 0.0001 lx (Moonless Night)
+const shadows: bool = true
+const exposure: f64 = 0.68
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, bulbLight: three.Object3D, bulbMat: three.Material, hemiLight: three.Object3D
+    ballMat: three.Material, cubeMat: three.Material, floorMat: three.Material, previousShadowMap: bool
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 100)
+    camera.position.x = -4
+    camera.position.z = 4
+    camera.position.y = 2
+
+    let scene = three.Scene.new()
+
+    let bulbGeometry = three.SphereGeometry.new(0.02, 16, 8)
+    let bulbLight = three.PointLight.new(0xffee88, 1, 100, 2)
+
+    let bulbMat = three.MeshStandardMaterial.new(.{
+        emissive: 0xffffee,
+        emissiveIntensity: 1,
+        color: 0x000000
+    })
+    bulbLight.add(three.Mesh.new(bulbGeometry, bulbMat))
+    bulbLight.position.set(0, 2, 0)
+    bulbLight.castShadow = true
+    scene.add(bulbLight)
+
+    let hemiLight = three.HemisphereLight.new(0xddeeff, 0x0f0e0d, 0.02)
+    scene.add(hemiLight)
+
+    // r188 sets each map when its picture is there. A map without a picture is white, black for a bump map.
+    let floorMat = three.MeshStandardMaterial.new(.{
+        roughness: 0.8,
+        color: 0xffffff,
+        metalness: 0.2,
+        bumpScale: 1
+    })
+    let textureLoader = three.TextureLoader.new()
+    let map = textureLoader.load("textures/hardwood2_diffuse.jpg")
+    map.wrapS = three.RepeatWrapping
+    map.wrapT = three.RepeatWrapping
+    map.anisotropy = 4
+    map.repeat.set(10, 24)
+    map.colorSpace = three.SRGBColorSpace
+    floorMat.map = map
+    floorMat.needsUpdate = true
+
+    let bumpMap = textureLoader.load("textures/hardwood2_bump.jpg")
+    bumpMap.wrapS = three.RepeatWrapping
+    bumpMap.wrapT = three.RepeatWrapping
+    bumpMap.anisotropy = 4
+    bumpMap.repeat.set(10, 24)
+    floorMat.bumpMap = bumpMap
+    floorMat.needsUpdate = true
+
+    let roughnessMap = textureLoader.load("textures/hardwood2_roughness.jpg")
+    roughnessMap.wrapS = three.RepeatWrapping
+    roughnessMap.wrapT = three.RepeatWrapping
+    roughnessMap.anisotropy = 4
+    roughnessMap.repeat.set(10, 24)
+    floorMat.roughnessMap = roughnessMap
+    floorMat.needsUpdate = true
+
+    let cubeMat = three.MeshStandardMaterial.new(.{
+        roughness: 0.7,
+        color: 0xffffff,
+        bumpScale: 1,
+        metalness: 0.2
+    })
+    let brickMap = textureLoader.load("textures/brick_diffuse.jpg")
+    brickMap.wrapS = three.RepeatWrapping
+    brickMap.wrapT = three.RepeatWrapping
+    brickMap.anisotropy = 4
+    brickMap.repeat.set(1, 1)
+    brickMap.colorSpace = three.SRGBColorSpace
+    cubeMat.map = brickMap
+    cubeMat.needsUpdate = true
+
+    let brickBump = textureLoader.load("textures/brick_bump.jpg")
+    brickBump.wrapS = three.RepeatWrapping
+    brickBump.wrapT = three.RepeatWrapping
+    brickBump.anisotropy = 4
+    brickBump.repeat.set(1, 1)
+    cubeMat.bumpMap = brickBump
+    cubeMat.needsUpdate = true
+
+    let ballMat = three.MeshStandardMaterial.new(.{
+        color: 0xffffff,
+        roughness: 0.5,
+        metalness: 1.0
+    })
+    let earthMap = textureLoader.load("textures/planets/earth_atmos_2048.jpg")
+    earthMap.anisotropy = 4
+    earthMap.colorSpace = three.SRGBColorSpace
+    ballMat.map = earthMap
+    ballMat.needsUpdate = true
+
+    let earthSpecular = textureLoader.load("textures/planets/earth_specular_2048.jpg")
+    earthSpecular.anisotropy = 4
+    earthSpecular.colorSpace = three.SRGBColorSpace
+    ballMat.metalnessMap = earthSpecular
+    ballMat.needsUpdate = true
+
+    let floorGeometry = three.PlaneGeometry.new(20, 20)
+    let floorMesh = three.Mesh.new(floorGeometry, floorMat)
+    floorMesh.receiveShadow = true
+    floorMesh.rotation.x = -std.f64.PI / 2.0
+    scene.add(floorMesh)
+
+    let ballGeometry = three.SphereGeometry.new(0.25, 32, 32)
+    let ballMesh = three.Mesh.new(ballGeometry, ballMat)
+    ballMesh.position.set(1, 0.25, 1)
+    ballMesh.rotation.y = std.f64.PI
+    ballMesh.castShadow = true
+    scene.add(ballMesh)
+
+    let boxGeometry = three.BoxGeometry.new(0.5, 0.5, 0.5)
+    let boxMesh = three.Mesh.new(boxGeometry, cubeMat)
+    boxMesh.position.set(-0.5, 0.25, -1)
+    boxMesh.castShadow = true
+    scene.add(boxMesh)
+
+    let boxMesh2 = three.Mesh.new(boxGeometry, cubeMat)
+    boxMesh2.position.set(0, 0.25, -5)
+    boxMesh2.castShadow = true
+    scene.add(boxMesh2)
+
+    let boxMesh3 = three.Mesh.new(boxGeometry, cubeMat)
+    boxMesh3.position.set(7, 0.25, 0)
+    boxMesh3.castShadow = true
+    scene.add(boxMesh3)
+
+    //
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.toneMapping = three.ReinhardToneMapping
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 1
+    controls.maxDistance = 20
+
+    App { camera, scene, renderer, bulbLight, bulbMat, hemiLight, ballMat, cubeMat, floorMat, previousShadowMap: false }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+//
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.toneMappingExposure = std.f64.pow(exposure, 5.0) // to allow for very bright scenes.
+    app.renderer.shadowMap.enabled = shadows
+    app.bulbLight.castShadow = shadows
+
+    if shadows != app.previousShadowMap {
+        app.ballMat.needsUpdate = true
+        app.cubeMat.needsUpdate = true
+        app.floorMat.needsUpdate = true
+        app.previousShadowMap = shadows
+    }
+
+    app.bulbLight.power = bulbPower
+    app.bulbMat.emissiveIntensity = app.bulbLight.intensity / std.f64.pow(0.02, 2.0) // convert from intensity to irradiance at bulb surface
+
+    app.hemiLight.intensity = hemiIrradiance
+    let time = three.time() * 0.0005
+
+    app.bulbLight.position.y = std.f64.cos(time) * 0.75 + 1.25
+
+    app.renderer.render(app.scene, app.camera)
+}

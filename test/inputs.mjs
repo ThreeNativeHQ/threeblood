@@ -106,10 +106,10 @@ async function compare([kind, FRAMES]) {
   const adapter = await navigator.gpu.requestAdapter()
   const device = await adapter.requestDevice()
   device.onuncapturederror = event => errors.push(event.error.message)
-  let created = 0
+  let created = 0, lists = 0
   for (const name of ['createTexture', 'createBuffer', 'createBindGroup', 'createRenderPipeline', 'createShaderModule', 'createSampler']) {
     const make = device[name]
-    device[name] = function (...args) { created++; return make.apply(this, args) }
+    device[name] = function (...args) { created++; if (args[0].usage & GPUBufferUsage.INDEX) lists++; return make.apply(this, args) }
   }
   const images = []
   const read = (canvas, keep) => {
@@ -128,12 +128,19 @@ async function compare([kind, FRAMES]) {
   if (kind) e.make(0)
   const app = e.make(kind), ids = [0, 1, 2, 3, 4, 5].map(i => e.idOf(app, i))
   for (let i = 0; i < FRAMES; i++) {
-    const before = created
+    const before = created - lists
     if (e.step(app, out, 4096) !== 16) throw Error('The frame does not fit')
     await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     pictures.push(read(canvas, i === FRAMES - 1))
-    made = created - before
+    made = created - lists - before
     await device.queue.onSubmittedWorkDone()
+  }
+  // The simplified shadow shapes are index lists. Blood makes those of one geometry in each frame, so they come after the last picture.
+  for (let i = 0; i < 9; i++) {
+    const before = created
+    e.step(app, out, 4096)
+    await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    if (i === 8) made += created - before
   }
   e.finish(app, out, 4096)
   await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
@@ -297,7 +304,7 @@ async function compare([kind, FRAMES]) {
         () => T.normalMap(tex, T.vec2(0.4, 0.8)),
         () => T.normalMap(tex.xyz.mul(0.8)),
         () => T.bumpMap(tex),
-        () => T.bumpMap(tex, T.float(0.45)),
+        () => T.bumpMap(tex.x.mul(0.5).add(tex.y), T.float(0.45)),
         () => T.bumpMap(tex, T.float(1.5), T.normalViewGeometry)
       ][i]().mul(0.5).add(0.5)
       return made

@@ -1,0 +1,191 @@
+// r188 examples/webgpu_tsl_procedural_terrain.html
+namespace tsl_procedural_terrain
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(35, width / height, 0.1, 100)
+    camera.position.set(-10, 8, -2.2)
+
+    let scene = three.Scene.new()
+
+    // environment
+
+    let hdrLoader = three.HDRLoader.new()
+    let environmentMap = hdrLoader.load("./textures/equirectangular/pedestrian_overpass_1k.hdr")
+    environmentMap.mapping = three.EquirectangularReflectionMapping
+
+    scene.background = environmentMap
+    scene.backgroundBlurriness = 0.5
+    scene.environment = environmentMap
+
+    // lights
+
+    let directionalLight = three.DirectionalLight.new("#ffffff", 2)
+    directionalLight.position.set(6.25, 3, 4)
+    directionalLight.castShadow = true
+    directionalLight.shadow.mapSize.set(1024, 1024)
+    directionalLight.shadow.camera.near = 0.1
+    directionalLight.shadow.camera.far = 30
+    directionalLight.shadow.camera.top = 8
+    directionalLight.shadow.camera.right = 8
+    directionalLight.shadow.camera.bottom = -8
+    directionalLight.shadow.camera.left = -8
+    directionalLight.shadow.normalBias = 0.05
+    scene.add(directionalLight)
+
+    // terrain
+
+    let material = three.MeshStandardNodeMaterial.new(.{
+        metalness: 0,
+        roughness: 0.5,
+        color: "#85d534"
+    })
+
+    let noiseIterations = tsl.uniform(3)
+    let positionFrequency = tsl.uniform(0.175)
+    let warpFrequency = tsl.uniform(6)
+    let warpStrength = tsl.uniform(1)
+    let strength = tsl.uniform(10)
+    let offset = tsl.uniform(three.Vector2.new(0, 0))
+    let normalLookUpShift = tsl.uniform(0.01)
+    let colorSand = tsl.uniform(tsl.color("#ffe894"))
+    let colorGrass = tsl.uniform(tsl.color("#85d534"))
+    let colorSnow = tsl.uniform(tsl.color("#ffffff"))
+    let colorRock = tsl.uniform(tsl.color("#bfbd8d"))
+
+    let vNormal = tsl.varying(tsl.vec3(0))
+    let vPosition = tsl.varying(tsl.vec3(0))
+
+    let terrainElevation = tsl.Fn({ p =>
+        let position = p[0]
+
+        let warpedPosition = position.add(offset).toVar()
+        warpedPosition.addAssign(tsl.mx_noise_float(warpedPosition.mul(positionFrequency).mul(warpFrequency), 1, 0).mul(warpStrength))
+
+        let elevation = tsl.float(0).toVar()
+        tsl.Loop(tsl.LoopRange { type: "float", start: tsl.float(1), end: noiseIterations.toFloat(), condition: "<=" }) { i =>
+            let noiseInput = warpedPosition.mul(positionFrequency).mul(i.mul(2)).add(i.mul(987))
+            let noise = tsl.mx_noise_float(noiseInput, 1, 0).div(i.add(1).mul(2))
+            elevation.addAssign(noise)
+        }
+
+        let elevationSign = tsl.sign(elevation)
+        elevation.assign(elevation.abs().pow(2).mul(elevationSign).mul(strength))
+
+        elevation
+    })
+
+    material.positionNode = tsl.Fn({ _ =>
+        // neighbours positions
+
+        let neighbourA = tsl.positionLocal.xyz.add(tsl.vec3(normalLookUpShift, 0.0, 0.0)).toVar()
+        let neighbourB = tsl.positionLocal.xyz.add(tsl.vec3(0.0, 0.0, normalLookUpShift.negate())).toVar()
+
+        // elevations
+
+        let position = tsl.positionLocal.xyz.toVar()
+        let elevation = terrainElevation.call(tsl.positionLocal.xz)
+        position.y.addAssign(elevation)
+
+        neighbourA.y.addAssign(terrainElevation.call(neighbourA.xz))
+        neighbourB.y.addAssign(terrainElevation.call(neighbourB.xz))
+
+        // compute normal
+
+        let toA = neighbourA.sub(position).normalize()
+        let toB = neighbourB.sub(position).normalize()
+        vNormal.assign(tsl.cross(toA, toB))
+
+        // varyings
+
+        vPosition.assign(position.add(tsl.vec3(offset.x, 0, offset.y)))
+
+        position
+    }).call()
+
+    material.normalNode = tsl.transformNormalToView(vNormal)
+
+    material.colorNode = tsl.Fn({ _ =>
+        let finalColor = colorSand.toVar()
+
+        // grass
+
+        let grassMix = tsl.step(-0.06, vPosition.y)
+        finalColor.assign(grassMix.mix(finalColor, colorGrass))
+
+        // rock
+
+        let rockMix = tsl.step(0.5, tsl.dot(vNormal, tsl.vec3(0, 1, 0))).oneMinus().mul(tsl.step(-0.06, vPosition.y))
+        finalColor.assign(rockMix.mix(finalColor, colorRock))
+
+        // snow
+
+        let snowThreshold = tsl.mx_noise_float(vPosition.xz.mul(25), 1, 0).mul(0.1).add(0.45)
+        let snowMix = tsl.step(snowThreshold, vPosition.y)
+        finalColor.assign(snowMix.mix(finalColor, colorSnow))
+
+        finalColor
+    }).call()
+
+    let geometry = three.PlaneGeometry.new(10, 10, 500, 500)
+    geometry.deleteAttribute("uv")
+    geometry.deleteAttribute("normal")
+    geometry.rotateX(-std.f64.PI * 0.5)
+
+    let terrain = three.Mesh.new(geometry, material)
+    terrain.receiveShadow = true
+    terrain.castShadow = true
+    scene.add(terrain)
+
+    // water
+
+    let water = three.Mesh.new(
+        three.PlaneGeometry.new(10, 10, 1, 1),
+        three.MeshPhysicalMaterial.new(.{
+            transmission: 1,
+            roughness: 0.5,
+            ior: 1.333,
+            color: "#4db2ff"
+        })
+    )
+    water.rotation.x = -std.f64.PI * 0.5
+    water.position.y = -0.1
+    scene.add(water)
+
+    // drag
+    // r188 listens to the pointer on window, and a drag over an invisible plane moves the offset uniform.
+    // A Blood app has no window listener, so the drag is left out.
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.shadowMap.enabled = true
+    renderer.setSize(width, height)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.maxPolarAngle = std.f64.PI * 0.45
+    controls.target.y = -0.5
+    controls.enableDamping = true
+    controls.minDistance = 0.1
+    controls.maxDistance = 50
+
+    App { camera, scene, renderer, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}

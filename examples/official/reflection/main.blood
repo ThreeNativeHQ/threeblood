@@ -1,0 +1,305 @@
+// r188 examples/webgpu_reflection.html
+namespace reflection
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, controls: three.OrbitControls
+    uniformEffector1: tsl.Node, uniformEffector2: tsl.Node, tweenStart: f64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // below uniforms will be animated in animate()
+
+    let uniformEffector1 = tsl.uniform(-0.2)
+    let uniformEffector2 = tsl.uniform(-0.2)
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.25, 30)
+    camera.position.set(4, 2, 4)
+
+    let scene = three.Scene.new()
+    scene.fog = three.Fog.new(0x4195a4, 1, 20)
+    scene.backgroundNode = tsl.normalWorldGeometry.y.mix(tsl.color(0x4195a4), tsl.color(0x0066ff))
+    camera.lookAt(0, 1, 0)
+
+    let sunLight = three.DirectionalLight.new(0xFFE499, 2)
+    sunLight.position.set(7, 5, 7)
+    sunLight.castShadow = true
+    sunLight.shadow.camera.zoom = 1.5
+    sunLight.shadow.mapSize.set(1024, 1024)
+    sunLight.shadow.bias = -0.0001 // remove self-shadowing artifacts
+    scene.add(sunLight)
+
+    let backLight = three.DirectionalLight.new(0x0487e2, 0.5)
+    backLight.position.set(7, -5, 7)
+    scene.add(backLight)
+
+    // textures
+
+    let textureLoader = three.TextureLoader.new()
+
+    let floorColor = textureLoader.load("textures/floors/FloorsCheckerboard_S_Diffuse.jpg")
+    floorColor.wrapS = three.RepeatWrapping
+    floorColor.wrapT = three.RepeatWrapping
+    floorColor.colorSpace = three.SRGBColorSpace
+    floorColor.repeat.set(15, 15)
+
+    let floorNormal = textureLoader.load("textures/floors/FloorsCheckerboard_S_Normal.jpg")
+    floorNormal.wrapS = three.RepeatWrapping
+    floorNormal.wrapT = three.RepeatWrapping
+    floorNormal.repeat.set(15, 15)
+
+    // tree
+
+    let treeMesh = createTreeMesh(uniformEffector1, uniformEffector2)
+    treeMesh.castShadow = true
+    treeMesh.receiveShadow = true
+    scene.add(treeMesh)
+
+    // floor
+
+    let floorUV = tsl.uv().mul(15)
+    let floorNormalOffset = tsl.texture(floorNormal, floorUV).xy.mul(2).sub(1).mul(0.02)
+
+    let reflection = tsl.reflector(.{ resolutionScale: 0.2 })
+    reflection.target.rotateX(-std.f64.PI / 2)
+    reflection.uvNode = reflection.uvNode.add(floorNormalOffset)
+    scene.add(reflection.target)
+
+    let floorMaterial = three.MeshPhongNodeMaterial.new()
+    floorMaterial.colorNode = tsl.texture(floorColor, floorUV)
+    floorMaterial.emissiveNode = reflection.mul(0.25)
+    floorMaterial.normalMap = floorNormal
+    floorMaterial.normalScale.set(0.2, -0.2)
+
+    let floor = three.Mesh.new(three.BoxGeometry.new(50, 0.001, 50), floorMaterial)
+    floor.receiveShadow = true
+    scene.add(floor)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 1
+    controls.maxDistance = 10
+    controls.maxPolarAngle = std.f64.PI / 2
+    controls.enableDamping = true
+    controls.autoRotate = true
+    controls.autoRotateSpeed = 1
+    controls.target.set(0, 1, 0)
+    controls.update()
+
+    // post-processing
+
+    let scenePass = tsl.pass(scene, camera)
+    let scenePassColor = scenePass.getTextureNode()
+    let scenePassDepth = scenePass.getLinearDepthNode().remapClamp(0.3, 0.7)
+
+    let scenePassColorBlurred = tsl.gaussianBlur(scenePassColor)
+    scenePassColorBlurred.directionNode = scenePassDepth
+
+    let vignette = tsl.screenUV.distance(0.5).mul(1.25).clamp().oneMinus().sub(0.2)
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputNode = tsl.blendOverlay(scenePassColorBlurred, vignette)
+
+    App { camera, scene, renderer, renderPipeline, controls, uniformEffector1, uniformEffector2, tweenStart: -1 }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+// The two tweens of the page: TWEEN.js is not a part of three.js. From -0.2 to 1.2 in 3000 ms, Sinusoidal.InOut, repeat( Infinity ).
+priv fn tween(elapsed: f64) -> f64 {
+    if elapsed < 0 { return -0.2 }
+    let t = (elapsed % 3000) / 3000
+    -0.2 + (1.2 + 0.2) * 0.5 * (1 - std.f64.sin(std.f64.PI * (0.5 - t)))
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.controls.update()
+
+    if app.tweenStart < 0 { app.tweenStart = time }
+    app.uniformEffector1.value = tween(time - app.tweenStart - 800)
+    app.uniformEffector2.value = tween(time - app.tweenStart)
+
+    app.renderPipeline.render(mut app.renderer)
+}
+
+priv fn random() -> f64 {
+    (three.MathUtils.randFloat(0, 1) - 0.5) * 2.0
+}
+
+const maxSteps: f64 = 5
+const lengthMult: f64 = 0.8
+
+priv struct Tree { positions: Vec<f32> = [], normals: Vec<f32> = [], colors: Vec<f32> = [], data: Vec<f32> = [], instanceCount: u32 = 0 }
+
+priv fn createTreePart(mut tree: Tree, angle: f64, x: f64, y: f64, z: f64, length: f64, count: f64) {
+    if three.MathUtils.randFloat(0, 1) > (maxSteps / count) * 0.25 { return }
+
+    if count < maxSteps {
+        let newLength = length * lengthMult
+        let newX = x + std.f64.cos(angle) * length
+        let newY = y + std.f64.sin(angle) * length
+        let countSq = std.f64.min(3.2, count * count)
+        let newZ = z + (three.MathUtils.randFloat(0, 1) * countSq - countSq / 2) * length
+
+        let size = 30 - (count * 8)
+        if size > 25 { size = 25 }
+        if size < 10 { size = 10 }
+
+        size = size / 100
+
+        let subSteps = 50.0
+
+        let newPosition = three.Vector3.new()
+        let position = three.Vector3.new()
+        let normal = three.Vector3.new()
+        let color = three.Color.new()
+
+        // below loop generates the instanced data for a tree part
+
+        for i: u64 in 0..50 {
+            tree.instanceCount += 1
+
+            let percent = i.to_f64() / subSteps
+            let extra = 1 / maxSteps
+
+            // position
+
+            newPosition.set(x, y, z).lerp(three.Vector3.new(newX, newY, newZ), percent)
+            position.copy(newPosition)
+
+            position.x += random() * size * 3
+            position.y += random() * size * 3
+            position.z += random() * size * 3
+
+            tree.positions.push(position.x.to_f32())
+            tree.positions.push(position.y.to_f32())
+            tree.positions.push(position.z.to_f32())
+
+            let scale = three.MathUtils.randFloat(0, 1) + 5
+
+            // normal
+
+            normal.copy(position).sub(newPosition).normalize()
+            tree.normals.push(normal.x.to_f32())
+            tree.normals.push(normal.y.to_f32())
+            tree.normals.push(normal.z.to_f32())
+
+            // color
+
+            let h = (count / maxSteps) * 0.5 + three.MathUtils.randFloat(0, 1) * 0.05
+            let _ = color.setHSL(h, 0.75, 0.6 + three.MathUtils.randFloat(0, 1) * 0.1)
+            tree.colors.push(color.r.to_f32())
+            tree.colors.push(color.g.to_f32())
+            tree.colors.push(color.b.to_f32())
+
+            // to save vertex buffers, we store the size, time and seed in a single attribute
+
+            let instanceSize = size * scale
+            let instanceTime = (count / maxSteps) + percent * extra
+            let instanceSeed = three.MathUtils.randFloat(0, 1)
+
+            tree.data.push(instanceSize.to_f32())
+            tree.data.push(instanceTime.to_f32())
+            tree.data.push(instanceSeed.to_f32())
+        }
+
+        for _i: u64 in 0..6 {
+            let newAngle = angle + random()
+            createTreePart(mut tree, newAngle, newX, newY, newZ, newLength + random(), count + 1)
+        }
+    }
+}
+
+priv fn createTreeMesh(uniformEffector1: tsl.Node, uniformEffector2: tsl.Node) -> three.Object3D {
+    let tree = Tree {}
+
+    let angle = std.f64.PI * 0.5
+
+    // the tree is represented as a collection of instances boxes generated with below recursive function
+
+    createTreePart(mut tree, angle, 0, 0, 0, 16, 0)
+
+    let geometry = three.BoxGeometry.new()
+    let material = three.MeshStandardNodeMaterial.new()
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.scale.setScalar(0.05)
+    mesh.count = tree.instanceCount
+    mesh.frustumCulled = false
+
+    // instanced data
+
+    let attributePosition = three.InstancedBufferAttribute.new(tree.positions.clone(), 3)
+    let attributeNormal = three.InstancedBufferAttribute.new(tree.normals.clone(), 3)
+    let attributeColor = three.InstancedBufferAttribute.new(tree.colors.clone(), 3)
+    let attributeData = three.InstancedBufferAttribute.new(tree.data.clone(), 3)
+
+    // TSL
+
+    let instancePosition = tsl.instancedBufferAttribute(attributePosition)
+    let instanceNormal = tsl.instancedBufferAttribute(attributeNormal)
+    let instanceColor = tsl.instancedBufferAttribute(attributeColor)
+    let instanceData = tsl.instancedBufferAttribute(attributeData)
+
+    material.positionNode = tsl.Fn({ _ =>
+        let instanceSize = instanceData.x
+        let instanceTime = instanceData.y
+        let instanceSeed = instanceData.z
+
+        // effectors (these are responsible for the blob-like scale effects)
+
+        let dif1 = tsl.abs(instanceTime.sub(uniformEffector1)).toConst()
+        let effect = dif1.lessThanEqual(0.15).select(tsl.sub(0.15, dif1).mul(tsl.sub(1.7, instanceTime).mul(10)), tsl.float(0))
+
+        let dif2 = tsl.abs(instanceTime.sub(uniformEffector2)).toConst()
+        effect = dif2.lessThanEqual(0.15).select(tsl.sub(0.15, dif2).mul(tsl.sub(1.7, instanceTime).mul(10)), effect)
+
+        // accumulate different vertex animations
+
+        let animated = tsl.positionLocal.add(instancePosition).toVar()
+        let direction = tsl.positionGeometry.normalize().toConst()
+
+        animated = animated.add(direction.mul(effect.add(instanceSize)))
+        animated = animated.sub(direction.mul(effect))
+        animated = animated.add(instanceNormal.mul(effect.mul(1)))
+        animated = animated.add(instanceNormal.mul(tsl.abs(tsl.sin(tsl.time.add(instanceSeed.mul(2))).mul(1.5))))
+
+        animated
+    }).call()
+
+    let squareEdge = tsl.Fn({ _ =>
+        let pos = tsl.uv().sub(tsl.vec2(0.5, 0.5))
+        let squareDistance = tsl.max(tsl.abs(pos.x), tsl.abs(pos.y))
+        squareDistance.div(0.5).clamp(0.85, 1).sub(0.5).mul(2.0)
+    }).call()
+
+    material.colorNode = tsl.Fn({ _ =>
+        squareEdge.sub(instanceColor)
+    }).call()
+
+    material.emissiveNode = tsl.Fn({ _ =>
+        let instanceTime = instanceData.y
+
+        let dif1 = tsl.abs(instanceTime.sub(uniformEffector1)).toConst()
+        let effect1 = dif1.lessThanEqual(0.15).select(tsl.sub(0.15, dif1).mul(tsl.sub(1.7, instanceTime).mul(10)), tsl.float(0))
+
+        let dif2 = tsl.abs(instanceTime.sub(uniformEffector2)).toConst()
+        let effect2 = dif2.lessThanEqual(0.15).select(tsl.sub(0.15, dif2).mul(tsl.sub(1.7, instanceTime).mul(10)), effect1)
+
+        tsl.pow2(tsl.vec3(effect1, 0, effect2)).mul(instanceColor)
+    }).call()
+
+    mesh
+}

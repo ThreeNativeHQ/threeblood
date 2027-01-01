@@ -136,7 +136,8 @@ for(const side of [32,100]) await compare(side)
 async function compare(side){
   const cwd=mkdtempSync(join(tmpdir(),'threeblood-bench-'))
   try {
-    cpSync('bench/instances',join(cwd,'app'),{recursive:true})
+    // The folders in bench/instances are programs of their own.
+    for(const name of ['main.blood','package.blood']) cpSync(join('bench/instances',name),join(cwd,'app',name))
     const file=join(cwd,'app/main.blood')
     writeFileSync(file,readFileSync(file,'utf8').replace('SIDE: u32 = 32','SIDE: u32 = '+side))
     execFileSync(resolve('tools/web/build'),['app'],{cwd,stdio:'inherit'})

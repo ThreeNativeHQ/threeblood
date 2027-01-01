@@ -1,0 +1,278 @@
+// r188 examples/webgpu_tsl_vfx_tornado.html
+namespace tsl_vfx_tornado
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, controls: three.OrbitControls }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(25, width / height, 0.1, 50)
+    camera.position.set(1, 1, 3)
+
+    let scene = three.Scene.new()
+
+    // textures
+
+    let textureLoader = three.TextureLoader.new()
+    let perlinTexture = textureLoader.load("./textures/noises/perlin/rgb-256x256.png")
+    perlinTexture.wrapS = three.RepeatWrapping
+    perlinTexture.wrapT = three.RepeatWrapping
+
+    // TSL functions
+
+    let toRadialUv = tsl.Fn({ p =>
+        let uv = p[0]
+        let multiplier = p[1]
+        let rotation = p[2]
+        let offset = p[3]
+
+        let centeredUv = uv.sub(0.5).toVar()
+        let distanceToCenter = centeredUv.length()
+        let angle = tsl.atan(centeredUv.y, centeredUv.x)
+        let radialUv = tsl.vec2(angle.add(tsl.PI).div(tsl.TWO_PI), distanceToCenter).toVar()
+        radialUv.mulAssign(multiplier)
+        radialUv.x.addAssign(rotation)
+        radialUv.y.addAssign(offset)
+
+        radialUv
+    })
+
+    let toSkewedUv = tsl.Fn({ p =>
+        let uv = p[0]
+        let skew = p[1]
+
+        tsl.vec2(
+            uv.x.add(uv.y.mul(skew.x)),
+            uv.y.add(uv.x.mul(skew.y))
+        )
+    })
+
+    let twistedCylinder = tsl.Fn({ p =>
+        let position = p[0]
+        let parabolStrength = p[1]
+        let parabolOffset = p[2]
+        let parabolAmplitude = p[3]
+        let time = p[4]
+
+        let angle = tsl.atan(position.z, position.x).toVar()
+        let elevation = position.y
+
+        // parabol
+        let radius = parabolStrength.mul(position.y.sub(parabolOffset)).pow(2).add(parabolAmplitude).toVar()
+
+        // turbulences
+        radius.addAssign(tsl.sin(elevation.sub(time).mul(20).add(angle.mul(2))).mul(0.05))
+
+        let twistedPosition = tsl.vec3(
+            tsl.cos(angle).mul(radius),
+            elevation,
+            tsl.sin(angle).mul(radius)
+        )
+
+        twistedPosition
+    })
+
+    // uniforms
+
+    let emissiveColor = tsl.uniform(tsl.color("#ff8b4d"))
+    let timeScale = tsl.uniform(0.2)
+    let parabolStrength = tsl.uniform(1)
+    let parabolOffset = tsl.uniform(0.3)
+    let parabolAmplitude = tsl.uniform(0.2)
+
+    // tornado floor
+
+    let floorMaterial = three.MeshBasicNodeMaterial.new(.{ transparent: true, wireframe: false })
+
+    floorMaterial.outputNode = tsl.Fn({ _ =>
+        let scaledTime = tsl.time.mul(timeScale)
+
+        // noise 1
+        let noise1Uv = toRadialUv.call(
+            tsl.uv(),
+            tsl.vec2(0.5, 0.5),
+            scaledTime,
+            scaledTime
+        )
+        noise1Uv.assign(toSkewedUv.call(
+            noise1Uv,
+            tsl.vec2(-1, 0)
+        ))
+        noise1Uv.mulAssign(tsl.vec2(4, 1))
+        let noise1 = tsl.texture(perlinTexture, noise1Uv, 1).r.remap(0.45, 0.7)
+
+        // noise 2
+        let noise2Uv = toRadialUv.call(
+            tsl.uv(),
+            tsl.vec2(2, 8),
+            scaledTime.mul(2),
+            scaledTime.mul(8)
+        )
+        noise2Uv.assign(toSkewedUv.call(
+            noise2Uv,
+            tsl.vec2(-0.25, 0)
+        ))
+        noise2Uv.mulAssign(tsl.vec2(2, 0.25))
+        let noise2 = tsl.texture(perlinTexture, noise2Uv, 1).b.remap(0.45, 0.7)
+
+        // outer fade
+        let distanceToCenter = tsl.uv().sub(0.5).toVar()
+        let outerFade = tsl.min(
+            distanceToCenter.length().oneMinus().smoothstep(0.5, 0.9),
+            distanceToCenter.length().smoothstep(0, 0.2)
+        )
+
+        // effect
+        let effect = noise1.mul(noise2).mul(outerFade).toVar()
+
+        // output
+        tsl.vec4(
+            emissiveColor.mul(effect.step(0.2)).mul(3), // Emissive
+            effect.smoothstep(0, 0.01) // Alpha
+        )
+    }).call()
+
+    let floor = three.Mesh.new(three.PlaneGeometry.new(2, 2), floorMaterial)
+    floor.rotation.x = -std.f64.PI * 0.5
+    scene.add(floor)
+
+    // tornado cylinder geometry
+
+    let cylinderGeometry = three.CylinderGeometry.new(1, 1, 1, 20, 20, true)
+    cylinderGeometry.translate(0, 0.5, 0)
+
+    // tornado emissive cylinder
+
+    let emissiveMaterial = three.MeshBasicNodeMaterial.new(.{ transparent: true, side: three.DoubleSide, wireframe: false })
+
+    emissiveMaterial.positionNode = twistedCylinder.call(tsl.positionLocal, parabolStrength, parabolOffset, parabolAmplitude.sub(0.05), tsl.time.mul(timeScale))
+
+    emissiveMaterial.outputNode = tsl.Fn({ _ =>
+        let scaledTime = tsl.time.mul(timeScale)
+
+        // noise 1
+        let noise1Uv = tsl.uv().add(tsl.vec2(scaledTime, scaledTime.negate())).toVar()
+        noise1Uv.assign(toSkewedUv.call(
+            noise1Uv,
+            tsl.vec2(-1, 0)
+        ))
+        noise1Uv.mulAssign(tsl.vec2(2, 0.25))
+        let noise1 = tsl.texture(perlinTexture, noise1Uv, 1).r.remap(0.45, 0.7)
+
+        // noise 2
+        let noise2Uv = tsl.uv().add(tsl.vec2(scaledTime.mul(0.5), scaledTime.negate())).toVar()
+        noise2Uv.assign(toSkewedUv.call(
+            noise2Uv,
+            tsl.vec2(-1, 0)
+        ))
+        noise2Uv.mulAssign(tsl.vec2(5, 1))
+        let noise2 = tsl.texture(perlinTexture, noise2Uv, 1).g.remap(0.45, 0.7)
+
+        // outer fade
+        let outerFade = tsl.min(
+            tsl.uv().y.smoothstep(0, 0.1),
+            tsl.uv().y.oneMinus().smoothstep(0, 0.4)
+        )
+
+        // effect
+        let effect = noise1.mul(noise2).mul(outerFade)
+
+        let emissiveColorLuminance = tsl.luminance(emissiveColor)
+
+        // output
+        tsl.vec4(
+            emissiveColor.mul(1.2).div(emissiveColorLuminance), // emissive
+            effect.smoothstep(0, 0.1) // alpha
+        )
+    }).call()
+
+    let emissive = three.Mesh.new(cylinderGeometry, emissiveMaterial)
+    emissive.scale.set(1, 1, 1)
+    scene.add(emissive)
+
+    // tornado dark cylinder
+
+    let darkMaterial = three.MeshBasicNodeMaterial.new(.{ transparent: true, side: three.DoubleSide, wireframe: false })
+
+    darkMaterial.positionNode = twistedCylinder.call(tsl.positionLocal, parabolStrength, parabolOffset, parabolAmplitude, tsl.time.mul(timeScale))
+
+    darkMaterial.outputNode = tsl.Fn({ _ =>
+        let scaledTime = tsl.time.mul(timeScale).add(123.4)
+
+        // noise 1
+        let noise1Uv = tsl.uv().add(tsl.vec2(scaledTime, scaledTime.negate())).toVar()
+        noise1Uv.assign(toSkewedUv.call(
+            noise1Uv,
+            tsl.vec2(-1, 0)
+        ))
+        noise1Uv.mulAssign(tsl.vec2(2, 0.25))
+        let noise1 = tsl.texture(perlinTexture, noise1Uv, 1).g.remap(0.45, 0.7)
+
+        // noise 2
+        let noise2Uv = tsl.uv().add(tsl.vec2(scaledTime.mul(0.5), scaledTime.negate())).toVar()
+        noise2Uv.assign(toSkewedUv.call(
+            noise2Uv,
+            tsl.vec2(-1, 0)
+        ))
+        noise2Uv.mulAssign(tsl.vec2(5, 1))
+        let noise2 = tsl.texture(perlinTexture, noise2Uv, 1).b.remap(0.45, 0.7)
+
+        // outer fade
+        let outerFade = tsl.min(
+            tsl.uv().y.smoothstep(0, 0.2),
+            tsl.uv().y.oneMinus().smoothstep(0, 0.4)
+        )
+
+        // effect
+        let effect = noise1.mul(noise2).mul(outerFade)
+
+        tsl.vec4(
+            tsl.vec3(0),
+            effect.smoothstep(0, 0.01)
+        )
+    }).call()
+
+    let dark = three.Mesh.new(cylinderGeometry, darkMaterial)
+    dark.scale.set(1, 1, 1)
+    scene.add(dark)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setClearColor(0x201919)
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    // post processing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    let scenePass = tsl.pass(scene, camera)
+    let scenePassColor = scenePass.getTextureNode("output")
+
+    let bloomPass = tsl.bloom(scenePassColor, 1, 0.1, 1)
+
+    renderPipeline.outputNode = scenePassColor.add(bloomPass)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.y = 0.4
+    controls.enableDamping = true
+    controls.minDistance = 0.1
+    controls.maxDistance = 50
+
+    App { camera, scene, renderer, renderPipeline, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.controls.update()
+
+    app.renderPipeline.render(mut app.renderer)
+}

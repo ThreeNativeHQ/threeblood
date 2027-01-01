@@ -1039,6 +1039,7 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             if color { if !b.arrays.contains(slot) { b.arrays.push(slot) } } else if !b.depths.contains(slot) { b.depths.push(slot) }
             let at = g.expression(mut b, mut s, row.b, VEC2)
             let layer = g.expression(mut b, mut s, row.c, INT)
+            if color && row.flags & LAYER != 0 && s.stage == FRAGMENT { return "textureSample(x$slot, y$slot, $at, $layer)" }
             if color { return "textureSampleLevel(x$slot, y$slot, $at, $layer, 0.0)" }
             "textureSampleCompareLevel(x$slot, y$slot, $at, $layer, ${g.expression(mut b, mut s, row.d, FLOAT)})"
         }
@@ -1133,11 +1134,15 @@ priv fn Graph.texel_text(g: Graph, mut b: Builder, mut s: Scope, row: Row) -> st
         return "textureSampleCompare(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)"
     }
     let deep = g.depthSource(row.a)
-    if deep != 0 {
+    if deep != 0 || row.flags & GRAD == 0 && row.d == 0 && g.texelSource(row.a) {
         // The nearest texel, with the wrapping of ClampToEdgeWrapping.
         if deep == 2 { return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot))), 0)" }
         let level = if row.c != 0 { g.expression(mut b, mut s, row.c, INT) } else { "0" }
         return "textureLoad(x$slot, vec2<i32>(clamp($at, vec2<f32>(0.0), vec2<f32>(0.99999994)) * vec2<f32>(textureDimensions(x$slot, $level))), $level)"
+    }
+    if row.flags & GRAD != 0 {
+        let size = if cube || g.volumeSource(row.a) { VEC3 } else { VEC2 }
+        return "textureSampleGrad(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, size)}, ${g.expression(mut b, mut s, row.d, size)})"
     }
     let offset = if row.flags & OFFSET != 0 && row.d != 0 { ", ${g.expression(mut b, mut s, row.d, vector(1, 2))}" } else { "" }
     if row.c != 0 { return "textureSampleLevel(x$slot, y$slot, $at, ${g.expression(mut b, mut s, row.c, FLOAT)}$offset)" }
@@ -1173,6 +1178,14 @@ fn Graph.depthSource(g: Graph, id: u32) -> u32 {
     if !texture.isDepthTexture() { return 0 }
     if texture.renderTarget() is .Some(target) { if target.samples() >= 4 { return 2 } }
     1
+}
+// True for a color texture of a render target that r188 reads with textureLoad: both filters are NearestFilter
+// (WGSLNodeBuilder.isUnfilterable). A nearest sampler can round a coordinate at the edge of a texel to the other side.
+fn Graph.texelSource(g: Graph, id: u32) -> bool {
+    if id < APP_TEXTURE || (id - APP_TEXTURE).to_u64() >= g.textures.len() { return false }
+    let texture = g.textures[(id - APP_TEXTURE).to_u64()]
+    if texture.minFilter() != 1003 || texture.magFilter() != 1003 || texture.wrapS() != 1001 || texture.wrapT() != 1001 { return false }
+    texture.renderTarget() is .Some(_) && !texture.isDepthTexture() && !texture.isCubeTexture() && !texture.isVolume()
 }
 // 1 when the texture is gathered, 2 when it is compared: r188 TextureNode.isSampleCompare.
 priv fn Graph.textureUses(g: Graph, id: u32) -> u32 {

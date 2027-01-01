@@ -1,0 +1,196 @@
+// r188 examples/webgpu_volume_lighting.html
+namespace volume_lighting
+pub fn root() {}
+
+const LAYER_VOLUMETRIC_LIGHTING: u32 = 10
+
+pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, controls: three.OrbitControls, teapot: three.Object3D, pointLight: three.Object3D, spotLight: three.Object3D, renderPipeline: three.RenderPipeline }
+
+priv fn sampleGrain(noiseTexture3D: three.Texture, positionRay: tsl.Node, timeScaled: tsl.Node, scale: f64, timeScale: f64) -> tsl.Node {
+    tsl.texture3D(noiseTexture3D, positionRay.add(timeScaled.mul(timeScale)).mul(scale).mod(1), 0).r.add(0.5)
+}
+
+priv fn createTexture3D() -> three.Texture {
+    let size: u64 = 128
+    let data = Vec.with_capacity<u8>(size * size * size)
+
+    let scale = 10.0
+    let perlin = three.ImprovedNoise.new()
+
+    let repeatFactor = 5.0
+
+    for z: u64 in 0..size {
+        for y: u64 in 0..size {
+            for x: u64 in 0..size {
+                let nx = (x.to_f64() / size.to_f64()) * repeatFactor
+                let ny = (y.to_f64() / size.to_f64()) * repeatFactor
+                let nz = (z.to_f64() / size.to_f64()) * repeatFactor
+
+                let noiseValue = perlin.noise(nx * scale, ny * scale, nz * scale)
+
+                data.push(((128 + 128 * noiseValue).to_i32() & 255).to_u8())
+            }
+        }
+    }
+
+    let texture = three.Data3DTexture.new(data.view_of(), 128, 128, 128)
+    texture.format = three.RedFormat
+    texture.minFilter = three.LinearFilter
+    texture.magFilter = three.LinearFilter
+    texture.wrapS = three.RepeatWrapping
+    texture.wrapT = three.RepeatWrapping
+    texture.unpackAlignment = 1
+    texture.needsUpdate = true
+
+    texture
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.toneMappingExposure = 2
+    renderer.shadowMap.enabled = true
+
+    let scene = three.Scene.new()
+
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.position.set(-8, 1, -6)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.maxDistance = 40
+    controls.minDistance = 2
+
+    // Volumetric Fog Area
+
+    let noiseTexture3D = createTexture3D()
+
+    let smokeAmount = tsl.uniform(2)
+    let scatteringAnisotropy = tsl.uniform(0)
+
+    let volumetricMaterial = three.VolumeNodeMaterial.new()
+    volumetricMaterial.steps = 12
+    volumetricMaterial.offsetNode = tsl.bayer16(tsl.screenCoordinate) // Add dithering to reduce banding
+    volumetricMaterial.scatteringAnisotropyNode = scatteringAnisotropy
+    volumetricMaterial.scatteringNode = tsl.Fn({ p =>
+        let positionRay = p[0]
+
+        // Return the amount of fog based on the noise texture
+
+        let timeScaled = tsl.vec3(tsl.time, 0, tsl.time.mul(0.3))
+
+        let density = sampleGrain(noiseTexture3D, positionRay, timeScaled, 0.1, 1)
+        density = density.mul(sampleGrain(noiseTexture3D, positionRay, timeScaled, 0.05, 1))
+        density = density.mul(sampleGrain(noiseTexture3D, positionRay, timeScaled, 0.02, 2))
+
+        smokeAmount.mix(1, density)
+    })
+
+    let volumetricMesh = three.Mesh.new(three.BoxGeometry.new(20, 10, 20), volumetricMaterial)
+    volumetricMesh.receiveShadow = true
+    volumetricMesh.position.y = 2
+    volumetricMesh.layers.disableAll()
+    volumetricMesh.layers.enable(LAYER_VOLUMETRIC_LIGHTING)
+    scene.add(volumetricMesh)
+
+    // Objects
+
+    let teapot = three.Mesh.new(three.TeapotGeometry.new(0.8, 18), three.MeshStandardMaterial.new(.{ color: 0xffffff, side: three.DoubleSide }))
+    teapot.castShadow = true
+    scene.add(teapot)
+
+    let floor = three.Mesh.new(three.PlaneGeometry.new(100, 100), three.MeshStandardMaterial.new(.{ color: 0xffffff }))
+    floor.rotation.x = -std.f64.PI / 2
+    floor.position.y = -3
+    floor.receiveShadow = true
+    scene.add(floor)
+
+    // Lights
+
+    let pointLight = three.PointLight.new(0xf9bb50, 3, 100)
+    pointLight.castShadow = true
+    pointLight.position.set(0, 1.4, 0)
+    pointLight.layers.enable(LAYER_VOLUMETRIC_LIGHTING)
+    scene.add(pointLight)
+
+    let spotLight = three.SpotLight.new(0xffffff, 100)
+    spotLight.position.set(2.5, 5, 2.5)
+    spotLight.angle = std.f64.PI / 6
+    spotLight.penumbra = 1
+    spotLight.decay = 2
+    spotLight.distance = 0
+    spotLight.map = three.TextureLoader.new().setPath("textures/").load("colors.png")
+    spotLight.castShadow = true
+    spotLight.shadow.intensity = 0.98
+    spotLight.shadow.mapSize.width = 1024
+    spotLight.shadow.mapSize.height = 1024
+    spotLight.shadow.camera.near = 1
+    spotLight.shadow.camera.far = 15
+    spotLight.shadow.focus = 1
+    spotLight.layers.enable(LAYER_VOLUMETRIC_LIGHTING)
+    scene.add(spotLight)
+
+    // Post-Processing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    // Layers
+
+    let volumetricLightingIntensity = tsl.uniform(1)
+
+    let volumetricLayer = three.Layers.new()
+    volumetricLayer.disableAll()
+    volumetricLayer.enable(LAYER_VOLUMETRIC_LIGHTING)
+
+    // Scene Pass
+
+    let scenePass = tsl.pass(scene, camera)
+    let sceneDepth = scenePass.getTextureNode("depth")
+
+    // Material - Apply occlusion depth of volumetric lighting based on the scene depth
+
+    volumetricMaterial.depthNode = sceneDepth.sample(tsl.screenUV)
+
+    // Volumetric Lighting Pass
+
+    let volumetricPass = tsl.pass(scene, camera, .{ depthBuffer: false })
+    volumetricPass.name = "Volumetric Lighting"
+    volumetricPass.setLayers(volumetricLayer)
+    volumetricPass.setResolutionScale(0.25)
+
+    // Compose and Denoise
+
+    let denoiseStrength = tsl.uniform(0.6)
+
+    let blurredVolumetricPass = tsl.gaussianBlur(volumetricPass, denoiseStrength)
+
+    let volumetric = blurredVolumetricPass.mul(volumetricLightingIntensity)
+
+    // The alpha of the volume is how much of the scene it hides
+    renderPipeline.outputNode = tsl.vec4(scenePass.rgb.mul(volumetric.a.oneMinus().max(0)).add(volumetric.rgb), 1)
+
+    App { renderer, scene, camera, controls, teapot, pointLight, spotLight, renderPipeline }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, now: f64) {
+    let time = now * 0.001
+    let scale = 2.4
+
+    app.pointLight.position.x = std.f64.sin(time * 0.7) * scale
+    app.pointLight.position.y = std.f64.cos(time * 0.5) * scale
+    app.pointLight.position.z = std.f64.cos(time * 0.3) * scale
+
+    app.spotLight.position.x = std.f64.cos(time * 0.3) * scale
+    app.spotLight.lookAt(0, 0, 0)
+
+    app.teapot.rotation.y = time * 0.2
+
+    app.renderPipeline.render(mut app.renderer)
+}

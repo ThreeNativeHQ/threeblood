@@ -20,6 +20,8 @@ struct Settings {
     step: f64
     // Frames before the first one of STRESS_FRAMES, with the clock stopped.
     hold: u64
+    // The hold starts again after each file.
+    late: bool
     software: bool
     logged: bool
     // The app has its own thread.
@@ -43,7 +45,7 @@ fn Settings.read() -> Result<Settings, str> needs { Sdl } {
     .Ok(Settings {
         mode: mode.clone(), out: setting(c"STRESS_OUT", ""), camera: if view == "close" { 1 } else { 0 }, freeze: number(c"STRESS_FREEZE", 10.0), settle: number(c"STRESS_SETTLE", 60.0),
         profile: number(c"STRESS_PROFILE", 15.0), uncapped: setting(c"STRESS_UNCAPPED", "0") == "1", frames: number(c"STRESS_FRAMES", 2.0).to_u64(), step: number(c"STRESS_STEP", 0.0),
-        hold: number(c"STRESS_HOLD", 0.0).to_u64(), software: environment(c"STRESS_CPU_ADAPTER") is .Some(_), logged: environment(c"STRESS_RECORDS") is .Some(_),
+        hold: number(c"STRESS_HOLD", 0.0).to_u64(), late: setting(c"STRESS_LATE", "0") == "1", software: environment(c"STRESS_CPU_ADAPTER") is .Some(_), logged: environment(c"STRESS_RECORDS") is .Some(_),
         threaded: setting(c"STRESS_THREADS", if mode == "capture" { "1" } else { "2" }) != "1",
     })
 }
@@ -288,8 +290,11 @@ fn captureFrames(settings: Settings, orders: std.sync.Channel<Order>, answers: s
     needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
     let app = match App.start(orders, answers, begin, out, settings.threaded) { .Ok(app) => app, .Err(why) => return .Err(why) }
     let canvas = Canvas {}
-    for i: u64 in 0..settings.hold + std.num.max(settings.frames, 1) {
+    let i: u64 = 0
+    let blank: u64 = 0
+    while i < settings.hold + std.num.max(settings.frames, 1) {
         // The clock stands still while the files of the app arrive.
+        if settings.late && i < settings.hold && exec.assets.queue.len() != 0 { i = 0 }
         if i < settings.hold { Sdl.delayNS(10000000) }
         let passed = if i > settings.hold { (i - settings.hold).to_f64() } else { 0.0 }
         let frame = match app.frame(orders, answers, mut exec, settings.freeze * 1000.0 + passed * settings.step, true) { .Ok(frame) => frame, .Err(why) => return .Err(why) }
@@ -302,6 +307,9 @@ fn captureFrames(settings: Settings, orders: std.sync.Channel<Order>, answers: s
         if why != "" { return .Err(why) }
         // test/platforms.mjs compares this count with the last one.
         if i == settings.hold + 99 { log("frame 100, ${exec.live()} live GPU objects") }
+        // As in the page of test/official.mjs, a held frame before the first picture does not count. Ten seconds at most.
+        if i < settings.hold && !exec.drew && blank < 1000 { blank += 1; continue }
+        i += 1
     }
     let path = if settings.out == "" { "shots/capture.png" } else { settings.out.clone() }
     if writePng(exec, canvas, path) is .Err(why) { return .Err(why.clone()) }

@@ -1,0 +1,156 @@
+// r188 examples/webgpu_lightprobes.html
+namespace lightprobes
+pub fn root() {}
+
+// The start values of the GUI.
+const PARAMS_ENABLED: bool = true
+const PARAMS_SHOW_PROBES: bool = false
+const PARAMS_RESOLUTION: f64 = 6
+const PARAMS_BOUNCES: u32 = 3
+const PARAMS_LIGHT_INTENSITY: f64 = 20
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    probes: three.Object3D, probesHelper: three.Object3D
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    // Camera
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.1, 100)
+    camera.position.set(0, 2.5, 8)
+
+    // Scene
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x111111)
+
+    // Cornell box
+
+    let wallMaterial = three.MeshStandardMaterial.new(.{ color: 0xcccccc })
+    let redMaterial = three.MeshStandardMaterial.new(.{ color: 0xff0000 })
+    let greenMaterial = three.MeshStandardMaterial.new(.{ color: 0x00ff00 })
+
+    // Floor
+    let floor = three.Mesh.new(three.PlaneGeometry.new(6, 6), wallMaterial)
+    floor.rotation.x = -std.f64.PI / 2
+    floor.receiveShadow = true
+    scene.add(floor)
+
+    // Ceiling
+    let ceiling = three.Mesh.new(three.PlaneGeometry.new(6, 6), wallMaterial)
+    ceiling.rotation.x = std.f64.PI / 2
+    ceiling.position.y = 5
+    ceiling.receiveShadow = true
+    scene.add(ceiling)
+
+    // Back wall
+    let backWall = three.Mesh.new(three.PlaneGeometry.new(6, 5), wallMaterial)
+    backWall.position.set(0, 2.5, -3)
+    backWall.receiveShadow = true
+    scene.add(backWall)
+
+    // Front wall
+    let frontWall = three.Mesh.new(three.PlaneGeometry.new(6, 5), wallMaterial)
+    frontWall.rotation.y = std.f64.PI
+    frontWall.position.set(0, 2.5, 3)
+    frontWall.receiveShadow = true
+    scene.add(frontWall)
+
+    // Left wall (red)
+    let leftWall = three.Mesh.new(three.PlaneGeometry.new(6, 5), redMaterial)
+    leftWall.rotation.y = std.f64.PI / 2
+    leftWall.position.set(-3, 2.5, 0)
+    leftWall.receiveShadow = true
+    scene.add(leftWall)
+
+    // Right wall (green)
+    let rightWall = three.Mesh.new(three.PlaneGeometry.new(6, 5), greenMaterial)
+    rightWall.rotation.y = -std.f64.PI / 2
+    rightWall.position.set(3, 2.5, 0)
+    rightWall.receiveShadow = true
+    scene.add(rightWall)
+
+    // Objects inside the box
+
+    let objectMaterial = three.MeshStandardMaterial.new(.{ color: 0xeeeeee })
+
+    // Tall box
+    let tallBox = three.Mesh.new(three.BoxGeometry.new(1.2, 2.5, 1.2), objectMaterial)
+    tallBox.position.set(-0.8, 1.25, -0.8)
+    tallBox.rotation.y = std.f64.PI / 8
+    tallBox.castShadow = true
+    tallBox.receiveShadow = true
+    scene.add(tallBox)
+
+    // Short box
+    let shortBox = three.Mesh.new(three.BoxGeometry.new(1.2, 1.2, 1.2), objectMaterial)
+    shortBox.position.set(1, 0.6, 0.5)
+    shortBox.rotation.y = -std.f64.PI / 6
+    shortBox.castShadow = true
+    shortBox.receiveShadow = true
+    scene.add(shortBox)
+
+    // Sphere (to show smooth GI variation)
+    let sphere = three.Mesh.new(three.SphereGeometry.new(0.5, 32, 32), objectMaterial.clone())
+    sphere.position.set(1, 1.9, 0.5)
+    sphere.castShadow = true
+    sphere.receiveShadow = true
+    scene.add(sphere)
+
+    // Light
+    let light = three.PointLight.new(0xffffff, 20)
+    light.position.set(0, 4.5, 0)
+    light.castShadow = true
+    light.shadow.mapSize.setScalar(256)
+    light.shadow.radius = 10
+    light.shadow.normalBias = -0.02
+    scene.add(light)
+
+    // Renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.0
+
+    // Controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 2.5, 0)
+    controls.update()
+
+    // Bake light probe volume
+
+    light.intensity = PARAMS_LIGHT_INTENSITY
+
+    let resolution = PARAMS_RESOLUTION
+    let probes = three.LightProbeGrid.new(6, 5, 6, resolution, resolution, resolution)
+    probes.position.set(0, 2.5, 0)
+
+    // Each bounce pass captures the light of the previous pass.
+
+    probes.bake(renderer, scene, .{ cubemapSize: 32, near: 0.05, far: 20, bounces: PARAMS_BOUNCES })
+    probes.visible = PARAMS_ENABLED
+    scene.add(probes)
+
+    // Update debug visualization
+
+    let probesHelper = three.LightProbeGridHelper.new(probes)
+    probesHelper.visible = PARAMS_SHOW_PROBES
+    scene.add(probesHelper)
+
+    App { camera, scene, renderer, controls, probes, probesHelper }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

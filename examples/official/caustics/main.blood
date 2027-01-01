@@ -1,0 +1,171 @@
+// r188 examples/webgpu_caustics.html
+namespace caustics
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    gltf: Option<three.Object3D>, model: three.GLTFRequest, causticMap: three.Texture
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(25, width / height, 0.025, 5)
+    camera.position.set(-0.5, 0.35, 0.2)
+
+    let scene = three.Scene.new()
+
+    // light
+
+    let spotLight = three.SpotLight.new(0xffffff, 1)
+    spotLight.position.set(0.2, 0.3, 0.2)
+    spotLight.castShadow = true
+    spotLight.angle = std.f64.PI / 6
+    spotLight.penumbra = 1
+    spotLight.decay = 2
+    spotLight.distance = 0
+    spotLight.shadow.mapType = three.HalfFloatType // For HDR Caustics
+    spotLight.shadow.mapSize.width = 1024
+    spotLight.shadow.mapSize.height = 1024
+    spotLight.shadow.camera.near = 0.1
+    spotLight.shadow.camera.far = 1
+    spotLight.shadow.intensity = 0.95
+    scene.add(spotLight)
+
+    // model / textures
+
+    let dracoLoader = three.DRACOLoader.new()
+
+    let model = three.GLTFLoader.new().setDRACOLoader(dracoLoader).loadAsync("./models/gltf/duck.glb")
+
+    let causticMap = three.TextureLoader.new().load("./textures/opengameart/Caustic_Free.jpg")
+    causticMap.wrapS = three.RepeatWrapping
+    causticMap.wrapT = three.RepeatWrapping
+    causticMap.colorSpace = three.SRGBColorSpace
+
+    //
+
+    let textureLoader = three.TextureLoader.new()
+
+    // glass
+
+    let colorMap = textureLoader.load("textures/colors.png")
+    colorMap.wrapS = three.RepeatWrapping
+    colorMap.wrapT = three.RepeatWrapping
+    colorMap.colorSpace = three.SRGBColorSpace
+
+    let glassMaterial = three.MeshPhysicalNodeMaterial.new()
+    glassMaterial.map = colorMap
+    glassMaterial.side = three.DoubleSide
+    glassMaterial.transparent = true
+    glassMaterial.color = three.Color.new(0xffffff)
+    glassMaterial.transmission = 1
+    glassMaterial.ior = 1.5
+    glassMaterial.metalness = 0
+    glassMaterial.roughness = 0.1
+    glassMaterial.castShadowNode = tsl.vec4(tsl.texture(colorMap).rgb, 0.8)
+
+    let glass = three.Mesh.new(three.PlaneGeometry.new(0.2, 0.2), glassMaterial)
+    glass.position.y = 0.1
+    glass.castShadow = true
+    glass.visible = false
+    scene.add(glass)
+
+    // ground
+
+    let map = textureLoader.load("textures/hardwood2_diffuse.jpg")
+    map.wrapS = three.RepeatWrapping
+    map.wrapT = three.RepeatWrapping
+    map.repeat.set(10, 10)
+
+    let geometry = three.PlaneGeometry.new(2, 2)
+    let material = three.MeshStandardMaterial.new(.{ color: 0x999999, map })
+
+    let ground = three.Mesh.new(geometry, material)
+    ground.rotation.x = -std.f64.PI / 2
+    ground.receiveShadow = true
+    scene.add(ground)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.transmitted = true
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.maxDistance = 3
+    controls.maxPolarAngle = std.f64.PI / 2
+
+    App { camera, scene, renderer, controls, gltf: null, model, causticMap }
+}
+
+// objects / material
+
+priv fn setDuck(gltf: three.Object3D, causticMap: three.Texture) {
+    let duck = gltf.children[0]
+    duck.material = three.MeshPhysicalNodeMaterial.new()
+    duck.material.side = three.DoubleSide
+    duck.material.transparent = true
+    duck.material.color = three.Color.new(0xFFD700)
+    duck.material.transmission = 1
+    duck.material.thickness = 0.25
+    duck.material.ior = 1.5
+    duck.material.metalness = 0
+    duck.material.roughness = 0.1
+    duck.castShadow = true
+
+    // tsl shader
+
+    let causticOcclusion = tsl.uniform(20)
+
+    duck.material.castShadowPositionNode = tsl.Fn({ _ =>
+        // optional: add some distortion to the geometry shadow position if needed
+        tsl.positionLocal
+    }).call()
+
+    duck.material.castShadowNode = tsl.Fn({ _ =>
+        let refractionVector = tsl.refract(tsl.positionViewDirection.negate(), tsl.normalView, tsl.div(1.0, duck.material.ior)).normalize()
+        let viewZ = tsl.normalView.z.pow(causticOcclusion)
+
+        let textureUV = refractionVector.xy.mul(0.6)
+
+        let causticColor = tsl.uniform(duck.material.color)
+        let chromaticAberrationOffset = tsl.normalView.z.pow(-0.9).mul(0.004)
+
+        let causticProjection = tsl.vec3(
+            tsl.texture(causticMap, textureUV.add(tsl.vec2(chromaticAberrationOffset.negate(), 0))).r,
+            tsl.texture(causticMap, textureUV.add(tsl.vec2(0, chromaticAberrationOffset.negate()))).g,
+            tsl.texture(causticMap, textureUV.add(tsl.vec2(chromaticAberrationOffset, chromaticAberrationOffset))).b
+        )
+
+        causticProjection.mul(viewZ.mul(25)).add(viewZ).mul(causticColor)
+    }).call()
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    // r188 makes its renderer after the model is there, so it draws no picture before.
+    if app.model.take() is .Some(file) {
+        let gltf = file.scene
+        gltf.scale.setScalar(0.5)
+        app.scene.add(gltf)
+        setDuck(gltf, app.causticMap)
+        app.gltf = gltf
+    }
+    if app.gltf is .Some(gltf) {
+        for mesh in gltf.children {
+            mesh.rotation.y -= 0.01
+        }
+    }
+
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}

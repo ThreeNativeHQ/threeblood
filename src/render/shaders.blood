@@ -22,6 +22,8 @@ priv const V_FLAT: u64 = 4096
 // How a shader reads shadows has 3 bits, see S_PCF. A depth pass has V_FRONT or V_BOTH for the faces that it draws, and none of them for the back faces. The counts of the clip planes have 4 bits each.
 priv const V_CASCADES: u64 = 13
 priv const V_TRANSMITTED: u64 = 4 << V_CASCADES
+// A depth pass with transmitted color above 1: LightShadow.mapType is a float type.
+priv const V_BRIGHT: u64 = 1 << V_CASCADES
 priv const V_FRONT: u64 = V_LINEAR
 priv const V_BOTH: u64 = V_MULTISAMPLE
 priv const V_UNION: u64 = 16
@@ -434,6 +436,12 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: 24, format: "uint8x4" })
         attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location+1, offset: 28, format: "float32x4" })
     }
+    if separate && key & V_POOLED == 0 {
+        // wgpu drops a vertex buffer without attributes, and the buffers after it move. So slot 1 always has one.
+        let used = false
+        for a in attributes { if a.buffer == 1 { used = true } }
+        if !used { attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: attributes.len().to_u32(), offset: 0, format: "float32" }) }
+    }
     let rows = c.rowsLayout(if key & V_MORPHED != 0 { 2 } else if key & (V_SKINNED | V_POOLED) != 0 { 1 } else { 0 })
     let all: Vec<gpu.BindGroupLayout> = [layouts[0], layouts[1], rows]
     let storages: Vec<[u32; 3]> = []
@@ -451,7 +459,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
     else if storages.len() != 0 { storages.clear(); all.push(c.lightLayout()) }
     let pipeline = if key & V_DEPTH != 0 {
         let colors: Vec<gpu.ColorTargetState> = []
-        if key & V_TRANSMITTED != 0 { colors.push(gpu.ColorTargetState { format: "rgba8unorm" }) }
+        if key & V_TRANSMITTED != 0 { colors.push(gpu.ColorTargetState { format: shadowColor(key & V_BRIGHT != 0) }) }
         gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), colors.view_of(), vertex: module, fragment: if key & (V_CLIPPED | V_TRANSMITTED) != 0 || surface { module } else { gpu.ShaderModule {} }, cullMode: if key & V_BOTH != 0 { "none" } else if key & V_FRONT != 0 { "back" } else { "front" }, frontFace: gpu.frontFace(three.FrontSide, look.flags & LOOK_MIRRORED != 0), depthFormat: "depth32float")
     } else {
         let blend = look.blendState(key & V_TRANSPARENT != 0)
@@ -460,7 +468,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         let topology = if key & V_POINTS != 0 { "point-list" } else if key & V_LINE_STRIP != 0 { "line-strip" }
             else if key & V_LINE_LIST != 0 { "line-list" } else { "triangle-list" }
         let strip = if key & V_LINE_STRIP != 0 && key & V_POOLED == 0 { "uint32" } else { "" }
-        let cull = if key & (V_LINE_STRIP | V_LINE_LIST | V_POINTS | V_SPRITE | V_WIDE) != 0 { "none" } else { gpu.cullMode(look.side) }
+        let cull = if key & (V_LINE_STRIP | V_LINE_LIST | V_POINTS | V_WIDE) != 0 { "none" } else { gpu.cullMode(look.side) }
         let place = outputPlace(key)
         let colors: Vec<gpu.ColorTargetState> = []
         if place == 0 { colors.push(gpu.ColorTargetState { format: canvasFormat(key), blend: if look.multiplies(key, surface) { gpu.blending(look.blending, true) } else { blend.clone() }, writeMask: mask }) }
@@ -473,7 +481,7 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
         let depthName = if place == 0 { depthFormat(key) } else { c.outputs[place-1].depth.clone() }
         gpu.createRenderPipeline(all.view_of(), buffers.view_of(), attributes.view_of(), colors.view_of(),
             vertex: module, fragment: module, cullMode: cull, topology: topology, stripIndexFormat: strip,
-            alphaToCoverageEnabled: (key & V_A2C != 0 || look.flags & LOOK_COVERAGE != 0) && key & V_MULTISAMPLE != 0, frontFace: gpu.frontFace(look.side, look.flags & LOOK_MIRRORED != 0),
+            alphaToCoverageEnabled: (key & V_A2C != 0 || look.flags & LOOK_COVERAGE != 0) && key & V_MULTISAMPLE != 0, frontFace: gpu.frontFace(look.side, look.flags & LOOK_MIRRORED != 0 && key & V_SPRITE_MESH != V_SPRITE),
             depthWriteEnabled: key & V_AFTER_PREPASS != V_AFTER_PREPASS && look.flags & LOOK_NO_DEPTH_WRITE == 0, depthBias: look.offset[1].to_i32(), depthBiasSlopeScale: look.offset[0],
             stencil: if stencil { gpu.StencilFaceState { compare: gpu.compare(look.stencil[0]), failOp: gpu.stencilOperation(look.stencil[4]), depthFailOp: gpu.stencilOperation(look.stencil[5]), passOp: gpu.stencilOperation(look.stencil[6]) } } else { gpu.StencilFaceState {} },
             stencilReadMask: if stencil { look.stencil[2] & 0xff } else { 0xff }, stencilWriteMask: if stencil { look.stencil[3] & 0xff } else { 0xff },

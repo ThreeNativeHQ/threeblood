@@ -129,7 +129,8 @@ async function compare() {
     }
     const early = e.words(app, out, LIMIT)
     const again = early ? [] : await wait()
-    const facts = [...new Uint32Array(e.memory.buffer, out, e.facts(app, out, LIMIT))]
+    const count = e.facts(app, out, LIMIT)
+    const facts = [...new Uint32Array(e.memory.buffer, out, count)]
     e.finish(app, out, LIMIT)
     await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
     const live = exec.live()

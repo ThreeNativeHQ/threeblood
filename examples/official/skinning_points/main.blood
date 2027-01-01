@@ -1,0 +1,115 @@
+// r188 examples/webgpu_skinning_points.html
+namespace skinning_points
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, timer: three.Timer, request: three.GLTFRequest, mixer: Option<three.AnimationMixer>, updates: Vec<tsl.Node>, started: bool }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 1, 1000)
+    camera.position.set(0, 300, -85)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x111111)
+    camera.lookAt(0, 0, -85)
+
+    scene.add(three.AmbientLight.new(0xffffff, 10))
+
+    let timer = three.Timer.new()
+
+    let loader = three.GLTFLoader.new()
+    let request = loader.loadAsync("models/gltf/Michelle.glb")
+
+    //renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    App { camera, scene, renderer, timer, request, mixer: .None, updates: [], started: false }
+}
+
+// The points of one skinned mesh. Gives the compute node that moves them.
+// In r188 that compute node is the positionNode of the material, and the renderer runs it in each frame.
+// A Blood compute node is no value of a material, so animate() runs it.
+priv fn addPoints(scene: three.Object3D, child: three.Object3D) -> tsl.Node {
+    child.visible = false
+
+    let countOfPoints = child.geometry.getAttribute("position").count.to_u32()
+
+    let pointPositionArray = tsl.instancedArray(countOfPoints, "vec3").setPBO(true)
+    let pointSpeedArray = tsl.instancedArray(countOfPoints, "vec3").setPBO(true)
+
+    let pointSpeedAttribute = pointSpeedArray.toAttribute()
+    let skinningPosition = tsl.computeSkinning(child)
+
+    let materialPoints = three.PointsNodeMaterial.new()
+    materialPoints.colorNode = pointSpeedAttribute.mul(0.6).mix(tsl.color(0x0066ff), tsl.color(0xff9000))
+    materialPoints.opacityNode = tsl.shapeCircle()
+    materialPoints.sizeNode = pointSpeedAttribute.length().exp().min(5).mul(5).add(1)
+    materialPoints.sizeAttenuation = false
+    materialPoints.alphaTest = 0.5
+
+    let updateSkinningPoints = tsl.Fn({ _ =>
+        let pointPosition = pointPositionArray.element(tsl.instanceIndex)
+        let pointSpeed = pointSpeedArray.element(tsl.instanceIndex)
+
+        let skinningWorldPosition = tsl.objectWorldMatrix(child).mul(skinningPosition)
+
+        let skinningSpeed = skinningWorldPosition.sub(pointPosition)
+
+        pointSpeed.assign(skinningSpeed)
+        pointPosition.assign(skinningWorldPosition)
+    })
+
+    materialPoints.positionNode = pointPositionArray.toAttribute()
+
+    let pointCloud = three.Sprite.new(materialPoints)
+    pointCloud.count = countOfPoints
+    scene.add(pointCloud)
+
+    updateSkinningPoints.call().compute(countOfPoints).setName("Skinning Points / Update")
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.request.take() is .Some(gltf) {
+        let object = gltf.scene
+        let mixer = three.AnimationMixer.new(object)
+
+        let action = mixer.clipAction(gltf.animations[0])
+        action.play()
+        app.mixer = mixer
+
+        let meshes: Vec<three.Object3D> = []
+        object.traverse({ child =>
+            if child.isMesh { meshes.push(child) }
+        })
+        for child in meshes { app.updates.push(addPoints(app.scene, child)) }
+
+        object.scale.set(100, 100, 100)
+        object.rotation.x = -std.f64.PI / 2
+
+        app.scene.add(object)
+    }
+
+    app.timer.update()
+
+    let delta = app.timer.getDelta()
+
+    if app.mixer is .Some(mixer) { mixer.update(delta) }
+
+    app.scene.updateMatrixWorld()
+    for update in app.updates {
+        // onInit: initialize point positions and speeds
+        if !app.started { app.renderer.compute(update) }
+        app.renderer.compute(update)
+    }
+    if app.updates.len() > 0 { app.started = true }
+
+    app.renderer.render(app.scene, app.camera)
+}

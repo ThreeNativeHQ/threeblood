@@ -1,0 +1,157 @@
+// r188 examples/webgpu_tsl_angular_slicing.html
+namespace tsl_angular_slicing
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, model: three.GLTFRequest, slicedMaterial: three.Material, defaultMaterial: three.Material }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(35, width / height, 0.1, 100)
+    camera.position.set(-5, 5, 12)
+
+    let scene = three.Scene.new()
+
+    // environment
+
+    let hdrLoader = three.UltraHDRLoader.new()
+    let environmentMap = hdrLoader.load("textures/equirectangular/royal_esplanade_2k.hdr.jpg")
+    environmentMap.mapping = three.EquirectangularReflectionMapping
+
+    scene.background = environmentMap
+    scene.environment = environmentMap
+
+    // lights
+
+    let directionalLight = three.DirectionalLight.new("#ffffff", 4)
+    directionalLight.position.set(6.25, 3, 4)
+    directionalLight.castShadow = true
+    directionalLight.shadow.mapSize.set(2048, 2048)
+    directionalLight.shadow.camera.near = 0.1
+    directionalLight.shadow.camera.far = 30
+    directionalLight.shadow.camera.top = 8
+    directionalLight.shadow.camera.right = 8
+    directionalLight.shadow.camera.bottom = -8
+    directionalLight.shadow.camera.left = -8
+    directionalLight.shadow.normalBias = 0.05
+    scene.add(directionalLight)
+
+    // TSL functions
+
+    let inAngle = tsl.Fn({ p =>
+        let position = p[0]
+        let angleStart = p[1]
+        let angleArc = p[2]
+
+        let angle = tsl.atan(position.y, position.x).sub(angleStart).mod(tsl.TWO_PI).toVar()
+        angle.greaterThan(0).and(angle.lessThan(angleArc))
+    })
+
+    // materials
+
+    let defaultMaterial = three.MeshPhysicalNodeMaterial.new(.{
+        metalness: 0.5,
+        roughness: 0.25,
+        envMapIntensity: 0.5,
+        color: "#858080"
+    })
+
+    let slicedMaterial = three.MeshPhysicalNodeMaterial.new(.{
+        metalness: 0.5,
+        roughness: 0.25,
+        envMapIntensity: 0.5,
+        color: "#858080",
+        side: three.DoubleSide
+    })
+
+    // uniforms
+
+    let sliceStart = tsl.uniform(1.75)
+    let sliceArc = tsl.uniform(1.25)
+    let sliceColor = tsl.uniform(tsl.color("#b62f58"))
+
+    // mask
+
+    let mask = inAngle.call(tsl.positionLocal.xy, sliceStart, sliceArc).not()
+
+    slicedMaterial.maskNode = mask
+
+    // output
+
+    slicedMaterial.outputNode = tsl.Fn({ _ =>
+        // backface color
+
+        let finalOutput = tsl.output
+        tsl.If(tsl.frontFacing.not()) {
+            finalOutput.assign(tsl.vec4(sliceColor, 1))
+        }
+
+        finalOutput
+    }).call()
+
+    // model
+
+    let dracoLoader = three.DRACOLoader.new()
+
+    let gltfLoader = three.GLTFLoader.new()
+        .setDRACOLoader(dracoLoader)
+
+    let model = gltfLoader.loadAsync("./models/gltf/gears.glb")
+
+    // plane
+
+    let plane = three.Mesh.new(
+        three.PlaneGeometry.new(10, 10, 10),
+        three.MeshStandardMaterial.new(.{ color: "#aaaaaa" })
+    )
+    plane.receiveShadow = true
+    plane.position.set(-4, -3, -4)
+    plane.lookAt(three.Vector3.new(0, 0, 0))
+    scene.add(plane)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1
+    renderer.shadowMap.enabled = true
+    renderer.setSize(width, height)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableDamping = true
+    controls.minDistance = 0.1
+    controls.maxDistance = 50
+
+    App { camera, scene, renderer, controls, model, slicedMaterial, defaultMaterial }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let model = gltf.scene
+        let slicedMaterial = app.slicedMaterial
+        let defaultMaterial = app.defaultMaterial
+
+        model.traverse({ child =>
+            if child.isMesh {
+                if child.name == "outerHull" { child.material = slicedMaterial }
+                else { child.material = defaultMaterial }
+
+                child.castShadow = true
+                child.receiveShadow = true
+            }
+        })
+
+        app.scene.add(model)
+    }
+
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}

@@ -1,0 +1,219 @@
+// r188 examples/webgpu_sandbox.html
+namespace sandbox
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, request: three.LoaderRequest<three.Texture>, box: three.Object3D, morphMesh: three.Object3D }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.1, 10)
+    camera.position.z = 4
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x222222)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // textures
+
+    let textureLoader = three.TextureLoader.new()
+    let uvTexture = textureLoader.load("./textures/uv_grid_opengl.jpg")
+    uvTexture.wrapS = three.RepeatWrapping
+    uvTexture.wrapT = three.RepeatWrapping
+    uvTexture.name = "uv_grid"
+
+    let textureDisplace = textureLoader.load("./textures/transition/transition1.png")
+    textureDisplace.wrapS = three.RepeatWrapping
+    textureDisplace.wrapT = three.RepeatWrapping
+
+    // compressed texture
+
+    let ktxLoader = three.KTX2Loader.new()
+        .detectSupport(renderer)
+
+    let request = three.KTX2Loader.loadAsync(ktxLoader, "./textures/ktx2/2d_uastc.ktx2")
+
+    // box mesh
+
+    let geometryBox = three.BoxGeometry.new()
+    let materialBox = three.MeshBasicNodeMaterial.new()
+
+    // birection speed
+    let timerScaleNode = tsl.time.mul(tsl.vec2(-0.5, 0.1))
+    let animateUV = tsl.uv().add(timerScaleNode)
+
+    let textureNode = tsl.texture(uvTexture, animateUV)
+
+    materialBox.colorNode = tsl.mix(textureNode, tsl.checker(animateUV), 0.5)
+
+    let box = three.Mesh.new(geometryBox, materialBox)
+    box.position.set(-1, 1, 0)
+    scene.add(box)
+
+    // displace example
+
+    let geometrySphere = three.SphereGeometry.new(0.5, 64, 64)
+    let materialSphere = three.MeshBasicNodeMaterial.new()
+
+    let displaceY = tsl.texture(textureDisplace).x.mul(0.25)
+
+    let displace = tsl.normalLocal.mul(displaceY)
+
+    materialSphere.colorNode = displaceY
+    materialSphere.positionNode = tsl.positionLocal.add(displace)
+
+    let sphere = three.Mesh.new(geometrySphere, materialSphere)
+    sphere.position.set(-3, -1, 0)
+    scene.add(sphere)
+
+    // data texture
+
+    let geometryPlane = three.PlaneGeometry.new()
+    let materialPlane = three.MeshBasicNodeMaterial.new()
+    materialPlane.colorNode = tsl.texture(createDataTexture()).add(tsl.color(0x0000FF))
+    materialPlane.transparent = true
+
+    let plane = three.Mesh.new(geometryPlane, materialPlane)
+    plane.position.set(-1, -1, 0)
+    scene.add(plane)
+
+    // points
+
+    let points: Vec<three.Vector3> = []
+
+    for _ in 0..1000 {
+        let point = three.Vector3.new()
+        point.random().subScalar(0.5)
+        points.push(point)
+    }
+
+    let geometryPoints = three.BufferGeometry.new().setFromPoints(points.view_of())
+    let materialPoints = three.PointsNodeMaterial.new()
+
+    materialPoints.colorNode = tsl.positionLocal.mul(3)
+
+    let pointCloud = three.Points.new(geometryPoints, materialPoints)
+    pointCloud.position.set(1, -1, 0)
+    scene.add(pointCloud)
+
+    // lines
+
+    let geometryLine = three.BufferGeometry.new().setFromPoints([
+        three.Vector3.new(-0.5, -0.5, 0),
+        three.Vector3.new(0.5, -0.5, 0),
+        three.Vector3.new(0.5, 0.5, 0),
+        three.Vector3.new(-0.5, 0.5, 0),
+        three.Vector3.new(-0.5, -0.5, 0)
+    ])
+
+    geometryLine.setAttribute("color", geometryLine.attributes.position)
+
+    let materialLine = three.LineBasicNodeMaterial.new()
+    materialLine.colorNode = tsl.attribute("color")
+    let line = three.Line.new(geometryLine, materialLine)
+    line.position.set(1, 1, 0)
+    scene.add(line)
+
+    // morph targets
+
+    let geometryMorph = three.BoxGeometry.new(1, 1, 1, 8, 8, 8)
+    let positionMorph = geometryMorph.attributes.position
+    let count = positionMorph.count.to_u64()
+    let colors: Vec<f32> = Vec.filled(count * 3, 0.0f32)
+    let morphPositions: Vec<f32> = Vec.filled(count * 3, 0.0f32)
+    let morphColors: Vec<f32> = Vec.filled(count * 3, 0.0f32)
+
+    let vertex = three.Vector3.new()
+
+    for i: u64 in 0..count {
+        vertex.fromBufferAttribute(positionMorph, i).normalize().multiplyScalar(0.7)
+        morphPositions[i * 3] = vertex.x.to_f32()
+        morphPositions[i * 3 + 1] = vertex.y.to_f32()
+        morphPositions[i * 3 + 2] = vertex.z.to_f32()
+
+        // red -> blue
+        colors[i * 3] = 1
+        morphColors[i * 3 + 2] = 1
+    }
+
+    geometryMorph.setAttribute("color", three.BufferAttribute.new(colors, 3))
+    let morphAttributes: Map<str, Vec<three.BufferAttribute>> = Map.new()
+    morphAttributes.insert("position", [three.BufferAttribute.new(morphPositions, 3)])
+    morphAttributes.insert("color", [three.BufferAttribute.new(morphColors, 3)])
+    geometryMorph.morphAttributes = morphAttributes
+
+    let materialMorph = three.MeshBasicNodeMaterial.new(.{ vertexColors: true })
+
+    let morphMesh = three.Mesh.new(geometryMorph, materialMorph)
+    morphMesh.position.set(3, 1, 0)
+    scene.add(morphMesh)
+
+    App { camera, scene, renderer, request, box, morphMesh }
+}
+
+priv fn createDataTexture() -> three.Texture {
+    let color = three.Color.new(0xff0000)
+
+    let width: u32 = 512
+    let height: u32 = 512
+
+    let size = (width * height).to_u64()
+    let data: Vec<u8> = Vec.with_capacity(4 * size)
+
+    let r = std.f64.floor(color.r * 255).to_u8()
+    let g = std.f64.floor(color.g * 255).to_u8()
+    let b = std.f64.floor(color.b * 255).to_u8()
+
+    for _ in 0..size {
+        data.push(r)
+        data.push(g)
+        data.push(b)
+        data.push(255)
+    }
+
+    let texture = three.DataTexture.new(data.view_of(), width, height, three.RGBAFormat)
+    texture.needsUpdate = true
+    texture
+}
+
+// Correct UVs to be compatible with flipY=false textures.
+priv fn flipY(geometry: three.BufferGeometry) -> three.BufferGeometry {
+    let uv = geometry.attributes.uv
+
+    for i: u64 in 0..uv.count.to_u64() {
+        uv.setY(i.to_f64(), 1 - uv.getY(i.to_f64()))
+    }
+
+    geometry
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.request.take() is .Some(ktxTexture) {
+        let materialCompressed = three.MeshBasicNodeMaterial.new()
+        materialCompressed.colorNode = tsl.texture(ktxTexture)
+        materialCompressed.emissiveNode = tsl.oscSine().mix(tsl.color(0x663300), tsl.color(0x0000FF))
+        materialCompressed.alphaTestNode = tsl.oscSine()
+        materialCompressed.transparent = true
+
+        let geo = flipY(three.PlaneGeometry.new())
+        let planeCompressed = three.Mesh.new(geo, materialCompressed)
+        planeCompressed.position.set(-3, 1, 0)
+        app.scene.add(planeCompressed)
+    }
+
+    app.box.rotation.x += 0.01
+    app.box.rotation.y += 0.02
+
+    app.morphMesh.morphTargetInfluences[0] = std.f64.sin(time * 0.002) * 0.5 + 0.5
+
+    app.renderer.render(app.scene, app.camera)
+}

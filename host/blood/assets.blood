@@ -179,6 +179,110 @@ fn jpegOrientation(bytes: [u8]) -> u8 {
     found
 }
 
+// The ICC color profile of a JPEG, which is in one or more APP2 segments. It is empty without one.
+fn jpegProfile(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    let at: u64 = 2
+    while at + 4 <= bytes.len && bytes[at] == 0xff {
+        let marker = bytes[at + 1]
+        if marker == 0xff { at += 1; continue }
+        if marker == 0xd9 || marker == 0xda { break }
+        let size = (bytes[at + 2].to_u64() << 8) | bytes[at + 3].to_u64()
+        if size < 2 || at + 2 + size > bytes.len { break }
+        if marker == 0xe2 && size > 16 && std.bytes.eq(bytes[at + 4..at + 16], b"ICC_PROFILE\0") {
+            for i: u64 in at + 18..at + 2 + size { out.push(bytes[i]) }
+        }
+        at += 2 + size
+    }
+    out
+}
+fn fixed16(data: [u8], at: u64) -> f64 {
+    let v = exifU32(data, at, true).to_f64()
+    (if v >= 2147483648.0 { v - 4294967296.0 } else { v }) / 65536.0
+}
+// Where the data of a tag starts, or 0 when the profile has no such tag with `need` bytes.
+fn profileTag(icc: [u8], name: [u8], need: u64) -> u64 {
+    for i: u64 in 0..exifU32(icc, 128, true) {
+        let entry = 132 + i * 12
+        if entry + 12 > icc.len { return 0 }
+        if std.bytes.eq(icc[entry..entry + 4], name) {
+            let at = exifU32(icc, entry + 4, true)
+            return if at + need <= icc.len { at } else { 0 }
+        }
+    }
+    0
+}
+fn srgbToLinear(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+fn linearToSrgb(x: f64) -> f64 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 } }
+// The linear light of each of the 256 values of a channel. It is empty for a curve of an unknown kind.
+fn profileCurve(icc: [u8], at: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    if std.bytes.eq(icc[at..at + 4], b"curv") {
+        let count = exifU32(icc, at + 8, true)
+        if at + 12 + count * 2 > icc.len { return out }
+        for i: u64 in 0..256 {
+            let x = i.to_f64() / 255.0
+            if count == 0 { out.push(x) }
+            else if count == 1 { out.push(std.f64.pow(x, exifU16(icc, at + 12, true).to_f64() / 256.0)) }
+            else {
+                let place = x * (count - 1).to_f64()
+                let low = std.num.min(std.f64.floor(place).to_u64(), count - 2)
+                let a = exifU16(icc, at + 12 + low * 2, true).to_f64()
+                let b = exifU16(icc, at + 14 + low * 2, true).to_f64()
+                out.push((a + (b - a) * (place - low.to_f64())) / 65535.0)
+            }
+        }
+    } else if std.bytes.eq(icc[at..at + 4], b"para") && at + 32 <= icc.len {
+        let kind = exifU16(icc, at + 8, true)
+        if kind != 0 && kind != 3 { return out }
+        let g = fixed16(icc, at + 12)
+        for i: u64 in 0..256 {
+            let x = i.to_f64() / 255.0
+            out.push(if kind == 0 { std.f64.pow(x, g) }
+                else if x >= fixed16(icc, at + 28) { std.f64.pow(fixed16(icc, at + 16) * x + fixed16(icc, at + 20), g) }
+                else { fixed16(icc, at + 24) * x })
+        }
+    }
+    out
+}
+// Converts RGB pixels to sRGB, as a browser does for an image element.
+// ponytail: only JPEG files and profiles of a matrix and three curves. A profile of tables or in a PNG file has no effect.
+fn applyProfile(icc: [u8], mut pixels: [u8]) {
+    if icc.len < 132 || !std.bytes.eq(icc[16..20], b"RGB ") { return }
+    let columns = [profileTag(icc, b"rXYZ", 20), profileTag(icc, b"gXYZ", 20), profileTag(icc, b"bXYZ", 20)]
+    let curves = [profileTag(icc, b"rTRC", 14), profileTag(icc, b"gTRC", 14), profileTag(icc, b"bTRC", 14)]
+    for k: u64 in 0..3 { if columns[k] == 0 || curves[k] == 0 { return } }
+    let light = [profileCurve(icc, curves[0]), profileCurve(icc, curves[1]), profileCurve(icc, curves[2])]
+    for k: u64 in 0..3 { if light[k].len() != 256 { return } }
+    // XYZ of the D50 white to linear sRGB.
+    let back: [f64; 9] = [3.1341359, -1.6173864, -0.4906620, -0.9787955, 1.9162544, 0.0334427, 0.0719554, -0.2289768, 1.4053860]
+    let m: [f64; 9] = [0.0; 9]
+    let same = true
+    for row: u64 in 0..3 {
+        for k: u64 in 0..3 {
+            let sum = 0.0
+            for j: u64 in 0..3 { sum += back[row * 3 + j] * fixed16(icc, columns[k] + 8 + j * 4) }
+            m[row * 3 + k] = sum
+            if std.f64.abs(sum - (if row == k { 1.0 } else { 0.0 })) > 0.005 { same = false }
+        }
+    }
+    for i: u64 in 0..256 { if std.f64.abs(light[0][i] - srgbToLinear(i.to_f64() / 255.0)) > 0.002 { same = false } }
+    // The profile of most pictures is sRGB itself.
+    if same { return }
+    let encoded: Vec<u8> = Vec.with_capacity<u8>(16385)
+    for i: u64 in 0..16385 { encoded.push((linearToSrgb(i.to_f64() / 16384.0) * 255.0 + 0.5).to_u8()) }
+    for i: u64 in 0..pixels.len() / 4 {
+        let at = i * 4
+        let r = light[0][pixels[at].to_u64()]
+        let g = light[1][pixels[at + 1].to_u64()]
+        let b = light[2][pixels[at + 2].to_u64()]
+        for row: u64 in 0..3 {
+            let v = m[row * 3] * r + m[row * 3 + 1] * g + m[row * 3 + 2] * b
+            pixels[at + row] = encoded[(std.f64.min(std.f64.max(v, 0.0), 1.0) * 16384.0 + 0.5).to_u64()]
+        }
+    }
+}
+
 fn flipHorizontal(mut pixels: [u8], width: u32, height: u32) {
     if width < 2 { return }
     let row = width.to_u64() * 4
@@ -286,7 +390,7 @@ fn premultiply(mut pixels: [u8]) {
     }
 }
 
-// Decodes PNG, JPEG or WebP to straight RGBA, then applies the request options.
+// Decodes PNG, JPEG, WebP or the first frame of a GIF to straight RGBA, then applies the request options.
 fn decodeAsset(root: Option<str>, request: AssetRequest) -> Result<Picture, str> needs { Sdl } {
     let file: Vec<u8> = if request.kind == 4 {
         Vec.new()
@@ -312,12 +416,13 @@ fn decodeAsset(root: Option<str>, request: AssetRequest) -> Result<Picture, str>
     let width = img.w
     let height = img.h
     let pixels: Vec<u8> = img.pixels
+    if jpeg && (request.kind == 4 || request.orientation & 2 != 0) { applyProfile(jpegProfile(bytes).view_of(), mut pixels[..]) }
     let exif = if jpeg { jpegOrientation(bytes) } else { 1u8 }
     let oriented = applyOrientation(exif, width, height, move pixels)
     let outW = oriented.0
     let outH = oriented.1
     let outPixels = oriented.2
-    if request.orientation == 1 { flipVertical(mut outPixels[..], outW, outH) }
+    if request.orientation & 1 != 0 { flipVertical(mut outPixels[..], outW, outH) }
     if request.premultiply == 1 { premultiply(mut outPixels[..]) }
     .Ok(Picture { width: outW, height: outH, pixels: outPixels })
 }

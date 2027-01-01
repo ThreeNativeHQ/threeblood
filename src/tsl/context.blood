@@ -14,8 +14,10 @@ pub struct ContextValue {
     output: Node = NONE
     // The depth that the fog factors of the node read, for example scenePass.getViewZNode(). r188 takes a function that gives it.
     getViewZ: Node = NONE
-    // The coordinates of the textures in the node that have none of their own, for example screenUV. r188 takes a function that gives them.
+    // What the textures of the node read when they have no value of their own: getUV the coordinates of a texture, for example screenUV,
+    // or the direction of pmremTexture(), and getTextureLevel its roughness. r188 takes functions that give them.
     getUV: Node = NONE
+    getTextureLevel: Node = NONE
 }
 struct ContextData { node: Node, outer: Node = NONE, inner: Node = NONE, value: ContextValue }
 
@@ -77,6 +79,12 @@ pub fn context(node: Node = NONE, value: ContextValue = ContextValue {}) -> Node
         }
         Node.at(at)
     } } }
+    if value.getUV != NONE || value.getTextureLevel != NONE {
+        let inputs = three.skyInputs()
+        for pair in [(inputs[0], value.getUV), (inputs[1], value.getTextureLevel)] {
+            if pair.1 != NONE { out = edit { g => Node.at(g.replaced(out.index(), pair.0.index(), pair.1.index(), mut Map.new<u32, u32>())) } }
+        }
+    }
     // A context node keeps the other values, such as the output node of DirectRenderPipeline.
     if value.output != NONE { return contextNode(contextValue(out).under(value)) }
     out
@@ -107,6 +115,19 @@ pub fn overrideNodes(overrides: Vec<(Node, Node)>, flowNode: Node = NONE) -> Nod
         pairs.push((from, to))
     }
     context(flowNode, ContextValue { overrideNodes: pairs })
+}
+
+// `node` with the derivative of the coordinates added to them in each texture that it reads.
+fn movedTextures(node: Node, slope: Node -> Node from { slope }) -> Node {
+    let out = node
+    for i: u32 in 1..node.index()+1 {
+        let row = edit { g => g.rows[i.to_u64()] }
+        if row.op != Op.Texture || row.b == 0 { continue }
+        let at = Node.at(row.b)
+        row.b = at.add(slope(at)).index()
+        out = edit { g => { let moved = g.push(row); Node.at(g.replaced(out.index(), i, moved.index(), mut Map.new<u32, u32>())) } }
+    }
+    out
 }
 
 // `id` with `to` in the place of `from`. Only the nodes on the way to `from` are new.

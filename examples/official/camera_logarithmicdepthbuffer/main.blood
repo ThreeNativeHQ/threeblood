@@ -1,0 +1,191 @@
+// r188 examples/webgpu_camera_logarithmicdepthbuffer.html
+namespace camera_logarithmicdepthbuffer
+pub fn root() {}
+
+// 1 micrometer to 100 billion light years in one scene, with 1 unit = 1 meter?  preposterous!  and yet...
+const NEAR: f64 = 1e-6
+const FAR: f64 = 1e27
+
+pub struct View { renderer: three.WebGPURenderer, camera: three.Object3D }
+pub struct Label { size: f64, scale: f64, label: str }
+
+pub struct App {
+    renderer: three.WebGPURenderer, camera: three.Object3D // objects.normal
+    logzbuf: View, scene: three.Object3D, font: three.LoaderRequest<three.Font>
+    SCREEN_WIDTH: f64, SCREEN_HEIGHT: f64, screensplit: f64, screensplit_right: f64
+    mouse: [f64; 2], zoompos: f64, minzoomspeed: f64, zoomspeed: f64
+}
+
+// Generate a number of text labels, from 1µm in size up to 100,000,000 light years
+// Try to use some descriptive real-world examples of objects at each scale
+fn labeldata(i: u32) -> Label {
+    match i {
+        0 => Label { size: 0.01, scale: 0.0001, label: "microscopic (1µm)" }, // FIXME - triangulating text fails at this size, so we scale instead
+        1 => Label { size: 0.01, scale: 0.1, label: "minuscule (1mm)" },
+        2 => Label { size: 0.01, scale: 1.0, label: "tiny (1cm)" },
+        3 => Label { size: 1, scale: 1.0, label: "child-sized (1m)" },
+        4 => Label { size: 10, scale: 1.0, label: "tree-sized (10m)" },
+        5 => Label { size: 100, scale: 1.0, label: "building-sized (100m)" },
+        6 => Label { size: 1000, scale: 1.0, label: "medium (1km)" },
+        7 => Label { size: 10000, scale: 1.0, label: "city-sized (10km)" },
+        8 => Label { size: 3400000, scale: 1.0, label: "moon-sized (3,400 Km)" },
+        9 => Label { size: 12000000, scale: 1.0, label: "planet-sized (12,000 km)" },
+        10 => Label { size: 1400000000, scale: 1.0, label: "sun-sized (1,400,000 km)" },
+        11 => Label { size: 7.47e12, scale: 1.0, label: "solar system-sized (50Au)" },
+        12 => Label { size: 9.4605284e15, scale: 1.0, label: "gargantuan (1 light year)" },
+        13 => Label { size: 3.08567758e16, scale: 1.0, label: "ludicrous (1 parsec)" },
+        _ => Label { size: 1e19, scale: 1.0, label: "mind boggling (1000 light years)" }
+    }
+}
+
+fn initView(scene: three.Object3D, canvas: u32, logDepthBuf: bool, screensplit: f64, SCREEN_WIDTH: f64, SCREEN_HEIGHT: f64) -> View {
+    let camera = three.PerspectiveCamera.new(50, screensplit * SCREEN_WIDTH / SCREEN_HEIGHT, NEAR, FAR)
+    scene.add(camera)
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true, logarithmicDepthBuffer: logDepthBuf })
+    if canvas > 1 { renderer.setCanvasTarget(three.CanvasTarget.new(three.Element.canvasOf(canvas))) }
+    renderer.setSize(SCREEN_WIDTH / 2, SCREEN_HEIGHT)
+
+    View { renderer, camera }
+}
+
+fn initScene() -> three.Object3D {
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+
+    scene.add(three.AmbientLight.new(0x777777))
+
+    let light = three.DirectionalLight.new(0xffffff, 3)
+    light.position.set(100, 100, 100)
+    scene.add(light)
+
+    scene
+}
+
+// The part of initScene() that needs the font.
+fn addLabels(scene: three.Object3D, font: three.Font) {
+    let geometry = three.SphereGeometry.new(0.5, 24, 12)
+
+    for i: u32 in 0..15 {
+        let data = labeldata(i)
+        let scale = data.scale
+        let labelgeo = three.TextGeometry.new(data.label, .{
+            font: font,
+            size: data.size,
+            depth: data.size / 2
+        })
+
+        labelgeo.computeBoundingSphere()
+
+        // center text
+        let radius = if labelgeo.boundingSphere is .Some(sphere) { sphere.radius } else { 0.0 }
+        labelgeo.translate(-radius, 0, 0)
+
+        let material = three.MeshPhongMaterial.new(.{
+            color: three.Color.new().setHSL(three.MathUtils.randFloat(0, 1), 0.5, 0.5),
+            specular: 0x050505,
+            shininess: 50,
+            emissive: 0x000000
+        })
+
+        let group = three.Group.new()
+        group.position.z = -data.size * scale
+        scene.add(group)
+
+        let textmesh = three.Mesh.new(labelgeo, material)
+        textmesh.scale.set(scale, scale, scale)
+        textmesh.position.z = -data.size * scale
+        textmesh.position.y = data.size / 4 * scale
+        group.add(textmesh)
+
+        let dotmesh = three.Mesh.new(geometry, material)
+        dotmesh.position.y = -data.size / 4 * scale
+        dotmesh.scale.multiplyScalar(data.size * scale)
+        group.add(dotmesh)
+    }
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let SCREEN_WIDTH = width
+    let SCREEN_HEIGHT = height
+    let screensplit: f64 = 0.25
+    let minzoomspeed: f64 = 0.015
+
+    let loader = three.FontLoader.new()
+    let font = three.FontLoader.loadAsync(loader, "fonts/helvetiker_regular.typeface.json")
+
+    let scene = initScene()
+
+    // Initialize two copies of the same scene, one with normal z-buffer and one with logarithmic z-buffer
+    let normal = initView(scene, 1, false, screensplit, SCREEN_WIDTH, SCREEN_HEIGHT)
+    let logzbuf = initView(scene, 2, true, screensplit, SCREEN_WIDTH, SCREEN_HEIGHT)
+
+    App {
+        renderer: normal.renderer, camera: normal.camera, logzbuf, scene, font, SCREEN_WIDTH, SCREEN_HEIGHT, screensplit, screensplit_right: 0
+        mouse: [0.5, 0.5], zoompos: -100, minzoomspeed, zoomspeed: minzoomspeed
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.SCREEN_WIDTH = width
+    app.SCREEN_HEIGHT = height
+    updateRendererSizes(mut app)
+}
+
+fn updateRendererSizes(mut app: App) {
+    // Recalculate size for both renderers when screen size or split location changes
+
+    let SCREEN_WIDTH = app.SCREEN_WIDTH
+    let SCREEN_HEIGHT = app.SCREEN_HEIGHT
+    let screensplit = app.screensplit
+
+    app.screensplit_right = 1 - screensplit
+    let screensplit_right = app.screensplit_right
+
+    app.renderer.setSize(screensplit * SCREEN_WIDTH, SCREEN_HEIGHT)
+    app.camera.aspect = screensplit * SCREEN_WIDTH / SCREEN_HEIGHT
+    app.camera.updateProjectionMatrix()
+    app.camera.setViewOffset(SCREEN_WIDTH, SCREEN_HEIGHT, 0, 0, SCREEN_WIDTH * screensplit, SCREEN_HEIGHT)
+
+    app.logzbuf.renderer.setSize(screensplit_right * SCREEN_WIDTH, SCREEN_HEIGHT)
+    app.logzbuf.camera.aspect = screensplit_right * SCREEN_WIDTH / SCREEN_HEIGHT
+    app.logzbuf.camera.updateProjectionMatrix()
+    app.logzbuf.camera.setViewOffset(SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH * screensplit, 0, SCREEN_WIDTH * screensplit_right, SCREEN_HEIGHT)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.font.take() is .Some(font) { addLabels(app.scene, font) }
+
+    // Put some limits on zooming
+    let first = labeldata(0)
+    let last = labeldata(14)
+    let minzoom = first.size * first.scale * 1
+    let maxzoom = last.size * last.scale * 100
+    let damping: f64 = if std.f64.abs(app.zoomspeed) > app.minzoomspeed { 0.95 } else { 1.0 }
+
+    // Zoom out faster the further out you go
+    let zoom = three.MathUtils.clamp(std.f64.pow(std.f64.E, app.zoompos), minzoom, maxzoom)
+    app.zoompos = std.f64.ln(zoom)
+
+    // Slow down quickly at the zoom limits
+    if (zoom == minzoom && app.zoomspeed < 0) || (zoom == maxzoom && app.zoomspeed > 0) { damping = 0.85 }
+
+    app.zoompos += app.zoomspeed
+    app.zoomspeed *= damping
+
+    let normal = app.camera
+    normal.position.x = std.f64.sin(0.5 * std.f64.PI * (app.mouse[0] - 0.5)) * zoom
+    normal.position.y = std.f64.sin(0.25 * std.f64.PI * (app.mouse[1] - 0.5)) * zoom
+    normal.position.z = std.f64.cos(0.5 * std.f64.PI * (app.mouse[0] - 0.5)) * zoom
+    normal.lookAt(app.scene.position)
+
+    // Clone camera settings across both scenes
+    app.logzbuf.camera.position.copy(normal.position)
+    app.logzbuf.camera.quaternion.copy(normal.quaternion)
+
+    // Update renderer sizes if the split has changed
+    if app.screensplit_right != 1 - app.screensplit { updateRendererSizes(mut app) }
+
+    app.renderer.render(app.scene, app.camera)
+    app.logzbuf.renderer.render(app.scene, app.logzbuf.camera)
+}

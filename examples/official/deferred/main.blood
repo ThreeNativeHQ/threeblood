@@ -1,0 +1,217 @@
+// r188 examples/webgpu_deferred.html
+namespace deferred
+pub fn root() {}
+
+const RESOLVE_LAYER: u32 = 2
+
+// The start value of the GUI. The mode is deferred.
+const PARAMS_ANIMATED: bool = true
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, controls: three.OrbitControls
+    timer: three.Timer, lightGroup: three.Object3D, planesGroup: three.Object3D
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let timer = three.Timer.new()
+
+    // scene
+
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.25, 20)
+    camera.position.set(-1.8, 0.6, 2.7)
+
+    let scene = three.Scene.new()
+
+    let texture = three.UltraHDRLoader.new()
+        .setPath("textures/equirectangular/")
+        .load("royal_esplanade_2k.hdr.jpg")
+    texture.mapping = three.EquirectangularReflectionMapping
+    scene.background = texture
+    scene.environment = texture
+
+    // teapot model
+
+    let teapotGeometry = three.TeapotGeometry.new(0.4, 18)
+    let teapotMaterial = three.MeshStandardMaterial.new(.{ color: 0x333333, roughness: 0.2, metalness: 0.8 })
+
+    let teapot = three.Mesh.new(teapotGeometry, teapotMaterial)
+    teapot.position.y = -0.15
+
+    // light group
+    let lightGroup = three.Group.new()
+    lightGroup.position.y = -0.15
+    scene.add(lightGroup)
+
+    let numLights: u64 = 8
+    let radius = 1.2
+    let sphereGeometry = three.SphereGeometry.new(0.03, 16, 8)
+
+    for i: u64 in 0..numLights {
+
+        let angle = (i.to_f64() / numLights.to_f64()) * std.f64.PI * 2
+        let x = std.f64.cos(angle) * radius
+        let z = std.f64.sin(angle) * radius
+
+        let colorHex = three.Color.new().setHSL(i.to_f64() / numLights.to_f64(), 1.0, 0.5)
+
+        let lightMat = three.MeshStandardMaterial.new(.{ color: colorHex })
+        let lightMesh = three.Mesh.new(sphereGeometry, lightMat)
+
+        let light = three.PointLight.new(colorHex, 5, 5)
+        light.layers.enable(RESOLVE_LAYER)
+        light.position.set(x, 0, z)
+        light.add(lightMesh)
+
+        lightGroup.add(light)
+
+    }
+
+    // planes group
+    let planesGroup = three.Group.new()
+    planesGroup.position.y = -0.15
+    scene.add(planesGroup)
+
+    let planeGeometry = three.PlaneGeometry.new(0.4, 0.4)
+    let planeMaterial = three.MeshStandardMaterial.new(.{ color: 0x999999, roughness: 0.5, metalness: 0.5, side: three.DoubleSide, transparent: true, opacity: 0.5 })
+
+    let numPlanes: u64 = 6
+    let planesRadius = 1.5
+
+    for i: u64 in 0..numPlanes {
+
+        let angle = (i.to_f64() / numPlanes.to_f64()) * std.f64.PI * 2
+
+        let pivot = three.Group.new()
+        pivot.rotation.y = angle
+        planesGroup.add(pivot)
+
+        let plane = three.Mesh.new(planeGeometry, planeMaterial)
+        plane.position.z = planesRadius
+        pivot.add(plane)
+
+    }
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+
+    // opaque pass
+
+    let opaquePass = tsl.pass(scene, camera)
+    opaquePass.name = "opaque pass"
+    opaquePass.transparent = false
+    opaquePass.setLayers(three.Layers.new()) // default layer 0 is used by the renderer
+    opaquePass.setMRT(tsl.mrt(.{
+        output: tsl.diffuseColor,
+        position: tsl.vec4(tsl.positionView, tsl.metalness),
+        normal: tsl.vec4(tsl.normalView, tsl.roughness)
+    }))
+
+    let opaqueLighting = three.Lighting.new()
+    opaqueLighting.enabled = false
+    opaquePass.lighting = opaqueLighting
+
+    // opaque nodes
+
+    let opaqueOutputNode = opaquePass.getTextureNode("output").toInspector("output")
+    let opaquePositionView = opaquePass.getTextureNode("position").xyz.toInspector("position")
+    let opaqueNormalView = opaquePass.getTextureNode("normal").xyz.toInspector("normal")
+    let opaqueDepthNode = opaquePass.getTextureNode("depth").toInspector("depth")
+    let opaqueMetalness = opaquePass.getTextureNode("position").w.toInspector("metalness")
+    let opaqueRoughness = opaquePass.getTextureNode("normal").w.toInspector("roughness")
+
+    // resolve opaque pass - deferred lighting
+
+    let resolveLayers = three.Layers.new()
+    resolveLayers.disableAll()
+    resolveLayers.enable(RESOLVE_LAYER)
+
+    // the resolve material must be compatible with the other materials in the scene
+    // in common deferred rendering scenarios, a standardized material is used.
+
+    let resolveMaterial = three.MeshStandardNodeMaterial.new()
+    resolveMaterial.colorNode = tsl.Fn({ _ =>
+
+        opaqueDepthNode.greaterThanEqual(1.0).discard()
+
+        opaqueOutputNode
+
+    }).call()
+    resolveMaterial.metalnessNode = opaqueMetalness
+    resolveMaterial.roughnessNode = opaqueRoughness
+    resolveMaterial.vertexNode = tsl.vec4(tsl.positionGeometry.xy, 0.0, 1.0)
+    resolveMaterial.depthNode = opaqueDepthNode
+    resolveMaterial.contextNode =
+        tsl.overrideNodes([
+            (tsl.positionView, opaquePositionView),
+            (tsl.positionViewDirection, opaquePositionView.negate().normalize()),
+            (tsl.normalView, opaqueNormalView)
+        ])
+
+    let resolveMesh = three.QuadMesh.new(resolveMaterial)
+    resolveMesh.layers.set(RESOLVE_LAYER)
+    scene.add(resolveMesh)
+
+    let resolvedPass = tsl.pass(scene, camera)
+    resolvedPass.setLayers(resolveLayers)
+    resolvedPass.lighting = three.Lighting.new()
+
+    // transparent pass
+
+    let opaqueDepthTexture = opaquePass.getTexture("depth")
+
+    let transparentPass = tsl.pass(scene, camera, .{ depthTexture: .Some(opaqueDepthTexture), autoClearDepth: false })
+    transparentPass.name = "transparent pass"
+    transparentPass.setLayers(three.Layers.new()) // default layer 0 is used by the renderer
+    transparentPass.opaque = false
+
+    // forward pass
+
+    let forwardPass = tsl.pass(scene, camera).toInspector("forward")
+
+    // resolved - render pipeline
+
+    let opaqueNode = resolvedPass.toInspector("resolved opaque")
+    let transparentNode = transparentPass.toInspector("transparent")
+
+    let deferredNode = tsl.vec4(opaqueNode.rgb.mul(transparentNode.a.oneMinus()).add(transparentNode.rgb), 1.0)
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputNode = deferredNode
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 10
+    controls.target.set(0, 0, -0.2)
+    controls.update()
+
+    // r188 adds the teapot when the environment is there, after the other objects
+
+    scene.add(teapot)
+
+    App { camera, scene, renderer, renderPipeline, controls, timer, lightGroup, planesGroup }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.timer.update(time)
+
+    if PARAMS_ANIMATED {
+        let delta = app.timer.getDelta()
+
+        app.lightGroup.rotation.y += delta * 1.0
+        app.planesGroup.rotation.y -= delta * 0.5
+    }
+
+    app.renderPipeline.render(mut app.renderer)
+}

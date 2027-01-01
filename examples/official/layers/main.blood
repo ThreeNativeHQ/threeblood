@@ -1,0 +1,112 @@
+// r188 examples/webgpu_layers.html
+namespace layers
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 100)
+    camera.layers.enable(0) // enabled by default
+    camera.layers.enable(1)
+    camera.layers.enable(2)
+
+    camera.position.z = 10
+
+    let scene = three.Scene.new()
+
+    let horizontalEffect = tsl.screenUV.x.mix(tsl.color(0xf996ae), tsl.color(0xf6f0a3))
+    let lightEffect = tsl.screenUV.distance(tsl.vec2(0.5, 1.0)).oneMinus().mul(tsl.color(0xd9b6fd))
+
+    scene.backgroundNode = horizontalEffect.add(lightEffect)
+
+    let sprite = three.TextureLoader.new().load("textures/sprites/blossom.png")
+    sprite.colorSpace = three.SRGBColorSpace
+
+    let count: u32 = 2500
+
+    let geometry = three.PlaneGeometry.new(0.25, 0.25)
+
+    let colors: Vec<u32> = [0xD70654, 0xFFD95F, 0xB8D576]
+
+    for i: u32 in 0..3 {
+        let particles = three.Mesh.new(geometry, getMaterial(count, colors[i.to_u64()], sprite))
+        particles.layers.set(i)
+        particles.count = count
+        scene.add(particles)
+    }
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    App { camera, scene, renderer }
+}
+
+priv fn getMaterial(count: u32, color: u32, sprite: three.Texture) -> three.Material {
+    // instance data
+
+    let positions: Vec<f32> = []
+    let rotations: Vec<f32> = []
+    let directions: Vec<f32> = []
+    let timeOffsets: Vec<f32> = []
+
+    let v = three.Vector3.new()
+
+    for i in 0..count {
+        positions.push(three.MathUtils.randFloat(-25, -20).to_f32())
+        positions.push(three.MathUtils.randFloat(-10, 50).to_f32())
+        positions.push(three.MathUtils.randFloat(-5, 5).to_f32())
+
+        v.set(three.MathUtils.randFloat(0.7, 0.9), three.MathUtils.randFloat(-0.3, -0.15), 0).normalize()
+
+        rotations.push(three.MathUtils.randFloat(0, 1).to_f32())
+        rotations.push(three.MathUtils.randFloat(0, 1).to_f32())
+        rotations.push(three.MathUtils.randFloat(0, 1).to_f32())
+
+        directions.push(v.x.to_f32())
+        directions.push(v.y.to_f32())
+        directions.push(v.z.to_f32())
+
+        timeOffsets.push((i.to_f64() / count.to_f64()).to_f32())
+    }
+
+    let positionAttribute = three.InstancedBufferAttribute.new(positions, 3)
+    let rotationAttribute = three.InstancedBufferAttribute.new(rotations, 3)
+    let directionAttribute = three.InstancedBufferAttribute.new(directions, 3)
+    let timeAttribute = three.InstancedBufferAttribute.new(timeOffsets, 1)
+
+    // material
+
+    let material = three.MeshBasicNodeMaterial.new(.{
+        color: color,
+        map: sprite,
+        alphaMap: sprite,
+        alphaTest: 0.1,
+        side: three.DoubleSide,
+        forceSinglePass: true
+    })
+
+    // TSL
+
+    let instancePosition = tsl.instancedBufferAttribute(positionAttribute)
+    let instanceDirection = tsl.instancedBufferAttribute(directionAttribute)
+    let instanceRotation = tsl.instancedBufferAttribute(rotationAttribute)
+
+    let localTime = tsl.instancedBufferAttribute(timeAttribute).add(tsl.time.mul(0.02))
+    let modTime = tsl.mod(localTime, 1.0)
+
+    let rotatedPosition = tsl.rotate(tsl.positionLocal, instanceRotation.mul(modTime.mul(20)))
+    material.positionNode = rotatedPosition.add(instancePosition).add(instanceDirection.mul(modTime.mul(50)))
+
+    material
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

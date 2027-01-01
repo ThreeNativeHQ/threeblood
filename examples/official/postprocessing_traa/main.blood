@@ -1,0 +1,78 @@
+// r188 examples/webgpu_postprocessing_traa.html
+namespace postprocessing_traa
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline, index: f64 }
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.1, 10)
+    camera.position.z = 2.5
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+
+    let geometry = three.BoxGeometry.new()
+    let material1 = three.MeshBasicMaterial.new(.{ color: 0xffffff, wireframe: true })
+
+    let mesh1 = three.Mesh.new(geometry, material1)
+    mesh1.position.x = -1
+    scene.add(mesh1)
+
+    let texture = three.TextureLoader.new().load("textures/brick_diffuse.jpg")
+    texture.minFilter = three.NearestFilter
+    texture.magFilter = three.NearestFilter
+    texture.generateMipmaps = false
+    texture.colorSpace = three.SRGBColorSpace
+
+    let material2 = three.MeshBasicMaterial.new(.{ map: texture })
+
+    let mesh2 = three.Mesh.new(geometry, material2)
+    mesh2.position.x = 1
+    scene.add(mesh2)
+
+    // postprocessing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    let scenePass = tsl.pass(scene, camera)
+    scenePass.setMRT(tsl.mrt(.{
+        output: tsl.output,
+        velocity: tsl.velocity
+    }))
+
+    let scenePassColor = scenePass.getTextureNode("output").toInspector("Color")
+    let scenePassDepth = scenePass.getTextureNode("depth").toInspector("Depth")
+    let scenePassVelocity = scenePass.getTextureNode("velocity").toInspector("Velocity")
+
+    let velocityTexture = scenePass.getTexture("velocity")
+    velocityTexture.format = three.RGFormat
+
+    let traaNode = tsl.traa(scenePassColor, scenePassDepth, scenePassVelocity, camera)
+
+    renderPipeline.outputNode = traaNode
+
+    App { camera, scene, renderer, renderPipeline, index: 0 }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.index += 1
+
+    if std.f64.round(app.index / 200) % 2 == 0 {
+        for child in app.scene.children {
+            child.rotation.x += 0.005
+            child.rotation.y += 0.01
+        }
+    }
+
+    app.renderPipeline.render(mut app.renderer)
+}

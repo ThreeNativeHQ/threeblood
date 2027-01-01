@@ -89,6 +89,7 @@ test "asset path rules refuse escapes and plain-character breaks" {
     assert safePath("a.png")
     assert safePath("dir/file_1.JPG")
     assert safePath("./a-b.png")
+    assert safePath("a_(b).jpg")
     assert !safePath("")
     assert !safePath("/a.png")
     assert !safePath("../a.png")
@@ -198,5 +199,46 @@ test "a stop marks only its ticket in the queue" {
         assert inbox.records[0].words[0] == 32 && inbox.records[0].words[2] == 1
         assert inbox.records[1].words[0] == 33 && inbox.records[1].words[2] == 2
         assert recordText(inbox.records[1]) == "Stopped"
+    }
+}
+
+// Adobe RGB (1998): gamma 563/256 and the colorants for the D50 white.
+fn adobeProfile() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(128, 0u8)
+    for i: u64 in 0..4 { out[16 + i] = b"RGB "[i] }
+    fn32(mut out, 6)
+    let names: [u8] = b"rXYZgXYZbXYZrTRCgTRCbTRC"
+    for i: u64 in 0..6 {
+        for k: u64 in 0..4 { out.push(names[i * 4 + k]) }
+        fn32(mut out, if i < 3 { 204 + i.to_u32() * 20 } else { 264 })
+        fn32(mut out, if i < 3 { 20 } else { 14 })
+    }
+    let colorants: [u32; 9] = [39960, 20389, 1276, 13453, 41003, 3990, 9778, 4145, 48815]
+    for i: u64 in 0..3 {
+        for c in b"XYZ \0\0\0\0" { out.push(c) }
+        for k: u64 in 0..3 { fn32(mut out, colorants[i * 3 + k]) }
+    }
+    for c in b"curv\0\0\0\0\0\0\0\x01\x02\x33" { out.push(c) }
+    out
+}
+fn fn32(mut out: Vec<u8>, v: u32) { for k: u32 in 0..4 { out.push((v >> (24 - k * 8) & 255).to_u8()) } }
+
+test "the color profile of a JPEG becomes sRGB only on request" {
+    provide { Sdl, std.sys.Stdio.Capture } {
+        let source = image.Image { w: 1, h: 1, pixels: [120u8, 160, 90, 255] }
+        let jpeg = image.jpeg_encode(source, 100)?
+        let icc = adobeProfile()
+        let file: Vec<u8> = [0xff, 0xd8, 0xff, 0xe2]
+        let size = icc.len() + 16
+        file.push((size >> 8).to_u8())
+        file.push((size & 255).to_u8())
+        for c in b"ICC_PROFILE\0\x01\x01" { file.push(c) }
+        for c in icc { file.push(c) }
+        for i: u64 in 2..jpeg.len() { file.push(jpeg[i]) }
+        assert jpegProfile(file.view_of()).len() == icc.len()
+        let pixels: Vec<u8> = [120, 160, 90, 255]
+        applyProfile(jpegProfile(file.view_of()).view_of(), mut pixels[..])
+        let expected: Vec<u8> = [99, 161, 85, 255]
+        for i: u64 in 0..4 { assert pixels[i].to_i64() - expected[i].to_i64() <= 1 && expected[i].to_i64() - pixels[i].to_i64() <= 1 }
     }
 }
