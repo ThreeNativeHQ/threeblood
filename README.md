@@ -1,8 +1,15 @@
 # ThreeBlood
 
-[Join the ThreeBlood community on Discord](https://discord.gg/WbZjUc32D3)
+[![Join the Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/WbZjUc32D3)
+[![Release](https://img.shields.io/github/v/release/ThreeNativeHQ/threeblood?color=2ea44f)](https://github.com/ThreeNativeHQ/threeblood/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/ThreeNativeHQ/threeblood/platforms.yml?branch=main&label=CI)](https://github.com/ThreeNativeHQ/threeblood/actions/workflows/platforms.yml)
+[![Three.js r188](https://img.shields.io/badge/Three.js-r188-black?logo=threedotjs)](docs/api/)
+[![Platforms: web, Linux, Windows, macOS, Android](https://img.shields.io/badge/platforms-web%20%7C%20Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android-blue)](#build-a-native-app)
+[![License: MIT](https://img.shields.io/github/license/ThreeNativeHQ/threeblood)](LICENSE)
 
 **The Three.js API as fast native code.** Write the Three.js that you know in [Blood](https://github.com/anomalyco/blood). One source runs in the browser and on Linux, Windows, macOS, Android and the iOS simulator.
+
+[Quick start](#quick-start) · [Examples](examples/official/) · [Benchmarks](#benchmarks) · [Port status](#port-status) · [Releases](https://github.com/ThreeNativeHQ/threeblood/releases) · [Contributing](CONTRIBUTING.md) · [Discord](https://discord.gg/WbZjUc32D3)
 
 [![A tall ship on a dark mirror sea, between glowing paper lanterns that rise into the Milky Way](docs/images/lanterns.webp)](examples/lanterns/)
 
@@ -185,6 +192,10 @@ node test/crowd-animation.mjs
 node test/stress.mjs
 node test/native.mjs
 ```
+
+## Contributing
+
+Bug reports, ports of Three.js examples and speed measurements are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) tells you how to build, test and send a change. Ask questions on [Discord](https://discord.gg/WbZjUc32D3).
 
 ## License
 
