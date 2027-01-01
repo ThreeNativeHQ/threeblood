@@ -38,6 +38,9 @@
 | [033](PRD-033-app-settings.md) | A game sets its name, id, version and icon for Android and iPhone | 027, 031, 032 |
 | [034](PRD-034-official-examples.md) | Every official example with ported names runs in Blood | 006 |
 | [035](PRD-035-safe-area.md) | An app knows the safe area of a phone, and draws at its full resolution | 024 |
+| [036](PRD-036-instance-culling.md) | An instanced mesh draws only the copies that the camera sees | 003, 019 |
+| [037](PRD-037-clustered-lighting.md) | ClusteredLighting: many lights without a loop over all of them | 019, 021 |
+| [038](PRD-038-bounds-checks.md) | The hot loops run without bounds checks, if phase 1 proves a gain | 025, 036 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 
