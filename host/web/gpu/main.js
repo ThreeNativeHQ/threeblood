@@ -52,6 +52,7 @@ async function start() {
       resized = false
       const lost = exec.lost()
       events.poll()
+      exec.poll()
       const header = app.frame(time)
       // The app saw the device loss in this frame. It cannot draw again.
       if (lost) { stopped = true; return }
@@ -109,6 +110,7 @@ async function startThreads() {
   function request(time) {
     outstanding = true
     events.poll()
+    exec.poll()
     worker.postMessage({ type: 'frame', time, width: innerWidth, height: innerHeight, resized })
     resized = false
   }

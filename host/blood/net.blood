@@ -1,0 +1,37 @@
+namespace host
+
+// The connections of src/gpu/net.blood are Rust code in host/native/sound/src/net.rs: Blood has no QUIC and no TLS. The code
+// starts with the first netOpen, so a program without a connection has no network thread and no socket.
+struct Net { handle: u64, records: Vec<u32> }
+fn Net.new() -> Net { Net { handle: 0, records: [] } }
+
+fn Net.run(mut net: Net, code: u32, w: Words) needs { SoundLibrary } fails { Fail } {
+    if net.handle == 0 {
+        if code != 100 { return }
+        net.handle = SoundLibrary.netNew()
+        net.records = Vec.filled(4096, 0)
+    }
+    if SoundLibrary.netRun(net.handle, code, w.at, (w.end - w.at) / 4) == 0 { fail refused("Invalid network command $code") }
+}
+
+// The data of the connections, for the next frame of the app.
+fn Net.poll(mut net: Net, mut inbox: Inbox) needs { SoundLibrary } {
+    if net.handle == 0 { return }
+    let count = SoundLibrary.netTake(net.handle, mut net.records[..])
+    let at: u64 = 0
+    while at + 2 <= count {
+        let next = at + net.records[at + 1].to_u64()
+        if net.records[at] == 51 {
+            let bytes: Vec<u8> = Vec.filled(net.records[at + 2].to_u64(), 0u8)
+            SoundLibrary.netBlock(net.handle, mut bytes[..])
+            inbox.give(51, [net.records[at + 2]], move bytes)
+        } else { inbox.push(net.records[at], net.records[at + 2..next]) }
+        at = next
+    }
+}
+
+// At the end of the program. The servers hear that the app is gone.
+fn Net.close(mut net: Net) needs { SoundLibrary } {
+    if net.handle != 0 { SoundLibrary.netFree(net.handle) }
+    net.handle = 0
+}

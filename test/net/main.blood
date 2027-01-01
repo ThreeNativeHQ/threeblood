@@ -1,16 +1,73 @@
+// The app of test/net.mjs and test/platforms.mjs. It does what its control connection says and sends back what it gets, so
+// one test drives all hosts. test/net/drive.mjs is the other side. All numbers are words in little-endian order.
 namespace net_test
 pub fn root() {}
+
 pub struct App { renderer: three.WebGPURenderer }
+priv const CONTROL: u32 = 1
+
 pub fn start(width: f64, height: f64) -> App {
-    three.gpu.netOpen(1, three.gpu.WEBTRANSPORT, "https://localhost")
-    three.gpu.netStream(1, 1)
-    three.gpu.netSend(1, 1, [1u8, 2])
+    three.gpu.netOpen(CONTROL, three.gpu.WEBSOCKET, "ws://127.0.0.1:47042/control")
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(width, height)
     App { renderer }
 }
 pub fn resize(mut app: App, width: f64, height: f64) { app.renderer.setSize(width, height) }
-pub fn animate(mut app: App, time: f64) {
-    for message in three.gpu.netMessages() { three.gpu.netSend(message.id, message.stream, message.bytes) }
-    three.gpu.netClose(1)
+
+pub fn animate(mut _app: App, _time: f64) {
+    for message in three.gpu.netMessages() {
+        if message.id == CONTROL { act(message.bytes) } else { tell([51, message.id, message.stream], message.bytes) }
+    }
+    let record = three.gpu.records()
+    while record.kind != 0 {
+        if record.kind >= 48 && record.kind <= 50 && record.word(0) != CONTROL {
+            tell([record.kind, record.word(0), record.word(1)], if record.kind == 49 { record.text(2) } else { "" })
+        }
+        record = three.gpu.next(record)
+    }
+}
+
+// Three words, then bytes. A message has at most NET_BYTES, so long bytes go in parts.
+priv fn tell(words: [u32], bytes: [u8]) {
+    let from: u64 = 0
+    while from == 0 || from < bytes.len() {
+        let end = std.num.min(from + 524288, bytes.len())
+        let out = Vec.with_capacity<u8>(12 + end - from)
+        for word in words { for shift: u32 in 0..4 { out.push(((word >> (shift * 8)) & 255).to_u8()) } }
+        for i: u64 in from..end { out.push(bytes[i]) }
+        three.gpu.netSend(CONTROL, 0, out)
+        from += 524288
+    }
+}
+
+priv fn word(bytes: [u8], index: u64) -> u32 {
+    let at = index * 4
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+priv fn part(bytes: [u8], from: u64, end: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(end - from)
+    for i: u64 in from..end { out.push(bytes[i]) }
+    out
+}
+
+priv fn act(bytes: [u8]) {
+    let code = word(bytes, 0)
+    let id = word(bytes, 1)
+    let more = word(bytes, 2)
+    let count = bytes.len()
+    if code == 100 {
+        // The kind, the byte count of the hash, the hash, the address.
+        let url = 16 + word(bytes, 3).to_u64()
+        three.gpu.netOpen(id, more, part(bytes, url, count).into_str() ?? "", part(bytes, 16, url))
+    }
+    if code == 101 { three.gpu.netStream(id, more) }
+    if code == 102 { three.gpu.netSend(id, more, part(bytes, 12, count)) }
+    if code == 103 { three.gpu.netClose(id, part(bytes, 12, count).into_str() ?? "") }
+    // A frame that takes long: `more` million steps. The memory write stays in the program.
+    if code == 1 {
+        let cell = std.web.cells<u32>(1)
+        for _ in 0..more { for i: u32 in 0..1000000 { std.web.store<u32>(cell, std.web.load<u32>(cell) ^ i) } }
+        std.web.drop(cell)
+        tell([1, id, 0], "")
+    }
 }
