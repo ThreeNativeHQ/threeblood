@@ -1,0 +1,84 @@
+// r188 examples/webgpu_pmrem_scene.html
+namespace pmrem_scene
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, background: three.Texture, ready: bool }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.25, 20)
+    camera.position.set(-1.8, 0.6, 2.7)
+
+    let scene = three.Scene.new()
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 10
+    controls.update()
+
+    //
+
+    let loader = three.CubeTextureLoader.new().setPath("./textures/cube/Park3Med/")
+
+    let background = loader.load(["px.jpg", "nx.jpg", "py.jpg", "ny.jpg", "pz.jpg", "nz.jpg"])
+
+    App { camera, scene, renderer, background, ready: false }
+}
+
+// The part of init() after the await of the background.
+fn createObjects(mut app: App) {
+    let scene = app.scene
+    scene.background = app.background
+
+    let model = three.Mesh.new(three.SphereGeometry.new(0.2, 64, 64), three.MeshBasicMaterial.new(.{ color: 0x0000ff }))
+    model.position.z -= 1
+    scene.add(model)
+
+    model = three.Mesh.new(three.SphereGeometry.new(0.2, 64, 64), three.MeshBasicMaterial.new(.{ color: 0xff0000 }))
+    model.position.z += 1
+    scene.add(model)
+
+    model = three.Mesh.new(three.SphereGeometry.new(0.2, 64, 64), three.MeshBasicMaterial.new(.{ color: 0xff00ff }))
+    model.position.x += 1
+    scene.add(model)
+
+    model = three.Mesh.new(three.SphereGeometry.new(0.2, 64, 64), three.MeshBasicMaterial.new(.{ color: 0x00ffff }))
+    model.position.x -= 1
+    scene.add(model)
+
+    model = three.Mesh.new(three.SphereGeometry.new(0.2, 64, 64), three.MeshBasicMaterial.new(.{ color: 0xffff00 }))
+    model.position.y -= 1
+    scene.add(model)
+
+    model = three.Mesh.new(three.SphereGeometry.new(0.2, 64, 64), three.MeshBasicMaterial.new(.{ color: 0x00ff00 }))
+    model.position.y += 1
+    scene.add(model)
+
+    let sceneRT = three.PMREMGenerator.new(app.renderer).fromScene(mut app.renderer, scene)
+
+    //
+
+    let pmremRoughness = tsl.uniform(0.5)
+    let pmremNode = tsl.pmremTexture(sceneRT.texture, tsl.normalWorld, pmremRoughness)
+
+    scene.add(three.Mesh.new(three.SphereGeometry.new(0.5, 64, 64), three.MeshBasicNodeMaterial.new(.{ colorNode: pmremNode })))
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+//
+
+pub fn animate(mut app: App, time: f64) {
+    if !app.ready && app.background.version > 0 {
+        app.ready = true
+        createObjects(mut app)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

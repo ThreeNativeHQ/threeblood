@@ -1,0 +1,128 @@
+// r188 examples/webgpu_portal.html
+namespace portal
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, sceneMain: three.Object3D, scenePortal: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    timer: three.Timer, mixers: Vec<three.AnimationMixer>, model: three.GLTFRequest
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    //
+
+    let sceneMain = three.Scene.new()
+    sceneMain.background = three.Color.new(0x222222)
+    sceneMain.backgroundNode = tsl.normalWorld.y.mix(tsl.color(0x0066ff), tsl.color(0xff0066))
+
+    let scenePortal = three.Scene.new()
+    scenePortal.backgroundNode = tsl.mx_worley_noise_float(tsl.normalWorld.mul(20).add(tsl.vec2(0, tsl.time.oneMinus()))).mul(tsl.color(0x0066ff))
+    scenePortal.name = "Portal Scene"
+
+    //
+
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.01, 30)
+    camera.position.set(2.5, 1, 3)
+    camera.position.multiplyScalar(0.8)
+    camera.lookAt(0, 1, 0)
+
+    let timer = three.Timer.new()
+
+    // lights
+
+    let light = three.PointLight.new(0xffffff, 1)
+    light.position.set(0, 1, 5)
+    light.power = 17000
+
+    sceneMain.add(three.HemisphereLight.new(0xff0066, 0x0066ff, 7))
+    sceneMain.add(light)
+    scenePortal.add(light.clone())
+
+    // models
+
+    let loader = three.GLTFLoader.new()
+    let model = loader.loadAsync("models/gltf/Xbot.glb")
+
+    // portal
+
+    let geometry = three.PlaneGeometry.new(1.7, 2)
+
+    let material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.pass(scenePortal, camera).context(.{ getUV: tsl.screenUV })
+    material.opacityNode = tsl.uv().distance(0.5).remapClamp(0.3, 0.5).oneMinus()
+    material.side = three.DoubleSide
+    material.transparent = true
+
+    let plane = three.Mesh.new(geometry, material)
+    plane.position.set(0, 1, 0.8)
+    sceneMain.add(plane)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.LinearToneMapping
+    renderer.toneMappingExposure = 0.15
+
+    //
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 1, 0)
+    controls.update()
+
+    App { camera, sceneMain, scenePortal, renderer, controls, timer, mixers: [], model }
+}
+
+fn createModel(mut app: App, gltf: three.GLTF, colorNode: tsl.Node = tsl.NONE) -> three.Object3D {
+    let object = gltf.scene
+
+    if app.mixers.len() != 0 {
+        object = gltf.scene.clone()
+
+        let children = object.children[0].children
+
+        for index: u64 in 0..2 {
+            children[index].material = children[index].material.clone()
+            children[index].material.colorNode = colorNode
+            children[index].material.wireframe = true
+        }
+    }
+
+    let mixer = three.AnimationMixer.new(object)
+
+    let action = mixer.clipAction(gltf.animations[6])
+    action.play()
+
+    app.mixers.push(mixer)
+
+    object
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let colorNode = tsl.mx_fractal_noise_vec3(tsl.uv().mul(20).add(tsl.time))
+
+        let modelMain = createModel(mut app, gltf)
+        let modelPortal = createModel(mut app, gltf, colorNode)
+
+        // model portal
+
+        app.sceneMain.add(modelMain)
+        app.scenePortal.add(modelPortal)
+    }
+
+    app.timer.update(time)
+
+    let delta = app.timer.getDelta()
+
+    for mixer in app.mixers {
+        mixer.update(delta)
+    }
+
+    app.renderer.render(app.sceneMain, app.camera)
+}

@@ -1,0 +1,123 @@
+// r188 examples/webgpu_mrt_mask.html
+namespace mrt_mask
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline
+    spheres: three.Object3D, mixer: Option<three.AnimationMixer>, timer: three.Timer, model: three.GLTFRequest
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 0.01, 100)
+    camera.position.set(1, 2, 3)
+
+    let scene = three.Scene.new()
+    scene.backgroundNode = tsl.screenUV.y.mix(tsl.color(0x66bbff), tsl.color(0x4466ff)).mul(0.05)
+    camera.lookAt(0, 1, 0)
+
+    let timer = three.Timer.new()
+
+    // lights
+
+    let light = three.SpotLight.new(0xffffff, 1)
+    light.power = 2000
+    camera.add(light)
+    scene.add(camera)
+
+    let loader = three.GLTFLoader.new()
+    let model = loader.loadAsync("models/gltf/Michelle.glb")
+
+    // spheres
+
+    let geometry = three.SphereGeometry.new(0.3, 32, 16)
+
+    let spheres = three.Group.new()
+    scene.add(spheres)
+
+    addSphere(spheres, geometry, 0x0000ff, tsl.mrt(.{ mask: tsl.output }))
+    addSphere(spheres, geometry, 0x00ff00)
+    addSphere(spheres, geometry, 0xff0000)
+    addSphere(spheres, geometry, 0x00ffff)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+    renderer.toneMappingExposure = 0.4
+
+    // post processing
+
+    let scenePass = tsl.pass(scene, camera)
+    scenePass.setMRT(tsl.mrt(.{
+        output: tsl.output.renderOutput(),
+        mask: tsl.vec4(0) // empty as default, custom materials can set this
+    }))
+
+    let colorPass = scenePass.getTextureNode()
+    let maskPass = scenePass.getTextureNode("mask")
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputColorTransform = false
+    renderPipeline.outputNode = colorPass.add(tsl.gaussianBlur(maskPass, tsl.float(1), 20).mul(0.3)).renderOutput()
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 1, 0)
+    controls.update()
+
+    App { camera, scene, renderer, renderPipeline, spheres, mixer: null, timer, model }
+}
+
+fn addSphere(spheres: three.Object3D, geometry: three.BufferGeometry, color: u32, mrtNode: Option<three.MRTNode> = .None) {
+    let distance = 1.0
+    let id = spheres.children.length
+    let rotation = three.MathUtils.degToRad(id.to_f64() * 90)
+
+    let material = three.MeshStandardNodeMaterial.new(.{ color: color })
+    material.mrtNode = mrtNode
+
+    let mesh = three.Mesh.new(geometry, material)
+    mesh.position.set(
+        std.f64.cos(rotation) * distance,
+        1,
+        std.f64.sin(rotation) * distance
+    )
+
+    spheres.add(mesh)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let object = gltf.scene
+        let mixer = three.AnimationMixer.new(object)
+
+        let material = object.children[0].children[0].material
+
+        // add glow effect
+        material.mrtNode = tsl.mrt(.{ mask: tsl.output.add(1) })
+
+        let action = mixer.clipAction(gltf.animations[0])
+        action.play()
+
+        app.mixer = mixer
+        app.scene.add(object)
+    }
+
+    app.timer.update(time)
+
+    let delta = app.timer.getDelta()
+
+    if app.mixer is .Some(mixer) { mixer.update(delta) }
+
+    app.spheres.rotation.y += delta * 0.5
+
+    app.renderPipeline.render(mut app.renderer)
+}

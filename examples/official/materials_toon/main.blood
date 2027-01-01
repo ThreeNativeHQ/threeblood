@@ -1,0 +1,142 @@
+// r188 examples/webgpu_materials_toon.html
+namespace materials_toon
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, renderPipeline: three.RenderPipeline
+    particleLight: three.Object3D, font: three.LoaderRequest<three.Font>
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let loader = three.FontLoader.new()
+    let font = three.FontLoader.loadAsync(loader, "fonts/gentilis_regular.typeface.json")
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 1, 2500)
+    camera.position.set(0.0, 400, 400 * 3.5)
+
+    //
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x444488)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    //
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+
+    renderPipeline.outputNode = tsl.toonOutlinePass(scene, camera)
+
+    // Materials
+
+    let cubeWidth = 400.0
+    let numberOfSpheresPerSide = 5.0
+    let sphereRadius = (cubeWidth / numberOfSpheresPerSide) * 0.8 * 0.5
+    let stepSize = 1.0 / numberOfSpheresPerSide
+
+    let geometry = three.SphereGeometry.new(sphereRadius, 32, 16)
+
+    let alpha = 0.0
+    let alphaIndex: u32 = 0
+    while alpha <= 1.0 {
+        let colors: Vec<u8> = Vec.filled((alphaIndex + 2).to_u64(), 0u8)
+
+        for c: u64 in 0..colors.len() {
+            colors[c] = ((c.to_f64() / colors.len().to_f64()) * 256.0).to_u8()
+        }
+
+        let gradientMap = three.DataTexture.new(.Some(colors.view_of()), colors.len().to_u32(), 1, three.RedFormat)
+        gradientMap.needsUpdate = true
+
+        let beta = 0.0
+        while beta <= 1.0 {
+            let gamma = 0.0
+            while gamma <= 1.0 {
+                // basic monochromatic energy preservation
+                let diffuseColor = three.Color.new().setHSL(alpha, 0.5, gamma * 0.5 + 0.1).multiplyScalar(1 - beta * 0.2)
+
+                let material = three.MeshToonNodeMaterial.new(.{
+                    color: diffuseColor,
+                    gradientMap: gradientMap
+                })
+
+                let mesh = three.Mesh.new(geometry, material)
+
+                mesh.position.x = alpha * 400 - 200
+                mesh.position.y = beta * 400 - 200
+                mesh.position.z = gamma * 400 - 200
+
+                scene.add(mesh)
+                gamma += stepSize
+            }
+            beta += stepSize
+        }
+        alpha += stepSize
+        alphaIndex += 1
+    }
+
+    let particleLight = three.Mesh.new(
+        three.SphereGeometry.new(4, 8, 8),
+        three.MeshBasicNodeMaterial.new(.{ color: 0xffffff })
+    )
+    scene.add(particleLight)
+
+    // Lights
+
+    scene.add(three.AmbientLight.new(0xc1c1c1, 3))
+
+    let pointLight = three.PointLight.new(0xffffff, 2, 800, 0)
+    particleLight.add(pointLight)
+
+    //
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 200
+    controls.maxDistance = 2000
+
+    App { camera, scene, renderer, renderPipeline, particleLight, font }
+}
+
+fn addLabel(scene: three.Object3D, font: three.Font, name: str, location: three.Vector3) {
+    let textGeo = three.TextGeometry.new(name, .{
+
+        font: font,
+
+        size: 20,
+        depth: 1,
+        curveSegments: 1
+
+    })
+
+    let textMaterial = three.MeshBasicNodeMaterial.new()
+    let textMesh = three.Mesh.new(textGeo, textMaterial)
+    textMesh.position.copy(location)
+    scene.add(textMesh)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.font.take() is .Some(font) {
+        addLabel(app.scene, font, "-gradientMap", three.Vector3.new(-350, 0, 0))
+        addLabel(app.scene, font, "+gradientMap", three.Vector3.new(350, 0, 0))
+
+        addLabel(app.scene, font, "-diffuse", three.Vector3.new(0, 0, -300))
+        addLabel(app.scene, font, "+diffuse", three.Vector3.new(0, 0, 300))
+    }
+
+    let timer = time * 0.00025
+
+    app.particleLight.position.x = std.f64.sin(timer * 7) * 300
+    app.particleLight.position.y = std.f64.cos(timer * 5) * 400
+    app.particleLight.position.z = std.f64.cos(timer * 3) * 300
+
+    app.renderPipeline.render(mut app.renderer)
+}

@@ -1,0 +1,109 @@
+// r188 examples/webgpu_pmrem_test.html
+namespace pmrem_test
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, pmremGenerator: three.PMREMGenerator, texture: three.Texture, ready: bool }
+
+pub fn start(width: f64, height: f64) -> App {
+    let aspect = width / height
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // tonemapping
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1
+
+    // scene
+
+    let scene = three.Scene.new()
+
+    // camera
+
+    let camera = three.PerspectiveCamera.new(40, aspect, 1, 30)
+    updateCamera(camera)
+    camera.position.set(0, 0, 16)
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 4
+    controls.maxDistance = 20
+
+    // light
+
+    let directionalLight = three.DirectionalLight.new(0xffffff, 0) // set intensity to 0 to start
+    let x = 597.0
+    let y = 213.0
+    let theta = (x + 0.5) * std.f64.PI / 512
+    let phi = (y + 0.5) * std.f64.PI / 512
+
+    directionalLight.position.setFromSphericalCoords(100, -phi, std.f64.PI / 2 - theta)
+
+    scene.add(directionalLight)
+
+    // The spot1Lux HDR environment map is expressed in nits (lux / sr). The directional light has units of lux,
+    // so to match a 1 lux light, we set a single pixel with a value equal to 1 divided by the solid
+    // angle of the pixel in steradians. This image is 1024 x 512,
+    // so the value is 1 / ( sin( phi ) * ( pi / 512 ) ^ 2 ) = 27,490 nits.
+
+    let texture = three.HDRLoader.new()
+        .setPath("textures/equirectangular/")
+        .load("spot1Lux.hdr")
+
+    let pmremGenerator = three.PMREMGenerator.new(renderer)
+    pmremGenerator.compileEquirectangularShader(mut renderer)
+
+    App { camera, scene, renderer, pmremGenerator, texture, ready: false }
+}
+
+fn createObjects(mut app: App) {
+    let radianceMap = app.pmremGenerator.fromEquirectangular(mut app.renderer, app.texture).texture
+    app.pmremGenerator.dispose()
+
+    app.scene.background = radianceMap
+
+    let geometry = three.SphereGeometry.new(0.4, 32, 32)
+
+    for x in 0..11 {
+        for y in 0..3 {
+            let material = three.MeshPhysicalMaterial.new(.{
+                roughness: x.to_f64() / 10,
+                metalness: if y < 1 { 1.0 } else { 0.0 },
+                color: if y < 2 { 0xffffff } else { 0x000000 },
+                envMap: radianceMap,
+                envMapIntensity: 1
+            })
+
+            let mesh = three.Mesh.new(geometry, material)
+            mesh.position.x = x.to_f64() - 5
+            mesh.position.y = 1 - y.to_f64()
+            app.scene.add(mesh)
+        }
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    updateCamera(app.camera)
+
+    app.renderer.setSize(width, height)
+}
+
+fn updateCamera(camera: three.Object3D) {
+    let horizontalFoV = 40.0
+    let verticalFoV = 2 * std.f64.atan(std.f64.tan(horizontalFoV / 2 * std.f64.PI / 180) / camera.aspect) * 180 / std.f64.PI
+    camera.fov = verticalFoV
+    camera.updateProjectionMatrix()
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if !app.ready && app.texture.version > 0 {
+        app.ready = true
+        createObjects(mut app)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

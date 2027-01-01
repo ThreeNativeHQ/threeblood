@@ -182,7 +182,18 @@ pub fn Loop<I: IntoLoop, R>(i: I, func: Node -> R from { func }) -> Node {
     let range = r.record_range(type)
     let index = push(Row { op: .LoopIndex, type, a: range.id })
     let block = record({ => func(index) })
-    statement("Loop()", Row { op: .Loop, a: range.id, b: block, c: index.id })
+    edit { g =>
+        let turn = Row { op: .Loop, a: range.id, b: block, c: index.id }
+        if g.block != 0 { return g.statement("Loop()", turn) }
+        // Outside of a Fn the loop is a value, as in r188 LoopNode: it runs where code reads it, and its result is zero.
+        let flow = g.push(Row { op: .Block }).id
+        g.block = flow
+        let _ = g.statement("Loop()", turn)
+        g.block = 0
+        let zero = g.push(Row { op: .Const, type: FLOAT })
+        let b = g.push(Row { op: .Convert, type: VEC4, a: zero.id })
+        g.push(Row { op: .Flow, a: flow, b: b.id })
+    }
 }
 pub fn Break() -> Node { statement("Break()", Row { op: .Break }) }
 pub fn Continue() -> Node { statement("Continue()", Row { op: .Continue }) }
@@ -387,7 +398,8 @@ pub fn wgslFn(code: str, includes: Vec<Node> = []) -> Node {
         for part in std.text.split(params.before, ",") {
             if part.trim().is_empty() { continue }
             let pair = std.text.split_once(part, ":") ?? return g.fail(bad)
-            let t = nativeType(pair.after)
+            let text = pair.after.trim()
+            let t = if text.starts_with("texture_") { NATIVE_TEXTURE } else if text.starts_with("sampler") { NATIVE_SAMPLER } else { nativeType(text) }
             if t == 0 || pair.before.trim().is_empty() { return g.fail(bad) }
             inputs.push(Row { op: .Param, type: t, d: g.name(pair.before.trim()) })
         }

@@ -1,0 +1,135 @@
+// r188 examples/webgpu_multiple_rendertargets_readback.html
+namespace multiple_rendertargets_readback
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, torus: three.Object3D
+    quadMesh: three.Object3D, sceneMRT: three.MRTNode, renderTarget: three.RenderTarget, readbackTarget: three.RenderTarget
+    material: three.Material, readbackMaterial: three.Material, pixelBuffer: Option<three.ReadbackBuffer>, pixelBufferTexture: three.Texture
+    selection: str // "mrt", "diffuse" or "normal"
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // Create a multi render target with Float buffers
+
+    let renderTarget = three.RenderTarget.new(
+        width,
+        height,
+        .{ count: 2, minFilter: three.NearestFilter, magFilter: three.NearestFilter }
+    )
+
+    // Name our G-Buffer attachments for debugging
+
+    renderTarget.textures[0].name = "output"
+    renderTarget.textures[1].name = "normal"
+
+    // Init readback render target, readback data texture, readback material
+    // Be careful with the size! 512 is already big. Reading data back from the GPU is computationally intensive
+
+    let size: u32 = 512
+
+    let readbackTarget = three.RenderTarget.new(size, size, .{ count: 2 })
+
+    let pixelBuffer: Vec<u8> = Vec.filled((size * size * 4).to_u64(), 0u8)
+    let pixelBufferTexture = three.DataTexture.new(.Some(pixelBuffer.view_of()), size, size)
+    pixelBufferTexture.type = three.UnsignedByteType
+    pixelBufferTexture.format = three.RGBAFormat
+
+    let readbackMaterial = three.MeshBasicNodeMaterial.new()
+    readbackMaterial.colorNode = tsl.texture(pixelBufferTexture)
+
+    // MRT
+
+    let sceneMRT = tsl.mrt(.{
+        output: tsl.output,
+        normal: tsl.normalWorld
+    })
+
+    // Scene
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x222222)
+
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.1, 50)
+    camera.position.z = 4
+
+    let loader = three.TextureLoader.new()
+
+    let diffuse = loader.load("textures/hardwood2_diffuse.jpg")
+    diffuse.colorSpace = three.SRGBColorSpace
+    diffuse.wrapS = three.RepeatWrapping
+    diffuse.wrapT = three.RepeatWrapping
+
+    let torusMaterial = three.NodeMaterial.new()
+    torusMaterial.colorNode = tsl.texture(diffuse, tsl.uv().mul(tsl.vec2(10, 4)))
+
+    let torus = three.Mesh.new(three.TorusKnotGeometry.new(1, 0.3, 128, 32), torusMaterial)
+    scene.add(torus)
+
+    // Output
+
+    let material = three.NodeMaterial.new()
+    material.colorNode = tsl.mix(tsl.texture(renderTarget.textures[0]), tsl.texture(renderTarget.textures[1]), tsl.step(0.5, tsl.screenUV.x))
+
+    let quadMesh = three.QuadMesh.new(material)
+    quadMesh.name = "MRT / Display Color and Normals"
+
+    // Controls
+
+    three.OrbitControls.new(camera, renderer.domElement)
+
+    App { camera, scene, renderer, torus, quadMesh, sceneMRT, renderTarget, readbackTarget, material, readbackMaterial, pixelBuffer: null, pixelBufferTexture, selection: "mrt" }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+
+    app.renderTarget.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.torus.rotation.y = (time / 1000) * 0.4
+
+    let isReadback = app.selection != "mrt"
+
+    // render scene into target
+    app.renderer.setMRT(app.sceneMRT)
+    app.renderer.setRenderTarget(if isReadback { app.readbackTarget } else { app.renderTarget })
+    app.renderer.render(app.scene, app.camera)
+
+    // render post FX
+    app.renderer.setMRT(null)
+    app.renderer.setRenderTarget(null)
+
+    if isReadback {
+        app.quadMesh.material = app.readbackMaterial
+
+        readback(mut app)
+    } else {
+        app.quadMesh.material = app.material
+    }
+
+    app.quadMesh.render(mut app.renderer)
+}
+
+// The pixels of the GPU arrive in a later frame.
+fn readback(mut app: App) {
+    let width = app.readbackTarget.width
+    let height = app.readbackTarget.height
+
+    if app.pixelBuffer is .Some(pixels) {
+        let words = pixels.buffer() ?? return
+        let bytes: Vec<u8> = []
+        for word in words { for shift: u32 in 0..4 { bytes.push((word >> (shift * 8) & 255).to_u8()) } }
+        app.pixelBufferTexture.image = three.Image.new(bytes.view_of(), width, height)
+        app.pixelBufferTexture.needsUpdate = true
+    }
+
+    app.pixelBuffer = app.renderer.readRenderTargetPixelsAsync(app.readbackTarget, 0, 0, width, height, if app.selection == "diffuse" { 0 } else { 1 })
+}

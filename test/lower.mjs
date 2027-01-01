@@ -43,16 +43,36 @@ pub fn sample(mut out: [f64]) -> u32 {
     let copy = three.SkeletonUtils.clone(source)
     out[0] = if copy == source { 0.0 } else { 1.0 }
     out[1] = if copy.parent is .None { 1.0 } else { 0.0 }
-    2u32
+    let map = three.Texture.new()
+    let nearest = map.clone()
+    nearest.minFilter = three.NearestFilter
+    out[2] = map.minFilter.to_f64()
+    3u32
+}
+// take() of a LoaderRequest<Object3D> gives an Object3D, so its properties lower too.
+pub struct Waiting { model: three.LoaderRequest<three.Object3D>, geometry: three.LoaderRequest<three.BufferGeometry> }
+fn arrive(app: Waiting, scene: three.Object3D) {
+    if app.model.take() is .Some(object) { object.position.x = 1; scene.add(object) }
+    if app.geometry.take() is .Some(geometry) {
+        geometry.name = "file"
+        let v = three.Vector3.new()
+        v.fromBufferAttribute(geometry.attributes.position, 0)
+        scene.position.x = v.x
+    }
+}
+@export("arriveFiles")
+pub fn arriveFiles() {
+    let app = Waiting { model: three.ObjectLoader.loadAsync(three.ObjectLoader.new(), "a.json"), geometry: three.PLYLoader.loadAsync(three.PLYLoader.new(), "a.ply") }
+    arrive(app, three.Object3D.new())
 }
 `)
     const outWasm = join(temp, 'static-clone.wasm')
     execFileSync('tools/runtime/build', [app, 'lower_test.root', outWasm], { stdio: 'inherit' })
     const { instance: { exports: c } } = await WebAssembly.instantiate(readFileSync(outWasm))
     c.__wasm_call_ctors()
-    const at = c.blood_alloc(16, 16)
-    assert.equal(c.sample(at, 2), 2)
-    assert.deepEqual([...new Float64Array(c.memory.buffer, at, 2)], [1, 1], 'three.SkeletonUtils.clone makes a new object with no parent')
+    const at = c.blood_alloc(24, 16)
+    assert.equal(c.sample(at, 3), 3)
+    assert.deepEqual([...new Float64Array(c.memory.buffer, at, 3)], [1, 1, 1008], 'three.SkeletonUtils.clone makes a new object with no parent, and the clone of a texture has its own filters')
   }
   console.log(`${expected.length} property values and ${memberExpected.length} instance member values matched r188, and 4 errors named the source position, and three.SkeletonUtils.clone lowers to duplicate`)
 } finally { rmSync(temp, { recursive: true }) }

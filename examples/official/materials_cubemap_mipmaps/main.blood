@@ -1,0 +1,108 @@
+// r188 examples/webgpu_materials_cubemap_mipmaps.html
+namespace materials_cubemap_mipmaps
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls, mipmaps: Vec<three.Texture> }
+
+// load customized cube texture
+fn loadCubeTextureWithMipmaps() -> Vec<three.Texture> {
+    let path = "textures/cube/angus/"
+    let format = ".jpg"
+    let mipmaps: Vec<three.Texture> = []
+    let maxLevel = 8
+
+    // load mipmaps
+    for level: i64 in 0..maxLevel + 1 {
+        let urls: Vec<str> = []
+
+        for face: i64 in 0..6 {
+            urls.push("${path}cube_m0${level}_c0${face}$format")
+        }
+
+        mipmaps.push(three.CubeTextureLoader.new().load([urls[0].clone(), urls[1].clone(), urls[2].clone(), urls[3].clone(), urls[4].clone(), urls[5].clone()]))
+    }
+
+    mipmaps
+}
+
+// The part after Promise.all( pendings ).
+fn customize(mipmaps: Vec<three.Texture>) -> three.Texture {
+    let customizedCubeTexture = mipmaps[0]
+    let levels: Vec<three.Mipmap> = []
+    for i: u64 in 1..mipmaps.len() {
+        let image = mipmaps[i].image
+        levels.push(three.Mipmap { data: image, width: image.width, height: image.height })
+    }
+    customizedCubeTexture.mipmaps = levels
+    customizedCubeTexture.colorSpace = three.SRGBColorSpace
+    customizedCubeTexture.minFilter = three.LinearMipMapLinearFilter
+    customizedCubeTexture.magFilter = three.LinearFilter
+    customizedCubeTexture.generateMipmaps = false
+    customizedCubeTexture.needsUpdate = true
+
+    customizedCubeTexture
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(50, width / height, 1, 10000)
+    camera.position.z = 500
+
+    let scene = three.Scene.new()
+
+    let mipmaps = loadCubeTextureWithMipmaps()
+
+    //renderer
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    //controls
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minPolarAngle = std.f64.PI / 4
+    controls.maxPolarAngle = std.f64.PI / 1.5
+
+    App { camera, scene, renderer, controls, mipmaps }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let loaded = app.mipmaps.len() != 0
+    for texture in app.mipmaps { if texture.version == 0 { loaded = false } }
+
+    if loaded {
+        let cubeTexture = customize(app.mipmaps)
+        app.mipmaps = []
+
+        // model
+        let sphere = three.SphereGeometry.new(100, 128, 128)
+
+        // manual mipmaps
+        let material = three.MeshBasicMaterial.new(.{ color: 0xffffff, envMap: cubeTexture })
+        material.name = "manual mipmaps"
+
+        let mesh = three.Mesh.new(sphere, material)
+        mesh.position.set(100, 0, 0)
+        app.scene.add(mesh)
+
+        // auto mipmaps
+        let autoMaterial = material.clone()
+        autoMaterial.name = "auto mipmaps"
+
+        let autoCubeTexture = cubeTexture.clone()
+        autoCubeTexture.mipmaps = []
+        autoCubeTexture.generateMipmaps = true
+        autoCubeTexture.needsUpdate = true
+
+        autoMaterial.envMap = autoCubeTexture
+
+        let autoMesh = three.Mesh.new(sphere, autoMaterial)
+        autoMesh.position.set(-100, 0, 0)
+        app.scene.add(autoMesh)
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

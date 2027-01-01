@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const NAMES = ['environment', 'environment intensity and rotation', 'fromScene()', 'envMap of a standard material', 'envMap reflection', 'envMap refraction, mix, add', 'physical layers', 'envNode', 'environmentNode texture',
-  'background', 'background blur', 'background intensity, rotation', 'background 2D', 'background cube target', 'backgroundNode', 'background orthographic', 'background and environment', 'new environment', 'environmentNode graph', 'fromEquirectangular()', 'background wide blur', 'background PMREM', 'normals of back faces', 'HDRLoader', 'HDRCubeTextureLoader', 'RoomEnvironment', 'SkyMesh', 'SkyMesh uniforms', 'sky()', 'UltraHDRLoader', 'fromCubemap() and fromEquirectangularAsync()', 'CubeCamera.update()']
+  'background', 'background blur', 'background intensity, rotation', 'background 2D', 'background cube target', 'backgroundNode', 'background orthographic', 'background and environment', 'new environment', 'environmentNode graph', 'fromEquirectangular()', 'background wide blur', 'background PMREM', 'normals of back faces', 'HDRLoader', 'HDRCubeTextureLoader', 'RoomEnvironment', 'SkyMesh', 'SkyMesh uniforms', 'sky()', 'UltraHDRLoader', 'fromCubemap() and fromEquirectangularAsync()', 'CubeCamera.update()', 'background with mipmaps']
 const FRAMES = 4
 
 // ---------- .hdr files ----------
@@ -353,6 +353,13 @@ async function compare([kind, FRAMES]) {
   if (kind === 21) { scene.background = new THREE.PMREMGenerator(renderer).fromEquirectangular(map).texture; scene.backgroundBlurriness = 0.3 }
   if (kind === 11) { scene.backgroundIntensity = 0.5; scene.backgroundRotation.set(0.2, 0.9, 0.1) }
   if (kind === 12) { scene.background = skyMap(0.5); scene.background.mapping = THREE.UVMapping }
+  if (kind === 32) {
+    const image = new ImageData(256, 256)
+    for (let i = 0; i < 65536; i++) image.data.set([(i & 255 ^ i >> 8) & 2 ? 255 : 0, i & 255, i >> 8, 255], i * 4)
+    const faces = Array.from({ length: 6 }, () => { const face = new OffscreenCanvas(256, 256); face.getContext('2d').putImageData(image, 0, 0); return face })
+    scene.background = new THREE.CubeTexture(faces)
+    scene.background.needsUpdate = true
+  }
   if (kind === 13) scene.background = new THREE.CubeRenderTarget(32).fromEquirectangularTexture(renderer, map).texture
   let eye
   if (kind === 31) {

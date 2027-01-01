@@ -1,0 +1,130 @@
+// r188 examples/webgpu_materials_displacementmap.html
+namespace materials_displacementmap
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    material: three.Material, pointLight: three.Object3D, r: f64, model: three.LoaderRequest<three.Object3D>
+}
+
+priv const HEIGHT: f64 = 500 // of camera frustum
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+
+    //
+
+    let scene = three.Scene.new()
+
+    let aspect = width / height
+    let camera = three.OrthographicCamera.new(-HEIGHT * aspect, HEIGHT * aspect, HEIGHT, -HEIGHT, 1, 10000)
+    camera.position.z = 1500
+    scene.add(camera)
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.enableZoom = false
+    controls.enableDamping = true
+
+    // lights
+
+    let ambientLight = three.AmbientLight.new(0xffffff, 0)
+    scene.add(ambientLight)
+
+    let pointLight = three.PointLight.new(0xff0000, 1.5, 0, 0)
+    pointLight.position.z = 2500
+    scene.add(pointLight)
+
+    let pointLight2 = three.PointLight.new(0xff6666, 3, 0, 0)
+    camera.add(pointLight2)
+
+    let pointLight3 = three.PointLight.new(0x0000ff, 1.5, 0, 0)
+    pointLight3.position.x = -1000
+    pointLight3.position.z = 1000
+    scene.add(pointLight3)
+
+    // env map
+
+    let path = "textures/cube/SwedishRoyalCastle/"
+    let format = ".jpg"
+    let urls = [
+        "${path}px${format}", "${path}nx${format}",
+        "${path}py${format}", "${path}ny${format}",
+        "${path}pz${format}", "${path}nz${format}"
+    ]
+
+    let reflectionCube = three.CubeTextureLoader.new().load(urls)
+
+    // textures
+
+    let textureLoader = three.TextureLoader.new()
+    let normalMap = textureLoader.load("models/obj/ninja/normal.png")
+    let aoMap = textureLoader.load("models/obj/ninja/ao.jpg")
+    let displacementMap = textureLoader.load("models/obj/ninja/displacement.jpg")
+
+    // material
+
+    let material = three.MeshStandardNodeMaterial.new(.{
+
+        color: 0xc1c1c1,
+        roughness: 0.4,
+        metalness: 1.0,
+
+        normalMap: normalMap,
+        normalScale: three.Vector2.new(1, -1), // why does the normal map require negation in this case?
+
+        aoMap: aoMap,
+        aoMapIntensity: 1,
+
+        displacementMap: displacementMap,
+        displacementScale: 2.436143, // from original model
+        displacementBias: -0.428408, // from original model
+
+        envMap: reflectionCube,
+        envMapIntensity: 1.0,
+
+        side: three.DoubleSide
+
+    })
+
+    //
+
+    let loader = three.OBJLoader.new()
+    let model = three.OBJLoader.loadAsync(loader, "models/obj/ninja/ninjaHead_Low.obj")
+
+    App { camera, scene, renderer, controls, material, pointLight, r: 0, model }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    let aspect = width / height
+
+    app.camera.left = -HEIGHT * aspect
+    app.camera.right = HEIGHT * aspect
+    app.camera.top = HEIGHT
+    app.camera.bottom = -HEIGHT
+
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    if app.model.take() is .Some(group) {
+        let head: three.Object3D = group.children[0]
+        let geometry = head.geometry
+        geometry.center()
+
+        let mesh = three.Mesh.new(geometry, app.material)
+        mesh.scale.multiplyScalar(25)
+        app.scene.add(mesh)
+    }
+
+    app.controls.update()
+
+    app.pointLight.position.x = 2500 * std.f64.cos(app.r)
+    app.pointLight.position.z = 2500 * std.f64.sin(app.r)
+
+    app.r += 0.01
+
+    app.renderer.render(app.scene, app.camera)
+}

@@ -41,11 +41,29 @@ A page that cannot be compared stays out, with its reason in the table below: fo
 
 | Page | Reason |
 |---|---|
+| loader_gltf | The page reads its model list and its model from the `main` branch of KhronosGroup/glTF-Sample-Assets, which changes. It has no model in the r188 tag. |
+| loader_texture_ktx2 | The browser lays out HTML elements with text, and each viewport is the rectangle of one element. |
+| loader_vdb | It imports the package `three-vdb-loader` from a CDN and streams 31 MB from another site. Neither is part of three.js r188. |
+| materials_arrays | 99.35% of the pixels match in the browser, and the limit is 99.9%. An opaque scene without tone mapping goes directly to the canvas, which limits a color to 1 before the samples of an edge are averaged. r188 averages in a half float target first, so the edges of its bright faces differ. The same target in Blood costs one more pass for each such scene. |
+| materials_video | The picture is a playing video. Its frame depends on the clock of the decoder. |
+| performance_renderbundle | 99.84% of the pixels match, and the limit is 99.9%. It has the cause of materials_arrays: 1318 of the 1472 other pixels are on edges next to a color channel that is full. |
+| multiple_elements | The browser lays out HTML elements with text, and each of the 40 viewports is the rectangle of one element. |
 
 ## Engine faults that the pages found
 
 | Page | Fault | Repair |
 |---|---|---|
+| materials | `wgslFn()` refused a parameter of the type `texture_2d<f32>` or `sampler`. | `src/nodes/core/flow.blood`, `src/nodes/builder/wgsl.blood`, test `test/surfaces.mjs` 101 |
+| materials | `Loop()` outside of a `Fn()` was an error. In r188 it is a value. | `src/nodes/core/flow.blood`, test `test/surfaces.mjs` 101 |
+| materials_arrays | `Vector3.fromBufferAttribute()` and its relatives did not accept a `BufferAttribute`. | `src/core/attribute.blood` |
+| materials_lightmap | No loader of one file had `loadAsync`, except `GLTFLoader`. | `src/loaders/request.blood` |
+| materials_lightmap | The pictures of an `ObjectLoader` file did not reach their textures. | `src/loaders/json/object.blood` |
+| materials_texture_manualmipmap | The loaders and the native host refused a file name with parentheses. | `src/loaders/manager.blood`, `host/blood/assets.blood` |
+| materials_texture_manualmipmap | `texture.clone()` gave the same texture, not a copy. | `src/textures/texture.blood`, test `test/lower.mjs` |
+| mrt_mask | `renderOutput()` in the scene of a pass used the tone mapping of the `RenderPipeline`. | `src/render/renderer.blood`, test `test/post.mjs` 66 |
+| parallax_uv | `TBNViewMatrix` stood on the normal of the geometry also outside of a `normalNode`. r188 uses the mapped normal. | `src/nodes/library/scene/accessors.blood`, test `test/surfaces.mjs` 102 |
+| pmrem_scene | A background texture used the mip level of the derivatives. r188 reads the level of `backgroundBlurriness`. | `src/environment/sky.blood`, test `test/environment.mjs` 32 |
+| portal | `context()` had no `getUV`. | `src/tsl/context.blood` |
 
 ## Integration Ledger
 

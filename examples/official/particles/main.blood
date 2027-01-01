@@ -1,0 +1,121 @@
+// r188 examples/webgpu_particles.html
+namespace particles
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(60, width / height, 1, 5000)
+    camera.position.set(1300, 500, 0)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x333333)
+
+    // textures
+
+    let textureLoader = three.TextureLoader.new()
+    let map = textureLoader.load("textures/opengameart/smoke1.png")
+
+    // create nodes
+
+    let lifeRange = tsl.range(0.1, 1)
+    let offsetRange = tsl.range(three.Vector3.new(-2, 3, -2), three.Vector3.new(2, 5, 2))
+
+    let speed = tsl.uniform(0.2)
+    let scaledTime = tsl.time.add(5).mul(speed)
+
+    let lifeTime = scaledTime.mul(lifeRange).mod(1)
+    let scaleRange = tsl.range(0.3, 2)
+    let rotateRange = tsl.range(0.1, 4)
+
+    let life = lifeTime.div(lifeRange)
+
+    let fakeLightEffect = tsl.positionLocal.y.oneMinus().max(0.2)
+
+    let textureNode = tsl.texture(map, tsl.rotateUV(tsl.uv(), scaledTime.mul(rotateRange)))
+
+    let opacityNode = textureNode.a.mul(life.oneMinus())
+
+    let smokeColor = tsl.mix(tsl.color(0x2c1501), tsl.color(0x222222), tsl.positionLocal.y.mul(3).clamp())
+
+    // create particles
+
+    let smokeNodeMaterial = three.SpriteNodeMaterial.new()
+    smokeNodeMaterial.colorNode = tsl.mix(tsl.color(0xf27d0c), smokeColor, life.mul(2.5).min(1)).mul(fakeLightEffect)
+    smokeNodeMaterial.opacityNode = opacityNode
+    smokeNodeMaterial.positionNode = offsetRange.mul(lifeTime)
+    smokeNodeMaterial.scaleNode = scaleRange.mul(lifeTime.max(0.3))
+    smokeNodeMaterial.depthWrite = false
+
+    let smokeInstancedSprite = three.Mesh.new(three.PlaneGeometry.new(1, 1), smokeNodeMaterial)
+    smokeInstancedSprite.scale.setScalar(400)
+    smokeInstancedSprite.count = 2000
+    scene.add(smokeInstancedSprite)
+
+    //
+
+    let fireGeometry = three.PlaneGeometry.new(1, 1)
+    let fireCount = 1000
+
+    let fireNodeMaterial = three.SpriteNodeMaterial.new()
+    fireNodeMaterial.colorNode = tsl.mix(tsl.color(0xb72f17), tsl.color(0xb72f17), life)
+    fireNodeMaterial.positionNode = tsl.range(three.Vector3.new(-1, 1, -1), three.Vector3.new(1, 2, 1)).mul(lifeTime)
+    fireNodeMaterial.scaleNode = smokeNodeMaterial.scaleNode
+    fireNodeMaterial.opacityNode = opacityNode.mul(0.5)
+    fireNodeMaterial.blending = three.AdditiveBlending
+    fireNodeMaterial.transparent = true
+    fireNodeMaterial.depthWrite = false
+
+    let fireInstancedSprite = three.Mesh.new(fireGeometry, fireNodeMaterial)
+    fireInstancedSprite.scale.setScalar(400)
+    fireInstancedSprite.count = fireCount
+    fireInstancedSprite.position.y = -100
+    fireInstancedSprite.renderOrder = 1
+    scene.add(fireInstancedSprite)
+
+    // indirect draw ( optional )
+    // each indirect draw call is 5 uint32 values for indexes ( different structure for non-indexed draw calls using 4 uint32 values )
+
+    let indexCount: u32 = 6
+
+    let uint32: Vec<u32> = [
+        indexCount, // indexCount
+        fireCount,  // instanceCount
+        0,          // firstIndex
+        0,          // baseVertex
+        0           // firstInstance
+    ]
+
+    let indirectAttribute = three.IndirectStorageBufferAttribute.new(uint32, 5)
+    fireGeometry.setIndirect(indirectAttribute)
+
+    //
+
+    let helper = three.GridHelper.new(3000, 40, 0x444444, 0x444444)
+    helper.position.y = -75
+    scene.add(helper)
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    //
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.maxDistance = 2700
+    controls.target.set(0, 500, 0)
+    controls.update()
+
+    App { camera, scene, renderer }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.renderer.render(app.scene, app.camera)
+}

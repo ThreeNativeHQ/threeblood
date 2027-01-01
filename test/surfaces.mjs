@@ -14,7 +14,8 @@ const NAMES = ['basic map', 'map, alphaMap, opacity', 'map, roughnessMap, metaln
   'physical ior, specular', 'clearcoat', 'sheen', 'iridescence', 'anisotropy', 'retroreflectivity', 'diffuseRoughness', 'all physical layers', 'physical nodes',
   'sprite nodes', 'points material on a sprite', 'dash nodes', 'ShadowMaterial', 'depthNode', 'receivedShadowPositionNode', 'backdropNode', 'lights off', 'aoNode, lightMapNode, opacityNode, alphaTestNode', 'geometryNode', 'Line2 nodes', 'castShadowPositionNode, maskShadowNode', 'geometryNode as compute, storage in both stages', 'phong nodes', 'castShadowNode',
   'transmission', 'attenuation, transmissionMap, thicknessMap', 'dispersion', 'transmission with two sides', 'transmission of the back', 'transmission nodes', 'transmission, transparent, sheen', 'maps with one and two channels', 'MeshSSSNodeMaterial', 'MeshSSSNodeMaterial with a texture', 'volume', 'volume nodes, spot map, rectangle light', 'volume with shadows', 'volume with depthNode', 'fogNode', 'fogNode, transparent, fog off on a wall', 'instanceColor', 'NodeMaterialInstance',
-  'LightingModel on a MeshBasicNodeMaterial', 'PhysicalLightingModel with more light', 'LightingModel of an app', 'lights() without lights', 'glTF model: colors, morph target, edited vertex']
+  'LightingModel on a MeshBasicNodeMaterial', 'PhysicalLightingModel with more light', 'LightingModel of an app', 'lights() without lights', 'glTF model: colors, morph target, edited vertex',
+  'wgslFn with a texture, Loop as a color', 'parallaxUV with a normalMap']
 const root = mkdtempSync(join(tmpdir(), 'surfaces-'))
 try {
   execFileSync('tools/runtime/build', ['test/surfaces', 'surfaces_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
@@ -268,6 +269,12 @@ async function compare(kind) {
       m.setupLightingModel = () => new Own()
       return m
     },
+    102: () => nodes('MeshStandardNodeMaterial', () => ({ normalNode: T.normalMap(T.texture(t(9))), colorNode: T.texture(t(0), T.parallaxUV(T.uv(), T.texture(t(1)).mul(0.4))) })),
+    101: () => nodes('MeshStandardNodeMaterial', () => {
+      const sample = T.wgslFn('fn sampled( tex: texture_2d<f32>, tex_sampler: sampler, uv:vec2<f32> ) -> vec4<f32> { return textureSample( tex, tex_sampler, uv ) * vec4<f32>( 0.2, 1.0, 0.5, 1.0 ); }')
+      const map = T.texture(t(0))
+      return { emissiveNode: sample({ tex: map, tex_sampler: map, uv: T.uv() }).rgb, colorNode: T.Loop(3, ({ i }) => T.vec4(1).toVar().addAssign(T.float(i))) }
+    }),
     99: () => nodes('MeshStandardNodeMaterial', () => ({ color: new THREE.Color(0xff8040), lightsNode: T.lights([]) })),
     94: () => nodes('MeshStandardNodeMaterial', () => ({ colorNode: T.instanceColor.mul(0.5).add(0.4) })),
     82: () => physical({ color: 0xc0ffd0, transmission: 0.8, roughness: 0.2, thickness: 0.4, side: THREE.BackSide }), 84: () => physical({ color: 0xc0d0ff, transmission: 0.7, roughness: 0.3, thickness: 0.5, metalness: 0.3, transparent: true, opacity: 0.6, sheen: 0.5, sheenColor: 0xff8080 }),

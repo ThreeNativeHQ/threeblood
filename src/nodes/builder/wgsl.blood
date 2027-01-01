@@ -1048,7 +1048,18 @@ priv fn Graph.value_text(g: Graph, mut b: Builder, mut s: Scope, row: Row, type:
             let text = if f.op == Op.Raw { "${g.names[f.a.to_u64()]}(" } else { "fn${g.number(row.a)}${suffix(s.stage)}(" }
             for i: u32 in 0..row.c {
                 if i > 0 { text.push(", ") }
-                text.push(g.expression(mut b, mut s, g.links[(row.b + i).to_u64()], g.rows[(row.a + 1 + i).to_u64()].type))
+                let arg = g.links[(row.b + i).to_u64()]
+                let want = g.rows[(row.a + 1 + i).to_u64()].type
+                if f.op == Op.Raw && (want == NATIVE_TEXTURE || want == NATIVE_SAMPLER) {
+                    let source = g.rows[arg.to_u64()]
+                    if source.op != Op.Texture { b.fail("call(): argument $i is not a texture"); return "0.0" }
+                    let slot = g.texture_slot(source.a)
+                    while b.texture_stages.len() <= slot.to_u64() { b.texture_stages.push(0) }
+                    b.texture_stages[slot.to_u64()] |= s.stage
+                    text.push(if want == NATIVE_TEXTURE { "x$slot" } else { "y$slot" })
+                    continue
+                }
+                text.push(g.expression(mut b, mut s, arg, want))
             }
             text.push(")")
             text

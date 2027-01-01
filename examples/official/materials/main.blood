@@ -1,0 +1,249 @@
+// r188 examples/webgpu_materials.html
+namespace materials
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, objects: Vec<three.Object3D> }
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(45, width / height, 1, 2000)
+    camera.position.set(0, 200, 800)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+
+    // Grid
+
+    let helper = three.GridHelper.new(1000, 40, 0x303030, 0x303030)
+    helper.position.y = -75
+    scene.add(helper)
+
+    // Materials
+
+    let materials: Vec<three.Material> = []
+    let textureLoader = three.TextureLoader.new()
+
+    let uvTexture = textureLoader.load("./textures/uv_grid_opengl.jpg")
+    uvTexture.wrapS = three.RepeatWrapping
+    uvTexture.wrapT = three.RepeatWrapping
+
+    let opacityTexture = textureLoader.load("./textures/alphaMap.jpg")
+    opacityTexture.wrapS = three.RepeatWrapping
+    opacityTexture.wrapT = three.RepeatWrapping
+
+    //
+    //  BASIC
+    //
+
+    // PositionLocal
+    let material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.positionLocal
+    materials.push(material)
+
+    // PositionWorld
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.positionWorld
+    materials.push(material)
+
+    // NormalLocal
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.normalLocal
+    materials.push(material)
+
+    // NormalWorld
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.normalWorld
+    materials.push(material)
+
+    // NormalView
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.normalView
+    materials.push(material)
+
+    // Texture
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.texture(uvTexture)
+    materials.push(material)
+
+    // Opacity
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.color(0x0099FF)
+    material.opacityNode = tsl.texture(uvTexture)
+    material.transparent = true
+    materials.push(material)
+
+    // AlphaTest
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.texture(uvTexture)
+    material.opacityNode = tsl.texture(opacityTexture)
+    material.alphaTestNode = tsl.float(0.5)
+    materials.push(material)
+
+    // camera
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.cameraProjectionMatrix.mul(tsl.positionLocal)
+    materials.push(material)
+
+    // Normal
+    material = three.MeshNormalMaterial.new()
+    material.opacity = 0.5
+    material.transparent = true
+    materials.push(material)
+
+    //
+    //  ADVANCED
+    //
+
+    // Custom ShaderNode ( desaturate filter )
+
+    let desaturateShaderNode = tsl.Fn({ input =>
+        tsl.vec3(0.299, 0.587, 0.114).dot(input[0].xyz())
+    })
+
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = desaturateShaderNode.call(tsl.texture(uvTexture))
+    materials.push(material)
+
+    // Custom ShaderNode(no inputs) > Approach 2
+
+    let desaturateNoInputsShaderNode = tsl.Fn({ _ =>
+        tsl.vec3(0.299, 0.587, 0.114).dot(tsl.texture(uvTexture).xyz())
+    })
+
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = desaturateNoInputsShaderNode.call()
+    materials.push(material)
+
+    // Custom WGSL ( desaturate filter )
+
+    let desaturateWGSLFn = tsl.wgslFn("
+        fn desaturate( color:vec3<f32> ) -> vec3<f32> {
+
+            let lum = vec3<f32>( 0.299, 0.587, 0.114 );
+
+            return vec3<f32>( dot( lum, color ) );
+
+        }
+    ")
+
+    // include example
+
+    let someWGSLFn = tsl.wgslFn("
+        fn someFn( color:vec3<f32> ) -> vec3<f32> {
+
+            return desaturate( color );
+
+        }
+    ", [desaturateWGSLFn])
+
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = someWGSLFn.call(tsl.texture(uvTexture))
+    materials.push(material)
+
+    // Custom WGSL
+
+    let getWGSLTextureSample = tsl.wgslFn("
+        fn getWGSLTextureSample( tex: texture_2d<f32>, tex_sampler: sampler, uv:vec2<f32> ) -> vec4<f32> {
+
+            return textureSample( tex, tex_sampler, uv ) * vec4<f32>( 0.0, 1.0, 0.0, 1.0 );
+
+        }
+    ")
+
+    let textureNode = tsl.texture(uvTexture)
+
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = getWGSLTextureSample.call(textureNode, textureNode, tsl.uv())
+    materials.push(material)
+
+    // Triplanar Texture Mapping
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.triplanarTexture(tsl.texture(uvTexture), tsl.NONE, tsl.NONE, tsl.float(0.01))
+    materials.push(material)
+
+    // Screen Projection Texture
+    material = three.MeshBasicNodeMaterial.new()
+    material.colorNode = tsl.texture(uvTexture, tsl.screenUV.flipY())
+    materials.push(material)
+
+    // Loop
+    material = three.MeshBasicNodeMaterial.new()
+    materials.push(material)
+
+    let loopCount: i64 = 10
+    material.colorNode = tsl.Loop(loopCount, { i =>
+        let output = tsl.vec4().toVar()
+        let scale = tsl.oscSine().mul(0.09) // just a value to test
+
+        let scaleI = scale.mul(i)
+        let scaleINeg = scaleI.negate()
+
+        let leftUV = tsl.uv().add(tsl.vec2(scaleI, 0))
+        let rightUV = tsl.uv().add(tsl.vec2(scaleINeg, 0))
+        let topUV = tsl.uv().add(tsl.vec2(0, scaleI))
+        let bottomUV = tsl.uv().add(tsl.vec2(0, scaleINeg))
+
+        output.assign(output.add(tsl.texture(uvTexture, leftUV)))
+        output.assign(output.add(tsl.texture(uvTexture, rightUV)))
+        output.assign(output.add(tsl.texture(uvTexture, topUV)))
+        output.assign(output.add(tsl.texture(uvTexture, bottomUV)))
+
+        output.div(loopCount * 4)
+    })
+
+    //
+    // Geometry
+    //
+
+    let geometry = three.TeapotGeometry.new(50, 18)
+
+    let objects: Vec<three.Object3D> = []
+    for i: u64 in 0..materials.len() {
+        addMesh(scene, mut objects, geometry, materials[i])
+    }
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    App { camera, scene, renderer, objects }
+}
+
+fn addMesh(scene: three.Object3D, mut objects: Vec<three.Object3D>, geometry: three.BufferGeometry, material: three.Material) {
+    let mesh = three.Mesh.new(geometry, material)
+
+    mesh.position.x = (objects.len() % 4).to_f64() * 200 - 400
+    mesh.position.z = (objects.len() / 4).to_f64() * 200 - 200
+
+    mesh.rotation.x = three.MathUtils.randFloat(0, 1) * 200 - 100
+    mesh.rotation.y = three.MathUtils.randFloat(0, 1) * 200 - 100
+    mesh.rotation.z = three.MathUtils.randFloat(0, 1) * 200 - 100
+
+    objects.push(mesh)
+
+    scene.add(mesh)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let timer = 0.0001 * time
+
+    app.camera.position.x = std.f64.cos(timer) * 1000
+    app.camera.position.z = std.f64.sin(timer) * 1000
+
+    app.camera.lookAt(app.scene.position)
+
+    for i: u64 in 0..app.objects.len() {
+        let object = app.objects[i]
+
+        object.rotation.x += 0.01
+        object.rotation.y += 0.005
+    }
+
+    app.renderer.render(app.scene, app.camera)
+}

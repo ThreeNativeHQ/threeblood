@@ -11,7 +11,7 @@ const NAMES = ['ACES', 'Reinhard', 'Cineon', 'AgX', 'Neutral', 'Linear with expo
   'override material', 'layers', 'output render target', 'QuadMesh', 'orthographic depth', 'reversed depth', 'pass on a mesh', 'new tone mapping', 'pass scissor', 'depth with samples',
   'gaussianBlur', 'gaussianBlur with options', 'bloom', 'fxaa', 'hashBlur', 'RaymarchingBox', 'textureSize', 'bloom and fxaa', 'model and camera nodes',
   'viewportTexture', 'viewportMipTexture', 'viewportSharedTexture', 'viewport depth', 'viewportSafeUV', 'viewportTexture with samples', 'viewport depth with samples', 'viewportOpaqueMipTexture',
-  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth', 'lighting of a pass', 'passTexture', 'highPrecision far away']
+  'copyFramebufferToTexture', 'copyFramebufferToTexture of a region', 'context of a pass', 'context of a pass and the renderer', 'mrtNode of a material', 'lut3D', 'texture3D', 'storage textures', 'mirrors that show each other', 'reflector with depth', 'toonOutlinePass', 'toonOutlinePass with alpha', 'viewportDepthTexture', 'logarithmic depth of a pass', 'logarithmic viewport depth', 'lighting of a pass', 'passTexture', 'highPrecision far away', 'renderOutput() in the MRT of a pass']
 const FRAMES = 4
 const root = mkdtempSync(join(tmpdir(), 'post-'))
 try {
@@ -159,7 +159,7 @@ async function compare([kind, FRAMES]) {
   }
   const tone = [THREE.ACESFilmicToneMapping, THREE.ReinhardToneMapping, THREE.CineonToneMapping, THREE.AgXToneMapping, THREE.NeutralToneMapping, THREE.LinearToneMapping]
   if (kind <= 5) renderer.toneMapping = tone[kind]
-  if ([7, 8, 9, 11, 15, 28, 29].includes(kind)) renderer.toneMapping = tone[0]
+  if ([7, 8, 9, 11, 15, 28, 29, 66].includes(kind)) renderer.toneMapping = tone[0]
   if (kind === 5) renderer.toneMappingExposure = 0.6
   if (kind === 6 || kind === 15) renderer.dithering = true
   if (kind === 8) { renderer.setViewport(10, 6, 90, 70); renderer.setScissor(20, 12, 60, 50); renderer.setScissorTest(true) }
@@ -262,6 +262,7 @@ async function compare([kind, FRAMES]) {
     if (kind === 12) { pass.setMRT(T.mrt({ output: T.output, normal: T.normalView })); output = T.select(T.screenUV.x.greaterThan(0.5), T.vec4(pass.getTextureNode('normal').xyz.mul(0.5).add(0.5), 1), color) }
     if ([13, 25, 26, 30, 61].includes(kind)) output = gray(pass.getLinearDepthNode().mul(3))
     if (kind === 14) output = gray(pass.getViewZNode().mul(-0.1))
+    if (kind === 66) { pass.setMRT(T.mrt({ output: T.output.renderOutput() })); output = T.renderOutput(color) }
     if (kind === 15) output = T.renderOutput(color).mul(T.vec4(1, 0.8, 1, 1))
     if (kind === 16) output = gray(pass.mul(3))
     if (kind === 63) { pass.lighting = new THREE.Lighting(); pass.lighting.enabled = false; boxes[0].material = new THREE.MeshNormalMaterial() }
@@ -379,7 +380,7 @@ async function compare([kind, FRAMES]) {
       draw = () => renderer.render(other, camera)
     } else {
       const pipeline = new THREE.RenderPipeline(renderer, output)
-      if (kind === 15 || kind === 38) pipeline.outputColorTransform = false
+      if (kind === 15 || kind === 38 || kind === 66) pipeline.outputColorTransform = false
       draw = () => {
         if (kind === 23) {
           renderer.setOutputRenderTarget(target)

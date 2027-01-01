@@ -1,0 +1,86 @@
+// r188 examples/webgpu_multiple_rendertargets.html
+namespace multiple_rendertargets
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, torus: three.Object3D
+    renderPipeline: three.RenderPipeline, renderTarget: three.RenderTarget
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    // Create a multi render target with Float buffers
+
+    let renderTarget = three.RenderTarget.new(
+        width,
+        height,
+        .{ count: 2, minFilter: three.NearestFilter, magFilter: three.NearestFilter }
+    )
+
+    // Name our G-Buffer attachments for debugging
+
+    renderTarget.textures[0].name = "output"
+    renderTarget.textures[1].name = "normal"
+
+    // Scene
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x222222)
+
+    let camera = three.PerspectiveCamera.new(70, width / height, 0.1, 50)
+    camera.position.z = 4
+
+    let loader = three.TextureLoader.new()
+
+    let diffuse = loader.load("textures/hardwood2_diffuse.jpg")
+    diffuse.colorSpace = three.SRGBColorSpace
+    diffuse.wrapS = three.RepeatWrapping
+    diffuse.wrapT = three.RepeatWrapping
+
+    let torusMaterial = three.NodeMaterial.new()
+    torusMaterial.colorNode = tsl.texture(diffuse, tsl.uv().mul(tsl.vec2(10, 4)))
+
+    let torus = three.Mesh.new(three.TorusKnotGeometry.new(1, 0.3, 128, 32), torusMaterial)
+    scene.add(torus)
+
+    // MRT
+
+    renderer.setMRT(tsl.mrt(.{
+        output: tsl.output,
+        normal: tsl.normalWorld
+    }))
+
+    // Post Processing
+
+    let renderPipeline = three.RenderPipeline.new(renderer)
+    renderPipeline.outputNode = tsl.mix(tsl.texture(renderTarget.textures[0]), tsl.texture(renderTarget.textures[1]), tsl.step(0.5, tsl.screenUV.x))
+
+    // Controls
+
+    three.OrbitControls.new(camera, renderer.domElement)
+
+    App { camera, scene, renderer, torus, renderPipeline, renderTarget }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+
+    app.renderer.setSize(width, height)
+
+    app.renderTarget.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.torus.rotation.y = (time / 1000) * 0.4
+
+    // render scene into target
+    app.renderer.setRenderTarget(app.renderTarget)
+    app.renderer.render(app.scene, app.camera)
+
+    // render post FX
+    app.renderer.setRenderTarget(null)
+    app.renderPipeline.render(mut app.renderer)
+}

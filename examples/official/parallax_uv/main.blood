@@ -1,0 +1,116 @@
+// r188 examples/webgpu_parallax_uv.html
+namespace parallax_uv
+pub fn root() {}
+
+pub struct App { camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls }
+
+pub fn start(width: f64, height: f64) -> App {
+    // scene
+
+    let scene = three.Scene.new()
+
+    // camera
+
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.1, 100)
+    camera.position.set(15, 7, 15)
+
+    // environment
+
+    let environmentTexture = three.HDRLoader.new()
+        .load("./textures/equirectangular/752-hdri-skies-com_1k.hdr")
+
+    environmentTexture.mapping = three.EquirectangularReflectionMapping
+
+    scene.environment = environmentTexture
+    scene.background = environmentTexture
+    scene.backgroundBlurriness = 0.4
+
+    // textures
+
+    let loader = three.TextureLoader.new()
+
+    let topTexture = loader.load("textures/ambientcg/Ice002_1K-JPG_Color.jpg")
+    topTexture.colorSpace = three.SRGBColorSpace
+    topTexture.wrapS = three.RepeatWrapping
+    topTexture.wrapT = three.RepeatWrapping
+
+    let roughnessTexture = loader.load("textures/ambientcg/Ice002_1K-JPG_Roughness.jpg")
+    roughnessTexture.colorSpace = three.NoColorSpace
+    roughnessTexture.wrapS = three.RepeatWrapping
+    roughnessTexture.wrapT = three.RepeatWrapping
+
+    let normalTexture = loader.load("textures/ambientcg/Ice002_1K-JPG_NormalGL.jpg")
+    normalTexture.colorSpace = three.NoColorSpace
+    normalTexture.wrapS = three.RepeatWrapping
+    normalTexture.wrapT = three.RepeatWrapping
+
+    let displaceTexture = loader.load("textures/ambientcg/Ice002_1K-JPG_Displacement.jpg")
+    displaceTexture.colorSpace = three.NoColorSpace
+    displaceTexture.wrapS = three.RepeatWrapping
+    displaceTexture.wrapT = three.RepeatWrapping
+
+    //
+
+    let bottomTexture = loader.load("textures/ambientcg/Ice003_1K-JPG_Color.jpg")
+    bottomTexture.colorSpace = three.SRGBColorSpace
+    bottomTexture.wrapS = three.RepeatWrapping
+    bottomTexture.wrapT = three.RepeatWrapping
+
+    // parallax effect
+
+    let scaleUV = tsl.uniform(3)
+    let scaledUV = tsl.uv().mul(scaleUV)
+
+    let parallaxScale = tsl.uniform(0.5) // parallax scale
+    let offsetUV = tsl.texture(displaceTexture, scaledUV).mul(parallaxScale)
+
+    let parallaxUVOffset = tsl.parallaxUV(scaledUV, offsetUV)
+    let parallaxResult = tsl.texture(bottomTexture, parallaxUVOffset)
+
+    let iceNode = tsl.blendOverlay(tsl.texture(topTexture, scaledUV), parallaxResult)
+
+    // material
+
+    let material = three.MeshStandardNodeMaterial.new()
+    material.colorNode = iceNode.mul(5) // increase the color intensity to 5 ( contrast )
+    material.roughnessNode = tsl.texture(roughnessTexture, scaledUV)
+    material.normalNode = tsl.normalMap(tsl.texture(normalTexture, scaledUV))
+    material.metalness = 0
+
+    let geometry = three.CircleGeometry.new(25, 64)
+
+    let ground = three.Mesh.new(geometry, material)
+    ground.rotateX(-std.f64.PI / 2)
+    scene.add(ground)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ReinhardToneMapping
+    renderer.toneMappingExposure = 6
+
+    // controls
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.target.set(0, 0, 0)
+    controls.maxDistance = 40
+    controls.minDistance = 10
+    controls.autoRotate = true
+    controls.autoRotateSpeed = -1
+    controls.update()
+
+    App { camera, scene, renderer, controls }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}
