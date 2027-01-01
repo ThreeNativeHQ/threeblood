@@ -1,6 +1,6 @@
 # PRD-042 — An app talks to a server over WebTransport or WebSocket
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Priority:** P1 — no app can open a connection to a server (AC-1, AC-2), and PRD-055 of the engine on top needs this first.
 **Complexity:** 8 (HIGH)
 **Owner:** ThreeBlood engineering
@@ -28,19 +28,28 @@ Read in the code on 2027-01-01:
 
 1. **Commands**, in the new file `src/gpu/net.blood`, named as the other host calls of `three.gpu`:
 
-   | Call | Does |
-   |---|---|
-   | `netOpen(id, kind, url, certificateHash)` | Starts a WebTransport or a WebSocket connection. The SHA-256 hash is optional and is for a test server with its own certificate |
-   | `netStream(id, stream)` | Opens one reliable stream in both directions. WebTransport only |
-   | `netSend(id, stream, bytes)` | Stream 0 is a datagram, or one binary message of a WebSocket |
-   | `netClose(id, reason)` | Closes the connection and frees it |
+   | Call | Code | Does |
+   |---|---:|---|
+   | `netOpen(id: u32, kind: u32, url: str, certificateHash: Vec<u8> = [])` | 100 | Starts a connection. `kind` is `WEBTRANSPORT` (0) or `WEBSOCKET` (1). The SHA-256 hash has 32 bytes and is for a WebTransport test server with its own certificate |
+   | `netStream(id: u32, stream: u32)` | 101 | Opens one reliable stream in both directions. WebTransport only. The app chooses the number, and 0 is not a stream |
+   | `netSend(id: u32, stream: u32, bytes: [u8])` | 102 | Stream 0 is a datagram, or one binary message of a WebSocket. At most 1 MiB (`NET_BYTES`) |
+   | `netClose(id: u32, reason: str = "")` | 103 | Closes the connection and frees it. No record of it follows |
 
-   Choose free command and record codes at the start. The lane of PRD-041 also adds codes.
-2. **Records:** opened with the largest datagram size, closed with a reason, bytes that still wait to go out, and received data. All received data of one frame is **one** record with one block of bytes, so a busy connection costs one allocation for each frame.
+   The app chooses each connection id and uses a new one for each connection. The host keeps the calls until the connection is open.
+2. **Records**, codes 48 to 51:
+
+   | Record | Payload |
+   |---|---|
+   | 48 open | id, the most bytes of one datagram (0 for a WebSocket) |
+   | 49 closed | id, the code of the server (0 without one), the reason as a text (`record.text(2)`). Once for each `netOpen` that the app did not end with `netClose` |
+   | 50 waiting | id, the bytes of streams and messages that did not go out yet, when the number changes |
+   | 51 data | All received data of the frame in one block of bytes. `netMessages() -> Vec<NetMessage { id, stream, bytes }>` reads it |
+
+   An empty message on a stream says that the server ended that stream. A wrong call, such as a stream that is not open, closes the connection with a reason.
 3. **Browser:** `host/web/gpu/net.js` uses `WebTransport` and `WebSocket`. Load it at the first `netOpen`.
 4. **Native:** a module `net.rs` in the existing Rust crate, with `wtransport` and `tokio-tungstenite`. Its thread starts at the first `netOpen`. Keep one crate: two Rust static libraries in one program can define the same symbols of the Rust standard library. Use the root certificates of `webpki-roots`, so that Android and iOS need no system access.
 5. **Limits.** At most 8 connections. Received datagrams: keep the newest 256. Received reliable data: 1 MiB, and then a WebTransport stream stops reading and a WebSocket closes with a reason. An app in a hidden tab gets no frames, so these limits matter.
-6. **Addresses.** `https` and `wss`, and `http` and `ws` only for `localhost` and `127.0.0.1`. Refuse an address with a user name or a password.
+6. **Addresses.** `https` and `wss`, and `http` and `ws` only for `localhost` and `127.0.0.1`. Refuse an address with a user name, a password or a fragment. WebTransport takes only `https`. A WebSocket takes all four, so one `https` address can serve both transports.
 
 Risks, each with a check in phase 1:
 
@@ -84,6 +93,10 @@ The test server is a small Rust program in `test/net/server/`. It sends back wha
 - 2027-01-01 (João): UDP first, WebSocket as the fallback.
 - 2027-01-01 (agent): WebTransport on native too, and not raw UDP. Raw UDP needs a second protocol on the server and our own encryption and resend logic.
 - 2027-01-01 (agent): Three.js has no network API, so there is no name to keep. The calls stay in `three.gpu` beside the other host calls and follow their style.
+- 2027-01-01 (agent): commands 100 to 103 and records 48 to 51. PRD-041 takes command 88 and record 11, and the window has 90 to 99.
+- 2027-01-01 (agent): the app gives a hash of the certificate as a `Vec<u8>`, because Blood 0.0.23 refuses a default for a slice parameter. Minimal example: `fn f(a: [u8] = []) {}` and a call `f()` give `unsupported construct: field_default`.
+- 2027-01-01 (agent): each native connection has its own thread, which ends with the connection. One shared thread needs a list of connections and a rule for its end, for no gain with at most 8 connections.
+- 2027-01-01 (agent): `wtransport` 0.7.2 and `tokio-tungstenite` 0.30.0 with `ring` build for `linux-x64`, `windows-x64` and `android-arm64` on this desktop. macOS and iOS build only on a Mac, so the job of AC-8 shows them.
 
 ## Execution Phases
 

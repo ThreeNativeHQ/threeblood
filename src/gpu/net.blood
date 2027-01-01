@@ -1,0 +1,97 @@
+namespace three.gpu
+
+// Connections to a server, codes 100 to 103, in the same stream as the GPU commands. host/web/gpu/net.js and
+// host/native/sound/src/net.rs run them. They give raw connections: a game protocol, a handshake and the choice of the
+// transport belong to the app. The app chooses each id. Use a new one for each connection, because a record of a closed
+// connection can still arrive in the next frame.
+//
+// The answers arrive in the frame input:
+//   48 open: id, the most bytes of one datagram (0 for a WebSocket).
+//   49 closed: id, the code of the server (0 without one), the reason as a text. It arrives once for each netOpen that
+//      the app did not end with netClose: a refused address, no answer, a server that goes away or a wrong call.
+//   50 waiting: id, the bytes of streams and messages that did not go out yet. It arrives when the number changes.
+//   51 data: all data of this frame, for netMessages().
+// A connection holds up to 256 datagrams for the app and drops the oldest ones. It holds 1 MiB of other data: then a
+// WebTransport stream stops reading, and a WebSocket closes.
+
+pub const WEBTRANSPORT: u32 = 0
+pub const WEBSOCKET: u32 = 1
+// The most bytes of one netSend, and of one WebSocket message from the server.
+pub const NET_BYTES: u64 = 1048576
+
+// 100: id, kind, hash byte count (0 or 32), the hash, url byte count, the url in UTF-8.
+// At most 8 connections. An address is https or wss, and http or ws for localhost and 127.0.0.1. It has no user name, no
+// password and no fragment. WebTransport takes only https, and a WebSocket takes all four.
+// certificateHash is the SHA-256 of the certificate of a WebTransport test server, as in serverCertificateHashes. Such a
+// certificate is valid for 14 days at most.
+pub fn netOpen(id: u32, kind: u32, url: str, certificateHash: Vec<u8> = []) {
+    let hash = certificateHash.len()
+    assert hash == 0 || hash == 32
+    let bytes: [u8] = url
+    let at = command(100, 5 + (hash + bytes.len() + 3) / 4)
+    set(at, 1, id)
+    set(at, 2, kind)
+    set(at, 3, hash.to_u32())
+    netBytes(at + 16, certificateHash)
+    std.web.store<u32>(at + 16 + hash, bytes.len().to_u32())
+    netBytes(at + 20 + hash, bytes)
+}
+
+// 101: id, stream. Opens one reliable stream in both directions, WebTransport only. The app chooses the number, and 0 is
+// not a stream. It can send at once: the host keeps all calls until the connection is open.
+pub fn netStream(id: u32, stream: u32) {
+    assert stream != 0
+    let at = command(101, 3)
+    set(at, 1, id)
+    set(at, 2, stream)
+}
+
+// 102: id, stream, byte count, bytes. Stream 0 is a datagram of WebTransport, or one binary message of a WebSocket. The
+// host drops a datagram that is too long or that waits behind 256 others. A call for a closed connection does nothing.
+pub fn netSend(id: u32, stream: u32, bytes: [u8]) {
+    assert bytes.len() <= NET_BYTES
+    let at = command(102, 4 + (bytes.len() + 3) / 4)
+    set(at, 1, id)
+    set(at, 2, stream)
+    set(at, 3, bytes.len().to_u32())
+    netBytes(at + 16, bytes)
+}
+
+// 103: id, reason byte count, the reason in UTF-8. Closes and frees the connection. No record of it follows, and data that
+// still waits can get lost. A WebSocket takes 123 bytes for a reason, so the rest is cut.
+pub fn netClose(id: u32, reason: str = "") {
+    let bytes: [u8] = reason[..reason.floor_char_boundary(std.num.min(reason.len(), 123))]
+    let at = command(103, 3 + (bytes.len() + 3) / 4)
+    set(at, 1, id)
+    set(at, 2, bytes.len().to_u32())
+    netBytes(at + 12, bytes)
+}
+
+priv fn netBytes(to: u64, bytes: [u8]) { for i: u64 in 0..bytes.len() { std.web.store<u8>(to + i, bytes[i]) } }
+
+// One datagram or WebSocket message with stream 0, or the next bytes of a stream. A stream has no message borders. An
+// empty one on a stream says that the server ended that stream.
+pub struct NetMessage { pub id: u32, pub stream: u32, pub bytes: Vec<u8> }
+
+// What arrived for this frame, in order for each stream. Record 51 is a byte count and an address. The bytes are messages:
+// id, stream, byte count (a word each), then the bytes, padded to words.
+pub fn netMessages() -> Vec<NetMessage> {
+    let found: Vec<NetMessage> = []
+    let record = next(Record {})
+    while record.kind != 0 {
+        if record.kind == 51 {
+            let end = record.word(0).to_u64()
+            let from = record.word(1).to_u64() | (record.word(2).to_u64() << 32)
+            let at: u64 = 0
+            while at < end {
+                assert at + 12 <= end
+                let count = std.web.load<u32>(from + at + 8).to_u64()
+                assert at + 12 + count <= end
+                found.push(NetMessage { id: std.web.load<u32>(from + at), stream: std.web.load<u32>(from + at + 4), bytes: std.web.bytes(from + at + 12, count) })
+                at += 12 + (count + 3) / 4 * 4
+            }
+        }
+        record = next(record)
+    }
+    found
+}
