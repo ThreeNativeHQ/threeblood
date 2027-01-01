@@ -52,13 +52,13 @@ fn groups(scene: three.Object3D, kind: u32) -> three.Object3D {
     }
     group
 }
-fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadows: bool, plain: bool) -> three.Object3D {
+fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadows: bool, plain: bool, cascades: bool = true) -> three.Object3D {
     renderer.shadowMap.enabled = true
     let sun = three.DirectionalLight.new(0xffffff, 3.0)
     sun.position.set(3.0, 6.0, 5.0)
     sun.castShadow = true
     sun.shadow.mapSize.set(512, 512)
-    sun.shadow.shadowNode = three.CSMShadowNode.new(sun, .{ cascades: 2, maxFar: 20.0, mode: "custom", lightMargin: 20.0, customSplitsCallback: .Some({ _n, _near, _far, mut target => target.push(0.4); target.push(1.0) }) })
+    if cascades { sun.shadow.shadowNode = three.CSMShadowNode.new(sun, .{ cascades: 2, maxFar: 20.0, mode: "custom", lightMargin: 20.0, customSplitsCallback: .Some({ _n, _near, _far, mut target => target.push(0.4); target.push(1.0) }) }) }
     scene.add(sun)
     let floor = three.Mesh.new(three.BoxGeometry.new(6.0, 0.2, 6.0), three.MeshStandardMaterial.new(.{ color: 0xcccccc }))
     floor.position.y = -1.2
@@ -91,10 +91,10 @@ fn open(kind: u32) -> App {
     let other = three.Scene.new()
     let camera = three.PerspectiveCamera.new(50.0, 1.0, 0.1, 100.0)
     camera.position.z = 4.0
-    if kind == 23 || kind == 24 || kind == 46 || kind == 47 || kind >= 66 && kind < 70 {
+    if kind == 23 || kind == 24 || kind == 46 || kind == 47 || kind >= 66 && kind < 70 || kind == 84 {
         camera.position.set(0.0, 2.0, 4.0)
         camera.lookAt(0.0, -0.5, 0.0)
-        return App { group: shadows(scene, mut renderer, kind == 23, kind >= 36), renderer, scene, other, camera, kind }
+        return App { group: shadows(scene, mut renderer, kind == 23, kind >= 36, kind != 84), renderer, scene, other, camera, kind }
     }
     if kind >= 36 {
         let _ = mesh(scene, 0.7, 0xffcc00, -0.9, 0.0, 0.0)
@@ -184,6 +184,14 @@ fn frame(mut app: App) {
         app.renderer.render(other, camera)
         return
     }
+    // A second caster comes after two pictures and moves, so the first one stays in the layer of the still casters.
+    if kind == 84 && app.frames == 3 {
+        let first: three.Object3D = group.children[0]
+        let late = three.Mesh.new(first.geometry, first.material)
+        late.castShadow = true
+        group.add(late)
+    }
+    if kind == 84 && app.frames >= 3 { group.children[1].position.set(1.5, app.frames.to_f64()*0.1, 1.0) }
     if kind == 75 && app.frames == 2 { scene.children[1].geometry.boundingSphere = .Some(three.BoundingSphere.new(three.Vector3.new(100.0, 0.0, 0.0), 0.1)) }
     if kind == 80 && app.frames == 1 { scene.children[1].layers.set(1) }
     // The second frame changes nothing, so the third one starts from a retained list.

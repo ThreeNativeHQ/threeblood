@@ -106,6 +106,20 @@ async function compare() {
     exec.dispose()
     return { pixels, values, compiled }
   }
+  // compile() also makes the pipeline that copies the still shadow casters, which a frame needs when a moving caster comes later.
+  async function lateCaster(kind) {
+    const canvas = document.createElement('canvas')
+    const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(`case ${kind}: ${text}`))
+    const app = e.make(kind), made = []
+    for (const name of ['compiled', 'draw', 'draw', 'draw', 'draw', 'draw', 'finish']) {
+      pipelines = 0
+      if (e[name](app, out, 16) !== 16) throw Error('The frame does not fit')
+      await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+      made.push(pipelines)
+    }
+    exec.dispose()
+    if (made[0] === 0 || made[3] + made[4] + made[5] !== 0) errors.push(`case ${kind}: new pipelines in compile(), two frames, three frames with a late caster and dispose(): ${made}`)
+  }
   async function theirs(kind) {
     const { Mesh, BoxGeometry, MeshBasicMaterial, Scene, PerspectiveCamera } = THREE
     const parameters = { 5: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 29: { depth: false }, 30: { depth: false }, 31: { samples: 8 }, 8: { stencil: true }, 26: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
@@ -402,6 +416,7 @@ async function compare() {
   for (let kind = 0; kind < 84; kind++) {
     try { cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) }) } catch (error) { throw Error(`case ${kind}: ${error.message.split("\n")[0]}`) }
   }
+  await lateCaster(84)
   // hasFeature: the names of WebGPU, the two WebGL names that r188 knows, and an unknown one.
   const { FEATURES, featureBits } = await import('/host/web/gpu/app.js')
   const r = new THREE.WebGPURenderer()
