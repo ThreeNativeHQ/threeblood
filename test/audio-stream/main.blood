@@ -24,12 +24,14 @@ pub struct App {
     asked: f64 = 0.0,
     last: f64 = 0.0,
     step: u32 = 0,
+    windows: u32 = 0,
     plays: u32 = 0,
     // Mode 3: the longest frame with the start of a stream, and the sum and count of the other frames.
     starting: u32 = 0,
     slow: f64 = 0.0,
     quiet: f64 = 0.0,
     quietFrames: u32 = 0,
+    longest: f64 = 0.0,
 }
 
 pub fn start(width: f64, height: f64) -> App {
@@ -150,10 +152,12 @@ priv fn scenarios(mut app: App, t: f64) {
         three.gpu.audioSetPlaybackRate(137, 1.5)
         mark(1000001)
     }
-    if app.step == 2 && t >= 2.35 {
-        app.step = 3
-        // One window over the end of the 2 s loop, in samples that are next to each other.
-        for j: u32 in 0..2 * TONES { three.gpu.audioOutputData(2, 60 + j, 0, 0, 32768) }
+    // One window over the end of the 2 s loop, in samples that are next to each other. The first request makes the analyser
+    // of a voice, which has no samples yet.
+    if app.step < 3 && (app.windows == 0 && t >= 1.0 || app.windows == 1 && t >= 2.25) {
+        app.windows += 1
+        if app.windows == 2 { app.step = 3 }
+        for j: u32 in 0..2 * TONES { three.gpu.audioOutputData(2, 60 + j, 0, 0, 16384) }
     }
     if app.step == 3 && t >= 3.0 {
         app.step = 4
@@ -221,6 +225,7 @@ priv fn frames(mut app: App, t: f64, length: f64) {
     } else if app.step < 13 {
         app.quiet += length
         app.quietFrames += 1
+        app.longest = std.num.max(app.longest, length)
     }
     if app.step < 13 && t >= 2.0 + 0.5 * app.step.to_f64() {
         let id = 400 + app.step
@@ -234,6 +239,7 @@ priv fn frames(mut app: App, t: f64, length: f64) {
         app.step = 14
         mark(10000000 + (app.slow * 1000000.0).to_u32())
         mark(20000000 + (app.quiet / app.quietFrames.to_f64() * 1000000.0).to_u32())
+        mark(30000000 + (app.longest * 1000000.0).to_u32())
         mark(1000002)
     }
 }

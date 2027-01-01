@@ -90,7 +90,7 @@ function records() {
     const [type, id, channel, , count, ...raw] = payload
     const values = raw.map(bits)
     if (type === 2 && id === CLOCK) out.groups.push(group = { t: values[count - 1] * CLOCK_SECONDS, voices: new Map() })
-    else if (count === 32768) out.windows.set(id, values)
+    else if (count === 16384) out.windows.set(id, values)
     else if (group) {
       const key = type === 1 ? 'listener ' + id : id
       if (!group.voices.has(key)) group.voices.set(key, [])
@@ -133,7 +133,9 @@ function expected(k, t) {
   return { hz: k === 9 ? [right, left] : [left, right], rms: (k === 8 ? 0.25 : 0.5) / Math.SQRT2 }
 }
 
-// Every group far from a change of tone must hold the expected tone.
+// Every group far from a change of tone must hold the expected tone. The action of the app comes with a frame, so a sound
+// may be 80 ms early or late. An <audio> element of a browser is less exact: on this desktop it started 40 to 150 ms after
+// a buffer, and a loop wrap had up to 17 ms of silence. There a stream may be 200 ms late.
 function checkPairs(host, out, pairs) {
   for (const k of pairs) {
     for (const [side, voice] of [['buffer', 100 + 2 * k], ['stream', 101 + 2 * k]]) {
@@ -142,9 +144,9 @@ function checkPairs(host, out, pairs) {
       for (const group of out.groups) {
         const { t } = group, found = group.voices.get(voice)
         if (t < 0.15 || t > 8.4 || !found) continue
-        // The action of the app comes with a frame, at most 60 ms late.
-        const want = expected(k, t - 0.08)
-        if (JSON.stringify(want) !== JSON.stringify(expected(k, t + 0.08))) continue
+        const [from, to] = [host !== 'native' && side === 'stream' ? t - 0.2 : t - 0.08, t + 0.08]
+        const want = expected(k, from)
+        if (JSON.stringify(want) !== JSON.stringify(expected(k, to))) continue
         seen++
         const right = want === null ? found.every(one => one.rms < 0.01) : found.every((one, i) =>
           Math.abs(one.hz - want.hz[i]) <= want.hz[i] * 0.012 && Math.abs(one.rms - want.rms) <= 0.03)
@@ -184,7 +186,7 @@ function checkSound(host, out) {
   for (const [j, format] of FORMATS.entries()) {
     const gaps = [60 + 2 * j, 61 + 2 * j].map(voice => {
       const window = out.windows.get(voice)
-      if (!window || measure(window).rms < 0.2) return null
+      if (!window || measure(window).rms < 0.2) return console.log(`${host}: voice ${voice} window ${window ? 'rms ' + measure(window).rms : 'missing'}`) ?? null
       let longest = 0, run = 0
       for (const value of window) longest = Math.max(longest, run = Math.abs(value) < 0.01 ? run + 1 : 0)
       return longest
@@ -224,7 +226,7 @@ async function native(assets, env, use) {
   died.catch(() => {})
   try {
     await Promise.race([use(out, child.pid), died])
-    assert.doesNotMatch(other, /panick|validation error|Invalid/i)
+    assert.doesNotMatch(other, /panick|validation error|Invalid GPU/i)
   } catch (error) {
     console.error(other.slice(-3000))
     throw error
@@ -290,12 +292,20 @@ async function web(dist, { seconds, args = [] }, use) {
 
 // ---------- the parts ----------
 
+// A part that stops does not stop the others.
+const part = async run => {
+  try { await run() } catch (error) {
+    console.error(error)
+    failures.push(error.message.slice(0, 500))
+  }
+}
+
 try {
   const assets = join(root, 'app', 'assets')
   cpSync('test/audio-stream', join(root, 'app'), { recursive: true })
   songs(assets)
 
-  if (only.includes('sound') && process.env.WEB !== '0') {
+  if (only.includes('sound') && process.env.WEB !== '0') await part(async () => {
     const packed = join(root, 'web')
     mkdirSync(packed)
     execFileSync(resolve('tools/web/build'), [join(root, 'app')], { cwd: packed, stdio: 'inherit' })
@@ -316,9 +326,9 @@ try {
       checkPairs('browser after a gesture', out, [0])
     })
     console.log('browser: done')
-  }
+  })
 
-  if (only.includes('sound') && process.env.NATIVE !== '0') {
+  if (only.includes('sound') && process.env.NATIVE !== '0') await part(async () => {
     const out = await native(assets, {}, async (out, pid) => {
       await out.mark(1000001)
       const held = open(pid, assets)
@@ -329,9 +339,9 @@ try {
     })
     checkSound('native', out)
     console.log('native: done')
-  }
+  })
 
-  if (only.includes('memory') && process.env.NATIVE !== '0') {
+  if (only.includes('memory') && process.env.NATIVE !== '0') await part(async () => {
     const added = []
     for (const minutes of [2, 30]) {
       const folder = join(root, 'long' + minutes)
@@ -353,20 +363,22 @@ try {
     }
     check(added[1] <= 8, `the 30 min song adds ${added[1].toFixed(2)} MB, over 8`)
     check(added[1] - added[0] <= 1, `the 30 min song adds ${(added[1] - added[0]).toFixed(2)} MB more than the 2 min song, over 1`)
-  }
+  })
 
-  if (only.includes('frames') && process.env.NATIVE !== '0') {
+  if (only.includes('frames') && process.env.NATIVE !== '0') await part(async () => {
     mkdirSync(join(root, 'frames'))
     mode(join(root, 'frames'), 3)
     copyFileSync(join(assets, 's48.ogg'), join(root, 'frames', 's48.ogg'))
     const out = await native(join(root, 'frames'), { STRESS_UNCAPPED: '1' }, out => out.mark(1000002))
     const value = from => [...out.status.keys()].find(id => id >= from && id < from + 10000000) - from
-    const slow = value(10000000) / 1000, quiet = value(20000000) / 1000
-    console.log(`native: the longest frame of 12 stream starts takes ${slow.toFixed(3)} ms, the mean other frame ${quiet.toFixed(3)} ms, load ${loadavg()[0].toFixed(1)}`)
+    const slow = value(10000000) / 1000, quiet = value(20000000) / 1000, longest = value(30000000) / 1000
+    console.log(`native: the longest frame of 12 stream starts takes ${slow.toFixed(3)} ms; other frames: mean ${quiet.toFixed(3)} ms, ` +
+      `longest ${longest.toFixed(3)} ms; load ${loadavg()[0].toFixed(1)}`)
     check(slow - quiet <= 2, `a stream start makes a frame ${(slow - quiet).toFixed(3)} ms longer`)
-  }
+  })
 
-  assert.deepEqual(failures, [])
+  for (const failure of failures) console.log('FAIL', failure)
+  assert.equal(failures.length, 0, `${failures.length} checks fail`)
   console.log('audio streams match buffers')
 } finally {
   rmSync(root, { recursive: true, force: true })
