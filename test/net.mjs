@@ -69,12 +69,12 @@ async function native() {
 const threads = ({ child }) => readdirSync(`/proc/${child.pid}/task`).filter(id => {
   try { return readFileSync(`/proc/${child.pid}/task/${id}/comm`, 'utf8').startsWith('threeblood-net') } catch { return false }
 }).length
-const inet = () => new Set(['tcp', 'tcp6', 'udp', 'udp6'].flatMap(name => readFileSync('/proc/net/' + name, 'utf8').split('\n').slice(1, -1).map(line => line.trim().split(/\s+/)[9])))
+const inet = () => new Map(['tcp', 'tcp6', 'udp', 'udp6'].flatMap(name => readFileSync('/proc/net/' + name, 'utf8').split('\n').slice(1, -1).map(line => line.trim().split(/\s+/)).map(one => [one[9], `${name} ${one[1]} ${one[2]} state ${one[3]}`])))
 const sockets = ({ child }) => {
   const known = inet()
-  return readdirSync(`/proc/${child.pid}/fd`).filter(id => {
-    try { return known.has(readlinkSync(`/proc/${child.pid}/fd/${id}`).match(/^socket:\[(\d+)\]/)?.[1]) } catch { return false }
-  }).length
+  return readdirSync(`/proc/${child.pid}/fd`).map(id => {
+    try { return known.get(readlinkSync(`/proc/${child.pid}/fd/${id}`).match(/^socket:\[(\d+)\]/)?.[1]) } catch { return undefined }
+  }).filter(Boolean)
 }
 const memory = ({ child }) => +readFileSync(`/proc/${child.pid}/status`, 'utf8').match(/VmRSS:\s+(\d+)/)[1] * 1024
 
@@ -182,7 +182,7 @@ async function loss(host, server) {
 // ---------- AC-4 ----------
 
 async function ends(host, server) {
-  const first = host.child && sockets(host), kinds = () => readdirSync(`/proc/${host.child.pid}/fd`).map(id => { try { return readlinkSync(`/proc/${host.child.pid}/fd/${id}`).replace(/\d+/g, '#') } catch { return '' } }).sort(), old = host.child && kinds()
+  const first = host.child && sockets(host)
   const refuse = async (kind, url, hash, reason, code = 0, before) => {
     const one = server.open(kind, url, hash)
     before?.(one)
@@ -277,9 +277,8 @@ async function ends(host, server) {
   for (const one of closed) assert.equal(one.closed.length, 1, 'closed records of ' + one.id)
   if (host.child) {
     await until(() => `one network thread for the control connection, not ${threads(host)}`, () => threads(host) === 1)
-    await until(() => `${first} sockets, not ${sockets(host)}`, () => sockets(host) === first)
+    await until(() => `${first}, not ${sockets(host)}`, () => sockets(host).length === first.length)
   }
-  if (host.child) { const now = kinds(); for (const one of old) { const at = now.indexOf(one); if (at >= 0) now.splice(at, 1) } console.log('DEBUG new descriptors', JSON.stringify(now)) }
   console.log(`${host.name}: nothing of a connection stays after netClose`)
 }
 
@@ -333,6 +332,11 @@ async function limits(host, server) {
   assert(empty.messages.length <= MB / 12 + 1, 'empty messages: ' + empty.messages.length)
   fast.close()
   const grown = host.child && memory(host) - before
+  // The newest 256 and the ones that came after the first frame, of about 10,000.
+  assert(kept >= 200 && kept <= 512, 'datagrams in a row: ' + kept)
+  assert(numbers[0] > 1000, 'the first datagram is an old one: ' + numbers[0])
+  // The stream stops at 1 MiB, the two sockets hold 1 MiB each, and the rest is for the frames after the gap.
+  assert(!host.child || grown < 32 * MB, 'more memory: ' + grown)
   return { gap, numbers, kept, size, empty: empty.messages.length, grown, fast }
 }
 
@@ -356,7 +360,7 @@ async function bench() {
   const quiet = { name: 'stress', child: spawn(join(folder, 'net/native/threeblood-host'), [], { stdio: 'ignore', env: { ...process.env, WAYLAND_DISPLAY: '' } }) }
   await sleep(6000)
   assert.equal(quiet.child.exitCode, null, 'the stress scene runs')
-  assert.deepEqual([threads(quiet), sockets(quiet)], [0, 0], 'network threads and sockets without a connection')
+  assert.deepEqual([threads(quiet), sockets(quiet)], [0, []], 'network threads and sockets without a connection')
   quiet.child.kill()
   await once(quiet.child, 'exit')
   const page = await browser(1, join(folder, 'net/web/dist'))

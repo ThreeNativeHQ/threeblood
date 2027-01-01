@@ -3,7 +3,8 @@
 //!   /flood  sends numbered datagrams and 64 KiB blocks without an end
 //!   /close  closes at the first data, with code 4001 and "bye"
 //!   /end    sends "end" on each stream and ends it
-//!   /empty  sends empty messages without an end
+//!   /empty  sends 50,000 empty messages each second. Without a pause the network process of Chromium reads them without an
+//!           end: it answers no other request and grows by 250 MiB each second, in a page with one plain WebSocket too
 //! net-test-server <control port>: the app of test/net connects to ws://127.0.0.1:<control port>/control. Each message from
 //! it goes to the standard output in hex, and each line of the standard input goes to it. 0 takes no app.
 //! The first line is: ready <port> <SHA-256 of the certificate>
@@ -11,7 +12,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -118,7 +119,14 @@ async fn websocket_path(path: &str, mut socket: WebSocketStream<TcpStream>) -> S
                 if let Err(error) = socket.send(Message::Binary(bytes.into())).await {
                     return error.to_string();
                 }
-                tokio::task::yield_now().await;
+                if path == "/empty" && number % 1000 == 999 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                // A server stops after a close.
+                if let Some(Some(Ok(Message::Close(_))) | None) = socket.next().now_or_never() {
+                    let _ = socket.flush().await;
+                    return String::new();
+                }
             }
             String::new()
         }
