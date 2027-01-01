@@ -35,7 +35,6 @@ Both are [ThreeNative](https://github.com/ThreeNativeHQ) projects, written in Bl
 | --- | --- | --- |
 | **What it is** | The 3D renderer | The full game engine |
 | **API** | Three.js | Unity |
-| **You get** | Scenes, cameras, lights, materials, shaders, model files, animation clips and sound, in the browser and on each system | All of that, plus game objects, scripts, physics, `Animator`, input, navigation, particles, UI, tests and the `engine` command |
 | **Take it for** | A 3D picture, a viewer, or your own engine | A game |
 
 A BloodVolt game can call ThreeBlood directly, in the same file.
