@@ -1,4 +1,6 @@
-# ThreeBlood
+<div align="center">
+
+<h1><img src="docs/images/logo.webp" alt="ThreeBlood" width="480"></h1>
 
 [![Join the Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/WbZjUc32D3)
 [![Release](https://img.shields.io/github/v/release/ThreeNativeHQ/threeblood?color=2ea44f)](https://github.com/ThreeNativeHQ/threeblood/releases/latest)
@@ -6,6 +8,8 @@
 [![Three.js r188](https://img.shields.io/badge/Three.js-r188-black?logo=threedotjs)](docs/api/)
 [![Platforms: web, Linux, Windows, macOS, Android](https://img.shields.io/badge/platforms-web%20%7C%20Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android-blue)](#build-a-native-app)
 [![License: MIT](https://img.shields.io/github/license/ThreeNativeHQ/threeblood)](LICENSE)
+
+</div>
 
 **The Three.js API as fast native code.** Write the Three.js that you know in [Blood](https://github.com/anomalyco/blood). One source runs in the browser and on Linux, Windows, macOS, Android and the iOS simulator.
 
