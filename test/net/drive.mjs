@@ -20,18 +20,20 @@ const SERVER = 'test/net/server/target/release/net-test-server'
 // A server, and with a control port also the app that connects to it. host is its address for the app.
 export async function serve({ control = 0, program = SERVER, host = '127.0.0.1' } = {}) {
   const child = spawn(program, [String(control)], { stdio: ['pipe', 'pipe', 'inherit'] })
-  const server = { child, log: [], apps: 0, stop: signal => child.kill(signal) }
+  const server = { child, log: [], apps: 0, stop(signal) { server.stopping = true; child.kill(signal) } }
   child.stdin.on('error', () => {})
   const connections = new Map()
-  let next = 2
+  let next = 2, turns = 0
+  const answers = new Map()
   createInterface({ input: child.stdout }).on('line', line => {
     if (/^(ready|control|no control|open|gone)/.test(line)) {
       server.log.push(line)
       if (line === 'control') server.apps++
+      if (line.startsWith('no control') && !server.stopping) console.error('the app lost its control connection: ' + line)
       return
     }
     const bytes = Buffer.from(line, 'hex'), [kind, id, value] = [0, 4, 8].map(at => bytes.readUInt32LE(at)), rest = bytes.subarray(12)
-    if (kind === 1) return void (server.spun = id)
+    if (kind === 1) return answers.get(id)()
     const one = connections.get(id)
     assert(one, 'a record of an unknown connection ' + id)
     one.records++
@@ -53,6 +55,16 @@ export async function serve({ control = 0, program = SERVER, host = '127.0.0.1' 
       id, open: undefined, closed: [], waiting: [], streams: {}, messages: [], records: 0,
       stream(number) { one.streams[number] ??= []; send(words(101, id, number)) },
       send: (number, bytes) => send(words(102, id, number), bytes),
+      // The control connection has the limit of 1 MiB too, so the app takes long data in turns.
+      async all(number, list) {
+        let size = 0
+        for (const bytes of list) {
+          if (size && size + bytes.length > 400000) { await server.turn(); size = 0 }
+          one.send(number, bytes)
+          size += bytes.length + 24
+        }
+        await server.turn()
+      },
       close: (reason = '') => send(words(103, id, 0), Buffer.from(reason)),
       received: number => Buffer.concat(one.streams[number]),
       opened: () => until(() => `${url} opens: ${JSON.stringify(one.closed)}`, () => one.open !== undefined),
@@ -61,7 +73,8 @@ export async function serve({ control = 0, program = SERVER, host = '127.0.0.1' 
     connections.set(id, one)
     return one
   }
-  server.spin = (id, steps) => send(words(1, id, steps))
+  // Ends when the app did all calls before it, and a frame of `steps` million steps.
+  server.turn = (steps = 0) => new Promise(done => { answers.set(++turns, done); send(words(1, turns, steps)) })
   return server
 }
 

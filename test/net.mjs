@@ -1,5 +1,7 @@
 // PRD-042: an app talks to a server over WebTransport and WebSocket, in both hosts. The app is test/net/main.blood and the
-// server is test/net/server. NATIVE=0 or WEB=0 skips a host. BENCH=1 measures the stress scene against BASE, a checkout of main.
+// server is test/net/server. NATIVE=0 or WEB=0 skips a host, and
+// PROGRAM is the folder of a ready native program of test/net. BENCH=1 measures the stress scene against BASE, a checkout of main.
+// PROGRAMS keeps the four programs of it in a folder, so a first run with BUILD=1 can build them without the graphics card.
 // It starts itself under xvfb-run when no hidden screen is there, so no window comes to the real one.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -7,7 +9,7 @@ import { createSocket } from 'node:dgram'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { loadavg, tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WEBSOCKET, WEBTRANSPORT, exchange, pattern, serve, sleep, until } from './net/drive.mjs'
@@ -26,9 +28,9 @@ const sum = list => list.reduce((a, b) => a + b, 0)
 // ---------- the hosts ----------
 
 // A host has a name, stop(), and for a browser hold(on): no frames while it is on. A native host has its process id.
-async function browser(threads) {
+async function browser(threads, folder = join(root, 'web/dist')) {
   const { chromium } = await import('playwright')
-  const folder = join(root, 'web/dist'), loaded = []
+  const loaded = []
   const files = createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname, file = resolve(folder, '.' + path)
     loaded.push(path)
@@ -57,7 +59,7 @@ async function browser(threads) {
   }
 }
 async function native() {
-  const child = spawn(join(root, 'native/threeblood-host'), [], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, WAYLAND_DISPLAY: '' } })
+  const child = spawn(join(process.env.PROGRAM ?? join(root, 'native'), 'threeblood-host'), [], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, WAYLAND_DISPLAY: '' } })
   const host = { name: 'native', child, log: '', async stop() { child.kill(); if (child.exitCode === null && child.signalCode === null) await once(child, 'exit') } }
   child.stderr.on('data', data => { host.log += data })
   return host
@@ -98,10 +100,10 @@ async function webTransport(host, server) {
   // After the datagrams: a browser drops datagrams that wait for a busy stream.
   one.stream(7)
   one.send(7, other)
-  for (let at = 5; at < MB; at += 100000) one.send(1, bytes.subarray(at, at + 100000))
+  await one.all(1, Array.from({ length: 11 }, (_, i) => bytes.subarray(5 + i * 100000, 5 + (i + 1) * 100000)))
   await until('the streams', () => one.received(1).length >= MB && one.received(7).length >= other.length)
   assert(one.received(1).equals(bytes) && one.received(7).equals(other), 'the bytes of the streams')
-  await until('no waiting bytes', () => one.waiting.at(-1) === 0)
+  await until('no waiting bytes', () => !one.waiting.at(-1))
   // A datagram that is too long is dropped, and the connection stays.
   one.send(0, pattern(70000))
   one.send(0, number(1000))
@@ -114,8 +116,10 @@ async function webTransport(host, server) {
 async function webSocket(host, server) {
   const one = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/echo`)
   const sent = Array.from({ length: 300 }, (_, i) => pattern(i * i % 9000, i))
-  sent.push(pattern(MB - 12), Buffer.from('last'))
-  for (const message of sent) one.send(0, message)
+  // The command for it and the next one share a frame and the limit of 1 MiB.
+  sent.push(pattern(MB - 100), Buffer.from('last'))
+  one.send(0, sent[0])
+  await one.all(0, sent.slice(1))
   await one.opened()
   assert.equal(one.open, 0)
   const size = sum(sent.map(message => message.length))
@@ -159,7 +163,7 @@ async function loss(host, server) {
   const one = server.open(WEBTRANSPORT, server.url('/echo', proxy.port), server.hash)
   one.stream(1)
   await one.opened()
-  one.send(1, bytes)
+  await one.all(1, [0, 1, 2].map(i => bytes.subarray(i * 350000, (i + 1) * 350000)))
   await paced(one, 0, 500)
   await until('the stream', () => one.received(1).length >= MB, 60000)
   assert(one.received(1).equals(bytes), 'the bytes of the stream')
@@ -288,16 +292,17 @@ async function limits(host, server) {
     fast.stream(1)
     fast.send(1, Buffer.from('a'))
     const slow = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/flood`), empty = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/empty`)
-    await until('the floods', () => ['wt', 'ws'].every(kind => server.log.some(line => line.startsWith(`open ${kind} /flood`))))
+    // No frame relays the floods, or they fill the control connection.
+    await server.turn()
     await host.hold(true)
-    await sleep(300)
+    await sleep(2000)
     Object.assign(fast, { slow, empty, messages: [], streams: { 1: [] } })
     start = Date.now()
     await sleep(10000)
     await host.hold(false)
   } else {
     // Steps for a frame of 11 seconds on this machine.
-    const time = async steps => { const from = Date.now(); server.spun = 0; server.spin(++spins, steps); await until('a long frame', () => server.spun === spins, 120000); return Date.now() - from }
+    const time = async steps => { const from = Date.now(); await server.turn(steps); return Date.now() - from }
     let steps = 200
     for (let took = await time(steps); took < 1000; took = await time(steps)) steps *= 2
     const second = steps / (await time(steps)) * 1000
@@ -305,12 +310,11 @@ async function limits(host, server) {
     fast.send(1, Buffer.from('a'))
     fast.slow = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/flood`)
     fast.empty = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/empty`)
-    server.spun = 0
-    server.spin(++spins, Math.ceil(second * 11))
+    const frame = server.turn(Math.ceil(second * 11))
     await sleep(300)
     Object.assign(fast, { messages: [], streams: { 1: [] } })
     start = Date.now()
-    await until('the long frame', () => server.spun === spins, 60000)
+    await frame
   }
   const gap = Date.now() - start
   assert(gap > 10000, 'the gap: ' + gap)
@@ -327,7 +331,55 @@ async function limits(host, server) {
   const grown = host.child && memory(host) - before
   return { gap, numbers, kept, size, empty: empty.messages.length, grown, fast }
 }
-let spins = 0
+
+// ---------- AC-6 ----------
+
+const median = list => list.toSorted((a, b) => a - b)[list.length >> 1]
+async function bench() {
+  assert(process.env.BASE, 'BASE is a checkout of main')
+  const folder = resolve(process.env.PROGRAMS ?? join(root, 'programs')), trees = { main: resolve(process.env.BASE), net: resolve('.') }
+  for (const [name, tree] of Object.entries(trees)) {
+    const web = join(folder, name, 'web'), program = join(folder, name, 'native')
+    if (existsSync(program)) continue
+    mkdirSync(web, { recursive: true })
+    execFileSync(join(tree, 'tools/web/build'), [join(tree, 'examples/stress')], { cwd: web, stdio: 'inherit' })
+    execFileSync(join(tree, 'tools/native/build'), ['examples/stress', program], { cwd: tree, stdio: 'inherit' })
+  }
+  const size = name => statSync(join(folder, name, 'native/threeblood-host')).size
+  console.log(`the Linux program: ${size('main')} bytes on main, ${size('net')} bytes now, ${((size('net') - size('main')) / MB).toFixed(2)} MiB more`)
+  if (process.env.BUILD) return
+
+  const quiet = { name: 'stress', child: spawn(join(folder, 'net/native/threeblood-host'), [], { stdio: 'ignore', env: { ...process.env, WAYLAND_DISPLAY: '' } }) }
+  await sleep(6000)
+  assert.equal(quiet.child.exitCode, null, 'the stress scene runs')
+  assert.deepEqual([threads(quiet), sockets(quiet)], [0, 0], 'network threads and sockets without a connection')
+  quiet.child.kill()
+  await once(quiet.child, 'exit')
+  const page = await browser(1, join(folder, 'net/web/dist'))
+  await until('the page', () => page.loaded.includes('/app.wasm'))
+  await sleep(4000)
+  await page.stop()
+  assert(!page.loaded.includes('/net.js'), 'net.js without a connection')
+  console.log('without a connection: no network thread, no socket and no net.js')
+
+  const out = join(root, 'rows.csv'), env = { ...process.env, STRESS_MODE: 'measure', STRESS_OUT: out, STRESS_UNCAPPED: '1', STRESS_SETTLE: '5', STRESS_PROFILE: '10' }
+  const hosts = {
+    native: name => [join(folder, name, 'native/threeblood-host'), [], { ...env, WAYLAND_DISPLAY: '' }],
+    browser: name => [process.execPath, ['test/reference/arm.mjs', 'threeblood'], { ...env, STRESS_DIST: join(folder, name, 'web/dist'), STRESS_THREADS: '2' }],
+  }
+  for (const [host, command] of Object.entries(hosts)) {
+    const times = { main: [], net: [] }
+    for (const pair of [['main', 'net'], ['net', 'main'], ['main', 'net']]) for (const name of pair) {
+      const [program, args, env] = command(name)
+      execFileSync(program, args, { env, stdio: ['ignore', 'ignore', 'pipe'], timeout: 120000 })
+      const rows = readFileSync(out, 'utf8').split('\n').map(line => parseFloat(line)).filter(Number.isFinite)
+      assert(rows.length > 100, 'frames: ' + rows.length)
+      times[name].push(median(rows))
+    }
+    const [before, after] = [median(times.main), median(times.net)]
+    console.log(`${host}: ${before.toFixed(3)} ms on main, ${after.toFixed(3)} ms now, ${((after / before - 1) * 100).toFixed(1)}%, load ${loadavg()[0].toFixed(1)}, runs ${JSON.stringify(times)}`)
+  }
+}
 
 // ---------- the run ----------
 
@@ -345,13 +397,17 @@ async function run(make) {
     console.log(`${host.name}: after ${gap} ms without a frame: ${kept} datagrams in a row, ${size} bytes and ${empty} empty messages${grown ? `, ${(grown / MB).toFixed(1)} MiB more memory` : ''}`)
     if (host.child) assert.equal(host.child.exitCode, null, host.log)
   } finally {
+    server.stopping = true
     await host.stop()
     server.stop()
   }
 }
 
 try {
-  execFileSync('cargo', ['build', '--release', '--quiet', '--manifest-path', 'test/net/server/Cargo.toml'], { stdio: 'inherit' })
+  if (process.env.BENCH === '1') {
+    await bench()
+    process.env.WEB = process.env.NATIVE = '0'
+  } else execFileSync('cargo', ['build', '--release', '--quiet', '--manifest-path', 'test/net/server/Cargo.toml'], { stdio: 'inherit' })
   if (process.env.WEB !== '0') {
     mkdirSync(join(root, 'web'))
     execFileSync(resolve('tools/web/build'), [resolve('test/net')], { cwd: join(root, 'web'), stdio: 'inherit' })
@@ -359,7 +415,7 @@ try {
     await run(() => browser(2))
   }
   if (process.env.NATIVE !== '0') {
-    execFileSync('tools/native/build', ['test/net', join(root, 'native')], { stdio: 'inherit' })
+    if (!process.env.PROGRAM) execFileSync('tools/native/build', ['test/net', join(root, 'native')], { stdio: 'inherit' })
     await run(native)
   }
 } finally {

@@ -74,17 +74,18 @@ async fn control_app(listener: TcpListener, mut app: mpsc::UnboundedReceiver<Vec
         let Ok(socket) = tokio_tungstenite::accept_async(tcp).await else { continue };
         println!("control");
         let (mut write, mut read) = socket.split();
-        loop {
+        let end = loop {
             tokio::select! {
                 Some(bytes) = app.recv() => { let _ = write.send(Message::Binary(bytes.into())).await; }
                 message = read.next() => match message {
                     Some(Ok(Message::Binary(bytes))) => println!("{}", hex(&bytes)),
+                    Some(Ok(Message::Close(frame))) => break format!("{frame:?}"),
                     Some(Ok(_)) => {}
-                    _ => break,
+                    other => break format!("{other:?}"),
                 },
             }
-        }
-        println!("no control");
+        };
+        println!("no control {end}");
     }
 }
 
