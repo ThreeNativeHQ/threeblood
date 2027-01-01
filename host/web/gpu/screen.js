@@ -43,6 +43,22 @@ export function screen(canvas, push) {
   // x, y, width, height, full screen, scale x 1000, then the monitor, its one mode and its name. A browser has no refresh
   // rate and no monitor name, so the last word is an empty text.
   let reporting = false, reported = ''
+  // Two boxes let ResizeObserver see each inset change, even at a fixed viewport size.
+  let start, end, sizes, buffer, lastInsets = ''
+  function probe(x, y) {
+    const box = document.createElement('div')
+    box.style.cssText = `position:fixed;visibility:hidden;left:0;top:0;width:env(safe-area-inset-${x},0px);height:env(safe-area-inset-${y},0px)`
+    document.body.append(box)
+    return box
+  }
+  function safeArea(asked) {
+    const a = start.getBoundingClientRect(), b = end.getBoundingClientRect()
+    const x = canvas.width / (canvas.clientWidth || 1), y = canvas.height / (canvas.clientHeight || 1)
+    const words = [Math.round(a.width * x), Math.round(a.height * y), Math.round(b.width * x), Math.round(b.height * y)]
+    if (!asked && words.join() === lastInsets) return
+    lastInsets = words.join()
+    push(31, words)
+  }
   function report(asked) {
     if (!reporting) return
     const scale = view.devicePixelRatio, pixels = value => Math.round(value * scale) >>> 0
@@ -103,8 +119,17 @@ export function screen(canvas, push) {
           break
         }
         case REPORT:
-          reporting = true
+          if (!reporting) {
+            reporting = true
+            start = probe('left', 'top')
+            end = probe('right', 'bottom')
+            sizes = new view.ResizeObserver(() => safeArea(false))
+            for (const box of [start, end, canvas]) sizes.observe(box)
+            buffer = new view.MutationObserver(() => safeArea(false))
+            buffer.observe(canvas, { attributeFilter: ['width', 'height'] })
+          }
           report(true)
+          safeArea(true)
           break
         case SYNC:
           alternate = args[0] === 2
@@ -127,6 +152,10 @@ export function screen(canvas, push) {
       return true
     },
     dispose() {
+      sizes?.disconnect()
+      buffer?.disconnect()
+      start?.remove()
+      end?.remove()
       mode = 0
       waiting.clear()
       canvas.removeEventListener('click', click)

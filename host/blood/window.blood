@@ -52,6 +52,7 @@ fn Screen.run(mut screen: Screen, code: u32, args: Vec<u32>, mut inbox: Inbox, m
         screen.reporting = true
         screen.reported.clear()
         screen.changed(mut inbox)
+        screen.safeArea(mut inbox)
     }
     if code == 98 {
         screen.rate = std.web.load<i32>(std.web.address(args.view_of()))
@@ -117,6 +118,22 @@ fn Screen.grab(mut screen: Screen, mut inbox: Inbox, mut input: Input) needs { S
     screen.show(mode)
     input.pointerMode(mode)
     inbox.push(26, [mode])
+}
+
+// SDL gives a rectangle in window units. Record 31 gives the four margins in pixels.
+fn Screen.safeArea(screen: Screen, mut inbox: Inbox) needs { Sdl } {
+    if !screen.reporting { return }
+    let rect: Vec<i32> = [0, 0, 0, 0]
+    let width: i32 = 0
+    let height: i32 = 0
+    let words: Vec<u32> = []
+    if Sdl.getWindowSafeArea(screen.window, mut rect[..]) && Sdl.getWindowSize(screen.window, mut width, mut height) {
+        let density = Sdl.getWindowPixelDensity(screen.window).to_f64()
+        for inset in [rect[0], rect[1], width - rect[0] - rect[2], height - rect[1] - rect[3]] {
+            words.push((std.num.max(inset, 0).to_f64() * density + 0.5).to_u32())
+        }
+    } else { words = [0, 0, 0, 0] }
+    inbox.push(31, words.view_of())
 }
 
 // Sends record 29 when the window or its monitor changed, after the app asked for it.
@@ -460,6 +477,7 @@ fn Host.event(mut host: Host, event: Event) needs { wgpu.Gpu, Sdl, std.Unsafe, s
             host.app.resize(width.to_f64(), height.to_f64())
         }
     }
+    if kind == WINDOW_SAFE_AREA_CHANGED || kind == WINDOW_DISPLAY_SCALE_CHANGED { host.screen.safeArea(mut host.exec.inbox) }
     if kind == WINDOW_PIXEL_SIZE_CHANGED || kind == WINDOW_MOVED || (kind >= WINDOW_DISPLAY_CHANGED && kind <= WINDOW_LEAVE_FULLSCREEN) { host.screen.changed(mut host.exec.inbox) }
 }
 

@@ -67,12 +67,42 @@ async function web() {
   const origin = 'http://127.0.0.1:' + server.address().port
   const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--mute-audio'] })
   try {
+    await phone(browser, origin)
     await records(browser, origin)
     await packaged(browser, origin)
   } finally {
     await browser.close()
     server.close()
   }
+}
+
+async function phone(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 320, height: 480 }, deviceScaleFactor: 3 })
+  const session = await page.context().newCDPSession(page)
+  const inset = (left, top, right, bottom) =>
+    session.send('Emulation.setSafeAreaInsetsOverride', { insets: { left, top, right, bottom } })
+  await page.goto(origin + '/index.html')
+  const canvas = page.locator('canvas')
+  const size = () => canvas.evaluate(c => [c.width, c.height, c.clientWidth, c.clientHeight])
+  const picture = (x, y) => until('cursor hotspot ' + [x, y], () =>
+    canvas.evaluate((c, end) => c.style.cursor.endsWith(end), ` ${x} ${y}, auto`))
+  await until('the default ratio', async () => (await size()).join() === '320,480,320,480')
+  await page.keyboard.press('KeyD')
+  await until('the reported ratio', async () => (await size()).join() === '960,1440,320,480')
+  await page.mouse.move(23, 41)
+  await picture(23, 41)
+  console.log('browser: ratio 3, canvas size and CSS pointer')
+  await page.keyboard.press('KeyR')
+  await picture(0, 0)
+  await inset(1, 2, 3, 4)
+  await picture(27, 57)
+  await inset(4, 1, 2, 3)
+  await page.setViewportSize({ width: 480, height: 320 })
+  await picture(24, 42)
+  await until('the rotated canvas', async () => (await size()).join() === '1440,960,480,320')
+  assert.match(await page.locator('meta[name=viewport]').getAttribute('content'), /viewport-fit=cover/)
+  console.log('browser: safe area before and after rotation')
+  await page.close()
 }
 
 // The host modules on their own page, so the test sees each record.
@@ -486,6 +516,8 @@ async function native() {
     // The window and its monitor, after the app asks.
     await key('r')
     const [, shown] = await record('the window', kind => kind === 29)
+    const safe = async () => assert.deepEqual((await record('safe area', kind => kind === 31))[1], [0, 0, 0, 0])
+    await safe()
     const [wide, high] = x('getdisplaygeometry').split(' ').map(Number)
     assert.deepEqual(shown.slice(2, 8), [1280, 720, 0, 1000, wide, high], 'size, windowed, scale, monitor size')
     const named = 10 + 3 * shown[9]
@@ -498,6 +530,9 @@ async function native() {
     await key('s')
     await record('the new size', (kind, words) => kind === 29 && words[2] === 640 && words[3] === 400)
 
+    // SDL changes its safe rectangle when the Xvfb window changes size.
+    await safe()
+    console.log('linux: safe area at the request and after the SDL change')
     await key('o')
     await until('the address', () => existsSync(opened) && readFileSync(opened, 'utf8') === 'https://example.org/a?b=1&c=%20d\n')
     await key('x')
