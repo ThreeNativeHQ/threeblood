@@ -112,5 +112,24 @@ pub fn Ref.free<T>(r: Ref<T>) {
     std.rt.cell_free(r.ptr)
 }
 
+// A native host hands over bytes without a copy: it gives up a Vec with leak(), and the app takes their address with
+// adopt(), one time. A buffer is freed with its capacity, so exact() makes that the length before.
+pub fn exact(move bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.cap() == bytes.len() { return bytes }
+    // Not copy() with two addresses: Blood frees a value at its last use, so an address of it can dangle.
+    let copied: Vec<u8> = Vec.filled(bytes.len(), 0u8)
+    let _ = std.slice.copy_from(mut copied[..], bytes.view_of())
+    copied
+}
+pub fn leak(move bytes: Vec<u8>) {
+    assert bytes.cap() == bytes.len()
+    let cell = Ref.new<Vec<u8>>(move bytes)
+    std.rt.cell_free(cell.ptr)
+}
+pub fn adopt(from: u64, count: u64) -> Vec<u8> {
+    let header = Lent { ptr: from, len: count, cap: count }
+    std.rt.cell_load_at<Vec<u8>>(lentAddress(header))
+}
+
 // Native hosts keep the app as a 64-bit handle.
 pub fn Ref.from_id<T>(ptr: u64) -> Ref<T> { Ref<T> { ptr } }
