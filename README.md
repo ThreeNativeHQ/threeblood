@@ -21,6 +21,8 @@
 
 *[examples/lanterns](examples/lanterns/): 1,200 drifting lanterns, a mirror sea and bloom, in 134 lines of Blood. The renderer draws the whole scene twice per frame.*
 
+**[Try the examples in your browser](https://threenativehq.github.io/threeblood/)** (needs WebGPU).
+
 ## Why ThreeBlood?
 
 - **You know it already.** [100% of the v1 list](ROADMAP-v1.md) of the Three.js r188 API is ported and checked against r188, TSL shaders and WebGPU included.
