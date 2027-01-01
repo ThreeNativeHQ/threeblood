@@ -8,7 +8,7 @@ import { encodePng } from './png.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const app = {
-  name: 'Jãm "Sky" & <Sea> \\ North', id: 'org.threeblood.first', version: '2.3.4',
+  name: 'Jãm "Sky" & <Sea> \\ North Ca$h', id: 'org.threeblood.first', version: '2.3.4',
   build: 42, company: 'Studio "A" & <B>', icon: 'art/game icon.png',
 }
 const defaults = { name: 'ThreeBlood', id: 'org.threeblood.app', version: '1.0', build: 1, company: '' }
@@ -37,11 +37,11 @@ function fixture(source, folder, variant) {
   }
   if (source === 'cube') {
     const path = join(folder, 'main.blood')
-    const checks = Object.keys(defaults).map(key => `    assert three.AppSettings.${key}() == ${JSON.stringify(settings[key])}\n`).join('')
+    const checks = Object.keys(defaults).map(key => `    assert three.AppSettings.${key}() == ${JSON.stringify(settings[key]).replaceAll('$', () => '$$')}\n`).join('')
     const entry = 'pub fn start(width: f64, height: f64) -> App {\n'
     const original = readFileSync(path, 'utf8')
     assert(original.includes(entry))
-    writeFileSync(path, original.replace(entry, entry + checks))
+    writeFileSync(path, original.replace(entry, () => entry + checks))
   }
   return settings
 }

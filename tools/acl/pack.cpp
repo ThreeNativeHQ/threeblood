@@ -516,6 +516,16 @@ static string quotedCode(const string &text) {
     return result + '"';
 }
 
+// A text in Blood source. A dollar sign starts a value there, so it is written two times.
+static string bloodText(const string &text) {
+    string result;
+    for (char c : quotedCode(text)) {
+        if (c == '$') result += '$';
+        result += c;
+    }
+    return result;
+}
+
 static string xml(const string &text) {
     string result;
     for (char c : text) {
@@ -539,11 +549,11 @@ static void writeApp(const AppSettings &app, const fs::path &work, const string 
         if (!fs::exists(source)) source = work / "src" / "app-settings.blood";
         if (!fs::is_regular_file(source)) throw runtime_error("the workspace needs the ThreeBlood app-settings.blood file");
         writeText(source, "namespace three\npub struct AppSettings {}\n"
-            "pub fn AppSettings.name() -> str { " + quotedCode(app.name) + " }\n"
-            "pub fn AppSettings.id() -> str { " + quotedCode(app.id) + " }\n"
-            "pub fn AppSettings.version() -> str { " + quotedCode(app.version) + " }\n"
+            "pub fn AppSettings.name() -> str { " + bloodText(app.name) + " }\n"
+            "pub fn AppSettings.id() -> str { " + bloodText(app.id) + " }\n"
+            "pub fn AppSettings.version() -> str { " + bloodText(app.version) + " }\n"
             "pub fn AppSettings.build() -> u32 { " + build + " }\n"
-            "pub fn AppSettings.company() -> str { " + quotedCode(app.company) + " }\n");
+            "pub fn AppSettings.company() -> str { " + bloodText(app.company) + " }\n");
     }
     if (target == "android-arm64" && app.present) {
         fs::create_directories(work / "app-res/values");
