@@ -89,7 +89,8 @@ function records() {
     if (kind !== 7) return
     const [type, id, channel, , count, ...raw] = payload
     const values = raw.map(bits)
-    if (type === 2 && id === CLOCK) out.groups.push(group = { t: values[count - 1] * CLOCK_SECONDS, voices: new Map() })
+    // A clock request of 32 samples starts a group. One of 64 samples is for the app itself.
+    if (type === 2 && id === CLOCK) { if (count === 32) out.groups.push(group = { t: values[count - 1] * CLOCK_SECONDS, voices: new Map() }) }
     else if (count === 16384) out.windows.set(id, values)
     else if (group) {
       const key = type === 1 ? 'listener ' + id : id
@@ -370,11 +371,19 @@ try {
     mode(join(root, 'frames'), 3)
     copyFileSync(join(assets, 's48.ogg'), join(root, 'frames', 's48.ogg'))
     const out = await native(join(root, 'frames'), { STRESS_UNCAPPED: '1' }, out => out.mark(1000002))
-    const value = from => [...out.status.keys()].find(id => id >= from && id < from + 10000000) - from
-    const slow = value(10000000) / 1000, quiet = value(20000000) / 1000, longest = value(30000000) / 1000
-    console.log(`native: the longest frame of 12 stream starts takes ${slow.toFixed(3)} ms; other frames: mean ${quiet.toFixed(3)} ms, ` +
-      `longest ${longest.toFixed(3)} ms; load ${loadavg()[0].toFixed(1)}`)
-    check(slow - quiet <= 2, `a stream start makes a frame ${(slow - quiet).toFixed(3)} ms longer`)
+    const ms = [...out.status.keys()].filter(id => id >= 10000000).sort((a, b) => a - b).map(id => id % 10000000 / 1000)
+    assert.equal(ms.length, 24, `native: ${ms.length} groups of frames`)
+    const starts = ms.filter((_, i) => i % 2 === 0), quiet = ms.filter((_, i) => i % 2)
+    const median = list => { const sorted = [...list].sort((a, b) => a - b); return (sorted[5] + sorted[6]) / 2 }
+    const list = values => values.map(one => one.toFixed(3)).join(' ')
+    console.log(`native: longest of 3 frames after each of 12 stream starts, ms: ${list(starts)}\n` +
+      `native: the same half way between the starts, ms: ${list(quiet)}\n` +
+      `native: median ${median(starts).toFixed(3)} and ${median(quiet).toFixed(3)} ms, highest ${Math.max(...starts).toFixed(3)} and ` +
+      `${Math.max(...quiet).toFixed(3)} ms; load ${loadavg()[0].toFixed(1)}`)
+    for (const [name, of] of [['median', median], ['highest', values => Math.max(...values)]]) {
+      const longer = of(starts) - of(quiet)
+      check(longer <= 2, `a stream start makes a frame ${longer.toFixed(3)} ms longer (${name} of 12)`)
+    }
   })
 
   for (const failure of failures) console.log('FAIL', failure)

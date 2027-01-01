@@ -26,12 +26,13 @@ pub struct App {
     step: u32 = 0,
     windows: u32 = 0,
     plays: u32 = 0,
-    // Mode 3: the longest frame with the start of a stream, and the sum and count of the other frames.
-    starting: u32 = 0,
-    slow: f64 = 0.0,
-    quiet: f64 = 0.0,
-    quietFrames: u32 = 0,
-    longest: f64 = 0.0,
+    // The time of the audio clock in seconds, from its last sample.
+    clock: f64 = 0.0,
+    // Mode 3: groups of 3 frames, after each start of a stream and half way to the next one.
+    counting: u32 = 0,
+    group: f64 = 0.0,
+    groups: Vec<u32> = [],
+    resting: bool = false,
 }
 
 pub fn start(width: f64, height: f64) -> App {
@@ -143,6 +144,8 @@ priv fn scenarios(mut app: App, t: f64) {
         voice(32, SECOND_LISTENER)
         play(mut app, 32, 204, Play {})
         three.gpu.audioDestroy(2, 32)
+        // The first request makes the analyser of a voice, so that the first samples that the test reads are full.
+        for k: u32 in 0..2 * PAIRS { ask(100 + k) }
     }
     if app.step == 1 && t >= 2.0 {
         app.step = 2
@@ -211,7 +214,8 @@ priv fn long(mut app: App, t: f64) {
     }
 }
 
-// Twelve starts of a stream, and the length of each frame.
+// Twelve starts of a stream. A group is the longest of 3 frames: one after each start, and one half way to the next start.
+// The value of a group is its place in the run times 10 000 000, plus its length in microseconds.
 priv fn frames(mut app: App, t: f64, length: f64) {
     if t < 2.0 { return }
     if app.step == 0 {
@@ -219,27 +223,30 @@ priv fn frames(mut app: App, t: f64, length: f64) {
         voice(100, LISTENER)
     }
     // The length of this frame tells how long the last one took.
-    if app.starting > 0 {
-        app.starting -= 1
-        app.slow = std.num.max(app.slow, length)
-    } else if app.step < 13 {
-        app.quiet += length
-        app.quietFrames += 1
-        app.longest = std.num.max(app.longest, length)
+    if app.counting > 0 {
+        app.counting -= 1
+        app.group = std.num.max(app.group, length)
+        if app.counting == 0 {
+            app.groups.push((app.groups.len().to_u32() + 1) * 10000000 + (app.group * 1000000.0).to_u32())
+            app.group = 0.0
+        }
     }
     if app.step < 13 && t >= 2.0 + 0.5 * app.step.to_f64() {
         let id = 400 + app.step
         app.step += 1
-        app.starting = 3
+        app.counting = 3
+        app.resting = true
         three.gpu.audioStop(100, 0.0)
         three.gpu.audioStreamCreate(id, CONTEXT, "s48.ogg")
         play(mut app, 100, id, Play {})
     }
+    if app.resting && t >= 2.0 + 0.5 * app.step.to_f64() - 0.25 {
+        app.resting = false
+        app.counting = 3
+    }
     if app.step == 13 && t >= 9.0 {
         app.step = 14
-        mark(10000000 + (app.slow * 1000000.0).to_u32())
-        mark(20000000 + (app.quiet / app.quietFrames.to_f64() * 1000000.0).to_u32())
-        mark(30000000 + (app.longest * 1000000.0).to_u32())
+        for i in 0..app.groups.len() { mark(app.groups[i]) }
         mark(1000002)
     }
 }
@@ -261,6 +268,10 @@ pub fn animate(mut app: App, time: f64) {
             app.mode = if record.word(1) == 1 { (std.f32.from_bits(record.word(2)) + 0.5f32).to_u32() } else { 5u32 }
             if app.mode == 1 || app.mode == 4 { load() }
         }
+        // Samples of a voice: kind, id, channel, domain, count, values.
+        if record.kind == 7 && record.word(1) == CLOCK && record.word(4) == 64 {
+            app.clock = std.f32.from_bits(record.word(68)).to_f64() * CLOCK_SECONDS.to_f64()
+        }
         record = three.gpu.next(record)
     }
     let length = (time - app.last) / 1000.0
@@ -268,7 +279,11 @@ pub fn animate(mut app: App, time: f64) {
     if app.mode == 0 { return }
     if app.began < 0.0 { app.began = time }
     let t = (time - app.began) / 1000.0
-    if app.mode == 1 { scenarios(mut app, t) }
+    if app.mode == 1 {
+        // The actions of the script go by the audio clock, which the test reads too. A busy desktop moves the two apart.
+        scenarios(mut app, app.clock)
+        if app.step > 0 { three.gpu.audioOutputData(2, CLOCK, 0, 0, 64) }
+    }
     if app.mode == 2 { long(mut app, t) }
     if app.mode == 3 { frames(mut app, t, length) }
     if app.mode == 5 {
