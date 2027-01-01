@@ -2,11 +2,11 @@
 
 **v1 is the Three.js r188 public API in Blood, on WebGPU, in the browser and on Linux, with the same pictures and faster than r188.** [Status chart](README.md#port-status) · [work lists](docs/api/) · [charter](CHARTER.md) · [PRD index](docs/PRDs/README.md)
 
-**In v1:** core `three` and `three/webgpu` without WebGL and WebXR, all TSL functions, and each add-on that three or more of the 254 official WebGPU examples use: 5,040 members. 4,383 are ported and 657 are skipped with a [reason](docs/api/differences.md).
+**In v1:** core `three` and `three/webgpu` without WebGL and WebXR, all TSL functions, and each add-on that three or more of the 254 official WebGPU examples use: 5,040 members. 4,386 are ported and 654 are skipped with a [reason](docs/api/differences.md).
 
 ## After v1
 
-- The remaining add-ons and node classes (2,079 members).
+- The remaining add-ons and node classes (2,053 members).
 - Done: Windows, macOS, Android and iOS ([007](docs/PRDs/done/PRD-007-native.md)), checked in CI. Real Windows, Android and Apple hardware is unverified.
 - `hdr` needs extended HDR canvas output and `AfterImageNode` (D76).
 - `oit` needs `OITPassNode` for order-independent transparency (D76).
