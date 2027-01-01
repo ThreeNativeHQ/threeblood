@@ -82,12 +82,32 @@ Needle also publishes results for packages that ThreeBlood does not use. Its glT
 
 ## Quick start
 
-You need Linux x86-64 with Clang and wasm-ld 23.1.7. From the repository root, install the pinned Blood compiler locally.
+Build for the browser on Linux x86-64 or Apple silicon. Run the commands for your host from the repository root. The build checks the Blood release ID and both LLVM tools before it creates output.
+
+### Linux x86-64
+
+Use Clang and wasm-ld 23.1.7.
 
 ```sh
 mkdir -p .tools
 curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o .tools/blood.tar.gz
 echo '22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  .tools/blood.tar.gz' | sha256sum -c - && tar xf .tools/blood.tar.gz -C .tools
+```
+
+### macOS arm64
+
+Use Clang and wasm-ld 23.1.8. With Homebrew's `llvm` and `lld` at this version, put them ahead of Apple's system compiler for this shell. Use the macOS archive of Blood 0.0.23 even if a newer version is on your PATH.
+
+```sh
+export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
+mkdir -p .tools
+curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-macos-arm64.tar.gz -o .tools/blood.tar.gz
+echo 'f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  .tools/blood.tar.gz' | shasum -a 256 -c - && tar xf .tools/blood.tar.gz -C .tools
+```
+
+### Build and run on either host
+
+```sh
 tools/web/setup
 tools/web/build examples/lanterns
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
