@@ -13,7 +13,8 @@ try {
     symlinkSync('/usr/bin/' + cmd, cwd + '/' + cmd)
   }
   execFileSync(resolve('tools/web/build'), ['probe'], {cwd,env:{...process.env,PATH:cwd}})
-  await browser(cwd + "/dist", check, before)
+  // CI has no graphics card, so it stops after the build.
+  if (process.argv[2] !== 'build') await browser(cwd + "/dist", check, before)
 } finally {
   rmSync(cwd, {recursive:true})
 }
