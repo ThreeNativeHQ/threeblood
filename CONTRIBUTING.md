@@ -2,6 +2,8 @@
 
 Thank you for your help. Small, tested changes are the fastest to review.
 
+This project has a [code of conduct](CODE_OF_CONDUCT.md). Send reports to admin@coldstartlabs.ca.
+
 ## Good first contributions
 
 - **Report a difference from Three.js r188.** Include the smallest scene that shows it, and the result of Three.js.
