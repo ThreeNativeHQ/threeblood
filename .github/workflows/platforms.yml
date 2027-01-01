@@ -4,6 +4,7 @@ name: platforms
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
@@ -72,6 +73,31 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: pictures-linux, path: pictures }
+
+  # The web build needs these exact versions of Clang and LLD. apt.llvm.org keeps only the newest one.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - name: Clang and LLD 23.1.7
+        run: |
+          curl -fsSL https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-1/micromamba-linux-64 -o "$RUNNER_TEMP/micromamba"
+          echo "73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d  $RUNNER_TEMP/micromamba" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/micromamba"
+          "$RUNNER_TEMP/micromamba" create -y -q -p "$RUNNER_TEMP/llvm" --override-channels -c conda-forge 'clang=23.1.7=default_nocfg*' lld=23.1.7
+          # The lowerer is a native program. Move the C library of conda away, so that Clang links with the one of the runner.
+          mkdir "$RUNNER_TEMP/unused"
+          mv "$RUNNER_TEMP/llvm/x86_64-conda-linux-gnu" "$RUNNER_TEMP/llvm/lib/gcc" "$RUNNER_TEMP/unused/"
+          echo '--target=x86_64-linux-gnu' > "$RUNNER_TEMP/llvm/bin/clang.cfg"
+          for tool in clang clang-23 wasm-ld ld.lld lld; do sudo ln -sf "$RUNNER_TEMP/llvm/bin/$tool" "/usr/bin/$tool"; done
+      - *blood
+      - name: Build a page with few commands on PATH
+        env: { BLOOD_WASM_LD: /usr/bin/wasm-ld } # the runner also has wasm-ld-18, and Blood finds it first
+        run: |
+          node test/web-toolchain.mjs
+          npm ci
+          node test/consumer.mjs build
 
   windows-programs:
     runs-on: ubuntu-24.04
@@ -243,7 +269,7 @@ jobs:
 
   compare:
     needs: [linux, windows, macos, android, ios]
-    if: always()
+    if: ${{ !cancelled() }} # a run that a new push cancels must not hold up the next one
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
