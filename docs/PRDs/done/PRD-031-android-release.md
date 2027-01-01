@@ -1,6 +1,8 @@
 # PRD-031 — A signed Android release package works
 
-**Status:** NOT STARTED
+**Closed:** 2027-01-01 at `9462b49`, archived to `done/`.
+
+**Status:** DONE — 2027-01-01. Every phase and acceptance box verified.
 **Priority:** P3 — only the debug package is tested today. Nobody ships an Android game yet (AC-1, AC-2).
 **Complexity:** 1 (LOW)
 **Owner:** ThreeBlood engineering
@@ -33,10 +35,10 @@ An engine on top of ThreeBlood calls the same script, so its command gets the re
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: With `ANDROID_KEY`, the package is not debuggable and has the signature of that key. — proof: `aapt2 dump badging` and `apksigner verify --print-certs` on `threeblood.apk` — Evidence: pending.
-- [ ] AC-2 [shared]: The release cube draws, stays alive in the background and draws after the return. — proof: job `android` in `platforms.yml`, step `Release package` — Evidence: pending.
-- [ ] AC-3 [shared]: The debug package still passes its picture and touch tests. — proof: job `android` in `platforms.yml`, steps `Draw` and `Touch, background and return` — Evidence: pending.
-- [ ] AC-4 [local]: A missing key file or a wrong password stops the build with an error and leaves no package. — proof: `tools/native/build examples/cube <folder> android-arm64` with each fault — Evidence: pending.
+- [x] AC-1 [local]: With `ANDROID_KEY`, the package is not debuggable and has the signature of that key. — proof: `aapt2 dump badging` and `apksigner verify --print-certs` on `threeblood.apk` — Evidence: 2026-12-31, release cube at `db6d26c`: `aapt2 dump badging` has no `application-debuggable` (the debug cube has it), and `apksigner verify --print-certs` gives `CN=threeblood`, SHA-256 `d6ac3aed0ab344b6bdcf727d00e1eac9a6f7a851c68425b5215e06d4ec44292b`, the same as `keytool -list -v` of the release key.
+- [x] AC-2 [shared]: The release cube draws, stays alive in the background and draws after the return. — proof: job `android` in `platforms.yml`, step `Release package` — Evidence: 2026-12-31, run 53059551798 at `db6d26c`, step `Release package`: `release-start has 56.8% background and 35.3% cube`, `release-return has 61.0% background and 31.1% cube`.
+- [x] AC-3 [shared]: The debug package still passes its picture and touch tests. — proof: job `android` in `platforms.yml`, steps `Draw` and `Touch, background and return` — Evidence: 2026-12-31, run 53059551798 at `db6d26c`: `Draw` ends cube, gpu and stress on `llvmpipe (LLVM 21.1.8, 256 bits)` with 300, 300 and 150 frames and `gpu: 64 readback values are exact`; `Touch, background and return` shows `screen-start covers 43.9%`, `a touch`, `screen-return covers 43.5%`, `a touch after the return`.
+- [x] AC-4 [local]: A missing key file or a wrong password stops the build with an error and leaves no package. — proof: `tools/native/build examples/cube <folder> android-arm64` with each fault — Evidence: 2026-12-31: a missing key exits 1 with `ANDROID_KEY /tmp/tb031/keys/nope.key is not a file`, and a wrong password exits 2 with `Failed to load signer "signer #1"` and `keystore password was incorrect`; the output folder holds no package in either case.
 
 ## Integration Ledger
 
@@ -53,8 +55,8 @@ An engine on top of ThreeBlood calls the same script, so its command gets the re
 
 #### Phase 1: The release package runs in the emulator
 
-**Status:** NOT STARTED
+**Status:** DONE — 2027-01-01.
 **Files:** tools/native/build, host/platforms/android/GameActivity.java, test/platforms.mjs, test/platforms/build, .github/workflows/platforms.yml, README.md
 **Implementation:** Write the `release` mode first and run it on a release package without the change in `GameActivity`. It must fail on the CPU adapter. Then make the change.
 
-- [ ] The release cube passes in the emulator, and the debug tests stay green. — proof: job `android` in `platforms.yml` — covers AC-1 to AC-4.
+- [x] The release cube passes in the emulator, and the debug tests stay green. — proof: job `android` in `platforms.yml` — covers AC-1 to AC-4.

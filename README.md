@@ -70,10 +70,12 @@ Open http://127.0.0.1:8000/ in a WebGPU browser.
 | `linux-x64` (default) | Linux | `threeblood-host` | A desktop with an NVIDIA GPU |
 | `windows-x64` | Linux, with `cargo-xwin` and `lld` | `threeblood-host.exe` and its DLLs | CI |
 | `macos-arm64` | macOS | `threeblood-host` | CI |
-| `android-arm64` | Linux, with the Android SDK 36, NDK 28.2 and a JDK | `threeblood.apk`, a debug package | CI, in the emulator |
+| `android-arm64` | Linux, with the Android SDK 36, NDK 28.2 and a JDK | `threeblood.apk`; a debug package, or a release package with `ANDROID_KEY` | CI, in the emulator |
 | `ios-sim-arm64` | macOS | `threeblood-host.app` for the simulator | CI |
 
 An engine on top of ThreeBlood builds its games with the same script: `ENGINE=<engine folder> tools/native/build <game> <folder> [target]`. The engine has its own `tools/workspace`, with the arguments and the result of [the one here](tools/workspace), and its own `tools/lower/build`.
+
+For a signed release package of an Android build, set `ANDROID_KEY` to the keystore and `ANDROID_KEY_PASSWORD` to its password. The build then leaves out `--debug-mode` and signs with that key. Without `ANDROID_KEY`, the package is a debug package.
 
 Each native build needs CMake and a Rust toolchain for the sound library. Linux also needs the development packages of X11, Wayland and ALSA. [The CI job](.github/workflows/platforms.yml) lists them.
 

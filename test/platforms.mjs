@@ -4,6 +4,7 @@
 //   node test/platforms.mjs window <program>                       a window with real key and pointer input (Windows, macOS)
 //   node test/platforms.mjs phone <android|ios> <programs> <pictures>   as draw, on the running emulator, simulator or phone
 //   node test/platforms.mjs touch <android|ios> <programs> <pictures>   a touch, the background and the return
+//   node test/platforms.mjs release android <programs> <pictures>   the signed cube on the screen, the background and the return
 //   node test/platforms.mjs compare <reference> <pictures> <out>   against the Linux pictures of the same run
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -185,11 +186,12 @@ const simctl = (...args) => call('xcrun', 'simctl', ...args)
 const phones = {
   android: {
     install: folder => adb('install', '-r', '-g', join(folder, 'threeblood.apk')),
-    start(settings) {
+    start(settings, debug = true) {
       adb('shell', 'am', 'force-stop', APP)
-      adb('shell', 'run-as', APP, 'rm', '-f', 'files/host.log')
+      if (debug) adb('shell', 'run-as', APP, 'rm', '-f', 'files/host.log')
       adb('shell', 'am', 'start', '-W', '-n', APP + '/.GameActivity', ...Object.entries(settings).flatMap(([name, value]) => ['-e', name, value]))
     },
+    uninstall: () => spawnSync('adb', ['uninstall', APP]),
     log: () => spawnSync('adb', ['exec-out', 'run-as', APP, 'cat', 'files/host.log'], { encoding: 'utf8', maxBuffer: 1 << 28 }).stdout,
     picture: (name, path) => writeFileSync(path, adb('exec-out', 'run-as', APP, 'cat', 'files/' + name + '.png')),
     out: name => name + '.png',
@@ -247,23 +249,38 @@ async function phone(platform, programs, pictures) {
   }
   check(pictures, platform)
 }
+function drawn(phone, pictures, name) {
+  const path = join(pictures, name + '.png')
+  phone.screen(path)
+  const picture = decodePng(path), { covered } = difference(picture, picture)
+  console.log(`phone: ${name} covers ${(covered * 100).toFixed(1)}% of the screen`)
+  assert(covered >= 0.02, name + ' is blank')
+}
+// examples/cube draws its cube on this clear color. The home screen is not blank, so a release package needs more than coverage.
+const CUBE_CLEAR = [0x10, 0x18, 0x20], CUBE_MESH = [0x44, 0xaa, 0x88]
+function drawnCube(phone, pictures, name) {
+  const path = join(pictures, name + '.png')
+  phone.screen(path)
+  const { width, height, rgba } = decodePng(path)
+  const share = color => {
+    let count = 0
+    for (let i = 0; i < rgba.length; i += 4) if (color.every((value, j) => Math.abs(rgba[i + j] - value) <= 8)) count++
+    return count / (width * height)
+  }
+  const clear = share(CUBE_CLEAR), mesh = share(CUBE_MESH)
+  console.log(`phone: ${name} has ${(clear * 100).toFixed(1)}% background and ${(mesh * 100).toFixed(1)}% cube`)
+  assert(clear >= 0.2 && mesh >= 0.05, `${name} does not show the cube: ${(clear * 100).toFixed(1)}% background, ${(mesh * 100).toFixed(1)}% cube`)
+}
 // The cube in its window: a touch, then the background and back, and it draws and takes a touch again.
 async function touch(platform, programs, pictures) {
   const phone = phones[platform]
   mkdirSync(pictures, { recursive: true })
   const presses = log => (log.match(/^record 17 /gm) ?? []).length
-  const drawn = name => {
-    const path = join(pictures, name + '.png')
-    phone.screen(path)
-    const picture = decodePng(path), { covered } = difference(picture, picture)
-    console.log(`phone: ${name} covers ${(covered * 100).toFixed(1)}% of the screen`)
-    assert(covered >= 0.02, name + ' is blank')
-  }
   phone.install(join(programs, 'cube'))
   phone.start({ STRESS_RECORDS: '1', STRESS_CPU_ADAPTER: '1' })
   await until(phone, 'the first frame', log => /^record 16 /m.test(log), 120)
   await pause(5)
-  drawn('screen-start')
+  drawn(phone, pictures, 'screen-start')
   phone.tap()
   await until(phone, 'a touch', log => presses(log) === 1, 30)
   phone.leave()
@@ -271,14 +288,36 @@ async function touch(platform, programs, pictures) {
   assert(phone.alive(), `the app ended in the background: ${phone.log().slice(-3000)}\n${phone.details()}`)
   phone.back()
   await pause(5)
-  drawn('screen-return')
+  drawn(phone, pictures, 'screen-return')
   phone.tap()
   await until(phone, 'a touch after the return', log => presses(log) === 2, 30)
   assert.doesNotMatch(phone.log(), /error|panick|threeblood-host:|^exit/im)
   phone.stop()
 }
+// The release package ignores every test setting but STRESS_CPU_ADAPTER and adb cannot read its files,
+// so the screen and the running process are the witnesses.
+async function release(platform, programs, pictures) {
+  assert.equal(platform, 'android')
+  const phone = phones[platform]
+  mkdirSync(pictures, { recursive: true })
+  // The release key is not the debug key, so Android cannot replace the debug package.
+  phone.uninstall()
+  phone.install(join(programs, 'cube-release'))
+  phone.start({ STRESS_CPU_ADAPTER: '1' }, false)
+  await pause(10)
+  assert(phone.alive(), `the release cube ended: ${phone.details()}`)
+  drawnCube(phone, pictures, 'release-start')
+  phone.leave()
+  await pause(5)
+  assert(phone.alive(), `the release cube ended in the background: ${phone.details()}`)
+  phone.back()
+  await pause(5)
+  assert(phone.alive(), `the release cube ended after the return: ${phone.details()}`)
+  drawnCube(phone, pictures, 'release-return')
+  phone.stop()
+}
 
 const [mode, ...args] = process.argv.slice(2)
-const modes = { self, draw, window, compare, phone, touch }
-assert(modes[mode], 'usage: node test/platforms.mjs self | draw | window | phone | touch | compare')
+const modes = { self, draw, window, compare, phone, touch, release }
+assert(modes[mode], 'usage: node test/platforms.mjs self | draw | window | phone | touch | release | compare')
 await modes[mode](...args)

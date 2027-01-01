@@ -2,6 +2,7 @@
 # tools/native/build <app dir> <out dir> [linux-x64 | windows-x64 | macos-arm64 | android-arm64 | ios-sim-arm64]
 # Builds the app and the host in host/blood/ into one program: <out dir>/threeblood-host, with the assets of the app beside it.
 # windows-x64 builds on Linux with cargo-xwin and lld-link. android-arm64 needs the Android SDK and gives threeblood.apk.
+# ANDROID_KEY=<keystore> and ANDROID_KEY_PASSWORD make android-arm64 a release package, signed with that key.
 # macos-arm64 and ios-sim-arm64 build on a Mac, and iOS gives threeblood-host.app.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -65,6 +66,13 @@ macos-arm64)
     xcrun libtool -static -o "$work/host/vendor/libthreeblood_sound.a" "$work/sound.o" ;;
 android-arm64)
     program=libmain.so kind=cdylib start=host.sdlMain entry=android
+    # ANDROID_KEY and ANDROID_KEY_PASSWORD select a release package, signed with that key.
+    if [ -n "${ANDROID_KEY:-}" ]; then
+        [ -f "$ANDROID_KEY" ] || { echo "ANDROID_KEY $ANDROID_KEY is not a file" >&2; exit 1; }
+        [ -n "${ANDROID_KEY_PASSWORD:-}" ] || { echo "ANDROID_KEY needs ANDROID_KEY_PASSWORD" >&2; exit 1; }
+    fi
+    # A failed build leaves no package behind.
+    rm -f "$2/threeblood.apk"
     # Blood asks the kernel for the processor and picks the numbers of its system calls with it. An emulator on a PC answers x86
     # to an ARM app, and Android ends the app at its first wait for a thread. This target is always ARM.
     sed -i.bak 's/^        std.os.uts_arch(name)$/        .Some(std.os.CpuArch.Aarch64)/' "$work/std/os/poll.blood"
@@ -115,14 +123,20 @@ android-arm64)
     javac --release 11 -cp "$platform:$work/classes.jar" -d "$work/classes" "$root/host/platforms/android/GameActivity.java"
     "$tools/d8" --release --min-api 28 --lib "$platform" --output "$work/apk" "$work/classes.jar" "$work"/classes/org/threeblood/app/*.class
     [ -d "$assets" ] || { assets=$work/none; mkdir "$assets"; }
-    # A debug package: it takes the test settings of the host, and adb can read its files.
-    "$tools/aapt2" link --debug-mode -I "$platform" --manifest "$root/host/platforms/android/AndroidManifest.xml" -A "$assets" -o "$work/app.apk"
+    # A debug package takes the test settings of the host, and adb can read its files.
+    debug=--debug-mode sign_key=$root/.tools/android-debug.key sign_pass=pass:android
+    if [ -n "${ANDROID_KEY:-}" ]; then
+        debug= sign_key=$ANDROID_KEY sign_pass=env:ANDROID_KEY_PASSWORD
+    else
+        # One key for all builds, or Android refuses to replace the installed app.
+        [ -f "$sign_key" ] || keytool -genkeypair -keystore "$sign_key" -storepass android -alias debug -dname CN=debug -keyalg RSA -validity 10000 >/dev/null 2>&1
+    fi
+    "$tools/aapt2" link $debug -I "$platform" --manifest "$root/host/platforms/android/AndroidManifest.xml" -A "$assets" -o "$work/app.apk"
     jar -u -0 -M -f "$work/app.apk" -C "$work/apk" classes.dex -C "$work/apk" lib
     "$tools/zipalign" -f -P 16 4 "$work/app.apk" "$work/aligned.apk"
-    # One key for all builds, or Android refuses to replace the installed app.
-    key=$root/.tools/android-debug.key
-    [ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass android -alias debug -dname CN=debug -keyalg RSA -validity 10000 >/dev/null 2>&1
-    "$tools/apksigner" sign --v4-signing-enabled false --ks "$key" --ks-pass pass:android --out "$2/threeblood.apk" "$work/aligned.apk"
+    # Sign in the work folder, so a failed signature leaves no package in the output folder.
+    "$tools/apksigner" sign --v4-signing-enabled false --ks "$sign_key" --ks-pass "$sign_pass" --out "$work/signed.apk" "$work/aligned.apk"
+    mv "$work/signed.apk" "$2/threeblood.apk"
     exit ;;
 ios-sim-arm64)
     app=$2/threeblood-host.app
