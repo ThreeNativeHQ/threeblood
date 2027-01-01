@@ -1203,11 +1203,17 @@ console.log('ok DRACOLoader decodes sequential files like the r188 decoder libra
   }
   {
     assert.equal(parseBloodGeometry(callDraco(growingFan(10))).status, 1, 'merging a vertex 10 times decodes')
-    const r = callDraco(growingFan(20000))
-    assert.equal(r.out[0], -1, `merging one vertex 20000 times is refused: ${r.out[0]}`)
-    assert(textOf(r).length > 0)
+    // 0.3.1 renames the shorter side of a merge, so the time grows with the file and a refusal is not needed.
+    const file = growingFan(20000)
+    const start = performance.now()
+    const r = callDraco(file)
+    const ms = performance.now() - start
+    const got = parseBloodGeometry(r)
+    assert.equal(got.status, 1, 'merging one vertex 20000 times decodes')
+    assert(ms < 1000, `merging one vertex 20000 times takes ${ms} ms`)
+    assert.deepEqual(Array.from(got.index), Array.from(referenceDraco(file).index), 'the merged vertex has the indices of r188')
   }
-  // pull 3: 12,500 attributes with a symbol table each are refused before their tables are read.
+  // pull 3: 12,500 attributes with a symbol table each decode as in r188, without room for all tables at once.
   {
     const d = [68, 82, 65, 67, 79, 2, 2, 1, 0, 0, 0]
     for (const b of [1, 3, 1, 0, 1, 2, 1]) d.push(b)
@@ -1221,8 +1227,7 @@ console.log('ok DRACOLoader decodes sequential files like the r188 decoder libra
     }
     const memoryBefore = e.memory.buffer.byteLength
     const r = callDraco(Uint8Array.from(d))
-    assert.equal(r.out[0], -1, 'more attributes than a mesh has are refused')
-    assert(textOf(r).length > 0)
+    assert.equal(r.out[0], 1, 'a mesh with 12,500 attributes decodes, as in r188')
     assert(e.memory.buffer.byteLength - memoryBefore < 8 * 1024 * 1024, 'a file with 12,500 attributes does not allocate their tables')
   }
   // pull 3: holes that aren't closed by their last face are refused.

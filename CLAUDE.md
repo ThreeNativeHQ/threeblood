@@ -6,6 +6,8 @@ Use the [PRD roadmap](docs/PRDs/README.md) for scope, dependencies and verificat
 
 **Keep call signatures, names, argument order, defaults and property syntax as similar as possible to Three.js, so AIs can recall them from training data.**
 
+**Name each new public function, type and property as the Three.js public API does.**
+
 ## Working rules
 
 1. Use the `prd-manager` skill before picking work. Run `node ~/.codex/skills/prd-manager/scripts/prd-board.mjs` from the repository root. Follow dependency order and report progress through `prd-dashboard` when available.

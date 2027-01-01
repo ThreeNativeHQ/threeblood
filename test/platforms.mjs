@@ -252,6 +252,11 @@ async function phone(platform, programs, pictures) {
     await capture(device, platform, name, pictures)
   }
   check(pictures, platform)
+  // A worker of the host decodes the 16 x 16 PNG of this package. The settings are those of the cube.
+  device.install(join(programs, 'picture'))
+  await capture(device, platform, 'picture', pictures, 'cube')
+  assert.match(device.log(), /^record 32 \d+ 16 16 1024 /m, 'the PNG of the package')
+  drawnPicture(join(pictures, 'picture.png'), 'picture')
   if (platform === 'android') await stream(device, programs)
 }
 // A stream plays from the package: test/audio-stream loops a 1000 Hz tone and writes the samples of its voice.
@@ -290,6 +295,9 @@ async function appSettings(platform, programs, pictures) {
 function drawn(phone, pictures, name) {
   const path = join(pictures, name + '.png')
   phone.screen(path)
+  drawnPicture(path, name)
+}
+function drawnPicture(path, name) {
   const picture = decodePng(path), { covered } = difference(picture, picture)
   console.log(`phone: ${name} covers ${(covered * 100).toFixed(1)}% of the screen`)
   assert(covered >= 0.02, name + ' is blank')

@@ -41,8 +41,9 @@
 | [036](done/PRD-036-instance-culling.md) | Done · An instanced mesh draws only the copies that the camera sees | 003, 019 |
 | [037](done/PRD-037-clustered-lighting.md) | Done · ClusteredLighting: many lights without a loop over all of them | 019, 021 |
 | [038](done/PRD-038-bounds-checks.md) | Rejected · Removing bounds checks from the hot loops gains under 5% | 025 |
-| [040](PRD-040-background-decode.md) | A native app reads and decodes files without stopping its frames | 028 |
+| [040](done/PRD-040-background-decode.md) | Done · A native app reads and decodes files without stopping its frames | 028 |
 | [041](PRD-041-audio-stream.md) | Long music plays from its file, without decoding it all into memory | 024 |
+| [042](PRD-042-network-connection.md) | An app talks to a server over WebTransport (UDP) or WebSocket | 024, 028 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 
