@@ -14,6 +14,8 @@ pub struct App {
     cube: three.Object3D
     renderer: three.WebGPURenderer
     waiting: Vec<three.Texture>
+    // The JPG and the 20 files. The app hashes them at the end, so that no hash is in a measured frame.
+    kept: Vec<three.Texture>
     // 0 warm up, 1 idle, 2 the large PNG, 3 the large JPG, 4 the 20 files, 5 the errors, 6 the stop, 7 done.
     step: u32
     start: f64
@@ -35,7 +37,7 @@ pub fn start(width: f64, height: f64) -> App {
     let cube = three.Mesh.new(three.BoxGeometry.new(1, 1, 1), three.MeshNormalMaterial.new())
     scene.add(cube)
     App {
-        scene, camera, cube, renderer, waiting: [], step: 0, start: -1.0, previous: -1.0, done: -1.0, longest: 0.0, report: "bd",
+        scene, camera, cube, renderer, waiting: [], kept: [], step: 0, start: -1.0, previous: -1.0, done: -1.0, longest: 0.0, report: "bd",
         stoppable: three.ImageBitmapLoader.new(), files: three.FileLoader.new(), data: .None,
     }
 }
@@ -87,8 +89,7 @@ pub fn animate(mut app: App, time: f64) {
     } else if app.step == 3 {
         if finished(mut app, time) {
             app.report.push(" jpg=${app.longest}")
-            let first = app.waiting[0]
-            app.report.push(" jpghash=${fnv(first.image().data().view_of())}")
+            app.kept = [app.waiting[0]]
             app.waiting = []
             for i: u64 in 0..FILES { app.waiting.push(loader.load("$i.png")) }
             next(mut app, time)
@@ -96,10 +97,7 @@ pub fn animate(mut app: App, time: f64) {
     } else if app.step == 4 {
         if finished(mut app, time) {
             app.report.push(" files=${app.longest} filesms=${app.done - app.start}")
-            for i: u64 in 0..FILES {
-                let texture = app.waiting[i]
-                app.report.push(" hash$i=${fnv(texture.image().data().view_of())}")
-            }
+            for texture in app.waiting { app.kept.push(texture) }
             // A slow file first, so that the quick ones wait for it. Then each kind of failure.
             app.waiting = [loader.load("big.png"), loader.load("missing.png"), loader.load("broken.png"), loader.load("0.png")]
             app.data = .Some(three.FileLoader.loadAsync(app.files, "data.bin"))
@@ -113,6 +111,12 @@ pub fn animate(mut app: App, time: f64) {
         if time - app.start >= 2000.0 {
             let texture = app.waiting[0]
             app.report.push(" orderpng=${fnv(texture.image().data().view_of())}")
+            let jpg = app.kept[0]
+            app.report.push(" jpghash=${fnv(jpg.image().data().view_of())}")
+            for i: u64 in 0..FILES {
+                let file = app.kept[i + 1]
+                app.report.push(" hash$i=${fnv(file.image().data().view_of())}")
+            }
             if app.data is .Some(request) {
                 if request.take() is .Some(bytes) { app.report.push(" data=${fnv(bytes.view_of())}") }
             }
