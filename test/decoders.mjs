@@ -31,16 +31,18 @@ assert(IN && OUT && BYTES)
 
 function call(name, file, ...extra) {
   new Uint8Array(e.memory.buffer, IN, file.length).set(file)
-  const noInput = name === 'ktx2Config' || name === 'dracoConfig' || name === 'loaderErrors'
+  const noInput = name === 'ktx2Config' || name === 'dracoConfig' || name === 'loaderErrors' || name === 'deflateMixed'
   const count = name === 'dracoGltf'
     ? e[name](IN, file.length, extra[0], extra[1], OUT, OUT_WORDS, BYTES, BYTES_LEN)
+    : name === 'dracoGltfColor'
+    ? e[name](IN, file.length, extra[0], extra[1], extra[2], OUT, OUT_WORDS, BYTES, BYTES_LEN)
     : noInput
     ? e[name](OUT, OUT_WORDS, BYTES, BYTES_LEN)
     : e[name](IN, file.length, OUT, OUT_WORDS, BYTES, BYTES_LEN)
   const f64 = new Float64Array(e.memory.buffer, OUT, OUT_WORDS)
   const out = Array.from(f64.subarray(0, Math.min(count, OUT_WORDS)))
   let used = 0
-  if (name === 'ktx2' || name === 'draco' || name === 'dracoGltf') {
+  if (name === 'ktx2' || name === 'draco' || name === 'dracoGltf' || name === 'dracoGltfColor') {
     if (out[0] === 1) {
       if (name === 'ktx2') {
         used = out[23]
@@ -862,6 +864,31 @@ function referenceDraco(file) {
   return { index, attrs, uniqueIds, numPoints, isMesh: geometryType === d.TRIANGULAR_MESH }
 }
 
+// What the r188 DRACOLoader worker reads with GetAttributeDataArrayForAllPoints for one attribute:
+// the conversion success flag and the values as the chosen TypedArray sees them.
+function referenceDracoData(file, semantic, dataType, Kind, bytesPer) {
+  const d = dracoRef
+  const decoder = new d.Decoder()
+  const arr = new Int8Array(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength))
+  const db = new d.DecoderBuffer()
+  db.Init(arr, arr.byteLength)
+  const geom = new d.Mesh()
+  const status = decoder.DecodeBufferToMesh(db, geom)
+  if (!geom || geom.ptr === 0 || !status.ok()) throw new Error('Decoding failed: ' + status.error_msg())
+  const attrId = decoder.GetAttributeId(geom, semantic)
+  const attr = decoder.GetAttribute(geom, attrId)
+  const count = geom.num_points(), itemSize = attr.num_components()
+  const bytes = count * itemSize * bytesPer
+  const ptr = d._malloc(bytes)
+  const ok = decoder.GetAttributeDataArrayForAllPoints(geom, attr, dataType, bytes, ptr)
+  const values = Array.from(new Kind(d.HEAPF32.buffer, ptr, count * itemSize))
+  d._free(ptr)
+  d.destroy(geom)
+  d.destroy(db)
+  d.destroy(decoder)
+  return { ok, itemSize, count, values }
+}
+
 function parseBloodGeometry(r) {
   const o = r.out
   if (o[0] !== 1) return { status: o[0], error: textOf(r) }
@@ -927,6 +954,8 @@ function compareGeometry(name, blood, reference) {
 }
 
 const dracoFixtures = {
+  color_normalized: readFileSync('test/decoders/fixtures/color_normalized.drc'),
+  color_edgebreaker: readFileSync('test/decoders/fixtures/color_edgebreaker.drc'),
   cube_sequential: readFileSync('test/decoders/fixtures/cube_sequential.drc'),
   cube_sequential_balanced: readFileSync('test/decoders/fixtures/cube_sequential_balanced.drc'),
   points_sequential: readFileSync('test/decoders/fixtures/points_sequential.drc'),
@@ -1031,7 +1060,62 @@ console.log('ok DRACOLoader decodes sequential files like the r188 decoder libra
     assert(Math.abs(got[at + 2] - c.b) <= 1e-6 * Math.max(1, Math.abs(c.b)), `srgb b ${i}`)
     assert.equal(got[at + 3], 255, `srgb alpha ${i}`)
   }
+  // A normalized UINT8 color attribute: Float32Array colors are scaled as Google does, Uint8Array colors stay raw.
+  {
+    const file = dracoFixtures.color_normalized
+    const reference = referenceDraco(file)
+    const linear = parseBloodGeometry(call('dracoGltfColor', file, 5126, 2, 1))
+    assert.equal(linear.status, 1, linear.error)
+    const color = linear.attrs.color
+    assert.equal(color.itemSize, 3, 'normalized color itemSize')
+    assert.equal(color.arrayKind, 0, 'normalized color Float32Array')
+    assert.equal(color.normalized, 0, 'normalized color Float32Array flag')
+    for (let i = 0; i < color.values.length; i++) {
+      assert(Math.abs(color.values[i] - reference.attrs.color.values[i]) <= 1e-6, `normalized color float ${i}: ${color.values[i]} vs ${reference.attrs.color.values[i]}`)
+    }
+    const bytes = parseBloodGeometry(call('dracoGltfColor', file, 5121, 2, 1))
+    assert.equal(bytes.status, 1, bytes.error)
+    const expected = referenceDracoData(file, dracoRef.COLOR, dracoRef.DT_UINT8, Uint8Array, 1)
+    assert.equal(expected.ok, true, 'r188 converts the normalized color to Uint8Array')
+    assert.equal(bytes.attrs.color.arrayKind, 1, 'normalized color Uint8Array')
+    assert.equal(bytes.attrs.color.normalized, 1, 'normalized color Uint8Array flag')
+    assert.deepEqual(Array.from(bytes.attrs.color.values), expected.values, 'normalized color bytes')
+  }
   console.log('ok DRACOLoader glTF hook: unique ids, component types and color space')
+}
+
+// Integer attributes without the flag that go to a smaller integer type: r188's decoder reports a
+// failed conversion (GetAttributeDataArrayForAllPoints returns false) and Blood fails the decode
+// with a message instead of writing truncated bytes; values that fit convert the same as r188.
+{
+  const build = values => {
+    const d = [68, 82, 65, 67, 79, 2, 2, 1, 0, 0, 0, 1, 3, 1, 0, 1, 2, 1, 1, 2, 4, 1, 0, 3, 0]
+    for (const v of values) { d.push(v & 255, (v >> 8) & 255) }
+    return Uint8Array.from(d)
+  }
+  const overflowFile = build([300, 40, 1000])
+  const reference = referenceDraco(overflowFile)
+  assert.deepEqual(Array.from(reference.attrs.color.values), [300, 40, 1000], 'the fixture holds the UINT16 values')
+  const overflow = referenceDracoData(overflowFile, dracoRef.COLOR, dracoRef.DT_UINT8, Uint8Array, 1)
+  assert.equal(overflow.ok, false, 'r188 refuses UINT16 300 in a Uint8Array')
+  const blood = parseBloodGeometry(call('dracoGltfColor', overflowFile, 5121, 2, 3))
+  assert.equal(blood.status, -1, `Blood refuses the same conversion: ${blood.status}`)
+  assert.match(blood.error, /out of range/)
+  const fitsFile = build([200, 40, 100])
+  const fitsReference = referenceDracoData(fitsFile, dracoRef.COLOR, dracoRef.DT_UINT8, Uint8Array, 1)
+  assert.equal(fitsReference.ok, true, 'r188 converts UINT16 values that fit')
+  const fits = parseBloodGeometry(call('dracoGltfColor', fitsFile, 5121, 2, 3))
+  assert.equal(fits.status, 1, fits.error)
+  assert.deepEqual(Array.from(fits.attrs.color.values), fitsReference.values, 'UINT16 values in range match r188')
+  // Edgebreaker gives the vertices another order than the stored values: each vertex keeps its own integers.
+  const edge = dracoFixtures.color_edgebreaker
+  for (const [type, dataType, Kind, size] of [[5121, dracoRef.DT_UINT8, Uint8Array, 1], [5123, dracoRef.DT_UINT16, Uint16Array, 2], [5125, dracoRef.DT_UINT32, Uint32Array, 4]]) {
+    const wanted = referenceDracoData(edge, dracoRef.COLOR, dataType, Kind, size)
+    const got = parseBloodGeometry(call('dracoGltfColor', edge, type, 2, 1))
+    assert.equal(got.status, 1, got.error)
+    assert.deepEqual(Array.from(got.attrs.color.values), wanted.values, `Edgebreaker integers as ${Kind.name}`)
+  }
+  console.log('ok DRACOLoader integer conversions to smaller arrays match r188')
 }
 
 // ---------- DRACOLoader untrusted input ----------
@@ -1089,6 +1173,140 @@ console.log('ok DRACOLoader decodes sequential files like the r188 decoder libra
     assert(r.out[0] === -1 || r.out[0] === -2 || r.out[0] === 1, `grid prefix ${size}: ${r.out[0]}`)
   }
   console.log('ok DRACOLoader untrusted input')
+}
+
+// ---------- DRACOLoader damaged files (blood-3d-formats pull 3 and pull 4) ----------
+{
+  const varintInto = (o, x) => { let rest = x; while (rest > 127) { o.push((rest & 127) | 128); rest = Math.floor(rest / 128) } o.push(rest) }
+  const packedBits = bits => {
+    const packed = new Uint8Array(Math.ceil(bits.length / 8))
+    for (let i = 0; i < bits.length; i++) packed[i >> 3] |= bits[i] << (i & 7)
+    return packed
+  }
+  // pull 3: normals predicted along a fan whose positions use all 32 bits, so that sums of 64 bits wrap to -1.
+  const farFan = Uint8Array.from([68, 82, 65, 67, 79, 2, 2, 1, 1, 0, 0, 0, 15, 13, 0, 13, 0, 0, 5, 111, 219, 182, 109, 91, 255, 1, 5, 1, 255, 0, 0, 2, 0, 9, 3, 0, 0, 1, 9, 3, 0, 1, 1, 3, 254, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 253, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 254, 255, 255, 255, 6, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 127, 0, 0, 0, 255, 1, 5, 8])
+  {
+    const r = callDraco(farFan)
+    assert.equal(r.out[0], 1, `normals whose sums wrap decode (${textOf(r)})`)
+  }
+  // pull 3: one vertex is merged n times and has two more faces each time.
+  const growingFan = n => {
+    const bits = []
+    for (let i = 0; i < n + 2; i++) bits.push(1, 1, 1)
+    for (let i = 0; i < n; i++) bits.push(0, 0, 1, 0, 0)
+    const packed = packedBits(bits)
+    const d = [68, 82, 65, 67, 79, 2, 2, 1, 1, 0, 0, 0]
+    for (const x of [(n + 2) * 3, n * 4 + 2, 0, n * 4 + 2, n, 0, packed.length]) varintInto(d, x)
+    for (const b of packed) d.push(b)
+    for (const b of [255, 1, 5, 0]) d.push(b)
+    return Uint8Array.from(d)
+  }
+  {
+    assert.equal(parseBloodGeometry(callDraco(growingFan(10))).status, 1, 'merging a vertex 10 times decodes')
+    const r = callDraco(growingFan(20000))
+    assert.equal(r.out[0], -1, `merging one vertex 20000 times is refused: ${r.out[0]}`)
+    assert(textOf(r).length > 0)
+  }
+  // pull 3: 12,500 attributes with a symbol table each are refused before their tables are read.
+  {
+    const d = [68, 82, 65, 67, 79, 2, 2, 1, 0, 0, 0]
+    for (const b of [1, 3, 1, 0, 1, 2, 1]) d.push(b)
+    varintInto(d, 12500)
+    for (let i = 0; i < 12500; i++) for (const b of [4, 5, 1, 0, 0]) d.push(b)
+    for (let i = 0; i < 12500; i++) d.push(1)
+    for (let i = 0; i < 12500; i++) {
+      for (const b of [254, 1, 1, 1, 0x80, 0x20]) d.push(b)
+      for (let k = 0; k < 63; k++) d.push(255)
+      for (const b of [0xfb, 0x01, 0x40, 1, 0]) d.push(b)
+    }
+    const memoryBefore = e.memory.buffer.byteLength
+    const r = callDraco(Uint8Array.from(d))
+    assert.equal(r.out[0], -1, 'more attributes than a mesh has are refused')
+    assert(textOf(r).length > 0)
+    assert(e.memory.buffer.byteLength - memoryBefore < 8 * 1024 * 1024, 'a file with 12,500 attributes does not allocate their tables')
+  }
+  // pull 3: holes that aren't closed by their last face are refused.
+  {
+    const openHoles = n => {
+      const bits = [1, 1, 1]
+      for (let i = 0; i < n; i++) bits.push(1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0)
+      const packed = packedBits(bits)
+      const d = [68, 82, 65, 67, 79, 2, 2, 1, 1, 0, 0, 0]
+      for (const x of [n * 5 + 3, n * 5 + 2, 1, n * 4 + 1, n, n]) varintInto(d, x)
+      for (let i = 0; i < n; i++) { varintInto(d, 4); varintInto(d, 2) }
+      for (let i = 0; i < Math.ceil(n / 8); i++) d.push(0)
+      varintInto(d, packed.length)
+      for (const b of packed) d.push(b)
+      for (const b of [0, 1, 5, 0, 1, 5, 0]) d.push(b)
+      return Uint8Array.from(d)
+    }
+    const r = callDraco(openHoles(1000))
+    assert.equal(r.out[0], -1, `holes that aren't closed are refused: ${r.out[0]}`)
+    assert(textOf(r).length > 0)
+  }
+  // pull 4: metadata is skipped; a truncated or oversized metadata block fails.
+  const walked = Uint8Array.from([68, 82, 65, 67, 79, 2, 2, 1, 1, 0, 0, 0, 4, 2, 0, 2, 0, 0, 1, 31, 255, 1, 17, 1, 255, 0, 0, 1, 0, 9, 3, 0, 0, 2, 1, 1, 1, 0, 9, 3, 1, 48, 23, 1, 16, 3, 0, 36, 130, 250, 23, 0, 16, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 8])
+  const listed = Uint8Array.from([68, 82, 65, 67, 79, 2, 2, 1, 0, 0, 0, 2, 4, 1, 0, 1, 2, 2, 1, 3, 1, 1, 0, 9, 3, 0, 0, 2, 0, 1, 1, 1, 1, 128, 2, 173, 42, 85, 5, 255, 255, 255, 243, 1, 16, 4, 96, 103, 6, 146, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 8])
+  const notes = [1, 0, 1, 1, 97, 1, 120, 0, 0, 1, 1, 98, 1, 1, 99, 2, 121, 122, 1, 1, 100, 0, 0]
+  const withNotes = (mesh, extra) => {
+    const file = []
+    for (let i = 0; i < 11; i++) file.push(i === 10 ? 128 : mesh[i])
+    for (const b of extra) file.push(b)
+    for (let i = 11; i < mesh.length; i++) file.push(mesh[i])
+    return Uint8Array.from(file)
+  }
+  {
+    for (const mesh of [walked, listed]) {
+      const plain = parseBloodGeometry(callDraco(mesh))
+      assert.equal(plain.status, 1, 'plain mesh decodes')
+      const withMeta = parseBloodGeometry(callDraco(withNotes(mesh, notes)))
+      assert.equal(withMeta.status, 1, `mesh with metadata decodes (${withMeta.error})`)
+      assert.deepEqual(withMeta, plain, 'metadata does not change the geometry')
+      const file = withNotes(mesh, notes)
+      for (let n = 11; n < 34; n++) {
+        const r = callDraco(file.subarray(0, n))
+        assert.equal(r.out[0], -1, `metadata cut at ${n}: ${r.out[0]}`)
+        assert(textOf(r).length > 0, `metadata cut at ${n} has a message`)
+      }
+    }
+    for (const start of [0, 1, 4, 5]) {
+      const extra = []
+      if (start === 5) extra.push(0, 0)
+      else { const base = [0, 1, 1, 97]; for (let i = 0; i < start; i++) extra.push(base[i]) }
+      for (let i = 0; i < 9; i++) extra.push(255)
+      extra.push(1)
+      const r = callDraco(withNotes(walked, extra))
+      assert.equal(r.out[0], -1, `oversized metadata from ${start}: ${r.out[0]}`)
+      assert(textOf(r).length > 0)
+    }
+    const noBytes = callDraco(withNotes(walked, [0, 1, 1, 97, 0, 0]))
+    assert.equal(noBytes.out[0], -1, 'a metadata value without bytes is refused')
+    assert(textOf(noBytes).length > 0)
+  }
+  console.log('ok DRACOLoader damaged files from blood-3d-formats pull 3 and pull 4')
+}
+
+// ---------- Every Draco fixture cut at each length ----------
+{
+  const names = []
+  for (const name of readdirSync('test/decoders/fixtures').filter(n => n.endsWith('.drc')).sort()) names.push(name)
+  for (const name of readdirSync('test/decoders/fixtures/edge').filter(n => n.endsWith('.drc')).sort()) names.push('edge/' + name)
+  assert.equal(names.length, 55, 'all 55 Draco fixtures are cut')
+  for (const name of names) {
+    const file = new Uint8Array(readFileSync('test/decoders/fixtures/' + name))
+    for (let size = 0; size < file.length; size++) {
+      const r = callDraco(file.subarray(0, size))
+      assert([-1, -2, 1].includes(r.out[0]), `${name} cut at ${size}: ${r.out[0]}`)
+      if (r.out[0] !== 1) assert(textOf(r).length > 0, `${name} cut at ${size} has a message`)
+    }
+  }
+  console.log('ok DRACOLoader cuts at every length of all 55 fixtures')
+}
+
+// ---------- blood-3d-formats pull 3: deflate fixed Huffman tables ----------
+{
+  assert.equal(call('deflateMixed', new Uint8Array(0)).out[0], 1, 'fixed tables are built once for fixed blocks before and after a dynamic block')
+  console.log('ok deflate mixed fixed and dynamic blocks')
 }
 
 console.log('All decoder tests passed')

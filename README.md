@@ -131,7 +131,7 @@ node test/native.mjs
 
 ## License
 
-[MIT](LICENSE). Code ported from Three.js keeps its [MIT notice](src/core/LICENSE-three). The KTX2 decoder is [blood-3d-formats](vendor/blood-3d-formats/README.md) by Needle, with its [MIT notice](vendor/blood-3d-formats/LICENSE). Example assets have their own license files.
+[MIT](LICENSE). Code ported from Three.js keeps its [MIT notice](src/core/LICENSE-three). The KTX2 and Draco decoders are [blood-3d-formats](vendor/blood-3d-formats/README.md) by Needle, with their [MIT](vendor/blood-3d-formats/LICENSE) and [Apache 2.0](vendor/blood-3d-formats/draco/LICENSE) licenses. Example assets have their own license files.
 
 ## ThreeNative repositories
 
