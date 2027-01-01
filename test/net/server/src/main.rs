@@ -111,6 +111,8 @@ async fn websocket(tcp: TcpStream) {
 async fn websocket_path(path: &str, mut socket: WebSocketStream<TcpStream>) -> String {
     match path {
         "/flood" | "/empty" => {
+            // The test stops the frames of the app in this second.
+            tokio::time::sleep(Duration::from_secs(1)).await;
             for number in 0u32.. {
                 let bytes = if path == "/empty" { vec![] } else { block(number, 65536) };
                 if let Err(error) = socket.send(Message::Binary(bytes.into())).await {

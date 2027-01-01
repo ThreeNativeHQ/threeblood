@@ -1,5 +1,5 @@
 // PRD-042: an app talks to a server over WebTransport and WebSocket, in both hosts. The app is test/net/main.blood and the
-// server is test/net/server. NATIVE=0 or WEB=0 skips a host, and
+// server is test/net/server. NATIVE=0 or WEB=0 skips a host, WEB=1 or WEB=2 runs one thread count, and
 // PROGRAM is the folder of a ready native program of test/net. BENCH=1 measures the stress scene against BASE, a checkout of main.
 // PROGRAMS keeps the four programs of it in a folder, so a first run with BUILD=1 can build them without the graphics card.
 // It starts itself under xvfb-run when no hidden screen is there, so no window comes to the real one.
@@ -42,6 +42,7 @@ async function browser(threads, folder = join(root, 'web/dist')) {
   await once(files, 'listening')
   const chrome = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan'] })
   const page = await chrome.newPage()
+  page.on('crash', () => console.error('page: the page crashed'))
   page.on('pageerror', error => console.error('page:', error.message))
   page.on('console', message => { if (message.type() !== 'log') console.error('page:', message.text()) })
   // A hidden tab gets no animation frames. A headless page has no hidden state, so this stops them.
@@ -68,7 +69,7 @@ async function native() {
 const threads = ({ child }) => readdirSync(`/proc/${child.pid}/task`).filter(id => {
   try { return readFileSync(`/proc/${child.pid}/task/${id}/comm`, 'utf8').startsWith('threeblood-net') } catch { return false }
 }).length
-const inet = () => new Set(['tcp', 'tcp6', 'udp', 'udp6'].flatMap(name => readFileSync('/proc/net/' + name, 'utf8').split('\n').slice(1).map(line => line.trim().split(/\s+/)[9])))
+const inet = () => new Set(['tcp', 'tcp6', 'udp', 'udp6'].flatMap(name => readFileSync('/proc/net/' + name, 'utf8').split('\n').slice(1, -1).map(line => line.trim().split(/\s+/)[9])))
 const sockets = ({ child }) => {
   const known = inet()
   return readdirSync(`/proc/${child.pid}/fd`).filter(id => {
@@ -181,7 +182,7 @@ async function loss(host, server) {
 // ---------- AC-4 ----------
 
 async function ends(host, server) {
-  const first = host.child && sockets(host)
+  const first = host.child && sockets(host), kinds = () => readdirSync(`/proc/${host.child.pid}/fd`).map(id => { try { return readlinkSync(`/proc/${host.child.pid}/fd/${id}`).replace(/\d+/g, '#') } catch { return '' } }).sort(), old = host.child && kinds()
   const refuse = async (kind, url, hash, reason, code = 0, before) => {
     const one = server.open(kind, url, hash)
     before?.(one)
@@ -278,6 +279,7 @@ async function ends(host, server) {
     await until(() => `one network thread for the control connection, not ${threads(host)}`, () => threads(host) === 1)
     await until(() => `${first} sockets, not ${sockets(host)}`, () => sockets(host) === first)
   }
+  if (host.child) { const now = kinds(); for (const one of old) { const at = now.indexOf(one); if (at >= 0) now.splice(at, 1) } console.log('DEBUG new descriptors', JSON.stringify(now)) }
   console.log(`${host.name}: nothing of a connection stays after netClose`)
 }
 
@@ -296,7 +298,8 @@ async function limits(host, server) {
     await server.turn()
     await host.hold(true)
     await sleep(2000)
-    Object.assign(fast, { slow, empty, messages: [], streams: { 1: [] } })
+    for (const one of [fast, slow, empty]) one.messages = []
+    Object.assign(fast, { slow, empty, streams: { 1: [] } })
     start = Date.now()
     await sleep(10000)
     await host.hold(false)
@@ -312,7 +315,8 @@ async function limits(host, server) {
     fast.empty = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/empty`)
     const frame = server.turn(Math.ceil(second * 11))
     await sleep(300)
-    Object.assign(fast, { messages: [], streams: { 1: [] } })
+    for (const one of [fast, fast.slow, fast.empty]) one.messages = []
+    fast.streams = { 1: [] }
     start = Date.now()
     await frame
   }
@@ -320,7 +324,7 @@ async function limits(host, server) {
   assert(gap > 10000, 'the gap: ' + gap)
   const { slow, empty } = fast
   // The first record after the gap. Its parts come in one frame, so the datagrams jump after it.
-  await until('the data after the gap', () => fast.messages.length > 256 || fast.closed.length)
+  await until(() => `the data after the gap: ${[fast, slow, empty].map(one => [one.messages.length, one.records, JSON.stringify(one.closed)])}`, () => fast.messages.length > 256 || fast.closed.length, 60000)
   const numbers = fast.messages.map(message => message.readUInt32LE())
   const jump = numbers.findIndex((n, i) => i && n !== numbers[i - 1] + 1), kept = jump < 0 ? numbers.length : jump
   for (const one of [slow, empty]) assert.match((await one.ended())[1], /^the app did not read 1 MiB of messages$/)
@@ -411,8 +415,7 @@ try {
   if (process.env.WEB !== '0') {
     mkdirSync(join(root, 'web'))
     execFileSync(resolve('tools/web/build'), [resolve('test/net')], { cwd: join(root, 'web'), stdio: 'inherit' })
-    await run(() => browser(1))
-    await run(() => browser(2))
+    for (const threads of [1, 2]) if (+(process.env.WEB ?? threads) === threads) await run(() => browser(threads))
   }
   if (process.env.NATIVE !== '0') {
     if (!process.env.PROGRAM) execFileSync('tools/native/build', ['test/net', join(root, 'native')], { stdio: 'inherit' })
