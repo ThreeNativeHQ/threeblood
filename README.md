@@ -21,11 +21,11 @@
 
 *[examples/lanterns](examples/lanterns/): 1,200 drifting lanterns, a mirror sea and bloom, in 134 lines of Blood. The renderer draws the whole scene twice per frame.*
 
-| | |
-| --- | --- |
-| **You know it already** | [100% of the v1 list](ROADMAP-v1.md) of the Three.js r188 API is ported and checked against r188, TSL shaders and WebGPU included |
-| **Fast** | 1,309 FPS in the native stress scene, 3× Godot. 944 FPS in the browser, 27× Three.js. [Benchmarks](#benchmarks) |
-| **One source, six places** | WebAssembly and WebGPU in the browser, and one native program for each [system](#build-a-native-app) |
+## Why ThreeBlood?
+
+- **You know it already.** [100% of the v1 list](ROADMAP-v1.md) of the Three.js r188 API is ported and checked against r188, TSL shaders and WebGPU included.
+- **It is fast.** 1,309 FPS in the native stress scene, 3× Godot. 944 FPS in the browser, 27× Three.js. See the [benchmarks](#benchmarks).
+- **One source, six places.** WebAssembly and WebGPU in the browser, and one native program for each [system](#build-a-native-app).
 
 ## ThreeBlood and BloodVolt
 
@@ -221,3 +221,7 @@ Bug reports, ports of Three.js examples and speed measurements are welcome. [CON
 | [threenative-sculpt-mcp](https://github.com/ThreeNativeHQ/threenative-sculpt-mcp) | MCP server that guides and checks procedural Three.js models built from a reference image |
 | [threenative-reverse-engineer-mcp](https://github.com/ThreeNativeHQ/threenative-reverse-engineer-mcp) | Mechanic cards and repository maps from classic 3D games |
 | [threenative-sandbox](https://github.com/ThreeNativeHQ/threenative-sandbox) | Sample games built on ThreeNative |
+
+## Disclaimer
+
+ThreeBlood is an independent project. It is not affiliated with, endorsed by or sponsored by Three.js or its authors, Unity Technologies, the Godot Foundation, or the makers of the Blood language. All product names and trademarks belong to their owners, and we use them only to describe compatibility and comparisons.
