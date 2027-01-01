@@ -265,7 +265,8 @@ const tone = log => log.split('\n').some(line => {
 })
 async function stream(device, programs) {
   device.install(join(programs, 'stream'))
-  device.start({ STRESS_RECORDS: '1' })
+  // The emulator draws on the CPU.
+  device.start({ STRESS_RECORDS: '1', STRESS_CPU_ADAPTER: '1' })
   await until(device, 'a stream from the package', log => /^record 11 200 1 /m.test(log) && tone(log), 300)
   device.stop()
 }
