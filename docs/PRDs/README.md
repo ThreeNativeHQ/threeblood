@@ -44,6 +44,7 @@
 | [040](done/PRD-040-background-decode.md) | Done · A native app reads and decodes files without stopping its frames | 028 |
 | [041](PRD-041-audio-stream.md) | Long music plays from its file, without decoding it all into memory | 024 |
 | [042](PRD-042-network-connection.md) | An app talks to a server over WebTransport (UDP) or WebSocket | 024, 028 |
+| [048](PRD-048-webgl2-fallback.md) | A browser without WebGPU draws the same app with WebGL2 | — |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

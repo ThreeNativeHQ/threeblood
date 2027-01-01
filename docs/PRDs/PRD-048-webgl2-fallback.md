@@ -1,0 +1,133 @@
+# PRD-048 — A browser without WebGPU draws the same app with WebGL2
+
+**Status:** NOT STARTED
+**Priority:** P2 — about 1 of 10 page views has no WebGPU, and the app shows only an error there (AC-1). No release waits for it.
+**Complexity:** 7 (HIGH)
+**Owner:** ThreeBlood engineering
+**Depends on:** None
+
+## Context
+
+Without WebGPU, `host/web/gpu/main.js` stops with `WebGPU unavailable`. Three.js r188 draws with WebGL2 in that case.
+
+| Browsers that support it, [caniuse](https://caniuse.com/webgpu) data, 2027-01-01 | Share of page views |
+|---|---|
+| WebGPU | 86.7%, and 3.3% in part |
+| WebGL2 | 97.3% |
+
+The gap is Firefox on Linux and Android, Samsung Internet to version 19, UC Browser, and Safari before macOS 26 and iOS 26. A listed browser can also have no usable graphics adapter, so the real gap can be larger.
+
+### What the spike proved (2027-01-01)
+
+The test captured each WGSL module of 20 apps in Chromium: cube, stress, lanterns and 17 official examples. [bnaga](https://github.com/Joseluk/bgpu/tree/main/pkg/bnaga) 0.1.5 (`92af7d6`, MIT, pure Blood) translated them to GLSL ES 3.00.
+
+| Question | Result |
+|---|---|
+| Do the shaders translate as they are? | ❌ 23 of 92 vertex shaders, 58 of 88 fragment shaders. WebGL2 has no storage buffers, and the object rows are in one |
+| Do they translate when textures or uniform blocks replace the read-only storage arrays? | ✅ 92 of 92 vertex shaders, 87 of 88 fragment shaders |
+| Does a real WebGL2 context compile and link them? | ✅ 91 of 91 pairs, Chromium, RTX 2080 |
+| Does bnaga run in the browser? | ✅ Blood 0.0.23 builds it to Wasm without imports. 169 of 169 stages, median 0.45 ms, maximum 18 ms (Node) |
+| How large is it? | ⚠️ 1.44 MB, 532 KB with gzip. The cube app is 3.01 MB, 919 KB with gzip |
+| Do the draws fit? | ✅ The row is a vertex attribute, so an attribute offset replaces `firstInstance`. WebGL2 has no `firstInstance` |
+| Do the limits fit? | ✅ At most 6 textures and 6 uniform blocks for each program. Each array in a texture adds one, and WebGL2 gives at least 16 for each stage |
+| Does compute work? | ❌ 0 of 3 compute shaders. WebGL2 has no compute shaders |
+
+The one fragment shader that fails is `paste` in `src/lights/maps.blood`. GLSL cannot use `textureLoad` on a depth texture.
+
+**Not proved:** pixels, speed, Firefox and Safari. The spike compiled shaders and drew nothing. The installed Firefox did not start with our Playwright version.
+
+### Packages
+
+| Package | Use | Verdict |
+|---|---|---|
+| bnaga | WGSL to GLSL ES 3.00 | ✅ Use it |
+| bgpu | WebGPU API in Blood | ❌ Its README says that WebGL is unsupported. Its OpenGL layer needs native EGL or WGL. Use `pkg/bgpu-hal/gles/` as a reference |
+| three r188 `webgl-fallback/` | 9,524 lines of JavaScript | Reference for state, formats and limits |
+
+## Solution
+
+WGSL stays the only shader source. WebGPU browsers download and run nothing new.
+
+```
+app.wasm → WGSL and the command stream → exec.js        → WebGPU
+                                       → exec-webgl2.js → WebGL2
+                                            └ shaders.wasm (bnaga): WGSL → GLSL
+```
+
+1. **Choose the host.** `main.js` tries WebGPU first. Without an adapter or device, it loads `exec-webgl2.js` and `shaders.wasm`. `forceWebGL: true` and `?webgl=1` do the same. `forceWebGL` already exists in `WebGPURendererParameters` and does nothing today.
+2. **Replace storage in the shader builder.** The host sets a new bit in `device_features`. With that bit, `src/nodes/builder/wgsl.blood` declares each read-only array as a `texture_2d<u32>` and reads it through one function for each element type. The arrays are `objects`, `bones`, `targets`, the material list `g1` and `s0` and up. Pooled geometry (`PULLED`) uses ordinary vertex buffers.
+3. **Keep the command stream.** `exec-webgl2.js` reads the same words as `exec.js`. It keeps a storage buffer as an `RGBA32UI` texture with a copy in memory, because a write can start inside a texel.
+4. **Translate in the host.** `shaders.wasm` exports one function: WGSL and an entry point in, GLSL and the names of its blocks, textures and attributes out. The host needs these names, because GLSL ES 3.00 has no binding numbers.
+5. **Refuse compute clearly.** A compute pipeline reports one error with its name, and the other draws continue.
+
+### Risks
+
+| Risk | Answer |
+|---|---|
+| bnaga turns `y` around in each vertex shader | Draw to a texture, turn the picture at the last copy to the canvas, and swap the front face |
+| The canvas has no sRGB view | The same last copy writes sRGB |
+| `rgba16float` targets need `EXT_color_buffer_float` | Test it at the start and show a clear error without it |
+| Translation and linking stop the first frame | Use `KHR_parallel_shader_compile`. Measure the first frame in AC-5 |
+| A bug in bnaga | Pin the commit. Keep a fix as a small patch file, as in PRD-046 |
+
+## Non-Goals
+
+- Compute shaders through transform feedback, as r188 does for simple cases. This needs its own PRD. It affects compute nodes, `ClusteredLighting`, meshlets and GPU occlusion culling.
+- WebGPU compatibility mode (`featureLevel: 'compatibility'`, OpenGL ES 3.1 on older Android). Step 2 removes its largest obstacle, because its default is 0 storage buffers in a vertex shader. It also refuses `rgba16float` with MSAA, which most of our scenes use.
+- OpenGL in the native host.
+- `WebGLRenderer`, `ShaderMaterial` with GLSL, and WebGL1.
+
+## Acceptance Criteria
+
+- [ ] AC-1 [local]: Without `navigator.gpu`, without an adapter, and with `forceWebGL: true`, the cube draws with WebGL2 and equals the WebGPU picture on 99.9% of pixels within 2 levels. — proof: `node test/webgl2.mjs` — Evidence: pending.
+- [ ] AC-2 [local]: Each official example without compute meets the limit of `test/official/limits.json` against its r188 page. An exception needs a reason in that file. — proof: `WEBGL=1 node test/official.mjs` — Evidence: pending.
+- [ ] AC-3 [local]: The stress scene, skinned and morphed characters included, draws the WebGPU picture within the same limit. — proof: `node test/webgl2.mjs` — Evidence: pending.
+- [ ] AC-4 [local]: With WebGPU, the page requests neither `exec-webgl2.js` nor `shaders.wasm`, and the WGSL of the 20 spike apps does not change. — proof: `node test/webgl2.mjs` — Evidence: pending.
+- [ ] AC-5 [local]: On the stress scene, the median frame time is not above r188 with `forceWebGL: true` on the same browser and card, in 7 alternating rounds. The result also lists the first frame. — proof: `node test/webgl2.mjs --speed` — Evidence: pending.
+- [ ] AC-6 [local]: A compute node shows one error that names WebGL2, and the rest of the scene draws. — proof: `node test/webgl2.mjs` — Evidence: pending.
+- [ ] AC-7 [local]: The cube and the stress scene draw without an error in Firefox with WebGPU off. — proof: `BROWSER=firefox node test/webgl2.mjs` — Evidence: pending.
+
+## Blocked on
+
+- A check on a real Safari before version 26 — unblocked by an older Mac or iPhone.
+
+## Integration Ledger
+
+| Capability | Reachable consumer/trigger | Replaces / disposition | Evidence |
+|---|---|---|---|
+| WebGL2 host | Page load without WebGPU → `host/web/gpu/main.js` `openDevice()` | Replaces the `WebGPU unavailable` error. The error stays when WebGL2 is also missing | AC-1 |
+| `forceWebGL` | `three.WebGPURenderer.new(.{ forceWebGL: true })` → `src/render/renderer.blood` | The parameter does nothing today | AC-1 |
+| Shaders without storage | `device_features` bit → `Graph.layout` in `src/nodes/builder/wgsl.blood` | New branch. The WebGPU text stays the same | AC-3, AC-4 |
+
+## Decisions
+
+- 2027-01-01 (João): "we need to support webgl2 fallback or something". This replaces the sentence "Do not add a WebGL fallback" of [charter](../../CHARTER.md) section 5. Phase 1 changes that sentence.
+- 2027-01-01 (engineering): translate WGSL. A second GLSL builder for each node would double the work for each later shader change.
+- 2027-01-01 (engineering): put bnaga in its own Wasm file. In `app.wasm` it would add about 530 KB for each WebGPU user.
+- 2027-01-01 (engineering): use data textures for all arrays. A uniform block can be as small as 16 KB, which is 204 object rows.
+
+## Execution Phases
+
+#### Phase 1: The cube draws with WebGL2
+
+**Status:** NOT STARTED
+**Files:** `host/web/gpu/main.js`, `host/web/gpu/exec-webgl2.js` (new), `tools/web/shaders/` (new, the bnaga entry), `tools/web/build`, `src/nodes/builder/wgsl.blood`, `src/render/renderer.blood`, `test/webgl2.mjs` (new), `CHARTER.md`
+**Implementation:** Write the failing picture test first. Then add the feature bit, the array textures, the translator and the smallest executor: buffers, uniform blocks, one pass, indexed draws and the last copy. This phase omits textures, shadows, MSAA and post effects. Phase 2 adds them.
+
+- [ ] The cube draws through each of the three triggers — proof: `node test/webgl2.mjs` — covers AC-1, AC-4, AC-6.
+
+#### Phase 2: The official examples draw
+
+**Status:** NOT STARTED
+**Files:** `host/web/gpu/exec-webgl2.js`, `src/nodes/builder/wgsl.blood`, `src/render/draw.blood`, `src/lights/maps.blood`, `test/official.mjs`
+**Implementation:** Add textures, samplers, cube and array targets, MSAA copies, depth bias, stencil, queries, reads and copies. Replace the depth `textureLoad` of `paste`. Work from the example with the fewest features to the stress scene.
+
+- [ ] The official examples without compute and the stress scene meet their limits — proof: `WEBGL=1 node test/official.mjs` — covers AC-2, AC-3.
+
+#### Phase 3: Speed and Firefox
+
+**Status:** NOT STARTED
+**Files:** `host/web/gpu/exec-webgl2.js`, `test/webgl2.mjs`, `README.md`
+**Implementation:** Measure against r188 first. Then remove repeated state calls and upload only changed texture rows. List the supported browsers and the missing compute in the README.
+
+- [ ] The speed and Firefox gates pass — proof: `node test/webgl2.mjs --speed` — covers AC-5, AC-7.
