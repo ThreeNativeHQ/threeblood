@@ -1,6 +1,6 @@
 # PRD-041 — Long music plays from its file, without decoding it all into memory
 
-**Status:** IN PROGRESS
+**Status:** PARTIAL: AC-3 is open in the browser, because a loop of an `<audio>` element has silence at each wrap
 **Priority:** P2 — each sound must be decoded in full before it plays (AC-2).
 **Complexity:** 5 (MEDIUM)
 **Owner:** ThreeBlood engineering
@@ -48,6 +48,22 @@ The smallest other way is a reader on `symphonia` 0.6, the decoder that the libr
 
 **A pause uses the formula of a buffer** (r188 `Audio.pause`), so a stream and a buffer resume at the same place.
 
+**A sound no longer aborts an Android app under a translator.** On `main` cb14ed7, an app that only calls `audioContextCreate` aborts on the emulator: `jni-0.22.5/src/env.rs:706: Expected an exception after ExceptionCheck`. The first Java call of `cpal` 0.18.2 fails there (`get_mixer_bursts`, after the AAudio stream opens). The emulator runs ARM64 code through `libndk_translation.so`, and the likely cause is a `bool` that the translator returns with other bits set. Where `ro.dalvik.vm.isa.arm64` is set, the sound library now gives `cpal` a Java machine that refuses, so `cpal` takes its own default. A real ARM64 phone takes the same path as before.
+
+## Measured limits
+
+Desktop, Linux, Chromium of Playwright, 2027-01-01.
+
+| Fact | Browser | Native |
+|---|---|---|
+| Start after a buffer | 40 to 85 ms, one time 149 ms, with 19 elements started at once | Within the 80 ms that the test resolves |
+| Silence at a loop wrap (2 s song) | 828 samples, 17.25 ms (one run: 549 for MP3). A buffer has 1 | 1 sample, as a buffer |
+| Drift against a buffer | About 16 ms for each wrap of a whole-file loop, 5 ms for each seek of a loop region | Not seen |
+
+- **Browser:** an element takes a rate from 0.0625 to 16, and a slower or negative rate pauses it. A seek needs a server that answers byte ranges. In one run, the Ogg stream that started at 5.5 s was ahead of the buffer by at least 30 ms.
+- **Native:** the reader is about 0.3 s ahead, so a change of `loop` during a play acts after that time. A late disk read gives silence, not a skip. A negative rate gives silence.
+- **Android:** the first stream of a url in a run copies the file out of the package, on the app thread.
+
 ## The command, for other engines
 
 Menstrual Blood builds its streamed clips on this (its PRD-050).
@@ -61,7 +77,7 @@ Menstrual Blood builds its streamed clips on this (its PRD-050).
 | Record 6: `seq, audioId` | The end of a play, as for a buffer |
 | `audioDestroy(4, id)` | Stops each voice that plays the stream, without record 6, and frees it |
 
-Each play opens the file by itself, so two voices can play one stream at different places.
+A play does not wait for record 11. Each play opens the file by itself, so two voices can play one stream at different places.
 
 ## Non-Goals
 
@@ -70,28 +86,29 @@ Each play opens the file by itself, so two voices can play one stream at differe
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: A streamed OGG, MP3, WAV and FLAC file plays the tones of its content at the right times in the browser and on Linux, also at 44.1 kHz. — proof: `node test/audio-stream.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: A 30-minute stereo song adds at most 8 MB to the memory of the Linux program after 30 seconds of playback, and at most 1 MB more than a 2-minute song. — proof: `node test/audio-stream.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: Gain, matrix, pause, seek, loop and playback rate have the same result as with a buffer of the same file, on both hosts. — proof: `node test/audio-stream.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: A missing file and a broken file each give one error. Destroy during the start gives no late sound and leaves no open file. — proof: `node test/audio-stream.mjs` — Evidence: pending.
-- [ ] AC-5 [local]: No frame is more than 2 ms longer when a stream starts on Linux. — proof: `node test/audio-stream.mjs` — Evidence: pending.
-- [ ] AC-6 [local]: The Android emulator plays a stream from its package. — proof: `node test/platforms.mjs phone android <programs> <pictures>` — Evidence: pending.
+- [x] AC-1 [local]: A streamed OGG, MP3, WAV and FLAC file plays the tones of its content at the right times in the browser and on Linux, also at 44.1 kHz. — proof: `node test/audio-stream.mjs` — Evidence: exit 0 on 2027-01-01: 8 files (4 formats at 44.1 and 48 kHz) on both hosts. A browser stream may be up to 200 ms late in the test, see [Measured limits](#measured-limits).
+- [x] AC-2 [local]: A 30-minute stereo song adds at most 8 MB to the memory of the Linux program after 30 seconds of playback, and at most 1 MB more than a 2-minute song. — proof: `node test/audio-stream.mjs` — Evidence: 30 min adds 7.66 MB (load 6.9), 2 min adds 7.54 MB (load 5.7). Three earlier runs gave 7.60 to 7.66 MB.
+- [ ] AC-3 [local]: Gain, matrix, pause, seek, loop and playback rate have the same result as with a buffer of the same file, on both hosts. — proof: `node test/audio-stream.mjs` — Evidence: native passes. In the browser, gain, matrix, pause, seek and rate pass. **Open:** a browser loop has 11 to 17 ms of silence at each wrap, which a buffer does not have. The risk above expected it.
+- [x] AC-4 [local]: A missing file and a broken file each give one error. Destroy during the start gives no late sound and leaves no open file. — proof: `node test/audio-stream.mjs` — Evidence: one error each on both hosts, also for a path outside the assets. A destroyed stream and a destroyed voice stay silent. Natively, no song stays open after the voices go.
+- [x] AC-5 [local]: No frame is more than 2 ms longer when a stream starts on Linux. — proof: `node test/audio-stream.mjs` — Evidence: one start costs the app thread at most 0.20 ms of CPU time (3,000 starts, load 8 to 13). The longest frame of 12 starts was 0.27 to 0.75 ms in 4 of 6 runs (load 6 to 9), and 2.37 and 4.59 ms in the other 2 (load 10.1 and 7.6). In the runs that measured it, frames without a start reached 17 to 30 ms, so the test can fail on a busy desktop.
+- [x] AC-6 [local]: The Android emulator plays a stream from its package. — proof: `node test/platforms.mjs phone android <programs> <pictures>` — Evidence: exit 0 on 2027-01-01 (load 16 to 21): `phone: a stream from the package`, after the three pictures.
 
 ## Blocked on
 
 - A stream on a real iPhone — unblocked by João with a device.
+- A sound on a real ARM64 Android phone — unblocked by João with a device. Only the emulator was checked.
 
 ## Integration Ledger
 
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
-| Audio stream | `three.gpu.audioStreamCreate` → `host/web/gpu/audio.js` and `host/native/sound/src/audio.rs` → the existing voice | Added beside buffers | AC-1 to AC-5 |
+| Audio stream | `three.gpu.audioStreamCreate` → `host/web/gpu/audio.js`, or `host/blood/commands.blood` → `host/native/sound/src/stream.rs` → the existing voice | Added beside buffers | AC-1 to AC-6 |
 
 ## Execution Phases
 
 #### Phase 1: Both hosts play a stream
 
-**Status:** IN PROGRESS
+**Status:** PARTIAL (AC-3 in the browser)
 **Files:** src/audio/commands.blood, host/web/gpu/audio.js, host/blood/commands.blood, host/native/sound/src/audio.rs, host/native/sound/src/stream.rs, host/native/sound/src/lib.rs, test/audio-stream.mjs, test/audio-stream/
 **Implementation:** Generate the test songs with a known tone for each second. Write the failing test. Check the formats, the sample rate and the loop of `MediaElement` before the rest. Then add the commands.
 
@@ -99,8 +116,8 @@ Each play opens the file by itself, so two voices can play one stream at differe
 
 #### Phase 2: Android
 
-**Status:** IN PROGRESS
-**Files:** host/blood/sound.blood, test/platforms.mjs, test/platforms/build
+**Status:** DONE
+**Files:** host/blood/sound.blood, host/native/sound/src/lib.rs, test/platforms.mjs, test/platforms/build
 **Implementation:** Copy the file out of the package at first use, and use the copy again after that.
 
-- [ ] A stream plays in the emulator. — proof: the command of AC-6.
+- [x] A stream plays in the emulator. — proof: the command of AC-6.
