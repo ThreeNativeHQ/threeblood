@@ -1,10 +1,32 @@
 #!/bin/sh
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
+[ $# -ge 1 ] || { echo "usage: tools/web/build <app dir>" >&2; exit 2; }
 blood=${BLOOD:-"$root/.tools/blood"}
-"$blood" --version | grep -F 'blood 0.0.23 (#304e45c1' >/dev/null
-clang --version | grep -F 'clang version 23.1.7' >/dev/null
-wasm-ld --version | grep -F 'LLD 23.1.7' >/dev/null
+version() {
+    if ! output=$("$1" --version); then
+        echo "tools/web/build: cannot run $1 --version. See the README quick start." >&2
+        exit 1
+    fi
+    printf '%s\n' "$output" | sed -n '1p'
+}
+# The two official archives of the same Blood release have different build ids.
+# Keep the measured Linux toolchain pinned separately from the Apple silicon build.
+compiler=$(version "$blood")
+case $compiler in
+    'blood 0.0.23 (#304e45c1,'*) llvm=23.1.7 ;;
+    'blood 0.0.23 (#d1b78d0b,'*) llvm=23.1.8 ;;
+    *) echo "tools/web/build: need Blood 0.0.23 (Linux x86-64 or macOS arm64). Found $compiler at $blood." >&2; exit 1 ;;
+esac
+require_version() {
+    found=$(version "$1")
+    case " $found " in
+        *" $2 $llvm "*) ;;
+        *) echo "tools/web/build: need $2 $llvm. Found $found from $1." >&2; exit 1 ;;
+    esac
+}
+require_version "${BLOOD_CC:-clang}" 'clang version'
+require_version wasm-ld LLD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p dist
