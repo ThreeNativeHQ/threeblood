@@ -1,6 +1,6 @@
 // Shadow LODs: simplified index lists of a geometry for the depth passes of shadow maps. A draw picks the coarsest
 // list whose deviation, at the world scale of its objects, stays under half a texel of the shadow map. The simplifier
-// is the quadric edge collapse of ../pipelines/meshlets.blood, the one of the meshlet levels of r188.
+// is ../pipelines/simplify.blood, the one of the meshlet levels of r188.
 namespace three
 
 @derive(std.Default) priv struct ShadowLod { buffer: gpu.Buffer = gpu.Buffer {}, count: u32 = 0, error: f64 = 0.0 }
@@ -49,11 +49,11 @@ fn GpuCache.shadowLods(mut c: GpuCache, at: u64) {
     }
     let extent = std.f64.max(high0-low0, std.f64.max(high1-low1, high2-low2))
     let scale: f64 = if extent > 1e-20 { extent } else { 1.0 }
-    let npos: Vec<f64> = Vec.filled(n*3, 0.0)
+    let npos: Vec<f32> = Vec.filled(n*3, 0f32)
     for i: u64 in 0..n {
-        npos[i*3] = (xyz[i*3]-low0)/scale
-        npos[i*3+1] = (xyz[i*3+1]-low1)/scale
-        npos[i*3+2] = (xyz[i*3+2]-low2)/scale
+        npos[i*3] = ((xyz[i*3]-low0)/scale).to_f32()
+        npos[i*3+1] = ((xyz[i*3+1]-low1)/scale).to_f32()
+        npos[i*3+2] = ((xyz[i*3+2]-low2)/scale).to_f32()
     }
     let current: Vec<u32> = []
     for v in indices { current.push(v) }
@@ -61,7 +61,7 @@ fn GpuCache.shadowLods(mut c: GpuCache, at: u64) {
     for l: u64 in 0..4 {
         let target = std.num.max(3, (std.f64.floor(indices.len().to_f64()*SHADOW_LOD_RATIO[l]/3.0)*3.0).to_u64())
         if target >= current.len() { break }
-        let res = simplifyQem(npos, current, target, SHADOW_LOD_REG[l], SHADOW_LOD_CAP[l], [])
+        let res = simplifyMesh(npos, current, target, SHADOW_LOD_REG[l], SHADOW_LOD_CAP[l], [])
         let next = res.0
         if next.len() < 3 || next.len() >= current.len() { break }
         let level = error + res.1*scale

@@ -1,0 +1,346 @@
+// Port of meshopt_simplify of meshoptimizer 1.3 (src/simplifier.cpp), which r188 uses for its mesh levels. MIT License,
+// Copyright (c) 2016-2026 Arseny Kapoulkine, see LICENSE-meshoptimizer. Positions only, without the Permissive, Prune
+// and Solve options. The index lists are those of the library: test/simplify.mjs.
+namespace three
+
+priv const SM_NONE: u32 = 0xffffffff
+// What a vertex is: inside a surface, on an open border, on a seam (two vertices at one place), or fixed.
+priv const SM_MANIFOLD: u8 = 0
+priv const SM_BORDER: u8 = 1
+priv const SM_SEAM: u8 = 2
+priv const SM_LOCKED: u8 = 3
+// [from*4+to]: a vertex of the first kind can move onto one of the second, and the edge is there in both directions.
+priv const SM_CAN: [u8; 16] = [1, 1, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0]
+priv const SM_TWICE: [u8; 16] = [1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0]
+
+// The corners around each vertex: start[v]..start[v+1] are pairs (next vertex, previous vertex) in edges.
+priv struct SimplifyRing { start: Vec<u32>, edges: Vec<u32> }
+priv fn ringFill(mut r: SimplifyRing, tris: Vec<u32>, count: u64, to: Vec<u32>) {
+    let n = to.len()
+    for i: u64 in 0..n + 1 { r.start[i] = 0 }
+    for i: u64 in 0..count { let v = to[tris[i].to_u64()].to_u64(); r.start[v + 1] += 1 }
+    let offset = 0u32
+    for i: u64 in 0..n { let c = r.start[i + 1]; r.start[i + 1] = offset; offset += c }
+    let t = 0u64
+    while t < count {
+        let a = to[tris[t].to_u64()]; let b = to[tris[t + 1].to_u64()]; let c = to[tris[t + 2].to_u64()]
+        ringPut(mut r, a, b, c)
+        ringPut(mut r, b, c, a)
+        ringPut(mut r, c, a, b)
+        t += 3
+    }
+}
+@inline(always) priv fn ringPut(mut r: SimplifyRing, v: u32, next: u32, prev: u32) {
+    let at = r.start[v.to_u64() + 1]
+    r.edges[at.to_u64() * 2] = next
+    r.edges[at.to_u64() * 2 + 1] = prev
+    r.start[v.to_u64() + 1] = at + 1
+}
+priv fn ringHas(r: SimplifyRing, a: u32, b: u32) -> bool {
+    for i in r.start[a.to_u64()]..r.start[a.to_u64() + 1] { if r.edges[i.to_u64() * 2] == b { return true } }
+    false
+}
+
+priv fn simplifyBuckets(count: u64) -> u64 { let n = 1u64; while n < count + count / 4 { n *= 2 }; n }
+@overflow(wrap) @inline(always) priv fn simplifyHash(p: Vec<f32>, v: u64) -> u64 {
+    // + 0.0 makes -0.0 and 0.0 equal.
+    let x = (p[v * 3] + 0f32).to_bits(); let y = (p[v * 3 + 1] + 0f32).to_bits(); let z = (p[v * 3 + 2] + 0f32).to_bits()
+    (((x ^ (x >> 17)) * 73856093u32) ^ ((y ^ (y >> 17)) * 19349663u32) ^ ((z ^ (z >> 17)) * 83492791u32)).to_u64()
+}
+@overflow(wrap) @inline(always) priv fn simplifyIdHash(v: u32) -> u64 { (v * 0x5bd1e995u32).to_u64() }
+
+// A quadric is 11 numbers: a00 a11 a22 a10 a20 a21 b0 b1 b2 c w.
+@derive(Copy) priv struct SimplifyPlane { a: f32, b: f32, c: f32, d: f32, w: f32 }
+@inline(always) priv fn quadricAddPlane(mut q: Vec<f32>, v: u32, p: SimplifyPlane, weight: f32) {
+    let o = v.to_u64() * 11
+    let aw = p.a * p.w; let bw = p.b * p.w; let cw = p.c * p.w; let dw = p.d * p.w
+    q[o] += p.a * aw; q[o + 1] += p.b * bw; q[o + 2] += p.c * cw
+    q[o + 3] += p.a * bw; q[o + 4] += p.a * cw; q[o + 5] += p.b * cw
+    q[o + 6] += p.a * dw; q[o + 7] += p.b * dw; q[o + 8] += p.c * dw; q[o + 9] += p.d * dw
+    q[o + 10] += weight
+}
+// The square error of vertex `to` against the quadric of `v`.
+@inline(always) priv fn quadricErrorAt(q: Vec<f32>, v: u32, p: Vec<f32>, to: u32) -> f32 {
+    let o = v.to_u64() * 11; let t = to.to_u64() * 3
+    let x = p[t]; let y = p[t + 1]; let z = p[t + 2]
+    let rx = (q[o + 6] + q[o + 3] * y) * 2f32 + q[o] * x
+    let ry = (q[o + 7] + q[o + 5] * z) * 2f32 + q[o + 1] * y
+    let rz = (q[o + 8] + q[o + 4] * x) * 2f32 + q[o + 2] * z
+    let w = q[o + 10]
+    std.f32.abs(q[o + 9] + rx * x + ry * y + rz * z) * (if w == 0f32 { 0f32 } else { 1f32 / w })
+}
+priv fn facePlane(p: Vec<f32>, i0: u32, i1: u32, i2: u32, weight: f32) -> SimplifyPlane {
+    let a = i0.to_u64() * 3; let b = i1.to_u64() * 3; let c = i2.to_u64() * 3
+    let x = p[a]; let y = p[a + 1]; let z = p[a + 2]
+    let ux = p[b] - x; let uy = p[b + 1] - y; let uz = p[b + 2] - z
+    let vx = p[c] - x; let vy = p[c + 1] - y; let vz = p[c + 2] - z
+    let nx = uy * vz - uz * vy; let ny = uz * vx - ux * vz; let nz = ux * vy - uy * vx
+    let area = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+    if area > 0f32 { nx /= area; ny /= area; nz /= area }
+    SimplifyPlane { a: nx, b: ny, c: nz, d: -(nx * x + ny * y + nz * z), w: std.f32.sqrt(area) * weight }
+}
+// The plane through the edge i0 i1, perpendicular to its triangle.
+priv fn edgePlane(p: Vec<f32>, i0: u32, i1: u32, i2: u32, weight: f32) -> SimplifyPlane {
+    let a = i0.to_u64() * 3; let b = i1.to_u64() * 3; let c = i2.to_u64() * 3
+    let x = p[a]; let y = p[a + 1]; let z = p[a + 2]
+    let ux = p[b] - x; let uy = p[b + 1] - y; let uz = p[b + 2] - z
+    let square = ux * ux + uy * uy + uz * uz
+    let length = std.f32.sqrt(square)
+    let vx = p[c] - x; let vy = p[c + 1] - y; let vz = p[c + 2] - z
+    let along = vx * ux + vy * uy + vz * uz
+    let nx = vx * square - ux * along; let ny = vy * square - uy * along; let nz = vz * square - uz * along
+    let size = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+    if size > 0f32 { nx /= size; ny /= size; nz /= size }
+    SimplifyPlane { a: nx, b: ny, c: nz, d: -(nx * x + ny * y + nz * z), w: length * weight }
+}
+// True when a triangle around i0 turns over as i0 moves to i1.
+priv fn simplifyFlips(r: SimplifyRing, p: Vec<f32>, moved: Vec<u32>, remap: Vec<u32>, i0: u32, i1: u32) -> bool {
+    let c = i0.to_u64() * 3; let d = i1.to_u64() * 3
+    let cx = p[c]; let cy = p[c + 1]; let cz = p[c + 2]
+    let dx = p[d]; let dy = p[d + 1]; let dz = p[d + 2]
+    for i in r.start[i0.to_u64()]..r.start[i0.to_u64() + 1] {
+        let a = moved[r.edges[i.to_u64() * 2].to_u64()]
+        let b = moved[r.edges[i.to_u64() * 2 + 1].to_u64()]
+        if a == i1 || b == i1 || remap[a.to_u64()] == remap[b.to_u64()] { continue }
+        let o = a.to_u64() * 3; let k = b.to_u64() * 3
+        let x = p[o]; let y = p[o + 1]; let z = p[o + 2]
+        let bx = p[k] - x; let by = p[k + 1] - y; let bz = p[k + 2] - z
+        let ex = cx - x; let ey = cy - y; let ez = cz - z
+        let fx = dx - x; let fy = dy - y; let fz = dz - z
+        let mx = by * ez - bz * ey; let my = bz * ex - bx * ez; let mz = bx * ey - by * ex
+        let nx = by * fz - bz * fy; let ny = bz * fx - bx * fz; let nz = bx * fy - by * fx
+        let dot = mx * nx + my * ny + mz * nz
+        let m = mx * mx + my * my + mz * mz
+        let n = nx * nx + ny * ny + nz * nz
+        if dot <= 0.25f32 * std.f32.sqrt(m * n) { return true }
+    }
+    false
+}
+priv fn moveLoops(mut loop_: Vec<u32>, moved: Vec<u32>) {
+    for i: u64 in 0..loop_.len() {
+        let l = loop_[i]
+        if l == SM_NONE { continue }
+        let r = moved[l.to_u64()]
+        if r.to_u64() != i { loop_[i] = r; continue }
+        // The edge collapsed against the direction of the loop.
+        let next = loop_[l.to_u64()]
+        loop_[i] = if next == SM_NONE { SM_NONE } else { moved[next.to_u64()] }
+    }
+}
+@inline(always) priv fn simplifyKey(error: f32) -> u64 { std.num.min((error.to_bits() & 0x7fffffffu32) >> 19, 2559u32).to_u64() }
+
+// Simplifies a triangle list until it has at most `target` indices or the next step has an error above `cap`. `points`
+// has the positions in units of the mesh extent (0 to 1). `reg` is the weight that keeps vertices near their place,
+// and a vertex with a mark in `locked` (or an empty list) stays. Returns the indices and their error in those units.
+priv fn simplifyMesh(points: Vec<f32>, trisIn: Vec<u32>, target: u64, reg: f64, cap: f64, locked: Vec<u8>) -> (Vec<u32>, f64) {
+    let count = trisIn.len()
+    // Only the vertices of this list, in the order of their first use: a part of a big mesh costs what the part costs.
+    let tris: Vec<u32> = Vec.with_capacity(count)
+    let used: Vec<u32> = []
+    let slots = simplifyBuckets(std.num.min(count, points.len() / 3))
+    let table = Vec.filled<u32>(slots, SM_NONE)
+    for v in trisIn {
+        let at = simplifyIdHash(v) & (slots - 1)
+        let step = 1u64
+        while table[at] != SM_NONE && used[table[at].to_u64()] != v { at = (at + step) & (slots - 1); step += 1 }
+        if table[at] == SM_NONE { table[at] = used.len().to_u32(); used.push(v) }
+        tris.push(table[at])
+    }
+    let n = used.len()
+    let p: Vec<f32> = Vec.with_capacity(n * 3)
+    for v in used { for k: u64 in 0..3 { p.push(points[v.to_u64() * 3 + k]) } }
+
+    // remap: the first vertex at the same place. wedge: the next vertex at the same place, in a circle.
+    let remap: Vec<u32> = Vec.with_capacity(n)
+    let wedge: Vec<u32> = Vec.with_capacity(n)
+    for i: u64 in 0..slots { table[i] = SM_NONE }
+    for v: u64 in 0..n {
+        let at = simplifyHash(p, v) & (slots - 1)
+        let step = 1u64
+        while table[at] != SM_NONE {
+            let o = table[at].to_u64()
+            if p[o * 3] == p[v * 3] && p[o * 3 + 1] == p[v * 3 + 1] && p[o * 3 + 2] == p[v * 3 + 2] { break }
+            at = (at + step) & (slots - 1)
+            step += 1
+        }
+        if table[at] == SM_NONE { table[at] = v.to_u32() }
+        remap.push(table[at])
+        wedge.push(v.to_u32())
+    }
+    for v: u64 in 0..n {
+        let r = remap[v].to_u64()
+        if r != v { wedge[v] = wedge[r]; wedge[r] = v.to_u32() }
+    }
+
+    // The open edge that leaves each vertex and the one that arrives: none, its other end, or the vertex itself for more than one.
+    let same: Vec<u32> = Vec.with_capacity(n)
+    for v: u64 in 0..n { same.push(v.to_u32()) }
+    let ring = SimplifyRing { start: Vec.filled<u32>(n + 1, 0u32), edges: Vec.filled<u32>(count * 2, 0u32) }
+    ringFill(mut ring, tris, count, same)
+    let out_ = Vec.filled<u32>(n, SM_NONE)
+    let in_ = Vec.filled<u32>(n, SM_NONE)
+    for i: u64 in 0..n {
+        let v = i.to_u32()
+        for j in ring.start[i]..ring.start[i + 1] {
+            let t = ring.edges[j.to_u64() * 2]
+            if t == v { in_[i] = v; out_[i] = v } else if !ringHas(ring, t, v) {
+                in_[t.to_u64()] = if in_[t.to_u64()] == SM_NONE { v } else { t }
+                out_[i] = if out_[i] == SM_NONE { t } else { v }
+            }
+        }
+    }
+    let kind = Vec.filled<u8>(n, SM_LOCKED)
+    for i: u64 in 0..n {
+        let v = i.to_u32()
+        if remap[i] != v { kind[i] = kind[remap[i].to_u64()]; continue }
+        let a = in_[i]; let b = out_[i]
+        let w = wedge[i]
+        if w == v {
+            if a == SM_NONE && b == SM_NONE { kind[i] = SM_MANIFOLD }
+            else if a != SM_NONE && b != SM_NONE && a != v && remap[a.to_u64()] == remap[b.to_u64()] { kind[i] = SM_SEAM }
+            else if a != v && b != v { kind[i] = SM_BORDER }
+        } else if wedge[w.to_u64()] == v {
+            let c = in_[w.to_u64()]; let d = out_[w.to_u64()]
+            if a != SM_NONE && a != v && b != SM_NONE && b != v && c != SM_NONE && c != w && d != SM_NONE && d != w
+                && remap[a.to_u64()] == remap[d.to_u64()] && remap[b.to_u64()] == remap[c.to_u64()] && remap[a.to_u64()] != remap[b.to_u64()] { kind[i] = SM_SEAM }
+        }
+    }
+    if locked.len() != 0 {
+        for i: u64 in 0..n { if locked[used[i].to_u64()] != 0 { kind[remap[i].to_u64()] = SM_LOCKED } }
+        for i: u64 in 0..n { if kind[remap[i].to_u64()] == SM_LOCKED { kind[i] = SM_LOCKED } }
+    }
+
+    let q = Vec.filled<f32>(n * 11, 0f32)
+    let t = 0u64
+    while t < count {
+        let plane = facePlane(p, tris[t], tris[t + 1], tris[t + 2], 1f32)
+        for k: u64 in 0..3 { quadricAddPlane(mut q, remap[tris[t + k].to_u64()], plane, plane.w) }
+        t += 3
+    }
+    let factor: f32 = if reg > 0.0 { reg.to_f32() } else { 1e-7f32 }
+    for v: u64 in 0..n {
+        if remap[v].to_u64() != v { continue }
+        let o = v * 11
+        let x = p[v * 3]; let y = p[v * 3 + 1]; let z = p[v * 3 + 2]
+        let w = q[o + 10] * factor
+        q[o] += w; q[o + 1] += w; q[o + 2] += w
+        q[o + 6] += -x * w; q[o + 7] += -y * w; q[o + 8] += -z * w
+        q[o + 9] += (x * x + y * y + z * z) * w
+        q[o + 10] += w
+    }
+    t = 0
+    while t < count {
+        for e: u64 in 0..3 {
+            let i0 = tris[t + e]; let i1 = tris[t + (e + 1) % 3]
+            let k0 = kind[i0.to_u64()]; let k1 = kind[i1.to_u64()]
+            if k0 == SM_MANIFOLD || k1 == SM_MANIFOLD || k0 == SM_LOCKED && k1 == SM_LOCKED { continue }
+            if k0 != SM_LOCKED && out_[i0.to_u64()] != i1 || k1 != SM_LOCKED && in_[i1.to_u64()] != i0 { continue }
+            let i2 = tris[t + (e + 2) % 3]
+            let weight = if k0 == SM_SEAM || k1 == SM_SEAM { 0.5f32 } else { 10f32 }
+            // One sum of both planes, as in the library: another order of additions gives another rounding.
+            let sum = Vec.filled<f32>(11, 0f32)
+            let side = edgePlane(p, i0, i1, i2, weight)
+            quadricAddPlane(mut sum, 0, side, side.w)
+            quadricAddPlane(mut sum, 0, facePlane(p, i0, i1, i2, weight), 0f32)
+            for end in [i0, i1] {
+                let o = remap[end.to_u64()].to_u64() * 11
+                for k: u64 in 0..11 { q[o + k] += sum[k] }
+            }
+        }
+        t += 3
+    }
+
+    let from: Vec<u32> = []
+    let to: Vec<u32> = []
+    let cost: Vec<f32> = []
+    let order: Vec<u32> = []
+    let moved: Vec<u32> = same
+    let busy = Vec.filled<u8>(n, 0u8)
+    let left = count
+    let worst = 0f32
+    let limit = cap.to_f32() * cap.to_f32()
+    while left > target {
+        ringFill(mut ring, tris, left, remap)
+        // Each edge that can collapse, in the direction with the smaller error.
+        from.clear(); to.clear(); cost.clear()
+        t = 0
+        while t < left {
+            for e: u64 in 0..3 {
+                let i0 = tris[t + e]; let i1 = tris[t + (if e == 2 { 0u64 } else { e + 1 })]
+                let r0 = remap[i0.to_u64()]; let r1 = remap[i1.to_u64()]
+                if r0 == r1 { continue }
+                let k0 = kind[i0.to_u64()]; let k1 = kind[i1.to_u64()]
+                let there = SM_CAN[k0.to_u64() * 4 + k1.to_u64()] != 0
+                let back = SM_CAN[k1.to_u64() * 4 + k0.to_u64()] != 0
+                if !there && !back { continue }
+                if r1 > r0 && SM_TWICE[k0.to_u64() * 4 + k1.to_u64()] != 0 { continue }
+                if (k0 == SM_BORDER || k0 == SM_SEAM) && k1 != SM_MANIFOLD && out_[i0.to_u64()] != i1 { continue }
+                if (k1 == SM_BORDER || k1 == SM_SEAM) && k0 != SM_MANIFOLD && in_[i1.to_u64()] != i0 { continue }
+                let ahead = if there { quadricErrorAt(q, r0, p, i1) } else { std.f32.MAX }
+                let behind = if back { quadricErrorAt(q, r1, p, i0) } else { std.f32.MAX }
+                if behind < ahead || !there { from.push(i1); to.push(i0); cost.push(behind) } else { from.push(i0); to.push(i1); cost.push(ahead) }
+            }
+            t += 3
+        }
+        let edges = cost.len()
+        if edges == 0 { break }
+        // A counting sort by the top 12 bits of the error.
+        let bins = Vec.filled<u32>(2560, 0u32)
+        for c in cost { bins[simplifyKey(c)] += 1 }
+        let sum = 0u32
+        for i: u64 in 0..2560 { let c = bins[i]; bins[i] = sum; sum += c }
+        order.resize(edges, 0u32)
+        for i: u64 in 0..edges { let key = simplifyKey(cost[i]); order[bins[key].to_u64()] = i.to_u32(); bins[key] += 1 }
+
+        for v: u64 in 0..n { moved[v] = v.to_u32(); busy[v] = 0 }
+        let goal = (left - target) / 3
+        let edgeGoal = goal / 2
+        let gone = 0u64
+        let done = 0u64
+        for i: u64 in 0..edges {
+            let c = order[i].to_u64()
+            let error = cost[c]
+            if error > limit || gone >= goal { break }
+            // A vertex moves once in a pass, so the pass stops near the error that its goal needs.
+            let most = if edgeGoal < edges { 1.5f32 * cost[order[edgeGoal].to_u64()] } else { std.f32.MAX }
+            if error > most && error > worst && gone > goal / 6 { break }
+            let i0 = from[c]; let i1 = to[c]
+            let r0 = remap[i0.to_u64()]; let r1 = remap[i1.to_u64()]
+            if busy[r0.to_u64()] != 0 || busy[r1.to_u64()] != 0 { continue }
+            if simplifyFlips(ring, p, moved, remap, r0, r1) { edgeGoal += 1; continue }
+            let k = kind[i0.to_u64()]
+            moved[i0.to_u64()] = i1
+            if k == SM_SEAM {
+                // The other side of the seam moves with it.
+                let s0 = wedge[i0.to_u64()]
+                let s1 = if out_[i0.to_u64()] == i1 { in_[s0.to_u64()] } else { out_[s0.to_u64()] }
+                moved[s0.to_u64()] = if s1 == SM_NONE { wedge[i1.to_u64()] } else { s1 }
+            }
+            busy[r0.to_u64()] = 1
+            busy[r1.to_u64()] = 1
+            gone += if k == SM_BORDER { 1u64 } else { 2u64 }
+            done += 1
+            if worst < error { worst = error }
+        }
+        if done == 0 { break }
+        for v: u64 in 0..n {
+            if moved[v].to_u64() == v || remap[v].to_u64() != v { continue }
+            let o = remap[moved[v].to_u64()].to_u64() * 11
+            for k: u64 in 0..11 { q[o + k] += q[v * 11 + k] }
+        }
+        moveLoops(mut out_, moved)
+        moveLoops(mut in_, moved)
+        let write = 0u64
+        t = 0
+        while t < left {
+            let a = moved[tris[t].to_u64()]; let b = moved[tris[t + 1].to_u64()]; let c = moved[tris[t + 2].to_u64()]
+            let ra = remap[a.to_u64()]; let rb = remap[b.to_u64()]; let rc = remap[c.to_u64()]
+            if ra != rb && ra != rc && rb != rc { tris[write] = a; tris[write + 1] = b; tris[write + 2] = c; write += 3 }
+            t += 3
+        }
+        left = write
+    }
+    tris.truncate(left)
+    for i: u64 in 0..left { tris[i] = used[tris[i].to_u64()] }
+    (tris, std.f32.sqrt(worst).to_f64())
+}
