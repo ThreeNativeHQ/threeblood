@@ -115,15 +115,19 @@ fn WebGPURenderer.frameBuffer(mut r: WebGPURenderer) -> RenderTarget {
 // Copies the half float target to the output.
 fn WebGPURenderer.renderOutput(mut r: WebGPURenderer, from: RenderTarget) {
     let state = OutputState { toneMapping: r.toneMapping, srgb: r.outputColorSpace == SRGBColorSpace, dithering: r.dithering }
-    if r.stagingQuad is .None || r.stagingFor != state {
-        if r.stagingQuad is .Some(old) { old.material().dispose(); old.dispose() }
+    let found: Option<Object3D> = .None
+    for i: u64 in 0..r.stagingQuads.len() {
+        if r.stagingQuads[i].0 == state && r.stagingQuads[i].1 == r.outputColorSpace { found = .Some(r.stagingQuads[i].2) }
+    }
+    if found is .None {
         let material = NodeMaterial.new()
         material.setName("outputColorTransform")
         material.setFragmentNode(.Some(tsl.renderOutput(tsl.texture(from.texture(), tsl.screenUV()), .Some(r.toneMapping), .Some(r.outputColorSpace.clone()), .Some(r.dithering))))
-        r.stagingQuad = .Some(QuadMesh.new(.Some(material)))
-        r.stagingFor = state
+        let quad = QuadMesh.new(.Some(material))
+        r.stagingQuads.push((state, r.outputColorSpace.clone(), quad))
+        found = .Some(quad)
     }
-    if r.stagingQuad is .Some(quad) {
+    if found is .Some(quad) {
         let clears = r.autoClear
         let space = r.outputColorSpace.clone()
         let mrt = r.mrt
@@ -143,7 +147,11 @@ fn WebGPURenderer.renderOutput(mut r: WebGPURenderer, from: RenderTarget) {
 }
 fn WebGPURenderer.dropOutput(mut r: WebGPURenderer) {
     if r.staging is .Some(t) { t.dispose() }
-    if r.stagingQuad is .Some(quad) { quad.material().dispose(); quad.dispose() }
+    for i: u64 in 0..r.stagingQuads.len() {
+        let quad = r.stagingQuads[i].2
+        quad.material().dispose()
+        quad.dispose()
+    }
     r.staging = .None
-    r.stagingQuad = .None
+    r.stagingQuads.clear()
 }
