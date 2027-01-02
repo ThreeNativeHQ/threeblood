@@ -49,3 +49,7 @@ Separate release builds with symbols, perf record cycles:u every 100,000 cycles,
 ## Native WebGPU library (PRD-046)
 
 On `64106f5` with an RTX 2080, bgpu matched all 12 stress pictures. Across seven alternating rounds, CPU p50 rose 1.9% and process CPU per frame rose 0.4% against the pooled baseline. Both changes were within noise. Keep wgpu-native and [measure the full scene](docs/PRDs/done/PRD-046-blood-gpu-library.md) before relying on draw-only benchmarks.
+
+## Mesh simplification (PRD-050)
+
+On `mesh-simplifier` at `8c745143`, one-eighth passes took 49.7% to 68.3% of main’s time. Within two levels of r188, frame 106-0 fell from 98.05% to 97.56% and 108-8 from 98.15% to 97.20%. Cube Wasm grew by 7,961 bytes. Keep [main’s simplifier](docs/PRDs/performance/PRD-050-mesh-simplifier.md).
