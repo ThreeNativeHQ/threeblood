@@ -257,6 +257,23 @@ async function phone(platform, programs, pictures) {
   await capture(device, platform, 'picture', pictures, 'cube')
   assert.match(device.log(), /^record 32 \d+ 16 16 1024 /m, 'the PNG of the package')
   drawnPicture(join(pictures, 'picture.png'), 'picture')
+  if (platform === 'android') await stream(device, programs)
+}
+// A stream plays from the package: test/audio-stream loops a 1000 Hz tone and writes the samples of its voice.
+const tone = log => log.split('\n').some(line => {
+  if (!line.startsWith('record 7 2 100 0 ')) return false
+  const samples = new Float32Array(Uint32Array.from(line.split(' ').slice(7), Number).buffer)
+  let rises = 0
+  for (let i = 1; i < samples.length; i++) if (samples[i - 1] < 0 && samples[i] >= 0) rises++
+  // 512 samples at 48 kHz hold 10.7 periods.
+  return rises >= 10 && rises <= 11 && Math.max(...samples) > 0.3
+})
+async function stream(device, programs) {
+  device.install(join(programs, 'stream'))
+  // The emulator draws on the CPU.
+  device.start({ STRESS_RECORDS: '1', STRESS_CPU_ADAPTER: '1' })
+  await until(device, 'a stream from the package', log => /^record 11 200 1 /m.test(log) && tone(log), 300)
+  device.stop()
 }
 async function appSettings(platform, programs, pictures) {
   const ids = platform === 'android' ? ['org.threeblood.first', 'org.threeblood.second'] : ['org.threeblood.first']
