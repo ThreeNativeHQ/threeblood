@@ -7,6 +7,8 @@ priv struct App {
     renderer: three.WebGPURenderer
     mixers: Vec<three.AnimationMixer>
     model: Option<three.GLTF>
+    dummy: three.Object3D
+    batches: Vec<three.Object3D>
 }
 
 @export("setup")
@@ -18,7 +20,14 @@ pub fn setup(data: [u8]) -> u64 {
     let scene = three.Scene.new()
     let mixers = Vec.with_capacity<three.AnimationMixer>(120)
     let model: Option<three.GLTF> = .None
-    if data.len == 0 {
+    let batches: Vec<three.Object3D> = []
+    if data.len == 1 {
+        for i: u32 in 0..4 {
+            let batch = three.InstancedMesh.new(three.BoxGeometry.new(0.6 + i.to_f64() * 0.1, 0.8, 1.0), three.MeshBasicMaterial.new(color: 0xffffff), 2500)
+            scene.add(batch)
+            batches.push(batch)
+        }
+    } else if data.len == 0 {
         let geometry = three.BoxGeometry.new(0.8,0.8,0.8)
         let material = three.MeshBasicMaterial.new(color: 0x8ad5c1)
         for i: u32 in 0..10000 {
@@ -41,7 +50,7 @@ pub fn setup(data: [u8]) -> u64 {
         }
         model = .Some(move mannequin)
     }
-    std.web.Ref.id(std.web.Ref.new(App { scene, camera, renderer, mixers, model }))
+    std.web.Ref.id(std.web.Ref.new(App { scene, camera, renderer, mixers, model, dummy: three.Object3D.new(), batches }))
 }
 
 @export("frame")
@@ -49,7 +58,16 @@ pub fn frame(handle: u64, time: f64, mut output: [u32]) -> u32 {
     provide { std.Unsafe } {
         std.web.Ref.from_id<App>(handle).edit { app =>
             let scene: three.Object3D = app.scene
-            if app.mixers.len() == 0 {
+            if app.batches.len() != 0 {
+                let dummy: three.Object3D = app.dummy
+                dummy.rotation.y = time
+                for i: u32 in 0..10000 {
+                    dummy.position.set((i % 100).to_f64() * 1.4 - 70.0, (i / 100).to_f64() * 1.4 - 70.0, 0.0)
+                    dummy.updateMatrix()
+                    let _ = app.batches[(i % 4).to_u64()].setMatrixAt(i / 4, dummy.matrix().get())
+                }
+                for i: u64 in 0..4 { app.batches[i].instanceMatrix().setNeedsUpdate(true) }
+            } else if app.mixers.len() == 0 {
                 for cube in scene.children { cube.position.z = time }
             } else {
                 for i: u64 in 0..120 { let _ = app.mixers[i].update(1.0/60.0) }

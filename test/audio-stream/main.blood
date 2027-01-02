@@ -1,0 +1,311 @@
+// The app of test/audio-stream.mjs for both hosts. It plays each stream beside a buffer of the same song and asks for the
+// samples of both. The file mode.wav selects the script by its length in seconds. Without that file, it loops tone.ogg
+// from its package, for test/platforms.mjs.
+namespace audio_stream_test
+pub fn root() {}
+
+const CONTEXT: u32 = 1
+const LISTENER: u32 = 2
+const SECOND_LISTENER: u32 = 5
+const MODE_STREAM: u32 = 4
+const CLOCK: u32 = 10
+// The clock is a ramp from 0 to 1 in this many seconds.
+const CLOCK_SECONDS: u32 = 20
+const PAIRS: u32 = 19
+const TONES: u32 = 4
+// 200 + the place in this list is the id of the stream of a song.
+const SONGS: [str; 12] = ["s44.wav", "s44.ogg", "s44.mp3", "s44.flac", "s48.wav", "s48.ogg", "s48.mp3", "s48.flac",
+    "tone.wav", "tone.ogg", "tone.mp3", "tone.flac"]
+
+pub struct App {
+    renderer: three.WebGPURenderer,
+    mode: u32 = 0,
+    began: f64 = -1.0,
+    asked: f64 = 0.0,
+    last: f64 = 0.0,
+    step: u32 = 0,
+    windows: u32 = 0,
+    plays: u32 = 0,
+    // The time of the audio clock in seconds, from its last sample.
+    clock: f64 = 0.0,
+    // Mode 3: groups of 3 frames, after each start of a stream and half way to the next one.
+    counting: u32 = 0,
+    group: f64 = 0.0,
+    groups: Vec<u32> = [],
+    resting: bool = false,
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    three.gpu.audioContextCreate(CONTEXT, 48000)
+    three.gpu.audioListenerCreate(LISTENER, CONTEXT, 3)
+    three.gpu.audioStreamCreate(MODE_STREAM, CONTEXT, "mode.wav")
+    App { renderer }
+}
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+}
+
+// A number for the test: record 11 of a stream that has no file.
+priv fn mark(value: u32) { three.gpu.audioStreamCreate(value, CONTEXT, "mark") }
+
+// The second k of a song has 400 + 100 k Hz on the left and twice that on the right.
+priv fn song(id: u32, rate: u32, seconds: u32) {
+    let samples: Vec<f32> = Vec.with_capacity<f32>((rate * seconds * 2).to_u64())
+    for i: u32 in 0..rate * seconds {
+        let second = i / rate
+        let pitch = if seconds == 2 { 1000.0 } else { 400.0 + 100.0 * second.to_f64() }
+        let at = (i % rate).to_f64() / rate.to_f64()
+        for channel: u32 in 0..2 {
+            samples.push((0.5 * std.f64.sin(2.0 * 3.141592653589793 * pitch * (channel + 1).to_f64() * at)).to_f32())
+        }
+    }
+    three.gpu.audioBufferCreate(id, CONTEXT, rate.to_f64(), samples.view_of(), 2)
+}
+
+priv fn voice(audio: u32, listener: u32) { three.gpu.audioCreate(audio, listener, 1000 + audio, 0) }
+
+struct Play { delay: f64 = 0.0, offset: f64 = 0.0, duration: Option<f64> = .None, looping: bool = false, from: f64 = 0.0, to: f64 = 0.0, rate: f64 = 1.0 }
+
+priv fn play(mut app: App, audio: u32, source: u32, how: Play) {
+    app.plays += 1
+    three.gpu.audioSetBuffer(audio, source)
+    three.gpu.audioPlay(audio, 5000 + app.plays, source, how.delay, how.offset, how.duration, how.looping, how.from, how.to, 0.0, how.rate)
+    three.gpu.audioConnect(audio)
+}
+
+// A voice with the buffer and a voice with the stream of the same song: ids 100 + 2 k and 101 + 2 k.
+priv fn pair(mut app: App, k: u32, file: u32, how: Play) {
+    let buffer: u32 = if file >= 8 { 252 } else { if file >= 4 { 251 } else { 250 } }
+    voice(100 + 2 * k, LISTENER)
+    voice(101 + 2 * k, LISTENER)
+    play(mut app, 100 + 2 * k, buffer, how)
+    play(mut app, 101 + 2 * k, 200 + file, how)
+}
+
+priv fn load() {
+    for i: u32 in 0..12 { three.gpu.audioStreamCreate(200 + i, CONTEXT, SONGS[i.to_u64()]) }
+    three.gpu.audioStreamCreate(300, CONTEXT, "nothing.wav")
+    three.gpu.audioStreamCreate(301, CONTEXT, "broken.ogg")
+    three.gpu.audioStreamCreate(302, CONTEXT, "../secret.wav")
+    song(250, 44100, 8)
+    song(251, 48000, 8)
+    song(252, 44100, 2)
+}
+
+priv fn clock() {
+    let count = 48000 * CLOCK_SECONDS
+    let ramp = [i.to_f32() / count.to_f32() for i: u32 in 0..count]
+    three.gpu.audioBufferCreate(253, CONTEXT, 48000.0, ramp.view_of())
+    voice(CLOCK, LISTENER)
+}
+
+priv fn ask(voice: u32) {
+    for channel: u32 in 0..2 { three.gpu.audioOutputData(2, voice, channel, 0, 512) }
+}
+
+priv fn scenarios(mut app: App, t: f64) {
+    if app.step == 0 {
+        app.step = 1
+        clock()
+        play(mut app, CLOCK, 253, Play {})
+        for k: u32 in 0..8 { pair(mut app, k, k, Play {}) }
+        pair(mut app, 8, 1, Play {})
+        three.gpu.audioSetVolume(116, 0.5)
+        three.gpu.audioSetVolume(117, 0.5)
+        pair(mut app, 9, 3, Play {})
+        three.gpu.audioSetMatrix(118, 0.0, 1.0, 1.0, 0.0)
+        three.gpu.audioSetMatrix(119, 0.0, 1.0, 1.0, 0.0)
+        pair(mut app, 10, 2, Play { looping: true, from: 1.0, to: 3.0 })
+        pair(mut app, 11, 1, Play { looping: true, offset: 6.5 })
+        pair(mut app, 12, 5, Play { rate: 2.0 })
+        pair(mut app, 13, 6, Play { offset: 2.5 })
+        pair(mut app, 14, 0, Play {})
+        pair(mut app, 15, 1, Play {})
+        pair(mut app, 16, 7, Play { delay: 1.5 })
+        pair(mut app, 17, 3, Play { duration: .Some(2.5) })
+        pair(mut app, 18, 4, Play {})
+        for j: u32 in 0..TONES {
+            let audio = 60 + 2 * j
+            voice(audio, LISTENER)
+            voice(audio + 1, LISTENER)
+            play(mut app, audio, 252, Play { looping: true })
+            play(mut app, audio + 1, 208 + j, Play { looping: true })
+        }
+        // A missing file, and a stream or a voice that goes before it starts.
+        voice(30, LISTENER)
+        play(mut app, 30, 300, Play {})
+        voice(31, LISTENER)
+        three.gpu.audioStreamCreate(303, CONTEXT, "s48.wav")
+        play(mut app, 31, 303, Play {})
+        three.gpu.audioDestroy(4, 303)
+        three.gpu.audioListenerCreate(SECOND_LISTENER, CONTEXT, 6)
+        voice(32, SECOND_LISTENER)
+        play(mut app, 32, 204, Play {})
+        three.gpu.audioDestroy(2, 32)
+        // The first request makes the analyser of a voice, so that the first samples that the test reads are full.
+        for k: u32 in 0..2 * PAIRS { ask(100 + k) }
+    }
+    if app.step == 1 && t >= 2.0 {
+        app.step = 2
+        three.gpu.audioPause(128)
+        three.gpu.audioPause(129)
+        three.gpu.audioSetPlaybackRate(136, 1.5)
+        three.gpu.audioSetPlaybackRate(137, 1.5)
+        mark(1000001)
+    }
+    // One window over the end of the 2 s loop, in samples that are next to each other. The first request makes the analyser
+    // of a voice, which has no samples yet.
+    if app.step < 3 && (app.windows == 0 && t >= 1.0 || app.windows == 1 && t >= 2.25) {
+        app.windows += 1
+        if app.windows == 2 { app.step = 3 }
+        for j: u32 in 0..2 * TONES { three.gpu.audioOutputData(2, 60 + j, 0, 0, 16384) }
+    }
+    if app.step == 3 && t >= 3.0 {
+        app.step = 4
+        for side: u32 in 0..2 {
+            let source: u32 = if side == 0 { 250 } else { 200 }
+            play(mut app, 128 + side, source, Play {})
+            three.gpu.audioStop(130 + side, 0.0)
+            play(mut app, 130 + side, if side == 0 { 250u32 } else { 201 }, Play { offset: 5.5 })
+        }
+    }
+    if app.step == 4 && t >= 8.6 {
+        app.step = 5
+        for k: u32 in 0..2 * PAIRS { three.gpu.audioDestroy(2, 100 + k) }
+        for j: u32 in 0..2 * TONES { three.gpu.audioDestroy(2, 60 + j) }
+        for one in [30u32, 31u32] { three.gpu.audioDestroy(2, one) }
+        mark(1000002)
+    }
+    if app.step == 5 && t >= 9.6 {
+        app.step = 6
+        mark(1000003)
+    }
+    if app.step < 5 && t - app.asked >= 0.1 {
+        app.asked = t
+        three.gpu.audioOutputData(2, CLOCK, 0, 0, 32)
+        for k: u32 in 0..2 * PAIRS { ask(100 + k) }
+        ask(31)
+        three.gpu.audioOutputData(1, SECOND_LISTENER, 0, 0, 512)
+    } else {
+        // The clock of the next frame. A host answers one request for each voice in a frame, so the 32 above count too.
+        three.gpu.audioOutputData(2, CLOCK, 0, 0, 64)
+    }
+}
+
+// A long song: the test reads the memory of the program at the two marks.
+priv fn long(mut app: App, t: f64) {
+    if app.step == 0 && t >= 2.0 {
+        app.step = 1
+        voice(100, LISTENER)
+        mark(1000001)
+    }
+    if app.step == 1 && t >= 3.0 {
+        app.step = 2
+        three.gpu.audioStreamCreate(200, CONTEXT, "long.ogg")
+        play(mut app, 100, 200, Play {})
+    }
+    if app.step == 2 && t >= 33.0 {
+        app.step = 3
+        three.gpu.audioOutputData(2, 100, 0, 0, 512)
+    }
+    if app.step == 3 && t >= 33.2 {
+        app.step = 4
+        three.gpu.audioOutputData(2, 100, 0, 0, 512)
+        mark(1000002)
+    }
+}
+
+// Twelve starts of a stream. A group is the longest of 3 frames: one after each start, and one half way to the next start.
+// The value of a group is its place in the run times 10 000 000, plus its length in microseconds.
+priv fn frames(mut app: App, t: f64, length: f64) {
+    if t < 2.0 { return }
+    if app.step == 0 {
+        app.step = 1
+        voice(100, LISTENER)
+    }
+    // The length of this frame tells how long the last one took.
+    if app.counting > 0 {
+        app.counting -= 1
+        app.group = std.num.max(app.group, length)
+        if app.counting == 0 {
+            app.groups.push((app.groups.len().to_u32() + 1) * 10000000 + (app.group * 1000000.0).to_u32())
+            app.group = 0.0
+        }
+    }
+    if app.step < 13 && t >= 2.0 + 0.5 * app.step.to_f64() {
+        let id = 400 + app.step
+        app.step += 1
+        app.counting = 3
+        app.resting = true
+        three.gpu.audioStop(100, 0.0)
+        three.gpu.audioStreamCreate(id, CONTEXT, "s48.ogg")
+        play(mut app, 100, id, Play {})
+    }
+    if app.resting && t >= 2.0 + 0.5 * app.step.to_f64() - 0.25 {
+        app.resting = false
+        app.counting = 3
+    }
+    if app.step == 13 && t >= 9.0 {
+        app.step = 14
+        for i in 0..app.groups.len() { mark(app.groups[i]) }
+        mark(1000002)
+    }
+}
+
+// One stream and one buffer, for the start after a gesture.
+priv fn gesture(mut app: App) {
+    if app.step == 0 {
+        app.step = 1
+        clock()
+        play(mut app, CLOCK, 253, Play {})
+        pair(mut app, 0, 0, Play {})
+    }
+}
+
+pub fn animate(mut app: App, time: f64) {
+    let record = three.gpu.records()
+    while record.kind != 0 {
+        if record.kind == 11 && record.word(0) == MODE_STREAM {
+            app.mode = if record.word(1) == 1 { (std.f32.from_bits(record.word(2)) + 0.5f32).to_u32() } else { 5u32 }
+            if app.mode == 1 || app.mode == 4 { load() }
+        }
+        // Samples of a voice: kind, id, channel, domain, count, values.
+        if record.kind == 7 && record.word(1) == CLOCK {
+            app.clock = std.f32.from_bits(record.word(4 + record.word(4))).to_f64() * CLOCK_SECONDS.to_f64()
+        }
+        record = three.gpu.next(record)
+    }
+    let length = (time - app.last) / 1000.0
+    app.last = time
+    if app.mode == 0 { return }
+    if app.began < 0.0 { app.began = time }
+    let t = (time - app.began) / 1000.0
+    if app.mode == 1 {
+        // The actions of the script go by the audio clock, which the test reads too. A busy desktop moves the two apart.
+        scenarios(mut app, app.clock)
+    }
+    if app.mode == 2 { long(mut app, t) }
+    if app.mode == 3 { frames(mut app, t, length) }
+    if app.mode == 5 {
+        if app.step == 0 {
+            app.step = 1
+            three.gpu.audioStreamCreate(200, CONTEXT, "tone.ogg")
+            voice(100, LISTENER)
+            play(mut app, 100, 200, Play { looping: true })
+        } else if t - app.asked >= 0.1 {
+            app.asked = t
+            three.gpu.audioOutputData(2, 100, 0, 0, 512)
+        }
+    }
+    if app.mode == 4 {
+        gesture(mut app)
+        if t - app.asked >= 0.1 {
+            app.asked = t
+            three.gpu.audioOutputData(2, CLOCK, 0, 0, 32)
+            ask(100)
+            ask(101)
+        }
+    }
+}

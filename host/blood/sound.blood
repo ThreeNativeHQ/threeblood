@@ -4,6 +4,7 @@ namespace host
 extern service SoundLibrary {
     fn new() -> u64 = "threeblood_sound_new"
     fn run(sound: u64, code: u32, words: u64, count: u64, mut error: [u8]) -> u64 = "threeblood_sound_run"
+    fn stream(sound: u64, id: u32, context: u32, path: [u8]) = "threeblood_sound_stream"
     fn sample(sound: u64) = "threeblood_sound_sample"
     fn take(sound: u64, mut words: [u32]) -> u64 = "threeblood_sound_take"
     fn free(sound: u64) = "threeblood_sound_free"
@@ -16,17 +17,56 @@ extern service SoundLibrary {
 }
 
 // The library starts with the first sound command: a program without sound opens no device.
-struct Sound { handle: u64, records: Vec<u32> }
-fn Sound.new() -> Sound { Sound { handle: 0, records: [] } }
+struct Sound {
+    handle: u64
+    records: Vec<u32>
+    // The urls of the streams that have a copy outside the Android package.
+    copies: Vec<str>
+}
+fn Sound.new() -> Sound { Sound { handle: 0, records: [], copies: [] } }
+
+fn Sound.open(mut sound: Sound) needs { SoundLibrary } {
+    if sound.handle != 0 { return }
+    sound.handle = SoundLibrary.new()
+    sound.records = Vec.filled(131072, 0)
+}
 
 fn Sound.run(mut sound: Sound, code: u32, w: Words) needs { SoundLibrary } fails { Fail } {
-    if sound.handle == 0 {
-        sound.handle = SoundLibrary.new()
-        sound.records = Vec.filled(131072, 0)
-    }
+    sound.open()
     let error: Vec<u8> = Vec.filled(1000, 0u8)
     let length = SoundLibrary.run(sound.handle, code, w.at, (w.end - w.at) / 4, mut error[..])
     if length != 0 { fail refused(std.text.from_utf8_lossy(error[..std.num.min(length, 1000)])) }
+}
+
+// Command 88. The library reads the file itself, from a path. It gets "" for a url that has no file.
+fn Sound.stream(mut sound: Sound, id: u32, context: u32, url: str, root: Option<str>) needs { SoundLibrary, Sdl } {
+    let path = sound.file(url, root)
+    sound.open()
+    let bytes: [u8] = path
+    SoundLibrary.stream(sound.handle, id, context, bytes)
+}
+
+fn Sound.file(mut sound: Sound, url: str, root: Option<str>) -> str needs { Sdl } {
+    if !safePath(url) { return "" }
+    let folder: str = match root {
+        .Some(value) => value.clone(),
+        .None => return "",
+    }
+    if folder.len != 0 { return inFolder(folder, url) }
+    // A file of an Android package has no path. The first stream of a url in a run copies it to the folder of the program.
+    // ponytail: the copy is on the render thread. Move it to a thread if a long song makes a frame too long.
+    let path = "${textAt(Sdl.getPrefPath(c"threeblood", c"app"))}streams/$url"
+    for i: u64 in 0..sound.copies.len() {
+        if sound.copies[i] == url { return path }
+    }
+    match readFile(url) {
+        .Some(bytes) => {
+            if writeFile(path, bytes.view_of()) is .Err(_) { return "" }
+        },
+        .None => return "",
+    }
+    sound.copies.push(url.clone())
+    path
 }
 
 // Once for each frame: the analysers, and the records of the library for the app.

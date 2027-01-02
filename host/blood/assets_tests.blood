@@ -35,6 +35,19 @@ fn send(mut assets: Assets, block: Vec<u32>) {
     assets.request(std.web.address(block.view_of()), block.len().to_u32())
 }
 
+// The poll of a capture, beside one worker.
+fn polled(mut assets: Assets, mut inbox: Inbox) needs { Sdl, std.tasks.Tasks } {
+    let lanes = Lanes.new()
+    let root = assets.root.clone()
+    scope {
+        let worker = fork { assetWorker(lanes, root) }
+        assets.poll(true, mut inbox, lanes)
+        std.sync.Channel.close(lanes.jobs)
+        worker.join_ok()
+    }
+    lanes.release()
+}
+
 fn recordText(record: Record) -> str {
     let length = record.words[3].to_u64()
     let bytes: Vec<u8> = Vec.with_capacity<u8>(length)
@@ -104,12 +117,12 @@ test "asset path rules refuse escapes and plain-character breaks" {
 }
 
 test "PNG request flips and premultiplies" {
-    provide { Sdl, std.sys.Stdio.Capture } {
+    provide { Sdl, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         let assets = Assets.new(.None)
         let block = imageBlock(4, 7, 1, 1, TRANSLUCENT_PNG)
         send(mut assets, block)
         let inbox = Inbox.new()
-        assets.poll(true, mut inbox)
+        polled(mut assets, mut inbox)
         assert inbox.records.len() == 1
         assert inbox.records[0].words[0] == 32
         assert inbox.records[0].words[2] == 7
@@ -124,7 +137,7 @@ test "PNG request flips and premultiplies" {
 }
 
 test "JPEG EXIF orientation rotates the image" {
-    provide { Sdl, std.sys.Stdio.Capture } {
+    provide { Sdl, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         let source = image.Image { w: 2, h: 1, pixels: [255u8, 0, 0, 255, 0, 0, 255, 255] }
         let jpeg = image.jpeg_encode(source, 100)?
         let withExif = withOrientation6(jpeg.view_of())
@@ -132,7 +145,7 @@ test "JPEG EXIF orientation rotates the image" {
         let block = imageBlock(4, 8, 0, 0, withExif.view_of())
         send(mut assets, block)
         let inbox = Inbox.new()
-        assets.poll(true, mut inbox)
+        polled(mut assets, mut inbox)
         assert inbox.records.len() == 1
         assert inbox.records[0].words[0] == 32
         assert inbox.records[0].words[2] == 8
@@ -145,7 +158,7 @@ test "JPEG EXIF orientation rotates the image" {
 }
 
 test "missing and refused files give the error records" {
-    provide { Sdl, std.sys.Stdio.Capture } {
+    provide { Sdl, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         let assets = Assets.new(.Some("/nonexistent-threeblood-root"))
         let block = fileBlock(1, 3, "missing.png")
         send(mut assets, block)
@@ -154,7 +167,7 @@ test "missing and refused files give the error records" {
         let block3 = fileBlock(2, 5, "missing.bin")
         send(mut assets, block3)
         let inbox = Inbox.new()
-        assets.poll(true, mut inbox)
+        polled(mut assets, mut inbox)
         assert inbox.records.len() == 3
         assert inbox.records[0].words[0] == 33 && inbox.records[0].words[2] == 3
         let first = recordText(inbox.records[0])
@@ -167,12 +180,12 @@ test "missing and refused files give the error records" {
 }
 
 test "a file request reads from the assets folder" {
-    provide { Sdl, std.sys.Stdio.Capture } {
+    provide { Sdl, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         let assets = Assets.new(.Some("host"))
         let block = fileBlock(2, 9, "assets.blood")
         send(mut assets, block)
         let inbox = Inbox.new()
-        assets.poll(true, mut inbox)
+        polled(mut assets, mut inbox)
         assert inbox.records.len() == 1
         assert inbox.records[0].words[0] == 34 && inbox.records[0].words[2] == 9
         let count = inbox.records[0].words[3].to_u64()
@@ -182,7 +195,7 @@ test "a file request reads from the assets folder" {
 }
 
 test "a stop marks only its ticket in the queue" {
-    provide { Sdl, std.sys.Stdio.Capture } {
+    provide { Sdl, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         let assets = Assets.new(.None)
         let block = imageBlock(4, 1, 0, 0, TRANSLUCENT_PNG)
         send(mut assets, block)
@@ -194,11 +207,39 @@ test "a stop marks only its ticket in the queue" {
         for i in 0..block.len() { block[i] = 0 }
         for i in 0..block2.len() { block2[i] = 0 }
         let inbox = Inbox.new()
-        assets.poll(true, mut inbox)
+        polled(mut assets, mut inbox)
         assert inbox.records.len() == 2
         assert inbox.records[0].words[0] == 32 && inbox.records[0].words[2] == 1
         assert inbox.records[1].words[0] == 33 && inbox.records[1].words[2] == 2
         assert recordText(inbox.records[1]) == "Stopped"
+    }
+}
+
+test "a stop of a request at a worker drops its picture, and the records keep their order" {
+    provide { Sdl, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let assets = Assets.new(.None)
+        // More requests than the window takes.
+        for ticket: u32 in 1..7 { send(mut assets, imageBlock(4, ticket, 0, 0, TRANSLUCENT_PNG)) }
+        let lanes = Lanes.new()
+        let inbox = Inbox.new()
+        scope {
+            let worker = fork { assetWorker(lanes, .None) }
+            assets.send(lanes)
+            assert assets.busy == WINDOW
+            let stop: Vec<u32> = [3, 2, 0, 0, 0, 0]
+            send(mut assets, stop)
+            assets.poll(true, mut inbox, lanes)
+            std.sync.Channel.close(lanes.jobs)
+            worker.join_ok()
+        }
+        lanes.release()
+        assert inbox.records.len() == 6 && assets.queue.len() == 0
+        for i: u64 in 0..6 {
+            assert inbox.records[i].words[0] == (if i == 1 { 33u32 } else { 32u32 })
+            assert inbox.records[i].words[2] == i.to_u32() + 1
+        }
+        assert recordText(inbox.records[1]) == "Stopped"
+        assert inbox.records[1].bytes.len() == 0
     }
 }
 

@@ -88,6 +88,8 @@ fn Retained.free(mut r: Retained) {
     edit: u32 = 0
     skinned: bool = false
     vertices: gpu.Buffer = gpu.Buffer {}
+    // The vertices without normals, for V_LEAN.
+    leans: gpu.Buffer = gpu.Buffer {}
     // The vertices with their joints and weights, for a skinned mesh.
     skinExtent: [f64; 4] = [0.0; 4]
     skins: gpu.Buffer = gpu.Buffer {}
@@ -636,7 +638,7 @@ fn GpuCache.renew(mut c: GpuCache, at: u64) {
 fn GpuCache.dropRetired(mut c: GpuCache) {
     if c.retired.len() != 0 {
         let old = std.mem.take(mut c.retired)
-        for i: u64 in 0..old.len() { for e in old[i].extras { e.buffer.destroy() }; for lod in old[i].lods { if lod.buffer.id != 0 { lod.buffer.destroy() } }; dropMorphs(old[i].targets, old[i].morphs); c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
+        for i: u64 in 0..old.len() { for e in old[i].extras { e.buffer.destroy() }; for lod in old[i].lods { if lod.buffer.id != 0 { lod.buffer.destroy() } }; if old[i].leans.id != 0 { old[i].leans.destroy() }; dropMorphs(old[i].targets, old[i].morphs); c.scrap([old[i].vertices, old[i].skins, old[i].indices, old[i].wires], old[i].pooled, [old[i].vertexAt, old[i].words]) }
         c.forgetBatches()
     }
     if c.retiredLods.len() != 0 {
@@ -661,6 +663,7 @@ fn GpuCache.rewrite(mut c: GpuCache, at: u64, k: u64, from: u64, end: u64) {
         c.writeWords(c.geometries[at].skins, from*11, geometry.vertexWords(from, end, true).view_of())
     }
     if k > 2 || !index && c.geometries[at].storageLayout != 0 { return }
+    if !index && c.geometries[at].leans.id != 0 { c.writeWords(c.geometries[at].leans, from*(c.geometries[at].stride-3).to_u64(), geometry.vertexWords(from, end, false, true).view_of()) }
     let words = if index { geometry.indexWords(from, end) } else { geometry.vertexWords(from, end, false) }
     let start = if index { from } else { from*c.geometries[at].stride.to_u64() }
     if c.geometries[at].pooled {
@@ -699,7 +702,7 @@ fn GpuCache.uploadPool(mut c: GpuCache) {
     if c.sync(mut r, std.web.address(c.pool.view_of()), c.pool.len(), gpu.BufferUsage.STORAGE) { c.dropRowGroups() }
     c.poolBuffer = move r
 }
-fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: bool, wire: bool) {
+fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: bool, wire: bool, lean: bool = false) {
     let at = c.geometry(geometry)
     if c.geometries[at].indices.id == 0 || (wire && c.geometries[at].wires.id == 0) {
         let indices: Vec<u32> = geometry.indexWords(0, std.u64.MAX)
@@ -709,6 +712,10 @@ fn GpuCache.uploadGeometry(mut c: GpuCache, geometry: BufferGeometry, skinned: b
             for t: u64 in 0..indices.len()/3 { for k: u64 in 0..3 { edges.push(indices[t*3+k]); edges.push(indices[t*3+(k+1)%3]) } }
             c.geometries[at].wires = c.fill(gpu.BufferUsage.INDEX, edges.view_of())
         }
+    }
+    if lean {
+        if c.geometries[at].leans.id == 0 { c.geometries[at].leans = c.fill(gpu.BufferUsage.VERTEX, geometry.vertexWords(0, std.u64.MAX, false, true).view_of()) }
+        return
     }
     if (if skinned { c.geometries[at].skins } else { c.geometries[at].vertices }).id != 0 { return }
     // Separate vertex streams need only the constant fallback normal in slot 1.
@@ -764,9 +771,10 @@ fn GpuCache.ready(mut c: GpuCache, batch: u32) {
     let b = c.batches[n]
     if b.key.variant & V_POOLED != 0 || b.vertices.id != 0 { return }
     let skinned = b.key.variant & V_SKINNED != 0
-    c.uploadGeometry(b.geometry, skinned, b.key.variant & V_WIRE != 0)
+    let lean = b.key.variant & V_LEAN != 0
+    c.uploadGeometry(b.geometry, skinned, b.key.variant & V_WIRE != 0, lean)
     let g = b.geometry.slot.to_u64()
-    c.batches[n].vertices = if skinned { c.geometries[g].skins } else { c.geometries[g].vertices }
+    c.batches[n].vertices = if skinned { c.geometries[g].skins } else if lean { c.geometries[g].leans } else { c.geometries[g].vertices }
     c.batches[n].indices = c.geometries[g].indices
     c.batches[n].wires = c.geometries[g].wires
     if b.key.variant & V_MORPHED != 0 { let _ = c.morphBuffer(g) }
@@ -826,6 +834,7 @@ fn GpuCache.dropGeometry(mut c: GpuCache, at: u64) {
     let old = std.mem.take(mut c.geometries[at])
     for e in old.extras { e.buffer.destroy() }
     for lod in old.lods { if lod.buffer.id != 0 { lod.buffer.destroy() } }
+    if old.leans.id != 0 { old.leans.destroy() }
     dropMorphs(old.targets, old.morphs)
     c.scrap([old.vertices, old.skins, old.indices, old.wires], old.pooled, [old.vertexAt, old.words])
     c.forgetBatches()
@@ -904,7 +913,7 @@ priv struct InstanceViews {
     count: u32 = 0, visible: u32 = 0, version: u64 = 0
 }
 // Store x, y, z and radius in groups of four, shared by all views of this mesh.
-priv fn instanceBounds(at: u64, rows: u64, count: u64, sphere: [f64; 4]) {
+@overflow(wrap) priv fn instanceBounds(at: u64, rows: u64, count: u64, sphere: [f64; 4]) {
     for i: u64 in 0..count {
         let r = std.web.load<[f32; 12]>(rows+i*48)
         let x = r[0].to_f64()*sphere[0]+r[1].to_f64()*sphere[1]+r[2].to_f64()*sphere[2]+r[3].to_f64()
@@ -929,7 +938,7 @@ priv fn instanceBounds(at: u64, rows: u64, count: u64, sphere: [f64; 4]) {
         + b[2]*std.simd.f32x4.splat(p[2]) + std.simd.f32x4.splat(p[3])
 }
 
-fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32, sphere: [f64; 4], cheap: bool, mut list: CopyPass) -> Option<[u32; 2]> {
+fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32, sphere: [f64; 4], indices: u32, single: bool, mut list: CopyPass) -> Option<[u32; 2]> {
     let owner = get32(part+16)
     let world = node.matrixWorld().get()
     let capacity = get64(part+8)
@@ -945,9 +954,13 @@ fn GpuCache.visibleCopies(mut c: GpuCache, node: Object3D, part: u64, count: u32
     if view == list.views.len() { list.views.push(VisibleCopies {}) }
     let stream = list.views[view]
     let same = !list.moved && world.equals(stream.world)
-    // For low triangle counts, testing each copy costs more than a full draw while the view moves.
-    if cheap && !same && stream.owner == owner {
+    // For low triangle counts, testing each copy costs more than a full draw while the view moves. Copies that move
+    // also need new spheres, so the limit is lower: a box, not a small character. With shadow passes, the same spheres
+    // cull each view, and that costs less than the full draws.
+    let version = c.instanceStreams[slot].version
+    if stream.owner == owner && (!same && indices < 384 || single && stream.version != version && indices < 128) {
         list.views[view].world = world
+        list.views[view].version = version
         list.views[view].count = 0
         return .None
     }
@@ -1056,7 +1069,8 @@ fn GpuCache.instances(mut c: GpuCache, part: u64, active: u32, all: bool, compac
             }
             let sent = if fresh { count } else { drawn }
             if i == 0 && rowsStale(part) {
-                if !fresh && get64(part+24) == 2 && sent > 0 {
+                if get64(part+224) != 0 { c.settleDirect(part) }
+                if !fresh && sent > 0 {
                     let place = gpu.writeMemoryPlace(gpu.Buffer { id: held[i].to_u32() }, 0, rowsOf(part), (sent*48).to_u32())
                     put64(part+224, place+1)
                     c.direct.push(part)
@@ -1066,7 +1080,11 @@ fn GpuCache.instances(mut c: GpuCache, part: u64, active: u32, all: bool, compac
                 if sent > 0 { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*16) }
             } else if i == 0 {
                 if get64(part+224) != 0 { c.settleDirect(part) }
-                if sent > 0 { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, packInstances(part, sent), sent*12) }
+                if sent > 0 {
+                    let rows = c.stage.take(sent*12)
+                    packRows(from, rows, 0, sent)
+                    gpu.writeMemory(gpu.Buffer { id: held[i].to_u32() }, 0, rows, (sent*48).to_u32())
+                }
             } else { c.write(gpu.Buffer { id: held[i].to_u32() }, 0, from, sent*stride) }
             put64(part+208+i*8, sent)
             put64(part+24+i*16, 0)

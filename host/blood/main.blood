@@ -118,9 +118,9 @@ fn App.resize(mut app: App, width: f64, height: f64) needs { std.Unsafe } {
 }
 
 // Hands the input to the app. The app must wait at this time.
-fn App.feed(app: App, mut exec: Exec, wait: bool) needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
+fn App.feed(app: App, mut exec: Exec, wait: bool, lanes: Lanes) needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
     exec.collect(wait)
-    exec.assets.poll(wait, mut exec.inbox)
+    exec.assets.poll(wait, mut exec.inbox, lanes)
     exec.net.poll(mut exec.inbox)
     app.out.edit { words => exec.inbox.feed(mut words[..]) }
 }
@@ -137,14 +137,14 @@ fn App.close(app: App) needs { std.Unsafe } { if app.handle != 0 { web.dispose(a
 
 // The frame to draw. One thread makes it now. The app thread made it in the last turn, and makes the next one while this one is
 // drawn. A capture waits for its answers, so it draws the frame of this turn.
-fn App.frame(mut app: App, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, mut exec: Exec, time: f64, wait: bool) -> Result<std.web.Ref<Vec<u32>>, str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
+fn App.frame(mut app: App, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, mut exec: Exec, lanes: Lanes, time: f64, wait: bool) -> Result<std.web.Ref<Vec<u32>>, str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
     if app.handle != 0 {
-        app.feed(mut exec, wait)
+        app.feed(mut exec, wait, lanes)
         if runApp(app.handle, time, app.out) { return .Ok(app.out) }
         return .Err("Invalid frame")
     }
     if wait {
-        app.feed(mut exec, true)
+        app.feed(mut exec, true, lanes)
         app.order(orders, time)
     }
     let start = now()
@@ -155,7 +155,7 @@ fn App.frame(mut app: App, orders: std.sync.Channel<Order>, answers: std.sync.Ch
     let packet = std.web.Ref.from_id<Vec<u32>>(answer.packet)
     if !wait {
         packet.edit { words => exec.cancelReads(words.view_of()) }
-        app.feed(mut exec, false)
+        app.feed(mut exec, false, lanes)
         app.order(orders, time)
     }
     .Ok(packet)
@@ -272,22 +272,33 @@ fn capture(settings: Settings, assets: str) -> Result<(), str> needs { wgpu.Gpu,
     let orders = std.sync.Channel.new<Order>(1)
     let answers = std.sync.Channel.new<Answer>(1)
     let out = newOutput()
-    let result = if settings.threaded {
-        scope {
-            let app = fork { appThread(orders, answers, begin, out) }
-            let done = captureFrames(settings, orders, answers, out, begin, mut exec)
-            std.sync.Channel.close(orders)
-            app.join_ok()
-            done
-        }
-    } else { captureFrames(settings, orders, answers, out, begin, mut exec) }
+    let lanes = Lanes.new()
+    let root = exec.assets.root.clone()
+    let result = scope {
+        let first = fork { assetWorker(lanes, root) }
+        let second = fork { assetWorker(lanes, root) }
+        let done = if settings.threaded {
+            scope {
+                let app = fork { appThread(orders, answers, begin, out) }
+                let done = captureFrames(settings, orders, answers, out, begin, mut exec, lanes)
+                std.sync.Channel.close(orders)
+                app.join_ok()
+                done
+            }
+        } else { captureFrames(settings, orders, answers, out, begin, mut exec, lanes) }
+        std.sync.Channel.close(lanes.jobs)
+        first.join_ok()
+        second.join_ok()
+        done
+    }
+    lanes.release()
     out.free()
     std.sync.Channel.release(move orders)
     std.sync.Channel.release(move answers)
     result
 }
 
-fn captureFrames(settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, out: std.web.Ref<Vec<u32>>, begin: Begin, mut exec: Exec) -> Result<(), str>
+fn captureFrames(settings: Settings, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, out: std.web.Ref<Vec<u32>>, begin: Begin, mut exec: Exec, lanes: Lanes) -> Result<(), str>
     needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio, std.sys.Random } {
     let app = match App.start(orders, answers, begin, out, settings.threaded) { .Ok(app) => app, .Err(why) => return .Err(why) }
     let canvas = Canvas {}
@@ -298,7 +309,7 @@ fn captureFrames(settings: Settings, orders: std.sync.Channel<Order>, answers: s
         if settings.late && i < settings.hold && exec.assets.queue.len() != 0 { i = 0 }
         if i < settings.hold { Sdl.delayNS(10000000) }
         let passed = if i > settings.hold { (i - settings.hold).to_f64() } else { 0.0 }
-        let frame = match app.frame(orders, answers, mut exec, settings.freeze * 1000.0 + passed * settings.step, true) { .Ok(frame) => frame, .Err(why) => return .Err(why) }
+        let frame = match app.frame(orders, answers, mut exec, lanes, settings.freeze * 1000.0 + passed * settings.step, true) { .Ok(frame) => frame, .Err(why) => return .Err(why) }
         let (width, height) = sizeOf(frame)
         if width == 0 || height == 0 { return .Err("frame has zero size") }
         // A new texture for each frame, as the canvas of a window has.

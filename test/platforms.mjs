@@ -280,10 +280,32 @@ async function phone(platform, programs, pictures) {
     await capture(device, platform, name, pictures)
   }
   check(pictures, platform)
+  // A worker of the host decodes the 16 x 16 PNG of this package. The settings are those of the cube.
+  device.install(join(programs, 'picture'))
+  await capture(device, platform, 'picture', pictures, 'cube')
+  assert.match(device.log(), /^record 32 \d+ 16 16 1024 /m, 'the PNG of the package')
+  drawnPicture(join(pictures, 'picture.png'), 'picture')
   device.install(join(programs, 'net'))
   try { await connects(() => device.start({ STRESS_CPU_ADAPTER: '1' }), device.host, device.listen) } catch (error) {
     throw Error(`${error.message}: ${device.log().slice(-2000)}`, { cause: error })
   }
+  device.stop()
+  if (platform === 'android') await stream(device, programs)
+}
+// A stream plays from the package: test/audio-stream loops a 1000 Hz tone and writes the samples of its voice.
+const tone = log => log.split('\n').some(line => {
+  if (!line.startsWith('record 7 2 100 0 ')) return false
+  const samples = new Float32Array(Uint32Array.from(line.split(' ').slice(7), Number).buffer)
+  let rises = 0
+  for (let i = 1; i < samples.length; i++) if (samples[i - 1] < 0 && samples[i] >= 0) rises++
+  // 512 samples at 48 kHz hold 10.7 periods.
+  return rises >= 10 && rises <= 11 && Math.max(...samples) > 0.3
+})
+async function stream(device, programs) {
+  device.install(join(programs, 'stream'))
+  // The emulator draws on the CPU.
+  device.start({ STRESS_RECORDS: '1', STRESS_CPU_ADAPTER: '1' })
+  await until(device, 'a stream from the package', log => /^record 11 200 1 /m.test(log) && tone(log), 300)
   device.stop()
 }
 async function appSettings(platform, programs, pictures) {
@@ -306,6 +328,9 @@ async function appSettings(platform, programs, pictures) {
 function drawn(phone, pictures, name) {
   const path = join(pictures, name + '.png')
   phone.screen(path)
+  drawnPicture(path, name)
+}
+function drawnPicture(path, name) {
   const picture = decodePng(path), { covered } = difference(picture, picture)
   console.log(`phone: ${name} covers ${(covered * 100).toFixed(1)}% of the screen`)
   assert(covered >= 0.02, name + ' is blank')

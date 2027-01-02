@@ -1,0 +1,43 @@
+#!/bin/sh
+# tools/demo <folder>: the web page that the README links, the stress scene with a frame counter.
+# Publish it with: git -C <folder> ... push to the gh-pages branch (docs/performance/README.md, "Live page").
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:?output folder}
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+ln -s "$root/examples" "$work/examples"
+(cd "$work" && "$root/tools/web/build" examples/stress)
+cp -R "$work/dist/." "$out/"
+cp "$root/examples/stress/assets/LICENSE.md" "$out/assets/"
+touch "$out/.nojekyll"
+python3 - "$out/index.html" <<'PY'
+import sys
+path = sys.argv[1]
+page = open(path).read()
+tag = '<script type="module" src="./main.js"></script>'
+assert page.count(tag) == 1
+counter = '''<style>output { position: fixed; left: 12px; top: 12px; padding: 8px 12px; font: 14px/1.5 system-ui, sans-serif; color: #fff; background: #000b; border-radius: 8px; white-space: pre-line } output a { color: #9cf } p:empty { display: none } p { position: fixed; left: 12px; bottom: 12px; margin: 0; padding: 8px 12px; font: 14px system-ui, sans-serif; color: #fff; background: #a00; border-radius: 8px }</style>
+<output><b>ThreeBlood stress scene</b>
+<span>Loading</span>
+<a href="https://github.com/ThreeNativeHQ/threeblood">Source and benchmarks</a></output>
+<script>
+// The display limits the FPS of a page, so the counter also shows the time that the page thread works for a frame.
+const line = document.querySelector('output span'), request = window.requestAnimationFrame
+let frames = 0, work = 0, since = 0
+window.requestAnimationFrame = callback => request.call(window, time => {
+  const start = performance.now()
+  callback(time)
+  work += performance.now() - start
+  frames++
+  since ||= start
+  if (start - since < 500) return
+  line.textContent = `${Math.round(frames * 1000 / (start - since))} FPS, limited by the display\\n${(work / frames).toFixed(2)} ms CPU for each frame`
+  frames = work = 0
+  since = start
+})
+</script>
+'''
+open(path, 'w').write(page.replace('<title>ThreeBlood</title>', '<title>ThreeBlood stress scene</title>').replace(tag, counter + tag))
+PY
