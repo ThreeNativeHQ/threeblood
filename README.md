@@ -56,7 +56,7 @@ A BloodVolt game can call ThreeBlood directly, in the same file.
 
 [![Status of the three.js r188 API port to Blood](docs/api/status.svg)](docs/releases/done/v1.0.0.md)
 
-One box is one class, one cell is one public member. Green cells have an r188 comparison test. The [roadmap](docs/releases/done/v1.0.0.md) gives the order, [v1.9.0](docs/releases/v1.9.0.md) is the next version, and [docs/api](docs/api/) lists the work for each PRD. [Differences](docs/api/differences.md) explains where Blood needs another form.
+One box is one class, one cell is one public member. Green cells have an r188 comparison test. The [roadmap](docs/releases/done/v1.0.0.md) gives the order, [v1.9.0](docs/releases/done/v1.9.0.md) is the next version, and [docs/api](docs/api/) lists the work for each PRD. [Differences](docs/api/differences.md) explains where Blood needs another form.
 <!-- api-status:end -->
 
 ## If you know Three.js, you can read this
