@@ -424,6 +424,8 @@ void main() {
           this.texture = new Texture({ size: [width, height], format: this.format, usage: 23 })
         }
         this.shown = false
+        // The pictures go to the canvases in the order of their last draws.
+        contexts.push(...contexts.splice(contexts.indexOf(this), 1))
         return this.texture
       },
       // Turns the picture around, because the first row of a WebGL2 canvas is at the bottom.

@@ -1,6 +1,8 @@
 // The official r188 examples against their Blood ports, in the browser and natively.
 //   node test/official.mjs              all ports in examples/official
 //   ONLY=rtt,mrt WEB=1 SHOTS=dir node test/official.mjs
+//   DIST=dir keeps the builds there and takes them again, with the host files of now.
+//   WEBGL=1 node test/official.mjs      Blood draws with WebGL2 (PRD-048), in the browser only. A page with compute shaders does not run.
 // test/official/<name>.html is the page of three.js r188, unchanged. Both pages run with the same clock, random numbers and window.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -22,11 +24,15 @@ const LIMITS = JSON.parse(readFileSync('test/official/limits.json', 'utf8'))
 const FILES = JSON.parse(readFileSync('test/official/files.json', 'utf8')), CACHE = resolve('.tools/official-r188')
 // The frames before the comparison. A page whose camera still moves then has a larger number in limits.json.
 const holdOf = name => name in FILES ? LIMITS[name]?.hold ?? HOLD : 0
-const only = process.env.ONLY?.split(',')
-const names = readdirSync('examples/official').filter(name => !only || only.includes(name))
+const only = process.env.ONLY?.split(','), WEBGL = !!process.env.WEBGL, WEB = process.env.WEB || WEBGL
+// WebGL2 has no compute shaders. webglReason in limits.json names another page that cannot run.
+const COMPUTE = /\.compute(Async)?\(|[sS]torageTexture|ClusteredLighting/
+const skipped = WEBGL ? readdirSync('examples/official').filter(name => LIMITS[name]?.webglReason || COMPUTE.test(readFileSync(`test/official/${name}.html`, 'utf8'))) : []
+const names = readdirSync('examples/official').filter(name => (!only || only.includes(name)) && !skipped.includes(name))
+if (WEBGL) console.log('Not for WebGL2:', skipped.map(name => LIMITS[name]?.webglReason ? `${name} (${LIMITS[name].webglReason})` : name).join(', '))
 for (const name of only ?? []) assert(names.includes(name), `${name} is not in examples/official`)
 for (const name of names) assert(existsSync(`test/official/${name}.html`), `${name} has no r188 page`)
-const root = mkdtempSync(join(tmpdir(), 'official-')), three = resolve('node_modules/three')
+const root = process.env.DIST ? resolve(process.env.DIST) : mkdtempSync(join(tmpdir(), 'official-')), three = resolve('node_modules/three')
 const run = promisify(execFile), failures = []
 
 // Panels of the examples: they change nothing until a person uses them.
@@ -58,6 +64,15 @@ function control([start, step, seed, wanted, files, late]) {
     return take.call(this)
   }
   // A page with files draws its first HOLD frames with the clock stopped, and only while no file is on its way.
+  // With WebGL2, a picture is ready after the draw to the canvas, or after putImageData for another canvas.
+  let queries = false
+  const gl = WebGL2RenderingContext.prototype, { bindFramebuffer, drawArrays, beginQuery } = gl
+  let onCanvas = true
+  gl.bindFramebuffer = function (target, handle) { onCanvas = !handle; bindFramebuffer.call(this, target, handle) }
+  gl.drawArrays = function (...args) { drawArrays.apply(this, args); if (onCanvas) { taken = this.canvas; snap() } }
+  gl.beginQuery = function (...args) { queries = true; beginQuery.apply(this, args) }
+  const other = OffscreenCanvasRenderingContext2D.prototype, { putImageData } = other
+  other.putImageData = function (...args) { putImageData.apply(this, args); taken = this.canvas; snap() }
   let busy = 0
   const hold = files, arrived = () => { busy--; if (files && late) files = hold }
   const waits = make => function (...args) { busy++; const answer = make.apply(this, args); answer.then(arrived, arrived); return answer }
@@ -92,7 +107,9 @@ function control([start, step, seed, wanted, files, late]) {
   GPUQueue.prototype.submit = function (list) {
     submit.call(this, list)
     work = this
-    if (!taken) return
+    if (taken) snap()
+  }
+  function snap() {
     // The texture of a canvas is gone after the task, so each submit of the frame makes the picture again.
     const copy = document.createElement('canvas')
     copy.width = taken.width
@@ -130,6 +147,7 @@ function control([start, step, seed, wanted, files, late]) {
       while (!queue.length && !window.problems.length && new Date().getTime() < end) await new Promise(done => setTimeout(done, 1))
       // The answers of the GPU to this frame, such as an occlusion query, arrive before the next one.
       await work?.onSubmittedWorkDone()
+      if (queries) await new Promise(done => setTimeout(done, 30))
       await new Promise(done => setTimeout(done, 1))
       // A frame before the first picture does not count: a Blood page asks for frames while it loads, an r188 page waits.
       if (held) { if (!taken && !last) files++; continue }
@@ -173,13 +191,18 @@ for (const path of new Set(names.flatMap(name => FILES[name] ?? []))) {
 }
 async function build(name) {
   const cwd = join(root, name)
+  if (process.env.DIST && existsSync(join(cwd, 'dist/app.wasm'))) {
+    for (const file of readdirSync('host/web/gpu')) cpSync(join('host/web/gpu', file), join(cwd, 'dist', file))
+    await run(resolve('tools/web/shaders/build'), [join(cwd, 'dist')])
+    return true
+  }
   mkdirSync(cwd, { recursive: true })
   const app = join(cwd, 'app')
   cpSync(resolve('examples/official', name), app, { recursive: true })
   for (const path of FILES[name] ?? []) cpSync(join(CACHE, path), join(app, 'assets', path))
   try {
     await run(resolve('tools/web/build'), [app], { cwd, maxBuffer: 1 << 26 })
-    if (!process.env.WEB && !LIMITS[name]?.nativeReason) await run(resolve('tools/native/build'), [app, join(cwd, 'native')], { maxBuffer: 1 << 26 })
+    if (!WEB && !LIMITS[name]?.nativeReason) await run(resolve('tools/native/build'), [app, join(cwd, 'native')], { maxBuffer: 1 << 26 })
     return true
   } catch (error) {
     failures.push(`${name}: ${(error.stdout + error.stderr).slice(0, 3000)}`)
@@ -188,7 +211,7 @@ async function build(name) {
 }
 async function pictures(chrome, url, hold, late) {
   const page = await chrome.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), errors = []
-  page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()) })
+  page.on('console', message => { if ((message.type() === 'error' || url.endsWith('?webgl=1') && message.type() === 'warning') && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
   await page.addInitScript(control, [START, STEP, SEED, FRAMES, hold, late])
   try {
     await page.goto(url)
@@ -240,9 +263,9 @@ try {
   const judge = await chrome.newPage()
   await judge.goto(origin)
   for (const name of names.filter(name => built.has(name))) {
-    const { share: limit = SHARE } = LIMITS[name] ?? {}
+    const { share: limit = SHARE } = { ...LIMITS[name], ...WEBGL && LIMITS[name]?.webgl }
     const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, holdOf(name), LATE.has(name))
-    const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html`, holdOf(name), LATE.has(name))
+    const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html${WEBGL ? '?webgl=1' : ''}`, holdOf(name), LATE.has(name))
     // Some r188 pages call render() when their model is there. On a slow machine that is before the page has its GPU device.
     for (const error of theirs.errors) if (!/before the backend is initialized/.test(error)) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
     for (const error of ours.errors) failures.push(`${name}: Blood: ${error.slice(0, 1500)}`)
@@ -261,8 +284,8 @@ try {
     // A sparse scene has few colors but still draws: compute_points frame 1 has 7 colors in 20 pixels. A first frame can
     // be the plain background before an animation fills it, so only a page that stays blank in every frame is refused.
     if (sparse.colors < 8 && sparse.changed < 16 && !LIMITS[name]?.flat) failures.push(`${name}: frame ${sparse.frame} of r188 has only ${sparse.colors} colors and ${sparse.changed} pixels differ from its first pixel`)
-    if (!process.env.WEB && LIMITS[name]?.nativeReason) line.push('native skipped: ' + LIMITS[name].nativeReason)
-    else if (!process.env.WEB && theirs.shots.has(FRAMES.at(-1))) {
+    if (!WEB && LIMITS[name]?.nativeReason) line.push('native skipped: ' + LIMITS[name].nativeReason)
+    else if (!WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
       const host = spawnSync(join(at, 'threeblood-host'), [...(existsSync(join(at, 'assets')) ? [join(at, 'assets')] : [])], { encoding: 'utf8', timeout: 120000,
         env: { ...process.env, STRESS_MODE: 'capture', STRESS_FREEZE: String(START / 1000), STRESS_STEP: String(STEP), STRESS_SEED: String(SEED), STRESS_FRAMES: String(FRAMES.at(-1)), STRESS_HOLD: String(holdOf(name)), STRESS_LATE: LATE.has(name) ? '1' : '0', STRESS_OUT: out } })
@@ -287,7 +310,7 @@ try {
 } finally {
   card?.stdin.end()
   server.close()
-  rmSync(root, { recursive: true, force: true })
+  if (!process.env.DIST) rmSync(root, { recursive: true, force: true })
 }
 if (failures.length) { console.error(failures.join('\n')); process.exit(1) }
-console.log(`${names.length} official examples match r188 in ${FRAMES.length} frames${process.env.WEB ? '' : ' and natively'}`)
+console.log(`${names.length} official examples match r188 in ${FRAMES.length} frames${WEB ? '' : ' and natively'}`)
