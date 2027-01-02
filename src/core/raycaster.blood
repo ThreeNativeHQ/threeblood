@@ -20,6 +20,8 @@ pub struct Raycaster {
     camera: Option<Object3D> = .None
     layers: Layers = Layers {}
     params: RaycasterParams = RaycasterParams {}
+    // three-mesh-bvh adds it: a geometry with a tree gives only its nearest hit. Without a tree it does nothing.
+    firstHitOnly: bool = false
 }
 
 pub struct Face { a: u32, b: u32, c: u32, normal: Vector3, materialIndex: u32 = 0 }
@@ -35,6 +37,8 @@ pub struct Intersection {
     normal: Vector3
     // r188 leaves it undefined for a plain Mesh, so a plain Mesh leaves it .None.
     instanceId: Option<u32> = .None
+    // The instance of a BatchedMesh. .None for each other object.
+    batchId: Option<u32> = .None
     // Points and lines carry the index of the hit; points carry the distance to the ray; fat lines
     // carry the point on the segment as well as the point on the ray.
     index: u64 = 0
@@ -141,7 +145,8 @@ pub fn Object3D.raycast(object: Object3D, raycaster: Raycaster, mut intersects: 
             rayWideLine(object, raycaster, mut intersects)
         } else {
         let material = object.material()
-        if hasState(object, INSTANCED) {
+        if object.isBatchedMesh() { rayBatch(object, raycaster, material, mut intersects) }
+        else if hasState(object, INSTANCED) {
             // r188 InstancedMesh.raycast: the sphere of all instances, then a Mesh with matrixWorld * instanceMatrix per instance.
             if !rayReaches(raycaster, object) { return }
             for id: u64 in 0..object.count().to_u64() {
@@ -183,6 +188,57 @@ priv fn rayReaches(raycaster: Raycaster, mesh: Object3D) -> bool {
     raycaster.ray.intersectsSphere(sphere)
 }
 
+// The sphere test of r188 Mesh.raycast, with near and far.
+priv fn rayNears(raycaster: Raycaster, local: Sphere, world: Matrix4) -> bool {
+    let sphere = local
+    let _ = sphere.applyMatrix4(world)
+    let ray = raycaster.ray
+    let _ = ray.recast(raycaster.near)
+    if sphere.containsPoint(ray.origin) { return true }
+    let near = Vector3 {}
+    if ray.intersectSphere(sphere, mut near) is .None { return false }
+    let reach = raycaster.far-raycaster.near
+    ray.origin.distanceToSquared(near) <= reach*reach
+}
+priv fn rayLocal(raycaster: Raycaster, world: Matrix4) -> Ray {
+    let inverse = world
+    let _ = inverse.invert()
+    let local = raycaster.ray
+    let _ = local.applyMatrix4(inverse)
+    local
+}
+
+// r188 BatchedMesh.raycast: the sphere of the batch, then a Mesh with the draw range of its geometry for each visible instance.
+// r188 gives that Mesh no groups, so a list of materials has no hits.
+priv fn rayBatch(object: Object3D, raycaster: Raycaster, material: Material, mut intersects: Vec<Intersection>) {
+    if !rayReaches(raycaster, object) { return }
+    let part = batchOf(object)
+    let geometry = object.geometry()
+    let position = geometry.getAttribute("position")
+    if position is .None || material.isMaterialList() { return }
+    let normal = geometry.getAttribute("normal")
+    let uv = geometry.getAttribute("uv")
+    let index = geometry.getIndex()
+    let count = if index is .Some(list) { list.count() } else if position is .Some(points) { points.count() } else { 0.0 }
+    for id: u64 in 0..get64(part+BW_INSTANCE_LEN) {
+        let item = batchInstAt(part, id)
+        if item.active == 0 || item.visible == 0 { continue }
+        let world = Matrix4.new()
+        let own = Matrix4.new()
+        let _ = world.multiplyMatrices(object.matrixWorld().get(), batchMatrixAt(part, id, mut own))
+        let before = intersects.len()
+        let done = if batchAccelerator(part, item.geometry) is .Some(a) { a.raycastWith(object, world, raycaster, material, mut intersects) } else { false }
+        if !done && rayNears(raycaster, batchGeoSphereOf(object, part, item.geometry), world) {
+            let local = rayLocal(raycaster, world)
+            if local.intersectsBox(batchGeoBoxOf(object, part, item.geometry)) {
+                let range = batchGeoAt(part, item.geometry)
+                rayAttributesTriangles(position, normal, uv, index, false, object, local, raycaster, world, std.f64.max(0.0, range.start), std.f64.min(count, range.start+range.count), material.side(), 0u32, mut intersects)
+            }
+        }
+        for k: u64 in before..intersects.len() { intersects[k].batchId = .Some(id.to_u32()) }
+    }
+}
+
 priv fn rayGroupMaterial(list: Material, materialIndex: f64) -> Option<Material> {
     if materialIndex != materialIndex || materialIndex < 0.0 || materialIndex != std.f64.floor(materialIndex) { return .None }
     if materialIndex >= list.length().to_f64() { return .None }
@@ -192,24 +248,16 @@ priv fn rayGroupMaterial(list: Material, materialIndex: f64) -> Option<Material>
 // r188 Mesh.raycast and SkinnedMesh.raycast: the bounding sphere, the bounding box if there is one, then the triangles.
 priv fn rayGeometry(object: Object3D, geometry: BufferGeometry, world: Matrix4, raycaster: Raycaster, material: Material, mut intersects: Vec<Intersection>) {
     let skinned = hasState(object, SKINNED)
+    // A tree has the vertices at rest, so a mesh that bones or morph targets move does not use it.
+    if !skinned && (hasState(object, INSTANCED) || !isMorphed(object)) {
+        if geometry.accelerator() is .Some(a) { if a.raycastWith(object, world, raycaster, material, mut intersects) { return } }
+    }
     if skinned { if !rayReaches(raycaster, object) { return } }
     else {
         let bounds = drawnSphere(geometry)
-        let sphere = Sphere { center: bounds.center, radius: bounds.radius }
-        let _ = sphere.applyMatrix4(world)
-        let ray = raycaster.ray
-        let _ = ray.recast(raycaster.near)
-        if !sphere.containsPoint(ray.origin) {
-            let near = Vector3 {}
-            if ray.intersectSphere(sphere, mut near) is .None { return }
-            let reach = raycaster.far-raycaster.near
-            if ray.origin.distanceToSquared(near) > reach*reach { return }
-        }
+        if !rayNears(raycaster, Sphere { center: bounds.center, radius: bounds.radius }, world) { return }
     }
-    let inverse = world
-    let _ = inverse.invert()
-    let local = raycaster.ray
-    let _ = local.applyMatrix4(inverse)
+    let local = rayLocal(raycaster, world)
     let box = if skinned { object.boundingBox() } else { geometry.boundingBox() }
     if box is .Some(b) && !local.intersectsBox(b) { return }
     if material.isMaterialList() { rayAttributesList(geometry, skinned && geometry.hasSkin(), local, raycaster, world, object, material, mut intersects) }
@@ -224,6 +272,33 @@ priv fn rayCorner(attribute: Option<BufferAttribute>, i: u32) -> Vector3 {
 priv fn rayCornerUv(attribute: Option<BufferAttribute>, i: u32) -> Vector2 {
     let at = i.to_f64()
     if attribute is .Some(a) { Vector2.new(a.getX(at), a.getY(at)) } else { Vector2 {} }
+}
+
+// The addresses of a plain Float32Array of positions and of a 16 or 32 bit index, for the loop over all triangles.
+// 0 is another layout, and the loop then reads each number through its attribute.
+@derive(Copy) priv struct RawCorners { points: u64 = 0, stride: u64 = 12, count: u32 = 0, list: u64 = 0, wide: bool = false }
+priv fn RawCorners.of(position: Option<BufferAttribute>, index: Option<BufferAttribute>) -> RawCorners {
+    let raw = RawCorners {}
+    if position is .Some(a) && !a.isInterleavedBufferAttribute() && !a.normalized() && a.itemSize() >= 3.0 && a.array().typeName() == "Float32Array" {
+        raw.points = a.array().address()
+        raw.stride = a.itemSize().to_u64()*4
+        raw.count = a.count().to_u32()
+    }
+    if index is .Some(a) && !a.isInterleavedBufferAttribute() && !a.normalized() && a.itemSize() == 1.0 {
+        let kind = a.array().typeName()
+        raw.wide = kind == "Uint32Array"
+        if raw.wide || kind == "Uint16Array" { raw.list = a.array().address() }
+    }
+    raw
+}
+// The range of the loop ends at the count of the index.
+@inline(always) priv fn RawCorners.corner(raw: RawCorners, i: u32) -> u32 {
+    if raw.wide { std.web.load<u32>(raw.list+i.to_u64()*4) } else { std.web.load<u16>(raw.list+i.to_u64()*2).to_u32() }
+}
+@inline(always) priv fn RawCorners.point(raw: RawCorners, i: u32) -> Vector3 {
+    if i >= raw.count { return Vector3 { x: std.f64.NAN, y: std.f64.NAN, z: std.f64.NAN } }
+    let at = raw.points+i.to_u64()*raw.stride
+    Vector3 { x: std.web.load<f32>(at).to_f64(), y: std.web.load<f32>(at+4).to_f64(), z: std.web.load<f32>(at+8).to_f64() }
 }
 
 // r188 Mesh.getVertexPosition and SkinnedMesh.getVertexPosition.
@@ -252,12 +327,16 @@ priv fn rayAttributes(geometry: BufferGeometry, skinned: bool, local: Ray, rayca
 priv fn rayAttributesTriangles(position: Option<BufferAttribute>, normal: Option<BufferAttribute>, uv: Option<BufferAttribute>, index: Option<BufferAttribute>, posed: bool,
     object: Object3D, local: Ray, raycaster: Raycaster, world: Matrix4, start: f64, end: f64, materialSide: u32, materialIndex: u32, mut intersects: Vec<Intersection>) {
     let i = start
-    // ponytail: every triangle of the mesh, add a BVH if picking shows up in a profile.
+    let raw = if posed || end-start <= 3.0 { RawCorners {} } else { RawCorners.of(position, index) }
+    // Every triangle of the range. The package mesh_bvh has a tree for a large mesh.
     while i+2.0 < end {
-        let c = [i.to_u32(), i.to_u32()+1, i.to_u32()+2]
-        if index is .Some(list) { for k: u64 in 0..3 { c[k] = list.getX(i+k.to_f64()).to_u32() } }
-        let p = [rayCorner(position, c[0]), rayCorner(position, c[1]), rayCorner(position, c[2])]
-        if posed { for k: u64 in 0..3 { p[k] = rayPosed(object, c[k].to_u64()) } }
+        let first = i.to_u32()
+        let c = [first, first+1, first+2]
+        if raw.list != 0 { c = [raw.corner(first), raw.corner(first+1), raw.corner(first+2)] }
+        else if index is .Some(list) { for k: u64 in 0..3 { c[k] = list.getX(i+k.to_f64()).to_u32() } }
+        let p = if raw.points != 0 { [raw.point(c[0]), raw.point(c[1]), raw.point(c[2])] }
+            else if posed { [rayPosed(object, c[0].to_u64()), rayPosed(object, c[1].to_u64()), rayPosed(object, c[2].to_u64())] }
+            else { [rayCorner(position, c[0]), rayCorner(position, c[1]), rayCorner(position, c[2])] }
         let before = intersects.len()
         rayTriangleHit(object, world, raycaster, local, c[0], c[1], c[2], (i/3.0).to_u64(), p[0], p[1], p[2],
             Vector3 {}, Vector3 {}, Vector3 {}, Vector2 {}, Vector2 {}, Vector2 {}, materialSide, mut intersects, materialIndex)
@@ -295,6 +374,15 @@ priv fn rayAttributesList(geometry: BufferGeometry, skinned: bool, local: Ray, r
         let end = std.f64.min(count, std.f64.min(group.start+group.count, range.start+range.count))
         rayAttributesTriangles(position, normal, uv, index, posed, object, local, raycaster, world, start, end, gm.side(), group.materialIndex.to_u32(), mut intersects)
     }
+}
+
+// The raycast of one triangle, for a RaycastAccelerator. The tree finds the triangle and this adds its hit, so a mesh with
+// a tree gives the same hit as a mesh without one. Without an object the hit has none, and world is the identity.
+fn BufferGeometry.raycastTriangle(geometry: BufferGeometry, object: Option<Object3D>, world: Matrix4, raycaster: Raycaster, triangle: u64, side: u32, materialIndex: u32, mut intersects: Vec<Intersection>) {
+    let position = geometry.getAttribute("position")
+    if position is .None { return }
+    let start = (triangle*3).to_f64()
+    rayAttributesTriangles(position, geometry.getAttribute("normal"), geometry.getAttribute("uv"), geometry.getIndex(), false, object ?? Object3D {}, rayLocal(raycaster, world), raycaster, world, start, start+3.0, side, materialIndex, mut intersects)
 }
 
 // ---------- one triangle ----------

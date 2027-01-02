@@ -681,6 +681,13 @@ function emitAttr(E, a) { E.str(a.array.constructor.name); emitArray(E, a.array)
     assert.equal(rt.i, rt.view.length)
   }
 
+  // three.packages.isDisposed is a hook for packages: no use of a disposed handle traps in it.
+  {
+    const count = e.is_disposed(outPtr, OUT_CAPACITY)
+    assert.deepEqual([...new Float64Array(e.memory.buffer, outPtr, count)], [0, 1, 1, 0, 1],
+      'live, disposed, disposed as the mesh sees it, live copy, disposed copy')
+  }
+
   // geometry.attributes is a live view: property reads/writes observe both handles.
   {
     const E = new Expected()

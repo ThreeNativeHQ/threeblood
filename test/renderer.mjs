@@ -144,7 +144,6 @@ async function compare() {
         camera.lookAt(0, -0.5, 0)
         return { canvas, renderer, scene, other, camera, group: shadows(scene, renderer, camera) }
       }
-      const tint = (_renderer, _scene, _camera, _geometry, material) => { material.color.b = 0.75 }
       if (kind >= 36) {
         mesh(scene, 0.7, 0xffcc00, -0.9, 0, 0)
         mesh(scene, 1, 0x33aa55, 0.5, 0, 0)
@@ -248,11 +247,21 @@ async function compare() {
       return group
     }
     const byId = (a, b) => b.id - a.id
+    const tint = (_renderer, _scene, _camera, _geometry, material) => { material.color.b = 0.75 }
     function frame(app) {
       const { renderer, scene, other, camera, group } = app
       app.frames = (app.frames ?? 0) + 1
       if (kind === 75 && app.frames === 2) scene.children[1].geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(100, 0, 0), 0.1)
       if (kind === 80 && app.frames === 1) scene.children[1].layers.set(1)
+      // From case 85 on both meshes have a callback in each frame, and the third frame changes a material once.
+      // Case 90 changes the red in the second frame and restores it in the third one. The callback of case 91 changes nothing.
+      const turn = (_r, _s, _c, _g, material) => { material.color.r = 1 - material.color.r }
+      if (kind === 90 && app.frames === 2) scene.children[1].onBeforeRender = turn
+      if (kind >= 85 && kind !== 90 && app.frames === 1) {
+        if (kind === 89) scene.children[1].material = scene.children[0].material
+        if (kind === 86) scene.children[1].material.transparent = true
+        for (const child of scene.children) child.onBeforeRender = kind === 89 ? turn : kind === 91 ? () => {} : tint
+      }
       // Each case edits a warmed scene once, before the second picture.
       if (kind >= 36 && app.frames === 3) {
         const node = scene.children[1]
@@ -269,6 +278,10 @@ async function compare() {
         if (kind === 42) node.material.needsUpdate = true
         if (kind === 43) node.geometry.setDrawRange(0, 0)
         if (kind === 44) node.onBeforeRender = (_r, _s, _c, _g, material) => { material.color.b = 0.75 }
+        if (kind === 85) node.material.color.setHex(0xdd3311)
+        if (kind === 86) node.material.opacity = 0.4
+        if (kind === 87) node.material.side = THREE.BackSide
+        if (kind === 88) node.material = new MeshBasicMaterial({ color: 0x3366ee })
         if (kind === 45) { node.geometry.clearGroups(); node.geometry.addGroup(0, 36, 1) }
         if (kind === 46) group.children[0].castShadow = false
         if (kind === 47) node.receiveShadow = false
@@ -413,7 +426,8 @@ async function compare() {
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 84; kind++) {
+  for (let kind = 0; kind < 92; kind++) {
+    if (kind === 84) continue
     try { cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) }) } catch (error) { throw Error(`case ${kind}: ${error.message.split("\n")[0]}`) }
   }
   await lateCaster(84)
