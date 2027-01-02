@@ -114,7 +114,8 @@ async function reference(){
     }
   }
 }
-// CPU: the frame call alone. Frame: all frames with an empty queue every 12 frames. GPU: the sum of the render passes.
+// CPU: the frame call alone. Frame: all frames, with an empty queue every 120 frames.
+// Group12: the same every 12 frames, where the fixed delay of each empty queue is a large part. GPU: the sum of the render passes.
 async function measure([mode,frames]){
   const at=i=>mode*1e6+(i%1200)*10,median=list=>list.sort((a,b)=>a-b)[list.length>>1]
   const {queue,device,draw}=window
@@ -122,10 +123,12 @@ async function measure([mode,frames]){
   for(let i=0;i<(mode>1?140:frames/10);i++){await draw(at(i));await queue.onSubmittedWorkDone()}
   const cpu=[]
   for(let i=0;i<frames;i++){const t=performance.now();draw(at(i));cpu.push(performance.now()-t);await queue.onSubmittedWorkDone()}
-  const start=performance.now()
-  for(let i=0;i<frames;i++){draw(at(i));if(i%12===11)await queue.onSubmittedWorkDone()}
-  await queue.onSubmittedWorkDone()
-  const frame=(performance.now()-start)/frames
+  const whole=async group=>{
+    const start=performance.now()
+    for(let i=0;i<frames;i++){draw(at(i));if(i%group===group-1)await queue.onSubmittedWorkDone()}
+    return (performance.now()-start)/frames
+  }
+  const group12=await whole(12),frame=await whole(120)
   const set=device.createQuerySet({type:'timestamp',count:32}),size=256
   const resolved=device.createBuffer({size,usage:GPUBufferUsage.QUERY_RESOLVE|GPUBufferUsage.COPY_SRC})
   const read=device.createBuffer({size,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST})
@@ -148,7 +151,7 @@ async function measure([mode,frames]){
   }
   for(const x of [set,resolved,read]) x.destroy()
   if(window.failure) throw Error(window.failure)
-  return {cpu:median(cpu),gpu:median(gpu),frame,draws:last.draws,passes:last.passes,indices:last.indices}
+  return {cpu:median(cpu),gpu:median(gpu),frame,group12,draws:last.draws,passes:last.passes,indices:last.indices}
 }
 const median=list=>[...list].sort((a,b)=>a-b)[list.length>>1]
 
@@ -205,7 +208,7 @@ try {
           pairs.push(pair)
         }
         const row={name}
-        for(const arm of ['r188','threeblood']) row[arm]=Object.fromEntries(['cpu','gpu','frame','draws','passes','indices'].map(k=>[k,+median(pairs.map(p=>p[arm][k])).toFixed(3)]))
+        for(const arm of ['r188','threeblood']) row[arm]=Object.fromEntries(['cpu','gpu','frame','group12','draws','passes','indices'].map(k=>[k,+median(pairs.map(p=>p[arm][k])).toFixed(3)]))
         row.pairedFrameRatio=+median(pairs.map(p=>p.r188.frame/p.threeblood.frame)).toFixed(3)
         console.log(JSON.stringify(row))
         rows.push({...row,pairs})
