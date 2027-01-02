@@ -9,7 +9,9 @@ const module = await instrument(readFileSync('dist/app.wasm'))
 const engine = await bridge(module)
 // Startup only: input, output, the scene store with its first page, one geometry with its real attribute arrays,
 // the material store with its first page, and the GPU state that numbers the geometries.
-assert.equal(engine.allocations.value, 39)
+// Blood 0.0.30 grows the geometry UUID from 24 to 36 bytes via realloc, saving one fresh allocation.
+const startupAllocations = 38
+assert.equal(engine.allocations.value, startupAllocations)
 const extraImport = new WebAssembly.Module(Uint8Array.from([
   0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 2,7,1,1,97,1,98,0,0
 ]))
@@ -26,7 +28,7 @@ for (const count of [1, 10000]) {
     assert.equal(draws, count)
   }
   assert.equal(engine.memory.buffer, buffer)
-  assert.equal(engine.allocations.value, 39)
+  assert.equal(engine.allocations.value, startupAllocations)
   assert.deepEqual(engine.stats, {...before, calls:before.calls + 600, inputBytes:before.inputBytes + 7200})
   console.log(count, 'draws × 600 frames, 600 calls, 7200 input bytes, no growth or new views')
 }
