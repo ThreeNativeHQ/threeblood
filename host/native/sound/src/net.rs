@@ -435,6 +435,11 @@ async fn transport(url: Url, hash: Option<[u8; 32]>, calls: &mut UnboundedReceiv
         quic.max_idle_timeout(Some(Duration::from_secs(15).try_into().unwrap()));
         // What the network holds no longer counts as waiting, so this buffer stays small.
         quic.send_window(DATA as u64);
+        // Nobody reads the streams that a server opens, so these limits hold what it can put into them. HTTP/3 needs three of
+        // one direction.
+        quic.receive_window((4 * DATA as u32).into());
+        quic.max_concurrent_bidi_streams(0u32.into());
+        quic.max_concurrent_uni_streams(8u32.into());
         let verifier = hash.map(|hash| Arc::new(ServerHashVerification::new([Sha256Digest::new(hash)])) as Arc<dyn ServerCertVerifier>);
         let tls = build_default_tls_config(Arc::new(roots()), verifier);
         let config = wtransport::ClientConfig::builder();

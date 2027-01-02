@@ -48,7 +48,7 @@ Read in the code on 2027-01-01:
    An empty message on a stream says that the server ended that stream. A wrong call, such as a stream that is not open, closes the connection with a reason.
 3. **Browser:** `host/web/gpu/net.js` uses `WebTransport` and `WebSocket`. Load it at the first `netOpen`.
 4. **Native:** a module `net.rs` in the existing Rust crate, with `wtransport` and `tokio-tungstenite`. Its thread starts at the first `netOpen`. Keep one crate: two Rust static libraries in one program can define the same symbols of the Rust standard library. Use the root certificates of `webpki-roots`, so that Android and iOS need no system access.
-5. **Limits.** At most 8 connections. Received datagrams: keep the newest 256. Received reliable data: 1 MiB, and then a WebTransport stream stops reading and a WebSocket closes with a reason. An app in a hidden tab gets no frames, so these limits matter.
+5. **Limits.** At most 8 connections. Received datagrams: keep the newest 256. Received reliable data: 1 MiB, and then a WebTransport stream stops reading and a WebSocket closes with a reason. Each open stream can add one part of 64 KiB at most to that, because all streams of a connection read at the same time. Streams that the server opens: the app cannot read them. On native they hold at most 4 MiB for each connection, and a browser has its own limits. An app in a hidden tab gets no frames, so these limits matter.
 6. **Addresses.** `https` and `wss`, and `http` and `ws` only for `localhost` and `127.0.0.1`. Refuse an address with a user name, a password or a fragment. WebTransport takes only `https`. A WebSocket takes all four, so one `https` address can serve both transports.
 
 Risks, each with a check in phase 1:

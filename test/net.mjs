@@ -319,6 +319,8 @@ async function limits(host, server) {
     fast.send(1, Buffer.from('a'))
     fast.slow = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/flood`)
     fast.empty = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/empty`)
+    // A host does the calls of a frame at its end, so the long frame is the next one.
+    await server.turn()
     const frame = server.turn(Math.ceil(second * 11))
     await sleep(300)
     for (const one of [fast, fast.slow, fast.empty]) one.messages = []
