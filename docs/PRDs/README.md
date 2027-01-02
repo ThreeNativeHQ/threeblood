@@ -17,6 +17,7 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 | [041](assets/PRD-041-audio-stream.md) | `assets/` | Long music plays from its file, without decoding it all into memory | [v1.9.0](../releases/done/v1.9.0.md) | 024 |
 | [051](assets/PRD-051-asset-compiler.md) | `assets/` | The build makes the models of a game small by itself, with settings for each file | [v1.10.0](../releases/v1.10.0.md) | 027, 029 |
 | [055](assets/PRD-055-fbx-files.md) | `assets/` | A game loads FBX files | [v1.12.0](../releases/v1.12.0.md) | 051 |
+| [066](assets/PRD-066-gltf-loader-gaps.md) | `assets/` | Model files that open in Three.js also open here, with the right pose | [v1.10.0](../releases/v1.10.0.md) | — |
 | [049](platform/PRD-049-small-download.md) | `platform/` | A game creator starts with a download of 25 MB, not 206 MB | [v1.10.0](../releases/v1.10.0.md) | 007, 027 |
 | [039](three-api/PRD-039-extras-packages.md) | `three-api/` | Five optional packages: mesh BVH, camera controls, SDF text, instanced mesh, CSG | [v1.9.0](../releases/done/v1.9.0.md) | 017, 036 |
 | [057](three-api/PRD-057-api-pages.md) | `three-api/` | Each public name has a page with its Blood form | [v1.12.0](../releases/v1.12.0.md) | 011 |
