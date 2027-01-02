@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { instance } from './reference/instance.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,9 +17,7 @@ try {
   module = await WebAssembly.compile(readFileSync(wasm))
 } finally { rmSync(temp, { recursive: true }) }
 async function engine() {
-  const { exports } = await WebAssembly.instantiate(module)
-  exports.__wasm_call_ctors()
-  return named(exports)
+  return named(instance(module))
 }
 
 let t
@@ -710,8 +709,15 @@ for (let use = 0; use < 25; use++) {
 }
 {
   const e = await engine()
-  const saved = e.save()
+  // Locate the replacement's x before the trap so we can check it without re-entering Blood.
+  const marker = 98765.4321
+  const saved = e.save(marker)
+  const positions = new Float64Array(e.memory.buffer)
+  const x = positions.lastIndexOf(marker)
+  assert(x >= 0)
+  positions[x] = 0
+  assert.equal(e.replacement(saved), 0)
   assert.throws(() => e.write_saved(saved), /ThreeBlood: the app used a disposed object/)
-  assert.equal(e.replacement(saved), 0, 'A saved property moved the new node')
+  assert.equal(new Float64Array(e.memory.buffer)[x], 0, 'A saved property moved the new node')
 }
 console.log(total, 'scene values matched r188, and 32 uses of a disposed or missing object stopped with a clear error')

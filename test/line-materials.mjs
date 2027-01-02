@@ -2,6 +2,7 @@
 // every member's default and changed value, version after each change, then the method and
 // property-syntax cases.
 import assert from 'node:assert/strict'
+import { instance } from './reference/instance.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,8 +17,7 @@ try {
   execFileSync('tools/runtime/build', ['test/line-materials', 'line_materials_test.root', wasm], { stdio: 'inherit' })
   wasmModule = await WebAssembly.compile(readFileSync(wasm))
 } finally { rmSync(temp, { recursive: true }) }
-const e = (await WebAssembly.instantiate(wasmModule)).exports
-e.__wasm_call_ctors()
+const e = instance(wasmModule)
 
 // The class list in openKind order.
 const KINDS = [
@@ -704,7 +704,10 @@ for (const [name, program] of Object.entries(programs)) {
   const bytes = e.memory.buffer.byteLength
   assert(Math.abs(e.fogLife(200000) - 100000 * (0.5 + 0.00025)) < 1e-6, 'a saved fog changed when its scene went away')
   assert.equal(e.memory.buffer.byteLength, bytes, 'fog changes grow the memory')
-  for (const use of [0, 1, 2, 3, 4]) assert.throws(() => e.fogStale(use), WebAssembly.RuntimeError, 'use of a disposed fog ' + use)
+  for (const use of [0, 1, 2, 3, 4]) {
+    const fresh = instance(wasmModule)
+    assert.throws(() => fresh.fogStale(use), WebAssembly.RuntimeError, 'use of a disposed fog ' + use)
+  }
   assert.equal(e.fogStale(5), 1)
 }
 console.log(`${total} line material and fog values matched r188: every part a member of ${KINDS.length} classes, new(parameters), setValues, copy, clone, dispose and property syntax`)

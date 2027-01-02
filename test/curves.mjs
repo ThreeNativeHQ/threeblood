@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { instance } from './reference/instance.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, mkdirSync } from 'node:fs'
 import {
@@ -9,8 +10,8 @@ import { CatmullRom, QuadraticBezier, CubicBezier } from '../node_modules/three/
 
 mkdirSync('dist', { recursive: true })
 execFileSync('tools/runtime/build', ['test/curves', 'curves_test.root', 'dist/curves.wasm'], { stdio: 'inherit' })
-const { instance: { exports: e } } = await WebAssembly.instantiate(readFileSync('dist/curves.wasm'))
-e.__wasm_call_ctors()
+const module = await WebAssembly.compile(readFileSync('dist/curves.wasm'))
+const e = instance(module)
 
 const IN = 128
 const OUT = 100000
@@ -437,7 +438,10 @@ function memoryPlateauCase() {
 }
 memoryPlateauCase()
 console.log('20,000 disposed paths need no new memory')
-for (const use of [0, 1, 2, 5]) assert.throws(() => e.stale(use), WebAssembly.RuntimeError, 'use of a disposed curve ' + use)
+for (const use of [0, 1, 2, 5]) {
+  const fresh = instance(module)
+  assert.throws(() => fresh.stale(use), WebAssembly.RuntimeError, 'use of a disposed curve ' + use)
+}
 e.stale(3)
 {
   const path = new Path().lineTo(2, 3)
