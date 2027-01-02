@@ -1,7 +1,7 @@
 # PRD-050 — Shadow and meshlet levels build faster, with the algorithm of meshoptimizer
 
 **Status:** IN PROGRESS
-**Priority:** P2 — the first shadow of a mesh stops a frame, and a mesh above 20,000 triangles has no shadow levels because of that.
+**Priority:** P2 — the shadow levels of a mesh are made inside one frame, and that frame waits for them.
 **Complexity:** 5 (MEDIUM)
 **Owner:** ThreeBlood engineering, branch `mesh-simplifier`
 **Depends on:** PRD-006 (meshlets), PRD-019 (shadows)
@@ -34,19 +34,36 @@ Our code also removes parts of a mesh with vertices at one place (seams). Part 0
 
 1. Port `meshopt_simplify` to `src/pipelines/simplify.blood`: positions only, without the options that we do not use. Delete our simplifier.
 2. Use it for the shadow levels and the meshlet levels.
-3. Then measure a higher limit than 20,000 triangles for shadow levels. Change it only for a measured gain.
 
 **Why a port and not a link to the C++ library:** a link needs a C++ build for each of the seven targets in each app, and a change in BloodVolt, which compiles our `src` in its own workspace.
 
+## Result
+
+Four shadow levels of one mesh, Wasm in Node, one core of the second laptop, median of 9 rounds, load 0.7:
+
+| Mesh | Triangles | `main` | New | Share |
+|---|---:|---:|---:|---:|
+| mannequin | 8,012 | 14.5 ms | 6.8 ms | 47% |
+| knot | 12,000 | 20.6 ms | 8.3 ms | 40% |
+| ship, part 3 | 16,967 | 41.1 ms | 19.3 ms | 47% |
+| Xbot | 28,272 | 63.9 ms | 26.1 ms | 41% |
+| terrain | 57,800 | 134.9 ms | 39.3 ms | 29% |
+| ship, part 0 | 65,782 | 179.7 ms | 85.4 ms | 48% |
+
+The Blood code needs 1.3 to 1.5 times the time of the C++ library as Wasm.
+
+**A trade-off:** a mesh of many loose parts keeps more triangles. `steampunk_camera` keeps 82% to 91%, where `main` goes down to 6% and loses pieces of 45% of the size of the mesh without a matching error. So its shadow is more exact and costs more.
+
 ## Non-Goals
 
+- A higher limit than 20,000 triangles for shadow levels. Measure it when a real scene needs it.
 - Attributes in the simplifier. The levels of today use positions only.
 - Vertex cache order. PRD-044 measured that half of the triangles saved 17% of the GPU time of the terrain, so the order alone gives less.
 - A new public API.
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: The index lists and errors are equal to those of the library in r188, also with locked vertices, seams, borders and damaged meshes. — proof: `node test/simplify.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: The four shadow levels of the six meshes above need at most half of the time of `main`. — proof: old and new in turns in Node — Evidence: pending.
+- [x] AC-1 [local]: The index lists and errors are equal to those of the library, also with locked vertices, seams, borders and damaged meshes. — proof: `node test/simplify.mjs` — Evidence: 2027-01-01, second laptop, 102 lists of 17 meshes are equal to `meshopt_simplify` of commit `f2b5da2`, the version that BloodVolt uses. r188 ships version 1.1, which gives other lists.
+- [x] AC-2 [local]: The four shadow levels of the six meshes above need at most half of the time of `main`. — proof: old and new in turns in Node — Evidence: 2027-01-01, second laptop, load 0.7, 9 rounds: 29% to 48% of the time, see [Result](#result).
 - [ ] AC-3 [local]: The pictures of shadows and meshlets still match r188. — proof: `node test/shadow.mjs && node test/meshlets.mjs` — Evidence: pending.
 - [ ] AC-4 [local]: The stress scene is not slower than `main`, in the browser and native, and the Wasm of the cube does not grow. — proof: alternating runs, and `tools/web/build examples/cube` — Evidence: pending.
