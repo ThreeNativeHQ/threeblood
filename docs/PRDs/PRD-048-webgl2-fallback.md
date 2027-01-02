@@ -109,6 +109,7 @@ app.wasm → WGSL and the command stream → exec.js        → WebGPU
 - 2027-01-01 (lane webgl048): the host reads `forceWebGL` from the answer of `device_features`, which now gives the word of before. No export and no Three.js name is new.
 - 2027-01-01 (lane webgl048): WebGL2 uses `EXT_clip_control` for a depth from 0 to 1, as WebGPU has it, when the browser offers it. On the RTX 2080 this takes `reversed_depth_buffer` from 99.545% to 100.000%, and `materials_texture_manualmipmap` from 99.864% to 99.99%. On the Intel Iris Xe the second one stays at 99.845%, below the limit. That difference is open, and its cause is not known. The limits come from the RTX 2080, so no rule hides it.
 - 2027-01-01 (lane webgl048): four examples have a WebGL2 rule of their own in `test/official/limits.json`, and `docs/api/differences.md` lists them. `backdrop_area`, `postprocessing_traa` and `postprocessing_smaa` keep the limit of 99.9% and compare with r188 on WebGL2, because r188 itself differs by the same amount between its two backends. `volume_lighting` reads a texture inside a branch, where the mip level is undefined. It has a limit of 97%, and a second check without mip levels at 99.9%.
+- 2027-01-01 (lane webgl048): connections of PRD-042 work with WebGL2, because the device sits below the command reader. `WEBGL=1 NATIVE=0 node test/net.mjs` passes with one and with two threads on the RTX 2080.
 - 2027-01-01 (engineering): use data textures for all arrays. A uniform block can be as small as 16 KB, which is 204 object rows.
 
 ## Execution Phases
