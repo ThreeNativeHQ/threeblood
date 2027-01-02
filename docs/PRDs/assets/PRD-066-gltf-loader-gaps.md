@@ -116,9 +116,9 @@ In r188, `loadTextureImage` returns `null` after a failed picture, and `assignTe
 - [x] AC-2 [local]: The bounding box and sphere of a mesh with morph targets are equal to r188. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, the morph fixture dump matches r188 boundingBox and boundingSphere.
 - [x] AC-3 [local]: A WebP or AVIF source that does not exist gives an error and no trap. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, "ok EXT_texture_webp: a missing picture is an error" and "ok EXT_texture_avif: a missing picture is an error".
 - [x] AC-4 [local]: These files load as in r188: a 65 MiB buffer, a `KHR_animation_pointer` channel, an animated node outside the scenes, and a damaged KTX2 picture. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, "ok 65 MiB buffer", "ok KHR_animation_pointer channel", "ok animated node outside the scenes", "ok damaged KTX2 picture" and "ok missing KTX2 file".
-- [ ] AC-5 [local]: A model in `assets/models/` shows its pictures `My%20Tex.png` and `../tex.png`, in the browser and in the native Linux host. `../../x.png` and `%2e%2e/%2e%2e/x.png` are refused in both. — proof: `node test/gltf.mjs` — Evidence: pending.
-- [ ] AC-6 [local]: Loading and skinning keep their results, and the stress scene is not slower than `main` in three alternating pairs. — proof: `node test/assets.mjs && node test/animation.mjs && node test/textures.mjs`, and the stress gate — Evidence: pending.
-- [ ] AC-7 [local]: The list of differences names the address rule and the refused files. — proof: `node tools/api-status.mjs --check` — Evidence: pending.
+- [x] AC-5 [local]: A model in `assets/models/` shows its pictures `My%20Tex.png` and `../tex.png`, in the browser and in the native Linux host. `../../x.png` and `%2e%2e/%2e%2e/x.png` are refused in both. — proof: `node test/gltf.mjs picture` — Evidence: 2027-01-02 exit 0 under `tools/hidden-display`: "native Linux host shows both pictures and refuses both escaping models"; "native against Chromium: within 1, differing 0, worst 0"; "Chromium shows both pictures and refuses both escaping models". `node test/gltf.mjs` exit 0 ("model file addresses passed") and `NATIVE_TEST=1 tools/native/build test/gltf-pictures/app <out>` ran 32 host tests, 0 failed.
+- [x] AC-6 [local]: Loading and skinning keep their results, and the stress scene is not slower than `main` in three alternating pairs. — proof: `node test/assets.mjs && node test/animation.mjs && node test/textures.mjs`, and the stress gate — Evidence: 2027-01-02, all three exit 0 ("Asset bounds, path restrictions, fetch errors and stale completions passed", "1049 seeded action steps matched r188", textures pass in browser and native). Stress: build of `2dc984df` against a build of `main` `0db2b2a1`, `python3 tools/stress-gate.py measure threeblood-native --run 1..3`, alternating branch and main, all six rows `"void": null`, RTX 2080, load 1.7 to 11.9. Frame p50 ms (branch / main): 0.684 / 0.701, 0.705 / 0.691, 0.689 / 0.691; median 0.689 vs 0.691 (0.3% faster). CPU p50 median 0.550 vs 0.550 ms; GPU p50 median 0.638 vs 0.644 ms. Same scene picture: far 100.00%, people 99.66%, close 100.00%, close 15 s later 100.00%.
+- [x] AC-7 [local]: The list of differences names the address rule and the refused files. — proof: `node tools/api-status.mjs --check` — Evidence: 2027-01-02 exit 0; `docs/api/differences.md` `GLTFLoader.parseAsync` row: "A model reads files only inside assets/ (no https:// or other scheme): each %XX is decoded before the check and a name/.. pair is removed; My%20Tex.png and ../tex.png load, ../../x.png and %2e%2e/%2e%2e/x.png are refused".
 
 ## Integration Ledger
 
@@ -156,11 +156,12 @@ In r188, `loadTextureImage` returns `null` after a failed picture, and `assignTe
 
 #### Phase 3: Names with spaces and parent folders
 
-**Status:** NOT STARTED
-**Files:** src/loaders/manager.blood, src/loaders/validate.blood, src/loaders/gltf.blood, src/loaders/image.blood, host/blood/assets.blood, host/blood/assets_tests.blood, host/web/assets/index.js, api/r188/checked/004a.txt, docs/api/differences.md
+**Status:** DONE
+**Done in the branch:** case 5 repaired. `node test/gltf.mjs` exits 0 ("model file addresses passed"), `node test/assets.mjs` exits 0, the picture test `node test/gltf.mjs picture` shows both pictures and refuses both escapes in the native Linux host and Chromium, and the stress scene matches `main` in three alternating pairs.
+**Files:** src/loaders/manager.blood, src/loaders/validate.blood, src/loaders/gltf.blood, host/blood/assets.blood, host/blood/assets_tests.blood, host/web/assets/index.js, api/r188/checked/004a.txt, docs/api/differences.md, test/gltf.mjs, test/gltf-picture.mjs, test/gltf-pictures/, test/reference/browser.mjs
 **Implementation:** Case 5, then the regression and speed checks.
 
-- [ ] Pictures with these names show in both hosts, and nothing outside `assets/` loads. — proof: `node test/gltf.mjs && node test/assets.mjs` — covers AC-5, AC-6, AC-7.
+- [x] Pictures with these names show in both hosts, and nothing outside `assets/` loads. — proof: `node test/gltf.mjs && node test/assets.mjs && node test/gltf.mjs picture`, `NATIVE_TEST=1 tools/native/build test/gltf-pictures/app <out>`, `node tools/api-status.mjs --check` — covers AC-5, AC-6, AC-7. Evidence 2027-01-02: those commands exit 0; picture test under `tools/hidden-display` reports within 1, differing 0, worst 0; the native host Blood tests ran 32, 0 failed; the stress pairs and the regression tests are under AC-6.
 
 ## References
 
