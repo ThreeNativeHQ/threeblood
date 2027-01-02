@@ -89,7 +89,7 @@ Browser CPU time covers the page thread. Godot draws the same objects and poses 
 
 ## When to expect a gain
 
-- **Many separate or animated meshes:** expect a large gain. In the stress scene, Three.js spends 26.7 ms on the CPU and 2.9 ms on the GPU per frame. Most of that is draw calls. With [ThreeRT batching](../../bench/threert/README.md), Three.js needs 4.8 ms of CPU time, and ThreeBlood needs 0.8 ms for the same number of triangles.
+- **Many separate or animated meshes:** expect a large gain. As it ships in the stress scene, Three.js spends 26.1 ms on the CPU and 3.0 ms on the GPU per frame. Most of that is draw calls. With [ThreeRT batching](../../bench/threert/README.md) and equal work, Three.js needs 4.8 ms of CPU time, and ThreeBlood needs 0.8 ms for the same number of triangles.
 - **Few draws, or meshes that you already instance:** expect a small gain or a loss. In our test, ThreeBlood took 8% less time per frame for 10,000 instanced boxes and 21% less for 127 terrain meshes, but longer in short bursts of frames. Before these changes, a user measured [both cases](https://github.com/ThreeNativeHQ/threeblood/issues/37). With 127 terrain draws, ThreeBlood took 23% more time per frame than Three.js on WebGPU. With 10,000 boxes in four `InstancedMesh` batches, it took 1.41 ms of CPU time and Three.js took 0.78 ms.
 - **Phones:** not measured. Android runs only in an emulator, and the build for a real iPhone is not run.
 
