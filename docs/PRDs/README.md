@@ -10,6 +10,7 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 |---|---|---|---|---|
 | [043](performance/PRD-043-matched-benchmarks.md) | `performance/` | Benchmarks that compare equal work, and a terrain that is not slower than r188 | [v1.10.0](../releases/v1.10.0.md) | 003 |
 | [044](performance/PRD-044-cluster-culling.md) | `performance/` | Stopped · Big meshes draw only the triangle groups that the camera can see | — | 043 |
+| [050](PRD-050-mesh-simplifier.md) | `./` | Faster shadow and meshlet levels with meshoptimizer · [BloodVolt follow-up](PRD-051-meshoptimizer-for-engines.md) | [v1.10.0](../releases/v1.10.0.md) | 006, 019 |
 | [052](performance/PRD-052-automatic-detail-levels.md) | `performance/` | A far model draws fewer triangles, and nobody sees it | [v1.11.0](../releases/v1.11.0.md) | 050, 051 |
 | [053](performance/PRD-053-texture-streaming.md) | `performance/` | Near textures load sharp, and far textures stay small | [v1.11.0](../releases/v1.11.0.md) | 051 |
 | [054](performance/PRD-054-upscaling.md) | `performance/` | `fsr1`, `sharpen` and `taau`: a game draws fewer pixels and still looks sharp | [v1.11.0](../releases/v1.11.0.md) | 020 |
