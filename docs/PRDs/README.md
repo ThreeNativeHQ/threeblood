@@ -50,7 +50,7 @@
 | [045](done/PRD-045-avif-exr.md) | Done · AVIF pictures load in native apps, and EXR files load everywhere | 040 |
 | [046](done/PRD-046-blood-gpu-library.md) | Rejected · bgpu missed the 5% CPU reduction on the two-thread stress scene | — |
 | [047](done/PRD-047-blood-network-backend.md) | Rejected · The network code in Blood saves at most 2.5 MB, and its cryptography has no audit | 042 |
-| [048](PRD-048-webgl2-fallback.md) | A browser without WebGPU draws the same app with WebGL2 | — |
+| [048](done/PRD-048-webgl2-fallback.md) | Done · A browser without WebGPU draws the same app with WebGL2 | — |
 | [049](PRD-049-small-download.md) | A game creator starts with a download of 25 MB, not 206 MB | 007, 027 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
