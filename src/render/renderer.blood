@@ -9,7 +9,7 @@ pub struct RequiredLimits { maxStorageBuffersInVertexStage: u32 = 0 }
 pub struct WebGPURendererParameters {
     alpha: bool = true, depth: bool = true, stencil: bool = false, antialias: bool = false, samples: u32 = 0, reversedDepthBuffer: bool = false, logarithmicDepthBuffer: bool = false
     outputBufferType: u32 = 1016
-    // forceWebGL is a WebGL fallback of r188; the host runs WebGPU only.
+    // The browser host draws with WebGL2 then. The native host keeps its own graphics API.
     forceWebGL: bool = false, requiredLimits: RequiredLimits = RequiredLimits {}
 }
 pub struct ShadowMap { pub enabled: bool = false, pub transmitted: bool = false, pub type: u32 = PCFShadowMap }
@@ -143,6 +143,7 @@ pub struct WebGPURenderer {
 
 pub fn WebGPURenderer.new(parameters: WebGPURendererParameters = WebGPURendererParameters {}) -> WebGPURenderer {
     let p = parameters
+    if p.forceWebGL { std.web.setSpareWord(FEATURES_WORD, std.web.spareWord(FEATURES_WORD) | FORCE_WEBGL) }
     let home = CanvasTarget.new(Element.canvas())
     WebGPURenderer {
         alpha: p.alpha, depth: p.depth, stencil: p.stencil, reversedDepthBuffer: p.reversedDepthBuffer
@@ -164,7 +165,11 @@ priv const FEATURES_WORD: u64 = 55
 priv const FEATURES: [str; 20] = ["depth-clip-control", "depth32float-stencil8", "texture-compression-bc", "texture-compression-bc-sliced-3d", "texture-compression-etc2",
     "texture-compression-astc", "texture-compression-astc-sliced-3d", "timestamp-query", "indirect-first-instance", "shader-f16", "rg11b10ufloat-renderable", "bgra8unorm-storage",
     "float32-filterable", "float32-blendable", "clip-distances", "dual-source-blending", "subgroups", "core-features-and-limits", "texture-formats-tier1", "texture-formats-tier2"]
+// forceWebGL of a renderer, in the same word.
+priv const FORCE_WEBGL: u64 = 0x80000000
 pub fn setDeviceFeatures(bits: u32) { std.web.setSpareWord(FEATURES_WORD, bits.to_u64()) }
+// For the host: FORCE_WEBGL is in the word after the app starts.
+pub fn deviceFeatures() -> u32 { std.web.spareWord(FEATURES_WORD).to_u32() }
 pub fn WebGPURenderer.hasFeature(r: WebGPURenderer, name: str) -> bool {
     let _ = r
     // r188 also takes the names of the WebGL extensions.

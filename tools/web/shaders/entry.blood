@@ -1,0 +1,309 @@
+// shaders.wasm: the WGSL of a module as GLSL ES 3.00, for a browser without WebGPU. host/web/gpu/exec-webgl2.js calls it.
+namespace web
+pub fn root() {}
+
+// io holds the WGSL at the start, and the answer after the call. The answer has one part for each entry point and ends each
+// with a 0 byte: the letter of the stage (v, f), the GLSL, a 0 byte, then a line for each texture "t name group binding" and
+// for each uniform block "u name group binding". GLSL ES 3.00 has no binding numbers, so the host binds by name. A texture
+// line also has the group and the binding of its sampler, or nothing. An error is the letter e and its text.
+// Gives the bytes of the answer, or 0 when io is too small for it.
+@export("translate")
+pub fn translate(length: u32, mut io: [u8]) -> u32 {
+    let source = std.bytes.Bytes.new()
+    source.push_bytes(io[0..length.to_u64()])
+    let text = answer(source.into_str_lossy())
+    if text.len() > io.len() { return 0 }
+    for i: u64 in 0..text.len() { io[i] = text.byte(i) }
+    text.len().to_u32()
+}
+priv fn answer(given: str) -> str {
+    let first = try { bnaga.lower(bnaga.wgsl.parse(given, bnaga.wgsl.Options { capabilities: bnaga.CAP_ALL })?)? } catch { e => return "e${e.render(given, "shader")}" }
+    let source = rewritten(given, first)
+    let module = try { bnaga.lower(bnaga.wgsl.parse(source, bnaga.wgsl.Options { capabilities: bnaga.CAP_ALL })?)? } catch { e => return "e${e.render(source, "shader")}" }
+    let info = try { bnaga.validate(module, bnaga.ValidationOptions { capabilities: bnaga.glsl_out.SUPPORTED_CAPABILITIES })? } catch { e => return "e${e.report().render(source, "shader")}" }
+    let out = ""
+    for entry in module.entry_points {
+        let letter = match entry.stage { .Vertex => "v", .Fragment => "f", _ => return "eWebGL2 has no compute shaders" }
+        let options = bnaga.glsl_out.Options { version: bnaga.glsl_out.Version.Embedded { version: 300, is_webgl: true } }
+        let pipeline = bnaga.glsl_out.PipelineOptions { shader_stage: entry.stage, entry_point: entry.name.clone() }
+        let made = try { bnaga.glsl_out.write(module, info, options, pipeline, bnaga.back.BoundsChecks {})? } catch { e => return "e${e.text()}" }
+        out.push(letter)
+        out.push(made.text)
+        out.push("\0")
+        for t in made.reflection.textures {
+            out.push("t ${t.name} ${place(module, t.texture)}")
+            if t.sampler is .Some(s) { out.push(" ${place(module, s)}") }
+            out.push("\n")
+        }
+        for u in made.reflection.uniforms { out.push("u ${u.name} ${place(module, u.global)}\n") }
+        out.push("\0")
+    }
+    out
+}
+priv fn place(module: bnaga.Module, id: bnaga.GlobalId) -> str {
+    if module.globals[id.ix.to_u64()].binding is .Some(b) { return "${b.group} ${b.binding}" }
+    "0 0"
+}
+
+// ---------- arrays in textures ----------
+// WebGL2 has no storage buffers and no depth texture that a shader reads without a comparison. So a read-only storage
+// buffer becomes a texture_2d<u32> with 2048 texels in a row and 4 words in a texel, and such a depth texture becomes a
+// float texture. Both changes are in the WGSL text, because the WebGPU text must stay as it is.
+priv struct Rewriter {
+    module: bnaga.Module
+    layouts: Vec<bnaga.Layout>
+    source: str
+    // The functions that read a buffer.
+    helpers: Vec<str> = []
+}
+// A place in a buffer: bytes that are known, then a sum in texels and a sum in words that the shader computes.
+priv struct Place { bytes: u32 = 0, texels: str = "", words: str = "" }
+
+priv fn is_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+priv fn skip_space(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && is_space(text.byte(i)) { i += 1 }
+    i
+}
+// The end of the name at `at`.
+priv fn word_end(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && is_word(text.byte(i)) { i += 1 }
+    i
+}
+// The bracket that closes the one at `at`.
+priv fn closing(text: str, at: u64) -> u64 {
+    let depth = 0u32
+    for i: u64 in at..text.len() {
+        let c = text.byte(i)
+        if c == '(' || c == '[' { depth += 1 }
+        if c == ')' || c == ']' { depth -= 1; if depth == 0 { return i } }
+    }
+    text.len() - 1
+}
+priv fn part(text: str, from: u64, to: u64) -> str { let v: view str = text[from..to]; v.to_owned() }
+priv fn find(text: str, word: str, from: u64) -> Option<u64> {
+    let rest: view str = text[from..]
+    try { .Some(from + rest.find(word)?) } catch { std.NotFound { .. } => .None }
+}
+priv fn add(mut sum: str, term: str) { if sum != "" { sum.push(" + ") }; sum.push(term) }
+
+priv fn Rewriter.inner(r: Rewriter, id: bnaga.TypeId) -> bnaga.TypeInner { r.module.types.inner(id) }
+priv fn Rewriter.stride(r: Rewriter, id: bnaga.TypeId) -> u32 { r.layouts[id.ix.to_u64()].stride() }
+// The global of a storage buffer or of a depth texture without a comparison, and its type.
+priv fn Rewriter.global(r: Rewriter, name: str) -> Option<u64> {
+    for i: u64 in 0..r.module.globals.len() { if r.module.globals[i].name is .Some(n) && n == name { return .Some(i) } }
+    .None
+}
+priv fn Rewriter.is_buffer(r: Rewriter, global: u64) -> bool { r.module.globals[global].space is .Storage { access } && access & 2 == 0 }
+priv fn Rewriter.is_depth(r: Rewriter, global: u64) -> bool {
+    if r.inner(r.module.globals[global].ty) is .Image { class: .Depth { .. }, .. } {
+        let .Some(name) = r.module.globals[global].name else { return false }
+        for call in ["Compare(", "CompareLevel("] { if r.source.contains("$call$name,") || r.source.contains("$call $name,") { return false } }
+        return true
+    }
+    false
+}
+priv fn scalar_text(s: bnaga.Scalar) -> str { match s.kind { .Float => "f32", .Sint => "i32", _ => "u32" } }
+
+priv fn Rewriter.help(mut r: Rewriter, text: str) { if !r.helpers.contains(text) { r.helpers.push(text.clone()) } }
+priv fn Rewriter.texel(mut r: Rewriter, name: str, place: Place, more: u32) -> str {
+    r.help("fn ${name}_t(i : u32) -> vec4<u32> { return textureLoad($name, vec2<u32>(i & 2047u, i >> 11u), 0); }\n")
+    let at = place.texels.clone()
+    let whole = (place.bytes + more) / 16
+    if whole != 0 || at == "" { add(mut at, "${whole}u") }
+    "${name}_t($at)"
+}
+// The value of the type at a place.
+priv fn Rewriter.read(mut r: Rewriter, name: str, id: bnaga.TypeId, place: Place) -> str {
+    match r.inner(id) {
+        .Scalar(s) => r.vector(name, s, 1, place, 0)
+        .Vector { size, scalar } => r.vector(name, scalar, size.count(), place, 0)
+        .Matrix { columns, rows, scalar } => {
+            // A function, so that the shader computes the place once.
+            let step: u32 = if rows.count() == 2 { 8 } else { 16 }
+            let wide = place.words != ""
+            let type = "mat${columns.count()}x${rows.count()}<${scalar_text(scalar)}>"
+            let from = if wide { Place { words: "i" } } else { Place { bytes: place.bytes % 16, texels: "i" } }
+            let all = ""
+            for c: u32 in 0..columns.count() {
+                if c != 0 { all.push(", ") }
+                all.push(r.vector(name, scalar, rows.count(), from, c * step))
+            }
+            let call = "${name}_m${columns.count()}${rows.count()}${if wide { "w" } else { "_${place.bytes % 16}" }}"
+            r.help("fn $call(i : u32) -> $type { return $type($all); }\n")
+            if wide { return "$call(${word_sum(place, 0)})" }
+            let at = place.texels.clone()
+            if place.bytes >= 16 || at == "" { add(mut at, "${place.bytes / 16}u") }
+            "$call($at)"
+        }
+        .Array { base, size: .Constant(n), stride } => {
+            let all = ""
+            for i: u32 in 0..n {
+                if i != 0 { all.push(", ") }
+                let item = place.clone()
+                item.bytes += i * stride
+                all.push(r.read(name, base, item))
+            }
+            "array($all)"
+        }
+        .Struct { members, .. } => {
+            let all = ""
+            for i: u32 in 0..members.len {
+                if i != 0 { all.push(", ") }
+                let item = place.clone()
+                item.bytes += r.module.types.member(members, i).offset
+                let type = r.module.types.member(members, i).ty
+                all.push(r.read(name, type, item))
+            }
+            "${r.module.types.items[id.ix.to_u64()].name ?? ""}($all)"
+        }
+        _ => name.clone()
+    }
+}
+priv fn word_sum(place: Place, more: u32) -> str {
+    let at = place.words.clone()
+    if place.texels != "" { add(mut at, "4u * (${place.texels})") }
+    if place.bytes + more != 0 { add(mut at, "${(place.bytes + more) / 4}u") }
+    at
+}
+priv fn Rewriter.vector(mut r: Rewriter, name: str, s: bnaga.Scalar, count: u32, place: Place, more: u32) -> str {
+    let value = if place.words == "" {
+        let c = ((place.bytes + more) % 16 / 4).to_u64()
+        let letters = "xyzw"
+        "${r.texel(name, place, more)}${if count == 4 { "" } else { ".${part(letters, c, c + count.to_u64())}" }}"
+    } else if count == 1 {
+        let _ = r.texel(name, Place {}, 0)
+        r.help("fn ${name}_w(i : u32) -> u32 { return ${name}_t(i >> 2u)[i & 3u]; }\n")
+        "${name}_w(${word_sum(place, more)})"
+    } else {
+        let _ = r.texel(name, Place {}, 0)
+        r.help("fn ${name}_w2(i : u32) -> vec2<u32> { let t = ${name}_t(i >> 2u); return select(t.xy, t.zw, (i & 2u) != 0u); }\n")
+        "${name}_w2(${word_sum(place, more)})"
+    }
+    if s.kind is .Uint { return value }
+    if count == 1 { "bitcast<${scalar_text(s)}>($value)" } else { "bitcast<vec$count<${scalar_text(s)}>>($value)" }
+}
+priv fn Rewriter.step(mut r: Rewriter, mut place: Place, index: str, stride: u32) {
+    let term = "u32($index)"
+    if stride % 16 == 0 { add(mut place.texels, if stride == 16 { term } else { "$term * ${stride / 16}u" }) }
+    else { add(mut place.words, if stride == 4 { term } else { "$term * ${stride / 4}u" }) }
+}
+// The text with each use of such a buffer or texture replaced.
+priv fn Rewriter.convert(mut r: Rewriter, text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_word(text.byte(i)) {
+            let from = i
+            while i < text.len() && !is_word(text.byte(i)) { i += 1 }
+            out.push(part(text, from, i))
+            continue
+        }
+        let end = word_end(text, i)
+        let word = part(text, i, end)
+        let member = i > 0 && text.byte(i - 1) == '.'
+        // A read of a depth texture gives one number, and not a vector.
+        if !member && word.starts_with("texture") && end < text.len() && text.byte(end) == '(' {
+            let from = skip_space(text, end + 1)
+            let first = part(text, from, word_end(text, from))
+            if r.global(first) is .Some(g) && r.is_depth(g) && (word == "textureLoad" || word.starts_with("textureSample")) {
+                let close = closing(text, end)
+                let inside = r.convert(part(text, end + 1, close))
+                let last: u64 = 0
+                let depth = 0u32
+                for k: u64 in 0..inside.len() {
+                    let c = inside.byte(k)
+                    if c == '(' || c == '[' { depth += 1 }
+                    if c == ')' || c == ']' { depth -= 1 }
+                    if c == ',' && depth == 0 { last = k }
+                }
+                // The last argument of a load is the level, or the sample of a texture that the host resolved to one.
+                let many = r.inner(r.module.globals[g].ty) is .Image { class: .Depth { multi: true }, .. }
+                if word == "textureLoad" && many { inside = "${part(inside, 0, last)}, 0" }
+                if word == "textureSampleLevel" { inside = "${part(inside, 0, last)}, f32(${part(inside, last + 1, inside.len())})" }
+                out.push("$word($inside).x")
+                i = close + 1
+                continue
+            }
+        }
+        i = end
+        let global = if member { Option<u64>.None } else { r.global(word) }
+        let .Some(g) = global else { out.push(word); continue }
+        if !r.is_buffer(g) { out.push(word); continue }
+        let type = r.module.globals[g].ty
+        let place = Place {}
+        loop {
+            let c: u8 = if i < text.len() { text.byte(i) } else { ' ' }
+            match r.inner(type) {
+                .Array { base, stride, .. } if c == '[' => {
+                    let close = closing(text, i)
+                    let index = r.convert(part(text, i + 1, close))
+                    r.step(mut place, index, stride)
+                    type = base
+                    i = close + 1
+                }
+                .Struct { members, .. } if c == '.' => {
+                    let stop = word_end(text, i + 1)
+                    let wanted = part(text, i + 1, stop)
+                    for m: u32 in 0..members.len {
+                        if r.module.types.member(members, m).name is .Some(n) && n == wanted {
+                            place.bytes += r.module.types.member(members, m).offset
+                            type = r.module.types.member(members, m).ty
+                            break
+                        }
+                    }
+                    i = stop
+                }
+                .Matrix { rows, scalar, .. } if c == '[' => {
+                    let close = closing(text, i)
+                    let index = r.convert(part(text, i + 1, close))
+                    r.step(mut place, index, if rows.count() == 2 { 8 } else { 16 })
+                    i = close + 1
+                    out.push(r.vector(word, scalar, rows.count(), place, 0))
+                    break
+                }
+                _ => { out.push(r.read(word, type, place)); break }
+            }
+        }
+    }
+    out
+}
+priv fn rewritten(source: str, move module: bnaga.Module) -> str {
+    let layouts = module.type_layouts() ?? []
+    let r = Rewriter { module, layouts, source: source.clone() }
+    let code = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    // The declarations. Between them is the code that uses them.
+    while find(source, "var", i) is .Some(at) {
+        i = at + 3
+        if at > 0 && is_word(source.byte(at - 1)) { continue }
+        let name_at = skip_space(source, i)
+        if name_at < source.len() && source.byte(name_at) == '<' {
+            while source.byte(name_at) != '>' { name_at += 1 }
+            name_at = skip_space(source, name_at + 1)
+        } else if name_at == i { continue }
+        let name_end = word_end(source, name_at)
+        let name = part(source, name_at, name_end)
+        let colon = skip_space(source, name_end)
+        if colon >= source.len() || source.byte(colon) != ':' { continue }
+        let .Some(g) = r.global(name) else { continue }
+        let buffer = r.is_buffer(g)
+        if !buffer && !r.is_depth(g) { continue }
+        let stop = find(source, ";", colon) ?? { continue }
+        code.push(r.convert(part(source, from, at)))
+        let arrayed = r.inner(r.module.globals[g].ty) is .Image { arrayed: true, .. }
+        let cube = r.inner(r.module.globals[g].ty) is .Image { dim: .Cube, .. }
+        code.push(if buffer { "var $name : texture_2d<u32>" } else { "var $name : texture_${if cube { "cube" } else { "2d" }}${if arrayed { "_array" } else { "" }}<f32>" })
+        from = stop
+        i = stop
+        changed = true
+    }
+    if !changed { return source.clone() }
+    code.push(r.convert(part(source, from, source.len())))
+    for h in r.helpers { code.push(h) }
+    code
+}

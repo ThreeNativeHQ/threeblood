@@ -1,0 +1,33 @@
+#!/bin/sh
+# tools/web/shaders/build <folder>
+# Puts shaders.wasm and its license in the folder: bnaga, which translates WGSL to GLSL for a browser without WebGPU.
+# The result stays in .tools, under the hash of its sources. Only the pinned commit is read. BGPU_REPO can name a local clone.
+set -eu
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+blood=${BLOOD:-"$root/.tools/blood"}
+rev=92af7d605179adb6f1240e853cad0fa786e8afc4
+sum=$(command -v sha256sum || echo shasum -a 256)
+key=$(cat "$root"/tools/web/shaders/* | $sum | cut -c1-12)
+made=$root/.tools/shaders-$key
+if [ ! -d "$made" ]; then
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    mkdir "$work/source" "$work/tools" "$work/made"
+    if [ -n "${BGPU_REPO:-}" ]; then git -C "$BGPU_REPO" archive --prefix=bgpu/ "$rev" > "$work/bgpu.tar"
+    else
+        curl -fsSL "https://codeload.github.com/Joseluk/bgpu/tar.gz/$rev" -o "$work/bgpu.tgz"
+        echo "9aabeef3657d6633cb750821cda8a5a2032efac4ea863871d86e32a1fdb9cc39  $work/bgpu.tgz" | $sum -c - >&2
+        gzip -dc "$work/bgpu.tgz" > "$work/bgpu.tar"
+    fi
+    tar xf "$work/bgpu.tar" -C "$work/source"
+    cp -R "$work"/source/*/pkg/bnaga "$work/bnaga"
+    cp -R "$root/.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std" "$work/std"
+    cp "$root"/tools/web/shaders/*.blood "$work/tools/"
+    echo 'Workspace { members: ["std", "bnaga", "tools"] }' > "$work/workspace.blood"
+    (cd "$work" && "$blood" build --db "$work/.store" web.root --release --emit cdylib --target wasm32-unknown-unknown -o made/shaders.wasm) >&2
+    cat "$work/bnaga/LICENSE" "$work/bnaga/THIRD-PARTY-NOTICES.md" > "$work/made/LICENSE-bnaga"
+    # Other checkouts share .tools, so the last step is a rename.
+    mv "$work/made" "$made.$$"
+    if [ -d "$made" ]; then rm -rf "$made.$$"; else mv "$made.$$" "$made"; fi
+fi
+cp "$made"/* "$1/"

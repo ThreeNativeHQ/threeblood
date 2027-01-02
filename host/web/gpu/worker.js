@@ -52,8 +52,9 @@ self.onmessage = async ({ data: message }) => {
   try {
     if (message.type === 'init') {
       app = await open(message.width, message.height, message.close, message.time, message.features)
-      postMessage({ type: 'ready', stress: app.stress })
-    } else if (message.type === 'return') free.push(message.slot)
+      postMessage({ type: 'ready', stress: app.stress, forceWebGL: app.forceWebGL })
+    } else if (message.type === 'features') app.features(message.features)
+    else if (message.type === 'return') free.push(message.slot)
     else if (message.type === 'record') app.push(message.kind, message.payload, message.bytes)
     else if (message.type === 'read') {
       const [id, target] = reads.get(message.ticket) ?? []
