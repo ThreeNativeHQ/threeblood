@@ -21,7 +21,14 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 | [049](platform/PRD-049-small-download.md) | `platform/` | A game creator starts with a download of 25 MB, not 206 MB | [v1.10.0](../releases/v1.10.0.md) | 007, 027 |
 | [039](three-api/PRD-039-extras-packages.md) | `three-api/` | Five optional packages: mesh BVH, camera controls, SDF text, instanced mesh, CSG | [v1.9.0](../releases/v1.9.0.md) | 017, 036 |
 | [057](three-api/PRD-057-api-pages.md) | `three-api/` | Each public name has a page with its Blood form | [v1.12.0](../releases/v1.12.0.md) | 011 |
-| [058](three-api/PRD-058-light-and-hdr-examples.md) | `three-api/` | HDR screens, glass in any order, and three more kinds of light and shadow | [v1.12.0](../releases/v1.12.0.md) | 019, 020, 034 |
+| [058](three-api/PRD-058-light-and-hdr-examples.md) | `three-api/` | HDR screens, glass in any order, and three more kinds of light and shadow | [v1.12.0](../releases/v1.12.0.md) | 019, 020, 034, 060 |
+| [059](three-api/PRD-059-ready-examples.md) | `three-api/` | Fourteen more official examples run, without new classes | [v1.10.0](../releases/v1.10.0.md) | 034, 045 |
+| [060](three-api/PRD-060-small-post-effects.md) | `three-api/` | Twelve small picture effects, from motion blur to a retro look | [v1.10.0](../releases/v1.10.0.md) | 020 |
+| [061](three-api/PRD-061-more-controls.md) | `three-api/` | Map, pointer lock, fly, drag and trackball controls | [v1.10.0](../releases/v1.10.0.md) | 017, 024 |
+| [062](three-api/PRD-062-small-add-ons.md) | `three-api/` | Nine small add-ons, and the nine official examples that wait for them | [v1.11.0](../releases/v1.11.0.md) | 006, 034 |
+| [063](three-api/PRD-063-depth-effects.md) | `three-api/` | Ambient occlusion, depth of field, outlines, god rays and contact shadows | [v1.11.0](../releases/v1.11.0.md) | 020 |
+| [064](three-api/PRD-064-water-and-flares.md) | `three-api/` | Water surfaces and lens flares | [v1.12.0](../releases/v1.12.0.md) | 020, 061 |
+| [065](three-api/PRD-065-stl-mtl-tga-files.md) | `three-api/` | STL models, TGA pictures and the materials of OBJ files load | [v1.12.0](../releases/v1.12.0.md) | 006, 015 |
 
 The folders: `performance/` has speed, memory and its tests, `assets/` has models, textures and sound files, `platform/` has network, hosts and the download, `three-api/` has Three.js names, packages and their documentation.
 

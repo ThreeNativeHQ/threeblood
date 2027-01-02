@@ -5,7 +5,7 @@
 **Priority:** P2 — five official WebGPU examples of r188 cannot run, because their classes are not ported (AC-1 to AC-5).
 **Complexity:** 6 (MEDIUM)
 **Owner:** ThreeBlood engineering
-**Depends on:** PRD-019 (lights), PRD-020 (post effects), PRD-034 (official examples)
+**Depends on:** PRD-019 (lights), PRD-020 (post effects), PRD-034 (official examples), PRD-060 (`afterImage` for the page `hdr`)
 
 ## Context
 
@@ -13,7 +13,7 @@ The [v1.0.0 roadmap](../../releases/done/v1.0.0.md#after-v100) names these parts
 
 | Official example | Missing part | Lines in r188 |
 |---|---|---:|
-| `webgpu_hdr` | `outputType: HalfFloatType` of the renderer, which sets the canvas to the `extended` range, and `AfterImageNode` | 256 |
+| `webgpu_hdr` | `outputType: HalfFloatType` of the renderer, which sets the canvas to the `extended` range. `afterImage` comes with [PRD-060](PRD-060-small-post-effects.md) | — |
 | `webgpu_oit` | `OITPassNode`: transparent objects that cross each other, without sorting | 352 |
 | `webgpu_lights_ies_spotlight` | `IESLoader`: the light pattern of a real lamp from its file | 413 |
 | `webgpu_shadowmap_csm` | `CSMHelper`. The shadow with cascades itself is ported | 245 |
@@ -75,12 +75,12 @@ Not in this PRD: `materials_node_instance` needs access to properties by a name 
 #### Phase 3: HDR
 
 **Status:** NOT STARTED
-**Files:** src/render/renderer.blood, src/render/canvas.blood, src/post/, host/web/gpu/exec.js, host/blood/window.blood, test/hdr.mjs (new)
+**Files:** src/render/renderer.blood, src/render/canvas.blood, host/web/gpu/exec.js, host/blood/window.blood, test/hdr.mjs (new)
 **Implementation:** Coordinate with the branch `canvas-direct`, which changes the same output step.
 
 - [ ] Values above white reach the canvas. — proof: `node test/hdr.mjs && ONLY=hdr node test/official.mjs` — covers AC-5, AC-6.
 
 ## References
 
-- r188: [OITPassNode.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/tsl/display/OITPassNode.js), [AfterImageNode.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/tsl/display/AfterImageNode.js), [IESLoader.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/IESLoader.js), [CSMHelper.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSMHelper.js), [TileShadowNode.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/tsl/shadows/TileShadowNode.js) (MIT)
+- r188: [OITPassNode.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/tsl/display/OITPassNode.js), [IESLoader.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/IESLoader.js), [CSMHelper.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSMHelper.js), [TileShadowNode.js](https://github.com/mrdoob/three.js/blob/r188/examples/jsm/tsl/shadows/TileShadowNode.js) (MIT)
 - [HDR test chart in Blood](https://github.com/CharlExMachina/aionios-engine/blob/main/samples/chart/chart.blood#L24-L85)
