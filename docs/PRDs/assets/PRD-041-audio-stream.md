@@ -1,6 +1,7 @@
 # PRD-041 — Long music plays from its file, without decoding it all into memory
 
 **Status:** PARTIAL: AC-3 is open in the browser, because a loop of an `<audio>` element has silence at each wrap
+**Release:** [v1.9.0](../../releases/v1.9.0.md)
 **Priority:** P2 — each sound must be decoded in full before it plays (AC-2).
 **Complexity:** 5 (MEDIUM)
 **Owner:** ThreeBlood engineering

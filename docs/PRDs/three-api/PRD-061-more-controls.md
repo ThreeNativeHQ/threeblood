@@ -1,0 +1,77 @@
+# PRD-061 — Five more camera and object controls: map, pointer lock, fly, drag and trackball
+
+**Status:** NOT STARTED
+**Release:** [v1.10.0](../../releases/v1.10.0.md)
+**Priority:** P2 — an app cannot drag an object, look around with a locked mouse or move over a map without its own control code (AC-1 to AC-4).
+**Complexity:** 4 (MEDIUM)
+**Owner:** ThreeBlood engineering
+**Depends on:** PRD-017 (controls), PRD-024 (host input)
+
+## Context
+
+ThreeBlood has `OrbitControls`, `FirstPersonControls` and `TransformControls`. r188 has six more. The numbers come from `tools/api-status.mjs`, `api/r188/usage.json` and the r188 pages, read on 2027-01-01.
+
+| Class | Lines in r188 | Official examples, WebGL and WebGPU |
+|---|---:|---:|
+| `MapControls`, a preset of `OrbitControls` | 116 | 2 |
+| `PointerLockControls` | 264 | 3 |
+| `FlyControls` | 384 | 4 |
+| `DragControls` | 452 | 2 |
+| `TrackballControls` | 1,101 | 13 |
+
+| Fact | Source |
+|---|---|
+| Both hosts can lock the pointer and send its movement | `src/gpu/window.blood:8`, `host/web/gpu/screen.js`, `host/blood/window.blood` |
+| `test/controls.mjs` gives the same input to the r188 class in Node and to Blood, and compares the camera | `test/controls.mjs` |
+| `lensflares`, `volume_fire`, `demo_hall` and `meshlets_city` use one of these classes | the r188 pages |
+
+## Solution
+
+1. `MapControls` uses the state of `OrbitControls` with the r188 mouse buttons, touches and `screenSpacePanning = false`.
+2. `PointerLockControls.lock()` and `unlock()` use the command that the hosts have. `isLocked` follows the answer of the host, because a browser can refuse.
+3. `DragControls` uses the `Raycaster`. `FlyControls` and `TrackballControls` follow their source.
+4. Each class has the r188 events, in the form of the three controls that exist.
+5. Add each finished name to `api/r188/checked/`, so that the [API list](../../api/) counts it.
+
+## Non-Goals
+
+- `ArcballControls` (3,544 lines, one example).
+- The package `camera_controls`, which is in the optional packages (PRD-039).
+- Gamepads, and a character controller, which BloodVolt has.
+
+## Acceptance Criteria
+
+- [ ] AC-1 [local]: `MapControls` and `TrackballControls` give the camera of r188 within 1e-9 for the same mouse, wheel, key and touch input, with damping on and off. — proof: `node test/controls.mjs` — Evidence: pending.
+- [ ] AC-2 [local]: The same for `FlyControls`, with each key and with `dragToLook`. — proof: `node test/controls.mjs` — Evidence: pending.
+- [ ] AC-3 [local]: `DragControls` moves and rotates the same object to the same place as r188, also inside a turned parent, and sends the same events. — proof: `node test/controls.mjs` — Evidence: pending.
+- [ ] AC-4 [local]: `PointerLockControls` gives the camera of r188 for the same movement. `isLocked` is false after a refused lock. — proof: `node test/controls.mjs` — Evidence: pending.
+- [ ] AC-5 [local]: The pointer locks and unlocks in Chromium and in the native Linux host. — proof: `node test/screen.mjs` — Evidence: pending.
+
+## Integration Ledger
+
+| Capability | Consumer path | Disposition | Evidence |
+|---|---|---|---|
+| Controls | host input records → `src/controls/input.blood` → the new classes → camera or object | Beside the three that exist. `MapControls` shares the code of `OrbitControls` | AC-1 to AC-4 |
+| Pointer lock | `PointerLockControls.lock` → `pointerMode` → host | The command exists | AC-4, AC-5 |
+
+## Execution Phases
+
+#### Phase 1: Map, pointer lock and fly
+
+**Status:** NOT STARTED
+**Files:** src/controls/map.blood (new), src/controls/pointer_lock.blood (new), src/controls/fly.blood (new), test/controls.mjs, test/screen.mjs
+**Implementation:** Add the r188 classes to the test first.
+
+- [ ] Three controls match r188. — proof: `node test/controls.mjs && node test/screen.mjs` — covers AC-1 for the map, AC-2, AC-4, AC-5.
+
+#### Phase 2: Drag and trackball
+
+**Status:** NOT STARTED
+**Files:** src/controls/drag.blood (new), src/controls/trackball.blood (new), test/controls.mjs
+**Implementation:** Use the picking of `TransformControls` where it fits.
+
+- [ ] Two more controls match r188. — proof: `node test/controls.mjs` — covers AC-1, AC-3.
+
+## References
+
+- [r188 `controls`](https://github.com/mrdoob/three.js/tree/r188/examples/jsm/controls) (MIT)

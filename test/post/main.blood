@@ -2,7 +2,7 @@
 namespace post_test
 pub fn root() {}
 pub struct App { renderer: three.WebGPURenderer, scene: three.Object3D, camera: three.Object3D, boxes: Vec<three.Object3D>, kind: u32, frames: u32 = 0
-    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], quad: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, extra: Vec<three.RTTNode> = [], blurs: Vec<three.GaussianBlurNode> = [], blooms: Vec<three.BloomNode> = [], copy: Option<three.Texture> = .None, volumes: Vec<three.Texture> = [], reflections: Vec<tsl.Node> = [] }
+    pipeline: Option<three.RenderPipeline> = .None, passes: Vec<three.PassNode> = [], quad: Option<three.Object3D> = .None, other: Option<three.Object3D> = .None, target: Option<three.RenderTarget> = .None, extra: Vec<three.RTTNode> = [], blurs: Vec<three.GaussianBlurNode> = [], blooms: Vec<three.BloomNode> = [], copy: Option<three.Texture> = .None, volumes: Vec<three.Texture> = [], reflections: Vec<tsl.Node> = [] }
 
 fn openPicture(kind: u32) -> App {
     let renderer = three.WebGPURenderer.new(.{ antialias: kind == 9 || kind == 20 || kind == 30 || kind == 45 || kind == 46, reversedDepthBuffer: kind == 26, logarithmicDepthBuffer: kind == 61 || kind == 62 })
@@ -25,6 +25,14 @@ fn openPicture(kind: u32) -> App {
         boxes.push(node)
     }
     let a = App { renderer, scene, camera, boxes, kind }
+    if kind == 68 {
+        let second = three.Scene.new()
+        let material = three.MeshBasicMaterial.new(.{ color: 0x60c0ff })
+        let box = three.Mesh.new(three.BoxGeometry.new(1.2, 1.2, 0.2), material)
+        box.position.set(0.0, 0.6, 0.5)
+        second.add(box)
+        a.other = .Some(second)
+    }
     if kind <= 5 || kind >= 7 && kind <= 9 || kind == 28 { a.renderer.toneMapping = [three.ACESFilmicToneMapping, three.ReinhardToneMapping, three.CineonToneMapping, three.AgXToneMapping, three.NeutralToneMapping, three.LinearToneMapping][if kind > 5 { 0 } else { kind.to_u64() }] }
     if kind == 5 { a.renderer.toneMappingExposure = 0.6 }
     if kind == 6 { a.renderer.dithering = true }
@@ -42,7 +50,7 @@ fn openPicture(kind: u32) -> App {
         material.colorNode = tsl.highpModelViewMatrix().mul(tsl.vec4(tsl.positionLocal, 1.0)).xyz.mul(0.2).abs()
         a.boxes[0].material = material
     }
-    if kind >= 10 && kind != 28 && kind != 65 { compose(mut a) }
+    if kind >= 10 && kind <= 67 && kind != 28 && kind != 65 { compose(mut a) }
     a
 }
 // Two mirrors that show each other, or a wet floor with depth, half the pixels and moved coordinates.
@@ -345,6 +353,18 @@ pub fn step(mut a: App) {
     a.frames += 1
     for i: u64 in 0..a.boxes.len() { a.boxes[i].rotation.set(0.2*a.frames.to_f64(), 0.4*i.to_f64(), 0.0) }
     if a.kind == 28 && a.frames == 3 { a.renderer.toneMapping = three.AgXToneMapping }
+    if a.kind == 68 {
+        if a.frames == 100 { a.renderer.setSize(96.0, 72.0) }
+        a.renderer.toneMapping = three.ACESFilmicToneMapping
+        a.renderer.dithering = false
+        a.renderer.autoClear = true
+        a.renderer.render(a.scene, a.camera)
+        a.renderer.toneMapping = three.NoToneMapping
+        a.renderer.dithering = true
+        a.renderer.autoClear = false
+        if a.other is .Some(other) { a.renderer.render(other, a.camera) }
+        return
+    }
     if a.copy is .Some(texture) {
         let wall = a.quad ?? a.scene
         wall.visible = false

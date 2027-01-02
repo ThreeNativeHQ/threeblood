@@ -1,6 +1,7 @@
 # PRD-049 — A game creator starts with a download of 25 MB
 
 **Status:** PLANNED
+**Release:** [v1.10.0](../../releases/v1.10.0.md)
 **Priority:** P2 — a game creator downloads 206 MB before the first web build, and 188 MB of it is the compiler archive and the source of Blood.
 **Complexity:** 4 (MEDIUM)
 **Owner:** ThreeBlood engineering

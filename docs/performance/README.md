@@ -79,7 +79,7 @@ The same scenes in both engines, with equal pictures, in headless Chromium 161 a
 
 **Other losses:** the separate boxes take more GPU time in ThreeBlood. The CPU time of the instanced boxes is equal.
 
-An earlier version of this table had only the bursts, and called them the whole frame. Run the rows with `BENCH=1 node test/matched-speed.mjs`. [All pairs](rows/cpu/matched-speed.json), [plan and evidence](../PRDs/PRD-043-matched-benchmarks.md).
+An earlier version of this table had only the bursts, and called them the whole frame. Run the rows with `BENCH=1 node test/matched-speed.mjs`. [All pairs](rows/cpu/matched-speed.json), [plan and evidence](../PRDs/performance/PRD-043-matched-benchmarks.md).
 
 ## CPU checks
 

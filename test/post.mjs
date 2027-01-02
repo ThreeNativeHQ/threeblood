@@ -64,6 +64,19 @@ pub fn animate(mut app: App, time: f64) {
       if (made !== 0) failures.push(`${name}: the last frame makes ${made} GPU objects`)
       if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
     }
+    if (!only || only.includes(68)) {
+      const quads = await page.evaluate(outputQuads).catch(error => ({ error: error.message }))
+      if (quads.error) failures.push(`output quads: ${quads.error}`)
+      else {
+        const names = ['createRenderPipeline', 'createRenderPipelineAsync', 'createBuffer']
+        console.log('output quads 200 frames, resize at 100: ' + names.map(n => `${n} ${quads.after5[n]} -> ${quads.final[n]}`).join(', ') + `, picture ${(quads.share * 100).toFixed(2)}% ${quads.size} of ${quads.rsize}`)
+        for (const name of names) if (quads.final[name] !== quads.after5[name]) failures.push(`output quads: ${name} grows after 5 frames: ${quads.after5[name]} -> ${quads.final[name]}`)
+        if (quads.size[0] !== 96 || quads.size[1] !== 72) failures.push(`output quads: size ${quads.size}`)
+        if (quads.share < 0.99) failures.push(`output quads: picture ${quads.share}`)
+        if (quads.errors.length) failures.push(`output quads: ${quads.errors.slice(0, 2).join('\n').slice(0, 1500)}`)
+        if (quads.live !== 0) failures.push(`output quads: ${quads.live} GPU objects after dispose()`)
+      }
+    }
     assert.deepEqual(failures, [])
   })
 } finally { rmSync(root, { recursive: true, force: true }) }
@@ -86,6 +99,100 @@ async function match([png, url]) {
   let same = 0
   for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].every(k => Math.abs(a[i + k] - b[i + k] * b[i + 3] / 255) <= 4)) same++
   return same * 4 / a.length
+}
+
+// Runs in the page: two output states in each frame for 200 frames, with a resize at frame 100.
+async function outputQuads() {
+  const THREE = await import('/node_modules/three/build/three.webgpu.js')
+  const { executor } = await import('/host/web/gpu/exec.js')
+  const { instance: { exports: e } } = await WebAssembly.instantiateStreaming(fetch('/app.wasm'))
+  e.__wasm_call_ctors()
+  const errors = [], out = e.blood_alloc(4096, 16)
+  const adapter = await navigator.gpu.requestAdapter()
+  const device = await adapter.requestDevice({ requiredFeatures: ['float32-filterable'].filter(name => adapter.features.has(name)) })
+  device.onuncapturederror = event => errors.push(event.error.message)
+  const counts = { createRenderPipeline: 0, createRenderPipelineAsync: 0, createBuffer: 0 }
+  for (const name of Object.keys(counts)) {
+    const make = device[name]
+    device[name] = function (...args) { counts[name]++; return make.apply(this, args) }
+  }
+  const canvas = document.createElement('canvas')
+  const exec = executor(device, canvas, e.memory, () => {}, text => errors.push(text))
+  const app = e.make(68)
+  let after5 = null, after99 = null, after100 = null
+  for (let i = 1; i <= 200; i++) {
+    if (e.step(app, out, 4096) !== 16) throw Error('The frame does not fit')
+    await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+    if (i < 200) await device.queue.onSubmittedWorkDone()
+    if (i === 5) after5 = { ...counts }
+    if (i === 99) after99 = { ...counts }
+    if (i === 100) after100 = { ...counts }
+  }
+  // Read in the same task as the last draw: the browser can empty a canvas outside the page after that.
+  const size = [canvas.width, canvas.height]
+  const copy = document.createElement('canvas')
+  copy.width = canvas.width
+  copy.height = canvas.height
+  const context = copy.getContext('2d', { willReadFrequently: true })
+  context.drawImage(canvas, 0, 0)
+  const pixels = context.getImageData(0, 0, copy.width, copy.height).data
+  e.finish(app, out, 4096)
+  await exec.execute(new Uint32Array(e.memory.buffer, out, 16).slice())
+  const live = exec.live()
+  exec.dispose()
+  device.destroy()
+
+  const rc = document.createElement('canvas')
+  const renderer = new THREE.WebGPURenderer({ canvas: rc })
+  await renderer.init()
+  renderer.setSize(128, 96)
+  renderer.setClearColor(0x204060, 1)
+  const camera = new THREE.PerspectiveCamera(50, 128 / 96, 0.5, 20)
+  camera.position.set(0, 0.6, 5)
+  const scene = new THREE.Scene()
+  const sun = new THREE.DirectionalLight(0xffffff, 6)
+  sun.position.set(2, 3, 4)
+  scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.8))
+  const boxes = [0xff8040, 0x40a0ff, 0x60ff60, 0xffffff].map((color, i) => {
+    const node = new THREE.Mesh(i % 2 ? new THREE.SphereGeometry(0.7, 24, 16) : new THREE.BoxGeometry(1.2, 1.2, 1.2), new THREE.MeshStandardMaterial({ color, roughness: 0.5 }))
+    node.position.set(i * 1.2 - 1.8, i % 2 * 0.8 - 0.4, i * -0.9)
+    scene.add(node)
+    return node
+  })
+  const other = new THREE.Scene()
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 0.2), new THREE.MeshBasicMaterial({ color: 0x60c0ff }))
+  box.position.set(0, 0.6, 0.5)
+  other.add(box)
+  for (let i = 1; i <= 200; i++) {
+    await new Promise(requestAnimationFrame)
+    boxes.forEach((b, k) => b.rotation.set(0.2 * i, 0.4 * k, 0))
+    if (i === 100) renderer.setSize(96, 72)
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.dithering = false
+    renderer.autoClear = true
+    renderer.render(scene, camera)
+    renderer.toneMapping = THREE.NoToneMapping
+    renderer.dithering = true
+    renderer.autoClear = false
+    renderer.render(other, camera)
+  }
+  const ref = document.createElement('canvas')
+  ref.width = rc.width
+  ref.height = rc.height
+  const refContext = ref.getContext('2d', { willReadFrequently: true })
+  refContext.drawImage(rc, 0, 0)
+  const want = refContext.getImageData(0, 0, ref.width, ref.height).data
+  const used = renderer.backend.device
+  await renderer.dispose()
+  used.destroy()
+  let near = 0, total = 0
+  if (want.length === pixels.length) {
+    for (let i = 0; i < pixels.length; i += 4) {
+      total++
+      if ([0, 1, 2, 3].every(c => Math.abs(pixels[i + c] - want[i + c]) <= 4)) near++
+    }
+  }
+  return { after5, after99, after100, final: { ...counts }, errors, live, size, rsize: [ref.width, ref.height], share: near / Math.max(total, 1) }
 }
 
 // Runs in the page. The share of the pixels that are within four levels in each frame.
