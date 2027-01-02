@@ -59,16 +59,31 @@ With the sort off, 0 pixels differ from `main`, so the order is the only cause. 
 | 255, 603 | [44, 50, 29] | [61, 62, 44] | [44, 50, 29] | 17 → 0 |
 | 670, 635 | [93, 101, 57] | [127, 117, 77] | [93, 101, 58] | 34 → 1 |
 
-## The copy to the canvas
+## Waiting for v1.10.0: direct drawing to the canvas, and the overlay repair
 
-The output quad now draws to the canvas itself. Before, it drew into a texture, and each frame copied that texture to the canvas. Measured on 2027-01-01 at 1920x1080 in Chromium, 64106f5 against 234dcf0:
+**The fault in `main`:** a game without an opaque background that draws a transparent full-screen quad over its finished picture in the same frame, for example a fade with `autoClear = false`, loses the picture under the quad. The test shows it in the browser. The native host uses the same renderer code, but it was not tested there.
 
-- Speed: no measurable gain. Whole frame, medians of 7 alternating rounds at load 5: moving instances 0.705 against 0.695 ms, terrain 0.730 against 0.711 ms. Both differences are inside the spread of the rounds. r188 in the same run: 0.613 and 0.738 ms.
-- Memory: four full-size textures (41.5 MB) become three (33.2 MB), which is 8.3 MB less.
-- Repair: a transparent quad over the picture of the same frame, with `autoClear` off, lost that picture. Now it equals r188, with `antialias` off and on. Proof: cases 85 to 88 of `test/renderer.mjs`, 0 channels differ.
-- Limit: a scene that draws without the output quad keeps the texture and the copy, because `test/keep.mjs` needs the picture of the frame before.
+- Branch `overlay-quad` (one commit): only the repair. `node test/renderer.mjs` passes, 88 cases equal r188. Cases 85 to 88 are the overlays, with `antialias` off and on.
+- Branch `canvas-direct`: the same repair, and the output quad draws to the canvas itself, without a texture and a copy in each frame. That is 8.3 MB less graphics memory at 1920x1080 (41.5 to 33.2 MB). Nine picture tests pass on 690e0f8. A scene that draws without the output quad keeps the texture and the copy, because `test/keep.mjs` needs the picture of the frame before.
 
-The whole-frame values above wait for the queue after each 12 frames, and that wait has a fixed delay that is longer for ThreeBlood. With a wait after each 120 frames, 234dcf0 against r188, medians of 7 rounds at load 2 to 3: moving instances 0.384 against 0.470 ms, terrain 0.430 against 0.553 ms. A separate submit for the output quad, as in r188, shortens only the delay and makes the terrain slower (0.480 ms), so the engine keeps one submit.
+Neither merges yet, because the stress scene in the browser is slower. 2027-01-01, all builds on `main` 7ec45c4, builds in turns, medians of 8 runs in ms:
+
+| Build | Stress frame | Stress CPU | Stress frame against `main` | Separate boxes, frame |
+|---|---:|---:|---:|---:|
+| `main` | 0.840 | 0.695 | | 2.119 |
+| Exact copy of `main` (control) | 0.845 | 0.695 | +0.60% | 2.159 |
+| `canvas-direct` 690e0f8 | 0.8675 | 0.7125 | +3.27% | 2.127 |
+| The overlay repair alone | 0.875 | 0.7125 | +4.17% | 2.052 |
+
+The rule, fixed before the run: a build passes if it differs from `main` by no more than the copy does, or by less than 1%. The runs of the builds overlap. Other rows of `canvas-direct` against `main`: native stress frame 0.705 and 0.705 ms, moving instances 0.375 and 0.378 ms.
+
+- The repair alone costs as much as the whole branch, so the cost is in the part that both share, the condition in `drawScene`, and not in the direct drawing.
+- In the Wasm file of the repair, one function of 3,657 has another size: 1,000 to 1,066 bytes. By reading, the condition does no extra work for the stress scene. The cause is not known.
+- Next step: count the instructions of one stress frame for `main` and the repair. Equal counts mean an effect of the code position, other counts show the extra work.
+- The row: `timeout 300 gpu-lock hidden-display ~/.cache/canvas-direct/web4.sh`. The builds are in `~/.cache/canvas-direct/w4` (stress) and `b4` (boxes), the single runs in `log/web4.txt`.
+- Before a merge: bring the branch onto the new `main`. `test/renderer.mjs` has a conflict, because both sides add cases. Keep both.
+
+The whole-frame value of the matched benchmark had a fixed delay for each group of 12 frames, longer for ThreeBlood than for r188. A separate submit for the output quad, as in r188, shortens only that delay and makes the terrain slower (0.480 against 0.430 ms in groups of 120), so the engine keeps one submit.
 
 ## Blocked on
 
