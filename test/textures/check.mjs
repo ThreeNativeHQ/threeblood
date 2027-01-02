@@ -1096,6 +1096,30 @@ try {
     console.log('ok abort of loaders and managers')
   }
 
+  // The host gives up the pixels of a picture. A record that no load waits for must free them, one time for the two
+  // walks of a frame.
+  {
+    const { instance: { exports: fresh } } = await WebAssembly.instantiate(readFileSync(join(folder, 'check.wasm')))
+    fresh.__wasm_call_ctors()
+    const at = fresh.init(), input = fresh.blood_alloc(65536, 16), side = 512, size = side * side * 4
+    const give = ticket => {
+      const pixels = fresh.blood_alloc(size, 16) >>> 0
+      const record = [0x4e494254, 10, 32, 8, ticket, side, side, size, pixels, 0]
+      new Uint32Array(fresh.memory.buffer, input, record.length).set(record)
+      fresh.input(at, input, record.length)
+      fresh.inputAgain()
+    }
+    give(999)
+    const before = fresh.memory.buffer.byteLength
+    for (let i = 0; i < 100; i++) give(999)
+    const grown = fresh.memory.buffer.byteLength - before
+    assert(grown < 4 * size, `100 pictures that nobody waits for keep ${grown} bytes`)
+    // Memory that is free two times goes to two owners.
+    const blocks = Array.from({ length: 4 }, () => fresh.blood_alloc(size, 16) >>> 0)
+    assert.equal(new Set(blocks).size, 4, 'the pixels of a record were free two times')
+    console.log('ok pixels of a picture that nobody waits for')
+  }
+
   // ---------- host assets module ----------
   {
     const { assets } = await import('../../host/web/assets/index.js')

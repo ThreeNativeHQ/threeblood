@@ -87,6 +87,18 @@ Browser CPU time covers the page thread. Godot draws the same objects and poses 
 | float-piz | 4417006 | 79.3 | 183.7 | 2.32× |
 | float-dwaa | 323380 | 63.6 | 116.7 | 1.83× |
 
+## Browser picture load, 2027-01-02
+
+The longest time in which the page cannot react while a picture loads. Median of four rounds in turns, graphics card alone, RTX 2080, Chromium. Lower is better.
+
+| Load | Before, ms | After, ms |
+|---|---:|---:|
+| One PNG, 4096 x 4096 | 207 | 53 |
+| One JPG, 4096 x 4096 | 106 | 58 |
+| 20 files, 1024 x 1024 | 107 | 34 |
+
+Each of the 12 pairs was faster. Other jobs used the processor. The time until the picture shows did not change clearly. The frame rate of the stress scene is equal. See [the probes](../../PERFORMANCE-LEARNINGS.md#browser-pictures-new-gpu-objects-and-crowd-poses-2027-01-02).
+
 ## When to expect a gain
 
 - **Many separate or animated meshes:** expect a large gain. As it ships in the stress scene, Three.js spends 26.1 ms on the CPU and 3.0 ms on the GPU per frame. Most of that is draw calls. With [ThreeRT batching](../../bench/threert/README.md) and equal work, Three.js needs 4.8 ms of CPU time, and ThreeBlood needs 0.8 ms for the same number of triangles.

@@ -199,19 +199,12 @@ priv fn current(req: LoadRequest) -> bool {
         req.epoch == LoadingManager.abortController(req.manager)
 }
 
-// The pixels of record 32. A native host gave them up, so this takes them without a copy, and only one call for a record
-// is allowed. A browser frees its bytes after the frame, so they are copied there.
-priv fn recordPixels(record: three.gpu.Record) -> Vec<u8> {
-    let count = record.word(3).to_u64()
-    if std.os.target_os() == 3u8 || count == 0 { return record.bytes(3) }
-    std.web.adopt(record.word(4).to_u64() | (record.word(5).to_u64() << 32), count)
-}
-
 priv fn imageArrived(record: three.gpu.Record) {
+    // First of all, so that the pixels of a load that nobody waits for are free again.
+    let bytes = record.take(3)
     let req = takePending(record.word(0)) ?? return
     let width = record.word(1)
     let height = record.word(2)
-    let bytes = recordPixels(record)
     if req.ultra is .Some(load) { ultraArrived(req, load, width, height, bytes); return }
     if req.aborted { loadFailed(req, ""); return }
     if !current(req) {
