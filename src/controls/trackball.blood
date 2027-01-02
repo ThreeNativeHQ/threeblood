@@ -1,0 +1,857 @@
+// Port of three r188 TrackballControls (examples/jsm/controls/TrackballControls.js). See LICENSE-three.
+// The camera turns around the target without a fixed up vector. The web host sends no
+// documentElement offsets, so the screen box is the element box (host/web/input.js record 16).
+namespace three
+
+priv const TR_EPS: f64 = 0.000001
+priv const TR_NONE: i32 = -1i32
+priv const TR_ROTATE: i32 = 0i32
+priv const TR_ZOOM: i32 = 1i32
+priv const TR_PAN: i32 = 2i32
+priv const TR_TOUCH_ROTATE: i32 = 3i32
+priv const TR_TOUCH_ZOOM_PAN: i32 = 4i32
+
+// Vectors that r188 exposes as properties: 0 target, 1 target0, 2 position0, 3 up0.
+priv const TR_TARGET: u64 = 0
+priv const TR_TARGET0: u64 = 1
+priv const TR_POSITION0: u64 = 2
+priv const TR_UP0: u64 = 3
+
+@derive(Copy) priv struct TrackballState {
+    object: Object3D
+    vecs: u64 = 0u64
+    domElement: Element = Element {}
+    enabled: bool = true
+    listeners: u64 = 0
+    listenerCount: u32 = 0
+    state: i32 = -1i32
+    keyState: i32 = -1i32
+    keyListening: bool = true
+    docListening: bool = false
+    screenLeft: f64 = 0.0
+    screenTop: f64 = 0.0
+    screenWidth: f64 = 0.0
+    screenHeight: f64 = 0.0
+    rotateSpeed: f64 = 1.0
+    zoomSpeed: f64 = 1.2
+    panSpeed: f64 = 0.3
+    rollSpeed: f64 = 1.0
+    noRotate: bool = false
+    noZoom: bool = false
+    noPan: bool = false
+    multiTouchRoll: bool = false
+    staticMoving: bool = false
+    dynamicDampingFactor: f64 = 0.2
+    minDistance: f64 = 0.0
+    maxDistance: f64 = std.f64.INFINITY
+    minZoom: f64 = 0.0
+    maxZoom: f64 = std.f64.INFINITY
+    keyRotate: Text32 = Text32 {}
+    keyZoom: Text32 = Text32 {}
+    keyPan: Text32 = Text32 {}
+    mouseLeft: i32 = 0i32
+    mouseMiddle: i32 = 1i32
+    mouseRight: i32 = 2i32
+    zoom0: f64 = 1.0
+    lastPosition: Vector3 = Vector3 {}
+    lastUp: Vector3 = Vector3 {}
+    lastZoom: f64 = 1.0
+    touchZoomDistanceStart: f64 = 0.0
+    touchZoomDistanceEnd: f64 = 0.0
+    touchRollAngle: f64 = 0.0
+    // r188 keeps _touchRollPointerIds as the text "first,second", and '' before the first turn.
+    rollValid: bool = false
+    rollFirst: u32 = 0u32
+    rollSecond: u32 = 0u32
+    lastAngle: f64 = 0.0
+    lastRollAngle: f64 = 0.0
+    eye: Vector3 = Vector3 {}
+    movePrev: Vector2 = Vector2 {}
+    moveCurr: Vector2 = Vector2 {}
+    lastAxis: Vector3 = Vector3 {}
+    zoomStart: Vector2 = Vector2 {}
+    zoomEnd: Vector2 = Vector2 {}
+    panStart: Vector2 = Vector2 {}
+    panEnd: Vector2 = Vector2 {}
+    // _pointers: the pressed pointers in the order they arrived.
+    pointCount: u32 = 0u32
+    pointIds: [u32; 8] = [0u32; 8]
+    pointKinds: [u32; 8] = [0u32; 8]
+    pointX: [f64; 8] = [0.0f64; 8]
+    pointY: [f64; 8] = [0.0f64; 8]
+    // _pointerPositions: the last page position of each known pointer.
+    posCount: u32 = 0u32
+    posIds: [u32; 8] = [0u32; 8]
+    posX: [f64; 8] = [0.0f64; 8]
+    posY: [f64; 8] = [0.0f64; 8]
+}
+
+@derive(Copy, Eq) pub struct TrackballControls { priv at: u64 }
+priv fn trFrom(cell: u64) -> TrackballControls { TrackballControls { at: cell } }
+priv fn trGet(c: TrackballControls) -> TrackballState { std.web.load<TrackballState>(c.at) }
+priv fn trPut(c: TrackballControls, s: TrackballState) { std.web.store<TrackballState>(c.at, s) }
+priv fn trVec(s: TrackballState, index: u64) -> u64 { s.vecs + index * std.mem.size_of<Vector3>() }
+priv fn trTarget(s: TrackballState) -> Vector3 { ctlVecRead(trVec(s, TR_TARGET)) }
+priv fn trTargetAt(s: TrackballState) -> u64 { trVec(s, TR_TARGET) }
+
+pub fn TrackballControls.new(camera: Object3D, domElement: Option<Element> = .None) -> TrackballControls {
+    let at = std.web.cells<TrackballState>(1)
+    let vecs = std.web.cells<Vector3>(4)
+    let step = std.mem.size_of<Vector3>()
+    for i: u64 in 0..4 { ctlVecWrite(vecs + i*step, Vector3 {}) }
+    let c = TrackballControls { at }
+    let s = TrackballState { object: camera, vecs: vecs }
+    s.listeners = ctlListeners()
+    s.listenerCount = 0
+    s.keyRotate = ctlText("KeyA")
+    s.keyZoom = ctlText("KeyS")
+    s.keyPan = ctlText("KeyD")
+    s.mouseLeft = MOUSE.ROTATE.to_i32()
+    s.mouseMiddle = MOUSE.DOLLY.to_i32()
+    s.mouseRight = MOUSE.PAN.to_i32()
+    ctlVecWrite(trVec(s, TR_TARGET0), trTarget(s))
+    ctlVecWrite(trVec(s, TR_POSITION0), camera.position().get())
+    ctlVecWrite(trVec(s, TR_UP0), camera.up().get())
+    s.zoom0 = camera.zoom()
+    trPut(c, s)
+    if domElement is .Some(element) {
+        let s2 = trGet(c)
+        s2.domElement = element
+        trPut(c, s2)
+        ctlRegister(CTL_TRACKBALL, at)
+        trHandleResize(c)
+    }
+    trUpdate(c)
+    c
+}
+
+// ---------- properties ----------
+pub fn TrackballControls.object(c: TrackballControls) -> Object3D { trGet(c).object }
+pub fn TrackballControls.setObject(c: TrackballControls, value: Object3D) { let s = trGet(c); s.object = value; trPut(c, s) }
+pub fn TrackballControls.domElement(c: TrackballControls) -> Option<Element> {
+    let el = trGet(c).domElement
+    if el.id == 0 { .None } else { .Some(el) }
+}
+pub fn TrackballControls.setDomElement(c: TrackballControls, value: Option<Element>) {
+    let s = trGet(c)
+    if value is .Some(el) { s.domElement = el } else { s.domElement = Element {} }
+    trPut(c, s)
+}
+pub fn TrackballControls.enabled(c: TrackballControls) -> bool { trGet(c).enabled }
+pub fn TrackballControls.setEnabled(c: TrackballControls, value: bool) { let s = trGet(c); s.enabled = value; trPut(c, s) }
+pub fn TrackballControls.state(c: TrackballControls) -> i32 { trGet(c).state }
+pub fn TrackballControls.setState(c: TrackballControls, value: i32) { let s = trGet(c); s.state = value; trPut(c, s) }
+pub fn TrackballControls.keyState(c: TrackballControls) -> i32 { trGet(c).keyState }
+
+@derive(Copy) pub struct TrackballScreen { pub left: f64 = 0.0, pub top: f64 = 0.0, pub width: f64 = 0.0, pub height: f64 = 0.0 }
+pub fn TrackballControls.screen(c: TrackballControls) -> TrackballScreen {
+    let s = trGet(c)
+    TrackballScreen { left: s.screenLeft, top: s.screenTop, width: s.screenWidth, height: s.screenHeight }
+}
+pub fn TrackballControls.setScreen(c: TrackballControls, value: TrackballScreen) {
+    let s = trGet(c)
+    s.screenLeft = value.left
+    s.screenTop = value.top
+    s.screenWidth = value.width
+    s.screenHeight = value.height
+    trPut(c, s)
+}
+pub fn TrackballControls.rotateSpeed(c: TrackballControls) -> f64 { trGet(c).rotateSpeed }
+pub fn TrackballControls.setRotateSpeed(c: TrackballControls, value: f64) { let s = trGet(c); s.rotateSpeed = value; trPut(c, s) }
+pub fn TrackballControls.zoomSpeed(c: TrackballControls) -> f64 { trGet(c).zoomSpeed }
+pub fn TrackballControls.setZoomSpeed(c: TrackballControls, value: f64) { let s = trGet(c); s.zoomSpeed = value; trPut(c, s) }
+pub fn TrackballControls.panSpeed(c: TrackballControls) -> f64 { trGet(c).panSpeed }
+pub fn TrackballControls.setPanSpeed(c: TrackballControls, value: f64) { let s = trGet(c); s.panSpeed = value; trPut(c, s) }
+pub fn TrackballControls.rollSpeed(c: TrackballControls) -> f64 { trGet(c).rollSpeed }
+pub fn TrackballControls.setRollSpeed(c: TrackballControls, value: f64) { let s = trGet(c); s.rollSpeed = value; trPut(c, s) }
+pub fn TrackballControls.noRotate(c: TrackballControls) -> bool { trGet(c).noRotate }
+pub fn TrackballControls.setNoRotate(c: TrackballControls, value: bool) { let s = trGet(c); s.noRotate = value; trPut(c, s) }
+pub fn TrackballControls.noZoom(c: TrackballControls) -> bool { trGet(c).noZoom }
+pub fn TrackballControls.setNoZoom(c: TrackballControls, value: bool) { let s = trGet(c); s.noZoom = value; trPut(c, s) }
+pub fn TrackballControls.noPan(c: TrackballControls) -> bool { trGet(c).noPan }
+pub fn TrackballControls.setNoPan(c: TrackballControls, value: bool) { let s = trGet(c); s.noPan = value; trPut(c, s) }
+pub fn TrackballControls.multiTouchRoll(c: TrackballControls) -> bool { trGet(c).multiTouchRoll }
+pub fn TrackballControls.setMultiTouchRoll(c: TrackballControls, value: bool) { let s = trGet(c); s.multiTouchRoll = value; trPut(c, s) }
+pub fn TrackballControls.staticMoving(c: TrackballControls) -> bool { trGet(c).staticMoving }
+pub fn TrackballControls.setStaticMoving(c: TrackballControls, value: bool) { let s = trGet(c); s.staticMoving = value; trPut(c, s) }
+pub fn TrackballControls.dynamicDampingFactor(c: TrackballControls) -> f64 { trGet(c).dynamicDampingFactor }
+pub fn TrackballControls.setDynamicDampingFactor(c: TrackballControls, value: f64) { let s = trGet(c); s.dynamicDampingFactor = value; trPut(c, s) }
+pub fn TrackballControls.minDistance(c: TrackballControls) -> f64 { trGet(c).minDistance }
+pub fn TrackballControls.setMinDistance(c: TrackballControls, value: f64) { let s = trGet(c); s.minDistance = value; trPut(c, s) }
+pub fn TrackballControls.maxDistance(c: TrackballControls) -> f64 { trGet(c).maxDistance }
+pub fn TrackballControls.setMaxDistance(c: TrackballControls, value: f64) { let s = trGet(c); s.maxDistance = value; trPut(c, s) }
+pub fn TrackballControls.minZoom(c: TrackballControls) -> f64 { trGet(c).minZoom }
+pub fn TrackballControls.setMinZoom(c: TrackballControls, value: f64) { let s = trGet(c); s.minZoom = value; trPut(c, s) }
+pub fn TrackballControls.maxZoom(c: TrackballControls) -> f64 { trGet(c).maxZoom }
+pub fn TrackballControls.setMaxZoom(c: TrackballControls, value: f64) { let s = trGet(c); s.maxZoom = value; trPut(c, s) }
+
+// r188 keys = ['KeyA', 'KeyS', 'KeyD'] in the order ROTATE, ZOOM, PAN.
+pub fn TrackballControls.keys(c: TrackballControls) -> Vec<str> {
+    let s = trGet(c)
+    let keys: Vec<str> = Vec.new()
+    keys.push(ctlTextStr(s.keyRotate))
+    keys.push(ctlTextStr(s.keyZoom))
+    keys.push(ctlTextStr(s.keyPan))
+    keys
+}
+pub fn TrackballControls.setKeys(c: TrackballControls, value: Vec<str>) {
+    let s = trGet(c)
+    if value.len() > 0u64 { s.keyRotate = ctlText(value[0u64]) }
+    if value.len() > 1u64 { s.keyZoom = ctlText(value[1u64]) }
+    if value.len() > 2u64 { s.keyPan = ctlText(value[2u64]) }
+    trPut(c, s)
+}
+
+@derive(Copy) pub struct TrackballMouseButtons {
+    pub LEFT: Option<u32> = .None
+    pub MIDDLE: Option<u32> = .None
+    pub RIGHT: Option<u32> = .None
+}
+pub fn TrackballControls.mouseButtons(c: TrackballControls) -> TrackballMouseButtons {
+    let s = trGet(c)
+    TrackballMouseButtons {
+        LEFT: if s.mouseLeft < 0i32 { .None } else { .Some(s.mouseLeft.to_u32()) },
+        MIDDLE: if s.mouseMiddle < 0i32 { .None } else { .Some(s.mouseMiddle.to_u32()) },
+        RIGHT: if s.mouseRight < 0i32 { .None } else { .Some(s.mouseRight.to_u32()) },
+    }
+}
+pub fn TrackballControls.setMouseButtons(c: TrackballControls, value: TrackballMouseButtons) {
+    let s = trGet(c)
+    s.mouseLeft = if value.LEFT is .Some(v) { v.to_i32() } else { -1i32 }
+    s.mouseMiddle = if value.MIDDLE is .Some(v) { v.to_i32() } else { -1i32 }
+    s.mouseRight = if value.RIGHT is .Some(v) { v.to_i32() } else { -1i32 }
+    trPut(c, s)
+}
+
+pub fn TrackballControls.target(c: TrackballControls) -> VecRef { ctlVecAt(trVec(trGet(c), TR_TARGET)) }
+pub fn TrackballControls.setTarget(c: TrackballControls, value: Vector3) { ctlVecWrite(trTargetAt(trGet(c)), value) }
+
+// ---------- listeners and connection ----------
+pub fn TrackballControls.addEventListener(c: TrackballControls, type: str, listener: fn(Event) -> ()) {
+    let s = trGet(c)
+    s.listenerCount = ctlAddListener(s.listeners, s.listenerCount, type, listener)
+    trPut(c, s)
+}
+pub fn TrackballControls.removeEventListener(c: TrackballControls, type: str, listener: fn(Event) -> ()) {
+    let s = trGet(c)
+    s.listenerCount = ctlRemoveListener(s.listeners, s.listenerCount, type, listener)
+    trPut(c, s)
+}
+pub fn TrackballControls.dispatchEvent(c: TrackballControls, event: Event) {
+    let s = trGet(c)
+    ctlFire(s.listeners, s.listenerCount, event.type, event.value)
+}
+pub fn TrackballControls.connect(c: TrackballControls, element: Element) {
+    if trGet(c).domElement.id != 0 { trDisconnect(c) }
+    let s = trGet(c)
+    s.domElement = element
+    trPut(c, s)
+    trConnect(c)
+}
+priv fn trConnect(c: TrackballControls) {
+    let s = trGet(c)
+    s.keyListening = true
+    s.docListening = false
+    trPut(c, s)
+    ctlRegister(CTL_TRACKBALL, c.at)
+}
+pub fn TrackballControls.disconnect(c: TrackballControls) { trDisconnect(c) }
+priv fn trDisconnect(c: TrackballControls) {
+    ctlUnregister(c.at)
+    let s = trGet(c)
+    s.keyListening = true
+    s.docListening = false
+    trPut(c, s)
+}
+pub fn TrackballControls.dispose(c: TrackballControls) { c.disconnect() }
+
+// ---------- screen box ----------
+pub fn TrackballControls.handleResize(c: TrackballControls) { trHandleResize(c) }
+priv fn trHandleResize(c: TrackballControls) {
+    let s = trGet(c)
+    let box = ctlElement(s.domElement)
+    s.screenLeft = box.left
+    s.screenTop = box.top
+    s.screenWidth = box.width
+    s.screenHeight = box.height
+    trPut(c, s)
+}
+priv fn trMouseOnScreen(s: TrackballState, pageX: f64, pageY: f64) -> Vector2 {
+    Vector2.new((pageX - s.screenLeft) / s.screenWidth, (pageY - s.screenTop) / s.screenHeight)
+}
+priv fn trMouseOnCircle(s: TrackballState, pageX: f64, pageY: f64) -> Vector2 {
+    Vector2.new(
+        (pageX - s.screenWidth * 0.5 - s.screenLeft) / (s.screenWidth * 0.5),
+        (s.screenHeight + 2.0 * (s.screenTop - pageY)) / s.screenWidth,
+    )
+}
+
+// ---------- pointer tracking ----------
+priv fn trTrackPointer(c: TrackballControls, p: HostPointer) {
+    let s = trGet(c)
+    let i: u64 = 0
+    while i < s.posCount.to_u64() {
+        if s.posIds[i] == p.id {
+            s.posX[i] = p.pageX
+            s.posY[i] = p.pageY
+            trPut(c, s)
+            return
+        }
+        i += 1
+    }
+    assert s.posCount.to_u64() < 8u64
+    let at = s.posCount.to_u64()
+    s.posIds[at] = p.id
+    s.posX[at] = p.pageX
+    s.posY[at] = p.pageY
+    s.posCount = s.posCount + 1u32
+    trPut(c, s)
+}
+priv fn trPointerPosition(s: TrackballState, id: u32) -> Vector2 {
+    let i: u64 = 0
+    while i < s.posCount.to_u64() {
+        if s.posIds[i] == id { return Vector2.new(s.posX[i], s.posY[i]) }
+        i += 1
+    }
+    Vector2 {}
+}
+priv fn trDropPosition(s: TrackballState, id: u32) -> TrackballState {
+    let out = s
+    let i: u64 = 0
+    while i < out.posCount.to_u64() {
+        if out.posIds[i] == id {
+            let last = out.posCount.to_u64() - 1u64
+            out.posIds[i] = out.posIds[last]
+            out.posX[i] = out.posX[last]
+            out.posY[i] = out.posY[last]
+            out.posCount = out.posCount - 1u32
+            return out
+        }
+        i += 1
+    }
+    out
+}
+priv fn trAddPointer(s: TrackballState, p: HostPointer) -> TrackballState {
+    let out = s
+    assert out.pointCount.to_u64() < 8u64
+    let at = out.pointCount.to_u64()
+    out.pointIds[at] = p.id
+    out.pointKinds[at] = p.kind
+    out.pointX[at] = p.pageX
+    out.pointY[at] = p.pageY
+    out.pointCount = out.pointCount + 1u32
+    out
+}
+priv fn trRemovePointer(c: TrackballControls, p: HostPointer) {
+    let s = trDropPosition(trGet(c), p.id)
+    let i: u64 = 0
+    while i < s.pointCount.to_u64() {
+        if s.pointIds[i] == p.id {
+            let k = i
+            while k + 1u64 < s.pointCount.to_u64() {
+                s.pointIds[k] = s.pointIds[k+1u64]
+                s.pointKinds[k] = s.pointKinds[k+1u64]
+                s.pointX[k] = s.pointX[k+1u64]
+                s.pointY[k] = s.pointY[k+1u64]
+                k += 1u64
+            }
+            s.pointCount = s.pointCount - 1u32
+            trPut(c, s)
+            return
+        }
+        i += 1
+    }
+    trPut(c, s)
+}
+priv fn trSecondPointerPosition(s: TrackballState, p: HostPointer) -> Vector2 {
+    let other = if p.id == s.pointIds[0] { s.pointIds[1] } else { s.pointIds[0] }
+    trPointerPosition(s, other)
+}
+
+// ---------- update ----------
+pub fn TrackballControls.update(c: TrackballControls) { trUpdate(c) }
+priv fn trUpdate(c: TrackballControls) {
+    let s = trGet(c)
+    let target = trTarget(s)
+    let position = s.object.position().get()
+    let eye0 = position
+    let _ = eye0.sub(target)
+    s.eye = eye0
+    trPut(c, s)
+    if !s.noRotate {
+        trRotateCamera(c)
+        let s1 = trGet(c)
+        if s1.multiTouchRoll { trRollCamera(c) }
+    }
+    let s2 = trGet(c)
+    if !s2.noZoom { trZoomCamera(c) }
+    let s3 = trGet(c)
+    if !s3.noPan { trPanCamera(c) }
+    let s4 = trGet(c)
+    let targetNow = trTarget(s4)
+    let pos = targetNow
+    let _ = pos.add(s4.eye)
+    s4.object.position().put(pos)
+    if s4.object.isPerspectiveCamera() {
+        let s5 = trCheckDistances(c)
+        let t = trTarget(s5)
+        s5.object.lookAt(t)
+        let moved = s5.lastPosition.distanceToSquared(s5.object.position().get()) > TR_EPS
+        let rolled = s5.lastUp.distanceToSquared(s5.object.up().get()) > TR_EPS
+        if moved || rolled {
+            ctlFire(s5.listeners, s5.listenerCount, "change", .None)
+            let s6 = trGet(c)
+            s6.lastPosition = s6.object.position().get()
+            s6.lastUp = s6.object.up().get()
+            trPut(c, s6)
+        }
+    } else if s4.object.isOrthographicCamera() {
+        let t = trTarget(s4)
+        s4.object.lookAt(t)
+        let moved = s4.lastPosition.distanceToSquared(s4.object.position().get()) > TR_EPS
+        let rolled = s4.lastUp.distanceToSquared(s4.object.up().get()) > TR_EPS
+        let zoomed = s4.lastZoom != s4.object.zoom()
+        if moved || rolled || zoomed {
+            ctlFire(s4.listeners, s4.listenerCount, "change", .None)
+            let s6 = trGet(c)
+            s6.lastPosition = s6.object.position().get()
+            s6.lastUp = s6.object.up().get()
+            s6.lastZoom = s6.object.zoom()
+            trPut(c, s6)
+        }
+    }
+}
+
+pub fn TrackballControls.reset(c: TrackballControls) {
+    let s = trGet(c)
+    s.state = TR_NONE
+    s.keyState = TR_NONE
+    ctlVecWrite(trVec(s, TR_TARGET), ctlVecRead(trVec(s, TR_TARGET0)))
+    s.object.position().put(ctlVecRead(trVec(s, TR_POSITION0)))
+    s.object.up().put(ctlVecRead(trVec(s, TR_UP0)))
+    s.object.setZoom(s.zoom0)
+    trPut(c, s)
+    let s1 = trGet(c)
+    s1.object.updateProjectionMatrix()
+    let target = trTarget(s1)
+    let eye = s1.object.position().get()
+    let _ = eye.sub(target)
+    s1.eye = eye
+    s1.object.lookAt(target)
+    trPut(c, s1)
+    let s2 = trGet(c)
+    ctlFire(s2.listeners, s2.listenerCount, "change", .None)
+    let s3 = trGet(c)
+    s3.lastPosition = s3.object.position().get()
+    s3.lastUp = s3.object.up().get()
+    s3.lastZoom = s3.object.zoom()
+    trPut(c, s3)
+}
+
+priv fn trCheckDistances(c: TrackballControls) -> TrackballState {
+    let s = trGet(c)
+    if !s.noZoom || !s.noPan {
+        let target = trTarget(s)
+        if s.eye.lengthSq() > s.maxDistance * s.maxDistance {
+            let e = s.eye
+            let _ = e.setLength(s.maxDistance)
+            s.eye = e
+            let pos = target
+            let _ = pos.add(e)
+            s.object.position().put(pos)
+            s.zoomStart = s.zoomEnd
+        }
+        if s.eye.lengthSq() < s.minDistance * s.minDistance {
+            let e = s.eye
+            let _ = e.setLength(s.minDistance)
+            s.eye = e
+            let pos = target
+            let _ = pos.add(e)
+            s.object.position().put(pos)
+            s.zoomStart = s.zoomEnd
+        }
+    }
+    s
+}
+
+priv fn trRotateCamera(c: TrackballControls) {
+    let s = trGet(c)
+    let direction = Vector3.new(s.moveCurr.x - s.movePrev.x, s.moveCurr.y - s.movePrev.y, 0.0)
+    let angle = direction.length()
+    if angle != 0.0 {
+        let target = trTarget(s)
+        let eye = s.object.position().get()
+        let _ = eye.sub(target)
+        let eyeDirection = eye
+        let _ = eyeDirection.normalize()
+        let objectUpDirection = s.object.up().get()
+        let _ = objectUpDirection.normalize()
+        let objectSidewaysDirection = Vector3 {}
+        let _ = objectSidewaysDirection.crossVectors(objectUpDirection, eyeDirection)
+        let _ = objectSidewaysDirection.normalize()
+        let up = objectUpDirection
+        let _ = up.setLength(s.moveCurr.y - s.movePrev.y)
+        let side = objectSidewaysDirection
+        let _ = side.setLength(s.moveCurr.x - s.movePrev.x)
+        let moveDirection = Vector3 {}
+        let _ = moveDirection.set(up.x + side.x, up.y + side.y, up.z + side.z)
+        let axis = Vector3 {}
+        let _ = axis.crossVectors(moveDirection, eye)
+        let _ = axis.normalize()
+        angle *= s.rotateSpeed
+        let quaternion = Quaternion {}
+        let _ = quaternion.setFromAxisAngle(axis, angle)
+        let _ = eye.applyQuaternion(quaternion)
+        let objectUp = s.object.up().get()
+        let _ = objectUp.applyQuaternion(quaternion)
+        s.object.up().put(objectUp)
+        s.eye = eye
+        s.lastAxis = axis
+        s.lastAngle = angle
+    } else if !s.staticMoving && s.lastAngle != 0.0 {
+        s.lastAngle *= std.f64.sqrt(1.0 - s.dynamicDampingFactor)
+        let target = trTarget(s)
+        let eye = s.object.position().get()
+        let _ = eye.sub(target)
+        let quaternion = Quaternion {}
+        let _ = quaternion.setFromAxisAngle(s.lastAxis, s.lastAngle)
+        let _ = eye.applyQuaternion(quaternion)
+        let objectUp = s.object.up().get()
+        let _ = objectUp.applyQuaternion(quaternion)
+        s.object.up().put(objectUp)
+        s.eye = eye
+    }
+    s.movePrev = s.moveCurr
+    trPut(c, s)
+}
+
+// _getTouchRollAngle: the turn of the line between the first two touch pointers.
+priv fn trTouchRollAngle(c: TrackballControls) -> f64 {
+    let s = trGet(c)
+    if s.pointCount < 2u32 || s.pointKinds[0] != 2u32 || s.pointKinds[1] != 2u32 {
+        let s1 = trGet(c)
+        s1.rollValid = false
+        trPut(c, s1)
+        return 0.0
+    }
+    let first = s.pointIds[0]
+    let second = s.pointIds[1]
+    let positionFirst = trPointerPosition(s, first)
+    let positionSecond = trPointerPosition(s, second)
+    let rollAngle = std.f64.atan2(positionSecond.y - positionFirst.y, positionSecond.x - positionFirst.x)
+    if !s.rollValid || s.rollFirst != first || s.rollSecond != second {
+        s.rollValid = true
+        s.rollFirst = first
+        s.rollSecond = second
+        s.touchRollAngle = rollAngle
+        trPut(c, s)
+        return 0.0
+    }
+    let angle = rollAngle - s.touchRollAngle
+    s.touchRollAngle = rollAngle
+    if angle > std.f64.PI {
+        angle -= 2.0 * std.f64.PI
+    } else if angle < -std.f64.PI {
+        angle += 2.0 * std.f64.PI
+    }
+    trPut(c, s)
+    angle
+}
+priv fn trRollCamera(c: TrackballControls) {
+    let s = trGet(c)
+    let angle = trTouchRollAngle(c)
+    let s1 = trGet(c)
+    if angle != 0.0 {
+        s1.lastRollAngle = angle * s1.rollSpeed
+    } else if !s1.staticMoving && s1.lastRollAngle != 0.0 {
+        s1.lastRollAngle *= std.f64.sqrt(1.0 - s1.dynamicDampingFactor)
+    } else {
+        return
+    }
+    let eyeDirection = s1.eye
+    let _ = eyeDirection.normalize()
+    let quaternion = Quaternion {}
+    let _ = quaternion.setFromAxisAngle(eyeDirection, s1.lastRollAngle)
+    let objectUp = s1.object.up().get()
+    let _ = objectUp.applyQuaternion(quaternion)
+    s1.object.up().put(objectUp)
+    trPut(c, s1)
+}
+
+priv fn trZoomCamera(c: TrackballControls) {
+    let s = trGet(c)
+    if s.state == TR_TOUCH_ZOOM_PAN {
+        let factor = s.touchZoomDistanceStart / s.touchZoomDistanceEnd
+        s.touchZoomDistanceStart = s.touchZoomDistanceEnd
+        if s.object.isPerspectiveCamera() {
+            let e = s.eye
+            let _ = e.multiplyScalar(factor)
+            s.eye = e
+        } else if s.object.isOrthographicCamera() {
+            let zoom = MathUtils.clamp(s.object.zoom() / factor, s.minZoom, s.maxZoom)
+            s.object.setZoom(zoom)
+            if s.lastZoom != s.object.zoom() { s.object.updateProjectionMatrix() }
+        }
+        trPut(c, s)
+    } else {
+        let factor = 1.0 + (s.zoomEnd.y - s.zoomStart.y) * s.zoomSpeed
+        if factor != 1.0 && factor > 0.0 {
+            if s.object.isPerspectiveCamera() {
+                let e = s.eye
+                let _ = e.multiplyScalar(factor)
+                s.eye = e
+            } else if s.object.isOrthographicCamera() {
+                let zoom = MathUtils.clamp(s.object.zoom() / factor, s.minZoom, s.maxZoom)
+                s.object.setZoom(zoom)
+                if s.lastZoom != s.object.zoom() { s.object.updateProjectionMatrix() }
+            }
+        }
+        if s.staticMoving {
+            s.zoomStart = s.zoomEnd
+        } else {
+            let z = s.zoomStart
+            z.y += (s.zoomEnd.y - z.y) * s.dynamicDampingFactor
+            s.zoomStart = z
+        }
+        trPut(c, s)
+    }
+}
+
+priv fn trPanCamera(c: TrackballControls) {
+    let s = trGet(c)
+    let change = s.panEnd
+    let _ = change.subVectors(s.panEnd, s.panStart)
+    if change.lengthSq() != 0.0 {
+        let moved = change
+        if s.object.isOrthographicCamera() {
+            let box = ctlElement(s.domElement)
+            let scaleX = (s.object.right() - s.object.left()) / s.object.zoom() / box.clientWidth
+            let scaleY = (s.object.top() - s.object.bottom()) / s.object.zoom() / box.clientWidth
+            moved.x *= scaleX
+            moved.y *= scaleY
+        }
+        let _ = moved.multiplyScalar(s.eye.length() * s.panSpeed)
+        let pan = s.eye
+        let objectUp = s.object.up().get()
+        let _ = pan.crossVectors(s.eye, objectUp)
+        let _ = pan.setLength(moved.x)
+        let _ = objectUp.setLength(moved.y)
+        let _ = pan.add(objectUp)
+        let pos = s.object.position().get()
+        let _ = pos.add(pan)
+        s.object.position().put(pos)
+        let target = trTarget(s)
+        let _ = target.add(pan)
+        ctlVecWrite(trVec(s, TR_TARGET), target)
+        if s.staticMoving {
+            s.panStart = s.panEnd
+        } else {
+            let diff = Vector2 {}
+            let _ = diff.subVectors(s.panEnd, s.panStart)
+            let _ = diff.multiplyScalar(s.dynamicDampingFactor)
+            let p = s.panStart
+            let _ = p.add(diff)
+            s.panStart = p
+        }
+        trPut(c, s)
+    }
+}
+
+// ---------- mouse and key handlers ----------
+priv fn trOnKeyDown(c: TrackballControls, code: Text32) {
+    let s = trGet(c)
+    if !s.enabled { return }
+    s.keyListening = false
+    trPut(c, s)
+    if s.keyState != TR_NONE { return }
+    if ctlTextSame(s.keyRotate, code) && !s.noRotate {
+        s.keyState = TR_ROTATE
+    } else if ctlTextSame(s.keyZoom, code) && !s.noZoom {
+        s.keyState = TR_ZOOM
+    } else if ctlTextSame(s.keyPan, code) && !s.noPan {
+        s.keyState = TR_PAN
+    }
+    trPut(c, s)
+}
+priv fn trOnKeyUp(c: TrackballControls) {
+    let s = trGet(c)
+    if !s.enabled { return }
+    s.keyState = TR_NONE
+    s.keyListening = true
+    trPut(c, s)
+}
+priv fn trMouseDown(c: TrackballControls, p: HostPointer) {
+    let s = trGet(c)
+    let mouseAction: i32 = if p.button == 0i32 { s.mouseLeft } else if p.button == 1i32 { s.mouseMiddle } else if p.button == 2i32 { s.mouseRight } else { -1i32 }
+    if mouseAction == MOUSE.DOLLY.to_i32() {
+        s.state = TR_ZOOM
+    } else if mouseAction == MOUSE.ROTATE.to_i32() {
+        s.state = TR_ROTATE
+    } else if mouseAction == MOUSE.PAN.to_i32() {
+        s.state = TR_PAN
+    } else {
+        s.state = TR_NONE
+    }
+    let state = if s.keyState != TR_NONE { s.keyState } else { s.state }
+    if state == TR_ROTATE && !s.noRotate {
+        let curr = trMouseOnCircle(s, p.pageX, p.pageY)
+        s.moveCurr = curr
+        s.movePrev = curr
+    } else if state == TR_ZOOM && !s.noZoom {
+        let start = trMouseOnScreen(s, p.pageX, p.pageY)
+        s.zoomStart = start
+        s.zoomEnd = start
+    } else if state == TR_PAN && !s.noPan {
+        let start = trMouseOnScreen(s, p.pageX, p.pageY)
+        s.panStart = start
+        s.panEnd = start
+    }
+    trPut(c, s)
+    ctlFire(s.listeners, s.listenerCount, "start", .None)
+}
+priv fn trMouseMove(c: TrackballControls, p: HostPointer) {
+    let s = trGet(c)
+    let state = if s.keyState != TR_NONE { s.keyState } else { s.state }
+    if state == TR_ROTATE && !s.noRotate {
+        s.moveCurr = trMouseOnCircle(s, p.pageX, p.pageY)
+        trPut(c, s)
+    } else if state == TR_ZOOM && !s.noZoom {
+        s.zoomEnd = trMouseOnScreen(s, p.pageX, p.pageY)
+        trPut(c, s)
+    } else if state == TR_PAN && !s.noPan {
+        s.panEnd = trMouseOnScreen(s, p.pageX, p.pageY)
+        trPut(c, s)
+    }
+}
+priv fn trMouseUp(c: TrackballControls) {
+    let s = trGet(c)
+    s.state = TR_NONE
+    trPut(c, s)
+    ctlFire(s.listeners, s.listenerCount, "end", .None)
+}
+priv fn trOnWheel(c: TrackballControls, wheel: HostWheel) {
+    let s = trGet(c)
+    if !s.enabled { return }
+    if s.noZoom { return }
+    let start = s.zoomStart
+    if wheel.deltaMode == 2u32 {
+        start.y -= wheel.deltaY * 0.025
+    } else if wheel.deltaMode == 1u32 {
+        start.y -= wheel.deltaY * 0.01
+    } else {
+        start.y -= wheel.deltaY * 0.00025
+    }
+    s.zoomStart = start
+    trPut(c, s)
+    ctlFire(s.listeners, s.listenerCount, "start", .None)
+    ctlFire(s.listeners, s.listenerCount, "end", .None)
+}
+
+// ---------- touch handlers ----------
+priv fn trTouchStart(c: TrackballControls, p: HostPointer) {
+    trTrackPointer(c, p)
+    let s = trGet(c)
+    if s.pointCount == 1u32 {
+        let s1 = trGet(c)
+        s1.state = TR_TOUCH_ROTATE
+        let curr = trMouseOnCircle(s1, s1.pointX[0], s1.pointY[0])
+        s1.moveCurr = curr
+        s1.movePrev = curr
+        trPut(c, s1)
+    } else {
+        let s1 = trGet(c)
+        s1.state = TR_TOUCH_ZOOM_PAN
+        let position = trSecondPointerPosition(s1, p)
+        let dx = p.pageX - position.x
+        let dy = p.pageY - position.y
+        let distance = std.f64.sqrt(dx * dx + dy * dy)
+        s1.touchZoomDistanceEnd = distance
+        s1.touchZoomDistanceStart = distance
+        let x = (p.pageX + position.x) / 2.0
+        let y = (p.pageY + position.y) / 2.0
+        let start = trMouseOnScreen(s1, x, y)
+        s1.panStart = start
+        s1.panEnd = start
+        trPut(c, s1)
+    }
+    let s2 = trGet(c)
+    ctlFire(s2.listeners, s2.listenerCount, "start", .None)
+}
+priv fn trTouchMove(c: TrackballControls, p: HostPointer) {
+    trTrackPointer(c, p)
+    let s = trGet(c)
+    if s.pointCount == 1u32 {
+        s.moveCurr = trMouseOnCircle(s, p.pageX, p.pageY)
+        trPut(c, s)
+    } else {
+        let position = trSecondPointerPosition(s, p)
+        let dx = p.pageX - position.x
+        let dy = p.pageY - position.y
+        s.touchZoomDistanceEnd = std.f64.sqrt(dx * dx + dy * dy)
+        let x = (p.pageX + position.x) / 2.0
+        let y = (p.pageY + position.y) / 2.0
+        s.panEnd = trMouseOnScreen(s, x, y)
+        trPut(c, s)
+    }
+}
+priv fn trTouchEnd(c: TrackballControls, p: HostPointer) {
+    let s = trGet(c)
+    if s.pointCount == 0u32 {
+        s.state = TR_NONE
+        trPut(c, s)
+    } else if s.pointCount == 1u32 {
+        s.state = TR_TOUCH_ROTATE
+        let curr = trMouseOnCircle(s, p.pageX, p.pageY)
+        s.moveCurr = curr
+        s.movePrev = curr
+        trPut(c, s)
+    } else if s.pointCount == 2u32 {
+        s.state = TR_TOUCH_ZOOM_PAN
+        let i: u64 = 0
+        while i < s.pointCount.to_u64() {
+            if s.pointIds[i] != p.id {
+                let position = trPointerPosition(s, s.pointIds[i])
+                let curr = trMouseOnCircle(s, position.x, position.y)
+                s.moveCurr = curr
+                s.movePrev = curr
+                i = s.pointCount.to_u64()
+            } else { i += 1 }
+        }
+        trPut(c, s)
+    }
+    let s2 = trGet(c)
+    ctlFire(s2.listeners, s2.listenerCount, "end", .None)
+}
+
+// ---------- pointer handlers ----------
+priv fn trOnPointerDown(c: TrackballControls, p: HostPointer) {
+    let s = trGet(c)
+    if !s.enabled { return }
+    if s.pointCount == 0u32 {
+        s.docListening = true
+        trPut(c, s)
+    }
+    let s1 = trAddPointer(trGet(c), p)
+    trPut(c, s1)
+    if p.kind == 2u32 { trTouchStart(c, p) } else { trMouseDown(c, p) }
+}
+priv fn trOnPointerMove(c: TrackballControls, p: HostPointer) {
+    let s = trGet(c)
+    if !s.docListening || !s.enabled { return }
+    if p.kind == 2u32 { trTouchMove(c, p) } else { trMouseMove(c, p) }
+}
+priv fn trOnPointerUp(c: TrackballControls, p: HostPointer) {
+    let s = trGet(c)
+    if !s.docListening || !s.enabled { return }
+    if p.kind == 2u32 { trTouchEnd(c, p) } else { trMouseUp(c) }
+    trRemovePointer(c, p)
+    let s = trGet(c)
+    if s.pointCount == 0u32 {
+        s.docListening = false
+        trPut(c, s)
+    }
+}
+priv fn trOnContextMenu(c: TrackballControls) {
+    if !trGet(c).enabled { return }
+}
+priv fn trKeyListening(c: TrackballControls) -> bool { trGet(c).keyListening }

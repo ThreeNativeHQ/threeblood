@@ -1,0 +1,342 @@
+// Port of three r188 DragControls (examples/jsm/controls/DragControls.js). See LICENSE-three.
+// A drag moves the object across the plane that faces the camera at the pressed point, or turns it
+// around the camera axes. r188 sets the CSS cursor of the element; the hosts have no CSS cursor,
+// so the cursor lines of r188 do nothing here.
+namespace three
+
+priv const DRAG_NONE: i32 = -1i32
+priv const DRAG_PAN: i32 = 0i32
+priv const DRAG_ROTATE: i32 = 1i32
+
+@derive(Copy) priv struct DragState {
+    object: Object3D
+    domElement: Element = Element {}
+    enabled: bool = true
+    listeners: u64 = 0
+    listenerCount: u32 = 0
+    state: i32 = -1i32
+    recursive: bool = true
+    transformGroup: bool = false
+    rotateSpeed: f64 = 1.0
+    mouseLeft: i32 = 2i32
+    mouseMiddle: i32 = 2i32
+    mouseRight: i32 = 0i32
+    touchOne: i32 = 1i32
+    raycasterAt: u64 = 0u64
+    objectsRef: u64 = 0u64
+    selected: Option<Object3D> = .None
+    hovered: Option<Object3D> = .None
+    pointer: Vector2 = Vector2 {}
+    offset: Vector3 = Vector3 {}
+    diff: Vector2 = Vector2 {}
+    previousPointer: Vector2 = Vector2 {}
+    worldPosition: Vector3 = Vector3 {}
+    inverseMatrix: Matrix4 = Matrix4 { elements: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+    up: Vector3 = Vector3 {}
+    right: Vector3 = Vector3 {}
+    plane: Plane = Plane {}
+}
+
+@derive(Copy, Eq) pub struct DragControls { priv at: u64 }
+priv fn dcFrom(cell: u64) -> DragControls { DragControls { at: cell } }
+priv fn dcGet(c: DragControls) -> DragState { std.web.load<DragState>(c.at) }
+priv fn dcPut(c: DragControls, s: DragState) { std.web.store<DragState>(c.at, s) }
+
+pub fn DragControls.new(objects: Vec<Object3D>, camera: Object3D, domElement: Option<Element> = .None) -> DragControls {
+    let at = std.web.cells<DragState>(1)
+    let c = DragControls { at }
+    let s = DragState { object: camera }
+    s.listeners = ctlListeners()
+    s.listenerCount = 0
+    let list = std.web.Ref.new(objects.clone())
+    s.objectsRef = list.id()
+    let rayAt = std.web.cells<Raycaster>(1)
+    std.web.store<Raycaster>(rayAt, Raycaster.new())
+    s.raycasterAt = rayAt
+    dcPut(c, s)
+    if domElement is .Some(element) { dcConnect(c, element) }
+    c
+}
+
+priv fn dcObjects(s: DragState) -> Vec<Object3D> { std.web.Ref.from_id<Vec<Object3D>>(s.objectsRef).edit { list => list.clone() } }
+
+// ---------- properties ----------
+pub fn DragControls.object(c: DragControls) -> Object3D { dcGet(c).object }
+pub fn DragControls.setObject(c: DragControls, value: Object3D) { let s = dcGet(c); s.object = value; dcPut(c, s) }
+pub fn DragControls.domElement(c: DragControls) -> Option<Element> {
+    let el = dcGet(c).domElement
+    if el.id == 0 { .None } else { .Some(el) }
+}
+pub fn DragControls.setDomElement(c: DragControls, value: Option<Element>) {
+    let s = dcGet(c)
+    if value is .Some(el) { s.domElement = el } else { s.domElement = Element {} }
+    dcPut(c, s)
+}
+pub fn DragControls.enabled(c: DragControls) -> bool { dcGet(c).enabled }
+pub fn DragControls.setEnabled(c: DragControls, value: bool) { let s = dcGet(c); s.enabled = value; dcPut(c, s) }
+pub fn DragControls.state(c: DragControls) -> i32 { dcGet(c).state }
+pub fn DragControls.setState(c: DragControls, value: i32) { let s = dcGet(c); s.state = value; dcPut(c, s) }
+pub fn DragControls.objects(c: DragControls) -> Vec<Object3D> { dcObjects(dcGet(c)) }
+pub fn DragControls.setObjects(c: DragControls, value: Vec<Object3D>) {
+    let s = dcGet(c)
+    std.web.Ref.from_id<Vec<Object3D>>(s.objectsRef).edit { list =>
+        list.clear()
+        for item in value { list.push(item) }
+    }
+}
+pub fn DragControls.recursive(c: DragControls) -> bool { dcGet(c).recursive }
+pub fn DragControls.setRecursive(c: DragControls, value: bool) { let s = dcGet(c); s.recursive = value; dcPut(c, s) }
+pub fn DragControls.transformGroup(c: DragControls) -> bool { dcGet(c).transformGroup }
+pub fn DragControls.setTransformGroup(c: DragControls, value: bool) { let s = dcGet(c); s.transformGroup = value; dcPut(c, s) }
+pub fn DragControls.rotateSpeed(c: DragControls) -> f64 { dcGet(c).rotateSpeed }
+pub fn DragControls.setRotateSpeed(c: DragControls, value: f64) { let s = dcGet(c); s.rotateSpeed = value; dcPut(c, s) }
+pub fn DragControls.raycaster(c: DragControls) -> Raycaster { std.web.load<Raycaster>(dcGet(c).raycasterAt) }
+pub fn DragControls.setRaycaster(c: DragControls, value: Raycaster) { std.web.store<Raycaster>(dcGet(c).raycasterAt, value) }
+
+@derive(Copy) pub struct DragMouseButtons {
+    pub LEFT: Option<u32> = .None
+    pub MIDDLE: Option<u32> = .None
+    pub RIGHT: Option<u32> = .None
+}
+pub fn DragControls.mouseButtons(c: DragControls) -> DragMouseButtons {
+    let s = dcGet(c)
+    DragMouseButtons {
+        LEFT: if s.mouseLeft < 0i32 { .None } else { .Some(s.mouseLeft.to_u32()) },
+        MIDDLE: if s.mouseMiddle < 0i32 { .None } else { .Some(s.mouseMiddle.to_u32()) },
+        RIGHT: if s.mouseRight < 0i32 { .None } else { .Some(s.mouseRight.to_u32()) },
+    }
+}
+pub fn DragControls.setMouseButtons(c: DragControls, value: DragMouseButtons) {
+    let s = dcGet(c)
+    s.mouseLeft = if value.LEFT is .Some(v) { v.to_i32() } else { -1i32 }
+    s.mouseMiddle = if value.MIDDLE is .Some(v) { v.to_i32() } else { -1i32 }
+    s.mouseRight = if value.RIGHT is .Some(v) { v.to_i32() } else { -1i32 }
+    dcPut(c, s)
+}
+@derive(Copy) pub struct DragTouches {
+    pub ONE: Option<u32> = .None
+}
+pub fn DragControls.touches(c: DragControls) -> DragTouches {
+    let s = dcGet(c)
+    DragTouches { ONE: if s.touchOne < 0i32 { .None } else { .Some(s.touchOne.to_u32()) } }
+}
+pub fn DragControls.setTouches(c: DragControls, value: DragTouches) {
+    let s = dcGet(c)
+    s.touchOne = if value.ONE is .Some(v) { v.to_i32() } else { -1i32 }
+    dcPut(c, s)
+}
+
+// ---------- listeners and connection ----------
+pub fn DragControls.addEventListener(c: DragControls, type: str, listener: fn(Event) -> ()) {
+    let s = dcGet(c)
+    s.listenerCount = ctlAddListener(s.listeners, s.listenerCount, type, listener)
+    dcPut(c, s)
+}
+pub fn DragControls.removeEventListener(c: DragControls, type: str, listener: fn(Event) -> ()) {
+    let s = dcGet(c)
+    s.listenerCount = ctlRemoveListener(s.listeners, s.listenerCount, type, listener)
+    dcPut(c, s)
+}
+pub fn DragControls.dispatchEvent(c: DragControls, event: Event) {
+    let s = dcGet(c)
+    ctlFire(s.listeners, s.listenerCount, event.type, event.value)
+}
+pub fn DragControls.connect(c: DragControls, element: Element) {
+    if dcGet(c).domElement.id != 0 { c.disconnect() }
+    dcConnect(c, element)
+}
+priv fn dcConnect(c: DragControls, element: Element) {
+    let s = dcGet(c)
+    s.domElement = element
+    dcPut(c, s)
+    ctlRegister(CTL_DRAG, c.at)
+}
+pub fn DragControls.disconnect(c: DragControls) { ctlUnregister(c.at) }
+pub fn DragControls.dispose(c: DragControls) { c.disconnect() }
+
+// ---------- pointer math ----------
+priv fn dcUpdatePointer(c: DragControls, p: HostPointer) {
+    let s = dcGet(c)
+    let box = ctlElement(s.domElement)
+    let _ = s.pointer.set((p.clientX - box.left) / box.width * 2.0 - 1.0, -(p.clientY - box.top) / box.height * 2.0 + 1.0)
+    dcPut(c, s)
+}
+priv fn dcUpdateState(c: DragControls, p: HostPointer) {
+    let s = dcGet(c)
+    let action: i32 = if p.kind == 2u32 {
+        s.touchOne
+    } else if p.button == 0i32 {
+        s.mouseLeft
+    } else if p.button == 1i32 {
+        s.mouseMiddle
+    } else if p.button == 2i32 {
+        s.mouseRight
+    } else { -1i32 }
+    if action == MOUSE.PAN.to_i32() || action == TOUCH.PAN.to_i32() {
+        s.state = DRAG_PAN
+    } else if action == MOUSE.ROTATE.to_i32() || action == TOUCH.ROTATE.to_i32() {
+        s.state = DRAG_ROTATE
+    } else {
+        s.state = DRAG_NONE
+    }
+    dcPut(c, s)
+}
+priv fn dcFireObject(c: DragControls, kind: str, object: Object3D) {
+    let s = dcGet(c)
+    ctlFire(s.listeners, s.listenerCount, kind, .Object { value: object })
+}
+// r188 compares _hovered with the object under the pointer.
+priv fn dcHoveredIs(objects: Option<Object3D>, object: Object3D) -> bool {
+    if objects is .Some(previous) { return previous == object }
+    false
+}
+
+// ---------- pointer handlers ----------
+priv fn dcOnPointerMove(c: DragControls, p: HostPointer) {
+    if !dcGet(c).enabled { return }
+    dcUpdatePointer(c, p)
+    let s = dcGet(c)
+    let camera = s.object
+    let rayAt = s.raycasterAt
+    let rs = std.web.load<Raycaster>(rayAt)
+    rs.setFromCamera(s.pointer, camera)
+    std.web.store<Raycaster>(rayAt, rs)
+    let ray = std.web.load<Raycaster>(rayAt)
+    dcPut(c, s)
+    if s.selected is .Some(selected) {
+        if s.state == DRAG_PAN {
+            let hit = Vector3 {}
+            if Ray.intersectPlane(ray.ray, s.plane, mut hit) is .Some(point) {
+                let moved = point
+                let _ = moved.sub(s.offset)
+                let _ = moved.applyMatrix4(s.inverseMatrix)
+                selected.position().put(moved)
+                dcFireObject(c, "drag", selected)
+            }
+        } else if s.state == DRAG_ROTATE {
+            let diff = s.diff
+            let _ = diff.subVectors(s.pointer, s.previousPointer)
+            let _ = diff.multiplyScalar(s.rotateSpeed)
+            let up = s.up
+            let _ = selected.rotateOnWorldAxis(up, diff.x)
+            let right = s.right
+            let _ = right.normalize()
+            let _ = selected.rotateOnWorldAxis(right, -diff.y)
+            let s3 = dcGet(c)
+            s3.diff = diff
+            s3.right = right
+            dcPut(c, s3)
+            dcFireObject(c, "drag", selected)
+        }
+    } else if p.kind == 0u32 || p.kind == 1u32 {
+        // Hover support: a mouse or a pen finds the first object under the pointer.
+        let hits = Raycaster.intersectObjects(ray, dcObjects(s), s.recursive)
+        if hits.len() > 0u64 {
+            let object = hits[0].object
+            let normal = Vector3 {}
+            let _ = camera.getWorldDirection(mut normal)
+            let _ = s.worldPosition.setFromMatrixPosition(object.matrixWorld().get())
+            let _ = s.plane.setFromNormalAndCoplanarPoint(normal, s.worldPosition)
+            dcPut(c, s)
+            if s.hovered is .Some(previous) {
+                if previous != object {
+                    dcFireObject(c, "hoveroff", previous)
+                    let s3 = dcGet(c)
+                    s3.hovered = .None
+                    dcPut(c, s3)
+                }
+            }
+            if !dcHoveredIs(dcGet(c).hovered, object) {
+                dcFireObject(c, "hoveron", object)
+                let s3 = dcGet(c)
+                s3.hovered = .Some(object)
+                dcPut(c, s3)
+            }
+        } else if s.hovered is .Some(previous) {
+            dcFireObject(c, "hoveroff", previous)
+            let s3 = dcGet(c)
+            s3.hovered = .None
+            dcPut(c, s3)
+        }
+    }
+    let s4 = dcGet(c)
+    s4.previousPointer = s4.pointer
+    dcPut(c, s4)
+}
+
+priv fn dcOnPointerCancel(c: DragControls) {
+    let s = dcGet(c)
+    if !s.enabled { return }
+    if s.selected is .Some(selected) {
+        s.selected = .None
+        s.state = DRAG_NONE
+        dcPut(c, s)
+        dcFireObject(c, "dragend", selected)
+        return
+    }
+    s.state = DRAG_NONE
+    dcPut(c, s)
+}
+
+priv fn dcFindGroup(object: Object3D, group: Option<Object3D>) -> Option<Object3D> {
+    let found = group
+    if object.isGroup() { found = .Some(object) }
+    if object.parent() is .Some(parent) { return dcFindGroup(parent, found) }
+    found
+}
+priv fn dcOnPointerDown(c: DragControls, p: HostPointer) {
+    if !dcGet(c).enabled { return }
+    dcUpdatePointer(c, p)
+    dcUpdateState(c, p)
+    let s = dcGet(c)
+    let camera = s.object
+    let rs = std.web.load<Raycaster>(s.raycasterAt)
+    rs.setFromCamera(s.pointer, camera)
+    std.web.store<Raycaster>(s.raycasterAt, rs)
+    let ray = std.web.load<Raycaster>(s.raycasterAt)
+    let hits = Raycaster.intersectObjects(ray, dcObjects(s), s.recursive)
+    dcPut(c, s)
+    if hits.len() > 0u64 {
+        let picked = hits[0].object
+        let selected: Option<Object3D> = if s.transformGroup { dcFindGroup(picked, .None) } else { .Some(picked) }
+        if selected is .Some(target) {
+            let s1 = dcGet(c)
+            let normal = Vector3 {}
+            let _ = camera.getWorldDirection(mut normal)
+            let _ = s1.worldPosition.setFromMatrixPosition(target.matrixWorld().get())
+            let _ = s1.plane.setFromNormalAndCoplanarPoint(normal, s1.worldPosition)
+            let hit = Vector3 {}
+            let rs1 = std.web.load<Raycaster>(s1.raycasterAt)
+            if Ray.intersectPlane(rs1.ray, s1.plane, mut hit) is .Some(point) {
+                if s1.state == DRAG_PAN {
+                    if target.parent() is .Some(parent) { s1.inverseMatrix = parent.matrixWorld().get() }
+                    let _ = s1.inverseMatrix.invert()
+                    s1.selected = .Some(target)
+                    let _ = s1.offset.set(point.x, point.y, point.z)
+                    let _ = s1.worldPosition.setFromMatrixPosition(target.matrixWorld().get())
+                    let _ = s1.offset.sub(s1.worldPosition)
+                    dcPut(c, s1)
+                    dcFireObject(c, "dragstart", target)
+                } else if s1.state == DRAG_ROTATE {
+                    let cq = camera.quaternion().get()
+                    let _ = s1.up.set(0.0, 1.0, 0.0)
+                    let _ = s1.up.applyQuaternion(cq)
+                    let _ = s1.up.normalize()
+                    let _ = s1.right.set(1.0, 0.0, 0.0)
+                    let _ = s1.right.applyQuaternion(cq)
+                    let _ = s1.right.normalize()
+                    s1.selected = .Some(target)
+                    dcPut(c, s1)
+                    dcFireObject(c, "dragstart", target)
+                } else { dcPut(c, s1) }
+            } else { dcPut(c, s1) }
+        }
+    }
+    let s2 = dcGet(c)
+    s2.previousPointer = s2.pointer
+    dcPut(c, s2)
+}
+
+priv fn dcOnContextMenu(c: DragControls) {
+    if !dcGet(c).enabled { return }
+}

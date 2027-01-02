@@ -47,6 +47,9 @@ priv fn ctlInputPointer(kind: u32, r: gpu.Record) {
             if root.kinds[i] == CTL_ORBIT { ocOnPointerDown(ocFrom(root.cells[i]), p) }
             if root.kinds[i] == CTL_FIRST_PERSON { fpOnPointerDown(fpFrom(root.cells[i]), p) }
             if root.kinds[i] == CTL_TRANSFORM { tcOnPointerDown(tcFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_FLY { flOnPointerDown(flFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_DRAG { dcOnPointerDown(dcFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_TRACKBALL { trOnPointerDown(trFrom(root.cells[i]), p) }
             i += 1
         }
     } else if kind == 18u32 {
@@ -56,6 +59,8 @@ priv fn ctlInputPointer(kind: u32, r: gpu.Record) {
                 tcOnPointerHover(tcFrom(root.cells[i]), p)
                 tcOnPointerMove(tcFrom(root.cells[i]), p)
             }
+            if root.kinds[i] == CTL_FLY { flOnPointerMove(flFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_DRAG { dcOnPointerMove(dcFrom(root.cells[i]), p) }
             i += 1
         }
         // Document listeners: pointermove.
@@ -63,12 +68,15 @@ priv fn ctlInputPointer(kind: u32, r: gpu.Record) {
         while i < count {
             if root.kinds[i] == CTL_ORBIT { ocOnPointerMove(ocFrom(root.cells[i]), p) }
             if root.kinds[i] == CTL_FIRST_PERSON { fpOnPointerMove(fpFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_TRACKBALL { trOnPointerMove(trFrom(root.cells[i]), p) }
             i += 1
         }
     } else if kind == 19u32 {
-        // Element listener: the TransformControls pointerup handler.
+        // Element listener: the TransformControls, FlyControls and DragControls pointerup handlers.
         while i < count {
             if root.kinds[i] == CTL_TRANSFORM { tcOnPointerUp(tcFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_FLY { flOnPointerUp(flFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_DRAG { dcOnPointerCancel(dcFrom(root.cells[i])) }
             i += 1
         }
         // Document listeners: pointerup.
@@ -76,13 +84,16 @@ priv fn ctlInputPointer(kind: u32, r: gpu.Record) {
         while i < count {
             if root.kinds[i] == CTL_ORBIT { ocOnDocumentPointerUp(ocFrom(root.cells[i]), p) }
             if root.kinds[i] == CTL_FIRST_PERSON { fpOnPointerUp(fpFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_TRACKBALL { trOnPointerUp(trFrom(root.cells[i]), p) }
             i += 1
         }
     } else if kind == 20u32 {
-        // Element listener: OrbitControls listens to pointercancel on the element.
+        // Element listeners: OrbitControls, FlyControls and TrackballControls listen to pointercancel on the element.
         while i < count {
             if root.kinds[i] == CTL_TRANSFORM { tcOnPointerCancel(tcFrom(root.cells[i]), p) }
             if root.kinds[i] == CTL_ORBIT { ocOnPointerUp(ocFrom(root.cells[i]), p) }
+            if root.kinds[i] == CTL_FLY { flOnPointerCancel(flFrom(root.cells[i])) }
+            if root.kinds[i] == CTL_TRACKBALL { trOnPointerUp(trFrom(root.cells[i]), p) }
             i += 1
         }
         // Document listener: the FirstPersonControls pointercancel handler.
@@ -109,6 +120,7 @@ priv fn ctlInputWheel(r: gpu.Record) {
     let i: u64 = 0
     while i < count {
         if root.kinds[i] == CTL_ORBIT { ocOnWheel(ocFrom(root.cells[i]), wheel) }
+        if root.kinds[i] == CTL_TRACKBALL { trOnWheel(trFrom(root.cells[i]), wheel) }
         i += 1
     }
 }
@@ -170,6 +182,13 @@ priv fn ctlInputKey(down: bool, r: gpu.Record) {
             if root.kinds[i] == CTL_FIRST_PERSON { fpOnKeyDown(fpFrom(root.cells[i]), code) }
             i += 1
         }
+        // Window listeners: FlyControls.
+        i = 0
+        while i < count {
+            if root.kinds[i] == CTL_FLY { flOnKeyDown(flFrom(root.cells[i]), code, modifiers) }
+            if root.kinds[i] == CTL_TRACKBALL && trKeyListening(trFrom(root.cells[i])) { trOnKeyDown(trFrom(root.cells[i]), code) }
+            i += 1
+        }
     } else {
         while i < count {
             if root.kinds[i] == CTL_ORBIT && keyIsControl { ocInterceptControl(ocFrom(root.cells[i]), false) }
@@ -178,6 +197,12 @@ priv fn ctlInputKey(down: bool, r: gpu.Record) {
         i = 0
         while i < count {
             if root.kinds[i] == CTL_FIRST_PERSON { fpOnKeyUp(fpFrom(root.cells[i]), code) }
+            i += 1
+        }
+        i = 0
+        while i < count {
+            if root.kinds[i] == CTL_FLY { flOnKeyUp(flFrom(root.cells[i]), code) }
+            if root.kinds[i] == CTL_TRACKBALL { trOnKeyUp(trFrom(root.cells[i])) }
             i += 1
         }
     }
@@ -191,6 +216,34 @@ priv fn ctlInputContext(r: gpu.Record) {
     while i < count {
         if root.kinds[i] == CTL_ORBIT { ocOnContextMenu(ocFrom(root.cells[i])) }
         if root.kinds[i] == CTL_FIRST_PERSON { fpOnContextMenu(fpFrom(root.cells[i])) }
+        if root.kinds[i] == CTL_FLY { flOnContextMenu(flFrom(root.cells[i])) }
+        if root.kinds[i] == CTL_DRAG { dcOnContextMenu(dcFrom(root.cells[i])) }
+        if root.kinds[i] == CTL_TRACKBALL { trOnContextMenu(trFrom(root.cells[i])) }
+        i += 1
+    }
+}
+
+// Record 25, the movement of a locked pointer, goes to PointerLockControls as mousemove.
+priv fn ctlInputMovement(r: gpu.Record) {
+    let x = ctlWordF64(r, 0u64)
+    let y = ctlWordF64(r, 2u64)
+    let root = ctlRoot()
+    let count = root.count.to_u64()
+    let i: u64 = 0
+    while i < count {
+        if root.kinds[i] == CTL_POINTER_LOCK { plOnMouseMove(plFrom(root.cells[i]), x, y) }
+        i += 1
+    }
+}
+
+// Record 26, the pointer mode that the host has: 2 is a locked pointer.
+priv fn ctlInputPointerMode(r: gpu.Record) {
+    let mode = r.word(0)
+    let root = ctlRoot()
+    let count = root.count.to_u64()
+    let i: u64 = 0
+    while i < count {
+        if root.kinds[i] == CTL_POINTER_LOCK { plOnPointerMode(plFrom(root.cells[i]), mode) }
         i += 1
     }
 }
@@ -207,6 +260,8 @@ pub fn controlsDispatch() {
         else if kind == 22u32 { ctlInputKey(true, r) }
         else if kind == 23u32 { ctlInputKey(false, r) }
         else if kind == 24u32 { ctlInputContext(r) }
+        else if kind == 25u32 { ctlInputMovement(r) }
+        else if kind == 26u32 { ctlInputPointerMode(r) }
         r = gpu.next(r)
     }
 }

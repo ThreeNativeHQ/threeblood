@@ -348,6 +348,16 @@ async function packaged(browser, origin) {
   await page.keyboard.press('KeyU')
   await until('the unlock of the app', async () => !await locked())
   console.log('browser: the packaged host runs the calls of the app and gives it the movement')
+  // The controls of the app lock and unlock through the host, and their isLocked follows its answer.
+  await page.keyboard.press('KeyZ')
+  await until('the lock from PointerLockControls', locked)
+  await page.keyboard.press('KeyQ')
+  await until('the locked flag in the app', async () => (await style()).endsWith('2 3, auto'))
+  await page.keyboard.press('KeyK')
+  await until('the unlock from PointerLockControls', async () => !await locked())
+  await page.keyboard.press('KeyQ')
+  await until('the unlocked flag in the app', async () => (await style()).endsWith('5 3, auto'))
+  console.log('browser: PointerLockControls locks and unlocks, and isLocked follows the host')
   await page.close()
 }
 
@@ -552,6 +562,17 @@ async function native() {
       await record('the window again', (kind, words) => kind === 29 && words[2] === 640 && words[3] === 400 && words[4] === 0)
       console.log('linux: full screen')
     } else console.log('linux: full screen not tested, no window manager')
+
+    // The controls of the app lock and unlock through the host, and their isLocked follows its answer.
+    await key('z')
+    await record('the lock of PointerLockControls', (kind, words) => kind === 26 && words[0] === 2)
+    await key('q')
+    await record('the locked flag in the app', (kind, words) => kind === 29 && words[0] === 111 && words[1] === 333)
+    await key('k')
+    await record('the unlock of PointerLockControls', (kind, words) => kind === 26 && words[0] === 0)
+    await key('q')
+    await record('the unlocked flag in the app', (kind, words) => kind === 29 && words[0] === 222 && words[1] === 444)
+    console.log('linux: PointerLockControls locks and unlocks, and isLocked follows the host')
     assert.doesNotMatch(log, /panicked/)
   } finally {
     if (wm?.exitCode === null) process.kill(-wm.pid) // it exits at once where a window manager already runs

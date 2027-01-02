@@ -2,11 +2,13 @@
 namespace screen_test
 pub fn root() {}
 
-pub struct App { renderer: three.WebGPURenderer, frames: u32, inspect: bool }
+pub struct App { renderer: three.WebGPURenderer, camera: three.Object3D, controls: three.PointerLockControls, frames: u32, inspect: bool }
 pub fn start(width: f64, height: f64) -> App {
     let renderer = three.WebGPURenderer.new()
     renderer.setSize(width, height)
-    App { renderer, frames: 0, inspect: false }
+    let camera = three.PerspectiveCamera.new(50.0, width / height, 0.1, 100.0)
+    let controls = three.PointerLockControls.new(camera, renderer.domElement)
+    App { renderer, camera, controls, frames: 0, inspect: false }
 }
 pub fn resize(mut app: App, width: f64, height: f64) {
     app.renderer.setSize(width, height)
@@ -17,7 +19,7 @@ pub fn animate(mut app: App, time: f64) {
     let record = three.gpu.records()
     while record.kind != 0 {
         if record.kind == 22 {
-            act(record.text(2))
+            act(mut app, record.text(2))
             if record.text(2) == "KeyD" {
                 app.inspect = true
                 three.gpu.windowReport()
@@ -62,7 +64,7 @@ priv fn picture(hotspotX: u32, hotspotY: u32) {
     }
     three.gpu.cursorImage(64, 64, pixels.view_of(), hotspotX, hotspotY)
 }
-priv fn act(code: str) {
+priv fn act(mut app: App, code: str) {
     if code == "Digit0" { three.gpu.vSyncCount(0) }
     if code == "Digit1" { three.gpu.vSyncCount(1) }
     if code == "Digit2" { three.gpu.vSyncCount(2) }
@@ -71,6 +73,15 @@ priv fn act(code: str) {
     if code == "KeyL" { three.gpu.pointerMode(2) }
     if code == "KeyC" { three.gpu.pointerMode(1) }
     if code == "KeyU" { three.gpu.pointerMode(0) }
+    // PointerLockControls: Z locks, K unlocks, and Q shows what isLocked says, in the hotspot of the picture and
+    // in the window position (the native host hides the cursor while it is locked).
+    if code == "KeyZ" { app.controls.lock() }
+    if code == "KeyK" { app.controls.unlock() }
+    if code == "KeyQ" {
+        let locked = app.controls.isLocked
+        picture(if locked { 2u32 } else { 5u32 }, 3)
+        if locked { three.gpu.windowPosition(111, 333) } else { three.gpu.windowPosition(222, 444) }
+    }
     if code == "KeyH" { three.gpu.cursorVisible(false) }
     if code == "KeyV" { three.gpu.cursorVisible(true) }
     if code == "KeyI" { picture(2, 3) }

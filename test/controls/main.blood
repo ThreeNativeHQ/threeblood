@@ -53,7 +53,8 @@ pub fn smoke(input: [f64], mut out: [f64]) -> u64 {
 }
 
 // One scripted frame input list on the OrbitControls path. input:
-//   0 flags (1 damping, 2 zoomToCursor, 4 autoRotate, 8 no screenSpacePanning, 16 orthographic)
+//   0 flags (1 damping, 2 zoomToCursor, 4 autoRotate, 8 no screenSpacePanning, 16 orthographic,
+//     64 MapControls, 128 MapControls screenSpacePanning)
 //   1 frame count
 //   then per frame: word count W, then W words of frame input records (kind, words, payload...).
 // Writes per frame: camera position xyz, quaternion xyzw, target xyz, distance, polar, azimuth,
@@ -73,11 +74,20 @@ pub fn orbit_script(input: [f64], mut out: [f64]) -> u64 {
     scene.add(camera)
     scene.updateMatrixWorld(true)
     let renderer = three.WebGPURenderer.new()
-    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    let mapControl = flags & 64u32 != 0u32
+    let controls = if mapControl {
+        three.MapControls.new(camera, renderer.domElement)
+    } else {
+        three.OrbitControls.new(camera, renderer.domElement)
+    }
     controls.enableDamping = flags & 1u32 != 0u32
     controls.zoomToCursor = flags & 2u32 != 0u32
     controls.autoRotate = flags & 4u32 != 0u32
-    controls.screenSpacePanning = flags & 8u32 == 0u32
+    if !mapControl {
+        controls.screenSpacePanning = flags & 8u32 == 0u32
+    } else if flags & 128u32 != 0u32 {
+        controls.screenSpacePanning = true
+    }
     controls.dampingFactor = 0.08
     controls.minDistance = 2.0
     controls.maxDistance = 12.0
@@ -209,6 +219,360 @@ pub fn first_person_script(input: [f64], mut out: [f64]) -> u64 {
     count
 }
 
+// FlyControls on a scripted frame input list. input:
+//   0 flags (1 dragToLook, 2 autoForward)
+//   1 frame count
+//   then per frame: record word count W, W words, delta seconds (f64 in the input array).
+// Writes per frame: camera position xyz, quaternion xyzw, change events.
+@export("fly_script")
+pub fn fly_script(input: [f64], mut out: [f64]) -> u64 {
+    let flags = input[0].to_u32()
+    let frames = input[1].to_u64()
+    let camera = three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 1.2, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    initEvents()
+    pumpElement()
+    let controls = three.FlyControls.new(camera, renderer.domElement)
+    controls.movementSpeed = 2.5
+    controls.rollSpeed = 0.02
+    controls.dragToLook = flags & 1u32 != 0u32
+    controls.autoForward = flags & 2u32 != 0u32
+    controls.addEventListener("change", noteEvent)
+    let at = 2u64
+    let count: u64 = 0
+    let f: u64 = 0
+    while f < frames {
+        let words = input[at].to_u64()
+        at += 1u64
+        let frame: [u32; 4096] = [0u32; 4096]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let i: u64 = 0
+        while i < words {
+            frame[2u64 + i] = input[at + i].to_u32()
+            i += 1u64
+        }
+        at += words
+        let delta = input[at]
+        at += 1u64
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        controls.update(delta)
+        scene.updateMatrixWorld(true)
+        let p = camera.position.get()
+        let q = camera.quaternion.get()
+        out[count] = p.x
+        out[count+1u64] = p.y
+        out[count+2u64] = p.z
+        out[count+3u64] = q.x
+        out[count+4u64] = q.y
+        out[count+5u64] = q.z
+        out[count+6u64] = q.w
+        out[count+7u64] = eventCount(0u64)
+        count += 8u64
+        f += 1u64
+    }
+    controls.disconnect()
+    count
+}
+
+// PointerLockControls on a scripted frame input list. input:
+//   0 flags (1 minPolarAngle 0.4, maxPolarAngle 2.2, pointerSpeed 1.5)
+//   1 frame count
+//   then per frame: record word count W, W words, action code (0 none, 1 lock(), 2 unlock(),
+//   3 moveForward and moveRight).
+// Writes per frame: camera position xyz, quaternion xyzw, isLocked, change, lock and unlock events,
+// getDirection xyz.
+@export("pointer_lock_script")
+pub fn pointer_lock_script(input: [f64], mut out: [f64]) -> u64 {
+    let flags = input[0].to_u32()
+    let frames = input[1].to_u64()
+    let camera = three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 1.2, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    camera.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    initEvents()
+    pumpElement()
+    let controls = three.PointerLockControls.new(camera, renderer.domElement)
+    if flags & 1u32 != 0u32 {
+        controls.minPolarAngle = 0.4
+        controls.maxPolarAngle = 2.2
+        controls.pointerSpeed = 1.5
+    }
+    controls.addEventListener("change", noteEvent)
+    controls.addEventListener("lock", noteEvent)
+    controls.addEventListener("unlock", noteEvent)
+    let at = 2u64
+    let count: u64 = 0
+    let f: u64 = 0
+    while f < frames {
+        let words = input[at].to_u64()
+        at += 1u64
+        let frame: [u32; 4096] = [0u32; 4096]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let i: u64 = 0
+        while i < words {
+            frame[2u64 + i] = input[at + i].to_u32()
+            i += 1u64
+        }
+        at += words
+        let action = input[at].to_u64()
+        at += 1u64
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        if action == 1u64 { controls.lock() }
+        else if action == 2u64 { controls.unlock() }
+        else if action == 3u64 {
+            controls.moveForward(0.5)
+            controls.moveRight(0.25)
+        }
+        camera.updateMatrixWorld(true)
+        let p = camera.position.get()
+        let q = camera.quaternion.get()
+        let v = three.Vector3.new()
+        let dir = controls.getDirection(v)
+        out[count] = p.x
+        out[count+1u64] = p.y
+        out[count+2u64] = p.z
+        out[count+3u64] = q.x
+        out[count+4u64] = q.y
+        out[count+5u64] = q.z
+        out[count+6u64] = q.w
+        out[count+7u64] = if controls.isLocked { 1.0 } else { 0.0 }
+        out[count+8u64] = eventCount(0u64)
+        out[count+9u64] = eventCount(31u64)
+        out[count+10u64] = eventCount(32u64)
+        out[count+11u64] = dir.x
+        out[count+12u64] = dir.y
+        out[count+13u64] = dir.z
+        count += 14u64
+        f += 1u64
+    }
+    controls.disconnect()
+    count
+}
+
+// DragControls on a scripted frame input list. input:
+//   0 flags (1 turned parent, 2 transformGroup, 4 no recursion, 8 rotateSpeed 2.5)
+//   1 frame count
+//   then per frame: record word count W, W words.
+// Writes per frame: child position xyz, quaternion xyzw, parent position xyz, state, alignment,
+// the five event counts, and the object code of each of the five.
+@export("drag_script")
+pub fn drag_script(input: [f64], mut out: [f64]) -> u64 {
+    let flags = input[0].to_u32()
+    let frames = input[1].to_u64()
+    let camera = three.PerspectiveCamera.new(45.0, 4.0 / 3.0, 0.1, 200.0)
+    camera.position.set(0.0, 0.0, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    let mesh = three.Mesh.new(three.BoxGeometry.new(1.0, 1.0, 1.0), three.MeshBasicMaterial.new())
+    let holder = three.Group.new()
+    if flags & 1u32 != 0u32 {
+        holder.position.set(0.4, -0.2, 0.1)
+        holder.rotation.set(0.1, 0.2, -0.15)
+        holder.scale.set(1.1, 0.9, 1.25)
+    }
+    holder.add(mesh)
+    scene.add(holder)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    initEvents()
+    dragInitObjects(mesh, holder)
+    pumpElement()
+    let objects: Vec<three.Object3D> = [mesh]
+    let controls = three.DragControls.new(objects, camera, renderer.domElement)
+    controls.transformGroup = flags & 2u32 != 0u32
+    controls.recursive = flags & 4u32 == 0u32
+    if flags & 8u32 != 0u32 { controls.rotateSpeed = 2.5 }
+    controls.addEventListener("hoveron", noteEvent)
+    controls.addEventListener("hoveroff", noteEvent)
+    controls.addEventListener("dragstart", noteEvent)
+    controls.addEventListener("drag", noteEvent)
+    controls.addEventListener("dragend", noteEvent)
+    let at = 2u64
+    let count: u64 = 0
+    let f: u64 = 0
+    while f < frames {
+        let words = input[at].to_u64()
+        at += 1u64
+        let frame: [u32; 4096] = [0u32; 4096]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let i: u64 = 0
+        while i < words {
+            frame[2u64 + i] = input[at + i].to_u32()
+            i += 1u64
+        }
+        at += words
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        scene.updateMatrixWorld(true)
+        let p = mesh.position.get()
+        let q = mesh.quaternion.get()
+        let hp = holder.position.get()
+        out[count] = p.x
+        out[count+1u64] = p.y
+        out[count+2u64] = p.z
+        out[count+3u64] = q.x
+        out[count+4u64] = q.y
+        out[count+5u64] = q.z
+        out[count+6u64] = q.w
+        out[count+7u64] = hp.x
+        out[count+8u64] = hp.y
+        out[count+9u64] = hp.z
+        out[count+10u64] = controls.state.to_f64()
+        out[count+11u64] = eventCount(33u64)
+        out[count+12u64] = eventCount(34u64)
+        out[count+13u64] = eventCount(35u64)
+        out[count+14u64] = eventCount(36u64)
+        out[count+15u64] = eventCount(37u64)
+        out[count+16u64] = dragCodeAt(0u64)
+        out[count+17u64] = dragCodeAt(1u64)
+        out[count+18u64] = dragCodeAt(2u64)
+        out[count+19u64] = dragCodeAt(3u64)
+        out[count+20u64] = dragCodeAt(4u64)
+        count += 21u64
+        f += 1u64
+    }
+    controls.disconnect()
+    count
+}
+
+// TrackballControls on a scripted frame input list. input:
+//   0 flags (1 staticMoving, 2 multiTouchRoll, 4 orthographic, 8 noRotate, 16 noZoom, 32 noPan,
+//     64 custom keys and buttons, 128 handleResize after each frame)
+//   1 frame count
+//   then per frame: record word count W, W words.
+// Writes per frame: camera position xyz, quaternion xyzw, up xyz, zoom, target xyz, state,
+// screen left top width height, change, start and end events. After the frames: the same camera
+// and target after reset().
+@export("trackball_script")
+pub fn trackball_script(input: [f64], mut out: [f64]) -> u64 {
+    let flags = input[0].to_u32()
+    let frames = input[1].to_u64()
+    let camera: three.Object3D = if flags & 4u32 != 0u32 {
+        three.OrthographicCamera.new(-4.0, 4.0, 3.0, -3.0, 0.1, 200.0)
+    } else {
+        three.PerspectiveCamera.new(50.0, 4.0 / 3.0, 0.1, 200.0)
+    }
+    camera.position.set(0.0, 1.0, 6.0)
+    camera.lookAt(three.Vector3.new(0.0, 0.0, 0.0))
+    let scene = three.Scene.new()
+    scene.add(camera)
+    scene.updateMatrixWorld(true)
+    let renderer = three.WebGPURenderer.new()
+    initEvents()
+    pumpElement()
+    let controls = three.TrackballControls.new(camera, renderer.domElement)
+    controls.rotateSpeed = 0.8
+    controls.zoomSpeed = 1.2
+    controls.panSpeed = 0.7
+    controls.rollSpeed = 1.5
+    controls.staticMoving = flags & 1u32 != 0u32
+    controls.multiTouchRoll = flags & 2u32 != 0u32
+    controls.noRotate = flags & 8u32 != 0u32
+    controls.noZoom = flags & 16u32 != 0u32
+    controls.noPan = flags & 32u32 != 0u32
+    controls.dynamicDampingFactor = 0.35
+    controls.minDistance = 2.0
+    controls.maxDistance = 12.0
+    controls.minZoom = 0.5
+    controls.maxZoom = 4.0
+    if flags & 64u32 != 0u32 {
+        controls.keys = ["KeyQ", "KeyE", "KeyR"]
+        controls.mouseButtons = .{ LEFT: 2, MIDDLE: 0, RIGHT: 1 }
+    }
+    controls.addEventListener("change", noteEvent)
+    controls.addEventListener("start", noteEvent)
+    controls.addEventListener("end", noteEvent)
+    let at = 2u64
+    let count: u64 = 0
+    let f: u64 = 0
+    while f < frames {
+        let words = input[at].to_u64()
+        at += 1u64
+        let frame: [u32; 4096] = [0u32; 4096]
+        frame[0] = 0x4e494254u32
+        frame[1] = (2u64 + words).to_u32()
+        let i: u64 = 0
+        while i < words {
+            frame[2u64 + i] = input[at + i].to_u32()
+            i += 1u64
+        }
+        at += words
+        three.gpu.receive(mut frame)
+        three.controlsDispatch()
+        if flags & 128u32 != 0u32 { controls.handleResize() }
+        controls.update()
+        scene.updateMatrixWorld(true)
+        let p = camera.position.get()
+        let q = camera.quaternion.get()
+        let u = camera.up().get()
+        let t = controls.target.get()
+        let sc = controls.screen
+        out[count] = p.x
+        out[count+1u64] = p.y
+        out[count+2u64] = p.z
+        out[count+3u64] = q.x
+        out[count+4u64] = q.y
+        out[count+5u64] = q.z
+        out[count+6u64] = q.w
+        out[count+7u64] = u.x
+        out[count+8u64] = u.y
+        out[count+9u64] = u.z
+        out[count+10u64] = camera.zoom()
+        out[count+11u64] = t.x
+        out[count+12u64] = t.y
+        out[count+13u64] = t.z
+        out[count+14u64] = controls.state.to_f64()
+        out[count+15u64] = sc.left
+        out[count+16u64] = sc.top
+        out[count+17u64] = sc.width
+        out[count+18u64] = sc.height
+        out[count+19u64] = eventCount(0u64)
+        out[count+20u64] = eventCount(1u64)
+        out[count+21u64] = eventCount(2u64)
+        count += 22u64
+        f += 1u64
+    }
+    controls.reset()
+    scene.updateMatrixWorld(true)
+    let p = camera.position.get()
+    let q = camera.quaternion.get()
+    let u = camera.up().get()
+    let t = controls.target.get()
+    out[count] = p.x
+    out[count+1u64] = p.y
+    out[count+2u64] = p.z
+    out[count+3u64] = q.x
+    out[count+4u64] = q.y
+    out[count+5u64] = q.z
+    out[count+6u64] = q.w
+    out[count+7u64] = u.x
+    out[count+8u64] = u.y
+    out[count+9u64] = u.z
+    out[count+10u64] = camera.zoom()
+    out[count+11u64] = t.x
+    out[count+12u64] = t.y
+    out[count+13u64] = t.z
+    out[count+14u64] = controls.state.to_f64()
+    out[count+15u64] = eventCount(0u64)
+    out[count+16u64] = eventCount(1u64)
+    out[count+17u64] = eventCount(2u64)
+    count += 18u64
+    controls.disconnect()
+    count
+}
+
 // TransformControls drag on a scripted frame input list. input:
 //   0 mode (0 translate, 1 rotate, 2 scale), 1 axis code (0 X, 1 Y, 2 Z, 3 XY, 4 YZ, 5 XZ,
 //   6 XYZ, 7 E, 8 XYZE, 9 null), 2 space (1 local), 3 flags (1 translationSnap, 2 rotationSnap,
@@ -336,8 +700,8 @@ priv fn putText(mut out: [f64], mut at: u64, value: str) -> u64 {
 priv const EVENT_SLOT: u64 = 50
 priv const DRAG_VALUES_SLOT: u64 = 51
 priv fn initEvents() {
-    let at = std.web.cells<u32>(32)
-    for i: u64 in 0..32u64 { std.web.store<u32>(at + i*4u64, 0u32) }
+    let at = std.web.cells<u32>(64)
+    for i: u64 in 0..64u64 { std.web.store<u32>(at + i*4u64, 0u32) }
     std.web.setSpareWord(EVENT_SLOT, at)
     let values = std.web.cells<u32>(8)
     for i: u64 in 0..8u64 { std.web.store<u32>(values + i*4u64, 0u32) }
@@ -352,7 +716,7 @@ priv fn pushDragValue(code: u32) {
     }
 }
 priv fn bumpEvent(index: u64) {
-    if index >= 32u64 { return }
+    if index >= 64u64 { return }
     let at = std.web.spareWord(EVENT_SLOT)
     let n = std.web.load<u32>(at + index*4u64)
     std.web.store<u32>(at + index*4u64, n + 1u32)
@@ -399,6 +763,42 @@ priv fn noteEvent(e: three.Event) {
     else if t == "maxY-changed" { bumpEvent(28u64) }
     else if t == "minZ-changed" { bumpEvent(29u64) }
     else if t == "maxZ-changed" { bumpEvent(30u64) }
+    else if t == "lock" { bumpEvent(31u64) }
+    else if t == "unlock" { bumpEvent(32u64) }
+    else if t == "hoveron" { bumpEvent(33u64); dragCode(0u64, e) }
+    else if t == "hoveroff" { bumpEvent(34u64); dragCode(1u64, e) }
+    else if t == "dragstart" { bumpEvent(35u64); dragCode(2u64, e) }
+    else if t == "drag" { bumpEvent(36u64); dragCode(3u64, e) }
+    else if t == "dragend" { bumpEvent(37u64); dragCode(4u64, e) }
+}
+// The object of a DragControls event: 1 is the dragged mesh, 2 its parent group, 0 anything else.
+priv const DRAG_OBJECTS_SLOT: u64 = 52
+priv const DRAG_CODES_SLOT: u64 = 53
+priv fn dragInitObjects(mesh: three.Object3D, parent: three.Object3D) {
+    let at = std.web.cells<three.Object3D>(2)
+    let size = std.mem.size_of<three.Object3D>()
+    std.web.store<three.Object3D>(at, mesh)
+    std.web.store<three.Object3D>(at + size, parent)
+    std.web.setSpareWord(DRAG_OBJECTS_SLOT, at)
+    let codes = std.web.cells<u32>(8)
+    for i: u64 in 0..8u64 { std.web.store<u32>(codes + i*4u64, 0u32) }
+    std.web.setSpareWord(DRAG_CODES_SLOT, codes)
+}
+priv fn dragCode(index: u64, e: three.Event) {
+    let at = std.web.spareWord(DRAG_OBJECTS_SLOT)
+    if at == 0u64 { return }
+    let code: u32 = 0u32
+    if e.value is .Object { value } {
+        let size = std.mem.size_of<three.Object3D>()
+        if value == std.web.load<three.Object3D>(at) { code = 1u32 }
+        else if value == std.web.load<three.Object3D>(at + size) { code = 2u32 }
+    }
+    let codes = std.web.spareWord(DRAG_CODES_SLOT)
+    std.web.store<u32>(codes + index*4u64, code)
+}
+priv fn dragCodeAt(index: u64) -> f64 {
+    let codes = std.web.spareWord(DRAG_CODES_SLOT)
+    std.web.load<u32>(codes + index*4u64).to_f64()
 }
 priv fn frameText(mut frame: [u32], mut p: u64, s: str) -> u64 {
     frame[p] = s.len.to_u32()

@@ -1,6 +1,6 @@
 # PRD-061 — Five more camera and object controls: map, pointer lock, fly, drag and trackball
 
-**Status:** NOT STARTED
+**Status:** IN REVIEW
 **Release:** [v1.10.0](../../releases/v1.10.0.md)
 **Priority:** P2 — an app cannot drag an object, look around with a locked mouse or move over a map without its own control code (AC-1 to AC-4).
 **Complexity:** 4 (MEDIUM)
@@ -41,11 +41,11 @@ ThreeBlood has `OrbitControls`, `FirstPersonControls` and `TransformControls`. r
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: `MapControls` and `TrackballControls` give the camera of r188 within 1e-9 for the same mouse, wheel, key and touch input, with damping on and off. — proof: `node test/controls.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: The same for `FlyControls`, with each key and with `dragToLook`. — proof: `node test/controls.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: `DragControls` moves and rotates the same object to the same place as r188, also inside a turned parent, and sends the same events. — proof: `node test/controls.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: `PointerLockControls` gives the camera of r188 for the same movement. `isLocked` is false after a refused lock. — proof: `node test/controls.mjs` — Evidence: pending.
-- [ ] AC-5 [local]: The pointer locks and unlocks in Chromium and in the native Linux host. — proof: `node test/screen.mjs` — Evidence: pending.
+- [x] AC-1 [local]: `MapControls` and `TrackballControls` give the camera of r188 within 1e-9 for the same mouse, wheel, key and touch input, with damping on and off. — proof: `node test/controls.mjs` — Evidence: `map path matches r188 for 5 flag sets, worst diff 2.220446049250313e-16` (damping and screen space panning on and off) and `trackball path matches r188 for 13 flag sets and 69 frames, worst diff 2.7755575615628914e-16` (damping on and off, perspective and orthographic, each mouse button, wheel modes, keys, touches, resize and reset).
+- [x] AC-2 [local]: The same for `FlyControls`, with each key and with `dragToLook`. — proof: `node test/controls.mjs` — Evidence: `fly path matches r188 for 54 frames and 4 flag sets, worst diff 0` (all 14 key codes, pointer drag to look on and off, autoForward, contextmenu and pointercancel).
+- [x] AC-3 [local]: `DragControls` moves and rotates the same object to the same place as r188, also inside a turned parent, and sends the same events. — proof: `node test/controls.mjs` — Evidence: `drag path matches r188 for 9 flag sets, worst diff 1.1102230246251565e-16` (plain, turned parent, transformGroup, no recursion and rotateSpeed), with equal hoveron, hoveroff, dragstart, drag and dragend counts and object payloads, and a touch drag that ends on its release.
+- [x] AC-4 [local]: `PointerLockControls` gives the camera of r188 for the same movement. `isLocked` is false after a refused lock. — proof: `node test/controls.mjs` — Evidence: `pointer lock path matches r188 for 16 frames, worst diff 1.7763568394002505e-15`. `lock()` sends the request without setting `isLocked`: a lock with no answer from the host keeps `isLocked` false and fires no lock event; the host's answer 2 sets it and fires `lock`.
+- [x] AC-5 [local]: The pointer locks and unlocks in Chromium and in the native Linux host. — proof: `node test/screen.mjs` — Evidence: `browser: PointerLockControls locks and unlocks, and isLocked follows the host` and `linux: PointerLockControls locks and unlocks, and isLocked follows the host`.
 
 ## Integration Ledger
 
@@ -58,19 +58,19 @@ ThreeBlood has `OrbitControls`, `FirstPersonControls` and `TransformControls`. r
 
 #### Phase 1: Map, pointer lock and fly
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Files:** src/controls/map.blood (new), src/controls/pointer_lock.blood (new), src/controls/fly.blood (new), test/controls.mjs, test/screen.mjs
 **Implementation:** Add the r188 classes to the test first.
 
-- [ ] Three controls match r188. — proof: `node test/controls.mjs && node test/screen.mjs` — covers AC-1 for the map, AC-2, AC-4, AC-5.
+- [x] Three controls match r188. — proof: `node test/controls.mjs && node test/screen.mjs` — covers AC-1 for the map, AC-2, AC-4, AC-5. — Evidence: `map path matches r188 for 5 flag sets, worst diff 2.220446049250313e-16`; `fly path matches r188 for 54 frames and 4 flag sets, worst diff 0`; `pointer lock path matches r188 for 16 frames, worst diff 1.7763568394002505e-15`; `browser: PointerLockControls locks and unlocks, and isLocked follows the host`; `linux: PointerLockControls locks and unlocks, and isLocked follows the host`.
 
 #### Phase 2: Drag and trackball
 
-**Status:** NOT STARTED
+**Status:** DONE
 **Files:** src/controls/drag.blood (new), src/controls/trackball.blood (new), test/controls.mjs
 **Implementation:** Use the picking of `TransformControls` where it fits.
 
-- [ ] Two more controls match r188. — proof: `node test/controls.mjs` — covers AC-1, AC-3.
+- [x] Two more controls match r188. — proof: `node test/controls.mjs` — covers AC-1, AC-3. — Evidence: `trackball path matches r188 for 13 flag sets and 69 frames, worst diff 2.7755575615628914e-16`; `drag path matches r188 for 9 flag sets, worst diff 1.1102230246251565e-16`.
 
 ## References
 

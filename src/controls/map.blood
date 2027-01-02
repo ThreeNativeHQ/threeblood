@@ -1,0 +1,59 @@
+// Port of three r188 MapControls (examples/jsm/controls/MapControls.js). See LICENSE-three.
+// MapControls is the preset of OrbitControls: its state is an OrbitControls cell with mapMode set,
+// and it changes how a pan moves the target across the plane below the pointer.
+namespace three
+
+pub fn MapControls.new(object: Object3D, domElement: Option<Element> = .None) -> OrbitControls {
+    let c = OrbitControls.new(object, domElement)
+    let s = ocGet(c)
+    s.mapMode = true
+    s.screenSpacePanning = false
+    s.mouseLeft = MOUSE.PAN.to_i32()
+    s.mouseMiddle = MOUSE.DOLLY.to_i32()
+    s.mouseRight = MOUSE.ROTATE.to_i32()
+    s.touchOne = TOUCH.PAN.to_i32()
+    s.touchTwo = TOUCH.DOLLY_ROTATE.to_i32()
+    ocPut(c, s)
+    c
+}
+
+// MapControls._handleMouseDownPan: the base sets panStart, then the plane below the pointer,
+// and the point where the pointer ray meets it. A mouse ray has the camera position as origin.
+priv fn mcMapPointer(s: OrbitState, clientX: f64, clientY: f64) -> Vector2 {
+    let box = ctlElement(s.domElement)
+    Vector2.new(((clientX - box.left) / box.width) * 2.0 - 1.0, -((clientY - box.top) / box.height) * 2.0 + 1.0)
+}
+priv fn mcSetMapRay(s: OrbitState) {
+    let at = ctlRayAt()
+    let rs = std.web.load<Raycaster>(at)
+    rs.setFromCamera(s.mouse, s.object)
+    std.web.store<Raycaster>(at, rs)
+}
+priv fn mcOnMouseDownPan(c: OrbitControls, s0: OrbitState, p: HostPointer) -> OrbitState {
+    let _ = c
+    let s = s0
+    let _ = s.panOffset.set(0.0, 0.0, 0.0)
+    if s.screenSpacePanning { return s }
+    let _ = s.panPlane.setFromNormalAndCoplanarPoint(s.object.up().get(), ocTarget(s))
+    s.mouse = mcMapPointer(s, p.clientX, p.clientY)
+    mcSetMapRay(s)
+    let rs = std.web.load<Raycaster>(ctlRayAt())
+    let hit = Vector3 {}
+    if Ray.intersectPlane(rs.ray, s.panPlane, mut hit) is .Some(v) { s.panWorldStart = v }
+    s
+}
+priv fn mcOnMouseMovePan(c: OrbitControls, s0: OrbitState, p: HostPointer) {
+    let s = s0
+    s.mouse = mcMapPointer(s, p.clientX, p.clientY)
+    mcSetMapRay(s)
+    let rs = std.web.load<Raycaster>(ctlRayAt())
+    let hit = Vector3 {}
+    if Ray.intersectPlane(rs.ray, s.panPlane, mut hit) is .Some(v) {
+        let panCurrent = v
+        let _ = panCurrent.sub(s.panWorldStart)
+        let _ = s.panOffset.set(panCurrent.x, panCurrent.y, panCurrent.z)
+        let _ = s.panOffset.negate()
+        ocPut(c, s)
+        let _ = c.update(.None)
+    }
+}

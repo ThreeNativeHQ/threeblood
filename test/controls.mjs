@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { MapControls } from 'three/examples/jsm/controls/MapControls.js'
+import { FlyControls } from 'three/examples/jsm/controls/FlyControls.js'
+import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js'
+import { DragControls } from 'three/examples/jsm/controls/DragControls.js'
+import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js'
 import { FirstPersonControls } from 'three/examples/jsm/controls/FirstPersonControls.js'
 import { TransformControls, TransformControlsGizmo, TransformControlsPlane } from 'three/examples/jsm/controls/TransformControls.js'
 import { input as hostInput } from '../host/web/input.js'
@@ -53,6 +58,10 @@ function makeDom() {
   }
   const document = {
     pointerLockElement: null,
+    // A browser at scroll 0 has these; TrackballControls.handleResize reads them.
+    documentElement: { clientLeft: 0, clientTop: 0 },
+    // A browser can refuse the lock; the pointer lock trace sets pointerLockElement itself.
+    exitPointerLock() {},
     addEventListener: (type, fn, options) => add(documentListeners, type, fn, options),
     removeEventListener: (type, fn, options) => remove(documentListeners, type, fn, options),
   }
@@ -61,14 +70,22 @@ function makeDom() {
     style: {},
     clientWidth: rect.width,
     clientHeight: rect.height,
+    offsetWidth: rect.width,
+    offsetHeight: rect.height,
+    offsetLeft: rect.left,
+    offsetTop: rect.top,
     getBoundingClientRect: () => ({ left: rect.left, top: rect.top, width: rect.width, height: rect.height, right: rect.left + rect.width, bottom: rect.top + rect.height }),
     setPointerCapture() {},
     releasePointerCapture() {},
     focus() {},
+    requestPointerLock() {},
+    exitPointerLock() {},
     addEventListener: (type, fn, options) => add(elementListeners, type, fn, options),
     removeEventListener: (type, fn, options) => remove(elementListeners, type, fn, options),
   }
   const windowObject = {
+    pageXOffset: 0,
+    pageYOffset: 0,
     addEventListener: (type, fn, options) => add(windowListeners, type, fn, options),
     removeEventListener: (type, fn, options) => remove(windowListeners, type, fn, options),
   }
@@ -81,6 +98,7 @@ function makeDom() {
   function setBox(left, top, width, height, clientWidth, clientHeight) {
     rect.left = left; rect.top = top; rect.width = width; rect.height = height
     element.clientWidth = clientWidth; element.clientHeight = clientHeight
+    element.offsetLeft = left; element.offsetTop = top; element.offsetWidth = width; element.offsetHeight = height
   }
   function dispatch(event) {
     if (event.kind === 16) { setBox(event.left, event.top, event.width, event.height, event.clientWidth, event.clientHeight); return }
@@ -105,7 +123,7 @@ function makeDom() {
   }
   globalThis.window = windowObject
   globalThis.document = document
-  return { element, document, window: windowObject, setBox, dispatch, elementListeners, documentListeners, windowListeners }
+  return { element, document, window: windowObject, setBox, dispatch, fireDocument: (type, event) => fire(documentListeners, type, event), elementListeners, documentListeners, windowListeners }
 }
 
 function domEvent(event) {
@@ -160,6 +178,16 @@ function frameWords(events) {
   return words
 }
 
+function scriptInput(frames, flags) {
+  const values = [flags, frames.length]
+  for (const events of frames) {
+    const words = frameWords(events)
+    values.push(words.length)
+    for (const word of words) values.push(word >>> 0)
+  }
+  return values
+}
+
 // --- Blood trace ---
 function readFloats(ptr, n) { return [...new Float64Array(e.memory.buffer, ptr, n)] }
 async function bloodOrbit(frames, flags) {
@@ -179,7 +207,7 @@ async function bloodOrbit(frames, flags) {
 }
 
 // --- r188 Orbit trace ---
-function orbitTrace(frames, flags) {
+function orbitTrace(frames, flags, Ctor = OrbitControls, map = false) {
   const dom = makeDom()
   const ortho = Boolean(flags & 16)
   const camera = ortho ? new THREE.OrthographicCamera(-4, 4, 3, -3, 0.1, 100) : new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
@@ -188,11 +216,15 @@ function orbitTrace(frames, flags) {
   const scene = new THREE.Scene()
   scene.add(camera)
   scene.updateMatrixWorld(true)
-  const controls = new OrbitControls(camera, dom.element)
+  const controls = new Ctor(camera, dom.element)
   controls.enableDamping = Boolean(flags & 1)
   controls.zoomToCursor = Boolean(flags & 2)
   controls.autoRotate = Boolean(flags & 4)
-  controls.screenSpacePanning = !(flags & 8)
+  if (map) {
+    if (flags & 128) controls.screenSpacePanning = true
+  } else {
+    controls.screenSpacePanning = !(flags & 8)
+  }
   controls.dampingFactor = 0.08
   controls.minDistance = 2
   controls.maxDistance = 12
@@ -277,6 +309,173 @@ for (let i = 0; i < expected.length; i++) {
   assert(d <= 1e-9 * (1 + Math.abs(expected[i])), `frame ${Math.floor(i / 15)} field ${i % 15}: r188 ${expected[i]} blood ${actual[i]}`)
 }
 console.log('orbit path matches r188:', frames.length, 'frames, worst diff', worst)
+
+// MapControls: the same script on the r188 preset of OrbitControls, damping on and off, with
+// screen space panning on and off and zoom to cursor.
+{
+  let mapWorst = 0
+  const mapFlags = [64, 65, 64 | 2, 64 | 128, 65 | 128]
+  for (const flags of mapFlags) {
+    const want = orbitTrace(frames, flags, MapControls, true)
+    const got = await bloodOrbit(frames, flags)
+    assert.equal(got.length, want.length, `map trace length for flags ${flags}`)
+    for (let i = 0; i < want.length; i++) {
+      const d = Math.abs(got[i] - want[i])
+      mapWorst = Math.max(mapWorst, d)
+      assert(d <= 1e-9 * (1 + Math.abs(want[i])), `map flags ${flags} frame ${Math.floor(i / 15)} field ${i % 15}: r188 ${want[i]} blood ${got[i]}`)
+    }
+  }
+  console.log('map path matches r188 for', mapFlags.length, 'flag sets, worst diff', mapWorst)
+}
+
+// TrackballControls: mouse, wheel, key, touch and resize, damping on and off, both cameras.
+function trackballFrames() {
+  const pointer = (kind, x, y, extra = {}) => ({ kind, id: 1, pointerType: 'mouse', button: kind === 18 ? -1 : 0, modifiers: 0, clientX: x, clientY: y, pageX: x, pageY: y, ...extra })
+  const touch = (kind, id, x, y, button = kind === 18 ? -1 : 0) => ({ kind, id, pointerType: 'touch', button, modifiers: 0, clientX: x, clientY: y, pageX: x, pageY: y })
+  const key = (kind, code) => ({ kind, modifiers: 0, repeat: false, code, key: code })
+  const wheel = (deltaY, deltaMode) => ({ kind: 21, modifiers: 0, deltaMode, deltaX: 0, deltaY, deltaZ: 0, clientX: 400, clientY: 300 })
+  return [
+    [box],
+    [pointer(17, 400, 300)],
+    [pointer(18, 460, 330)],
+    [],
+    [pointer(18, 380, 280)],
+    [],
+    [pointer(19, 380, 280)],
+    [], [], [], [],
+    [wheel(-120, 0)],
+    [], [],
+    [wheel(3, 1)],
+    [], [],
+    [wheel(2, 2)],
+    [], [],
+    [key(22, 'KeyA')],
+    [pointer(17, 420, 310)],
+    [pointer(18, 470, 350)],
+    [key(22, 'KeyA')],
+    [pointer(18, 430, 320)],
+    [pointer(19, 430, 320)],
+    [key(23, 'KeyA')],
+    [key(22, 'KeyS')],
+    [pointer(17, 420, 310)],
+    [pointer(18, 520, 360)],
+    [pointer(19, 520, 360)],
+    [key(23, 'KeyS')],
+    [key(22, 'KeyD')],
+    [pointer(17, 420, 310)],
+    [pointer(18, 470, 380)],
+    [pointer(19, 470, 380)],
+    [key(23, 'KeyD')],
+    [pointer(17, 400, 300, { button: 2 })],
+    [pointer(18, 430, 340, { button: -1 })],
+    [pointer(19, 430, 340, { button: 2 })],
+    [],
+    [pointer(17, 400, 300, { button: 1 })],
+    [pointer(18, 380, 250, { button: -1 })],
+    [pointer(19, 380, 250, { button: 1 })],
+    [],
+    [touch(17, 11, 350, 300)],
+    [touch(18, 11, 400, 340)],
+    [touch(19, 11, 400, 340)],
+    [],
+    [touch(17, 21, 300, 300)],
+    [touch(17, 22, 420, 300)],
+    [touch(18, 22, 500, 340)],
+    [touch(18, 21, 290, 320)],
+    [touch(17, 23, 380, 330)],
+    [touch(18, 23, 400, 360)],
+    [touch(19, 23, 400, 360)],
+    [touch(19, 22, 500, 340)],
+    [touch(18, 21, 280, 300)],
+    [touch(19, 21, 280, 300)],
+    [],
+    [touch(17, 31, 350, 300), touch(18, 31, 380, 330)],
+    [touch(20, 31, 380, 330)],
+    [{ kind: 24, modifiers: 0, clientX: 400, clientY: 300 }],
+    [],
+    [{ kind: 16, left: 10, top: 20, width: 640, height: 480, clientWidth: 640, clientHeight: 480 }],
+    [pointer(17, 300, 250)],
+    [pointer(18, 340, 280)],
+    [pointer(19, 340, 280)],
+    [],
+  ]
+}
+function trackballTrace(frames, flags) {
+  const dom = makeDom()
+  const camera = (flags & 4) ? new THREE.OrthographicCamera(-4, 4, 3, -3, 0.1, 200) : new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1, 6)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  scene.updateMatrixWorld(true)
+  const controls = new TrackballControls(camera, dom.element)
+  controls.rotateSpeed = 0.8
+  controls.zoomSpeed = 1.2
+  controls.panSpeed = 0.7
+  controls.rollSpeed = 1.5
+  controls.staticMoving = Boolean(flags & 1)
+  controls.multiTouchRoll = Boolean(flags & 2)
+  controls.noRotate = Boolean(flags & 8)
+  controls.noZoom = Boolean(flags & 16)
+  controls.noPan = Boolean(flags & 32)
+  controls.dynamicDampingFactor = 0.35
+  controls.minDistance = 2
+  controls.maxDistance = 12
+  controls.minZoom = 0.5
+  controls.maxZoom = 4
+  if (flags & 64) {
+    controls.keys = ['KeyQ', 'KeyE', 'KeyR']
+    controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.DOLLY }
+  }
+  let changes = 0, starts = 0, ends = 0
+  controls.addEventListener('change', () => { changes++ })
+  controls.addEventListener('start', () => { starts++ })
+  controls.addEventListener('end', () => { ends++ })
+  const out = []
+  const push = () => {
+    const p = camera.position, q = camera.quaternion, u = camera.up
+    out.push(p.x, p.y, p.z, q.x, q.y, q.z, q.w, u.x, u.y, u.z, camera.zoom,
+      controls.target.x, controls.target.y, controls.target.z, controls.state,
+      controls.screen.left, controls.screen.top, controls.screen.width, controls.screen.height,
+      changes, starts, ends)
+  }
+  for (const events of frames) {
+    for (const event of events) dom.dispatch(event.kind === 16 ? event : { ...event, ...domEvent(event) })
+    if (flags & 128) controls.handleResize()
+    controls.update()
+    scene.updateMatrixWorld(true)
+    push()
+  }
+  controls.reset()
+  scene.updateMatrixWorld(true)
+  out.push(camera.position.x, camera.position.y, camera.position.z,
+    camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w,
+    camera.up.x, camera.up.y, camera.up.z, camera.zoom,
+    controls.target.x, controls.target.y, controls.target.z, controls.state, changes, starts, ends)
+  controls.dispose()
+  return out
+}
+{
+  const frames = trackballFrames()
+  const runs = [0, 1, 2, 3, 4, 5, 8, 16, 32, 64, 128, 3 | 128, 4 | 1]
+  let worst = 0
+  for (const flags of runs) {
+    const expected = trackballTrace(frames, flags)
+    const actual = bloodCall('trackball_script', scriptInput(frames, flags), frames.length * 22 + 18 + 8)
+    worst = Math.max(worst, compareTrace(`trackball flags ${flags}`, expected, actual))
+    if (flags === 0) {
+      const at = (frame, field) => actual[frame * 22 + field]
+      assert.equal(at(1, 20) - at(0, 20), 1, 'a left press starts an interaction')
+      assert.equal(at(6, 21) - at(5, 21), 1, 'the release ends it')
+      assert.equal(at(6, 14), -1, 'the state is NONE after the release')
+      assert(at(4, 0) !== at(1, 0) || at(4, 1) !== at(1, 1) || at(4, 2) !== at(1, 2), 'the drag turns the camera')
+      assert(at(13, 0) !== at(10, 0) || at(13, 1) !== at(10, 1) || at(13, 2) !== at(10, 2), 'the wheel zooms the camera')
+      assert(at(40, 0) !== at(38, 0) || at(40, 2) !== at(38, 2), 'a right drag pans the target')
+      assert(actual[(frames.length + 1) * 22 - 22 + 7] !== undefined, 'the reset row is there')
+    }
+  }
+  console.log('trackball path matches r188 for', runs.length, 'flag sets and', frames.length, 'frames, worst diff', worst)
+}
 
 // --- hot frame path allocates nothing ---
 {
@@ -1254,6 +1453,289 @@ for (const flags of [0, 1, 2, 4, 8, 12, 15]) {
   compareTrace(`first person flags ${flags}`, expected, actual)
 }
 console.log('first person paths match r188 for', 7, 'flag sets')
+
+// --- FlyControls paths against r188 ---
+function flyTrace(frames, flags) {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1.2, 6)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  scene.updateMatrixWorld(true)
+  const controls = new FlyControls(camera, dom.element)
+  controls.movementSpeed = 2.5
+  controls.rollSpeed = 0.02
+  controls.dragToLook = Boolean(flags & 1)
+  controls.autoForward = Boolean(flags & 2)
+  let changes = 0
+  controls.addEventListener('change', () => { changes++ })
+  const out = []
+  for (const frame of frames) {
+    for (const event of frame.events) dom.dispatch(event.kind === 16 ? event : { ...event, ...domEvent(event) })
+    controls.update(frame.delta)
+    scene.updateMatrixWorld(true)
+    out.push(camera.position.x, camera.position.y, camera.position.z,
+      camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w, changes)
+  }
+  controls.dispose()
+  return out
+}
+const flyKeys = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyR', 'KeyF', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight']
+function flyFrames() {
+  const key = (kind, code, modifiers = 0) => ({ kind, modifiers, repeat: false, code, key: code })
+  const pointer = (kind, button, x, y) => ({ kind, id: 4, pointerType: 'mouse', button, clientX: x, clientY: y, pageX: x, pageY: y, modifiers: 0 })
+  const out = [{ events: [box], delta: 0.016 }]
+  for (const code of flyKeys) {
+    out.push({ events: [key(22, code)], delta: 0.05 })
+    out.push({ events: [], delta: 0.05 })
+    out.push({ events: [key(23, code)], delta: 0.05 })
+  }
+  // A left drag moves forward, a right drag moves back.
+  out.push({ events: [pointer(17, 0, 300, 200)], delta: 0.05 })
+  out.push({ events: [pointer(18, -1, 420, 260)], delta: 0.05 })
+  out.push({ events: [pointer(19, 0, 420, 260)], delta: 0.05 })
+  out.push({ events: [pointer(17, 2, 400, 300)], delta: 0.05 })
+  out.push({ events: [pointer(18, -1, 200, 500)], delta: 0.05 })
+  out.push({ events: [pointer(19, 2, 200, 500)], delta: 0.05 })
+  // A drag that is cancelled.
+  out.push({ events: [pointer(17, 0, 500, 100), pointer(18, -1, 600, 200)], delta: 0.05 })
+  out.push({ events: [pointer(20, 0, 600, 200)], delta: 0.05 })
+  // The context menu, and a key with alt, which FlyControls ignores.
+  out.push({ events: [pointer(24, 0, 100, 100)], delta: 0.05 })
+  out.push({ events: [key(22, 'KeyW', 4), key(23, 'KeyW', 4)], delta: 0.05 })
+  out.push({ events: [], delta: 0.05 })
+  return out
+}
+{
+  const frames = flyFrames()
+  let worst = 0
+  for (const flags of [0, 1, 2, 3]) {
+    const expected = flyTrace(frames, flags)
+    const actual = bloodCall('fly_script', fpInput(frames, flags), frames.length * 8 + 8)
+    worst = Math.max(worst, compareTrace(`fly flags ${flags}`, expected, actual))
+  }
+  console.log('fly path matches r188 for', frames.length, 'frames and 4 flag sets, worst diff', worst)
+}
+
+// --- PointerLockControls against r188 ---
+function pointerLockTrace(frames, flags) {
+  const dom = makeDom()
+  const camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 200)
+  camera.position.set(0, 1.2, 6)
+  camera.lookAt(0, 0, 0)
+  camera.updateMatrixWorld(true)
+  const controls = new PointerLockControls(camera, dom.element)
+  if (flags & 1) {
+    controls.minPolarAngle = 0.4
+    controls.maxPolarAngle = 2.2
+    controls.pointerSpeed = 1.5
+  }
+  let changes = 0, locks = 0, unlocks = 0
+  controls.addEventListener('change', () => { changes++ })
+  controls.addEventListener('lock', () => { locks++ })
+  controls.addEventListener('unlock', () => { unlocks++ })
+  const direction = new THREE.Vector3()
+  const out = []
+  for (const frame of frames) {
+    for (const event of frame.events) {
+      if (event.kind === 25) dom.fireDocument('mousemove', { movementX: event.movementX, movementY: event.movementY })
+      else if (event.kind === 26) {
+        dom.document.pointerLockElement = event.mode === 2 ? dom.element : null
+        dom.fireDocument('pointerlockchange', {})
+      }
+    }
+    if (frame.action === 1) controls.lock()
+    else if (frame.action === 2) controls.unlock()
+    else if (frame.action === 3) {
+      controls.moveForward(0.5)
+      controls.moveRight(0.25)
+    }
+    camera.updateMatrixWorld(true)
+    controls.getDirection(direction)
+    out.push(camera.position.x, camera.position.y, camera.position.z,
+      camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w,
+      controls.isLocked ? 1 : 0, changes, locks, unlocks, direction.x, direction.y, direction.z)
+  }
+  controls.dispose()
+  return out
+}
+function pointerLockInput(frames, flags) {
+  const values = [flags, frames.length]
+  for (const frame of frames) {
+    const words = []
+    for (const event of frame.events) {
+      if (event.kind === 25) words.push(25, 6, ...real(event.movementX), ...real(event.movementY))
+      else if (event.kind === 26) words.push(26, 3, event.mode >>> 0)
+    }
+    values.push(words.length)
+    for (const word of words) values.push(word >>> 0)
+    values.push(frame.action ?? 0)
+  }
+  return values
+}
+{
+  const move = (dx, dy) => ({ kind: 25, movementX: dx, movementY: dy })
+  const mode = value => ({ kind: 26, mode: value })
+  const frames = [
+    { events: [mode(0)] },
+    { events: [move(40, -10)] },
+    { events: [mode(2)] },
+    { events: [move(40, -10)] },
+    { events: [move(-120, 60)] },
+    { events: [move(2000, 5000)] },
+    { events: [move(0, -9000)] },
+    { events: [move(500, 0)] },
+    { events: [mode(0)] },
+    { events: [move(50, 50)] },
+    { events: [], action: 1 },
+    { events: [], action: 2 },
+    { events: [mode(2)] },
+    { events: [], action: 3 },
+    { events: [], action: 3 },
+    { events: [mode(0)] },
+  ]
+  let worst = 0
+  for (const flags of [0, 1]) {
+    const expected = pointerLockTrace(frames, flags)
+    const actual = bloodCall('pointer_lock_script', pointerLockInput(frames, flags), frames.length * 14 + 8)
+    worst = Math.max(worst, compareTrace(`pointer lock flags ${flags}`, expected, actual))
+    // The lock follows the answer of the host, and a refused lock leaves isLocked false.
+    assert.equal(actual[0 * 14 + 7], 0, 'not locked after the host answers 0')
+    assert.equal(actual[2 * 14 + 7], 1, 'locked after the host answers 2')
+    assert.equal(actual[10 * 14 + 7], 0, 'a refused lock leaves isLocked false')
+    assert.equal(actual[10 * 14 + 9], actual[2 * 14 + 9], 'no lock event for a refused lock')
+  }
+  console.log('pointer lock path matches r188 for', frames.length, 'frames, worst diff', worst)
+}
+
+// --- DragControls against r188 ---
+function dragScene(flags) {
+  const camera = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 200)
+  camera.position.set(0, 0, 6)
+  camera.lookAt(0, 0, 0)
+  const scene = new THREE.Scene()
+  scene.add(camera)
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial())
+  const holder = new THREE.Group()
+  if (flags & 1) {
+    holder.position.set(0.4, -0.2, 0.1)
+    holder.rotation.set(0.1, 0.2, -0.15)
+    holder.scale.set(1.1, 0.9, 1.25)
+  }
+  holder.add(mesh)
+  scene.add(holder)
+  scene.updateMatrixWorld(true)
+  return { camera, scene, mesh, holder }
+}
+function dragCentre(flags) {
+  const { camera, mesh } = dragScene(flags)
+  const point = new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld).project(camera)
+  return { clientX: (point.x + 1) / 2 * 800, clientY: (1 - point.y) / 2 * 600 }
+}
+function dragFrames(flags) {
+  const centre = dragCentre(flags)
+  const h = (dx, dy) => ({ clientX: centre.clientX + dx, clientY: centre.clientY + dy })
+  const at = (x, y) => { const p = h(x, y); return { clientX: p.clientX, clientY: p.clientY, pageX: p.clientX, pageY: p.clientY } }
+  const pointer = (kind, x, y, extra = {}) => ({ kind, id: 1, pointerType: 'mouse', button: kind === 18 ? -1 : 0, modifiers: 0, ...at(x, y), ...extra })
+  const empty = { clientX: 30, clientY: 30, pageX: 30, pageY: 30 }
+  return [
+    [box],
+    [pointer(18, 0, 0, empty)],
+    [pointer(18, 0, 0)],
+    [pointer(18, 5, 4)],
+    [pointer(18, 0, 0, empty)],
+    [pointer(17, 0, 0)],
+    [pointer(18, 30, 20)],
+    [pointer(18, 60, 10)],
+    [pointer(19, 60, 10)],
+    [pointer(17, 0, 0, { button: 2 })],
+    [pointer(18, 40, -20)],
+    [pointer(18, -30, 25)],
+    [pointer(19, -30, 25, { button: 2 })],
+    [pointer(17, 0, 0, { button: 1 })],
+    [pointer(18, 15, 25)],
+    [pointer(19, 15, 25, { button: 1 })],
+    [pointer(17, 0, 0, { id: 7, pointerType: 'touch' })],
+    [pointer(18, 20, -10, { id: 7, pointerType: 'touch', button: -1 })],
+    [pointer(19, 20, -10, { id: 7, pointerType: 'touch', button: 0 })],
+    [pointer(17, 0, 0, { ...empty })],
+    [pointer(19, 0, 0, { ...empty })],
+    [pointer(18, 20, -10, { id: 7, pointerType: 'touch', button: -1 })],
+    [{ kind: 24, modifiers: 0, clientX: 400, clientY: 300 }],
+  ]
+}
+function dragTrace(frames, flags) {
+  const dom = makeDom()
+  const { camera, scene, mesh, holder } = dragScene(flags)
+  const controls = new DragControls([mesh], camera, dom.element)
+  controls.transformGroup = Boolean(flags & 2)
+  controls.recursive = !(flags & 4)
+  if (flags & 8) controls.rotateSpeed = 2.5
+  const counts = { hoveron: 0, hoveroff: 0, dragstart: 0, drag: 0, dragend: 0 }
+  const codes = { hoveron: 0, hoveroff: 0, dragstart: 0, drag: 0, dragend: 0 }
+  for (const type of Object.keys(counts)) {
+    controls.addEventListener(type, event => {
+      counts[type]++
+      codes[type] = event.object === mesh ? 1 : event.object === holder ? 2 : 0
+    })
+  }
+  const out = []
+  for (const events of frames) {
+    for (const event of events) dom.dispatch(event.kind === 16 ? event : { ...event, ...domEvent(event) })
+    scene.updateMatrixWorld(true)
+    out.push(mesh.position.x, mesh.position.y, mesh.position.z,
+      mesh.quaternion.x, mesh.quaternion.y, mesh.quaternion.z, mesh.quaternion.w,
+      holder.position.x, holder.position.y, holder.position.z,
+      controls.state, counts.hoveron, counts.hoveroff, counts.dragstart, counts.drag, counts.dragend,
+      codes.hoveron, codes.hoveroff, codes.dragstart, codes.drag, codes.dragend)
+  }
+  controls.dispose()
+  return out
+}
+{
+  let runs = 0, worst = 0
+  for (const flags of [0, 1, 2, 4, 8, 1 | 2, 6, 1 | 8, 1 | 2 | 8]) {
+    const frames = dragFrames(flags)
+    const expected = dragTrace(frames, flags)
+    const actual = bloodCall('drag_script', scriptInput(frames, flags), frames.length * 21 + 8)
+    worst = Math.max(worst, compareTrace(`drag flags ${flags}`, expected, actual))
+    const at = (frame, field) => actual[frame * 21 + field]
+    if (flags === 0) {
+      assert.equal(at(2, 11), 1, 'a pointer over the mesh sends hoveron')
+      assert.equal(at(2, 16), 1, 'hoveron names the mesh')
+      assert.equal(at(3, 11), 1, 'hovering the same mesh again sends no hoveron')
+      assert.equal(at(4, 12), 1, 'a pointer off the mesh sends hoveroff')
+      assert.equal(at(5, 13), 1, 'a left press starts a pan drag')
+      assert(at(7, 0) !== at(5, 0) || at(7, 1) !== at(5, 1), 'the pan drag moves the mesh')
+      assert.equal(at(8, 15), 1, 'the release ends the drag')
+      assert(at(11, 3) !== at(9, 3) || at(11, 4) !== at(9, 4) || at(11, 5) !== at(9, 5), 'the right drag turns the mesh')
+    }
+    if (flags & 2) assert(at(7, 7) !== at(5, 7) || at(7, 8) !== at(5, 8), 'transformGroup moves the parent group')
+    runs++
+  }
+  // A touch drag starts on the mesh, moves it and ends on the release.
+  {
+    const centre = dragCentre(0)
+    const touch = (kind, x, y, button = kind === 18 ? -1 : 0) => ({ kind, id: 7, pointerType: 'touch', button, modifiers: 0, clientX: x, clientY: y, pageX: x, pageY: y })
+    const frames = [
+      [box],
+      [touch(17, centre.clientX, centre.clientY)],
+      [touch(18, centre.clientX + 20, centre.clientY - 10)],
+      [touch(19, centre.clientX + 20, centre.clientY - 10, 0)],
+    ]
+    const expected = dragTrace(frames, 0)
+    const actual = bloodCall('drag_script', scriptInput(frames, 0), frames.length * 21 + 8)
+    worst = Math.max(worst, compareTrace('drag touch', expected, actual))
+    const at = (frame, field) => actual[frame * 21 + field]
+    assert.equal(at(1, 13), 1, 'a touch press on the mesh starts a drag')
+    assert.equal(at(2, 14), 1, 'the touch move drags the mesh')
+    assert.equal(at(3, 15), 1, 'the touch release ends the drag')
+    assert.equal(at(3, 10), -1, 'the state is NONE after the touch release')
+  }
+  console.log('drag path matches r188 for', runs, 'flag sets, worst diff', worst)
+}
+
 
 const mouse = (kind, x, y, extra = {}) => ({ kind, id: 1, pointerType: 'mouse', button: kind === 18 ? -1 : 0, clientX: x, clientY: y, pageX: x, pageY: y, modifiers: 0, ...extra })
 function transformFramesAt(hover) {

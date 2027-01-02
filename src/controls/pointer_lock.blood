@@ -1,0 +1,170 @@
+// Port of three r188 PointerLockControls (examples/jsm/controls/PointerLockControls.js). See LICENSE-three.
+// A browser and the native hosts lock the pointer through command 90 of src/gpu/window.blood and
+// answer with record 26; the movement of the locked pointer arrives as record 25.
+namespace three
+
+priv const PL_SENSITIVITY: f64 = 0.002
+priv const PL_PI_2: f64 = 1.5707963267948966
+
+@derive(Copy) priv struct PointerLockState {
+    object: Object3D
+    domElement: Element = Element {}
+    enabled: bool = true
+    listeners: u64 = 0
+    listenerCount: u32 = 0
+    isLocked: bool = false
+    minPolarAngle: f64 = 0.0
+    maxPolarAngle: f64 = std.f64.PI
+    pointerSpeed: f64 = 1.0
+    // r188 keeps the module-scope _euler(0, 0, 0, 'YXZ') across moves.
+    eulerX: f64 = 0.0
+    eulerY: f64 = 0.0
+    eulerZ: f64 = 0.0
+}
+
+@derive(Copy, Eq) pub struct PointerLockControls { priv at: u64 }
+priv fn plFrom(cell: u64) -> PointerLockControls { PointerLockControls { at: cell } }
+priv fn plGet(c: PointerLockControls) -> PointerLockState { std.web.load<PointerLockState>(c.at) }
+priv fn plPut(c: PointerLockControls, s: PointerLockState) { std.web.store<PointerLockState>(c.at, s) }
+
+pub fn PointerLockControls.new(camera: Object3D, domElement: Option<Element> = .None) -> PointerLockControls {
+    let at = std.web.cells<PointerLockState>(1)
+    let c = PointerLockControls { at }
+    let s = PointerLockState { object: camera }
+    s.listeners = ctlListeners()
+    s.listenerCount = 0
+    plPut(c, s)
+    if domElement is .Some(element) { plConnect(c, element) }
+    c
+}
+
+// ---------- properties ----------
+pub fn PointerLockControls.object(c: PointerLockControls) -> Object3D { plGet(c).object }
+pub fn PointerLockControls.setObject(c: PointerLockControls, value: Object3D) { let s = plGet(c); s.object = value; plPut(c, s) }
+pub fn PointerLockControls.domElement(c: PointerLockControls) -> Option<Element> {
+    let el = plGet(c).domElement
+    if el.id == 0 { .None } else { .Some(el) }
+}
+pub fn PointerLockControls.setDomElement(c: PointerLockControls, value: Option<Element>) {
+    let s = plGet(c)
+    if value is .Some(el) { s.domElement = el } else { s.domElement = Element {} }
+    plPut(c, s)
+}
+pub fn PointerLockControls.enabled(c: PointerLockControls) -> bool { plGet(c).enabled }
+pub fn PointerLockControls.setEnabled(c: PointerLockControls, value: bool) { let s = plGet(c); s.enabled = value; plPut(c, s) }
+pub fn PointerLockControls.state(c: PointerLockControls) -> i32 { -1i32 }
+pub fn PointerLockControls.setState(c: PointerLockControls, value: i32) { let _ = c; let _ = value }
+pub fn PointerLockControls.isLocked(c: PointerLockControls) -> bool { plGet(c).isLocked }
+pub fn PointerLockControls.setIsLocked(c: PointerLockControls, value: bool) { let s = plGet(c); s.isLocked = value; plPut(c, s) }
+pub fn PointerLockControls.minPolarAngle(c: PointerLockControls) -> f64 { plGet(c).minPolarAngle }
+pub fn PointerLockControls.setMinPolarAngle(c: PointerLockControls, value: f64) { let s = plGet(c); s.minPolarAngle = value; plPut(c, s) }
+pub fn PointerLockControls.maxPolarAngle(c: PointerLockControls) -> f64 { plGet(c).maxPolarAngle }
+pub fn PointerLockControls.setMaxPolarAngle(c: PointerLockControls, value: f64) { let s = plGet(c); s.maxPolarAngle = value; plPut(c, s) }
+pub fn PointerLockControls.pointerSpeed(c: PointerLockControls) -> f64 { plGet(c).pointerSpeed }
+pub fn PointerLockControls.setPointerSpeed(c: PointerLockControls, value: f64) { let s = plGet(c); s.pointerSpeed = value; plPut(c, s) }
+
+// ---------- listeners and connection ----------
+pub fn PointerLockControls.addEventListener(c: PointerLockControls, type: str, listener: fn(Event) -> ()) {
+    let s = plGet(c)
+    s.listenerCount = ctlAddListener(s.listeners, s.listenerCount, type, listener)
+    plPut(c, s)
+}
+pub fn PointerLockControls.removeEventListener(c: PointerLockControls, type: str, listener: fn(Event) -> ()) {
+    let s = plGet(c)
+    s.listenerCount = ctlRemoveListener(s.listeners, s.listenerCount, type, listener)
+    plPut(c, s)
+}
+pub fn PointerLockControls.dispatchEvent(c: PointerLockControls, event: Event) {
+    let s = plGet(c)
+    ctlFire(s.listeners, s.listenerCount, event.type, event.value)
+}
+pub fn PointerLockControls.connect(c: PointerLockControls, element: Element) {
+    if plGet(c).domElement.id != 0 { c.disconnect() }
+    plConnect(c, element)
+}
+priv fn plConnect(c: PointerLockControls, element: Element) {
+    let s = plGet(c)
+    s.domElement = element
+    plPut(c, s)
+    ctlRegister(CTL_POINTER_LOCK, c.at)
+}
+pub fn PointerLockControls.disconnect(c: PointerLockControls) { ctlUnregister(c.at) }
+pub fn PointerLockControls.dispose(c: PointerLockControls) { c.disconnect() }
+
+// ---------- movement ----------
+pub fn PointerLockControls.getDirection(c: PointerLockControls, mut v: Vector3) -> view Vector3 from { v } {
+    let _ = v.set(0.0, 0.0, -1.0)
+    v.applyQuaternion(plGet(c).object.quaternion().get())
+}
+pub fn PointerLockControls.moveForward(c: PointerLockControls, distance: f64) {
+    let s = plGet(c)
+    if !s.enabled { return }
+    let camera = s.object
+    let v = Vector3 {}
+    let _ = v.setFromMatrixColumn(camera.matrix().get(), 0)
+    let up = camera.up().get()
+    let side = Vector3 {}
+    let _ = side.crossVectors(up, v)
+    let p = camera.position().get()
+    let _ = p.addScaledVector(side, distance)
+    camera.position().put(p)
+}
+pub fn PointerLockControls.moveRight(c: PointerLockControls, distance: f64) {
+    let s = plGet(c)
+    if !s.enabled { return }
+    let camera = s.object
+    let v = Vector3 {}
+    let _ = v.setFromMatrixColumn(camera.matrix().get(), 0)
+    let p = camera.position().get()
+    let _ = p.addScaledVector(v, distance)
+    camera.position().put(p)
+}
+
+// The host takes a lock request from command 90 and answers it with record 26. A browser can
+// refuse, so isLocked follows that answer and not the request. No host has the raw motion of
+// unadjustedMovement.
+pub fn PointerLockControls.lock(c: PointerLockControls, unadjustedMovement: bool = false) {
+    let _ = c
+    let _ = unadjustedMovement
+    three.gpu.pointerMode(2u32)
+}
+pub fn PointerLockControls.unlock(c: PointerLockControls) {
+    let _ = c
+    three.gpu.pointerMode(0u32)
+}
+
+// ---------- host records ----------
+priv fn plOnMouseMove(c: PointerLockControls, movementX: f64, movementY: f64) {
+    let s = plGet(c)
+    if !s.enabled || !s.isLocked { return }
+    let camera = s.object
+    let euler = Euler.new(s.eulerX, s.eulerY, s.eulerZ, "YXZ")
+    let _ = euler.setFromQuaternion(camera.quaternion().get(), "", true)
+    euler.y -= movementX * PL_SENSITIVITY * s.pointerSpeed
+    euler.x -= movementY * PL_SENSITIVITY * s.pointerSpeed
+    euler.x = std.f64.max(PL_PI_2 - s.maxPolarAngle, std.f64.min(PL_PI_2 - s.minPolarAngle, euler.x))
+    let q = Quaternion {}
+    let _ = q.setFromEuler(euler, true)
+    camera.quaternion().put(q)
+    s.eulerX = euler.x
+    s.eulerY = euler.y
+    s.eulerZ = euler.z
+    plPut(c, s)
+    ctlFire(s.listeners, s.listenerCount, "change", .None)
+}
+
+// onPointerlockchange: the event comes before isLocked changes, as in r188.
+priv fn plOnPointerMode(c: PointerLockControls, mode: u32) {
+    let s = plGet(c)
+    if mode == 2u32 {
+        ctlFire(s.listeners, s.listenerCount, "lock", .None)
+        let s1 = plGet(c)
+        s1.isLocked = true
+        plPut(c, s1)
+    } else {
+        ctlFire(s.listeners, s.listenerCount, "unlock", .None)
+        let s1 = plGet(c)
+        s1.isLocked = false
+        plPut(c, s1)
+    }
+}

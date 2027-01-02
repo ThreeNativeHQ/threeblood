@@ -1,0 +1,232 @@
+// Port of three r188 FlyControls (examples/jsm/controls/FlyControls.js). See LICENSE-three.
+namespace three
+
+priv const FLY_EPS: f64 = 0.000001
+
+@derive(Copy) priv struct FlyState {
+    object: Object3D
+    domElement: Element = Element {}
+    enabled: bool = true
+    listeners: u64 = 0
+    listenerCount: u32 = 0
+    movementSpeed: f64 = 1.0
+    rollSpeed: f64 = 0.005
+    dragToLook: bool = false
+    autoForward: bool = false
+    // _moveState. yawLeft and pitchDown hold a position ratio from pointermove, the rest are 0 or 1.
+    up: i32 = 0i32
+    down: i32 = 0i32
+    left: i32 = 0i32
+    right: i32 = 0i32
+    forward: i32 = 0i32
+    back: i32 = 0i32
+    pitchUp: i32 = 0i32
+    pitchDown: f64 = 0.0
+    yawLeft: f64 = 0.0
+    yawRight: i32 = 0i32
+    rollLeft: i32 = 0i32
+    rollRight: i32 = 0i32
+    moveVector: Vector3 = Vector3 {}
+    rotationVector: Vector3 = Vector3 {}
+    lastQuaternion: Quaternion = Quaternion {}
+    lastPosition: Vector3 = Vector3 {}
+    status: i32 = 0i32
+}
+
+@derive(Copy, Eq) pub struct FlyControls { priv at: u64 }
+priv fn flFrom(cell: u64) -> FlyControls { FlyControls { at: cell } }
+priv fn flGet(c: FlyControls) -> FlyState { std.web.load<FlyState>(c.at) }
+priv fn flPut(c: FlyControls, s: FlyState) { std.web.store<FlyState>(c.at, s) }
+
+pub fn FlyControls.new(object: Object3D, domElement: Option<Element> = .None) -> FlyControls {
+    let at = std.web.cells<FlyState>(1)
+    let c = FlyControls { at }
+    let s = FlyState { object: object }
+    s.listeners = ctlListeners()
+    s.listenerCount = 0
+    flPut(c, s)
+    if domElement is .Some(element) { flConnect(c, element) }
+    c
+}
+
+// ---------- properties ----------
+pub fn FlyControls.object(c: FlyControls) -> Object3D { flGet(c).object }
+pub fn FlyControls.setObject(c: FlyControls, value: Object3D) { let s = flGet(c); s.object = value; flPut(c, s) }
+pub fn FlyControls.domElement(c: FlyControls) -> Option<Element> {
+    let el = flGet(c).domElement
+    if el.id == 0 { .None } else { .Some(el) }
+}
+pub fn FlyControls.setDomElement(c: FlyControls, value: Option<Element>) {
+    let s = flGet(c)
+    if value is .Some(el) { s.domElement = el } else { s.domElement = Element {} }
+    flPut(c, s)
+}
+pub fn FlyControls.enabled(c: FlyControls) -> bool { flGet(c).enabled }
+pub fn FlyControls.setEnabled(c: FlyControls, value: bool) { let s = flGet(c); s.enabled = value; flPut(c, s) }
+pub fn FlyControls.state(c: FlyControls) -> i32 { -1i32 }
+pub fn FlyControls.setState(c: FlyControls, value: i32) { let _ = c; let _ = value }
+pub fn FlyControls.movementSpeed(c: FlyControls) -> f64 { flGet(c).movementSpeed }
+pub fn FlyControls.setMovementSpeed(c: FlyControls, value: f64) { let s = flGet(c); s.movementSpeed = value; flPut(c, s) }
+pub fn FlyControls.rollSpeed(c: FlyControls) -> f64 { flGet(c).rollSpeed }
+pub fn FlyControls.setRollSpeed(c: FlyControls, value: f64) { let s = flGet(c); s.rollSpeed = value; flPut(c, s) }
+pub fn FlyControls.dragToLook(c: FlyControls) -> bool { flGet(c).dragToLook }
+pub fn FlyControls.setDragToLook(c: FlyControls, value: bool) { let s = flGet(c); s.dragToLook = value; flPut(c, s) }
+pub fn FlyControls.autoForward(c: FlyControls) -> bool { flGet(c).autoForward }
+pub fn FlyControls.setAutoForward(c: FlyControls, value: bool) { let s = flGet(c); s.autoForward = value; flPut(c, s) }
+
+// ---------- listeners and connection ----------
+pub fn FlyControls.addEventListener(c: FlyControls, type: str, listener: fn(Event) -> ()) {
+    let s = flGet(c)
+    s.listenerCount = ctlAddListener(s.listeners, s.listenerCount, type, listener)
+    flPut(c, s)
+}
+pub fn FlyControls.removeEventListener(c: FlyControls, type: str, listener: fn(Event) -> ()) {
+    let s = flGet(c)
+    s.listenerCount = ctlRemoveListener(s.listeners, s.listenerCount, type, listener)
+    flPut(c, s)
+}
+pub fn FlyControls.dispatchEvent(c: FlyControls, event: Event) {
+    let s = flGet(c)
+    ctlFire(s.listeners, s.listenerCount, event.type, event.value)
+}
+pub fn FlyControls.connect(c: FlyControls, element: Element) {
+    if flGet(c).domElement.id != 0 { c.disconnect() }
+    flConnect(c, element)
+}
+priv fn flConnect(c: FlyControls, element: Element) {
+    let s = flGet(c)
+    s.domElement = element
+    flPut(c, s)
+    ctlRegister(CTL_FLY, c.at)
+}
+pub fn FlyControls.disconnect(c: FlyControls) { ctlUnregister(c.at) }
+pub fn FlyControls.dispose(c: FlyControls) { c.disconnect() }
+
+// ---------- update ----------
+// FlyControls._updateMovementVector and _updateRotationVector: the handlers call them, so autoForward
+// starts only after an event. Both write the one state, as they write `this` in r188.
+priv fn flUpdateVectors(c: FlyControls, s0: FlyState) {
+    let s = s0
+    let forward = if s.forward != 0i32 || (s.autoForward && s.back == 0i32) { 1.0 } else { 0.0 }
+    let _ = s.moveVector.set((-s.left + s.right).to_f64(), (-s.down + s.up).to_f64(), -forward + s.back.to_f64())
+    let _ = s.rotationVector.set(-s.pitchDown + s.pitchUp.to_f64(), -s.yawRight.to_f64() + s.yawLeft, (-s.rollRight + s.rollLeft).to_f64())
+    flPut(c, s)
+}
+
+pub fn FlyControls.update(c: FlyControls, delta: f64 = 0.0) {
+    let s = flGet(c)
+    if !s.enabled { return }
+    let object = s.object
+    let moveMult = delta * s.movementSpeed
+    let rotMult = delta * s.rollSpeed
+    let _ = object.translateX(s.moveVector.x * moveMult)
+    let _ = object.translateY(s.moveVector.y * moveMult)
+    let _ = object.translateZ(s.moveVector.z * moveMult)
+    let tmp = Quaternion.new(s.rotationVector.x * rotMult, s.rotationVector.y * rotMult, s.rotationVector.z * rotMult, 1.0)
+    let _ = tmp.normalize()
+    let q = object.quaternion().get()
+    let _ = q.multiply(tmp)
+    object.quaternion().put(q)
+    if s.lastPosition.distanceToSquared(object.position().get()) > FLY_EPS || 8.0 * (1.0 - s.lastQuaternion.dot(q)) > FLY_EPS {
+        ctlFire(s.listeners, s.listenerCount, "change", .None)
+        let s1 = flGet(c)
+        s1.lastQuaternion = q
+        s1.lastPosition = object.position().get()
+        flPut(c, s1)
+    }
+}
+
+// ---------- event handlers ----------
+priv fn flOnKeyDown(c: FlyControls, code: Text32, modifiers: u32) {
+    let s = flGet(c)
+    if ctlAltKey(modifiers) || !s.enabled { return }
+    // ShiftLeft and ShiftRight only set r188's movementSpeedMultiplier, which update() does not read.
+    if ctlTextEquals(code, "KeyW") { s.forward = 1i32 }
+    else if ctlTextEquals(code, "KeyS") { s.back = 1i32 }
+    else if ctlTextEquals(code, "KeyA") { s.left = 1i32 }
+    else if ctlTextEquals(code, "KeyD") { s.right = 1i32 }
+    else if ctlTextEquals(code, "KeyR") { s.up = 1i32 }
+    else if ctlTextEquals(code, "KeyF") { s.down = 1i32 }
+    else if ctlTextEquals(code, "ArrowUp") { s.pitchUp = 1i32 }
+    else if ctlTextEquals(code, "ArrowDown") { s.pitchDown = 1.0 }
+    else if ctlTextEquals(code, "ArrowLeft") { s.yawLeft = 1.0 }
+    else if ctlTextEquals(code, "ArrowRight") { s.yawRight = 1i32 }
+    else if ctlTextEquals(code, "KeyQ") { s.rollLeft = 1i32 }
+    else if ctlTextEquals(code, "KeyE") { s.rollRight = 1i32 }
+    flUpdateVectors(c, s)
+}
+priv fn flOnKeyUp(c: FlyControls, code: Text32) {
+    let s = flGet(c)
+    if !s.enabled { return }
+    if ctlTextEquals(code, "KeyW") { s.forward = 0i32 }
+    else if ctlTextEquals(code, "KeyS") { s.back = 0i32 }
+    else if ctlTextEquals(code, "KeyA") { s.left = 0i32 }
+    else if ctlTextEquals(code, "KeyD") { s.right = 0i32 }
+    else if ctlTextEquals(code, "KeyR") { s.up = 0i32 }
+    else if ctlTextEquals(code, "KeyF") { s.down = 0i32 }
+    else if ctlTextEquals(code, "ArrowUp") { s.pitchUp = 0i32 }
+    else if ctlTextEquals(code, "ArrowDown") { s.pitchDown = 0.0 }
+    else if ctlTextEquals(code, "ArrowLeft") { s.yawLeft = 0.0 }
+    else if ctlTextEquals(code, "ArrowRight") { s.yawRight = 0i32 }
+    else if ctlTextEquals(code, "KeyQ") { s.rollLeft = 0i32 }
+    else if ctlTextEquals(code, "KeyE") { s.rollRight = 0i32 }
+    flUpdateVectors(c, s)
+}
+priv fn flOnPointerDown(c: FlyControls, p: HostPointer) {
+    let s = flGet(c)
+    if !s.enabled { return }
+    if s.dragToLook {
+        s.status += 1i32
+        flPut(c, s)
+    } else {
+        if p.button == 0i32 { s.forward = 1i32 }
+        if p.button == 2i32 { s.back = 1i32 }
+        flUpdateVectors(c, s)
+    }
+}
+priv fn flOnPointerMove(c: FlyControls, p: HostPointer) {
+    let s = flGet(c)
+    if !s.enabled { return }
+    if !s.dragToLook || s.status > 0i32 {
+        // _getContainerDimensions: the element, as a browser has no document element in Blood.
+        let box = ctlElement(s.domElement)
+        let halfWidth = box.width / 2.0
+        let halfHeight = box.height / 2.0
+        s.yawLeft = -((p.pageX - box.left) - halfWidth) / halfWidth
+        s.pitchDown = ((p.pageY - box.top) - halfHeight) / halfHeight
+        flUpdateVectors(c, s)
+    }
+}
+priv fn flOnPointerUp(c: FlyControls, p: HostPointer) {
+    let s = flGet(c)
+    if !s.enabled { return }
+    if s.dragToLook {
+        s.status -= 1i32
+        s.yawLeft = 0.0
+        s.pitchDown = 0.0
+        flUpdateVectors(c, s)
+    } else {
+        if p.button == 0i32 { s.forward = 0i32 }
+        if p.button == 2i32 { s.back = 0i32 }
+        flUpdateVectors(c, s)
+    }
+}
+priv fn flOnPointerCancel(c: FlyControls) {
+    let s = flGet(c)
+    if !s.enabled { return }
+    if s.dragToLook {
+        s.status = 0i32
+        s.yawLeft = 0.0
+        s.pitchDown = 0.0
+        flUpdateVectors(c, s)
+    } else {
+        s.forward = 0i32
+        s.back = 0i32
+        flUpdateVectors(c, s)
+    }
+}
+// r188 onContextMenu only calls preventDefault; the browser host drops the menu for record 24.
+priv fn flOnContextMenu(c: FlyControls) {
+    let s = flGet(c)
+    if !s.enabled { return }
+}
