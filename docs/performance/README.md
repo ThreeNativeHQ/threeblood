@@ -34,7 +34,7 @@ The stress rows are the medians of six alternating rounds, with v1.8.0 measured 
 
 ## Official round
 
-The tables use 24 valid samples. The runner held the GPU lock from 03:10 to 05:13 local time (UTC−07:00). Frame rate tests ended at 05:01. Other load peaked at 5.0 during a run. Each line shows the median of three samples and the full FPS range.
+This round has 24 valid samples. The native table below is from a newer round. The runner held the GPU lock from 03:10 to 05:13 local time (UTC−07:00). Frame rate tests ended at 05:01. Other load peaked at 5.0 during a run. Each line shows the median of three samples and the full FPS range.
 
 RTX 2080, Ryzen 9 5900X, 1280×720, 4× MSAA, 60 s warm-up, 15 s sample. The runner waited for a minute with load below 4 before each sample. It checked for other builds once a second and discarded affected runs. Any new NVRM line in the kernel log also voided the run. The engines ran on an invisible screen on the NVIDIA GPU. The 2026-12-29 round used visible windows. The change column compares the measured medians. The display change can affect that comparison.
 
@@ -46,13 +46,14 @@ The native ThreeBlood build is `v1.6.0` with one line from `44981d9`. It calls `
 
 ### Native Linux, Vulkan
 
-| Engine | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms | Since 2026-12-29 | Rows |
-|---|---:|---:|---:|---:|---|---|
-| ThreeBlood, one thread | 1309.07 (1308.46 to 1309.18) | 0.800 | 0.543 | 0.720 | Faster | [1](rows/threeblood-native-1.json) [2](rows/threeblood-native-2.json) [3](rows/threeblood-native-3.json) |
-| ThreeBlood, two threads (default) | 1301.79 (1300.16 to 1307.95) | 0.796 | 0.399 | 0.724 | Faster | [1](rows/threeblood-native-mt-1.json) [2](rows/threeblood-native-mt-2.json) [3](rows/threeblood-native-mt-3.json) |
-| Godot 4.7.1, separate render thread | 441.04 (437.53 to 475.84) | 3.000 | 0.855 | 1.691 | Faster | [1](rows/godot-mt-1.json) [2](rows/godot-mt-2.json) [3](rows/godot-mt-3.json) |
-| threerust, one thread | 354.23 (338.59 to 362.46) | 3.284 | 2.680 | 2.519 | Slower | [1](rows/threerust-1.json) [2](rows/threerust-2.json) [3](rows/threerust-3.json) |
-| Godot 4.7.1, default | 329.16 (320.32 to 343.35) | 3.519 | 2.461 | 1.686 | Slower | [1](rows/godot-1.json) [2](rows/godot-2.json) [3](rows/godot-3.json) |
+A separate round on 2027-01-02, with the engine of v1.9.0. **Equal work** means full shadow meshes, and all shadows drawn again in each frame. [Method](../../bench/native/README.md).
+
+| Engine | FPS (lowest to highest) | Frame p95 ms | CPU p50 ms | GPU p50 ms | Rows |
+|---|---:|---:|---:|---:|---|
+| ThreeBlood, equal work, one thread | 699.81 (695.32 to 719.43) | 1.752 | 0.763 | 1.319 | [1](../../bench/native/rows/threeblood-native-equal-1.json) [2](../../bench/native/rows/threeblood-native-equal-2.json) [3](../../bench/native/rows/threeblood-native-equal-3.json) |
+| Godot 4.7.1, separate render thread | 442.86 (383.71 to 451.62) | 4.414 | 0.845 | 1.694 | [1](../../bench/native/rows/godot-mt-1.json) [2](../../bench/native/rows/godot-mt-2.json) [3](../../bench/native/rows/godot-mt-3.json) |
+| threerust, one thread | 340.10 (335.13 to 359.19) | 3.698 | 2.748 | 2.485 | [1](../../bench/native/rows/threerust-1.json) [2](../../bench/native/rows/threerust-2.json) [3](../../bench/native/rows/threerust-3.json) |
+| ThreeBlood, as it ships, one thread | 1410.38 (1357.05 to 1413.26) | 0.855 | 0.559 | 0.648 | [1](../../bench/native/rows/threeblood-native-1.json) [2](../../bench/native/rows/threeblood-native-2.json) [3](../../bench/native/rows/threeblood-native-3.json) |
 
 ### Chromium 159, WebGPU
 
@@ -62,7 +63,7 @@ The native ThreeBlood build is `v1.6.0` with one line from `44981d9`. It calls `
 | ThreeBlood, two threads | 933.16 (900.12 to 945.85) | 1.715 | 0.340 | 0.740 | Faster | [1](rows/threeblood-mt-1.json) [2](rows/threeblood-mt-2.json) [3](rows/threeblood-mt-3.json) |
 | Three.js r188 | 35.11 (35.03 to 38.10) | 34.290 | 26.695 | 2.905 | Slower | [1](rows/r188-1.json) [2](rows/r188-2.json) [3](rows/r188-3.json) |
 
-Browser CPU time covers the page thread. Godot draws the same objects and poses with different lighting and shadow filters. ThreeBlood keeps static shadows between frames. Godot and threerust redraw the shadows.
+Browser CPU time covers the page thread. Godot draws the same objects and poses with different lighting and shadow filters. As it ships, ThreeBlood keeps static shadows between frames. Godot and threerust redraw the shadows.
 
 2026-12-29 history. 42 valid runs, highest other load 3.1. ThreeBlood median FPS by arm was threeblood-native 949.54, threeblood-native-mt 951.10, threeblood 873.52, threeblood-mt 867.02. [Previous round](https://github.com/ThreeNativeHQ/threeblood/blob/690e43d8daba3eb81d8bbbb2ce051e0512da3577/docs/performance/README.md#official-round).
 
@@ -115,7 +116,7 @@ An earlier version of this table had only the bursts, and called them the whole 
 
 Both CPU checks passed with `BENCH=1` in Chromium 161. The [separate browser stress check](rows/cpu/render-speed.json) used Chromium 159. Its median CPU and GPU times fell from 1.045 ms and 1.258 ms on 2026-12-29 to 0.720 ms and 0.816 ms in this round. The browser checks alternate Three.js r188 and ThreeBlood over seven pairs. The chart shows 10,000 objects. It uses the median of the seven ratios. Times under each label are the two median times. Three.js draws each of these objects on its own, in 10,001 draws against 2, so the ratios show the gain from automatic batching. [With four `InstancedMesh`](#when-to-expect-a-gain), the CPU times are equal.
 
-![CPU ratios against Three.js without batching, and the native FPS](benchmarks.png)
+![CPU ratios against Three.js without batching](benchmarks.png)
 
 - [Scene updates and timing rows](rows/cpu/scene-speed.json).
 - [Render calls and timing rows](rows/cpu/render-speed.json).
@@ -190,7 +191,7 @@ The same build changed by up to 1.8 times between these tests. Do not name a bro
 
 ## Same scene?
 
-The [scene checks](scene.json) compare the full view, the people in that view and two close views with r188. ThreeBlood on native Linux matched all four checks. In the browser, the people score was 99.15% and the close views scored 99.95% and 99.97%. Godot uses different lighting. Its full view scored 83.75% and its people scored 85.96%.
+The [scene checks](scene.json) compare the full view, the people in that view and two close views with r188. ThreeBlood on native Linux scored 99.66% on the people and 100% on the other three, also with equal work. In the browser, the people score was 99.15% and the close views scored 99.95% and 99.97%. Godot uses different lighting. Its full view scored 83.75% and its people scored 85.96%.
 
 ## Decision
 

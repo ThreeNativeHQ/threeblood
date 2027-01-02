@@ -24,18 +24,18 @@
 ## Why ThreeBlood?
 
 - **You know it already.** [100% of the v1.0.0 list](docs/releases/done/v1.0.0.md) of the Three.js r188 API is ported and checked against r188, TSL shaders and WebGPU included.
-- **It is fast.** In our stress scene in the browser, ThreeBlood has 4× the FPS of Three.js with [automatic batching](bench/threert/), 787 against 197, and draws the same number of triangles. As a native program it has 1,309 FPS, and Godot has 441. Scenes that you already instance gain little or lose. See the [benchmarks](#benchmarks).
+- **It is fast.** In our stress scene in the browser, ThreeBlood has 4× the FPS of Three.js with [automatic batching](bench/threert/), 787 against 197, and draws the same number of triangles. As a native program it has 1.6× the FPS of Godot with [equal shadow work](bench/native/), 700 against 443, and 1,410 FPS as it ships. Scenes that you already instance gain little or lose. See the [benchmarks](#benchmarks).
 - **One source, six places.** WebAssembly and WebGPU in the browser, [WebGL2](#browsers) where WebGPU is missing, and one native program for each [system](#build-a-native-app).
 
 ## Benchmarks
 
-[![FPS in the stress scene. Native: ThreeBlood 1,309, Godot 441, threerust 354. Browser: ThreeBlood with equal work 787, Three.js with ThreeRT batching 197, Three.js r188 37, ThreeBlood as it ships 957](benchmarks/stress-scene.png)](benchmarks/)
+[![FPS in the stress scene. Browser with equal work: ThreeBlood 787, Three.js r188 with ThreeRT batching 197. Browser as they ship: ThreeBlood 957, Three.js r188 without automatic batching 37. Native with equal shadow work: ThreeBlood 700, Godot 443, threerust 340. Native as it ships: ThreeBlood 1,410](benchmarks/stress-scene.png)](benchmarks/)
 
-**[All numbers as text and CSV](benchmarks/)**, with the FPS ranges, the computer and the sources. You can [run the browser comparison](bench/threert/README.md#run-it) with one command, or [open the scene in your browser](https://threenativehq.github.io/threeblood/stress/) with a frame counter.
+**[All numbers as text and CSV](benchmarks/)**, with the FPS ranges, the computer and the sources. You can run the [browser](bench/threert/README.md#run-it) and the [native](bench/native/README.md#run-it) comparison with one command each, or [open the scene in your browser](https://threenativehq.github.io/threeblood/stress/) with a frame counter.
 
-**Equal work** means that ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching.
+**Equal work** means that ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching. Three.js r188 has no automatic batching, so its 37 FPS row makes 4,508 draw calls in each frame, and ThreeBlood makes 19. In the native rows it means full shadow meshes, and all shadows drawn again in each frame.
 
-ThreeBlood and ThreeRT keep static shadows between frames, and the other engines redraw them in each frame. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. ThreeBlood gains the most in scenes with many separate or animated meshes. [All rows, settings and results by scene type](docs/performance/README.md#when-to-expect-a-gain).
+As it ships, ThreeBlood simplifies the shadow meshes and keeps static shadows between frames. ThreeRT keeps them too. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. ThreeBlood gains the most in scenes with many separate or animated meshes. [All rows, settings and results by scene type](docs/performance/README.md#when-to-expect-a-gain).
 
 ## Live examples
 

@@ -11,6 +11,8 @@ for the next runs of the same build.
 
 The windows open on an invisible screen (tools/hidden-display). STRESS_VISIBLE=1 shows them. Do not mix both in one round.
 
+STRESS_NATIVE names the folder of the native build, and STRESS_ROWS the folder for the rows.
+
 ROWS, commit root and assets come from this repo; gate.py comes from THREERUST (~/projects/threerust).
 """
 import importlib.util
@@ -78,7 +80,7 @@ def runnable(pid):
 
 
 gate.ROOT = ROOT
-gate.ROWS = os.path.join(ROOT, "docs/performance/rows")
+gate.ROWS = os.path.abspath(os.environ.get("STRESS_ROWS", os.path.join(ROOT, "docs/performance/rows")))
 gate.runnable = runnable
 all_metrics = gate.metrics
 
@@ -95,7 +97,7 @@ def metrics(frames):
 
 gate.metrics = metrics
 node, browser_arm = shutil.which("node") or "node", os.path.join(ROOT, "test/reference/arm.mjs")
-native, threenative = os.path.join(ROOT, "dist-stress-native"), os.path.join(ROOT, "rivals/threenative")
+native, threenative = os.path.abspath(os.environ.get("STRESS_NATIVE", os.path.join(ROOT, "dist-stress-native"))), os.path.join(ROOT, "rivals/threenative")
 for arm, command in {
         "threeblood": [node, browser_arm, "threeblood"],
         "r188": [node, browser_arm, "r188"],
@@ -110,6 +112,8 @@ godot = os.path.join(THREERUST, "rivals/godot/build/godot-gate.x86_64")
 for arm, command in {
         "threeblood-mt": ["env", "STRESS_THREADS=2", gate.ARMS["threeblood"]],
         "threeblood-native-mt": ["env", "STRESS_THREADS=2", f"{native}/threeblood-host", f"{native}/assets"],
+        # Full shadow meshes, drawn again in each frame, as Godot and threerust do. bench/native/run makes this build.
+        "threeblood-native-equal": ["env", "STRESS_THREADS=1", f"{native}-equal/threeblood-host", f"{native}-equal/assets"],
         "threenative-web-1t": ["env", "STRESS_THREADS=1", gate.ARMS["threenative-web"]],
         "threenative-native-1t": ["env", "TN_GPU_THREAD=0", "TN_RENDER_THREAD=0", "TN_JOB_WORKERS=1", gate.ARMS["threenative-native"]],
         # ThreeNative keeps static objects in saved shadow maps. -redraw draws all of them each frame, as the others do.
