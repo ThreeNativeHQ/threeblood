@@ -70,7 +70,11 @@ async function play(name, missing, times, query = '') {
     const shots = []
     for (const time of times) {
       if (!await page.evaluate(() => !!window.tick)) break
-      await page.evaluate(time => window.tick(time), time)
+      // With a worker, a call asks for a frame and draws the one of the call before.
+      for (let turn = query.includes('threads=2') ? 3 : 1; turn; turn--) {
+        await page.waitForFunction(() => window.tick, null, { polling: 20, timeout: 20000 })
+        await page.evaluate(time => { const tick = window.tick; window.tick = undefined; return tick(time) }, time)
+      }
       shots.push(await page.locator('canvas').screenshot())
     }
     return { shots, files, errors, text: await page.locator('p').textContent(), webgl: await page.evaluate(() => window.gl.used) }
@@ -190,6 +194,8 @@ const cases = {
     await same('cube, no adapter', want, await play('cube', 'adapter', times))
     await same('cube, forceWebGL', want, await play('cube-force', '', times))
     await same('cube, ?webgl=1', want, await play('cube', '', times, '?webgl=1'))
+    await same('cube, two threads', want, await play('cube', 'gpu', times, '?threads=2'))
+    await same('cube, two threads, force', want, await play('cube-force', '', times, '?threads=2'))
     const none = await play('cube', 'all', times, '?webgl=1')
     assert.match(none.text, /^WebGPU unavailable\./)
     console.log('Without WebGPU and WebGL2 the page shows:', none.text)
