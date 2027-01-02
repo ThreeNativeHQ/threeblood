@@ -8,7 +8,7 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 
 | PRD | Folder | Deliverable | Release | Depends on |
 |---|---|---|---|---|
-| [043](performance/PRD-043-matched-benchmarks.md) | `performance/` | Benchmarks that compare equal work, and a terrain that is not slower than r188 | [v1.9.0](../releases/v1.9.0.md) | 003 |
+| [043](performance/PRD-043-matched-benchmarks.md) | `performance/` | Benchmarks that compare equal work, and a terrain that is not slower than r188 | [v1.10.0](../releases/v1.10.0.md) | 003 |
 | [044](performance/PRD-044-cluster-culling.md) | `performance/` | Stopped · Big meshes draw only the triangle groups that the camera can see | — | 043 |
 | [052](performance/PRD-052-automatic-detail-levels.md) | `performance/` | A far model draws fewer triangles, and nobody sees it | [v1.11.0](../releases/v1.11.0.md) | 050, 051 |
 | [053](performance/PRD-053-texture-streaming.md) | `performance/` | Near textures load sharp, and far textures stay small | [v1.11.0](../releases/v1.11.0.md) | 051 |
@@ -17,7 +17,6 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 | [041](assets/PRD-041-audio-stream.md) | `assets/` | Long music plays from its file, without decoding it all into memory | [v1.9.0](../releases/v1.9.0.md) | 024 |
 | [051](assets/PRD-051-asset-compiler.md) | `assets/` | The build makes the models of a game small by itself, with settings for each file | [v1.10.0](../releases/v1.10.0.md) | 027, 029 |
 | [055](assets/PRD-055-fbx-files.md) | `assets/` | A game loads FBX files | [v1.12.0](../releases/v1.12.0.md) | 051 |
-| [042](platform/PRD-042-network-connection.md) | `platform/` | An app talks to a server over WebTransport (UDP) or WebSocket | [v1.9.0](../releases/v1.9.0.md) | 024, 028 |
 | [049](platform/PRD-049-small-download.md) | `platform/` | A game creator starts with a download of 25 MB, not 206 MB | [v1.10.0](../releases/v1.10.0.md) | 007, 027 |
 | [039](three-api/PRD-039-extras-packages.md) | `three-api/` | Five optional packages: mesh BVH, camera controls, SDF text, instanced mesh, CSG | [v1.9.0](../releases/v1.9.0.md) | 017, 036 |
 | [057](three-api/PRD-057-api-pages.md) | `three-api/` | Each public name has a page with its Blood form | [v1.12.0](../releases/v1.12.0.md) | 011 |
@@ -74,8 +73,10 @@ The folders: `performance/` has speed, memory and its tests, `assets/` has model
 | [037](done/PRD-037-clustered-lighting.md) | Done · ClusteredLighting: many lights without a loop over all of them | 019, 021 |
 | [038](done/PRD-038-bounds-checks.md) | Rejected · Removing bounds checks from the hot loops gains under 5% | 025 |
 | [040](done/PRD-040-background-decode.md) | Done · A native app reads and decodes files without stopping its frames | 028 |
+| [042](done/PRD-042-network-connection.md) | Done · An app talks to a server over WebTransport (UDP) or WebSocket | 024, 028 |
 | [045](done/PRD-045-avif-exr.md) | Done · AVIF pictures load in native apps, and EXR files load everywhere | 040 |
 | [046](done/PRD-046-blood-gpu-library.md) | Rejected · bgpu missed the 5% CPU reduction on the two-thread stress scene | — |
+| [047](done/PRD-047-blood-network-backend.md) | Rejected · The network code in Blood saves at most 2.5 MB, and its cryptography has no audit | 042 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

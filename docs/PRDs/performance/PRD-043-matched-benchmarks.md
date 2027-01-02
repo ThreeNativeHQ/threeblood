@@ -1,7 +1,7 @@
 # PRD-043 — Benchmarks that compare equal work, and a terrain that is not slower than r188
 
 **Status:** PARTIAL. AC-5 is open
-**Release:** [v1.9.0](../../releases/v1.9.0.md)
+**Release:** [v1.10.0](../../releases/v1.10.0.md)
 **Priority:** P1 — a user measured two cases where ThreeBlood is slower ([issue #37](https://github.com/ThreeNativeHQ/threeblood/issues/37)).
 **Complexity:** 3 (LOW)
 **Owner:** ThreeBlood engineering
