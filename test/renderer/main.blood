@@ -77,14 +77,14 @@ fn shadows(scene: three.Object3D, mut renderer: three.WebGPURenderer, clipShadow
 }
 fn open(kind: u32) -> App {
     let parameters = three.WebGPURendererParameters {}
-    if kind == 5 { parameters.antialias = true }
+    if kind == 5 || kind == 86 || kind == 88 { parameters.antialias = true }
     if kind == 6 { parameters.alpha = false }
     if kind == 7 || kind == 29 || kind == 30 { parameters.depth = false }
     if kind == 31 { parameters.samples = 8 }
     if kind == 8 || kind == 26 { parameters.stencil = true }
     if kind == 9 { parameters.reversedDepthBuffer = true }
     let renderer = three.WebGPURenderer.new(parameters)
-    if kind < 33 || kind >= 36 { renderer.outputColorSpace = three.LinearSRGBColorSpace }
+    if kind < 33 || kind >= 36 && kind < 85 { renderer.outputColorSpace = three.LinearSRGBColorSpace }
     renderer.setSize(64.0, 64.0)
     renderer.setClearColor(0x204060, if kind == 6 { 0.25 } else { 1.0 })
     let scene = three.Scene.new()
@@ -95,6 +95,14 @@ fn open(kind: u32) -> App {
         camera.position.set(0.0, 2.0, 4.0)
         camera.lookAt(0.0, -0.5, 0.0)
         return App { group: shadows(scene, mut renderer, kind == 23, kind >= 36, kind != 84), renderer, scene, other, camera, kind }
+    }
+    // The clear alpha sends the picture through the output quad. Then a scene or a quad goes over it in the same frame.
+    if kind >= 85 {
+        renderer.setClearAlpha(0.5)
+        let _ = mesh(scene, 1.0, 0xffcc00, -0.6, 0.0, 0.0)
+        if kind < 87 { let _ = mesh(other, 1.0, 0x33aa55, 0.6, 0.3, 0.0) }
+        else { other = three.QuadMesh.new(.Some(three.MeshBasicMaterial.new(.{ color: 0x3366ee, transparent: true, opacity: 0.5 }))) }
+        return App { group: three.Group.new(), renderer, scene, other, camera, kind }
     }
     if kind >= 36 {
         let _ = mesh(scene, 0.7, 0xffcc00, -0.9, 0.0, 0.0)
@@ -154,6 +162,13 @@ fn frame(mut app: App) {
     let kind = app.kind
     let group: three.Object3D = app.group
     app.frames += 1
+    if kind >= 85 {
+        app.renderer.render(scene, camera)
+        app.renderer.autoClear = false
+        if kind < 87 { app.renderer.render(other, camera) } else { other.render(mut app.renderer) }
+        app.renderer.autoClear = true
+        return
+    }
     // The planes move, and the group is off in the first frame.
     if kind == 21 { group.enabled = app.frames > 1; group.clippingPlanes = [plane(1.0, 0.0, 0.0, app.frames.to_f64()*0.2-0.4)] }
     if kind == 1 {

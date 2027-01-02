@@ -21,6 +21,8 @@ try {
       assert.equal(ours.pixels.length, theirs.pixels.length, `case ${kind}: size`)
       assert.equal(wrong, 0, `case ${kind}: ${wrong} of ${ours.pixels.length} channels differ from r188`)
       assert(new Set(new Uint32Array(Uint8Array.from(ours.pixels).buffer)).size > 1, `case ${kind}: empty picture`)
+      // The overlays compare only the picture.
+      if (kind >= 85) { pixels += ours.pixels.length / 4; continue }
       for (const name of Object.keys(theirs.values)) {
         assert(Math.abs(ours.values[name] - theirs.values[name]) < 1e-9, `case ${kind}: ${name} is ${ours.values[name]}, r188 has ${theirs.values[name]}`)
         values++
@@ -122,13 +124,13 @@ async function compare() {
   }
   async function theirs(kind) {
     const { Mesh, BoxGeometry, MeshBasicMaterial, Scene, PerspectiveCamera } = THREE
-    const parameters = { 5: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 29: { depth: false }, 30: { depth: false }, 31: { samples: 8 }, 8: { stencil: true }, 26: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
+    const parameters = { 5: { antialias: true }, 86: { antialias: true }, 88: { antialias: true }, 6: { alpha: false }, 7: { depth: false }, 29: { depth: false }, 30: { depth: false }, 31: { samples: 8 }, 8: { stencil: true }, 26: { stencil: true }, 9: { reversedDepthBuffer: true } }[kind] ?? {}
     async function open() {
       const canvas = document.createElement('canvas')
       canvas.width = 300
       canvas.height = 150
       const renderer = new THREE.WebGPURenderer({ canvas, ...parameters })
-      if (kind < 33 || kind >= 36) renderer.outputColorSpace = THREE.LinearSRGBColorSpace
+      if (kind < 33 || kind >= 36 && kind < 85) renderer.outputColorSpace = THREE.LinearSRGBColorSpace
       await renderer.init()
       renderer.setSize(64, 64)
       renderer.setClearColor(0x204060, kind === 6 ? 0.25 : 1)
@@ -143,6 +145,12 @@ async function compare() {
         camera.position.set(0, 2, 4)
         camera.lookAt(0, -0.5, 0)
         return { canvas, renderer, scene, other, camera, group: shadows(scene, renderer, camera) }
+      }
+      if (kind >= 85) {
+        renderer.setClearAlpha(0.5)
+        mesh(scene, 1, 0xffcc00, -0.6, 0, 0)
+        if (kind < 87) mesh(other, 1, 0x33aa55, 0.6, 0.3, 0)
+        return { canvas, renderer, scene, camera, other: kind < 87 ? other : new THREE.QuadMesh(new MeshBasicMaterial({ color: 0x3366ee, transparent: true, opacity: 0.5 })) }
       }
       const tint = (_renderer, _scene, _camera, _geometry, material) => { material.color.b = 0.75 }
       if (kind >= 36) {
@@ -251,6 +259,14 @@ async function compare() {
     function frame(app) {
       const { renderer, scene, other, camera, group } = app
       app.frames = (app.frames ?? 0) + 1
+      if (kind >= 85) {
+        renderer.render(scene, camera)
+        renderer.autoClear = false
+        if (kind < 87) renderer.render(other, camera)
+        else other.render(renderer)
+        renderer.autoClear = true
+        return
+      }
       if (kind === 75 && app.frames === 2) scene.children[1].geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(100, 0, 0), 0.1)
       if (kind === 80 && app.frames === 1) scene.children[1].layers.set(1)
       // Each case edits a warmed scene once, before the second picture.
@@ -413,7 +429,8 @@ async function compare() {
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 84; kind++) {
+  for (let kind = 0; kind < 89; kind++) {
+    if (kind === 84) continue
     try { cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) }) } catch (error) { throw Error(`case ${kind}: ${error.message.split("\n")[0]}`) }
   }
   await lateCaster(84)
