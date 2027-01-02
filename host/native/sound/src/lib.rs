@@ -2,6 +2,7 @@
 
 mod audio;
 mod effect;
+mod stream;
 
 use std::sync::{Arc, Mutex};
 
@@ -56,6 +57,18 @@ pub unsafe extern "C" fn threeblood_sound_run(
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), error, end) };
     }
     bytes.len() as u64
+}
+
+/// Command 88 of src/audio/commands.blood, with the file that the host chose.
+///
+/// # Safety
+/// `sound` must be a live pointer from `threeblood_sound_new`.
+/// `path` must point to `count` bytes when `count` is not zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_sound_stream(sound: *mut Sound, id: u32, context: u32, path: *const u8, count: u64) {
+    let sound = unsafe { &mut *sound };
+    let bytes = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(path, count as usize) } };
+    sound.audio.stream(id, context, &String::from_utf8_lossy(bytes));
 }
 
 /// # Safety
@@ -149,6 +162,36 @@ pub unsafe extern "C" fn threeblood_sound_android(env: *mut std::ffi::c_void, ac
         let machine: extern "C" fn(*mut c_void, *mut *mut c_void) -> i32 = transmute(*table.add(219));
         let mut vm = std::ptr::null_mut();
         machine(env, &mut vm);
+        if translated() {
+            vm = refusing_machine();
+        }
         ndk_context::initialize_android_context(vm, keep(env, activity));
     }
+}
+
+/// ARM64 code that a translator runs, as on the emulator of a PC. There the first Java call of the Rust bindings aborts
+/// the app: "Expected an exception after ExceptionCheck", in jni 0.22.5 under cpal 0.18.2.
+#[cfg(target_os = "android")]
+fn translated() -> bool {
+    unsafe extern "C" {
+        fn __system_property_get(name: *const std::ffi::c_char, value: *mut u8) -> i32;
+    }
+    // PROP_VALUE_MAX is 92.
+    let mut value = [0u8; 92];
+    unsafe { __system_property_get(c"ro.dalvik.vm.isa.arm64".as_ptr(), value.as_mut_ptr()) > 0 }
+}
+
+/// A Java machine that refuses each thread. cpal asks Java only for a value that tunes the buffer of a stream, and takes
+/// its own default when Java refuses.
+#[cfg(target_os = "android")]
+fn refusing_machine() -> *mut std::ffi::c_void {
+    use std::ffi::c_void;
+    // JNI_ERR.
+    extern "C" fn get_env(_: *mut c_void, _: *mut *mut c_void, _: i32) -> i32 {
+        -1
+    }
+    // The invoke interface of JNI has GetEnv at 6. Nothing calls the other entries after GetEnv fails.
+    let table: &'static mut [*const c_void; 8] = Box::leak(Box::new([std::ptr::null(); 8]));
+    table[6] = get_env as *const c_void;
+    Box::into_raw(Box::new(table.as_ptr())).cast()
 }

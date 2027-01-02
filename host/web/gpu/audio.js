@@ -9,8 +9,9 @@ const SET_FILTERS = 52, SET_LOOP = 53, SET_DETUNE = 54, SET_RATE = 55, SET_VOLUM
 const MASTER_VOLUME = 57, LISTENER_FILTER = 58, ANALYSER = 59, DESTROY = 60
 const LISTENER_TRANSFORM = 61, PANNER_TRANSFORM = 62, PANNER_SET = 63, ENDED = 64
 const CHANNEL_BUFFER = 80, MATRIX = 81, EFFECT = 82, EFFECT_SET = 83, OUTPUT_DATA = 84
+const STREAM = 88
 const DELAY = 1, SHAPER = 2, CHORUS = 3, CONVOLVER = 4
-const OUTPUT_SAMPLES = 7
+const OUTPUT_SAMPLES = 7, STREAM_STATUS = 11
 
 const FILTER_TYPES = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass']
 const DISTANCE = ['linear', 'inverse', 'exponential']
@@ -88,11 +89,105 @@ function effect(context, kind, values, data) {
   return Object.assign(input, { out: output, parts, params })
 }
 
+// A stream as an AudioBufferSourceNode: an <audio> element through the graph, so a voice uses it as its buffer source.
+// preservesPitch is off, so the rate changes the pitch, as for a buffer. `waiting` has the starts that wait for a gesture.
+function streamSource(context, url, waiting) {
+  const element = new Audio()
+  element.preload = 'auto'
+  element.preservesPitch = false
+  element.src = url
+  const node = context.createMediaElementSource(element)
+  let rate = 1, detune = 0, loop = false, due = false, done = false, timer = 0, delayed = 0
+  // The seconds of the file that the element has played, against the duration of play().
+  let length = Infinity, played = 0, since = null
+  const speed = () => Math.max(rate * 2 ** (detune / 1200), 0)
+  const elapsed = () => played + (since === null ? 0 : (context.currentTime - since) * speed())
+  const region = () => loop && node.loopStart >= 0 && node.loopEnd > node.loopStart
+
+  // The next end of a loop region or of the duration.
+  function watch() {
+    clearTimeout(timer)
+    if (done || since === null || !speed()) return
+    const wait = Math.min(region() ? node.loopEnd - element.currentTime : Infinity, length - elapsed()) / speed()
+    if (wait === Infinity) return
+    timer = setTimeout(() => {
+      if (elapsed() >= length - 0.002) return finish()
+      if (region() && element.currentTime >= node.loopEnd - 0.002) element.currentTime = node.loopStart
+      watch()
+    }, Math.max(wait, 0.001) * 1000)
+  }
+  function begin() {
+    if (done || !due) return
+    // A suspended context is silent, but its element would go on.
+    if (context.state !== 'running') return context.addEventListener('statechange', begin, { once: true })
+    // The slowest rate of an element.
+    if (speed() < 0.0625) return element.pause()
+    element.playbackRate = Math.min(speed(), 16)
+    element.play().catch(error => { if (error.name === 'NotAllowedError') waiting.add(begin) })
+  }
+  function finish() {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    clearTimeout(delayed)
+    waiting.delete(begin)
+    context.removeEventListener('statechange', begin)
+    // Lets the file and the decoder of the element go.
+    element.removeAttribute('src')
+    element.load()
+    node.onended?.()
+  }
+  const pause = () => {
+    played = elapsed()
+    since = null
+    clearTimeout(timer)
+  }
+  element.onplaying = () => { since ??= context.currentTime; watch() }
+  element.onpause = element.onwaiting = pause
+  element.onended = () => {
+    if (!region()) return finish()
+    element.currentTime = node.loopStart
+    begin()
+  }
+  const change = set => {
+    played = elapsed()
+    if (since !== null) since = context.currentTime
+    set()
+    if (due) begin()
+    watch()
+  }
+  Object.defineProperty(node, 'loop', {
+    get: () => loop,
+    set: value => { loop = value; element.loop = loop && !region(); watch() }
+  })
+  return Object.assign(node, {
+    loopStart: 0,
+    loopEnd: 0,
+    onended: null,
+    playbackRate: { setTargetAtTime: value => change(() => { rate = value }) },
+    detune: { setTargetAtTime: value => change(() => { detune = value }) },
+    start(when, offset = 0, duration = Infinity) {
+      element.loop = loop && !region()
+      element.currentTime = region() && offset >= node.loopEnd ? node.loopStart : Math.max(offset, 0)
+      length = duration
+      delayed = setTimeout(() => { due = true; begin() }, Math.max(when - context.currentTime, 0) * 1000)
+    },
+    stop(when = 0) {
+      const wait = (when - context.currentTime) * 1000
+      if (wait > 0) setTimeout(finish, wait)
+      else finish()
+    }
+  })
+}
+
 export function audio(push) {
   let microphones
   const contexts = new Map()
   const nodes = new Map()
   const buffers = new Map()
+  // The streams share their ids with the buffers.
+  const streams = new Map()
+  const waiting = new Set()
   const listeners = new Map()
   const audios = new Map()
   const analysers = new Map()
@@ -108,6 +203,10 @@ export function audio(push) {
     if (!event.isTrusted) return
     for (const context of contexts.values()) {
       if (context.state === 'suspended') context.resume().catch(() => {})
+    }
+    for (const begin of [...waiting]) {
+      waiting.delete(begin)
+      begin()
     }
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -168,6 +267,37 @@ export function audio(push) {
     if (!rec) return
     rec.released = true
     releaseBuffer(id)
+  }
+
+  // Reads the metadata of the file, and answers once with its length or with an error.
+  function createStream(id, url) {
+    const stream = { url: './assets/' + url, length: 0 }
+    streams.set(id, stream)
+    const answer = ok => {
+      if (streams.get(id) !== stream) return
+      push(STREAM_STATUS, [id, ok, new Uint32Array(Float32Array.of(stream.length).buffer)[0]])
+    }
+    // The rules of the native host for an asset path.
+    if (!/^(?!\/)(?!.*\.\.)[A-Za-z0-9()\-./_]{1,512}$/.test(url)) return answer(0)
+    const probe = new Audio()
+    const done = ok => {
+      probe.onloadedmetadata = probe.onerror = null
+      probe.removeAttribute('src')
+      probe.load()
+      answer(ok)
+    }
+    probe.onloadedmetadata = () => {
+      stream.length = Number.isFinite(probe.duration) ? probe.duration : 0
+      done(1)
+    }
+    probe.onerror = () => done(0)
+    probe.preload = 'metadata'
+    probe.src = stream.url
+  }
+
+  function destroyStream(id) {
+    streams.delete(id)
+    for (const rec of audios.values()) if (rec.sourceBufferId === id) retireSource(rec)
   }
 
   function chain(rec, connect) {
@@ -412,6 +542,13 @@ export function audio(push) {
         })
         break
       }
+      case STREAM: {
+        const id = u(), contextId = u(), length = u()
+        // slice, because TextDecoder does not read shared memory.
+        const url = new TextDecoder().decode(new Uint8Array(words.buffer, words.byteOffset + at * 4, length).slice())
+        if (contexts.has(contextId)) createStream(id, url)
+        break
+      }
       case BUFFER: {
         const id = u(), contextId = u(), rate = f(), length = u(), from = u(), count = u()
         const context = contexts.get(contextId)
@@ -495,14 +632,15 @@ export function audio(push) {
         if (!rec) break
         retireSource(rec)
         const context = rec.context
-        const source = context.createBufferSource()
+        const stream = streams.get(bufferId)
+        const source = stream ? streamSource(context, stream.url, waiting) : context.createBufferSource()
         const buffer = bufferNode(bufferId)
         if (buffer) source.buffer = buffer
         source.loop = loop
         source.loopStart = loopStart
         source.loopEnd = loopEnd
         const startAt = context.currentTime + delay
-        if (buffer) {
+        if (buffer || stream) {
           if (hasDuration) source.start(startAt, rec.progress + offset, duration)
           else source.start(startAt, rec.progress + offset)
         } else {
@@ -524,7 +662,7 @@ export function audio(push) {
         rec.playbackRate = rate
         rec.loop = loop
         rec.duration = hasDuration ? duration : null
-        rec.bufferDuration = buffer ? buffer.duration : 0
+        rec.bufferDuration = stream ? stream.length : buffer ? buffer.duration : 0
         if (rec.bufferId !== bufferId) {
           const old = rec.bufferId
           rec.bufferId = bufferId
@@ -682,7 +820,7 @@ export function audio(push) {
         if (kind === 1) destroyListener(id)
         else if (kind === 2) destroyAudio(id)
         else if (kind === 3) destroyAnalyser(id)
-        else if (kind === 4) destroyBuffer(id)
+        else if (kind === 4) streams.has(id) ? destroyStream(id) : destroyBuffer(id)
         else if (kind === 5 && nodes.has(id)) releasedFilters.add(id)
         else if (kind === 6 && contexts.has(id)) closedContexts.add(id)
         break
