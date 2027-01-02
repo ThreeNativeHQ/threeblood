@@ -182,7 +182,6 @@ async function loss(host, server) {
 // ---------- AC-4 ----------
 
 async function ends(host, server) {
-  const first = host.child && sockets(host)
   const refuse = async (kind, url, hash, reason, code = 0, before) => {
     const one = server.open(kind, url, hash)
     before?.(one)
@@ -285,7 +284,7 @@ async function ends(host, server) {
   for (const one of closed) assert.equal(one.closed.length, 1, 'closed records of ' + one.id)
   if (host.child) {
     await until(() => `one network thread for the control connection, not ${threads(host)}`, () => threads(host) === 1)
-    await until(() => `${first}, not ${sockets(host)}`, () => sockets(host).length === first.length)
+    await until(() => `one socket for the control connection, not ${sockets(host).length}: ${sockets(host)}`, () => sockets(host).length === 1)
   }
   console.log(`${host.name}: nothing of a connection stays after netClose`)
 }
