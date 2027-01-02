@@ -311,7 +311,7 @@ async function limits(host, server) {
     await sleep(10000)
     await host.hold(false)
   } else {
-    // Steps for a frame of 11 seconds on this machine.
+    // Steps for a frame of 18 seconds. The app has no clock, and a busy machine can be 1.3 times faster a moment later.
     const time = async steps => { const from = Date.now(); await server.turn(steps); return Date.now() - from }
     let steps = 200
     for (let took = await time(steps); took < 1000; took = await time(steps)) steps *= 2
@@ -323,7 +323,7 @@ async function limits(host, server) {
     fast.empty = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/empty`)
     // A host does the calls of a frame at its end, so the long frame is the next one.
     await server.turn()
-    const frame = server.turn(Math.ceil(second * 11))
+    const frame = server.turn(Math.ceil(second * 18))
     await sleep(300)
     for (const one of [fast, fast.slow, fast.empty]) one.messages = []
     fast.streams = { 1: [] }
