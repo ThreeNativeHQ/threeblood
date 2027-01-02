@@ -1,7 +1,7 @@
 // Exercise the preflight without installing two OS toolchains. Stop at workspace setup.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -31,6 +31,15 @@ try {
   check({...mac, BLOOD_CC:join(root, 'other')}, /need clang version 23\.1\.8.*other 1\.0/)
   check({...mac, ld:linux.ld}, /need LLD 23\.1\.8.*23\.1\.7/)
   check({...linux, ld:'LLD 23.1.70'}, /need LLD 23\.1\.7.*23\.1\.70/)
+
+  // A checkout upgraded from 0.0.23 still has the previous source archive.
+  mkdirSync(join(root, 'tools/web'))
+  copyFileSync('tools/web/setup', join(root, 'tools/web/setup'))
+  mkdirSync(join(root, '.tools'))
+  writeFileSync(join(root, '.tools/source.tgz'), 'old Blood source')
+  write('curl', 'case "$*" in *anomalyco/blood/tar.gz/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309*) exit 42;; *) exit 1;; esac')
+  const setup = spawnSync('tools/web/setup', [], {cwd:root, env:{PATH:root + ':' + process.env.PATH}, encoding:'utf8'})
+  assert.equal(setup.status, 42, setup.stderr)
 } finally {
   rmSync(root, {recursive:true, force:true})
 }
