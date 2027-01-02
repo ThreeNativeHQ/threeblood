@@ -436,9 +436,9 @@ function webgl2() {
   const rules = Object.entries(JSON.parse(readFileSync('test/official/limits.json', 'utf8'))).filter(([, rule]) => rule.webgl)
   return ['## With WebGL2', '', 'A browser without WebGPU draws the same app with WebGL2. Two things are different there.', '',
     '- WebGL2 has no compute shaders. A compute node shows one error, and the rest of the scene draws.',
-    `- These ${rules.length} official examples have a rule of their own in the picture test. All others have the normal limit: 99.9% of the pixels equal the WebGPU picture of r188 within 2 levels.`, '',
+    `- These ${rules.length} official examples have a note in the picture test. All others have the normal limit: 99.9% of the pixels equal the WebGPU picture of r188 within 2 levels.`, '',
     '| Example | Picture | Measurement |', '|---|---|---|',
-    ...rules.map(([name, { webgl }]) => `| \`${name}\` | ${webgl.reference ? '99.9% equal to r188 with WebGL2' : `${webgl.share * 100}% equal to r188, and 99.9% without mip levels`} | ${webgl.reason.replace(/\|/g, '\\|')} |`), '']
+    ...rules.map(([name, { webgl }]) => `| \`${name}\` | ${webgl.reference ? '99.9% equal to r188 with WebGL2' : !webgl.share ? '99.9% equal to r188 on an RTX 2080, and less on Intel' : `${webgl.share * 100}% equal to r188, and 99.9% without mip levels`} | ${webgl.reason.replace(/\|/g, '\\|')} |`), '']
 }
 // Every written exception: a member that is not in Blood, and a call that is not spelled as in r188.
 function differences(v1) {

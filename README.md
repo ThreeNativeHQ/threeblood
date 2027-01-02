@@ -145,7 +145,7 @@ An app uses WebGPU when the browser has it. Without WebGPU, the same app draws w
 
 - To choose WebGL2 yourself, write `forceWebGL: true` in the options of `WebGPURenderer`, as in r188, or open the page with `?webgl=1`.
 - WebGL2 has no compute shaders. A compute node shows one error, and the rest of the scene draws.
-- [Four official examples](docs/api/differences.md#with-webgl2) have a note about their picture with WebGL2.
+- [Five official examples](docs/api/differences.md#with-webgl2) have a note about their picture with WebGL2.
 
 ## Build a native app
 
