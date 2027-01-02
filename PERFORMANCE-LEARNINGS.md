@@ -49,3 +49,30 @@ Separate release builds with symbols, perf record cycles:u every 100,000 cycles,
 ## Native WebGPU library (PRD-046)
 
 On `64106f5` with an RTX 2080, bgpu matched all 12 stress pictures. Across seven alternating rounds, CPU p50 rose 1.9% and process CPU per frame rose 0.4% against the pooled baseline. Both changes were within noise. Keep wgpu-native and [measure the full scene](docs/PRDs/done/PRD-046-blood-gpu-library.md) before relying on draw-only benchmarks.
+
+## Mesh simplification (PRD-050)
+
+On `mesh-simplifier` at `8c745143`, one-eighth passes took 49.7% to 68.3% of main’s time. Within two levels of r188, frame 106-0 fell from 98.05% to 97.56% and 108-8 from 98.15% to 97.20%. Cube Wasm grew by 7,961 bytes. Keep [main’s simplifier](docs/PRDs/performance/PRD-050-mesh-simplifier.md).
+
+## Browser pictures, new GPU objects and crowd poses (2027-01-02)
+
+RTX 2080, Ryzen 9 5900X, Chromium, against main at `a34edb24`, builds in turns. The speed runs had the graphics card alone, but other jobs used the processor.
+
+- **The app keeps the pixels of a browser picture, and a flipped upload copies rows.** Keep. Median of the longest page task, four rounds: a 4096² PNG 207 to 53 ms, a 4096² JPG 106 to 58 ms, twenty files of 1024² 107 to 34 ms. Each of the 12 pairs was faster. An earlier run, together with the next idea, gave 206 to 58, 106 to 30 and 103 to 44 ms. The loop in `stagedBytes` copied one byte at a time. The longest gap between two frames stays at about 500 ms. It is outside the page task and not explained. The stress scene is equal.
+- **`processAssets` walks the records of a frame two times.** Take the pixels of a record with `Record.take`, which empties the record. Without that, the second walk frees the same memory again, and a picture that no load waits for stays in memory. `test/textures/check.mjs` fails for both faults.
+- **A new buffer, texture or bind group holds no browser frame.** Parked. Do not merge it for its first number. All rows are the stress scene with 4 cascades (5 passes) and one new 256² texture in each frame.
+
+  | Version | Main, FPS | Version, FPS | Fault |
+  |---|---|---|---|
+  | No wait, one submit, busy PC | 658 | 841 | A refused object spoils the frame, and the next frame can use it too |
+  | No wait, one submit, run again | 743 | 835 | The same |
+  | The next frame waits, one submit | 743 | 195 | A static shadow map that draws in the frame of a refused object stays wrong for the whole run. Main and r188 recover |
+  | The next frame waits, a submit for the passes with a new object | 743 | 169 | Slow |
+  | The next frame waits, one submit for each pass | 808 | 163 | Slow. The shadow is right |
+  | No wait, one submit for each pass | 743 | 658 | Slow, and the next frame can use the refused object |
+
+  The wait of the next frame gives gaps of about 18 ms at p95, where main has 2 ms. Each version that is safe is slower than main. Not tested: no wait, with a second submit only for the passes that use a new object.
+- **Discard the MSAA color and depth after the resolve.** No gain on this desktop: 983 FPS without and 969 FPS with it, six rounds. Not tested on a phone, where the memory of the tiles can make a difference.
+- **A native CPU row of 5% can be noise.** One run gave 0.612 ms for the picture change and 0.583 ms for main, higher in 7 of 8 pairs. In a control of 9 rounds in rotating order, two builds of main were the same file, byte for byte, and gave 0.595 and 0.597 ms. The change gave 0.595 ms. One file varied from 0.549 to 0.630 ms while other jobs used the processor. The control also gave the three programs paths of equal length. It does not show if the paths or the load caused the first result. Put a second copy of main in the turns before you look for a cause in the code.
+- **Crowd poses in a small array.** Rejected. Writing the joint matrices to one array on the stack, and not to the pages of the nodes, stayed in the noise at 120 and 960 characters.
+- **Crowd poses on the GPU.** Parked, not built. At 960 characters the browser frame took 5.84 ms of CPU time and 2.30 ms of GPU time, so the CPU is the limit there. A native build without the pose pass is the ceiling: the median CPU time went from about 6.5 to 3.5 ms at 960 characters, and by 0.1 to 0.2 ms at the 120 characters of the stress scene. Shadows, culling and motion vectors read the poses on the CPU, so the port must move these too. Start it when a game needs more than about 500 characters on the screen.

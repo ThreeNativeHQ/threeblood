@@ -216,14 +216,23 @@ pub fn Record.word(record: Record, index: u64) -> u32 {
     std.web.load<u32>(record.at + 8 + index * 4)
 }
 // The bytes of a file or a picture: words with their count and their address. The host keeps them until the frame is
-// over. An address of 0 says that they follow in the record. A native host gives up the pixels of record 32:
-// processAssets takes them over, so read them before it, or from the texture.
+// over. An address of 0 says that they follow in the record. The host gives up the pixels of record 32: processAssets
+// takes them over, so read them before it, or from the texture.
 pub fn Record.bytes(record: Record, index: u64) -> Vec<u8> {
     let count = record.word(index).to_u64()
     let low = record.word(index + 1)
     if low != 0 { return std.web.bytes(low.to_u64() + (record.word(index + 2).to_u64() << 32), count) }
     assert index + 2 + (count + 3) / 4 <= record.words
     std.web.bytes(record.at + 16 + index * 4, count)
+}
+// Takes the pixels that the host gave up, without a copy. The record has no bytes after that, because the walk of
+// WebGPURenderer.render reads the same records again.
+pub fn Record.take(record: Record, index: u64) -> Vec<u8> {
+    let count = record.word(index).to_u64()
+    let low = record.word(index + 1)
+    if count == 0 || low == 0 { return record.bytes(index) }
+    std.web.store<u32>(record.at + 8 + index * 4, 0)
+    std.web.adopt(low.to_u64() | (record.word(index + 2).to_u64() << 32), count)
 }
 pub fn Record.text(record: Record, index: u64) -> str {
     let count = record.word(index).to_u64()

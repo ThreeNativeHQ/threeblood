@@ -91,7 +91,8 @@ export async function open(width, height, close, time, features = 0) {
             pointer = wasm.blood_alloc(bytes.length, 16) >>> 0
             if (!pointer) throw Error('File allocation failed')
             new Uint8Array(wasm.memory.buffer).set(bytes, pointer)
-            given.push([pointer, bytes.length])
+            // The app keeps the pixels of a picture: Record.take in src/gpu/stream.blood.
+            if (words[0] !== 32) given.push([pointer, bytes.length])
           }
           const input = views()
           input.set(words, at)

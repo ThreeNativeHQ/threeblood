@@ -1,7 +1,7 @@
 // Builds threeblood.com into dist-site/: static pages, and live Wasm builds of the scenes below.
 //   node site/build.mjs            pages and scenes (about a minute, needs the web toolchain of the README)
 //   PAGES=1 node site/build.mjs    only the pages, and the scenes of the last build stay
-// Speed numbers, port status and setup commands come from README.md and docs/performance, so the site cannot drift from them.
+// Speed numbers, port status and setup commands come from benchmarks/stress-scene.csv, README.md and docs/performance, so the site cannot drift from them.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -78,20 +78,28 @@ const inline = text => esc(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'
   .replace(/\[(.+?)\]\((.+?)\)/g, (_, label, url) => `<a href="${/^https?:/.test(url) ? url : `${REPO}/blob/main/docs/performance/${url}`}">${label}</a>`)
 
 // --- facts from the docs ---
-const readme = read('README.md'), performance = read('docs/performance/README.md')
-const rows = section(readme, '## Benchmarks').split('\n').filter(line => /^\|.*\d\.\d/.test(line)).map(line => {
-  const [engine, host, fps, cpu, gpu] = line.split('|').slice(1, -1).map(cell => cell.trim())
-  return { engine: engine.replace(/\[(.+?)\]\(.+?\)/g, '$1'), host, fps: parseFloat(fps), range: fps.match(/\((.+)\)/)[1], cpu, gpu }
-})
-assert(rows.length >= 6, 'README benchmark table changed its form')
-const row = (engine, host) => rows.find(r => r.engine.startsWith(engine) && r.host.includes(host)) ?? assert.fail(`no row ${engine}, ${host}`)
-const web = [row('ThreeBlood, equal', 'Chromium'), row('Three.js r188 with', 'Chromium'), row('Three.js r188, no', 'Chromium')]
-const native = [row('ThreeBlood, one', 'Native'), ...rows.filter(r => r.host.includes('Native') && !r.engine.startsWith('ThreeBlood')).sort((a, b) => b.fps - a.fps)]
+const readme = read('README.md'), performance = read('docs/performance/README.md'), bench = read('benchmarks/README.md')
+const [head, ...csvLines] = read('benchmarks/stress-scene.csv').trim().split('\n').map(line =>
+  [...line.matchAll(/(?:^|,)(?:"([^"]*)"|([^,]*))/g)].map(m => m[1] ?? m[2]))
+const rows = csvLines.map(line => Object.fromEntries(line.map((value, i) => [head[i], value]))).map(r => ({
+  engine: r.engine, setup: r.setup, host: r.host, fps: +r.fps_median, range: `${r.fps_lowest} to ${r.fps_highest}`, cpu: r.cpu_ms, gpu: r.gpu_ms,
+  work: /as it ships|no automatic batching/.test(r.setup) ? 'as it ships' : 'equal work',
+}))
+assert(rows.length >= 8 && head.includes('setup') && head.includes('fps_median'), 'benchmarks/stress-scene.csv changed its form')
+const web = rows.filter(r => r.host.startsWith('Chromium') && r.work === 'equal work')
+const native = rows.filter(r => r.host.startsWith('Native') && r.work === 'equal work').sort((a, b) => b.fps - a.fps)
+const ship = rows.filter(r => r.work === 'as it ships'), webShip = ship.filter(r => r.host.startsWith('Chromium')), nativeShip = ship.find(r => r.host.startsWith('Native'))
 const times = (a, b) => (a.fps / b.fps).toFixed(a.fps / b.fps < 10 ? 1 : 0)
-const webHost = web[0].host, round = section(readme, '## Benchmarks').match(/ran on (\d{4}-\d\d-\d\d) at (.+?)\./)
+const number = r => Math.round(r.fps).toLocaleString('en-US')
+const label = r => {
+  const base = r.engine === 'Three.js r188' ? `Three.js r188 ${r.setup.startsWith('no ') ? r.setup.replace(/^no /, 'without ') : r.setup}` : `${r.engine}, ${r.setup}`
+  return base.includes(r.work) ? base : `${base}, ${r.work}`
+}
+const webHost = web[0].host, round = bench.match(/Date: (\d{4}-\d\d-\d\d) for the browser, (\d{4}-\d\d-\d\d) for native/)
+assert(round, 'benchmarks/README.md changed its form')
 const ported = readme.match(/\((\d+) of (\d+) members\)/).slice(1).map(n => Number(n).toLocaleString('en-US'))
 const gains = section(performance, '## When to expect a gain').split('\n').filter(line => line.startsWith('- ')).map(line => inline(line.slice(2)))
-const machine = performance.match(/^RTX.*?(?=, \d+×)/m)[0]
+const machine = performance.match(/^RTX.*?(?=, 60 s)/m)[0]
 const setup = { linux: fenced(section(readme, '### Linux x86-64'))[0], mac: fenced(section(readme, '### macOS arm64'))[0], run: fenced(section(readme, '### Build and run on either host'))[0] }
 const counts = read('examples/stress/layout.blood').match(/COUNTS: Counts = Counts \{ trees: (\d+), rocks: (\d+), houses: (\d+), props: (\d+), crowd: (\d+)/).slice(1).map(n => Number(n).toLocaleString('en-US'))
 const cube = fenced(section(readme, '## If you know Three.js, you can read this'))[0]
@@ -154,7 +162,7 @@ const cards = list => `<ul class="cards">${list.map(s => `<li><a href="/examples
 // The length of each bar is the measured FPS. ThreeBlood is solid and the others are outlines, as in the logo.
 const chart = (title, list) => {
   const most = Math.max(...web.map(r => r.fps), ...native.map(r => r.fps))
-  return `<h3>${title}</h3><dl class="chart">${list.map(r => `<div${r.engine.startsWith('ThreeBlood') ? ' class="ours"' : ''}><dt>${r.engine}</dt><dd><b style="--w:${(r.fps / most).toFixed(4)}"></b><span>${Math.round(r.fps).toLocaleString('en-US')} FPS</span></dd></div>`).join('')}</dl>`
+  return `<h3>${title}</h3><dl class="chart">${list.map(r => `<div${r.engine.startsWith('ThreeBlood') ? ' class="ours"' : ''}><dt>${label(r)}</dt><dd><b style="--w:${(r.fps / most).toFixed(4)}"></b><span>${Math.round(r.fps).toLocaleString('en-US')} FPS</span></dd></div>`).join('')}</dl>`
 }
 
 // --- pages ---
@@ -198,10 +206,10 @@ ${cards(SCENES.slice(1).concat(SCENES[0]))}
 </section>
 
 <section>
-<h2>${times(...web)} times the frame rate of batched Three.js in our stress scene</h2>
+<h2>With equal work, ${times(...web)} times the frame rate of batched Three.js in our stress scene</h2>
 ${chart(webHost, web)}
 ${chart(native[0].host, native)}
-<p class="lead">Measured on ${round[1]} at ${round[2]}, on one desktop (${machine}). Scenes with many separate or animated meshes gain the most. Scenes with few draws can gain little or lose. <a href="/benchmarks/">See all results, with the cases where Three.js is faster</a>.</p>
+<p class="lead">Measured on ${round[1]} for the browser and ${round[2]} for native, on one desktop (${machine}). Scenes with many separate or animated meshes gain the most. Scenes with few draws can gain little or lose. <a href="/benchmarks/">See all results, with the cases where Three.js is faster</a>.</p>
 </section>
 
 <section>
@@ -265,14 +273,14 @@ add({
   description: `One stress scene in Three.js r188, ThreeBlood, Godot and threerust: FPS, CPU and GPU time per frame, and the cases where ThreeBlood is slower.`,
   data: crumbs(['ThreeBlood', '/'], ['Benchmarks', '/benchmarks/']),
   body: `<section class="top"><h1>The same scene <em>in four engines</em></h1>
-<p class="lead">In the browser, with the same number of triangles, ThreeBlood drew our stress scene at ${Math.round(web[0].fps)} FPS and Three.js r188 with automatic batching at ${Math.round(web[1].fps)} FPS. Without batching, Three.js reached ${Math.round(web[2].fps)} FPS. <a href="${REPO}/tree/main/bench/threert">Run the comparison yourself</a>. As a native program it reached ${Math.round(native[0].fps).toLocaleString('en-US')} FPS, ${times(native[0], native[1])} times the best Godot result. The scene has ${counts[0]} trees, ${counts[1]} rocks, ${counts[2]} houses, ${counts[3]} props and ${counts[4]} walking characters.</p></section>
+<p class="lead">In the browser with equal work, ThreeBlood drew our stress scene at ${number(web[0])} FPS and Three.js r188 with ThreeRT batching at ${number(web[1])} FPS. As it ships, ThreeBlood reached ${number(webShip[0])} FPS. Three.js r188 reached ${number(webShip[1])} FPS without automatic batching. As a native program with equal work, ThreeBlood reached ${number(native[0])} FPS, ${times(native[0], native[1])} times the best Godot result. As it ships, ThreeBlood reached ${number(nativeShip)} FPS. <a href="${REPO}/tree/main/bench/threert">Run the comparison yourself</a>. The scene has ${counts[0]} trees, ${counts[1]} rocks, ${counts[2]} houses, ${counts[3]} props and ${counts[4]} walking characters.</p></section>
 <section><h2>Frames per second</h2>${chart(webHost, web)}${chart(native[0].host, native)}</section>
 <section><h2>All results</h2><div class="scroll" tabindex="0" role="region" aria-label="Benchmark results"><table class="numbers"><thead><tr><th scope="col">Engine</th><th scope="col">Host</th><th scope="col">FPS</th><th scope="col">Lowest to highest</th><th scope="col">CPU ms</th><th scope="col">GPU ms</th></tr></thead><tbody>
-${rows.map(r => `<tr${r.engine.startsWith('ThreeBlood') ? ' class="ours"' : ''}><th scope="row">${r.engine}</th><td>${r.host}</td><td>${r.fps}</td><td>${r.range}</td><td>${r.cpu}</td><td>${r.gpu}</td></tr>`).join('\n')}
+${rows.map(r => `<tr${r.engine.startsWith('ThreeBlood') ? ' class="ours"' : ''}><th scope="row">${label(r)}</th><td>${r.host}</td><td>${r.fps}</td><td>${r.range}</td><td>${r.cpu}</td><td>${r.gpu}</td></tr>`).join('\n')}
 </tbody></table></div>
-<p>Each row is the median of three runs on ${round[1]} at ${round[2]}, on ${machine}. CPU and GPU are the median times per frame.</p></section>
+<p>Each row is the median of three runs on ${round[1]} for the browser and ${round[2]} for native, on ${machine}. CPU and GPU are the median times per frame.</p></section>
 <section><h2>When to expect a gain</h2><ul class="plain">${gains.map(g => `<li>${g}</li>`).join('')}</ul></section>
-<section><h2>What is different between the engines</h2><p class="lead">ThreeBlood and the batching of Three.js keep static shadows between frames, and the other engines redraw them in each frame. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. <a href="${REPO}/blob/main/docs/performance/README.md">The raw rows, settings and method are on GitHub</a>.</p></section>`,
+<section><h2>What is different between the engines</h2><p class="lead">With equal work, ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching. In the native rows, every engine draws all shadows in each frame. In the browser rows, ThreeBlood and ThreeRT keep the shadows of still objects between frames, and Three.js without ThreeRT draws them again in each frame. As it ships, ThreeBlood simplifies the shadow meshes. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. <a href="${REPO}/blob/main/docs/performance/README.md">The raw rows, settings and method are on GitHub</a>.</p></section>`,
 })
 
 // --- live scenes ---
@@ -336,7 +344,9 @@ writeFileSync(join(out, '404.html'), page({ path: '/404', title: 'Page not found
   .replace(/<link rel="canonical".*\n/, '<meta name="robots" content="noindex">\n'))
 writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[...pages.keys()].map(path => `<url><loc>${SITE}${path}</loc></url>`).join('\n')}\n</urlset>\n`)
 writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`)
-writeFileSync(join(out, 'llms.txt'), `# ThreeBlood\n\n> The Three.js r188 API in the Blood language. One source runs in the browser on WebGPU and natively on Linux, Windows, macOS and Android.\n\n- [Source and README](${REPO})\n- [API status](${REPO}/tree/main/docs/api)\n- [Differences from Three.js](${REPO}/blob/main/docs/api/differences.md)\n- [Benchmarks](${SITE}/benchmarks/)\n\n## Examples\n\n${SCENES.map(s => `- [${s.name}](${SITE}/examples/${s.slug}/): ${s.lead}`).join('\n')}\n`)
+const benchLines = [['Native', 'Native', 'equal work'], ['Native', 'Native', 'as it ships'], ['Browser', 'Chromium', 'equal work'], ['Browser', 'Chromium', 'as it ships']]
+  .map(([name, host, work]) => `- ${name}, ${work}: ${rows.filter(r => r.host.startsWith(host) && r.work === work).map(r => `${r.engine}${r.engine === 'Three.js r188' ? ` ${r.setup.replace(/^no /, 'without ')}` : ''} ${number(r)} FPS`).join(', ')}.`)
+writeFileSync(join(out, 'llms.txt'), `# ThreeBlood\n\n> The Three.js r188 API in the Blood language. One source runs in the browser on WebGPU and natively on Linux, Windows, macOS and Android.\n\n- [Source and README](${REPO})\n- [API status](${REPO}/tree/main/docs/api)\n- [Differences from Three.js](${REPO}/blob/main/docs/api/differences.md)\n- [Benchmarks](${SITE}/benchmarks/)\n\n## Benchmarks\n\n${benchLines.join('\n')}\n\n## Examples\n\n${SCENES.map(s => `- [${s.name}](${SITE}/examples/${s.slug}/): ${s.lead}`).join('\n')}\n`)
 writeFileSync(join(out, '_headers'), `/assets/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Content-Security-Policy: frame-ancestors 'self'\n`)
 for (const file of ['assets', 'style.css', 'page.js']) cpSync(join(root, 'site', file), join(out, file), { recursive: true })
 for (const file of ['favicon.ico', 'apple-touch-icon.png']) cpSync(join(root, 'site/assets', file), join(out, file))

@@ -1,0 +1,35 @@
+#!/bin/bash
+# bench/native/run [lock command]   The native stress round: ThreeBlood as it ships, ThreeBlood with equal work, Godot and threerust. See README.md in this folder.
+# It needs ~/projects/threerust (or THREERUST) with its two builds. It skips the builds and the runs that exist, so it resumes.
+# The lock command, for example `flock card.lock`, holds the graphics card for one run, and not for the wait before it.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root=$PWD work=$PWD/.tools/native-round
+commit=$(git log -1 --format=%H -- src host examples/stress vendor)
+export STRESS_NATIVE=$work/app-$commit STRESS_ROWS=$root/bench/native/rows
+if [ ! -f "$STRESS_NATIVE-equal/assets/mannequin.glb" ]; then
+    tree=$(mktemp -d "$work/tree.XXXXXX")
+    git archive "$commit" | tar x -C "$tree"
+    ln -s "$root/.tools" "$tree/.tools"
+    nice -n 19 "$tree/tools/native/build" "$tree/examples/stress" "$STRESS_NATIVE"
+    # Full shadow meshes, drawn again in each frame. The culling stays on, because Godot culls too.
+    patch -d "$tree" -p1 --fuzz=0 -i "$root/bench/native/equal.patch"
+    nice -n 19 "$tree/tools/native/build" "$tree/examples/stress" "$STRESS_NATIVE-equal"
+    # Equal work plays the clip file that Three.js reads, and not the packed one.
+    cp "$tree/examples/stress/assets/mannequin.glb" "$STRESS_NATIVE-equal/assets/"
+fi
+arms=(threeblood-native-equal threeblood-native godot-mt threerust)
+for run in 1 2 3; do
+    order=("${arms[@]}")
+    [ $run != 2 ] || order=(threerust godot-mt threeblood-native threeblood-native-equal)
+    for arm in "${order[@]}"; do
+        [ ! -f "$STRESS_ROWS/$arm-$run.json" ] || continue
+        # Another program slows down the engines by different amounts, so a run with such a load starts again.
+        while [ ! -f "$STRESS_ROWS/$arm-$run.json" ]; do
+            until [ "$(cut -d. -f1 /proc/loadavg)" -lt 6 ]; do sleep 2; done
+            # 40 s is one orbit of the camera. The shadow work of Godot changes along it.
+            "$@" python3 tools/stress-gate.py measure "$arm" --run $run --checked --settle 15 --profile 40 | tail -1
+            jq -e '.load[1] <= 6' "$STRESS_ROWS/$arm-$run.json" > /dev/null || mv "$STRESS_ROWS/$arm-$run.json" "$work/dropped-$arm-$run-$(date +%s).json"
+        done
+    done
+done

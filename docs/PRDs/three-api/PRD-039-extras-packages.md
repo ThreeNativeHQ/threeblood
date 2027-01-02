@@ -1,6 +1,6 @@
 # PRD-039 — Five optional packages work with ThreeBlood apps
 
-**Status:** IN PROGRESS
+**Status:** IN REVIEW
 **Release:** [v1.9.0](../../releases/done/v1.9.0.md)
 **Priority:** P1 — picking on a large mesh tests every triangle, and the popular Three.js companion packages have no Blood version.
 **Complexity:** 8 (HIGH)
@@ -34,10 +34,10 @@ The pixel gate is a hard gate of the owner (2027-01-01). Its rules are in "Upstr
 | Core: hook for an accelerated raycast | — | — | ✅ | ✅ with `mesh_bvh`, and 9 older tests pass | not a picture | ✅ | |
 | Core: `tools/workspace` provides the packages | — | — | ✅ | ✅ `test/extras.mjs` | not a picture | ✅ | |
 | `mesh_bvh` | three-mesh-bvh 0.10.1, `3db180e5` | MIT | ✅ `main` | ✅ 9,806,317 numbers equal | ✅ 4 scenes, browser and native, largest difference 0 | ✅ | |
-| `camera_controls` | camera-controls 3.1.2, `e5417373` | MIT | ✅ branch `camera-controls` | ✅ 1,529 states equal | ✅ 33 pictures, browser and native | ✅ | SDL mouse and touch input: not run |
-| `text` | troika-three-text 0.54.0, `58e58282` and webgl-sdf-generator 1.1.1, `ae9834a5` | MIT | ✅ branch `text` | ✅ typesetting and atlas equal | ⚠️ 8 scenes, browser and native. The reference is `WebGLRenderer` with a linear target | ✅ | Backend of the reference: decision of João. Shadows not tested |
-| `instanced_mesh` | @three.ez/instanced-mesh 0.3.16, `78f5a94e` and bvh.js 0.0.13, `92bff80e` | MIT | ✅ branch `instanced-mesh` | ✅ 1,452,477 numbers equal | ❌ open: upstream draws only with WebGL (AC-4 of PRD-004) | ✅ | PRD-036 (AC-6), core keeps disposed materials (AC-7) |
-| `bvh_csg` | three-bvh-csg 0.0.19, `7d33b188` | MIT | ✅ branch `bvh-csg` | ✅ 2,393,182 numbers equal | ✅ 12 scenes, browser and native | ✅ | The limit of a shared result geometry (PRD-005) |
+| `camera_controls` | camera-controls 3.1.2, `e5417373` | MIT | ✅ `main` | ✅ 1,529 states equal | ✅ 33 pictures, browser and native | ✅ | SDL mouse and touch input: not run |
+| `text` | troika-three-text 0.54.0, `58e58282` and webgl-sdf-generator 1.1.1, `ae9834a5` | MIT | ✅ `main` | ✅ typesetting and atlas equal | ✅ 8 scenes and 4 shadow scenes, 99.992% or more, browser and native. The 8 scenes also pass on WebGL2 | ✅ | 2 of 256,000 pixels of one shadow scene differ by 57 and 85, cause not known |
+| `instanced_mesh` | @three.ez/instanced-mesh 0.3.16, `78f5a94e` and bvh.js 0.0.13, `92bff80e` | MIT | ✅ `main` | ✅ 2,302,871 numbers equal | ✅ 13 scenes against the r188 `WebGPURenderer`, browser and native. ⚠️ Against the original in `WebGLRenderer`, 5 scenes differ (AC-4 of PRD-004) | ✅ | CPU above core (AC-11, AC-12), core keeps disposed materials (AC-7) |
+| `bvh_csg` | three-bvh-csg 0.0.19, `7d33b188` | MIT | ✅ `main` | ✅ 2,393,182 numbers equal | ✅ 12 scenes, browser and native | ✅ | The limit of a shared result geometry (PRD-005) |
 | Engine: `AGENTS.md` of a new game, and the package in its download | — | — | ✅ patch ready, not applied | ✅ api and scaffold tests in a clone. Full download, Windows, Android and macOS not run | not a picture | | its owner takes the patch |
 
 ### Upstream parity gate
@@ -174,17 +174,28 @@ A number above 1 means that ThreeBlood is faster than the upstream package.
 | --- | --- | --- |
 | `mesh_bvh` | Build 1.39 to 1.48, `refit` 1.41, rays 1.20 to 1.28 (node) | A first hit takes 2.1 µs, the plain raycast 2,805 µs |
 | `camera_controls` | `update()` 0.258 µs against 0.419 µs a frame: 1.62 (node) | A plain orbit takes 0.195 µs, so 0.063 µs more |
-| `text`, changed string | `sync()` 0.050 against 0.070 ms: 1.4 | — |
-| `text`, ten texts that do not change | ❌ 0.135 against 0.060 ms of CPU: 0.44 | Ten planes of core take 0.085 ms |
-| `text`, 93 new glyphs | ❌ 98 against 4.6 to 5.2 ms: 0.05 (150 ms before `0b44932`) | — |
+| `text`, changed string | `sync()` 0.055 against 0.080 ms: 1.5 | — |
+| `text`, ten texts that do not change | ❌ 0.125 / 0.115 against 0.065 / 0.065 ms of CPU, two runs | Ten planes of core take 0.085 ms (an older run) |
+| `text`, 93 new glyphs | 3.64 / 3.10 against 6.37 / 6.18 ms: 1.8 to 2.0 | — |
+| `text`, atlas grows to 1,024 px | ❌ 16.62 / 16.25 against 14.18 / 14.23 ms | — |
 | `instanced_mesh`, culling and update | 1.2 to 3.2 times as fast (node, AC-5 of PRD-004, an older source) | ⚠️ see below |
 | `bvh_csg`, 3 operations | 1.85 to 3.17 (node, source of `117476f`) | Core has no boolean operation |
 
 The slower rows:
 
-- `text`, new glyphs: upstream makes the distance field on the GPU. With `gpuAccelerateSDF: false` for upstream it took 88.5 ms against 160 ms of ThreeBlood in one run. Since then, each texel starts from the distance of the texel before (`0b44932`), and ThreeBlood takes 98 ms with equal bytes. The GPU pass is not ported. Call `preloadFont` at the start of the app.
+- `text`, atlas growth: one step of 2.0 to 2.4 ms more, when the atlas grows. The GPU pass for new glyphs is ported now, so new glyphs are faster than upstream.
 - `text`, still frame: the reference draws with `WebGLRenderer`, another backend. The cause was not measured.
-- `instanced_mesh` against a core `InstancedMesh`, which draws all (PRD-004, `d698566`, browser): the frame is not slower than core, and the speed gate passed in three runs. No frame time is more than 0.05 ms above core, and the heavy geometry out of view is up to 7 times as fast. The CPU time is higher when instances move: up to 6.17 ms against 4.54 ms for 100,000 boxes that all move under a tree.
+- `instanced_mesh` against a core `InstancedMesh`, which draws all (PRD-004, `039139f`, browser, 2027-01-02, load of about 20 beside other jobs, quiet controls):
+
+  | Boxes | CPU core | CPU package | Frame core | Frame package |
+  | --- | --- | --- | --- | --- |
+  | 10,000 that move | 0.18 ms | 0.28 ms | 1.16 ms | 0.73 ms |
+  | 100,000 that move | 0.71 ms | 1.59 ms | 4.02 ms | 2.36 ms |
+  | 100,000 that move, camera turned | 1.24 ms | 2.33 ms | 6.14 ms | 3.29 ms |
+  | 100,000 that move, all in view | 1.16 ms | 1.91 ms | 5.44 ms | 5.31 ms |
+  | 100,000 `setMatrixAt` calls, all in view | 1.17 ms | 1.40 ms | 6.12 ms | 5.71 ms |
+
+  The CPU time is higher in each row. The frame is faster in three rows, and equal within the noise with all boxes in view.
 
 **Render hooks in core.** João: "fix it?", for the CPU that `instanced_mesh` needs above core when nothing moves. Core copied the whole material of each mesh with a render callback in each frame. `GpuCache.follow` now copies it only when its stamp or the material changed, and else copies the plain numbers, which move no stamp. Measured in node without the GPU, on main `84378b6` with this branch: an empty callback costs 0.4 µs a frame, before 2.4 µs. `instanced_mesh` `d2c0609` with 10,000 still boxes takes 14.0 µs, before 16.7 µs, and the core mesh about 11.5 µs. Test: cases 85 to 91 of `test/renderer.mjs`, 91 cases equal r188 on main plus this branch. A copy of the code without the plain numbers fails the cases 85, 86 and 90. `test/scene.mjs` fails on this branch with and without the change (an upload of 24 in place of 32 numbers), and passes on main plus this branch.
 
@@ -194,11 +205,11 @@ The slower rows:
 - [x] AC-2 [local]: A geometry without a tree gives the same hits as before, and a tree is released one time. — proof: the raycast tests and the tests of `mesh_bvh` — Evidence: 2027-01-01, exit 0: batched-raycast, cameras, geometry, material-list, helpers, playback (4,994 rays equal r188), skinned, crowd, instances. In the collection, 600 builds and frees do not grow the memory, and a tree handle after `dispose()` traps.
 - [x] AC-3 [local]: An app can import each of the five packages without a line in `package.blood`. A package that the collection does not have gives a compiler error, and an app with the name of a package builds. — proof: `node test/extras.mjs` — Evidence: 2027-01-01, core `c930dd1` and the final heads, exit 0: "all five packages are there by default, nothing builds a tree alone, and a missing collection gives a clear message".
 - [x] AC-4 [local]: The size gate, with the same cube, compiler and flags. — proof: `bench/extras-size/run` — Evidence: 2027-01-01, Blood 0.0.23, clang 23.1.7, `--release`. Final core `30224f2`: cube without the package 2,973,673 bytes and 902,323 after `gzip -9`. With the unused package: the same SHA-256, so 0 bytes more. A cube that calls it: 3,025,664 and 924,947. `mesh_bvh` passes the gate. All core changes of this PRD together (hook, fast plain raycast, `BatchedMesh` repairs) cost each app 9,281 bytes, 4,091 after gzip, against `d9a7a84`: 0.3% and 0.5%.
-- [ ] AC-5 [local]: Each package passes the tests of its own PRD in the collection. — proof: the test of each package — Evidence: 2027-01-01, one tree with the final heads on core `c930dd1`: `mesh-bvh`, `camera-controls`, `text`, `instanced-mesh` and `bvh-csg` each exit 0. `text` (`0b44932`) and `mesh_bvh` (`95fbdce`) changed after that, and `test/text.mjs` and `test/mesh-bvh.mjs` pass on them. Open because PRD-003 has AC-8 and AC-9 open, and PRD-004 has AC-4, AC-6 and AC-7 open. The picture tests of the other four packages did not run again on this tree.
-- [ ] AC-7 [local]: Each package passes the upstream parity gate. — proof: the picture test of each package — Evidence: `mesh_bvh` (AC-4 of PRD-001), `camera_controls` (AC-5 of PRD-002) and `bvh_csg` (AC-3 of PRD-005) pass. Open: `text` passes the numbers against another backend, and the owner decides (AC-9 of PRD-003). `instanced_mesh` has no upstream WebGPU drawing (AC-4 of PRD-004).
+- [x] AC-5 [local]: Each package passes the tests of its own PRD in the collection. — proof: the test of each package — Evidence: 2027-01-02, collection `58212de` on `v1.9.0` (`f8d067fb`): `mesh-bvh`, `camera-controls`, `text`, `instanced-mesh` and `bvh-csg` each exit 0. The picture tests of the other four packages ran on the same package sources before the merge, and not again on this tree. The open boxes of PRD-004 are in AC-7 and AC-9 here.
+- [ ] AC-7 [local]: Each package passes the upstream parity gate. — proof: the picture test of each package — Evidence: 2027-01-02. `mesh_bvh`, `camera_controls`, `text` and `bvh_csg` pass. `text` passes against troika on WebGL2 too, so on the same backend. `instanced_mesh` equals the r188 `WebGPURenderer` in 13 scenes. Open: against the original in `WebGLRenderer`, 5 scenes differ (53.353% to 99.384%). The r188 `WebGPURenderer` differs from `WebGLRenderer` by the same numbers, in transparent colors and shadow edges. Decision of 2027-01-02, coordinator on the delegation of João: accepted, `WebGPURenderer` is the reference of a port of it. The box stays open, because the gate as written is not met.
 - [x] AC-8 [local]: The default set is measured, not assumed: each of the five packages and all five together, unused, against the same cube. Size with the limits of the size gate, cold and warm build time in sequence, memory, GPU commands and the text of each example and test app after the build step. Each package has a row with a real call, and a build without it is refused. — proof: `node bench/extras-size/run.mjs`, `node test/extras-apps.mjs`, `node test/extras.mjs` — Evidence: 2027-01-01. `run.mjs 3` exit 0 on core `b7c37b6`, and `run.mjs 1` exit 0 on the final heads. `test/extras-apps.mjs` exit 0 on the final heads: 61 apps with 97 files get the same text with and without the five. See "Default set: the comparison".
-- [ ] AC-6 [local]: An independent review of the final source has no open finding. — Evidence: partly. The reports are in `reviews/` of the task folder. No High finding is open. A second agent read the last small diffs (`camera_controls` `f7be509`, `text` `17ed1c4` and `0b44932`, `mesh_bvh` `bcc0ae3`, report `reviews/check-last-diffs.md`): no High. Its Medium (an interleaved stride below 3 lost vertices) is repaired in `4c28e60` with a red and green test. The reviewer checked that commit: one Low left, repaired in `95fbdce` with the one word that the reviewer had tried. Accepted Low: a damaged font can ask for up to 65,536 shaping steps for each glyph, and the damaged font test stays under 2 s. Open: the core keeps the shader build of a disposed node material (see below).
-- [ ] AC-9 [local, owner]: Performance holds or improves: core against the base, an unused package, and each package in use. — proof: "Performance" above — Evidence: core and unused packages hold. `BENCH=1 node test/render-speed.mjs` and `test/scene-speed.mjs` each exit 0. In `render-speed`, the CPU time of Blood is 13.8 to 18.4 times below r188 in the four modes, and the stress scene takes 0.775 ms of CPU and 0.815 ms of GPU. Open: the two `text` rows are slower. The CPU time of `instanced_mesh` with moving instances is higher than core, and its frame time is not. The owner decides if that is acceptable.
+- [x] AC-6 [local]: An independent review of the final source has no open finding. — Evidence: 2027-01-02, the final sources of `text` and `instanced_mesh` have no open High or Medium (`review-final-instanced-text.md`). Earlier: The reports are in `reviews/` of the task folder. No High finding is open. A second agent read the last small diffs (`camera_controls` `f7be509`, `text` `17ed1c4` and `0b44932`, `mesh_bvh` `bcc0ae3`, report `reviews/check-last-diffs.md`): no High. Its Medium (an interleaved stride below 3 lost vertices) is repaired in `4c28e60` with a red and green test. The reviewer checked that commit: one Low left, repaired in `95fbdce` with the one word that the reviewer had tried. Accepted Low: a damaged font can ask for up to 65,536 shaping steps for each glyph, and the damaged font test stays under 2 s. Open: the core keeps the shader build of a disposed node material (see below).
+- [ ] AC-9 [local, owner]: Performance holds or improves: core against the base, an unused package, and each package in use. — proof: "Performance" above — Evidence: core and unused packages hold. `BENCH=1 node test/render-speed.mjs` and `test/scene-speed.mjs` each exit 0. In `render-speed`, the CPU time of Blood is 13.8 to 18.4 times below r188 in the four modes, and the stress scene takes 0.775 ms of CPU and 0.815 ms of GPU. Open: two `text` rows are slower than troika, and `instanced_mesh` takes more CPU time than core in each of the five rows with moving boxes, with no slower frame. Decision of 2027-01-02, coordinator on the delegation of João: accepted. The README of the collection names the rows.
 
 ## Findings outside this PRD
 
@@ -208,19 +219,19 @@ The slower rows:
   - The first version of the repair ended the native host with a segfault. It read a count for the two fixed ids of the DFG table, far behind the list. In wasm the address wraps, so the browser tests stayed green. The crash was seen in one scene only: picture 2 of `text`, a lit material with a texture, in 13 of 13 native runs on 2027-01-01. `test/recreate.mjs` passed with that faulty version two times, because its lit mesh had no texture and took another path. It has one now: the faulty version ends with the same segfault on the native host (exit 1), and the repaired one passes in the browser and on the native host (exit 0).
   - A read behind the list does not crash each time, so `test/gpu/constants.mjs` checks the bound too: the count is 0 for ids that were never made, for the canvas and for the DFG table. The faulty version gives 97,964 wrong counts, the repaired one 0. In wasm the two DFG ids read 0 in both versions, so the ids that were never made are the proof.
 
-- **Two native crashes came on 2027-01-01 from addresses that are right only in wasm:** the one above, and `setMatrixAt` of `instanced_mesh`, which kept a native address in 32 bits (`b5c945b`, its native run is open). So a package is ready only when its native run also uses the setters that apps call most. A search by the lead and by the review found no third place in core or in the packages.
+- **Two native crashes came on 2027-01-01 from addresses that are right only in wasm:** the one above, and `setMatrixAt` of `instanced_mesh`, which kept a native address in 32 bits (`b5c945b`, its native run passes on `v1.9.0`, and it crashes without the repair). So a package is ready only when its native run also uses the setters that apps call most. A search by the lead and by the review found no third place in core or in the packages.
 
 - The raycast of a mesh without a tree was 2.7 times slower than r188 (80,000 triangles: 24.9 ms against 9.2 ms), on `d9a7a84` too. Each number went through its attribute. The loop now reads plain positions and indices from memory: 8.5 ms against 48.9 ms of the base in the same run, and the same hits. Repaired here, because it is the fallback of a stale tree.
 - `Vector3.fromBufferAttribute` takes each `BufferAttributeLike`, but `three.BufferAttribute` does not implement that trait, so `v.fromBufferAttribute(geometry.getAttribute("position"), i)` does not compile. Not repaired here.
 
 - `KIND=18 WEB=1 node test/meshlets.mjs` fails on the base commit `d9a7a84` too: "shadow indices 60096,954, expected 60096,960". The other 18 cases pass on this branch. Not repaired here.
 
-- Reported by the `instanced_mesh` helper, not checked by this lane: 6,000 cycles of `BoxGeometry.new` and `MeshBasicMaterial.new` with `dispose()` keep about 1.1 KB a cycle. `material.duplicate()` and a node opacity add 1.5 KB and 2.5 KB. Also, `onBeforeRender` does not pass its object, and `onBeforeShadow` does not give the main camera.
+- **Follow-up in core: a disposed geometry and material keep about 1 KB without a renderer.** Reported by the `instanced_mesh` helper, not checked by this lane: 6,000 cycles of `BoxGeometry.new` and `MeshBasicMaterial.new` with `dispose()` keep about 1.1 KB a cycle. `material.duplicate()` and a node opacity add 1.5 KB and 2.5 KB. Also, `onBeforeRender` does not pass its object, and `onBeforeShadow` does not give the main camera.
 
 - Reported by the `text` helper, not checked by this lane: a material list on an `InstancedBufferGeometry` draws one instance for each group, because `chooseListed` in `src/render/draw.blood` does not use the instance count.
 - A package could not learn that the app disposed a `BufferGeometry`, and a use of a disposed handle traps. This made a defect of `bvh_csg`. `three.packages.isDisposed` is the addition for it (not in r188, listed in `api/r188/checked/014d.txt`, test in `test/geometry.mjs`).
 
-- **Open core defect: a disposed node material keeps its shader build.** An app that renders keeps 190 to 325 KB for each new node material (a duplicate with a new `opacityNode`) after `material.dispose()`. A core `InstancedMesh` shows it, so no package causes it. Measured by the review of the `instanced_mesh` repairs. A duplicate without a node keeps about 1.6 KB, and a live mesh with no change keeps nothing. r188 frees the programs and the node build on dispose. The base `d9a7a84` has the same code in `src/render`, `src/nodes`, `src/tsl` and `src/materials`, so it has the same fault. By reading, these stay for each new node material:
+- **Follow-up in core: a disposed material with a node keeps its shader build, about 250 KB with an opacity node.** An app that renders keeps 190 to 325 KB for each new node material (a duplicate with a new `opacityNode`) after `material.dispose()`. A core `InstancedMesh` shows it, so no package causes it. Measured by the review of the `instanced_mesh` repairs. A duplicate without a node keeps about 1.6 KB, and a live mesh with no change keeps nothing. r188 frees the programs and the node build on dispose. The base `d9a7a84` has the same code in `src/render`, `src/nodes`, `src/tsl` and `src/materials`, so it has the same fault. By reading, these stay for each new node material:
   - The rows of the node arena that the shader build adds (`src/nodes/core/graph.blood`, "nodes live as long as the app"). No row is ever freed.
   - One entry in `GpuCache.looks` (`src/render/look.blood`), because a look holds the node ids.
   - One `Pipe` with its shader module, pipeline and bind group layouts (`GpuCache.pipe` in `src/render/shaders.blood`). Only `renderer.dispose()` destroys them. `closeMaterial` drops the bind groups of the material, not its pipeline.
@@ -267,13 +278,13 @@ The slower rows:
 
 #### Phase 3: The other packages
 
-**Status:** IN PROGRESS
+**Status:** DONE
 
-- [ ] `camera_controls`, `text`, `instanced_mesh`, `bvh_csg` pass their PRDs. — covers AC-5. Their tests pass. Open criteria stay in PRD-003 and PRD-004.
+- [x] `camera_controls`, `text`, `instanced_mesh`, `bvh_csg` pass their PRDs. — covers AC-5. PRD-004 stays in review with its accepted open boxes.
 
 #### Phase 4: Handoff and review
 
-**Status:** IN PROGRESS
+**Status:** DONE
 
 - [x] The patch for the engine is ready. It is not applied.
-- [ ] The review is closed. — covers AC-6.
+- [x] The review is closed. — covers AC-6.
