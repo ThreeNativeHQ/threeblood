@@ -25,6 +25,8 @@ const FILES = JSON.parse(readFileSync('test/official/files.json', 'utf8')), CACH
 // The frames before the comparison. A page whose camera still moves then has a larger number in limits.json.
 const holdOf = name => name in FILES ? LIMITS[name]?.hold ?? HOLD : 0
 const only = process.env.ONLY?.split(','), WEBGL = !!process.env.WEBGL, WEB = process.env.WEB || WEBGL
+// WEBGL=r188 puts the WebGL2 picture of r188 in the place of the one of Blood. It shows what the change of the API alone does.
+const OWN = process.env.WEBGL === 'r188'
 // WebGL2 has no compute shaders. webglReason in limits.json names another page that cannot run.
 const COMPUTE = /\.compute(Async)?\(|[sS]torageTexture|ClusteredLighting/
 const skipped = WEBGL ? readdirSync('examples/official').filter(name => LIMITS[name]?.webglReason || COMPUTE.test(readFileSync(`test/official/${name}.html`, 'utf8'))) : []
@@ -64,16 +66,18 @@ function control([start, step, seed, wanted, files, late]) {
     return take.call(this)
   }
   // A page with files draws its first HOLD frames with the clock stopped, and only while no file is on its way.
-  // With WebGL2, a picture is ready after the draw to the canvas, or after putImageData for another canvas.
+  // With WebGL2, a picture is ready after the draw to the canvas, or after putImageData for another canvas. Some r188
+  // pages have a second canvas with WebGL2 next to the WebGPU one. It does not count.
+  const webgl = location.search === '?webgl=1'
   let queries = false
   const gl = WebGL2RenderingContext.prototype, { bindFramebuffer, drawArrays, beginQuery, shaderSource } = gl
   let onCanvas = true
   gl.bindFramebuffer = function (target, handle) { onCanvas = !handle; bindFramebuffer.call(this, target, handle) }
-  gl.drawArrays = function (...args) { drawArrays.apply(this, args); if (onCanvas) { taken = this.canvas; snap() } }
+  gl.drawArrays = function (...args) { drawArrays.apply(this, args); if (onCanvas && webgl) { taken = this.canvas; snap() } }
   gl.shaderSource = function (shader, code) { (window.shaders ??= []).push(code); shaderSource.call(this, shader, code) }
   gl.beginQuery = function (...args) { queries = true; beginQuery.apply(this, args) }
   const other = OffscreenCanvasRenderingContext2D.prototype, { putImageData } = other
-  other.putImageData = function (...args) { putImageData.apply(this, args); taken = this.canvas; snap() }
+  other.putImageData = function (...args) { putImageData.apply(this, args); if (webgl) { taken = this.canvas; snap() } }
   let busy = 0
   const hold = files, arrived = () => { busy--; if (files && late) files = hold }
   const waits = make => function (...args) { busy++; const answer = make.apply(this, args); answer.then(arrived, arrived); return answer }
@@ -191,6 +195,7 @@ for (const path of new Set(names.flatMap(name => FILES[name] ?? []))) {
   writeFileSync(join(CACHE, path), Buffer.from(await answer.arrayBuffer()))
 }
 async function build(name) {
+  if (OWN) return true
   const cwd = join(root, name)
   if (process.env.DIST && existsSync(join(cwd, 'dist/app.wasm'))) {
     for (const file of readdirSync('host/web/gpu')) cpSync(join('host/web/gpu', file), join(cwd, 'dist', file))
@@ -212,11 +217,13 @@ async function build(name) {
 }
 async function pictures(chrome, url, hold, late) {
   const page = await chrome.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), errors = []
-  page.on('console', message => { if ((message.type() === 'error' || url.endsWith('?webgl=1') && message.type() === 'warning') && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
+  page.on('console', message => { if ((message.type() === 'error' || !OWN && url.endsWith('?webgl=1') && message.type() === 'warning') && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
+  if (OWN && url.endsWith('?webgl=1')) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined }))
   await page.addInitScript(control, [START, STEP, SEED, FRAMES, hold, late])
   try {
     await page.goto(url)
     const shots = await page.evaluate(count => window.play(count), FRAMES.at(-1))
+    if (url.endsWith('?webgl=1') && !await page.evaluate(() => window.shaders?.every(code => code.startsWith('#version 300 es')))) errors.push('The page did not draw with WebGL2 only')
     // SHOTS also gets the shaders of both pages.
     if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(join(process.env.SHOTS, `${url.match(/webgpu_(\w+)/)?.[1] ?? url.split('/')[4]}-${url.includes('/blood/') ? 'blood' : 'r188'}.wgsl`), (await page.evaluate(() => window.shaders)).join('\n// ----------\n')) }
     return { shots: new Map(shots), errors }
@@ -266,7 +273,7 @@ try {
   for (const name of names.filter(name => built.has(name))) {
     const { share: limit = SHARE } = { ...LIMITS[name], ...WEBGL && LIMITS[name]?.webgl }
     const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, holdOf(name), LATE.has(name))
-    const ours = await pictures(chrome, `${origin}/blood/${name}/dist/index.html${WEBGL ? '?webgl=1' : ''}`, holdOf(name), LATE.has(name))
+    const ours = await pictures(chrome, OWN ? `${origin}/examples/webgpu_${name}.html?webgl=1` : `${origin}/blood/${name}/dist/index.html${WEBGL ? '?webgl=1' : ''}`, holdOf(name), LATE.has(name))
     // Some r188 pages call render() when their model is there. On a slow machine that is before the page has its GPU device.
     for (const error of theirs.errors) if (!/before the backend is initialized/.test(error)) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
     for (const error of ours.errors) failures.push(`${name}: Blood: ${error.slice(0, 1500)}`)
