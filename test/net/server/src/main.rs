@@ -5,6 +5,7 @@
 //!   /end    sends "end" on each stream and ends it
 //!   /empty  sends 50,000 empty messages each second. Without a pause the network process of Chromium reads them without an
 //!           end: it answers no other request and grows by 250 MiB each second, in a page with one plain WebSocket too
+//!   /push   opens 100 streams of each kind and fills them. Datagrams come back
 //! net-test-server <control port>: the app of test/net connects to ws://127.0.0.1:<control port>/control. Each message from
 //! it goes to the standard output in hex, and each line of the standard input goes to it. 0 takes no app.
 //! The first line is: ready <port> <SHA-256 of the certificate>
@@ -178,6 +179,23 @@ async fn webtransport(session: IncomingSession) {
             }
         }
     });
+    if path == "/push" {
+        for number in 0..200 {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                let mut send = if number % 2 == 0 {
+                    let Ok(opening) = connection.open_uni().await else { return };
+                    let Ok(send) = opening.await else { return };
+                    send
+                } else {
+                    let Ok(opening) = connection.open_bi().await else { return };
+                    let Ok((send, _receive)) = opening.await else { return };
+                    send
+                };
+                while send.write_all(&[7; 65536]).await.is_ok() {}
+            });
+        }
+    }
     let kind = path.clone();
     let streams = connection.clone();
     tokio::spawn(async move {

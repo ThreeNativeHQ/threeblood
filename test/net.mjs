@@ -1,5 +1,5 @@
 // PRD-042: an app talks to a server over WebTransport and WebSocket, in both hosts. The app is test/net/main.blood and the
-// server is test/net/server. NATIVE=0 or WEB=0 skips a host, WEB=1 or WEB=2 runs one thread count, and
+// server is test/net/server. NATIVE=0 or WEB=0 skips a host, WEB=1 or WEB=2 runs one thread count, ONLY=ends,push runs parts, and
 // PROGRAM is the folder of a ready native program of test/net. BENCH=1 measures the stress scene against BASE, a checkout of main.
 // PROGRAMS keeps the four programs of it in a folder, so a first run with BUILD=1 can build them without the graphics card.
 // It starts itself under xvfb-run when no hidden screen is there, so no window comes to the real one.
@@ -261,6 +261,14 @@ async function ends(host, server) {
   for (const one of lives) console.log(`${host.name}: a stopped server: ${JSON.stringify(await one.ended(45000))} after ${((Date.now() - start) / 1000).toFixed(1)} s`)
   closed.push(...lives)
 
+  // Many short connections, closed before, in and after the handshake.
+  for (let i = 0; i < 100; i++) {
+    const one = server.open(WEBTRANSPORT, server.url('/echo'), server.hash)
+    if (i % 2) await one.opened()
+    else await sleep(i % 25)
+    one.close()
+  }
+
   // netClose: the server hears of it, and no record follows.
   const last = [[WEBSOCKET, `ws://127.0.0.1:${server.port}/echo`], [WEBTRANSPORT, server.url('/echo'), server.hash]].map(args => server.open(...args))
   for (const one of last) await one.opened()
@@ -340,6 +348,20 @@ async function limits(host, server) {
   return { gap, numbers, kept, size, empty: empty.messages.length, grown, fast }
 }
 
+// The app opens no stream, and the server fills 200 of its own. Nobody reads them.
+async function push(host, server) {
+  const one = server.open(WEBTRANSPORT, server.url('/push'), server.hash)
+  await one.opened()
+  const before = memory(host)
+  await sleep(5000)
+  const grown = memory(host) - before
+  one.send(0, Buffer.from('ping'))
+  await until('a datagram beside the streams', () => one.messages.length)
+  one.close()
+  assert(grown < 16 * MB, `the streams of the server take ${(grown / MB).toFixed(1)} MiB`)
+  console.log(`${host.name}: 200 streams of the server take ${(grown / MB).toFixed(1)} MiB`)
+}
+
 // ---------- AC-6 ----------
 
 const median = list => list.toSorted((a, b) => a - b)[list.length >> 1]
@@ -397,10 +419,13 @@ async function run(make) {
   try {
     await until(() => `${host.name}: the control connection ${host.log ?? ''}`, () => server.apps === 1, 30000)
     await exchange(server)
-    await webTransport(host, server)
-    await webSocket(host, server)
-    await loss(host, server)
-    await ends(host, server)
+    const part = name => !process.env.ONLY || process.env.ONLY.split(',').includes(name)
+    if (part('webTransport')) await webTransport(host, server)
+    if (part('webSocket')) await webSocket(host, server)
+    if (part('loss')) await loss(host, server)
+    if (part('ends')) await ends(host, server)
+    if (host.child && part('push')) await push(host, server)
+    if (!part('limits')) return
     const { gap, kept, size, empty, grown } = await limits(host, server)
     console.log(`${host.name}: after ${gap} ms without a frame: ${kept} datagrams in a row, ${size} bytes and ${empty} empty messages${grown ? `, ${(grown / MB).toFixed(1)} MiB more memory` : ''}`)
     if (host.child) assert.equal(host.child.exitCode, null, host.log)
