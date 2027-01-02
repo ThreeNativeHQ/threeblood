@@ -1852,10 +1852,16 @@ priv fn loadTextureIndex(parser: GLTFParser, textureIndex: u64) -> Texture fails
     }
     // EXT_texture_webp and EXT_texture_avif: an alternate source image.
     if jSub(ext, EXT_TEXTURE_WEBP) is .Some(webp) {
-        if textureExtensionSource(.Some(webp)) is .Some(source) { return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())? }
+        if textureExtensionSource(.Some(webp)) is .Some(source) {
+            if source >= doc.images.len() { fail .Bounds }
+            return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())?
+        }
     }
     if jSub(ext, EXT_TEXTURE_AVIF) is .Some(avif) {
-        if textureExtensionSource(.Some(avif)) is .Some(source) { return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())? }
+        if textureExtensionSource(.Some(avif)) is .Some(source) {
+            if source >= doc.images.len() { fail .Bounds }
+            return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())?
+        }
     }
     let sourceIndex = textureDef.source ?? fail .InvalidGLB
     if sourceIndex >= doc.images.len() { fail .Bounds }
@@ -2961,23 +2967,22 @@ priv fn accessorValues(parser: GLTFParser, accessorIndex: u64) -> Vec<f64> fails
     out
 }
 
-priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f64>, components: u64) -> KeyframeTrack {
+priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f64>) -> KeyframeTrack {
     let n = times.len()
-    let values: Vec<f64> = Vec.with_capacity(n * components)
-    let inTangents: Vec<f64> = Vec.with_capacity(n * components * 2u64)
-    let outTangents: Vec<f64> = Vec.with_capacity(n * components * 2u64)
+    // As r188 does with getValueSize() / 3: one value for each morph target, three numbers
+    // for each key. Integer division keeps each read inside raw.
+    let size = raw.len() / (n * 3u64)
+    let values: Vec<f64> = Vec.with_capacity(n * size)
+    let inTangents: Vec<f64> = Vec.with_capacity(n * size * 2u64)
+    let outTangents: Vec<f64> = Vec.with_capacity(n * size * 2u64)
     for k: u64 in 0..n {
-        let base = k * 3u64 * components
+        let base = k * 3u64 * size
         let dtPrev = if k == 0u64 { 0.0 } else { times[k] - times[k - 1u64] }
         let dtNext = if k + 1u64 >= n { 0.0 } else { times[k + 1u64] - times[k] }
-        let inside = inTangents
-        let outside = outTangents
-        let _ = inside
-        let _ = outside
-        for c: u64 in 0..components {
+        for c: u64 in 0..size {
             let inT = raw[base + c]
-            let val = raw[base + components + c]
-            let outT = raw[base + 2u64 * components + c]
+            let val = raw[base + size + c]
+            let outT = raw[base + 2u64 * size + c]
             values.push(val)
             inTangents.push(times[k] - dtPrev / 3.0)
             inTangents.push(val - inT * dtPrev / 3.0)
@@ -2989,6 +2994,7 @@ priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f
         else if kind == 1u32 { NumberKeyframeTrack.new(name, times, values, InterpolateBezier) }
         else { VectorKeyframeTrack.new(name, times, values, InterpolateBezier) }
     track.setSettings(.Some(KeyframeTrackSettings.new(inTangents, outTangents)))
+    if kind == 2u32 { setTrackUnit(track, true) }
     track
 }
 
@@ -3022,7 +3028,7 @@ priv fn createAnimationTracks(parser: GLTFParser, node: Object3D, move rawTimes:
         name.push(".")
         name.push(property)
         let track = if cubic {
-            createCubicSplineTrack(kind, name, times.clone(), rawOutputValues.clone(), components)
+            createCubicSplineTrack(kind, name, times.clone(), rawOutputValues.clone())
         } else if kind == 2u32 { QuaternionKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
         else if kind == 1u32 { NumberKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
         else { VectorKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
@@ -3049,6 +3055,9 @@ priv fn loadAnimationIndex(parser: GLTFParser, animationIndex: u64) -> Animation
         let components = shapeCount(doc.accessors[sampler.output].shape)?
         let rawTimes = accessorValues(parser, sampler.input)?
         let rawOutput = accessorValues(parser, sampler.output)?
+        if rawTimes.len() == 0u64 { fail .InvalidGLB }
+        let interpolationName = sampler.interpolation ?? "LINEAR"
+        if interpolationName == "CUBICSPLINE" && rawOutput.len() < rawTimes.len() * 3u64 { fail .InvalidGLB }
         node.updateMatrix()
         let made = createAnimationTracks(parser, node, move rawTimes, move rawOutput, components, sampler, channel.target)
         if made.len() == 1 { trackOf[i] = tracks.len() }

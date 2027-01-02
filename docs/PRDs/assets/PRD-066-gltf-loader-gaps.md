@@ -112,9 +112,9 @@ In r188, `loadTextureImage` returns `null` after a failed picture, and `assignTe
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: A cubic clip with two morph targets and a rotation gives the weights and matrices of r188 within 1e-5, at four times. — proof: `node test/gltf.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: The bounding box and sphere of a mesh with morph targets are equal to r188. — proof: `node test/gltf.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: A WebP or AVIF source that does not exist gives an error and no trap. — proof: `node test/gltf.mjs` — Evidence: pending.
+- [x] AC-1 [local]: A cubic clip with two morph targets and a rotation gives the weights and matrices of r188 within 1e-5, at four times. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, "ok morph fixture: bounds and 4 cubic poses" (0, 0.5, 1.3, 2 s compared with r188).
+- [x] AC-2 [local]: The bounding box and sphere of a mesh with morph targets are equal to r188. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, the morph fixture dump matches r188 boundingBox and boundingSphere.
+- [x] AC-3 [local]: A WebP or AVIF source that does not exist gives an error and no trap. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, "ok EXT_texture_webp: a missing picture is an error" and "ok EXT_texture_avif: a missing picture is an error".
 - [ ] AC-4 [local]: These files load as in r188: a 65 MiB buffer, a `KHR_animation_pointer` channel, an animated node outside the scenes, and a damaged KTX2 picture. — proof: `node test/gltf.mjs` — Evidence: pending.
 - [ ] AC-5 [local]: A model in `assets/models/` shows its pictures `My%20Tex.png` and `../tex.png`, in the browser and in the native Linux host. `../../x.png` and `%2e%2e/%2e%2e/x.png` are refused in both. — proof: `node test/gltf.mjs` — Evidence: pending.
 - [ ] AC-6 [local]: Loading and skinning keep their results, and the stress scene is not slower than `main` in three alternating pairs. — proof: `node test/assets.mjs && node test/animation.mjs && node test/textures.mjs`, and the stress gate — Evidence: pending.
@@ -138,12 +138,12 @@ In r188, `loadTextureImage` returns `null` after a failed picture, and `assignTe
 
 #### Phase 1: No wrong pose, no crash
 
-**Status:** IN PROGRESS
-**Done in the branch:** the red tests of cases 1 to 4, and the repair of case 3. `node test/gltf.mjs` on 2027-01-02: the bounds of the 12 models match r188, then the test stops at `morph fixture at 0s` with weights `0 0` against `0.1 0.9` (case 1). The checks of cases 2 and 4 come after that line and did not run yet.
+**Status:** DONE
+**Done in the branch:** cases 1, 2 and 4 repaired. `node test/gltf.mjs` on 2027-01-02: exit 0; the bounds of the 12 models match r188, the morph fixture matches bounds and its 4 cubic poses, and a missing WebP or AVIF picture is an error in both engines.
 **Files:** src/loaders/gltf.blood, src/animation/sample.blood, src/math/interpolant.blood, src/animation/clip.blood, test/gltf.mjs, test/gltf/main.blood
 **Implementation:** Cases 1, 2 and 4.
 
-- [ ] Morph animation, rotation, bounds and broken references match r188. — proof: `node test/gltf.mjs` — covers AC-1, AC-2, AC-3.
+- [x] Morph animation, rotation, bounds and broken references match r188. — proof: `node test/gltf.mjs` — covers AC-1, AC-2, AC-3. Evidence 2027-01-02: exit 0, "ok morph fixture: bounds and 4 cubic poses" and "ok EXT_texture_webp/EXT_texture_avif: a missing picture is an error".
 
 #### Phase 2: Valid models load
 
