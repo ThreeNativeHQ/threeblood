@@ -356,9 +356,10 @@ function device(gl, canvas, translate) {
       copies.set(key, copy)
     }
     if (copy.version !== texture.version) {
-      const before = framebuffer
+      const before = framebuffer, cut = on.get(gl.SCISSOR_TEST)
       for (let level = 0; level < levels; level++) for (let layer = 0; layer < layers; layer++) blit([texture, view.level + level, view.layer + layer], [copy, level, layer])
       bindFramebuffer(before)
+      set(gl.SCISSOR_TEST, cut) // The pass goes on after the copy.
       copy.version = texture.version
     }
     return copy

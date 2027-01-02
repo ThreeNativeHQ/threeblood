@@ -66,10 +66,11 @@ function control([start, step, seed, wanted, files, late]) {
   // A page with files draws its first HOLD frames with the clock stopped, and only while no file is on its way.
   // With WebGL2, a picture is ready after the draw to the canvas, or after putImageData for another canvas.
   let queries = false
-  const gl = WebGL2RenderingContext.prototype, { bindFramebuffer, drawArrays, beginQuery } = gl
+  const gl = WebGL2RenderingContext.prototype, { bindFramebuffer, drawArrays, beginQuery, shaderSource } = gl
   let onCanvas = true
   gl.bindFramebuffer = function (target, handle) { onCanvas = !handle; bindFramebuffer.call(this, target, handle) }
   gl.drawArrays = function (...args) { drawArrays.apply(this, args); if (onCanvas) { taken = this.canvas; snap() } }
+  gl.shaderSource = function (shader, code) { (window.shaders ??= []).push(code); shaderSource.call(this, shader, code) }
   gl.beginQuery = function (...args) { queries = true; beginQuery.apply(this, args) }
   const other = OffscreenCanvasRenderingContext2D.prototype, { putImageData } = other
   other.putImageData = function (...args) { putImageData.apply(this, args); taken = this.canvas; snap() }
