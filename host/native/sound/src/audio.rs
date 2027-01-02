@@ -4,7 +4,7 @@
 //! next frame input of src/gpu/stream.blood.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use web_audio_api::AudioBuffer;
@@ -12,10 +12,11 @@ use web_audio_api::context::{AudioContext, AudioContextOptions, BaseAudioContext
 use web_audio_api::node::{
     AnalyserNode, AudioBufferSourceNode, AudioNode, AudioScheduledSourceNode, BiquadFilterNode,
     BiquadFilterType, ChannelCountMode, ChannelMergerNode, ChannelSplitterNode, DistanceModelType, GainNode,
-    PannerNode, PanningModelType,
+    MediaStreamAudioSourceNode, PannerNode, PanningModelType,
 };
 
 use crate::effect::{self, Effect};
+use crate::stream;
 
 const CONTEXT: u32 = 40;
 const LISTENER: u32 = 41;
@@ -51,6 +52,8 @@ const OUTPUT_DATA: u32 = 84;
 const ANALYSER_BYTES: u32 = 5;
 const ENDED_EVENT: u32 = 6;
 const OUTPUT_SAMPLES: u32 = 7;
+/// id, 1 and the length in seconds, or 0 and 0 for a file that cannot play.
+const STREAM_STATUS: u32 = 11;
 
 pub type Push = Arc<dyn Fn(u32, &[u32]) + Send + Sync>;
 
@@ -61,6 +64,21 @@ enum Node {
     Analyser(AnalyserNode),
     Source(AudioBufferSourceNode),
     Effect(Box<Effect>),
+    Stream(Box<StreamNode>),
+}
+
+/// The source of a voice that plays a stream.
+struct StreamNode {
+    node: MediaStreamAudioSourceNode,
+    control: Arc<stream::Control>,
+}
+
+struct StreamRec {
+    path: String,
+    /// The length in seconds as the bits of an f64, once the file is open.
+    length: Arc<AtomicU64>,
+    /// Cleared by destroy, so that a late answer about the file says nothing.
+    alive: Arc<AtomicBool>,
 }
 
 impl Node {
@@ -72,6 +90,7 @@ impl Node {
             Node::Analyser(node) => node,
             Node::Source(node) => node,
             Node::Effect(effect) => &effect.input,
+            Node::Stream(stream) => &stream.node,
         }
     }
 
@@ -182,6 +201,8 @@ pub struct Audio {
     contexts: HashMap<u32, AudioContext>,
     nodes: HashMap<u32, Node>,
     buffers: HashMap<u32, BufferRec>,
+    /// The streams share their ids with the buffers.
+    streams: HashMap<u32, StreamRec>,
     listeners: HashMap<u32, ListenerRec>,
     audios: HashMap<u32, AudioRec>,
     analysers: HashMap<u32, AnalyserRec>,
@@ -232,6 +253,7 @@ impl Audio {
             contexts: HashMap::new(),
             nodes: HashMap::new(),
             buffers: HashMap::new(),
+            streams: HashMap::new(),
             listeners: HashMap::new(),
             audios: HashMap::new(),
             analysers: HashMap::new(),
@@ -427,9 +449,17 @@ impl Audio {
             self.chain(rec, false);
         }
         if owned && source_id != 0 {
-            if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
-                source.clear_onended();
-                source.stop();
+            match self.nodes.get_mut(&source_id) {
+                Some(Node::Source(source)) => {
+                    source.clear_onended();
+                    source.stop();
+                }
+                // A source with no connection and no handle leaves the graph, and its file closes.
+                Some(Node::Stream(stream)) => {
+                    stream.control.report.store(false, Ordering::Relaxed);
+                    stream.node.disconnect();
+                }
+                _ => {}
             }
             self.nodes.remove(&source_id);
         }
@@ -628,6 +658,40 @@ impl Audio {
             if self.audios.get(&id).is_some_and(|rec| rec.source_id == source_id) {
                 self.retire_source(id);
             }
+        }
+    }
+
+    /// Command 88. `path` is the file, or "" for a path that the host refuses. A thread reads the file, and record 11
+    /// answers once.
+    pub fn stream(&mut self, id: u32, context_id: u32, path: &str) {
+        if !self.contexts.contains_key(&context_id) {
+            return;
+        }
+        let (alive, seconds) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        self.streams.insert(id, StreamRec { path: path.to_string(), length: seconds.clone(), alive: alive.clone() });
+        let (push, path) = (self.push.clone(), path.to_string());
+        std::thread::spawn(move || {
+            let (ok, length) = match stream::length(&path) {
+                Ok(length) => (1, length),
+                Err(error) => {
+                    eprintln!("threeblood-host: no stream of '{path}': {error}");
+                    (0, 0.0)
+                }
+            };
+            seconds.store(length.to_bits(), Ordering::Relaxed);
+            if alive.load(Ordering::Relaxed) {
+                push(STREAM_STATUS, &[id, ok, (length as f32).to_bits()]);
+            }
+        });
+    }
+
+    fn destroy_stream(&mut self, id: u32) {
+        let Some(rec) = self.streams.remove(&id) else { return };
+        rec.alive.store(false, Ordering::Relaxed);
+        let voices: Vec<u32> =
+            self.audios.iter().filter(|(_, audio)| audio.source_buffer_id == id).map(|(id, _)| *id).collect();
+        for voice in voices {
+            self.retire_source(voice);
         }
     }
 
@@ -866,37 +930,59 @@ impl Audio {
                 let context_id = rec.context_id;
                 let progress = rec.progress;
                 let Some(context) = self.contexts.get(&context_id) else { return Ok(()) };
-                let mut source = context.create_buffer_source();
                 let now = context.current_time();
-                let buffer = self.buffer(buffer_id);
-                if let Some(buffer) = &buffer {
-                    source.set_buffer(buffer.clone());
-                }
-                source.set_loop(looping);
-                source.set_loop_start(f64::from(loop_start));
-                source.set_loop_end(f64::from(loop_end));
-                let start_at = now + f64::from(delay);
                 let start_offset = (progress + f64::from(offset)).max(0.0);
                 let seq = self.event_seq.fetch_add(1, Ordering::Relaxed) + 1;
                 let push = self.push.clone();
                 let finished = self.finished.clone();
-                source.set_onended(move |_| {
-                    finished.lock().unwrap().push((id, source_id));
-                    push(ENDED_EVENT, &[seq, id]);
-                });
-                if has_duration != 0 {
-                    source.start_at_with_offset_and_duration(
-                        start_at,
-                        start_offset,
-                        f64::from(duration),
-                    );
+                let mut buffer_duration = 0.0;
+                let node = if let Some(rec) = self.streams.get(&buffer_id) {
+                    let control = stream::Control::new(looping, rate, detune);
+                    buffer_duration = f64::from_bits(rec.length.load(Ordering::Relaxed));
+                    let part = stream::Part {
+                        delay: f64::from(delay),
+                        offset: start_offset,
+                        duration: (has_duration != 0).then_some(f64::from(duration)),
+                        loop_start: f64::from(loop_start),
+                        loop_end: f64::from(loop_end),
+                    };
+                    let node = stream::node(context, &rec.path, part, control.clone(), move |report| {
+                        finished.lock().unwrap().push((id, source_id));
+                        if report {
+                            push(ENDED_EVENT, &[seq, id]);
+                        }
+                    });
+                    Node::Stream(Box::new(StreamNode { node, control }))
                 } else {
-                    source.start_at_with_offset(start_at, start_offset);
-                }
-                source.detune().set_target_at_time(detune, now, 0.01);
-                source.playback_rate().set_target_at_time(rate, now, 0.01);
-                let buffer_duration = buffer.map(|buffer| buffer.duration()).unwrap_or(0.0);
-                self.nodes.insert(source_id, Node::Source(source));
+                    let mut source = context.create_buffer_source();
+                    let buffer = self.buffer(buffer_id);
+                    if let Some(buffer) = &buffer {
+                        source.set_buffer(buffer.clone());
+                        buffer_duration = buffer.duration();
+                    }
+                    source.set_loop(looping);
+                    source.set_loop_start(f64::from(loop_start));
+                    source.set_loop_end(f64::from(loop_end));
+                    let start_at = now + f64::from(delay);
+                    source.set_onended(move |_| {
+                        finished.lock().unwrap().push((id, source_id));
+                        push(ENDED_EVENT, &[seq, id]);
+                    });
+                    if has_duration != 0 {
+                        source.start_at_with_offset_and_duration(
+                            start_at,
+                            start_offset,
+                            f64::from(duration),
+                        );
+                    } else {
+                        source.start_at_with_offset(start_at, start_offset);
+                    }
+                    source.detune().set_target_at_time(detune, now, 0.01);
+                    source.playback_rate().set_target_at_time(rate, now, 0.01);
+                    Node::Source(source)
+                };
+                let start_at = now + f64::from(delay);
+                self.nodes.insert(source_id, node);
                 if let Some(rec) = self.audios.get_mut(&id) {
                     rec.source_id = source_id;
                     rec.owned_source = true;
@@ -944,6 +1030,10 @@ impl Audio {
                 let (source_id, context_id) = (rec.source_id, rec.context_id);
                 if delay <= 0.0 {
                     self.retire_source(id);
+                } else if let (Some(Node::Stream(stream)), Some(context)) =
+                    (self.nodes.get(&source_id), self.contexts.get(&context_id))
+                {
+                    stream.control.stop_after((f64::from(delay) * f64::from(context.sample_rate())) as u64);
                 } else if let (Some(Node::Source(source)), Some(context)) =
                     (self.nodes.get_mut(&source_id), self.contexts.get(&context_id))
                 {
@@ -1014,16 +1104,22 @@ impl Audio {
                 let Some(rec) = self.audios.get_mut(&id) else { return Ok(()) };
                 rec.looping = looping;
                 let source_id = rec.source_id;
-                if let Some(Node::Source(source)) = self.nodes.get_mut(&source_id) {
-                    source.set_loop(looping);
+                match self.nodes.get_mut(&source_id) {
+                    Some(Node::Source(source)) => source.set_loop(looping),
+                    Some(Node::Stream(stream)) => stream.control.looping.store(looping, Ordering::Relaxed),
+                    _ => {}
                 }
             }
             SET_DETUNE => {
                 let (id, value) = (args.u()?, args.f()?);
                 let Some(rec) = self.audios.get(&id) else { return Ok(()) };
                 let Some(context) = self.contexts.get(&rec.context_id) else { return Ok(()) };
-                if let Some(Node::Source(source)) = self.nodes.get(&rec.source_id) {
-                    source.detune().set_target_at_time(value, context.current_time(), 0.01);
+                match self.nodes.get(&rec.source_id) {
+                    Some(Node::Source(source)) => {
+                        source.detune().set_target_at_time(value, context.current_time(), 0.01);
+                    }
+                    Some(Node::Stream(stream)) => stream.control.set_detune(value),
+                    _ => {}
                 }
             }
             SET_RATE => {
@@ -1040,6 +1136,8 @@ impl Audio {
                         context.current_time(),
                         0.01,
                     );
+                } else if let Some(Node::Stream(stream)) = self.nodes.get(&source_id) {
+                    stream.control.set_rate(value);
                 }
             }
             SET_VOLUME => {
@@ -1112,6 +1210,7 @@ impl Audio {
                     1 => self.destroy_listener(id),
                     2 => self.destroy_audio(id),
                     3 => self.destroy_analyser(id),
+                    4 if self.streams.contains_key(&id) => self.destroy_stream(id),
                     4 => self.destroy_buffer(id),
                     5 => {
                         if let Some(rec) = self.filters.get_mut(&id) {
