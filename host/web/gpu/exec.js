@@ -16,7 +16,8 @@ export function executor(device, canvas, memory, push, show,
     new Uint8Array(memory.buffer).set(data, address)
     push(READ, [id])
   }, onRequest) {
-  const format = navigator.gpu.getPreferredCanvasFormat()
+  // The device of exec-webgl2.js has its own canvas.
+  const format = (device.backend ? device : navigator.gpu).getPreferredCanvasFormat()
   // 0 is no object. 1 to 3 are the texture of the current canvas, its view and its sRGB view.
   const objects = [undefined, undefined, undefined, undefined]
   // The canvases of the frames: 1 is the page canvas, and the host makes an offscreen canvas for each other id.
@@ -31,7 +32,7 @@ export function executor(device, canvas, memory, push, show,
   }
   function contextOf(s) {
     if (s.context) return s.context
-    s.context = s.element.getContext('webgpu')
+    s.context = device.backend ? device.canvasContext(s.element) : s.element.getContext('webgpu')
     s.context.configure({
       device, format, viewFormats: [format + '-srgb'], alphaMode: 'premultiplied',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
@@ -76,7 +77,7 @@ export function executor(device, canvas, memory, push, show,
     record[1] = data.length
     new Uint8Array(record.buffer, 8).set(data)
     push(kind, record)
-    show(`WebGPU ${KIND[kind]}, object ${id}: ${text}`)
+    show(`${device.backend ?? 'WebGPU'} ${KIND[kind]}, object ${id}: ${text}`)
   }
   // Labels are "#id", and the browser puts them in its messages.
   function fault(error) { report(VALIDATION, +(/"#(\d+)"/.exec(error.message)?.[1] ?? 0), error.message) }
@@ -159,7 +160,7 @@ export function executor(device, canvas, memory, push, show,
     }) }),
     6: label => device.createBindGroup({ label, layout: get(u()), entries: list(() => {
       const binding = u(), object = get(u()), offset = u(), size = maybe(u())
-      return { binding, resource: object instanceof GPUBuffer ? { buffer: object, offset, size } : object }
+      return { binding, resource: object.mapAsync ? { buffer: object, offset, size } : object }
     }) }),
     7: label => device.createShaderModule({ label, code: text() }),
     8: label => {
@@ -249,7 +250,7 @@ export function executor(device, canvas, memory, push, show,
   const draws = () => !skip && !broken
   const times = () => {
     const id = u(), index = u(), querySet = id ? get(id) : undefined
-    return querySet instanceof GPUQuerySet ? { querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 } : undefined
+    return querySet?.count ? { querySet, beginningOfPassWriteIndex: index, endOfPassWriteIndex: index + 1 } : undefined
   }
   const run = {
     16() { // A write lands before the commands of its submit, so earlier passes must go first.
@@ -316,7 +317,7 @@ export function executor(device, canvas, memory, push, show,
     67() { if (!skip) pass.endOcclusionQuery() },
     68() {
       const set = get(u()), first = u(), count = u(), buffer = get(u()), offset = u()
-      if (set instanceof GPUQuerySet) commands().resolveQuerySet(set, first, count, buffer, offset)
+      if (set.count) commands().resolveQuerySet(set, first, count, buffer, offset)
     },
     70() {
       const id = u(), width = u(), height = u()

@@ -28,4 +28,4 @@ Compile the app and engine into one Wasm module. Batch inputs and rendering comm
 
 ## 5. Keep the API portable
 
-V1 targets browser Wasm with WebGPU only. Report unavailable WebGPU clearly. Do not add a WebGL fallback. Keep browser handles and platform services private so future native hosts can run the same Blood application.
+V1 targets browser Wasm with WebGPU. A browser without WebGPU draws the same app with WebGL2, without a cost for WebGPU users. Report it clearly when neither works. Keep browser handles and platform services private so future native hosts can run the same Blood application.

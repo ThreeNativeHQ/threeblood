@@ -70,6 +70,9 @@ export async function open(width, height, close, time, features = 0) {
   }
   return {
     memory: wasm.memory, stress,
+    // True when a renderer has forceWebGL: true. The word keeps the features.
+    forceWebGL: (wasm.device_features?.(features) ?? 0) >>> 31 === 1,
+    features(bits) { wasm.device_features?.(bits) },
     // bytes: a file or a picture of src/loaders/image.blood. The record gets its address.
     push(kind, payload, bytes) { records.push({ words: Uint32Array.of(kind, payload.length + (bytes ? 4 : 2), ...payload), bytes }) },
     resize(width, height) { wasm.resize(app, width, height) },
