@@ -48,6 +48,7 @@
 | [044](PRD-044-cluster-culling.md) | Stopped · Big meshes draw only the triangle groups that the camera can see | 043 |
 | [045](done/PRD-045-avif-exr.md) | Done · AVIF pictures load in native apps, and EXR files load everywhere | 040 |
 | [046](done/PRD-046-blood-gpu-library.md) | Rejected · bgpu missed the 5% CPU reduction on the two-thread stress scene | — |
+| [049](PRD-049-small-download.md) | A game creator starts with a download of 25 MB, not 206 MB | 007, 027 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 
