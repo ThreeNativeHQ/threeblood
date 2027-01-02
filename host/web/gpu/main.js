@@ -5,7 +5,8 @@ import { adapterRecord } from './adapter.js'
 import { assets } from './assets/index.js'
 
 const params = new URLSearchParams(location.search)
-const close = params.get('view') === 'close' ? 1 : 0
+// Options of the stress scene: bit 0 the close view, bit 1 no shadows.
+const close = (params.get('view') === 'close' ? 1 : 0) | (params.get('shadows') === '0' ? 2 : 0)
 const canvas = document.querySelector('canvas'), line = document.querySelector('p')
 let device, described, stopped = false, resized = false
 
@@ -52,6 +53,7 @@ async function start() {
       resized = false
       const lost = exec.lost()
       events.poll()
+      exec.poll()
       const header = app.frame(time)
       // The app saw the device loss in this frame. It cannot draw again.
       if (lost) { stopped = true; return }
@@ -109,6 +111,7 @@ async function startThreads() {
   function request(time) {
     outstanding = true
     events.poll()
+    exec.poll()
     worker.postMessage({ type: 'frame', time, width: innerWidth, height: innerHeight, resized })
     resized = false
   }

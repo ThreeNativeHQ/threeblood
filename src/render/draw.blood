@@ -61,6 +61,8 @@ priv const I_MIRRORED: u32 = 1024
 @derive(std.Default) struct Frame {
     meshlets: Option<MeshletDrawingPipeline> = .None
     prepared: u64 = 0
+    // The outputs of an MRTNode can read the normals of any material.
+    normals: bool = false
     pictureClip: Matrix4 = Matrix4 { elements: [0.0; 16] }
     shadowBatches: Vec<u32> = []
     items: Vec<Item> = []
@@ -79,6 +81,8 @@ priv const I_MIRRORED: u32 = 1024
     draws: Vec<Draw> = []
     late: Vec<Late> = []
     counts: Vec<u32> = []
+    // For each batch of the picture, how near its nearest mesh is.
+    nears: Vec<f64> = []
     order: Vec<u32> = []
     runs: Vec<Run> = []
     stageOutput: bool = false
@@ -135,7 +139,7 @@ fn Frame.collect(mut f: Frame, mut c: GpuCache, scene: Object3D, camera: Object3
     let layers = camera.layers().get()
     let override: Option<Material> = if hasState(scene, SCENE) { scene.overrideMaterial() } else { Option.None }
     let retain = ordinary && f.rules.parts == 3 && f.meshlets is .None && f.backdrop is .None && override is .None
-        && !f.lights.vsm && !f.lights.transmitted && !c.keeps && c.context == tsl.NONE && !c.dynamic
+        && !f.lights.vsm && !f.lights.transmitted && !c.keeps && c.context == tsl.NONE && !c.dynamic && !f.normals
     // Only consecutive calls can share node dirtiness, caster signatures and batch indices.
     let reuse = retain && f.spheres.len() != 0 && f.retainedScene == scene && f.retainedVersion == version
         && f.retainedCall+1 == f.call && f.retainedCasts == f.lights.casts && f.lights.layers == layers.mask
@@ -374,7 +378,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         && f.previous.material == material && f.previous.clip == scope.clip
         && f.previous.stamp == matStamp(material)*4+(if mirrored { 1 } else { 0 }) { f.previous }
     else {
-        let selected = c.choose(page, i, index, g, material, override, scope.clip, f.fogKind != 0)
+        let selected = c.choose(page, i, index, g, material, override, scope.clip, f.fogKind != 0, f.normals)
         if shared { f.previous = selected }
         selected
     }
@@ -431,7 +435,7 @@ fn Frame.lightsOf(mut f: Frame, scene: Object3D, camera: Object3D) {
         let memoAt = c.groupMemoNext.to_u64()
         c.groupMemoNext += 1
         while c.groupMemos.len() <= memoAt { c.groupMemos.push(Memo {}) }
-        let memo = c.chooseListed(page, i, index, g, gm, override, scope.clip, f.fogKind != 0, gi.to_u32(), memoAt)
+        let memo = c.chooseListed(page, i, index, g, gm, override, scope.clip, f.fogKind != 0, f.normals, gi.to_u32(), memoAt)
         let variant = memo.variant
         let bone = 0u32
         if variant & V_SKINNED != 0 {
@@ -532,8 +536,8 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let g = c.lateGeometry(geometry, call)
     let memo = if item.group != NO_GROUP {
         let gd = f.groups[item.group.to_u64()]
-        c.chooseListed(node.page, node.slot.to_u64(), item.index, g, gd.material, override, item.clip, f.fogKind != 0, gd.index, gd.memo.to_u64())
-    } else { c.choose(node.page, node.slot.to_u64(), item.index, g, node.material(), override, item.clip, f.fogKind != 0) }
+        c.chooseListed(node.page, node.slot.to_u64(), item.index, g, gd.material, override, item.clip, f.fogKind != 0, f.normals, gd.index, gd.memo.to_u64())
+    } else { c.choose(node.page, node.slot.to_u64(), item.index, g, node.material(), override, item.clip, f.fogKind != 0, f.normals) }
     c.ready(memo.batch)
     let info = [memo.number, if node.isBatchedMesh() { node.batchRevision() } else if memo.variant & V_MORPHED != 0 { f.weights(node, geometry, c.geometries[g].morph) } else { c.geometries[g].vertexAt }, c.indexAt(g), item.info[3]]
     if item.group != NO_GROUP {
@@ -546,7 +550,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     f.reshape(at, c.geometries[g].edit)
 }
 // The batch and the material number of a mesh. `g` is the place of its geometry in the cache.
-@inline @overflow(wrap) fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32, fog: bool) -> Memo {
+@inline @overflow(wrap) fn GpuCache.choose(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32, fog: bool, normals: bool) -> Memo {
     let material = source
     let state = get32(page+STATE+i*4)
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
@@ -634,6 +638,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
         // A counted object draws its own geometry once for each instance.
         if geomPooled { c.leavePool(g); geomPooled = false }
     } else if geomPooled && geomLength != 0 && variant & (V_SKINNED | V_WIRE) == 0 && (look == 0 || !c.looks[look.to_u64()].single()) { variant |= V_POOLED }
+    if state & MESH != 0 && look == 0 && !standard && !normals && c.geometries[g].storageLayout == 0 && variant & (V_POOLED | V_SKINNED | V_MORPHED | V_WIDE | V_SPRITE_MESH) == 0 { variant |= V_LEAN }
     let memo = c.memos[k]
     if memo.epoch == c.epoch && memo.material == material && memo.look == look && memo.geometry == geometry.id && memo.length == geomLength && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side && memo.counted == counted { return memo }
     let number = if own { c.ownMaterial(nodeAt(index), material) } else { c.material(material) }
@@ -649,7 +654,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
 }
 // The same choose for a group of a material-list mesh. Its memo lives in the second vector, and its
 // batch key carries the group so GpuCache.range intersects it with the draw range. A group never uses the pool.
-@inline @overflow(wrap) fn GpuCache.chooseListed(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32, fog: bool, groupIndex: u32, memoAt: u64) -> Memo {
+@inline @overflow(wrap) fn GpuCache.chooseListed(mut c: GpuCache, page: u64, i: u64, index: u32, g: u64, source: Material, override: Option<Material>, clip: u32, fog: bool, normals: bool, groupIndex: u32, memoAt: u64) -> Memo {
     let material = source
     let state = get32(page+STATE+i*4)
     let geometry = std.web.load<BufferGeometry>(page+GEOMETRY+i*64)
@@ -727,6 +732,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
         c.leavePool(g)
         geomPooled = false
     }
+    if state & MESH != 0 && look == 0 && !standard && !normals && c.geometries[g].storageLayout == 0 && variant & (V_POOLED | V_SKINNED | V_MORPHED | V_WIDE | V_SPRITE_MESH) == 0 { variant |= V_LEAN }
     let memo = c.groupMemos[memoAt]
     if memo.epoch == c.epoch && memo.material == material && memo.look == look && memo.geometry == geometry.id && memo.length == geomLength && memo.variant == variant && memo.hooked == alone && memo.clip == clip && memo.side == side && memo.group == groupIndex+1 { return memo }
     let number = if own { c.ownMaterialGroup(nodeAt(index), groupIndex, material) } else { c.material(material) }
@@ -945,8 +951,9 @@ fn Frame.addRun(mut f: Frame, c: GpuCache, d: Draw, range: [u32; 2], first: bool
 // True when no opaque item of the camera layers has a look that leaves the depth at 1 (depth test or write off,
 // stencil, blend or another depth function, no color). The collect pass records it as it reads the looks.
 fn Frame.opaqueHides(f: Frame) -> bool { f.rules.parts & 1 != 0 && f.hides }
-// Culls and orders the items for one pass. Opaque meshes go batch by batch, in scene order: depth decides the picture,
-// and a mesh that stays keeps its place in the order buffer. Transparent meshes go from back to front, as in r188.
+// Culls and orders the items for one pass. Opaque meshes go batch by batch, and the batch with the nearest mesh goes
+// first: near meshes hide the pixels behind them. A mesh that stays keeps its place in the order buffer. Transparent
+// meshes go from back to front, as in r188.
 // With a render callback, the picture pass goes to `late` in the full order of r188, because a callback can change the
 // draws after it. `casters` has I_CASTS, I_MOVES or both for a shadow map, and 0 for the picture. I_HOOKS gives the casters
 // with a callback, in `late` too.
@@ -1016,7 +1023,7 @@ fn Frame.opaqueHides(f: Frame) -> bool { f.rules.parts & 1 != 0 && f.hides }
                 if item.group != NO_GROUP { (get64(nodeStore()+USED)).to_u32() + f.shades.len().to_u32() + item.group } else { item.index }
             } else { f.itemRow(item) }
             f.draws.push(Draw { batch: item.batch, row: if exact { k.to_u32() } else { row }, tie, groupOrder: item.groupOrder, renderOrder: item.renderOrder, item: k.to_u32()
-                z: if deep { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed != (part == 0) { -1.0 } else { 1.0 }) } else { 0.0 } })
+                z: if deep || !shadow { (m[2]*item.x+m[6]*item.y+m[10]*item.z+m[14])*(if reversed != (part == 0) { -1.0 } else { 1.0 }) } else { 0.0 } })
         }
         let list = std.mem.take(mut f.draws)
         if exact {
@@ -1041,6 +1048,7 @@ fn Frame.opaqueHides(f: Frame) -> bool { f.rules.parts & 1 != 0 && f.hides }
                 if batchNodeOfKey(c, d.batch) == 0 { f.counts[d.batch.to_u64()+1] += 1; plain += 1u64 }
             }
             let base = f.order.len().to_u32()
+            let head = f.runs.len()
             for b: u64 in 0..c.batches.len() {
                 if f.counts[b+1] > 0 {
                     let range = c.range(b.to_u32())
@@ -1051,6 +1059,7 @@ fn Frame.opaqueHides(f: Frame) -> bool { f.rules.parts & 1 != 0 && f.hides }
                 }
                 f.counts[b+1] += f.counts[b]
             }
+            if !shadow && f.hides && f.runs.len()-head > 1 { f.nearestFirst(list, c.batches.len(), head) }
             for _i: u64 in 0..plain { f.order.push(0) }
             for d in list {
                 if batchNodeOfKey(c, d.batch) != 0 { continue }
@@ -1080,6 +1089,19 @@ fn Frame.opaqueHides(f: Frame) -> bool { f.rules.parts & 1 != 0 && f.hides }
         }
     }
     f.ends.push(f.runs.len())
+}
+// Sorts the runs from `head` by the nearest mesh of their batch. In an opaque draw a larger z is nearer.
+fn Frame.nearestFirst(mut f: Frame, list: Vec<Draw>, batches: u64, head: u64) {
+    f.nears.clear()
+    for _i: u64 in 0..batches { f.nears.push(-std.f64.INFINITY) }
+    for d in list { if d.z > f.nears[d.batch.to_u64()] { f.nears[d.batch.to_u64()] = d.z } }
+    let nears = std.mem.take(mut f.nears)
+    std.slice.sort_by(mut f.runs[head..]) { a, b =>
+        let x = nears[a.batch.to_u64()]
+        let y = nears[b.batch.to_u64()]
+        if x > y { Ordering.Less } else if x < y { Ordering.Greater } else { Ordering.Equal }
+    }
+    f.nears = move nears
 }
 // The sort function of the app sees the items of r188.
 fn Frame.sortWith(mut f: Frame, list: Vec<Draw>, method: fn(RenderItem, RenderItem) -> f64, flipped: bool, late: bool) -> Vec<Draw> {
@@ -1225,7 +1247,7 @@ fn GpuCache.keyOf(c: GpuCache, f: Frame, run: u64, state: u64) -> u64 {
         variant |= (clip.union[pass].to_u64() << V_UNION) | (clip.inter[pass].to_u64() << V_INTERSECTION)
     }
     // A shadow map needs no color, and only a mesh that receives shadows reads them.
-    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_BATCHED | V_PROJECTIVE | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST)) }
+    if state & V_DEPTH != 0 { return (state & ~V_FRONT) | shadowFaces(batch.side, state & V_FRONT != 0) | (variant & (V_INSTANCED | V_BATCHED | V_PROJECTIVE | V_SKINNED | V_MORPHED | V_POOLED | V_CLIPPED | V_GEOM_COLOR | V_GEOM_DIST | V_LEAN)) }
     let key = state | variant
     if key & V_RECEIVE == 0 { key &= ~(7u64 << V_CASCADES) }
     if key >> V_LIGHT_MAPS & 7 != 0 && !c.lit(f.runs[run].look, variant) { key &= ~(7u64 << V_LIGHT_MAPS) }

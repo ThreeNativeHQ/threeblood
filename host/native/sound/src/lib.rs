@@ -1,11 +1,14 @@
-//! The sound graph as a C library.
+//! The sound graph and the connections as a C library.
 
 mod audio;
 mod effect;
+mod net;
+mod stream;
 
 use std::sync::{Arc, Mutex};
 
 use audio::{Audio, Push};
+use net::Net;
 
 pub struct Sound {
     audio: Audio,
@@ -58,6 +61,18 @@ pub unsafe extern "C" fn threeblood_sound_run(
     bytes.len() as u64
 }
 
+/// Command 88 of src/audio/commands.blood, with the file that the host chose.
+///
+/// # Safety
+/// `sound` must be a live pointer from `threeblood_sound_new`.
+/// `path` must point to `count` bytes when `count` is not zero.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_sound_stream(sound: *mut Sound, id: u32, context: u32, path: *const u8, count: u64) {
+    let sound = unsafe { &mut *sound };
+    let bytes = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(path, count as usize) } };
+    sound.audio.stream(id, context, &String::from_utf8_lossy(bytes));
+}
+
 /// # Safety
 /// `sound` must be a live pointer from `threeblood_sound_new`.
 #[unsafe(no_mangle)]
@@ -100,6 +115,42 @@ pub unsafe extern "C" fn threeblood_sound_free(sound: *mut Sound) {
     if !sound.is_null() {
         drop(unsafe { Box::from_raw(sound) });
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn threeblood_net_new() -> *mut Net {
+    Box::into_raw(Box::default())
+}
+
+/// The result is 0 for words that are not a call of src/gpu/net.blood.
+///
+/// # Safety
+/// `net` must be a live pointer from `threeblood_net_new`, and `words` must point to `count` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_run(net: *mut Net, code: u32, words: *const u32, count: u64) -> u32 {
+    let input = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(words, count as usize) } };
+    unsafe { &mut *net }.run(code, input).is_some() as u32
+}
+
+/// # Safety
+/// `net` must be a live pointer from `threeblood_net_new`, and `words` must point to `capacity` writable words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_take(net: *mut Net, words: *mut u32, capacity: u64) -> u64 {
+    unsafe { (*net).take(std::slice::from_raw_parts_mut(words, capacity as usize)) as u64 }
+}
+
+/// # Safety
+/// `net` must be a live pointer from `threeblood_net_new`, and `bytes` must point to `capacity` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_block(net: *mut Net, bytes: *mut u8, capacity: u64) {
+    unsafe { (*net).block(std::slice::from_raw_parts_mut(bytes, capacity as usize)) }
+}
+
+/// # Safety
+/// `net` must be a pointer from `threeblood_net_new` that is not freed yet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_free(net: *mut Net) {
+    drop(unsafe { Box::from_raw(net) });
 }
 
 #[cfg(test)]
@@ -149,6 +200,36 @@ pub unsafe extern "C" fn threeblood_sound_android(env: *mut std::ffi::c_void, ac
         let machine: extern "C" fn(*mut c_void, *mut *mut c_void) -> i32 = transmute(*table.add(219));
         let mut vm = std::ptr::null_mut();
         machine(env, &mut vm);
+        if translated() {
+            vm = refusing_machine();
+        }
         ndk_context::initialize_android_context(vm, keep(env, activity));
     }
+}
+
+/// ARM64 code that a translator runs, as on the emulator of a PC. There the first Java call of the Rust bindings aborts
+/// the app: "Expected an exception after ExceptionCheck", in jni 0.22.5 under cpal 0.18.2.
+#[cfg(target_os = "android")]
+fn translated() -> bool {
+    unsafe extern "C" {
+        fn __system_property_get(name: *const std::ffi::c_char, value: *mut u8) -> i32;
+    }
+    // PROP_VALUE_MAX is 92.
+    let mut value = [0u8; 92];
+    unsafe { __system_property_get(c"ro.dalvik.vm.isa.arm64".as_ptr(), value.as_mut_ptr()) > 0 }
+}
+
+/// A Java machine that refuses each thread. cpal asks Java only for a value that tunes the buffer of a stream, and takes
+/// its own default when Java refuses.
+#[cfg(target_os = "android")]
+fn refusing_machine() -> *mut std::ffi::c_void {
+    use std::ffi::c_void;
+    // JNI_ERR.
+    extern "C" fn get_env(_: *mut c_void, _: *mut *mut c_void, _: i32) -> i32 {
+        -1
+    }
+    // The invoke interface of JNI has GetEnv at 6. Nothing calls the other entries after GetEnv fails.
+    let table: &'static mut [*const c_void; 8] = Box::leak(Box::new([std::ptr::null(); 8]));
+    table[6] = get_env as *const c_void;
+    Box::into_raw(Box::new(table.as_ptr())).cast()
 }

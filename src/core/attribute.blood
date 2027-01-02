@@ -97,6 +97,8 @@ priv enum AttributeElements {
 priv struct ArrayCell {
     generation: u32 = 0
     refs: u32 = 0
+    // Counts the writes of elements, so a tree over the array sees a change without needsUpdate.
+    writes: u64 = 0
     bytes: u64 = 0
     elements: AttributeElements
 }
@@ -382,7 +384,16 @@ pub fn TypedArray.set(a: TypedArray, index: f64, value: f64) {
     if a.ptr == 0 { return }
     if !(index >= 0.0) || !std.f64.is_finite(index) { return }
     let i = index.to_u64()
-    editArray(a) { c => elementsSet(mut c.elements, i, value) }
+    editArray(a) { c =>
+        wrote(mut c)
+        elementsSet(mut c.elements, i, value)
+    }
+}
+@inline(always) @overflow(wrap) priv fn wrote(mut c: ArrayCell) { c.writes += 1 }
+// The identity of the array and the number of its writes. A write through address() does not count.
+priv fn arrayRevision(a: TypedArray) -> [u64; 2] {
+    if a.ptr == 0 { return [0u64, 0] }
+    editArray(a) { c => [a.ptr ^ (a.generation.to_u64() << 40), c.writes] }
 }
 
 priv fn typedArrayNormalizedGet(a: TypedArray, index: f64) -> f64 {
@@ -402,6 +413,7 @@ priv fn typedArrayNormalizedSet(a: TypedArray, index: f64, value: f64) {
     let i = index.to_u64()
     editArray(a) { c =>
         let scale = elementsNormalizationScale(c.elements)
+        wrote(mut c)
         if scale == 0.0 { elementsSet(mut c.elements, i, value) } else {
             let rounded = std.f64.floor(value * scale + 0.5)
             elementsSet(mut c.elements, i, rounded)
@@ -425,6 +437,7 @@ pub fn TypedArray.copyFrom(mut dst: TypedArray, source: TypedArray) {
     let count = if n < m { n } else { m }
     editArray(source) { src =>
         editArray(dst) { dest =>
+            wrote(mut dest)
             for i: u64 in 0..count { elementsSet(mut dest.elements, i, elementsGet(src.elements, i)) }
         }
     }

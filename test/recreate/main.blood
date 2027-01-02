@@ -1,0 +1,59 @@
+namespace recreate
+pub fn root() {}
+
+// Textures that go and come back with another image, while their materials and kernels stay. The left plane skips the frame
+// of each dispose(), so its new texture can get the GPU ids of the old one. The middle plane draws in each frame. The right
+// plane shows what a kernel copies from a texture that goes too. Red and green take turns, and from frame 22 on all are green.
+pub struct App { scene: three.Object3D, camera: three.Object3D, renderer: three.WebGPURenderer, planes: Vec<three.Object3D>, maps: Vec<three.Texture>, copy: tsl.Node, frame: u32 = 0 }
+
+fn solid(red: u8, green: u8) -> three.Texture {
+    let data: Vec<u8> = []
+    for _i: u32 in 0..16 { data.push(red); data.push(green); data.push(0); data.push(255) }
+    let t = three.DataTexture.new(.Some(data.view_of()), 4, 4)
+    t.needsUpdate = true
+    t
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.OrthographicCamera.new(-1.5, 1.5, 0.5, -0.5, 0, 2)
+    camera.position.z = 1
+    let scene = three.Scene.new()
+    let maps: Vec<three.Texture> = [solid(255, 0), solid(255, 0), solid(255, 0)]
+    let shown = three.StorageTexture.new(4, 4)
+    let from = tsl.texture(maps[2])
+    let copy = tsl.Fn({ _ =>
+        let at = tsl.uvec2(tsl.instanceIndex.mod(4), tsl.instanceIndex.div(4))
+        tsl.textureStore(shown, at, from.load(tsl.ivec2(at))).toWriteOnly()
+    }).call().compute(16)
+    let planes: Vec<three.Object3D> = []
+    for i: u64 in 0..3 {
+        let plane = three.Mesh.new(three.PlaneGeometry.new(0.8, 0.8), three.MeshBasicMaterial.new(.{ map: if i == 2 { shown } else { maps[i] } }))
+        plane.position.x = i.to_f64() - 1
+        scene.add(plane)
+        planes.push(plane)
+    }
+    // A mesh with a direct light and a texture of its own, behind the middle plane: the bind group of its material holds the
+    // DFG table of the host, whose GPU ids have no counter.
+    let lit = three.Mesh.new(three.PlaneGeometry.new(0.4, 0.4), three.MeshStandardMaterial.new(.{ map: solid(0, 255) }))
+    lit.position.z = -0.5
+    scene.add(lit)
+    scene.add(three.DirectionalLight.new(0xffffff, 1.0))
+    App { scene, camera, renderer, planes, maps, copy }
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    app.frame += 1
+    let gone = app.frame <= 21 && app.frame % 3 == 0
+    if gone {
+        let next = if app.frame % 2 == 1 { solid(0, 255) } else { solid(255, 0) }
+        for map in app.maps { map.dispose(); map.image = next.image; map.needsUpdate = true }
+    }
+    app.planes[0].visible = !gone
+    app.renderer.setClearColor(0x0000ff, 1.0)
+    if !gone { app.renderer.compute(app.copy) }
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) { app.renderer.setSize(width, height) }

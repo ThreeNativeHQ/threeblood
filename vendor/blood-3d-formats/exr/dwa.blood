@@ -1,0 +1,249 @@
+namespace blood_exr
+
+// DWAA and DWAB, the lossy compression by DreamWorks Animation: cosine transforms of 8 by 8 pixels, on half floats that went through a curve. It follows OpenEXR's code
+// (ImfDwaCompressor), see NOTICE.md. The arithmetic is that of EXRLoader of r188: f64, stored as f32, so that both give
+// the same half floats.
+
+/// For each place of a block, which of the coefficients of the file goes there.
+priv const ZIGZAG: [u8; 64] = [
+    0, 1, 5, 6, 14, 15, 27, 28, 2, 4, 7, 13, 16, 26, 29, 42,
+    3, 8, 12, 17, 25, 30, 41, 43, 9, 11, 18, 24, 31, 40, 44, 53,
+    10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38, 46, 51, 55, 60,
+    21, 34, 37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63]
+
+/// A float -> the bits of a half float, rounded to the even one, as Imath does it.
+@overflow(wrap)
+priv fn to_half(f: f64) -> u32 {
+    let x = f.to_f32().to_bits()
+    let sign = (x >> 16) & 0x8000
+    let a = x & 0x7fffffff
+    if a >= 0x47800000 { return sign | (if a > 0x7f800000 { 0x7e00u32 } else { 0x7c00u32 }) }
+    if a < 0x38800000 { return sign | ((std.f64.abs(f) + 0.5).to_f32().to_bits() - 0x3f000000) }
+    sign | ((a + 0xfff + ((a >> 13) & 1) - 0x38000000) >> 13)
+}
+
+/// For every half float in a file, the light it stands for, also as a half float: a gamma of 2.2 up to 1, a logarithm above.
+priv fn curve_of() -> Vec<u16> {
+    let out: Vec<u16> = Vec.filled(65536, 0u16)
+    for i in 1..65536u64 {
+        if i & 0x7c00 == 0x7c00 { continue }
+        let h = f16.to_f32(f16.from_bits(i.to_u16())).to_f64()
+        let v = std.f64.abs(h)
+        let light = if v <= 1.0 { std.f64.pow(v, 2.2) } else { std.f64.pow(9.025013291561939, v - 1.0) }
+        out[i] = to_half(if h < 0.0 { -light } else { light }).to_u16()
+    }
+    out
+}
+
+/// One pass of the inverse cosine transform, over the eight values from `at`, `step` apart.
+@inline(always)
+@overflow(wrap)
+priv fn pass(mut d: [f32; 64], at: u64, step: u64) {
+    let a = 0.35355362513961314
+    let b = 0.4903926563794112
+    let c = 0.4619398297234211
+    let e = 0.4157349443626743
+    let f = 0.2777854612564676
+    let g = 0.19134217585694352
+    let k = 0.09754573032714427
+    let (x0, x1, x2, x3) = (d[at].to_f64(), d[at + step].to_f64(), d[at + step * 2].to_f64(), d[at + step * 3].to_f64())
+    let (x4, x5, x6, x7) = (d[at + step * 4].to_f64(), d[at + step * 5].to_f64(), d[at + step * 6].to_f64(), d[at + step * 7].to_f64())
+    let b0 = b * x1 + e * x3 + f * x5 + k * x7
+    let b1 = e * x1 - k * x3 - b * x5 - f * x7
+    let b2 = f * x1 - b * x3 + k * x5 + e * x7
+    let b3 = k * x1 - f * x3 + e * x5 - b * x7
+    let t0 = a * (x0 + x4)
+    let t3 = a * (x0 - x4)
+    let t1 = c * x2 + g * x6
+    let t2 = g * x2 - c * x6
+    let g0 = t0 + t1
+    let g1 = t3 + t2
+    let g2 = t3 - t2
+    let g3 = t0 - t1
+    d[at] = (g0 + b0).to_f32()
+    d[at + step] = (g1 + b1).to_f32()
+    d[at + step * 2] = (g2 + b2).to_f32()
+    d[at + step * 3] = (g3 + b3).to_f32()
+    d[at + step * 4] = (g3 - b3).to_f32()
+    d[at + step * 5] = (g2 - b2).to_f32()
+    d[at + step * 6] = (g1 - b1).to_f32()
+    d[at + step * 7] = (g0 - b0).to_f32()
+}
+
+/// The next block. Its average is `dc`, the rest comes from `ac`, where 0xff00 ends the block and 0xffNN skips NN values. False if `ac` ends too early.
+@inline(always)
+@overflow(wrap)
+priv fn block(ac: [u16], mut at: u64, dc: u16, mut d: [f32; 64]) -> bool {
+    let raw = [0u16; 64]
+    raw[0] = dc
+    let i: u64 = 1
+    let any = false
+    while i < 64 {
+        if at >= ac.len() { return false }
+        let v = ac[at]
+        at += 1
+        if v == 0xff00u16 { break }
+        if v >> 8u16 == 0xffu16 { i += (v & 0xffu16).to_u64(); continue }
+        raw[i] = v
+        any = true
+        i += 1
+    }
+    // Only the average: both passes give one value.
+    if !any {
+        let a = 0.35355362513961314
+        let first = (a * f16.to_f32(f16.from_bits(dc)).to_f64()).to_f32()
+        d = [(a * first.to_f64()).to_f32(); 64]
+        return true
+    }
+    for k in 0..64u64 { d[k] = f16.to_f32(f16.from_bits(raw[ZIGZAG[k].to_u64()])) }
+    for r in 0..8u64 { pass(mut d, r * 8, 1) }
+    for c in 0..8u64 { pass(mut d, c, 8) }
+    true
+}
+
+/// `n` values of a row of a block, as half floats, each `step` bytes after the one before. A step of 4 leaves the other two bytes 0.
+@inline(always)
+@overflow(wrap)
+priv fn put(d: [f32; 64], row: u64, curve: [u16], n: u64, step: u64, mut raw: [u8], o: u64) {
+    for i in 0..n {
+        let h = curve[to_half(d[row * 8 + i].to_f64()).to_u64()]
+        if step == 2 { std.bytes.store_u16_le_slice(mut raw, o + i * 2, h) } else { std.bytes.store_u32_le_slice(mut raw, o + i * 4, h.to_u32()) }
+    }
+}
+
+/// `n` bytes of a zlib stream from byte `at` of `x`
+priv fn unzipped(x: [u8], at: u64, size: u64, n: u64) -> Option<Vec<u8>> {
+    let out = std.Vec.zeroed_u8(n + 64)
+    if n > 0 && !unzip(x[at..], size, mut out, n) { return .None }
+    .Some(out)
+}
+
+/// Half floats from `n` bytes
+@overflow(wrap)
+priv fn words(x: [u8], n: u64) -> Vec<u16> {
+    let out: Vec<u16> = Vec.filled(n / 2, 0u16)
+    for i in 0..out.len() { out[i] = std.bytes.load_u16_le(x, i * 2) }
+    out
+}
+
+/// Whether a rule for the channel `name` is for `full`: the same name, or one with a layer in front
+priv fn fits(full: str, name: str) -> bool {
+    let (n, k) = (full.len(), name.len())
+    full.ends_with(name) && (n == k || full.byte(n - k - 1) == 46u8)
+}
+
+/// A DWA chunk -> rows of the channels, `line` bytes each
+@overflow(wrap)
+priv fn dwa(head: Head, c: Chunk, x: [u8], line: u64, curve: [u16], mut raw: [u8], mut tab: [u32], mut len: [u8]) -> bool {
+    if c.size < 90 { return false }
+    // version; sizes of the bytes that are only zipped, unpacked and packed; packed sizes of AC, DC and RLE; RLE before and after its runs; numbers of AC and DC values; zlib for AC
+    let n = [0u64; 11]
+    for i in 0..11u64 { n[i] = std.bytes.load_u64_le(x, i * 8); if n[i] > 0xffffffff { return false } }
+    let rules_size = std.bytes.load_u16_le(x, 88).to_u64()
+    let ac_at = 88 + rules_size + n[2]
+    let dc_at = ac_at + n[3]
+    let rle_at = dc_at + n[4]
+    if n[0] < 2 || rules_size < 2 || rle_at + n[5] > c.size { return false }
+    let area = c.w * c.h
+    let wide = (c.w + 7) / 8
+    let high = (c.h + 7) / 8
+    let blocks = wide * high
+    let many = head.planes.len()
+    if n[8] > blocks * many * 64 || n[9] > blocks * many || n[1] > area * many * 4 || n[7] > area * many * 4 || n[6] > n[7] * 2 + 16 { return false }
+
+    // how each channel is stored (0 zipped, 1 cosine transform, 2 RLE), and which three are luma and chroma
+    let ways: Vec<u8> = Vec.filled(many, 0u8)
+    let mixed = [many; 3]
+    let rules = x[90..88 + rules_size]
+    let at: u64 = 0
+    while at < rules.len() {
+        let end = at
+        while end < rules.len() && rules[end] != 0u8 { end += 1 }
+        if rules.len() - end < 3 { return false }
+        let name = str.from_utf8_lossy(rules[at..end])
+        let how = rules[end + 1]
+        for p in 0..many {
+            if head.planes[p].kind != rules[end + 2].to_u32() || !fits(head.planes[p].name, name) { continue }
+            ways[p] = (how >> 2u8) & 3u8
+            let k = (how >> 4u8).to_u64()
+            if k >= 1 && k <= 3 { mixed[k - 1] = p }
+        }
+        at = end + 3
+    }
+
+    let ac: Vec<u16> = Vec.filled(if n[10] == 0 { n[8] } else { 0 }, 0u16)
+    if n[8] > 0 {
+        if n[10] == 0 { if !piz_codes(x, ac_at, n[3], mut len, mut tab, mut ac, n[8]) { return false } }
+        else { let .Some(b) = unzipped(x, ac_at, n[3], n[8] * 2) else { return false }; ac = words(b, n[8] * 2) }
+    }
+    let .Some(dc_bytes) = unzipped(x, dc_at, n[4], n[9] * 2) else { return false }
+    let dc: Vec<u16> = []
+    if n[9] > 0 { let b = std.Vec.zeroed_u8(n[9] * 2 + 64); undo(mut dc_bytes, n[9] * 2, mut b); dc = words(b, n[9] * 2) }
+    let .Some(packed) = unzipped(x, rle_at, n[5], if n[7] > 0 { n[6] } else { 0 }) else { return false }
+    let rle = std.Vec.zeroed_u8(n[7])
+    if n[7] > 0 && !runs(packed, 0, n[6], mut rle, n[7]) { return false }
+
+    let lefts: Vec<u64> = []
+    let left: u64 = 0
+    for p in head.planes { lefts.push(left); left += c.w * (if p.kind == 1 { 2 } else { 4 }) }
+    let in_ac: u64 = 0
+    let trio = mixed[0] < many && mixed[1] < many && mixed[2] < many && mixed[0] != mixed[1] && mixed[1] != mixed[2] && mixed[0] != mixed[2]
+    if trio {
+        if dc.len() < blocks * 3 { return false }
+        for m in mixed { if head.planes[m].kind == 0 { return false } }
+        let (r, g, b) = (mixed[0], mixed[1], mixed[2])
+        let step = [0u64; 3]
+        for k in 0..3u64 { step[k] = if head.planes[mixed[k]].kind == 1 { 2 } else { 4 } }
+        let (y, cb, cr) = ([0.0f32; 64], [0.0f32; 64], [0.0f32; 64])
+        for by in 0..high { for bx in 0..wide {
+            let i = by * wide + bx
+            if !block(ac, mut in_ac, dc[i], mut y) || !block(ac, mut in_ac, dc[blocks + i], mut cb) || !block(ac, mut in_ac, dc[blocks * 2 + i], mut cr) { return false }
+            // Rec. 709, from luma and chroma to R G B.
+            for k in 0..64u64 {
+                let (l, u, v) = (y[k].to_f64(), cb[k].to_f64(), cr[k].to_f64())
+                y[k] = (l + 1.5747 * v).to_f32()
+                cb[k] = (l - 0.1873 * u - 0.4682 * v).to_f32()
+                cr[k] = (l + 1.8556 * u).to_f32()
+            }
+            let n = if c.w - bx * 8 < 8 { c.w - bx * 8 } else { 8u64 }
+            for j in 0..(if c.h - by * 8 < 8 { c.h - by * 8 } else { 8u64 }) {
+                let o = (by * 8 + j) * line
+                put(y, j, curve, n, step[0], mut raw, o + lefts[r] + bx * 8 * step[0])
+                put(cb, j, curve, n, step[1], mut raw, o + lefts[g] + bx * 8 * step[1])
+                put(cr, j, curve, n, step[2], mut raw, o + lefts[b] + bx * 8 * step[2])
+            }
+        } }
+        // r188 turns the halves of a float channel into floats when the channel at the same number of the file is a float.
+        for k in 0..3u64 {
+            if head.planes[k].kind != 2 { continue }
+            for row in 0..c.h { let o = row * line + lefts[mixed[k]]; for i in 0..c.w { std.bytes.store_u32_le_slice(mut raw, o + i * 4, f32.to_bits(f16.to_f32(f16.from_bits(std.bytes.load_u16_le(raw, o + i * 4))))) } }
+        }
+    }
+    // r188 reads each single lossy channel from the start of the AC and DC values.
+    for p in 0..many {
+        if trio && (p == mixed[0] || p == mixed[1] || p == mixed[2]) { continue }
+        let plane: view Plane = head.planes[p]
+        let bytes: u64 = if plane.kind == 1 { 2 } else { 4 }
+        if ways[p] == 1u8 {
+            if dc.len() < blocks || plane.kind == 0 { return false }
+            let at: u64 = 0
+            let y = [0.0f32; 64]
+            for by in 0..high { for bx in 0..wide {
+                if !block(ac, mut at, dc[by * wide + bx], mut y) { return false }
+                if plane.place == 4 { continue }
+                let n = if c.w - bx * 8 < 8 { c.w - bx * 8 } else { 8u64 }
+                for j in 0..(if c.h - by * 8 < 8 { c.h - by * 8 } else { 8u64 }) { put(y, j, curve, n, bytes, mut raw, (by * 8 + j) * line + lefts[p] + bx * 8 * bytes) }
+            } }
+            continue
+        }
+        if ways[p] != 2u8 { return false }
+        // The first bytes of all values, then the second ones and so on. r188 reads each such channel from the start.
+        if area * bytes > n[7] { return false }
+        if plane.place == 4 { continue }
+        for y in 0..c.h {
+            let o = y * line + lefts[p]
+            for b in 0..bytes { let row = rle[b * area + y * c.w..b * area + y * c.w + c.w]; for i in 0..c.w { raw[o + i * bytes + b] = row[i] } }
+        }
+    }
+    true
+}

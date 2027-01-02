@@ -67,6 +67,8 @@ priv const V_LOG_DEPTH: u64 = 1 << 63
 priv const V_BATCHED: u64 = 1 << 62
 // An instance with a projective matrix (last row not 0 0 0 1): four columns of 16 bytes, not three rows of 16.
 priv const V_PROJECTIVE: u64 = 1 << 53
+// The vertices have no normal: no shader of an unlit mesh without maps or nodes reads it.
+priv const V_LEAN: u64 = 1 << 52
 // The place of the render target formats in the list, plus one.
 priv fn outputPlace(key: u64) -> u64 { (key & ~(V_LOG_DEPTH | V_BATCHED)) >> V_OUTPUT }
 // r188 NodeMaterial.setupDepth for a material without depthNode.
@@ -407,15 +409,16 @@ fn GpuCache.openPipe(mut c: GpuCache, key: u64, shader: tsl.Shader, look: Look, 
             }
         } else {
             let colorBits = (if key & V_GEOM_COLOR != 0 { 12 } else { 0 }) + (if key & V_GEOM_DIST != 0 { 4 } else { 0 })
-            buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { 24+colorBits } })
+            let plain: u32 = if key & V_LEAN != 0 { 12 } else { 24 }
+            buffers.push(gpu.VertexBufferLayout { arrayStride: if skinned { 44 } else { plain+colorBits } })
             for a in program.attributes {
                 let name = tsl.edit { g => g.names[a.name.to_u64()].clone() }
                 if name == "instanceColor" {
                     attributes.push(gpu.VertexAttribute { buffer: 3, shaderLocation: location, offset: 0, format: "float32x3" })
                 } else if name == "color" {
-                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: 24, format: "float32x3" })
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: plain, format: "float32x3" })
                 } else if name == "lineDistance" {
-                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: if key & V_GEOM_COLOR != 0 { 36 } else { 24 }, format: "float32" })
+                    attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: plain+(if key & V_GEOM_COLOR != 0 { 12 } else { 0 }), format: "float32" })
                 } else {
                     attributes.push(gpu.VertexAttribute { buffer: 1, shaderLocation: location, offset: if name == "normal" { 12 } else { 0 }, format: "float32x3" })
                 }
@@ -504,13 +507,14 @@ fn GpuCache.storageGroup(mut c: GpuCache, pipe: u32) -> gpu.BindGroup {
     let call = c.renders.to_u32()
     let ids: Vec<u32> = []
     for s in c.pipes[p].storages.clone() { ids.push(if s[1] == LIGHT_STORAGE { c.lightRows.id } else if s[1] == CLUSTER_STORAGE { c.shadows.lit[c.renders-1].lists.id } else if s[1] == tsl.PAST_WORLDS { c.past.worldGpu.buffer.id } else if s[1] == tsl.PAST_BONES { c.past.boneGpu.buffer.id } else if s[1] == tsl.OBJECT_INPUTS { c.objectInputs.buffer.id } else if s[1] == tsl.VIEW_WORLDS { c.precise[c.renders-1].buffer.id } else { c.storageBuffer(s[1], s[2]).id }) }
+    gpu.addBorn(mut ids)
     let at = c.storageViews.len()
     for i: u64 in 0..at { if c.storageViews[i].pipe == pipe && c.storageViews[i].call == call { at = i; break } }
     if at == c.storageViews.len() { c.storageViews.push(StorageView { pipe, call }) }
     if c.storageViews[at].group.id == 0 || c.storageViews[at].ids != ids {
         if c.storageViews[at].group.id != 0 { c.storageViews[at].group.destroy() }
         let entries: Vec<gpu.BindGroupEntry> = []
-        for k: u64 in 0..ids.len() { entries.push(gpu.BindGroupEntry { binding: c.pipes[p].storages[k][0], resource: ids[k] }) }
+        for k: u64 in 0..c.pipes[p].storages.len() { entries.push(gpu.BindGroupEntry { binding: c.pipes[p].storages[k][0], resource: ids[k] }) }
         c.storageViews[at].group = gpu.createBindGroup(c.pipes[p].third, entries.view_of())
         c.storageViews[at].ids = ids
     }
@@ -648,6 +652,7 @@ fn GpuCache.ownBinding(mut c: GpuCache, pipe: u32, number: u32) -> gpu.BindGroup
         if t[1] >= tsl.APP_TEXTURE && !sampler { tsl.edit { g => g.matrices[(t[1]-tsl.APP_TEXTURE).to_u64()] }.setValue(textureMatrix(texture)) }
         ids.push(if t[2] == 3 { texture.sampler(true).id } else if t[2] == 1 { texture.sampler(false).id } else if t[2] == 2 { texture.storageView().id } else { texture.view().id })
     }
+    gpu.addBorn(mut ids)
     let words = c.pipes[p].words[1]
     // The textures of a pass with a history change places in each frame, so a material keeps the group before this one.
     if c.bounds[at].ids != ids {
@@ -674,7 +679,7 @@ fn GpuCache.ownBinding(mut c: GpuCache, pipe: u32, number: u32) -> gpu.BindGroup
         if c.bounds[at].group.id != 0 { c.bounds[at].group.destroy() }
         let entries: Vec<gpu.BindGroupEntry> = []
         if words != 0 { entries.push(gpu.BindGroupEntry { binding: 0, resource: c.bounds[at].uniforms.buffer.id }) }
-        for i: u64 in 0..ids.len() { entries.push(gpu.BindGroupEntry { binding: c.pipes[p].textures[i][0], resource: ids[i] }) }
+        for i: u64 in 0..c.pipes[p].textures.len() { entries.push(gpu.BindGroupEntry { binding: c.pipes[p].textures[i][0], resource: ids[i] }) }
         c.bounds[at].group = gpu.createBindGroup(c.pipes[p].layouts[1], entries.view_of())
         c.bounds[at].ids = move ids
     }

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // Browser arm for the shared stress gate. Runs r188 or ThreeBlood under the same injected timer.
+// r188-batched is r188 with enableBatching of ThreeRT (https://github.com/meshy-dev/ThreeRT, MIT). THREERT_BATCHING names
+// its bundle, which bench/threert/run.mjs makes.
 import { chromium } from 'playwright'
 import { createServer } from 'node:http'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
@@ -10,9 +12,10 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const REF = process.env.THREERUST || join(homedir(), 'projects/threerust')
-const arm = process.argv[2]
-if (arm !== 'r188' && arm !== 'threeblood') throw new Error('usage: arm.mjs <r188|threeblood>')
+const batched = process.argv[2] === 'r188-batched'
+const arm = batched ? 'r188' : process.argv[2]
+if (arm !== 'r188' && arm !== 'threeblood') throw new Error('usage: arm.mjs <r188|r188-batched|threeblood>')
+if (batched && !process.env.THREERT_BATCHING) throw new Error('stress: r188-batched needs THREERT_BATCHING')
 
 const mode = process.env.STRESS_MODE
 if (mode !== 'measure' && mode !== 'capture') throw new Error(`stress: bad STRESS_MODE=${mode}`)
@@ -26,6 +29,8 @@ const uncapped = process.env.STRESS_UNCAPPED === '1'
 const crowd = process.env.STRESS_CROWD !== '0'
 const shadows = process.env.STRESS_SHADOWS !== '0'
 const antialias = process.env.STRESS_AA !== '0'
+// The card of the official round. A run on another card needs its name here, and an empty name takes any card.
+const card = process.env.STRESS_ADAPTER ?? 'NVIDIA GeForce RTX 2080'
 const threads = process.env.STRESS_THREADS === '2' ? 2 : 1
 const dist = process.env.STRESS_DIST ? resolve(process.env.STRESS_DIST) : resolve(ROOT, 'dist-stress')
 
@@ -48,6 +53,7 @@ const s = await stress({
   shadows: q.get('shadows') !== '0',
   antialias: q.get('aa') !== '0',
 })
+${batched ? ";window.__batching = (await import('/batching.js')).enableBatching(s.renderer)" : ''}
 document.body.append(s.renderer.domElement)
 s.renderer.domElement.style.display = 'block'
 window.__r188 = { scene: s.scene, randomState: STATES.crowd }
@@ -79,11 +85,14 @@ async function startServer(port = 0) {
     if (arm === 'r188' && pathname === '/') {
       return res.writeHead(200, { 'Content-Type': 'text/html' }).end(R188_HTML)
     }
+    if (batched && pathname === '/batching.js') {
+      return res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(await readFile(process.env.THREERT_BATCHING))
+    }
     let base, rel
     if (arm === 'r188') {
       if (pathname.startsWith('/test/stress/')) { base = resolve(ROOT, 'test/stress'); rel = pathname.slice(13) }
       else if (pathname.startsWith('/three/')) { base = resolve(ROOT, 'node_modules/three'); rel = pathname.slice(7) }
-      else if (pathname.startsWith('/fixtures/stress/')) { base = resolve(REF, 'fixtures/stress'); rel = pathname.slice(17) }
+      else if (pathname.startsWith('/fixtures/stress/')) { base = resolve(ROOT, 'rivals/threenative/assets'); rel = pathname.slice(17) }
       else return res.writeHead(404).end()
     } else {
       base = dist
@@ -151,6 +160,22 @@ function instrument(cfg) {
     GPUCanvasContext.prototype.getCurrentTexture = function () {
       if (state.current) state.current.drew = true
       return original.call(this)
+    }
+  }
+  // Draw commands of a frame, with STRESS_DRAWS=1. The count costs time, so the times of such a run are void.
+  if (cfg.draws && globalThis.GPURenderPassEncoder) {
+    for (const name of ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect']) {
+      const original = GPURenderPassEncoder.prototype[name]
+      GPURenderPassEncoder.prototype[name] = function (...args) {
+        const frame = state.current
+        if (frame) {
+          frame.draws = (frame.draws ?? 0) + 1
+          // An indirect draw has its counts on the GPU, so its triangles are missing here.
+          if (name.endsWith('Indirect')) frame.indirect = (frame.indirect ?? 0) + 1
+          else frame.triangles = (frame.triangles ?? 0) + Math.floor(args[0] / 3) * (args[1] ?? 1)
+        }
+        return original.apply(this, args)
+      }
     }
   }
   if (globalThis.GPUCommandEncoder) {
@@ -315,6 +340,7 @@ function instrument(cfg) {
       const end = performance.now()
       frame.cpu = end - start
       state.current = null
+      if (frame.draws) (state.draws ??= []).push([frame.draws, frame.triangles ?? 0, frame.indirect ?? 0])
       if (cfg.mode === 'capture' && state.callbacks === 30 && !thrown) snapshot()
       finishGpu(frame)
       if (cfg.mode === 'measure' && !state.fatal) {
@@ -386,7 +412,7 @@ async function run() {
       if (payload?.error) fail(payload.error)
       else if (payload?.done) done()
     })
-    await page.addInitScript(instrument, { mode, settle, profile, freeze })
+    await page.addInitScript(instrument, { mode, settle, profile, freeze, draws: process.env.STRESS_DRAWS === '1' })
 
     if (arm === 'r188') {
       const q = new URLSearchParams({
@@ -394,7 +420,7 @@ async function run() {
       })
       await page.goto(`${base}/?${q}`)
     } else {
-      const query = new URLSearchParams({ view })
+      const query = new URLSearchParams({ view, shadows: shadows ? '1' : '0' })
       if (threads === 2) query.set('threads', '2')
       await page.goto(`${base}/index.html?${query}`)
     }
@@ -407,6 +433,16 @@ async function run() {
     if (!signalDone) throw new Error('stress: run stopped without finishing')
     const errors = await page.evaluate(() => window.__stress?.errors || [])
     if (errors.length) throw new Error(errors[0])
+
+    let counts
+    if (process.env.STRESS_DRAWS === '1') {
+      // The last 100 frames: the first ones fill the caches.
+      const frames = await page.evaluate(() => window.__stress.draws.slice(-100))
+      const spread = i => { const all = frames.map(f => f[i]).sort((a, b) => a - b); return { median: all[all.length >> 1], lowest: all[0], highest: all.at(-1) } }
+      counts = { draws: spread(0), triangles: spread(1), indirect: spread(2) }
+      if (batched) counts.batching = await page.evaluate(() => ({ ...window.__batching.stats }))
+      console.log('stress: counts of a frame', JSON.stringify(counts))
+    }
 
     if (mode === 'capture') {
       console.log('stress: wrote', resolve(out))
@@ -422,8 +458,8 @@ async function run() {
     if (!adapter) {
       throw new Error(`stress: Chromium gave no WebGPU adapter name: ${JSON.stringify(info)}`)
     }
-    if (!adapter.includes('NVIDIA GeForce RTX 2080')) {
-      throw new Error(`stress: WebGPU adapter "${adapter}" does not contain "NVIDIA GeForce RTX 2080": ${JSON.stringify(info)}`)
+    if (!adapter.includes(card)) {
+      throw new Error(`stress: WebGPU adapter "${adapter}" does not contain "${card}": ${JSON.stringify(info)}`)
     }
     const screen = await page.evaluate(() => ({ viewport: `${innerWidth}x${innerHeight}`, scale: devicePixelRatio }))
     if (screen.viewport !== '1280x720' || screen.scale !== 1) {
@@ -471,6 +507,8 @@ async function run() {
     }
     if (page.workers().length !== threads - 1) throw Error(`stress: STRESS_THREADS=${threads} but the page has ${page.workers().length} workers`)
     const meta = { built, randomState, adapter, viewport: screen.viewport }
+    Object.assign(meta, counts)
+    meta.chromium = chrome.version()
     if (threads === 2) meta.threads = 2
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, csv)
