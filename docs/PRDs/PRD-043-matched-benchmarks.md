@@ -68,7 +68,7 @@ The output quad now draws to the canvas itself. Before, it drew into a texture, 
 - Repair: a transparent quad over the picture of the same frame, with `autoClear` off, lost that picture. Now it equals r188, with `antialias` off and on. Proof: cases 85 to 88 of `test/renderer.mjs`, 0 channels differ.
 - Limit: a scene that draws without the output quad keeps the texture and the copy, because `test/keep.mjs` needs the picture of the frame before.
 
-The gap of the moving instances is still open. Without the matrix uploads, both engines need the same time (0.520 against 0.506 ms for r188).
+The whole-frame values above wait for the queue after each 12 frames, and that wait has a fixed delay that is longer for ThreeBlood. With a wait after each 120 frames, 234dcf0 against r188, medians of 7 rounds at load 2 to 3: moving instances 0.384 against 0.470 ms, terrain 0.430 against 0.553 ms. A separate submit for the output quad, as in r188, shortens only the delay and makes the terrain slower (0.480 ms), so the engine keeps one submit.
 
 ## Blocked on
 
