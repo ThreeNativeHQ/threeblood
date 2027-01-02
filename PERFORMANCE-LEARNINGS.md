@@ -76,3 +76,12 @@ RTX 2080, Ryzen 9 5900X, Chromium, against main at `a34edb24`, builds in turns. 
 - **A native CPU row of 5% can be noise.** One run gave 0.612 ms for the picture change and 0.583 ms for main, higher in 7 of 8 pairs. In a control of 9 rounds in rotating order, two builds of main were the same file, byte for byte, and gave 0.595 and 0.597 ms. The change gave 0.595 ms. One file varied from 0.549 to 0.630 ms while other jobs used the processor. The control also gave the three programs paths of equal length. It does not show if the paths or the load caused the first result. Put a second copy of main in the turns before you look for a cause in the code.
 - **Crowd poses in a small array.** Rejected. Writing the joint matrices to one array on the stack, and not to the pages of the nodes, stayed in the noise at 120 and 960 characters.
 - **Crowd poses on the GPU.** Parked, not built. At 960 characters the browser frame took 5.84 ms of CPU time and 2.30 ms of GPU time, so the CPU is the limit there. A native build without the pose pass is the ceiling: the median CPU time went from about 6.5 to 3.5 ms at 960 characters, and by 0.1 to 0.2 ms at the 120 characters of the stress scene. Shadows, culling and motion vectors read the poses on the CPU, so the port must move these too. Start it when a game needs more than about 500 characters on the screen.
+
+## GPU time of the official examples (PRD-067, 2027-01-02)
+
+A page script counted the WebGPU calls and timed each pass of all 143 official examples, in this engine and in r188. Read the pass times one page at a time: two examples that were slower in a parallel run were equal alone.
+
+- **Noise functions without a branch.** Accepted. r188 marks `mx_select` and `mx_negate_if` with `uniformFlow()`, so both values run and the shader has no `if`. The port had a branch for each. The sea of `tsl_raging_sea` went from 1285 to 1104 µs, and four more examples gained 2 to 5%.
+- **Remove unused statements and varyings from a shader.** Rejected. Three pairs showed no change, because the driver removes them too.
+- **16-bit indices.** Rejected for speed. Three pairs showed no change with the 16-bit buffers active. They would only halve the index memory.
+- **The number 1 is a node here.** r188 tests `directionNode === 1` before it merges the samples of a Gaussian blur. An app of this engine passes `tsl.float(1)`, so the test failed and the blur read 85 samples in place of 43.

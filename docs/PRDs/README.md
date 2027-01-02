@@ -14,6 +14,7 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 | [053](performance/PRD-053-texture-streaming.md) | `performance/` | Near textures load sharp, and far textures stay small | [v1.11.0](../releases/v1.11.0.md) | 051 |
 | [054](performance/PRD-054-upscaling.md) | `performance/` | `fsr1`, `sharpen` and `taau`: a game draws fewer pixels and still looks sharp | [v1.11.0](../releases/v1.11.0.md) | 020 |
 | [056](performance/PRD-056-frame-checks.md) | `performance/` | A change that makes frames slower fails a test, and a phone report | [v1.10.0](../releases/v1.10.0.md), [v1.12.0](../releases/v1.12.0.md) | 025, 031 |
+| [067](performance/PRD-067-gpu-waste.md) | `performance/` | Shaders with noise and blur need less GPU time, and an override material keeps the shape of each object | [v1.10.0](../releases/v1.10.0.md) | |
 | [041](assets/PRD-041-audio-stream.md) | `assets/` | Long music plays from its file, without decoding it all into memory | [v1.9.0](../releases/done/v1.9.0.md) | 024 |
 | [051](assets/PRD-051-asset-compiler.md) | `assets/` | The build makes the models of a game small by itself, with settings for each file | [v1.10.0](../releases/v1.10.0.md) | 027, 029 |
 | [055](assets/PRD-055-fbx-files.md) | `assets/` | A game loads FBX files | [v1.12.0](../releases/v1.12.0.md) | 051 |

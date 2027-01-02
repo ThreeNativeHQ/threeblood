@@ -63,6 +63,12 @@ pub fn GaussianBlurNode.setSize(b: GaussianBlurNode, width: u32, height: u32) {
     blurData(b).edit { d => d.invSize }.setValue(inverseSize(w, h))
     for target in (blurData(b).edit { d => [d.horizontal, d.vertical] }) { if target.width() != w || target.height() != h { target.setSize(w, h) } }
 }
+// r188 merges taps for a direction of null or the number 1. Here the number is a constant node.
+priv fn texelStep(way: tsl.Node) -> bool {
+    if way == tsl.NONE { return true }
+    let one = tsl.edit { g => { let row = g.rows[way.id.to_u64()]; row.op == tsl.Op.Const && row.type == tsl.FLOAT } }
+    one && way.value().data[0] == 1.0
+}
 priv fn blurTap(source: tsl.Node, at: tsl.Node, premultiplied: bool) -> tsl.Node { if premultiplied { tsl.premultiplyAlpha(source.sample(at)) } else { source.sample(at) } }
 priv fn GaussianBlurNode.shader(b: GaussianBlurNode, source: tsl.Node, x: f64, y: f64, merge: bool) -> tsl.Node {
     let premultiplied = b.premultipliedAlpha()
@@ -113,7 +119,7 @@ priv fn updateBlur(mut r: WebGPURenderer, id: u64, setup: bool) {
     setTargetType(horizontal, map.type())
     setTargetType(vertical, map.type())
     if (blurData(b).edit { d => d.quads.len() }) == 0 {
-        let merge = b.directionNode() == tsl.NONE && b.resolutionScale() == 1.0 && !b.premultipliedAlpha() && map.type() != FloatType
+        let merge = texelStep(b.directionNode()) && b.resolutionScale() == 1.0 && !b.premultipliedAlpha() && map.type() != FloatType
         let quads = [quadOf("Gaussian_blur_horizontal", b.shader(source, 1.0, 0.0, merge && map.magFilter() == LinearFilter))
             quadOf("Gaussian_blur_vertical", b.shader(tsl.texture(horizontal.texture(), tsl.uv()), 0.0, 1.0, merge))]
         blurData(b).edit { d => { d.quads.push(quads[0]); d.quads.push(quads[1]) } }

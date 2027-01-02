@@ -246,6 +246,7 @@ async function compare() {
       scene.add(group)
       return group
     }
+    const holes = () => { const map = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255, 128, 128, 128, 255, 0, 0, 0, 255]), 2, 2); map.needsUpdate = true; return map }
     const byId = (a, b) => b.id - a.id
     const tint = (_renderer, _scene, _camera, _geometry, material) => { material.color.b = 0.75 }
     function frame(app) {
@@ -257,11 +258,13 @@ async function compare() {
       // Case 90 changes the red in the second frame and restores it in the third one. The callback of case 91 changes nothing.
       const turn = (_r, _s, _c, _g, material) => { material.color.r = 1 - material.color.r }
       if (kind === 90 && app.frames === 2) scene.children[1].onBeforeRender = turn
-      if (kind >= 85 && kind !== 90 && app.frames === 1) {
+      if (kind >= 85 && kind < 92 && kind !== 90 && app.frames === 1) {
         if (kind === 89) scene.children[1].material = scene.children[0].material
         if (kind === 86) scene.children[1].material.transparent = true
         for (const child of scene.children) child.onBeforeRender = kind === 89 ? turn : kind === 91 ? () => {} : tint
       }
+      // From case 92 on an override takes the position node, the alpha test and the maps of the material that it covers.
+      if (kind === 93 && app.frames === 1) { Object.assign(scene.children[1].material, { alphaMap: holes(), alphaTest: 0.7 }); scene.overrideMaterial = new MeshBasicMaterial({ color: 0x8844cc }) }
       // Each case edits a warmed scene once, before the second picture.
       if (kind >= 36 && app.frames === 3) {
         const node = scene.children[1]
@@ -291,6 +294,14 @@ async function compare() {
         if (kind === 51) { node.material.transparent = true; node.material.opacity = 0.4; node.material.needsUpdate = true }
         if (kind === 52) { node.matrixWorldAutoUpdate = false; node.matrixWorld.elements[13] = 0.8 }
         if (kind === 53) scene.overrideMaterial = new MeshBasicMaterial({ color: 0x8844cc })
+        if (kind === 92) {
+          node.material = new THREE.MeshBasicNodeMaterial({ color: 0x3366ee })
+          node.material.positionNode = THREE.TSL.positionLocal.add(THREE.TSL.vec3(0, 0.6, 0))
+          scene.overrideMaterial = new MeshBasicMaterial({ color: 0x8844cc })
+        }
+        if (kind === 93) node.material.alphaTest = 0.3
+        if (kind === 94) scene.overrideMaterial = new MeshBasicMaterial({ color: 0x8844cc, alphaMap: holes(), alphaTest: 0.7 })
+        if (kind === 95) { Object.assign(node.material, { displacementMap: holes(), displacementScale: 0.5 }); scene.overrideMaterial = new MeshBasicMaterial({ color: 0x8844cc }) }
         if (kind === 54) scene.fog = new THREE.Fog(0xff0000, 3, 6)
         if (kind === 55) { const p = node.geometry.attributes.position; for (let i = 0; i < 24; i++) p.setY(i, p.getY(i) * 2); p.needsUpdate = true }
         if (kind === 56) node.geometry.setAttribute('position', new BoxGeometry(0.4, 1.6, 0.1).attributes.position)
@@ -426,7 +437,7 @@ async function compare() {
     return { pixels, values, compiled }
   }
   const cases = []
-  for (let kind = 0; kind < 92; kind++) {
+  for (let kind = 0; kind < 96; kind++) {
     if (kind === 84) continue
     try { cases.push({ kind, ours: await ours(kind), theirs: await theirs(kind) }) } catch (error) { throw Error(`case ${kind}: ${error.message.split("\n")[0]}`) }
   }

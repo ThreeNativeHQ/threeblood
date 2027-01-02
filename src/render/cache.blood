@@ -137,6 +137,30 @@ fn GpuCache.follow(mut c: GpuCache, number: u32, material: Material) {
     copyNumbers(own, material)
 }
 
+// r188 renderObject: an override material takes the position node, the alpha test and the maps for alpha and displacement of the
+// material that it covers. Where they differ, a copy of the override with them draws, and the override stays as it is.
+// ponytail: a copy stays for the life of the renderer, as all materials do. Free it at MATERIAL_GONE when an app makes many of them.
+priv struct Worn { copy: Material, stamps: [u32; 2] }
+priv fn GpuCache.wear(mut c: GpuCache, other: Material, source: Material) -> Material {
+    let position = matNode(source, N_POSITION)
+    if (position == tsl.NONE || position == matNode(other, N_POSITION)) && source.alphaTest() == other.alphaTest() && matMapAt(source, M_ALPHA_MAP) == matMapAt(other, M_ALPHA_MAP)
+        && matMapAt(source, M_DISPLACEMENT_MAP) == matMapAt(other, M_DISPLACEMENT_MAP) && (source.displacementMap() is .None || source.displacementScale() == other.displacementScale() && source.displacementBias() == other.displacementBias()) { return other }
+    let key = other.row ^ (source.row << 32)
+    let stamps = [matStamp(other), matStamp(source)]
+    let worn = c.worn.get_cloned(key) ?? Worn { copy: other.duplicate(), stamps: [0xffffffff, 0xffffffff] }
+    if worn.stamps != stamps {
+        let _ = worn.copy.copyFrom(other)
+        worn.copy.setAlphaMap(source.alphaMap())
+        worn.copy.setDisplacementMap(source.displacementMap())
+        if position != tsl.NONE { worn.copy.setPositionNode(.Some(position)) }
+        worn.stamps = stamps
+        c.worn.insert(key, worn)
+    }
+    copyNumbers(worn.copy, other)
+    matWear(worn.copy, source)
+    worn.copy
+}
+
 // A pipeline with the layouts of its groups. Group 2 is the same for all pipelines, see rowsLayout.
 priv struct Pipe {
     needsInstanceOrder: Option<bool> = .None
@@ -239,6 +263,7 @@ struct GpuCache {
     materials: Vec<MaterialGpu> = []
     // Index in materials by the material row.
     owners: Map<u64, u32> = Map.new<u64, u32>()
+    worn: Map<u64, Worn> = Map.new<u64, Worn>()
     spare: Vec<u32> = []
     // Grows with each change of a material value.
     changes: u32 = 0

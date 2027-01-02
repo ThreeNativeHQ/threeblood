@@ -562,7 +562,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     // r188 blends an override with its opacity, also when both materials are opaque.
     let blended = material.transparent()
     let overridden = false
-    if override is .Some(other) && material.allowOverride() { overridden = true; material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
+    if override is .Some(other) && material.allowOverride() { overridden = true; material = c.wear(other, source); blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
     let k = index.to_u64()
     while c.memos.len() <= k { c.memos.push(Memo {}) }
     // The stamp grows with each change that can give the material another look.
@@ -662,7 +662,7 @@ fn Frame.renewItem(mut f: Frame, mut c: GpuCache, at: u64, call: u32, override: 
     let batched = batchPart(part)
     let blended = material.transparent()
     let overridden = false
-    if override is .Some(other) && material.allowOverride() { overridden = true; material = other; blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
+    if override is .Some(other) && material.allowOverride() { overridden = true; material = c.wear(other, source); blended = blended || other.opacity() < 1.0 || c.keeps && seesThrough(source) }
     while c.groupMemos.len() <= memoAt { c.groupMemos.push(Memo {}) }
     let e = std.web.load<M16>(page+WORLD+i*128).e
     let mirrored = state & MESH != 0 && mirroredWorld(e)
@@ -1437,6 +1437,7 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
     let material: u32 = 0
     let geometry: u32 = 0
     let list: u32 = 0
+    let second: u32 = 0
     let third: u32 = 0
     let ordered = false
     for i: u64 in from..end {
@@ -1448,9 +1449,8 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
         if call.pipe != pipeline {
             pipeline = call.pipe
             gpu.setPipeline(c.pipes[pipeline.to_u64()].pipeline)
-            if b.key.variant & V_MORPHED == 0 { gpu.setBindGroup(2, c.rowsGroup(b.key.variant)) }
-            view = 0
-            material = 0
+            // A group stays set over a change of the pipeline, so only another group is a command.
+            if b.key.variant & V_MORPHED == 0 { let now = c.rowsGroup(b.key.variant); if now.id != second { second = now.id; gpu.setBindGroup(2, now) } }
             let now = if call.storages.id != 0 { call.storages.id } else { c.lights.id }
             if now != third && now != 0 { third = now; gpu.setBindGroup(3, gpu.BindGroup { id: now }) }
             let look = c.pipes[pipeline.to_u64()].look
@@ -1475,7 +1475,7 @@ fn GpuCache.drawRuns(mut c: GpuCache, f: Frame, from: u64, end: u64, order: gpu.
             geometry = b.vertices.id
             gpu.setVertexBuffer(1, b.vertices)
         }
-        if b.key.variant & V_MORPHED != 0 { gpu.setBindGroup(2, c.morphGroup(b.geometry.slot.to_u64())) }
+        if b.key.variant & V_MORPHED != 0 { let now = c.morphGroup(b.geometry.slot.to_u64()); if now.id != second { second = now.id; gpu.setBindGroup(2, now) } }
         let extras = c.pipes[pipeline.to_u64()].extras.len()
         let slot = if !instanced { 2u32 } else if b.key.variant & V_COLOR != 0 { 4 } else { 3 }
         for k: u64 in 0..extras { gpu.setVertexBuffer(slot+k.to_u32(), gpu.Buffer { id: f.attached[call.attached+k] }) }
