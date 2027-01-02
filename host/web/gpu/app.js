@@ -42,7 +42,8 @@ export const featureBits = device => FEATURES.reduce((bits, name, i) => device.f
 export async function open(width, height, close, time, features = 0) {
   const module = await WebAssembly.compileStreaming(fetch('./app.wasm'))
   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected Wasm import')
-  const wasm = named((await WebAssembly.instantiate(module)).exports)
+  let retired = false
+  const wasm = named((await WebAssembly.instantiate(module)).exports, () => { retired = true })
   wasm.__wasm_call_ctors()
   const seed = crypto.getRandomValues(new Uint32Array(4))
   wasm.seed_math(seed[0], seed[1], seed[2], seed[3])
@@ -111,8 +112,16 @@ export async function open(width, height, close, time, features = 0) {
       return header
     },
     dispose() {
+      // Blood retires this instance when a trap escapes an export.
+      if (retired) return
       wasm.dispose(app)
       wasm.blood_free(output, capacity * 4)
     }
+  }
+}
+
+export function disposePage(app, exec, device) {
+  try { app.dispose() } finally {
+    try { exec.dispose() } finally { device.destroy() }
   }
 }

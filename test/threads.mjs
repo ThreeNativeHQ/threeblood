@@ -8,6 +8,19 @@ import { inflateSync } from 'node:zlib'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { chromium } from 'playwright'
+import { disposePage } from '../host/web/gpu/app.js'
+
+// A failed Wasm teardown must not strand the executor or the device on pagehide.
+{
+  const closed = []
+  const trap = new WebAssembly.RuntimeError('unreachable')
+  assert.throws(() => disposePage(
+    { dispose() { throw trap } },
+    { dispose() { closed.push('executor') } },
+    { destroy() { closed.push('device') } }
+  ), error => error === trap)
+  assert.deepEqual(closed, ['executor', 'device'])
+}
 
 function decodePNG(path) {
   const data = readFileSync(path)

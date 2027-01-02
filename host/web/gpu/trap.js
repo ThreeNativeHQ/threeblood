@@ -6,9 +6,10 @@ const CAUSES = {
   18: 'the app used a disposed object, or a property that is null or that the object does not have',
   19: 'the app freed a value two times'
 }
-export function named(exports) {
+export function named(exports, onTrap) {
   const call = run => (...values) => {
     try { return run(...values) } catch (error) {
+      onTrap?.()
       const cause = CAUSES[new Uint8Array(exports.memory.buffer)[exports.__blood_last_trap_ptr()]]
       throw error instanceof WebAssembly.RuntimeError && cause ? Error('ThreeBlood: ' + cause, { cause: error }) : error
     }

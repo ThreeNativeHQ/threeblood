@@ -1,4 +1,4 @@
-import { FEATURES, featureBits, open } from './app.js'
+import { FEATURES, featureBits, open, disposePage } from './app.js'
 import { executor } from './exec.js'
 import { input } from './input.js'
 import { adapterRecord } from './adapter.js'
@@ -53,9 +53,7 @@ async function start() {
   addEventListener('pagehide', event => {
     if (event.persisted) return
     stopped = true
-    app.dispose()
-    exec.dispose()
-    device.destroy()
+    disposePage(app, exec, device)
   })
   async function tick(time) {
     if (stopped) return
