@@ -164,6 +164,8 @@ async fn webtransport(session: IncomingSession) {
     let kind = path.clone();
     tokio::spawn(async move {
         if kind == "/flood" {
+            // As for a WebSocket: the test stops the frames of the app in this second.
+            tokio::time::sleep(Duration::from_secs(1)).await;
             for number in 0u32.. {
                 if datagrams.send_datagram(block(number, 1000)).is_err() {
                     return;

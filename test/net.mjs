@@ -292,11 +292,11 @@ async function ends(host, server) {
 // ---------- AC-5 ----------
 
 async function limits(host, server) {
-  const fast = server.open(WEBTRANSPORT, server.url('/flood'), server.hash)
-  // The frames stop after this one, and the floods start in it.
-  const before = host.child && memory(host)
-  let start = Date.now()
+  const before = host.child && memory(host), flood = () => server.open(WEBTRANSPORT, server.url('/flood'), server.hash)
+  // The frames stop after the one that opens the connections, and the floods start one second later.
+  let start, fast
   if (host.hold) {
+    fast = flood()
     fast.stream(1)
     fast.send(1, Buffer.from('a'))
     const slow = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/flood`), empty = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/empty`)
@@ -315,6 +315,7 @@ async function limits(host, server) {
     let steps = 200
     for (let took = await time(steps); took < 1000; took = await time(steps)) steps *= 2
     const second = steps / (await time(steps)) * 1000
+    fast = flood()
     fast.stream(1)
     fast.send(1, Buffer.from('a'))
     fast.slow = server.open(WEBSOCKET, `ws://127.0.0.1:${server.port}/flood`)
