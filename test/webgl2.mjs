@@ -57,7 +57,7 @@ function before(missing) {
 }
 // SOFTWARE=1 draws with SwiftShader, for a machine without a graphics card and without a Vulkan driver.
 const CARD = process.env.SOFTWARE ? ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] : ['--use-angle=vulkan', '--enable-features=Vulkan']
-const chromium = await playwright.chromium.launch({ headless: !speed, args: ['--enable-unsafe-webgpu', ...CARD, ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
+const chromium = await playwright.chromium.launch({ args: ['--enable-unsafe-webgpu', ...CARD, ...speed ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
 // The WebGPU pictures always come from Chromium.
 const browser = firefox ? await playwright.firefox.launch({ firefoxUserPrefs: { 'dom.webgpu.enabled': false, 'webgl.force-enabled': !!process.env.SOFTWARE } }) : chromium
 const judge = await chromium.newPage()
@@ -135,6 +135,7 @@ function timer({ SETTLE, MEASURE }) {
   const gl = WebGL2RenderingContext.prototype, names = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'], kept = {}
   const first = [], rows = [], { bindFramebuffer } = gl
   let draws = 0, drew = false, start = 0, last = 0, cpu = 0
+  window.progress = () => `${first.length + rows.length} frames with a picture on ${window.card}, the page shows: ${document.querySelector('p')?.textContent}`
   for (const name of names) { kept[name] = gl[name]; gl[name] = function (...args) { draws++; return kept[name].apply(this, args) } }
   gl.bindFramebuffer = function (target, handle) { if (!handle) { drew = true; window.card ??= this.getParameter(this.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? this.RENDERER) } bindFramebuffer.call(this, target, handle) }
   const ask = window.requestAnimationFrame
@@ -163,7 +164,7 @@ async function measure(path) {
   await page.addInitScript(timer, { SETTLE: 6000, MEASURE: 10000 })
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}${path}`)
-    await page.waitForFunction(() => window.speed, null, { polling: 500, timeout: 90000 }).catch(error => { throw Error(`${path}: ${errors[0] ?? error.message}`) })
+    await page.waitForFunction(() => window.speed, null, { polling: 500, timeout: 90000 }).catch(async error => { throw Error(`${path}: ${error.message}\n${await page.evaluate(() => window.progress())}\n${errors.join('\n')}`) })
     const { first, rows, card } = await page.evaluate(() => window.speed), draws = middle(first.slice(-20).map(row => row[1]))
     assert.deepEqual(errors, [], path)
     assert(!/swiftshader|llvmpipe|software/i.test(card), `${path} runs on ${card}`)
@@ -183,6 +184,7 @@ const cases = {
     const arms = { ThreeBlood: '/stress/dist/index.html?webgl=1', r188: '/r188.html' }, results = { ThreeBlood: [], r188: [] }
     for (let round = 0; round < +(process.env.ROUNDS ?? 7); round++) for (const name of round % 2 ? ['r188', 'ThreeBlood'] : ['ThreeBlood', 'r188']) {
       const row = await measure(arms[name])
+      if (!round && name === 'ThreeBlood') console.log('Chromium', browser.version())
       results[name].push(row)
       console.log(`round ${round + 1}`, name.padEnd(10), `frame ${row.frame.toFixed(2)} ms  CPU ${row.cpu.toFixed(2)} ms  first full picture ${row.first.toFixed(0)} ms  ${row.draws} draws  ${row.frames} frames  ${row.card}`)
     }
