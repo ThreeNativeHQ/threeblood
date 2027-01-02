@@ -59,6 +59,17 @@ With the sort off, 0 pixels differ from `main`, so the order is the only cause. 
 | 255, 603 | [44, 50, 29] | [61, 62, 44] | [44, 50, 29] | 17 → 0 |
 | 670, 635 | [93, 101, 57] | [127, 117, 77] | [93, 101, 58] | 34 → 1 |
 
+## The copy to the canvas
+
+The output quad now draws to the canvas itself. Before, it drew into a texture, and each frame copied that texture to the canvas. Measured on 2027-01-01 at 1920x1080 in Chromium, 64106f5 against 234dcf0:
+
+- Speed: no measurable gain. Whole frame, medians of 7 alternating rounds at load 5: moving instances 0.705 against 0.695 ms, terrain 0.730 against 0.711 ms. Both differences are inside the spread of the rounds. r188 in the same run: 0.613 and 0.738 ms.
+- Memory: four full-size textures (41.5 MB) become three (33.2 MB), which is 8.3 MB less.
+- Repair: a transparent quad over the picture of the same frame, with `autoClear` off, lost that picture. Now it equals r188, with `antialias` off and on. Proof: cases 85 to 88 of `test/renderer.mjs`, 0 channels differ.
+- Limit: a scene that draws without the output quad keeps the texture and the copy, because `test/keep.mjs` needs the picture of the frame before.
+
+The gap of the moving instances is still open. Without the matrix uploads, both engines need the same time (0.520 against 0.506 ms for r188).
+
 ## Blocked on
 
 - A speed row from a real phone: no phone is connected to this machine (`adb devices` lists one emulator). João connects one.
