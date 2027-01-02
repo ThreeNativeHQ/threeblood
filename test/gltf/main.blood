@@ -419,6 +419,53 @@ pub fn modelFiles(data: [u8], mode: u32, mut out: [f64]) -> u32 {
     cursor.to_u32()
 }
 
+priv fn packText(mut words: Vec<u32>, text: str) {
+    let bytes: [u8] = text
+    words.push(bytes.len().to_u32())
+    for i: u64 in 0..(bytes.len() + 3) / 4 {
+        let word: u32 = 0
+        for j: u64 in 0..4 {
+            if i * 4 + j < bytes.len() { word = word | (bytes[i * 4 + j].to_u32() << (j * 8).to_u32()) }
+        }
+        words.push(word)
+    }
+}
+
+// One host frame input: the mark, its word count, and the records.
+priv fn feedRecords(records: [u32]) {
+    let frame: Vec<u32> = Vec.with_capacity(records.len() + 2)
+    frame.push(0x4e494254u32)
+    frame.push((records.len() + 2u64).to_u32())
+    for w in records { frame.push(w) }
+    three.gpu.receive(mut frame)
+    three.processAssets()
+}
+
+// PRD-066 case 9: abort a model load while its only KTX2 file is on the way.
+@export("probeAbortKtx2")
+pub fn probeAbortKtx2(data: [u8], mut out: [f64]) -> u32 {
+    let manager = three.LoadingManager.new()
+    let loader = three.GLTFLoader.new(.Some(manager))
+    let request = three.GLTFLoader.loadAsync(loader, "model.glb")
+    // The model file arrives: input record 34 (file), ticket 1.
+    let at = std.web.address(data)
+    let file: Vec<u32> = [34u32, 6u32, 1u32, data.len().to_u32(), (at & 0xffffffff).to_u32(), (at >> 32).to_u32()]
+    feedRecords(file.view_of())
+    // The model asked for missing.ktx2 (ticket 2). Abort now, and the host answers the stopped request.
+    let _ = three.LoadingManager.abort(manager)
+    let failed: Vec<u32> = Vec.new()
+    failed.push(35u32)
+    failed.push(0u32)
+    failed.push(2u32)
+    packText(mut failed, "Stopped")
+    failed[1] = failed.len().to_u32()
+    feedRecords(failed.view_of())
+    let cursor: u64 = 0
+    if three.GLTFRequest.take(request) is .Some(_) { put(1.0, mut out, mut cursor) } else { put(0.0, mut out, mut cursor) }
+    putStr(three.GLTFRequest.error(request), mut out, mut cursor)
+    cursor.to_u32()
+}
+
 // Dump the structure of a parsed model: scenes, nodes, attributes, morphs, materials, skins,
 // instances, cameras, lights and clip metadata.
 @export("dump")

@@ -1,7 +1,7 @@
 // PRD-066 AC-5: a model in assets/models/ shows its pictures My%20Tex.png (beside it) and ../tex.png
-// (in assets/) in the browser and in the native Linux host, and a model whose picture leaves assets/
-// is refused in both. The app of test/gltf-pictures/app draws both pictures and two markers: green
-// when a model was refused, red when it was not.
+// (in assets/) in the browser and in the native Linux host, a picture named é.png loads as plain text
+// and as %C3%A9, and a model whose picture leaves assets/ is refused in both. The app of
+// test/gltf-pictures/app draws the pictures and two markers: green when a model was refused, red when it was not.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -15,6 +15,8 @@ const checks = [
   ['../tex.png in assets', 1.1, 0.4, p => p[1] > 140 && p[0] < 90 && p[2] < 90],
   ['../../x.png refused', -2.6, -1.5, p => p[1] > 200 && p[0] < 60 && p[2] < 60],
   ['%2e%2e/%2e%2e/x.png refused', 2.6, -1.5, p => p[1] > 200 && p[0] < 60 && p[2] < 60],
+  ['é.png plain text', -1.2, 1.7, p => p[2] > 180 && p[0] < 90 && p[1] < 90],
+  ['%C3%A9.png encoded', 1.2, 1.7, p => p[2] > 180 && p[0] < 90 && p[1] < 90],
 ]
 const pixel = (x, y) => [Math.round((x + 4) / 8 * 1280), Math.round((2.25 - y) / 4.5 * 720)]
 
@@ -42,7 +44,7 @@ export async function run(folder) {
     const color = Array.from(nativePng.rgba.subarray(at, at + 4))
     assert(ok(color), `native host: ${name} shows ${color.join(' ')}`)
   }
-  console.log('native Linux host shows both pictures and refuses both escaping models')
+  console.log('native Linux host shows the pictures, both accents and the refused escapes')
   const { browser } = await import('./reference/browser.mjs')
   const { difference } = await import('./reference/capture.mjs')
   await browser(join(web, 'dist'), async page => {
@@ -65,6 +67,6 @@ export async function run(folder) {
     for (const [i, [name, , , ok]] of checks.entries()) {
       assert(ok(colors[i]), `Chromium: ${name} shows ${colors[i].join(' ')}`)
     }
-    console.log('Chromium shows both pictures and refuses both escaping models')
+    console.log('Chromium shows the pictures, both accents and the refused escapes')
   })
 }

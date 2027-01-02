@@ -959,6 +959,20 @@ await browser('node_modules/three', async page => {
       compare(wasmCall('dump', bytes), await run(bytes), 'missing KTX2 file')
       console.log('ok missing KTX2 file')
     }
+    // Case 9: abort while the only KTX2 file of a model is on its way. The app gets the error and no model.
+    {
+      const bytes = makeMorphGlb(json => {
+        json.images = [{ uri: 'missing.ktx2' }]
+        json.extensionsUsed = ['KHR_texture_basisu']
+        json.textures = [{ source: 0, extensions: { KHR_texture_basisu: { source: 0 } } }]
+        json.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }]
+        json.meshes[0].primitives[0].material = 0
+      })
+      const values = await freshProbe('probeAbortKtx2', bytes)
+      assert.equal(values[0], 0, 'an aborted model load gave a model')
+      assert.equal(String.fromCharCode(...values.slice(2, 2 + values[1])), 'AbortError: the load was aborted')
+      console.log('ok aborted KTX2 model load')
+    }
   }
   // Parser and dependency API probes.
   const probeModels = [

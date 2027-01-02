@@ -93,21 +93,14 @@ fn Assets.request(mut assets: Assets, address: u64, words: u32) {
                 kind, ticket, premultiply, orientation, url: "image".clone(), data: raw, stopped: false
             })
         } else {
-            let url = latin1Text(raw.view_of())
+            let good = std.bytes.is_valid_utf8(raw.view_of())
+            let url = if good { std.text.from_utf8_lossy(raw.view_of()) } else { "".clone() }
             assets.queue.push(AssetRequest {
-                kind, ticket, premultiply, orientation, url, data: [], stopped: false
+                kind, ticket, premultiply, orientation, url, data: [], stopped: false,
+                answer: if good { .None } else { .Some(.Err("Refused asset path".clone())) },
             })
         }
     }
-}
-
-// Rust reads each url byte as one Latin-1 character, so high bytes become their UTF-8 form.
-fn latin1Text(bytes: [u8]) -> str {
-    let out: str = std.text.with_capacity(bytes.len() * 2)
-    for b in bytes {
-        if b < 128 { out.push_byte(b) } else { out.push_scalar(b.to_u32()) }
-    }
-    out
 }
 
 // The rules of the app side: a relative path of plain characters inside the assets folder.
@@ -531,7 +524,7 @@ fn Assets.send(mut assets: Assets, lanes: Lanes) {
     let held: u64 = 0
     for i: u64 in 0..assets.queue.len() {
         if assets.queue[i].answer is .Some(_) { held += 1 }
-        if assets.queue[i].sent || assets.queue[i].stopped { continue }
+        if assets.queue[i].sent || assets.queue[i].stopped || assets.queue[i].answer is .Some(_) { continue }
         if assets.busy + held >= WINDOW { return }
         assets.queue[i].sent = true
         assets.busy += 1
