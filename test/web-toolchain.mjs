@@ -14,8 +14,8 @@ try {
   write('clang', 'echo "$cc"; echo "Target: second line"')
   write('wasm-ld', 'echo "$ld"')
   write('other', 'echo "other 1.0"')
-  const linux = {compiler:'blood 0.0.23 (#304e45c1, store vintage #test)', cc:'Debian clang version 23.1.7', ld:'LLD 23.1.7'}
-  const mac = {compiler:'blood 0.0.23 (#d1b78d0b, store vintage #test)', cc:'Homebrew clang version 23.1.8', ld:'Homebrew LLD 23.1.8'}
+  const linux = {compiler:'blood 0.0.30 (#b47e811c, store vintage #test)', cc:'Debian clang version 23.1.7', ld:'LLD 23.1.7'}
+  const mac = {compiler:'blood 0.0.30 (#76630ce8, store vintage #test)', cc:'Homebrew clang version 23.1.8', ld:'Homebrew LLD 23.1.8'}
   function check(versions, error) {
     const env = {PATH:root + ':' + process.env.PATH, ENGINE:root, BLOOD:join(root, 'blood'), ...versions}
     const result = spawnSync(resolve('tools/web/build'), ['example'], {cwd:root, env, encoding:'utf8'})
@@ -24,8 +24,8 @@ try {
   }
   check(linux)
   check(mac)
-  check({...linux, compiler:'blood 0.0.23 (#different, store vintage #test)'}, /need Blood 0\.0\.23.*#different/)
-  check({...mac, compiler:'blood 0.0.30'}, /need Blood 0\.0\.23.*0\.0\.30/)
+  check({...linux, compiler:'blood 0.0.30 (#different, store vintage #test)'}, /need Blood 0\.0\.30.*#different/)
+  check({...mac, compiler:'blood 0.0.30'}, /need Blood 0\.0\.30.*0\.0\.30/)
   check({...mac, BLOOD:join(root, 'missing')}, /cannot run .*missing --version/)
   check({...linux, cc:mac.cc}, /need clang version 23\.1\.7.*23\.1\.8/)
   check({...mac, BLOOD_CC:join(root, 'other')}, /need clang version 23\.1\.8.*other 1\.0/)

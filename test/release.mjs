@@ -19,10 +19,10 @@ try {
   const start = readFileSync(join(sdk, 'README.md'), 'utf8').match(/## Quick start\n[\s\S]*?(?=\n## )/)[0]
   const steps = start.split('\n### ').filter(part => !part.startsWith('macOS')).flatMap(part => [...part.matchAll(/```sh\n([\s\S]*?)```/g)].map(block => block[1])).join('')
     .split('\n').filter(line => !line.startsWith('python3 -m http.server')).join('\n')
-  assert.match(steps, /blood-0\.0\.23-linux[\s\S]*tools\/web\/setup[\s\S]*tools\/web\/build examples\/lanterns/)
+  assert.match(steps, /blood-0\.0\.30-linux[\s\S]*tools\/web\/setup[\s\S]*tools\/web\/build examples\/lanterns/)
   if (!process.env.DOWNLOAD) {
     const cache = resolve('.tools'), curl = execFileSync('sh', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim()
-    writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *codeload*anomalyco*) cp '${cache}/source.tgz' source.tgz ;; *blood-0.0.23*) cp '${cache}/blood-0.0.23-linux-x86_64.tar.gz' .tools/blood.tar.gz ;; *) exec ${curl} "$@" ;; esac\n`)
+    writeFileSync(join(bin, 'curl'), `#!/bin/sh\ncase "$*" in *codeload*anomalyco*) cp '${cache}/source.tgz' source.tgz ;; *blood-0.0.30*) cp '${cache}/blood-0.0.30-linux-x86_64.tar.gz' .tools/blood.tar.gz ;; *) exec ${curl} "$@" ;; esac\n`)
     chmodSync(join(bin, 'curl'), 0o755)
   }
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH }

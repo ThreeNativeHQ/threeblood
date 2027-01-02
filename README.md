@@ -102,19 +102,19 @@ Use Clang and wasm-ld 23.1.7.
 
 ```sh
 mkdir -p .tools
-curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o .tools/blood.tar.gz
-echo '22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  .tools/blood.tar.gz' | sha256sum -c - && tar xf .tools/blood.tar.gz -C .tools
+curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz -o .tools/blood.tar.gz
+echo '634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  .tools/blood.tar.gz' | sha256sum -c - && tar xf .tools/blood.tar.gz -C .tools
 ```
 
 ### macOS arm64
 
-Use Clang and wasm-ld 23.1.8. With Homebrew's `llvm` and `lld` at this version, put them ahead of Apple's system compiler for this shell. Use the macOS archive of Blood 0.0.23 even if a newer version is on your PATH.
+Use Clang and wasm-ld 23.1.8. With Homebrew's `llvm` and `lld` at this version, put them ahead of Apple's system compiler for this shell. Use the macOS archive of Blood 0.0.30 even if a newer version is on your PATH.
 
 ```sh
 export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
 mkdir -p .tools
-curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-macos-arm64.tar.gz -o .tools/blood.tar.gz
-echo 'f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  .tools/blood.tar.gz' | shasum -a 256 -c - && tar xf .tools/blood.tar.gz -C .tools
+curl -fL https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-macos-arm64.tar.gz -o .tools/blood.tar.gz
+echo '302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed  .tools/blood.tar.gz' | shasum -a 256 -c - && tar xf .tools/blood.tar.gz -C .tools
 ```
 
 ### Build and run on either host

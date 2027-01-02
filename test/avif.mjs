@@ -19,7 +19,7 @@ assert.equal(files.length, 8, 'the test files')
 function buildDecoder() {
   const work = join(root, 'cli-work')
   mkdirSync(join(work, 'vendor'), { recursive: true })
-  cpSync('.tools/blood-037eb2aa20363c98c916fedfe5dfd4d4d20b1e56/std', join(work, 'std'), { recursive: true })
+  cpSync('.tools/blood-c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/std', join(work, 'std'), { recursive: true })
   cpSync('vendor/blood-3d-formats/avif', join(work, 'vendor/avif'), { recursive: true })
   cpSync('test/avif/cli', join(work, 'cli'), { recursive: true })
   writeFileSync(join(work, 'workspace.blood'), 'Workspace { members: ["std", "cli", "vendor/**"] }\n')

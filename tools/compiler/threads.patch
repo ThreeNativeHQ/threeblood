@@ -1,29 +1,47 @@
 --- a/compiler/drive_core/link_policy.blood
 +++ b/compiler/drive_core/link_policy.blood
-@@ -2011,2 +2011,3 @@
+@@ -2346,6 +2346,7 @@ pub fn link_wasm_args(target: Target, kind: LinkKind, purpose: EmitPurpose, keep
+     out.push("--export-if-defined=__wasm_call_ctors")
+     if kind is LinkKind.Executable && !wasi { out.push("--export-if-defined=main") }
      if kind is LinkKind.CDylib { out.push("--export-memory") }
 +    for arg in ["--shared-memory", "--import-memory", "--initial-memory=67108864", "--max-memory=2147483648", "--export=__stack_pointer", "--export=__wasm_init_tls", "--export=__tls_size", "--export=malloc"] { out.push(arg.clone()) }
      if purpose is EmitPurpose.Release {
+         let level = opt ?? OptLevel.O3
+         let opt_flag = opt_level_lld_flag(level)
 --- a/compiler/emit/cc/flags.blood
 +++ b/compiler/emit/cc/flags.blood
-@@ -248,2 +248,3 @@
+@@ -236,6 +236,7 @@ priv fn emit_cc_flags_for_resolved(purpose: blood.drive_core.EmitPurpose, target
+         }
+     }
      if wasm {
 +        out.push("-matomics")
          for wf in WASM_BASE_FEATURE_FLAGS {
+             if !out.contains(wf) { out.push(wf.clone()) }
+         }
 --- a/compiler/emit/cc/stage.blood
 +++ b/compiler/emit/cc/stage.blood
-@@ -268,2 +268,3 @@
+@@ -294,6 +294,7 @@ priv fn emit_rename_remarks(
+ priv fn emit_wasm_feature_attr(flag: str) -> Option<str> {
+     if flag == "-msimd128" { return Option.Some { value: "+simd128" } }
      if flag == "-mno-simd128" { return Option.Some { value: "-simd128" } }
 +    if flag == "-matomics" { return Option.Some { value: "+atomics" } }
      if flag == "-mbulk-memory" { return Option.Some { value: "+bulk-memory" } }
+     if flag == "-mmutable-globals" { return Option.Some { value: "+mutable-globals" } }
+     if flag == "-msign-ext" { return Option.Some { value: "+sign-ext" } }
 --- a/compiler/llvm/runtime/freestanding.blood
 +++ b/compiler/llvm/runtime/freestanding.blood
-@@ -166,3 +166,3 @@
+@@ -170,7 +170,7 @@ priv fn ensure_freestanding_alloc_intrinsics(mut out: str, pages: FreestandingPa
+ 
+ priv fn push_freestanding_globals(mut out: str, target: LlvmTarget, mode: RtMode, link: str, arena_capacity_bytes: u64, frame: FreestandingExportFrame, host_exports: FreestandingHostExports, pages: FreestandingPageSource) {
      push_freestanding_alloc_globals(mut out, pages, rt_tls_model(mode, target))
 -    out.push("@__blood_last_trap = ${link}global { i32, i32, ptr, i32 } zeroinitializer, align 4\n")
 +    out.push("@__blood_last_trap = ${link}thread_local global { i32, i32, ptr, i32 } zeroinitializer, align 4\n")
      if host_exports is FreestandingHostExports.Anchored {
-@@ -274,3 +274,15 @@
+         out.push("@llvm.used = appending global [3 x ptr] [ptr @blood_alloc, ptr @blood_free, ptr @__blood_last_trap_ptr], section \"llvm.metadata\"\n\n")
+     } else {
+@@ -297,7 +297,19 @@ priv fn push_freestanding_alloc_helpers(mut out: str, pages: FreestandingPageSou
+ 
+ priv fn push_freestanding_alloc_core(mut out: str, pages: FreestandingPageSource) {
      push_freestanding_alloc_helpers(mut out, pages)
 +    out.push("@__blood_heap_lock = private global i32 0, align 4\n")
 +    push_ir_fn(mut out, "define private void @__blood_lock() #0", [
@@ -39,12 +57,29 @@
 +    ])
 +    push_ir_fn(mut out, "define private noalias ptr @__blood_alloc_locked(i32 %size, i32 %align) #0", [
          ("entry", ["%al_z = icmp eq i32 %align, 0", "%al_m1 = sub i32 %align, 1", "%al_and = and i32 %align, %al_m1", "%al_np2 = icmp ne i32 %al_and, 0", "%al_hi = icmp ugt i32 %align, 1073741824", "%al_b0 = or i1 %al_z, %al_np2", "%al_bad = or i1 %al_b0, %al_hi", "br i1 %al_bad, label %fail, label %ok_align"]),
-@@ -306,3 +318,3 @@
+         ("ok_align", ["%req = call i32 @llvm.umax.i32(i32 %size, i32 1)", "%is_a16 = icmp ule i32 %align, 16", "%is_sm = icmp ule i32 %req, 488", "%try_fast = and i1 %is_a16, %is_sm", "br i1 %try_fast, label %fast_sm, label %chk_big"]),
+         // O(1) exact-size pop for `align <= 16` and block sizes `16..=496` (bins `1..=31`).
+@@ -341,7 +353,7 @@ priv fn push_freestanding_alloc_core(mut out: str, pages: FreestandingPageSource
+         ("ret_ok", ["%up = inttoptr i32 %ua to ptr", "ret ptr %up"]),
+         ("fail", ["ret ptr null"]),
      ])
 -    push_ir_fn(mut out, "define private void @__blood_wasm_free(ptr %p) #0", [
 +    push_ir_fn(mut out, "define private void @__blood_free_locked(ptr %p) #0", [
          ("entry", ["%isz = icmp eq ptr %p, null", "br i1 %isz, label %done, label %val"]),
-@@ -346,5 +358,8 @@
+         ("val", ["%blk = call i32 @__blood_wasm_blk_of(ptr %p)", "%ok = icmp ne i32 %blk, 0", "br i1 %ok, label %clear, label %bad"]),
+         ("clear", ["%bp = inttoptr i32 %blk to ptr", "%btag = load i32, ptr %bp, align 4", "%sz = and i32 %btag, -16", "store i32 0, ptr %bp, align 4", "%mp = getelementptr inbounds i8, ptr %bp, i32 4", "store i32 0, ptr %mp, align 4", "%pused = and i32 %btag, 2", "%merge_p = icmp eq i32 %pused, 0", "br i1 %merge_p, label %coal_p, label %chk_n"]),
+@@ -377,7 +389,7 @@ priv fn push_freestanding_alloc_libc(mut out: str, link: str, fresh_pages: Frees
+     // (including a reused `top_free` prefix when a request extends past `old_top`).
+     let (cal_alloc, cal_zero, cal_len): (Vec<str>, Vec<str>, str) = match fresh_pages {
+         FreestandingPageZero.Zeroed => (
+-            ["%n32 = trunc i64 %tot to i32", "%old_top = load i32, ptr @__blood_wasm_bump, align 4", "%p = call ptr @__blood_wasm_alloc(i32 %n32, i32 16)", "%null = icmp eq ptr %p, null", "br i1 %null, label %oom, label %zero"],
++            ["%n32 = trunc i64 %tot to i32", "call void @__blood_lock()", "%old_top = load i32, ptr @__blood_wasm_bump, align 4", "%p = call ptr @__blood_alloc_locked(i32 %n32, i32 16)", "store atomic i32 0, ptr @__blood_heap_lock release, align 4", "%null = icmp eq ptr %p, null", "br i1 %null, label %oom, label %zero"],
+             ["%ua = ptrtoint ptr %p to i32", "%has_dirty = icmp ult i32 %ua, %old_top", "%span = sub i32 %old_top, %ua", "%dlen0 = select i1 %has_dirty, i32 %span, i32 0", "%zlen = call i32 @llvm.umin.i32(i32 %dlen0, i32 %n32)", "%nz = icmp ne i32 %zlen, 0", "br i1 %nz, label %fill, label %done"],
+             "%zlen",
+         )
+@@ -396,9 +408,12 @@ priv fn push_freestanding_alloc_libc(mut out: str, link: str, fresh_pages: Frees
+         ("oom", ["ret ptr null"]),
+     ])
      push_ir_fn(mut out, "define ${link}ptr @realloc(ptr %p, i32 %bytes) #0", [
 +        ("entry", ["call void @__blood_lock()", "%r = call ptr @__blood_realloc_locked(ptr %p, i32 %bytes)", "store atomic i32 0, ptr @__blood_heap_lock release, align 4", "ret ptr %r"]),
 +    ])
@@ -54,12 +89,38 @@
 -        ("fresh_only", ["%fp = tail call ptr @__blood_wasm_alloc(i32 %bytes, i32 16)", "ret ptr %fp"]),
 +        ("fresh_only", ["%fp = tail call ptr @__blood_alloc_locked(i32 %bytes, i32 16)", "ret ptr %fp"]),
          ("inspect", ["%blk = call i32 @__blood_wasm_blk_of(ptr %p)", "%ok_b = icmp ne i32 %blk, 0", "br i1 %ok_b, label %decode, label %bad"]),
-@@ -370,6 +385,6 @@
+         ("decode", ["%bp = inttoptr i32 %blk to ptr", "%btag = load i32, ptr %bp, align 4", "%sz = and i32 %btag, -16", "%flags = and i32 %btag, 3", "%old_use = sub i32 %sz, 8", "%bz = icmp eq i32 %bytes, 0", "br i1 %bz, label %move_blk, label %chk_max"]),
+         ("chk_max", ["%too_big = icmp uge i32 %bytes, 2147483632", "br i1 %too_big, label %oom, label %chk_fit"]),
+@@ -425,7 +440,7 @@ priv fn push_freestanding_alloc_libc(mut out: str, link: str, fresh_pages: Frees
+         ("read_prev", ["%pfa = sub i32 %blk, 4", "%pfp = inttoptr i32 %pfa to ptr", "%psz_r = load i32, ptr %pfp, align 4", "%pblk_r = sub i32 %blk, %psz_r", "%pcomb = add i32 %psz_r, %comb", "%fits_p = icmp uge i32 %pcomb, %gneed", "%delta = sub i32 %gneed, %comb", "%half = lshr i32 %old_use, 1", "%prop = icmp uge i32 %delta, %half", "%take_now = and i1 %fits_p, %prop", "br i1 %take_now, label %take_prev, label %try_top"]),
+         ("try_top", ["%pblk_t = phi i32 [ 0, %try_prev ], [ %pblk_r, %read_prev ]", "%psz_t = phi i32 [ 0, %try_prev ], [ %psz_r, %read_prev ]", "%pcomb_t = phi i32 [ 0, %try_prev ], [ %pcomb, %read_prev ]", "%fits_t = phi i1 [ false, %try_prev ], [ %fits_p, %read_prev ]", "br i1 %at_top, label %ext_top, label %try_move"]),
+         ("try_move", ["br i1 %fits_t, label %move_or_prev, label %move_blk"]),
+-        ("move_or_prev", ["%mnp = call ptr @__blood_wasm_alloc(i32 %bytes, i32 16)", "%mnnull = icmp eq ptr %mnp, null", "br i1 %mnnull, label %take_prev, label %copy"]),
++        ("move_or_prev", ["%mnp = call ptr @__blood_alloc_locked(i32 %bytes, i32 16)", "%mnnull = icmp eq ptr %mnp, null", "br i1 %mnnull, label %take_prev, label %copy"]),
+         ("ext_top", ["%blk64 = zext i32 %blk to i64", "%gn64 = zext i32 %gneed to i64", "%nend64 = add i64 %blk64, %gn64", "%egok = call i1 @__blood_wasm_grow_to(i64 %nend64)", "br i1 %egok, label %ext_done, label %try_prev_top"]),
+         ("try_prev_top", ["br i1 %fits_t, label %take_prev, label %chk_prev_grow"]),
+         ("chk_prev_grow", ["br i1 %has_p, label %ext_prev_top, label %move_blk"]),
+@@ -440,10 +455,10 @@ priv fn push_freestanding_alloc_libc(mut out: str, link: str, fresh_pages: Frees
+         ("tp_all", ["%pend = add i32 %pblk, %ptot", "call void @__blood_wasm_mark_next(i32 %pend)", "ret ptr %pnp"]),
+         ("ext_done", ["%nend = trunc i64 %nend64 to i32", "store i32 %nend, ptr @__blood_wasm_bump, align 4", "store i32 0, ptr @__blood_wasm_top_free, align 4", "%etag = or i32 %gneed, %flags", "store i32 %etag, ptr %bp, align 4", "ret ptr %p"]),
          ("in_place", ["ret ptr %p"]),
--        ("move_blk", ["%np = call ptr @__blood_wasm_alloc(i32 %bytes, i32 16)", "%nnull = icmp eq ptr %np, null", "br i1 %nnull, label %oom, label %copy"]),
-+        ("move_blk", ["%np = call ptr @__blood_alloc_locked(i32 %bytes, i32 16)", "%nnull = icmp eq ptr %np, null", "br i1 %nnull, label %oom, label %copy"]),
-         ("copy", ["%clen = call i32 @llvm.umin.i32(i32 %old_use, i32 %bytes)", "%has_c = icmp ne i32 %clen, 0", "br i1 %has_c, label %do_cp, label %rel_old"]),
+-        ("move_blk", ["%np0 = call ptr @__blood_wasm_alloc(i32 %bytes, i32 16)", "%nnull = icmp eq ptr %np0, null", "br i1 %nnull, label %oom, label %copy"]),
++        ("move_blk", ["%np0 = call ptr @__blood_alloc_locked(i32 %bytes, i32 16)", "%nnull = icmp eq ptr %np0, null", "br i1 %nnull, label %oom, label %copy"]),
+         ("copy", ["%np = phi ptr [ %np0, %move_blk ], [ %mnp, %move_or_prev ]", "%clen = call i32 @llvm.umin.i32(i32 %old_use, i32 %bytes)", "%has_c = icmp ne i32 %clen, 0", "br i1 %has_c, label %do_cp, label %rel_old"]),
          ("do_cp", ["call void @llvm.memcpy.p0.p0.i32(ptr nonnull align 16 %np, ptr nonnull align 16 %p, i32 %clen, i1 false)", "br label %rel_old"]),
 -        ("rel_old", ["call void @__blood_wasm_free(ptr %p)", "ret ptr %np"]),
 +        ("rel_old", ["call void @__blood_free_locked(ptr %p)", "ret ptr %np"]),
          ("bad", ["call void @__blood_trap_double_free(ptr @.rt_site) #1", "unreachable"]),
+         ("oom", ["ret ptr null"]),
+     ])
+--- a/compiler/llvm/runtime/wasm.blood
++++ b/compiler/llvm/runtime/wasm.blood
+@@ -91,7 +91,7 @@ priv const WASM_LATCH_RETIRE_IR: str = "store volatile i32 2, ptr @__blood_wasm_
+ priv fn ensure_wasm_latch_runtime(mut out: str, link: str) {
+     if out.contains("@__blood_wasm_latch = ") { return }
+     ensure_rt_decl(mut out, "@llvm.trap", DECL_TRAP)
+-    out.push("@__blood_wasm_latch = ${link}global i32 0, align 4\n")
++    out.push("@__blood_wasm_latch = ${link}thread_local global i32 0, align 4\n")
+     push_ir_fn(mut out, "define ${link}void @__blood_wasm_enter() #0", [
+         ("entry", [
+             "%s = load volatile i32, ptr @__blood_wasm_latch, align 4",

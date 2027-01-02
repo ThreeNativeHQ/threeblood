@@ -218,7 +218,7 @@ ${chart(native[0].host, native)}
 
 <section id="start">
 <h2>Quick start</h2>
-<p class="lead">Clone <a href="${REPO}">the repository</a>. Then get Blood 0.0.23, and build the scene at the top of this page.</p>
+<p class="lead">Clone <a href="${REPO}">the repository</a>. Then get Blood 0.0.30, and build the scene at the top of this page.</p>
 <h3>1. Get Blood</h3>
 <details name="host" open><summary>Linux x86-64, with Clang and wasm-ld 23.1.7</summary>${shell(setup.linux, 'Commands for Linux')}</details>
 <details name="host"><summary>macOS arm64, with Clang and wasm-ld 23.1.8</summary>${shell(setup.mac, 'Commands for macOS')}</details>
