@@ -1,12 +1,14 @@
-//! The sound graph as a C library.
+//! The sound graph and the connections as a C library.
 
 mod audio;
 mod effect;
+mod net;
 mod stream;
 
 use std::sync::{Arc, Mutex};
 
 use audio::{Audio, Push};
+use net::Net;
 
 pub struct Sound {
     audio: Audio,
@@ -113,6 +115,42 @@ pub unsafe extern "C" fn threeblood_sound_free(sound: *mut Sound) {
     if !sound.is_null() {
         drop(unsafe { Box::from_raw(sound) });
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn threeblood_net_new() -> *mut Net {
+    Box::into_raw(Box::default())
+}
+
+/// The result is 0 for words that are not a call of src/gpu/net.blood.
+///
+/// # Safety
+/// `net` must be a live pointer from `threeblood_net_new`, and `words` must point to `count` words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_run(net: *mut Net, code: u32, words: *const u32, count: u64) -> u32 {
+    let input = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(words, count as usize) } };
+    unsafe { &mut *net }.run(code, input).is_some() as u32
+}
+
+/// # Safety
+/// `net` must be a live pointer from `threeblood_net_new`, and `words` must point to `capacity` writable words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_take(net: *mut Net, words: *mut u32, capacity: u64) -> u64 {
+    unsafe { (*net).take(std::slice::from_raw_parts_mut(words, capacity as usize)) as u64 }
+}
+
+/// # Safety
+/// `net` must be a live pointer from `threeblood_net_new`, and `bytes` must point to `capacity` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_block(net: *mut Net, bytes: *mut u8, capacity: u64) {
+    unsafe { (*net).block(std::slice::from_raw_parts_mut(bytes, capacity as usize)) }
+}
+
+/// # Safety
+/// `net` must be a pointer from `threeblood_net_new` that is not freed yet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn threeblood_net_free(net: *mut Net) {
+    drop(unsafe { Box::from_raw(net) });
 }
 
 #[cfg(test)]

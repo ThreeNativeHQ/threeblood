@@ -45,6 +45,8 @@ export function executor(device, canvas, memory, push, show,
   const sound = audio(push)
   // Made at the first call of src/gpu/window.blood.
   let display
+  // net.js and its connections, from the first netOpen on.
+  let loading, network
   let dfgTexture, dfgView, dfgSampler
   const lut = dfg(device).then(made => { dfgTexture = made.texture; dfgView = made.view; dfgSampler = made.sampler })
   const reported = new Set()
@@ -352,6 +354,15 @@ export function executor(device, canvas, memory, push, show,
         at = next
         continue
       }
+      if (code >= 100 && code <= 103) {
+        if (next <= at) throw Error('Invalid network command ' + code)
+        // A copy, because the app can change its memory before the file is there.
+        const args = words.slice(at + 1, next)
+        loading ||= import('./net.js').then(({ net }) => { network = net(push) })
+        loading.then(() => network.run(code, args)).catch(error => show('ThreeBlood network: ' + error.message))
+        at = next
+        continue
+      }
       if (!command || next === at) throw Error('Invalid GPU command ' + code)
       const bit = code === 21 ? 1 : code === 22 ? 2 << words[at + 1] : code === 23 ? 512 << words[at + 1] : code === 24 ? 1 << 30 : 0
       at++
@@ -410,6 +421,8 @@ export function executor(device, canvas, memory, push, show,
   }
   return {
     execute, fault,
+    // The data of the connections, for the next frame of the app.
+    poll() { network?.poll() },
     lost: () => lost,
     // False for an animation frame that targetFrameRate skips.
     due: time => !display || display.due(time),
@@ -421,6 +434,7 @@ export function executor(device, canvas, memory, push, show,
       lost = true
       display?.dispose()
       sound.dispose()
+      network?.dispose()
       for (const object of objects) object?.destroy?.()
       dfgTexture?.destroy()
       objects.length = 0
