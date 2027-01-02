@@ -91,6 +91,7 @@ The test server is a small Rust program in `test/net/server/`. It sends back wha
 ## Decisions
 
 - 2027-01-01 (João): UDP first, WebSocket as the fallback.
+- 2027-01-01 (João): "Accept 2.5 MB in every native app". The network code adds 2,527,408 bytes to the Linux program. So there is no cargo feature and no second build without it.
 - 2027-01-01 (agent): WebTransport on native too, and not raw UDP. Raw UDP needs a second protocol on the server and our own encryption and resend logic.
 - 2027-01-01 (agent): Three.js has no network API, so there is no name to keep. The calls stay in `three.gpu` beside the other host calls and follow their style.
 - 2027-01-01 (agent): commands 100 to 103 and records 48 to 51. PRD-041 takes command 88 and record 11, and the window has 90 to 99.
