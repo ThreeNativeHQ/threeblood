@@ -13,6 +13,7 @@ import { LUTCubeLoader } from 'three/addons/loaders/LUTCubeLoader.js'
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js'
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
+import { TGALoader } from 'three/addons/loaders/TGALoader.js'
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
 import {
   FloatType, IntType, BufferAttribute, Float32BufferAttribute, Float16BufferAttribute,
@@ -1137,3 +1138,86 @@ console.log('addons: OBJLoader matched r188')
   for (const file of ['slotted_disk.stl', 'pr2_head_pan.stl', 'colored.stl']) stlCheck('r188 ' + file, readFileSync('test/addons/assets/' + file))
 }
 console.log('addons: STLLoader matched r188')
+
+// ---------- TGALoader ----------
+{
+  const tgaIn = arr => { const b = Array.from(arr); return [b.length, ...b] }
+  const tgaCheck = (label, raw) => {
+    const bytes = Uint8Array.from(raw)
+    const t = new Trace()
+    let r = null
+    try { r = new TGALoader().parse(bytes.buffer) } catch (e) { t.num(1) }
+    if (r !== null) {
+      t.num(10)
+      t.num(r.width); t.num(r.height); t.bool(r.flipY === true); t.bool(r.generateMipmaps === true)
+      t.num(r.minFilter); t.num(r.format ?? 1023); t.num(r.type ?? 1009)
+      const data = new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength)
+      t.num(data.length)
+      for (const b of data) t.num(b)
+    }
+    sameTrace(run('tga', tgaIn(bytes)), t.v, 'TGALoader ' + label)
+  }
+  const tgaFile = o => Uint8Array.from([
+    (o.id ?? []).length, o.ctype ?? 0, o.type ?? 2, (o.cindex ?? 0) & 255, (o.cindex ?? 0) >> 8,
+    (o.clen ?? 0) & 255, (o.clen ?? 0) >> 8, o.csize ?? 0, 0, 0, 0, 0,
+    o.width & 255, o.width >> 8, o.height & 255, o.height >> 8, o.pixel, o.flags ?? 0,
+    ...(o.id ?? []), ...(o.palette ?? []), ...(o.pixels ?? []),
+  ])
+  const ramp = (n, start, step) => Array.from({ length: n }, (_, i) => (start + i * step) & 255)
+
+  // 24-bit RGB in all four corner orders: the first row of the file is the bottom or the top, left or right.
+  const rgb24 = ramp(18, 10, 7)
+  for (const [name, flags] of [['bottom left', 0], ['bottom right', 0x10], ['top left', 0x20], ['top right', 0x30]]) {
+    tgaCheck('rgb24 ' + name, tgaFile({ width: 3, height: 2, pixel: 24, flags, pixels: rgb24 }))
+  }
+  tgaCheck('rgb32', tgaFile({ width: 2, height: 2, pixel: 32, flags: 0x20, pixels: ramp(16, 1, 3) }))
+  tgaCheck('rgb16', tgaFile({ width: 2, height: 2, pixel: 16, flags: 0x20, pixels: [0x00, 0x7c, 0xff, 0x7f, 0x1f, 0x00, 0xe0, 0x03, 0x00, 0x80, 0x34, 0x12, 0xff, 0xff, 0x55, 0xaa] }))
+  tgaCheck('grey8', tgaFile({ type: 3, width: 2, height: 2, pixel: 8, flags: 0x20, pixels: [0, 90, 180, 255] }))
+  tgaCheck('grey16', tgaFile({ type: 3, width: 2, height: 2, pixel: 16, flags: 0, pixels: [1, 2, 3, 4, 5, 6, 7, 8] }))
+  const palette = [1, 2, 3, 10, 20, 30, 100, 150, 200, 250, 251, 252]
+  tgaCheck('indexed8', tgaFile({ type: 1, ctype: 1, csize: 24, clen: 4, width: 2, height: 2, pixel: 8, flags: 0x20, palette, pixels: [0, 1, 2, 3] }))
+  tgaCheck('indexed8 offset', tgaFile({ type: 1, ctype: 1, csize: 24, clen: 2, cindex: 2, width: 2, height: 1, pixel: 8, flags: 0x20, palette: [9, 8, 7, 6, 5, 4], pixels: [2, 3] }))
+  tgaCheck('indexed8 outside palette', tgaFile({ type: 1, ctype: 1, csize: 24, clen: 2, width: 2, height: 1, pixel: 8, flags: 0x20, palette: [9, 8, 7, 6, 5, 4], pixels: [0, 5] }))
+  tgaCheck('indexed8 with 16 bits', tgaFile({ type: 1, ctype: 1, csize: 24, clen: 1, width: 1, height: 1, pixel: 16, palette: [1, 2, 3], pixels: [0, 0] }))
+  tgaCheck('indexed16 two pixels', tgaFile({ type: 1, ctype: 1, csize: 24, clen: 1, width: 2, height: 1, pixel: 16, palette: [1, 2, 3], pixels: [10, 20, 30, 40] }))
+  tgaCheck('id field', tgaFile({ id: [1, 2, 3, 4, 5], width: 1, height: 1, pixel: 24, flags: 0x20, pixels: [1, 2, 3] }))
+
+  // Run-length packing: one repeated pixel, then a run of written pixels.
+  tgaCheck('rle rgb24', tgaFile({ type: 10, width: 3, height: 2, pixel: 24, flags: 0x20, pixels: [0x82, 10, 20, 30, 0x02, 40, 50, 60, 70, 80, 90, 100, 110, 120] }))
+  tgaCheck('rle rgb32', tgaFile({ type: 10, width: 2, height: 2, pixel: 32, flags: 0x20, pixels: [0x81, 1, 2, 3, 4, 0x01, 5, 6, 7, 8, 9, 10, 11, 12] }))
+  tgaCheck('rle grey8', tgaFile({ type: 11, width: 4, height: 1, pixel: 8, flags: 0x20, pixels: [0x83, 77, 0x80, 200] }))
+  tgaCheck('rle grey16', tgaFile({ type: 11, width: 3, height: 1, pixel: 16, flags: 0x20, pixels: [0x81, 1, 2, 0x00, 3, 4] }))
+  tgaCheck('rle indexed', tgaFile({ type: 9, ctype: 1, csize: 24, clen: 2, width: 4, height: 1, pixel: 8, flags: 0x20, palette: [9, 8, 7, 6, 5, 4], pixels: [0x81, 1, 0x01, 0, 1] }))
+  tgaCheck('rle raw past end', tgaFile({ type: 10, width: 1, height: 1, pixel: 24, flags: 0x20, pixels: [0x02, 1, 2, 3, 4, 5, 6, 7, 8, 9] }))
+
+  // A broken header is an error, as r188 throws.
+  tgaCheck('no data type', tgaFile({ type: 0, width: 1, height: 1, pixel: 24 }))
+  tgaCheck('bad type', tgaFile({ type: 5, width: 1, height: 1, pixel: 24 }))
+  tgaCheck('indexed no colormap', tgaFile({ type: 1, width: 1, height: 1, pixel: 8, pixels: [0] }))
+  tgaCheck('indexed colormap size 16', tgaFile({ type: 1, ctype: 1, csize: 16, clen: 1, width: 1, height: 1, pixel: 8, palette: [0, 0], pixels: [0] }))
+  tgaCheck('rgb with colormap', tgaFile({ type: 2, ctype: 1, csize: 24, clen: 1, width: 1, height: 1, pixel: 24, palette: [1, 2, 3], pixels: [1, 2, 3] }))
+  tgaCheck('zero width', tgaFile({ width: 0, height: 1, pixel: 24 }))
+  tgaCheck('zero height', tgaFile({ width: 1, height: 0, pixel: 24 }))
+  tgaCheck('bad pixel size', tgaFile({ width: 1, height: 1, pixel: 12, pixels: [0, 0] }))
+  tgaCheck('rle run past end', tgaFile({ type: 10, width: 2, height: 1, pixel: 24, flags: 0x20, pixels: [0x84, 1, 2, 3] }))
+  // r188 allocates width * height * 4 bytes for the picture before it reads a pixel: 17 GB here.
+  const tgaRejects = (label, raw) => {
+    const got = run('tga', tgaIn(Uint8Array.from(raw)))
+    assert.deepEqual(got, [1], 'TGALoader ' + label + ' should be an error')
+  }
+  tgaRejects('huge', tgaFile({ width: 65535, height: 65535, pixel: 32, pixels: [] }))
+  tgaRejects('rgb 8 bits', tgaFile({ type: 2, width: 2, height: 1, pixel: 8, pixels: [1, 2] }))
+  // The textures of the r188 example webgl_loader_texture_tga: 256 by 256, grey and indexed.
+  for (const file of ['crate_grey8.tga', 'crate_color8.tga']) tgaCheck('r188 ' + file, readFileSync('test/addons/assets/' + file))
+  // A cut file gives a result or an error, as r188 does (1 an error, otherwise a picture).
+  const tgaEither = (label, raw) => {
+    const bytes = Uint8Array.from(raw)
+    const got = run('tga', tgaIn(bytes))
+    assert(got.length === 1 && got[0] === 1 || got[0] === 10, 'TGALoader ' + label + ': ' + JSON.stringify(got.slice(0, 4)))
+  }
+  tgaEither('short header', [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0])
+  tgaEither('id past end', [200, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0, 9, 9])
+  tgaEither('cut pixel data', tgaFile({ width: 2, height: 2, pixel: 24, flags: 0x20, pixels: [1, 2, 3] }))
+  tgaEither('rle cut', tgaFile({ type: 10, width: 2, height: 1, pixel: 24, flags: 0x20, pixels: [0x81, 1, 2] }))
+}
+console.log('addons: TGALoader matched r188')

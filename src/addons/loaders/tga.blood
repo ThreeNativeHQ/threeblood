@@ -1,0 +1,257 @@
+// Port of three r188 TGALoader (examples/jsm/loaders/TGALoader.js). See LICENSE-three.
+// TGA is an 18-byte header, an optional colormap and id, then rows of 8, 16, 24 or 32 bit
+// pixels, with or without run-length packing and in one of four corner orders.
+namespace three
+
+// It has its own type, as EXRLoader has, so its calls are known when the app compiles and no other app links this code.
+@derive(Copy, Eq) pub struct TGALoader { priv base: Loader }
+
+pub fn TGALoader.new(manager: Option<LoadingManager> = .None) -> TGALoader {
+    TGALoader { base: newLoader(LOADER_DATA, manager) }
+}
+
+// What TGALoader has from Loader of r188.
+pub fn TGALoader.manager(l: TGALoader) -> LoadingManager { l.base.manager() }
+pub fn TGALoader.path(l: TGALoader) -> str { l.base.path() }
+pub fn TGALoader.setPath(l: TGALoader, path: str) -> TGALoader { let _ = l.base.setPath(path); l }
+pub fn TGALoader.resourcePath(l: TGALoader) -> str { l.base.resourcePath() }
+pub fn TGALoader.setResourcePath(l: TGALoader, resourcePath: str) -> TGALoader { let _ = l.base.setResourcePath(resourcePath); l }
+pub fn TGALoader.crossOrigin(l: TGALoader) -> str { l.base.crossOrigin() }
+pub fn TGALoader.setCrossOrigin(l: TGALoader, crossOrigin: str) -> TGALoader { let _ = l.base.setCrossOrigin(crossOrigin); l }
+pub fn TGALoader.withCredentials(l: TGALoader) -> bool { l.base.withCredentials() }
+pub fn TGALoader.setWithCredentials(l: TGALoader, value: bool) -> TGALoader { let _ = l.base.setWithCredentials(value); l }
+pub fn TGALoader.requestHeader(l: TGALoader) -> std.json.Value { l.base.requestHeader() }
+pub fn TGALoader.setRequestHeader(l: TGALoader, requestHeader: std.json.Value) -> TGALoader { let _ = l.base.setRequestHeader(requestHeader); l }
+pub fn TGALoader.abort(l: TGALoader) -> TGALoader { let _ = l.base.abort(); l }
+
+pub fn TGALoader.parse(l: TGALoader, data: [u8]) -> DataTextureLoaderTexData fails { LoadError } {
+    let _ = l
+    parseTGA(data)?
+}
+pub fn TGALoader.createDataTexture(l: TGALoader, data: [u8]) -> Texture fails { LoadError } {
+    let texData = TGALoader.parse(l, data)?
+    let texture = DataTexture.new()
+    applyTexData(texture, texData)
+    texture
+}
+pub fn TGALoader.load(l: TGALoader, url: str, onLoad: Option<fn(Texture) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) -> Texture {
+    let texture = DataTexture.new()
+    requestFile(l.base, url, LoadRequest { texture, generation: nextGeneration(texture), onLoad, onProgress, onError, bytesLoad: .Some(tgaArrived) })
+    texture
+}
+pub fn TGALoader.loadAsync(l: TGALoader, url: str, onProgress: Option<fn(str, u64, u64) -> ()> = .None) -> LoaderRequest<Texture> { openFile(l.base, url, onProgress, tgaFile) }
+
+priv fn tgaArrived(req: LoadRequest, data: [u8]) {
+    let texture = req.texture
+    if textureDisposed(texture) || generationOf(texture) != req.generation { return }
+    match try parseTGA(data) {
+        .Ok(texData) => {
+            applyTexData(texture, texData)
+            if req.onLoad is .Some(done) { done(texture) }
+        }
+        .Err(LoadError.Failed { message }) => {
+            req.manager.itemError(req.url)
+            if req.onError is .Some(report) { report(message) }
+        }
+    }
+}
+priv fn tgaFile(l: Loader, move bytes: Vec<u8>) -> Texture {
+    match try TGALoader.createDataTexture(TGALoader { base: l }, bytes.view_of()) { .Ok(texture) => texture, .Err(_) => Texture {} }
+}
+
+// ---------- the .tga format ----------
+
+priv struct TgaHeader {
+    idLength: u64 = 0
+    colormapType: u64 = 0
+    imageType: u64 = 0
+    colormapIndex: u64 = 0
+    colormapLength: u64 = 0
+    colormapSize: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    pixelSize: u64 = 0
+    flags: u64 = 0
+}
+
+priv fn tgaError(message: str) -> LoadError { LoadError.Failed { message: "THREE.TGALoader: ".concat(message) } }
+
+// A byte of the file. r188 reads a Uint8Array, where a place outside it gives 0.
+priv fn tgaAt(b: [u8], at: u64) -> u8 { if at < b.len { b[at] } else { 0u8 } }
+
+priv fn tgaV2(b: [u8], at: u64) -> u64 { tgaAt(b, at).to_u64() | tgaAt(b, at + 1u64).to_u64() << 8 }
+
+// r188 tgaCheckHeader.
+priv fn tgaCheckHeader(h: TgaHeader) fails { LoadError } {
+    if h.imageType == 1u64 || h.imageType == 9u64 {
+        if h.colormapLength > 256u64 || h.colormapSize != 24u64 || h.colormapType != 1u64 { fail tgaError("Invalid type colormap data for indexed type.") }
+    } else if h.imageType == 2u64 || h.imageType == 3u64 || h.imageType == 10u64 || h.imageType == 11u64 {
+        if h.colormapType != 0u64 { fail tgaError("Invalid type colormap data for colormap type.") }
+    } else if h.imageType == 0u64 {
+        fail tgaError("No data.")
+    } else {
+        fail tgaError("Invalid type ".concat(std.text.show(h.imageType)))
+    }
+    if h.width == 0u64 || h.height == 0u64 { fail tgaError("Invalid image size.") }
+    if h.pixelSize != 8u64 && h.pixelSize != 16u64 && h.pixelSize != 24u64 && h.pixelSize != 32u64 { fail tgaError("Invalid pixel size ".concat(std.text.show(h.pixelSize))) }
+}
+
+priv fn tgaByte(bytes: Vec<u8>, at: u64) -> u8 { if at < bytes.len() { bytes[at] } else { 0u8 } }
+
+// A colormap byte. r188 reads a Uint8Array, where a place outside it gives 0.
+priv fn tgaPalette(palette: [u8], at: i64) -> u8 { if at < 0i64 || at.to_u64() >= palette.len { 0u8 } else { palette[at.to_u64()] } }
+
+priv fn parseTGA(b: [u8]) -> DataTextureLoaderTexData fails { LoadError } {
+    // r188 tests buffer.length < 19, which is undefined for an ArrayBuffer, so a shorter file reads zeros.
+    let h = TgaHeader {
+        idLength: tgaAt(b, 0u64).to_u64(),
+        colormapType: tgaAt(b, 1u64).to_u64(),
+        imageType: tgaAt(b, 2u64).to_u64(),
+        colormapIndex: tgaV2(b, 3u64),
+        colormapLength: tgaV2(b, 5u64),
+        colormapSize: tgaAt(b, 7u64).to_u64(),
+        // origin x and y, bytes 8 to 11, are not used.
+        width: tgaV2(b, 12u64),
+        height: tgaV2(b, 14u64),
+        pixelSize: tgaAt(b, 16u64).to_u64(),
+        flags: tgaAt(b, 17u64).to_u64(),
+    }
+    tgaCheckHeader(h)?
+    if h.idLength + 18u64 > b.len { fail tgaError("No data.") }
+    let offset = 18u64 + h.idLength
+
+    let useRle = false
+    let usePal = false
+    let useGrey = false
+    if h.imageType == 9u64 { useRle = true; usePal = true }
+    else if h.imageType == 1u64 { usePal = true }
+    else if h.imageType == 10u64 { useRle = true }
+    else if h.imageType == 3u64 { useGrey = true }
+    else if h.imageType == 11u64 { useRle = true; useGrey = true }
+
+    let pixelBytes = h.pixelSize >> 3
+    let pixelCount = h.width * h.height
+    // The pixels of one picture: 8192 by 8192, as in EXR. A limit before an allocation.
+    if pixelCount > EXR_MAX_PIXELS { fail tgaError("the picture is too large") }
+    let pixelTotal = pixelCount * pixelBytes
+
+    let palette: [u8] = b[0u64..0u64]
+    if usePal {
+        let paletteBytes = h.colormapLength * (h.colormapSize >> 3)
+        if offset + paletteBytes > b.len { fail tgaError("the file is too short") }
+        palette = b[offset..offset + paletteBytes]
+        offset += paletteBytes
+    }
+
+    let pixels: Vec<u8> = Vec.filled(pixelTotal, 0u8)
+    if useRle {
+        let shift = 0u64
+        let pos = offset
+        while shift < pixelTotal {
+            if pos >= b.len { fail tgaError("the file is too short") }
+            let c = b[pos].to_u64()
+            pos += 1u64
+            let count = (c & 0x7fu64) + 1u64
+            if c & 0x80u64 != 0u64 {
+                // One pixel, written count times. r188 throws when the row of pixels overflows.
+                if pos + pixelBytes > b.len { fail tgaError("the file is too short") }
+                let i = 0u64
+                while i < count {
+                    let target = shift + i * pixelBytes
+                    if target + pixelBytes > pixelTotal { fail tgaError("the run of pixels is past the end") }
+                    for k: u64 in 0..pixelBytes { pixels[target + k] = b[pos + k] }
+                    i += 1u64
+                }
+                pos += pixelBytes
+                shift += pixelBytes * count
+            } else {
+                let bytes = count * pixelBytes
+                if pos + bytes > b.len { fail tgaError("the file is too short") }
+                let i = 0u64
+                while i < bytes {
+                    if shift + i < pixelTotal { pixels[shift + i] = b[pos + i] }
+                    i += 1u64
+                }
+                pos += bytes
+                shift += bytes
+            }
+        }
+    } else {
+        // An indexed file without packing has one byte for each pixel.
+        let bytes = if usePal { pixelCount } else { pixelTotal }
+        if offset + bytes > b.len { fail tgaError("the file is too short") }
+        pixels = b[offset..offset + bytes].to_vec()
+    }
+
+    // Which pixels the file holds, and how many bytes each one takes.
+    let kind = 0u64
+    if useGrey {
+        if h.pixelSize == 8u64 { kind = 1u64 }
+        else if h.pixelSize == 16u64 { kind = 2u64 }
+        else { fail tgaError("Format not supported.") }
+    } else {
+        if h.pixelSize == 8u64 {
+            // r188 reads eight-bit pixels as palette indexes, and its palette is empty without a colormap.
+            if !usePal { fail tgaError("Format not supported.") }
+            kind = 3u64
+        }
+        else if h.pixelSize == 16u64 { kind = 4u64 }
+        else if h.pixelSize == 24u64 { kind = 5u64 }
+        else if h.pixelSize == 32u64 { kind = 6u64 }
+        else { fail tgaError("Format not supported.") }
+    }
+
+    // The origin bits say which corner of the picture the first row of pixels is.
+    let origin = (h.flags & 0x30u64) >> 4u64
+    let bottom = origin == 0u64 || origin == 1u64
+    let right = origin == 1u64 || origin == 3u64
+    let data: Vec<u8> = Vec.filled(pixelCount * 4u64, 0u8)
+    let row = 0u64
+    while row < h.height {
+        let y = if bottom { h.height - 1u64 - row } else { row }
+        let col = 0u64
+        while col < h.width {
+            let x = if right { h.width - 1u64 - col } else { col }
+            let target = (x + h.width * y) * 4u64
+            let source = (row * h.width + col) * pixelBytes
+            if kind == 1u64 {
+                let grey = tgaByte(pixels, source)
+                data[target] = grey
+                data[target + 1u64] = grey
+                data[target + 2u64] = grey
+                data[target + 3u64] = 255u8
+            } else if kind == 2u64 {
+                let grey = tgaByte(pixels, source)
+                data[target] = grey
+                data[target + 1u64] = grey
+                data[target + 2u64] = grey
+                data[target + 3u64] = tgaByte(pixels, source + 1u64)
+            } else if kind == 3u64 {
+                let index = tgaByte(pixels, source).to_i64() - h.colormapIndex.to_i64()
+                data[target] = tgaPalette(palette, index * 3i64 + 2i64)
+                data[target + 1u64] = tgaPalette(palette, index * 3i64 + 1i64)
+                data[target + 2u64] = tgaPalette(palette, index * 3i64)
+                data[target + 3u64] = 255u8
+            } else if kind == 4u64 {
+                let color = tgaByte(pixels, source).to_u64() | tgaByte(pixels, source + 1u64).to_u64() << 8
+                data[target] = ((color & 0x7C00u64) >> 7).to_u8()
+                data[target + 1u64] = ((color & 0x03E0u64) >> 2).to_u8()
+                data[target + 2u64] = ((color & 0x001Fu64) << 3).to_u8()
+                data[target + 3u64] = if color & 0x8000u64 != 0u64 { 0u8 } else { 255u8 }
+            } else if kind == 5u64 {
+                data[target] = tgaByte(pixels, source + 2u64)
+                data[target + 1u64] = tgaByte(pixels, source + 1u64)
+                data[target + 2u64] = tgaByte(pixels, source)
+                data[target + 3u64] = 255u8
+            } else {
+                data[target] = tgaByte(pixels, source + 2u64)
+                data[target + 1u64] = tgaByte(pixels, source + 1u64)
+                data[target + 2u64] = tgaByte(pixels, source)
+                data[target + 3u64] = tgaByte(pixels, source + 3u64)
+            }
+            col += 1u64
+        }
+        row += 1u64
+    }
+    DataTextureLoaderTexData { width: h.width.to_u32(), height: h.height.to_u32(), data, flipY: true, generateMipmaps: true, minFilter: LinearMipmapLinearFilter }
+}
