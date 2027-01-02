@@ -104,7 +104,7 @@ async function match(a, b) {
     return { share: x.length === y.length ? good * 4 / x.length : 0, most, colors: colors.size }
   }, [a.toString('base64'), b.toString('base64'), LEVELS])
 }
-const save = (name, shots) => { if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); shots.forEach((shot, i) => writeFileSync(join(process.env.SHOTS, `${name}-${i}.png`), shot)) } }
+const save = (name, shots) => { if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); shots.forEach((shot, i) => writeFileSync(join(process.env.SHOTS, `${name.replace(/\W+/g, '-')}-${i}.png`), shot)) } }
 async function same(name, want, got, share = SHARE) {
   save(name + '-webgl2', got.shots)
   assert(got.webgl, `${name}: the page did not ask for WebGL2. It shows: ${got.text}`)
