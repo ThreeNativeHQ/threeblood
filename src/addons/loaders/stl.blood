@@ -1,0 +1,265 @@
+// Port of three r188 STLLoader (examples/jsm/loaders/STLLoader.js). See LICENSE-three.
+// STL is a triangle mesh: 50-byte faces in a binary file, or solid/facet/vertex text.
+namespace three
+
+priv const STL_FACE_BYTES: u64 = 50u64
+
+pub fn STLLoader.new(manager: Option<LoadingManager> = .None) -> Loader { Loader.new(manager) }
+
+// r188 parse(data) takes an ArrayBuffer or a string; Blood takes the bytes of the file.
+pub fn STLLoader.parse(l: Loader, data: [u8]) -> BufferGeometry fails { LoadError } {
+    let _ = l
+    if stlIsBinary(data)? { stlParseBinary(data)? } else { stlParseASCII(std.text.from_utf8_lossy(data)) }
+}
+
+// Starts loading a file and gives its geometry to onLoad, as FileLoader of r188 does.
+pub fn STLLoader.load(l: Loader, url: str, onLoad: Option<fn(BufferGeometry) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) {
+    requestFile(l, url, LoadRequest { geometryLoad: onLoad, onProgress, onError, bytesLoad: .Some(stlArrived) })
+}
+
+priv fn stlArrived(req: LoadRequest, data: [u8]) {
+    let outcome = try STLLoader.parse(req.loader, data)
+    match outcome {
+        .Ok(geometry) => { if req.geometryLoad is .Some(done) { done(geometry) } }
+        .Err(error) => {
+            req.manager.itemError(req.url)
+            if req.onError is .Some(report) { report(stlErrorMessage(error)) }
+        }
+    }
+}
+
+pub fn stlErrorMessage(error: LoadError) -> str { match error { .Failed { message } => message.clone() } }
+
+priv fn stlError(message: str) -> LoadError { LoadError.Failed { message: "THREE.STLLoader: ".concat(message) } }
+
+// r188 isBinary: a file whose length matches the face count of its header, or one with no "solid" near the start.
+priv fn stlIsBinary(b: [u8]) -> bool fails { LoadError } {
+    // r188 reads the face count at byte 80 first, which fails for a shorter file than any other.
+    if b.len < 84u64 { fail stlError("the file is too short") }
+    let faces = std.bytes.load_u32_le(b, 80u64).to_u64()
+    if 80u64 + 4u64 + faces * STL_FACE_BYTES == b.len { return true }
+    let solid: [u8; 5] = [115u8, 111u8, 108u8, 105u8, 100u8]
+    for off: u64 in 0..5u64 {
+        let found = true
+        for i: u64 in 0..5u64 {
+            if b[off + i] != solid[i] {
+                found = false
+                break
+            }
+        }
+        if found { return false }
+    }
+    true
+}
+
+// One float of a binary file. The four bytes are read as the little-endian number they hold.
+priv fn stlFloat(b: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(b, at)) }
+
+priv fn stlParseBinary(b: [u8]) -> BufferGeometry fails { LoadError } {
+    let faces = std.bytes.load_u32_le(b, 80u64).to_u64()
+    // A face of the file is 50 bytes. A count past the file is an error, not an allocation.
+    if faces > (b.len - 84u64) / STL_FACE_BYTES { fail stlError("the file is too short for its face count") }
+    let hasColors = false
+    let colors: Vec<f32> = Vec.new()
+    let defaultR = 0.0
+    let defaultG = 0.0
+    let defaultB = 0.0
+    // The header may hold "COLOR=rgba": the default color of the faces without one.
+    let index = 0u64
+    while index <= 70u64 {
+        if std.bytes.load_u32_be(b, index) == 0x434F4C4Fu32 && b[index + 4u64] == 82u8 && b[index + 5u64] == 61u8 {
+            hasColors = true
+            colors = Vec.with_capacity<f32>(faces * 9u64)
+            defaultR = b[index + 6u64].to_f64() / 255.0
+            defaultG = b[index + 7u64].to_f64() / 255.0
+            defaultB = b[index + 8u64].to_f64() / 255.0
+        }
+        index += 1u64
+    }
+    let geometry = BufferGeometry.new()
+    let vertices: Vec<f32> = Vec.with_capacity(faces * 9u64)
+    let normals: Vec<f32> = Vec.with_capacity(faces * 9u64)
+    let color = Color.new()
+    let face = 0u64
+    while face < faces {
+        let start = 84u64 + face * STL_FACE_BYTES
+        let normalX = stlFloat(b, start)
+        let normalY = stlFloat(b, start + 4u64)
+        let normalZ = stlFloat(b, start + 8u64)
+        let r = defaultR
+        let g = defaultG
+        let blue = defaultB
+        if hasColors {
+            let packedColor = std.bytes.load_u16_le(b, start + 48u64)
+            if packedColor & 0x8000u16 == 0u16 {
+                r = (packedColor & 0x1Fu16).to_f64() / 31.0
+                g = ((packedColor >> 5u16) & 0x1Fu16).to_f64() / 31.0
+                blue = ((packedColor >> 10u16) & 0x1Fu16).to_f64() / 31.0
+            }
+        }
+        let i = 1u64
+        while i <= 3u64 {
+            let vertexStart = start + i * 12u64
+            vertices.push(stlFloat(b, vertexStart))
+            vertices.push(stlFloat(b, vertexStart + 4u64))
+            vertices.push(stlFloat(b, vertexStart + 8u64))
+            normals.push(normalX)
+            normals.push(normalY)
+            normals.push(normalZ)
+            if hasColors {
+                let _ = color.setRGB(r, g, blue, SRGBColorSpace)
+                colors.push(color.r.to_f32())
+                colors.push(color.g.to_f32())
+                colors.push(color.b.to_f32())
+            }
+            i += 1u64
+        }
+        face += 1u64
+    }
+    let _ = geometry.setAttribute("position", Float32BufferAttribute.new(vertices, 3.0, false))
+    let _ = geometry.setAttribute("normal", Float32BufferAttribute.new(normals, 3.0, false))
+    // r188 also writes geometry.hasColors and geometry.alpha here; see docs/api/differences.md.
+    if hasColors { let _ = geometry.setAttribute("color", Float32BufferAttribute.new(colors, 3.0, false)) }
+    geometry
+}
+
+// The three numbers after `word`: r188's "vertex" + three patternFloat groups.
+priv fn stlMatchFloats3(text: str, word: str, from: u64) -> Option<(f64, f64, f64, u64)> {
+    let at = from
+    let result: Option<(f64, f64, f64, u64)> = .None
+    let searching = true
+    while searching {
+        let p = plyIndexOf(text, word, at)
+        if p < 0i64 {
+            searching = false
+        } else {
+            match stlFloats3(text, p.to_u64() + word.len) {
+                .Some(value) => {
+                    result = .Some(value)
+                    searching = false
+                }
+                // A failed match at a place leaves the regular expression to try the next byte.
+                .None => { at = p.to_u64() + 1u64 }
+            }
+        }
+    }
+    result
+}
+
+priv fn stlFloats3(text: str, from: u64) -> Option<(f64, f64, f64, u64)> {
+    let a = stlNumber(text, from) ?? return .None
+    let b = stlNumber(text, a.1) ?? return .None
+    let c = stlNumber(text, b.1) ?? return .None
+    .Some((a.0, b.0, c.0, c.1))
+}
+
+// One `[\s]+([+-]?(?:\d*)(?:\.\d*)?(?:[eE][+-]?\d+)?)` group: the spaces, the characters of the number, and parseFloat of them.
+priv fn stlNumber(text: str, from: u64) -> Option<(f64, u64)> {
+    let n = text.len
+    let i = from
+    while i < n && plyIsSpace(std.text.byte(text, i)) { i += 1u64 }
+    if i == from { return .None }
+    let start = i
+    if i < n {
+        let b = std.text.byte(text, i)
+        if b == 43u8 || b == 45u8 { i += 1u64 }
+    }
+    while i < n {
+        let b = std.text.byte(text, i)
+        if b >= 48u8 && b <= 57u8 { i += 1u64 } else { break }
+    }
+    if i < n && std.text.byte(text, i) == 46u8 {
+        i += 1u64
+        while i < n {
+            let b = std.text.byte(text, i)
+            if b >= 48u8 && b <= 57u8 { i += 1u64 } else { break }
+        }
+    }
+    if i < n {
+        let b = std.text.byte(text, i)
+        if b == 101u8 || b == 69u8 {
+            let j = i + 1u64
+            if j < n {
+                let sign = std.text.byte(text, j)
+                if sign == 43u8 || sign == 45u8 { j += 1u64 }
+            }
+            let digits = 0u64
+            while j < n {
+                let d = std.text.byte(text, j)
+                if d >= 48u8 && d <= 57u8 {
+                    j += 1u64
+                    digits += 1u64
+                } else { break }
+            }
+            if digits > 0u64 { i = j }
+        }
+    }
+    .Some((plyParseFloatPrefix(text[start..i]), i))
+}
+
+priv fn stlParseASCII(text: str) -> BufferGeometry {
+    let geometry = BufferGeometry.new()
+    let vertices: Vec<f64> = Vec.new()
+    let normals: Vec<f64> = Vec.new()
+    let groupCount = 0u64
+    let startVertex = 0u64
+    let endVertex = 0u64
+    let normalX = 0.0
+    let normalY = 0.0
+    let normalZ = 0.0
+    let pos = 0u64
+    while true {
+        let s = plyIndexOf(text, "solid", pos)
+        if s < 0i64 { break }
+        let e = plyIndexOf(text, "endsolid", s.to_u64() + 5u64)
+        if e < 0i64 { break }
+        let solidStart = s.to_u64()
+        let solidEnd = e.to_u64() + 8u64
+        let solid = text[solidStart..solidEnd]
+        startVertex = endVertex
+        let fp = 0u64
+        while true {
+            let f = plyIndexOf(solid, "facet", fp)
+            if f < 0i64 { break }
+            let fe = plyIndexOf(solid, "endfacet", f.to_u64() + 5u64)
+            if fe < 0i64 { break }
+            let faceText = solid[f.to_u64()..fe.to_u64() + 8u64]
+            // r188 logs a face without one normal or three vertices and keeps its vertices.
+            let np = 0u64
+            while true {
+                match stlMatchFloats3(faceText, "normal", np) {
+                    .Some(normal) => {
+                        normalX = normal.0
+                        normalY = normal.1
+                        normalZ = normal.2
+                        np = normal.3
+                    }
+                    .None => break
+                }
+            }
+            let vp = 0u64
+            while true {
+                match stlMatchFloats3(faceText, "vertex", vp) {
+                    .Some(vertex) => {
+                        vertices.push(vertex.0)
+                        vertices.push(vertex.1)
+                        vertices.push(vertex.2)
+                        normals.push(normalX)
+                        normals.push(normalY)
+                        normals.push(normalZ)
+                        endVertex += 1u64
+                        vp = vertex.3
+                    }
+                    .None => break
+                }
+            }
+            fp = fe.to_u64() + 8u64
+        }
+        geometry.addGroup(startVertex.to_f64(), (endVertex - startVertex).to_f64(), groupCount.to_f64())
+        groupCount += 1u64
+        pos = solidEnd
+    }
+    let _ = geometry.setAttribute("position", Float32BufferAttribute.new(objF32(vertices), 3.0, false))
+    let _ = geometry.setAttribute("normal", Float32BufferAttribute.new(objF32(normals), 3.0, false))
+    geometry
+}

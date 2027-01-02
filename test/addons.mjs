@@ -12,6 +12,7 @@ import { TextGeometry } from 'three/addons/geometries/TextGeometry.js'
 import { LUTCubeLoader } from 'three/addons/loaders/LUTCubeLoader.js'
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js'
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'
+import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
 import {
   FloatType, IntType, BufferAttribute, Float32BufferAttribute, Float16BufferAttribute,
@@ -1065,3 +1066,74 @@ console.log('addons: PLYLoader matched r188')
   ))
 }
 console.log('addons: OBJLoader matched r188')
+
+// ---------- STLLoader ----------
+{
+  const bytesIn = arr => { const b = Array.from(arr); return [b.length, ...b] }
+  const stlCheck = (label, raw) => {
+    const bytes = Uint8Array.from(raw)
+    const loader = new STLLoader()
+    const t = new Trace()
+    let g = null
+    try { g = loader.parse(bytes.buffer) } catch (e) { t.num(1) }
+    if (g !== null) { t.num(10); putGeometry(t, g) }
+    sameTrace(run('stl', bytesIn(bytes)), t.v, 'STLLoader ' + label)
+  }
+  const lines = (...a) => a.join('\n') + '\n'
+  const facet = (normal, vs) => lines('facet normal ' + normal, 'outer loop',
+    ...vs.map(v => 'vertex ' + v), 'endloop', 'endfacet')
+  const solid = (name, body) => 'solid ' + name + '\n' + body + 'endsolid ' + name + '\n'
+
+  // Text: two solids keep one group each, and a name with a space.
+  stlCheck('ascii solids', solid('cube one', facet('0 0 1', ['0 0 0', '1 0 0', '0 1 0']) + facet('0 0 1', ['1 0 0', '1 1 0', '0 1 0'])) +
+    solid('second', facet('0.5 -0.5 1e-3', ['-1.5 2 .5', '3 4 5', '6 7 8'])))
+  // Text: signs, exponents, trailing dots.
+  stlCheck('ascii numbers', solid('numbers', facet('+1 -2.5e+2 .25', ['-0.0 +1.5 2.', '1e2 -1e-2 3', '4 5 6'])))
+  // Text: a facet with no normal keeps the normal of the face before it, as r188 does.
+  stlCheck('ascii missing normal', solid('a', facet('0 1 0', ['0 0 0', '1 0 0', '0 1 0']) + lines('facet', 'outer loop', 'vertex 2 3 4', 'vertex 5 6 7', 'vertex 8 9 10', 'endloop', 'endfacet')))
+  // Text: two normals and four vertices in one facet are kept, with the last normal.
+  stlCheck('ascii extra normal and vertex', solid('b', lines('facet normal 0 0 1 normal 9 8 7', 'outer loop',
+    'vertex 0 0 0 normal 1 2 3', 'vertex 1 0 0', 'vertex 0 1 0', 'vertex 1 1 0', 'endloop', 'endfacet')))
+  // Text: a solid without endfacet, a solid without endsolid, and text outside a solid.
+  stlCheck('ascii cut solid', solid('c', 'facet normal 0 0 1\nouter loop\nvertex 0 0 0\n'))
+  stlCheck('ascii no endsolid', 'solid d\nfacet normal 0 0 1\n')
+  stlCheck('ascii outside facets', 'facet normal 0 0 1\nvertex 1 2 3\nendfacet\n' + solid('e', facet('0 0 1', ['0 0 0', '1 0 0', '0 1 0'])))
+  // Text: a file shorter than the 84 bytes that r188 reads first is an error there too.
+  stlCheck('ascii short', 'solid x\nendsolid x\n')
+
+  // Binary: 84 bytes of header and face count, then one 50-byte face each.
+  const binary = ({ header, color, at, faces, count }) => {
+    const bytes = new Uint8Array(84 + faces.length * 50)
+    bytes.fill(32, 0, 80)
+    for (let i = 0; i < header.length; i++) bytes[i] = header.charCodeAt(i)
+    if (color) { bytes.set([67, 79, 76, 79, 82, 61], at ?? 5); bytes.set(color, (at ?? 5) + 6) }
+    const dv = new DataView(bytes.buffer)
+    dv.setUint32(80, count ?? faces.length, true)
+    faces.forEach((f, k) => {
+      const start = 84 + k * 50
+      for (let c = 0; c < 3; c++) dv.setFloat32(start + c * 4, f.normal[c], true)
+      for (let v = 0; v < 3; v++) for (let c = 0; c < 3; c++) dv.setFloat32(start + 12 + v * 12 + c * 4, f.vertices[v][c], true)
+      dv.setUint16(start + 48, f.attribute ?? 0, true)
+    })
+    return bytes
+  }
+  const face = (normal, vertices, attribute) => ({ normal, vertices, attribute })
+  const f1 = face([0, 0, 1], [[0, 0, 0], [1, 0, 0], [0, 1, 0]])
+  const f2 = face([0.5, 0.5, -0.5], [[1, 2, 3], [-1, -2, -3], [0.25, 1e-3, 7]], 0)
+  stlCheck('binary', binary({ header: 'solid binary stl', faces: [f1, f2] }))
+  stlCheck('binary empty', binary({ header: 'empty', faces: [] }))
+  // Binary with COLOR=rgba in the header: the default color, and the packed color of each face.
+  stlCheck('binary color', binary({ header: 'colored', color: [255, 128, 0, 255], faces: [
+    face([0, 0, 1], [[0, 0, 0], [1, 0, 0], [0, 1, 0]], 0x8000),
+    face([0, 0, 1], [[1, 0, 0], [1, 1, 0], [0, 1, 0]], 0x001f),
+    face([0, 0, 1], [[0, 0, 1], [1, 0, 1], [0, 1, 1]], 0x7fff)] }))
+  stlCheck('binary color at 70', binary({ header: 'colored', color: [10, 20, 30, 255], at: 70, faces: [face([0, 0, 1], [[0, 0, 0], [1, 0, 0], [0, 1, 0]], 0x8000)] }))
+  // A binary file whose header begins with solid is still binary when its length matches its face count.
+  stlCheck('binary solid header', binary({ header: 'solid fake ascii', faces: [f1] }))
+  // Binary: a face count past the end of the file is an error and no allocation.
+  stlCheck('binary short', binary({ header: 'short', faces: [f1], count: 2 }))
+  stlCheck('binary huge count', binary({ header: 'huge', faces: [f1], count: 0xffffffff }))
+  // The models of the r188 example webgl_loader_stl: an ASCII disk, a binary head and a colored binary file.
+  for (const file of ['slotted_disk.stl', 'pr2_head_pan.stl', 'colored.stl']) stlCheck('r188 ' + file, readFileSync('test/addons/assets/' + file))
+}
+console.log('addons: STLLoader matched r188')
