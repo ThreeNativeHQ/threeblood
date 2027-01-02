@@ -52,6 +52,9 @@ async function unsupported(failure) {
   }, async page => {
     await hook(page)
     await page.addInitScript(failure => {
+      // With WebGL2 the app draws. test/webgl2.mjs checks that.
+      const open = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = function (type, ...rest) { return type === 'webgl2' ? null : open.call(this, type, ...rest) }
       if (failure === 'gpu') Object.defineProperty(Navigator.prototype, 'gpu', {get: () => undefined})
       if (failure === 'adapter') GPU.prototype.requestAdapter = async () => null
       if (failure === 'device') GPUAdapter.prototype.requestDevice = async () => { throw Error('denied') }

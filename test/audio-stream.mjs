@@ -145,7 +145,10 @@ function checkPairs(host, out, pairs) {
       for (const group of out.groups) {
         const { t } = group, found = group.voices.get(voice)
         if (t < 0.15 || t > 8.4 || !found) continue
-        const [from, to] = [host !== 'native' && side === 'stream' ? t - 0.2 : t - 0.08, t + 0.08]
+        // A new speed glides in with a time constant of 10 ms, on both hosts. The tone is within 1.2% after 33 ms, and then the
+        // 11 ms of samples must be past it.
+        const glide = k === 18 ? 0.045 : 0
+        const [from, to] = [(host !== 'native' && side === 'stream' ? t - 0.2 : t - 0.08) - glide, t + 0.08]
         const want = expected(k, from)
         if (JSON.stringify(want) !== JSON.stringify(expected(k, to))) continue
         seen++

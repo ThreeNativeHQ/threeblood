@@ -45,6 +45,32 @@ ThreeBlood is the Three.js r188 API as fast native code, written in Blood. It ru
 - Godot draws the same objects and poses with its own lighting.
 - ThreeBlood gains the most in scenes with many separate or animated meshes. [Results by scene type](../docs/performance/README.md#when-to-expect-a-gain).
 
+## What v1.9.0 made faster
+
+| What | v1.8.0 | v1.9.0 | Gain |
+|---|---:|---:|---|
+| Stress scene, one native frame | 0.811 ms | 0.712 ms | 12% less |
+| Stress scene, one browser frame | 0.827 ms | 0.810 ms | 2% less |
+| Stress scene, GPU, native | 0.770 ms | 0.670 ms | 13% less |
+| Stress scene, GPU, browser | 0.755 ms | 0.671 ms | 11% less |
+| 20 rays on a mesh of 80,000 triangles | 336.8 ms | 53.7 ms | 6.3 times faster |
+| 2,000 rays on a box | 5.97 ms | 2.24 ms | 2.7 times faster |
+| 10,000 moving instances, browser, CPU | 1.09 ms | 0.51 ms | 53% less |
+| 20 pictures load in a native app | 183 ms | 94 ms | 49% less |
+| New GPU objects in 200 frames with two color settings, after the first frames | 780 | 0 | none |
+
+### v1.9.0 against Three.js r188
+
+| What | Three.js r188 | ThreeBlood | Gain |
+|---|---:|---:|---|
+| Stress scene with WebGL2, one frame | 27.82 ms | 4.38 ms | 6.4 times faster |
+| Stress scene with ThreeRT batching, the same triangles | 197 FPS | 787 FPS | 4.0 times as many |
+| EXR files, 13 kinds | 13.5 to 183.7 ms | 11.2 to 79.3 ms | 1.2 to 5.7 times faster |
+| 127 terrain meshes, 120 frames in a row, one frame | 0.538 ms | 0.424 ms | 21% less |
+| 10,000 boxes in four `InstancedMesh`, 120 frames in a row, one frame | 0.479 ms | 0.440 ms | 8% less |
+
+The sources of these rows: [docs/performance](../docs/performance/README.md#v190-against-v180).
+
 ## Sources
 
 - Native rows: [docs/performance](../docs/performance/README.md), with one JSON file for each run.

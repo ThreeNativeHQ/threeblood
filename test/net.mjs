@@ -1,6 +1,6 @@
 // PRD-042: an app talks to a server over WebTransport and WebSocket, in both hosts. The app is test/net/main.blood and the
 // server is test/net/server. NATIVE=0 or WEB=0 skips a host, WEB=1 or WEB=2 runs one thread count, ONLY=ends,push runs parts, and
-// PROGRAM is the folder of a ready native program of test/net. BENCH=1 measures the stress scene against BASE, a checkout of main.
+// PROGRAM is the folder of a ready native program of test/net. WEBGL=1 opens the pages with ?webgl=1. BENCH=1 measures the stress scene against BASE, a checkout of main.
 // PROGRAMS keeps the four programs of it in a folder, so a first run with BUILD=1 can build them without the graphics card.
 // With it, ONLY=quiet checks a program without a connection, and ONLY=speed runs the three pairs.
 // It starts itself under xvfb-run when no hidden screen is there, so no window comes to the real one.
@@ -53,11 +53,14 @@ async function browser(threads, folder = join(root, 'web/dist')) {
     window.requestAnimationFrame = call => hold ? held.push(call) : next(call)
     window.holdFrames = on => { hold = on; if (!on) for (const call of held.splice(0)) next(call) }
   })
-  await page.goto(`http://127.0.0.1:${files.address().port}/index.html?threads=${threads}`)
+  await page.goto(`http://127.0.0.1:${files.address().port}/index.html?threads=${threads}${process.env.WEBGL ? '&webgl=1' : ''}`)
   return {
     name: `browser, ${threads} thread${threads > 1 ? 's' : ''}`, web: true, loaded, page,
     hold: on => page.evaluate(on => window.holdFrames(on), on),
-    async stop() { await chrome.close(); files.close() },
+    async stop() {
+      await chrome.close(); files.close()
+      assert.equal(loaded.includes('/exec-webgl2.js'), !!process.env.WEBGL, 'WebGL2 loads only with WEBGL=1')
+    },
   }
 }
 async function native() {

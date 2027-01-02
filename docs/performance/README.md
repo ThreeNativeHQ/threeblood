@@ -2,6 +2,36 @@
 
 Scene: 4,000 trees, 6,000 rocks, 120 houses, 600 props, 120 walking humanoids, and one sun with four 2048² shadow maps.
 
+## v1.9.0 against v1.8.0
+
+RTX 2080, Ryzen 9 5900X, Linux, 2027-01-01.
+
+| What | v1.8.0 | v1.9.0 | Gain |
+|---|---:|---:|---|
+| Stress scene, one native frame | 0.811 ms | 0.712 ms | 12% less |
+| Stress scene, one browser frame | 0.827 ms | 0.810 ms | 2% less |
+| Stress scene, GPU, native | 0.770 ms | 0.670 ms | 13% less |
+| Stress scene, GPU, browser | 0.755 ms | 0.671 ms | 11% less |
+| 20 rays on a mesh of 80,000 triangles | 336.8 ms | 53.7 ms | 6.3 times faster |
+| 2,000 rays on a box | 5.97 ms | 2.24 ms | 2.7 times faster |
+| 10,000 moving instances, browser, CPU | 1.09 ms | 0.51 ms | 53% less |
+| 20 pictures load in a native app | 183 ms | 94 ms | 49% less |
+| New GPU objects in 200 frames with two color settings, after the first frames | 780 | 0 | none |
+
+The stress rows are the medians of six alternating rounds, with v1.8.0 measured twice ([all runs](rows/release/v1.9.0.json)). The other rows compare the code directly before and after each change: [rays](../PRDs/three-api/PRD-039-extras-packages.md), [pictures](../PRDs/done/PRD-040-background-decode.md), [WebGL2](../PRDs/done/PRD-048-webgl2-fallback.md).
+
+### Against Three.js r188
+
+| What | Three.js r188 | ThreeBlood | Gain |
+|---|---:|---:|---|
+| Stress scene with WebGL2, one frame | 27.82 ms | 4.38 ms | 6.4 times faster |
+| Stress scene with ThreeRT batching, the same triangles | 197 FPS | 787 FPS | 4.0 times as many |
+| EXR files, 13 kinds | 13.5 to 183.7 ms | 11.2 to 79.3 ms | 1.2 to 5.7 times faster |
+| 127 terrain meshes, 120 frames in a row, one frame | 0.538 ms | 0.424 ms | 21% less |
+| 10,000 boxes in four `InstancedMesh`, 120 frames in a row, one frame | 0.479 ms | 0.440 ms | 8% less |
+
+[When to expect a gain](#when-to-expect-a-gain) also has the scenes with short bursts of frames.
+
 ## Official round
 
 The tables use 24 valid samples. The runner held the GPU lock from 03:10 to 05:13 local time (UTC−07:00). Frame rate tests ended at 05:01. Other load peaked at 5.0 during a run. Each line shows the median of three samples and the full FPS range.

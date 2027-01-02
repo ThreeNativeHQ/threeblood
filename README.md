@@ -25,7 +25,7 @@
 
 - **You know it already.** [100% of the v1.0.0 list](docs/releases/done/v1.0.0.md) of the Three.js r188 API is ported and checked against r188, TSL shaders and WebGPU included.
 - **It is fast.** In our stress scene in the browser, ThreeBlood has 4× the FPS of Three.js with [automatic batching](bench/threert/), 787 against 197, and draws the same number of triangles. As a native program it has 1,309 FPS, and Godot has 441. Scenes that you already instance gain little or lose. See the [benchmarks](#benchmarks).
-- **One source, six places.** WebAssembly and WebGPU in the browser, and one native program for each [system](#build-a-native-app).
+- **One source, six places.** WebAssembly and WebGPU in the browser, [WebGL2](#browsers) where WebGPU is missing, and one native program for each [system](#build-a-native-app).
 
 ## Benchmarks
 
@@ -66,7 +66,7 @@ A BloodVolt game can call ThreeBlood directly, in the same file.
 
 [![Status of the three.js r188 API port to Blood](docs/api/status.svg)](docs/releases/done/v1.0.0.md)
 
-One box is one class, one cell is one public member. Green cells have an r188 comparison test. The [roadmap](docs/releases/done/v1.0.0.md) gives the order, [v1.9.0](docs/releases/v1.9.0.md) is the next version, and [docs/api](docs/api/) lists the work for each PRD. [Differences](docs/api/differences.md) explains where Blood needs another form.
+One box is one class, one cell is one public member. Green cells have an r188 comparison test. The [roadmap](docs/releases/done/v1.0.0.md) gives the order, [v1.9.0](docs/releases/done/v1.9.0.md) is the next version, and [docs/api](docs/api/) lists the work for each PRD. [Differences](docs/api/differences.md) explains where Blood needs another form.
 <!-- api-status:end -->
 
 ## If you know Three.js, you can read this
@@ -135,7 +135,15 @@ tools/web/build examples/lanterns
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
 ```
 
-Open http://127.0.0.1:8000/ in a WebGPU browser.
+Open http://127.0.0.1:8000/ in a browser.
+
+### Browsers
+
+An app uses WebGPU when the browser has it. Without WebGPU, the same app draws with WebGL2, and the page loads two more files for that. We test both in Chromium 161, and WebGL2 in Firefox 162.
+
+- To choose WebGL2 yourself, write `forceWebGL: true` in the options of `WebGPURenderer`, as in r188, or open the page with `?webgl=1`.
+- WebGL2 has no compute shaders. A compute node shows one error, and the rest of the scene draws.
+- [Five official examples](docs/api/differences.md#with-webgl2) have a note about their picture with WebGL2.
 
 ## Build a native app
 

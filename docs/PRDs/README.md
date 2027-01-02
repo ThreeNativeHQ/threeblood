@@ -1,6 +1,6 @@
 # ThreeBlood · r188 plan
 
-**v1.0.0 is the port of the Three.js r188 public API to Blood** (João, 2026-12-28). The [roadmap](../releases/done/v1.0.0.md) has the order, the lanes, the gates and the API rules. The next version is [v1.9.0](../releases/v1.9.0.md), then [v1.10.0](../releases/v1.10.0.md), [v1.11.0](../releases/v1.11.0.md) and [v1.12.0](../releases/v1.12.0.md). The [charter](../../CHARTER.md) governs all PRDs. The [status chart](../../README.md#port-status) shows the progress.
+**v1.0.0 is the port of the Three.js r188 public API to Blood** (João, 2026-12-28). The [roadmap](../releases/done/v1.0.0.md) has the order, the lanes, the gates and the API rules. The next version is [v1.9.0](../releases/done/v1.9.0.md), then [v1.10.0](../releases/v1.10.0.md), [v1.11.0](../releases/v1.11.0.md) and [v1.12.0](../releases/v1.12.0.md). The [charter](../../CHARTER.md) governs all PRDs. The [status chart](../../README.md#port-status) shows the progress.
 
 ## Open plans
 
@@ -14,11 +14,11 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 | [053](performance/PRD-053-texture-streaming.md) | `performance/` | Near textures load sharp, and far textures stay small | [v1.11.0](../releases/v1.11.0.md) | 051 |
 | [054](performance/PRD-054-upscaling.md) | `performance/` | `fsr1`, `sharpen` and `taau`: a game draws fewer pixels and still looks sharp | [v1.11.0](../releases/v1.11.0.md) | 020 |
 | [056](performance/PRD-056-frame-checks.md) | `performance/` | A change that makes frames slower fails a test, and a phone report | [v1.10.0](../releases/v1.10.0.md), [v1.12.0](../releases/v1.12.0.md) | 025, 031 |
-| [041](assets/PRD-041-audio-stream.md) | `assets/` | Long music plays from its file, without decoding it all into memory | [v1.9.0](../releases/v1.9.0.md) | 024 |
+| [041](assets/PRD-041-audio-stream.md) | `assets/` | Long music plays from its file, without decoding it all into memory | [v1.9.0](../releases/done/v1.9.0.md) | 024 |
 | [051](assets/PRD-051-asset-compiler.md) | `assets/` | The build makes the models of a game small by itself, with settings for each file | [v1.10.0](../releases/v1.10.0.md) | 027, 029 |
 | [055](assets/PRD-055-fbx-files.md) | `assets/` | A game loads FBX files | [v1.12.0](../releases/v1.12.0.md) | 051 |
 | [049](platform/PRD-049-small-download.md) | `platform/` | A game creator starts with a download of 25 MB, not 206 MB | [v1.10.0](../releases/v1.10.0.md) | 007, 027 |
-| [039](three-api/PRD-039-extras-packages.md) | `three-api/` | Five optional packages: mesh BVH, camera controls, SDF text, instanced mesh, CSG | [v1.9.0](../releases/v1.9.0.md) | 017, 036 |
+| [039](three-api/PRD-039-extras-packages.md) | `three-api/` | Five optional packages: mesh BVH, camera controls, SDF text, instanced mesh, CSG | [v1.9.0](../releases/done/v1.9.0.md) | 017, 036 |
 | [057](three-api/PRD-057-api-pages.md) | `three-api/` | Each public name has a page with its Blood form | [v1.12.0](../releases/v1.12.0.md) | 011 |
 | [058](three-api/PRD-058-light-and-hdr-examples.md) | `three-api/` | HDR screens, glass in any order, and three more kinds of light and shadow | [v1.12.0](../releases/v1.12.0.md) | 019, 020, 034, 060 |
 | [059](three-api/PRD-059-ready-examples.md) | `three-api/` | Fourteen more official examples run, without new classes | [v1.10.0](../releases/v1.10.0.md) | 034, 045 |
@@ -77,6 +77,7 @@ The folders: `performance/` has speed, memory and its tests, `assets/` has model
 | [045](done/PRD-045-avif-exr.md) | Done · AVIF pictures load in native apps, and EXR files load everywhere | 040 |
 | [046](done/PRD-046-blood-gpu-library.md) | Rejected · bgpu missed the 5% CPU reduction on the two-thread stress scene | — |
 | [047](done/PRD-047-blood-network-backend.md) | Rejected · The network code in Blood saves at most 2.5 MB, and its cryptography has no audit | 042 |
+| [048](done/PRD-048-webgl2-fallback.md) | Done · A browser without WebGPU draws the same app with WebGL2 | — |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

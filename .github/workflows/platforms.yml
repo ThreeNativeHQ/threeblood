@@ -77,7 +77,8 @@ jobs:
   # The web build needs these exact versions of Clang and LLD. apt.llvm.org keeps only the newest one.
   web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
+    env: { BLOOD_WASM_LD: /usr/bin/wasm-ld } # the runner also has wasm-ld-18, and Blood finds it first
     steps:
       - *checkout
       - name: Clang and LLD 23.1.7
@@ -93,11 +94,26 @@ jobs:
           for tool in clang clang-23 wasm-ld ld.lld lld; do sudo ln -sf "$RUNNER_TEMP/llvm/bin/$tool" "/usr/bin/$tool"; done
       - *blood
       - name: Build a page with few commands on PATH
-        env: { BLOOD_WASM_LD: /usr/bin/wasm-ld } # the runner also has wasm-ld-18, and Blood finds it first
         run: |
           node test/web-toolchain.mjs
           npm ci
           node test/consumer.mjs build
+      # A browser without WebGPU draws with WebGL2. The runner has no graphics card, so this proves pictures and no speed.
+      - name: Browsers
+        run: |
+          npx playwright install --with-deps chromium firefox
+          # Chromium brings its own software renderer. Firefox uses the one of Mesa, and only with a display.
+          sudo apt-get install -qy --no-install-recommends libegl-mesa0 libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libgbm1
+      - name: WebGL2 in Chromium
+        env: { SOFTWARE: 1, SHOTS: pictures/chromium }
+        run: node test/webgl2.mjs
+      - name: WebGL2 in Firefox
+        if: always()
+        env: { SOFTWARE: 1, BROWSER: firefox, ONLY: 'cube,compute', SHOTS: pictures/firefox }
+        run: xvfb-run -a node test/webgl2.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: webgl2-pictures, path: pictures }
 
   windows-programs:
     runs-on: ubuntu-24.04

@@ -1,7 +1,7 @@
 # PRD-039 — Five optional packages work with ThreeBlood apps
 
 **Status:** IN PROGRESS
-**Release:** [v1.9.0](../../releases/v1.9.0.md)
+**Release:** [v1.9.0](../../releases/done/v1.9.0.md)
 **Priority:** P1 — picking on a large mesh tests every triangle, and the popular Three.js companion packages have no Blood version.
 **Complexity:** 8 (HIGH)
 **Owner:** lane `extras`, worktree `.claude/worktrees/extras-packages`, branch `extras-packages`
