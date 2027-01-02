@@ -1,7 +1,7 @@
 // Opens the pages of _site in Chromium with a real graphics card: each example draws, loads all its files and has no error.
 //   node test/pages.mjs            after `node tools/web/pages.mjs build 0 1`. It also checks the catalog, if `index` ran.
 //   SHOTS=1 node test/pages.mjs    also takes the pictures in docs/images/examples again (needs ImageMagick)
-//   ONLY=cube,catalog node test/pages.mjs
+//   ONLY=cube,mrt node test/pages.mjs, or ONLY=catalog, which needs no graphics card
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -14,7 +14,7 @@ const out = '_site', shots = 'docs/images/examples', failures = [], only = proce
 // Every pixel of this page is the same gray, as in r188.
 const FLAT = new Set(['furnace_test'])
 const names = readdirSync(out).filter(name => existsSync(join(out, name, 'app.wasm')) && (!only || only.includes(name)))
-assert(names.length, 'no example in _site')
+assert(names.length || only?.includes('catalog'), 'no example in _site')
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.woff2': 'font/woff2' }
 // The site has the same path as on GitHub Pages, so a link to the root of the domain fails here too.
 const server = createServer((request, response) => {
@@ -24,7 +24,7 @@ const server = createServer((request, response) => {
 }).listen(0, '127.0.0.1')
 await new Promise(ready => server.once('listening', ready))
 const origin = `http://127.0.0.1:${server.address().port}/threeblood/`
-const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan'] })
+const browser = await chromium.launch({ args: !names.length ? [] : ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan'] })
 const temp = mkdtempSync(join(tmpdir(), 'pages-'))
 const listen = (tab, name) => {
   tab.on('pageerror', error => failures.push(`${name}: ${error.message}`))
