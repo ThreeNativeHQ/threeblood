@@ -217,8 +217,8 @@ async function build(name) {
 }
 async function pictures(chrome, url, hold, late) {
   const page = await chrome.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), errors = []
-  page.on('console', message => { if ((message.type() === 'error' || !OWN && url.endsWith('?webgl=1') && message.type() === 'warning') && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
-  if (OWN && url.endsWith('?webgl=1')) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined }))
+  page.on('console', message => { if ((message.type() === 'error' || url.includes('/blood/') && url.endsWith('?webgl=1') && message.type() === 'warning') && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
+  if (url.includes('/examples/') && url.endsWith('?webgl=1')) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined }))
   await page.addInitScript(control, [START, STEP, SEED, FRAMES, hold, late])
   try {
     await page.goto(url)
@@ -272,7 +272,9 @@ try {
   await judge.goto(origin)
   for (const name of names.filter(name => built.has(name))) {
     const { share: limit = SHARE } = { ...LIMITS[name], ...WEBGL && LIMITS[name]?.webgl }
-    const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, holdOf(name), LATE.has(name))
+    // The two backends of r188 draw some pages differently. Such a page has "reference": "webgl" in limits.json.
+    const other = WEBGL && !OWN && LIMITS[name]?.webgl?.reference === 'webgl'
+    const theirs = await pictures(chrome, `${origin}/examples/webgpu_${name}.html${other ? '?webgl=1' : ''}`, holdOf(name), LATE.has(name))
     const ours = await pictures(chrome, OWN ? `${origin}/examples/webgpu_${name}.html?webgl=1` : `${origin}/blood/${name}/dist/index.html${WEBGL ? '?webgl=1' : ''}`, holdOf(name), LATE.has(name))
     // Some r188 pages call render() when their model is there. On a slow machine that is before the page has its GPU device.
     for (const error of theirs.errors) if (!/before the backend is initialized/.test(error)) failures.push(`${name}: r188: ${error.slice(0, 600)}`)
@@ -292,6 +294,7 @@ try {
     // A sparse scene has few colors but still draws: compute_points frame 1 has 7 colors in 20 pixels. A first frame can
     // be the plain background before an animation fills it, so only a page that stays blank in every frame is refused.
     if (sparse.colors < 8 && sparse.changed < 16 && !LIMITS[name]?.flat) failures.push(`${name}: frame ${sparse.frame} of r188 has only ${sparse.colors} colors and ${sparse.changed} pixels differ from its first pixel`)
+    if (other) line.push('against r188 with WebGL2')
     if (!WEB && LIMITS[name]?.nativeReason) line.push('native skipped: ' + LIMITS[name].nativeReason)
     else if (!WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
