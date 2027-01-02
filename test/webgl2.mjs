@@ -1,7 +1,8 @@
 // A browser without WebGPU draws the same app with WebGL2 (PRD-048).
 //   node test/webgl2.mjs      ONLY=cube,compute,stress   SHOTS=dir   BROWSER=firefox
-//   SOFTWARE=1 node test/webgl2.mjs   Without a graphics card, as in the CI job `web`.
+//   SOFTWARE=1 node test/webgl2.mjs   Without a graphics card, as in the CI job `web`. The pictures in test/webgl2 are the reference.
 //   node test/webgl2.mjs --speed   The stress scene against r188 with forceWebGL, in ROUNDS=7 rounds. Run it alone on the card.
+//                                  DIST=dir takes a finished build.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -54,8 +55,8 @@ function before(missing) {
     return 1
   }
 }
-// SOFTWARE=1 draws both APIs with SwiftShader, for a machine without a graphics card.
-const CARD = ['--enable-features=Vulkan', ...process.env.SOFTWARE ? ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--use-webgpu-adapter=swiftshader'] : ['--use-angle=vulkan']]
+// SOFTWARE=1 draws with SwiftShader, for a machine without a graphics card and without a Vulkan driver.
+const CARD = process.env.SOFTWARE ? ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] : ['--use-angle=vulkan', '--enable-features=Vulkan']
 const chromium = await playwright.chromium.launch({ headless: !speed, args: ['--enable-unsafe-webgpu', ...CARD, ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
 // The WebGPU pictures always come from Chromium.
 const browser = firefox ? await playwright.firefox.launch({ firefoxUserPrefs: { 'dom.webgpu.enabled': false } }) : chromium
@@ -171,9 +172,13 @@ async function measure(path) {
   } finally { await context.close() }
 }
 
+// The WebGPU pictures of the cube. A machine without a graphics card takes the stored ones.
+const TIMES = [1000, 2600]
+const reference = async () => process.env.SOFTWARE ? { shots: TIMES.map((_, i) => readFileSync(`test/webgl2/cube-${i}.png`)) } : play('cube', '', TIMES, '', chromium)
 const cases = {
   async speed() {
-    await build('stress')
+    if (process.env.DIST) cpSync(process.env.DIST, join(root, 'stress/dist'), { recursive: true })
+    else await build('stress')
     writeFileSync(join(root, 'r188.html'), PAGE)
     const arms = { ThreeBlood: '/stress/dist/index.html?webgl=1', r188: '/r188.html' }, results = { ThreeBlood: [], r188: [] }
     for (let round = 0; round < +(process.env.ROUNDS ?? 7); round++) for (const name of round % 2 ? ['r188', 'ThreeBlood'] : ['ThreeBlood', 'r188']) {
@@ -189,11 +194,13 @@ const cases = {
   async cube() {
     await build('cube')
     await build('cube-force', text => text.replace('three.WebGPURenderer.new()', 'three.WebGPURenderer.new(.{ forceWebGL: true })'))
-    const times = [1000, 2600], want = await play('cube', '', times, '', chromium)
+    const times = TIMES, want = await reference()
     save('cube-webgpu', want.shots)
-    assert.equal(want.text, '')
-    assert(!want.webgl && !want.files.some(file => /webgl2|shaders\.wasm/.test(file)), 'WebGPU must load nothing of WebGL2')
-    assert(want.files.includes('app.wasm'))
+    if (!process.env.SOFTWARE) {
+      assert.equal(want.text, '')
+      assert(!want.webgl && !want.files.some(file => /webgl2|shaders\.wasm/.test(file)), 'WebGPU must load nothing of WebGL2')
+      assert(want.files.includes('app.wasm'))
+    }
     await same('cube, no navigator.gpu', want, await play('cube', 'gpu', times))
     await same('cube, no adapter', want, await play('cube', 'adapter', times))
     await same('cube, forceWebGL', want, await play('cube-force', '', times))
@@ -206,13 +213,13 @@ const cases = {
   },
   // AC-6: a compute node fails with one error, and the cube draws.
   async compute() {
-    await build('cube')
+    if (!process.env.SOFTWARE) await build('cube')
     await build('cube-compute', text => text.replace('renderer: three.WebGPURenderer }', 'renderer: three.WebGPURenderer, kernel: tsl.Node }')
       .replace('App { scene, camera, cube, renderer }', `let values = tsl.instancedArray(64, "float")
     let kernel = tsl.Fn({ _ => values.element(tsl.instanceIndex).addAssign(1.0) }).call().compute(64)
     App { scene, camera, cube, renderer, kernel }`)
       .replace('    app.renderer.render(', '    app.renderer.compute(app.kernel)\n    app.renderer.render('))
-    const times = [1000, 2600], want = await play('cube', '', times, '', chromium), got = await play('cube-compute', 'gpu', times)
+    const want = await reference(), got = await play('cube-compute', 'gpu', TIMES)
     assert.match(got.text, /WebGL2 has no compute shaders/)
     assert.equal(got.errors.filter(text => /compute/.test(text)).length, 1, `one error, not ${got.errors.join('\n')}`)
     console.log('The page shows:', got.text)
@@ -223,7 +230,7 @@ const cases = {
     await build('stress')
     for (const view of ['orbit', 'close']) {
       const query = view === 'close' ? '?view=close' : '?'
-      // WebGPU on SwiftShader leaves the sRGB step out of this scene, so there is no right picture to compare with.
+      // Too big for a stored picture: WebGPU on SwiftShader leaves the sRGB step out, so it gives no reference.
       if (process.env.SOFTWARE) {
         const got = await play('stress', '', [10000], query + '&webgl=1')
         save(`stress-${view}-webgl2`, got.shots)
