@@ -4,6 +4,8 @@
 
 ## Result
 
+![FPS of the four engines in the stress scene](result.png)
+
 NVIDIA GeForce RTX 2080, AMD Ryzen 9 5900X, Linux, Chromium 161.0.8219.4, 1280×720, 4× MSAA, one thread, no cap on the frame rate. ThreeBlood `72778ac`, ThreeRT `3598746`, 2027-01-01. Three runs of 40 s each. [All runs](results-2027-01-01.json).
 
 | Engine | FPS (lowest to highest) | Mean FPS | CPU ms | GPU ms | GPU samples | Draws | Million triangles |

@@ -38,7 +38,7 @@ Browser CPU time covers the page thread. Godot draws the same objects and poses 
 
 ## When to expect a gain
 
-- **Many separate or animated meshes:** expect a large gain. In the stress scene, Three.js spends 26.7 ms on the CPU and 2.9 ms on the GPU per frame.
+- **Many separate or animated meshes:** expect a large gain. In the stress scene, Three.js spends 26.7 ms on the CPU and 2.9 ms on the GPU per frame. Most of that is draw calls. With [ThreeRT batching](../../bench/threert/README.md), Three.js needs 4.8 ms of CPU time, and ThreeBlood needs 0.8 ms for the same number of triangles.
 - **Few draws, or meshes that you already instance:** expect a small gain or a loss. In our test, ThreeBlood took 8% less time per frame for 10,000 instanced boxes and 21% less for 127 terrain meshes, but longer in short bursts of frames. Before these changes, a user measured [both cases](https://github.com/ThreeNativeHQ/threeblood/issues/37). With 127 terrain draws, ThreeBlood took 23% more time per frame than Three.js on WebGPU. With 10,000 boxes in four `InstancedMesh` batches, it took 1.41 ms of CPU time and Three.js took 0.78 ms.
 - **Phones:** not measured. Android runs only in an emulator, and the build for a real iPhone is not run.
 
@@ -63,7 +63,9 @@ An earlier version of this table had only the bursts, and called them the whole 
 
 ## CPU checks
 
-Both CPU checks passed with `BENCH=1` in Chromium 161. The [separate browser stress check](rows/cpu/render-speed.json) used Chromium 159. Its median CPU and GPU times fell from 1.045 ms and 1.258 ms on 2026-12-29 to 0.720 ms and 0.816 ms in this round. The browser checks alternate Three.js r188 and ThreeBlood over seven pairs. The chart shows 10,000 objects. It uses the median of the seven ratios. Times under each label are the two median times.
+Both CPU checks passed with `BENCH=1` in Chromium 161. The [separate browser stress check](rows/cpu/render-speed.json) used Chromium 159. Its median CPU and GPU times fell from 1.045 ms and 1.258 ms on 2026-12-29 to 0.720 ms and 0.816 ms in this round. The browser checks alternate Three.js r188 and ThreeBlood over seven pairs. The chart shows 10,000 objects. It uses the median of the seven ratios. Times under each label are the two median times. Three.js draws each of these objects on its own, in 10,001 draws against 2, so the ratios show the gain from automatic batching. [With four `InstancedMesh`](#when-to-expect-a-gain), the CPU times are equal.
+
+![CPU ratios against Three.js without batching, and the native FPS](benchmarks.png)
 
 - [Scene updates and timing rows](rows/cpu/scene-speed.json).
 - [Render calls and timing rows](rows/cpu/render-speed.json).
