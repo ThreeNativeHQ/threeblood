@@ -164,7 +164,8 @@ function device(gl, canvas, translate) {
       this.size = size
       this.usage = usage
       // The uses that the processor reads. A storage buffer also has a texture.
-      if (usage & (128 | 256 | 512 | 4 | 1)) this.data = new Uint8Array(size + 15 & ~15)
+      // A storage buffer with more than one row of its texture has whole rows, so the first upload fills the texture.
+      if (usage & (128 | 256 | 512 | 4 | 1)) this.data = new Uint8Array(usage & 128 && size > WIDTH * 16 ? Math.ceil(size / 16 / WIDTH) * WIDTH * 16 : size + 15 & ~15)
       if (usage & 128) { this.from = 0; this.to = size }
       if (usage & (16 | 32 | 64)) {
         this.target = usage & 16 ? gl.ELEMENT_ARRAY_BUFFER : gl.COPY_WRITE_BUFFER
@@ -200,12 +201,7 @@ function device(gl, canvas, translate) {
         edit(gl.TEXTURE_2D, this.store)
         const first = this.from >> 4, last = this.to + 15 >> 4, row = first / WIDTH | 0, end = (last - 1) / WIDTH | 0
         if (row === end) gl.texSubImage2D(gl.TEXTURE_2D, 0, first - row * WIDTH, row, last - first, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.words, first * 4)
-        else {
-          // Whole rows. The last one can be shorter than the texture.
-          const whole = Math.min(end + 1, this.words.length / 4 / WIDTH | 0)
-          if (whole > row) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, WIDTH, whole - row, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.words, row * WIDTH * 4)
-          if (whole <= end) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, end, last - end * WIDTH, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.words, end * WIDTH * 4)
-        }
+        else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, WIDTH, end - row + 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.words, row * WIDTH * 4)
         this.from = this.size
         this.to = 0
       }

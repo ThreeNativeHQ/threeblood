@@ -80,12 +80,12 @@ app.wasm → WGSL and the command stream → exec.js        → WebGPU
 ## Acceptance Criteria
 
 - [x] AC-1 [local]: Without `navigator.gpu`, without an adapter, and with `forceWebGL: true`, the cube draws with WebGL2 and equals the WebGPU picture on 99.9% of pixels within 2 levels. — proof: `node test/webgl2.mjs` — Evidence: 2027-01-01, Chromium, RTX 2080: 100.000% in 2 frames for each trigger, largest difference 0.
-- [ ] AC-2 [local]: Each official example without compute meets the limit of `test/official/limits.json` against its r188 page. An exception needs a reason in that file. — proof: `WEBGL=1 node test/official.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: The stress scene, skinned and morphed characters included, draws the WebGPU picture within the same limit. — proof: `node test/webgl2.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: With WebGPU, the page requests neither `exec-webgl2.js` nor `shaders.wasm`, and the WGSL of the 20 spike apps does not change. — proof: `node test/webgl2.mjs` — Evidence: pending.
+- [ ] AC-2 [local]: Each official example without compute meets the limit of `test/official/limits.json` against its r188 page. An exception needs a reason in that file. — proof: `WEBGL=1 node test/official.mjs` — Evidence: 2027-01-01, Debian, Intel Iris Xe: 120 of 124 pass. The desktop card is open.
+- [ ] AC-3 [local]: The stress scene, skinned and morphed characters included, draws the WebGPU picture within the same limit. — proof: `node test/webgl2.mjs` — Evidence: 2027-01-01, Debian, Intel Iris Xe: 99.994% or more in both views. The desktop card is open.
+- [x] AC-4 [local]: With WebGPU, the page requests neither `exec-webgl2.js` nor `shaders.wasm`, and the WGSL of the 20 spike apps does not change. — proof: `node test/webgl2.mjs` — Evidence: 2027-01-01: the page with WebGPU requests neither file. The WGSL of the 20 spike apps is byte-identical on 64106f5 and on this branch (Debian, Intel Iris Xe).
 - [ ] AC-5 [local]: On the stress scene, the median frame time is not above r188 with `forceWebGL: true` on the same browser and card, in 7 alternating rounds. The result also lists the first frame. — proof: `node test/webgl2.mjs --speed` — Evidence: pending.
 - [x] AC-6 [local]: A compute node shows one error that names WebGL2, and the rest of the scene draws. — proof: `node test/webgl2.mjs` — Evidence: 2027-01-01: the page shows `WebGL2 has no compute shaders. This needs a browser with WebGPU.` one time, and the cube is 100.000% equal.
-- [ ] AC-7 [local]: The cube and the stress scene draw without an error in Firefox with WebGPU off. — proof: `BROWSER=firefox node test/webgl2.mjs` — Evidence: pending.
+- [x] AC-7 [local]: The cube and the stress scene draw without an error in Firefox with WebGPU off. — proof: `BROWSER=firefox node test/webgl2.mjs` — Evidence: 2027-01-01, Firefox 162.0.1 with WebGPU off, Debian, Intel Iris Xe: exit 0. Cube 100.000%, stress scene 99.984% and 99.999% equal to the WebGPU picture of Chromium.
 
 ## Blocked on
 
@@ -121,7 +121,7 @@ app.wasm → WGSL and the command stream → exec.js        → WebGPU
 
 #### Phase 2: The official examples draw
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** `host/web/gpu/exec-webgl2.js`, `src/nodes/builder/wgsl.blood`, `src/render/draw.blood`, `src/lights/maps.blood`, `test/official.mjs`
 **Implementation:** Add textures, samplers, cube and array targets, MSAA copies, depth bias, stencil, queries, reads and copies. Replace the depth `textureLoad` of `paste`. Work from the example with the fewest features to the stress scene.
 
@@ -129,7 +129,7 @@ app.wasm → WGSL and the command stream → exec.js        → WebGPU
 
 #### Phase 3: Speed and Firefox
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** `host/web/gpu/exec-webgl2.js`, `test/webgl2.mjs`, `README.md`
 **Implementation:** Measure against r188 first. Then remove repeated state calls and upload only changed texture rows. List the supported browsers and the missing compute in the README.
 

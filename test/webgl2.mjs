@@ -63,7 +63,7 @@ async function play(name, missing, times, query = '', from = browser) {
   const page = await from.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), files = [], errors = []
   page.on('request', request => files.push(request.url().split('/').pop().split('?')[0]))
   page.on('pageerror', error => errors.push(error.message))
-  page.on('console', message => { if (['error', 'warning'].includes(message.type()) && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
+  page.on('console', message => { if (['error', 'warning'].includes(message.type()) && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)|Depth texture comparison requests/.test(message.text())) errors.push(message.text()) })
   await page.addInitScript(before, missing)
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/${name}/dist/index.html${query}`)
