@@ -335,7 +335,8 @@ async function limits(host, server) {
   await until(() => `the data after the gap: ${[fast, slow, empty].map(one => [one.messages.length, one.records, JSON.stringify(one.closed)])}`, () => fast.messages.length > 256 || fast.closed.length, 60000)
   const numbers = fast.messages.map(message => message.readUInt32LE())
   const jump = numbers.findIndex((n, i) => i && n !== numbers[i - 1] + 1), kept = jump < 0 ? numbers.length : jump
-  for (const one of [slow, empty]) assert.match((await one.ended())[1], /^the app did not read 1 MiB of messages$/)
+  await until(() => `both sockets close after a gap of ${gap} ms, with ${slow.messages.length} blocks and ${empty.messages.length} empty messages of ${Math.ceil(MB / 12)}`, () => slow.closed.length && empty.closed.length)
+  for (const one of [slow, empty]) assert.match(one.closed[0][1], /^the app did not read 1 MiB of messages$/)
   const size = sum(slow.messages.map(message => message.length))
   assert(size <= MB && size > MB / 2, 'the bytes of the messages: ' + size)
   assert(empty.messages.length <= MB / 12 + 1, 'empty messages: ' + empty.messages.length)
