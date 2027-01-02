@@ -15,7 +15,7 @@
 
 **Do you want to make a full game?** Use [BloodVolt](https://github.com/ThreeNativeHQ/bloodvolt), our game engine on top of ThreeBlood, with the Unity API.
 
-[Live demo](https://threenativehq.github.io/threeblood/) · [Quick start](#quick-start) · [Examples](examples/official/) · [Benchmarks](#benchmarks) · [Port status](#port-status) · [Releases](https://github.com/ThreeNativeHQ/threeblood/releases) · [Contributing](CONTRIBUTING.md) · [Discord](https://discord.gg/WbZjUc32D3)
+[Live examples](https://threenativehq.github.io/threeblood/) · [Quick start](#quick-start) · [Examples](examples/official/) · [Benchmarks](#benchmarks) · [Port status](#port-status) · [Releases](https://github.com/ThreeNativeHQ/threeblood/releases) · [Contributing](CONTRIBUTING.md) · [Discord](https://discord.gg/WbZjUc32D3)
 
 [![A tall ship on a dark mirror sea, between glowing paper lanterns that rise into the Milky Way](docs/images/lanterns.webp)](examples/lanterns/)
 
@@ -31,11 +31,21 @@
 
 [![FPS in the stress scene. Native: ThreeBlood 1,309, Godot 441, threerust 354. Browser: ThreeBlood with equal work 787, Three.js with ThreeRT batching 197, Three.js r188 37, ThreeBlood as it ships 957](benchmarks/stress-scene.png)](benchmarks/)
 
-**[All numbers as text and CSV](benchmarks/)**, with the FPS ranges, the computer and the sources. You can [run the browser comparison](bench/threert/README.md#run-it) with one command, or [open the scene in your browser](https://threenativehq.github.io/threeblood/) with a frame counter.
+**[All numbers as text and CSV](benchmarks/)**, with the FPS ranges, the computer and the sources. You can [run the browser comparison](bench/threert/README.md#run-it) with one command, or [open the scene in your browser](https://threenativehq.github.io/threeblood/stress/) with a frame counter.
 
 **Equal work** means that ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching.
 
 ThreeBlood and ThreeRT keep static shadows between frames, and the other engines redraw them in each frame. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. ThreeBlood gains the most in scenes with many separate or animated meshes. [All rows, settings and results by scene type](docs/performance/README.md#when-to-expect-a-gain).
+
+## Live examples
+
+**[Open the catalog](https://threenativehq.github.io/threeblood/)**: each example runs in your browser with WebGPU. Search by name or by Three.js class, for example [`InstancedMesh`](https://threenativehq.github.io/threeblood/?q=InstancedMesh).
+
+| <a href="https://threenativehq.github.io/threeblood/lanterns/"><img src="docs/images/examples/lanterns.webp" alt="Lanterns" width="200"></a><br>Lanterns | <a href="https://threenativehq.github.io/threeblood/lights_clustered_city/"><img src="docs/images/examples/lights_clustered_city.webp" alt="City of lights" width="200"></a><br>City of lights | <a href="https://threenativehq.github.io/threeblood/tsl_raging_sea/"><img src="docs/images/examples/tsl_raging_sea.webp" alt="Raging sea" width="200"></a><br>Raging sea | <a href="https://threenativehq.github.io/threeblood/tsl_vfx_tornado/"><img src="docs/images/examples/tsl_vfx_tornado.webp" alt="Tornado" width="200"></a><br>Tornado |
+|:---:|:---:|:---:|:---:|
+| <a href="https://threenativehq.github.io/threeblood/compute_birds/"><img src="docs/images/examples/compute_birds.webp" alt="Birds" width="200"></a><br>Birds | <a href="https://threenativehq.github.io/threeblood/loader_gltf_transmission/"><img src="docs/images/examples/loader_gltf_transmission.webp" alt="Transmission" width="200"></a><br>Transmission | <a href="https://threenativehq.github.io/threeblood/shadowmap_vsm/"><img src="docs/images/examples/shadowmap_vsm.webp" alt="Soft shadows" width="200"></a><br>Soft shadows | <a href="https://threenativehq.github.io/threeblood/postprocessing_bloom/"><img src="docs/images/examples/postprocessing_bloom.webp" alt="Bloom" width="200"></a><br>Bloom |
+
+[Effects and TSL shaders](https://threenativehq.github.io/threeblood/#effects) · [Lights and shadows](https://threenativehq.github.io/threeblood/#lights) · [Materials](https://threenativehq.github.io/threeblood/#materials) · [Models and animation](https://threenativehq.github.io/threeblood/#models) · [Compute](https://threenativehq.github.io/threeblood/#compute) · [Post-processing](https://threenativehq.github.io/threeblood/#post) · [Textures and environments](https://threenativehq.github.io/threeblood/#textures) · [Instances, points and lines](https://threenativehq.github.io/threeblood/#instances) · [Cameras and render targets](https://threenativehq.github.io/threeblood/#rendering)
 
 ## ThreeBlood and BloodVolt
 
