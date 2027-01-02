@@ -55,7 +55,7 @@ Risks, each with a check in phase 1:
 
 - The cryptography of `wtransport` must build for all five native targets. Build them before the rest.
 - The program gets larger for each app. Measure it (AC-6).
-- A match server can refuse a client without an `Origin` header. Native programs send none. Record what the Omaha Beach server does.
+- A match server can refuse a client without an `Origin` header. Native programs send none. Record what the Omaha Beach server does. Result, 2027-01-01: it accepts both transports without the header, and it answers 403 to a foreign one.
 
 ## Non-Goals
 
@@ -68,14 +68,14 @@ Risks, each with a check in phase 1:
 
 The test server is a small Rust program in `test/net/server/`. It sends back what it gets, over both transports.
 
-- [ ] AC-1 [local]: In Chromium and on Linux, an app opens a WebTransport connection and gets back 1,000 datagrams and 1 MB on a reliable stream. The stream bytes are equal and in order. — proof: `node test/net.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: The same app gets its messages back over a WebSocket, in order, in Chromium and on Linux. — proof: `node test/net.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: With 5% of the UDP packets dropped by a proxy in the test, all stream bytes arrive in order, and datagrams after a lost one still arrive. — proof: `node test/net.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: A closed port, a wrong certificate, a refused address and a server that stops each give one closed record with a reason. No socket and no thread stays after `netClose`. — proof: `node test/net.mjs` — Evidence: pending.
-- [ ] AC-5 [local]: An app that gets no frames for 10 seconds while the server sends stays inside the limits of point 5. — proof: `node test/net.mjs` — Evidence: pending.
-- [ ] AC-6 [local]: An app without a connection starts no thread, opens no socket and loads no `net.js`. The stress scene is not slower than on `main`, as the median of three alternating pairs. The growth of the Linux program is recorded here. — proof: `BENCH=1 node test/net.mjs` — Evidence: pending.
-- [ ] AC-7 [local]: The Android emulator connects over both transports, and the Windows program builds. — proof: `node test/platforms.mjs phone android <programs> <pictures>` and `tools/native/build` for `windows-x64` — Evidence: pending.
-- [ ] AC-8 [shared]: macOS and the iOS simulator connect over both transports. — proof: the `platforms` job of `.github/workflows/platforms.yml`, started by the lane — Evidence: pending.
+- [x] AC-1 [local]: In Chromium and on Linux, an app opens a WebTransport connection and gets back 1,000 datagrams and 1 MB on a reliable stream. The stream bytes are equal and in order. — proof: `node test/net.mjs` — Evidence: passes in Chromium with 1 and 2 threads (ad824ae, 10 of 10 runs) and on Linux (9623943): 1,000 datagrams and 1 MiB.
+- [x] AC-2 [local]: The same app gets its messages back over a WebSocket, in order, in Chromium and on Linux. — proof: `node test/net.mjs` — Evidence: 302 messages in order, in the same runs.
+- [x] AC-3 [local]: With 5% of the UDP packets dropped by a proxy in the test, all stream bytes arrive in order, and datagrams after a lost one still arrive. — proof: `node test/net.mjs` — Evidence: Chromium: 160 of 3,037 packets dropped, 446 of 500 datagrams arrive. Linux: 105 of 1,947 and 452 of 500. The 1 MiB is in order in both.
+- [ ] AC-4 [local]: A closed port, a wrong certificate, a refused address and a server that stops each give one closed record with a reason. No socket and no thread stays after `netClose`. — proof: `node test/net.mjs` — Evidence: passes in Chromium (ad824ae). On Linux, `net.rs` passes 3 of 3 runs in a program without a window (d4efe84). The run in the real host after the merge of `main` is open.
+- [ ] AC-5 [local]: An app that gets no frames for 10 seconds while the server sends stays inside the limits of point 5. — proof: `node test/net.mjs` — Evidence: passes in Chromium, 10 of 10 runs (ad824ae): 257 to 285 datagrams, 983,040 bytes and 87,382 empty messages after 10 seconds. Streams that a server opens take 240.8 MiB on Linux without the receive limits, and 0 to 2.8 MiB with them (d4efe84). The gap on Linux is open.
+- [ ] AC-6 [local]: An app without a connection starts no thread, opens no socket and loads no `net.js`. The stress scene is not slower than on `main`, as the median of three alternating pairs. The growth of the Linux program is recorded here. — proof: `BENCH=1 node test/net.mjs` — Evidence: the Linux program of `examples/stress` grows from 20,076,912 to 23,357,080 bytes, 3.13 MiB, before the size steps. The speed and the check without a connection are open.
+- [x] AC-7 [local]: The Android emulator connects over both transports, and the Windows program builds. — proof: `node test/platforms.mjs phone android <programs> <pictures>` and `tools/native/build` for `windows-x64` — Evidence: `phone android` in the emulator exits 0 (d64d463), and it passes on GitHub too. The Windows program builds, and it connects over both transports on GitHub (run 53219626147, ad824ae).
+- [ ] AC-8 [shared]: macOS and the iOS simulator connect over both transports. — proof: the `platforms` job of `.github/workflows/platforms.yml`, started by the lane — Evidence: the iOS simulator connects over both transports (run 53219626147, ad824ae). GitHub gave no macOS runner in two runs, so macOS is open.
 
 ## Blocked on
 
@@ -97,12 +97,14 @@ The test server is a small Rust program in `test/net/server/`. It sends back wha
 - 2027-01-01 (agent): the app gives a hash of the certificate as a `Vec<u8>`, because Blood 0.0.23 refuses a default for a slice parameter. Minimal example: `fn f(a: [u8] = []) {}` and a call `f()` give `unsupported construct: field_default`.
 - 2027-01-01 (agent): each native connection has its own thread, which ends with the connection. One shared thread needs a list of connections and a rule for its end, for no gain with at most 8 connections.
 - 2027-01-01 (agent): `wtransport` 0.7.2 and `tokio-tungstenite` 0.30.0 with `ring` build for `linux-x64`, `windows-x64` and `android-arm64` on this desktop. macOS and iOS build only on a Mac, so the job of AC-8 shows them.
+- 2027-01-01 (agent): a known limit of Chromium 161. A hostile server can stop the network of a page with an endless flood of empty WebSocket messages, with any WebSocket client. In a page with one plain `WebSocket`, the network process answers no other request and grows by about 250 MiB each second. A page cannot prevent it, so the test server sends 50,000 empty messages each second. That is still more than the limit of point 5.
+- 2027-01-01 (agent): each Android app has the `INTERNET` permission, also one without a connection. The build script does not know if an app calls `netOpen`.
 
 ## Execution Phases
 
 #### Phase 1: Both hosts connect
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** src/gpu/net.blood, src/gpu/stream.blood, host/web/gpu/net.js, host/web/gpu/exec.js, host/native/sound/Cargo.toml, host/native/sound/src/net.rs, host/native/sound/src/lib.rs, host/blood/net.blood, host/blood/commands.blood, test/net.mjs, test/net/
 **Implementation:** Build the crate for all targets first. Write the test server and the failing test. Then WebSocket, then WebTransport, in both hosts.
 
@@ -110,7 +112,7 @@ The test server is a small Rust program in `test/net/server/`. It sends back wha
 
 #### Phase 2: The other systems
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Files:** tools/native/build, host/platforms/android/, test/platforms.mjs
 **Implementation:** Add the internet permission to the Android package. Add the connection to the platform test.
 
