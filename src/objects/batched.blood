@@ -69,6 +69,8 @@ priv const BATCH_SCRATCH_WORD: u64 = 59
     box: Box3 = Box3 {}
     hasSphere: u64 = 0
     sphere: Sphere = Sphere {}
+    // Counts setGeometryAt and optimize, which move or replace the triangles of this geometry.
+    revision: u64 = 0
 }
 
 // The fields of a batch that are not plain words.
@@ -77,6 +79,12 @@ priv struct BatchAux {
     freeInstances: Vec<u32> = Vec.new()
     freeGeometries: Vec<u32> = Vec.new()
     sort: Option<fn(mut Vec<BatchSortItem>, Object3D) -> ()> = .None
+    // The trees of a package, by geometry id, and the writes of the batch itself to its position and index arrays.
+    accelerators: Vec<Option<packages.RaycastAccelerator>> = Vec.new()
+    positionWrites: u64 = 0
+    indexWrites: u64 = 0
+    positionVersions: f64 = 0.0
+    indexVersions: f64 = 0.0
 }
 
 priv struct BatchScratch {
@@ -429,6 +437,7 @@ priv fn batchDrop(mesh: Object3D, part: u64) {
     if packed != 0 { release(INSTANCES_GONE, packed) }
     let geometry = std.web.load<BufferGeometry>(cell(mesh, GEOMETRY, 64))
     if geometry.ptr != 0 { geometry.dispose() }
+    for id: u64 in 0..batchAux(part).edit({ a => a.accelerators.len() }) { batchPutAccelerator(part, id, .None) }
     batchAux(part).free()
     for word in [BW_GEOMETRIES, BW_INSTANCES, BW_MATRICES, BW_COLORS, BW_RUNS, BW_ORDER, BW_SLOT_MATRICES, BW_SLOT_COLORS] {
         let at = get64(part+word)
@@ -610,6 +619,7 @@ pub fn Object3D.setGeometryAt(mesh: Object3D, geometryId: u32, geometry: BufferG
     if geometryId.to_u64() >= get64(part+BW_GEOMETRY_COUNT) { std.web.stale() }
     batchValidateGeometry(mesh, geometry)
     let batchGeometry = mesh.geometry()
+    let before = batchGeometry.triangleRevision()
     let hasIndex = batchGeometry.getIndex() is .Some(_)
     let dstIndex = batchGeometry.getIndex()
     let srcIndex = geometry.getIndex()
@@ -674,7 +684,9 @@ pub fn Object3D.setGeometryAt(mesh: Object3D, geometryId: u32, geometry: BufferG
         info.sphere = Sphere { center: Vector3.new(sphere.center.x, sphere.center.y, sphere.center.z), radius: sphere.radius }
         info.hasSphere = 1
     }
+    info.revision += 1
     batchGeoPut(part, id, info)
+    batchWrote(part, before, batchGeometry)
     put64(part+BW_VISIBILITY, 1)
     batchChanged(part)
     geometryId
@@ -695,6 +707,7 @@ pub fn Object3D.deleteGeometry(mesh: Object3D, geometryId: u32) -> Object3D {
     }
     info.active = 0
     batchGeoPut(part, id, info)
+    batchPutAccelerator(part, id, .None)
     batchAux(part).edit { a => batchHeapPush(mut a.freeGeometries, id.to_u32()) }
     put64(part+BW_VISIBILITY, 1)
     batchChanged(part)
@@ -730,6 +743,7 @@ pub fn Object3D.optimize(mesh: Object3D) -> Object3D {
         if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { Ordering.Equal }
     })
     let geometry = mesh.geometry()
+    let before = geometry.triangleRevision()
     let index = geometry.getIndex()
     let nextVertex: f64 = 0.0
     let nextIndex: f64 = 0.0
@@ -739,6 +753,7 @@ pub fn Object3D.optimize(mesh: Object3D) -> Object3D {
         let info = batchGeoAt(part, id)
         i += 1u64
         if info.active == 0 { continue }
+        if info.vertexStart != nextVertex || (index is .Some(_) && info.indexStart != nextIndex) { info.revision += 1 }
         if index is .Some(idx) {
             if info.indexStart != nextIndex {
                 let indexStart = info.indexStart.to_u64()
@@ -805,6 +820,7 @@ pub fn Object3D.optimize(mesh: Object3D) -> Object3D {
         info.start = if index is .Some(_) { info.indexStart } else { info.vertexStart }
         batchGeoPut(part, id, info)
     }
+    batchWrote(part, before, geometry)
     std.web.store<i64>(part+BW_NEXT_INDEX, nextIndex.to_i64())
     std.web.store<i64>(part+BW_NEXT_VERTEX, nextVertex.to_i64())
     put64(part+BW_VISIBILITY, 1)
@@ -1034,6 +1050,61 @@ pub fn Object3D.getBoundingSphereAt(mesh: Object3D, geometryId: u32, mut target:
     let sphere = batchGeoSphereOf(mesh, part, geometryId.to_u64())
     target = sphere
     .Some(target)
+}
+
+// ---------- a tree for each geometry ----------
+// As BufferGeometry.accelerator, for the triangles of one geometry of the batch. deleteGeometry and dispose release the tree.
+// The ids of addGeometry that deleteGeometry did not remove.
+fn Object3D.geometryIds(mesh: Object3D) -> Vec<u32> {
+    let part = batchOf(mesh)
+    let out: Vec<u32> = Vec.new()
+    for id: u64 in 0..get64(part+BW_GEOMETRY_COUNT) { if batchGeoAt(part, id).active != 0 { out.push(id.to_u32()) } }
+    out
+}
+fn Object3D.acceleratorAt(mesh: Object3D, geometryId: u32) -> Option<packages.RaycastAccelerator> { batchAccelerator(batchOf(mesh), geometryId.to_u64()) }
+fn Object3D.setAcceleratorAt(mesh: Object3D, geometryId: u32, value: Option<packages.RaycastAccelerator>) {
+    let part = batchOf(mesh)
+    batchValidateGeometryId(part, geometryId)
+    batchPutAccelerator(part, geometryId.to_u64(), value)
+}
+// As BufferGeometry.triangleRevision, without the writes of the batch to its other geometries. The part is the
+// revision of this geometry. Another array can have fewer writes than the batch counted, so the numbers wrap.
+@overflow(wrap) fn Object3D.triangleRevisionAt(mesh: Object3D, geometryId: u32) -> packages.TriangleRevision {
+    let part = batchOf(mesh)
+    let out = mesh.geometry().triangleRevision()
+    batchAux(part).edit { a =>
+        out.positionWrites -= a.positionWrites
+        out.indexWrites -= a.indexWrites
+        out.positionVersion -= a.positionVersions
+        out.indexVersion -= a.indexVersions
+    }
+    out.part = batchGeoAt(part, geometryId.to_u64()).revision
+    out
+}
+priv fn batchAccelerator(part: u64, id: u64) -> Option<packages.RaycastAccelerator> {
+    batchAux(part).edit { a => if id < a.accelerators.len() { a.accelerators[id] } else { .None } }
+}
+priv fn batchPutAccelerator(part: u64, id: u64, value: Option<packages.RaycastAccelerator>) {
+    let old = batchAccelerator(part, id)
+    if old is .None && value is .None { return }
+    batchAux(part).edit { a =>
+        while a.accelerators.len() <= id { a.accelerators.push(.None) }
+        a.accelerators[id] = value
+    }
+    if old is .Some(o) {
+        if value is .Some(v) { if v.tree == o.tree && v.generation == o.generation { return } }
+        o.release()
+    }
+}
+// Counts the writes of the batch itself since before.
+@overflow(wrap) priv fn batchWrote(part: u64, before: packages.TriangleRevision, geometry: BufferGeometry) {
+    let now = geometry.triangleRevision()
+    batchAux(part).edit { a =>
+        a.positionWrites += now.positionWrites - before.positionWrites
+        a.indexWrites += now.indexWrites - before.indexWrites
+        a.positionVersions += now.positionVersion - before.positionVersion
+        a.indexVersions += now.indexVersion - before.indexVersion
+    }
 }
 
 // ---------- instance count and buffers ----------

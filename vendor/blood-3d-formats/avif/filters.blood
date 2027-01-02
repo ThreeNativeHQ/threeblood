@@ -1,0 +1,765 @@
+namespace blood_avif
+
+// The filters that follow the blocks: against edges, against ringing, wider again after superres, and restoration.
+// Follows sections 7.14 to 7.17 of the AV1 specification.
+
+/// Pixels of a plane, with room for 8 rows above it and 16 pixels on each side
+struct Plane { px: Vec<i16>, stride: u64, at: u64, wide: u64, high: u64 }
+/// Stands for a pixel outside of the picture. Larger than all others
+const NOTHING: i32 = 0x7000
+fn Plane.new(wide: u64, high: u64) -> Plane {
+    let stride = ((wide + 15) & ~15u64) + 32
+    Plane { px: Vec.filled(if wide == 0 { 0 } else { stride * (high + 16) }, NOTHING.to_i16()), stride, at: stride * 8 + 16, wide, high }
+}
+/// The picture while it's filtered, and what is known about its blocks
+struct Picture { p: [Plane; 3], tx: [Vec<u8>; 2], skips: Vec<u8>, levels: Vec<u32>, cdef: Vec<u8>, units: [Vec<Unit>; 3], cols: u64, rows: u64 }
+fn paste<T: Copy>(mut to: Vec<T>, to_stride: u64, row: u64, col: u64, from: [T], stride: u64, w: u64, h: u64) {
+    for y in 0..h { std.slice.copy_from(mut to[(row + y) * to_stride + col..(row + y) * to_stride + col + w], from[y * stride..y * stride + w]) }
+}
+fn Picture.new(g: Shared) -> Picture {
+    let (cols, rows) = (g.f.cols, g.f.rows)
+    let (w, h) = if g.s.mono { (0u64, 0u64) } else { (cols * 4 >> g.sx, rows * 4 >> g.sy) }
+    Picture { p: [Plane.new(cols * 4, rows * 4), Plane.new(w, h), Plane.new(w, h)], tx: [std.Vec.zeroed_u8(cols * rows), std.Vec.zeroed_u8(w * h / 16)], skips: std.Vec.zeroed_u8(cols * rows), levels: Vec.filled(cols * rows, 0u32), cdef: Vec.filled(((cols + 15) >> 4) * ((rows + 15) >> 4), 255u8), units: [[], [], []], cols, rows }
+}
+/// Puts a tile into the picture
+fn Picture.add(mut p: Picture, g: Shared, t: Done) {
+    for i in 0..g.planes {
+        let (sx, sy) = if i > 0 { (g.sx, g.sy) } else { (0u32, 0u32) }
+        let stride = p.p[i].stride
+        let at = p.p[i].at
+        for y in 0..t.rows * 4 >> sy {
+            let o = at + ((t.row0 * 4 >> sy) + y) * stride + (t.col0 * 4 >> sx)
+            let w = t.cols * 4 >> sx
+            std.slice.copy_from(mut p.p[i].px[o..o + w], t.px[i][y * t.stride[i]..y * t.stride[i] + w])
+        }
+        if i < 2 { paste(mut p.tx[i], p.cols >> sx, t.row0 >> sy, t.col0 >> sx, t.tx[i][..], t.cols >> sx, t.cols >> sx, t.rows >> sy) }
+    }
+    paste(mut p.skips, p.cols, t.row0, t.col0, t.skips[..], t.cols, t.cols, t.rows)
+    paste(mut p.levels, p.cols, t.row0, t.col0, t.levels[..], t.cols, t.cols, t.rows)
+    paste(mut p.cdef, (p.cols + 15) >> 4, t.row0 >> 4, t.col0 >> 4, t.cdef[..], (t.cols + 31) >> 5 << 1, (t.cols + 15) >> 4, (t.rows + 15) >> 4)
+    for u in t.units { p.units[u.plane].push(u) }
+}
+
+// Against edges
+
+/// What decides about filtering at 8 places along an edge
+@derive(Copy)
+struct Limits { inside: simd<i16, 8>, edge: simd<i16, 8>, steep: simd<i16, 8>, size: simd<i16, 8>, largest: i32 }
+@inline(always)
+fn far(a: simd<i16, 8>, b: simd<i16, 8>, limit: simd<i16, 8>) -> simd<bool, 8> { abs8(a - b) > limit }
+/// Filters 8 lines of 14 pixels, with the edge between the 7th and the 8th. `x[0..3]` and `x[11..]` are only used if a size is 16
+@inline(never) @overflow(wrap)
+fn smooth_lines(mut x: [simd<i16, 8>; 14], l: Limits, colour: bool, depth: u32) -> bool {
+    let up = (depth - 8).to_i32()
+    let (p1, p0, q0, q1) = (x[5], x[6], x[7], x[8])
+    let blocked = far(p1, p0, l.inside) | far(q1, q0, l.inside) | ((abs8(p0 - q0) * all8(2) + (abs8(p1 - q1) >> all8(1))) > l.edge) | (l.size < all8(4))
+    if l.largest >= 8 {
+        let wide_ = l.size >= all8(8)
+        blocked = blocked | (wide_ & (far(x[4], p1, l.inside) | far(x[9], q1, l.inside)))
+        if !colour { blocked = blocked | (wide_ & (far(x[3], x[4], l.inside) | far(x[10], x[9], l.inside))) }
+    }
+    if std.simd.boolx8.all(blocked) { return false }
+    let no = all8(0)
+    let hev = far(p1, p0, l.steep) | far(q1, q0, l.steep)
+    // the narrow one
+    let (low, high) = (all8(0 - (128i32 << up)), all8((128i32 << up) - 1))
+    let first = std.simd.i16x8.select(hev, std.simd.i16x8.max(std.simd.i16x8.min(p1 - q1, high), low), no)
+    let f = std.simd.i16x8.max(std.simd.i16x8.min(first + (q0 - p0) * all8(3), high), low)
+    let f1 = std.simd.i16x8.min(f + all8(4), high) >> all8(3)
+    let f2 = std.simd.i16x8.min(f + all8(3), high) >> all8(3)
+    let f3 = std.simd.i16x8.select(hev, no, (f1 + all8(1)) >> all8(1))
+    let top = (256i32 << up) - 1
+    let r = x
+    r[5] = std.simd.i16x8.select(blocked, p1, clip8(p1 + f3, top))
+    r[6] = std.simd.i16x8.select(blocked, p0, clip8(p0 + f2, top))
+    r[7] = std.simd.i16x8.select(blocked, q0, clip8(q0 - f1, top))
+    r[8] = std.simd.i16x8.select(blocked, q1, clip8(q1 - f3, top))
+    if l.largest >= 8 {
+        let one = all8(1i32 << up)
+        let uneven = blocked | (l.size < all8(8)) | far(p1, p0, one) | far(q1, q0, one) | far(x[4], p0, one) | far(x[9], q0, one)
+        if !colour { uneven = uneven | far(x[3], p0, one) | far(x[10], q0, one) }
+        if !std.simd.boolx8.all(uneven) {
+            let four = all8(4)
+            if colour {
+                // 6 pixels in, 4 out
+                let s = x[4] * all8(3) + p1 * all8(2) + p0 * all8(2) + q0
+                r[5] = std.simd.i16x8.select(uneven, r[5], (s + four) >> all8(3))
+                s = s - x[4] * all8(2) + q0 + q1
+                r[6] = std.simd.i16x8.select(uneven, r[6], (s + four) >> all8(3))
+                s = s - x[4] - p1 + q1 + x[9]
+                r[7] = std.simd.i16x8.select(uneven, r[7], (s + four) >> all8(3))
+                s = s - p1 - p0 + x[9] * all8(2)
+                r[8] = std.simd.i16x8.select(uneven, r[8], (s + four) >> all8(3))
+            } else {
+                let s = x[3] * all8(3) + x[4] + p1 + p0 + q0
+                for i in 4..10u64 {
+                    // 7 pixels around and the one itself again
+                    let v = (s + x[i] + four) >> all8(3)
+                    if i < 9 { s = s + x[if i + 4 > 10 { 10 } else { i + 4 }] - x[if i < 6 { 3 } else { i - 3 }] }
+                    r[i] = std.simd.i16x8.select(uneven, r[i], v)
+                }
+                if l.largest >= 16 {
+                    let rough = uneven | (l.size < all8(16)) | far(x[0], p0, one) | far(x[1], p0, one) | far(x[2], p0, one) | far(x[11], q0, one) | far(x[12], q0, one) | far(x[13], q0, one)
+                    if !std.simd.boolx8.all(rough) {
+                        // Sums of up to 16 times 4095 use all 16 bits
+                        let s = x[0] * all8(6) + x[1] + x[2] + x[3] + x[4] + p1 + p0 + q0
+                        for i in 1..13u64 {
+                            let v = ((s + x[i - 1] + x[i] + x[i + 1] + all8(8)) >> all8(4)) & all8(4095)
+                            s = s + x[if i + 7 > 13 { 13 } else { i + 7 }] - x[if i < 6 { 0 } else { i - 6 }]
+                            r[i] = std.simd.i16x8.select(rough, r[i], v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    x = r
+    true
+}
+/// Rows of 8 values become columns
+@inline(always)
+fn turn(a: [simd<i16, 8>; 8]) -> [simd<i16, 8>; 8] {
+    let s: [simd<i16, 8>; 8] = [all8(0); 8]
+    let t = s
+    for i in 0..4u64 { s[i * 2] = zip_low(a[i], a[i + 4]); s[i * 2 + 1] = zip_high(a[i], a[i + 4]) }
+    for i in 0..4u64 { t[i * 2] = zip_low(s[i], s[i + 4]); t[i * 2 + 1] = zip_high(s[i], s[i + 4]) }
+    for i in 0..4u64 { s[i * 2] = zip_low(t[i], t[i + 4]); s[i * 2 + 1] = zip_high(t[i], t[i + 4]) }
+    s
+}
+@inline(always) fn zip_low(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> { let (p, q) = (std.simd.i16x8.to_array(a), std.simd.i16x8.to_array(b)); std.simd.i16x8.from_array([p[0], q[0], p[1], q[1], p[2], q[2], p[3], q[3]]) }
+@inline(always) fn zip_high(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> { let (p, q) = (std.simd.i16x8.to_array(a), std.simd.i16x8.to_array(b)); std.simd.i16x8.from_array([p[4], q[4], p[5], q[5], p[6], q[6], p[7], q[7]]) }
+
+/// The limits that belong to each level
+struct Strength { inside: [i32; 64], edge: [i32; 64] }
+fn Strength.new(sharp: i32) -> Strength {
+    let s = Strength { inside: [0i32; 64], edge: [0i32; 64] }
+    for l in 0..64i32 {
+        let v = l >> (if sharp > 4 { 2 } else if sharp > 0 { 1 } else { 0 })
+        let i = if sharp > 0 { within(v, 1, 9 - sharp) } else { hi(v, 1) }
+        s.inside[l.to_u64()] = i
+        s.edge[l.to_u64()] = 2 * (l + 2) + i
+    }
+    s
+}
+@inline(always)
+fn two(a: i32, b: i32) -> simd<i16, 8> { let (x, y) = (a.to_i16(), b.to_i16()); std.simd.i16x8.from_array([x, x, x, x, y, y, y, y]) }
+/// What is needed to know which edges are filtered
+struct Edges { tx: [u8], levels: [u32], cols: u64, stride: u64, sx: u32, sy: u32, which: u32, colour: bool, limits: Strength, depth: u32, seen_w: u64, seen_h: u64 }
+/// How many places after `col` the next edge between columns can be
+@inline(always)
+fn Edges.next(e: Edges, row: u64, col: u64) -> u64 { let n = 1u64 << TX_W_LOG2[e.tx[row * e.stride + col].to_u64()].to_u32() >> 2; n - (col & (n - 1)) }
+/// The size and the level of the filter at an edge: `row` and `col` in the plane, in units of 4 pixels
+@inline(always)
+fn Edges.at(e: Edges, row: u64, col: u64, down: bool) -> (i32, i32) {
+    let o = row * e.stride + col
+    let size = if down { TX_H_LOG2[e.tx[o].to_u64()] } else { TX_W_LOG2[e.tx[o].to_u64()] }.to_u32()
+    if (if down { row } else { col }) & ((1u64 << size >> 2) - 1) != 0 { return (0, 0) }
+    let before = if down { TX_H_LOG2[e.tx[o - e.stride].to_u64()] } else { TX_W_LOG2[e.tx[o - 1].to_u64()] }.to_u32()
+    let small = if before < size { before } else { size }
+    if e.colour && small > 3 { small = 3 }
+    if small > 4 { small = 4 }
+    let at = (row << e.sy | e.sy.to_u64()) * e.cols + (col << e.sx | e.sx.to_u64())
+    let level = (e.levels[at] >> e.which) & 63
+    if level == 0 { level = (e.levels[if down { at - (e.cols << e.sy) } else { at - (1u64 << e.sx) }] >> e.which) & 63 }
+    if level == 0 { return (0, 0) }
+    (1i32 << small.to_i32(), level.to_i32())
+}
+@inline(always)
+fn Edges.limits_of(e: Edges, a: (i32, i32), b: (i32, i32)) -> Limits {
+    let up = (e.depth - 8).to_i32()
+    let (i, j) = (a.1.to_u64() & 63, b.1.to_u64() & 63)
+    Limits { inside: two(e.limits.inside[i] << up, e.limits.inside[j] << up), edge: two(e.limits.edge[i] << up, e.limits.edge[j] << up), steep: two((a.1 >> 4) << up, (b.1 >> 4) << up), size: two(a.0, b.0), largest: hi(a.0, b.0) }
+}
+/// Edges between columns in rows of 4 pixels, starting at `row`. `px` starts there as well
+@overflow(wrap)
+fn Edges.across(e: Edges, mut px: [i16], at: u64, stride: u64, row: u64, rows: u64) {
+    let y: u64 = 0
+    while y < rows {
+        let pair = y + 1 < rows
+        let next = 0u64
+        while true {
+            let n = e.next(row + y, next)
+            next += if pair { least(n, e.next(row + y + 1, next)) } else { n }
+            let col = next
+            if col >= e.seen_w { break }
+            let two_ = [(0i32, 0i32); 2]
+            for i in 0..if pair { 2u64 } else { 1u64 } { two_[i] = e.at(row + y + i, col, false) }
+            let (a, b) = (two_[0], two_[1])
+            if a.0 | b.0 == 0 { continue }
+            let l = e.limits_of(a, b)
+            let o = at + y * 4 * stride + col * 4
+            let lines: u64 = if pair { 8 } else { 4 }
+            let x: [simd<i16, 8>; 14] = [all8(0); 14]
+            let r: [simd<i16, 8>; 8] = [all8(0); 8]
+            if l.largest < 16 {
+                for i in 0..lines { r[i] = at8(px, o + i * stride - 4) }
+                r = turn(r)
+                for i in 0..8u64 { x[3 + i] = r[i] }
+                if smooth_lines(mut x, l, e.colour, e.depth) {
+                    for i in 0..8u64 { r[i] = x[3 + i] }
+                    r = turn(r)
+                    for i in 0..lines { std.simd.i16x8.store_slice(r[i], mut px, o + i * stride - 4) }
+                }
+            } else {
+                for i in 0..lines { r[i] = at8(px, o + i * stride - 8) }
+                r = turn(r)
+                let first = r[0]
+                for i in 1..8u64 { x[i - 1] = r[i] }
+                for i in 0..lines { r[i] = at8(px, o + i * stride) }
+                r = turn(r)
+                let last = r[7]
+                for i in 0..7u64 { x[i + 7] = r[i] }
+                if smooth_lines(mut x, l, e.colour, e.depth) {
+                    for i in 0..7u64 { r[i] = x[i + 7] }
+                    r = turn(r)
+                    for i in 0..lines { std.simd.i16x8.store_slice(r[i], mut px, o + i * stride) }
+                    r[0] = first
+                    for i in 1..8u64 { r[i] = x[i - 1] }
+                    r = turn(r)
+                    for i in 0..lines { std.simd.i16x8.store_slice(r[i], mut px, o + i * stride - 8) }
+                }
+            }
+        }
+        y += 2
+    }
+}
+/// The edge between two rows, above `row`. `at` is its first pixel
+@overflow(wrap)
+fn Edges.down(e: Edges, mut px: [i16], at: u64, stride: u64, row: u64) {
+    let col: u64 = 0
+    while col < e.seen_w {
+        let a = e.at(row, col, true)
+        let b = if col + 1 < e.seen_w { e.at(row, col + 1, true) } else { (0i32, 0i32) }
+        if a.0 | b.0 != 0 {
+            let l = e.limits_of(a, b)
+            let o = at + col * 4
+            let x: [simd<i16, 8>; 14] = [all8(0); 14]
+            let (from, end) = if l.largest < 8 { (5u64, 9u64) } else if l.largest < 16 { (3u64, 11u64) } else { (0u64, 14u64) }
+            for i in from..end { x[i] = at8(px, o + i * stride - 7 * stride) }
+            if smooth_lines(mut x, l, e.colour, e.depth) { for i in from..end { std.simd.i16x8.store_slice(x[i], mut px, o + i * stride - 7 * stride) } }
+        }
+        col += 2
+    }
+}
+/// Smooths the edges in plane `only`, or in all if that's 3
+fn Picture.smooth_edges(mut p: Picture, g: Shared, only: u64) {
+    let f = g.f
+    if f.lf[0] == 0 && f.lf[1] == 0 { return }
+    let limits = Strength.new(f.sharp)
+    for i in 0..g.planes {
+        if (i > 0 && f.lf[i + 1] == 0) || (only < 3 && i != only) { continue }
+        let (sx, sy) = if i > 0 { (g.sx, g.sy) } else { (0u32, 0u32) }
+        let which: u32 = if i == 0 { 0 } else { (i + 1).to_u32() * 8 }
+        let (stride, margin) = (p.p[i].stride, p.p[i].at)
+        let seen_w = (((f.width.to_u64() + 3) >> 2) + sx.to_u64()) >> sx
+        let seen_h = (((f.height.to_u64() + 3) >> 2) + sy.to_u64()) >> sy
+        let e = Edges { tx: p.tx[if i > 0 { 1 } else { 0 }][..], levels: p.levels[..], cols: p.cols, stride: p.cols >> sx, sx, sy, which, colour: i > 0, limits: limits.clone(), depth: g.s.depth, seen_w, seen_h }
+        let e2 = Edges { tx: e.tx, levels: e.levels, cols: e.cols, stride: e.stride, sx, sy, which: if i == 0 { 8 } else { which }, colour: i > 0, limits: limits.clone(), depth: e.depth, seen_w, seen_h }
+        let lines = 16u64 >> sy
+        let start = margin / stride * stride
+        let left = margin - start
+        let size = lines * 4 * stride
+        let last = start + p.p[i].high * stride
+        each_part(mut p.p[i].px[start..last], size) { k, mut part =>
+            let row = k * lines
+            let rows = if row < seen_h { least(part.len() / stride / 4, seen_h - row) } else { 0 }
+            e.across(mut part, left, stride, row, rows)
+            for y in 1..rows { e2.down(mut part, left + y * 4 * stride, stride, row + y) }
+        }
+        // what touches two of these parts
+        if seen_h > lines {
+            each_part(mut p.p[i].px[start + size / 2..last], size) { k, mut part =>
+                if (k + 1) * lines < seen_h { e2.down(mut part, left + size / 2, stride, (k + 1) * lines) }
+            }
+        }
+    }
+}
+
+// Against ringing
+
+priv const AWAY: [[(i64, i64); 2]; 8] = [[(-1, 1), (-2, 2)], [(0, 1), (-1, 2)], [(0, 1), (0, 2)], [(0, 1), (1, 2)], [(1, 1), (2, 2)], [(1, 0), (2, 1)], [(1, 0), (2, 0)], [(1, 0), (2, -1)]]
+/// Sums along lines through 8 rows of pixels: straight down, and by 2 pixels for each to the left and to the right. Answers how clear each of the three directions is
+@inline(always) @overflow(wrap)
+fn clear_lines(r: [simd<i16, 8>; 8]) -> [i32; 3] {
+    let (a, b, c, d) = (r[0] + r[1], r[2] + r[3], r[4] + r[5], r[6] + r[7])
+    let down = a + b + c + d
+    [
+        clear_11(a + slid(b, 1) + slid(c, 2) + slid(d, 3), left_over(b, 1) + left_over(c, 2) + left_over(d, 3))
+        std.simd.i32x4.reduce_add(std.simd.i16x8.madd(down, down)) * 105
+        clear_11(d + slid(c, 1) + slid(b, 2) + slid(a, 3), left_over(c, 1) + left_over(b, 2) + left_over(a, 3))
+    ]
+}
+/// `v` moved up by `n` places, and what doesn't fit any more
+@inline(always)
+fn slid(v: simd<i16, 8>, n: u64) -> simd<i16, 8> { let (a, r) = (std.simd.i16x8.to_array(v), [0i16; 8]); for i in n..8 { r[i] = a[i - n] }; std.simd.i16x8.from_array(r) }
+@inline(always)
+fn left_over(v: simd<i16, 8>, n: u64) -> simd<i16, 8> { let (a, r) = (std.simd.i16x8.to_array(v), [0i16; 8]); for i in 0..n { r[i] = a[8 - n + i] }; std.simd.i16x8.from_array(r) }
+/// Squares of 11 sums, weighted by how many pixels are in each
+@inline(always) @overflow(wrap)
+fn clear_11(low: simd<i16, 8>, high: simd<i16, 8>) -> i32 {
+    let (a, b) = (std.simd.i16x8.to_array(low), std.simd.i16x8.to_array(high))
+    let x = std.simd.i16x8.from_array([a[0], b[2], a[1], b[1], a[2], b[0], a[3], 0])
+    let y = std.simd.i16x8.from_array([a[4], a[5], a[6], a[7], 0, 0, 0, 0])
+    std.simd.i32x4.reduce_add(std.simd.i16x8.madd(x, x) * std.simd.i32x4.from_array([420, 210, 140, 105]) + std.simd.i16x8.madd(y, y) * std.simd.i32x4.splat(105))
+}
+/// The same for 15 sums
+@inline(always) @overflow(wrap)
+fn clear_15(low: simd<i16, 8>, high: simd<i16, 8>) -> i32 {
+    let (a, b) = (std.simd.i16x8.to_array(low), std.simd.i16x8.to_array(high))
+    let x = std.simd.i16x8.from_array([a[0], b[6], a[1], b[5], a[2], b[4], a[3], b[3]])
+    let y = std.simd.i16x8.from_array([a[4], b[2], a[5], b[1], a[6], b[0], a[7], 0])
+    std.simd.i32x4.reduce_add(std.simd.i16x8.madd(x, x) * std.simd.i32x4.from_array([840, 420, 280, 210]) + std.simd.i16x8.madd(y, y) * std.simd.i32x4.from_array([168, 140, 120, 105]))
+}
+/// 8 places that count after 8 that don't, and 8 more that don't
+priv const SOME: [i16; 24] = [0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0]
+/// Pixels as they lie in the picture, less 128
+struct Seen { px: [i16] }
+/// 8 pixels, moved up by `n` places as in `slid`, read from where that is so
+@inline(always) @overflow(wrap)
+fn Seen.slid(s: Seen, at: u64, n: u64) -> simd<i16, 8> { at8(s.px, at - n) & at8(SOME[..], 8 - n) }
+/// What doesn't fit any more
+@inline(always) @overflow(wrap)
+fn Seen.left_over(s: Seen, at: u64, n: u64) -> simd<i16, 8> { at8(s.px, at + 8 - n) & at8(SOME[..], 16 - n) }
+/// The direction that 8x8 pixels have, and how clear it is. There are pixels beside them
+@inline(never) @overflow(wrap)
+fn direction(px: [i16], at: u64, stride: u64, up: u32) -> (u64, i32) {
+    // with a length that is known, nothing has to be checked further down
+    let near = [0i16; 256]
+    for y in 0..8u64 { let o = at + y * stride; for x in 0..3u64 { std.simd.i16x8.store_slice((at8(px, o + x * 8 - 8) >> all8(up.to_i32())) - all8(128), mut near[..], y * 32 + x * 8) } }
+    let s = Seen { px: near[..] }
+    let r: [simd<i16, 8>; 8] = [all8(0); 8]
+    let no = all8(0)
+    let (a, d, e, f) = (no, no, no, no)
+    let (a_high, d_high, e_high, f_high) = (no, no, no, no)
+    let down = no
+    for y in 0..8u64 {
+        let o = y * 32 + 8
+        r[y] = at8(near[..], o)
+        down = down + r[y]
+        a = a + s.slid(o, y)
+        a_high = a_high + s.left_over(o, y)
+        d = d + s.slid(o, 7 - y)
+        d_high = d_high + s.left_over(o, 7 - y)
+        e = e + s.slid(o, y >> 1)
+        e_high = e_high + s.left_over(o, y >> 1)
+        f = f + s.slid(o, 3 - (y >> 1))
+        f_high = f_high + s.left_over(o, 3 - (y >> 1))
+    }
+    let flat = clear_lines(turn(r))
+    let cost = [clear_15(a, a_high), flat[0], flat[1], flat[2], clear_15(d, d_high), clear_11(f, f_high), std.simd.i32x4.reduce_add(std.simd.i16x8.madd(down, down)) * 105, clear_11(e, e_high)]
+    let best: u64 = 0
+    for i in 1..8u64 { if cost[i] > cost[best] { best = i } }
+    (best, (cost[best] - cost[(best + 4) & 7]) >> 10)
+}
+fn log_of(x: i32) -> i32 { 31 - x.to_u32().leading_zeros().to_i32() }
+@derive(Copy)
+struct Pull { force: simd<i16, 8>, by: simd<i16, 8> }
+fn pull_shift(force: i32, damping: i32) -> i32 { if force == 0 { 15 } else { hi(0, damping - log_of(force)) } }
+fn Pull.new(force: i32, damping: i32) -> Pull { Pull { force: all8(force), by: all8(pull_shift(force, damping)) } }
+/// How far a pixel is drawn to another one
+@inline(always) @overflow(wrap)
+fn Pull.to(p: Pull, d: simd<i16, 8>) -> simd<i16, 8> {
+    let most_ = std.simd.i16x8.max(p.force - (abs8(d) >> p.by), all8(0))
+    std.simd.i16x8.max(std.simd.i16x8.min(d, most_), all8(0) - most_)
+}
+/// Where the pixels are that count, for a direction: two away and one away in it, then the same for the two directions beside it
+fn steps_of(dir: u64, stride: u64) -> [u64; 6] {
+    let step = [0u64; 6]
+    for k in 0..2u64 { for i in 0..3u64 { let (y, x) = AWAY[(dir + [0u64, 2, 6][i]) & 7][k]; step[k * 3 + i] = (y * stride.to_i64() + x).to_u64() } }
+    step
+}
+/// Filters a block of up to 8x8 pixels
+@overflow(wrap)
+fn dering_block(px: [i16], at: u64, stride: u64, mut to: [i16], to_at: u64, w: u64, h: u64, strong: i32, weak: i32, damping: i32, dir: u64, up: i32) {
+    let (first, second) = (Pull.new(strong, damping), Pull.new(weak, damping))
+    let odd = (strong >> up) & 1 == 1
+    let taps = if odd { [3i32, 3] } else { [4i32, 2] }
+    let step = steps_of(dir, stride)
+    let end = all8(NOTHING)
+    for y in 0..h {
+        let o = at + y * stride
+        let x = at8(px, o)
+        let sum = all8(0)
+        let (top, low) = (x, x)
+        for k in 0..2u64 {
+            // pixels without any strength change nothing, not even the limits
+            if strong != 0 {
+                let (p, q) = (at8(px, o + step[k * 3]), at8(px, o - step[k * 3]))
+                low = std.simd.i16x8.min(low, std.simd.i16x8.min(p, q))
+                top = std.simd.i16x8.max(top, std.simd.i16x8.max(std.simd.i16x8.select(p < end, p, x), std.simd.i16x8.select(q < end, q, x)))
+                sum = sum + (first.to(p - x) + first.to(q - x)) * all8(taps[k])
+            }
+            if weak != 0 {
+                let far_ = all8(0)
+                for i in 1..3u64 {
+                    let (p, q) = (at8(px, o + step[k * 3 + i]), at8(px, o - step[k * 3 + i]))
+                    low = std.simd.i16x8.min(low, std.simd.i16x8.min(p, q))
+                    top = std.simd.i16x8.max(top, std.simd.i16x8.max(std.simd.i16x8.select(p < end, p, x), std.simd.i16x8.select(q < end, q, x)))
+                    far_ = far_ + second.to(p - x) + second.to(q - x)
+                }
+                sum = sum + (if k == 0 { far_ + far_ } else { far_ })
+            }
+        }
+        let r = x + ((all8(8) + sum + (sum >> all8(15))) >> all8(4))
+        r = std.simd.i16x8.max(std.simd.i16x8.min(r, top), low)
+        if w == 8 { std.simd.i16x8.store_slice(r, mut to, to_at + y * stride) } else { let v = std.simd.i16x8.to_array(r); for i in 0..4u64 { to[to_at + y * stride + i] = v[i] } }
+    }
+}
+
+// The same with 16 pixels of 8 bits at once, for blocks that have pixels all around them
+
+/// Up to 64x64 pixels as bytes with some around them, LINE to a row. The first one is at BYTES
+struct Near8 { v: [u8; 8208] }
+const LINE: u64 = 96
+const BYTES: u64 = 208
+@inline(always) fn all16(x: i32) -> simd<u8, 16> { std.simd.u8x16.splat(x.to_u8()) }
+/// Copies rows of the picture, all of them inside of the plane. Pixels outside of the picture can become anything
+@overflow(wrap)
+fn Near8.load(mut b: Near8, px: [i16], at: u64, stride: u64, w: u64, h: u64) {
+    for y in 0..h + 4 {
+        let (from, to) = (at + y * stride - 2 * stride - 8, y * LINE + 8)
+        let x: u64 = 0
+        while x < w + 16 { std.simd.u8x16.store_slice(to_bytes(at8(px, from + x), at8(px, from + x + 8)), mut b.v[..], (to + x) & 8191); x += 16 }
+    }
+}
+/// The lower bytes of 16 numbers
+@inline(always) @overflow(wrap)
+fn to_bytes(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16> {
+    let (p, q, r) = (std.simd.i16x8.to_array(a), std.simd.i16x8.to_array(b), [0u8; 16])
+    for i in 0..8u64 { r[i] = (p[i] & 255).to_u8(); r[i + 8] = (q[i] & 255).to_u8() }
+    std.simd.u8x16.from_array(r)
+}
+/// 16 pixels of a block: two rows of 8, or four of 4
+@inline(always) @overflow(wrap)
+fn Near8.rows(b: Near8, at: u64, slim: bool) -> simd<u8, 16> {
+    if !slim {
+        let (p, q, r) = (std.simd.u8x16.to_array(std.simd.u8x16.load_slice(b.v[..], at & 8191)), std.simd.u8x16.to_array(std.simd.u8x16.load_slice(b.v[..], (at + LINE) & 8191)), [0u8; 16])
+        for i in 0..8u64 { r[i] = p[i]; r[i + 8] = q[i] }
+        return std.simd.u8x16.from_array(r)
+    }
+    let r = [0u8; 16]
+    let v = [std.bytes.load_u32_le(b.v[..], at & 8191), std.bytes.load_u32_le(b.v[..], (at + LINE) & 8191), std.bytes.load_u32_le(b.v[..], (at + 2 * LINE) & 8191), std.bytes.load_u32_le(b.v[..], (at + 3 * LINE) & 8191)]
+    std.simd.u32x4.store(std.simd.u32x4.from_array(v), mut r[..], 0)
+    std.simd.u8x16.load_slice(r[..], 0)
+}
+/// What pulls 16 pixels up and down, and their limits
+@derive(Copy)
+struct Pulls { up: simd<u8, 16>, down: simd<u8, 16>, low: simd<u8, 16>, top: simd<u8, 16> }
+@inline(always) @overflow(wrap)
+fn Pulls.add(mut a: Pulls, x: simd<u8, 16>, p: simd<u8, 16>, force: simd<u8, 16>, by: simd<u8, 16>) {
+    let (up, down) = (std.simd.u8x16.sat_sub(p, x), std.simd.u8x16.sat_sub(x, p))
+    let most_ = std.simd.u8x16.sat_sub(force, (up | down) >> by)
+    a.up = a.up + std.simd.u8x16.min(up, most_)
+    a.down = a.down + std.simd.u8x16.min(down, most_)
+    a.low = std.simd.u8x16.min(a.low, p)
+    a.top = std.simd.u8x16.max(a.top, p)
+}
+/// Filters a block of 8 or 4 pixels by `h` rows. No sum gets larger than 228
+@inline(always) @overflow(wrap)
+fn Near8.dering(b: Near8, from: u64, mut to: [i16], to_at: u64, stride: u64, slim: bool, h: u64, strong: i32, weak: i32, damping: i32, dir: u64) {
+    let (force, by, force2, by2) = (all16(strong), all16(pull_shift(strong, damping)), all16(weak), all16(pull_shift(weak, damping)))
+    let odd = strong & 1 == 1
+    let step = steps_of(dir, LINE)
+    let none = all16(0)
+    let y: u64 = 0
+    while y < h {
+        let o = from + y * LINE
+        let x = b.rows(o, slim)
+        let all = Pulls { up: none, down: none, low: x, top: x }
+        if strong != 0 {
+            all.add(x, b.rows(o + step[0], slim), force, by)
+            all.add(x, b.rows(o - step[0], slim), force, by)
+            // 4 and 2 parts, or 3 and 3
+            let (up, down) = (all.up, all.down)
+            if !odd { all.up = up + up; all.down = down + down }
+            all.add(x, b.rows(o + step[3], slim), force, by)
+            all.add(x, b.rows(o - step[3], slim), force, by)
+            all.up = all.up + all.up + (if odd { all.up } else { none })
+            all.down = all.down + all.down + (if odd { all.down } else { none })
+        }
+        if weak != 0 {
+            let (up, down) = (all.up, all.down)
+            all.up = none
+            all.down = none
+            for i in 1..3u64 { all.add(x, b.rows(o + step[i], slim), force2, by2); all.add(x, b.rows(o - step[i], slim), force2, by2) }
+            all.up = all.up + all.up
+            all.down = all.down + all.down
+            for i in 4..6u64 { all.add(x, b.rows(o + step[i], slim), force2, by2); all.add(x, b.rows(o - step[i], slim), force2, by2) }
+            all.up = all.up + up
+            all.down = all.down + down
+        }
+        let more = (std.simd.u8x16.sat_sub(all.up, all.down) + all16(8)) >> all16(4)
+        let less = (std.simd.u8x16.sat_sub(all.down, all.up) + all16(8)) >> all16(4)
+        let r = std.simd.u8x16.max(std.simd.u8x16.min(std.simd.u8x16.sat_sub(std.simd.u8x16.sat_add(x, more), less), all.top), all.low)
+        let v = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(r))
+        let a = to_at + y * stride
+        if slim { for k in 0..4u64 { std.slice.copy_from(mut to[a + k * stride..a + k * stride + 4], v[k * 4..k * 4 + 4]) }; y += 4 }
+        else { for k in 0..2u64 { let t = [0i16; 8]; for i in 0..8u64 { t[i] = v[k * 8 + i] }; std.simd.i16x8.store_slice(std.simd.i16x8.from_array(t), mut to, a + k * stride) }; y += 2 }
+    }
+}
+@inline(never)
+fn Near8.wide_block(b: Near8, from: u64, mut to: [i16], to_at: u64, stride: u64, h: u64, strong: i32, weak: i32, damping: i32, dir: u64) { b.dering(from, mut to, to_at, stride, false, h, strong, weak, damping, dir) }
+@inline(never)
+fn Near8.slim_block(b: Near8, from: u64, mut to: [i16], to_at: u64, stride: u64, h: u64, strong: i32, weak: i32, damping: i32, dir: u64) { b.dering(from, mut to, to_at, stride, true, h, strong, weak, damping, dir) }
+/// A new picture without ringing
+fn Picture.dering(p: Picture, g: Shared) -> [Plane; 3] {
+    let f = g.f
+    let to: [Plane; 3] = [Plane { px: [], stride: 0, at: 0, wide: 0, high: 0 }, Plane { px: [], stride: 0, at: 0, wide: 0, high: 0 }, Plane { px: [], stride: 0, at: 0, wide: 0, high: 0 }]
+    let up = (g.s.depth - 8).to_i32()
+    let blocks = p.cols / 2
+    // the directions of all blocks first, for brightness and colour
+    let ways = Vec.filled(blocks * (p.rows / 2), (0u8, -1i32))
+    each_part(mut ways[..], blocks * 8) { k, mut part =>
+        for i in 0..part.len() {
+            let (r, c) = ((k * 8 + i / blocks) * 2, i % blocks * 2)
+            let o = r * p.cols + c
+            let idx = p.cdef[(r >> 4) * ((p.cols + 15) >> 4) + (c >> 4)]
+            if idx == 255u8 || p.skips[o] & p.skips[o + 1] & p.skips[o + p.cols] & p.skips[o + p.cols + 1] == 1u8 { continue }
+            let (y, u) = (f.cdef_y[idx.to_u64()], f.cdef_uv[idx.to_u64()])
+            if y[0] | y[1] | u[0] | u[1] == 0 { continue }
+            let (d, v) = if y[0] | u[0] != 0 { direction(p.p[0].px[..], p.p[0].at + r * 4 * p.p[0].stride + c * 4, p.p[0].stride, g.s.depth - 8) } else { (0u64, 0i32) }
+            part[i] = (d.to_u8(), v)
+        }
+    }
+    for i in 0..g.planes {
+        let (sx, sy) = if i > 0 { (g.sx, g.sy) } else { (0u32, 0u32) }
+        let from = p.p[i]
+        let (stride, at) = (from.stride, from.at)
+        to[i] = Plane { px: from.px.clone(), stride, at, wide: from.wide, high: from.high }
+        let start = at / stride * stride
+        let left = at - start
+        let lines = 64u64 >> sy
+        each_part(mut to[i].px[start..start + from.high * stride], lines * stride) { k, mut part =>
+            let (w, h) = (8u64 >> sx, 8u64 >> sy)
+            let bytes = Near8 { v: [0u8; 8208] }
+            let rows = part.len() / stride / h
+            let part_rows = part.len() / stride
+            let last_row = p.rows / 2 - 1
+            // 64x64 pixels at a time
+            for c64 in 0..(blocks + 7) / 8 { let loaded = false; for row in 0..rows { for col in c64 * 8..least(blocks, c64 * 8 + 8) {
+                let (d, v) = ways[(k * 8 + row) * blocks + col]
+                if v < 0 { continue }
+                let idx = p.cdef[k * ((p.cols + 15) >> 4) + (col >> 3)].to_u64()
+                let s = if i == 0 { f.cdef_y[idx] } else { f.cdef_uv[idx] }
+                let strong = s[0] << up
+                if i == 0 { strong = if v == 0 { 0 } else { (strong * (4 + (if v >> 6 != 0 { lo(log_of(v >> 6), 12) } else { 0 })) + 8) >> 4 } }
+                if strong == 0 && s[1] == 0 { continue }
+                let way = if s[0] == 0 { 0 } else if i > 0 && sx == 1 && sy == 0 { [7u64, 0, 2, 4, 5, 6, 6, 6][d.to_u64()] } else if i > 0 && sx == 0 && sy == 1 { [1u64, 2, 2, 2, 3, 4, 6, 0][d.to_u64()] } else { d.to_u64() }
+                let o = row * h * stride + col * w
+                let damping = f.damping + up - (if i > 0 { 1 } else { 0 })
+                if up == 0 && col > 0 && col + 1 < blocks && k * 8 + row > 0 && k * 8 + row < last_row {
+                    if !loaded { bytes.load(from.px[..], at + k * lines * stride + c64 * 8 * w, stride, 8 * w, part_rows); loaded = true }
+                    let a = BYTES + row * h * LINE + (col - c64 * 8) * w
+                    if w == 8 { bytes.wide_block(a, mut part, left + o, stride, h, strong, s[1], damping, way) } else { bytes.slim_block(a, mut part, left + o, stride, h, strong, s[1], damping, way) }
+                } else { dering_block(from.px[..], at + k * lines * stride + o, stride, mut part, left + o, w, h, strong, s[1] << up, damping, way, up) }
+            } } }
+        }
+    }
+    to
+}
+
+// Superres
+
+fn Plane.widen(p: Plane, from: u64, wide: u64, high: u64, depth: u32) -> Plane {
+    let to = Plane.new(wide, p.high)
+    let step = ((from << 14) + wide / 2) / wide
+    let err = (wide * step).to_i64() - (from << 14).to_i64()
+    let start = ((0 - ((wide - from) << 13).to_i64() + (wide / 2).to_i64()) / wide.to_i64() + 128 - err / 2) & 16383
+    let stride = to.stride
+    each_part(mut to.px[to.at..], stride * 16) { k, mut part =>
+        for y in 0..16u64 {
+            let row = k * 16 + y
+            if row >= high { break }
+            let o = p.at + row * p.stride
+            for x in 0..wide {
+                let at = start - 16384 + (x * step).to_i64()
+                let (whole, phase) = (at >> 14, ((at & 16383) >> 8).to_u64())
+                let sum = 0i32
+                for i in 0..8u64 {
+                    let s = whole + i.to_i64() - 3
+                    let s = if s < 0 { 0 } else if s > p.wide.to_i64() - 1 { p.wide.to_i64() - 1 } else { s }
+                    sum += p.px[o + s.to_u64()].to_i32() * UPSCALE[phase * 8 + i].to_i32()
+                }
+                part[y * stride + x] = within((sum + 64) >> 7, 0, (1i32 << depth.to_i32()) - 1).to_i16()
+            }
+        }
+    }
+    to
+}
+
+// Restoration
+
+/// The pixels that a stripe of up to 64 rows needs, 3 more on each side. Rows outside of it come from before the filter against ringing
+fn window(clean: Plane, raw: Plane, top: i64, end: i64, wide: u64, high: u64) -> (Vec<i16>, u64) {
+    let stride = wide + 24
+    let rows = (end - top).to_u64()
+    let v: Vec<i16> = Vec.filled((rows + 6) * stride, 0i16)
+    let first = if top < 0 { 0 } else { top }
+    for i in 0..rows + 6 {
+        let y = top + i.to_i64() - 3
+        if y < 0 { y = 0 }
+        if y > high.to_i64() - 1 { y = high.to_i64() - 1 }
+        let outside = y < top || y >= end
+        if y < top - 2 { y = top - 2 }
+        if y > end + 1 { y = end + 1 }
+        let o = i * stride + 8
+        let from = if outside { raw.at + y.to_u64() * raw.stride } else { clean.at + y.to_u64() * clean.stride }
+        std.slice.copy_from(mut v[o..o + wide], if outside { raw.px[from..from + wide] } else { clean.px[from..from + wide] })
+        let (a, b) = (v[o], v[o + wide - 1])
+        for k in 0..3u64 { v[o - 1 - k] = a; v[o + wide + k] = b }
+    }
+    (v, stride)
+}
+/// Filters `w` columns from `x` on, with 7 taps in each direction
+@overflow(wrap)
+fn wiener(px: [i16], stride: u64, mut to: [i16], at: u64, to_stride: u64, x: u64, w: u64, h: u64, u: Unit, depth: u32, mut tmp: Vec<i16>) {
+    let (r0, r1): (i32, i32) = if depth == 12 { (5, 9) } else { (3, 11) }
+    let low = 0 - (1i32 << (depth.to_i32() + 6 - r0))
+    let high = (1i32 << (depth.to_i32() + 8 - r0)) - 1 + low
+    let top = (1i32 << depth.to_i32()) - 1
+    let col: u64 = 0
+    while col < w {
+        // down first in the file, but across first here
+        let c = [wide(all8(u.v[3])), wide(all8(u.v[4])), wide(all8(u.v[5])), wide(all8(128 - 2 * (u.v[3] + u.v[4] + u.v[5])))]
+        for y in 0..h + 6 {
+            let o = y * stride + 8 + x + col
+            let s = wide(at8(px, o - 2) + at8(px, o + 2)) * c[1] + wide(at8(px, o - 1) + at8(px, o + 1)) * c[2] + wide(at8(px, o)) * c[3]
+            if u.v[3] != 0 { s = s + wide(at8(px, o - 3) + at8(px, o + 3)) * c[0] }
+            std.simd.i16x8.store_slice(narrow(std.simd.i32x8.max(std.simd.i32x8.min((s + all32(1i32 << (r0 - 1))) >> all32(r0), all32(high)), all32(low))), mut tmp[..], y * 8)
+        }
+        let c = [wide(all8(u.v[0])), wide(all8(u.v[1])), wide(all8(u.v[2])), wide(all8(128 - 2 * (u.v[0] + u.v[1] + u.v[2])))]
+        for y in 0..h {
+            let o = y * 8
+            let t = tmp[..]
+            let s = wide(at8(t, o + 24)) * c[3]
+            // with 8 bits a sum of two still fits
+            if depth == 8 { s = s + wide(at8(t, o) + at8(t, o + 48)) * c[0] + wide(at8(t, o + 8) + at8(t, o + 40)) * c[1] + wide(at8(t, o + 16) + at8(t, o + 32)) * c[2] }
+            else { s = s + (wide(at8(t, o)) + wide(at8(t, o + 48))) * c[0] + (wide(at8(t, o + 8)) + wide(at8(t, o + 40))) * c[1] + (wide(at8(t, o + 16)) + wide(at8(t, o + 32))) * c[2] }
+            let r = std.simd.i16x8.to_array(narrow(std.simd.i32x8.max(std.simd.i32x8.min((s + all32(1i32 << (r1 - 1))) >> all32(r1), all32(top)), all32(0))))
+            let a = at + y * to_stride + col
+            if col + 8 <= w { std.simd.i16x8.store_slice(std.simd.i16x8.from_array(r), mut to, a) } else { for i in 0..w - col { to[a + i] = r[i & 7] } }
+        }
+        col += 8
+    }
+}
+/// How even the pixels around are (0 to 256), and their mean, for boxes of 3 or 5 pixels. `a` and `b` start one row and one column before the area
+@overflow(wrap)
+fn boxes(px: [i16], stride: u64, x: u64, w: u64, h: u64, r: u64, eps: u32, depth: u32, table: [i32; 256], mut a: Vec<i32>, mut b: Vec<i32>, line: u64) {
+    let side = 2 * r + 1
+    let n = (side * side).to_u32()
+    let s = ((1u32 << 20) + n * n * eps / 2) / (n * n * eps)
+    let one = (4096 + n / 2) / n
+    let up = depth - 8
+    let squares = [0u32; 520]
+    let sums = [0u32; 520]
+    let y: u64 = 0
+    while y < h + 2 {
+        // the row of the picture is y - 1, and the window has 3 more above
+        let o = (y + 2 - r) * stride + 8 + x - 1 - r
+        let c: u64 = 0
+        while c < w + 2 + 2 * r {
+            let (q, t) = (std.simd.i32x8.splat(0), std.simd.i32x8.splat(0))
+            for i in 0..side { let v = wide(at8(px, o + i * stride + c)); q = q + v * v; t = t + v }
+            let (q, t) = (std.simd.i32x8.to_array(q), std.simd.i32x8.to_array(t))
+            for i in 0..8u64 { squares[c + i] = q[i].to_u32(); sums[c + i] = t[i].to_u32() }
+            c += 8
+        }
+        let c: u64 = 0
+        while c < w + 2 {
+            let q = std.simd.u32x8.splat(0)
+            let t = std.simd.u32x8.splat(0)
+            for i in 0..side { q = q + std.simd.u32x8.load_slice(squares[..], c + i); t = t + std.simd.u32x8.load_slice(sums[..], c + i) }
+            let (q8, t8) = if up == 0 { (q, t) } else { ((q + std.simd.u32x8.splat(1u32 << (2 * up - 1))) >> std.simd.u32x8.splat(2 * up), (t + std.simd.u32x8.splat(1u32 << (up - 1))) >> std.simd.u32x8.splat(up)) }
+            let p = std.simd.u32x8.sat_sub(q8 * std.simd.u32x8.splat(n), t8 * t8)
+            let z = std.simd.u32x8.to_array(std.simd.u32x8.min(((p * std.simd.u32x8.splat(s)) >> std.simd.u32x8.splat(20)) + (((p * std.simd.u32x8.splat(s)) >> std.simd.u32x8.splat(19)) & std.simd.u32x8.splat(1)), std.simd.u32x8.splat(255)))
+            let even = [0u32; 8]
+            for i in 0..8u64 { even[i] = table[z[i].to_u64()].to_u32() }
+            let mean = ((std.simd.u32x8.splat(256) - std.simd.u32x8.from_array(even)) * t * std.simd.u32x8.splat(one) + std.simd.u32x8.splat(2048)) >> std.simd.u32x8.splat(12)
+            let m = std.simd.u32x8.to_array(mean)
+            for i in 0..8u64 { a[y * line + c + i] = even[i].to_i32(); b[y * line + c + i] = m[i].to_i32() }
+            c += 8
+        }
+        y += if r == 2 { 2 } else { 1 }
+    }
+}
+/// From how uneven pixels are to how much of them stays
+fn even_of(z: u32) -> i32 { (if z == 0 { 1 } else if z == 255 { 256 } else { ((z << 8) + z / 2) / (z + 1) }).to_i32() }
+struct Boxes3 { even: [i32; 256], a: Vec<i32>, b: Vec<i32>, c: Vec<i32>, d: Vec<i32> }
+/// Filters `w` columns from `x` on, less where the picture is uneven
+@overflow(wrap)
+fn guided(px: [i16], stride: u64, mut to: [i16], at: u64, to_stride: u64, x: u64, w: u64, h: u64, u: Unit, depth: u32, mut t: Boxes3) {
+    let set = u.set.to_u64() * 4
+    let (r0, r1) = (GUIDED[set].to_u64(), GUIDED[set + 2].to_u64())
+    let line: u64 = 408
+    if r0 > 0 { boxes(px, stride, x, w, h, r0, GUIDED[set + 1].to_u32(), depth, t.even, mut t.a, mut t.b, line) }
+    if r1 > 0 { boxes(px, stride, x, w, h, r1, GUIDED[set + 3].to_u32(), depth, t.even, mut t.c, mut t.d, line) }
+    let (w0, w1) = (u.v[0], u.v[1])
+    let w2 = 128 - w0 - w1
+    let top = (1i32 << depth.to_i32()) - 1
+    for y in 0..h {
+        let c: u64 = 0
+        while c < w {
+            let v = wide(at8(px, (y + 3) * stride + 8 + x + c))
+            let u16_ = v << all32(4)
+            let o = (y + 1) * line + c + 1
+            let sum = u16_ * all32(w1)
+            if r0 > 0 {
+                let f = if y & 1 == 0 {
+                    let a = cross(t.a[..], o - line, line * 2)
+                    let b = cross(t.b[..], o - line, line * 2)
+                    (a * v + b + all32(256)) >> all32(9)
+                } else { (five(t.a[..], o) * v + five(t.b[..], o) + all32(128)) >> all32(8) }
+                sum = sum + f * all32(w0)
+            } else { sum = sum + u16_ * all32(w0) }
+            if r1 > 0 { sum = sum + ((around(t.c[..], o, line) * v + around(t.d[..], o, line) + all32(256)) >> all32(9)) * all32(w2) } else { sum = sum + u16_ * all32(w2) }
+            let r = std.simd.i16x8.to_array(narrow(std.simd.i32x8.max(std.simd.i32x8.min((sum + all32(1024)) >> all32(11), all32(top)), all32(0))))
+            let a = at + y * to_stride + c
+            if c + 8 <= w { std.simd.i16x8.store_slice(std.simd.i16x8.from_array(r), mut to, a) } else { for i in 0..w - c { to[a + i] = r[i & 7] } }
+            c += 8
+        }
+    }
+}
+@inline(always) fn at32(v: [i32], at: u64) -> simd<i32, 8> { std.simd.i32x8.load_slice(v, at) }
+/// 5, 6, 5 of a row
+@inline(always) @overflow(wrap)
+fn five(v: [i32], at: u64) -> simd<i32, 8> { (at32(v, at - 1) + at32(v, at) + at32(v, at + 1)) * all32(5) + at32(v, at) }
+@inline(always) @overflow(wrap)
+fn cross(v: [i32], at: u64, next: u64) -> simd<i32, 8> { five(v, at) + five(v, at + next) }
+@inline(always) @overflow(wrap)
+fn around(v: [i32], at: u64, line: u64) -> simd<i32, 8> {
+    let near = at32(v, at) + at32(v, at - 1) + at32(v, at + 1) + at32(v, at - line) + at32(v, at + line)
+    let corners = at32(v, at - line - 1) + at32(v, at - line + 1) + at32(v, at + line - 1) + at32(v, at + line + 1)
+    near * all32(4) + corners * all32(3)
+}
+/// Restores a plane: `raw` is before the filter against ringing and `clean` after it
+fn restore(clean: Plane, raw: Plane, units: Vec<Unit>, unit: u64, wide: u64, high: u64, sy: u32, depth: u32) -> Plane {
+    let to = Plane { px: clean.px.clone(), stride: clean.stride, at: clean.at, wide: clean.wide, high: clean.high }
+    let (rows, cols) = (units_over(unit, high), units_over(unit, wide))
+    let all = Vec.filled(rows * cols, Unit { plane: 0, row: 0, col: 0, kind: 0, set: 0, v: [0i32; 6] })
+    for u in units { all[u.row * cols + u.col] = u }
+    let stride = to.stride
+    let even = [0i32; 256]
+    for z in 0..256u32 { even[z.to_u64()] = even_of(z) }
+    // Stripes are 64 rows of brightness and start 8 rows higher
+    let up = 8u64 >> sy
+    let lines = 64u64 >> sy
+    let left = to.at % stride
+    let start = to.at - left - up * stride
+    each_part(mut to.px[start..start + (up + high) * stride], lines * stride) { k, mut part =>
+        let top = (k * lines).to_i64() - up.to_i64()
+        let (px, line) = window(clean, raw, top, top + lines.to_i64(), wide, high)
+        let first = if k == 0 { up } else { 0 }
+        let h = part.len() / stride - first
+        let row = least(rows - 1, (k * lines + (if k == 0 { up } else { 0 })) / unit)
+        let tmp: Vec<i16> = Vec.filled(71 * 8 + 8, 0i16)
+        let t = Boxes3 { even, a: Vec.filled(67 * 408, 0i32), b: Vec.filled(67 * 408, 0i32), c: Vec.filled(67 * 408, 0i32), d: Vec.filled(67 * 408, 0i32) }
+        for col in 0..cols {
+            let u = all[row * cols + col]
+            if u.kind == 0 { continue }
+            let end = if col + 1 == cols { wide } else { (col + 1) * unit }
+            if u.kind == 1 { wiener(px[first * line..], line, mut part, first * stride + left + col * unit, stride, col * unit, end - col * unit, h, u, depth, mut tmp) }
+            else { guided(px[first * line..], line, mut part, first * stride + left + col * unit, stride, col * unit, end - col * unit, h, u, depth, mut t) }
+        }
+    }
+    to
+}

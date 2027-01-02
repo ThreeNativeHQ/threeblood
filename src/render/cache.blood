@@ -122,7 +122,20 @@ fn Retained.free(mut r: Retained) {
 priv const POOLED: u32 = 128
 
 // `own` is true for the private copy of a mesh with render callbacks. `held` has the values of `version`.
-priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, held: [f64; 22] = [0.0; 22], version: u32 = 0 }
+priv struct MaterialGpu { material: Material = Material.none(), own: bool = false, held: [f64; 22] = [0.0; 22], version: u32 = 0, source: Material = Material.none(), stamp: u32 = 0 }
+// Gives the private copy the values that a callback left in the material of the mesh. The stamp moves with each change
+// but those of plain numbers, so an unchanged stamp needs only the numbers.
+fn GpuCache.follow(mut c: GpuCache, number: u32, material: Material) {
+    let i = number.to_u64()
+    let own = c.materials[i].material
+    let stamp = matStamp(material)
+    if c.materials[i].source != material || c.materials[i].stamp != stamp {
+        let _ = own.copyFrom(material)
+        c.materials[i].source = material
+        c.materials[i].stamp = stamp
+    }
+    copyNumbers(own, material)
+}
 
 // A pipeline with the layouts of its groups. Group 2 is the same for all pipelines, see rowsLayout.
 priv struct Pipe {
@@ -168,7 +181,7 @@ priv struct StorageView { pipe: u32, call: u32, ids: Vec<u32> = [], group: gpu.B
 // The environment of the current scene.
 @derive(Copy) priv struct SkyState { on: bool = false, intensity: f64 = 1.0, turn: Matrix4 = Matrix4 { elements: [0.0; 16] } }
 // What tsl.textureSource(number) reads. PRD-015 adds the textures of the app.
-@derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {} }
+@derive(Copy) priv struct Source { view: gpu.TextureView = gpu.TextureView {}, sampler: gpu.Sampler = gpu.Sampler {}, born: u32 = 0 }
 priv const SOURCE_SHADOW: u32 = 1
 priv const SOURCE_MOMENTS: u32 = 2
 // The first map of the spotlights. SOURCE_SKY is 3.

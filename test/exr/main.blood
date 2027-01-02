@@ -1,0 +1,55 @@
+// The Blood side of test/exr.mjs: EXRLoader.parse, with its result as numbers and bytes, for comparison with r188.
+namespace exr_test
+
+pub fn root() {}
+
+// out: 1, width, height, format, type, colorSpace is linear, flipY, generateMipmaps, magFilter, minFilter, byte count, and the
+// bytes of the data in `bytes`. For an error: 0, the text length, and the text in `bytes`.
+@export("exr")
+pub fn exr(file: [u8], type: u32, outputFormat: u32, part: i32, mut out: [f64], mut bytes: [u8]) -> u32 {
+    let loader = three.EXRLoader.new()
+    loader.setDataType(type).setOutputFormat(outputFormat).setPart(part.to_i64())
+    match try loader.parse(file) {
+        .Ok(data) => {
+            out[0] = 1.0
+            out[1] = data.width.to_f64()
+            out[2] = data.height.to_f64()
+            out[3] = data.format.to_f64()
+            out[4] = data.type.to_f64()
+            out[5] = if data.colorSpace == three.LinearSRGBColorSpace { 1.0 } else { 0.0 }
+            out[6] = if data.flipY { 1.0 } else { 0.0 }
+            out[7] = if data.generateMipmaps { 1.0 } else { 0.0 }
+            out[8] = data.magFilter.to_f64()
+            out[9] = data.minFilter.to_f64()
+            out[10] = data.data.len().to_f64()
+            let n = std.num.min(data.data.len(), bytes.len())
+            let _ = std.slice.copy_bytes(mut bytes[0..n], data.data.view_of()[0..n])
+        }
+        .Err(three.LoadError.Failed { message }) => {
+            out[0] = 0.0
+            out[1] = message.len.to_f64()
+            for i: u64 in 0..std.num.min(message.len, bytes.len()) { bytes[i] = message.byte(i) }
+        }
+    }
+    1
+}
+
+// The defaults and the setters of the loader: type, outputFormat, part before and after.
+@export("exrSettings")
+pub fn exrSettings(mut out: [f64]) -> u32 {
+    let loader = three.EXRLoader.new()
+    out[0] = loader.type().to_f64()
+    out[1] = loader.outputFormat().to_f64()
+    out[2] = loader.part().to_f64()
+    let chained = loader.setDataType(three.FloatType).setOutputFormat(three.RGFormat).setPart(2)
+    out[3] = loader.type().to_f64()
+    out[4] = loader.outputFormat().to_f64()
+    out[5] = loader.part().to_f64()
+    out[6] = if chained == loader { 1.0 } else { 0.0 }
+    // r188 apps also assign the properties.
+    loader.outputFormat = three.RedFormat
+    loader.part = 1
+    out[7] = loader.outputFormat.to_f64()
+    out[8] = loader.part.to_f64()
+    9
+}

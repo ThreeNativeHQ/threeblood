@@ -1,0 +1,56 @@
+// The scenes of test/batched-raycast.mjs. Each hit writes 15 numbers.
+namespace batched_raycast
+pub fn root() {}
+
+fn place(x: f64, y: f64, z: f64, turn: f64, sx: f64, sy: f64, sz: f64) -> three.Matrix4 {
+    let m = three.Matrix4.new()
+    let q = three.Quaternion.new()
+    q.setFromEuler(three.Euler.new(turn, turn * 0.5, 0))
+    m.compose(three.Vector3.new(x, y, z), q, three.Vector3.new(sx, sy, sz))
+    m
+}
+
+fn batch(indexed: bool, side: u32) -> three.Object3D {
+    let box = three.BoxGeometry.new(1, 1, 1)
+    let ball = three.SphereGeometry.new(0.7, 12, 8)
+    if !indexed { box = box.toNonIndexed(); ball = ball.toNonIndexed() }
+    let material = three.MeshBasicMaterial.new()
+    material.side = side
+    let mesh = three.BatchedMesh.new(8, 2000, if indexed { 4000 } else { -1 }, .Some(material))
+    let a = mesh.addGeometry(box)
+    let b = mesh.addGeometry(ball)
+    let places = [
+        place(-3, 0, 0, 0.3, 1, 1, 1), place(0, 0, -2, 0.7, 1, 2, 1), place(3, 0, 1, 0, 1.5, 1.5, 1.5),
+        place(0, 3, 0, 0.2, -1, 1, 1), place(0, 0, 2, 0.9, 1, 1, 1), place(-3, 0, -3, 1.1, 2, 1, 1),
+    ]
+    for i: u64 in 0..6 {
+        let id = mesh.addInstance(if i % 2 == 0 { a } else { b })
+        mesh.setMatrixAt(id, places[i])
+    }
+    mesh.setVisibleAt(4, false)
+    mesh.deleteInstance(5)
+    mesh.position.set(0.25, -0.1, 0.5)
+    mesh.rotation.y = 0.2
+    mesh.updateMatrixWorld()
+    mesh
+}
+
+@export("hits")
+pub fn hits(scene: u32, rays: [f64], mut out: [f64]) -> u32 {
+    let mesh = batch(scene != 1, if scene == 2 { three.DoubleSide } else { three.FrontSide })
+    let at: u64 = 0
+    for i: u64 in 0..rays.len / 8 {
+        let r = i * 8
+        let caster = three.Raycaster.new(three.Vector3.new(rays[r], rays[r + 1], rays[r + 2]), three.Vector3.new(rays[r + 3], rays[r + 4], rays[r + 5]), rays[r + 6], rays[r + 7])
+        let found = caster.intersectObject(mesh)
+        out[at] = found.len().to_f64()
+        at += 1
+        for hit in found {
+            let row = [hit.distance, hit.point.x, hit.point.y, hit.point.z, hit.faceIndex.to_f64(), hit.face.a.to_f64(), hit.face.b.to_f64(), hit.face.c.to_f64(),
+                hit.normal.x, hit.normal.y, hit.normal.z, hit.uv.x, hit.uv.y, if hit.object == mesh { 1.0 } else { 0.0 }, if hit.batchId is .Some(id) { id.to_f64() } else { -1.0 }]
+            for k: u64 in 0..15 { out[at + k] = row[k] }
+            at += 15
+        }
+    }
+    at.to_u32()
+}

@@ -1,0 +1,37 @@
+#!/bin/sh
+# bench/extras-size/run [checkout of the base commit]
+# The release Wasm of examples/cube without the collection, and with mesh_bvh in its deps and no call of it. The base
+# checkout shows what the hook in core costs. PRD-039 fixed the limits before the first run: an unused mesh_bvh may add
+# 1024 bytes, or 512 bytes after gzip -9. Exit code 1 is above a limit.
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+extras=$(cd "${THREEBLOOD_EXTRAS:-$root/../threeblood-extras}" && pwd)
+temp=$(mktemp -d)
+trap 'rm -rf "${temp:?}"' EXIT
+mkdir -p "$temp/none"
+# The cube that calls it shows that the package was in the build.
+cp -R "$root/examples/cube" "$temp/calls"
+sed 's/^    let geometry = .*/&\n    geometry.computeBoundsTree()/' "$root/examples/cube/main.blood" > "$temp/calls/main.blood"
+build() { # <name> <checkout> <collection> [app]
+    mkdir "$temp/$1"
+    (cd "$temp/$1" && THREEBLOOD_EXTRAS=$3 "$2/tools/web/build" "${4:-$2/examples/cube}" > log 2>&1) || { cat "$temp/$1/log"; return 1; }
+}
+build without "$root" "$temp/none" & one=$!
+build unused "$root" "$extras" & two=$!
+build used "$root" "$extras" "$temp/calls" & three=$!
+if [ -n "${1:-}" ]; then build base "$1" "$temp/none"; fi
+wait $one
+wait $two
+wait $three
+"$root/.tools/blood" --version
+clang --version | head -1
+for name in base without unused used; do
+    file=$temp/$name/dist/app.wasm
+    [ -f "$file" ] || continue
+    echo "$name: $(wc -c < "$file") bytes, $(gzip -9nc "$file" | wc -c) gzip -9, $(brotli -q 11 -c "$file" | wc -c) brotli, sha256 $(sha256sum "$file" | cut -c1-16)"
+done
+size() { wc -c < "$temp/$1/dist/app.wasm"; }
+packed() { gzip -9nc "$temp/$1/dist/app.wasm" | wc -c; }
+more=$(($(size unused) - $(size without))) morepacked=$(($(packed unused) - $(packed without)))
+echo "an unused mesh_bvh adds $more bytes, $morepacked after gzip"
+[ "$(size used)" -gt "$(size unused)" ] && [ "$more" -le 1024 ] && [ "$morepacked" -le 512 ]

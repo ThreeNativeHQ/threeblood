@@ -57,7 +57,7 @@ The longest frame grew on `main`, so the workers were needed.
 
 ## Decisions
 
-- **The app takes the pixels of record 32 without a copy.** With a copy of 17 ms, AC-1 cannot hold for a 4096² picture. The native host gives up the buffer (`std.web.leak`), and `processAssets` takes it over (`std.web.adopt`) as the data of the texture. The record layout, the public API and the browser host do not change. The owner of the memory does change: code that reads record 32 itself must read it before `processAssets`, or read the texture. The pixels of a record that `processAssets` never takes stay allocated. Each request of the loaders is taken, and `menstrual-blood` does not read records 32 to 35.
+- **The app takes the pixels of record 32 without a copy.** With a copy of 17 ms, AC-1 cannot hold for a 4096² picture. The native host gives up the buffer (`std.web.leak`), and `processAssets` takes it over (`std.web.adopt`) as the data of the texture. The record layout, the public API and the browser host do not change. The owner of the memory does change: code that reads record 32 itself must read it before `processAssets`, or read the texture. The pixels of a record that `processAssets` never takes stay allocated. Each request of the loaders is taken, and `BloodVolt` does not read records 32 to 35.
 - `std.web.exact`, `leak` and `adopt` are runtime functions. Three.js has no counterpart, so the naming rule does not give them a name.
 - **Two workers.** More than two was not measured, because two meet AC-3.
 - **Limits.** At most 4 requests are at a worker or wait for their turn. One frame gives no more records after 8 MiB. This replaces the limit of 4 ms. One file larger than 8 MiB still comes in one frame, and the app copies it there (about 0.3 ms for each MiB).

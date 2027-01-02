@@ -430,7 +430,18 @@ fn premultiply(mut pixels: [u8]) {
     }
 }
 
-// Decodes PNG, JPEG, WebP or the first frame of a GIF to straight RGBA, then applies the request options.
+// An AVIF picture as straight RGBA: 8 bits for each channel, turned and cropped as the file says.
+// ponytail: the colors stay as in the file, so a wide gamut or HDR picture is not converted to sRGB, and an ICC profile has no effect.
+fn decodeAvif(bytes: [u8]) -> Result<Picture, str> {
+    try {
+        let file = blood_avif.File.open(bytes)?
+        // Before any memory of the picture.
+        if file.full_width * file.full_height > CAPS.max_pixels { return .Err("Memory limit exceeded") }
+        .Ok(Picture { width: file.width.to_u32(), height: file.height.to_u32(), pixels: file.decode_rgba8()? })
+    } catch { blood_avif.Error { why } => .Err(why.clone()) }
+}
+
+// Decodes PNG, JPEG, WebP, AVIF or the first frame of a GIF to straight RGBA, then applies the request options.
 fn decodeAsset(root: Option<str>, request: AssetRequest) -> Result<Picture, str> needs { Sdl } {
     let file: Vec<u8> = if request.kind == 4 {
         Vec.new()
@@ -442,19 +453,27 @@ fn decodeAsset(root: Option<str>, request: AssetRequest) -> Result<Picture, str>
     }
     let bytes: [u8] = if request.kind == 4 { request.data.view_of() } else { file.view_of() }
     let jpeg = bytes.len >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff
-    let result: Result<image.Image, image.Error> = if jpeg {
-        try {
-            .Ok(image.jpeg_decode_with(bytes, CAPS, image.JpegOptions { scale: 8, conversion: .Pillow })?)
-        } catch { err => .Err(err) }
+    let result: Result<Picture, str> = if blood_avif.is_avif(bytes) {
+        decodeAvif(bytes)
     } else {
-        try { .Ok(image.decode(bytes, CAPS)?) } catch { err => .Err(err) }
+        let decoded: Result<image.Image, image.Error> = if jpeg {
+            try {
+                .Ok(image.jpeg_decode_with(bytes, CAPS, image.JpegOptions { scale: 8, conversion: .Pillow })?)
+            } catch { err => .Err(err) }
+        } else {
+            try { .Ok(image.decode(bytes, CAPS)?) } catch { err => .Err(err) }
+        }
+        match decoded {
+            .Ok(img) => .Ok(Picture { width: img.w, height: img.h, pixels: img.pixels }),
+            .Err(err) => .Err(imageErrorText(err).clone()),
+        }
     }
-    let img: image.Image = match result {
+    let img: Picture = match result {
         .Ok(value) => value,
-        .Err(err) => return .Err("${request.url}: ${imageErrorText(err)}"),
+        .Err(why) => return .Err("${request.url}: $why"),
     }
-    let width = img.w
-    let height = img.h
+    let width = img.width
+    let height = img.height
     let pixels: Vec<u8> = img.pixels
     if jpeg && (request.kind == 4 || request.orientation & 2 != 0) { applyProfile(jpegProfile(bytes).view_of(), mut pixels[..]) }
     let exif = if jpeg { jpegOrientation(bytes) } else { 1u8 }

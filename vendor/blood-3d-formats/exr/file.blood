@@ -1,0 +1,275 @@
+namespace blood_exr
+
+// The chunks of an OpenEXR file in any compression.
+// PXR24, B44 and DWA follow the code of OpenEXR, see NOTICE.md.
+
+/// Why a file can't be read
+pub struct Error { why: str }
+
+/// A channel. `kind`: 0 uint, 1 half, 2 float. `linear`: its values are not perceptual, which B44 and DWA treat differently. `place`: 0 to 3 for R G B A, 4 for others.
+priv struct Plane { name: str, kind: u32, linear: bool, place: u64 }
+
+/// `tall` and `full_float`: size of a chunk before the edges cut it. `lead`: bytes in front of a chunk's data. `at`: where the table of chunks starts.
+priv struct Head { planes: Vec<Plane>, pack: u32, w: u64, h: u64, top: i64, wide: u64, tall: u64, tiled: bool, lead: u64, at: u64 }
+
+/// Where a chunk goes and where its bytes are
+@derive(Copy)
+priv struct Chunk { x: u64, y: u64, w: u64, h: u64, at: u64, size: u64 }
+
+/// Memory for a chunk after the other
+priv struct Room { raw: Vec<u8>, tmp: Vec<u8>, vals: Vec<u16>, tab: Vec<u32>, len: Vec<u8>, end: Vec<u8>, now: u32 }
+
+/// The bytes of the chunk that was decoded last: `now` is 0 if they are in `raw`, 1 in `end`, 2 in the file
+priv fn Room.bytes(r: Room, c: Chunk, file: [u8]) -> [u8] from { r, file } { if r.now == 0 { r.raw[0..] } else if r.now == 1 { r.end[0..] } else { file[c.at..c.at + c.size + 32] } }
+
+priv fn short() -> Error { Error { why: "the EXR file is cut short" } }
+priv fn broken(what: str) -> Error { Error { why: "the EXR file has $what" } }
+priv fn damaged() -> Error { broken("damaged data") }
+
+priv fn u32_at(x: [u8], at: u64) -> u32 fails { Error } { if at > x.len() || x.len() - at < 4 { fail short() }; std.bytes.load_u32_le(x, at) }
+priv fn u64_at(x: [u8], at: u64) -> u64 fails { Error } { if at > x.len() || x.len() - at < 8 { fail short() }; std.bytes.load_u64_le(x, at) }
+priv fn part(x: [u8], at: u64, n: u64) -> [u8] from { x } fails { Error } { if at > x.len() || x.len() - at < n { fail short() }; x[at..at + n] }
+/// Bytes of a row of `w` pixels
+priv fn Head.line(head: Head, w: u64) -> u64 { let n: u64 = 0; for p in head.planes { n += if p.kind == 1 { 2 } else { 4 } }; n * w }
+
+/// How many times larger a chunk can be than its data, so that a damaged file can't ask for lots of memory
+priv fn most(pack: u32) -> u64 { match pack { 0 => 1, 1 => 64, 4 => 512, 5 => 1400, 6 => 11, 7 => 11, 8 => 100000, 9 => 100000, _ => 1032 } }
+
+/// How many times larger than its packed bytes a chunk of a compression can be, for a caller that checks before it takes memory.
+pub fn expansion(pack: u32) -> u64 { most(pack) }
+
+/// `c`: the largest chunk to come
+priv fn Head.room(head: Head, c: Chunk) -> Room {
+    let size = head.line(c.w) * c.h
+    let piz = head.pack == 4
+    let huffman = piz || head.pack >= 8
+    Room {
+        raw: std.Vec.zeroed_u8(if head.pack == 0 { 0 } else { size + 64 })
+        tmp: std.Vec.zeroed_u8(if head.pack == 0 || piz || head.pack >= 6 { 0 } else { size + 64 })
+        vals: Vec.filled(if piz { size / 2 } else { 0 }, 0u16)
+        tab: Vec.filled(if huffman { 65537 + 8192u64 } else { 0 }, 0u32)
+        len: std.Vec.zeroed_u8(if huffman { 65537 } else { 0 })
+        end: []
+        now: 0
+    }
+}
+
+/// Undo the compression of a chunk
+@overflow(wrap)
+priv fn Head.decode(head: Head, c: Chunk, file: [u8], curve: [u16], mut room: Room) -> () fails { Error } {
+    let line = head.line(c.w)
+    let size = line * c.h
+    // the decoders read up to 16 bytes past the end, the pixels up to 32
+    let near = file.len() - c.at - c.size < 32
+    if near { room.end = std.Vec.zeroed_u8(c.size + 32); let _ = std.slice.copy_bytes(mut room.end, file[c.at..c.at + c.size]) }
+    let x: [u8] = if near { room.end[0..] } else { file[c.at..c.at + c.size + 32] }
+    // a chunk that compression would not make smaller is stored as it is
+    let flat = head.pack == 0 || c.size == size
+    room.now = if !flat { 0 } else if near { 1 } else { 2 }
+    if flat { if c.size != size { fail damaged() } }
+    else {
+        let ok = match head.pack {
+            1 => if runs(x, 0, c.size, mut room.tmp, size) { undo(mut room.tmp, size, mut room.raw); true } else { false }
+            2 => if unzip(x, c.size, mut room.tmp, size) { undo(mut room.tmp, size, mut room.raw); true } else { false }
+            3 => if unzip(x, c.size, mut room.tmp, size) { undo(mut room.tmp, size, mut room.raw); true } else { false }
+            4 => piz_raw(head, c, x, size, mut room.raw, mut room.vals, mut room.tab, mut room.len)
+            5 => pxr24(head, c, x, mut room.raw, mut room.tmp)
+            6 => b44(head, c, x, line, mut room.raw)
+            7 => b44(head, c, x, line, mut room.raw)
+            _ => dwa(head, c, x, line, curve, mut room.raw, mut room.tab, mut room.len)
+        }
+        if !ok { fail damaged() }
+    }
+}
+
+/// Exactly `size` bytes out of the zlib stream in the first `n` bytes of `x`. False if they or their checksum are wrong.
+@overflow(wrap)
+priv fn unzip(x: [u8], n: u64, mut out: [u8], size: u64) -> bool {
+    if n < 6 || (x[0] & 15u8) != 8u8 || (x[1] & 32u8) != 0u8 { return false }
+    let a = blood_deflate.seek_bit(x, 16)
+    let ended = false
+    let lit = [0u32; 6400]
+    let dist = [0u32; 2048]
+    let inside: u32 = 0
+    if blood_deflate.inflate_step(x, n, mut a, mut out, 0, size, mut ended, mut lit, mut dist, blood_deflate.NONE, mut inside) != size || !ended { return false }
+    let end = (a.ip * 8 - a.have + 7) / 8
+    end + 4 <= n && std.bytes.load_u32_be(x, end) == adler32(out[0..size])
+}
+
+/// zlib's checksum
+@overflow(wrap)
+priv fn adler32(b: [u8]) -> u32 {
+    let (s, t) = (1u32, 0u32)
+    let at: u64 = 0
+    while at < b.len() {
+        // as many bytes as fit before the sums overflow
+        let n = if b.len() - at < 5552 { b.len() - at } else { 5552u64 }
+        let (sum, weighted) = summed(b[at..at + n])
+        t = (t + (s * n.to_u32()) % 65521 + weighted % 65521) % 65521
+        s = (s + sum) % 65521
+        at += n
+    }
+    t << 16 | s
+}
+
+/// The sum of the bytes, and the one where the last byte counts once, the one before it twice and so on
+@overflow(wrap)
+priv fn summed(b: [u8]) -> (u32, u32) {
+    let (s, t) = (0u32, 0u32)
+    let n = b.len().to_u32()
+    for i in 0..b.len() { let v = b[i].to_u32(); s += v; t += (n - i.to_u32()) * v }
+    (s, t)
+}
+
+/// PIZ -> rows of the channels
+@overflow(wrap)
+priv fn piz_raw(head: Head, c: Chunk, x: [u8], size: u64, mut raw: [u8], mut vals: [u16], mut tab: [u32], mut len: [u8]) -> bool {
+    let ch: Vec<u32> = Vec.with_capacity(head.planes.len() * 2)
+    for p in head.planes { ch.push(p.kind); ch.push(if p.place < 4 { 0 } else { 3 }) }
+    if !piz(x, 0, c.size, c.w, c.h, ch, size, mut vals, mut tab, mut len) { return false }
+    let line = size / c.h
+    let from: u64 = 0
+    let left: u64 = 0
+    for p in head.planes {
+        let n = c.w * (if p.kind == 1 { 1 } else { 2 })
+        if p.place < 4 {
+            for y in 0..c.h { looked_up(vals[from + y * n..from + y * n + n], tab, mut raw[y * line + left..y * line + left + n * 2]) }
+        }
+        from += n * c.h
+        left += n * 2
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn looked_up(v: [u16], tab: [u32], mut to: [u8]) { for i in 0..v.len() { std.bytes.store_u16_le_slice(mut to, i * 2, tab[v[i].to_u64()].to_u16()) } }
+
+/// PXR24: differences along a row, first the highest bytes of all values. Floats are stored without their lowest byte.
+@overflow(wrap)
+priv fn pxr24(head: Head, c: Chunk, x: [u8], mut raw: [u8], mut tmp: [u8]) -> bool {
+    let packed: u64 = 0
+    for p in head.planes { packed += c.w * c.h * (if p.kind == 0 { 4 } else if p.kind == 1 { 2 } else { 3 }) }
+    if !unzip(x, c.size, mut tmp, packed) { return false }
+    let w = c.w
+    let at: u64 = 0
+    let o: u64 = 0
+    for _ in 0..c.h { for p in head.planes {
+        let sum: u32 = 0
+        if p.kind == 1 {
+            let from = tmp[at..at + w * 2]
+            for i in 0..w { sum += from[i].to_u32() << 8 | from[w + i].to_u32(); std.bytes.store_u16_le_slice(mut raw, o + i * 2, sum.to_u16()) }
+            at += w * 2
+            o += w * 2
+        } else {
+            let n: u64 = if p.kind == 0 { 4 } else { 3 }
+            let from = tmp[at..at + w * n]
+            for i in 0..w {
+                sum += from[i].to_u32() << 24 | from[w + i].to_u32() << 16 | from[w * 2 + i].to_u32() << 8 | (if n == 4 { from[w * 3 + i].to_u32() } else { 0 })
+                std.bytes.store_u32_le_slice(mut raw, o + i * 4, sum)
+            }
+            at += w * n
+            o += w * 4
+        }
+    } }
+    true
+}
+
+/// B44 and B44A: 4 by 4 half floats in 14 bytes, or in 3 if they are all the same. Other types are stored as they are.
+@overflow(wrap)
+priv fn b44(head: Head, c: Chunk, x: [u8], line: u64, mut raw: [u8]) -> bool {
+    let left: u64 = 0
+    let at: u64 = 0
+    for p in head.planes {
+        if p.kind != 1 {
+            let n = c.w * 4
+            if at + n * c.h > c.size { return false }
+            for y in 0..c.h { let _ = std.slice.copy_bytes(mut raw[y * line + left..y * line + left + n], x[at + y * n..at + y * n + n]) }
+            at += n * c.h
+            left += n
+            continue
+        }
+        let by: u64 = 0
+        while by < c.h {
+            let bx: u64 = 0
+            while bx < c.w {
+                if at + 3 > c.size { return false }
+                let s = [0u32; 16]
+                let head_ = std.bytes.load_u16_be(x, at).to_u32()
+                if x[at + 2] >= 52u8 {
+                    s = [head_; 16]
+                    at += 3
+                } else {
+                    if at + 14 > c.size { return false }
+                    let bits = std.bytes.load_u64_be(x, at) & 0xffffffffffff
+                    let more = std.bytes.load_u64_be(x, at + 6) & 0xffffffffffff
+                    at += 14
+                    let shift = (bits >> 42).to_u32()
+                    let bias = 0x20u32 << shift
+                    // the first column goes down, then every column adds to the one before
+                    let v = head_
+                    s[0] = v
+                    for k in 0..3u64 { v = v + (((bits >> (36 - k * 6)).to_u32() & 63) << shift) - bias; s[k * 4 + 4] = v }
+                    for k in 0..12u64 {
+                        let d = (if k < 4 { bits >> (18 - k * 6) } else { more >> (42 - (k - 4) * 6) }).to_u32() & 63
+                        let to = (k & 3) * 4 + (k >> 2) + 1
+                        s[to] = s[to - 1] + (d << shift) - bias
+                    }
+                }
+                if p.place < 4 {
+                    let n = if c.w - bx < 4 { c.w - bx } else { 4u64 }
+                    for y in 0..(if c.h - by < 4 { c.h - by } else { 4u64 }) { for i in 0..n {
+                        let v = s[y * 4 + i] & 0xffff
+                        v = if v & 0x8000 != 0 { v & 0x7fff } else { v ^ 0xffff }
+                        if p.linear { v = logarithm(v) }
+                        std.bytes.store_u16_le_slice(mut raw, (by + y) * line + left + (bx + i) * 2, v.to_u16())
+                    } }
+                }
+                bx += 4
+            }
+            by += 4
+        }
+        left += c.w * 2
+    }
+    true
+}
+
+/// B44 stores exp(v / 8) for channels with linear values. This is the way back for a half float, as the table of r188 has it.
+@overflow(wrap)
+priv fn logarithm(v: u32) -> u32 {
+    if v & 0x7c00 == 0x7c00 || v > 0x8000 { return 0 }
+    let f = f16.to_f32(f16.from_bits(v.to_u16())).to_f64()
+    if f <= 0.0 { return 0 }
+    // DataUtils.toHalfFloat of r188 cuts the digits that a half float does not have.
+    let bits = std.f64.max(-65504.0, std.f64.min(65504.0, 8.0 * std.f64.ln(f))).to_f32().to_bits()
+    let sign = (bits >> 16) & 0x8000
+    let exp = ((bits >> 23) & 255).to_i64() - 127
+    let mant = bits & 0x7fffff
+    if exp < -27 { return sign }
+    if exp < -14 { return sign | ((0x400u32 >> (-exp - 14).to_u32()) + (mant >> (-exp - 1).to_u32())) }
+    sign | (((exp + 15).to_u32() << 10) + (mant >> 13))
+}
+
+/// Unpacks the chunks of one part. `pack`: the number of the compression. A channel is its name, its type (0 uint, 1 half,
+/// 2 float), its pLinear flag and whether it is shown. The bytes of a channel that is not shown can be left 0.
+pub struct Unpacker { priv head: Head, priv curve: Vec<u16>, priv room: Room }
+
+pub fn Unpacker.new(pack: u32, names: [str], kinds: [u32], linear: [bool], shown: [bool], w: u64, h: u64) -> Unpacker {
+    let planes: Vec<Plane> = []
+    for i in 0..names.len() { planes.push(Plane { name: names[i].clone(), kind: kinds[i], linear: linear[i], place: if shown[i] { 0 } else { 4 } }) }
+    let head = Head { planes: move planes, pack, w, h, top: 0, wide: w, tall: h, tiled: false, lead: 0, at: 0 }
+    let room = head.room(Chunk { x: 0, y: 0, w, h, at: 0, size: 0 })
+    let curve: Vec<u16> = if pack >= 8 { curve_of() } else { [] }
+    Unpacker { head: move head, curve: move curve, room: move room }
+}
+
+/// The rows of a chunk of `w` x `h` pixels (at most the size of `new`) from its packed bytes: the channels in their order, one
+/// row of pixels after the other. `data` must be smaller than the rows: a chunk of their size is stored as it is.
+pub fn Unpacker.unpack(mut u: Unpacker, data: [u8], w: u64, h: u64, mut out: [u8]) -> bool {
+    let size = u.head.line(w) * h
+    if data.len() >= size || size > data.len() * most(u.head.pack) || out.len() < size { return false }
+    let chunk = Chunk { x: 0, y: 0, w, h, at: 0, size: data.len() }
+    let head: view Head = u.head
+    try { head.decode(chunk, data, u.curve, mut u.room)? } catch { Error { why: _ } => return false }
+    let _ = std.slice.copy_bytes(mut out[0..size], u.room.bytes(chunk, data)[0..size])
+    true
+}
