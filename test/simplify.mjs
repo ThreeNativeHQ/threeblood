@@ -1,4 +1,4 @@
-// The simplifier of the shadow and meshlet levels gives the index lists and errors of meshopt_simplify of
+// Compare the configured pass order with meshopt_simplify. LIBRARY_ORDER=1 tests the original order of
 // meshoptimizer f2b5da2, the version of the port. BENCH=1 also prints the time of both for the four shadow levels.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -13,7 +13,13 @@ const root = mkdtempSync(join(tmpdir(), 'simplify-'))
 let e
 try {
   cpSync('test/simplify', join(root, 'app'), { recursive: true })
-  writeFileSync(join(root, 'app/simplify.blood'), readFileSync('src/pipelines/simplify.blood', 'utf8').replace('namespace three', 'namespace simplify_test'))
+  let source = readFileSync('src/pipelines/simplify.blood', 'utf8').replace('namespace three', 'namespace simplify_test')
+  if (process.env.LIBRARY_ORDER === '1') {
+    source = source.replace('SM_SMALL_PASSES: bool = true', 'SM_SMALL_PASSES: bool = false')
+    assert(source.includes('SM_SMALL_PASSES: bool = false'))
+    console.log('Testing library pass order')
+  }
+  writeFileSync(join(root, 'app/simplify.blood'), source)
   execFileSync('tools/runtime/build', [join(root, 'app'), 'simplify_test.root', join(root, 'app.wasm')], { stdio: 'inherit' })
   e = (await WebAssembly.instantiate(readFileSync(join(root, 'app.wasm')))).instance.exports
   e.__wasm_call_ctors()

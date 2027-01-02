@@ -39,6 +39,23 @@ Our code also removes parts of a mesh with vertices at one place (seams). Part 0
 
 ## Result
 
+### Smaller passes under evaluation
+
+With `SM_SMALL_PASSES = true`, each pass aims to remove up to one eighth of the triangles left, rounded up by one triangle. The next pass recalculates costs. On the ball at 12%, mean distance to the simplified surface fell from 88.52 to 64.67 in ten-thousandths of the mesh extent (`main` 69.04). On the skinned strip, the 12% level still has 573 indices at scale 1 and 576 at scale 0.01. These measurements use undeformed geometry. The picture tests remain required.
+
+Four levels in Wasm on CachyOS, median of five rounds against `c36396f4`, load 0.8.
+
+| Mesh | Main (ms) | Smaller passes (ms) | Share |
+|---|---:|---:|---:|
+| mannequin | 14.5 | 9.9 | 68% |
+| knot | 20.8 | 13.5 | 65% |
+| ship, part 3 | 40.4 | 22.9 | 57% |
+| Xbot | 63.3 | 40.3 | 64% |
+| terrain | 135.3 | 67.2 | 50% |
+| ship, part 0 | 179.4 | 98.2 | 55% |
+
+### Original library order
+
 Four shadow levels of one mesh, Wasm in Node, one core of the second laptop, median of 9 rounds, load 0.7:
 
 | Mesh | Triangles | `main` | New | Share |
@@ -63,7 +80,7 @@ The Blood code needs 1.3 to 1.5 times the time of the C++ library as Wasm.
 
 ## Acceptance Criteria
 
-- [x] AC-1 [local]: The index lists and errors are equal to those of the library, also with locked vertices, seams, borders and damaged meshes. — proof: `node test/simplify.mjs` — Evidence: 2027-01-01, second laptop, 102 lists of 17 meshes are equal to `meshopt_simplify` of commit `f2b5da2`, the version that BloodVolt uses. r188 ships version 1.1, which gives other lists.
-- [x] AC-2 [local]: The four shadow levels of the six meshes above need at most half of the time of `main`. — proof: old and new in turns in Node — Evidence: 2027-01-01, second laptop, load 0.7, 9 rounds: 29% to 48% of the time, see [Result](#result).
-- [ ] AC-3 [local]: The pictures of shadows and meshlets still match r188. — proof: `node test/shadow.mjs && node test/lights.mjs && node test/meshlets.mjs` — Evidence: 2027-01-01, **fails**. `test/shadow.mjs` passes. `test/lights.mjs` passes on `main` and fails on this branch: case 106 has 97.55% equal pixels (`main` 98.70%), case 108 has 97.67% (`main` 98.69%), and the limit is 98%. Cases 105 and 106 must draw the same list, and they draw 573 and 576 indices. Meshlets: not run yet.
+- [ ] AC-1 [local]: The index lists and errors are equal to those of the library, also with locked vertices, seams, borders and damaged meshes. — proof: `node test/simplify.mjs` — Evidence: Smaller passes fail at sphere ratio 0.25, index 0 of 2,232. With `LIBRARY_ORDER=1 node test/simplify.mjs`, 102 lists of 17 meshes are equal to `meshopt_simplify` of commit `f2b5da2`, the version that BloodVolt uses. r188 ships version 1.1, which gives other lists.
+- [ ] AC-2 [local]: The four shadow levels of the six meshes above need at most half of the time of `main`. — proof: old and new in turns in Node — Evidence: Smaller passes took 49.7% to 68.3% of main. Only terrain met the limit. Original library order on 2027-01-01, second laptop, load 0.7, 9 rounds: 29% to 48% of the time, see [Result](#result).
+- [ ] AC-3 [local]: The pictures of shadows and meshlets still match r188. — proof: `node test/shadow.mjs && node test/lights.mjs && node test/meshlets.mjs` — Evidence: Smaller passes await picture checks. Original library order on 2027-01-01 **fails**. `test/shadow.mjs` passes. `test/lights.mjs` passes on `main` and fails on this branch: case 106 has 97.55% equal pixels (`main` 98.70%), case 108 has 97.67% (`main` 98.69%), and the limit is 98%. Cases 105 and 106 must draw the same list, and they draw 573 and 576 indices. Meshlets: not run yet.
 - [ ] AC-4 [local]: The stress scene is not slower than `main`, in the browser and native, and the Wasm of the cube does not grow. — proof: alternating runs, and `tools/web/build examples/cube` — Evidence: 2027-01-01, **the size fails**: the cube has 3,038,428 bytes, and `main` has 3,029,536 (+8,892, and +2,762 with gzip). The stress scene is not measured yet.
