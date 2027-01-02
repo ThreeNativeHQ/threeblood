@@ -39,21 +39,27 @@ Browser CPU time covers the page thread. Godot draws the same objects and poses 
 ## When to expect a gain
 
 - **Many separate or animated meshes:** expect a large gain. In the stress scene, Three.js spends 26.7 ms on the CPU and 2.9 ms on the GPU per frame.
-- **Few draws, or meshes that you already instance:** expect a small gain or a loss. A user measured [both cases](https://github.com/ThreeNativeHQ/threeblood/issues/37). With 127 terrain draws, ThreeBlood took 23% more time per frame than Three.js on WebGPU. With 10,000 boxes in four `InstancedMesh` batches, it took 1.41 ms of CPU time and Three.js took 0.78 ms.
+- **Few draws, or meshes that you already instance:** expect a small gain or a loss. In our test, ThreeBlood took 8% less time per frame for 10,000 instanced boxes and 21% less for 127 terrain meshes, but longer in short bursts of frames. Before these changes, a user measured [both cases](https://github.com/ThreeNativeHQ/threeblood/issues/37). With 127 terrain draws, ThreeBlood took 23% more time per frame than Three.js on WebGPU. With 10,000 boxes in four `InstancedMesh` batches, it took 1.41 ms of CPU time and Three.js took 0.78 ms.
 - **Phones:** not measured. Android runs only in an emulator, and the build for a real iPhone is not run.
 
-The same scenes in both engines, with equal pictures, in Chromium at 1920×1080 on an RTX 2080 and a Ryzen 9 5900X. Each value is the median of 7 alternating pairs on 2027-01-01, in ms per frame. The whole frame includes the work of the browser.
+The same scenes in both engines, with equal pictures, in Chromium at 1920×1080 on an RTX 2080 and a Ryzen 9 5900X. Each value is the median of 7 alternating pairs on 2027-01-01 at load 2 to 3, in ms per frame.
 
-| Scene | Engine | CPU | GPU | Whole frame |
-|---|---|---:|---:|---:|
-| 10,000 moving boxes, separate meshes | Three.js r188 | 50.085 | 0.329 | 55.502 |
-| | ThreeBlood | 2.745 | 0.486 | 2.841 |
-| The same boxes in four `InstancedMesh` | Three.js r188 | 0.560 | 0.131 | 0.541 |
-| | ThreeBlood | 0.455 | 0.113 | 0.825 |
-| Terrain, 127 meshes, 612,660 quads | Three.js r188 | 0.310 | 0.297 | 0.719 |
-| | ThreeBlood | 0.160 | 0.300 | 0.754 |
+| Scene | Engine | Draws | CPU | GPU | Whole frame, sustained | Whole frame, bursts of 12 |
+|---|---|---:|---:|---:|---:|---:|
+| 10,000 moving boxes, separate meshes | Three.js r188 | 10,001 | 44.680 | 0.148 | 44.128 | 47.444 |
+| | ThreeBlood | 2 | 2.630 | 0.484 | 2.316 | 2.611 |
+| The same boxes in four `InstancedMesh` | Three.js r188 | 5 | 0.560 | 0.111 | 0.479 | 0.541 |
+| | ThreeBlood | 5 | 0.565 | 0.100 | 0.440 | 0.834 |
+| Terrain, 127 meshes, 612,660 quads | Three.js r188 | 128 | 0.305 | 0.279 | 0.538 | 0.643 |
+| | ThreeBlood | 128 | 0.160 | 0.280 | 0.424 | 0.720 |
 
-ThreeBlood loses the whole frame of the instanced boxes (52% longer) and of the terrain (5% longer), although its CPU time is lower in both. A likely cause is a copy of the picture to the canvas in each frame, which Three.js does not make. The separate boxes ran at load 13 to 17, the other rows at load 3. Run them with `BENCH=1 node test/matched-speed.mjs`. [Plan and evidence](../PRDs/PRD-043-matched-benchmarks.md).
+**Sustained** is the time of 120 frames in a row, until the GPU has finished them all. ThreeBlood takes 8% less time for the instanced boxes and 21% less for the terrain.
+
+**Bursts of 12** wait for the GPU after each 12 frames. ThreeBlood takes longer to finish a short burst: 54% longer for the instanced boxes and 12% longer for the terrain. Three.js submits the scene and the output step separately, so the GPU can start earlier. ThreeBlood submits them together.
+
+**Other losses:** the separate boxes take more GPU time in ThreeBlood. The CPU time of the instanced boxes is equal.
+
+An earlier version of this table had only the bursts, and called them the whole frame. Run the rows with `BENCH=1 node test/matched-speed.mjs`. [All pairs](rows/cpu/matched-speed.json), [plan and evidence](../PRDs/PRD-043-matched-benchmarks.md).
 
 ## CPU checks
 
