@@ -84,8 +84,6 @@ The stress scene ran on 2027-01-01 at 1280×720 with 4× MSAA. The native rows a
 | ThreeBlood, one thread | Chromium 161, WebGPU | 957.01 (926.78 to 957.78) | 0.760 | 0.705 |
 | Three.js r188, no batching | Chromium 161, WebGPU | 36.94 (33.65 to 38.07) | 26.130 | 2.994 |
 
-This page used to compare only with Three.js without batching, which gave 27×. Batching alone makes Three.js 5.3× as fast in this scene, so that comparison was not fair ([#37](https://github.com/ThreeNativeHQ/threeblood/issues/37)).
-
 ThreeBlood and ThreeRT keep static shadows between frames, and the other engines redraw them in each frame. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. ThreeBlood gains the most in scenes with many separate or animated meshes. [All rows, settings and results by scene type](docs/performance/README.md#when-to-expect-a-gain).
 
 ## Draco and KTX2 decoding
