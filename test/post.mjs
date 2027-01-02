@@ -38,6 +38,11 @@ pub fn animate(mut app: App, time: f64) {
     const build = '/node_modules/three/build/three.webgpu.js'
     await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
     const failures = [], only = process.env.KIND?.split(',').map(Number)
+    await page.evaluate(() => {
+      const copy = GPUCommandEncoder.prototype.copyTextureToTexture
+      window.copies = 0
+      GPUCommandEncoder.prototype.copyTextureToTexture = function (...args) { window.copies++; return copy.apply(this, args) }
+    })
     // r188 keeps the reversed depth in the camera of all its quads, so that case is the last one.
     for (const [kind, name] of [...NAMES.entries()].sort(([a], [b]) => (a === 26) - (b === 26))) {
       if (only && !only.includes(kind)) continue
@@ -57,6 +62,8 @@ pub fn animate(mut app: App, time: f64) {
       }
       console.log(`${String(kind).padStart(2)} ${name.padEnd(30)} ${shares.map(s => (s * 100).toFixed(2) + '%').join(' ')}${native}`)
       if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); images.forEach((url, i) => writeFileSync(join(process.env.SHOTS, `${kind}-${i ? 'r188' : 'blood'}.png`), Buffer.from(url.split(',')[1], 'base64'))) }
+      // The output quad draws to the canvas itself.
+      if (kind < 6 && await page.evaluate(() => window.copies)) failures.push(`${name}: a texture copy for the canvas`)
       if (errors.length) failures.push(`${name}: ${errors.slice(0, 2).join('\n').slice(0, 1500)}`)
       if (Math.min(...shares) < 0.99) failures.push(`${name}: ${shares.join(' ')}`)
       // The light is not in the layer of case 22.

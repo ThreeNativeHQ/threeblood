@@ -8,7 +8,8 @@ namespace three
 @derive(Copy, Eq) pub struct CanvasTarget { priv id: u64 = 0 }
 
 // Depth and color in the size of the canvas. The canvas has a new texture in each frame, so the color stays here:
-// more than one sample resolves to the canvas, and one sample goes to it with a copy at the end of the frame.
+// more than one sample resolves to the canvas, and one sample goes to it with a copy at the end of the frame. The output
+// quad draws to the canvas itself, because its source stays. So the color of one sample comes with its first draw.
 @derive(Copy) priv struct Targets {
     depthTexture: gpu.Texture = gpu.Texture {}
     colorTexture: gpu.Texture = gpu.Texture {}
@@ -18,6 +19,8 @@ namespace three
     targetFor: [u32; 4] = [0; 4]
     // The depth texture has no content.
     blank: bool = true
+    // The canvas got a later picture without this color.
+    passed: bool = false
 }
 
 priv struct CanvasData {
@@ -140,7 +143,10 @@ priv fn openCanvasTargets(t: CanvasTarget, size: [u32; 2], samples: u32, bits: u
     let count: u32 = if wide { 4 } else { 1 }
     let deep = if bits & V_FLAT == 0 { gpu.createTexture(width: size[0], height: size[1], sampleCount: count, format: depthFormat(bits), usage: gpu.TextureUsage.RENDER_ATTACHMENT) } else { gpu.Texture {} }
     let deepView = if deep.id != 0 { deep.createView() } else { gpu.TextureView {} }
-    let color = gpu.createTexture(width: size[0], height: size[1], sampleCount: count, format: canvasFormat(bits), usage: if count > 1 { gpu.TextureUsage.RENDER_ATTACHMENT } else { gpu.TextureUsage.RENDER_ATTACHMENT | gpu.TextureUsage.COPY_SRC })
-    let colorView = color.createView()
-    setCanvasHeld(t, Targets { depthTexture: deep, colorTexture: color, depthView: deepView, colorView, targetFor: now, blank: true })
+    setCanvasHeld(t, Targets { depthTexture: deep, depthView: deepView, targetFor: now, blank: true })
+}
+priv fn openCanvasColor(mut held: Targets, size: [u32; 2], bits: u64, wide: bool) {
+    if held.colorTexture.id != 0 { return }
+    held.colorTexture = gpu.createTexture(width: size[0], height: size[1], sampleCount: if wide { 4 } else { 1 }, format: canvasFormat(bits), usage: if wide { gpu.TextureUsage.RENDER_ATTACHMENT } else { gpu.TextureUsage.RENDER_ATTACHMENT | gpu.TextureUsage.COPY_SRC })
+    held.colorView = held.colorTexture.createView()
 }
