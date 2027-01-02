@@ -2,6 +2,20 @@
 
 Scene: 4,000 trees, 6,000 rocks, 120 houses, 600 props, 120 walking humanoids, and one sun with four 2048² shadow maps.
 
+## v1.9.1 against v1.9.0
+
+RTX 2080, Ryzen 9 5900X, Linux, 2027-01-02.
+
+| What | v1.9.0 | v1.9.1 | Gain |
+|---|---:|---:|---|
+| Longest stop of the page, one PNG of 4096 x 4096 | 207 ms | 53 ms | 74% less |
+| Longest stop of the page, one JPG of 4096 x 4096 | 106 ms | 58 ms | 45% less |
+| Longest stop of the page, 20 files of 1024 x 1024 | 107 ms | 34 ms | 68% less |
+| Stress scene, one native frame | 0.707 ms | 0.704 ms | equal |
+| Stress scene, one browser frame | 0.982 ms | 0.943 ms | inside the noise |
+
+[All runs of the stress scene](rows/release/v1.9.1.json), six rounds in turns, with v1.9.0 measured twice. [Method of the picture rows](#browser-picture-load-2027-01-02).
+
 ## v1.9.0 against v1.8.0
 
 RTX 2080, Ryzen 9 5900X, Linux, 2027-01-01.

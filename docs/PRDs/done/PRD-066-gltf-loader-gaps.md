@@ -3,7 +3,7 @@
 **Closed:** 2027-01-02 at `838980c3`, PR #50, archived to `done/`.
 
 **Status:** DONE — 2027-01-02. Every phase and acceptance box verified.
-**Release:** [v1.9.1](../../releases/v1.9.1.md)
+**Release:** [v1.9.1](../../releases/done/v1.9.1.md)
 **Priority:** P1 — valid models fail to load, one damaged file stops the app, and some animations give a wrong pose (AC-1 to AC-6).
 **Complexity:** 2 (HIGH)
 **Risk override:** the path rule is a security boundary. A model must not read files outside `assets/`.
