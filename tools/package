@@ -1,0 +1,112 @@
+#!/bin/sh
+# tools/package <version>   Builds dist/threeblood-<version>-linux-x64.tar.xz, or -macos-arm64.tar.xz on an Apple silicon Mac.
+# It holds what a game build reads: the repository without tests, docs or other examples, the Blood program, std and
+# pkg/image, the built tools/lower, the prepared browser shaders in .tools/shaders-<key> and the animation packer in
+# tools/acl/bin. It stops when the archive is larger than its budget, or carries the compiler source, a cache or files of
+# another system.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+budget=25000000
+pin=037eb2aa20363c98c916fedfe5dfd4d4d20b1e56
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) platform=linux-x64; acl=linux-x64 ;;
+    Darwin-arm64) platform=macos-arm64; acl=macos-arm64 ;;
+    *) echo "tools/package: no archive for $(uname -s)-$(uname -m)" >&2; exit 2 ;;
+esac
+
+check_archive() {
+    bad=
+    size=$(wc -c < "$1" | tr -d ' ')
+    if [ "$size" -gt "$budget" ]; then
+        echo "tools/package: the archive is $size bytes, over its $budget byte budget" >&2
+        return 1
+    fi
+    listing=$(tar -tJf "$1") || return 1
+    bad=$(printf '%s\n' "$listing" | grep -E '^[^/]+/\.tools/blood-[0-9a-f]+/compiler(/|$)' || true)
+    [ -z "$bad" ] || { echo "tools/package: the archive has compiler source: $bad" >&2; return 1; }
+    bad=$(printf '%s\n' "$listing" | grep -E '^[^/]+/\.tools/blood-[0-9a-f]+/pkg/' | grep -Ev '^[^/]+/\.tools/blood-[0-9a-f]+/pkg/(image(/.*)?)?$' || true)
+    [ -z "$bad" ] || { echo "tools/package: the archive has a package beside pkg/image: $bad" >&2; return 1; }
+    bad=$(printf '%s\n' "$listing" | grep -E '(^|/)std-store(/|$)|(^|/)\.store(/|$)' || true)
+    [ -z "$bad" ] || { echo "tools/package: the archive has a compiler cache: $bad" >&2; return 1; }
+    case $platform in
+    linux-x64)
+        bad=$(printf '%s\n' "$listing" | grep -E '\.(dll|dylib|exe|aar)$|^[^/]+/\.tools/native-|^[^/]+/tools/acl/bin/libacl\..+\.a$' || true) ;;
+    macos-arm64)
+        bad=$(printf '%s\n' "$listing" | grep -E '\.(dll|so|exe|aar)$|^[^/]+/\.tools/native-|^[^/]+/tools/acl/bin/libacl\.a$|^[^/]+/tools/acl/bin/libacl\.(linux|windows|android|ios)[^/]*$' || true) ;;
+    esac
+    [ -z "$bad" ] || { echo "tools/package: the archive has files of another system: $bad" >&2; return 1; }
+}
+
+strip_binary() {
+    if [ "$platform" = macos-arm64 ]; then
+        # Stripping breaks the code signature of an Apple silicon program, so sign it again.
+        strip "$1" 2>/dev/null || true
+        codesign -s - "$1" 2>/dev/null || true
+    else
+        strip "$1"
+    fi
+}
+
+main() {
+    [ $# -eq 1 ] || { echo "usage: tools/package <version>" >&2; exit 2; }
+    version=$1
+    source=$root/.tools/blood-$pin
+    lower_key=$(cat "$root"/tools/lower/*.blood | $(command -v sha256sum || echo shasum -a 256) | cut -c1-12)
+    lower=$root/.tools/lower-$lower_key
+    shader_key=$(cat "$root"/tools/web/shaders/* | $(command -v sha256sum || echo shasum -a 256) | cut -c1-12)
+    [ -x "$root/.tools/blood" ] || { echo "tools/package: .tools/blood is missing; see the README quick start" >&2; exit 1; }
+    [ -d "$source/std" ] && [ -d "$source/pkg/image" ] || { echo "tools/package: $source/std or pkg/image is missing; run tools/web/setup" >&2; exit 1; }
+    work=$(mktemp -d)
+    out=$root/dist/threeblood-$version-$platform.tar.xz
+    tmp=$out.tmp
+    trap 'rm -rf "$work"; rm -f "$tmp"' EXIT
+
+    if [ ! -x "$lower" ]; then
+        [ -d "$source/compiler" ] && [ -d "$source/pkg" ] || { echo "tools/package: building tools/lower needs the Blood source in $source; run tools/web/setup" >&2; exit 1; }
+        mkdir -p "$work/lower/lower"
+        cp -R "$source/std" "$source/compiler" "$source/pkg" "$work/lower/"
+        cp "$root"/tools/lower/*.blood "$work/lower/lower/"
+        echo 'Workspace { members: ["std", "compiler", "pkg/**", "lower"] }' > "$work/lower/workspace.blood"
+        ( cd "$work/lower" && "$root/.tools/blood" build --db "$work/lower/.store" --dev lower.main -o lower.bin ) >&2
+        cp "$work/lower/lower.bin" "$lower.$$"
+        mv "$lower.$$" "$lower"
+        rm -rf "$work/lower"
+    fi
+
+    stage=$work/threeblood-$version
+    mkdir -p "$stage/.tools/blood-$pin/pkg"
+    git -C "$root" archive HEAD LICENSE src vendor host tools examples/cube | tar -x -C "$stage"
+    cp "$root/.tools/blood" "$stage/.tools/blood"
+    cp "$root/.tools/LICENSE" "$root/.tools/THIRD-PARTY-NOTICES.md" "$root/.tools/UNICODE-LICENSE.txt" "$stage/.tools/"
+    cp -R "$source/std" "$stage/.tools/blood-$pin/"
+    cp -R "$source/pkg/image" "$stage/.tools/blood-$pin/pkg/"
+    cp "$source/LICENSE" "$source/UNICODE-LICENSE.txt" "$stage/.tools/blood-$pin/"
+    find "$stage/.tools/blood-$pin" -name '*_tests.blood' -delete
+    cp "$lower" "$stage/.tools/lower-$lower_key"
+    chmod 755 "$stage/.tools/lower-$lower_key"
+    strip_binary "$stage/.tools/lower-$lower_key"
+    mkdir -p "$work/shaders"
+    "$root/tools/web/shaders/build" "$work/shaders"
+    cp -R "$work/shaders" "$stage/.tools/shaders-$shader_key"
+
+    mkdir -p "$stage/tools/acl/bin"
+    built=$("$root/tools/acl/build" pack)
+    cp "$built/pack" "$stage/tools/acl/bin/pack"
+    chmod 755 "$stage/tools/acl/bin/pack"
+    strip_binary "$stage/tools/acl/bin/pack"
+    built=$("$root/tools/acl/build" "$acl")
+    if [ "$platform" = linux-x64 ]; then cp "$built/libacl.a" "$stage/tools/acl/bin/libacl.a"; else cp "$built/libacl.$acl.a" "$stage/tools/acl/bin/libacl.$acl.a"; fi
+
+    mkdir -p "$root/dist"
+    TZ=UTC find "$stage" -exec touch -h -t 200001010000.00 {} +
+    if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+        tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime='2000-01-01 00:00:00Z' -cf - "threeblood-$version" | nice -n 19 xz -6 -T2 > "$tmp"
+    else
+        ( cd "$work" && find "threeblood-$version" -print | LC_ALL=C sort | COPYFILE_DISABLE=1 tar --no-recursion --uid 0 --gid 0 --numeric-owner -cf - -T - ) | nice -n 19 xz -6 -T2 > "$tmp"
+    fi
+    check_archive "$tmp"
+    mv "$tmp" "$out"
+    echo "package: dist/threeblood-$version-$platform.tar.xz ($(wc -c < "$out" | tr -d ' ') bytes)"
+}
+
+if [ "${0##*/}" = package ]; then main "$@"; fi
