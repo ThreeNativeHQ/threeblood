@@ -1,12 +1,13 @@
-// The simplifier of the shadow and meshlet levels gives the index lists and errors of meshopt_simplify, the library that
-// r188 ships. BENCH=1 also prints the time of both for the four shadow levels.
+// The simplifier of the shadow and meshlet levels gives the index lists and errors of meshopt_simplify of
+// meshoptimizer f2b5da2, the version of the port. BENCH=1 also prints the time of both for the four shadow levels.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { loadavg, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as THREE from 'three'
-import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js'
+// js/meshopt_simplifier.js of that commit, unchanged. r188 ships version 1.1, which gives other lists.
+import { MeshoptSimplifier } from './simplify/meshopt_simplifier.js'
 
 const root = mkdtempSync(join(tmpdir(), 'simplify-'))
 let e
@@ -49,8 +50,8 @@ for (const k of [0, 1, 2, 3, 4, 5, 6]) meshes['ship ' + k] = model('examples/lan
 function unit(p) {
   const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity]
   p.forEach((v, i) => { low[i % 3] = Math.min(low[i % 3], v); high[i % 3] = Math.max(high[i % 3], v) })
-  const scale = Math.fround(1 / Math.max(...high.map((v, i) => Math.fround(v - low[i]))))
-  return p.map((v, i) => Math.fround(v - low[i % 3]) * scale)
+  const size = Math.max(...high.map((v, i) => Math.fround(v - low[i])))
+  return p.map((v, i) => Math.fround(v - low[i % 3]) / size) // a division gives exactly 1, so the library does not scale again
 }
 const out = e.blood_alloc(8, 16)
 function ours(m, tris, target, reg, cap, locked) {
@@ -78,7 +79,7 @@ for (const [name, [points, tris]] of Object.entries(meshes)) {
     const target = Math.max(3, Math.floor(tris.length * ratio / 3) * 3)
     const [a, x] = ours(m, tris, target, reg, cap, locked), [b, y] = theirs(m, tris, target, reg, cap, locked)
     assert.equal(a.length, b.length, `${name} at ${ratio}: number of indices`)
-    assert.deepEqual(a, b, `${name} at ${ratio}: indices`)
+    assert(a.every((v, i) => v === b[i]), `${name} at ${ratio}: index ${a.findIndex((v, i) => v !== b[i])} of ${a.length}`)
     assert(Math.abs(x - y) <= 1e-7 * Math.max(1, y), `${name} at ${ratio}: error ${x}, library ${y}`)
     runs++
   }
