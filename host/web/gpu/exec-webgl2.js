@@ -125,6 +125,9 @@ function device(gl, canvas, translate) {
     maxComputeInvocationsPerWorkgroup: 0, maxComputeWorkgroupSizeX: 0, maxComputeWorkgroupSizeY: 0, maxComputeWorkgroupSizeZ: 0, maxComputeWorkgroupsPerDimension: 0
   }
   const samplesMost = gl.getParameter(gl.MAX_SAMPLES)
+  // Depth from 0 to 1 as in WebGPU, without the step through -1 to 1 that loses the precision of a reversed depth buffer.
+  const clip = gl.getExtension('EXT_clip_control')
+  clip?.clipControlEXT(clip.LOWER_LEFT_EXT, clip.ZERO_TO_ONE_EXT)
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
   gl.pixelStorei(gl.PACK_ALIGNMENT, 1)
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
@@ -474,7 +477,7 @@ void main() {
     let made = shaders.get(code)
     if (!made) {
       made = gl.createShader(type)
-      gl.shaderSource(made, code)
+      gl.shaderSource(made, clip ? code.replace('gl_Position.z * 2.0 - gl_Position.w', 'gl_Position.z') : code)
       gl.compileShader(made)
       shaders.set(code, made)
     }
