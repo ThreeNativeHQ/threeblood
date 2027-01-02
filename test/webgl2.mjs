@@ -1,22 +1,27 @@
 // A browser without WebGPU draws the same app with WebGL2 (PRD-048).
 //   node test/webgl2.mjs      ONLY=cube,compute,stress   SHOTS=dir   BROWSER=firefox
+//   node test/webgl2.mjs --speed   The stress scene against r188 with forceWebGL, in ROUNDS=7 rounds. Run it alone on the card.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import * as playwright from 'playwright'
 
 const LEVELS = 2, SHARE = 0.999, WIDTH = 800, HEIGHT = 600
-const only = process.env.ONLY?.split(','), firefox = process.env.BROWSER === 'firefox'
+const speed = process.argv.includes('--speed'), only = speed ? ['speed'] : process.env.ONLY?.split(','), firefox = process.env.BROWSER === 'firefox'
 const root = mkdtempSync(join(tmpdir(), 'webgl2-')), run = promisify(execFile)
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
+// The stress page of r188 takes its files from here.
+const R188 = { '/test/stress/': 'test/stress', '/three/': 'node_modules/three', '/fixtures/stress/': join(process.env.THREERUST || join(homedir(), 'projects/threerust'), 'fixtures/stress') }
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' }
 const server = createServer((request, response) => {
   const path = request.url.split('?')[0]
-  try { response.writeHead(200, { 'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' }).end(readFileSync(join(root, path))) }
+  const headers = { 'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' }
+  const [folder] = Object.entries(speed ? R188 : {}).filter(([start]) => path.startsWith(start)).map(([start, to]) => join(to, path.slice(start.length)))
+  try { response.writeHead(200, headers).end(readFileSync(folder ?? join(root, path))) }
   catch { response.writeHead(404).end() }
 }).listen(0, '127.0.0.1')
 await once(server, 'listening')
@@ -49,7 +54,7 @@ function before(missing) {
   }
 }
 const engine = firefox ? playwright.firefox : playwright.chromium
-const browser = await engine.launch(firefox ? { firefoxUserPrefs: { 'dom.webgpu.enabled': false } } : { args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan'] })
+const browser = await engine.launch(firefox ? { firefoxUserPrefs: { 'dom.webgpu.enabled': false } } : { headless: !speed, args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
 const judge = await browser.newPage()
 
 // The pictures of an app at some times, its error text, and the files that it asked for.
@@ -105,7 +110,73 @@ async function same(name, want, got, share = SHARE) {
   assert.equal(got.shots.length, want.shots.length)
 }
 
+// ---------- speed (AC-5) ----------
+const PAGE = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"/three/build/three.webgpu.js","three/webgpu":"/three/build/three.webgpu.js","three/tsl":"/three/build/three.tsl.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import { stress } from '/test/stress/stress.mjs'
+const s = await stress({ forceWebGL: true })
+document.body.append(s.renderer.domElement)
+function frame(time) { s.pose(time / 1000); s.render(); requestAnimationFrame(frame) }
+requestAnimationFrame(frame)
+</script>`
+// Runs before both pages. It counts draws for SETTLE ms, takes its counters away, and then times the frames.
+// A frame counts when it draws to the canvas. The time of a callback without a picture belongs to the next frame.
+function timer({ SETTLE, MEASURE }) {
+  const gl = WebGL2RenderingContext.prototype, names = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'], kept = {}
+  const first = [], rows = [], { bindFramebuffer } = gl
+  let draws = 0, drew = false, start = 0, last = 0, cpu = 0
+  for (const name of names) { kept[name] = gl[name]; gl[name] = function (...args) { draws++; return kept[name].apply(this, args) } }
+  gl.bindFramebuffer = function (target, handle) { if (!handle) { drew = true; window.card ??= this.getParameter(this.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL ?? this.RENDERER) } bindFramebuffer.call(this, target, handle) }
+  const ask = window.requestAnimationFrame
+  window.requestAnimationFrame = callback => ask.call(window, time => {
+    const from = performance.now()
+    drew = false
+    draws = 0
+    callback(time)
+    const now = performance.now()
+    cpu += now - from
+    if (!drew) return
+    start ||= now
+    if (now - start < SETTLE) first.push([now, draws])
+    else if (!rows.length && gl.drawArrays !== kept.drawArrays) Object.assign(gl, kept)
+    else if (last) rows.push([from - last, cpu])
+    last = from
+    cpu = 0
+    if (now - start > SETTLE + MEASURE) window.speed ??= { first, rows, card: window.card }
+  })
+}
+const middle = list => list.toSorted((a, b) => a - b)[list.length >> 1]
+async function measure(path) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 }), page = await context.newPage(), errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text()) })
+  await page.addInitScript(timer, { SETTLE: 6000, MEASURE: 10000 })
+  try {
+    await page.goto(`http://127.0.0.1:${server.address().port}${path}`)
+    await page.waitForFunction(() => window.speed, null, { polling: 500, timeout: 90000 }).catch(error => { throw Error(`${path}: ${errors[0] ?? error.message}`) })
+    const { first, rows, card } = await page.evaluate(() => window.speed), draws = middle(first.slice(-20).map(row => row[1]))
+    assert.deepEqual(errors, [], path)
+    assert(!/swiftshader|llvmpipe|software/i.test(card), `${path} runs on ${card}`)
+    // The first picture with all objects: pipelines that are not ready leave out their draws.
+    return { first: first.find(row => row[1] >= draws * 0.95)[0], frame: middle(rows.map(row => row[0])), cpu: middle(rows.map(row => row[1])), draws, frames: rows.length, card }
+  } finally { await context.close() }
+}
+
 const cases = {
+  async speed() {
+    await build('stress')
+    writeFileSync(join(root, 'r188.html'), PAGE)
+    const arms = { ThreeBlood: '/stress/dist/index.html?webgl=1', r188: '/r188.html' }, results = { ThreeBlood: [], r188: [] }
+    for (let round = 0; round < +(process.env.ROUNDS ?? 7); round++) for (const name of round % 2 ? ['r188', 'ThreeBlood'] : ['ThreeBlood', 'r188']) {
+      const row = await measure(arms[name])
+      results[name].push(row)
+      console.log(`round ${round + 1}`, name.padEnd(10), `frame ${row.frame.toFixed(2)} ms  CPU ${row.cpu.toFixed(2)} ms  first full picture ${row.first.toFixed(0)} ms  ${row.draws} draws  ${row.frames} frames  ${row.card}`)
+    }
+    const all = (name, key) => middle(results[name].map(row => row[key]))
+    for (const name in results) console.log(name.padEnd(10), `median of ${results[name].length} rounds: frame ${all(name, 'frame').toFixed(2)} ms, CPU ${all(name, 'cpu').toFixed(2)} ms, first full picture ${all(name, 'first').toFixed(0)} ms`)
+    assert(all('ThreeBlood', 'frame') <= all('r188', 'frame'), 'ThreeBlood is slower than r188')
+  },
   // AC-1 and AC-4.
   async cube() {
     await build('cube')
@@ -148,7 +219,7 @@ const cases = {
   }
 }
 try {
-  for (const [name, test] of Object.entries(cases)) if (!only || only.includes(name)) await test()
+  for (const [name, test] of Object.entries(cases)) if (only ? only.includes(name) : name !== 'speed') await test()
   console.log('WebGL2 passed')
 } finally {
   await browser.close()

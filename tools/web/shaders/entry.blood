@@ -190,6 +190,46 @@ priv fn Rewriter.step(mut r: Rewriter, mut place: Place, index: str, stride: u32
     if stride % 16 == 0 { add(mut place.texels, if stride == 16 { term } else { "$term * ${stride / 16}u" }) }
     else { add(mut place.words, if stride == 4 { term } else { "$term * ${stride / 4}u" }) }
 }
+// The arguments of a call.
+priv fn arguments(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let depth = 0u32
+    let from: u64 = 0
+    for i: u64 in 0..text.len() {
+        let c = text.byte(i)
+        if c == '(' || c == '[' { depth += 1 }
+        if c == ')' || c == ']' { depth -= 1 }
+        if c == ',' && depth == 0 { all.push(part(text, from, i)); from = skip_space(text, i + 1) }
+    }
+    if from < text.len() { all.push(part(text, from, text.len())) }
+    all
+}
+// GLSL ES 3.00 has no textureGather. Four samples at the centers of the texels give the same values, as in
+// GLSLNodeBuilder.js of r188.
+priv fn Rewriter.gather(mut r: Rewriter, compare: bool, call: str) -> str {
+    let list = arguments(call)
+    let letter = "x"
+    // A texture with colors has the number of a channel first.
+    let next: u64 = 0
+    if r.global(list[0]) is .None { let c = (list[0].byte(0) - '0').to_u64(); letter = part("xyzw", c, c + 1); next = 1 }
+    let name = list[next].clone()
+    let sampler = list[next + 1].clone()
+    let given = list[next + 2].clone()
+    next += 3
+    let .Some(g) = r.global(name) else { return "textureGather($call)" }
+    let arrayed = r.inner(r.module.globals[g].ty) is .Image { arrayed: true, .. }
+    let helper = "${name}_${sampler}_${if compare { "c" } else { letter }}"
+    let layer = if arrayed { ", l" } else { "" }
+    let texels = ""
+    for at in ["a.x, b.y", "b.x, b.y", "b.x, a.y", "a.x, a.y"] {
+        if texels != "" { texels.push(", ") }
+        texels.push(if compare { "textureSampleCompareLevel($name, $sampler, vec2<f32>($at)$layer, d)" } else { "textureSampleLevel($name, $sampler, vec2<f32>($at)$layer, 0.0).$letter" })
+    }
+    r.help("fn $helper(p : vec2<f32>${if arrayed { ", l : i32" } else { "" }}${if compare { ", d : f32" } else { "" }}, o : vec2<i32>) -> vec4<f32> { let size = vec2<f32>(textureDimensions($name)); let t = floor(p * size + vec2<f32>(o) - 0.5); let a = (t + 0.5) / size; let b = (t + 1.5) / size; return vec4<f32>($texels); }\n")
+    if arrayed { given.push(", i32(${list[next]})"); next += 1 }
+    if compare { given.push(", ${list[next]}"); next += 1 }
+    "$helper($given, ${if next < list.len() { list[next].clone() } else { "vec2<i32>(0)" }})"
+}
 // The text with each use of such a buffer or texture replaced.
 priv fn Rewriter.convert(mut r: Rewriter, text: str) -> str {
     let out = ""
@@ -206,6 +246,13 @@ priv fn Rewriter.convert(mut r: Rewriter, text: str) -> str {
         let member = i > 0 && text.byte(i - 1) == '.'
         // A read of a depth texture gives one number, and not a vector.
         if !member && word.starts_with("texture") && end < text.len() && text.byte(end) == '(' {
+            if word == "textureGather" || word == "textureGatherCompare" {
+                let close = closing(text, end)
+                let inside = r.convert(part(text, end + 1, close))
+                out.push(r.gather(word == "textureGatherCompare", inside))
+                i = close + 1
+                continue
+            }
             let from = skip_space(text, end + 1)
             let first = part(text, from, word_end(text, from))
             if r.global(first) is .Some(g) && r.is_depth(g) && (word == "textureLoad" || word.starts_with("textureSample")) {
@@ -302,7 +349,7 @@ priv fn rewritten(source: str, move module: bnaga.Module) -> str {
         i = stop
         changed = true
     }
-    if !changed { return source.clone() }
+    if !changed && !source.contains("textureGather") { return source.clone() }
     code.push(r.convert(part(source, from, source.len())))
     for h in r.helpers { code.push(h) }
     code

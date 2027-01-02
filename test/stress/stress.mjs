@@ -6,7 +6,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { LIGHT, LOOK, WORLD, layout, orbit, walk } from './layout.mjs'
 
 /** `view: 'close'` hides all but the ground and the crowd and stands next to walker 0. */
-export async function stress({ view = 'orbit', crowd = true, shadows = true, antialias = true, width = 1280, height = 720 } = {}) {
+export async function stress({ view = 'orbit', crowd = true, shadows = true, antialias = true, forceWebGL = false, width = 1280, height = 720 } = {}) {
   const data = layout(), scene = new T.Scene(), loader = new GLTFLoader()
   const [library, mannequin] = await Promise.all([
     loader.loadAsync('/fixtures/stress/meshes.gltf'), loader.loadAsync('/fixtures/stress/mannequin.glb'),
@@ -87,12 +87,12 @@ export async function stress({ view = 'orbit', crowd = true, shadows = true, ant
   scene.add(sun, sun.target)
 
   const camera = new T.PerspectiveCamera(60, width / height, 0.1, 600)
-  const renderer = new T.WebGPURenderer({ antialias, trackTimestamp: false })
+  const renderer = new T.WebGPURenderer({ antialias, forceWebGL, trackTimestamp: false })
   renderer.setPixelRatio(1)
   renderer.setSize(width, height)
   renderer.shadowMap.enabled = shadows
   await renderer.init()
-  if (!renderer.backend.isWebGPUBackend) throw Error('three.js fell back from WebGPU')
+  if (!renderer.backend.isWebGPUBackend !== forceWebGL) throw Error('three.js uses the wrong backend')
 
   /** Poses everything for an absolute time, so a capture does not depend on frame rate. */
   const pose = time => {
