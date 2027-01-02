@@ -66,23 +66,11 @@ The [cube](examples/cube/main.blood) is the smallest complete app. [143 official
 
 ## Benchmarks
 
-[![FPS in the stress scene: ThreeBlood with equal work 787, Three.js with ThreeRT batching 197, Three.js r188 37, ThreeBlood as it ships 957](bench/threert/result.png)](bench/threert/)
+[![FPS in the stress scene. Native: ThreeBlood 1,309, Godot 441, threerust 354. Browser: ThreeBlood with equal work 787, Three.js with ThreeRT batching 197, Three.js r188 37, ThreeBlood as it ships 957](benchmarks/stress-scene.png)](benchmarks/)
 
-**Equal work** means that ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching. You can [run this comparison](bench/threert/README.md#run-it) with one command, or [open the scene in your browser](https://threenativehq.github.io/threeblood/) with a frame counter.
+**[All numbers as text and CSV](benchmarks/)**, with the FPS ranges, the computer and the sources. You can [run the browser comparison](bench/threert/README.md#run-it) with one command, or [open the scene in your browser](https://threenativehq.github.io/threeblood/) with a frame counter.
 
-The stress scene ran on 2027-01-01 at 1280×720 with 4× MSAA. The native rows and the browser rows are two separate rounds. Each line shows the median of three runs and the FPS range. CPU and GPU are the median times per frame.
-
-| Engine | Host | FPS (lowest to highest) | CPU ms | GPU ms |
-|---|---|---:|---:|---:|
-| ThreeBlood, one thread | Native Linux, Vulkan | 1309.07 (1308.46 to 1309.18) | 0.543 | 0.720 |
-| ThreeBlood, two threads (default) | Native Linux, Vulkan | 1301.79 (1300.16 to 1307.95) | 0.399 | 0.724 |
-| Godot 4.7.1, default | Native Linux, Vulkan | 329.16 (320.32 to 343.35) | 2.461 | 1.686 |
-| Godot 4.7.1, separate render thread | Native Linux, Vulkan | 441.04 (437.53 to 475.84) | 0.855 | 1.691 |
-| threerust, one thread | Native Linux, Vulkan | 354.23 (338.59 to 362.46) | 2.680 | 2.519 |
-| ThreeBlood, equal work | Chromium 161, WebGPU | 787.07 (777.35 to 800.13) | 0.835 | 1.198 |
-| Three.js r188 with [ThreeRT](https://github.com/meshy-dev/ThreeRT) batching | Chromium 161, WebGPU | 196.86 (194.93 to 214.13) | 4.825 | 1.536 |
-| ThreeBlood, one thread | Chromium 161, WebGPU | 957.01 (926.78 to 957.78) | 0.760 | 0.705 |
-| Three.js r188, no batching | Chromium 161, WebGPU | 36.94 (33.65 to 38.07) | 26.130 | 2.994 |
+**Equal work** means that ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching.
 
 ThreeBlood and ThreeRT keep static shadows between frames, and the other engines redraw them in each frame. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. ThreeBlood gains the most in scenes with many separate or animated meshes. [All rows, settings and results by scene type](docs/performance/README.md#when-to-expect-a-gain).
 
