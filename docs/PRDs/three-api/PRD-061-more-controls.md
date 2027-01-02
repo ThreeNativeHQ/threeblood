@@ -32,6 +32,7 @@ ThreeBlood has `OrbitControls`, `FirstPersonControls` and `TransformControls`. r
 3. `DragControls` uses the `Raycaster`. `FlyControls` and `TrackballControls` follow their source.
 4. Each class has the r188 events, in the form of the three controls that exist.
 5. Add each finished name to `api/r188/checked/`, so that the [API list](../../api/) counts it.
+6. Each control stores one handler function with its kind and cell in the registry, and `src/controls/input.blood` calls the stored function. An app links only the controls that it registers.
 
 ## Non-Goals
 
@@ -46,6 +47,7 @@ ThreeBlood has `OrbitControls`, `FirstPersonControls` and `TransformControls`. r
 - [x] AC-3 [local]: `DragControls` moves and rotates the same object to the same place as r188, also inside a turned parent, and sends the same events. — proof: `node test/controls.mjs` — Evidence: `drag path matches r188 for 9 flag sets, worst diff 1.1102230246251565e-16` (plain, turned parent, transformGroup, no recursion and rotateSpeed), with equal hoveron, hoveroff, dragstart, drag and dragend counts and object payloads, and a touch drag that ends on its release.
 - [x] AC-4 [local]: `PointerLockControls` gives the camera of r188 for the same movement. `isLocked` is false after a refused lock. — proof: `node test/controls.mjs` — Evidence: `pointer lock path matches r188 for 16 frames, worst diff 1.7763568394002505e-15`. `lock()` sends the request without setting `isLocked`: a lock with no answer from the host keeps `isLocked` false and fires no lock event; the host's answer 2 sets it and fires `lock`.
 - [x] AC-5 [local]: The pointer locks and unlocks in Chromium and in the native Linux host. — proof: `node test/screen.mjs` — Evidence: `browser: PointerLockControls locks and unlocks, and isLocked follows the host` and `linux: PointerLockControls locks and unlocks, and isLocked follows the host`.
+- [x] AC-6 [local]: An app that uses no control links none of them: `examples/cube` is not larger than main's 3,032,662 bytes, and `examples/official/backdrop`, which uses only `OrbitControls`, is not larger than main's 4,539,059 bytes. — proof: `tools/web/build examples/cube`, `tools/web/build examples/official/backdrop`, `wc -c dist/app.wasm` — Evidence: cube main 3,032,662 bytes (934,026 gzip), branch 2,912,868 bytes (887,060 gzip); backdrop main 4,539,059 bytes (1,460,009 gzip), branch 4,443,059 bytes (1,422,181 gzip).
 
 ## Integration Ledger
 
@@ -71,6 +73,15 @@ ThreeBlood has `OrbitControls`, `FirstPersonControls` and `TransformControls`. r
 **Implementation:** Use the picking of `TransformControls` where it fits.
 
 - [x] Two more controls match r188. — proof: `node test/controls.mjs` — covers AC-1, AC-3. — Evidence: `trackball path matches r188 for 13 flag sets and 69 frames, worst diff 2.7755575615628914e-16`; `drag path matches r188 for 9 flag sets, worst diff 1.1102230246251565e-16`.
+
+#### Phase 3: Review round 1, an app without a control links none
+
+**Status:** DONE
+**Files:** src/controls/common.blood, src/controls/input.blood, src/controls/orbit.blood, src/controls/first_person.blood, src/controls/transform.blood, src/controls/map.blood, src/controls/fly.blood, src/controls/drag.blood, src/controls/pointer_lock.blood, src/controls/trackball.blood
+
+**Implementation:** `ctlRegister` stores a handler `fn(cell: u64, what: u32, r: gpu.Record) -> ()` beside the kind and the cell. The record loops of `input.blood` call the stored handler for each job of a record, in the r188 listener order, and name no class.
+
+- [x] An app links only the controls that it registers. — proof: the command of AC-6, then `node test/controls.mjs` and `node test/screen.mjs` — covers AC-6.
 
 ## References
 
