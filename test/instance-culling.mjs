@@ -20,7 +20,7 @@ try {
       three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js'
     } }) })
     await page.evaluate(setup)
-    for (const kind of [24, 25, 26, 27, 3, 0, 4, 1, 5, 2, 9, 6, 10, 7, 11, 8]) {
+    for (const kind of [24, 25, 26, 27, 28, 3, 0, 4, 1, 5, 2, 9, 6, 10, 7, 11, 8]) {
       const file = dir + '/frame.png'
       execFileSync(native + '/threeblood-host', [], { env: { ...process.env, STRESS_MODE: 'capture',
         STRESS_FREEZE: String(kind), STRESS_FRAMES: '2', STRESS_OUT: file }, stdio: 'inherit' })
@@ -30,7 +30,7 @@ try {
       if (process.env.CAPTURE) for (const [key, data] of Object.entries(images))
         writeFileSync(process.env.CAPTURE + '/' + kind + '-' + key + '.png', Buffer.from(data.split(',')[1], 'base64'))
       assert.deepEqual(scores.errors, [])
-      assert.equal(scores.copies, kind < 12 && kind%6 >= 3 ? 10000 : 153)
+      assert.equal(scores.copies, kind === 28 || kind < 12 && kind%6 >= 3 ? 10000 : 153)
       assert.ok(scores.web >= .999 && scores.native >= .999 && scores.off >= .999)
       if (kind < 12 && kind%6 < 3) assert.ok(scores.missing < .999)
       if (kind >= 6 && kind < 9) {

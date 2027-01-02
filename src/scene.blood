@@ -199,19 +199,22 @@ pub fn Object3D.setMorphTargetDictionary(mesh: Object3D, morphTargetDictionary: 
 priv const INSTANCE_WORDS: u64 = 30
 priv const INSTANCE_ROWS: u64 = 29 * 8
 priv const PROJECTIVE: u64 = 2u64
+// Bit 2 is set after the app wrote the floats array itself: setMatrixAt then writes the array too, so that a mix of both
+// converts the matrices once and not in each frame. Without it, setMatrixAt writes the rows.
+priv const ARRAY_WRITER: u64 = 4u64
 // The matrices go to the GPU as three vec4 rows (48 bytes): the last row of an affine matrix is 0 0 0 1.
-priv fn rowsOf(part: u64) -> u64 { get64(part+INSTANCE_ROWS) & 0xfffffffffffffffcu64 }
+priv fn rowsOf(part: u64) -> u64 { get64(part+INSTANCE_ROWS) & 0xfffffffffffffff8u64 }
 priv fn rowsStale(part: u64) -> bool {
     let v = get64(part+INSTANCE_ROWS)
     v != 0 && (v & 1u64) == 0
 }
 // True when the last row of a matrix (column-major elements 3, 7, 11, 15) is not 0 0 0 1.
-priv fn projectiveAt(matrix: u64) -> bool {
+@inline(always) @overflow(wrap) priv fn projectiveAt(matrix: u64) -> bool {
     std.web.load<f32>(matrix+12) != 0.0f32 || std.web.load<f32>(matrix+28) != 0.0f32
         || std.web.load<f32>(matrix+44) != 0.0f32 || std.web.load<f32>(matrix+60) != 1.0f32
 }
 // True when any of the count matrices in the column-major float array is projective.
-priv fn matricesProjective(array: u64, count: u64) -> bool {
+@overflow(wrap) priv fn matricesProjective(array: u64, count: u64) -> bool {
     let i: u64 = 0
     while i < count {
         if projectiveAt(array+i*64) { return true }
@@ -235,7 +238,7 @@ priv fn scratchRows(part: u64) -> u64 {
 }
 // Packs count matrices of the floats array, from index first, into the row layout. Row r holds m(r,0) m(r,1)
 // m(r,2) m(r,3); the array holds the columns.
-priv fn packRows(array: u64, rows: u64, first: u64, count: u64) {
+@overflow(wrap) priv fn packRows(array: u64, rows: u64, first: u64, count: u64) {
     for i: u64 in 0..count {
         let src = array + (first+i)*64
         let dst = rows + (first+i)*48
@@ -254,7 +257,7 @@ priv fn packRows(array: u64, rows: u64, first: u64, count: u64) {
     }
 }
 // The rows of count instances into the floats array, with the last row 0 0 0 1.
-priv fn unpackRows(rows: u64, array: u64, count: u64) {
+@overflow(wrap) priv fn unpackRows(rows: u64, array: u64, count: u64) {
     for i: u64 in 0..count {
         let src = rows + i*48
         let dst = array + i*64
@@ -279,7 +282,7 @@ priv fn unpackRows(rows: u64, array: u64, count: u64) {
 priv fn unpackInstances(at: u64) {
     if !rowsStale(at) { return }
     unpackRows(rowsOf(at), get64(at), get64(at+8))
-    put64(at+INSTANCE_ROWS, rowsOf(at) | 1u64)
+    put64(at+INSTANCE_ROWS, rowsOf(at) | 1u64 | ARRAY_WRITER)
 }
 // The rows buffer with sent instances packed from the floats array, for the upload of a write of the array.
 priv fn packInstances(part: u64, sent: u64) -> u64 {
@@ -349,7 +352,7 @@ priv fn copyInstances(to: u64, from: u64) {
         let src = rowsOf(from)
         let rows = std.web.cells<f32>(if count == 0 { 1 } else { count*12 })
         for i: u64 in 0..count*12 { std.web.store<f32>(rows+i*4, std.web.load<f32>(src+i*4)) }
-        put64(to+INSTANCE_ROWS, rows | (get64(from+INSTANCE_ROWS) & 3u64))
+        put64(to+INSTANCE_ROWS, rows | (get64(from+INSTANCE_ROWS) & 7u64))
     }
     // The copy keeps its own GPU batch, and the batch needs the new matrices.
     put64(to+16, upload)
@@ -468,18 +471,43 @@ pub fn Object3D.setInstanceColor(mesh: Object3D, value: Option<BufferAttribute>)
         put64(at+40, 1)
     }
 }
-@overflow(wrap) pub fn Object3D.setMatrixAt(mesh: Object3D, index: u32, matrix: Matrix4) -> Object3D {
-    if isBatchNode(mesh) { batchSetMatrixAt(mesh, index, matrix); return mesh }
-    let at = partOf(mesh, INSTANCED)
-    // A Float32Array ignores a write after its end.
-    if index.to_u64() < get64(at+8) {
-        settleInstances(at)
-        unpackInstances(at)
-        let to = get64(at)+index.to_u64()*64
-        for j: u64 in 0..16 { std.web.store<f32>(to+j*4, matrix.elements[j].to_f32()) }
-        if projectiveAt(to) { markProjective(at) }
+// The app calls this for each instance, so the usual write is inline and the rest is in two calls. The matrix is not an
+// argument of those calls: it would have to go through memory first.
+@inline(always) @overflow(wrap) pub fn Object3D.setMatrixAt(mesh: Object3D, index: u32, matrix: Matrix4) -> Object3D {
+    let plain = hasState(mesh, INSTANCED)
+    let at = get64(cell(mesh, PART, 8))
+    let m = matrix.elements
+    let affine = m[3].to_f32() == 0.0f32 && m[7].to_f32() == 0.0f32 && m[11].to_f32() == 0.0f32 && m[15].to_f32() == 1.0f32
+    let to = if plain && affine && index.to_u64() < get64(at+8) && get64(at+224) == 0 && rowsStale(at) { get64(at+INSTANCE_ROWS)+index.to_u64()*48 }
+        else { openMatrixAt(mesh, index, affine) }
+    if to == 0 { return mesh }
+    if to & 1 == 0 {
+        for r: u64 in 0..3 { for c: u64 in 0..4 { std.web.store<f32>(to+r*16+c*4, m[c*4+r].to_f32()) } }
+        return mesh
     }
+    for j: u64 in 0..16 { std.web.store<f32>(to-1+j*4, m[j].to_f32()) }
+    if !plain || !affine { closeMatrixAt(mesh, to-1) }
     mesh
+}
+// The place of a matrix, ready for a write: a place in the rows, or a place in the floats array plus one.
+// 0: a Float32Array ignores a write after its end.
+@inline(never) priv fn openMatrixAt(mesh: Object3D, index: u32, affine: bool) -> u64 {
+    if isBatchNode(mesh) { return batchMatrixPlace(mesh, index)+1 }
+    let at = partOf(mesh, INSTANCED)
+    if index.to_u64() >= get64(at+8) { return 0 }
+    settleInstances(at)
+    if affine && (get64(at+INSTANCE_ROWS) & (PROJECTIVE | ARRAY_WRITER)) == 0 {
+        let rows = scratchRows(at)
+        if !rowsStale(at) { packRows(get64(at), rows, 0, get64(at+8)) }
+        put64(at+INSTANCE_ROWS, rows)
+        return rows+index.to_u64()*48
+    }
+    unpackInstances(at)
+    get64(at)+index.to_u64()*64+1
+}
+// After a write to a BatchedMesh, or of a projective matrix.
+@inline(never) priv fn closeMatrixAt(mesh: Object3D, to: u64) {
+    if isBatchNode(mesh) { batchMatrixWritten(mesh, to) } else { markProjective(partOf(mesh, INSTANCED)) }
 }
 @overflow(wrap) pub fn Object3D.getMatrixAt(mesh: Object3D, index: u32, mut matrix: Matrix4) -> view Matrix4 from { matrix } {
     if isBatchNode(mesh) { return batchGetMatrixAt(mesh, index, mut matrix) }

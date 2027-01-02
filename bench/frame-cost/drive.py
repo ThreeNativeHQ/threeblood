@@ -10,7 +10,7 @@ def counters(command):
     print(command, file=control, flush=True)
     assert ack.readline().lstrip("\0").strip() == "ack"
 
-data = Path("examples/stress/assets/mannequin.glb").read_bytes() if sys.argv[2] == "rigs" else b""
+data = Path("examples/stress/assets/mannequin.glb").read_bytes() if sys.argv[2] == "rigs" else b"i" if sys.argv[2] == "instances" else b""
 lib.setup.restype = c.c_uint64
 app = c.c_uint64(lib.setup(data, c.c_uint64(len(data))))
 assert app.value

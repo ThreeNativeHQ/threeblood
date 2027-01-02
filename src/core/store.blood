@@ -137,11 +137,22 @@ priv const DRAW_VERSION: u64 = ACTIVE_RIGS+8
     if s == 0 { openStore() } else { s }
 }
 
-fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.to_u64()*4) == o.generation }
+// This bit of the generation is set while a deferred rig holds the transform of the node, so that an access needs one check.
+priv const RIGGED: u32 = 0x80000000
+@inline(always) @overflow(wrap) priv fn generationAt(page: u64, slot: u64) -> u32 { get32(page+GENERATION+slot*4) & ~RIGGED }
+fn isLive(o: Object3D) -> bool { o.page != 0 && generationAt(o.page, o.slot.to_u64()) == o.generation }
+// They take the parts of the handle: a handle argument would have to go through memory in each loop of an app.
+@inline(never) priv fn checkNode(page: u64, slot: u32, generation: u32) { if generationAt(page, slot.to_u64()) != generation { std.web.stale() } }
+// An access to a transform that a rig holds, or to a node that is gone.
+@inline(never) priv fn settleNode(page: u64, slot: u32, generation: u32) {
+    checkNode(page, slot, generation)
+    observeRig(Object3D { page, slot, generation })
+}
 // The address of a node's entry in a column.
 @inline(always) @overflow(wrap) priv fn cell(o: Object3D, column: u64, size: u64) -> u64 {
-    if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { std.web.stale() }
-    if column == FLAGS || column == POSITION || column == SCALE || column == QUATERNION || column == LOCAL || column == WORLD || column == EULER { observeRig(o) }
+    if column == FLAGS || column == POSITION || column == SCALE || column == QUATERNION || column == LOCAL || column == WORLD || column == EULER {
+        if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { settleNode(o.page, o.slot, o.generation) }
+    } else if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { checkNode(o.page, o.slot, o.generation) }
     o.page+column+o.slot.to_u64()*size
 }
 @inline(always) @overflow(wrap) priv fn indexOf(o: Object3D) -> u32 { get32(o.page+BYTES)+o.slot }
@@ -149,7 +160,7 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
 @inline(always) @overflow(wrap) priv fn nodeAt(index: u32) -> Object3D {
     let page = pageOf(get64(nodeStore()+TABLE), index)
     let slot = index & 1023
-    Object3D { page, slot, generation: get32(page+GENERATION+slot.to_u64()*4) }
+    Object3D { page, slot, generation: generationAt(page, slot.to_u64()) }
 }
 @inline(always) @overflow(wrap) priv fn setFlags(o: Object3D, bits: u32) {
     let at = cell(o, FLAGS, 4)
@@ -330,7 +341,7 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
     }
 }
 @inline(never) priv fn composeSlow(page: u64, i: u64) {
-    let o = Object3D { page, slot: i.to_u32(), generation: get32(page+GENERATION+i*4) }
+    let o = Object3D { page, slot: i.to_u32(), generation: generationAt(page, i) }
     let _ = o.quaternion().x()
     composeAt(page+POSITION+i*24, page+QUATERNION+i*32, page+SCALE+i*24, page+LOCAL+i*128)
     if get32(page+STATE+i*4) & HAS_PIVOT != 0 {
@@ -346,7 +357,7 @@ fn isLive(o: Object3D) -> bool { o.page != 0 && get32(o.page+GENERATION+o.slot.t
     let state = get32(page+STATE+i*4)
     if state & CAMERA != 0 { updateView(page+WORLD+i*128, get64(page+PART+i*8)) }
     else if state & SKINNED != 0 { refreshBind(std.web.load<Matrix4>(page+WORLD+i*128), get64(page+PART+i*8)) }
-    else if state & AUDIO_STATE != 0 { audioWorld(Object3D { page, slot: i.to_u32(), generation: get32(page+GENERATION+i*4) }) }
+    else if state & AUDIO_STATE != 0 { audioWorld(Object3D { page, slot: i.to_u32(), generation: generationAt(page, i) }) }
 }
 
 // Writes the subtree of root in r188 traverse order at the end of the order array. SIZE counts children during the walk.
@@ -516,7 +527,7 @@ priv fn closeWalk() {
 }
 // Frees a disposed node that has no parent. The node can be free already, or have a parent again.
 priv fn endNode(o: Object3D) {
-    if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { return }
+    if !isLive(o) { return }
     if !hasState(o, DISPOSED) || parentOf(o) is .Some(_) { return }
     let s = nodeStore()
     if get64(s+WALKS) == 0 { freeNode(o); return }
@@ -544,5 +555,5 @@ priv fn endNode(o: Object3D) {
     let index = indexOf(o)
     put32(cell(o, PARENT, 4), get64(s+FREE).to_u32())
     put64(s+FREE, index.to_u64())
-    put32(cell(o, GENERATION, 4), o.generation+1)
+    put32(cell(o, GENERATION, 4), (o.generation+1) & ~RIGGED)
 }

@@ -5,8 +5,7 @@ namespace three
 // Every Ref holds its node. An access checks the generation of the node, because an app can save cube.position
 // and use it after the cube is gone. The address is only valid after that check.
 @inline(always) @overflow(wrap) priv fn check(o: Object3D) {
-    if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { std.web.stale() }
-    observeRig(o)
+    if get32(o.page+GENERATION+o.slot.to_u64()*4) != o.generation { settleNode(o.page, o.slot, o.generation) }
 }
 @inline(always) @overflow(wrap) priv fn flagsOf(o: Object3D) -> u64 { o.page+FLAGS+o.slot.to_u64()*4 }
 @inline(always) priv fn mark(o: Object3D, bits: u32) { if bits != 0 { put32(flagsOf(o), get32(flagsOf(o)) | bits) } }
@@ -39,10 +38,12 @@ fn Matrix4Ref.known(m: Matrix4Ref) -> Option<Matrix4> {
 @inline(always) pub fn Vector3Ref.setZ(v: Vector3Ref, z: f64) { v.write(16, z) }
 @inline(always) pub fn Vector3Ref.get(v: Vector3Ref) -> Vector3 { check(v.node); std.web.load<Vector3>(v.at) }
 @inline(always) pub fn Vector3Ref.put(v: Vector3Ref, value: Vector3) { let _ = v.set(value.x, value.y, value.z) }
-@inline(always) pub fn Vector3Ref.set(v: Vector3Ref, x: f64, y: f64, z: f64) -> Vector3Ref {
-    v.write(0, x)
-    v.write(8, y)
-    v.write(16, z)
+@inline(always) @overflow(wrap) pub fn Vector3Ref.set(v: Vector3Ref, x: f64, y: f64, z: f64) -> Vector3Ref {
+    check(v.node)
+    std.web.store<f64>(v.at, x)
+    std.web.store<f64>(v.at+8, y)
+    std.web.store<f64>(v.at+16, z)
+    put32(flagsOf(v.node), get32(flagsOf(v.node)) | v.bits)
     v
 }
 
@@ -155,7 +156,17 @@ pub fn QuaternionRef.put(q: QuaternionRef, value: Quaternion) { let _ = q.set(va
 @derive(Copy, Eq) pub struct Matrix4Ref { priv at: u64, priv node: Object3D, priv bits: u32 }
 @derive(Copy, Eq) pub struct Elements { priv at: u64, priv node: Object3D, priv bits: u32, priv count: u32 }
 pub fn Matrix4Ref.elements(m: Matrix4Ref) -> Elements { Elements { at: m.at, node: m.node, bits: m.bits, count: 16 } }
-pub fn Matrix4Ref.get(m: Matrix4Ref) -> Matrix4 { check(m.node); std.web.load<Matrix4>(m.at) }
+// One load per element: a load of the whole struct becomes a memory.copy call in Wasm.
+@inline(always) @overflow(wrap) pub fn Matrix4Ref.get(m: Matrix4Ref) -> Matrix4 {
+    check(m.node)
+    let at = m.at
+    Matrix4 { elements: [
+        std.web.load<f64>(at), std.web.load<f64>(at+8), std.web.load<f64>(at+16), std.web.load<f64>(at+24),
+        std.web.load<f64>(at+32), std.web.load<f64>(at+40), std.web.load<f64>(at+48), std.web.load<f64>(at+56),
+        std.web.load<f64>(at+64), std.web.load<f64>(at+72), std.web.load<f64>(at+80), std.web.load<f64>(at+88),
+        std.web.load<f64>(at+96), std.web.load<f64>(at+104), std.web.load<f64>(at+112), std.web.load<f64>(at+120)
+    ] }
+}
 pub fn Matrix4Ref.put(m: Matrix4Ref, value: Matrix4) {
     check(m.node)
     std.web.store<M16>(m.at, M16 { e: value.elements })
