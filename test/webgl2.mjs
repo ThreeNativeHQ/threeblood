@@ -59,7 +59,7 @@ function before(missing) {
 const CARD = process.env.SOFTWARE ? ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] : ['--use-angle=vulkan', '--enable-features=Vulkan']
 const chromium = await playwright.chromium.launch({ headless: !speed, args: ['--enable-unsafe-webgpu', ...CARD, ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
 // The WebGPU pictures always come from Chromium.
-const browser = firefox ? await playwright.firefox.launch({ firefoxUserPrefs: { 'dom.webgpu.enabled': false } }) : chromium
+const browser = firefox ? await playwright.firefox.launch({ firefoxUserPrefs: { 'dom.webgpu.enabled': false, 'webgl.force-enabled': !!process.env.SOFTWARE } }) : chromium
 const judge = await chromium.newPage()
 
 // The pictures of an app at some times, its error text, and the files that it asked for.
