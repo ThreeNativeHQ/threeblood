@@ -1,5 +1,6 @@
 // Compare the configured pass order with meshopt_simplify. LIBRARY_ORDER=1 tests the original order of
 // meshoptimizer f2b5da2, the version of the port. BENCH=1 also prints the time of both for the four shadow levels.
+import { runInNewContext } from 'node:vm'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -69,6 +70,24 @@ function ours(m, tris, target, reg, cap, locked) {
   const n = e.simplify(p, m.p.length, t, tris.length, l, locked.length, target, reg, cap, o, m.tris.length, out, 1)
   return [new Uint32Array(e.memory.buffer, o, n).slice(), new Float64Array(e.memory.buffer, out, 1)[0]]
 }
+// Exercise the configured order before comparing it with the library.
+const triangle = [0, 1, 2]
+const positions = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+function check(points, indices, expected) {
+  const tris = Uint32Array.from(indices)
+  const [list, error] = ours({ p: Float32Array.from(points), tris }, tris, 3, 0, 1, [])
+  assert.deepEqual([...list], expected)
+  assert.equal(error, 0)
+}
+check([], [], [])
+check(positions.slice(0, 9), triangle, triangle)
+check(Array(9).fill(0), triangle, triangle)
+check([NaN, ...positions.slice(1, 9)], triangle, triangle)
+check(positions, [0, 1, 2, 3], triangle)
+// A third distinct index used to probe a full two-slot table forever.
+runInNewContext('invalid()', { invalid: () => check(positions.slice(0, 6), triangle, []) }, { timeout: 2000 })
+console.log('Simplifier boundary cases passed')
+
 const FLAG = { 0: [], 0.01: ['RegularizeLight'], 0.1: ['Regularize'] }
 const theirs = (m, tris, target, reg, cap, locked) => locked.length
   ? MeshoptSimplifier.simplifyWithAttributes(tris, m.p, 3, new Float32Array(m.p.length / 3), 1, [0], locked, target, cap, ['Sparse', ...FLAG[reg]])
