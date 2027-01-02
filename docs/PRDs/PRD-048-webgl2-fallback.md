@@ -107,6 +107,7 @@ app.wasm → WGSL and the command stream → exec.js        → WebGPU
 - 2027-01-01 (lane webgl048): `shaders.wasm` replaces the storage arrays, and not the shader builder. The WGSL of WebGPU users then stays the same by construction, `app.wasm` does not grow, and the WGSL that the engine writes by hand gets the same change.
 - 2027-01-01 (lane webgl048): `exec-webgl2.js` is a WebGL2 device with the WebGPU calls, and not a second reader of the command stream. Errors, audio, windows and reads stay in one place.
 - 2027-01-01 (lane webgl048): the host reads `forceWebGL` from the answer of `device_features`, which now gives the word of before. No export and no Three.js name is new.
+- 2027-01-01 (lane webgl048): `materials_texture_manualmipmap` is an exception, and not a normal pass: 99.853% on the RTX 2080, with a limit of 99.8% only for `WEBGL=1`. Its texture repeats 1,000 times, and the coordinates lose precision there. With a floor and a repeat 10 times smaller, the wrong pixels in the lower 120 rows drop from 1,040 to 61. r188 with WebGL2 has 99.584% against its own WebGPU picture.
 - 2027-01-01 (engineering): use data textures for all arrays. A uniform block can be as small as 16 KB, which is 204 object rows.
 
 ## Execution Phases
