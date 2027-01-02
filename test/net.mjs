@@ -2,6 +2,7 @@
 // server is test/net/server. NATIVE=0 or WEB=0 skips a host, WEB=1 or WEB=2 runs one thread count, ONLY=ends,push runs parts, and
 // PROGRAM is the folder of a ready native program of test/net. BENCH=1 measures the stress scene against BASE, a checkout of main.
 // PROGRAMS keeps the four programs of it in a folder, so a first run with BUILD=1 can build them without the graphics card.
+// With it, ONLY=quiet checks a program without a connection, and ONLY=speed runs the three pairs.
 // It starts itself under xvfb-run when no hidden screen is there, so no window comes to the real one.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -368,6 +369,20 @@ async function push(host, server) {
 // ---------- AC-6 ----------
 
 const median = list => list.toSorted((a, b) => a - b)[list.length >> 1]
+async function quiet(folder) {
+  const host = { name: 'stress', child: spawn(join(folder, 'net/native/threeblood-host'), [], { stdio: 'ignore', env: { ...process.env, WAYLAND_DISPLAY: '' } }) }
+  await sleep(6000)
+  assert.equal(host.child.exitCode, null, 'the stress scene runs')
+  assert.deepEqual([threads(host), sockets(host)], [0, []], 'network threads and sockets without a connection')
+  host.child.kill()
+  await once(host.child, 'exit')
+  const page = await browser(1, join(folder, 'net/web/dist'))
+  await until('the page', () => page.loaded.includes('/app.wasm'))
+  await sleep(4000)
+  await page.stop()
+  assert(!page.loaded.includes('/net.js'), 'net.js without a connection')
+  console.log('without a connection: no network thread, no socket and no net.js')
+}
 async function bench() {
   assert(process.env.BASE, 'BASE is a checkout of main')
   const folder = resolve(process.env.PROGRAMS ?? join(root, 'programs')), trees = { main: resolve(process.env.BASE), net: resolve('.') }
@@ -382,18 +397,8 @@ async function bench() {
   console.log(`the Linux program: ${size('main')} bytes on main, ${size('net')} bytes now, ${((size('net') - size('main')) / MB).toFixed(2)} MiB more`)
   if (process.env.BUILD) return
 
-  const quiet = { name: 'stress', child: spawn(join(folder, 'net/native/threeblood-host'), [], { stdio: 'ignore', env: { ...process.env, WAYLAND_DISPLAY: '' } }) }
-  await sleep(6000)
-  assert.equal(quiet.child.exitCode, null, 'the stress scene runs')
-  assert.deepEqual([threads(quiet), sockets(quiet)], [0, []], 'network threads and sockets without a connection')
-  quiet.child.kill()
-  await once(quiet.child, 'exit')
-  const page = await browser(1, join(folder, 'net/web/dist'))
-  await until('the page', () => page.loaded.includes('/app.wasm'))
-  await sleep(4000)
-  await page.stop()
-  assert(!page.loaded.includes('/net.js'), 'net.js without a connection')
-  console.log('without a connection: no network thread, no socket and no net.js')
+  if (process.env.ONLY !== 'speed') await quiet(folder)
+  if (process.env.ONLY === 'quiet') return
 
   const out = join(root, 'rows.csv'), env = { ...process.env, STRESS_MODE: 'measure', STRESS_OUT: out, STRESS_UNCAPPED: '1', STRESS_SETTLE: '5', STRESS_PROFILE: '10' }
   const hosts = {
