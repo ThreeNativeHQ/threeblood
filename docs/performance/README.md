@@ -42,6 +42,19 @@ Browser CPU time covers the page thread. Godot draws the same objects and poses 
 - **Few draws, or meshes that you already instance:** expect a small gain or a loss. A user measured [both cases](https://github.com/ThreeNativeHQ/threeblood/issues/37). With 127 terrain draws, ThreeBlood took 23% more time per frame than Three.js on WebGPU. With 10,000 boxes in four `InstancedMesh` batches, it took 1.41 ms of CPU time and Three.js took 0.78 ms.
 - **Phones:** not measured. Android runs only in an emulator, and the build for a real iPhone is not run.
 
+The same scenes in both engines, with equal pictures, in Chromium at 1920×1080 on an RTX 2080 and a Ryzen 9 5900X. Each value is the median of 7 alternating pairs on 2027-01-01, in ms per frame. The whole frame includes the work of the browser.
+
+| Scene | Engine | CPU | GPU | Whole frame |
+|---|---|---:|---:|---:|
+| 10,000 moving boxes, separate meshes | Three.js r188 | 50.085 | 0.329 | 55.502 |
+| | ThreeBlood | 2.745 | 0.486 | 2.841 |
+| The same boxes in four `InstancedMesh` | Three.js r188 | 0.560 | 0.131 | 0.541 |
+| | ThreeBlood | 0.455 | 0.113 | 0.825 |
+| Terrain, 127 meshes, 612,660 quads | Three.js r188 | 0.310 | 0.297 | 0.719 |
+| | ThreeBlood | 0.160 | 0.300 | 0.754 |
+
+ThreeBlood loses the whole frame of the instanced boxes (52% longer) and of the terrain (5% longer), although its CPU time is lower in both. A likely cause is a copy of the picture to the canvas in each frame, which Three.js does not make. The separate boxes ran at load 13 to 17, the other rows at load 3. Run them with `BENCH=1 node test/matched-speed.mjs`. [Plan and evidence](../PRDs/PRD-043-matched-benchmarks.md).
+
 ## CPU checks
 
 Both CPU checks passed with `BENCH=1` in Chromium 161. The [separate browser stress check](rows/cpu/render-speed.json) used Chromium 159. Its median CPU and GPU times fell from 1.045 ms and 1.258 ms on 2026-12-29 to 0.720 ms and 0.816 ms in this round. The browser checks alternate Three.js r188 and ThreeBlood over seven pairs. The chart shows 10,000 objects. It uses the median of the seven ratios. Times under each label are the two median times.

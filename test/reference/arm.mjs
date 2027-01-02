@@ -394,7 +394,7 @@ async function run() {
       })
       await page.goto(`${base}/?${q}`)
     } else {
-      const query = new URLSearchParams({ view })
+      const query = new URLSearchParams({ view, shadows: shadows ? '1' : '0' })
       if (threads === 2) query.set('threads', '2')
       await page.goto(`${base}/index.html?${query}`)
     }
