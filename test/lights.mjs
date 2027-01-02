@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { instance } from './reference/instance.mjs'
 import { browser } from './reference/browser.mjs'
 import { nativeApp, pictures } from './lights/pictures.mjs'
 import * as THREE from 'three/webgpu'
@@ -14,12 +15,7 @@ const temp = mkdtempSync(join(tmpdir(), 'threeblood-lights-'))
 process.on('exit', () => rmSync(temp, { recursive: true, force: true }))
 execFileSync('tools/runtime/build', ['test/lights', 'lights_test.root', join(temp, 'app.wasm')], { stdio: 'inherit' })
 const module = await WebAssembly.compile(readFileSync(join(temp, 'app.wasm')))
-const engine = async () => {
-  const { exports } = await WebAssembly.instantiate(module)
-  exports.__wasm_call_ctors()
-  return exports
-}
-const e = await engine()
+const e = instance(module)
 const ROOM = 1 << 16
 const output = e.blood_alloc(ROOM * 8, 16), input = e.blood_alloc(80, 16)
 
@@ -283,7 +279,10 @@ e.life(20)
 const bytes = e.memory.buffer.byteLength
 e.life(3000)
 assert.equal(e.memory.buffer.byteLength, bytes, 'lights grow the memory')
-for (const what of [0, 1, 2, 3, 4, 5]) assert.throws(() => e.stale(what), WebAssembly.RuntimeError, 'use of a light value that is gone ' + what)
+for (const what of [0, 1, 2, 3, 4, 5]) {
+  const fresh = instance(module)
+  assert.throws(() => fresh.stale(what), WebAssembly.RuntimeError, 'use of a light value that is gone ' + what)
+}
 assert.equal(e.stale(6), 1)
 console.log(`${total} light and shadow values matched r188, and 3000 cycles of ${lights().length * 2} lights keep the memory flat`)
 
