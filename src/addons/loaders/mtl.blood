@@ -1,0 +1,590 @@
+// Port of three r188 MTLLoader and its MaterialCreator (examples/jsm/loaders/MTLLoader.js). See LICENSE-three.
+// MTL is the material library of an OBJ model: a newmtl line for each material, then Kd, Ks, Ns, d and maps.
+namespace three
+
+// MTLLoader~MaterialOptions. A missing field is r188 undefined.
+pub struct MaterialCreatorOptions {
+    pub side: Option<u32> = .None
+    pub wrap: Option<u32> = .None
+    pub normalizeRGB: bool = false
+    pub ignoreZeroRGBs: bool = false
+    pub invertTrProperty: bool = false
+}
+
+// One line of a material: its lowercased key and the value that it sets.
+priv struct MtlProp {
+    key: str = ""
+    // ka, kd, ks and ke hold a color; every other property holds its text.
+    isColor: bool = false
+    text: str = ""
+    r: f64 = 0.0
+    g: f64 = 0.0
+    b: f64 = 0.0
+}
+
+priv struct MtlInfo {
+    name: str = ""
+    props: Vec<MtlProp> = Vec.new()
+}
+
+// A Copy handle to one MaterialCreator, like a JavaScript object reference.
+@derive(Copy, Eq) pub struct MaterialCreator { priv at: u64 = 0 }
+
+priv struct MaterialCreatorState {
+    baseUrl: str = ""
+    options: Option<MaterialCreatorOptions> = .None
+    side: u32 = FrontSide
+    wrap: u32 = RepeatWrapping
+    crossOrigin: str = "anonymous"
+    priority: str = "auto"
+    cache: str = "default"
+    manager: Option<LoadingManager> = .None
+    // materialsInfo after convert(): the properties of each material, in the order of its file.
+    info: Vec<MtlInfo> = Vec.new()
+    // The materials that create() or set() made, and their names.
+    names: Vec<str> = Vec.new()
+    materials: Vec<Material> = Vec.new()
+    // getAsArray: the names in the order of the array, so getIndex finds them.
+    array: Vec<str> = Vec.new()
+}
+
+priv fn mcState(c: MaterialCreator) -> std.web.Ref<MaterialCreatorState> {
+    std.web.Ref.from_id<MaterialCreatorState>(c.at)
+}
+
+pub fn MaterialCreator.new(baseUrl: str = "", options: Option<MaterialCreatorOptions> = .None) -> MaterialCreator {
+    let side = FrontSide
+    let wrap = RepeatWrapping
+    if options is .Some(o) {
+        side = o.side ?? FrontSide
+        wrap = o.wrap ?? RepeatWrapping
+    }
+    let r = std.web.Ref.new<MaterialCreatorState>(MaterialCreatorState { baseUrl: baseUrl.clone(), options: options.clone(), side, wrap })
+    MaterialCreator { at: std.web.Ref.id(r) }
+}
+
+pub fn MaterialCreator.baseUrl(c: MaterialCreator) -> str { mcState(c).edit { s => s.baseUrl.clone() } }
+pub fn MaterialCreator.options(c: MaterialCreator) -> Option<MaterialCreatorOptions> { mcState(c).edit { s => s.options.clone() } }
+pub fn MaterialCreator.side(c: MaterialCreator) -> u32 { mcState(c).edit { s => s.side } }
+pub fn MaterialCreator.wrap(c: MaterialCreator) -> u32 { mcState(c).edit { s => s.wrap } }
+pub fn MaterialCreator.crossOrigin(c: MaterialCreator) -> str { mcState(c).edit { s => s.crossOrigin.clone() } }
+pub fn MaterialCreator.priority(c: MaterialCreator) -> str { mcState(c).edit { s => s.priority.clone() } }
+pub fn MaterialCreator.cache(c: MaterialCreator) -> str { mcState(c).edit { s => s.cache.clone() } }
+pub fn MaterialCreator.manager(c: MaterialCreator) -> LoadingManager {
+    let found = mcState(c).edit { s => s.manager }
+    found ?? LoadingManager.DefaultLoadingManager()
+}
+
+pub fn MaterialCreator.setCrossOrigin(c: MaterialCreator, value: str) -> MaterialCreator {
+    mcState(c).edit { s => s.crossOrigin = value.clone() }
+    c
+}
+
+pub fn MaterialCreator.setManager(c: MaterialCreator, manager: LoadingManager) {
+    mcState(c).edit { s => s.manager = .Some(manager) }
+}
+
+// Adds a material under its name. create() finds it again, as one of setMaterials does.
+pub fn MaterialCreator.set(c: MaterialCreator, name: str, material: Material) {
+    mcState(c).edit { s => {
+        for i: u64 in 0..s.names.len() {
+            if s.names[i] == name {
+                s.materials[i] = material
+                return
+            }
+        }
+        s.names.push(name.clone())
+        s.materials.push(material)
+    } }
+}
+
+pub fn MaterialCreator.create(c: MaterialCreator, materialName: str) -> Option<Material> {
+    let found = mcState(c).edit { s => {
+        let hit: Option<Material> = .None
+        for i: u64 in 0..s.names.len() {
+            if s.names[i] == materialName { hit = .Some(s.materials[i]) }
+        }
+        hit
+    } }
+    if found is .Some(material) { return .Some(material) }
+    let material = mcCreateMaterial(c, materialName)
+    mcState(c).edit { s => {
+        s.names.push(materialName.clone())
+        s.materials.push(material)
+    } }
+    .Some(material)
+}
+
+pub fn MaterialCreator.preload(c: MaterialCreator) {
+    let names = mcState(c).edit { s => {
+        let out: Vec<str> = Vec.new()
+        for i: u64 in 0..s.info.len() { out.push(s.info[i].name.clone()) }
+        out
+    } }
+    for name in names { let _ = MaterialCreator.create(c, name) }
+}
+
+pub fn MaterialCreator.getAsArray(c: MaterialCreator) -> Vec<Material> {
+    let names = mcState(c).edit { s => {
+        let out: Vec<str> = Vec.new()
+        for i: u64 in 0..s.info.len() { out.push(s.info[i].name.clone()) }
+        out
+    } }
+    let out: Vec<Material> = Vec.new()
+    let index = 0u64
+    for name in names {
+        let made = MaterialCreator.create(c, name) ?? break
+        out.push(made)
+        mcState(c).edit { s => { if index < s.array.len() { s.array[index] = name.clone() } else { s.array.push(name.clone()) } } }
+        index += 1u64
+    }
+    out
+}
+
+// The place of a material in the array of getAsArray, or nothing before the first call.
+pub fn MaterialCreator.getIndex(c: MaterialCreator, materialName: str) -> Option<u32> {
+    mcState(c).edit { s => {
+        let hit: Option<u32> = .None
+        for i: u64 in 0..s.array.len() {
+            if s.array[i] == materialName { hit = .Some(i.to_u32()) }
+        }
+        hit
+    } }
+}
+
+// r188 setMaterials: the converted properties of every material, and an empty material cache.
+priv fn mcSetMaterials(c: MaterialCreator, move materialsInfo: Vec<MtlInfo>) {
+    let options = mcState(c).edit { s => s.options }
+    let converted = mcConvert(options, move materialsInfo)
+    mcState(c).edit { s => {
+        s.info = converted.clone()
+        s.names.clear()
+        s.materials.clear()
+        s.array.clear()
+    } }
+}
+
+// r188 convert: normalizeRGB divides the color properties by 255, ignoreZeroRGBs drops a color of three zeros.
+priv fn mcConvert(options: Option<MaterialCreatorOptions>, move info: Vec<MtlInfo>) -> Vec<MtlInfo> {
+    if options is .None { return info }
+    let o = options ?? MaterialCreatorOptions {}
+    let out: Vec<MtlInfo> = Vec.new()
+    for i: u64 in 0..info.len() {
+        let mat = info[i]
+        let converted = MtlInfo { name: mat.name.clone() }
+        for j: u64 in 0..mat.props.len() {
+            let prop = mat.props[j].clone()
+            let key = prop.key.clone()
+            if prop.isColor {
+                let r = prop.r
+                let g = prop.g
+                let b = prop.b
+                let save = true
+                if key == "kd" || key == "ka" || key == "ks" {
+                    if o.normalizeRGB {
+                        r = r / 255.0
+                        g = g / 255.0
+                        b = b / 255.0
+                    }
+                    if o.ignoreZeroRGBs && r == 0.0 && g == 0.0 && b == 0.0 { save = false }
+                }
+                if save { converted.props.push(MtlProp { key, isColor: true, r, g, b }) }
+            } else {
+                converted.props.push(MtlProp { key, text: prop.text.clone() })
+            }
+        }
+        out.push(converted)
+    }
+    out
+}
+
+// r188 getTextureParams: the scale, offset and url of a map line, and -bm, -mm of it.
+priv fn mcGetTextureParams(mut params: MaterialParameters, value: str) -> MtlTexParams {
+    let out = MtlTexParams {}
+    let items = mcSplitSpace(value)
+    let pos = mcIndexOf(items, "-bm")
+    if pos >= 0i64 {
+        params.bumpScale = .Some(mcItemFloat(items, pos.to_u64() + 1u64))
+        let _ = mcSplice(mut items, pos.to_u64(), 2u64)
+    }
+    pos = mcIndexOf(items, "-mm")
+    if pos >= 0i64 {
+        params.displacementBias = .Some(mcItemFloat(items, pos.to_u64() + 1u64))
+        params.displacementScale = .Some(mcItemFloat(items, pos.to_u64() + 2u64))
+        let _ = mcSplice(mut items, pos.to_u64(), 3u64)
+    }
+    pos = mcIndexOf(items, "-s")
+    if pos >= 0i64 {
+        out.scaleX = mcItemFloat(items, pos.to_u64() + 1u64)
+        out.scaleY = mcItemFloat(items, pos.to_u64() + 2u64)
+        let _ = mcSplice(mut items, pos.to_u64(), 4u64)
+    }
+    pos = mcIndexOf(items, "-o")
+    if pos >= 0i64 {
+        out.offsetX = mcItemFloat(items, pos.to_u64() + 1u64)
+        out.offsetY = mcItemFloat(items, pos.to_u64() + 2u64)
+        let _ = mcSplice(mut items, pos.to_u64(), 4u64)
+    }
+    out.url = mcJoinTrim(items)
+    out
+}
+
+priv struct MtlTexParams {
+    scaleX: f64 = 1.0
+    scaleY: f64 = 1.0
+    offsetX: f64 = 0.0
+    offsetY: f64 = 0.0
+    url: str = ""
+}
+
+priv fn mcSplitSpace(value: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if value.len == 0u64 {
+        out.push("".clone())
+        return out
+    }
+    let i = 0u64
+    while i < value.len {
+        let start = i
+        while i < value.len && !plyIsSpace(std.text.byte(value, i)) { i += 1u64 }
+        if i > start { out.push(value[start..i].clone()) }
+        while i < value.len && plyIsSpace(std.text.byte(value, i)) { i += 1u64 }
+    }
+    out
+}
+
+priv fn mcIndexOf(items: Vec<str>, word: str) -> i64 {
+    for i: u64 in 0..items.len() {
+        if items[i] == word { return i.to_i64() }
+    }
+    -1i64
+}
+
+// parseFloat of one item; nothing when the list ends first.
+priv fn mcItemFloat(items: Vec<str>, index: u64) -> f64 {
+    if index >= items.len() { return std.f64.NAN }
+    plyParseFloatPrefix(items[index])
+}
+
+// items.splice(pos, count): the elements from pos go, and the rest move left.
+priv fn mcSplice(mut items: Vec<str>, pos: u64, count: u64) -> bool {
+    let i = 0u64
+    while i < count && pos < items.len() {
+        let _ = items.try_remove(pos) ?? ""
+        i += 1u64
+    }
+    i > 0u64
+}
+
+priv fn mcJoinTrim(items: Vec<str>) -> str {
+    let joined = ""
+    for i: u64 in 0..items.len() {
+        if i > 0u64 { joined.push(" ") }
+        joined.push(items[i])
+    }
+    let (a, b) = plyTrimBounds(joined, 0u64, joined.len)
+    joined[a..b].clone()
+}
+
+// r188 resolveURL: an http address stays, and every other url joins the base.
+priv fn mcResolveURL(baseUrl: str, url: str) -> str {
+    if url.len == 0u64 { return "" }
+    if startsWithCI(url, "http://") || startsWithCI(url, "https://") { return url.clone() }
+    let out = baseUrl.clone()
+    out.push(url)
+    out
+}
+
+// The map kinds of r188 setMapForType.
+priv const MC_MAP: u64 = 0u64
+priv const MC_SPECULAR: u64 = 1u64
+priv const MC_EMISSIVE: u64 = 2u64
+priv const MC_NORMAL: u64 = 3u64
+priv const MC_BUMP: u64 = 4u64
+priv const MC_DISPLACEMENT: u64 = 5u64
+priv const MC_ALPHA: u64 = 6u64
+
+priv fn mcHasMap(params: MaterialParameters, kind: u64) -> bool {
+    if kind == MC_MAP { return params.map is .Some(_) }
+    if kind == MC_SPECULAR { return params.specularMap is .Some(_) }
+    if kind == MC_EMISSIVE { return params.emissiveMap is .Some(_) }
+    if kind == MC_NORMAL { return params.normalMap is .Some(_) }
+    if kind == MC_BUMP { return params.bumpMap is .Some(_) }
+    if kind == MC_DISPLACEMENT { return params.displacementMap is .Some(_) }
+    params.alphaMap is .Some(_)
+}
+
+priv fn mcPutMap(mut params: MaterialParameters, kind: u64, map: Texture) {
+    let value: Option<Texture> = .Some(map)
+    if kind == MC_MAP { params.map = .Some(value) }
+    else if kind == MC_SPECULAR { params.specularMap = .Some(value) }
+    else if kind == MC_EMISSIVE { params.emissiveMap = .Some(value) }
+    else if kind == MC_NORMAL { params.normalMap = .Some(value) }
+    else if kind == MC_BUMP { params.bumpMap = .Some(value) }
+    else if kind == MC_DISPLACEMENT { params.displacementMap = .Some(value) }
+    else { params.alphaMap = .Some(value) }
+}
+
+// r188 setMapForType: the first map of a kind wins, and map and emissiveMap hold sRGB texels.
+priv fn mcSetMap(c: MaterialCreator, mut params: MaterialParameters, kind: u64, value: str) {
+    if mcHasMap(params, kind) { return }
+    let texParams = mcGetTextureParams(mut params, value)
+    let base = mcState(c).edit { s => s.baseUrl.clone() }
+    let map = mcLoadTexture(c, mcResolveURL(base, texParams.url))
+    let _ = map.repeat().set(texParams.scaleX, texParams.scaleY)
+    let _ = map.offset().set(texParams.offsetX, texParams.offsetY)
+    let wrap = mcState(c).edit { s => s.wrap }
+    map.setWrapS(wrap)
+    map.setWrapT(wrap)
+    if kind == MC_MAP || kind == MC_EMISSIVE { map.setColorSpace(SRGBColorSpace) }
+    mcPutMap(mut params, kind, map)
+}
+
+// r188 loadTexture: the handler of the manager for that url, or a TextureLoader.
+priv fn mcLoadTexture(c: MaterialCreator, url: str) -> Texture {
+    let manager = MaterialCreator.manager(c)
+    let handled = LoadingManager.getHandler(manager, url)
+    let loader = match handled {
+        .Some(found) => found,
+        .None => {
+            let made = TextureLoader.new(.Some(manager))
+            let _ = made.setPriority(mcState(c).edit { s => s.priority.clone() })
+            let _ = made.setCache(mcState(c).edit { s => s.cache.clone() })
+            made
+        }
+    }
+    let _ = loader.setCrossOrigin(mcState(c).edit { s => s.crossOrigin.clone() })
+    Loader.load(loader, url)
+}
+
+// r188 createMaterial_: the MeshPhongMaterial of one material of the file.
+priv fn mcCreateMaterial(c: MaterialCreator, materialName: str) -> Material {
+    let params = MaterialParameters {}
+    params.name = .Some(materialName.clone())
+    params.side = .Some(mcState(c).edit { s => s.side })
+    let props = mcState(c).edit { s => {
+        let out: Vec<MtlProp> = Vec.new()
+        let found = false
+        for i: u64 in 0..s.info.len() {
+            if !found && s.info[i].name == materialName {
+                found = true
+                for j: u64 in 0..s.info[i].props.len() { out.push(s.info[i].props[j].clone()) }
+            }
+        }
+        out
+    } }
+    let invertTr = mcState(c).edit { s => (s.options ?? MaterialCreatorOptions {}).invertTrProperty }
+    for i: u64 in 0..props.len() {
+        let prop = props[i].clone()
+        let key = prop.key.clone()
+        if prop.isColor {
+            let color = Color.new()
+            let _ = color.setRGB(prop.r, prop.g, prop.b, SRGBColorSpace)
+            if key == "kd" { params.color = .Some(.Value { color }) }
+            else if key == "ks" { params.specular = .Some(.Value { color }) }
+            else if key == "ke" { params.emissive = .Some(.Value { color }) }
+        } else {
+            let value = prop.text.clone()
+            if value.len == 0u64 { continue }
+            if key == "map_kd" { mcSetMap(c, mut params, MC_MAP, value.clone()) }
+            else if key == "map_ks" { mcSetMap(c, mut params, MC_SPECULAR, value.clone()) }
+            else if key == "map_ke" { mcSetMap(c, mut params, MC_EMISSIVE, value.clone()) }
+            else if key == "norm" { mcSetMap(c, mut params, MC_NORMAL, value.clone()) }
+            else if key == "map_bump" || key == "bump" { mcSetMap(c, mut params, MC_BUMP, value.clone()) }
+            else if key == "disp" { mcSetMap(c, mut params, MC_DISPLACEMENT, value.clone()) }
+            else if key == "map_d" {
+                mcSetMap(c, mut params, MC_ALPHA, value.clone())
+                params.transparent = .Some(true)
+            }
+            else if key == "ns" { params.shininess = .Some(plyParseFloatPrefix(value)) }
+            else if key == "d" {
+                let n = plyParseFloatPrefix(value)
+                if n < 1.0 {
+                    params.opacity = .Some(n)
+                    params.transparent = .Some(true)
+                }
+            }
+            else if key == "tr" {
+                let n0 = plyParseFloatPrefix(value)
+                let n = if invertTr { 1.0 - n0 } else { n0 }
+                if n > 0.0 {
+                    params.opacity = .Some(1.0 - n)
+                    params.transparent = .Some(true)
+                }
+            }
+        }
+    }
+    MeshPhongMaterial.new(params)
+}
+
+// ---------- the .mtl format ----------
+
+pub fn MTLLoader.new(manager: Option<LoadingManager> = .None) -> Loader { Loader.new(manager) }
+
+pub fn Loader.materialOptions(l: Loader) -> Option<MaterialCreatorOptions> { addonLoaderState(l).materialOptions }
+pub fn Loader.setMaterialOptions(l: Loader, value: MaterialCreatorOptions) -> Loader {
+    let table = addonLoaderTable()
+    addonEnsure(table, l.index)
+    table.edit { v => v[l.index.to_u64()].materialOptions = .Some(value.clone()) }
+    l
+}
+
+// r188 gives the creator of an MTLLoader.load to its callback. LoadRequest has no field for that
+// callback, so the callbacks wait here by ticket until the bytes of their file arrive.
+priv struct MtlWait { ticket: u32 = 0, done: Option<fn(MaterialCreator) -> ()> = .None }
+
+// Spare word 60 holds the callbacks that wait (tests use 50, KTX2 56, DRACO 57, add-on loaders 58).
+priv const MTL_WAITS_WORD: u64 = 60u64
+
+priv fn mtlWaitTable() -> std.web.Ref<Vec<MtlWait>> {
+    let known = std.web.spareWord(MTL_WAITS_WORD)
+    if known != 0 { return std.web.Ref.from_id<Vec<MtlWait>>(known) }
+    let table = std.web.Ref.new(Vec.new<MtlWait>())
+    std.web.setSpareWord(MTL_WAITS_WORD, table.id())
+    table
+}
+
+pub fn MTLLoader.load(l: Loader, url: str, onLoad: Option<fn(MaterialCreator) -> ()> = .None, onProgress: Option<fn(str, u64, u64) -> ()> = .None, onError: Option<fn(str) -> ()> = .None) {
+    let before = pendingTable().edit { t => [q.ticket for q in t] }
+    requestFile(l, url, LoadRequest { onProgress, onError, bytesLoad: .Some(mtlArrived) })
+    if onLoad is .Some(_) {
+        // The ticket that requestFile gave the request it just made.
+        let ticket = pendingTable().edit { t => {
+            let found = 0u32
+            for q in t { if !before.contains(q.ticket) { found = q.ticket } }
+            found
+        } }
+        if ticket == 0u32 { return }
+        let live = pendingTable().edit { t => [q.ticket for q in t] }
+        let table = mtlWaitTable()
+        table.edit { list => {
+            let i = 0u64
+            while i < list.len() {
+                if live.contains(list[i].ticket) { i += 1u64 } else { let _ = list.try_remove(i) }
+            }
+            list.push(MtlWait { ticket, done: onLoad })
+        } }
+    }
+}
+
+// r188 load() takes the folder of the url as the base of its textures when no path is set.
+priv fn mtlBasePath(l: Loader, url: str) -> str {
+    if l.path().len != 0u64 { return l.path() }
+    if l.resourcePath().len != 0u64 { return l.resourcePath() }
+    LoaderUtils.extractUrlBase(url)
+}
+
+priv fn mtlArrived(req: LoadRequest, data: [u8]) {
+    let path = mtlBasePath(req.loader, req.url.clone())
+    let creator = MTLLoader.parse(req.loader, std.text.from_utf8_lossy(data), path)
+    let table = mtlWaitTable()
+    let done: Option<fn(MaterialCreator) -> ()> = table.edit { list => {
+        let found: Option<fn(MaterialCreator) -> ()> = .None
+        let i = 0u64
+        while i < list.len() {
+            if list[i].ticket == req.ticket {
+                match list.try_remove(i) {
+                    .Some(wait) => { found = wait.done; break }
+                    .None => { break }
+                }
+            }
+            i += 1u64
+        }
+        found
+    } }
+    if done is .Some(report) { report(creator) }
+}
+
+priv fn mtlFile(l: Loader, move bytes: Vec<u8>) -> MaterialCreator {
+    let path = mtlBasePath(l, "".clone())
+    MTLLoader.parse(l, std.text.from_utf8_lossy(bytes), path)
+}
+
+pub fn MTLLoader.loadAsync(l: Loader, url: str, onProgress: Option<fn(str, u64, u64) -> ()> = .None) -> LoaderRequest<MaterialCreator> {
+    // The url of the file is the base of its textures. r188 takes it in load(), and loadAsync calls load().
+    if l.path().len == 0u64 && l.resourcePath().len == 0u64 {
+        let _ = l.setResourcePath(LoaderUtils.extractUrlBase(url).clone())
+    }
+    openFile(l, url, onProgress, mtlFile)
+}
+
+// r188 parse: the lines of the file into a material creator.
+pub fn MTLLoader.parse(l: Loader, text: str, path: str) -> MaterialCreator {
+    let materials: Vec<MtlInfo> = Vec.new()
+    let current: i64 = -1i64
+    let n = text.len
+    let pos = 0u64
+    while pos <= n {
+        let end = pos
+        while end < n && std.text.byte(text, end) != 10u8 { end += 1u64 }
+        let (a, b) = plyTrimBounds(text, pos, end)
+        if a < b {
+            let line = text[a..b]
+            if std.text.byte(line, 0u64) != 35u8 {
+                // The key is the text up to the first space, in lower case; the value is trimmed after it.
+                let space = line.len
+                let j = 0u64
+                while j < line.len {
+                    if std.text.byte(line, j) == 32u8 {
+                        space = j
+                        break
+                    }
+                    j += 1u64
+                }
+                let key = objLower(line[0u64..space])
+                let (va, vb) = if space < line.len { plyTrimBounds(line, space + 1u64, line.len) } else { (line.len, line.len) }
+                let value = if va < vb { line[va..vb].clone() } else { "".clone() }
+                if key == "newmtl" {
+                    // A name that the file gives twice keeps its first place and takes the new lines.
+                    let at = mcFindMaterial(materials, value)
+                    if at >= 0i64 {
+                        let index = at.to_u64()
+                        materials[index].props.clear()
+                        current = index.to_i64()
+                    } else {
+                        materials.push(MtlInfo { name: value.clone() })
+                        current = (materials.len() - 1u64).to_i64()
+                    }
+                } else if current >= 0i64 {
+                    let index = current.to_u64()
+                    if key == "ka" || key == "kd" || key == "ks" || key == "ke" {
+                        let items = mcSplitSpace(value)
+                        mcSetProp(mut materials, index, MtlProp { key, isColor: true, r: mcItemFloat(items, 0u64), g: mcItemFloat(items, 1u64), b: mcItemFloat(items, 2u64) })
+                    } else {
+                        mcSetProp(mut materials, index, MtlProp { key, text: value.clone() })
+                    }
+                }
+            }
+        }
+        if end >= n { break }
+        pos = end + 1u64
+    }
+    let base = if l.resourcePath().len != 0u64 { l.resourcePath() } else { path.clone() }
+    let creator = MaterialCreator.new(base, l.materialOptions())
+    let _ = MaterialCreator.setCrossOrigin(creator, l.crossOrigin())
+    MaterialCreator.setManager(creator, l.manager())
+    mcState(creator).edit { s => {
+        s.priority = l.priority()
+        s.cache = l.cache()
+    } }
+    mcSetMaterials(creator, move materials)
+    creator
+}
+
+priv fn mcFindMaterial(materials: Vec<MtlInfo>, name: str) -> i64 {
+    for i: u64 in 0..materials.len() {
+        if materials[i].name == name { return i.to_i64() }
+    }
+    -1i64
+}
+
+// info[key] = value: a property that the file gives twice keeps its place.
+priv fn mcSetProp(mut materials: Vec<MtlInfo>, index: u64, prop: MtlProp) {
+    for i: u64 in 0..materials[index].props.len() {
+        if materials[index].props[i].key == prop.key {
+            materials[index].props[i] = prop.clone()
+            return
+        }
+    }
+    materials[index].props.push(prop.clone())
+}

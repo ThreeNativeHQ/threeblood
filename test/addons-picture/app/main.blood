@@ -1,0 +1,58 @@
+// PRD-065 AC-2: an OBJ model with the materials of its MTL file, drawn from the folder of the files.
+// test/addons.mjs picture compares the picture with the one of r188 in Chromium and in the native host.
+namespace addons_picture
+pub fn root() {}
+
+pub struct App {
+    scene: three.Object3D
+    camera: three.Object3D
+    renderer: three.WebGPURenderer
+    materials: three.LoaderRequest<three.MaterialCreator>
+    objLoader: three.Loader
+    model: Option<three.LoaderRequest<three.Object3D>>
+    // 0 waits for the MTL file, 1 for the OBJ file, 2 has the model.
+    state: u64
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x101820, 1.0)
+    let camera = three.PerspectiveCamera.new(45.0, width / height, 0.1, 20.0)
+    camera.position.z = 2.5
+    let scene = three.Scene.new()
+    scene.add(three.AmbientLight.new(0xffffff))
+    let point = three.PointLight.new(0xffffff, 15.0)
+    camera.add(point)
+    scene.add(camera)
+    let mtlLoader = three.MTLLoader.new()
+    let _ = mtlLoader.setPath("models/male02/")
+    let objLoader = three.OBJLoader.new()
+    let _ = objLoader.setPath("models/male02/")
+    App { scene, camera, renderer, materials: three.MTLLoader.loadAsync(mtlLoader, "male02.mtl"), objLoader, model: .None, state: 0u64 }
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.state == 0u64 {
+        if app.materials.take() is .Some(materials) {
+            three.MaterialCreator.preload(materials)
+            let _ = app.objLoader.setMaterials(.Some(materials))
+            app.model = .Some(three.OBJLoader.loadAsync(app.objLoader, "male02.obj"))
+            app.state = 1u64
+        }
+    } else if app.state == 1u64 {
+        if app.model is .Some(request) {
+            if request.take() is .Some(object) {
+                object.position.y = -0.95
+                object.scale.set(0.01, 0.01, 0.01)
+                app.scene.add(object)
+                app.state = 2u64
+            }
+        }
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+}

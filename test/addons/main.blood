@@ -241,6 +241,164 @@ pub fn tga(input: [f64], mut out: [f64]) -> u32 {
     outCursor.to_u32()
 }
 
+priv fn putMtlTex(t: three.Texture, mut out: [f64], mut cursor: u64) {
+    let rep = t.repeat()
+    let off = t.offset()
+    put(mut out, mut cursor, rep.x())
+    put(mut out, mut cursor, rep.y())
+    put(mut out, mut cursor, off.x())
+    put(mut out, mut cursor, off.y())
+    put(mut out, mut cursor, t.wrapS().to_f64())
+    put(mut out, mut cursor, t.wrapT().to_f64())
+    putStr(t.colorSpace(), mut out, mut cursor)
+}
+
+priv fn putMtlMap(mapOpt: Option<three.Texture>, mut out: [f64], mut cursor: u64) {
+    match mapOpt {
+        .None => putBool(false, mut out, mut cursor),
+        .Some(t) => {
+            putBool(true, mut out, mut cursor)
+            putMtlTex(t, mut out, mut cursor)
+        }
+    }
+}
+
+priv fn putMtlMaterial(m: three.Material, mut out: [f64], mut cursor: u64) {
+    putStr(m.type(), mut out, mut cursor)
+    putStr(m.name(), mut out, mut cursor)
+    put(mut out, mut cursor, three.Material.side(m).to_f64())
+    let c = m.color().get()
+    put(mut out, mut cursor, c.r)
+    put(mut out, mut cursor, c.g)
+    put(mut out, mut cursor, c.b)
+    let s = three.Material.specular(m).get()
+    put(mut out, mut cursor, s.r)
+    put(mut out, mut cursor, s.g)
+    put(mut out, mut cursor, s.b)
+    let e = three.Material.emissive(m).get()
+    put(mut out, mut cursor, e.r)
+    put(mut out, mut cursor, e.g)
+    put(mut out, mut cursor, e.b)
+    put(mut out, mut cursor, three.Material.shininess(m))
+    put(mut out, mut cursor, three.Material.opacity(m))
+    putBool(three.Material.transparent(m), mut out, mut cursor)
+    put(mut out, mut cursor, three.Material.bumpScale(m))
+    put(mut out, mut cursor, three.Material.displacementBias(m))
+    put(mut out, mut cursor, three.Material.displacementScale(m))
+    putMtlMap(three.Material.map(m), mut out, mut cursor)
+    putMtlMap(three.Material.specularMap(m), mut out, mut cursor)
+    putMtlMap(three.Material.emissiveMap(m), mut out, mut cursor)
+    putMtlMap(three.Material.normalMap(m), mut out, mut cursor)
+    putMtlMap(three.Material.bumpMap(m), mut out, mut cursor)
+    putMtlMap(three.Material.displacementMap(m), mut out, mut cursor)
+    putMtlMap(three.Material.alphaMap(m), mut out, mut cursor)
+}
+
+// MTLLoader: the creator and the materials of the names that the input lists.
+@export("mtl")
+pub fn mtl(input: [f64], mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let hasOptions = input[cursor] != 0.0
+    let side = input[cursor + 1u64]
+    let wrap = input[cursor + 2u64]
+    let normalizeRGB = input[cursor + 3u64] != 0.0
+    let ignoreZeroRGBs = input[cursor + 4u64] != 0.0
+    let invertTr = input[cursor + 5u64] != 0.0
+    cursor += 6u64
+    let resourcePath = readStr(input, mut cursor)
+    let text = readStr(input, mut cursor)
+    let path = readStr(input, mut cursor)
+    let loader = three.MTLLoader.new()
+    if resourcePath.len > 0u64 { let _ = loader.setResourcePath(resourcePath.clone()) }
+    if hasOptions {
+        let sideOpt: Option<u32> = if side < 0.0 { .None } else { .Some(side.to_u32()) }
+        let wrapOpt: Option<u32> = if wrap < 0.0 { .None } else { .Some(wrap.to_u32()) }
+        let _ = loader.setMaterialOptions(three.MaterialCreatorOptions { side: sideOpt, wrap: wrapOpt, normalizeRGB, ignoreZeroRGBs, invertTrProperty: invertTr })
+    }
+    let creator = three.MTLLoader.parse(loader, text, path)
+    let outCursor = 0u64
+    if hasOptions {
+        match loader.materialOptions() {
+            .Some(o) => {
+                putBool(true, mut out, mut outCursor)
+                match o.side {
+                    .Some(v) => {
+                        putBool(true, mut out, mut outCursor)
+                        put(mut out, mut outCursor, v.to_f64())
+                    }
+                    .None => putBool(false, mut out, mut outCursor)
+                }
+                match o.wrap {
+                    .Some(v) => {
+                        putBool(true, mut out, mut outCursor)
+                        put(mut out, mut outCursor, v.to_f64())
+                    }
+                    .None => putBool(false, mut out, mut outCursor)
+                }
+                putBool(o.normalizeRGB, mut out, mut outCursor)
+                putBool(o.ignoreZeroRGBs, mut out, mut outCursor)
+                putBool(o.invertTrProperty, mut out, mut outCursor)
+            }
+            .None => putBool(false, mut out, mut outCursor)
+        }
+    }
+    putStr(three.MaterialCreator.baseUrl(creator), mut out, mut outCursor)
+    put(mut out, mut outCursor, three.MaterialCreator.side(creator).to_f64())
+    put(mut out, mut outCursor, three.MaterialCreator.wrap(creator).to_f64())
+    three.MaterialCreator.preload(creator)
+    let count = input[cursor].to_u64()
+    cursor += 1u64
+    for i: u64 in 0..count {
+        let name = readStr(input, mut cursor)
+        match three.MaterialCreator.create(creator, name.clone()) {
+            .Some(material) => {
+                putBool(true, mut out, mut outCursor)
+                putMtlMaterial(material, mut out, mut outCursor)
+            }
+            .None => putBool(false, mut out, mut outCursor)
+        }
+    }
+    let array = three.MaterialCreator.getAsArray(creator)
+    put(mut out, mut outCursor, array.len().to_f64())
+    for k: u64 in 0..array.len() {
+        let name = three.Material.name(array[k])
+        putStr(name, mut out, mut outCursor)
+        match three.MaterialCreator.getIndex(creator, name) {
+            .Some(at) => put(mut out, mut outCursor, at.to_f64()),
+            .None => put(mut out, mut outCursor, -1.0)
+        }
+    }
+    outCursor.to_u32()
+}
+
+// An OBJ model with the materials of its MTL file, which MTLLoader makes and OBJLoader.setMaterials takes.
+@export("objmtl")
+pub fn objmtl(input: [f64], mut out: [f64]) -> u32 {
+    let cursor = 0u64
+    let mtlText = readStr(input, mut cursor)
+    let objText = readStr(input, mut cursor)
+    let path = readStr(input, mut cursor)
+    let creator = three.MTLLoader.parse(three.MTLLoader.new(), mtlText, path.clone())
+    three.MaterialCreator.preload(creator)
+    let loader = three.OBJLoader.new()
+    let _ = loader.setMaterials(.Some(creator))
+    let container = three.OBJLoader.parse(loader, objText)
+    let outCursor = 0u64
+    putStr(container.type(), mut out, mut outCursor)
+    put(mut out, mut outCursor, container.children().length().to_f64())
+    for child in container.children() {
+        putStr(child.type(), mut out, mut outCursor)
+        putStr(child.name(), mut out, mut outCursor)
+        putGeometry(child.geometry(), mut out, mut outCursor)
+        let shown = child.material()
+        let count = three.Material.length(shown)
+        put(mut out, mut outCursor, count.to_f64())
+        if count == 0 { putMtlMaterial(shown, mut out, mut outCursor) }
+        for k: u64 in 0..count { putMtlMaterial(three.Material.at(shown, k), mut out, mut outCursor) }
+    }
+    outCursor.to_u32()
+}
+
 priv fn plyPutMappings(loader: three.Loader, mut out: [f64], mut cursor: u64) {
     let pm = loader.propertyNameMapping()
     let pk = pm.keys()
@@ -350,5 +508,33 @@ pub fn obj(input: [f64], mut out: [f64]) -> u32 {
     putBool(hasCreator, mut out, mut outCursor)
     let container = three.OBJLoader.parse(loader, text)
     objPutGroup(container, mut out, mut outCursor)
+    outCursor.to_u32()
+}
+
+// The load paths of the three loaders, named so the compiler checks them. which 0 starts no request.
+priv fn stlLoaded(geometry: three.BufferGeometry) { let _ = geometry }
+priv fn textureLoaded(texture: three.Texture) { let _ = texture }
+priv fn creatorLoaded(creator: three.MaterialCreator) { let _ = creator }
+priv fn loadFailed(message: str) { let _ = message }
+
+@export("loads")
+pub fn loads(input: [f64], mut out: [f64]) -> u32 {
+    let which = input[0].to_u64()
+    let outCursor = 0u64
+    if which == 1u64 {
+        three.STLLoader.load(three.STLLoader.new(), "a.stl", .Some(stlLoaded), .None, .Some(loadFailed))
+    } else if which == 2u64 {
+        let _ = three.STLLoader.loadAsync(three.STLLoader.new(), "a.stl")
+    } else if which == 3u64 {
+        let _ = three.TGALoader.load(three.TGALoader.new(), "a.tga", .Some(textureLoaded), .None, .Some(loadFailed))
+    } else if which == 4u64 {
+        let _ = three.TGALoader.loadAsync(three.TGALoader.new(), "a.tga")
+    } else if which == 5u64 {
+        three.MTLLoader.load(three.MTLLoader.new(), "a.mtl", .Some(creatorLoaded), .None, .Some(loadFailed))
+    } else if which == 6u64 {
+        let _ = three.MTLLoader.loadAsync(three.MTLLoader.new(), "a.mtl")
+    }
+    let _ = outCursor
+    put(mut out, mut outCursor, 1.0)
     outCursor.to_u32()
 }

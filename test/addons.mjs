@@ -14,6 +14,7 @@ import { PLYLoader } from 'three/addons/loaders/PLYLoader.js'
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import { TGALoader } from 'three/addons/loaders/TGALoader.js'
+import { MTLLoader } from 'three/addons/loaders/MTLLoader.js'
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
 import {
   FloatType, IntType, BufferAttribute, Float32BufferAttribute, Float16BufferAttribute,
@@ -1221,3 +1222,178 @@ console.log('addons: STLLoader matched r188')
   tgaEither('rle cut', tgaFile({ type: 10, width: 2, height: 1, pixel: 24, flags: 0x20, pixels: [0x81, 1, 2] }))
 }
 console.log('addons: TGALoader matched r188')
+
+// ---------- MTLLoader ----------
+{
+  // r188 loads a map with an HTMLImageElement: the stub gives ImageLoader an element without a browser.
+  if (globalThis.document === undefined) globalThis.document = { createElementNS: () => ({ addEventListener() {}, removeEventListener() {}, src: '' }) }
+  const mtlIn = arr => { const b = Array.from(arr); return [b.length, ...b] }
+  const putMtlTex = (t, trace) => {
+    trace.num(t.repeat.x); trace.num(t.repeat.y); trace.num(t.offset.x); trace.num(t.offset.y)
+    trace.num(t.wrapS); trace.num(t.wrapT); trace.str(t.colorSpace)
+  }
+  const putMtlMap = (t, trace) => { trace.bool(t !== null && t !== undefined); if (t) putMtlTex(t, trace) }
+  const putMtlMaterial = (trace, m) => {
+    trace.str(m.type); trace.str(m.name); trace.num(m.side)
+    trace.num(m.color.r); trace.num(m.color.g); trace.num(m.color.b)
+    trace.num(m.specular.r); trace.num(m.specular.g); trace.num(m.specular.b)
+    trace.num(m.emissive.r); trace.num(m.emissive.g); trace.num(m.emissive.b)
+    trace.num(m.shininess); trace.num(m.opacity); trace.bool(m.transparent === true)
+    trace.num(m.bumpScale); trace.num(m.displacementBias); trace.num(m.displacementScale)
+    for (const key of ['map', 'specularMap', 'emissiveMap', 'normalMap', 'bumpMap', 'displacementMap', 'alphaMap']) putMtlMap(m[key], trace)
+  }
+  const mtlCheck = (label, { options, resourcePath = '', text, path = '', names = [] }) => {
+    const loader = new MTLLoader()
+    if (resourcePath) loader.setResourcePath(resourcePath)
+    if (options) loader.setMaterialOptions(options)
+    const creator = loader.parse(text, path)
+    const trace = new Trace()
+    if (options) {
+      const read = loader.materialOptions
+      trace.bool(read !== null && read !== undefined)
+      if (read) {
+        trace.bool(read.side !== undefined); if (read.side !== undefined) trace.num(read.side)
+        trace.bool(read.wrap !== undefined); if (read.wrap !== undefined) trace.num(read.wrap)
+        trace.bool(read.normalizeRGB === true); trace.bool(read.ignoreZeroRGBs === true); trace.bool(read.invertTrProperty === true)
+      }
+    }
+    trace.str(creator.baseUrl); trace.num(creator.side); trace.num(creator.wrap)
+    creator.preload()
+    for (const name of names) {
+      const m = creator.create(name)
+      trace.bool(m !== undefined && m !== null)
+      if (m) putMtlMaterial(trace, m)
+    }
+    const array = creator.getAsArray()
+    trace.num(array.length)
+    for (const m of array) { trace.str(m.name); trace.num(creator.getIndex(m.name)) }
+    const input = [options ? 1 : 0, options?.side ?? -1, options?.wrap ?? -1, options?.normalizeRGB ? 1 : 0, options?.ignoreZeroRGBs ? 1 : 0, options?.invertTrProperty ? 1 : 0,
+      ...strInput(resourcePath), ...strInput(text), ...strInput(path), names.length, ...names.flatMap(n => strInput(n))]
+    sameTrace(run('mtl', input), trace.v, 'MTLLoader ' + label, 1e-6)
+  }
+  const mtl = (...a) => a.join('\n') + '\n'
+
+  const full = mtl(
+    '# a comment',
+    'newmtl red',
+    'Ns 30.0000', 'Ka 0.64 0.64 0.64', 'Kd 1 0 0', 'Ks 0.05 0.05 0.05', 'Ke 0 0.5 1', 'd 0.5', 'illum 2',
+    'newmtl plain',
+    'Kd 0.25 0.5 0.75', 'Ns 100', 'd 1.0',
+    'newmtl empty',
+  )
+  mtlCheck('colors and scalars', { text: full, path: 'models/obj/', names: ['red', 'plain', 'empty', 'missing'] })
+  mtlCheck('with options', { options: { side: 2, wrap: 1000 }, text: full, path: 'models/obj/', names: ['red'] })
+  mtlCheck('normalize and ignore zeros', { options: { normalizeRGB: true, ignoreZeroRGBs: true }, text: mtl('newmtl a', 'Kd 255 0 0', 'Ks 0 0 0', 'Ns 10', 'newmtl b', 'Kd 0 0 0', 'Kd 0 255 0'), path: 'x/', names: ['a', 'b'] })
+  mtlCheck('resource path first', { resourcePath: 'res/', text: full, path: 'models/', names: ['plain'] })
+  // tr is the transparency that inverts with the option, and a value of 0 keeps the material opaque.
+  const tr = mtl('newmtl t', 'Kd 1 1 1', 'tr 0.25', 'newmtl u', 'tr 0')
+  mtlCheck('tr', { text: tr, path: 'p/', names: ['t', 'u'] })
+  mtlCheck('tr inverted', { options: { invertTrProperty: true }, text: tr, path: 'p/', names: ['t', 'u'] })
+  // A name that the file gives twice keeps its first place in the array and takes the lines of the second.
+  mtlCheck('repeated name', { text: mtl('newmtl a', 'Kd 1 0 0', 'newmtl b', 'Kd 0 1 0', 'newmtl a', 'Kd 0 0 1', 'Ns 7'), path: 'p/', names: ['a', 'b'] })
+  // Lines before the first newmtl belong to no material.
+  mtlCheck('lines before newmtl', { text: mtl('Kd 1 1 1', 'Ns 3', 'newmtl a', 'Kd 0 0 1'), path: 'p/', names: ['a'] })
+  // Map lines: the first map of a kind wins, and -bm, -mm, -s and -o are read out of the line.
+  mtlCheck('maps', { text: mtl('newmtl m', 'Kd 1 1 1', 'map_Kd -s 2 3 -o 0.25 0.5 -bm 4 -mm 0.1 2 textures/a.png with space.png', 'map_ks spec.png', 'map_ke glow.png', 'norm nrm.png', 'bump -bm 0.5 bump.png', 'map_bump ignored.png', 'disp -mm 0.5 3 disp.png', 'map_d alpha.png'), path: 'textures/', names: ['m'] })
+  // A material with an empty value and a repeated map line.
+  mtlCheck('empty value and repeated map', { text: mtl('newmtl e', 'Kd 1 0 0', 'map_Kd', 'map_Kd first.png', 'map_Kd second.png', 'ns'), path: 'p/', names: ['e'] })
+  // Properties before the first newmtl of the file and an empty text.
+  mtlCheck('empty text', { text: '', path: 'p/', names: ['a'] })
+  mtlCheck('crlf', { text: 'newmtl a\r\nKd 1 0 0\r\nNS 12\r\nmap_Kd\r\n', path: 'p/', names: ['a'] })
+  // The key ends at a space, not at a tab, as in r188.
+  mtlCheck('tab in key', { text: 'newmtl a\nKd\t1 2 3\nNs 12\n', path: 'p/', names: ['a'] })
+}
+console.log('addons: MTLLoader matched r188')
+
+// The load and loadAsync paths of the three loaders compile, and which 0 starts no request in this hostless test.
+assert.equal(run('loads', [0])[0], 1)
+console.log('addons: the load paths of STLLoader, TGALoader and MTLLoader compile')
+
+// ---------- OBJLoader with the materials of MTLLoader ----------
+{
+  const putObjMtl = (trace, container) => {
+    trace.str(container.type); trace.num(container.children.length)
+    for (const child of container.children) {
+      trace.str(child.type); trace.str(child.name); putGeometry(trace, child.geometry)
+      const list = Array.isArray(child.material) ? child.material : []
+      trace.num(list.length)
+      for (const m of list.length ? list : [child.material]) putMtlMaterial(trace, m)
+    }
+  }
+  // putMtlMaterial of the MTLLoader block is not in scope here: the same fields again for one material.
+  const putMtlMaterial = (trace, m) => {
+    trace.str(m.type); trace.str(m.name); trace.num(m.side)
+    trace.num(m.color.r); trace.num(m.color.g); trace.num(m.color.b)
+    trace.num(m.specular.r); trace.num(m.specular.g); trace.num(m.specular.b)
+    trace.num(m.emissive.r); trace.num(m.emissive.g); trace.num(m.emissive.b)
+    trace.num(m.shininess); trace.num(m.opacity); trace.bool(m.transparent === true)
+    trace.num(m.bumpScale); trace.num(m.displacementBias); trace.num(m.displacementScale)
+    for (const key of ['map', 'specularMap', 'emissiveMap', 'normalMap', 'bumpMap', 'displacementMap', 'alphaMap']) {
+      const t = m[key]
+      trace.bool(t !== null && t !== undefined)
+      if (t) { trace.num(t.repeat.x); trace.num(t.repeat.y); trace.num(t.offset.x); trace.num(t.offset.y); trace.num(t.wrapS); trace.num(t.wrapT); trace.str(t.colorSpace) }
+    }
+  }
+  const objMtlCheck = (label, mtlText, objText, path) => {
+    const creator = new MTLLoader().parse(mtlText, path)
+    creator.preload()
+    const container = new OBJLoader().setMaterials(creator).parse(objText)
+    const trace = new Trace()
+    putObjMtl(trace, container)
+    sameTrace(run('objmtl', [...strInput(mtlText), ...strInput(objText), ...strInput(path)]), trace.v, 'OBJLoader with MTLLoader ' + label, 1e-6)
+  }
+  const mtlText = ['# two materials', 'newmtl skin', 'Ns 30', 'Kd 0.64 0.5 0.5', 'Ks 0.05 0.05 0.05', 'd 1.0', 'map_Kd -s 2 2 skin.png', 'newmtl cloth', 'Ns 5', 'Kd 0 0 1', 'Ke 0 0 0.25', 'd 0.75', 'map_Kd -o 0.5 0.25 cloth.png', ''].join('\n')
+  const objText = ['mtllib model.mtl', 'o head', 'v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'v 1 1 0', 'vt 0 0', 'vt 1 0', 'vt 0 1', 'vt 1 1', 'vn 0 0 1', 'usemtl skin', 'f 1/1/1 2/2/1 3/3/1', 'usemtl cloth', 'f 2/2/1 4/4/1 3/3/1', ''].join('\n')
+  objMtlCheck('two materials', mtlText, objText, 'models/')
+  objMtlCheck('missing material', mtlText, ['v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'usemtl nothing', 'f 1 2 3', ''].join('\n'), 'models/')
+}
+console.log('addons: OBJLoader with MTLLoader matched r188')
+
+// ---------- AC-4: 1,000 cut or changed files give a result or an error, and no trap ----------
+{
+  let seed = 11
+  const random = below => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % below }
+  const ascii = ['solid a', 'facet normal 0 0 1', 'outer loop', 'vertex 0 0 0', 'vertex 1 0 0', 'vertex 0 1 0', 'endloop', 'endfacet', 'endsolid a', ''].join('\n')
+  const binary = (() => {
+    const bytes = new Uint8Array(84 + 50)
+    bytes.fill(32, 0, 80)
+    const dv = new DataView(bytes.buffer)
+    dv.setUint32(80, 1, true)
+    dv.setFloat32(84 + 8, 1, true)
+    for (let v = 0; v < 3; v++) for (let c = 0; c < 3; c++) dv.setFloat32(84 + 12 + v * 12 + c * 4, v + c, true)
+    return bytes
+  })()
+  const tga = (type, pixel, flags, extra, pixels) => Uint8Array.from([0, 0, type, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 0, pixel, flags, ...extra, ...pixels])
+  const pixels24 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+  const rle = [0x82, 9, 8, 7, 0x02, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  const palette = [1, 2, 3, 10, 20, 30]
+  const fixtures = [
+    { kind: 'stl', bytes: Uint8Array.from(new TextEncoder().encode(ascii)) },
+    { kind: 'stl', bytes: binary },
+    { kind: 'tga', bytes: tga(2, 24, 0x20, [], pixels24) },
+    { kind: 'tga', bytes: tga(10, 24, 0x20, [], rle) },
+    { kind: 'tga', bytes: tga(1, 8, 0x20, [1, 1, 24, 3, 0, 1, 0, 0, 0, ...palette], [0, 1, 2, 1, 0, 2]) },
+    { kind: 'mtl', bytes: Uint8Array.from(new TextEncoder().encode('newmtl a\nKd 1 0 0\nNs 5\nmap_Kd -s 2 2 t.png\n')) },
+  ]
+  const counts = { stl: 0, tga: 0, mtl: 0, error: 0, result: 0 }
+  for (let round = 0; round < 1000; round++) {
+    const fixture = fixtures[round % fixtures.length]
+    let bytes = Uint8Array.from(fixture.bytes)
+    const mode = random(3)
+    if (mode === 0) bytes = bytes.subarray(0, random(bytes.length + 1))
+    else if (mode === 1) { for (let k = 1 + random(4); k > 0; k--) bytes[random(bytes.length)] ^= 1 + random(255) }
+    else { const at = random(bytes.length); for (let k = random(4); k > 0 && at + k < bytes.length; k++) bytes[at + k] = random(2) ? 255 : 0 }
+    counts[fixture.kind]++
+    if (fixture.kind === 'mtl') {
+      const input = [0, -1, -1, 0, 0, 0, ...strInput(''), ...strInput(new TextDecoder().decode(bytes)), ...strInput('p/'), 0]
+      const got = run('mtl', input)
+      assert(got.length >= 3, 'MTLLoader fuzz ' + round + ' gave no trace')
+      counts.result++
+    } else {
+      const got = run(fixture.kind, [bytes.length, ...bytes])
+      assert(got.length >= 1 && (got[0] === 1 || got[0] === 10), fixture.kind + ' fuzz ' + round + ' gave ' + JSON.stringify(got.slice(0, 4)))
+      if (got[0] === 1) counts.error++; else counts.result++
+    }
+  }
+  console.log('addons: 1000 cut and changed files, none trapped: ' + counts.stl + ' stl, ' + counts.tga + ' tga, ' + counts.mtl + ' mtl, ' + counts.error + ' errors, ' + counts.result + ' results')
+}

@@ -27,7 +27,6 @@ An open plan is in the folder of its subject. A finished one moves to `done/`. T
 | [062](three-api/PRD-062-small-add-ons.md) | `three-api/` | Nine small add-ons, and the nine official examples that wait for them | [v1.11.0](../releases/v1.11.0.md) | 006, 034 |
 | [063](three-api/PRD-063-depth-effects.md) | `three-api/` | Ambient occlusion, depth of field, outlines, god rays and contact shadows | [v1.11.0](../releases/v1.11.0.md) | 020 |
 | [064](three-api/PRD-064-water-and-flares.md) | `three-api/` | Water surfaces and lens flares | [v1.12.0](../releases/v1.12.0.md) | 020, 061 |
-| [065](three-api/PRD-065-stl-mtl-tga-files.md) | `three-api/` | STL models, TGA pictures and the materials of OBJ files load | [v1.12.0](../releases/v1.12.0.md) | 006, 015 |
 
 The folders: `performance/` has speed, memory and its tests, `assets/` has models, textures and sound files, `platform/` has network, hosts and the download, `three-api/` has Three.js names, packages and their documentation.
 
@@ -78,6 +77,7 @@ The folders: `performance/` has speed, memory and its tests, `assets/` has model
 | [046](done/PRD-046-blood-gpu-library.md) | Rejected · bgpu missed the 5% CPU reduction on the two-thread stress scene | — |
 | [047](done/PRD-047-blood-network-backend.md) | Rejected · The network code in Blood saves at most 2.5 MB, and its cryptography has no audit | 042 |
 | [048](done/PRD-048-webgl2-fallback.md) | Done · A browser without WebGPU draws the same app with WebGL2 | — |
+| [065](done/PRD-065-stl-mtl-tga-files.md) | Done · STL models, TGA pictures and the materials of OBJ files load | 006, 015 |
 | [066](done/PRD-066-gltf-loader-gaps.md) | Done · Model files that open in Three.js also open here, with the right pose | — |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
