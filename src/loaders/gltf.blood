@@ -4,7 +4,7 @@
 // EXT_mesh_gpu_instancing, and with their loaders KHR_draco_mesh_compression, KHR_texture_basisu and meshopt.
 namespace three
 
-pub enum AssetError { InvalidGLB, Bounds, Unsupported, Stale, Message { message: str } }
+pub enum AssetError { InvalidGLB, Bounds, Unsupported, Stale, Message { message: str }, Picture { message: str } }
 
 pub fn assetErrorText(error: AssetError) -> str {
     match error {
@@ -13,10 +13,12 @@ pub fn assetErrorText(error: AssetError) -> str {
         .Unsupported => "THREE.GLTFLoader: Unsupported glTF feature."
         .Stale => "THREE.GLTFLoader: The load was superseded."
         .Message { message } => message.clone()
+        .Picture { message } => message.clone()
     }
 }
 
 priv fn gltfMessage(message: str) -> AssetError { AssetError.Message { message: message.clone() } }
+priv fn gltfPicture(message: str) -> AssetError { AssetError.Picture { message: message.clone() } }
 
 // The loader store (root 9), after the fields of manager.blood.
 priv const LS_GLTF: u64 = 96
@@ -207,6 +209,7 @@ priv enum Cached {
     Mesh { mesh: Object3D }
     Material { material: Material }
     Texture { texture: Texture }
+    Picture { message: str }
     Clip { clip: AnimationClip }
     Skeleton { skeleton: Skeleton }
     Accessor { attribute: BufferAttribute }
@@ -1729,11 +1732,11 @@ priv fn basisTexture(parser: GLTFParser, image: GLBImage, loader: Loader) -> Tex
     let bytes: Vec<u8> = if image.bufferView is .Some(view) { depBufferView(parser, view)? } else {
         let uri = image.uri.clone() ?? fail gltfMessage("THREE.GLTFLoader: Image is missing URI and bufferView")
         let found = if uri.starts_with("data:") { dataURIBytes(uri) } else { editParser(parser) { s => s.files.get_cloned_str(uri) } }
-        found ?? fail gltfMessage("THREE.GLTFLoader: Couldn't load texture ${uri}")
+        found ?? fail gltfPicture("THREE.GLTFLoader: Couldn't load texture ${uri}")
     }
     match try loader.decode(bytes.view_of()) {
         .Ok(texture) => texture,
-        .Err(.Failed { message }) => fail gltfMessage(message),
+        .Err(.Failed { message }) => fail gltfPicture(message),
     }
 }
 
@@ -1788,7 +1791,16 @@ priv fn loadTextureImageIndex(parser: GLTFParser, textureIndex: u64, sourceIndex
     let sourceDef = doc.images[sourceIndex]
     let key = textureKey(doc, textureIndex, sourceIndex)
     if cacheGet(parser, key) is .Some(Cached.Texture { texture }) { return texture }
-    let texture = loadImageSourceIndex(parser, sourceIndex, loader)?
+    if cacheGet(parser, key) is .Some(Cached.Picture { message }) { fail gltfPicture(message) }
+    let loaded = try loadImageSourceIndex(parser, sourceIndex, loader)
+    let texture = match move loaded {
+        .Ok(found) => found
+        .Err(.Picture { message }) => {
+            cachePut(parser, key, Cached.Picture { message: message.clone() })
+            fail gltfPicture(message)
+        }
+        .Err(error) => fail error
+    }
     texture.setFlipY(false)
     let name = if textureDef.name.len != 0 { textureDef.name.clone() } else { sourceDef.name.clone() }
     if name.len == 0 {
@@ -1946,9 +1958,49 @@ priv fn extendTextureTransform(texture: Texture, transform: std.json.Value) -> T
     out
 }
 
+priv fn textureSourceIndex(parser: GLTFParser, textureIndex: u64) -> Option<u64> {
+    let doc = parser.json()
+    if textureIndex >= doc.textures.len() { return .None }
+    let textureDef = doc.textures[textureIndex]
+    let ext = textureDef.extensions
+    if jSub(ext, EXT_KHR_TEXTURE_BASISU) is .Some(basisu) {
+        if textureExtensionSource(.Some(basisu)) is .Some(source) {
+            if parser.options().ktx2Loader is .Some(_) { return .Some(source) }
+        }
+    }
+    if jSub(ext, EXT_TEXTURE_WEBP) is .Some(webp) {
+        if textureExtensionSource(.Some(webp)) is .Some(source) { return .Some(source) }
+    }
+    if jSub(ext, EXT_TEXTURE_AVIF) is .Some(avif) {
+        if textureExtensionSource(.Some(avif)) is .Some(source) { return .Some(source) }
+    }
+    textureDef.source
+}
+
+// The name of a picture for the loading manager: the request of an outside file, or image_<n>.
+priv fn pictureName(parser: GLTFParser, textureIndex: u64) -> str {
+    let sourceIndex = textureSourceIndex(parser, textureIndex) ?? return ""
+    let doc = parser.json()
+    if sourceIndex >= doc.images.len() { return "" }
+    let sourceDef = doc.images[sourceIndex]
+    if sourceDef.uri is .Some(uri) {
+        if !std.text.starts_with(uri, "data:") { return LoaderUtils.resolveURL(uri, parser.options().path) }
+    }
+    imageLabel(sourceIndex)
+}
+
 // r188 GLTFParser.assignTexture. The texture goes into materialParams under mapName.
 pub fn GLTFParser.assignTexture(parser: GLTFParser, mut materialParams: MaterialParameters, mapName: str, mapDef: GLTFMapDef, colorSpace: str = "") -> Option<Texture> fails { AssetError } {
-    let texture = depTexture(parser, mapDef.index)?
+    let loaded = try depTexture(parser, mapDef.index)
+    let texture = match move loaded {
+        .Ok(found) => found
+        .Err(.Picture { .. }) => {
+            let manager = parser.options().manager
+            manager.itemError(pictureName(parser, mapDef.index))
+            return .None
+        }
+        .Err(error) => fail error
+    }
     let known = editParser(parser) { s => s.extensions.clone() }
     if mapDef.texCoord is .Some(tc) && tc > 0u64 {
         texture = texture.cloneOf()

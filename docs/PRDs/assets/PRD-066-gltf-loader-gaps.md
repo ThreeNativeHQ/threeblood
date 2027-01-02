@@ -115,7 +115,7 @@ In r188, `loadTextureImage` returns `null` after a failed picture, and `assignTe
 - [x] AC-1 [local]: A cubic clip with two morph targets and a rotation gives the weights and matrices of r188 within 1e-5, at four times. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, "ok morph fixture: bounds and 4 cubic poses" (0, 0.5, 1.3, 2 s compared with r188).
 - [x] AC-2 [local]: The bounding box and sphere of a mesh with morph targets are equal to r188. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, the morph fixture dump matches r188 boundingBox and boundingSphere.
 - [x] AC-3 [local]: A WebP or AVIF source that does not exist gives an error and no trap. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, "ok EXT_texture_webp: a missing picture is an error" and "ok EXT_texture_avif: a missing picture is an error".
-- [ ] AC-4 [local]: These files load as in r188: a 65 MiB buffer, a `KHR_animation_pointer` channel, an animated node outside the scenes, and a damaged KTX2 picture. — proof: `node test/gltf.mjs` — Evidence: pending.
+- [x] AC-4 [local]: These files load as in r188: a 65 MiB buffer, a `KHR_animation_pointer` channel, an animated node outside the scenes, and a damaged KTX2 picture. — proof: `node test/gltf.mjs` — Evidence: 2027-01-02 exit 0, "ok 65 MiB buffer", "ok KHR_animation_pointer channel", "ok animated node outside the scenes", "ok damaged KTX2 picture" and "ok missing KTX2 file".
 - [ ] AC-5 [local]: A model in `assets/models/` shows its pictures `My%20Tex.png` and `../tex.png`, in the browser and in the native Linux host. `../../x.png` and `%2e%2e/%2e%2e/x.png` are refused in both. — proof: `node test/gltf.mjs` — Evidence: pending.
 - [ ] AC-6 [local]: Loading and skinning keep their results, and the stress scene is not slower than `main` in three alternating pairs. — proof: `node test/assets.mjs && node test/animation.mjs && node test/textures.mjs`, and the stress gate — Evidence: pending.
 - [ ] AC-7 [local]: The list of differences names the address rule and the refused files. — proof: `node tools/api-status.mjs --check` — Evidence: pending.
@@ -147,11 +147,12 @@ In r188, `loadTextureImage` returns `null` after a failed picture, and `assignTe
 
 #### Phase 2: Valid models load
 
-**Status:** NOT STARTED
-**Files:** src/loaders/validate.blood, src/loaders/gltf.blood, test/gltf.mjs
+**Status:** DONE
+**Done in the branch:** cases 6 to 9 repaired. `node test/gltf.mjs` on 2027-01-02: exit 0 after the four new dumps match r188 (65 MiB buffer, KHR_animation_pointer channel, animated node outside the scenes, damaged KTX2 picture), and a missing KTX2 file leaves its map out too.
+**Files:** src/loaders/validate.blood, src/loaders/gltf.blood, src/loaders/image.blood, test/gltf.mjs
 **Implementation:** Cases 6 to 9. Red tests first, with `makeMorphGlb` and `withTexture` of `test/gltf.mjs`.
 
-- [ ] The four files of AC-4 load. — proof: `node test/gltf.mjs` — covers AC-4.
+- [x] The four files of AC-4 load. — proof: `node test/gltf.mjs` — covers AC-4. Evidence 2027-01-02: exit 0, "ok 65 MiB buffer", "ok KHR_animation_pointer channel", "ok animated node outside the scenes", "ok damaged KTX2 picture", "ok missing KTX2 file".
 
 #### Phase 3: Names with spaces and parent folders
 

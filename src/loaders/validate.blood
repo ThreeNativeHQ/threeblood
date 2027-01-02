@@ -50,7 +50,8 @@ priv fn checkAccessor(doc: GLB, buffers: Vec<Option<Vec<u8>>>, index: u64) fails
     let components = shapeComponents(a.shape)?
     let item = size * components
     if a.count > MAX_COUNT { fail .Bounds }
-    if a.count * item > MAX_ACCESSOR_BYTES { fail .Bounds }
+    // A view has a span check below that limits the accessor. Without one, this is the only limit.
+    if a.bufferView is .None && a.count * item > MAX_ACCESSOR_BYTES { fail .Bounds }
     let offset = a.byteOffset ?? 0u64
     if a.bufferView is .Some(viewIndex) {
         let span = viewSpan(doc, buffers, viewIndex) ?? fail .InvalidGLB
@@ -207,7 +208,6 @@ pub fn validateDocument(doc: GLB, buffers: Vec<Option<Vec<u8>>>) fails { AssetEr
         if doc.buffers[i].uri is .Some(uri) {
             if !std.text.starts_with(uri, "data:") && (!validAssetPath(uri) || !plainPath(uri)) { fail .Unsupported }
         }
-        if declared > MAX_ACCESSOR_BYTES { fail .Bounds }
         if buffers[i] is .Some(bytes) {
             if bytes.len() < declared { fail .Bounds }
             // A GLB body may be padded to four bytes; a data uri must hold the declared length. A file of its own can be longer.
@@ -284,19 +284,6 @@ pub fn validateDocument(doc: GLB, buffers: Vec<Option<Vec<u8>>>) fails { AssetEr
     for i: u64 in 0..doc.scenes.len() {
         for node in doc.scenes[i].nodes { if node >= doc.nodes.len() { fail .Bounds } }
     }
-    // Animation targets must live in a scene: the old loader refused files with a loose animated node.
-    let inScene: Vec<bool> = Vec.filled(doc.nodes.len(), false)
-    let pendingNodes: Vec<u64> = Vec.new()
-    for i: u64 in 0..doc.scenes.len() {
-        for node in doc.scenes[i].nodes { pendingNodes.push(node) }
-    }
-    while pendingNodes.len() > 0 {
-        let at = pendingNodes.pop() ?? 0u64
-        if !inScene[at] {
-            inScene[at] = true
-            for child in doc.nodes[at].children { pendingNodes.push(child) }
-        }
-    }
     for i: u64 in 0..doc.skins.len() {
         let skin = doc.skins[i]
         if skin.joints.len() == 0 { fail .InvalidGLB }
@@ -346,10 +333,9 @@ pub fn validateDocument(doc: GLB, buffers: Vec<Option<Vec<u8>>>) fails { AssetEr
             if ch.sampler >= animation.samplers.len() { fail .Bounds }
             if ch.target.node is .Some(node) {
                 if node >= doc.nodes.len() { fail .Bounds }
-                if !inScene[node] { fail .Unsupported }
+                let path = ch.target.path
+                if path != "translation" && path != "rotation" && path != "scale" && path != "weights" { fail .Unsupported }
             }
-            let path = ch.target.path
-            if path != "translation" && path != "rotation" && path != "scale" && path != "weights" { fail .Unsupported }
         }
         for sampler in animation.samplers {
             if sampler.input >= doc.accessors.len() || sampler.output >= doc.accessors.len() { fail .Bounds }

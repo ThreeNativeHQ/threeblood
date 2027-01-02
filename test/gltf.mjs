@@ -881,6 +881,58 @@ await browser('node_modules/three', async page => {
     assert.equal((await freshProbe('dump', bytes))[0], -1, `${name}: a missing picture gives no error`)
     console.log(`ok ${name}: a missing picture is an error`)
   }
+  // PRD-066 Phase 2: valid files that r188 loads also load here (cases 6 to 9).
+  {
+    const run = bytes => page.evaluate(async ({ base64, mirror }) => {
+      const data = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+      return (0, eval)(mirror)(data)
+    }, { base64: bytes.toString('base64'), mirror })
+    // Case 6: a buffer of 65 MiB. The document is the small morph fixture with padding, so r188 dumps the same.
+    {
+      const small = makeMorphGlb()
+      const large = makeMorphGlb(undefined, 65 << 20)
+      compare(await freshProbe('dump', large), await run(small), '65 MiB buffer')
+      console.log('ok 65 MiB buffer')
+    }
+    // Case 7: a KHR_animation_pointer channel has no node, so r188 skips it.
+    {
+      const bytes = makeMorphGlb((json, add) => {
+        const input = add([0, 1], 'SCALAR', 1)
+        const output = add([0, 1], 'SCALAR', 1)
+        json.extensionsUsed = ['KHR_animation_pointer']
+        json.animations = [{ samplers: [{ input, output }], channels: [{ sampler: 0, target: { path: 'pointer', extensions: { KHR_animation_pointer: { pointer: '/nodes/0/x' } } } }] }]
+      })
+      compare(wasmCall('dump', bytes), await run(bytes), 'KHR_animation_pointer channel')
+      console.log('ok KHR_animation_pointer channel')
+    }
+    // Case 8: a node outside all scenes gets its track, as in r188.
+    {
+      const bytes = makeMorphGlb((json, add) => {
+        const input = add([0, 1], 'SCALAR', 1)
+        const output = add([0, 0, 0, 1, 0, 0], 'VEC3', 3)
+        json.animations = [{ samplers: [{ input, output }], channels: [{ sampler: 0, target: { node: 1, path: 'translation' } }] }]
+      })
+      compare(wasmCall('dump', bytes), await run(bytes), 'animated node outside the scenes')
+      console.log('ok animated node outside the scenes')
+    }
+    // Case 9: a damaged KTX2 picture and a missing KTX2 file leave their map out, as in r188.
+    {
+      const bytes = makeMorphGlb(json => withTexture(json, 'KHR_texture_basisu', 0, 'image/ktx2', 0))
+      compare(wasmCall('dump', bytes), await run(bytes), 'damaged KTX2 picture')
+      console.log('ok damaged KTX2 picture')
+    }
+    {
+      const bytes = makeMorphGlb(json => {
+        json.images = [{ uri: 'missing.ktx2' }]
+        json.extensionsUsed = ['KHR_texture_basisu']
+        json.textures = [{ source: 0, extensions: { KHR_texture_basisu: { source: 0 } } }]
+        json.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }]
+        json.meshes[0].primitives[0].material = 0
+      })
+      compare(wasmCall('dump', bytes), await run(bytes), 'missing KTX2 file')
+      console.log('ok missing KTX2 file')
+    }
+  }
   // Parser and dependency API probes.
   const probeModels = [
     ['Box.glb', readFileSync('test/gltf/models/Box.glb')],
