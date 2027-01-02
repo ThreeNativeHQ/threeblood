@@ -1,0 +1,74 @@
+// PRD-066 AC-5: a model in assets/models whose pictures are My%20Tex.png beside it and ../tex.png in
+// assets/. Two models whose picture escapes the assets folder are refused; a green marker shows that.
+// A picture with a letter such as é loads from the same folder as plain text and as %C3%A9.
+namespace gltf_pictures
+pub fn root() {}
+
+pub struct App {
+    scene: three.Object3D,
+    camera: three.Object3D,
+    renderer: three.WebGPURenderer,
+    pictures: three.GLTFRequest,
+    escape: three.GLTFRequest,
+    encoded: three.GLTFRequest,
+    accent: three.GLTFRequest,
+    escapeDone: bool,
+    encodedDone: bool,
+}
+
+priv fn marker(scene: three.Object3D, x: f64, color: u32) {
+    let mesh = three.Mesh.new(three.BoxGeometry.new(0.6, 0.6, 0.1), three.MeshBasicMaterial.new(.{ color }))
+    mesh.position.x = x
+    mesh.position.y = -1.5
+    scene.add(mesh)
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    renderer.setClearColor(0x204060, 1.0)
+    let camera = three.OrthographicCamera.new(-4.0, 4.0, 2.25, -2.25, 0.1, 100.0)
+    camera.position.z = 2.0
+    App {
+        scene: three.Scene.new(),
+        camera,
+        renderer,
+        pictures: three.GLTFLoader.new().loadAsync("models/pictures.gltf"),
+        escape: three.GLTFLoader.new().loadAsync("models/escape.gltf"),
+        encoded: three.GLTFLoader.new().loadAsync("models/encoded.gltf"),
+        accent: three.GLTFLoader.new().loadAsync("models/accent.gltf"),
+        escapeDone: false,
+        encodedDone: false,
+    }
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.pictures.take() is .Some(gltf) { app.scene.add(gltf.scene) }
+    if app.accent.take() is .Some(gltf) { app.scene.add(gltf.scene) }
+    if !app.escapeDone {
+        if app.escape.take() is .Some(gltf) {
+            // A refused model must not get here. Show what loaded and a red marker.
+            app.scene.add(gltf.scene)
+            marker(app.scene, -2.6, 0xff0000)
+            app.escapeDone = true
+        } else if app.escape.error().len != 0 {
+            marker(app.scene, -2.6, 0x00ff00)
+            app.escapeDone = true
+        }
+    }
+    if !app.encodedDone {
+        if app.encoded.take() is .Some(gltf) {
+            app.scene.add(gltf.scene)
+            marker(app.scene, 2.6, 0xff0000)
+            app.encodedDone = true
+        } else if app.encoded.error().len != 0 {
+            marker(app.scene, 2.6, 0x00ff00)
+            app.encodedDone = true
+        }
+    }
+    app.renderer.render(app.scene, app.camera)
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.renderer.setSize(width, height)
+}

@@ -239,10 +239,58 @@ priv fn validAssetPath(url: str) -> bool {
 priv fn plainPath(url: str) -> bool {
     for i: u64 in 0..url.len {
         let c = std.text.byte(url, i)
-        if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 ||
-             c == 40 || c == 41 || c == 45 || c == 46 || c == 47 || c == 95) { return false }
+        let plain = c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 ||
+            c == 32 || c == 33 || c == 38 || c == 39 || c == 40 || c == 41 || c == 43 || c == 44 ||
+            c == 45 || c == 46 || c == 47 || c == 61 || c == 64 || c == 95 || c == 126 || c >= 128
+        if !plain { return false }
     }
     true
+}
+
+priv fn modelFile(folder: str, uri: str) -> Option<str> {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(uri.len)
+    let i: u64 = 0
+    while i < uri.len {
+        let c = std.text.byte(uri, i)
+        if c == '%' {
+            if i + 2u64 >= uri.len { return .None }
+            let hi = hexDigit(std.text.byte(uri, i + 1u64)) ?? return .None
+            let lo = hexDigit(std.text.byte(uri, i + 2u64)) ?? return .None
+            let value = (hi * 16u32 + lo).to_u8()
+            if value == '/' || value == '\\' || value == '%' || value < 32u8 || value == 127u8 { return .None }
+            bytes.push(value)
+            i += 3u64
+        } else {
+            bytes.push(c)
+            i += 1u64
+        }
+    }
+    let decoded = try { std.text.from_utf8(bytes)? } catch { _ => return .None }
+    let joined = LoaderUtils.resolveURL(decoded, folder)
+    // Remove each name/.. pair. A .. that is left would leave the folder.
+    let parts: Vec<str> = Vec.new()
+    let at: u64 = 0
+    while at <= joined.len {
+        let slash = at
+        while slash < joined.len && std.text.byte(joined, slash) != '/' { slash += 1u64 }
+        let part = joined[at..slash].clone()
+        if part == ".." {
+            if parts.len() == 0 { return .None }
+            let _ = parts.try_remove(parts.len() - 1u64)
+        } else {
+            parts.push(part)
+        }
+        if slash >= joined.len { break }
+        at = slash + 1u64
+    }
+    let out = ""
+    for k: u64 in 0..parts.len() {
+        if k != 0u64 { out.push("/") }
+        out.push(parts[k])
+    }
+    if out.starts_with("/") || out.contains("..") { return .None }
+    if !validAssetPath(out) || !plainPath(out) { return .None }
+    .Some(out)
 }
 
 // A slot owns one pending load. A terminal response consumes its ticket before parsing.

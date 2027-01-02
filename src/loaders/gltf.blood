@@ -4,7 +4,7 @@
 // EXT_mesh_gpu_instancing, and with their loaders KHR_draco_mesh_compression, KHR_texture_basisu and meshopt.
 namespace three
 
-pub enum AssetError { InvalidGLB, Bounds, Unsupported, Stale, Message { message: str } }
+pub enum AssetError { InvalidGLB, Bounds, Unsupported, Stale, Message { message: str }, Picture { message: str } }
 
 pub fn assetErrorText(error: AssetError) -> str {
     match error {
@@ -13,10 +13,12 @@ pub fn assetErrorText(error: AssetError) -> str {
         .Unsupported => "THREE.GLTFLoader: Unsupported glTF feature."
         .Stale => "THREE.GLTFLoader: The load was superseded."
         .Message { message } => message.clone()
+        .Picture { message } => message.clone()
     }
 }
 
 priv fn gltfMessage(message: str) -> AssetError { AssetError.Message { message: message.clone() } }
+priv fn gltfPicture(message: str) -> AssetError { AssetError.Picture { message: message.clone() } }
 
 // The loader store (root 9), after the fields of manager.blood.
 priv const LS_GLTF: u64 = 96
@@ -207,6 +209,7 @@ priv enum Cached {
     Mesh { mesh: Object3D }
     Material { material: Material }
     Texture { texture: Texture }
+    Picture { message: str }
     Clip { clip: AnimationClip }
     Skeleton { skeleton: Skeleton }
     Accessor { attribute: BufferAttribute }
@@ -669,7 +672,14 @@ priv fn modelArrived(req: LoadRequest, bytes: [u8]) {
                 let _ = from.setCrossOrigin(load.loader.crossOrigin())
                 let _ = from.setWithCredentials(load.loader.withCredentials())
                 let _ = from.setRequestHeader(load.loader.requestHeader())
-                requestFile(from, LoaderUtils.resolveURL(name, load.resourcePath), LoadRequest { model: .Some(move model), bytesLoad: .Some(partArrived) })
+                let address = match modelFile(load.resourcePath, name) {
+                    .Some(path) => path
+                    .None => {
+                        modelFailed(load, "Cannot load ${name}")
+                        return
+                    }
+                }
+                requestFile(from, address, LoadRequest { model: .Some(move model), bytesLoad: .Some(partArrived) })
             }
         }
     }
@@ -841,9 +851,25 @@ priv fn parseDocument(loader: GLTFLoader, decoded: Decoded, path: str, files: Ma
         buffers.push(bytes)
     }
     decodeMeshoptViews(doc, mut buffers, loader.meshoptDecoder())?
+    let modelPath = if path.len != 0 { path.clone() } else if loader.resourcePath().len != 0 { loader.resourcePath() } else { "" }
+    // Every file address of the document is checked before any scene resource exists.
+    for def in doc.buffers {
+        if def.uri is .Some(uri) {
+            if !std.text.starts_with(uri, "data:") {
+                if modelFile(modelPath, uri) is .None { fail .Unsupported }
+            }
+        }
+    }
+    for def in doc.images {
+        if def.uri is .Some(uri) {
+            if !std.text.starts_with(uri, "data:") {
+                if modelFile(modelPath, uri) is .None { fail .Unsupported }
+            }
+        }
+    }
     validateDocument(doc, buffers)?
     let options = GLTFOptions {
-        path: if path.len != 0 { path.clone() } else if loader.resourcePath().len != 0 { loader.resourcePath() } else { "" }
+        path: modelPath.clone()
         crossOrigin: loader.crossOrigin()
         priority: loader.priority()
         cache: loader.cache()
@@ -1729,11 +1755,11 @@ priv fn basisTexture(parser: GLTFParser, image: GLBImage, loader: Loader) -> Tex
     let bytes: Vec<u8> = if image.bufferView is .Some(view) { depBufferView(parser, view)? } else {
         let uri = image.uri.clone() ?? fail gltfMessage("THREE.GLTFLoader: Image is missing URI and bufferView")
         let found = if uri.starts_with("data:") { dataURIBytes(uri) } else { editParser(parser) { s => s.files.get_cloned_str(uri) } }
-        found ?? fail gltfMessage("THREE.GLTFLoader: Couldn't load texture ${uri}")
+        found ?? fail gltfPicture("THREE.GLTFLoader: Couldn't load texture ${uri}")
     }
     match try loader.decode(bytes.view_of()) {
         .Ok(texture) => texture,
-        .Err(.Failed { message }) => fail gltfMessage(message),
+        .Err(.Failed { message }) => fail gltfPicture(message),
     }
 }
 
@@ -1758,7 +1784,7 @@ priv fn loadImageSourceIndex(parser: GLTFParser, sourceIndex: u64, loader: Loade
             let bytes = dataURIBytes(uri) ?? fail gltfMessage("THREE.GLTFLoader: Couldn't load texture")
             requestEmbeddedImage(texture, generation, bytes.view_of(), manager, imageLabel(sourceIndex))
         } else {
-            let resolved = LoaderUtils.resolveURL(uri, options.path)
+            let resolved = modelFile(options.path, uri) ?? fail .Unsupported
             let handler = manager.getHandler(uri)
             let chosen = handler ?? loader
             beginImage(chosen, manager, texture, generation, resolved, 0u32, 0u32, .None, .None, .None, 0u32, 0u32, true)
@@ -1788,7 +1814,16 @@ priv fn loadTextureImageIndex(parser: GLTFParser, textureIndex: u64, sourceIndex
     let sourceDef = doc.images[sourceIndex]
     let key = textureKey(doc, textureIndex, sourceIndex)
     if cacheGet(parser, key) is .Some(Cached.Texture { texture }) { return texture }
-    let texture = loadImageSourceIndex(parser, sourceIndex, loader)?
+    if cacheGet(parser, key) is .Some(Cached.Picture { message }) { fail gltfPicture(message) }
+    let loaded = try loadImageSourceIndex(parser, sourceIndex, loader)
+    let texture = match move loaded {
+        .Ok(found) => found
+        .Err(.Picture { message }) => {
+            cachePut(parser, key, Cached.Picture { message: message.clone() })
+            fail gltfPicture(message)
+        }
+        .Err(error) => fail error
+    }
     texture.setFlipY(false)
     let name = if textureDef.name.len != 0 { textureDef.name.clone() } else { sourceDef.name.clone() }
     if name.len == 0 {
@@ -1852,10 +1887,16 @@ priv fn loadTextureIndex(parser: GLTFParser, textureIndex: u64) -> Texture fails
     }
     // EXT_texture_webp and EXT_texture_avif: an alternate source image.
     if jSub(ext, EXT_TEXTURE_WEBP) is .Some(webp) {
-        if textureExtensionSource(.Some(webp)) is .Some(source) { return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())? }
+        if textureExtensionSource(.Some(webp)) is .Some(source) {
+            if source >= doc.images.len() { fail .Bounds }
+            return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())?
+        }
     }
     if jSub(ext, EXT_TEXTURE_AVIF) is .Some(avif) {
-        if textureExtensionSource(.Some(avif)) is .Some(source) { return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())? }
+        if textureExtensionSource(.Some(avif)) is .Some(source) {
+            if source >= doc.images.len() { fail .Bounds }
+            return loadTextureImageIndex(parser, textureIndex, source, options.manager.getHandler(doc.images[source].uri ?? "") ?? parser.textureLoader())?
+        }
     }
     let sourceIndex = textureDef.source ?? fail .InvalidGLB
     if sourceIndex >= doc.images.len() { fail .Bounds }
@@ -1940,9 +1981,51 @@ priv fn extendTextureTransform(texture: Texture, transform: std.json.Value) -> T
     out
 }
 
+priv fn textureSourceIndex(parser: GLTFParser, textureIndex: u64) -> Option<u64> {
+    let doc = parser.json()
+    if textureIndex >= doc.textures.len() { return .None }
+    let textureDef = doc.textures[textureIndex]
+    let ext = textureDef.extensions
+    if jSub(ext, EXT_KHR_TEXTURE_BASISU) is .Some(basisu) {
+        if textureExtensionSource(.Some(basisu)) is .Some(source) {
+            if parser.options().ktx2Loader is .Some(_) { return .Some(source) }
+        }
+    }
+    if jSub(ext, EXT_TEXTURE_WEBP) is .Some(webp) {
+        if textureExtensionSource(.Some(webp)) is .Some(source) { return .Some(source) }
+    }
+    if jSub(ext, EXT_TEXTURE_AVIF) is .Some(avif) {
+        if textureExtensionSource(.Some(avif)) is .Some(source) { return .Some(source) }
+    }
+    textureDef.source
+}
+
+// The name of a picture for the loading manager: the request of an outside file, or image_<n>.
+priv fn pictureName(parser: GLTFParser, textureIndex: u64) -> str {
+    let sourceIndex = textureSourceIndex(parser, textureIndex) ?? return ""
+    let doc = parser.json()
+    if sourceIndex >= doc.images.len() { return "" }
+    let sourceDef = doc.images[sourceIndex]
+    if sourceDef.uri is .Some(uri) {
+        if !std.text.starts_with(uri, "data:") {
+            if modelFile(parser.options().path, uri) is .Some(address) { return address }
+        }
+    }
+    imageLabel(sourceIndex)
+}
+
 // r188 GLTFParser.assignTexture. The texture goes into materialParams under mapName.
 pub fn GLTFParser.assignTexture(parser: GLTFParser, mut materialParams: MaterialParameters, mapName: str, mapDef: GLTFMapDef, colorSpace: str = "") -> Option<Texture> fails { AssetError } {
-    let texture = depTexture(parser, mapDef.index)?
+    let loaded = try depTexture(parser, mapDef.index)
+    let texture = match move loaded {
+        .Ok(found) => found
+        .Err(.Picture { .. }) => {
+            let manager = parser.options().manager
+            manager.itemError(pictureName(parser, mapDef.index))
+            return .None
+        }
+        .Err(error) => fail error
+    }
     let known = editParser(parser) { s => s.extensions.clone() }
     if mapDef.texCoord is .Some(tc) && tc > 0u64 {
         texture = texture.cloneOf()
@@ -2379,6 +2462,7 @@ priv fn computeBounds(parser: GLTFParser, geometry: BufferGeometry, primitiveDef
             maxDisplacement.y = std.f64.max(maxDisplacement.y, vector.y)
             maxDisplacement.z = std.f64.max(maxDisplacement.z, vector.z)
         }
+        let _ = boxMin.sub(maxDisplacement)
         let _ = boxMax.add(maxDisplacement)
     }
     let box = Box3.new(boxMin, boxMax)
@@ -2960,23 +3044,22 @@ priv fn accessorValues(parser: GLTFParser, accessorIndex: u64) -> Vec<f64> fails
     out
 }
 
-priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f64>, components: u64) -> KeyframeTrack {
+priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f64>) -> KeyframeTrack {
     let n = times.len()
-    let values: Vec<f64> = Vec.with_capacity(n * components)
-    let inTangents: Vec<f64> = Vec.with_capacity(n * components * 2u64)
-    let outTangents: Vec<f64> = Vec.with_capacity(n * components * 2u64)
+    // As r188 does with getValueSize() / 3: one value for each morph target, three numbers
+    // for each key. Integer division keeps each read inside raw.
+    let size = raw.len() / (n * 3u64)
+    let values: Vec<f64> = Vec.with_capacity(n * size)
+    let inTangents: Vec<f64> = Vec.with_capacity(n * size * 2u64)
+    let outTangents: Vec<f64> = Vec.with_capacity(n * size * 2u64)
     for k: u64 in 0..n {
-        let base = k * 3u64 * components
+        let base = k * 3u64 * size
         let dtPrev = if k == 0u64 { 0.0 } else { times[k] - times[k - 1u64] }
         let dtNext = if k + 1u64 >= n { 0.0 } else { times[k + 1u64] - times[k] }
-        let inside = inTangents
-        let outside = outTangents
-        let _ = inside
-        let _ = outside
-        for c: u64 in 0..components {
+        for c: u64 in 0..size {
             let inT = raw[base + c]
-            let val = raw[base + components + c]
-            let outT = raw[base + 2u64 * components + c]
+            let val = raw[base + size + c]
+            let outT = raw[base + 2u64 * size + c]
             values.push(val)
             inTangents.push(times[k] - dtPrev / 3.0)
             inTangents.push(val - inT * dtPrev / 3.0)
@@ -2988,6 +3071,7 @@ priv fn createCubicSplineTrack(kind: u32, name: str, times: Vec<f64>, raw: Vec<f
         else if kind == 1u32 { NumberKeyframeTrack.new(name, times, values, InterpolateBezier) }
         else { VectorKeyframeTrack.new(name, times, values, InterpolateBezier) }
     track.setSettings(.Some(KeyframeTrackSettings.new(inTangents, outTangents)))
+    if kind == 2u32 { setTrackUnit(track, true) }
     track
 }
 
@@ -3021,7 +3105,7 @@ priv fn createAnimationTracks(parser: GLTFParser, node: Object3D, move rawTimes:
         name.push(".")
         name.push(property)
         let track = if cubic {
-            createCubicSplineTrack(kind, name, times.clone(), rawOutputValues.clone(), components)
+            createCubicSplineTrack(kind, name, times.clone(), rawOutputValues.clone())
         } else if kind == 2u32 { QuaternionKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
         else if kind == 1u32 { NumberKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
         else { VectorKeyframeTrack.new(name, times.clone(), rawOutputValues.clone(), interpolation) }
@@ -3048,6 +3132,9 @@ priv fn loadAnimationIndex(parser: GLTFParser, animationIndex: u64) -> Animation
         let components = shapeCount(doc.accessors[sampler.output].shape)?
         let rawTimes = accessorValues(parser, sampler.input)?
         let rawOutput = accessorValues(parser, sampler.output)?
+        if rawTimes.len() == 0u64 { fail .InvalidGLB }
+        let interpolationName = sampler.interpolation ?? "LINEAR"
+        if interpolationName == "CUBICSPLINE" && rawOutput.len() < rawTimes.len() * 3u64 { fail .InvalidGLB }
         node.updateMatrix()
         let made = createAnimationTracks(parser, node, move rawTimes, move rawOutput, components, sampler, channel.target)
         if made.len() == 1 { trackOf[i] = tracks.len() }

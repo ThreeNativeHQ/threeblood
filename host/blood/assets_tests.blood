@@ -103,17 +103,34 @@ test "asset path rules refuse escapes and plain-character breaks" {
     assert safePath("dir/file_1.JPG")
     assert safePath("./a-b.png")
     assert safePath("a_(b).jpg")
+    assert safePath("a b.png")
+    assert safePath("é.png")
+    assert safePath("a+b,c@d~e!f&g'h=i.png")
     assert !safePath("")
     assert !safePath("/a.png")
     assert !safePath("../a.png")
     assert !safePath("a/../b.png")
-    assert !safePath("a b.png")
     assert !safePath("a\\b.png")
     assert !safePath("a%20.png")
-    assert !safePath("é.png")
+    assert !safePath("a:b.png")
+    assert !safePath("a?b.png")
+    assert !safePath("a#b.png")
     let long: str = std.text.with_capacity(513)
     for _ in 0..513 { long.push_byte('a') }
     assert !safePath(long)
+}
+
+test "a request url that is not UTF-8 is refused" {
+    provide { Sdl, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let assets = Assets.new(.None)
+        let block: Vec<u32> = [2u32, 9u32, 0u32, 0u32, 2u32, 0u32, 0xc3u32, 0x28u32]
+        send(mut assets, block)
+        let inbox = Inbox.new()
+        polled(mut assets, mut inbox)
+        assert inbox.records.len() == 1
+        assert inbox.records[0].words[0] == 35
+        assert recordText(inbox.records[0]) == "Refused asset path"
+    }
 }
 
 test "PNG request flips and premultiplies" {

@@ -78,6 +78,7 @@ The folders: `performance/` has speed, memory and its tests, `assets/` has model
 | [046](done/PRD-046-blood-gpu-library.md) | Rejected · bgpu missed the 5% CPU reduction on the two-thread stress scene | — |
 | [047](done/PRD-047-blood-network-backend.md) | Rejected · The network code in Blood saves at most 2.5 MB, and its cryptography has no audit | 042 |
 | [048](done/PRD-048-webgl2-fallback.md) | Done · A browser without WebGPU draws the same app with WebGL2 | — |
+| [066](done/PRD-066-gltf-loader-gaps.md) | Done · Model files that open in Three.js also open here, with the right pose | — |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

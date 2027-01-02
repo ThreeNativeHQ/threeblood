@@ -4,6 +4,14 @@ import { existsSync, readFileSync, mkdirSync, readdirSync, writeFileSync } from 
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { browser } from './reference/browser.mjs'
 
+// node test/gltf.mjs picture: the pictures of a model in assets/models/ and refused escapes, on both hosts.
+if (process.argv[2] === 'picture') {
+  const { run } = await import('./gltf-picture.mjs')
+  await run(process.argv[3])
+  await new Promise(done => process.stdout.write('', done))
+  process.exit(0)
+}
+
 const models = readdirSync('test/gltf/models').filter(name => /\.(glb|gltf)$/.test(name)).sort()
 assert(models.length >= 8, `expected the sample models, found ${models.length}`)
 
@@ -81,6 +89,9 @@ const mirrorHelpers = `  const encoder = new TextEncoder()
       put(targets.length)
       for (const target of targets) putAttribute(target)
     }
+    const { boundingBox: box, boundingSphere: sphere } = g
+    if (box) { put(1); for (const v of [...box.min, ...box.max]) put(v) } else put(0)
+    if (sphere) { put(1); for (const v of [...sphere.center, sphere.radius]) put(v) } else put(0)
   }
   const color = c => { put(c.r); put(c.g); put(c.b) }
   const putTexture = t => {
@@ -713,6 +724,53 @@ function makeBadVersionGlb() {
   return out
 }
 
+// A GLB with one triangle and two morph targets. edit changes the document, and add gives the index of a new accessor.
+function makeMorphGlb(edit = () => {}, padding = 0) {
+  const chunks = [], bufferViews = [], accessors = []
+  let offset = 0
+  const add = (values, type, size, range = {}) => {
+    const bytes = Buffer.from(new Float32Array(values).buffer)
+    bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: bytes.length })
+    chunks.push(bytes); offset += bytes.length
+    return accessors.push({ bufferView: bufferViews.length - 1, componentType: 5126, count: values.length / size, type, ...range }) - 1
+  }
+  const position = add([0,0,0, 1,0,0, 0,1,0], 'VEC3', 3, { min: [0,0,0], max: [1,1,0] })
+  const left = add([-5,0,0, 0,0,0, 0,0,0], 'VEC3', 3, { min: [-5,0,0], max: [0,0,0] })
+  const up = add([0,2,0, 0,0,0, 0,0,0], 'VEC3', 3, { min: [0,0,0], max: [0,2,0] })
+  const json = {
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ name: 'Morph', mesh: 0 }, { name: 'Loose' }],
+    meshes: [{ name: 'MorphMesh', primitives: [{ attributes: { POSITION: position }, targets: [{ POSITION: left }, { POSITION: up }] }] }],
+    accessors, bufferViews
+  }
+  edit(json, add)
+  json.buffers = [{ byteLength: offset + padding }]
+  const text = Buffer.from(JSON.stringify(json))
+  const jsonBytes = Buffer.concat([text, Buffer.alloc((4 - text.length % 4) % 4, 0x20)])
+  const head = Buffer.alloc(20), binHead = Buffer.alloc(8)
+  head.writeUInt32LE(0x46546c67, 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(28 + jsonBytes.length + offset + padding, 8)
+  head.writeUInt32LE(jsonBytes.length, 12); head.writeUInt32LE(0x4e4f534a, 16)
+  binHead.writeUInt32LE(offset + padding, 0); binHead.writeUInt32LE(0x004e4942, 4)
+  return Buffer.concat([head, jsonBytes, binHead, ...chunks, Buffer.alloc(padding)])
+}
+// CUBICSPLINE keys with unequal times, two values for each key of the weights, and a rotation.
+const splineBytes = makeMorphGlb((json, add) => {
+  const input = add([0, 1, 3], 'SCALAR', 1, { min: [0], max: [3] })
+  const weights = add([0,0, .1,.9, .5,-.5,  .2,.3, .8,.2, -.4,.6,  .1,.1, .3,.7, .2,.1], 'SCALAR', 1)
+  const h = Math.SQRT1_2
+  const rotation = add([0,0,0,0, 0,0,0,1, .6,0,.3,0,  0,.5,0,0, h,0,0,h, 0,.7,0,0,  .2,0,0,0, 0,h,0,h, 0,0,0,0], 'VEC4', 4)
+  json.animations = [{ name: 'Spline',
+    samplers: [{ input, output: weights, interpolation: 'CUBICSPLINE' }, { input, output: rotation, interpolation: 'CUBICSPLINE' }],
+    channels: [{ sampler: 0, target: { node: 0, path: 'weights' } }, { sampler: 1, target: { node: 0, path: 'rotation' } }] }]
+})
+// A material whose picture comes from an extension. fallback is the picture of the texture itself.
+const withTexture = (json, extension, source, mimeType, fallback) => {
+  json.images = [{ bufferView: 0, mimeType }]
+  json.extensionsUsed = [extension]
+  json.textures = [{ source: fallback, extensions: { [extension]: { source } } }]
+  json.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }]
+  json.meshes[0].primitives[0].material = 0
+}
+
 const extensionBytes = makeExtensionGlb()
 const coreBytes = makeCoreGlb()
 const badVersionBytes = makeBadVersionGlb()
@@ -727,6 +785,25 @@ async function freshProbe(fn, bytes, ...extra) {
   const n = e[fn](...(bytes ? [ip, bytes.length] : []), ...extra, op, cap)
   assert(n > 0 && n <= cap, `${fn} returned ${n}`)
   return Array.from(new Float64Array(e.memory.buffer, op, n))
+}
+
+// PRD-066 case 5: addresses inside a model decode %XX first, allow a space and a parent folder, and refuse escapes.
+{
+  const withPicture = uri => makeMorphGlb(json => {
+    json.images = [{ uri }]
+    json.textures = [{ source: 0 }]
+    json.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }]
+    json.meshes[0].primitives[0].material = 0
+  })
+  for (const uri of ['My%20Tex.png', '../tex.png', '%2e%2e/tex.png']) {
+    const values = await freshProbe('modelFiles', withPicture(uri), 1)
+    assert.equal(values[0], 1, `${uri} should load from models/: ${String.fromCharCode(...values.slice(2))}`)
+  }
+  for (const uri of ['../../x.png', '%2e%2e/%2e%2e/x.png', 'a%2fb.png', 'a%5cb.png', '%ZZ.png', 'a%25.png', '../x.png']) {
+    const values = await freshProbe('modelFiles', withPicture(uri), uri === '../x.png' ? 0 : 1)
+    assert.equal(values[0], -1, `${uri} should be refused`)
+  }
+  console.log('model file addresses passed')
 }
 
 await browser('node_modules/three', async page => {
@@ -810,6 +887,92 @@ await browser('node_modules/three', async page => {
     }, { base64: coreBytes.toString('base64'), mirror })
     for (const p of poses) compare(wasmCall('pose', coreBytes, p.clip, p.seconds), p.values, `core fixture at ${p.seconds}s`)
     console.log(`ok core fixture: ${expected.length} values, ${poses.length} poses`)
+  }
+  // Two morph targets: bounds, and a cubic clip at the keys and between them.
+  {
+    const base64 = splineBytes.toString('base64')
+    const run = args => page.evaluate(({ base64, mirror, args }) =>
+      (0, eval)(mirror)(Uint8Array.from(atob(base64), c => c.charCodeAt(0)), ...args), { base64, mirror, args })
+    compare(wasmCall('dump', splineBytes), await run([]), 'morph fixture')
+    for (const seconds of [0, .5, 1.3, 2]) compare(wasmCall('pose', splineBytes, 0, seconds), await run([0, seconds]), `morph fixture at ${seconds}s`)
+    console.log('ok morph fixture: bounds and 4 cubic poses')
+  }
+  // A picture that does not exist is an error in r188. Here it must be one too, and not a trap.
+  for (const name of ['EXT_texture_webp', 'EXT_texture_avif']) {
+    const bytes = makeMorphGlb(json => withTexture(json, name, 9, 'image/jpeg', 0))
+    const refused = await page.evaluate(async base64 => {
+      try { await (await fullLoader()).parseAsync(Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer, '') } catch { return true }
+      return false
+    }, bytes.toString('base64'))
+    assert(refused, `${name}: r188 loads a missing picture`)
+    assert.equal((await freshProbe('dump', bytes))[0], -1, `${name}: a missing picture gives no error`)
+    console.log(`ok ${name}: a missing picture is an error`)
+  }
+  // PRD-066 Phase 2: valid files that r188 loads also load here (cases 6 to 9).
+  {
+    const run = bytes => page.evaluate(async ({ base64, mirror }) => {
+      const data = Uint8Array.from(atob(base64), c => c.charCodeAt(0))
+      return (0, eval)(mirror)(data)
+    }, { base64: bytes.toString('base64'), mirror })
+    // Case 6: a buffer of 65 MiB. The document is the small morph fixture with padding, so r188 dumps the same.
+    {
+      const small = makeMorphGlb()
+      const large = makeMorphGlb(undefined, 65 << 20)
+      compare(await freshProbe('dump', large), await run(small), '65 MiB buffer')
+      console.log('ok 65 MiB buffer')
+    }
+    // Case 7: a KHR_animation_pointer channel has no node, so r188 skips it.
+    {
+      const bytes = makeMorphGlb((json, add) => {
+        const input = add([0, 1], 'SCALAR', 1)
+        const output = add([0, 1], 'SCALAR', 1)
+        json.extensionsUsed = ['KHR_animation_pointer']
+        json.animations = [{ samplers: [{ input, output }], channels: [{ sampler: 0, target: { path: 'pointer', extensions: { KHR_animation_pointer: { pointer: '/nodes/0/x' } } } }] }]
+      })
+      compare(wasmCall('dump', bytes), await run(bytes), 'KHR_animation_pointer channel')
+      console.log('ok KHR_animation_pointer channel')
+    }
+    // Case 8: a node outside all scenes gets its track, as in r188.
+    {
+      const bytes = makeMorphGlb((json, add) => {
+        const input = add([0, 1], 'SCALAR', 1)
+        const output = add([0, 0, 0, 1, 0, 0], 'VEC3', 3)
+        json.animations = [{ samplers: [{ input, output }], channels: [{ sampler: 0, target: { node: 1, path: 'translation' } }] }]
+      })
+      compare(wasmCall('dump', bytes), await run(bytes), 'animated node outside the scenes')
+      console.log('ok animated node outside the scenes')
+    }
+    // Case 9: a damaged KTX2 picture and a missing KTX2 file leave their map out, as in r188.
+    {
+      const bytes = makeMorphGlb(json => withTexture(json, 'KHR_texture_basisu', 0, 'image/ktx2', 0))
+      compare(wasmCall('dump', bytes), await run(bytes), 'damaged KTX2 picture')
+      console.log('ok damaged KTX2 picture')
+    }
+    {
+      const bytes = makeMorphGlb(json => {
+        json.images = [{ uri: 'missing.ktx2' }]
+        json.extensionsUsed = ['KHR_texture_basisu']
+        json.textures = [{ source: 0, extensions: { KHR_texture_basisu: { source: 0 } } }]
+        json.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }]
+        json.meshes[0].primitives[0].material = 0
+      })
+      compare(wasmCall('dump', bytes), await run(bytes), 'missing KTX2 file')
+      console.log('ok missing KTX2 file')
+    }
+    // Case 9: abort while the only KTX2 file of a model is on its way. The app gets the error and no model.
+    {
+      const bytes = makeMorphGlb(json => {
+        json.images = [{ uri: 'missing.ktx2' }]
+        json.extensionsUsed = ['KHR_texture_basisu']
+        json.textures = [{ source: 0, extensions: { KHR_texture_basisu: { source: 0 } } }]
+        json.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }]
+        json.meshes[0].primitives[0].material = 0
+      })
+      const values = await freshProbe('probeAbortKtx2', bytes)
+      assert.equal(values[0], 0, 'an aborted model load gave a model')
+      assert.equal(String.fromCharCode(...values.slice(2, 2 + values[1])), 'AbortError: the load was aborted')
+      console.log('ok aborted KTX2 model load')
+    }
   }
   // Parser and dependency API probes.
   const probeModels = [

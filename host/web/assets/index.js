@@ -61,7 +61,8 @@ export function assets(push, memory, device) {
   function get(ticket, url, options) {
     const controller = new AbortController()
     running.set(ticket, controller)
-    return fetch('./assets/' + url, { ...options && JSON.parse(options), signal: controller.signal })
+    // The bytes are UTF-8 on both sides already; only the characters that a url needs go in %XX.
+    return fetch('./assets/' + url.split('/').map(encodeURIComponent).join('/'), { ...options && JSON.parse(options), signal: controller.signal })
   }
   // file: the bytes of the picture, or nothing when the url has it. r188 applies the color profile of a picture inside a file.
   async function image(ticket, premultiplyCode, orientation, url, options, file) {

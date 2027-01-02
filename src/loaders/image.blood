@@ -127,6 +127,18 @@ priv fn failRequest(manager: LoadingManager, url: str, onError: Option<fn(str) -
     }
 }
 
+// A part of a model that is a KTX2 file: when it does not arrive, the model still loads without that picture.
+priv fn ktx2Part(req: LoadRequest) -> bool {
+    let load = req.model ?? return false
+    load.part.ends_with(".ktx2")
+}
+priv fn arriveEmptyPart(req: LoadRequest) {
+    if req.bytesLoad is .Some(done) {
+        let empty: Vec<u8> = Vec.new()
+        done(req, empty.view_of())
+    }
+}
+
 // Starts an image request for a texture. Returns its ticket, or 0 when the url was refused.
 priv fn beginImage(l: Loader, manager: LoadingManager, texture: Texture, generation: u32, url: str, premultiply: u32,
     orientation: u32, onLoad: Option<fn(Texture) -> ()>, onProgress: Option<fn(str, u64, u64) -> ()>,
@@ -156,7 +168,9 @@ priv fn requestFile(l: Loader, path: str, what: LoadRequest) {
     let cached = Cache.get(fileCacheKey(url))
     if cached is .None && (!validAssetPath(url) || !plainPath(url)) {
         failRequest(manager, url, what.onError)
-        if what.model is .Some(model) { modelFailed(model, "Cannot load ${url}") }
+        if what.model is .Some(model) {
+            if ktx2Part(what) { arriveEmptyPart(what) } else { modelFailed(model, "Cannot load ${url}") }
+        }
         if what.request != 0 { failFile(what.request, "Cannot load ${url}") }
         if what.group != 0u32 { cubeRelease(what.group, what.texture, what.generation) }
         return
@@ -243,7 +257,9 @@ priv fn imageFailed(record: three.gpu.Record) {
 priv fn loadFailed(req: LoadRequest, text: str) {
     let why = if req.aborted { "AbortError: the load was aborted" } else { text }
     if req.onError is .Some(report) { report(why) }
-    if req.model is .Some(model) { modelFailed(model, why) }
+    if req.model is .Some(model) {
+        if ktx2Part(req) && !req.aborted { arriveEmptyPart(req) } else { modelFailed(model, why) }
+    }
     if req.request != 0 { failFile(req.request, why) }
     req.manager.itemError(req.url)
     req.manager.itemEnd(req.url)
