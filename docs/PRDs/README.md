@@ -1,6 +1,6 @@
 # ThreeBlood · r188 plan
 
-**v1 is the port of the Three.js r188 public API to Blood** (João, 2026-12-28). The [roadmap](../../ROADMAP-v1.md) has the order, the lanes, the gates and the API rules. The [charter](../../CHARTER.md) governs all PRDs. The [status chart](../../README.md#port-status) shows the progress.
+**v1.0.0 is the port of the Three.js r188 public API to Blood** (João, 2026-12-28). The [roadmap](../releases/v1.0.0.md) has the order, the lanes, the gates and the API rules. The next version is [v1.9.0](../releases/v1.9.0.md). The [charter](../../CHARTER.md) governs all PRDs. The [status chart](../../README.md#port-status) shows the progress.
 
 | PRD | Deliverable | Depends on |
 |---|---|---|

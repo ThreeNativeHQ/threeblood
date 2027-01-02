@@ -5,7 +5,7 @@
 **Complexity:** 6 (MEDIUM)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-003, PRD-014, PRD-015, PRD-016, PRD-017, PRD-018, PRD-019
-**Lane:** leanpi. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Lane:** leanpi. Follow the [lane rules](../../releases/v1.0.0.md#lane-rules).
 **Work list:** [every member, with its r188 source and tests](../../api/PRD-004.md)
 
 ## Context
