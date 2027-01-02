@@ -2,7 +2,8 @@
 //   node test/platforms.mjs self                                   shows that the checks can fail
 //   node test/platforms.mjs draw <programs> <pictures>             300 frames of each app in <programs>/<app>/
 //   node test/platforms.mjs window <program>                       a window with real key and pointer input (Windows, macOS)
-//   node test/platforms.mjs phone <android|ios> <programs> <pictures>   as draw, on the running emulator, simulator or phone
+//   node test/platforms.mjs phone <android|ios> <programs> <pictures>   as draw and network, on the running emulator, simulator or phone
+//   node test/platforms.mjs network <program>                      both kinds of connection to test/net/server (Linux, Windows, macOS)
 //   node test/platforms.mjs touch <android|ios> <programs> <pictures>   a touch, the background and the return
 //   node test/platforms.mjs release android <programs> <pictures>   the signed cube on the screen, the background and the return
 //   node test/platforms.mjs appSettings <android|ios> <programs> <pictures>   run the apps with custom ids
@@ -12,6 +13,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodePng, encodePng } from './png.mjs'
+import { exchange, serve, until as wait } from './net/drive.mjs'
 
 // The apps and the time of their picture in seconds.
 export const APPS = { cube: '1', gpu: '0.5', stress: '10' }
@@ -176,6 +178,29 @@ async function window(program) {
   } finally { host.kill() }
 }
 
+// ---------- network ----------
+
+// The app of test/net connects to this port. start() starts it, and the server is at `host` for it. `listen` gets the port.
+async function connects(start, host, listen = () => {}) {
+  execFileSync('cargo', ['build', '--release', '--quiet', '--manifest-path', 'test/net/server/Cargo.toml'], { stdio: 'inherit' })
+  const server = await serve({ control: 47042, host })
+  try {
+    for (const port of [47042, server.port]) listen(port)
+    start()
+    await wait('the network app', () => server.apps === 1, 120000)
+    await exchange(server)
+  } finally { server.stop() }
+}
+async function network(program) {
+  let host, log = ''
+  try {
+    await connects(() => {
+      host = spawn(program, [], { env: { ...process.env, STRESS_CPU_ADAPTER: '1' }, stdio: ['ignore', 'ignore', 'pipe'] })
+      host.stderr.on('data', data => { log += data })
+    })
+  } catch (error) { throw Error(error.message + ': ' + log, { cause: error }) } finally { host?.kill() }
+}
+
 // ---------- phones ----------
 
 const APP = 'org.threeblood.app'
@@ -186,6 +211,9 @@ const simctl = (...args) => call('xcrun', 'simctl', ...args)
 // One phone each: the running Android device or emulator, and the running iOS simulator.
 const phones = (id = APP) => ({
   android: {
+    // The emulator has the computer at 10.0.2.2. WebSocket takes ws only for localhost, so adb forwards its ports.
+    host: '10.0.2.2',
+    listen: port => adb('reverse', 'tcp:' + port, 'tcp:' + port),
     install: folder => adb('install', '-r', '-g', join(folder, 'threeblood.apk')),
     start(settings, debug = true) {
       adb('shell', 'am', 'force-stop', id)
@@ -257,6 +285,11 @@ async function phone(platform, programs, pictures) {
   await capture(device, platform, 'picture', pictures, 'cube')
   assert.match(device.log(), /^record 32 \d+ 16 16 1024 /m, 'the PNG of the package')
   drawnPicture(join(pictures, 'picture.png'), 'picture')
+  device.install(join(programs, 'net'))
+  try { await connects(() => device.start({ STRESS_CPU_ADAPTER: '1' }), device.host, device.listen) } catch (error) {
+    throw Error(`${error.message}: ${device.log().slice(-2000)}`, { cause: error })
+  }
+  device.stop()
   if (platform === 'android') await stream(device, programs)
 }
 // A stream plays from the package: test/audio-stream loops a 1000 Hz tone and writes the samples of its voice.
@@ -364,6 +397,6 @@ async function release(platform, programs, pictures) {
 }
 
 const [mode, ...args] = process.argv.slice(2)
-const modes = { self, draw, window, compare, phone, touch, release, appSettings }
-assert(modes[mode], 'usage: node test/platforms.mjs self | draw | window | phone | touch | release | appSettings | compare')
+const modes = { self, draw, window, network, compare, phone, touch, release, appSettings }
+assert(modes[mode], 'usage: node test/platforms.mjs self | draw | window | network | phone | touch | release | appSettings | compare')
 await modes[mode](...args)

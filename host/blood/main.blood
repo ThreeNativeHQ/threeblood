@@ -118,9 +118,10 @@ fn App.resize(mut app: App, width: f64, height: f64) needs { std.Unsafe } {
 }
 
 // Hands the input to the app. The app must wait at this time.
-fn App.feed(app: App, mut exec: Exec, wait: bool, lanes: Lanes) needs { wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio } {
+fn App.feed(app: App, mut exec: Exec, wait: bool, lanes: Lanes) needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
     exec.collect(wait)
     exec.assets.poll(wait, mut exec.inbox, lanes)
+    exec.net.poll(mut exec.inbox)
     app.out.edit { words => exec.inbox.feed(mut words[..]) }
 }
 
@@ -136,7 +137,7 @@ fn App.close(app: App) needs { std.Unsafe } { if app.handle != 0 { web.dispose(a
 
 // The frame to draw. One thread makes it now. The app thread made it in the last turn, and makes the next one while this one is
 // drawn. A capture waits for its answers, so it draws the frame of this turn.
-fn App.frame(mut app: App, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, mut exec: Exec, lanes: Lanes, time: f64, wait: bool) -> Result<std.web.Ref<Vec<u32>>, str> needs { wgpu.Gpu, Wgpu, Sdl, std.Unsafe, std.sys.Stdio } {
+fn App.frame(mut app: App, orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, mut exec: Exec, lanes: Lanes, time: f64, wait: bool) -> Result<std.web.Ref<Vec<u32>>, str> needs { wgpu.Gpu, Wgpu, SoundLibrary, Sdl, std.Unsafe, std.sys.Stdio } {
     if app.handle != 0 {
         app.feed(mut exec, wait, lanes)
         if runApp(app.handle, time, app.out) { return .Ok(app.out) }
@@ -332,6 +333,7 @@ fn captureFrames(settings: Settings, orders: std.sync.Channel<Order>, answers: s
     }
     log("wrote $path, ${exec.live()} live GPU objects")
     app.close()
+    exec.net.close()
     .Ok(())
 }
 

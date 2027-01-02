@@ -44,11 +44,12 @@
 | [039](PRD-039-extras-packages.md) | Five optional packages: mesh BVH, camera controls, SDF text, instanced mesh, CSG | 017, 036 |
 | [040](done/PRD-040-background-decode.md) | Done · A native app reads and decodes files without stopping its frames | 028 |
 | [041](PRD-041-audio-stream.md) | Long music plays from its file, without decoding it all into memory | 024 |
-| [042](PRD-042-network-connection.md) | An app talks to a server over WebTransport (UDP) or WebSocket | 024, 028 |
+| [042](done/PRD-042-network-connection.md) | Done · An app talks to a server over WebTransport (UDP) or WebSocket | 024, 028 |
 | [043](PRD-043-matched-benchmarks.md) | Benchmarks that compare equal work, and a terrain that is not slower than r188 | 003 |
 | [044](PRD-044-cluster-culling.md) | Stopped · Big meshes draw only the triangle groups that the camera can see | 043 |
 | [045](done/PRD-045-avif-exr.md) | Done · AVIF pictures load in native apps, and EXR files load everywhere | 040 |
 | [046](done/PRD-046-blood-gpu-library.md) | Rejected · bgpu missed the 5% CPU reduction on the two-thread stress scene | — |
+| [047](done/PRD-047-blood-network-backend.md) | Rejected · The network code in Blood saves at most 2.5 MB, and its cryptography has no audit | 042 |
 | [048](PRD-048-webgl2-fallback.md) | A browser without WebGPU draws the same app with WebGL2 | — |
 | [049](PRD-049-small-download.md) | A game creator starts with a download of 25 MB, not 206 MB | 007, 027 |
 
