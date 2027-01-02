@@ -49,10 +49,19 @@ function titleOf(name) {
 async function asset(path) {
   const cached = join(root, '.tools/official-r188', path)
   if (!existsSync(cached)) {
-    const answer = await fetch(R188 + path)
-    assert(answer.ok, `${path}: ${answer.status}`)
-    mkdirSync(dirname(cached), { recursive: true })
-    writeFileSync(cached, Buffer.from(await answer.arrayBuffer()))
+    // One network error among many downloads must not stop the deploy.
+    for (let left = 3; ; left--) {
+      try {
+        const answer = await fetch(R188 + path)
+        assert(answer.ok, `${path}: ${answer.status}`)
+        mkdirSync(dirname(cached), { recursive: true })
+        writeFileSync(cached, Buffer.from(await answer.arrayBuffer()))
+        break
+      } catch (error) {
+        if (!left) throw error
+        await new Promise(done => setTimeout(done, 5000))
+      }
+    }
   }
   return cached
 }
