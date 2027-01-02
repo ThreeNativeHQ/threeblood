@@ -81,11 +81,11 @@ const inline = text => esc(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'
 const readme = read('README.md'), performance = read('docs/performance/README.md')
 const rows = section(readme, '## Benchmarks').split('\n').filter(line => /^\|.*\d\.\d/.test(line)).map(line => {
   const [engine, host, fps, cpu, gpu] = line.split('|').slice(1, -1).map(cell => cell.trim())
-  return { engine, host, fps: parseFloat(fps), range: fps.match(/\((.+)\)/)[1], cpu, gpu }
+  return { engine: engine.replace(/\[(.+?)\]\(.+?\)/g, '$1'), host, fps: parseFloat(fps), range: fps.match(/\((.+)\)/)[1], cpu, gpu }
 })
 assert(rows.length >= 6, 'README benchmark table changed its form')
 const row = (engine, host) => rows.find(r => r.engine.startsWith(engine) && r.host.includes(host)) ?? assert.fail(`no row ${engine}, ${host}`)
-const web = [row('ThreeBlood, one', 'Chromium'), row('Three.js', 'Chromium')]
+const web = [row('ThreeBlood, equal', 'Chromium'), row('Three.js r188 with', 'Chromium'), row('Three.js r188, no', 'Chromium')]
 const native = [row('ThreeBlood, one', 'Native'), ...rows.filter(r => r.host.includes('Native') && !r.engine.startsWith('ThreeBlood')).sort((a, b) => b.fps - a.fps)]
 const times = (a, b) => (a.fps / b.fps).toFixed(a.fps / b.fps < 10 ? 1 : 0)
 const webHost = web[0].host, round = section(readme, '## Benchmarks').match(/ran on (\d{4}-\d\d-\d\d) at (.+?)\./)
@@ -198,7 +198,7 @@ ${cards(SCENES.slice(1).concat(SCENES[0]))}
 </section>
 
 <section>
-<h2>${times(...web)} times the frame rate of Three.js in our stress scene</h2>
+<h2>${times(...web)} times the frame rate of batched Three.js in our stress scene</h2>
 ${chart(webHost, web)}
 ${chart(native[0].host, native)}
 <p class="lead">Measured on ${round[1]} at ${round[2]}, on one desktop (${machine}). Scenes with many separate or animated meshes gain the most. Scenes with few draws can gain little or lose. <a href="/benchmarks/">See all results, with the cases where Three.js is faster</a>.</p>
@@ -265,14 +265,14 @@ add({
   description: `One stress scene in Three.js r188, ThreeBlood, Godot and threerust: FPS, CPU and GPU time per frame, and the cases where ThreeBlood is slower.`,
   data: crumbs(['ThreeBlood', '/'], ['Benchmarks', '/benchmarks/']),
   body: `<section class="top"><h1>The same scene <em>in four engines</em></h1>
-<p class="lead">In the browser, ThreeBlood drew our stress scene at ${Math.round(web[0].fps)} FPS and Three.js r188 at ${Math.round(web[1].fps)} FPS. As a native program it reached ${Math.round(native[0].fps).toLocaleString('en-US')} FPS, ${times(native[0], native[1])} times the best Godot result. The scene has ${counts[0]} trees, ${counts[1]} rocks, ${counts[2]} houses, ${counts[3]} props and ${counts[4]} walking characters.</p></section>
+<p class="lead">In the browser, with the same number of triangles, ThreeBlood drew our stress scene at ${Math.round(web[0].fps)} FPS and Three.js r188 with automatic batching at ${Math.round(web[1].fps)} FPS. Without batching, Three.js reached ${Math.round(web[2].fps)} FPS. <a href="${REPO}/tree/main/bench/threert">Run the comparison yourself</a>. As a native program it reached ${Math.round(native[0].fps).toLocaleString('en-US')} FPS, ${times(native[0], native[1])} times the best Godot result. The scene has ${counts[0]} trees, ${counts[1]} rocks, ${counts[2]} houses, ${counts[3]} props and ${counts[4]} walking characters.</p></section>
 <section><h2>Frames per second</h2>${chart(webHost, web)}${chart(native[0].host, native)}</section>
 <section><h2>All results</h2><div class="scroll" tabindex="0" role="region" aria-label="Benchmark results"><table class="numbers"><thead><tr><th scope="col">Engine</th><th scope="col">Host</th><th scope="col">FPS</th><th scope="col">Lowest to highest</th><th scope="col">CPU ms</th><th scope="col">GPU ms</th></tr></thead><tbody>
 ${rows.map(r => `<tr${r.engine.startsWith('ThreeBlood') ? ' class="ours"' : ''}><th scope="row">${r.engine}</th><td>${r.host}</td><td>${r.fps}</td><td>${r.range}</td><td>${r.cpu}</td><td>${r.gpu}</td></tr>`).join('\n')}
 </tbody></table></div>
 <p>Each row is the median of three runs on ${round[1]} at ${round[2]}, on ${machine}. CPU and GPU are the median times per frame.</p></section>
 <section><h2>When to expect a gain</h2><ul class="plain">${gains.map(g => `<li>${g}</li>`).join('')}</ul></section>
-<section><h2>What is different between the engines</h2><p class="lead">ThreeBlood keeps static shadows between frames, and the other engines redraw them in each frame. Godot draws the same objects and poses with its own lighting. <a href="${REPO}/blob/main/docs/performance/README.md">The raw rows, settings and method are on GitHub</a>.</p></section>`,
+<section><h2>What is different between the engines</h2><p class="lead">ThreeBlood and the batching of Three.js keep static shadows between frames, and the other engines redraw them in each frame. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. <a href="${REPO}/blob/main/docs/performance/README.md">The raw rows, settings and method are on GitHub</a>.</p></section>`,
 })
 
 // --- live scenes ---
