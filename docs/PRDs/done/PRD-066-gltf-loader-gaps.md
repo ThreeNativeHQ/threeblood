@@ -1,6 +1,8 @@
 # PRD-066 — Model files that open in Three.js also open here
 
-**Status:** IN PROGRESS
+**Closed:** 2027-01-02 at `5ef248a6`, PR #50, archived to `done/`.
+
+**Status:** DONE — 2027-01-02. Every phase and acceptance box verified.
 **Release:** [v1.10.0](../../releases/v1.10.0.md)
 **Priority:** P1 — valid models fail to load, one damaged file stops the app, and some animations give a wrong pose (AC-1 to AC-6).
 **Complexity:** 2 (HIGH)
