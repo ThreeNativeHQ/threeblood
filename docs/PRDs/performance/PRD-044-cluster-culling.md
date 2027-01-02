@@ -1,6 +1,7 @@
 # PRD-044 — Big meshes draw only the triangle groups that the camera can see
 
 **Status:** STOPPED, not merged. The code stays on the branch `cluster-culling`
+**Release:** none, the work stopped
 **Priority:** P1 — the terrain of [issue #37](https://github.com/ThreeNativeHQ/threeblood/issues/37) ties with r188 on the GPU after PRD-043.
 **Complexity:** 4 (MEDIUM)
 **Owner:** ThreeBlood engineering

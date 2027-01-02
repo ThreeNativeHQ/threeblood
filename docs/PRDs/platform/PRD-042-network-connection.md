@@ -3,6 +3,7 @@
 **Status:** NOT STARTED
 **Priority:** P1 — no app can open a connection to a server (AC-1, AC-2), and PRD-055 of the engine on top needs this first.
 **Complexity:** 8 (HIGH)
+**Release:** [v1.9.0](../../releases/v1.9.0.md)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-024 (host input records), PRD-028 (the two threads of the host)
 
