@@ -1,0 +1,36 @@
+// Decodes each AVIF file of the arguments to <file>.rgba, and prints one line for each. test/avif.mjs runs it:
+// a wrong file must give an error line, and no file may end the program.
+namespace avif_cli
+
+// The limit of the native host, host/blood/assets.blood.
+const MAX_PIXELS: u64 = 134217728
+
+fn decode(bytes: [u8]) -> Result<(u64, u64, Vec<u8>), str> {
+    try {
+        let file = blood_avif.File.open(bytes)?
+        if file.full_width * file.full_height > MAX_PIXELS { return .Err("Memory limit exceeded") }
+        .Ok((file.width, file.height, file.decode_rgba8()?))
+    } catch { blood_avif.Error { why } => .Err(why.clone()) }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        // After --planes, each file also gives <file>.yuv: the planes of its first picture, before any colour or turn.
+        let planes = false
+        for path in std.os.args() {
+            if path == "--planes" { planes = true; continue }
+            let bytes = std.sys.Fs.read(path)?
+            if planes {
+                let raw = try { blood_avif.decode_raw_planes(bytes.view_of(), false)? } catch { blood_avif.Error { why } => { std.sys.Stdio.write_out("$path error $why\n")?; continue } }
+                std.sys.Fs.write("$path.yuv", raw.1)?
+            }
+            match decode(bytes.view_of()) {
+                .Ok((width, height, pixels)) => {
+                    std.sys.Fs.write("$path.rgba", pixels)?
+                    std.sys.Stdio.write_out("$path ok $width $height\n")?
+                }
+                .Err(why) => std.sys.Stdio.write_out("$path error $why\n")?
+            }
+        }
+    }
+}

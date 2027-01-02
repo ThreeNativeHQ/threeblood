@@ -15,6 +15,7 @@ priv const FREE: u64 = 144
 priv const INPUT: u64 = 192
 priv const NEXT: u64 = 240
 priv const CACHE: u64 = 248
+priv const BORN: u64 = 256
 
 // Each stream is a Vec that owns the memory, then its address, length and capacity in words.
 priv const ADDRESS: u64 = 24
@@ -30,9 +31,9 @@ priv const FIRST: u64 = 4
 }
 
 @cold priv fn open() -> u64 {
-    let root = std.web.cells<u64>(32)
-    for i: u64 in 0..5 {
-        let stream = root + i * 48
+    let root = std.web.cells<u64>(38)
+    for i: u64 in 0..6 {
+        let stream = root + if i == 5 { BORN } else { i * 48 }
         std.web.store<Vec<u32>>(stream, Vec.new())
         std.web.store<u64>(stream + ADDRESS, 0)
         std.web.store<u64>(stream + LENGTH, 0)
@@ -97,10 +98,13 @@ priv fn create(code: u32) -> u32 {
     if free > 0 {
         std.web.store<u64>(root + FREE + LENGTH, free - 1)
         id = std.web.load<u32>(std.web.load<u64>(root + FREE + ADDRESS) + (free - 1) * 4)
+        let born = std.web.load<u64>(root + BORN + ADDRESS) + (id.to_u64() - FIRST) * 4
+        std.web.store<u32>(born, std.web.load<u32>(born) + 1)
     } else {
         let next = std.web.load<u64>(root + NEXT)
         std.web.store<u64>(root + NEXT, next + 1)
         id = next.to_u32()
+        push(root + BORN, 0)
     }
     push(root + CREATE, code)
     push(root + CREATE, id)
@@ -119,6 +123,14 @@ priv fn release(id: u32) {
     assert id >= FIRST.to_u32()
     push(state() + DESTROY, id)
 }
+
+// How many objects had this ID before. An ID comes back after its object is gone, so who keeps an ID to compare it later
+// keeps this number too. The canvas and the DFG table of the host have fixed IDs, which are not in the list.
+pub fn born(id: u32) -> u32 {
+    if id.to_u64() < FIRST || id.to_u64() >= std.web.load<u64>(state() + NEXT) { 0 } else { std.web.load<u32>(std.web.load<u64>(state() + BORN + ADDRESS) + (id.to_u64() - FIRST) * 4) }
+}
+// Adds these numbers behind the IDs of a list.
+pub fn addBorn(mut ids: Vec<u32>) { for i: u64 in 0..ids.len() { ids.push(born(ids[i])) } }
 
 // One address that belongs to the renderer: the record of its GPU objects.
 pub fn cache() -> u64 { std.web.load<u64>(state() + CACHE) }

@@ -67,7 +67,7 @@ Desktop, Linux, Chromium of Playwright, 2027-01-01.
 
 ## The command, for other engines
 
-Menstrual Blood builds its streamed clips on this (its PRD-050).
+BloodVolt builds its streamed clips on this (its PRD-050).
 
 | Call | Use |
 |---|---|

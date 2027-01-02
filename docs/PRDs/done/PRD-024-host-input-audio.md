@@ -5,7 +5,7 @@
 **Complexity:** 6 (MEDIUM)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-006, PRD-017
-**Lane:** Opus. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Lane:** Opus. Follow the [lane rules](../../releases/v1.0.0.md#lane-rules).
 
 ## Context
 
