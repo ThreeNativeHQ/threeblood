@@ -25,14 +25,14 @@ pub fn increment(at: u64) {
 pub fn root() {}
 @export("exercise") pub fn exercise(at: u64, id: u32) -> u32 {
     let sum = 0u32
-    let kept: Vec<Vec<u32>> = []
+    let kept: Vec<buf<u32>> = []
     for i: u64 in 0..20000 {
         let size = 65 + i % 500
         let a: Vec<u32> = []
         for j: u64 in 0..size { a.push(id) }
-        let zero: Vec<u32> = std.buf.filled(size, 0u32)
+        let zero = std.buf.filled(size, 0u32)
         for j: u64 in 0..size { sum += zero[j] * 1000003 }
-        kept.push(move zero)
+        kept.push(zero)
         std.probe.increment(at)
         sum += a[i % 65]
     }
