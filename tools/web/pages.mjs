@@ -13,8 +13,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..'), out = jo
 const REPO = 'https://github.com/ThreeNativeHQ/threeblood', R188 = 'https://raw.githubusercontent.com/mrdoob/three.js/r188/examples/'
 const FILES = JSON.parse(readFileSync(join(root, 'test/official/files.json'), 'utf8'))
 const OWN = ['lanterns', 'arena', 'stress', 'cube']
-// This one plays a clip of a film that is not free to publish.
-const SKIP = ['textures_2d-array_compressed']
+// The first one plays a clip of a film that is not free to publish. The others draw to more than one canvas, and the web host shows only the first.
+const SKIP = ['textures_2d-array_compressed', 'multiple_canvas', 'reversed_depth_buffer', 'camera_logarithmicdepthbuffer']
 const names = [...OWN, ...readdirSync(join(root, 'examples/official')).filter(name => !SKIP.includes(name)).sort()]
 const dirOf = name => OWN.includes(name) ? `examples/${name}` : `examples/official/${name}`
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -66,7 +66,8 @@ async function build(name) {
       for (const path of FILES[name] ?? []) cpSync(await asset(path), join(app, 'assets', path))
       execFileSync(join(root, 'tools/web/build'), [app], { cwd: work, stdio: 'inherit' })
     }
-    const file = join(work, 'dist/index.html'), html = readFileSync(file, 'utf8'), title = `<title>${titleOf(name)} | ThreeBlood</title><link rel="icon" href="../mark.svg">`
+    // Some scenes are transparent, and the r188 pages are black behind them.
+    const file = join(work, 'dist/index.html'), html = readFileSync(file, 'utf8'), title = `<title>${titleOf(name)} | ThreeBlood</title><link rel="icon" href="../mark.svg"><style>body { background: #000; color: #fff }</style>`
     assert(/<title>.*?<\/title>/.test(html) && html.includes('<canvas>'), 'host/web/gpu/index.html changed its form')
     writeFileSync(file, html.replace(/<title>.*?<\/title>/, title) + `<nav style="position:fixed;right:12px;bottom:12px;padding:6px 12px;font:14px system-ui,sans-serif;background:#000b;border-radius:8px"><a href="../" style="color:#fff">All examples</a> &nbsp; <a href="${REPO}/tree/main/${dirOf(name)}" style="color:#fff">Source</a></nav>\n`)
     rmSync(to, { recursive: true, force: true })
@@ -90,7 +91,7 @@ const DESCRIPTIONS = {
   lanterns: 'A tall ship on a night sea, with 1,200 paper lanterns that rise into the Milky Way.', arena: 'A small game with an animated character that you control.',
   stress: 'The scene of our benchmarks, with a frame counter.', cube: 'The smallest complete app. Start here.',
   lines_fat: 'Lines with a width in pixels or in world units.', materials_alphahash: 'Transparency without sorting, from a hashed pattern.', materials_lightmap: 'A baked light map on a static scene.',
-  morphtargets_face: 'A face that blends between recorded expressions.', multiple_canvas: 'One renderer that draws into many canvases.', pmrem_cubemap: 'A filtered environment map from a cube map.',
+  morphtargets_face: 'A face that blends between recorded expressions.', pmrem_cubemap: 'A filtered environment map from a cube map.',
   pmrem_equirectangular: 'A filtered environment map from an equirectangular picture.', storage_buffer: 'A compute shader that inverts a storage buffer, and a material that shows it.',
   materials_texture_manualmipmap: 'A texture with mipmaps from the app, next to the automatic ones.', lights_rectarealight: 'Lights with the shape of a rectangle.', equirectangular: 'A panorama as the background.',
   materials_envmaps: 'Reflections from a cube map or an equirectangular picture.', lights_sunlight: 'A sun with cascaded shadows and a sky. W, A, S and D move, and the mouse looks around.', parallax_uv: 'Ice with depth below its surface.',
@@ -100,7 +101,7 @@ const DESCRIPTIONS = {
   loader_gltf_anisotropy: 'Brushed metal with the KHR_materials_anisotropy extension.', loader_gltf_dispersion: 'Glass that splits light, with KHR_materials_dispersion.', loader_gltf_iridescence: 'Thin film colors, with KHR_materials_iridescence.',
   loader_gltf_sheen: 'Velvet, with KHR_materials_sheen.', loader_gltf_transmission: 'Glass with KHR_materials_transmission.', loader_gltf_diffuse_roughness: 'A sweep of KHR_materials_diffuse_roughness.',
   lights_physical: 'A light bulb with physical units.', shadowmap_vsm: 'Soft shadows from variance shadow maps.', postprocessing_bloom: 'Bloom over the bright parts of a model.', postprocessing_ssaa: 'Antialiasing from many shifted pictures.', postprocessing_ssr_mirror: 'Mirrors that trace the picture, with a blur for rough parts.',
-  pmrem_test: 'Spheres that compare filtered environments with a direct light.', camera: 'A perspective and an orthographic camera, with their helpers.', camera_logarithmicdepthbuffer: 'Objects from a micrometer up to cosmic sizes in one scene, with and without a logarithmic depth buffer.',
+  pmrem_test: 'Spheres that compare filtered environments with a direct light.', camera: 'A perspective and an orthographic camera, with their helpers.',
   tsl_halftone: 'Shading with a pattern of printed dots.',
   tsl_noise_smoothing: 'Spatial smoothing and accumulation over time, against the noise of a dithered sphere.',
   compute_birds: 'A flock of birds that avoids your pointer.',
@@ -136,7 +137,6 @@ const DESCRIPTIONS = {
   multiple_rendertargets: 'One pass that writes color and normals.',
   multiple_rendertargets_readback: 'The pixels of two targets, read back to the app.',
   multisampled_renderbuffers: 'A render target with multisample antialiasing.',
-  reversed_depth_buffer: 'The precision of a normal, a logarithmic and a reversed depth buffer.',
   backdrop: 'Objects that change the color of what is behind them.',
   backdrop_area: 'Glass boxes that blur what is behind them, by depth.',
   camera_array: 'Many cameras in one render call.',

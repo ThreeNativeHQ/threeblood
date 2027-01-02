@@ -1,7 +1,7 @@
 // Opens the pages of _site in Chromium with a real graphics card: each example draws, loads all its files and has no error.
 //   node test/pages.mjs            after `node tools/web/pages.mjs build 0 1`. It also checks the catalog, if `index` ran.
 //   SHOTS=1 node test/pages.mjs    also takes the pictures in docs/images/examples again (needs ImageMagick)
-//   ONLY=cube,mrt node test/pages.mjs
+//   ONLY=cube,catalog node test/pages.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -83,7 +83,7 @@ try {
   if (process.env.SHOTS) mkdirSync(shots, { recursive: true })
   const waiting = [...names]
   await Promise.all(Array.from({ length: 4 }, async () => { while (waiting.length) await example(waiting.shift()) }))
-  if (!only && existsSync(join(out, 'index.html'))) await catalog()
+  if ((!only || only.includes('catalog')) && existsSync(join(out, 'index.html'))) await catalog()
 } catch (error) { failures.push(error.message) } finally {
   await browser.close()
   server.close()
