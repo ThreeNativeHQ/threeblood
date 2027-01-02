@@ -42,7 +42,7 @@ Browser CPU time covers the page thread. Godot draws the same objects and poses 
 - **Few draws, or meshes that you already instance:** expect a small gain or a loss. In our test, ThreeBlood took 8% less time per frame for 10,000 instanced boxes and 21% less for 127 terrain meshes, but longer in short bursts of frames. Before these changes, a user measured [both cases](https://github.com/ThreeNativeHQ/threeblood/issues/37). With 127 terrain draws, ThreeBlood took 23% more time per frame than Three.js on WebGPU. With 10,000 boxes in four `InstancedMesh` batches, it took 1.41 ms of CPU time and Three.js took 0.78 ms.
 - **Phones:** not measured. Android runs only in an emulator, and the build for a real iPhone is not run.
 
-The same scenes in both engines, with equal pictures, in Chromium at 1920×1080 on an RTX 2080 and a Ryzen 9 5900X. Each value is the median of 7 alternating pairs on 2027-01-01 at load 2 to 3, in ms per frame.
+The same scenes in both engines, with equal pictures, in headless Chromium 161 at 1920×1080 on an RTX 2080 and a Ryzen 9 5900X. Each value is the median of 7 alternating pairs on 2027-01-01 at load 2 to 3, in ms per frame.
 
 | Scene | Engine | Draws | CPU | GPU | Whole frame, sustained | Whole frame, bursts of 12 |
 |---|---|---:|---:|---:|---:|---:|

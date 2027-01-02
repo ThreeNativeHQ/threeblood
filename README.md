@@ -15,7 +15,7 @@
 
 **Do you want to make a full game?** Use [BloodVolt](https://github.com/ThreeNativeHQ/bloodvolt), our game engine on top of ThreeBlood, with the Unity API.
 
-[Quick start](#quick-start) · [Examples](examples/official/) · [Benchmarks](#benchmarks) · [Port status](#port-status) · [Releases](https://github.com/ThreeNativeHQ/threeblood/releases) · [Contributing](CONTRIBUTING.md) · [Discord](https://discord.gg/WbZjUc32D3)
+[Live demo](https://threenativehq.github.io/threeblood/) · [Quick start](#quick-start) · [Examples](examples/official/) · [Benchmarks](#benchmarks) · [Port status](#port-status) · [Releases](https://github.com/ThreeNativeHQ/threeblood/releases) · [Contributing](CONTRIBUTING.md) · [Discord](https://discord.gg/WbZjUc32D3)
 
 [![A tall ship on a dark mirror sea, between glowing paper lanterns that rise into the Milky Way](docs/images/lanterns.webp)](examples/lanterns/)
 
@@ -68,7 +68,7 @@ The [cube](examples/cube/main.blood) is the smallest complete app. [143 official
 
 [![FPS in the stress scene: ThreeBlood with equal work 787, Three.js with ThreeRT batching 197, Three.js r188 37, ThreeBlood as it ships 957](bench/threert/result.png)](bench/threert/)
 
-**Equal work** means that ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching. You can [run this comparison](bench/threert/README.md#run-it) with one command.
+**Equal work** means that ThreeBlood draws the full shadow meshes and the same number of triangles as Three.js with batching. You can [run this comparison](bench/threert/README.md#run-it) with one command, or [open the scene in your browser](https://threenativehq.github.io/threeblood/) with a frame counter.
 
 The stress scene ran on 2027-01-01 at 1280×720 with 4× MSAA. The native rows and the browser rows are two separate rounds. Each line shows the median of three runs and the FPS range. CPU and GPU are the median times per frame.
 
