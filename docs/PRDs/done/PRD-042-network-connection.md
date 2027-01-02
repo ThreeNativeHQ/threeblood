@@ -1,6 +1,8 @@
 # PRD-042 — An app talks to a server over WebTransport or WebSocket
 
-**Status:** IN PROGRESS
+**Closed:** 2027-01-01 at `288bc5e8`, archived to `done/`.
+
+**Status:** DONE — 2027-01-01. Every phase and acceptance box verified.
 **Priority:** P1 — no app can open a connection to a server (AC-1, AC-2), and PRD-055 of the engine on top needs this first.
 **Complexity:** 8 (HIGH)
 **Owner:** ThreeBlood engineering
@@ -73,13 +75,13 @@ The test server is a small Rust program in `test/net/server/`. It sends back wha
 - [x] AC-3 [local]: With 5% of the UDP packets dropped by a proxy in the test, all stream bytes arrive in order, and datagrams after a lost one still arrive. — proof: `node test/net.mjs` — Evidence: Chromium: 160 of 3,037 packets dropped, 446 of 500 datagrams arrive. Linux: 105 of 1,947 and 452 of 500. The 1 MiB is in order in both.
 - [x] AC-4 [local]: A closed port, a wrong certificate, a refused address and a server that stops each give one closed record with a reason. No socket and no thread stays after `netClose`. — proof: `node test/net.mjs` — Evidence: passes in Chromium with 1 and 2 threads on the merged tree (bbdab53). On Linux, `net.rs` passes two full runs and 6 more runs of this part in a program without a window (bbdab53). The real host passes this part in 5 of 5 runs.
 - [x] AC-5 [local]: An app that gets no frames for 10 seconds while the server sends stays inside the limits of point 5. — proof: `node test/net.mjs` — Evidence: passes in Chromium, 10 of 10 runs (ad824ae): 257 to 285 datagrams, 983,040 bytes and 87,382 empty messages after 10 seconds. Streams that a server opens take 240.8 MiB on Linux without the receive limits, and 0 to 2.8 MiB with them (d4efe84). On Linux without a window, `net.rs` passes 10 of 10 runs at a load of 13 to 20, and two full runs (bbdab53): 257 to 267 datagrams, 983,040 bytes, 87,382 empty messages, and at most 19.8 MiB more memory. The real host passes 3 of 3 runs in a row (70817910): gaps of 10.9 to 16.3 seconds, 258 to 265 datagrams, and 16.6 to 20.9 MiB more memory. One run before that stopped because its long frame took only 8.4 seconds, so the frame is longer now.
-- [ ] AC-6 [local]: An app without a connection starts no thread, opens no socket and loads no `net.js`. The stress scene is not slower than on `main`, as the median of three alternating pairs. The growth of the Linux program is recorded here. — proof: `BENCH=1 node test/net.mjs` — Evidence: the Linux program of `examples/stress` has 24,473,800 bytes (bbdab53), 2,527,408 more than `main` with audio (21,946,392). It was 3,280,168 more before the release build dropped the log text and made small code of 13 network packages. Without a connection the program has no network thread and no socket, and the page does not load `net.js` (70817910). The speed is open.
+- [x] AC-6 [local]: An app without a connection starts no thread, opens no socket and loads no `net.js`. The stress scene is not slower than on `main`, as the median of three alternating pairs. The growth of the Linux program is recorded here. — proof: `BENCH=1 node test/net.mjs` — Evidence: the Linux program of `examples/stress` has 24,473,800 bytes (bbdab53), 2,527,408 more than `main` with audio (21,946,392). It was 3,280,168 more before the release build dropped the log text and made small code of 13 network packages. Without a connection the program has no network thread and no socket, and the page does not load `net.js` (70817910). The stress scene is not slower than on `main` (7ec45c4), as the median of three alternating pairs: 0.718 ms against 0.721 ms on native (load 3.3), and 0.855 ms against 0.865 ms in the browser with 2 threads (load 3.9).
 - [x] AC-7 [local]: The Android emulator connects over both transports, and the Windows program builds. — proof: `node test/platforms.mjs phone android <programs> <pictures>` and `tools/native/build` for `windows-x64` — Evidence: `phone android` in the emulator exits 0 (d64d463), and it passes on GitHub too. The Windows program builds, and it connects over both transports on GitHub (run 53219626147, ad824ae).
 - [x] AC-8 [shared]: macOS and the iOS simulator connect over both transports. — proof: the `platforms` job of `.github/workflows/platforms.yml`, started by the lane — Evidence: macOS and the iOS simulator connect over both transports, and all jobs pass (run 53242674880, 2f966da6). Before that, macOS did not link, because the host did not name the Security framework.
 
-## Blocked on
+## Not tested
 
-- A connection from a real iPhone — unblocked by João with a device.
+A connection from a real iPhone. No criterion asks for it, and it needs a device of João.
 
 ## Integration Ledger
 
@@ -107,16 +109,16 @@ The test server is a small Rust program in `test/net/server/`. It sends back wha
 
 #### Phase 1: Both hosts connect
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** src/gpu/net.blood, src/gpu/stream.blood, host/web/gpu/net.js, host/web/gpu/exec.js, host/native/sound/Cargo.toml, host/native/sound/src/net.rs, host/native/sound/src/lib.rs, host/blood/net.blood, host/blood/commands.blood, test/net.mjs, test/net/
 **Implementation:** Build the crate for all targets first. Write the test server and the failing test. Then WebSocket, then WebTransport, in both hosts.
 
-- [ ] An app exchanges data with the test server over both transports. — proof: `node test/net.mjs` — covers AC-1 to AC-6.
+- [x] An app exchanges data with the test server over both transports. — proof: `node test/net.mjs` — covers AC-1 to AC-6. Evidence: passes in Chromium with 1 and 2 threads after the merge of AVIF and EXR (288bc5e8), and in the real Linux host (70817910).
 
 #### Phase 2: The other systems
 
-**Status:** IN PROGRESS
+**Status:** DONE
 **Files:** tools/native/build, host/platforms/android/, test/platforms.mjs
 **Implementation:** Add the internet permission to the Android package. Add the connection to the platform test.
 
-- [ ] Android, Windows, macOS and the iOS simulator have the connection. — proof: the commands of AC-7 and the job of AC-8 — covers AC-7, AC-8.
+- [x] Android, Windows, macOS and the iOS simulator have the connection. — proof: the commands of AC-7 and the job of AC-8 — covers AC-7, AC-8. Evidence: run 53253173184 on the merge of AVIF and EXR (288bc5e8), all jobs pass.
