@@ -36,6 +36,26 @@ Browser CPU time covers the page thread. Godot draws the same objects and poses 
 
 2026-12-29 history. 42 valid runs, highest other load 3.1. ThreeBlood median FPS by arm was threeblood-native 949.54, threeblood-native-mt 951.10, threeblood 873.52, threeblood-mt 867.02. [Previous round](https://github.com/ThreeNativeHQ/threeblood/blob/690e43d8daba3eb81d8bbbb2ce051e0512da3577/docs/performance/README.md#official-round).
 
+## EXR load time, 2027-01-01
+
+`EXRLoader` reads each test file faster than Three.js r188: from 1.2 times without compression to 5.7 times with ZIPS. The time covers `parse` in Chromium, from the bytes of the file to the texels, without the download. The picture has 1024 × 768 pixels. The Blood side also copies the file into the program and the texels out of it. Each value is the median of 9 alternating rounds, with a load of 2.4 to 2.6. Run it with `node test/exr-speed.mjs`. It needs the OpenEXR tools.
+
+| File | Bytes | ThreeBlood, ms | r188, ms | r188 / ThreeBlood |
+|---|---:|---:|---:|---:|
+| half-none | 6304104 | 11.2 | 13.5 | 1.20× |
+| half-rle | 3784891 | 15.1 | 52.8 | 3.49× |
+| half-zips | 486787 | 20.1 | 115.0 | 5.72× |
+| half-zip | 185053 | 14.8 | 72.6 | 4.91× |
+| half-piz | 1710526 | 36.7 | 88.6 | 2.42× |
+| half-pxr24 | 217245 | 16.1 | 45.4 | 2.82× |
+| half-b44 | 2753256 | 20.5 | 35.8 | 1.74× |
+| half-b44a | 2719365 | 20.6 | 37.2 | 1.81× |
+| half-dwaa | 684219 | 32.5 | 110.9 | 3.41× |
+| half-dwab | 657917 | 31.6 | 89.9 | 2.84× |
+| float-zip | 2440516 | 44.7 | 95.2 | 2.13× |
+| float-piz | 4417006 | 79.3 | 183.7 | 2.32× |
+| float-dwaa | 323380 | 63.6 | 116.7 | 1.83× |
+
 ## When to expect a gain
 
 - **Many separate or animated meshes:** expect a large gain. In the stress scene, Three.js spends 26.7 ms on the CPU and 2.9 ms on the GPU per frame. Most of that is draw calls. With [ThreeRT batching](../../bench/threert/README.md), Three.js needs 4.8 ms of CPU time, and ThreeBlood needs 0.8 ms for the same number of triangles.

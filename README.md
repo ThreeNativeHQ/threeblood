@@ -86,6 +86,12 @@ The stress scene ran on 2027-01-01 at 1280×720 with 4× MSAA. The native rows a
 
 ThreeBlood and ThreeRT keep static shadows between frames, and the other engines redraw them in each frame. ThreeBlood has no output pass, and Three.js has one. Godot draws the same objects and poses with its own lighting. ThreeBlood gains the most in scenes with many separate or animated meshes. [All rows, settings and results by scene type](docs/performance/README.md#when-to-expect-a-gain).
 
+## AVIF and EXR pictures
+
+Native apps decode AVIF pictures, also the ones of `EXT_texture_avif` in a glTF file. In a browser, the browser decodes them. The colors of a wide gamut or HDR AVIF file are not converted to sRGB.
+
+`EXRLoader` reads OpenEXR files and gives the same pixels as Three.js r188. It does not read deep data, subsampled channels or the tiled parts of a multi-part file. An app that does not make an `EXRLoader` does not have its code.
+
 ## Draco and KTX2 decoding
 
 [blood-3d-formats](https://github.com/needle-tools/blood-3d-formats) by [Needle](https://needle.tools) decodes the Draco meshes and the KTX2 textures. ThreeBlood has a [pinned copy](vendor/blood-3d-formats/README.md) of version 0.3.1.
@@ -210,7 +216,7 @@ Bug reports, ports of Three.js examples and speed measurements are welcome. [CON
 
 ## License
 
-[MIT](LICENSE). Code ported from Three.js keeps its [MIT notice](src/core/LICENSE-three). The KTX2 and Draco decoders are [blood-3d-formats](vendor/blood-3d-formats/README.md) by Needle, with their [MIT](vendor/blood-3d-formats/LICENSE) and [Apache 2.0](vendor/blood-3d-formats/draco/LICENSE) licenses. Example assets have their own license files.
+[MIT](LICENSE). Code ported from Three.js keeps its [MIT notice](src/core/LICENSE-three). The KTX2, Draco, AVIF and EXR decoders are [blood-3d-formats](vendor/blood-3d-formats/README.md) by Needle, with their [MIT](vendor/blood-3d-formats/LICENSE) and [Apache 2.0](vendor/blood-3d-formats/draco/LICENSE) licenses. The EXR decoder also has the [OpenEXR license](vendor/blood-3d-formats/exr/LICENSE), and the AVIF decoder the [AV1 patent license](vendor/blood-3d-formats/avif/PATENTS.md). Example assets have their own license files.
 
 ## ThreeNative repositories
 

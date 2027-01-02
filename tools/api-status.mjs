@@ -83,7 +83,7 @@ const CORE_TSL = new Set(('Fn If Loop Break Continue Return Discard Switch selec
 const HELD = new Set(['PassNode', 'RTTNode'])
 // Blood holds every node kind in Object3D, every material in Material and every light in Light.
 const HOLDER = [[/^(Scene|Group|Mesh|InstancedMesh|SkinnedMesh|BatchedMesh|Bone|LOD|EventDispatcher|Camera|PerspectiveCamera|OrthographicCamera|Line|LineSegments|LineLoop|Points|Sprite|Audio|AudioListener|PositionalAudio|\w+Helper|(Ambient|Directional|Hemisphere|Point|Spot|RectArea|Sun|IESSpot|Projector)?Light|LightProbe|LightProbeGrid)$/, 'Object3D'],
-  [/^(?!GLTFLoader$)\w+Loader$/, 'Loader'], [/^(?!Texture$)\w*Texture$/, 'Texture'], [/^TubeGeometry$|^InstancedBufferGeometry$/, 'BufferGeometry'],
+  [/^(?!(GLTF|EXR)Loader$)\w+Loader$/, 'Loader'], [/^(?!Texture$)\w*Texture$/, 'Texture'], [/^TubeGeometry$|^InstancedBufferGeometry$/, 'BufferGeometry'],
   [/^(Float16|Instanced|Interleaved)BufferAttribute$/, 'BufferAttribute'], [/^InstancedInterleavedBuffer$/, 'InterleavedBuffer'],
   [/^Mesh\w*Material$/, 'Material'], [/^(Line\w*|Points\w*|Sprite\w*)Material$/, 'Material'], [/^(NodeMaterial|Shadow\w*Material|VolumeNodeMaterial|NodeMaterialInstance)$/, 'Material'], [/^FogExp2$/, 'Fog'], [/^DirectionalLightShadow$/, 'LightShadow'], [/^BoxGeometry$/, 'BufferGeometry'],
   [/^PhysicalLightingModel$/, 'LightingModel'], [/^Renderer$/, 'WebGPURenderer'], [/^((Clipping|Bundle)Group|QuadMesh|SkyMesh|RoomEnvironment)$/, 'Object3D'], [/^CubeRenderTarget$/, 'RenderTarget'], [/^(StorageInstanced|IndirectStorage)BufferAttribute$/, 'StorageBufferAttribute']]
