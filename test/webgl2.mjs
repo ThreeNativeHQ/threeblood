@@ -21,7 +21,7 @@ const server = createServer((request, response) => {
   const path = request.url.split('?')[0]
   const headers = { 'Content-Type': TYPES[extname(path)] ?? 'application/octet-stream', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' }
   const [folder] = Object.entries(speed ? R188 : {}).filter(([start]) => path.startsWith(start)).map(([start, to]) => join(to, path.slice(start.length)))
-  try { response.writeHead(200, headers).end(readFileSync(folder ?? join(root, path))) }
+  try { const data = readFileSync(folder ?? join(root, path)); response.writeHead(200, headers).end(data) }
   catch { response.writeHead(404).end() }
 }).listen(0, '127.0.0.1')
 await once(server, 'listening')
