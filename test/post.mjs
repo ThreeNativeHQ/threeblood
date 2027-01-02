@@ -38,7 +38,20 @@ pub fn animate(mut app: App, time: f64) {
     const build = '/node_modules/three/build/three.webgpu.js'
     await page.addScriptTag({ type: 'importmap', content: JSON.stringify({ imports: { three: build, 'three/webgpu': build, 'three/tsl': '/node_modules/three/build/three.tsl.js' } }) })
     const failures = [], only = process.env.KIND?.split(',').map(Number)
-    // r188 keeps the reversed depth in the camera of all its quads, so that case is the last one.
+    if (!only || only.includes(68)) {
+      const quads = await page.evaluate(outputQuads).catch(error => ({ error: error.message }))
+      if (quads.error) failures.push(`output quads: ${quads.error}`)
+      else {
+        const names = ['createRenderPipeline', 'createRenderPipelineAsync', 'createBuffer']
+        console.log('output quads 200 frames, resize at 100: ' + names.map(n => `${n} ${quads.after5[n]} -> ${quads.final[n]}`).join(', ') + `, picture ${(quads.share * 100).toFixed(2)}% ${quads.size} of ${quads.rsize}`)
+        for (const name of names) if (quads.final[name] !== quads.after5[name]) failures.push(`output quads: ${name} grows after 5 frames: ${quads.after5[name]} -> ${quads.final[name]}`)
+        if (quads.size[0] !== 96 || quads.size[1] !== 72) failures.push(`output quads: size ${quads.size}`)
+        if (quads.share < 0.99) failures.push(`output quads: picture ${quads.share}`)
+        if (quads.errors.length) failures.push(`output quads: ${quads.errors.slice(0, 2).join('\n').slice(0, 1500)}`)
+        if (quads.live !== 0) failures.push(`output quads: ${quads.live} GPU objects after dispose()`)
+      }
+    }
+    // r188 keeps the reversed depth in the camera of all its quads, so that case is the last one of all.
     for (const [kind, name] of [...NAMES.entries()].sort(([a], [b]) => (a === 26) - (b === 26))) {
       if (only && !only.includes(kind)) continue
       const { shares, live, made, colors, errors, images } = await page.evaluate(compare, [kind, FRAMES]).catch(error => ({ shares: [0], live: 0, made: 0, colors: 9, errors: [error.message], images: [] }))
@@ -63,19 +76,6 @@ pub fn animate(mut app: App, time: f64) {
       if (colors < (kind === 22 ? 2 : kind === 63 ? 4 : 8)) failures.push(`${name}: the picture has ${colors} colors`)
       if (made !== 0) failures.push(`${name}: the last frame makes ${made} GPU objects`)
       if (live !== 0) failures.push(`${name}: ${live} GPU objects after dispose()`)
-    }
-    if (!only || only.includes(68)) {
-      const quads = await page.evaluate(outputQuads).catch(error => ({ error: error.message }))
-      if (quads.error) failures.push(`output quads: ${quads.error}`)
-      else {
-        const names = ['createRenderPipeline', 'createRenderPipelineAsync', 'createBuffer']
-        console.log('output quads 200 frames, resize at 100: ' + names.map(n => `${n} ${quads.after5[n]} -> ${quads.final[n]}`).join(', ') + `, picture ${(quads.share * 100).toFixed(2)}% ${quads.size} of ${quads.rsize}`)
-        for (const name of names) if (quads.final[name] !== quads.after5[name]) failures.push(`output quads: ${name} grows after 5 frames: ${quads.after5[name]} -> ${quads.final[name]}`)
-        if (quads.size[0] !== 96 || quads.size[1] !== 72) failures.push(`output quads: size ${quads.size}`)
-        if (quads.share < 0.99) failures.push(`output quads: picture ${quads.share}`)
-        if (quads.errors.length) failures.push(`output quads: ${quads.errors.slice(0, 2).join('\n').slice(0, 1500)}`)
-        if (quads.live !== 0) failures.push(`output quads: ${quads.live} GPU objects after dispose()`)
-      }
     }
     assert.deepEqual(failures, [])
   })
