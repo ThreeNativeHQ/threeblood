@@ -1,0 +1,274 @@
+// r188 examples/webgpu_compute_particles_rain.html
+namespace compute_particles_rain
+pub fn root() {}
+
+fn randUint() -> tsl.Node { tsl.uint(three.MathUtils.randFloat(0, 1) * 16777215.0) }
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    collisionCamera: three.Object3D, collisionPosRT: three.RenderTarget, collisionPosMaterial: three.Material
+    computeParticles: tsl.Node, timer: three.Timer, monkey: Option<three.Object3D>
+    model: three.LoaderRequest<three.BufferGeometry>
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let maxParticleCount: u32 = 50000
+    let instanceCount = maxParticleCount / 2
+
+    let camera = three.PerspectiveCamera.new(60, width / height, 0.1, 110)
+    camera.position.set(40, 8, 0)
+    camera.lookAt(0, 0, 0)
+
+    let scene = three.Scene.new()
+    scene.background = three.Color.new(0x000000)
+
+    let dirLight = three.DirectionalLight.new(0xffffff, 0.5)
+    dirLight.position.set(3, 17, 17)
+    scene.add(dirLight)
+
+    scene.add(three.AmbientLight.new(0x111111))
+
+    //
+
+    let collisionCamera = three.OrthographicCamera.new(-50, 50, 50, -50, 0.1, 50)
+    collisionCamera.position.y = 50
+    collisionCamera.lookAt(0, 0, 0)
+    collisionCamera.layers.disableAll()
+    collisionCamera.layers.enable(1)
+
+    let collisionPosRT = three.RenderTarget.new(1024, 1024)
+    collisionPosRT.texture.type = three.HalfFloatType
+    collisionPosRT.texture.magFilter = three.NearestFilter
+    collisionPosRT.texture.minFilter = three.NearestFilter
+    collisionPosRT.texture.generateMipmaps = false
+
+    let collisionPosMaterial = three.MeshBasicNodeMaterial.new()
+    collisionPosMaterial.colorNode = tsl.positionWorld
+
+    //
+
+    let positionBuffer = tsl.instancedArray(maxParticleCount, "vec3")
+    let velocityBuffer = tsl.instancedArray(maxParticleCount, "vec3")
+    let ripplePositionBuffer = tsl.instancedArray(maxParticleCount, "vec3")
+    let rippleTimeBuffer = tsl.instancedArray(maxParticleCount, "vec3")
+
+    // compute
+
+    let computeInit = tsl.Fn({ _ =>
+        let position = positionBuffer.element(tsl.instanceIndex)
+        let velocity = velocityBuffer.element(tsl.instanceIndex)
+        let ripplePosition = ripplePositionBuffer.element(tsl.instanceIndex)
+        let rippleTime = rippleTimeBuffer.element(tsl.instanceIndex)
+
+        let randX = tsl.hash(tsl.instanceIndex)
+        let randY = tsl.hash(tsl.instanceIndex.add(randUint()))
+        let randZ = tsl.hash(tsl.instanceIndex.add(randUint()))
+
+        position.x = randX.mul(100).add(-50)
+        position.y = randY.mul(25)
+        position.z = randZ.mul(100).add(-50)
+
+        velocity.y = randX.mul(-0.04).add(-0.2)
+
+        ripplePosition.x = randZ.mul(100).add(-50)
+        ripplePosition.y = -1
+        ripplePosition.z = randY.mul(100).add(-50)
+
+        rippleTime.x = 1000
+    }).call().compute(maxParticleCount).setName("Rain / Initialize Particles")
+
+    //
+
+    let computeUpdate = tsl.Fn({ _ =>
+        let position = positionBuffer.element(tsl.instanceIndex)
+        let velocity = velocityBuffer.element(tsl.instanceIndex)
+        let ripplePosition = ripplePositionBuffer.element(tsl.instanceIndex)
+        let rippleTime = rippleTimeBuffer.element(tsl.instanceIndex)
+
+        position.addAssign(velocity)
+
+        rippleTime.x = rippleTime.x.add(tsl.deltaTime.mul(4))
+
+        //
+
+        let collisionArea = tsl.texture(collisionPosRT.texture, position.xz.add(50).div(100))
+
+        let surfaceOffset = 0.05
+
+        let floorPosition = collisionArea.y.add(surfaceOffset)
+
+        // floor
+
+        let ripplePivotOffsetY = -0.9
+
+        let _ = tsl.If(position.y.add(ripplePivotOffsetY).lessThan(floorPosition)) { =>
+            position.y = 25
+
+            ripplePosition.xz = position.xz
+            ripplePosition.y = floorPosition
+
+            // reset hit time: x = time
+
+            rippleTime.x = 1
+
+            // next drops will not fall in the same place
+
+            position.x = tsl.hash(tsl.instanceIndex.add(tsl.time)).mul(100).add(-50)
+            position.z = tsl.hash(tsl.instanceIndex.add(tsl.time.add(randUint()))).mul(100).add(-50)
+        }
+
+        let rippleOnSurface = tsl.texture(collisionPosRT.texture, ripplePosition.xz.add(50).div(100))
+
+        let rippleFloorArea = rippleOnSurface.y.add(surfaceOffset)
+
+        let _ = tsl.If(ripplePosition.y.greaterThan(rippleFloorArea)) { =>
+            rippleTime.x = 1000
+        }
+    })
+
+    let computeParticles = computeUpdate.call().compute(maxParticleCount).setName("Rain / Update Particles")
+
+    // rain
+
+    let rainMaterial = three.MeshBasicNodeMaterial.new()
+    rainMaterial.colorNode = tsl.uv().distance(tsl.vec2(0.5, 0.0)).oneMinus().mul(3).exp().mul(0.1)
+    rainMaterial.positionNode = tsl.positionGeometry.add(positionBuffer.toAttribute())
+    rainMaterial.vertexNode = tsl.billboarding(.{ horizontalRotation: true })
+    rainMaterial.opacity = 0.2
+    rainMaterial.depthWrite = false
+    rainMaterial.depthTest = true
+    rainMaterial.transparent = true
+
+    let rainParticles = three.Mesh.new(three.PlaneGeometry.new(0.1, 2), rainMaterial)
+    rainParticles.count = instanceCount
+    scene.add(rainParticles)
+
+    // ripple
+
+    let rippleTime = rippleTimeBuffer.element(tsl.instanceIndex).x
+
+    let rippleEffect = tsl.Fn({ _ =>
+        let center = tsl.uv().add(tsl.vec2(-0.5)).length().mul(7)
+        let distance = rippleTime.sub(center)
+
+        distance.min(1).sub(distance.max(1).sub(1))
+    })
+
+    let rippleMaterial = three.MeshBasicNodeMaterial.new()
+    rippleMaterial.colorNode = rippleEffect.call()
+    rippleMaterial.positionNode = tsl.positionGeometry.add(ripplePositionBuffer.toAttribute())
+    rippleMaterial.opacityNode = rippleTime.mul(0.3).oneMinus().max(0).mul(0.5)
+    rippleMaterial.side = three.DoubleSide
+    rippleMaterial.forceSinglePass = true
+    rippleMaterial.depthWrite = false
+    rippleMaterial.depthTest = true
+    rippleMaterial.transparent = true
+
+    // ripple geometry
+
+    let surfaceRippleGeometry = three.PlaneGeometry.new(2.5, 2.5)
+    surfaceRippleGeometry.rotateX(-std.f64.PI / 2)
+
+    let xRippleGeometry = three.PlaneGeometry.new(1, 2)
+    xRippleGeometry.rotateY(-std.f64.PI / 2)
+
+    let zRippleGeometry = three.PlaneGeometry.new(1, 2)
+
+    let rippleGeometry = three.mergeGeometries([surfaceRippleGeometry, xRippleGeometry, zRippleGeometry]) ?? three.BufferGeometry.new()
+
+    let rippleParticles = three.Mesh.new(rippleGeometry, rippleMaterial)
+    rippleParticles.count = instanceCount
+    scene.add(rippleParticles)
+
+    // floor geometry
+
+    let floorGeometry = three.PlaneGeometry.new(1000, 1000)
+    floorGeometry.rotateX(-std.f64.PI / 2)
+
+    let plane = three.Mesh.new(floorGeometry, three.MeshBasicMaterial.new(.{ color: 0x050505 }))
+    scene.add(plane)
+
+    //
+
+    let collisionBox = three.Mesh.new(three.BoxGeometry.new(30, 1, 15), three.MeshStandardMaterial.new())
+    collisionBox.material.color.set(0x333333)
+    collisionBox.position.y = 12
+    collisionBox.scale.x = 3.5
+    collisionBox.layers.enable(1)
+    scene.add(collisionBox)
+
+    //
+
+    let loader = three.BufferGeometryLoader.new()
+    let model = three.BufferGeometryLoader.loadAsync(loader, "models/json/suzanne_buffergeometry.json")
+
+    //
+
+    let timer = three.Timer.new()
+
+    //
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+
+    renderer.compute(computeInit)
+
+    //
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 5
+    controls.maxDistance = 50
+    controls.update()
+
+    App {
+        camera, scene, renderer, controls, collisionCamera, collisionPosRT, collisionPosMaterial,
+        computeParticles, timer, monkey: null, model
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.timer.update(time)
+
+    let delta = app.timer.getDelta()
+
+    if app.monkey is .Some(monkey) {
+        monkey.rotation.y += delta
+    }
+
+    if app.model.take() is .Some(geometry) {
+        geometry.computeVertexNormals()
+
+        let monkey = three.Mesh.new(geometry, three.MeshStandardMaterial.new(.{ roughness: 1, metalness: 0 }))
+        monkey.scale.setScalar(5)
+        monkey.rotation.y = std.f64.PI / 2
+        monkey.position.y = 4.5
+        monkey.layers.enable(1)
+
+        app.scene.add(monkey)
+        app.monkey = .Some(monkey)
+    }
+
+    // position
+
+    app.scene.overrideMaterial = app.collisionPosMaterial
+    app.scene.name = "Rain / Collision Depth"
+    app.renderer.setRenderTarget(app.collisionPosRT)
+    app.renderer.render(app.scene, app.collisionCamera)
+
+    // compute
+
+    app.renderer.compute(app.computeParticles)
+
+    // result
+
+    app.scene.overrideMaterial = null
+    app.scene.name = "Scene"
+    app.renderer.setRenderTarget(null)
+    app.renderer.render(app.scene, app.camera)
+}

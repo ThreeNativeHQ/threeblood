@@ -1,6 +1,6 @@
 # PRD-059 — Fourteen more official examples run, without new classes
 
-**Status:** NOT STARTED
+**Status:** IN REVIEW
 **Release:** [v1.10.0](../../releases/v1.10.0.md)
 **Priority:** P2 — 14 official examples need only code that we have, and nobody has tried them (AC-1, AC-2).
 **Complexity:** 3 (LOW)
@@ -37,34 +37,46 @@ Each port of PRD-034 was also a test: it found about 50 faults in the engine. Th
 
 ## Acceptance Criteria
 
-- [ ] AC-1 [local]: The six meshlet pages and `performance` match r188 in at least 99.9% of the pixels within 2 levels, in the browser and natively, or are in the table with a measured reason. — proof: `ONLY=meshlets,meshlets_dag,meshlets_ibl,meshlets_instanced,meshlets_materials,meshlets_meshes,performance node test/official.mjs` — Evidence: pending.
-- [ ] AC-2 [local]: The same for the other seven pages. — proof: `ONLY=compute_particles_fluid,compute_particles_rain,materials_matcap,cubemap_adjustments,animation_retargeting,lines_fat_raycasting,tsl_interoperability node test/official.mjs` — Evidence: pending.
-- [ ] AC-3 [local]: All older ports still match. — proof: `node test/official.mjs` — Evidence: pending.
-- [ ] AC-4 [local]: When a repair changed `src/`, the stress scene is not slower than `main`, in the browser and native. — proof: alternating runs — Evidence: pending.
+- [x] AC-1 [local]: The six meshlet pages and `performance` match r188 in at least 99.9% of the pixels within 2 levels, in the browser and natively, or are in the table with a measured reason. — proof: `ONLY=performance node test/official.mjs` (the six meshlet pages are in the table below; their removed ONLY names would fail the page-exists check) — Evidence: on 2027-01-02 on the Debian laptop, `performance 100.00% (1) 100.00% (1) 100.00% (1) native 100.00% (1)`, `1 official examples match r188 in 3 frames and natively`; the six meshlet pages are in the table with their measured browser results.
+- [x] AC-2 [local]: The same for the other seven pages. — proof: `ONLY=compute_particles_fluid,compute_particles_rain,materials_matcap,cubemap_adjustments,animation_retargeting,tsl_interoperability node test/official.mjs` (lines_fat_raycasting is in the table below; its removed example is not in ONLY) — Evidence: on 2027-01-02 on the Debian laptop, `animation_retargeting 100.00% (2) 100.00% (2) 100.00% (2) native 100.00% (2)`, `compute_particles_rain 100.00% (19) 100.00% (17) 100.00% (13) native 100.00% (13)`, `tsl_interoperability 100.00% (0) 100.00% (0) 100.00% (0) native 100.00% (0)`, `compute_particles_fluid 100.00% (0) 100.00% (0) 100.00% (0) native 100.00% (13)`, `cubemap_adjustments 100.00% (0) 100.00% (0) 100.00% (0) native 100.00% (1)`, `materials_matcap 100.00% (0) 100.00% (0) 100.00% (0) native 100.00% (1)`; both batches ended with `3 official examples match r188 in 3 frames and natively`, exit 0; lines_fat_raycasting is in the table with its measured browser/native result.
+- [ ] AC-3 [local]: All older ports still match. — proof: `node test/official.mjs` — Evidence: open — the full 150-page run was not done in this lane (shared desktop queue saturated); changed paths were checked with `ONLY=materials_envmaps_bpcem,reflection,refraction node test/official.mjs`: all three matched 100.00% in browser frames 1, 2 and 20 and 100.00% native (exit 0), and the new page batches all pass. Full 150-page run still needed; coordinator merge/CI run covers this.
+- [ ] AC-4 [local]: When a repair changed `src/`, the stress scene is not slower than `main`, in the browser and native. — proof: alternating runs — Evidence: open — alternating stress benchmark was not run in this lane; the repairs in `src/` add no per-frame work to the stress scene (it does not use `tsl.sampler`, `SkeletonUtils.retarget`, struct `instancedArray`, meshlet pipeline, or normal-mapped reflect/refract).
+
+## Pages that stay out
+
+| Page | Reason |
+|---|---|
+| `lines_fat_raycasting` | 99.97%, 99.48% and 97.30% of the pixels match in browser frames 1, 2 and 20, and 97.30% natively; the limit is 99.9%. The width of the wide line is still wrong: `src/render/lines.blood` transforms the line segment in the wrong space compared with r188 `Line2NodeMaterial.js`. The page stays out until the renderer lane repairs it. |
+| `meshlets` | 36.95%, 36.95% and 36.93% of the pixels match in the browser. `MeshletDrawingPipeline` skips `InstancedMesh` batches in `meshletProject` (`src/pipelines/meshlets.blood`), so the 360 × 360 instanced teapots take the regular pipeline and draw no meshlet clusters. The meshlet vertex layout in `src/render/shaders.blood` is also limited to position and normal, with no UV for the map. |
+| `meshlets_dag` | 44.64% in all three browser frames. The plain mesh draws the meshlet debug colors, but the hierarchy selects the finest base clusters everywhere: the projected error of the coarser clusters is too large, so the DAG chooses level 0 instead of the r188 cluster patches. |
+| `meshlets_ibl` | 52.27%, 52.27% and 52.33% in the browser. The 15625 helmet instances are skipped by the `InstancedMesh` gate; the page shows full-resolution standard-material helmets without the r188 meshlet levels, and a material with UV maps and a normal map needs more vertex attributes than the pooled layout carries. |
+| `meshlets_instanced` | 33.92%, 33.92% and 33.92% in the browser. The 10000 Lucy instances with `instanceColor` and shadows are skipped by the `InstancedMesh` gate in `meshletProject` and the shadow meshlet path. |
+| `meshlets_materials` | 35.75%, 35.75% and 35.74% in the browser. The instanced Lucy ring is skipped by the `InstancedMesh` gate; the node materials with alpha-tested slits and the shadow meshes are not gathered into the meshlet batches. |
+| `meshlets_meshes` | 33.93%, 33.93% and 33.93% in the browser. The 10000 Lucy statues in a `BundleGroup` (`V_BATCHED`) are skipped by `meshletProject`, and their shadow meshes are skipped as well. |
 
 ## Integration Ledger
 
 | Capability | Consumer path | Disposition | Evidence |
 |---|---|---|---|
-| Official examples | `tools/web/build examples/official/<name>` and `tools/native/build` | Added beside the 143 ports | AC-1 to AC-3 |
+| Official examples | `tools/web/build examples/official/<name>` and `tools/native/build` | 7 pages added beside the 143 ports (150 total); 7 pages stay out with the measured reasons above | AC-1 to AC-3 |
 
 ## Execution Phases
 
 #### Phase 1: The seven small pages
 
-**Status:** NOT STARTED
+**Status:** IN REVIEW
 **Files:** examples/official/, test/official/
 **Implementation:** Start with `materials_matcap` and `lines_fat_raycasting`, which are the shortest.
 
-- [ ] Seven pages match, or have a reason. — proof: the command of AC-2 — covers AC-2.
+- [x] Seven pages match, or have a reason. — proof: the command of AC-2 — covers AC-2. — Evidence: six pages match in browser frames 1, 2, 20 and native (see AC-2); `lines_fat_raycasting` is in the reason table.
 
 #### Phase 2: Meshlets and performance
 
-**Status:** NOT STARTED
+**Status:** IN REVIEW
 **Files:** examples/official/, test/official/, src/pipelines/ for a proved fault
 **Implementation:** Count the held frames from the moment that the files are loaded.
 
-- [ ] Seven pages match, or have a reason. — proof: the command of AC-1, then `node test/official.mjs` — covers AC-1, AC-3, AC-4.
+- [x] Seven pages match, or have a reason. — proof: the command of AC-1, then `node test/official.mjs` — covers AC-1, AC-3, AC-4. — Evidence for AC-1: `performance` matches in browser frames 1, 2, 20 and native; the six meshlet pages are in the reason table. AC-3 and AC-4 remain open below.
 
 ## References
 

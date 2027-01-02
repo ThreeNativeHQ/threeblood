@@ -1,0 +1,58 @@
+// r188 examples/webgpu_performance.html
+namespace performance
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    model: three.GLTFRequest, added: bool
+}
+
+fn setStatic(root: three.Object3D, value: bool) {
+    root.traverse { child => if child.isMesh() { child.static = value } }
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let camera = three.PerspectiveCamera.new(45, width / height, 0.1, 100)
+    camera.position.set(60, 60, 60)
+
+    let scene = three.Scene.new()
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1
+
+    let hdrLoader = three.UltraHDRLoader.new().setPath("textures/equirectangular/")
+    let texture = hdrLoader.load("royal_esplanade_2k.hdr.jpg")
+    texture.mapping = three.EquirectangularReflectionMapping
+    scene.environment = texture
+
+    let dracoLoader = three.DRACOLoader.new()
+    dracoLoader.setDecoderPaths(three.DRACO_GLTF_CONFIG)
+    let model = three.GLTFLoader.new().setPath("models/gltf/").setDRACOLoader(dracoLoader).loadAsync("dungeon_warkarma.glb")
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 2
+    controls.maxDistance = 60
+    controls.target.set(0, 0, -0.2)
+    controls.update()
+
+    App { camera, scene, renderer, controls, model, added: false }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, _time: f64) {
+    if app.model.take() is .Some(gltf) {
+        let model = gltf.scene
+        app.renderer.compileAsync(model, app.camera, .Some(app.scene))
+        app.scene.add(model)
+        setStatic(model, true)
+        app.added = true
+    }
+    app.renderer.render(app.scene, app.camera)
+}

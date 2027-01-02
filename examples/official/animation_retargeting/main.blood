@@ -1,0 +1,230 @@
+// r188 examples/webgpu_animation_retargeting.html
+namespace animation_retargeting
+pub fn root() {}
+
+pub struct App {
+    camera: three.Object3D, scene: three.Object3D, renderer: three.WebGPURenderer, controls: three.OrbitControls
+    helpers: three.Object3D, timer: three.Timer, source: three.GLTFRequest, target: three.GLTFRequest
+    sourceClip: Option<three.AnimationClip>, sourceSkeleton: Option<three.Skeleton>
+    targetRoot: Option<three.Object3D>, targetSkin: Option<three.Object3D>
+    sourceMixer: Option<three.AnimationMixer>, targetMixer: Option<three.AnimationMixer>, ready: bool
+}
+
+pub fn start(width: f64, height: f64) -> App {
+    let timer = three.Timer.new()
+
+    let scene = three.Scene.new()
+
+    // background
+
+    let coloredVignette = tsl.screenUV.distance(0.5).mix(
+        tsl.hue(tsl.color(0x0175ad), tsl.time.mul(0.1)),
+        tsl.hue(tsl.color(0x02274f), tsl.time.mul(0.5))
+    )
+    let lightSpeed = tsl.Fn({ p =>
+        let suv_immutable = p[0]
+        let timeNode = p[1]
+        let suv = suv_immutable.xy
+        let uv = tsl.vec2(tsl.length(suv), tsl.atan(suv.y, suv.x))
+        let offset = tsl.float(0.1).mul(
+            tsl.sin(uv.y.mul(10.0).sub(timeNode.mul(0.6)))
+        ).mul(
+            tsl.cos(uv.y.mul(48.0).add(timeNode.mul(0.3)))
+        ).mul(
+            tsl.cos(uv.y.mul(3.7).add(timeNode))
+        )
+        tsl.vec3(
+            tsl.sin(uv.y.mul(150.0).add(timeNode)).mul(0.5).add(0.5)
+        ).mul(
+            tsl.vec3(tsl.sin(uv.y.mul(80.0).sub(timeNode.mul(0.6))).mul(0.5).add(0.5))
+        ).mul(
+            tsl.vec3(tsl.sin(uv.y.mul(45.0).add(timeNode.mul(0.8))).mul(0.5).add(0.5))
+        ).mul(
+            tsl.vec3(tsl.float(1.0).sub(tsl.cos(uv.y.add(tsl.mul(22.0, timeNode).sub(tsl.pow(uv.x.add(offset), 0.3).mul(60.0))))))
+        ).mul(tsl.vec3(uv.x.mul(2.0)))
+    })
+    let lightSpeedEffect = lightSpeed.call(tsl.normalWorldGeometry, tsl.time).clamp()
+    let lightSpeedSky = tsl.normalWorldGeometry.y.remapClamp(-0.1, 1.0).mix(0.0, lightSpeedEffect)
+    scene.backgroundNode = tsl.blendDodge(coloredVignette, lightSpeedSky)
+
+    //
+
+    let helpers = three.Group.new()
+    helpers.visible = false
+    scene.add(helpers)
+
+    let light = three.HemisphereLight.new(0xe9c0a5, 0x0175ad, 5)
+    scene.add(light)
+
+    let dirLight = three.DirectionalLight.new(0xfff9ea, 4)
+    dirLight.position.set(2, 5, 2)
+    scene.add(dirLight)
+
+    let camera = three.PerspectiveCamera.new(40, width / height, 0.25, 50)
+    camera.position.set(0, 1, 4)
+
+    // floor
+
+    let reflection = tsl.reflector()
+    reflection.target.rotateX(-std.f64.PI / 2)
+    scene.add(reflection.target)
+
+    let floorMaterial = three.NodeMaterial.new()
+    floorMaterial.colorNode = reflection
+    floorMaterial.opacity = 0.2
+    floorMaterial.transparent = true
+
+    let floor = three.Mesh.new(three.BoxGeometry.new(50, 0.001, 50), floorMaterial)
+    floor.receiveShadow = true
+    floor.position.set(0, 0, 0)
+    scene.add(floor)
+
+    // renderer
+
+    let renderer = three.WebGPURenderer.new(.{ antialias: true })
+    renderer.setSize(width, height)
+    renderer.toneMapping = three.NeutralToneMapping
+
+    // models
+
+    let source = three.GLTFLoader.new().loadAsync("models/gltf/Michelle.glb")
+    let target = three.GLTFLoader.new().loadAsync("models/gltf/Soldier.glb")
+
+    let controls = three.OrbitControls.new(camera, renderer.domElement)
+    controls.minDistance = 3
+    controls.maxDistance = 12
+    controls.target.set(0, 1, 0)
+    controls.maxPolarAngle = std.f64.PI / 2
+
+    App {
+        camera, scene, renderer, controls, helpers, timer, source, target,
+        sourceClip: null, sourceSkeleton: null, targetRoot: null, targetSkin: null,
+        sourceMixer: null, targetMixer: null, ready: false
+    }
+}
+
+pub fn resize(mut app: App, width: f64, height: f64) {
+    app.camera.aspect = width / height
+    app.camera.updateProjectionMatrix()
+    app.renderer.setSize(width, height)
+}
+
+pub fn animate(mut app: App, time: f64) {
+    app.timer.update(time)
+    let delta = app.timer.getDelta()
+
+    if app.source.take() is .Some(sourceModel) {
+        let root = sourceModel.scene
+        app.scene.add(root)
+
+        root.position.x = root.position.x - 0.8
+        root.rotation.y = std.f64.PI / 2
+
+        let helper = three.SkeletonHelper.new(root)
+        app.helpers.add(helper)
+        let skeleton = three.Skeleton.new(helper.bones())
+        let clip = sourceModel.animations[0]
+
+        let mixer = three.AnimationMixer.new(root)
+        mixer.clipAction(clip).play()
+
+        app.sourceClip = .Some(clip)
+        app.sourceSkeleton = .Some(skeleton)
+        app.sourceMixer = .Some(mixer)
+    }
+
+    if app.target.take() is .Some(targetModel) {
+        let root = targetModel.scene
+        app.scene.add(root)
+
+        root.position.x = root.position.x + 0.7
+        root.position.z = root.position.z - 0.1
+        root.scale.setScalar(0.01)
+        root.rotation.y = -std.f64.PI / 2
+
+        let targetSkin = root.children[0].children[0]
+        let targetSkelHelper = three.SkeletonHelper.new(root)
+        app.helpers.add(targetSkelHelper)
+
+        app.targetRoot = .Some(root)
+        app.targetSkin = .Some(targetSkin)
+    }
+
+    if !app.ready {
+        if app.sourceSkeleton is .Some(skeleton) && app.sourceClip is .Some(clip) && app.targetSkin is .Some(targetSkin) && app.targetRoot is .Some(targetRoot) {
+            let rotateCW45 = three.Matrix4.new()
+            let _ = rotateCW45.makeRotationY(three.MathUtils.degToRad(45.0))
+            let rotateCCW180 = three.Matrix4.new()
+            let _ = rotateCCW180.makeRotationY(three.MathUtils.degToRad(-180.0))
+            let rotateCW180 = three.Matrix4.new()
+            let _ = rotateCW180.makeRotationY(three.MathUtils.degToRad(180.0))
+            let rotateFoot = three.Matrix4.new()
+            let _ = rotateFoot.makeRotationFromEuler(three.Euler.new(
+                three.MathUtils.degToRad(45.0),
+                three.MathUtils.degToRad(180.0),
+                three.MathUtils.degToRad(0.0)
+            ))
+
+            let localOffsets = Map.new<str, three.Matrix4>()
+            localOffsets.insert("mixamorigLeftShoulder", rotateCW45)
+            localOffsets.insert("mixamorigRightShoulder", rotateCCW180)
+            localOffsets.insert("mixamorigLeftArm", rotateCW45)
+            localOffsets.insert("mixamorigRightArm", rotateCCW180)
+            localOffsets.insert("mixamorigLeftForeArm", rotateCW45)
+            localOffsets.insert("mixamorigRightForeArm", rotateCCW180)
+            localOffsets.insert("mixamorigLeftHand", rotateCW45)
+            localOffsets.insert("mixamorigRightHand", rotateCCW180)
+            localOffsets.insert("mixamorigLeftUpLeg", rotateCW180)
+            localOffsets.insert("mixamorigRightUpLeg", rotateCW180)
+            localOffsets.insert("mixamorigLeftLeg", rotateCW180)
+            localOffsets.insert("mixamorigRightLeg", rotateCW180)
+            localOffsets.insert("mixamorigLeftFoot", rotateFoot)
+            localOffsets.insert("mixamorigRightFoot", rotateFoot)
+            localOffsets.insert("mixamorigLeftToeBase", rotateCW180)
+            localOffsets.insert("mixamorigRightToeBase", rotateCW180)
+
+            let names = Map.new<str, str>()
+            names.insert("mixamorigHips", "mixamorigHips")
+            names.insert("mixamorigSpine", "mixamorigSpine")
+            names.insert("mixamorigSpine2", "mixamorigSpine2")
+            names.insert("mixamorigHead", "mixamorigHead")
+            names.insert("mixamorigLeftShoulder", "mixamorigLeftShoulder")
+            names.insert("mixamorigRightShoulder", "mixamorigRightShoulder")
+            names.insert("mixamorigLeftArm", "mixamorigLeftArm")
+            names.insert("mixamorigRightArm", "mixamorigRightArm")
+            names.insert("mixamorigLeftForeArm", "mixamorigLeftForeArm")
+            names.insert("mixamorigRightForeArm", "mixamorigRightForeArm")
+            names.insert("mixamorigLeftHand", "mixamorigLeftHand")
+            names.insert("mixamorigRightHand", "mixamorigRightHand")
+            names.insert("mixamorigLeftUpLeg", "mixamorigLeftUpLeg")
+            names.insert("mixamorigRightUpLeg", "mixamorigRightUpLeg")
+            names.insert("mixamorigLeftLeg", "mixamorigLeftLeg")
+            names.insert("mixamorigRightLeg", "mixamorigRightLeg")
+            names.insert("mixamorigLeftFoot", "mixamorigLeftFoot")
+            names.insert("mixamorigRightFoot", "mixamorigRightFoot")
+            names.insert("mixamorigLeftToeBase", "mixamorigLeftToeBase")
+            names.insert("mixamorigRightToeBase", "mixamorigRightToeBase")
+
+            let retargetOptions = three.RetargetOptions {
+                hip: "mixamorigHips",
+                scale: 1.0 / targetRoot.scale.y,
+                localOffsets,
+                names
+            }
+
+            let retargetedClip = three.SkeletonUtils.retargetClip(targetSkin, skeleton, clip, retargetOptions)
+
+            let mixer = three.AnimationMixer.new(targetSkin)
+            mixer.clipAction(retargetedClip).play()
+            app.targetMixer = .Some(mixer)
+            app.ready = true
+        }
+    }
+
+    if app.sourceMixer is .Some(mixer) { mixer.update(delta) }
+    if app.targetMixer is .Some(mixer) { mixer.update(delta) }
+
+    app.controls.update()
+
+    app.renderer.render(app.scene, app.camera)
+}
