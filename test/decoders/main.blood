@@ -9,6 +9,9 @@ priv struct TestResult {
     texture: Option<three.Texture> = .None
     geometry: Option<three.BufferGeometry> = .None
     errors: Vec<str> = Vec.new()
+    loads: u64 = 0
+    managerErrors: u64 = 0
+    managerLoads: u64 = 0
 }
 
 priv fn resultCell() -> std.web.Ref<TestResult> {
@@ -21,6 +24,69 @@ priv fn resultCell() -> std.web.Ref<TestResult> {
 priv fn onTexture(t: three.Texture) { resultCell().edit { r => r.texture = .Some(t) } }
 priv fn onGeometry(g: three.BufferGeometry) { resultCell().edit { r => r.geometry = .Some(g) } }
 priv fn onError(message: str) { resultCell().edit { r => r.errors.push(message.clone()) } }
+priv fn onManagedTexture(t: three.Texture) { resultCell().edit { r => { r.loads += 1u64; r.texture = .Some(t) } } }
+priv fn onManagerError(url: str) { let _ = url; resultCell().edit { r => r.managerErrors += 1u64 } }
+priv fn onManagerLoad() { resultCell().edit { r => r.managerLoads += 1u64 } }
+
+priv fn resetManagedLoad() {
+    resultCell().edit { r => {
+        r.texture = .None
+        r.errors.clear()
+        r.loads = 0u64
+        r.managerErrors = 0u64
+        r.managerLoads = 0u64
+    } }
+}
+
+priv fn bytesOf(file: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(file.len)
+    for i: u64 in 0..file.len { out.push(file[i]) }
+    out
+}
+
+priv fn writeManagedLoad(mut out: [f64]) -> u32 {
+    let r = resultCell()
+    out[0] = r.edit { x => x.loads }.to_f64()
+    out[1] = r.edit { x => x.errors.len() }.to_f64()
+    out[2] = r.edit { x => x.managerErrors }.to_f64()
+    out[3] = r.edit { x => x.managerLoads }.to_f64()
+    out[4] = r.edit { x => match x.texture { .Some(t) => t.width(), .None => 0u32 } }.to_f64()
+    5u32
+}
+
+// A good file through EXRLoader.load: its request has a texture and its own decoder.
+@export("goodLoadExr")
+pub fn goodLoadExr(file: [u8], mut out: [f64], mut bytes: [u8]) -> u32 {
+    let _ = bytes
+    resetManagedLoad()
+    three.Cache.setEnabled(true)
+    three.Cache.remove("file:good.exr")
+    three.Cache.add("file:good.exr", bytesOf(file))
+    let manager = three.LoadingManager.new(.Some(onManagerLoad), .None, .Some(onManagerError))
+    let loader = three.EXRLoader.new(.Some(manager))
+    let _ = loader.load("good.exr", .Some(onManagedTexture), .None, .Some(onError))
+    three.processAssets()
+    three.Cache.remove("file:good.exr")
+    writeManagedLoad(mut out)
+}
+
+// A good file through KTX2Loader.load, which extends CompressedTextureLoader in r188.
+@export("goodLoadKtx2")
+pub fn goodLoadKtx2(file: [u8], mut out: [f64], mut bytes: [u8]) -> u32 {
+    let _ = bytes
+    resetManagedLoad()
+    three.Cache.setEnabled(true)
+    three.Cache.remove("file:good.ktx2")
+    three.Cache.add("file:good.ktx2", bytesOf(file))
+    let manager = three.LoadingManager.new(.Some(onManagerLoad), .None, .Some(onManagerError))
+    let loader = three.KTX2Loader.new(.Some(manager))
+    loader.detectSupport(three.WebGPURenderer.new())
+    let call = try three.KTX2Loader.load(loader, "good.ktx2", .Some(onManagedTexture), .None, .Some(onError))
+    let _ = call
+    three.processAssets()
+    three.Cache.remove("file:good.ktx2")
+    writeManagedLoad(mut out)
+}
 
 priv fn f(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
 

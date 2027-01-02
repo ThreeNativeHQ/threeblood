@@ -7,7 +7,7 @@
 **Complexity:** 8 (HIGH)
 **Owner:** ThreeBlood engineering
 **Depends on:** PRD-003
-**Lane:** opus. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Lane:** opus. Follow the [lane rules](../../releases/v1.0.0.md#lane-rules).
 **Work list:** [every member, with its r188 source and tests](../../api/PRD-019.md)
 
 ## Context

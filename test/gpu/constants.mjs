@@ -65,5 +65,8 @@ export function constants(folder) {
       same(map(10, format, type, srgb), theirs, `${f} ${t} ${srgb}`)
     }
   } finally { console.error = log }
+  // The last check: it enlarges the memory, which ends the views above.
+  const count = e.born(at, 1024), born = [...new Uint32Array(e.memory.buffer, at, count)]
+  assert.deepEqual(born, [0, 0, 1, 2, 3, 0xfffffffe, 0xffffffff, 4, 99999, 0, 0, 0, 0, 0, 0, 0, 0], 'the counts of IDs without an earlier object')
   console.log(`${ids.length + texts.length} constants and ${compared} WebGPU values equal r188`)
 }

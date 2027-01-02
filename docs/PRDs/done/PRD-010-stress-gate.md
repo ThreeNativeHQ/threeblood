@@ -6,7 +6,7 @@
 **Complexity:** 8 (HIGH)
 **Owner:** João
 **Depends on:** PRD-001, PRD-019
-**Lane:** opus, for Phase 5 only. Follow the [lane rules](../../../ROADMAP-v1.md#lane-rules).
+**Lane:** opus, for Phase 5 only. Follow the [lane rules](../../releases/v1.0.0.md#lane-rules).
 
 ## Context
 

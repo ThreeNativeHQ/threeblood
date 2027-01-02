@@ -1,6 +1,6 @@
 # PRD-043 — Benchmarks that compare equal work, and a terrain that is not slower than r188
 
-**Status:** PARTIAL. AC-5 and AC-6 are open
+**Status:** PARTIAL. AC-5 is open
 **Priority:** P1 — a user measured two cases where ThreeBlood is slower ([issue #37](https://github.com/ThreeNativeHQ/threeblood/issues/37)).
 **Complexity:** 3 (LOW)
 **Owner:** ThreeBlood engineering
@@ -28,8 +28,8 @@ Read in the code: opaque meshes draw batch by batch in scene order (`Frame.pass`
 - [x] AC-2 [local]: The instanced comparison has the same draws and the same updates on both sides, and its row is published. — proof: `BENCH=1 node test/matched-speed.mjs` — Evidence: 2027-01-01, 5 draws and 2 passes in both engines, 7 pairs at load 2. CPU 0.565 ms against 0.560 for r188, GPU 0.100 against 0.111, whole frame 0.440 against 0.479. In bursts of 12 frames 0.834 against 0.541, a loss. The row is in [the performance page](../performance/README.md#when-to-expect-a-gain).
 - [x] AC-3 [local]: The cause of the terrain difference is measured, and the median whole-frame time of ThreeBlood is at most that of r188. — proof: `BENCH=1 node test/matched-speed.mjs` — Evidence: 2027-01-01, `main`, 7 pairs at load 2: whole frame 0.424 ms against 0.538 for r188, CPU 0.160 against 0.305, GPU 0.280 against 0.279. Causes of the GPU part: the draw order and the 36-byte vertices. GPU time was 0.369 before both changes, at load 15 to 23. **The test changed:** the first run waited for an empty queue every 12 frames and gave 0.754 against 0.719. Each wait adds about 3.5 ms to ThreeBlood and about 1 ms to r188, because r188 submits twice per frame and ThreeBlood once. So the whole frame is now timed over 120 frames, as the 2,500 frames of issue 37, and the bursts stay in the table (0.720 against 0.643, a loss).
 - [x] AC-4 [local]: The stress scene is not slower than `main`. — proof: alternating runs against `main` — Evidence: 2027-01-01, `main` 64106f5 against 4ed929f, 7 alternating pairs each, load 4 to 8. Browser: GPU 0.805 to 0.714 ms, CPU 0.690 and frame 0.835 unchanged. Native: frame 0.819 to 0.722 ms, GPU 0.778 to 0.682, CPU 0.409 to 0.399.
-- [ ] AC-5 [local]: The README names the CPU limit of r188 in the stress scene, and has a row without shadows for both engines. — proof: `STRESS_SHADOWS=0` rows — Evidence: pending.
-- [ ] AC-6 [shared]: A hosted page runs the stress scene with an FPS counter, and the README links it first. — proof: the public URL in Chromium — Evidence: pending.
+- [ ] AC-5 [local]: The README names the CPU limit of r188 in the stress scene, and has a row without shadows for both engines. — proof: `STRESS_SHADOWS=0` rows — Evidence: OPEN. 2027-01-01, 3 runs each in Chromium 151 at load 2 to 4, without shadows: ThreeBlood 1032.79 FPS (CPU 0.540 ms, GPU 0.429), r188 97.78 FPS (CPU 9.940 ms, GPU 0.675). This row is evidence only and is not in the README: plain r188 is not the fair rival, and the pictures were not compared. The row for the README comes from `SHADOWS=0 node bench/threert/run.mjs`, which also has r188 with batching and checks the pictures.
+- [x] AC-6 [shared]: A hosted page runs the stress scene with an FPS counter, and the README links it first. — proof: the public URL in Chromium — Evidence: 2027-01-01, https://threenativehq.github.io/threeblood/ runs in headless Chromium 161 at 1280×720 and 390×844 without errors, and the counter shows the FPS and the CPU time. Without WebGPU the page shows a message. It is the first link of the README. `tools/demo` builds it.
 
 ## Places that differ from main
 
@@ -63,8 +63,8 @@ With the sort off, 0 pixels differ from `main`, so the order is the only cause. 
 
 **The fault in `main`:** a game without an opaque background that draws a transparent full-screen quad over its finished picture in the same frame, for example a fade with `autoClear = false`, loses the picture under the quad. The test shows it in the browser. The native host uses the same renderer code, but it was not tested there.
 
-- Branch `overlay-quad` (one commit): only the repair. `node test/renderer.mjs` passes, 88 cases equal r188. Cases 85 to 88 are the overlays, with `antialias` off and on.
-- Branch `canvas-direct`: the same repair, and the output quad draws to the canvas itself, without a texture and a copy in each frame. That is 8.3 MB less graphics memory at 1920x1080 (41.5 to 33.2 MB). Nine picture tests pass on 690e0f8. A scene that draws without the output quad keeps the texture and the copy, because `test/keep.mjs` needs the picture of the frame before.
+- Branch `overlay-quad` (one commit): only the repair, on `main` 81a81953. Cases 92 to 95 of `test/renderer.mjs` are the overlays, with `antialias` off and on. They passed on `main` d6183540 under the numbers 85 to 88. The test on 81a81953 is open.
+- Branch `canvas-direct`: the same repair, and the output quad draws to the canvas itself, without a texture and a copy in each frame. That is 8.3 MB less graphics memory at 1920x1080 (41.5 to 33.2 MB). Nine picture tests passed on 690e0f8, before the merge of `main` 81a81953. A scene that draws without the output quad keeps the texture and the copy, because `test/keep.mjs` needs the picture of the frame before.
 
 Neither merges yet, because the stress scene in the browser is slower. 2027-01-01, all builds on `main` 7ec45c4, builds in turns, medians of 8 runs in ms:
 
@@ -81,7 +81,7 @@ The rule, fixed before the run: a build passes if it differs from `main` by no m
 - In the Wasm file of the repair, one function of 3,657 has another size: 1,000 to 1,066 bytes. By reading, the condition does no extra work for the stress scene. The cause is not known.
 - Next step: count the instructions of one stress frame for `main` and the repair. Equal counts mean an effect of the code position, other counts show the extra work.
 - The row: `timeout 300 gpu-lock hidden-display ~/.cache/canvas-direct/web4.sh`. The builds are in `~/.cache/canvas-direct/w4` (stress) and `b4` (boxes), the single runs in `log/web4.txt`.
-- Before a merge: bring the branch onto the new `main`. `test/renderer.mjs` has a conflict, because both sides add cases. Keep both.
+- Open decision for João: merge the repair in v1.9.0 with its cost of 0.02 to 0.035 ms for each frame of this scene, or keep the fault until v1.10.0.
 
 The whole-frame value of the matched benchmark had a fixed delay for each group of 12 frames, longer for ThreeBlood than for r188. A separate submit for the output quad, as in r188, shortens only that delay and makes the terrain slower (0.480 against 0.430 ms in groups of 120), so the engine keeps one submit.
 

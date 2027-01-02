@@ -772,6 +772,24 @@ function makeMips(width, height, seed = 1) {
   console.log('ok CompressedTextureLoader and loader errors')
 }
 
+// ---------- A good file through loaders with their own decoder ----------
+{
+  const exr = new Uint8Array(readFileSync('test/exr/assets/linear-none.exr'))
+  const r = call('goodLoadExr', exr)
+  assert.equal(r.out[0], 1, 'EXRLoader.load good file calls onLoad one time')
+  assert.equal(r.out[1], 0, 'EXRLoader.load good file calls no onError')
+  assert.equal(r.out[2], 0, 'EXRLoader.load good file calls no manager itemError')
+  assert.equal(r.out[3], 1, 'EXRLoader.load good file calls manager onLoad one time')
+  assert.equal(r.out[4], 21, 'EXRLoader.load good file decoded the picture width')
+  const ktx2 = new Uint8Array(readFileSync('test/decoders/fixtures/ktx2/raw_rgba8_zstd4.ktx2'))
+  const k = call('goodLoadKtx2', ktx2)
+  assert.equal(k.out[0], 1, 'KTX2Loader.load good file calls onLoad one time')
+  assert.equal(k.out[1], 0, 'KTX2Loader.load good file calls no onError')
+  assert.equal(k.out[2], 0, 'KTX2Loader.load good file calls no manager itemError')
+  assert.equal(k.out[3], 1, 'KTX2Loader.load good file calls manager onLoad one time')
+  console.log('ok good file through EXRLoader and KTX2Loader')
+}
+
 // ---------- DRACOLoader configuration ----------
 {
   const r = call('dracoConfig', new Uint8Array(0))

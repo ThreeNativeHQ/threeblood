@@ -1,0 +1,44 @@
+namespace three.packages
+
+// For packages such as mesh_bvh, not for apps. Three.js has none of these names, and they can change.
+
+// A tree over the triangles of a geometry, and how Object3D.raycast reaches it. The raycast gets the tree, its generation,
+// the object, the world matrix of the copy, the raycaster and the material. It adds the hits in world space, or it
+// returns false and the raycast tests each triangle. The geometry owns the tree and calls dispose one time. The generation
+// is for a package that uses the place of a disposed tree again: both functions get it, and must ignore an old one.
+@derive(Copy) pub struct RaycastAccelerator {
+    tree: u64
+    generation: u64
+    raycast: fn(u64, u64, three.Object3D, three.Matrix4, three.Raycaster, three.Material, mut Vec<three.Intersection>) -> bool
+    dispose: fn(u64, u64) -> ()
+}
+fn RaycastAccelerator.release(a: RaycastAccelerator) {
+    let dispose = a.dispose
+    dispose(a.tree, a.generation)
+}
+fn RaycastAccelerator.raycastWith(a: RaycastAccelerator, object: three.Object3D, world: three.Matrix4, raycaster: three.Raycaster, material: three.Material, mut intersects: Vec<three.Intersection>) -> bool {
+    let raycast = a.raycast
+    raycast(a.tree, a.generation, object, world, raycaster, material, mut intersects)
+}
+// What a tree depends on: the arrays of position and index, their writes and their upload versions.
+@derive(Copy, Eq) pub struct TriangleRevision { positions: u64 = 0, positionWrites: u64 = 0, positionVersion: f64 = 0.0, indices: u64 = 0, indexWrites: u64 = 0, indexVersion: f64 = 0.0, part: u64 = 0 }
+
+pub fn accelerator(geometry: three.BufferGeometry) -> Option<RaycastAccelerator> { geometry.accelerator() }
+pub fn setAccelerator(geometry: three.BufferGeometry, value: Option<RaycastAccelerator>) { geometry.setAccelerator(value) }
+pub fn triangleRevision(geometry: three.BufferGeometry) -> TriangleRevision { geometry.triangleRevision() }
+// Adds the hit of one triangle that a tree found.
+pub fn raycastTriangle(geometry: three.BufferGeometry, object: Option<three.Object3D>, world: three.Matrix4, raycaster: three.Raycaster, triangle: u64, side: u32, materialIndex: u32, mut intersects: Vec<three.Intersection>) {
+    geometry.raycastTriangle(object, world, raycaster, triangle, side, materialIndex, mut intersects)
+}
+// dispose() ends the handle of the app, and each later use of it traps. A package that keeps a geometry asks here first.
+pub fn isDisposed(geometry: three.BufferGeometry) -> bool { geometry.isDisposed() }
+
+// The same for each geometry of a BatchedMesh. The ids are those of addGeometry that deleteGeometry did not remove.
+pub fn geometryIds(mesh: three.Object3D) -> Vec<u32> { mesh.geometryIds() }
+pub fn acceleratorAt(mesh: three.Object3D, geometryId: u32) -> Option<RaycastAccelerator> { mesh.acceleratorAt(geometryId) }
+pub fn setAcceleratorAt(mesh: three.Object3D, geometryId: u32, value: Option<RaycastAccelerator>) { mesh.setAcceleratorAt(geometryId, value) }
+pub fn triangleRevisionAt(mesh: three.Object3D, geometryId: u32) -> TriangleRevision { mesh.triangleRevisionAt(geometryId) }
+
+// The number moves when a material, or the material, geometry, attributes, draw range, layers or visibility of an object
+// can have changed. It does not move for needsUpdate of an attribute, a matrix, or a plain number or color of a material.
+pub fn drawsVersion() -> u64 { three.drawsVersion() }

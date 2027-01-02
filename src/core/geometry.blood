@@ -46,6 +46,7 @@ priv struct GeometryState {
     uuid: str
     retired: Vec<BufferAttribute>
     disposed: bool = false
+    accelerator: Option<packages.RaycastAccelerator> = .None
 }
 
 // id is the r188 readonly id. The slot is the place of its row in the renderer cache.
@@ -133,6 +134,7 @@ priv fn geometryLive(g: BufferGeometry) -> bool {
     if g.ptr == 0 { return false }
     geomRef(g.ptr).edit { s => (if g.retained { s.retainGeneration } else { s.generation }) == g.generation }
 }
+fn BufferGeometry.isDisposed(g: BufferGeometry) -> bool { !geometryLive(g) }
 // The next draw reads the bounding sphere again.
 priv fn boundsChanged(g: BufferGeometry) {
     drawsChanged()
@@ -1458,6 +1460,7 @@ pub fn BufferGeometry.dispose(g: BufferGeometry) {
     if g.ptr == 0 { return }
     let already = geomEdit(g) { s => s.disposed }
     if already { return }
+    g.setAccelerator(.None)
     let (slot, owners, retainGen) = geomEdit(g) { s =>
         for attr in s.attributes.values_view() {
             if attr.ptr == 0 { continue }
@@ -1476,12 +1479,51 @@ pub fn BufferGeometry.dispose(g: BufferGeometry) {
     }
 }
 
+// ---- a tree over the triangles ----
+
+// Packages reach these functions through three.packages in packages.blood.
+fn BufferGeometry.accelerator(g: BufferGeometry) -> Option<packages.RaycastAccelerator> {
+    if g.ptr == 0 { return .None }
+    geomEdit(g) { s => s.accelerator }
+}
+fn BufferGeometry.setAccelerator(g: BufferGeometry, value: Option<packages.RaycastAccelerator>) {
+    if g.ptr == 0 { return }
+    let old = geomEdit(g) { s =>
+        let before = s.accelerator
+        s.accelerator = value
+        before
+    }
+    if old is .Some(o) {
+        if value is .Some(v) { if v.tree == o.tree && v.generation == o.generation { return } }
+        o.release()
+    }
+}
+
+fn BufferGeometry.triangleRevision(g: BufferGeometry) -> packages.TriangleRevision {
+    let out = packages.TriangleRevision {}
+    if g.getAttribute("position") is .Some(a) {
+        let of = arrayRevision(a.array())
+        out.positions = of[0]
+        out.positionWrites = of[1]
+        out.positionVersion = if a.isInterleavedBufferAttribute() { a.data().version() } else { a.version() }
+    }
+    if g.getIndex() is .Some(a) {
+        let of = arrayRevision(a.array())
+        out.indices = of[0]
+        out.indexWrites = of[1]
+        out.indexVersion = a.version()
+    }
+    out
+}
+
 // Frees every geometry, attribute, interleaved buffer and typed array allocation held by this
 // store. Call at app teardown; handles are invalid afterward (r188 relies on GC here).
 pub fn geometryStoreTeardown() {
     let geoms = allocTakeGeometries()
     for i: u64 in 0..geoms.len() {
-        if geoms[i] != 0 { std.web.Ref.free(geomRef(geoms[i])) }
+        if geoms[i] == 0 { continue }
+        if geomRef(geoms[i]).edit({ s => s.accelerator }) is .Some(old) { old.release() }
+        std.web.Ref.free(geomRef(geoms[i]))
     }
     allocFreeAttributeStore()
 }

@@ -1,0 +1,41 @@
+#!/bin/sh
+# tools/extras <workspace> <app dir in the workspace> [default package...]
+# Copies the packages of threeblood-extras that the app lists, and the packages those list, to extras/ of the workspace.
+# A default package joins the list of the app when the collection has it. That makes its import work. Nothing calls it.
+# An app that has the name of a default package does not get that package: two packages cannot have one name.
+# THREEBLOOD_EXTRAS is the folder of the collection. Without it: .tools/threeblood-extras, then ../threeblood-extras.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$1 app=$1/$2
+shift 2
+from=${THREEBLOOD_EXTRAS:-}
+for place in "$root/.tools/threeblood-extras" "$root/../threeblood-extras"; do
+    [ -n "$from" ] || [ ! -f "$place/sources.json" ] || from=$place
+done
+# A manifest on one line without comments. A // in a string such as "https://" is not a comment.
+manifest() { sed 's|^//.*||; s|[[:space:]]//.*||' "$1/package.blood" | tr '\n' ' '; }
+# The names in deps.
+listed() { manifest "$1" | grep -o 'Dep *{[^}]*' | sed -n 's/.*name: *"\([A-Za-z0-9_]*\)".*/\1/p'; }
+if [ -n "$from" ]; then
+    for name in "$@"; do
+        [ -f "$from/$name/package.blood" ] || continue
+        ! manifest "$app" | sed 's/Dep *{[^}]*}//g' | grep -q "name: *\"$name\"" || continue
+        [ "$(listed "$app" | grep -cx "$name")" != 0 ] || ! grep -q 'deps: \[' "$app/package.blood" ||
+            sed "s/deps: \[/deps: [Dep { name: \"$name\", caps: [] }, /" "$app/package.blood" > "$app/package.next"
+        [ ! -f "$app/package.next" ] || mv "$app/package.next" "$app/package.blood"
+    done
+fi
+add() {
+    for name in $(listed "$1"); do
+        case $name in mesh_bvh | camera_controls | text | instanced_mesh | bvh_csg) ;; *) continue ;; esac
+        [ ! -d "$work/extras/$name" ] || continue
+        if [ ! -f "$from/$name/package.blood" ]; then
+            echo "The app uses the package $name, and threeblood-extras is not at ${from:-$root/../threeblood-extras}. Set THREEBLOOD_EXTRAS to its folder." >&2
+            exit 1
+        fi
+        mkdir -p "$work/extras"
+        cp -R "$from/$name" "$work/extras/$name"
+        add "$work/extras/$name"
+    done
+}
+add "$app"
