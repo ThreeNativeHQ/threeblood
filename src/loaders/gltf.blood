@@ -672,7 +672,14 @@ priv fn modelArrived(req: LoadRequest, bytes: [u8]) {
                 let _ = from.setCrossOrigin(load.loader.crossOrigin())
                 let _ = from.setWithCredentials(load.loader.withCredentials())
                 let _ = from.setRequestHeader(load.loader.requestHeader())
-                requestFile(from, LoaderUtils.resolveURL(name, load.resourcePath), LoadRequest { model: .Some(move model), bytesLoad: .Some(partArrived) })
+                let address = match modelFile(load.resourcePath, name) {
+                    .Some(path) => path
+                    .None => {
+                        modelFailed(load, "Cannot load ${name}")
+                        return
+                    }
+                }
+                requestFile(from, address, LoadRequest { model: .Some(move model), bytesLoad: .Some(partArrived) })
             }
         }
     }
@@ -844,9 +851,25 @@ priv fn parseDocument(loader: GLTFLoader, decoded: Decoded, path: str, files: Ma
         buffers.push(bytes)
     }
     decodeMeshoptViews(doc, mut buffers, loader.meshoptDecoder())?
+    let modelPath = if path.len != 0 { path.clone() } else if loader.resourcePath().len != 0 { loader.resourcePath() } else { "" }
+    // Every file address of the document is checked before any scene resource exists.
+    for def in doc.buffers {
+        if def.uri is .Some(uri) {
+            if !std.text.starts_with(uri, "data:") {
+                if modelFile(modelPath, uri) is .None { fail .Unsupported }
+            }
+        }
+    }
+    for def in doc.images {
+        if def.uri is .Some(uri) {
+            if !std.text.starts_with(uri, "data:") {
+                if modelFile(modelPath, uri) is .None { fail .Unsupported }
+            }
+        }
+    }
     validateDocument(doc, buffers)?
     let options = GLTFOptions {
-        path: if path.len != 0 { path.clone() } else if loader.resourcePath().len != 0 { loader.resourcePath() } else { "" }
+        path: modelPath.clone()
         crossOrigin: loader.crossOrigin()
         priority: loader.priority()
         cache: loader.cache()
@@ -1761,7 +1784,7 @@ priv fn loadImageSourceIndex(parser: GLTFParser, sourceIndex: u64, loader: Loade
             let bytes = dataURIBytes(uri) ?? fail gltfMessage("THREE.GLTFLoader: Couldn't load texture")
             requestEmbeddedImage(texture, generation, bytes.view_of(), manager, imageLabel(sourceIndex))
         } else {
-            let resolved = LoaderUtils.resolveURL(uri, options.path)
+            let resolved = modelFile(options.path, uri) ?? fail .Unsupported
             let handler = manager.getHandler(uri)
             let chosen = handler ?? loader
             beginImage(chosen, manager, texture, generation, resolved, 0u32, 0u32, .None, .None, .None, 0u32, 0u32, true)
@@ -1984,7 +2007,9 @@ priv fn pictureName(parser: GLTFParser, textureIndex: u64) -> str {
     if sourceIndex >= doc.images.len() { return "" }
     let sourceDef = doc.images[sourceIndex]
     if sourceDef.uri is .Some(uri) {
-        if !std.text.starts_with(uri, "data:") { return LoaderUtils.resolveURL(uri, parser.options().path) }
+        if !std.text.starts_with(uri, "data:") {
+            if modelFile(parser.options().path, uri) is .Some(address) { return address }
+        }
     }
     imageLabel(sourceIndex)
 }

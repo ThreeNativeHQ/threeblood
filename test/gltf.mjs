@@ -4,6 +4,14 @@ import { existsSync, readFileSync, mkdirSync, readdirSync, writeFileSync } from 
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js'
 import { browser } from './reference/browser.mjs'
 
+// node test/gltf.mjs picture: the pictures of a model in assets/models/ and refused escapes, on both hosts.
+if (process.argv[2] === 'picture') {
+  const { run } = await import('./gltf-picture.mjs')
+  await run(process.argv[3])
+  await new Promise(done => process.stdout.write('', done))
+  process.exit(0)
+}
+
 const models = readdirSync('test/gltf/models').filter(name => /\.(glb|gltf)$/.test(name)).sort()
 assert(models.length >= 8, `expected the sample models, found ${models.length}`)
 
@@ -777,6 +785,25 @@ async function freshProbe(fn, bytes, ...extra) {
   const n = e[fn](...(bytes ? [ip, bytes.length] : []), ...extra, op, cap)
   assert(n > 0 && n <= cap, `${fn} returned ${n}`)
   return Array.from(new Float64Array(e.memory.buffer, op, n))
+}
+
+// PRD-066 case 5: addresses inside a model decode %XX first, allow a space and a parent folder, and refuse escapes.
+{
+  const withPicture = uri => makeMorphGlb(json => {
+    json.images = [{ uri }]
+    json.textures = [{ source: 0 }]
+    json.materials = [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }]
+    json.meshes[0].primitives[0].material = 0
+  })
+  for (const uri of ['My%20Tex.png', '../tex.png', '%2e%2e/tex.png']) {
+    const values = await freshProbe('modelFiles', withPicture(uri), 1)
+    assert.equal(values[0], 1, `${uri} should load from models/: ${String.fromCharCode(...values.slice(2))}`)
+  }
+  for (const uri of ['../../x.png', '%2e%2e/%2e%2e/x.png', 'a%2fb.png', 'a%5cb.png', '%ZZ.png', 'a%25.png', '../x.png']) {
+    const values = await freshProbe('modelFiles', withPicture(uri), uri === '../x.png' ? 0 : 1)
+    assert.equal(values[0], -1, `${uri} should be refused`)
+  }
+  console.log('model file addresses passed')
 }
 
 await browser('node_modules/three', async page => {
