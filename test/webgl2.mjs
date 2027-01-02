@@ -1,5 +1,6 @@
 // A browser without WebGPU draws the same app with WebGL2 (PRD-048).
 //   node test/webgl2.mjs      ONLY=cube,compute,stress   SHOTS=dir   BROWSER=firefox
+//   SOFTWARE=1 node test/webgl2.mjs   Without a graphics card, as in the CI job `web`.
 //   node test/webgl2.mjs --speed   The stress scene against r188 with forceWebGL, in ROUNDS=7 rounds. Run it alone on the card.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -53,7 +54,9 @@ function before(missing) {
     return 1
   }
 }
-const chromium = await playwright.chromium.launch({ headless: !speed, args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
+// SOFTWARE=1 draws both APIs with SwiftShader, for a machine without a graphics card.
+const CARD = ['--enable-features=Vulkan', ...process.env.SOFTWARE ? ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--use-webgpu-adapter=swiftshader'] : ['--use-angle=vulkan']]
+const chromium = await playwright.chromium.launch({ headless: !speed, args: ['--enable-unsafe-webgpu', ...CARD, ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
 // The WebGPU pictures always come from Chromium.
 const browser = firefox ? await playwright.firefox.launch({ firefoxUserPrefs: { 'dom.webgpu.enabled': false } }) : chromium
 const judge = await chromium.newPage()
@@ -219,7 +222,20 @@ const cases = {
   async stress() {
     await build('stress')
     for (const view of ['orbit', 'close']) {
-      const query = view === 'close' ? '?view=close' : '?', want = await play('stress', '', [10000, 12000], query, chromium)
+      const query = view === 'close' ? '?view=close' : '?'
+      // WebGPU on SwiftShader leaves the sRGB step out of this scene, so there is no right picture to compare with.
+      if (process.env.SOFTWARE) {
+        const got = await play('stress', '', [10000], query + '&webgl=1')
+        save(`stress-${view}-webgl2`, got.shots)
+        assert(got.webgl)
+        assert.equal(got.text, '')
+        assert.deepEqual(got.errors, [])
+        const { colors } = await match(got.shots[0], got.shots[0])
+        console.log(`stress-${view}`.padEnd(24), `drawn without an error, ${colors} colors, not compared`)
+        assert.equal(colors, 1000, 'The stress scene has too few colors')
+        continue
+      }
+      const want = await play('stress', '', [10000, 12000], query, chromium)
       save(`stress-${view}-webgpu`, want.shots)
       await same(`stress-${view}`, want, await play('stress', '', [10000, 12000], query + '&webgl=1'))
     }
