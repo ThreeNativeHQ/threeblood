@@ -564,3 +564,257 @@ pub fn writeBoneRows(root: Object3D, mut out: Vec<f32>) {
     if !mesh.hasSkeleton() { return }
     writeSkeletonRows(mesh.skeleton(), mut out)
 }
+
+// ---------- SkeletonUtils.retarget and retargetClip (r188 SkeletonUtils.js) ----------
+pub struct RetargetOptions {
+    useFirstFramePosition: bool = false
+    fps: Option<f64> = .None
+    names: Map<str, str> = Map.new<str, str>()
+    getBoneName: Option<fn(Object3D) -> str> = .None
+    trim: Option<[f64; 2]> = .None
+    preserveBoneMatrix: bool = true
+    preserveBonePositions: bool = true
+    useTargetMatrix: bool = false
+    hip: str = "hip"
+    hipInfluence: Vector3 = Vector3 { x: 1.0, y: 1.0, z: 1.0 }
+    scale: f64 = 1.0
+    localOffsets: Map<str, Matrix4> = Map.new<str, Matrix4>()
+    hipPosition: Option<Vector3> = .None
+}
+// r188 SkeletonUtils accepts an Object3D with a skeleton, or a Skeleton.
+pub trait RetargetSource {
+    fn retargetObject(v: Self) -> Option<Object3D>
+    fn retargetSkeleton(v: Self) -> Skeleton
+}
+impl RetargetSource for Object3D {
+    fn retargetObject(v: Object3D) -> Option<Object3D> { .Some(v) }
+    fn retargetSkeleton(v: Object3D) -> Skeleton {
+        if v.hasSkeleton() { return v.skeleton() }
+        if v.isSkeletonHelper() { return Skeleton.new(v.bones()) }
+        Skeleton {}
+    }
+}
+impl RetargetSource for Skeleton {
+    fn retargetObject(v: Skeleton) -> Option<Object3D> { let _ = v; .None }
+    fn retargetSkeleton(v: Skeleton) -> Skeleton { v }
+}
+priv fn retargetName(move bone: Object3D, options: RetargetOptions) -> Option<str> {
+    if options.getBoneName is .Some(f) { let chosen = f(bone).clone(); return .Some(chosen) }
+    options.names.get_cloned_str(bone.name())
+}
+priv fn retargetClipName(move bone: Object3D, options: RetargetOptions) -> str {
+    let original = bone.name()
+    retargetName(move bone, options) ?? original
+}
+priv fn retargetBoneTo(name: Option<str>, sourceSkeleton: Skeleton) -> Option<Object3D> {
+    if name is .Some(wanted) { return Skeleton.getBoneByName(sourceSkeleton, wanted) }
+    .None
+}
+pub fn SkeletonUtils.retarget<T: RetargetSource, S: RetargetSource>(target: T, source: S, options: RetargetOptions = RetargetOptions {}) {
+    let opts = options
+    let targetObject = target.retargetObject()
+    let targetSkeleton = target.retargetSkeleton()
+    let sourceSkeleton = source.retargetSkeleton()
+    let bones = Skeleton.bones(targetSkeleton)
+
+    let quat = Quaternion.new()
+    let scale = Vector3 {}
+    let relativeMatrix = Matrix4.new()
+    let globalMatrix = Matrix4.new()
+
+    if targetObject is .Some(_) {
+        Skeleton.pose(targetSkeleton)
+    } else {
+        opts.useTargetMatrix = true
+        opts.preserveBoneMatrix = false
+    }
+
+    let bonesPosition: Vec<Vector3> = Vec.new()
+    if opts.preserveBonePositions {
+        for bone in bones { bonesPosition.push(bone.position().get()) }
+    }
+
+    if opts.preserveBoneMatrix {
+        if targetObject is .Some(targetNode) {
+            Object3D.updateMatrixWorld(targetNode)
+            Object3D.matrixWorld(targetNode).put(Matrix4.new())
+            let children = targetNode.children()
+            for i: u64 in 0..children.length() { Object3D.updateMatrixWorld(children.at(i), true) }
+        }
+    }
+
+    let targetWorld = if targetObject is .Some(targetNode) { Object3D.matrixWorld(targetNode).get() } else { Matrix4.new() }
+
+    for i: u64 in 0..bones.len() {
+        let bone = bones[i]
+        let named = bones[i]
+        let plain = bone.name()
+        let nameOpt = retargetName(move named, opts)
+        let boneTo = retargetBoneTo(nameOpt, sourceSkeleton)
+        globalMatrix = bone.matrixWorld().get()
+
+        if boneTo is .Some(other) {
+            Object3D.updateMatrixWorld(other)
+            if opts.useTargetMatrix {
+                relativeMatrix = Object3D.matrixWorld(other).get()
+            } else {
+                relativeMatrix = targetWorld
+                let _ = relativeMatrix.invert()
+                let _ = relativeMatrix.multiply(Object3D.matrixWorld(other).get())
+            }
+            // ignore scale to extract the rotation
+            let _ = scale.setFromMatrixScale(relativeMatrix)
+            let _ = relativeMatrix.scale(Vector3.new(1.0 / scale.x, 1.0 / scale.y, 1.0 / scale.z))
+            let _ = quat.setFromRotationMatrix(relativeMatrix)
+            let _ = globalMatrix.makeRotationFromQuaternion(quat)
+            if targetObject is .Some(_) {
+                if opts.localOffsets.get_cloned_str(plain) is .Some(offset) {
+                    let _ = globalMatrix.multiply(offset)
+                }
+            }
+            let _ = globalMatrix.copyPosition(relativeMatrix)
+        }
+
+        if nameOpt is .Some(name) && name == opts.hip {
+            globalMatrix.elements[12] = globalMatrix.elements[12] * opts.scale * opts.hipInfluence.x
+            globalMatrix.elements[13] = globalMatrix.elements[13] * opts.scale * opts.hipInfluence.y
+            globalMatrix.elements[14] = globalMatrix.elements[14] * opts.scale * opts.hipInfluence.z
+            if opts.hipPosition is .Some(hip) {
+                globalMatrix.elements[12] = globalMatrix.elements[12] + hip.x * opts.scale
+                globalMatrix.elements[13] = globalMatrix.elements[13] + hip.y * opts.scale
+                globalMatrix.elements[14] = globalMatrix.elements[14] + hip.z * opts.scale
+            }
+        }
+
+        if bone.parent() is .Some(parent) {
+            let local = Object3D.matrixWorld(parent).get()
+            local.invert()
+            local.multiply(globalMatrix)
+            Object3D.matrix(bone).put(local)
+        } else {
+            Object3D.matrix(bone).put(globalMatrix)
+        }
+        let position = Vector3 {}
+        let quaternion = Quaternion {}
+        let boneScale = Vector3 {}
+        bone.matrix().get().decompose(mut position, mut quaternion, mut boneScale)
+        bone.position().put(position)
+        bone.quaternion().put(quaternion)
+        bone.scale().put(boneScale)
+        Object3D.updateMatrixWorld(bone)
+    }
+
+    if opts.preserveBonePositions {
+        for i: u64 in 0..bones.len() {
+            let bone = bones[i]
+            let name = retargetClipName(bone, opts)
+            if name != opts.hip { bone.position().put(bonesPosition[i]) }
+        }
+    }
+
+    if opts.preserveBoneMatrix {
+        if targetObject is .Some(targetNode) { Object3D.updateMatrixWorld(targetNode, true) }
+    }
+}
+pub fn SkeletonUtils.retargetClip<T: RetargetSource, S: RetargetSource>(target: T, source: S, clip: AnimationClip, options: RetargetOptions = RetargetOptions {}) -> AnimationClip {
+    let opts = options
+    let targetSkeleton = target.retargetSkeleton()
+    let sourceSkeleton = source.retargetSkeleton()
+    let bones = Skeleton.bones(targetSkeleton)
+
+    let clipTracks = clip.tracks()
+    let trackCount = clipTracks.length()
+    let duration = clip.duration()
+    let fps = if opts.fps is .Some(given) { given } else {
+        let maxTimes: u64 = 0
+        for i: u64 in 0..trackCount {
+            let count = KeyframeTrack.times(clipTracks.at(i)).length()
+            if count > maxTimes { maxTimes = count }
+        }
+        maxTimes.to_f64() / duration
+    }
+    opts.fps = .Some(fps)
+
+    let numFrames = std.f64.round(duration * (fps / 1000.0) * 1000.0).to_u64()
+    let delta = duration / (numFrames - 1).to_f64()
+
+    // The source bones are animated by a mixer through a temporary skinned mesh, as the helper of r188.
+    let holder = SkinnedMesh.new(BufferGeometry.new(), .Some(MeshBasicMaterial.new()))
+    Object3D.setSkeleton(holder, sourceSkeleton)
+    let mixer = AnimationMixer.new(holder)
+    if mixer.clipAction(clip) is .Some(action) { let _ = action.play() }
+
+    let start: u64 = 0
+    let end: u64 = numFrames
+    if opts.trim is .Some(trim) {
+        start = std.f64.round(trim[0] * fps).to_u64()
+        let stop = std.f64.round(trim[1] * fps).to_u64()
+        end = (if stop < numFrames { stop } else { numFrames }) - start
+        let _ = mixer.update(trim[0])
+    } else {
+        let _ = mixer.update(0.0)
+    }
+
+    let times = Vec.filled<f64>(end, 0.0)
+    let posValues = Vec.filled<f32>(bones.len() * end * 3, 0.0f32)
+    let quatValues = Vec.filled<f32>(bones.len() * end * 4, 0.0f32)
+    let matched = Vec.filled<bool>(bones.len(), false)
+    let hasPos = Vec.filled<bool>(bones.len(), false)
+    let positionOffset = Vector3 {}
+
+    for frame: u64 in 0..end {
+        let time = frame.to_f64() * delta
+        times[frame] = time
+        SkeletonUtils.retarget(target, sourceSkeleton, opts)
+        for j: u64 in 0..bones.len() {
+            let bone = bones[j]
+            let tracked = bones[j]
+            let name = retargetClipName(move tracked, opts)
+            if Skeleton.getBoneByName(sourceSkeleton, name) is .Some(_) {
+                matched[j] = true
+                if name == opts.hip {
+                    hasPos[j] = true
+                    if opts.useFirstFramePosition {
+                        if frame == 0 { positionOffset = bone.position().get() }
+                        let p = bone.position().get()
+                        let _ = p.sub(positionOffset)
+                        bone.position().put(p)
+                    }
+                    let base = (j * end + frame) * 3
+                    let pos = bone.position().get()
+                    posValues[base] = pos.x.to_f32()
+                    posValues[base + 1] = pos.y.to_f32()
+                    posValues[base + 2] = pos.z.to_f32()
+                }
+                let qbase = (j * end + frame) * 4
+                let q = bone.quaternion().get()
+                quatValues[qbase] = q.x.to_f32()
+                quatValues[qbase + 1] = q.y.to_f32()
+                quatValues[qbase + 2] = q.z.to_f32()
+                quatValues[qbase + 3] = q.w.to_f32()
+            }
+        }
+        if end >= 2 && frame == end - 2 {
+            let _ = mixer.update(delta - 0.0000001)
+        } else {
+            let _ = mixer.update(delta)
+        }
+        Object3D.updateMatrixWorld(holder)
+    }
+
+    let convertedTracks: Vec<KeyframeTrack> = Vec.new()
+    for j: u64 in 0..bones.len() {
+        if !matched[j] { continue }
+        if hasPos[j] {
+            let values: Vec<f64> = Vec.with_capacity<f64>(end * 3)
+            for k: u64 in 0..end * 3 { values.push(posValues[j * end * 3 + k].to_f64()) }
+            convertedTracks.push(VectorKeyframeTrack.new(".bones[${bones[j].name()}].position", times.clone(), values))
+        }
+        let values: Vec<f64> = Vec.with_capacity<f64>(end * 4)
+        for k: u64 in 0..end * 4 { values.push(quatValues[j * end * 4 + k].to_f64()) }
+        convertedTracks.push(QuaternionKeyframeTrack.new(".bones[${bones[j].name()}].quaternion", times.clone(), values))
+    }
+
+    AnimationMixer.uncacheAction(mixer, clip)
+    AnimationClip.new(AnimationClip.name(clip), -1.0, convertedTracks)
+}

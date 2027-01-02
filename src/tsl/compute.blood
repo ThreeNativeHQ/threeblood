@@ -17,8 +17,28 @@ pub trait InstancedArraySource { fn instancedRow(v: Self, type: u32, instanced: 
 impl InstancedArraySource for u32 { fn instancedRow(v: u32, type: u32, instanced: bool) -> Node { arrayRow(type, v, instanced) } }
 // The property lowerer gives plain decimal arguments to generic methods type f64.
 impl InstancedArraySource for f64 { fn instancedRow(v: f64, type: u32, instanced: bool) -> Node { assert v == v.to_u32().to_f64(); arrayRow(type, v.to_u32(), instanced) } }
+// r188 StructTypeNode.getLength: the length of a struct in 4-byte words, with its member alignment.
+priv fn arrayWordLength(type: u32) -> u32 {
+    if !is_struct(type) { return type_length(type) }
+    edit { g =>
+        let maxAlignment = 1u32
+        let offset = 0u32
+        for t in g.structs[(type - STRUCT).to_u64()].types.clone() {
+            let n = shape(t)
+            let itemSize = if n <= 4 { n } else if n == 5 { 4u32 } else if n == 6 { 12u32 } else { 16u32 }
+            let alignment = if n == 2 || n == 5 { 2u32 } else if n <= 1 { 1u32 } else { 4u32 }
+            if alignment > maxAlignment { maxAlignment = alignment }
+            let chunk = offset % maxAlignment
+            let overhang = chunk % alignment
+            if overhang != 0 { offset += alignment - overhang }
+            offset += itemSize
+        }
+        offset + (maxAlignment - offset % maxAlignment) % maxAlignment
+    }
+}
 priv fn initializedRow<A: three.StorageArray>(v: A, type: u32, instanced: bool) -> Node {
-    let attribute = if instanced { three.StorageInstancedBufferAttribute.new(v, type_length(type)) } else { three.StorageBufferAttribute.new(v, type_length(type)) }
+    let size = arrayWordLength(type)
+    let attribute = if instanced { three.StorageInstancedBufferAttribute.new(v, size) } else { three.StorageBufferAttribute.new(v, size) }
     storageRow(type, attribute.storageId())
 }
 impl InstancedArraySource for Vec<f32> { fn instancedRow(v: Vec<f32>, type: u32, instanced: bool) -> Node { initializedRow(v, type, instanced) } }

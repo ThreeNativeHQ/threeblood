@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { browser } from './reference/browser.mjs'
 
 const FRAMES = 6
-const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+const kinds = process.env.KIND ? process.env.KIND.split(",").map(Number) : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
 const root = mkdtempSync(join(tmpdir(), 'meshlets-'))
 try {
   const app = join(root, 'app')
@@ -253,10 +253,10 @@ async function compare({ FRAMES, kind, speed }) {
   const sun = new THREE.DirectionalLight(0xffffff, 3)
   sun.position.set(2, 3, 4)
   scene.add(sun, new THREE.AmbientLight(0x8090a0, 0.6))
-  const material = new THREE.MeshStandardMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide })
-  const heavy = (kind >= 1 && kind <= 4) || kind >= 7 && kind !== 10
+  const material = kind === 19 ? new THREE.MeshStandardNodeMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide }) : new THREE.MeshStandardMaterial({ color: 0xff8040, roughness: 0.5, side: THREE.DoubleSide })
+  const heavy = (kind >= 1 && kind <= 4) || kind >= 7 && kind !== 10 && kind !== 19
   const geometry = heavy ? new THREE.PlaneGeometry(1.1, 1.1, 100, 100) : new THREE.SphereGeometry(0.55, 6, 4)
-  for (let i = 0; i < (kind === 10 ? 2 : kind >= 7 ? 1 : heavy ? 1000 : kind === 5 ? 1 : kind === 6 ? 2 : 96); i++) {
+  for (let i = 0; i < (kind === 19 ? 1 : kind === 10 ? 2 : kind >= 7 ? 1 : heavy ? 1000 : kind === 5 ? 1 : kind === 6 ? 2 : 96); i++) {
     const mesh = new THREE.Mesh(geometry, material)
     const ix = i % 12, iy = Math.floor(i / 12) % 8
     mesh.position.set((ix - 5.5) * 1.3, (iy - 3.5) * 1.3, -Math.floor(i / 96) * 2 - ix % 2 * 0.5)

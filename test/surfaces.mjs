@@ -273,7 +273,7 @@ async function compare(kind) {
     101: () => nodes('MeshStandardNodeMaterial', () => {
       const sample = T.wgslFn('fn sampled( tex: texture_2d<f32>, tex_sampler: sampler, uv:vec2<f32> ) -> vec4<f32> { return textureSample( tex, tex_sampler, uv ) * vec4<f32>( 0.2, 1.0, 0.5, 1.0 ); }')
       const map = T.texture(t(0))
-      return { emissiveNode: sample({ tex: map, tex_sampler: map, uv: T.uv() }).rgb, colorNode: T.Loop(3, ({ i }) => T.vec4(1).toVar().addAssign(T.float(i))) }
+      return { emissiveNode: sample({ tex: map, tex_sampler: T.sampler(map), uv: T.uv() }).rgb, colorNode: T.Loop(3, ({ i }) => T.vec4(1).toVar().addAssign(T.float(i))) }
     }),
     99: () => nodes('MeshStandardNodeMaterial', () => ({ color: new THREE.Color(0xff8040), lightsNode: T.lights([]) })),
     94: () => nodes('MeshStandardNodeMaterial', () => ({ colorNode: T.instanceColor.mul(0.5).add(0.4) })),
