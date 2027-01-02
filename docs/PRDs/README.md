@@ -44,6 +44,8 @@
 | [040](done/PRD-040-background-decode.md) | Done · A native app reads and decodes files without stopping its frames | 028 |
 | [041](PRD-041-audio-stream.md) | Long music plays from its file, without decoding it all into memory | 024 |
 | [042](PRD-042-network-connection.md) | An app talks to a server over WebTransport (UDP) or WebSocket | 024, 028 |
+| [043](PRD-043-matched-benchmarks.md) | Benchmarks that compare equal work, and a terrain that is not slower than r188 | 003 |
+| [044](PRD-044-cluster-culling.md) | Stopped · Big meshes draw only the triangle groups that the camera can see | 043 |
 
 PRD-009 (a Rust and Vulkan prototype) was deleted on 2026-12-28. João decided to work on Blood only.
 

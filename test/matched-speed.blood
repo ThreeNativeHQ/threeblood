@@ -1,0 +1,115 @@
+// The scenes of test/matched-speed.mjs. The millions of `time` pick the scene, the rest is the clock in ms.
+// 0: 10,000 separate boxes. 1: the same boxes in four InstancedMesh. 2: terrain. 3: the terrain, sorted from the front.
+namespace matched
+pub fn root() {}
+pub struct App {
+    renderer: three.WebGPURenderer
+    camera: three.Object3D
+    separate: three.Object3D
+    instanced: three.Object3D
+    terrain: three.Object3D
+    meshes: Vec<three.Object3D>
+    batches: Vec<three.Object3D>
+    dummy: three.Object3D
+    sorted: bool
+}
+priv fn nearFirst(a: three.RenderItem, b: three.RenderItem) -> f64 { a.z - b.z }
+priv fn tri(v: i32, p: i32) -> i32 { let d = v % p - p / 2; if d < 0 { -d } else { d } }
+priv fn height(x: i32, z: i32) -> i32 { 6 + tri(x, 96) / 4 + tri(z, 74) / 3 + tri(x + z, 58) / 5 + (x * 73 + z * 151 + x * z * 7) / 8 % 3 }
+priv fn chunk(cx: i32, cz: i32) -> three.BufferGeometry {
+    let positions: Vec<f32> = []
+    let colors: Vec<f32> = []
+    let indices: Vec<u32> = []
+    for z: i32 in 0..40 { for x: i32 in 0..40 {
+        let wx = cx * 40 + x + 200
+        let wz = cz * 40 + z + 200
+        let h = height(wx, wz)
+        face(mut positions, mut colors, mut indices, [x, h, z], [0, 0, 1], [1, 0, 0], 1.0, h)
+        for y: i32 in height(wx - 1, wz)..h { face(mut positions, mut colors, mut indices, [x, y, z], [0, 0, 1], [0, 1, 0], 0.6, y) }
+        for y: i32 in height(wx + 1, wz)..h { face(mut positions, mut colors, mut indices, [x + 1, y, z], [0, 1, 0], [0, 0, 1], 0.7, y) }
+        for y: i32 in height(wx, wz - 1)..h { face(mut positions, mut colors, mut indices, [x, y, z], [0, 1, 0], [1, 0, 0], 0.5, y) }
+        for y: i32 in height(wx, wz + 1)..h { face(mut positions, mut colors, mut indices, [x, y, z + 1], [1, 0, 0], [0, 1, 0], 0.8, y) }
+    } }
+    let g = three.BufferGeometry.new()
+    let _ = g.setAttribute("position", three.Float32BufferAttribute.new(move positions, 3.0))
+    let _ = g.setAttribute("color", three.Float32BufferAttribute.new(move colors, 3.0))
+    let _ = g.setIndex(move indices)
+    g
+}
+priv fn face(mut positions: Vec<f32>, mut colors: Vec<f32>, mut indices: Vec<u32>, o: [i32; 3], u: [i32; 3], v: [i32; 3], shade: f64, y: i32) {
+    let first = (positions.len() / 3).to_u32()
+    for k: i32 in 0..4 {
+        let a = if k == 1 || k == 2 { 1i32 } else { 0i32 }
+        let b = if k >= 2 { 1i32 } else { 0i32 }
+        for i: u64 in 0..3 { positions.push((o[i] + u[i] * a + v[i] * b).to_f32()) }
+        for base in [0.25 + y.to_f64() * 0.01, 0.55, 0.2 + y.to_f64() * 0.005] { colors.push((base * shade).to_f32()) }
+    }
+    for i: u32 in [0u32, 1, 2, 0, 2, 3] { indices.push(first + i) }
+}
+pub fn start(width: f64, height: f64) -> App {
+    let renderer = three.WebGPURenderer.new()
+    renderer.setSize(width, height)
+    let camera = three.PerspectiveCamera.new(60.0, width / height, 1.0, 1000.0)
+    let separate = three.Scene.new()
+    let instanced = three.Scene.new()
+    let terrain = three.Scene.new()
+    let meshes: Vec<three.Object3D> = []
+    let batches: Vec<three.Object3D> = []
+    let geometries: Vec<three.BufferGeometry> = []
+    for i: u32 in 0..4 { geometries.push(three.BoxGeometry.new(0.6 + i.to_f64() * 0.1, 0.8, 1.0)) }
+    let materials: Vec<three.Material> = []
+    for i: u32 in 0..25 { materials.push(three.MeshBasicMaterial.new(.{ color: 0x203040 + i * 0x080503 })) }
+    for i: u32 in 0..4 {
+        let batch = three.InstancedMesh.new(geometries[i.to_u64()], three.MeshBasicMaterial.new(.{ color: 0xffffff }), 2500)
+        instanced.add(batch)
+        batches.push(batch)
+    }
+    for i: u32 in 0..10000 {
+        let mesh = three.Mesh.new(geometries[(i % 4).to_u64()], materials[(i % 25).to_u64()])
+        mesh.position.set((i % 100).to_f64() * 1.4 - 70.0, (i / 100).to_f64() * 1.4 - 70.0, 0.0)
+        separate.add(mesh)
+        meshes.push(mesh)
+        let _ = batches[(i % 4).to_u64()].setColorAt(i / 4, three.Color.new(0x203040 + (i % 25) * 0x080503))
+    }
+    let ground = three.MeshBasicMaterial.new(.{ vertexColors: true })
+    for i: i32 in 0..127 {
+        let mesh = three.Mesh.new(chunk(i % 12, i / 12), ground)
+        mesh.position.set((i % 12 * 40).to_f64(), 0.0, (i / 12 * 40).to_f64())
+        // Every frame draws all chunks in both engines.
+        mesh.frustumCulled = false
+        terrain.add(mesh)
+    }
+    App { renderer, camera, separate, instanced, terrain, meshes, batches, dummy: three.Object3D.new(), sorted: false }
+}
+pub fn animate(mut app: App, time: f64) {
+    let mode = std.f64.floor(time / 1000000.0)
+    let clock = time - mode * 1000000.0
+    if mode < 2.0 {
+        app.camera.position.set(0.0, 0.0, 130.0)
+        app.camera.lookAt(0.0, 0.0, 0.0)
+    }
+    if mode == 0.0 {
+        for mesh in app.meshes { mesh.rotation.y = clock * 0.001 }
+        app.renderer.render(app.separate, app.camera)
+    } else if mode == 1.0 {
+        app.dummy.rotation.y = clock * 0.001
+        for i: u32 in 0..10000 {
+            app.dummy.position.set((i % 100).to_f64() * 1.4 - 70.0, (i / 100).to_f64() * 1.4 - 70.0, 0.0)
+            app.dummy.updateMatrix()
+            app.batches[(i % 4).to_u64()].setMatrixAt(i / 4, app.dummy.matrix().get())
+        }
+        for batch in app.batches { batch.instanceMatrix.needsUpdate = true }
+        app.renderer.render(app.instanced, app.camera)
+    } else {
+        let sorted = mode == 3.0
+        if sorted != app.sorted {
+            app.sorted = sorted
+            app.renderer.setOpaqueSort(if sorted { .Some(nearFirst) } else { .None })
+        }
+        let a = clock * 0.0005
+        app.camera.position.set(240.0 + 190.0 * std.f64.cos(a), 48.0, 220.0 + 190.0 * std.f64.sin(a))
+        app.camera.lookAt(240.0, 12.0, 220.0)
+        app.renderer.render(app.terrain, app.camera)
+    }
+}
+pub fn resize(mut app: App, width: f64, height: f64) {}
