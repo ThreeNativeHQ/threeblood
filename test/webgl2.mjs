@@ -40,7 +40,7 @@ function before(missing) {
   const gl = window.gl = { used: false }
   crypto.getRandomValues = list => list.fill(7)
   if (missing === 'gpu') Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true })
-  if (missing === 'adapter') GPU.prototype.requestAdapter = async () => null
+  if (missing === 'adapter' && window.GPU) GPU.prototype.requestAdapter = async () => null
   const open = HTMLCanvasElement.prototype.getContext
   HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
     if (type === 'webgl2') gl.used = true
@@ -53,13 +53,14 @@ function before(missing) {
     return 1
   }
 }
-const engine = firefox ? playwright.firefox : playwright.chromium
-const browser = await engine.launch(firefox ? { firefoxUserPrefs: { 'dom.webgpu.enabled': false } } : { headless: !speed, args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
-const judge = await browser.newPage()
+const chromium = await playwright.chromium.launch({ headless: !speed, args: ['--enable-unsafe-webgpu', '--use-angle=vulkan', '--enable-features=Vulkan', ...speed ? ['--ozone-platform=x11', '--disable-frame-rate-limit', '--disable-gpu-vsync'] : []] })
+// The WebGPU pictures always come from Chromium.
+const browser = firefox ? await playwright.firefox.launch({ firefoxUserPrefs: { 'dom.webgpu.enabled': false } }) : chromium
+const judge = await chromium.newPage()
 
 // The pictures of an app at some times, its error text, and the files that it asked for.
-async function play(name, missing, times, query = '') {
-  const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), files = [], errors = []
+async function play(name, missing, times, query = '', from = browser) {
+  const page = await from.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), files = [], errors = []
   page.on('request', request => files.push(request.url().split('/').pop().split('?')[0]))
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (['error', 'warning'].includes(message.type()) && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
@@ -185,7 +186,7 @@ const cases = {
   async cube() {
     await build('cube')
     await build('cube-force', text => text.replace('three.WebGPURenderer.new()', 'three.WebGPURenderer.new(.{ forceWebGL: true })'))
-    const times = [1000, 2600], want = await play('cube', '', times)
+    const times = [1000, 2600], want = await play('cube', '', times, '', chromium)
     save('cube-webgpu', want.shots)
     assert.equal(want.text, '')
     assert(!want.webgl && !want.files.some(file => /webgl2|shaders\.wasm/.test(file)), 'WebGPU must load nothing of WebGL2')
@@ -208,7 +209,7 @@ const cases = {
     let kernel = tsl.Fn({ _ => values.element(tsl.instanceIndex).addAssign(1.0) }).call().compute(64)
     App { scene, camera, cube, renderer, kernel }`)
       .replace('    app.renderer.render(', '    app.renderer.compute(app.kernel)\n    app.renderer.render('))
-    const times = [1000, 2600], want = await play('cube', '', times), got = await play('cube-compute', 'gpu', times)
+    const times = [1000, 2600], want = await play('cube', '', times, '', chromium), got = await play('cube-compute', 'gpu', times)
     assert.match(got.text, /WebGL2 has no compute shaders/)
     assert.equal(got.errors.filter(text => /compute/.test(text)).length, 1, `one error, not ${got.errors.join('\n')}`)
     console.log('The page shows:', got.text)
@@ -218,7 +219,7 @@ const cases = {
   async stress() {
     await build('stress')
     for (const view of ['orbit', 'close']) {
-      const query = view === 'close' ? '?view=close' : '?', want = await play('stress', '', [10000, 12000], query)
+      const query = view === 'close' ? '?view=close' : '?', want = await play('stress', '', [10000, 12000], query, chromium)
       save(`stress-${view}-webgpu`, want.shots)
       await same(`stress-${view}`, want, await play('stress', '', [10000, 12000], query + '&webgl=1'))
     }
@@ -229,6 +230,7 @@ try {
   console.log('WebGL2 passed')
 } finally {
   await browser.close()
+  await chromium.close()
   server.close()
   rmSync(root, { recursive: true, force: true })
 }

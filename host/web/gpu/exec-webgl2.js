@@ -101,7 +101,8 @@ export async function openWebGL2(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' })
   if (!gl) return
   if (!gl.getExtension('EXT_color_buffer_float')) throw Error('This browser has WebGL2 without EXT_color_buffer_float, which the app needs.')
-  const debug = gl.getExtension('WEBGL_debug_renderer_info')
+  // Firefox gives the card without the extension, and warns when a page asks for it.
+  const debug = gl.getParameter(gl.RENDERER) === 'WebKit WebGL' && gl.getExtension('WEBGL_debug_renderer_info')
   const info = { description: gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER), vendor: gl.getParameter(debug ? debug.UNMASKED_VENDOR_WEBGL : gl.VENDOR) }
   return { adapter: { info }, device: device(gl, canvas, await translator()) }
 }
