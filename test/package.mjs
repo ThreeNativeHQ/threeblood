@@ -10,7 +10,7 @@ const root = resolve(import.meta.dirname, '..')
 const version = '0.0.1-test'
 const platform = process.platform === 'darwin' ? 'macos-arm64' : 'linux-x64'
 const BUDGET = 25000000
-const pin = '037eb2aa20363c98c916fedfe5dfd4d4d20b1e56'
+const pin = 'c28f09053cb2fdabfd3bd6ee6aa8222ad3614309'
 const archive = join(root, 'dist', `threeblood-${version}-${platform}.tar.xz`)
 
 execFileSync(join(root, 'tools/package'), [version], { cwd: root, stdio: 'inherit' })
