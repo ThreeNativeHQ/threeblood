@@ -215,10 +215,17 @@ async function build(name) {
     return false
   }
 }
-async function pictures(chrome, url, hold, late) {
+// Both engines read only the first level of each texture.
+function firstLevel() {
+  const { createSampler } = GPUDevice.prototype, gl = WebGL2RenderingContext.prototype, { samplerParameterf } = gl
+  GPUDevice.prototype.createSampler = function (options) { return createSampler.call(this, { ...options, lodMaxClamp: 0 }) }
+  gl.samplerParameterf = function (sampler, name, value) { samplerParameterf.call(this, sampler, name, name === this.TEXTURE_MAX_LOD ? 0 : value) }
+}
+async function pictures(chrome, url, hold, late, noMips) {
   const page = await chrome.newPage({ viewport: { width: WIDTH, height: HEIGHT } }), errors = []
   page.on('console', message => { if ((message.type() === 'error' || url.includes('/blood/') && url.endsWith('?webgl=1') && message.type() === 'warning') && !/Failed to load resource|GPU stall due to (ReadPixels|mapping device local buffer)/.test(message.text())) errors.push(message.text()) })
   if (url.includes('/examples/') && url.endsWith('?webgl=1')) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined }))
+  if (noMips) await page.addInitScript(firstLevel)
   await page.addInitScript(control, [START, STEP, SEED, FRAMES, hold, late])
   try {
     await page.goto(url)
@@ -295,6 +302,17 @@ try {
     // be the plain background before an animation fills it, so only a page that stays blank in every frame is refused.
     if (sparse.colors < 8 && sparse.changed < 16 && !LIMITS[name]?.flat) failures.push(`${name}: frame ${sparse.frame} of r188 has only ${sparse.colors} colors and ${sparse.changed} pixels differ from its first pixel`)
     if (other) line.push('against r188 with WebGL2')
+    // A page whose mip level is undefined has a lower limit, and this second check with the normal limit.
+    if (WEBGL && !OWN && LIMITS[name]?.webgl?.noMips) {
+      const [a, b] = [await pictures(chrome, `${origin}/examples/webgpu_${name}.html`, holdOf(name), LATE.has(name), true), await pictures(chrome, `${origin}/blood/${name}/dist/index.html?webgl=1`, holdOf(name), LATE.has(name), true)]
+      for (const error of [...a.errors, ...b.errors]) failures.push(`${name}: without mip levels: ${error.slice(0, 600)}`)
+      line.push('without mip levels')
+      for (const frame of FRAMES) {
+        const share = a.shots.has(frame) && b.shots.has(frame) ? (await judge.evaluate(match, [a.shots.get(frame), b.shots.get(frame), LEVELS])).share : 0
+        line.push(`${(share * 100).toFixed(2)}%`)
+        if (share < SHARE) failures.push(`${name}: without mip levels: frame ${frame}: ${(share * 100).toFixed(3)}%`)
+      }
+    }
     if (!WEB && LIMITS[name]?.nativeReason) line.push('native skipped: ' + LIMITS[name].nativeReason)
     else if (!WEB && theirs.shots.has(FRAMES.at(-1))) {
       const at = join(root, name, 'native'), out = join(at, 'out.png')
