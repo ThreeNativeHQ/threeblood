@@ -1,6 +1,6 @@
 # PRD-066 — Model files that open in Three.js also open here
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
 **Release:** [v1.10.0](../../releases/v1.10.0.md)
 **Priority:** P1 — valid models fail to load, one damaged file stops the app, and some animations give a wrong pose (AC-1 to AC-6).
 **Complexity:** 2 (HIGH)
@@ -33,18 +33,75 @@ Causes from reading the code, to confirm with the red tests:
 
 ## Solution
 
-1. **Write each red test first**, in `test/gltf.mjs`, against r188. Cases 1 and 2 use keys with unequal times and two morph targets.
-2. **Animation:** take the number of values from the data, and normalize a cubic quaternion as r188 does. Other Bezier tracks keep their result.
-3. **Bounds:** subtract the displacement from the minimum too.
-4. **Broken references:** check the source of WebP and AVIF textures before use, and give an error. A picture that does not decode gives a material without that texture, as r188 does, and a console error.
-5. **Addresses:** the loader decodes `%XX` one time, joins the address with the folder of the model, and resolves `..`. Then it checks the result. An address that leaves `assets/` is still refused. Names can have spaces and letters of other languages. `\`, `:`, `?`, `#` and control characters stay refused. The browser host encodes the name again for `fetch`, and the native host gets the same rule.
-6. **Size:** a buffer has the limit of its real bytes. The 64 MiB limit stays for an accessor without a buffer view, because a small file can ask for any size there.
-7. **Skipped channels:** ignore a channel without a target node, and accept a node outside the scenes.
+Blood accepts what r188 accepts, and a broken reference is an error, not a trap. The steps for each case are in [How to do it](#how-to-do-it).
 
 Risks:
 
-- The order in step 5 matters. A check before the decode lets `%2e%2e/` leave the folder, so AC-5 tests that form.
-- Two existing tests in `test/assets.mjs` expect a refusal of `../secret.png` and of an `https` buffer. Both must stay green.
+- The order of the address steps matters. A check before the decode lets `%2e%2e/` leave the folder, so AC-5 tests that form.
+- `test/assets.mjs` and `probeLoadPaths` in `test/gltf.mjs` expect that a direct `load` refuses `../x.glb`, `a/../x.glb`, `a%2fb.glb` and `https://` addresses. They stay green, because only the addresses inside a model get the new rule.
+
+## How to do it
+
+Names, not line numbers, because the lines move. The behavior to copy is in `node_modules/three/examples/jsm/loaders/GLTFLoader.js`.
+
+### Case 1: morph weights (`src/loaders/gltf.blood`)
+
+`createAnimationTracks` gives `components` to `createCubicSplineTrack`. For `weights` it is 1, because the accessor is `SCALAR`, but each key has one value for each morph target.
+
+1. In `createCubicSplineTrack`, remove the parameter `components`. Use `let size = raw.len() / (times.len() * 3)`, as r188 does with `getValueSize() / 3`.
+2. Integer division keeps each read inside `raw`. Give `.InvalidGLB` from `loadAnimationIndex` when `times` is empty or `size` is 0, because `newTrackData` asserts on empty times.
+3. `LINEAR` and `STEP` need no change. Their tracks get all values, and the track divides by the number of keys.
+
+### Case 2: cubic rotation (`src/animation/clip.blood`, `src/animation/sample.blood`, `src/math/interpolant.blood`)
+
+r188 normalizes only the quaternion spline of glTF, and not at the first and last key. A plain Bezier track of r188 is not normalized, so do not normalize all of them.
+
+1. Add `unit: bool = false` to `TrackData`. Copy it in `KeyframeTrack.duplicate`, because r188 `clone()` copies `createInterpolant`.
+2. Set it in `createCubicSplineTrack` when `kind == 2`, through a small function in `clip.blood` that is not public.
+3. **The mixer** uses `sampleActionTrackRaw`. In `actionTrackFill`, store 2 in `C_HAS_TAN` when `unit` is true and the value size is 4. In the branch `interp == 2303`, divide the four values at `dst` by their length after the loop when that word is 2. Skip a length of 0. The hot record does not change, so other tracks cost nothing.
+4. **`createInterpolant`** uses `interpolantInterpolate`. Give `Interpolant` a private `unit` field, set it in `trackInterpolant`, and do the same division after the Bezier loop.
+
+### Case 3: morph bounds (`src/loaders/gltf.blood`)
+
+Done in the branch: `computeBounds` also calls `boxMin.sub(maxDisplacement)`. The sphere comes from the same box.
+
+### Case 4: WebP and AVIF source (`src/loaders/gltf.blood`)
+
+`loadTextureIndex` reads `doc.images[source].uri` before a check, one time for WebP and one time for AVIF. Add `if source >= doc.images.len() { fail .Bounds }` before each. `loadTextureImageIndex` already checks the KTX2 source.
+
+### Case 5: addresses of files in a model
+
+1. Add one function beside `plainPath` in `src/loaders/manager.blood`: `modelFile(folder, uri) -> Option<str>`.
+   1. Decode each `%XX` one time. Refuse a bad code, and a code that gives `/`, `\`, `%` or a control character.
+   2. Join with `LoaderUtils.resolveURL`.
+   3. Remove each `name/..` pair. Return `.None` when a `..` is left or the result starts with `/`.
+   4. Check the result with `validAssetPath` and `plainPath`.
+2. Widen `plainPath`, and `safePath` in `host/blood/assets.blood`, by the same characters: space, `+ , @ ~ ! & ' =` and each byte from 128. Both still refuse `\ : ? # %` and control characters.
+3. Call `modelFile` where the address is used: `modelArrived` for buffers and KTX2 files, and `loadImageSourceIndex` for other pictures. Keep the original `uri` as the key of `files`.
+4. `validateDocument` has no folder, so remove its two address checks. `parseDocument` has `path`: check all `uri` values there with `modelFile`, before any scene resource exists.
+5. In `host/web/assets/index.js`, `get` uses `url.split('/').map(encodeURIComponent).join('/')`. The bytes of the address are UTF-8 on both sides already.
+6. In `host/blood/assets_tests.blood`, `a b.png` and `é.png` become accepted. Keep `a%20.png`, `../a.png` and `a/../b.png` refused, because the app side resolves them first. Run with `NATIVE_TEST=1 tools/native/build <app> <out>`.
+7. Use `test/avif.mjs picture` as the pattern for AC-5. It builds one app for both hosts and compares the pictures. Put the model in `assets/models/`, one picture beside it and one in `assets/`.
+
+### Case 6: large buffers (`src/loaders/validate.blood`)
+
+1. Remove `if declared > MAX_ACCESSOR_BYTES`. `bytes.len() < declared` is the real limit.
+2. In `checkAccessor`, apply the byte limit only when `a.bufferView is .None`. With a view, the span check limits it. Keep `MAX_COUNT` in all cases, because it prevents an overflow.
+3. Keep the limit in `decodeMeshoptViews`. A small packed file can ask for a large result there.
+
+### Cases 7 and 8: animation targets (`src/loaders/validate.blood`)
+
+1. Check `path` only when `ch.target.node` has a value. `loadAnimationIndex` already skips a channel without a node.
+2. Remove the `inScene` list and its check. A node outside the scenes gets a track, and the mixer does not find the node, as in r188.
+
+### Case 9: damaged or missing KTX2 picture (`src/loaders/gltf.blood`)
+
+In r188, `loadTextureImage` returns `null` after a failed picture, and `assignTexture` leaves the map out. A missing `KTX2Loader` still fails the model when the extension is required.
+
+1. Let only a failed decode in `basisTexture` and a missing KTX2 file take this path. Add `Picture { message }` to `AssetError` for them, with its text in `assetErrorText`.
+2. In `GLTFParser.assignTexture`, turn `.Picture` into `.None` and call `manager.itemError` with the name of the picture. Other errors go on as now.
+3. Cache the failure for each texture, so that five maps with one damaged file decode it one time.
+4. A separate `.ktx2` file that does not arrive calls `modelFailed` through `failRequest` and the host answer (`src/loaders/image.blood`, two places). For a part whose name ends in `.ktx2`, count the part as arrived without bytes. A missing `.bin` still fails the model.
 
 ## Non-Goals
 
@@ -74,15 +131,17 @@ Risks:
 
 ## Decisions
 
-- 2027-01-02 (João): one PRD for all nine cases.
+- 2027-01-02 (João): one PRD for all nine cases. Another agent does the work from this file.
+- 2027-01-02 (João asked): `GLTFLoader` stays in this package and does not get its own repository. It uses private parts of the engine, and r188 ships it in the same package.
 
 ## Execution Phases
 
 #### Phase 1: No wrong pose, no crash
 
-**Status:** NOT STARTED
-**Files:** src/loaders/gltf.blood, src/math/interpolant.blood or src/animation/clip.blood, test/gltf.mjs, test/gltf/main.blood
-**Implementation:** Cases 1 to 4. Red tests first.
+**Status:** IN PROGRESS
+**Done in the branch:** the red tests of cases 1 to 4, and the repair of case 3. `node test/gltf.mjs` on 2027-01-02: the bounds of the 12 models match r188, then the test stops at `morph fixture at 0s` with weights `0 0` against `0.1 0.9` (case 1). The checks of cases 2 and 4 come after that line and did not run yet.
+**Files:** src/loaders/gltf.blood, src/animation/sample.blood, src/math/interpolant.blood, src/animation/clip.blood, test/gltf.mjs, test/gltf/main.blood
+**Implementation:** Cases 1, 2 and 4.
 
 - [ ] Morph animation, rotation, bounds and broken references match r188. — proof: `node test/gltf.mjs` — covers AC-1, AC-2, AC-3.
 
@@ -90,14 +149,14 @@ Risks:
 
 **Status:** NOT STARTED
 **Files:** src/loaders/validate.blood, src/loaders/gltf.blood, test/gltf.mjs
-**Implementation:** Cases 6 to 9.
+**Implementation:** Cases 6 to 9. Red tests first, with `makeMorphGlb` and `withTexture` of `test/gltf.mjs`.
 
 - [ ] The four files of AC-4 load. — proof: `node test/gltf.mjs` — covers AC-4.
 
 #### Phase 3: Names with spaces and parent folders
 
 **Status:** NOT STARTED
-**Files:** src/loaders/manager.blood, src/loaders/validate.blood, src/loaders/image.blood, host/blood/assets.blood, host/blood/assets_tests.blood, host/web/assets/index.js, api/r188/checked/004a.txt, docs/api/differences.md
+**Files:** src/loaders/manager.blood, src/loaders/validate.blood, src/loaders/gltf.blood, src/loaders/image.blood, host/blood/assets.blood, host/blood/assets_tests.blood, host/web/assets/index.js, api/r188/checked/004a.txt, docs/api/differences.md
 **Implementation:** Case 5, then the regression and speed checks.
 
 - [ ] Pictures with these names show in both hosts, and nothing outside `assets/` loads. — proof: `node test/gltf.mjs && node test/assets.mjs` — covers AC-5, AC-6, AC-7.
